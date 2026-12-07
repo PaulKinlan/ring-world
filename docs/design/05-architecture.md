@@ -55,8 +55,9 @@ per active region (a Durable Object), since a region with nobody in it costs not
 identical across machines (so gameplay-relevant terrain is generated on the CPU, not in
 GPU shaders, which may differ by vendor), and every place needs a stable address.
 
-**Addresses and sharing.** A location is `universe / ring / s, u`. This can be a link.
-Opening the link generates the same place. Later it also means "join me here".
+**Addresses and sharing.** Every ring and every place has a clean URL that fully
+determines it, such as `/r/amber-hollow/tavu-mirel/4821.3,-112.8`. Opening it generates
+the same place. The scheme is in 07. Later the same address also means "join me here".
 
 **Travel between rings.** The universe is a set of star systems generated from the
 universe seed, each with a ring spec. Because all ring-specific behaviour is behind

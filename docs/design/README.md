@@ -12,6 +12,7 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [04-rendering.md](04-rendering.md) | How to draw something this large in WebGPU |
 | [05-architecture.md](05-architecture.md) | Code structure that leaves room for survival, multiplayer and travel |
 | [06-open-decisions.md](06-open-decisions.md) | The choices that are Paul's to make, each with a recommendation |
+| [07-world-addresses.md](07-world-addresses.md) | Clean, shareable URLs for rings and places |
 
 ## The design in one page
 

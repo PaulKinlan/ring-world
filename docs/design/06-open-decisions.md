@@ -81,3 +81,16 @@ with concept art in step 2.
 
 "Ring World" is a working title very close to Niven's. A distinct name, and our own
 terms for shadow squares and the rest, should be chosen before anything is public.
+
+## D10. URL details and keeping links working
+
+The URL scheme is proposed in 07. Two things to decide:
+
+1. **Place names or numbers.** Sectors named with two generated words
+   (`/r/amber-hollow/tavu-mirel/4821.3,-112.8`), or plain coordinates
+   (`/r/amber-hollow/@604214821.3,-112.8`). **Recommendation:** named sectors; they are
+   shorter, sayable, and give places an identity.
+2. **Promise that links never break.** Once public, every released generator version
+   must be kept loadable for ever. **Recommendation:** make the promise at public
+   release, not before, and keep the generator small and pure so old versions are cheap
+   to carry.
