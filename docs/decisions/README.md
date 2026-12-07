@@ -13,7 +13,7 @@ Only Paul moves a record to `accepted`. Open questions that are not yet records 
 | 0005 | Simulation is separate from rendering, with a local server in single player | proposed |
 | 0006 | The game is hosted on Cloudflare | accepted |
 | 0007 | The star and day/night scheme is generated per world | accepted |
-| 0008 | Worlds have clean, shareable URLs | accepted (syntax proposed) |
+| 0008 | Worlds have clean, shareable URLs | accepted |
 | 0009 | All ring sizes are in the game, as ring classes | accepted |
 | 0010 | Day and night build order: shadow squares, orbital, artificial | accepted |
 | 0011 | Plausible, then beautiful | accepted |

@@ -3,7 +3,9 @@
 Requirement from Paul (decision 0008): a clean URL syntax for world generation, so
 that people can share a link and the other person arrives in the same world.
 
-Status of the syntax below: **proposed**, for Paul to edit.
+Status: **accepted** by Paul on 2026-12-07, including named sectors and the promise
+that links keep working. Parameter names and other fine details can still change until
+public release.
 
 ## Principle: the URL is the world
 
@@ -104,7 +106,8 @@ generator would otherwise move mountains under old links. So:
 - Links made on an old version carry `gen=N` and keep loading that version.
 - Before public release there is no such promise, and links may break.
 
-This is a real maintenance commitment and is listed as open decision D10.
+Paul has accepted this commitment (decision 0008). In practice each released generator
+version gets golden tests that must pass for as long as the game exists.
 
 ## Reserved for later
 
