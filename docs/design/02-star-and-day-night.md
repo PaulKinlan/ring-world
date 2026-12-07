@@ -1,8 +1,8 @@
 # 02. The star, and day and night
 
 Where the star sits decides how the sky behaves. There are three workable schemes.
-Because rings are parameterised (see 03 and 05), the engine can support more than one,
-and different rings in the universe can use different schemes.
+All three are in the game: each ring's scheme is generated as part of its spec, so
+different rings in the universe have different skies.
 
 ## Option A: star at the centre, shadow squares (Niven style)
 
@@ -60,13 +60,25 @@ builders chose, and can be broken, flickering or different in different regions.
 | Ring sizes | Great rings only | Up to orbital scale | Small rings |
 | Rendering difficulty | Medium (plate shadows, penumbra) | Low | Low |
 
-## Recommendation
+## Decision
 
-Build the day and night system as a pluggable "light source" on the ring spec, with A
-as the flagship (it matches Paul's leaning and gives the most distinctive image), and B
-implemented second because it is cheap and is needed for any ring too small to hold a
-star. The step 3 prototype should show A and B side by side so the choice is made by
-looking. This is open decision D2.
+Decided by Paul on 2026-12-07 (decision 0007): all three schemes are valid, and which
+one a ring has is configured or generated per world. The day and night system is a
+pluggable "light source" on the ring spec.
+
+Generation rules that follow:
+
+- **Great rings** get scheme A. Their star is inside them, so there is no other way to
+  have night.
+- **Orbitals and tuned rings** get scheme B, or sometimes C.
+- **Small rings** get B or C, with C more likely the smaller and stranger the ring.
+- Within a scheme, the details vary per ring: plate count and day length for A, tilt
+  and seasons for B, the kind of light and its state of repair for C.
+- A ring may mix schemes as damage or history, for example an orbital whose builders
+  added artificial light to a region.
+
+Build order (decision 0010): shadow squares first, as the flagship; orbital second,
+with both in the step 3 prototype; artificial light with the first small ring.
 
 ## Failure as content
 

@@ -77,4 +77,4 @@ sunlight. Variety has to come from other sources, which is an opportunity.
 - The actual noise functions and erosion method (step 3 will test candidates).
 - The list of province themes and palettes (step 2, visual direction).
 - Creatures and anything alive that moves.
-- Caves and overhangs, which depend on open decision D4.
+- Caves and overhangs, and how deep the diggable soil is (see 10).

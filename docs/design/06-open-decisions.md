@@ -3,62 +3,42 @@
 These are Paul's to make. Each has a recommendation so work can continue, but none is
 locked. When one is decided it becomes a record in `../decisions/`.
 
-## D1. How big is the flagship ring?
+## D1. Which ring does a new player see first?
 
-| Option | Result |
-| --- | --- |
-| True great ring (Niven scale) | Vast beyond grasp. Ground looks flat; arch is a clean thin ribbon. |
-| Small ring (Halo scale) | Ground curls up in view; geography visible overhead. Walkable all the way round. |
-| Tuned ring | Sizes chosen for the picture: flat underfoot, wide detailed arch, tens of Earths. Cannot hold a star inside. |
-| All of them, as ring classes | The universe contains each kind. One is picked as the first you see. |
+Decided (0009): great rings, orbitals, small rings and tuned rings are all in the game
+as ring classes, generated per world. See 01.
 
-**Recommendation:** all of them as ring classes, since the engine is parameterised
-anyway. Decide the flagship by eye in the step 3 prototype, which should offer at least
-three presets. See 01.
+What remains open is which class is the first impression.
 
-## D2. Day and night
+**Recommendation:** choose by eye in the step 3 prototype, which should offer at least
+three classes to stand on.
 
-Shadow squares (A), orbital (B) or artificial (C). See 02.
+## D2. Day and night: decided
 
-**Recommendation:** A as flagship, B second, C later as a variation. Compare A and B in
-the prototype.
+All three schemes are in the game, generated per world (0007). Build order is shadow
+squares first as the flagship, orbital second, artificial light with the first small
+ring (0010). See 02.
 
-## D3. How strictly do we follow physics?
+## D3. How strictly do we follow physics: decided
 
-**Recommendation:** "plausible, then beautiful". Structure, motion and scale follow the
-formulas. Air clarity, arch brightness and colour are art-directed, and each departure
-is written down.
+"Plausible, then beautiful" (0011). Structure, motion and scale follow the formulas.
+Air clarity, arch brightness and colour are art-directed, and each departure is written down.
 
-## D4. Can the ground be changed, and how deeply?
+## D4. Digging and building: decided
 
-| Option | Result |
-| --- | --- |
-| Height field only | Best for vast views and performance. No caves or overhangs. Digging lowers the surface. |
-| Height field plus placed structures | As above, with caves, arches and ruins added as separate pieces. |
-| Full volume (voxels) near the player | Free digging and caves. Much more expensive; harder to keep distant views consistent. |
+Players can dig and build structures (decision `2026-12-07-digging-and-building`).
+Proposed approach in 10: height field far away, editable volume near the player,
+modular building parts, the ring foundation as an undiggable floor.
 
-**Recommendation:** height field plus placed structures, with terrain behind an
-interface so a volume representation can be added near the player later if survival
-needs it. This matters most for the survival phase, so Paul's sense of how important
-digging and caves are would help now.
+## D5. Rendering engine: prototype decided, engine still to choose
 
-## D5. Rendering engine
+The step 3 prototype is built on raw WebGPU (0012). The engine is chosen after it.
+Leaning towards Three.js as the host for models, animation and UI, with sky and terrain
+as our own shaders. Babylon.js and staying fully custom remain possible.
 
-| Option | Result |
-| --- | --- |
-| Three.js with its WebGPU renderer | Large ecosystem, model loading and tooling for free. Custom sky and terrain as our own shaders. Some fighting the framework at this scale. |
-| Babylon.js | Fuller game engine features built in. Heavier. Same custom work for sky and terrain. |
-| Small custom WebGPU renderer | Full control and smallest size. We write everything, including model loading and animation, later. |
+## D6. Language for world generation: decided
 
-**Recommendation:** build the step 3 prototype on raw WebGPU (it is mostly two custom
-shaders and needs no engine), then decide. Leaning towards Three.js as the host for
-models, animation and UI once the game needs them.
-
-## D6. Language for world generation
-
-TypeScript, or Rust compiled to WebAssembly.
-
-**Recommendation:** TypeScript first, kept pure so it can be ported if profiling says so.
+TypeScript first, kept pure so it can be ported (0013).
 
 ## D7. Minimum hardware
 
@@ -78,3 +58,8 @@ with concept art in step 2.
 
 "Ring World" is a working title very close to Niven's. A distinct name, and our own
 terms for shadow squares and the rest, should be chosen before anything is public.
+
+## D10. URL details and keeping links working: decided
+
+Named sectors (`/r/amber-hollow/tavu-mirel/4821.3,-112.8`), and links keep working
+once the game is public (0008). See 07.

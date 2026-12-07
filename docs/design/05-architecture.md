@@ -30,7 +30,10 @@ content   data definitions: ring classes, province themes, biomes, materials
 sim       entities and systems, fixed time step, commands in, events out
 net       the client and server message interface; in-process transport first
 render    WebGPU: sky layer, terrain layers, atmosphere, later models and effects
-app       page shell, input, settings, UI, wiring
+ui        menus, HUD and in-world panels, written in HTML and CSS
+obs       tracing, metrics, error and crash reporting (see 08); usable by every module
+collector the Cloudflare Worker that serves the game and receives telemetry
+app       page shell, input, settings, wiring
 ```
 
 Allowed dependencies point downward only: `app` and `render` may use `sim` output,
@@ -43,9 +46,10 @@ fixed seed must always hash to the same output.
 ## How each future feature lands
 
 **Survival.** The simulation uses an entity and component model. Hunger, inventory,
-crafting and building are new components, systems and content data. Building and
-digging need the terrain change path from rule 3. How deep terrain changes go depends
-on open decision D4.
+crafting and building are new components, systems and content data. Digging and
+building are decided (see 10): they use the terrain change path from rule 3, and all
+terrain access goes through a terrain service so that a place can be a height field
+or an edited volume.
 
 **Multiplayer.** Because of rules 2 to 4, clients only need the ring spec, the changes
 near them, and other players' state. A ring is far too big for one server process, so
@@ -55,14 +59,32 @@ per active region (a Durable Object), since a region with nobody in it costs not
 identical across machines (so gameplay-relevant terrain is generated on the CPU, not in
 GPU shaders, which may differ by vendor), and every place needs a stable address.
 
-**Addresses and sharing.** A location is `universe / ring / s, u`. This can be a link.
-Opening the link generates the same place. Later it also means "join me here".
+**Addresses and sharing.** Every ring and every place has a clean URL that fully
+determines it, such as `/r/amber-hollow/tavu-mirel/4821.3,-112.8`. Opening it generates
+the same place. The scheme is in 07. Later the same address also means "join me here".
 
 **Travel between rings.** The universe is a set of star systems generated from the
 universe seed, each with a ring spec. Because all ring-specific behaviour is behind
 the ring spec (rule 6), going to another ring means loading a different spec. The
 journey itself (seamless flight, or a transition) is a later design question; the
 places travel would start from are noted in 01.
+
+## UI
+
+UI is written in HTML and CSS: it is quick to iterate on, accessible, and every tool
+knows it. Where the browser supports the HTML-in-canvas API, the UI is drawn into the
+WebGPU canvas itself, which allows in-world panels, UI that sits correctly behind and
+in front of 3D objects, and effects applied to UI and scene together. Elsewhere the
+same HTML is shown as an ordinary layer over the canvas.
+
+HTML-in-canvas is experimental (a Chrome origin trial at the time of writing, with the
+API still changing), so only the `ui` module touches it, and the overlay path is the
+one that must always work.
+
+## Performance, observability and parallel work
+
+Performance budgets and the `obs` telemetry layer are in 08. The package rules that let
+many agents work at once are in 09.
 
 ## Hosting
 

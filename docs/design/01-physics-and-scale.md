@@ -62,7 +62,8 @@ underfoot (50 m of rise at 100 km), an arch 6 degrees wide overhead, 25 Earths o
 and a 5.6 hour rotation. The star cannot sit inside it, so it would use the orbital day
 and night scheme, which makes the rotation period its day length.
 
-This trade-off is open decision D1.
+Paul decided (0009) that all of these are in the game as ring classes. Which one a new
+player sees first is open decision D1.
 
 ## Walking physics
 
