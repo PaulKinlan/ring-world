@@ -3,18 +3,15 @@
 These are Paul's to make. Each has a recommendation so work can continue, but none is
 locked. When one is decided it becomes a record in `../decisions/`.
 
-## D1. How big is the flagship ring?
+## D1. Which ring does a new player see first?
 
-| Option | Result |
-| --- | --- |
-| True great ring (Niven scale) | Vast beyond grasp. Ground looks flat; arch is a clean thin ribbon. |
-| Small ring (Halo scale) | Ground curls up in view; geography visible overhead. Walkable all the way round. |
-| Tuned ring | Sizes chosen for the picture: flat underfoot, wide detailed arch, tens of Earths. Cannot hold a star inside. |
-| All of them, as ring classes | The universe contains each kind. One is picked as the first you see. |
+Decided (0009): great rings, orbitals, small rings and tuned rings are all in the game
+as ring classes, generated per world. See 01.
 
-**Recommendation:** all of them as ring classes, since the engine is parameterised
-anyway. Decide the flagship by eye in the step 3 prototype, which should offer at least
-three presets. See 01.
+What remains open is which class is the first impression.
+
+**Recommendation:** choose by eye in the step 3 prototype, which should offer at least
+three classes to stand on.
 
 ## D2. Day and night: build order
 

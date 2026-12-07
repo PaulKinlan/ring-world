@@ -1,8 +1,8 @@
 # 0004. Rings are parameterised by a RingSpec
 
-- Status: proposed
+- Status: accepted (by decisions 0007 and 0009, which require it)
 - Date: 2026-12-07
-- Decided by:
+- Decided by: Paul
 
 ## Context
 Paul leans to a Niven-style ring but wants to explore, and wants a universe of varied rings.
