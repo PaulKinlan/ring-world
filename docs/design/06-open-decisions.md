@@ -16,12 +16,15 @@ locked. When one is decided it becomes a record in `../decisions/`.
 anyway. Decide the flagship by eye in the step 3 prototype, which should offer at least
 three presets. See 01.
 
-## D2. Day and night
+## D2. Day and night: build order
 
-Shadow squares (A), orbital (B) or artificial (C). See 02.
+Decided (0007): shadow squares (A), orbital (B) and artificial light (C) are all in the
+game, generated per world. See 02.
 
-**Recommendation:** A as flagship, B second, C later as a variation. Compare A and B in
-the prototype.
+What remains open is the order of building and which a new player sees first.
+
+**Recommendation:** A and B in the step 3 prototype, since A is the most distinctive and
+B is the cheapest. C follows with the first small ring.
 
 ## D3. How strictly do we follow physics?
 

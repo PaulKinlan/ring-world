@@ -12,3 +12,4 @@ Only Paul moves a record to `accepted`. Open questions that are not yet records 
 | 0004 | Rings are parameterised by a RingSpec | proposed |
 | 0005 | Simulation is separate from rendering, with a local server in single player | proposed |
 | 0006 | The game is hosted on Cloudflare | accepted |
+| 0007 | The star and day/night scheme is generated per world | accepted |
