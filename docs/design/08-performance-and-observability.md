@@ -80,18 +80,30 @@ same collector.
 - An in-game overlay: frame time graph, per-phase and per-pass bars, chunk queues, memory, recent errors.
 - User Timing marks and measures on custom tracks, so the browser's Performance panel
   shows our spans alongside its own data.
-- A local log file: the dev server accepts the same batches production would send and
-  appends them to `.logs/` as JSON lines. This is how agents read what happened in a
-  browser run without looking at the screen.
-- The local dev server also accepts Reporting API reports, so crash and deprecation
-  reports are testable locally.
+- **The same collector, run locally.** The dev server runs the real collector Worker
+  on the local machine (Cloudflare's local runtime), and sends the same
+  `Reporting-Endpoints` header as production, pointing at itself. So in local testing
+  the browser delivers Reporting API reports (crashes, deprecations, interventions,
+  policy violations) exactly as it will in production, and `ReportingObserver` and
+  `obs` batches arrive at the same place.
+- **Stored locally in a database and a log.** The local collector writes every record
+  to a local SQLite database (the local form of D1, so the schema and queries are the
+  ones production uses) and also appends it to `.logs/` as JSON lines. People and
+  agents can query the database or read the log to see what happened in a browser run
+  without looking at the screen. Neither is committed.
+- A small local page lists recent errors, crashes and slow frames from that database.
+
+Two practical notes for local reporting: browsers batch Reporting API reports and can
+take up to a minute to deliver them (Chrome has a flag to shorten this for testing),
+and they only deliver to secure endpoints, so if `localhost` over plain HTTP is not
+accepted the dev server uses a local HTTPS certificate.
 
 **Production (Cloudflare):**
 
 - Batches are sent with `sendBeacon` to a collector route on the same Worker that serves the game.
 - The Worker sets the `Reporting-Endpoints` header to its own collector route.
 - Numeric data goes to Workers Analytics Engine for querying by build, GPU class, ring class and so on.
-- Error and crash payloads go to R2 (or D1) with their context, grouped by fingerprint.
+- Error, crash and browser report payloads go to D1 with their context, grouped by fingerprint (large attachments to R2).
 - Source maps are uploaded at deploy and never served to the public; stacks are resolved in the collector.
 - Sampling keeps cost and volume bounded: all errors, a fraction of performance sessions.
 
