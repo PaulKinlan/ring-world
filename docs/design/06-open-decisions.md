@@ -24,18 +24,11 @@ ring (0010). See 02.
 "Plausible, then beautiful" (0011). Structure, motion and scale follow the formulas.
 Air clarity, arch brightness and colour are art-directed, and each departure is written down.
 
-## D4. Can the ground be changed, and how deeply?
+## D4. Digging and building: decided
 
-| Option | Result |
-| --- | --- |
-| Height field only | Best for vast views and performance. No caves or overhangs. Digging lowers the surface. |
-| Height field plus placed structures | As above, with caves, arches and ruins added as separate pieces. |
-| Full volume (voxels) near the player | Free digging and caves. Much more expensive; harder to keep distant views consistent. |
-
-**Recommendation:** height field plus placed structures, with terrain behind an
-interface so a volume representation can be added near the player later if survival
-needs it. This matters most for the survival phase, so Paul's sense of how important
-digging and caves are would help now.
+Players can dig and build structures (decision `2026-12-07-digging-and-building`).
+Proposed approach in 10: height field far away, editable volume near the player,
+modular building parts, the ring foundation as an undiggable floor.
 
 ## D5. Rendering engine: prototype decided, engine still to choose
 

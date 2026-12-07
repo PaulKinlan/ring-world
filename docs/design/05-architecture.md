@@ -46,9 +46,10 @@ fixed seed must always hash to the same output.
 ## How each future feature lands
 
 **Survival.** The simulation uses an entity and component model. Hunger, inventory,
-crafting and building are new components, systems and content data. Building and
-digging need the terrain change path from rule 3. How deep terrain changes go depends
-on open decision D4.
+crafting and building are new components, systems and content data. Digging and
+building are decided (see 10): they use the terrain change path from rule 3, and all
+terrain access goes through a terrain service so that a place can be a height field
+or an edited volume.
 
 **Multiplayer.** Because of rules 2 to 4, clients only need the ring spec, the changes
 near them, and other players' state. A ring is far too big for one server process, so
