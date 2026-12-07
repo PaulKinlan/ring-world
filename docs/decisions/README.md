@@ -11,3 +11,4 @@ Only Paul moves a record to `accepted`. Open questions that are not yet records 
 | 0003 | Walkable experience first; survival, multiplayer and travel designed for but later | accepted |
 | 0004 | Rings are parameterised by a RingSpec | proposed |
 | 0005 | Simulation is separate from rendering, with a local server in single player | proposed |
+| 0006 | The game is hosted on Cloudflare | accepted |
