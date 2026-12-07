@@ -25,13 +25,42 @@ volume for a world of millions of Earths is impossible, and not needed.
 4. **Edited chunks stay volumes; untouched chunks never become one.** Far away, an
    edited area is drawn from a simplified mesh of its volume, so a large excavation or
    earthwork is still visible from a distance.
-5. **The ring floor is the limit.** Under some depth of soil and rock is the ring's
-   foundation material, which cannot be dug. This is true to the setting and bounds
-   how much volume data can ever exist under any point. Depth varies by place, so
-   shallow soil over bare foundation is a terrain type of its own.
+5. **You can dig all the way down to the ring itself.** Decided by Paul: there is no
+   artificial depth limit. Everything between the surface and the ring's own structure
+   can be dug. The ring structure is the only thing that cannot. See "How deep" below.
 
 Smooth terrain (as in No Man's Sky) is recommended over cubes (as in Minecraft): it
 matches the height field at the boundary, and suits the look the project is after.
+
+## How deep: down to the ring
+
+The ring's structure is not a flat plate under deep rock. As in the classic design,
+the foundation is itself sculpted: a mountain is a bulge in the foundation with rock
+laid over it, a sea is a basin. So the ground between your feet and the ring is a skin
+of varying thickness.
+
+| Place | Typical depth to the ring structure |
+| --- | --- |
+| Plains and lowlands | 50 to 300 m |
+| Sea beds | A few metres of sediment |
+| Mountains | Up to 1 to 2 km of rock in places, thin on peaks and scoured slopes |
+| Damaged or stripped land | Zero: the foundation is exposed |
+
+Figures are proposals. What this gives:
+
+- **A real bottom to reach.** Breaking through the last rock onto the ring's surface is
+  a moment: a perfectly smooth, dark, unbreakable material, the same everywhere, and
+  the first direct evidence of what the world is.
+- **Layers on the way down.** Soil, subsoil, rock, then a builders' layer just above
+  the foundation: buried conduits, drainage, machinery, sealed spaces. A reason to dig.
+- **Bounded data.** Because the depth is finite and known from the generator, the
+  volume under any place has a fixed maximum size. Deep digs only cost where someone digs.
+- **Lore and later gameplay.** The foundation cannot be broken by players. Where it has
+  been breached (see damage in 03), there is a hole into space with air draining out.
+
+Deep shafts are tall, thin volumes of edits, which the sparse per-chunk storage
+handles well. Chunks are three dimensional for edits, even though the generated world
+is a height field.
 
 ## Reference: Donkey Kong Bananza
 
@@ -83,8 +112,7 @@ Structures are not terrain. They are objects placed in the world.
 
 ## Open points
 
-- How deep is the soil, typically? Tens of metres gives mines and cellars; hundreds
-  gives real cave systems and costs more.
+- The depth figures above, and whether generated caves exist in the rock before anyone digs.
 - Do dug materials become resources (a survival question, later)?
 - Can structures be large enough to see from across a small ring? If so they need far
   level of detail too.
