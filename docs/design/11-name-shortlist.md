@@ -1,7 +1,7 @@
 # 11. Name shortlist
 
-Paul chose to shortlist new names now (D9). "Ring World" stays the working title
-until one is picked.
+**Decided: the game is called Arcward** (Paul, 2026-12-07, decision
+`2026-12-07-name-arcward`). The shortlist and checks are kept below as the record.
 
 ## What the name should do
 
@@ -30,12 +30,25 @@ a first screen only, not a trademark or domain check.
 | Spinward | An existing indie game has this name, and the word is strongly tied to Niven and to Traveller |
 | Long Arc | "The Long Arc" is an existing game |
 
-## Recommendation
+## Checks on Arcward (2026-12-07)
 
-**Horizonless.** It is the one thing every ring class has in common, it is the first
-thing a player notices, and it is distinctive enough to find and to own.
+| Check | Result |
+| --- | --- |
+| Existing game called Arcward (web search, Steam, itch.io) | None found |
+| Company or product called Arcward (web search) | None found |
+| Domains | Available: `arcward.game`, `arcward.games`, `arcward.gg`, `arcward.io`, `arcward.world`, `arcward.app`, `playarcward.com`. Taken: `arcward.com`, `arcward.dev` |
+| GitHub | A user account named `arcward` exists, so that organisation name is taken. Repository names are free under any owner |
+| Trademark registers | Not searched. No register lookup was available; a proper search (USPTO, EUIPO, UKIPO) is still to do before public launch |
 
-## Next step once chosen
+Nearby names to be aware of: Arc Raiders, Arc Games, Arcen Games. None is the same word.
 
-Full check (trademarks, domains, store names), then rename the repo, the docs and the
-URL examples.
+## Original recommendation
+
+Horizonless was recommended before Paul chose Arcward. Kept for the record:
+it is the one thing every ring class has in common.
+
+## Still to do
+
+- Trademark register search before public launch.
+- Register a domain (Paul's choice; `arcward.game` or `arcward.gg` suggested).
+- Rename the GitHub repository from `ring-world` if Paul wants.

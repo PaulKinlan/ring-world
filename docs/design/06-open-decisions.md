@@ -46,10 +46,10 @@ later (decision `2026-12-07-minimum-hardware`).
 Varies per ring, generated like ring class. The first ring is old, failing and mostly
 empty (decision `2026-12-07-tone-varies-per-ring`).
 
-## D9. Name: shortlist ready, choice open
+## D9. Name: decided
 
-Paul asked for a shortlist now. It is in 11, with a recommendation. "Ring World" stays
-the working title until he picks.
+The game is called **Arcward** (decision `2026-12-07-name-arcward`). Checks and the
+shortlist are in 11. A trademark register search is still to do before public launch.
 
 ## D10. URL details and keeping links working: decided
 

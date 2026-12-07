@@ -6,3 +6,4 @@
 - Checked by rendering in headless Chrome with software WebGL; stills saved beside the sketch. Not yet seen on a real GPU or on a phone.
 - Name checks were single web searches per name, not trademark or domain checks.
 - A design canvas artifact titled "Ring World concept sketches" was created and left empty; the sketch was published as a plain page instead because it is one animated shader.
+- Paul chose the name Arcward. Ran web, store, GitHub and domain availability checks (no trademark register search). Recorded the decision and renamed the README and sketch titles. Repository name unchanged.
