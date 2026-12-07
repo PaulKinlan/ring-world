@@ -50,9 +50,8 @@ on open decision D4.
 **Multiplayer.** Because of rules 2 to 4, clients only need the ring spec, the changes
 near them, and other players' state. A ring is far too big for one server process, so
 the world is split by region, and a player is connected to the regions near them.
-Hosting is a later choice; one option to evaluate is a small stateful server per active
-region at the edge (for example Cloudflare Durable Objects), since a region with nobody
-in it costs nothing. Two requirements start now: generation must be bit-for-bit
+Hosting is Cloudflare (decision 0006): the planned shape is one small stateful server
+per active region (a Durable Object), since a region with nobody in it costs nothing. Two requirements start now: generation must be bit-for-bit
 identical across machines (so gameplay-relevant terrain is generated on the CPU, not in
 GPU shaders, which may differ by vendor), and every place needs a stable address.
 
@@ -64,6 +63,14 @@ universe seed, each with a ring spec. Because all ring-specific behaviour is beh
 the ring spec (rule 6), going to another ring means loading a different spec. The
 journey itself (seamless flight, or a transition) is a later design question; the
 places travel would start from are noted in 01.
+
+## Hosting
+
+The game is hosted on Cloudflare (decision 0006). The client and demos are static files
+served by Workers, with a preview deployment per branch. Large assets go in R2. Later,
+multiplayer regions and saved world changes run in Durable Objects. Because server code
+runs in the Workers runtime, `core`, `worldgen` and `sim` must use only standard web
+APIs, with nothing specific to Node or to the browser page.
 
 ## Logging and records
 
