@@ -33,6 +33,27 @@ volume for a world of millions of Earths is impossible, and not needed.
 Smooth terrain (as in No Man's Sky) is recommended over cubes (as in Minecraft): it
 matches the height field at the boundary, and suits the look the project is after.
 
+## Reference: Donkey Kong Bananza
+
+Paul named this game as the feel to aim for: everything can be destroyed, and it stays
+fast. By Nintendo's own account it is built on voxels, but not drawn as stacked cubes:
+the volume data is turned into smooth, detailed surfaces, and each piece of volume
+knows its material (soft soil, hard rock, and so on), which decides how it breaks.
+That is the same family as the approach above. What to take from it:
+
+- **Materials in the volume.** Each bit of ground has a material with its own
+  hardness, look, debris and sound. Digging sand differs from breaking rock.
+- **Beautiful before it breaks.** The surface is detailed and art-directed, not a raw
+  mesh of the volume. Detail is layered on top of the smooth shape.
+- **Destruction as feedback.** Debris, dust, sound and camera response carry much of
+  the feel, and are cosmetic, so they do not need to be synchronised or saved.
+- **Bounded work per frame.** Remeshing is spread over frames and kept local to the
+  change, so a big impact never causes a stall.
+
+The difference in our case is scale: that game has authored levels of fixed size,
+while a ring is unbounded. That is why the volume here exists only near players and
+where edits have been made, with the height field everywhere else.
+
 ## Building structures
 
 Structures are not terrain. They are objects placed in the world.
