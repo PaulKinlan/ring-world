@@ -37,23 +37,15 @@ interface so a volume representation can be added near the player later if survi
 needs it. This matters most for the survival phase, so Paul's sense of how important
 digging and caves are would help now.
 
-## D5. Rendering engine
+## D5. Rendering engine: prototype decided, engine still to choose
 
-| Option | Result |
-| --- | --- |
-| Three.js with its WebGPU renderer | Large ecosystem, model loading and tooling for free. Custom sky and terrain as our own shaders. Some fighting the framework at this scale. |
-| Babylon.js | Fuller game engine features built in. Heavier. Same custom work for sky and terrain. |
-| Small custom WebGPU renderer | Full control and smallest size. We write everything, including model loading and animation, later. |
+The step 3 prototype is built on raw WebGPU (0012). The engine is chosen after it.
+Leaning towards Three.js as the host for models, animation and UI, with sky and terrain
+as our own shaders. Babylon.js and staying fully custom remain possible.
 
-**Recommendation:** build the step 3 prototype on raw WebGPU (it is mostly two custom
-shaders and needs no engine), then decide. Leaning towards Three.js as the host for
-models, animation and UI once the game needs them.
+## D6. Language for world generation: decided
 
-## D6. Language for world generation
-
-TypeScript, or Rust compiled to WebAssembly.
-
-**Recommendation:** TypeScript first, kept pure so it can be ported if profiling says so.
+TypeScript first, kept pure so it can be ported (0013).
 
 ## D7. Minimum hardware
 

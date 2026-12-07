@@ -17,3 +17,5 @@ Only Paul moves a record to `accepted`. Open questions that are not yet records 
 | 0009 | All ring sizes are in the game, as ring classes | accepted |
 | 0010 | Day and night build order: shadow squares, orbital, artificial | accepted |
 | 0011 | Plausible, then beautiful | accepted |
+| 0012 | Prototype on raw WebGPU, choose an engine afterwards | accepted |
+| 0013 | World generation is written in TypeScript first | accepted |
