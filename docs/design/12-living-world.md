@@ -71,7 +71,7 @@ The biosphere is generated from the ring spec, and physics and lore push it arou
 | Ring spec field | Effect on life |
 | --- | --- |
 | Star class | Leaf colour follows the light. Under a yellow star, greens; under a red dwarf, plants that absorb more of the spectrum and look dark, purple or near black. Plausible, then tinted for beauty (0011). |
-| Gravity | Height and build. The tallest a column can stand before buckling scales as g^(-1/3), so trees can be about 1.5 times taller at 0.3 g and about 0.87 times as tall at 1.5 g, all else equal. Low gravity gives spindly trees and long-legged, light creatures; high gravity squat ones. |
+| Gravity | Height and build. For a trunk that fails by buckling under its own weight, with the same wood (stiffness and density) and the same trunk proportions, the greatest height scales as h/h0 = (g/g0)^(-1/3). So trees can be about 1.5 times taller at 0.3 g and about 0.87 times as tall at 1.5 g. This relation should move into 01 in its own change. Low gravity gives spindly trees and long-legged, light creatures; high gravity squat ones. |
 | Day mechanism and length | Shadow squares make night fall in minutes, so plants close fast and creatures have sharp dusk routines. Orbital rings get familiar dawns. Artificial light can flicker or fail, and life near broken lights shows it. Long days favour plants that track light; short ones, plants that do not bother. |
 | Ocean fraction | How much of the tree of life is aquatic, and how much is amphibious. |
 | Age and condition | Pristine: curated, orderly, gardens. Weathered: wild but balanced. Failing: invasives, die-offs, monocultures, strange survivors. Wrecked: sparse hardy life around ruins and breaches. |
@@ -169,6 +169,10 @@ Paul is how far to go before adding authored parts (L2).
 - **Time-based, not stored:** where a herd is, what is in flower and whether a nest is
   occupied are functions of the seed and the ring's clock, so they need no saved state
   and agree for every player.
+- **Baseline and overrides:** that function is the undisturbed baseline. When a player
+  scatters or hunts a herd, the active simulation holds an override for it. Once nobody
+  is near, the herd eases back to its baseline path over a set time and the override is
+  dropped. Lasting effects, such as an animal killed, are recorded as changes.
 - **Signature behaviours for a ring:** life that reacts to the ring's strangeness, such
   as fliers that ride the shadow edge at nightfall, or plants that turn together as the
   plates pass. These are the moments to design for.
