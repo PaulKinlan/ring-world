@@ -77,8 +77,8 @@ Generation rules that follow:
 - A ring may mix schemes as damage or history, for example an orbital whose builders
   added artificial light to a region.
 
-Still open (D2): the order in which the three are built, and which one a new player
-sees first.
+Build order (decision 0010): shadow squares first, as the flagship; orbital second,
+with both in the step 3 prototype; artificial light with the first small ring.
 
 ## Failure as content
 

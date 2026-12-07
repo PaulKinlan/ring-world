@@ -13,21 +13,16 @@ What remains open is which class is the first impression.
 **Recommendation:** choose by eye in the step 3 prototype, which should offer at least
 three classes to stand on.
 
-## D2. Day and night: build order
+## D2. Day and night: decided
 
-Decided (0007): shadow squares (A), orbital (B) and artificial light (C) are all in the
-game, generated per world. See 02.
+All three schemes are in the game, generated per world (0007). Build order is shadow
+squares first as the flagship, orbital second, artificial light with the first small
+ring (0010). See 02.
 
-What remains open is the order of building and which a new player sees first.
+## D3. How strictly do we follow physics: decided
 
-**Recommendation:** A and B in the step 3 prototype, since A is the most distinctive and
-B is the cheapest. C follows with the first small ring.
-
-## D3. How strictly do we follow physics?
-
-**Recommendation:** "plausible, then beautiful". Structure, motion and scale follow the
-formulas. Air clarity, arch brightness and colour are art-directed, and each departure
-is written down.
+"Plausible, then beautiful" (0011). Structure, motion and scale follow the formulas.
+Air clarity, arch brightness and colour are art-directed, and each departure is written down.
 
 ## D4. Can the ground be changed, and how deeply?
 
