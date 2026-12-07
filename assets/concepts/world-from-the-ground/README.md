@@ -17,6 +17,7 @@ the arch sits over a landscape.
 
 Province, ring class, day and night scheme, time of day, air clarity and eye height.
 The camera drifts spinward (toward the arch) unless stopped. Drag to look, scroll to zoom.
+With the picture focused, the arrow keys look around and plus and minus zoom.
 
 ## What is physical and what is not
 
@@ -34,6 +35,11 @@ shadows, and the towers (plain blocks, 1 to 3.5 km tall). No plants, animals or 
    material contrast to stay interesting.
 2. **Orbiting-star rings get the drama cheaply:** long shadows and warm light at dusk
    do a lot of work in the mountains.
+   **But on a wide ring the star sets behind the arch, not the horizon.** With the star's
+   path tilted 12 degrees, the far side of the tuned ring covers it once it is lower than
+   about 13 degrees, so the land goes into shade before any sunset. The small ring loses
+   it below about 8 degrees; the narrow orbital keeps it to the horizon. Ring width and
+   tilt decide whether a ring has sunsets at all.
 3. **Flat land at eye height hides almost everything.** From 1.7 m on a plain the world
    is a thin strip. Height, even 50 m, changes the view completely. Province design
    should give the player rises to stand on.
@@ -50,4 +56,5 @@ shadows, and the towers (plain blocks, 1 to 3.5 km tall). No plants, animals or 
 
 Checked only in headless Chrome with software rendering. Frame rate on real hardware is
 untested; the sketch renders at 80% resolution to be safe. Water provinces can start
-with little water in view; drift forward or raise the eye height.
+with little water in view; drift forward or raise the eye height. Rim walls do not
+shade the ground in this sketch, only the far side of the ring floor does.

@@ -16,6 +16,7 @@
   main { max-width: 1200px; margin: 0 auto; padding: 0 24px 48px; }
   .stage { position: relative; background:#000; border:1px solid var(--line); border-radius: 10px; overflow: hidden; }
   canvas { display:block; width:100%; height: min(68vh, 640px); cursor: grab; touch-action: none; }
+  canvas:focus-visible { outline: 2px solid #9ad; outline-offset: -2px; }
   canvas:active { cursor: grabbing; }
   .hud { position:absolute; left:12px; top:10px; font-size:12.5px; color:#dfe6f5; text-shadow:0 1px 3px #000; pointer-events:none; max-width: 70%; }
   .hud b { font-size: 14px; }
@@ -37,11 +38,11 @@
 <body>
 <header>
   <h1>The world from the ground</h1>
-  <p>Arcward concept sketch 02. Standing on the ring floor: land, water and builder structures around you, and the ring itself above. Drag to look around, scroll to zoom. The terrain is a placeholder made of noise, not world generation.</p>
+  <p>Arcward concept sketch 02. Standing on the ring floor: land, water and builder structures around you, and the ring itself above. Drag to look around and scroll to zoom, or focus the picture and use the arrow keys and plus and minus. The terrain is a placeholder made of noise, not world generation.</p>
 </header>
 <main>
   <div class="stage">
-    <canvas id="c" aria-label="Animated landscape seen from the surface of a ring. Use the buttons below to change ring, scheme, province, view and time."></canvas>
+    <canvas id="c" tabindex="0" role="application" aria-label="Animated landscape seen from the surface of a ring. With the picture focused, arrow keys look around and plus and minus zoom. Use the buttons below to change ring, scheme, province, view and time."></canvas>
     <div class="hud" id="hud"></div>
     <div id="err">This sketch needs WebGL 2, which this browser or device did not provide.</div>
   </div>
@@ -164,12 +165,13 @@ vec3 surfaceColor(float phi, float z, float distM, float foot, float lit){
 float starsField(vec3 d){
   vec3 p = d*220.0; vec3 i = floor(p); vec3 f = fract(p) - 0.5;
   float h = fract(sin(dot(i, vec3(12.9898,78.233,37.719)))*43758.5453);
-  float s = step(0.9965, h)*smoothstep(0.35, 0.0, length(f));
+  float s = step(0.9965, h)*(1.0 - smoothstep(0.0, 0.35, length(f)));
   return s*(0.4 + 6.0*fract(h*91.7));
 }
 
 uniform vec3 uCam;        // camera position in local metres (x spinward, y up, z across)
 uniform float uAirM;      // air shell thickness in metres
+uniform vec2 uTowerO;     // where the tower group starts: the camera's starting point
 uniform float uAmp, uSeaBias, uSnow, uPylons, uGlow, uRough, uWalk;
 uniform vec3 cGround, cVeg, cRock, cWater, cAccent;
 
@@ -277,7 +279,7 @@ vec3 farScene(vec3 d, float pixAng, float eh){
 
   vec3 zen = vec3(0.16,0.36,0.86), hor = vec3(0.72,0.82,0.95);
   float warm = 0.0;
-  if (uScheme == 1){ vec3 s = sunDirB(); warm = smoothstep(0.30, 0.0, s.y)*smoothstep(-0.15, 0.02, s.y); }
+  if (uScheme == 1){ vec3 s = sunDirB(); warm = (1.0 - smoothstep(0.0, 0.30, s.y))*smoothstep(-0.15, 0.02, s.y); }
   if (uScheme == 0){ warm = L0*(1.0 - L0)*2.4; }
   vec3 skyCol = mix(zen, hor, 1.0 - exp(-tau1*1.2));
   skyCol = mix(skyCol, vec3(1.0,0.55,0.28), warm*(1.0 - exp(-tau1*0.6))*0.8);
@@ -301,7 +303,7 @@ float terrainH(vec2 p, float foot){
     if (fade <= 0.0) break;
     float n = vnoise(q/l + 11.0 + float(i)*7.1);
     n = mix(n, 1.0 - abs(2.0*n - 1.0), uRough);
-    sum += w*fade*n; wsum += w;
+    sum += w*fade*n; wsum += w*fade;
     q = mat2(0.8,-0.6,0.6,0.8)*q; l *= 0.5; w *= 0.5;
   }
   float f = sum/max(wsum, 1e-3);
@@ -315,7 +317,8 @@ float pylonHit(vec3 ro, vec3 rd, out vec3 nrm){
   float best = 1e9; nrm = vec3(0,1,0);
   for (int i = 0; i < 6; i++){
     float fi = float(i);
-    vec2 c = vec2(9000.0 + fi*7000.0, (hash21(vec2(fi, 3.3)) - 0.5)*26000.0) + floor(uCam.xz/60000.0)*0.0;
+    float ax = 6000.0 + fi*7000.0;                       // distance ahead of the starting point, along the drift path
+    vec2 c = uTowerO + vec2(ax, 0.2*ax + (hash21(vec2(fi, 3.3)) - 0.5)*18000.0);
     float hh = 900.0 + 2600.0*hash21(vec2(fi, 9.1));
     vec3 bmin = vec3(c.x - 90.0, -50.0, c.y - 90.0), bmax = vec3(c.x + 90.0, hh, c.y + 90.0);
     vec3 inv = 1.0/rd;
@@ -346,9 +349,12 @@ void main(){
   float skyLight = L0;
   if (uScheme == 1){
     vec3 s = sunDirB(); Ldir = normalize(s + vec3(0.0, 0.02, 0.0));
-    direct = smoothstep(-0.01, 0.04, s.y)*step(0.5, L0 + 0.5*step(0.0, s.y));
-    direct = smoothstep(-0.01, 0.04, s.y);
-    warm = smoothstep(0.30, 0.0, s.y)*smoothstep(-0.15, 0.02, s.y);
+    // the far side of the ring can stand between us and the star (same test as lightAt, without its slow ramp)
+    float ct = cos(uTilt);
+    float zz = 2.0*max(s.y, 0.0)/(ct*ct)*sin(uTilt);
+    float open = smoothstep(uW*0.5, uW*0.5*1.15 + 1e-6, abs(zz));
+    direct = smoothstep(-0.01, 0.04, s.y)*open;
+    warm = (1.0 - smoothstep(0.0, 0.30, s.y))*smoothstep(-0.15, 0.02, s.y);
     skyLight = max(L0, 0.35*smoothstep(-0.12, 0.05, s.y));
   } else if (uScheme == 0){ warm = L0*(1.0 - L0)*2.4; }
   vec3 sunCol = mix(uStarCol, vec3(1.0, 0.55, 0.28), warm*0.7);
@@ -412,10 +418,10 @@ void main(){
       float ptch = fractal(p.xz, 1800.0, max(foot, 3.0), 71.0);
       float fine = fractal(p.xz, 30.0, max(foot, 0.05), 13.0);
       alb = mix(cGround, cVeg, smoothstep(0.42, 0.60, ptch)*smoothstep(0.02, 0.10, rel));
-      alb = mix(alb, cGround*1.15, smoothstep(0.03, 0.0, rel)*0.7);                    // shore
+      alb = mix(alb, cGround*1.15, (1.0 - smoothstep(0.0, 0.03, rel))*0.7);                    // shore
       alb = mix(alb, cRock, smoothstep(0.22, 0.45, slope));
       alb = mix(alb, vec3(0.92,0.94,0.97), uSnow*smoothstep(0.55, 0.75, rel - slope*0.6));
-      float acc = smoothstep(0.72, 0.80, fractal(p.xz + 900.0, 260.0, max(foot, 1.0), 5.0))*smoothstep(0.3, 0.1, slope);
+      float acc = smoothstep(0.72, 0.80, fractal(p.xz + 900.0, 260.0, max(foot, 1.0), 5.0))*(1.0 - smoothstep(0.1, 0.3, slope));
       alb = mix(alb, cAccent, acc*0.55);
       float mid = fractal(p.xz + 300.0, 240.0, max(foot, 0.5), 23.0);
       alb = mix(alb, mix(cVeg, cGround, 0.5)*0.85, smoothstep(0.45, 0.62, mid)*0.6*(1.0 - smoothstep(0.22, 0.45, slope)));
@@ -479,7 +485,7 @@ void main(){
     { id:'coast', name:'Machine coast', c:['#9a9488','#5a7a5a','#2e3238','#2a6a8a','#ffcc33'], amp:420, sea:0.05, snow:0, pyl:1, glow:1, rough:0.4,
       note:'Builder works at the surface along a sea: pylons and sea walls. The towers carry lights at night.' }
   ];
-  var state = { p:PRESETS[0], prov:PROVS[0], scheme:0, yaw:0, pitch:0.10, fov:75, time:0.0, playing:true, haze:0.10, alt:0.2, walk:true, dist:0 };
+  var state = { p:PRESETS[0], prov:PROVS[0], scheme:0, yaw:0, pitch:0.10, fov:75, time:0.0, playing:true, haze:0.10, alt:0.2, walk:true, dist:0, start:0 };
   var AIR = 30000;
 
   function compile(type, src){ var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -494,7 +500,7 @@ void main(){
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   var U = {}; ['uRes','uYaw','uPitch','uTanH','uTime','uW','uAir','uEh','uRm','uWall','uScheme','uStarAng','uHaze','uTilt','uStarCol','uOcean',
-    'uCam','uAirM','uAmp','uSeaBias','uSnow','uPylons','uGlow','uRough','uWalk','cGround','cVeg','cRock','cWater','cAccent']
+    'uCam','uTowerO','uAirM','uAmp','uSeaBias','uSnow','uPylons','uGlow','uRough','uWalk','cGround','cVeg','cRock','cWater','cAccent']
     .forEach(function(n){ U[n] = gl.getUniformLocation(prog, n); });
 
   // CPU copy of the terrain height, to keep the camera on the ground
@@ -524,6 +530,7 @@ void main(){
   function eyeHeight(){ return 1.7 * Math.pow(600, state.alt); } // 1.7 m to about 1 km
 
   function mkButtons(el, items, onPick){
+    var had = Array.prototype.indexOf.call(el.children, document.activeElement);   // keep keyboard focus across the rebuild
     el.innerHTML = '';
     items.forEach(function(it, i){
       var b = document.createElement('button'); b.type = 'button'; b.textContent = it.label;
@@ -532,10 +539,11 @@ void main(){
       b.addEventListener('click', function(){ onPick(i); });
       el.appendChild(b);
     });
+    if (had >= 0 && el.children[had]) el.children[had].focus();
   }
   function renderUI(){
-    mkButtons(document.getElementById('provs'), PROVS.map(function(p){ return { label:p.name, pressed:p === state.prov }; }), function(i){ state.prov = PROVS[i]; state.dist = findStart(); renderUI(); });
-    mkButtons(document.getElementById('presets'), PRESETS.map(function(p){ return { label:p.name, pressed:p === state.p }; }), function(i){ state.p = PRESETS[i]; state.scheme = state.p.schemes[0]; state.dist = findStart(); renderUI(); });
+    mkButtons(document.getElementById('provs'), PROVS.map(function(p){ return { label:p.name, pressed:p === state.prov }; }), function(i){ state.prov = PROVS[i]; state.start = state.dist = findStart(); renderUI(); });
+    mkButtons(document.getElementById('presets'), PRESETS.map(function(p){ return { label:p.name, pressed:p === state.p }; }), function(i){ state.p = PRESETS[i]; state.scheme = state.p.schemes[0]; state.start = state.dist = findStart(); renderUI(); });
     mkButtons(document.getElementById('schemes'), SCHEMES.map(function(s, i){ return { label:s, pressed:i === state.scheme, disabled:state.p.schemes.indexOf(i) < 0 }; }), function(i){ state.scheme = i; renderUI(); });
     document.getElementById('note').innerHTML = '<p><b>' + state.prov.name + '.</b> ' + state.prov.note + '</p>';
   }
@@ -548,6 +556,15 @@ void main(){
   canvas.addEventListener('pointerup', function(){ drag = null; });
   canvas.addEventListener('pointercancel', function(){ drag = null; });
   canvas.addEventListener('wheel', function(e){ e.preventDefault(); state.fov = Math.max(3, Math.min(110, state.fov*Math.exp(e.deltaY*0.001))); }, { passive:false });
+  function zoom(f){ state.fov = Math.max(3, Math.min(110, state.fov*f)); }
+  canvas.addEventListener('keydown', function(e){
+    var k = state.fov*Math.PI/180*0.06, used = true;
+    if (e.key === 'ArrowLeft') state.yaw -= k; else if (e.key === 'ArrowRight') state.yaw += k;
+    else if (e.key === 'ArrowUp') state.pitch = Math.min(1.55, state.pitch + k); else if (e.key === 'ArrowDown') state.pitch = Math.max(-1.2, state.pitch - k);
+    else if (e.key === '+' || e.key === '=') zoom(1/1.15); else if (e.key === '-' || e.key === '_') zoom(1.15);
+    else used = false;
+    if (used) e.preventDefault();
+  });
   var timeEl = document.getElementById('time'), playEl = document.getElementById('play'), walkEl = document.getElementById('walk');
   function setPlay(v){ state.playing = v; playEl.setAttribute('aria-pressed', v ? 'true':'false'); playEl.textContent = v ? 'Playing' : 'Paused'; }
   function setWalk(v){ state.walk = v; walkEl.setAttribute('aria-pressed', v ? 'true':'false'); walkEl.textContent = v ? 'Drifting forward' : 'Standing still'; }
@@ -565,7 +582,8 @@ void main(){
   if (q.get('scheme') !== null) state.scheme = parseInt(q.get('scheme'), 10);
   if (q.get('t') !== null) { state.time = parseFloat(q.get('t')); setPlay(false); timeEl.value = state.time; }
   ['pitch','yaw','fov','alt','haze','dist'].forEach(function(k){ if (q.get(k) !== null) state[k] = parseFloat(q.get(k)); });
-  if (q.get('dist') === null) state.dist = findStart();
+  state.start = findStart();
+  if (q.get('dist') === null) state.dist = state.start;
   if (q.get('still') !== null) setWalk(false);
   renderUI();
 
@@ -590,7 +608,7 @@ void main(){
     gl.uniform1i(U.uScheme, state.scheme); gl.uniform1f(U.uStarAng, p.starAng);
     gl.uniform1f(U.uHaze, state.haze); gl.uniform1f(U.uTilt, 0.21);
     gl.uniform3f(U.uStarCol, 1.0, 0.96, 0.88); gl.uniform1f(U.uOcean, p.ocean);
-    gl.uniform3f(U.uCam, cx, gy, cz); gl.uniform1f(U.uAirM, AIR);
+    gl.uniform3f(U.uCam, cx, gy, cz); gl.uniform2f(U.uTowerO, state.start, state.start*0.2); gl.uniform1f(U.uAirM, AIR);
     gl.uniform1f(U.uAmp, pr.amp); gl.uniform1f(U.uSeaBias, pr.sea); gl.uniform1f(U.uSnow, pr.snow);
     gl.uniform1f(U.uPylons, pr.pyl); gl.uniform1f(U.uGlow, pr.glow); gl.uniform1f(U.uRough, pr.rough); gl.uniform1f(U.uWalk, state.dist);
     gl.uniform3fv(U.cGround, hex(pr.c[0])); gl.uniform3fv(U.cVeg, hex(pr.c[1])); gl.uniform3fv(U.cRock, hex(pr.c[2]));
