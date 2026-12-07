@@ -16,6 +16,7 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [08-performance-and-observability.md](08-performance-and-observability.md) | Performance budgets, tracing, error and crash reporting, local and on Cloudflare |
 | [09-parallel-development.md](09-parallel-development.md) | Structure so many agents can work at once with fast checks and no merge pain |
 | [10-digging-and-building.md](10-digging-and-building.md) | Editable terrain and player-built structures |
+| [11-name-shortlist.md](11-name-shortlist.md) | Candidate names for the game, with first availability checks |
 
 ## The design in one page
 

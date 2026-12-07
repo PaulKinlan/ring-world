@@ -1,4 +1,6 @@
-# Ring World
+# Arcward
+
+*Arcward: the direction toward the arch. Working title until 2026-12-07 was "Ring World"; the repository is still named `ring-world`.*
 
 A walkable, procedurally generated ringworld in the browser, built on WebGPU.
 Every ring is unique, and rings live in a shared universe. The first goal is to make

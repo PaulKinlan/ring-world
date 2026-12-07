@@ -3,15 +3,11 @@
 These are Paul's to make. Each has a recommendation so work can continue, but none is
 locked. When one is decided it becomes a record in `../decisions/`.
 
-## D1. Which ring does a new player see first?
+## D1. Which ring does a new player see first: deferred on purpose
 
-Decided (0009): great rings, orbitals, small rings and tuned rings are all in the game
-as ring classes, generated per world. See 01.
-
-What remains open is which class is the first impression.
-
-**Recommendation:** choose by eye in the step 3 prototype, which should offer at least
-three classes to stand on.
+All classes are in the game (0009). Paul will choose the first impression by eye in the
+step 3 prototype (decision `2026-12-07-first-ring-by-eye`). Concept sketch 01 in
+`assets/concepts/sky-from-the-ground/` is the first input.
 
 ## D2. Day and night: decided
 
@@ -40,24 +36,20 @@ as our own shaders. Babylon.js and staying fully custom remain possible.
 
 TypeScript first, kept pure so it can be ported (0013).
 
-## D7. Minimum hardware
+## D7. Minimum hardware: decided
 
-**Recommendation:** laptops with integrated GPUs at reduced quality; desktop GPUs for
-full quality; no mobile target yet. WebGPU only, no WebGL fallback.
+Laptops with integrated GPUs at reduced quality, desktop GPUs at full quality, mobile
+later (decision `2026-12-07-minimum-hardware`).
 
-## D8. Tone and setting
+## D8. Tone and setting: decided
 
-Is the ring abandoned, inhabited, or failing? Is it lonely and quiet, or busy? Who
-built it? This drives step 2 (visual direction) more than step 1.
+Varies per ring, generated like ring class. The first ring is old, failing and mostly
+empty (decision `2026-12-07-tone-varies-per-ring`).
 
-**Recommendation:** an old ring, partly failing, mostly empty of its builders, so that
-ruins, damage and mystery supply variety and later survival pressure. To be explored
-with concept art in step 2.
+## D9. Name: decided
 
-## D9. Names
-
-"Ring World" is a working title very close to Niven's. A distinct name, and our own
-terms for shadow squares and the rest, should be chosen before anything is public.
+The game is called **Arcward** (decision `2026-12-07-name-arcward`). Checks and the
+shortlist are in 11. A trademark register search is still to do before public launch.
 
 ## D10. URL details and keeping links working: decided
 
