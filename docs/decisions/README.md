@@ -1,0 +1,13 @@
+# Decisions
+
+One file per decision. Status is one of `proposed`, `accepted`, `superseded`.
+Only Paul moves a record to `accepted`. Open questions that are not yet records are in
+`../design/06-open-decisions.md`.
+
+| No. | Title | Status |
+| --- | --- | --- |
+| 0001 | This repo is the shared home for the project | accepted |
+| 0002 | WebGPU is the rendering technology | accepted |
+| 0003 | Walkable experience first; survival, multiplayer and travel designed for but later | accepted |
+| 0004 | Rings are parameterised by a RingSpec | proposed |
+| 0005 | Simulation is separate from rendering, with a local server in single player | proposed |
