@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ring World concept sketch: the sky from the ground</title>
+<meta name="claude:search" content="An animated concept sketch for a ringworld game showing what the sky looks like when you stand on the inner surface of a ring. Pick a ring size and a day and night scheme, drag to look around, and scrub the time of day to watch the arch, the star and the shadow sweep. A dark full-width 3D view with a small control panel and colour palettes below. Also called a ringworld sky viewer or megastructure visualiser.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --bg:#0b0d12; --panel:#141821; --line:#262c3a; --text:#e6e9f0; --dim:#98a1b3; --accent:#7fb4ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 20px 24px 8px; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; }
+  h2 { font-size: 17px; margin: 28px 0 8px; }
+  p { margin: 0 0 10px; color: var(--dim); max-width: 75ch; }
+  main { max-width: 1200px; margin: 0 auto; padding: 0 24px 48px; }
+  .stage { position: relative; background:#000; border:1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  canvas { display:block; width:100%; height: min(68vh, 640px); cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  .hud { position:absolute; left:12px; top:10px; font-size:12.5px; color:#dfe6f5; text-shadow:0 1px 3px #000; pointer-events:none; max-width: 60%; }
+  .hud b { font-size: 14px; }
+  .controls { display:flex; flex-wrap:wrap; gap: 14px 22px; padding: 14px 0 0; align-items: flex-end; }
+  .group { display:flex; flex-direction:column; gap:6px; min-width: 0; }
+  .group > span { font-size:12px; color:var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; }
+  button { font: inherit; color: var(--text); background: var(--panel); border:1px solid var(--line); border-radius: 7px; padding: 8px 12px; min-height: 40px; cursor:pointer; }
+  button:hover { border-color:#3a4358; }
+  button[aria-pressed="true"] { background:#1d2a44; border-color: var(--accent); color:#fff; }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+  input[type=range] { width: 220px; max-width: 60vw; accent-color: var(--accent); height: 28px; }
+  .facts { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-top:16px; }
+  .fact { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .fact small { color:var(--dim); display:block; font-size:12px; }
+  .fact strong { font-size:16px; font-weight:600; }
+  .note { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-top:16px; }
+  .note p { margin:0 0 6px; color:var(--text); }
+  .note p:last-child { margin:0; }
+  .pal { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:12px; }
+  .palcard { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .palcard h3 { margin:0 0 2px; font-size:14.5px; }
+  .palcard p { font-size:13px; margin:0 0 8px; }
+  .sw { display:flex; height:44px; border-radius:6px; overflow:hidden; border:1px solid #0006; }
+  .sw i { flex:1; }
+  .hex { display:flex; font: 11px ui-monospace, Menlo, monospace; color:var(--dim); margin-top:4px; }
+  .hex span { flex:1; text-align:center; }
+  #err { padding: 40px; color:#ffb4a8; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>The sky from the ground</h1>
+  <p>Concept sketch 01. What you would see standing on the inside of a ring, for each ring class and each day and night scheme in the design. The geometry is computed from the formulas in the design doc, not painted. Drag to look around, scroll to zoom.</p>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="c" aria-label="Animated view of the sky from the surface of a ring. Use the buttons below to change ring, scheme, view and time."></canvas>
+    <div class="hud" id="hud"></div>
+    <div id="err">This sketch needs WebGL 2, which this browser or device did not provide.</div>
+  </div>
+
+  <div class="controls">
+    <div class="group"><span>Ring class</span><div class="row" id="presets"></div></div>
+    <div class="group"><span>Day and night</span><div class="row" id="schemes"></div></div>
+    <div class="group"><span>Look</span><div class="row" id="views"></div></div>
+  </div>
+  <div class="controls">
+    <div class="group"><span id="tlabel">Time of day</span><div class="row"><input id="time" type="range" min="0" max="1" step="0.001" value="0" aria-labelledby="tlabel"><button id="play" aria-pressed="true">Playing</button></div></div>
+    <div class="group"><span id="hlabel">Air clarity</span><input id="haze" type="range" min="0.02" max="0.6" step="0.01" value="0.14" aria-labelledby="hlabel"></div>
+    <div class="group"><span id="alabel">Eye height</span><input id="alt" type="range" min="0" max="1" step="0.001" value="0.55" aria-labelledby="alabel"></div>
+  </div>
+
+  <div class="facts" id="facts"></div>
+
+  <div class="note" id="note"></div>
+
+  <h2>What is physical and what is art-directed</h2>
+  <p>Physical: the shape, size and position of the arch, the rim walls, the star's size in the sky, where day and night fall on the ring, the shadow plates and when they cover the star, how much air you look through in each direction.</p>
+  <p>Art-directed: all colours, the land and sea pattern (a placeholder fractal, not real world generation), cloud cover, the strength of haze (the Air clarity slider), star glare and exposure. The ground under your feet is a flat placeholder.</p>
+
+  <h2>Star palettes</h2>
+  <p>The star sets the colour of light, and so the mood of the whole ring. First proposals.</p>
+  <div class="pal" id="starpal"></div>
+
+  <h2>Province palettes</h2>
+  <p>A province is a continent-sized region with its own theme. These are starting points for discussion, written as ground, vegetation, rock, water and accent.</p>
+  <div class="pal" id="provpal"></div>
+</main>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+out vec4 outColor;
+uniform vec2 uRes;
+uniform float uYaw, uPitch, uTanH;
+uniform float uTime;      // in days; 0 = local noon
+uniform float uW;         // ring width / radius
+uniform float uAir;       // air shell thickness / radius
+uniform float uEh;        // eye height / radius
+uniform float uRm;        // radius in metres
+uniform float uWall;      // rim wall height / radius
+uniform int   uScheme;    // 0 shadow plates, 1 orbital, 2 artificial
+uniform float uStarAng;   // star angular radius (radians)
+uniform float uHaze;      // vertical optical depth
+uniform float uTilt;      // orbital scheme tilt
+uniform vec3  uStarCol;
+uniform float uOcean;
+
+const float PI = 3.14159265;
+const float N_PLATES = 20.0;
+const float NIGHT_F = 0.45;
+const float RS = 0.30;    // plate ring radius / ring radius
+
+float hash21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+  float a = hash21(i), b = hash21(i+vec2(1,0)), c = hash21(i+vec2(0,1)), d = hash21(i+vec2(1,1));
+  return mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
+}
+// Band-limited fractal: wavelengths from lmax down to the pixel footprint.
+float fractal(vec2 pm, float lmax, float foot, float seed){
+  float sum = 0.0, wsum = 0.0, l = lmax, w = 1.0;
+  for (int i = 0; i < 30; i++){
+    float fade = clamp(l/(foot*3.0) - 1.0, 0.0, 1.0);
+    if (fade <= 0.0) break;
+    sum += w*fade*vnoise(pm/l + seed + float(i)*17.3);
+    pm = mat2(0.8,-0.6,0.6,0.8)*pm;
+    wsum += w*fade;
+    l *= 0.5; w *= 0.72;
+  }
+  return wsum > 0.0 ? sum/wsum : 0.5;
+}
+
+// Light arriving at a ring point (phi along, z across in radius units). 0 night, 1 day.
+float lightAt(float phi, float z){
+  if (uScheme == 0){
+    float c = abs(fract(phi*N_PLATES/(2.0*PI) - uTime) - 0.5);
+    float pw = 0.07;
+    return smoothstep(NIGHT_F*0.5 - pw*0.5, NIGHT_F*0.5 + pw*0.5, c);
+  } else if (uScheme == 1){
+    float a = 2.0*PI*uTime;
+    float ct = cos(uTilt), st = sin(uTilt);
+    float ndl = ct*cos(phi + a);
+    float t = 2.0*ndl/(ct*ct);
+    float zz = z + t*st;
+    float open = smoothstep(uW*0.5, uW*0.5*1.15 + 1e-6, abs(zz));
+    return smoothstep(0.0, 0.10, ndl)*open;
+  }
+  return smoothstep(-0.25, 0.25, cos(2.0*PI*uTime));
+}
+
+vec3 sunDirB(){ float a = 2.0*PI*uTime; return vec3(cos(uTilt)*sin(a), cos(uTilt)*cos(a), sin(uTilt)); }
+
+vec3 surfaceColor(float phi, float z, float distM, float foot, float lit){
+  vec2 pm = vec2(phi, z)*uRm;
+  float lmax = min(uW*uRm*0.45, 4.0e8);
+  float h = fractal(pm, lmax, foot, 3.1);
+  float nearLand = exp(-distM/30000.0);
+  float sea = mix(0.30, 0.62, uOcean);
+  h = mix(h, max(h, sea + 0.06), nearLand);
+  float dry = fractal(pm, lmax*0.7, foot, 91.7);
+  vec3 col;
+  if (h < sea){
+    float d = (sea - h)/sea;
+    col = mix(vec3(0.10,0.42,0.50), vec3(0.02,0.10,0.26), smoothstep(0.0, 0.25, d));
+  } else {
+    float e = (h - sea)/(1.0 - sea);
+    vec3 lush = mix(vec3(0.20,0.42,0.16), vec3(0.10,0.28,0.12), smoothstep(0.1,0.5,e));
+    vec3 arid = mix(vec3(0.66,0.56,0.36), vec3(0.50,0.36,0.24), smoothstep(0.1,0.5,e));
+    col = mix(lush, arid, smoothstep(0.42, 0.62, dry));
+    col = mix(vec3(0.74,0.70,0.56), col, smoothstep(0.0, 0.035, e));
+    col = mix(col, vec3(0.42,0.40,0.40), smoothstep(0.50, 0.70, e));
+    col = mix(col, vec3(0.93,0.95,0.98), smoothstep(0.74, 0.86, e));
+  }
+  float det = fractal(pm, 3000.0, foot, 7.7);
+  col *= 0.82 + 0.36*det;
+  float far = smoothstep(20000.0, 400000.0, distM);
+  float cl = fractal(pm + 5.0e5, min(lmax*0.5, 6.0e7), max(foot, 600.0), 44.4);
+  float cloud = smoothstep(0.55, 0.72, cl)*far;
+  col = mix(col, vec3(0.96), cloud*0.8);
+  vec3 lightCol = uStarCol*lit + vec3(0.012,0.016,0.03);
+  return col*lightCol;
+}
+
+float starsField(vec3 d){
+  vec3 p = d*220.0; vec3 i = floor(p); vec3 f = fract(p) - 0.5;
+  float h = fract(sin(dot(i, vec3(12.9898,78.233,37.719)))*43758.5453);
+  float s = step(0.9965, h)*smoothstep(0.35, 0.0, length(f));
+  return s*(0.4 + 6.0*fract(h*91.7));
+}
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy*2.0 - uRes)/uRes.y;
+  float cy = cos(uYaw), sy = sin(uYaw), cp = cos(uPitch), sp = sin(uPitch);
+  vec3 f = vec3(cp*cy, sp, cp*sy);
+  vec3 r = vec3(-sy, 0.0, cy);
+  vec3 u = cross(r, f);
+  vec3 d = normalize(f + (r*uv.x + u*uv.y)*uTanH);
+  float pixAng = 2.0*uTanH/uRes.y;
+
+  float eh = uEh;
+  float a = d.x*d.x + d.y*d.y;
+  float b = (1.0 - eh)*d.y;
+  float c = 2.0*eh - eh*eh;
+  float sq = sqrt(max(b*b + a*c, 0.0));
+  float tRing = 1e9;
+  if (a > 1e-12) tRing = d.y > 0.0 ? (b + sq)/a : c/max(sq - b, 1e-30);
+  float zHit = tRing*d.z;
+  bool hitRing = abs(zHit) <= uW*0.5;
+
+  // rim walls
+  float tWall = abs(d.z) > 1e-9 ? (uW*0.5)/abs(d.z) : 1e9;
+  bool hitWall = false; float wallH = 0.0;
+  if (tWall < tRing){
+    vec2 q = vec2(tWall*d.x, -(1.0 - eh) + tWall*d.y);
+    wallH = 1.0 - length(q);
+    hitWall = wallH < uWall;
+  }
+  float tEnd = hitWall ? tWall : (hitRing ? tRing : 1e9);
+  bool hitAny = hitWall || hitRing;
+
+  // air path: inside the shell of thickness uAir above the floor
+  float cc = (uAir - eh)*(2.0 - uAir - eh);
+  float disc = b*b - a*cc;
+  float L1, L2 = 0.0;
+  if (d.y <= 0.0 || disc <= 0.0){
+    L1 = min(tEnd, tWall);
+  } else {
+    float sd = sqrt(disc);
+    float t1 = cc/(b + sd);
+    float t2 = (b + sd)/a;
+    L1 = min(t1, tEnd);
+    if (hitAny && tEnd > t2) L2 = tEnd - t2;
+  }
+  float tau1 = uHaze*L1/uAir, tau2 = uHaze*L2/uAir;
+  float T1 = exp(-tau1), T2 = exp(-tau2);
+
+  float L0 = lightAt(0.0, 0.0);
+  vec3 col = vec3(0.0);
+  float farLit = 0.0;
+
+  if (hitWall){
+    float phiW = atan(tWall*d.x, (1.0 - eh) - tWall*d.y);
+    farLit = lightAt(phiW, 0.0);
+    float band = 0.5 + 0.5*vnoise(vec2(phiW*uRm/ max(uWall*uRm*0.6, 1.0), wallH/uWall*6.0));
+    vec3 rock = mix(vec3(0.30,0.29,0.31), vec3(0.46,0.43,0.40), band);
+    rock = mix(rock, vec3(0.9), smoothstep(0.55, 0.9, wallH/uWall)*0.5);
+    col = rock*(uStarCol*farLit*0.8 + vec3(0.012,0.016,0.03));
+  } else if (hitRing){
+    float x = tRing*d.x, y = -(1.0 - eh) + tRing*d.y;
+    float phi = atan(x, -y);
+    float distM = tRing*uRm;
+    farLit = lightAt(phi, zHit);
+    col = surfaceColor(phi, zHit, distM, distM*pixAng, farLit);
+  } else {
+    col = vec3(starsField(d))*vec3(0.9,0.95,1.0);
+  }
+
+  // star, plates, sun, light line
+  float glare = 0.0; vec3 disk = vec3(0.0); float diskA = 0.0;
+  if (uScheme == 0){
+    float ang = acos(clamp(d.y, -1.0, 1.0));
+    float plate = 0.0;
+    float dp = b*b - a*((1.0-eh)*(1.0-eh) - RS*RS);
+    if (d.y > 0.0 && dp > 0.0){
+      float tp = (b - sqrt(dp))/a;
+      vec3 pp = vec3(tp*d.x, -(1.0-eh) + tp*d.y, tp*d.z);
+      float th = atan(pp.x, -pp.y);
+      float cph = abs(fract(th*N_PLATES/(2.0*PI) - uTime) - 0.5);
+      float zp = uW*0.5*RS + 1.6*uStarAng*(1.0 - RS);
+      float aa = pixAng*1.5;
+      plate = (1.0 - smoothstep(NIGHT_F*0.5 - 0.004, NIGHT_F*0.5 + 0.004, cph))*(1.0 - smoothstep(zp - aa, zp + aa, abs(pp.z)));
+    }
+    col *= 1.0 - plate*0.97;
+    float sd = 1.0 - smoothstep(uStarAng - pixAng, uStarAng + pixAng, ang);
+    diskA = sd*(1.0 - plate);
+    disk = uStarCol*40.0;
+    glare = (exp(-ang*ang/(uStarAng*uStarAng*30.0))*2.0 + 0.012/(ang + 0.012))*L0 + 0.004/(ang + 0.01)*(1.0 - L0);
+  } else if (uScheme == 1){
+    vec3 s = sunDirB();
+    float ang = acos(clamp(dot(d, s), -1.0, 1.0));
+    float vis = hitAny ? 0.0 : 1.0;
+    diskA = (1.0 - smoothstep(uStarAng - pixAng, uStarAng + pixAng, ang))*vis;
+    disk = uStarCol*40.0;
+    float sunUp = smoothstep(-0.02, 0.05, s.y);
+    glare = (exp(-ang*ang/(uStarAng*uStarAng*30.0))*2.0 + 0.012/(ang + 0.012))*max(L0, 0.15*sunUp)*(hitAny ? 0.35 : 1.0);
+  } else {
+    float g = lightAt(0.0, 0.0);
+    if (d.y > 0.0 && a > 1e-9){
+      float dist = (1.0 - eh)*abs(d.x)/sqrt(a);
+      float core = exp(-pow(dist/0.006, 2.0));
+      diskA = core*(0.15 + 0.85*g);
+      disk = uStarCol*(4.0 + 30.0*g);
+      glare = exp(-dist/0.05)*0.5*g;
+    }
+  }
+  col = mix(col, disk, diskA);
+
+  // air between the far hit and space, then the air around the viewer
+  vec3 farAir = vec3(0.30,0.52,0.95)*uStarCol*farLit;
+  col = col*T2 + farAir*(1.0 - exp(-tau2*4.0))*0.5;
+
+  vec3 zen = vec3(0.16,0.36,0.86), hor = vec3(0.72,0.82,0.95);
+  float warm = 0.0;
+  if (uScheme == 1){ vec3 s = sunDirB(); warm = smoothstep(0.30, 0.0, s.y)*smoothstep(-0.15, 0.02, s.y); }
+  if (uScheme == 0){ warm = L0*(1.0 - L0)*2.4; }
+  vec3 skyCol = mix(zen, hor, 1.0 - exp(-tau1*1.2));
+  skyCol = mix(skyCol, vec3(1.0,0.55,0.28), warm*(1.0 - exp(-tau1*0.6))*0.8);
+  float skyLight = uScheme == 1 ? max(L0, 0.35*smoothstep(-0.12, 0.05, sunDirB().y)) : L0;
+  vec3 nearAir = skyCol*uStarCol*skyLight*2.2 + vec3(0.004,0.006,0.014);
+  float S1 = 1.0 - exp(-tau1*3.0);
+  if (!hitAny) col *= 1.0 - clamp(skyLight*1.4, 0.0, 1.0);
+  col = col*T1 + nearAir*S1;
+  col += uStarCol*glare*T1*0.9;
+
+  float expo = mix(2.6, 1.0, clamp(skyLight, 0.0, 1.0));
+  col = 1.0 - exp(-col*expo);
+  col = pow(col, vec3(1.0/2.2));
+  outColor = vec4(col, 1.0);
+}
+</script>
+
+<script>
+(function(){
+  var canvas = document.getElementById('c');
+  var gl = canvas.getContext('webgl2', { antialias:false, preserveDrawingBuffer:true });
+  if (!gl) { canvas.style.display='none'; document.getElementById('err').style.display='block'; return; }
+
+  var G = 9.81;
+  var PRESETS = [
+    { id:'great', name:'Great ring', R:1.53e11, W:1.6e9, wall:1.6e6, schemes:[0], starAng:0.00455, ocean:0.5,
+      view:{yaw:0, pitch:0.42, fov:80},
+      note:['<b>Great ring, Niven scale.</b> The ground is flat to the eye. There is no horizon ahead: the land runs on until the air hides it, then the arch climbs out of the haze, tens of degrees wide at its base and thinner than the Moon overhead.',
+            'Press <b>Straight up</b> and scrub time to watch a shadow plate slide over the star. Press <b>Across</b> to look for the rim wall: it is 800,000 km away and lost in the air.'] },
+    { id:'orbital', name:'Orbital', R:1.855e9, W:6.0e6, wall:2.0e5, schemes:[1,2], starAng:0.00465, ocean:0.55,
+      view:{yaw:0, pitch:0.30, fov:80},
+      note:['<b>Orbital, Banks scale.</b> The ring circles its star like a planet, so the star rises and sets and one rotation is one day. The arch is a hairline, but at night the far side is in daylight and shines.',
+            'Scrub time through dusk to see the star set along the ring and the bright ribbon take over the sky.'] },
+    { id:'tuned', name:'Tuned ring', R:1.0e8, W:2.0e7, wall:2.0e5, schemes:[1,2], starAng:0.00465, ocean:0.5,
+      view:{yaw:0, pitch:0.45, fov:85},
+      note:['<b>Tuned ring.</b> Radius and width chosen for the picture: flat underfoot, yet the arch overhead is nearly 6 degrees wide and shows seas and continents. Twenty-five Earths of land, and a 5.6 hour day.',
+            'This is the size where the sky really is the map.'] },
+    { id:'small', name:'Small ring', R:5.0e6, W:3.2e5, wall:6.0e4, schemes:[2,1], starAng:0.00465, ocean:0.45,
+      view:{yaw:0, pitch:0.50, fov:90},
+      note:['<b>Small ring, Halo scale.</b> The ground visibly curls up and over. Rivers, coasts and weather can be read on the land above your head, a few thousand kilometres away. You could walk all the way round.',
+            'Shown with artificial light: a luminous line along the axis that brightens and dims. Switch to Orbital to compare.'] }
+  ];
+  var SCHEMES = ['Shadow plates', 'Orbiting star', 'Artificial light'];
+  var VIEWS = [ ['Along the ring', 0, null], ['Straight up', 0, 1.5], ['Across', Math.PI/2, 0.12], ['Behind', Math.PI, 0.3] ];
+  var STARS = { yellow:[1.0,0.96,0.88] };
+
+  var state = { p:PRESETS[0], scheme:0, yaw:0, pitch:0.42, fov:80, time:0.0, playing:true, haze:0.14, alt:0.55 };
+
+  function compile(type, src){ var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(s)); throw new Error('shader'); } return s; }
+  var prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }'));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.bindAttribLocation(prog, 0, 'p'); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { console.error(gl.getProgramInfoLog(prog)); return; }
+  gl.useProgram(prog);
+  var buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  var U = {}; ['uRes','uYaw','uPitch','uTanH','uTime','uW','uAir','uEh','uRm','uWall','uScheme','uStarAng','uHaze','uTilt','uStarCol','uOcean']
+    .forEach(function(n){ U[n] = gl.getUniformLocation(prog, n); });
+
+  function eyeHeight(){ return 2 * Math.pow(10000, state.alt); } // 2 m to 20 km, always inside the air
+  var AIR = 30000; // metres, uniform shell standing in for a real atmosphere
+
+  function fmt(n, unit){
+    if (n >= 1e9) return (n/1e9).toFixed(n >= 1e10 ? 0 : 1) + ' billion ' + unit;
+    if (n >= 1e6) return (n/1e6).toFixed(n >= 1e7 ? 0 : 1) + ' million ' + unit;
+    if (n >= 1e3) return Math.round(n).toLocaleString('en') + ' ' + unit;
+    return (n >= 10 ? n.toFixed(0) : n.toFixed(1)) + ' ' + unit;
+  }
+  function facts(){
+    var p = state.p, v = Math.sqrt(G*p.R), T = 2*Math.PI*p.R/v/3600;
+    var area = 2*Math.PI*p.R*p.W/1e6/5.1e8, arch = p.W/(2*p.R)*180/Math.PI;
+    var rise = Math.pow(1e5,2)/(2*p.R);
+    var items = [
+      ['Radius', fmt(p.R/1e3, 'km')], ['Width', fmt(p.W/1e3, 'km')],
+      ['Spin speed for 1 g', (v/1e3).toFixed(v > 1e5 ? 0 : 1) + ' km/s'],
+      ['One rotation', T > 48 ? (T/24).toFixed(1) + ' days' : T >= 2 ? T.toFixed(1) + ' hours' : (T*60).toFixed(0) + ' minutes'],
+      ['Land area', area >= 10 ? fmt(area, 'Earths') : area >= 1 ? area.toFixed(1) + ' Earths' : (area*100).toFixed(1) + '% of Earth'],
+      ['Arch width overhead', arch.toFixed(arch < 1 ? 2 : 1) + '° (Moon is 0.5°)'],
+      ['Ground rise 100 km ahead', rise < 1 ? (rise*100).toFixed(0) + ' cm' : rise < 1000 ? rise.toFixed(0) + ' m' : (rise/1000).toFixed(1) + ' km']
+    ];
+    document.getElementById('facts').innerHTML = items.map(function(i){ return '<div class="fact"><small>'+i[0]+'</small><strong>'+i[1]+'</strong></div>'; }).join('');
+    document.getElementById('note').innerHTML = p.note.map(function(n){ return '<p>'+n+'</p>'; }).join('');
+  }
+  function phaseName(){
+    var t = state.time - Math.floor(state.time);
+    if (t < 0.2 || t > 0.8) return 'day'; if (t < 0.3) return 'dusk'; if (t < 0.7) return 'night'; return 'dawn';
+  }
+  function hud(){
+    var eh = eyeHeight();
+    document.getElementById('hud').innerHTML = '<b>' + state.p.name + '</b> · ' + SCHEMES[state.scheme] + '<br>' + phaseName() +
+      ' · eye height ' + (eh < 1000 ? eh.toFixed(0) + ' m' : (eh/1000).toFixed(eh < 1e4 ? 1 : 0) + ' km') +
+      ' · looking ' + (state.pitch*180/Math.PI).toFixed(0) + '° up';
+  }
+
+  function mkButtons(el, items, onPick){
+    el.innerHTML = '';
+    items.forEach(function(it, i){
+      var b = document.createElement('button'); b.type = 'button'; b.textContent = it.label;
+      if (it.disabled) b.disabled = true;
+      if (it.pressed !== undefined) b.setAttribute('aria-pressed', it.pressed ? 'true' : 'false');
+      b.addEventListener('click', function(){ onPick(i); });
+      el.appendChild(b);
+    });
+  }
+  function renderUI(){
+    mkButtons(document.getElementById('presets'), PRESETS.map(function(p){ return { label:p.name, pressed:p === state.p }; }), function(i){ setPreset(PRESETS[i]); });
+    mkButtons(document.getElementById('schemes'), SCHEMES.map(function(s, i){ return { label:s, pressed:i === state.scheme, disabled:state.p.schemes.indexOf(i) < 0 }; }), function(i){ state.scheme = i; renderUI(); });
+    mkButtons(document.getElementById('views'), VIEWS.map(function(v){ return { label:v[0] }; }), function(i){
+      state.yaw = VIEWS[i][1]; state.pitch = VIEWS[i][2] === null ? state.p.view.pitch : VIEWS[i][2]; state.fov = i === 1 ? 50 : state.p.view.fov; });
+    facts();
+  }
+  function setPreset(p){
+    state.p = p; state.scheme = p.schemes[0]; state.yaw = p.view.yaw; state.pitch = p.view.pitch; state.fov = p.view.fov;
+    try { history.replaceState(null, '', '#' + p.id); } catch (e) {}
+    renderUI();
+  }
+
+  // input
+  var drag = null;
+  canvas.addEventListener('pointerdown', function(e){ drag = { x:e.clientX, y:e.clientY, yaw:state.yaw, pitch:state.pitch }; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', function(e){ if (!drag) return;
+    var k = (state.fov*Math.PI/180)/canvas.clientHeight;
+    state.yaw = drag.yaw - (e.clientX - drag.x)*k; state.pitch = Math.max(-1.2, Math.min(1.55, drag.pitch + (e.clientY - drag.y)*k)); });
+  canvas.addEventListener('pointerup', function(){ drag = null; });
+  canvas.addEventListener('pointercancel', function(){ drag = null; });
+  canvas.addEventListener('wheel', function(e){ e.preventDefault(); state.fov = Math.max(1.5, Math.min(110, state.fov*Math.exp(e.deltaY*0.001))); }, { passive:false });
+  var timeEl = document.getElementById('time'), playEl = document.getElementById('play');
+  timeEl.addEventListener('input', function(){ state.time = parseFloat(timeEl.value); state.playing = false; playEl.setAttribute('aria-pressed','false'); playEl.textContent = 'Paused'; });
+  playEl.addEventListener('click', function(){ state.playing = !state.playing; playEl.setAttribute('aria-pressed', state.playing ? 'true':'false'); playEl.textContent = state.playing ? 'Playing' : 'Paused'; });
+  document.getElementById('haze').addEventListener('input', function(e){ state.haze = parseFloat(e.target.value); });
+  document.getElementById('alt').addEventListener('input', function(e){ state.alt = parseFloat(e.target.value); });
+
+  // palettes
+  function pal(el, list){
+    el.innerHTML = list.map(function(c){
+      return '<div class="palcard"><h3>'+c[0]+'</h3><p>'+c[1]+'</p><div class="sw" role="img" aria-label="'+c[0]+' palette">' +
+        c[2].map(function(h){ return '<i style="background:'+h+'"></i>'; }).join('') + '</div><div class="hex">' +
+        c[2].map(function(h){ return '<span>'+h+'</span>'; }).join('') + '</div></div>'; }).join('');
+  }
+  pal(document.getElementById('starpal'), [
+    ['Yellow star', 'Neutral daylight. The baseline ring.', ['#fff4dc','#8fb8f0','#5f8f4e','#2c5d8f','#1a1f2e']],
+    ['Orange star', 'Warm, long golden light all day. Skies lean teal.', ['#ffd7a0','#7fb0b8','#7a8a3c','#2f6470','#221a1c']],
+    ['Red dwarf', 'Dim ember light on a small, close ring. Plants are dark, skies are violet-brown.', ['#ff9a6a','#6b5a78','#3a2f36','#4a2a3a','#140d12']],
+    ['White star', 'Hard, blue-white light and deep shadows. Vivid, high-contrast colour.', ['#eef4ff','#5fa0ff','#3f9a6a','#1f4fb0','#0c1220']],
+    ['Binary', 'Two suns of different colour. Double shadows, two-tone dusk.', ['#ffe2b0','#a8c8ff','#c08a5a','#4a6aa0','#1c1a26']]
+  ]);
+  pal(document.getElementById('provpal'), [
+    ['Glass plains', 'Stripped to the foundation, then dusted with soil. Flat, reflective, sparse.', ['#c9cfd6','#8f9a7a','#3b4048','#6fa3b5','#e8b04a']],
+    ['Spill mountains', 'Rim-side ranges of dumped sediment. Cold, raw, steep.', ['#7d7468','#4f6a4a','#3c3936','#8fb4c4','#f2f4f7']],
+    ['Drowned gardens', 'A designed landscape gone to marsh. Canals, terraces, overgrowth.', ['#56603a','#2f6b3f','#8a8272','#2f6f73','#d98ab0']],
+    ['Ember steppe', 'Dry grassland under a failing plate: long dusks, burnt colour.', ['#b98b4f','#8a7a3a','#5c3f2e','#3c5560','#e8562a']],
+    ['Long night', 'Under a stalled plate. Frost, fungus and things that glow.', ['#2a3140','#3f5a58','#1e222b','#16324a','#7df0d0']],
+    ['Machine coast', 'Builder works at the surface: pylons, sluices, sea walls.', ['#9a9488','#5a7a5a','#2e3238','#2a6a8a','#ffcc33']]
+  ]);
+
+  // start-up options
+  var q = new URLSearchParams(location.search);
+  var hid = (location.hash || '').replace('#','');
+  var start = PRESETS.filter(function(p){ return p.id === (q.get('ring') || hid); })[0];
+  setPreset(start || PRESETS[0]);
+  if (q.get('scheme') !== null) state.scheme = parseInt(q.get('scheme'), 10);
+  if (q.get('t') !== null) { state.time = parseFloat(q.get('t')); state.playing = false; }
+  if (q.get('pitch') !== null) state.pitch = parseFloat(q.get('pitch'));
+  if (q.get('yaw') !== null) state.yaw = parseFloat(q.get('yaw'));
+  if (q.get('fov') !== null) state.fov = parseFloat(q.get('fov'));
+  if (q.get('alt') !== null) state.alt = parseFloat(q.get('alt'));
+  if (q.get('haze') !== null) state.haze = parseFloat(q.get('haze'));
+  timeEl.value = state.time;
+  if (!state.playing){ playEl.setAttribute('aria-pressed','false'); playEl.textContent = 'Paused'; }
+  renderUI();
+  window.addEventListener('hashchange', function(){ var id = location.hash.replace('#',''); var p = PRESETS.filter(function(x){ return x.id === id; })[0]; if (p && p !== state.p) setPreset(p); });
+
+  var last = performance.now();
+  function frame(now){
+    var dt = Math.min(0.1, (now - last)/1000); last = now;
+    if (state.playing){ state.time = (state.time + dt/45) % 1; timeEl.value = state.time; }
+    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    var w = Math.round(canvas.clientWidth*dpr), h = Math.round(canvas.clientHeight*dpr);
+    if (canvas.width !== w || canvas.height !== h){ canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h);
+    var p = state.p, eh = eyeHeight();
+    gl.uniform2f(U.uRes, w, h);
+    gl.uniform1f(U.uYaw, state.yaw); gl.uniform1f(U.uPitch, state.pitch);
+    gl.uniform1f(U.uTanH, Math.tan(state.fov*Math.PI/360));
+    gl.uniform1f(U.uTime, state.time);
+    gl.uniform1f(U.uW, p.W/p.R); gl.uniform1f(U.uAir, AIR/p.R); gl.uniform1f(U.uEh, eh/p.R);
+    gl.uniform1f(U.uRm, p.R); gl.uniform1f(U.uWall, p.wall/p.R);
+    gl.uniform1i(U.uScheme, state.scheme); gl.uniform1f(U.uStarAng, p.starAng);
+    gl.uniform1f(U.uHaze, state.haze); gl.uniform1f(U.uTilt, 0.21);
+    gl.uniform3fv(U.uStarCol, STARS.yellow); gl.uniform1f(U.uOcean, p.ocean);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    hud();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

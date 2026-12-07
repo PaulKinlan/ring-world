@@ -40,6 +40,7 @@ A ring is fully described by a `RingSpec`, generated from its star system seed:
 | Ocean fraction | Desert ring to water ring | Coasts, climate |
 | Atmosphere | Density, tint, haze | Visibility, sky colour |
 | Age and condition | Pristine, weathered, failing, wrecked | Erosion, ruins, breaches |
+| Population | Empty, remnants, inhabited | Settlements, creatures, how lonely it feels |
 | Builder style | A family of shapes and materials | Structures, rim walls, layout logic |
 | Life palette | Flora and fauna families | Colour and silhouette of living things |
 

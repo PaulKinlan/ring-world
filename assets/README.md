@@ -1,6 +1,6 @@
 # Assets
 
-Empty for now. Visual direction is step 2 of the roadmap.
+Each asset has its own folder with a README. There is no list to maintain here: browse the folders.
 
 - `concepts/`: concept art and mood boards.
 - `palettes/`: biome and theme colour palettes.
