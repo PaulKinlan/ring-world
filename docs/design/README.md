@@ -17,7 +17,7 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [09-parallel-development.md](09-parallel-development.md) | Structure so many agents can work at once with fast checks and no merge pain |
 | [10-digging-and-building.md](10-digging-and-building.md) | Editable terrain and player-built structures |
 | [11-name-shortlist.md](11-name-shortlist.md) | Candidate names for the game, with first availability checks |
-| [12-fast-travel.md](12-fast-travel.md) | Getting across a ring quickly: the numbers and the options |
+| [13-fast-travel.md](13-fast-travel.md) | Getting across a ring quickly: the numbers and the options |
 
 ## The design in one page
 

@@ -58,7 +58,7 @@ once the game is public (0008). See 07.
 
 ## D11. Fast travel across a ring
 
-Options and numbers are in 12. To decide: whether long trips are instant or a short
+Options and numbers are in 13. To decide: whether long trips are instant or a short
 compressed ride, and whether the transit network is found and repaired or always available.
 
 **Recommendation:** an under-floor tube network with a compressed ride, discovered by

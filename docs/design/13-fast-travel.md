@@ -1,4 +1,4 @@
-# 12. Fast travel across a ring
+# 13. Fast travel across a ring
 
 Design input from Paul (2026-12-07): the great ring is interesting, and it will need a
 quick way to get across it.
