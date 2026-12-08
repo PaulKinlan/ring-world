@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { runVisualCli } from '../visual/cli.ts';
 import { parseBenchArgs, USAGE } from './args.ts';
 import { compareReports, formatMarkdownSummary, formatTable } from './compare.ts';
 import { discoverGpuCheckFiles, discoverScenes, REPO_ROOT } from './discover.ts';
@@ -35,6 +36,12 @@ async function main(): Promise<void> {
   const args = parseBenchArgs(process.argv.slice(2));
   if (args.help) {
     console.log(USAGE);
+    return;
+  }
+
+  if (args.visual) {
+    const code = await runVisualCli(args.visualArgs);
+    if (code !== 0) process.exitCode = code;
     return;
   }
 

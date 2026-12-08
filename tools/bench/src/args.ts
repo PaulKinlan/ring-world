@@ -25,6 +25,10 @@ export interface BenchCliArgs {
   chromeArgs: string[];
   /** Real GPU check task id (`pnpm bench --gpu-check <task-id>`). */
   gpuCheck?: string;
+  /** Run visual reference-view suite (`pnpm bench --visual [visual-options]`). */
+  visual: boolean;
+  /** Arguments forwarded verbatim to `tools/bench/visual/cli.ts` when `visual` is true. */
+  visualArgs: string[];
   /** List available scenes and GPU check specs and exit. */
   list: boolean;
   /** Print raw JSON report to stdout instead of the formatted table. */
@@ -36,6 +40,7 @@ export interface BenchCliArgs {
 export const USAGE = `Usage:
   pnpm bench [scene...] [options]
   pnpm bench --gpu-check <task-id> [options]
+  pnpm bench --visual [visual-options]
 
 Options:
   --compare <name|file>          Compare against .logs/bench/<name>.json or a JSON file
@@ -50,6 +55,7 @@ Options:
   --headless                     Launch headless Chromium (Metal GPU on macOS, SwiftShader in CI)
   --chrome-arg <flag>            Pass an extra flag to Chromium (repeatable)
   --gpu-check <task-id>          Run real-GPU check for docs/tasks/<task-id>.md (headless Metal on macOS, refuses software GPU)
+  --visual                       Run reference-view visual comparison (forwards remaining flags to visual/cli.ts; --visual --help)
   --list                         List discovered benchmark scenes and gpu-check specs
   --json                         Print JSON report to stdout
   -h, --help                     Show this help
@@ -65,6 +71,8 @@ export function parseBenchArgs(
     headless: true,
     headlessExplicit: false,
     chromeArgs: [],
+    visual: false,
+    visualArgs: [],
     list: false,
     json: false,
     help: false,
@@ -73,6 +81,34 @@ export function parseBenchArgs(
   let i = 0;
   // pnpm forwards a leading `--` when invoked as `pnpm bench -- --flag`.
   if (argv[0] === '--') i = 1;
+
+  // When `--visual` is present (and not a value to `--chrome-arg`), forward all remaining flags
+  // directly to `tools/bench/visual/cli.ts` so visual options like `--hardware`, `--update`,
+  // `--shots`, `--threshold`, `--max-diff`, `--settle-ms`, and `--help` work through `pnpm bench`.
+  let visualIndex = -1;
+  for (let j = i; j < argv.length; j++) {
+    const tok = argv[j];
+    if (tok === '--chrome-arg') {
+      j++;
+      continue;
+    }
+    if (tok === '--visual') {
+      visualIndex = j;
+      break;
+    }
+  }
+  if (visualIndex >= 0) {
+    args.visual = true;
+    for (let j = i; j < argv.length; j++) {
+      const tok = argv[j] as string;
+      if (tok === '--' || tok === '--visual') continue;
+      if (tok === '--gpu-check') {
+        throw new Error('--visual cannot be combined with --gpu-check');
+      }
+      args.visualArgs.push(tok);
+    }
+    return args;
+  }
 
   const takeValue = (flag: string, allowDash = false): string => {
     const v = argv[++i];
