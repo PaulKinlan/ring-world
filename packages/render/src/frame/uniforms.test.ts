@@ -1,4 +1,10 @@
-import { emptyViewState, FRAME_UNIFORM_OFFSETS as O, type RingSpec } from '@arcward/core';
+import {
+  ART_DIAL,
+  ART_DIAL_DEFAULTS,
+  emptyViewState,
+  FRAME_UNIFORM_OFFSETS as O,
+  type RingSpec,
+} from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { FrameUniformWriter } from './uniforms.ts';
 
@@ -57,5 +63,39 @@ describe('FrameUniformWriter', () => {
       exposure: 1,
     });
     expect(d.every((x) => Number.isFinite(x))).toBe(true);
+  });
+
+  it('exposes a reused CPU artDials tuple matching the packed FrameUniforms (#486)', () => {
+    const w = new FrameUniformWriter();
+    const initialRef = w.artDials;
+    expect([...initialRef]).toEqual([...ART_DIAL_DEFAULTS]);
+
+    const d0 = w.write({
+      view: emptyViewState(),
+      ring,
+      toCamera: new Float64Array(3),
+      width: 128,
+      height: 72,
+      frameIndex: 0,
+      exposure: 1,
+      artDials: [0.5, 1.5, 0, 0.25],
+    });
+    expect(w.artDials).toBe(initialRef);
+    expect([...w.artDials]).toEqual([0.5, 1.5, 0, 0.25]);
+    expect(w.artDials[ART_DIAL.bloom]).toBe(0);
+    expect([...d0.subarray(O.artDials, O.artDials + 4)]).toEqual([0.5, 1.5, 0, 0.25]);
+
+    const d1 = w.write({
+      view: emptyViewState(),
+      ring,
+      toCamera: new Float64Array(3),
+      width: 128,
+      height: 72,
+      frameIndex: 1,
+      exposure: 1,
+    });
+    expect(w.artDials).toBe(initialRef);
+    expect([...w.artDials]).toEqual([...ART_DIAL_DEFAULTS]);
+    expect([...d1.subarray(O.artDials, O.artDials + 4)]).toEqual([...ART_DIAL_DEFAULTS]);
   });
 });
