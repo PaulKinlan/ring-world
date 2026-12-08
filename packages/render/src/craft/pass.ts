@@ -8,6 +8,7 @@ import {
   type CraftTier,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  isCraftTier,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -47,7 +48,7 @@ export interface CraftPassStats {
   readonly skimIntensity: number;
 }
 
-interface MutableCraftTelemetry {
+export interface MutableCraftTelemetry {
   tier: CraftTier;
   mounted: boolean;
   speedMps: number;
@@ -65,7 +66,7 @@ interface MutableCraftTelemetry {
   reducedMotion: boolean;
 }
 
-function defaultTelemetry(): MutableCraftTelemetry {
+export function defaultCraftTelemetry(): MutableCraftTelemetry {
   return {
     tier: 'none',
     mounted: false,
@@ -85,6 +86,24 @@ function defaultTelemetry(): MutableCraftTelemetry {
   };
 }
 
+export function copyCraftTelemetry(dst: MutableCraftTelemetry, src: CraftTelemetry): void {
+  dst.tier = isCraftTier(src.tier) ? src.tier : 'none';
+  dst.mounted = Boolean(src.mounted);
+  dst.speedMps = src.speedMps;
+  dst.velS = src.velS;
+  dst.velU = src.velU;
+  dst.velH = src.velH;
+  dst.altAglM = src.altAglM;
+  dst.energy = src.energy;
+  dst.boostActive = Boolean(src.boostActive);
+  dst.overWater = Boolean(src.overWater);
+  dst.grounded = Boolean(src.grounded);
+  dst.airDensity = src.airDensity;
+  dst.effectiveG = src.effectiveG;
+  dst.rollRad = src.rollRad;
+  dst.reducedMotion = Boolean(src.reducedMotion);
+}
+
 export class CraftPass implements RenderPass {
   readonly name = 'craft';
   readonly order = CRAFT_PASS_ORDER;
@@ -100,7 +119,7 @@ export class CraftPass implements RenderPass {
   #boundFrameUniforms: GPUBuffer | null = null;
   #initGen = 0;
 
-  readonly #telemetry: MutableCraftTelemetry = defaultTelemetry();
+  readonly #telemetry: MutableCraftTelemetry = defaultCraftTelemetry();
   readonly #state = createCraftVisualState();
   readonly #uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
   readonly #instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
@@ -139,22 +158,7 @@ export class CraftPass implements RenderPass {
 
   /** Updates the latest craft telemetry snapshot in place with zero heap allocation. */
   setCraftState(next: CraftTelemetry): void {
-    const t = this.#telemetry;
-    t.tier = next.tier;
-    t.mounted = Boolean(next.mounted);
-    t.speedMps = next.speedMps;
-    t.velS = next.velS;
-    t.velU = next.velU;
-    t.velH = next.velH;
-    t.altAglM = next.altAglM;
-    t.energy = next.energy;
-    t.boostActive = Boolean(next.boostActive);
-    t.overWater = Boolean(next.overWater);
-    t.grounded = Boolean(next.grounded);
-    t.airDensity = next.airDensity;
-    t.effectiveG = next.effectiveG;
-    t.rollRad = next.rollRad;
-    t.reducedMotion = Boolean(next.reducedMotion);
+    copyCraftTelemetry(this.#telemetry, next);
   }
 
   /** Resets smoothed visual state (useful on ring switches or deterministic bench scenes). */

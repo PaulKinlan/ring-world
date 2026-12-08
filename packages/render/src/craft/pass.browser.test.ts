@@ -233,4 +233,76 @@ describe('CraftPass (WebGPU, #331)', () => {
     r.destroy();
     expect(pass.stats.active).toBe(false);
   });
+
+  it('forwards Renderer.setCraftState across async pass init and live tier changes on WebGPU', async (t) => {
+    if (!navigator.gpu) return t.skip();
+
+    const width = 128;
+    const height = 72;
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 100, u: 0, h: 120, yaw: 0, pitch: 0.05, fovRad: 1.1, timeS: 0 }, true);
+
+    const r = new Renderer({
+      size: { width, height },
+      flags: new Set([CRAFT_FLAG]),
+      quality: 'high',
+      readable: true,
+      view,
+      passes: [
+        {
+          id: 'craft',
+          module: { flag: CRAFT_FLAG, default: createCraftPass },
+        },
+      ],
+    });
+    // Set craft state before start()/setRing() finishes initializing passes.
+    r.setCraftState(
+      makeTelemetry({
+        tier: 'flycycle',
+        mounted: true,
+        speedMps: 50,
+        altAglM: 1.5,
+        overWater: true,
+        energy: 0.9,
+      }),
+    );
+
+    const gpu = await r.start();
+    expect(gpu).toBeTruthy();
+    r.setRing(debugRing());
+    for (let i = 1; i <= 15; i++) {
+      view.set(
+        { ts0: 0, s: 100 + i, u: 0, h: 120, yaw: 0, pitch: 0.05, fovRad: 1.1, timeS: i / 60 },
+        true,
+      );
+      r.frame();
+    }
+    const flyShot = await captureFrame(r);
+    const pass = (r as unknown as { stats: { passes: string[] } }).stats.passes;
+    expect(pass).toContain('craft');
+
+    // Update live through Renderer.setCraftState to ship boosting in atmosphere.
+    r.setCraftState(
+      makeTelemetry({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 900,
+        altAglM: 1200,
+        airDensity: 1.0,
+        boostActive: true,
+        energy: 0.8,
+      }),
+    );
+    for (let i = 16; i <= 40; i++) {
+      view.set(
+        { ts0: 0, s: 100 + i, u: 0, h: 1200, yaw: 0, pitch: 0.08, fovRad: 1.1, timeS: i / 60 },
+        true,
+      );
+      r.frame();
+    }
+    const shipShot = await captureFrame(r);
+    expect(diffPixels(flyShot.rgba, shipShot.rgba)).toBeGreaterThan(50);
+    expect(centerDiffPixels(flyShot.rgba, shipShot.rgba, width, height)).toBe(0);
+    r.destroy();
+  });
 });

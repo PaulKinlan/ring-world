@@ -12,6 +12,7 @@
 // command buffer) are the only exceptions.
 import {
   ART_DIAL_DEFAULTS,
+  type CraftTelemetry,
   emptyInputState,
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
@@ -33,6 +34,12 @@ import {
   type ViewState,
 } from '@arcward/core';
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
+import {
+  CraftPass,
+  copyCraftTelemetry,
+  defaultCraftTelemetry,
+  type MutableCraftTelemetry,
+} from '../craft/pass.ts';
 import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
 import { ShaderDebugPass } from '../shader-debug/pass.ts';
@@ -209,6 +216,8 @@ export class Renderer {
   #encoding = false;
   #shaderDebugMode: ShaderDebugMode | null = null;
   #shaderDebugSplitX: number | undefined;
+  #hasCraftState = false;
+  readonly #craftState: MutableCraftTelemetry = defaultCraftTelemetry();
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
@@ -345,6 +354,17 @@ export class Renderer {
       this.#shaderDebugSplitX = splitX;
     }
     this.#applyShaderDebugState();
+  }
+
+  /**
+   * Updates the active `?flags=craft` pass telemetry snapshot in place without rebuilding passes
+   * and preserves it across async pass initialization and GPU device recovery (#331).
+   */
+  setCraftState(state: CraftTelemetry): void {
+    if (this.#destroyed) return;
+    copyCraftTelemetry(this.#craftState, state);
+    this.#hasCraftState = true;
+    this.#applyCraftState();
   }
 
   /** Requests a 1x1 on-demand depth/normal probe from an active `ShaderDebugPass` (#265). */
@@ -860,6 +880,7 @@ export class Renderer {
     // Install first, so a pass that throws in setRing below is removed from the live list.
     this.#passes = made;
     this.#applyShaderDebugState();
+    if (this.#hasCraftState) this.#applyCraftState();
     if (this.#ring !== ring) {
       const now = this.#ring as RingSpec;
       for (const p of made.slice()) this.#guard(p, () => p.setRing(now), 'setRing');
@@ -902,6 +923,15 @@ export class Renderer {
       if (p instanceof ShaderDebugPass) {
         if (mode !== null) p.setMode(mode);
         if (splitX !== undefined) p.setSplitX(splitX);
+      }
+    }
+  }
+
+  #applyCraftState(): void {
+    for (let i = 0; i < this.#passes.length; i++) {
+      const p = this.#passes[i];
+      if (p instanceof CraftPass) {
+        p.setCraftState(this.#craftState);
       }
     }
   }

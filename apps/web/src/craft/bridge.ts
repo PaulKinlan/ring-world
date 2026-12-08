@@ -1,10 +1,34 @@
 // Tiny zero-dependency registry linking `?flags=craft` to `ui-onboarding-and-privacy`
 // without pulling craft controller wiring into the initial boot chunk (#331).
-import type { CraftTier } from '@arcward/core';
+import { type CraftTier, type MainToRender, PROTOCOL_VERSION } from '@arcward/core';
 import type { UiCraftState } from '@arcward/ui';
 import type { App } from '../app.ts';
 
 export type { CraftTier };
+
+function toSetCraftStateMessage(
+  telemetry: UiCraftState,
+): Extract<MainToRender, { type: 'setCraftState' }> {
+  return {
+    v: PROTOCOL_VERSION,
+    type: 'setCraftState',
+    tier: telemetry.tier,
+    mounted: telemetry.mounted,
+    speedMps: telemetry.speedMps,
+    velS: telemetry.velS,
+    velU: telemetry.velU,
+    velH: telemetry.velH,
+    altAglM: telemetry.altAglM,
+    energy: telemetry.energy,
+    boostActive: telemetry.boostActive,
+    overWater: telemetry.overWater,
+    grounded: telemetry.grounded,
+    airDensity: telemetry.airDensity,
+    effectiveG: telemetry.effectiveG,
+    rollRad: telemetry.rollRad,
+    reducedMotion: telemetry.reducedMotion,
+  };
+}
 
 export interface CraftBridgeHandler {
   setCraftTier(tier: CraftTier): void;
@@ -28,9 +52,12 @@ export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () =
   };
 }
 
-/** Publishes the latest sim `craft` telemetry snapshot to any mounted UI listener. */
+/** Publishes the latest sim `craft` telemetry snapshot to any mounted UI listener and the render worker. */
 export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
   latestTelemetry.set(app, telemetry);
+  if (handlers.has(app)) {
+    app.render?.send(toSetCraftStateMessage(telemetry));
+  }
   const set = listeners.get(app);
   if (!set) return;
   for (const fn of set) fn(telemetry);
