@@ -232,3 +232,17 @@ record it as `proposed` and say so in your pull request.
     without asking Paul (decision `2026-12-08-dependency-minimum-age`). Use pnpm only;
     npm and yarn are not supported in this workspace. If an install fails on a missing
     file, `node tools/check/src/registry-probe.ts` lists every file the registry refuses.
+11. **Visual quality is a requirement too.** Paul's bar (decision
+   `2026-12-08-visual-quality-bar`): the graphics must be incredible, in the class of
+   No Man's Sky, in a world people love to walk around. Read
+   `docs/design/33-visual-target.md` before any work that changes what is on screen,
+   and `docs/design/34-rendering-pipeline.md` before any rendering work. In practice:
+   - Anything you draw uses the shared light model (star, sky light, atmosphere,
+     shadows): no private fog colours or hard-coded light.
+   - Every visual feature has a hero setting and a laptop setting within its GPU budget
+     in 34, or an off switch. "Looks fine on my machine" is not done; the reference
+     views (33) at both tiers are.
+   - Changes that affect the picture attach before and after screenshots of the
+     reference views, and real-GPU numbers through `pnpm bench --gpu-check`.
+   - Placeholder looks are allowed behind a flag only, with a follow-up issue that
+     brings them to the bar.
