@@ -285,10 +285,38 @@ against a local mirror, and the pull request stays draft until they land.
   fallback even while `atmosphere-hifi` remains listed in `ctx.passes`.
 - `tools/bench/gpu-checks/render-clouds.ts`: updated scene caveat to note only `#157`
   (`render-taa`) remains pending on `main`.
+- **Checks (round 4, clean single-tenant `bf5c6ce` on green `f17123d` base):**
+  - CPU: `biome check` (0 err/warn), `@arcward/render` + `@arcward/tool-bench` `tsc --noEmit`,
+    `node tools/check/src/cli.ts`, Vitest Node `src/clouds/` **2/2 (20/20)**, `tools/bench/src/`
+    **5/5 (18/18)** — all PASS. Linux CI on `bf5c6ce`: `check: SUCCESS`,
+    `Workers Builds: arcward: SUCCESS`.
+  - GPU (`apple metal-3`, headless Chromium `159.0.8154.6`, **uncontended**, 0 errors):
+    - `src/clouds/pass.browser.test.ts`: **2/2 PASS** (`603 ms`, `shadowRelErr = 0.16%`,
+      median CPU encode `0.010 ms`, covering `HifiFrameContext.passes` auto-discovery, explicit
+      `setAtmosphereSource` across 32→16 froxel reallocation, and explicit `null` fallback).
+    - `node tools/bench/gpu-checks/render-clouds.ts --headless --seconds=20`
+      (`2026-12-08T16:03:48.440Z`, `Atmosphere source: render-atmosphere-hifi (#154)`, verbatim
+      report in `docs/log/gpu/2026-12-08-render-clouds.md`): exit `0`, `0` errors, steady-state
+      last-frame CPU encode `0.015 ms`, `60.0–60.1 fps`, `clouds-weather-20s.webm` (`1280×720`,
+      wind `18×`, `1200` frames, `240` weather updates, `0` errors).
+    - Raw 60 Hz rAF `gpu.clouds` timestamps (verbatim; **OVER** raw caps alongside downclocked
+      single-tap `gpu.tonemap` under Apple Metal 3 60 Hz DVFS — consistent `1.27×–1.37×`
+      `tonemap p50` across all four rows; retain `needs-gpu-check` for full-frame active-clock
+      profiling):
+      - laptop `1440×810` (`360×203`, `128²`): `2.528 / 2.750 / 2.750 ms` p50/p95/max (`tonemap p50 1.904 ms`, `1.33×`) vs `0.90`
+      - laptop `1920×1080` (`480×270`, `128²`): `3.616 / 3.883 / 3.883 ms` p50/p95/max (`tonemap p50 2.844 ms`, `1.27×`) vs `0.90`
+      - hero `1920×1080` (`480×270`, `256²`): `3.803 / 6.379 / 6.542 ms` p50/p95/max (`tonemap p50 2.966 ms`, `1.28×`) vs `1.40`
+      - hero `2560×1440` (`640×360`, `256²`): `8.565 / 9.176 / 9.176 ms` p50/p95/max (`tonemap p50 6.230 ms`, `1.37×`) vs `1.40`
+    - Visually inspected all 7 regenerated JPGs (`01`–`07`) and the new `#154`+`#361`+`#152`
+      `clouds-weather-20s.webm` (`00:00`–`00:21`): smooth drift of the overhead cumulus bank
+      revealing the luminous ring arch and sweeping matching ground shadows across the green
+      hills, zero flicker, zero ghost trails, and zero halo bleed on the 5 foreground conifers
+      (initial `00:00` frame still shows distant synthetic terrain tiles streaming in, settled by
+      `00:01`).
 
 ### Remaining before marking PR #366 ready
-- Wait solely for upstream `#157` (`render-taa`, PR `#346`) to land on `main` (`#151`, `#403`,
-  `#154`, `#85`, and `#152` are now merged and integrated).
-- Merge green `origin/main` after `#157` lands, verify integrated `ref-first-light` capture, run a
-  clean single-tenant Metal 3 GPU check (`--seconds=20` WebM + timings), verify `pnpm check`, and
-  mark PR `#366` ready for review.
+- Wait for `main-red` `#482` to close and upstream `#157` (`render-taa`, PR `#346`) to land on
+  `main`. (`#151`, `#403`, `#154`, `#361`, `#85`, and `#152` are now merged, integrated, and
+  verified cleanly on Apple Metal 3.)
+- Merge green `origin/main` after `#157` lands, verify integrated `ref-first-light` capture if
+  changed, label `needs-gpu-check`, verify CI green, and mark PR `#366` ready for review.
