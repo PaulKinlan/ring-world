@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { emptyViewState, type FrameContext } from '@arcward/core';
+import { presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   aboveLevel,
   CLOUD_SHADOW_SAMPLES,
   type CloudLayer,
+  clamp01,
   cloudDensity,
   cloudShadowMatrix,
   coverageRemap,
@@ -17,9 +20,13 @@ import {
   shadowOpticalDepth,
   shellConstantM,
   shellSegment,
+  smoothstep,
   starLightEnergy,
   transformPoint,
 } from './model.ts';
+import { CloudNoise } from './noise.ts';
+import { CloudsPass } from './pass.ts';
+import { CloudShadowMap, cloudShadowAtWgsl } from './shadowmap.ts';
 
 /** Radii of a small ring and of the largest great ring the game allows, metres. */
 const SMALL_RING_R = 1.0e6;
@@ -372,5 +379,208 @@ describe('cloud light', () => {
     // The later octaves keep deep cloud from going black: more light than Beer's law alone.
     const beerOnly = henyeyGreenstein(0.3, 0.75) * Math.exp(-0.045 * 300);
     expect(starLightEnergy(300, 0.3)).toBeGreaterThan(beerOnly * 10);
+  });
+});
+
+describe('clouds lifecycle and non-finite guards (#705)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('guards non-finite and unbounded inputs in cloud math helpers', () => {
+    expect(clamp01(Number.NaN)).toBe(0);
+    expect(smoothstep(Number.NaN, 1, 0.5)).toBe(0);
+    expect(
+      cloudDensity({ baseM: 1500, topM: 4000, coverage: 0.5, density: Number.NaN }, 2000, 1, null),
+    ).toBe(0);
+    expect(marchOpticalDepth(() => 1, [0, 0, 1], 0, 100, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(
+      shadowOpticalDepth(() => 1, 0, 0, 0, 1500, 4000, [0, 0, 1], Number.POSITIVE_INFINITY),
+    ).toBe(0);
+    const mat = cloudShadowMatrix(
+      [Number.NaN, Number.NaN, Number.NaN],
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+      0,
+    );
+    for (const v of mat) expect(Number.isFinite(v)).toBe(true);
+    expect(cloudShadowAtWgsl(Number.NaN)).toContain('@group(0)');
+  });
+
+  it('destroys prior GPU resources on re-init, cancels mid-init destroy, frees VRAM when disabled, and guards noise/shadow post-destroy', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+
+    const buffers: Array<{ destroyed: boolean; destroy(): void }> = [];
+    const textures: Array<{ destroyed: boolean; destroy(): void; createView(): object }> = [];
+    let releasePipe!: () => void;
+    const gate = new Promise<void>((r) => {
+      releasePipe = r;
+    });
+    let waitPipe = true;
+
+    const makeEncoder = () =>
+      ({
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }) as unknown as GPUCommandEncoder;
+
+    const device = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createComputePipelineAsync: async () => {
+        if (waitPipe) await gate;
+        return {};
+      },
+      createRenderPipelineAsync: async () => ({}),
+      createBindGroup: () => ({}),
+      createCommandEncoder: makeEncoder,
+      createBuffer: () => {
+        const b = {
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+        };
+        buffers.push(b);
+        return b;
+      },
+      createTexture: (desc: { size: { width: number; height: number } }) => {
+        expect(Number.isFinite(desc.size.width)).toBe(true);
+        expect(Number.isFinite(desc.size.height)).toBe(true);
+        const t = {
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          createView: () => ({}),
+        };
+        textures.push(t);
+        return t;
+      },
+      queue: {
+        writeBuffer() {},
+        writeTexture() {},
+        submit() {},
+      },
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromSeed(1n, 'clouds-guard', presets.orbital).spec;
+    const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+
+    // Destroy mid-init: zero buffers/textures allocated, pass stays null/destroyed.
+    const pending = pass.init(device, ring);
+    pass.destroy();
+    releasePipe();
+    await pending;
+    expect(buffers.length).toBe(0);
+    expect(textures.length).toBe(0);
+    expect(pass.noise).toBeNull();
+
+    // First full init -> encode active -> re-init destroys every prior buffer and texture cleanly.
+    waitPipe = false;
+    await pass.init(device, ring);
+    const prevPassBuffers = buffers.slice();
+    const enc = makeEncoder();
+    const fakeView = {} as GPUTextureView;
+    const ctx: FrameContext = {
+      device,
+      encoder: enc,
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: {} as GPUBuffer,
+      width: 64,
+      height: 64,
+      quality: 'high',
+      ring,
+      view: { ...emptyViewState(), h: 10 },
+      origin: { absS: 0, u: 0, h: 10 },
+      timeS: 0,
+    };
+    pass.encode(ctx);
+    expect(pass.stats.active).toBe(true);
+    expect(pass.stats.quarterWidth).toBeGreaterThan(0);
+
+    // Disabling clouds frees quarter-res march/history textures immediately.
+    const countBeforeDisable = textures.length;
+    pass.enabled = false;
+    pass.encode(ctx);
+    expect(pass.stats.active).toBe(false);
+    expect(pass.stats.quarterWidth).toBe(0);
+    expect(
+      textures.slice(countBeforeDisable - 6, countBeforeDisable).every((t) => t.destroyed),
+    ).toBe(true);
+
+    // Re-init destroys all buffers owned by the previous init() cleanly.
+    await pass.init(device, ring);
+    expect(prevPassBuffers.length).toBeGreaterThan(0);
+    expect(prevPassBuffers.every((b) => b.destroyed)).toBe(true);
+    pass.destroy();
+
+    // CloudNoise guards NaN inputs (does not endlessly re-bake) and post-destroy calls.
+    const noise = new CloudNoise(device, {
+      shapeSize: Number.NaN,
+      detailSize: 4,
+      weatherSize: 8,
+      weatherExtentM: -10,
+    });
+    expect(noise.weatherExtentM).toBeGreaterThan(0);
+    expect(
+      noise.updateWeather(enc, {
+        camAbsSM: Number.NaN,
+        camUM: Number.NaN,
+        windOffsetSM: Number.NaN,
+        windOffsetUM: Number.NaN,
+        coverage: Number.NaN,
+        seed: 1,
+      }),
+    ).toBe(true);
+    expect(
+      noise.updateWeather(enc, {
+        camAbsSM: Number.NaN,
+        camUM: Number.NaN,
+        windOffsetSM: Number.NaN,
+        windOffsetUM: Number.NaN,
+        coverage: Number.NaN,
+        seed: 1,
+      }),
+    ).toBe(false);
+    noise.destroy();
+    expect(
+      noise.updateWeather(enc, {
+        camAbsSM: 1000,
+        camUM: 0,
+        windOffsetSM: 0,
+        windOffsetUM: 0,
+        coverage: 0.5,
+        seed: 2,
+      }),
+    ).toBe(false);
+
+    // CloudShadowMap sanitizes non-positive extentM/size and non-finite inputs.
+    const sm = new CloudShadowMap(device, { extentM: 0, size: Number.NaN });
+    expect(sm.extentM).toBeGreaterThan(0);
+    sm.destroy();
   });
 });

@@ -1,6 +1,8 @@
 // CPU unit tests for GTAO analytic slice visibility, flat-plane unity, interior corner darkening,
-// trunk-edge distance falloff (no haloing), and ambient-only shading composition.
-import { describe, expect, it } from 'vitest';
+// trunk-edge distance falloff (no haloing), ambient-only shading composition, and lifecycle guards.
+import { emptyViewState, type FrameContext } from '@arcward/core';
+import { presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applyAmbientOcclusion,
   combineAmbientOcclusion,
@@ -9,6 +11,8 @@ import {
   gtaoIntegrateSlice,
   temporalVarianceClamp,
 } from './gtao.ts';
+import { bakeHorizonOcclusionCpu, sampleHorizonOcclusionAt } from './horizon.ts';
+import { AmbientPass, AmbientResources, ambientSampleWgsl } from './pass.ts';
 
 const HALF_PI = Math.PI * 0.5;
 
@@ -74,5 +78,173 @@ describe('ambientAt combination and temporal variance clamp', () => {
     const clampedBright = temporalVarianceClamp(1.0, samples, 1.25);
     expect(clampedDark).toBeGreaterThan(0.75);
     expect(clampedBright).toBeLessThan(0.86);
+  });
+});
+
+describe('ambient lifecycle and non-finite guards (#705)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('guards non-finite inputs in GTAO, horizon CPU helpers, and ambientSampleWgsl', () => {
+    expect(gtaoIntegrateSlice(Number.NaN, 0, 0)).toBe(1);
+    expect(gtaoDistanceFalloff(Number.NaN, 2.6)).toBe(0);
+    expect(gtaoDistanceFalloff(0.5, Number.NaN)).toBe(0);
+    expect(combineAmbientOcclusion(Number.NaN, Number.NaN, Number.NaN)).toBe(1);
+    expect(applyAmbientOcclusion([1, 2, 3], [0.5, 0.5, 0.5], Number.NaN)).toEqual([1.5, 2.5, 3.5]);
+    expect(temporalVarianceClamp(Number.NaN, [0.5, Number.NaN, 0.7], Number.NaN)).toBeGreaterThan(
+      0,
+    );
+    expect(
+      Number.isFinite(sampleHorizonOcclusionAt([0, Number.NaN, 0, 0], 2, 2, 0, 0, Number.NaN)),
+    ).toBe(true);
+    const baked = bakeHorizonOcclusionCpu([0, 0, 0, 0], 2, 2, Number.NaN, undefined, {
+      steps: Number.POSITIVE_INFINITY,
+      gain: Number.NaN,
+      border: Number.NaN,
+    });
+    expect(baked.length).toBe(4);
+    expect(baked[0]).toBe(1);
+    expect(ambientSampleWgsl(Number.NaN)).toContain('@group(2)');
+  });
+
+  it('cancels mid-init destroy without leaking buffers, frees VRAM on laptop downgrade, and guards NaN strength/viewport', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      RENDER_ATTACHMENT: 16,
+    });
+
+    const createdBuffers: Array<{ destroyed: boolean; destroy(): void }> = [];
+    const createdTextures: Array<{ destroyed: boolean; destroy(): void; createView(): object }> =
+      [];
+    const writtenUniforms: Float32Array[] = [];
+    let releaseCompute!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseCompute = r;
+    });
+    let waitNext = true;
+
+    const device = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createBindGroup: () => ({}),
+      createComputePipelineAsync: async () => {
+        if (waitNext) await gate;
+        return {};
+      },
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => {
+        const b = {
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+        };
+        createdBuffers.push(b);
+        return b;
+      },
+      createTexture: (desc: { size: { width: number; height: number } }) => {
+        expect(Number.isFinite(desc.size.width)).toBe(true);
+        expect(Number.isFinite(desc.size.height)).toBe(true);
+        const t = {
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          createView: () => ({}),
+        };
+        createdTextures.push(t);
+        return t;
+      },
+      queue: {
+        writeBuffer: (_buf: unknown, _off: number, data: ArrayBufferView) => {
+          if (data instanceof Float32Array) writtenUniforms.push(new Float32Array(data));
+        },
+      },
+    } as unknown as GPUDevice;
+
+    // AmbientResources ignores NaN gtaoStrength and stays on fallback bind group.
+    const res = AmbientResources.for(device);
+    const fallbackBg = res.bindGroup;
+    res.setPacked({} as GPUTextureView, Number.NaN);
+    expect(res.gtaoStrength).toBe(0);
+    expect(res.bindGroup).toBe(fallbackBg);
+
+    const ring = ringSpecFromSeed(1n, 'ambient-guard', presets.orbital).spec;
+    const pass = new AmbientPass();
+    const initCountBefore = createdBuffers.length;
+
+    // Destroy while init() is awaiting async pipeline creation: zero buffers leaked, pass stays disabled.
+    const initPromise = pass.init(device, ring);
+    pass.destroy();
+    releaseCompute();
+    await initPromise;
+    expect(createdBuffers.length).toBe(initCountBefore);
+
+    // Full init + hero encode with NaN viewport/config -> finite uniforms, then laptop downgrade frees VRAM.
+    waitNext = false;
+    await pass.init(device, ring);
+    pass.setConfig({
+      radiusM: Number.NaN,
+      slices: Number.POSITIVE_INFINITY,
+      stepsPerSide: Number.NaN,
+      fadeStartM: Number.NaN,
+      fadeEndM: Number.NaN,
+      power: Number.NaN,
+    });
+    const fakeView = {} as GPUTextureView;
+    pass.setExternalInputs({
+      depthView: fakeView,
+      normalRoughnessView: fakeView,
+      motionView: fakeView,
+    });
+    const encoder = {
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {},
+        end() {},
+      }),
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    const makeCtx = (quality: 'high' | 'low'): FrameContext => ({
+      device,
+      encoder,
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: {} as GPUBuffer,
+      width: Number.NaN,
+      height: Number.NaN,
+      quality,
+      ring,
+      view: { ...emptyViewState(), yaw: Number.NaN, pitch: Number.NaN, fovRad: Number.NaN },
+      origin: { absS: 0, u: 0, h: 0 },
+      timeS: 0,
+    });
+
+    writtenUniforms.length = 0;
+    pass.encode(makeCtx('high'));
+    expect(pass.stats.enabled).toBe(true);
+    expect(pass.stats.vramBytes).toBeGreaterThan(0);
+    expect(writtenUniforms.length).toBeGreaterThan(0);
+    for (const v of writtenUniforms[0] ?? []) expect(Number.isFinite(v)).toBe(true);
+
+    const texturesBeforeDowngrade = createdTextures.slice(1); // skip AmbientResources 1x1 fallback
+    pass.encode(makeCtx('low'));
+    expect(pass.stats.enabled).toBe(false);
+    expect(pass.stats.vramBytes).toBe(0);
+    expect(texturesBeforeDowngrade.every((t) => t.destroyed)).toBe(true);
+    pass.destroy();
   });
 });

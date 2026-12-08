@@ -122,6 +122,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
  * the map or inactive). Pair with `CloudShadowResources.for(device).layout` and `.bindGroup`.
  */
 export function cloudShadowAtWgsl(group: number): string {
+  const g = Number.isFinite(group) ? Math.max(0, Math.floor(group)) : 0;
   return /* wgsl */ `
 struct CloudShadowReadUniforms {
   matrix: mat4x4<f32>,
@@ -129,9 +130,9 @@ struct CloudShadowReadUniforms {
   params: vec4<f32>,
 };
 
-@group(${group}) @binding(0) var<uniform> cloudShadowRead: CloudShadowReadUniforms;
-@group(${group}) @binding(1) var cloudShadowMapTex: texture_2d<f32>;
-@group(${group}) @binding(2) var cloudShadowMapSampler: sampler;
+@group(${g}) @binding(0) var<uniform> cloudShadowRead: CloudShadowReadUniforms;
+@group(${g}) @binding(1) var cloudShadowMapTex: texture_2d<f32>;
+@group(${g}) @binding(2) var cloudShadowMapSampler: sampler;
 
 fn cloudShadowAt(camRelPos: vec3<f32>) -> f32 {
   if (cloudShadowRead.params.x < 0.5) {
@@ -326,8 +327,14 @@ export class CloudShadowMap {
 
   constructor(device: GPUDevice, opts: { extentM?: number; size?: number } = {}) {
     this.#device = device;
-    this.extentM = opts.extentM ?? CLOUD_SHADOW_EXTENT_M;
-    this.#sizeOverride = opts.size ?? null;
+    this.extentM =
+      opts.extentM !== undefined && Number.isFinite(opts.extentM) && opts.extentM > 0
+        ? opts.extentM
+        : CLOUD_SHADOW_EXTENT_M;
+    this.#sizeOverride =
+      opts.size !== undefined && Number.isFinite(opts.size) && opts.size >= 1
+        ? Math.floor(opts.size)
+        : null;
     this.matrix[0] = 1;
     this.matrix[5] = 1;
     this.matrix[10] = 1;
@@ -437,28 +444,45 @@ export class CloudShadowMap {
     const size = this.#sizeOverride ?? CLOUD_SHADOW_SIZE[input.level];
     this.#ensure(input.noise, size);
 
+    const camAbsSM = Number.isFinite(input.camAbsSM) ? input.camAbsSM : 0;
+    const camUM = Number.isFinite(input.camUM) ? input.camUM : 0;
+    const camHM = Number.isFinite(input.camHM) ? input.camHM : 0;
+    const sunX = Number.isFinite(input.sunDir[0]) ? input.sunDir[0] : 0;
+    const sunY = Number.isFinite(input.sunDir[1]) ? input.sunDir[1] : 0;
+    const sunZ = Number.isFinite(input.sunDir[2]) ? input.sunDir[2] : 1;
+    const baseM = Number.isFinite(input.layer.baseM) ? input.layer.baseM : 0;
+    const topM = Number.isFinite(input.layer.topM) ? input.layer.topM : 0;
+    const coverage = Number.isFinite(input.layer.coverage) ? input.layer.coverage : 0;
+    const density = Number.isFinite(input.layer.density) ? Math.max(0, input.layer.density) : 0;
+    const shapeOffsetU = Number.isFinite(input.shapeOffsetU) ? input.shapeOffsetU : 0;
+    const shapeOffsetV = Number.isFinite(input.shapeOffsetV) ? input.shapeOffsetV : 0;
+    const typeModStrength =
+      input.typeModStrength !== undefined && Number.isFinite(input.typeModStrength)
+        ? Math.min(Math.max(input.typeModStrength, 0), 1)
+        : 1;
+
     const texelM = this.extentM / size;
-    const centreX = Math.round(input.camAbsSM / texelM) * texelM - input.camAbsSM;
-    const centreY = Math.round(input.camUM / texelM) * texelM - input.camUM;
-    const refZ = -input.camHM;
+    const centreX = Math.round(camAbsSM / texelM) * texelM - camAbsSM;
+    const centreY = Math.round(camUM / texelM) * texelM - camUM;
+    const refZ = -camHM;
     const active =
       input.enabled &&
-      input.layer.coverage > 0 &&
-      input.layer.density > 0 &&
-      input.layer.topM > input.layer.baseM &&
-      input.sunDir[2] >= CLOUD_SHADOW_MIN_SUN_Z;
+      coverage > 0 &&
+      density > 0 &&
+      topM > baseM &&
+      sunZ >= CLOUD_SHADOW_MIN_SUN_Z;
 
-    cloudShadowMatrix(input.sunDir, refZ, centreX, centreY, this.extentM, this.matrix);
+    cloudShadowMatrix([sunX, sunY, sunZ], refZ, centreX, centreY, this.extentM, this.matrix);
 
     const d = this.#data;
-    d[0] = input.sunDir[0];
-    d[1] = input.sunDir[1];
-    d[2] = input.sunDir[2];
+    d[0] = sunX;
+    d[1] = sunY;
+    d[2] = sunZ;
     d[3] = active ? 1 : 0;
-    d[4] = input.layer.baseM - input.camHM;
-    d[5] = input.layer.topM - input.camHM;
+    d[4] = baseM - camHM;
+    d[5] = topM - camHM;
     d[6] = refZ;
-    d[7] = input.layer.density;
+    d[7] = density;
     d[8] = centreX;
     d[9] = centreY;
     d[10] = this.extentM;
@@ -466,11 +490,11 @@ export class CloudShadowMap {
     d[12] = input.noise.centreRelS;
     d[13] = input.noise.centreRelU;
     d[14] = 1 / input.noise.weatherExtentM;
-    d[15] = input.layer.baseM;
-    d[16] = input.shapeOffsetU;
-    d[17] = input.shapeOffsetV;
-    d[18] = input.camHM;
-    d[19] = input.typeModStrength ?? 1;
+    d[15] = baseM;
+    d[16] = shapeOffsetU;
+    d[17] = shapeOffsetV;
+    d[18] = camHM;
+    d[19] = typeModStrength;
 
     this.#device.queue.writeBuffer(
       this.#uniform,

@@ -191,13 +191,12 @@ export class AmbientPass implements RenderPass {
   #historyValid = false;
   #frameIndex = 0;
   #skipR8Blit = false;
+  #initGen = 0;
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    this.#device = device;
-    this.#resources = AmbientResources.for(device);
-    this.#resources.clear();
-    this.#ringKey = ringKey(ring);
+    const gen = ++this.#initGen;
+    const nextRingKey = ringKey(ring);
 
     const computeBgl = device.createBindGroupLayout({
       label: 'ambient gtao',
@@ -252,6 +251,7 @@ export class AmbientPass implements RenderPass {
         compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
       }),
     ]);
+    if (gen !== this.#initGen) return;
 
     const blitBgl = device.createBindGroupLayout({
       label: 'ambient blit',
@@ -278,6 +278,7 @@ export class AmbientPass implements RenderPass {
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     });
+    if (gen !== this.#initGen) return;
 
     const uniformBuffer = device.createBuffer({
       label: 'ambient gtao uniforms',
@@ -285,6 +286,10 @@ export class AmbientPass implements RenderPass {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
+    this.#device = device;
+    this.#resources = AmbientResources.for(device);
+    this.#resources.clear();
+    this.#ringKey = nextRingKey;
     this.#computeBgl = computeBgl;
     this.#gtaoPipeline = gtaoPipeline;
     this.#denoisePipeline = denoisePipeline;
@@ -360,6 +365,11 @@ export class AmbientPass implements RenderPass {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
       this.#resources?.clear();
+      // Release half-res GTAO targets when downgraded to laptop tier so VRAM returns to 0.
+      if (this.#rawTex || this.#historyTex || this.#fallbackAmbientTex) {
+        this.#destroyTargets();
+        this.#invalidateBindGroups();
+      }
       this.stats.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -377,14 +387,10 @@ export class AmbientPass implements RenderPass {
       return;
     }
 
-    const internalW = Math.max(
-      1,
-      Math.floor(ext?.internalWidth ?? ctx.targets?.internalWidth ?? ctx.width),
-    );
-    const internalH = Math.max(
-      1,
-      Math.floor(ext?.internalHeight ?? ctx.targets?.internalHeight ?? ctx.height),
-    );
+    const rawW = ext?.internalWidth ?? ctx.targets?.internalWidth ?? ctx.width;
+    const rawH = ext?.internalHeight ?? ctx.targets?.internalHeight ?? ctx.height;
+    const internalW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 1;
+    const internalH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 1;
     const halfW = renderTargetExtent(internalW, scale);
     const halfH = renderTargetExtent(internalH, scale);
     const externalAmbient = ext?.ambientView ?? targetViews?.ambient;
@@ -447,9 +453,12 @@ export class AmbientPass implements RenderPass {
     halfW: number,
     halfH: number,
   ): void {
-    const yaw = ctx.view.yaw;
-    const pitch = ctx.view.pitch;
-    const fovY = ctx.view.fovRad > 1e-4 ? ctx.view.fovRad : (60 * Math.PI) / 180;
+    const yaw = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
+    const pitch = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;
+    const fovY =
+      Number.isFinite(ctx.view.fovRad) && ctx.view.fovRad > 1e-4 && ctx.view.fovRad < Math.PI - 1e-4
+        ? ctx.view.fovRad
+        : (60 * Math.PI) / 180;
     const aspect = internalW / Math.max(1, internalH);
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
@@ -460,6 +469,17 @@ export class AmbientPass implements RenderPass {
     const f32 = this.#uniformF32;
     const u32 = this.#uniformU32;
     const cfg = this.#config;
+    const safeCfg = (v: number, fallback: number): number => (Number.isFinite(v) ? v : fallback);
+    const fadeStartM = Math.max(0, safeCfg(cfg.fadeStartM, DEFAULT_GTAO_CONFIG.fadeStartM));
+    const fadeEndM = Math.max(fadeStartM + 1, safeCfg(cfg.fadeEndM, DEFAULT_GTAO_CONFIG.fadeEndM));
+    const slices = Math.max(
+      1,
+      Math.min(16, Math.floor(safeCfg(cfg.slices, DEFAULT_GTAO_CONFIG.slices))),
+    );
+    const stepsPerSide = Math.max(
+      1,
+      Math.min(16, Math.floor(safeCfg(cfg.stepsPerSide, DEFAULT_GTAO_CONFIG.stepsPerSide))),
+    );
 
     // Matches camera.ts basis (right = (-sin yaw, cos yaw, 0), forward = (cp*cy, cp*sy, sp)).
     f32[0] = -sy;
@@ -477,27 +497,33 @@ export class AmbientPass implements RenderPass {
     f32[10] = sp;
     f32[11] = f;
 
-    f32[12] = Math.max(0.05, cfg.radiusM);
-    f32[13] = Math.max(0, Math.min(0.95, cfg.falloffStartRatio));
-    f32[14] = Math.max(1, cfg.maxScreenRadiusPx);
-    f32[15] = Math.max(0, cfg.horizonBiasRad);
+    f32[12] = Math.max(0.05, safeCfg(cfg.radiusM, DEFAULT_GTAO_CONFIG.radiusM));
+    f32[13] = Math.max(
+      0,
+      Math.min(0.95, safeCfg(cfg.falloffStartRatio, DEFAULT_GTAO_CONFIG.falloffStartRatio)),
+    );
+    f32[14] = Math.max(1, safeCfg(cfg.maxScreenRadiusPx, DEFAULT_GTAO_CONFIG.maxScreenRadiusPx));
+    f32[15] = Math.max(0, safeCfg(cfg.horizonBiasRad, DEFAULT_GTAO_CONFIG.horizonBiasRad));
 
-    f32[16] = Math.max(0, cfg.fadeStartM);
-    f32[17] = Math.max(cfg.fadeStartM + 1, cfg.fadeEndM);
-    f32[18] = Math.max(0, Math.min(1, cfg.temporalAlpha));
-    f32[19] = Math.max(0, cfg.varianceGamma);
+    f32[16] = fadeStartM;
+    f32[17] = fadeEndM;
+    f32[18] = Math.max(
+      0,
+      Math.min(1, safeCfg(cfg.temporalAlpha, DEFAULT_GTAO_CONFIG.temporalAlpha)),
+    );
+    f32[19] = Math.max(0, safeCfg(cfg.varianceGamma, DEFAULT_GTAO_CONFIG.varianceGamma));
 
     u32[20] = halfW >>> 0;
     u32[21] = halfH >>> 0;
     u32[22] = internalW >>> 0;
     u32[23] = internalH >>> 0;
 
-    u32[24] = Math.max(1, Math.floor(cfg.slices)) >>> 0;
-    u32[25] = Math.max(1, Math.floor(cfg.stepsPerSide)) >>> 0;
+    u32[24] = slices >>> 0;
+    u32[25] = stepsPerSide >>> 0;
     u32[26] = this.#frameIndex >>> 0;
     u32[27] = this.#historyValid ? 1 : 0;
 
-    f32[28] = Math.max(0.1, cfg.power);
+    f32[28] = Math.max(0.1, safeCfg(cfg.power, DEFAULT_GTAO_CONFIG.power));
     f32[29] = 0;
     f32[30] = 0;
     f32[31] = 0;
@@ -678,6 +704,7 @@ export class AmbientPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initGen++;
     this.#destroyTargets();
     this.#invalidateBindGroups();
     this.#uniformBuffer?.destroy();

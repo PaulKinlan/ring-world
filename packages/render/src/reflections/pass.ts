@@ -260,8 +260,16 @@ export class ReflectionsPass implements FrameHookPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    this.#probe = new ReflectionProbe(device);
-    this.#ssr = new SsrEngine(device);
+    const probe = new ReflectionProbe(device);
+    let ssr: SsrEngine;
+    try {
+      ssr = new SsrEngine(device);
+    } catch (err) {
+      probe.destroy();
+      throw err;
+    }
+    this.#probe = probe;
+    this.#ssr = ssr;
     this.setRing(ring);
   }
 
@@ -309,13 +317,21 @@ export class ReflectionsPass implements FrameHookPass {
     o.sceneWidth = targets.internalWidth;
     o.sceneHeight = targets.internalHeight;
     o.quality = ctx.quality;
-    o.camUM = ctx.origin.u;
-    o.camHM = ctx.origin.h;
-    o.waterHeightCamRelM = ctx.waterHeightCamRelM ?? -ctx.origin.h;
+    const camUM = Number.isFinite(ctx.origin.u) ? ctx.origin.u : 0;
+    const camHM = Number.isFinite(ctx.origin.h) ? ctx.origin.h : 0;
+    o.camUM = camUM;
+    o.camHM = camHM;
+    o.waterHeightCamRelM =
+      ctx.waterHeightCamRelM !== undefined && Number.isFinite(ctx.waterHeightCamRelM)
+        ? ctx.waterHeightCamRelM
+        : -camHM;
     o.sunDir = ctx.sunDir ?? DEFAULT_SUN;
-    o.skyLight = ctx.skyLight ?? 1.0;
-    o.warmth = ctx.warmth ?? 0.25;
-    o.archBrightness = ctx.archBrightness ?? DEFAULT_ARCH_BRIGHTNESS;
+    o.skyLight = ctx.skyLight !== undefined && Number.isFinite(ctx.skyLight) ? ctx.skyLight : 1.0;
+    o.warmth = ctx.warmth !== undefined && Number.isFinite(ctx.warmth) ? ctx.warmth : 0.25;
+    o.archBrightness =
+      ctx.archBrightness !== undefined && Number.isFinite(ctx.archBrightness)
+        ? ctx.archBrightness
+        : DEFAULT_ARCH_BRIGHTNESS;
     let atmoRes = ctx.atmosphere ?? this.#explicitAtmo;
     let atmoRev =
       ctx.atmosphere !== undefined
@@ -412,6 +428,10 @@ export class ReflectionsPass implements FrameHookPass {
     this.#ssr?.destroy();
     this.#probe = null;
     this.#ssr = null;
+    this.#ring = null;
+    this.#explicitAtmo = null;
+    this.#explicitAtmoRevision = 0;
+    this.#frameCounter = 0;
   }
 }
 

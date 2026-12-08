@@ -955,6 +955,7 @@ export class CloudsPass implements FrameHookPass {
   #prevAspect = 1;
   #prevTimeS = 0;
   #lastShadowCleared = false;
+  #initGen = 0;
   #preparedShadowSeq = -1;
   #preparedShadowCpuMs = 0;
   #preparedActive = false;
@@ -1032,25 +1033,10 @@ export class CloudsPass implements FrameHookPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    this.#device = device;
-    this.#ring = ring;
-    this.#preparedShadowSeq = -1;
-    this.#preparedShadowCpuMs = 0;
-    const prevShadows = this.#shadows;
-    this.#shadows = ShadowResources.acquire(device);
-    prevShadows?.release();
-    this.#noise = new CloudNoise(device, this.#opts.noise);
-    this.#shadow = new CloudShadowMap(device, {
-      extentM: this.#opts.shadowExtentM,
-      size: this.#opts.shadowSize,
-    });
-    this.#uniformBuffer = device.createBuffer({
-      label: 'clouds pass uniforms',
-      size: PASS_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    this.destroy();
+    const gen = ++this.#initGen;
 
-    this.#marchLayout = device.createBindGroupLayout({
+    const marchLayout = device.createBindGroupLayout({
       label: 'clouds march layout',
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -1073,7 +1059,7 @@ export class CloudsPass implements FrameHookPass {
         },
       ],
     });
-    this.#reprojLayout = device.createBindGroupLayout({
+    const reprojLayout = device.createBindGroupLayout({
       label: 'clouds reproject layout',
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -1095,7 +1081,7 @@ export class CloudsPass implements FrameHookPass {
         },
       ],
     });
-    this.#compLayout = device.createBindGroupLayout({
+    const compLayout = device.createBindGroupLayout({
       label: 'clouds composite layout',
       entries: [
         {
@@ -1125,7 +1111,7 @@ export class CloudsPass implements FrameHookPass {
       label: 'clouds composite',
       code: CLOUD_COMPOSITE_WGSL,
     });
-    this.#atmoLayout = device.createBindGroupLayout({
+    const atmoLayout = device.createBindGroupLayout({
       label: 'clouds hifi atmosphere layout',
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -1136,45 +1122,9 @@ export class CloudsPass implements FrameHookPass {
         { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       ],
     });
-    this.#fallbackAtmoParams = device.createBuffer({
-      label: 'clouds hifi atmos fallback params',
-      size: HIFI_ATMOS_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM,
-    });
-    this.#fallbackSkyLight = device.createBuffer({
-      label: 'clouds hifi skylight fallback',
-      size: HIFI_SKYLIGHT_BYTES,
-      usage: GPUBufferUsage.UNIFORM,
-    });
-    this.#fallbackTex2d = device.createTexture({
-      label: 'clouds hifi fallback 2d',
-      size: { width: 1, height: 1 },
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.#fallbackTex3d = device.createTexture({
-      label: 'clouds hifi fallback 3d',
-      dimension: '3d',
-      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    const fallback2dView = this.#fallbackTex2d.createView();
-    this.#atmoFallbackBg = device.createBindGroup({
-      label: 'clouds hifi atmosphere fallback bg',
-      layout: this.#atmoLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#fallbackAtmoParams } },
-        { binding: 1, resource: { buffer: this.#fallbackSkyLight } },
-        { binding: 2, resource: fallback2dView },
-        { binding: 3, resource: fallback2dView },
-        { binding: 4, resource: this.#fallbackTex3d.createView({ dimension: '3d' }) },
-        { binding: 5, resource: this.#noise.clampSampler },
-      ],
-    });
 
     const marchPipeLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#marchLayout, this.#atmoLayout],
+      bindGroupLayouts: [marchLayout, atmoLayout],
     });
 
     const laptopTier = QUALITY_TIERS.laptop;
@@ -1210,12 +1160,12 @@ export class CloudsPass implements FrameHookPass {
       }),
       device.createComputePipelineAsync({
         label: 'clouds reproject',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#reprojLayout] }),
+        layout: device.createPipelineLayout({ bindGroupLayouts: [reprojLayout] }),
         compute: { module: reprojMod, entryPoint: 'main' },
       }),
       device.createRenderPipelineAsync({
         label: 'clouds composite',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#compLayout] }),
+        layout: device.createPipelineLayout({ bindGroupLayouts: [compLayout] }),
         vertex: { module: compMod, entryPoint: 'vs' },
         fragment: {
           module: compMod,
@@ -1233,10 +1183,98 @@ export class CloudsPass implements FrameHookPass {
         primitive: { topology: 'triangle-list' },
       }),
     ]);
+    if (gen !== this.#initGen) return;
 
+    const noise = new CloudNoise(device, this.#opts.noise);
+    let shadows: ShadowResources | null = null;
+    let shadow: CloudShadowMap | null = null;
+    let uniformBuffer: GPUBuffer | null = null;
+    let fallbackAtmoParams: GPUBuffer | null = null;
+    let fallbackSkyLight: GPUBuffer | null = null;
+    let fallbackTex2d: GPUTexture | null = null;
+    let fallbackTex3d: GPUTexture | null = null;
+    let atmoFallbackBg: GPUBindGroup;
+    try {
+      shadows = ShadowResources.acquire(device);
+      shadow = new CloudShadowMap(device, {
+        extentM: this.#opts.shadowExtentM,
+        size: this.#opts.shadowSize,
+      });
+      uniformBuffer = device.createBuffer({
+        label: 'clouds pass uniforms',
+        size: PASS_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      fallbackAtmoParams = device.createBuffer({
+        label: 'clouds hifi atmos fallback params',
+        size: HIFI_ATMOS_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM,
+      });
+      fallbackSkyLight = device.createBuffer({
+        label: 'clouds hifi skylight fallback',
+        size: HIFI_SKYLIGHT_BYTES,
+        usage: GPUBufferUsage.UNIFORM,
+      });
+      fallbackTex2d = device.createTexture({
+        label: 'clouds hifi fallback 2d',
+        size: { width: 1, height: 1 },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      fallbackTex3d = device.createTexture({
+        label: 'clouds hifi fallback 3d',
+        dimension: '3d',
+        size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const fallback2dView = fallbackTex2d.createView();
+      atmoFallbackBg = device.createBindGroup({
+        label: 'clouds hifi atmosphere fallback bg',
+        layout: atmoLayout,
+        entries: [
+          { binding: 0, resource: { buffer: fallbackAtmoParams } },
+          { binding: 1, resource: { buffer: fallbackSkyLight } },
+          { binding: 2, resource: fallback2dView },
+          { binding: 3, resource: fallback2dView },
+          { binding: 4, resource: fallbackTex3d.createView({ dimension: '3d' }) },
+          { binding: 5, resource: noise.clampSampler },
+        ],
+      });
+    } catch (err) {
+      fallbackTex3d?.destroy();
+      fallbackTex2d?.destroy();
+      fallbackSkyLight?.destroy();
+      fallbackAtmoParams?.destroy();
+      uniformBuffer?.destroy();
+      shadow?.destroy();
+      shadows?.release();
+      noise.destroy();
+      throw err;
+    }
+
+    this.#device = device;
+    this.#ring = ring;
+    this.#shadows = shadows;
+    this.#noise = noise;
+    this.#shadow = shadow;
+    this.#uniformBuffer = uniformBuffer;
+    this.#marchLayout = marchLayout;
+    this.#reprojLayout = reprojLayout;
+    this.#compLayout = compLayout;
+    this.#atmoLayout = atmoLayout;
+    this.#fallbackAtmoParams = fallbackAtmoParams;
+    this.#fallbackSkyLight = fallbackSkyLight;
+    this.#fallbackTex2d = fallbackTex2d;
+    this.#fallbackTex3d = fallbackTex3d;
+    this.#atmoFallbackBg = atmoFallbackBg;
     this.#marchPipes = { laptop: laptopPipe, hero: heroPipe };
     this.#reprojPipe = reprojPipe;
     this.#compPipe = compPipe;
+    this.#lastShadowCleared = false;
+    this.#preparedShadowSeq = -1;
+    this.#preparedShadowCpuMs = 0;
+    this.#preparedActive = false;
     this.resetHistory();
   }
 
@@ -1508,13 +1546,20 @@ export class CloudsPass implements FrameHookPass {
     return { useFallback, jumped };
   }
 
+  #sanitizedLayer(): CloudLayer {
+    const baseM = Number.isFinite(this.layer.baseM) ? this.layer.baseM : STAND_IN_LAYER.baseM;
+    const topM = Number.isFinite(this.layer.topM) ? this.layer.topM : STAND_IN_LAYER.topM;
+    const coverage = Number.isFinite(this.layer.coverage)
+      ? Math.min(Math.max(this.layer.coverage, 0), 1)
+      : 0;
+    const density = Number.isFinite(this.layer.density) ? Math.max(0, this.layer.density) : 0;
+    return { baseM, topM, coverage, density };
+  }
+
   #isCloudActive(ring: RingSpec): boolean {
+    const { baseM, topM, coverage, density } = this.#sanitizedLayer();
     return (
-      this.enabled &&
-      ring.atmosphere.density > 0 &&
-      this.layer.coverage > 0 &&
-      this.layer.density > 0 &&
-      this.layer.topM > this.layer.baseM
+      this.enabled && ring.atmosphere.density > 0 && coverage > 0 && density > 0 && topM > baseM
     );
   }
 
@@ -1526,17 +1571,25 @@ export class CloudsPass implements FrameHookPass {
   ): [number, number, number] {
     const sunDir = this.#sunDirScratch;
     if (this.sunDirOverride) {
-      const len = Math.hypot(
-        this.sunDirOverride[0],
-        this.sunDirOverride[1],
-        this.sunDirOverride[2],
-      );
-      const inv = len > 1e-9 ? 1 / len : 1;
-      sunDir[0] = this.sunDirOverride[0] * inv;
-      sunDir[1] = this.sunDirOverride[1] * inv;
-      sunDir[2] = this.sunDirOverride[2] * inv;
+      const ox = this.sunDirOverride[0];
+      const oy = this.sunDirOverride[1];
+      const oz = this.sunDirOverride[2];
+      const len =
+        Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz)
+          ? Math.hypot(ox, oy, oz)
+          : 0;
+      if (len > 1e-9) {
+        const inv = 1 / len;
+        sunDir[0] = ox * inv;
+        sunDir[1] = oy * inv;
+        sunDir[2] = oz * inv;
+      } else {
+        sunDir[0] = 0;
+        sunDir[1] = 0;
+        sunDir[2] = 1;
+      }
     } else {
-      lightAtInto(ring, camAbsSM, camUM, timeS, this.#lightSample);
+      lightAtInto(ring, camAbsSM, camUM, Number.isFinite(timeS) ? timeS : 0, this.#lightSample);
       sunDir[0] = this.#lightSample.sunDirLocal[0];
       sunDir[1] = this.#lightSample.sunDirLocal[1];
       sunDir[2] = this.#lightSample.sunDirLocal[2];
@@ -1602,7 +1655,13 @@ export class CloudsPass implements FrameHookPass {
     ring: RingSpec,
   ): boolean {
     const level = QUALITY_LEVEL_OF[ctx.quality];
-    const active = this.#isCloudActive(ring);
+    const layer = this.#sanitizedLayer();
+    const active =
+      this.enabled &&
+      ring.atmosphere.density > 0 &&
+      layer.coverage > 0 &&
+      layer.density > 0 &&
+      layer.topM > layer.baseM;
     this.#preparedActive = active;
     if (!active) {
       this.#shadows?.setCloudShadow(null);
@@ -1610,16 +1669,16 @@ export class CloudsPass implements FrameHookPass {
         if (shadow.view) CloudShadowResources.for(device).reset(shadow.view);
         shadow.encode(ctx.encoder, {
           noise,
-          layer: this.layer,
+          layer,
           level,
           sunDir: this.#sunDirScratch,
           enabled: false,
           camAbsSM: 0,
           camUM: 0,
-          camHM: ctx.view.h,
+          camHM: Number.isFinite(ctx.view.h) ? ctx.view.h : 0,
           shapeOffsetU: 0,
           shapeOffsetV: 0,
-          typeModStrength: this.typeModStrength,
+          typeModStrength: Number.isFinite(this.typeModStrength) ? this.typeModStrength : 1,
         });
         this.#lastShadowCleared = true;
       }
@@ -1627,14 +1686,21 @@ export class CloudsPass implements FrameHookPass {
     }
 
     this.#lastShadowCleared = false;
-    const camAbsSM = absS(ctx.view);
-    const camUM = ctx.view.u;
-    const camHM = ctx.view.h;
-    const windTimeS = this.windTimeOverrideS ?? ctx.timeS;
-    const windWeatherS = windTimeS * (this.windMps[0] * 0.6);
-    const windWeatherU = windTimeS * (this.windMps[1] * 0.6);
-    const windShapeS = windTimeS * this.windMps[0];
-    const windShapeU = windTimeS * this.windMps[1];
+    const rawAbsS = absS(ctx.view);
+    const camAbsSM = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const camUM = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camHM = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    const rawTimeS = this.windTimeOverrideS ?? ctx.timeS;
+    const windTimeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
+    const windMpsS = Number.isFinite(this.windMps[0]) ? this.windMps[0] : 0;
+    const windMpsU = Number.isFinite(this.windMps[1]) ? this.windMps[1] : 0;
+    const windWeatherS = windTimeS * (windMpsS * 0.6);
+    const windWeatherU = windTimeS * (windMpsU * 0.6);
+    const windShapeS = windTimeS * windMpsS;
+    const windShapeU = windTimeS * windMpsU;
+    const typeModStrength = Number.isFinite(this.typeModStrength)
+      ? Math.min(Math.max(this.typeModStrength, 0), 1)
+      : 1;
     const seed = weatherSeedFromRing(ring.seed);
 
     noise.updateWeather(ctx.encoder, {
@@ -1642,7 +1708,7 @@ export class CloudsPass implements FrameHookPass {
       camUM,
       windOffsetSM: windWeatherS,
       windOffsetUM: windWeatherU,
-      coverage: this.layer.coverage,
+      coverage: layer.coverage,
       seed,
     });
 
@@ -1661,7 +1727,7 @@ export class CloudsPass implements FrameHookPass {
     const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, ctx.timeS);
     shadow.encode(ctx.encoder, {
       noise,
-      layer: this.layer,
+      layer,
       level,
       sunDir,
       enabled: true,
@@ -1670,7 +1736,7 @@ export class CloudsPass implements FrameHookPass {
       camHM,
       shapeOffsetU,
       shapeOffsetV,
-      typeModStrength: this.typeModStrength,
+      typeModStrength,
     });
 
     const shadowActive = sunDir[2] >= CLOUD_SHADOW_MIN_SUN_Z;
@@ -1710,6 +1776,11 @@ export class CloudsPass implements FrameHookPass {
     if (!active) {
       this.stats.active = false;
       this.stats.usingHifiAtmosphere = false;
+      if (this.#rawColor) {
+        this.#destroyTargets();
+        this.stats.quarterWidth = 0;
+        this.stats.quarterHeight = 0;
+      }
       this.resetHistory();
       this.stats.lastEncodeCpuMs = priorCpuMs + (performance.now() - tStart);
       return;
@@ -1718,14 +1789,20 @@ export class CloudsPass implements FrameHookPass {
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];
-    const camHM = ctx.view.h;
+    const { baseM, topM, coverage, density } = this.#sanitizedLayer();
+    const camHM = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    const typeModStrength = Number.isFinite(this.typeModStrength)
+      ? Math.min(Math.max(this.typeModStrength, 0), 1)
+      : 1;
     const shapeOffsetU = this.#preparedShapeOffsetU;
     const shapeOffsetV = this.#preparedShapeOffsetV;
     const detailOffsetU = this.#preparedDetailOffsetU;
     const detailOffsetV = this.#preparedDetailOffsetV;
 
     // 3. Allocate quarter-res march & ping-pong history targets on resize / scale change.
-    this.#ensureTargets(device, ctx.width, ctx.height, tier.cloudScale);
+    const safeWidth = Number.isFinite(ctx.width) && ctx.width >= 1 ? Math.floor(ctx.width) : 1;
+    const safeHeight = Number.isFinite(ctx.height) && ctx.height >= 1 ? Math.floor(ctx.height) : 1;
+    this.#ensureTargets(device, safeWidth, safeHeight, tier.cloudScale);
     this.#ensureBindGroups(device, ctx.frameUniforms, ctx.depthView, shadow.view as GPUTextureView);
 
     const hifiRes = this.#findAtmosphereResources(ctx);
@@ -1742,17 +1819,17 @@ export class CloudsPass implements FrameHookPass {
 
     const R = ring.radiusM;
     const rc = 1 - camHM / R;
-    const cBaseOverR = shellConstantM(this.layer.baseM, camHM, R) / R;
-    const cTopOverR = shellConstantM(this.layer.topM, camHM, R) / R;
+    const cBaseOverR = shellConstantM(baseM, camHM, R) / R;
+    const cTopOverR = shellConstantM(topM, camHM, R) / R;
     const airThicknessM = ringAirThicknessM(ring);
     const verticalTau = skyVerticalTau(ring);
 
     const u = this.#uniformData;
     // Indices 0..15 hold fallbackPrevViewProj (already written above when useFallback is true).
-    u[16] = this.layer.baseM;
-    u[17] = this.layer.topM;
-    u[18] = this.layer.coverage;
-    u[19] = this.layer.density;
+    u[16] = baseM;
+    u[17] = topM;
+    u[18] = coverage;
+    u[19] = density;
     u[20] = camHM;
     u[21] = R;
     u[22] = rc;
@@ -1764,7 +1841,7 @@ export class CloudsPass implements FrameHookPass {
     u[28] = noise.centreRelS;
     u[29] = noise.centreRelU;
     u[30] = 1 / noise.weatherExtentM;
-    u[31] = this.typeModStrength;
+    u[31] = typeModStrength;
     u[32] = shapeOffsetU;
     u[33] = shapeOffsetV;
     u[34] = detailOffsetU;
@@ -1788,7 +1865,7 @@ export class CloudsPass implements FrameHookPass {
     u[52] = this.shadowOverlay ? 1 : 0;
     u[53] = this.detailEnabled ? 1 : 0;
     u[54] = this.jitterEnabled ? 1 : 0;
-    u[55] = Math.max(0, this.layer.baseM - camHM);
+    u[55] = Math.max(0, baseM - camHM);
     u[56] = usingHifi ? 1 : 0;
     u[57] = 0;
     u[58] = 0;
@@ -1834,6 +1911,7 @@ export class CloudsPass implements FrameHookPass {
   }
 
   destroy(): void {
+    this.#initGen++;
     this.#destroyTargets();
     if (this.#shadows) {
       this.#shadows.setCloudShadow(null);
@@ -1869,6 +1947,10 @@ export class CloudsPass implements FrameHookPass {
     this.#compPipe = null;
     this.#device = null;
     this.#ring = null;
+    this.#lastShadowCleared = false;
+    this.#preparedShadowSeq = -1;
+    this.#preparedShadowCpuMs = 0;
+    this.#preparedActive = false;
   }
 }
 

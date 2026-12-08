@@ -43,17 +43,24 @@ export interface RingArchHit {
   readonly uOverHalfWidth: number;
 }
 
-function clamp(x: number, lo: number, hi: number): number {
+function finiteOr(x: number, fallback: number): number {
+  return Number.isFinite(x) ? x : fallback;
+}
+
+function clamp(x: number, lo: number, hi: number, fallback = lo): number {
+  if (!Number.isFinite(x)) return fallback;
   return Math.min(hi, Math.max(lo, x));
 }
 
 /** Maps perceptual roughness in `[0, 1]` to a continuous octahedral probe mip level. */
 export function roughnessToProbeMip(roughness: number, mips: number = PROBE_MIPS): number {
-  return clamp(roughness, 0, 1) * Math.max(mips - 1, 0);
+  const safeMips = Number.isFinite(mips) ? Math.max(1, mips) : PROBE_MIPS;
+  return clamp(roughness, 0, 1, 0) * Math.max(safeMips - 1, 0);
 }
 
 /** Pure TypeScript mirror of `octWrapUv` in `probe.wgsl` (seamless edge wrapping). */
 export function octWrapUv(uIn: number, vIn: number): [number, number] {
+  if (!Number.isFinite(uIn) || !Number.isFinite(vIn)) return [0.5, 0.5];
   let u = uIn;
   let v = vIn;
   if (u < 0) {
@@ -85,7 +92,7 @@ export function probeLightChanged(prev: ProbeLightState | null, next: ProbeLight
     pr.widthM !== nr.widthM ||
     pr.rimWallHeightM !== nr.rimWallHeightM ||
     pr.oceanFraction !== nr.oceanFraction ||
-    Math.abs(skyVerticalTau(pr) - skyVerticalTau(nr)) > 1e-4
+    !(Math.abs(skyVerticalTau(pr) - skyVerticalTau(nr)) <= 1e-4)
   ) {
     return true;
   }
@@ -96,13 +103,15 @@ export function probeLightChanged(prev: ProbeLightState | null, next: ProbeLight
       prev.sunDir[1] * next.sunDir[1] +
       prev.sunDir[2] * next.sunDir[2]) /
     (pLen * nLen);
-  if (dot < SUN_DIR_COS_TOLERANCE) return true;
-  if (Math.abs(prev.skyLight - next.skyLight) > Math.max(0.01, prev.skyLight * 0.01)) return true;
-  if (Math.abs(prev.warmth - next.warmth) > 0.01) return true;
-  if (Math.abs(prev.archBrightness - next.archBrightness) > 0.01) return true;
+  if (!(dot >= SUN_DIR_COS_TOLERANCE)) return true;
+  if (!(Math.abs(prev.skyLight - next.skyLight) <= Math.max(0.01, prev.skyLight * 0.01))) {
+    return true;
+  }
+  if (!(Math.abs(prev.warmth - next.warmth) <= 0.01)) return true;
+  if (!(Math.abs(prev.archBrightness - next.archBrightness) <= 0.01)) return true;
   for (let i = 0; i < 3; i++) {
-    if (Math.abs((prev.sunColor[i] ?? 0) - (next.sunColor[i] ?? 0)) > 0.005) return true;
-    if (Math.abs((pr.atmosphere.tintRGB[i] ?? 0) - (nr.atmosphere.tintRGB[i] ?? 0)) > 0.005) {
+    if (!(Math.abs((prev.sunColor[i] ?? 0) - (next.sunColor[i] ?? 0)) <= 0.005)) return true;
+    if (!(Math.abs((pr.atmosphere.tintRGB[i] ?? 0) - (nr.atmosphere.tintRGB[i] ?? 0)) <= 0.005)) {
       return true;
     }
   }
@@ -116,10 +125,19 @@ export function intersectRingArchCpu(
   camHM: number,
   ring: RingSpec,
 ): RingArchHit {
-  const R = Math.max(ring.radiusM, 1000);
-  const halfW = (ring.widthM * 0.5) / R;
+  if (
+    !Number.isFinite(dir[0]) ||
+    !Number.isFinite(dir[1]) ||
+    !Number.isFinite(dir[2]) ||
+    !Number.isFinite(camUM) ||
+    !Number.isFinite(camHM)
+  ) {
+    return { kind: 'sky', distOverR: Number.POSITIVE_INFINITY, uOverHalfWidth: 0 };
+  }
+  const R = Math.max(finiteOr(ring.radiusM, 1000), 1000);
+  const halfW = (Math.max(0, finiteOr(ring.widthM, 0)) * 0.5) / R;
   const uOverR = camUM / R;
-  const wallH = ring.rimWallHeightM / R;
+  const wallH = Math.max(0, finiteOr(ring.rimWallHeightM, 0)) / R;
   const eps = clamp(camHM / R, 0, 0.99);
   const len = Math.max(Math.hypot(dir[0], dir[1], dir[2]), 1e-9);
   const dx = dir[0] / len;
@@ -160,46 +178,54 @@ export function buildProbeUniformData(
   useHifiSkyView = false,
 ): void {
   const ring = light.ring;
-  const R = Math.max(ring.radiusM, 1000);
+  const R = Math.max(finiteOr(ring.radiusM, 1000), 1000);
+  const safeCamUM = finiteOr(camUM, 0);
+  const safeCamHM = finiteOr(camHM, 0);
+  const safeMip = Number.isFinite(mipIndex)
+    ? Math.max(0, Math.min(PROBE_MIPS - 1, Math.floor(mipIndex)))
+    : 0;
   const ground = light.groundAlbedo ?? [0.18, 0.16, 0.12];
-  const dstSize = Math.max(1, PROBE_SIZE >> mipIndex);
-  const srcSize = Math.max(1, PROBE_SIZE >> Math.max(0, mipIndex - 1));
+  const dstSize = Math.max(1, PROBE_SIZE >> safeMip);
+  const srcSize = Math.max(1, PROBE_SIZE >> Math.max(0, safeMip - 1));
   const seedPhase = Number(ring.seed & 0xffffn) * 0.001;
+  const sx = finiteOr(light.sunDir[0], 0);
+  const sy = finiteOr(light.sunDir[1], 0);
+  const sz = finiteOr(light.sunDir[2], 1);
 
-  out[0] = (ring.widthM * 0.5) / R;
-  out[1] = camUM / R;
-  out[2] = ring.rimWallHeightM / R;
-  out[3] = clamp(camHM / R, 0, 0.99);
+  out[0] = (Math.max(0, finiteOr(ring.widthM, 0)) * 0.5) / R;
+  out[1] = safeCamUM / R;
+  out[2] = Math.max(0, finiteOr(ring.rimWallHeightM, 0)) / R;
+  out[3] = clamp(safeCamHM / R, 0, 0.99);
 
-  out[4] = skyVerticalTau(ring);
+  out[4] = Math.max(0, finiteOr(skyVerticalTau(ring), 0));
   out[5] = clamp(ring.oceanFraction, 0, 1);
-  out[6] = Math.max(0, light.skyLight);
+  out[6] = Math.max(0, finiteOr(light.skyLight, 0));
   out[7] = clamp(light.warmth, 0, 1);
 
-  out[8] = light.sunDir[0];
-  out[9] = light.sunDir[1];
-  out[10] = light.sunDir[2];
-  out[11] = Math.cos(Math.max(ring.star.angularRadiusRad, 0.002));
+  out[8] = sx;
+  out[9] = sy;
+  out[10] = sz;
+  out[11] = Math.cos(Math.max(finiteOr(ring.star.angularRadiusRad, 0.002), 0.002));
 
-  out[12] = light.sunColor[0];
-  out[13] = light.sunColor[1];
-  out[14] = light.sunColor[2];
-  out[15] = Math.max(0, light.archBrightness);
+  out[12] = Math.max(0, finiteOr(light.sunColor[0], 1));
+  out[13] = Math.max(0, finiteOr(light.sunColor[1], 1));
+  out[14] = Math.max(0, finiteOr(light.sunColor[2], 1));
+  out[15] = Math.max(0, finiteOr(light.archBrightness, DEFAULT_ARCH_BRIGHTNESS));
 
-  out[16] = ring.atmosphere.tintRGB[0];
-  out[17] = ring.atmosphere.tintRGB[1];
-  out[18] = ring.atmosphere.tintRGB[2];
+  out[16] = clamp(ring.atmosphere.tintRGB[0], 0, 1);
+  out[17] = clamp(ring.atmosphere.tintRGB[1], 0, 1);
+  out[18] = clamp(ring.atmosphere.tintRGB[2], 0, 1);
   out[19] = PROBE_SIZE;
 
-  out[20] = ground[0];
-  out[21] = ground[1];
-  out[22] = ground[2];
+  out[20] = clamp(ground[0], 0, 1, 0.18);
+  out[21] = clamp(ground[1], 0, 1, 0.16);
+  out[22] = clamp(ground[2], 0, 1, 0.12);
   out[23] = seedPhase;
 
   out[24] = dstSize;
   out[25] = srcSize;
   out[26] = 1.15 / srcSize;
-  out[27] = mipIndex;
+  out[27] = safeMip;
 
   out[28] = useHifiSkyView ? 1 : 0;
   out[29] = 0;
@@ -233,6 +259,7 @@ export class ReflectionProbe {
   #dirty = true;
   #pendingDispatch = false;
   #rebuildCount = 0;
+  #destroyed = false;
 
   constructor(device: GPUDevice) {
     this.#device = device;
@@ -362,12 +389,15 @@ export class ReflectionProbe {
     skySampler: GPUSampler | null = null,
     skyViewRevision = 0,
   ): boolean {
+    if (this.#destroyed) return false;
+    const safeCamUM = finiteOr(camUM, 0);
+    const safeCamHM = finiteOr(camHM, 0);
     const useSkyView =
       skyView !== null &&
       skySampler !== null &&
       skyVerticalTau(light.ring) > 0 &&
-      camHM < ringAirThicknessM(light.ring) &&
-      Math.abs(camUM) <= light.ring.widthM * 0.5;
+      safeCamHM < ringAirThicknessM(light.ring) &&
+      Math.abs(safeCamUM) <= light.ring.widthM * 0.5;
     const targetView = useSkyView ? skyView : this.#dummySkyView;
     const targetSampler = useSkyView ? skySampler : this.sampler;
     const bindingChanged =
@@ -389,22 +419,22 @@ export class ReflectionProbe {
     this.#lastUseSkyView = useSkyView;
     this.#lastSkyViewRevision = useSkyView ? skyViewRevision : -1;
     this.#pendingDispatch = true;
-    this.#lastSunDir[0] = light.sunDir[0];
-    this.#lastSunDir[1] = light.sunDir[1];
-    this.#lastSunDir[2] = light.sunDir[2];
-    this.#lastSunColor[0] = light.sunColor[0];
-    this.#lastSunColor[1] = light.sunColor[1];
-    this.#lastSunColor[2] = light.sunColor[2];
+    this.#lastSunDir[0] = finiteOr(light.sunDir[0], 0);
+    this.#lastSunDir[1] = finiteOr(light.sunDir[1], 0);
+    this.#lastSunDir[2] = finiteOr(light.sunDir[2], 1);
+    this.#lastSunColor[0] = Math.max(0, finiteOr(light.sunColor[0], 1));
+    this.#lastSunColor[1] = Math.max(0, finiteOr(light.sunColor[1], 1));
+    this.#lastSunColor[2] = Math.max(0, finiteOr(light.sunColor[2], 1));
     this.#lastLight = {
       ring: light.ring,
       sunDir: this.#lastSunDir,
       sunColor: this.#lastSunColor,
-      skyLight: light.skyLight,
-      warmth: light.warmth,
-      archBrightness: light.archBrightness,
+      skyLight: Math.max(0, finiteOr(light.skyLight, 0)),
+      warmth: clamp(light.warmth, 0, 1),
+      archBrightness: Math.max(0, finiteOr(light.archBrightness, DEFAULT_ARCH_BRIGHTNESS)),
     };
     for (let m = 0; m < PROBE_MIPS; m++) {
-      buildProbeUniformData(light, camUM, camHM, this.#scratch, m, useSkyView);
+      buildProbeUniformData(light, safeCamUM, safeCamHM, this.#scratch, m, useSkyView);
       this.#device.queue.writeBuffer(
         this.#uniforms[m] as GPUBuffer,
         0,
@@ -418,7 +448,7 @@ export class ReflectionProbe {
 
   /** Dispatches mip-0 bake and mip 1..4 octahedral pre-filtering inside an open compute pass. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
-    if (!this.#pendingDispatch) return;
+    if (this.#destroyed || !this.#pendingDispatch) return;
     this.#pendingDispatch = false;
     this.#rebuildCount++;
     const wg0 = Math.ceil(PROBE_SIZE / PROBE_WG_SIZE);
@@ -436,6 +466,9 @@ export class ReflectionProbe {
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
+    this.#pendingDispatch = false;
     this.texture.destroy();
     this.#dummySkyTex.destroy();
     for (const u of this.#uniforms) u.destroy();

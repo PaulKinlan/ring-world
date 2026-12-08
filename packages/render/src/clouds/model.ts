@@ -59,12 +59,16 @@ export const STAND_IN_LAYER: Readonly<CloudLayer> = {
 };
 
 export function clamp01(x: number): number {
+  if (!Number.isFinite(x)) return 0;
   return Math.min(Math.max(x, 0), 1);
 }
 
 /** WGSL `smoothstep`, for `e0 < e1` only (the other order is indeterminate in WGSL). */
 export function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp01((x - e0) / (e1 - e0));
+  if (!Number.isFinite(e0) || !Number.isFinite(e1) || !Number.isFinite(x)) return 0;
+  const span = e1 - e0;
+  if (!(span > 0)) return x >= e1 ? 1 : 0;
+  const t = clamp01((x - e0) / span);
   return t * t * (3 - 2 * t);
 }
 
@@ -106,6 +110,16 @@ export function cloudDensity(
   detail: number | null,
   localCoverage: number = layer.coverage,
 ): number {
+  if (
+    !Number.isFinite(heightM) ||
+    !Number.isFinite(layer.baseM) ||
+    !Number.isFinite(layer.topM) ||
+    !(layer.topM > layer.baseM) ||
+    !Number.isFinite(layer.density) ||
+    layer.density <= 0
+  ) {
+    return 0;
+  }
   const hf = (heightM - layer.baseM) / (layer.topM - layer.baseM);
   if (hf <= 0 || hf >= 1) return 0;
   let d = coverageRemap(shape * heightProfile(hf, localCoverage), localCoverage);
@@ -200,11 +214,13 @@ export function marchOpticalDepth(
   jitter = 0.5,
   origin: readonly [number, number, number] = [0, 0, 0],
 ): number {
-  if (!(t1 > t0) || steps <= 0) return 0;
-  const dt = (t1 - t0) / steps;
+  const count = Number.isFinite(steps) ? Math.floor(steps) : 0;
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || !(t1 > t0) || count <= 0) return 0;
+  const safeJitter = Number.isFinite(jitter) ? clamp01(jitter) : 0.5;
+  const dt = (t1 - t0) / count;
   let od = 0;
-  for (let i = 0; i < steps; i++) {
-    const t = t0 + (i + jitter) * dt;
+  for (let i = 0; i < count; i++) {
+    const t = t0 + (i + safeJitter) * dt;
     od +=
       field(origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t) *
       CLOUD_SIGMA_PER_M *
@@ -228,11 +244,21 @@ export function shadowOpticalDepth(
   sun: readonly [number, number, number],
   samples: number = CLOUD_SHADOW_SAMPLES,
 ): number {
-  if (sun[2] < CLOUD_SHADOW_MIN_SUN_Z) return 0;
-  const slant = (topZ - baseZ) / samples / sun[2];
+  const count = Number.isFinite(samples) ? Math.floor(samples) : 0;
+  if (
+    count <= 0 ||
+    !Number.isFinite(sun[2]) ||
+    sun[2] < CLOUD_SHADOW_MIN_SUN_Z ||
+    !Number.isFinite(baseZ) ||
+    !Number.isFinite(topZ) ||
+    !(topZ > baseZ)
+  ) {
+    return 0;
+  }
+  const slant = (topZ - baseZ) / count / sun[2];
   let od = 0;
-  for (let i = 0; i < samples; i++) {
-    const z = baseZ + ((i + 0.5) / samples) * (topZ - baseZ);
+  for (let i = 0; i < count; i++) {
+    const z = baseZ + ((i + 0.5) / count) * (topZ - baseZ);
     const t = (z - refZ) / sun[2];
     od += field(x + sun[0] * t, y + sun[1] * t, z) * CLOUD_SIGMA_PER_M * slant;
   }
@@ -253,18 +279,24 @@ export function cloudShadowMatrix(
   out: Float32Array = new Float32Array(16),
 ): Float32Array {
   out.fill(0);
-  const k = 1 / extentM;
-  const sz = Math.max(sun[2], CLOUD_SHADOW_MIN_SUN_Z);
-  const shearX = -sun[0] / sz;
-  const shearY = -sun[1] / sz;
+  const safeExtent = Number.isFinite(extentM) && extentM > 0 ? extentM : 1;
+  const k = 1 / safeExtent;
+  const sx = Number.isFinite(sun[0]) ? sun[0] : 0;
+  const sy = Number.isFinite(sun[1]) ? sun[1] : 0;
+  const sz = Math.max(Number.isFinite(sun[2]) ? sun[2] : 1, CLOUD_SHADOW_MIN_SUN_Z);
+  const safeRefZ = Number.isFinite(refZ) ? refZ : 0;
+  const safeCx = Number.isFinite(centreX) ? centreX : 0;
+  const safeCy = Number.isFinite(centreY) ? centreY : 0;
+  const shearX = -sx / sz;
+  const shearY = -sy / sz;
   // u = (x + shearX * (z - refZ) - centreX) / extent + 0.5, and the same for v with y.
   out[0] = k;
   out[5] = k;
   out[8] = shearX * k;
   out[9] = shearY * k;
   out[10] = 1;
-  out[12] = (-shearX * refZ - centreX) * k + 0.5;
-  out[13] = (-shearY * refZ - centreY) * k + 0.5;
+  out[12] = (-shearX * safeRefZ - safeCx) * k + 0.5;
+  out[13] = (-shearY * safeRefZ - safeCy) * k + 0.5;
   out[15] = 1;
   return out;
 }

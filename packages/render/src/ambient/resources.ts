@@ -25,7 +25,7 @@ const AMBIENT_HELPERS_WGSL = ambientAtWgsl.includes(STUB_MARKER)
  * (default `AMBIENT_BIND_GROUP = 2`) and defining `ambientAt(screenUv, bakedHorizonAo, linearDepthM)`.
  */
 export function ambientSampleWgsl(group: number = AMBIENT_BIND_GROUP): string {
-  const g = Math.max(0, Math.floor(group));
+  const g = Number.isFinite(group) ? Math.max(0, Math.floor(group)) : AMBIENT_BIND_GROUP;
   return `${AMBIENT_HELPERS_WGSL}
 @group(${g}) @binding(0) var<uniform> ambientSampleParams: vec4<f32>;
 @group(${g}) @binding(1) var ambientPackedTex: texture_2d<u32>;
@@ -155,7 +155,8 @@ export class AmbientResources {
   /** Publishes the current frame's half-res packed `(ao, linZ)` view with zero steady-state allocs. */
   setPacked(view: GPUTextureView | null, gtaoStrength: number): void {
     if (this.#destroyed) return;
-    const clamped = view ? Math.max(0, Math.min(1, gtaoStrength)) : 0;
+    const clamped =
+      view && Number.isFinite(gtaoStrength) ? Math.max(0, Math.min(1, gtaoStrength)) : 0;
     if (clamped !== this.#lastStrength) {
       this.#lastStrength = clamped;
       this.#paramsF32[0] = clamped;

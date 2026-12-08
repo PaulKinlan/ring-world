@@ -39,7 +39,24 @@ export interface HorizonBakeOptions {
 }
 
 function clampInt(v: number, hi: number): number {
-  return v <= 0 ? 0 : Math.min(v, hi);
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return Math.min(Math.floor(v), hi);
+}
+
+const MAX_HORIZON_STEPS = 30;
+
+function safeSteps(steps: number | undefined): number {
+  if (steps === undefined || !Number.isFinite(steps)) return HORIZON_STEPS;
+  return Math.max(1, Math.min(MAX_HORIZON_STEPS, Math.floor(steps)));
+}
+
+function safeGain(gain: number | undefined): number {
+  if (gain === undefined || !Number.isFinite(gain)) return HORIZON_DEFAULT_GAIN;
+  return Math.max(0, gain);
+}
+
+function safeTexelSize(texelSizeM: number): number {
+  return Number.isFinite(texelSizeM) ? Math.max(1e-4, texelSizeM) : 1;
 }
 
 /**
@@ -56,12 +73,18 @@ export function sampleHorizonOcclusionAt(
   steps = HORIZON_STEPS,
   gain = HORIZON_DEFAULT_GAIN,
 ): number {
-  const maxX = Math.max(0, width - 1);
-  const maxY = Math.max(0, height - 1);
-  const safeTexel = Math.max(1e-4, texelSizeM);
+  const safeW = Number.isFinite(width) && width > 0 ? Math.floor(width) : 0;
+  const safeH = Number.isFinite(height) && height > 0 ? Math.floor(height) : 0;
+  if (safeW === 0 || safeH === 0) return 1;
+  const maxX = safeW - 1;
+  const maxY = safeH - 1;
+  const safeTexel = safeTexelSize(texelSizeM);
+  const stepCount = safeSteps(steps);
+  const safeGainVal = safeGain(gain);
   const cx = clampInt(ix, maxX);
   const cy = clampInt(iy, maxY);
-  const h0 = heights[cy * width + cx] ?? 0;
+  const rawH0 = heights[cy * safeW + cx];
+  const h0 = rawH0 !== undefined && Number.isFinite(rawH0) ? rawH0 : 0;
 
   let occ = 0;
   for (let k = 0; k < HORIZON_DIRECTIONS; k++) {
@@ -69,17 +92,18 @@ export function sampleHorizonOcclusionAt(
     const dy = DIR_SIN[k] ?? 0;
     let maxSlope = 0;
     let r = 1;
-    for (let s = 0; s < steps; s++) {
+    for (let s = 0; s < stepCount; s++) {
       const sx = clampInt(cx + Math.round(dx * r), maxX);
       const sy = clampInt(cy + Math.round(dy * r), maxY);
-      const dh = (heights[sy * width + sx] ?? h0) - h0;
-      const slope = dh / (r * safeTexel);
+      const rawH = heights[sy * safeW + sx];
+      const hs = rawH !== undefined && Number.isFinite(rawH) ? rawH : h0;
+      const slope = (hs - h0) / (r * safeTexel);
       if (slope > maxSlope) maxSlope = slope;
       r *= 2;
     }
     occ += maxSlope / Math.sqrt(1 + maxSlope * maxSlope);
   }
-  const ao = 1 - (occ / HORIZON_DIRECTIONS) * gain;
+  const ao = 1 - (occ / HORIZON_DIRECTIONS) * safeGainVal;
   return ao <= 0 ? 0 : Math.min(1, ao);
 }
 
@@ -96,11 +120,16 @@ export function bakeHorizonOcclusionCpu<T extends Float32Array | Uint8Array = Fl
   out?: T,
   opts: HorizonBakeOptions = {},
 ): T {
-  const steps = Math.max(1, Math.floor(opts.steps ?? HORIZON_STEPS));
-  const gain = opts.gain ?? HORIZON_DEFAULT_GAIN;
-  const border = Math.max(0, Math.floor(opts.border ?? 0));
-  const outW = Math.max(0, width - border * 2);
-  const outH = Math.max(0, height - border * 2);
+  const safeW = Number.isFinite(width) && width > 0 ? Math.floor(width) : 0;
+  const safeH = Number.isFinite(height) && height > 0 ? Math.floor(height) : 0;
+  const steps = safeSteps(opts.steps);
+  const gain = safeGain(opts.gain);
+  const border =
+    opts.border !== undefined && Number.isFinite(opts.border)
+      ? Math.max(0, Math.floor(opts.border))
+      : 0;
+  const outW = Math.max(0, safeW - border * 2);
+  const outH = Math.max(0, safeH - border * 2);
   const target = (out ?? new Float32Array(outW * outH)) as T;
   const isBytes = target instanceof Uint8Array;
 
@@ -110,8 +139,8 @@ export function bakeHorizonOcclusionCpu<T extends Float32Array | Uint8Array = Fl
     for (let ox = 0; ox < outW; ox++) {
       const ao = sampleHorizonOcclusionAt(
         heights,
-        width,
-        height,
+        safeW,
+        safeH,
         ox + border,
         sy,
         texelSizeM,
@@ -134,6 +163,7 @@ export class HorizonOcclusionBaker {
   readonly #uniformBuffer: GPUBuffer;
   readonly #f32 = new Float32Array(4);
   readonly #u32 = new Uint32Array(this.#f32.buffer);
+  #destroyed = false;
 
   private constructor(
     device: GPUDevice,
@@ -191,10 +221,19 @@ export class HorizonOcclusionBaker {
     texelSizeM: number,
     opts: HorizonBakeOptions = {},
   ): void {
-    this.#f32[0] = Math.max(1e-4, texelSizeM);
-    this.#f32[1] = opts.gain ?? HORIZON_DEFAULT_GAIN;
-    this.#u32[2] = Math.max(1, Math.floor(opts.steps ?? HORIZON_STEPS)) >>> 0;
-    this.#u32[3] = Math.max(0, Math.floor(opts.border ?? 0)) >>> 0;
+    if (this.#destroyed) return;
+    if (!Number.isFinite(outWidth) || !Number.isFinite(outHeight)) return;
+    const w = Math.floor(outWidth);
+    const h = Math.floor(outHeight);
+    if (w <= 0 || h <= 0) return;
+    const safeBorder =
+      opts.border !== undefined && Number.isFinite(opts.border)
+        ? Math.max(0, Math.floor(opts.border))
+        : 0;
+    this.#f32[0] = safeTexelSize(texelSizeM);
+    this.#f32[1] = safeGain(opts.gain);
+    this.#u32[2] = safeSteps(opts.steps) >>> 0;
+    this.#u32[3] = safeBorder >>> 0;
     this.#device.queue.writeBuffer(this.#uniformBuffer, 0, this.#f32);
 
     const bg = this.#device.createBindGroup({
@@ -209,11 +248,13 @@ export class HorizonOcclusionBaker {
     const cpass = encoder.beginComputePass({ label: 'ambient horizon bake' });
     cpass.setPipeline(this.#pipeline);
     cpass.setBindGroup(0, bg);
-    cpass.dispatchWorkgroups(Math.ceil(outWidth / 8), Math.ceil(outHeight / 8));
+    cpass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
     cpass.end();
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
     this.#uniformBuffer.destroy();
   }
 }
