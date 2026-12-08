@@ -159,6 +159,8 @@ fn fs() -> @location(0) vec4<f32> {
       encode: (ctx) => {
         expect((ctx as HifiFrameContext).prepassRan).toBe(true);
         expect(ctx.targets?.views.sceneCopy).toBeDefined();
+        expect(ctx.targets?.views.waterDepth).toBeDefined();
+        expect(ctx.targets?.views.waterSurface).toBeDefined();
         events.push('water.encode');
       },
       destroy: () => {},
@@ -265,6 +267,10 @@ fn fs() -> @location(0) vec4<f32> {
     const device = r.device as GPUDevice;
     const motionTex = r.hifiTargets.frame.textures.motion as GPUTexture;
     expect(motionTex.format).toBe(RENDER_TARGETS.motion.format);
+    expect(r.hifiTargets.frame.textures.waterDepth?.format).toBe(RENDER_TARGETS.waterDepth.format);
+    expect(r.hifiTargets.frame.textures.waterSurface?.format).toBe(
+      RENDER_TARGETS.waterSurface.format,
+    );
     const readBuf = device.createBuffer({
       size: 256,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,

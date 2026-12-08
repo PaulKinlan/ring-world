@@ -153,6 +153,10 @@ const PLUMBING = [
   'no-mobile-shell',
   // Only acts on coarse-pointer devices, but the flag list read below must stay exact.
   'no-mobile-quality-tier',
+  // Phone defaults (task mobile-integration, #476): page flags with files, so left out
+  // for the same reason as mobile-shell.
+  'no-input-touch-and-drag-look',
+  'no-ui-mobile-layout',
 ];
 
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
