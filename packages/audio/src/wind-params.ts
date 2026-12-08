@@ -41,7 +41,7 @@ const O = VIEW_OFFSETS;
  * `readView` takes one, which allocates on every call). Returns false, leaving `out`
  * as it was, if the writer kept interrupting.
  */
-export function readMotion(v: MotionViews, out: Motion, maxTries = 4): boolean {
+export function readMotion(v: MotionViews, out: Motion, maxTries = 32): boolean {
   for (let i = 0; i < maxTries; i++) {
     const before = Atomics.load(v.i32, SEQ_INDEX);
     if (before & 1) continue;

@@ -61,7 +61,15 @@ field in the view snapshot, a `core` change).
   script; loaded in Chromium with isolation headers it reads shared memory (strength
   0.50 at 2,000 m standing still, as the mapping says).
 - Soak, 5 minutes, headless Chromium (wind and a 60 Hz snapshot writer, no game):
-  SOAK_RESULT
+  - Run 1, while `pnpm check`, a `vite build` and another Chromium ran on the same
+    4-core container: 103,160 blocks, 9 underruns, 6 failed snapshot reads of 25,790.
+  - The read gave up after 4 tight retries, which a 60 Hz writer can outlast; raised to
+    32 (still bounded, well under a microsecond). A failed read only keeps the last
+    values for one more read, so the soak now allows fewer than 1 in 1,000.
+  - Run 2, nothing else running: 103,349 blocks at 44.1 kHz, **0 underruns, 0 failed
+    reads** of 25,838.
+  - So the wind alone does not underrun; heavy CPU contention on the machine can make the
+    audio thread miss, which is what the counter is for.
 
 ## Left for later
 
