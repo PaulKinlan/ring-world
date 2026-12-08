@@ -36,5 +36,5 @@
 | `great-noon-walk` (8s) `main:ui.update` p95 / p99 / max | `7.37–14.625 ms` | **`0.580 ms`** (PASS `< 1.0 ms`, **12–25×** reduction) |
 | JS-forced `UpdateLayoutTree` / `Layout` inside `ui.update` | `UpdateLayoutTree 3.52–6.14 ms` + `Layout 2.74–4.74 ms` | **`0` events** |
 | Cold `blank.html` (`dev: true`) `mountUi` / `perf-hud` max | `11.1 ms` / `7.6 ms` | **`6.4 ms`** / **`0.6 ms`** |
-| `pnpm test ui` (16 files, 65 tests) | — | `ui: 0.069 ms/pass` (`0.0046 ms/frame`), cold `mountUi`: `0.435 ms`, active `perf-hud`: `0.047 ms/pass` (`0.0031 ms/frame`) |
+| `pnpm test ui` (16 files, 66 tests) | — | `ui: 0.072 ms/pass` (`0.0048 ms/frame`), cold `mountUi`: `0.475 ms`, active `perf-hud`: `0.031 ms/pass` (`0.0021 ms/frame`) |
 | `never reads canvas.clientWidth or clientHeight during flush` | `> 0` forced reads | **`0` reads**, `canvas.width > 0` via `ResizeObserver` |
