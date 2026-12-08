@@ -178,6 +178,7 @@ interface RingWaterGraph {
   readonly nodes: Map<number, ProvinceNode>;
   readonly reps: Map<number, number>;
   readonly outQ: Map<number, number>;
+  readonly outPerennialQ: Map<number, number>;
 }
 
 const graphs = new WeakMap<RingContext, RingWaterGraph>();
@@ -193,6 +194,7 @@ export function ringWaterGraph(ctx: RingContext): RingWaterGraph {
     nodes: new Map(),
     reps: new Map(),
     outQ: new Map(),
+    outPerennialQ: new Map(),
   };
   graphs.set(ctx, g);
   return g;
@@ -502,14 +504,40 @@ export function outflowDischarge(ctx: RingContext, id: number): number {
     }
     stack.pop();
     const node = provinceNode(ctx, top);
-    let q =
+    const localQ =
       (node.rainMm * 0.001 * provinceAreaEstimate(ctx, node.cy) * RUNOFF_FRACTION) /
       SECONDS_PER_YEAR;
-    q += node.cascadeQ;
-    for (const u of ups) q += g.outQ.get(u) ?? 0;
-    g.outQ.set(top, saturateDischarge(q));
+    let q = localQ + node.cascadeQ;
+    let perennialQ = (node.rainMm >= DRY_RAIN_MM ? localQ : 0) + node.cascadeQ;
+    for (const u of ups) {
+      q += g.outQ.get(u) ?? 0;
+      perennialQ += g.outPerennialQ.get(u) ?? 0;
+    }
+    const sat = saturateDischarge(q);
+    g.outQ.set(top, sat);
+    g.outPerennialQ.set(top, q > 0 ? perennialQ * (sat / q) : 0);
   }
   return g.outQ.get(id) as number;
+}
+
+/**
+ * Perennial portion of the discharge leaving province `id`, m³/s: runoff from non-arid
+ * provinces (`rainMm >= DRY_RAIN_MM`) plus flowing rim cascades, scaled identically through
+ * discharge saturation so ring-scale and lattice-scale accounting agree on mixed-source flows.
+ */
+export function outflowPerennialDischarge(ctx: RingContext, id: number): number {
+  outflowDischarge(ctx, id);
+  return ringWaterGraph(ctx).outPerennialQ.get(id) ?? 0;
+}
+
+/**
+ * Whether the river leaving province `id` is dry most of the time (ephemeral): true when less
+ * than half of its ring-scale discharge comes from non-arid provinces or flowing rim cascades.
+ */
+export function outflowEphemeral(ctx: RingContext, id: number): boolean {
+  const q = outflowDischarge(ctx, id);
+  const perennialQ = outflowPerennialDischarge(ctx, id);
+  return q > 0 ? perennialQ < 0.5 * q : provinceNode(ctx, id).rainMm < DRY_RAIN_MM;
 }
 
 /** Euclidean distance helper on detmath's sqrt (exactly rounded, the same everywhere). */
