@@ -78,7 +78,24 @@ export function stripNonCode(src: string): string {
       }
       continue;
     }
-    if (c === '/' && d === '/') {
+    if (c === '/' && d !== '/' && d !== '*' && regexMayStart(out)) {
+      // A regular-expression literal: blank it, minding escapes and [classes], so a quote
+      // or ** inside it is not read as code.
+      out += ' ';
+      i++;
+      let inClass = false;
+      while (i < n && src[i] !== '\n' && (inClass || src[i] !== '/')) {
+        if (src[i] === '\\') {
+          out += ' ';
+          i++;
+        } else if (src[i] === '[') inClass = true;
+        else if (src[i] === ']') inClass = false;
+        out += blank(src[i] ?? ' ');
+        i++;
+      }
+      out += ' ';
+      i++;
+    } else if (c === '/' && d === '/') {
       while (i < n && src[i] !== '\n') {
         out += ' ';
         i++;
@@ -124,6 +141,15 @@ export function stripNonCode(src: string): string {
     }
   }
   return out;
+}
+
+/** Whether a `/` after the code so far starts a regular expression and is not a division. */
+function regexMayStart(codeSoFar: string): boolean {
+  const before = codeSoFar.trimEnd();
+  if (before === '') return true;
+  const last = before[before.length - 1] as string;
+  if ('(,=:[!&|?{};+-*%<>~^'.includes(last)) return true;
+  return /(?:^|[^\w$.])(?:return|typeof|case|in|of|void|do|else|yield|await)$/.test(before);
 }
 
 /** Test files may use Math.* freely (to compare against), so only non-test sources are checked. */

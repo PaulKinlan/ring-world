@@ -7,6 +7,11 @@ package: packages/core
 owns:
   - packages/core/src/plants.ts
   - packages/core/src/plants.test.ts
+  - packages/core/src/index.ts
+  - packages/core/src/render-pass.ts
+  - packages/core/src/messages.ts
+  - packages/core/src/messages.test.ts
+  - docs/plan/2026-12-08-implementation-plan.md   # the section 5 sketch only
 depends_on: [core-contracts, transport]
 critical_path: false
 size: S
