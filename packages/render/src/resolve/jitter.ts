@@ -19,6 +19,10 @@ export const JITTER_PHASES = 16;
 
 /** The radical inverse of `index` in `base`: the Halton sequence, in [0, 1). */
 export function halton(index: number, base: number): number {
+  if (!Number.isInteger(base) || base < 2) {
+    throw new RangeError(`halton: base (${base}) must be an integer >= 2`);
+  }
+  if (!Number.isFinite(index) || index <= 0) return 0;
   let f = 1;
   let r = 0;
   let i = Math.floor(index);
@@ -55,8 +59,10 @@ const OFFSETS_PX: Float64Array = (() => {
 
 /** The phase of a frame: 0..15, also for negative or fractional frame indices. */
 export function jitterPhase(frameIndex: number): number {
+  if (!Number.isFinite(frameIndex)) return 0;
   const i = Math.floor(frameIndex) % JITTER_PHASES;
-  return i < 0 ? i + JITTER_PHASES : i;
+  const p = i < 0 ? i + JITTER_PHASES : i;
+  return p === 0 ? 0 : p;
 }
 
 /**
@@ -82,8 +88,10 @@ export function jitterNdc<T extends { [i: number]: number }>(
   out: T,
 ): T {
   const p = jitterPhase(frameIndex) * 2;
-  out[0] = (2 * (OFFSETS_PX[p] as number)) / Math.max(1, width);
-  out[1] = (-2 * (OFFSETS_PX[p + 1] as number)) / Math.max(1, height);
+  const w = Number.isFinite(width) && width >= 1 ? width : 1;
+  const h = Number.isFinite(height) && height >= 1 ? height : 1;
+  out[0] = (2 * (OFFSETS_PX[p] as number)) / w;
+  out[1] = (-2 * (OFFSETS_PX[p + 1] as number)) / h;
   return out;
 }
 
@@ -98,10 +106,12 @@ export function applyJitter<T extends { [i: number]: number }>(
   jitterNdcY: number,
   out: T,
 ): T {
+  const jx = Number.isFinite(jitterNdcX) ? jitterNdcX : 0;
+  const jy = Number.isFinite(jitterNdcY) ? jitterNdcY : 0;
   for (let c = 0; c < 16; c += 4) {
     const w = viewProj[c + 3] ?? 0;
-    out[c] = (viewProj[c] ?? 0) + jitterNdcX * w;
-    out[c + 1] = (viewProj[c + 1] ?? 0) + jitterNdcY * w;
+    out[c] = (viewProj[c] ?? 0) + jx * w;
+    out[c + 1] = (viewProj[c + 1] ?? 0) + jy * w;
     out[c + 2] = viewProj[c + 2] ?? 0;
     out[c + 3] = w;
   }

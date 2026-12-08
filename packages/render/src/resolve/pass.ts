@@ -122,8 +122,14 @@ interface Bound {
   used: number;
 }
 
-function clamp01(v: number): number {
+function clamp01(v: number, fallback = 0): number {
+  if (!Number.isFinite(v)) return fallback;
   return Math.min(1, Math.max(0, v));
+}
+
+function finiteMin(v: number, min: number, fallback: number): number {
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(min, v);
 }
 
 function toQualityLevel(quality: Quality | QualityLevel): QualityLevel {
@@ -155,6 +161,7 @@ export class ResolvePass implements RenderPass {
   #blankView: GPUTextureView | null = null;
   #frame = 0;
   #wasTaa = false;
+  #initGen = 0;
 
   readonly #params = new Float32Array(PARAM_FLOATS);
   readonly #written = new Float32Array(PARAM_FLOATS).fill(Number.NaN);
@@ -208,12 +215,12 @@ export class ResolvePass implements RenderPass {
   };
 
   constructor(opts: ResolveOptions = {}) {
-    this.#sharpness = clamp01(opts.sharpness ?? 0.5);
-    this.#historyFrames = Math.max(2, opts.historyFrames ?? 24);
-    this.#historyMoving = Math.max(2, opts.historyFramesMoving ?? 8);
-    this.#clampStill = Math.max(0, opts.clampStill ?? 1.5);
-    this.#clampMoving = Math.max(0, opts.clampMoving ?? 1);
-    this.#falloff = Math.max(0, opts.sampleFalloff ?? 1.5);
+    this.#sharpness = clamp01(opts.sharpness ?? 0.5, 0.5);
+    this.#historyFrames = finiteMin(opts.historyFrames ?? 24, 2, 24);
+    this.#historyMoving = finiteMin(opts.historyFramesMoving ?? 8, 2, 8);
+    this.#clampStill = finiteMin(opts.clampStill ?? 1.5, 0, 1.5);
+    this.#clampMoving = finiteMin(opts.clampMoving ?? 1, 0, 1);
+    this.#falloff = finiteMin(opts.sampleFalloff ?? 1.5, 0, 1.5);
     this.#taaOverride = opts.taa;
   }
 
@@ -223,18 +230,26 @@ export class ResolvePass implements RenderPass {
 
   /** Sharpness, 0 to 1 (see `ResolveOptions.sharpness`). */
   setSharpness(v: number): void {
-    this.#sharpness = clamp01(v);
+    if (Number.isFinite(v)) this.#sharpness = clamp01(v, this.#sharpness);
   }
 
-  /** Tuning, for the workbench. Fields left out keep their value. */
+  /** Tuning, for the workbench. Fields left out or non-finite keep their value. */
   setTuning(o: Omit<ResolveOptions, 'taa' | 'sharpness'>): void {
-    if (o.historyFrames !== undefined) this.#historyFrames = Math.max(2, o.historyFrames);
-    if (o.historyFramesMoving !== undefined) {
+    if (o.historyFrames !== undefined && Number.isFinite(o.historyFrames)) {
+      this.#historyFrames = Math.max(2, o.historyFrames);
+    }
+    if (o.historyFramesMoving !== undefined && Number.isFinite(o.historyFramesMoving)) {
       this.#historyMoving = Math.max(2, o.historyFramesMoving);
     }
-    if (o.clampStill !== undefined) this.#clampStill = Math.max(0, o.clampStill);
-    if (o.clampMoving !== undefined) this.#clampMoving = Math.max(0, o.clampMoving);
-    if (o.sampleFalloff !== undefined) this.#falloff = Math.max(0, o.sampleFalloff);
+    if (o.clampStill !== undefined && Number.isFinite(o.clampStill)) {
+      this.#clampStill = Math.max(0, o.clampStill);
+    }
+    if (o.clampMoving !== undefined && Number.isFinite(o.clampMoving)) {
+      this.#clampMoving = Math.max(0, o.clampMoving);
+    }
+    if (o.sampleFalloff !== undefined && Number.isFinite(o.sampleFalloff)) {
+      this.#falloff = Math.max(0, o.sampleFalloff);
+    }
   }
 
   /** Forces anti-aliasing on or off, or (undefined) follows the quality tier again. */
@@ -261,7 +276,8 @@ export class ResolvePass implements RenderPass {
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
-    this.#device = device;
+    this.destroy();
+    const gen = ++this.#initGen;
     const layout = device.createBindGroupLayout({
       label: 'resolve',
       entries: [
@@ -278,7 +294,6 @@ export class ResolvePass implements RenderPass {
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
-    this.#layout = layout;
     const module = device.createShaderModule({ label: 'resolve', code: RESOLVE_WGSL });
     const pipelineLayout = device.createPipelineLayout({
       label: 'resolve',
@@ -293,6 +308,9 @@ export class ResolvePass implements RenderPass {
         primitive: { topology: 'triangle-list' },
       });
     const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
+    if (gen !== this.#initGen) return;
+    this.#device = device;
+    this.#layout = layout;
     this.#resolve = resolve;
     this.#upscale = upscale;
     this.#sampler = device.createSampler({
@@ -355,10 +373,12 @@ export class ResolvePass implements RenderPass {
     p[6] = this.#falloff;
     // A moving pixel never keeps a longer history than a still one.
     p[7] = Math.min(this.#historyMoving, this.#historyFrames);
-    p[8] = t.outputWidth;
-    p[9] = t.outputHeight;
-    p[10] = 1 / Math.max(1, t.outputWidth);
-    p[11] = 1 / Math.max(1, t.outputHeight);
+    const outW = Number.isFinite(t.outputWidth) && t.outputWidth >= 1 ? t.outputWidth : 1;
+    const outH = Number.isFinite(t.outputHeight) && t.outputHeight >= 1 ? t.outputHeight : 1;
+    p[8] = outW;
+    p[9] = outH;
+    p[10] = 1 / outW;
+    p[11] = 1 / outH;
     const w = this.#written;
     let dirty = false;
     for (let i = 0; i < PARAM_FLOATS; i++) {
@@ -383,6 +403,7 @@ export class ResolvePass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initGen++;
     this.#paramsBuffer?.destroy();
     this.#blank?.destroy();
     this.#paramsBuffer = null;
@@ -393,6 +414,10 @@ export class ResolvePass implements RenderPass {
     this.#layout = null;
     this.#sampler = null;
     this.#device = null;
+    this.#reset = true;
+    this.#wasTaa = false;
+    this.#written.fill(Number.NaN);
+    this.#color.view = undefined as unknown as GPUTextureView;
     for (const b of this.#bound) {
       b.group = null;
       b.color = b.depth = b.motion = b.history = null;

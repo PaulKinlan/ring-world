@@ -290,12 +290,39 @@ describe('DynamicResolution', () => {
     expect(d.scale).toBeCloseTo(0.85, 12);
   });
 
-  it('rejects limits that make no sense, and ignores bad samples', () => {
+  it('rejects limits that make no sense, ignores bad samples, and guards non-finite options/resets', () => {
     expect(() => new DynamicResolution({ min: 0, max: 1, budgetMs: 8 })).toThrow(RangeError);
     expect(() => new DynamicResolution({ min: 0.8, max: 0.7, budgetMs: 8 })).toThrow(RangeError);
     expect(() => new DynamicResolution({ min: 0.5, max: 1, budgetMs: 0 })).toThrow(RangeError);
     expect(() => new DynamicResolution({ ...HERO, upAt: 1, downAt: 1 })).toThrow(RangeError);
-    const d = new DynamicResolution(HERO);
+    expect(
+      () => new DynamicResolution({ min: 0.5, max: Number.POSITIVE_INFINITY, budgetMs: 8 }),
+    ).toThrow(RangeError);
+    expect(
+      () => new DynamicResolution({ min: 0.5, max: 1, budgetMs: Number.POSITIVE_INFINITY }),
+    ).toThrow(RangeError);
+    expect(() => new DynamicResolution({ ...HERO, step: Number.POSITIVE_INFINITY })).toThrow(
+      RangeError,
+    );
+    expect(() => new DynamicResolution({ ...HERO, intervalFrames: Number.NaN })).toThrow(
+      RangeError,
+    );
+    expect(() => new DynamicResolution({ ...HERO, settleFrames: Number.NaN })).toThrow(RangeError);
+    expect(() => new DynamicResolution({ ...HERO, minSamples: Number.NaN })).toThrow(RangeError);
+    expect(() => new DynamicResolution({ ...HERO, missedFrameMs: Number.NaN })).toThrow(RangeError);
+    expect(() => new DynamicResolution({ ...HERO, downAt: Number.POSITIVE_INFINITY })).toThrow(
+      RangeError,
+    );
+
+    const d = new DynamicResolution({ ...HERO, initial: Number.NaN });
+    expect(d.scale).toBe(HERO.max);
+    d.reset(Number.NaN);
+    expect(d.scale).toBe(HERO.max);
+    d.reset(Number.NEGATIVE_INFINITY);
+    expect(d.scale).toBe(HERO.min);
+    d.reset(Number.POSITIVE_INFINITY);
+    expect(d.scale).toBe(HERO.max);
+
     d.addGpuSample(Number.NaN);
     d.addGpuSample(-1);
     d.addGpuSample(Number.POSITIVE_INFINITY);

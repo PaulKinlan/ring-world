@@ -1,7 +1,15 @@
 // The parts of the resolve pass that need no GPU: the hooks the frame loop calls before
 // it draws (jitter, internal resolution, GPU time).
-import { FRAME_BUDGET_MS, PASS_ORDER, QUALITY_TIERS } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import {
+  FRAME_BUDGET_MS,
+  type FrameContext,
+  PASS_ORDER,
+  QUALITY_TIERS,
+  type RingSpec,
+} from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import { PrepassPass } from '../prepass/pass.ts';
+import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { JITTER_PHASES, jitterNdc } from './jitter.ts';
 import factory, { flag, MOTION_CLEAR_VALUE, RESOLVE_WGSL, ResolvePass } from './pass.ts';
 import { MOTION_UNWRITTEN, MOTION_UNWRITTEN_MIN, TONE_KNEE } from './reproject.ts';
@@ -26,11 +34,207 @@ describe('resolve pass', () => {
     }
   });
 
-  it('clamps its options', () => {
-    const p = new ResolvePass({ sharpness: 7 });
+  it('clamps its options and ignores non-finite values', () => {
+    const p = new ResolvePass({
+      sharpness: 7,
+      historyFrames: Number.NaN,
+      historyFramesMoving: Number.POSITIVE_INFINITY,
+      clampStill: Number.NaN,
+      clampMoving: Number.NEGATIVE_INFINITY,
+      sampleFalloff: Number.POSITIVE_INFINITY,
+    });
     expect(p.sharpness).toBe(1);
     p.setSharpness(-1);
     expect(p.sharpness).toBe(0);
+    p.setSharpness(Number.NaN);
+    expect(p.sharpness).toBe(0);
+    p.setSharpness(Number.POSITIVE_INFINITY);
+    expect(p.sharpness).toBe(0);
+    p.setTuning({
+      historyFrames: Number.NaN,
+      historyFramesMoving: Number.POSITIVE_INFINITY,
+      clampStill: Number.NaN,
+      clampMoving: Number.NaN,
+      sampleFalloff: Number.POSITIVE_INFINITY,
+    });
+    expect(p.sharpness).toBe(0);
+  });
+
+  it('destroys previous GPU resources on re-init, cancels stale async init, and guards non-finite output sizes', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    try {
+      const destroyedBuffers: number[] = [];
+      const destroyedTextures: number[] = [];
+      const uploadedParams: Float32Array[] = [];
+      let bufId = 0;
+      let texId = 0;
+      const resolvePipelineGates: Array<() => void> = [];
+
+      const makeDevice = (deferPipeline = false): GPUDevice =>
+        ({
+          createBindGroupLayout: () => ({}),
+          createShaderModule: () => ({}),
+          createPipelineLayout: () => ({}),
+          createRenderPipelineAsync: () =>
+            deferPipeline
+              ? new Promise((res) => {
+                  resolvePipelineGates.push(() => res({}));
+                })
+              : Promise.resolve({}),
+          createSampler: () => ({}),
+          createBuffer: () => {
+            const id = ++bufId;
+            return {
+              destroy: () => {
+                destroyedBuffers.push(id);
+              },
+            };
+          },
+          createTexture: () => {
+            const id = ++texId;
+            return {
+              createView: () => ({ id }),
+              destroy: () => {
+                destroyedTextures.push(id);
+              },
+            };
+          },
+          createBindGroup: () => ({}),
+          queue: {
+            writeTexture: () => {},
+            writeBuffer: (_buf: unknown, _off: number, data: ArrayBufferLike) => {
+              uploadedParams.push(new Float32Array(data.slice(0)));
+            },
+          },
+        }) as unknown as GPUDevice;
+
+      const pass = new ResolvePass({
+        sharpness: Number.NaN,
+        historyFrames: Number.NaN,
+        sampleFalloff: Number.POSITIVE_INFINITY,
+      });
+      const ring = {} as RingSpec;
+      const device = makeDevice();
+      await pass.init(device, ring);
+      expect(bufId).toBe(1);
+      expect(texId).toBe(1);
+
+      // Re-init must destroy the first buffer and blank texture instead of leaking them.
+      await pass.init(device, ring);
+      expect(destroyedBuffers).toEqual([1]);
+      expect(destroyedTextures).toEqual([1]);
+      expect(bufId).toBe(2);
+      expect(texId).toBe(2);
+
+      // Encode with non-finite outputWidth/outputHeight must still upload strictly finite params.
+      const fakePass = {
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+        end: vi.fn(),
+      };
+      pass.encode({
+        device,
+        encoder: { beginRenderPass: () => fakePass },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        quality: 'hero',
+        targets: {
+          historyWrite: {},
+          views: { history: {} },
+          internalWidth: 64,
+          internalHeight: 64,
+          outputWidth: Number.NaN,
+          outputHeight: 0,
+        },
+      } as unknown as FrameContext);
+      expect(uploadedParams).toHaveLength(1);
+      const params = uploadedParams[0] as Float32Array;
+      expect(Array.from(params).every((v) => Number.isFinite(v))).toBe(true);
+      expect(params[8]).toBe(1);
+      expect(params[9]).toBe(1);
+      expect(params[10]).toBe(1);
+      expect(params[11]).toBe(1);
+
+      // destroy() called while an async init() is still awaiting pipelines must not leak new buffers.
+      const deferred = makeDevice(true);
+      const pending = pass.init(deferred, ring);
+      pass.destroy();
+      for (const resolve of resolvePipelineGates) resolve();
+      await pending;
+      expect(bufId).toBe(2);
+      expect(texId).toBe(2);
+      expect(destroyedBuffers).toEqual([1, 2]);
+      expect(destroyedTextures).toEqual([1, 2]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('PrepassPass marks water surface dirty even on drawer throw and SceneCopyPass skips self-copy', () => {
+    const prepass = new PrepassPass();
+    let waterPassCount = 0;
+    const encoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        if (desc.label === 'prepass.waterSurface') waterPassCount++;
+        return { end: vi.fn() };
+      },
+    };
+    const views = {
+      normalRoughness: {} as GPUTextureView,
+      motion: {} as GPUTextureView,
+      waterDepth: {} as GPUTextureView,
+      waterSurface: {} as GPUTextureView,
+    };
+    const throwingWater = {
+      name: 'water',
+      order: 280,
+      prepassKind: 'waterSurface' as const,
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      destroy: () => {},
+      prepass: () => {
+        throw new Error('boom');
+      },
+    };
+    expect(() =>
+      prepass.encode({
+        encoder,
+        depthView: {},
+        targets: { views },
+        passes: [prepass, throwingWater],
+      } as unknown as FrameContext),
+    ).toThrow('boom');
+    expect(waterPassCount).toBe(1);
+
+    // After the throwing water drawer is removed, PrepassPass still runs one clear pass.
+    prepass.encode({
+      encoder,
+      depthView: {},
+      targets: { views },
+      passes: [prepass],
+    } as unknown as FrameContext);
+    expect(waterPassCount).toBe(2);
+    prepass.destroy();
+
+    const copyPass = new SceneCopyPass();
+    const copySpy = vi.fn();
+    const sharedTex = { width: 64, height: 64 } as GPUTexture;
+    copyPass.encode({
+      encoder: { copyTextureToTexture: copySpy },
+      targets: {
+        sceneColorTexture: sharedTex,
+        textures: { sceneCopy: sharedTex },
+        sceneDepthTexture: sharedTex,
+        depthCopyTexture: sharedTex,
+      },
+    } as unknown as FrameContext);
+    expect(copySpy).not.toHaveBeenCalled();
+    copyPass.destroy();
   });
 });
 

@@ -153,8 +153,8 @@ export class PrepassPass implements RenderPass {
         }
       } finally {
         waterPass.end();
+        this.#waterSurfaceDirty = waterDrawers > 0;
       }
-      this.#waterSurfaceDirty = waterDrawers > 0;
     }
 
     this.#lastOpaqueDrawers = opaqueDrawers;
@@ -165,6 +165,13 @@ export class PrepassPass implements RenderPass {
     this.#waterSurfaceDirty = false;
     this.#lastOpaqueDrawers = 0;
     this.#lastWaterDrawers = 0;
+    const none = undefined as unknown as GPUTextureView;
+    this.#normalAttachment.view = none;
+    this.#motionAttachment.view = none;
+    this.#opaqueDepth.view = none;
+    this.#waterDepthAttachment.view = none;
+    this.#waterSurfaceAttachment.view = none;
+    this.#waterDepthStencil.view = none;
   }
 }
 

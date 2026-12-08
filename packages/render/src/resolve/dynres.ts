@@ -83,20 +83,49 @@ export class DynamicResolution {
   #lastStat = 0;
 
   constructor(o: DynResOptions) {
-    if (!(o.min > 0) || !(o.max >= o.min)) throw new RangeError('dynres: need 0 < min <= max');
-    if (!(o.budgetMs > 0)) throw new RangeError('dynres: budgetMs must be positive');
+    if (!Number.isFinite(o.min) || !Number.isFinite(o.max) || !(o.min > 0) || !(o.max >= o.min)) {
+      throw new RangeError('dynres: need finite 0 < min <= max');
+    }
+    if (!Number.isFinite(o.budgetMs) || !(o.budgetMs > 0)) {
+      throw new RangeError('dynres: budgetMs must be finite and positive');
+    }
     this.min = o.min;
     this.max = o.max;
     this.step = o.step ?? 0.05;
-    if (!(this.step > 0)) throw new RangeError('dynres: step must be positive');
-    this.intervalFrames = Math.max(1, Math.round(o.intervalFrames ?? 30));
+    if (!Number.isFinite(this.step) || !(this.step > 0)) {
+      throw new RangeError('dynres: step must be finite and positive');
+    }
+    const intervalFrames = o.intervalFrames ?? 30;
+    if (!Number.isFinite(intervalFrames) || intervalFrames < 1) {
+      throw new RangeError('dynres: intervalFrames must be finite and >= 1');
+    }
+    this.intervalFrames = Math.max(1, Math.round(intervalFrames));
     this.budgetMs = o.budgetMs;
     this.#downAt = o.downAt ?? 1;
     this.#upAt = o.upAt ?? 0.8;
-    if (!(this.#upAt < this.#downAt)) throw new RangeError('dynres: upAt must be below downAt');
-    this.#settle = Math.max(0, Math.round(o.settleFrames ?? 6));
-    this.#minSamples = Math.min(WINDOW, Math.max(1, Math.round(o.minSamples ?? 6)));
-    this.#missedMs = o.missedFrameMs ?? 16.67 * 1.25;
+    if (
+      !Number.isFinite(this.#downAt) ||
+      !Number.isFinite(this.#upAt) ||
+      !(this.#upAt > 0) ||
+      !(this.#upAt < this.#downAt)
+    ) {
+      throw new RangeError('dynres: need finite 0 < upAt < downAt');
+    }
+    const settleFrames = o.settleFrames ?? 6;
+    if (!Number.isFinite(settleFrames) || settleFrames < 0) {
+      throw new RangeError('dynres: settleFrames must be finite and >= 0');
+    }
+    this.#settle = Math.max(0, Math.round(settleFrames));
+    const minSamples = o.minSamples ?? 6;
+    if (!Number.isFinite(minSamples) || minSamples < 1) {
+      throw new RangeError('dynres: minSamples must be finite and >= 1');
+    }
+    this.#minSamples = Math.min(WINDOW, Math.max(1, Math.round(minSamples)));
+    const missedMs = o.missedFrameMs ?? 16.67 * 1.25;
+    if (!Number.isFinite(missedMs) || !(missedMs > 0)) {
+      throw new RangeError('dynres: missedFrameMs must be finite and positive');
+    }
+    this.#missedMs = missedMs;
     // The small epsilon keeps 0.75 - 0.6 = 0.15000000000000002 at three steps, not four.
     this.#top = Math.ceil((this.max - this.min) / this.step - 1e-9);
     this.#index = this.#indexOf(o.initial ?? this.max);
@@ -184,6 +213,7 @@ export class DynamicResolution {
   }
 
   #indexOf(scale: number): number {
+    if (!Number.isFinite(scale)) return scale < 0 ? 0 : this.#top;
     const i = Math.round((scale - this.min) / this.step);
     return Math.min(this.#top, Math.max(0, i));
   }
