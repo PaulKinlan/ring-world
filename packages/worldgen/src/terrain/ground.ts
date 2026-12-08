@@ -147,17 +147,26 @@ export function groundFor(ctx: RingContext): Ground {
         return { pos: f };
       }
 
-      // Already embedded below ground: lift back to surface if not moving cleanly away.
-      if (sample.clearance < -EMBED_EPS_M && dot0 <= 0) {
-        const liftedH = f.h - sample.clearance / sample.nh;
-        return {
-          pos: { ts0: f.ts0, s: f.s, u: f.u, h: liftedH },
-          hitNormal: [sample.ns, sample.nu, sample.nh],
-        };
-      }
-
-      // Resting on the surface and pushing straight into it: block immediately.
-      if (sample.clearance <= CONTACT_EPS_M && dot0 < -1e-6) {
+      let start = f;
+      let target = tPos;
+      // Resolve initial penetration regardless of movement direction before searching for a
+      // new contact, so upward sweeps from underground never stay stuck inside the surface.
+      if (sample.clearance < -EMBED_EPS_M) {
+        const lift = -sample.clearance / sample.nh;
+        const lifted: RingPos = { ts0: f.ts0, s: f.s, u: f.u, h: f.h + lift };
+        if (dot0 <= 0) {
+          return {
+            pos: lifted,
+            hitNormal: [sample.ns, sample.nu, sample.nh],
+          };
+        }
+        start = lifted;
+        target = normalisePos(
+          { ts0: lifted.ts0, s: lifted.s + ds, u: lifted.u + du, h: lifted.h + dh },
+          c,
+        );
+      } else if (sample.clearance <= CONTACT_EPS_M && dot0 < -1e-6) {
+        // Resting on the surface and pushing straight into it: block immediately.
         return {
           pos: f,
           hitNormal: [sample.ns, sample.nu, sample.nh],
@@ -171,7 +180,7 @@ export function groundFor(ctx: RingContext): Ground {
 
       for (let i = 1; i <= steps; i++) {
         const ti = (tMax * i) / steps;
-        const p = posAtFraction(f, ds, du, dh, ti, tilesAround0);
+        const p = posAtFraction(start, ds, du, dh, ti, tilesAround0);
         sampleSurface(ctx, p.ts0, p.s, p.u, p.h, r, sample);
         if (sample.clearance < -CONTACT_EPS_M) {
           // Refine first contact inside [tPrev, ti] by bisection.
@@ -179,12 +188,12 @@ export function groundFor(ctx: RingContext): Ground {
           let hi = ti;
           for (let b = 0; b < BISECT_ITERS; b++) {
             const mid = (lo + hi) * 0.5;
-            const pm = posAtFraction(f, ds, du, dh, mid, tilesAround0);
+            const pm = posAtFraction(start, ds, du, dh, mid, tilesAround0);
             sampleSurface(ctx, pm.ts0, pm.s, pm.u, pm.h, r, sample);
             if (sample.clearance >= 0) lo = mid;
             else hi = mid;
           }
-          const hitPos = posAtFraction(f, ds, du, dh, lo, tilesAround0);
+          const hitPos = posAtFraction(start, ds, du, dh, lo, tilesAround0);
           sampleSurface(ctx, hitPos.ts0, hitPos.s, hitPos.u, hitPos.h, r, sample);
           return {
             pos: hitPos,
@@ -196,11 +205,11 @@ export function groundFor(ctx: RingContext): Ground {
 
       if (rimNormal) {
         return {
-          pos: posAtFraction(f, ds, du, dh, tMax, tilesAround0),
+          pos: posAtFraction(start, ds, du, dh, tMax, tilesAround0),
           hitNormal: rimNormal,
         };
       }
-      return { pos: tPos };
+      return { pos: target };
     },
   };
 }

@@ -383,7 +383,9 @@
         const centerTs = Math.floor(st.sFrac * countS) % countS;
         const tsLeft = wrapTs(centerTs - 1, st.level, spec.circumferenceM);
         const tsRight = centerTs;
-        const maxTu = Math.floor((spec.widthM * 0.5) / edge);
+        // Use the enclosing tile count so narrow rings at L12 (e.g. small: halfW = 160 km < 262 km)
+        // still span rows [-1, 0] and include both negative-u and positive-u halves.
+        const maxTu = Math.max(1, Math.ceil((spec.widthM * 0.5) / edge));
         const tuBottom = Math.max(-maxTu, Math.min(maxTu - 2, Math.floor((st.uFrac * spec.widthM * 0.5) / edge) - 1));
         const tuTop = tuBottom + 1;
 

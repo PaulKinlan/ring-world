@@ -129,14 +129,16 @@ export function startWorldgenWorker(
   const setRing = (spec: Parameters<typeof ringContext>[0]): void => {
     const ctx = ringContext(spec);
     current = ctx;
-    if (!contexts.has(ctx.ringKey)) {
-      ringOrder.push(ctx.ringKey);
-      if (ringOrder.length > MAX_CACHED_RINGS) {
-        const evicted = ringOrder.shift();
-        if (evicted !== undefined) contexts.delete(evicted);
-      }
-    }
+    // Refresh recency order even when reselecting an already-cached ring so
+    // switching A -> B -> A -> C evicts B rather than A (LRU).
+    const existingIdx = ringOrder.indexOf(ctx.ringKey);
+    if (existingIdx !== -1) ringOrder.splice(existingIdx, 1);
+    ringOrder.push(ctx.ringKey);
     contexts.set(ctx.ringKey, ctx);
+    while (ringOrder.length > MAX_CACHED_RINGS) {
+      const evicted = ringOrder.shift();
+      if (evicted !== undefined) contexts.delete(evicted);
+    }
   };
 
   const handleInit = (msg: MainToGen): void => {

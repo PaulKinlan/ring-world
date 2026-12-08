@@ -116,19 +116,30 @@ describe('groundFor', () => {
     expect(south.pos.u).toBeCloseTo(-halfW + r, 6);
   });
 
-  it('recovers an embedded capsule cleanly back onto the surface', () => {
+  it('recovers an embedded capsule cleanly whether stationary or sweeping upward', () => {
     const { spec } = ringSpecFromName('ground-embed', presets.small);
     const ctx = ringContext(spec);
     const ground = groundFor(ctx);
     const g = ground.heightAt(0, 20, 0);
 
-    const res = ground.sweepCapsule(
+    // Zero-length sweep while embedded lifts back onto the surface.
+    const stationary = ground.sweepCapsule(
       { ts0: 0, s: 20, u: 0, h: g - 2 },
       { ts0: 0, s: 20, u: 0, h: g - 2 },
       0.35,
       1.8,
     );
-    expect(res.hitNormal).toBeDefined();
-    expect(res.pos.h).toBeGreaterThanOrEqual(g - 1e-4);
+    expect(stationary.hitNormal).toBeDefined();
+    expect(stationary.pos.h).toBeGreaterThanOrEqual(g - 1e-4);
+
+    // Upward sweep starting 2 m below ground and ending 1.9 m below ground resolves initial
+    // penetration and makes upward progress instead of staying stuck underground.
+    const upward = ground.sweepCapsule(
+      { ts0: 0, s: 20, u: 0, h: g - 2 },
+      { ts0: 0, s: 20, u: 0, h: g - 1.9 },
+      0.35,
+      1.8,
+    );
+    expect(upward.pos.h).toBeGreaterThanOrEqual(g + 0.05);
   });
 });

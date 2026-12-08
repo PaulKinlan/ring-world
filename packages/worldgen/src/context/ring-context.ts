@@ -273,10 +273,13 @@ export function evalBuilderRaw(
 
 /**
  * Calibrate the builder sea-level threshold so the ring's main basin (excluding the outer
- * rim spill mountains) has ocean area matching `spec.oceanFraction`.
+ * rim spill mountains) has ocean area matching `spec.oceanFraction`. Uses deterministic
+ * stratified jitter so samples never align on integer noise lattice lines even at
+ * `builderPeriodS === 4096`.
  */
 function calibrateSeaOffset(
   oceanFraction: number,
+  calSeed: number,
   builderSeed: number,
   builderPeriodS: number,
   builderSkew: number,
@@ -287,11 +290,15 @@ function calibrateSeaOffset(
   const ns = 64;
   const nu = 17;
   const samples = new Float64Array(ns * nu);
+  const inv16 = 1 / 65536;
   let k = 0;
   for (let j = 0; j < nu; j++) {
-    const uNorm = -0.8 + (j * 1.6) / (nu - 1);
     for (let i = 0; i < ns; i++) {
-      const sNorm = (i + 0.5) / ns;
+      const h = hash2(calSeed, i, j);
+      const js = (h & 0xffff) * inv16;
+      const ju = (h >>> 16) * inv16;
+      const sNorm = (i + js) / ns;
+      const uNorm = -0.8 + ((j + ju) * 1.6) / nu;
       samples[k++] = evalBuilderRaw(
         builderSeed,
         builderPeriodS,
@@ -349,8 +356,10 @@ export function ringContext(spec: RingSpec): RingContext {
     firstPeriodY: 0,
   };
 
+  const calSeed = seed32(deriveSeed(builderSeed64, 'seaCal'));
   const builderSeaOffset = calibrateSeaOffset(
     spec.oceanFraction,
+    calSeed,
     builderSeed,
     builderPeriodS,
     builderSkew,

@@ -217,4 +217,43 @@ describe('raycastGround', () => {
     expect(rimHit.hit).toBe(true);
     expect(Math.abs(rimHit.distM - 100_000)).toBeLessThan(0.01);
   });
+
+  it('catches narrow grazing crest hits (< 0.25 m chord) without skipping them', () => {
+    const { spec } = ringSpecFromName('ray-graze-small', presets.small);
+    const ctx = ringContext(spec);
+    // Find a local peak along s in a high-relief region so a horizontal ray skimming
+    // just below the crest has a sub-0.25 m chord through the terrain.
+    let bestS = 0;
+    let bestH = Number.NEGATIVE_INFINITY;
+    const ts0 = 120;
+    const u = 18_000;
+    for (let i = 0; i < 640; i++) {
+      const s = i * 0.1;
+      const h = heightAt(ctx, ts0, s, u);
+      if (h > bestH) {
+        bestH = h;
+        bestS = s;
+      }
+    }
+    // Refine peak to 0.01 m so we can skim 2 mm below the exact crest.
+    let peakS = bestS;
+    let peakH = bestH;
+    for (let i = -20; i <= 20; i++) {
+      const s = bestS + i * 0.01;
+      const h = heightAt(ctx, ts0, s, u);
+      if (h > peakH) {
+        peakH = h;
+        peakS = s;
+      }
+    }
+    const startPos: RingPos = { ts0, s: peakS - 20, u, h: peakH - 0.002 };
+    const startG = heightAt(ctx, startPos.ts0, startPos.s, startPos.u);
+    expect(startPos.h).toBeGreaterThan(startG);
+
+    const res = raycastGround(ctx, startPos, [1, 0, 0], 40);
+    const ref = bruteForceMarch(ctx, startPos, [1, 0, 0], 40, 0.01);
+    expect(ref.hit).toBe(true);
+    expect(res.hit).toBe(true);
+    expect(Math.abs(res.distM - ref.distM)).toBeLessThan(0.05);
+  });
 });

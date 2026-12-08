@@ -94,4 +94,40 @@ describe('worldgen worker (Chromium)', () => {
       ).result,
     ).rejects.toThrow(/no RingContext/);
   });
+
+  it('refreshes LRU recency on reselected rings so A -> B -> A -> C keeps A and C', async () => {
+    const pool = spawnPool(1);
+    const specA = ringSpecFromName('ring-lru-a', presets.small).spec;
+    const specB = ringSpecFromName('ring-lru-b', presets.tuned).spec;
+    const specC = ringSpecFromName('ring-lru-c', presets.bishop).spec;
+    const ctxA = ringContext(specA);
+    const ctxB = ringContext(specB);
+    const ctxC = ringContext(specC);
+
+    const sendRing = (spec: GenBroadcast['spec']): void => {
+      const msg: GenBroadcast = { v: PROTOCOL_VERSION, type: 'setRing', spec };
+      pool.broadcast(msg);
+    };
+    sendRing(specA);
+    sendRing(specB);
+    sendRing(specA);
+    sendRing(specC);
+
+    const tileA = await pool.submit(
+      { kind: 'genTile', ringKey: ctxA.ringKey, key: { level: 6, ts: 0, tu: 0 } },
+      0,
+    ).result;
+    const tileC = await pool.submit(
+      { kind: 'genTile', ringKey: ctxC.ringKey, key: { level: 6, ts: 0, tu: 0 } },
+      0,
+    ).result;
+    expect(tileA.kind).toBe('tile');
+    expect(tileC.kind).toBe('tile');
+
+    // Ring B was least recently used and evicted when C arrived.
+    await expect(
+      pool.submit({ kind: 'genTile', ringKey: ctxB.ringKey, key: { level: 6, ts: 0, tu: 0 } }, 0)
+        .result,
+    ).rejects.toThrow(/no RingContext/);
+  });
 });

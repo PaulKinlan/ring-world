@@ -1,4 +1,5 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { Pcg32, seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import {
   createProvinceBlend,
@@ -24,7 +25,7 @@ describe('ringContext & provinces', () => {
     }
   });
 
-  it('calibrates builder sea level to match spec.oceanFraction', () => {
+  it('calibrates builder sea level on independent points including at max builderPeriodS = 4096', () => {
     const dry = ringContext(
       ringSpecFromName('dry-ring', { ...presets.small, oceanFraction: 0 }).spec,
     );
@@ -34,27 +35,36 @@ describe('ringContext & provinces', () => {
     const wet = ringContext(
       ringSpecFromName('wet-ring', { ...presets.small, oceanFraction: 1 }).spec,
     );
+    // Max-period ring (C / (W/2) > 4096 so builderPeriodS hits the 4096 cap).
+    const maxPeriod = ringContext(
+      ringSpecFromName('orbital-max-period', {
+        ringClass: 'orbital',
+        radiusM: 4.0e9,
+        widthM: 2.0e6,
+        oceanFraction: 0.5,
+      }).spec,
+    );
+    expect(maxPeriod.builderPeriodS).toBe(4096);
 
+    // Sample independent random positions (not the calibration grid) to detect any lattice bias.
     const oceanShare = (ctx: ReturnType<typeof ringContext>): number => {
+      const rng = new Pcg32(seedFromName(`ocean-check-${ctx.ringKey}`));
       let below = 0;
-      let total = 0;
-      for (let j = 0; j < 17; j++) {
-        const uNorm = -0.8 + (j * 1.6) / 16;
-        for (let i = 0; i < 64; i++) {
-          const sNorm = (i + 0.5) / 64;
-          const v = evalBuilderRaw(
-            ctx.builderSeed,
-            ctx.builderPeriodS,
-            ctx.builderSkew,
-            ctx.builderBandPhase,
-            ctx.builderBandAmp,
-            ctx.builderOctaves,
-            sNorm,
-            uNorm,
-          );
-          if (v <= ctx.builderSeaOffset) below++;
-          total++;
-        }
+      const total = 4000;
+      for (let i = 0; i < total; i++) {
+        const sNorm = rng.nextFloat();
+        const uNorm = -0.8 + rng.nextFloat() * 1.6;
+        const v = evalBuilderRaw(
+          ctx.builderSeed,
+          ctx.builderPeriodS,
+          ctx.builderSkew,
+          ctx.builderBandPhase,
+          ctx.builderBandAmp,
+          ctx.builderOctaves,
+          sNorm,
+          uNorm,
+        );
+        if (v <= ctx.builderSeaOffset) below++;
       }
       return below / total;
     };
@@ -63,6 +73,8 @@ describe('ringContext & provinces', () => {
     expect(oceanShare(half)).toBeGreaterThan(0.45);
     expect(oceanShare(half)).toBeLessThan(0.55);
     expect(oceanShare(wet)).toBe(1);
+    expect(oceanShare(maxPeriod)).toBeGreaterThan(0.45);
+    expect(oceanShare(maxPeriod)).toBeLessThan(0.55);
   });
 
   it('wraps provinces seamlessly across sNorm = 0 and keeps weights normalised and continuous', () => {

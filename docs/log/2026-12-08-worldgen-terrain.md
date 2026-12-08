@@ -31,15 +31,23 @@ Tool: Antigravity (Gemini 4 Neon XHigh). Branch: `antigravity/worldgen-terrain-1
 
 ## Tests
 
-All 11 test files (26 tests) pass in Node and Chromium (`pnpm test worldgen` and `pnpm check`):
+All 11 test files (28 tests) pass in Node and Chromium (`pnpm test worldgen` and `pnpm check`):
 
 - `seam.test.ts` & `seam.browser.test.ts`: bit-for-bit (`Object.is`) edge and 3-column/3-row border agreement between adjacent tiles across all 5 presets and all 13 levels (`0..12`), including wrap seam `(tilesAround - 1)` vs `0`; exact material edge equality; coarse tile vs 4 children point-by-point and tile-mean agreement within `omittedOctaveBound` for every level `1..12`; bit-for-bit `Math.fround(heightAt)` vs level-0 tile samples; `sampleCoarse` wrapping and height agreement.
-- `golden.test.ts` & `golden.browser.test.ts`: 100 golden tile fingerprints (20 per preset) match `golden/1-dev/terrain.json` identically in Node and Chromium.
-- `raycast.test.ts`: rays from 2 m to 100 km above ground (including grazing rays, diagonal rays crossing `s = 0`, and 100 km rim rays) verified against an independent brute-force fine marcher, plus sky misses, underground starts, and degenerate inputs.
-- `ground.test.ts`: `groundFor(ctx)` verified for flat/sloped landings, upward jump without sticking, wrapping sweeps across `s = 0`, rim wall clamping at `±W/2`, and embedded recovery.
-- `ring-context.test.ts`: deterministic context creation, `oceanFraction` calibration (`0`, `0.5`, `1`), province wrapping and C1 border continuity, invalid spec rejection.
-- `worker.test.ts` & `worker.browser.test.ts`: glob handler discovery, duplicate rejection, and live Chromium dedicated Worker wired to `JobPool<GenJob, GenResult>` with `broadcast(setRing)` and bit-exact `genTile` transfer.
+- `golden.test.ts` & `golden.browser.test.ts`: 100 golden tile fingerprints (20 per preset) match `golden/1-dev/terrain.json` identically in Node and Chromium. (Updated via `pnpm golden:update worldgen` after switching `calibrateSeaOffset` to deterministic stratified jitter to eliminate integer-lattice sampling bias at `builderPeriodS = 4096`.)
+- `raycast.test.ts`: rays from 2 m to 100 km above ground (including grazing rays, narrow `< 0.25 m` crest chords, diagonal rays crossing `s = 0`, and 100 km rim rays) verified against an independent brute-force fine marcher, plus sky misses, underground starts, and degenerate inputs.
+- `ground.test.ts`: `groundFor(ctx)` verified for flat/sloped landings, upward jump without sticking, wrapping sweeps across `s = 0`, rim wall clamping at `±W/2`, and stationary + upward embedded recovery.
+- `ring-context.test.ts`: deterministic context creation, `oceanFraction` calibration (`0`, `0.5`, `1`, and `builderPeriodS = 4096`) checked on independent PRNG positions, province wrapping and C1 border continuity, invalid spec rejection.
+- `worker.test.ts` & `worker.browser.test.ts`: glob handler discovery, duplicate rejection, and live Chromium dedicated Worker wired to `JobPool<GenJob, GenResult>` with `broadcast(setRing)`, LRU ring-cache recency refresh (`A -> B -> A -> C`), and bit-exact `genTile` transfer.
 - `perf.browser.test.ts`: Chromium native-ESM timing test asserting at 10× budget (`< 40 ms` / `< 50 us`) per `AGENTS.md` rule 9 while printing actual measured ms/us (kept in Chromium rather than Node Vitest so Vite's Node SSR module-runner getters inside `@arcward/noise` do not inflate CI timings by ~10×).
+
+## Review fixes (PR #121 Copilot round 1)
+
+- `raycast.ts`: removed the `minStep` floor that could raise `dt` above `cPrev / maxClosingRate`; now strictly preserves the conservative Lipschitz step with explicit `HIT_EPS_M = 1e-4` near-surface convergence (+ grazing crest regression test).
+- `worker.ts`: refreshed `ringOrder` on every `setRing` (true LRU) before evicting past `MAX_CACHED_RINGS = 2` so `A -> B -> A -> C` keeps `A` and `C` (+ worker regression test).
+- `ring-context.ts`: switched `calibrateSeaOffset` to deterministic 16-bit stratified jitter so `builderPeriodS = 4096` never samples exclusively on integer noise lattice lines; regenerated `golden/1-dev/terrain.json` via `pnpm golden:update worldgen` and validated coverage on independent PRNG samples.
+- `ground.ts`: resolved initial capsule penetration regardless of movement direction (`dot0`) before sweeping so upward sweeps from underground make clean progress out of penetration (+ regression test).
+- `workbench/terrain.html`: used `Math.max(1, Math.ceil((spec.widthM * 0.5) / edge))` for `maxTu` so narrow rings at L12 (`small`: `halfW = 160 km < 262 km`) display rows `[-1, 0]` covering both halves of the ring.
 
 ## Measurements
 

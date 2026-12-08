@@ -19,7 +19,8 @@ export interface RaycastHit {
  */
 const LIPSCHITZ_SLOPE = 12.0;
 const MAX_STEP_M = 500;
-const MIN_STEP_M = 0.25;
+/** Explicit surface-contact tolerance (0.1 mm) for conservative grazing convergence. */
+const HIT_EPS_M = 1e-4;
 const BISECT_ITERS = 28;
 const MAX_MARCH_STEPS = 200_000;
 
@@ -117,7 +118,6 @@ export function raycastGround(
     t = (ctx.maxPossibleHeightM - start.h) / dh;
     if (t > maxDistM) return miss();
   }
-  const tStart = t;
 
   // A ray climbing steeper than the maximum possible terrain slope can never intersect.
   if (dh > LIPSCHITZ_SLOPE * horiz) return miss();
@@ -128,6 +128,7 @@ export function raycastGround(
 
   let tPrev = t;
   let cPrev = t === 0 ? c0 : clearanceAtT(ctx, start, ds, du, dh, t);
+  let directHitT: number | null = null;
   if (cPrev <= 0) {
     // Entered the bounding envelope already below the surface (should not happen given exact
     // maxPossibleHeightM, but refine defensively against t = 0).
@@ -138,12 +139,10 @@ export function raycastGround(
       const rayH = start.h + dh * t;
       if (dh > 0 && rayH > ctx.maxPossibleHeightM) return miss();
 
-      // Safe distance before terrain could possibly reach the ray, bounded below so grazing
-      // rays make progress and bounded above so sharp local features are not skipped.
-      const minStep = cPrev < 10 ? MIN_STEP_M : Math.max(MIN_STEP_M, (t - tStart) * 0.0001);
+      // Strictly preserve the conservative Lipschitz bound (never clamp dt above cPrev / rate)
+      // so grazing rays cannot jump across narrow crests. Converge via explicit HIT_EPS_M.
       let dt = cPrev * invRate;
-      if (dt < minStep) dt = minStep;
-      else if (dt > MAX_STEP_M) dt = MAX_STEP_M;
+      if (dt > MAX_STEP_M) dt = MAX_STEP_M;
 
       let tNext = t + dt;
       if (tNext > maxDistM) tNext = maxDistM;
@@ -155,6 +154,11 @@ export function raycastGround(
         hitBracket = true;
         break;
       }
+      if (cNext <= HIT_EPS_M && cNext <= cPrev) {
+        directHitT = tNext;
+        hitBracket = true;
+        break;
+      }
       tPrev = t;
       t = tNext;
       cPrev = cNext;
@@ -163,20 +167,26 @@ export function raycastGround(
     if (!hitBracket) return miss();
   }
 
-  // Refine the first crossing inside [tPrev, t] via bisection.
-  let lo = tPrev;
-  let hi = t;
-  for (let i = 0; i < BISECT_ITERS; i++) {
-    const mid = (lo + hi) * 0.5;
-    if (clearanceAtT(ctx, start, ds, du, dh, mid) > 0) lo = mid;
-    else hi = mid;
+  let tHit: number;
+  if (directHitT !== null) {
+    tHit = directHitT;
+  } else {
+    // Refine the first crossing inside [tPrev, t] via bisection.
+    let lo = tPrev;
+    let hi = t;
+    for (let i = 0; i < BISECT_ITERS; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (clearanceAtT(ctx, start, ds, du, dh, mid) > 0) lo = mid;
+      else hi = mid;
+    }
+    tHit = hi;
   }
 
-  const pos = positionAtT(start, ds, du, dh, hi, ctx.tilesAround0);
+  const pos = positionAtT(start, ds, du, dh, tHit, ctx.tilesAround0);
   return {
     hit: true,
     pos,
-    distM: hi,
+    distM: tHit,
     material: materialAt(ctx, pos.ts0, pos.s, pos.u),
   };
 }
