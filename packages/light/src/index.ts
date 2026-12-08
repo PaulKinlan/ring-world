@@ -1,3 +1,16 @@
 // @arcward/light: Day and night per light scheme: star direction and how lit a place is, plus GPU uniform packing.
 // Public entry point. Other packages may import only from here.
-export {};
+
+export { LIGHT_KIND_ARTIFICIAL, LIGHT_KIND_ORBITAL, LIGHT_KIND_SQUARES } from './constants.ts';
+export {
+  createLightSample,
+  dayFractionAt,
+  dayLengthS,
+  duskDurationS,
+  lightAt,
+  lightAtInto,
+  lightUniforms,
+  timeForDayFraction,
+} from './light.ts';
+export { sampleLightMirror } from './shader/light-mirror.ts';
+export { lightWgsl } from './shader/light-wgsl.ts';
