@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { newPackage } from './new-package.ts';
+import { newPackage, parseNewPackageArgs } from './new-package.ts';
 
 describe('newPackage', () => {
   it('creates a stub with entry, layer and AGENTS.md', () => {
@@ -22,6 +22,37 @@ describe('newPackage', () => {
     // The same package name in another group would make workspace resolution ambiguous.
     expect(() => newPackage({ root, name: 'weather', layer: 7, group: 'apps' })).toThrow(
       '@arcward/weather already exists in packages/weather',
+    );
+  });
+
+  it('sanitizes multiline purpose, enforces safe-int layer, reports bad sibling JSON, and parses CLI strictly (#708)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'arcward-'));
+    writeFileSync(join(root, 'tsconfig.base.json'), '{}');
+
+    const dir = newPackage({ root, name: 'climate', layer: 2, purpose: 'Line one\nLine two' });
+    const indexSrc = readFileSync(join(dir, 'src', 'index.ts'), 'utf8');
+    expect(indexSrc.split('\n')[0]).toBe('// @arcward/climate: Line one Line two');
+
+    expect(() => newPackage({ root, name: 'huge', layer: 1e30 })).toThrow('whole number');
+
+    // Corrupted sibling package.json surfaces its relative path in the error.
+    mkdirSync(join(root, 'packages', 'broken'), { recursive: true });
+    writeFileSync(join(root, 'packages', 'broken', 'package.json'), '{bad json');
+    expect(() => newPackage({ root, name: 'fresh', layer: 1 })).toThrow(
+      /invalid JSON in packages\/broken\/package\.json/,
+    );
+
+    // CLI parser rejects empty --layer, unknown flags, missing values, and extra positionals.
+    expect(
+      parseNewPackageArgs(['weather', '--layer', '4', '--group', 'tools', '--purpose', 'ok']),
+    ).toEqual({ name: 'weather', layer: 4, group: 'tools', purpose: 'ok' });
+    expect(() => parseNewPackageArgs(['weather', '--layer', ''])).toThrow(/usage:/);
+    expect(() => parseNewPackageArgs(['weather', '--layer'])).toThrow(/needs a value/);
+    expect(() => parseNewPackageArgs(['weather', '--layer', '1', '--bogus'])).toThrow(
+      /unknown option --bogus/,
+    );
+    expect(() => parseNewPackageArgs(['weather', 'extra', '--layer', '1'])).toThrow(
+      /unexpected argument/,
     );
   });
 });

@@ -12,9 +12,64 @@ export interface NewPackageOptions {
   purpose?: string;
 }
 
+export interface ParsedCliArgs {
+  name: string;
+  layer: number;
+  group: 'packages' | 'apps' | 'tools';
+  purpose?: string;
+}
+
+/** Parses `pnpm new:package <name> --layer N [--group packages|apps|tools] [--purpose "..."]`. */
+export function parseNewPackageArgs(argv: readonly string[]): ParsedCliArgs {
+  let name: string | undefined;
+  let layerRaw: string | undefined;
+  let group: 'packages' | 'apps' | 'tools' = 'packages';
+  let purpose: string | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    if (arg === '--') continue;
+    if (arg === '--layer' || arg === '--group' || arg === '--purpose') {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error(`${arg} needs a value`);
+      }
+      i++;
+      if (arg === '--layer') layerRaw = next;
+      else if (arg === '--group') {
+        if (!GROUPS.includes(next)) {
+          throw new Error(`group must be one of ${GROUPS.join(', ')}`);
+        }
+        group = next as 'packages' | 'apps' | 'tools';
+      } else {
+        purpose = next;
+      }
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      throw new Error(`unknown option ${arg}`);
+    }
+    if (name !== undefined) {
+      throw new Error(`unexpected argument "${arg}"`);
+    }
+    name = arg;
+  }
+
+  const trimmedLayer = layerRaw?.trim();
+  const layer =
+    trimmedLayer !== undefined && trimmedLayer !== '' ? Number(trimmedLayer) : Number.NaN;
+  if (!name || !Number.isSafeInteger(layer) || layer < 0) {
+    throw new Error(
+      'usage: pnpm new:package <name> --layer N [--group packages|apps|tools] [--purpose "..."]',
+    );
+  }
+  return purpose === undefined ? { name, layer, group } : { name, layer, group, purpose };
+}
+
 export function newPackage(o: NewPackageOptions): string {
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(o.name)) throw new Error('name must be kebab-case');
-  if (!Number.isInteger(o.layer) || o.layer < 0) throw new Error('layer must be a whole number');
+  if (!Number.isSafeInteger(o.layer) || o.layer < 0)
+    throw new Error('layer must be a whole number');
   const group = o.group ?? 'packages';
   if (!GROUPS.includes(group)) throw new Error(`group must be one of ${GROUPS.join(', ')}`);
   const dir = join(o.root, group, o.name);
@@ -26,11 +81,19 @@ export function newPackage(o: NewPackageOptions): string {
     for (const entry of readdirSync(groupDir)) {
       const manifest = join(groupDir, entry, 'package.json');
       if (!existsSync(manifest)) continue;
-      const other = (JSON.parse(readFileSync(manifest, 'utf8')) as { name?: string }).name;
+      let other: string | undefined;
+      try {
+        other = (JSON.parse(readFileSync(manifest, 'utf8')) as { name?: string }).name;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`invalid JSON in ${relative(o.root, manifest)}: ${msg}`, { cause: err });
+      }
       if (other === pkgName) throw new Error(`${pkgName} already exists in ${g}/${entry}`);
     }
   }
-  const purpose = o.purpose ?? 'TODO: one sentence on what this package is for.';
+  const rawPurpose = o.purpose ?? 'TODO: one sentence on what this package is for.';
+  const purpose =
+    rawPurpose.replace(/[\r\n]+/g, ' ').trim() || 'TODO: one sentence on what this package is for.';
   mkdirSync(join(dir, 'src'), { recursive: true });
   const pkg = {
     name: pkgName,
