@@ -79,12 +79,53 @@
         "widthM": { "type": "number", "exclusiveMinimum": 0 },
         "gravityG": { "type": "number", "exclusiveMinimum": 0 }
       }
+    },
+    "atmosphereProfile": {
+      "description": "Optional curated stellar colour temperature and atmospheric scattering signature for D1 preset differentiation (#287).",
+      "type": "object",
+      "required": ["tintRGB"],
+      "additionalProperties": false,
+      "properties": {
+        "starClass": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "starTint": { "$ref": "#/$defs/rgb" },
+        "artificialStarTint": { "$ref": "#/$defs/rgb" },
+        "tintRGB": { "$ref": "#/$defs/rgb" },
+        "density": {
+          "$ref": "#/$defs/positiveRange",
+          "description": "Air density range relative to Earth sea level."
+        },
+        "haze": {
+          "$ref": "#/$defs/unitRange",
+          "description": "Art-directed haze strength range in [0, 1]."
+        }
+      }
     }
   },
   "$defs": {
+    "rgb": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 1 },
+      "minItems": 3,
+      "maxItems": 3
+    },
     "range": {
       "type": "array",
       "items": { "type": "number", "minimum": 0 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "positiveRange": {
+      "type": "array",
+      "items": { "type": "number", "exclusiveMinimum": 0 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "unitRange": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 1 },
       "minItems": 2,
       "maxItems": 2
     },

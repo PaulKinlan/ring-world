@@ -11,15 +11,21 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { dayFractionAt, timeForDayFraction } from '@arcward/light';
-import { ringSpecFromName, sectorSizeM } from '@arcward/ringspec';
+import {
+  CLASS_ATMOSPHERE_FLAG,
+  type RingSpecOptions,
+  ringSpecFromName,
+  sectorSizeM,
+} from '@arcward/ringspec';
 
-export { ringSpecFromName, sectorSizeM };
+export { CLASS_ATMOSPHERE_FLAG, type RingSpecOptions, ringSpecFromName, sectorSizeM };
 
 export function buildRing(
   name: string,
   overrides: RingOverrides,
+  options?: RingSpecOptions,
 ): { spec: RingSpec; corrected: RingOverrides } {
-  return ringSpecFromName(name, overrides);
+  return ringSpecFromName(name, overrides, options);
 }
 
 /**

@@ -51,6 +51,30 @@ import {
   weighted,
 } from './draw.ts';
 
+/** Feature flag enabling data-driven per-class stellar and atmospheric scattering profiles (#287). */
+export const CLASS_ATMOSPHERE_FLAG = 'class-atmosphere';
+
+/** Optional generation switches for `ringSpecFromSeed` / `ringSpecFromName`. */
+export interface RingSpecOptions {
+  /**
+   * Apply each ring class's optional `atmosphereProfile` from `@arcward/content` (preferred
+   * star class unless overridden or constrained by `starInside` radius, subtle star/luminaire
+   * spectral tint, baseline Rayleigh/haze tint, density range, and haze range). Defaults to
+   * `false` so M1 link goldens and reference baselines stay bit-for-bit unchanged.
+   */
+  readonly classAtmosphere?: boolean;
+}
+
+function tintStarColor(base: Rgb, tint: Rgb | undefined): Rgb {
+  if (!tint) return [base[0], base[1], base[2]];
+  const r = base[0] * tint[0];
+  const g = base[1] * tint[1];
+  const b = base[2] * tint[2];
+  const top = Math.max(r, g, b);
+  if (top <= 0) return [base[0], base[1], base[2]];
+  return [r / top, g / top, b / top];
+}
+
 export interface RingSpecResult {
   spec: RingSpec;
   /**
@@ -133,6 +157,7 @@ export function ringSpecFromSeed(
   seed: Seed,
   name: string,
   overrides: RingOverrides = {},
+  options?: RingSpecOptions,
 ): RingSpecResult {
   const o = overrides;
   const corrected: RingOverrides = {};
@@ -159,13 +184,20 @@ export function ringSpecFromSeed(
     );
   }
 
+  const profile = options?.classAtmosphere ? rc.atmosphereProfile : undefined;
+  const profileStar =
+    profile?.starClass !== undefined
+      ? starClasses.find((s) => s.id === profile.starClass)
+      : undefined;
+
   // Star class.
   const uStar = unit(seed, 'star');
   const drawnStar = weighted(starClasses, (s) => s.drawWeight, uStar);
-  let sc: StarClassData = drawnStar;
+  const baseStar = profileStar ?? drawnStar;
+  let sc: StarClassData = baseStar;
   const starGiven = o.starClass !== undefined;
   if (starGiven) {
-    sc = starClasses.find((s) => s.id === o.starClass) ?? drawnStar;
+    sc = starClasses.find((s) => s.id === o.starClass) ?? baseStar;
     corrected.starClass = sc.id;
   }
 
@@ -185,7 +217,7 @@ export function ringSpecFromSeed(
         const need = au * au;
         sc = fitting(
           starClasses,
-          drawnStar,
+          baseStar,
           need,
           (s) => s.luminositySun,
           (s) => s.drawWeight,
@@ -310,9 +342,19 @@ export function ringSpecFromSeed(
   if (o.oceanFraction !== undefined) corrected.oceanFraction = oceanFraction;
 
   const tintStream = stream(seed, 'tint');
-  const raw = RAYLEIGH_TINT.map((c) => c * (1 + TINT_JITTER * (2 * tintStream.nextFloat() - 1)));
+  const baseTint = profile?.tintRGB ?? RAYLEIGH_TINT;
+  const raw = baseTint.map((c) => c * (1 + TINT_JITTER * (2 * tintStream.nextFloat() - 1)));
   const top = Math.max(...raw);
-  const tintRGB = raw.map((c) => c / top) as unknown as Rgb;
+  const tintRGB = (top > 0 ? raw.map((c) => c / top) : [...RAYLEIGH_TINT]) as unknown as Rgb;
+
+  const activeStarTint =
+    profile === undefined
+      ? undefined
+      : light.kind === 'artificial'
+        ? (profile.artificialStarTint ?? (starGiven ? undefined : profile.starTint))
+        : starGiven
+          ? undefined
+          : profile.starTint;
 
   const spec: RingSpec = {
     gen: GEN_VERSION,
@@ -328,15 +370,15 @@ export function ringSpecFromSeed(
     star: {
       starClass: sc.id,
       luminositySun,
-      colorRGB: [sc.colorRGB[0], sc.colorRGB[1], sc.colorRGB[2]],
+      colorRGB: tintStarColor(sc.colorRGB, activeStarTint),
       angularRadiusRad: (sc.radiusSun * SUN_RADIUS_M) / starDistanceM,
     },
     light,
     oceanFraction,
     atmosphere: {
-      density: lerp(ATMOSPHERE_DENSITY, unit(seed, 'density')),
+      density: lerp(profile?.density ?? ATMOSPHERE_DENSITY, unit(seed, 'density')),
       tintRGB,
-      haze: lerp(ATMOSPHERE_HAZE, unit(seed, 'haze')),
+      haze: lerp(profile?.haze ?? ATMOSPHERE_HAZE, unit(seed, 'haze')),
     },
     condition: condition as Condition,
     rimWallHeightM: lerp(rc.rimWallHeightM, unit(seed, 'rimWall')),
@@ -362,6 +404,10 @@ function canonicalOverrides(c: RingOverrides): RingOverrides {
  * Build a ring from its name. The name must already be normalised
  * (`normaliseRingName` in @arcward/address): this hashes exactly the string given.
  */
-export function ringSpecFromName(name: string, overrides: RingOverrides = {}): RingSpecResult {
-  return ringSpecFromSeed(seedFromName(name), name, overrides);
+export function ringSpecFromName(
+  name: string,
+  overrides: RingOverrides = {},
+  options?: RingSpecOptions,
+): RingSpecResult {
+  return ringSpecFromSeed(seedFromName(name), name, overrides, options);
 }
