@@ -9,6 +9,8 @@ describe('parseBenchArgs', () => {
       headless: true,
       headlessExplicit: false,
       chromeArgs: [],
+      visual: false,
+      visualArgs: [],
       list: false,
       json: false,
       help: false,
@@ -58,6 +60,59 @@ describe('parseBenchArgs', () => {
 
     const linuxHeadless = parseBenchArgs(['--headless', '--gpu-check', 'render-sky'], 'linux');
     expect(linuxHeadless.headless).toBe(true);
+  });
+
+  it('routes --visual and forwards remaining flags to visual/cli.ts', () => {
+    const bare = parseBenchArgs(['--visual']);
+    expect(bare.visual).toBe(true);
+    expect(bare.visualArgs).toEqual([]);
+    expect(bare.help).toBe(false);
+
+    const forwarded = parseBenchArgs([
+      '--',
+      '--visual',
+      '--hardware',
+      '--update',
+      '--shots',
+      'ref-first-light,ref-long-dusk',
+      '--out',
+      '.logs/vis',
+      '--threshold',
+      '12',
+      '--max-diff',
+      '0.02',
+      '--settle-ms',
+      '2000',
+    ]);
+    expect(forwarded.visual).toBe(true);
+    expect(forwarded.visualArgs).toEqual([
+      '--hardware',
+      '--update',
+      '--shots',
+      'ref-first-light,ref-long-dusk',
+      '--out',
+      '.logs/vis',
+      '--threshold',
+      '12',
+      '--max-diff',
+      '0.02',
+      '--settle-ms',
+      '2000',
+    ]);
+
+    const visualHelp = parseBenchArgs(['--visual', '--help']);
+    expect(visualHelp.visual).toBe(true);
+    expect(visualHelp.help).toBe(false);
+    expect(visualHelp.visualArgs).toEqual(['--help']);
+
+    // --chrome-arg value named --visual stays a chrome arg rather than switching modes.
+    const chromeArg = parseBenchArgs(['--chrome-arg', '--visual']);
+    expect(chromeArg.visual).toBe(false);
+    expect(chromeArg.chromeArgs).toEqual(['--visual']);
+
+    expect(() => parseBenchArgs(['--visual', '--gpu-check', 'bench-reference-views'])).toThrow(
+      /--visual cannot be combined with --gpu-check/,
+    );
   });
 
   it('rejects unknown flags and bad numeric arguments', () => {

@@ -62,4 +62,31 @@ describe('scene and gpu-check discovery', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('discovers and loads the bench-reference-views gpu-check spec with all core reference views', async () => {
+    const map = discoverGpuCheckFiles();
+    expect(map.has('bench-reference-views')).toBe(true);
+
+    const section = readNeedsRealGpuSection('bench-reference-views');
+    expect(section).toContain('pnpm bench --gpu-check bench-reference-views');
+
+    const loaded = await loadGpuCheckSpec('bench-reference-views');
+    expect(loaded.kind).toBe('spec');
+    if (loaded.kind !== 'spec') throw new Error('expected declarative spec');
+    expect(loaded.spec.taskId).toBe('bench-reference-views');
+    const shots = loaded.spec.screenshots ?? [];
+    expect(shots.map((s) => s.name)).toEqual(
+      expect.arrayContaining([
+        'ref-first-light',
+        'ref-from-the-ridge',
+        'ref-into-the-star',
+        'ref-long-dusk',
+      ]),
+    );
+    for (const shot of shots) {
+      expect(shot.address).toMatch(/^\/r\//);
+      expect(shot.quality).toBe('high');
+      expect(shot.viewport).toEqual({ width: 1920, height: 1080 });
+    }
+  });
 });
