@@ -8,7 +8,7 @@
 import type { QualityLevel } from '@arcward/core';
 import { CLOUD_SHADOW_MIN_SUN_Z, type CloudLayer, cloudShadowMatrix } from './model.ts';
 import type { CloudNoise } from './noise.ts';
-import { CLOUD_MATH_WGSL } from './wgsl-common.ts';
+import { CLOUD_MATH_WGSL, SHAPE_PERIOD_M } from './wgsl-common.ts';
 
 /** Shadow map resolution per tier (texels per side). Soft cumulus scale is ~2.2 km. */
 export const CLOUD_SHADOW_SIZE: Readonly<Record<QualityLevel, number>> = {
@@ -20,6 +20,10 @@ export const CLOUD_SHADOW_EXTENT_M = 40_000;
 /** Smooth fade band width at the outer border of the shadow map (fraction of UV range). */
 export const CLOUD_SHADOW_EDGE_FADE = 0.08;
 
+/** Minimum cloud-shape drift (metres) before re-dispatching the top-down shadow map (~0.1 hero texel). */
+const CLOUD_SHADOW_DRIFT_EPS_M = 16;
+const CLOUD_SHADOW_SUN_EPS = 5e-4;
+const CLOUD_SHADOW_ALT_EPS_M = 2;
 const SHADOW_COMPUTE_UNIFORM_BYTES = 80; // 5 * vec4
 const SHADOW_READ_UNIFORM_BYTES = 80; // mat4x4 + vec4
 
@@ -68,24 +72,36 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let refZ = su.layer.z;
   let invSunZ = 1.0 / su.sun.z;
-  let slant = (thickness / f32(CLOUD_SHADOW_SAMPLES)) * invSunZ;
+  let stepZ = thickness / f32(CLOUD_SHADOW_SAMPLES);
+  let slant = stepZ * invSunZ;
   let h0 = su.offset.z;
   let baseM = su.weather.w;
+  let odScale = su.layer.w * CLOUD_SIGMA_PER_M * slant;
+  let z0 = baseZ + 0.5 * stepZ;
+  let t0 = (z0 - refZ) * invSunZ;
+  let dt = stepZ * invSunZ;
+  let dp = vec2<f32>(su.sun.x * dt, su.sun.y * dt);
+  let dpLen = length(dp);
+  // Weather texels are 1.25 km wide; re-sample weather only every ~300 m along the slant ray.
+  let weatherStride = clamp(u32(300.0 / max(dpLen, 1.0)), 1u, 4u);
+  var weather = vec4<f32>(0.0);
   var od: f32 = 0.0;
 
   for (var i: u32 = 0u; i < CLOUD_SHADOW_SAMPLES; i = i + 1u) {
-    let fracH = (f32(i) + 0.5) / f32(CLOUD_SHADOW_SAMPLES);
-    let z = baseZ + fracH * thickness;
-    let t = (z - refZ) * invSunZ;
-    let px = x + su.sun.x * t;
-    let py = y + su.sun.y * t;
-    let wUv = clamp(
-      vec2<f32>(0.5) + (vec2<f32>(px, py) - su.weather.xy) * su.weather.z,
-      vec2<f32>(0.0),
-      vec2<f32>(1.0),
-    );
-    let weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
-    if (weather.x < 0.01) {
+    let fi = f32(i);
+    let z = z0 + fi * stepZ;
+    let px = x + su.sun.x * t0 + dp.x * fi;
+    let py = y + su.sun.y * t0 + dp.y * fi;
+    if (i % weatherStride == 0u) {
+      let wUv = clamp(
+        vec2<f32>(0.5) + (vec2<f32>(px, py) - su.weather.xy) * su.weather.z,
+        vec2<f32>(0.0),
+        vec2<f32>(1.0),
+      );
+      weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
+    }
+    let cov = weather.x;
+    if (cov < 0.01) {
       continue;
     }
     let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), su.offset.w);
@@ -94,15 +110,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (hf <= 0.0 || hf >= 1.0) {
       continue;
     }
+    // Bit-exact skip: shapeTex in [0, 1] => shapeVal * hp <= hp, so hp <= threshold guarantees 0 density.
+    let threshold = 1.0 - clamp(cov, 0.0, 1.0) * CLOUD_COVERAGE_REACH;
+    let hp = cloudHeightProfile(hf, cov);
+    if (hp <= threshold) {
+      continue;
+    }
     let sUv = vec3<f32>(
       px * CLOUD_SHAPE_INV_PERIOD + su.offset.x,
       py * CLOUD_SHAPE_INV_PERIOD + su.offset.y,
       heightM * CLOUD_SHAPE_INV_PERIOD,
     );
     let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-    let d = cloudCoverageRemap(shapeVal * cloudHeightProfile(hf, weather.x), weather.x);
+    let d = clamp((shapeVal * hp - threshold) / (1.0 - threshold), 0.0, 1.0);
     if (d > 0.0) {
-      od = od + d * su.layer.w * weather.z * CLOUD_SIGMA_PER_M * slant;
+      od = od + d * weather.z * odScale;
       if (od > 20.0) {
         od = 20.0;
         break;
@@ -324,6 +346,23 @@ export class CloudShadowMap {
   #size = 0;
   #sizeOverride: number | null;
   #destroyed = false;
+  #lastActive = false;
+  #lastSize = 0;
+  #lastSnapX = Number.NaN;
+  #lastSnapY = Number.NaN;
+  #lastCamHM = Number.NaN;
+  #lastBaseM = Number.NaN;
+  #lastTopM = Number.NaN;
+  #lastDensity = Number.NaN;
+  #lastSunX = Number.NaN;
+  #lastSunY = Number.NaN;
+  #lastSunZ = Number.NaN;
+  #lastShapeOffU = Number.NaN;
+  #lastShapeOffV = Number.NaN;
+  #lastTypeMod = Number.NaN;
+  #lastWeatherUpdates = -1;
+  #lastNoise: CloudNoise | null = null;
+  #hasComputed = false;
 
   constructor(device: GPUDevice, opts: { extentM?: number; size?: number } = {}) {
     this.#device = device;
@@ -405,6 +444,7 @@ export class CloudShadowMap {
       return;
     }
     if (!this.#texture || this.#size !== size) {
+      this.#hasComputed = false;
       const oldView = this.#view ?? undefined;
       if (oldView) CloudShadowResources.for(this.#device).reset(oldView);
       // Defer destruction until after this frame's CommandEncoder is submitted: earlier passes
@@ -462,8 +502,10 @@ export class CloudShadowMap {
         : 1;
 
     const texelM = this.extentM / size;
-    const centreX = Math.round(camAbsSM / texelM) * texelM - camAbsSM;
-    const centreY = Math.round(camUM / texelM) * texelM - camUM;
+    const snapX = Math.round(camAbsSM / texelM);
+    const snapY = Math.round(camUM / texelM);
+    const centreX = snapX * texelM - camAbsSM;
+    const centreY = snapY * texelM - camUM;
     const refZ = -camHM;
     const active =
       input.enabled &&
@@ -474,42 +516,86 @@ export class CloudShadowMap {
 
     cloudShadowMatrix([sunX, sunY, sunZ], refZ, centreX, centreY, this.extentM, this.matrix);
 
-    const d = this.#data;
-    d[0] = sunX;
-    d[1] = sunY;
-    d[2] = sunZ;
-    d[3] = active ? 1 : 0;
-    d[4] = baseM - camHM;
-    d[5] = topM - camHM;
-    d[6] = refZ;
-    d[7] = density;
-    d[8] = centreX;
-    d[9] = centreY;
-    d[10] = this.extentM;
-    d[11] = 1 / size;
-    d[12] = input.noise.centreRelS;
-    d[13] = input.noise.centreRelU;
-    d[14] = 1 / input.noise.weatherExtentM;
-    d[15] = baseM;
-    d[16] = shapeOffsetU;
-    d[17] = shapeOffsetV;
-    d[18] = camHM;
-    d[19] = typeModStrength;
+    let dU = Math.abs(shapeOffsetU - this.#lastShapeOffU);
+    if (dU > 0.5) dU = 1 - dU;
+    let dV = Math.abs(shapeOffsetV - this.#lastShapeOffV);
+    if (dV > 0.5) dV = 1 - dV;
+    const driftM = Math.hypot(dU, dV) * SHAPE_PERIOD_M;
 
-    this.#device.queue.writeBuffer(
-      this.#uniform,
-      0,
-      d.buffer,
-      d.byteOffset,
-      SHADOW_COMPUTE_UNIFORM_BYTES,
-    );
+    const dirty =
+      !this.#hasComputed ||
+      active !== this.#lastActive ||
+      size !== this.#lastSize ||
+      input.noise !== this.#lastNoise ||
+      input.noise.weatherUpdates !== this.#lastWeatherUpdates ||
+      snapX !== this.#lastSnapX ||
+      snapY !== this.#lastSnapY ||
+      typeModStrength !== this.#lastTypeMod ||
+      baseM !== this.#lastBaseM ||
+      topM !== this.#lastTopM ||
+      density !== this.#lastDensity ||
+      Math.abs(camHM - this.#lastCamHM) >= CLOUD_SHADOW_ALT_EPS_M ||
+      Math.abs(sunX - this.#lastSunX) >= CLOUD_SHADOW_SUN_EPS ||
+      Math.abs(sunY - this.#lastSunY) >= CLOUD_SHADOW_SUN_EPS ||
+      Math.abs(sunZ - this.#lastSunZ) >= CLOUD_SHADOW_SUN_EPS ||
+      driftM >= CLOUD_SHADOW_DRIFT_EPS_M;
 
-    const wg = Math.ceil(size / 8);
-    const passEnc = encoder.beginComputePass({ label: 'clouds shadow map' });
-    passEnc.setPipeline(this.#pipe);
-    passEnc.setBindGroup(0, this.#bindGroup as GPUBindGroup);
-    passEnc.dispatchWorkgroups(wg, wg, 1);
-    passEnc.end();
+    if (dirty) {
+      this.#hasComputed = true;
+      this.#lastActive = active;
+      this.#lastSize = size;
+      this.#lastNoise = input.noise;
+      this.#lastWeatherUpdates = input.noise.weatherUpdates;
+      this.#lastSnapX = snapX;
+      this.#lastSnapY = snapY;
+      this.#lastCamHM = camHM;
+      this.#lastBaseM = baseM;
+      this.#lastTopM = topM;
+      this.#lastDensity = density;
+      this.#lastSunX = sunX;
+      this.#lastSunY = sunY;
+      this.#lastSunZ = sunZ;
+      this.#lastShapeOffU = shapeOffsetU;
+      this.#lastShapeOffV = shapeOffsetV;
+      this.#lastTypeMod = typeModStrength;
+
+      const d = this.#data;
+      d[0] = sunX;
+      d[1] = sunY;
+      d[2] = sunZ;
+      d[3] = active ? 1 : 0;
+      d[4] = baseM - camHM;
+      d[5] = topM - camHM;
+      d[6] = refZ;
+      d[7] = density;
+      d[8] = centreX;
+      d[9] = centreY;
+      d[10] = this.extentM;
+      d[11] = 1 / size;
+      d[12] = input.noise.centreRelS;
+      d[13] = input.noise.centreRelU;
+      d[14] = 1 / input.noise.weatherExtentM;
+      d[15] = baseM;
+      d[16] = shapeOffsetU;
+      d[17] = shapeOffsetV;
+      d[18] = camHM;
+      d[19] = typeModStrength;
+
+      this.#device.queue.writeBuffer(
+        this.#uniform,
+        0,
+        d.buffer,
+        d.byteOffset,
+        SHADOW_COMPUTE_UNIFORM_BYTES,
+      );
+
+      const wg = Math.ceil(size / 8);
+      const passEnc = encoder.beginComputePass({ label: 'clouds shadow map' });
+      passEnc.setPipeline(this.#pipe);
+      passEnc.setBindGroup(0, this.#bindGroup as GPUBindGroup);
+      passEnc.dispatchWorkgroups(wg, wg, 1);
+      passEnc.end();
+    }
 
     CloudShadowResources.for(this.#device).publish(
       this.#view as GPUTextureView,
@@ -531,5 +617,7 @@ export class CloudShadowMap {
     this.#texture = null;
     this.#view = null;
     this.#bindGroup = null;
+    this.#hasComputed = false;
+    this.#lastNoise = null;
   }
 }
