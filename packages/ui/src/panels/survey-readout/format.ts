@@ -2,7 +2,7 @@
 import { featureName } from '@arcward/address';
 import type { MaterialId, SurveyResult } from '@arcward/core';
 import { formatLength } from '../../format.ts';
-import { formatFeatureKind, type SurveyResultWithFeature } from '../atlas/contract-mirror.ts';
+import { formatFeatureKind } from '../atlas/helpers.ts';
 
 /** M1 material labels matching `@arcward/content` `materials/*.json` ids 0..5. */
 const MATERIAL_NAMES: Readonly<Record<number, string>> = {
@@ -63,7 +63,7 @@ export interface FormattedSurvey {
 }
 
 /** Turns a `SurveyResult` from sim into display strings for the survey readout panel. */
-export function formatSurveyReadout(result: SurveyResultWithFeature): FormattedSurvey {
+export function formatSurveyReadout(result: SurveyResult): FormattedSurvey {
   if (result.kind === 'sky') {
     return {
       title: 'Open sky',

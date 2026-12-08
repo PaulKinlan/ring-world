@@ -4,18 +4,21 @@
 //
 // Stays empty (hidden via `.aw-panel:empty { display: none }`) until a survey arrives or
 // after the user clears it, so `mountUi` keeps calling `render` on future `survey` updates.
-import { emptyViewState, type RingPos } from '@arcward/core';
+import {
+  type AtlasEntry,
+  emptyViewState,
+  featureRefKey,
+  type RingPos,
+  type SurveyResult,
+} from '@arcward/core';
 import { h, setText } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import {
-  type AtlasEntry,
-  featureRefKey,
   isEditableTarget,
   isExploreEnabled,
   type SetWaypointInput,
-  type SurveyResultWithFeature,
   watchGamepadButton,
-} from '../atlas/contract-mirror.ts';
+} from '../atlas/helpers.ts';
 import { estimateSurveyHitPos } from '../waypoints/project.ts';
 import { formatSurveyReadout } from './format.ts';
 
@@ -148,7 +151,7 @@ const panel: Panel = {
     const live = h('span', { class: 'aw-sr-only', role: 'status', 'aria-live': 'polite' });
     const body = h('div', { class: 'aw-body' }, styleEl, headerRow, featBlock, title, facts, live);
 
-    let lastSurvey: SurveyResultWithFeature | null | undefined;
+    let lastSurvey: SurveyResult | null | undefined;
     let lastExplore = false;
     let lastInAtlas = false;
     let cachedEntriesRef: readonly AtlasEntry[] | undefined;

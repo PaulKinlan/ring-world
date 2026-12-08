@@ -3,14 +3,10 @@
 // announced once through a polite live region. Strictly driven by `state.latestDiscovery`
 // so hydrating historical entries via `state.atlas` on boot never triggers announcements.
 import { featureName } from '@arcward/address';
+import { type AtlasEntry, featureRefKey } from '@arcward/core';
 import { h, setText } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
-import {
-  type AtlasEntry,
-  featureRefKey,
-  formatFeatureKind,
-  isExploreEnabled,
-} from '../atlas/contract-mirror.ts';
+import { formatFeatureKind, isExploreEnabled } from '../atlas/helpers.ts';
 
 /** How long a discovery toast stays visible, in milliseconds (task `ui-atlas-and-waypoints`). */
 export const DISCOVERY_TOAST_MS = 4000;

@@ -1,15 +1,15 @@
 # 2026-12-08 — Explore-loop HUD panels (`ui-atlas-and-waypoints`, #473) [draft staging]
 
 - **Agent:** `[antigravity auto]` (`ui-craft` swarm worker)
-- **Branch:** `antigravity/ui-atlas-and-waypoints-473` (from `origin/main` `c1f8578`, includes `featureName` from `#457` `e70fe2a`)
+- **Branch:** `antigravity/ui-atlas-and-waypoints-473` (merged `origin/main` `7014306`, consuming `#456` `contract-explore`, `#457` `address-feature-names`, and `#416` `ui-release-input`)
 - **Task spec:** `docs/tasks/ui-atlas-and-waypoints.md` (milestone M1.6, wave 8)
-- **Tracking:** `Refs #473` (held draft until `contract-explore` #456 / `PR #466` and `sim-atlas` #471 / `PR #474` merge)
+- **Tracking:** `Refs #473` (held draft strictly until `sim-atlas` #471 / `PR #474` merges)
 - **Feature flag:** `?flags=ui-atlas-and-waypoints` (registered in `apps/web/src/flags/ui-atlas-and-waypoints.ts`; all new panels stay empty/hidden with zero rAF loops or timers when disabled)
 
 ## What is staged
 
 - **`packages/ui/src/panels/atlas/`**
-  - `contract-mirror.ts`: isolated temporary mirror matching `PR #466` (`#456` `packages/core/src/explore.ts` and message shapes) 1:1, plus `FEATURE_KINDS`, `FEATURE_KIND_LABELS`, `formatFeatureKind`, `EXPLORE_FLAG`, `isExploreEnabled`, `isEditableTarget`, and zero-idle-cost connected-gamepad button edge watcher `watchGamepadButton`. Marked `TODO(#456)` to swap straight to `@arcward/core` once `PR #466` lands.
+  - `helpers.ts`: UI-only helpers (`EXPLORE_FLAG`, `FEATURE_KINDS`, `FEATURE_KIND_LABELS`, `formatFeatureKind`, `SetWaypointInput`, `isExploreEnabled`, `isEditableTarget`, and zero-idle-cost connected-gamepad edge watcher `watchGamepadButton`). Temporary `contract-mirror.ts` deleted after `PR #466` (`7014306`) merged; all contract types and `featureRefKey` import directly from `@arcward/core`.
   - `virtual.ts` & `virtual.test.ts`: pure virtual-window slicing (`visibleRange`), fast-path newest-first ordering (`sortNewestFirst` — zero copy when already descending, reverse when monotonically ascending, stable descending index sort otherwise), `filterByKind`, and ICU-free integer/sector counter formatters (`formatCount`, `formatSectorsCounter`).
   - `panel.ts` & `panel.browser.test.ts`: toggleable via its bottom-right `Atlas` pill button, unmodified `Tab` when focus is outside `.aw-ui` and editable controls (never traps `Tab` traversal inside the overlay; releases pointer lock on open), or connected standard gamepad View (button 8); `Escape` closes and restores focus. Shows `Sectors visited` (`visited / total`), `Features found`, kind filter chips (`All` + all 7 kinds), a virtualised pooled row viewport scaling row height dynamically with root font size (200% `--aw-scale: 2` support) and lazily memoising `featureName(kind, nameSeed)` solely for rendered visible rows, click/Enter to call `api.setWaypoint({ pos, label, feature })`, and an active `Waypoints (N / 16)` list with per-row `Remove` (`api.clearWaypoint`).
 - **`packages/ui/src/panels/waypoints/`**
@@ -38,7 +38,6 @@
 
 ## Remaining before marking Ready for Review
 
-1. Wait for `PR #466` (`#456` `contract-explore`) and `PR #474` (`#471` `sim-atlas`) — plus `PR #461` (`#416`) if open — to land on `main`.
-2. Merge `origin/main`, remove the mirrored contract types from `packages/ui/src/panels/atlas/contract-mirror.ts`, and import them directly from `@arcward/core`.
-3. Wire live `sim` ↔ `ui` plumbing (`atlas`, `discovery`, `setWaypoint`, `clearWaypoint`, `readViewSnapshot`, `totalSectors`, `circumferenceM`) behind `?flags=ui-atlas-and-waypoints` (and record the CI/local 10k-entry `ui.update` number plus small/great-ring panel screenshots).
-4. Flip PR from Draft to Ready with `Closes #473`.
+1. Wait for `sim-atlas` (#471 / `PR #474`) to land on `main` (`contract-explore` #456 / `PR #466` already merged at `7014306` and swapped to direct `@arcward/core` imports; `97bfd85` passed full Linux CI `check` run `48100075059`).
+2. Wire live `sim` ↔ `ui` plumbing (`atlas`, `discovery`, `setWaypoint`, `clearWaypoint`, `readViewSnapshot`, `totalSectors`, `circumferenceM`) behind `?flags=ui-atlas-and-waypoints`, clean remaining test non-null assertion warnings, and record small/great-ring panel screenshots + 10k-entry `ui.update` budget timing.
+3. Flip PR from Draft to Ready with `Closes #473`.

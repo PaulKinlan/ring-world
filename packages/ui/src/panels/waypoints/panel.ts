@@ -3,11 +3,11 @@
 // snapshot so markers on nearby ground and the curved overhead arch stay pinned as the
 // ring rotates, clamping off-screen and behind-camera targets to the viewport edge with a
 // directional arrow and formatting distances with the same unit helper as `survey-readout`.
-import { emptyViewState } from '@arcward/core';
+import { emptyViewState, type Waypoint } from '@arcward/core';
 import { h, setText } from '../../dom.ts';
 import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
-import { isExploreEnabled, type Waypoint } from '../atlas/contract-mirror.ts';
+import { isExploreEnabled } from '../atlas/helpers.ts';
 import { MAX_WAYPOINTS, type ProjectedMarker, projectRingPosInto } from './project.ts';
 
 const CSS = `

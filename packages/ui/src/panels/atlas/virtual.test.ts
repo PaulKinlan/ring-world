@@ -1,5 +1,6 @@
+import { type AtlasEntry, featureRefKey } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { type AtlasEntry, featureRefKey, formatFeatureKind } from './contract-mirror.ts';
+import { formatFeatureKind } from './helpers.ts';
 import {
   filterByKind,
   formatCount,

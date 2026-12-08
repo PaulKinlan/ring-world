@@ -1,7 +1,7 @@
 import { featureName } from '@arcward/address';
+import type { AtlasEntry } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
-import type { AtlasEntry } from '../atlas/contract-mirror.ts';
 import { DISCOVERY_TOAST_MS } from './panel.ts';
 
 afterEach(() => {

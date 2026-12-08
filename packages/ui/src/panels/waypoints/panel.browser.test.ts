@@ -1,7 +1,6 @@
-import { CIRC_QUANTUM_M, TILE_BASE_M } from '@arcward/core';
+import { CIRC_QUANTUM_M, TILE_BASE_M, type Waypoint } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
-import type { Waypoint } from '../atlas/contract-mirror.ts';
 import { MAX_WAYPOINTS } from './project.ts';
 
 const C = CIRC_QUANTUM_M * 4;

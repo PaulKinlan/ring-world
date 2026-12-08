@@ -1,5 +1,5 @@
 // Pure sorting, filtering, counter formatting and virtual-window indexing for the atlas panel.
-import type { AtlasEntry, FeatureKind } from './contract-mirror.ts';
+import type { AtlasEntry, FeatureKind } from '@arcward/core';
 
 /** Baseline row height in pixels at `--aw-scale: 1` (13 px root overlay font). */
 export const ATLAS_ROW_HEIGHT_PX = 50;

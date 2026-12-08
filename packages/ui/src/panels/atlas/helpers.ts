@@ -1,7 +1,7 @@
-// Temporary local mirror matching `PR #466` (`docs/tasks/contract-explore.md`, #456) 1:1.
-// TODO(#456): Delete the contract types/helpers here and import directly from `@arcward/core`
-// once `PR #466` merges onto `main`.
-import type { RingKey, RingPos, SurveyResult } from '@arcward/core';
+// Shared UI-only helpers for the explore-loop overlay panels (`?flags=ui-atlas-and-waypoints`).
+// Contract types (`FeatureKind`, `FeatureRef`, `featureRefKey`, `Waypoint`, `AtlasEntry`,
+// `AtlasSnapshot`, `SurveyResult`) come directly from `@arcward/core` (#456 / PR #466).
+import type { FeatureKind, FeatureRef, RingPos } from '@arcward/core';
 
 /** Feature flag enabling the M1.6 atlas, waypoint markers, discovery toast and survey mark UI. */
 export const EXPLORE_FLAG = 'ui-atlas-and-waypoints';
@@ -15,9 +15,7 @@ export const FEATURE_KINDS = [
   'vista',
   'shore',
   'waterfall',
-] as const;
-
-export type FeatureKind = (typeof FEATURE_KINDS)[number];
+] as const satisfies readonly FeatureKind[];
 
 /** Human-readable singular labels for each notable-feature kind. */
 export const FEATURE_KIND_LABELS: Readonly<Record<FeatureKind, string>> = {
@@ -38,55 +36,6 @@ export function formatFeatureKind(kind: string): string {
   const first = kind[0];
   return first ? first.toUpperCase() + kind.slice(1) : 'Feature';
 }
-
-export type FeatureRef = {
-  i: number;
-  j: number;
-  id: number;
-};
-
-/** Canonical `i/j/id` key matching `PR #466`'s `featureRefKey`. */
-export function featureRefKey(ref: FeatureRef): string {
-  const { i, j, id } = ref;
-  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(j) || !Number.isSafeInteger(id)) {
-    throw new RangeError(`FeatureRef fields must be safe integers, got (${i}, ${j}, ${id})`);
-  }
-  return `${i + 0}/${j + 0}/${id + 0}`;
-}
-
-export interface Waypoint {
-  id: number;
-  pos: RingPos;
-  label: string;
-  feature?: FeatureRef;
-}
-
-export interface AtlasEntry {
-  ref: FeatureRef;
-  kind: FeatureKind;
-  nameSeed: number;
-  pos: RingPos;
-  atMs: number;
-  how: 'arrived' | 'surveyed';
-}
-
-export interface AtlasSnapshot {
-  ringKey: RingKey;
-  entries: AtlasEntry[];
-  waypoints: Waypoint[];
-  sectorsVisited: number;
-}
-
-export interface SurveyFeature {
-  ref: FeatureRef;
-  kind: FeatureKind;
-  nameSeed: number;
-  discovered: boolean;
-}
-
-export type SurveyResultWithFeature = SurveyResult & {
-  feature?: SurveyFeature;
-};
 
 export interface SetWaypointInput {
   pos: RingPos;

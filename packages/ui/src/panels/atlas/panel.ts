@@ -4,20 +4,17 @@
 // features-found counters, active waypoints (up to 16), and a virtualised row window so
 // `ui.update` stays under its 1 ms budget even with 10,000 entries.
 import { featureName } from '@arcward/address';
+import { type AtlasEntry, type AtlasSnapshot, featureRefKey, type Waypoint } from '@arcward/core';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import { MAX_WAYPOINTS } from '../waypoints/project.ts';
 import {
-  type AtlasEntry,
-  type AtlasSnapshot,
   FEATURE_KINDS,
-  featureRefKey,
   formatFeatureKind,
   isEditableTarget,
   isExploreEnabled,
-  type Waypoint,
   watchGamepadButton,
-} from './contract-mirror.ts';
+} from './helpers.ts';
 import {
   ATLAS_OVERSCAN_ROWS,
   ATLAS_ROW_HEIGHT_PX,

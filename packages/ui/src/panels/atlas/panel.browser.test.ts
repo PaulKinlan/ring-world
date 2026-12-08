@@ -1,8 +1,8 @@
 import { featureName } from '@arcward/address';
-import { CIRC_QUANTUM_M } from '@arcward/core';
+import { type AtlasEntry, CIRC_QUANTUM_M } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
-import { type AtlasEntry, FEATURE_KINDS } from './contract-mirror.ts';
+import { FEATURE_KINDS } from './helpers.ts';
 
 const C = CIRC_QUANTUM_M * 4;
 const R = C / (Math.PI * 2);

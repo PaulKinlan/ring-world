@@ -1,10 +1,14 @@
-import type { ObsRecord, RingClass, RingPos, ViewState, WorldAddress } from '@arcward/core';
 import type {
   AtlasEntry,
   AtlasSnapshot,
-  SetWaypointInput,
-  SurveyResultWithFeature,
-} from './panels/atlas/contract-mirror.ts';
+  ObsRecord,
+  RingClass,
+  RingPos,
+  SurveyResult,
+  ViewState,
+  WorldAddress,
+} from '@arcward/core';
+import type { SetWaypointInput } from './panels/atlas/helpers.ts';
 
 /** A ring class the picker offers: `id` is the class id, `name` how it is shown. */
 export interface UiPreset {
@@ -39,7 +43,7 @@ export interface UiState {
   timeScale: number;
   mode: 'walk' | 'fly';
   /** The last survey answer from sim, for the `survey-readout` panel; null before any. */
-  survey: SurveyResultWithFeature | null;
+  survey: SurveyResult | null;
   /** Latest synced atlas snapshot for the active ring (`?flags=ui-atlas-and-waypoints`). */
   atlas?: AtlasSnapshot | null;
   /** Most recent newly recorded discovery from sim, for the 4-second discovery toast. */
@@ -140,7 +144,7 @@ export interface UiApi {
   /** Reads the latest sim view snapshot into `out` (returns false when unavailable). */
   readViewSnapshot?(out: ViewState): boolean;
   /** Optional exact hit position override for marking the active survey result. */
-  getSurveyHitPos?(survey: SurveyResultWithFeature): RingPos | null;
+  getSurveyHitPos?(survey: SurveyResult): RingPos | null;
 }
 
 /** Buttons the on-screen touch controls press (the same names as `@arcward/input`'s). */
