@@ -117,7 +117,7 @@ export class ShadowResources {
       format: 'r8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
-    const one = new Uint8Array([255, 0, 0, 0]);
+    const one = new Uint8Array([255, 255, 255, 255]);
     device.queue.writeTexture({ texture: this.#noHf }, one, { bytesPerRow: 4 }, [1, 1, 1]);
     device.queue.writeTexture({ texture: this.#white }, one, { bytesPerRow: 4 }, [1, 1]);
     this.#noCascadesView = this.#noCascades.createView({ dimension: '2d-array' });

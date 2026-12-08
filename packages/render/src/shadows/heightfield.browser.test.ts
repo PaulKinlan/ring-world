@@ -1,0 +1,362 @@
+// The height-field terrain shadow on WebGPU, checked against its TypeScript mirror
+// (heightfield-math.ts) on ground of a known shape: a smooth ridge on a plain.
+import { absS, emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { createGpu } from '../device/device.ts';
+import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
+import { FunctionTerrainSource, type GroundFn } from './function-source.ts';
+import { HeightfieldPart } from './heightfield.ts';
+import {
+  HF_TEXELS,
+  type HfMarchParams,
+  type HfVisibility,
+  hfHalfM,
+  hfTexelM,
+  hfTileLevel,
+  hfVisibility,
+} from './heightfield-math.ts';
+import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import { ShadowResources } from './resources.ts';
+import { shadowAtWgsl } from './shadow-at.ts';
+import type { Star } from './star.ts';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+const CAM_S = 4096;
+const RIDGE_AT = CAM_S + 150;
+/** A smooth ridge along u, 60 m high and 240 m wide, on flat ground. */
+const ridge: GroundFn = (s) => {
+  const x = (s - RIDGE_AT) / 120;
+  return Math.abs(x) >= 1 ? 0 : 30 * (1 + Math.cos(Math.PI * x));
+};
+
+interface Harness {
+  device: GPUDevice;
+  ring: RingSpec;
+  part: HeightfieldPart;
+  resources: ShadowResources;
+  source: FunctionTerrainSource;
+  ctx: FrameContext;
+  star: Star;
+  frame(): void;
+  /** Runs frames until `n` more level updates have finished. */
+  runUpdates(n: number): void;
+  readShadow(level: number): Promise<Uint8Array>;
+}
+
+async function harness(ground: GroundFn, sunElevationDeg: number): Promise<Harness> {
+  const gpu = await createGpu();
+  const device = gpu.device;
+  // WebGPU reports a bad pipeline or bind group out of band: collect it, fail on it.
+  const gpuErrors: string[] = [];
+  device.addEventListener('uncapturederror', (ev) => {
+    gpuErrors.push((ev as GPUUncapturedErrorEvent).error.message);
+  });
+  const ring = debugRing();
+  const e = (sunElevationDeg * Math.PI) / 180;
+  const star: Star = { x: Math.cos(e), y: 0, z: Math.sin(e), visible: 1, angularRadius: 0.0047 };
+  const part = new HeightfieldPart((_ctx, out) => Object.assign(out, star));
+  const resources = ShadowResources.for(device);
+  part.init(device, ring, resources);
+  const source = new FunctionTerrainSource(device, ground, ring.circumferenceM);
+  // Tiles whose samples match levels 0 to 2, round the camera.
+  for (const level of [0, 1, 2])
+    source.addSquare(hfTileLevel(level), CAM_S, 0, hfHalfM(level) * 1.5);
+  part.setTerrainSource(source);
+  const view = emptyViewState();
+  view.ts0 = CAM_S / 64;
+  view.s = 0;
+  view.u = 0;
+  view.h = 1.7;
+  const ctx = {
+    device,
+    encoder: undefined as unknown as GPUCommandEncoder,
+    view,
+    ring,
+    quality: 'low',
+    timeS: 0,
+    width: 64,
+    height: 64,
+  } as unknown as FrameContext;
+  cleanups.push(() => {
+    expect(gpuErrors, 'WebGPU errors').toEqual([]);
+    part.destroy();
+    source.destroy();
+    resources.destroy();
+    device.destroy();
+  });
+  const frame = () => {
+    const encoder = device.createCommandEncoder();
+    ctx.encoder = encoder;
+    part.encode(ctx, resources);
+    resources.flush();
+    device.queue.submit([encoder.finish()]);
+  };
+  return {
+    device,
+    ring,
+    part,
+    resources,
+    source,
+    ctx,
+    star,
+    frame,
+    runUpdates(n) {
+      const want = part.stats.updates + n;
+      for (let i = 0; i < 400 && part.stats.updates < want; i++) frame();
+      expect(part.stats.updates, 'level updates finished').toBeGreaterThanOrEqual(want);
+    },
+    async readShadow(level) {
+      const buffer = device.createBuffer({
+        size: HF_TEXELS * HF_TEXELS * 4,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.copyTextureToBuffer(
+        { texture: part.shadowTexture as GPUTexture, origin: { x: 0, y: 0, z: level } },
+        { buffer, bytesPerRow: HF_TEXELS * 4 },
+        { width: HF_TEXELS, height: HF_TEXELS },
+      );
+      device.queue.submit([encoder.finish()]);
+      await buffer.mapAsync(GPUMapMode.READ);
+      const out = new Uint8Array(buffer.getMappedRange()).slice();
+      buffer.unmap();
+      buffer.destroy();
+      return out;
+    },
+  };
+}
+
+const marchParams = (star: Star): HfMarchParams => ({
+  sunX: star.x,
+  sunY: star.y,
+  sunZ: star.z,
+  sunAngularRadius: star.angularRadius,
+});
+
+describe('HeightfieldPart (WebGPU)', () => {
+  it('builds its levels coarsest first and reports them in the shadow uniforms', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const h = await harness(ridge, 20);
+    h.frame();
+    // Levels 5 and 4 have no terrain resident and are passed over. Level 3 is the
+    // coarsest that can be filled (from the tiles that match level 2), so it goes first.
+    expect(h.part.stats.activeLevel).toBe(3);
+    h.runUpdates(4);
+    h.frame();
+    const u = h.resources.uniformData;
+    const O = SHADOW_UNIFORM_OFFSETS;
+    expect(u[O.hfInfo]).toBe(6); // the laptop tier's level count
+    expect(u[O.hfInfo + 1]).toBe(HF_TEXELS);
+    expect(u[O.hfInfo + 2]).toBeCloseTo(h.ring.radiusM, -1);
+    expect(u[O.hfInfo + 3]).toBeCloseTo(1.7, 5);
+    for (const level of [0, 1, 2]) {
+      const at = O.hfLevel + level * 4;
+      // The camera is on a snap point of every level, so each is centred on it.
+      expect([u[at], u[at + 1], u[at + 2], u[at + 3]], `level ${level}`).toEqual([
+        0,
+        0,
+        hfHalfM(level),
+        1,
+      ]);
+    }
+    expect(h.part.stats.validLevels).toBe(4);
+  });
+
+  it('casts the shadow of a ridge where the mirror and exact geometry put it', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const h = await harness(ridge, 20);
+    // Levels 3, 2, 1, then 0: level 0 is marched with every level above it in place.
+    h.runUpdates(4);
+    const shadow = await h.readShadow(0);
+    const texel = hfTexelM(0);
+    const vis: HfVisibility = { full: 0, far: 0 };
+    const row = HF_TEXELS / 2; // u = 0
+    const groundRel = (dS: number) => ridge(CAM_S + dS, 0);
+    let worst = 0;
+    let within = 0;
+    let gpuEdge = Number.NaN;
+    let mirrorEdge = Number.NaN;
+    const gpuAt = (x: number) => (shadow[(row * HF_TEXELS + x) * 4] ?? 0) / 255;
+    const mirrorAt = (x: number) => {
+      const dS = (x - HF_TEXELS / 2) * texel;
+      return hfVisibility(groundRel, 0, 3, dS, 0, groundRel(dS), marchParams(h.star), vis);
+    };
+    for (let x = 4; x < HF_TEXELS - 4; x++) {
+      const d = Math.abs(gpuAt(x) - mirrorAt(x));
+      worst = Math.max(worst, d);
+      if (d <= 0.1) within++;
+      // Walking towards the star: the first texel in shadow is the far end of the shadow.
+      if (Number.isNaN(gpuEdge) && gpuAt(x) < 0.5 && gpuAt(x - 1) >= 0.5) gpuEdge = x;
+      if (Number.isNaN(mirrorEdge) && mirrorAt(x) < 0.5 && mirrorAt(x - 1) >= 0.5) mirrorEdge = x;
+    }
+    const total = HF_TEXELS - 8;
+    console.log(
+      `[hf shadow] row u=0: ${within}/${total} texels within 0.1 of the mirror, worst ${worst.toFixed(3)}; ` +
+        `shadow edge at texel ${gpuEdge} (GPU) and ${mirrorEdge} (mirror)`,
+    );
+    expect(Number.isNaN(gpuEdge)).toBe(false);
+    expect(Math.abs(gpuEdge - mirrorEdge)).toBeLessThanOrEqual(1);
+    expect(within / total).toBeGreaterThan(0.97);
+    // Lit well behind the shadow, dark in the middle of it, lit on the crest.
+    expect(gpuAt(8)).toBeGreaterThan(0.95);
+    expect(gpuAt(Math.round(gpuEdge + 20))).toBeLessThan(0.05);
+    expect(gpuAt(HF_TEXELS / 2 + Math.round(150 / texel))).toBeGreaterThan(0.95);
+    // The shadow runs along u: every row agrees with the middle one.
+    for (const y of [40, 100, 200]) {
+      for (const x of [8, Math.round(gpuEdge + 20), 150]) {
+        expect(
+          Math.abs((shadow[(y * HF_TEXELS + x) * 4] ?? 0) / 255 - gpuAt(x)),
+          `row ${y} texel ${x}`,
+        ).toBeLessThan(0.05);
+      }
+    }
+  });
+
+  it('carries a distant shadow down from the coarse levels to the fine one', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    // A mesa 300 m high whose edge is 600 m ahead: beyond the reach of levels 0 and 1.
+    const mesa: GroundFn = (s) => {
+      const x = (s - (CAM_S + 600)) / 80;
+      return x <= 0 ? 0 : x >= 1 ? 300 : 300 * x * x * (3 - 2 * x);
+    };
+    const low = await harness(mesa, 8);
+    low.runUpdates(4);
+    const dark = await low.readShadow(0);
+    const centre = ((HF_TEXELS / 2) * HF_TEXELS + HF_TEXELS / 2) * 4;
+    expect(
+      (dark[centre] ?? 255) / 255,
+      'star at 8 degrees: the camera is in the mesa shadow',
+    ).toBeLessThan(0.05);
+
+    const high = await harness(mesa, 50);
+    high.runUpdates(4);
+    const lit = await high.readShadow(0);
+    expect((lit[centre] ?? 0) / 255, 'star at 50 degrees: the camera is lit').toBeGreaterThan(0.95);
+  });
+
+  it('moves a level when the camera walks off its centre, and marches again when the star moves', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const h = await harness(ridge, 20);
+    h.runUpdates(4);
+    for (let i = 0; i < 40; i++) h.frame();
+    const settled = h.part.stats.updates;
+    for (let i = 0; i < 40; i++) h.frame();
+    expect(h.part.stats.updates, 'nothing to do while nothing changes').toBe(settled);
+
+    // 100 m along s: past level 0's limit of 48 m and level 1's of 96 m, inside level 2's.
+    h.ctx.view.ts0 += 1;
+    h.ctx.view.s = 36;
+    expect(absS(h.ctx.view)).toBe(CAM_S + 100);
+    h.runUpdates(2);
+    for (let i = 0; i < 40; i++) h.frame();
+    const u = h.resources.uniformData;
+    const O = SHADOW_UNIFORM_OFFSETS;
+    // Level 0 snaps to 64 m: the nearest snap point to +100 m is +128 m, 28 m ahead.
+    expect(u[O.hfLevel]).toBe(28);
+    expect(u[O.hfLevel + 3]).toBe(1);
+    const afterMove = h.part.stats.updates;
+
+    // The star climbs two degrees: every level is marched again.
+    const e = (22 * Math.PI) / 180;
+    h.star.x = Math.cos(e);
+    h.star.z = Math.sin(e);
+    h.runUpdates(4);
+    expect(h.part.stats.updates).toBeGreaterThanOrEqual(afterMove + 4);
+  });
+
+  it('answers shadowAt from a shader the same as the map it reads', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const h = await harness(ridge, 20);
+    h.runUpdates(4);
+    for (let i = 0; i < 80; i++) h.frame();
+    const shadow = await h.readShadow(0);
+    const texel = hfTexelM(0);
+    // Ground points along s at u = 0, placed as the terrain shader places them.
+    const offsets = [-200, -150, -100, -60, -20, 20, 60, 100, 150, 200];
+    const points = new Float32Array(offsets.length * 4);
+    offsets.forEach((dS, i) => {
+      const ground = ridge(CAM_S + dS, 0);
+      const p = cylinderCamRelPos(dS, 0, ground, 1.7, h.ring.radiusM);
+      points.set([p[0], p[1], p[2], 0], i * 4);
+    });
+    const { device } = h;
+    const module = device.createShaderModule({
+      code: /* wgsl */ `
+${shadowAtWgsl(1)}
+@group(0) @binding(0) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  results[id.x] = shadowAt(points[id.x].xyz, vec3<f32>(0.0, 0.0, 1.0));
+}`,
+    });
+    const info = await module.getCompilationInfo();
+    expect(info.messages.filter((m) => m.type === 'error').map((m) => m.message)).toEqual([]);
+    const io = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const pipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [io, h.resources.layout] }),
+      compute: { module, entryPoint: 'main' },
+    });
+    const inBuf = device.createBuffer({
+      size: points.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(inBuf, 0, points);
+    const outBuf = device.createBuffer({
+      size: offsets.length * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const readBuf = device.createBuffer({
+      size: offsets.length * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: io,
+        entries: [
+          { binding: 0, resource: { buffer: inBuf } },
+          { binding: 1, resource: { buffer: outBuf } },
+        ],
+      }),
+    );
+    pass.setBindGroup(1, h.resources.bindGroup);
+    pass.dispatchWorkgroups(offsets.length);
+    pass.end();
+    encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, offsets.length * 4);
+    device.queue.submit([encoder.finish()]);
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const got = Array.from(new Float32Array(readBuf.getMappedRange()));
+    readBuf.unmap();
+    const row = HF_TEXELS / 2;
+    const want = offsets.map(
+      (dS) => (shadow[(row * HF_TEXELS + HF_TEXELS / 2 + dS / texel) * 4] ?? 0) / 255,
+    );
+    console.log(
+      `[shadowAt] at ${offsets.join(', ')} m: got ${got.map((v) => v.toFixed(2)).join(', ')}; map ${want.map((v) => v.toFixed(2)).join(', ')}`,
+    );
+    got.forEach((v, i) => {
+      expect(Math.abs(v - (want[i] as number)), `shadowAt at ${offsets[i]} m`).toBeLessThan(0.03);
+    });
+    // Both sides of the answer are exercised: some of these points are lit and some are not.
+    expect(Math.min(...got)).toBeLessThan(0.05);
+    expect(Math.max(...got)).toBeGreaterThan(0.95);
+  });
+});
