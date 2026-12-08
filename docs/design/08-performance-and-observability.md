@@ -25,8 +25,8 @@ under 5 seconds; a stated memory ceiling for GPU and for JavaScript per quality 
 Rules:
 
 - A change that breaks a budget is a bug, treated like a failing test.
-- World generation and simulation run in workers. The main thread only does input,
-  render preparation and UI.
+- Rendering, simulation and world generation run in workers (14). The main thread
+  only does input and UI, and has its own per-frame budget.
 - No allocation in per-frame code paths. Typed arrays and pools, not objects.
 - Measure before optimising, and keep the measurement in the codebase afterwards.
 
@@ -101,7 +101,7 @@ accepted the dev server uses a local HTTPS certificate.
 **Production (Cloudflare):**
 
 - Batches are sent with `sendBeacon` to a collector route on the same Worker that serves the game.
-- The Worker sets the `Reporting-Endpoints` header to its own collector route.
+- The Worker sets the `Reporting-Endpoints` header to its own collector route, and the cross-origin isolation headers (14), whose violation reports arrive at the same route.
 - Numeric data goes to Workers Analytics Engine for querying by build, GPU class, ring class and so on.
 - Error, crash and browser report payloads go to D1 with their context, grouped by fingerprint (large attachments to R2).
 - Source maps are uploaded at deploy and never served to the public; stacks are resolved in the collector.
