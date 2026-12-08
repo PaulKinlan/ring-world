@@ -72,7 +72,7 @@ function isValidRef(ref: FeatureRef | undefined): ref is FeatureRef {
   );
 }
 
-function isValidPos(pos: RingPos | undefined): pos is RingPos {
+export function isValidPos(pos: RingPos | undefined): pos is RingPos {
   return (
     !!pos &&
     Number.isFinite(pos.ts0) &&
@@ -82,8 +82,17 @@ function isValidPos(pos: RingPos | undefined): pos is RingPos {
   );
 }
 
-function isFeatureKind(kind: string): kind is FeatureKind {
+export function isFeatureKind(kind: string): kind is FeatureKind {
   return Object.hasOwn(FEATURE_KIND_IDS, kind);
+}
+
+function sanitizeNameSeed(seed: unknown): number {
+  return typeof seed === 'number' && Number.isFinite(seed) ? Math.trunc(seed) || 0 : 0;
+}
+
+function sanitizeLabel(label: unknown): string {
+  if (typeof label === 'string') return label;
+  return label === undefined || label === null ? '' : String(label);
 }
 
 /** True when a player's feet at `footH` are close enough vertically to arrive at `feature`. */
@@ -157,7 +166,7 @@ export class RingAtlas {
       const created: AtlasEntry = {
         ref: cloneRef(ref),
         kind: feature.kind,
-        nameSeed: feature.nameSeed,
+        nameSeed: sanitizeNameSeed(feature.nameSeed),
         pos: clonePos(feature.pos),
         atMs: safeAtMs,
         how,
@@ -228,7 +237,7 @@ export class RingAtlas {
         this.#entries.set(key, {
           ref: cloneRef(raw.ref),
           kind: raw.kind,
-          nameSeed: raw.nameSeed,
+          nameSeed: sanitizeNameSeed(raw.nameSeed),
           pos: clonePos(raw.pos),
           atMs: Number.isFinite(raw.atMs) ? raw.atMs : 0,
           how,
@@ -246,16 +255,17 @@ export class RingAtlas {
         this.#waypointIds.next = wp.id + 1;
       }
       dedupedWaypoints.delete(wp.id);
+      const label = sanitizeLabel(wp.label);
       dedupedWaypoints.set(
         wp.id,
         isValidRef(wp.feature)
           ? {
               id: wp.id,
               pos: clonePos(wp.pos),
-              label: String(wp.label),
+              label,
               feature: cloneRef(wp.feature),
             }
-          : { id: wp.id, pos: clonePos(wp.pos), label: String(wp.label) },
+          : { id: wp.id, pos: clonePos(wp.pos), label },
       );
     }
     const validWaypoints = [...dedupedWaypoints.values()];
@@ -303,9 +313,10 @@ export class RingAtlas {
   setWaypoint(pos: RingPos, label: string, feature?: FeatureRef): Waypoint | null {
     if (!isValidPos(pos)) return null;
     const id = this.#waypointIds.next++;
+    const cleanLabel = sanitizeLabel(label);
     const wp: Waypoint = isValidRef(feature)
-      ? { id, pos: clonePos(pos), label: String(label), feature: cloneRef(feature) }
-      : { id, pos: clonePos(pos), label: String(label) };
+      ? { id, pos: clonePos(pos), label: cleanLabel, feature: cloneRef(feature) }
+      : { id, pos: clonePos(pos), label: cleanLabel };
     this.#waypoints.push(wp);
     while (this.#waypoints.length > MAX_WAYPOINTS) {
       this.#waypoints.shift();

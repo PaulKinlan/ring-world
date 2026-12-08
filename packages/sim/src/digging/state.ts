@@ -278,8 +278,9 @@ export function recordDirtyChunks(
 
 /** Drains and returns the sorted list of dirty chunk keys queued since the last drain. */
 export function drainDirtyChunks(world: World): VolumeChunkKey[] {
+  if (!diggingEnabled(world) || !world.ring) return [];
   const rt = runtimes.get(world);
-  if (!rt || rt.dirty.size === 0) return [];
+  if (!rt || rt.ring !== world.ring || rt.dirty.size === 0) return [];
   const out = [...rt.dirty.values()];
   rt.dirty.clear();
   out.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);

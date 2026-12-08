@@ -27,7 +27,14 @@ import { getPlayerState, isFullRingSpec } from '../player/system.ts';
 import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
 import { GROUND_SURVEY_MAX_M } from '../survey/survey.ts';
 import { sharedRingContext } from '../water/state.ts';
-import { RingAtlas, SIM_ATLAS_FLAG, type WaypointIdCounter, withinArrivalHeight } from './atlas.ts';
+import {
+  isFeatureKind,
+  isValidPos,
+  RingAtlas,
+  SIM_ATLAS_FLAG,
+  type WaypointIdCounter,
+  withinArrivalHeight,
+} from './atlas.ts';
 import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
 
 /** Query boundary matching `@arcward/worldgen`'s `featuresNear` (injectable for deterministic tests). */
@@ -169,12 +176,14 @@ function isStandingOnGround(world: World): boolean {
   return world.view.mode === 'walk' && !world.path && getPlayerState(world)?.grounded === true;
 }
 
-function isFinitePos(pos: RingPos): boolean {
+function isUsableFeature(feature: Feature | undefined): feature is Feature {
   return (
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
+    !!feature &&
+    Number.isSafeInteger(feature.id) &&
+    isValidPos(feature.pos) &&
+    isFeatureKind(feature.kind) &&
+    Number.isFinite(feature.sizeM) &&
+    feature.sizeM >= 0
   );
 }
 
@@ -190,14 +199,16 @@ function collectSurveyCandidates(
   hitDistM: number,
 ): Feature[] {
   const C = ring.circumferenceM;
-  if (!isFinitePos(origin) || !isFinitePos(hitPos) || !Number.isFinite(C) || !(C > 0)) return [];
+  if (!isValidPos(origin) || !isValidPos(hitPos) || !Number.isFinite(C) || !(C > 0)) return [];
   const dsTotal = deltaPosS(origin, hitPos, C);
   const duTotal = hitPos.u - origin.u;
   const dhTotal = hitPos.h - origin.h;
   const horizDist = Math.hypot(dsTotal, duTotal);
   const safeHitDist = Math.max(0, Number.isFinite(hitDistM) ? hitDistM : horizDist);
   if (!(horizDist > 0)) {
-    return [...source.featuresNear(ring, hitPos, surveySnapQueryRadiusM(safeHitDist))];
+    return source
+      .featuresNear(ring, hitPos, surveySnapQueryRadiusM(safeHitDist))
+      .filter(isUsableFeature);
   }
 
   const horizLimit = Math.min(horizDist, GROUND_SURVEY_MAX_M);
@@ -206,7 +217,8 @@ function collectSurveyCandidates(
   const addDisc = (pos: RingPos, radiusM: number): void => {
     const batch = source.featuresNear(ring, pos, radiusM);
     for (let i = 0; i < batch.length; i++) {
-      const f = batch[i] as Feature;
+      const f = batch[i];
+      if (!isUsableFeature(f)) continue;
       const key = featureRefKey(featureRefFor(ring, f));
       if (seen.has(key)) continue;
       seen.add(key);
@@ -249,7 +261,7 @@ export function handleLoadAtlas(
   const rt = runtime(world);
   const atlas = activeAtlas(rt, world.ring);
   let standingKey: string | null = null;
-  if (isStandingOnGround(world) && isFinitePos(world.view.pos)) {
+  if (isStandingOnGround(world) && isValidPos(world.view.pos)) {
     const { i, j } = sectorCoordsAt(world.ring, absS(world.view.pos), world.view.pos.u);
     if (Number.isSafeInteger(i) && Number.isSafeInteger(j)) {
       standingKey = sectorKey(i, j);
@@ -292,8 +304,8 @@ export function attachSurveyFeature(
 ): DiscoveryMessage | null {
   if (
     !atlasEnabled(world) ||
-    !isFinitePos(view.pos) ||
-    !isFinitePos(hitPos) ||
+    !isValidPos(view.pos) ||
+    !isValidPos(hitPos) ||
     !Number.isFinite(view.yaw) ||
     !Number.isFinite(view.pitch)
   ) {
@@ -326,7 +338,7 @@ export function attachSurveyFeature(
 export function stepAtlas(world: World): void {
   if (!atlasEnabled(world) || !world.ring) return;
   const pos = world.view.pos;
-  if (!isFinitePos(pos)) return;
+  if (!isValidPos(pos)) return;
   const ring = world.ring;
   const rt = runtime(world);
   const atlas = activeAtlas(rt, ring);
@@ -354,7 +366,8 @@ export function stepAtlas(world: World): void {
     const nearby = activeSource(rt).featuresNear(ring, pos, ATLAS_QUERY_RADIUS_M);
     rt.cellFeatures.length = 0;
     for (let k = 0; k < nearby.length; k++) {
-      const feature = nearby[k] as Feature;
+      const feature = nearby[k];
+      if (!isUsableFeature(feature)) continue;
       rt.cellFeatures.push({ feature, ref: featureRefFor(ring, feature) });
     }
     rt.cellS = cellS;
