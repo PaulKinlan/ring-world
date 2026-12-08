@@ -8,7 +8,10 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { flushAll, stopObs } from '@arcward/obs';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
+import { EYE_HEIGHT_M } from './player/capsule.ts';
 import { type SimWorkerHandle, startSimWorker } from './worker.ts';
 
 function fakeScope() {
@@ -87,5 +90,95 @@ describe('sim worker telemetry metrics', () => {
       budget: 'sim',
     });
     expect(hists.find((r) => r.n === 'sim.tickMs')).toBeUndefined();
+  });
+
+  it('places the player on generated worldgen terrain on setRing and updates across ring switches', () => {
+    const { scope, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+
+    const ringA = ringSpecFromName('tessaly-dawn', {}).spec;
+    const ctxA = ringContext(ringA);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ringA,
+      spawn: { ts0: 0, s: 0, u: 0, h: 0 },
+      look: [0, 0],
+    });
+    const posA = handle.world?.view.pos;
+    expect(handle.world?.view.mode).toBe('walk');
+    expect(posA).toBeDefined();
+    if (posA) {
+      const groundA = heightAt(ctxA, posA.ts0, posA.s, posA.u);
+      // Eye must stand at EYE_HEIGHT_M above dry generated terrain (never underground).
+      expect(groundA).toBeGreaterThan(0);
+      expect(posA.h).toBeCloseTo(groundA + EYE_HEIGHT_M, 0);
+    }
+
+    // Every ring preset lands safely above generated terrain (walk on dry land or clear flight).
+    for (const [classId, overrides] of Object.entries(presets)) {
+      const spec = ringSpecFromName(`arrive-${classId}`, overrides).spec;
+      const ctx = ringContext(spec);
+      deliver({
+        v: 1,
+        type: 'setRing',
+        spec,
+        spawn: { ts0: 0, s: 0, u: 0, h: 0 },
+        look: [0, 0],
+      });
+      const pos = handle.world?.view.pos;
+      expect(pos).toBeDefined();
+      if (pos) {
+        const g = heightAt(ctx, pos.ts0, pos.s, pos.u);
+        expect(pos.h).toBeGreaterThan(g);
+      }
+    }
+
+    // Switching to another ring with altM clear above terrain enters fly mode at altM.
+    const ringB = ringSpecFromName('amber-hollow', presets.great).spec;
+    const ctxB = ringContext(ringB);
+    const groundB = heightAt(ctxB, 10, 5, 0);
+    const highAlt = Math.max(groundB, 0) + 250;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ringB,
+      spawn: { ts0: 10, s: 5, u: 0, h: 0 },
+      look: [0, 0],
+      altM: highAlt,
+    });
+    expect(handle.world?.view.mode).toBe('fly');
+    expect(handle.world?.view.pos.h).toBeCloseTo(highAlt, 6);
+
+    // Setting altM below generated terrain falls back to safe placement above terrain.
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ringB,
+      spawn: { ts0: 10, s: 5, u: 0, h: 0 },
+      look: [0, 0],
+      altM: groundB - 50,
+    });
+    const posB2 = handle.world?.view.pos;
+    expect(posB2).toBeDefined();
+    if (posB2) {
+      const g2 = heightAt(ctxB, posB2.ts0, posB2.s, posB2.u);
+      expect(posB2.h).toBeGreaterThanOrEqual(g2 + EYE_HEIGHT_M - 0.1);
+    }
   });
 });
