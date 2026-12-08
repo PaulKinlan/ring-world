@@ -1,6 +1,12 @@
 // The Arcward Worker: serves the built game and collects telemetry (plan section 10).
-// Database and dataset ids are placeholders until the deploy-pipeline task fills them.
-// Never deploy to production by hand: deploys happen from CI (task deploy-pipeline).
+// One Worker, two kinds of deployment, both built by Cloudflare Workers Builds from git
+// (task deploy-pipeline, docs/ops/cloudflare.md):
+//   - the top level is PRODUCTION, deployed by `wrangler deploy` on every merge to main;
+//   - `previews` is what each branch's Worker Preview gets, from `wrangler preview`.
+// Previews do not inherit top-level vars or bindings: everything they need is repeated
+// under `previews`. Local development and tests set ENV=dev themselves (`--var ENV:dev`
+// in the dev script, a binding in src/test/worker.ts).
+// Never deploy by hand: Workers Builds deploys. No Cloudflare token lives in GitHub.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "arcward",
@@ -8,8 +14,9 @@
   // Newest date the pinned local runtime supports; raise it with the wrangler version.
   "compatibility_date": "2026-08-15",
   "assets": {
-    // The Vite build of apps/web. For the collector on its own, `pnpm dev:fixture`
-    // serves fixtures/ instead.
+    // The Vite build of apps/web. Until app-shell adds that build, the deploy build
+    // (scripts/build-for-deploy.mjs) puts the collector's fixture page here. For the
+    // collector on its own, `pnpm dev:fixture` serves fixtures/ instead.
     "directory": "../web/dist",
     "binding": "ASSETS",
     // The Worker runs first on every request, so every response gets the headers.
@@ -17,11 +24,12 @@
     // Unknown paths (/r/<address>, /w/<ring>) serve index.html.
     "not_found_handling": "single-page-application"
   },
+  // Production bindings: the live database and dataset.
   "d1_databases": [
     {
       "binding": "OBS_DB",
       "database_name": "arcward_obs",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "c9f37928-2241-477e-9956-05b918543eb1",
       "migrations_dir": "migrations"
     }
   ],
@@ -30,34 +38,26 @@
     // enforce | report-only: report-only sends the -Report-Only isolation headers.
     "ISOLATION_MODE": "enforce",
     // dev | preview | prod
-    "ENV": "dev"
+    "ENV": "prod"
   },
   "observability": { "enabled": true },
-  "env": {
-    // Preview versions (one per pull request) write to their own database.
-    "preview": {
-      "d1_databases": [
-        {
-          "binding": "OBS_DB",
-          "database_name": "arcward_obs_preview",
-          "database_id": "00000000-0000-0000-0000-000000000001",
-          "migrations_dir": "migrations"
-        }
-      ],
-      "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs_preview" }],
-      "vars": { "ISOLATION_MODE": "enforce", "ENV": "preview" }
-    },
-    "production": {
-      "d1_databases": [
-        {
-          "binding": "OBS_DB",
-          "database_name": "arcward_obs",
-          "database_id": "00000000-0000-0000-0000-000000000000",
-          "migrations_dir": "migrations"
-        }
-      ],
-      "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs" }],
-      "vars": { "ISOLATION_MODE": "enforce", "ENV": "prod" }
-    }
+  // workers.dev and per-version preview URLs stay on: previews are how changes are seen.
+  "workers_dev": true,
+  "preview_urls": true,
+  "upload_source_maps": true,
+  // Every Worker Preview (one per branch) shares one preview database and dataset,
+  // so preview traffic never lands in production tables.
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "OBS_DB",
+        "database_name": "arcward_obs_preview",
+        "database_id": "f9347cd7-3ad6-4ebb-adb7-461386e479a4",
+        "migrations_dir": "migrations"
+      }
+    ],
+    "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs_preview" }],
+    "vars": { "ISOLATION_MODE": "enforce", "ENV": "preview" },
+    "observability": { "enabled": true }
   }
 }

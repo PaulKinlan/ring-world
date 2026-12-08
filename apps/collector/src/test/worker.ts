@@ -45,8 +45,11 @@ export async function startTestWorker(
     },
   );
 
+  // wrangler.jsonc's top level is production (ENV=prod); tests run as local dev unless
+  // they say otherwise, the way `pnpm dev:fixture` does.
   const bindings: Record<string, { type: 'plain_text'; value: string }> = {};
-  for (const [k, v] of Object.entries(vars)) bindings[k] = { type: 'plain_text', value: v };
+  for (const [k, v] of Object.entries({ ENV: 'dev', ...vars }))
+    bindings[k] = { type: 'plain_text', value: v };
   const worker = await unstable_startWorker({
     config,
     assets,

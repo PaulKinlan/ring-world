@@ -1,0 +1,17 @@
+// Only for applying D1 migrations to the PREVIEW database before `wrangler preview`.
+// `wrangler d1 migrations apply` reads only top-level d1_databases, not the `previews`
+// block of wrangler.jsonc, so this file names the same database at the top level
+// (Cloudflare's documented pattern). Keep its name and id in step with
+// wrangler.jsonc `previews.d1_databases`. Never deploy with this file.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "arcward-preview-migrations",
+  "d1_databases": [
+    {
+      "binding": "OBS_DB",
+      "database_name": "arcward_obs_preview",
+      "database_id": "f9347cd7-3ad6-4ebb-adb7-461386e479a4",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
