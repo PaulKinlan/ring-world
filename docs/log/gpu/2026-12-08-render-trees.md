@@ -33,11 +33,34 @@
 - Isolated `trees`-only walk (`?flags=wb-trees-only`, `58.8 fps`, `n=75`): `gpu.trees` p50 = `1.657 ms`, p95 = `2.512 ms`, p99 = `3.078 ms`, max = `3.103 ms`. (Historical macOS 60 Hz idle-DVFS variance noted in `docs/log/2026-12-08-render-trees.md`: earlier round-4 full-pass overlapped sample measured `4.896 / 6.282 ms` alongside `gpu.tonemap` `4.803 / 6.277 ms` while isolated `trees`-only measured `1.441 / 2.512 ms`.)
 - Note: background `TerrainPass` in `packages/render/src/trees/workbench.worker.ts` runs at `quality = 'low'` for the high-quality (`3 km`) screenshot stops below due to tracked `TerrainPass` issue `#363` (`276 > 256` layer cap at pitch `0.04`).
 
-## 2. Live `apps/web` validation (real `#82` `growTree` + `#83` `placePlants` + `generateTile`)
+## 2. Live `apps/web` `great-forest-walk` (real `#82` `growTree` + `#83` `placePlants` + `generateTile`)
 
-- First live `apps/web` run (`1920×1080`, `low`, headless `apple metal-3`, pre-`0059aca`): frame interval `p50 = 16.67 ms` (`~60.0 fps`), `p95 = 17.83 ms`, `firstFrame = 389.415 ms`, `0` application errors (only `/favicon.ico` 404 on `runner.html`).
-- [trees-live-orbital-turquoise-frond.png](2026-12-08-render-trees/trees-live-orbital-turquoise-frond.png) (`/r/redwold?class=orbital&t=0.5`, `ts0: 0, u: -19_328`): verified real `#82` `growTree` crimson domes, amber parasols, and turquoise-frond palms placed by real `#83` `placePlants` rendering upright, outward-wound, and fading smoothly into distant impostors. Note two unrefined flat green foreground coarse terrain tiles remained after 7.5 s at the bottom-left before `0059aca` bumped `PlantResidency`'s job priority bias from `+100` to `+2000` so near terrain finishes refining first.
-- A follow-up `--live-only` run on `0059aca` (adding `/r/greenwood?class=great&t=0.5` at `ts0: 3_600_000, u: 128_000_128` — 868 live trees/tile — plus the fixed `liveRes.passes` histogram printer) is queued on the Mac GPU.
+- Run command: `node tools/bench/gpu-checks/render-trees.ts --live-only --seconds=8 --out=docs/log/gpu/2026-12-08-render-trees` on `0059aca` (exit `0`, `0` console/page/HTTP errors).
+- Scene: `/r/greenwood?class=great&t=0.5`, anchored at `(ts0: 3_600_000, s: 32, u: 128_000_128)` (`128,000 km` across-ring, **868 live trees/tile** via `placePlants`, datum height `651.1 m → 531.4 m`), `1920×1080`, `low` quality.
+- Frame interval: `p50 = 16.670 ms` (**`60.0 fps`**), `p95 = 17.829 ms`, `p99 = 17.885 ms`, `max = 33.325 ms` (`n = 598`, `firstFrame = 499.105 ms`).
+
+| Live histogram (`0059aca`) | count | p50 ms | p95 ms | p99 ms | max ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `gpu.atmosphere` | 148 | 2.309 | 4.045 | 4.249 | 4.249 |
+| `gpu.sky` | 148 | 2.018 | 3.744 | 3.947 | 3.947 |
+| `gpu.terrain` | 148 | 2.175 | 2.563 | 2.849 | 2.854 |
+| `gpu.tonemap` | 149 | 2.374 | 4.194 | 4.359 | 4.359 |
+| `gpu.trees` | 148 | **2.184** | **4.467** | 4.646 | 4.646 |
+| `render.encode` | 599 | 0.736 | 2.869 | 6.062 | 9.625 |
+| `render.frame` | 599 | 0.777 | 2.934 | 6.062 | 9.695 |
+| `render.interval` | 598 | 16.670 | 17.829 | 17.885 | 33.325 |
+| `render.read` | 599 | 0.027 | 0.051 | 0.054 | 0.100 |
+| `render.submit` | 599 | 0.027 | 0.050 | 0.050 | 0.050 |
+| `render.uniforms` | 599 | 0.027 | 0.053 | 0.086 | 0.730 |
+| `sim.tick` | 600 | 0.033 | 0.078 | 0.097 | 21.375 |
+
+  _(Note: `render-trees.ts` printed `render.{encode,read,submit,uniforms}` with a `gpu.` prefix because `liveRes.passes` includes render phase entries; tracked for cleanup inside `#409`.)_
+
+- **Live `gpu.trees` raw p95 verdict:** **OVER BUDGET** (`p50 = 2.184 ms`, `p95 = 4.467 ms`, `max = 4.646 ms` vs `2.5 ms`, `n = 148`). Tracked in unassigned follow-up **`#409`** — note the five GPU pass windows overlap inside the 16.67 ms 60 Hz-paced frame alongside `gpu.tonemap` (`2.374 / 4.194 ms`), `gpu.atmosphere` (`2.309 / 4.045 ms`), `gpu.sky` (`2.018 / 3.744 ms`), and `gpu.terrain` (`2.175 / 2.563 ms`) (p95 sum `19.01 ms`, matching the macOS 60 Hz idle-DVFS / Metal 3 TBDR overlap behavior in `#295` and `#361`). `render.frame` CPU (`0.777 / 2.934 ms`) stays under the `3.0 ms` budget.
+- **Live captures (`1920×1080`, `low`, `0` errors):**
+  - [trees-live-great-greenwood.png](2026-12-08-render-trees/trees-live-great-greenwood.png) — `/r/greenwood?class=great&t=0.5` (`ts0: 3_600_000, u: 128_000_128`, 868 trees/tile): violet orchid spires, golden sunburst crowns, and emerald-teal turquoise-frond palms with the great ring arch overhead; upright, outward-wound, smooth IGN dither transitions, zero terrain artifacts.
+  - [trees-live-great-walk.png](2026-12-08-render-trees/trees-live-great-walk.png) — end-of-walk canopy frame from live `great-forest-walk` on `/r/greenwood` at `60.0 fps`.
+  - [trees-live-orbital-redwold.png](2026-12-08-render-trees/trees-live-orbital-redwold.png) — `/r/redwold?class=orbital&t=0.5` (`ts0: 0, u: -19_328`, 935 trees/tile): dense crimson domes, amber parasols, and turquoise-frond palms transitioning to distant impostors across the clearing (honest visual note: two axis-aligned flat green foreground tiles remain at the lower-left after the 9.5 s cold teleport wait on `/r/redwold`, matching `TerrainPass` coarse fallback tiles).
 
 ## 3. Full-resolution distance captures (1920×1080, high quality = 3 km impostor horizon)
 

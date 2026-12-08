@@ -80,7 +80,10 @@ Verified on `apple metal-3` (headless Chrome `159.0.8154.6`, `1920x1080`, `dpr 1
 - `src/trees/pass.browser.test.ts`: **5/5 PASS** (`409 ms`), warm encode CPU max `0.075 ms` (budget `3 ms`).
 - Workbench full 4-pass walk (`61.2 fps`, `16.34 ms/frame`, `68/192` tiles, `12/12` meshes & impostor layers, `0` evictions, `n=75`): **`gpu.trees` p50 `1.883 ms`, p95 `2.353 ms`, p99 `2.445 ms`, max `2.445 ms` — PASS** (`<= 2.5 ms` budget); `render.frame` CPU `0.567 ms` p50 / `1.459 ms` p95.
 - Isolated `trees`-only walk (`58.8 fps`, `n=75`): `gpu.trees` p50 `1.657 ms`, p95 `2.512 ms`, p99 `3.078 ms`, max `3.103 ms`.
-- First live `apps/web` run (`1920x1080`, `low`, pre-`0059aca`): frame interval `p50 = 16.67 ms` (`~60.0 fps`), `p95 = 17.83 ms`, `firstFrame = 389.415 ms`; `trees-live-orbital-turquoise-frond.png` verified real `#82` + `#83` trees rendering upright, outward-wound, and transitioning smoothly to impostors.
+- Live `apps/web` `great-forest-walk` on `0059aca` (`/r/greenwood?class=great&t=0.5`, `ts0: 3_600_000, u: 128_000_128`, **868 live trees/tile**, `1920x1080`, `low`, `0` errors):
+  - `render.interval`: `p50 = 16.670 ms` (**`60.0 fps`**), `p95 = 17.829 ms` (`n = 598`, `firstFrame = 499.105 ms`).
+  - `render.frame` CPU: `p50 = 0.777 ms`, `p95 = 2.934 ms` (under `3.0 ms` budget).
+  - `gpu.trees`: `p50 = 2.184 ms`, `p95 = 4.467 ms`, `max = 4.646 ms` (`n = 148`, **OVER BUDGET** on raw Metal 3 p95 alongside `gpu.tonemap` `2.374 / 4.194 ms`, `gpu.atmosphere` `2.309 / 4.045 ms`, `gpu.sky` `2.018 / 3.744 ms`, `gpu.terrain` `2.175 / 2.563 ms`; filed unassigned `#409` referencing `#295` / `#361`).
+  - Captures committed & inspected: `trees-live-great-greenwood.png` (clean orchid spires, sunburst crowns, turquoise fronds under the great-ring arch, zero terrain artifacts), `trees-live-great-walk.png` (end-of-walk canopy), and `trees-live-orbital-redwold.png` (dense crimson domes, amber parasols, turquoise fronds; two flat axis-aligned lower-left tiles still in `TerrainPass` coarse fallback after 9.5 s cold teleport).
 - CI on `0059aca`: `PR checks / check` **SUCCESS**, `Workers Builds: arcward` **SUCCESS**.
 - Local CPU checks on `0059aca`: `biome check` 0 errors/warnings, `tsc --noEmit` (`@arcward/render`, `@arcward/tool-bench`, `@arcward/web`) 0 errors, `node tools/check/src/cli.ts` PASS, `vitest` Node `src/trees` `4/4` (`18/18`) + `src/frame/passes.test.ts` `1/1` + `tools/bench/src/discover.test.ts` `1/1` (`3/3`) PASS.
-- Follow-up `--live-only` `/r/greenwood` + `/r/redwold` histogram & capture queued on the Mac GPU.
