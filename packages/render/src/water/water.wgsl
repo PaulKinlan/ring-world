@@ -73,7 +73,7 @@ struct VOut {
   @location(1) worldCoord: vec2<f32>,
   // xy: flow (m/s), z: signed depth (surfaceM - bedM), w: wet coverage (0..1)
   @location(2) flowDepthCov: vec4<f32>,
-  // x: slopeNorm (0..1), y: kindId, z: waveCrest, w: kindWaveScale
+  // x: slopeNorm (0..1), y: kindId, z: waveCrest, w: rapidsBoost
   @location(3) surfaceInfo: vec4<f32>,
   @location(4) waveNormal: vec3<f32>,
   // xy: cosTheta, sinTheta for cylinder normal rotation; zw: unused

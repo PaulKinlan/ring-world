@@ -205,6 +205,8 @@ describe('WaterPass (WebGPU)', () => {
         expect(wetDepth).toBeGreaterThan(250);
         expect(wetSurf).toBe(wetDepth);
       } finally {
+        if (wdBuf.mapState === 'mapped') wdBuf.unmap();
+        if (wsBuf.mapState === 'mapped') wsBuf.unmap();
         wdBuf.destroy();
         wsBuf.destroy();
       }
@@ -243,5 +245,183 @@ describe('WaterPass (WebGPU)', () => {
       expect(water.stats.lookKey).toBe('glow-green');
       await captureFrame(r);
     }
+  });
+
+  it('auto-discovers ReflectionsPass ping-pong views after prepass with zero steady-state bind-group churn', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const water = new WaterPass({ initialQuality: 'high' });
+    water.setAnimationTime(1.0);
+
+    let gpuDevice: GPUDevice | null = null;
+    let wdTex: GPUTexture | null = null;
+    let wsTex: GPUTexture | null = null;
+    let pingTex: GPUTexture | null = null;
+    let pongTex: GPUTexture | null = null;
+    let probeTex: GPUTexture | null = null;
+    let pingView: GPUTextureView | null = null;
+    let pongView: GPUTextureView | null = null;
+    let probeView: GPUTextureView | null = null;
+    let currentReflView: GPUTextureView | null = null;
+    let desiredSlot: 0 | 1 = 0;
+
+    const prepassHarness: PassEntry = {
+      id: 'prepass-pingpong',
+      module: {
+        default: () => ({
+          name: 'prepass-pingpong',
+          order: PASS_ORDER.prepass,
+          init: async (device) => {
+            gpuDevice = device;
+            wdTex = device.createTexture({
+              size: { width: 64, height: 36 },
+              format: RENDER_TARGETS.waterDepth.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+            wsTex = device.createTexture({
+              size: { width: 64, height: 36 },
+              format: RENDER_TARGETS.waterSurface.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+            cleanups.push(() => {
+              wdTex?.destroy();
+              wsTex?.destroy();
+            });
+          },
+          setRing: () => {},
+          encode: (ctx) => {
+            if (!wdTex || !wsTex) return;
+            const pass = ctx.encoder.beginRenderPass({
+              colorAttachments: [
+                {
+                  view: wdTex.createView(),
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
+                {
+                  view: wsTex.createView(),
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
+              ],
+              depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+            });
+            water.prepass(ctx, pass);
+            pass.end();
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const mockReflections: PassEntry = {
+      id: 'reflections',
+      module: {
+        default: () => ({
+          name: 'reflections',
+          order: PASS_ORDER.reflections,
+          get reflectionView(): GPUTextureView | null {
+            return currentReflView;
+          },
+          get probeView(): GPUTextureView | null {
+            return probeView;
+          },
+          init: async (device) => {
+            const make1x1 = (rgba: [number, number, number, number]) => {
+              const tex = device.createTexture({
+                size: { width: 1, height: 1 },
+                format: 'rgba8unorm',
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+              });
+              device.queue.writeTexture(
+                { texture: tex },
+                new Uint8Array(rgba),
+                { bytesPerRow: 4 },
+                { width: 1, height: 1 },
+              );
+              return tex;
+            };
+            pingTex = make1x1([240, 40, 40, 255]);
+            pongTex = make1x1([40, 80, 240, 255]);
+            probeTex = make1x1([120, 160, 210, 255]);
+            pingView = pingTex.createView();
+            pongView = pongTex.createView();
+            probeView = probeTex.createView();
+            cleanups.push(() => {
+              pingTex?.destroy();
+              pongTex?.destroy();
+              probeTex?.destroy();
+            });
+          },
+          setRing: () => {},
+          encode: () => {
+            currentReflView = desiredSlot === 0 ? pingView : pongView;
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 18, u: 2, h: 18, yaw: 0.2, pitch: -0.45, fovRad: 1.2 }, true);
+    const r = new Renderer({
+      size: { width: 64, height: 36 },
+      flags: new Set([waterFlag]),
+      quality: 'high',
+      passes: [prepassHarness, mockReflections, { id: 'water', module: { default: () => water } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 3);
+    water.upsertTile(
+      generateSyntheticWaterTile(ring, rk, { level: 0, ts: 0, tu: 0 }, 'mirror-lake'),
+    );
+
+    // Warm up both ping-pong reflection views in WaterPass's 2-slot bind-group cache.
+    desiredSlot = 0;
+    const pingFrame = (await captureFrame(r)).rgba;
+    desiredSlot = 1;
+    const pongFrame = (await captureFrame(r)).rgba;
+
+    // Ping (red SSR) vs pong (blue SSR) must actually change shaded water output after prepass.
+    let diff = 0;
+    for (let i = 0; i < pingFrame.length; i += 4) {
+      if (
+        Math.abs((pingFrame[i] ?? 0) - (pongFrame[i] ?? 0)) +
+          Math.abs((pingFrame[i + 2] ?? 0) - (pongFrame[i + 2] ?? 0)) >
+        10
+      ) {
+        diff++;
+      }
+    }
+    expect(diff).toBeGreaterThan(20);
+
+    // Steady-state frames toggling between pingView and pongView must create zero bind groups.
+    expect(gpuDevice).not.toBeNull();
+    const dev = gpuDevice as unknown as GPUDevice;
+    const origCreate = dev.createBindGroup.bind(dev);
+    let bindGroupCreates = 0;
+    dev.createBindGroup = ((desc: GPUBindGroupDescriptor) => {
+      if (desc.label === 'water') bindGroupCreates++;
+      return origCreate(desc);
+    }) as typeof dev.createBindGroup;
+    try {
+      desiredSlot = 0;
+      await captureFrame(r);
+      desiredSlot = 1;
+      await captureFrame(r);
+      desiredSlot = 0;
+      await captureFrame(r);
+    } finally {
+      dev.createBindGroup = origCreate;
+    }
+    expect(bindGroupCreates).toBe(0);
   });
 });

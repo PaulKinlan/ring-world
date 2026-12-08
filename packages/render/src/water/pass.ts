@@ -33,6 +33,7 @@ import {
   tileEdgeM,
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { buildTerrainGridMesh, GRID_VERTEX_STRIDE_BYTES } from '../terrain/mesh.ts';
@@ -121,15 +122,53 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 `,
 );
 
-export interface WaterFrameContext extends FrameContext {
-  /** Optional explicit octahedral sky-and-arch probe (supplied once `render-reflections` binds it). */
+export interface WaterFrameContext extends HifiFrameContext {
+  /** Optional explicit octahedral sky-and-arch probe (overrides `ReflectionsPass.probeView`). */
   reflectionProbeView?: GPUTextureView;
   /** Optional explicit scene copy view override when running outside full `Renderer` hi-fi loop. */
   sceneCopyView?: GPUTextureView;
-  /** Optional explicit SSR reflection view override. */
+  /** Optional explicit SSR reflection view override (overrides `ReflectionsPass.reflectionView`). */
   reflectionView?: GPUTextureView;
   /** Optional explicit animation time (seconds); defaults to `ctx.timeS`. */
   waterTimeS?: number;
+}
+
+interface ReflectionsProvider extends RenderPass {
+  readonly reflectionView?: GPUTextureView | null;
+  readonly probeView?: GPUTextureView | null;
+}
+
+function findReflectionsPass(
+  passes: readonly RenderPass[] | undefined,
+): ReflectionsProvider | null {
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i];
+    if (p && p.name === 'reflections') return p as ReflectionsProvider;
+  }
+  return null;
+}
+
+interface WaterBindGroupSlot {
+  group: GPUBindGroup | null;
+  uniforms: GPUBuffer | null;
+  bed: GPUTextureView | null;
+  meta: GPUTextureView | null;
+  sceneCopy: GPUTextureView | null;
+  reflection: GPUTextureView | null;
+  probe: GPUTextureView | null;
+}
+
+function emptyBindGroupSlot(): WaterBindGroupSlot {
+  return {
+    group: null,
+    uniforms: null,
+    bed: null,
+    meta: null,
+    sceneCopy: null,
+    reflection: null,
+    probe: null,
+  };
 }
 
 export interface WaterPassOptions {
@@ -200,10 +239,13 @@ export class WaterPass implements RenderPass {
   #underwaterPipeline: GPURenderPipeline | null = null;
 
   #bindGroup: GPUBindGroup | null = null;
-  #boundUniforms: GPUBuffer | null = null;
-  #boundSceneCopy: GPUTextureView | null = null;
-  #boundReflection: GPUTextureView | null = null;
-  #boundProbe: GPUTextureView | null = null;
+  // Two-slot bind-group cache eliminates per-frame createBindGroup churn when
+  // ReflectionsPass ping-pongs its temporal SSR history view every frame.
+  readonly #bgSlots: readonly [WaterBindGroupSlot, WaterBindGroupSlot] = [
+    emptyBindGroupSlot(),
+    emptyBindGroupSlot(),
+  ];
+  #bgNextSlot: 0 | 1 = 0;
   #uwBindGroup: GPUBindGroup | null = null;
   #boundUwDepth: GPUTextureView | null = null;
 
@@ -327,6 +369,7 @@ export class WaterPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#device = device;
     this.#ring = ring;
     const cap =
@@ -541,7 +584,7 @@ export class WaterPass implements RenderPass {
   }
 
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {
-    const ctx = baseCtx as WaterFrameContext & { frameSeq?: number };
+    const ctx = baseCtx as WaterFrameContext;
     const device = this.#device;
     const prepassPipeline = this.#prepassPipeline;
     if (!device || !prepassPipeline || !this.#vertexBuffer || !this.#indexBuffer) return;
@@ -557,7 +600,7 @@ export class WaterPass implements RenderPass {
   }
 
   encode(baseCtx: FrameContext): void {
-    const ctx = baseCtx as WaterFrameContext & { frameSeq?: number };
+    const ctx = baseCtx as WaterFrameContext;
     const device = this.#device;
     const pipeline = this.#pipeline;
     if (!device || !pipeline || !this.#vertexBuffer || !this.#indexBuffer) return;
@@ -569,6 +612,10 @@ export class WaterPass implements RenderPass {
     this.#preparedFrameSeq = -1;
 
     const drawCount = reused ? this.#preparedDrawCount : this.#prepareFrame(device, ctx);
+    // Refresh live sceneCopy / ReflectionsPass views after prepass (order 150 -> 270/275 -> 280).
+    if (reused && drawCount > 0 && this.#cache) {
+      this.#refreshBindings(device, ctx, this.#cache, true);
+    }
     this.#lastDrawn = drawCount;
     if (drawCount > 0 && this.#bindGroup) {
       this.#colorAttachment.view = ctx.colorView;
@@ -621,6 +668,37 @@ export class WaterPass implements RenderPass {
     }
   }
 
+  #refreshBindings(
+    device: GPUDevice,
+    ctx: WaterFrameContext,
+    cache: GpuWaterTileCache,
+    syncHasSceneCopy: boolean,
+  ): boolean {
+    const reflPass = findReflectionsPass(ctx.passes);
+    const realSceneCopy = ctx.sceneCopyView ?? ctx.targets?.views.sceneCopy;
+    const realReflection =
+      ctx.reflectionView ?? reflPass?.reflectionView ?? ctx.targets?.views.reflection;
+    const probeView =
+      ctx.reflectionProbeView ??
+      this.#explicitProbeView ??
+      reflPass?.probeView ??
+      this.#fallbackProbeView;
+    const sceneCopyView = realSceneCopy ?? this.#dummyBlackView;
+    const reflView = realReflection ?? this.#dummyBlackView;
+    if (!sceneCopyView || !reflView || !probeView) return false;
+
+    this.#ensureBindGroup(device, ctx.frameUniforms, cache, sceneCopyView, reflView, probeView);
+
+    if (syncHasSceneCopy && this.#paramsBuffer) {
+      const nextHasSceneCopy = realSceneCopy ? 1 : 0;
+      if (this.#paramsData[19] !== nextHasSceneCopy) {
+        this.#paramsData[19] = nextHasSceneCopy;
+        device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      }
+    }
+    return true;
+  }
+
   #prepareFrame(device: GPUDevice, ctx: WaterFrameContext): number {
     const cache = this.#cache;
     const instanceBuf = this.#instanceBuffer;
@@ -632,14 +710,8 @@ export class WaterPass implements RenderPass {
     const drawCount = Math.min(resident.length, MAX_WATER_DRAW_TILES);
     if (drawCount === 0) return 0;
 
+    if (!this.#refreshBindings(device, ctx, cache, false)) return 0;
     const realSceneCopy = ctx.sceneCopyView ?? ctx.targets?.views.sceneCopy;
-    const realReflection = ctx.reflectionView ?? ctx.targets?.views.reflection;
-    const probeView = ctx.reflectionProbeView ?? this.#explicitProbeView ?? this.#fallbackProbeView;
-    const sceneCopyView = realSceneCopy ?? this.#dummyBlackView;
-    const reflView = realReflection ?? this.#dummyBlackView;
-    if (!sceneCopyView || !reflView || !probeView) return 0;
-
-    this.#ensureBindGroup(device, ctx.frameUniforms, cache, sceneCopyView, reflView, probeView);
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const p = this.#paramsData;
@@ -703,35 +775,50 @@ export class WaterPass implements RenderPass {
     reflection: GPUTextureView,
     probe: GPUTextureView,
   ): void {
-    if (
-      this.#bindGroup &&
-      this.#boundUniforms === uniforms &&
-      this.#boundSceneCopy === sceneCopy &&
-      this.#boundReflection === reflection &&
-      this.#boundProbe === probe
-    ) {
-      return;
+    const bed = cache.surfaceBedView;
+    const meta = cache.metaView;
+    for (let i = 0; i < 2; i++) {
+      const slot = this.#bgSlots[i];
+      if (
+        slot?.group &&
+        slot.uniforms === uniforms &&
+        slot.bed === bed &&
+        slot.meta === meta &&
+        slot.sceneCopy === sceneCopy &&
+        slot.reflection === reflection &&
+        slot.probe === probe
+      ) {
+        this.#bgNextSlot = i === 0 ? 1 : 0;
+        this.#bindGroup = slot.group;
+        return;
+      }
     }
     if (!this.#layout || !this.#paramsBuffer || !this.#instanceBuffer || !this.#sampler) return;
-    this.#bindGroup = device.createBindGroup({
+    const group = device.createBindGroup({
       label: 'water',
       layout: this.#layout,
       entries: [
         { binding: 0, resource: { buffer: uniforms } },
         { binding: 1, resource: { buffer: this.#paramsBuffer } },
         { binding: 2, resource: { buffer: this.#instanceBuffer } },
-        { binding: 3, resource: cache.surfaceBedView },
-        { binding: 4, resource: cache.metaView },
+        { binding: 3, resource: bed },
+        { binding: 4, resource: meta },
         { binding: 5, resource: sceneCopy },
         { binding: 6, resource: reflection },
         { binding: 7, resource: probe },
         { binding: 8, resource: this.#sampler },
       ],
     });
-    this.#boundUniforms = uniforms;
-    this.#boundSceneCopy = sceneCopy;
-    this.#boundReflection = reflection;
-    this.#boundProbe = probe;
+    const dst = this.#bgSlots[this.#bgNextSlot];
+    this.#bgNextSlot = this.#bgNextSlot === 0 ? 1 : 0;
+    dst.group = group;
+    dst.uniforms = uniforms;
+    dst.bed = bed;
+    dst.meta = meta;
+    dst.sceneCopy = sceneCopy;
+    dst.reflection = reflection;
+    dst.probe = probe;
+    this.#bindGroup = group;
   }
 
   #ensureUnderwaterBindGroup(device: GPUDevice, depthView: GPUTextureView): void {
@@ -768,12 +855,23 @@ export class WaterPass implements RenderPass {
     this.#fallbackProbe = null;
     this.#fallbackProbeView = null;
     this.#bindGroup = null;
-    this.#boundUniforms = null;
-    this.#boundSceneCopy = null;
-    this.#boundReflection = null;
-    this.#boundProbe = null;
+    for (let i = 0; i < 2; i++) {
+      const slot = this.#bgSlots[i];
+      if (!slot) continue;
+      slot.group = null;
+      slot.uniforms = null;
+      slot.bed = null;
+      slot.meta = null;
+      slot.sceneCopy = null;
+      slot.reflection = null;
+      slot.probe = null;
+    }
+    this.#bgNextSlot = 0;
     this.#uwBindGroup = null;
     this.#boundUwDepth = null;
+    this.#preparedFrameSeq = -1;
+    this.#preparedDrawCount = 0;
+    this.#lastDrawn = 0;
     this.#pipeline = null;
     this.#prepassPipeline = null;
     this.#underwaterPipeline = null;
