@@ -262,7 +262,7 @@ describe('notable features (worldgen)', () => {
       ...tunedSpec,
       circumferenceM: shortC,
       radiusM: shortC / (2 * Math.PI),
-      widthM: 4096,
+      widthM: 512,
       oceanFraction: 0,
     };
     const shortCtx = ringContext(shortSpec);
@@ -293,16 +293,28 @@ describe('notable features (worldgen)', () => {
 
     // Regression 2 (PRRT_kwDOWKvz287BTbSP): two walking cells from different sectors sharing an
     // identical sector-local `feat.id` must not collide in `featuresNear` deduplication.
+    // Query from the midpoint across sector 1 (tunedS..shortC) so a 131.5 km radius reaches
+    // both sector 1 (s = tunedS) and sector 0 across s = 0 (s = 0) with half the scan span.
+    const { spec: smallSpec } = ringSpecFromName('seam-dedup-small', presets.small);
+    const smallS = sectorSizeM(smallSpec); // 262,144 m
+    const twoSecC = smallS * 2; // 524,288 m -> sector 0 [0..S), sector 1 [S..2S)
     const thinSpec: RingSpec = {
-      ...tunedSpec,
-      circumferenceM: shortC,
-      radiusM: shortC / (2 * Math.PI),
+      ...smallSpec,
+      circumferenceM: twoSecC,
+      radiusM: twoSecC / (2 * Math.PI),
       widthM: 512,
       oceanFraction: 0,
     };
     const thinCtx = ringContext(thinSpec);
-    const wrapCenter: RingPos = { ts0: 0, s: 128, u: 0, h: 10 };
-    const wideFound = featuresNear(thinCtx, wrapCenter, 262_500);
+    const midAbs = smallS * 0.5;
+    const midTs0 = Math.floor(midAbs / TILE_BASE_M);
+    const wrapCenter: RingPos = {
+      ts0: midTs0,
+      s: midAbs - midTs0 * TILE_BASE_M,
+      u: 0,
+      h: 10,
+    };
+    const wideFound = featuresNear(thinCtx, wrapCenter, smallS * 0.5 + 512);
     const idCounts = new Map<number, number>();
     for (const f of wideFound) {
       if (f.id >= 1_000_000) idCounts.set(f.id, (idCounts.get(f.id) ?? 0) + 1);
