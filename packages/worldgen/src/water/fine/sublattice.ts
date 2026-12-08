@@ -611,12 +611,14 @@ export function buildSubLattice(
   let inCount = 0;
   let seaCount = 0;
   for (let j = 0; j < ny; j++) {
-    const uC = originU + (j + 0.5) * cellM;
-    if (uC < -half || uC > half) continue;
+    const u0 = originU + j * cellM;
+    if (u0 + cellM <= -half || u0 >= half) continue;
+    const uC = u0 + 0.5 * cellM;
+    const uSample = uC < -half ? -half : Math.min(uC, half);
     for (let i = 0; i < nx; i++) {
       const idx = j * nx + i;
       const sC = originS + (i + 0.5) * cellM;
-      const h = sampleSubGround(ctx, sC, uC, octaves, cellM, netSeed);
+      const h = sampleSubGround(ctx, sC, uSample, octaves, cellM, netSeed);
       flags[idx] = CELL_IN;
       ground[idx] = h;
       inCount++;
@@ -1208,15 +1210,22 @@ export function cachedSubLattice(
   return sub;
 }
 
+/** Inset exact `+halfWidthM` onto the interior half-open lattice strip `[u0, u0 + cellM)`. */
+export function interiorRimU(u: number, halfWidthM: number): number {
+  return u >= halfWidthM ? halfWidthM - Math.min(1e-3, halfWidthM * 1e-6) : u;
+}
+
 /** Cell index inside `grid` containing absolute `(sAbs, u)`, or `-1` if outside `grid`. */
 export function cellIndexAt(ctx: RingContext, grid: LatticeGrid, sAbs: number, u: number): number {
+  if (!Number.isFinite(sAbs) || !Number.isFinite(u)) return -1;
   const c = ctx.spec.circumferenceM;
   const spanS = grid.nx * grid.cellM;
   let rs = sAbs - grid.originS;
   if (rs > (spanS + c) * 0.5) rs -= c;
   else if (rs < (spanS - c) * 0.5) rs += c;
   const ci = Math.floor(rs / grid.cellM);
-  const cj = Math.floor((u - grid.originU) / grid.cellM);
+  const uIn = interiorRimU(u, ctx.halfWidthM);
+  const cj = Math.floor((uIn - grid.originU) / grid.cellM);
   if (ci < 0 || cj < 0 || ci >= grid.nx || cj >= grid.ny) return -1;
   return cj * grid.nx + ci;
 }
@@ -1227,27 +1236,29 @@ export function resolveCoarseCell(
   sw: number,
   u: number,
 ): { grid: LatticeGrid; cell: number } | null {
+  if (!Number.isFinite(sw) || !Number.isFinite(u)) return null;
   const C = ctx.spec.circumferenceM;
   const cellM0 = latticeCellM(ctx);
+  const uIn = interiorRimU(u, ctx.halfWidthM);
   const cellCenterS = floorMod((Math.floor(sw / cellM0) + 0.5) * cellM0, C);
   const cellCenterU = clamp(
-    (Math.floor(u / cellM0) + 0.5) * cellM0,
+    (Math.floor(uIn / cellM0) + 0.5) * cellM0,
     -ctx.halfWidthM,
     ctx.halfWidthM,
   );
   const cTs0 = Math.floor(cellCenterS / TILE_BASE_M);
   const provA = provinceIdAt(ctx, cTs0, cellCenterS - cTs0 * TILE_BASE_M, cellCenterU);
   const gridA = cachedRootGrid(ctx, provA);
-  const idxA = cellIndexAt(ctx, gridA, sw, u);
+  const idxA = cellIndexAt(ctx, gridA, sw, uIn);
   if (idxA >= 0 && ((gridA.flags[idxA] as number) & CELL_IN) !== 0) {
     return { grid: gridA, cell: idxA };
   }
   // Fallback for wrap seam / rim edges where coarse cell centre shifts across a province border.
   const ts0 = Math.floor(sw / TILE_BASE_M);
-  const provB = provinceIdAt(ctx, ts0, sw - ts0 * TILE_BASE_M, u);
+  const provB = provinceIdAt(ctx, ts0, sw - ts0 * TILE_BASE_M, uIn);
   if (provB !== provA) {
     const gridB = cachedRootGrid(ctx, provB);
-    const idxB = cellIndexAt(ctx, gridB, sw, u);
+    const idxB = cellIndexAt(ctx, gridB, sw, uIn);
     if (idxB >= 0 && ((gridB.flags[idxB] as number) & CELL_IN) !== 0) {
       return { grid: gridB, cell: idxB };
     }
@@ -1267,15 +1278,17 @@ export function fineSubLatticeAt(
   u: number,
 ): SubLattice | null {
   if (!needsFineLattice(ctx)) return null;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return null;
   if (u < -ctx.halfWidthM || u > ctx.halfWidthM) return null;
 
   const sAbs = floorMod(ts0 * TILE_BASE_M + s, ctx.spec.circumferenceM);
-  const resolved = resolveCoarseCell(ctx, sAbs, u);
+  const uIn = interiorRimU(u, ctx.halfWidthM);
+  const resolved = resolveCoarseCell(ctx, sAbs, uIn);
   if (!resolved) return null;
 
   let cur: LatticeGrid = cachedSubLattice(ctx, resolved.grid, resolved.cell);
   while (cur.cellM > MAX_FINE_CELL_M) {
-    const idx = cellIndexAt(ctx, cur, sAbs, u);
+    const idx = cellIndexAt(ctx, cur, sAbs, uIn);
     if (idx < 0 || ((cur.flags[idx] as number) & CELL_IN) === 0) return cur as SubLattice;
     cur = cachedSubLattice(ctx, cur, idx);
   }

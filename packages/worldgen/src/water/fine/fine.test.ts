@@ -54,6 +54,7 @@ import {
   MAX_FINE_CELL_M,
   needsFineLattice,
   networkAsGrid,
+  resolveCoarseCell,
   type SubLattice,
   subDivForCellM,
 } from './sublattice.ts';
@@ -895,6 +896,51 @@ describe('end-to-end waterAt, generateTile & determinism on large rings', () => 
       expect(foundWet, `expected a wet 2 km river/stream on ${preset}`).toBe(true);
     }
   }, 60_000);
+
+  it('covers rim-straddling coarse/fine border rows on great and aligned +halfWidthM edges (#842)', () => {
+    // Great ring: halfWidthM (800,000,000 m) is not a multiple of cellM0 (8,388,608 m),
+    // leaving 3,082.24 km inside both rims whose enclosing row centre sits outside ±halfWidthM.
+    const gCtx = getCtx('great');
+    for (const u of [
+      -gCtx.halfWidthM,
+      -gCtx.halfWidthM + 10_000,
+      gCtx.halfWidthM - 10_000,
+      gCtx.halfWidthM,
+    ]) {
+      expect(resolveCoarseCell(gCtx, 1000, u)).not.toBeNull();
+      expect(fineSubLatticeAt(gCtx, 16, 0, u)).not.toBeNull();
+      expect(fineCarveBlockAt(gCtx, 1000, u)).not.toBeNull();
+    }
+
+    // Tuned ring with width aligned to exact integer multiples of fineBlockEdgeM / latticeCellM.
+    const { spec: alignedSpec } = ringSpecFromName('edge-aligned', {
+      ...presets.tuned,
+      widthM: 10_485_760,
+    });
+    const alignedCtx = ringContext(alignedSpec);
+    expect(resolveCoarseCell(alignedCtx, 1000, -alignedCtx.halfWidthM)).not.toBeNull();
+    expect(resolveCoarseCell(alignedCtx, 1000, alignedCtx.halfWidthM)).not.toBeNull();
+    expect(fineSubLatticeAt(alignedCtx, 16, 0, -alignedCtx.halfWidthM)).not.toBeNull();
+    expect(fineSubLatticeAt(alignedCtx, 16, 0, alignedCtx.halfWidthM)).not.toBeNull();
+    expect(fineCarveBlockAt(alignedCtx, 1000, -alignedCtx.halfWidthM)).not.toBeNull();
+    expect(fineCarveBlockAt(alignedCtx, 1000, alignedCtx.halfWidthM)).not.toBeNull();
+
+    const gathered: ProvinceCarve[] = [];
+    gatherFineCarves(
+      alignedCtx,
+      1000,
+      64,
+      alignedCtx.halfWidthM - 64,
+      alignedCtx.halfWidthM,
+      gathered,
+    );
+    expect(gathered.length).toBeGreaterThan(0);
+
+    // Non-finite inputs return null instead of poisoning caches.
+    expect(resolveCoarseCell(alignedCtx, 1000, Number.NaN)).toBeNull();
+    expect(fineSubLatticeAt(alignedCtx, Number.NaN, 0, 0)).toBeNull();
+    expect(fineCarveBlockAt(alignedCtx, 1000, Number.POSITIVE_INFINITY)).toBeNull();
+  });
 });
 
 describe('budget', () => {
