@@ -7,6 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/terrain/**
   - packages/render/workbench/terrain.html
+  - tools/bench/gpu-checks/render-terrain.ts
 depends_on: [render-core, transport]
 critical_path: true
 size: L
@@ -55,6 +56,16 @@ worldgen pool, with no cracks, no holes and no popping a person notices.
 Flying from 2 m to 50 km and back on the synthetic terrain shows no cracks or holes
 (screenshots in the PR); render CPU under 2 ms per frame; terrain GPU under 4 ms at
 1080p on an integrated GPU at low quality; numbers in the log.
+
+## Needs a real GPU
+
+The agent's own checks are the tests, a low-resolution software-rendered screenshot
+compared with a stored one, and CPU time; numbers from software rendering are never
+reported as performance. The items below run with `pnpm bench --gpu-check render-terrain` on
+Paul's computer, results committed to the pull request, which carries the
+`needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
+
+Terrain GPU time (budget 4 ms at 1080p, low quality, integrated GPU) and render CPU time on the fly path from 2 m to 50 km and back; full-resolution screenshots at five heights; a capture of the fly path to look for cracks and pops; the check that drawn ground matches walked ground (heights sampled from the depth buffer against `heightAt`).
 
 ## Out of scope
 

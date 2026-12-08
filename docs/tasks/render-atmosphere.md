@@ -7,6 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/atmosphere/**
   - packages/render/workbench/atmosphere.html
+  - tools/bench/gpu-checks/render-atmosphere.ts
 depends_on: [render-sky, render-terrain]
 critical_path: true
 size: M
@@ -39,6 +40,16 @@ style of Hillaire, rebuilt on ring or sun change), with plate shadow dimming.
 
 No visible seam where terrain ends (Paul's eye, screenshots in PR); GPU time under
 1 ms at 1080p on an integrated GPU.
+
+## Needs a real GPU
+
+The agent's own checks are the tests, a low-resolution software-rendered screenshot
+compared with a stored one, and CPU time; numbers from software rendering are never
+reported as performance. The items below run with `pnpm bench --gpu-check render-atmosphere` on
+Paul's computer, results committed to the pull request, which carries the
+`needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
+
+Atmosphere pass GPU time (budget 1 ms at 1080p, integrated GPU); full-resolution screenshots at the terrain and sky boundary for each preset.
 
 ## Out of scope
 

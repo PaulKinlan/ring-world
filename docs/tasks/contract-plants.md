@@ -1,7 +1,7 @@
 ---
 id: contract-plants
 title: "Contracts for plants: placement tiles, tree meshes, jobs and pass order"
-milestone: M1
+milestone: M1.5
 wave: 2
 package: packages/core
 owns:
@@ -12,7 +12,7 @@ owns:
   - packages/core/src/messages.ts
   - packages/core/src/messages.test.ts
   - docs/plan/2026-12-08-implementation-plan.md   # the section 5 sketch only
-depends_on: [core-contracts, transport]
+depends_on: [core-contracts, transport, contract-gen-jobs]
 critical_path: false
 size: S
 design: [12-living-world.md, 14-threads-and-workers.md]
@@ -76,10 +76,10 @@ export type PlantJobResult =
 ```
 
 Also in this PR: `PASS_ORDER` gains `trees: 220` and `groundcover: 240` (after
-terrain, before atmosphere), and the worldgen job messages in `messages.ts` are
-reshaped to plain job payloads and results that travel inside the transport job
-envelope (the `job` and `priority` fields move to the envelope), with `PlantJob` and
-`PlantJobResult` in the unions.
+terrain, before atmosphere), and `PlantJob` and `PlantJobResult` join the worldgen job
+unions in `messages.ts`. All of this is additive, so it may merge at any time
+(decision `2026-12-08-rr6-m1-scope-and-contracts`). The reshaping of the existing job
+messages is separate M1 work: task `contract-gen-jobs`.
 
 ## Steps
 

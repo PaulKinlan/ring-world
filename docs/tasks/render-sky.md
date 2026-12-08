@@ -7,8 +7,9 @@ package: packages/render
 owns:
   - packages/render/src/sky/**
   - packages/render/workbench/sky.html
+  - tools/bench/gpu-checks/render-sky.ts
 depends_on: [render-core]
-critical_path: false
+critical_path: true
 size: L
 design: [01-physics-and-scale.md, 02-star-and-day-night.md, 04-rendering.md]
 ---
@@ -54,6 +55,16 @@ geometry functions in `sky/geometry.ts` for tests:
 
 The four presets look right to the eye against the concept sketches in
 `assets/concepts/`; sky pass GPU time under 1.5 ms at 1080p on an integrated GPU; tests pass.
+
+## Needs a real GPU
+
+The agent's own checks are the tests, a low-resolution software-rendered screenshot
+compared with a stored one, and CPU time; numbers from software rendering are never
+reported as performance. The items below run with `pnpm bench --gpu-check render-sky` on
+Paul's computer, results committed to the pull request, which carries the
+`needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
+
+Sky pass GPU time (budget 1.5 ms at 1080p on an integrated GPU); full-resolution screenshots of the four presets at noon and at the day/night edge, for Paul's eye against the concept sketches; a 10 s capture of a slow pan.
 
 ## Out of scope
 

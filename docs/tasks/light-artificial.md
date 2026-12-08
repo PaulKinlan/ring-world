@@ -7,6 +7,7 @@ package: packages/light
 owns:
   - packages/light/src/artificial/**
   - packages/render/src/sky/artificial/**
+  - tools/bench/gpu-checks/light-artificial.ts
 depends_on: [light, render-sky]
 critical_path: false
 size: M
@@ -47,6 +48,16 @@ sky pass include points from `render-sky`.
 
 Both kinds visible in the sky workbench and in the game with
 `/r/<name>?class=small&light=artificial`; tests pass; sky pass stays inside its 1.5 ms.
+
+## Needs a real GPU
+
+The agent's own checks are the tests, a low-resolution software-rendered screenshot
+compared with a stored one, and CPU time; numbers from software rendering are never
+reported as performance. The items below run with `pnpm bench --gpu-check light-artificial` on
+Paul's computer, results committed to the pull request, which carries the
+`needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
+
+Full-resolution screenshots of the axis line and the track sun at day, dusk and night on the small and tuned presets; sky pass GPU time with artificial light on.
 
 ## Out of scope
 
