@@ -30,6 +30,74 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
+      - name: Diagnose software WebGPU on ubuntu-latest (temporary, #333)
+        run: |
+          echo "=== Pre-installed Vulkan ICDs ==="
+          ls -la /usr/share/vulkan/icd.d/ 2>&1 || true
+          echo "=== Playwright binaries ==="
+          find ~/.cache/ms-playwright -maxdepth 4 \( -name chrome -o -name headless_shell -o -name chrome-headless-shell \) 2>&1 || true
+          cat <<'EOF' > /tmp/probe-webgpu.mjs
+          import { chromium } from 'playwright';
+          async function probe(label, launchOpts) {
+            let browser;
+            try {
+              browser = await chromium.launch(launchOpts);
+              const page = await browser.newPage();
+              await page.setContent('<!doctype html><canvas id="c" width="16" height="16"></canvas>');
+              const res = await page.evaluate(async () => {
+                const src = `self.onmessage = async () => {
+                  try {
+                    const gpu = self.navigator && self.navigator.gpu;
+                    if (!gpu) return self.postMessage({ ok: false, err: 'no navigator.gpu' });
+                    const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+                    if (!adapter) return self.postMessage({ ok: false, err: 'no adapter' });
+                    const info = { vendor: adapter.info.vendor, arch: adapter.info.architecture, device: adapter.info.device, desc: adapter.info.description };
+                    const device = await adapter.requestDevice();
+                    let lostReason = null;
+                    device.lost.then((l) => { lostReason = l.reason + ':' + l.message; });
+                    try {
+                      const canvas = new OffscreenCanvas(16, 16);
+                      const ctx = canvas.getContext('webgpu');
+                      ctx.configure({ device, format: gpu.getPreferredCanvasFormat() });
+                      const enc = device.createCommandEncoder();
+                      enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.2, g: 0.4, b: 0.6, a: 1 } }] }).end();
+                      device.queue.submit([enc.finish()]);
+                      await device.queue.onSubmittedWorkDone();
+                      self.postMessage({ ok: !lostReason, info, lostReason });
+                    } finally { device.destroy(); }
+                  } catch (e) { self.postMessage({ ok: false, err: String(e) }); }
+                };`;
+                const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+                const w = new Worker(url);
+                try {
+                  return await new Promise((resolve) => {
+                    const t = setTimeout(() => resolve({ ok: false, err: 'timeout' }), 15000);
+                    w.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
+                    w.onerror = (e) => { clearTimeout(t); resolve({ ok: false, err: e.message }); };
+                    w.postMessage(null);
+                  });
+                } finally { w.terminate(); URL.revokeObjectURL(url); }
+              });
+              console.log(label, JSON.stringify(res));
+            } catch (e) {
+              console.log(label, 'LAUNCH_ERR', String(e));
+            } finally {
+              await browser?.close();
+            }
+          }
+          const linuxArgs = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+          const stage = process.env.STAGE || 'before';
+          await probe(stage + ' default(headless_shell) + linuxArgs', { headless: true, args: linuxArgs });
+          await probe(stage + ' channel:chromium + linuxArgs', { headless: true, channel: 'chromium', args: linuxArgs });
+          await probe(stage + ' channel:chromium + vulkan+swiftshader', { headless: true, channel: 'chromium', args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--enable-unsafe-swiftshader'] });
+          await probe(stage + ' default + vulkan+swiftshader', { headless: true, args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--enable-unsafe-swiftshader'] });
+          EOF
+          STAGE=before node /tmp/probe-webgpu.mjs
+          echo "=== Installing mesa-vulkan-drivers ==="
+          time (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers)
+          ls -la /usr/share/vulkan/icd.d/ 2>&1 || true
+          STAGE=after node /tmp/probe-webgpu.mjs
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json STAGE=after_lvp node /tmp/probe-webgpu.mjs
       - name: Turbo cache
         uses: actions/cache@v4
         with:
