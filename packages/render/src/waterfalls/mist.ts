@@ -81,6 +81,7 @@ export function buildUnitBoxMesh(): BoxMesh {
 
 /** Smooth periodic lifecycle density envelope in [0, 1] (`0` at `phase = 0` and `phase = 1`, zero popping). */
 export function mistLifecycleAlpha(phase: number): number {
+  if (!Number.isFinite(phase)) return 0;
   const f = phase - Math.floor(phase);
   const s = Math.sin(Math.PI * f);
   return s * s;
@@ -145,24 +146,38 @@ export function fillMistBillboardsInto(
   maxBillboards: number,
   out: Float32Array,
 ): number {
+  const cap = Number.isFinite(maxBillboards)
+    ? Math.min(Math.floor(maxBillboards), Math.floor(out.length / MIST_BILLBOARD_INSTANCE_FLOATS))
+    : 0;
+  if (
+    cap <= 0 ||
+    !Number.isFinite(camH) ||
+    !Number.isFinite(radiusM) ||
+    !(radiusM > 0) ||
+    !Number.isFinite(timeS)
+  ) {
+    return 0;
+  }
+  const safeWindS = Number.isFinite(windS) ? windS : 0;
+  const safeWindU = Number.isFinite(windU) ? windU : 0;
   let count = 0;
-  for (let i = 0; i < visible.length && count < maxBillboards; i++) {
+  for (let i = 0; i < visible.length && count < cap; i++) {
     const v = visible[i] as VisibleWaterfall;
     const f = v.feature;
-    if (f.kind === 'dryCascade' || f.dischargeM3s <= 0) continue;
+    if (f.kind === 'dryCascade' || !(f.dischargeM3s > 0)) continue;
 
     // Hero falls draw ray-marched volumes when close, crossfading to billboards smoothly (`1 - volumeWeight`).
     const billboardWeight = v.mistMode === 'volume' ? 1 - v.volumeWeight : 1;
     // Rim cascades also draw towering mid/far mist column billboards smoothly beyond/around volume core.
     const effWeight = v.opacityScale * billboardWeight;
-    if (effWeight <= 0.005) continue;
+    if (!Number.isFinite(effWeight) || effWeight <= 0.005) continue;
 
     const isRim = f.kind === 'rimCascade';
     const puffs = isRim ? 12 : f.dropM >= 80 ? 9 : 6;
     const cycleS = isRim ? 18.0 : Math.max(5.5, Math.min(12.0, 4.5 + f.dropM * 0.02));
     const lipHashBase = Math.abs(Math.round(f.ts0 * 31 + f.s * 7 + f.u * 3)) & 0xffff;
 
-    for (let p = 0; p < puffs && count < maxBillboards; p++) {
+    for (let p = 0; p < puffs && count < cap; p++) {
       const r0 = hash01(lipHashBase, p * 3 + 1);
       const r1 = hash01(lipHashBase, p * 3 + 2);
       const r2 = hash01(lipHashBase, p * 3 + 3);
@@ -188,8 +203,8 @@ export function fillMistBillboardsInto(
         localH = f.lipH - f.dropM * (0.14 + 0.78 * colT) + frac * f.dropM * 0.06;
         // Kilometre-tall rim cascades break into aerosol plumes ~1.4–3.2 km across, findable at 200+ km.
         puffRadius = Math.max(f.widthM * 1.8, f.dropM * (0.14 + 0.22 * colT) * (0.85 + 0.3 * frac));
-        localForward += windS * f.flowDirS * driftScale * frac * 6.0;
-        localAcross += (-windS * f.flowDirU + windU * f.flowDirS) * driftScale * frac * 6.0;
+        localForward += safeWindS * f.flowDirS * driftScale * frac * 6.0;
+        localAcross += (-safeWindS * f.flowDirU + safeWindU * f.flowDirS) * driftScale * frac * 6.0;
         baseOpacity = 0.58 * (0.55 + 0.45 * Math.sin(Math.PI * colT));
       } else {
         // Plunge-pool billowing spray halo near the bottom of the fall.
@@ -204,8 +219,8 @@ export function fillMistBillboardsInto(
           2.6,
           Math.min(72, (f.widthM * 0.36 + f.dropM * 0.07) * (0.72 + 0.52 * frac)),
         );
-        localForward += (windS * f.flowDirS + windU * f.flowDirU) * frac * 2.5;
-        localAcross += (-windS * f.flowDirU + windU * f.flowDirS) * frac * 2.5;
+        localForward += (safeWindS * f.flowDirS + safeWindU * f.flowDirU) * frac * 2.5;
+        localAcross += (-safeWindS * f.flowDirU + safeWindU * f.flowDirS) * frac * 2.5;
         baseOpacity = 0.44;
       }
 
@@ -242,10 +257,18 @@ export function fillMistVolumesInto(
   maxVolumes: number,
   out: Float32Array,
 ): number {
+  const cap = Number.isFinite(maxVolumes)
+    ? Math.min(Math.floor(maxVolumes), Math.floor(out.length / MIST_VOLUME_INSTANCE_FLOATS))
+    : 0;
+  if (cap <= 0 || !Number.isFinite(camH) || !Number.isFinite(radiusM) || !(radiusM > 0)) {
+    return 0;
+  }
   let count = 0;
-  for (let i = 0; i < visible.length && count < maxVolumes; i++) {
+  for (let i = 0; i < visible.length && count < cap; i++) {
     const v = visible[i] as VisibleWaterfall;
-    if (v.mistMode !== 'volume' || v.volumeWeight <= 0.005) continue;
+    if (v.mistMode !== 'volume' || !Number.isFinite(v.volumeWeight) || v.volumeWeight <= 0.005) {
+      continue;
+    }
     const f = v.feature;
     const bounds = computeMistVolumeBounds(f);
     const ds = v.lipMinusCamS + f.flowDirS * bounds.centerOffsetForwardM;
