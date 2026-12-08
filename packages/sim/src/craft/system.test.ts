@@ -1,4 +1,4 @@
-import { deltaPosS, INPUT_BUTTONS, type Water } from '@arcward/core';
+import { deltaPosS, FRAME_BUDGET_MS, INPUT_BUTTONS, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,14 +12,16 @@ import { getPlayerState, setPlayerGround } from '../player/system.ts';
 import { getWaterState, setWorldWater } from '../water/state.ts';
 import {
   dismountCraft,
+  getCraftReducedMotion,
   getCraftState,
   isCraftMounted,
   mountCraft,
   setCraftGround,
+  setCraftReducedMotion,
   setCraftTier,
 } from './state.ts';
 import { system as craftSystem } from './system.ts';
-import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
+import { DEFAULT_CRAFT_TUNING, MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './tuning.ts';
 import { CRAFT_FLAG } from './types.ts';
 
 describe('craft system — discovery, flag gating, suit boost, mode/path precedence, lifecycle', () => {
@@ -303,6 +305,85 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('propagates per-world reducedMotion into stepCraft across flycycle and ship to attenuate banking roll (#331)', () => {
+    const { spec } = ringSpecFromName('craft-reduced-motion', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+
+    for (const tier of ['flycycle', 'ship'] as const) {
+      const normalWorld = createWorld([CRAFT_FLAG]);
+      const calmWorld = createWorld([CRAFT_FLAG]);
+      for (const w of [normalWorld, calmWorld]) {
+        setRing(w, spec, { ts0: 2, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+        setPlayerGround(w, ground);
+        setCraftGround(w, ground);
+        mountCraft(w, tier);
+      }
+
+      expect(getCraftReducedMotion(normalWorld)).toBe(false);
+      expect(getCraftReducedMotion(calmWorld)).toBe(false);
+      setCraftReducedMotion(calmWorld, true);
+      expect(getCraftReducedMotion(calmWorld)).toBe(true);
+
+      const cNorm = { x: 0, y: 0 };
+      const cCalm = { x: 0, y: 0 };
+      let maxNormRoll = 0;
+      let maxCalmRoll = 0;
+      for (let t = 0; t < 45; t++) {
+        // Right turn via cumulative mouse lookAccumX delta + forward/strafe carve.
+        const inp = input({ moveY: 1, moveX: 0.6, lookAccumX: (t + 1) * 12 });
+        stepWorld(normalWorld, systems, inp, cNorm);
+        stepWorld(calmWorld, systems, inp, cCalm);
+        maxNormRoll = Math.max(maxNormRoll, Math.abs(getCraftState(normalWorld)?.rollRad ?? 0));
+        maxCalmRoll = Math.max(maxCalmRoll, Math.abs(getCraftState(calmWorld)?.rollRad ?? 0));
+      }
+
+      expect(maxNormRoll).toBeGreaterThan(0.02);
+      expect(maxCalmRoll).toBeGreaterThan(0);
+      expect(maxCalmRoll).toBeLessThanOrEqual(
+        MAX_COMFORT_ROLL_RAD * REDUCED_MOTION_ROLL_SCALE + 1e-6,
+      );
+      expect(maxCalmRoll).toBeLessThan(maxNormRoll * 0.5);
+
+      // Toggling reducedMotion back off restores full comfort envelope on subsequent turns.
+      setCraftReducedMotion(calmWorld, false);
+      expect(getCraftReducedMotion(calmWorld)).toBe(false);
+    }
+  });
+
+  it('keeps full stepWorld craft tick within budget across flycycle and ship (budget < 0.10 ms craft / 2 ms sim, 10x CI cap)', () => {
+    const { spec } = ringSpecFromName('craft-bridge-perf', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    const timingsUs = { flycycle: 0, ship: 0 };
+    for (const tier of ['flycycle', 'ship'] as const) {
+      const w = createWorld([CRAFT_FLAG]);
+      setRing(w, spec, { ts0: 2, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+      setPlayerGround(w, ground);
+      setCraftGround(w, ground);
+      mountCraft(w, tier);
+      setCraftReducedMotion(w, true);
+
+      const inp = input({ moveY: 1, moveX: 0.4, buttons: INPUT_BUTTONS.run });
+      for (let i = 0; i < 60; i++) stepWorld(w, systems, inp, consumed);
+
+      const iterations = 1_000;
+      const t0 = performance.now();
+      for (let i = 0; i < iterations; i++) {
+        stepWorld(w, systems, inp, consumed);
+      }
+      const meanUs = ((performance.now() - t0) * 1000) / iterations;
+      timingsUs[tier] = meanUs;
+      // Real budgets: craft delta < 0.10 ms/tick (100 us), full sim.tick < 2.0 ms (2000 us); 10x CI guard = 1000 us.
+      expect(meanUs).toBeLessThan(Math.min(FRAME_BUDGET_MS.sim * 1000, 1000));
+    }
+    console.info(
+      `[sim-craft-bridge] stepWorld (reducedMotion + boost, 1k ticks): flycycle=${timingsUs.flycycle.toFixed(2)} us/tick, ship=${timingsUs.ship.toFixed(2)} us/tick (craft budget 100 us, sim budget 2000 us)`,
+    );
   });
 
   it('pauses player capsule & water step while craft owns view and clears stale swim on mount (#798)', () => {

@@ -1,15 +1,8 @@
 // Types and flag token for personal craft, suit boost, and rotating-ring flight physics
 // (docs/tasks/sim-flycycle-and-boost.md, Refs #331).
-import type { RingPos } from '@arcward/core';
+import { CRAFT_FLAG, type CraftTier, type MountedCraftTier, type RingPos } from '@arcward/core';
 
-/** Feature flag token checked in `world.flags` (`?flags=craft`). */
-export const CRAFT_FLAG = 'craft';
-
-/** Active craft tier for the player. */
-export type CraftTier = 'none' | 'suit' | 'flycycle' | 'ship';
-
-/** Craft tiers that mount the player and take over movement kinematics. */
-export type MountedCraftTier = 'flycycle' | 'ship';
+export { CRAFT_FLAG, type CraftTier, type MountedCraftTier };
 
 /** Pure per-tick control inputs decoupled from `World` for tests and prediction. */
 export interface CraftControls {
