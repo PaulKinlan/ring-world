@@ -48,3 +48,12 @@ plus unlocked mouse drag-to-look and keyboard look, behind `?flags=input-touch-a
   the move thumb goes (and the floating stick draws under them). That is #382
   `ui-mobile-layout`; it should collapse or move them when touch controls are on.
 - No real-phone check yet: #380 `bench-phone-report` is the planned way.
+
+## Merge with PR 367 (14:15 UTC)
+
+Antigravity's PR 367 (pointer-lock <-> HTML UI switching) merged first with its own unlocked
+mouse/pen drag-to-look, on by default. On merging `main` this branch dropped its own
+drag-look code and kept 367's (window-level pointer listeners, `DragLookOptions`), adding
+only the `isLooking` notifications to it. Touch, keyboard look and virtual actions sit beside
+it unchanged. `AppOptions.inputOptions` now defaults only `touch: false`, so desktop
+drag-look stays as 367 shipped it.
