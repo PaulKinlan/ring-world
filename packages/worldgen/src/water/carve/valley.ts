@@ -318,8 +318,7 @@ function lakeAt(p: ProvinceCarve, rs: number, ru: number): boolean {
   la.lake = lake;
   // The lattice field alone gives straight shores along cell edges: wobble the shoreline with
   // value noise, fading to nothing where the field ends (L -> 0) so the edge stays smooth.
-  const wave =
-    SHORE_WAVE_SHARE * p.cellM < SHORE_WAVE_MAX_M ? SHORE_WAVE_SHARE * p.cellM : SHORE_WAVE_MAX_M;
+  const wave = Math.min(SHORE_WAVE_SHARE * p.cellM, SHORE_WAVE_MAX_M);
   const n = valueNoise2(p.provinceId ^ 0x6c61_6b65, rs / wave, ru / wave) * 2 - 1;
   const fadeEdge = L < SHORE_NOISE_FADE_L ? L / SHORE_NOISE_FADE_L : 1;
   la.x = (0.5 - L) * p.cellM + n * fadeEdge * SHORE_NOISE_SHARE * wave * 2;
