@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseArgs } from './args.ts';
+import { formatFrames, time } from './format.ts';
 import { followLine, runOnce } from './run.ts';
 import { type Fixture, fixture, T } from './test/fixture.ts';
 
@@ -64,5 +65,29 @@ describe('runOnce', () => {
       followLine({ table: 'errors', last_seen: T, count: 2, thread: 'sim', message: 'boom' }),
     ).toContain('error x2  [sim]  boom');
     expect(followLine({ table: 'spans', id: 'x' })).toBeUndefined();
+  });
+
+  it('formats invalid timestamps and non-finite metrics safely instead of throwing (#708)', () => {
+    expect(time(Number.NaN)).toBe('?');
+    expect(time(Number.POSITIVE_INFINITY)).toBe('?');
+    expect(time(1e20)).toBe('?');
+    expect(
+      formatFrames(
+        [
+          {
+            thread: 'main',
+            name: 'frame.ms',
+            windows: 1,
+            samples: 10,
+            p50: Number.NaN,
+            p95: Number.POSITIVE_INFINITY,
+            p99: undefined as unknown as number,
+            max: 12.3,
+            overBudget: 0,
+          },
+        ],
+        16.6,
+      ),
+    ).toContain('12.3');
   });
 });
