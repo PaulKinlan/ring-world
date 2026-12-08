@@ -1,0 +1,15 @@
+{
+  "$schema": "../schemas/province-style.schema.json",
+  "id": "banded-reach",
+  "name": "Banded reach",
+  "concept": "assets/concepts/world-from-the-ground/stills/banded-reach.jpg",
+  "drawWeight": 0.2,
+  "heightAmplitudeM": 1200,
+  "ridgeWeight": 0.35,
+  "terraceStepM": 80,
+  "paletteOffsets": {
+    "rock": [0.3, 0.1, 0.05],
+    "sand": [0.2, 0.1, 0.15],
+    "water": [0.0, 0.15, 0.12]
+  }
+}

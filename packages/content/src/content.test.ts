@@ -1,0 +1,198 @@
+import type { RingClass, StarClass } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  formatIssues,
+  loadContent,
+  materials,
+  provinceStyles,
+  ringClass,
+  ringClasses,
+  starClass,
+  starClasses,
+  validate,
+  validateContent,
+} from './index.ts';
+import { AU_M, areaM2, EARTH_AREA_M2, rotationS, spinMps } from './physics.ts';
+
+// Lazy glob: lists the files without loading them.
+const STILLS = Object.keys(import.meta.glob('../../../assets/concepts/**/*.jpg'));
+const RING_CLASSES: RingClass[] = ['bishop', 'great', 'orbital', 'small', 'tuned'];
+const STAR_CLASSES: StarClass[] = ['binary', 'orange', 'red', 'white', 'yellow'];
+
+const real = {
+  ringClasses: import.meta.glob('./ring-classes/*.json', { eager: true }),
+  starClasses: import.meta.glob('./star-classes/*.json', { eager: true }),
+  materials: import.meta.glob('./materials/*.json', { eager: true }),
+  provinceStyles: import.meta.glob('./province-styles/*.json', { eager: true }),
+};
+
+describe('content files', () => {
+  it('are all valid', () => {
+    const issues = validate();
+    expect(formatIssues(issues)).toBe('');
+  });
+
+  it('cover every ring class and star class in core', () => {
+    expect(ringClasses.map((r) => r.id)).toEqual(RING_CLASSES);
+    expect(starClasses.map((s) => s.id)).toEqual(STAR_CLASSES);
+    for (const id of RING_CLASSES) expect(ringClass(id).id).toBe(id);
+    for (const id of STAR_CLASSES) expect(starClass(id).id).toBe(id);
+  });
+
+  it('are sorted by id', () => {
+    const sorted = (xs: readonly (string | number)[]) => [...xs].sort((a, b) => (a < b ? -1 : 1));
+    expect(provinceStyles.map((p) => p.id)).toEqual(sorted(provinceStyles.map((p) => p.id)));
+    expect(materials.map((m) => m.id)).toEqual(sorted(materials.map((m) => m.id)));
+  });
+
+  it('keep the M1 material ids stable (they are stored in tiles); new materials may be added', () => {
+    const ids = Object.fromEntries(materials.map((m) => [m.key, m.id]));
+    expect(ids).toMatchObject({ water: 0, sand: 1, grass: 2, rock: 3, snow: 4, foundation: 5 });
+  });
+
+  it('have four to six M1 province styles, each named after a concept still that exists', () => {
+    expect(provinceStyles.length).toBeGreaterThanOrEqual(4);
+    expect(provinceStyles.length).toBeLessThanOrEqual(6);
+    for (const p of provinceStyles) expect(STILLS, p.id).toContain(`../../../${p.concept}`);
+  });
+});
+
+describe('ring classes follow design section 01', () => {
+  // The table in 01 (and its worked tuned example), as printed. Tolerance: 1%, or half
+  // the last printed digit where the table rounds more coarsely than that.
+  const table: Record<
+    RingClass,
+    { spinKmS: [number, number]; period: [number, number]; earths?: [number, number] }
+  > = {
+    great: { spinKmS: [1225, 1], period: [9.1 * 86400, 0.05 * 86400], earths: [3e6, 0.5e6] },
+    orbital: { spinKmS: [135, 1], period: [24 * 3600, 0.5 * 3600], earths: [137, 1] },
+    small: { spinKmS: [7, 0.5], period: [75 * 60, 0.5 * 60], earths: [0.02, 0.005] },
+    // 01 prints 34 minutes; the formula gives 33.4 (issue #50).
+    bishop: { spinKmS: [3.1, 0.05], period: [33.4 * 60, 0.05 * 60], earths: [0.006, 0.0005] },
+    tuned: { spinKmS: [31.3, 0.05], period: [5.6 * 3600, 0.05 * 3600], earths: [25, 0.5] },
+  };
+  const near = (got: number, [want, half]: [number, number]) =>
+    Math.abs(got - want) <= Math.max(0.01 * want, half);
+
+  for (const rc of RING_CLASSES) {
+    it(`${rc}: reference spin, period and area match the 01 table`, () => {
+      const { radiusM, widthM, gravityG } = ringClass(rc).reference;
+      const row = table[rc];
+      const v = spinMps(radiusM, gravityG) / 1000;
+      const t = rotationS(radiusM, gravityG);
+      expect(near(v, row.spinKmS), `spin ${v} km/s`).toBe(true);
+      expect(near(t, row.period), `period ${t} s`).toBe(true);
+      if (row.earths) {
+        const e = areaM2(radiusM, widthM) / EARTH_AREA_M2;
+        expect(near(e, row.earths), `area ${e} Earths`).toBe(true);
+      }
+    });
+  }
+
+  it('spin and period satisfy v = sqrt(g r) and T = 2 pi r / v at every corner of each class', () => {
+    for (const rc of ringClasses) {
+      for (const r of rc.radiusM) {
+        for (const g of rc.gravityG) {
+          const v = spinMps(r, g);
+          expect(v * v).toBeCloseTo(g * 9.80665 * r, -2);
+          expect(rotationS(r, g) * v).toBeCloseTo(2 * Math.PI * r, -2);
+        }
+      }
+    }
+  });
+
+  it('keep gravity within the 0.3 g to 1.5 g of 03', () => {
+    for (const rc of ringClasses) {
+      expect(rc.gravityG[0]).toBeGreaterThanOrEqual(0.3);
+      expect(rc.gravityG[1]).toBeLessThanOrEqual(1.5);
+    }
+  });
+
+  it('place every star class at a distance a great ring can have (03: the radius follows the star)', () => {
+    const great = ringClass('great');
+    for (const s of starClasses) {
+      const [lo, hi] = s.luminositySun.map((l) => Math.sqrt(l) * AU_M);
+      expect(lo, s.id).toBeGreaterThanOrEqual(great.radiusM[0] * 0.99);
+      expect(hi, s.id).toBeLessThanOrEqual(great.radiusM[1] * 1.01);
+    }
+  });
+});
+
+describe('light schemes follow design section 02', () => {
+  const share = (id: RingClass, kind: string) => {
+    const opts = ringClass(id).light;
+    const total = opts.reduce((a, o) => a + o.weight, 0);
+    return (opts.find((o) => o.kind === kind)?.weight ?? 0) / total;
+  };
+
+  it('great rings use shadow squares only; no other class can', () => {
+    expect(ringClass('great').light.map((l) => l.kind)).toEqual(['squares']);
+    for (const rc of ringClasses.filter((r) => r.id !== 'great')) {
+      expect(rc.light.some((l) => l.kind === 'squares')).toBe(false);
+      expect(rc.light.some((l) => l.kind === 'orbital')).toBe(true);
+    }
+  });
+
+  it('make artificial light more likely the smaller the ring', () => {
+    const bySize = [...ringClasses].sort((a, b) => b.radiusM[0] - a.radiusM[0]).map((r) => r.id);
+    const shares = bySize.map((id) => share(id, 'artificial'));
+    for (let i = 1; i < shares.length; i++)
+      expect(shares[i]).toBeGreaterThanOrEqual(shares[i - 1] ?? 0);
+  });
+});
+
+describe('loading by folder scan', () => {
+  it('picks up a new file with no code change', () => {
+    const c = loadContent({
+      ringClasses: {},
+      starClasses: {},
+      materials: import.meta.glob('./fixtures/discovery/materials/*.json', { eager: true }),
+      provinceStyles: {},
+    });
+    expect(c.materials.map((m) => m.key)).toEqual(['moss', 'lichen']);
+    expect(validateContent(c)).toEqual([]);
+  });
+
+  it('reports a file whose root is not an object by name, instead of throwing', () => {
+    const c = loadContent({
+      ...real,
+      materials: import.meta.glob('./fixtures/null-root/materials/*.json', { eager: true }),
+    });
+    expect(formatIssues(validateContent(c))).toContain('empty.json: /: expected an object');
+  });
+
+  it('ignores inherited names: an undeclared "constructor" key is still unknown', () => {
+    const water = { ...materials[0], constructor: 123 };
+    const c = loadContent({ ...real, materials: { './materials/water.json': water } });
+    expect(formatIssues(validateContent(c))).toContain('unknown property "constructor"');
+  });
+
+  it('rejects a file that breaks the schema, with the file and the property named', () => {
+    const c = loadContent({
+      ...real,
+      ringClasses: import.meta.glob('./fixtures/bad/ring-classes/huge.json', { eager: true }),
+    });
+    const text = formatIssues(validateContent(c));
+    expect(text).toContain('huge.json: /id: "huge" is not one of');
+    expect(text).toContain('huge.json: /: unknown property "colour"');
+    expect(text).toContain('huge.json: /: missing required property "gravityG"');
+    expect(text).toContain('huge.json: /radiusM/0: -1 is below the minimum 0');
+  });
+
+  it('rejects rule breaks: squares on a small ring, walls that leak air, duplicate ids, wrong names', () => {
+    const c = loadContent({
+      ...real,
+      ringClasses: import.meta.glob('./fixtures/bad/ring-classes/small.json', { eager: true }),
+      materials: import.meta.glob('./fixtures/bad/materials/*.json', { eager: true }),
+    });
+    const text = formatIssues(validateContent(c));
+    expect(text).toContain(
+      'small.json: light/0 (squares): shadow squares need the star inside the ring',
+    );
+    expect(text).toContain('small.json: rimWallHeightM min 50000 m cannot hold air at 0.5 g');
+    expect(text).toMatch(
+      /water\.json: id 0 is already used by .*mud\.json|mud\.json: id 0 is already used/,
+    );
+    expect(text).toContain('mud.json: file name must be "dirt.json"');
+  });
+});

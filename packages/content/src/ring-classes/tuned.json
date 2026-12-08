@@ -1,0 +1,23 @@
+{
+  "$schema": "../schemas/ring-class.schema.json",
+  "id": "tuned",
+  "name": "Tuned ring",
+  "summary": "Sized for the picture: ground flat underfoot, an arch several degrees wide overhead. Orbits its star.",
+  "drawWeight": 0.2,
+  "radiusM": [3.0e7, 5.0e8],
+  "widthM": [5.0e6, 4.0e7],
+  "gravityG": [0.4, 1.5],
+  "rimWallHeightM": [2.6e5, 1.0e6],
+  "sectorSizeM": 1048576,
+  "tilePool": { "low": 448, "high": 1152 },
+  "light": [
+    { "kind": "orbital", "weight": 0.8, "tiltRad": [0.05, 0.5] },
+    {
+      "kind": "artificial",
+      "weight": 0.2,
+      "artificialKinds": ["axis-line", "track-sun"],
+      "dayLengthS": [14400, 172800]
+    }
+  ],
+  "reference": { "radiusM": 1.0e8, "widthM": 2.0e7, "gravityG": 1 }
+}

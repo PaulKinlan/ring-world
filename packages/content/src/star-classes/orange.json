@@ -1,0 +1,14 @@
+{
+  "$schema": "../schemas/star-class.schema.json",
+  "id": "orange",
+  "name": "Orange star",
+  "spectralType": "K",
+  "drawWeight": 0.25,
+  "temperatureK": 4500,
+  "luminositySun": [0.1, 0.6],
+  "typicalLuminositySun": 0.3,
+  "radiusSun": 0.75,
+  "colorRGB": [1.0, 0.732, 0.503],
+  "typicalDistanceM": 81938000000.0,
+  "angularRadiusRad": 0.0063679
+}

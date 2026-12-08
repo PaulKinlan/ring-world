@@ -1,0 +1,8 @@
+{
+  "$schema": "../schemas/material.schema.json",
+  "id": 3,
+  "key": "rock",
+  "name": "Rock",
+  "baseColorRGB": [0.22, 0.2, 0.19],
+  "roughness": 0.85
+}

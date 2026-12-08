@@ -1,0 +1,23 @@
+{
+  "$schema": "../schemas/ring-class.schema.json",
+  "id": "small",
+  "name": "Small ring",
+  "summary": "Halo scale. The ground curls upward within tens of kilometres; rivers and coasts visible on the arch overhead.",
+  "drawWeight": 0.15,
+  "radiusM": [2.0e6, 1.5e7],
+  "widthM": [1.5e5, 6.0e5],
+  "gravityG": [0.5, 1.5],
+  "rimWallHeightM": [2.1e5, 5.0e5],
+  "sectorSizeM": 262144,
+  "tilePool": { "low": 512, "high": 1536 },
+  "light": [
+    { "kind": "orbital", "weight": 0.6, "tiltRad": [0.05, 0.6] },
+    {
+      "kind": "artificial",
+      "weight": 0.4,
+      "artificialKinds": ["axis-line", "track-sun"],
+      "dayLengthS": [14400, 172800]
+    }
+  ],
+  "reference": { "radiusM": 5.0e6, "widthM": 3.2e5, "gravityG": 1 }
+}

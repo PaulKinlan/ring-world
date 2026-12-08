@@ -1,0 +1,8 @@
+{
+  "$schema": "../schemas/material.schema.json",
+  "id": 2,
+  "key": "grass",
+  "name": "Grass",
+  "baseColorRGB": [0.1, 0.28, 0.06],
+  "roughness": 0.8
+}

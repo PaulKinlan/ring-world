@@ -1,0 +1,8 @@
+{
+  "$schema": "../schemas/material.schema.json",
+  "id": 5,
+  "key": "foundation",
+  "name": "Foundation",
+  "baseColorRGB": [0.3, 0.32, 0.36],
+  "roughness": 0.35
+}

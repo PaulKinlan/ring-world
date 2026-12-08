@@ -1,3 +1,77 @@
 // @arcward/content: Content as data: ring classes, star classes, materials, province styles. One JSON file each, found by folder scan.
 // Public entry point. Other packages may import only from here.
-export {};
+// Adding a file to a folder adds it to the game: there is no list to edit (09).
+import type { RingClass, StarClass } from '@arcward/core';
+import {
+  type ContentIssue,
+  formatIssues,
+  type LoadedContent,
+  loadContent,
+  validateContent,
+} from './load.ts';
+import type { MaterialData, ProvinceStyleData, RingClassData, StarClassData } from './types.ts';
+
+export type {
+  ContentIssue,
+  ContentModules,
+  JsonModules,
+  LoadedContent,
+} from './load.ts';
+export { formatIssues, loadContent, validateContent } from './load.ts';
+export type {
+  ContentSet,
+  LightOption,
+  MaterialData,
+  ProvinceStyleData,
+  Range,
+  RingClassData,
+  StarClassData,
+} from './types.ts';
+
+const content: LoadedContent = loadContent({
+  ringClasses: import.meta.glob('./ring-classes/*.json', { eager: true }),
+  starClasses: import.meta.glob('./star-classes/*.json', { eager: true }),
+  materials: import.meta.glob('./materials/*.json', { eager: true }),
+  provinceStyles: import.meta.glob('./province-styles/*.json', { eager: true }),
+});
+
+/** All ring classes, sorted by id. */
+export const ringClasses: readonly RingClassData[] = content.ringClasses;
+/** All star classes, sorted by id. */
+export const starClasses: readonly StarClassData[] = content.starClasses;
+/** All terrain materials, sorted by numeric id. */
+export const materials: readonly MaterialData[] = content.materials;
+/** All province styles, sorted by id. */
+export const provinceStyles: readonly ProvinceStyleData[] = content.provinceStyles;
+
+/** Checks this package's own data. Returns an empty list when valid. */
+export function validate(): ContentIssue[] {
+  return validateContent(content);
+}
+
+/** Like validate(), but throws one error listing every problem. */
+export function assertValid(): void {
+  const issues = validate();
+  if (issues.length > 0) throw new Error(`invalid content:\n${formatIssues(issues)}`);
+}
+
+/** The ring class with this id. Throws if there is no file for it. */
+export function ringClass(id: RingClass): RingClassData {
+  const rc = ringClasses.find((r) => r.id === id);
+  if (!rc) throw new Error(`no ring class "${id}"`);
+  return rc;
+}
+
+/** The star class with this id. Throws if there is no file for it. */
+export function starClass(id: StarClass): StarClassData {
+  const sc = starClasses.find((s) => s.id === id);
+  if (!sc) throw new Error(`no star class "${id}"`);
+  return sc;
+}
+
+/** The material with this key, e.g. 'rock'. Throws if there is none. */
+export function material(key: string): MaterialData {
+  const m = materials.find((x) => x.key === key);
+  if (!m) throw new Error(`no material "${key}"`);
+  return m;
+}

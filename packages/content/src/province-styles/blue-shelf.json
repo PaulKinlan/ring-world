@@ -1,0 +1,15 @@
+{
+  "$schema": "../schemas/province-style.schema.json",
+  "id": "blue-shelf",
+  "name": "Blue shelf",
+  "concept": "assets/concepts/world-from-the-ground/stills/blue-shelf.jpg",
+  "drawWeight": 0.15,
+  "heightAmplitudeM": 1800,
+  "ridgeWeight": 0.6,
+  "terraceStepM": 0,
+  "paletteOffsets": {
+    "rock": [0.05, 0.12, 0.3],
+    "snow": [-0.05, 0.02, 0.08],
+    "water": [0.0, 0.25, 0.3]
+  }
+}

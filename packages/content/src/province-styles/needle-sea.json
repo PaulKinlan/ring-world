@@ -1,0 +1,15 @@
+{
+  "$schema": "../schemas/province-style.schema.json",
+  "id": "needle-sea",
+  "name": "Needle sea",
+  "concept": "assets/concepts/world-from-the-ground/stills/needle-sea.jpg",
+  "drawWeight": 0.15,
+  "heightAmplitudeM": 1000,
+  "ridgeWeight": 0.9,
+  "terraceStepM": 0,
+  "paletteOffsets": {
+    "water": [0.0, 0.2, 0.18],
+    "sand": [0.25, 0.25, 0.2],
+    "grass": [0.05, 0.15, 0.0]
+  }
+}
