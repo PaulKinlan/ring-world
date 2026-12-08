@@ -51,6 +51,45 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * Conservative `[0, 1]` atmospheric cover factor packed into `sky.hifi.w` (float32-rounded so CPU
+ * pipeline selection and WGSL smooth fades agree bit-for-bit). Drops smoothly to `0` in thin
+ * atmospheres, under dim stars, toward upper scale heights (well below `airM`), and approaching
+ * rim wall edges so stars never pop or disappear prematurely when scattering is too weak.
+ */
+export function computeHifiSkyStarCover(
+  insideAir: boolean,
+  skyLightF32: number,
+  density: number,
+  verticalTau: number,
+  starLuminositySun: number,
+  heightM: number,
+  airThicknessM: number,
+  absU0NormF32: number,
+): number {
+  if (!insideAir || airThicknessM <= 0) return 0;
+  const densityCover = smoothstep(0.45, 0.85, density);
+  const tauCover = smoothstep(0.06, 0.12, verticalTau);
+  const lumCover = smoothstep(0.35, 0.75, starLuminositySun);
+  const scaleHeightM = Math.max(1000, airThicknessM * 0.28);
+  const altCover = smoothstep(0.35, 0.7, Math.exp(-Math.max(0, heightM) / scaleHeightM));
+  const rimCover = 1 - smoothstep(0.96, 1.0, absU0NormF32);
+  return Math.fround(
+    clamp(skyLightF32, 0, 1) * densityCover * tauCover * lumCover * altCover * rimCover,
+  );
+}
+
+const STAR_MODE_0_COVER_F32 = Math.fround(0.85);
+const STAR_MODE_1_COVER_F32 = Math.fround(0.22);
+
+/**
+ * Picks the `HSKY_STAR_MODE` specialization strictly at points where the matching WGSL fade in
+ * `hskyStarfieldVisible` has already reached `0` (`nightFade2 = 0` at `0.22`, `dayFade1 = 0` at `0.85`).
+ */
+export function selectHifiSkyStarMode(starCoverF32: number): 0 | 1 | 2 {
+  return starCoverF32 >= STAR_MODE_0_COVER_F32 ? 0 : starCoverF32 >= STAR_MODE_1_COVER_F32 ? 1 : 2;
+}
+
 export class HifiSkyPass implements RenderPass {
   readonly name = 'hifi-sky';
   readonly order = HIFI_SKY_PASS_ORDER;
@@ -456,14 +495,6 @@ export class HifiSkyPass implements RenderPass {
     d[42] = sAuxZ;
     d[43] = sAuxW;
 
-    d[44] = res.archBrightness;
-    d[45] = airM;
-    d[46] = isVac ? 1 : 0;
-    d[47] = vTau;
-
-    packSkyLightBlock(ring, ctx.timeS, this.#lightBlock);
-    for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
-
     const ehF32 = d[1] ?? 0;
     const cCylF32 = d[3] ?? 0;
     const u0NormF32 = d[6] ?? 0;
@@ -477,13 +508,25 @@ export class HifiSkyPass implements RenderPass {
       ehF32 < airOverRF32 &&
       Math.abs(u0NormF32) <= 1 &&
       vTauF32 > 0;
-    const starMode: 0 | 1 | 2 = !insideAir
-      ? 2
-      : skyLightF32 >= 0.85
-        ? 0
-        : skyLightF32 >= 0.22
-          ? 1
-          : 2;
+    const starCover = computeHifiSkyStarCover(
+      insideAir,
+      skyLightF32,
+      ring.atmosphere.density,
+      vTau,
+      ring.star.luminositySun,
+      ctx.view.h,
+      airM,
+      Math.abs(u0NormF32),
+    );
+    d[44] = res.archBrightness;
+    d[45] = airM;
+    d[46] = isVac ? 1 : 0;
+    d[47] = starCover;
+
+    packSkyLightBlock(ring, ctx.timeS, this.#lightBlock);
+    for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
+
+    const starMode = selectHifiSkyStarMode(starCover);
     const pipeline = this.#getPipeline(device, lKind, starMode, insideAir);
     if (!pipeline) return;
 

@@ -40,7 +40,7 @@ struct HifiSkyUniforms {
   starInfo: vec4<f32>,
   // x: effAlpha, y: eclipseAmt / sunUp, z: penumbra / glareBase, w: lowWarm / duskFrac
   starAux: vec4<f32>,
-  // x: archBrightness, y: airThicknessM, z: isVacuum, w: verticalTau
+  // x: archBrightness, y: airThicknessM, z: isVacuum, w: conservative atmospheric star-cover [0, 1]
   hifi: vec4<f32>,
   fallback0: vec4<f32>,
   fallback1: vec4<f32>,
@@ -163,32 +163,49 @@ fn hskyStarLayer(dIn: vec3<f32>, scale: f32, threshold: f32, pixAng: f32, seed: 
   return tint * lum;
 }
 
-// Skips procedural star layers and galactic dust band when atmospheric in-scatter overwhelms them
-// (bright daytime sky and glowing low-sun horizon), keeping dusk, night, high-altitude, and vacuum
-// starfields intact (pass `starWeight = 1.0, skyLuma = 0.0` outside the atmosphere).
+// Smoothly fades procedural star layers and the galactic dust band to zero before either the
+// per-pixel sky-luminance early exits or the `HSKY_STAR_MODE` specialization switches
+// (`skyCover >= 0.22` for layer 2 + galactic band, `skyCover >= 0.85` for layer 1), ensuring
+// continuous transitions with zero popping across twilight, rim boundaries, altitude, and thin air.
 fn hskyStarfieldVisible(
   dir: vec3<f32>,
   pixAng: f32,
   starWeight: f32,
   skyLuma: f32,
 ) -> vec3<f32> {
-  if (HSKY_STAR_MODE == 0u || starWeight <= skyLuma * 0.12) {
+  if (HSKY_STAR_MODE == 0u) {
+    return vec3<f32>(0.0);
+  }
+  let skyCover = sky.hifi.w;
+  let dayFade1 = 1.0 - smoothstep(0.68, 0.85, skyCover);
+  let lo1 = skyLuma * 0.10;
+  let hi1 = max(skyLuma * 0.22, lo1 + 1e-5);
+  let visFade1 = smoothstep(lo1, hi1, starWeight) * dayFade1;
+  if (visFade1 <= 0.0) {
     return vec3<f32>(0.0);
   }
   let ca = sky.rotInv.x;
   let sa = sky.rotInv.y;
   let dIn = vec3<f32>(ca * dir.x - sa * dir.z, dir.y, sa * dir.x + ca * dir.z);
-  var col = hskyStarLayer(dIn, 130.0, 0.992, pixAng, 101u);
+  var col = hskyStarLayer(dIn, 130.0, 0.992, pixAng, 101u) * visFade1;
   if (HSKY_STAR_MODE >= 2u) {
-    if (starWeight > skyLuma * 0.28) {
-      col += hskyStarLayer(dIn, 270.0, 0.9955, pixAng, 313u) * 0.45;
-    }
-    if (starWeight * 0.035 > max(0.001, skyLuma * 0.015)) {
-      let galLat = abs(dot(dIn, HSKY_GAL_NORMAL));
-      if (galLat < 0.52) {
-        let band = exp(-galLat * galLat * 24.0);
-        let dust = hskyVnoise2(vec2<f32>(atan2(dIn.z, dIn.x) * 3.5, dIn.y * 5.0));
-        col += vec3<f32>(0.012, 0.015, 0.024) * band * (0.55 + 0.9 * dust);
+    let nightFade2 = 1.0 - smoothstep(0.14, 0.22, skyCover);
+    if (nightFade2 > 0.0) {
+      let lo2 = skyLuma * 0.24;
+      let hi2 = max(skyLuma * 0.42, lo2 + 1e-5);
+      let visFade2 = smoothstep(lo2, hi2, starWeight) * nightFade2;
+      if (visFade2 > 0.0) {
+        col += hskyStarLayer(dIn, 270.0, 0.9955, pixAng, 313u) * (0.45 * visFade2);
+      }
+      let galFloor = max(0.001, skyLuma * 0.015);
+      let galFade = smoothstep(galFloor, galFloor * 2.0, starWeight * 0.035) * nightFade2;
+      if (galFade > 0.0) {
+        let galLat = abs(dot(dIn, HSKY_GAL_NORMAL));
+        if (galLat < 0.52) {
+          let band = exp(-galLat * galLat * 24.0);
+          let dust = hskyVnoise2(vec2<f32>(atan2(dIn.z, dIn.x) * 3.5, dIn.y * 5.0));
+          col += vec3<f32>(0.012, 0.015, 0.024) * band * (0.55 + 0.9 * dust) * galFade;
+        }
       }
     }
   }
