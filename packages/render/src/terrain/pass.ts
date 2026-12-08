@@ -34,7 +34,8 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
-import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
+import { ShadowResources } from '../shadows/resources.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   GpuTileCache,
@@ -166,7 +167,7 @@ export function buildTerrainShaderWgsl(): string {
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     ambientAtWgsl,
-    shadowAtWgsl,
+    shadowAtWgsl(1),
     hooked,
     TERRAIN_PREPASS_WGSL,
   );
@@ -294,6 +295,7 @@ export class TerrainPass implements RenderPass {
   #preparedCoarseCount = 0;
   #bindGroupLayout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
+  #shadows: ShadowResources | null = null;
   #boundUniforms: GPUBuffer | null = null;
   #boundCacheGen = -1;
   #vertexBuffer: GPUBuffer | null = null;
@@ -540,8 +542,11 @@ export class TerrainPass implements RenderPass {
       label: 'terrain',
       code: buildTerrainShaderWgsl(),
     });
+    this.#shadows?.release();
+    const shadows = ShadowResources.acquire(device);
+    this.#shadows = shadows;
     const pipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#bindGroupLayout],
+      bindGroupLayouts: [this.#bindGroupLayout, shadows.layout],
     });
     const vertexState: GPUVertexState = {
       module,
@@ -701,8 +706,12 @@ export class TerrainPass implements RenderPass {
     vertexBuffer: GPUBuffer,
     indexBuffer: GPUBuffer,
   ): void {
+    const shadows = this.#shadows;
+    if (!shadows) return;
+    shadows.flush();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
+    pass.setBindGroup(1, shadows.bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
     const fineCount = this.#preparedFineCount;
     const coarseCount = this.#preparedCoarseCount;
@@ -942,6 +951,8 @@ export class TerrainPass implements RenderPass {
     this.#preparedCoarseCount = 0;
     this.#bindGroupLayout = null;
     this.#bindGroup = null;
+    this.#shadows?.release();
+    this.#shadows = null;
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;
     this.#device = null;
@@ -1011,24 +1022,21 @@ export class TerrainPass implements RenderPass {
   #lookupTileHeightBounds(level: number, ts: number, tu: number): readonly [number, number] | null {
     const cache = this.#cache;
     if (!cache) return null;
-    const probe = this.#probeKey;
+    const pool = cache.pool;
+    const ringKey = this.#ringKey;
     let curLevel = level;
     let curTs = ts;
     let curTu = tu;
     while (curLevel < TILE_LEVELS) {
-      probe.level = curLevel;
-      probe.ts = curTs;
-      probe.tu = curTu;
-      const slot = cache.pool.get(probe, this.#ringKey);
-      if (slot) {
+      if (pool.getKnownHeightBoundsByCoords(curLevel, curTs, curTu, ringKey, this.#boundsScratch)) {
         // Exact tile uses true minH/maxH; coarser ancestor adds a conservative margin for
         // finer omitted octaves (at most 5% of ancestor edge + 128 m).
         const margin = curLevel === level ? 0 : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
         this.#boundsScratch[0] =
           this.#suppressFlatWaterBeforeM > 0
-            ? slot.minH - margin
-            : Math.max(WATER_LEVEL_M, slot.minH - margin);
-        this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, slot.maxH + margin);
+            ? this.#boundsScratch[0] - margin
+            : Math.max(WATER_LEVEL_M, this.#boundsScratch[0] - margin);
+        this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, this.#boundsScratch[1] + margin);
         return this.#boundsScratch;
       }
       curLevel++;

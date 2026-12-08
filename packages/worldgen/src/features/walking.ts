@@ -1,0 +1,346 @@
+// Walking-scale notable feature grid (`~256 m` cells computed on demand, design 20).
+// Evaluates only the cells overlapping `(pos, radiusM)` with bounded per-RingContext caching
+// and combines them with sector-scale landmarks inside `radiusM`.
+import { FEATURE_KIND_IDS, type Feature, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { clamp } from '@arcward/detmath';
+import { sectorSizeM } from '@arcward/ringspec';
+import { deriveSeed, hash2, seed32 } from '@arcward/rng';
+import type { RingContext } from '../context/ring-context.ts';
+import { groundAndWaterAt } from '../terrain/layers.ts';
+import { emptyWaterInfo } from '../water/carve/valley.ts';
+import {
+  analyseStencil,
+  baseHeightAtAbs,
+  computeNameSeed,
+  makeNormPos,
+  posToAbsS,
+  probeStandableAbs,
+  SECTOR_ID_OFFSET,
+  type StandableProbe,
+  shortestDeltaS,
+  snapToStandableNear,
+  WALK_CELL_M,
+  WALK_ROW_STRIDE,
+} from './probe.ts';
+import { sectorBoundsFor, sectorFeatures } from './sector.ts';
+
+const WALK_SCORE_FLOOR = 0.08;
+const WALK_SPAN_M = 64;
+const WALK_OCTAVES = 5;
+const WALK_CACHE_LIMIT = 4096;
+const DEEP_SEA_SKIP_M = -140;
+const INV_4096 = 1 / 4096;
+
+interface WalkSeeds {
+  readonly anchorSeed: number;
+  readonly nameSeed: number;
+}
+
+interface WalkCache {
+  readonly seeds: WalkSeeds;
+  readonly cellsAroundS: number;
+  readonly sectorCountS: number;
+  readonly sectorSizeM: number;
+  readonly cells: Map<number | string, Feature | null>;
+}
+
+const walkCaches = new WeakMap<RingContext, WalkCache>();
+const walkWaterScratch = emptyWaterInfo();
+
+function getWalkCache(ctx: RingContext): WalkCache {
+  let entry = walkCaches.get(ctx);
+  if (!entry) {
+    const featSeed64 = deriveSeed(ctx.spec.seed, 'features', 'walking');
+    const S = sectorSizeM(ctx.spec);
+    entry = {
+      seeds: {
+        anchorSeed: seed32(deriveSeed(featSeed64, 'anchor')),
+        nameSeed: seed32(deriveSeed(featSeed64, 'name')),
+      },
+      cellsAroundS: Math.round(ctx.spec.circumferenceM / WALK_CELL_M),
+      sectorCountS: Math.ceil(ctx.spec.circumferenceM / S),
+      sectorSizeM: S,
+      cells: new Map(),
+    };
+    walkCaches.set(ctx, entry);
+  }
+  return entry;
+}
+
+function walkCacheKey(cache: WalkCache, wx: number, cy: number): number | string {
+  // Exact packed positive safe integer up to |cy| < 1e6 even on great rings (3.75e9 cells/row).
+  if (cy >= -1_000_000 && cy < 1_000_000 && cache.cellsAroundS <= 4_294_967_296) {
+    return (cy + 1_000_000) * cache.cellsAroundS + wx;
+  }
+  return `${wx}:${cy}`;
+}
+
+function walkingFeatureId(
+  ctx: RingContext,
+  cache: WalkCache,
+  wx: number,
+  cy: number,
+  absS: number,
+  u: number,
+): number {
+  const S = cache.sectorSizeM;
+  const secI = floorMod(Math.floor(absS / S), cache.sectorCountS);
+  let secJ = Math.round(u / S);
+  if (secJ === 0) secJ = 0; // avoid -0
+  const bounds = sectorBoundsFor(ctx.spec, secI, secJ);
+  const baseCs = Math.floor(bounds.sStart / WALK_CELL_M);
+  const baseCu = Math.floor(bounds.uStart / WALK_CELL_M);
+  const localCs = Math.max(0, wx - baseCs);
+  const localCu = Math.max(0, cy - baseCu);
+  return SECTOR_ID_OFFSET + localCu * WALK_ROW_STRIDE + localCs;
+}
+
+function pickCellCandidate(
+  ctx: RingContext,
+  cache: WalkCache,
+  wx: number,
+  cy: number,
+  sStart: number,
+  uLo: number,
+  uHi: number,
+): StandableProbe | null {
+  const h = hash2(cache.seeds.anchorSeed, wx, cy);
+  const jx = 0.25 + (h & 0xfff) * INV_4096 * 0.5;
+  const jy = 0.25 + ((h >>> 12) & 0xfff) * INV_4096 * 0.5;
+  const uStart = cy * WALK_CELL_M;
+
+  const s0 = sStart + jx * WALK_CELL_M;
+  const u0 = clamp(uStart + jy * WALK_CELL_M, uLo, uHi);
+  const direct = probeStandableAbs(ctx, s0, u0);
+  if (direct) return direct;
+
+  // Quick check if primary point sits over deep abyss far from shore/rim.
+  const n0 = makeNormPos(ctx, s0, u0, 0);
+  const hCenter = groundAndWaterAt(ctx, n0.ts0, n0.s, n0.u, walkWaterScratch);
+  if (hCenter <= DEEP_SEA_SKIP_M && Math.abs(u0) < ctx.halfWidthM * 0.85) {
+    return null;
+  }
+
+  // Deterministic quadrant fallback inside the same 256 m cell for coastlines and steep ridges.
+  const altOffsets = [
+    [0.18, 0.18],
+    [0.82, 0.18],
+    [0.18, 0.82],
+    [0.82, 0.82],
+  ] as const;
+  const sSafeMin = sStart + 1;
+  const sSafeMax = sStart + WALK_CELL_M - 1;
+  for (let k = 0; k < altOffsets.length; k++) {
+    const off = altOffsets[k] as readonly [number, number];
+    const as = sStart + off[0] * WALK_CELL_M;
+    const au = clamp(uStart + off[1] * WALK_CELL_M, uLo, uHi);
+    const hit = snapToStandableNear(ctx, as, au, sSafeMin, sSafeMax, uLo, uHi, 18);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function getWalkCellFeature(
+  ctx: RingContext,
+  cache: WalkCache,
+  wx: number,
+  cy: number,
+): Feature | null {
+  const key = walkCacheKey(cache, wx, cy);
+  const existing = cache.cells.get(key);
+  if (existing !== undefined) return existing;
+
+  const halfSafe = ctx.halfWidthM - 2;
+  const cellUMin = cy * WALK_CELL_M;
+  const cellUMax = (cy + 1) * WALK_CELL_M;
+  if (cellUMax <= -halfSafe || cellUMin >= halfSafe) {
+    return null;
+  }
+  const uLo = Math.max(cellUMin + 1, -halfSafe);
+  const uHi = Math.min(cellUMax - 1, halfSafe);
+  if (uHi <= uLo) return null;
+
+  const sStart = wx * WALK_CELL_M;
+  const probe = pickCellCandidate(ctx, cache, wx, cy, sStart, uLo, uHi);
+  if (!probe) {
+    storeWalkCell(cache, key, null);
+    return null;
+  }
+
+  const ps = probe.absS;
+  const pu = probe.pos.u;
+  const hE = baseHeightAtAbs(ctx, ps + WALK_SPAN_M, pu, WALK_OCTAVES);
+  const hW = baseHeightAtAbs(ctx, ps - WALK_SPAN_M, pu, WALK_OCTAVES);
+  const hN = baseHeightAtAbs(ctx, ps, pu + WALK_SPAN_M, WALK_OCTAVES);
+  const hS = baseHeightAtAbs(ctx, ps, pu - WALK_SPAN_M, WALK_OCTAVES);
+  const hNE = baseHeightAtAbs(ctx, ps + WALK_SPAN_M, pu + WALK_SPAN_M, WALK_OCTAVES);
+  const hNW = baseHeightAtAbs(ctx, ps - WALK_SPAN_M, pu + WALK_SPAN_M, WALK_OCTAVES);
+  const hSE = baseHeightAtAbs(ctx, ps + WALK_SPAN_M, pu - WALK_SPAN_M, WALK_OCTAVES);
+  const hSW = baseHeightAtAbs(ctx, ps - WALK_SPAN_M, pu - WALK_SPAN_M, WALK_OCTAVES);
+
+  const analysis = analyseStencil(
+    ctx,
+    probe,
+    hE,
+    hW,
+    hN,
+    hS,
+    hNE,
+    hNW,
+    hSE,
+    hSW,
+    WALK_SPAN_M,
+    36,
+    false,
+  );
+  if (analysis.baseScore < WALK_SCORE_FLOOR) {
+    storeWalkCell(cache, key, null);
+    return null;
+  }
+
+  const id = walkingFeatureId(ctx, cache, wx, cy, ps, pu);
+  const sizeM = Math.round(clamp(22 + analysis.baseScore * 28, 20, 52));
+  const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS[analysis.kind]);
+
+  const feature: Feature = {
+    id,
+    kind: analysis.kind,
+    pos: probe.pos,
+    score: analysis.baseScore,
+    sizeM,
+    nameSeed,
+  };
+  storeWalkCell(cache, key, feature);
+  return feature;
+}
+
+function storeWalkCell(cache: WalkCache, key: number | string, value: Feature | null): void {
+  if (cache.cells.size >= WALK_CACHE_LIMIT) {
+    const firstKey = cache.cells.keys().next().value;
+    if (firstKey !== undefined) cache.cells.delete(firstKey);
+  }
+  cache.cells.set(key, value);
+}
+
+function cellMinDistSq(absS: number, u: number, cs: number, cy: number): number {
+  const s0 = cs * WALK_CELL_M;
+  const s1 = s0 + WALK_CELL_M;
+  const u0 = cy * WALK_CELL_M;
+  const u1 = u0 + WALK_CELL_M;
+  const ds = absS < s0 ? s0 - absS : absS > s1 ? absS - s1 : 0;
+  const du = u < u0 ? u0 - u : u > u1 ? u - u1 : 0;
+  return ds * ds + du * du;
+}
+
+/**
+ * Return all notable features (sector-scale landmarks and walking-scale cells) within
+ * horizontal distance `radiusM` of `pos`, sorted best-first by `score`.
+ */
+export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): Feature[] {
+  if (!Number.isFinite(radiusM) || radiusM < 0) {
+    throw new RangeError(`featuresNear: radiusM (${radiusM}) must be finite and >= 0`);
+  }
+  const cache = getWalkCache(ctx);
+  const C = ctx.spec.circumferenceM;
+  const absPos = posToAbsS(makeNormPos(ctx, pos.ts0 * TILE_BASE_M + pos.s, pos.u, pos.h));
+  const u = pos.u;
+  const rSq = radiusM * radiusM;
+
+  const results: Feature[] = [];
+  const seenSectorRefs = new Set<string>();
+
+  // 1. Sector-scale features from sector(s) overlapping [pos - radiusM, pos + radiusM],
+  // splitting at actual circumference boundaries [0, C) so shorter remainder sectors still bridge to sector 0.
+  const S = cache.sectorSizeM;
+  const secCountS = cache.sectorCountS;
+  const minRawS = absPos - radiusM;
+  const maxRawS = absPos + radiusM;
+  const secISet = new Set<number>();
+  const addClampedSectors = (s0: number, s1: number): void => {
+    const a = Math.max(0, Math.floor(s0 / S));
+    const b = Math.min(secCountS - 1, Math.floor(s1 / S));
+    for (let si = a; si <= b; si++) secISet.add(si);
+  };
+  if (radiusM * 2 >= C) {
+    for (let si = 0; si < secCountS; si++) secISet.add(si);
+  } else if (minRawS < 0) {
+    addClampedSectors(minRawS + C, C - 1e-6);
+    addClampedSectors(0, maxRawS);
+  } else if (maxRawS >= C) {
+    addClampedSectors(minRawS, C - 1e-6);
+    addClampedSectors(0, maxRawS - C);
+  } else {
+    addClampedSectors(minRawS, maxRawS);
+  }
+
+  const maxSecJ = Math.max(0, Math.ceil(ctx.spec.widthM / (2 * S) + 0.5) - 1);
+  const minSecJ = Math.max(
+    -maxSecJ,
+    Math.round(clamp(u - radiusM, -ctx.halfWidthM, ctx.halfWidthM) / S),
+  );
+  const hiSecJ = Math.min(
+    maxSecJ,
+    Math.round(clamp(u + radiusM, -ctx.halfWidthM, ctx.halfWidthM) / S),
+  );
+
+  for (const si of secISet) {
+    for (let sj = minSecJ; sj <= hiSecJ; sj++) {
+      const sec = sectorFeatures(ctx, si, sj);
+      for (let k = 0; k < sec.features.length; k++) {
+        const f = sec.features[k] as Feature;
+        const fAbsS = f.pos.ts0 * TILE_BASE_M + f.pos.s;
+        const ds = shortestDeltaS(absPos, fAbsS, C);
+        const du = f.pos.u - u;
+        if (ds * ds + du * du <= rSq + 1e-6) {
+          const refKey = `${si}/${sj}/${f.id}`;
+          if (!seenSectorRefs.has(refKey)) {
+            seenSectorRefs.add(refKey);
+            results.push(f);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Walking-scale grid cells overlapping the search disk (dedupe by wrapped ring cell key `(wx, cy)`).
+  const cellsAround = cache.cellsAroundS;
+  const maxSpanCs = Math.ceil(radiusM / WALK_CELL_M);
+  let minCs: number;
+  let maxCs: number;
+  if (maxSpanCs * 2 + 1 >= cellsAround) {
+    minCs = 0;
+    maxCs = cellsAround - 1;
+  } else {
+    minCs = Math.floor((absPos - radiusM) / WALK_CELL_M);
+    maxCs = Math.floor((absPos + radiusM) / WALK_CELL_M);
+  }
+  const minBoundCu = Math.floor((-ctx.halfWidthM + 2) / WALK_CELL_M);
+  const maxBoundCu = Math.floor((ctx.halfWidthM - 2) / WALK_CELL_M);
+  const minCu = Math.max(minBoundCu, Math.floor((u - radiusM) / WALK_CELL_M));
+  const maxCu = Math.min(maxBoundCu, Math.floor((u + radiusM) / WALK_CELL_M));
+  const seenWalkKeys = new Set<number | string>();
+
+  for (let cy = minCu; cy <= maxCu; cy++) {
+    for (let cs = minCs; cs <= maxCs; cs++) {
+      if (maxSpanCs * 2 + 1 < cellsAround && cellMinDistSq(absPos, u, cs, cy) > rSq) continue;
+      const wx = floorMod(cs, cellsAround);
+      const cellKey = walkCacheKey(cache, wx, cy);
+      if (seenWalkKeys.has(cellKey)) continue;
+      seenWalkKeys.add(cellKey);
+      const feat = getWalkCellFeature(ctx, cache, wx, cy);
+      if (!feat) continue;
+      const fAbsS = feat.pos.ts0 * TILE_BASE_M + feat.pos.s;
+      const ds = shortestDeltaS(absPos, fAbsS, C);
+      const du = feat.pos.u - u;
+      if (ds * ds + du * du <= rSq + 1e-6) {
+        results.push(feat);
+      }
+    }
+  }
+
+  results.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.id - b.id;
+  });
+  return results;
+}

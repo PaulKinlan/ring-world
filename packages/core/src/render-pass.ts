@@ -43,7 +43,7 @@ export const PASS_ORDER = {
   /** Cascaded shadow maps. */
   shadows: 50,
   sky: 100,
-  /** Depth, `normalRoughness`, `motion` and `waterSurface`; nothing is lit yet. */
+  /** Depth, `normalRoughness`, `motion`, `waterDepth` and `waterSurface`; nothing is lit yet. */
   prepass: 150,
   /** Ambient occlusion from the prepass, into `ambient`. */
   ambient: 160,
@@ -69,8 +69,11 @@ export const PASS_ORDER = {
  * - `opaque`: colour 0 is `normalRoughness`, colour 1 is `motion`; depth is written
  *   (depth32float, reversed Z, compare 'greater'). The lit pass then draws the same
  *   geometry with depth compare 'equal'.
- * - `waterSurface`: colour 0 is `waterSurface`; depth is tested against the opaque
- *   depth ('greater') and not written, so the lit passes and refraction still see the bed.
+ * - `waterSurface`: colour 0 is `waterDepth` (`r32float`, reversed-Z clip depth, cleared
+ *   to 0) and colour 1 is `waterSurface` (`rgba8unorm`, octahedral normal, roughness/foam,
+ *   water kind/flags, cleared to 0); depth is tested against the opaque depth ('greater',
+ *   `depthReadOnly: true`) and not written, so the lit passes and refraction still see the
+ *   bed (decision 2026-12-08-water-surface-depth-precision, #349).
  */
 export type PrepassKind = 'opaque' | 'waterSurface';
 

@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest';
+import { type AmbienceParams, emptyAmbienceParams, ringSeedToAudioSeed } from './params.ts';
+import { AmbienceVoice } from './voice.ts';
+
+const RATE = 48_000;
+const BLOCK = 128;
+
+function renderBlocks(
+  voice: AmbienceVoice,
+  blocks: number,
+  heightM: number,
+  speedMps: number,
+  params: Readonly<AmbienceParams>,
+): { left: Float32Array; right: Float32Array } {
+  const total = blocks * BLOCK;
+  const left = new Float32Array(total);
+  const right = new Float32Array(total);
+  const bl = new Float32Array(BLOCK);
+  const br = new Float32Array(BLOCK);
+  for (let b = 0; b < blocks; b++) {
+    voice.render(bl, br, BLOCK, heightM, speedMps, params);
+    left.set(bl, b * BLOCK);
+    right.set(br, b * BLOCK);
+  }
+  return { left, right };
+}
+
+function rms(buf: Float32Array, start = 0): number {
+  let sum = 0;
+  const count = buf.length - start;
+  for (let i = start; i < buf.length; i++) {
+    const v = buf[i] ?? 0;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / Math.max(1, count));
+}
+
+/** High-frequency energy ratio estimated via first-difference RMS divided by signal RMS. */
+function brightness(buf: Float32Array, start = 0): number {
+  let diffSum = 0;
+  const count = buf.length - start - 1;
+  for (let i = start + 1; i < buf.length; i++) {
+    const d = (buf[i] ?? 0) - (buf[i - 1] ?? 0);
+    diffSum += d * d;
+  }
+  return Math.sqrt(diffSum / Math.max(1, count)) / Math.max(rms(buf, start), 1e-9);
+}
+
+/** Coefficient of variation of 100 ms window RMS values (measures wave-lap pulsing). */
+function envelopeCv(buf: Float32Array, start = 0): number {
+  const win = Math.floor(RATE * 0.1);
+  const vals: number[] = [];
+  for (let i = start; i + win <= buf.length; i += win) {
+    vals.push(rms(buf.subarray(i, i + win)));
+  }
+  const mean = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
+  const variance = vals.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, vals.length);
+  return Math.sqrt(variance) / Math.max(mean, 1e-9);
+}
+
+describe('AmbienceVoice', () => {
+  it('monotonically reduces wind level and brightness as shelter increases from 0 to 1', () => {
+    const levels: number[] = [];
+    const bright: number[] = [];
+    for (const shelter of [0, 0.5, 1]) {
+      const p = emptyAmbienceParams();
+      p.shelter = shelter;
+      const v = new AmbienceVoice(RATE, 0x12345678, p);
+      const { left } = renderBlocks(v, 360, 400, 20, p);
+      const tail = Math.floor(left.length * 0.35);
+      levels.push(rms(left, tail));
+      bright.push(brightness(left, tail));
+    }
+    expect(levels[0]).toBeGreaterThan(levels[1] ?? 0);
+    expect(levels[1]).toBeGreaterThan(levels[2] ?? 0);
+    expect(bright[0]).toBeGreaterThan(bright[1] ?? 0);
+    expect(bright[1]).toBeGreaterThan(bright[2] ?? 0);
+  });
+
+  it('strongly muffles brightness when submerged', () => {
+    const dryP = emptyAmbienceParams();
+    dryP.waterProximity = 0.6;
+    dryP.waterFlow = 0.8;
+    const wetP = { ...dryP, submerged: 1 };
+    const dry = renderBlocks(new AmbienceVoice(RATE, 42, dryP), 320, 10, 12, dryP).left;
+    const wet = renderBlocks(new AmbienceVoice(RATE, 42, wetP), 320, 10, 12, wetP).left;
+    const tail = Math.floor(dry.length * 0.4);
+    expect(brightness(wet, tail)).toBeLessThan(brightness(dry, tail) * 0.35);
+  });
+
+  it('scales water from exact silence at proximity 0, shifts lap variance with flow, and honors pan and mono', () => {
+    const silentP = emptyAmbienceParams();
+    silentP.windGain = 0;
+    silentP.waterProximity = 0;
+    const silent = renderBlocks(new AmbienceVoice(RATE, 7, silentP), 80, 0, 0, silentP);
+    expect(rms(silent.left)).toBe(0);
+    expect(rms(silent.right)).toBe(0);
+
+    const lapP = { ...silentP, waterProximity: 1, waterFlow: 0 };
+    const rushP = { ...silentP, waterProximity: 1, waterFlow: 1 };
+    const lap = renderBlocks(new AmbienceVoice(RATE, 7, lapP), 3_000, 0, 0, lapP).left;
+    const rush = renderBlocks(new AmbienceVoice(RATE, 7, rushP), 3_000, 0, 0, rushP).left;
+    const tail = RATE;
+    expect(rms(lap, tail)).toBeGreaterThan(0.01);
+    expect(brightness(rush, tail)).toBeGreaterThan(brightness(lap, tail) * 1.3);
+    expect(envelopeCv(lap, tail)).toBeGreaterThan(envelopeCv(rush, tail) * 1.8);
+
+    const panP = { ...rushP, waterPan: -1 };
+    const panned = renderBlocks(new AmbienceVoice(RATE, 9, panP), 240, 0, 0, panP);
+    expect(rms(panned.left, 4096)).toBeGreaterThan(rms(panned.right, 4096) * 20);
+
+    const monoP = { ...panP, mono: true };
+    const mono = renderBlocks(new AmbienceVoice(RATE, 9, monoP), 240, 0, 0, monoP);
+    let maxLrDiff = 0;
+    for (let i = 0; i < mono.left.length; i++) {
+      maxLrDiff = Math.max(maxLrDiff, Math.abs((mono.left[i] ?? 0) - (mono.right[i] ?? 0)));
+    }
+    expect(maxLrDiff).toBe(0);
+  });
+
+  it('is silent in vacuum, deterministic per ring seed, distinct across seeds, and stays finite under abrupt jumps', () => {
+    const vacP = emptyAmbienceParams();
+    vacP.airDensity = 0;
+    vacP.waterProximity = 1;
+    const vac = renderBlocks(new AmbienceVoice(RATE, 1, vacP), 80, 500, 40, vacP);
+    expect(rms(vac.left)).toBe(0);
+
+    const p = emptyAmbienceParams();
+    const sA = ringSeedToAudioSeed(0x4152435741524401n);
+    const sB = ringSeedToAudioSeed(0x4152435741524402n);
+    const a1 = renderBlocks(new AmbienceVoice(RATE, sA, p), 60, 200, 10, p).left;
+    const a2 = renderBlocks(new AmbienceVoice(RATE, sA, p), 60, 200, 10, p).left;
+    const b1 = renderBlocks(new AmbienceVoice(RATE, sB, p), 60, 200, 10, p).left;
+    expect(a1).toEqual(a2);
+    expect(a1).not.toEqual(b1);
+
+    const voice = new AmbienceVoice(RATE, sA, p);
+    const l = new Float32Array(BLOCK);
+    const r = new Float32Array(BLOCK);
+    const extremes: AmbienceParams[] = [
+      p,
+      {
+        ...p,
+        shelter: 1,
+        submerged: 1,
+        waterProximity: 1,
+        waterFlow: 1,
+        waterPan: 1,
+        windGain: 2,
+        waterGain: 2,
+      },
+      { ...p, airDensity: Number.NaN, waterPan: Number.POSITIVE_INFINITY, mono: true },
+      { ...p, airDensity: 0, waterProximity: 0 },
+    ];
+    for (let step = 0; step < 80; step++) {
+      const cur = extremes[step % extremes.length] ?? p;
+      voice.render(l, r, BLOCK, step % 2 === 0 ? 0 : 40_000, step % 3 === 0 ? 0 : 120, cur);
+      for (let i = 0; i < BLOCK; i++) {
+        const lv = l[i] ?? Number.NaN;
+        const rv = r[i] ?? Number.NaN;
+        expect(Number.isFinite(lv) && lv >= -1 && lv <= 1).toBe(true);
+        expect(Number.isFinite(rv) && rv >= -1 && rv <= 1).toBe(true);
+      }
+    }
+  });
+
+  it('renders a 128-frame stereo quantum well within 10x the 0.15 ms real-time budget', () => {
+    const p = emptyAmbienceParams();
+    p.waterProximity = 0.7;
+    p.waterFlow = 0.4;
+    const voice = new AmbienceVoice(RATE, 0x9e3779b9, p);
+    const l = new Float32Array(BLOCK);
+    const r = new Float32Array(BLOCK);
+    for (let i = 0; i < 200; i++) voice.render(l, r, BLOCK, 600, 18, p);
+    const batches = 11;
+    const blocksPerBatch = 1000;
+    const perBlockMs: number[] = [];
+    for (let b = 0; b < batches; b++) {
+      const t0 = performance.now();
+      for (let i = 0; i < blocksPerBatch; i++) voice.render(l, r, BLOCK, 600, 18, p);
+      perBlockMs.push((performance.now() - t0) / blocksPerBatch);
+    }
+    perBlockMs.sort((a, b) => a - b);
+    const medianMs = perBlockMs[Math.floor(batches / 2)] ?? 0;
+    // Real budget: 0.15 ms per 128-frame stereo quantum at 48 kHz (2.67 ms deadline);
+    // test fails only at 10x (AGENTS.md rule 9) to avoid shared-CI wall-clock flakes.
+    console.log(`AmbienceVoice.render 128-frame stereo median: ${medianMs.toFixed(5)} ms`);
+    expect(medianMs).toBeLessThan(0.15 * 10);
+  });
+});
