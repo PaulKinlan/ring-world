@@ -1,8 +1,9 @@
 // High-fidelity water render pass at PASS_ORDER.water = 280 (`?flags=render-water`,
 // docs/tasks/render-water.md, docs/design/35-water.md).
-// - `prepass(ctx, pass)` (`prepassKind = 'waterSurface'`) writes non-overflowing log-encoded
-//   view depth (`log2(1 + distM)`), octahedral local normal, and water-kind flags into
-//   `waterSurface` (`rgba16float`) using a read-only reversed-Z depth test (`'greater'`).
+// - `prepass(ctx, pass)` (`prepassKind = 'waterSurface'`) writes full-precision reversed-Z
+//   clip depth (`in.pos.z`) into `waterDepth` (`r32float`, colour 0) and octahedral local
+//   normal, base roughness, and water-kind flags into `waterSurface` (`rgba8unorm`, colour 1)
+//   using a read-only reversed-Z depth test (`'greater'`). (#349)
 // - `encode(ctx)` renders only resident wet tiles reusing `buildTerrainGridMesh(TILE_QUADS)`
 //   (dry tiles produce zero GPU uploads or draws).
 // - Hero tier: 5 Gerstner waves, two-phase flow-mapped ripples, `sceneCopy` refraction with
@@ -491,7 +492,10 @@ export class WaterPass implements RenderPass {
         fragment: {
           module: waterMod,
           entryPoint: 'fsPrepass',
-          targets: [{ format: RENDER_TARGETS.waterSurface.format }],
+          targets: [
+            { format: RENDER_TARGETS.waterDepth.format },
+            { format: RENDER_TARGETS.waterSurface.format },
+          ],
         },
         primitive,
         depthStencil: {

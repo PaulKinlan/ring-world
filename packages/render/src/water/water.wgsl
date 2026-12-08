@@ -97,10 +97,6 @@ fn waveKindScaleW(kindId: u32) -> f32 {
   return 0.0;
 }
 
-fn encodeCoarseWaterDepth(viewDistM: f32) -> f32 {
-  return log2(1.0 + max(0.0, viewDistM));
-}
-
 fn hash2w(p: vec2<f32>) -> f32 {
   let q = fract(p * vec2<f32>(0.1031, 0.1030));
   let r = q + dot(q, q.yx + 33.33);
@@ -302,9 +298,17 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   return vec4<f32>(worldN, rSample.x);
 }
 
-// Depth-tested read-only prepass output into `waterSurface` (rgba16float, #349 log depth).
+struct WaterPrepassOut {
+  @location(0) waterDepth: f32,
+  @location(1) waterSurface: vec4<f32>,
+};
+
+// Depth-tested read-only prepass output matching #349 split targets (decision
+// 2026-12-08-water-surface-depth-precision): colour 0 is reversed-Z clip depth (`r32float`,
+// 0 where dry); colour 1 is `rgba8unorm` (`.rg` = octahedral normal, `.b` = base roughness,
+// `.a` = encoded water kind/flags, 0 where dry).
 @fragment
-fn fsPrepass(in: VOut) -> @location(0) vec4<f32> {
+fn fsPrepass(in: VOut) -> WaterPrepassOut {
   if (in.flowDepthCov.w <= 0.02 || in.flowDepthCov.z <= 0.0) {
     discard;
   }
@@ -315,7 +319,14 @@ fn fsPrepass(in: VOut) -> @location(0) vec4<f32> {
   }
   let detail = evaluateSurfaceDetail(in, distM);
   let kindByte = max(1.0, round(in.surfaceInfo.y));
-  return vec4<f32>(encodeCoarseWaterDepth(distM), octEncode(detail.xyz), (kindByte + 0.5) / 16.0);
+  var out: WaterPrepassOut;
+  out.waterDepth = in.pos.z;
+  out.waterSurface = vec4<f32>(
+    octEncode(detail.xyz),
+    clamp(water.absorptionAndRoughness.w, 0.0, 1.0),
+    (kindByte + 0.5) / 16.0,
+  );
+  return out;
 }
 
 @fragment

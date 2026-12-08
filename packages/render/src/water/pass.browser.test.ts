@@ -1,8 +1,9 @@
 // Browser WebGPU tests for WaterPass (docs/tasks/render-water.md, #323):
 // - Pass discovery strictly behind `?flags=render-water` at PASS_ORDER.water = 280.
 // - Compiles `water.wgsl` (`vs`, `fs`, `fsPrepass`) and underwater overlay shader with 0 errors.
-// - Prepass (`prepassKind = 'waterSurface'`) writes non-zero bounded log depth + kind flag on wet
-//   pixels without writing depth.
+// - Prepass (`prepassKind = 'waterSurface'`) writes reversed-Z clip depth (`r32float`, colour 0)
+//   and octahedral normal / roughness / kind flags (`rgba8unorm`, colour 1) on wet pixels
+//   without writing scene depth (#349).
 // - Renders synthetic `river-bend` and `mirror-lake` cleanly on both `laptop` (low) and `hero`
 //   (high, with `sceneCopy` refraction), plus visible underwater tint shift when submerged.
 // - Verifies zero visual diff when the `render-water` flag is absent.
@@ -61,6 +62,8 @@ describe('WaterPass (WebGPU)', () => {
     water.setAnimationTime(2.5);
 
     let prepassInvoked = false;
+    let gpuDevice: GPUDevice | null = null;
+    let waterDepthTex: GPUTexture | null = null;
     let waterSurfaceTex: GPUTexture | null = null;
     const prepassHarness: PassEntry = {
       id: 'prepass-test',
@@ -69,18 +72,33 @@ describe('WaterPass (WebGPU)', () => {
           name: 'prepass-test',
           order: PASS_ORDER.prepass,
           init: async (device) => {
+            gpuDevice = device;
+            waterDepthTex = device.createTexture({
+              size: { width: 128, height: 72 },
+              format: RENDER_TARGETS.waterDepth.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+            });
             waterSurfaceTex = device.createTexture({
               size: { width: 128, height: 72 },
               format: RENDER_TARGETS.waterSurface.format,
               usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
             });
-            cleanups.push(() => waterSurfaceTex?.destroy());
+            cleanups.push(() => {
+              waterDepthTex?.destroy();
+              waterSurfaceTex?.destroy();
+            });
           },
           setRing: () => {},
           encode: (ctx) => {
-            if (!waterSurfaceTex) return;
+            if (!waterDepthTex || !waterSurfaceTex) return;
             const pass = ctx.encoder.beginRenderPass({
               colorAttachments: [
+                {
+                  view: waterDepthTex.createView(),
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
                 {
                   view: waterSurfaceTex.createView(),
                   clearValue: { r: 0, g: 0, b: 0, a: 0 },
@@ -140,6 +158,57 @@ describe('WaterPass (WebGPU)', () => {
     const heroRiverShot = (await captureFrame(r)).rgba;
     expect(prepassInvoked).toBe(true);
     expect(water.stats.drawnTiles).toBeGreaterThan(0);
+
+    // Read back dual #349 prepass attachments (r32float waterDepth + rgba8unorm waterSurface).
+    expect(gpuDevice).not.toBeNull();
+    expect(waterDepthTex).not.toBeNull();
+    expect(waterSurfaceTex).not.toBeNull();
+    if (gpuDevice && waterDepthTex && waterSurfaceTex) {
+      const dev = gpuDevice as GPUDevice;
+      const bpr = 128 * 4; // 512, already 256-byte aligned
+      const byteSize = bpr * 72;
+      const wdBuf = dev.createBuffer({
+        size: byteSize,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const wsBuf = dev.createBuffer({
+        size: byteSize,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      try {
+        const enc = dev.createCommandEncoder();
+        enc.copyTextureToBuffer(
+          { texture: waterDepthTex },
+          { buffer: wdBuf, bytesPerRow: bpr },
+          { width: 128, height: 72 },
+        );
+        enc.copyTextureToBuffer(
+          { texture: waterSurfaceTex },
+          { buffer: wsBuf, bytesPerRow: bpr },
+          { width: 128, height: 72 },
+        );
+        dev.queue.submit([enc.finish()]);
+        await Promise.all([wdBuf.mapAsync(GPUMapMode.READ), wsBuf.mapAsync(GPUMapMode.READ)]);
+        const wd = new Float32Array(wdBuf.getMappedRange());
+        const ws = new Uint8Array(wsBuf.getMappedRange());
+        let wetDepth = 0;
+        let wetSurf = 0;
+        for (let i = 0; i < 128 * 72; i++) {
+          const d = wd[i] ?? 0;
+          const a = ws[i * 4 + 3] ?? 0;
+          if (d > 0) {
+            expect(d).toBeLessThanOrEqual(1);
+            wetDepth++;
+          }
+          if (a > 0) wetSurf++;
+        }
+        expect(wetDepth).toBeGreaterThan(250);
+        expect(wetSurf).toBe(wetDepth);
+      } finally {
+        wdBuf.destroy();
+        wsBuf.destroy();
+      }
+    }
 
     let changed = 0;
     for (let i = 0; i < heroRiverShot.length; i += 4) {
