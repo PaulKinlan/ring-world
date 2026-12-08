@@ -4,7 +4,8 @@
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
-import type { System, TickInput, ViewMode, World } from '../core/types.ts';
+import { discretePressCount } from '../core/input.ts';
+import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, setMode, teleport } from '../core/world.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
 import { sharedRingContext } from '../water/state.ts';
@@ -56,10 +57,6 @@ export function defaultGroundForRing(ring: RingSpec): Ground {
   return g;
 }
 
-function isPressed(input: TickInput, bit: number): boolean {
-  return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0;
-}
-
 function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
@@ -97,6 +94,12 @@ function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): b
     Math.abs(a.u - b.u) > 1e-6 ||
     Math.abs(a.h - b.h) > 1e-6
   );
+}
+
+/** Returns the attached custom `Ground` for `world`, or the ring's cached default ground. */
+export function getPlayerGround(world: World, ring: RingSpec): Ground {
+  const rt = runtimes.get(world);
+  return rt ? activeGround(rt, ring) : defaultGroundForRing(ring);
 }
 
 /** Attaches a `Ground` implementation (such as worldgen's `groundFor(ctx)`) to `world`. */
@@ -266,7 +269,7 @@ export const system: System = {
       moveU = dirU * scale * speed;
     }
 
-    const jumpPressed = isPressed(input, INPUT_BUTTONS.jump);
+    const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
     const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
 
     // Water (`?flags=sim-water`): wading slows and pushes; swimming moves the capsule itself.

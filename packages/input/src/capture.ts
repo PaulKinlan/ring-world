@@ -20,7 +20,6 @@ import {
   type VirtualAction,
 } from './bindings.ts';
 import { type GamepadOptions, PAD_CODES, shapeStick } from './gamepad.ts';
-import { createTapLatch, DISCRETE_BUTTON_MASK, TAP_LATCH_MS } from './tap-latch.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface DragLookOptions {
@@ -70,11 +69,6 @@ export interface InputOptions {
   dragLook?: DragLookOptions | false;
   /** Gamepad settings, or false for no gamepad. Default: on, with the defaults in GamepadOptions. */
   gamepad?: GamepadOptions | false;
-  /**
-   * Minimum pulse duration (ms) for discrete button taps (`survey`, `flyToggle`, `jump`)
-   * so fast taps (< 16.7 ms) are not missed between 60 Hz sim ticks. Default 25 ms; 0 disables.
-   */
-  tapLatchMs?: number;
   /** Touch: left thumb moves, right thumb looks; or false. Default: on. */
   touch?: TouchOptions | false;
   /** Keyboard look speed in lookAccum px/s while lookUp/Down/Left/Right are held. Default: 900. */
@@ -84,6 +78,12 @@ export interface InputOptions {
 export interface InputHandle {
   /** Replace the bindings. Releases everything held, since held keys may now mean something else. */
   setBindings(b: Bindings): void;
+  /**
+   * Release every held key, mouse/touch drag, touch stick, virtual button, and gamepad
+   * bit without dispatching a synthetic window `blur`. Preserves monotonic look, wheel,
+   * and discrete press-counter totals; no-op when stopped.
+   */
+  releaseAll(timeMs?: number): void;
   /**
    * Shift fly speed by `notches` wheel steps (positive speeds up, negative slows down) and
    * immediately publish the snapshot. No-op when stopped, zero, or non-finite.
@@ -198,9 +198,6 @@ export function startInput(
   let lastPollMs = -1;
   const stickOut = { x: 0, y: 0 };
   const wheel = createWheelLimiter();
-  const latch = createTapLatch(ACTIONS.length, opts.tapLatchMs ?? TAP_LATCH_MS);
-  let latchTimer = 0;
-  let scheduledExpiry = Number.POSITIVE_INFINITY;
   let stopped = false;
 
   // Touch: one move thumb (left half) and one look thumb (right half), tracked by pointerId.
@@ -237,45 +234,6 @@ export function startInput(
   let keyLookLastMs = -1;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
-
-  function clearLatchTimer(): void {
-    if (latchTimer !== 0) {
-      win.clearTimeout(latchTimer);
-      latchTimer = 0;
-    }
-    scheduledExpiry = Number.POSITIVE_INFINITY;
-  }
-
-  function onLatchTimer(): void {
-    latchTimer = 0;
-    scheduledExpiry = Number.POSITIVE_INFINITY;
-    if (stopped) return;
-    const now = performance.now();
-    const prevButtons = state.buttons;
-    let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
-    for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
-    buttons = latch.apply(buttons, down, now);
-    if (buttons !== prevButtons) {
-      state.buttons = buttons;
-      state.timeMs = now;
-      writeInput(views, state);
-      onPublish?.();
-    }
-    scheduleLatch(now);
-  }
-
-  function scheduleLatch(nowMs: number): void {
-    if (stopped) return;
-    const earliest = latch.nextExpiry();
-    if (!Number.isFinite(earliest)) {
-      clearLatchTimer();
-      return;
-    }
-    if (latchTimer !== 0 && earliest >= scheduledExpiry) return;
-    clearLatchTimer();
-    scheduledExpiry = earliest;
-    latchTimer = win.setTimeout(onLatchTimer, Math.max(1, Math.ceil(earliest - nowMs)));
-  }
 
   function isLookingNow(): boolean {
     return locked || dragging || rightId !== -1;
@@ -321,10 +279,9 @@ export function startInput(
     keyLookRaf = win.requestAnimationFrame(keyLookFrame);
   }
 
-  function publish(timeMs: number, nowMs?: number): void {
+  function publish(timeMs: number): void {
     let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
-    if (latch.hasActive()) buttons = latch.apply(buttons, down, nowMs ?? performance.now());
     state.buttons = buttons;
     state.moveX = clamp1(
       (down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX + touchMoveX,
@@ -408,22 +365,12 @@ export function startInput(
     touchMoveY = stickOut.y === 0 ? 0 : -stickOut.y;
   }
 
-  /**
-   * Returns true if the code was actively handled (so the caller may suppress the browser default).
-   * `clockMs` overrides the processing clock for hold-duration measurement (used by `pollGamepads`).
-   */
-  function press(
-    code: string,
-    timeMs: number,
-    pub = true,
-    clockMs?: number,
-    suppressToggle = false,
-  ): boolean {
+  /** Returns true if the code was actively handled (so the caller may suppress the browser default). */
+  function press(code: string, timeMs: number, pub = true, suppressToggle = false): boolean {
     const actions = map.get(code);
     if (!actions) return false;
     if (held.has(code)) return true;
     let handled = false;
-    let now: number | undefined;
     for (const a of actions) {
       if (a === IDX.toggleLock) {
         if (suppressToggle || (!locked && !(canTabRelock && lockOnClick))) continue;
@@ -450,10 +397,14 @@ export function startInput(
       }
       const prev = counts[a] ?? 0;
       counts[a] = prev + 1;
-      const bit = BITS[a] ?? 0;
-      if (prev === 0 && (bit & DISCRETE_BUTTON_MASK) !== 0) {
-        if (now === undefined) now = performance.now();
-        latch.onPress(a, bit, clockMs ?? now, now);
+      if (prev === 0) {
+        const bit = BITS[a] ?? 0;
+        if (bit === INPUT_BUTTONS.jump) state.jumpPresses = (state.jumpPresses + 1) >>> 0;
+        else if (bit === INPUT_BUTTONS.flyToggle) {
+          state.flyTogglePresses = (state.flyTogglePresses + 1) >>> 0;
+        } else if (bit === INPUT_BUTTONS.survey) {
+          state.surveyPresses = (state.surveyPresses + 1) >>> 0;
+        }
       }
       handled = true;
       if (a === IDX.release) {
@@ -465,29 +416,21 @@ export function startInput(
     }
     if (!handled) return false;
     held.add(code);
-    if (latchTimer !== 0) scheduleLatch(now ?? performance.now());
-    if (pub) publish(timeMs, now);
+    if (pub) publish(timeMs);
     startKeyLook();
     return true;
   }
 
-  function release(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
+  function release(code: string, timeMs: number, pub = true): boolean {
     const actions = map.get(code);
     if (!actions) return false;
     if (!held.delete(code)) return false;
     let handled = false;
-    let latched = false;
-    let now: number | undefined;
     for (const a of actions) {
       const prev = counts[a] ?? 0;
       if (prev === 0) continue;
       const next = prev - 1;
       counts[a] = next;
-      const bit = BITS[a] ?? 0;
-      if (next === 0 && (bit & DISCRETE_BUTTON_MASK) !== 0) {
-        if (now === undefined) now = performance.now();
-        if (latch.onRelease(a, bit, clockMs ?? now, now)) latched = true;
-      }
       if (a === IDX.holdRelease) {
         if (next === 0 && releasedByAlt) {
           releasedByAlt = false;
@@ -500,19 +443,21 @@ export function startInput(
         handled = true;
       }
     }
-    if (latched && now !== undefined) scheduleLatch(now);
-    if (pub && handled) publish(timeMs, now);
+    if (pub && handled) publish(timeMs);
     return handled;
   }
 
   function releaseAll(timeMs: number): void {
     held.clear();
     counts.fill(0);
+    if (keyLookRaf !== 0) {
+      win.cancelAnimationFrame(keyLookRaf);
+      keyLookRaf = 0;
+    }
+    keyLookLastMs = -1;
     clearDrag();
     canTabRelock = false;
     releasedByAlt = false;
-    clearLatchTimer();
-    latch.reset();
     // Pad buttons still down are pressed again at the next poll; sticks are re-read there too.
     padMask = 0;
     padMoveX = 0;
@@ -572,8 +517,8 @@ export function startInput(
         const bit = 1 << j;
         if (!(diff & bit)) continue;
         const code = PAD_CODES[j] ?? '';
-        if (mask & bit) press(code, timeMs, false, timeMs);
-        else release(code, timeMs, false, timeMs);
+        if (mask & bit) press(code, timeMs, false);
+        else release(code, timeMs, false);
       }
       padMask = mask;
       changed = true;
@@ -634,7 +579,7 @@ export function startInput(
       if (shouldPrevent) e.preventDefault();
       return;
     }
-    if (press(e.code, e.timeStamp, true, undefined, suppressToggle)) e.preventDefault();
+    if (press(e.code, e.timeStamp, true, suppressToggle)) e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
     // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
@@ -907,6 +852,10 @@ export function startInput(
       map = compileBindings(b);
       releaseAll(performance.now());
     },
+    releaseAll(timeMs = performance.now()): void {
+      if (stopped) return;
+      releaseAll(timeMs);
+    },
     stop(): void {
       stopped = true;
       win.removeEventListener('keydown', onKeyDown);
@@ -938,8 +887,6 @@ export function startInput(
       win.removeEventListener('gamepaddisconnected', onPadChange);
       if (rafId !== 0) win.cancelAnimationFrame(rafId);
       rafId = 0;
-      if (keyLookRaf !== 0) win.cancelAnimationFrame(keyLookRaf);
-      keyLookRaf = 0;
       if (doc.pointerLockElement === target) exitLock();
       locked = false;
       releaseAll(performance.now());

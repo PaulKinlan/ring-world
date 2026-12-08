@@ -4,7 +4,6 @@
 // water SSR, 3x3-clamped temporal resolve, and optional hero wet-opaque SSR) share a single
 // `GPUComputePassEncoder` to stay lean on tile-based GPUs (Apple Metal 3).
 import {
-  type FrameContext,
   type FrameTargets,
   PASS_ORDER,
   type Quality,
@@ -14,7 +13,15 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/index.ts';
+import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { DEFAULT_ARCH_BRIGHTNESS, type ProbeLightState, ReflectionProbe } from './probe.ts';
+import reflectionSampleWgsl from './reflection-sample.wgsl?raw';
+import {
+  DEFAULT_MAX_TRACE_DIST_M,
+  DEFAULT_TEMPORAL_ALPHA,
+  SsrEngine,
+  type SsrPrepareOptions,
+} from './ssr.ts';
 
 interface AtmospherePassLike extends RenderPass {
   readonly resources?: HifiAtmosphereResources | null;
@@ -32,8 +39,8 @@ export interface ReflectionFrameTargets extends FrameTargets {
   reflectionTexture?: GPUTexture;
 }
 
-/** Extended `FrameContext` accepted by `ReflectionsPass.encode(ctx)`. */
-export interface ReflectionFrameContext extends FrameContext {
+/** Extended `HifiFrameContext` accepted by `ReflectionsPass.encode(ctx)`. */
+export interface ReflectionFrameContext extends Omit<HifiFrameContext, 'targets'> {
   targets?: ReflectionFrameTargets;
   /** Camera-relative water level in metres (`waterLevelM - camH`), computed in float64 (#349). */
   waterHeightCamRelM?: number;
@@ -41,27 +48,17 @@ export interface ReflectionFrameContext extends FrameContext {
   skyLight?: number;
   warmth?: number;
   archBrightness?: number;
-  /** Active passes supplied by `render-hifi-integration` for zero-alloc `AtmosphereHifiPass` lookup. */
-  passes?: readonly RenderPass[];
   /** Optional explicit Hillaire `SkyViewLUT` resources from `render-atmosphere-hifi` (#154). */
   atmosphere?: HifiAtmosphereResources | null;
   atmosphereSkyViewRevision?: number;
   resetHistory?: boolean;
 }
 
-import reflectionAtWgsl from './reflection-at.wgsl?raw';
-import {
-  DEFAULT_MAX_TRACE_DIST_M,
-  DEFAULT_TEMPORAL_ALPHA,
-  SsrEngine,
-  type SsrPrepareOptions,
-} from './ssr.ts';
-
 /** Feature flag gating this pass until M1.5 enables it in the default pipeline. */
 export const flag = 'render-reflections';
 
 /** WGSL include providing `reflectionAt(uv, reflectDir, roughness)` for the water pass at 280. */
-export const REFLECTION_AT_WGSL = reflectionAtWgsl;
+export const REFLECTION_AT_WGSL = reflectionSampleWgsl;
 
 export interface ReflectionsTuning {
   waterRoughness: number;
@@ -102,7 +99,7 @@ export interface StandaloneReflectionsOptions {
 
 const DEFAULT_SUN: readonly [number, number, number] = [0.7, 0.2, 0.685565];
 
-export class ReflectionsPass implements RenderPass {
+export class ReflectionsPass implements FrameHookPass {
   readonly name = 'reflections';
   readonly order = PASS_ORDER.reflections;
 

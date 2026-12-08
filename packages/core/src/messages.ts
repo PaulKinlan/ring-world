@@ -66,10 +66,26 @@ export type MainToSim =
   | M<'setTime', { timeS: number }>
   | M<'teleport', { pos: RingPos; look: [number, number] }>
   | M<'setMode', { mode: 'walk' | 'fly' }>
+  /** Set fly speed directly to `10 ** speedLog10` m/s (sim clamps to its supported range). */
+  | M<'setFlySpeed', { speedLog10: number }>
+  /** Execute a debug transport hop directly against sim's current pose, preserving look. */
+  | M<'debugHop', DebugHop>
   /** Benchmarks and scripted cameras: sim moves the view along the keyframes, ignoring input. */
   | M<'followPath', { keyframes: PathKeyframe[] }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
+
+/**
+ * A sim-relative debug transport hop executed against sim's live pose so hops do not suffer
+ * snapshot lag or travel deltas on main. All variants preserve the current look direction.
+ */
+export type DebugHop =
+  /** Land on dry walkable ground near the current sim position (walk mode, or fly over water). */
+  | { kind: 'ground' }
+  /** Switch to fly mode and shift the current sim position by `(ds, du, dh)` metres (wrapping `s`). */
+  | { kind: 'offset'; ds?: number; du?: number; dh?: number }
+  /** Switch to fly mode and jump to absolute altitude `altM` metres above the current `(s, u)`. */
+  | { kind: 'altitude'; altM: number };
 
 /** A point on a scripted camera path. Positions are interpolated with deltaPosS, so paths may cross s = 0. */
 export interface PathKeyframe {
@@ -187,6 +203,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setTime: true,
   teleport: true,
   setMode: true,
+  setFlySpeed: true,
+  debugHop: true,
   followPath: true,
   view: true,
   survey: true,

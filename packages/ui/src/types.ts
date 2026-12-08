@@ -91,6 +91,11 @@ export interface UiApi {
   isPointerLocked?(): boolean;
   /** Programmatically release pointer lock when a panel hotkey opens UI. Default: `document.exitPointerLock()`. */
   exitPointerLock?(): void;
+  /**
+   * Releases any in-flight game input (held keys, drag/touch look, touch stick, virtual
+   * buttons) before an overlay takes focus, so nothing stays stuck while UI is open.
+   */
+  releaseGameInput?(): void;
   /** Show the auto-fading pointer-lock cursor hint. Default: true except when `?benchShot=1`. */
   showLockHint?: boolean;
   /**
@@ -102,6 +107,12 @@ export interface UiApi {
   subscribeAiming?(listener: (aiming: boolean) => void): () => void;
   /** Where the floating move stick is, so the touch-controls panel can draw it. */
   subscribeTouchStick?(listener: (stick: UiTouchStick) => void): () => void;
+  /**
+   * Allow the phone layout (task `ui-mobile-layout`): on a coarse pointer with a short side
+   * under 500 CSS px, panels fold behind one Menu button and the thumb zones stay clear.
+   * Default false, which leaves the laptop layout exactly as it is.
+   */
+  mobileLayout?: boolean;
 }
 
 /** Buttons the on-screen touch controls press (the same names as `@arcward/input`'s). */

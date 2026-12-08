@@ -85,3 +85,29 @@ export function scaledCanvasSize(
     dpr,
   };
 }
+
+/** Why the page started at the quality it did (obs event `quality.start`). */
+export type QualityStartReason = 'url' | 'override' | 'coarse-pointer' | 'default';
+
+/** What the start rule knows about the device. */
+export interface QualityStartEnv {
+  /** `matchMedia('(pointer: coarse)')`: a phone or tablet, where a finger is the pointer. */
+  readonly coarsePointer: boolean;
+}
+
+/**
+ * The quality a page starts at, and why (task mobile-quality-tier): an explicit override
+ * (tests, flags) wins, then `?q=`, then a coarse-pointer device starts at `low`, and
+ * everything else at `high` as before.
+ */
+export function startQuality(
+  search: string,
+  env: QualityStartEnv,
+  override?: Quality,
+): { quality: Quality; reason: QualityStartReason } {
+  if (override !== undefined) return { quality: override, reason: 'override' };
+  const fromUrl = parseQualityParam(search);
+  if (fromUrl !== undefined) return { quality: fromUrl, reason: 'url' };
+  if (env.coarsePointer) return { quality: 'low', reason: 'coarse-pointer' };
+  return { quality: 'high', reason: 'default' };
+}

@@ -49,8 +49,9 @@ export class ToneMap {
   readonly #pipeline: GPURenderPipeline;
   readonly #layout: GPUBindGroupLayout;
   readonly #uniforms: GPUBuffer;
-  #bindGroup: GPUBindGroup | null = null;
-  #bound: GPUTextureView | null = null;
+  // WeakMap retains cached bind groups for scene color + both ping-pong TAA history views without
+  // leaking resized views or allocating per frame when standalone ?flags=taa alternates outputs.
+  readonly #bindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   readonly #attachment: GPURenderPassColorAttachment;
   readonly #desc: GPURenderPassDescriptor;
 
@@ -87,8 +88,9 @@ export class ToneMap {
   }
 
   encode(encoder: GPUCommandEncoder, scene: GPUTextureView, canvas: GPUTextureView): void {
-    if (this.#bound !== scene) {
-      this.#bindGroup = this.#device.createBindGroup({
+    let bindGroup = this.#bindGroups.get(scene);
+    if (!bindGroup) {
+      bindGroup = this.#device.createBindGroup({
         label: 'tonemap',
         layout: this.#layout,
         entries: [
@@ -96,12 +98,12 @@ export class ToneMap {
           { binding: 1, resource: scene },
         ],
       });
-      this.#bound = scene;
+      this.#bindGroups.set(scene, bindGroup);
     }
     this.#attachment.view = canvas;
     const pass = encoder.beginRenderPass(this.#desc);
     pass.setPipeline(this.#pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
+    pass.setBindGroup(0, bindGroup);
     pass.draw(3);
     pass.end();
   }
