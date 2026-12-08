@@ -19,6 +19,10 @@ export const ACTIONS = [
   'releasePointer',
   'speedUp',
   'speedDown',
+  'lookUp',
+  'lookDown',
+  'lookLeft',
+  'lookRight',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -43,6 +47,38 @@ export const defaultBindings: Bindings = {
   releasePointer: ['Escape'],
   speedUp: ['BracketRight', 'Equal', padCode(PAD.up)],
   speedDown: ['BracketLeft', 'Minus', padCode(PAD.down)],
+  lookUp: [],
+  lookDown: [],
+  lookLeft: [],
+  lookRight: [],
+};
+
+/**
+ * Keyboard-only preset (design 30, task `input-touch-and-drag-look`): the same as
+ * `defaultBindings`, except the arrow keys turn the view instead of moving, so W A S D
+ * plus the arrows explore everything with no mouse.
+ */
+export const keyboardLookBindings: Bindings = {
+  ...defaultBindings,
+  moveForward: ['KeyW'],
+  moveBack: ['KeyS'],
+  moveLeft: ['KeyA'],
+  moveRight: ['KeyD'],
+  lookUp: ['ArrowUp'],
+  lookDown: ['ArrowDown'],
+  lookLeft: ['ArrowLeft'],
+  lookRight: ['ArrowRight'],
+};
+
+/** Buttons that on-screen controls can press, through `InputHandle.setVirtualAction`. */
+export type VirtualAction = 'survey' | 'jump' | 'flyToggle' | 'crouch';
+
+/** The code each virtual action is pressed under, so it never cancels a held physical key. */
+export const VIRTUAL_CODES: Readonly<Record<VirtualAction, string>> = {
+  survey: 'VirtualSurvey',
+  jump: 'VirtualJump',
+  flyToggle: 'VirtualFlyToggle',
+  crouch: 'VirtualCrouch',
 };
 
 /** How far one speedUp/speedDown press moves wheelAccum: one ordinary wheel notch. */
@@ -62,6 +98,10 @@ export const ACTION_BUTTON_BITS: Readonly<Record<Action, number>> = {
   releasePointer: 0,
   speedUp: 0,
   speedDown: 0,
+  lookUp: 0,
+  lookDown: 0,
+  lookLeft: 0,
+  lookRight: 0,
 };
 
 /** The code for a mouse button, as used in bindings. */
@@ -76,7 +116,9 @@ export function mouseCode(button: number): string {
 export function compileBindings(b: Bindings): Map<string, number[]> {
   const out = new Map<string, number[]>();
   ACTIONS.forEach((action, i) => {
-    for (const code of b[action] ?? []) {
+    const virtual = (VIRTUAL_CODES as Partial<Record<Action, string>>)[action];
+    const codes = virtual ? [...(b[action] ?? []), virtual] : (b[action] ?? []);
+    for (const code of codes) {
       const list = out.get(code);
       if (list) {
         if (!list.includes(i)) list.push(i);
