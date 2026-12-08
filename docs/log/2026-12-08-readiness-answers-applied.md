@@ -47,3 +47,12 @@ Worker and the connection.
 Smaller findings 7 to 19 of the review (defaults accepted unless Paul objects) are
 not in this change. Issues for `walking-skeleton` and `contract-gen-jobs`, relabel
 the plant issues to M1.5, and update the `deploy-pipeline` and `m1-integration` issues.
+
+## Later the same day: default test time limit raised
+
+`main` went red twice from tests that are fine alone and slow when the whole workspace
+runs at once on CI: the transport stress test (fixed in PR 113) and the ringspec
+10,000-name test, which takes 1 s alone and took 5.6 s there, over Vitest's 5 s default.
+`browserTest()` in `@arcward/testkit` now sets `testTimeout` and `hookTimeout` to 60 s for
+every package that uses it, which is rule 9's "fail only at ten times the budget" applied
+to the default limit. Packages with no Vitest config still have the 5 s default.

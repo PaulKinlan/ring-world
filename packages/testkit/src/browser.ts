@@ -26,6 +26,9 @@ export const ISOLATION_HEADERS = {
   'Cross-Origin-Embedder-Policy': 'require-corp',
 } as const;
 
+/** Vitest's default is 5 s; see the note in `browserTest`. */
+export const TEST_TIMEOUT_MS = 60_000;
+
 export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   const include = options.include ?? ['src/**/*.browser.test.ts'];
   const isolated = options.isolated ?? true;
@@ -34,6 +37,11 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   return defineConfig({
     server: isolated ? { headers: { ...ISOLATION_HEADERS } } : {},
     test: {
+      // Whole-workspace CI runs many packages at once on two cores, where a 1 s test has
+      // taken over 5 s. Time limits fail only at about ten times the normal (AGENTS.md
+      // rule 9), so a slow machine never turns `main` red; speed is held by `pnpm bench`.
+      testTimeout: TEST_TIMEOUT_MS,
+      hookTimeout: TEST_TIMEOUT_MS,
       projects: [
         {
           extends: true,
