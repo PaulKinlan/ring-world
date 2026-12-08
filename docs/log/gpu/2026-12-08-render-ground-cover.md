@@ -1,6 +1,6 @@
 # 2026-12-08: real GPU check — `render-ground-cover`
 
-- **Commit:** `227ffa656a3b`
+- **Commit:** `688d092339b6`
 - **Adapter:** apple metal-3
 - **GPU timestamp queries:** supported
 - **Platform:** `darwin-arm64` · **Chrome:** `159.0.8154.6`
@@ -24,17 +24,17 @@ Ground cover GPU time (budget 1 ms, low quality, integrated GPU); a capture of w
 
 | Metric | Count | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.groundcover (low, 30m @ 1920x1080) | 75 | 1.153 | 1.247 | 1.247 | 1.247 |
-| gpu.groundcover (high, 60m @ 1920x1080) | 90 | 1.702 | 2.606 | 2.729 | 2.729 |
-| gpu.groundcover (low, 30m @ 1280x720) | 75 | 0.649 | 0.691 | 0.814 | 0.814 |
-| gpu.groundcover (high, 60m @ 1280x720) | 90 | 0.964 | 1.042 | 1.042 | 1.042 |
-| gpu.terrain (low, ref @ 1920x1080) | 75 | 1.842 | 2.016 | 2.016 | 2.016 |
-| gpu.sky (low, ref @ 1920x1080) | 75 | 1.057 | 1.137 | 1.150 | 1.150 |
-| gpu.atmosphere (low, ref @ 1920x1080) | 75 | 1.302 | 1.434 | 1.437 | 1.437 |
-| render.frame (CPU, low @ 1920x1080) | 300 | 0.390 | 0.668 | 0.875 | 1.285 |
+| gpu.groundcover (low, 30m @ 1920x1080) | 71 | 0.790 | 0.868 | 0.895 | 0.941 |
+| gpu.groundcover (high, 60m @ 1920x1080) | 72 | 1.235 | 1.365 | 1.386 | 1.386 |
+| gpu.groundcover (low, 30m @ 1280x720) | 86 | 0.464 | 0.532 | 0.542 | 0.542 |
+| gpu.groundcover (high, 60m @ 1280x720) | 72 | 0.733 | 0.808 | 0.826 | 0.826 |
+| gpu.terrain (low, ref @ 1920x1080) | 71 | 1.860 | 2.028 | 2.036 | 2.036 |
+| gpu.sky (low, ref @ 1920x1080) | 71 | 1.051 | 1.178 | 1.220 | 1.244 |
+| gpu.atmosphere (low, ref @ 1920x1080) | 71 | 1.327 | 1.487 | 1.537 | 1.537 |
+| render.frame (CPU, low @ 1920x1080) | 285 | 0.404 | 0.652 | 0.957 | 2.635 |
 
 - **Budget check (1280x720 low quality <= 1.00 ms):** PASS
-- **Native 1920x1080 low quality note:** OVER (1.247 ms — Apple Metal 3 1080p TBDR bandwidth floor #295/#157 alongside sky & atmosphere)
+- **Native 1920x1080 low quality note:** PASS
 - **Speed > 50 m/s cutoff:** PASS (speed=75.1 m/s, cells=0)
 - **Walk video (30s @ 1280x720):** docs/log/gpu/2026-12-08-render-ground-cover/groundcover-walk.webm
 - **Errors:** 0
