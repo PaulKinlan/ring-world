@@ -1,0 +1,313 @@
+import { CIRC_QUANTUM_M, deltaPosS, type Ground, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  CAPSULE_HEIGHT_M,
+  CAPSULE_RADIUS_M,
+  type CapsuleState,
+  createCapsuleState,
+  createFlatGround,
+  createHeightFieldGround,
+  getFootPos,
+  JUMP_HEIGHT_AT_1G_M,
+  MAX_WALKABLE_SLOPE_RAD,
+  REBASE_DISTANCE_M,
+  RUN_SPEED_MPS,
+  stepCapsule,
+  WALK_SPEED_MPS,
+} from './capsule.ts';
+
+const SMALL_C = 16 * CIRC_QUANTUM_M; // ~4,194 km
+const GREAT_C = 3_662_109 * CIRC_QUANTUM_M; // ~9.6e11 m (Niven-scale great ring)
+const DT = 1 / 60;
+
+/** Signed distance from s = 0 along a ring for small test coordinates near the origin. */
+function signedS(ts0: number, s: number, C: number): number {
+  return deltaPosS({ ts0: 0, s: 0, u: 0, h: 0 }, { ts0, s, u: 0, h: 0 }, C);
+}
+
+/** Creates a ramp: flat at h = 0 for s <= startS, then rising at `angleDeg` for s > startS. */
+function rampGround(startS: number, angleDeg: number, C = SMALL_C): Ground {
+  const slope = Math.tan((angleDeg * Math.PI) / 180);
+  return createHeightFieldGround((ts0, s) => {
+    const x = signedS(ts0, s, C);
+    return x > startS ? (x - startS) * slope : 0;
+  }, C);
+}
+
+/** Creates an infinite tilted plane h(s) = s * tan(angleDeg) near s = 0. */
+function tiltedPlaneGround(angleDeg: number, C = SMALL_C): Ground {
+  const slope = Math.tan((angleDeg * Math.PI) / 180);
+  return createHeightFieldGround((ts0, s) => signedS(ts0, s, C) * slope, C);
+}
+
+function stepMany(
+  state: CapsuleState,
+  ground: Ground,
+  C: number,
+  ticks: number,
+  opts: { moveS?: number; moveU?: number; gravityG?: number; jumpOnTick?: number } = {},
+): RingPos[] {
+  const trace: RingPos[] = [];
+  const moveS = opts.moveS ?? 0;
+  const moveU = opts.moveU ?? 0;
+  const gravityG = opts.gravityG ?? 1;
+  for (let i = 0; i < ticks; i++) {
+    stepCapsule(state, ground, C, gravityG, moveS, moveU, opts.jumpOnTick === i, DT);
+    trace.push(getFootPos(state, C));
+  }
+  return trace;
+}
+
+describe('kinematic capsule controller', () => {
+  it('golden walk across s = 0 forwards and backwards with no jump in position (small and great ring)', () => {
+    for (const C of [SMALL_C, GREAT_C]) {
+      const ground = createFlatGround(C, 0);
+      const lastTs0 = C / TILE_BASE_M - 1;
+      for (const dir of [1, -1] as const) {
+        const start: RingPos =
+          dir > 0
+            ? { ts0: lastTs0, s: TILE_BASE_M - 1.5, u: 5, h: 0 }
+            : { ts0: 0, s: 1.5, u: 5, h: 0 };
+        const state = createCapsuleState(start, C);
+        let prev = getFootPos(state, C);
+        let crossed = false;
+        const expectedStep = WALK_SPEED_MPS * DT;
+
+        for (let t = 0; t < 200; t++) {
+          stepCapsule(state, ground, C, 1, dir * WALK_SPEED_MPS, 0, false, DT);
+          const cur = getFootPos(state, C);
+          const ds = deltaPosS(prev, cur, C);
+          expect(ds * dir).toBeCloseTo(expectedStep, 9);
+          expect(cur.s).toBeGreaterThanOrEqual(0);
+          expect(cur.s).toBeLessThan(TILE_BASE_M);
+          expect(cur.u).toBeCloseTo(5, 9);
+          expect(Math.abs(cur.h)).toBeLessThan(1e-3);
+          if (dir > 0 && prev.ts0 === lastTs0 && cur.ts0 === 0) crossed = true;
+          if (dir < 0 && prev.ts0 === 0 && cur.ts0 === lastTs0) crossed = true;
+          prev = cur;
+        }
+        expect(crossed).toBe(true);
+      }
+    }
+  });
+
+  it('walks at 1.4 m/s and runs at 5 m/s on flat ground', () => {
+    const ground = createFlatGround(SMALL_C, 0);
+    const walkState = createCapsuleState({ ts0: 10, s: 0, u: 0, h: 0 }, SMALL_C);
+    stepMany(walkState, ground, SMALL_C, 60, { moveS: WALK_SPEED_MPS });
+    expect(
+      deltaPosS({ ts0: 10, s: 0, u: 0, h: 0 }, getFootPos(walkState, SMALL_C), SMALL_C),
+    ).toBeCloseTo(1.4, 6);
+
+    const runState = createCapsuleState({ ts0: 10, s: 0, u: 0, h: 0 }, SMALL_C);
+    stepMany(runState, ground, SMALL_C, 60, { moveS: RUN_SPEED_MPS });
+    expect(
+      deltaPosS({ ts0: 10, s: 0, u: 0, h: 0 }, getFootPos(runState, SMALL_C), SMALL_C),
+    ).toBeCloseTo(5.0, 6);
+  });
+
+  it('climbs walkable slopes (<= 45 deg) and stays grounded going downhill', () => {
+    const ground = rampGround(2, 30);
+    const state = createCapsuleState({ ts0: 0, s: 0.5, u: 0, h: 0 }, SMALL_C);
+    // Walk uphill onto the 30-degree ramp for 3 seconds.
+    stepMany(state, ground, SMALL_C, 180, { moveS: WALK_SPEED_MPS });
+    const peak = getFootPos(state, SMALL_C);
+    expect(peak.s).toBeGreaterThan(3.5);
+    expect(peak.h).toBeGreaterThan(0.8);
+    expect(state.grounded).toBe(true);
+
+    // Walk back downhill for 2 seconds and stay grounded the whole time.
+    for (let t = 0; t < 120; t++) {
+      stepCapsule(state, ground, SMALL_C, 1, -WALK_SPEED_MPS, 0, false, DT);
+      expect(state.grounded).toBe(true);
+    }
+    const afterDown = getFootPos(state, SMALL_C);
+    expect(afterDown.s).toBeLessThan(peak.s - 1.5);
+  });
+
+  it('blocks slopes steeper than 45 deg (cannot walk or jump-spam up, slides laterally)', () => {
+    expect(MAX_WALKABLE_SLOPE_RAD).toBeCloseTo(Math.PI / 4, 12);
+    const ground = rampGround(3, 60);
+    const state = createCapsuleState({ ts0: 0, s: 1, u: 0, h: 0 }, SMALL_C);
+
+    // Run straight into the 60-degree slope for 2 seconds.
+    stepMany(state, ground, SMALL_C, 120, { moveS: RUN_SPEED_MPS });
+    const stopped = getFootPos(state, SMALL_C);
+    // Cannot climb past the base of the 60-degree slope.
+    expect(stopped.s).toBeLessThanOrEqual(3.05);
+    expect(stopped.h).toBeLessThan(0.25);
+
+    // Pushing diagonally slides laterally along +u without climbing the 60-degree slope.
+    const uBefore = stopped.u;
+    const diag = RUN_SPEED_MPS * Math.SQRT1_2;
+    stepMany(state, ground, SMALL_C, 60, { moveS: diag, moveU: diag });
+    const slid = getFootPos(state, SMALL_C);
+    expect(slid.s).toBeLessThanOrEqual(3.05);
+    expect(slid.h).toBeLessThan(0.25);
+    expect(slid.u - uBefore).toBeGreaterThan(2.0);
+
+    // Jump-spamming while pushing straight into the 60-degree slope cannot climb above a single jump,
+    // and slides back to the base once falling.
+    let maxH = 0;
+    for (let t = 0; t < 240; t++) {
+      stepCapsule(state, ground, SMALL_C, 1, RUN_SPEED_MPS, 0, t % 20 === 0, DT);
+      const h = getFootPos(state, SMALL_C).h;
+      if (h > maxH) maxH = h;
+    }
+    expect(maxH).toBeLessThanOrEqual(JUMP_HEIGHT_AT_1G_M + 0.2);
+    stepMany(state, ground, SMALL_C, 90);
+    const settledBase = getFootPos(state, SMALL_C);
+    expect(settledBase.s).toBeLessThanOrEqual(3.05);
+    expect(settledBase.h).toBeLessThan(0.25);
+  });
+
+  it('handles cross-ring (+u) walkable and steep slopes symmetrically', () => {
+    const uRamp30 = createHeightFieldGround(
+      (_ts0, _s, u) => (u > 2 ? (u - 2) * Math.tan((30 * Math.PI) / 180) : 0),
+      SMALL_C,
+    );
+    const s1 = createCapsuleState({ ts0: 0, s: 10, u: 0.5, h: 0 }, SMALL_C);
+    stepMany(s1, uRamp30, SMALL_C, 180, { moveU: WALK_SPEED_MPS });
+    expect(getFootPos(s1, SMALL_C).u).toBeGreaterThan(3.5);
+    expect(getFootPos(s1, SMALL_C).h).toBeGreaterThan(0.8);
+
+    // Stand still on the 30-degree +u slope: zero slide.
+    const settled = getFootPos(s1, SMALL_C);
+    stepMany(s1, uRamp30, SMALL_C, 300);
+    const after = getFootPos(s1, SMALL_C);
+    expect(Math.abs(after.u - settled.u)).toBeLessThan(1e-9);
+    expect(Math.abs(after.h - settled.h)).toBeLessThan(1e-9);
+
+    // Steep 60-degree +u rim slope blocks climbing.
+    const uRamp60 = createHeightFieldGround(
+      (_ts0, _s, u) => (u > 3 ? (u - 3) * Math.tan((60 * Math.PI) / 180) : 0),
+      SMALL_C,
+    );
+    const s2 = createCapsuleState({ ts0: 0, s: 10, u: 1, h: 0 }, SMALL_C);
+    stepMany(s2, uRamp60, SMALL_C, 120, { moveU: RUN_SPEED_MPS });
+    expect(getFootPos(s2, SMALL_C).u).toBeLessThanOrEqual(3.05);
+  });
+
+  it('wall contacts against a vertical cliff step stay on the swept path and never lift onto the cliff', () => {
+    const cliff = createHeightFieldGround(
+      (ts0, s) => (signedS(ts0, s, SMALL_C) >= 3 ? 2 : 0),
+      SMALL_C,
+    );
+    // Direct sweepCapsule check: horizontal sweep from s=2.7 to 2.8 at h=0 toward the 2 m step at s=3.
+    const hit = cliff.sweepCapsule(
+      { ts0: 0, s: 2.7, u: 0, h: 0 },
+      { ts0: 0, s: 2.8, u: 0, h: 0 },
+      CAPSULE_RADIUS_M,
+      CAPSULE_HEIGHT_M,
+    );
+    expect(hit.hitNormal).toBeDefined();
+    expect(hit.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(hit.pos.h).toBeCloseTo(0, 6);
+    expect(hit.pos.s).toBeGreaterThanOrEqual(2.7 - 1e-6);
+    expect(hit.pos.s).toBeLessThanOrEqual(2.8 + 1e-6);
+
+    // Running straight into the 2 m vertical step stays at h=0 and cannot climb it.
+    const state = createCapsuleState({ ts0: 0, s: 1, u: 0, h: 0 }, SMALL_C);
+    stepMany(state, cliff, SMALL_C, 120, { moveS: RUN_SPEED_MPS });
+    const pos = getFootPos(state, SMALL_C);
+    expect(pos.s).toBeLessThan(3);
+    expect(pos.h).toBeLessThan(0.05);
+  });
+
+  it('slides downhill when dropped onto a steep (> 45 deg) slope and is not grounded', () => {
+    const ground = tiltedPlaneGround(60);
+    // Drop from slightly above the 60-degree slope at s = 10.
+    const hAt10 = ground.heightAt(0, 10, 0);
+    const state = createCapsuleState({ ts0: 0, s: 10, u: 0, h: hAt10 + 1 }, SMALL_C, false);
+    stepMany(state, ground, SMALL_C, 90);
+    const pos = getFootPos(state, SMALL_C);
+    // Must slide downhill (toward smaller s and lower h) and never become grounded on 60 deg.
+    expect(state.grounded).toBe(false);
+    expect(pos.s).toBeLessThan(9.5);
+    expect(pos.h).toBeLessThan(hAt10);
+  });
+
+  it('standing still on a walkable slope does not slide', () => {
+    for (const angleDeg of [20, 35, 44]) {
+      const ground = tiltedPlaneGround(angleDeg);
+      const startH = ground.heightAt(0, 10, 0);
+      const state = createCapsuleState({ ts0: 0, s: 10, u: 0, h: startH + 0.5 }, SMALL_C, false);
+      // Let the capsule settle onto the slope first.
+      stepMany(state, ground, SMALL_C, 60);
+      expect(state.grounded).toBe(true);
+      const settled = getFootPos(state, SMALL_C);
+
+      // Stand completely still for 10 seconds (600 ticks).
+      stepMany(state, ground, SMALL_C, 600);
+      const after = getFootPos(state, SMALL_C);
+      expect(state.grounded).toBe(true);
+      expect(Math.abs(deltaPosS(settled, after, SMALL_C))).toBeLessThan(1e-9);
+      expect(Math.abs(after.u - settled.u)).toBeLessThan(1e-9);
+      expect(Math.abs(after.h - settled.h)).toBeLessThan(1e-9);
+    }
+  });
+
+  it('jump apex scales with 1/g (1 g -> ~1 m, 0.5 g -> ~2 m, 2 g -> ~0.5 m)', () => {
+    const ground = createFlatGround(SMALL_C, 0);
+
+    function measureJump(gravityG: number): { apexM: number; airTicks: number } {
+      const state = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
+      let apexM = 0;
+      let airTicks = 0;
+      let launched = false;
+      for (let t = 0; t < 400; t++) {
+        stepCapsule(state, ground, SMALL_C, gravityG, 0, 0, t === 1, DT);
+        const h = getFootPos(state, SMALL_C).h;
+        if (h > apexM) apexM = h;
+        if (t >= 1 && !state.grounded) {
+          launched = true;
+          airTicks++;
+        } else if (launched && state.grounded) {
+          break;
+        }
+      }
+      return { apexM, airTicks };
+    }
+
+    const j1 = measureJump(1.0);
+    const jHalf = measureJump(0.5);
+    const jDouble = measureJump(2.0);
+
+    expect(j1.apexM).toBeCloseTo(JUMP_HEIGHT_AT_1G_M, 2);
+    expect(jHalf.apexM).toBeCloseTo(2 * JUMP_HEIGHT_AT_1G_M, 2);
+    expect(jDouble.apexM).toBeCloseTo(0.5 * JUMP_HEIGHT_AT_1G_M, 2);
+    // Half gravity also stays airborne ~twice as long (21).
+    expect(jHalf.airTicks / j1.airTicks).toBeCloseTo(2, 1);
+    expect(j1.airTicks / jDouble.airTicks).toBeCloseTo(2, 1);
+  });
+
+  it('runs physics in a local frame rebased every 1 km with zero jump on a great ring', () => {
+    const ground = createFlatGround(GREAT_C, 0);
+    const start: RingPos = { ts0: GREAT_C / TILE_BASE_M - 10, s: 32, u: 0, h: 0 };
+    const state = createCapsuleState(start, GREAT_C);
+    const expectedStep = RUN_SPEED_MPS * DT;
+    let prev = getFootPos(state, GREAT_C);
+
+    // Run 1,250 m (250 s = 15,000 ticks at 5 m/s) to cross both REBASE_DISTANCE_M and s = 0.
+    for (let t = 0; t < 15_000; t++) {
+      stepCapsule(state, ground, GREAT_C, 1, RUN_SPEED_MPS, 0, false, DT);
+      const cur = getFootPos(state, GREAT_C);
+      const ds = deltaPosS(prev, cur, GREAT_C);
+      expect(ds).toBeCloseTo(expectedStep, 9);
+      expect(Math.abs(state.localS)).toBeLessThanOrEqual(REBASE_DISTANCE_M);
+      expect(Math.abs(state.localU)).toBeLessThanOrEqual(REBASE_DISTANCE_M);
+      expect(Math.abs(state.localH)).toBeLessThanOrEqual(REBASE_DISTANCE_M);
+      prev = cur;
+    }
+
+    expect(state.rebaseCount).toBeGreaterThanOrEqual(1);
+    expect(deltaPosS(start, prev, GREAT_C)).toBeCloseTo(1250, 6);
+  });
+
+  it('capsule geometry constants are positive human-scale values', () => {
+    expect(CAPSULE_RADIUS_M).toBeGreaterThan(0.2);
+    expect(CAPSULE_RADIUS_M).toBeLessThan(0.6);
+    expect(CAPSULE_HEIGHT_M).toBeGreaterThan(1.5);
+    expect(CAPSULE_HEIGHT_M).toBeLessThan(2.2);
+  });
+});
