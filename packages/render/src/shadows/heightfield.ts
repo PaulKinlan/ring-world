@@ -178,166 +178,173 @@ export class HeightfieldPart implements ShadowPart {
     this.destroy();
     this.#device = device;
     this.#ring = ring;
-    const size = { width: HF_TEXELS, height: HF_TEXELS, depthOrArrayLayers: MAX_HF_LEVELS };
-    this.#heights = device.createTexture({
-      label: 'hf heights',
-      size,
-      format: 'r32float',
-      // COPY_SRC so tests and debug views can read a level back.
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
-    });
-    this.#shadows = device.createTexture({
-      label: 'hf shadows',
-      size,
-      format: HF_SHADOW_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
-    });
-    this.#farShadows = device.createTexture({
-      label: 'hf far shadows',
-      size,
-      format: HF_SHADOW_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    this.#newHeights = device.createTexture({
-      label: 'hf heights (building)',
-      size: { width: HF_TEXELS, height: HF_TEXELS },
-      format: 'r32float',
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
-    });
-    this.#newShadow = device.createTexture({
-      label: 'hf shadow (building)',
-      size: { width: HF_TEXELS, height: HF_TEXELS },
-      format: HF_SHADOW_FORMAT,
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
-    this.#newFarShadow = device.createTexture({
-      label: 'hf far shadow (building)',
-      size: { width: HF_TEXELS, height: HF_TEXELS },
-      format: HF_SHADOW_FORMAT,
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
-    this.#shadowsView = this.#shadows.createView({ dimension: '2d-array' });
+    try {
+      const size = { width: HF_TEXELS, height: HF_TEXELS, depthOrArrayLayers: MAX_HF_LEVELS };
+      this.#heights = device.createTexture({
+        label: 'hf heights',
+        size,
+        format: 'r32float',
+        // COPY_SRC so tests and debug views can read a level back.
+        usage:
+          GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      });
+      this.#shadows = device.createTexture({
+        label: 'hf shadows',
+        size,
+        format: HF_SHADOW_FORMAT,
+        usage:
+          GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      });
+      this.#farShadows = device.createTexture({
+        label: 'hf far shadows',
+        size,
+        format: HF_SHADOW_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.#newHeights = device.createTexture({
+        label: 'hf heights (building)',
+        size: { width: HF_TEXELS, height: HF_TEXELS },
+        format: 'r32float',
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC,
+      });
+      this.#newShadow = device.createTexture({
+        label: 'hf shadow (building)',
+        size: { width: HF_TEXELS, height: HF_TEXELS },
+        format: HF_SHADOW_FORMAT,
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+      });
+      this.#newFarShadow = device.createTexture({
+        label: 'hf far shadow (building)',
+        size: { width: HF_TEXELS, height: HF_TEXELS },
+        format: HF_SHADOW_FORMAT,
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+      });
+      this.#shadowsView = this.#shadows.createView({ dimension: '2d-array' });
 
-    const blitModule = device.createShaderModule({ label: 'hf blit', code: blitWgsl });
-    this.#blitLayout = device.createBindGroupLayout({
-      label: 'hf blit',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
-        },
-      ],
-    });
-    this.#blitPipeline = device.createRenderPipeline({
-      label: 'hf blit',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blitLayout] }),
-      vertex: {
-        module: blitModule,
-        entryPoint: 'vsBlit',
-        buffers: [
+      const blitModule = device.createShaderModule({ label: 'hf blit', code: blitWgsl });
+      this.#blitLayout = device.createBindGroupLayout({
+        label: 'hf blit',
+        entries: [
           {
-            arrayStride: BLIT_FLOATS * 4,
-            stepMode: 'instance',
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x4' },
-              { shaderLocation: 1, offset: 16, format: 'float32x4' },
-            ],
+            binding: 0,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
           },
         ],
-      },
-      fragment: { module: blitModule, entryPoint: 'fsBlit', targets: [{ format: 'r32float' }] },
-      primitive: { topology: 'triangle-strip' },
-    });
-    this.#blitBuffer = device.createBuffer({
-      label: 'hf blits',
-      size: this.#blitData.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    this.#blitPass = {
-      label: 'hf blit',
-      colorAttachments: [
-        {
-          view: this.#newHeights.createView(),
-          clearValue: { r: HF_NO_DATA, g: 0, b: 0, a: 1 },
-          loadOp: 'clear',
-          storeOp: 'store',
+      });
+      this.#blitPipeline = device.createRenderPipeline({
+        label: 'hf blit',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blitLayout] }),
+        vertex: {
+          module: blitModule,
+          entryPoint: 'vsBlit',
+          buffers: [
+            {
+              arrayStride: BLIT_FLOATS * 4,
+              stepMode: 'instance',
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                { shaderLocation: 1, offset: 16, format: 'float32x4' },
+              ],
+            },
+          ],
         },
-      ],
-    };
+        fragment: { module: blitModule, entryPoint: 'fsBlit', targets: [{ format: 'r32float' }] },
+        primitive: { topology: 'triangle-strip' },
+      });
+      this.#blitBuffer = device.createBuffer({
+        label: 'hf blits',
+        size: this.#blitData.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      this.#blitPass = {
+        label: 'hf blit',
+        colorAttachments: [
+          {
+            view: this.#newHeights.createView(),
+            clearValue: { r: HF_NO_DATA, g: 0, b: 0, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      };
 
-    const marchModule = device.createShaderModule({ label: 'hf march', code: marchWgsl });
-    const marchLayout = device.createBindGroupLayout({
-      label: 'hf march',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
-        },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
-        },
-        {
-          binding: 6,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 7,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
-        },
-      ],
-    });
-    this.#marchPipeline = device.createComputePipeline({
-      label: 'hf march',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [marchLayout] }),
-      compute: { module: marchModule, entryPoint: 'march' },
-    });
-    this.#paramBuffer = device.createBuffer({
-      label: 'hf march params',
-      size: PARAM_FLOATS * 4,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#marchBind = device.createBindGroup({
-      label: 'hf march',
-      layout: marchLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#paramBuffer } },
-        { binding: 1, resource: this.#heights.createView({ dimension: '2d-array' }) },
-        { binding: 2, resource: this.#newHeights.createView() },
-        { binding: 3, resource: this.#shadowsView },
-        {
-          binding: 4,
-          resource: device.createSampler({
-            label: 'hf linear',
-            magFilter: 'linear',
-            minFilter: 'linear',
-          }),
-        },
-        { binding: 5, resource: this.#newShadow.createView() },
-        { binding: 6, resource: this.#farShadows.createView({ dimension: '2d-array' }) },
-        { binding: 7, resource: this.#newFarShadow.createView() },
-      ],
-    });
+      const marchModule = device.createShaderModule({ label: 'hf march', code: marchWgsl });
+      const marchLayout = device.createBindGroupLayout({
+        label: 'hf march',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+          },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
+          },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
+          },
+          {
+            binding: 6,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
+          },
+          {
+            binding: 7,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
+          },
+        ],
+      });
+      this.#marchPipeline = device.createComputePipeline({
+        label: 'hf march',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [marchLayout] }),
+        compute: { module: marchModule, entryPoint: 'march' },
+      });
+      this.#paramBuffer = device.createBuffer({
+        label: 'hf march params',
+        size: PARAM_FLOATS * 4,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#marchBind = device.createBindGroup({
+        label: 'hf march',
+        layout: marchLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramBuffer } },
+          { binding: 1, resource: this.#heights.createView({ dimension: '2d-array' }) },
+          { binding: 2, resource: this.#newHeights.createView() },
+          { binding: 3, resource: this.#shadowsView },
+          {
+            binding: 4,
+            resource: device.createSampler({
+              label: 'hf linear',
+              magFilter: 'linear',
+              minFilter: 'linear',
+            }),
+          },
+          { binding: 5, resource: this.#newShadow.createView() },
+          { binding: 6, resource: this.#farShadows.createView({ dimension: '2d-array' }) },
+          { binding: 7, resource: this.#newFarShadow.createView() },
+        ],
+      });
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   setRing(ring: RingSpec): void {

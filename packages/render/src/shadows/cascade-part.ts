@@ -101,33 +101,38 @@ export class CascadeShadowPart implements ShadowPart {
     this.destroy();
     this.#device = device;
     this.#resources = resources;
-    const align = device.limits.minUniformBufferOffsetAlignment;
-    this.#stride = Math.ceil(SHADOW_CASTER_UNIFORM_BYTES / align) * align;
-    this.#casterData = new Float32Array((this.#stride / 4) * MAX_CASCADES);
-    this.#casterBuffer = device.createBuffer({
-      label: 'shadow cascades (casters)',
-      size: this.#stride * MAX_CASCADES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const layout = shadowCasterLayout(device);
-    this.#casterGroups = [];
-    for (let i = 0; i < MAX_CASCADES; i++) {
-      this.#casterGroups.push(
-        device.createBindGroup({
-          label: `shadow cascade ${i}`,
-          layout,
-          entries: [
-            {
-              binding: 0,
-              resource: {
-                buffer: this.#casterBuffer,
-                offset: i * this.#stride,
-                size: SHADOW_CASTER_UNIFORM_BYTES,
+    try {
+      const align = device.limits.minUniformBufferOffsetAlignment;
+      this.#stride = Math.ceil(SHADOW_CASTER_UNIFORM_BYTES / align) * align;
+      this.#casterData = new Float32Array((this.#stride / 4) * MAX_CASCADES);
+      this.#casterBuffer = device.createBuffer({
+        label: 'shadow cascades (casters)',
+        size: this.#stride * MAX_CASCADES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      const layout = shadowCasterLayout(device);
+      this.#casterGroups = [];
+      for (let i = 0; i < MAX_CASCADES; i++) {
+        this.#casterGroups.push(
+          device.createBindGroup({
+            label: `shadow cascade ${i}`,
+            layout,
+            entries: [
+              {
+                binding: 0,
+                resource: {
+                  buffer: this.#casterBuffer,
+                  offset: i * this.#stride,
+                  size: SHADOW_CASTER_UNIFORM_BYTES,
+                },
               },
-            },
-          ],
-        }),
-      );
+            ],
+          }),
+        );
+      }
+    } catch (err) {
+      this.destroy();
+      throw err;
     }
   }
 
@@ -266,43 +271,53 @@ export class CascadeShadowPart implements ShadowPart {
 
   /** (Re)makes the depth array for a quality tier. Not per frame: only when the tier changes. */
   #makeMaps(device: GPUDevice, layers: number, size: number): void {
-    this.#texture?.destroy();
-    this.#layers = Math.min(MAX_CASCADES, Math.max(1, layers));
-    this.#size = size;
+    const nextLayers = Math.min(MAX_CASCADES, Math.max(1, layers));
     const side = Math.max(1, Math.min(size, device.limits.maxTextureDimension2D));
-    const texture = device.createTexture({
+    const nextTexture = device.createTexture({
       label: 'shadow cascades',
-      size: { width: side, height: side, depthOrArrayLayers: this.#layers },
+      size: { width: side, height: side, depthOrArrayLayers: nextLayers },
       format: SHADOW_MAP_FORMAT,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
-    this.#texture = texture;
-    this.#arrayView = texture.createView({
-      label: 'shadow cascades (all)',
-      dimension: '2d-array',
-      baseArrayLayer: 0,
-      arrayLayerCount: this.#layers,
-    });
-    this.#passes = [];
-    for (let i = 0; i < this.#layers; i++) {
-      this.#passes.push({
-        label: `shadow cascade ${i}`,
-        colorAttachments: [],
-        depthStencilAttachment: {
-          view: texture.createView({
-            label: `shadow cascade ${i}`,
-            dimension: '2d',
-            baseArrayLayer: i,
-            arrayLayerCount: 1,
-          }),
-          depthClearValue: 1,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store',
-        },
+    let nextArrayView: GPUTextureView;
+    const nextPasses: GPURenderPassDescriptor[] = [];
+    try {
+      nextArrayView = nextTexture.createView({
+        label: 'shadow cascades (all)',
+        dimension: '2d-array',
+        baseArrayLayer: 0,
+        arrayLayerCount: nextLayers,
       });
+      for (let i = 0; i < nextLayers; i++) {
+        nextPasses.push({
+          label: `shadow cascade ${i}`,
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: nextTexture.createView({
+              label: `shadow cascade ${i}`,
+              dimension: '2d',
+              baseArrayLayer: i,
+              arrayLayerCount: 1,
+            }),
+            depthClearValue: 1,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+      }
+    } catch (err) {
+      nextTexture.destroy();
+      throw err;
     }
+    const prevTexture = this.#texture;
+    this.#layers = nextLayers;
+    this.#size = size;
+    this.#texture = nextTexture;
+    this.#arrayView = nextArrayView;
+    this.#passes = nextPasses;
     // A new texture holds 0, which reads as "everything in shadow": it must be cleared
     // or drawn before `shadowAt` may sample it.
     this.#clear = false;
+    prevTexture?.destroy();
   }
 }

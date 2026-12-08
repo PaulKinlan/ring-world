@@ -64,19 +64,25 @@ export class ContactShadowPass {
       compute: { module, entryPoint: 'csContact' },
     });
     // 1x1 fallback when no normalRoughness target is available (shader detects dim <= 1 and uses +Z).
-    this.#fallbackNr = device.createTexture({
+    const fallbackNr = device.createTexture({
       label: 'contact fallback normalRoughness',
       size: { width: 1, height: 1 },
       format: 'rgba8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
-    device.queue.writeTexture(
-      { texture: this.#fallbackNr },
-      new Uint8Array([128, 128, 255, 0]),
-      { bytesPerRow: 4 },
-      [1, 1],
-    );
-    this.#fallbackNrView = this.#fallbackNr.createView();
+    try {
+      device.queue.writeTexture(
+        { texture: fallbackNr },
+        new Uint8Array([128, 128, 255, 0]),
+        { bytesPerRow: 4 },
+        [1, 1],
+      );
+      this.#fallbackNrView = fallbackNr.createView();
+    } catch (err) {
+      fallbackNr.destroy();
+      throw err;
+    }
+    this.#fallbackNr = fallbackNr;
   }
 
   get texture(): GPUTexture | null {
@@ -113,10 +119,7 @@ export class ContactShadowPass {
     const w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
     const h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
     if (!this.#tex || w !== this.#width || h !== this.#height) {
-      this.#tex?.destroy();
-      this.#width = w;
-      this.#height = h;
-      this.#tex = this.#device.createTexture({
+      const nextTex = this.#device.createTexture({
         label: 'contact shadows',
         size: { width: w, height: h },
         format: CONTACT_SHADOW_FORMAT,
@@ -125,8 +128,20 @@ export class ContactShadowPass {
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_SRC,
       });
-      this.#view = this.#tex.createView();
+      let nextView: GPUTextureView;
+      try {
+        nextView = nextTex.createView();
+      } catch (err) {
+        nextTex.destroy();
+        throw err;
+      }
+      const prevTex = this.#tex;
+      this.#tex = nextTex;
+      this.#view = nextView;
+      this.#width = w;
+      this.#height = h;
       this.#bindGroup = null;
+      prevTex?.destroy();
     }
 
     const nr = normalRoughnessView ?? this.#fallbackNrView;
