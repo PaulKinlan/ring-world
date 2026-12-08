@@ -11,7 +11,7 @@ A great ring is 1.6 million km wide and about 960 million km round.
 
 | Speed | One sector (10,000 km) | Across the width | Quarter of the way round |
 | --- | --- | --- | --- |
-| Walking, 5 km/h | 83 days | 36 years | thousands of years |
+| Walking, 5 km/h | 83 days | 37 years | thousands of years |
 | Aircraft, 1,000 km/h | 10 hours | 67 days | 27 years |
 | Fast transit, 10 km/s | 17 minutes | 44 hours | 9 months |
 | Extreme transit, 1,000 km/s | 10 seconds | 27 minutes | 2.8 days |
