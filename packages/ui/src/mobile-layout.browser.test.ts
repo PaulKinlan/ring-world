@@ -301,6 +301,29 @@ describe('mobile layout: the menu', () => {
     );
   });
 
+  it('does not open the mobile sheet for panel hotkeys while another modal dialog or clean view is active (#836)', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    const other = document.createElement('dialog');
+    document.body.append(other);
+    other.showModal();
+    try {
+      other.dispatchEvent(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }));
+      expect(m.sheet().open).toBe(false);
+    } finally {
+      other.close();
+      other.remove();
+    }
+
+    const uiRoot = m.root.querySelector('.aw-ui');
+    uiRoot?.classList.add('aw-clean');
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }),
+    );
+    expect(m.sheet().open).toBe(false);
+    uiRoot?.classList.remove('aw-clean');
+  });
+
   it('sets ?q= through navigate', async () => {
     await page.viewport(844, 390);
     const m = mountPhone();

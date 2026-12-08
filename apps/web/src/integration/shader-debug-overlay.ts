@@ -391,16 +391,28 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   });
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     const target = e.target as HTMLElement | null;
     const tag = target?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (target?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      return;
+    }
+    if (e.key === 'Escape' && probing) {
+      setProbing(false);
+      return;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.querySelector === 'function' &&
+      document.querySelector('dialog[open]')
+    ) {
+      return;
+    }
     if (e.key === '1') applyMode('split');
     else if (e.key === '2') applyMode('depth');
     else if (e.key === '3') applyMode('normals');
     else if (e.key === '4') applyMode('distance');
     else if (e.key === 'p' || e.key === 'P') setProbing(!probing);
-    else if (e.key === 'Escape' && probing) setProbing(false);
   };
   window.addEventListener('keydown', onKeyDown);
 

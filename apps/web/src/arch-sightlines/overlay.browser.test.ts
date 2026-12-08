@@ -64,6 +64,18 @@ describe('mountArchSightlines (Chromium)', () => {
       expect(handle.isEnabled()).toBe(true);
       input.remove();
 
+      // Pressing O while a modal <dialog open> is active must NOT toggle the overlay (#836).
+      const dialog = document.createElement('dialog');
+      document.body.append(dialog);
+      dialog.showModal();
+      try {
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyO', bubbles: true }));
+        expect(handle.isEnabled()).toBe(true);
+      } finally {
+        dialog.close();
+        dialog.remove();
+      }
+
       // Pressing O on the window hides and clears the canvas immediately.
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyO', bubbles: true }));
       expect(handle.isEnabled()).toBe(false);

@@ -241,6 +241,18 @@ describe('arch-sightlines pure geometry and eclipse math (#297)', () => {
         target: null,
       }),
     ).toBe(true);
+    expect(
+      shouldIgnoreToggleEvent({
+        code: 'KeyO',
+        defaultPrevented: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+        repeat: false,
+        target: null,
+      }),
+    ).toBe(true);
 
     const px = new Float32Array([200, 0, 0]);
     const py = new Float32Array([150, 0, 0]);
