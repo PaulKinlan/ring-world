@@ -32,3 +32,5 @@ Only regenerate baselines when an intentional visual change lands and you have i
 node tools/bench/visual/cli.ts --update
 node tools/bench/visual/cli.ts --hardware --update
 ```
+
+`--update` records capturing adapter provenance in `baselines/manifest.json`. In default `software` mode, `--update` refuses to overwrite `baselines/software/` if the browser resolves a hardware WebGPU adapter (for example Apple Metal 3 on macOS, where Vulkan/SwiftShader breaks worker WebGPU per `#141`). Pass `--allow-hardware-baseline` only when intentionally bootstrapping low-resolution baselines on a host without software WebGPU (the initial `320x180` baselines were bootstrapped on `apple · metal-3` and should be regenerated on Linux software Vulkan once `#333` enables presentable WebGPU on CI runners).

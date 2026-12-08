@@ -1,6 +1,6 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { type BrowserContext, chromium } from 'playwright';
+import { type Browser, type BrowserContext, chromium } from 'playwright';
 import { formatAdapter, isSoftwareAdapter } from '../src/compare.ts';
 import { discoverScenes, REPO_ROOT } from '../src/discover.ts';
 import { browserLaunchOptions, type ShotReadyResult } from '../src/runner.ts';
@@ -12,10 +12,12 @@ import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from
 export type VisualMode = 'software' | 'hardware';
 
 export interface VisualRunOptions {
-  /** 'software' renders low-res (320x180) headless; 'hardware' renders full-res (1920x1080) headed on a real GPU. */
+  /** 'software' renders low-res (320x180) headless; 'hardware' renders full-res (1920x1080) on a real GPU (headless Metal on macOS). */
   mode?: VisualMode;
   /** Regenerate baseline PNGs instead of failing on diffs. */
   updateBaselines?: boolean;
+  /** Allow `--software --update` when the host resolves a hardware adapter (e.g. bootstrapping low-res baselines on macOS). Default: false. */
+  allowHardwareForSoftware?: boolean;
   /** Subset of scene IDs (e.g. ['ref-first-light']) to run; defaults to all discovered ref-* scenes. */
   shots?: readonly string[];
   /** Output directory for current screenshots, diff images, report.json and index.html. */
@@ -127,21 +129,67 @@ function buildShotUrl(
   return u.toString();
 }
 
-async function canAcquireWebGpuDevice(context: BrowserContext, baseUrl: string): Promise<boolean> {
+/**
+ * Probes whether headless Chromium can acquire a WebGPU device inside a worker and present
+ * a cleared OffscreenCanvas frame without losing the device (matching `packages/render`'s
+ * `canPresent()` helper in `src/frame/testing.ts`, since some Linux runners expose an adapter
+ * on the main thread but lose the device on first canvas present).
+ */
+async function canPresentWebGpu(context: BrowserContext, baseUrl: string): Promise<boolean> {
   const page = await context.newPage();
   try {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     return await page.evaluate(async () => {
-      const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
-      if (!gpu) return false;
-      const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
-      if (!adapter) return false;
+      const probeSource = `
+        self.onmessage = async () => {
+          try {
+            const gpu = self.navigator && self.navigator.gpu;
+            if (!gpu) return self.postMessage(false);
+            const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+            if (!adapter) return self.postMessage(false);
+            const device = await adapter.requestDevice();
+            let lost = false;
+            device.lost.then(() => { lost = true; });
+            try {
+              const canvas = new OffscreenCanvas(4, 4);
+              const ctx = canvas.getContext('webgpu');
+              if (!ctx) return self.postMessage(false);
+              ctx.configure({ device, format: gpu.getPreferredCanvasFormat() });
+              const enc = device.createCommandEncoder();
+              enc.beginRenderPass({
+                colorAttachments: [
+                  { view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' },
+                ],
+              }).end();
+              device.queue.submit([enc.finish()]);
+              await device.queue.onSubmittedWorkDone();
+              self.postMessage(!lost);
+            } finally {
+              device.destroy();
+            }
+          } catch {
+            self.postMessage(false);
+          }
+        };
+      `;
+      const url = URL.createObjectURL(new Blob([probeSource], { type: 'text/javascript' }));
+      const worker = new Worker(url);
       try {
-        const device = await adapter.requestDevice();
-        device.destroy();
-        return true;
-      } catch {
-        return false;
+        return await new Promise<boolean>((resolveProbe) => {
+          const timer = setTimeout(() => resolveProbe(false), 10_000);
+          worker.onmessage = (ev) => {
+            clearTimeout(timer);
+            resolveProbe(ev.data === true);
+          };
+          worker.onerror = () => {
+            clearTimeout(timer);
+            resolveProbe(false);
+          };
+          worker.postMessage(null);
+        });
+      } finally {
+        worker.terminate();
+        URL.revokeObjectURL(url);
       }
     });
   } catch {
@@ -158,7 +206,8 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const settleMs = options.settleMs ?? cfg.settleMs;
   const channelThreshold = options.channelThreshold ?? DEFAULT_CHANNEL_THRESHOLD;
   const maxDiffRatio = options.maxDiffRatio ?? DEFAULT_MAX_DIFF_RATIO;
-  const baselinesDir = resolve(options.baselinesDir ?? defaultBaselinesDir(repoRoot), mode);
+  const baselinesRootDir = options.baselinesDir ?? defaultBaselinesDir(repoRoot);
+  const baselinesDir = resolve(baselinesRootDir, mode);
   const outDir = options.outDir ?? resolve(defaultVisualOutDir(repoRoot), mode);
   const log = options.log ?? ((line: string) => console.log(line));
 
@@ -173,20 +222,22 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   }
 
   const server = await startBenchServer(repoRoot);
-  const browser = await chromium.launch(browserLaunchOptions(cfg.headless));
+  let browser: Browser | undefined;
 
   const views: VisualViewReport[] = [];
   let skippedReason: string | undefined;
+  let lastUpdatedIsSoftware = false;
 
   try {
+    browser = await chromium.launch(browserLaunchOptions(cfg.headless));
     const context = await browser.newContext({
       viewport: cfg.viewport,
       deviceScaleFactor: 1,
     });
 
     try {
-      if (options.skipIfNoWebGpu && !(await canAcquireWebGpuDevice(context, server.url))) {
-        skippedReason = 'no WebGPU adapter available in headless Chromium on this runner';
+      if (options.skipIfNoWebGpu && !(await canPresentWebGpu(context, server.url))) {
+        skippedReason = 'WebGPU worker OffscreenCanvas present unavailable on this runner';
       } else {
         for (const scene of scenes) {
           const page = await context.newPage();
@@ -221,12 +272,20 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
             if (ready.firstFrameMs === null) {
               throw new Error(`renderer timed out waiting for first frame on ${scene.id}`);
             }
-            if (
-              cfg.requireHardwareGpu &&
-              (ready.isSoftwareAdapter || isSoftwareAdapter(ready.adapter))
-            ) {
+            const resolvedSoftware = ready.isSoftwareAdapter || isSoftwareAdapter(ready.adapter);
+            if (cfg.requireHardwareGpu && resolvedSoftware) {
               throw new Error(
                 `hardware visual capture refused software GPU adapter (${formatAdapter(ready.adapter)})`,
+              );
+            }
+            if (
+              options.updateBaselines &&
+              mode === 'software' &&
+              !resolvedSoftware &&
+              !options.allowHardwareForSoftware
+            ) {
+              throw new Error(
+                `refused to overwrite software baselines using hardware adapter (${formatAdapter(ready.adapter)}); run on a software WebGPU renderer or pass --allow-hardware-baseline explicitly`,
               );
             }
 
@@ -237,6 +296,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
             const adapterLabel = formatAdapter(ready.adapter);
 
             if (options.updateBaselines) {
+              lastUpdatedIsSoftware = resolvedSoftware;
               await mkdir(dirname(baselineRepoPath), { recursive: true });
               await writeFile(baselineRepoPath, pngBytes);
               await writeFile(join(outDir, baselineName), pngBytes);
@@ -338,8 +398,29 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
       await context.close();
     }
   } finally {
-    await browser.close();
+    await browser?.close();
     await server.close();
+  }
+
+  const updatedViews = views.filter((v) => v.status === 'updated');
+  if (options.updateBaselines && updatedViews.length > 0) {
+    const manifestPath = resolve(baselinesRootDir, 'manifest.json');
+    let manifest: Record<string, unknown> = {};
+    try {
+      manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      manifest = {};
+    }
+    manifest[mode] = {
+      adapter: updatedViews[0]?.adapter ?? 'unknown',
+      isSoftwareAdapter: lastUpdatedIsSoftware,
+      width: cfg.viewport.width,
+      height: cfg.viewport.height,
+      quality: cfg.quality,
+      platform: `${process.platform}-${process.arch}`,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   }
 
   const report: VisualRunReport = {

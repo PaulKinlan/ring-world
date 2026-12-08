@@ -85,6 +85,7 @@ describe('bench visual unit helpers', () => {
     const args = parseVisualArgs([
       '--hardware',
       '--update',
+      '--allow-hardware-baseline',
       '--shots',
       'ref-first-light,ref-long-dusk',
       '--threshold',
@@ -94,6 +95,8 @@ describe('bench visual unit helpers', () => {
     ]);
     expect(args.mode).toBe('hardware');
     expect(args.updateBaselines).toBe(true);
+    expect(args.allowHardwareForSoftware).toBe(true);
+    expect(parseVisualArgs([]).allowHardwareForSoftware).toBe(false);
     expect(args.shots).toEqual(['ref-first-light', 'ref-long-dusk']);
     expect(args.channelThreshold).toBe(12);
     expect(args.maxDiffRatio).toBe(0.03);

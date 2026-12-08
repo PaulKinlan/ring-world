@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Standalone CLI for running visual reference-view captures and side-by-side HTML comparisons.
-// Run directly via `node tools/bench/visual/cli.ts [--headed] [--update] [--shots ref-first-light] [--out dir]`.
+// Run directly via `node tools/bench/visual/cli.ts [--hardware] [--update] [--shots ref-first-light] [--out dir]`.
 import { pathToFileURL } from 'node:url';
 import { runVisualSuite, type VisualMode } from './runner.ts';
 
 export interface VisualCliArgs {
   mode: VisualMode;
   updateBaselines: boolean;
+  allowHardwareForSoftware: boolean;
   shots: string[];
   outDir?: string;
   channelThreshold?: number;
@@ -19,6 +20,7 @@ export function parseVisualArgs(argv: readonly string[]): VisualCliArgs {
   const out: VisualCliArgs = {
     mode: 'software',
     updateBaselines: false,
+    allowHardwareForSoftware: false,
     shots: [],
     help: false,
   };
@@ -34,6 +36,8 @@ export function parseVisualArgs(argv: readonly string[]): VisualCliArgs {
       out.mode = 'software';
     } else if (arg === '--update' || arg === '--update-baselines') {
       out.updateBaselines = true;
+    } else if (arg === '--allow-hardware-baseline') {
+      out.allowHardwareForSoftware = true;
     } else if (arg === '--shots' || arg === '--scene') {
       const val = argv[++i];
       if (!val) throw new Error(`${arg} requires a comma-separated list of reference view IDs`);
@@ -81,8 +85,9 @@ export async function runVisualCli(argv: readonly string[]): Promise<number> {
         'Options:',
         '  --software / --headless   Capture low-res (320x180) baselines/checks (default)',
         '  --hardware                Capture full-res (1920x1080) real-GPU baselines/checks (headless Metal on macOS)',
-        '  --update                  Write current captures as the new baseline PNGs',
-        '  --shots <id1,id2>         Run only matching ref-* view IDs',
+        '  --update                     Write current captures as the new baseline PNGs',
+        '  --allow-hardware-baseline    Allow --software --update on a hardware GPU adapter',
+        '  --shots <id1,id2>            Run only matching ref-* view IDs',
         '  --out <dir>               Output directory for comparison HTML + diff PNGs',
         '  --threshold <0-255>       Per-channel delta threshold (default: 16)',
         '  --max-diff <0-1>          Max differing pixel fraction (default: 0.025)',
@@ -95,6 +100,7 @@ export async function runVisualCli(argv: readonly string[]): Promise<number> {
   const result = await runVisualSuite({
     mode: args.mode,
     updateBaselines: args.updateBaselines,
+    allowHardwareForSoftware: args.allowHardwareForSoftware,
     ...(args.shots.length > 0 ? { shots: args.shots } : {}),
     ...(args.outDir ? { outDir: args.outDir } : {}),
     ...(args.channelThreshold !== undefined ? { channelThreshold: args.channelThreshold } : {}),
