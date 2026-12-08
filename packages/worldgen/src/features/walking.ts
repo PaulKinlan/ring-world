@@ -85,7 +85,8 @@ function walkingFeatureId(
 ): number {
   const S = cache.sectorSizeM;
   const secI = floorMod(Math.floor(absS / S), cache.sectorCountS);
-  let secJ = Math.round(u / S);
+  const maxSecJ = Math.max(0, Math.ceil(ctx.spec.widthM / (2 * S) + 0.5) - 1);
+  let secJ = clamp(Math.round(u / S), -maxSecJ, maxSecJ);
   if (secJ === 0) secJ = 0; // avoid -0
   const bounds = sectorBoundsFor(ctx.spec, secI, secJ);
   const baseCs = Math.floor(bounds.sStart / WALK_CELL_M);
@@ -254,6 +255,9 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   const C = ctx.spec.circumferenceM;
   const absPos = posToAbsS(makeNormPos(ctx, pos.ts0 * TILE_BASE_M + pos.s, pos.u, pos.h));
   const u = pos.u;
+  if (u - radiusM > ctx.halfWidthM || u + radiusM < -ctx.halfWidthM) {
+    return [];
+  }
   const rSq = radiusM * radiusM;
 
   const results: Feature[] = [];

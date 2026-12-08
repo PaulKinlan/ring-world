@@ -16,6 +16,7 @@ import { input, testRing } from '../core/test-fixtures.ts';
 import type { World } from '../core/types.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import {
+  createCapsuleState,
   createFlatGround,
   createHeightFieldGround,
   EYE_HEIGHT_M,
@@ -33,7 +34,10 @@ import {
   SWIM_DEPTH_M,
   SWIM_EXIT_DEPTH_M,
   SWIM_SPEED_MPS,
+  stepSwim,
+  wadeFraction,
   wadeSpeedFactor,
+  waterStep,
 } from './controller.ts';
 import { getWaterState, NO_SIM_WATER_FLAG, SIM_WATER_FLAG, setWorldWater } from './state.ts';
 import { system as waterSystem } from './system.ts';
@@ -450,5 +454,56 @@ describe('survey reads water', () => {
     expect(getWaterState(w).mode).toBe('swim');
     placePlayer(w, ground, { ts0: 1, s: 10, u: 0, h: 0 }, [0, 0], { waterLevelM: -10 });
     expect(getWaterState(w).mode).toBe('dry');
+  });
+
+  it('guards non-finite inputs in wadeFraction, waterStep, and stepSwim without poisoning capsule state (#845)', () => {
+    expect(wadeFraction(Number.NaN)).toBe(0);
+    expect(wadeFraction(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(wadeSpeedFactor(Number.NaN)).toBe(1);
+
+    const ground = createFlatGround(C, -5);
+    const capsule = createCapsuleState({ ts0: 0, s: 10, u: 0, h: -2 }, C, false);
+    capsule.velH = Number.NaN;
+    stepSwim(
+      capsule,
+      ground,
+      C,
+      Number.NaN,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      { moveS: Number.NaN, moveU: Number.NaN, run: false, rise: false, dive: false },
+      1 / 60,
+    );
+    expect(Number.isFinite(capsule.localS)).toBe(true);
+    expect(Number.isFinite(capsule.localH)).toBe(true);
+
+    stepSwim(
+      capsule,
+      ground,
+      C,
+      0,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      { moveS: Number.NaN, moveU: Number.NEGATIVE_INFINITY, run: false, rise: false, dive: false },
+      1 / 60,
+    );
+    expect(Number.isFinite(capsule.velS)).toBe(true);
+    expect(Number.isFinite(capsule.velU)).toBe(true);
+    expect(Number.isFinite(capsule.velH)).toBe(true);
+    expect(Number.isFinite(capsule.localS)).toBe(true);
+    expect(Number.isFinite(capsule.localU)).toBe(true);
+    expect(Number.isFinite(capsule.localH)).toBe(true);
+
+    const w = createWorld([SIM_WATER_FLAG]);
+    const ws = getWaterState(w);
+    ws.kind = 'river';
+    ws.surfaceM = 0;
+    ws.depthM = 0.9;
+    ws.flowS = Number.NaN;
+    ws.flowU = Number.POSITIVE_INFINITY;
+    const move = { moveS: Number.NaN, moveU: 1, run: false, rise: false, dive: false };
+    expect(waterStep(w, capsule, ground, C, move, 1 / 60)).toBe(false);
+    expect(Number.isFinite(move.moveS)).toBe(true);
+    expect(Number.isFinite(move.moveU)).toBe(true);
   });
 });

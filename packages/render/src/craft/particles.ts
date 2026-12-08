@@ -1,0 +1,379 @@
+// Pure deterministic visual math and screen-space ribbon/plume packing for `CraftPass` (#331).
+// Zero DOM / WebGPU dependencies; strictly `Number.isFinite`-guarded and `Math.hypot`-free hot path.
+import {
+  type CraftTelemetry,
+  type CraftTier,
+  PASS_ORDER,
+  QUALITY_LEVEL_OF,
+  type Quality,
+} from '@arcward/core';
+
+/** Pass execution order: strictly after atmosphere/clouds/micro-life, before resolve/post. */
+export const CRAFT_PASS_ORDER = PASS_ORDER.clouds + 20;
+
+/** Uniform buffer layout: 8 x vec4<f32> = 32 floats = 128 bytes. */
+export const CRAFT_UNIFORM_FLOATS = 32;
+export const CRAFT_UNIFORM_BYTES = CRAFT_UNIFORM_FLOATS * 4;
+
+/** Maximum instanced screen-space skim spray / dust / boost exhaust streaks per frame. */
+export const MAX_TRAIL_INSTANCES = 64;
+export const LAPTOP_MAX_TRAIL_INSTANCES = 32;
+/** Per-instance layout: posUvScale (vec4) + colorAlpha (vec4) = 8 floats = 32 bytes. */
+export const TRAIL_INSTANCE_FLOATS = 8;
+export const TRAIL_INSTANCE_BYTES = TRAIL_INSTANCE_FLOATS * 4;
+
+/** Reduced-motion roll ceiling (~2 deg, docs/tasks/render-craft.md). */
+export const REDUCED_MOTION_MAX_ROLL_RAD = 0.035;
+/** Standard visual roll ceiling (~20 deg). */
+export const DEFAULT_MAX_ROLL_RAD = 0.35;
+/** Monotonic boost ramp time constant (>= 250 ms prevents > 3 Hz flash oscillation). */
+export const BOOST_RAMP_TAU_S = 0.28;
+/** Maximum lower-viewport occlusion budget (14% of viewport height). */
+export const CRAFT_OCCLUSION_CAP = 0.14;
+
+export interface CraftVisualState {
+  tier: CraftTier;
+  tierId: number;
+  mountedBlend: number;
+  boostRamp: number;
+  rollRad: number;
+  speedMps: number;
+  airDensity: number;
+  altAglM: number;
+  overWaterBlend: number;
+  energy: number;
+  machGlow: number;
+  skimIntensity: number;
+  reducedMotion: boolean;
+  phaseS: number;
+  initialized: boolean;
+}
+
+export interface CraftVisualStepResult {
+  shouldDraw: boolean;
+  trailCount: number;
+  frameVertCount: number;
+}
+
+export function createCraftVisualState(): CraftVisualState {
+  return {
+    tier: 'none',
+    tierId: 0,
+    mountedBlend: 0,
+    boostRamp: 0,
+    rollRad: 0,
+    speedMps: 0,
+    airDensity: 1,
+    altAglM: 0,
+    overWaterBlend: 0,
+    energy: 1,
+    machGlow: 0,
+    skimIntensity: 0,
+    reducedMotion: false,
+    phaseS: 0,
+    initialized: false,
+  };
+}
+
+export function resetCraftVisualState(s: CraftVisualState): void {
+  s.tier = 'none';
+  s.tierId = 0;
+  s.mountedBlend = 0;
+  s.boostRamp = 0;
+  s.rollRad = 0;
+  s.speedMps = 0;
+  s.airDensity = 1;
+  s.altAglM = 0;
+  s.overWaterBlend = 0;
+  s.energy = 1;
+  s.machGlow = 0;
+  s.skimIntensity = 0;
+  s.reducedMotion = false;
+  s.phaseS = 0;
+  s.initialized = false;
+}
+
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function tierToId(tier: CraftTier): number {
+  switch (tier) {
+    case 'suit':
+      return 1;
+    case 'flycycle':
+      return 2;
+    case 'ship':
+      return 3;
+    default:
+      return 0;
+  }
+}
+
+function emaStep(current: number, target: number, dtS: number, tauS: number): number {
+  if (dtS <= 0) return current;
+  const a = 1 - Math.exp(-dtS / tauS);
+  const next = current + (target - current) * a;
+  return Math.abs(target - next) < 1e-5 ? target : next;
+}
+
+/** Deterministic [0, 1) hash for particle slot phase offsets without Math.random. */
+function slotHash(i: number, salt: number): number {
+  let n = Math.imul((i + 1) | 0, 374761393) ^ Math.imul((salt + 1) | 0, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  n = n ^ (n >>> 16);
+  return (n >>> 0) / 4294967296;
+}
+
+/**
+ * Advances smoothed craft visual state from 10 Hz `CraftTelemetry` and packs uniform +
+ * instanced ribbon/plume buffers in place with zero heap allocation when `outResult` is reused.
+ */
+export function computeCraftVisualUniformsInto(
+  state: CraftVisualState,
+  telemetry: CraftTelemetry,
+  dtS: number,
+  aspect: number,
+  quality: Quality,
+  outUniforms: Float32Array,
+  outInstances: Float32Array,
+  outResult: CraftVisualStepResult = { shouldDraw: false, trailCount: 0, frameVertCount: 0 },
+): CraftVisualStepResult {
+  const safeDt = clamp(finiteOr(dtS, 1 / 60), 0, 0.25);
+  const safeAspect = clamp(finiteOr(aspect, 16 / 9), 0.35, 4.0);
+  const tier = telemetry.tier;
+  const tierId = tierToId(tier);
+  const reducedMotion = Boolean(telemetry.reducedMotion);
+
+  const rawSpeed = Math.max(0, finiteOr(telemetry.speedMps, 0));
+  const rawAir = clamp(finiteOr(telemetry.airDensity, 1), 0, 1);
+  const rawAlt = Math.max(0, finiteOr(telemetry.altAglM, 0));
+  const rawEnergy = clamp(finiteOr(telemetry.energy, 1), 0, 1);
+  const maxRoll = reducedMotion ? REDUCED_MOTION_MAX_ROLL_RAD : DEFAULT_MAX_ROLL_RAD;
+  const rawRoll = clamp(finiteOr(telemetry.rollRad, 0), -maxRoll, maxRoll);
+  const targetMounted = tier === 'flycycle' || tier === 'ship' ? 1 : 0;
+  const targetBoost = telemetry.boostActive && tier !== 'none' ? 1 : 0;
+  const targetOverWater = telemetry.overWater ? 1 : 0;
+
+  if (!state.initialized) {
+    state.initialized = true;
+    state.tier = tier;
+    state.tierId = tierId;
+    state.mountedBlend = targetMounted;
+    state.boostRamp = targetBoost > 0 ? emaStep(0, 1, safeDt, BOOST_RAMP_TAU_S) : 0;
+    state.rollRad = rawRoll;
+    state.speedMps = rawSpeed;
+    state.airDensity = rawAir;
+    state.altAglM = rawAlt;
+    state.overWaterBlend = targetOverWater;
+    state.energy = rawEnergy;
+    state.reducedMotion = reducedMotion;
+  } else {
+    const tierChanged = state.tier !== tier;
+    state.tier = tier;
+    state.tierId = tierId;
+    state.mountedBlend = emaStep(state.mountedBlend, targetMounted, safeDt, 0.14);
+    state.boostRamp = emaStep(state.boostRamp, targetBoost, safeDt, BOOST_RAMP_TAU_S);
+    state.rollRad = clamp(emaStep(state.rollRad, rawRoll, safeDt, 0.12), -maxRoll, maxRoll);
+    state.speedMps = tierChanged ? rawSpeed : emaStep(state.speedMps, rawSpeed, safeDt, 0.1);
+    state.airDensity = tierChanged ? rawAir : emaStep(state.airDensity, rawAir, safeDt, 0.15);
+    state.altAglM = tierChanged ? rawAlt : emaStep(state.altAglM, rawAlt, safeDt, 0.1);
+    state.overWaterBlend = tierChanged
+      ? targetOverWater
+      : emaStep(state.overWaterBlend, targetOverWater, safeDt, 0.18);
+    state.energy = emaStep(state.energy, rawEnergy, safeDt, 0.08);
+    state.reducedMotion = reducedMotion;
+  }
+
+  // Exact zero airDensity in vacuum suppresses Mach compression glow completely.
+  const effectiveAir = rawAir <= 1e-6 && state.airDensity < 1e-4 ? 0 : state.airDensity;
+  if (effectiveAir === 0) state.airDensity = 0;
+
+  const machGlow =
+    tier === 'ship' && effectiveAir > 0 ? effectiveAir * smoothstep(250, 900, state.speedMps) : 0;
+  const skimIntensity =
+    tier === 'flycycle'
+      ? (1 - smoothstep(1.5, 6.0, state.altAglM)) * smoothstep(6, 35, state.speedMps)
+      : 0;
+  state.machGlow = machGlow;
+  state.skimIntensity = skimIntensity;
+
+  // Monotonic bounded clock advance for particle motion (freezes smoothly under reducedMotion).
+  const phaseRate = reducedMotion ? 0.25 : 1.0 + Math.min(2.5, state.speedMps * 0.008);
+  state.phaseS = (state.phaseS + safeDt * phaseRate) % 4096;
+
+  // Early-out: 0 draws and 0 GPU cost when walking or unboosted in suit with decayed fades.
+  const activeVisual =
+    targetMounted > 0 || state.mountedBlend > 1e-3 || targetBoost > 0 || state.boostRamp > 1e-3;
+  if (!activeVisual) {
+    outResult.shouldDraw = false;
+    outResult.trailCount = 0;
+    outResult.frameVertCount = 0;
+    return outResult;
+  }
+
+  const isHero = QUALITY_LEVEL_OF[quality] === 'hero';
+  const maxTrails = isHero ? MAX_TRAIL_INSTANCES : LAPTOP_MAX_TRAIL_INSTANCES;
+  let trailCount = 0;
+
+  // Skim wake tint: dusty ochre (0.76, 0.58, 0.36) on terrain -> cyan-white (0.62, 0.90, 0.98) on water.
+  const ow = state.overWaterBlend;
+  const skimR = 0.76 + (0.62 - 0.76) * ow;
+  const skimG = 0.58 + (0.9 - 0.58) * ow;
+  const skimB = 0.36 + (0.98 - 0.36) * ow;
+
+  // Tier accent HDR tint (subtle, feeds downstream bloom only on strong boost/Mach).
+  let accentR = 1.0;
+  let accentG = 0.72;
+  let accentB = 0.32;
+  if (tier === 'flycycle') {
+    accentR = 0.32;
+    accentG = 0.88;
+    accentB = 0.96;
+  } else if (tier === 'ship') {
+    // Cool plasma cyan-white boost blending toward warm orange-amber atmospheric Mach shimmer.
+    accentR = 0.52 + 0.88 * machGlow;
+    accentG = 0.82 - 0.18 * machGlow;
+    accentB = 1.25 - 0.85 * machGlow;
+  }
+
+  // Pack instanced screen-space wake / plume streaks into `outInstances` (zero allocations).
+  if (tier === 'flycycle' && skimIntensity > 0.01) {
+    const desired = Math.min(maxTrails, isHero ? 40 : 20);
+    const count = reducedMotion ? Math.min(desired, 12) : desired;
+    for (let i = 0; i < count; i++) {
+      const side = (i & 1) === 0 ? -1 : 1;
+      const seed = slotHash(i, 11);
+      const lane = slotHash(i, 29);
+      const life = (state.phaseS * (0.95 + seed * 0.65) + seed) % 1;
+      const fade = Math.sin(life * Math.PI) * skimIntensity;
+      if (fade <= 0.005) continue;
+      // Stream outward from twin lower-rim cowl edges, strictly inside bottom <= 14% of viewport.
+      const xNdc = side * (0.18 + life * 0.78 + lane * 0.08);
+      const yNdc = -0.96 + (0.04 + life * 0.16 + lane * 0.04) * (1 - 0.25 * life);
+      const halfW = (0.025 + life * 0.045) / safeAspect;
+      const halfH = 0.012 + life * 0.024;
+      const o = trailCount * TRAIL_INSTANCE_FLOATS;
+      outInstances[o] = xNdc;
+      outInstances[o + 1] = yNdc;
+      outInstances[o + 2] = halfW;
+      outInstances[o + 3] = halfH;
+      outInstances[o + 4] = skimR * (0.9 + 0.25 * lane);
+      outInstances[o + 5] = skimG * (0.9 + 0.25 * lane);
+      outInstances[o + 6] = skimB * (0.9 + 0.25 * lane);
+      outInstances[o + 7] = clamp(fade * (ow > 0.5 ? 0.58 : 0.46), 0, 0.75);
+      trailCount++;
+    }
+  } else if (tier === 'ship' && state.boostRamp > 0.01 && !reducedMotion) {
+    const count = Math.min(maxTrails, isHero ? 44 : 22);
+    for (let i = 0; i < count; i++) {
+      const side = (i & 1) === 0 ? -1 : 1;
+      const seed = slotHash(i, 41);
+      const lane = slotHash(i, 59);
+      const life = (state.phaseS * (1.2 + seed * 0.8) + seed) % 1;
+      const fade = Math.sin(life * Math.PI) * state.boostRamp;
+      if (fade <= 0.005) continue;
+      // Peripheral radial HDR exhaust streaks confined to outer edges (clear central sightline).
+      const xNdc = side * (0.68 + life * 0.34);
+      const yNdc = -0.75 + lane * 1.45;
+      const halfW = (0.055 + life * 0.07) / safeAspect;
+      const halfH = 0.0045 + seed * 0.004;
+      const o = trailCount * TRAIL_INSTANCE_FLOATS;
+      outInstances[o] = xNdc;
+      outInstances[o + 1] = yNdc;
+      outInstances[o + 2] = halfW;
+      outInstances[o + 3] = halfH;
+      outInstances[o + 4] = accentR * 1.4;
+      outInstances[o + 5] = accentG * 1.35;
+      outInstances[o + 6] = accentB * 1.45;
+      outInstances[o + 7] = clamp(fade * 0.42, 0, 0.55);
+      trailCount++;
+    }
+  } else if (tier === 'suit' && state.boostRamp > 0.01 && !reducedMotion) {
+    const count = Math.min(maxTrails, isHero ? 20 : 12);
+    for (let i = 0; i < count; i++) {
+      const side = (i & 1) === 0 ? -1 : 1;
+      const seed = slotHash(i, 73);
+      const lane = slotHash(i, 89);
+      const life = (state.phaseS * (0.85 + seed * 0.5) + seed) % 1;
+      const fade = Math.sin(life * Math.PI) * state.boostRamp;
+      if (fade <= 0.005) continue;
+      // Subtle peripheral bottom-edge warmth motes (<= 10% bottom rim).
+      const xNdc = side * (0.52 + lane * 0.44);
+      const yNdc = -0.97 + life * 0.14;
+      const halfW = (0.03 + life * 0.035) / safeAspect;
+      const halfH = 0.006 + seed * 0.006;
+      const o = trailCount * TRAIL_INSTANCE_FLOATS;
+      outInstances[o] = xNdc;
+      outInstances[o + 1] = yNdc;
+      outInstances[o + 2] = halfW;
+      outInstances[o + 3] = halfH;
+      outInstances[o + 4] = accentR * 1.25;
+      outInstances[o + 5] = accentG * 1.15;
+      outInstances[o + 6] = accentB * 0.95;
+      outInstances[o + 7] = clamp(fade * 0.32, 0, 0.42);
+      trailCount++;
+    }
+  }
+
+  // Ship uses 4 perimeter quads (24 verts: bottom nose + top/left/right struts);
+  // suit & flycycle draw only the bottom 14% band quad (6 verts) to keep TBDR shading minimal.
+  const frameVertCount = tier === 'ship' ? 24 : 6;
+
+  // Pack 8 x vec4<f32> uniform block (128 bytes).
+  const speedNorm = clamp(state.speedMps / 900, 0, 1.5);
+  outUniforms[0] = state.tierId;
+  outUniforms[1] = state.mountedBlend;
+  outUniforms[2] = state.boostRamp;
+  outUniforms[3] = state.rollRad;
+
+  outUniforms[4] = speedNorm;
+  outUniforms[5] = effectiveAir;
+  outUniforms[6] = machGlow;
+  outUniforms[7] = skimIntensity;
+
+  outUniforms[8] = ow;
+  outUniforms[9] = state.energy;
+  outUniforms[10] = reducedMotion ? 1 : 0;
+  outUniforms[11] = state.phaseS;
+
+  outUniforms[12] = safeAspect;
+  outUniforms[13] = isHero ? 1 : 0;
+  outUniforms[14] = trailCount;
+  outUniforms[15] = CRAFT_OCCLUSION_CAP;
+
+  outUniforms[16] = skimR;
+  outUniforms[17] = skimG;
+  outUniforms[18] = skimB;
+  outUniforms[19] = skimIntensity;
+
+  outUniforms[20] = accentR;
+  outUniforms[21] = accentG;
+  outUniforms[22] = accentB;
+  outUniforms[23] = state.boostRamp;
+
+  outUniforms[24] = 0;
+  outUniforms[25] = 0;
+  outUniforms[26] = 0;
+  outUniforms[27] = 0;
+
+  outUniforms[28] = 0;
+  outUniforms[29] = 0;
+  outUniforms[30] = 0;
+  outUniforms[31] = 0;
+
+  outResult.shouldDraw = true;
+  outResult.trailCount = trailCount;
+  outResult.frameVertCount = frameVertCount;
+  return outResult;
+}

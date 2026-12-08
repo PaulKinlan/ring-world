@@ -1,0 +1,140 @@
+import { PASS_ORDER, type PrepassKind } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { PrepassPass } from './pass.ts';
+
+function makeContext(passes: FrameHookPass[]): {
+  ctx: HifiFrameContext;
+  begunPasses: string[];
+} {
+  const begunPasses: string[] = [];
+  const passEncoder = { end: vi.fn() } as unknown as GPURenderPassEncoder;
+  const encoder = {
+    beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+      begunPasses.push(desc.label ?? 'unnamed');
+      return passEncoder;
+    }),
+  } as unknown as GPUCommandEncoder;
+  const view = {} as GPUTextureView;
+  const ctx = {
+    encoder,
+    depthView: view,
+    passes,
+    targets: {
+      views: {
+        normalRoughness: view,
+        motion: view,
+        waterDepth: view,
+        waterSurface: view,
+      },
+    },
+  } as unknown as HifiFrameContext;
+  return { ctx, begunPasses };
+}
+
+function makePass(opts: {
+  name: string;
+  order: number;
+  prepassKind?: PrepassKind;
+  prepassHasDiscard?: boolean;
+  hasPrepassWork?: () => boolean;
+  events: string[];
+}): FrameHookPass {
+  const p: FrameHookPass = {
+    name: opts.name,
+    order: opts.order,
+    ...(opts.prepassKind ? { prepassKind: opts.prepassKind } : {}),
+    ...(opts.prepassHasDiscard ? { prepassHasDiscard: true } : {}),
+    init: async () => {},
+    setRing: () => {},
+    preparePrepass: () => {
+      opts.events.push(`prepare:${opts.name}`);
+    },
+    prepass: () => {
+      opts.events.push(`prepass:${opts.name}`);
+    },
+    encode: () => {},
+    destroy: () => {},
+  };
+  if (opts.hasPrepassWork) {
+    Object.defineProperty(p, 'hasPrepassWork', {
+      get: opts.hasPrepassWork,
+    });
+  }
+  return p;
+}
+
+describe('PrepassPass scheduling and dry-water guard (#794)', () => {
+  it('draws non-discard foreground before terrain and discard passes last for TBDR HSR/Hi-Z', () => {
+    const events: string[] = [];
+    const prepass = new PrepassPass();
+    const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events });
+    const digging = makePass({ name: 'digging', order: PASS_ORDER.terrain + 5, events });
+    const trees = makePass({
+      name: 'trees',
+      order: PASS_ORDER.trees,
+      prepassHasDiscard: true,
+      events,
+    });
+    const groundcover = makePass({ name: 'groundcover', order: PASS_ORDER.groundcover, events });
+
+    const { ctx, begunPasses } = makeContext([prepass, terrain, digging, trees, groundcover]);
+    prepass.encode(ctx);
+
+    expect(begunPasses).toEqual(['prepass.opaque']);
+    expect(events).toEqual([
+      'prepare:terrain',
+      'prepare:digging',
+      'prepare:trees',
+      'prepare:groundcover',
+      'prepass:groundcover',
+      'prepass:digging',
+      'prepass:terrain',
+      'prepass:trees',
+    ]);
+    expect(prepass.stats).toEqual({ opaqueDrawers: 4, waterDrawers: 0 });
+  });
+
+  it('skips prepass.waterSurface when water has no wet draws, and clears once when water disappears', () => {
+    const events: string[] = [];
+    let wet = false;
+    const prepass = new PrepassPass();
+    const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events });
+    const water = makePass({
+      name: 'water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      hasPrepassWork: () => wet,
+      events,
+    });
+
+    // Frame 1 (dry): prepass.waterSurface is never opened.
+    const f1 = makeContext([prepass, terrain, water]);
+    prepass.encode(f1.ctx);
+    expect(f1.begunPasses).toEqual(['prepass.opaque']);
+    expect(prepass.stats).toEqual({ opaqueDrawers: 1, waterDrawers: 0 });
+
+    // Frame 2 (wet): prepass.waterSurface opens and draws water.
+    wet = true;
+    events.length = 0;
+    const f2 = makeContext([prepass, terrain, water]);
+    prepass.encode(f2.ctx);
+    expect(f2.begunPasses).toEqual(['prepass.opaque', 'prepass.waterSurface']);
+    expect(events).toContain('prepass:water');
+    expect(prepass.stats).toEqual({ opaqueDrawers: 1, waterDrawers: 1 });
+
+    // Frame 3 (dry again): prepass.waterSurface opens once to clear stale water flags without drawing.
+    wet = false;
+    events.length = 0;
+    const f3 = makeContext([prepass, terrain, water]);
+    prepass.encode(f3.ctx);
+    expect(f3.begunPasses).toEqual(['prepass.opaque', 'prepass.waterSurface']);
+    expect(events).not.toContain('prepass:water');
+    expect(prepass.stats).toEqual({ opaqueDrawers: 1, waterDrawers: 0 });
+
+    // Frame 4 (still dry): prepass.waterSurface is skipped again.
+    const f4 = makeContext([prepass, terrain, water]);
+    prepass.encode(f4.ctx);
+    expect(f4.begunPasses).toEqual(['prepass.opaque']);
+  });
+});

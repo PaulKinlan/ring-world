@@ -433,7 +433,18 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
         frame.source,
         frame.width,
         frame.height,
-        { scale: composeScale, caption: captioned ? caption : null },
+        {
+          scale: composeScale,
+          caption: captioned ? caption : null,
+          embedUrl: caption.fullUrl,
+          metadata: {
+            url: caption.fullUrl,
+            source: caption.fullUrl,
+            software: 'Arcward',
+            ...(captioned ? { title: caption.title } : {}),
+            ...(caption.subtitle ? { description: caption.subtitle } : {}),
+          },
+        },
       );
       if (disposed) return null;
 
@@ -512,6 +523,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.code !== 'KeyP') return;
     if (isEditableTarget(e.target)) return;
+    if (doc.querySelector('dialog[open]')) return;
     e.preventDefault();
     void capture();
   };

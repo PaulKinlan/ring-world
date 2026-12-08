@@ -721,4 +721,76 @@ describe('sim-atlas worker message wiring', () => {
     expect(atlas.visitSector(5, 0)).toBe(true);
     expect(atlas.sectorsVisited).toBe(4);
   });
+
+  it('sanitizes corrupt snapshot nameSeed and waypoint labels and skips invalid external features (#838)', () => {
+    const ring = makeRing(29n);
+    const key = ringKey(ring);
+    const atlas = new RingAtlas(key);
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: [
+          {
+            ref: { i: 0, j: 0, id: 1 },
+            kind: 'peak',
+            nameSeed: Number.NaN,
+            pos: { ts0: 1, s: 0, u: 0, h: 10 },
+            atMs: 500,
+            how: 'surveyed',
+          },
+          {
+            ref: { i: 0, j: 0, id: 2 },
+            kind: 'basin',
+            nameSeed: 42.9,
+            pos: { ts0: 2, s: 0, u: 0, h: 5 },
+            atMs: 600,
+            how: 'arrived',
+          },
+        ],
+        waypoints: [
+          { id: 1, pos: { ts0: 1, s: 0, u: 0, h: 10 }, label: undefined as unknown as string },
+        ],
+        sectorsVisited: 1,
+      }),
+    ).toBe(true);
+    const snap = atlas.snapshot();
+    expect(snap.entries[0]?.nameSeed).toBe(0);
+    expect(snap.entries[1]?.nameSeed).toBe(42);
+    expect(snap.waypoints[0]?.label).toBe('');
+    expect(atlas.setWaypoint({ ts0: 1, s: 0, u: 0, h: 10 }, null as unknown as string)?.label).toBe(
+      '',
+    );
+
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    const validPeak = makeFeature({
+      id: 9,
+      pos: { ts0: 10, s: 0, u: 0, h: 100 },
+      sizeM: 30,
+      nameSeed: 555,
+    });
+    const invalidFeatures: Feature[] = [
+      makeFeature({ id: Number.NaN, pos: { ts0: 10, s: 0, u: 0, h: 100 } }),
+      makeFeature({ id: 10, pos: { ts0: 10, s: Number.NaN, u: 0, h: 100 } }),
+      makeFeature({
+        id: 11,
+        kind: 'invalid-kind' as unknown as Feature['kind'],
+        pos: { ts0: 10, s: 0, u: 0, h: 100 },
+      }),
+      makeFeature({ id: 12, sizeM: -5, pos: { ts0: 10, s: 0, u: 0, h: 100 } }),
+      validPeak,
+    ];
+    setWorldFeatureSource(world, fakeSource(invalidFeatures).source);
+    setRing(world, ring, { ts0: 10, s: 0, u: 0, h: 100 + EYE_HEIGHT_M }, [0, 0]);
+    stepAtlas(world);
+    const entries = getWorldAtlas(world)?.snapshot().entries ?? [];
+    expect(entries.map((e) => e.ref.id)).toEqual([9]);
+
+    const survey: SurveyResult = { kind: 'ground', distanceM: 20 };
+    attachSurveyFeature(world, ring, survey, validPeak.pos, 20, {
+      pos: { ts0: 10, s: -20, u: 0, h: validPeak.pos.h },
+      yaw: 0,
+      pitch: 0,
+    });
+    expect(survey.feature?.ref.id).toBe(9);
+  });
 });

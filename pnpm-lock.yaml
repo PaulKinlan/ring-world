@@ -50,6 +50,9 @@ importers:
 
   apps/collector:
     dependencies:
+      '@arcward/address':
+        specifier: workspace:*
+        version: link:../../packages/address
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core

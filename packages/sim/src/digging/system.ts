@@ -96,6 +96,12 @@ export function applyDigOp(
   return applyDigOpInternal(world, op, opts, 0);
 }
 
+function resolveMaxReachM(maxReachM: number | undefined): number {
+  return maxReachM !== undefined && Number.isFinite(maxReachM) && maxReachM > 0
+    ? Math.min(MAX_DIG_REACH_M, maxReachM)
+    : MAX_DIG_REACH_M;
+}
+
 function applyDigOpInternal(
   world: World,
   op: VolumeBrushOp,
@@ -134,12 +140,7 @@ function applyDigOpInternal(
     return { ...empty, reason: 'invalid-op' };
   }
 
-  const baseMaxReachM = Math.min(
-    MAX_DIG_REACH_M,
-    opts.maxReachM !== undefined && Number.isFinite(opts.maxReachM) && opts.maxReachM > 0
-      ? opts.maxReachM
-      : MAX_DIG_REACH_M,
-  );
+  const baseMaxReachM = resolveMaxReachM(opts.maxReachM);
   const maxReachM = baseMaxReachM + anchorReachMarginM;
   const ds = deltaPosS(world.view.pos, centre, ctx.spec.circumferenceM);
   const du = centre.u - world.view.pos.u;
@@ -239,7 +240,7 @@ export function applyDigAtView(world: World, opts: ApplyDigOptions = {}): ApplyD
   if (!ctxStore) return { ...empty, reason: 'no-ring' };
 
   const rt = getDiggingState(world);
-  const maxReachM = Math.min(MAX_DIG_REACH_M, opts.maxReachM ?? MAX_DIG_REACH_M);
+  const maxReachM = resolveMaxReachM(opts.maxReachM);
   const hit = digRaycastView(ctxStore.ctx, ctxStore.store, world.view, maxReachM);
   if (!hit.hit) {
     return { ...empty, reason: 'no-hit', hit };
