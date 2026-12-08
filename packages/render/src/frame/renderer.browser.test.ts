@@ -1,9 +1,11 @@
 // The renderer in Chromium with real (or software) WebGPU: one frame of the debug grid
 // read back and compared with a stored image, device-loss recovery, CPU time per frame.
 // Software rendering times are never reported as performance (docs/tasks/render-core.md).
+import { PASS_ORDER } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from './hifi-hooks.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { MAX_RECOVERIES, Renderer } from './renderer.ts';
 import { captureFrame, FakeView } from './testing.ts';
@@ -242,5 +244,144 @@ describe('Renderer (WebGPU)', () => {
     // Real budget: under 1 ms on a laptop (task) and FRAME_BUDGET_MS.renderCpu = 3 ms.
     // Shared CI machines: fail only at ten times the 1 ms target.
     expect(mean).toBeLessThan(10);
+  });
+
+  it('coalesces compatible post-opaque colorView render passes via ctx.sharedColorPass (#736)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    let sawNoDepth: boolean | undefined;
+    let sawWithDepth: boolean | undefined;
+    let coalesceDrawPipe: GPURenderPipeline | null = null;
+    let hostPassBegun = 0;
+
+    const noDepthHost: PassEntry = {
+      id: 'coalesce-host-nodepth',
+      module: {
+        default: () => ({
+          name: 'coalesce-host-nodepth',
+          order: PASS_ORDER.clouds,
+          init: async (device) => {
+            const mod = device.createShaderModule({
+              code: `
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                  let x = select(-1.0, 3.0, i == 1u);
+                  let y = select(-1.0, 3.0, i == 2u);
+                  return vec4<f32>(x, y, 0.5, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4<f32> {
+                  return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+                }
+              `,
+            });
+            coalesceDrawPipe = device.createRenderPipeline({
+              layout: 'auto',
+              vertex: { module: mod, entryPoint: 'vs' },
+              fragment: { module: mod, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+            });
+          },
+          setRing: () => {},
+          encode: (ctx) => {
+            hostPassBegun++;
+            const rp = ctx.encoder.beginRenderPass({
+              label: 'host-nodepth',
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+            });
+            rp.end();
+          },
+          destroy: () => {
+            coalesceDrawPipe = null;
+          },
+        }),
+      },
+    };
+
+    const guest: PassEntry = {
+      id: 'coalesce-guest',
+      module: {
+        default: () => ({
+          name: 'coalesce-guest',
+          order: PASS_ORDER.clouds + 10,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            const shared = (ctx as HifiFrameContext).sharedColorPass;
+            sawNoDepth = shared?.hasDepth;
+            if (shared && !shared.hasDepth && coalesceDrawPipe) {
+              shared.encoder.setPipeline(coalesceDrawPipe);
+              shared.encoder.draw(3);
+            }
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 3, h: 10, pitch: -0.35 }, true);
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set(),
+      quality: 'low',
+      passes: [noDepthHost, guest],
+      view,
+    });
+    made.push(r);
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.length === 2);
+    const out = await pixels(r);
+    expect(hostPassBegun).toBe(1);
+    expect(sawNoDepth).toBe(false);
+    // Guest drew green (G channel > 100) directly inside host's deferred pass.
+    expect(px(out, W / 2, H / 2)[1]).toBeGreaterThan(100);
+
+    // Also verify hasDepth=true propagation on a depth-attached host pass.
+    const depthHost: PassEntry = {
+      id: 'coalesce-host-depth',
+      module: {
+        default: () => ({
+          name: 'coalesce-host-depth',
+          order: PASS_ORDER.atmosphere,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            const rp = ctx.encoder.beginRenderPass({
+              label: 'host-depth',
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+              depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+            });
+            rp.end();
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+    const depthGuest: PassEntry = {
+      id: 'coalesce-guest-depth',
+      module: {
+        default: () => ({
+          name: 'coalesce-guest-depth',
+          order: PASS_ORDER.clouds + 10,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            sawWithDepth = (ctx as HifiFrameContext).sharedColorPass?.hasDepth;
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+    const r2 = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set(),
+      quality: 'low',
+      passes: [depthHost, depthGuest],
+      view,
+    });
+    made.push(r2);
+    await r2.start();
+    r2.setRing(debugRing());
+    await waitFor(() => r2.stats.passes.length === 2);
+    r2.frame();
+    expect(sawWithDepth).toBe(true);
   });
 });

@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest';
+import { ColorPassCoalescer } from './coalesce.ts';
+
+function makeMockEncoder() {
+  const events: string[] = [];
+  let passId = 0;
+
+  const encoder = {
+    label: 'mock-enc',
+    beginRenderPass(desc: GPURenderPassDescriptor) {
+      const id = ++passId;
+      events.push(`beginRP:${desc.label ?? id}:${id}`);
+      const calls: string[] = [];
+      return {
+        label: desc.label ?? `rp-${id}`,
+        setPipeline() {
+          calls.push('setPipeline');
+          events.push(`setPipeline:${id}`);
+        },
+        setBindGroup() {
+          calls.push('setBindGroup');
+          events.push(`setBindGroup:${id}`);
+        },
+        setVertexBuffer() {
+          events.push(`setVertexBuffer:${id}`);
+        },
+        setIndexBuffer() {
+          events.push(`setIndexBuffer:${id}`);
+        },
+        draw(v: number, inst?: number) {
+          events.push(`draw:${id}:${v}x${inst ?? 1}`);
+        },
+        drawIndexed() {
+          events.push(`drawIndexed:${id}`);
+        },
+        drawIndirect() {
+          events.push(`drawIndirect:${id}`);
+        },
+        drawIndexedIndirect() {
+          events.push(`drawIndexedIndirect:${id}`);
+        },
+        setViewport(x: number, y: number, w: number, h: number) {
+          events.push(`setViewport:${id}:${x},${y},${w},${h}`);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          events.push(`setScissorRect:${id}:${x},${y},${w},${h}`);
+        },
+        setBlendConstant() {},
+        setStencilReference() {},
+        beginOcclusionQuery() {},
+        endOcclusionQuery() {},
+        executeBundles() {},
+        pushDebugGroup() {},
+        popDebugGroup() {},
+        insertDebugMarker() {},
+        end() {
+          events.push(`endRP:${id}`);
+        },
+      } as unknown as GPURenderPassEncoder;
+    },
+    beginComputePass(desc?: GPUComputePassDescriptor) {
+      events.push(`beginCP:${desc?.label ?? 'cp'}`);
+      return { end() {} } as unknown as GPUComputePassEncoder;
+    },
+    copyTextureToTexture() {
+      events.push('copyT2T');
+    },
+    finish() {
+      events.push('finish');
+      return {} as GPUCommandBuffer;
+    },
+  } as unknown as GPUCommandEncoder;
+
+  return { encoder, events };
+}
+
+describe('ColorPassCoalescer (#736)', () => {
+  const colorView = {} as GPUTextureView;
+  const depthView = {} as GPUTextureView;
+  const otherView = {} as GPUTextureView;
+
+  it('defers end() on eligible ctx.colorView pass, shares encoder, and flushes on compute/non-matching pass', () => {
+    const { encoder, events } = makeMockEncoder();
+    const coalescer = new ColorPassCoalescer();
+    const wrapped = coalescer.begin(encoder, colorView, depthView);
+
+    coalescer.setEligible(true);
+    const rp = wrapped.beginRenderPass({
+      label: 'clouds composite',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rp.draw(3);
+    rp.end();
+
+    // Underlying render pass must still be open so the next pass can draw into it.
+    expect(events).toEqual(['beginRP:clouds composite:1', 'draw:1:3x1']);
+    expect(() => rp.draw(3)).toThrow(/used after render pass ended/);
+
+    const shared = coalescer.currentSharedPass();
+    expect(shared).toBeDefined();
+    expect(shared?.hasDepth).toBe(false);
+    shared?.encoder.draw(6, 384);
+
+    // An incompatible pass or compute pass flushes endRP:1 strictly before running.
+    wrapped.beginComputePass({ label: 'post' });
+    expect(events).toEqual([
+      'beginRP:clouds composite:1',
+      'draw:1:3x1',
+      'draw:1:6x384',
+      'endRP:1',
+      'beginCP:post',
+    ]);
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+  });
+
+  it('exposes hasDepth=true when depthView is attached and flushes on depth-discard / other targets / flush()', () => {
+    const { encoder, events } = makeMockEncoder();
+    const coalescer = new ColorPassCoalescer();
+    const wrapped = coalescer.begin(encoder, colorView, depthView);
+
+    coalescer.setEligible(true);
+    const rp1 = wrapped.beginRenderPass({
+      label: 'atmo',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: depthView, depthReadOnly: true },
+    });
+    rp1.draw(3);
+    rp1.end();
+
+    const shared = coalescer.currentSharedPass();
+    expect(shared?.hasDepth).toBe(true);
+    shared?.encoder.draw(6, 192);
+
+    // Second render pass targeting another view must flush rp1 first and NOT be deferred.
+    const rp2 = wrapped.beginRenderPass({
+      label: 'resolve',
+      colorAttachments: [{ view: otherView, loadOp: 'clear', storeOp: 'store' }],
+    });
+    rp2.end();
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+
+    // storeOp='discard' or depthStoreOp='discard' or ineligible must end immediately.
+    coalescer.setEligible(false);
+    const rp3 = wrapped.beginRenderPass({
+      label: 'terrain',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rp3.end();
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+
+    coalescer.setEligible(true);
+    const rp4 = wrapped.beginRenderPass({
+      label: 'discard-depth',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: {
+        view: depthView,
+        depthLoadOp: 'load',
+        depthStoreOp: 'discard',
+      },
+    });
+    rp4.end();
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+
+    expect(events).toEqual([
+      'beginRP:atmo:1',
+      'draw:1:3x1',
+      'draw:1:6x192',
+      'endRP:1',
+      'beginRP:resolve:2',
+      'endRP:2',
+      'beginRP:terrain:3',
+      'endRP:3',
+      'beginRP:discard-depth:4',
+      'endRP:4',
+    ]);
+  });
+
+  it('flushes defensively if owner forgot end(), and abandon() drops without calling end()', () => {
+    const { encoder, events } = makeMockEncoder();
+    const coalescer = new ColorPassCoalescer();
+    const wrapped = coalescer.begin(encoder, colorView, depthView);
+
+    coalescer.setEligible(true);
+    wrapped.beginRenderPass({
+      label: 'unended',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+    expect(events).toEqual(['beginRP:unended:1', 'endRP:1']);
+
+    // If an error occurs inside a pass before end(), abandon() leaves no dangling state or extra end().
+    wrapped.beginRenderPass({
+      label: 'aborted',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    coalescer.abandon();
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+    expect(events).toEqual(['beginRP:unended:1', 'endRP:1', 'beginRP:aborted:2']);
+  });
+});

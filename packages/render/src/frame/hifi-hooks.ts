@@ -88,9 +88,23 @@ export interface HifiFrameTargets extends FrameTargets {
   requestDepthCopy(): void;
 }
 
+/**
+ * An already-open `GPURenderPassEncoder` targeting `ctx.colorView` (`storeOp: 'store'`), kept
+ * open across consecutive compatible passes (`PASS_ORDER.water`..`< resolve`) so lightweight
+ * overlay passes (`MicroLifePass`) can append draws without opening an extra full-resolution
+ * TBDR `loadOp: 'load'` / `storeOp: 'store'` pass. Consumers must NOT call `end()`.
+ */
+export interface SharedColorPass {
+  readonly encoder: GPURenderPassEncoder;
+  /** True when the open pass has `ctx.depthView` attached (`depth32float`). */
+  readonly hasDepth: boolean;
+}
+
 /** Extended runtime view of `FrameContext` delivered inside `@arcward/render`. */
 export interface HifiFrameContext extends FrameContext {
   targets?: HifiFrameTargets;
+  /** Open coalesced `ctx.colorView` render pass exposed by `Renderer`, if any. */
+  sharedColorPass?: SharedColorPass;
   /** Active sorted passes for this frame (shared array reference; do not mutate). */
   passes?: readonly RenderPass[];
   /** True after `prepass` (order 150) has populated depth this frame; lit passes switch to `'equal'`. */
