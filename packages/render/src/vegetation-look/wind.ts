@@ -137,27 +137,19 @@ export function windAt(
 
 const windScratch: Vec3Tuple = [0, 0, 0];
 
-/** Pure TypeScript mirror of `windOffset` in `wind.wgsl`. */
-export function windOffset(
+function windOffsetFromSample(
   worldS: number,
   worldU: number,
   worldH: number,
-  stiffness: number,
+  flex: number,
   phase: number,
   wind: WindUniform,
-  out: Vec3Tuple = [0, 0, 0],
+  sample: readonly [number, number, number],
+  out: Vec3Tuple,
 ): Vec3Tuple {
-  const flex = 1 - clamp(stiffness, 0, 1);
-  if (flex <= 0) {
-    out[0] = 0;
-    out[1] = 0;
-    out[2] = 0;
-    return out;
-  }
-  windAt(worldS, worldU, wind, windScratch);
-  const vx = windScratch[0];
-  const vy = windScratch[1];
-  const gust = windScratch[2];
+  const vx = sample[0];
+  const vy = sample[1];
+  const gust = sample[2];
   const velMag2 = vx * vx + vy * vy;
   if (velMag2 < 1e-8 && gust <= 0) {
     out[0] = 0;
@@ -202,6 +194,27 @@ export function windOffset(
   return out;
 }
 
+/** Pure TypeScript mirror of `windOffset` in `wind.wgsl`. */
+export function windOffset(
+  worldS: number,
+  worldU: number,
+  worldH: number,
+  stiffness: number,
+  phase: number,
+  wind: WindUniform,
+  out: Vec3Tuple = [0, 0, 0],
+): Vec3Tuple {
+  const flex = 1 - clamp(stiffness, 0, 1);
+  if (flex <= 0) {
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+    return out;
+  }
+  windAt(worldS, worldU, wind, windScratch);
+  return windOffsetFromSample(worldS, worldU, worldH, flex, phase, wind, windScratch, out);
+}
+
 /** Pure TypeScript mirror of `windTreeDisplacement` in `wind.wgsl`. */
 export function windTreeDisplacement(
   worldS: number,
@@ -223,10 +236,10 @@ export function windTreeDisplacement(
     return out;
   }
   const bend = sway * Math.sqrt(sway);
-  windOffset(worldS, worldU, localZ, 1 - bend, phase, wind, out);
+  windAt(worldS, worldU, wind, windScratch);
+  windOffsetFromSample(worldS, worldU, localZ, bend, phase, wind, windScratch, out);
   const leafMask = clamp(isLeaf, 0, 1);
   if (leafMask <= 0) return out;
-  windAt(worldS, worldU, wind, windScratch);
   const speed = Math.hypot(windScratch[0], windScratch[1]);
   if (speed < 1e-4 && windScratch[2] <= 0) return out;
   const t = wind[3];

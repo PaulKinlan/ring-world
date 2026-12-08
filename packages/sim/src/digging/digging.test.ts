@@ -770,14 +770,33 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
     expect(res.applied).toBe(true);
     expect(exportWorldDigSnapshot(world).chunks.length).toBeGreaterThan(0);
 
-    // Disabling digging via override immediately returns an empty snapshot even if rt.store still holds chunks.
+    // Disabling digging via override immediately returns an empty snapshot and hides pending dirty chunks even if rt.store still holds chunks.
     getDiggingState(world).enabledOverride = false;
     expect(exportWorldDigSnapshot(world).chunks).toEqual([]);
+    expect(drainDirtyChunks(world)).toEqual([]);
 
-    // Re-enabling on the same ring sees the chunks again; switching to ringB hides ringA chunks immediately.
+    // Re-enabling on the same ring sees the chunks and pending dirty queue again; switching to ringB hides both immediately.
     getDiggingState(world).enabledOverride = undefined;
     expect(exportWorldDigSnapshot(world).chunks.length).toBeGreaterThan(0);
+    expect(getDiggingState(world).dirty.size).toBeGreaterThan(0);
     setRing(world, ringB, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
     expect(exportWorldDigSnapshot(world).chunks).toEqual([]);
+    expect(drainDirtyChunks(world)).toEqual([]);
+  });
+
+  it('falls back to MAX_DIG_REACH_M in applyDigAtView on non-finite or non-positive maxReachM (#838)', () => {
+    const ring = smallRing();
+    const { pos } = drySpot(ring);
+    const world = makeDigWorld(ring, true);
+    teleport(world, { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h + EYE_HEIGHT_M }, [
+      0,
+      -Math.PI / 2,
+    ]);
+
+    const nanReach = applyDigAtView(world, { ignoreCadence: true, maxReachM: Number.NaN });
+    expect(nanReach.applied).toBe(true);
+
+    const zeroReach = applyDigAtView(world, { ignoreCadence: true, maxReachM: 0 });
+    expect(zeroReach.applied).toBe(true);
   });
 });

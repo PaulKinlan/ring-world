@@ -48,9 +48,10 @@ visually, structurally, and bundle-size untouched.
   - `UiApi.setCraftTier?(tier: CraftTier): void`
   - `UiApi.setCraftReducedMotion?(reducedMotion: boolean): void`
 - **`packages/ui/src/panels/craft/`** (`panel.ts`, `format.ts`, `format.test.ts`, `panel.browser.test.ts`):
-  - Registered automatically via `discoverPanels()` (`area: 'bottom-left'`, `order: 20`).
+  - Registered automatically via `discoverPanels()` (`area: 'bottom-right'`, `order: 0`).
   - Hidden cleanly (`el.hidden = true`) whenever `!api.setCraftTier` (leaving non-flag HUD
-    pixels bit-identical) and under clean screenshot mode (`.aw-ui.aw-clean`).
+    pixels bit-identical) and under clean screenshot mode (`.aw-ui.aw-clean`); flight-only
+    telemetry instruments collapse while on `Foot` (`tier === 'none'`).
   - Pure formatting helpers in `format.ts` (zero DOM, finite-guarded):
     - Speed formatting (`m/s` / `km/s` + spinward `+s` / anti-spin `-s` indicator).
     - Altitude AGL formatting (`m` / `km` + `Water` tag when `overWater === true`, else `AGL`).

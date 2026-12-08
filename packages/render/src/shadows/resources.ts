@@ -78,89 +78,104 @@ export class ShadowResources {
 
   private constructor(device: GPUDevice) {
     this.#device = device;
-    this.uniformBuffer = device.createBuffer({
+    const uniformBuffer = device.createBuffer({
       label: 'shadow uniforms',
       size: SHADOW_UNIFORM_FLOATS * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    const visibility = GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE;
-    this.layout = device.createBindGroupLayout({
-      label: 'shadowAt',
-      entries: [
-        { binding: SHADOW_BINDING.uniforms, visibility, buffer: { type: 'uniform' } },
-        {
-          binding: SHADOW_BINDING.cascadeMap,
-          visibility,
-          texture: { sampleType: 'depth', viewDimension: '2d-array' },
-        },
-        {
-          binding: SHADOW_BINDING.cascadeSampler,
-          visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
-          sampler: { type: 'comparison' },
-        },
-        {
-          binding: SHADOW_BINDING.hfShadow,
-          visibility,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: SHADOW_BINDING.linearSampler,
-          visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
-          sampler: { type: 'filtering' },
-        },
-        {
-          binding: SHADOW_BINDING.cloudShadow,
-          visibility,
-          texture: { sampleType: 'float', viewDimension: '2d' },
-        },
-        {
-          binding: SHADOW_BINDING.contactShadow,
-          visibility,
-          texture: { sampleType: 'float', viewDimension: '2d' },
-        },
-      ],
-    });
-    this.#cascadeSampler = device.createSampler({
-      label: 'shadow compare',
-      compare: 'less',
-      magFilter: 'linear',
-      minFilter: 'linear',
-    });
-    this.#linearSampler = device.createSampler({
-      label: 'shadow linear',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-    // Stand-ins, so the bind group is complete before any shadow exists. With a cascade
-    // count and a level count of zero in the uniforms, `shadowAt` never samples them.
-    this.#noCascades = device.createTexture({
-      label: 'no cascades',
-      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
-      format: SHADOW_MAP_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    this.#noHf = device.createTexture({
-      label: 'no height-field shadow',
-      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
-      format: HF_SHADOW_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    this.#white = device.createTexture({
-      label: 'no cloud shadow',
-      size: { width: 1, height: 1 },
-      format: 'r8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    const one = new Uint8Array([255, 255, 255, 255]);
-    // 1x1 rgba16float [1, 0, 0, 1] (0x3c00 = 1.0f16); unused when hfInfo.x == 0.
-    const oneHf = new Uint16Array([0x3c00, 0, 0, 0x3c00]);
-    device.queue.writeTexture({ texture: this.#noHf }, oneHf, { bytesPerRow: 8 }, [1, 1, 1]);
-    device.queue.writeTexture({ texture: this.#white }, one, { bytesPerRow: 4 }, [1, 1]);
-    this.#noCascadesView = this.#noCascades.createView({ dimension: '2d-array' });
-    this.#noHfView = this.#noHf.createView({ dimension: '2d-array' });
-    this.#whiteView = this.#white.createView();
+    let noCascades: GPUTexture | undefined;
+    let noHf: GPUTexture | undefined;
+    let white: GPUTexture | undefined;
+    try {
+      const visibility = GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE;
+      this.layout = device.createBindGroupLayout({
+        label: 'shadowAt',
+        entries: [
+          { binding: SHADOW_BINDING.uniforms, visibility, buffer: { type: 'uniform' } },
+          {
+            binding: SHADOW_BINDING.cascadeMap,
+            visibility,
+            texture: { sampleType: 'depth', viewDimension: '2d-array' },
+          },
+          {
+            binding: SHADOW_BINDING.cascadeSampler,
+            visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+            sampler: { type: 'comparison' },
+          },
+          {
+            binding: SHADOW_BINDING.hfShadow,
+            visibility,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
+          },
+          {
+            binding: SHADOW_BINDING.linearSampler,
+            visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+            sampler: { type: 'filtering' },
+          },
+          {
+            binding: SHADOW_BINDING.cloudShadow,
+            visibility,
+            texture: { sampleType: 'float', viewDimension: '2d' },
+          },
+          {
+            binding: SHADOW_BINDING.contactShadow,
+            visibility,
+            texture: { sampleType: 'float', viewDimension: '2d' },
+          },
+        ],
+      });
+      this.#cascadeSampler = device.createSampler({
+        label: 'shadow compare',
+        compare: 'less',
+        magFilter: 'linear',
+        minFilter: 'linear',
+      });
+      this.#linearSampler = device.createSampler({
+        label: 'shadow linear',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      // Stand-ins, so the bind group is complete before any shadow exists. With a cascade
+      // count and a level count of zero in the uniforms, `shadowAt` never samples them.
+      noCascades = device.createTexture({
+        label: 'no cascades',
+        size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+        format: SHADOW_MAP_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      noHf = device.createTexture({
+        label: 'no height-field shadow',
+        size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+        format: HF_SHADOW_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      white = device.createTexture({
+        label: 'no cloud shadow',
+        size: { width: 1, height: 1 },
+        format: 'r8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      const one = new Uint8Array([255, 255, 255, 255]);
+      // 1x1 rgba16float [1, 0, 0, 1] (0x3c00 = 1.0f16); unused when hfInfo.x == 0.
+      const oneHf = new Uint16Array([0x3c00, 0, 0, 0x3c00]);
+      device.queue.writeTexture({ texture: noHf }, oneHf, { bytesPerRow: 8 }, [1, 1, 1]);
+      device.queue.writeTexture({ texture: white }, one, { bytesPerRow: 4 }, [1, 1]);
+      this.#noCascadesView = noCascades.createView({ dimension: '2d-array' });
+      this.#noHfView = noHf.createView({ dimension: '2d-array' });
+      this.#whiteView = white.createView();
+    } catch (err) {
+      white?.destroy();
+      noHf?.destroy();
+      noCascades?.destroy();
+      uniformBuffer.destroy();
+      throw err;
+    }
+    this.uniformBuffer = uniformBuffer;
+    this.#noCascades = noCascades;
+    this.#noHf = noHf;
+    this.#white = white;
   }
 
   /** Call after writing to `uniformData`. */

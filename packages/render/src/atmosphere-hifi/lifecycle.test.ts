@@ -1,13 +1,17 @@
 // Lifecycle, GPU resource leak, async init-vs-destroy race, and readback recovery tests (#668)
 // covering AtmosphereHifiPass, HifiSkyPass, AtmosphereHifiApplyPass, AtmospherePass, and DebugGridPass.
 import type { FrameContext } from '@arcward/core';
+import { createLightSample } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
 import debugGridFactory from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
+import { SKY_BASIN_MIN_H_M } from '../sky/geometry.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import { computeHifiSkyStarCover, HifiSkyPass } from './hifi-sky-pass.ts';
 import { createAtmosphereHifiPass } from './pass.ts';
+import { DEFAULT_HIFI_ART_DIALS, HIFI_ATMOS_QUALITY_SETTINGS } from './tiers.ts';
+import { HIFI_ATMOS_UNIFORM_FLOATS, packHifiAtmosUniforms } from './uniforms.ts';
 
 interface TrackedResource {
   readonly label: string;
@@ -469,5 +473,200 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     skyForSwap.destroy();
     applyForSwap.destroy();
     prep.destroy();
+  });
+
+  it('clamps below-datum habitable basin cameras to positive cCyl/camH in HifiSkyPass and packHifiAtmosUniforms (#793)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    let lastSkyUniforms: Float32Array | null = null;
+    mock.device.queue.writeBuffer = (
+      buf: GPUBuffer,
+      _offset: number,
+      data: BufferSource,
+      dataOffset?: number,
+      size?: number,
+    ) => {
+      const tracked = buf as unknown as { label?: string };
+      if (tracked.label === 'hifi-sky uniforms' && data instanceof ArrayBuffer) {
+        const byteOff = dataOffset ?? 0;
+        const byteLen = size ?? data.byteLength - byteOff;
+        lastSkyUniforms = new Float32Array(data.slice(byteOff, byteOff + byteLen));
+      }
+    };
+
+    const prep = createAtmosphereHifiPass();
+    const hifiSky = new HifiSkyPass(prep);
+    await prep.init(mock.device, ring);
+    await hifiSky.init(mock.device, ring);
+
+    const ctx = makeFakeFrameCtx(mock.device, ring);
+    const belowDatumCtx = {
+      ...ctx,
+      view: { ...ctx.view, u: -48, h: -203.4 },
+    } as unknown as FrameContext;
+    prep.encode(belowDatumCtx);
+    hifiSky.encode(belowDatumCtx);
+
+    expect(lastSkyUniforms).not.toBeNull();
+    const u = lastSkyUniforms as unknown as Float32Array;
+    // sky.cam.y (eh) and sky.cam.w (cCyl) must stay strictly positive inside the habitable basin.
+    expect(u[1]).toBeGreaterThan(0);
+    expect(u[3]).toBeGreaterThan(0);
+
+    // packHifiAtmosUniforms matches SKY_BASIN_MIN_H_M for below-datum basin cameras and leaves deep-space cameras negative.
+    const out = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
+    const lightBlock = new Float32Array(16);
+    const scratch = createLightSample();
+    packHifiAtmosUniforms(
+      ring,
+      DEFAULT_HIFI_ART_DIALS,
+      HIFI_ATMOS_QUALITY_SETTINGS.hero,
+      0,
+      0,
+      -48,
+      -203.4,
+      0,
+      scratch,
+      lightBlock,
+      out,
+    );
+    expect(out[27]).toBeCloseTo(SKY_BASIN_MIN_H_M, 5);
+    expect(out[42]).toBeGreaterThan(0);
+
+    packHifiAtmosUniforms(
+      ring,
+      DEFAULT_HIFI_ART_DIALS,
+      HIFI_ATMOS_QUALITY_SETTINGS.hero,
+      0,
+      0,
+      0,
+      -0.25 * ring.radiusM,
+      0,
+      scratch,
+      lightBlock,
+      out,
+    );
+    expect(out[27]).toBeLessThan(0);
+    expect(out[42]).toBeLessThan(0);
+
+    hifiSky.destroy();
+    prep.destroy();
+  });
+
+  it('cleans up all partial GPU resources on AtmosphereHifiPass and AtmospherePass init() OOM or pipeline rejection, and preserves valid textures on resize OOM (#864)', async () => {
+    const ring = debugRing();
+
+    // 1. AtmosphereHifiPass.init(): pipeline rejection after buffer/texture creation must destroy everything and leave resources === null.
+    const hifiPipeFail = makeMockDevice(false);
+    let cpCalls = 0;
+    hifiPipeFail.device.createComputePipelineAsync = () => {
+      cpCalls++;
+      if (cpCalls === 3) return Promise.reject(new Error('skyview pipeline fail'));
+      return Promise.resolve({} as GPUComputePipeline);
+    };
+    const failHifi = createAtmosphereHifiPass();
+    await expect(failHifi.init(hifiPipeFail.device, ring)).rejects.toThrow('skyview pipeline fail');
+    expect(failHifi.resources).toBeNull();
+    expect(hifiPipeFail.buffers.length).toBe(3);
+    expect(hifiPipeFail.textures.length).toBe(4);
+    expect(hifiPipeFail.buffers.every((b) => b.destroyed)).toBe(true);
+    expect(hifiPipeFail.textures.every((t) => t.destroyed)).toBe(true);
+
+    // 2. AtmosphereHifiPass.#ensureFroxelTexture() OOM on quality-tier resize must keep the existing froxel texture intact and destroy any partially created replacement on createView failure.
+    const froxMock = makeMockDevice(false);
+    const froxPass = createAtmosphereHifiPass();
+    await froxPass.init(froxMock.device, ring);
+    const origFroxelRec = froxMock.textures.find((t) => t.label === 'atmo-hifi froxel 3d');
+    const origFroxelView = froxPass.resources?.froxelView;
+    expect(origFroxelRec?.destroyed).toBe(false);
+    expect(origFroxelView).toBeDefined();
+
+    const origCreateTex = froxMock.device.createTexture;
+    froxMock.device.createTexture = () => {
+      throw new Error('froxel resize oom');
+    };
+    const lowCtx = { ...makeFakeFrameCtx(froxMock.device, ring), quality: 'low' as const };
+    expect(() => froxPass.encode(lowCtx)).toThrow('froxel resize oom');
+    expect(origFroxelRec?.destroyed).toBe(false);
+    expect(froxPass.resources?.froxelView).toBe(origFroxelView);
+
+    // createView() failure on froxel resize must destroy the new texture and keep the old one intact.
+    froxMock.device.createTexture = (desc: GPUTextureDescriptor) => {
+      const tex = origCreateTex.call(froxMock.device, desc);
+      return {
+        ...tex,
+        createView() {
+          throw new Error('froxel view oom');
+        },
+      } as unknown as GPUTexture;
+    };
+    expect(() => froxPass.encode(lowCtx)).toThrow('froxel view oom');
+    expect(origFroxelRec?.destroyed).toBe(false);
+    const failedNewFrox = froxMock.textures.at(-1);
+    expect(failedNewFrox).not.toBe(origFroxelRec);
+    expect(failedNewFrox?.destroyed).toBe(true);
+    expect(froxPass.resources?.froxelView).toBe(origFroxelView);
+    froxPass.destroy();
+
+    // 3. HifiSkyPass.uploadOverview() OOM during runtime resize must preserve live overview textures and clean up partial replacements (both createTexture and createView throws).
+    const skyMock = makeMockDevice(false);
+    const prepForSky = createAtmosphereHifiPass();
+    await prepForSky.init(skyMock.device, ring);
+    const skyPass = new HifiSkyPass(prepForSky);
+    await skyPass.init(skyMock.device, ring);
+    const origAlbedoRec = skyMock.textures.find((t) => t.label === 'hifi-sky overview albedo');
+    const origHeightsRec = skyMock.textures.find((t) => t.label === 'hifi-sky overview heights');
+    expect(origAlbedoRec?.destroyed).toBe(false);
+    expect(origHeightsRec?.destroyed).toBe(false);
+
+    const skyOrigCreateTex = skyMock.device.createTexture;
+    let resizeTexCalls = 0;
+    skyMock.device.createTexture = (desc: GPUTextureDescriptor) => {
+      resizeTexCalls++;
+      const tex = skyOrigCreateTex.call(skyMock.device, desc);
+      if (resizeTexCalls === 2) {
+        return {
+          ...tex,
+          createView() {
+            throw new Error('overview view oom');
+          },
+        } as unknown as GPUTexture;
+      }
+      return tex;
+    };
+    expect(() =>
+      skyPass.uploadOverview({
+        ringKey: 'resize-oom',
+        width: 128,
+        height: 16,
+        rows: [0, 16],
+        albedo: new Uint8Array(128 * 16 * 4),
+        heights: new Float32Array(128 * 16),
+      }),
+    ).toThrow('overview view oom');
+    // Both newly created replacement textures must be destroyed, while the original live overview textures remain intact!
+    expect(origAlbedoRec?.destroyed).toBe(false);
+    expect(origHeightsRec?.destroyed).toBe(false);
+    const leakedReplacements = skyMock.textures.slice(-2);
+    expect(leakedReplacements.every((t) => t.destroyed)).toBe(true);
+    // Subsequent encode with intact original overview textures succeeds without throwing.
+    expect(() => skyPass.encode(makeFakeFrameCtx(skyMock.device, ring))).not.toThrow();
+    skyPass.destroy();
+    prepForSky.destroy();
+
+    // 4. AtmospherePass.init(): pipeline rejection after LUT texture + buffer creation must destroy all 4 textures and all created buffers.
+    const atmoFail = makeMockDevice(false);
+    let rpCalls = 0;
+    atmoFail.device.createRenderPipelineAsync = () => {
+      rpCalls++;
+      if (rpCalls === 2) return Promise.reject(new Error('blend pipeline fail'));
+      return Promise.resolve({} as GPURenderPipeline);
+    };
+    const failAtmo = createAtmospherePass();
+    await expect(failAtmo.init(atmoFail.device, ring)).rejects.toThrow('blend pipeline fail');
+    expect(atmoFail.textures.length).toBe(4);
+    expect(atmoFail.buffers.length).toBe(2);
+    expect(atmoFail.textures.every((t) => t.destroyed)).toBe(true);
+    expect(atmoFail.buffers.every((b) => b.destroyed)).toBe(true);
   });
 });

@@ -4,26 +4,48 @@
 // edges cover the star's angular disc [-alpha, +alpha] as seen from the ground.
 
 import type { LightSample, RingSpec, ShadowPlates } from '@arcward/core';
-import { clamp, datan2, dcos, dsin, dsqrt, floorMod, fract, smoothstep } from '@arcward/detmath';
+import { clamp, datan2, dcos, dsin, dsqrt, floorMod, smoothstep } from '@arcward/detmath';
 import {
   HALF_PI,
   LIGHT_KIND_SQUARES,
-  MIN_ALPHA_RAD,
   NIGHT_SKY_FLOOR,
   SQUARES_TWILIGHT_FACTOR,
   TWO_PI,
 } from './constants.ts';
+import {
+  safeAlphaRad,
+  safeDayFrac,
+  safeFinite,
+  safeFract,
+  safeHalfWidthOverR,
+  safeNonNeg,
+  safePositive,
+  safeRadiusM,
+} from './sanitize.ts';
 
 /** Length of one local day-night cycle in seconds: one plate passes per day. */
 export function squaresDayLengthS(plates: ShadowPlates): number {
+  if (
+    !Number.isFinite(plates.periodS) ||
+    plates.periodS <= 0 ||
+    !Number.isFinite(plates.count) ||
+    plates.count <= 0
+  ) {
+    return 0;
+  }
   return plates.periodS / plates.count;
 }
 
 /** Local day fraction in [0, 1): 0 = midnight (plate centre overhead), 0.5 = noon. */
 export function squaresDayFractionAt(plates: ShadowPlates, sNorm: number, timeS: number): number {
-  const dayS = plates.periodS / plates.count;
-  const slotPhase0 = fract((plates.count * plates.phase) / TWO_PI + timeS / dayS);
-  return fract(slotPhase0 - plates.count * sNorm);
+  const dayS = squaresDayLengthS(plates);
+  const safeS = safeFinite(sNorm, 0);
+  const safePhase = safeFinite(plates.phase, 0);
+  if (dayS <= 0) {
+    return safeFract(safePhase / TWO_PI);
+  }
+  const slotPhase0 = safeFract((plates.count * safePhase) / TWO_PI + safeFinite(timeS, 0) / dayS);
+  return safeFract(slotPhase0 - plates.count * safeS);
 }
 
 /** Time in [0, dayLengthS) that puts the local clock at `fraction` (0 = midnight, 0.5 = noon). */
@@ -32,8 +54,14 @@ export function squaresTimeForDayFraction(
   sNorm: number,
   fraction: number,
 ): number {
-  const dayS = plates.periodS / plates.count;
-  const cycleFrac = fract(fraction + plates.count * sNorm - (plates.count * plates.phase) / TWO_PI);
+  const dayS = squaresDayLengthS(plates);
+  if (dayS <= 0) return 0;
+  const count = safePositive(plates.count, 1);
+  const cycleFrac = safeFract(
+    safeFinite(fraction, 0) +
+      count * safeFinite(sNorm, 0) -
+      (count * safeFinite(plates.phase, 0)) / TWO_PI,
+  );
   return cycleFrac * dayS;
 }
 
@@ -46,11 +74,13 @@ export function squaresTimeForDayFraction(
  * lies behind the plate ring's silhouette, strictly outside the star disc on the `sign(phi)` side.
  */
 export function plateEdgeAngle(phi: number, pOverR: number): number {
+  if (Number.isNaN(phi)) return 0;
   if (phi >= HALF_PI) return HALF_PI;
   if (phi <= -HALF_PI) return -HALF_PI;
+  const safeRatio = safeNonNeg(pOverR);
   const c = dcos(phi);
-  if (c <= pOverR) return phi >= 0 ? HALF_PI : -HALF_PI;
-  return datan2(pOverR * dsin(phi), 1 - pOverR * c);
+  if (c <= safeRatio) return phi >= 0 ? HALF_PI : -HALF_PI;
+  return datan2(safeRatio * dsin(phi), 1 - safeRatio * c);
 }
 
 /**
@@ -58,12 +88,17 @@ export function plateEdgeAngle(phi: number, pOverR: number): number {
  * angular diameter 2 * star.angularRadiusRad of the star disc.
  */
 export function squaresDuskDurationS(spec: RingSpec, plates: ShadowPlates): number {
-  const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
-  const pOverR = plates.plateRadiusM / spec.radiusM;
+  const periodS = safePositive(plates.periodS, 0);
+  if (periodS <= 0) return 0;
+  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const pOverR = safeNonNeg(plates.plateRadiusM) / safeRadiusM(spec.radiusM);
   const sinA = dsin(alpha);
-  const ratio = sinA / pOverR;
-  const phiEdge = ratio < 1 ? datan2(ratio, dsqrt(1 - ratio * ratio)) - alpha : HALF_PI - alpha;
-  const omegaP = TWO_PI / plates.periodS;
+  const ratio = pOverR > 0 ? sinA / pOverR : Number.POSITIVE_INFINITY;
+  const phiEdge =
+    ratio < 1
+      ? Math.max(0, datan2(ratio, dsqrt(Math.max(0, 1 - ratio * ratio))) - alpha)
+      : Math.max(0, HALF_PI - alpha);
+  const omegaP = TWO_PI / periodS;
   return (2 * phiEdge) / omegaP;
 }
 
@@ -76,10 +111,12 @@ export function squaresLightInto(
   timeS: number,
   out: LightSample,
 ): LightSample {
-  const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
-  const pOverR = plates.plateRadiusM / spec.radiusM;
-  const halfLen = 0.5 * plates.angularLength;
-  const slotAngle = TWO_PI / plates.count;
+  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const radiusM = safeRadiusM(spec.radiusM);
+  const pOverR = safeNonNeg(plates.plateRadiusM) / radiusM;
+  const halfLen = 0.5 * safeNonNeg(plates.angularLength);
+  const count = safePositive(plates.count, 1);
+  const slotAngle = TWO_PI / count;
   const f = squaresDayFractionAt(plates, sNorm, timeS);
   const signedSlot = f >= 0.5 ? f - 1 : f;
   const delta = signedSlot * slotAngle;
@@ -95,7 +132,7 @@ export function squaresLightInto(
   const twVisible = clamp(1 - twCovered, 0, 1);
   const skyLight = NIGHT_SKY_FLOOR + (1 - NIGHT_SKY_FLOOR) * (0.7 * sunVisible + 0.3 * twVisible);
 
-  const uOverR = u / spec.radiusM;
+  const uOverR = safeFinite(u, 0) / radiusM;
   const invLen = 1 / dsqrt(1 + uOverR * uOverR);
   out.sunDirLocal[0] = 0;
   out.sunDirLocal[1] = -uOverR * invLen + 0;
@@ -112,27 +149,35 @@ export function squaresPackUniforms(
   timeS: number,
   out: Float32Array,
 ): void {
-  const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
-  const dayS = plates.periodS / plates.count;
+  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const radiusM = safeRadiusM(spec.radiusM);
+  const count = safePositive(plates.count, 1);
+  const periodS = safePositive(plates.periodS, 0);
+  const safePhase = safeFinite(plates.phase, 0);
+  const safeTime = safeFinite(timeS, 0);
   // Reduce time phases modulo 1 / 2pi in float64 before writing float32 uniforms.
-  const slotPhase0 = fract((plates.count * plates.phase) / TWO_PI + timeS / dayS);
-  const plateRingAngle0 = floorMod(plates.phase + TWO_PI * fract(timeS / plates.periodS), TWO_PI);
+  const dayS = periodS > 0 ? periodS / count : 0;
+  const slotPhase0 =
+    dayS > 0
+      ? safeFract((count * safePhase) / TWO_PI + safeTime / dayS)
+      : safeFract((count * safePhase) / TWO_PI);
+  const plateRingAngle0 = floorMod(safePhase + TWO_PI * safeDayFrac(safeTime, periodS, 0), TWO_PI);
 
   // light[0]: common header
   out[0] = LIGHT_KIND_SQUARES;
   out[1] = alpha;
-  out[2] = (0.5 * spec.widthM) / spec.radiusM;
+  out[2] = safeHalfWidthOverR(spec);
   out[3] = NIGHT_SKY_FLOOR;
 
   // light[1]: primary squares parameters
-  out[4] = plates.count;
-  out[5] = plates.plateRadiusM / spec.radiusM;
-  out[6] = 0.5 * plates.angularLength;
+  out[4] = count;
+  out[5] = safeNonNeg(plates.plateRadiusM) / radiusM;
+  out[6] = 0.5 * safeNonNeg(plates.angularLength);
   out[7] = slotPhase0;
 
   // light[2]: secondary / plate-ring helpers for the sky pass
-  out[8] = TWO_PI / plates.count;
-  out[9] = plateRingAngle0;
+  out[8] = TWO_PI / count;
+  out[9] = Number.isFinite(plateRingAngle0) ? plateRingAngle0 : 0;
   out[10] = SQUARES_TWILIGHT_FACTOR * alpha;
   out[11] = 0;
 

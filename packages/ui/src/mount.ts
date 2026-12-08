@@ -271,10 +271,11 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     timer = undefined;
     if (destroyed) return;
     last = performance.now();
-    if (cleanView) return;
-    const t0 = last;
+    // Sync scrim even in cleanView so the still-visible `.aw-restore` pill stays contrast-safe.
     syncScrim();
     changed.delete('sceneLuminance');
+    if (cleanView) return;
+    const t0 = last;
     const any = changed.size > 0;
     for (const m of mounted) {
       if (!(m.dirty || any) || m.el.hidden) continue;
@@ -387,7 +388,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
-      if (panelId && focusPanel(panelId)) {
+      if (panelId && !doc.querySelector('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
         e.preventDefault();
         return;
       }

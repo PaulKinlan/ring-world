@@ -74,9 +74,24 @@ Common parameters: `db` (`prod`, the default, or `preview`), `since` (`30s`, `15
 `session`.
 
 **Perf in production.** Production sends `hist` and `count` records to Analytics
-Engine, not D1 (plan section 10), so `perf`, `counts` and `frames` on `db=prod` show only
-the overflow. Reading Analytics Engine needs a read-only API token held as a Worker
-secret: a follow-up task. Previews and local dev keep everything in D1.
+Engine (`arcward_obs`), with overflow beyond `250` points per request in D1
+(plan section 10). When the Worker has `CF_ACCOUNT_ID` and `AE_API_TOKEN` set,
+`/admin/api/perf`, `/admin/api/counts`, and `/admin/api/frames` on `db=prod` query
+Workers Analytics Engine directly via its SQL API (`_sample_interval` weighted), falling
+back cleanly to D1 if credentials are absent, when querying a specific `?session=`, or if
+the SQL API fails. Previews (`db=preview`) and local dev keep everything in D1.
+
+To enable live production Analytics Engine queries in the Worker:
+
+1. Create a Cloudflare API token with **Account -> Account Analytics: Read** permission only.
+2. Set the two Worker secrets in `apps/collector` (never commit them to `wrangler.jsonc`):
+
+   ```bash
+   pnpm --filter @arcward/collector exec wrangler secret put CF_ACCOUNT_ID
+   pnpm --filter @arcward/collector exec wrangler secret put AE_API_TOKEN
+   ```
+
+   `AE_DATASET` defaults to `"arcward_obs"` via `apps/collector/wrangler.jsonc`.
 
 ## How it is protected
 

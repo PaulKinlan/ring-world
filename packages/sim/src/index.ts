@@ -27,10 +27,12 @@ export {
 } from './craft/physics.ts';
 export {
   dismountCraft,
+  getCraftReducedMotion,
   getCraftState,
   isCraftMounted,
   mountCraft,
   setCraftGround,
+  setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
 export { createCraftState, stepCraft } from './craft/step.ts';
@@ -172,4 +174,9 @@ export {
   type WaterState,
   waterEnabled,
 } from './water/state.ts';
-export { type SimWorkerHandle, startSimWorker, VIEW_MESSAGE_EVERY } from './worker.ts';
+export {
+  CRAFT_TELEMETRY_EVERY,
+  type SimWorkerHandle,
+  startSimWorker,
+  VIEW_MESSAGE_EVERY,
+} from './worker.ts';

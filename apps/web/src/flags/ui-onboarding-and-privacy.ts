@@ -6,6 +6,7 @@ import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
 import type { DebugHopKind } from '@arcward/ui';
+import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
 import { createExploreBinding, totalRingSectors } from '../integration/explore-api.ts';
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
@@ -127,9 +128,12 @@ const flag: FeatureFlag = {
           name: labelPreset(id),
         }));
 
+        const craftBridge = craftUiApi(app);
         const ui = uiPkg.mountUi(root, {
           // Live 1-9 / Keep view ring preset hot-swap, when ?flags=instant-class-switch (#179).
           ...instantClassSwitchUiApi(app),
+          // Personal craft tier selector & telemetry HUD, when ?flags=craft (#331).
+          ...craftBridge,
           // Touch controls and drag-look reticle, when ?flags=input-touch-and-drag-look (#381).
           ...touchUiApi(app),
           // Phone layout (one Menu button, thumb zones clear) with ?flags=ui-mobile-layout (#382).
@@ -158,6 +162,7 @@ const flag: FeatureFlag = {
             timeScale: 1,
             mode: 'walk',
             survey: null,
+            ...(craftBridge.initialCraft ? { craft: craftBridge.initialCraft } : {}),
             ...explore.initialState(),
           },
           setTimeScale(x) {
@@ -329,8 +334,12 @@ const flag: FeatureFlag = {
             repairedMask: m.repairedMask,
           });
         });
+        const offCraft = subscribeCraftTelemetry(app, (craft) => {
+          if (!stopped) ui.update({ craft });
+        });
 
         teardown = () => {
+          offCraft();
           offRepairs?.();
           offSurvey?.();
           offRing?.();

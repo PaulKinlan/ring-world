@@ -14,7 +14,12 @@ import { createLightSample, lightAtInto } from '@arcward/light';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from '../sky/artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
-import { makeSkyCameraSetup, ringAirThicknessM, writeSkyCameraUniforms } from '../sky/geometry.ts';
+import {
+  clampSkyBasinHeightM,
+  makeSkyCameraSetup,
+  ringAirThicknessM,
+  writeSkyCameraUniforms,
+} from '../sky/geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import {
   buildAlbedoMipLevels,
@@ -278,39 +283,43 @@ export class HifiSkyPass implements RenderPass {
       this.#overviewW !== width ||
       this.#overviewH !== height
     ) {
-      this.#albedoTex?.destroy();
-      this.#heightsTex?.destroy();
-      this.#albedoTex = null;
-      this.#heightsTex = null;
-      this.#albedoView = null;
-      this.#heightsView = null;
-      const nextAlbedo = device.createTexture({
-        label: 'hifi-sky overview albedo',
-        size: { width, height },
-        mipLevelCount: mipCount,
-        format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      });
-      let nextHeights: GPUTexture;
+      let nextAlbedo: GPUTexture | null = null;
+      let nextHeights: GPUTexture | null = null;
+      let nextAlbedoView: GPUTextureView;
+      let nextHeightsView: GPUTextureView;
+      let nextShadow: Uint8Array;
       try {
+        nextAlbedo = device.createTexture({
+          label: 'hifi-sky overview albedo',
+          size: { width, height },
+          mipLevelCount: mipCount,
+          format: 'rgba8unorm',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
         nextHeights = device.createTexture({
           label: 'hifi-sky overview heights',
           size: { width, height },
           format: 'r16float',
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
         });
+        nextAlbedoView = nextAlbedo.createView();
+        nextHeightsView = nextHeights.createView();
+        nextShadow = new Uint8Array(width * height * 4);
       } catch (err) {
-        nextAlbedo.destroy();
+        nextAlbedo?.destroy();
+        nextHeights?.destroy();
         throw err;
       }
+      this.#albedoTex?.destroy();
+      this.#heightsTex?.destroy();
       this.#albedoTex = nextAlbedo;
       this.#heightsTex = nextHeights;
-      this.#albedoView = nextAlbedo.createView();
-      this.#heightsView = nextHeights.createView();
+      this.#albedoView = nextAlbedoView;
+      this.#heightsView = nextHeightsView;
       this.#overviewW = width;
       this.#overviewH = height;
       this.#overviewMaxMip = Math.max(0, mipCount - 1);
-      this.#albedoShadow = new Uint8Array(width * height * 4);
+      this.#albedoShadow = nextShadow;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#boundSkyView = null;
@@ -414,14 +423,10 @@ export class HifiSkyPass implements RenderPass {
     ) {
       return;
     }
-    const setup = makeSkyCameraSetup(
-      ring,
-      ctx.view.ts0,
-      ctx.view.s,
-      ctx.view.u,
-      ctx.view.h,
-      ctx.timeS,
-    );
+    // Clamp below-datum habitable-basin cameras (valleys, ocean floors, wading) just above datum
+    // so analytic cylinder intersection stays inside the ring and SkyViewLUT remains active (#793).
+    const skyH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
+    const setup = makeSkyCameraSetup(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, ctx.timeS);
     const vTau = skyVerticalTau(ring);
     const airM = ringAirThicknessM(ring);
     const isVac = airM <= 0 || ring.atmosphere.density <= 0 || ring.atmosphere.haze <= 0;
@@ -441,17 +446,7 @@ export class HifiSkyPass implements RenderPass {
     }
 
     const d = this.#uniformData;
-    writeSkyCameraUniforms(
-      ring,
-      ctx.view.ts0,
-      ctx.view.s,
-      ctx.view.u,
-      ctx.view.h,
-      ctx.timeS,
-      vTau,
-      d,
-      0,
-    );
+    writeSkyCameraUniforms(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, ctx.timeS, vTau, d, 0);
     const inertialAngleRad = d[15] ?? 0;
     d[16] = this.#overviewW;
     d[17] = this.#overviewH;
@@ -554,7 +549,7 @@ export class HifiSkyPass implements RenderPass {
       ring.atmosphere.density,
       vTau,
       ring.star.luminositySun,
-      ctx.view.h,
+      skyH,
       airM,
       Math.abs(u0NormF32),
     );

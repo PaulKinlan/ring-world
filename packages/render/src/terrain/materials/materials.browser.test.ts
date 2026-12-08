@@ -571,5 +571,15 @@ describe('terrain surface materials (WebGPU, #161)', () => {
     lib.setProvince('redwold');
     const offRed = await renderShot([0, 0, 2.2], -0.78, 2);
     expect(offBlue).toEqual(offRed);
+
+    // Repeated quality toggles preserve clean Metal 3 rendering without validation errors.
+    lib.setEnabled(true);
+    const bgHigh = lib.bindGroup;
+    lib.setQuality('low');
+    const bgLow = lib.bindGroup;
+    expect(bgLow).not.toBe(bgHigh);
+    lib.setQuality('high');
+    const toggledShot = await renderShot([0, 0, 2.2], -0.78, 2);
+    expect(statsOf(toggledShot).mean[0]).toBeGreaterThan(20);
   });
 });

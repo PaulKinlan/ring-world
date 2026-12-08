@@ -109,6 +109,14 @@ function validateOctaves(o: Octaves, start: number, end: number): void {
   if (!Number.isFinite(o.gain) || o.gain <= 0) {
     throw new RangeError(`invalid gain ${o.gain} (must be finite and > 0)`);
   }
+  const px = o.firstPeriodX;
+  if (px !== 0 && (!Number.isInteger(px) || px < 1)) {
+    throw new RangeError(`invalid firstPeriodX ${px} (must be 0 or integer >= 1)`);
+  }
+  const py = o.firstPeriodY;
+  if (py !== 0 && (!Number.isInteger(py) || py < 1)) {
+    throw new RangeError(`invalid firstPeriodY ${py} (must be 0 or integer >= 1)`);
+  }
 }
 
 /**

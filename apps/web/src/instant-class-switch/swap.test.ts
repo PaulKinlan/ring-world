@@ -174,4 +174,56 @@ describe('instant-class-switch controller & flag (#179)', () => {
     await ctrl.swap('bishop', { preserveView: true });
     expect(updates).toHaveLength(0);
   });
+
+  it('clamps submerged seabed heights to sea level for Fly clearance (#817)', async () => {
+    const heightsByClass: Record<string, number> = {
+      bishop: 2400.334,
+      tuned: -247.542,
+      great: 11.537,
+    };
+
+    // (a) Flying at +201.65 m above land (+2400.334 m) onto submerged seabed (-247.542 m):
+    // destination ground reference clamps to 0 m sea level, keeping Fly above water (~201.65 m).
+    const landToOcean = fakeAppHarness('bishop');
+    const initialView = landToOcean.app.readCurrentView?.();
+    if (!initialView) throw new Error('expected initial view');
+    landToOcean.setView({
+      ...initialView,
+      mode: 'fly',
+      pos: { ...initialView.pos, h: 2400.334 + 201.65 },
+    });
+
+    const ctrl = createSwapController(landToOcean.app, {
+      getGround: async (spec) => ({ heightAt: () => heightsByClass[spec.ringClass] ?? 0 }),
+    });
+
+    await ctrl.swap('tuned', { preserveView: true });
+    expect(landToOcean.updates).toHaveLength(1);
+    expect(landToOcean.updates[0]?.mode).toBe('fly');
+    expect(landToOcean.updates[0]?.altM).toBeCloseTo(201.65, 2);
+
+    // (b) Departing from submerged ocean seabed (-247.542 m) at +201.65 m onto land (11.537 m):
+    // does not add seabed depth to clearance; destination altitude is ~201.65 + 11.537 m.
+    await ctrl.swap('great', { preserveView: true });
+    expect(landToOcean.updates).toHaveLength(2);
+    expect(landToOcean.updates[1]?.mode).toBe('fly');
+    expect(landToOcean.updates[1]?.altM).toBeCloseTo(201.65 + 11.537, 2);
+
+    // (c) Non-finite ground height samples fall back safely to 0 m sea level.
+    const nanHarness = fakeAppHarness('great');
+    const nanView = nanHarness.app.readCurrentView?.();
+    if (!nanView) throw new Error('expected initial view');
+    nanHarness.setView({
+      ...nanView,
+      mode: 'fly',
+      pos: { ...nanView.pos, h: 150 },
+    });
+    const nanCtrl = createSwapController(nanHarness.app, {
+      getGround: async () => ({ heightAt: () => Number.NaN }),
+    });
+    await nanCtrl.swap('tuned', { preserveView: true });
+    expect(nanHarness.updates).toHaveLength(1);
+    expect(nanHarness.updates[0]?.mode).toBe('fly');
+    expect(nanHarness.updates[0]?.altM).toBeCloseTo(150, 2);
+  });
 });

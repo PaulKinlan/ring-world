@@ -78,6 +78,7 @@ const CSS = `
   color: var(--aw-warn);
 }
 .aw-p-craft .aw-craft-warn[hidden],
+.aw-p-craft .aw-craft-instruments[hidden],
 .aw-p-craft .aw-craft-body[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .aw-p-craft .aw-craft-fill { transition: none; }
@@ -96,8 +97,8 @@ function isRelevant(changed: ReadonlySet<keyof UiState>): boolean {
 
 const panel: Panel = {
   id: 'craft',
-  area: 'bottom-left',
-  order: 20,
+  area: 'bottom-right',
+  order: 0,
   mount({ api, state, el, set, toast }) {
     const enabled = Boolean(api.setCraftTier);
     if (!enabled) {
@@ -202,14 +203,19 @@ const panel: Panel = {
 
     const hintEl = h('div', { class: 'aw-craft-hint' }, craftTierHint('none'));
     const footRow = h('div', { class: 'aw-craft-foot' }, calmBtn);
+    const instruments = h(
+      'div',
+      { class: 'aw-craft-instruments', hidden: true },
+      grid,
+      meterWrap,
+      footRow,
+    );
     const body = h(
       'div',
       { class: 'aw-body aw-craft-body' },
       tierRow,
       flyWarn,
-      grid,
-      meterWrap,
-      footRow,
+      instruments,
       hintEl,
     );
     const header = collapsibleHeader('Craft', body, true);
@@ -248,6 +254,7 @@ const panel: Panel = {
         }
 
         setAttr(calmBtn, 'aria-pressed', String(craft.reducedMotion));
+        instruments.hidden = craft.tier === 'none';
         setText(hintEl, craftTierHint(craft.tier));
         flyWarn.hidden = !(state.mode === 'fly' && craft.tier !== 'none');
         setText(header.summary, `${craftTierLabel(craft.tier)} · ${speedStr} · ${energy.pct}%`);

@@ -12,4 +12,10 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   /** Audience tag of the Access application guarding /admin. */
   ACCESS_AUD?: string;
+  /** Cloudflare account id for Analytics Engine SQL API reads on production `/admin/api`. */
+  CF_ACCOUNT_ID?: string;
+  /** Read-only API token (`Account Analytics: Read`) stored as a Worker secret. */
+  AE_API_TOKEN?: string;
+  /** Workers Analytics Engine dataset queried in production (`arcward_obs`). */
+  AE_DATASET?: string;
 }

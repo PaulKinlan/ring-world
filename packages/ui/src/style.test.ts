@@ -88,42 +88,52 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
     }
   });
 
-  it('keeps panel text, dim text, accent, and status badges >= 4.5:1 across adaptive scrim alphas (0.74..0.88)', () => {
+  it('keeps panel text, dim text, accent, and status badges >= 4.5:1 across adaptive scrim alphas (0.76..0.88), including top --aw-surface-hi highlight', () => {
     const rootBlock = /\.aw-ui\s*\{([^}]+)\}/.exec(UI_CSS)?.[1];
     expect(rootBlock).toBeDefined();
     const vars = new Map<string, string>();
     for (const match of (rootBlock ?? '').matchAll(/(--aw-[\w-]+)\s*:\s*([^;]+);/g)) {
       if (match[1] && match[2]) vars.set(match[1], match[2].trim());
     }
+    const surfaceHi = parseColor(vars.get('--aw-surface-hi') ?? '', vars);
 
     for (const alpha of [SCRIM_ALPHA_MIN, SCRIM_ALPHA_DEFAULT, SCRIM_ALPHA_MAX]) {
       vars.set('--aw-bg-alpha', String(alpha));
       const panelBg = parseColor(vars.get('--aw-bg') ?? '', vars);
 
-      for (const token of ['--aw-text', '--aw-dim', '--aw-accent'] as const) {
-        const fg = parseColor(vars.get(token) ?? '', vars);
-        for (const sky of [[255, 255, 255] as const, [0, 0, 0] as const]) {
-          const effectiveBg = compositeOver(panelBg, sky);
-          expect(
-            contrastRatio(compositeOver(fg, effectiveBg), effectiveBg),
-            `${token} at alpha=${alpha} over rgb(${sky.join(',')})`,
-          ).toBeGreaterThanOrEqual(4.5);
-        }
-      }
+      for (const sky of [[255, 255, 255] as const, [0, 0, 0] as const]) {
+        const baseBg = compositeOver(panelBg, sky);
+        const topHighlightBg = compositeOver(surfaceHi, baseBg);
+        const surfaces: readonly [string, Rgb][] = [
+          ['base', baseBg],
+          ['surface-hi', topHighlightBg],
+        ];
 
-      for (const status of ['ok', 'warn', 'over'] as const) {
-        const body = new RegExp(`\\.aw-badge\\[data-status="${status}"\\]\\s*\\{([^}]+)\\}`).exec(
-          UI_CSS,
-        )?.[1];
-        expect(body).toBeDefined();
-        const fg = parseColor(/\bcolor:\s*([^;]+);/.exec(body ?? '')?.[1] ?? '', vars);
-        const badgeBg = parseColor(/\bbackground:\s*([^;]+);/.exec(body ?? '')?.[1] ?? '', vars);
-        for (const sky of [[255, 255, 255] as const, [0, 0, 0] as const]) {
-          const effectiveBg = compositeOver(badgeBg, compositeOver(panelBg, sky));
-          expect(
-            contrastRatio(compositeOver(fg, effectiveBg), effectiveBg),
-            `${status} badge at alpha=${alpha} over rgb(${sky.join(',')})`,
-          ).toBeGreaterThanOrEqual(4.5);
+        for (const [surfaceName, effectiveBg] of surfaces) {
+          for (const token of ['--aw-text', '--aw-dim', '--aw-accent'] as const) {
+            const fg = parseColor(vars.get(token) ?? '', vars);
+            expect(
+              contrastRatio(compositeOver(fg, effectiveBg), effectiveBg),
+              `${token} at alpha=${alpha} (${surfaceName}) over rgb(${sky.join(',')})`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+
+          for (const status of ['ok', 'warn', 'over'] as const) {
+            const body = new RegExp(
+              `\\.aw-badge\\[data-status="${status}"\\]\\s*\\{([^}]+)\\}`,
+            ).exec(UI_CSS)?.[1];
+            expect(body).toBeDefined();
+            const fg = parseColor(/\bcolor:\s*([^;]+);/.exec(body ?? '')?.[1] ?? '', vars);
+            const badgeBg = parseColor(
+              /\bbackground:\s*([^;]+);/.exec(body ?? '')?.[1] ?? '',
+              vars,
+            );
+            const effectiveBadgeBg = compositeOver(badgeBg, effectiveBg);
+            expect(
+              contrastRatio(compositeOver(fg, effectiveBadgeBg), effectiveBadgeBg),
+              `${status} badge at alpha=${alpha} (${surfaceName}) over rgb(${sky.join(',')})`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
         }
       }
     }

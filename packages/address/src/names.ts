@@ -25,12 +25,18 @@ export function normaliseRingName(input: string): string {
   );
 }
 
+function unitRand(rand: () => number): number {
+  const v = rand();
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return v >= 1 ? 1 - Number.EPSILON : v;
+}
+
 /** A random pronounceable name of two or three words, each two or three syllables, for "New world". */
 export function randomRingName(rand: () => number): string {
-  const words = rand() < 0.7 ? 2 : 3;
+  const words = unitRand(rand) < 0.7 ? 2 : 3;
   const out: string[] = [];
   for (let w = 0; w < words; w++) {
-    const syllables = rand() < 0.75 ? 2 : 3;
+    const syllables = unitRand(rand) < 0.75 ? 2 : 3;
     // Words of exactly `syllables` syllables start at the sum of the shorter blocks.
     let first = 0;
     let p = 1;
@@ -39,7 +45,7 @@ export function randomRingName(rand: () => number): string {
       first += p;
     }
     const count = p * SYLLABLE_COUNT;
-    out.push(numberToWord(first + Math.floor(rand() * count)));
+    out.push(numberToWord(first + Math.floor(unitRand(rand) * count)));
   }
   return out.join('-');
 }

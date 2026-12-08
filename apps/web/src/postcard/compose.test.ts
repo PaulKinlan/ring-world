@@ -1,6 +1,7 @@
 import type { WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
+  buildPostcardPngMetadata,
   computePostcardSize,
   formatPostcardCaption,
   formatPostcardClock,
@@ -101,5 +102,35 @@ describe('postcard formatting helpers', () => {
       height: 720,
       appliedScale: 1,
     });
+  });
+
+  it('builds PNG tEXt metadata for captioned and clean uncaptioned exports', () => {
+    const caption = formatPostcardCaption({
+      address: SAMPLE_ADDRESS,
+      ringClass: 'great',
+      dayFraction: (12 * 60 + 14) / (24 * 60),
+      origin: 'https://arcward.app',
+    });
+
+    expect(buildPostcardPngMetadata({ caption })).toEqual({
+      url: caption.fullUrl,
+      source: caption.fullUrl,
+      software: 'Arcward',
+      title: 'amber-hollow',
+      description: 'Great Ring · basne-gen · 12:14',
+    });
+
+    expect(
+      buildPostcardPngMetadata({
+        caption: null,
+        embedUrl: 'https://arcward.app/r/amber-hollow/basne-gen',
+      }),
+    ).toEqual({
+      url: 'https://arcward.app/r/amber-hollow/basne-gen',
+      source: 'https://arcward.app/r/amber-hollow/basne-gen',
+      software: 'Arcward',
+    });
+
+    expect(buildPostcardPngMetadata({ caption: null })).toBeNull();
   });
 });
