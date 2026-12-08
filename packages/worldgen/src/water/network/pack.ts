@@ -151,19 +151,34 @@ export function packNetwork(net: WaterNetwork): ArrayBuffer {
   return buf;
 }
 
-/** Read a packed network. Throws on an unknown version or a truncated buffer. */
+/** Read a packed network. Throws on an unknown version, invalid geometry, or a truncated buffer. */
 export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
+  if (!(buf instanceof ArrayBuffer) || buf.byteLength < HEADER_BYTES) {
+    throw new RangeError('water network: buffer too short');
+  }
   const v = new DataView(buf);
-  if (buf.byteLength < HEADER_BYTES) throw new RangeError('water network: buffer too short');
   const version = v.getUint8(0);
   if (version !== WATER_NETWORK_VERSION) {
     throw new RangeError(`water network: version ${version}, expected ${WATER_NETWORK_VERSION}`);
   }
   const hf = v.getUint8(1);
   const provinceId = v.getUint32(4, true);
+  const originS = v.getFloat64(8, true);
+  const originU = v.getFloat64(16, true);
+  const cellM = v.getFloat32(24, true);
   const nx = v.getUint16(28, true);
   const ny = v.getUint16(30, true);
   const n = nx * ny;
+  if (
+    !Number.isFinite(originS) ||
+    !Number.isFinite(originU) ||
+    !Number.isFinite(cellM) ||
+    (n > 0 ? cellM <= 0 : cellM < 0)
+  ) {
+    throw new RangeError(
+      `water network: invalid geometry (originS=${originS}, originU=${originU}, cellM=${cellM})`,
+    );
+  }
   const nc = v.getUint32(36, true);
   const nl = v.getUint32(40, true);
   const nf = v.getUint32(44, true);
@@ -239,9 +254,9 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
   }
   return {
     provinceId,
-    originS: v.getFloat64(8, true),
-    originU: v.getFloat64(16, true),
-    cellM: v.getFloat32(24, true),
+    originS,
+    originU,
+    cellM,
     nx,
     ny,
     rainMm: v.getFloat32(32, true),

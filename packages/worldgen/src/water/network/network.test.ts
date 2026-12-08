@@ -481,6 +481,29 @@ describe('packing', () => {
     // Odd lake polygon float count (not (s, u) pairs).
     expect(() => unpackNetwork(buildHeaderWithOneLake(4, 0, 3))).toThrow(RangeError);
   });
+
+  it('rejects non-ArrayBuffer inputs and invalid/non-finite header geometry in unpackNetwork (#861)', () => {
+    const ctx = ctxFor('pack-geom-guards', 'bishop');
+    const sampleBuf = packNetwork(generateWaterNetwork(ctx, sampleIds(ctx)[0] as number));
+
+    expect(() => unpackNetwork(null as unknown as ArrayBuffer)).toThrow(RangeError);
+
+    const zeroCell = sampleBuf.slice(0);
+    new DataView(zeroCell).setFloat32(24, 0, true);
+    expect(() => unpackNetwork(zeroCell)).toThrow(RangeError);
+
+    const negCell = sampleBuf.slice(0);
+    new DataView(negCell).setFloat32(24, -100, true);
+    expect(() => unpackNetwork(negCell)).toThrow(RangeError);
+
+    const nanOriginS = sampleBuf.slice(0);
+    new DataView(nanOriginS).setFloat64(8, Number.NaN, true);
+    expect(() => unpackNetwork(nanOriginS)).toThrow(RangeError);
+
+    const infOriginU = sampleBuf.slice(0);
+    new DataView(infOriginU).setFloat64(16, Number.POSITIVE_INFINITY, true);
+    expect(() => unpackNetwork(infOriginU)).toThrow(RangeError);
+  });
 });
 
 describe('genWaterNetwork job', () => {

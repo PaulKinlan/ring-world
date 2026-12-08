@@ -287,6 +287,16 @@ describe('inland water on the overview', () => {
     const badCellBuf = sampleBuf.slice(0);
     new DataView(badCellBuf).setFloat32(24, 0, true);
     expect(() => addPackedNetworkToOverview(bishop, wPacked, badCellBuf)).toThrow(RangeError);
+    expect(() =>
+      addPackedNetworkToOverview(bishop, wPacked, null as unknown as ArrayBuffer),
+    ).toThrow(RangeError);
+    // Odd polyFloats count is rejected before mutating wPacked.added (#861).
+    const oddPolyBuf = new ArrayBuffer(64 + 4);
+    const oddView = new DataView(oddPolyBuf);
+    oddView.setUint8(0, 1);
+    oddView.setFloat32(24, 1000, true);
+    oddView.setUint32(48, 1, true);
+    expect(() => addPackedNetworkToOverview(bishop, wPacked, oddPolyBuf)).toThrow(RangeError);
     expect(wPacked.added.size).toBe(0);
 
     // Cell hugging +half within 1 ULP never indexes ya === w.height.
