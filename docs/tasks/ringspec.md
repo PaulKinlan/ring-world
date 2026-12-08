@@ -28,17 +28,22 @@ ringSpecFromName(name: string, overrides?: RingOverrides): { spec: RingSpec; cor
 ringSpecFromSeed(seed: Seed, name: string, overrides?: RingOverrides): { spec: RingSpec; corrected: RingOverrides }
 ringKey(spec: RingSpec): RingKey
 sectorSizeM(spec: RingSpec): number
-presets: Record<'great' | 'orbital' | 'small' | 'tuned', RingOverrides>   // for the M1 picker
+presets: Readonly<Record<string, RingOverrides>>   // for the M1 picker: one per ring class in content, keyed by class id
 ```
 
-Rules: class chosen by weighted draw, then radius and width within the class's ranges;
-circumference rounded to a multiple of `CIRC_QUANTUM_M`, radius recomputed from it; spin
-speed `sqrt(g r)` and period from 01; light scheme by the rules in 02 (great → squares;
-orbital and tuned → orbital, sometimes artificial; small → orbital or artificial);
-plates' count and period give a day length within the class range; star luminosity and
-ring radius coupled for a great ring (03). Impossible overrides are corrected to the
-nearest valid value and returned in `corrected`, so the address bar can show what was
-built (07).
+Rules, all read from the class data in `content` (ring and star classes are open sets,
+decision `2026-12-08-open-ring-classes`; this package never compares a class id with a
+literal, so a new class is a new content file and no code change): class chosen by
+weighted draw on `drawWeight`, then radius, width and gravity within the class's
+`radiusM`, `widthM` and `gravityG` ranges; circumference rounded to a multiple of
+`CIRC_QUANTUM_M`, radius recomputed from it; spin speed `sqrt(g r)` and period from 01;
+light scheme by weighted draw over the class's `light` options (a `squares` option is
+only valid where `starInside` is true), with plate count and day length inside that
+option's ranges; rim wall height from `rimWallHeightM`; star luminosity and ring radius
+coupled where `starInside` is true (03). `sectorSizeM(spec)` returns the class's
+`sectorSizeM`. An override naming a class that is not in `content` is corrected to the
+drawn class. Impossible overrides are corrected to the nearest valid value and returned
+in `corrected`, so the address bar can show what was built (07).
 
 ## Steps
 

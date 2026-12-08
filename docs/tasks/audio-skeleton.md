@@ -18,6 +18,13 @@ Prove the sound path of 14 without designing the sound (25 is being written): an
 `AudioWorklet` that synthesises wind whose strength follows the player's height and
 speed read from shared memory, and reports underruns through `obs`.
 
+## Consumes
+
+`SnapshotReader` from `transport` (height and speed come from the sim snapshot; with no
+shared memory the wind runs at a fixed strength); `obs` from `obs`. No message type is
+needed: `app-shell` calls `startAudio` directly on the main thread, so there is no
+contract change in `core`.
+
 ## Produces
 
 `startAudio(ctx: AudioContext, view: SharedArrayBuffer | null): AudioHandle` (started on
