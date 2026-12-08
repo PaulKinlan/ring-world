@@ -392,4 +392,79 @@ describe('atlas panel', () => {
     );
     expect(firstItem.getBoundingClientRect().height).toBeGreaterThanOrEqual(85);
   });
+
+  it('does not toggle on Tab while a modal dialog is open, handles malformed refs, and ignores events/renders after destroy', () => {
+    const exitPointerLock = vi.fn();
+    const { ui, panel } = mountFake({
+      explore: true,
+      exitPointerLock,
+      initial: {
+        ring: {
+          name: 'r',
+          ringClass: 'c',
+          radiusM: R,
+          circumferenceM: C,
+          widthM: 50_000,
+          dayLengthS: 86_400,
+          gravityG: 1,
+        },
+        address: { ring: 'r', overrides: {}, flags: [] },
+        dayFraction: 0.5,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+        atlas: {
+          ringKey: '1-dev:c:1',
+          entries: [
+            {
+              ref: { i: Number.NaN, j: 0, id: 1 },
+              kind: 'peak',
+              nameSeed: 12,
+              pos: { ts0: 1, s: 0, u: 0, h: 10 },
+              atMs: 100,
+              how: 'arrived',
+            },
+          ],
+          waypoints: [],
+          sectorsVisited: 1,
+        },
+      },
+    });
+    const el = panel('atlas');
+    const sheet = must(el.querySelector<HTMLElement>('.aw-atlas-sheet'), 'atlas sheet');
+
+    // Tab must not open the atlas while an open <dialog> is active.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.append(dlg);
+    try {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true }),
+      );
+      expect(sheet.hidden).toBe(true);
+      expect(exitPointerLock).not.toHaveBeenCalled();
+    } finally {
+      dlg.remove();
+    }
+
+    // Opening with a malformed ref renders cleanly without throwing.
+    el.querySelector<HTMLButtonElement>('.aw-atlas-toggle')?.click();
+    expect(sheet.hidden).toBe(false);
+    expect(el.querySelector<HTMLButtonElement>('.aw-atlas-row')?.dataset.featureKey).toBe(
+      'NaN/0/1',
+    );
+
+    // After destroy, Escape on el and subsequent Tab/render calls are ignored.
+    const callsBeforeDestroy = exitPointerLock.mock.calls.length;
+    ui.destroy();
+    const beforeHidden = sheet.hidden;
+    el.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(sheet.hidden).toBe(beforeHidden);
+    expect(exitPointerLock).toHaveBeenCalledTimes(callsBeforeDestroy);
+  });
 });
