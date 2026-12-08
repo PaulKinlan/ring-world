@@ -130,7 +130,7 @@ describe('DiggingPass lifecycle and option guards', () => {
           ring: debugRing(),
         }) as unknown as HifiFrameContext;
 
-      const pass = new DiggingPass({ maxChunks: 16, maxUploadsPerFrame: 16 });
+      const pass = new DiggingPass({ maxChunks: 16, maxUploadsPerFrame: 16, uploadSliceMs: 0 });
       await pass.init(mockDevice, debugRing());
       pass.enqueueChunk('in-front', { ts0: 0, s: 40, u: 0, h: 0 }, fakeMesh());
       pass.enqueueChunk('behind', { ts0: 0, s: -80, u: 0, h: 0 }, fakeMesh());

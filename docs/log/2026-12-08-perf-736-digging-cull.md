@@ -21,8 +21,8 @@
 - `pnpm --filter @arcward/render run lint`: **PASS**
 - `pnpm --filter @arcward/render run typecheck`: **PASS**
 - `node tools/check/src/cli.ts`: **PASS**
-- `pnpm --filter @arcward/render exec vitest run --project node`: **PASS** (`81/81 files`, `493/493 tests`)
-- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/digging/pass.browser.test.ts` (`apple · metal-3`): **PASS** (`1/1 file`, `4/4 tests` in `1.36 s`; `64-chunk warm CPU median 0.045 ms`, `max 0.065 ms`)
+- `pnpm --filter @arcward/render exec vitest run --project node`: **PASS** (`81/81 files`, `493/493 tests` in `2.64 s`)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/digging/pass.browser.test.ts` (`apple · metal-3`): **PASS** (`1/1 file`, `4/4 tests` in `1.87 s`; `64-chunk warm CPU median 0.045 ms`, `max 0.070 ms`; `uploadSliceMs: 0` disables wall-clock deferral in unit/browser tests on slow CI)
 
 ## Apple Metal 3 Results (`node tools/bench/gpu-checks/m2-digging-mesh.ts --headless --no-shots --seconds=1.5`)
 

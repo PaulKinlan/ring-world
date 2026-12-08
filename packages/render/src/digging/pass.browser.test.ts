@@ -288,7 +288,7 @@ describe('DiggingPass (WebGPU)', () => {
     const ring = debugRing();
     const view = new FakeView();
     view.set({ ts0: 0, s: -36, u: -20, h: 64, yaw: 0.65, pitch: -0.5, fovRad: 1.2 }, true);
-    const pass = new DiggingPass({ maxChunks: 64, maxUploadsPerFrame: 64, uploadSliceMs: 1_000 });
+    const pass = new DiggingPass({ maxChunks: 64, maxUploadsPerFrame: 64, uploadSliceMs: 0 });
     const r = new Renderer({
       size: { width: 128, height: 72 },
       flags: new Set([DIG_FLAG]),
