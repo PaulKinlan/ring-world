@@ -17,6 +17,6 @@
     "trace": "node src/cli.ts"
   },
   "devDependencies": {
-    "playwright": "1.65.2"
+    "playwright": "1.65.1"
   }
 }
