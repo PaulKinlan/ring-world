@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { browserTest } from './index.ts';
+import { browserTest, webgpuLaunchArgs, webgpuLaunchOptions } from './index.ts';
 
 describe('browserTest', () => {
   it('sends isolation headers by default and none when asked not to', () => {
@@ -21,5 +21,29 @@ describe('browserTest', () => {
         expect((project as { test?: { testTimeout?: number } }).test?.testTimeout).toBeUndefined();
       }
     }
+  });
+
+  it('uses Vulkan ANGLE flags only on Linux and native backend flags elsewhere', () => {
+    expect(webgpuLaunchArgs('linux')).toEqual([
+      '--enable-unsafe-webgpu',
+      '--enable-features=Vulkan',
+      '--use-angle=vulkan',
+    ]);
+    expect(webgpuLaunchArgs('darwin')).toEqual(['--enable-unsafe-webgpu']);
+    expect(webgpuLaunchArgs('win32')).toEqual(['--enable-unsafe-webgpu']);
+  });
+
+  it('selects full Chrome for Testing on macOS unless ARCWARD_CHROMIUM is set', () => {
+    expect(webgpuLaunchOptions('', 'darwin')).toEqual({
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    expect(webgpuLaunchOptions('/custom/chromium', 'darwin')).toEqual({
+      executablePath: '/custom/chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    expect(webgpuLaunchOptions('', 'linux')).toEqual({
+      args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'],
+    });
   });
 });

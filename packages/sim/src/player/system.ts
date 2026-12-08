@@ -3,6 +3,7 @@
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import { groundFor, ringContext } from '@arcward/worldgen';
 import type { System, TickInput, ViewMode, World } from '../core/types.ts';
 import { copyPos, setMode, teleport } from '../core/world.ts';
 import {
@@ -32,6 +33,26 @@ interface PlayerRuntime {
 }
 
 const runtimes = new WeakMap<World, PlayerRuntime>();
+const worldgenGroundCache = new WeakMap<RingSpec, Ground>();
+
+/** True when `ring` carries full RingSpec metadata needed by `@arcward/worldgen`. */
+export function isFullRingSpec(ring: RingSpec): boolean {
+  return typeof ring.seed === 'bigint' && typeof ring.ringClass === 'string';
+}
+
+/**
+ * Default `Ground` for a ring: `@arcward/worldgen`'s `groundFor(ringContext(ring))` for full
+ * `RingSpec`s (cached per spec), or a flat `h = 0` stand-in for partial test fixtures.
+ */
+export function defaultGroundForRing(ring: RingSpec): Ground {
+  if (!isFullRingSpec(ring)) return createFlatGround(ring.circumferenceM, 0);
+  let g = worldgenGroundCache.get(ring);
+  if (!g) {
+    g = groundFor(ringContext(ring));
+    worldgenGroundCache.set(ring, g);
+  }
+  return g;
+}
 
 function isPressed(input: TickInput, bit: number): boolean {
   return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0;
@@ -49,7 +70,7 @@ function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
     rt = {
       capsule: createCapsuleState(footPos, ring.circumferenceM, false),
       customGround: null,
-      defaultGround: createFlatGround(ring.circumferenceM, 0),
+      defaultGround: defaultGroundForRing(ring),
       lastRing: ring,
       lastMode: world.view.mode,
       lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
@@ -63,7 +84,7 @@ function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
 function activeGround(rt: PlayerRuntime, ring: RingSpec): Ground {
   if (rt.customGround) return rt.customGround;
   if (!rt.defaultGround || rt.lastRing !== ring) {
-    rt.defaultGround = createFlatGround(ring.circumferenceM, 0);
+    rt.defaultGround = defaultGroundForRing(ring);
   }
   return rt.defaultGround;
 }
@@ -146,7 +167,15 @@ export function placePlayer(
 
   if (ring) {
     const rt = getOrCreateRuntime(world, ring);
-    rt.customGround = ground;
+    // Keep customGround untouched when using the ring's default ground so ring switches
+    // continue picking up each new ring's generated terrain automatically.
+    const defGround = defaultGroundForRing(ring);
+    if (ground === defGround) {
+      rt.customGround = null;
+      rt.defaultGround = defGround;
+    } else {
+      rt.customGround = ground;
+    }
     rt.lastRing = ring;
     rt.lastMode = placed.mode;
     resetCapsule(rt.capsule, placed.pos, ring.circumferenceM, placed.mode === 'walk');

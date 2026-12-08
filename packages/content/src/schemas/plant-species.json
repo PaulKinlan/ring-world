@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plant-species.json",
+  "title": "Plant species",
+  "description": "One prototype plant species (12, 15). One JSON file per species under src/life/plant-species/, found by folder scan. Replaced by the generated tree of life in M3 without changing this shape.",
+  "type": "object",
+  "required": [
+    "id",
+    "kind",
+    "provinceStyles",
+    "materials",
+    "slopeMaxDeg",
+    "altitudeM",
+    "waterAffinity",
+    "densityPerHa",
+    "clumping",
+    "heightM",
+    "barkColour",
+    "leafColours"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "description": "Same as the file name (without .json). Open set: a new species is a new file.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "name": {
+      "description": "Optional human-readable display name for workbenches and editors.",
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "description": "Tree (placed by worldgen, requires shape) or groundcover (drawn on the GPU, no shape).",
+      "enum": ["tree", "groundcover"]
+    },
+    "provinceStyles": {
+      "description": "Province style ids where this species can grow.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      }
+    },
+    "materials": {
+      "description": "Material keys where this species can root.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      }
+    },
+    "slopeMaxDeg": {
+      "description": "Maximum terrain slope in degrees.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 90
+    },
+    "altitudeM": {
+      "$ref": "#/$defs/signedRange",
+      "description": "Elevation band [min, max] above province datum, metres."
+    },
+    "waterAffinity": {
+      "description": "Moisture preference: -1 arid, 0 indifferent, +1 shoreline / wet.",
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "densityPerHa": {
+      "description": "Target density in individuals per hectare (10,000 m²) in ideal habitat.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "clumping": {
+      "description": "Spatial clustering strength: 0 uniform scatter, 1 tight clumps.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "heightM": {
+      "$ref": "#/$defs/positiveRange",
+      "description": "Mature height range [min, max], metres."
+    },
+    "barkColour": {
+      "$ref": "#/$defs/rgb",
+      "description": "Linear RGB albedo of trunk/bark (or lower stem for ground cover)."
+    },
+    "leafColours": {
+      "description": "Two linear RGB colours [a, b]; per-instance tint interpolates between them.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "$ref": "#/$defs/rgb" }
+    },
+    "shape": {
+      "$ref": "#/$defs/plantShape",
+      "description": "Branching and crown rules. Required when kind is tree; omitted when kind is groundcover."
+    }
+  },
+  "$defs": {
+    "signedRange": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "positiveRange": {
+      "type": "array",
+      "items": { "type": "number", "exclusiveMinimum": 0 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "rgb": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 1 },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "plantShape": {
+      "type": "object",
+      "required": [
+        "trunkTaper",
+        "branchAngleDeg",
+        "branchesPerNode",
+        "lengthRatio",
+        "levels",
+        "gravitropism",
+        "crown",
+        "leaf",
+        "leafSizeM",
+        "leafDensity"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "trunkTaper": {
+          "description": "Radius multiplier from base to tip (0..1).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "branchAngleDeg": {
+          "description": "Child branch angle from parent axis [min, max], degrees.",
+          "type": "array",
+          "items": { "type": "number", "minimum": 0, "maximum": 90 },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "branchesPerNode": {
+          "description": "Child branches spawned per node [min, max], integers.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "lengthRatio": {
+          "description": "Child branch length relative to parent branch length (0..1).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "levels": {
+          "description": "Recursive branching depth, 2 to 4.",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 4
+        },
+        "gravitropism": {
+          "description": "Vertical bend bias: negative droops downward, positive bends upward (-1..1).",
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "crown": {
+          "description": "Overall crown silhouette envelope.",
+          "enum": ["round", "cone", "umbrella", "column", "weeping"]
+        },
+        "leaf": {
+          "description": "Foliage primitive placed on the outer two branch levels.",
+          "enum": ["card", "needle", "frond"]
+        },
+        "leafSizeM": {
+          "description": "Typical leaf card, needle cluster or frond size, metres.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "leafDensity": {
+          "description": "Relative foliage density along the outer two levels (0..1].",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  }
+}

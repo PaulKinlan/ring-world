@@ -96,9 +96,11 @@ describe('hub in a real browser', () => {
   it('page errors, context changes and the network batch', async () => {
     initObs({ thread: 'main', dev: false });
     const posts: ObsBatch[] = [];
+    const initialLink = '/r/my-ring/tavu-mirel/1.5,-2?t=0.25&look=90,5';
+    const updatedLink = '/r/amber-hollow/tavu-mirel/4821.3,-112.8?t=0.6&look=180,-10&flags=hud';
     hub = startHub({
       endpoint: '/_/obs',
-      ctx: { ...ctx, address: '/r/my-secret-name/tavu/1,2' },
+      ctx: { ...ctx, address: `${initialLink}&token=secret` },
       ports: [],
       flushMs: 10000,
       telemetry: true,
@@ -109,9 +111,9 @@ describe('hub in a real browser', () => {
         },
       },
     });
-    // A typed ring name never reaches the context.
-    expect(hub.ctx.address).not.toContain('my-secret-name');
-    hub.setContext({ address: 'seed:00000000000000aa/tavu/0,0' });
+    // Exact shareable world links are preserved while unknown query secrets are stripped.
+    expect(hub.ctx.address).toBe(initialLink);
+    hub.setContext({ address: updatedLink });
     // An uncaught error on the page, without failing the test runner.
     const err = new ErrorEvent('error', { error: new Error('page boom'), message: 'page boom' });
     dispatchEvent(err);
@@ -120,7 +122,7 @@ describe('hub in a real browser', () => {
       posts.find((b) => b.records.some((r) => r.k === 'error' && r.msg.includes('page boom'))),
     );
     expect(batch.v).toBe(1);
-    expect(batch.ctx.address).toBe('seed:00000000000000aa/tavu/0,0');
+    expect(batch.ctx.address).toBe(updatedLink);
     expect(batch.ctx.session).toBe('s1');
   });
 

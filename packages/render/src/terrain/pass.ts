@@ -1,0 +1,611 @@
+// Terrain render pass (order 200, behind `?flags=render-terrain`): CDLOD quadtree selection,
+// tile streaming over JobPool<GenJob, GenResult>, fixed-pool LRU texture-array cache, and
+// instanced 65x65 curved-cylinder drawing.
+//
+// Conventions (docs/decisions/2026-12-08-render-pass-conventions.md):
+// - Export `flag = 'render-terrain'` so unflagged Renderer tests stay green.
+// - Targets are already cleared by render-core: open render pass with `loadOp: 'load'`,
+//   `depthCompare: 'greater'` (reversed Z), `frontFace: 'cw'` (mirrored left-handed view).
+// - GPU timing is wrapped by render-core into `obs.hist('gpu.terrain')`.
+// - Reuses descriptors, bind groups, and typed-array scratch buffers across frames so
+//   `encode()` allocates nothing in steady state.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  floorMod,
+  PASS_ORDER,
+  type Quality,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingKey,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  TILE_LEVELS,
+  TILE_QUADS,
+  type TileData,
+  type TileKey,
+  tileEdgeM,
+  wrapTs,
+} from '@arcward/core';
+import { deltaAlong } from '../frame/view.ts';
+import { GpuTileCache, qualityTerrainConfig, type TerrainQualityConfig } from './cache.ts';
+import {
+  DEFAULT_TERRAIN_MATERIALS,
+  MAX_TERRAIN_MATERIALS,
+  packTerrainMaterials,
+  type TerrainMaterialColor,
+} from './materials.ts';
+import { buildTerrainGridMesh, GRID_VERTEX_STRIDE_BYTES } from './mesh.ts';
+import { createSelectScratch, type SelectParams, selectTilesInto } from './select.ts';
+import {
+  fallbackRingKey,
+  type TileJobClient,
+  type TileStore,
+  TileStreamer,
+  type TileStreamStats,
+} from './stream.ts';
+import terrainWgsl from './terrain.wgsl?raw';
+
+export const flag = 'render-terrain';
+
+/** Maximum tile instances drawn in a single frame (storage buffer capacity). */
+export const MAX_DRAW_TILES = 1024;
+/** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
+const TILE_INSTANCE_BYTES = 64;
+const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
+/** TerrainParams uniform buffer size: 16 materials + 1 world vec4 = 272 bytes. */
+const TERRAIN_PARAMS_FLOATS = (MAX_TERRAIN_MATERIALS + 1) * 4;
+const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
+
+export interface TerrainPassOptions {
+  /** Worldgen JobPool<GenJob, GenResult> (or compatible TileJobClient). */
+  pool?: TileJobClient | null;
+  /** Optional explicit ringKey (overrides fallbackRingKey when provided). */
+  ringKey?: RingKey;
+  /** Optional persistent/worker tile cache seam (OPFS in a follow-up task). */
+  store?: TileStore;
+  /** Material palette override (defaults to DEFAULT_TERRAIN_MATERIALS mirroring @arcward/content). */
+  materials?: readonly TerrainMaterialColor[];
+  /** Optional cache config override (for tests or benches). */
+  cacheConfig?: Partial<TerrainQualityConfig>;
+  /** Initial quality before the first frame (default 'low'). */
+  initialQuality?: Quality;
+  /** Toggle frustum culling (default true). */
+  frustumCull?: boolean;
+}
+
+export interface TerrainPassStats {
+  selectedTiles: number;
+  drawnTiles: number;
+  residentTiles: number;
+  cacheCapacity: number;
+  stream: TileStreamStats;
+  tilesPerSecond: number;
+  meanRequestToVisibleMs: number;
+  lastEncodeCpuMs: number;
+}
+
+export class TerrainPass implements RenderPass {
+  readonly name = 'terrain';
+  readonly order = PASS_ORDER.terrain;
+
+  readonly #opts: TerrainPassOptions;
+  readonly #streamer: TileStreamer;
+  readonly #scratch = createSelectScratch(512);
+  readonly #instanceBufData = new ArrayBuffer(MAX_DRAW_TILES * TILE_INSTANCE_BYTES);
+  readonly #instanceF32 = new Float32Array(this.#instanceBufData);
+  readonly #instanceU32 = new Uint32Array(this.#instanceBufData);
+  readonly #paramsData = new Float32Array(TERRAIN_PARAMS_FLOATS);
+  readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #probeKey: TileKey = { level: 0, ts: 0, tu: 0 };
+  readonly #boundsScratch: [number, number] = [0, 0];
+  readonly #selectParams: SelectParams;
+
+  readonly #color: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'terrain',
+    colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depth,
+  };
+
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #bindGroupLayout: GPUBindGroupLayout | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundUniforms: GPUBuffer | null = null;
+  #boundCacheGen = -1;
+  #vertexBuffer: GPUBuffer | null = null;
+  #indexBuffer: GPUBuffer | null = null;
+  #indexCount = 0;
+  #instanceBuffer: GPUBuffer | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #cache: GpuTileCache | null = null;
+  #ring: RingSpec | null = null;
+  #ringKey: RingKey = '';
+  #explicitRingKey: RingKey | undefined;
+  #quality: Quality;
+  #frame = 0;
+  #startTimeMs = 0;
+  #lastSelected = 0;
+  #lastDrawn = 0;
+  #lastEncodeCpuMs = 0;
+
+  constructor(opts: TerrainPassOptions = {}) {
+    this.#opts = opts;
+    this.#quality = opts.initialQuality ?? 'low';
+    this.#explicitRingKey = opts.ringKey;
+    this.#streamer = new TileStreamer(opts.pool ?? null, { store: opts.store });
+    packTerrainMaterials(opts.materials ?? DEFAULT_TERRAIN_MATERIALS, this.#paramsData, 0);
+    this.#selectParams = {
+      ring: undefined as unknown as RingSpec,
+      cam: this.#camPos,
+      yaw: 0,
+      pitch: 0,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: this.#quality,
+      refH: 0,
+      frustumCull: opts.frustumCull ?? true,
+      tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
+    };
+  }
+
+  /** Attaches or replaces the worldgen JobPool<GenJob, GenResult> (workaround for #148). */
+  setJobPool(pool: TileJobClient | null, ringKey?: RingKey): void {
+    if (ringKey !== undefined) {
+      this.#explicitRingKey = ringKey;
+      this.#ringKey = ringKey;
+    }
+    this.#streamer.setPool(pool);
+  }
+
+  /**
+   * Synchronously inserts a tile directly into the GPU cache (useful for deterministic
+   * rendering tests without async worker timing). Returns false if the device is not ready.
+   */
+  preloadTile(data: TileData): boolean {
+    const cache = this.#cache;
+    if (!cache) return false;
+    const slot = cache.pool.allocate(data, this.#frame);
+    if (!slot) return false;
+    cache.uploadLayer(slot.layer, data);
+    return true;
+  }
+
+  get stats(): TerrainPassStats {
+    const s = this.#streamer.stats;
+    const elapsedS = Math.max(0.001, (performance.now() - this.#startTimeMs) / 1000);
+    return {
+      selectedTiles: this.#lastSelected,
+      drawnTiles: this.#lastDrawn,
+      residentTiles: this.#cache?.pool.size ?? 0,
+      cacheCapacity: this.#cache?.capacity ?? 0,
+      stream: s,
+      tilesPerSecond: s.uploaded / elapsedS,
+      meanRequestToVisibleMs:
+        s.visibleSamples > 0 ? s.totalRequestToVisibleMs / s.visibleSamples : 0,
+      lastEncodeCpuMs: this.#lastEncodeCpuMs,
+    };
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.#device = device;
+    this.#ring = ring;
+    this.#ringKey = this.#explicitRingKey ?? fallbackRingKey(ring);
+    this.#startTimeMs = performance.now();
+
+    const cfg = this.#resolveCacheConfig(device, this.#quality);
+    this.#cache = new GpuTileCache(device, cfg);
+
+    // Build shared 65 x 65 grid + skirt buffers once.
+    const mesh = buildTerrainGridMesh(TILE_QUADS);
+    this.#indexCount = mesh.indexCount;
+    this.#vertexBuffer = device.createBuffer({
+      label: 'terrain grid vertices',
+      size: mesh.vertices.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
+
+    // Pad index buffer byte length to a multiple of 4 for WebGPU.
+    const idxBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
+    this.#indexBuffer = device.createBuffer({
+      label: 'terrain grid indices',
+      size: idxBytes,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
+
+    this.#instanceBuffer = device.createBuffer({
+      label: 'terrain tile instances',
+      size: MAX_DRAW_TILES * TILE_INSTANCE_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+
+    this.#paramsBuffer = device.createBuffer({
+      label: 'terrain params',
+      size: TERRAIN_PARAMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#uploadParams(ring);
+
+    this.#bindGroupLayout = device.createBindGroupLayout({
+      label: 'terrain',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.VERTEX,
+          buffer: { type: 'read-only-storage' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.VERTEX,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'uint', viewDimension: '2d-array' },
+        },
+      ],
+    });
+
+    const module = device.createShaderModule({
+      label: 'terrain',
+      code: `${FRAME_UNIFORMS_WGSL}\n${terrainWgsl}`,
+    });
+
+    this.#pipeline = await device.createRenderPipelineAsync({
+      label: 'terrain',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#bindGroupLayout] }),
+      vertex: {
+        module,
+        entryPoint: 'vs',
+        buffers: [
+          {
+            arrayStride: GRID_VERTEX_STRIDE_BYTES,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [{ format: 'rgba16float' }],
+      },
+      primitive: {
+        topology: 'triangle-list',
+        cullMode: 'back',
+        frontFace: 'cw',
+      },
+      depthStencil: {
+        format: 'depth32float',
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      },
+    });
+  }
+
+  setRing(ring: RingSpec, ringKey?: RingKey): void {
+    this.#ring = ring;
+    if (ringKey !== undefined) this.#explicitRingKey = ringKey;
+    const nextKey = this.#explicitRingKey ?? fallbackRingKey(ring);
+    if (nextKey !== this.#ringKey) {
+      this.#ringKey = nextKey;
+      this.#streamer.reset();
+      this.#cache?.clear();
+    }
+    this.#uploadParams(ring);
+  }
+
+  encode(ctx: FrameContext): void {
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const cache = this.#cache;
+    const instanceBuffer = this.#instanceBuffer;
+    const vertexBuffer = this.#vertexBuffer;
+    const indexBuffer = this.#indexBuffer;
+    if (!device || !pipeline || !cache || !instanceBuffer || !vertexBuffer || !indexBuffer) return;
+
+    const t0 = performance.now();
+    this.#frame++;
+
+    // React to quality changes without reallocating unless texture-array capacity changed.
+    if (ctx.quality !== this.#quality) {
+      this.#quality = ctx.quality;
+      cache.reconfigure(this.#resolveCacheConfig(device, ctx.quality));
+    }
+
+    // Keep ring params synchronized if ring object changed.
+    if (this.#ring !== ctx.ring) {
+      this.setRing(ctx.ring);
+    }
+
+    this.#ensureBindGroup(device, ctx.frameUniforms, cache);
+
+    // Copy camera view into reusable RingPos (zero allocation).
+    const cam = this.#camPos;
+    cam.ts0 = ctx.view.ts0;
+    cam.s = ctx.view.s;
+    cam.u = ctx.view.u;
+    cam.h = ctx.view.h;
+
+    // Estimate ground elevation directly under the camera from the finest resident tile
+    // so standing 2 m above a high mountain still selects level 0 underfoot.
+    const refH = this.#sampleReferenceHeight(cam, ctx.ring.circumferenceM, cache);
+
+    const sp = this.#selectParams;
+    sp.ring = ctx.ring;
+    sp.yaw = ctx.view.yaw;
+    sp.pitch = ctx.view.pitch;
+    sp.fovRad = ctx.view.fovRad;
+    sp.aspect = Math.max(1, ctx.width) / Math.max(1, ctx.height);
+    sp.viewportHeight = Math.max(1, ctx.height);
+    sp.quality = ctx.quality;
+    sp.refH = refH;
+
+    const selectedCount = selectTilesInto(sp, this.#scratch);
+    this.#lastSelected = selectedCount;
+
+    const draws = this.#streamer.update(
+      this.#scratch.tiles,
+      cache.pool,
+      ctx.ring,
+      this.#ringKey,
+      this.#frame,
+      t0,
+      cache.budget.limitBytes,
+      (layer, data) => cache.uploadLayer(layer, data),
+      selectedCount,
+    );
+
+    const drawCount = Math.min(draws.length, MAX_DRAW_TILES);
+    this.#lastDrawn = drawCount;
+    if (drawCount === 0) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    // Update camera-relative rim limits in float64 on CPU so terrain.wgsl never adds/subtracts
+    // large absolute camera u in float32 (preserves sub-mm precision even at u = 4e8 m).
+    if (this.#paramsBuffer) {
+      const halfW = ctx.ring.widthM * 0.5;
+      const wo = MAX_TERRAIN_MATERIALS * 4;
+      this.#paramsData[wo] = -halfW - ctx.view.u;
+      this.#paramsData[wo + 1] = halfW - ctx.view.u;
+      this.#paramsData[wo + 2] = ctx.ring.rimWallHeightM;
+      this.#paramsData[wo + 3] = 0;
+      device.queue.writeBuffer(this.#paramsBuffer, wo * 4, this.#paramsData, wo, 4);
+    }
+
+    // Compute float64 tile corner offsets from the floating origin (exact wrap via tile center, zero alloc).
+    const C = ctx.ring.circumferenceM;
+    const origX = floorMod(ctx.origin.absS, C);
+    const origTs0 = Math.floor(origX / TILE_BASE_M);
+    const origS = origX - origTs0 * TILE_BASE_M;
+    const origU = ctx.origin.u;
+    const f32 = this.#instanceF32;
+    const u32 = this.#instanceU32;
+    const probe = this.#probeKey;
+    const keepParentWarm = cache.pool.size * 2 < cache.capacity;
+
+    for (let i = 0; i < drawCount; i++) {
+      const d = draws[i];
+      if (!d) continue;
+      const sel = d.selected;
+      const k = sel.key;
+      const edgeM = tileEdgeM(k.level);
+      const scale0 = 1 << k.level;
+      const tileTs0 = k.ts * scale0;
+      const centerTs0 = k.level === 0 ? tileTs0 : tileTs0 + (scale0 >> 1);
+      const centerS = k.level === 0 ? TILE_BASE_M * 0.5 : 0;
+      const dsCenter = deltaAlong(origTs0, origS, centerTs0, centerS, C);
+      const tileOriginS = dsCenter - edgeM * 0.5;
+      const tileOriginU = k.tu * edgeM - origU;
+      const skirtDepthM = Math.max(4, edgeM * 0.04);
+      const sampleStepM = tileEdgeM(d.residentLevel) / TILE_QUADS;
+
+      // Opportunistically pass the resident parent layer so morphed vertices blend height and
+      // slope smoothly into the parent's representation (zero height step or popping).
+      let parentStepM = 0;
+      let packedParent = 0;
+      if (d.residentLevel === k.level && k.level < TILE_LEVELS - 1) {
+        probe.level = k.level + 1;
+        probe.ts = Math.floor(k.ts / 2);
+        probe.tu = Math.floor(k.tu / 2);
+        const parentSlot = keepParentWarm
+          ? cache.pool.touch(probe, this.#ringKey, this.#frame)
+          : cache.pool.get(probe, this.#ringKey);
+        if (parentSlot) {
+          parentStepM = tileEdgeM(probe.level) / TILE_QUADS;
+          const subS = k.ts & 1;
+          const subU = k.tu & 1;
+          packedParent =
+            (0x80000000 | ((parentSlot.layer & 0x1fffffff) << 2) | (subU << 1) | subS) >>> 0;
+        }
+      }
+
+      const o = i * TILE_INSTANCE_FLOATS;
+      f32[o] = tileOriginS;
+      f32[o + 1] = tileOriginU;
+      f32[o + 2] = edgeM;
+      f32[o + 3] = skirtDepthM;
+
+      f32[o + 4] = d.uvOffsetS;
+      f32[o + 5] = d.uvOffsetU;
+      f32[o + 6] = d.uvScale;
+      f32[o + 7] = sampleStepM;
+
+      f32[o + 8] = sel.morphStart;
+      f32[o + 9] = sel.morphEnd;
+      f32[o + 10] = refH;
+      f32[o + 11] = parentStepM;
+
+      u32[o + 12] = d.residentLayer >>> 0;
+      u32[o + 13] = k.level >>> 0;
+      u32[o + 14] = d.residentLevel >>> 0;
+      u32[o + 15] = packedParent;
+    }
+
+    device.queue.writeBuffer(
+      instanceBuffer,
+      0,
+      this.#instanceBufData,
+      0,
+      drawCount * TILE_INSTANCE_BYTES,
+    );
+
+    this.#color.view = ctx.colorView;
+    this.#depth.view = ctx.depthView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.setVertexBuffer(0, vertexBuffer);
+    pass.setIndexBuffer(indexBuffer, 'uint16');
+    pass.drawIndexed(this.#indexCount, drawCount, 0, 0, 0);
+    pass.end();
+
+    this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  destroy(): void {
+    this.#streamer.reset();
+    this.#cache?.destroy();
+    this.#cache = null;
+    this.#vertexBuffer?.destroy();
+    this.#vertexBuffer = null;
+    this.#indexBuffer?.destroy();
+    this.#indexBuffer = null;
+    this.#instanceBuffer?.destroy();
+    this.#instanceBuffer = null;
+    this.#paramsBuffer?.destroy();
+    this.#paramsBuffer = null;
+    this.#pipeline = null;
+    this.#bindGroupLayout = null;
+    this.#bindGroup = null;
+    this.#boundUniforms = null;
+    this.#boundCacheGen = -1;
+    this.#device = null;
+  }
+
+  #resolveCacheConfig(device: GPUDevice, quality: Quality): TerrainQualityConfig {
+    const base = qualityTerrainConfig(quality, device.limits.maxTextureArrayLayers);
+    const ov = this.#opts.cacheConfig;
+    return {
+      capacity:
+        ov?.capacity !== undefined
+          ? Math.min(ov.capacity, device.limits.maxTextureArrayLayers)
+          : base.capacity,
+      uploadBytesPerFrame: ov?.uploadBytesPerFrame ?? base.uploadBytesPerFrame,
+    };
+  }
+
+  #uploadParams(ring: RingSpec): void {
+    const o = MAX_TERRAIN_MATERIALS * 4;
+    const halfW = ring.widthM * 0.5;
+    this.#paramsData[o] = -halfW;
+    this.#paramsData[o + 1] = halfW;
+    this.#paramsData[o + 2] = ring.rimWallHeightM;
+    this.#paramsData[o + 3] = 0;
+    if (this.#device && this.#paramsBuffer) {
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    }
+  }
+
+  /**
+   * Derives conservative per-tile height bounds from resident tile / ancestor metadata.
+   * Returns null when neither the tile nor any ancestor is resident so select.ts skips
+   * height-based frustum rejection until true bounds are known.
+   */
+  #lookupTileHeightBounds(level: number, ts: number, tu: number): readonly [number, number] | null {
+    const cache = this.#cache;
+    if (!cache) return null;
+    const probe = this.#probeKey;
+    let curLevel = level;
+    let curTs = ts;
+    let curTu = tu;
+    while (curLevel < TILE_LEVELS) {
+      probe.level = curLevel;
+      probe.ts = curTs;
+      probe.tu = curTu;
+      const slot = cache.pool.get(probe, this.#ringKey);
+      if (slot) {
+        // Exact tile uses true minH/maxH; coarser ancestor adds a conservative margin for
+        // finer omitted octaves (at most 5% of ancestor edge + 128 m).
+        const margin = curLevel === level ? 0 : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
+        this.#boundsScratch[0] = slot.minH - margin;
+        this.#boundsScratch[1] = slot.maxH + margin;
+        return this.#boundsScratch;
+      }
+      curLevel++;
+      curTs = Math.floor(curTs / 2);
+      curTu = Math.floor(curTu / 2);
+    }
+    return null;
+  }
+
+  #ensureBindGroup(device: GPUDevice, frameUniforms: GPUBuffer, cache: GpuTileCache): void {
+    if (
+      this.#bindGroup &&
+      this.#boundUniforms === frameUniforms &&
+      this.#boundCacheGen === cache.generation
+    ) {
+      return;
+    }
+    if (!this.#bindGroupLayout || !this.#paramsBuffer || !this.#instanceBuffer) return;
+    this.#bindGroup = device.createBindGroup({
+      label: 'terrain',
+      layout: this.#bindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: frameUniforms } },
+        { binding: 1, resource: { buffer: this.#paramsBuffer } },
+        { binding: 2, resource: { buffer: this.#instanceBuffer } },
+        { binding: 3, resource: cache.heightView },
+        { binding: 4, resource: cache.materialView },
+      ],
+    });
+    this.#boundUniforms = frameUniforms;
+    this.#boundCacheGen = cache.generation;
+  }
+
+  #sampleReferenceHeight(cam: RingPos, circumferenceM: number, cache: GpuTileCache): number {
+    const carry = Math.floor(cam.s / TILE_BASE_M);
+    const baseTs0 = cam.ts0 + carry;
+    const probe = this.#probeKey;
+    for (let level = 0; level < TILE_LEVELS; level++) {
+      const edge = tileEdgeM(level);
+      probe.level = level;
+      probe.ts = wrapTs(Math.floor(baseTs0 / (1 << level)), level, circumferenceM);
+      probe.tu = Math.floor(cam.u / edge);
+      const slot = cache.pool.get(probe, this.#ringKey);
+      if (slot) {
+        return Math.min(cam.h, slot.centerH);
+      }
+    }
+    return 0;
+  }
+}
+
+const factory: RenderPassFactory = () => new TerrainPass();
+export default factory;

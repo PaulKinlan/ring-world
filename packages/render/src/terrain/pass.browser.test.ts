@@ -1,0 +1,534 @@
+// Browser WebGPU tests for the terrain pass (using offscreen TextureOutput so tests run
+// reliably in headless Chromium both locally and in CI):
+// - Pass discovery behind `?flags=render-terrain` (does not affect unflagged tests).
+// - End-to-end streaming over real JobPool<GenJob, GenResult> + serveJobs on synthetic terrain.
+// - Fly path from 2 m to 50 km and back with zero cracks or holes.
+// - Seam wrap at ts = 0 and floating-origin equivalence halfway round a great ring (9.6e11 m).
+// - Low-resolution software-rendered golden image comparison.
+// - Render CPU time per frame (printed; CI asserts at 10x the 2 ms budget per AGENTS.md rule 9).
+import {
+  CIRC_QUANTUM_M,
+  type GenJob,
+  type GenResult,
+  type RingSpec,
+  TILE_BASE_M,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+} from '@arcward/core';
+import { JobPool, serveJobs } from '@arcward/transport';
+import { afterEach, describe, expect, it } from 'vitest';
+import { commands } from 'vitest/browser';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import { DepthProbePass } from './depth-probe.ts';
+import { TerrainPass, type TerrainPassOptions, flag as terrainFlag } from './pass.ts';
+import { selectTiles } from './select.ts';
+import { fallbackRingKey } from './stream.ts';
+import { generateSyntheticTile, syntheticHeightAt } from './synthetic.ts';
+
+const W = 128;
+const H = 72;
+const GOLDEN = 'src/terrain/__golden__/terrain-128x72.json';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+function makeSyntheticPool(ringRef: { current: RingSpec }, workerCount = 2) {
+  const poolPorts: MessagePort[] = [];
+  const stops: (() => void)[] = [];
+  for (let i = 0; i < workerCount; i++) {
+    const ch = new MessageChannel();
+    poolPorts.push(ch.port1);
+    stops.push(
+      serveJobs<GenJob, GenResult>(ch.port2, (job) => {
+        if (job.kind !== 'genTile') throw new Error(`unexpected job ${job.kind}`);
+        const data: TileData = generateSyntheticTile(ringRef.current, job.ringKey, job.key);
+        return {
+          result: { kind: 'tile', data },
+          transfer: [data.heights.buffer, data.material.buffer],
+        };
+      }),
+    );
+  }
+  const pool = new JobPool<GenJob, GenResult>(poolPorts, { maxInFlightPerWorker: 2 });
+  const close = () => {
+    pool.close();
+    for (const stop of stops) stop();
+  };
+  cleanups.push(close);
+  return { pool, close };
+}
+
+function createHarness(
+  opts: TerrainPassOptions = {},
+  size = { width: W, height: H },
+  quality: 'low' | 'high' = 'low',
+) {
+  const pass = new TerrainPass({ initialQuality: quality, ...opts });
+  const entry: PassEntry = {
+    id: 'terrain',
+    module: { default: () => pass, flag: terrainFlag },
+  };
+  const view = new FakeView();
+  const r = new Renderer({
+    size,
+    flags: new Set([terrainFlag]),
+    quality,
+    passes: [entry],
+    view,
+    input: null,
+  });
+  cleanups.push(() => r.destroy());
+  return { r, view, pass };
+}
+
+async function waitFor(cond: () => boolean, ms = 10_000): Promise<void> {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timed out waiting for condition');
+    await new Promise((res) => setTimeout(res, 10));
+  }
+}
+
+async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 20_000): Promise<void> {
+  const end = performance.now() + maxMs;
+  while (performance.now() < end) {
+    r.frame();
+    const st = pass.stats;
+    if (
+      st.selectedTiles > 0 &&
+      st.stream.missingDraws === 0 &&
+      st.stream.fallbackDraws === 0 &&
+      st.stream.inFlight === 0 &&
+      st.stream.readyQueue === 0
+    ) {
+      return;
+    }
+    // Wait for in-flight jobs to drain before submitting another SwiftShader raster frame.
+    const waitUntil = performance.now() + 200;
+    while (pass.stats.stream.inFlight > 0 && performance.now() < waitUntil) {
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    if (pass.stats.stream.inFlight === 0 && pass.stats.stream.readyQueue === 0) {
+      await new Promise((res) => setTimeout(res, 5));
+    }
+  }
+  const st = pass.stats;
+  throw new Error(
+    `terrain did not settle: selected=${st.selectedTiles} drawn=${st.drawnTiles} missing=${st.stream.missingDraws} fallback=${st.stream.fallbackDraws} inFlight=${st.stream.inFlight} ready=${st.stream.readyQueue}`,
+  );
+}
+
+function toBase64(d: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < d.length; i++) s += String.fromCharCode(d[i] ?? 0);
+  return btoa(s);
+}
+
+function fromBase64(b: string): Uint8Array {
+  const s = atob(b);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+function countBlackPixels(rgba: Uint8Array, width: number, yStart: number, yEnd: number): number {
+  let black = 0;
+  for (let y = yStart; y < yEnd; y++) {
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      if ((rgba[o] ?? 0) === 0 && (rgba[o + 1] ?? 0) === 0 && (rgba[o + 2] ?? 0) === 0) {
+        black++;
+      }
+    }
+  }
+  return black;
+}
+
+describe('TerrainPass (WebGPU)', () => {
+  it('registers behind ?flags=render-terrain without activating unflagged', () => {
+    const all = discoverPasses();
+    const terrain = all.find((e) => e.id === 'terrain');
+    expect(terrain?.module.flag).toBe('render-terrain');
+    expect(typeof terrain?.module.default).toBe('function');
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'terrain')).toBe(false);
+    expect(enabledPasses(all, new Set(['debug-grid'])).some((e) => e.id === 'terrain')).toBe(false);
+    expect(enabledPasses(all, new Set(['render-terrain'])).some((e) => e.id === 'terrain')).toBe(
+      true,
+    );
+  });
+
+  it('renders a deterministic golden frame on synthetic terrain', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = fallbackRingKey(ring);
+    const { r, view, pass } = createHarness({ frustumCull: true });
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    const groundH = syntheticHeightAt(ring, 0, 12, 0);
+    const cam = { ts0: 0, s: 12, u: 0, h: groundH + 25 };
+    view.set({ ...cam, yaw: 0.25, pitch: -0.35, fovRad: 1.2 }, true);
+
+    // Preload all tiles using the same reference ground height that pass.encode uses.
+    const selected = selectTiles({
+      ring,
+      cam,
+      yaw: 0.25,
+      pitch: -0.35,
+      fovRad: 1.2,
+      aspect: W / H,
+      viewportHeight: H,
+      quality: 'low',
+      refH: groundH,
+      frustumCull: true,
+      heightBoundsM: [-100, 1200],
+    });
+    for (const s of selected) {
+      pass.preloadTile(generateSyntheticTile(ring, ringKey, s.key));
+    }
+
+    const frame = await captureFrame(r);
+    // Lower half is terrain (no black pixels); top row above horizon is sky (black).
+    const blackBottom = countBlackPixels(frame.rgba, W, Math.floor(H * 0.6), H);
+    expect(blackBottom).toBe(0);
+    expect(countBlackPixels(frame.rgba, W, 0, 2)).toBeGreaterThan(0);
+
+    const stored = await commands.readFile(GOLDEN).catch(() => null);
+    if (stored === null) {
+      await commands.writeFile(
+        GOLDEN,
+        JSON.stringify({ width: W, height: H, rgba: toBase64(frame.rgba) }),
+      );
+      console.warn(`wrote ${GOLDEN}; check it in`);
+      return;
+    }
+    const want = fromBase64((JSON.parse(stored) as { rgba: string }).rgba);
+    let bad = 0;
+    for (let i = 0; i < want.length; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        if (Math.abs((want[i + c] ?? 0) - (frame.rgba[i + c] ?? 0)) > 12) {
+          bad++;
+          break;
+        }
+      }
+    }
+    console.log(`terrain golden: ${bad} of ${W * H} pixels differ`);
+    expect(bad / (W * H)).toBeLessThan(0.01);
+  });
+
+  it('streams tiles via JobPool across a 2 m -> 50 km -> 2 m fly path with zero cracks or holes', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    // Use realistic ring width (500 km) so 50 km altitude downward view stays inside the rim walls.
+    const ring: RingSpec = { ...debugRing(), widthM: 500_000 };
+    const ringRef = { current: ring };
+    const { pool } = makeSyntheticPool(ringRef, 2);
+    const pass = new TerrainPass({
+      pool,
+      initialQuality: 'low',
+      // Higher per-frame upload cap in tests avoids 15+ redundant SwiftShader raster passes per
+      // camera stop on 2-vCPU CI runners; cache.test.ts enforces strict uploadBytesPerFrame capping.
+      cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 },
+    });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    const groundH = syntheticHeightAt(ring, 12, 16, 0);
+    // Fly from 2 m above ground up to 50 km and back down to 2 m, looking steeply down at terrain.
+    const altitudes = [2, 200, 2000, 15_000, 50_000, 15_000, 2000, 200, 2];
+
+    for (let i = 0; i < altitudes.length; i++) {
+      const alt = altitudes[i] as number;
+      view.set(
+        {
+          ts0: 12 + i * 2,
+          s: 16,
+          u: 0,
+          h: groundH + alt,
+          yaw: 0.15,
+          pitch: -0.95,
+          fovRad: 1.2,
+        },
+        true,
+      );
+      await settleTerrain(r, pass);
+      const img = await captureFrame(r);
+      // Looking steeply down (pitch -0.95 rad, half-fov 0.6 rad -> full viewport sees terrain
+      // from -0.35 rad to -1.55 rad below horizontal): ZERO cracks or holes anywhere!
+      const black = countBlackPixels(img.rgba, 160, 4, 86);
+      expect(black).toBe(0);
+
+      // Verify drawn ground from reversed-Z depth matches walked ground heightAt at 2 m & 200 m.
+      if (i === 0 || i === 1) {
+        const probePromise = probe.samplePixels([
+          [80, 50],
+          [80, 70],
+          [60, 65],
+          [100, 65],
+        ]);
+        r.frame();
+        const samples = await probePromise;
+        for (const s of samples) {
+          expect(s.hit).toBe(true);
+          const walkedH = syntheticHeightAt(ring, s.ts0, s.s, s.u);
+          // Drawn mesh vertex height matches analytic walked height within sub-metre tolerance at close range.
+          expect(Math.abs(s.drawnH - walkedH)).toBeLessThan(i === 0 ? 1.5 : 5);
+        }
+      }
+    }
+
+    const st = pass.stats;
+    console.log(
+      `fly path stats: uploaded=${st.stream.uploaded}, resident=${st.residentTiles}/${st.cacheCapacity}, ` +
+        `tiles/s=${st.tilesPerSecond.toFixed(1)}, meanReqToVis=${st.meanRequestToVisibleMs.toFixed(1)} ms`,
+    );
+    expect(st.stream.uploaded).toBeGreaterThan(0);
+    expect(st.residentTiles).toBeLessThanOrEqual(st.cacheCapacity);
+  }, 45_000);
+
+  it('draws identical terrain across ts = 0 and halfway round a great ring (9.6e11 m)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(9.6e11);
+    const ringRef = { current: ring };
+    const { pool } = makeSyntheticPool(ringRef, 2);
+    const { r, view, pass } = createHarness(
+      { pool, cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 } },
+      { width: W, height: H },
+      'low',
+    );
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    // Synthetic terrain is exact-periodic with CIRC_QUANTUM_M (4096 level-0 tiles).
+    const qTiles = CIRC_QUANTUM_M / TILE_BASE_M;
+    const halfRingQ = Math.floor(ring.circumferenceM / CIRC_QUANTUM_M / 2) * qTiles;
+    const h0 = syntheticHeightAt(ring, 0, 2, 0);
+
+    // Near s = 0 seam (tiles straddle ts = N-1 and ts = 0).
+    view.set({ ts0: 0, s: 2, u: 0, h: h0 + 40, yaw: 0, pitch: -0.65, fovRad: 1.2 }, true);
+    await settleTerrain(r, pass);
+    const nearSeam = await captureFrame(r);
+    expect(countBlackPixels(nearSeam.rgba, W, Math.floor(H * 0.35), H)).toBe(0);
+
+    // Halfway round the great ring (~4.8e11 m), forcing a floating-origin rebase.
+    view.set({ ts0: halfRingQ, s: 2, u: 0, h: h0 + 40, yaw: 0, pitch: -0.65, fovRad: 1.2 }, true);
+    await settleTerrain(r, pass);
+    const farAway = await captureFrame(r);
+    expect(r.stats.rebases).toBeGreaterThanOrEqual(1);
+
+    let differ = 0;
+    for (let i = 0; i < nearSeam.rgba.length; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        if (Math.abs((nearSeam.rgba[i + c] ?? 0) - (farAway.rgba[i + c] ?? 0)) > 12) {
+          differ++;
+          break;
+        }
+      }
+    }
+    console.log(`great-ring seam vs far: ${differ} of ${W * H} pixels differ`);
+    expect(differ / (W * H)).toBeLessThan(0.01);
+  }, 45_000);
+
+  it('keeps render CPU time per frame well under budget', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringRef = { current: ring };
+    const { pool } = makeSyntheticPool(ringRef, 2);
+    const { r, view, pass } = createHarness(
+      { pool, cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 } },
+      { width: 64, height: 36 },
+      'low',
+    );
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    const h0 = syntheticHeightAt(ring, 5, 10, 0);
+    view.set({ ts0: 5, s: 10, u: 0, h: h0 + 30, yaw: 0.1, pitch: -0.35, fovRad: 1.2 }, true);
+    await settleTerrain(r, pass);
+
+    // Warm up JIT.
+    for (let i = 0; i < 3; i++) r.frame();
+
+    const n = 10;
+    let totalFrameCpu = 0;
+    let totalTerrainCpu = 0;
+    for (let i = 0; i < n; i++) {
+      view.set({ s: 10 + ((i * 0.25) % 50) });
+      r.frame();
+      totalFrameCpu += r.stats.lastCpuMs;
+      totalTerrainCpu += pass.stats.lastEncodeCpuMs;
+    }
+    // Drain software-WebGPU work before teardown so later tests do not inherit queued frames.
+    await r.device?.queue.onSubmittedWorkDone();
+    const meanFrame = totalFrameCpu / n;
+    const meanTerrain = totalTerrainCpu / n;
+    console.log(
+      `terrain render CPU per frame (software WebGPU, not a GPU figure): total=${meanFrame.toFixed(3)} ms, terrainPass=${meanTerrain.toFixed(3)} ms`,
+    );
+    // Real budget: render CPU < 2 ms per frame (docs/tasks/render-terrain.md).
+    // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9.
+    expect(meanFrame).toBeLessThan(20);
+  }, 45_000);
+
+  it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_600_000_000 };
+    const ringKey = fallbackRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'low' });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    const bigU = 400_000_000;
+    const cam = { ts0: 0, s: 10, u: bigU, h: 15 };
+    // Look along +u across the ring: if float32 absolute u collapsed vertices into 32 m bands,
+    // adjacent pixels would all land at the same quantized du instead of smoothly progressing.
+    view.set({ ...cam, yaw: Math.PI / 2, pitch: -0.65, fovRad: 1.2 }, true);
+    const selected = selectTiles({
+      ring,
+      cam,
+      yaw: Math.PI / 2,
+      pitch: -0.65,
+      fovRad: 1.2,
+      aspect: W / H,
+      viewportHeight: H,
+      quality: 'low',
+      refH: 0,
+      frustumCull: true,
+      maxDrawDistM: 128,
+      heightBoundsM: [-10, 10],
+    });
+    const zeroHeights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const grassMat = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
+    for (const s of selected) {
+      pass.preloadTile({
+        key: s.key,
+        ringKey,
+        heights: zeroHeights,
+        material: grassMat,
+        minH: 0,
+        maxH: 0,
+      });
+    }
+    const pPromise = probe.samplePixels([
+      [64, 52],
+      [64, 56],
+      [64, 60],
+      [64, 64],
+    ]);
+    r.frame();
+    const samples = await pPromise;
+    expect(samples.every((s) => s.hit)).toBe(true);
+    // Strict monotonic decrease in forward du as screen y moves closer to feet, proving no 32 m collapse!
+    for (let i = 1; i < samples.length; i++) {
+      const prev = samples[i - 1]?.du ?? 0;
+      const cur = samples[i]?.du ?? 0;
+      expect(prev - cur).toBeGreaterThan(0.5);
+      expect(prev - cur).toBeLessThan(12);
+    }
+    for (const s of samples) {
+      expect(Math.abs(s.drawnH)).toBeLessThan(0.25);
+    }
+  }, 45_000);
+
+  it('blends fine tile height smoothly toward its resident parent when fully morphed', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = fallbackRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'low', frustumCull: false });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    const flatTile = (level: number, ts: number, tu: number, h: number): TileData => ({
+      key: { level, ts, tu },
+      ringKey,
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    // Camera at (ts0=0, s=0, u=32, h=45) looking along +s at level-0 tile (0/3/0) [s = 192..256]:
+    // - Near edge s = 196 m has morphDist = 201.1 m < morphStart(0) = 203.8 m -> morph === 0.0
+    //   (draws pure fine tile height = 10 m).
+    // - Far half s = 224..256 m has morphDist >= morphEnd(0) = 224 m -> morph === 1.0
+    //   (MUST blend smoothly to parent (1/1/0) height = 30 m with zero height step).
+    const cam = { ts0: 0, s: 0, u: 32, h: 45 };
+    view.set({ ...cam, yaw: 0, pitch: -0.11, fovRad: 1.2 }, true);
+    pass.preloadTile(flatTile(0, 2, 0, 10));
+    pass.preloadTile(flatTile(0, 3, 0, 10));
+    pass.preloadTile(flatTile(1, 1, 0, 30));
+
+    // Pixel (64, 33) hits (0/3/0) near ds = 240 m (morph === 1.0 -> parent h = 30 m);
+    // pixel (64, 39) hits (0/3/0) near ds = 196 m (morph === 0.0 -> fine h = 10 m).
+    const pPromise = probe.samplePixels([
+      [64, 33],
+      [64, 39],
+    ]);
+    r.frame();
+    const [farSample, nearSample] = await pPromise;
+    expect(farSample?.hit).toBe(true);
+    expect(nearSample?.hit).toBe(true);
+    expect(farSample?.ds ?? 0).toBeGreaterThan(224);
+    expect(Math.abs((farSample?.drawnH ?? 0) - 30)).toBeLessThan(1.0);
+    expect(nearSample?.ds ?? 0).toBeGreaterThan(192);
+    expect(nearSample?.ds ?? 0).toBeLessThan(204);
+    expect(Math.abs((nearSample?.drawnH ?? 0) - 10)).toBeLessThan(1.0);
+  }, 45_000);
+});

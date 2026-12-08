@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
-    "golden:update": "GOLDEN_UPDATE=1 vitest run --project node src/terrain/golden.test.ts && biome format --write golden"
+    "golden:update": "GOLDEN_UPDATE=1 vitest run --project node src/terrain/golden.test.ts src/overview/golden.test.ts && biome format --write golden"
   },
   "dependencies": {
     "@arcward/core": "workspace:*",

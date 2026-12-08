@@ -1,0 +1,504 @@
+// Pure CDLOD quadtree tile selection over (s, u) around the camera (levels 0..12).
+//
+// Invariants guaranteed by construction:
+// 1. Adjacent tiles differ by at most 1 level (including across the s = 0 wrap seam),
+//    because split range(L) = C * edge(L) with C >= 3.5 > 2 * sqrt(2).
+// 2. At every L / L+1 boundary, level L finishes morphing (dist >= morphEnd(L)) while
+//    level L+1 has not started morphing (dist <= morphStart(L+1)), eliminating T-junctions.
+// 3. Tiles wrap seamlessly in s modulo tilesAround(level, C) and respect rim walls +-W/2.
+// 4. Deterministic for identical inputs; `selectTilesInto` allocates nothing per frame.
+import {
+  floorMod,
+  type Quality,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  TILE_LEVELS,
+  TILE_QUADS,
+  type TileKey,
+  tileEdgeM,
+  tilesAround,
+} from '@arcward/core';
+import { NEAR_M } from '../frame/camera.ts';
+import { deltaAlong } from '../frame/view.ts';
+
+export const MAX_TILE_LEVEL = TILE_LEVELS - 1;
+
+export interface SelectParams {
+  ring: RingSpec;
+  cam: RingPos;
+  yaw: number;
+  pitch: number;
+  fovRad: number;
+  aspect: number;
+  viewportHeight: number;
+  quality: Quality;
+  /** Reference ground height under the camera (m); keeps fine LOD underfoot on high mountains. */
+  refH: number;
+  /** When true (default), culls tiles outside the camera frustum (keeping a near safety margin). */
+  frustumCull?: boolean;
+  /** Optional draw horizon override (m). */
+  maxDrawDistM?: number;
+  /** Explicit conservative terrain height band for frustum culling (m). */
+  heightBoundsM?: readonly [number, number];
+  /**
+   * Optional per-tile height bounds lookup (e.g. from resident tile / ancestor metadata).
+   * When both `tileHeightBounds` returns null and `heightBoundsM` is omitted, height-based
+   * frustum rejection is skipped so tall peaks with unknown bounds can never be falsely culled.
+   */
+  tileHeightBounds?: (level: number, ts: number, tu: number) => readonly [number, number] | null;
+}
+
+export interface SelectedTile {
+  key: TileKey;
+  /** Representative morph factor (0..1) at the tile's closest point to the camera. */
+  morph: number;
+  /** Distance (m) where this tile starts morphing into level + 1. */
+  morphStart: number;
+  /** Distance (m) where this tile finishes morphing into level + 1. */
+  morphEnd: number;
+  /** 3D distance (m) from camera to the tile's reference footprint, for streaming priority. */
+  distanceM: number;
+  /** Approximate projected screen width of this tile (px), for streaming priority. */
+  screenPx: number;
+}
+
+/** Pre-allocated scratch buffers so per-frame selection in pass.ts allocates nothing. */
+export interface SelectScratch {
+  tiles: SelectedTile[];
+  count: number;
+  /** Reusable frustum planes (5 3D planes + 3 height-independent horizontal wedge planes, 4 floats each). */
+  planes: Float64Array;
+}
+
+export function createSelectScratch(initialCapacity = 512): SelectScratch {
+  const tiles: SelectedTile[] = new Array(initialCapacity);
+  for (let i = 0; i < initialCapacity; i++) {
+    tiles[i] = {
+      key: { level: 0, ts: 0, tu: 0 },
+      morph: 0,
+      morphStart: 0,
+      morphEnd: 0,
+      distanceM: 0,
+      screenPx: 0,
+    };
+  }
+  return {
+    tiles,
+    count: 0,
+    planes: new Float64Array(8 * 4),
+  };
+}
+
+/**
+ * Computes the CDLOD split multiplier C (so range(L) = C * edge(L)) from screen-space error
+ * and quality. Clamped to C >= 3.5 so 2:1 balance (C > 2*sqrt(2)) and clean morph bands hold
+ * unconditionally across all viewport sizes and fields of view.
+ */
+export function computeLodMultiplier(
+  quality: Quality,
+  viewportHeight: number,
+  fovRad: number,
+): number {
+  const safeFov = Math.max(0.2, Math.min(2.8, fovRad));
+  const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(safeFov * 0.5));
+  // Target screen-space size per quad: ~10 px on low, ~7 px on high (higher focalPx -> larger C).
+  const targetQuadPx = quality === 'high' ? 7 : 10;
+  // Since quadSize(L) = edge(L) / TILE_QUADS, range(L) / edge(L) = focalPx / (targetQuadPx * TILE_QUADS) * margin.
+  // Multiply by 2.5 so geometric error stays around ~1-2 px for typical slopes.
+  const sseC = (focalPx * 2.5) / (targetQuadPx * TILE_QUADS);
+  if (quality === 'high') {
+    return Math.max(4.5, Math.min(6.0, sseC));
+  }
+  return Math.max(3.5, Math.min(4.5, sseC));
+}
+
+/**
+ * Computes morphStart / morphEnd ratio for multiplier C so every L / L+1 boundary has
+ * fine.morph === 1 and coarse.morph === 0 simultaneously (zero T-junctions).
+ */
+export function computeMorphStartRatio(lodMultiplier: number): number {
+  // Parent of a fine tile has minDist <= 0.5 * C * edgeParent, so every point of the parent
+  // has dist <= (0.5 * C + sqrt(2)) * edgeParent. Adding 0.02 margin absorbs float rounding.
+  const minRatio = (0.5 * lodMultiplier + Math.SQRT2 + 0.02) / lodMultiplier;
+  return Math.min(0.95, Math.max(0.65, minRatio));
+}
+
+/** Default draw horizon (m) by quality and camera altitude. */
+export function defaultMaxDrawDist(
+  quality: Quality,
+  camHeightM: number,
+  circumferenceM: number,
+): number {
+  const base = quality === 'high' ? 600_000 : 400_000;
+  const fromAlt = Math.max(0, camHeightM) * 10;
+  const desired = Math.min(1_000_000, Math.max(base, fromAlt));
+  return Math.min(circumferenceM * 0.5, desired);
+}
+
+/** Builds the 5 clip-space frustum planes (near, left, right, bottom, top) in camera-relative coords. */
+function buildFrustumPlanes(
+  yaw: number,
+  pitch: number,
+  fovRad: number,
+  aspect: number,
+  out: Float64Array,
+): void {
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+
+  // Matches packages/render/src/frame/camera.ts exactly.
+  const fx = cp * cy;
+  const fy = cp * sy;
+  const fz = sp;
+  const rx = -sy;
+  const ry = cy;
+  // rz = 0
+  const ux = -sp * cy;
+  const uy = -sp * sy;
+  const uz = cp;
+
+  const f = 1 / Math.tan(Math.max(0.1, fovRad) * 0.5);
+  const fa = f / Math.max(0.1, aspect);
+
+  // Plane 0 (near): dot(forward, p) - NEAR_M >= 0
+  out[0] = fx;
+  out[1] = fy;
+  out[2] = fz;
+  out[3] = -NEAR_M;
+  // Plane 1 (left): dot(forward + fa * right, p) >= 0
+  out[4] = fx + fa * rx;
+  out[5] = fy + fa * ry;
+  out[6] = fz;
+  out[7] = 0;
+  // Plane 2 (right): dot(forward - fa * right, p) >= 0
+  out[8] = fx - fa * rx;
+  out[9] = fy - fa * ry;
+  out[10] = fz;
+  out[11] = 0;
+  // Plane 3 (bottom): dot(forward + f * up, p) >= 0
+  out[12] = fx + f * ux;
+  out[13] = fy + f * uy;
+  out[14] = fz + f * uz;
+  out[15] = 0;
+  // Plane 4 (top): dot(forward - f * up, p) >= 0
+  out[16] = fx - f * ux;
+  out[17] = fy - f * uy;
+  out[18] = fz - f * uz;
+  out[19] = 0;
+
+  // Derived height-independent (nz = 0) horizontal wedge planes by eliminating z between
+  // near/left/right and top/bottom. Whenever |pitch| + fov/2 < pi/2 (denom > 0), these are
+  // exact non-negative linear combinations of the 5 frustum half-spaces, so they safely cull
+  // behind-camera and out-of-wedge tiles even when a tile's height bounds are unknown or wide.
+  const denom = cp - Math.abs(sp) / f;
+  if (denom > 1e-4) {
+    // Plane 5 (horizontal behind-camera cutoff): hFwd >= denom * NEAR_M
+    out[20] = cy;
+    out[21] = sy;
+    out[22] = 0;
+    out[23] = -denom * NEAR_M;
+    // Plane 6 (horizontal left wedge): hFwd + (denom * fa) * hRight >= 0
+    const df = denom * fa;
+    out[24] = cy + df * rx;
+    out[25] = sy + df * ry;
+    out[26] = 0;
+    out[27] = 0;
+    // Plane 7 (horizontal right wedge): hFwd - (denom * fa) * hRight >= 0
+    out[28] = cy - df * rx;
+    out[29] = sy - df * ry;
+    out[30] = 0;
+    out[31] = 0;
+  } else {
+    for (let o = 20; o < 32; o += 4) {
+      out[o] = 0;
+      out[o + 1] = 0;
+      out[o + 2] = 0;
+      out[o + 3] = 1;
+    }
+  }
+}
+
+/** Exact cancellation-free cylinder placement matching terrain.wgsl (for conservative frustum AABB). */
+function cylinderXZ(ds: number, h: number, camH: number, radiusM: number): [number, number] {
+  const theta = ds / radiusM;
+  const half = 0.5 * theta;
+  const sinTheta = Math.sin(theta);
+  const sinHalf = Math.sin(half);
+  const x = (radiusM - h) * sinTheta;
+  const z = h - camH + 2 * (radiusM - h) * sinHalf * sinHalf;
+  return [x, z];
+}
+
+/** Tests whether a curved cylinder tile [ds0, ds1] x [du0, du1] x [minH, maxH] intersects the frustum. */
+function tileIntersectsFrustum(
+  ds0: number,
+  ds1: number,
+  du0: number,
+  du1: number,
+  minH: number,
+  maxH: number,
+  camH: number,
+  radiusM: number,
+  planes: Float64Array,
+  startPlane: number,
+  endPlane: number,
+): boolean {
+  // Sample cylinder (x, z) at endpoints, midpoint, and extrema (ds = 0, +-pi/2*R) for minH and maxH.
+  const dsMid = 0.5 * (ds0 + ds1);
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+
+  const visit = (ds: number) => {
+    const [x0, z0] = cylinderXZ(ds, minH, camH, radiusM);
+    const [x1, z1] = cylinderXZ(ds, maxH, camH, radiusM);
+    if (x0 < minX) minX = x0;
+    if (x0 > maxX) maxX = x0;
+    if (x1 < minX) minX = x1;
+    if (x1 > maxX) maxX = x1;
+    if (z0 < minZ) minZ = z0;
+    if (z0 > maxZ) maxZ = z0;
+    if (z1 < minZ) minZ = z1;
+    if (z1 > maxZ) maxZ = z1;
+  };
+
+  visit(ds0);
+  visit(ds1);
+  visit(dsMid);
+  if (ds0 < 0 && ds1 > 0) visit(0);
+  const qtrC = radiusM * Math.PI * 0.5;
+  if (ds0 < qtrC && ds1 > qtrC) visit(qtrC);
+  if (ds0 < -qtrC && ds1 > -qtrC) visit(-qtrC);
+
+  // Conservative sagitta margin for very wide angular tiles on small rings.
+  const spanTheta = Math.abs(ds1 - ds0) / radiusM;
+  if (spanTheta > 0.02) {
+    const sagitta = radiusM * (1 - Math.cos(0.5 * spanTheta));
+    minX -= sagitta;
+    maxX += sagitta;
+    minZ -= sagitta;
+    maxZ += sagitta;
+  }
+
+  for (let p = startPlane; p < endPlane; p++) {
+    const o = p * 4;
+    const nx = planes[o] ?? 0;
+    const ny = planes[o + 1] ?? 0;
+    const nz = planes[o + 2] ?? 0;
+    const d = planes[o + 3] ?? 0;
+    const px = nx >= 0 ? maxX : minX;
+    const py = ny >= 0 ? du1 : du0;
+    const pz = nz >= 0 ? maxZ : minZ;
+    if (nx * px + ny * py + nz * pz + d < 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Pure CDLOD tile selection writing into `scratch` (zero per-frame allocations once warm).
+ * Returns the number of selected tiles in `scratch.tiles[0..count-1]`.
+ */
+export function selectTilesInto(params: SelectParams, scratch: SelectScratch): number {
+  const { ring, cam, yaw, pitch, fovRad, aspect, viewportHeight, quality, refH } = params;
+  const C = ring.circumferenceM;
+  const R = ring.radiusM;
+  const halfW = ring.widthM * 0.5;
+  const frustumCull = params.frustumCull ?? true;
+  const maxDrawDist = params.maxDrawDistM ?? defaultMaxDrawDist(quality, cam.h - refH, C);
+  const explicitBounds = params.heightBoundsM;
+  const tileHeightBounds = params.tileHeightBounds;
+
+  const lodC = computeLodMultiplier(quality, viewportHeight, fovRad);
+  const morphStartRatio = computeMorphStartRatio(lodC);
+  const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
+  const dz = cam.h - refH;
+
+  if (frustumCull) {
+    buildFrustumPlanes(yaw, pitch, fovRad, aspect, scratch.planes);
+  }
+
+  scratch.count = 0;
+
+  const pushTile = (
+    level: number,
+    ts: number,
+    tu: number,
+    minDist: number,
+    morphStart: number,
+    morphEnd: number,
+    edgeM: number,
+  ): void => {
+    const idx = scratch.count++;
+    let slot = scratch.tiles[idx];
+    if (!slot) {
+      slot = {
+        key: { level: 0, ts: 0, tu: 0 },
+        morph: 0,
+        morphStart: 0,
+        morphEnd: 0,
+        distanceM: 0,
+        screenPx: 0,
+      };
+      scratch.tiles[idx] = slot;
+    }
+    slot.key.level = level;
+    slot.key.ts = ts;
+    slot.key.tu = tu;
+    const rawMorph = (minDist - morphStart) / Math.max(1e-6, morphEnd - morphStart);
+    slot.morph = Math.max(0, Math.min(1, rawMorph));
+    slot.morphStart = morphStart;
+    slot.morphEnd = morphEnd;
+    slot.distanceM = minDist;
+    slot.screenPx = (edgeM * focalPx) / Math.max(1, minDist);
+  };
+
+  const visit = (level: number, ts: number, tu: number): void => {
+    const edgeM = tileEdgeM(level);
+    const u0 = tu * edgeM;
+    const u1 = u0 + edgeM;
+    // Respect rim walls +-W/2: skip tiles entirely outside the ring width.
+    if (u1 <= -halfW || u0 >= halfW) return;
+
+    // Exact shortest signed distance from camera to tile center along s (exact wrap on any ring).
+    const scale0 = 1 << level;
+    const tileTs0 = ts * scale0;
+    const centerTs0 = level === 0 ? tileTs0 : tileTs0 + (scale0 >> 1);
+    const centerS = level === 0 ? TILE_BASE_M * 0.5 : 0;
+    const dsCenter = deltaAlong(cam.ts0, cam.s, centerTs0, centerS, C);
+    const halfEdge = edgeM * 0.5;
+    const ds0 = dsCenter - halfEdge;
+    const ds1 = dsCenter + halfEdge;
+    const du0 = u0 - cam.u;
+    const du1 = u1 - cam.u;
+
+    // Exact 3D Euclidean distance from camera to the tile's reference footprint at h = refH.
+    const clampS = ds0 > 0 ? ds0 : Math.min(0, ds1);
+    const clampU = du0 > 0 ? du0 : Math.min(0, du1);
+    const minDist = Math.hypot(clampS, clampU, dz);
+
+    if (minDist > maxDrawDist) return;
+
+    // Frustum culling: keep an immediate footstep safety ring <= 256 m so fast turns never
+    // flash underfoot. When tile height bounds are known, test all 8 planes (5 3D frustum
+    // planes + 3 height-independent horizontal wedge planes); when unknown, test only the
+    // 3 height-independent horizontal wedge planes across physical ring radii so tall peaks
+    // or rim walls can never be culled while tiles behind the camera are still rejected.
+    if (frustumCull && minDist > Math.min(edgeM, 256)) {
+      const bounds = tileHeightBounds?.(level, ts, tu) ?? explicitBounds ?? null;
+      const clampedDu0 = Math.max(du0, -halfW - cam.u);
+      const clampedDu1 = Math.min(du1, halfW - cam.u);
+      if (bounds !== null) {
+        if (
+          !tileIntersectsFrustum(
+            ds0,
+            ds1,
+            clampedDu0,
+            clampedDu1,
+            bounds[0],
+            bounds[1],
+            cam.h,
+            R,
+            scratch.planes,
+            0,
+            8,
+          )
+        ) {
+          return;
+        }
+      } else {
+        const minPhysH = -Math.min(R * 0.1, 20_000);
+        const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
+        if (
+          !tileIntersectsFrustum(
+            ds0,
+            ds1,
+            clampedDu0,
+            clampedDu1,
+            minPhysH,
+            maxPhysH,
+            cam.h,
+            R,
+            scratch.planes,
+            5,
+            8,
+          )
+        ) {
+          return;
+        }
+      }
+    }
+
+    const morphEnd = lodC * edgeM;
+    const childRange = morphEnd * 0.5; // === lodC * edge(level - 1)
+    if (level > 0 && minDist <= childRange) {
+      const childLevel = level - 1;
+      const cts = ts * 2;
+      const ctu = tu * 2;
+      visit(childLevel, cts, ctu);
+      visit(childLevel, cts + 1, ctu);
+      visit(childLevel, cts, ctu + 1);
+      visit(childLevel, cts + 1, ctu + 1);
+      return;
+    }
+
+    const morphStart = morphStartRatio * morphEnd;
+    pushTile(level, ts, tu, minDist, morphStart, morphEnd, edgeM);
+  };
+
+  // Seed quadtree roots at MAX_TILE_LEVEL around the camera, handling small-ring wrap without duplicates.
+  const rootEdge = tileEdgeM(MAX_TILE_LEVEL);
+  const nAround = tilesAround(MAX_TILE_LEVEL, C);
+  const camRootTs = floorMod(
+    Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << MAX_TILE_LEVEL)),
+    nAround,
+  );
+  const camRootTu = Math.floor(cam.u / rootEdge);
+  const span = Math.ceil(maxDrawDist / rootEdge) + 1;
+
+  const minRimTu = Math.floor(-halfW / rootEdge);
+  const maxRimTu = Math.ceil(halfW / rootEdge) - 1;
+  const tuStart = Math.max(minRimTu, camRootTu - span);
+  const tuEnd = Math.min(maxRimTu, camRootTu + span);
+
+  if (span * 2 + 1 >= nAround) {
+    // Visit every root round the ring once in deterministic order relative to camera.
+    for (let i = 0; i < nAround; i++) {
+      const ts = floorMod(camRootTs + i, nAround);
+      for (let tu = tuStart; tu <= tuEnd; tu++) {
+        visit(MAX_TILE_LEVEL, ts, tu);
+      }
+    }
+  } else {
+    for (let dts = -span; dts <= span; dts++) {
+      const ts = floorMod(camRootTs + dts, nAround);
+      for (let tu = tuStart; tu <= tuEnd; tu++) {
+        visit(MAX_TILE_LEVEL, ts, tu);
+      }
+    }
+  }
+
+  return scratch.count;
+}
+
+/** Pure functional wrapper returning a freshly allocated list of selected tiles. */
+export function selectTiles(params: SelectParams): SelectedTile[] {
+  const scratch = createSelectScratch();
+  const n = selectTilesInto(params, scratch);
+  const out: SelectedTile[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = scratch.tiles[i] as SelectedTile;
+    out[i] = {
+      key: { level: s.key.level, ts: s.key.ts, tu: s.key.tu },
+      morph: s.morph,
+      morphStart: s.morphStart,
+      morphEnd: s.morphEnd,
+      distanceM: s.distanceM,
+      screenPx: s.screenPx,
+    };
+  }
+  return out;
+}

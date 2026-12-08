@@ -9,7 +9,7 @@ import {
 } from './browser-sources.ts';
 import { telemetryEnabled } from './consent.ts';
 import { attachLocal, currentThread, flushAll, nowEpoch, obs } from './recorder.ts';
-import { scrubText } from './scrub.ts';
+import { scrubContextAddress } from './scrub.ts';
 import type { Sink } from './sink.ts';
 import { consoleSink } from './sinks/console.ts';
 import { type NetworkSinkOptions, networkSink } from './sinks/network.ts';
@@ -54,9 +54,13 @@ function recordTime(r: ObsRecord): number {
   return r.k === 'span' ? r.t0 : r.t;
 }
 
-/** Ring names a player typed must not reach telemetry (docs/design/32 P1). */
+/**
+ * Context addresses carry the exact shareable world link (decision
+ * `2026-12-08-obs-record-semantics`, point 5); only emails and non-address query secrets
+ * are removed.
+ */
 function safeContext(ctx: ObsContext): ObsContext {
-  return { ...ctx, address: scrubText(ctx.address) };
+  return { ...ctx, address: scrubContextAddress(ctx.address) };
 }
 
 export function startHub(opts: HubOptions): Hub {

@@ -1,5 +1,36 @@
-// Privacy reductions applied on arrival (docs/design/32): nothing that identifies a
-// person is stored.
+// Privacy reductions applied on arrival (docs/design/32, decision 2026-12-08-obs-record-semantics):
+// nothing that identifies a person (emails, unknown/secret query tokens) is stored, while
+// exact shareable world links (`/r/<ring>/<sector>/<x>,<y>?t=...&look=...&class=...`) are
+// preserved so every error or report opens in one click.
+
+const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
+
+/** Query parameters that belong to a canonical world address (docs/design/07). */
+const WORLD_QUERY_KEYS = new Set([
+  't',
+  'look',
+  'alt',
+  'gen',
+  'class',
+  'radius',
+  'width',
+  'light',
+  'day',
+  'g',
+  'ocean',
+  'star',
+  'flags',
+]);
+
+const MAX_ADDRESS_LEN = 2048;
+
+function decodeURIComponentSafe(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
 
 /** Reduces a user agent string to browser and major version, e.g. `Chrome 143`. */
 export function userAgentClass(ua: string | null | undefined): string {
@@ -19,11 +50,51 @@ export function userAgentClass(ua: string | null | undefined): string {
   return 'other';
 }
 
+function isWorldPathname(pathname: string): boolean {
+  return pathname.startsWith('/r/') || pathname.startsWith('/w/');
+}
+
+function encodeQueryValue(value: string): string {
+  // Re-encode decoded URLSearchParams values so `&`, `=`, `#`, etc. cannot alter query
+  // structure, while retaining literal commas used in canonical addresses (`look=270,15`).
+  return encodeURIComponent(value).replace(/%2C/gi, ',');
+}
+
+/** Keeps only canonical world-address query parameters, scrubbing any emails in values. */
+function filterWorldQuery(params: URLSearchParams): string {
+  const kept: string[] = [];
+  for (const [k, v] of params.entries()) {
+    if (!WORLD_QUERY_KEYS.has(k)) continue;
+    const decoded = decodeURIComponentSafe(v);
+    EMAIL_RE.lastIndex = 0;
+    const cleanVal = EMAIL_RE.test(decoded)
+      ? decoded.replace(EMAIL_RE, '<email>')
+      : v.replace(EMAIL_RE, '<email>');
+    EMAIL_RE.lastIndex = 0;
+    kept.push(`${k}=${encodeQueryValue(cleanVal)}`);
+  }
+  return kept.length > 0 ? `?${kept.join('&')}` : '';
+}
+
+function scrubPathname(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((seg) => {
+      const decoded = decodeURIComponentSafe(seg);
+      EMAIL_RE.lastIndex = 0;
+      if (EMAIL_RE.test(decoded)) {
+        EMAIL_RE.lastIndex = 0;
+        return decoded.replace(EMAIL_RE, '<email>');
+      }
+      return seg.replace(EMAIL_RE, '<email>');
+    })
+    .join('/');
+}
+
 /**
- * Makes a page URL from a browser report safe to store: drops the query and fragment
- * and replaces the ring name in `/r/<ring>...` and `/w/<ring>` with a short hash, as
- * ring names are typed by players and may be personal. When `@arcward/ringspec` is
- * available to the collector this should become the ring seed.
+ * Makes a page URL from a browser report safe to store: drops fragments and unknown query
+ * parameters, while preserving exact shareable world paths (`/r/<ring>...`, `/w/<ring>...`)
+ * and their canonical world-address query parameters (decision `2026-12-08-obs-record-semantics`).
  */
 export async function scrubPageUrl(raw: unknown): Promise<string | null> {
   if (typeof raw !== 'string' || raw.length === 0) return null;
@@ -33,32 +104,30 @@ export async function scrubPageUrl(raw: unknown): Promise<string | null> {
   } catch {
     return null;
   }
-  const parts = url.pathname.split('/');
-  if ((parts[1] === 'r' || parts[1] === 'w') && parts[2]) {
-    parts[2] = `~${await shortHash(decodeURIComponentSafe(parts[2]).toLowerCase())}`;
+  const pathname = scrubPathname(url.pathname);
+  if (isWorldPathname(url.pathname)) {
+    const q = filterWorldQuery(url.searchParams);
+    return `${url.origin}${pathname}${q}`;
   }
-  return `${url.origin}${parts.join('/')}`;
+  return `${url.origin}${pathname}`;
 }
 
 /**
  * Removes the shapes docs/design/32 asks for from free text: email addresses, URL
- * query strings, and anything past a length limit. Synchronous and does not touch ring
- * names in URLs: use `scrubFreeText` for text that can contain page URLs (messages,
- * stacks, report bodies).
+ * query strings, and anything past a length limit. Synchronous: use `scrubFreeText` for
+ * text that can contain full URLs (messages, stacks, report bodies).
  */
 export function scrubText(text: string, max: number): string {
-  const out = text
-    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '<email>')
-    .replace(/\?[^\s'")]+/g, '?<query>');
+  const out = text.replace(EMAIL_RE, '<email>').replace(/\?[^\s'")]+/g, '?<query>');
   return out.length > max ? `${out.slice(0, max)}…` : out;
 }
 
 const URL_IN_TEXT = /\bhttps?:\/\/[^\s'"()<>]+/g;
 
 /**
- * `scrubText` plus the ring-name reduction of `scrubPageUrl` for every URL in the text,
- * keeping a trailing `:line:column` (stack frames such as
- * `at loop (https://host/r/PrivateRing:1:20)`).
+ * Scrubs emails and unknown/sensitive query strings from free text (messages, stacks,
+ * report bodies) while preserving exact shareable `/r/...` world links and trailing
+ * `:line:column` stack frame positions.
  */
 export async function scrubFreeText(text: string, max: number): Promise<string> {
   const matches = [...new Set(text.match(URL_IN_TEXT) ?? [])];
@@ -69,26 +138,44 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
     const position = m?.[2] ?? '';
     safe.set(raw, `${(await scrubPageUrl(base)) ?? '<url>'}${position}`);
   }
-  // One pass over the original text, so a URL that is a prefix of another cannot leave
-  // part of the longer one behind.
-  const out = text.replace(URL_IN_TEXT, (raw) => safe.get(raw) ?? '<url>');
-  return scrubText(out, max);
+  // Protect scrubbed URLs (which may keep canonical world query params like ?t=&class=)
+  // while still scrubbing any remaining bare query strings (e.g. `/assets/app.js?token=s`)
+  // and emails in surrounding text.
+  const tokens: string[] = [];
+  const withPlaceholders = text.replace(URL_IN_TEXT, (raw) => {
+    const idx = tokens.push(safe.get(raw) ?? '<url>') - 1;
+    return `\0URL${idx}\0`;
+  });
+  const scrubbed = withPlaceholders
+    .replace(EMAIL_RE, '<email>')
+    .replace(/\?[^\s'")]+/g, '?<query>')
+    .replace(/\0URL(\d+)\0/g, (_, idx) => tokens[Number(idx)] ?? '<url>');
+  return scrubbed.length > max ? `${scrubbed.slice(0, max)}…` : scrubbed;
 }
 
 /**
- * Reduces an obs world address to a storable form. `seed:<hex>/...` addresses
- * (obs-client, docs/design/32 P1) are kept up to any query or fragment. A path address
- * (`/r/<ring>/...`, `/w/<ring>`) has its ring name hashed as in `scrubPageUrl`. Anything
- * else becomes a hash.
+ * Normalises an obs context address for storage (decision `2026-12-08-obs-record-semantics`):
+ * - Exact shareable world links (`/r/<ring>...`, `/w/<ring>...`) keep their ring name,
+ *   sector, position, and canonical world-address query parameters, dropping unknown
+ *   query parameters (such as `?token=...`) and fragments.
+ * - Legacy `seed:<hex>/...` addresses are kept up to query/fragment for older clients.
+ * - Unrecognised strings are hashed so arbitrary personal text is never stored raw.
  */
 export async function scrubAddress(address: string): Promise<string> {
-  const bare = address.replace(/[?#].*$/, '');
+  const trimmed = address.trim();
+  if (trimmed.length === 0) return '';
+  const bare = trimmed.replace(/[?#].*$/, '');
   if (/^seed:[0-9a-f]+(\/|$)/i.test(bare)) return bare.slice(0, 256);
-  if (/^\/(r|w)\//.test(bare)) {
-    const scrubbed = await scrubPageUrl(`https://x.invalid${bare}`);
-    if (scrubbed) return scrubbed.slice('https://x.invalid'.length);
+  if (isWorldPathname(bare)) {
+    try {
+      const u = new URL(trimmed, 'https://x.invalid');
+      const kept = `${scrubPathname(u.pathname)}${filterWorldQuery(u.searchParams)}`;
+      return kept.slice(0, MAX_ADDRESS_LEN);
+    } catch {
+      return scrubPathname(bare).slice(0, MAX_ADDRESS_LEN);
+    }
   }
-  return bare.length === 0 ? '' : `~${await shortHash(bare)}`;
+  return `~${await shortHash(bare)}`;
 }
 
 export async function shortHash(text: string, hexChars = 16): Promise<string> {
@@ -96,12 +183,4 @@ export async function shortHash(text: string, hexChars = 16): Promise<string> {
   let hex = '';
   for (const b of new Uint8Array(digest)) hex += b.toString(16).padStart(2, '0');
   return hex.slice(0, hexChars);
-}
-
-function decodeURIComponentSafe(s: string): string {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
 }

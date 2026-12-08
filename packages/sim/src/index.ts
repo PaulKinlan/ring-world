@@ -25,4 +25,23 @@ export {
   NOTCHES_PER_DECADE,
   RUN_FACTOR,
 } from './fly/fly.ts';
+export {
+  createFlatGround,
+  createHeightFieldGround,
+  EYE_HEIGHT_M,
+  RUN_SPEED_MPS,
+  WALK_SPEED_MPS,
+} from './player/capsule.ts';
+export {
+  type PlacementResult,
+  resolvePlacement,
+  type SafePlacementOptions,
+  safePlacement,
+} from './player/place.ts';
+export {
+  defaultGroundForRing,
+  getPlayerState,
+  placePlayer,
+  setPlayerGround,
+} from './player/system.ts';
 export { type SimWorkerHandle, startSimWorker, VIEW_MESSAGE_EVERY } from './worker.ts';

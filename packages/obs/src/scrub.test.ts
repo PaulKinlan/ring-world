@@ -1,21 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { applyTelemetryQuery, seedAddress, telemetryCookie, telemetryEnabled } from './consent.ts';
-import { scrubStack, scrubText, scrubUrl } from './scrub.ts';
+import { scrubContextAddress, scrubStack, scrubText, scrubUrl } from './scrub.ts';
 
-describe('scrubbing (docs/design/32)', () => {
-  it('drops emails, query strings and typed ring names', () => {
+describe('scrubbing (docs/design/32 + obs-record-semantics point 5)', () => {
+  it('drops emails and query strings while keeping world /r/ paths', () => {
     expect(scrubText('failed for a.b@example.com at /r/grandmas-house/tavu?x=1')).toBe(
-      'failed for <email> at /r/<ring>?<q>',
+      'failed for <email> at /r/grandmas-house/tavu?<q>',
     );
     expect(scrubText('fetch /x?token=abc failed')).toBe('fetch /x?<q> failed');
   });
-  it('keeps the script path of a URL', () => {
+  it('reduces URLs to origin-relative paths without query strings, keeping /r/ paths', () => {
     expect(scrubUrl('https://arcward.test/assets/main-abc.js?v=2')).toBe('/assets/main-abc.js');
-    expect(scrubUrl('https://arcward.test/r/my-ring/sector/1,2')).toBe('/r/<ring>');
+    expect(scrubUrl('https://arcward.test/r/my-ring/sector/1,2?token=secret')).toBe(
+      '/r/my-ring/sector/1,2',
+    );
   });
-  it('keeps stack file and line', () => {
+  it('keeps stack file, line and world paths while dropping query strings', () => {
     const s = 'Error: x\n    at f (https://a.test/assets/m.js?v=1:10:5)';
     expect(scrubStack(s)).toBe('Error: x\n    at f (https://a.test/assets/m.js:10:5)');
+    const r = 'at loop (https://a.test/r/amber-hollow/tavu-mirel?token=abc:12:4)';
+    expect(scrubStack(r)).toBe('at loop (https://a.test/r/amber-hollow/tavu-mirel:12:4)');
   });
   it('drops the whole query in a stack frame, colons included', () => {
     const s = 'at f (https://a.test/m.js?token=abc:def:10:5)';
@@ -23,6 +27,67 @@ describe('scrubbing (docs/design/32)', () => {
   });
   it('caps long free text', () => {
     expect(scrubText('y'.repeat(2000)).length).toBeLessThan(510);
+  });
+});
+
+describe('scrubContextAddress (exact shareable world links)', () => {
+  it('preserves canonical /r/ world links with exact position, heading, time and overrides', () => {
+    const link =
+      '/r/amber-hollow/tavu-mirel/4821.3,-112.8?t=0.25&look=90,5&alt=12.5&gen=1-dev&class=small&flags=hud';
+    expect(scrubContextAddress(link)).toBe(link);
+  });
+
+  it('strips origin, fragment and non-address query secrets while keeping canonical params', () => {
+    expect(
+      scrubContextAddress(
+        'https://arcward.app/r/pauls%20ring/tavu-mirel/1.5,-2?t=0.6&token=secret123&look=180,-10&email=a@b.com#frag',
+      ),
+    ).toBe('/r/pauls%20ring/tavu-mirel/1.5,-2?t=0.6&look=180,-10');
+  });
+
+  it('scrubs emails (literal and percent-encoded) in world links and accepts legacy seed addresses', () => {
+    expect(scrubContextAddress('/r/alice@example.com/kalo/0,0?t=0.5')).toBe(
+      '/r/<email>/kalo/0,0?t=0.5',
+    );
+    expect(scrubContextAddress('/r/alice%40example.com/kalo/0,0?t=0.5')).toBe(
+      '/r/<email>/kalo/0,0?t=0.5',
+    );
+    expect(
+      scrubContextAddress('/r/alice%2Btag%40example%2Ecom/kalo/0,0?flags=bob%40test.org'),
+    ).toBe('/r/<email>/kalo/0,0?flags=<email>');
+    // Preserves unaffected UTF-8 bytes and malformed escapes without throwing.
+    expect(scrubContextAddress('/r/%E7%95%8Calice%40example.com/kalo/0,0')).toBe(
+      '/r/%E7%95%8C<email>/kalo/0,0',
+    );
+    expect(scrubContextAddress('/r/100%ZZ%20alice%40example.com/kalo/0,0')).toBe(
+      '/r/100%ZZ%20<email>/kalo/0,0',
+    );
+    expect(scrubContextAddress('seed:00000000000000aa/tavu/0,0?token=1')).toBe(
+      'seed:00000000000000aa/tavu/0,0',
+    );
+    expect(scrubContextAddress('/other/path?token=secret')).toBe('/other/path?<q>');
+  });
+
+  it('redacts percent-encoded emails consistently in scrubText, scrubUrl, and scrubStack', () => {
+    expect(scrubText('failed at /r/alice%40example.com/kalo?x=1')).toBe(
+      'failed at /r/<email>/kalo?<q>',
+    );
+    expect(scrubUrl('https://arcward.test/r/alice%40example.com/kalo?token=1')).toBe(
+      '/r/<email>/kalo',
+    );
+    expect(scrubStack('at f (https://a.test/r/alice%40example.com/kalo?token=1:12:4)')).toBe(
+      'at f (https://a.test/r/<email>/kalo:12:4)',
+    );
+  });
+
+  it('preserves long percent-encoded Unicode canonical world links without truncation', () => {
+    const ring = '界'.repeat(56);
+    const link = `/r/${encodeURIComponent(ring)}/kalo/0,0?t=0.5`;
+    expect(link.length).toBeGreaterThan(500);
+    const scrubbed = scrubContextAddress(link);
+    expect(scrubbed).toBe(link);
+    const seg = scrubbed.split('/')[2] as string;
+    expect(decodeURIComponent(seg)).toBe(ring);
   });
 });
 
@@ -83,7 +148,7 @@ describe('applyTelemetryQuery', () => {
   });
 });
 
-describe('seedAddress', () => {
+describe('seedAddress (legacy helper)', () => {
   it('uses the seed, never a name, and rounds position to 10 m', () => {
     expect(seedAddress({ seed: 0xabcn, sector: 'tavu', x: 4821.3, y: -112.8 })).toBe(
       'seed:0000000000000abc/tavu/4820,-110',

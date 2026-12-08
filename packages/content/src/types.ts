@@ -83,3 +83,70 @@ export interface ContentSet {
   materials: readonly MaterialData[];
   provinceStyles: readonly ProvinceStyleData[];
 }
+
+export type PlantKind = 'tree' | 'groundcover';
+
+export type PlantCrown = 'round' | 'cone' | 'umbrella' | 'column' | 'weeping';
+
+export type PlantLeaf = 'card' | 'needle' | 'frond';
+
+export interface PlantShape {
+  /** Radius ratio from base to tip (0..1; smaller tapers faster). */
+  trunkTaper: number;
+  /** Child branch angle from parent axis [min, max], degrees. */
+  branchAngleDeg: Range;
+  /** Child branches spawned at each branching node [min, max], integers. */
+  branchesPerNode: Range;
+  /** Child branch length relative to parent length (0..1). */
+  lengthRatio: number;
+  /** Recursive branching depth, integer 2..4. */
+  levels: number;
+  /** Vertical bend bias: -1 droops downward, +1 bends upward. */
+  gravitropism: number;
+  /** Crown silhouette envelope. */
+  crown: PlantCrown;
+  /** Foliage primitive placed on the outer two levels. */
+  leaf: PlantLeaf;
+  /** Characteristic leaf card, needle cluster or frond size, metres. */
+  leafSizeM: number;
+  /** Relative foliage density along the outer two levels (0..1]. */
+  leafDensity: number;
+}
+
+export interface PlantSpeciesBase {
+  id: string;
+  /** Optional display name for workbenches and editors. */
+  name?: string;
+  /** Province style ids where this species can grow. */
+  provinceStyles: readonly string[];
+  /** Material keys (e.g. 'grass', 'sand', 'rock', 'snow') where this species can root. */
+  materials: readonly string[];
+  /** Maximum terrain slope in degrees (0..90). */
+  slopeMaxDeg: number;
+  /** Elevation band [min, max] above province datum, metres. */
+  altitudeM: Range;
+  /** Moisture preference: -1 arid, 0 neutral, +1 shoreline / wet. */
+  waterAffinity: number;
+  /** Target density in individuals per hectare (10,000 m²) in ideal habitat. */
+  densityPerHa: number;
+  /** Spatial clustering strength: 0 uniform, 1 tight clumps. */
+  clumping: number;
+  /** Mature height range [min, max], metres. */
+  heightM: Range;
+  /** Linear RGB albedo of bark (or lower stem for ground cover). */
+  barkColour: Rgb;
+  /** Linear RGB [a, b] foliage colours; per-instance tint interpolates between them. */
+  leafColours: readonly [Rgb, Rgb];
+}
+
+export interface TreeSpecies extends PlantSpeciesBase {
+  kind: 'tree';
+  shape: PlantShape;
+}
+
+export interface GroundcoverSpecies extends PlantSpeciesBase {
+  kind: 'groundcover';
+  shape?: undefined;
+}
+
+export type PlantSpecies = TreeSpecies | GroundcoverSpecies;
