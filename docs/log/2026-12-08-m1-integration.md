@@ -37,3 +37,27 @@ stand-ins, wire the worldgen overview into the sky, run the GPU benchmarks, writ
 - Headless note: after the container restarted at 06:55, the main thread runs at 1-3 fps under software WebGPU on every page (also with terrain off), so page screenshots need long timeouts here. Not a product figure.
 - 07:35 UTC: PR 270 (overlay on by default; bench page = game page) merged.
 - Found #271: the game's render worker never installed `@arcward/light` (`skyLightFill`), so every pass saw a fixed overhead star and terrain stayed in daylight at night. PR 6 fixes it in `packages/render/src/worker.ts` (one line, as the workbenches do), and the M1 GPU check gets the bishop preset and `render.frame` at core's 3 ms.
+- 07:45 UTC: PR 272 merged, with a worker-level regression test (`packages/render/src/frame/worker-light.browser.test.ts`; it fails without the fix). Asked Antigravity on #114 to run `pnpm bench --gpu-check m1-integration` on Paul's Mac and add `results.md` and screenshots to the demo folder.
+- PR 7: `demos/m1-stand-on-the-ring/README.md` (preset links, acceptance table, known issues) and software-rendered screenshots from arcward.app taken after 272. Real-GPU numbers are still to come.
+
+Screenshot script (Playwright, run from the repo so `playwright` resolves; args: base URL, output dir):
+
+```js
+import { createRequire } from 'node:module';
+const req = createRequire(`${process.cwd()}/apps/web/package.json`);
+const { chromium } = req('playwright');
+const [base, out] = process.argv.slice(2);
+const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'] });
+for (const c of ['great', 'orbital', 'small', 'tuned', 'bishop']) {
+  for (const [v, look] of [['ground', '20,-5'], ['arch', '0,40']]) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await page.goto(`${base}/r/amber-hollow?class=${c}&t=0.4&look=${look}&telemetry=off`);
+    await page.waitForTimeout(18000);
+    await page.keyboard.press('KeyH');
+    await page.waitForTimeout(2000);
+    await page.screenshot({ path: `${out}/${c}-${v}.jpg`, type: 'jpeg', quality: 82, timeout: 180000 });
+    await page.close();
+  }
+}
+await browser.close();
+```
