@@ -369,6 +369,7 @@ export const UI_CSS = `
 .aw-link {
   display: block;
   width: min(24em, calc(100dvw - 44px));
+  max-width: 100%;
   margin-top: 0.5em;
   font: inherit;
   color: var(--aw-text);
@@ -398,6 +399,7 @@ export const UI_CSS = `
   .aw-area { gap: 6px; max-width: min(22em, calc(50dvw - 12px)); }
   .aw-ui .aw-area > .aw-panel { max-width: 100%; }
   .aw-panel { padding: 0.58em 0.72em; }
+  .aw-ui .aw-link { width: min(24em, 100%); }
   .aw-hud { width: min(25em, calc(50dvw - 12px)); font-size: 0.86em; }
   .aw-hud canvas { height: 42px; }
   .aw-bar-row { grid-template-columns: 6.2em 1fr 4em 4.4em; gap: 0.35em; }
@@ -439,6 +441,25 @@ export const UI_CSS = `
   }
   .aw-ui .aw-hud { width: 100%; }
   .aw-ui .aw-errors { width: 100%; }
+}
+
+@media (max-width: 640px) and (max-height: 520px) {
+  .aw-ui {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "tl tr"
+      "bl br";
+  }
+  .aw-top-right { max-width: 100%; }
+  .aw-area {
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    pointer-events: auto;
+  }
+  .aw-area:empty { pointer-events: none; }
+  .aw-ui .aw-area > .aw-panel { flex: 0 0 auto; }
 }
 
 @media (pointer: coarse) {

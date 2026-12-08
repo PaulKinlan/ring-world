@@ -315,6 +315,7 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
           gpc: false,
           arrival: 'shared',
           storage: memoryStorage(),
+          copyText: () => Promise.reject(new Error('clipboard denied')),
         });
         root.style.cssText = `position:fixed;inset:0;width:${w}px;height:${h}px`;
         ui.update({
@@ -329,6 +330,26 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
         assertNoOverlap(root, w, h, `${tag}-open`);
         auditOverlay(root, `${tag}-open`);
 
+        // Clicking Share when clipboard copy rejects reveals `.aw-link`, which must stay inside
+        // both its panel and the viewport (including at 650px).
+        root.querySelector<HTMLButtonElement>('[data-panel="share"] .aw-share-btn')?.click();
+        await new Promise((r) => setTimeout(r, 20));
+        const sharePanel = root.querySelector<HTMLElement>('[data-panel="share"]') as HTMLElement;
+        const shareLink = sharePanel.querySelector<HTMLInputElement>(
+          '.aw-link',
+        ) as HTMLInputElement;
+        expect(shareLink.hidden).toBe(false);
+        const spRect = sharePanel.getBoundingClientRect();
+        const slRect = shareLink.getBoundingClientRect();
+        expect(slRect.left, `${tag}: .aw-link overflows share left`).toBeGreaterThanOrEqual(
+          spRect.left - 1,
+        );
+        expect(slRect.right, `${tag}: .aw-link overflows share right`).toBeLessThanOrEqual(
+          spRect.right + 1,
+        );
+        expect(slRect.right, `${tag}: .aw-link overflows viewport`).toBeLessThanOrEqual(w + 1);
+        assertNoOverlap(root, w, h, `${tag}-share-fallback`);
+
         root
           .querySelector<HTMLButtonElement>(
             '[data-panel="telemetry-notice"] button[data-action="dismiss"]',
@@ -337,7 +358,47 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
         ui.flush();
         assertNoOverlap(root, w, h, `${tag}-dismissed`);
         auditOverlay(root, `${tag}-dismissed`);
+        ui.destroy();
+        root.remove();
       }
+
+      // Short landscape mobile viewport (568x320): corner areas stay bounded inside the viewport,
+      // non-overlapping, and scrollable so bottom controls (Mode/Time) remain reachable by touch.
+      await page.viewport(568, 320);
+      const { root, ui } = mountFake({
+        dev: false,
+        telemetry: true,
+        gpc: false,
+        arrival: 'shared',
+        storage: memoryStorage(),
+      });
+      root.style.cssText = 'position:fixed;inset:0;width:568px;height:320px';
+      ui.flush();
+      const areas = [...root.querySelectorAll<HTMLElement>('.aw-area')].filter(isVisible);
+      expect(areas.length).toBe(4);
+      const areaBoxes = areas.map((el) => ({ cls: el.className, r: el.getBoundingClientRect() }));
+      for (const { cls, r } of areaBoxes) {
+        expect(r.left, `568x320: ${cls} left`).toBeGreaterThanOrEqual(-1);
+        expect(r.top, `568x320: ${cls} top`).toBeGreaterThanOrEqual(-1);
+        expect(r.right, `568x320: ${cls} right`).toBeLessThanOrEqual(569);
+        expect(r.bottom, `568x320: ${cls} bottom`).toBeLessThanOrEqual(321);
+      }
+      for (let i = 0; i < areaBoxes.length; i++) {
+        for (let j = i + 1; j < areaBoxes.length; j++) {
+          const a = areaBoxes[i];
+          const b = areaBoxes[j];
+          if (!a || !b) continue;
+          const ox = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
+          const oy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
+          expect(ox > 1 && oy > 1, `568x320: ${a.cls} overlaps ${b.cls}`).toBe(false);
+        }
+      }
+      const modeBtn = root.querySelector<HTMLButtonElement>('[data-panel="mode"] button');
+      expect(modeBtn).not.toBeNull();
+      modeBtn?.scrollIntoView();
+      const mbRect = modeBtn?.getBoundingClientRect() as DOMRect;
+      expect(mbRect.top, '568x320: Mode button reachable top').toBeGreaterThanOrEqual(0);
+      expect(mbRect.bottom, '568x320: Mode button reachable bottom').toBeLessThanOrEqual(321);
     } finally {
       await page.viewport(origW, origH);
     }
