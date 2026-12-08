@@ -594,8 +594,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   if (alpha <= 0.003) {
     discard;
   }
-  let hdrCol = accumLight / max(alpha, 1e-4);
-  return vec4<f32>((hdrCol * in.atmos.w + in.atmos.xyz) * alpha, alpha);
+  return vec4<f32>(accumLight * in.atmos.w + in.atmos.xyz * alpha, alpha);
 }
 
 // ============================================================================
@@ -648,11 +647,15 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
 
   let radialMask = 1.0 - r2;
   let softRadial = radialMask * radialMask;
+  let isRim = in.info.x > 0.5;
+  let maxAlphaScale = opacity * select(1.0, wf.camUp.w, isRim);
+  if (softRadial * maxAlphaScale <= 0.003) {
+    discard;
+  }
   let ca = cos(in.info.y);
   let sa = sin(in.info.y);
   let rotUv = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
   let timeS = wf.slab1.w;
-  let isRim = in.info.x > 0.5;
   let driftCoord = rotUv * select(2.5, 2.1, isRim) + vec2<f32>(in.info.w * 1.3, -timeS * 0.14);
   let cloudTex = fbm2W(driftCoord);
   let density = softRadial * smoothstep(0.12, 0.86, cloudTex);
@@ -661,7 +664,7 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   let rd = in.camRelPos / max(distM, 1e-5);
   let sceneDistM = readSceneDistM(in.pos.xy, rd);
   let softFade = clamp((sceneDistM - distM) / max(0.5, in.info.z), 0.0, 1.0);
-  let alpha = clamp(density * opacity * softFade * select(1.0, wf.camUp.w, isRim), 0.0, 0.88);
+  let alpha = clamp(density * maxAlphaScale * softFade, 0.0, 0.88);
   if (alpha <= 0.003) {
     discard;
   }

@@ -134,7 +134,8 @@ export function waterfallKindFromId(kindId: number): WaterfallKind {
  */
 export function waterfallWidthM(dischargeM3s: number, kind: WaterfallKind): number {
   if (kind === 'dryCascade') return 26;
-  const q = Math.max(0.25, dischargeM3s);
+  const safeQ = Number.isFinite(dischargeM3s) ? dischargeM3s : 0;
+  const q = Math.max(0.25, safeQ);
   if (kind === 'rimCascade') {
     return Math.min(180, Math.max(24, 14 + 4.4 * Math.sqrt(q)));
   }
@@ -150,8 +151,8 @@ export function waterfallChuteRunM(
   dischargeM3s: number,
   kind: WaterfallKind,
 ): number {
-  const d = Math.max(1, dropM);
-  const q = Math.max(0, dischargeM3s);
+  const d = Math.max(1, Number.isFinite(dropM) ? dropM : 0);
+  const q = Math.max(0, Number.isFinite(dischargeM3s) ? dischargeM3s : 0);
   if (kind === 'rimCascade' || kind === 'dryCascade') {
     return Math.max(45, Math.min(d * 0.22, 95 + d * 0.055));
   }
@@ -168,14 +169,19 @@ export function wrapFeaturePosition(
   u: number,
   circumferenceM: number,
 ): { ts0: number; s: number; u: number } {
+  const safeU = Number.isFinite(u) ? u : 0;
+  if (!Number.isFinite(absS) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
+    return { ts0: 0, s: 0, u: safeU };
+  }
   const wrapped = floorMod(absS, circumferenceM);
   const ts0 = Math.floor(wrapped / TILE_BASE_M);
   const s = wrapped - ts0 * TILE_BASE_M;
-  return { ts0, s, u };
+  return { ts0, s, u: safeU };
 }
 
-/** Normalises a 2D horizontal vector `(ds, du)`, defaulting to `(+1, 0)` when near zero. */
+/** Normalises a 2D horizontal vector `(ds, du)`, defaulting to `(+1, 0)` when near zero or non-finite. */
 export function normaliseFlowDir(ds: number, du: number): readonly [number, number] {
+  if (!Number.isFinite(ds) || !Number.isFinite(du)) return [1, 0];
   const len = Math.hypot(ds, du);
   if (len < 1e-6) return [1, 0];
   return [ds / len, du / len];
@@ -189,11 +195,23 @@ export function networkFeaturesToWaterfalls(
   opts: NetworkFeatureConvertOptions,
 ): WaterfallFeature[] {
   const out: WaterfallFeature[] = [];
+  if (
+    !Number.isFinite(opts.ringCircumferenceM) ||
+    !(opts.ringCircumferenceM > 0) ||
+    !Number.isFinite(opts.originS) ||
+    !Number.isFinite(opts.originU) ||
+    !Number.isFinite(opts.halfWidthM)
+  ) {
+    return out;
+  }
   const halfW = Math.max(1, opts.halfWidthM);
   for (let i = 0; i < opts.features.length; i++) {
     const f = opts.features[i] as NetworkFeatureInput;
     const kind = waterfallKindFromId(f.kind);
-    if (kind !== 'dryCascade' && f.dischargeM3s <= 0) continue;
+    const dischargeM3s = Number.isFinite(f.dischargeM3s) ? f.dischargeM3s : 0;
+    const dropM = Number.isFinite(f.dropM) ? f.dropM : 0;
+    if (!Number.isFinite(f.sRelM) || !Number.isFinite(f.uRelM)) continue;
+    if (kind !== 'dryCascade' && dischargeM3s <= 0) continue;
     const absS = opts.originS + f.sRelM;
     const uRaw = opts.originU + f.uRelM;
     const u = Math.max(-halfW, Math.min(halfW, uRaw));
@@ -212,16 +230,18 @@ export function networkFeaturesToWaterfalls(
       [flowDirS, flowDirU] = normaliseFlowDir(0.85, signU * 0.52);
     }
 
+    const safeDropM = Math.max(1, dropM);
     const defaultLipH =
       kind === 'rimCascade' || kind === 'dryCascade'
-        ? 2600 + f.dropM
-        : Math.max(f.dropM + 2, f.dropM * 1.1);
-    const lipH = opts.resolveLipH
+        ? 2600 + safeDropM
+        : Math.max(safeDropM + 2, safeDropM * 1.1);
+    const resolvedLipH = opts.resolveLipH
       ? opts.resolveLipH(wrapped.ts0, wrapped.s, wrapped.u, f)
       : defaultLipH;
+    const lipH = Number.isFinite(resolvedLipH) ? resolvedLipH : defaultLipH;
 
-    const widthM = waterfallWidthM(f.dischargeM3s, kind);
-    const chuteRunM = waterfallChuteRunM(f.dropM, f.dischargeM3s, kind);
+    const widthM = waterfallWidthM(dischargeM3s, kind);
+    const chuteRunM = waterfallChuteRunM(safeDropM, dischargeM3s, kind);
     const rapidsRadiusM =
       kind === 'rapids' ? Math.max(40, widthM * 2.2) : Math.max(8, widthM * 1.6);
 
@@ -232,8 +252,8 @@ export function networkFeaturesToWaterfalls(
       s: wrapped.s,
       u: wrapped.u,
       lipH,
-      dropM: Math.max(1, f.dropM),
-      dischargeM3s: Math.max(0, f.dischargeM3s),
+      dropM: safeDropM,
+      dischargeM3s: Math.max(0, dischargeM3s),
       widthM,
       chuteRunM,
       flowDirS,
@@ -261,6 +281,9 @@ export function createRapidsBoostAt(
   features: readonly WaterfallFeature[],
   circumferenceM: number,
 ): (s: number, u: number) => number {
+  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
+    return () => 0;
+  }
   interface RapidsZone {
     readonly footS: number;
     readonly footU: number;
@@ -272,7 +295,21 @@ export function createRapidsBoostAt(
   }
   const zones: RapidsZone[] = [];
   for (const f of features) {
-    if (f.kind === 'dryCascade' || f.dischargeM3s <= 0) continue;
+    if (
+      f.kind === 'dryCascade' ||
+      !Number.isFinite(f.dischargeM3s) ||
+      !(f.dischargeM3s > 0) ||
+      !Number.isFinite(f.ts0) ||
+      !Number.isFinite(f.s) ||
+      !Number.isFinite(f.u) ||
+      !Number.isFinite(f.chuteRunM) ||
+      !Number.isFinite(f.flowDirS) ||
+      !Number.isFinite(f.flowDirU) ||
+      !Number.isFinite(f.rapidsRadiusM) ||
+      !Number.isFinite(f.widthM)
+    ) {
+      continue;
+    }
     const lipAbsS = f.ts0 * TILE_BASE_M + f.s;
     const isRapids = f.kind === 'rapids';
     // Rapids stretch downstream from `(lipAbsS, u)` across `chuteRunM`; waterfalls churn at the plunge foot.
@@ -293,6 +330,7 @@ export function createRapidsBoostAt(
   if (zones.length === 0) return () => 0;
 
   return (s: number, u: number): number => {
+    if (!Number.isFinite(s) || !Number.isFinite(u)) return 0;
     const sw = floorMod(s, circumferenceM);
     let best = 0;
     for (let i = 0; i < zones.length; i++) {

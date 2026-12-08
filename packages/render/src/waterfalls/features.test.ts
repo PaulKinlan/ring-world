@@ -4,12 +4,14 @@ import {
   buildWaterfallPreset,
   createRapidsBoostAt,
   networkFeaturesToWaterfalls,
+  normaliseFlowDir,
   RAPIDS_SLOPE_THRESHOLD,
   WATERFALL_DROP_THRESHOLD_M,
   WATERFALL_FEATURE_KIND,
   WATERFALL_RAPIDS_TUNING,
   waterfallChuteRunM,
   waterfallWidthM,
+  wrapFeaturePosition,
 } from './features.ts';
 
 describe('waterfall feature conversion, hydraulic scaling, and rapids hook', () => {
@@ -132,5 +134,79 @@ describe('waterfall feature conversion, hydraulic scaling, and rapids hook', () 
     expect(boostAt(rapS, 600)).toBe(0);
     expect(WATERFALL_RAPIDS_TUNING.foamGain).toBeGreaterThan(1);
     expect(WATERFALL_RAPIDS_TUNING.foamBrightness).toBeGreaterThan(1);
+  });
+
+  it('guards non-finite feature inputs, zero circumference, and normaliseFlowDir (#863)', () => {
+    expect(Number.isFinite(waterfallWidthM(Number.NaN, 'waterfall'))).toBe(true);
+    expect(
+      Number.isFinite(waterfallChuteRunM(Number.NaN, Number.POSITIVE_INFINITY, 'waterfall')),
+    ).toBe(true);
+    expect(wrapFeaturePosition(Number.NaN, Number.POSITIVE_INFINITY, 0)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+    });
+    expect(normaliseFlowDir(Number.NaN, 0)).toEqual([1, 0]);
+    expect(normaliseFlowDir(0, Number.POSITIVE_INFINITY)).toEqual([1, 0]);
+
+    const empty = networkFeaturesToWaterfalls({
+      provinceId: 1,
+      originS: 0,
+      originU: 0,
+      ringCircumferenceM: 0,
+      halfWidthM: 1000,
+      features: [
+        {
+          kind: WATERFALL_FEATURE_KIND.waterfall,
+          cell: 1,
+          sRelM: 10,
+          uRelM: 10,
+          dropM: 50,
+          dischargeM3s: 20,
+        },
+      ],
+    });
+    expect(empty).toEqual([]);
+
+    const converted = networkFeaturesToWaterfalls({
+      provinceId: 2,
+      originS: 0,
+      originU: 0,
+      ringCircumferenceM: ring.circumferenceM,
+      halfWidthM: ring.widthM * 0.5,
+      features: [
+        {
+          kind: WATERFALL_FEATURE_KIND.waterfall,
+          cell: 1,
+          sRelM: Number.NaN,
+          uRelM: 0,
+          dropM: 50,
+          dischargeM3s: 20,
+        },
+        {
+          kind: WATERFALL_FEATURE_KIND.waterfall,
+          cell: 2,
+          sRelM: 20,
+          uRelM: 0,
+          dropM: Number.NaN,
+          dischargeM3s: 20,
+        },
+      ],
+      resolveLipH: () => Number.NaN,
+      resolveFlowDir: () => [Number.NaN, Number.POSITIVE_INFINITY],
+    });
+    expect(converted).toHaveLength(1);
+    const item = converted[0];
+    if (!item) throw new Error('expected sanitized feature');
+    expect(Number.isFinite(item.lipH)).toBe(true);
+    expect(Number.isFinite(item.dropM)).toBe(true);
+    expect(item.flowDirS).toBe(1);
+    expect(item.flowDirU).toBe(0);
+
+    const zeroBoost = createRapidsBoostAt(converted, 0);
+    expect(zeroBoost(10, 10)).toBe(0);
+    const validBoost = createRapidsBoostAt(converted, ring.circumferenceM);
+    expect(validBoost(Number.NaN, 0)).toBe(0);
+    expect(validBoost(0, Number.POSITIVE_INFINITY)).toBe(0);
   });
 });
