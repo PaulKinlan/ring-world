@@ -141,6 +141,11 @@ export class FrameUniformWriter {
     };
   }
 
+  /** Reused 4-tuple `[hazeScale, archBrightness, bloom, grain]` from the latest `write()`. */
+  get artDials(): readonly [number, number, number, number] {
+    return this.#values.artDials;
+  }
+
   /** Drops stored previous-frame camera state so the next `write()` outputs zero motion. */
   resetHistory(): void {
     this.#hasPrev = false;

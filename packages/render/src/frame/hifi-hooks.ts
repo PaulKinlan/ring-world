@@ -90,6 +90,11 @@ export interface HifiFrameContext extends FrameContext {
   postToneMapHooks?: readonly PostToneMapHook[];
   /** Set to `true` by the order-850 pass if it already encoded `postToneMapHooks`. */
   postToneMapHooksRan?: boolean;
+  /**
+   * Current frame's art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`
+   * (reused array reference matching `FrameUniforms.artDials`; do not mutate).
+   */
+  artDials?: readonly [number, number, number, number];
 }
 
 const HIFI_PASS_ORDERS = new Set<number>([

@@ -11,6 +11,7 @@
 // calls that must return new objects (command encoder, the canvas texture and its view, the
 // command buffer) are the only exceptions.
 import {
+  ART_DIAL_DEFAULTS,
   emptyInputState,
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
@@ -86,6 +87,8 @@ export interface RendererOptions {
    * such as the worldgen job pool (issue #148).
    */
   onPasses?: (passes: readonly RenderPass[], ring: RingSpec) => void;
+  /** Initial art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`. Defaults to `ART_DIAL_DEFAULTS`. */
+  artDials?: readonly [number, number, number, number];
 }
 
 export interface RendererStats {
@@ -140,6 +143,7 @@ export class Renderer {
   #stage: ViewState = emptyViewState();
   readonly #input: InputState = emptyInputState();
   readonly #toCamera = new Float64Array(3);
+  readonly #artDials: [number, number, number, number] = [...ART_DIAL_DEFAULTS];
   readonly #uniformInputs: UniformInputs = {
     view: this.view,
     ring: null,
@@ -152,6 +156,7 @@ export class Renderer {
     jitterY: 0,
     frameIndex: 0,
     exposure: 1,
+    artDials: this.#artDials,
     resetHistory: false,
   };
   readonly #commands: GPUCommandBuffer[] = [];
@@ -193,6 +198,7 @@ export class Renderer {
     this.#height = opts.canvas ? 0 : (opts.size?.height ?? 360);
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hifiActive = opts.flags.has('render-hifi');
+    if (opts.artDials) this.setArtDials(opts.artDials);
     this.#hist = {
       read: obs.hist(renderPhaseMetric('read')),
       uniforms: obs.hist(renderPhaseMetric('uniforms')),
@@ -223,6 +229,7 @@ export class Renderer {
       outputFormat: undefined,
       postToneMapHooks: undefined,
       postToneMapHooksRan: false,
+      artDials: this.uniforms.artDials,
     };
   }
 
@@ -288,6 +295,24 @@ export class Renderer {
 
   setQuality(q: Quality): void {
     this.#quality = q;
+  }
+
+  /** Current art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`. */
+  get artDials(): readonly [number, number, number, number] {
+    return this.#artDials;
+  }
+
+  /**
+   * Updates the frame art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`
+   * in place (zero allocation). Pass `null` to restore `ART_DIAL_DEFAULTS`.
+   */
+  setArtDials(dials: readonly [number, number, number, number] | null): void {
+    const src = dials ?? ART_DIAL_DEFAULTS;
+    for (let i = 0; i < 4; i++) {
+      const v = src[i];
+      this.#artDials[i] =
+        typeof v === 'number' && Number.isFinite(v) ? v : (ART_DIAL_DEFAULTS[i] as number);
+    }
   }
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
@@ -404,6 +429,7 @@ export class Renderer {
     ui.jitterX = jitterX;
     ui.jitterY = jitterY;
     ui.frameIndex = this.stats.frames;
+    ui.artDials = this.#artDials;
     ui.resetHistory = this.#pendingHistoryReset;
     const data = this.uniforms.write(ui);
     const shouldResetHistory = this.#pendingHistoryReset || this.uniforms.teleported;
@@ -439,6 +465,7 @@ export class Renderer {
     ctx.outputFormat = this.#format;
     ctx.postToneMapHooks = undefined;
     ctx.postToneMapHooksRan = false;
+    ctx.artDials = this.uniforms.artDials;
 
     if (this.#hifiActive) {
       this.hifiTargets.ensure(device, qualityLevel, width, height, outputWidth, outputHeight);
