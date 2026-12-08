@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest';
+import { createWorld } from '../core/world.ts';
+import { advanceClock, MAX_TIME_SCALE, setTime, setTimeScale } from './clock.ts';
+import { system } from './system.ts';
+
+describe('clock', () => {
+  it('advances game time by dt times the scale', () => {
+    const c = { timeS: 0, scale: 1 };
+    for (let i = 0; i < 60; i++) advanceClock(c, 1 / 60);
+    expect(c.timeS).toBeCloseTo(1, 12);
+    setTimeScale(c, 1000);
+    for (let i = 0; i < 60; i++) advanceClock(c, 1 / 60);
+    expect(c.timeS).toBeCloseTo(1001, 9);
+  });
+
+  it('clamps the scale to 0..100,000 and pauses at 0', () => {
+    const c = { timeS: 5, scale: 1 };
+    setTimeScale(c, 1e9);
+    expect(c.scale).toBe(MAX_TIME_SCALE);
+    setTimeScale(c, -3);
+    expect(c.scale).toBe(0);
+    advanceClock(c, 1);
+    expect(c.timeS).toBe(5);
+    setTimeScale(c, Number.NaN);
+    expect(c.scale).toBe(1);
+  });
+
+  it('setTime jumps and keeps float64 precision far from zero', () => {
+    const c = { timeS: 0, scale: 1 };
+    setTime(c, 3.15e9); // a century
+    advanceClock(c, 1 / 60);
+    expect(c.timeS - 3.15e9).toBeCloseTo(1 / 60, 5);
+    setTime(c, Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(c.timeS)).toBe(true);
+  });
+
+  it('the clock system runs first', () => {
+    const w = createWorld();
+    system.tick(w, 0.5);
+    expect(system.order).toBe(0);
+    expect(w.clock.timeS).toBe(0.5);
+  });
+});

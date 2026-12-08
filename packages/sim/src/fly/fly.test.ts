@@ -1,0 +1,129 @@
+import { deltaPosS, INPUT_BUTTONS } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { stepWorld } from '../core/sim.ts';
+import { input, testRing } from '../core/test-fixtures.ts';
+import { createWorld, setRing } from '../core/world.ts';
+import {
+  applyWheel,
+  flySpeed,
+  MAX_SPEED_LOG10,
+  NOTCHES_PER_DECADE,
+  RUN_FACTOR,
+  WHEEL_PX_PER_NOTCH,
+} from './fly.ts';
+import { system as fly } from './system.ts';
+
+const ring = testRing();
+const C = ring.circumferenceM;
+
+function flyWorld(spawnTs0 = 0, spawnS = 0) {
+  const w = createWorld(['fly']);
+  setRing(w, ring, { ts0: spawnTs0, s: spawnS, u: 0, h: 10 }, [0, 0]);
+  return w;
+}
+
+describe('fly camera', () => {
+  it('starts in fly mode with ?flags=fly, walk otherwise', () => {
+    expect(createWorld(['fly']).view.mode).toBe('fly');
+    expect(createWorld().view.mode).toBe('walk');
+  });
+
+  it('wheel speed is a log scale from 1 m/s to 1,000 km/s; positive is faster', () => {
+    const f = { speedLog10: 1 };
+    applyWheel(f, WHEEL_PX_PER_NOTCH * NOTCHES_PER_DECADE);
+    expect(flySpeed(f)).toBeCloseTo(100, 9);
+    applyWheel(f, 1e9);
+    expect(f.speedLog10).toBe(MAX_SPEED_LOG10);
+    expect(flySpeed(f)).toBe(1_000_000);
+    applyWheel(f, -1e9);
+    expect(flySpeed(f)).toBe(1);
+  });
+
+  it('flies forward along +s at yaw 0 at the set speed', () => {
+    const w = flyWorld(100, 0);
+    const consumed = { x: 0, y: 0 };
+    for (let i = 0; i < 60; i++) stepWorld(w, [fly], input({ moveY: 1 }), consumed);
+    const moved = deltaPosS({ ts0: 100, s: 0, u: 0, h: 10 }, w.view.pos, C);
+    expect(moved).toBeCloseTo(10, 9); // 10 m/s default for one second
+    expect(w.view.pos.u).toBeCloseTo(0, 12);
+  });
+
+  it('diagonals are no faster, run is RUN_FACTOR faster, jump climbs', () => {
+    const w = flyWorld(100, 0);
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, [fly], input({ moveX: 1, moveY: 1 }), consumed);
+    const d = Math.hypot(deltaPosS(w.view.prev, w.view.pos, C), w.view.pos.u - w.view.prev.u);
+    expect(d).toBeCloseTo(10 / 60, 9);
+    stepWorld(w, [fly], input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
+    expect(deltaPosS(w.view.prev, w.view.pos, C)).toBeCloseTo((10 * RUN_FACTOR) / 60, 9);
+    // Pitched forward plus up is no faster than the set speed either.
+    for (const pitch of [Math.PI / 4, -Math.PI / 4, 1.2]) {
+      w.view.pitch = pitch;
+      for (const b of [INPUT_BUTTONS.jump, INPUT_BUTTONS.crouch]) {
+        stepWorld(w, [fly], input({ moveY: 1, moveX: 1, buttons: b }), consumed);
+        const m = Math.hypot(
+          deltaPosS(w.view.prev, w.view.pos, C),
+          w.view.pos.u - w.view.prev.u,
+          w.view.pos.h - w.view.prev.h,
+        );
+        expect(m).toBeLessThanOrEqual(10 / 60 + 1e-9);
+      }
+    }
+    w.view.pitch = 0;
+    const h0 = w.view.pos.h;
+    stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.jump }), consumed);
+    expect(w.view.pos.h - h0).toBeCloseTo(10 / 60, 9);
+  });
+
+  it('crosses s = 0 backwards and forwards without a jump, at every speed', () => {
+    for (const speedLog10 of [0, 3, 6]) {
+      for (const dir of [-1, 1]) {
+        const w = dir < 0 ? flyWorld(0, 1) : flyWorld(C / 64 - 1, 63);
+        w.fly.speedLog10 = speedLog10;
+        const consumed = { x: 0, y: 0 };
+        const expected = 10 ** speedLog10 / 60;
+        let crossed = false;
+        for (let i = 0; i < 400; i++) {
+          stepWorld(w, [fly], input({ moveY: dir }), consumed);
+          const step = deltaPosS(w.view.prev, w.view.pos, C);
+          expect(step * dir).toBeCloseTo(expected, 6);
+          expect(w.view.pos.s).toBeGreaterThanOrEqual(0);
+          expect(w.view.pos.s).toBeLessThan(64);
+          if (dir < 0 && w.view.pos.ts0 > w.view.prev.ts0 + 1) crossed = true;
+          if (dir > 0 && w.view.pos.ts0 < w.view.prev.ts0 - 1) crossed = true;
+          if (crossed) break;
+        }
+        expect(crossed).toBe(true);
+      }
+    }
+  });
+
+  it('flyToggle switches mode on its rising edge, with or without the fly flag', () => {
+    const w = flyWorld();
+    const c = { x: 0, y: 0 };
+    stepWorld(w, [fly], input(), c);
+    stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.flyToggle }), c);
+    expect(w.view.mode).toBe('walk');
+    stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.flyToggle }), c); // still held
+    expect(w.view.mode).toBe('walk');
+    stepWorld(w, [fly], input(), c);
+    stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.flyToggle }), c);
+    expect(w.view.mode).toBe('fly');
+
+    const plain = createWorld();
+    setRing(plain, ring, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    stepWorld(plain, [fly], input(), c);
+    stepWorld(plain, [fly], input({ buttons: INPUT_BUTTONS.flyToggle }), c);
+    expect(plain.view.mode).toBe('fly');
+  });
+
+  it('does not move in walk mode or before a ring is set', () => {
+    const w = createWorld();
+    setRing(w, ring, { ts0: 5, s: 5, u: 0, h: 0 }, [0, 0]);
+    stepWorld(w, [fly], input({ moveY: 1 }), { x: 0, y: 0 });
+    expect(w.view.pos).toEqual({ ts0: 5, s: 5, u: 0, h: 0 });
+    const noRing = createWorld(['fly']);
+    stepWorld(noRing, [fly], input({ moveY: 1 }), { x: 0, y: 0 });
+    expect(noRing.view.pos.s).toBe(0);
+  });
+});
