@@ -18,6 +18,7 @@ import {
 import { initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
 import { Renderer } from './frame/renderer.ts';
+import { skyLightFill } from './sky/light-compat.ts';
 
 export interface RenderWorker {
   /** Set once `init` has been handled. */
@@ -112,6 +113,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
       ...(hooks.onPasses ? { onPasses: hooks.onPasses } : {}),
     });
+    // The game's light: star, shadow squares, orbit or artificial light from @arcward/light,
+    // as in the sky and atmosphere workbenches. Without it every pass saw a fixed overhead
+    // star, so terrain stayed in full daylight at night.
+    r.uniforms.lightFill = skyLightFill;
     try {
       const gpu = await r.start();
       if (stopped) {
