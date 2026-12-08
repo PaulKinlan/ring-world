@@ -115,9 +115,12 @@ fn hifiTexelUv(p: f32, texSize: f32) -> f32 {
   return (0.5 + clamp(p, 0.0, 1.0) * (texSize - 1.0)) / texSize;
 }
 
+// Longest path the SkyView and transmittance lookups integrate along a near-horizontal ray.
+const HIFI_HORIZON_CAP_M: f32 = 450000.0;
+
 fn hifiLutSlabDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
   let h = clamp(hMetres, 0.0, airThicknessM);
-  let horizonCap = 450000.0;
+  let horizonCap = HIFI_HORIZON_CAP_M;
   if (cosZ >= 0.0) {
     let dh = max(0.0, airThicknessM - h);
     if (cosZ * horizonCap > dh) {
@@ -132,9 +135,21 @@ fn hifiLutSlabDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
   return horizonCap;
 }
 
+// Path length the near lookups (SkyView LUT, froxels) account for along a view ray that never
+// leaves the air. A downward ray whose flat-slab path reaches the ground inside the horizon
+// cap is covered whole; any other ray only as far as hifiLutSlabDist (the top of the slab, or
+// the cap). The far haze in hifi-sky.wgsl and apply.wgsl starts past this distance.
+fn hifiNearCoveredDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
+  let h = clamp(hMetres, 0.0, airThicknessM);
+  if (cosZ < 0.0 && (-cosZ) * HIFI_HORIZON_CAP_M > h) {
+    return 1e30;
+  }
+  return hifiLutSlabDist(hMetres, cosZ, airThicknessM);
+}
+
 fn hifiTransSlabDist(hMetres: f32, cosZ: f32, airThicknessM: f32) -> f32 {
   let h = clamp(hMetres, 0.0, airThicknessM);
-  let horizonCap = 450000.0;
+  let horizonCap = HIFI_HORIZON_CAP_M;
   if (cosZ >= 0.0) {
     let dh = max(0.0, airThicknessM - h);
     if (cosZ * horizonCap > dh) {

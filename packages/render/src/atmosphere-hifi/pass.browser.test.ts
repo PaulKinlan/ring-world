@@ -17,6 +17,7 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { ringAirThicknessM } from '../sky/geometry.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
@@ -344,14 +345,20 @@ describe('AtmosphereHifi (WebGPU)', () => {
     );
 
     // Aerial perspective smooths the terrain/sky horizon step substantially.
+    // The terrain/sky boundary is the largest row-to-row step in the frame drawn without
+    // aerial perspective. It measures 24.7 on software WebGPU; it was 25.2 before the far
+    // haze reached the far floor near the horizon, so a fixed "> 25" search no longer finds it.
     let boundaryY = -1;
+    let boundaryStep = 0;
     for (let y = 5; y < H - 10; y++) {
-      if (Math.abs(luma(rowMeanRgb(rawNoon, y - 1)) - luma(rowMeanRgb(rawNoon, y))) > 25) {
+      const step = Math.abs(luma(rowMeanRgb(rawNoon, y - 1)) - luma(rowMeanRgb(rawNoon, y)));
+      if (step > boundaryStep) {
+        boundaryStep = step;
         boundaryY = y;
-        break;
       }
     }
     expect(boundaryY).toBeGreaterThan(0);
+    expect(boundaryStep).toBeGreaterThan(15);
     const rawStep = Math.abs(
       luma(rowMeanRgb(rawNoon, boundaryY - 1)) - luma(rowMeanRgb(rawNoon, boundaryY)),
     );
@@ -392,6 +399,60 @@ describe('AtmosphereHifi (WebGPU)', () => {
     const brightArch = (await captureFrame(renderer)).rgba;
     expect(luma(rowMeanRgb(brightArch, 10))).toBeGreaterThan(luma(rowMeanRgb(dimArch, 10)));
     expect(errors).toEqual([]);
+  });
+
+  it('keeps the haze over the far arch continuous across the ray that grazes the top of the air', async () => {
+    if (!(await hasWebGpu())) return;
+    const small = skyPresetById('small').spec;
+    const prepare = createAtmosphereHifiPass();
+    const hifiSky = new HifiSkyPass(prepare);
+    const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], small, 'high');
+
+    // Below this elevation a view ray stays inside the air layer all the way to the far floor;
+    // above it the ray leaves the air and re-enters. The far haze must not step where the two
+    // cases meet (it did: a straight seam across the base of the arch on small rings).
+    const camH = 80;
+    const airM = ringAirThicknessM(small);
+    const tangentEl = Math.acos((small.radiusM - airM) / (small.radiusM - camH));
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: camH,
+        yaw: 0,
+        // The grazing ray sits between rows H/2 - 1 and H/2.
+        pitch: tangentEl,
+        fovRad: (12 * Math.PI) / 180,
+        timeS: timeForDayFraction(small, 0, 0.5),
+      },
+      true,
+    );
+    const img = (await captureFrame(renderer)).rgba;
+    expect(errors).toEqual([]);
+
+    const centreLuma = (y: number): number => {
+      let sum = 0;
+      for (let x = W / 2 - 12; x < W / 2 + 12; x++) {
+        const i = (y * W + x) * 4;
+        sum += luma([img[i] ?? 0, img[i + 1] ?? 0, img[i + 2] ?? 0]);
+      }
+      return sum / 24;
+    };
+    const profile: number[] = [];
+    for (let y = H / 2 - 12; y < H / 2 + 12; y++) profile.push(centreLuma(y));
+    let maxStep = 0;
+    for (let k = 1; k < profile.length; k++) {
+      maxStep = Math.max(maxStep, Math.abs((profile[k] ?? 0) - (profile[k - 1] ?? 0)));
+    }
+    console.log(
+      `small-ring grazing-ray luma, rows ${H / 2 - 12}..${H / 2 + 11}: ${profile.map((v) => v.toFixed(1)).join(' ')} (max step ${maxStep.toFixed(1)})`,
+    );
+    // The arch is in view and lit, so the profile is not flat black or clipped white.
+    expect(Math.max(...profile)).toBeGreaterThan(20);
+    expect(Math.min(...profile)).toBeLessThan(250);
+    // Measured on software WebGPU: 12.3 with the seam, 1.1 without.
+    expect(maxStep).toBeLessThan(4);
   });
 
   it('matches the 128x72 golden render with HifiSky + Terrain + AtmosphereHifiApply', async () => {

@@ -299,6 +299,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0) {
       if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
         tSlabNear = min(tEnd, tWallPlane);
+        if (hitInnerOrWall) {
+          // The ray never leaves the air. The SkyView lookup (section 6) covers the first
+          // tNear of it; what lies past both that and the ray's highest point is far haze.
+          // At the ray that grazes the top of the air, tHigh equals tReenter below, so m2
+          // is continuous there. It used to step from 0, which drew a straight seam
+          // across the base of the arch on small rings.
+          let tHigh = select(0.0, b / a, b > 0.0 && a > 1e-12);
+          let tNear = hifiNearCoveredDist(eh * frame.ring.x, dir.z, sky.hifi.y) / frame.ring.x;
+          m2 = max(0.0, tEnd - max(tHigh, tNear)) / airOverR;
+        }
       } else {
         let sd = sqrt(discAir);
         let tExit = cAir / max(b + sd, 1e-30);

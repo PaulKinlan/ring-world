@@ -103,6 +103,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0) {
     if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
       dNearM = max(dClip, 0.0);
+      // Same rule as hifi-sky.wgsl section 3, so terrain and the far arch agree: past the
+      // ray's highest point and past what the near lookup covers, the rest is far haze.
+      let dHigh = select(0.0, (b / a) * R, b > 0.0 && a > 1e-12);
+      let dCovered = hifiNearCoveredDist(u.cam0.w, dir.z, airThicknessM);
+      m2 = max(0.0, dClip - max(dHigh, dCovered)) / airThicknessM;
     } else {
       let sd = sqrt(discAir);
       let airMinusH = airThicknessM - u.cam0.w;
