@@ -165,11 +165,14 @@ describe('startApp', () => {
     const e = env();
     let reloads = 0;
     try {
+      // Sibling browser tests share the localhost cookie jar and call setTelemetry(false);
+      // reset explicitly right before boot so the transition to ?telemetry=off is deterministic (#629).
+      setTelemetry(true);
       const a = boot(e, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
-      expect(await a.started).toBe(true);
       expect(reloads).toBe(1);
       expect(document.cookie).toContain('arcward_telemetry=off');
       expect(e.urls[0]).toBe('/r/amber-hollow');
+      expect(await a.started).toBe(true);
       a.stop();
       // Already stored: no second reload.
       const e2 = env();
