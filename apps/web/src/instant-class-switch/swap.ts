@@ -67,8 +67,12 @@ export function createSwapController(
     if (currentView.mode === 'fly' && preserveView) {
       const [oldGround, newGround] = await Promise.all([getGround(oldSpec), getGround(newSpec)]);
       if (stopped) return;
-      oldGroundH = oldGround.heightAt(pos.ts0, pos.s, pos.u);
-      newGroundH = newGround.heightAt(targetSpawn.ts0, targetSpawn.s, targetSpawn.u);
+      // Clamp submerged seabed samples to sea level (0 m) so fly clearance stays above water.
+      const clampToSeaLevel = (h: number): number => (Number.isFinite(h) ? Math.max(0, h) : 0);
+      oldGroundH = clampToSeaLevel(oldGround.heightAt(pos.ts0, pos.s, pos.u));
+      newGroundH = clampToSeaLevel(
+        newGround.heightAt(targetSpawn.ts0, targetSpawn.s, targetSpawn.u),
+      );
     }
 
     // Re-read the active spec in case boot/other updates ran; only proceed if unchanged from oldSpec.
