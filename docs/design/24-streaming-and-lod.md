@@ -5,8 +5,8 @@ Status: **proposal for Paul to edit.** Choices SL1 and SL2 are open.
 04 says how each layer is drawn. This section says what is loaded when, how detail
 follows the player at every speed from walking to the far end of a tube ride, and
 what is cached. Nothing here is downloaded: the world is generated (05), so
-"streaming" means generating, meshing and uploading, plus fetching edits for `/w/`
-worlds (22).
+"streaming" means generating, meshing and uploading, plus fetching edits for a
+ring's shared world (22).
 
 ## The speed problem
 
@@ -57,7 +57,7 @@ Ground-level detail cannot be built at 1,000 km/s, and it does not need to be:
   the arch and the star while the ground is still generating (31).
 - Ground arrives coarse first, then refines, aiming at: usable view in 2 seconds and
   full detail in 5 (the "first view in under 5 seconds" target in 04 and 08).
-- For `/w/` worlds, edits for the destination region are fetched in parallel with
+- In a ring's shared world, edits for the destination region are fetched in parallel with
   generation.
 
 ## Caches
@@ -67,7 +67,7 @@ Ground-level detail cannot be built at 1,000 km/s, and it does not need to be:
 | GPU | Tiles and meshes in view or about to be | Least recently drawn, within a memory ceiling per quality level |
 | Worker memory | Generated tile data not on the GPU | Least recently used, size-limited |
 | Disk (OPFS) | Generated tiles, keyed by generator version, ring seed and tile address | Size-limited; safe forever because generation is deterministic (07) |
-| Server (`/w/` only) | Edit ops and snapshots (22) | Never |
+| Server (shared worlds only) | Edit ops and snapshots (22) | Never |
 
 The disk cache makes a second visit fast and is a big win on laptops. Because a tile
 key includes the generator version, an update can never show stale terrain.

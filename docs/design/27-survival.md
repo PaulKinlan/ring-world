@@ -62,8 +62,9 @@ gameplay event, not personal data, 32), which helps tuning.
 
 ## Survival is a world setting
 
-Explore and survival are settings of a world, chosen at creation for `/w/` worlds and
-per save in single player. Difficulty presets tune the same systems.
+In single player, explore or survival is chosen per save. A ring's shared world (22)
+is one world for everyone, so the mode cannot be a world setting there: see S5.
+Difficulty presets tune the same systems.
 
 ## Open choices
 
@@ -81,3 +82,7 @@ died.** *Recommended.* (b) Lose nothing. (c) Optional permadeath setting as well
 
 **S4. Transit stations in survival.** (a) Always work. (b) **Most need repair with
 salvage before first use.** *Recommended:* turns the network into the long-term goal.
+
+**S5. Modes in a ring's shared world.** Every ring has one shared world (22).
+Recommended: needs and hazards are chosen per player, while building in the shared
+world always costs materials, so explore-mode players cannot out-build everyone else.

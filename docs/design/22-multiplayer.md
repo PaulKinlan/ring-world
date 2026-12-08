@@ -1,6 +1,6 @@
 # 22. Multiplayer: authority, sync, persistence and moderation
 
-Status: **proposal for Paul to edit.** Choices MP1 to MP4 are open. Multiplayer is a
+Status: **proposal for Paul to edit.** MP1 is decided; MP2 to MP5 are open. Multiplayer is a
 later phase; this section exists so earlier work does not block it.
 
 The foundations are already in place: the sim is shaped like a server (05 rule 2),
@@ -8,18 +8,27 @@ the world is a seed plus changes (rule 3), generation is deterministic (rule 4),
 the transport is one interface (14). This section adds who decides what, how changes
 travel and are kept, how many people share a place, and how shared worlds stay pleasant.
 
-## Two kinds of world
+## One shared world per ring
 
-| | `/r/<ring>` | `/w/<id>` |
+Decided by Paul (decision `2026-12-08-one-public-world-per-ring`): each ring has **one
+canonical shared world** that everyone joins. There are no separate owner-created
+worlds.
+
+| | The untouched ring | The ring's shared world |
 | --- | --- | --- |
-| What | The untouched generated ring | A ring plus everything players changed |
-| Changes | None are kept | Every dig, build and placed item |
-| Who is there | You, or friends you join with `?join=` | Everyone the world's owner allows |
-| Server | None needed (single player) or a short-lived session | Region servers (below) |
+| What | The ring exactly as generated | The same ring plus everything players changed |
+| Changes | None are kept | Every dig, build and placed item, by everyone |
+| Who is there | You alone | Everyone on that ring |
+| Server | None (single player) | Region servers (below) |
+| Address | `/r/<ring>/...` (07) | See MP5 |
 
-A `/r/` link always shows the same place to everyone (07). A shared, persistent world
-is always a `/w/` world, so nothing a player builds can ever appear under someone
-else's `/r/` link.
+- **Every ring name is a shared world**, because any name is a valid ring (07). Cost
+  only follows use: a ring nobody has visited has no stored data and no running server.
+- **Single-player saves stay private.** Playing offline keeps a local save (below);
+  it is never merged into the shared world.
+- **Links keep working** (0008): `/r/` stays the untouched generated ring, so a link
+  always shows the same place, whatever players later build there. How the shared
+  world is addressed is MP5.
 
 ## Who decides: authority
 
@@ -70,8 +79,8 @@ client rebuild any chunk from "generation + ops". Conflicts are settled by serve
 - Snapshots older than a set age go to R2, and the region keeps a pointer.
 - Every op records **who made it and when**. That is what makes moderation and rollback
   possible (below), and it is the reason ops are never squashed away completely.
-- Single player saves the same format to the browser's private storage (OPFS), so a
-  single-player save can be uploaded to become a `/w/` world.
+- Single player saves the same format to the browser's private storage (OPFS). A
+  single-player save stays private and is never merged into a shared world.
 
 ## How many players in one place
 
@@ -86,47 +95,54 @@ case is a crowd at one landmark. Proposal:
 
 ## Accounts
 
-Joining a `/w/` world needs a stable identity, so multiplayer brings accounts. Sign-in
+Joining a ring's shared world needs a stable identity, so multiplayer brings accounts. Sign-in
 uses a redirect flow, because the page's cross-origin isolation blocks pop-up sign-in
 (14). Single player and `/r/` links never need an account.
 
 ## Moderation of shared worlds
 
-The public repo and shareable links make this a real problem from day one of
-multiplayer. The approach is to keep player-written text and public visibility apart
-unless someone takes responsibility.
+With one public world per ring there is no world owner to share the work: **we are the
+moderators of every shared world**. That shapes the defaults. The aim is that one
+person cannot spoil a place for everyone, and that what one person writes is not
+pushed in front of others without a check.
 
 ### Names in links
 
 Any text is a valid ring name (07), so anyone can make a link like `/r/<something
-offensive>`. That cannot be prevented and does not need to be: the link holder typed
-it. What matters is where it is *shown to other people*:
+offensive>`, and with one world per ring, that name is also a shared world. The name
+cannot be prevented; what matters is where it is *shown to other people*:
 
 - **Generated names** (from "New world", the universe map and sector names) are
   checked against a block list when generated, and a blocked name is regenerated.
   This is deterministic, so it does not break links.
-- **Typed names** display normally to the person who opened the link. They never
-  appear in any public list, gallery, preview card or search without a check.
-- **Link previews** (the card a chat app shows for a shared link) use the generated
-  thumbnail and the ring class, and show a typed name only if it passes a filter.
+- **Typed names** display normally to people who open the link. They never appear in
+  any public list, gallery, preview card or search without passing a filter, and a
+  reported name can be hidden from all of those.
+- **Link previews** use the generated thumbnail and the ring class, and show a typed
+  name only if it passes the filter.
 
 ### Player-written text
 
-Player names, world names, discovery names (20, C2), signs and blueprint names:
+Player names, discovery names (20, C2), signs and blueprint names:
 
-- Filtered on submit; reportable; hidden for the reporter at once.
-- Shown to others only in worlds where the owner allows it.
+- Filtered on submit; reportable; hidden for the reporter at once and for everyone
+  after review.
 - Recommended: **no free text chat at first** (MP2). Pings, emotes and a fixed phrase
   wheel cover most of what explorers need, and remove most of the moderation load.
 
 ### Griefing and offensive builds
 
-- **World roles:** owner, builders, visitors. Visitors cannot edit by default.
-- **Claims:** builders can protect an area; only listed players can edit inside it.
-- **Rollback by player:** because every op records its author, an owner can undo
-  everything one player did, in one action.
-- **Reports** go to the world owner first, and to us for public worlds.
-- Public worlds listed in any shared directory need an owner who accepts these duties.
+- **Claims:** a player can protect an area around what they build; only players they
+  list can edit inside it. Claim size is limited, and claims lapse if unvisited for a
+  long time.
+- **Protected places:** the surroundings of generated landmarks, transit stations and
+  link landing points cannot be claimed or heavily edited, so the places people share
+  stay recognisable.
+- **Rollback by player:** every op records its author, so moderators can undo
+  everything one player did, in one action, everywhere.
+- **Rate and size limits** on edits, raised as a player earns trust.
+- **Reports** go to us; repeated reports hide content for others before review.
+- **Visibility:** players can hide another player's builds for themselves at once.
 
 ## What earlier work must keep true
 
@@ -138,11 +154,8 @@ Player names, world names, discovery names (20, C2), signs and blueprint names:
 
 ## Open choices
 
-**MP1. Shape of shared worlds.**
-- (a) **Owner-created `/w/` worlds only**: friends and communities. *Recommended:*
-  bounded moderation, cost follows use.
-- (b) One canonical shared world per ring that everyone joins.
-- (c) Both, the canonical one later.
+**MP1. Shape of shared worlds: decided.** One public world per ring (decision
+`2026-12-08-one-public-world-per-ring`).
 
 **MP2. Communication.** (a) **Pings, emotes and phrases only at first.**
 *Recommended.* (b) Text chat with filtering. (c) Voice chat.
@@ -151,3 +164,10 @@ Player names, world names, discovery names (20, C2), signs and blueprint names:
 
 **MP4. Who can host.** (a) **Only our Cloudflare servers.** *Recommended:* one
 code path, moderation possible. (b) Also peer-to-peer sessions between friends (WebRTC).
+
+**MP5. How is a ring's shared world addressed?**
+- (a) **`/r/` stays the untouched ring; the shared world is a sibling address, such as
+  `/w/<ring>/...` with the same sector and position.** *Recommended:* keeps the
+  accepted promise that a link shows the same place forever.
+- (b) `/r/` opens the shared world, with an option to see the untouched ring:
+  simpler, but builds can change what an old link shows.
