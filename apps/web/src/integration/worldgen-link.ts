@@ -9,6 +9,10 @@
 //   into row bands over the pool, kept per ring so a device recovery can upload them again.
 //   It is asked for only once a pass that takes it exists, so a page without the sky
 //   spends no worldgen time on it.
+// - Inland water on the arch (decision 2026-12-08-overview-inland-water): once the bands are
+//   in, every province's river network is asked for at a priority below every tile, a few at
+//   a time, and its lakes and great rivers are stamped onto the bands, which are uploaded
+//   again at most every INLAND_WATER_FLUSH_MS.
 import {
   type GenBroadcast,
   type GenJob,
@@ -24,12 +28,29 @@ import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 import { JobPool } from '@arcward/transport';
-import { overviewSize, splitOverviewRows } from '@arcward/worldgen';
+import {
+  addNetworkToOverview,
+  applyInlandWater,
+  createOverviewInlandWater,
+  type OverviewInlandWater,
+  overviewProvinceOrder,
+  overviewSize,
+  type RingContext,
+  ringContext,
+  splitOverviewRows,
+  unpackNetwork,
+} from '@arcward/worldgen';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
 export const MAX_IN_FLIGHT_PER_WORKER = 2;
 /** Overview bands run before any tile: the arch is the first thing a player looks at. */
 export const OVERVIEW_PRIORITY = -1e9;
+/** River networks for the arch's inland water run after every tile. */
+export const INLAND_WATER_PRIORITY = 1e15;
+/** Network jobs for the arch kept in the pool at once, so tiles are never queued behind many. */
+export const INLAND_WATER_IN_FLIGHT = 4;
+/** Least time between uploads of bands that inland water changed. */
+export const INLAND_WATER_FLUSH_MS = 2000;
 
 /** What the link needs from a job pool; JobPool<GenJob, GenResult> fits. */
 export interface GenPool {
@@ -56,6 +77,8 @@ export interface WorldgenLink extends RenderWorkerHooks {
   readonly pool: GenPool | null;
   /** Overview bands received for the current ring. */
   readonly overviewBands: number;
+  /** Province networks added to the current ring's inland water, and how many there are. */
+  readonly inlandWater: { added: number; total: number };
 }
 
 export interface WorldgenLinkOptions {
@@ -77,12 +100,84 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let requested: RingKey | null = null;
   let pending: number[] = [];
   let sky: OverviewTaker | null = null;
+  let inland: OverviewInlandWater | null = null;
+  let inlandOrder: number[] = [];
+  let inlandNext = 0;
+  let inlandPending: number[] = [];
+  let inlandDirty = false;
+  let inlandTimer: ReturnType<typeof setTimeout> | null = null;
+  let inlandT0 = 0;
+  /** Bumped on every start and stop, so answers for an older run are dropped. */
+  let inlandGen = 0;
+
+  const stopInland = (): void => {
+    inlandGen++;
+    if (pool) for (const id of inlandPending) pool.cancel(id);
+    inlandPending = [];
+    if (inlandTimer !== null) clearTimeout(inlandTimer);
+    inlandTimer = null;
+    inland = null;
+    inlandOrder = [];
+    inlandNext = 0;
+    inlandDirty = false;
+  };
+
+  const flushInland = (): void => {
+    inlandTimer = null;
+    if (!inland || !inlandDirty) return;
+    inlandDirty = false;
+    for (const b of bands) if (applyInlandWater(inland, b)) sky?.uploadOverview(b);
+  };
+
+  const pumpInland = (ctx: RingContext, k: RingKey): void => {
+    if (!pool || !inland) return;
+    const gen = inlandGen;
+    while (inlandPending.length < INLAND_WATER_IN_FLIGHT && inlandNext < inlandOrder.length) {
+      const provinceId = inlandOrder[inlandNext] as number;
+      const job: GenJob = { kind: 'genWaterNetwork', ringKey: k, provinceId };
+      const { id, result } = pool.submit(job, INLAND_WATER_PRIORITY + inlandNext);
+      inlandNext++;
+      inlandPending.push(id);
+      result.then(
+        (res) => {
+          if (gen !== inlandGen || !inland || res.kind !== 'waterNetwork') return;
+          inlandPending = inlandPending.filter((p) => p !== id);
+          if (addNetworkToOverview(ctx, inland, unpackNetwork(res.data))) {
+            inlandDirty = true;
+            inlandTimer ??= setTimeout(flushInland, INLAND_WATER_FLUSH_MS);
+          }
+          if (inland.added.size === inlandOrder.length) {
+            obs.event('worldgen.overview-inland-water', {
+              provinces: inlandOrder.length,
+              ms: Math.round(performance.now() - inlandT0),
+            });
+          }
+          pumpInland(ctx, k);
+        },
+        (e) => {
+          if (gen !== inlandGen) return;
+          inlandPending = inlandPending.filter((p) => p !== id);
+          obs.error(e, { kind: 'worldgen.overview-inland-water' });
+          pumpInland(ctx, k);
+        },
+      );
+    }
+  };
+  const startInland = (s: RingSpec, k: RingKey, width: number, height: number): void => {
+    stopInland();
+    const ctx = ringContext(s);
+    inland = createOverviewInlandWater(ctx, width, height);
+    inlandOrder = overviewProvinceOrder(ctx, 0);
+    inlandT0 = performance.now();
+    pumpInland(ctx, k);
+  };
 
   const requestOverview = (s: RingSpec, k: RingKey): void => {
     if (!pool || requested === k) return;
     for (const id of pending) pool.cancel(id);
     pending = [];
     bands = [];
+    stopInland();
     requested = k;
     const [width, height] = overviewSize(s);
     const t0 = performance.now();
@@ -96,9 +191,11 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         (res) => {
           if (key !== k || res.kind !== 'overview') return;
           bands.push(res.data);
+          if (inland) applyInlandWater(inland, res.data);
           sky?.uploadOverview(res.data);
           if (--left === 0) {
             pending = [];
+            startInland(s, k, width, height);
             obs.event('worldgen.overview', {
               ms: Math.round(performance.now() - t0),
               width,
@@ -125,6 +222,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       for (const id of pending) pool.cancel(id);
       pending = [];
       bands = [];
+      stopInland();
       requested = null;
     }
   };
@@ -135,6 +233,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     },
     get overviewBands() {
       return bands.length;
+    },
+    get inlandWater() {
+      return { added: inland?.added.size ?? 0, total: inlandOrder.length };
     },
     onInit(init: RenderInit) {
       if (init.worldgen.length === 0) return;

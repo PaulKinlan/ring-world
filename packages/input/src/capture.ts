@@ -21,6 +21,15 @@ import { type GamepadOptions, PAD_CODES, shapeStick } from './gamepad.ts';
 import { createTapLatch, DISCRETE_BUTTON_MASK, TAP_LATCH_MS } from './tap-latch.ts';
 import { createWheelLimiter } from './wheel.ts';
 
+export interface DragLookOptions {
+  /** Enable unlocked mouse/pen drag-to-look without taking pointer lock. Default true. */
+  enabled?: boolean;
+  /** Movement in CSS px before a primary press becomes a drag instead of a lock click. Default 4. */
+  thresholdPx?: number;
+  /** Multiplier applied to clientX/clientY drag deltas into lookAccum. Default 1. */
+  sensitivity?: number;
+}
+
 export interface InputOptions {
   bindings: Bindings;
   /** Called after every snapshot write, e.g. to post the copy fallback buffer. */
@@ -32,6 +41,8 @@ export interface InputOptions {
    * Tests and tools that cannot lock set it false.
    */
   lookRequiresLock?: boolean;
+  /** Unlocked mouse/pen drag-to-look settings, or false to disable. Default: enabled (4 px threshold). */
+  dragLook?: DragLookOptions | false;
   /** Gamepad settings, or false for no gamepad. Default: on, with the defaults in GamepadOptions. */
   gamepad?: GamepadOptions | false;
   /**
@@ -49,6 +60,13 @@ export interface InputHandle {
    * immediately publish the snapshot. No-op when stopped, zero, or non-finite.
    */
   adjustSpeed(notches: number): void;
+  /** Request pointer lock on the target element (no-op when stopped or unsupported). */
+  requestPointerLock(): void;
+  /**
+   * Programmatically exit pointer lock without incurring the browser's Escape re-lock cooldown,
+   * allowing the next `Tab` press (from outside UI controls) to restore lock immediately.
+   */
+  exitPointerLock(): void;
   /** Remove every listener, release everything and publish the empty button state. */
   stop(): void;
   /**
@@ -66,6 +84,8 @@ const IDX = {
   release: ACTIONS.indexOf('releasePointer'),
   speedUp: ACTIONS.indexOf('speedUp'),
   speedDown: ACTIONS.indexOf('speedDown'),
+  toggleLock: ACTIONS.indexOf('togglePointerLock'),
+  holdRelease: ACTIONS.indexOf('holdReleasePointer'),
 };
 const clamp1 = (v: number): number => Math.min(1, Math.max(-1, v));
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
@@ -95,6 +115,10 @@ export function startInput(
   const onPublish = opts.onPublish;
   const lockOnClick = opts.lockOnClick ?? true;
   const lookRequiresLock = opts.lookRequiresLock ?? true;
+  const dragOpt = opts.dragLook === false ? null : (opts.dragLook ?? {});
+  const dragLookEnabled = dragOpt !== null && (dragOpt.enabled ?? true);
+  const dragThresholdPx = Math.max(0, dragOpt?.thresholdPx ?? 4);
+  const dragSensitivity = dragOpt?.sensitivity ?? 1;
   const doc = target.ownerDocument;
   const win = doc.defaultView ?? window;
 
@@ -104,6 +128,16 @@ export function startInput(
   /** How many held codes drive each action. */
   const counts = new Int32Array(ACTIONS.length);
   let locked = doc.pointerLockElement === target;
+  /** True after programmatic release via Tab or exitPointerLock(), so the next Tab re-locks. */
+  let canTabRelock = false;
+  /** True while holdReleasePointer (Alt) is temporarily suspending pointer lock. */
+  let releasedByAlt = false;
+  let dragPointerId = -1;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragLastX = 0;
+  let dragLastY = 0;
+  let dragging = false;
 
   const pad = opts.gamepad === false ? null : (opts.gamepad ?? {});
   const deadZone = pad?.deadZone ?? 0.15;
@@ -178,17 +212,63 @@ export function startInput(
     onPublish?.();
   }
 
+  function exitLock(): void {
+    if (typeof doc.exitPointerLock === 'function') doc.exitPointerLock();
+  }
+
+  function clearDrag(releaseCaptureId?: number): void {
+    const id = releaseCaptureId ?? dragPointerId;
+    dragPointerId = -1;
+    dragging = false;
+    if (id !== -1 && typeof target.hasPointerCapture === 'function') {
+      try {
+        if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
+      } catch {
+        // Ignore if the browser already released capture.
+      }
+    }
+  }
+
   /**
-   * Returns true if the code is bound (so the caller may suppress the browser default).
+   * Returns true if the code was actively handled (so the caller may suppress the browser default).
    * `clockMs` overrides the processing clock for hold-duration measurement (used by `pollGamepads`).
    */
-  function press(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
+  function press(
+    code: string,
+    timeMs: number,
+    pub = true,
+    clockMs?: number,
+    suppressToggle = false,
+  ): boolean {
     const actions = map.get(code);
     if (!actions) return false;
     if (held.has(code)) return true;
-    held.add(code);
+    let handled = false;
     let now: number | undefined;
     for (const a of actions) {
+      if (a === IDX.toggleLock) {
+        if (suppressToggle || (!locked && !(canTabRelock && lockOnClick))) continue;
+        counts[a] = (counts[a] ?? 0) + 1;
+        if (locked) {
+          canTabRelock = true;
+          releasedByAlt = false;
+          exitLock();
+        } else {
+          canTabRelock = false;
+          requestLock();
+        }
+        handled = true;
+        continue;
+      }
+      if (a === IDX.holdRelease) {
+        if (!locked) continue;
+        counts[a] = (counts[a] ?? 0) + 1;
+        releasedByAlt = true;
+        canTabRelock = false;
+        exitLock();
+        handled = true;
+        continue;
+      }
       const prev = counts[a] ?? 0;
       counts[a] = prev + 1;
       const bit = BITS[a] ?? 0;
@@ -196,10 +276,16 @@ export function startInput(
         if (now === undefined) now = performance.now();
         latch.onPress(a, bit, clockMs ?? now, now);
       }
-      if (a === IDX.release && locked) doc.exitPointerLock();
-      else if (a === IDX.speedUp) state.wheelAccum += SPEED_STEP;
+      handled = true;
+      if (a === IDX.release) {
+        canTabRelock = false;
+        releasedByAlt = false;
+        if (locked) exitLock();
+      } else if (a === IDX.speedUp) state.wheelAccum += SPEED_STEP;
       else if (a === IDX.speedDown) state.wheelAccum -= SPEED_STEP;
     }
+    if (!handled) return false;
+    held.add(code);
     if (latchTimer !== 0) scheduleLatch(now ?? performance.now());
     if (pub) publish(timeMs, now);
     return true;
@@ -208,26 +294,43 @@ export function startInput(
   function release(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
     const actions = map.get(code);
     if (!actions) return false;
-    if (!held.delete(code)) return true;
+    if (!held.delete(code)) return false;
+    let handled = false;
     let latched = false;
     let now: number | undefined;
     for (const a of actions) {
-      const next = (counts[a] ?? 0) - 1;
+      const prev = counts[a] ?? 0;
+      if (prev === 0) continue;
+      const next = prev - 1;
       counts[a] = next;
       const bit = BITS[a] ?? 0;
       if (next === 0 && (bit & DISCRETE_BUTTON_MASK) !== 0) {
         if (now === undefined) now = performance.now();
         if (latch.onRelease(a, bit, clockMs ?? now, now)) latched = true;
       }
+      if (a === IDX.holdRelease) {
+        if (next === 0 && releasedByAlt) {
+          releasedByAlt = false;
+          handled = true;
+          if (!stopped && !locked && lockOnClick && !isEditable(doc.activeElement)) requestLock();
+        }
+      } else if (a === IDX.toggleLock) {
+        if (locked || canTabRelock) handled = true;
+      } else {
+        handled = true;
+      }
     }
     if (latched && now !== undefined) scheduleLatch(now);
-    if (pub) publish(timeMs, now);
-    return true;
+    if (pub && handled) publish(timeMs, now);
+    return handled;
   }
 
   function releaseAll(timeMs: number): void {
     held.clear();
     counts.fill(0);
+    clearDrag();
+    canTabRelock = false;
+    releasedByAlt = false;
     clearLatchTimer();
     latch.reset();
     // Pad buttons still down are pressed again at the next poll; sticks are re-read there too.
@@ -320,33 +423,112 @@ export function startInput(
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (isEditable(e.target)) return;
+    const suppressToggle = e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
       if (!actions) return;
-      // Holding a speed key ramps across fly-speed decades; other repeats only suppress scrolling.
+      // Holding a speed key ramps across fly-speed decades; other active repeats only suppress scrolling.
       let speedDelta = 0;
+      let shouldPrevent = false;
       for (const a of actions) {
-        if (a === IDX.speedUp) speedDelta += SPEED_STEP;
-        else if (a === IDX.speedDown) speedDelta -= SPEED_STEP;
+        if (a === IDX.speedUp) {
+          speedDelta += SPEED_STEP;
+          shouldPrevent = true;
+        } else if (a === IDX.speedDown) {
+          speedDelta -= SPEED_STEP;
+          shouldPrevent = true;
+        } else if (a === IDX.toggleLock) {
+          if (!suppressToggle && (locked || canTabRelock)) shouldPrevent = true;
+        } else if (a === IDX.holdRelease) {
+          if (locked || releasedByAlt) shouldPrevent = true;
+        } else {
+          shouldPrevent = true;
+        }
       }
       if (speedDelta !== 0) {
         state.wheelAccum += speedDelta;
         publish(e.timeStamp);
       }
-      e.preventDefault();
+      if (shouldPrevent) e.preventDefault();
       return;
     }
-    if (press(e.code, e.timeStamp)) e.preventDefault();
+    if (press(e.code, e.timeStamp, true, undefined, suppressToggle)) e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
     // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
     if (release(e.code, e.timeStamp) && !isEditable(e.target)) e.preventDefault();
   };
+  const onDragDown = (e: PointerEvent): void => {
+    if (!dragLookEnabled || locked || dragPointerId !== -1) return;
+    if (!e.isPrimary || e.button !== 0) return;
+    if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+    if (isEditable(e.target)) return;
+    dragPointerId = e.pointerId;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    dragLastX = e.clientX;
+    dragLastY = e.clientY;
+    dragging = false;
+  };
+  const onDragMove = (e: PointerEvent): void => {
+    if (e.pointerId !== dragPointerId || locked) return;
+    if (!dragging) {
+      const totalX = e.clientX - dragStartX;
+      const totalY = e.clientY - dragStartY;
+      if (Math.hypot(totalX, totalY) < dragThresholdPx) return;
+      dragging = true;
+      if (typeof target.setPointerCapture === 'function') {
+        try {
+          target.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic PointerEvents carry no active pointer id; window listeners still finish the drag.
+        }
+      }
+      dragLastX = e.clientX;
+      dragLastY = e.clientY;
+      if (totalX !== 0 || totalY !== 0) {
+        state.lookAccumX += totalX * dragSensitivity;
+        state.lookAccumY += totalY * dragSensitivity;
+        publish(e.timeStamp);
+      }
+      return;
+    }
+    const dx = e.clientX - dragLastX;
+    const dy = e.clientY - dragLastY;
+    if (dx === 0 && dy === 0) return;
+    dragLastX = e.clientX;
+    dragLastY = e.clientY;
+    state.lookAccumX += dx * dragSensitivity;
+    state.lookAccumY += dy * dragSensitivity;
+    publish(e.timeStamp);
+  };
+  const onDragUp = (e: PointerEvent): void => {
+    if (e.pointerId !== dragPointerId) return;
+    const wasDragging = dragging;
+    clearDrag(e.pointerId);
+    if (
+      !wasDragging &&
+      lockOnClick &&
+      !locked &&
+      !stopped &&
+      e.target instanceof Node &&
+      target.contains(e.target)
+    ) {
+      requestLock();
+    }
+  };
+  const onDragCancel = (e: PointerEvent): void => {
+    if (e.pointerId === dragPointerId) clearDrag(e.pointerId);
+  };
+  const onLostCapture = (e: PointerEvent): void => {
+    if (e.pointerId === dragPointerId) clearDrag();
+  };
   const onMouseDown = (e: MouseEvent): void => {
     if (isEditable(e.target)) return;
     // The click that takes the lock is only for that: it must not also fire, say, survey.
+    // When unlocked drag-to-look is on, pointerup takes the lock only if the press did not drag.
     if (lockOnClick && !locked) {
-      requestLock();
+      if (!dragLookEnabled) requestLock();
       return;
     }
     press(mouseCode(e.button), e.timeStamp);
@@ -355,7 +537,7 @@ export function startInput(
     release(mouseCode(e.button), e.timeStamp);
   };
   const onMove = (e: PointerEvent): void => {
-    if (lookRequiresLock && !locked) return;
+    if (dragPointerId !== -1 || (lookRequiresLock && !locked)) return;
     const dx = e.movementX;
     const dy = e.movementY;
     if (dx === 0 && dy === 0) return;
@@ -376,6 +558,11 @@ export function startInput(
   };
   const onLockChange = (): void => {
     locked = doc.pointerLockElement === target;
+    if (locked) {
+      canTabRelock = false;
+      releasedByAlt = false;
+      clearDrag();
+    }
     publish(performance.now());
   };
   const onBlur = (): void => releaseAll(performance.now());
@@ -385,10 +572,11 @@ export function startInput(
 
   /** A lock request can still be pending at stop(); if it lands afterwards, give it back. */
   const dropIfStopped = (): void => {
-    if (stopped && doc.pointerLockElement === target) doc.exitPointerLock();
+    if (stopped && doc.pointerLockElement === target) exitLock();
   };
 
   function requestLock(): void {
+    if (stopped || typeof target.requestPointerLock !== 'function') return;
     // unadjustedMovement gives raw mouse input (no OS acceleration) where supported (26).
     // Some platforms reject it; fall back to a plain lock, unless stopped meanwhile.
     const p = target.requestPointerLock({ unadjustedMovement: true }) as Promise<void> | undefined;
@@ -404,6 +592,13 @@ export function startInput(
 
   win.addEventListener('keydown', onKeyDown);
   win.addEventListener('keyup', onKeyUp);
+  if (dragLookEnabled) {
+    target.addEventListener('pointerdown', onDragDown);
+    win.addEventListener('pointermove', onDragMove);
+    win.addEventListener('pointerup', onDragUp);
+    win.addEventListener('pointercancel', onDragCancel);
+    target.addEventListener('lostpointercapture', onLostCapture);
+  }
   target.addEventListener('mousedown', onMouseDown);
   win.addEventListener('mouseup', onMouseUp);
   target.addEventListener(moveEvent, onMove as EventListener);
@@ -428,6 +623,17 @@ export function startInput(
       state.wheelAccum += notches * SPEED_STEP;
       publish(performance.now());
     },
+    requestPointerLock(): void {
+      requestLock();
+    },
+    exitPointerLock(): void {
+      if (stopped) return;
+      if (locked || doc.pointerLockElement === target) {
+        canTabRelock = true;
+        releasedByAlt = false;
+        exitLock();
+      }
+    },
     setBindings(b: Bindings): void {
       map = compileBindings(b);
       releaseAll(performance.now());
@@ -436,6 +642,13 @@ export function startInput(
       stopped = true;
       win.removeEventListener('keydown', onKeyDown);
       win.removeEventListener('keyup', onKeyUp);
+      if (dragLookEnabled) {
+        target.removeEventListener('pointerdown', onDragDown);
+        win.removeEventListener('pointermove', onDragMove);
+        win.removeEventListener('pointerup', onDragUp);
+        win.removeEventListener('pointercancel', onDragCancel);
+        target.removeEventListener('lostpointercapture', onLostCapture);
+      }
       target.removeEventListener('mousedown', onMouseDown);
       win.removeEventListener('mouseup', onMouseUp);
       target.removeEventListener(moveEvent, onMove as EventListener);
@@ -448,7 +661,7 @@ export function startInput(
       win.removeEventListener('gamepaddisconnected', onPadChange);
       if (rafId !== 0) win.cancelAnimationFrame(rafId);
       rafId = 0;
-      if (doc.pointerLockElement === target) doc.exitPointerLock();
+      if (doc.pointerLockElement === target) exitLock();
       locked = false;
       releaseAll(performance.now());
     },
