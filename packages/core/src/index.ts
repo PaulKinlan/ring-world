@@ -11,6 +11,7 @@ export * from './layouts/seqlock.ts';
 export * from './layouts/view-snapshot.ts';
 export * from './light.ts';
 export * from './messages.ts';
+export * from './metric-names.ts';
 export * from './obs.ts';
 export * from './render-pass.ts';
 export * from './ring-spec.ts';
