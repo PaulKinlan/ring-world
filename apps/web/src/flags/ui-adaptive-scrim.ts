@@ -20,8 +20,7 @@ const flag: FeatureFlag = {
   task: 'ui-adaptive-scrim',
   turnsOn: 'Adaptive HUD panel scrim opacity driven by local sky and sun illumination',
   apply(app) {
-    const spec = app.spec;
-    if (!spec) return undefined;
+    if (!app.spec) return undefined;
 
     let stopped = false;
     let lastPos: RingPos | null = null;
@@ -33,7 +32,8 @@ const flag: FeatureFlag = {
     let scratch: LightSample | undefined;
 
     const sync = () => {
-      if (stopped || !lastPos || !lightMod || !uiMod || !scratch) return;
+      const spec = app.spec;
+      if (stopped || !spec || !lastPos || !lightMod || !uiMod || !scratch) return;
       lightMod.lightAtInto(spec, absS(lastPos), lastPos.u, lastTimeS, scratch, repairedMask);
       const q = Math.round(sceneLuminanceFromLight(scratch) * 100) / 100;
       if (q === lastQuantized) return;
