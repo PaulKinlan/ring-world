@@ -80,14 +80,28 @@ describe('WCAG 2.2 SC 2.3.1 3 Hz flash-rate gate (#184)', () => {
     expect(brightRes.passed).toBe(true);
     expect(brightRes.maxFrameGeneralFlashesPerS).toBe(0);
 
-    // 3. Exact 3 Hz oscillation (cycles complete at 334 ms, 668 ms, 1002 ms -> <= 3 per 1 s window).
-    const threeHz: FlashSample[] = [0, 167, 334, 501, 668, 835, 1002, 1169].map((atMs, i) => {
-      const lum = i % 2 === 0 ? 0.05 : 0.85;
-      return { atMs, frameLuminance: lum, cellLuminance: [lum] };
-    });
-    const threeRes = analyzeFlashSequence(threeHz);
+    // 3. Exact 3 Hz oscillation completing at t = [0, 333, 666, 1000] across the 1 s boundary:
+    // expires t = 0 before counting t = 1000 so both frame and regional counts stay <= 3.
+    const boundaryThreeHz: FlashSample[] = [
+      { atMs: -333, lum: 0.05 },
+      { atMs: -166, lum: 0.85 },
+      { atMs: 0, lum: 0.05 },
+      { atMs: 166, lum: 0.85 },
+      { atMs: 333, lum: 0.05 },
+      { atMs: 500, lum: 0.85 },
+      { atMs: 666, lum: 0.05 },
+      { atMs: 833, lum: 0.85 },
+      { atMs: 1000, lum: 0.05 },
+      { atMs: 1166, lum: 0.85 },
+    ].map(({ atMs, lum }) => ({
+      atMs,
+      frameLuminance: lum,
+      cellLuminance: [lum, lum, lum, lum],
+    }));
+    const threeRes = analyzeFlashSequence(boundaryThreeHz);
     expect(threeRes.passed).toBe(true);
-    expect(threeRes.maxFrameGeneralFlashesPerS).toBeLessThanOrEqual(3);
+    expect(threeRes.maxFrameGeneralFlashesPerS).toBe(3);
+    expect(threeRes.maxRegionalGeneralFlashesPerS).toBe(3);
   });
 
   it('fails full-frame 4 Hz general flashes and formats the summary table cleanly', () => {

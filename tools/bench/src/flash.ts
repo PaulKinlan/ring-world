@@ -270,18 +270,18 @@ function evaluateRegionalFlashes(
 
   for (let right = 0; right < allEvents.length; right++) {
     const ev = allEvents[right] as { atMs: number; cell: number };
-    const nextCount = (counts[ev.cell] ?? 0) + 1;
-    counts[ev.cell] = nextCount;
-    if (nextCount > maxRegionalFlashes) maxRegionalFlashes = nextCount;
-    if (nextCount === maxFlashesPerSecond + 1) overLimitCells++;
-
-    while (left <= right && ev.atMs - (allEvents[left]?.atMs ?? 0) >= windowMs) {
+    while (left < right && ev.atMs - (allEvents[left]?.atMs ?? 0) >= windowMs) {
       const old = allEvents[left] as { atMs: number; cell: number };
       const c = counts[old.cell] ?? 0;
       if (c === maxFlashesPerSecond + 1) overLimitCells--;
       counts[old.cell] = Math.max(0, c - 1);
       left++;
     }
+
+    const nextCount = (counts[ev.cell] ?? 0) + 1;
+    counts[ev.cell] = nextCount;
+    if (nextCount > maxRegionalFlashes) maxRegionalFlashes = nextCount;
+    if (nextCount === maxFlashesPerSecond + 1) overLimitCells++;
 
     const frac = overLimitCells / cellCount;
     if (frac > peakFraction) peakFraction = frac;
