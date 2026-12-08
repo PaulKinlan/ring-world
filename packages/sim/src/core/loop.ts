@@ -1,0 +1,59 @@
+// The fixed-step accumulator. Real time goes in; whole ticks come out. If the worker
+// falls behind, at most MAX_CATCH_UP ticks run in one go and the rest of the time is
+// dropped (and counted), so a stall never turns into a spiral of catch-up work.
+
+export const MAX_CATCH_UP = 5;
+
+export interface LoopStep {
+  /** Ticks to run now, 0 to MAX_CATCH_UP. */
+  ticks: number;
+  /** Milliseconds of real time thrown away this call. */
+  droppedMs: number;
+}
+
+export class TickLoop {
+  readonly tickMs: number;
+  #lastMs: number | null = null;
+  #accMs = 0;
+  /** Total real time dropped since start, ms. */
+  droppedMs = 0;
+  /** Calls that dropped time. */
+  drops = 0;
+
+  constructor(tickHz = 60) {
+    this.tickMs = 1000 / tickHz;
+  }
+
+  /** Feeds the current time (performance.now()); returns how many ticks to run. */
+  advance(nowMs: number, out: LoopStep = { ticks: 0, droppedMs: 0 }): LoopStep {
+    if (this.#lastMs === null) this.#lastMs = nowMs;
+    const elapsed = Math.max(0, nowMs - this.#lastMs);
+    this.#lastMs = nowMs;
+    this.#accMs += elapsed;
+    // The epsilon stops float error in 1000/60 from turning 60 ticks into 59.
+    let ticks = Math.floor(this.#accMs / this.tickMs + 1e-9);
+    let dropped = 0;
+    if (ticks > MAX_CATCH_UP) {
+      dropped = (ticks - MAX_CATCH_UP) * this.tickMs;
+      ticks = MAX_CATCH_UP;
+    }
+    this.#accMs = Math.max(0, this.#accMs - ticks * this.tickMs - dropped);
+    if (dropped > 0) {
+      this.droppedMs += dropped;
+      this.drops++;
+    }
+    out.ticks = ticks;
+    out.droppedMs = dropped;
+    return out;
+  }
+
+  /** Milliseconds until the next tick is due, measured from the last advance(). */
+  msUntilNext(): number {
+    return Math.max(0, this.tickMs - this.#accMs);
+  }
+
+  /** Time left over after the last whole tick, 0 to 1 of a tick (for interpolation). */
+  get alpha(): number {
+    return this.#accMs / this.tickMs;
+  }
+}

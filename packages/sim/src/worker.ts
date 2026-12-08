@@ -1,0 +1,201 @@
+// The sim worker: the local server of 05 at its smallest. Main sends `init` with the
+// snapshot buffers and ports; from then on sim ticks at a fixed 60 Hz on its own timer,
+// reads InputSnapshot, writes ViewSnapshot every tick and sends `view` to main at most
+// twice a second.
+//
+//   // apps/web: sim.worker.ts
+//   import { startSimWorker } from '@arcward/sim';
+//   startSimWorker(self as unknown as WorkerScope);
+import {
+  emptyInputState,
+  emptyViewState,
+  INPUT_SNAPSHOT_BYTES,
+  type InputState,
+  type MainToSim,
+  readInput,
+  type SimInit,
+  type SimToMain,
+  VIEW_MODE,
+  VIEW_SNAPSHOT_BYTES,
+  type ViewState,
+  type WorkerScope,
+  writeView,
+} from '@arcward/core';
+import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
+import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
+import { setTime, setTimeScale } from './clock/clock.ts';
+import { type LoopStep, TickLoop } from './core/loop.ts';
+import { startPath } from './core/path.ts';
+import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
+import { discoverSystems } from './core/systems.ts';
+import type { System, World } from './core/types.ts';
+import { createWorld, setMode, setRing, teleport } from './core/world.ts';
+
+/** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
+export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
+
+const IN_TYPES: readonly MainToSim['type'][] = [
+  'init',
+  'setRing',
+  'setTimeScale',
+  'setTime',
+  'teleport',
+  'setMode',
+  'followPath',
+  'snapshot',
+];
+
+export interface SimWorkerHandle {
+  /** The live world, for tests and tools in the same thread. Null until `init`. */
+  readonly world: World | null;
+  stop(): void;
+}
+
+interface Running {
+  world: World;
+  systems: readonly System[];
+  input: SnapshotReader;
+  view: SnapshotWriter;
+  loop: TickLoop;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  stopped: boolean;
+}
+
+export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
+  const channel = new Channel<MainToSim, SimToMain>(scope as unknown as PortLike, {
+    types: IN_TYPES,
+  });
+  let run: Running | null = null;
+  const inputState: InputState = emptyInputState();
+  const scratchInput: InputState = emptyInputState();
+  const viewState: ViewState = emptyViewState();
+  const consumed: LookConsumed = { x: 0, y: 0 };
+  const step: LoopStep = { ticks: 0, droppedMs: 0 };
+  const tickHist = obs.hist('sim.tickMs');
+
+  function writeViewSnapshot(r: Running): void {
+    const { world } = r;
+    const v = world.view;
+    viewState.tick = world.tick >>> 0;
+    viewState.timeS = world.clock.timeS;
+    viewState.ts0 = v.pos.ts0;
+    viewState.s = v.pos.s;
+    viewState.u = v.pos.u;
+    viewState.h = v.pos.h;
+    viewState.prevTs0 = v.prev.ts0;
+    viewState.prevS = v.prev.s;
+    viewState.prevU = v.prev.u;
+    viewState.prevH = v.prev.h;
+    viewState.lookConsumedX = consumed.x;
+    viewState.lookConsumedY = consumed.y;
+    viewState.yaw = v.yaw;
+    viewState.pitch = v.pitch;
+    viewState.fovRad = v.fovRad;
+    viewState.mode = VIEW_MODE[v.mode];
+    viewState.tickTimeMs = nowEpoch();
+    r.view.write(writeView, viewState);
+  }
+
+  function sendView(world: World): void {
+    const p = world.view.pos;
+    channel.send({
+      v: 1,
+      type: 'view',
+      pos: { ts0: p.ts0, s: p.s, u: p.u, h: p.h },
+      look: [world.view.yaw, world.view.pitch],
+      timeS: world.clock.timeS,
+      mode: world.view.mode,
+    });
+  }
+
+  function tickOnce(r: Running): void {
+    const { world } = r;
+    // Read into scratch and keep it only if the read was consistent: a failed read may
+    // leave a partly written (torn) state, and the last good input is better than that.
+    if (r.input.read(readInput, scratchInput)) copyInput(scratchInput, inputState);
+    const t0 = performance.now();
+    const span = obs.begin('sim.tick');
+    stepWorld(world, r.systems, inputState, consumed, TICK_S);
+    obs.end(span);
+    tickHist.add(performance.now() - t0);
+    writeViewSnapshot(r);
+    for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
+    world.outbox.length = 0;
+    if (world.ring && world.tick % VIEW_MESSAGE_EVERY === 0) sendView(world);
+    obs.frame();
+  }
+
+  function pump(): void {
+    const r = run;
+    if (!r || r.stopped) return;
+    r.loop.advance(performance.now(), step);
+    if (step.droppedMs > 0) obs.count('sim.droppedMs', step.droppedMs);
+    for (let i = 0; i < step.ticks; i++) tickOnce(r);
+    r.timer = setTimeout(pump, r.loop.msUntilNext());
+  }
+
+  function init(msg: SimInit): void {
+    if (run) return;
+    initObs({ thread: 'sim', port: msg.obs, dev: import.meta.env.DEV });
+    installWorkerErrorHooks(scope);
+    const { snapshots } = msg;
+    const input = new SnapshotReader(snapshots.input, {
+      name: 'input',
+      bytes: INPUT_SNAPSHOT_BYTES,
+    });
+    const view = snapshots.view
+      ? new SnapshotWriter(snapshots.view, { name: 'view' })
+      : new SnapshotWriter(new ArrayBuffer(VIEW_SNAPSHOT_BYTES), {
+          name: 'view',
+          ports: [msg.snapshotPort],
+        });
+    run = {
+      world: createWorld(msg.flags),
+      systems: discoverSystems(),
+      input,
+      view,
+      loop: new TickLoop(TICK_HZ),
+      timer: undefined,
+      stopped: false,
+    };
+    obs.event('sim.ready', { systems: run.systems.map((s) => s.name), shared: view.shared });
+    channel.send({ v: 1, type: 'ready' });
+    pump();
+  }
+
+  channel.on('init', init);
+  channel.on('snapshot', (m) => {
+    if (m.name === 'input') run?.input.receive(m);
+  });
+  channel.on('setRing', (m) => {
+    if (run) setRing(run.world, m.spec, m.spawn, m.look, m.altM);
+  });
+  channel.on('setTimeScale', (m) => {
+    if (run) setTimeScale(run.world.clock, m.x);
+  });
+  channel.on('setTime', (m) => {
+    if (run) setTime(run.world.clock, m.timeS);
+  });
+  channel.on('teleport', (m) => {
+    if (run) teleport(run.world, m.pos, m.look);
+  });
+  channel.on('setMode', (m) => {
+    if (run) setMode(run.world, m.mode);
+  });
+  channel.on('followPath', (m) => {
+    if (run) startPath(run.world, m.keyframes);
+  });
+
+  return {
+    get world() {
+      return run?.world ?? null;
+    },
+    stop() {
+      if (run) {
+        run.stopped = true;
+        clearTimeout(run.timer);
+      }
+      channel.close();
+    },
+  };
+}
