@@ -11,7 +11,7 @@ import { evalFarAtmosphere, evalNearAtmosphere, skyVerticalTau } from '../sky/at
 import { ringAirThicknessM, type SkyCameraSetup } from '../sky/geometry.ts';
 
 /** Texel width of the precomputed transmittance and in-scatter LUTs (airmass axis). */
-export const ATMOS_LUT_WIDTH = 128;
+export const ATMOS_LUT_WIDTH = 256;
 /** Texel height of the precomputed LUTs (solar phase cosine axis, [-1, 1]). */
 export const ATMOS_LUT_HEIGHT = 64;
 
@@ -19,13 +19,13 @@ export const ATMOS_LUT_HEIGHT = 64;
  * Non-linear Hillaire-style airmass warp parameters:
  *   m(u) = M_HALF * u^2 / (1 - WARP_K * u^2)
  *   u(m) = sqrt(m / (M_HALF + WARP_K * m))
- * Maps u in [0, 1] monotonically to m in [0, 80] airmasses (0 .. 2,400 km at 30 km air shell),
- * dedicating ~60% of texels to the first 60 km for crisp near-field aerial perspective while
- * retaining smooth precision out to the far terrain horizon.
+ * Maps u in [0, 1] monotonically to m in [0, 250] airmasses (0 .. 7,500 km at 30 km air shell),
+ * covering all preset inside-slab grazing paths natively inside the LUT (~50% of texels within
+ * the first ~20 km) while retaining < 1% accuracy out to thin-atmosphere horizons.
  */
 export const ATMOS_LUT_M_HALF = 2.0;
-export const ATMOS_LUT_WARP_K = 0.975;
-export const ATMOS_LUT_MAX_M = ATMOS_LUT_M_HALF / (1 - ATMOS_LUT_WARP_K); // 80.0
+export const ATMOS_LUT_WARP_K = 0.992;
+export const ATMOS_LUT_MAX_M = ATMOS_LUT_M_HALF / (1 - ATMOS_LUT_WARP_K); // 250.0
 
 const TWO_PI = Math.PI * 2;
 const INV_TWO_PI = 1 / TWO_PI;

@@ -33,9 +33,8 @@ struct AtmosUniforms {
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> atmos: AtmosUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
-@group(0) @binding(3) var dayScatterLut: texture_2d<f32>;
-@group(0) @binding(4) var warmDeltaLut: texture_2d<f32>;
-@group(0) @binding(5) var lutSampler: sampler;
+@group(0) @binding(3) var scatterLut: texture_2d<f32>;
+@group(0) @binding(4) var lutSampler: sampler;
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
@@ -87,16 +86,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let radiusM = atmos.slab1.z;
   let invRadiusM = atmos.slab1.w;
 
-  // Clip ray path to the rim wall planes (u = +/-W/2) in metres.
-  var dWallPlane: f32 = 1e20;
-  if (abs(dir.y) > 1e-9) {
-    let d = select(distToNegWall / (-dir.y), distToPosWall / dir.y, dir.y > 0.0);
-    if (d >= 0.0) {
-      dWallPlane = d;
-    }
+  // Clip ray path to the rim wall planes (u = +/-W/2) in metres without dividing non-clipping rays.
+  let absDy = abs(dir.y);
+  let wallDist = select(distToNegWall, distToPosWall, dir.y > 0.0);
+  var dClip = distM;
+  if (wallDist >= 0.0 && absDy * distM > wallDist) {
+    dClip = wallDist / absDy;
   }
-
-  let dClip = min(distM, dWallPlane);
   let a = dir.x * dir.x + dir.z * dir.z;
   let b = rc * dir.z;
   let discAir = b * b - a * cAir;
@@ -163,18 +159,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     farScatter = farAtmos.inScatter;
   }
 
-  // 2. Near air slab (m1 > 0): use analytic skyNearAtmosphere beyond the 80-airmass LUT ceiling
-  //    so transmittance and in-scatter share the exact optical depth in thin atmospheres, and fast
-  //    analytic T1 + hoisted LUT lookups inside [0, ATMOS_LUT_MAX_M].
+  // 2. Near air slab (m1 > 0): analytic skyNearAtmosphere beyond the 250-airmass LUT ceiling
+  //    so ultra-thin atmospheres keep exact optical-depth scatter, and analytic T1 + single-sample
+  //    pre-blended scatter LUT inside [0, ATMOS_LUT_MAX_M].
   var T1: f32 = 1.0;
   var nearScatter = vec3<f32>(0.0);
   if (m1 > 0.0) {
     let skyLight = atmos.localIllum.x;
-    let warmth = atmos.localIllum.y;
     if (m1 > ATMOS_LUT_MAX_M) {
       let sunDir = vec3<f32>(atmos.localIllum.z, atmos.localIllum.w, atmos.localExtra.x);
       let sunCos = clamp(dot(dir, sunDir), atmos.star.w, 1.0);
-      let near = skyNearAtmosphere(m1 * verticalTau, tintRGB, starCol, skyLight, warmth, sunCos);
+      let near = skyNearAtmosphere(m1 * verticalTau, tintRGB, starCol, skyLight, atmos.localIllum.y, sunCos);
       T1 = near.transmittance;
       nearScatter = max(near.inScatter, vec3<f32>(0.0));
     } else {
@@ -186,13 +181,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let sunCos = clamp(dot(dir, sunDir), atmos.star.w, 1.0);
         let lutU = atmosTexelCenterUv(atmosAirmassToLutU(m1), ATMOS_LUT_W);
         let lutV = atmosTexelCenterUv(atmosSunCosToLutV(sunCos), ATMOS_LUT_H);
-        let uv = vec2<f32>(lutU, lutV);
-
-        var scatterRgb = textureSampleLevel(dayScatterLut, lutSampler, uv, 0.0).rgb;
-        if (warmth > 1e-4) {
-          let warmRgb = textureSampleLevel(warmDeltaLut, lutSampler, uv, 0.0).rgb;
-          scatterRgb += warmth * warmRgb;
-        }
+        let scatterRgb = textureSampleLevel(scatterLut, lutSampler, vec2<f32>(lutU, lutV), 0.0).rgb;
         nearScatter = max(scatterRgb * skyLight + nightGlow, vec3<f32>(0.0));
       } else {
         nearScatter = max(nightGlow, vec3<f32>(0.0));

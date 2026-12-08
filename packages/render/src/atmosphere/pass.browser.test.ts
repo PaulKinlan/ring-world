@@ -536,8 +536,11 @@ describe('AtmospherePass (WebGPU)', () => {
   it('rebuilds precomputed LUTs only on init, ring change, or star/atmosphere change', async () => {
     if (!(await hasWebGpu())) return;
     const great = skyPresetById('great').spec;
+    const ground = new FlatGroundTestPass();
+    ground.maxDistM = 350_000;
+    ground.albedo = [0, 0, 0];
     const atmos: AtmospherePass = createAtmospherePass();
-    const { renderer, view } = await makeRenderer([createSkyPass(), atmos], great);
+    const { renderer, view } = await makeRenderer([createSkyPass(), ground, atmos], great);
     view.set(
       {
         ts0: 0,
@@ -545,8 +548,8 @@ describe('AtmospherePass (WebGPU)', () => {
         u: 0,
         h: 320,
         yaw: 0,
-        pitch: 0.1,
-        fovRad: (70 * Math.PI) / 180,
+        pitch: -0.04,
+        fovRad: (45 * Math.PI) / 180,
         timeS: timeForDayFraction(great, 0, 0.5),
       },
       true,
@@ -560,16 +563,74 @@ describe('AtmospherePass (WebGPU)', () => {
     renderer.setRing(orbital);
     renderer.frame();
     expect(atmos.stats.lutRebuilds).toBe(2);
-    renderer.frame();
+
+    // Capture rendered twilight scatter at two distinct nonzero warmth values with visible terrain:
+    // base LUTs are reused (lutRebuilds stays 2) while #blendedScatterTex updates visibly.
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: 0,
+        pitch: -0.04,
+        fovRad: (45 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.258),
+      },
+      true,
+    );
+    const warmLowSun = (await captureFrame(renderer)).rgba;
     expect(atmos.stats.lutRebuilds).toBe(2);
 
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: 0,
+        pitch: -0.04,
+        fovRad: (45 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.285),
+      },
+      true,
+    );
+    const warmHigherSun = (await captureFrame(renderer)).rgba;
+    expect(atmos.stats.lutRebuilds).toBe(2);
+    const groundRow = Math.floor(H * 0.72);
+    const warm1Rgb = rowMeanRgb(warmLowSun, groundRow);
+    const warm2Rgb = rowMeanRgb(warmHigherSun, groundRow);
+    expect(diffFraction(warmLowSun, warmHigherSun, 4)).toBeGreaterThan(0.2);
+    expect(warm1Rgb[0] / Math.max(1, warm1Rgb[2])).toBeGreaterThan(
+      warm2Rgb[0] / Math.max(1, warm2Rgb[2]),
+    );
+
+    // Changing star colour at the same warmth must re-blend using the new LUTs.
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: 0,
+        pitch: -0.04,
+        fovRad: (45 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.258),
+      },
+      true,
+    );
     const redStar: RingSpec = {
       ...orbital,
-      star: { ...orbital.star, colorRGB: [1, 0.45, 0.2] },
+      star: { ...orbital.star, colorRGB: [1, 0.35, 0.15] },
     };
     renderer.setRing(redStar);
-    renderer.frame();
+    const redStarImg = (await captureFrame(renderer)).rgba;
     expect(atmos.stats.lutRebuilds).toBe(3);
+    expect(diffFraction(warmLowSun, redStarImg, 4)).toBeGreaterThan(0.2);
+
+    atmos.invalidateLuts();
+    renderer.frame();
+    expect(atmos.stats.lutRebuilds).toBe(4);
   });
 
   it('matches the 128x72 golden render with real SkyPass + TerrainPass + AtmospherePass and meets CPU budget', async () => {

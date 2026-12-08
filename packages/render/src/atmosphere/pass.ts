@@ -36,10 +36,31 @@ export const ATMOS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_AT
 const LUT_UNIFORM_FLOATS = 8; // 2 vec4s = 32 bytes
 const LUT_UNIFORM_BYTES = LUT_UNIFORM_FLOATS * 4;
 
+const BLEND_UNIFORM_BYTES = 16; // 1 vec4<f32> (x = warmth)
+
 const ATMOS_UNIFORM_FLOATS = 48; // 8 vec4s + 4 vec4s fallbackLight = 192 bytes
 const ATMOS_UNIFORM_BYTES = ATMOS_UNIFORM_FLOATS * 4;
 
 const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
+
+const SCATTER_BLEND_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<uniform> blendParams: vec4<f32>;
+@group(0) @binding(1) var dayTex: texture_2d<f32>;
+@group(0) @binding(2) var warmTex: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  let x = f32(i32(vid & 1u) * 4 - 1);
+  let y = f32(i32(vid >> 1u) * 4 - 1);
+  return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let ij = vec2<i32>(pos.xy);
+  return textureLoad(dayTex, ij, 0) + blendParams.x * textureLoad(warmTex, ij, 0);
+}
+`;
 
 export interface AtmospherePassStats {
   lutRebuilds: number;
@@ -59,9 +80,16 @@ export class AtmospherePass implements RenderPass {
   #transmittanceTex: GPUTexture | null = null;
   #dayScatterTex: GPUTexture | null = null;
   #warmDeltaTex: GPUTexture | null = null;
+  #blendedScatterTex: GPUTexture | null = null;
   #transmittanceView: GPUTextureView | null = null;
   #dayScatterView: GPUTextureView | null = null;
   #warmDeltaView: GPUTextureView | null = null;
+  #blendedScatterView: GPUTextureView | null = null;
+
+  #blendPipeline: GPURenderPipeline | null = null;
+  #blendLayout: GPUBindGroupLayout | null = null;
+  #blendBindGroup: GPUBindGroup | null = null;
+  #blendParamsBuffer: GPUBuffer | null = null;
 
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
@@ -70,8 +98,11 @@ export class AtmospherePass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundDepthView: GPUTextureView | null = null;
+  #boundScatterView: GPUTextureView | null = null;
 
   #lutDirty = true;
+  #blendedDirty = true;
+  #blendedWarmth = Number.NaN;
   #lutRebuilds = 0;
   #lastEncodeCpuMs = 0;
   #enabled = true;
@@ -79,11 +110,22 @@ export class AtmospherePass implements RenderPass {
   // Cached LUT key: verticalTau + tintRGB(3) + starColor(3) = 7 floats.
   readonly #lastLutKey = new Float64Array(7);
   readonly #lutUniformData = new Float32Array(LUT_UNIFORM_FLOATS);
+  readonly #blendUniformData = new Float32Array(4);
   readonly #uniformData = new Float32Array(ATMOS_UNIFORM_FLOATS);
   readonly #fallbackLight = new Float32Array(16);
   readonly #localLight = createLightSample();
 
   // Reusable render pass descriptors (zero per-frame heap allocation).
+  readonly #blendAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'clear',
+    storeOp: 'store',
+    clearValue: { r: 0, g: 0, b: 0, a: 0 },
+  };
+  readonly #blendPassDesc: GPURenderPassDescriptor = {
+    label: 'atmosphere scatter blend',
+    colorAttachments: [this.#blendAttachment],
+  };
   readonly #lutAttachments: [
     GPURenderPassColorAttachment,
     GPURenderPassColorAttachment,
@@ -149,9 +191,11 @@ export class AtmospherePass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.#device = device;
     this.#lutDirty = true;
+    this.#blendedDirty = true;
+    this.#blendedWarmth = Number.NaN;
     this.#lastLutKey.fill(Number.NaN);
 
-    // 1. LUT textures (128x64 rgba16float x 3 = 192 KB VRAM).
+    // 1. LUT textures (256x64 rgba16float x 4 = 512 KB VRAM).
     const lutUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
     const lutSize = { width: ATMOS_LUT_WIDTH, height: ATMOS_LUT_HEIGHT };
     this.#transmittanceTex = device.createTexture({
@@ -172,12 +216,20 @@ export class AtmospherePass implements RenderPass {
       format: LUT_FORMAT,
       usage: lutUsage,
     });
+    this.#blendedScatterTex = device.createTexture({
+      label: 'atmosphere blended-scatter lut',
+      size: lutSize,
+      format: LUT_FORMAT,
+      usage: lutUsage,
+    });
     this.#transmittanceView = this.#transmittanceTex.createView();
     this.#dayScatterView = this.#dayScatterTex.createView();
     this.#warmDeltaView = this.#warmDeltaTex.createView();
+    this.#blendedScatterView = this.#blendedScatterTex.createView();
     this.#lutAttachments[0].view = this.#transmittanceView;
     this.#lutAttachments[1].view = this.#dayScatterView;
     this.#lutAttachments[2].view = this.#warmDeltaView;
+    this.#blendAttachment.view = this.#blendedScatterView;
 
     this.#lutLayout = device.createBindGroupLayout({
       label: 'atmosphere lut',
@@ -211,6 +263,47 @@ export class AtmospherePass implements RenderPass {
     });
     if (this.#device !== device) return;
 
+    // Pre-blend twilight scatter pass (runs only when warmth > 1e-4 and changed by > 5e-4)
+    // so the screen shader always performs a single scatter texture fetch with zero warmth branch.
+    this.#blendLayout = device.createBindGroupLayout({
+      label: 'atmosphere scatter blend',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      ],
+    });
+    this.#blendParamsBuffer = device.createBuffer({
+      label: 'atmosphere scatter blend uniforms',
+      size: BLEND_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#blendBindGroup = device.createBindGroup({
+      label: 'atmosphere scatter blend',
+      layout: this.#blendLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#blendParamsBuffer } },
+        { binding: 1, resource: this.#dayScatterView },
+        { binding: 2, resource: this.#warmDeltaView },
+      ],
+    });
+    const blendModule = device.createShaderModule({
+      label: 'atmosphere scatter blend',
+      code: SCATTER_BLEND_WGSL,
+    });
+    this.#blendPipeline = await device.createRenderPipelineAsync({
+      label: 'atmosphere scatter blend',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blendLayout] }),
+      vertex: { module: blendModule, entryPoint: 'vs' },
+      fragment: {
+        module: blendModule,
+        entryPoint: 'fs',
+        targets: [{ format: LUT_FORMAT }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    if (this.#device !== device) return;
+
     // 2. Full-screen aerial perspective pipeline (order 300). Attaches depthView read-only for
     //    hardware early-Z rejection of depth == 0 sky while keeping binding 2 readable as texture_depth_2d.
     this.#layout = device.createBindGroupLayout({
@@ -228,8 +321,7 @@ export class AtmospherePass implements RenderPass {
           texture: { sampleType: 'depth' },
         },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
     this.#paramsBuffer = device.createBuffer({
@@ -335,6 +427,8 @@ export class AtmospherePass implements RenderPass {
     pass.draw(3);
     pass.end();
     this.#lutRebuilds++;
+    this.#blendedDirty = true;
+    this.#blendedWarmth = Number.NaN;
   }
 
   encode(ctx: FrameContext): void {
@@ -350,8 +444,22 @@ export class AtmospherePass implements RenderPass {
     const paramsBuffer = this.#paramsBuffer;
     const sampler = this.#sampler;
     const dView = this.#dayScatterView;
-    const wView = this.#warmDeltaView;
-    if (!device || !pipeline || !layout || !paramsBuffer || !sampler || !dView || !wView) {
+    const bView = this.#blendedScatterView;
+    const blendPipeline = this.#blendPipeline;
+    const blendBindGroup = this.#blendBindGroup;
+    const blendParamsBuffer = this.#blendParamsBuffer;
+    if (
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !sampler ||
+      !dView ||
+      !bView ||
+      !blendPipeline ||
+      !blendBindGroup ||
+      !blendParamsBuffer
+    ) {
       return;
     }
 
@@ -364,27 +472,6 @@ export class AtmospherePass implements RenderPass {
     if (verticalTau <= 0 || airThicknessM <= 0) {
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
-    }
-
-    if (
-      !this.#bindGroup ||
-      this.#boundFrameUniforms !== ctx.frameUniforms ||
-      this.#boundDepthView !== ctx.depthView
-    ) {
-      this.#bindGroup = device.createBindGroup({
-        label: 'atmosphere',
-        layout,
-        entries: [
-          { binding: 0, resource: { buffer: ctx.frameUniforms } },
-          { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
-          { binding: 3, resource: dView },
-          { binding: 4, resource: wView },
-          { binding: 5, resource: sampler },
-        ],
-      });
-      this.#boundFrameUniforms = ctx.frameUniforms;
-      this.#boundDepthView = ctx.depthView;
     }
 
     // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
@@ -403,11 +490,58 @@ export class AtmospherePass implements RenderPass {
     const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
     const localLight = this.#localLight;
     lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, localLight);
-    const warmth = computeAtmosWarmth(
-      ring.light.kind,
-      localLight.sunVisible,
-      localLight.sunDirLocal[2],
+    const warmth = Math.min(
+      1,
+      Math.max(
+        0,
+        computeAtmosWarmth(ring.light.kind, localLight.sunVisible, localLight.sunDirLocal[2]),
+      ),
     );
+
+    let scatterView = dView;
+    if (warmth > 1e-4) {
+      if (this.#blendedDirty || Math.abs(warmth - this.#blendedWarmth) > 5e-4) {
+        this.#blendUniformData[0] = warmth;
+        device.queue.writeBuffer(
+          blendParamsBuffer,
+          0,
+          this.#blendUniformData.buffer,
+          this.#blendUniformData.byteOffset,
+          BLEND_UNIFORM_BYTES,
+        );
+        const blendPass = ctx.encoder.beginRenderPass(this.#blendPassDesc);
+        blendPass.setPipeline(blendPipeline);
+        blendPass.setBindGroup(0, blendBindGroup);
+        blendPass.draw(3);
+        blendPass.end();
+        this.#blendedWarmth = warmth;
+        this.#blendedDirty = false;
+      }
+      scatterView = bView;
+    }
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView ||
+      this.#boundScatterView !== scatterView
+    ) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'atmosphere',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+          { binding: 3, resource: scatterView },
+          { binding: 4, resource: sampler },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+      this.#boundScatterView = scatterView;
+    }
+
     let sunDx = 0;
     let sunDy = 0;
     let sunDz = 1;
@@ -455,7 +589,7 @@ export class AtmospherePass implements RenderPass {
     d[22] = ring.star.colorRGB[2];
     d[23] = sunCosFloor;
     d[24] = Math.max(0, localLight.skyLight);
-    d[25] = Math.min(1, Math.max(0, warmth));
+    d[25] = warmth;
     d[26] = sunDx;
     d[27] = sunDy;
     d[28] = sunDz;
@@ -481,27 +615,38 @@ export class AtmospherePass implements RenderPass {
 
   destroy(): void {
     this.#lutParamsBuffer?.destroy();
+    this.#blendParamsBuffer?.destroy();
     this.#paramsBuffer?.destroy();
     this.#transmittanceTex?.destroy();
     this.#dayScatterTex?.destroy();
     this.#warmDeltaTex?.destroy();
+    this.#blendedScatterTex?.destroy();
     this.#lutParamsBuffer = null;
+    this.#blendParamsBuffer = null;
     this.#paramsBuffer = null;
     this.#transmittanceTex = null;
     this.#dayScatterTex = null;
     this.#warmDeltaTex = null;
+    this.#blendedScatterTex = null;
     this.#transmittanceView = null;
     this.#dayScatterView = null;
     this.#warmDeltaView = null;
+    this.#blendedScatterView = null;
     this.#lutPipeline = null;
     this.#lutLayout = null;
     this.#lutBindGroup = null;
+    this.#blendPipeline = null;
+    this.#blendLayout = null;
+    this.#blendBindGroup = null;
     this.#pipeline = null;
     this.#layout = null;
     this.#sampler = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#boundScatterView = null;
+    this.#blendedDirty = true;
+    this.#blendedWarmth = Number.NaN;
     this.#device = null;
   }
 }
