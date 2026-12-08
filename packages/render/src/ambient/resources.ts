@@ -77,16 +77,24 @@ export class AmbientResources {
       size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    device.queue.writeBuffer(this.#paramsBuf, 0, this.#paramsF32);
-    this.#fallbackTex = device.createTexture({
-      label: 'ambient fallback packed',
-      size: { width: 1, height: 1 },
-      format: 'r32uint',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    this.#fallbackView = this.#fallbackTex.createView();
-    this.#fallbackBg = this.#makeBindGroup(this.#fallbackView, 'ambient sample fallback');
-    this.#currentBg = this.#fallbackBg;
+    let fallbackTex: GPUTexture | null = null;
+    try {
+      device.queue.writeBuffer(this.#paramsBuf, 0, this.#paramsF32);
+      fallbackTex = device.createTexture({
+        label: 'ambient fallback packed',
+        size: { width: 1, height: 1 },
+        format: 'r32uint',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.#fallbackTex = fallbackTex;
+      this.#fallbackView = this.#fallbackTex.createView();
+      this.#fallbackBg = this.#makeBindGroup(this.#fallbackView, 'ambient sample fallback');
+      this.#currentBg = this.#fallbackBg;
+    } catch (err) {
+      fallbackTex?.destroy();
+      this.#paramsBuf.destroy();
+      throw err;
+    }
   }
 
   static for(device: GPUDevice): AmbientResources {

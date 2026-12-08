@@ -246,5 +246,107 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(pass.stats.vramBytes).toBe(0);
     expect(texturesBeforeDowngrade.every((t) => t.destroyed)).toBe(true);
     pass.destroy();
+    // Standalone AmbientPass.destroy() releases its AmbientResources refcount cleanly (#802).
+    expect(res.destroyed).toBe(true);
+  });
+
+  it('keeps AmbientResources alive while AmbientPass holds it and reverts to fallback on resize OOM (#802)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8, COPY_SRC: 4, STORAGE: 128 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      RENDER_ATTACHMENT: 16,
+    });
+    let failOnLabel: string | null = null;
+    const createdTextures: { label: string; destroyed: boolean }[] = [];
+    const device = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createBindGroup: (desc: { label?: string }) => ({ label: desc.label }),
+      createComputePipelineAsync: () => Promise.resolve({}),
+      createRenderPipelineAsync: () => Promise.resolve({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: (desc: { label?: string }) => {
+        if (failOnLabel && desc.label === failOnLabel) {
+          throw new Error(`simulated OOM on ${desc.label}`);
+        }
+        const t = {
+          label: desc.label ?? '',
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          createView: () => ({}),
+        };
+        createdTextures.push(t);
+        return t;
+      },
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromSeed(1n, 'ambient-oom', presets.orbital).spec;
+    const pass = new AmbientPass();
+    await pass.init(device, ring);
+
+    // Simulating a lit pass acquiring & releasing must NOT destroy AmbientResources while AmbientPass is live.
+    const litRes = AmbientResources.acquire(device);
+    litRes.release();
+    expect(litRes.destroyed).toBe(false);
+
+    const fakeView = {} as GPUTextureView;
+    pass.setExternalInputs({
+      depthView: fakeView,
+      normalRoughnessView: fakeView,
+      motionView: fakeView,
+    });
+    const encoder = {
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {},
+        end() {},
+      }),
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    const makeCtx = (width: number, height: number): FrameContext => ({
+      device,
+      encoder,
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: {} as GPUBuffer,
+      width,
+      height,
+      quality: 'high',
+      ring,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 0 },
+      timeS: 0,
+    });
+
+    pass.encode(makeCtx(128, 128));
+    expect(litRes.gtaoStrength).toBe(1);
+    expect(litRes.bindGroup).not.toBe(litRes.fallbackBindGroup);
+
+    // Trigger resize OOM on `ambient history 1` after `raw` and `history 0` are allocated:
+    // partial allocations must be destroyed AND AmbientResources must revert to fallbackBindGroup.
+    failOnLabel = 'ambient history 1';
+    expect(() => pass.encode(makeCtx(256, 256))).toThrow(/simulated OOM/);
+    expect(litRes.gtaoStrength).toBe(0);
+    expect(litRes.bindGroup).toBe(litRes.fallbackBindGroup);
+    const nonFallback = createdTextures.filter((t) => t.label !== 'ambient fallback packed');
+    expect(nonFallback.length).toBeGreaterThan(0);
+    expect(nonFallback.every((t) => t.destroyed)).toBe(true);
+
+    pass.destroy();
+    expect(litRes.destroyed).toBe(true);
   });
 });

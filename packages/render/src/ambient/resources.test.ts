@@ -130,4 +130,14 @@ describe('AmbientResources lifecycle', () => {
 
     res.release();
   });
+
+  it('destroys #paramsBuf on constructor texture allocation failure without leaking (#802)', () => {
+    const { device, counts } = makeMockDevice();
+    (device as unknown as { createTexture: () => never }).createTexture = () => {
+      throw new Error('simulated texture OOM');
+    };
+    expect(() => AmbientResources.acquire(device)).toThrow(/simulated texture OOM/);
+    expect(counts.buffersCreated).toBe(1);
+    expect(counts.buffersDestroyed).toBe(1);
+  });
 });
