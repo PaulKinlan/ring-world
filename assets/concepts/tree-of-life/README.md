@@ -9,6 +9,7 @@ regenerated. Pick any species to see it alive beside a 1.8 m person for scale.
   load from Google Fonts and fall back to system fonts offline.
 - **Made by:** Claude (Opus 5.5), 2026-12-08, written by hand. No external assets.
 - **Stills:** `stills/` holds frames rendered from the sketch with headless Chromium.
+- **Published:** as an artifact, https://claude.ai/artifact/Dy1oDcTxVKs8sszQVAUX7i
 
 ## What it shows
 
