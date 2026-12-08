@@ -18,6 +18,7 @@ const gpuCheck: GpuCheckSpec = {
     'render.frame': 2,
     'gpu.sky': 1.5,
     'gpu.terrain': 4,
+    'gpu.atmosphere': 1,
   },
   screenshots: presets.flatMap((c) => [
     {
