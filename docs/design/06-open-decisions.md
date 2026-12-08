@@ -82,4 +82,4 @@ Highest impact first:
 - **30 accessibility:** AC1 target standard.
 - **31 onboarding:** O1 opening (decided: straight onto the ground), O3 hints on shared links.
 - **32 telemetry privacy:** TP1 ring names, TP2 country, TP3 default (decided: on, with notice and off switch).
-- **35 water:** WA1 how rivers are generated, WA2 how water moves when players dig, WA3 damming and diverting rivers, WA4 return works and rim cascades, WA5 river levels and weather.
+- **35 water:** WA1 rivers (decided: rivers first), WA2 player-changed water (decided: shared fill, local splash), WA3 dams (decided: not at first, regional later), WA4 (decided: visible rim cascades), WA5 river levels and weather.

@@ -1,6 +1,6 @@
 # 35. Water: rivers, lakes, seas and water that moves
 
-Status: **proposal for Paul to edit.** Choices WA1 to WA5 are open. This section expands
+Status: **proposal for Paul to edit.** WA1 to WA4 are decided; WA5 is open. This section expands
 the water part of 23. Weather (rain, evaporation) stays in 23. How water is drawn is
 coordinated with the rendering sections from the graphics work (33 and 34).
 
@@ -235,30 +235,13 @@ None of this is in M1, which only has a sea level. Tasks come after M1 is review
 
 ## Open choices
 
-**WA1. How rivers are generated.**
-- (a) **Rivers first, terrain carved to fit.** *Recommended:* water always flows
-  downhill, it is seamless by construction, and it is fast.
-- (b) Terrain first, rivers traced over it per province: can look more natural, but pits
-  and odd lakes need fixing up, and it costs more to generate.
+**WA1: decided.** Rivers first, terrain carved to fit (decision `2026-12-08-rivers-first`).
 
-**WA2. How water moves when players dig.**
-- (a) **Deterministic fill, cosmetic splash.** *Recommended:* the same for everyone,
-  saved, cheap; still looks alive near you.
-- (b) Full local fluid simulation, shared: the richest, but slow and hard to keep the
-  same on every machine.
-- (c) Instant fill with no animation: simplest, looks wrong.
+**WA2: decided.** Deterministic shared fill, cosmetic local splash (decision `2026-12-08-water-shared-fill-local-splash`).
 
-**WA3. Can players dam or divert generated rivers?**
-- (a) **Not at first: dug channels fill from rivers, rivers keep their course.**
-  *Recommended*, with (b) later.
-- (b) Yes, within a region: a dam makes a reservoir and dries the river below it.
-- (c) Yes, with effects all the way downstream.
+**WA3: decided.** Not at first; regional dams later (decision `2026-12-08-no-river-damming-yet`).
 
-**WA4. Return works and rim cascades.**
-- (a) **Yes: pumps return silt and water through the rim walls as huge cascades, failing
-  on some rings.** *Recommended:* solves a real ring problem, and gives landmarks and lore.
-- (b) Hidden: return works exist only under the floor.
-- (c) Ignore the problem.
+**WA4: decided.** Yes, visible rim cascades (decision `2026-12-08-rim-cascades`).
 
 **WA5. Do river levels change with the weather?** Recommended: not at first (steady
 rivers); later, levels rise after storms as a function of time like weather (W1).

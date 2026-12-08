@@ -1,6 +1,6 @@
 # Can players dam or divert generated rivers?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-no-river-damming-yet.md)
 - Asked: 2026-12-08 by Claude (Opus 5.5), for design section 35-water (WA3)
 - Blocks: nothing yet (water is after M1)
 
