@@ -759,10 +759,35 @@ fn main() {
     );
     expect(disoccluded[0] - bg[0]).toBeGreaterThan((unoccluded[0] - bg[0]) * 0.9);
 
-    // 8. Hero tier switch, setRing, vacuum pass-through, coverage = 0 pass-through, and CPU encode budget.
+    // 8. Hero <-> laptop quality toggle while an earlier pass on the same CommandEncoder binds
+    //    the previous frame's CloudShadowResources (regression guard for deferred texture retirement).
+    const toggleEnc = device.createCommandEncoder();
+    const preProbe = toggleEnc.beginComputePass();
+    preProbe.setPipeline(probePipe);
+    preProbe.setBindGroup(0, CloudShadowResources.for(device).bindGroup);
+    preProbe.setBindGroup(1, probeBg);
+    preProbe.dispatchWorkgroups(1);
+    preProbe.end();
+    ctx.quality = 'high';
+    ctx.encoder = toggleEnc;
+    pass.encode(ctx);
+    device.queue.submit([toggleEnc.finish()]);
+
+    const toggleBackEnc = device.createCommandEncoder();
+    const preProbe2 = toggleBackEnc.beginComputePass();
+    preProbe2.setPipeline(probePipe);
+    preProbe2.setBindGroup(0, CloudShadowResources.for(device).bindGroup);
+    preProbe2.setBindGroup(1, probeBg);
+    preProbe2.dispatchWorkgroups(1);
+    preProbe2.end();
+    ctx.quality = 'low';
+    ctx.encoder = toggleBackEnc;
+    pass.encode(ctx);
+    device.queue.submit([toggleBackEnc.finish()]);
+
+    // Hero tier steady-state CPU encode time (real budget: 3 ms whole-frame renderCpu; CI limit 10x).
     ctx.quality = 'high';
     renderOne(18, [0, W, 0, 0], [0, 0]);
-    // Measure steady-state CPU encode time (real budget: 3 ms whole-frame renderCpu; CI limit 10x).
     const encodeSamples: number[] = [];
     for (let f = 19; f < 27; f++) {
       renderOne(f, [0, W, 0, 0], [0, 0]);

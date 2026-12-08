@@ -115,3 +115,107 @@ against a local mirror, and the pull request stays draft until they land.
   `node tools/bench/gpu-checks/render-clouds.ts --headless` under the Mac GPU lock,
   inspect screenshots and the 20 s moving-weather capture, record real-GPU numbers, and
   hold PR #366 draft until `#154`, `#157`, and `#403` land.
+
+## Real-GPU verification (`apple metal-3`, Chromium `159.0.8154.6`, headless)
+
+### Round 1 (before fixes)
+- Fixed one WGSL parse error in `CLOUD_REPROJECT_WGSL` (`select()` does not accept
+  `mat4x4<f32>`; switched to conditional branch on `cu.temporal.z > 0.5`).
+- `src/clouds/pass.browser.test.ts`: **2/2 PASS** (`1.42 s`, GPU shadow map vs 256-step
+  GPU march `shadowRelErr = 0.15%`, median CPU encode `0.005 ms`, 0 validation errors).
+- `node tools/bench/gpu-checks/render-clouds.ts --headless` exposed two issues:
+  1. **Real WebGPU validation bug on quality toggle:** `CloudShadowMap.#ensure` destroyed
+     the replaced `256²`/`128²` shadow texture synchronously during `encode()`, while an
+     earlier pass in the same `CommandEncoder` (the workbench ground-shadow preview at
+     order 210) still referenced the prior frame's `CloudShadowResources` bind group.
+  2. **Grazing-horizon bilateral stair-stepping** (visible in round-1 shots `01`, `03`,
+     `05`, `06`): keying the full-res bilateral upsample on the curved cloud-shell exit
+     `seg.y` rejected vertical bilinear interpolation across unobstructed open-sky rows
+     near the horizon where `seg.y` climbs steeply from ~28 km to 70 km, dropping back
+     to 4×4 nearest-neighbor lookup.
+- Round-1 raw 60 Hz rAF `gpu.clouds` (no `tonemap` column yet, 159 weather updates / 5 s):
+  - laptop `1440×810` (`360×203`, `128²` shadow): `1.052 / 2.849 ms` p50/p95 (max `3.518`)
+  - laptop `1920×1080` (`480×270`, `128²` shadow): `1.644 / 3.204 ms` p50/p95 (max `4.619`)
+  - hero `1920×1080` (`480×270`, `256²` shadow): `2.886 / 5.016 ms` p50/p95 (max `5.620`)
+  - hero `2560×1440` (`640×360`, `256²` shadow): `3.294 / 4.023 ms` p50/p95 (max `7.298`)
+
+### Round-2 fixes and optimizations
+- `packages/render/src/clouds/shadowmap.ts`: 2-frame deferred texture retirement
+  (`#retireNow` / `#retirePrev` flushed on subsequent `encode()` and drained in
+  `destroy()`). Added a same-encoder `high -> low` / `low -> high` regression assertion
+  binding `CloudShadowResources.for(device).bindGroup` before `pass.encode(ctx)` in
+  `packages/render/src/clouds/pass.browser.test.ts`.
+- `packages/render/src/clouds/pass.ts`:
+  - Packed opaque depth limit `tLimitKm` through `rawDepth.w -> histDepth.y` so the
+    composite bilateral upsample keys on real opaque occlusion boundaries (not shell exit
+    `seg.y`), added a 1-tap hardware bilinear sky fast path when all 4 neighbors are open
+    sky (discarding clear sky `a >= 0.9995`), and early-discarded opaque pixels strictly
+    closer than `max(0, baseM - h0)`.
+  - Hoisted loop-invariant 3-octave two-lobe HG phase weights (`ph0`, `ph1`, `ph2`) and
+    solar transmittance endpoints (`sunRadBase`, `sunRadTop`) out of the march loop.
+  - Replaced per-step `sqrt`/division in `cloudHeightAboveFloor` inside the march and
+    light loops with parabolic `fastHeightAboveFloor` using CPU-computed
+    `invTwoR = 1 / (2 * (R - h0))` (exact `cloudShellSegment` intersection retained).
+  - Reused local weather sample inside the light-march loop, exited the light loop once
+    rising past `effTopM`, skipped sub-pixel `32³` detail fetches beyond 26 km (view) and
+    14 km (light), ended rays at `T < 0.02`, and added loop-free stride-2 (empty shape) /
+    stride-4 (empty weather on hero) empty-space skipping with full rewind on hit.
+  - Skipped the 3×3 neighborhood variance clamp in `CLOUD_REPROJECT_WGSL` on clear-sky
+    texels (`raw.a >= 0.9995 && hist.a >= 0.9995`).
+  - Lifted shadowed cumulus base ambient slightly (`heightAo = 0.50 + 0.50 * hf`).
+- `packages/render/src/clouds/noise.ts` & `wgsl-common.ts`: reduced rolling weather map
+  from `256²` to `128²` (`1.25 km/texel` over `160 km`, update epsilon `8 m`, reducing
+  dispatches from 159 to 46 per 5 s window at `12×` wind), tuned shape Worley octave
+  weights to `0.50 / 0.32 / 0.18`, and tightened `DETAIL_PERIOD_M` from `1520 m` to
+  `1100 m`.
+- `tools/bench/gpu-checks/render-clouds.ts`: added `gpu.tonemap p50` reference column
+  for Apple Metal 3 60 Hz DVFS context and aligned caveat text to `wind 12×`.
+
+### Round 2 results (`docs/log/gpu/2026-12-08-render-clouds.md`)
+- CPU checks: `biome check` 12/12 (0 err/warn), `@arcward/render` + `@arcward/tool-bench`
+  `tsc --noEmit`, `node tools/check/src/cli.ts`, Vitest Node `src/clouds` 2/2 (20/20),
+  `tools/bench/src/` 5/5 (18/18) — all PASS.
+- `src/clouds/pass.browser.test.ts`: **2/2 PASS** (`701 ms`, `shadowRelErr = 0.16%`,
+  median CPU encode `0.005 ms`, 0 validation errors, quality-toggle regression passes).
+- `node tools/bench/gpu-checks/render-clouds.ts --headless`: **exit 0, 0 errors**,
+  steady-state last-frame CPU encode `0.020 ms`, `60.0–60.1 fps` across all 4 rows.
+- Raw 60 Hz rAF `gpu.clouds` timestamps (reported verbatim; **OVER** raw budget caps
+  alongside heavily downclocked single-tap `gpu.tonemap` under Metal 3 60 Hz DVFS,
+  consistent with `#295` / `#361` / `#409`; not scaled or adjusted):
+
+  | Tier | Quarter | Shadow | n | p50 ms | p95 ms | max ms | Budget ms | Status | tonemap p50 |
+  | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+  | laptop (`1440×810`, 75% 1080p) | `360×203` | `128²` | 75 | 2.530 | 2.919 | 3.750 | 0.90 | OVER | 1.957 |
+  | laptop (`1920×1080`, 100% 1080p) | `480×270` | `128²` | 73 | 2.194 | 4.506 | 5.700 | 0.90 | OVER | 1.734 |
+  | hero (`1920×1080`, 75% 1440p) | `480×270` | `256²` | 72 | 3.862 | 7.226 | 7.633 | 1.40 | OVER | 2.904 |
+  | hero (`2560×1440`, 100% 1440p) | `640×360` | `256²` | 74 | 4.514 | 8.988 | 9.750 | 1.40 | OVER | 3.335 |
+
+  Note `1920×1080` laptop measured lower raw ms (`2.194`) than `1440×810` (`2.530`) while
+  `gpu.clouds / gpu.tonemap` p50 remained `1.27×–1.35×` across all four configurations.
+- **Visual inspection of all 7 round-2 JPGs + 20 s WebM**
+  (`docs/log/gpu/2026-12-08-render-clouds/`):
+  - `01-high-day-noon.jpg`, `03-high-day-shadow-map.jpg`, `06-overcast-deck.jpg`,
+    `07-great-ring-noon.jpg`: grazing-horizon 4×4 stair-stepping from round 1 is
+    completely gone; distant cumulus layers blend smoothly into the horizon haze beneath
+    and in front of the ring arch (including on the great ring at `R = 9.6e11 m`).
+  - `02-high-day-off.jpg`: clean clouds-off baseline.
+  - `03-high-day-shadow-map.jpg`: bottom-left transmittance inset matches the soft moving
+    cumulus shadows cast across the valley floor via `cloudShadowAtWgsl(1)`.
+  - `04-first-light-trees.jpg`: low-sun warm cream/amber lighting on cumulus with crisp,
+    halo-free near conifer silhouettes (`95–145 m`) in front of clouds.
+  - `05-into-star-silver.jpg`: glowing forward-scattering silver rims toward the low star;
+    minor quarter-resolution (`320×180` -> `1280×720`) softness remains on the closest
+    high-contrast lobe outline as expected at `cloudScale = 0.25`.
+  - `clouds-weather-20s.webm` (`1280×720`, wind `18×`, `1200` frames, `240` weather
+    updates, 0 errors): overhead deck drifts cleanly across 21 s revealing the arch behind
+    it while matching ground shadows glide synchronously across the sunlit hills; zero
+    flicker, zero ghost trails, and zero bleeding onto the 5 foreground conifers.
+
+### Remaining before marking PR #366 ready
+- Wait for upstream PRs to land: `#154` (`render-atmosphere-hifi`, PR #303), `#157`
+  (`render-taa`, PR #346), `#152` (`render-hifi-integration`, PR #368), and `#403`
+  (`tools/bench/visual/visual.test.ts`, PR #410).
+- Merge green `origin/main`, swap stand-in `SKY_ATMOS_WGSL` haze/skylight hooks to `#154`,
+  verify live `frame.prevViewProj` and `ref-first-light` capture (clouds in front of
+  distant mountains and behind real near trees), re-measure `gpu.clouds` in the full frame
+  (under steady GPU load / tracking raw DVFS parity), and run full `pnpm check`.

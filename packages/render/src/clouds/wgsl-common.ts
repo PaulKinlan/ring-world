@@ -31,8 +31,8 @@ import {
 export const WEATHER_PERIOD_M = 224_000;
 /** Horizontal repeat period (metres) of the 128^3 shape noise tile (4 base cycles -> 2.2 km billows). */
 export const SHAPE_PERIOD_M = 8_800;
-/** Repeat period (metres) of the 32^3 detail noise tile (4 base cycles -> 380 m edge erosion). */
-export const DETAIL_PERIOD_M = 1_520;
+/** Repeat period (metres) of the 32^3 detail noise tile (4 base cycles -> 275 m edge erosion). */
+export const DETAIL_PERIOD_M = 1_100;
 /** Default stand-in horizontal wind velocity (m/s along +s, +u) when frame.wind is still. */
 export const DEFAULT_WIND_MPS: readonly [number, number] = [10, 3];
 /** Default weather map side span around the camera (metres; exceeds 2 * CLOUD_MAX_DISTANCE_M). */

@@ -295,7 +295,7 @@ try {
   );
   log(`- Platform: ${process.platform} ${process.arch}`);
   log(
-    '- Scene caveat: measured on standalone `workbench/clouds.html` (`SkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmospherePass` + `CloudsPass`) using `ref-high-day` framing and moving weather (wind 10× so weather map updates run continuously); `render-atmosphere-hifi` (#154), `render-taa` (#157), and `render-hifi-integration` (#152) are not yet merged onto `main`.',
+    '- Scene caveat: measured on standalone `workbench/clouds.html` (`SkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmospherePass` + `CloudsPass`) using `ref-high-day` framing and moving weather (wind 12× during tier timings so weather map updates run continuously); `render-atmosphere-hifi` (#154), `render-taa` (#157), and `render-hifi-integration` (#152) are not yet merged onto `main`.',
   );
   log('');
 
@@ -327,9 +327,9 @@ try {
   log('## Pass GPU time on `ref-high-day` (moving weather active)');
   log('');
   log(
-    '| Tier | Quarter | Shadow | Samples | p50 ms | p95 ms | max ms | Budget ms | Status | Weather updates | FPS |',
+    '| Tier | Quarter | Shadow | Samples | p50 ms | p95 ms | max ms | Budget ms | Status | Weather updates | FPS | tonemap p50 |',
   );
-  log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |');
+  log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |');
   for (const tier of TIERS) {
     await page.setViewportSize({ width: tier.width, height: tier.height });
     await page.evaluate(
@@ -355,15 +355,17 @@ try {
     const fps = ((s1.frames - s0.frames) * 1000) / Math.max(1, Date.now() - t0);
     const wDelta = s1.clouds.weatherUpdates - s0.clouds.weatherUpdates;
     const h = s1.hists['gpu.clouds'];
+    const tm = s1.hists['gpu.tonemap'];
+    const tmStr = tm && !sw ? tm.p50.toFixed(3) : 'n/a';
     if (sw || !h) {
       log(
-        `| ${tier.label} | ${s1.clouds.quarterWidth}×${s1.clouds.quarterHeight} | ${s1.clouds.shadowMapSize}² | ${h?.count ?? 0} | n/a | n/a | n/a | ${tier.budgetMs.toFixed(2)} | ${sw ? 'software' : 'no timestamps'} | ${wDelta} | ${fps.toFixed(1)} |`,
+        `| ${tier.label} | ${s1.clouds.quarterWidth}×${s1.clouds.quarterHeight} | ${s1.clouds.shadowMapSize}² | ${h?.count ?? 0} | n/a | n/a | n/a | ${tier.budgetMs.toFixed(2)} | ${sw ? 'software' : 'no timestamps'} | ${wDelta} | ${fps.toFixed(1)} | ${tmStr} |`,
       );
     } else {
       const pass = h.p95 <= tier.budgetMs;
       if (!pass) anyOverBudget = true;
       log(
-        `| ${tier.label} | ${s1.clouds.quarterWidth}×${s1.clouds.quarterHeight} | ${s1.clouds.shadowMapSize}² | ${h.count} | ${h.p50.toFixed(3)} | ${h.p95.toFixed(3)} | ${h.max.toFixed(3)} | ${tier.budgetMs.toFixed(2)} | ${pass ? 'PASS' : 'OVER'} | ${wDelta} | ${fps.toFixed(1)} |`,
+        `| ${tier.label} | ${s1.clouds.quarterWidth}×${s1.clouds.quarterHeight} | ${s1.clouds.shadowMapSize}² | ${h.count} | ${h.p50.toFixed(3)} | ${h.p95.toFixed(3)} | ${h.max.toFixed(3)} | ${tier.budgetMs.toFixed(2)} | ${pass ? 'PASS' : 'OVER'} | ${wDelta} | ${fps.toFixed(1)} | ${tmStr} |`,
       );
     }
     if (s1.errors.length > 0) anyError = true;

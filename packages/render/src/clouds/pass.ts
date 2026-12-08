@@ -71,11 +71,11 @@ struct CloudPassUniforms {
   sizes: vec4<f32>,
   // x: invFullW, y: invFullH, z: invQW, w: invQH
   invSizes: vec4<f32>,
-  // xyz: tintRGB, w: reserved
+  // xyz: tintRGB, w: invTwoR = 1 / (2 * (R - h0)) for fast parabolic height inside 70 km
   atmosTint: vec4<f32>,
   // x: historyFrames, y: historyReset (1/0), z: useFallbackPrevVp (1/0), w: jitterFrame (0..63)
   temporal: vec4<f32>,
-  // x: shadowOverlay (1/0), y: detailStrength (1/0), z: jitterEnabled (1/0), w: reserved
+  // x: shadowOverlay (1/0), y: detailStrength (1/0), z: jitterEnabled (1/0), w: minDistBaseM
   controls: vec4<f32>,
 };
 `;
@@ -89,7 +89,7 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 override CLOUD_STEPS: i32 = 32;
 override CLOUD_LIGHT_STEPS: i32 = 3;
 override CLOUD_DETAIL_LIGHT_STEPS: i32 = 1;
-override CLOUD_ALLOW_SKIP: bool = false;
+override CLOUD_MAX_EMPTY_STRIDE: i32 = 2;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> cu: CloudPassUniforms;
@@ -105,8 +105,7 @@ override CLOUD_ALLOW_SKIP: bool = false;
 // Interleaved gradient noise + golden-ratio frame sequence (low-discrepancy blue-like offset).
 fn cloudStepJitter(px: vec2<u32>, frameSlot: f32) -> f32 {
   let p = vec2<f32>(px) + vec2<f32>(frameSlot * 5.588238, frameSlot * 5.588238);
-  let n = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-  return n;
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
 fn unjitteredNearRay(uv: vec2<f32>) -> vec3<f32> {
@@ -117,31 +116,22 @@ fn unjitteredNearRay(uv: vec2<f32>) -> vec3<f32> {
   return clip1.xyz / clip1.w;
 }
 
-struct CoarseSample {
-  density: f32,
-  hf: f32,
-  densityScale: f32,
-};
+// Fast parabolic ring height inside CLOUD_MAX_DISTANCE_M (<= 3 m error even at R = 1e6 m).
+fn fastHeightAboveFloor(px: f32, pz: f32, h0: f32, invTwoR: f32) -> f32 {
+  return h0 + pz - (px * px) * invTwoR;
+}
 
-fn sampleCloudCoarse(p: vec3<f32>, heightM: f32) -> CoarseSample {
-  let baseM = cu.layer.x;
-  let thickness = cu.layer.y - baseM;
-  if (heightM <= baseM || heightM >= cu.layer.y || thickness <= 0.0) {
-    return CoarseSample(0.0, 0.0, 0.0);
-  }
-  let wUv = clamp(
-    vec2<f32>(0.5) + (p.xy - cu.weather.xy) * cu.weather.z,
-    vec2<f32>(0.0),
-    vec2<f32>(1.0),
-  );
-  let weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
-  if (weather.x < 0.01) {
-    return CoarseSample(0.0, 0.0, 0.0);
-  }
-  let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), cu.weather.w);
-  let hf = (heightM - baseM) / max(thickness * typeScale, 1.0);
+fn sampleDensityWithWeather(
+  p: vec3<f32>,
+  heightM: f32,
+  cov: f32,
+  invEffThick: f32,
+  densityScale: f32,
+  useDetail: bool,
+) -> f32 {
+  let hf = (heightM - cu.layer.x) * invEffThick;
   if (hf <= 0.0 || hf >= 1.0) {
-    return CoarseSample(0.0, 0.0, 0.0);
+    return 0.0;
   }
   let sUv = vec3<f32>(
     p.x * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.x,
@@ -149,22 +139,20 @@ fn sampleCloudCoarse(p: vec3<f32>, heightM: f32) -> CoarseSample {
     heightM * CLOUD_SHAPE_INV_PERIOD,
   );
   let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-  let d = cloudCoverageRemap(shapeVal * cloudHeightProfile(hf, weather.x), weather.x);
-  return CoarseSample(d, hf, weather.z);
-}
-
-fn erodeDetail(p: vec3<f32>, heightM: f32, coarse: CoarseSample) -> f32 {
-  var d = coarse.density;
-  if (cu.controls.y > 0.5) {
+  var d = cloudCoverageRemap(shapeVal * cloudHeightProfile(hf, cov), cov);
+  if (d <= 0.0) {
+    return 0.0;
+  }
+  if (useDetail) {
     let dUv = vec3<f32>(
       p.x * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.z,
       p.y * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.w,
       heightM * CLOUD_DETAIL_INV_PERIOD,
     );
     let dn = textureSampleLevel(detailTex, repeatSampler, dUv, 0.0).x;
-    d = cloudErode(d, dn, coarse.hf);
+    d = cloudErode(d, dn, hf);
   }
-  return d * cu.layer.w * coarse.densityScale;
+  return d * cu.layer.w * densityScale;
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -198,9 +186,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     min(nearLen / max(minDepth, 1e-30), CLOUD_MAX_DISTANCE_M),
     minDepth > 0.0,
   );
+  let limKm = tLimit * 0.001;
 
   let h0 = cu.shell0.x;
   let R = cu.shell0.y;
+  let invTwoR = cu.atmosTint.w;
   let seg = cloudShellSegment(
     dir.x,
     dir.z,
@@ -214,16 +204,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     tLimit,
   );
   if (seg.y <= seg.x || cu.layer.z <= 0.0 || cu.layer.w <= 0.0) {
-    let limKm = tLimit * 0.001;
     textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
-    textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(limKm, limKm, 0.0, 0.0));
+    textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(limKm, limKm, 0.0, limKm));
     return;
   }
 
+  let baseM = cu.layer.x;
+  let topM = cu.layer.y;
+  let thickness = topM - baseM;
   let t0 = seg.x;
   let t1 = seg.y;
   let dt = (t1 - t0) / f32(CLOUD_STEPS);
   let jit = select(0.5, cloudStepJitter(gid.xy, cu.temporal.w), cu.controls.z > 0.5);
+  let detailAllowed = cu.controls.y > 0.5;
 
   let sunLen = length(frame.sunDir.xyz);
   let sunDir = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / sunLen, sunLen > 1e-6);
@@ -236,12 +229,40 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let mu = dot(dir, sunDir);
   let powderTermBase = smoothstep(0.15, 0.85, mu);
 
+  // Hoist loop-invariant solar transmittance endpoints and 3-octave HG phase weights.
+  let invSunElev = 1.0 / max(sunElev, 0.045);
+  let sunExt = vec3<f32>(0.16, 0.40, 0.82) * tauV;
+  let airBase = clamp(1.0 - baseM * cu.shell1.z, 0.05, 1.0);
+  let airTop = clamp(1.0 - topM * cu.shell1.z, 0.05, 1.0);
+  let sunRadBase = frame.sunColor.rgb * exp(-min(airBase * invSunElev, 14.0) * sunExt) * (sunDay * 16.0);
+  let sunRadTop = frame.sunColor.rgb * exp(-min(airTop * invSunElev, 14.0) * sunExt) * (sunDay * 16.0);
+
+  let ph0 = mix(
+    cloudHenyeyGreenstein(mu, CLOUD_PHASE_FORWARD_G),
+    cloudHenyeyGreenstein(mu, CLOUD_PHASE_BACK_G),
+    CLOUD_PHASE_BACK_SHARE,
+  );
+  let mu1 = mu * CLOUD_MS_ECCENTRICITY;
+  let ph1 = CLOUD_MS_ENERGY * mix(
+    cloudHenyeyGreenstein(mu1, CLOUD_PHASE_FORWARD_G),
+    cloudHenyeyGreenstein(mu1, CLOUD_PHASE_BACK_G),
+    CLOUD_PHASE_BACK_SHARE,
+  );
+  let mu2 = mu1 * CLOUD_MS_ECCENTRICITY;
+  let ph2 = (CLOUD_MS_ENERGY * CLOUD_MS_ENERGY) * mix(
+    cloudHenyeyGreenstein(mu2, CLOUD_PHASE_FORWARD_G),
+    cloudHenyeyGreenstein(mu2, CLOUD_PHASE_BACK_G),
+    CLOUD_PHASE_BACK_SHARE,
+  );
+  let msExt1 = CLOUD_MS_EXTINCTION;
+  let msExt2 = CLOUD_MS_EXTINCTION * CLOUD_MS_EXTINCTION;
+
   let tintRGB = cu.atmosTint.xyz;
   let zenithTint = tintRGB * vec3<f32>(0.78, 0.86, 0.94);
   let horizTint = mix(vec3<f32>(0.72, 0.82, 0.96), tintRGB, 0.25);
   let warmAmb = mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.72, 0.48), warmth * 0.65);
-  let skyTop = mix(zenithTint, horizTint, 0.45) * frame.sunColor.rgb * warmAmb * (skyLight * 0.95);
-  let groundBounce = mix(vec3<f32>(0.11, 0.15, 0.22), horizTint * 0.26, 0.42) * frame.sunColor.rgb * warmAmb * (skyLight * 0.65);
+  let skyTop = mix(zenithTint, horizTint, 0.48) * frame.sunColor.rgb * warmAmb * (skyLight * 1.02);
+  let groundBounce = mix(vec3<f32>(0.15, 0.19, 0.27), horizTint * 0.30, 0.45) * frame.sunColor.rgb * warmAmb * (skyLight * 0.72);
   let nightFill = tintRGB * vec3<f32>(0.012, 0.016, 0.024);
 
   var T: f32 = 1.0;
@@ -250,6 +271,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var wAcc: f32 = 0.0;
   var i: i32 = 0;
   var emptyRun: i32 = 0;
+  var prevStride: i32 = 1;
 
   loop {
     if (i >= CLOUD_STEPS) {
@@ -257,48 +279,101 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let t = t0 + (f32(i) + jit) * dt;
     let p = dir * t;
-    let heightM = cloudHeightAboveFloor(p.x, p.z, h0, R);
-    let coarse = sampleCloudCoarse(p, heightM);
-    let distFade = 1.0 - smoothstep(CLOUD_MAX_DISTANCE_M * 0.6, CLOUD_MAX_DISTANCE_M, t);
-    if (coarse.density * distFade > 0.002) {
-      if (CLOUD_ALLOW_SKIP && emptyRun > 4 && i > 0) {
-        i = i - 1;
+    let heightM = fastHeightAboveFloor(p.x, p.z, h0, invTwoR);
+    var hitCoarse = false;
+    var cov: f32 = 0.0;
+    var invEffThick: f32 = 0.0;
+    var hf: f32 = 0.0;
+    var densityScale: f32 = 1.0;
+    var coarseD: f32 = 0.0;
+    var noWeather = false;
+
+    if (heightM > baseM && heightM < topM) {
+      let wUv = clamp(
+        vec2<f32>(0.5) + (p.xy - cu.weather.xy) * cu.weather.z,
+        vec2<f32>(0.0),
+        vec2<f32>(1.0),
+      );
+      let weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
+      cov = weather.x;
+      if (cov < 0.01) {
+        noWeather = true;
+      } else {
+        let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), cu.weather.w);
+        invEffThick = 1.0 / max(thickness * typeScale, 1.0);
+        hf = (heightM - baseM) * invEffThick;
+        if (hf > 0.0 && hf < 1.0) {
+          let sUv = vec3<f32>(
+            p.x * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.x,
+            p.y * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.y,
+            heightM * CLOUD_SHAPE_INV_PERIOD,
+          );
+          let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
+          coarseD = cloudCoverageRemap(shapeVal * cloudHeightProfile(hf, cov), cov);
+          densityScale = weather.z;
+          hitCoarse = coarseD > 0.002;
+        }
+      }
+    }
+
+    if (hitCoarse) {
+      if (prevStride > 1) {
+        // Rewind to the first skipped step; emptyRun resets to 0 (< 4), guaranteeing progress.
+        i = max(0, i - (prevStride - 1));
+        prevStride = 1;
         emptyRun = 0;
         continue;
       }
       emptyRun = 0;
-      let dens = erodeDetail(p, heightM, coarse) * distFade;
+      prevStride = 1;
+      let distFade = 1.0 - smoothstep(CLOUD_MAX_DISTANCE_M * 0.48, CLOUD_MAX_DISTANCE_M * 0.96, t);
+      var d = coarseD;
+      // Skip 32^3 detail erosion once voxels shrink below quarter-res pixel footprint.
+      if (detailAllowed && t < 26000.0) {
+        let dUv = vec3<f32>(
+          p.x * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.z,
+          p.y * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.w,
+          heightM * CLOUD_DETAIL_INV_PERIOD,
+        );
+        let dn = textureSampleLevel(detailTex, repeatSampler, dUv, 0.0).x;
+        d = cloudErode(d, dn, hf);
+      }
+      let dens = d * cu.layer.w * densityScale * distFade;
       if (dens > 0.002) {
         var od: f32 = 0.0;
         if (sunDay > 1e-4) {
           var ls: f32 = CLOUD_LIGHT_STEP_M;
           var lt: f32 = 0.0;
+          let effTopM = baseM + 1.0 / invEffThick;
+          let detailInLight = detailAllowed && t < 14000.0;
           for (var k: i32 = 0; k < CLOUD_LIGHT_STEPS; k = k + 1) {
             lt = lt + ls;
             let lp = p + sunDir * lt;
-            let lh = cloudHeightAboveFloor(lp.x, lp.z, h0, R);
-            let lc = sampleCloudCoarse(lp, lh);
-            if (lc.density > 0.002) {
-              let ld = select(
-                lc.density * cu.layer.w * lc.densityScale,
-                erodeDetail(lp, lh, lc),
-                k < CLOUD_DETAIL_LIGHT_STEPS,
-              );
-              od = od + ld * ls;
+            let lh = fastHeightAboveFloor(lp.x, lp.z, h0, invTwoR);
+            if (lh >= effTopM && sunElev >= 0.0) {
+              break;
+            }
+            if (lh > baseM) {
+              od = od + sampleDensityWithWeather(
+                lp,
+                lh,
+                cov,
+                invEffThick,
+                densityScale,
+                detailInLight && k < CLOUD_DETAIL_LIGHT_STEPS,
+              ) * ls;
             }
             ls = ls * CLOUD_LIGHT_STEP_GROWTH;
           }
         }
-        let airAbove = clamp(1.0 - heightM * cu.shell1.z, 0.05, 1.0);
-        let sunAirmass = min(airAbove / max(sunElev, 0.045), 14.0);
-        let sunAtten = exp(-sunAirmass * tauV * vec3<f32>(0.16, 0.40, 0.82));
-        let sunRad = frame.sunColor.rgb * sunAtten * sunDay;
-        let ms = cloudStarLightEnergy(od, mu);
+        let sOd = CLOUD_SIGMA_PER_M * od;
+        let ms = ph0 * exp(-sOd) + ph1 * exp(-sOd * msExt1) + ph2 * exp(-sOd * msExt2);
         let powder = 1.0 - exp(-dens * CLOUD_SIGMA_PER_M * CLOUD_POWDER_M);
         let powderTerm = mix(mix(1.0, powder, 0.55), 1.0, powderTermBase);
-        let heightAo = 0.42 + 0.58 * coarse.hf;
-        let amb = mix(groundBounce, skyTop, 0.25 + 0.75 * coarse.hf) * heightAo + nightFill;
-        let Ls = sunRad * (ms * powderTerm * 16.0) + amb;
+        let heightAo = 0.50 + 0.50 * hf;
+        let amb = mix(groundBounce, skyTop, 0.25 + 0.75 * hf) * heightAo + nightFill;
+        let sunRad = mix(sunRadBase, sunRadTop, hf);
+        let Ls = sunRad * (ms * powderTerm) + amb;
 
         let segT = exp(-dens * CLOUD_SIGMA_PER_M * dt);
         let w = T * (1.0 - segT);
@@ -306,15 +381,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         dAcc = dAcc + t * w;
         wAcc = wAcc + w;
         T = T * segT;
-        if (T < 0.01) {
+        if (T < 0.02) {
           T = 0.0;
           break;
         }
       }
+      i = i + 1;
     } else {
       emptyRun = emptyRun + 1;
+      var stride: i32 = 1;
+      if (emptyRun >= 4) {
+        stride = select(2, CLOUD_MAX_EMPTY_STRIDE, noWeather);
+      }
+      prevStride = stride;
+      i = i + stride;
     }
-    i = i + select(1, 2, CLOUD_ALLOW_SKIP && emptyRun > 4);
   }
 
   let reprojDistM = select(0.5 * (t0 + t1), dAcc / wAcc, wAcc > 1e-4);
@@ -328,7 +409,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(outL, T));
-  textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(t1 * 0.001, reprojDistM * 0.001, 1.0, 0.0));
+  // x: marchEndKm (for disocclusion), y: reprojDistKm, z: hasSegment, w: opaque tLimitKm
+  textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(t1 * 0.001, reprojDistM * 0.001, 1.0, limKm));
 }
 `;
 
@@ -360,14 +442,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rawD = textureLoad(rawDepthTex, coord, 0);
   if (rawD.z < 0.5) {
     textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
-    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.y, 0.0, 0.0));
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 0.0, 0.0));
     return;
   }
 
   let maxFrames = max(cu.temporal.x, 1.0);
   if (cu.temporal.y > 0.5 || maxFrames <= 1.0) {
     textureStore(outColor, coord, rawC);
-    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.y, 1.0, 1.0));
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return;
   }
 
@@ -378,11 +460,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let reprojM = rawD.y * 1000.0;
   let marchEndNowM = rawD.x * 1000.0;
 
-  let prevVp = select(frame.prevViewProj, cu.fallbackPrevViewProj, cu.temporal.z > 0.5);
-  let prevClip = prevVp * vec4<f32>(dir * reprojM, 1.0);
+  let reprojPos = vec4<f32>(dir * reprojM, 1.0);
+  var prevClip = frame.prevViewProj * reprojPos;
+  if (cu.temporal.z > 0.5) {
+    prevClip = cu.fallbackPrevViewProj * reprojPos;
+  }
   if (prevClip.w <= 0.0) {
     textureStore(outColor, coord, rawC);
-    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.y, 1.0, 1.0));
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return;
   }
   let prevUv = vec2<f32>(
@@ -391,7 +476,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   );
   if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
     textureStore(outColor, coord, rawC);
-    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.y, 1.0, 1.0));
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return;
   }
 
@@ -445,7 +530,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (!hasHist) {
     textureStore(outColor, coord, rawC);
-    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.y, 1.0, 1.0));
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
+    return;
+  }
+
+  let accum = min(prevAccum + 1.0, maxFrames);
+  // Skip the 3x3 neighborhood clamp on completely empty sky pixels.
+  if (rawC.a >= 0.9995 && histC.a >= 0.9995) {
+    textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
     return;
   }
 
@@ -472,11 +565,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     histC = clamp(histC, mean - sigma, mean + sigma);
   }
 
-  let accum = min(prevAccum + 1.0, maxFrames);
   let alpha = 1.0 / accum;
   let blended = mix(histC, rawC, alpha);
   textureStore(outColor, coord, vec4<f32>(max(blended.rgb, vec3<f32>(0.0)), clamp(blended.a, 0.0, 1.0)));
-  textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.y, 1.0, accum));
+  textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
 }
 `;
 
@@ -524,7 +616,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let sUv = vec2<f32>(localX, localY) / insetSize;
       let tr = textureSampleLevel(shadowMapTex, clampSampler, sUv, 0.0).x;
       let shade = mix(0.06, 1.15, tr);
-      // Crosshair at the inset center marks the camera position.
       let centerDist = abs(sUv - vec2<f32>(0.5)) * insetSize;
       if ((centerDist.x < 1.0 && centerDist.y < 6.0) || (centerDist.y < 1.0 && centerDist.x < 6.0)) {
         return vec4<f32>(1.4, 0.45, 0.25, 0.0);
@@ -534,62 +625,112 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
-  let nearLen = length(in.ray);
-  let dir = in.ray / max(nearLen, 1e-12);
-  let tLimit = select(
-    CLOUD_MAX_DISTANCE_M,
-    min(nearLen / max(depth, 1e-30), CLOUD_MAX_DISTANCE_M),
-    depth > 0.0,
-  );
-  let seg = cloudShellSegment(
-    dir.x,
-    dir.z,
-    cu.shell0.x,
-    cu.layer.x,
-    cu.layer.y,
-    cu.shell0.w,
-    cu.shell1.x,
-    cu.shell0.z,
-    cu.shell0.y,
-    tLimit,
-  );
-  if (seg.y <= seg.x) {
-    discard;
+  var tLimit = CLOUD_MAX_DISTANCE_M;
+  if (depth > 0.0) {
+    let nearLen = length(in.ray);
+    // Reject all near foreground terrain and trees strictly closer than the cloud base altitude.
+    if (cu.controls.w > 0.0 && nearLen < cu.controls.w * depth) {
+      discard;
+    }
+    let dir = in.ray / max(nearLen, 1e-12);
+    tLimit = min(nearLen / max(depth, 1e-30), CLOUD_MAX_DISTANCE_M);
+    let seg = cloudShellSegment(
+      dir.x,
+      dir.z,
+      cu.shell0.x,
+      cu.layer.x,
+      cu.layer.y,
+      cu.shell0.w,
+      cu.shell1.x,
+      cu.shell0.z,
+      cu.shell0.y,
+      tLimit,
+    );
+    if (seg.y <= seg.x) {
+      discard;
+    }
   }
 
-  let marchEndM = seg.y;
-  let invTol = 1.0 / max(0.08 * marchEndM, 40.0);
-  let qCoord = (in.pos.xy * cu.invSizes.xy) * cu.sizes.zw - vec2<f32>(0.5);
+  // Key bilateral upsampling on the opaque depth limit (qd.y, not shell exit seg.y) so grazing
+  // open-sky rows near the horizon interpolate smoothly without nearest-neighbor stair-stepping.
+  let uv = in.pos.xy * cu.invSizes.xy;
+  let qCoord = uv * cu.sizes.zw - vec2<f32>(0.5);
   let qBase = vec2<i32>(floor(qCoord));
-  let frac = fract(qCoord);
   let maxIdx = vec2<i32>(i32(cu.sizes.z) - 1, i32(cu.sizes.w) - 1);
+  let c00 = clamp(qBase, vec2<i32>(0), maxIdx);
+  let c10 = clamp(qBase + vec2<i32>(1, 0), vec2<i32>(0), maxIdx);
+  let c01 = clamp(qBase + vec2<i32>(0, 1), vec2<i32>(0), maxIdx);
+  let c11 = clamp(qBase + vec2<i32>(1, 1), vec2<i32>(0), maxIdx);
+  let d00 = textureLoad(cloudDepthTex, c00, 0);
+  let d10 = textureLoad(cloudDepthTex, c10, 0);
+  let d01 = textureLoad(cloudDepthTex, c01, 0);
+  let d11 = textureLoad(cloudDepthTex, c11, 0);
 
+  let skyKm = CLOUD_MAX_DISTANCE_M * 0.001 - 0.1;
+  if (
+    depth <= 0.0 &&
+    d00.z > 0.5 && d10.z > 0.5 && d01.z > 0.5 && d11.z > 0.5 &&
+    d00.y >= skyKm && d10.y >= skyKm && d01.y >= skyKm && d11.y >= skyKm
+  ) {
+    let lin = textureSampleLevel(cloudColorTex, clampSampler, uv, 0.0);
+    if (lin.a >= 0.9995) {
+      discard;
+    }
+    return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
+  }
+
+  let invTol = 1.0 / max(0.08 * tLimit, 40.0);
+  let frac = fract(qCoord);
   var acc = vec4<f32>(0.0);
   var wSum: f32 = 0.0;
   var bestCol = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   var bestErr: f32 = 1e30;
 
-  for (var dy: i32 = 0; dy <= 1; dy = dy + 1) {
-    let wy = select(1.0 - frac.y, frac.y, dy == 1);
-    for (var dx: i32 = 0; dx <= 1; dx = dx + 1) {
-      let wx = select(1.0 - frac.x, frac.x, dx == 1);
-      let tc = clamp(qBase + vec2<i32>(dx, dy), vec2<i32>(0), maxIdx);
-      let qd = textureLoad(cloudDepthTex, tc, 0);
-      if (qd.z < 0.5) {
-        continue;
-      }
-      let qc = textureLoad(cloudColorTex, tc, 0);
-      let err = abs(marchEndM - qd.x * 1000.0);
-      if (err < bestErr) {
-        bestErr = err;
-        bestCol = qc;
-      }
-      let rel = err * invTol;
-      let wd = exp(-rel * rel * 6.0);
-      let w = wx * wy * wd;
-      acc = acc + qc * w;
-      wSum = wSum + w;
+  if (d00.z > 0.5) {
+    let qc = textureLoad(cloudColorTex, c00, 0);
+    let err = abs(tLimit - d00.y * 1000.0);
+    bestErr = err;
+    bestCol = qc;
+    let rel = err * invTol;
+    let w = (1.0 - frac.x) * (1.0 - frac.y) * exp(-rel * rel * 6.0);
+    acc = acc + qc * w;
+    wSum = wSum + w;
+  }
+  if (d10.z > 0.5) {
+    let qc = textureLoad(cloudColorTex, c10, 0);
+    let err = abs(tLimit - d10.y * 1000.0);
+    if (err < bestErr) {
+      bestErr = err;
+      bestCol = qc;
     }
+    let rel = err * invTol;
+    let w = frac.x * (1.0 - frac.y) * exp(-rel * rel * 6.0);
+    acc = acc + qc * w;
+    wSum = wSum + w;
+  }
+  if (d01.z > 0.5) {
+    let qc = textureLoad(cloudColorTex, c01, 0);
+    let err = abs(tLimit - d01.y * 1000.0);
+    if (err < bestErr) {
+      bestErr = err;
+      bestCol = qc;
+    }
+    let rel = err * invTol;
+    let w = (1.0 - frac.x) * frac.y * exp(-rel * rel * 6.0);
+    acc = acc + qc * w;
+    wSum = wSum + w;
+  }
+  if (d11.z > 0.5) {
+    let qc = textureLoad(cloudColorTex, c11, 0);
+    let err = abs(tLimit - d11.y * 1000.0);
+    if (err < bestErr) {
+      bestErr = err;
+      bestCol = qc;
+    }
+    let rel = err * invTol;
+    let w = frac.x * frac.y * exp(-rel * rel * 6.0);
+    acc = acc + qc * w;
+    wSum = wSum + w;
   }
 
   var result = bestCol;
@@ -841,7 +982,7 @@ export class CloudsPass implements RenderPass {
             CLOUD_STEPS: laptopTier.cloudSteps,
             CLOUD_LIGHT_STEPS: laptopTier.cloudLightSteps,
             CLOUD_DETAIL_LIGHT_STEPS: 1,
-            CLOUD_ALLOW_SKIP: 0,
+            CLOUD_MAX_EMPTY_STRIDE: 2,
           },
         },
       }),
@@ -855,7 +996,7 @@ export class CloudsPass implements RenderPass {
             CLOUD_STEPS: heroTier.cloudSteps,
             CLOUD_LIGHT_STEPS: heroTier.cloudLightSteps,
             CLOUD_DETAIL_LIGHT_STEPS: 2,
-            CLOUD_ALLOW_SKIP: 1,
+            CLOUD_MAX_EMPTY_STRIDE: 4,
           },
         },
       }),
@@ -1279,7 +1420,7 @@ export class CloudsPass implements RenderPass {
     u[44] = ring.atmosphere.tintRGB[0];
     u[45] = ring.atmosphere.tintRGB[1];
     u[46] = ring.atmosphere.tintRGB[2];
-    u[47] = 0;
+    u[47] = 1 / (2 * Math.max(1, R - camHM));
     u[48] = this.reprojectEnabled ? tier.cloudHistoryFrames : 1;
     u[49] = reset ? 1 : 0;
     u[50] = useFallback ? 1 : 0;
@@ -1287,7 +1428,7 @@ export class CloudsPass implements RenderPass {
     u[52] = this.shadowOverlay ? 1 : 0;
     u[53] = this.detailEnabled ? 1 : 0;
     u[54] = this.jitterEnabled ? 1 : 0;
-    u[55] = 0;
+    u[55] = Math.max(0, this.layer.baseM - camHM);
     this.#frameSlot = (this.#frameSlot + 1) & 63;
 
     device.queue.writeBuffer(uBuf, 0, u.buffer, u.byteOffset, PASS_UNIFORM_BYTES);

@@ -316,6 +316,8 @@ export class CloudShadowMap {
   #view: GPUTextureView | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundNoise: CloudNoise | null = null;
+  #retirePrev: GPUTexture[] = [];
+  #retireNow: GPUTexture[] = [];
   #size = 0;
   #sizeOverride: number | null;
   #destroyed = false;
@@ -372,6 +374,18 @@ export class CloudShadowMap {
     return this.#view;
   }
 
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
+    if (this.#retireNow.length > 0) {
+      const tmp = this.#retirePrev;
+      this.#retirePrev = this.#retireNow;
+      this.#retireNow = tmp;
+    }
+  }
+
   #ensure(noise: CloudNoise, size: number): void {
     if (this.#texture && this.#size === size && this.#boundNoise === noise && this.#bindGroup) {
       return;
@@ -379,7 +393,10 @@ export class CloudShadowMap {
     if (!this.#texture || this.#size !== size) {
       const oldView = this.#view ?? undefined;
       if (oldView) CloudShadowResources.for(this.#device).reset(oldView);
-      this.#texture?.destroy();
+      // Defer destruction until after this frame's CommandEncoder is submitted: earlier passes
+      // (e.g. opaque terrain sampling CloudShadowResources from the previous frame) may still
+      // bind the replaced texture in the active command buffer.
+      if (this.#texture) this.#retireNow.push(this.#texture);
       this.#size = size;
       this.#texture = this.#device.createTexture({
         label: `clouds shadow map ${size}`,
@@ -409,6 +426,7 @@ export class CloudShadowMap {
 
   encode(encoder: GPUCommandEncoder, input: CloudShadowEncodeInput): void {
     if (this.#destroyed) return;
+    this.#flushRetired();
     const size = this.#sizeOverride ?? CLOUD_SHADOW_SIZE[input.level];
     this.#ensure(input.noise, size);
 
@@ -474,6 +492,10 @@ export class CloudShadowMap {
     this.#destroyed = true;
     if (this.#view) CloudShadowResources.for(this.#device).reset(this.#view);
     this.#texture?.destroy();
+    for (const tex of this.#retirePrev) tex.destroy();
+    for (const tex of this.#retireNow) tex.destroy();
+    this.#retirePrev.length = 0;
+    this.#retireNow.length = 0;
     this.#uniform.destroy();
     this.#texture = null;
     this.#view = null;

@@ -22,11 +22,11 @@ import {
 export const CLOUD_SHAPE_SIZE = 128;
 /** Side resolution of the baked 3D Worley detail noise texture. */
 export const CLOUD_DETAIL_SIZE = 32;
-/** Side resolution of the rolling 2D weather map around the camera. */
-export const CLOUD_WEATHER_SIZE = 256;
+/** Side resolution of the rolling 2D weather map around the camera (1.25 km/texel over 160 km). */
+export const CLOUD_WEATHER_SIZE = 128;
 
 const WEATHER_UNIFORM_BYTES = 32; // 2 * vec4
-const WEATHER_WIND_EPS_M = 2;
+const WEATHER_WIND_EPS_M = 8;
 const WEATHER_COV_EPS = 1e-4;
 
 export const CLOUD_NOISE_BAKE_WGSL = /* wgsl */ `
@@ -117,10 +117,10 @@ fn bakeShape(@builtin(global_invocation_id) gid: vec3<u32>) {
   let w4 = periodicWorley3(uvw, 4u, 211u);
   let w8 = periodicWorley3(uvw, 8u, 389u);
   let w16 = periodicWorley3(uvw, 16u, 617u);
-  let wFbm = w4 * 0.625 + w8 * 0.25 + w16 * 0.125;
-  // Classic Perlin-Worley dilation giving puffy rounded cauliflower lobes with clean sky gaps.
-  let pw = remap01(pFbm, (1.0 - wFbm) * 0.48, 1.0 - (1.0 - wFbm) * 0.08);
-  let combined = remap01(pw, (1.0 - wFbm) * 0.22, 0.94);
+  let wFbm = w4 * 0.5 + w8 * 0.32 + w16 * 0.18;
+  // Classic Perlin-Worley dilation giving crisp rounded cauliflower lobes with clean sky gaps.
+  let pw = remap01(pFbm, (1.0 - wFbm) * 0.5, 1.0 - (1.0 - wFbm) * 0.06);
+  let combined = remap01(pw, (1.0 - wFbm) * 0.28, 0.92);
   textureStore(outTex, vec3<i32>(gid), vec4<f32>(combined, w4, w8, w16));
 }
 
