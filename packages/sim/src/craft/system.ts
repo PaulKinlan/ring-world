@@ -83,6 +83,7 @@ export const system: System = {
     }
 
     if (state.tier === 'none') {
+      state.discontinuity = false;
       rt.hasLastEye = false;
       rt.wasAirborne = false;
       rt.suitDashActive = false;
@@ -135,7 +136,7 @@ export const system: System = {
         scratchControls.boostPressed = false;
         scratchControls.yaw = view.yaw;
         scratchControls.pitch = view.pitch;
-        scratchControls.reducedMotion = false;
+        scratchControls.reducedMotion = rt.reducedMotion;
 
         stepCraft(state, ring, ground, water, scratchControls, dtS);
 
@@ -206,7 +207,7 @@ export const system: System = {
         scratchControls.boostPressed = true;
         scratchControls.yaw = view.yaw;
         scratchControls.pitch = view.pitch;
-        scratchControls.reducedMotion = false;
+        scratchControls.reducedMotion = rt.reducedMotion;
 
         stepCraft(state, ring, ground, water, scratchControls, dtS);
         state.discontinuity = true;
@@ -303,7 +304,7 @@ export const system: System = {
     scratchControls.boostPressed = boostHeld && !prevBoostHeld;
     scratchControls.yaw = view.yaw;
     scratchControls.pitch = view.pitch;
-    scratchControls.reducedMotion = false;
+    scratchControls.reducedMotion = rt.reducedMotion;
 
     stepCraft(state, ring, ground, water, scratchControls, dtS);
     if (forcedDiscontinuity) state.discontinuity = true;

@@ -33,6 +33,14 @@ import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
+import {
+  type CraftRuntime,
+  getOrCreateCraftRuntime,
+  peekCraftRuntime,
+  setCraftReducedMotion,
+  setCraftTier,
+} from './craft/state.ts';
+import { CRAFT_FLAG, type CraftTier } from './craft/types.ts';
 import { setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -49,10 +57,43 @@ import {
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
+// Temporary local contract-craft mirror matching PR #800 (@arcward/core) until PR #800 merges.
+interface CraftTelemetry {
+  readonly tier: CraftTier;
+  readonly mounted: boolean;
+  readonly speedMps: number;
+  readonly velS: number;
+  readonly velU: number;
+  readonly velH: number;
+  readonly altAglM: number;
+  readonly energy: number;
+  readonly boostActive: boolean;
+  readonly overWater: boolean;
+  readonly grounded: boolean;
+  readonly airDensity: number;
+  readonly effectiveG: number;
+  readonly rollRad: number;
+  readonly reducedMotion: boolean;
+}
+
+type WorkerMainToSim =
+  | MainToSim
+  | { readonly v: 1; readonly type: 'setCraftTier'; readonly tier: CraftTier }
+  | { readonly v: 1; readonly type: 'setCraftOptions'; readonly reducedMotion?: boolean };
+
+type WorkerSimToMain = SimToMain | ({ readonly v: 1; readonly type: 'craft' } & CraftTelemetry);
+
+function isCraftTier(value: unknown): value is CraftTier {
+  return value === 'none' || value === 'suit' || value === 'flycycle' || value === 'ship';
+}
+
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
 export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
 
-const IN_TYPES: readonly MainToSim['type'][] = [
+/** `craft` telemetry messages to main while active: one every this many ticks (10 Hz at 60 Hz). */
+export const CRAFT_TELEMETRY_EVERY = TICK_HZ / 10;
+
+const IN_TYPES: readonly WorkerMainToSim['type'][] = [
   'init',
   'setRing',
   'setTimeScale',
@@ -67,6 +108,8 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'clearWaypoint',
   'repairArtificialSegment',
   'exportCrashReplay',
+  'setCraftTier',
+  'setCraftOptions',
   'snapshot',
 ];
 
@@ -83,12 +126,16 @@ interface Running {
   view: SnapshotWriter;
   loop: TickLoop;
   replay: InputRingBuffer | null;
+  craftLastTier: CraftTier;
+  craftLastMounted: boolean;
+  craftLastBoost: boolean;
+  craftTicksSinceEmit: number;
   timer: ReturnType<typeof setTimeout> | undefined;
   stopped: boolean;
 }
 
 export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
-  const channel = new Channel<MainToSim, SimToMain>(scope as unknown as PortLike, {
+  const channel = new Channel<WorkerMainToSim, WorkerSimToMain>(scope as unknown as PortLike, {
     types: IN_TYPES,
   });
   let run: Running | null = null;
@@ -148,6 +195,57 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     channel.send({ v: 1, type: 'crashReplay', id, encoded, byteLength: encoded.length });
   }
 
+  function emitCraftTelemetry(r: Running, rt: CraftRuntime): void {
+    const st = rt.state;
+    r.craftLastTier = st.tier;
+    r.craftLastMounted = st.mounted;
+    r.craftLastBoost = st.boostActive;
+    r.craftTicksSinceEmit = 0;
+    const rawSpeed = Math.hypot(st.velS, st.velU, st.velH);
+    channel.send({
+      v: 1,
+      type: 'craft',
+      tier: st.tier,
+      mounted: st.mounted,
+      speedMps: Number.isFinite(rawSpeed) ? rawSpeed : 0,
+      velS: Number.isFinite(st.velS) ? st.velS : 0,
+      velU: Number.isFinite(st.velU) ? st.velU : 0,
+      velH: Number.isFinite(st.velH) ? st.velH : 0,
+      altAglM: Number.isFinite(st.altAglM) ? st.altAglM : 0,
+      energy: Number.isFinite(st.energy) ? st.energy : 0,
+      boostActive: st.boostActive,
+      overWater: st.overWater,
+      grounded: st.grounded,
+      airDensity: Number.isFinite(st.airDensity) ? st.airDensity : 0,
+      effectiveG: Number.isFinite(st.effectiveG) ? st.effectiveG : 1,
+      rollRad: Number.isFinite(st.rollRad) ? st.rollRad : 0,
+      reducedMotion: rt.reducedMotion,
+    });
+  }
+
+  function maybeEmitCraftTelemetry(r: Running): void {
+    const rt = peekCraftRuntime(r.world);
+    if (!rt) return;
+    const st = rt.state;
+    if (
+      st.tier !== r.craftLastTier ||
+      st.mounted !== r.craftLastMounted ||
+      st.boostActive !== r.craftLastBoost ||
+      st.discontinuity
+    ) {
+      emitCraftTelemetry(r, rt);
+      return;
+    }
+    if (st.tier === 'none') {
+      r.craftTicksSinceEmit = 0;
+      return;
+    }
+    r.craftTicksSinceEmit += 1;
+    if (r.craftTicksSinceEmit >= CRAFT_TELEMETRY_EVERY) {
+      emitCraftTelemetry(r, rt);
+    }
+  }
+
   function tickOnce(r: Running): void {
     const { world, replay } = r;
     // Read into scratch and keep it only if the read was consistent: a failed read may
@@ -190,9 +288,10 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     obs.end(span);
     tickHist.add(performance.now() - t0);
     writeViewSnapshot(r);
-    for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
+    for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as WorkerSimToMain);
     world.outbox.length = 0;
     if (world.ring && world.tick % VIEW_MESSAGE_EVERY === 0) sendView(world);
+    if (world.flags.has(CRAFT_FLAG)) maybeEmitCraftTelemetry(r);
     obs.frame();
   }
 
@@ -228,6 +327,10 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       view,
       loop: new TickLoop(TICK_HZ),
       replay: replayEnabled ? new InputRingBuffer() : null,
+      craftLastTier: 'none',
+      craftLastMounted: false,
+      craftLastBoost: false,
+      craftTicksSinceEmit: 0,
       timer: undefined,
       stopped: false,
     };
@@ -367,6 +470,23 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       return;
     }
     emitReplaySnapshot(run, m.id);
+  });
+  channel.on('setCraftTier', (m) => {
+    if (!run?.world.flags.has(CRAFT_FLAG) || !isCraftTier(m.tier)) return;
+    setCraftTier(run.world, m.tier);
+    writeViewSnapshot(run);
+    sendView(run.world);
+    const rt = peekCraftRuntime(run.world);
+    if (rt) emitCraftTelemetry(run, rt);
+    resetReplayAnchor(run);
+  });
+  channel.on('setCraftOptions', (m) => {
+    if (!run?.world.flags.has(CRAFT_FLAG)) return;
+    if (typeof m.reducedMotion === 'boolean') {
+      setCraftReducedMotion(run.world, m.reducedMotion);
+    }
+    const rt = getOrCreateCraftRuntime(run.world);
+    emitCraftTelemetry(run, rt);
   });
 
   return {
