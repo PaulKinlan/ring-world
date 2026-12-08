@@ -967,4 +967,51 @@ describe('gamepad', () => {
     // the benchmark run holds the real number.
     expect(per).toBeLessThan(1);
   });
+
+  it('clamps out-of-range options, guards non-finite timestamps, and ignores listener registration after stop() (#740)', () => {
+    handle.stop();
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      lookRequiresLock: false,
+      dragLook: { sensitivity: -5 },
+      gamepad: {
+        autoPoll: false,
+        deadZone: 1.5,
+        lookSpeed: -100,
+        lookCurve: 0,
+        getGamepads: () => pads as unknown as Gamepad[],
+      },
+      touch: { deadZone: -0.5, lookScale: -2 },
+      keyLookSpeed: -50,
+    });
+
+    // deadZone >= 1 falls back to safe default 0.15 so stick input still moves.
+    pads = [pad];
+    pad.axes = [0.8, 0, 0.8, 0];
+    handle.pollGamepads(Number.NaN);
+    expect(read().moveX).toBeGreaterThan(0.5);
+    expect(Number.isFinite(read().timeMs)).toBe(true);
+
+    // Non-finite event timeStamp does not poison snapshot.timeMs.
+    const badKey = new KeyboardEvent('keydown', { code: 'KeyW', cancelable: true });
+    Object.defineProperty(badKey, 'timeStamp', { value: Number.NaN });
+    window.dispatchEvent(badKey);
+    expect(Number.isFinite(read().timeMs)).toBe(true);
+    expect(read().moveY).toBe(1);
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW' }));
+
+    // Negative drag sensitivity falls back instead of inverting or producing negative scale.
+    handle.stop();
+    let lookCalls = 0;
+    let stickCalls = 0;
+    const offLook = handle.onLookingChange(() => lookCalls++);
+    const offStick = handle.onTouchStick(() => stickCalls++);
+    expect(typeof offLook).toBe('function');
+    expect(typeof offStick).toBe('function');
+    offLook();
+    offStick();
+    expect(lookCalls).toBe(0);
+    expect(stickCalls).toBe(0);
+  });
 });

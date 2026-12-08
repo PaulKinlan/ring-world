@@ -123,10 +123,13 @@ export function getDetmathWasmModules(): DetmathWasmModules {
  * and compilation on first use.
  */
 export function seedDetmathWasmModules(modules: Partial<DetmathWasmModules>): void {
-  if (elemModule === null && modules.elem !== undefined) elemModule = modules.elem;
-  if (powModule === null && modules.pow !== undefined) powModule = modules.pow;
-  if (rempio2Module === null && modules.rempio2 !== undefined) rempio2Module = modules.rempio2;
-  if (trigModule === null && modules.trig !== undefined) trigModule = modules.trig;
+  if (!modules || typeof modules !== 'object') return;
+  if (elemModule === null && modules.elem instanceof WebAssembly.Module) elemModule = modules.elem;
+  if (powModule === null && modules.pow instanceof WebAssembly.Module) powModule = modules.pow;
+  if (rempio2Module === null && modules.rempio2 instanceof WebAssembly.Module) {
+    rempio2Module = modules.rempio2;
+  }
+  if (trigModule === null && modules.trig instanceof WebAssembly.Module) trigModule = modules.trig;
 }
 
 let elemExports: ElemExports | null = null;

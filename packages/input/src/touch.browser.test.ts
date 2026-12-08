@@ -456,6 +456,31 @@ describe('keyboard look', () => {
       raf.mockRestore();
     }
   });
+
+  it('ignores non-finite rAF timestamps without poisoning keyLookFrame (#740)', async () => {
+    const queued: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        queued.push(cb);
+        return queued.length;
+      });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
+      key('keydown', 'ArrowRight');
+      expect(queued).toHaveLength(1);
+      queued.shift()?.(Number.NaN);
+      queued.shift()?.(100);
+      queued.shift()?.(150);
+      expect(Number.isFinite(read().lookAccumX)).toBe(true);
+      expect(read().lookAccumX).toBeCloseTo(50, 5);
+      key('keyup', 'ArrowRight');
+    } finally {
+      raf.mockRestore();
+      cancel.mockRestore();
+    }
+  });
 });
 
 describe('virtual actions', () => {

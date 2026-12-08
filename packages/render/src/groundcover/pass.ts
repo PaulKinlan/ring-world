@@ -19,7 +19,7 @@ import {
   type TileData,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
-import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
+import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -197,7 +197,7 @@ export function buildGroundCoverShaderWgsl(): string {
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
-    ambientAtWgsl,
+    ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1),
     foliageWgsl,
     windWgsl,
@@ -302,6 +302,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #renderLayout: GPUBindGroupLayout | null = null;
   #renderBindGroup: GPUBindGroup | null = null;
   #shadows: ShadowResources | null = null;
+  #ambient: AmbientResources | null = null;
 
   #boundUniforms: GPUBuffer | null = null;
   #boundSource: GroundCoverTerrainSource | null = null;
@@ -571,8 +572,12 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#shadows?.release();
     const shadows = ShadowResources.acquire(device);
     this.#shadows = shadows;
+    const prevAmbient = this.#ambient;
+    const ambient = AmbientResources.acquire(device);
+    this.#ambient = ambient;
+    prevAmbient?.release();
     const renderLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#renderLayout, shadows.layout],
+      bindGroupLayouts: [this.#renderLayout, shadows.layout, ambient.layout],
     });
     const vertexState: GPUVertexState = {
       module: renderModule,
@@ -703,11 +708,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       return;
     }
     const shadows = this.#shadows;
-    if (!shadows) return;
+    const ambient = this.#ambient;
+    if (!shadows || !ambient) return;
     shadows.flush();
     pass.setPipeline(prepassPipeline);
     pass.setBindGroup(0, this.#renderBindGroup);
     pass.setBindGroup(1, shadows.bindGroup);
+    pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
     pass.setIndexBuffer(indexBuffer, 'uint16');
     pass.drawIndexedIndirect(indirectBuffer, 0);
@@ -743,12 +750,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#depth.view = ctx.depthView;
     }
     const shadows = this.#shadows;
-    if (!shadows) return;
+    const ambient = this.#ambient;
+    if (!shadows || !ambient) return;
     shadows.flush();
     const rpass = ctx.encoder.beginRenderPass(desc);
     rpass.setPipeline(useEqual ? (this.#renderPipelineEqual as GPURenderPipeline) : renderPipeline);
     rpass.setBindGroup(0, this.#renderBindGroup);
     rpass.setBindGroup(1, shadows.bindGroup);
+    rpass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
     rpass.setVertexBuffer(0, vertexBuffer);
     rpass.setIndexBuffer(indexBuffer, 'uint16');
     rpass.drawIndexedIndirect(indirectBuffer, 0);
@@ -933,6 +942,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#renderBindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
+    this.#ambient?.release();
+    this.#ambient = null;
     this.#sampler = null;
     this.#boundUniforms = null;
     this.#boundSource = null;

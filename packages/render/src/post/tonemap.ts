@@ -539,14 +539,22 @@ export class PostToneMapStage {
       this.#layout = device.createBindGroupLayout({
         label: 'post.tonemap',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
           { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
           { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
           {
             binding: 5,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             buffer: { type: 'read-only-storage' },
           },
         ],

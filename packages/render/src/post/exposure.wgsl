@@ -24,15 +24,22 @@ struct ExposureParams {
 
 var<workgroup> localHist: array<atomic<u32>, 64>;
 
-fn viewRayFromPixel(px: vec2<f32>, invSize: vec2<f32>, invViewProj: mat4x4<f32>) -> vec3<f32> {
+fn isPixelInStarCone(
+  px: vec2<f32>,
+  invSize: vec2<f32>,
+  invViewProj: mat4x4<f32>,
+  sunDirNorm: vec3<f32>,
+  cosCutoff: f32,
+) -> bool {
   let uv = (px + vec2<f32>(0.5)) * invSize;
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let world = invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let len2 = dot(world.xyz, world.xyz);
   if (abs(world.w) <= 1e-6 || len2 <= 1e-12) {
-    return vec3<f32>(0.0);
+    return false;
   }
-  return normalize(world.xyz / world.w);
+  let sgn = select(-1.0, 1.0, world.w > 0.0);
+  return dot(world.xyz, sunDirNorm) * sgn * inverseSqrt(len2) > cosCutoff;
 }
 
 @compute @workgroup_size(16, 16, 1)
@@ -55,8 +62,8 @@ fn csHistogram(
     if (params.star.x < 1.5 && frame.sunDir.w > 0.0 && frame.sunColor.w > 0.0) {
       let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
       if (sunLen2 > 0.5) {
-        let ray = viewRayFromPixel(vec2<f32>(px), params.star.zw, frame.invViewProj);
-        if (dot(ray, frame.sunDir.xyz * inverseSqrt(sunLen2)) > params.star.x) {
+        let sunDirNorm = frame.sunDir.xyz * inverseSqrt(sunLen2);
+        if (isPixelInStarCone(vec2<f32>(px), params.star.zw, frame.invViewProj, sunDirNorm, params.star.x)) {
           includePixel = false;
         }
       }

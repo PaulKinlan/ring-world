@@ -173,6 +173,8 @@ export interface UiApi {
   subscribeQuality?(listener: (info: UiQualityInfo) => void): () => void;
   /** Switches the active render quality tier (`'low'` or `'high'`) without reloading (#300). */
   setQuality?(quality: Quality): void;
+  /** Sends a remote relay repair command for Scheme C artificial-light segment `0..23` (#264). */
+  repairArtificialSegment?(segmentIndex: number): void;
 }
 
 /** Active offscreen render quality tier and backing pixel dimensions for `perf-hud` (#300). */

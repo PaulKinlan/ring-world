@@ -63,6 +63,7 @@ export type LightFill = (
   sunColor: V4,
   light: Float32Array,
   time: V4,
+  repairedMask?: number,
 ) => void;
 
 /** A star straight overhead, white, fully visible. Time is the sim's game time. */
@@ -93,6 +94,8 @@ export class FrameUniformWriter {
   readonly prevViewProj = mat4();
   /** True after the most recent `write()` reset temporal history (ring change, teleport, or flag). */
   teleported = false;
+  /** Active 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
+  artificialRepairs = 0;
   lightFill: LightFill = defaultLight;
 
   readonly #prevUnjitteredVP = mat4();
@@ -251,7 +254,15 @@ export class FrameUniformWriter {
       v.cameraRing[1] = camU;
       v.cameraRing[2] = camH;
       v.cameraRing[3] = f;
-      this.lightFill(ring, i.view, v.sunDir, v.sunColor, this.#light, v.time);
+      this.lightFill(
+        ring,
+        i.view,
+        v.sunDir,
+        v.sunColor,
+        this.#light,
+        v.time,
+        this.artificialRepairs,
+      );
     } else {
       v.time[0] = finiteOr(i.view.timeS, 0);
     }

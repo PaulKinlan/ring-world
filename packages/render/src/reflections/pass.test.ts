@@ -1,6 +1,23 @@
 import { GPU_PASS_BUDGETS_MS, PASS_ORDER, RENDER_TARGETS, renderTargetExtent } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import createReflectionsPass, { flag, REFLECTION_AT_WGSL, ReflectionsPass } from './pass.ts';
+import {
+  buildProbeUniformData,
+  intersectRingArchCpu,
+  octWrapUv,
+  probeLightChanged,
+  ReflectionProbe,
+  roughnessToProbeMip,
+} from './probe.ts';
+import {
+  computeHiZMips,
+  intersectWaterCylinderCamRel,
+  intersectWaterPlaneCamRel,
+  roughnessFade,
+  SsrEngine,
+  screenEdgeFade,
+} from './ssr.ts';
 
 describe('ReflectionsPass contract', () => {
   it('registers behind flag "render-reflections" at PASS_ORDER.reflections = 275', () => {
@@ -21,5 +38,170 @@ describe('ReflectionsPass contract', () => {
   it('exports the reflectionAt(...) WGSL include for the water pass at order 280', () => {
     expect(REFLECTION_AT_WGSL).toContain('fn reflectionAt(');
     expect(REFLECTION_AT_WGSL).toContain('fn sampleReflectionProbe(');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('guards non-finite and unbounded inputs in probe/SSR helpers (#705)', () => {
+    const ring = ringSpecFromSeed(1n, 'refl-guard', presets.orbital).spec;
+    expect(computeHiZMips(100, 100, Number.POSITIVE_INFINITY).length).toBeLessThanOrEqual(16);
+    expect(computeHiZMips(Number.NaN, Number.NaN, Number.NaN).length).toBeGreaterThan(0);
+    expect(screenEdgeFade(Number.NaN, 0.5)).toBe(0);
+    expect(roughnessFade(Number.NaN)).toBe(0);
+    expect(intersectWaterPlaneCamRel([0, 0, -1], Number.NaN)).toBe(-1);
+    expect(intersectWaterCylinderCamRel([0, 0, -1], Number.NaN, 0, ring.radiusM)).toBe(-1);
+    expect(roughnessToProbeMip(Number.NaN, Number.NaN)).toBe(0);
+    expect(octWrapUv(Number.NaN, Number.NaN)).toEqual([0.5, 0.5]);
+    expect(intersectRingArchCpu([Number.NaN, 0, 1], 0, 0, ring).kind).toBe('sky');
+
+    const validLight = {
+      ring,
+      sunDir: [0, 0, 1] as const,
+      sunColor: [1, 1, 1] as const,
+      skyLight: 1,
+      warmth: 0.25,
+      archBrightness: 1,
+    };
+    expect(probeLightChanged(validLight, { ...validLight, skyLight: Number.NaN })).toBe(true);
+    expect(probeLightChanged(validLight, { ...validLight, sunDir: [Number.NaN, 0, 1] })).toBe(true);
+
+    const out = new Float32Array(32);
+    buildProbeUniformData(
+      {
+        ...validLight,
+        sunDir: [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN],
+        sunColor: [Number.NaN, 1, 1],
+        skyLight: Number.NaN,
+        warmth: Number.NaN,
+        archBrightness: Number.NaN,
+      },
+      Number.NaN,
+      Number.NaN,
+      out,
+      Number.NaN,
+    );
+    for (const v of out) expect(Number.isFinite(v)).toBe(true);
+  });
+
+  it('cleans up partial init, invalidates SSR bind group on probeSampler change, and guards post-destroy (#705)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+
+    const textures: Array<{ destroyed: boolean; destroy(): void; createView(): object }> = [];
+    const buffers: Array<{ destroyed: boolean; destroy(): void }> = [];
+    let failOnLabel = '';
+    let bindGroupCreates = 0;
+
+    const device = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: (desc: { label?: string }) => {
+        if (failOnLabel && desc.label === failOnLabel) throw new Error('simulated failure');
+        return {};
+      },
+      createBindGroup: () => {
+        bindGroupCreates++;
+        return {};
+      },
+      createTexture: () => {
+        const t = {
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          createView: () => ({}),
+        };
+        textures.push(t);
+        return t;
+      },
+      createBuffer: () => {
+        const b = {
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+        };
+        buffers.push(b);
+        return b;
+      },
+      queue: {
+        writeTexture() {},
+        writeBuffer() {},
+      },
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromSeed(1n, 'refl-lifecycle', presets.orbital).spec;
+    const pass = new ReflectionsPass();
+    failOnLabel = 'reflections.hiz.init';
+    await expect(pass.init(device, ring)).rejects.toThrow('simulated failure');
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+    expect(buffers.every((b) => b.destroyed)).toBe(true);
+    failOnLabel = '';
+
+    // SsrEngine rebuilds bind group when probeSampler changes, and no-ops after destroy().
+    const probe = new ReflectionProbe(device);
+    const ssr = new SsrEngine(device);
+    const fakeView = {} as GPUTextureView;
+    const samplerA = {} as GPUSampler;
+    const samplerB = {} as GPUSampler;
+    const baseOpts = {
+      frameUniforms: {} as GPUBuffer,
+      sceneCopyView: fakeView,
+      depthView: fakeView,
+      waterSurfaceView: fakeView,
+      waterDepthView: null,
+      normalRoughnessView: null,
+      motionView: null,
+      probeView: probe.view,
+      probeSampler: samplerA,
+      sceneWidth: 64,
+      sceneHeight: 64,
+      quality: 'high' as const,
+      waterHeightCamRelM: Number.NaN,
+      ringRadiusM: Number.NaN,
+      waterRoughness: Number.NaN,
+      maxTraceDistM: Number.NaN,
+      probeOnly: false,
+      temporalAlpha: Number.NaN,
+      resetHistory: false,
+      frameIndex: Number.NaN,
+      enableWetOpaque: false,
+    };
+    ssr.prepare(baseOpts);
+    const afterFirst = bindGroupCreates;
+    ssr.prepare(baseOpts);
+    expect(bindGroupCreates).toBe(afterFirst);
+    ssr.prepare({ ...baseOpts, probeSampler: samplerB });
+    expect(bindGroupCreates).toBeGreaterThan(afterFirst);
+
+    probe.destroy();
+    ssr.destroy();
+    expect(
+      probe.prepare(
+        {
+          ring,
+          sunDir: [0, 0, 1],
+          sunColor: [1, 1, 1],
+          skyLight: 1,
+          warmth: 0.2,
+          archBrightness: 1,
+        },
+        0,
+        0,
+      ),
+    ).toBe(false);
+    const beforePostDestroy = textures.length;
+    ssr.prepare(baseOpts);
+    expect(textures.length).toBe(beforePostDestroy);
   });
 });

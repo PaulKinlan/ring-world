@@ -25,7 +25,7 @@ const AMBIENT_HELPERS_WGSL = ambientAtWgsl.includes(STUB_MARKER)
  * (default `AMBIENT_BIND_GROUP = 2`) and defining `ambientAt(screenUv, bakedHorizonAo, linearDepthM)`.
  */
 export function ambientSampleWgsl(group: number = AMBIENT_BIND_GROUP): string {
-  const g = Math.max(0, Math.floor(group));
+  const g = Number.isFinite(group) ? Math.max(0, Math.floor(group)) : AMBIENT_BIND_GROUP;
   return `${AMBIENT_HELPERS_WGSL}
 @group(${g}) @binding(0) var<uniform> ambientSampleParams: vec4<f32>;
 @group(${g}) @binding(1) var ambientPackedTex: texture_2d<u32>;
@@ -56,6 +56,8 @@ export class AmbientResources {
   readonly #bgCache = new WeakMap<GPUTextureView, GPUBindGroup>();
   #currentBg: GPUBindGroup;
   #lastStrength = 0;
+  #refCount = 0;
+  #destroyed = false;
 
   private constructor(device: GPUDevice) {
     this.#device = device;
@@ -89,11 +91,21 @@ export class AmbientResources {
 
   static for(device: GPUDevice): AmbientResources {
     let inst = REGISTRY.get(device);
-    if (!inst) {
+    if (!inst || inst.#destroyed) {
       inst = new AmbientResources(device);
       REGISTRY.set(device, inst);
     }
     return inst;
+  }
+
+  /** Acquires a refcounted handle to the per-device `AmbientResources`. Call `.release()` on destroy. */
+  static acquire(device: GPUDevice): AmbientResources {
+    return AmbientResources.for(device).retain();
+  }
+
+  /** Whether GPU buffers and textures held by this instance have been destroyed. */
+  get destroyed(): boolean {
+    return this.#destroyed;
   }
 
   /** Active bind group matching `this.layout` (neutral stand-in when GTAO is inactive). */
@@ -106,9 +118,45 @@ export class AmbientResources {
     return this.#lastStrength;
   }
 
+  /** Increments the holder refcount. Matches `ShadowResources.retain()`. */
+  retain(): this {
+    if (this.#destroyed) {
+      throw new Error('Cannot retain destroyed AmbientResources');
+    }
+    this.#refCount += 1;
+    return this;
+  }
+
+  /** Decrements the holder refcount and destroys GPU resources when the last holder releases. */
+  release(): void {
+    if (this.#destroyed) return;
+    if (this.#refCount > 0) {
+      this.#refCount -= 1;
+    }
+    if (this.#refCount === 0) {
+      this.destroy();
+    }
+  }
+
+  /** Destroys GPU resources immediately and evicts this instance from the device registry. */
+  destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
+    this.#refCount = 0;
+    if (REGISTRY.get(this.#device) === this) {
+      REGISTRY.delete(this.#device);
+    }
+    this.#currentBg = this.#fallbackBg;
+    this.#lastStrength = 0;
+    this.#paramsBuf.destroy();
+    this.#fallbackTex.destroy();
+  }
+
   /** Publishes the current frame's half-res packed `(ao, linZ)` view with zero steady-state allocs. */
   setPacked(view: GPUTextureView | null, gtaoStrength: number): void {
-    const clamped = view ? Math.max(0, Math.min(1, gtaoStrength)) : 0;
+    if (this.#destroyed) return;
+    const clamped =
+      view && Number.isFinite(gtaoStrength) ? Math.max(0, Math.min(1, gtaoStrength)) : 0;
     if (clamped !== this.#lastStrength) {
       this.#lastStrength = clamped;
       this.#paramsF32[0] = clamped;
