@@ -11,8 +11,9 @@ import { mountFake } from '../../test-mount.ts';
 
 const SUMMARY_RE = /Main thread [\d.]+ ms avg, \d+ fps/;
 // perf-hud invalidates on a 250 ms interval and needs 2 rAF ticks plus a ResizeObserver callback;
-// poll with 12x headroom (>10x per AGENTS.md rule 9) rather than asserting after a fixed sleep.
-const MEASURED_TIMEOUT_MS = 3000;
+// under concurrent 2-core CI (`pnpm check:all --concurrency=3`), SwiftShader load can stall initial
+// rAF delivery past 3 s (#549), so wait up to 15 s without loosening the measured-state assertions.
+const MEASURED_TIMEOUT_MS = 15_000;
 
 async function waitForMeasuredGraph(
   ui: { flush(): void },
