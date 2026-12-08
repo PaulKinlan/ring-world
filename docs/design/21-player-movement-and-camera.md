@@ -11,12 +11,14 @@ The view has one job above all: sell the scale. That favours first person, where
 ground at your feet and the arch overhead are in the same frame with nothing between
 you and them.
 
-- **First person by default.** Field of view adjustable (default 80 degrees
+- **First person only** (decided by Paul, decision
+  `2026-12-08-first-person-camera`). Field of view adjustable (default 80 degrees
   horizontal, range 60 to 110). Head bob and camera sway are off by default and can be
   turned on (30).
-- **Third person as a toggle** (MV1), useful for building, for gliding (where seeing the
-  wing helps judge speed) and for photos. It needs a player model and animation, which
-  the first prototype does not have.
+- **No third-person view.** What it would have helped with is covered in first
+  person: building uses a placement preview of the part in the world (10); gliding
+  shows the wing's edges and a speed and height readout; photo mode's free camera
+  can look back at the player.
 - **Photo mode:** pause, free camera within about 50 m of the player, time-of-day and
   depth-of-field controls. The address in the picture is the player's position, not
   the free camera's.
@@ -124,16 +126,12 @@ A golden test walks the controller across `s = 0` and checks nothing jumps.
 ## What the step 3 prototype needs
 
 The debug fly camera, then walk, run and jump with the capsule controller, all with
-the precision rules above from day one. Survey pointer from 20. No third person, no
-glider yet.
+the precision rules above from day one. Survey pointer from 20. No glider yet.
 
 ## Open choices
 
-**MV1. Camera.**
-- (a) First person only.
-- (b) **First person by default, third person as a toggle.** *Recommended:* first
-  person sells scale, third person helps building, gliding and photos.
-- (c) Third person by default.
+**MV1. Camera: decided.** First person only (decision
+`2026-12-08-first-person-camera`).
 
 **MV2. Signature traversal.**
 - (a) **Glider.** *Recommended:* fits the pillars, needs no fuel, works with weather.

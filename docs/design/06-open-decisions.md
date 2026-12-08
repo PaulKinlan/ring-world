@@ -62,7 +62,7 @@ Each of these sections ends with its own open choices, each with a recommendatio
 Highest impact first:
 
 - **20 core loop:** C1 main reward in explore mode, C2 naming discoveries, C3 photo mode.
-- **21 movement and camera:** MV1 first or third person, MV2 signature traversal, MV3 climbing, MV4 fall damage.
+- **21 movement and camera:** MV1 camera (decided: first person only), MV2 signature traversal, MV3 climbing, MV4 fall damage.
 - **22 multiplayer:** MP1 shape of shared worlds, MP2 communication, MP3 players per region, MP4 hosting.
 - **23 weather and water:** W1 how dynamic, W2 player-changed water, W3 danger in explore mode.
 - **24 streaming:** SL1 disk cache, SL2 fast travel loading.
