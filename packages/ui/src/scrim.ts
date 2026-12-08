@@ -1,5 +1,8 @@
-/** Contrast-derived minimum panel alpha keeping WCAG 2.2 AA (>= 4.5:1) over #ffffff. */
-export const SCRIM_ALPHA_MIN = 0.74;
+/**
+ * Contrast-derived minimum panel alpha keeping WCAG 2.2 AA (>= 4.5:1) over #ffffff even beneath
+ * `.aw-panel`'s top `--aw-surface-hi` highlight (`rgb(255 255 255 / 0.06)`).
+ */
+export const SCRIM_ALPHA_MIN = 0.76;
 /** Default panel alpha when no scene luminance telemetry is provided. */
 export const SCRIM_ALPHA_DEFAULT = 0.78;
 /** Maximum panel alpha in bright noon shadow-square/haze glare. */
@@ -12,7 +15,7 @@ export const SCENE_LUMINANCE_DATASET_KEY = 'awSceneLuminance';
 
 /**
  * Maps normalized scene luminance (`0` orbital night .. `1` bright noon haze) to a
- * contrast-floored panel scrim alpha in `[0.74, 0.88]` quantized to `0.01` steps.
+ * contrast-floored panel scrim alpha in `[0.76, 0.88]` quantized to `0.01` steps.
  */
 export function scrimAlphaForLuminance(sceneLuminance?: number): number {
   if (sceneLuminance === undefined || !Number.isFinite(sceneLuminance)) {

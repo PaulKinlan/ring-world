@@ -665,7 +665,7 @@ describe('mountUi', () => {
     const ui = mountUi(root, fakeApi(), { panels: [probePanel] });
     try {
       const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
-      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.74');
+      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.76');
       expect(renders).toHaveBeenCalledTimes(1);
 
       // Update sceneLuminance only -> updates CSS variable on flush without re-rendering panels.
@@ -677,7 +677,15 @@ describe('mountUi', () => {
       // Host document luminance event also updates --aw-bg-alpha cleanly, then detaches on destroy.
       document.dispatchEvent(new CustomEvent(SCENE_LUMINANCE_EVENT, { detail: 0.5 }));
       ui.flush();
-      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.81');
+      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.82');
+
+      // Clean view hides panels but keeps .aw-restore visible over --aw-bg, so scrim alpha still adapts.
+      ui.toggleCleanView?.(true);
+      expect(host.classList.contains('aw-clean')).toBe(true);
+      document.dispatchEvent(new CustomEvent(SCENE_LUMINANCE_EVENT, { detail: 1 }));
+      ui.flush();
+      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.88');
+      expect(renders).toHaveBeenCalledTimes(1);
     } finally {
       delete document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY];
       ui.destroy();

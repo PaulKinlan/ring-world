@@ -537,7 +537,7 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
 
     for (const [lum, expectedAlpha] of [
-      [0, '0.74'],
+      [0, '0.76'],
       [1, '0.88'],
     ] as const) {
       ui.update({ sceneLuminance: lum });

@@ -98,7 +98,7 @@ describe('ui-adaptive-scrim (#166)', () => {
       return el;
     });
 
-    // Night view -> low scrim alpha (near 0.74).
+    // Night view -> low scrim alpha (near 0.76).
     simWorker?.emit({
       v: PROTOCOL_VERSION,
       type: 'view',
