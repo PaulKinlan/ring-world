@@ -238,15 +238,22 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
 
   const loafW = where(f, 'received_at', [
     ["name = 'loaf'"],
-    ["json_valid(data_json) AND json_extract(data_json, '$.ms') > ?", f.budget],
+    [
+      "json_valid(data_json) AND typeof(json_extract(data_json, '$.ms')) IN ('integer', 'real')" +
+        " AND json_extract(data_json, '$.ms') > ? AND json_extract(data_json, '$.ms') < 9e999",
+      f.budget,
+    ],
   ]);
   const loafs = db
     .prepare(`SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`)
     .all(...loafW.params, f.limit) as Record<string, unknown>[];
   for (const e of loafs.map(eventRow)) {
-    const d = (e.data ?? {}) as { ms?: unknown; start?: unknown };
-    const ms = typeof d.ms === 'number' ? d.ms : 0;
-    const hasStart = typeof d.start === 'number';
+    const d =
+      typeof e.data === 'object' && e.data !== null
+        ? (e.data as { ms?: unknown; start?: unknown })
+        : {};
+    const ms = typeof d.ms === 'number' && Number.isFinite(d.ms) ? d.ms : 0;
+    const hasStart = typeof d.start === 'number' && Number.isFinite(d.start);
     const t0 = hasStart ? (d.start as number) : e.t - ms;
     frames.push({
       id: e.id,

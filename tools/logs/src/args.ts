@@ -87,19 +87,30 @@ const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_
 
 /** `10m` -> ten minutes before `now`; an ISO time -> that time. Epoch ms. */
 export function parseSince(text: string, now: number): number {
-  const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(text.trim());
+  const trimmed = text.trim();
+  const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(trimmed);
   if (m) return now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
-  if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
-    const t = Date.parse(text);
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    const t = Date.parse(trimmed);
     if (!Number.isNaN(t)) return t;
   }
   throw new ArgError(`--since: expected 30s, 10m, 2h, 1d or an ISO time, got "${text}"`);
 }
 
 function positiveNumber(flag: string, text: string | undefined): number {
-  const n = Number(text);
-  if (text === undefined || text === '' || !Number.isFinite(n) || n <= 0) {
+  const trimmed = text?.trim();
+  const n = Number(trimmed);
+  if (trimmed === undefined || trimmed === '' || !Number.isFinite(n) || n <= 0) {
     throw new ArgError(`${flag}: expected a positive number, got "${text ?? ''}"`);
+  }
+  return n;
+}
+
+function positiveInt(flag: string, text: string | undefined): number {
+  const trimmed = text?.trim();
+  const n = Number(trimmed);
+  if (trimmed === undefined || trimmed === '' || !Number.isSafeInteger(n) || n < 1) {
+    throw new ArgError(`${flag}: expected a positive integer, got "${text ?? ''}"`);
   }
   return n;
 }
@@ -149,7 +160,7 @@ export function parseArgs(
         args.since = parseSince(value(a), now);
         break;
       case '--limit':
-        args.limit = Math.floor(positiveNumber(a, value(a)));
+        args.limit = positiveInt(a, value(a));
         break;
       case '--budget':
         args.budget = positiveNumber(a, value(a));

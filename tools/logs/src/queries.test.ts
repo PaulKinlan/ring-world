@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { formatSlow } from './format.ts';
 import {
   isFrameSpanName,
   queryErrors,
@@ -92,6 +93,39 @@ describe('slow', () => {
     });
     const loaf = querySlow(g.db, { ...all, budget: 16.6 }).frames.find((x) => x.id === 'ev-loaf2');
     expect(loaf).toMatchObject({ approx: false, t0: T - 2000, ms: 60 });
+    g.dispose();
+  });
+
+  it('excludes non-finite loaf ms before LIMIT and ignores non-finite start (#521)', () => {
+    const g = fixture();
+    // Newer malformed loaf with non-finite ms (1e999 -> Infinity in SQLite) must be excluded in
+    // SQL so --limit 1 still surfaces the older valid slow frame instead of a bogus 0 ms entry.
+    g.insert('events', {
+      id: 'ev-loaf-inf-ms',
+      received_at: T,
+      session: 's1',
+      thread: 'main',
+      name: 'loaf',
+      t: T - 100,
+      data_json: '{"ms": 1e999}',
+    });
+    const limited = querySlow(g.db, { limit: 1, budget: 16.6 });
+    expect(limited.frames.map((x) => x.id)).toEqual(['ev-loaf']);
+
+    g.insert('events', {
+      id: 'ev-loaf-inf-start',
+      received_at: T,
+      session: 's1',
+      thread: 'main',
+      name: 'loaf',
+      t: T - 500,
+      data_json: '{"ms": 60, "start": 1e999}',
+    });
+    const report = querySlow(g.db, { ...all, budget: 16.6 });
+    const loaf = report.frames.find((x) => x.id === 'ev-loaf-inf-start');
+    expect(loaf).toMatchObject({ approx: true, t0: T - 560, ms: 60 });
+    expect(Number.isFinite(loaf?.t0)).toBe(true);
+    expect(() => formatSlow(report)).not.toThrow();
     g.dispose();
   });
 
