@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arcward</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      #game { display: block; width: 100vw; height: 100vh; }
+      #boot-message {
+        position: fixed; left: 50%; top: 1.5rem; transform: translateX(-50%);
+        max-width: 36rem; padding: 0.75rem 1rem; border-radius: 6px;
+        font: 15px/1.45 system-ui, sans-serif; color: #fff; background: #333c;
+      }
+      #boot-message[data-kind='error'] { background: #7a1d1dee; }
+      #boot-message[data-kind='warning'] { background: #6b4e0fee; }
+    </style>
+  </head>
+  <body>
+    <canvas id="game" tabindex="0"></canvas>
+    <div id="boot-message" role="status" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

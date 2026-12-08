@@ -11,11 +11,12 @@
     "layer": 7
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests",
-    "dev": "node -e \"console.error('pnpm dev is not built yet: task app-shell, issue #20');process.exit(1)\"",
-    "wb": "node -e \"console.error('pnpm wb is not built yet: task app-shell, issue #20');process.exit(1)\""
+    "test": "vitest run --passWithNoTests && vitest run --config vitest.copy.config.ts",
+    "dev": "node dev/serve.ts",
+    "wb": "node dev/serve.ts --wb",
+    "build": "vite build"
   },
   "dependencies": {
     "@arcward/core": "workspace:*",
