@@ -15,14 +15,16 @@
 3. **`packages/audio/workbench/{index.html,main.ts}`**: added "Start ambience bed" / "Stop" buttons and live sliders for air density, shelter, water proximity, water flow, water pan, submersion, wind gain, water gain, and mono downmix while preserving the wind skeleton controls.
 4. **`apps/web/src/flags/audio-ambience.ts`**: self-registered feature flag (`?flags=audio-ambience`) lazily dynamically importing `@arcward/audio` only on the first `pointerdown` or `keydown` gesture (`docs/design/31-onboarding.md`), polling `app.readLiveView()` at 10 Hz with a reused `RingPos` scratch object to feed altitude-scaled air density, wind strength, ocean shoreline proximity, and submersion, with error reporting via `obs.error` and full listener/timer/AudioContext teardown.
 5. **Tests (written first):**
-   - `packages/audio/src/ambience/params.test.ts` (`6` tests): sanitization of NaN/Infinity/out-of-range inputs, `airDensityScale` vacuum & lid falloff, shelter & submersion target reduction, constant-power stereo panning & mono collapse, vacuum silence & deterministic seeds, and seqlock round-trip / odd-sequence rejection.
+   - `packages/audio/src/ambience/params.test.ts` (`7` tests): sanitization of NaN/Infinity/out-of-range inputs, `airDensityScale` vacuum & lid falloff, shelter & submersion target reduction, constant-power stereo panning & mono collapse, vacuum silence & deterministic seeds, altitude attenuation preserved while `windStrengthOverride` is active, and seqlock round-trip / odd-sequence rejection.
    - `packages/audio/src/ambience/voice.test.ts` (`5` tests): monotonic shelter RMS & brightness attenuation, underwater muffling, water proximity silence/presence + flow lap-variance/brightness shift + stereo pan + sample-exact mono `L === R`, vacuum silence + seed determinism + finite bounds across abrupt extreme jumps, and 128-frame stereo quantum timing check.
    - `packages/audio/src/ambience/start.browser.test.ts` (`3` tests): headless Chromium cross-origin-isolated `OfflineAudioContext` and live `AudioContext` integration covering both lock-free `SharedArrayBuffer` and `postMessage` (`forceCopyParams: true`) paths, shelter attenuation, vacuum silence, stereo panning, `failedParamReads: 0`, and `stop()` rejecting pending/subsequent `stats()` calls.
+   - `packages/audio/src/ambience/ambience.soak.browser.ts`: auto-discovered zero-underrun soak driving `startAmbienceAudio` with live 60 Hz shared `ViewSnapshot` and `AmbienceParams` updates (`shelter`, `waterProximity`, `waterFlow`, `waterPan`, `submerged`, `mono`).
 
 ## Measurements
 
-- **`AmbienceVoice.render` (128-frame stereo quantum, 48 kHz, 2.67 ms deadline; budget `< 0.15 ms`):** median **`0.00539 ms`** (`~27.8×` faster than budget, measured in Node vitest across 11 batches × 1,000 blocks after 200-block warmup).
-- **Audio soak (`VITE_SOAK_S=10 pnpm --filter @arcward/audio soak`, 48 kHz, headless Chromium isolated):** `3,726` blocks, `932` reads, `0` failed reads, **`0` underruns**.
+- **`AmbienceVoice.render` (128-frame stereo quantum, 48 kHz, 2.67 ms deadline; budget `< 0.15 ms`):** median **`0.00555 ms`** (`~27.0×` faster than budget, measured in Node vitest across 11 batches × 1,000 blocks after 200-block warmup).
+- **Ambience soak (`VITE_SOAK_S=10 pnpm --filter @arcward/audio exec vitest run -c vitest.soak.config.ts --silent=false src/ambience/ambience.soak.browser.ts`, 48 kHz, headless Chromium isolated, 60 Hz shared view + `AmbienceParams` writes):** `3,728` blocks, `932` `viewReads` (`0` failed), `932` `paramReads` (`0` failed), **`0` underruns**.
+- **Wind skeleton soak (`VITE_SOAK_S=10 pnpm --filter @arcward/audio soak`, 48 kHz, headless Chromium isolated):** `3,726` blocks, `932` reads (`0` failed), **`0` underruns**.
 
 ## Verification
 
@@ -31,8 +33,8 @@
 - `pnpm --filter @arcward/web typecheck` — passed.
 - `pnpm --filter @arcward/web build` — passed (verified dynamic chunk separation).
 - `node tools/check/src/cli.ts` — passed (`layers, imports, determinism, task files, wgsl`).
-- `pnpm --filter @arcward/audio exec vitest run` — `6/6` files, `33/33` tests passed (existing `wind` skeleton suite `3/3` files `19/19` + new `ambience` suite `3/3` files `14/14`).
-- `VITE_SOAK_S=10 pnpm --filter @arcward/audio soak` — passed (`0` underruns).
+- `pnpm --filter @arcward/audio exec vitest run` — `6/6` files, `34/34` tests passed (existing `wind` skeleton suite `3/3` files `19/19` + new `ambience` suite `3/3` files `15/15`).
+- `ambience.soak.browser.ts` & `wind.soak.browser.ts` (`VITE_SOAK_S=10`) — both passed (`0` underruns).
 
 ## Decisions & open choices
 

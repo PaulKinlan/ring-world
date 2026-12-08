@@ -75,8 +75,8 @@ const flag: FeatureFlag = {
       const submerged = hasOcean && h < 0 ? clamp01(-h / SUBMERGE_DEPTH_M) : 0;
       const shore = hasOcean ? clamp01(1 - Math.abs(h) / SHORE_RANGE_M) : 0;
       const waterProximity = Math.max(submerged, shore);
-      // Since setWindOverride evaluates airDensityScale at h = 0 (sqrt(airDensity)), squaring
-      // reproduces the exact altitude density envelope without exposing the raw view buffer.
+      // With view = null the worklet evaluates airDensityScale at heightM = 0 (sqrt(airDensity)),
+      // so squaring reproduces the exact altitude density envelope without exposing the view buffer.
       const effectiveScale = airDensityScaleFn(density, h, airThicknessM);
       handle.setWindOverride(windStrengthFn(h, speedMps));
       handle.setParams({

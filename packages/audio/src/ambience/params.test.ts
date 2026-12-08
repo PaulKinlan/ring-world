@@ -131,6 +131,19 @@ describe('ambience params', () => {
     );
   });
 
+  it('preserves thin-air altitude attenuation when windStrengthOverride is active', () => {
+    const p = emptyAmbienceParams();
+    const low = emptyAmbienceTargets();
+    const high = emptyAmbienceTargets();
+    const top = emptyAmbienceTargets();
+    computeAmbienceTargets(0, 0, p, low, 1);
+    computeAmbienceTargets(15_000, 0, p, high, 1);
+    computeAmbienceTargets(30_000, 0, p, top, 1);
+    expect(high.windBodyGain).toBeCloseTo(low.windBodyGain * airDensityScale(1, 15_000, 30_000), 6);
+    expect(top.windBodyGain).toBe(0);
+    expect(top.windWhistleGain).toBe(0);
+  });
+
   it('round-trips AmbienceParams through the lock-free seqlock buffer and skips uncommitted/odd state', () => {
     const { buffer, views } = createAmbienceBuffer();
     expect(buffer.byteLength).toBe(AMBIENCE_SNAPSHOT_BYTES);

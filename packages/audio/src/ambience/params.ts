@@ -241,9 +241,7 @@ export function computeAmbienceTargets(
   const exposure = hasOverride ? clamp01(windStrengthOverride) : windStrength(heightM, speedMps);
   const speedT = hasOverride ? exposure : clamp01(speedMps / SPEED_FULL_MPS);
 
-  const airScale = hasOverride
-    ? airDensityScale(airDensity, 0, airThicknessM)
-    : airDensityScale(airDensity, heightM, airThicknessM);
+  const airScale = airDensityScale(airDensity, heightM, airThicknessM);
   const shelterGain = 1 - 0.82 * shelter;
   const shelterFreq = 1 - 0.72 * shelter;
   const surfaceEnv = airScale * (1 - 0.88 * submerged);
