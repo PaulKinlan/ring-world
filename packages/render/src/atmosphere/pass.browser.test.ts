@@ -705,4 +705,65 @@ describe('AtmospherePass (WebGPU)', () => {
     const img = (await captureFrame(renderer)).rgba;
     await verifyOrWriteGolden(GOLDEN_PATH, img);
   });
+
+  it('matches seamlessly across the LUT-clamp threshold and preserves small-ring far-shell scatter', async () => {
+    if (!(await hasWebGpu())) return;
+    const great = skyPresetById('great').spec;
+    const ground = new FlatGroundTestPass();
+    ground.maxDistM = 8_500_000;
+    ground.albedo = [0.35, 0.35, 0.35];
+    const atmos = createAtmospherePass();
+    const belowClamp: RingSpec = {
+      ...great,
+      atmosphere: { ...great.atmosphere, density: 1.0, haze: 0.07999 },
+    };
+    const aboveClamp: RingSpec = {
+      ...great,
+      atmosphere: { ...great.atmosphere, density: 1.0, haze: 0.08001 },
+    };
+    const { renderer, view } = await makeRenderer([createSkyPass(), ground, atmos], belowClamp);
+    const grazingPose = {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 28_000,
+      yaw: 0,
+      // At 128x72 / 18 deg FOV with maxDistM = 8,500 km, pitch = -0.019 puts a full 128-px row at m1 ≈ 267.1 (> 250).
+      pitch: -0.019,
+      fovRad: (18 * Math.PI) / 180,
+      timeS: timeForDayFraction(great, 0, 0.255),
+    };
+    view.set(grazingPose, true);
+    const analyticTail = (await captureFrame(renderer)).rgba;
+
+    renderer.setRing(aboveClamp);
+    view.set(grazingPose, true);
+    const clampedTail = (await captureFrame(renderer)).rgba;
+    expect(diffFraction(analyticTail, clampedTail, 1)).toBe(0);
+
+    // Inside-slab rising arch on small ring (distM > dReenter, dir.z > 0) still bypasses the
+    // near/downward fast path cleanly and shades the distant terrain without distortion.
+    const small = skyPresetById('small').spec;
+    renderer.setRing(small);
+    ground.maxDistM = 11_000_000;
+    ground.albedo = [0.0, 0.0, 0.0];
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 6_000,
+        yaw: 0,
+        pitch: 0.45,
+        fovRad: (60 * Math.PI) / 180,
+        timeS: timeForDayFraction(small, 0, 0.5),
+      },
+      true,
+    );
+    atmos.setEnabled(false);
+    const archRaw = (await captureFrame(renderer)).rgba;
+    atmos.setEnabled(true);
+    const archHazed = (await captureFrame(renderer)).rgba;
+    expect(diffFraction(archRaw, archHazed, 2)).toBeGreaterThan(0.1);
+  });
 });
