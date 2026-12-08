@@ -420,6 +420,7 @@ export class TerrainPass implements RenderPass {
     sp.viewportHeight = Math.max(1, ctx.height);
     sp.quality = ctx.quality;
     sp.refH = refH;
+    sp.maxTiles = cache.capacity;
 
     const selectedCount = selectTilesInto(sp, this.#scratch);
     this.#lastSelected = selectedCount;
