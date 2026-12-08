@@ -15,5 +15,10 @@ In `packages/worldgen/src/terrain/perf.browser.test.ts`, `bestOf(3, ...)` ran th
 
 ## Verification
 
-- `pnpm --filter @arcward/worldgen typecheck && lint && test`
-- `node tools/check/src/cli.ts`
+- `pnpm --filter @arcward/worldgen typecheck && lint && test`: 15 test files, 38/38 tests passed (5.21 s on macOS Apple Silicon):
+  - `generateTile (great)`: `L0 = 1.647 ms`, `L6 = 1.502 ms` (budget `4 ms`, test cap `40 ms`)
+  - `generateTile (orbital)`: `L0 = 1.386 ms`, `L6 = 1.091 ms` (budget `4 ms`, test cap `40 ms`)
+  - `generateTile (small)`: `L0 = 1.626 ms`, `L6 = 1.213 ms` (budget `4 ms`, test cap `40 ms`)
+  - `generateTile (tuned)`: `L0 = 1.269 ms`, `L6 = 1.038 ms` (budget `4 ms`, test cap `40 ms`)
+  - `heightAt = 0.408 us/call` (budget `5 us`, test cap `50 us`), `sampleCoarse = 0.150 us/call`
+- `node tools/check/src/cli.ts`: passed (layers, imports, determinism, task files).
