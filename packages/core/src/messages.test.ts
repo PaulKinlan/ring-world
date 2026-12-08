@@ -54,9 +54,16 @@ describe('messages', () => {
       'setFlySpeed',
       'debugHop',
       'followPath',
+      'clearWaypoint',
+      'repairArtificialSegment',
+      'exportCrashReplay',
       'view',
       'survey',
       'pathDone',
+      'discovery',
+      'atlas',
+      'artificialRepairs',
+      'crashReplay',
       'obs',
     ];
     for (const type of allTypes) {
@@ -191,6 +198,34 @@ describe('messages', () => {
       error: 'device lost',
     };
     expect(isMessage(fail)).toBe(true);
+  });
+
+  it('recognises crash replay export request and snapshot response messages (#181)', () => {
+    const req: Extract<MainToSim, { type: 'exportCrashReplay' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'exportCrashReplay',
+      id: 7,
+    };
+    expect(isMessage(req)).toBe(true);
+
+    const ok: Extract<SimToMain, { type: 'crashReplay' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'crashReplay',
+      id: 7,
+      encoded: 'AQID',
+      byteLength: 3,
+    };
+    expect(isMessage(ok)).toBe(true);
+
+    const errResp: SimToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'crashReplay',
+      id: 8,
+      encoded: '',
+      byteLength: 0,
+      error: 'crash-replay flag disabled',
+    };
+    expect(isMessage(errResp)).toBe(true);
   });
 });
 
