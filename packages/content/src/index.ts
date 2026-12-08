@@ -11,6 +11,7 @@ import {
 } from './load.ts';
 import type { MaterialData, ProvinceStyleData, RingClassData, StarClassData } from './types.ts';
 
+export { plantSpecies, plantSpeciesFor } from './life/index.ts';
 export type {
   ContentIssue,
   ContentModules,
@@ -20,12 +21,20 @@ export type {
 export { formatIssues, loadContent, validateContent } from './load.ts';
 export type {
   ContentSet,
+  GroundcoverSpecies,
   LightOption,
   MaterialData,
+  PlantCrown,
+  PlantKind,
+  PlantLeaf,
+  PlantShape,
+  PlantSpecies,
+  PlantSpeciesBase,
   ProvinceStyleData,
   Range,
   RingClassData,
   StarClassData,
+  TreeSpecies,
 } from './types.ts';
 
 const content: LoadedContent = loadContent({
