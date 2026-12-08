@@ -64,8 +64,12 @@ fn vsFull(@builtin(vertex_index) vi: u32) -> VertexOut {
   // deepened subtly across shadow-square penumbra edges (0 < sunVis < 1, #252).
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let penumbra = clamp(4.0 * sunVis * (1.0 - sunVis), 0.0, 1.0) * clamp(params.reserved.y, 0.0, 2.0);
-  let shadowGrade = mix(params.shadowTintPreScale.xyz, vec3<f32>(0.80, 0.88, 1.24), 0.65 * penumbra);
-  let highlightGrade = mix(params.highlightTintSat.xyz, vec3<f32>(1.18, 0.96, 0.78), 0.65 * penumbra);
+  // Pre-multiply preExposureScale into shadow/highlight grade once per vertex instead of per fragment.
+  let preScale = params.shadowTintPreScale.w;
+  let shadowGrade =
+    mix(params.shadowTintPreScale.xyz, vec3<f32>(0.80, 0.88, 1.24), 0.65 * penumbra) * preScale;
+  let highlightGrade =
+    mix(params.highlightTintSat.xyz, vec3<f32>(1.18, 0.96, 0.78), 0.65 * penumbra) * preScale;
 
   let gamma = max(params.gammaSeed.xyz, vec3<f32>(0.05));
   let hasGamma = any(abs(gamma - vec3<f32>(1.0)) > vec3<f32>(1e-4));
@@ -92,7 +96,7 @@ fn acesFitted(x: vec3<f32>) -> vec3<f32> {
     -0.53108, 1.10813, -0.07276,
     -0.07367, -0.00605, 1.07602,
   );
-  let v = m1 * clamp(max(x, vec3<f32>(0.0)), vec3<f32>(0.0), MAX_FP16);
+  let v = m1 * min(max(x, vec3<f32>(0.0)), MAX_FP16);
   let a = v * (v + 0.0245786) - 0.000090537;
   let b = v * (0.983729 * v + 0.4329510) + 0.238081;
   return clamp(m2 * (a / b), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -125,8 +129,8 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let splitT = smoothstep(0.05, 0.6, lumaIn);
   c *= mix(in.shadowGradeGrain.xyz, in.highlightGradeSat.xyz, splitT);
 
-  // Filmic tone map.
-  c = acesFitted(c * params.shadowTintPreScale.w);
+  // Filmic tone map (shadow/highlight grades already include params.shadowTintPreScale.w from vsFull).
+  c = acesFitted(c);
 
   // Display-linear lift / gamma / gain grade (exact identity at lift=0, gamma=1, gain=1).
   let lift = params.liftGrain.xyz;

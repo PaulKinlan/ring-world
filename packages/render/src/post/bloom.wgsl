@@ -41,24 +41,42 @@ fn csDownFirst(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
   let t = params.texelAndInvDst.xy;
-  let s0 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);
-  let s1 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
-  let s2 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
-  let s3 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
-  let s4 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
-
   let k = params.dimsAndWeights.z;
   var outCol: vec3<f32>;
   if (k > 0.0) {
-    let w0 = karisWeight(s0, 4.0, k);
+    // Accumulate sequentially so only one HDR sample stays live in registers on Apple Metal 3.
+    let s0 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);
+    var sumW = karisWeight(s0, 4.0, k);
+    var sumCol = s0 * sumW;
+
+    let s1 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
     let w1 = karisWeight(s1, 1.0, k);
+    sumCol += s1 * w1;
+    sumW += w1;
+
+    let s2 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
     let w2 = karisWeight(s2, 1.0, k);
+    sumCol += s2 * w2;
+    sumW += w2;
+
+    let s3 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
     let w3 = karisWeight(s3, 1.0, k);
+    sumCol += s3 * w3;
+    sumW += w3;
+
+    let s4 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
     let w4 = karisWeight(s4, 1.0, k);
-    let invW = 1.0 / max(w0 + w1 + w2 + w3 + w4, 1e-6);
-    outCol = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3 + s4 * w4) * invW;
+    sumCol += s4 * w4;
+    sumW += w4;
+
+    outCol = sumCol * (1.0 / max(sumW, 1e-6));
   } else {
-    outCol = (s0 * 4.0 + s1 + s2 + s3 + s4) * 0.125;
+    var acc = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb) * 4.0;
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
+    acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
+    outCol = acc * 0.125;
   }
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
@@ -70,13 +88,10 @@ fn csDown(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= dstW || gid.y >= dstH) {
     return;
   }
+  // On 2x mips, sampling at dst texel center hits the exact midpoint between 4 src texels,
+  // matching the 4-tap box average in a single hardware bilinear fetch.
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
-  let t = params.texelAndInvDst.xy * 0.5;
-  let s0 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
-  let s1 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
-  let s2 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
-  let s3 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
-  let outCol = (s0 + s1 + s2 + s3) * 0.25;
+  let outCol = textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb;
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
 
@@ -89,13 +104,12 @@ fn csUp(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
   let t = params.texelAndInvDst.xy;
-  // Energy-conserving 4-tap bilinear tent filter (Jimenez): half the rgba16float fetches of 8-tap Dual-Kawase.
-  let s0 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
-  let s1 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
-  let s2 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
-  let s3 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
-  let blurred = (s0 + s1 + s2 + s3) * 0.25;
+  // Energy-conserving 4-tap bilinear tent filter accumulated in-place to minimize live registers.
+  var blurred = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
+  blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
+  blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
+  blurred += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
   let base = textureLoad(baseTex, vec2<i32>(gid.xy), 0).rgb;
-  let outCol = mix(base, blurred, params.dimsAndWeights.w);
+  let outCol = mix(base, blurred * 0.25, params.dimsAndWeights.w);
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
