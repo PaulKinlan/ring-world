@@ -1,0 +1,127 @@
+// Pure-Node unit tests for water rendering math mirrors (docs/tasks/render-water.md):
+// - Two-phase flow blend weights sum to 1, drop to 0 at phase wrap, and show no jump across wrap.
+// - Beer-Lambert depth absorption matches exp(-absorption * d), monotonic, approaches scatterRGB.
+// - Gerstner waves scale linearly to flat plane when waveScale = 0 and stay unit-normalised.
+// - Foam responds monotonically to shallow shore depth, high flow speed, and steep drop slope.
+// - Coarse log depth stays safely below float16 overflow (65,504) at great-ring scale (#349).
+// - All shipped `@arcward/content` water looks pack cleanly into finite uniform lanes.
+import { waterLooks } from '@arcward/content';
+import { WATER_KIND_IDS } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  absorbWaterRadiance,
+  beerLambertTransmittance,
+  computeFoamFactor,
+  decodeCoarseWaterDepth,
+  encodeCoarseWaterDepth,
+  evaluateGerstner,
+  flowPhase,
+  gerstnerCountForTier,
+  packWaterLook,
+  sampleTwoPhaseFlow,
+  WATER_F0,
+  waterFresnel,
+  waveKindScale,
+} from './math.ts';
+
+describe('water flow-phase blend', () => {
+  it('maintains unit-sum weights and zeroes each phase exactly at its wrap boundary', () => {
+    for (let i = 0; i <= 100; i++) {
+      const fp = flowPhase((i / 100) * 6, 6);
+      expect(fp.weight0 + fp.weight1).toBeCloseTo(1, 12);
+      expect(fp.weight0).toBeGreaterThanOrEqual(0);
+      expect(fp.weight1).toBeGreaterThanOrEqual(0);
+    }
+    expect(flowPhase(0, 6).weight0).toBeCloseTo(0, 12);
+    expect(flowPhase(6, 6).weight0).toBeCloseTo(0, 12);
+    expect(flowPhase(3, 6).weight1).toBeCloseTo(0, 12);
+  });
+
+  it('produces a continuous output with zero pop across integer and half-cycle phase wraps', () => {
+    const field = (x: number, y: number) => Math.sin(x * 1.7 + y * 0.9) * Math.cos(y * 2.1 - x);
+    const cycle = 4.0;
+    const dt = 1e-4;
+    for (const tWrap of [0, cycle * 0.5, cycle, cycle * 1.5, cycle * 2]) {
+      const before = sampleTwoPhaseFlow(3.2, -1.4, 2.5, -0.8, tWrap - dt, field, cycle);
+      const at = sampleTwoPhaseFlow(3.2, -1.4, 2.5, -0.8, tWrap, field, cycle);
+      const after = sampleTwoPhaseFlow(3.2, -1.4, 2.5, -0.8, tWrap + dt, field, cycle);
+      expect(Math.abs(at - before)).toBeLessThan(0.01);
+      expect(Math.abs(after - at)).toBeLessThan(0.01);
+    }
+  });
+});
+
+describe('water depth absorption and Fresnel', () => {
+  it('follows exp(-absorptionPerM * d) monotonically from bed radiance toward scatter colour', () => {
+    const abs: [number, number, number] = [0.4, 0.07, 0.05];
+    const scatter: [number, number, number] = [0.004, 0.035, 0.04];
+    const bed: [number, number, number] = [0.9, 0.85, 0.75];
+
+    expect(beerLambertTransmittance(abs, 0)).toEqual([1, 1, 1]);
+    const t5 = beerLambertTransmittance(abs, 5);
+    expect(t5[0]).toBeCloseTo(Math.exp(-2.0), 10);
+    expect(t5[1]).toBeCloseTo(Math.exp(-0.35), 10);
+    expect(t5[2]).toBeCloseTo(Math.exp(-0.25), 10);
+    // Red absorbs faster than green/blue in clear teal water.
+    expect(t5[0]).toBeLessThan(t5[1]);
+    expect(t5[1]).toBeLessThan(t5[2]);
+
+    const shallow = absorbWaterRadiance(bed, scatter, abs, 0.2);
+    const mid = absorbWaterRadiance(bed, scatter, abs, 4.0);
+    const deep = absorbWaterRadiance(bed, scatter, abs, 200.0);
+    expect(shallow[0]).toBeGreaterThan(mid[0]);
+    expect(mid[0]).toBeGreaterThan(deep[0]);
+    expect(deep[0]).toBeCloseTo(scatter[0], 5);
+    expect(deep[1]).toBeCloseTo(scatter[1], 5);
+    expect(deep[2]).toBeCloseTo(scatter[2], 4);
+  });
+
+  it('satisfies Schlick Fresnel bounds from normal incidence to grazing angle', () => {
+    expect(waterFresnel(1)).toBeCloseTo(WATER_F0, 10);
+    expect(waterFresnel(0)).toBeCloseTo(1, 10);
+    expect(waterFresnel(0.2)).toBeGreaterThan(waterFresnel(0.8));
+  });
+});
+
+describe('Gerstner waves, foam, coarse log depth, and WaterLook packing', () => {
+  it('flattens completely when waveScale is 0 and produces unit upward-facing normals when wavy', () => {
+    const flat = evaluateGerstner(12, -5, 4.2, 0, 1, gerstnerCountForTier('hero'));
+    expect(flat).toEqual({ dispS: 0, dispU: 0, dispH: 0, normalS: 0, normalU: 0, normalZ: 1 });
+    expect(gerstnerCountForTier('laptop')).toBeLessThan(gerstnerCountForTier('hero'));
+
+    const wavy = evaluateGerstner(12, -5, 4.2, 1.0, 1.0, gerstnerCountForTier('hero'));
+    expect(Math.hypot(wavy.normalS, wavy.normalU, wavy.normalZ)).toBeCloseTo(1, 6);
+    expect(wavy.normalZ).toBeGreaterThan(0.5);
+    expect(waveKindScale(WATER_KIND_IDS.sea)).toBeGreaterThan(waveKindScale(WATER_KIND_IDS.river));
+    expect(waveKindScale(WATER_KIND_IDS.none)).toBe(0);
+  });
+
+  it('raises foam along shallow shores, fast rapids, and steep drops', () => {
+    const calmDeep = computeFoamFactor(8, 0.2, 0, 0, 0.5);
+    const shore = computeFoamFactor(0.08, 0.1, 0, 0, 0.5);
+    const rapids = computeFoamFactor(4, 3.8, 0, 0, 0.55);
+    const drop = computeFoamFactor(4, 0.8, 0.25, 0, 0.5);
+    expect(calmDeep).toBe(0);
+    expect(shore).toBeGreaterThan(0.7);
+    expect(rapids).toBeGreaterThan(0.7);
+    expect(drop).toBeGreaterThan(0.7);
+  });
+
+  it('encodes coarse waterSurface depth without overflowing float16 across great-ring scale (#349)', () => {
+    for (const d of [0, 0.5, 12.75, 10_000, 1.53e11]) {
+      const enc = encodeCoarseWaterDepth(d);
+      expect(enc).toBeLessThan(64);
+      expect(decodeCoarseWaterDepth(enc)).toBeCloseTo(d, d > 1e6 ? -4 : 6);
+    }
+  });
+
+  it('packs every shipped WaterLook preset into finite uniform floats', () => {
+    const looks = waterLooks();
+    expect(looks.length).toBeGreaterThanOrEqual(8);
+    const buf = new Float32Array(16);
+    for (const look of looks) {
+      packWaterLook(look, buf);
+      expect([...buf].every((x) => Number.isFinite(x))).toBe(true);
+    }
+  });
+});

@@ -1,0 +1,318 @@
+// Pure deterministic water math helpers (TypeScript mirrors of `water.wgsl`, docs/design/35-water.md).
+// Tested directly in Node without WebGPU:
+// - Two-phase flow-map advection and continuous zero-pop triangular phase blend.
+// - Beer-Lambert depth absorption matching `WaterLook.absorptionPerM`.
+// - Multi-octave Gerstner wave elevation and normal derivatives scaled by `look.waveScale`.
+// - Foam mask from shallow shoreline depth, flow speed, and surface slope/rapids drop.
+// - Log-encoded coarse depth for `waterSurface` (`rgba16float`) so float16 never overflows (#349).
+// - Schlick Fresnel reflectance (`F0 = 0.02` for air-water interface).
+import type { WaterLook } from '@arcward/content';
+import { type QualityLevel, WATER_KIND_IDS } from '@arcward/core';
+
+export const WATER_F0 = 0.02;
+export const DEFAULT_FLOW_CYCLE_S = 6.0;
+export const DEFAULT_FLOW_STRENGTH_M = 1.6;
+export const LAPTOP_GERSTNER_COUNT = 2;
+export const HERO_GERSTNER_COUNT = 5;
+
+export interface FlowPhaseSample {
+  /** First scrolling phase in `[0, 1)`. */
+  readonly phase0: number;
+  /** Second scrolling phase in `[0, 1)`, shifted half a cycle from `phase0`. */
+  readonly phase1: number;
+  /** Weight of phase 0 in `[0, 1]` (`weight0 + weight1 === 1`). Equals 0 when `phase0` wraps. */
+  readonly weight0: number;
+  /** Weight of phase 1 in `[0, 1]` (`weight0 + weight1 === 1`). Equals 0 when `phase1` wraps. */
+  readonly weight1: number;
+}
+
+function fract(x: number): number {
+  return x - Math.floor(x);
+}
+
+function clamp(x: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, x));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Computes two half-cycle-offset scrolling flow phases and their triangular blend weights.
+ * At `phase0 = 0` (its wrap discontinuity), `weight0 = 0` so the reset is completely hidden;
+ * at `phase1 = 0` (`phase0 = 0.5`), `weight1 = 0`.
+ */
+export function flowPhase(
+  timeS: number,
+  cycleS: number = DEFAULT_FLOW_CYCLE_S,
+  phaseJitter = 0,
+): FlowPhaseSample {
+  const safeCycle = Math.max(1e-3, cycleS);
+  const t = timeS / safeCycle + phaseJitter;
+  const phase0 = fract(t);
+  const phase1 = fract(t + 0.5);
+  // Triangular wave: 0 at phase0 = 0 and 1, peaking at 1 when phase0 = 0.5.
+  const weight0 = 1 - Math.abs(2 * phase0 - 1);
+  const weight1 = 1 - weight0;
+  return { phase0, phase1, weight0, weight1 };
+}
+
+/**
+ * Evaluates a two-phase advected periodic field (advecting sample coordinates upstream by
+ * `-flow * phase * strength` so visible ripples appear to travel downstream with `+flow`).
+ */
+export function sampleTwoPhaseFlow(
+  x: number,
+  y: number,
+  flowS: number,
+  flowU: number,
+  timeS: number,
+  field: (sx: number, sy: number) => number,
+  cycleS: number = DEFAULT_FLOW_CYCLE_S,
+  strengthM: number = DEFAULT_FLOW_STRENGTH_M,
+  phaseJitter = 0,
+): number {
+  const fp = flowPhase(timeS, cycleS, phaseJitter);
+  const d0 = (fp.phase0 - 0.5) * strengthM;
+  const d1 = (fp.phase1 - 0.5) * strengthM;
+  const s0 = field(x - flowS * d0, y - flowU * d0);
+  const s1 = field(x - flowS * d1, y - flowU * d1);
+  return s0 * fp.weight0 + s1 * fp.weight1;
+}
+
+/** Beer-Lambert RGB transmittance remaining after travelling `depthM` metres through water. */
+export function beerLambertTransmittance(
+  absorptionPerM: readonly [number, number, number],
+  depthM: number,
+): [number, number, number] {
+  const d = Math.max(0, depthM);
+  return [
+    Math.exp(-Math.max(0, absorptionPerM[0]) * d),
+    Math.exp(-Math.max(0, absorptionPerM[1]) * d),
+    Math.exp(-Math.max(0, absorptionPerM[2]) * d),
+  ];
+}
+
+/** Composites bed radiance behind `depthM` metres of absorbing and back-scattering water. */
+export function absorbWaterRadiance(
+  bedRGB: readonly [number, number, number],
+  scatterRGB: readonly [number, number, number],
+  absorptionPerM: readonly [number, number, number],
+  depthM: number,
+): [number, number, number] {
+  const [tr, tg, tb] = beerLambertTransmittance(absorptionPerM, depthM);
+  return [
+    bedRGB[0] * tr + scatterRGB[0] * (1 - tr),
+    bedRGB[1] * tg + scatterRGB[1] * (1 - tg),
+    bedRGB[2] * tb + scatterRGB[2] * (1 - tb),
+  ];
+}
+
+/** Air-water Schlick Fresnel reflectance (`F0 = 0.02`, clamped to `[F0, 1]`). */
+export function waterFresnel(nDotV: number, f0: number = WATER_F0): number {
+  const c = 1 - clamp(nDotV, 0, 1);
+  const c2 = c * c;
+  return f0 + (1 - f0) * c2 * c2 * c;
+}
+
+/** Fixed 5-octave directional Gerstner wave spectrum (mirrors `GERSTNER_WAVES` in `water.wgsl`). */
+export interface GerstnerWaveSpec {
+  readonly dirS: number;
+  readonly dirU: number;
+  readonly wavelengthM: number;
+  readonly amplitudeM: number;
+  readonly steepness: number;
+  readonly speedScale: number;
+}
+
+export const GERSTNER_WAVES: readonly GerstnerWaveSpec[] = [
+  {
+    dirS: 0.86,
+    dirU: 0.5103,
+    wavelengthM: 28.0,
+    amplitudeM: 0.42,
+    steepness: 0.34,
+    speedScale: 1.0,
+  },
+  {
+    dirS: 0.38,
+    dirU: -0.925,
+    wavelengthM: 17.5,
+    amplitudeM: 0.25,
+    steepness: 0.3,
+    speedScale: 1.05,
+  },
+  {
+    dirS: -0.62,
+    dirU: 0.7846,
+    wavelengthM: 10.8,
+    amplitudeM: 0.14,
+    steepness: 0.26,
+    speedScale: 1.1,
+  },
+  {
+    dirS: 0.94,
+    dirU: -0.3412,
+    wavelengthM: 6.4,
+    amplitudeM: 0.075,
+    steepness: 0.22,
+    speedScale: 1.15,
+  },
+  {
+    dirS: -0.25,
+    dirU: -0.9682,
+    wavelengthM: 3.7,
+    amplitudeM: 0.038,
+    steepness: 0.18,
+    speedScale: 1.2,
+  },
+];
+
+export function gerstnerCountForTier(level: QualityLevel): number {
+  return level === 'hero' ? HERO_GERSTNER_COUNT : LAPTOP_GERSTNER_COUNT;
+}
+
+/** Scales wave amplitude by water body kind so narrow streams stay cleanly inside their banks. */
+export function waveKindScale(kindId: number): number {
+  switch (kindId) {
+    case WATER_KIND_IDS.sea:
+      return 1.0;
+    case WATER_KIND_IDS.lake:
+      return 0.42;
+    case WATER_KIND_IDS.river:
+      return 0.14;
+    case WATER_KIND_IDS.stream:
+      return 0.06;
+    default:
+      return 0.0;
+  }
+}
+
+export interface GerstnerSample {
+  readonly dispS: number;
+  readonly dispU: number;
+  readonly dispH: number;
+  readonly normalS: number;
+  readonly normalU: number;
+  readonly normalZ: number;
+}
+
+/** Evaluates `count` Gerstner wave octaves at local `(s, u)` and `timeS`, matching `water.wgsl`. */
+export function evaluateGerstner(
+  s: number,
+  u: number,
+  timeS: number,
+  scale: number,
+  gravityG: number,
+  count: number,
+): GerstnerSample {
+  const ampScale = Math.max(0, scale);
+  const g = Math.max(0.5, gravityG * 9.80665);
+  const n = Math.min(count, GERSTNER_WAVES.length);
+  if (ampScale <= 1e-5 || n <= 0) {
+    return { dispS: 0, dispU: 0, dispH: 0, normalS: 0, normalU: 0, normalZ: 1 };
+  }
+  let ds = 0;
+  let du = 0;
+  let dh = 0;
+  let tSx = 1;
+  let tSy = 0;
+  let tSz = 0;
+  let bUx = 0;
+  let bUy = 1;
+  let bUz = 0;
+  for (let i = 0; i < n; i++) {
+    const w = GERSTNER_WAVES[i] as GerstnerWaveSpec;
+    const k = (2 * Math.PI) / w.wavelengthM;
+    const omega = Math.sqrt(g * k) * w.speedScale;
+    const a = w.amplitudeM * ampScale;
+    const q = Math.min(w.steepness, 0.7 / Math.max(1e-4, k * a * n));
+    const phase = k * (w.dirS * s + w.dirU * u) - omega * timeS;
+    const cp = Math.cos(phase);
+    const sp = Math.sin(phase);
+    const qa = q * a;
+    const wa = k * a;
+    ds += w.dirS * qa * cp;
+    du += w.dirU * qa * cp;
+    dh += a * sp;
+    tSx -= w.dirS * w.dirS * q * wa * sp;
+    tSy -= w.dirS * w.dirU * q * wa * sp;
+    tSz += w.dirS * wa * cp;
+    bUx -= w.dirS * w.dirU * q * wa * sp;
+    bUy -= w.dirU * w.dirU * q * wa * sp;
+    bUz += w.dirU * wa * cp;
+  }
+  const nx = tSy * bUz - tSz * bUy;
+  const ny = tSz * bUx - tSx * bUz;
+  const nz = tSx * bUy - tSy * bUx;
+  const invLen = 1 / Math.max(1e-6, Math.hypot(nx, ny, nz));
+  return {
+    dispS: ds,
+    dispU: du,
+    dispH: dh,
+    normalS: nx * invLen,
+    normalU: ny * invLen,
+    normalZ: nz * invLen,
+  };
+}
+
+/**
+ * Computes foam intensity in `[0, 1]` from shallow depth, downstream flow speed, steep surface
+ * drop slope, and a procedural pattern value `noise01` in `[0, 1]`.
+ */
+export function computeFoamFactor(
+  depthM: number,
+  speedMps: number,
+  surfaceSlope: number,
+  waveCrest: number,
+  noise01: number,
+): number {
+  const n = clamp(noise01, 0, 1);
+  const shoreBand = 1 - smoothstep(0.05, 0.75, Math.max(0, depthM));
+  const shoreFoam = shoreBand * smoothstep(0.22, 0.72, n + shoreBand * 0.48);
+  const speedMask = smoothstep(1.1, 3.6, Math.max(0, speedMps));
+  const rapidsFoam = speedMask * smoothstep(0.32, 0.78, n + speedMask * 0.35);
+  const dropMask = smoothstep(0.05, 0.24, Math.max(0, surfaceSlope));
+  const dropFoam = dropMask * smoothstep(0.2, 0.65, n + dropMask * 0.45);
+  const crestFoam = smoothstep(0.55, 1.0, waveCrest) * smoothstep(0.35, 0.8, n) * 0.75;
+  return clamp(Math.max(shoreFoam, rapidsFoam, dropFoam, crestFoam), 0, 1);
+}
+
+/**
+ * Encodes positive view distance into a bounded value safe for `rgba16float` (`waterSurface.r`)
+ * even across great-ring arch distances (~1.5e11 m -> ~37.1, well below float16 max 65,504; #349).
+ */
+export function encodeCoarseWaterDepth(viewDistM: number): number {
+  return Math.log2(1 + Math.max(0, viewDistM));
+}
+
+/** Inverse of `encodeCoarseWaterDepth`. */
+export function decodeCoarseWaterDepth(encoded: number): number {
+  return Math.max(0, 2 ** Math.max(0, encoded) - 1);
+}
+
+/** Packs a `WaterLook` into 4 `vec4<f32>` lanes matching `WaterLookUniforms` in `water.wgsl`. */
+export function packWaterLook(look: WaterLook, out: Float32Array, offset = 0): void {
+  out[offset] = look.absorptionPerM[0];
+  out[offset + 1] = look.absorptionPerM[1];
+  out[offset + 2] = look.absorptionPerM[2];
+  out[offset + 3] = clamp(look.roughness, 0.004, 1);
+
+  out[offset + 4] = look.scatterRGB[0];
+  out[offset + 5] = look.scatterRGB[1];
+  out[offset + 6] = look.scatterRGB[2];
+  out[offset + 7] = clamp(look.waveScale, 0, 1);
+
+  out[offset + 8] = look.foamRGB[0];
+  out[offset + 9] = look.foamRGB[1];
+  out[offset + 10] = look.foamRGB[2];
+  out[offset + 11] = 0;
+
+  out[offset + 12] = look.emissiveRGB[0];
+  out[offset + 13] = look.emissiveRGB[1];
+  out[offset + 14] = look.emissiveRGB[2];
+  out[offset + 15] = 0;
+}
