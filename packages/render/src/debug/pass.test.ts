@@ -1,4 +1,4 @@
-import { PASS_ORDER } from '@arcward/core';
+import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import debugGridFactory, { DEBUG_GRID_ORDER, flag } from './pass.ts';
 
@@ -34,5 +34,115 @@ describe('DebugGridPass ordering (#455)', () => {
     expect(pass.order).toBeLessThan(PASS_ORDER.resolve);
     expect(pass.order).toBeLessThan(PASS_ORDER.post);
     expect(pass.order).toBeLessThan(PASS_ORDER.debug);
+  });
+
+  it('rolls back init() on OOM or mid-init destroy and skips non-finite origin/ring in encode() (#896)', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      COPY_DST: 0x08,
+    };
+    try {
+      let resolvePipeline!: (p: GPURenderPipeline) => void;
+      const createdBuffers: Array<{ destroyed: boolean }> = [];
+      let failBuffer = false;
+      const writes: Float32Array[] = [];
+      let renderPasses = 0;
+
+      const makeDevice = (asyncPipeline: boolean) =>
+        ({
+          createBindGroupLayout: () => ({}),
+          createShaderModule: () => ({}),
+          createPipelineLayout: () => ({}),
+          createRenderPipelineAsync: () =>
+            asyncPipeline
+              ? new Promise<GPURenderPipeline>((res) => {
+                  resolvePipeline = res;
+                })
+              : Promise.resolve({} as GPURenderPipeline),
+          createBuffer: () => {
+            if (failBuffer) throw new Error('OOM on debug grid params');
+            const rec = { destroyed: false };
+            createdBuffers.push(rec);
+            return {
+              destroy() {
+                rec.destroyed = true;
+              },
+            };
+          },
+          createBindGroup: () => ({}),
+          queue: {
+            writeBuffer(_buf: GPUBuffer, _offset: number, data: Float32Array) {
+              writes.push(new Float32Array(data));
+            },
+          },
+        }) as unknown as GPUDevice;
+
+      const makeCtx = (
+        circumferenceM: number,
+        origin: { absS: number; u: number; h: number },
+      ): FrameContext =>
+        ({
+          ring: { circumferenceM } as RingSpec,
+          origin,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          encoder: {
+            beginRenderPass() {
+              renderPasses++;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {},
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+        }) as unknown as FrameContext;
+
+      // 1. Mid-init destroy does not allocate or retain params buffer.
+      const pass = debugGridFactory();
+      const pending = pass.init(makeDevice(true), {} as RingSpec);
+      pass.destroy();
+      resolvePipeline({} as GPURenderPipeline);
+      await pending;
+      expect(createdBuffers).toHaveLength(0);
+
+      // 2. OOM on params buffer rolls back cleanly and encode() remains a no-op.
+      failBuffer = true;
+      await expect(pass.init(makeDevice(false), {} as RingSpec)).rejects.toThrow(
+        'OOM on debug grid params',
+      );
+      pass.encode(makeCtx(1000, { absS: 10, u: 0, h: 5 }));
+      expect(writes).toHaveLength(0);
+      expect(renderPasses).toBe(0);
+
+      // 3. Successful init skips non-finite / non-positive ring & origin values without writing NaN.
+      failBuffer = false;
+      await pass.init(makeDevice(false), {} as RingSpec);
+      pass.encode(makeCtx(0, { absS: 10, u: 0, h: 5 }));
+      pass.encode(makeCtx(-1000, { absS: 10, u: 0, h: 5 }));
+      pass.encode(makeCtx(Number.NaN, { absS: 10, u: 0, h: 5 }));
+      pass.encode(makeCtx(1000, { absS: Number.POSITIVE_INFINITY, u: 0, h: 5 }));
+      pass.encode(makeCtx(1000, { absS: 10, u: Number.NaN, h: 5 }));
+      pass.encode(makeCtx(1000, { absS: 10, u: 0, h: Number.NEGATIVE_INFINITY }));
+      expect(writes).toHaveLength(0);
+      expect(renderPasses).toBe(0);
+
+      // 4. Valid origin uploads finite uniforms and wraps signed distance to s = 0 cleanly.
+      pass.encode(makeCtx(1000, { absS: 1800, u: -12.5, h: 42 }));
+      expect(writes).toHaveLength(1);
+      expect(renderPasses).toBe(1);
+      expect(Array.from(writes[0] ?? [])).toEqual([800, 200, -12.5, 42]);
+
+      pass.destroy();
+      expect(createdBuffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
   });
 });

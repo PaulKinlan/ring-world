@@ -197,14 +197,21 @@ export class ShaderDebugPass implements RenderPass {
     });
     if (this.#destroyed || token !== this.#initToken) return;
 
+    let paramsBuffer: GPUBuffer;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'shader-debug params',
+        size: 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+    } catch (err) {
+      this.#releaseGpuResources();
+      throw err;
+    }
     this.#device = device;
     this.#layout = layout;
     this.#pipeline = pipeline;
-    this.#paramsBuffer = device.createBuffer({
-      label: 'shader-debug params',
-      size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    this.#paramsBuffer = paramsBuffer;
     this.#dirty = true;
   }
 
