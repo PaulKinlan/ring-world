@@ -115,8 +115,9 @@ export function computeLodMultiplier(
   viewportHeight: number,
   fovRad: number,
 ): number {
-  const safeFov = Math.max(0.2, Math.min(2.8, fovRad));
-  const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(safeFov * 0.5));
+  const safeFov = Math.max(0.2, Math.min(2.8, Number.isFinite(fovRad) ? fovRad : 1.2));
+  const safeHeight = Number.isFinite(viewportHeight) ? Math.max(1, viewportHeight) : 1;
+  const focalPx = safeHeight / (2 * Math.tan(safeFov * 0.5));
   // Target screen-space size per quad: ~10 px on low, ~8 px on high (higher focalPx -> larger C).
   const targetQuadPx = quality === 'high' ? 8 : 10;
   // Since quadSize(L) = edge(L) / TILE_QUADS, range(L) / edge(L) = focalPx / (targetQuadPx * TILE_QUADS) * margin.
@@ -133,6 +134,7 @@ export function computeLodMultiplier(
  * fine.morph === 1 and coarse.morph === 0 simultaneously (zero T-junctions).
  */
 export function computeMorphStartRatio(lodMultiplier: number): number {
+  if (!Number.isFinite(lodMultiplier) || lodMultiplier <= 0) return 0.95;
   // Parent of a fine tile has minDist <= 0.5 * C * edgeParent, so every point of the parent
   // has dist <= (0.5 * C + sqrt(2)) * edgeParent. Adding 0.02 margin absorbs float rounding.
   const minRatio = (0.5 * lodMultiplier + Math.SQRT2 + 0.02) / lodMultiplier;
@@ -145,8 +147,10 @@ export function defaultMaxDrawDist(
   camHeightM: number,
   circumferenceM: number,
 ): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
   const base = quality === 'high' ? 600_000 : 400_000;
-  const fromAlt = Math.max(0, camHeightM) * 10;
+  const safeAlt = Number.isFinite(camHeightM) ? Math.max(0, camHeightM) : 0;
+  const fromAlt = safeAlt * 10;
   const desired = Math.min(1_000_000, Math.max(base, fromAlt));
   return Math.min(circumferenceM * 0.5, desired);
 }
@@ -325,12 +329,36 @@ function tileIntersectsFrustum(
  * Returns the number of selected tiles in `scratch.tiles[0..count-1]`.
  */
 export function selectTilesInto(params: SelectParams, scratch: SelectScratch): number {
-  const { ring, cam, yaw, pitch, fovRad, aspect, viewportHeight, quality, refH } = params;
+  const { ring, cam, yaw, pitch, quality } = params;
   const C = ring.circumferenceM;
   const R = ring.radiusM;
   const halfW = ring.widthM * 0.5;
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !Number.isFinite(R) ||
+    R <= 0 ||
+    !Number.isFinite(halfW) ||
+    halfW <= 0 ||
+    !Number.isFinite(cam.ts0) ||
+    !Number.isFinite(cam.s) ||
+    !Number.isFinite(cam.u) ||
+    !Number.isFinite(cam.h) ||
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(pitch)
+  ) {
+    scratch.count = 0;
+    return 0;
+  }
+  const fovRad = Number.isFinite(params.fovRad) ? params.fovRad : 1.2;
+  const aspect = Number.isFinite(params.aspect) ? params.aspect : 16 / 9;
+  const viewportHeight = Number.isFinite(params.viewportHeight) ? params.viewportHeight : 1080;
+  const refH = Number.isFinite(params.refH) ? params.refH : 0;
   const frustumCull = params.frustumCull ?? true;
-  const baseDrawDist = params.maxDrawDistM ?? defaultMaxDrawDist(quality, cam.h - refH, C);
+  const baseDrawDist =
+    params.maxDrawDistM !== undefined && Number.isFinite(params.maxDrawDistM)
+      ? Math.max(0, Math.min(C * 0.5, params.maxDrawDistM))
+      : defaultMaxDrawDist(quality, cam.h - refH, C);
   const cap =
     params.maxTiles !== undefined && Number.isFinite(params.maxTiles)
       ? Math.max(0, Math.floor(params.maxTiles))

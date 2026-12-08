@@ -11,7 +11,10 @@ import {
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import {
+  computeLodMultiplier,
+  computeMorphStartRatio,
   createSelectScratch,
+  defaultMaxDrawDist,
   MIN_LOD_MULTIPLIER,
   type SelectedTile,
   type SelectParams,
@@ -413,5 +416,34 @@ describe('terrain CDLOD selectTiles', () => {
     const fittingUnbounded = selectTiles(fitting);
     expect(fittingUnbounded.length).toBeLessThanOrEqual(256);
     expect(selectTiles({ ...fitting, maxTiles: 256 })).toEqual(fittingUnbounded);
+  });
+
+  it('guards non-finite LOD, morph, draw distance, and camera inputs without NaN tiles (#710)', () => {
+    expect(Number.isFinite(computeLodMultiplier('high', Number.NaN, Number.NaN))).toBe(true);
+    expect(Number.isFinite(computeMorphStartRatio(Number.NaN))).toBe(true);
+    expect(Number.isFinite(computeMorphStartRatio(0))).toBe(true);
+    expect(defaultMaxDrawDist('high', Number.NaN, 1_000_000)).toBeGreaterThan(0);
+    expect(defaultMaxDrawDist('high', 100, Number.NaN)).toBe(0);
+
+    expect(selectTiles(makeParams({ cam: { ts0: 0, s: Number.NaN, u: 0, h: 100 } }))).toEqual([]);
+    expect(selectTiles(makeParams({ cam: { ts0: 0, s: 0, u: 0, h: Number.NaN } }))).toEqual([]);
+    expect(selectTiles(makeParams({ yaw: Number.NaN }))).toEqual([]);
+    expect(selectTiles(makeParams({ pitch: Number.POSITIVE_INFINITY }))).toEqual([]);
+
+    // Non-finite fovRad/viewportHeight/refH/maxDrawDistM fall back cleanly and produce finite tiles.
+    const fallback = selectTiles(
+      makeParams({
+        fovRad: Number.NaN,
+        viewportHeight: Number.NaN,
+        refH: Number.NaN,
+        maxDrawDistM: Number.POSITIVE_INFINITY,
+      }),
+    );
+    expect(fallback.length).toBeGreaterThan(0);
+    for (const t of fallback) {
+      expect(Number.isFinite(t.distanceM)).toBe(true);
+      expect(Number.isFinite(t.morph)).toBe(true);
+      expect(Number.isFinite(t.screenPx)).toBe(true);
+    }
   });
 });
