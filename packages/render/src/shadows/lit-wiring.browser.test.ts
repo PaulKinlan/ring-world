@@ -10,6 +10,8 @@ import { buildGroundCoverShaderWgsl } from '../groundcover/pass.ts';
 import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import { buildTreeImpostorShaderWgsl, buildTreeMeshShaderWgsl } from '../trees/pass.ts';
+import { HF_SHADOW_FORMAT, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 
 async function hasWebGpu(): Promise<boolean> {
@@ -113,5 +115,78 @@ describe('live ShadowResources hook wiring (WebGPU)', () => {
       darkTex?.destroy();
       r.destroy();
     }
+  }, 120_000);
+
+  it('keeps shared ShadowResources alive and unshadowed for surviving lit passes when ShadowsPass is destroyed', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const groundH = syntheticHeightAt(ring, 0, 12, 0);
+    const cam = { ts0: 0, s: 12, u: 0, h: groundH + 25, yaw: 0.25, pitch: -0.35, fovRad: 1.2 };
+
+    let device: GPUDevice | null = null;
+    let hfTex: GPUTexture | null = null;
+    let shared: ShadowResources | null = null;
+    const terrain = new TerrainPass({ initialQuality: 'low' });
+    const shadowsPass = new ShadowsPass();
+    const view = new FakeView();
+    view.set(cam, true);
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [{ id: 'terrain', module: { default: () => terrain } }],
+      view,
+      input: null,
+      onDevice: (gpu) => {
+        device = gpu.device;
+      },
+    });
+    try {
+      await r.start();
+      r.setRing(ring);
+      await waitFor(() => r.stats.passes.length === 1);
+      for (let ts = -1; ts <= 2; ts++) {
+        for (let tu = -2; tu <= 2; tu++) {
+          terrain.preloadTile(generateSyntheticTile(ring, rk, { level: 0, ts, tu }));
+        }
+      }
+
+      const baseline = (await captureFrame(r)).rgba;
+      if (!device) throw new Error('device unavailable');
+      const gpuDevice = device as GPUDevice;
+      shared = ShadowResources.for(gpuDevice);
+      await shadowsPass.init(gpuDevice, ring);
+      expect(shadowsPass.resources).toBe(shared);
+
+      hfTex = gpuDevice.createTexture({
+        label: 'test transient hf shadow',
+        size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+        format: HF_SHADOW_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      shared.setHfShadow(hfTex.createView({ dimension: '2d-array' }));
+      shared.uniformData[SHADOW_UNIFORM_OFFSETS.hfInfo] = 1;
+      shared.markDirty();
+      shared.flush();
+
+      // Simulate removing a failing ShadowsPass and tearing down its producer texture.
+      hfTex.destroy();
+      hfTex = null;
+      shadowsPass.destroy();
+      expect(shared.destroyed).toBe(false);
+
+      gpuDevice.pushErrorScope('validation');
+      const afterDestroy = (await captureFrame(r)).rgba;
+      await gpuDevice.queue.onSubmittedWorkDone();
+      const validationErr = await gpuDevice.popErrorScope();
+      expect(validationErr).toBeNull();
+      expect(afterDestroy).toEqual(baseline);
+    } finally {
+      shadowsPass.destroy();
+      hfTex?.destroy();
+      r.destroy();
+    }
+    expect(shared?.destroyed).toBe(true);
   }, 120_000);
 });

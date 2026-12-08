@@ -542,7 +542,8 @@ export class TerrainPass implements RenderPass {
       label: 'terrain',
       code: buildTerrainShaderWgsl(),
     });
-    const shadows = ShadowResources.for(device);
+    this.#shadows?.release();
+    const shadows = ShadowResources.acquire(device);
     this.#shadows = shadows;
     const pipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.#bindGroupLayout, shadows.layout],
@@ -950,6 +951,7 @@ export class TerrainPass implements RenderPass {
     this.#preparedCoarseCount = 0;
     this.#bindGroupLayout = null;
     this.#bindGroup = null;
+    this.#shadows?.release();
     this.#shadows = null;
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;

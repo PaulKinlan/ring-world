@@ -959,7 +959,8 @@ export class TreePass implements RenderPass {
       code: TREE_IMPOSTOR_SHADER_WGSL,
     });
 
-    const shadows = ShadowResources.for(device);
+    this.#shadows?.release();
+    const shadows = ShadowResources.acquire(device);
     this.#shadows = shadows;
     const meshPipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.#meshBgl, this.#bucketBgl, shadows.layout],
@@ -1632,6 +1633,7 @@ export class TreePass implements RenderPass {
     this.#bucketBgl = null;
     this.#cullBindGroup = null;
     this.#meshBindGroup = null;
+    this.#shadows?.release();
     this.#shadows = null;
     this.#impostorBindGroup = null;
     this.#bucketBindGroup = null;

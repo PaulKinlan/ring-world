@@ -31,4 +31,17 @@ Zero per-frame JS heap allocations. When `ShadowsPass` (`?flags=render-shadows`)
   - `src/terrain/pass.browser.test.ts`: **17/17 PASS (`5691 ms`; golden `8/9216`, seam `20/9216`, CPU `0.212 ms`)**
   - `src/groundcover/pass.browser.test.ts`: **3/3 PASS (`1342 ms`)**
   - `src/trees/pass.browser.test.ts`: **5/5 PASS (`758 ms`; warm encode CPU `0.100 ms`)**
-- Node Vitest `src/{terrain,groundcover,trees,shadows,frame}/` — verified below.
+- Node Vitest `src/{terrain,groundcover,trees,shadows,frame}/` — **25/25 files, 163/163 tests PASS (`4.44 s`)**.
+
+## Round-2 review fix (`PRRT_kwDOWKvz287BVF1f`: shared `ShadowResources` ownership)
+
+- [`packages/render/src/shadows/resources.ts`](../../packages/render/src/shadows/resources.ts): added reference-counted ownership (`static acquire(device)`, `retain()`, `release()`, `get destroyed()`), made `destroy()` idempotent (clearing `refCount`), and guarded `flush()` on `#destroyed`.
+- [`packages/render/src/shadows/pass.ts`](../../packages/render/src/shadows/pass.ts): switched `init()` to `ShadowResources.acquire(device)` (releasing any prior handle after acquiring to avoid churn on same-device re-init); updated `destroy()` to clear producer bindings (`setCascadeMap(null)`, `setHfShadow(null)`, `setContactShadow(null)`), call `release()`, and `flush()` immediately if surviving consumers keep the shared instance alive.
+- [`packages/render/src/terrain/pass.ts`](../../packages/render/src/terrain/pass.ts), [`packages/render/src/groundcover/pass.ts`](../../packages/render/src/groundcover/pass.ts), [`packages/render/src/trees/pass.ts`](../../packages/render/src/trees/pass.ts): switched from `ShadowResources.for(device)` to `ShadowResources.acquire(device)` paired with `this.#shadows?.release()` in `destroy()` (and added `shadows.flush()` before `prepass()` binding in `GroundCoverPass`).
+- [`packages/render/src/shadows/lit-wiring.browser.test.ts`](../../packages/render/src/shadows/lit-wiring.browser.test.ts): added a 3rd WebGPU test initializing `ShadowsPass` alongside `TerrainPass`, attaching and destroying a transient `HF_SHADOW_FORMAT` texture as `ShadowsPass.destroy()` executes, confirming `shared.destroyed === false`, `0` WebGPU validation errors on the next rendered frame, bit-identical unshadowed output vs baseline, and `shared.destroyed === true` once `r.destroy()` releases `TerrainPass`.
+- Re-verified (`0` errors, `0` warnings):
+  - `biome check` (6 edited TS files) — PASS.
+  - `@arcward/render tsc --noEmit` — PASS.
+  - `node tools/check/src/cli.ts` — PASS.
+  - Node Vitest `src/{terrain,groundcover,trees,shadows,frame}/` — **25/25 files, 163/163 tests PASS (`3.57 s`)**.
+  - Headless Apple Metal 3 WebGPU Vitest (`chromium-isolated`, **6/6 files, 26/26 tests PASS in `1.88 s`**): `lit-wiring` 3/3 (`109 ms`), `cascade-part` 8/8 (`97 ms`), `heightfield` 6/6 (`136 ms`), `contact` 1/1 (`13 ms`), `trees/pass` 5/5 (`195 ms`, warm encode CPU max `0.115 ms`), `groundcover/pass` 3/3 (`267 ms`).

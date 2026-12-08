@@ -546,7 +546,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       label: 'groundcover render',
       code: buildGroundCoverShaderWgsl(),
     });
-    const shadows = ShadowResources.for(device);
+    this.#shadows?.release();
+    const shadows = ShadowResources.acquire(device);
     this.#shadows = shadows;
     const renderLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.#renderLayout, shadows.layout],
@@ -680,6 +681,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     }
     const shadows = this.#shadows;
     if (!shadows) return;
+    shadows.flush();
     pass.setPipeline(prepassPipeline);
     pass.setBindGroup(0, this.#renderBindGroup);
     pass.setBindGroup(1, shadows.bindGroup);
@@ -896,6 +898,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#renderLayout = null;
     this.#computeBindGroup = null;
     this.#renderBindGroup = null;
+    this.#shadows?.release();
     this.#shadows = null;
     this.#boundUniforms = null;
     this.#boundSource = null;
