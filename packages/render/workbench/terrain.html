@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>render-terrain workbench</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 8px;
+        left: 8px;
+        margin: 0;
+        padding: 8px 10px;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+        color: #e8eef2;
+        background: rgb(0 0 0 / 0.65);
+        pointer-events: none;
+        white-space: pre;
+        border-radius: 4px;
+      }
+      #controls {
+        position: fixed;
+        top: 8px;
+        right: 8px;
+        display: flex;
+        gap: 6px;
+        font: 12px/1.2 ui-monospace, Menlo, monospace;
+      }
+      #controls button {
+        padding: 5px 8px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 4px;
+        background: rgb(0 0 0 / 0.7);
+        color: #e8eef2;
+        cursor: pointer;
+        font: inherit;
+      }
+      #controls button:hover {
+        background: rgb(40 50 65 / 0.85);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="controls">
+      <button id="btn-fly" type="button">Fly 2 m ↔ 50 km</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+      <button id="btn-ring" type="button">Ring: orbital</button>
+    </div>
+    <script type="module" src="../src/terrain/workbench.ts"></script>
+  </body>
+</html>
