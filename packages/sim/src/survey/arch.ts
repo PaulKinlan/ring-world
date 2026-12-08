@@ -113,10 +113,14 @@ export function intersectRingArch(
 }
 
 /**
- * Encodes the sector name at `(absSM, uM)` using the accepted sector grid geometry
- * (`docs/decisions/2026-12-08-sector-grid-geometry.md`, matching `apps/web/src/world.ts`).
+ * Computes the sector grid coordinates `(i, j)` at `(absSM, uM)` using the accepted sector grid
+ * geometry (`docs/decisions/2026-12-08-sector-grid-geometry.md`, matching `apps/web/src/world.ts`).
  */
-export function sectorNameAt(spec: RingSpec, absSM: number, uM: number): string {
+export function sectorCoordsAt(
+  spec: RingSpec,
+  absSM: number,
+  uM: number,
+): { i: number; j: number } {
   const size = sectorSizeM(spec);
   const alongCount = Math.min(Math.ceil(spec.circumferenceM / size), SECTOR_I_LIMIT);
   const maxAbsJ = Math.min(
@@ -127,5 +131,14 @@ export function sectorNameAt(spec: RingSpec, absSM: number, uM: number): string 
   const u = Math.min(Math.max(uM, -spec.widthM * 0.5), spec.widthM * 0.5);
   const i = Math.min(Math.floor(along / size), alongCount - 1);
   const j = Math.min(Math.max(Math.floor(u / size + 0.5), -maxAbsJ), maxAbsJ);
+  return { i, j };
+}
+
+/**
+ * Encodes the sector name at `(absSM, uM)` using the accepted sector grid geometry
+ * (`docs/decisions/2026-12-08-sector-grid-geometry.md`, matching `apps/web/src/world.ts`).
+ */
+export function sectorNameAt(spec: RingSpec, absSM: number, uM: number): string {
+  const { i, j } = sectorCoordsAt(spec, absSM, uM);
   return encodeSector(i, j);
 }
