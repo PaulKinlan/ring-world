@@ -42,6 +42,7 @@ describe('messages', () => {
       'setShaderDebug',
       'probeShaderDebug',
       'shaderDebugProbe',
+      'setCraftState',
       'captureFrame',
       'capturedFrame',
       'snapshot',
@@ -267,6 +268,12 @@ describe('messages', () => {
       reducedMotion: true,
     } satisfies { v: typeof PROTOCOL_VERSION; type: 'craft' } & CraftTelemetry;
     expect(isMessage(telemetry)).toBe(true);
+
+    const toRender: Extract<MainToRender, { type: 'setCraftState' }> = {
+      ...telemetry,
+      type: 'setCraftState',
+    };
+    expect(isMessage(toRender)).toBe(true);
   });
 });
 
