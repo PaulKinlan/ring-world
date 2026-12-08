@@ -2,7 +2,7 @@
 // bounds, and non-finite guards in volume ground/raycast/store adapters.
 import type { RingPos } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
 import {
@@ -27,6 +27,10 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     });
     expect(store.editedChunkCount).toBeGreaterThan(0);
 
+    const listSpy = vi.spyOn(store, 'listEditedChunks');
+    const colSpy = vi.spyOn(store, 'getColumnSpan');
+    const recSpy = vi.spyOn(store, 'getRecord');
+
     const g = groundWithVolume(ctx, store);
     // Sweep 500,000 km along s far away from the edited chunk (would scan 31M+ chunk cells without short-circuit).
     const from: RingPos = { ts0: 100_000, s: 0, u: 50_000, h: 4_000 };
@@ -34,9 +38,14 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     const t0 = performance.now();
     const res = g.sweepCapsule(from, to, 0.35, 1.8);
     const elapsedMs = performance.now() - t0;
+    console.log(`sweepCapsule 500,000 km short-circuit: ${elapsedMs.toFixed(2)} ms`);
     expect(Number.isFinite(res.pos.ts0)).toBe(true);
     expect(Number.isFinite(res.pos.s)).toBe(true);
-    expect(elapsedMs).toBeLessThan(1_000);
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(colSpy).not.toHaveBeenCalled();
+    expect(recSpy).not.toHaveBeenCalled();
+    // Real budget: 1000 ms for a 500,000 km sweep; shared CI allows 10x per AGENTS.md rule 9.
+    expect(elapsedMs).toBeLessThan(10_000);
   });
 
   it('detects an edited chunk across the ts0 = 0 seam during a long wrapped sweep', () => {
