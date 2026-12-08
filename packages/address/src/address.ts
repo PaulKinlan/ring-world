@@ -7,6 +7,7 @@ const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const GEN = /^[a-z0-9][a-z0-9.-]*$/;
 const CLASS_NAME = /^[a-z][a-z0-9-]*$/;
+const FLAG = /^[a-z0-9-]+$/;
 const DAY = /^(\d+(?:\.\d*)?|\.\d+)(s|m|h|d)?$/;
 const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400 } as const;
 
@@ -52,6 +53,15 @@ function oneOf<T extends string>(list: readonly T[], s: string | null): T | unde
 
 function className(s: string | null): string | undefined {
   return s !== null && CLASS_NAME.test(s) ? s : undefined;
+}
+
+function normaliseGen(s: string | null | undefined): string | undefined {
+  const gen = s?.trim().toLowerCase();
+  return gen && GEN.test(gen) ? gen : undefined;
+}
+
+function normaliseFlags(raw: readonly string[]): string[] {
+  return [...new Set(raw.map((f) => f.trim().toLowerCase()).filter((f) => FLAG.test(f)))].sort();
 }
 
 /** Day length like `6h`, `3d`, `90m`, `45s`; a bare number means hours. Whole seconds. */
@@ -142,8 +152,8 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   }
   const alt = parseNum(query.get('alt'));
   if (alt !== undefined && alt >= 0) a.alt = round(alt, 1);
-  const gen = query.get('gen')?.trim().toLowerCase();
-  if (gen && GEN.test(gen)) a.gen = gen;
+  const gen = normaliseGen(query.get('gen'));
+  if (gen) a.gen = gen;
 
   const o: RingOverrides = a.overrides;
   const ringClass = className(query.get('class'));
@@ -166,12 +176,7 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const star = className(query.get('star'));
   if (star) o.starClass = star;
 
-  const flags = query
-    .getAll('flags')
-    .flatMap((v) => v.split(','))
-    .map((f) => f.trim().toLowerCase())
-    .filter((f) => /^[a-z0-9-]+$/.test(f));
-  a.flags = [...new Set(flags)].sort();
+  a.flags = normaliseFlags(query.getAll('flags').flatMap((v) => v.split(',')));
   return a;
 }
 
@@ -192,8 +197,9 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
  */
 export function formatAddress(a: WorldAddress): string {
   let path = `/r/${encodeURIComponent(normaliseRingName(a.ring))}`;
-  if (a.sector !== undefined) {
-    path += `/${a.sector}`;
+  const sector = a.sector?.trim().toLowerCase();
+  if (sector) {
+    path += `/${sector}`;
     if (
       a.x !== undefined &&
       a.y !== undefined &&
@@ -222,14 +228,17 @@ export function formatAddress(a: WorldAddress): string {
   if (a.alt !== undefined && Number.isFinite(a.alt) && a.alt >= 0 && a.alt <= MAX_ABS) {
     q.push(`alt=${num(a.alt, 1)}`);
   }
-  if (a.gen !== undefined) q.push(`gen=${encodeURIComponent(a.gen)}`);
+  const gen = normaliseGen(a.gen);
+  if (gen) q.push(`gen=${gen}`);
   const o = a.overrides;
-  if (o.ringClass) q.push(`class=${o.ringClass}`);
+  const ringClass = className(o.ringClass ?? null);
+  if (ringClass) q.push(`class=${ringClass}`);
   const radiusStr = formatPositiveOverride(o.radiusM, 3, 1000);
   if (radiusStr !== null) q.push(`radius=${radiusStr}`);
   const widthStr = formatPositiveOverride(o.widthM, 3, 1000);
   if (widthStr !== null) q.push(`width=${widthStr}`);
-  if (o.light) q.push(`light=${o.light}`);
+  const light = oneOf(LIGHT_KINDS, o.light ?? null);
+  if (light) q.push(`light=${light}`);
   if (o.dayLengthS !== undefined && Number.isFinite(o.dayLengthS)) {
     const dayS = Math.round(o.dayLengthS);
     if (dayS > 0 && dayS <= MAX_ABS) q.push(`day=${formatDay(dayS)}`);
@@ -244,8 +253,9 @@ export function formatAddress(a: WorldAddress): string {
   ) {
     q.push(`ocean=${num(o.oceanFraction, 3)}`);
   }
-  if (o.starClass) q.push(`star=${o.starClass}`);
-  const flags = [...new Set(a.flags)].sort();
+  const starClass = className(o.starClass ?? null);
+  if (starClass) q.push(`star=${starClass}`);
+  const flags = normaliseFlags(a.flags);
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 
   return q.length > 0 ? `${path}?${q.join('&')}` : path;
