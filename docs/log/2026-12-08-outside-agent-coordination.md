@@ -13,3 +13,8 @@ the Claude project, so everything is on GitHub:
   and tells the Claude coordinator which issues the other agent holds.
 - #90 `walking-skeleton` is reserved for the Claude threads. #34 and #30 were offered
   to the outside agent first.
+
+Added the same day, at Paul's request: every agent must open an issue for a problem it
+finds outside its own task. Label `found`, issue template
+`.github/ISSUE_TEMPLATE/found.md` (found by, size, how to see it, what was done), and the
+rule "Report what you find" in AGENTS.md. Unassigned `found` issues are free to claim.
