@@ -686,3 +686,44 @@ written in parallel. This plan leaves room for them:
 - **M4 Travel and regions:** fast travel (13), Durable Object regions, saved changes,
   `/w/` links.
 - **M5 Survival:** inventory, crafting, hunger, building parts.
+
+## 19. The visual quality bar
+
+Paul's requirement (decision `2026-12-08-visual-quality-bar`): the graphics have to be
+incredible, in the class of No Man's Sky, because Arcward is a universe people should
+love walking around. It applies to every task that changes what is on screen, in every
+milestone, not only to the rendering tasks.
+
+- **Target:** `docs/design/33-visual-target.md` (ten pillars, each with a check, art
+  direction and seven reference views). **How:** `docs/design/34-rendering-pipeline.md`
+  (the M1.5 frame, targets, techniques, tiers and per-pass GPU budgets).
+- **Tiers** (decision `2026-12-08-visual-quality-tiers`, Paul): the full look on a
+  mid-range gaming GPU at 1440p and 60 fps; the same art scaled on integrated-GPU
+  laptops at 60 fps with a lower internal resolution, upscaled. M1's budgets in
+  `core/budgets.ts` are the laptop tier; the hero tier gets 12 ms of GPU (decision
+  `2026-12-08-hero-gpu-budget`, proposed).
+- **Surfaces** (decision `2026-12-08-hybrid-surface-textures`, Paul): a small scanned CC0
+  detail library, colour always from generation.
+- **M1 is not reopened.** M1 keeps its frozen scope and simple shading; it already
+  builds the right base (HDR target, reversed-Z depth, flat-slab atmosphere, passes by
+  folder). The bar is reached in M1.5 by these tasks, after the plant tasks:
+
+```
+M1.5  contract-render-hifi  render-hifi-integration
+      assets-surface-library                                  (wave 5)
+      render-taa  render-post  render-shadows  render-atmosphere-hifi
+      bench-reference-views                                   (wave 6)
+      render-clouds  render-reflections  render-ambient
+      render-surface-materials  render-vegetation-look        (wave 7)
+      render-water (from 35)
+```
+
+- **Proof:** `demos/proof-of-look/` is a working WebGPU scene that shows most of 34 in a
+  browser (atmosphere, arch, volumetric clouds, GPU-scattered forest, grass, shadows,
+  water reflections, filmic post). Agents should read it before a rendering task; its
+  shaders are the reference implementations named in the task files. It is a proof,
+  not engine code: do not import from it.
+- **How visual work is accepted:** before and after screenshots of the reference views
+  in the pull request (software-rendered in CI, full resolution on a real GPU with
+  `pnpm bench --gpu-check`), within the per-pass budgets of 34 at both tiers. AGENTS.md
+  rule 11.
