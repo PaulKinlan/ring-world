@@ -2,6 +2,7 @@
 // snapshots, workers, input, then the first frame. Every step is timed with obs.
 import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
 import {
+  emptyViewState,
   GEN_VERSION,
   INPUT_SNAPSHOT_BYTES,
   type MainToGen,
@@ -11,9 +12,13 @@ import {
   parseFlags,
   type Quality,
   type RenderToMain,
+  type RingPos,
   type RingSpec,
+  readView,
   type SimToMain,
   type SnapshotBuffers,
+  type SnapshotViews,
+  snapshotViews,
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
@@ -92,6 +97,13 @@ export interface AppOptions {
   dpr?: number;
 }
 
+/** Most recent per-tick view pose read lock-free from the shared `ViewSnapshot`. */
+export interface LiveViewPose {
+  readonly tick: number;
+  readonly pos: RingPos;
+  readonly look: readonly [number, number];
+}
+
 export interface App {
   readonly hub: Hub;
   /** Whether development telemetry/HUD defaults were requested for this app. */
@@ -114,6 +126,8 @@ export interface App {
   setQuality(quality: Quality): void;
   /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
   adjustSpeed(notches: number): void;
+  /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
+  readLiveView(): LiveViewPose | null;
   stop(): void;
 }
 
@@ -201,6 +215,8 @@ export function startApp(opts: AppOptions): App {
   let stopped = false;
   let emitSize: (() => void) | undefined;
   let adjustInputSpeed: ((notches: number) => void) | undefined;
+  let viewReader: SnapshotViews | undefined;
+  const viewScratch = emptyViewState();
 
   const app = {
     hub,
@@ -228,8 +244,23 @@ export function startApp(opts: AppOptions): App {
     adjustSpeed(notches: number) {
       if (!stopped) adjustInputSpeed?.(notches);
     },
+    readLiveView(): LiveViewPose | null {
+      if (stopped || !viewReader) return null;
+      if (!readView(viewReader, viewScratch) || viewScratch.tick === 0) return null;
+      return {
+        tick: viewScratch.tick,
+        pos: {
+          ts0: viewScratch.ts0,
+          s: viewScratch.s,
+          u: viewScratch.u,
+          h: viewScratch.h,
+        },
+        look: [viewScratch.yaw, viewScratch.pitch],
+      };
+    },
     stop() {
       stopped = true;
+      viewReader = undefined;
       for (const s of stops.splice(0).reverse()) s();
       for (const w of live.splice(0)) w.terminate();
     },
@@ -306,6 +337,7 @@ export function startApp(opts: AppOptions): App {
       input: app.shared ? (input as SharedArrayBuffer) : null,
       view: app.shared ? (view as SharedArrayBuffer) : null,
     };
+    if (snapshots.view) viewReader = snapshotViews(snapshots.view);
     const simRender = new MessageChannel();
     const gens = Array.from({ length: genCount }, () => new MessageChannel());
     const obsPorts = Array.from({ length: genCount + 2 }, () => new MessageChannel());

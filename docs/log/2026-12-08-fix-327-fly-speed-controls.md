@@ -35,3 +35,12 @@
   - `@arcward/ui`: lint (43 files, 0 issues), typecheck clean, tests **16/16 files, 69/69 passed** (`ui: 0.113 ms per update pass, 0.0075 ms per frame`, budget 1 ms/frame).
   - `@arcward/web`: lint (48 files, 0 issues), typecheck clean, browser isolated suite **13/13 files, 72/72 passed**, copy-fallback suite **4/4 files, 26/26 passed**.
 - `pnpm --filter @arcward/web build`: built cleanly in `154ms` with `dist/assets/index-CHluQLC2.js` (`101.72 kB`, `@arcward/sim` remains code-split in lazy chunks).
+
+## Round-2 review fixes (Copilot PR #345)
+
+- Added `App.readLiveView(): LiveViewPose | null` (`apps/web/src/app.ts`) backed by a lock-free `@arcward/core` `readView` reader on the shared 60 Hz `ViewSnapshot` buffer (`snapshots.view`, returning `null` in non-isolated copy-fallback mode, before tick 1, or after `stop()`).
+- Replaced the fixed `50 ms` timeout in `setFlySpeedLog10` with confirmed sim consumption (`apps/web/src/flags/ui-onboarding-and-privacy.ts`): waits for `2` tick advances (`(nowTick - baseTick) >>> 0 >= 2`) in shared-memory mode or `2` FIFO `sim.on('view')` messages in copy-fallback mode before emitting `upNotches`; reuses an in-flight reset-to-min across rapid clicks (including `1,000 km/s`) so resets cannot be cancelled out; and adds `lastCommittedUp` into the subsequent reset magnitude (`-(24 + lastCommittedUp)`) so back-to-back presets immediately after commit still clamp cleanly to `0`.
+- Updated `debugHop` (including `ground`, sampled *after* the lazy `import('@arcward/sim')` settles) to read `App.readLiveView()` instead of the 30-tick / 500 ms `sim.on('view')` cache, retaining `pendingTeleport` only while `< 2` ticks have elapsed so rapid consecutive hops compose cleanly. Falls back to `sim.on('view')` when cross-origin isolation is unavailable.
+- Filed follow-up issue #358 (`found`, `contract`, `size-S`) for atomic `setFlySpeed` and sim-relative hop `MainToSim` variants once the active `packages/core` contract slot (PR #334) clears.
+- Expanded `apps/web/src/flags/ui-onboarding-and-privacy.browser.test.ts` with tests covering shared-mode 2-tick gating + rapid coalescing + `-(24 + lastCommittedUp)` reset, copy-fallback 2-view-message gating, and live per-tick `ViewSnapshot` pose resolution for hops.
+- Re-verified `pnpm check` (**9/9 Turbo tasks PASS**, `28.034s`; `@arcward/web` isolated **13/13 files, 73/73 passed**, copy-fallback **4/4 files, 27/27 passed**) and `pnpm --filter @arcward/web build` (`160ms`, `dist/assets/index-C_QtMpPr.js` `103.48 kB`).

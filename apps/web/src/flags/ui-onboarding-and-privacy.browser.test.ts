@@ -330,12 +330,25 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
 });
 
 describe('fly speed presets and debug transport hops (#327)', () => {
-  it('routes fly speed preset chips through app.adjustSpeed and cancels superseded timers', async () => {
+  function mountDom(): { canvas: HTMLCanvasElement; message: HTMLDivElement } {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'display:block;width:320px;height:200px';
     const message = document.createElement('div');
     message.hidden = true;
     document.body.append(canvas, message);
+    return { canvas, message };
+  }
+
+  async function waitForModePanel(): Promise<HTMLElement> {
+    return vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-panel="mode"]');
+      if (!el) throw new Error('waiting for @arcward/ui mount');
+      return el;
+    });
+  }
+
+  it('waits for 2 confirmed shared ViewSnapshot ticks before committing fly speed presets and coalesces rapid clicks', async () => {
+    const { canvas, message } = mountDom();
     const { workers } = makeFakeWorkers(true);
 
     sk = startSkeleton(
@@ -359,37 +372,96 @@ describe('fly speed presets and debug transport hops (#327)', () => {
 
     expect(await sk.app.started).toBe(true);
     expect(await sk.applied).toBe(true);
-    const modePanel = await vi.waitFor(() => {
-      const el = document.querySelector<HTMLElement>('[data-panel="mode"]');
-      if (!el) throw new Error('waiting for @arcward/ui mount');
-      return el;
-    });
+    const modePanel = await waitForModePanel();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    let liveTick = 10;
+    vi.spyOn(sk.app, 'readLiveView').mockImplementation(() => ({
+      tick: liveTick,
+      pos: { ts0: 10, s: 0, u: 0, h: 100 },
+      look: [0, 0],
+    }));
+    const adjustSpy = vi.spyOn(sk.app, 'adjustSpeed');
+
+    // Selecting 1 km/s (log10=3) emits -24 once; rapid follow-ups (including 1,000 km/s) reuse it.
+    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="3"]')?.click();
+    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="5"]')?.click();
+    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="6"]')?.click();
+    expect(adjustSpy.mock.calls).toEqual([[-24]]);
+
+    // Elapsed wall time without 2 tick advances must NOT emit the upward step.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(adjustSpy.mock.calls).toEqual([[-24]]);
+    liveTick = 11;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(adjustSpy.mock.calls).toEqual([[-24]]);
+
+    // Advancing to tick 12 confirms the -24 reset was consumed and emits +24.
+    liveTick = 12;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(adjustSpy.mock.calls).toEqual([[-24], [24]]);
+
+    // Immediately requesting 10 m/s (log10=1) before +24 is drained resets by -(24 + 24) = -48.
+    adjustSpy.mockClear();
+    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="1"]')?.click();
+    expect(adjustSpy.mock.calls).toEqual([[-48]]);
+    liveTick = 14;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(adjustSpy.mock.calls).toEqual([[-48], [4]]);
+  });
+
+  it('waits for 2 sim view messages before committing fly speed presets in copy-fallback mode', async () => {
+    const { canvas, message } = mountDom();
+    const { workers, getSim } = makeFakeWorkers(true);
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        sharedMemory: false,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    expect(sk.app.readLiveView()).toBeNull();
+    const modePanel = await waitForModePanel();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     const adjustSpy = vi.spyOn(sk.app, 'adjustSpeed');
-    const flyBtn = [...modePanel.querySelectorAll('button')].find((b) => b.textContent === 'Fly');
-    flyBtn?.click();
-
-    // Selecting 1 km/s (log10 = 3) resets -24 notches, then is superseded by 100 km/s (log10 = 5).
     modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="3"]')?.click();
-    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="5"]')?.click();
-    expect(adjustSpy.mock.calls).toEqual([[-24], [-24]]);
+    expect(adjustSpy.mock.calls).toEqual([[-24]]);
 
-    await vi.advanceTimersByTimeAsync(60);
-    expect(adjustSpy.mock.calls).toEqual([[-24], [-24], [20]]);
-
-    // Max preset (1,000 km/s, log10 = 6) applies +24 directly with no deferred reset.
-    adjustSpy.mockClear();
-    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="6"]')?.click();
-    expect(adjustSpy.mock.calls).toEqual([[24]]);
+    await vi.advanceTimersByTimeAsync(500);
+    const emitView = () =>
+      getSim().emit({
+        v: PROTOCOL_VERSION,
+        type: 'view',
+        pos: { ts0: 10, s: 0, u: 0, h: 100 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'fly',
+      });
+    emitView();
+    expect(adjustSpy.mock.calls).toEqual([[-24]]);
+    emitView();
+    expect(adjustSpy.mock.calls).toEqual([[-24], [12]]);
   });
 
-  it('sends setMode and teleport messages for altitude, spinward, and ground debug hops', async () => {
-    const canvas = document.createElement('canvas');
-    canvas.style.cssText = 'display:block;width:320px;height:200px';
-    const message = document.createElement('div');
-    message.hidden = true;
-    document.body.append(canvas, message);
+  it('resolves debug hops from the live per-tick ViewSnapshot pose instead of stale view messages', async () => {
+    const { canvas, message } = mountDom();
     const { workers, getSim } = makeFakeWorkers(true);
 
     sk = startSkeleton(
@@ -413,11 +485,7 @@ describe('fly speed presets and debug transport hops (#327)', () => {
 
     expect(await sk.app.started).toBe(true);
     expect(await sk.applied).toBe(true);
-    const modePanel = await vi.waitFor(() => {
-      const el = document.querySelector<HTMLElement>('[data-panel="mode"]');
-      if (!el) throw new Error('waiting for @arcward/ui mount');
-      return el;
-    });
+    const modePanel = await waitForModePanel();
 
     const sim = getSim();
     const setRingMsg = sim.messages.find(
@@ -426,14 +494,21 @@ describe('fly speed presets and debug transport hops (#327)', () => {
     const drySpawn = setRingMsg?.spawn as RingPos;
     expect(drySpawn).toBeDefined();
 
+    // Emit a stale 500 ms `view` message far behind the live shared ViewSnapshot pose.
     sim.emit({
       v: PROTOCOL_VERSION,
       type: 'view',
-      pos: { ts0: 10, s: 100, u: 25, h: 12 },
-      look: [0.4, -0.1],
+      pos: { ts0: 1, s: 0, u: 0, h: 12 },
+      look: [0, 0],
       timeS: 0,
       mode: 'fly',
     });
+    let livePose = {
+      tick: 40,
+      pos: { ts0: 10, s: 100, u: 25, h: 12 },
+      look: [0.4, -0.1] as readonly [number, number],
+    };
+    vi.spyOn(sk.app, 'readLiveView').mockImplementation(() => livePose);
 
     const sent = () => sim.messages as Array<{ type: string; mode?: string; pos?: RingPos }>;
 
@@ -442,27 +517,34 @@ describe('fly speed presets and debug transport hops (#327)', () => {
     expect(sent().map((m) => m.type)).toEqual(['setMode', 'teleport']);
     expect(sent()[1]).toMatchObject({ pos: { ts0: 10, s: 100, u: 25, h: 212 }, look: [0.4, -0.1] });
 
+    // Back-to-back hop on the same tick builds on the optimistic teleport target (212 + 5,000).
     sim.messages.length = 0;
-    modePanel.querySelector<HTMLButtonElement>('button[data-hop="orbit-50km"]')?.click();
-    expect(sent()[1]).toMatchObject({ pos: { h: 50_000 }, look: [0.4, -0.1] });
+    modePanel.querySelector<HTMLButtonElement>('button[data-hop="up-5km"]')?.click();
+    expect(sent()[1]).toMatchObject({
+      pos: { ts0: 10, s: 100, u: 25, h: 5212 },
+      look: [0.4, -0.1],
+    });
 
-    const beforeFwdS = absS({ ts0: 10, s: 100, u: 25, h: 50_000 });
+    // Once sim advances >= 2 ticks, hops read the updated live snapshot instead of pendingTeleport.
+    livePose = {
+      tick: 45,
+      pos: { ts0: 20, s: 500, u: -40, h: 50_000 },
+      look: [1.1, 0.2],
+    };
+    const beforeFwdS = absS(livePose.pos);
     sim.messages.length = 0;
     modePanel.querySelector<HTMLButtonElement>('button[data-hop="fwd-10km"]')?.click();
     expect(sent()[0]).toMatchObject({ type: 'setMode', mode: 'fly' });
-    expect(sent()[1]).toMatchObject({ type: 'teleport', look: [0.4, -0.1] });
+    expect(sent()[1]).toMatchObject({ type: 'teleport', look: [1.1, 0.2] });
     expect(absS(sent()[1]?.pos as RingPos) - beforeFwdS).toBe(10_000);
-    expect(sent()[1]?.pos).toMatchObject({ u: 25, h: 50_000 });
+    expect(sent()[1]?.pos).toMatchObject({ u: -40, h: 50_000 });
 
-    // Position 50 km above the ring's dry landing spawn so resolvePlacement snaps back to walk mode.
-    sim.emit({
-      v: PROTOCOL_VERSION,
-      type: 'view',
+    // Ground hop resolves live pose 50 km above dry spawn and teleports before switching to walk.
+    livePose = {
+      tick: 50,
       pos: { ...drySpawn, h: 50_000 },
       look: [0.4, -0.1],
-      timeS: 0,
-      mode: 'fly',
-    });
+    };
     sim.messages.length = 0;
     modePanel.querySelector<HTMLButtonElement>('button[data-hop="ground"]')?.click();
     await vi.waitFor(() => {
