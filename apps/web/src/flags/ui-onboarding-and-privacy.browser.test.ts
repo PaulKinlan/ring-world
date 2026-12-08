@@ -2,7 +2,7 @@
 // 1. ui-onboarding-and-privacy replaces the walking-skeleton hint and #skeleton-status bar
 //    without suppressing NO_FRAME_MESSAGE, boot warnings, or renderer fatal errors.
 // 2. buildNavigationUrl preserves both ?telemetry= and ?q= when switching rings or classes.
-import { PROTOCOL_VERSION } from '@arcward/core';
+import { absS, PROTOCOL_VERSION, type RingPos } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
@@ -58,11 +58,14 @@ class FakeWorker extends EventTarget {
 function makeFakeWorkers(autoFirstFrame = true): {
   workers: WorkerFactory;
   getRender: () => FakeWorker;
+  getSim: () => FakeWorker;
 } {
   let renderWorker: FakeWorker | undefined;
+  let simWorker: FakeWorker | undefined;
   const workers: WorkerFactory = (kind) => {
     const w = new FakeWorker(kind, autoFirstFrame);
     if (kind === 'render') renderWorker = w;
+    if (kind === 'sim') simWorker = w;
     return w as unknown as Worker;
   };
   return {
@@ -70,6 +73,10 @@ function makeFakeWorkers(autoFirstFrame = true): {
     getRender: () => {
       if (!renderWorker) throw new Error('render worker not created');
       return renderWorker;
+    },
+    getSim: () => {
+      if (!simWorker) throw new Error('sim worker not created');
+      return simWorker;
     },
   };
 }
@@ -319,5 +326,150 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
 
     await checkDev(false, true);
     await checkDev(true, false);
+  });
+});
+
+describe('fly speed presets and debug transport hops (#327)', () => {
+  it('routes fly speed preset chips through app.adjustSpeed and cancels superseded timers', async () => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'display:block;width:320px;height:200px';
+    const message = document.createElement('div');
+    message.hidden = true;
+    document.body.append(canvas, message);
+    const { workers } = makeFakeWorkers(true);
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    const modePanel = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-panel="mode"]');
+      if (!el) throw new Error('waiting for @arcward/ui mount');
+      return el;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    const adjustSpy = vi.spyOn(sk.app, 'adjustSpeed');
+    const flyBtn = [...modePanel.querySelectorAll('button')].find((b) => b.textContent === 'Fly');
+    flyBtn?.click();
+
+    // Selecting 1 km/s (log10 = 3) resets -24 notches, then is superseded by 100 km/s (log10 = 5).
+    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="3"]')?.click();
+    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="5"]')?.click();
+    expect(adjustSpy.mock.calls).toEqual([[-24], [-24]]);
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(adjustSpy.mock.calls).toEqual([[-24], [-24], [20]]);
+
+    // Max preset (1,000 km/s, log10 = 6) applies +24 directly with no deferred reset.
+    adjustSpy.mockClear();
+    modePanel.querySelector<HTMLButtonElement>('button[data-speed-log10="6"]')?.click();
+    expect(adjustSpy.mock.calls).toEqual([[24]]);
+  });
+
+  it('sends setMode and teleport messages for altitude, spinward, and ground debug hops', async () => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'display:block;width:320px;height:200px';
+    const message = document.createElement('div');
+    message.hidden = true;
+    document.body.append(canvas, message);
+    const { workers, getSim } = makeFakeWorkers(true);
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    const modePanel = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-panel="mode"]');
+      if (!el) throw new Error('waiting for @arcward/ui mount');
+      return el;
+    });
+
+    const sim = getSim();
+    const setRingMsg = sim.messages.find(
+      (m): m is { type: 'setRing'; spawn: RingPos } => (m as { type?: string }).type === 'setRing',
+    );
+    const drySpawn = setRingMsg?.spawn as RingPos;
+    expect(drySpawn).toBeDefined();
+
+    sim.emit({
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: { ts0: 10, s: 100, u: 25, h: 12 },
+      look: [0.4, -0.1],
+      timeS: 0,
+      mode: 'fly',
+    });
+
+    const sent = () => sim.messages as Array<{ type: string; mode?: string; pos?: RingPos }>;
+
+    sim.messages.length = 0;
+    modePanel.querySelector<HTMLButtonElement>('button[data-hop="up-200m"]')?.click();
+    expect(sent().map((m) => m.type)).toEqual(['setMode', 'teleport']);
+    expect(sent()[1]).toMatchObject({ pos: { ts0: 10, s: 100, u: 25, h: 212 }, look: [0.4, -0.1] });
+
+    sim.messages.length = 0;
+    modePanel.querySelector<HTMLButtonElement>('button[data-hop="orbit-50km"]')?.click();
+    expect(sent()[1]).toMatchObject({ pos: { h: 50_000 }, look: [0.4, -0.1] });
+
+    const beforeFwdS = absS({ ts0: 10, s: 100, u: 25, h: 50_000 });
+    sim.messages.length = 0;
+    modePanel.querySelector<HTMLButtonElement>('button[data-hop="fwd-10km"]')?.click();
+    expect(sent()[0]).toMatchObject({ type: 'setMode', mode: 'fly' });
+    expect(sent()[1]).toMatchObject({ type: 'teleport', look: [0.4, -0.1] });
+    expect(absS(sent()[1]?.pos as RingPos) - beforeFwdS).toBe(10_000);
+    expect(sent()[1]?.pos).toMatchObject({ u: 25, h: 50_000 });
+
+    // Position 50 km above the ring's dry landing spawn so resolvePlacement snaps back to walk mode.
+    sim.emit({
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: { ...drySpawn, h: 50_000 },
+      look: [0.4, -0.1],
+      timeS: 0,
+      mode: 'fly',
+    });
+    sim.messages.length = 0;
+    modePanel.querySelector<HTMLButtonElement>('button[data-hop="ground"]')?.click();
+    await vi.waitFor(() => {
+      expect(sent().some((m) => m.type === 'teleport')).toBe(true);
+    });
+    expect(sent().map((m) => m.type)).toEqual(['teleport', 'setMode']);
+    expect(sent()[0]?.pos?.h).toBeLessThan(10_000);
+    expect(sent()[1]).toMatchObject({ type: 'setMode', mode: 'walk' });
   });
 });

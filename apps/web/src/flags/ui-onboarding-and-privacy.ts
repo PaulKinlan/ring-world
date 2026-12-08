@@ -1,14 +1,22 @@
 // ?flags=ui-onboarding-and-privacy: mounts @arcward/ui (including first-run telemetry
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
-import { absS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
+import { absS, fromAbsS, PROTOCOL_VERSION, type RingPos } from '@arcward/core';
 import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
+import type { DebugHopKind } from '@arcward/ui';
 import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { addressFromView, placeFromAddress } from '../world.ts';
 
 const FRESH_NAV_KEY = 'arcward.ui.freshNav';
+// Mirrors packages/sim/src/fly/fly.ts so presets avoid statically loading @arcward/sim on boot.
+const FLY_MIN_LOG10 = 0;
+const FLY_MAX_LOG10 = 6;
+const FLY_NOTCHES_PER_DECADE = 4;
+const FLY_FULL_SPAN_NOTCHES = (FLY_MAX_LOG10 - FLY_MIN_LOG10) * FLY_NOTCHES_PER_DECADE;
+/** Wait past ~3 sim ticks (60 Hz) so the reset-to-min wheel delta clamps before stepping upward. */
+const FLY_PRESET_SETTLE_MS = 50;
 
 let pendingArrival: 'fresh' | 'shared' | undefined;
 
@@ -52,6 +60,25 @@ function detectArrival(pathname: string): 'fresh' | 'shared' {
   return 'shared';
 }
 
+function computeFlyHopPos(
+  kind: Exclude<DebugHopKind, 'ground'>,
+  pos: RingPos,
+  circumferenceM: number,
+): RingPos {
+  switch (kind) {
+    case 'up-200m':
+      return { ...pos, h: pos.h + 200 };
+    case 'up-5km':
+      return { ...pos, h: pos.h + 5_000 };
+    case 'orbit-50km':
+      return { ...pos, h: 50_000 };
+    case 'fwd-10km':
+      return fromAbsS(absS(pos) + 10_000, circumferenceM, pos.u, pos.h);
+    case 'fwd-500km':
+      return fromAbsS(absS(pos) + 500_000, circumferenceM, pos.u, pos.h);
+  }
+}
+
 const flag: FeatureFlag = {
   name: 'ui-onboarding-and-privacy',
   task: 'ui-onboarding-and-privacy',
@@ -77,8 +104,19 @@ const flag: FeatureFlag = {
         root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
         document.body.append(root);
 
-        let lastPos =
-          placeFromAddress(spec, app.address)?.pos ?? fromAbsS(0, spec.circumferenceM, 0, 0);
+        const initialPlace = placeFromAddress(spec, app.address);
+        let lastPos = initialPlace?.pos ?? fromAbsS(0, spec.circumferenceM, 0, 0);
+        let lastLook: [number, number] = initialPlace
+          ? [initialPlace.look[0], initialPlace.look[1]]
+          : [0, 0];
+        let speedTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+        let hopSeq = 0;
+        const clearSpeedTimer = (): void => {
+          if (speedTimer !== undefined) {
+            globalThis.clearTimeout(speedTimer);
+            speedTimer = undefined;
+          }
+        };
         const dayLen = dayLengthS(spec);
         const presets = Object.keys(ringPresets).map((id) => ({
           id,
@@ -113,7 +151,80 @@ const flag: FeatureFlag = {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
           },
           setMode(mode) {
+            hopSeq += 1;
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode });
+          },
+          setFlySpeedLog10(log10) {
+            if (!app.adjustSpeed || !Number.isFinite(log10)) return;
+            const clamped = Math.min(FLY_MAX_LOG10, Math.max(FLY_MIN_LOG10, log10));
+            clearSpeedTimer();
+            if (clamped <= FLY_MIN_LOG10) {
+              app.adjustSpeed(-FLY_FULL_SPAN_NOTCHES);
+              return;
+            }
+            if (clamped >= FLY_MAX_LOG10) {
+              app.adjustSpeed(FLY_FULL_SPAN_NOTCHES);
+              return;
+            }
+            app.adjustSpeed(-FLY_FULL_SPAN_NOTCHES);
+            const upNotches = (clamped - FLY_MIN_LOG10) * FLY_NOTCHES_PER_DECADE;
+            speedTimer = globalThis.setTimeout(() => {
+              speedTimer = undefined;
+              if (!stopped) app.adjustSpeed(upNotches);
+            }, FLY_PRESET_SETTLE_MS);
+          },
+          debugHop(kind) {
+            hopSeq += 1;
+            const seq = hopSeq;
+            if (kind === 'ground') {
+              const originPos: RingPos = { ...lastPos };
+              const originLook: [number, number] = [lastLook[0], lastLook[1]];
+              void import('@arcward/sim')
+                .then(({ defaultGroundForRing, EYE_HEIGHT_M, resolvePlacement }) => {
+                  if (stopped || seq !== hopSeq) return;
+                  const ground = defaultGroundForRing(spec);
+                  const placed = resolvePlacement(ground, originPos, {
+                    circumferenceM: spec.circumferenceM,
+                    widthM: spec.widthM,
+                  });
+                  const eyePos: RingPos =
+                    placed.mode === 'walk'
+                      ? { ...placed.pos, h: placed.pos.h + EYE_HEIGHT_M }
+                      : { ...placed.pos };
+                  lastPos = eyePos;
+                  lastLook = originLook;
+                  if (placed.mode === 'walk') {
+                    // Teleport before leaving fly mode so gravity never runs for a tick at altitude.
+                    app.sim?.send({
+                      v: PROTOCOL_VERSION,
+                      type: 'teleport',
+                      pos: eyePos,
+                      look: originLook,
+                    });
+                    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+                  } else {
+                    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: placed.mode });
+                    app.sim?.send({
+                      v: PROTOCOL_VERSION,
+                      type: 'teleport',
+                      pos: eyePos,
+                      look: originLook,
+                    });
+                  }
+                  ui.update({ mode: placed.mode });
+                })
+                .catch((e) => {
+                  obs.error(e, { kind: 'ui.debug-hop', hop: kind });
+                });
+              return;
+            }
+            const nextPos = computeFlyHopPos(kind, lastPos, spec.circumferenceM);
+            const nextLook: [number, number] = [lastLook[0], lastLook[1]];
+            lastPos = nextPos;
+            lastLook = nextLook;
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'teleport', pos: nextPos, look: nextLook });
+            ui.update({ mode: 'fly' });
           },
           navigate(path) {
             const target = buildNavigationUrl(path, location.search, location.origin);
@@ -152,6 +263,7 @@ const flag: FeatureFlag = {
         app.hub.addSink(ui.sink);
         const offView = app.sim?.on('view', (m) => {
           lastPos = m.pos;
+          lastLook = [m.look[0], m.look[1]];
           const address = addressFromView(spec, app.address, m);
           ui.update({
             address,
@@ -165,6 +277,8 @@ const flag: FeatureFlag = {
         });
 
         teardown = () => {
+          clearSpeedTimer();
+          hopSeq += 1;
           offSurvey?.();
           offView?.();
           app.hub.removeSink(ui.sink);

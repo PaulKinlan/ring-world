@@ -112,6 +112,8 @@ export interface App {
   readonly firstFrame: Promise<number>;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
   setQuality(quality: Quality): void;
+  /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
+  adjustSpeed(notches: number): void;
   stop(): void;
 }
 
@@ -198,6 +200,7 @@ export function startApp(opts: AppOptions): App {
 
   let stopped = false;
   let emitSize: (() => void) | undefined;
+  let adjustInputSpeed: ((notches: number) => void) | undefined;
 
   const app = {
     hub,
@@ -221,6 +224,9 @@ export function startApp(opts: AppOptions): App {
         hist.replaceState(hist.state, '', link(app.address));
       }
       emitSize?.();
+    },
+    adjustSpeed(notches: number) {
+      if (!stopped) adjustInputSpeed?.(notches);
     },
     stop() {
       stopped = true;
@@ -413,7 +419,11 @@ export function startApp(opts: AppOptions): App {
     const inputOpts: Parameters<typeof startInput>[2] = { bindings: defaultBindings };
     if (!app.shared) inputOpts.onPublish = () => writer.publish();
     const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
-    stops.push(() => input.stop());
+    adjustInputSpeed = input.adjustSpeed;
+    stops.push(() => {
+      adjustInputSpeed = undefined;
+      input.stop();
+    });
 
     const sizeWatcher = watchSize(
       opts.canvas,
