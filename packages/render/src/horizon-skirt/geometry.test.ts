@@ -63,4 +63,37 @@ describe('horizon-skirt geometry', () => {
       expect(Number.isFinite(out[i])).toBe(true);
     }
   });
+
+  it('sanitizes non-finite and non-positive inputs in computeSkirtRange and packSkirtUniforms (#707)', () => {
+    const base = ringSpecFromName('amber-hollow', presets.great).spec;
+    const badRing = {
+      ...base,
+      circumferenceM: Number.NaN,
+      widthM: 0,
+      atmosphere: {
+        ...base.atmosphere,
+        density: Number.NaN,
+        tintRGB: [Number.NaN, 0.5, Number.POSITIVE_INFINITY] as [number, number, number],
+      },
+    };
+    const range = computeSkirtRange(badRing);
+    expect(Number.isFinite(range.innerM)).toBe(true);
+    expect(Number.isFinite(range.outerM)).toBe(true);
+    expect(Number.isFinite(range.logRatio)).toBe(true);
+
+    const out = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    packSkirtUniforms(
+      badRing,
+      { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN, h: Number.NEGATIVE_INFINITY },
+      0,
+      Number.NaN,
+      Number.NaN,
+      out,
+      { biasBaseM: Number.NaN, biasSlope: Number.POSITIVE_INFINITY },
+    );
+    for (let i = 0; i < SKIRT_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+    expect(out[15]).toBe(0);
+  });
 });

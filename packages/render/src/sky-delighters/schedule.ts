@@ -163,6 +163,7 @@ export function createCoronaParams(): CoronaParams {
 
 /** Converts local sky light into night-delighter visibility `[0, 1]` (0 at bright noon, 1 at night). */
 export function computeNightGain(skyLight: number): number {
+  if (!Number.isFinite(skyLight)) return skyLight === Number.NEGATIVE_INFINITY ? 1 : 0;
   return 1 - smoothstep(0.05, 0.34, clamp(skyLight, 0, 1));
 }
 
@@ -231,7 +232,7 @@ export function evaluateMeteorsInto(
   nightGain: number,
   out: MeteorSlot[],
 ): number {
-  if (nightGain <= 0.001 || !Number.isFinite(timeS)) {
+  if (!Number.isFinite(nightGain) || nightGain <= 0.001 || !Number.isFinite(timeS)) {
     for (let i = 0; i < out.length; i++) {
       const slot = out[i];
       if (slot) slot.active = false;
@@ -328,7 +329,7 @@ export function evaluateCoronaInto(
   localLight: LightQuerySample,
   out: CoronaParams,
 ): number {
-  if (ring.light.kind !== 'squares') {
+  if (ring.light.kind !== 'squares' || !Number.isFinite(localLight.sunVisible)) {
     out.strength = 0;
     out.r = 0;
     out.g = 0;
@@ -352,10 +353,11 @@ export function evaluateCoronaInto(
   const sx = localLight.sunDirLocal[0];
   const sy = localLight.sunDirLocal[1];
   const sz = localLight.sunDirLocal[2];
-  const sLen = Math.hypot(sx, sy, sz);
-  const ux = sLen > 1e-5 ? sx / sLen : 0;
-  const uy = sLen > 1e-5 ? sy / sLen : 0;
-  const uz = sLen > 1e-5 ? sz / sLen : 1;
+  const finiteSun = Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(sz);
+  const sLen = finiteSun ? Math.hypot(sx, sy, sz) : 0;
+  const ux = Number.isFinite(sLen) && sLen > 1e-5 ? sx / sLen : 0;
+  const uy = Number.isFinite(sLen) && sLen > 1e-5 ? sy / sLen : 0;
+  const uz = Number.isFinite(sLen) && sLen > 1e-5 ? sz / sLen : 1;
 
   // Tangent along +s (spinward) perpendicular to star direction marks the occulting plate edge.
   const dotS = ux;
@@ -403,7 +405,21 @@ export function evaluateArchStormsInto(
   out: ArchStormSlot[],
 ): number {
   // Only show distant storm-band pinpricks on rings with an atmosphere and at night.
-  if (nightGain <= 0.15 || ring.atmosphere.density <= 0.05 || !Number.isFinite(timeS)) {
+  if (
+    !Number.isFinite(nightGain) ||
+    nightGain <= 0.15 ||
+    !Number.isFinite(ring.atmosphere.density) ||
+    ring.atmosphere.density <= 0.05 ||
+    !Number.isFinite(timeS) ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !(ring.circumferenceM > 0) ||
+    !Number.isFinite(ring.circumferenceM) ||
+    !(ring.radiusM > 0) ||
+    !Number.isFinite(ring.radiusM) ||
+    !(ring.widthM > 0) ||
+    !Number.isFinite(ring.widthM)
+  ) {
     for (let i = 0; i < out.length; i++) {
       const slot = out[i];
       if (slot) slot.active = false;
