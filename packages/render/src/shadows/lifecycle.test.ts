@@ -1,3 +1,4 @@
+import { emptyViewState } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { HifiTargets } from '../frame/hifi-targets.ts';
@@ -6,6 +7,7 @@ import { SceneTargets } from '../frame/targets.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { ContactShadowPass } from './contact.ts';
 import { HeightfieldPart } from './heightfield.ts';
+import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 
 // Minimal WebGPU constants so lifecycle tests run in Node without a browser.
@@ -54,9 +56,20 @@ interface TrackedBuf {
   destroy(): void;
 }
 
-function createFakeDevice() {
+interface FakeDeviceFailures {
+  failTextureOnCall?: number;
+  failBufferOnCall?: number;
+  failBindGroupOnCall?: number;
+  failViewOnCall?: number;
+}
+
+function createFakeDevice(failures?: FakeDeviceFailures) {
   const textures: TrackedTex[] = [];
   const buffers: TrackedBuf[] = [];
+  let texCall = 0;
+  let bufCall = 0;
+  let bgCall = 0;
+  let viewCall = 0;
   const device = {
     limits: {
       minUniformBufferOffsetAlignment: 256,
@@ -68,6 +81,10 @@ function createFakeDevice() {
       submit() {},
     },
     createTexture(desc: GPUTextureDescriptor) {
+      texCall++;
+      if (failures?.failTextureOnCall === texCall) {
+        throw new Error(`mock OOM createTexture #${texCall}`);
+      }
       const sz = desc.size as GPUExtent3DDict;
       const tex: TrackedTex = {
         label: desc.label,
@@ -75,6 +92,10 @@ function createFakeDevice() {
         height: sz.height ?? 1,
         destroyed: false,
         createView() {
+          viewCall++;
+          if (failures?.failViewOnCall === viewCall) {
+            throw new Error(`mock OOM createView #${viewCall}`);
+          }
           return { label: desc.label } as unknown as GPUTextureView;
         },
         destroy() {
@@ -85,6 +106,10 @@ function createFakeDevice() {
       return tex as unknown as GPUTexture;
     },
     createBuffer(desc: GPUBufferDescriptor) {
+      bufCall++;
+      if (failures?.failBufferOnCall === bufCall) {
+        throw new Error(`mock OOM createBuffer #${bufCall}`);
+      }
       const buf: TrackedBuf = {
         label: desc.label,
         size: desc.size,
@@ -115,6 +140,10 @@ function createFakeDevice() {
       return {} as unknown as GPUSampler;
     },
     createBindGroup() {
+      bgCall++;
+      if (failures?.failBindGroupOnCall === bgCall) {
+        throw new Error(`mock OOM createBindGroup #${bgCall}`);
+      }
       return {} as unknown as GPUBindGroup;
     },
   } as unknown as GPUDevice;
@@ -128,6 +157,11 @@ function createFakeEncoder(): GPUCommandEncoder {
         setPipeline() {},
         setBindGroup() {},
         dispatchWorkgroups() {},
+        end() {},
+      };
+    },
+    beginRenderPass() {
+      return {
         end() {},
       };
     },
@@ -233,5 +267,104 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     hifi.destroy();
 
     expect(textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('destroys partial GPU resources on OOM/init failures across shadow classes (#848)', async () => {
+    // 1. ShadowResources constructor OOM on texture #2 (#noHf) destroys #noCascades + uniformBuffer.
+    {
+      const { device, textures, buffers } = createFakeDevice({ failTextureOnCall: 2 });
+      expect(() => ShadowResources.acquire(device)).toThrow(/createTexture #2/);
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    }
+
+    // 2. HeightfieldPart.init OOM on texture #3 destroys first 2 textures.
+    {
+      const { device, textures, buffers } = createFakeDevice({ failTextureOnCall: 6 });
+      const resources = ShadowResources.acquire(device);
+      const part = new HeightfieldPart();
+      expect(() => part.init(device, smallRing, resources)).toThrow(/createTexture #6/);
+      expect(textures.slice(3).every((t) => t.destroyed)).toBe(true);
+      resources.release();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    }
+
+    // 3. CascadeShadowPart.init OOM on bindGroup destroys #casterBuffer; #makeMaps preserves old map on view OOM.
+    {
+      const { device, buffers } = createFakeDevice({ failBindGroupOnCall: 1 });
+      const resources = ShadowResources.acquire(device);
+      const part = new CascadeShadowPart();
+      expect(() => part.init(device, smallRing, resources)).toThrow(/createBindGroup #1/);
+      expect(buffers.slice(1).every((b) => b.destroyed)).toBe(true);
+      resources.release();
+    }
+    {
+      // ShadowResources calls 3 createView, first #makeMaps calls 1 + 2 = 3 createView, second #makeMaps hits view #8.
+      const { device, textures } = createFakeDevice({ failViewOnCall: 8 });
+      const resources = ShadowResources.acquire(device);
+      const part = new CascadeShadowPart();
+      part.init(device, smallRing, resources);
+      const encoder = createFakeEncoder();
+      const fakeCtx = {
+        encoder,
+        view: emptyViewState(),
+        ring: smallRing,
+        quality: 'low' as const,
+        width: 1920,
+        height: 1080,
+      } as unknown as Parameters<CascadeShadowPart['encode']>[0];
+      part.encode(fakeCtx, resources);
+      const lowTex = part.texture;
+      expect(lowTex).not.toBeNull();
+
+      expect(() => part.encode({ ...fakeCtx, quality: 'high' }, resources)).toThrow(
+        /createView #8/,
+      );
+      // New cascade texture destroyed cleanly; original low-tier texture preserved live.
+      expect(part.texture).toBe(lowTex);
+      expect(textures[textures.length - 1]?.destroyed).toBe(true);
+      expect(textures[textures.length - 2]?.destroyed).toBe(false);
+      part.destroy();
+      resources.release();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+    }
+
+    // 4. ShadowsPass.init partial failure (cascades fails after heightfield) cleans heightfield and releases ShadowResources.
+    {
+      const { device, textures, buffers } = createFakeDevice({ failBufferOnCall: 4 });
+      const pass = new ShadowsPass();
+      await expect(pass.init(device, smallRing)).rejects.toThrow(/createBuffer #4/);
+      expect(pass.resources).toBeNull();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    }
+
+    // 5. ContactShadowPass constructor OOM on createView destroys #fallbackNr; resize OOM keeps old texture.
+    {
+      const { device, textures } = createFakeDevice({ failViewOnCall: 1 });
+      expect(() => new ContactShadowPass(device)).toThrow(/createView #1/);
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+    }
+    {
+      // ShadowResources calls 3 createView, ContactShadowPass constructor calls 1, first encode calls 1 (#5), resize hits #6.
+      const { device, textures } = createFakeDevice({ failViewOnCall: 6 });
+      const resources = ShadowResources.acquire(device);
+      const pass = new ContactShadowPass(device);
+      const encoder = createFakeEncoder();
+      const frameBuf = {} as GPUBuffer;
+      const depthView = {} as GPUTextureView;
+      pass.encode(encoder, resources, frameBuf, depthView, 640, 360, 'high');
+      const prevTex = pass.texture;
+      expect(() => pass.encode(encoder, resources, frameBuf, depthView, 1280, 720, 'high')).toThrow(
+        /createView #6/,
+      );
+      expect(pass.texture).toBe(prevTex);
+      expect(textures[textures.length - 1]?.destroyed).toBe(true);
+      expect(textures[textures.length - 2]?.destroyed).toBe(false);
+      pass.destroy();
+      resources.release();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+    }
   });
 });
