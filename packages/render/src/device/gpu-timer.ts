@@ -68,6 +68,7 @@ export class GpuTimer {
   #frame = 0;
   #names: string[] = [];
   #hists: (Hist | undefined)[] = [];
+  #onFrameTotal: ((totalMs: number) => void) | null = null;
   #destroyed = false;
 
   readonly #beginRenderPass = (descriptor: GPURenderPassDescriptor): GPURenderPassEncoder => {
@@ -112,8 +113,13 @@ export class GpuTimer {
     return encoder.beginComputePass(descriptor);
   };
 
-  constructor(device: GPUDevice, timestamps: boolean) {
+  constructor(
+    device: GPUDevice,
+    timestamps: boolean,
+    onFrameTotal: ((totalMs: number) => void) | null = null,
+  ) {
     this.enabled = timestamps;
+    this.#onFrameTotal = onFrameTotal;
     this.#proxy = new Proxy({} as GPUCommandEncoder, {
       get: (_target, prop) => {
         if (prop === 'beginRenderPass') return this.#beginRenderPass;
@@ -163,6 +169,15 @@ export class GpuTimer {
       };
       this.#ring.push(rb);
     }
+  }
+
+  /**
+   * Registers a callback invoked with the exact summed GPU duration (ms) across all timed
+   * segments whenever a timestamp readback completes (for dynamic resolution scaling). Does not
+   * emit the reserved `gpu.frame` histogram metric. Pass `null` to clear.
+   */
+  setOnFrameTotal(cb: ((totalMs: number) => void) | null): void {
+    this.#onFrameTotal = cb;
   }
 
   /** Sets the names of the segments timed each frame, in order. Call when passes change. */
@@ -256,15 +271,20 @@ export class GpuTimer {
       const seg = rb.segmentIds[k] ?? 0;
       if (seg < rb.segmentCount) rb.totals[seg] = (rb.totals[seg] ?? 0) + ms;
     }
+    let frameTotalMs = 0;
     for (let s = 0; s < rb.segmentCount; s++) {
-      rb.hists[s]?.add(rb.totals[s] ?? 0);
+      const segMs = rb.totals[s] ?? 0;
+      rb.hists[s]?.add(segMs);
+      frameTotalMs += segMs;
     }
     rb.buffer.unmap();
     rb.state = 0;
+    this.#onFrameTotal?.(frameTotalMs);
   }
 
   destroy(): void {
     this.#destroyed = true;
+    this.#onFrameTotal = null;
     this.#current = null;
     this.#encoder = null;
     this.#activeSegment = -1;
