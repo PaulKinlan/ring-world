@@ -150,6 +150,43 @@ describe('touch-controls', () => {
     expect(hasStick()).toBe(false);
   });
 
+  it('a second finger on a held button does not release the first', () => {
+    const { btn, sent } = wired();
+    const jump = btn('jump');
+    const ev = (t: string, id: number) =>
+      jump.dispatchEvent(
+        new PointerEvent(t, { pointerId: id, pointerType: 'touch', bubbles: true }),
+      );
+    ev('pointerdown', 1);
+    ev('pointerdown', 2);
+    ev('pointerup', 2);
+    expect(jump.dataset.down).toBe('true');
+    expect(sent).toEqual([['jump', true]]);
+    ev('pointerup', 1);
+    expect(sent).toEqual([
+      ['jump', true],
+      ['jump', false],
+    ]);
+  });
+
+  it('window blur lets go of held buttons so the next press works', () => {
+    const { btn, sent } = wired();
+    const s = btn('survey');
+    const down = (id: number) =>
+      s.dispatchEvent(
+        new PointerEvent('pointerdown', { pointerId: id, pointerType: 'touch', bubbles: true }),
+      );
+    down(1);
+    window.dispatchEvent(new Event('blur'));
+    expect(s.dataset.down).toBe('false');
+    down(2);
+    expect(sent).toEqual([
+      ['survey', true],
+      ['survey', false],
+      ['survey', true],
+    ]);
+  });
+
   it('a held button is released when the overlay goes away', () => {
     const { btn, sent, ui } = wired();
     btn('survey').dispatchEvent(

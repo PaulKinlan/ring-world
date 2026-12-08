@@ -637,6 +637,11 @@ export function startInput(
       return;
     }
     if (id !== dragId || locked) return;
+    if (!dragging && (e.buttons & 1) === 0) {
+      // The button came up somewhere we did not hear it: a hover must not look.
+      endDrag();
+      return;
+    }
     if (!dragging) {
       if (Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) <= dragThreshold) return;
       dragging = true;
@@ -669,6 +674,10 @@ export function startInput(
     endDrag();
     // A quick click still takes the lock, exactly as in M1.
     if (!wasDragging && lockOnClick && !locked && e.type === 'pointerup') requestLock();
+  };
+  /** A press released outside the target, before a drag took capture: drop it, no lock. */
+  const onWindowPointerEnd = (e: PointerEvent): void => {
+    if (e.pointerId === dragId) endDrag();
   };
   const onWheel = (e: WheelEvent): void => {
     // Allow fly-speed wheel steps over the canvas even when unlocked (e.g. after clicking Fly).
@@ -736,6 +745,8 @@ export function startInput(
     target.addEventListener('pointerup', onPointerUp);
     target.addEventListener('pointercancel', onPointerUp);
     target.addEventListener('lostpointercapture', onPointerUp);
+    win.addEventListener('pointerup', onWindowPointerEnd);
+    win.addEventListener('pointercancel', onWindowPointerEnd);
   }
   doc.addEventListener('pointerlockchange', onLockChange);
   win.addEventListener('blur', onBlur);
@@ -795,6 +806,8 @@ export function startInput(
         target.removeEventListener('pointerup', onPointerUp);
         target.removeEventListener('pointercancel', onPointerUp);
         target.removeEventListener('lostpointercapture', onPointerUp);
+        win.removeEventListener('pointerup', onWindowPointerEnd);
+        win.removeEventListener('pointercancel', onWindowPointerEnd);
       }
       if (touchOn) target.style.touchAction = prevTouchAction;
       doc.removeEventListener('pointerlockchange', onLockChange);

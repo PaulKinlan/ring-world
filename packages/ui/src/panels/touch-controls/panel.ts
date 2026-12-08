@@ -133,8 +133,9 @@ const panel: Panel = {
         label,
       ) as HTMLButtonElement;
       let pointer = -1;
-      const up = () => {
-        if (pointer === -1) return;
+      /** Ends the hold; with an event, only if it is the finger that holds it. */
+      const up = (e?: PointerEvent) => {
+        if (pointer === -1 || (e !== undefined && e.pointerId !== pointer)) return;
         const id = pointer;
         pointer = -1;
         b.dataset.down = 'false';
@@ -166,7 +167,7 @@ const panel: Panel = {
         setVirtual(action, true);
         win.setTimeout(() => setVirtual(action, false), TAP_MS);
       });
-      releasers.push(up);
+      releasers.push(() => up());
       return b;
     };
 
@@ -249,13 +250,19 @@ const panel: Panel = {
       knob.style.transform = `translate(${kx}px, ${ky}px)`;
     };
     const offStick = api.subscribeTouchStick?.(drawStick);
+    // Input releases everything on blur; let go of the buttons too, so the next press counts.
+    const releaseAll = () => {
+      for (const up of releasers) up();
+    };
+    win.addEventListener('blur', releaseAll);
 
     return {
       render(changed) {
         if (changed.size === 0 || changed.has('mode')) syncMode();
       },
       destroy() {
-        for (const up of releasers) up();
+        releaseAll();
+        win.removeEventListener('blur', releaseAll);
         offStick?.();
         doc.removeEventListener('pointerdown', onAnyPointer, { capture: true });
         coarse?.removeEventListener?.('change', syncVisible);
