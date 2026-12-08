@@ -3,6 +3,12 @@
 // returns rows in the shapes of queries.ts, so the same formatters print them.
 import { ArgError, type LogsArgs } from './args.ts';
 import { formatErrors, formatEvents, formatFrames, formatReports, formatSlow } from './format.ts';
+import {
+  formatPhoneReport,
+  PHONE_EVENT,
+  PHONE_SEARCH_LIMIT,
+  pickPhoneReport,
+} from './phone-report.ts';
 import type { ErrorRow, EventRow, HistSummary, ReportRow, SlowReport } from './queries.ts';
 
 export class RemoteError extends Error {}
@@ -12,6 +18,15 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 /** The API request for one command. */
 export function remoteUrl(a: LogsArgs): string {
   if (!a.command) throw new ArgError('--remote needs a command');
+  if (a.command === 'phone-report') {
+    // The report is an obs event: read the recent ones and pick it out.
+    const p = new URLSearchParams({ limit: String(PHONE_SEARCH_LIMIT) });
+    if (a.preview) p.set('db', 'preview');
+    if (a.since !== undefined) p.set('since', String(Math.floor(a.since)));
+    if (a.session) p.set('session', a.session);
+    p.set('name', PHONE_EVENT);
+    return `${a.url}/admin/api/events?${p}`;
+  }
   const p = new URLSearchParams({ limit: String(a.limit) });
   if (a.preview) p.set('db', 'preview');
   if (a.since !== undefined) p.set('since', String(Math.floor(a.since)));
@@ -79,6 +94,10 @@ export async function runRemote(
     case 'frames': {
       const rows = body.rows as HistSummary[];
       return a.json ? JSON.stringify(rows) : formatFrames(rows, a.budget);
+    }
+    case 'phone-report': {
+      const row = pickPhoneReport(body.rows as EventRow[], a.run);
+      return a.json ? JSON.stringify(row ?? null) : formatPhoneReport(row, a.run);
     }
     default:
       throw new ArgError('--remote needs a command');
