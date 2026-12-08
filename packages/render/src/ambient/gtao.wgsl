@@ -142,10 +142,11 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sinSign = select(-1.0, 1.0, dot(projN, orthoDir) >= 0.0);
     let n = clamp(sinSign * acos(cosGamma), -nLimit, nLimit);
 
-    // Since n in [-HALF_PI + 1e-4, HALF_PI - 1e-4]:
+    // Since n is clamped to [-HALF_PI + 1e-4, HALF_PI - 1e-4], cos(n) >= sin(1e-4) ~= 1e-4 even
+    // for back-facing double-sided foliage where cosGamma < 0; clamp cosN to match clamped n.
     // cos(n - HALF_PI) == sin(n) and cos(n + HALF_PI) == -sin(n), saving 4 trig calls per slice.
-    let cosN = cosGamma;
-    let sinN = sinSign * sqrt(max(0.0, 1.0 - cosGamma * cosGamma));
+    let cosN = max(cosGamma, 1e-4);
+    let sinN = sinSign * sqrt(max(0.0, 1.0 - cosN * cosN));
     let minH1 = n - HALF_PI;
     let maxH2 = n + HALF_PI;
     let cosMinH1 = sinN;
