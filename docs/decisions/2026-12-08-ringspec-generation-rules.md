@@ -1,8 +1,8 @@
 # Ring spec generation rules
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude (Opus 5.5), task `ringspec` (issue #25); for Paul to accept or change
+- Decided by: Paul, 2026-12-08 (decision card: "As proposed: balanced"); proposed by Claude (Opus 5.5), task ringspec
 
 ## Context
 The `ringspec` task fixes the class draw, ranges, quantised circumference, spin and the
