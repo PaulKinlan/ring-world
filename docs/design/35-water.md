@@ -244,9 +244,10 @@ be agreed with the rendering pipeline (34) and its `render-water` task.
 | Far away | Water as a surface material with sun glint; seas glint on the arch | Same |
 | Glowing water | Emissive term per province theme | Same |
 
-Water gets its own GPU budget line within the 8 ms in 08 (proposed up to 1.5 ms at the
-top tier, 0.6 ms on integrated GPUs) and its own benchmark scenes: a river at noon, a
-waterfall, a stormy sea, a flooding pit.
+Water gets its own GPU budget line in 34 (proposed 1.2 ms at the hero tier inside the
+12 ms hero budget, and 0.6 ms at the laptop integrated-GPU tier inside the 8 ms budget
+in 08; `GPU_PASS_BUDGETS_MS` in `core/budgets.ts`) and its own benchmark scenes: a river
+at noon, a waterfall, a stormy sea, a flooding pit.
 
 ## Performance budgets (proposed)
 
