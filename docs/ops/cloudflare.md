@@ -15,7 +15,7 @@ Actions deploy nothing and GitHub holds no Cloudflare token or secret.
 | --- | --- | --- | --- |
 | Account | Paul.kinlan@gmail.com's Account | `6f9efce6584ce03953e7e3d1f1c364cb` | The only account used. |
 | Worker | `arcward` | tag `ecd57c7b65874b1e96f991afc19a35eb` | One Worker; production and previews are deployments of it. |
-| Production URL | `https://arcward.kinlan-test.workers.dev` | | No custom domain yet (out of scope). |
+| Production URL | `https://arcward.app` | zone `arcward.app` | Paul registered the domain and attached it to the Worker (2026-12-08). Declared in `wrangler.jsonc` `routes` as a custom domain. `https://arcward.kinlan-test.workers.dev` still serves the same production version. |
 | D1, production | `arcward_obs` | `c9f37928-2241-477e-9956-05b918543eb1` | Bound as `OBS_DB` at the top level of `wrangler.jsonc`. |
 | D1, previews | `arcward_obs_preview` | `f9347cd7-3ad6-4ebb-adb7-461386e479a4` | Shared by every preview. Bound as `OBS_DB` under `previews`. |
 | Analytics Engine | `arcward_obs`, `arcward_obs_preview` | | Created by the first write. Bound as `OBS_AE`. |
@@ -95,7 +95,7 @@ real deployment.
 4. Previews also write to the Analytics Engine dataset `arcward_obs_preview`, and Worker
    logs are on (Workers & Pages > `arcward` > Observability, filtered by version).
 
-Production works the same way with `arcward_obs`.
+Production (`https://arcward.app`) works the same way with `arcward_obs`.
 
 ## Reading a build log
 
@@ -188,6 +188,5 @@ required `check` and does not block a merge. Merging `main` into the branch fixe
 
 ## Things that are deliberately absent
 
-No Cloudflare API token or secret in GitHub, no deploy from GitHub Actions, no custom
-domain, no R2, no Durable Objects (later tasks). Source-map symbolication is task
+No Cloudflare API token or secret in GitHub, no deploy from GitHub Actions, no R2, no Durable Objects (later tasks). Source-map symbolication is task
 `sourcemaps`.
