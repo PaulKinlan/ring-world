@@ -1,0 +1,48 @@
+{
+  "adapter": {
+    "vendor": "apple",
+    "architecture": "metal-3",
+    "description": ""
+  },
+  "headless": true,
+  "bcSupported": true,
+  "timestamps": true,
+  "standalonePreviewLaptop": {
+    "quality": "low",
+    "tier": "1k",
+    "format": "bc",
+    "resolution": "1280x720",
+    "loaded": 13,
+    "failed": [],
+    "streamElapsedMs": 88.7,
+    "samples": 30,
+    "p50Ms": 1.657239,
+    "p95Ms": 2.154353
+  },
+  "standalonePreviewHero": {
+    "quality": "high",
+    "tier": "2k",
+    "format": "bc",
+    "resolution": "1280x720",
+    "loaded": 13,
+    "failed": [],
+    "streamElapsedMs": 263,
+    "samples": 30,
+    "p50Ms": 1.8896499999999998,
+    "p95Ms": 2.393093
+  },
+  "errors": [],
+  "note": "Standalone ray-marched preview over real committed assets/surfaces/ 1K & 2K textures; integrated CDLOD terrain GPU budget check (laptop 1.8 ms, hero 2.2 ms on ref-first-light and ref-high-day) awaits #152.",
+  "shots": [
+    "banded-reach-2m-flat.png",
+    "banded-reach-2m.png",
+    "banded-reach-50m.png",
+    "banded-reach-1km.png",
+    "redwold-2m.png",
+    "redwold-50m.png",
+    "redwold-1km.png",
+    "blue-shelf-2m.png",
+    "blue-shelf-50m.png",
+    "blue-shelf-1km.png"
+  ]
+}

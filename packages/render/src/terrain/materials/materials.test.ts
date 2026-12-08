@@ -1,0 +1,398 @@
+// Node unit tests for terrain surface layer weights, triplanar continuity, height blending,
+// province palette packing, manifest validation, and committed KTX 2.0 BC5 decoding (#161).
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { provinceStyles } from '@arcward/content';
+import { QUALITY_TIERS } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  buildProvinceSurfaceSet,
+  computeDetailFade,
+  computeLayerWeights,
+  computeSnowFactor,
+  computeTriplanarFactor,
+  computeTriplanarWeights,
+  evaluateStrataTint,
+  heightBlendWeights,
+  isSurfacesEnabled,
+  KTX_SS_NONE,
+  KTX_SS_ZLIB,
+  ktx2Bc5MipLayout,
+  packSurfaceUniforms,
+  parseKtx2Bc5,
+  parseKtx2Bc5Header,
+  parseSurfaceManifest,
+  prioritizedSurfaceIds,
+  resolveProvinceSurfaceSet,
+  SURFACE_COUNT,
+  SURFACE_DEFAULTS,
+  SURFACE_IDS,
+  SURFACE_INDEX,
+  SURFACE_UNIFORMS_BYTES,
+  selectSurfaceFormat,
+  surfaceMaxLayersForQuality,
+  surfaceTierForQuality,
+  TERRAIN_MATERIAL_WGSL,
+  terrainMaterialWgsl,
+  VK_FORMAT_BC5_UNORM_BLOCK,
+} from './index.ts';
+
+const repoRoot = resolve(fileURLToPath(import.meta.url), '../../../../../..');
+const surfacesDir = resolve(repoRoot, 'assets/surfaces');
+
+describe('terrain surface material weight mirror (#161)', () => {
+  it('produces non-negative triplanar weights summing strictly to 1 across the sphere', () => {
+    const samples = 500;
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < samples; i++) {
+      const z = 1 - (2 * (i + 0.5)) / samples;
+      const r = Math.sqrt(Math.max(0, 1 - z * z));
+      const a = golden * i;
+      const w = computeTriplanarWeights(r * Math.cos(a), r * Math.sin(a), z);
+      expect(w[0]).toBeGreaterThanOrEqual(0);
+      expect(w[1]).toBeGreaterThanOrEqual(0);
+      expect(w[2]).toBeGreaterThanOrEqual(0);
+      expect(w[0] + w[1] + w[2]).toBeCloseTo(1, 10);
+    }
+    // Cardinals, diagonals, and degenerate zero fallback.
+    expect(computeTriplanarWeights(0, 0, 1)[2]).toBeGreaterThan(0.999);
+    expect(computeTriplanarWeights(1, 0, 0)[0]).toBeGreaterThan(0.999);
+    const diag = computeTriplanarWeights(1, 1, 1);
+    expect(diag[0]).toBeCloseTo(1 / 3, 10);
+    expect(diag[1]).toBeCloseTo(1 / 3, 10);
+    expect(diag[2]).toBeCloseTo(1 / 3, 10);
+    expect(computeTriplanarWeights(0, 0, 0)[2]).toBeGreaterThan(0.999);
+  });
+
+  it('keeps triplanar axis weights and cliff factor continuous across axis planes and diagonals', () => {
+    const eps = 1e-4;
+    const probes: readonly [number, number, number][] = [
+      [1, 1, 1],
+      [1, 1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+      [0.7, 0.7, 0.14],
+      [-0.6, 0.56, 0.57],
+      [0.35, -0.52, 0.78],
+      [0.58, -0.59, 0.56],
+    ];
+    for (const [nx, ny, nz] of probes) {
+      const base = computeTriplanarWeights(nx, ny, nz);
+      const deltas: readonly [number, number, number][] = [
+        [eps, 0, 0],
+        [0, eps, 0],
+        [0, 0, eps],
+        [-eps, eps, -eps],
+      ];
+      for (const [dx, dy, dz] of deltas) {
+        const next = computeTriplanarWeights(nx + dx, ny + dy, nz + dz);
+        const maxJump = Math.max(
+          Math.abs(next[0] - base[0]),
+          Math.abs(next[1] - base[1]),
+          Math.abs(next[2] - base[2]),
+        );
+        expect(maxJump).toBeLessThan(2e-3);
+      }
+    }
+    // Triplanar factor is 0 on flat ground, 1 on vertical cliffs, and monotone without jumps.
+    expect(computeTriplanarFactor(1.0)).toBe(0);
+    expect(computeTriplanarFactor(0.8)).toBe(0);
+    expect(computeTriplanarFactor(0.5)).toBe(1);
+    expect(computeTriplanarFactor(0.0)).toBe(1);
+    let prev = computeTriplanarFactor(1.0);
+    for (let i = 1; i <= 200; i++) {
+      const nz = 1.0 - i / 200;
+      const cur = computeTriplanarFactor(nz);
+      expect(cur).toBeGreaterThanOrEqual(prev - 1e-12);
+      expect(cur - prev).toBeLessThan(0.06);
+      prev = cur;
+    }
+  });
+
+  it('returns layer weights summing to 1 across both laptop (<= 2 layers) and hero (4 layers)', () => {
+    const slopes = [0, 0.05, 0.12, 0.25, 0.4, 0.65, 1.0];
+    const heights = [-5, 0, 80, 450, 900, 1800];
+    const moistures = [0, 0.25, 0.6, 1.0];
+    const matIds = [0, 1, 2, 3, 4, 5];
+
+    for (const maxLayers of [2, 4] as const) {
+      for (const slope of slopes) {
+        for (const heightM of heights) {
+          for (const moisture of moistures) {
+            for (const materialId of matIds) {
+              const w = computeLayerWeights({ slope, heightM, moisture, materialId, maxLayers });
+              let sum = 0;
+              let nonZero = 0;
+              for (const v of w) {
+                expect(v).toBeGreaterThanOrEqual(0);
+                expect(Number.isFinite(v)).toBe(true);
+                sum += v;
+                if (v > 0) nonZero++;
+              }
+              expect(sum).toBeCloseTo(1, 10);
+              expect(nonZero).toBeLessThanOrEqual(maxLayers);
+            }
+          }
+        }
+      }
+    }
+
+    // Flat dry grass prefers flat slot; steep rock prefers cliff slot; flat wet sand elevates wet slot.
+    expect(
+      computeLayerWeights({
+        slope: 0.02,
+        heightM: 20,
+        moisture: 0,
+        materialId: 2,
+        maxLayers: 4,
+      })[0],
+    ).toBeGreaterThan(0.75);
+    expect(
+      computeLayerWeights({
+        slope: 0.7,
+        heightM: 300,
+        moisture: 0,
+        materialId: 3,
+        maxLayers: 4,
+      })[2],
+    ).toBeGreaterThan(0.7);
+    expect(
+      computeLayerWeights({
+        slope: 0.01,
+        heightM: 0.5,
+        moisture: 1,
+        materialId: 1,
+        maxLayers: 4,
+      })[3],
+    ).toBeGreaterThan(0.6);
+  });
+
+  it('height-blends continuously, keeps zero weights zero, favors higher relief, and sums to 1', () => {
+    const equalBase = [0.5, 0.5, 0, 0] as const;
+    const raised = heightBlendWeights(equalBase, [0.85, 0.25, 0.99, 0.99], 0.18);
+    expect(raised[0]).toBeGreaterThan(0.95);
+    expect(raised[2]).toBe(0);
+    expect(raised[3]).toBe(0);
+    expect(raised[0] + raised[1] + raised[2] + raised[3]).toBeCloseTo(1, 10);
+
+    // Entering layer from weight 0 transitions smoothly without jumping even with height = 1.0.
+    let prev = heightBlendWeights([1, 0, 0, 0], [0.2, 1.0, 0, 0], 0.18);
+    expect(prev[1]).toBe(0);
+    for (let i = 1; i <= 400; i++) {
+      const t = i / 400;
+      const cur = heightBlendWeights([1 - t, t, 0, 0], [0.2, 1.0, 0, 0], 0.18);
+      expect(cur[0] + cur[1] + cur[2] + cur[3]).toBeCloseTo(1, 10);
+      expect(Math.abs(cur[1] - prev[1])).toBeLessThan(0.08);
+      prev = cur;
+    }
+  });
+
+  it('fades detail monotonically to 0 at far distances and computes snow & strata cleanly', () => {
+    expect(computeDetailFade(0)).toBe(1);
+    expect(computeDetailFade(20)).toBe(1);
+    expect(computeDetailFade(120)).toBeGreaterThan(0);
+    expect(computeDetailFade(120)).toBeLessThan(1);
+    expect(computeDetailFade(240)).toBe(0);
+    expect(computeDetailFade(1000)).toBe(0);
+
+    expect(computeSnowFactor(50, 0.05, 2, 700)).toBe(0);
+    expect(computeSnowFactor(900, 0.05, 2, 700)).toBe(1);
+    expect(computeSnowFactor(50, 0.05, 4, 700)).toBeGreaterThan(0.9);
+
+    expect(evaluateStrataTint(10, 20, 100, 0, 1 / 80, [0.9, 0.7, 0.5], [0.4, 0.25, 0.2])).toEqual([
+      1, 1, 1,
+    ]);
+    const bandA = evaluateStrataTint(0, 0, 20, 0.45, 1 / 80, [0.9, 0.7, 0.5], [0.35, 0.2, 0.18]);
+    const bandB = evaluateStrataTint(0, 0, 60, 0.45, 1 / 80, [0.9, 0.7, 0.5], [0.35, 0.2, 0.18]);
+    expect(
+      Math.hypot(bandA[0] - bandB[0], bandA[1] - bandB[1], bandA[2] - bandB[2]),
+    ).toBeGreaterThan(0.15);
+  });
+});
+
+describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', () => {
+  it('validates committed assets/surfaces/manifest.json against SURFACE_IDS and defaults', () => {
+    const raw = JSON.parse(readFileSync(resolve(surfacesDir, 'manifest.json'), 'utf8')) as unknown;
+    const manifest = parseSurfaceManifest(raw);
+    expect(manifest.surfaces).toHaveLength(SURFACE_COUNT);
+    for (let i = 0; i < SURFACE_COUNT; i++) {
+      const entry = manifest.surfaces[i];
+      if (!entry) throw new Error(`missing surface entry at ${i}`);
+      expect(entry.id).toBe(SURFACE_IDS[i]);
+      const def = SURFACE_DEFAULTS[entry.id];
+      expect(entry.defaultTileSizeM).toBeCloseTo(def.defaultTileSizeM, 4);
+      expect(entry.stats.meanHeight).toBeCloseTo(def.meanHeight, 4);
+      expect(entry.stats.meanRoughness).toBeCloseTo(def.meanRoughness, 4);
+    }
+    expect(() => parseSurfaceManifest({ version: 2 })).toThrow();
+  });
+
+  it('decodes committed ZLIB-supercompressed BC5 KTX 2.0 normal and hr assets via Web streams', async () => {
+    const normalBytes = new Uint8Array(
+      readFileSync(resolve(surfacesDir, '1k/bc/rock-layered.normal.ktx2')),
+    );
+    const parsedNormal = await parseKtx2Bc5(normalBytes);
+    expect(parsedNormal.vkFormat).toBe(VK_FORMAT_BC5_UNORM_BLOCK);
+    expect(parsedNormal.supercompressionScheme).toBe(KTX_SS_ZLIB);
+    expect(parsedNormal.width).toBe(1024);
+    expect(parsedNormal.height).toBe(1024);
+    expect(parsedNormal.levelCount).toBe(11);
+    expect(parsedNormal.levels[0]?.data.byteLength).toBe(
+      ktx2Bc5MipLayout(1024, 1024, 0).byteLength,
+    );
+    expect(parsedNormal.levels[10]?.width).toBe(1);
+    expect(parsedNormal.levels[10]?.data.byteLength).toBe(16);
+
+    const hrBytes = new Uint8Array(
+      readFileSync(resolve(surfacesDir, '1k/bc/rock-layered.hr.ktx2')),
+    );
+    const parsedHr = await parseKtx2Bc5(hrBytes);
+    expect(parsedHr.width).toBe(512);
+    expect(parsedHr.height).toBe(512);
+    expect(parsedHr.levelCount).toBe(10);
+
+    expect(() => parseKtx2Bc5Header(new Uint8Array(12))).toThrow();
+    expect(() => parseKtx2Bc5Header(new Uint8Array(120))).toThrow();
+    expect(() => parseKtx2Bc5Header(normalBytes.subarray(0, 96))).toThrow();
+  });
+
+  it('maps every authored province style to distinct tints, quality tiers, and valid uniforms', () => {
+    expect(surfaceTierForQuality('low')).toBe(
+      QUALITY_TIERS.laptop.surfaceDetailMapSize <= 1024 ? '1k' : '2k',
+    );
+    expect(surfaceTierForQuality('high')).toBe(
+      QUALITY_TIERS.hero.surfaceDetailMapSize <= 1024 ? '1k' : '2k',
+    );
+    expect(surfaceMaxLayersForQuality('low')).toBe(2);
+    expect(surfaceMaxLayersForQuality('high')).toBe(4);
+    expect(selectSurfaceFormat(new Set(['texture-compression-bc']))).toBe('bc');
+    expect(selectSurfaceFormat(new Set())).toBe('fallback');
+    expect(isSurfacesEnabled(new Set(['surfaces']))).toBe(true);
+    expect(isSurfacesEnabled(new Set(['shadows']))).toBe(false);
+
+    for (const style of provinceStyles) {
+      const set = buildProvinceSurfaceSet(style);
+      expect(resolveProvinceSurfaceSet(style.id)).toEqual(set);
+      const prio = prioritizedSurfaceIds(set);
+      expect(prio).toHaveLength(SURFACE_COUNT);
+      expect(new Set(prio).size).toBe(SURFACE_COUNT);
+      for (const id of set.layers) {
+        expect(SURFACE_INDEX[id]).toBeGreaterThanOrEqual(0);
+        expect(SURFACE_INDEX[id]).toBeLessThan(SURFACE_COUNT);
+      }
+    }
+
+    const banded = resolveProvinceSurfaceSet('banded-reach');
+    const redwold = resolveProvinceSurfaceSet('redwold');
+    const blue = resolveProvinceSurfaceSet('blue-shelf');
+    expect(banded.strataStepM).toBe(80);
+    expect(banded.strataStrength).toBeGreaterThan(0.35);
+    expect(banded.tints[0]).not.toEqual(redwold.tints[0]);
+    expect(redwold.tints[0]).not.toEqual(blue.tints[0]);
+
+    const buf = packSurfaceUniforms({
+      enabled: true,
+      quality: 'low',
+      province: banded,
+      residentMask: { [SURFACE_INDEX['rock-layered']]: true },
+    });
+    expect(buf.byteLength).toBe(SURFACE_UNIFORMS_BYTES);
+    const f32 = new Float32Array(buf);
+    const u32 = new Uint32Array(buf);
+    expect(f32[0]).toBe(1);
+    expect(f32[1]).toBe(2);
+    expect(u32[26]).toBe(SURFACE_INDEX['rock-layered']);
+    expect(f32[44 + SURFACE_INDEX['rock-layered'] * 4 + 3]).toBe(1);
+    expect(f32[44 + SURFACE_INDEX.moss * 4 + 3]).toBe(0);
+  });
+
+  it('rebinds terrain-material.wgsl across bind groups 0..3 and rejects invalid groups', () => {
+    expect(TERRAIN_MATERIAL_WGSL).toContain('fn evaluateTerrainSurface(');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('fn evaluateTerrainSurfaceGrad(');
+    expect(terrainMaterialWgsl(3)).toBe(TERRAIN_MATERIAL_WGSL);
+    const g1 = terrainMaterialWgsl(1);
+    expect(g1.match(/@group\(1\) @binding\(/g)).toHaveLength(4);
+    expect(g1).not.toMatch(/@group\(3\)\s+@binding\(/);
+    expect(() => terrainMaterialWgsl(-1)).toThrow();
+    expect(() => terrainMaterialWgsl(4)).toThrow();
+  });
+
+  it('rejects malformed ZLIB payloads without unhandled rejections and rejects mismatched KTX_SS_NONE lengths', async () => {
+    const sample = new Uint8Array(
+      readFileSync(resolve(surfacesDir, '1k/bc/rock-layered.normal.ktx2')),
+    );
+    const sampleView = new DataView(sample.buffer, sample.byteOffset, sample.byteLength);
+    const sampleDfdOff = sampleView.getUint32(48, true);
+    const sampleDfdLen = sampleView.getUint32(52, true);
+    const dfd = sample.subarray(sampleDfdOff, sampleDfdOff + sampleDfdLen);
+
+    const makeSingleMipKtx2 = (
+      scheme: typeof KTX_SS_NONE | typeof KTX_SS_ZLIB,
+      payload: Uint8Array,
+      uncompressedByteLength: number,
+    ): Uint8Array => {
+      const dfdOffset = 80 + 24;
+      const dataOffset = dfdOffset + dfd.byteLength;
+      const buf = new Uint8Array(dataOffset + payload.byteLength);
+      buf.set([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const view = new DataView(buf.buffer);
+      view.setUint32(12, VK_FORMAT_BC5_UNORM_BLOCK, true);
+      view.setUint32(16, 1, true);
+      view.setUint32(20, 4, true);
+      view.setUint32(24, 4, true);
+      view.setUint32(28, 0, true);
+      view.setUint32(32, 0, true);
+      view.setUint32(36, 1, true);
+      view.setUint32(40, 1, true);
+      view.setUint32(44, scheme, true);
+      view.setUint32(48, dfdOffset, true);
+      view.setUint32(52, dfd.byteLength, true);
+      view.setBigUint64(80, BigInt(dataOffset), true);
+      view.setBigUint64(88, BigInt(payload.byteLength), true);
+      view.setBigUint64(96, BigInt(uncompressedByteLength), true);
+      buf.set(dfd, dfdOffset);
+      buf.set(payload, dataOffset);
+      return buf;
+    };
+
+    const shortRaw = makeSingleMipKtx2(KTX_SS_NONE, new Uint8Array(8), 16);
+    await expect(parseKtx2Bc5(shortRaw)).rejects.toThrow(/does not match expected 16 bytes/);
+
+    const validRaw = makeSingleMipKtx2(KTX_SS_NONE, new Uint8Array(16).fill(7), 16);
+    const parsedRaw = await parseKtx2Bc5(validRaw);
+    expect(parsedRaw.levels[0]?.data.byteLength).toBe(16);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const badZlib = makeSingleMipKtx2(KTX_SS_ZLIB, new Uint8Array([0xff, 0x00, 0xde, 0xad]), 16);
+      await expect(parseKtx2Bc5(badZlib)).rejects.toThrow();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('honors caller overrides when resolving an explicit ProvinceStyleData object while caching string lookups', () => {
+    const base = provinceStyles.find((s) => s.id === 'banded-reach');
+    if (!base) throw new Error('missing banded-reach fixture');
+    const cachedA = resolveProvinceSurfaceSet('banded-reach');
+    const cachedB = resolveProvinceSurfaceSet('banded-reach');
+    expect(cachedA).toBe(cachedB);
+
+    const override = resolveProvinceSurfaceSet({
+      ...base,
+      paletteOffsets: {
+        ...base.paletteOffsets,
+        rock: [0.2, -0.15, 0.25],
+      },
+    });
+    expect(override).not.toBe(cachedA);
+    expect(override.tints[2]).not.toEqual(cachedA.tints[2]);
+    // Must not poison the string-keyed cache.
+    expect(resolveProvinceSurfaceSet('banded-reach')).toBe(cachedA);
+  });
+});
