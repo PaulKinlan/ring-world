@@ -1011,24 +1011,21 @@ export class TerrainPass implements RenderPass {
   #lookupTileHeightBounds(level: number, ts: number, tu: number): readonly [number, number] | null {
     const cache = this.#cache;
     if (!cache) return null;
-    const probe = this.#probeKey;
+    const pool = cache.pool;
+    const ringKey = this.#ringKey;
     let curLevel = level;
     let curTs = ts;
     let curTu = tu;
     while (curLevel < TILE_LEVELS) {
-      probe.level = curLevel;
-      probe.ts = curTs;
-      probe.tu = curTu;
-      const slot = cache.pool.get(probe, this.#ringKey);
-      if (slot) {
+      if (pool.getKnownHeightBoundsByCoords(curLevel, curTs, curTu, ringKey, this.#boundsScratch)) {
         // Exact tile uses true minH/maxH; coarser ancestor adds a conservative margin for
         // finer omitted octaves (at most 5% of ancestor edge + 128 m).
         const margin = curLevel === level ? 0 : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
         this.#boundsScratch[0] =
           this.#suppressFlatWaterBeforeM > 0
-            ? slot.minH - margin
-            : Math.max(WATER_LEVEL_M, slot.minH - margin);
-        this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, slot.maxH + margin);
+            ? this.#boundsScratch[0] - margin
+            : Math.max(WATER_LEVEL_M, this.#boundsScratch[0] - margin);
+        this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, this.#boundsScratch[1] + margin);
         return this.#boundsScratch;
       }
       curLevel++;

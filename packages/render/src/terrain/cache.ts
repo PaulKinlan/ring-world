@@ -9,6 +9,7 @@ import {
   type Quality,
   type RingKey,
   TILE_HEIGHT_SAMPLES,
+  TILE_LEVELS,
   TILE_MATERIAL_SAMPLES,
   TILE_QUADS,
   type TileData,
@@ -38,6 +39,65 @@ export const TILE_UPLOAD_BYTES = HEIGHT_TILE_BYTES + SLOPE_TILE_BYTES + MATERIAL
 const _f32Scratch = new Float32Array(1);
 const _u32Scratch = new Uint32Array(_f32Scratch.buffer);
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+const HALF_MAX_FINITE = 65504;
+
+// Native Float16Array view support (Chrome 135+, Node 24+) lets slope baking use hardware
+// FP16 conversion instructions instead of software bit-twiddling per texel.
+interface Float16ArrayLike {
+  [index: number]: number;
+  readonly length: number;
+}
+type Float16ArrayCtor = new (
+  buffer: ArrayBufferLike,
+  byteOffset?: number,
+  length?: number,
+) => Float16ArrayLike;
+const FLOAT16_CTOR = (globalThis as { Float16Array?: Float16ArrayCtor }).Float16Array ?? null;
+let _cachedSlopeBuf: ArrayBufferLike | null = null;
+let _cachedSlopeOff = -1;
+let _cachedSlopeLen = -1;
+let _cachedSlopeF16: Float16ArrayLike | null = null;
+
+function getSlopeF16View(slopeScratch: Uint16Array): Float16ArrayLike | null {
+  if (!FLOAT16_CTOR) return null;
+  if (
+    _cachedSlopeBuf === slopeScratch.buffer &&
+    _cachedSlopeOff === slopeScratch.byteOffset &&
+    _cachedSlopeLen === slopeScratch.length
+  ) {
+    return _cachedSlopeF16;
+  }
+  _cachedSlopeBuf = slopeScratch.buffer;
+  _cachedSlopeOff = slopeScratch.byteOffset;
+  _cachedSlopeLen = slopeScratch.length;
+  _cachedSlopeF16 = new FLOAT16_CTOR(
+    slopeScratch.buffer,
+    slopeScratch.byteOffset,
+    slopeScratch.length,
+  );
+  return _cachedSlopeF16;
+}
+
+// Sqrt-indexed sRGB LUT (8193 bytes): sRGB(u^2) has bounded derivative <= 308 across [0, 1],
+// giving < 0.02 LSB max error while eliminating 12,675 Math.pow calls per coastal/mixed tile.
+const SRGB_LUT_MAX = 8192;
+const SRGB_SQRT_LUT = new Uint8Array(SRGB_LUT_MAX + 1);
+for (let i = 0; i <= SRGB_LUT_MAX; i++) {
+  const u = i / SRGB_LUT_MAX;
+  SRGB_SQRT_LUT[i] = linearToSrgbByte(u * u);
+}
+
+function fastLinearToSrgbByte(linear: number): number {
+  if (linear <= 0) return 0;
+  if (linear >= 1) return 255;
+  return SRGB_SQRT_LUT[(Math.sqrt(linear) * SRGB_LUT_MAX + 0.5) | 0] as number;
+}
+
+function clampHalfFinite(v: number): number {
+  if (v > HALF_MAX_FINITE) return HALF_MAX_FINITE;
+  if (v < -HALF_MAX_FINITE) return -HALF_MAX_FINITE;
+  return v;
+}
 
 function floatToHalf(val: number): number {
   _f32Scratch[0] = val;
@@ -65,7 +125,6 @@ function floatToHalf(val: number): number {
 const COAST_DILATION_RADIUS = 5;
 const DRY_BLEND_PASSES = 4;
 const TEXEL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
-const _coastAcc = new Float64Array(5);
 const _workR = new Float32Array(TEXEL_COUNT);
 const _workG = new Float32Array(TEXEL_COUNT);
 const _workB = new Float32Array(TEXEL_COUNT);
@@ -75,43 +134,192 @@ const _dryG = new Float32Array(TEXEL_COUNT);
 const _dryB = new Float32Array(TEXEL_COUNT);
 const _dryA = new Float32Array(TEXEL_COUNT);
 const _filled = new Uint8Array(TEXEL_COUNT);
-const _nextFilled = new Uint8Array(TEXEL_COUNT);
+const _frontierA = new Uint16Array(TEXEL_COUNT);
+const _frontierB = new Uint16Array(TEXEL_COUNT);
+const _newlyFilled = new Uint16Array(TEXEL_COUNT);
+const _queuedStamp = new Uint32Array(TEXEL_COUNT);
+let _dilationStamp = 0;
+
+function nextDilationStamp(): number {
+  _dilationStamp = (_dilationStamp + 1) >>> 0;
+  if (_dilationStamp === 0) {
+    _queuedStamp.fill(0);
+    _dilationStamp = 1;
+  }
+  return _dilationStamp;
+}
 
 // Fast allocation-free separable [1, 2, 1] dry-material feathering (strictly excluding water
 // texels and restricting boundary texels to shared edges so adjacent tiles agree bit-for-bit).
-function blendMixedDryMaterials(matIds: Uint8Array, waterId: number): void {
+// Restricts passes to the exact expanded bounding box around dry-to-dry transitions (radius 4),
+// outside which the affine [0.25, 0.5, 0.25] stencil is an exact bit-identical identity.
+function blendMixedDryMaterials(matIds: Uint8Array, waterId: number, hasWater: boolean): void {
   const n = TILE_MATERIAL_SAMPLES;
   const maxIdx = n - 1;
+
+  // Locate tight bounding box of adjacent dry-to-dry material transitions.
+  let minX = n;
+  let maxX = -1;
+  let minY = n;
+  let maxY = -1;
+  for (let iy = 0; iy < n; iy++) {
+    const row = iy * n;
+    for (let ix = 0; ix < n; ix++) {
+      const idx = row + ix;
+      const id = matIds[idx] as number;
+      if (hasWater && id === waterId) continue;
+      let differs = false;
+      if (ix < maxIdx) {
+        const rid = matIds[idx + 1] as number;
+        if (rid !== id && (!hasWater || rid !== waterId)) {
+          differs = true;
+          if (ix + 1 > maxX) maxX = ix + 1;
+        }
+      }
+      if (iy < maxIdx) {
+        const did = matIds[idx + n] as number;
+        if (did !== id && (!hasWater || did !== waterId)) {
+          differs = true;
+          if (iy + 1 > maxY) maxY = iy + 1;
+        }
+      }
+      if (differs) {
+        if (ix < minX) minX = ix;
+        if (ix > maxX) maxX = ix;
+        if (iy < minY) minY = iy;
+        if (iy > maxY) maxY = iy;
+      }
+    }
+  }
+  if (maxX < minX) return;
+
+  const y0 = Math.max(0, minY - DRY_BLEND_PASSES);
+  const y1 = Math.min(maxY + DRY_BLEND_PASSES, maxIdx);
+  const x0 = Math.max(0, minX - DRY_BLEND_PASSES);
+  const x1 = Math.min(maxX + DRY_BLEND_PASSES, maxIdx);
+  const hx0 = Math.max(x0, 1);
+  const hx1 = Math.min(x1, maxIdx - 1);
+  const vy0 = Math.max(y0, 1);
+  const vy1 = Math.min(y1, maxIdx - 1);
+  // Include the 1-row top/bottom halo read by the vertical pass (vy0 - 1 .. vy1 + 1) so
+  // `_dry*` never retains stale values from an earlier tile bake on internal transition boxes.
+  const hy0 = Math.max(0, vy0 - 1);
+  const hy1 = Math.min(maxIdx, vy1 + 1);
+
+  if (!hasWater) {
+    // Purely dry mixed tile: sliding registers cut loads 3x and skip every waterId check.
+    for (let pass = 0; pass < DRY_BLEND_PASSES; pass++) {
+      for (let iy = hy0; iy <= hy1; iy++) {
+        const row = iy * n;
+        const leftEdge = row + (hx0 - 1);
+        const rightEdge = row + (hx1 + 1);
+        _dryR[leftEdge] = _workR[leftEdge] as number;
+        _dryG[leftEdge] = _workG[leftEdge] as number;
+        _dryB[leftEdge] = _workB[leftEdge] as number;
+        _dryA[leftEdge] = _workA[leftEdge] as number;
+        _dryR[rightEdge] = _workR[rightEdge] as number;
+        _dryG[rightEdge] = _workG[rightEdge] as number;
+        _dryB[rightEdge] = _workB[rightEdge] as number;
+        _dryA[rightEdge] = _workA[rightEdge] as number;
+        if (hx0 <= hx1) {
+          let lR = _workR[leftEdge] as number;
+          let lG = _workG[leftEdge] as number;
+          let lB = _workB[leftEdge] as number;
+          let lA = _workA[leftEdge] as number;
+          let cR = _workR[leftEdge + 1] as number;
+          let cG = _workG[leftEdge + 1] as number;
+          let cB = _workB[leftEdge + 1] as number;
+          let cA = _workA[leftEdge + 1] as number;
+          for (let ix = hx0; ix <= hx1; ix++) {
+            const idx = row + ix;
+            const rR = _workR[idx + 1] as number;
+            const rG = _workG[idx + 1] as number;
+            const rB = _workB[idx + 1] as number;
+            const rA = _workA[idx + 1] as number;
+            _dryR[idx] = 0.25 * lR + 0.5 * cR + 0.25 * rR;
+            _dryG[idx] = 0.25 * lG + 0.5 * cG + 0.25 * rG;
+            _dryB[idx] = 0.25 * lB + 0.5 * cB + 0.25 * rB;
+            _dryA[idx] = 0.25 * lA + 0.5 * cA + 0.25 * rA;
+            lR = cR;
+            lG = cG;
+            lB = cB;
+            lA = cA;
+            cR = rR;
+            cG = rG;
+            cB = rB;
+            cA = rA;
+          }
+        }
+      }
+      const topEdgeRow = (vy0 - 1) * n;
+      const botEdgeRow = (vy1 + 1) * n;
+      for (let ix = x0; ix <= x1; ix++) {
+        _workR[topEdgeRow + ix] = _dryR[topEdgeRow + ix] as number;
+        _workG[topEdgeRow + ix] = _dryG[topEdgeRow + ix] as number;
+        _workB[topEdgeRow + ix] = _dryB[topEdgeRow + ix] as number;
+        _workA[topEdgeRow + ix] = _dryA[topEdgeRow + ix] as number;
+        _workR[botEdgeRow + ix] = _dryR[botEdgeRow + ix] as number;
+        _workG[botEdgeRow + ix] = _dryG[botEdgeRow + ix] as number;
+        _workB[botEdgeRow + ix] = _dryB[botEdgeRow + ix] as number;
+        _workA[botEdgeRow + ix] = _dryA[botEdgeRow + ix] as number;
+      }
+      for (let iy = vy0; iy <= vy1; iy++) {
+        const row = iy * n;
+        for (let ix = x0; ix <= x1; ix++) {
+          const idx = row + ix;
+          _workR[idx] =
+            0.25 * (_dryR[idx - n] as number) +
+            0.5 * (_dryR[idx] as number) +
+            0.25 * (_dryR[idx + n] as number);
+          _workG[idx] =
+            0.25 * (_dryG[idx - n] as number) +
+            0.5 * (_dryG[idx] as number) +
+            0.25 * (_dryG[idx + n] as number);
+          _workB[idx] =
+            0.25 * (_dryB[idx - n] as number) +
+            0.5 * (_dryB[idx] as number) +
+            0.25 * (_dryB[idx + n] as number);
+          _workA[idx] =
+            0.25 * (_dryA[idx - n] as number) +
+            0.5 * (_dryA[idx] as number) +
+            0.25 * (_dryA[idx + n] as number);
+        }
+      }
+    }
+    return;
+  }
+
   for (let pass = 0; pass < DRY_BLEND_PASSES; pass++) {
     // Horizontal pass: ix = 0 and ix = maxIdx keep their values (no inward leak onto vertical seams).
-    for (let iy = 0; iy < n; iy++) {
+    for (let iy = hy0; iy <= hy1; iy++) {
       const row = iy * n;
-      _dryR[row] = _workR[row] ?? 0;
-      _dryG[row] = _workG[row] ?? 0;
-      _dryB[row] = _workB[row] ?? 0;
-      _dryA[row] = _workA[row] ?? 0;
-      const last = row + maxIdx;
-      _dryR[last] = _workR[last] ?? 0;
-      _dryG[last] = _workG[last] ?? 0;
-      _dryB[last] = _workB[last] ?? 0;
-      _dryA[last] = _workA[last] ?? 0;
-      for (let ix = 1; ix < maxIdx; ix++) {
+      const leftEdge = row + (hx0 - 1);
+      const rightEdge = row + (hx1 + 1);
+      _dryR[leftEdge] = _workR[leftEdge] as number;
+      _dryG[leftEdge] = _workG[leftEdge] as number;
+      _dryB[leftEdge] = _workB[leftEdge] as number;
+      _dryA[leftEdge] = _workA[leftEdge] as number;
+      _dryR[rightEdge] = _workR[rightEdge] as number;
+      _dryG[rightEdge] = _workG[rightEdge] as number;
+      _dryB[rightEdge] = _workB[rightEdge] as number;
+      _dryA[rightEdge] = _workA[rightEdge] as number;
+      for (let ix = hx0; ix <= hx1; ix++) {
         const idx = row + ix;
-        if ((matIds[idx] ?? 0) === waterId) continue;
-        const cR = _workR[idx] ?? 0;
-        const cG = _workG[idx] ?? 0;
-        const cB = _workB[idx] ?? 0;
-        const cA = _workA[idx] ?? 0;
-        const lDry = (matIds[idx - 1] ?? 0) !== waterId;
-        const rDry = (matIds[idx + 1] ?? 0) !== waterId;
-        const lR = lDry ? (_workR[idx - 1] ?? cR) : cR;
-        const lG = lDry ? (_workG[idx - 1] ?? cG) : cG;
-        const lB = lDry ? (_workB[idx - 1] ?? cB) : cB;
-        const lA = lDry ? (_workA[idx - 1] ?? cA) : cA;
-        const rR = rDry ? (_workR[idx + 1] ?? cR) : cR;
-        const rG = rDry ? (_workG[idx + 1] ?? cG) : cG;
-        const rB = rDry ? (_workB[idx + 1] ?? cB) : cB;
-        const rA = rDry ? (_workA[idx + 1] ?? cA) : cA;
+        if ((matIds[idx] as number) === waterId) continue;
+        const cR = _workR[idx] as number;
+        const cG = _workG[idx] as number;
+        const cB = _workB[idx] as number;
+        const cA = _workA[idx] as number;
+        const lDry = (matIds[idx - 1] as number) !== waterId;
+        const rDry = (matIds[idx + 1] as number) !== waterId;
+        const lR = lDry ? (_workR[idx - 1] as number) : cR;
+        const lG = lDry ? (_workG[idx - 1] as number) : cG;
+        const lB = lDry ? (_workB[idx - 1] as number) : cB;
+        const lA = lDry ? (_workA[idx - 1] as number) : cA;
+        const rR = rDry ? (_workR[idx + 1] as number) : cR;
+        const rG = rDry ? (_workG[idx + 1] as number) : cG;
+        const rB = rDry ? (_workB[idx + 1] as number) : cB;
+        const rA = rDry ? (_workA[idx + 1] as number) : cA;
         _dryR[idx] = 0.25 * lR + 0.5 * cR + 0.25 * rR;
         _dryG[idx] = 0.25 * lG + 0.5 * cG + 0.25 * rG;
         _dryB[idx] = 0.25 * lB + 0.5 * cB + 0.25 * rB;
@@ -119,36 +327,37 @@ function blendMixedDryMaterials(matIds: Uint8Array, waterId: number): void {
       }
     }
     // Vertical pass: iy = 0 and iy = maxIdx keep their values (no inward leak onto horizontal seams).
-    for (let ix = 0; ix < n; ix++) {
-      _workR[ix] = _dryR[ix] ?? 0;
-      _workG[ix] = _dryG[ix] ?? 0;
-      _workB[ix] = _dryB[ix] ?? 0;
-      _workA[ix] = _dryA[ix] ?? 0;
-      const top = maxIdx * n + ix;
-      _workR[top] = _dryR[top] ?? 0;
-      _workG[top] = _dryG[top] ?? 0;
-      _workB[top] = _dryB[top] ?? 0;
-      _workA[top] = _dryA[top] ?? 0;
+    const topEdgeRow = (vy0 - 1) * n;
+    const botEdgeRow = (vy1 + 1) * n;
+    for (let ix = x0; ix <= x1; ix++) {
+      _workR[topEdgeRow + ix] = _dryR[topEdgeRow + ix] as number;
+      _workG[topEdgeRow + ix] = _dryG[topEdgeRow + ix] as number;
+      _workB[topEdgeRow + ix] = _dryB[topEdgeRow + ix] as number;
+      _workA[topEdgeRow + ix] = _dryA[topEdgeRow + ix] as number;
+      _workR[botEdgeRow + ix] = _dryR[botEdgeRow + ix] as number;
+      _workG[botEdgeRow + ix] = _dryG[botEdgeRow + ix] as number;
+      _workB[botEdgeRow + ix] = _dryB[botEdgeRow + ix] as number;
+      _workA[botEdgeRow + ix] = _dryA[botEdgeRow + ix] as number;
     }
-    for (let iy = 1; iy < maxIdx; iy++) {
+    for (let iy = vy0; iy <= vy1; iy++) {
       const row = iy * n;
-      for (let ix = 0; ix < n; ix++) {
+      for (let ix = x0; ix <= x1; ix++) {
         const idx = row + ix;
-        if ((matIds[idx] ?? 0) === waterId) continue;
-        const cR = _dryR[idx] ?? 0;
-        const cG = _dryG[idx] ?? 0;
-        const cB = _dryB[idx] ?? 0;
-        const cA = _dryA[idx] ?? 0;
-        const uDry = (matIds[idx - n] ?? 0) !== waterId;
-        const dDry = (matIds[idx + n] ?? 0) !== waterId;
-        const uR = uDry ? (_dryR[idx - n] ?? cR) : cR;
-        const uG = uDry ? (_dryG[idx - n] ?? cG) : cG;
-        const uB = uDry ? (_dryB[idx - n] ?? cB) : cB;
-        const uA = uDry ? (_dryA[idx - n] ?? cA) : cA;
-        const dR = dDry ? (_dryR[idx + n] ?? cR) : cR;
-        const dG = dDry ? (_dryG[idx + n] ?? cG) : cG;
-        const dB = dDry ? (_dryB[idx + n] ?? cB) : cB;
-        const dA = dDry ? (_dryA[idx + n] ?? cA) : cA;
+        if ((matIds[idx] as number) === waterId) continue;
+        const cR = _dryR[idx] as number;
+        const cG = _dryG[idx] as number;
+        const cB = _dryB[idx] as number;
+        const cA = _dryA[idx] as number;
+        const uDry = (matIds[idx - n] as number) !== waterId;
+        const dDry = (matIds[idx + n] as number) !== waterId;
+        const uR = uDry ? (_dryR[idx - n] as number) : cR;
+        const uG = uDry ? (_dryG[idx - n] as number) : cG;
+        const uB = uDry ? (_dryB[idx - n] as number) : cB;
+        const uA = uDry ? (_dryA[idx - n] as number) : cA;
+        const dR = dDry ? (_dryR[idx + n] as number) : cR;
+        const dG = dDry ? (_dryG[idx + n] as number) : cG;
+        const dB = dDry ? (_dryB[idx + n] as number) : cB;
+        const dA = dDry ? (_dryA[idx + n] as number) : cA;
         _workR[idx] = 0.25 * uR + 0.5 * cR + 0.25 * dR;
         _workG[idx] = 0.25 * uG + 0.5 * cG + 0.25 * dG;
         _workB[idx] = 0.25 * uB + 0.5 * cB + 0.25 * dB;
@@ -158,55 +367,251 @@ function blendMixedDryMaterials(matIds: Uint8Array, waterId: number): void {
   }
 }
 
-function accumulateFilledNeighbor(
-  filled: Uint8Array,
-  nx: number,
-  ny: number,
-  acc: Float64Array,
-): void {
-  if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES || ny < 0 || ny >= TILE_MATERIAL_SAMPLES) return;
-  const idx = ny * TILE_MATERIAL_SAMPLES + nx;
-  if (filled[idx] === 0) return;
-  acc[0] = (acc[0] ?? 0) + (_workR[idx] ?? 0);
-  acc[1] = (acc[1] ?? 0) + (_workG[idx] ?? 0);
-  acc[2] = (acc[2] ?? 0) + (_workB[idx] ?? 0);
-  acc[3] = (acc[3] ?? 0) + (_workA[idx] ?? 0);
-  acc[4] = (acc[4] ?? 0) + 1;
-}
+/**
+ * Computes the dilated coastal color for one unfilled non-corner texel `mIdx = iy * n + ix`
+ * using the exact edge-restricted / 4-cardinal-then-4-diagonal rule. Returns true if filled.
+ */
+function tryFillCoastalTexel(mIdx: number, ix: number, iy: number): boolean {
+  const n = TILE_MATERIAL_SAMPLES;
+  const maxIdx = n - 1;
+  const isXEdge = ix === 0 || ix === maxIdx;
+  const isYEdge = iy === 0 || iy === maxIdx;
+  if (isXEdge && isYEdge) return false;
 
-function accumulateEdgeRestricted(
-  ix: number,
-  iy: number,
-  filled: Uint8Array,
-  acc: Float64Array,
-): void {
-  const onLeftOrRight = ix === 0 || ix === TILE_MATERIAL_SAMPLES - 1;
-  const onBottomOrTop = iy === 0 || iy === TILE_MATERIAL_SAMPLES - 1;
-  if (onLeftOrRight && onBottomOrTop) return;
-  if (onLeftOrRight) {
-    accumulateFilledNeighbor(filled, ix, iy - 1, acc);
-    accumulateFilledNeighbor(filled, ix, iy + 1, acc);
-    return;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let a = 0;
+  let cnt = 0;
+
+  if (isXEdge) {
+    // Shared vertical seam: pull strictly along the seam (iy - 1, iy + 1).
+    const up = mIdx - n;
+    if ((_filled[up] as number) !== 0) {
+      r += _workR[up] as number;
+      g += _workG[up] as number;
+      b += _workB[up] as number;
+      a += _workA[up] as number;
+      cnt++;
+    }
+    const dn = mIdx + n;
+    if ((_filled[dn] as number) !== 0) {
+      r += _workR[dn] as number;
+      g += _workG[dn] as number;
+      b += _workB[dn] as number;
+      a += _workA[dn] as number;
+      cnt++;
+    }
+  } else if (isYEdge) {
+    // Shared horizontal seam: pull strictly along the seam (ix - 1, ix + 1).
+    const lt = mIdx - 1;
+    if ((_filled[lt] as number) !== 0) {
+      r += _workR[lt] as number;
+      g += _workG[lt] as number;
+      b += _workB[lt] as number;
+      a += _workA[lt] as number;
+      cnt++;
+    }
+    const rt = mIdx + 1;
+    if ((_filled[rt] as number) !== 0) {
+      r += _workR[rt] as number;
+      g += _workG[rt] as number;
+      b += _workB[rt] as number;
+      a += _workA[rt] as number;
+      cnt++;
+    }
+  } else {
+    // Strictly interior texel: all 8 neighbors are guaranteed in bounds.
+    const l = mIdx - 1;
+    const ri = mIdx + 1;
+    const u = mIdx - n;
+    const d = mIdx + n;
+    if ((_filled[l] as number) !== 0) {
+      r += _workR[l] as number;
+      g += _workG[l] as number;
+      b += _workB[l] as number;
+      a += _workA[l] as number;
+      cnt++;
+    }
+    if ((_filled[ri] as number) !== 0) {
+      r += _workR[ri] as number;
+      g += _workG[ri] as number;
+      b += _workB[ri] as number;
+      a += _workA[ri] as number;
+      cnt++;
+    }
+    if ((_filled[u] as number) !== 0) {
+      r += _workR[u] as number;
+      g += _workG[u] as number;
+      b += _workB[u] as number;
+      a += _workA[u] as number;
+      cnt++;
+    }
+    if ((_filled[d] as number) !== 0) {
+      r += _workR[d] as number;
+      g += _workG[d] as number;
+      b += _workB[d] as number;
+      a += _workA[d] as number;
+      cnt++;
+    }
+    if (cnt === 0) {
+      const ul = u - 1;
+      const ur = u + 1;
+      const dl = d - 1;
+      const dr = d + 1;
+      if ((_filled[ul] as number) !== 0) {
+        r += _workR[ul] as number;
+        g += _workG[ul] as number;
+        b += _workB[ul] as number;
+        a += _workA[ul] as number;
+        cnt++;
+      }
+      if ((_filled[ur] as number) !== 0) {
+        r += _workR[ur] as number;
+        g += _workG[ur] as number;
+        b += _workB[ur] as number;
+        a += _workA[ur] as number;
+        cnt++;
+      }
+      if ((_filled[dl] as number) !== 0) {
+        r += _workR[dl] as number;
+        g += _workG[dl] as number;
+        b += _workB[dl] as number;
+        a += _workA[dl] as number;
+        cnt++;
+      }
+      if ((_filled[dr] as number) !== 0) {
+        r += _workR[dr] as number;
+        g += _workG[dr] as number;
+        b += _workB[dr] as number;
+        a += _workA[dr] as number;
+        cnt++;
+      }
+    }
   }
-  accumulateFilledNeighbor(filled, ix - 1, iy, acc);
-  accumulateFilledNeighbor(filled, ix + 1, iy, acc);
+
+  if (cnt === 0) return false;
+  const inv = 1 / cnt;
+  _workR[mIdx] = r * inv;
+  _workG[mIdx] = g * inv;
+  _workB[mIdx] = b * inv;
+  _workA[mIdx] = a * inv;
+  return true;
 }
 
-function accumulateAllNeighbors(
-  ix: number,
-  iy: number,
-  filled: Uint8Array,
-  acc: Float64Array,
+/** Enqueues unfilled 8-neighbors of newly filled texels for the next BFS dilation wave. */
+function collectNextFrontier(
+  newlyFilled: Uint16Array,
+  newCount: number,
+  outFrontier: Uint16Array,
+): number {
+  const n = TILE_MATERIAL_SAMPLES;
+  const maxIdx = n - 1;
+  const stamp = nextDilationStamp();
+  let fLen = 0;
+  for (let k = 0; k < newCount; k++) {
+    const idx = newlyFilled[k] as number;
+    const iy = (idx / n) | 0;
+    const ix = idx - iy * n;
+    const y0 = iy > 0 ? iy - 1 : 0;
+    const y1 = iy < maxIdx ? iy + 1 : maxIdx;
+    const x0 = ix > 0 ? ix - 1 : 0;
+    const x1 = ix < maxIdx ? ix + 1 : maxIdx;
+    for (let ny = y0; ny <= y1; ny++) {
+      const nRow = ny * n;
+      for (let nx = x0; nx <= x1; nx++) {
+        const nIdx = nRow + nx;
+        if ((_filled[nIdx] as number) === 0 && (_queuedStamp[nIdx] as number) !== stamp) {
+          _queuedStamp[nIdx] = stamp;
+          outFrontier[fLen++] = nIdx;
+        }
+      }
+    }
+  }
+  return fLen;
+}
+
+/** Direct edge-only scan for remaining unfilled border water texels within 4 texels of land. */
+function applyBoundaryCoastalFallback(
+  matIds: Uint8Array,
+  waterId: number,
+  linearPalette: Float32Array,
+  coastalFallbackId: number,
 ): void {
-  accumulateFilledNeighbor(filled, ix - 1, iy, acc);
-  accumulateFilledNeighbor(filled, ix + 1, iy, acc);
-  accumulateFilledNeighbor(filled, ix, iy - 1, acc);
-  accumulateFilledNeighbor(filled, ix, iy + 1, acc);
-  if ((acc[4] ?? 0) === 0) {
-    accumulateFilledNeighbor(filled, ix - 1, iy - 1, acc);
-    accumulateFilledNeighbor(filled, ix + 1, iy - 1, acc);
-    accumulateFilledNeighbor(filled, ix - 1, iy + 1, acc);
-    accumulateFilledNeighbor(filled, ix + 1, iy + 1, acc);
+  const n = TILE_MATERIAL_SAMPLES;
+  const maxIdx = n - 1;
+  const fbOff = coastalFallbackId * 4;
+  const fbR = linearPalette[fbOff] ?? 0.55;
+  const fbG = linearPalette[fbOff + 1] ?? 0.45;
+  const fbB = linearPalette[fbOff + 2] ?? 0.3;
+  const fbA = linearPalette[fbOff + 3] ?? 0.9;
+
+  // Evaluate the 4 corners before non-corner edge fallback so corners depend only on the
+  // edge-consistent dilation state and stay symmetric across all 4 corners.
+  const fillCorner = (ix: number, iy: number, dx: number, dy: number): void => {
+    const mIdx = iy * n + ix;
+    if ((_filled[mIdx] as number) !== 0) return;
+    if (
+      (_filled[iy * n + (ix + dx)] as number) !== 0 ||
+      (_filled[(iy + dy) * n + ix] as number) !== 0 ||
+      (_filled[(iy + dy) * n + (ix + dx)] as number) !== 0
+    ) {
+      _workR[mIdx] = fbR;
+      _workG[mIdx] = fbG;
+      _workB[mIdx] = fbB;
+      _workA[mIdx] = fbA;
+      _filled[mIdx] = 1;
+    }
+  };
+  fillCorner(0, 0, 1, 1);
+  fillCorner(maxIdx, 0, -1, 1);
+  fillCorner(0, maxIdx, 1, -1);
+  fillCorner(maxIdx, maxIdx, -1, -1);
+
+  const fillNonCornerEdge = (ix: number, iy: number): void => {
+    const mIdx = iy * n + ix;
+    if ((_filled[mIdx] as number) !== 0) return;
+    const y0 = iy > 4 ? iy - 4 : 0;
+    const y1 = Math.min(iy + 4, maxIdx);
+    const x0 = ix > 4 ? ix - 4 : 0;
+    const x1 = Math.min(ix + 4, maxIdx);
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    let aSum = 0;
+    let cnt = 0;
+    for (let ny = y0; ny <= y1; ny++) {
+      const row = ny * n;
+      for (let nx = x0; nx <= x1; nx++) {
+        const nId = matIds[row + nx] as number;
+        if (nId !== waterId) {
+          const po = nId * 4;
+          rSum += linearPalette[po] as number;
+          gSum += linearPalette[po + 1] as number;
+          bSum += linearPalette[po + 2] as number;
+          aSum += linearPalette[po + 3] as number;
+          cnt++;
+        }
+      }
+    }
+    if (cnt > 0) {
+      const inv = 1 / cnt;
+      _workR[mIdx] = rSum * inv;
+      _workG[mIdx] = gSum * inv;
+      _workB[mIdx] = bSum * inv;
+      _workA[mIdx] = aSum * inv;
+      _filled[mIdx] = 1;
+    }
+  };
+
+  // Non-corner border texels along the 4 edges (252 texels instead of scanning 4,225).
+  for (let ix = 1; ix < maxIdx; ix++) {
+    fillNonCornerEdge(ix, 0);
+    fillNonCornerEdge(ix, maxIdx);
+  }
+  for (let iy = 1; iy < maxIdx; iy++) {
+    fillNonCornerEdge(0, iy);
+    fillNonCornerEdge(maxIdx, iy);
   }
 }
 
@@ -264,8 +669,8 @@ export function bakeTerrainLayer(
           const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
           const mRow = iy * TILE_MATERIAL_SAMPLES;
           for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-            if ((matIds[mRow + ix] ?? 0) === waterId) {
-              const rawH = heightScratch[hRow + ix] ?? sentinelM;
+            if ((matIds[mRow + ix] as number) === waterId) {
+              const rawH = heightScratch[hRow + ix] as number;
               if (rawH <= waterLevelM && rawH > sentinelM) {
                 heightScratch[hRow + ix] = sentinelM;
               }
@@ -275,17 +680,37 @@ export function bakeTerrainLayer(
       }
       uploadHeights = heightScratch;
     }
-    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-      const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
-      const outBase = iy * TILE_MATERIAL_SAMPLES * 2;
-      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-        const idx = hRow + ix;
-        const dhds = ((heights[idx + 1] ?? 0) - (heights[idx - 1] ?? 0)) * invTwoStep;
-        const dhdu =
-          ((heights[idx + TILE_HEIGHT_SAMPLES] ?? 0) - (heights[idx - TILE_HEIGHT_SAMPLES] ?? 0)) *
-          invTwoStep;
-        slopeScratch[outBase + ix * 2] = floatToHalf(dhds);
-        slopeScratch[outBase + ix * 2 + 1] = floatToHalf(dhdu);
+    const slopeF16 = getSlopeF16View(slopeScratch);
+    if (slopeF16) {
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+        const outBase = iy * TILE_MATERIAL_SAMPLES * 2;
+        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+          const idx = hRow + ix;
+          slopeF16[outBase + ix * 2] = clampHalfFinite(
+            ((heights[idx + 1] as number) - (heights[idx - 1] as number)) * invTwoStep,
+          );
+          slopeF16[outBase + ix * 2 + 1] = clampHalfFinite(
+            ((heights[idx + TILE_HEIGHT_SAMPLES] as number) -
+              (heights[idx - TILE_HEIGHT_SAMPLES] as number)) *
+              invTwoStep,
+          );
+        }
+      }
+    } else {
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+        const outBase = iy * TILE_MATERIAL_SAMPLES * 2;
+        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+          const idx = hRow + ix;
+          const dhds = ((heights[idx + 1] as number) - (heights[idx - 1] as number)) * invTwoStep;
+          const dhdu =
+            ((heights[idx + TILE_HEIGHT_SAMPLES] as number) -
+              (heights[idx - TILE_HEIGHT_SAMPLES] as number)) *
+            invTwoStep;
+          slopeScratch[outBase + ix * 2] = floatToHalf(dhds);
+          slopeScratch[outBase + ix * 2 + 1] = floatToHalf(dhdu);
+        }
       }
     }
   } else if (hasWater && !hasLand) {
@@ -299,31 +724,58 @@ export function bakeTerrainLayer(
       uploadHeights = heights;
     } else {
       for (let i = 0; i < heightScratch.length; i++) {
-        heightScratch[i] = Math.max(heights[i] ?? 0, waterLevelM);
+        const h = heights[i] as number;
+        heightScratch[i] = Math.max(h, waterLevelM);
       }
       slopeSrc = heightScratch;
       uploadHeights = heightScratch;
     }
 
-    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-      const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
-      const mRow = iy * TILE_MATERIAL_SAMPLES;
-      const outBase = mRow * 2;
-      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-        const o = outBase + ix * 2;
-        if (hasWater && (matIds[mRow + ix] ?? 0) === waterId) {
-          slopeScratch[o] = 0;
-          slopeScratch[o + 1] = 0;
-          continue;
+    const slopeF16 = getSlopeF16View(slopeScratch);
+    if (slopeF16) {
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+        const mRow = iy * TILE_MATERIAL_SAMPLES;
+        const outBase = mRow * 2;
+        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+          const o = outBase + ix * 2;
+          if (hasWater && (matIds[mRow + ix] as number) === waterId) {
+            slopeScratch[o] = 0;
+            slopeScratch[o + 1] = 0;
+            continue;
+          }
+          const idx = hRow + ix;
+          slopeF16[o] = clampHalfFinite(
+            ((slopeSrc[idx + 1] as number) - (slopeSrc[idx - 1] as number)) * invTwoStep,
+          );
+          slopeF16[o + 1] = clampHalfFinite(
+            ((slopeSrc[idx + TILE_HEIGHT_SAMPLES] as number) -
+              (slopeSrc[idx - TILE_HEIGHT_SAMPLES] as number)) *
+              invTwoStep,
+          );
         }
-        const idx = hRow + ix;
-        const dhds = ((slopeSrc[idx + 1] ?? 0) - (slopeSrc[idx - 1] ?? 0)) * invTwoStep;
-        const dhdu =
-          ((slopeSrc[idx + TILE_HEIGHT_SAMPLES] ?? 0) -
-            (slopeSrc[idx - TILE_HEIGHT_SAMPLES] ?? 0)) *
-          invTwoStep;
-        slopeScratch[o] = floatToHalf(dhds);
-        slopeScratch[o + 1] = floatToHalf(dhdu);
+      }
+    } else {
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+        const mRow = iy * TILE_MATERIAL_SAMPLES;
+        const outBase = mRow * 2;
+        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+          const o = outBase + ix * 2;
+          if (hasWater && (matIds[mRow + ix] as number) === waterId) {
+            slopeScratch[o] = 0;
+            slopeScratch[o + 1] = 0;
+            continue;
+          }
+          const idx = hRow + ix;
+          const dhds = ((slopeSrc[idx + 1] as number) - (slopeSrc[idx - 1] as number)) * invTwoStep;
+          const dhdu =
+            ((slopeSrc[idx + TILE_HEIGHT_SAMPLES] as number) -
+              (slopeSrc[idx - TILE_HEIGHT_SAMPLES] as number)) *
+            invTwoStep;
+          slopeScratch[o] = floatToHalf(dhds);
+          slopeScratch[o + 1] = floatToHalf(dhdu);
+        }
       }
     }
 
@@ -332,7 +784,7 @@ export function bakeTerrainLayer(
         const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
         const mRow = iy * TILE_MATERIAL_SAMPLES;
         for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-          if ((matIds[mRow + ix] ?? 0) === waterId) {
+          if ((matIds[mRow + ix] as number) === waterId) {
             heightScratch[hRow + ix] = sentinelM;
           }
         }
@@ -341,18 +793,21 @@ export function bakeTerrainLayer(
   }
 
   if ((!hasWater || !hasLand) && !hasMixedDry) {
+    const uniformId = hasWater ? waterId : Math.max(firstDryId, 0);
     if (IS_LITTLE_ENDIAN) {
-      for (let i = 0; i < texelCount; i++) {
-        materialScratchU32[i] = paletteU32[matIds[i] ?? 0] ?? 0;
-      }
+      materialScratchU32.fill(paletteU32[uniformId] ?? 0);
     } else {
+      const so = uniformId * 4;
+      const b0 = paletteBytes[so] ?? 0;
+      const b1 = paletteBytes[so + 1] ?? 0;
+      const b2 = paletteBytes[so + 2] ?? 0;
+      const b3 = paletteBytes[so + 3] ?? 0;
       for (let i = 0; i < texelCount; i++) {
-        const so = (matIds[i] ?? 0) * 4;
         const do_ = i * 4;
-        materialScratch[do_] = paletteBytes[so] ?? 0;
-        materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
-        materialScratch[do_ + 2] = paletteBytes[so + 2] ?? 0;
-        materialScratch[do_ + 3] = paletteBytes[so + 3] ?? 0;
+        materialScratch[do_] = b0;
+        materialScratch[do_ + 1] = b1;
+        materialScratch[do_ + 2] = b2;
+        materialScratch[do_ + 3] = b3;
       }
     }
     return uploadHeights;
@@ -361,13 +816,13 @@ export function bakeTerrainLayer(
   // Feather transitions between mixed dry materials (e.g. sand <-> grass <-> rock) using an
   // edge-consistent stencil before coastal dilation so boundaries blend gradually at every LOD.
   for (let i = 0; i < texelCount; i++) {
-    const id = matIds[i] ?? 0;
+    const id = matIds[i] as number;
     if (id !== waterId) {
       const po = id * 4;
-      _workR[i] = linearPalette[po] ?? 0;
-      _workG[i] = linearPalette[po + 1] ?? 0;
-      _workB[i] = linearPalette[po + 2] ?? 0;
-      _workA[i] = linearPalette[po + 3] ?? 0;
+      _workR[i] = linearPalette[po] as number;
+      _workG[i] = linearPalette[po + 1] as number;
+      _workB[i] = linearPalette[po + 2] as number;
+      _workA[i] = linearPalette[po + 3] as number;
       _filled[i] = 1;
     } else {
       _filled[i] = 0;
@@ -375,128 +830,86 @@ export function bakeTerrainLayer(
   }
 
   if (hasMixedDry) {
-    blendMixedDryMaterials(matIds, waterId);
+    blendMixedDryMaterials(matIds, waterId, hasWater);
   }
 
   if (hasWater) {
-    const maxIdx = TILE_MATERIAL_SAMPLES - 1;
-    for (let pass = 0; pass < COAST_DILATION_RADIUS; pass++) {
-      let anyChanged = false;
-      _nextFilled.set(_filled);
-      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-        const mRow = iy * TILE_MATERIAL_SAMPLES;
-        const isYEdge = iy === 0 || iy === maxIdx;
-        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-          const mIdx = mRow + ix;
-          if (_filled[mIdx] !== 0) continue;
-          const isXEdge = ix === 0 || ix === maxIdx;
-          if (isXEdge && isYEdge) continue; // Corner texels never pull from tile-private neighbors.
-          _coastAcc.fill(0);
-          if (isXEdge || isYEdge) {
-            // Shared edges pull strictly along the shared boundary so adjacent tiles agree bit-for-bit.
-            accumulateEdgeRestricted(ix, iy, _filled, _coastAcc);
-          } else {
-            accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
-          }
-          const count = _coastAcc[4] ?? 0;
-          if (count > 0) {
-            const inv = 1 / count;
-            _workR[mIdx] = (_coastAcc[0] ?? 0) * inv;
-            _workG[mIdx] = (_coastAcc[1] ?? 0) * inv;
-            _workB[mIdx] = (_coastAcc[2] ?? 0) * inv;
-            _workA[mIdx] = (_coastAcc[3] ?? 0) * inv;
-            _nextFilled[mIdx] = 1;
-            anyChanged = true;
-          }
+    const n = TILE_MATERIAL_SAMPLES;
+    // Pass 0: single scan with inlined neighbor checks records the exact coastline wave.
+    let newCount = 0;
+    for (let iy = 0; iy < n; iy++) {
+      const mRow = iy * n;
+      for (let ix = 0; ix < n; ix++) {
+        const mIdx = mRow + ix;
+        if ((_filled[mIdx] as number) !== 0) continue;
+        if (tryFillCoastalTexel(mIdx, ix, iy)) {
+          _newlyFilled[newCount++] = mIdx;
         }
       }
-      _filled.set(_nextFilled);
-      if (!anyChanged) break;
+    }
+    for (let k = 0; k < newCount; k++) {
+      _filled[_newlyFilled[k] as number] = 1;
     }
 
-    // Fallback for boundary water texels that are within stride-2 distance (<= 2) of strictly
-    // interior dry land when the shared boundary itself had no land within radius 3. Along the
-    // shared seam itself h = 0 so fs renders waterMaterial, while coarse triangles sloping upward
-    // from the boundary into this tile still shed water blue. Skip when preserveSeabed is true
-    // because suppressing shoreWater would expose a seam between mixed and all-water neighbors.
-    if (!preserveSeabed) {
-      const fbOff = coastalFallbackId * 4;
-      const fbR = linearPalette[fbOff] ?? 0.55;
-      const fbG = linearPalette[fbOff + 1] ?? 0.45;
-      const fbB = linearPalette[fbOff + 2] ?? 0.3;
-      const fbA = linearPalette[fbOff + 3] ?? 0.9;
-      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-        const mRow = iy * TILE_MATERIAL_SAMPLES;
-        const isYEdge = iy === 0 || iy === maxIdx;
-        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-          const mIdx = mRow + ix;
-          if (_filled[mIdx] !== 0) continue;
-          const isXEdge = ix === 0 || ix === maxIdx;
-          if (!isXEdge && !isYEdge) continue;
-          if (isXEdge && isYEdge) {
-            _coastAcc.fill(0);
-            accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
-            if ((_coastAcc[4] ?? 0) > 0) {
-              _workR[mIdx] = fbR;
-              _workG[mIdx] = fbG;
-              _workB[mIdx] = fbB;
-              _workA[mIdx] = fbA;
-              _filled[mIdx] = 1;
-            }
-            continue;
-          }
-          // Check raw interior dry land within stride-2 + filter footprint (<= 4 texels inward).
-          let rSum = 0;
-          let gSum = 0;
-          let bSum = 0;
-          let aSum = 0;
-          let cnt = 0;
-          for (let dy = -4; dy <= 4; dy++) {
-            const ny = iy + dy;
-            if (ny < 0 || ny >= TILE_MATERIAL_SAMPLES) continue;
-            for (let dx = -4; dx <= 4; dx++) {
-              const nx = ix + dx;
-              if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES) continue;
-              const nId = matIds[ny * TILE_MATERIAL_SAMPLES + nx] ?? 0;
-              if (nId !== waterId) {
-                const po = nId * 4;
-                rSum += linearPalette[po] ?? 0;
-                gSum += linearPalette[po + 1] ?? 0;
-                bSum += linearPalette[po + 2] ?? 0;
-                aSum += linearPalette[po + 3] ?? 0;
-                cnt++;
-              }
-            }
-          }
-          if (cnt > 0) {
-            const inv = 1 / cnt;
-            _workR[mIdx] = rSum * inv;
-            _workG[mIdx] = gSum * inv;
-            _workB[mIdx] = bSum * inv;
-            _workA[mIdx] = aSum * inv;
-            _filled[mIdx] = 1;
-          }
+    // Passes 1..COAST_DILATION_RADIUS-1: BFS frontier visits only unfilled 8-neighbors of the
+    // previous wave (100% bit-identical to full-grid sweeps while skipping deep-water texels).
+    let frontier = _frontierA;
+    let nextFrontier = _frontierB;
+    let frontierLen = newCount > 0 ? collectNextFrontier(_newlyFilled, newCount, frontier) : 0;
+
+    for (let pass = 1; pass < COAST_DILATION_RADIUS && frontierLen > 0; pass++) {
+      newCount = 0;
+      for (let k = 0; k < frontierLen; k++) {
+        const mIdx = frontier[k] as number;
+        if ((_filled[mIdx] as number) !== 0) continue;
+        const iy = (mIdx / n) | 0;
+        const ix = mIdx - iy * n;
+        if (tryFillCoastalTexel(mIdx, ix, iy)) {
+          _newlyFilled[newCount++] = mIdx;
         }
       }
+      if (newCount === 0) break;
+      for (let k = 0; k < newCount; k++) {
+        _filled[_newlyFilled[k] as number] = 1;
+      }
+      if (pass + 1 < COAST_DILATION_RADIUS) {
+        frontierLen = collectNextFrontier(_newlyFilled, newCount, nextFrontier);
+        const tmp = frontier;
+        frontier = nextFrontier;
+        nextFrontier = tmp;
+      }
+    }
+
+    // Fallback for remaining unfilled boundary water texels within 4 texels of interior dry land.
+    // Skip when preserveSeabed is true because suppressing shoreWater would expose a seam between
+    // mixed and all-water neighbors.
+    if (!preserveSeabed) {
+      applyBoundaryCoastalFallback(matIds, waterId, linearPalette, coastalFallbackId);
     }
   }
 
+  const waterU32 = paletteU32[waterId] ?? 0;
+  const waterSo = waterId * 4;
+  const w0 = paletteBytes[waterSo] ?? 0;
+  const w1 = paletteBytes[waterSo + 1] ?? 0;
+  const w2 = paletteBytes[waterSo + 2] ?? 0;
+  const w3 = paletteBytes[waterSo + 3] ?? 0;
   for (let i = 0; i < texelCount; i++) {
-    const do_ = i * 4;
-    if (_filled[i] !== 0) {
-      materialScratch[do_] = linearToSrgbByte(_workR[i] ?? 0);
-      materialScratch[do_ + 1] = linearToSrgbByte(_workG[i] ?? 0);
-      materialScratch[do_ + 2] = linearToSrgbByte(_workB[i] ?? 0);
-      materialScratch[do_ + 3] = Math.max(
-        0,
-        Math.min(255, Math.round(Math.max(0, Math.min(1, _workA[i] ?? 0)) * 255)),
-      );
+    if ((_filled[i] as number) !== 0) {
+      const do_ = i * 4;
+      const aVal = _workA[i] as number;
+      materialScratch[do_] = fastLinearToSrgbByte(_workR[i] as number);
+      materialScratch[do_ + 1] = fastLinearToSrgbByte(_workG[i] as number);
+      materialScratch[do_ + 2] = fastLinearToSrgbByte(_workB[i] as number);
+      materialScratch[do_ + 3] = aVal <= 0 ? 0 : aVal >= 1 ? 255 : (aVal * 255 + 0.5) | 0;
+    } else if (IS_LITTLE_ENDIAN) {
+      materialScratchU32[i] = waterU32;
     } else {
-      const so = waterId * 4;
-      materialScratch[do_] = paletteBytes[so] ?? 0;
-      materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
-      materialScratch[do_ + 2] = paletteBytes[so + 2] ?? 0;
-      materialScratch[do_ + 3] = paletteBytes[so + 3] ?? 0;
+      const do_ = i * 4;
+      materialScratch[do_] = w0;
+      materialScratch[do_ + 1] = w1;
+      materialScratch[do_ + 2] = w2;
+      materialScratch[do_ + 3] = w3;
     }
   }
   return uploadHeights;
@@ -583,6 +996,8 @@ export interface TileSlot {
   next: number;
 }
 
+const KNOWN_BOUNDS_CAPACITY = 4096;
+
 /**
  * Fixed-size LRU pool of texture-array layer indices. O(1) lookup, touch, and eviction,
  * zero per-frame allocations after construction, and same-frame protection so an upload
@@ -593,6 +1008,19 @@ export class TileLayerPool {
   readonly #slots: TileSlot[];
   readonly #byKey = new Map<string, number>();
   readonly #free: number[];
+  // Lightweight bounded history of [minH, maxH] indexed by integer (level -> tu -> ts) so
+  // 3D frustum culling queries run with zero string allocations and never forget a tile's
+  // height bounds upon GPU eviction (preventing cull-evict-reupload thrashing on ring arches).
+  readonly #boundsByLevel: Map<number, Map<number, number>>[] = Array.from(
+    { length: TILE_LEVELS },
+    () => new Map<number, Map<number, number>>(),
+  );
+  readonly #boundsLevel = new Int8Array(KNOWN_BOUNDS_CAPACITY).fill(-1);
+  readonly #boundsTs = new Float64Array(KNOWN_BOUNDS_CAPACITY);
+  readonly #boundsTu = new Float64Array(KNOWN_BOUNDS_CAPACITY);
+  readonly #boundsMinMax = new Float32Array(KNOWN_BOUNDS_CAPACITY * 2);
+  #boundsRingKey: RingKey = '';
+  #boundsCursor = 0;
   #head = -1;
   #tail = -1;
   #size = 0;
@@ -700,7 +1128,46 @@ export class TileLayerPool {
     slot.centerH = data.heights[centerIdx] ?? (data.minH + data.maxH) * 0.5;
     slot.lastUsedFrame = frame;
     this.#byKey.set(keyStr, slot.layer);
+    this.#rememberBounds(
+      data.key.level,
+      data.key.ts,
+      data.key.tu,
+      data.ringKey,
+      data.minH,
+      data.maxH,
+    );
     return slot;
+  }
+
+  /**
+   * Writes known `[minH, maxH]` height bounds for `(level, ts, tu)` on `ringKey` (resident or
+   * recently evicted) into `out` with zero heap allocations. Returns `false` if unseen.
+   */
+  getKnownHeightBoundsByCoords(
+    level: number,
+    ts: number,
+    tu: number,
+    ringKey: RingKey,
+    out: [number, number],
+  ): boolean {
+    if (this.#boundsRingKey !== ringKey) return false;
+    const levelMap = this.#boundsByLevel[level];
+    if (!levelMap) return false;
+    const row = levelMap.get(tu);
+    if (!row) return false;
+    const idx = row.get(ts);
+    if (idx === undefined) return false;
+    out[0] = this.#boundsMinMax[idx * 2] as number;
+    out[1] = this.#boundsMinMax[idx * 2 + 1] as number;
+    return true;
+  }
+
+  /**
+   * Writes known `[minH, maxH]` height bounds for `key` on `ringKey` (resident or recently
+   * evicted) into `out`. Returns `false` if the tile has never been uploaded on this ring.
+   */
+  getKnownHeightBounds(key: TileKey, ringKey: RingKey, out: [number, number]): boolean {
+    return this.getKnownHeightBoundsByCoords(key.level, key.ts, key.tu, ringKey, out);
   }
 
   /** Unpins a slot (e.g. a fallback-only ancestor whose dependents are now covered) so it may be evicted. */
@@ -716,6 +1183,7 @@ export class TileLayerPool {
   /** Resets all slots without allocating new arrays. */
   clear(): void {
     this.#byKey.clear();
+    this.#clearBounds();
     this.#free.length = 0;
     this.#head = -1;
     this.#tail = -1;
@@ -730,6 +1198,66 @@ export class TileLayerPool {
       s.next = -1;
       this.#free.push(this.capacity - 1 - i);
     }
+  }
+
+  #clearBounds(): void {
+    for (let i = 0; i < this.#boundsByLevel.length; i++) {
+      this.#boundsByLevel[i]?.clear();
+    }
+    this.#boundsLevel.fill(-1);
+    this.#boundsCursor = 0;
+    this.#boundsRingKey = '';
+  }
+
+  #rememberBounds(
+    level: number,
+    ts: number,
+    tu: number,
+    ringKey: RingKey,
+    minH: number,
+    maxH: number,
+  ): void {
+    const levelMap = this.#boundsByLevel[level];
+    if (!levelMap) return;
+    if (this.#boundsRingKey !== ringKey) {
+      this.#clearBounds();
+      this.#boundsRingKey = ringKey;
+    }
+    let row = levelMap.get(tu);
+    if (!row) {
+      row = new Map<number, number>();
+      levelMap.set(tu, row);
+    }
+    let idx = row.get(ts);
+    if (idx === undefined) {
+      // Advance ring cursor, skipping slots whose tiles are still GPU-resident so resident
+      // coarse ancestors are never dropped from the bounds index.
+      for (let tries = 0; tries < KNOWN_BOUNDS_CAPACITY; tries++) {
+        const cand = this.#boundsCursor;
+        this.#boundsCursor = (cand + 1) & (KNOWN_BOUNDS_CAPACITY - 1);
+        const oldLvl = this.#boundsLevel[cand] as number;
+        if (oldLvl >= 0) {
+          const oldTs = this.#boundsTs[cand] as number;
+          const oldTu = this.#boundsTu[cand] as number;
+          if (this.#byKey.has(tileKeyString({ level: oldLvl, ts: oldTs, tu: oldTu }))) continue;
+          const oldLevelMap = this.#boundsByLevel[oldLvl];
+          const oldRow = oldLevelMap?.get(oldTu);
+          if (oldRow) {
+            oldRow.delete(oldTs);
+            if (oldRow.size === 0 && oldRow !== row) oldLevelMap?.delete(oldTu);
+          }
+        }
+        idx = cand;
+        break;
+      }
+      if (idx === undefined) return;
+      this.#boundsLevel[idx] = level;
+      this.#boundsTs[idx] = ts;
+      this.#boundsTu[idx] = tu;
+      row.set(ts, idx);
+    }
+    this.#boundsMinMax[idx * 2] = minH;
+    this.#boundsMinMax[idx * 2 + 1] = maxH;
   }
 
   #insertHead(layer: number): void {
