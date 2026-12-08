@@ -1,0 +1,123 @@
+import type { ObsRecord, RingClass, SurveyResult, WorldAddress } from '@arcward/core';
+
+/** A ring class the picker offers: `id` is the class id, `name` how it is shown. */
+export interface UiPreset {
+  id: RingClass;
+  name: string;
+}
+
+/** The facts the ring picker shows. `app-shell` fills them from the ring spec. */
+export interface UiRing {
+  /** Normalised ring name, as in the address. */
+  name: string;
+  ringClass: RingClass;
+  radiusM: number;
+  widthM: number;
+  /** Local day length in seconds (from `light`, so it holds for every light scheme). */
+  dayLengthS: number;
+  gravityG: number;
+}
+
+/** What the overlay shows. `app-shell` sends changes with `UiHandle.update`. */
+export interface UiState {
+  ring: UiRing;
+  /** The current world address, kept up to date from sim's `view` messages. */
+  address: WorldAddress;
+  /** Fraction through the local day at the player, 0..1. */
+  dayFraction: number;
+  /** Game seconds per real second; 0 is paused. */
+  timeScale: number;
+  mode: 'walk' | 'fly';
+  /** The last survey answer from sim, for the `survey-readout` panel; null before any. */
+  survey: SurveyResult | null;
+}
+
+/**
+ * Everything the overlay needs from the game. The overlay never talks to workers: every
+ * action is a callback that `app-shell` turns into a message (sim `setTimeScale`,
+ * `setTime`, `setMode`) or a navigation.
+ */
+export interface UiApi {
+  /** The ring classes to offer, from `content.ringClasses`. An open list. */
+  presets: readonly UiPreset[];
+  initial: UiState;
+  /** Development build: shows the errors panel and opens the HUD on start. */
+  dev: boolean;
+  /** Sim `setTimeScale`. 0 pauses. */
+  setTimeScale(x: number): void;
+  /** Jump to this fraction of the local day; `app-shell` turns it into sim `setTime`. */
+  setTimeOfDay(fraction: number): void;
+  /** Sim `setMode`. */
+  setMode(mode: 'walk' | 'fly'): void;
+  /** Go to a world path such as `/r/name?class=x`. Default: `location.assign`. */
+  navigate?(path: string): void;
+  /** Random numbers for new world names. Default: `Math.random`. */
+  random?(): number;
+  /** Writes the share link. Default: `navigator.clipboard.writeText`. */
+  copyText?(text: string): Promise<void>;
+  /** Origin for share links. Default: `location.origin`. */
+  origin?: string;
+}
+
+export interface UiHandle {
+  /** Changes what the overlay shows. Cheap: the DOM catches up at most 4 times a second. */
+  update(change: Partial<UiState>): void;
+  /** Add to the obs hub with `hub.addSink(handle.sink)`; feeds the HUD and errors panel. */
+  readonly sink: {
+    readonly name: string;
+    write(records: readonly ObsRecord[]): void;
+  };
+  /** Shows or hides the performance HUD (also the backquote key). */
+  toggleHud(show?: boolean): void;
+  /** Applies pending changes to the DOM now. For tests and screenshots. */
+  flush(): void;
+  destroy(): void;
+}
+
+/** Where on screen a panel sits. */
+export type PanelArea = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
+/** What a panel gets when it mounts. */
+export interface PanelContext {
+  api: UiApi;
+  /** The current state. Read it in `render`; do not keep parts of it. */
+  readonly state: UiState;
+  /** The panel's own element, already in the overlay. */
+  el: HTMLElement;
+  /** Shows a short message that screen readers announce. */
+  toast(text: string): void;
+  /** Asks for `render` at the next DOM update (at most 4 a second). */
+  invalidate(): void;
+  /** Changes the shared state at once (as `UiHandle.update`), e.g. after the player acts. */
+  set(change: Partial<UiState>): void;
+}
+
+export interface PanelInstance {
+  /**
+   * Updates the DOM. Called at most 4 times a second, only after a change. `changed` names
+   * the state that changed; it is empty on the first render, after `invalidate`, and when
+   * the panel is shown again, so render everything then.
+   */
+  render?(changed: ReadonlySet<keyof UiState>): void;
+  /** obs records as they arrive. Keep it cheap: store, then `invalidate`. */
+  records?(records: readonly ObsRecord[]): void;
+  /** For panels with their own visibility (the HUD). */
+  setVisible?(show: boolean): void;
+  destroy?(): void;
+}
+
+/**
+ * One panel: `panels/<name>/panel.ts` default-exports one of these. Panels are found by
+ * folder scan, so adding one edits no list (09).
+ */
+export interface Panel {
+  id: string;
+  area: PanelArea;
+  /** Order inside its area, lowest first. */
+  order: number;
+  /** Shown only in development builds. */
+  devOnly?: boolean;
+  /** Starts hidden; the HUD key shows it. */
+  toggled?: boolean;
+  mount(ctx: PanelContext): PanelInstance;
+}
