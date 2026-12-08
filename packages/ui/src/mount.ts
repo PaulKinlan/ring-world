@@ -271,10 +271,11 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     timer = undefined;
     if (destroyed) return;
     last = performance.now();
-    if (cleanView) return;
-    const t0 = last;
+    // Sync scrim even in cleanView so the still-visible `.aw-restore` pill stays contrast-safe.
     syncScrim();
     changed.delete('sceneLuminance');
+    if (cleanView) return;
+    const t0 = last;
     const any = changed.size > 0;
     for (const m of mounted) {
       if (!(m.dirty || any) || m.el.hidden) continue;
