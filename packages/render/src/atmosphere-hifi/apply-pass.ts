@@ -1,0 +1,165 @@
+// Order-300 HDR aerial perspective apply pass (`apply-pass.ts`):
+// Consumes the froxel 3D volume + Sky-View LUT built by `AtmosphereHifiPass` (order 20)
+// and composites aerial perspective + hero-tier light shafts onto `ctx.colorView`.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  PASS_ORDER,
+  type RenderPass,
+  type RingSpec,
+} from '@arcward/core';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { SKY_ATMOS_WGSL } from '../sky/atmosphere.ts';
+import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import applyBodyWgsl from './apply.wgsl?raw';
+import commonWgsl from './common.wgsl?raw';
+import type { AtmosphereHifiPass } from './pass.ts';
+
+export const HIFI_APPLY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${commonWgsl}\n${applyBodyWgsl}`;
+
+export class AtmosphereHifiApplyPass implements RenderPass {
+  readonly name = 'atmo-hifi-apply';
+  readonly order = PASS_ORDER.atmosphere;
+
+  readonly #prepare: AtmosphereHifiPass;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #boundFroxelView: GPUTextureView | null = null;
+  #boundSkyView: GPUTextureView | null = null;
+  #enabled = true;
+
+  readonly #color: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'atmo-hifi apply',
+    colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depth,
+  };
+
+  constructor(prepare: AtmosphereHifiPass) {
+    this.#prepare = prepare;
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.#enabled = enabled;
+  }
+
+  async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.#device = device;
+    this.#layout = device.createBindGroupLayout({
+      label: 'atmo-hifi apply',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: '3d' },
+        },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    const mod = device.createShaderModule({
+      label: 'atmo-hifi apply',
+      code: HIFI_APPLY_SHADER_WGSL,
+    });
+    this.#pipeline = await device.createRenderPipelineAsync({
+      label: 'atmo-hifi apply',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      vertex: { module: mod, entryPoint: 'vs' },
+      fragment: {
+        module: mod,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'less',
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+  }
+
+  setRing(_ring: RingSpec): void {
+    // Prepare pass handles ring uniform invalidation.
+  }
+
+  encode(ctx: FrameContext): void {
+    if (!this.#enabled) return;
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const res = this.#prepare.resources;
+    if (!device || !pipeline || !layout || !res) return;
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView ||
+      this.#boundFroxelView !== res.froxelView ||
+      this.#boundSkyView !== res.skyView
+    ) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'atmo-hifi apply',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: res.paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+          { binding: 3, resource: res.froxelView },
+          { binding: 4, resource: res.skyView },
+          { binding: 5, resource: res.lutSampler },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+      this.#boundFroxelView = res.froxelView;
+      this.#boundSkyView = res.skyView;
+    }
+
+    this.#color.view = ctx.colorView;
+    this.#depth.view = ctx.depthView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.draw(3);
+    pass.end();
+  }
+
+  destroy(): void {
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#boundFroxelView = null;
+    this.#boundSkyView = null;
+    this.#device = null;
+  }
+}
