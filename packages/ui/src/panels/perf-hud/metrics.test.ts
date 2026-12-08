@@ -1,4 +1,14 @@
-import { FRAME_BUDGET_MS, type ObsRecord } from '@arcward/core';
+import {
+  FRAME_BUDGET_MS,
+  frameMetric,
+  gpuPassMetric,
+  memMetric,
+  type ObsRecord,
+  renderPhaseMetric,
+  tickMetric,
+  tilesMetric,
+  UI_UPDATE_METRIC,
+} from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { FrameRing } from './frames.ts';
 import { groupMetrics, METRIC_STALE_MS, MetricStore } from './metrics.ts';
@@ -60,5 +70,29 @@ describe('FrameRing', () => {
     for (const v of [1, 2, 3, 4, 5]) r.push(v);
     expect([r.at(0), r.at(1), r.at(2)]).toEqual([3, 4, 5]);
     expect(r.stats()).toEqual({ count: 3, mean: 4, max: 5 });
+  });
+});
+
+describe('shared names', () => {
+  it('uses the core helpers, and ignores a whole-thread name from the wrong thread', () => {
+    const s = new MetricStore();
+    s.add([
+      hist('render', frameMetric('render'), 2),
+      hist('sim', tickMetric('sim'), 1),
+      hist('main', UI_UPDATE_METRIC, 0.2),
+      hist('render', gpuPassMetric('sky'), 1),
+      hist('render', renderPhaseMetric('cull'), 0.3),
+      hist('sim', 'render.frame', 9),
+      { k: 'count', n: tilesMetric('queue'), th: 'render', t: 1000, v: 4 },
+      { k: 'count', n: memMetric('ua.bytes'), th: 'main', t: 1000, v: 1e8 },
+    ]);
+    const g = groupMetrics(s, 2000);
+    expect(g.threads.map((r) => r.label)).toEqual(['render', 'sim', 'ui']);
+    expect(g.passes.map((r) => r.label)).toEqual(['sky']);
+    expect(g.phases.map((r) => r.label)).toEqual(['cull']);
+    expect(g.counters.map((c) => [c.label, c.bytes])).toEqual([
+      ['mem.ua.bytes', true],
+      ['tiles.queue (render)', false],
+    ]);
   });
 });
