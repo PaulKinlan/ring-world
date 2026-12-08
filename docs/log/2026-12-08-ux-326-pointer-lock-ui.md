@@ -26,4 +26,10 @@
 
 ## Verification
 
-Pending check run.
+- Caught & fixed in `45af8f2`: initial unhandled `Tab` / `Alt` presses were previously inserted into `held` even when `press()` returned `false`, suppressing a subsequent `Tab` release if no matching `keyup` arrived on `window`. `press()` now only inserts into `held` and increments `counts[a]` when an action is actively handled.
+- `pnpm check` (`node tools/check/src/cli.ts && turbo run typecheck lint test --affected`): **9/9 Turbo tasks PASS** (`34.303s`).
+  - Repo checks passed: `layers, imports, determinism, task files, wgsl`.
+  - `@arcward/input`: lint clean (14 files), typecheck clean, **5/5 files, 56/56 tests** (`1000 events` median `0.495 ms`, min `0.460 ms`, max `0.550 ms` vs `2 ms` budget; `gamepad poll, 2 pads: 1.17 us per poll` vs `0.1 ms` budget).
+  - `@arcward/ui`: lint clean (43 files), typecheck clean, **16/16 files, 71/71 tests** (`ui: 0.106 ms per update pass, 0.0070 ms per frame` vs `1 ms/frame` budget).
+  - `@arcward/web`: lint clean (48 files), typecheck clean, isolated **13/13 files, 74/74 tests**, copy-fallback **4/4 files, 27/27 tests**.
+- `pnpm --filter @arcward/web build`: built cleanly in `173ms` (`dist/assets/index-C-SUn2CZ.js` `106.10 kB`, gzip `39.83 kB`).
