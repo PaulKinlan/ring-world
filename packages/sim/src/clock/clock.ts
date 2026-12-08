@@ -14,5 +14,6 @@ export function setTime(clock: Clock, timeS: number): void {
 }
 
 export function advanceClock(clock: Clock, dtS: number): void {
+  if (!Number.isFinite(dtS) || dtS <= 0) return;
   clock.timeS += dtS * clock.scale;
 }

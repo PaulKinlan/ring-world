@@ -1,10 +1,10 @@
 // Performance HUD (08): main-thread frame time graph, per-thread and per-pass bars from
 // obs histograms, click-to-inspect sparkline overlay, 1-click JSON export (#288), tile counters
 // and memory. Hidden until the backquote key.
-import { FRAME_BUDGET_MS, type ObsRecord } from '@arcward/core';
-import { h, setText } from '../../dom.ts';
+import { FRAME_BUDGET_MS, type ObsRecord, type Quality } from '@arcward/core';
+import { h, setAttr, setText } from '../../dom.ts';
 import { formatBytes, formatMs } from '../../format.ts';
-import type { Panel } from '../../types.ts';
+import type { Panel, UiQualityInfo } from '../../types.ts';
 import { FrameRing } from './frames.ts';
 import {
   type BarRow,
@@ -15,10 +15,15 @@ import {
   histKey,
   MetricStore,
 } from './metrics.ts';
+import { formatBackingResolution } from './quality.ts';
 
 /** Frames shown in the graph. */
 export const GRAPH_FRAMES = 120;
 const GRAPH_MAX_MS = 50;
+const QUALITY_TIERS: readonly { readonly id: Quality; readonly label: string }[] = [
+  { id: 'high', label: 'High' },
+  { id: 'low', label: 'Low' },
+];
 
 interface PerfMemory {
   usedJSHeapSize: number;
@@ -372,6 +377,81 @@ const panel: Panel = {
       'Copy JSON',
     );
     const head = h('div', { class: 'aw-hud-head' }, h('h2', {}, 'Performance'), copyBtn);
+
+    let qualityInfo: UiQualityInfo | null = api.getQualityInfo?.() ?? null;
+    let lastResText = '';
+    let lastTier: Quality | null = null;
+    let resBadge: HTMLSpanElement | null = null;
+    const tierButtons: { readonly id: Quality; readonly btn: HTMLButtonElement }[] = [];
+    let qualityRow: HTMLDivElement | null = null;
+
+    const syncQualityDom = () => {
+      if (!resBadge) return;
+      const text = formatBackingResolution(qualityInfo);
+      if (lastResText !== text) {
+        lastResText = text;
+        setText(resBadge, text);
+      }
+      const activeTier = qualityInfo?.quality ?? null;
+      if (lastTier !== activeTier) {
+        lastTier = activeTier;
+        for (const entry of tierButtons) {
+          setAttr(entry.btn, 'aria-pressed', String(activeTier === entry.id));
+        }
+      }
+    };
+
+    if (api.getQualityInfo || api.subscribeQuality || api.setQuality) {
+      resBadge = h('span', {
+        class: 'aw-hud-res',
+        'data-role': 'quality-res',
+        'aria-live': 'off',
+        title: 'Active WebGPU backing framebuffer resolution and quality tier',
+      });
+      const qualityChildren: HTMLElement[] = [resBadge];
+      if (api.setQuality) {
+        const setQuality = api.setQuality;
+        const group = h(
+          'div',
+          { class: 'aw-hud-tier', role: 'group', 'aria-label': 'Render quality' },
+          ...QUALITY_TIERS.map((tier) => {
+            const btn = h(
+              'button',
+              {
+                type: 'button',
+                'data-quality': tier.id,
+                'aria-pressed': 'false',
+                title: `Switch render quality to ${tier.label} (?q=${tier.id})`,
+              },
+              tier.label,
+            );
+            btn.addEventListener('click', () => {
+              btn.blur();
+              const prevTier = qualityInfo?.quality;
+              if (prevTier === tier.id) return;
+              setQuality(tier.id);
+              if (qualityInfo?.quality === prevTier) {
+                qualityInfo = qualityInfo
+                  ? { ...qualityInfo, quality: tier.id }
+                  : { quality: tier.id, width: 0, height: 0, dpr: 1 };
+                syncQualityDom();
+              }
+              toast(`Render quality · ${tier.label}`);
+            });
+            tierButtons.push({ id: tier.id, btn });
+            return btn;
+          }),
+        );
+        qualityChildren.push(group);
+      }
+      qualityRow = h(
+        'div',
+        { class: 'aw-hud-quality', 'data-role': 'quality-bar' },
+        ...qualityChildren,
+      );
+      syncQualityDom();
+    }
+
     const canvas = h('canvas', { 'aria-hidden': 'true' });
     const summary = h('div', { class: 'aw-hud-summary', role: 'status', 'aria-live': 'off' });
     const inspect = h('div', { class: 'aw-hud-inspect', hidden: true });
@@ -392,6 +472,7 @@ const panel: Panel = {
       'div',
       { class: 'aw-hud' },
       head,
+      ...(qualityRow ? [qualityRow] : []),
       canvas,
       summary,
       inspect,
@@ -406,6 +487,12 @@ const panel: Panel = {
     let raf = 0;
     let last = 0;
     let visible = false;
+    let destroyed = false;
+    const unsubQuality = api.subscribeQuality?.((info) => {
+      if (destroyed) return;
+      qualityInfo = info;
+      syncQualityDom();
+    });
     let redraw: ReturnType<typeof setInterval> | undefined;
     let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
     let cssWidth = 0;
@@ -520,15 +607,17 @@ const panel: Panel = {
       );
       try {
         await (api.copyText ? api.copyText(json) : navigator.clipboard.writeText(json));
+        if (destroyed) return;
         copyBox.hidden = true;
         copyBtn.textContent = 'Copied';
         if (copyResetTimer !== undefined) clearTimeout(copyResetTimer);
         copyResetTimer = setTimeout(() => {
-          copyBtn.textContent = 'Copy JSON';
+          if (!destroyed) copyBtn.textContent = 'Copy JSON';
           copyResetTimer = undefined;
         }, 1500);
         toast('Perf JSON copied');
       } catch {
+        if (destroyed) return;
         copyBox.value = json;
         copyBox.hidden = false;
         copyBox.focus();
@@ -558,12 +647,21 @@ const panel: Panel = {
     ro?.observe(canvas);
 
     const tick = (t: number) => {
-      if (last > 0) frames.push(t - last);
+      if (destroyed) return;
+      if (last > 0) {
+        const dt = t - last;
+        if (Number.isFinite(dt) && dt > 0) frames.push(dt);
+      }
       last = t;
       raf = requestAnimationFrame(tick);
     };
     const start = () => {
+      if (destroyed) return;
       visible = true;
+      if (api.getQualityInfo) {
+        qualityInfo = api.getQualityInfo();
+        syncQualityDom();
+      }
       warmCtx();
       if (raf === 0) {
         last = 0;
@@ -592,7 +690,12 @@ const panel: Panel = {
         if (selectedKey !== null && selectedRing) {
           for (let i = 0; i < records.length; i++) {
             const r = records[i];
-            if (r?.k === 'hist' && histKey(r.th, r.n) === selectedKey) {
+            if (
+              r?.k === 'hist' &&
+              histKey(r.th, r.n) === selectedKey &&
+              Number.isFinite(r.p95) &&
+              Number.isFinite(r.p50)
+            ) {
               selectedRing.push(r.p95);
               selectedP50Ms = r.p50;
             }
@@ -642,10 +745,11 @@ const panel: Panel = {
         updateInspectLine();
         ctx2d = drawGraph(canvas, frames, w, hgt, ctx2d, selectedRing, selectedBudgetMs);
         const s = frames.stats();
+        const fpsText = s.mean > 0 ? `${Math.round(1000 / s.mean)} fps` : '— fps';
         const summaryText =
           s.count === 0
             ? 'Main thread: measuring'
-            : `Main thread ${formatMs(s.mean)} avg, ${Math.round(1000 / s.mean)} fps, worst ${formatMs(s.max)}`;
+            : `Main thread ${formatMs(s.mean)} avg, ${fpsText}, worst ${formatMs(s.max)}`;
         if (lastSummaryText !== summaryText) {
           lastSummaryText = summaryText;
           summary.textContent = summaryText;
@@ -664,6 +768,8 @@ const panel: Panel = {
         }
       },
       destroy() {
+        destroyed = true;
+        unsubQuality?.();
         stop();
         if (copyResetTimer !== undefined) {
           clearTimeout(copyResetTimer);
