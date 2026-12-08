@@ -1,7 +1,17 @@
 import type { Seed } from './ids.ts';
 
-export type RingClass = 'great' | 'orbital' | 'small' | 'bishop' | 'tuned';
-export type StarClass = 'yellow' | 'orange' | 'red' | 'white' | 'binary';
+/** The ring classes that ship today. */
+export type KnownRingClass = 'great' | 'orbital' | 'small' | 'bishop' | 'tuned';
+/** The star classes that ship today. */
+export type KnownStarClass = 'yellow' | 'orange' | 'red' | 'white' | 'binary';
+/**
+ * A ring class id: the name of a file in @arcward/content `ring-classes/`. The set is
+ * open (decision 2026-12-08-open-ring-classes): adding a class is adding a file, so code
+ * must not switch on these names. Behaviour comes from the class's data.
+ */
+export type RingClass = KnownRingClass | (string & {});
+/** A star class id: the name of a file in @arcward/content `star-classes/`. Open, like RingClass. */
+export type StarClass = KnownStarClass | (string & {});
 export type LightKind = 'squares' | 'orbital' | 'artificial';
 export type Condition = 'pristine' | 'weathered' | 'failing' | 'wrecked';
 export type Rgb = readonly [number, number, number];
