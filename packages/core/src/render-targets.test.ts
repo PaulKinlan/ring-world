@@ -170,6 +170,9 @@ describe('render targets', () => {
     expect(renderTargetExtent(1081, 0.5)).toBe(541);
     expect(renderTargetExtent(1, 0.5)).toBe(1);
     expect(renderTargetExtent(0, 1)).toBe(1);
+    expect(renderTargetExtent(Number.NaN, 1)).toBe(1);
+    expect(renderTargetExtent(1920, Number.POSITIVE_INFINITY)).toBe(1);
+    expect(renderTargetExtent(1e308, 10)).toBe(1);
   });
 });
 
