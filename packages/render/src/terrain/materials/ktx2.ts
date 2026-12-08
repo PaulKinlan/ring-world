@@ -182,6 +182,9 @@ async function inflateZlib(
   const copy = new Uint8Array(compressed.byteLength);
   copy.set(compressed);
   const writePromise = writer.write(copy).then(() => writer.close());
+  // Attach a no-op rejection handler upfront so malformed zlib streams that reject reader.read()
+  // before `await writePromise` cannot trigger an unhandled rejection.
+  writePromise.catch(() => {});
   const reader = ds.readable.getReader();
   const out = new Uint8Array(expectedBytes);
   let cursor = 0;
@@ -213,6 +216,11 @@ export async function parseKtx2Bc5(bytes: Uint8Array): Promise<ParsedKtx2Bc5> {
       const slice = bytes.subarray(desc.byteOffset, desc.byteOffset + desc.byteLength);
       let data: Uint8Array<ArrayBuffer>;
       if (header.supercompressionScheme === KTX_SS_NONE) {
+        if (slice.byteLength !== desc.uncompressedByteLength) {
+          throw new Error(
+            `parseKtx2Bc5: uncompressed mip length ${slice.byteLength} does not match expected ${desc.uncompressedByteLength} bytes`,
+          );
+        }
         data = new Uint8Array(slice.byteLength);
         data.set(slice);
       } else {

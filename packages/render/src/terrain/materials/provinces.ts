@@ -236,7 +236,7 @@ export function resolveProvinceSurfaceSet(
     return PROVINCE_CACHE.get(styleOrId) ?? DEFAULT_PROVINCE_SET;
   }
   if ('layers' in styleOrId) return styleOrId;
-  return PROVINCE_CACHE.get(styleOrId.id) ?? buildProvinceSurfaceSet(styleOrId);
+  return buildProvinceSurfaceSet(styleOrId);
 }
 
 /** Returns unique surface ids ordered with the province's active slots first for streaming priority. */

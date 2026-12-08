@@ -48,4 +48,24 @@ Adapter: `apple · metal-3` (`headless: true`, `bcSupported: true`, `timestamps:
   - *(Synthetic heightfield note: the wavy foreground escarpment ribbon and regular contour risers shared across all three `*-1km.png` frames come from `previewHeight`'s sine bluff and 38 m `mesaStep` test geometry, not texture tiling.)*
 
 ## Still waiting on (`needs-gpu-check`)
-- Merging `#152` (`render-hifi-integration`) to `main`, adding the single-include wiring of `terrain-material.wgsl` at `@group(3)` (gated on `?flags=surfaces`) inside `terrain.wgsl` / `terrain/pass.ts`, and running the integrated real-GPU terrain pass budget check (`laptop 1.8 ms`, `hero 2.2 ms` on `ref-first-light` and `ref-high-day`).
+- Adding the single-include wiring of `terrain-material.wgsl` at `@group(3)` (gated on `?flags=surfaces`) inside `terrain.wgsl` / `terrain/pass.ts` (outside `#161`'s `owns`, cleanly deferred to the post-Wave-6 bind-group wiring follow-up), and running the integrated real-GPU terrain pass budget check (`laptop 1.8 ms`, `hero 2.2 ms` on `ref-first-light` and `ref-high-day`).
+
+## Round 2 (post-`#152` merge + Copilot review fixes)
+
+Merged `origin/main` `f17123d` (incl. `#152` `render-hifi-integration` `9f7eec7`) cleanly with zero conflicts at `ef29bbd`, then addressed all 6 valid Copilot review threads from `16:04:11Z`:
+1. `ktx2.ts` (`PRRT_kwDOWKvz287BSRyO`): attached an upfront no-op `.catch(() => {})` on `writePromise` while retaining `await writePromise` so malformed zlib payloads rejecting `reader.read()` never emit unhandled rejections.
+2. `ktx2.ts` (`PRRT_kwDOWKvz287BSRzW`): validated `slice.byteLength === desc.uncompressedByteLength` on the `KTX_SS_NONE` path before returning mip data.
+3. `provinces.ts` (`PRRT_kwDOWKvz287BSR0N`): kept `PROVINCE_CACHE` strictly for string id lookups and always built fresh via `buildProvinceSurfaceSet(styleOrId)` when callers supply an explicit `ProvinceStyleData` object so overrides (`paletteOffsets`, etc.) take effect without poisoning the cache.
+4. `terrain-material.wgsl` (`PRRT_kwDOWKvz287BSR0w`): added `surfaceUnrotateNormalRg` applying the exact transpose `(0.8, 0.6; -0.6, 0.8)` of `surfaceRotateUv`'s orthonormal rotation to decoded macro normal XY before blending with the fine normal.
+5. `terrain-material.wgsl` (`PRRT_kwDOWKvz287BSR1L`): tapered the fine-to-macro mix with `fineWeight = surfaceSmooth(0.005, 0.25, fineFade)` (`mix(1.0, macroBlend * 0.72 / 0.68, fineWeight)`) so fine detail hits exact `0` right at the `useFine` cutoff (`fineFade == 0.005`) while retaining the `0.72 / 0.68` anti-tiling ratio whenever `fineFade >= 0.25`.
+6. `terrain-material.wgsl` (`PRRT_kwDOWKvz287BSR1u`): moved `snowMask` calculation before base-layer sampling, skipped base sampling/blending altogether when `snowMask >= 0.995` (sampling snow alone), and capped combined `{s0..s3, snow}` active texture fetches strictly to `<= 2` (laptop) / `<= 4` (hero) by replacing the weakest active base slot's fetch only when `snowMask` exceeds it.
+
+Added Node regression tests in `packages/render/src/terrain/materials/materials.test.ts` for malformed zlib (zero `unhandledRejection`), mismatched `KTX_SS_NONE` length, and explicit `ProvinceStyleData` override resolution.
+
+### Round 2 verification
+- `pnpm exec biome check packages/render/src/terrain/materials/ tools/bench/gpu-checks/render-surface-materials.ts` — PASS (`11` files, `0` errors, `0` warnings).
+- `pnpm --filter @arcward/render typecheck` & `pnpm --filter @arcward/tool-bench typecheck` — PASS.
+- `node tools/check/src/cli.ts` — PASS (`layers, imports, determinism, task files, wgsl`).
+- `pnpm --filter @arcward/render exec vitest run src/terrain/materials.test.ts src/terrain/materials/materials.test.ts` — PASS (**16/16**, `286 ms`).
+- `pnpm --filter @arcward/tool-bench exec vitest run src/discover.test.ts` — PASS (**3/3**, `113 ms`).
+- `pnpm --filter @arcward/render exec vitest run src/terrain/materials/materials.browser.test.ts` (headless Chromium, `apple · metal-3`) — PASS (**2/2**, `324 ms`, `0` errors).

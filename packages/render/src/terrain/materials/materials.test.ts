@@ -16,6 +16,7 @@ import {
   evaluateStrataTint,
   heightBlendWeights,
   isSurfacesEnabled,
+  KTX_SS_NONE,
   KTX_SS_ZLIB,
   ktx2Bc5MipLayout,
   packSurfaceUniforms,
@@ -315,5 +316,83 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(g1).not.toMatch(/@group\(3\)\s+@binding\(/);
     expect(() => terrainMaterialWgsl(-1)).toThrow();
     expect(() => terrainMaterialWgsl(4)).toThrow();
+  });
+
+  it('rejects malformed ZLIB payloads without unhandled rejections and rejects mismatched KTX_SS_NONE lengths', async () => {
+    const sample = new Uint8Array(
+      readFileSync(resolve(surfacesDir, '1k/bc/rock-layered.normal.ktx2')),
+    );
+    const sampleView = new DataView(sample.buffer, sample.byteOffset, sample.byteLength);
+    const sampleDfdOff = sampleView.getUint32(48, true);
+    const sampleDfdLen = sampleView.getUint32(52, true);
+    const dfd = sample.subarray(sampleDfdOff, sampleDfdOff + sampleDfdLen);
+
+    const makeSingleMipKtx2 = (
+      scheme: typeof KTX_SS_NONE | typeof KTX_SS_ZLIB,
+      payload: Uint8Array,
+      uncompressedByteLength: number,
+    ): Uint8Array => {
+      const dfdOffset = 80 + 24;
+      const dataOffset = dfdOffset + dfd.byteLength;
+      const buf = new Uint8Array(dataOffset + payload.byteLength);
+      buf.set([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const view = new DataView(buf.buffer);
+      view.setUint32(12, VK_FORMAT_BC5_UNORM_BLOCK, true);
+      view.setUint32(16, 1, true);
+      view.setUint32(20, 4, true);
+      view.setUint32(24, 4, true);
+      view.setUint32(28, 0, true);
+      view.setUint32(32, 0, true);
+      view.setUint32(36, 1, true);
+      view.setUint32(40, 1, true);
+      view.setUint32(44, scheme, true);
+      view.setUint32(48, dfdOffset, true);
+      view.setUint32(52, dfd.byteLength, true);
+      view.setBigUint64(80, BigInt(dataOffset), true);
+      view.setBigUint64(88, BigInt(payload.byteLength), true);
+      view.setBigUint64(96, BigInt(uncompressedByteLength), true);
+      buf.set(dfd, dfdOffset);
+      buf.set(payload, dataOffset);
+      return buf;
+    };
+
+    const shortRaw = makeSingleMipKtx2(KTX_SS_NONE, new Uint8Array(8), 16);
+    await expect(parseKtx2Bc5(shortRaw)).rejects.toThrow(/does not match expected 16 bytes/);
+
+    const validRaw = makeSingleMipKtx2(KTX_SS_NONE, new Uint8Array(16).fill(7), 16);
+    const parsedRaw = await parseKtx2Bc5(validRaw);
+    expect(parsedRaw.levels[0]?.data.byteLength).toBe(16);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const badZlib = makeSingleMipKtx2(KTX_SS_ZLIB, new Uint8Array([0xff, 0x00, 0xde, 0xad]), 16);
+      await expect(parseKtx2Bc5(badZlib)).rejects.toThrow();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('honors caller overrides when resolving an explicit ProvinceStyleData object while caching string lookups', () => {
+    const base = provinceStyles.find((s) => s.id === 'banded-reach');
+    if (!base) throw new Error('missing banded-reach fixture');
+    const cachedA = resolveProvinceSurfaceSet('banded-reach');
+    const cachedB = resolveProvinceSurfaceSet('banded-reach');
+    expect(cachedA).toBe(cachedB);
+
+    const override = resolveProvinceSurfaceSet({
+      ...base,
+      paletteOffsets: {
+        ...base.paletteOffsets,
+        rock: [0.2, -0.15, 0.25],
+      },
+    });
+    expect(override).not.toBe(cachedA);
+    expect(override.tints[2]).not.toEqual(cachedA.tints[2]);
+    // Must not poison the string-keyed cache.
+    expect(resolveProvinceSurfaceSet('banded-reach')).toBe(cachedA);
   });
 });
