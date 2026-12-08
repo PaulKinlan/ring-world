@@ -42,13 +42,22 @@ export function effectiveDpr(rawDpr: number | undefined, quality: Quality): numb
   return Math.min(raw, cap);
 }
 
+/** Maximum physical-pixel disagreement allowed between `devicePixelContentBoxSize` and `css * rawDpr`. */
+const DEVICE_BOX_TOLERANCE_PX = 2;
+
 /**
  * Computes CSS-equivalent `{ width, height }` and capped `dpr` for `MainToRender['resize']`
  * (`Renderer.resize` multiplies `width * dpr` and `height * dpr` to size the drawing buffer).
  *
- * When `deviceBox` (`devicePixelContentBoxSize`, physical pixels at `rawDpr`) is supplied,
+ * When `deviceBox` (`devicePixelContentBoxSize`, physical pixels at `rawDpr`) agrees with
+ * `cssWidth * rawDpr` and `cssHeight * rawDpr` within sub-pixel snapping tolerance (<= 2 px),
  * dividing by `rawDpr` keeps uncapped displays pixel-exact (`Math.round((box / raw) * raw) === box`)
  * while capped displays scale proportionally (`Math.round((box / raw) * dpr)`).
+ *
+ * When `deviceBox` disagrees with `css * rawDpr` (e.g. Chromium DevTools or Playwright CDP
+ * device emulation reporting a 1x host pixel box alongside an emulated `devicePixelRatio` of 2 or 3),
+ * falls back to `{ width: cssWidth, height: cssHeight, dpr }` so the backing canvas never shrinks
+ * below 1x CSS pixels (#243).
  */
 export function scaledCanvasSize(
   cssWidth: number,
@@ -59,7 +68,11 @@ export function scaledCanvasSize(
 ): { width: number; height: number; dpr: number } {
   const raw = normaliseDpr(rawDpr);
   const dpr = effectiveDpr(raw, quality);
-  if (deviceBox) {
+  if (
+    deviceBox &&
+    Math.abs(deviceBox.inlineSize - cssWidth * raw) <= DEVICE_BOX_TOLERANCE_PX &&
+    Math.abs(deviceBox.blockSize - cssHeight * raw) <= DEVICE_BOX_TOLERANCE_PX
+  ) {
     return {
       width: deviceBox.inlineSize / raw,
       height: deviceBox.blockSize / raw,
