@@ -38,8 +38,17 @@ describe('wgsl portability and binding checks', () => {
     const ok = '@group(0) @binding(0) var<uniform> frame: FrameUniforms;';
     expect(lintWgslSource(ok, 'ok.wgsl')).toEqual([]);
 
+    const okSuffixed = '@group(0u) @binding(0i) var <uniform> frame: FrameUniforms;';
+    expect(lintWgslSource(okSuffixed, 'ok.wgsl')).toEqual([]);
+
     const badBinding = '@group(0) @binding(2) var<uniform> frame: FrameUniforms;';
     expect(lintWgslSource(badBinding, 'bad.wgsl')[0]).toContain('@group(0) @binding(0)');
+
+    const badSpacedVar = '@group(0) @binding(2) var <uniform> frame: FrameUniforms;';
+    expect(lintWgslSource(badSpacedVar, 'bad.wgsl')[0]).toContain('@group(0) @binding(0)');
+
+    const badSuffixedGroup = '@group(1u) @binding(0u) var<uniform> frame: FrameUniforms;';
+    expect(lintWgslSource(badSuffixedGroup, 'bad.wgsl')[0]).toContain('@group(0) @binding(0)');
 
     const badGroup = '@binding(0) @group(1) var<uniform> frame: FrameUniforms;';
     expect(lintWgslSource(badGroup, 'bad.wgsl')[0]).toContain('@group(0) @binding(0)');
@@ -58,6 +67,15 @@ fn evalLight(light: array<vec4<f32>, 4>, s: f32) -> f32 {
     const fnErrs = lintWgslSource(badFn, 'bad.wgsl');
     expect(fnErrs).toHaveLength(1);
     expect(fnErrs[0]).toContain("fn 'evalLight' takes fixed-size array<...> by value");
+
+    // Pointer parameters to arrays (`ptr<function, array<...>>`) are NOT passed by value.
+    const ptrFn = `
+fn sumPtr(xs: ptr<function, array<f32, 4>>, bias: f32) -> f32 {
+  let a = (*xs)[0];
+  return a + bias;
+}
+`;
+    expect(lintWgslSource(ptrFn, 'ok.wgsl')).toEqual([]);
 
     // Trivial single-return forwarding wrapper (like legacy lightSampleAt) is permitted.
     const wrapper = `

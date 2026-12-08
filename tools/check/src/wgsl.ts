@@ -227,23 +227,68 @@ export function extractInlineWgsl(tsSource: string): { code: string; startLine: 
   return out;
 }
 
+/** Parses a WGSL integer literal (decimal or 0x hex with optional i/u suffix) into a number. */
+function parseWgslInt(raw: string | undefined): number {
+  if (!raw) return Number.NaN;
+  return Number(raw.trim().replace(/[iu]$/i, ''));
+}
+
+/** Splits a WGSL parameter list by top-level commas, respecting nested `<...>` and `(...)`. */
+function splitTopLevelParams(params: string): string[] {
+  const out: string[] = [];
+  let angle = 0;
+  let paren = 0;
+  let start = 0;
+  for (let i = 0; i < params.length; i++) {
+    const c = params[i];
+    if (c === '<') angle++;
+    else if (c === '>' && angle > 0) angle--;
+    else if (c === '(') paren++;
+    else if (c === ')' && paren > 0) paren--;
+    else if (c === ',' && angle === 0 && paren === 0) {
+      out.push(params.slice(start, i));
+      start = i + 1;
+    }
+  }
+  const tail = params.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+/** Returns true if any function parameter has a top-level `array<...>` type passed by value. */
+function hasByValueArrayParam(params: string): boolean {
+  for (const param of splitTopLevelParams(params)) {
+    const colon = param.indexOf(':');
+    if (colon < 0) continue;
+    const typeExpr = param.slice(colon + 1).trim();
+    if (/^array\s*</.test(typeExpr)) return true;
+  }
+  return false;
+}
+
 /** Checks a single WGSL source string for portability and binding-contract issues. */
 export function lintWgslSource(code: string, fileLabel: string, lineOffset = 0): string[] {
   const errors: string[] = [];
   const stripped = stripWgslComments(code);
 
   // Rule 1: Every `FrameUniforms` variable binding must be `@group(0) @binding(0) var<uniform>`.
-  const frameBindRe =
-    /(@group\s*\(\s*(\d+)\s*\)\s*@binding\s*\(\s*(\d+)\s*\)|@binding\s*\(\s*(\d+)\s*\)\s*@group\s*\(\s*(\d+)\s*\))\s*var(?:<([^>]+)>)?\s+[A-Za-z_]\w*\s*:\s*FrameUniforms\b/g;
+  // Supports optional whitespace before `<uniform>` and WGSL integer suffixes (e.g. `0u`, `0i`, `0x0u`).
+  const intLit = '(?:0[xX][0-9a-fA-F]+|\\d+)[iuIU]?';
+  const frameBindRe = new RegExp(
+    `(@group\\s*\\(\\s*(${intLit})\\s*\\)\\s*@binding\\s*\\(\\s*(${intLit})\\s*\\)|@binding\\s*\\(\\s*(${intLit})\\s*\\)\\s*@group\\s*\\(\\s*(${intLit})\\s*\\))\\s*var\\s*(?:<([^>]+)>)?\\s+[A-Za-z_]\\w*\\s*:\\s*FrameUniforms\\b`,
+    'g',
+  );
   let fb: RegExpExecArray | null = frameBindRe.exec(stripped);
   while (fb !== null) {
-    const group = fb[2] ?? fb[5];
-    const binding = fb[3] ?? fb[4];
+    const groupRaw = fb[2] ?? fb[5];
+    const bindingRaw = fb[3] ?? fb[4];
+    const group = parseWgslInt(groupRaw);
+    const binding = parseWgslInt(bindingRaw);
     const addrSpace = (fb[6] ?? '').trim();
-    if (group !== '0' || binding !== '0' || addrSpace !== 'uniform') {
+    if (group !== 0 || binding !== 0 || addrSpace !== 'uniform') {
       const ln = lineOffset + lineAt(stripped, fb.index);
       errors.push(
-        `${fileLabel}:${ln}: FrameUniforms must be bound at @group(0) @binding(0) var<uniform> (found @group(${group}) @binding(${binding}) var<${addrSpace}>)`,
+        `${fileLabel}:${ln}: FrameUniforms must be bound at @group(0) @binding(0) var<uniform> (found @group(${groupRaw}) @binding(${bindingRaw}) var<${addrSpace}>)`,
       );
     }
     fb = frameBindRe.exec(stripped);
@@ -251,13 +296,14 @@ export function lintWgslSource(code: string, fileLabel: string, lineOffset = 0):
 
   // Rule 2: Apple Metal 3 MTLCompiler crash guard (#165) — disallow passing fixed-size `array<...>`
   // by value into WGSL helper functions (except single-statement forwarding wrappers such as
-  // legacy `lightSampleAt`, or lines annotated with `// wgsl-allow: array-by-value`).
+  // legacy `lightSampleAt`, pointer parameters like `ptr<function, array<...>>`, or lines
+  // annotated with `// wgsl-allow: array-by-value`).
   const fnRe = /\bfn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)/g;
   let fn: RegExpExecArray | null = fnRe.exec(stripped);
   while (fn !== null) {
     const fnName = fn[1] ?? '';
     const params = fn[2] ?? '';
-    if (/\barray\s*</.test(params)) {
+    if (hasByValueArrayParam(params)) {
       const lineIdx = lineAt(stripped, fn.index);
       const rawLine = code.split('\n')[lineIdx - 1] ?? '';
       const prevLine = code.split('\n')[lineIdx - 2] ?? '';
