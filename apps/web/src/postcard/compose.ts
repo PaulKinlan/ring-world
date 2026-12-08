@@ -1,0 +1,254 @@
+// Pure caption/filename formatting and 2D canvas compositor for one-click postcard exports (#251).
+// Formatting helpers are zero-DOM so they execute and are tested directly under Node.
+import { formatAddress } from '@arcward/address';
+import type { RingClass, WorldAddress } from '@arcward/core';
+
+/** Maximum output width or height (px) when scaling exports to prevent canvas allocation OOM. */
+export const MAX_POSTCARD_DIM_PX = 4096;
+
+const MAX_DISPLAY_URL_CHARS = 96;
+
+const RING_CLASS_LABELS: Record<RingClass, string> = {
+  great: 'Great Ring',
+  tuned: 'Tuned Ring',
+  small: 'Small Ring',
+  orbital: 'Orbital Ring',
+  bishop: 'Bishop Ring',
+};
+
+export interface PostcardCaptionInput {
+  readonly address: WorldAddress;
+  readonly ringClass?: RingClass | string;
+  readonly dayFraction?: number;
+  readonly origin: string;
+}
+
+export interface PostcardCaption {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly fullUrl: string;
+  readonly displayUrl: string;
+  readonly clock: string;
+  readonly line: string;
+}
+
+export interface PostcardSize {
+  readonly width: number;
+  readonly height: number;
+  readonly appliedScale: number;
+}
+
+export interface ComposePostcardOptions {
+  /** Requested scale multiplier (`1` = native canvas pixels, `2` = 2× export capped at 4096 px). */
+  readonly scale?: 1 | 2;
+  /** Optional caption stamped onto a subtle dark gradient bar along the bottom edge. */
+  readonly caption?: PostcardCaption | null;
+}
+
+/** Formats a ring day fraction in `[0, 1)` as `HH:MM` (wrapping out-of-range values cleanly). */
+export function formatPostcardClock(dayFraction: number | undefined): string {
+  if (dayFraction === undefined || !Number.isFinite(dayFraction)) return '';
+  const wrapped = ((dayFraction % 1) + 1) % 1;
+  const totalMinutes = Math.floor(wrapped * 24 * 60) % (24 * 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+/** Human-readable ring class label matching Arcward's ring presets. */
+export function formatRingClassLabel(ringClass: RingClass | string | undefined): string {
+  if (!ringClass) return '';
+  const trimmed = ringClass.trim();
+  if (!trimmed) return '';
+  const known = RING_CLASS_LABELS[trimmed as RingClass];
+  if (known) return known;
+  const titled = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return titled.endsWith('Ring') ? titled : `${titled} Ring`;
+}
+
+/** Builds the canonical full share URL and a compact protocol-free caption display link. */
+export function formatPostcardUrl(
+  address: WorldAddress,
+  origin: string,
+): { fullUrl: string; displayUrl: string } {
+  const path = formatAddress(address);
+  const fullUrl = new URL(path, origin).href;
+  const stripped = fullUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  const displayUrl =
+    stripped.length > MAX_DISPLAY_URL_CHARS
+      ? `${stripped.slice(0, MAX_DISPLAY_URL_CHARS - 1)}…`
+      : stripped;
+  return { fullUrl, displayUrl };
+}
+
+/** Builds structured and single-line postcard metadata for the active world address. */
+export function formatPostcardCaption(input: PostcardCaptionInput): PostcardCaption {
+  const title = input.address.ring.trim() || 'arcward';
+  const classLabel = formatRingClassLabel(input.ringClass);
+  const sector = input.address.sector?.trim() ?? '';
+  const clock = formatPostcardClock(input.dayFraction ?? input.address.t);
+  const { fullUrl, displayUrl } = formatPostcardUrl(input.address, input.origin);
+  const metaParts = [classLabel, sector, clock].filter((part) => part.length > 0);
+  const subtitle = metaParts.join(' · ');
+  const line = [title, ...metaParts, displayUrl].filter((part) => part.length > 0).join(' · ');
+  return { title, subtitle, fullUrl, displayUrl, clock, line };
+}
+
+/** Produces a filesystem-safe download filename such as `arcward-amber-hollow-12-14.png`. */
+export function postcardFilename(ringName: string, clock: string): string {
+  const slug = ringName
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-|-$/g, '');
+  const safeRing = slug || 'ring';
+  const safeClock = clock.replace(/[^0-9]/g, '');
+  if (safeClock.length === 4) {
+    return `arcward-${safeRing}-${safeClock.slice(0, 2)}-${safeClock.slice(2, 4)}.png`;
+  }
+  return `arcward-${safeRing}.png`;
+}
+
+/** Computes output dimensions for a requested integer scale capped at `maxDimPx`. */
+export function computePostcardSize(
+  sourceWidth: number,
+  sourceHeight: number,
+  requestedScale: number = 1,
+  maxDimPx: number = MAX_POSTCARD_DIM_PX,
+): PostcardSize {
+  if (!(sourceWidth > 0 && sourceHeight > 0)) {
+    throw new RangeError(
+      `postcard source dimensions must be positive (${sourceWidth}×${sourceHeight})`,
+    );
+  }
+  const safeScale = requestedScale > 0 && Number.isFinite(requestedScale) ? requestedScale : 1;
+  const maxSource = Math.max(sourceWidth, sourceHeight);
+  const clampedScale = Math.min(safeScale, maxDimPx / maxSource);
+  const width = Math.max(1, Math.round(sourceWidth * clampedScale));
+  const height = Math.max(1, Math.round(sourceHeight * clampedScale));
+  return { width, height, appliedScale: clampedScale };
+}
+
+function fitTextEnd(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (maxWidth <= 0 || !text) return '';
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? `${text.slice(0, lo)}…` : '';
+}
+
+function drawCaptionStamp(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  caption: PostcardCaption,
+): void {
+  const unit = Math.max(11, Math.min(28, Math.round(Math.min(width, height) * 0.022)));
+  const padX = Math.round(unit * 1.65);
+  const padBottom = Math.round(unit * 1.25);
+  const scrimHeight = Math.round(Math.max(unit * 6.2, height * 0.16));
+  const scrimTop = height - scrimHeight;
+
+  const grad = ctx.createLinearGradient(0, scrimTop, 0, height);
+  grad.addColorStop(0, 'rgba(7, 10, 16, 0)');
+  grad.addColorStop(0.55, 'rgba(7, 10, 16, 0.36)');
+  grad.addColorStop(1, 'rgba(7, 10, 16, 0.78)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, scrimTop, width, scrimHeight);
+
+  const innerW = Math.max(0, width - padX * 2);
+  if (innerW < unit * 4) return;
+
+  const ruleY = Math.round(height - padBottom - unit * 2.55) + 0.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = Math.max(1, Math.round(unit / 14));
+  ctx.beginPath();
+  ctx.moveTo(padX, ruleY);
+  ctx.lineTo(width - padX, ruleY);
+  ctx.stroke();
+
+  // Warm amber accent notch tying the stamp to Arcward's overlay accent palette.
+  ctx.fillStyle = 'rgba(232, 184, 109, 0.92)';
+  ctx.fillRect(padX, ruleY - ctx.lineWidth, Math.round(unit * 1.8), ctx.lineWidth * 2);
+
+  ctx.textBaseline = 'alphabetic';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = Math.round(unit * 0.35);
+
+  const linkFontSize = Math.max(10, Math.round(unit * 0.78));
+  const linkFont = `500 ${linkFontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+  ctx.font = linkFont;
+  const maxLinkW = width >= 640 ? innerW * 0.44 : 0;
+  const fittedLink = maxLinkW > 0 ? fitTextEnd(ctx, caption.displayUrl, maxLinkW) : '';
+  const linkW = fittedLink ? ctx.measureText(fittedLink).width : 0;
+  const leftMaxW = fittedLink ? Math.max(unit * 4, innerW - linkW - unit * 1.4) : innerW;
+
+  const titleFontSize = Math.round(unit * 1.18);
+  const subFontSize = Math.max(10, Math.round(unit * 0.82));
+  const baselineSub = height - padBottom;
+  const baselineTitle = caption.subtitle ? baselineSub - Math.round(unit * 1.12) : baselineSub;
+
+  ctx.font = `600 ${titleFontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.fillStyle = 'rgba(246, 248, 252, 0.96)';
+  ctx.textAlign = 'left';
+  ctx.fillText(fitTextEnd(ctx, caption.title, leftMaxW), padX, baselineTitle);
+
+  if (caption.subtitle) {
+    ctx.font = `400 ${subFontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillStyle = 'rgba(214, 222, 236, 0.84)';
+    ctx.fillText(fitTextEnd(ctx, caption.subtitle, leftMaxW), padX, baselineSub);
+  }
+
+  if (fittedLink) {
+    ctx.font = linkFont;
+    ctx.fillStyle = 'rgba(214, 222, 236, 0.78)';
+    ctx.textAlign = 'right';
+    ctx.fillText(fittedLink, width - padX, baselineSub);
+  }
+
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+}
+
+/**
+ * Composites a clean captured frame with optional scaling and atmospheric address stamp into a
+ * lossless PNG `Blob`.
+ */
+export async function composePostcardBlob(
+  source: CanvasImageSource,
+  sourceWidth: number,
+  sourceHeight: number,
+  options: ComposePostcardOptions = {},
+): Promise<{ blob: Blob; width: number; height: number }> {
+  const { width, height } = computePostcardSize(sourceWidth, sourceHeight, options.scale ?? 1);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D canvas context unavailable for postcard export');
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, width, height);
+
+  if (options.caption) {
+    drawCaptionStamp(ctx, width, height, options.caption);
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((out) => {
+      if (out) resolve(out);
+      else reject(new Error('Failed to encode postcard PNG'));
+    }, 'image/png');
+  });
+
+  // Release backing store eagerly on repeated exports.
+  canvas.width = 0;
+  canvas.height = 0;
+  return { blob, width, height };
+}
