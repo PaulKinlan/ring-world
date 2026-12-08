@@ -1,0 +1,415 @@
+{
+  "gen": "1-dev",
+  "presets": {
+    "bishop": [
+      {
+        "key": "0/0/0",
+        "fingerprint": "cc644ba0412123bb"
+      },
+      {
+        "key": "1/49151/-1644",
+        "fingerprint": "9809fabb1bd96653"
+      },
+      {
+        "key": "2/10563/937",
+        "fingerprint": "626770a5b5d1b619"
+      },
+      {
+        "key": "3/1705/-468",
+        "fingerprint": "d7da7b2d9f0eb0d5"
+      },
+      {
+        "key": "4/5461/-16",
+        "fingerprint": "05d80c980aa91143"
+      },
+      {
+        "key": "5/2127/-8",
+        "fingerprint": "16f1dc8f2e0aa926"
+      },
+      {
+        "key": "6/1527/46",
+        "fingerprint": "f4f6f0197307c737"
+      },
+      {
+        "key": "7/707/23",
+        "fingerprint": "0825cdf7528ca8dc"
+      },
+      {
+        "key": "8/176/13",
+        "fingerprint": "92e35cba3ae2241a"
+      },
+      {
+        "key": "9/42/1",
+        "fingerprint": "26afdac487d60730"
+      },
+      {
+        "key": "10/70/3",
+        "fingerprint": "0f107272f84fb825"
+      },
+      {
+        "key": "11/17/-1",
+        "fingerprint": "96049aade23f3e25"
+      },
+      {
+        "key": "12/18/0",
+        "fingerprint": "6dde0aea9ed034a9"
+      },
+      {
+        "key": "0/98303/-918",
+        "fingerprint": "ba87c3fcfc037656"
+      },
+      {
+        "key": "0/49152/-392",
+        "fingerprint": "cc6fb84307281f11"
+      },
+      {
+        "key": "2/6793/-586",
+        "fingerprint": "7a8aeef07132842a"
+      },
+      {
+        "key": "4/6037/146",
+        "fingerprint": "d43ede76256379b4"
+      },
+      {
+        "key": "6/954/-31",
+        "fingerprint": "3bbd781f49a476ad"
+      },
+      {
+        "key": "8/87/-4",
+        "fingerprint": "d0d7208aa8f33b2b"
+      },
+      {
+        "key": "12/17/0",
+        "fingerprint": "1eef50d215d0a792"
+      }
+    ],
+    "great": [
+      {
+        "key": "0/0/0",
+        "fingerprint": "140350c5d714e874"
+      },
+      {
+        "key": "1/7510370303/-5585662",
+        "fingerprint": "abdbcad7ebbca8f0"
+      },
+      {
+        "key": "2/3547585068/3000000",
+        "fingerprint": "726de8eaece649c2"
+      },
+      {
+        "key": "3/195801378/-1500000",
+        "fingerprint": "24e418df3f213f67"
+      },
+      {
+        "key": "4/268436561/-698354",
+        "fingerprint": "2279af1ff3d9233a"
+      },
+      {
+        "key": "5/11326557/266071",
+        "fingerprint": "8d08494806f3ddce"
+      },
+      {
+        "key": "6/6412518/19322",
+        "fingerprint": "d8fd3bf17d61f167"
+      },
+      {
+        "key": "7/83287753/-51764",
+        "fingerprint": "529444f5dbf8e698"
+      },
+      {
+        "key": "8/49167057/-22003",
+        "fingerprint": "8196a51bb5444dab"
+      },
+      {
+        "key": "9/7389430/-11900",
+        "fingerprint": "d19c12e3b9482f23"
+      },
+      {
+        "key": "10/12689760/-1209",
+        "fingerprint": "feb2c6f92a401f03"
+      },
+      {
+        "key": "11/3566523/-3902",
+        "fingerprint": "4e3c05ba553663ff"
+      },
+      {
+        "key": "12/3159931/655",
+        "fingerprint": "24c65cd4d4aa141d"
+      },
+      {
+        "key": "0/15020740607/-10945687",
+        "fingerprint": "e35299f8d9eeadc5"
+      },
+      {
+        "key": "0/7510370304/1509399",
+        "fingerprint": "02de78dc00aa6c5b"
+      },
+      {
+        "key": "2/2671221882/-2172476",
+        "fingerprint": "edc0915e691193b0"
+      },
+      {
+        "key": "4/84535864/672346",
+        "fingerprint": "62176f328e8b6c22"
+      },
+      {
+        "key": "6/132108149/8676",
+        "fingerprint": "645877185b884839"
+      },
+      {
+        "key": "8/30356664/-38939",
+        "fingerprint": "281a8302b27d0552"
+      },
+      {
+        "key": "12/3285794/2929",
+        "fingerprint": "c78dfa1d0ea78fc7"
+      }
+    ],
+    "orbital": [
+      {
+        "key": "0/0/0",
+        "fingerprint": "f7b3bde0f41ef3dd"
+      },
+      {
+        "key": "1/91301887/-5518",
+        "fingerprint": "73809a3ec4421fc0"
+      },
+      {
+        "key": "2/8296676/11250",
+        "fingerprint": "a487c48dec1a007c"
+      },
+      {
+        "key": "3/4163623/-5625",
+        "fingerprint": "c24200f82d0eeb88"
+      },
+      {
+        "key": "4/9205607/2583",
+        "fingerprint": "0b7e9b5b79c14fb2"
+      },
+      {
+        "key": "5/2617623/-489",
+        "fingerprint": "6a4b16c187cff8a9"
+      },
+      {
+        "key": "6/1356136/-535",
+        "fingerprint": "ea16ad9ec06c13a0"
+      },
+      {
+        "key": "7/702009/61",
+        "fingerprint": "40876798b8516413"
+      },
+      {
+        "key": "8/463783/-174",
+        "fingerprint": "a4b9ce62dd356a8b"
+      },
+      {
+        "key": "9/115951/55",
+        "fingerprint": "7adafc8bec4eabe4"
+      },
+      {
+        "key": "10/128849/12",
+        "fingerprint": "f2ed8b639b39ff96"
+      },
+      {
+        "key": "11/25019/2",
+        "fingerprint": "48f982178c50283f"
+      },
+      {
+        "key": "12/1502/4",
+        "fingerprint": "19798aed33026be8"
+      },
+      {
+        "key": "0/182603775/27580",
+        "fingerprint": "91c85a97e315ad9b"
+      },
+      {
+        "key": "0/91301888/-29815",
+        "fingerprint": "9534dd9554ee930a"
+      },
+      {
+        "key": "2/24956526/-6228",
+        "fingerprint": "a4883e473483706d"
+      },
+      {
+        "key": "4/9768889/-727",
+        "fingerprint": "978013ea49decac2"
+      },
+      {
+        "key": "6/2260139/-325",
+        "fingerprint": "b80a5a6bfbef9d2a"
+      },
+      {
+        "key": "8/624890/6",
+        "fingerprint": "fceddd3c3cf2e4c3"
+      },
+      {
+        "key": "12/3434/10",
+        "fingerprint": "bc311d1391324408"
+      }
+    ],
+    "small": [
+      {
+        "key": "0/0/0",
+        "fingerprint": "683220fa973b29ae"
+      },
+      {
+        "key": "1/245759/1021",
+        "fingerprint": "8b34546505b22340"
+      },
+      {
+        "key": "2/7970/600",
+        "fingerprint": "29de20cf58584a27"
+      },
+      {
+        "key": "3/48869/-300",
+        "fingerprint": "481abe797f4d9a6a"
+      },
+      {
+        "key": "4/16926/-83",
+        "fingerprint": "c8bf7a289c9d4625"
+      },
+      {
+        "key": "5/4523/27",
+        "fingerprint": "fbd8931c981fd497"
+      },
+      {
+        "key": "6/6179/10",
+        "fingerprint": "e505928a96a66770"
+      },
+      {
+        "key": "7/728/-8",
+        "fingerprint": "8cd6e77832cc3b52"
+      },
+      {
+        "key": "8/532/9",
+        "fingerprint": "004d3319307941f6"
+      },
+      {
+        "key": "9/660/-3",
+        "fingerprint": "daf278a4c1dabb98"
+      },
+      {
+        "key": "10/361/1",
+        "fingerprint": "6527e0df629ba60a"
+      },
+      {
+        "key": "11/119/1",
+        "fingerprint": "6452d8658dd792f5"
+      },
+      {
+        "key": "12/14/0",
+        "fingerprint": "831e7f947750a1d3"
+      },
+      {
+        "key": "0/491519/-1146",
+        "fingerprint": "c28575f1a03b13db"
+      },
+      {
+        "key": "0/245760/1841",
+        "fingerprint": "a9e6a86cc4a7e659"
+      },
+      {
+        "key": "2/107945/-301",
+        "fingerprint": "acfd9c37fd9de18c"
+      },
+      {
+        "key": "4/10019/-106",
+        "fingerprint": "be023a0a9c76d19e"
+      },
+      {
+        "key": "6/5168/13",
+        "fingerprint": "94f30d9d47f2c4be"
+      },
+      {
+        "key": "8/202/-9",
+        "fingerprint": "80529809034a0355"
+      },
+      {
+        "key": "12/17/0",
+        "fingerprint": "c48199097e0b04ad"
+      }
+    ],
+    "tuned": [
+      {
+        "key": "0/0/0",
+        "fingerprint": "e80fda688c601a39"
+      },
+      {
+        "key": "1/4909055/11603",
+        "fingerprint": "8edf94c157382231"
+      },
+      {
+        "key": "2/1744285/37500",
+        "fingerprint": "10b4abd02b8a5888"
+      },
+      {
+        "key": "3/144904/-18750",
+        "fingerprint": "d6ea21a27280ff19"
+      },
+      {
+        "key": "4/550814/894",
+        "fingerprint": "f6bfd0d2b32a9e44"
+      },
+      {
+        "key": "5/123473/-321",
+        "fingerprint": "68e79336a94bc957"
+      },
+      {
+        "key": "6/38103/-197",
+        "fingerprint": "09758ffd808c0bb0"
+      },
+      {
+        "key": "7/55176/81",
+        "fingerprint": "e70f5151661f6c41"
+      },
+      {
+        "key": "8/30504/398",
+        "fingerprint": "28c6c036bd8603aa"
+      },
+      {
+        "key": "9/5250/147",
+        "fingerprint": "e4d01ddc4676b0d4"
+      },
+      {
+        "key": "10/6364/-23",
+        "fingerprint": "f7a7ea7de84d73fb"
+      },
+      {
+        "key": "11/1458/45",
+        "fingerprint": "b5508738a5791aee"
+      },
+      {
+        "key": "12/368/1",
+        "fingerprint": "da341abe1d86a179"
+      },
+      {
+        "key": "0/9818111/27098",
+        "fingerprint": "3d4fdbf9a33e5dfb"
+      },
+      {
+        "key": "0/4909056/-74421",
+        "fingerprint": "dc117a6d368891c6"
+      },
+      {
+        "key": "2/725893/-21978",
+        "fingerprint": "56d44d26e8bc0294"
+      },
+      {
+        "key": "4/494773/-3284",
+        "fingerprint": "b05da383173abf25"
+      },
+      {
+        "key": "6/84117/-1707",
+        "fingerprint": "39839a3768d44eba"
+      },
+      {
+        "key": "8/22405/-348",
+        "fingerprint": "33b26af1a071409b"
+      },
+      {
+        "key": "12/451/36",
+        "fingerprint": "97eef899a280b6a7"
+      }
+    ]
+  }
+}

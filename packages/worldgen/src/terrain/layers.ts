@@ -1,0 +1,294 @@
+// Pure deterministic world function: layers 1..4 of M1 (plan section 7, design 03).
+// Only exact arithmetic and @arcward/detmath: no Math.sin/cos/exp/log/pow/atan2 or **.
+import {
+  type CoarseSample,
+  floorMod,
+  type MaterialId,
+  TILE_BASE_M,
+  TILE_LEVELS,
+} from '@arcward/core';
+import { clamp, dsin, smoothstep } from '@arcward/detmath';
+import { fbm2, ridged2 } from '@arcward/noise';
+import {
+  BUILDER_HEIGHT_SCALE_M,
+  createProvinceBlend,
+  evalBuilderRaw,
+  LOCAL_CELL0_M,
+  LOCAL_GAIN,
+  LOCAL_TILES_PER_CELL0,
+  type ProvinceStyleEntry,
+  type RingContext,
+  sampleProvinceInto,
+  TERRACE_STRENGTH,
+  TERRAIN_OCTAVES,
+} from '../context/ring-context.ts';
+
+const TWO_PI = 2 * Math.PI;
+const INV_TWO_PI = 1 / TWO_PI;
+const INV_TILE_BASE = 1 / TILE_BASE_M; // 2^-6, exact
+const INV_LOCAL_TILES = 1 / LOCAL_TILES_PER_CELL0; // 2^-6, exact
+const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M; // 2^-12, exact
+
+const RIM_START = 0.78;
+const RIM_BASE_HEIGHT_M = 2600;
+const RIM_MOD_HEIGHT_M = 600;
+
+// Precomputed total weight sum of all TERRAIN_OCTAVES octaves (exact arithmetic, no Math.pow).
+const TOTAL_OCTAVE_NORM = (() => {
+  let norm = 0;
+  let amp = 1;
+  for (let i = 0; i < TERRAIN_OCTAVES; i++) {
+    norm += amp;
+    amp *= LOCAL_GAIN;
+  }
+  return norm;
+})();
+
+// Module-level transient scratch for allocation-free per-sample province blending.
+const scratchBlend = createProvinceBlend();
+
+/** Number of local terrain octaves evaluated for a tile of `level` (0..12: 12 down to 0). */
+export function octavesForLevel(level: number): number {
+  const o = TERRAIN_OCTAVES - Math.floor(level);
+  if (o < 0) return 0;
+  if (o > TERRAIN_OCTAVES) return TERRAIN_OCTAVES;
+  return o;
+}
+
+/**
+ * Exact upper bound on the height difference between `coarseLevel` and `fineLevel`
+ * (default 0, full detail) from the omitted local terrain octaves, in metres.
+ */
+export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLevel = 0): number {
+  const start = octavesForLevel(coarseLevel);
+  const end = octavesForLevel(fineLevel);
+  if (end <= start) return 0;
+  let amp = 1;
+  for (let i = 0; i < start; i++) amp *= LOCAL_GAIN;
+  let omitted = 0;
+  for (let i = start; i < end; i++) {
+    omitted += amp;
+    amp *= LOCAL_GAIN;
+  }
+  const terraceMargin = start === 0 ? ctx.maxTerraceDisplacementM : 0;
+  return ctx.maxProvinceAmplitudeM * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin;
+}
+
+/** Layer 3: rising spill mountains of returned sediment near the rim walls (|uNorm| -> 1). */
+export function evalRimHeight(uAbs: number, builderRaw: number): number {
+  if (uAbs <= RIM_START) return 0;
+  const rimT = smoothstep(RIM_START, 1.0, uAbs);
+  const clamped = clamp(builderRaw, -1, 1);
+  return rimT * rimT * (RIM_BASE_HEIGHT_M + RIM_MOD_HEIGHT_M * clamped);
+}
+
+/** Classify M1 surface material from height (m), rise/run slope, and |uNorm| in [0, 1]. */
+export function classifyMaterial(
+  ctx: RingContext,
+  heightM: number,
+  slope: number,
+  uAbs: number,
+): MaterialId {
+  const ids = ctx.materialIds;
+  if (heightM <= ctx.waterLevelM) return ids.water;
+  if (ctx.foundationBandM > 0 && heightM <= ctx.foundationBandM && (slope < 0.05 || slope > 1.4)) {
+    return ids.foundation;
+  }
+  // Colder near the rim walls (design 03): snowline descends toward ±W/2.
+  const snowLineM = 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
+  if (heightM >= snowLineM && slope < 1.15) return ids.snow;
+  if (slope >= 0.55 || heightM >= 700) return ids.rock;
+  if (heightM <= 18 && slope < 0.35) return ids.sand;
+  return ids.grass;
+}
+
+/**
+ * Evaluate ground elevation in metres at an already-normalised coordinate
+ * (`ts0` integer in `[0, tilesAround0)`, `s` in `[0, 64)`), stopping local terrain at
+ * `octaveEnd` octaves (`1..TERRAIN_OCTAVES`). Allocates nothing.
+ */
+export function evalHeightNormalised(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  octaveEnd: number,
+): number {
+  const tilePosS = ts0 + s * INV_TILE_BASE;
+  let sNorm = tilePosS * ctx.invTilesAround0;
+  if (sNorm >= 1) sNorm = 0;
+  const uNorm = u * ctx.invHalfWidthM;
+  const uAbs = uNorm < 0 ? -uNorm : uNorm;
+
+  // Layer 1: builder layout (ocean and land bands).
+  const builderRaw = evalBuilderRaw(
+    ctx.builderSeed,
+    ctx.builderPeriodS,
+    ctx.builderSkew,
+    ctx.builderBandPhase,
+    ctx.builderBandAmp,
+    ctx.builderOctaves,
+    sNorm,
+    uNorm,
+  );
+  const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
+
+  // Layer 3: rim spill mountains.
+  const rimH = evalRimHeight(uAbs, builderRaw);
+
+  // Level 12 (262 km tiles) uses 0 local octaves, matching sampleCoarse directly.
+  if (octaveEnd <= 0) return macroH + rimH;
+
+  // Layer 2: ring-wide jittered-grid provinces with smooth border weights.
+  sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
+  const amp = scratchBlend.heightAmplitudeM;
+  const ridgeW = scratchBlend.ridgeWeight;
+
+  // Layer 4: local terrain (fbm + ridged, octaves cut by tile level).
+  let xL = tilePosS * INV_LOCAL_TILES;
+  if (xL >= ctx.localPeriodS) xL = 0;
+  const yL = u * INV_LOCAL_CELL0;
+
+  // Check whether any active province in the blend applies terracing.
+  const styles = ctx.provinceStyles;
+  const count = scratchBlend.count;
+  const weights = scratchBlend.weights;
+  const styleIndices = scratchBlend.styleIndices;
+  let hasTerrace = false;
+  for (let i = 0; i < count; i++) {
+    if ((styles[styleIndices[i] as number] as ProvinceStyleEntry).terraceStepM > 0) {
+      hasTerrace = true;
+      break;
+    }
+  }
+
+  if (!hasTerrace) {
+    const fbmVal = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, octaveEnd);
+    const ridgedVal =
+      ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, octaveEnd) : 0;
+    return macroH + rimH + amp * ((1 - ridgeW) * fbmVal + ridgeW * ridgedVal);
+  }
+
+  // Apply terracing strictly to the coarse octave-0 base (which every tile level 0..12
+  // evaluates), then add higher octaves linearly so coarse-vs-fine octave additivity
+  // holds exact everywhere without nonlinear distortion.
+  const fbm0 = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, 1);
+  const ridged0 = ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, 1) : 0;
+  const baseH = macroH + rimH + amp * ((1 - ridgeW) * fbm0 + ridgeW * ridged0);
+
+  let terraceDelta = 0;
+  for (let i = 0; i < count; i++) {
+    const step = (styles[styleIndices[i] as number] as ProvinceStyleEntry).terraceStepM;
+    if (step > 0) {
+      const w = weights[i] as number;
+      terraceDelta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+    }
+  }
+
+  if (octaveEnd <= 1) return baseH + terraceDelta;
+
+  const fbmRest = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 1, octaveEnd);
+  const ridgedRest =
+    ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 1, octaveEnd) : 0;
+  return baseH + terraceDelta + amp * ((1 - ridgeW) * fbmRest + ridgeW * ridgedRest);
+}
+
+/**
+ * Full-detail ground height in metres above sea level (datum = 0 m).
+ * `Math.fround(heightAt(ctx, ts0, s, u))` equals the level-0 tile sample bit for bit.
+ */
+export function heightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
+  let nTs0 = ts0;
+  let nS = s;
+  if (nS < 0 || nS >= TILE_BASE_M) {
+    let carry = Math.floor(nS / TILE_BASE_M);
+    nS -= carry * TILE_BASE_M;
+    if (nS >= TILE_BASE_M) {
+      nS = 0;
+      carry += 1;
+    } else if (nS < 0) {
+      nS = 0;
+    }
+    nTs0 += carry;
+  }
+  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
+    nTs0 = floorMod(nTs0, ctx.tilesAround0);
+  }
+  return evalHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
+}
+
+/**
+ * Evaluate full-detail surface material at `(ts0, s, u)` using a 1 m central-difference
+ * slope matching level-0 tiles.
+ */
+export function materialAt(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
+  const h = heightAt(ctx, ts0, s, u);
+  const uAbs = Math.abs(u * ctx.invHalfWidthM);
+  if (h <= ctx.waterLevelM) return ctx.materialIds.water;
+  const dhds = (heightAt(ctx, ts0, s + 1, u) - heightAt(ctx, ts0, s - 1, u)) * 0.5;
+  const dhdu = (heightAt(ctx, ts0, s, u + 1) - heightAt(ctx, ts0, s, u - 1)) * 0.5;
+  const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+  return classifyMaterial(ctx, h, slope, uAbs);
+}
+
+/**
+ * Low-detail world function for the arch in the sky and whole-ring overview maps.
+ *
+ * - `sNorm`: normalised position round the ring in `[0, 1)` (wraps modulo 1).
+ * - `uNorm`: normalised position across the ring in `[-1, 1]` (`0` on the centre line,
+ *   `-1` at `-W/2` rim, `+1` at `+W/2` rim).
+ */
+export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): CoarseSample {
+  const sWrap = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
+  const uAbs = uNorm < 0 ? -uNorm : uNorm;
+
+  const builderRaw = evalBuilderRaw(
+    ctx.builderSeed,
+    ctx.builderPeriodS,
+    ctx.builderSkew,
+    ctx.builderBandPhase,
+    ctx.builderBandAmp,
+    ctx.builderOctaves,
+    sWrap,
+    uNorm,
+  );
+  const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
+  const rimH = evalRimHeight(uAbs, builderRaw);
+  const heightM = macroH + rimH;
+
+  sampleProvinceInto(ctx, sWrap, uNorm, scratchBlend);
+
+  const rimSlope = uAbs > RIM_START ? smoothstep(RIM_START, 1.0, uAbs) * 0.45 : 0;
+  const matId = classifyMaterial(ctx, heightM, rimSlope, uAbs);
+  const mat = ctx.materialsById[matId];
+  const base = mat ? mat.baseColorRGB : ([0.5, 0.5, 0.5] as const);
+
+  let dr = 0;
+  let dg = 0;
+  let db = 0;
+  const styles = ctx.provinceStyles;
+  const count = scratchBlend.count;
+  const weights = scratchBlend.weights;
+  const styleIndices = scratchBlend.styleIndices;
+  for (let i = 0; i < count; i++) {
+    const w = weights[i] as number;
+    const entry = styles[styleIndices[i] as number] as ProvinceStyleEntry;
+    dr += w * (entry.offsetR[matId] as number);
+    dg += w * (entry.offsetG[matId] as number);
+    db += w * (entry.offsetB[matId] as number);
+  }
+
+  return {
+    heightM,
+    albedo: [clamp(base[0] + dr, 0, 1), clamp(base[1] + dg, 0, 1), clamp(base[2] + db, 0, 1)],
+    water: heightM <= ctx.waterLevelM,
+    material: matId,
+  };
+}
+
+/** Validate a TileKey's level is in [0, TILE_LEVELS). */
+export function assertTileLevel(level: number): void {
+  if (!Number.isInteger(level) || level < 0 || level >= TILE_LEVELS) {
+    throw new RangeError(`tile level ${level} out of range [0, ${TILE_LEVELS})`);
+  }
+}
