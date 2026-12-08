@@ -1,6 +1,6 @@
 # 2026-12-08: real GPU check — `light-artificial`
 
-- **Commit:** `bcad96eb5589`
+- **Commit:** `4256898303db`
 - **Adapter:** apple · metal-3
 - **GPU timestamp queries:** supported
 - **Platform:** `darwin-arm64` · **Chrome:** `159.0.8154.6`
@@ -19,14 +19,14 @@ Full-resolution screenshots of the axis line and the track sun at day, dusk and 
 
 | Scene | Group | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Budget |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `light-artificial-sky-pan` | thread | `render.frame` | 1199 | 0.06 | 0.17 | 0.34 | 1.91 | — |
-| `light-artificial-sky-pan` | thread | `sim.tick` | 660 | 0.05 | 0.13 | 0.29 | 0.63 | — |
-| `light-artificial-sky-pan` | pass | `gpu.sky` | 291 | 0.00 | 0.00 | 0.00 | 0.00 | 1.5 ms (UNVERIFIED — #209 Metal 3 empty-pass timestamp elision) |
-| `light-artificial-sky-pan` | pass | `gpu.tonemap` | 299 | 0.00 | 0.00 | 0.00 | 0.00 | — (UNVERIFIED — #209) |
-| `light-artificial-sky-pan` | pass | `render.encode` | 1199 | 0.03 | 0.09 | 0.19 | 1.34 | — |
-| `light-artificial-sky-pan` | pass | `render.read` | 1199 | 0.03 | 0.05 | 0.05 | 0.09 | — |
-| `light-artificial-sky-pan` | pass | `render.submit` | 1199 | 0.03 | 0.05 | 0.05 | 1.00 | — |
-| `light-artificial-sky-pan` | pass | `render.uniforms` | 1199 | 0.03 | 0.05 | 0.08 | 0.48 | — |
+| `light-artificial-sky-pan` | thread | `render.frame` | 1197 | 0.06 | 0.37 | 0.45 | 2.12 | — |
+| `light-artificial-sky-pan` | thread | `sim.tick` | 660 | 0.05 | 0.28 | 0.53 | 0.74 | — |
+| `light-artificial-sky-pan` | pass | `gpu.sky` | 299 | 2.16 | 2.37 | 3.14 | 3.76 | 1.5 ms (OVER) |
+| `light-artificial-sky-pan` | pass | `gpu.tonemap` | 299 | 2.27 | 2.38 | 2.91 | 3.51 | — |
+| `light-artificial-sky-pan` | pass | `render.encode` | 1197 | 0.04 | 0.20 | 0.26 | 1.51 | — |
+| `light-artificial-sky-pan` | pass | `render.read` | 1197 | 0.03 | 0.05 | 0.05 | 0.10 | — |
+| `light-artificial-sky-pan` | pass | `render.submit` | 1197 | 0.03 | 0.06 | 0.09 | 0.26 | — |
+| `light-artificial-sky-pan` | pass | `render.uniforms` | 1197 | 0.03 | 0.08 | 0.09 | 0.47 | — |
 
 ## Full-resolution screenshots
 
