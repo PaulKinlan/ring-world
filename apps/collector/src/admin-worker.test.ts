@@ -158,8 +158,18 @@ describe('dev', () => {
     expect((await get(dev, '/admin/api/errors?since=yesterday')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/errors?db=other')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/errors?db=preview')).res.status).toBe(400);
+    expect((await get(dev, '/admin/api/sessions/%E0%A4%A')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/nope')).res.status).toBe(404);
     expect((await get(dev, '/admin/api/errors', { method: 'POST' })).res.status).toBe(405);
+  });
+
+  it('honours session detail limit up to 2000 (#504)', async () => {
+    const { res, body } = await get(dev, '/admin/api/sessions/sess-a?limit=1500');
+    expect(res.status).toBe(200);
+    expect(body.limit).toBe(1500);
+    const capped = await get(dev, '/admin/api/sessions/sess-a?limit=5000');
+    expect(capped.res.status).toBe(200);
+    expect(capped.body.limit).toBe(2000);
   });
 });
 

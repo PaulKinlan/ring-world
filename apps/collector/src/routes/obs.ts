@@ -3,7 +3,7 @@ import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
-import { scrubAddress, scrubFreeText, shortHash } from '../lib/privacy.ts';
+import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { checkBatch, MAX_ANALYTICS_RECORDS } from '../lib/validate.ts';
 import { createAssetsMapStore, resolveStack, type SourceMapStore } from '../sourcemaps/index.ts';
@@ -130,7 +130,10 @@ export async function planBatch(
             thread: r.th,
             name: r.n,
             t: r.t,
-            data_json: r.d === undefined ? null : boundedJson(r.d, MAX_DATA),
+            data_json:
+              r.d === undefined
+                ? null
+                : boundedJson(await scrubJsonValue(r.d, '', 0, MAX_DATA), MAX_DATA),
           },
         });
         break;

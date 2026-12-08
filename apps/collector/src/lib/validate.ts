@@ -1,4 +1,5 @@
 import type { ObsBatch, ObsContext, ObsRecord } from '@arcward/core';
+import { MAX_ADDRESS_LEN } from './privacy.ts';
 
 /** At most this many records in one batch (a 64 KB batch of tiny records). */
 export const MAX_RECORDS = 2000;
@@ -31,9 +32,10 @@ export function checkBatch(data: unknown): Check<ObsBatch> {
   if (data.v !== 1) return { ok: false, error: 'unsupported batch version' };
   const ctx = data.ctx;
   if (!isObj(ctx)) return { ok: false, error: 'ctx missing' };
-  for (const key of ['build', 'gen', 'address', 'gpu', 'session'] as const) {
+  for (const key of ['build', 'gen', 'gpu', 'session'] as const) {
     if (!str(ctx[key], MAX_CTX)) return { ok: false, error: `ctx.${key} invalid` };
   }
+  if (!str(ctx.address, MAX_ADDRESS_LEN)) return { ok: false, error: 'ctx.address invalid' };
   if (ctx.quality !== 'low' && ctx.quality !== 'high') {
     return { ok: false, error: 'ctx.quality invalid' };
   }

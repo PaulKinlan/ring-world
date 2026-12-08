@@ -483,9 +483,11 @@ async function sessions(db: D1Database, q: Query, now: number) {
  * with more rows; `next.offset` fetches them.
  */
 async function sessionDetail(db: D1Database, q: Query, id: string, params: URLSearchParams) {
-  const limit = params.has('limit')
-    ? Math.min(q.limit, SESSION_DETAIL_LIMIT)
-    : SESSION_DETAIL_LIMIT;
+  const rawLimit = num('limit', params.get('limit'));
+  const limit =
+    rawLimit === undefined
+      ? SESSION_DETAIL_LIMIT
+      : Math.max(1, Math.min(SESSION_DETAIL_LIMIT, Math.floor(rawLimit)));
   const get = (table: string, order: string) =>
     all(db, `SELECT * FROM ${table} WHERE session = ? ORDER BY ${order}, id LIMIT ? OFFSET ?`, [
       id,
@@ -714,8 +716,15 @@ export async function handleAdminApi(
       return json(await sessions(db, q, now));
   }
   const m = /^\/sessions\/([^/]{1,200})$/.exec(path);
-  if (m)
-    return json(await sessionDetail(db, q, decodeURIComponent(m[1] as string), url.searchParams));
+  if (m) {
+    let id: string;
+    try {
+      id = decodeURIComponent(m[1] as string);
+    } catch {
+      return json({ error: 'invalid session id encoding' }, 400);
+    }
+    return json(await sessionDetail(db, q, id, url.searchParams));
+  }
   return json({ error: 'not found', see: API_PREFIX }, 404);
 }
 

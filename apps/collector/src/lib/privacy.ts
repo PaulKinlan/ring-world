@@ -4,6 +4,7 @@
 // preserved so every error or report opens in one click.
 
 const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
+const HEX_BYTE_RE = /^[0-9a-f]{2}$/i;
 
 /** Query parameters that belong to a canonical world address (docs/design/07). */
 const WORLD_QUERY_KEYS = new Set([
@@ -22,14 +23,53 @@ const WORLD_QUERY_KEYS = new Set([
   'flags',
 ]);
 
-const MAX_ADDRESS_LEN = 2048;
+export const MAX_ADDRESS_LEN = 2048;
 
-function decodeURIComponentSafe(s: string): string {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
+/**
+ * Redacts literal and percent-encoded emails without unescaping unrelated percent-encoded
+ * bytes (such as `%2F`, `%20`, or UTF-8 sequences) and without throwing on malformed `%`.
+ */
+function scrubEmailsInEncoded(s: string): string {
+  if (!s.includes('@') && !s.includes('%')) return s;
+  if (!s.includes('%')) {
+    EMAIL_RE.lastIndex = 0;
+    return s.replace(EMAIL_RE, '<email>');
   }
+
+  let decoded = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < s.length; ) {
+    if (s.charCodeAt(i) === 37 && i + 2 < s.length) {
+      const hex = s.slice(i + 1, i + 3);
+      if (HEX_BYTE_RE.test(hex)) {
+        const byte = Number.parseInt(hex, 16);
+        decoded += byte < 0x80 ? String.fromCharCode(byte) : '\uFFFD';
+        starts.push(i);
+        ends.push(i + 3);
+        i += 3;
+        continue;
+      }
+    }
+    decoded += s[i] as string;
+    starts.push(i);
+    ends.push(i + 1);
+    i += 1;
+  }
+
+  EMAIL_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let matched = false;
+  for (let m = EMAIL_RE.exec(decoded); m !== null; m = EMAIL_RE.exec(decoded)) {
+    matched = true;
+    const start = starts[m.index] as number;
+    const end = ends[m.index + m[0].length - 1] as number;
+    out += `${s.slice(cursor, start)}<email>`;
+    cursor = end;
+  }
+  EMAIL_RE.lastIndex = 0;
+  return matched ? out + s.slice(cursor) : s;
 }
 
 /** Reduces a user agent string to browser and major version, e.g. `Chrome 143`. */
@@ -65,30 +105,14 @@ function filterWorldQuery(params: URLSearchParams): string {
   const kept: string[] = [];
   for (const [k, v] of params.entries()) {
     if (!WORLD_QUERY_KEYS.has(k)) continue;
-    const decoded = decodeURIComponentSafe(v);
-    EMAIL_RE.lastIndex = 0;
-    const cleanVal = EMAIL_RE.test(decoded)
-      ? decoded.replace(EMAIL_RE, '<email>')
-      : v.replace(EMAIL_RE, '<email>');
-    EMAIL_RE.lastIndex = 0;
+    const cleanVal = scrubEmailsInEncoded(v);
     kept.push(`${k}=${encodeQueryValue(cleanVal)}`);
   }
   return kept.length > 0 ? `?${kept.join('&')}` : '';
 }
 
 function scrubPathname(pathname: string): string {
-  return pathname
-    .split('/')
-    .map((seg) => {
-      const decoded = decodeURIComponentSafe(seg);
-      EMAIL_RE.lastIndex = 0;
-      if (EMAIL_RE.test(decoded)) {
-        EMAIL_RE.lastIndex = 0;
-        return decoded.replace(EMAIL_RE, '<email>');
-      }
-      return seg.replace(EMAIL_RE, '<email>');
-    })
-    .join('/');
+  return pathname.split('/').map(scrubEmailsInEncoded).join('/');
 }
 
 /**
@@ -118,7 +142,7 @@ export async function scrubPageUrl(raw: unknown): Promise<string | null> {
  * text that can contain full URLs (messages, stacks, report bodies).
  */
 export function scrubText(text: string, max: number): string {
-  const out = text.replace(EMAIL_RE, '<email>').replace(/\?[^\s'")]+/g, '?<query>');
+  const out = scrubEmailsInEncoded(text.replace(/\?[^\s'")]+/g, '?<query>'));
   return out.length > max ? `${out.slice(0, max)}…` : out;
 }
 
@@ -146,10 +170,9 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
     const idx = tokens.push(safe.get(raw) ?? '<url>') - 1;
     return `\0URL${idx}\0`;
   });
-  const scrubbed = withPlaceholders
-    .replace(EMAIL_RE, '<email>')
-    .replace(/\?[^\s'")]+/g, '?<query>')
-    .replace(/\0URL(\d+)\0/g, (_, idx) => tokens[Number(idx)] ?? '<url>');
+  const scrubbed = scrubEmailsInEncoded(
+    withPlaceholders.replace(/\?[^\s'")]+/g, '?<query>'),
+  ).replace(/\0URL(\d+)\0/g, (_, idx) => tokens[Number(idx)] ?? '<url>');
   return scrubbed.length > max ? `${scrubbed.slice(0, max)}…` : scrubbed;
 }
 
@@ -183,4 +206,34 @@ export async function shortHash(text: string, hexChars = 16): Promise<string> {
   let hex = '';
   for (const b of new Uint8Array(digest)) hex += b.toString(16).padStart(2, '0');
   return hex.slice(0, hexChars);
+}
+
+/**
+ * Recursively scrubs every string leaf in a structured JSON payload (event data, browser
+ * report bodies): URL-shaped keys try `scrubPageUrl` first; all other strings go through
+ * `scrubFreeText`. Caps nesting depth so deeply nested payloads never blow the stack.
+ */
+export async function scrubJsonValue(
+  value: unknown,
+  key = '',
+  depth = 0,
+  maxString = 4096,
+): Promise<unknown> {
+  if (typeof value === 'string') {
+    if (/url|sourceFile|referrer/i.test(key)) {
+      const url = await scrubPageUrl(value);
+      if (url) return url;
+    }
+    return scrubFreeText(value, maxString);
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= 8) return '<nested>';
+  if (Array.isArray(value)) {
+    return Promise.all(value.map((v) => scrubJsonValue(v, key, depth + 1, maxString)));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = await scrubJsonValue(v, k, depth + 1, maxString);
+  }
+  return out;
 }
