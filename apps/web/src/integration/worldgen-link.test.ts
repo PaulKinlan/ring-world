@@ -26,6 +26,7 @@ import {
   OVERVIEW_BAND_MAX_RETRIES,
   OVERVIEW_CACHE_MAX_RINGS,
   OVERVIEW_PRIORITY,
+  WATER_CACHE_MIN_SLOTS,
   WATER_MAX_TILE_LEVEL,
   WATER_SUPPRESS_FLAT_BEFORE_M,
 } from './worldgen-link.ts';
@@ -756,10 +757,22 @@ describe('linkWorldgen', () => {
     ]);
     expect(removed).toEqual([{ level: 1, ts: 0, tu: 0 }]);
 
-    // A late-arriving parent already covered by all 4 children is not re-upserted.
+    // A late-arriving parent already covered by all 4 fresh children is not re-upserted.
     await submitTile({ level: 1, ts: 0, tu: 0 }, rKey, true);
     await Promise.resolve();
     expect(upserted).toHaveLength(3);
+
+    // After >= WATER_CACHE_MIN_SLOTS newer wet uploads (potentially evicting area A from WaterPass's
+    // GPU LRU cache), revisiting parent (1, 0, 0) must re-upload instead of staying suppressed.
+    for (let i = 0; i < WATER_CACHE_MIN_SLOTS; i++) {
+      await submitTile({ level: 0, ts: 100 + i, tu: 0 }, rKey, true);
+    }
+    await Promise.resolve();
+    const beforeRevisit = upserted.length;
+    await submitTile({ level: 1, ts: 0, tu: 0 }, rKey, true);
+    await Promise.resolve();
+    expect(upserted).toHaveLength(beforeRevisit + 1);
+    expect(upserted[upserted.length - 1]).toEqual({ level: 1, ts: 0, tu: 0, ringKey: rKey });
 
     // Switching back to a pass list without WaterPass restores pool.submit and resets flat-water suppression.
     link.onPasses?.([terrain], spec);

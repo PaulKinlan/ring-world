@@ -71,6 +71,12 @@ export const WATER_SUPPRESS_FLAT_BEFORE_M = 4800;
 export const WATER_MAX_TILE_LEVEL = 4;
 /** Bounded capacity for quadtree water-coverage tracking during long exploration sessions. */
 export const WATER_COVERED_MAX = 4096;
+/**
+ * Conservative floor on WaterPass's GPU tile cache capacity (low tier = 96 slots) so a wet tile
+ * is never assumed to remain resident in VRAM after >= 96 newer wet tile uploads.
+ */
+export const WATER_CACHE_MIN_SLOTS = 96;
+const DRY_WATER_SEQ = -1;
 
 interface CachedOverview {
   readonly width: number;
@@ -155,43 +161,70 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const overviewCache = new Map<RingKey, CachedOverview>();
   let overviewTakers: OverviewTaker[] = [];
   let waterTakers: WaterTileTaker[] = [];
-  const waterCovered = new Set<string>();
+  const waterCovered = new Map<string, number>();
   const waterResident = new Set<string>();
+  let wetUploadSeq = 0;
   let hookedPool: GenPool | null = null;
   let restorePoolSubmit: (() => void) | null = null;
 
   const waterKeyStr = (level: number, ts: number, tu: number): string => `${level}:${ts}:${tu}`;
 
-  const markWaterCovered = (kStr: string): void => {
-    if (waterCovered.has(kStr)) {
-      waterCovered.delete(kStr);
-      waterCovered.add(kStr);
-      return;
+  const isWaterCoveredFresh = (kStr: string): boolean => {
+    const seq = waterCovered.get(kStr);
+    if (seq === undefined) return false;
+    if (seq === DRY_WATER_SEQ) return true;
+    return wetUploadSeq - seq < WATER_CACHE_MIN_SLOTS;
+  };
+
+  const markWaterCovered = (kStr: string, seq: number): void => {
+    waterCovered.delete(kStr);
+    waterCovered.set(kStr, seq);
+    while (waterCovered.size > WATER_COVERED_MAX) {
+      const oldest = waterCovered.keys().next().value;
+      if (oldest === undefined) break;
+      waterCovered.delete(oldest);
+      waterResident.delete(oldest);
     }
-    if (waterCovered.size >= WATER_COVERED_MAX) {
-      const oldest = waterCovered.values().next().value;
-      if (oldest !== undefined) waterCovered.delete(oldest);
+  };
+
+  const markWaterResident = (kStr: string): void => {
+    waterResident.delete(kStr);
+    waterResident.add(kStr);
+    while (waterResident.size > WATER_COVERED_MAX) {
+      const oldest = waterResident.values().next().value;
+      if (oldest === undefined) break;
+      waterResident.delete(oldest);
     }
-    waterCovered.add(kStr);
   };
 
   const clearWaterTracking = (): void => {
     waterCovered.clear();
     waterResident.clear();
+    wetUploadSeq = 0;
   };
 
-  const hasAllChildrenCovered = (level: number, ts: number, tu: number): boolean => {
-    if (level <= 0) return false;
+  const coveredChildrenMinSeq = (level: number, ts: number, tu: number): number | null => {
+    if (level <= 0) return null;
     const cl = level - 1;
     const cs = ts * 2;
     const cu = tu * 2;
-    return (
-      waterCovered.has(waterKeyStr(cl, cs, cu)) &&
-      waterCovered.has(waterKeyStr(cl, cs + 1, cu)) &&
-      waterCovered.has(waterKeyStr(cl, cs, cu + 1)) &&
-      waterCovered.has(waterKeyStr(cl, cs + 1, cu + 1))
-    );
+    let minWetSeq = Number.POSITIVE_INFINITY;
+    const keys = [
+      waterKeyStr(cl, cs, cu),
+      waterKeyStr(cl, cs + 1, cu),
+      waterKeyStr(cl, cs, cu + 1),
+      waterKeyStr(cl, cs + 1, cu + 1),
+    ];
+    for (const ck of keys) {
+      if (!isWaterCoveredFresh(ck)) return null;
+      const seq = waterCovered.get(ck) as number;
+      if (seq !== DRY_WATER_SEQ && seq < minWetSeq) minWetSeq = seq;
+    }
+    return Number.isFinite(minWetSeq) ? minWetSeq : DRY_WATER_SEQ;
   };
+
+  const hasAllChildrenCovered = (level: number, ts: number, tu: number): boolean =>
+    coveredChildrenMinSeq(level, ts, tu) !== null;
 
   const pruneCoveredWaterAncestors = (level: number, ts: number, tu: number): void => {
     let curLevel = level;
@@ -201,9 +234,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       const pLevel = curLevel + 1;
       const pTs = Math.floor(curTs / 2);
       const pTu = Math.floor(curTu / 2);
-      if (!hasAllChildrenCovered(pLevel, pTs, pTu)) break;
+      const parentSeq = coveredChildrenMinSeq(pLevel, pTs, pTu);
+      if (parentSeq === null) break;
       const pKey = waterKeyStr(pLevel, pTs, pTu);
-      markWaterCovered(pKey);
+      markWaterCovered(pKey, parentSeq);
       if (waterResident.delete(pKey)) {
         const parentTileKey = { level: pLevel, ts: pTs, tu: pTu };
         for (const wt of waterTakers) {
@@ -312,8 +346,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
             ) {
               const { level: tl, ts, tu } = tile.key;
               const kStr = waterKeyStr(tl, ts, tu);
-              markWaterCovered(kStr);
-              if (tile.waterSurface && !hasAllChildrenCovered(tl, ts, tu)) {
+              if (!tile.waterSurface) {
+                markWaterCovered(kStr, DRY_WATER_SEQ);
+                pruneCoveredWaterAncestors(tl, ts, tu);
+              } else if (!hasAllChildrenCovered(tl, ts, tu)) {
                 let anyUploaded = false;
                 for (const wt of waterTakers) {
                   try {
@@ -322,9 +358,13 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
                     obs.error(err, { kind: 'render.water.upsert' });
                   }
                 }
-                if (anyUploaded) waterResident.add(kStr);
+                if (anyUploaded) {
+                  wetUploadSeq++;
+                  markWaterCovered(kStr, wetUploadSeq);
+                  markWaterResident(kStr);
+                  pruneCoveredWaterAncestors(tl, ts, tu);
+                }
               }
-              pruneCoveredWaterAncestors(tl, ts, tu);
             }
           },
           () => {
