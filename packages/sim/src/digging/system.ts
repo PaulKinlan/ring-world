@@ -14,7 +14,7 @@ import {
   exportDigSnapshot,
   importDigSnapshot,
 } from './edit-log.ts';
-import { type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
+import { DIG_ANCHOR_OFFSET_M, type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
 import {
   diggingEnabled,
   ensureDigStore,
@@ -66,17 +66,18 @@ function syncPlayerGround(world: World): void {
 
   const active = getActiveDigVolume(world);
   if (active) {
-    if (!rt.groundAttached) {
-      const base = world.ring ? defaultGroundForRing(world.ring) : undefined;
-      setPlayerGround(world, getOrCreateVolumeGround(rt, active.ctx, active.store, base));
-      rt.groundAttached = true;
+    const base = world.ring ? defaultGroundForRing(world.ring) : undefined;
+    const targetGround = getOrCreateVolumeGround(rt, active.ctx, active.store, base);
+    if (rt.attachedGround !== targetGround) {
+      setPlayerGround(world, targetGround);
+      rt.attachedGround = targetGround;
     }
     return;
   }
 
-  if (rt.groundAttached) {
+  if (rt.attachedGround !== null) {
     setPlayerGround(world, null);
-    rt.groundAttached = false;
+    rt.attachedGround = null;
   }
 }
 
@@ -91,6 +92,15 @@ export function applyDigOp(
   world: World,
   op: VolumeBrushOp,
   opts: ApplyDigOptions = {},
+): ApplyDigOutcome {
+  return applyDigOpInternal(world, op, opts, 0);
+}
+
+function applyDigOpInternal(
+  world: World,
+  op: VolumeBrushOp,
+  opts: ApplyDigOptions,
+  anchorReachMarginM: number,
 ): ApplyDigOutcome {
   const empty: ApplyDigOutcome = {
     applied: false,
@@ -124,12 +134,13 @@ export function applyDigOp(
     return { ...empty, reason: 'invalid-op' };
   }
 
-  const maxReachM = Math.min(
+  const baseMaxReachM = Math.min(
     MAX_DIG_REACH_M,
     opts.maxReachM !== undefined && Number.isFinite(opts.maxReachM) && opts.maxReachM > 0
       ? opts.maxReachM
       : MAX_DIG_REACH_M,
   );
+  const maxReachM = baseMaxReachM + anchorReachMarginM;
   const ds = deltaPosS(world.view.pos, centre, ctx.spec.circumferenceM);
   const du = centre.u - world.view.pos.u;
   const dh = centre.h - world.view.pos.h;
@@ -258,8 +269,10 @@ export function applyDigAtView(world: World, opts: ApplyDigOptions = {}): ApplyD
     op = { kind: 'smooth', centre: hit.pos, radiusM: tool.radiusM, strength: tool.strength };
   }
 
-  // `digAnchor` is nudged +0.25 m past the hit surface; allow that tiny anchor margin when hit <= maxReachM.
-  const outcome = applyDigOp(world, op, { ...opts, maxReachM: maxReachM + 0.5 });
+  // `digAnchor` is nudged `+DIG_ANCHOR_OFFSET_M` inward along the ray past the hit surface;
+  // allow that anchor offset here because `digRaycastView` already verified `hit.distM <= maxReachM`.
+  const anchorMarginM = tool.kind === 'dig' ? DIG_ANCHOR_OFFSET_M + 1e-4 : 0;
+  const outcome = applyDigOpInternal(world, op, { ...opts, maxReachM }, anchorMarginM);
   return { ...outcome, hit };
 }
 
@@ -327,11 +340,11 @@ export const system: System = {
     if (!rt) return;
 
     if (!diggingEnabled(world)) {
-      if (rt.store || rt.dirty.size > 0 || rt.groundAttached) {
+      if (rt.store || rt.dirty.size > 0 || rt.attachedGround !== null) {
         resetDiggingVolume(rt, world.ring);
-        if (rt.groundAttached) {
+        if (rt.attachedGround !== null) {
           setPlayerGround(world, null);
-          rt.groundAttached = false;
+          rt.attachedGround = null;
         }
       }
       return;
@@ -339,9 +352,9 @@ export const system: System = {
 
     if (rt.ring !== world.ring) {
       resetDiggingVolume(rt, world.ring);
-      if (rt.groundAttached) {
+      if (rt.attachedGround !== null) {
         setPlayerGround(world, null);
-        rt.groundAttached = false;
+        rt.attachedGround = null;
       }
       return;
     }

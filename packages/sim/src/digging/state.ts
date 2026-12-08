@@ -2,7 +2,7 @@
 import { floorMod, type Ground, type MaterialId, type RingSpec } from '@arcward/core';
 import type { RingContext } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
-import { isFullRingSpec } from '../player/system.ts';
+import { isFullRingSpec, setPlayerGround } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { DEFAULT_MAX_EDIT_HISTORY, DigEditLog } from './edit-log.ts';
 import {
@@ -56,8 +56,8 @@ export interface DiggingState {
   ring: RingSpec | null;
   /** Cached Ground adapter wrapping `store` (created lazily once edits exist). */
   volumeGround: Ground | null;
-  /** True when `volumeGround` is currently attached via `setPlayerGround`. */
-  groundAttached: boolean;
+  /** Ground instance currently attached via `setPlayerGround` (null when detached). */
+  attachedGround: Ground | null;
   /** Explicit runtime enable override (undefined defers to `world.flags.has('digging')`). */
   enabledOverride: boolean | undefined;
   /** Bounded edit log for undo/replay. */
@@ -102,7 +102,7 @@ export function getDiggingState(world: World): DiggingState {
       store: null,
       ring: world.ring,
       volumeGround: null,
-      groundAttached: false,
+      attachedGround: null,
       enabledOverride: undefined,
       log: new DigEditLog(DEFAULT_MAX_EDIT_HISTORY),
       dirty: new Map(),
@@ -141,6 +141,10 @@ export function setWorldDigging(world: World, enabled: boolean): DiggingState {
   rt.enabledOverride = enabled;
   if (!enabled) {
     resetDiggingVolume(rt, world.ring);
+    if (rt.attachedGround !== null) {
+      setPlayerGround(world, null);
+      rt.attachedGround = null;
+    }
   }
   return rt;
 }
@@ -194,6 +198,10 @@ export function ensureDigStore(world: World): { ctx: RingContext; store: VolumeS
   const rt = getDiggingState(world);
   if (rt.ring !== world.ring) {
     resetDiggingVolume(rt, world.ring);
+    if (rt.attachedGround !== null) {
+      setPlayerGround(world, null);
+      rt.attachedGround = null;
+    }
   }
   const ctx = sharedRingContext(world.ring);
   if (!rt.store) {
