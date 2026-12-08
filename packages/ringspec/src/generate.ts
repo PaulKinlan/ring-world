@@ -85,16 +85,20 @@ export interface RingSpecResult {
   corrected: RingOverrides;
 }
 
+const CIRC_PER_RAD_N = TWO_PI / CIRC_QUANTUM_M;
+const MAX_QUANTUM_N = Math.floor(Number.MAX_VALUE / CIRC_QUANTUM_M);
+
 /** The circumference for a radius, a whole number of CIRC_QUANTUM_M, kept inside `range` where it can be. */
 export function quantiseCircumference(radiusM: number, range: Range): number {
   const lo = Number.isFinite(range[0])
-    ? Math.ceil((TWO_PI * Math.max(0, range[0])) / CIRC_QUANTUM_M)
+    ? Math.max(1, Math.min(MAX_QUANTUM_N, Math.ceil(CIRC_PER_RAD_N * Math.max(0, range[0]))))
     : 1;
   const hi = Number.isFinite(range[1])
-    ? Math.floor((TWO_PI * Math.max(0, range[1])) / CIRC_QUANTUM_M)
-    : lo;
-  let n = Number.isFinite(radiusM) ? Math.round((TWO_PI * radiusM) / CIRC_QUANTUM_M) : lo;
+    ? Math.min(MAX_QUANTUM_N, Math.floor(CIRC_PER_RAD_N * Math.max(0, range[1])))
+    : MAX_QUANTUM_N;
+  let n = Number.isFinite(radiusM) ? Math.round(CIRC_PER_RAD_N * Math.max(0, radiusM)) : lo;
   if (lo <= hi) n = Math.min(Math.max(n, lo), hi);
+  else n = Math.min(Math.max(1, n), MAX_QUANTUM_N);
   return Math.max(1, n) * CIRC_QUANTUM_M;
 }
 

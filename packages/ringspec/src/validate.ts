@@ -23,6 +23,7 @@ function within(v: number, r: Range, slack = SLACK): boolean {
 }
 
 function rel(a: number, b: number): number {
+  if (b === 0) return a === 0 ? 0 : Number.POSITIVE_INFINITY;
   return Math.abs(a - b) / Math.abs(b);
 }
 
@@ -81,8 +82,11 @@ export function specProblems(s: RingSpec): string[] {
     const half = pl.angularLength / 2;
     const edge = datan2(pl.plateRadiusM * dsin(half), s.radiusM - pl.plateRadiusM * dcos(half));
     const sinA = starR / s.radiusM;
-    if (edge < datan2(sinA, Math.sqrt(1 - sinA * sinA)))
+    if (!(sinA >= 0 && sinA < 1)) {
+      p.push('star wider than the ring');
+    } else if (edge < datan2(sinA, Math.sqrt(1 - sinA * sinA))) {
       p.push('plates too narrow to hide the star');
+    }
   } else if (s.light.kind === 'orbital') {
     if (rc.starInside) p.push('orbital with the star inside');
     if (s.light.orbit.dayLengthS !== s.rotationS) p.push('orbital day != rotation');

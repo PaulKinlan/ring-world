@@ -3,6 +3,8 @@ import { CIRC_QUANTUM_M, type LightKind, type RingOverrides } from '@arcward/cor
 import { Pcg32, seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { G0 } from './constants.ts';
+import { weighted } from './draw.ts';
+import { quantiseCircumference } from './generate.ts';
 import { presets, ringKey, ringSpecFromName, ringSpecFromSeed, sectorSizeM } from './index.ts';
 import { specProblems } from './validate.ts';
 
@@ -274,5 +276,43 @@ describe('sectorSizeM', () => {
   it('throws for a class with no content file', () => {
     const { spec } = ringSpecFromName('amber-hollow');
     expect(() => sectorSizeM({ ...spec, ringClass: 'no-such-class' })).toThrow();
+  });
+});
+
+describe('boundary and non-finite guards (#865)', () => {
+  it('quantises open-upper ranges without clamping to lo and avoids huge-finite Infinity overflow', () => {
+    const c = quantiseCircumference(1e7, [100, Number.POSITIVE_INFINITY]);
+    expect(c).toBe(Math.round((2 * Math.PI * 1e7) / CIRC_QUANTUM_M) * CIRC_QUANTUM_M);
+
+    const huge = quantiseCircumference(1e308, [100, Number.POSITIVE_INFINITY]);
+    expect(Number.isFinite(huge)).toBe(true);
+    expect(huge).toBeGreaterThan(0);
+
+    const inverted = quantiseCircumference(1e308, [Number.POSITIVE_INFINITY, 100]);
+    expect(Number.isFinite(inverted)).toBe(true);
+    expect(inverted).toBeGreaterThan(0);
+  });
+
+  it('guards non-finite u and NaN weights in weighted()', () => {
+    const items = [
+      { id: 'first', w: 1 },
+      { id: 'second', w: 2 },
+    ] as const;
+    expect(weighted(items, (x) => x.w, Number.NaN).id).toBe('first');
+    expect(weighted(items, (x) => (x.id === 'first' ? Number.NaN : x.w), 0.5).id).toBe('second');
+  });
+
+  it('reports specProblems cleanly when star radius exceeds ring radius or denominator is zero', () => {
+    const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'great', light: 'squares' });
+    const tinyRadiusSpec = {
+      ...spec,
+      radiusM: 1,
+      circumferenceM: CIRC_QUANTUM_M,
+      spinMps: 0,
+      rotationS: 1,
+    };
+    const problems = specProblems(tinyRadiusSpec);
+    expect(problems).toContain('star wider than the ring');
+    expect(problems).toContain('spin != sqrt(g r)');
   });
 });
