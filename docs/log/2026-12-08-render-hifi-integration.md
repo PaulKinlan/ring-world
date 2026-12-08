@@ -87,3 +87,21 @@
 - Removed the deleted `GpuTotalTracker` unit block from `packages/render/src/frame/hifi-targets.test.ts` (exact summing is covered by `packages/render/src/device/gpu-timer.test.ts`).
 - Verified (CPU): `biome check` PASS, `@arcward/render` `tsc --noEmit` PASS, `node tools/check/src/cli.ts` PASS, Node Vitest `src/frame/ src/device/gpu-timer.test.ts` `7/7` files (`30/30` tests) PASS (`416 ms`).
 - **Sole remaining upstream blocker:** `#85` (`render-trees`, PR `#344`).
+
+## Trees wiring (`#85`, merged `origin/main` `836b748`), self-review cleanups, & TAA `ToneMap` fallback
+
+- Self-review cleanups (`5efb360`):
+  - `packages/render/src/frame/hifi-targets.ts`: moved `delete views[name]` / `delete textures[name]` inside the occupied-slot teardown branches so steady-state `laptop` frames skip repeated `delete` operations on omitted `ambient`.
+  - `packages/render/src/scene-copy/pass.ts`: set `#extent` explicitly from `srcDepth` (`> 0`) before the optional depth `copyTextureToTexture`.
+  - `packages/render/src/terrain/pass.ts` & `packages/render/src/groundcover/pass.ts`: write the `(2.0, 2.0)` motion sentinel instead of `(0.0, 0.0)` when `prevClip.w <= 1e-6`.
+- Merged `origin/main` `836b748` (includes `#85` / PR `#344` `render-trees` at `4f76658` and `#363` / PR `#418` terrain tile cap at `836b748`) cleanly with zero conflicts.
+- Wired `packages/render/src/trees/pass.ts` (leaving raw `trees.wgsl`, `impostor-draw.wgsl`, and `lighting.ts` untouched):
+  - Exports `buildTreeMeshShaderWgsl()` and `buildTreeImpostorShaderWgsl()` adding `@invariant @builtin(position)`, `OCTAHEDRAL_WGSL`, `ambientAt`, `shadowAt`, `shadeFoliage` (`thickness = mix(1.0, 0.35, isLeaf)` — bark opaque `1.0`, leaves translucent `0.35`), `windOffset` (`stiffness = 1.0 - sway` pinned at trunk base / `1.0 - topMask * topMask` on impostors), mesh `fsPrepassOpaque` / `fsPrepassFade` (flag `3/255`, roughness `0.88` bark / `0.72` leaf, `(2, 2)` sentinel on `prevClip.w <= 1e-6`), and impostor `fsPrepass` writing matching `@builtin(frag_depth)`.
+  - Factored upload + `retireSubmitted(ctx.encoder)` + impostor bake + GPU cull compaction into `#prepareCull(ctx)` invoked from `preparePrepass(ctx)` keyed by `ctx.frameSeq` (so compute/copy/bake encoders run before `PrepassPass` locks `ctx.encoder`), added `prepassKind = 'opaque'` and `prepass(ctx, rpass)`, shared `#recordDraws(...)`, and switches lit `encode(ctx)` to read-only depth (`depthCompare: 'equal'`) when `ctx.prepassRan` is true.
+  - Note on bind group slot for the follow-up shadow-binding PR: `trees.wgsl` and `impostor-draw.wgsl` keep their existing `@group(1)` `DrawBucket` dynamic uniform in `#152` (all 5 stubs are 0-binding); the paired `#156` hook-binding follow-up will pass group `2` (`shadowAtWgsl(2)`) on trees or relocate `bucket`.
+- Standalone `?flags=taa` fallback fix (`packages/render/src/frame/renderer.ts`, per `#157` review `#878`): when no order-850 post pass is active and `ctx.resolvedHistory && ctx.targets?.historyWrite`, M1's `ToneMap` fallback now reads `ctx.targets.historyWrite` instead of internal-resolution `ctx.colorView`.
+- Extended `packages/render/src/frame/hifi.browser.test.ts` shader compile smoke test with `buildTreeMeshShaderWgsl()` and `buildTreeImpostorShaderWgsl()`.
+- Committed Metal 3 GPU check report and 5 inspected laptop debug PNGs in `docs/log/gpu/2026-12-08-render-hifi-integration.md` (and `docs/log/gpu/2026-12-08-render-hifi-integration/`).
+- Verification:
+  - CPU: `biome check` PASS, `@arcward/render` `tsc --noEmit` PASS, `node tools/check/src/cli.ts` PASS, Node Vitest `src/frame/ src/terrain/ src/groundcover/ src/trees/` `19/19` files (`94/94` tests) PASS (`619 ms`).
+  - Apple Metal 3 headless (`0` errors): `wgsl-compile` `1/1`, `renderer` `6/6`, `hifi` `3/3`, `terrain/pass` `13/13`, `groundcover/pass` `3/3`, `trees/pass` `5/5` (**`6/6` files, `31/31` tests PASS in `7.33 s`**; re-ran `renderer` + `hifi` after the 1-line `toneSrc` edit: **`2/2` files, `9/9` tests PASS in `1.41 s`**); `render-hifi-integration.ts --headless` exit `0`.

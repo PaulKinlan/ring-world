@@ -27,6 +27,7 @@ import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
 import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
 import { selectTiles } from '../terrain/select.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
+import { buildTreeImpostorShaderWgsl, buildTreeMeshShaderWgsl } from '../trees/pass.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
 import { composeWgsl } from '../wgsl/index.ts';
@@ -121,6 +122,8 @@ fn fs() -> @location(0) vec4<f32> {
       ['hifi-stubs', stubCode],
       ['terrain-hooked', buildTerrainShaderWgsl()],
       ['groundcover-hooked', buildGroundCoverShaderWgsl()],
+      ['trees-mesh-hooked', buildTreeMeshShaderWgsl()],
+      ['trees-impostor-hooked', buildTreeImpostorShaderWgsl()],
     ] as const) {
       const mod = gpu.device.createShaderModule({ label, code });
       const info = await mod.getCompilationInfo();

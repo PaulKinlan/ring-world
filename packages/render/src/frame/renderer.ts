@@ -508,7 +508,11 @@ export class Renderer {
       if (!postEncoded) {
         const canvasTexture = out.current();
         const canvasView = canvasTexture.createView();
-        toneMap.encode(passEncoder, ctx.colorView, canvasView);
+        const toneSrc =
+          ctx.resolvedHistory && ctx.targets?.historyWrite
+            ? ctx.targets.historyWrite
+            : ctx.colorView;
+        toneMap.encode(passEncoder, toneSrc, canvasView);
         for (let i = 0; i < this.#hooks.length; i++)
           (this.#hooks[i] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
       }
