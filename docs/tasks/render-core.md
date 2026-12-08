@@ -74,6 +74,29 @@ Paul's computer, results committed to the pull request, which carries the
 
 Frame time and per-pass GPU time of the debug grid at 1080p; device-loss recovery on a real adapter.
 
+How to run them (added by render-core, PR #95). Until `bench-harness` (#28) wires up
+`pnpm bench --gpu-check`, run the script directly from the repository root on a machine
+with a GPU, Chrome or Playwright's Chromium, in a normal (headed) window:
+
+```
+pnpm install
+node tools/bench/gpu-checks/render-core.ts            # Playwright's Chromium
+node tools/bench/gpu-checks/render-core.ts --channel=chrome --heap   # installed Chrome, plus allocations
+```
+
+It opens `packages/render/workbench/core.html` at 1920 x 1080 with the camera still,
+measures for 12 s, destroys the GPU device three times and waits for drawing to resume,
+then prints a Markdown report. Paste the report into the pull request (or commit it as
+`docs/log/YYYY-MM-DD-render-core-gpu-check.md`) and remove the `needs-gpu-check` label.
+
+| Check | Agent result (software, not performance) | Real GPU |
+| --- | --- | --- |
+| Debug grid renders, matches stored 128 x 72 image | 0 of 9,216 pixels differ, locally and in CI | waiting |
+| Frame time at 1080p, per-pass GPU time | runs; SwiftShader 155 ms per frame | waiting |
+| Render CPU per frame | 0.04 ms (test, 128 x 72); p50 0.22 ms at 1080p | waiting |
+| Device-loss recovery | 3 recoveries in tests and in the workbench, then `fatal` on the 4th | waiting |
+| Allocations per frame | about 600 bytes, half of it WebGPU's per-frame objects (log has the breakdown) | waiting |
+
 ## Out of scope
 
 Sky, terrain, atmosphere passes (own tasks). The renderer-enforced 3 Hz flash limit
