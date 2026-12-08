@@ -105,6 +105,18 @@ fn hash2w(p: vec2<f32>) -> f32 {
   return fract((r.x + r.y) * r.x);
 }
 
+// Scalar quintic value noise in [0, 1] without derivatives (used for two-phase flow jitter).
+fn valueNoiseW(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = p - i;
+  let a = hash2w(i);
+  let b = hash2w(i + vec2<f32>(1.0, 0.0));
+  let c = hash2w(i + vec2<f32>(0.0, 1.0));
+  let d = hash2w(i + vec2<f32>(1.0, 1.0));
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 // Smooth periodic-friendly value noise returning (value in [0, 1], d/dx, d/dy).
 fn valueNoiseGradW(p: vec2<f32>) -> vec3<f32> {
   let i = floor(p);
@@ -232,8 +244,16 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return out;
 }
 
-fn evaluateSurfaceDetail(in: VOut) -> vec4<f32> {
+fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   // Returns (normal.x, normal.y, normal.z, foamNoise01) in camera-relative local frame.
+  let cosT = in.cyl.x;
+  let sinT = in.cyl.y;
+  let distFade = 1.0 - smoothstep(45.0, 420.0, distM);
+  if (distFade <= 0.001) {
+    let wn = in.waveNormal;
+    let farN = normalize(vec3<f32>(wn.x * cosT - wn.z * sinT, wn.y, wn.x * sinT + wn.z * cosT));
+    return vec4<f32>(farN, 0.5);
+  }
   let flow = in.flowDepthCov.xy;
   let speed = length(flow);
   let timeS = water.emissiveAndTime.w;
@@ -246,7 +266,7 @@ fn evaluateSurfaceDetail(in: VOut) -> vec4<f32> {
 
   var rSample: vec3<f32>;
   if (isHero) {
-    let jitter = valueNoiseGradW(in.worldCoord * 0.15).x * 0.35;
+    let jitter = valueNoiseW(in.worldCoord * 0.15) * 0.35;
     let t = timeS / cycleS + jitter;
     let p0 = fract(t);
     let p1 = fract(t + 0.5);
@@ -262,8 +282,6 @@ fn evaluateSurfaceDetail(in: VOut) -> vec4<f32> {
     rSample = rippleFieldGrad(in.worldCoord - offset);
   }
 
-  let distM = length(in.camRelPos);
-  let distFade = 1.0 - smoothstep(45.0, 420.0, distM);
   let activity = max(waveScale * (0.35 + 0.65 * in.surfaceInfo.w), clamp(speed * 0.38, 0.0, 1.0));
   let bumpAmp = activity * 0.24 * distFade;
   let localN = normalize(vec3<f32>(
@@ -271,8 +289,6 @@ fn evaluateSurfaceDetail(in: VOut) -> vec4<f32> {
     in.waveNormal.y - rSample.z * bumpAmp,
     max(0.15, in.waveNormal.z),
   ));
-  let cosT = in.cyl.x;
-  let sinT = in.cyl.y;
   let worldN = normalize(vec3<f32>(
     localN.x * cosT - localN.z * sinT,
     localN.y,
@@ -292,7 +308,7 @@ fn fsPrepass(in: VOut) -> @location(0) vec4<f32> {
   if (farAlpha <= 0.01) {
     discard;
   }
-  let detail = evaluateSurfaceDetail(in);
+  let detail = evaluateSurfaceDetail(in, distM);
   let kindByte = max(1.0, round(in.surfaceInfo.y));
   return vec4<f32>(encodeCoarseWaterDepth(distM), octEncode(detail.xyz), (kindByte + 0.5) / 16.0);
 }
@@ -312,7 +328,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let isHero = water.tuning.z > 0.5;
   let hasSceneCopy = water.tuning.w > 0.5;
-  let detail = evaluateSurfaceDetail(in);
+  let detail = evaluateSurfaceDetail(in, distM);
   let N = detail.xyz;
   let foamNoise = detail.w;
   let V = normalize(-in.camRelPos);
@@ -340,7 +356,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let screenUv = in.pos.xy * invInternal;
   var underCol: vec3<f32>;
   if (isHero && hasSceneCopy) {
-    let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * (1.0 - smoothstep(20.0, 260.0, distM));
+    let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
+    let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
     let refractUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
     let bg = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
     underCol = bg * transmittance + bodyCol * (vec3<f32>(1.0) - transmittance);

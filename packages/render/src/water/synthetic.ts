@@ -135,13 +135,15 @@ export function sampleSyntheticWater(
   }
 
   // stormy-sea: shoreline around u = -18 m sloping smoothly into deep open ocean toward +u.
-  const surfaceM = 0.0;
+  // TODO(#413): reset surfaceM to 0.0 once TerrainPass skips its max(r, waterLevel) vertex clamp
+  // while WaterPass is active (keeping bedM > 0 avoids clipping Gerstner troughs in standalone view).
+  const surfaceM = 28.0;
   const shoreU = -18 + Math.sin(s * 0.03) * 7 + Math.cos(s * 0.075) * 2.5;
   const seaward = u - shoreU;
   if (seaward > 0) {
-    const depth = seaward * 0.18 + smoothstep(8, 70, seaward) * 18.0;
+    const depth = Math.min(24.0, seaward * 0.18 + smoothstep(8, 70, seaward) * 18.0);
     return {
-      bedM: -depth,
+      bedM: surfaceM - depth,
       surfaceM,
       flowS: 0.35,
       flowU: -0.2,
@@ -151,7 +153,7 @@ export function sampleSyntheticWater(
   }
   const dune = -seaward * 0.22 + Math.sin(s * 0.06 + u * 0.08) * 1.2 * smoothstep(0, -18, seaward);
   return {
-    bedM: Math.max(0.05, dune),
+    bedM: surfaceM + Math.max(0.05, dune),
     surfaceM: Number.NaN,
     flowS: 0,
     flowU: 0,
@@ -234,18 +236,18 @@ export function createFallbackSkyArchProbe(
         const u = (x + 0.5) / size;
         const [dx, dy, dz] = octDecode(u, v);
         const elev = clamp(dz, 0, 1);
-        let r = night ? 0.015 + (1 - elev) * 0.03 : 0.16 + (1 - elev) ** 2.2 * 0.62;
-        let g = night ? 0.025 + (1 - elev) * 0.045 : 0.36 + (1 - elev) ** 1.9 * 0.52;
-        let b = night ? 0.055 + (1 - elev) * 0.06 : 0.72 + (1 - elev) ** 1.6 * 0.24;
-        // Bright curving ring arch ribbon arching overhead along the s-z plane (|dy| small).
+        let r = night ? 0.008 + (1 - elev) * 0.018 : 0.06 + (1 - elev) ** 2.2 * 0.34;
+        let g = night ? 0.016 + (1 - elev) * 0.032 : 0.2 + (1 - elev) ** 1.85 * 0.36;
+        let b = night ? 0.038 + (1 - elev) * 0.052 : 0.56 + (1 - elev) ** 1.5 * 0.22;
+        // Luminous curving ring arch ribbon brighter than the surrounding sky dome (|dy| small).
         if (dz > -0.02) {
-          const halfBand = 0.065 + (1 - elev) * 0.09 + blur * 0.14;
-          const archMask = 1 - smoothstep(halfBand * 0.55, halfBand, Math.abs(dy));
+          const halfBand = 0.055 + (1 - elev) * 0.075 + blur * 0.12;
+          const archMask = 1 - smoothstep(halfBand * 0.5, halfBand, Math.abs(dy));
           const stripe = 0.5 + 0.5 * Math.sin(dx * 22.0);
-          const archGain = (night ? 0.35 : 0.92) * (1 - blur * 0.45);
-          const ar = (0.42 + stripe * 0.34) * archGain;
-          const ag = (0.58 + stripe * 0.28) * archGain;
-          const ab = (0.48 + (1 - stripe) * 0.38) * archGain;
+          const archGain = (night ? 0.28 : 1.0) * (1 - blur * 0.35);
+          const ar = (0.78 + stripe * 0.18) * archGain;
+          const ag = (0.86 + stripe * 0.12) * archGain;
+          const ab = (0.88 + (1 - stripe) * 0.11) * archGain;
           r = r * (1 - archMask) + ar;
           g = g * (1 - archMask) + ag;
           b = b * (1 - archMask) + ab;

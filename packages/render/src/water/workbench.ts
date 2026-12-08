@@ -50,7 +50,7 @@ const PRESETS: Record<SyntheticWaterScenario, ScenarioPreset> = {
     lookKey: 'default',
     windGain: 1.55,
     night: false,
-    cam: { s: 24, u: -34, h: 11.5, yaw: 0.78, pitch: -0.22 },
+    cam: { s: 24, u: -34, h: 38.5, yaw: 0.78, pitch: -0.22 },
   },
   'glow-marsh': {
     lookKey: 'glow-green',
@@ -193,10 +193,10 @@ function applyScenario(resetLook = true): void {
         sunDir[2] = 0.94;
         sunDir[3] = 0.04;
       } else {
-        sunDir[0] = 0.62;
-        sunDir[1] = 0.34;
-        sunDir[2] = 0.71;
-        sunDir[3] = 1.0;
+        sunDir[0] = 0.76;
+        sunDir[1] = 0.42;
+        sunDir[2] = 0.49;
+        sunDir[3] = 0.78;
       }
       sunColor[0] = r.star.colorRGB[0];
       sunColor[1] = r.star.colorRGB[1];
@@ -207,7 +207,14 @@ function applyScenario(resetLook = true): void {
       time[1] = preset.night ? 0.02 : 0.42;
     };
   }
-  fakeView.set({ ts0: 0, ...preset.cam, fovRad: 1.15 }, true);
+  let cam = preset.cam;
+  if (underwater) {
+    cam =
+      scenario === 'river-bend'
+        ? { s: 28, u: Math.sin(28 * 0.022) * 20, h: 11.7, yaw: 0.34, pitch: 0.02 }
+        : { ...preset.cam, h: preset.cam.h - 12.5, pitch: 0.0 };
+  }
+  fakeView.set({ ts0: 0, ...cam, fovRad: 1.15 }, true);
   water.clearTiles();
   for (let ts = -1; ts <= 3; ts++) {
     for (let tu = -2; tu <= 2; tu++) {

@@ -28,5 +28,28 @@
 - `pnpm --filter @arcward/render exec vitest run --project node src/water/`: `2/2` files, `10/10` tests PASS (`237 ms`).
 - `pnpm --filter @arcward/tool-bench exec vitest run src/discover.test.ts`: `1/1` file, `3/3` tests PASS (`142 ms`).
 
-### GPU checks
-- Queued in the Mac GPU queue for silent headless Apple Metal 3 `src/water/pass.browser.test.ts` + `node tools/bench/gpu-checks/render-water.ts --headless` + visual screenshot inspection.
+### GPU checks — Apple Metal 3 (headless Chromium, standalone synthetic workbench, `0` errors)
+
+- **Round 1 (`8aa4c54` → `00421a1`, `2026-12-08T14:36:18Z`):**
+  - Caught WebGPU bind-group stage visibility validation error on init (`binding: 8` filtering sampler accessed in `vs` via `textureSampleLevel`). Switched `water.wgsl` `vs` to integer `textureLoad(waterMetaTex, vec2<i32>(gx, gy), layer, 0)` and added `select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5)` so standalone runs pre-`#152` read valid inverse viewport dimensions (`00421a1`).
+  - `src/water/pass.browser.test.ts`: `2/2` PASS (`431 ms`).
+  - Visual inspection of `water-stormy-sea-hero.png` caught a real bug outside `#323`'s `owns`: `packages/render/src/terrain/terrain.wgsl:75-133` unconditionally clamps `max(r, waterLevel)` (`0.0 m`), clipping Gerstner wave troughs below sea level with flat M1 green terrain patches. Filed unassigned **`#413`** (`found, bug, size-S`).
+- **Round 2 (current commit, `2026-12-08T14:38:46Z`, after elevating synthetic `stormy-sea` to `surfaceM = 28.0` w/ `TODO(#413)`, enriching the fallback sky-and-arch probe contrast, submerging the `underwater=1` camera inside the `river-bend` channel, tilting daytime `sunDir` to `[0.76, 0.42, 0.49]`, switching hero phase jitter to scalar `valueNoiseW`, skipping capillary ripples past `420 m`, and tapering shoreline refraction):**
+  - CPU checks: `biome check` PASS (`2/2`), `@arcward/render` `tsc --noEmit` PASS, `node tools/check/src/cli.ts` PASS, Node `src/water/` `2/2` (`10/10`, `215 ms`).
+  - `src/water/pass.browser.test.ts`: `2/2` PASS (`308 ms`).
+  - `node tools/bench/gpu-checks/render-water.ts --headless` (standalone synthetic workbench, inline `sceneCopy` + procedural probe; raw 60 Hz rAF timestamps include Apple Metal 3 DVFS alongside `gpu.terrain`):
+
+| Scene | Tier | `gpu.water` (p50/p95) | `gpu.terrain` (p50/p95) | `frame.render` CPU | Wet tiles | Budget |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| `river-bend` | laptop (`1920x1080`) | `1.432 / 1.502 ms` (`n=30`) | `0.983 / 0.992 ms` (`n=30`) | `0.532 / 0.595 ms` (`n=120`) | 9 | `0.60 ms` |
+| `river-bend` | hero (`2560x1440`) | `3.162 / 4.276 ms` (`n=30`) | `2.141 / 3.326 ms` (`n=30`) | `0.790 / 0.913 ms` (`n=120`) | 9 | `1.50 ms` |
+| `stormy-sea` | laptop (`1920x1080`) | `2.082 / 2.082 ms` (`n=30`) | `1.062 / 1.068 ms` (`n=30`) | `0.514 / 0.570 ms` (`n=120`) | 20 | `0.60 ms` |
+| `stormy-sea` | hero (`2560x1440`) | `4.627 / 4.796 ms` (`n=30`) | `2.067 / 2.067 ms` (`n=30`) | `0.727 / 0.910 ms` (`n=120`) | 20 | `1.50 ms` |
+
+  - **Screenshots visually inspected (5 hero PNGs):**
+    - `water-river-bend-hero.png`: sunlit winding emerald-teal river, crisp shore foam, tapered edge refraction with zero dry-bank bleed.
+    - `water-mirror-lake-hero.png`: smooth turquoise-to-sky Fresnel blend, bright GGX star glint, subtle capillary ripples, overhead curving ring arch reflection.
+    - `water-stormy-sea-hero.png`: rolling 3D unclipped ocean swells fading into emerald shallows and beach foam (one small nearshore trough graze at `windGain = 1.55` around `depthM ~ 0.9 m`; note for the post-`#152` integration pass: clamp `disp.z >= -max(0.0, depthM - 0.06)`).
+    - `water-glow-marsh-hero.png`: glowing bioluminescent teal-green marsh around dark silhouetted islets (M1 standalone `SkyPass` remains daytime because `frame.light[0].y == 0` falls back to its default light block).
+    - `water-underwater-hero.png`: genuinely submerged river-channel perspective beneath the rippling surface overhead with depth-attenuated Beer–Lambert teal fog.
+  - Note: integrated `river-noon` / `stormy-sea` GPU report (`docs/log/gpu/2026-12-08-render-water.md`), deletion of `reflection-shim.wgsl`, removal of the `TODO(#413)` offset once `#413` lands, and nearshore `disp.z` trough clamp will happen when merging `#152` + `#160`.
