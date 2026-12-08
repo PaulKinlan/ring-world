@@ -186,7 +186,7 @@ export class ResolveHarness {
   readonly #mover: [number, number, number] = [0, 0, 0];
   readonly #moverPrev: [number, number, number] = [0, 0, 0];
   #moverValid = false;
-  readonly #targets: FrameTargets;
+  readonly #targets: FrameTargets & { historyWriteTexture?: GPUTexture };
   readonly #ctx: FrameContext;
 
   private constructor(
@@ -366,10 +366,12 @@ export class ResolveHarness {
     // What the frame loop will put on the context.
     const write = this.frames % 2;
     const t = this.#targets;
+    const history = this.#history as [GPUTexture, GPUTexture];
     t.views.history = views[1 - write];
     if (this.motion === 'none') delete t.views.motion;
     else t.views.motion = scene.motionView;
     t.historyWrite = views[write];
+    t.historyWriteTexture = history[write];
     t.internalWidth = iw;
     t.internalHeight = ih;
     t.outputWidth = this.outputWidth;
@@ -593,6 +595,7 @@ export class ResolveHarness {
           usage:
             GPUTextureUsage.RENDER_ATTACHMENT |
             GPUTextureUsage.TEXTURE_BINDING |
+            GPUTextureUsage.STORAGE_BINDING |
             GPUTextureUsage.COPY_SRC,
         });
       this.#history = [make(0), make(1)];
@@ -609,5 +612,6 @@ export class ResolveHarness {
     this.#history?.[1].destroy();
     this.#history = null;
     this.#historyViews = null;
+    this.#targets.historyWriteTexture = undefined;
   }
 }
