@@ -87,6 +87,12 @@ const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
 const COARSE_MESH_MIN_LEVEL = 3;
+/** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
+const LOOKAHEAD_MIN_SPEED_MPS = 50;
+const LOOKAHEAD_HORIZON_S = 3.0;
+const LOOKAHEAD_MAX_TILES = 32;
+const TELEPORT_JUMP_M = 50_000;
+const TELEPORT_SPEED_MPS = 250_000;
 
 const TERRAIN_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
 const TERRAIN_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
@@ -379,12 +385,23 @@ export class TerrainPass implements RenderPass {
   readonly #instanceU32 = new Uint32Array(this.#instanceBufData);
   readonly #paramsData = new Float32Array(TERRAIN_PARAMS_FLOATS);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #prevCamPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #lookAheadCam: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #lookAheadScratch = createSelectScratch(128);
+  readonly #lookAheadSelectParams: SelectParams;
   readonly #probeKey: TileKey = { level: 0, ts: 0, tu: 0 };
   readonly #boundsScratch: [number, number] = [0, 0];
   readonly #sortedDraws: ResolvedDrawTile[] = [];
   readonly #fineDraws: ResolvedDrawTile[] = [];
   readonly #coarseDraws: ResolvedDrawTile[] = [];
   readonly #selectParams: SelectParams;
+  #hasPrevCam = false;
+  #prevCamTimeS = 0;
+  #velS = 0;
+  #velU = 0;
+  #velH = 0;
+  #velSpeedMps = 0;
+  #coherentVelFrames = 0;
 
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -486,6 +503,20 @@ export class TerrainPass implements RenderPass {
       quality: this.#quality,
       refH: 0,
       frustumCull: opts.frustumCull ?? true,
+      tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
+    };
+    this.#lookAheadSelectParams = {
+      ring: undefined as unknown as RingSpec,
+      cam: this.#lookAheadCam,
+      yaw: 0,
+      pitch: -0.2,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: this.#quality,
+      refH: 0,
+      frustumCull: opts.frustumCull ?? true,
+      maxTiles: LOOKAHEAD_MAX_TILES,
       tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
     };
   }
@@ -814,6 +845,7 @@ export class TerrainPass implements RenderPass {
     if (nextKey !== this.#ringKey) {
       this.#ringKey = nextKey;
       this.#streamer.reset();
+      this.#resetVelocity();
       this.#cache?.clear();
     }
     this.#uploadParams(ring);
@@ -974,6 +1006,8 @@ export class TerrainPass implements RenderPass {
     const selectedCount = selectTilesInto(sp, this.#scratch);
     this.#lastSelected = selectedCount;
 
+    const prefetchCount = this.#updateLookAhead(ctx, cam, cache);
+
     const draws = this.#streamer.update(
       this.#scratch.tiles,
       cache.pool,
@@ -984,6 +1018,8 @@ export class TerrainPass implements RenderPass {
       cache.budget.limitBytes,
       (layer, data) => cache.uploadLayer(layer, data),
       selectedCount,
+      this.#lookAheadScratch.tiles,
+      prefetchCount,
     );
 
     const drawCount = Math.min(draws.length, MAX_DRAW_TILES);
@@ -1131,6 +1167,7 @@ export class TerrainPass implements RenderPass {
 
   destroy(): void {
     this.#streamer.reset();
+    this.#resetVelocity();
     this.#tileSource = null;
     this.#cache?.destroy();
     this.#cache = null;
@@ -1278,6 +1315,136 @@ export class TerrainPass implements RenderPass {
     });
     this.#boundUniforms = frameUniforms;
     this.#boundCacheGen = cache.generation;
+  }
+
+  #resetVelocity(): void {
+    this.#hasPrevCam = false;
+    this.#prevCamTimeS = 0;
+    this.#velS = 0;
+    this.#velU = 0;
+    this.#velH = 0;
+    this.#velSpeedMps = 0;
+    this.#coherentVelFrames = 0;
+  }
+
+  /**
+   * Tracks floating-origin camera velocity in float64 across frames (rejecting teleports)
+   * and returns look-ahead prefetch tiles 3 s ahead along normalized velocity when > 50 m/s.
+   */
+  #updateLookAhead(ctx: FrameContext, cam: RingPos, cache: GpuTileCache): number {
+    const prev = this.#prevCamPos;
+    if (!this.#hasPrevCam) {
+      prev.ts0 = cam.ts0;
+      prev.s = cam.s;
+      prev.u = cam.u;
+      prev.h = cam.h;
+      this.#prevCamTimeS = ctx.timeS;
+      this.#hasPrevCam = true;
+      return 0;
+    }
+
+    const simDt = ctx.timeS - this.#prevCamTimeS;
+    const hifiDt = (ctx as HifiFrameContext).dtS;
+    const dt =
+      simDt > 1e-4 && simDt <= 1.0
+        ? simDt
+        : Math.abs(simDt) < 1e-9 && hifiDt !== undefined && hifiDt > 1e-4 && hifiDt <= 1.0
+          ? hifiDt
+          : 0;
+    const ds = deltaAlong(prev.ts0, prev.s, cam.ts0, cam.s, ctx.ring.circumferenceM);
+    const du = cam.u - prev.u;
+    const dh = cam.h - prev.h;
+    prev.ts0 = cam.ts0;
+    prev.s = cam.s;
+    prev.u = cam.u;
+    prev.h = cam.h;
+    this.#prevCamTimeS = ctx.timeS;
+
+    const stepDist = Math.hypot(ds, du, dh);
+    if (
+      dt <= 0 ||
+      !Number.isFinite(stepDist) ||
+      stepDist > TELEPORT_JUMP_M ||
+      stepDist / dt > TELEPORT_SPEED_MPS
+    ) {
+      this.#velS = 0;
+      this.#velU = 0;
+      this.#velH = 0;
+      this.#velSpeedMps = 0;
+      this.#coherentVelFrames = 0;
+      return 0;
+    }
+
+    if (stepDist < 1e-4) {
+      this.#velS = 0;
+      this.#velU = 0;
+      this.#velH = 0;
+      this.#velSpeedMps = 0;
+      this.#coherentVelFrames = 0;
+      return 0;
+    }
+
+    const instVs = ds / dt;
+    const instVu = du / dt;
+    const instVh = dh / dt;
+    if (this.#coherentVelFrames === 0) {
+      this.#velS = instVs;
+      this.#velU = instVu;
+      this.#velH = instVh;
+      this.#coherentVelFrames = 1;
+    } else {
+      const prevSpeed = Math.max(1e-6, this.#velSpeedMps);
+      const instSpeed = Math.max(1e-6, stepDist / dt);
+      const cosDir =
+        (this.#velS * instVs + this.#velU * instVu + this.#velH * instVh) / (prevSpeed * instSpeed);
+      if (cosDir < 0.2) {
+        this.#velS = instVs;
+        this.#velU = instVu;
+        this.#velH = instVh;
+        this.#coherentVelFrames = 1;
+      } else {
+        const alpha = 0.5;
+        this.#velS += (instVs - this.#velS) * alpha;
+        this.#velU += (instVu - this.#velU) * alpha;
+        this.#velH += (instVh - this.#velH) * alpha;
+        this.#coherentVelFrames++;
+      }
+    }
+
+    const speed = Math.hypot(this.#velS, this.#velU, this.#velH);
+    this.#velSpeedMps = speed;
+    if (speed <= LOOKAHEAD_MIN_SPEED_MPS || this.#coherentVelFrames < 2) {
+      return 0;
+    }
+
+    const invSpeed = 1 / speed;
+    const dirS = this.#velS * invSpeed;
+    const dirU = this.#velU * invSpeed;
+    const dirH = this.#velH * invSpeed;
+    const aheadDist = speed * LOOKAHEAD_HORIZON_S;
+    const totalS = cam.s + dirS * aheadDist;
+    const carryTs0 = Math.floor(totalS / TILE_BASE_M);
+    const halfW = ctx.ring.widthM * 0.5;
+
+    const laCam = this.#lookAheadCam;
+    laCam.ts0 = wrapTs(cam.ts0 + carryTs0, 0, ctx.ring.circumferenceM);
+    laCam.s = totalS - carryTs0 * TILE_BASE_M;
+    laCam.u = Math.max(-halfW, Math.min(halfW, cam.u + dirU * aheadDist));
+    const laRefH = this.#sampleReferenceHeight(laCam, ctx.ring.circumferenceM, cache);
+    laCam.h = Math.max(laRefH + 2, cam.h + dirH * aheadDist);
+
+    const sp = this.#lookAheadSelectParams;
+    sp.ring = ctx.ring;
+    sp.yaw = Math.hypot(dirS, dirU) > 1e-4 ? Math.atan2(dirU, dirS) : ctx.view.yaw;
+    sp.pitch = Math.max(-0.85, Math.min(0.25, Math.asin(Math.max(-1, Math.min(1, dirH))) - 0.2));
+    sp.fovRad = ctx.view.fovRad;
+    sp.aspect = Math.max(1, ctx.width) / Math.max(1, ctx.height);
+    sp.viewportHeight = Math.max(1, ctx.height);
+    sp.quality = ctx.quality;
+    sp.refH = laRefH;
+    sp.maxTiles = Math.max(4, Math.min(LOOKAHEAD_MAX_TILES, cache.capacity >> 2));
+    sp.maxDrawDistM = Math.max(1_000, Math.min(speed * 4, ctx.ring.circumferenceM * 0.5));
+    return selectTilesInto(sp, this.#lookAheadScratch);
   }
 
   #sampleReferenceHeight(cam: RingPos, circumferenceM: number, cache: GpuTileCache): number {
