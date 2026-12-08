@@ -90,6 +90,27 @@ function octaveStarts(seed32: number): number {
   return base;
 }
 
+function validateOctaves(o: Octaves, start: number, end: number): void {
+  const n = o.octaves;
+  if (
+    !Number.isInteger(n) ||
+    n < 1 ||
+    n > MAX_OCTAVES ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end < start ||
+    end > n
+  ) {
+    throw new RangeError(
+      `invalid octave range [${start}, ${end}) for octaves=${n} (max ${MAX_OCTAVES})`,
+    );
+  }
+  if (!Number.isFinite(o.gain) || o.gain <= 0) {
+    throw new RangeError(`invalid gain ${o.gain} (must be finite and > 0)`);
+  }
+}
+
 /**
  * Fractal Brownian motion: the sum of gradient noise octaves [octaveStart, octaveEnd),
  * octave i weighted gain^i, divided by the total weight of all `o.octaves` octaves. The full
@@ -105,7 +126,7 @@ export function fbm2(
 ): number {
   const start = octaveStart;
   const end = octaveEnd;
-  if (end > MAX_OCTAVES) throw new RangeError(`at most ${MAX_OCTAVES} octaves`);
+  validateOctaves(o, start, end);
   let px = o.firstPeriodX;
   let py = o.firstPeriodY;
   x = wrap(x, px);
@@ -186,7 +207,7 @@ export function ridged2(
 ): number {
   const start = octaveStart;
   const end = octaveEnd;
-  if (end > MAX_OCTAVES) throw new RangeError(`at most ${MAX_OCTAVES} octaves`);
+  validateOctaves(o, start, end);
   let px = o.firstPeriodX;
   let py = o.firstPeriodY;
   x = wrap(x, px);
@@ -265,6 +286,7 @@ export function warp2(
   strength: number,
   out: Float64Array,
 ): void {
+  if (out.length < 3) throw new RangeError('warp2: out must have length >= 3');
   x = wrap(x, o.firstPeriodX);
   y = wrap(y, o.firstPeriodY);
   const wx = x + strength * fbm2(octaveSeed(seed32, WARP_X_TAG), x, y, o);
