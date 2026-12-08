@@ -1,0 +1,446 @@
+;; @arcward/detmath power WebAssembly module: dpow and dpow_batch.
+;;
+;; Bit-for-bit translation of packages/detmath/src/pow.ts (FreeBSD msun / fdlibm e_pow.c,
+;; Sun Microsystems notice preserved; ECMAScript Number::exponentiate special cases).
+;; Strictly <= 4,096 bytes when compiled so synchronous `new WebAssembly.Module` succeeds
+;; on browser main threads, Web Workers, and Node without async init.
+
+(module
+  ;; 2 pages (128 KiB) for bulk Float64Array batches (up to 4096 f64s per buffer).
+  (memory (export "mem") 2)
+
+  (func $high_word (param $x f64) (result i32)
+    (i32.wrap_i64 (i64.shr_u (i64.reinterpret_f64 (local.get $x)) (i64.const 32)))
+  )
+
+  (func $pow2_normal (param $k i32) (result f64)
+    (f64.reinterpret_i64
+      (i64.shl (i64.extend_i32_u (i32.add (local.get $k) (i32.const 1023))) (i64.const 52))
+    )
+  )
+
+  (func $scalbn (param $y f64) (param $n i32) (result f64)
+    (if (i32.and (i32.ge_s (local.get $n) (i32.const -1022)) (i32.le_s (local.get $n) (i32.const 1023)))
+      (then (return (f64.mul (local.get $y) (call $pow2_normal (local.get $n)))))
+    )
+    (if (i32.gt_s (local.get $n) (i32.const 1023))
+      (then
+        (local.set $y (f64.mul (local.get $y) (f64.const 0x1p+1023)))
+        (local.set $n (i32.sub (local.get $n) (i32.const 1023)))
+        (if (i32.gt_s (local.get $n) (i32.const 1023))
+          (then
+            (local.set $y (f64.mul (local.get $y) (f64.const 0x1p+1023)))
+            (local.set $n (i32.sub (local.get $n) (i32.const 1023)))
+            (if (i32.gt_s (local.get $n) (i32.const 1023))
+              (then (local.set $n (i32.const 1023)))
+            )
+          )
+        )
+      )
+      (else
+        (local.set $y (f64.mul (local.get $y) (f64.const 0x1p-969)))
+        (local.set $n (i32.add (local.get $n) (i32.const 969)))
+        (if (i32.lt_s (local.get $n) (i32.const -1022))
+          (then
+            (local.set $y (f64.mul (local.get $y) (f64.const 0x1p-969)))
+            (local.set $n (i32.add (local.get $n) (i32.const 969)))
+            (if (i32.lt_s (local.get $n) (i32.const -1022))
+              (then (local.set $n (i32.const -1022)))
+            )
+          )
+        )
+      )
+    )
+    (f64.mul (local.get $y) (call $pow2_normal (local.get $n)))
+  )
+
+  (func $split21 (param $v f64) (result f64)
+    (local $c f64)
+    (local.set $c (f64.mul (local.get $v) (f64.const 0x1.00000001p+32)))
+    (f64.sub (local.get $c) (f64.sub (local.get $c) (local.get $v)))
+  )
+
+  (func $int_kind (param $y f64) (result i32)
+    (local $ay f64)
+    (local $half f64)
+    (if (f64.ne (f64.floor (local.get $y)) (local.get $y))
+      (then (return (i32.const 0)))
+    )
+    (local.set $ay (f64.abs (local.get $y)))
+    (if (f64.ge (local.get $ay) (f64.const 0x1p+53))
+      (then (return (i32.const 2)))
+    )
+    (local.set $half (f64.mul (local.get $ay) (f64.const 0.5)))
+    (select (i32.const 1) (i32.const 2) (f64.ne (f64.floor (local.get $half)) (local.get $half)))
+  )
+
+  (func $pow_positive (param $ax f64) (param $y f64) (result f64)
+    (local $ay f64)
+    (local $ix i32)
+    (local $t1 f64)
+    (local $t2 f64)
+    (local $n i32)
+    (local $e i32)
+    (local $j i32)
+    (local $k i32)
+    (local $bp f64)
+    (local $axbp f64)
+    (local $u f64)
+    (local $v f64)
+    (local $ss f64)
+    (local $sh f64)
+    (local $th f64)
+    (local $tl f64)
+    (local $sl f64)
+    (local $s2 f64)
+    (local $r f64)
+    (local $ph f64)
+    (local $pl f64)
+    (local $zh f64)
+    (local $zl f64)
+    (local $dph f64)
+    (local $y1 f64)
+    (local $z f64)
+    (local $t f64)
+    (local $w f64)
+    (local $tt f64)
+    (local $dn f64)
+
+    (local.set $ay (f64.abs (local.get $y)))
+    (local.set $ix (call $high_word (local.get $ax)))
+    (if (f64.gt (local.get $ay) (f64.const 0x1p+31))
+      (then
+        (if (f64.gt (local.get $ay) (f64.const 0x1p+64))
+          (then
+            (if (i32.le_s (local.get $ix) (i32.const 0x3fefffff))
+              (then (return (select (f64.const inf) (f64.const 0.0) (f64.lt (local.get $y) (f64.const 0.0)))))
+            )
+            (return (select (f64.const inf) (f64.const 0.0) (f64.gt (local.get $y) (f64.const 0.0))))
+          )
+        )
+        (if (i32.lt_s (local.get $ix) (i32.const 0x3fefffff))
+          (then (return (select (f64.const inf) (f64.const 0.0) (f64.lt (local.get $y) (f64.const 0.0)))))
+        )
+        (if (i32.gt_s (local.get $ix) (i32.const 0x3ff00000))
+          (then (return (select (f64.const inf) (f64.const 0.0) (f64.gt (local.get $y) (f64.const 0.0)))))
+        )
+        (local.set $t (f64.sub (local.get $ax) (f64.const 1.0)))
+        (local.set $w
+          (f64.mul
+            (f64.mul (local.get $t) (local.get $t))
+            (f64.sub
+              (f64.const 0.5)
+              (f64.mul (local.get $t) (f64.sub (f64.const 0x1.5555555555555p-2) (f64.mul (local.get $t) (f64.const 0.25))))
+            )
+          )
+        )
+        (local.set $u (f64.mul (f64.const 0x1.7154760000000p+0) (local.get $t)))
+        (local.set $v
+          (f64.sub
+            (f64.mul (local.get $t) (f64.const 0x1.4ae0bf85ddf44p-26))
+            (f64.mul (local.get $w) (f64.const 0x1.71547652b82fep+0))
+          )
+        )
+        (local.set $t1 (call $split21 (f64.add (local.get $u) (local.get $v))))
+        (local.set $t2 (f64.sub (local.get $v) (f64.sub (local.get $t1) (local.get $u))))
+      )
+      (else
+        (if (i32.lt_s (local.get $ix) (i32.const 0x00100000))
+          (then
+            (local.set $ax (f64.mul (local.get $ax) (f64.const 0x1p+53)))
+            (local.set $n (i32.const -53))
+            (local.set $ix (call $high_word (local.get $ax)))
+          )
+        )
+        (local.set $e (i32.sub (i32.shr_s (local.get $ix) (i32.const 20)) (i32.const 0x3ff)))
+        (local.set $j (i32.and (local.get $ix) (i32.const 0x000fffff)))
+        (if (i32.le_s (local.get $j) (i32.const 0x3988e))
+          (then (local.set $k (i32.const 0)))
+          (else
+            (if (i32.lt_s (local.get $j) (i32.const 0xbb67a))
+              (then (local.set $k (i32.const 1)))
+              (else
+                (local.set $k (i32.const 0))
+                (local.set $e (i32.add (local.get $e) (i32.const 1)))
+              )
+            )
+          )
+        )
+        (local.set $n (i32.add (local.get $n) (local.get $e)))
+        (local.set $ax (call $scalbn (local.get $ax) (i32.sub (i32.const 0) (local.get $e))))
+        (local.set $bp (select (f64.const 1.0) (f64.const 1.5) (i32.eqz (local.get $k))))
+        (local.set $axbp (f64.add (local.get $ax) (local.get $bp)))
+        (local.set $u (f64.sub (local.get $ax) (local.get $bp)))
+        (local.set $v (f64.div (f64.const 1.0) (local.get $axbp)))
+        (local.set $ss (f64.mul (local.get $u) (local.get $v)))
+        (local.set $sh (call $split21 (local.get $ss)))
+        (local.set $th (call $split21 (local.get $axbp)))
+        (local.set $tl (f64.sub (local.get $ax) (f64.sub (local.get $th) (local.get $bp))))
+        (local.set $sl
+          (f64.mul
+            (local.get $v)
+            (f64.sub
+              (f64.sub (local.get $u) (f64.mul (local.get $sh) (local.get $th)))
+              (f64.mul (local.get $sh) (local.get $tl))
+            )
+          )
+        )
+        (local.set $s2 (f64.mul (local.get $ss) (local.get $ss)))
+        (local.set $r
+          (f64.mul
+            (f64.mul (local.get $s2) (local.get $s2))
+            (f64.add (f64.const 0x1.3333333333303p-1)
+              (f64.mul (local.get $s2)
+                (f64.add (f64.const 0x1.b6db6db6fabffp-2)
+                  (f64.mul (local.get $s2)
+                    (f64.add (f64.const 0x1.55555518f264dp-2)
+                      (f64.mul (local.get $s2)
+                        (f64.add (f64.const 0x1.17460a91d4101p-2)
+                          (f64.mul (local.get $s2)
+                            (f64.add (f64.const 0x1.d864a93c9db65p-3)
+                              (f64.mul (local.get $s2) (f64.const 0x1.a7e284a454eefp-3))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+        (local.set $r (f64.add (local.get $r) (f64.mul (local.get $sl) (f64.add (local.get $sh) (local.get $ss)))))
+        (local.set $s2 (f64.mul (local.get $sh) (local.get $sh)))
+        (local.set $th (call $split21 (f64.add (f64.add (f64.const 3.0) (local.get $s2)) (local.get $r))))
+        (local.set $tl (f64.sub (local.get $r) (f64.sub (f64.sub (local.get $th) (f64.const 3.0)) (local.get $s2))))
+        (local.set $u (f64.mul (local.get $sh) (local.get $th)))
+        (local.set $v (f64.add (f64.mul (local.get $sl) (local.get $th)) (f64.mul (local.get $tl) (local.get $ss))))
+        (local.set $ph (call $split21 (f64.add (local.get $u) (local.get $v))))
+        (local.set $pl (f64.sub (local.get $v) (f64.sub (local.get $ph) (local.get $u))))
+        (local.set $zh (f64.mul (f64.const 0x1.ec709e0000000p-1) (local.get $ph)))
+        (local.set $zl
+          (f64.add
+            (f64.add
+              (f64.mul (f64.const -0x1.e2fe0145b01f5p-28) (local.get $ph))
+              (f64.mul (local.get $pl) (f64.const 0x1.ec709dc3a03fdp-1))
+            )
+            (select (f64.const 0.0) (f64.const 0x1.cfdeb43cfd006p-27) (i32.eqz (local.get $k)))
+          )
+        )
+        (local.set $dph (select (f64.const 0.0) (f64.const 0x1.2b80340000000p-1) (i32.eqz (local.get $k))))
+        (local.set $dn (f64.convert_i32_s (local.get $n)))
+        (local.set $t1
+          (call $split21
+            (f64.add
+              (f64.add (f64.add (local.get $zl) (local.get $zh)) (local.get $dph))
+              (local.get $dn)
+            )
+          )
+        )
+        (local.set $t2
+          (f64.sub
+            (local.get $zl)
+            (f64.sub
+              (f64.sub (f64.sub (local.get $t1) (local.get $dn)) (local.get $dph))
+              (local.get $zh)
+            )
+          )
+        )
+      )
+    )
+    (local.set $y1 (call $split21 (local.get $y)))
+    (local.set $pl
+      (f64.add
+        (f64.mul (f64.sub (local.get $y) (local.get $y1)) (local.get $t1))
+        (f64.mul (local.get $y) (local.get $t2))
+      )
+    )
+    (local.set $ph (f64.mul (local.get $y1) (local.get $t1)))
+    (local.set $z (f64.add (local.get $pl) (local.get $ph)))
+    (if (f64.ge (local.get $z) (f64.const 1024.0))
+      (then
+        (if
+          (i32.or
+            (f64.gt (local.get $z) (f64.const 1024.0))
+            (f64.gt (f64.add (local.get $pl) (f64.const 0x1.71547652b82fep-54)) (f64.sub (local.get $z) (local.get $ph)))
+          )
+          (then (return (f64.const inf)))
+        )
+      )
+      (else
+        (if (f64.le (local.get $z) (f64.const -1075.0))
+          (then
+            (if
+              (i32.or
+                (f64.lt (local.get $z) (f64.const -1075.0))
+                (f64.le (local.get $pl) (f64.sub (local.get $z) (local.get $ph)))
+              )
+              (then (return (f64.const 0.0)))
+            )
+          )
+        )
+      )
+    )
+    (local.set $n (i32.const 0))
+    (if (f64.gt (local.get $z) (f64.const 0.5))
+      (then
+        (local.set $n (i32.trunc_f64_s (f64.add (local.get $z) (f64.const 0.5))))
+        (local.set $ph (f64.sub (local.get $ph) (f64.convert_i32_s (local.get $n))))
+      )
+      (else
+        (if (f64.lt (local.get $z) (f64.const -0.5))
+          (then
+            (local.set $n (i32.sub (i32.const 0) (i32.trunc_f64_s (f64.sub (f64.const 0.5) (local.get $z)))))
+            (local.set $ph (f64.sub (local.get $ph) (f64.convert_i32_s (local.get $n))))
+          )
+        )
+      )
+    )
+    (local.set $t (call $split21 (f64.add (local.get $pl) (local.get $ph))))
+    (local.set $u (f64.mul (local.get $t) (f64.const 0x1.62e4300000000p-1)))
+    (local.set $v
+      (f64.add
+        (f64.mul (f64.sub (local.get $pl) (f64.sub (local.get $t) (local.get $ph))) (f64.const 0x1.62e42fefa39efp-1))
+        (f64.mul (local.get $t) (f64.const -0x1.05c610ca86c39p-29))
+      )
+    )
+    (local.set $z (f64.add (local.get $u) (local.get $v)))
+    (local.set $w (f64.sub (local.get $v) (f64.sub (local.get $z) (local.get $u))))
+    (local.set $t (f64.mul (local.get $z) (local.get $z)))
+    (local.set $tt
+      (f64.sub
+        (local.get $z)
+        (f64.mul
+          (local.get $t)
+          (f64.add (f64.const 0x1.555555555553ep-3)
+            (f64.mul (local.get $t)
+              (f64.add (f64.const -0x1.6c16c16bebd93p-9)
+                (f64.mul (local.get $t)
+                  (f64.add (f64.const 0x1.1566aaf25de2cp-14)
+                    (f64.mul (local.get $t)
+                      (f64.add (f64.const -0x1.bbd41c5d26bf1p-20)
+                        (f64.mul (local.get $t) (f64.const 0x1.6376972bea4d0p-25))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+    (local.set $r
+      (f64.sub
+        (f64.div (f64.mul (local.get $z) (local.get $tt)) (f64.sub (local.get $tt) (f64.const 2.0)))
+        (f64.add (local.get $w) (f64.mul (local.get $z) (local.get $w)))
+      )
+    )
+    (local.set $z (f64.sub (f64.const 1.0) (f64.sub (local.get $r) (local.get $z))))
+    (call $scalbn (local.get $z) (local.get $n))
+  )
+
+  (func $dpow (export "dpow") (param $x f64) (param $y f64) (result f64)
+    (local $ax f64)
+    (local $kind i32)
+    (local $mag f64)
+    (local $xneg i32)
+
+    (if
+      (i32.and
+        (i32.and (f64.gt (local.get $x) (f64.const 0.0)) (f64.ne (local.get $x) (f64.const inf)))
+        (i32.and
+          (f64.ne (local.get $x) (f64.const 1.0))
+          (i32.and
+            (f64.eq (f64.sub (local.get $y) (local.get $y)) (f64.const 0.0))
+            (f64.ne (local.get $y) (f64.const 0.0))
+          )
+        )
+      )
+      (then
+        (if (f64.eq (local.get $y) (f64.const 1.0)) (then (return (local.get $x))))
+        (if (f64.eq (local.get $y) (f64.const 2.0)) (then (return (f64.mul (local.get $x) (local.get $x)))))
+        (if (f64.eq (local.get $y) (f64.const -1.0)) (then (return (f64.div (f64.const 1.0) (local.get $x)))))
+        (return (call $pow_positive (local.get $x) (local.get $y)))
+      )
+    )
+
+    (if (f64.ne (local.get $y) (local.get $y)) (then (return (f64.const nan))))
+    (if (f64.eq (local.get $y) (f64.const 0.0)) (then (return (f64.const 1.0))))
+    (if (f64.ne (local.get $x) (local.get $x)) (then (return (f64.const nan))))
+    (if (f64.eq (local.get $y) (f64.const 1.0)) (then (return (local.get $x))))
+    (local.set $ax (f64.abs (local.get $x)))
+    (if (f64.eq (local.get $y) (f64.const inf))
+      (then
+        (if (f64.eq (local.get $ax) (f64.const 1.0)) (then (return (f64.const nan))))
+        (return (select (f64.const inf) (f64.const 0.0) (f64.gt (local.get $ax) (f64.const 1.0))))
+      )
+    )
+    (if (f64.eq (local.get $y) (f64.const -inf))
+      (then
+        (if (f64.eq (local.get $ax) (f64.const 1.0)) (then (return (f64.const nan))))
+        (return (select (f64.const 0.0) (f64.const inf) (f64.gt (local.get $ax) (f64.const 1.0))))
+      )
+    )
+    (local.set $kind (call $int_kind (local.get $y)))
+    (if (i32.or (f64.eq (local.get $x) (f64.const 0.0)) (f64.eq (local.get $ax) (f64.const inf)))
+      (then
+        (local.set $mag
+          (select
+            (f64.const 0.0)
+            (f64.const inf)
+            (i32.eq (f64.eq (local.get $x) (f64.const 0.0)) (f64.gt (local.get $y) (f64.const 0.0)))
+          )
+        )
+        (local.set $xneg (i32.lt_s (call $high_word (local.get $x)) (i32.const 0)))
+        (return
+          (select
+            (f64.neg (local.get $mag))
+            (local.get $mag)
+            (i32.and (i32.eq (local.get $kind) (i32.const 1)) (local.get $xneg))
+          )
+        )
+      )
+    )
+    (if (i32.and (f64.lt (local.get $x) (f64.const 0.0)) (i32.eqz (local.get $kind)))
+      (then (return (f64.const nan)))
+    )
+    (if (f64.eq (local.get $ax) (f64.const 1.0))
+      (then
+        (return
+          (select
+            (f64.const -1.0)
+            (f64.const 1.0)
+            (i32.and (f64.lt (local.get $x) (f64.const 0.0)) (i32.eq (local.get $kind) (i32.const 1)))
+          )
+        )
+      )
+    )
+    (if (f64.eq (local.get $y) (f64.const -1.0)) (then (return (f64.div (f64.const 1.0) (local.get $x)))))
+    (if (f64.eq (local.get $y) (f64.const 2.0)) (then (return (f64.mul (local.get $x) (local.get $x)))))
+    (f64.mul
+      (select
+        (f64.const -1.0)
+        (f64.const 1.0)
+        (i32.and (f64.lt (local.get $x) (f64.const 0.0)) (i32.eq (local.get $kind) (i32.const 1)))
+      )
+      (call $pow_positive (local.get $ax) (local.get $y))
+    )
+  )
+
+  (func (export "dpow_batch") (param $inA i32) (param $inB i32) (param $out i32) (param $n i32)
+    (local $end i32)
+    (local.set $end (i32.add (local.get $inA) (i32.shl (local.get $n) (i32.const 3))))
+    (block $done
+      (loop $lp
+        (br_if $done (i32.ge_u (local.get $inA) (local.get $end)))
+        (f64.store (local.get $out) (call $dpow (f64.load (local.get $inA)) (f64.load (local.get $inB))))
+        (local.set $inA (i32.add (local.get $inA) (i32.const 8)))
+        (local.set $inB (i32.add (local.get $inB) (i32.const 8)))
+        (local.set $out (i32.add (local.get $out) (i32.const 8)))
+        (br $lp)
+      )
+    )
+  )
+)

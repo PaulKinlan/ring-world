@@ -38,5 +38,11 @@ lock file change only in dependency pull requests.
   then `pnpm golden:update`.
 - `pnpm bench` (Chromium, held to 3x of `Math.*`) and `pnpm bench:node` (plain Node).
   Browser runs need Chromium: set `ARCWARD_CHROMIUM` if Playwright's download is missing.
+- Transcendental functions run in WebAssembly (`wasm/*.wat` -> `wasm/*.wasm` + `src/wasm/bytes.ts`,
+  decision `2026-12-08-detmath-webassembly`). Every `.wasm` module stays `<= 4,096` bytes so
+  synchronous instantiation works on browser main threads, workers, and Node. After editing
+  any `.wat` file, run `pnpm --filter @arcward/detmath wasm:build` (requires `wat2wasm` from
+  `wabt`) and verify with `pnpm --filter @arcward/detmath wasm:check`. The TypeScript fdlibm
+  files in `src/` remain as the reference tested bit-for-bit against Wasm in `src/wasm.test.ts`.
 - Only exactly specified operations in `src/` (no `Math.sin`, `**` and so on);
   `pnpm check` enforces it. Tests and benches may use `Math.*` to compare.
