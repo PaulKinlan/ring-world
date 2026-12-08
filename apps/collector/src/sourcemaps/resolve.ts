@@ -1,0 +1,80 @@
+// Stack trace resolver: resolves top frames through a SourceMapStore on ingest.
+import { formatResolvedFrame, type ParsedFrame, parseStackFrame } from './frames.ts';
+import { lookupPosition, type OriginalPosition } from './map.ts';
+import type { SourceMapStore } from './store.ts';
+
+/** Default number of top stack frames resolved per error on ingest. */
+export const DEFAULT_MAX_RESOLVED_FRAMES = 10;
+
+export interface ResolvedFrame {
+  readonly generated: ParsedFrame;
+  readonly original: OriginalPosition | null;
+  readonly formatted: string;
+}
+
+export interface ResolvedStackResult {
+  /** Full stack with resolved top frames replaced by original file:line:col lines. */
+  readonly resolved: string;
+  /** Number of frames successfully mapped to an original source location. */
+  readonly resolvedCount: number;
+  /** Structured details for the inspected top frames. */
+  readonly frames: readonly ResolvedFrame[];
+}
+
+export interface ResolveStackOptions {
+  /** Maximum number of frames to resolve from the top of the stack. Default 10. */
+  maxFrames?: number;
+}
+
+/**
+ * Resolves the top frames of a JavaScript stack trace using `store`.
+ * Frames without a matching source map remain unchanged so no information is lost.
+ */
+export async function resolveStack(
+  stack: string,
+  store: SourceMapStore,
+  opts: ResolveStackOptions = {},
+): Promise<ResolvedStackResult> {
+  const maxFrames = Math.max(0, opts.maxFrames ?? DEFAULT_MAX_RESOLVED_FRAMES);
+  const rawLines = stack.split('\n');
+  const outLines: string[] = [];
+  const frames: ResolvedFrame[] = [];
+  let resolvedCount = 0;
+  let seenFrames = 0;
+
+  for (const rawLine of rawLines) {
+    const parsed = parseStackFrame(rawLine);
+    if (!parsed || seenFrames >= maxFrames) {
+      outLines.push(rawLine);
+      continue;
+    }
+    seenFrames++;
+
+    let original: OriginalPosition | null = null;
+    if (parsed.pathname) {
+      const map = await store.get(parsed.pathname);
+      if (map) {
+        original = lookupPosition(map, parsed.line, parsed.column);
+      }
+    }
+
+    if (original) {
+      resolvedCount++;
+      // Omit generated minified names when the source map has no original symbol name,
+      // so fingerprints remain stable across builds (the generated name stays on `generated.fn`).
+      const fn = original.name || undefined;
+      const formatted = formatResolvedFrame(original.source, original.line, original.column, fn);
+      outLines.push(formatted);
+      frames.push({ generated: parsed, original, formatted });
+    } else {
+      outLines.push(rawLine);
+      frames.push({ generated: parsed, original: null, formatted: rawLine });
+    }
+  }
+
+  return {
+    resolved: outLines.join('\n'),
+    resolvedCount,
+    frames,
+  };
+}

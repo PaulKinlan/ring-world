@@ -1,0 +1,145 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { readBaselineBeforeSave } from './cli.ts';
+import {
+  assertHealthySceneReport,
+  buildRunnerUrl,
+  parseStandaloneScriptMetadata,
+  validateShotReady,
+} from './runner.ts';
+import type { BenchRunReport, BenchScene, SceneReport } from './types.ts';
+
+const sampleScene: BenchScene = {
+  id: 'great-noon-walk',
+  description: 'Sample scene',
+  address: '/r/amber-hollow?class=great&t=0.5',
+  quality: 'high',
+  durationS: 60,
+  keyframes: [],
+};
+
+function makeSceneReport(overrides: Partial<SceneReport> = {}): SceneReport {
+  return {
+    scene: 'great-noon-walk',
+    address: sampleScene.address,
+    quality: 'high',
+    durationS: 6,
+    elapsedMs: 6200,
+    firstFrameMs: 120,
+    adapter: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' },
+    isSoftwareAdapter: false,
+    timestamps: true,
+    threads: {},
+    passes: {},
+    hists: {},
+    counts: {},
+    errors: [],
+    ...overrides,
+  };
+}
+
+describe('runner validation helpers', () => {
+  it('rejects scene reports with errors, missing first frame, or software GPU in gpu-check mode', () => {
+    expect(() => assertHealthySceneReport(makeSceneReport())).not.toThrow();
+    expect(() => assertHealthySceneReport(makeSceneReport({ firstFrameMs: null }))).toThrow(
+      /never produced a first frame/,
+    );
+    expect(() =>
+      assertHealthySceneReport(makeSceneReport({ errors: ['[render] fatal: lost'] })),
+    ).toThrow(/failed with errors/);
+    expect(() =>
+      assertHealthySceneReport(
+        makeSceneReport({
+          adapter: { vendor: 'google', architecture: '', description: 'SwiftShader' },
+          isSoftwareAdapter: true,
+        }),
+        { requireHardwareGpu: true },
+      ),
+    ).toThrow(/software adapter/);
+  });
+
+  it('validates screenshot readiness results before accepting PNGs', () => {
+    expect(() =>
+      validateShotReady('noon', {
+        adapter: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' },
+        isSoftwareAdapter: false,
+        firstFrameMs: 95,
+        errors: [],
+      }),
+    ).not.toThrow();
+    expect(() => validateShotReady('noon', undefined)).toThrow(/not initialised/);
+    expect(() =>
+      validateShotReady('noon', {
+        adapter: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' },
+        isSoftwareAdapter: false,
+        firstFrameMs: null,
+        errors: [],
+      }),
+    ).toThrow(/before first frame/);
+    expect(() =>
+      validateShotReady('noon', {
+        adapter: { vendor: 'google', architecture: '', description: 'SwiftShader' },
+        isSoftwareAdapter: true,
+        firstFrameMs: 100,
+        errors: [],
+      }),
+    ).toThrow(/software GPU adapter/);
+  });
+
+  it('parses and validates standalone GPU-check script adapter metadata', () => {
+    const hw = parseStandaloneScriptMetadata(
+      [
+        '## render-core GPU check',
+        '- Browser: 159.0.8154.6',
+        '- Adapter: apple metal-3 Apple M3 Pro',
+        '| gpu.debug | 300 | 0.100 | 0.120 | 0.150 | 0.200 |',
+      ].join('\n'),
+    );
+    expect(hw.adapterText).toBe('apple metal-3 Apple M3 Pro');
+    expect(hw.browserVersion).toBe('159.0.8154.6');
+    expect(hw.timestamps).toBe(true);
+
+    const sw = parseStandaloneScriptMetadata('- Adapter: google swiftshader\n- Browser: 159.0');
+    expect(sw.adapterText).toBe('google swiftshader');
+    expect(sw.timestamps).toBe(false);
+
+    const missing = parseStandaloneScriptMetadata('- Adapter: none\n');
+    expect(missing.adapterText).toBe('');
+  });
+
+  it('uses /src/bench/runner.html by default with --url and only uses direct /r/ paths with --direct', () => {
+    const defaultUrl = buildRunnerUrl('http://localhost:5173', sampleScene, { durationS: 6 });
+    expect(defaultUrl).toContain('/src/bench/runner.html?');
+    expect(defaultUrl).toContain('bench=great-noon-walk');
+
+    const directUrl = buildRunnerUrl('https://preview.arcward.workers.dev', sampleScene, {
+      direct: true,
+      durationS: 6,
+    });
+    expect(directUrl).toContain('/r/amber-hollow?');
+    expect(directUrl).toContain('bench=great-noon-walk');
+  });
+
+  it('reads existing baseline before saving so --compare main --save main preserves prior baseline', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-bench-base-'));
+    try {
+      const prior: BenchRunReport = {
+        v: 1,
+        timestamp: '2026-12-08T01:00:00.000Z',
+        gitSha: 'prior1234567',
+        branch: 'main',
+        platform: 'darwin-arm64',
+        chromeVersion: '159.0',
+        gpuMode: 'hardware',
+        scenes: [makeSceneReport()],
+      };
+      writeFileSync(join(dir, 'main.json'), JSON.stringify(prior));
+      const loaded = await readBaselineBeforeSave('main', dir);
+      expect(loaded?.report.gitSha).toBe('prior1234567');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

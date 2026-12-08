@@ -1,0 +1,103 @@
+// Standalone benchmark/GPU-check page entry (served at /src/bench/runner.html).
+// Boots the real startApp with the real @arcward/sim and @arcward/render workers,
+// applies the target world address from `?address=...`, and attaches either `?bench=<scene>`
+// or `?benchShot=1` (for --gpu-check screenshots).
+import type { Quality } from '@arcward/core';
+import { startApp, type WorkerFactory } from '../app.ts';
+import { isSoftwareAdapterInfo } from './collect.ts';
+import { attachBench } from './harness.ts';
+import type { BenchAdapterInfo } from './types.ts';
+
+const benchWorkers: WorkerFactory = (kind, index) => {
+  const name = kind === 'worldgen' ? `gen${index}` : kind;
+  switch (kind) {
+    case 'render':
+      return new Worker(new URL('./workers/render.ts', import.meta.url), { type: 'module', name });
+    case 'sim':
+      return new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
+    case 'worldgen':
+      return new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
+        type: 'module',
+        name,
+      });
+  }
+};
+
+function targetLocation(search: string): { pathname: string; search: string; hash: string } {
+  const params = new URLSearchParams(search);
+  const rawAddress = params.get('address');
+  if (!rawAddress) {
+    return { pathname: location.pathname, search, hash: location.hash };
+  }
+  const u = new URL(rawAddress, location.origin);
+  // Forward extra flags if provided on the runner query string.
+  const extraFlags = params.get('flags');
+  if (extraFlags) {
+    const existing = u.searchParams.get('flags');
+    const merged = [
+      ...new Set([...(existing ? existing.split(',') : []), ...extraFlags.split(',')]),
+    ]
+      .filter(Boolean)
+      .join(',');
+    if (merged) u.searchParams.set('flags', merged);
+  }
+  return { pathname: u.pathname, search: u.search, hash: u.hash };
+}
+
+const canvas = document.getElementById('game') as HTMLCanvasElement;
+const message = document.getElementById('boot-message') as HTMLElement;
+const runnerSearch = location.search;
+const loc = targetLocation(runnerSearch);
+const noopHistory: Pick<History, 'replaceState' | 'state'> = {
+  state: null,
+  replaceState: () => {},
+};
+
+const app = startApp({
+  canvas,
+  message,
+  location: loc,
+  history: noopHistory,
+  workers: benchWorkers,
+  telemetry: false,
+  dev: false,
+  reload: null,
+});
+
+const params = new URLSearchParams(runnerSearch);
+if (params.has('bench')) {
+  attachBench(app, runnerSearch);
+} else if (params.get('benchShot') === '1') {
+  const quality = (params.get('quality') as Quality | null) ?? 'high';
+  const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
+  let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
+  const errors: string[] = [];
+  app.render?.on('ready', (m) => {
+    adapter = {
+      vendor: m.adapter.vendor ?? '',
+      architecture: m.adapter.architecture ?? '',
+      description: m.adapter.description ?? '',
+      ...(m.adapter.device ? { device: m.adapter.device } : {}),
+    };
+  });
+  app.render?.on('fatal', (m) => errors.push(m.reason));
+
+  const ready = (async () => {
+    const ok = await app.started;
+    if (!ok) throw new Error('app failed to start');
+    app.render?.send({ v: 1, type: 'setQuality', quality });
+    const firstFrameMs = await Promise.race([
+      app.firstFrame,
+      new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
+    ]);
+    await new Promise((r) => setTimeout(r, settleMs));
+    return {
+      adapter,
+      isSoftwareAdapter: isSoftwareAdapterInfo(adapter),
+      firstFrameMs,
+      errors,
+    };
+  })();
+
+  (globalThis as { __arcwardShotReady?: Promise<unknown> }).__arcwardShotReady = ready;
+}

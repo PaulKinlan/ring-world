@@ -1,0 +1,157 @@
+export interface BenchCliArgs {
+  /** Requested scene ids (empty means run all discovered scenes). */
+  scenes: string[];
+  /** Baseline name (resolved under `.logs/bench/<name>.json`) or JSON file path to compare against. */
+  compare?: string;
+  /** Fail with exit code 2 when any metric regresses by more than this percent. */
+  failOnRegressionPct?: number;
+  /** Optional baseline name to save under `.logs/bench/<name>.json`. */
+  saveBaseline?: string;
+  /** Output JSON path (default `.logs/bench/latest.json`). */
+  out?: string;
+  /** Optional markdown summary file path (for nightly CI issues). */
+  summaryMd?: string;
+  /** Already-running base URL (if omitted, starts an ephemeral Vite server for apps/web). */
+  url?: string;
+  /** When used with `--url`, open `/r/...?bench=<scene>` directly instead of `/src/bench/runner.html`. */
+  direct: boolean;
+  /** Cap/scale scene duration in seconds (useful for fast CI runs). */
+  durationS?: number;
+  /** Run headless (default true for bench, false for --gpu-check). */
+  headless: boolean;
+  /** Explicit override for --headed / --headless. */
+  headlessExplicit: boolean;
+  /** Extra Chromium flags. */
+  chromeArgs: string[];
+  /** Real GPU check task id (`pnpm bench --gpu-check <task-id>`). */
+  gpuCheck?: string;
+  /** List available scenes and GPU check specs and exit. */
+  list: boolean;
+  /** Print raw JSON report to stdout instead of the formatted table. */
+  json: boolean;
+  /** Print usage and exit. */
+  help: boolean;
+}
+
+export const USAGE = `Usage:
+  pnpm bench [scene...] [options]
+  pnpm bench --gpu-check <task-id> [options]
+
+Options:
+  --compare <name|file>          Compare against .logs/bench/<name>.json or a JSON file
+  --fail-on-regression <pct>     Exit non-zero if any non-software metric regresses > <pct>%
+  --save <name>                  Save this run as .logs/bench/<name>.json
+  --out <file>                   Write JSON report to <file> (default .logs/bench/latest.json)
+  --summary-md <file>            Write markdown comparison summary to <file>
+  --url <base-url>               Use an already-running server instead of starting Vite
+  --direct                       With --url, open /r/...?bench=<scene> directly instead of /src/bench/runner.html
+  --duration <seconds>           Scale scene keyframe durations to <seconds> (e.g. 6 for CI)
+  --headed                       Launch headed Chromium (hardware GPU)
+  --headless                     Launch headless Chromium (SwiftShader in CI)
+  --chrome-arg <flag>            Pass an extra flag to Chromium (repeatable)
+  --gpu-check <task-id>          Run real-GPU check for docs/tasks/<task-id>.md (refuses software GPU)
+  --list                         List discovered benchmark scenes and gpu-check specs
+  --json                         Print JSON report to stdout
+  -h, --help                     Show this help
+`;
+
+export function parseBenchArgs(argv: readonly string[]): BenchCliArgs {
+  const args: BenchCliArgs = {
+    scenes: [],
+    direct: false,
+    headless: true,
+    headlessExplicit: false,
+    chromeArgs: [],
+    list: false,
+    json: false,
+    help: false,
+  };
+
+  let i = 0;
+  // pnpm forwards a leading `--` when invoked as `pnpm bench -- --flag`.
+  if (argv[0] === '--') i = 1;
+
+  const takeValue = (flag: string, allowDash = false): string => {
+    const v = argv[++i];
+    if (v === undefined || (!allowDash && v.startsWith('-'))) {
+      throw new Error(`${flag} requires a value`);
+    }
+    return v;
+  };
+
+  for (; i < argv.length; i++) {
+    const tok = argv[i] as string;
+    if (tok === '--') continue;
+    switch (tok) {
+      case '-h':
+      case '--help':
+        args.help = true;
+        break;
+      case '--list':
+        args.list = true;
+        break;
+      case '--json':
+        args.json = true;
+        break;
+      case '--headed':
+        args.headless = false;
+        args.headlessExplicit = true;
+        break;
+      case '--headless':
+        args.headless = true;
+        args.headlessExplicit = true;
+        break;
+      case '--compare':
+        args.compare = takeValue('--compare');
+        break;
+      case '--fail-on-regression': {
+        const raw = takeValue('--fail-on-regression', true);
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error(`--fail-on-regression expects a positive number, got "${raw}"`);
+        }
+        args.failOnRegressionPct = n;
+        break;
+      }
+      case '--save':
+        args.saveBaseline = takeValue('--save');
+        break;
+      case '--out':
+        args.out = takeValue('--out');
+        break;
+      case '--summary-md':
+        args.summaryMd = takeValue('--summary-md');
+        break;
+      case '--url':
+        args.url = takeValue('--url');
+        break;
+      case '--direct':
+        args.direct = true;
+        break;
+      case '--duration': {
+        const raw = takeValue('--duration', true);
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error(`--duration expects a positive number of seconds, got "${raw}"`);
+        }
+        args.durationS = n;
+        break;
+      }
+      case '--chrome-arg':
+        args.chromeArgs.push(takeValue('--chrome-arg', true));
+        break;
+      case '--gpu-check':
+        args.gpuCheck = takeValue('--gpu-check');
+        if (!args.headlessExplicit) args.headless = false;
+        break;
+      default:
+        if (tok.startsWith('-')) {
+          throw new Error(`unknown option: ${tok}`);
+        }
+        args.scenes.push(tok);
+        break;
+    }
+  }
+
+  return args;
+}

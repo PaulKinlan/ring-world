@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import {
+  compareReports,
+  formatGpuCheckMarkdown,
+  formatMarkdownSummary,
+  formatTable,
+  isSoftwareAdapter,
+} from './compare.ts';
+import type { BenchRunReport, SceneReport } from './types.ts';
+
+function makeScene(overrides: Partial<SceneReport> = {}): SceneReport {
+  return {
+    scene: 'great-noon-walk',
+    address: '/r/amber-hollow?class=great&t=0.5',
+    quality: 'high',
+    durationS: 60,
+    elapsedMs: 60_500,
+    firstFrameMs: 240,
+    adapter: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' },
+    isSoftwareAdapter: false,
+    timestamps: true,
+    threads: {
+      'render.frame': { count: 3600, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.1 },
+      'sim.tickMs': { count: 3600, p50: 0.2, p95: 0.4, p99: 0.6, max: 1.0 },
+    },
+    passes: {
+      'gpu.sky': { count: 3600, p50: 0.6, p95: 0.9, p99: 1.1, max: 1.4 },
+      'render.encode': { count: 3600, p50: 0.5, p95: 0.8, p99: 1.0, max: 1.2 },
+    },
+    hists: {},
+    counts: {},
+    errors: [],
+    ...overrides,
+  };
+}
+
+function makeReport(scene: SceneReport): BenchRunReport {
+  return {
+    v: 1,
+    timestamp: '2026-12-08T04:00:00.000Z',
+    gitSha: 'abc123456789',
+    branch: 'main',
+    platform: 'darwin-arm64',
+    chromeVersion: '159.0.8154.6',
+    gpuMode: scene.isSoftwareAdapter ? 'headless' : 'hardware',
+    scenes: [scene],
+  };
+}
+
+describe('compareReports and formatting', () => {
+  it('flags regressions >10% above noise floor and ignores software GPU timings', () => {
+    const base = makeReport(makeScene());
+    const regressed = makeReport(
+      makeScene({
+        threads: {
+          'render.frame': { count: 3600, p50: 1.9, p95: 2.6, p99: 3.0, max: 4.0 },
+          'sim.tickMs': { count: 3600, p50: 0.25, p95: 0.48, p99: 0.7, max: 1.1 }, // <0.2 ms abs delta
+        },
+        passes: {
+          'gpu.sky': { count: 3600, p50: 0.62, p95: 0.92, p99: 1.1, max: 1.4 },
+          'render.encode': { count: 3600, p50: 0.5, p95: 0.8, p99: 1.0, max: 1.2 },
+        },
+      }),
+    );
+
+    const cmp = compareReports(regressed, base, 'main', 10);
+    expect(cmp.regressions.map((r) => r.metric)).toEqual(['render.frame']);
+    const table = formatTable(regressed, cmp);
+    expect(table).toContain('REGRESSION');
+    expect(table).toContain('render.frame');
+    const md = formatMarkdownSummary(regressed, cmp);
+    expect(md).toContain('**REGRESSION**');
+
+    // Software GPU runs never flag gpu.* metrics.
+    const swBase = makeReport(
+      makeScene({
+        adapter: { vendor: 'google', architecture: '', description: 'SwiftShader Device' },
+        isSoftwareAdapter: true,
+      }),
+    );
+    const swCur = makeReport(
+      makeScene({
+        adapter: { vendor: 'google', architecture: '', description: 'SwiftShader Device' },
+        isSoftwareAdapter: true,
+        passes: {
+          'gpu.sky': { count: 3600, p50: 40, p95: 80, p99: 90, max: 100 },
+          'render.encode': { count: 3600, p50: 0.5, p95: 0.8, p99: 1.0, max: 1.2 },
+        },
+      }),
+    );
+    const swCmp = compareReports(swCur, swBase, 'main', 10);
+    expect(swCmp.regressions).toEqual([]);
+    expect(swCmp.deltas.find((d) => d.metric === 'gpu.sky')?.skippedSoftwareGpu).toBe(true);
+    expect(formatTable(swCur, swCmp)).not.toContain('gpu.sky');
+  });
+
+  it('detects software vs hardware adapters', () => {
+    expect(
+      isSoftwareAdapter({ vendor: 'google', architecture: '', description: 'SwiftShader' }),
+    ).toBe(true);
+    expect(isSoftwareAdapter({ vendor: 'mesa', architecture: '', description: 'llvmpipe' })).toBe(
+      true,
+    );
+    expect(
+      isSoftwareAdapter({ vendor: 'apple', architecture: 'metal-3', description: 'Apple M3' }),
+    ).toBe(false);
+  });
+
+  it('formats docs/log/gpu markdown report with adapter, histograms, budgets and links', () => {
+    const md = formatGpuCheckMarkdown({
+      taskId: 'render-sky',
+      date: '2026-12-08',
+      gitSha: 'abc123456789',
+      platform: 'darwin-arm64',
+      chromeVersion: '159.0.8154.6',
+      adapter: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' },
+      timestamps: true,
+      needsGpuChecklist: 'Sky pass GPU time (budget 1.5 ms at 1080p).',
+      scenes: [makeScene()],
+      artifacts: [
+        {
+          kind: 'screenshot',
+          name: 'great-noon',
+          relativePath: '2026-12-08-render-sky/great-noon.png',
+        },
+        { kind: 'capture', name: 'pan-10s', relativePath: '2026-12-08-render-sky/pan-10s.webm' },
+      ],
+      budgetsMs: { 'gpu.sky': 1.5 },
+    });
+    expect(md).toContain('# 2026-12-08: real GPU check — `render-sky`');
+    expect(md).toContain('Apple M3 Pro');
+    expect(md).toContain('1.5 ms (PASS)');
+    expect(md).toContain('![great-noon](2026-12-08-render-sky/great-noon.png)');
+    expect(md).toContain('[pan-10s](2026-12-08-render-sky/pan-10s.webm)');
+  });
+});
