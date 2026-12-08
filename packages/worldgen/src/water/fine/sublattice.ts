@@ -979,7 +979,9 @@ export function buildSubLattice(
         continue;
     }
     let nf = f | (qv >= RIVER_Q ? CELL_RIVER : CELL_STREAM);
-    if (parent.dry && (qPerennial[idx] as number) < 0.5 * qv) nf |= CELL_EPHEMERAL;
+    if (isOutflow && outCrossing ? outCrossing.ephemeral : (qPerennial[idx] as number) < 0.5 * qv) {
+      nf |= CELL_EPHEMERAL;
+    }
     const shape = channelShape(qv);
     widthM[idx] = shape.widthM;
     depthM[idx] = shape.depthM;

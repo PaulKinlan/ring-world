@@ -18,6 +18,7 @@ import { provinceCrossings } from '../network/crossings.ts';
 import { generateWaterNetwork } from '../network/network.ts';
 import { provinceIdAt } from '../network/province.ts';
 import {
+  CELL_EPHEMERAL,
   CELL_IN,
   CELL_LAKE,
   CELL_OUTLET,
@@ -99,6 +100,9 @@ function checkSubTree(sub: SubLattice): void {
       expect(sub.down[x.cell]).toBe(DOWN_OUTFLOW);
       expect(sub.levelM[x.cell]).toBe(Math.fround(x.heightM));
       expect(sub.dischargeM3s[x.cell]).toBe(Math.fround(x.dischargeM3s));
+      if (((sub.flags[x.cell] as number) & (CELL_RIVER | CELL_STREAM)) !== 0) {
+        expect(((sub.flags[x.cell] as number) & CELL_EPHEMERAL) !== 0).toBe(x.ephemeral);
+      }
       if (x.provinceBorder) {
         expect((sub.flags[x.cell] as number) & (CELL_RIVER | CELL_STREAM)).not.toBe(0);
       }
@@ -342,6 +346,91 @@ describe('boundary crossing agreement (cardinal, diagonal, wrap & province borde
       expect(blocksEast.map((b) => b.originS)).toEqual(blocksWest.map((b) => b.originS));
     }
   }, 60_000);
+
+  it('keeps an ephemeral inflow dry when entering a wet parent cell (#371 alignment)', () => {
+    const ctx = getCtx('orbital');
+    const provId = provinceIdAt(ctx, Math.floor(ctx.tilesAround0 / 3), 0, ctx.halfWidthM * 0.15);
+    const root = networkAsGrid(generateWaterNetwork(ctx, provId));
+    // Pick an inland high-elevation cell well above sea level so the inflow trunk flows over land.
+    let cellIdx = -1;
+    for (let c = 0; c < root.flags.length; c++) {
+      const f = root.flags[c] as number;
+      if (
+        (f & CELL_IN) !== 0 &&
+        (f & (CELL_SEA | CELL_LAKE)) === 0 &&
+        (root.levelM[c] as number) > 100
+      ) {
+        cellIdx = c;
+        break;
+      }
+    }
+    expect(cellIdx).toBeGreaterThanOrEqual(0);
+
+    // Construct a wet (!dry) parent grid view with no other inflows into `cellIdx`, receiving
+    // a large ephemeral inflow and leaving via an ephemeral outflow, verifying CELL_EPHEMERAL
+    // holds without `parent.dry`.
+    const ci = cellIdx % root.nx;
+    const cj = Math.floor(cellIdx / root.nx);
+    const sIn = floorMod(root.originS + (ci + 0.25) * root.cellM, ctx.spec.circumferenceM);
+    const uIn = root.originU + (cj + 0.25) * root.cellM;
+    const sOut = floorMod(root.originS + (ci + 0.75) * root.cellM, ctx.spec.circumferenceM);
+    const uOut = root.originU + (cj + 0.75) * root.cellM;
+    const baseH = root.levelM[cellIdx] as number;
+    const cleanDown = new Uint8Array(root.down).fill(DOWN_NONE);
+    cleanDown[cellIdx] = DOWN_OUTFLOW;
+    const syntheticParent: LatticeGrid = {
+      ...root,
+      dry: false,
+      rainMm: 600,
+      down: cleanDown,
+      crossings: [
+        {
+          sM: sIn,
+          uM: uIn,
+          heightM: Math.fround(baseH + 5),
+          dischargeM3s: 5000,
+          ephemeral: true,
+          dir: 0,
+          cell: cellIdx,
+          provinceBorder: true,
+          tag: 'synthetic:in',
+        },
+        {
+          sM: sOut,
+          uM: uOut,
+          heightM: Math.fround(baseH - 5),
+          dischargeM3s: 5000,
+          ephemeral: true,
+          dir: 1,
+          cell: cellIdx,
+          provinceBorder: true,
+          tag: 'synthetic:out',
+        },
+      ],
+    };
+
+    const sub = buildSubLattice(ctx, syntheticParent, cellIdx);
+    const inX = sub.crossings.find((x) => x.tag === 'synthetic:in');
+    const outX = sub.crossings.find((x) => x.tag === 'synthetic:out');
+    expect(inX).toBeDefined();
+    expect(outX).toBeDefined();
+    if (!inX || !outX) throw new Error('unreachable');
+    expect(((sub.flags[outX.cell] as number) & CELL_EPHEMERAL) !== 0).toBe(true);
+    // Walk from inX.cell to outX.cell; every non-sea/non-lake channel cell along the ephemeral
+    // trunk must carry CELL_EPHEMERAL even though parent.dry is false.
+    let at = inX.cell;
+    let checked = 0;
+    while (at >= 0 && checked < sub.nx * sub.ny) {
+      const fl = sub.flags[at] as number;
+      if ((fl & (CELL_RIVER | CELL_STREAM)) !== 0) {
+        expect((fl & CELL_EPHEMERAL) !== 0).toBe(true);
+        checked++;
+      }
+      if (at === outX.cell) break;
+      at = downIndex(sub, at);
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
 });
 
 describe('end-to-end waterAt, generateTile & determinism on large rings', () => {

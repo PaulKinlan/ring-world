@@ -64,8 +64,8 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
   const n = nx * ny;
   const blockSalt = hash2(
     ringWaterGraph(ctx).netSeed ^ 0x6669_6e65,
-    sub.provinceId,
-    sub.parentCell,
+    Math.floor(sub.originS / cellM) | 0,
+    Math.floor(sub.originU / cellM) | 0,
   );
   const seed = blockSalt ^ 0x6361_7276;
   const centre = (idx: number, out: [number, number]): void => {
