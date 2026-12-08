@@ -22,8 +22,10 @@ Decided by Paul on 2026-12-08 (decision `2026-12-08-province-strangeness-per-rin
 Each ring has a **strangeness** value set by its seed, part of the `RingSpec`. On a
 familiar ring the themes stay close to places a player could recognise: green growth,
 blue water, grey and brown rock, with one or two surprises. On a fully alien ring
-anything goes. This is the same dial that sets how alien a ring's life is (12), so a
-ring's land and its living things agree with each other.
+anything goes. The intent is one dial for land and life, so a ring's land and its
+living things agree with each other. How alien life is remains open decision L1 in 12,
+where per-ring strangeness is the recommended option; if Paul picks it, both read the
+same value.
 
 What strangeness changes in a theme:
 
