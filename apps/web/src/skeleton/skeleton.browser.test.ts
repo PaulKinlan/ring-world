@@ -6,10 +6,10 @@
 import type { SimToMain } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { userEvent } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { SPAWN_EYE_M } from '../app.ts';
 import { allFlags } from './flags.ts';
-import { SKELETON_HINT, type Skeleton, startSkeleton } from './wire.ts';
+import { SKELETON_HINT, type Skeleton, startSkeleton, statusText } from './wire.ts';
 
 type View = Extract<SimToMain, { type: 'view' }>;
 
@@ -146,10 +146,29 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     const start = await nextView(p);
     expect(start.mode).toBe('walk');
     expect(start.pos.h).toBeCloseTo(SPAWN_EYE_M, 5);
+    await until(
+      () => document.getElementById('skeleton-status')?.textContent?.startsWith('Walking'),
+      5_000,
+      'the status line',
+    );
+
+    // Where this browser can present (not GitHub's runners), wait for the first frame and
+    // keep a picture of it: render must draw sim's moved and turned view, not a still.
+    const present = await canPresent();
+    const shot = () => page.screenshot({ element: p.canvas, save: false });
+    let before = '';
+    if (present) {
+      const ms = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
+      expect(ms).toBeGreaterThan(0);
+      before = await shot();
+    }
 
     // F switches to fly (walking needs the player controller, which is not here yet).
     await tap('KeyF');
     const flying = await until(() => p.latest().mode === 'fly' && p.latest(), 5_000, 'fly mode');
+    // The status line says so, so F visibly does something on a grid that looks the same.
+    const status = () => document.getElementById('skeleton-status')?.textContent ?? '';
+    await until(() => status().startsWith('Flying'), 5_000, 'the status line to say Flying');
 
     // W flies forward.
     key('keydown', 'KeyW');
@@ -160,36 +179,26 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     // Mouse look needs pointer lock, which a click asks for.
     await userEvent.click(p.canvas);
-    const locked = await until(
-      () => document.pointerLockElement === p.canvas,
-      3_000,
-      'pointer lock',
-    )
-      .then(() => true)
-      .catch(() => false);
-    if (locked) {
-      const before = await nextView(p);
-      const move = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
-      for (let i = 0; i < 10; i++) {
-        p.canvas.dispatchEvent(
-          new PointerEvent(move, { movementX: 20, movementY: 5, bubbles: true }),
-        );
-      }
-      const after = await until(
-        () => p.latest().look[0] !== before.look[0] && p.latest(),
-        5_000,
-        'the view to turn',
+    await until(() => document.pointerLockElement === p.canvas, 3_000, 'pointer lock');
+    const unturned = await nextView(p);
+    const move = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
+    for (let i = 0; i < 10; i++) {
+      p.canvas.dispatchEvent(
+        new PointerEvent(move, { movementX: 20, movementY: 5, bubbles: true }),
       );
-      expect(after.look[0]).not.toBe(before.look[0]);
-      document.exitPointerLock();
-    } else {
-      console.warn('mouse look not checked: this browser did not grant pointer lock');
     }
+    const turned = await until(
+      () => p.latest().look[0] !== unturned.look[0] && p.latest(),
+      5_000,
+      'the view to turn',
+    );
+    expect(turned.look[0]).not.toBe(unturned.look[0]);
+    document.exitPointerLock();
 
-    // Render: ready, then a first frame, where this browser can present at all.
-    if (await canPresent()) {
-      const ms = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
-      expect(ms).toBeGreaterThan(0);
+    if (present) {
+      // The view reached render through the snapshot (shared or copied): the picture moved.
+      await sleep(200);
+      expect(await shot()).not.toBe(before);
       expect(p.render).toContain('ready');
       expect(p.render.filter((r) => r.startsWith('fatal'))).toEqual([]);
       // The hint shows once a frame is drawn (it hid again at the first key press here).
@@ -242,6 +251,17 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     const after = await nextView(p);
     expect(distance(after, flying)).toBeGreaterThan(1);
     expect(after.look[0]).not.toBe(flying.look[0]);
+  });
+});
+
+describe('status line', () => {
+  it('reads walk or fly, speed and height', () => {
+    expect(statusText('walk', 0, 1.7, 'ba-bil 1.000, 0.000 km')).toMatch(/^Walking.*press F/);
+    expect(statusText('fly', 12, 35.04, 'x')).toBe(
+      'Flying 12 m/s · height 35.0 m · x · scroll changes speed, F walks',
+    );
+    expect(statusText('fly', 1500, 2, 'x')).toContain('1.5 km/s');
+    expect(statusText('fly', 250_000, 2, 'x')).toContain('250 km/s');
   });
 });
 

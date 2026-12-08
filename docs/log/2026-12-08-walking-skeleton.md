@@ -79,3 +79,20 @@ console was full of `/_/obs` 429s (#145). Fixed in this PR:
   network sink stops sending after a 429 or 503 until Retry-After (default 30 s) has
   passed, keeping the rest queued (#145). The second is in `packages/obs`, outside this
   task; done here at the coordinator's request, with a test.
+
+## Third session: "F doesn't do anything" (Paul, Chrome, macOS)
+
+His session (9a489f67) shows look input arriving and, at the end, the obs address jumping
+from sector ba-bil at -4980 km to resher-bi at +3670 km: he was flying, very fast. The
+fly toggle works; it just changes nothing you can see on an endless, identical grid until
+you move, and a trackpad's two-finger scroll sends large wheel deltas, which push fly
+speed (log scale, 1 m/s to 1,000 km/s) to the top quickly. Fixed by showing it: a status
+line at the bottom (`skeleton/wire.ts` `statusLine`) with walk or fly, speed measured
+from sim's view messages, height and place. The hint now mentions scrolling. Trackpad
+wheel scaling is left to the input and sim tasks (noted on #144's sibling issues).
+
+Review answers (Copilot): pointer lock is now required in the test (CI grants it); the
+test compares canvas screenshots before and after moving where the browser can present,
+so a disconnected sim-to-render snapshot fails it (checked by disconnecting
+`view.listen` in render: the copy-fallback test failed); the GPU-check probe is installed
+before boot through an init script, and a fatal during measurement fails the check.

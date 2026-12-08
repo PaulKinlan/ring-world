@@ -4,9 +4,10 @@
 // copied, @arcward/input. This adds the feature flags around it: each flag in
 // `?flags=` that has a file in src/flags/ changes the boot options first, then switches
 // its work on once the workers have started.
-import { parseFlags } from '@arcward/core';
+import { absS, parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, startApp } from '../app.ts';
+import { addressFromView } from '../world.ts';
 import { allFlags, type FeatureFlag, flagsOn } from './flags.ts';
 
 /**
@@ -18,7 +19,7 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = ['debug-grid'];
 
 /** Shown once the first frame is drawn, until the player presses something. */
 export const SKELETON_HINT =
-  'Walking skeleton: only the debug grid so far. Click to look around, press F to fly, then W A S D move, Space goes up and C goes down.';
+  'Walking skeleton: only the debug grid so far. Click to look around, press F to fly, then W A S D move, Space goes up, C goes down and scrolling changes speed. The line at the bottom shows your mode and speed.';
 /** Shown if no frame has been drawn this long after the workers started. */
 export const NO_FRAME_MS = 8000;
 export const NO_FRAME_MESSAGE =
@@ -33,8 +34,13 @@ export interface Skeleton {
   stop(): void;
 }
 
+export interface SkeletonOptions extends AppOptions {
+  /** Where the status line (mode, speed, height, place) goes. Default: the canvas's parent. */
+  statusParent?: HTMLElement;
+}
+
 export function startSkeleton(
-  opts: AppOptions,
+  opts: SkeletonOptions,
   flags: readonly FeatureFlag[] = allFlags(),
 ): Skeleton {
   const loc = opts.location ?? globalThis.location;
@@ -56,6 +62,7 @@ export function startSkeleton(
   const applied = app.started.then((ok) => {
     if (!ok || stopped) return false;
     stops.push(statusMessages(app, opts.message));
+    stops.push(statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body));
     for (const f of on) {
       try {
         const off = f.apply?.(app);
@@ -117,5 +124,56 @@ function statusMessages(app: App, el: HTMLElement): () => void {
   return () => {
     clearTimeout(timer);
     removeEventListener('keydown', hideHint);
+  };
+}
+
+/** The mode line's text for one `view` message and the speed measured since the last. */
+export function statusText(
+  mode: 'walk' | 'fly',
+  speedMps: number,
+  heightM: number,
+  place: string,
+): string {
+  if (mode === 'walk') return `Walking (no ground to walk on yet): press F to fly · ${place}`;
+  const speed =
+    speedMps >= 1000
+      ? `${(speedMps / 1000).toFixed(speedMps >= 1e4 ? 0 : 1)} km/s`
+      : `${speedMps.toFixed(0)} m/s`;
+  return `Flying ${speed} · height ${heightM.toFixed(1)} m · ${place} · scroll changes speed, F walks`;
+}
+
+/**
+ * A line at the bottom of the page with the mode, speed and place, from sim's `view`
+ * messages (twice a second), so pressing F or scrolling visibly does something even on
+ * an endless grid that looks the same everywhere.
+ */
+function statusLine(app: App, parent: HTMLElement): () => void {
+  const el = document.createElement('div');
+  el.id = 'skeleton-status';
+  el.setAttribute('role', 'status');
+  el.style.cssText =
+    'position:fixed;left:0.75rem;bottom:0.75rem;padding:0.35rem 0.6rem;border-radius:5px;' +
+    'font:13px/1.3 system-ui,sans-serif;color:#fff;background:#000a;pointer-events:none;z-index:2';
+  parent.append(el);
+  let last: { s: number; u: number; h: number; t: number } | undefined;
+  let speed = 0;
+  const off = app.sim?.on('view', (m) => {
+    const t = performance.now();
+    const p = { s: absS(m.pos), u: m.pos.u, h: m.pos.h, t };
+    if (last && t > last.t) {
+      const d = Math.hypot(p.s - last.s, p.u - last.u, p.h - last.h);
+      speed = (d / (t - last.t)) * 1000;
+    }
+    last = p;
+    const a = app.spec ? addressFromView(app.spec, app.address, m) : app.address;
+    const place = a.sector
+      ? `${a.sector} ${(a.x ?? 0).toFixed(3)}, ${(a.y ?? 0).toFixed(3)} km`
+      : '';
+    el.textContent = statusText(m.mode, speed, m.pos.h, place);
+    el.dataset.mode = m.mode;
+  });
+  return () => {
+    off?.();
+    el.remove();
   };
 }

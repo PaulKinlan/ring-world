@@ -80,12 +80,10 @@ try {
   page.on('console', (m) => {
     if (m.type() === 'error') console.error('[page]', m.text());
   });
-  await page.goto(url);
-  await page.waitForFunction(() => '__arcwardSkeleton' in globalThis, undefined, {
-    timeout: 30000,
-  });
-  // Collect every thread's histograms through an obs sink on the page's hub.
-  await page.evaluate(() => {
+  // The probe is installed before the page's own script runs: startSkeleton assigns
+  // __arcwardSkeleton synchronously after startApp, before any worker message can be
+  // dispatched, so `ready` and `fatal` cannot be missed.
+  await page.addInitScript(() => {
     type Sk = {
       app: {
         shared: boolean;
@@ -94,37 +92,47 @@ try {
         render?: { on(t: string, f: (m: never) => void): void };
       };
     };
-    const sk = (globalThis as unknown as { __arcwardSkeleton: Sk }).__arcwardSkeleton;
     const probe: Probe = {
       hists: {},
       adapter: '',
       fatal: '',
-      shared: sk.app.shared,
+      shared: false,
       isolated: crossOriginIsolated,
       firstFrameMs: -1,
     };
     (globalThis as unknown as { __probe: Probe }).__probe = probe;
-    sk.app.firstFrame.then((ms) => {
-      probe.firstFrameMs = ms;
-    });
-    sk.app.render?.on(
-      'ready',
-      (m: { adapter: { vendor: string; architecture: string; description: string } }) => {
-        probe.adapter =
-          `${m.adapter.vendor} ${m.adapter.architecture} ${m.adapter.description}`.trim();
-      },
-    );
-    sk.app.render?.on('fatal', (m: { reason: string }) => {
-      probe.fatal = m.reason;
-    });
-    sk.app.hub.addSink({
-      name: 'gpu-check',
-      write(records: readonly { k: string; n: string; th: string }[]) {
-        for (const r of records)
-          if (r.k === 'hist') probe.hists[`${r.th} ${r.n}`] = r as unknown as Hist;
+    let held: Sk | undefined;
+    Object.defineProperty(globalThis, '__arcwardSkeleton', {
+      configurable: true,
+      get: () => held,
+      set(sk: Sk) {
+        held = sk;
+        probe.shared = sk.app.shared;
+        sk.app.firstFrame.then((ms) => {
+          probe.firstFrameMs = ms;
+        });
+        sk.app.render?.on(
+          'ready',
+          (m: { adapter: { vendor: string; architecture: string; description: string } }) => {
+            probe.adapter =
+              `${m.adapter.vendor} ${m.adapter.architecture} ${m.adapter.description}`.trim();
+          },
+        );
+        sk.app.render?.on('fatal', (m: { reason: string }) => {
+          probe.fatal = m.reason;
+        });
+        // Every thread's histograms, through an obs sink on the page's hub.
+        sk.app.hub.addSink({
+          name: 'gpu-check',
+          write(records: readonly { k: string; n: string; th: string }[]) {
+            for (const r of records)
+              if (r.k === 'hist') probe.hists[`${r.th} ${r.n}`] = r as unknown as Hist;
+          },
+        });
       },
     });
   });
+  await page.goto(url);
   const probe = () => page.evaluate(() => (globalThis as unknown as { __probe: Probe }).__probe);
   await page.waitForFunction(
     () => {
@@ -139,6 +147,8 @@ try {
   // Two 5 s histogram windows after a 3 s warm-up.
   await page.waitForTimeout(3000 + seconds * 1000);
   p = await probe();
+  // A failure during the measurement makes the histograms stale: no report then.
+  if (p.fatal) throw new Error(`renderer failed during the measurement: ${p.fatal}`);
   const software = /swiftshader|llvmpipe|software/i.test(p.adapter);
   log('## walking-skeleton GPU check');
   log('');
