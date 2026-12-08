@@ -29,6 +29,9 @@ import skyBodyWgsl from './sky.wgsl?raw';
 /** Feature flag gating this pass until m1-integration turns it on by default. */
 export const flag = 'render-sky';
 
+/** Superseded by `?flags=atmo-hifi`, which swaps in `HifiSkyPass` backed by `SkyViewLUT` (#736). */
+export const supersededBy: readonly string[] = ['atmo-hifi'];
+
 /**
  * Pass order for `SkyPass`: after every opaque pass (terrain 200, trees 220, ground cover 240)
  * so hardware early-Z skips every pixel they cover, and before the scene copy (270 in design 34),

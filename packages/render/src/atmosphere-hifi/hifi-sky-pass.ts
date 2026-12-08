@@ -25,7 +25,7 @@ import {
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import commonWgsl from './common.wgsl?raw';
 import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
-import type { AtmosphereHifiPass } from './pass.ts';
+import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
 
 export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
 
@@ -94,7 +94,7 @@ export class HifiSkyPass implements RenderPass {
   readonly name = 'hifi-sky';
   readonly order = HIFI_SKY_PASS_ORDER;
 
-  readonly #prepare: AtmosphereHifiPass;
+  readonly #prepare: HifiPrepareResolver;
   #device: GPUDevice | null = null;
   #initToken = 0;
   #shaderModule: GPUShaderModule | null = null;
@@ -140,8 +140,8 @@ export class HifiSkyPass implements RenderPass {
     depthStencilAttachment: this.#depthAttachment,
   };
 
-  constructor(prepare: AtmosphereHifiPass) {
-    this.#prepare = prepare;
+  constructor(prepare?: HifiAtmosphereSource) {
+    this.#prepare = new HifiPrepareResolver(prepare);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -340,7 +340,7 @@ export class HifiSkyPass implements RenderPass {
     const overviewSampler = this.#overviewSampler;
     const albedoView = this.#albedoView;
     const heightsView = this.#heightsView;
-    const res = this.#prepare.resources;
+    const res = this.#prepare.resources(ctx);
     if (
       !device ||
       !this.#shaderModule ||
@@ -547,6 +547,7 @@ export class HifiSkyPass implements RenderPass {
 
   destroy(): void {
     this.#initToken++;
+    this.#prepare.reset();
     this.#pipelines.fill(null);
     this.#shaderModule = null;
     this.#pipelineLayout = null;
