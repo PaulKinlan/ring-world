@@ -176,20 +176,30 @@ describe('climate fields', () => {
     expect(out).toEqual(climateAt(ctx, 0.1, 0.2));
   });
 
-  it('builds the grid quickly (budget 20 ms per ring; fails only at 10x)', () => {
-    // Warm up the JIT, then take the best of three fresh builds per preset: CI machines
-    // run many suites at once, so a single cold build measures the machine, not the code.
+  async function bestOf(runs: number, fn: (run: number) => number, pauseMs = 100): Promise<number> {
+    let best = Number.POSITIVE_INFINITY;
+    for (let r = 0; r < runs; r++) {
+      if (r > 0 && pauseMs > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+      const v = fn(r);
+      if (v < best) best = v;
+    }
+    return best;
+  }
+
+  it('builds the grid quickly (budget 20 ms per ring; fails only at 10x)', async () => {
+    // Warm up the JIT, then take the best of five spaced fresh builds per preset: CI runners
+    // share CPU across concurrent packages, so unspaced retries land inside a single burst.
     ringClimate(ctxFor('climate-perf-warm'));
     for (const [name, overrides] of Object.entries(presets)) {
-      let best = Number.POSITIVE_INFINITY;
       let size = '';
-      for (let k = 0; k < 3; k++) {
-        const ctx = ctxFor(`climate-perf-${name}-${k}`, overrides);
+      const best = await bestOf(5, (r) => {
+        const ctx = ctxFor(`climate-perf-${name}-${r}`, overrides);
         const t0 = performance.now();
         const g = ringClimate(ctx);
-        best = Math.min(best, performance.now() - t0);
+        const elapsed = performance.now() - t0;
         size = `${g.ns} x ${g.nu}`;
-      }
+        return elapsed;
+      });
       console.log(`climate grid ${name}: ${best.toFixed(2)} ms (${size})`);
       expect(best).toBeLessThan(200);
     }
@@ -197,9 +207,11 @@ describe('climate fields', () => {
     ringClimate(ctx);
     const out = createClimateSample();
     const n = 100_000;
-    const t0 = performance.now();
-    for (let k = 0; k < n; k++) climateInto(ctx, k / n, ((k * 7) % 200) / 100 - 1, out);
-    const ns = ((performance.now() - t0) * 1e6) / n;
+    const ns = await bestOf(3, () => {
+      const t0 = performance.now();
+      for (let k = 0; k < n; k++) climateInto(ctx, k / n, ((k * 7) % 200) / 100 - 1, out);
+      return ((performance.now() - t0) * 1e6) / n;
+    });
     // Real budget 1 µs a sample.
     console.log(`climateInto: ${ns.toFixed(0)} ns a sample`);
     expect(ns).toBeLessThan(10_000);
