@@ -62,15 +62,101 @@ function floatToHalf(val: number): number {
   return sign | (exp << 10) | (rounded >> 13);
 }
 
-const COAST_DILATION_RADIUS = 3;
+const COAST_DILATION_RADIUS = 5;
+const DRY_BLEND_PASSES = 4;
 const TEXEL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
 const _coastAcc = new Float64Array(5);
 const _workR = new Float32Array(TEXEL_COUNT);
 const _workG = new Float32Array(TEXEL_COUNT);
 const _workB = new Float32Array(TEXEL_COUNT);
 const _workA = new Float32Array(TEXEL_COUNT);
+const _dryR = new Float32Array(TEXEL_COUNT);
+const _dryG = new Float32Array(TEXEL_COUNT);
+const _dryB = new Float32Array(TEXEL_COUNT);
+const _dryA = new Float32Array(TEXEL_COUNT);
 const _filled = new Uint8Array(TEXEL_COUNT);
 const _nextFilled = new Uint8Array(TEXEL_COUNT);
+
+// Fast allocation-free separable [1, 2, 1] dry-material feathering (strictly excluding water
+// texels and restricting boundary texels to shared edges so adjacent tiles agree bit-for-bit).
+function blendMixedDryMaterials(matIds: Uint8Array, waterId: number): void {
+  const n = TILE_MATERIAL_SAMPLES;
+  const maxIdx = n - 1;
+  for (let pass = 0; pass < DRY_BLEND_PASSES; pass++) {
+    // Horizontal pass: ix = 0 and ix = maxIdx keep their values (no inward leak onto vertical seams).
+    for (let iy = 0; iy < n; iy++) {
+      const row = iy * n;
+      _dryR[row] = _workR[row] ?? 0;
+      _dryG[row] = _workG[row] ?? 0;
+      _dryB[row] = _workB[row] ?? 0;
+      _dryA[row] = _workA[row] ?? 0;
+      const last = row + maxIdx;
+      _dryR[last] = _workR[last] ?? 0;
+      _dryG[last] = _workG[last] ?? 0;
+      _dryB[last] = _workB[last] ?? 0;
+      _dryA[last] = _workA[last] ?? 0;
+      for (let ix = 1; ix < maxIdx; ix++) {
+        const idx = row + ix;
+        if ((matIds[idx] ?? 0) === waterId) continue;
+        const cR = _workR[idx] ?? 0;
+        const cG = _workG[idx] ?? 0;
+        const cB = _workB[idx] ?? 0;
+        const cA = _workA[idx] ?? 0;
+        const lDry = (matIds[idx - 1] ?? 0) !== waterId;
+        const rDry = (matIds[idx + 1] ?? 0) !== waterId;
+        const lR = lDry ? (_workR[idx - 1] ?? cR) : cR;
+        const lG = lDry ? (_workG[idx - 1] ?? cG) : cG;
+        const lB = lDry ? (_workB[idx - 1] ?? cB) : cB;
+        const lA = lDry ? (_workA[idx - 1] ?? cA) : cA;
+        const rR = rDry ? (_workR[idx + 1] ?? cR) : cR;
+        const rG = rDry ? (_workG[idx + 1] ?? cG) : cG;
+        const rB = rDry ? (_workB[idx + 1] ?? cB) : cB;
+        const rA = rDry ? (_workA[idx + 1] ?? cA) : cA;
+        _dryR[idx] = 0.25 * lR + 0.5 * cR + 0.25 * rR;
+        _dryG[idx] = 0.25 * lG + 0.5 * cG + 0.25 * rG;
+        _dryB[idx] = 0.25 * lB + 0.5 * cB + 0.25 * rB;
+        _dryA[idx] = 0.25 * lA + 0.5 * cA + 0.25 * rA;
+      }
+    }
+    // Vertical pass: iy = 0 and iy = maxIdx keep their values (no inward leak onto horizontal seams).
+    for (let ix = 0; ix < n; ix++) {
+      _workR[ix] = _dryR[ix] ?? 0;
+      _workG[ix] = _dryG[ix] ?? 0;
+      _workB[ix] = _dryB[ix] ?? 0;
+      _workA[ix] = _dryA[ix] ?? 0;
+      const top = maxIdx * n + ix;
+      _workR[top] = _dryR[top] ?? 0;
+      _workG[top] = _dryG[top] ?? 0;
+      _workB[top] = _dryB[top] ?? 0;
+      _workA[top] = _dryA[top] ?? 0;
+    }
+    for (let iy = 1; iy < maxIdx; iy++) {
+      const row = iy * n;
+      for (let ix = 0; ix < n; ix++) {
+        const idx = row + ix;
+        if ((matIds[idx] ?? 0) === waterId) continue;
+        const cR = _dryR[idx] ?? 0;
+        const cG = _dryG[idx] ?? 0;
+        const cB = _dryB[idx] ?? 0;
+        const cA = _dryA[idx] ?? 0;
+        const uDry = (matIds[idx - n] ?? 0) !== waterId;
+        const dDry = (matIds[idx + n] ?? 0) !== waterId;
+        const uR = uDry ? (_dryR[idx - n] ?? cR) : cR;
+        const uG = uDry ? (_dryG[idx - n] ?? cG) : cG;
+        const uB = uDry ? (_dryB[idx - n] ?? cB) : cB;
+        const uA = uDry ? (_dryA[idx - n] ?? cA) : cA;
+        const dR = dDry ? (_dryR[idx + n] ?? cR) : cR;
+        const dG = dDry ? (_dryG[idx + n] ?? cG) : cG;
+        const dB = dDry ? (_dryB[idx + n] ?? cB) : cB;
+        const dA = dDry ? (_dryA[idx + n] ?? cA) : cA;
+        _workR[idx] = 0.25 * uR + 0.5 * cR + 0.25 * dR;
+        _workG[idx] = 0.25 * uG + 0.5 * cG + 0.25 * dG;
+        _workB[idx] = 0.25 * uB + 0.5 * cB + 0.25 * dB;
+        _workA[idx] = 0.25 * uA + 0.5 * cA + 0.25 * dA;
+      }
+    }
+  }
+}
 
 function accumulateFilledNeighbor(
   filled: Uint8Array,
@@ -149,10 +235,17 @@ export function bakeTerrainLayer(
 
   let hasWater = false;
   let hasLand = false;
+  let firstDryId = -1;
+  let hasMixedDry = false;
   for (let i = 0; i < texelCount; i++) {
-    if ((matIds[i] ?? 0) === waterId) hasWater = true;
-    else hasLand = true;
-    if (hasWater && hasLand) break;
+    const id = matIds[i] ?? 0;
+    if (id === waterId) {
+      hasWater = true;
+    } else {
+      hasLand = true;
+      if (firstDryId < 0) firstDryId = id;
+      else if (id !== firstDryId) hasMixedDry = true;
+    }
   }
 
   let uploadHeights: Float32Array;
@@ -210,7 +303,7 @@ export function bakeTerrainLayer(
     }
   }
 
-  if (!hasWater || !hasLand) {
+  if ((!hasWater || !hasLand) && !hasMixedDry) {
     if (IS_LITTLE_ENDIAN) {
       for (let i = 0; i < texelCount; i++) {
         materialScratchU32[i] = paletteU32[matIds[i] ?? 0] ?? 0;
@@ -228,9 +321,8 @@ export function bakeTerrainLayer(
     return uploadHeights;
   }
 
-  // Coastal tile: reconstruct dry land material across a 3-texel radius (covering stride-2
-  // coarse meshes at level >= 3 + bilinear filter footprint) while keeping shared edges
-  // edge-consistent across adjacent tiles.
+  // Feather transitions between mixed dry materials (e.g. sand <-> grass <-> rock) using an
+  // edge-consistent stencil before coastal dilation so boundaries blend gradually at every LOD.
   for (let i = 0; i < texelCount; i++) {
     const id = matIds[i] ?? 0;
     if (id !== waterId) {
@@ -245,10 +337,55 @@ export function bakeTerrainLayer(
     }
   }
 
-  const maxIdx = TILE_MATERIAL_SAMPLES - 1;
-  for (let pass = 0; pass < COAST_DILATION_RADIUS; pass++) {
-    let anyChanged = false;
-    _nextFilled.set(_filled);
+  if (hasMixedDry) {
+    blendMixedDryMaterials(matIds, waterId);
+  }
+
+  if (hasWater) {
+    const maxIdx = TILE_MATERIAL_SAMPLES - 1;
+    for (let pass = 0; pass < COAST_DILATION_RADIUS; pass++) {
+      let anyChanged = false;
+      _nextFilled.set(_filled);
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        const mRow = iy * TILE_MATERIAL_SAMPLES;
+        const isYEdge = iy === 0 || iy === maxIdx;
+        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+          const mIdx = mRow + ix;
+          if (_filled[mIdx] !== 0) continue;
+          const isXEdge = ix === 0 || ix === maxIdx;
+          if (isXEdge && isYEdge) continue; // Corner texels never pull from tile-private neighbors.
+          _coastAcc.fill(0);
+          if (isXEdge || isYEdge) {
+            // Shared edges pull strictly along the shared boundary so adjacent tiles agree bit-for-bit.
+            accumulateEdgeRestricted(ix, iy, _filled, _coastAcc);
+          } else {
+            accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
+          }
+          const count = _coastAcc[4] ?? 0;
+          if (count > 0) {
+            const inv = 1 / count;
+            _workR[mIdx] = (_coastAcc[0] ?? 0) * inv;
+            _workG[mIdx] = (_coastAcc[1] ?? 0) * inv;
+            _workB[mIdx] = (_coastAcc[2] ?? 0) * inv;
+            _workA[mIdx] = (_coastAcc[3] ?? 0) * inv;
+            _nextFilled[mIdx] = 1;
+            anyChanged = true;
+          }
+        }
+      }
+      _filled.set(_nextFilled);
+      if (!anyChanged) break;
+    }
+
+    // Fallback for boundary water texels that are within stride-2 distance (<= 2) of strictly
+    // interior dry land when the shared boundary itself had no land within radius 3. Along the
+    // shared seam itself h = 0 so fs renders waterMaterial, while coarse triangles sloping upward
+    // from the boundary into this tile still shed water blue.
+    const fbOff = coastalFallbackId * 4;
+    const fbR = linearPalette[fbOff] ?? 0.55;
+    const fbG = linearPalette[fbOff + 1] ?? 0.45;
+    const fbB = linearPalette[fbOff + 2] ?? 0.3;
+    const fbA = linearPalette[fbOff + 3] ?? 0.9;
     for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
       const mRow = iy * TILE_MATERIAL_SAMPLES;
       const isYEdge = iy === 0 || iy === maxIdx;
@@ -256,89 +393,50 @@ export function bakeTerrainLayer(
         const mIdx = mRow + ix;
         if (_filled[mIdx] !== 0) continue;
         const isXEdge = ix === 0 || ix === maxIdx;
-        if (isXEdge && isYEdge) continue; // Corner texels never pull from tile-private neighbors.
-        _coastAcc.fill(0);
-        if (isXEdge || isYEdge) {
-          // Shared edges pull strictly along the shared boundary so adjacent tiles agree bit-for-bit.
-          accumulateEdgeRestricted(ix, iy, _filled, _coastAcc);
-        } else {
+        if (!isXEdge && !isYEdge) continue;
+        if (isXEdge && isYEdge) {
+          _coastAcc.fill(0);
           accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
+          if ((_coastAcc[4] ?? 0) > 0) {
+            _workR[mIdx] = fbR;
+            _workG[mIdx] = fbG;
+            _workB[mIdx] = fbB;
+            _workA[mIdx] = fbA;
+            _filled[mIdx] = 1;
+          }
+          continue;
         }
-        const count = _coastAcc[4] ?? 0;
-        if (count > 0) {
-          const inv = 1 / count;
-          _workR[mIdx] = (_coastAcc[0] ?? 0) * inv;
-          _workG[mIdx] = (_coastAcc[1] ?? 0) * inv;
-          _workB[mIdx] = (_coastAcc[2] ?? 0) * inv;
-          _workA[mIdx] = (_coastAcc[3] ?? 0) * inv;
-          _nextFilled[mIdx] = 1;
-          anyChanged = true;
-        }
-      }
-    }
-    _filled.set(_nextFilled);
-    if (!anyChanged) break;
-  }
-
-  // Fallback for boundary water texels that are within stride-2 distance (<= 2) of strictly
-  // interior dry land when the shared boundary itself had no land within radius 3. Along the
-  // shared seam itself h = 0 so fs renders waterMaterial, while coarse triangles sloping upward
-  // from the boundary into this tile still shed water blue.
-  const fbOff = coastalFallbackId * 4;
-  const fbR = linearPalette[fbOff] ?? 0.55;
-  const fbG = linearPalette[fbOff + 1] ?? 0.45;
-  const fbB = linearPalette[fbOff + 2] ?? 0.3;
-  const fbA = linearPalette[fbOff + 3] ?? 0.9;
-  for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-    const mRow = iy * TILE_MATERIAL_SAMPLES;
-    const isYEdge = iy === 0 || iy === maxIdx;
-    for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-      const mIdx = mRow + ix;
-      if (_filled[mIdx] !== 0) continue;
-      const isXEdge = ix === 0 || ix === maxIdx;
-      if (!isXEdge && !isYEdge) continue;
-      if (isXEdge && isYEdge) {
-        _coastAcc.fill(0);
-        accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
-        if ((_coastAcc[4] ?? 0) > 0) {
-          _workR[mIdx] = fbR;
-          _workG[mIdx] = fbG;
-          _workB[mIdx] = fbB;
-          _workA[mIdx] = fbA;
-          _filled[mIdx] = 1;
-        }
-        continue;
-      }
-      // Check raw interior dry land within stride-2 distance (<= 2 texels inward).
-      let rSum = 0;
-      let gSum = 0;
-      let bSum = 0;
-      let aSum = 0;
-      let cnt = 0;
-      for (let dy = -2; dy <= 2; dy++) {
-        const ny = iy + dy;
-        if (ny < 0 || ny >= TILE_MATERIAL_SAMPLES) continue;
-        for (let dx = -2; dx <= 2; dx++) {
-          const nx = ix + dx;
-          if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES) continue;
-          const nId = matIds[ny * TILE_MATERIAL_SAMPLES + nx] ?? 0;
-          if (nId !== waterId) {
-            const po = nId * 4;
-            rSum += linearPalette[po] ?? 0;
-            gSum += linearPalette[po + 1] ?? 0;
-            bSum += linearPalette[po + 2] ?? 0;
-            aSum += linearPalette[po + 3] ?? 0;
-            cnt++;
+        // Check raw interior dry land within stride-2 + filter footprint (<= 4 texels inward).
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        let aSum = 0;
+        let cnt = 0;
+        for (let dy = -4; dy <= 4; dy++) {
+          const ny = iy + dy;
+          if (ny < 0 || ny >= TILE_MATERIAL_SAMPLES) continue;
+          for (let dx = -4; dx <= 4; dx++) {
+            const nx = ix + dx;
+            if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES) continue;
+            const nId = matIds[ny * TILE_MATERIAL_SAMPLES + nx] ?? 0;
+            if (nId !== waterId) {
+              const po = nId * 4;
+              rSum += linearPalette[po] ?? 0;
+              gSum += linearPalette[po + 1] ?? 0;
+              bSum += linearPalette[po + 2] ?? 0;
+              aSum += linearPalette[po + 3] ?? 0;
+              cnt++;
+            }
           }
         }
-      }
-      if (cnt > 0) {
-        const inv = 1 / cnt;
-        _workR[mIdx] = rSum * inv;
-        _workG[mIdx] = gSum * inv;
-        _workB[mIdx] = bSum * inv;
-        _workA[mIdx] = aSum * inv;
-        _filled[mIdx] = 1;
+        if (cnt > 0) {
+          const inv = 1 / cnt;
+          _workR[mIdx] = rSum * inv;
+          _workG[mIdx] = gSum * inv;
+          _workB[mIdx] = bSum * inv;
+          _workA[mIdx] = aSum * inv;
+          _filled[mIdx] = 1;
+        }
       }
     }
   }

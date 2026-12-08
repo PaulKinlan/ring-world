@@ -58,12 +58,17 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: world vec4 + waterMaterial vec4 = 32 bytes. */
+/** TerrainParams uniform buffer size: world vec4 + waterMaterial vec4 + detail vec4 = 48 bytes. */
 const WATER_LEVEL_M = 0;
-const TERRAIN_PARAMS_FLOATS = 8;
+const TERRAIN_PARAMS_FLOATS = 12;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
 const COARSE_MESH_MIN_LEVEL = 3;
+
+function detailLevelFor(quality: Quality, enabled: boolean): number {
+  if (!enabled) return 0;
+  return quality === 'high' ? 1 : 0.5;
+}
 
 export interface TerrainPassOptions {
   /** Worldgen JobPool<GenJob, GenResult> (or compatible TileJobClient). */
@@ -80,6 +85,8 @@ export interface TerrainPassOptions {
   initialQuality?: Quality;
   /** Toggle frustum culling (default true). */
   frustumCull?: boolean;
+  /** Enable close-up procedural micro-detail (default true; off switch per design 34). */
+  detail?: boolean;
 }
 
 export interface TerrainPassStats {
@@ -148,6 +155,7 @@ export class TerrainPass implements RenderPass {
   #ringKey: RingKey = '';
   #explicitRingKey: RingKey | undefined;
   #quality: Quality;
+  readonly #detailEnabled: boolean;
   #frame = 0;
   #startTimeMs = 0;
   #lastSelected = 0;
@@ -157,11 +165,13 @@ export class TerrainPass implements RenderPass {
   constructor(opts: TerrainPassOptions = {}) {
     this.#opts = opts;
     this.#waterMaterial = resolveWaterMaterial(opts.materials ?? DEFAULT_TERRAIN_MATERIALS);
+    this.#detailEnabled = opts.detail ?? true;
+    this.#quality = opts.initialQuality ?? 'low';
     this.#paramsData[4] = this.#waterMaterial.baseColorRGB[0];
     this.#paramsData[5] = this.#waterMaterial.baseColorRGB[1];
     this.#paramsData[6] = this.#waterMaterial.baseColorRGB[2];
     this.#paramsData[7] = this.#waterMaterial.roughness;
-    this.#quality = opts.initialQuality ?? 'low';
+    this.#paramsData[8] = detailLevelFor(this.#quality, this.#detailEnabled);
     this.#explicitRingKey = opts.ringKey;
     this.#streamer = new TileStreamer(opts.pool ?? null, { store: opts.store });
     this.#selectParams = {
@@ -300,7 +310,7 @@ export class TerrainPass implements RenderPass {
         },
         {
           binding: 4,
-          visibility: GPUShaderStage.VERTEX,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
           texture: { sampleType: 'float', viewDimension: '2d-array' },
         },
         {
@@ -379,6 +389,7 @@ export class TerrainPass implements RenderPass {
     // React to quality changes without reallocating unless texture-array capacity changed.
     if (ctx.quality !== this.#quality) {
       this.#quality = ctx.quality;
+      this.#paramsData[8] = detailLevelFor(ctx.quality, this.#detailEnabled);
       cache.reconfigure(this.#resolveCacheConfig(device, ctx.quality));
     }
 
@@ -499,10 +510,12 @@ export class TerrainPass implements RenderPass {
       const tileOriginS = dsCenter - edgeM * 0.5;
       const tileOriginU = k.tu * edgeM - origU;
       const skirtDepthM = Math.max(4, edgeM * 0.04);
-      const sampleStepM = tileEdgeM(d.residentLevel) / TILE_QUADS;
+      // Periodic 4096 m (64 level-0 tiles) origin anchor keeps procedural close-up detail
+      // bit-exact across floating-origin rebases on great rings (9.6e11 m).
+      const detailOriginS = floorMod(tileTs0, 64) * TILE_BASE_M;
+      const detailOriginU = floorMod(k.tu * scale0, 64) * TILE_BASE_M;
 
       // Opportunistically pass the resident parent layer only when the tile reaches the morph zone.
-      let parentStepM = 0;
       const isCoarseFlag = isCoarseBatch ? 0x40000000 : 0;
       const parentIsCoarseFlag = k.level + 1 >= COARSE_MESH_MIN_LEVEL ? 0x20000000 : 0;
       const residentIsCoarseFlag = d.residentLevel >= COARSE_MESH_MIN_LEVEL ? 0x10000000 : 0;
@@ -519,7 +532,6 @@ export class TerrainPass implements RenderPass {
           ? cache.pool.touch(probe, this.#ringKey, this.#frame)
           : cache.pool.get(probe, this.#ringKey);
         if (parentSlot) {
-          parentStepM = tileEdgeM(probe.level) / TILE_QUADS;
           const subS = k.ts & 1;
           const subU = k.tu & 1;
           packedParent =
@@ -541,12 +553,12 @@ export class TerrainPass implements RenderPass {
       f32[o + 4] = d.uvOffsetS;
       f32[o + 5] = d.uvOffsetU;
       f32[o + 6] = d.uvScale;
-      f32[o + 7] = sampleStepM;
+      f32[o + 7] = detailOriginS;
 
       f32[o + 8] = sel.morphStart;
       f32[o + 9] = sel.morphEnd;
       f32[o + 10] = refH;
-      f32[o + 11] = parentStepM;
+      f32[o + 11] = detailOriginU;
 
       u32[o + 12] = d.residentLayer >>> 0;
       u32[o + 13] = k.level >>> 0;

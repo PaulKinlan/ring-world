@@ -15,15 +15,17 @@ struct TerrainParams {
   world: vec4<f32>,
   // rgb: linear water albedo, a: water roughness
   waterMaterial: vec4<f32>,
+  // x: procedural micro-detail level (1.0 = high, 0.5 = low 1-band, 0.0 = off)
+  detail: vec4<f32>,
 };
 
 struct TileInstance {
   // xy: tile corner offset from floating origin (ds, du) in metres; z: edgeM; w: skirtDepthM
   originAndEdge: vec4<f32>,
   // xy: uvOffset inside resident texture layer (0..1); z: uvScale (1 / 2^ancestorDelta);
-  // w: sampleStepM = tileEdgeM(residentLevel) / 64.0
+  // w: periodic 4096 m s-origin anchor for floating-origin-exact detail
   atlasUvAndStep: vec4<f32>,
-  // x: morphStart (m); y: morphEnd (m); z: refH (m); w: parentSampleStepM (0 if no resident parent)
+  // x: morphStart (m); y: morphEnd (m); z: refH (m); w: periodic 4096 m u-origin anchor
   morphParams: vec4<f32>,
   // x: texture array layer; y: selected tile level; z: resident tile level;
   // w: bit 31 = hasParent, bit 30 = coarseMesh, bit 29 = parentIsCoarse, bit 28 = residentIsCoarse,
@@ -46,12 +48,16 @@ struct VIn {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
-  @location(1) camRelPos: vec3<f32>,
-  @location(2) atlasUv: vec2<f32>,
-  @location(3) @interpolate(flat) layer: u32,
+  @location(0) camRelPos: vec3<f32>,
+  @location(1) atlasUv: vec2<f32>,
+  @location(2) parentUv: vec2<f32>,
+  @location(3) detailCoord: vec2<f32>,
+  // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: unused
+  @location(4) cylAndMorph: vec4<f32>,
   // x: height above water level (m), y: interpolated water-vertex coverage (0..1)
-  @location(4) waterState: vec2<f32>,
+  @location(5) waterState: vec2<f32>,
+  // x: resident layer, y: packedParent bitfield
+  @location(6) @interpolate(flat) layerInfo: vec2<u32>,
 };
 
 // sin(x) / x without cancellation near 0 (exact to float32 precision everywhere).
@@ -98,12 +104,6 @@ fn sampleHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32) -> vec2<f32> {
   );
 }
 
-// Hardware bilinear sample of pre-baked dimensionless slopes (dh/ds, dh/du) from 65x65 rg16float.
-fn sampleSlope(atlasUv: vec2<f32>, layer: u32) -> vec2<f32> {
-  let uv = (clamp(atlasUv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0 + 0.5) * (1.0 / 65.0);
-  return textureSampleLevel(slopeTex, linearSampler, uv, i32(layer), 0.0).rg;
-}
-
 // Evaluates surface height and water mask on the stride-2 33x33 coarse triangle mesh
 // (diagonal (0,0)->(1,1)) so morph targets at the fine/coarse transition boundary match coarse edges.
 fn sampleCoarseHeight(uv: vec2<f32>, layer: u32, waterLevel: f32) -> vec2<f32> {
@@ -139,22 +139,88 @@ fn sampleCoarseHeight(uv: vec2<f32>, layer: u32, waterLevel: f32) -> vec2<f32> {
   );
 }
 
-// Evaluates slope on the stride-2 33x33 coarse triangle mesh matching coarse rasterization normals.
-fn sampleCoarseSlope(uv: vec2<f32>, layer: u32) -> vec2<f32> {
-  let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
-  let cx = min(i32(floor(pg.x * 0.5)) * 2, 62);
-  let cy = min(i32(floor(pg.y * 0.5)) * 2, 62);
-  let u = (pg.x - f32(cx)) * 0.5;
-  let v = (pg.y - f32(cy)) * 0.5;
-  let l = i32(layer);
-  let s00 = textureLoad(slopeTex, vec2<i32>(cx, cy), l, 0).rg;
-  let s11 = textureLoad(slopeTex, vec2<i32>(cx + 2, cy + 2), l, 0).rg;
-  if (u >= v) {
-    let s10 = textureLoad(slopeTex, vec2<i32>(cx + 2, cy), l, 0).rg;
-    return s00 + u * (s10 - s00) + v * (s11 - s10);
+const MAT_UV_MIN: f32 = 0.5 / 65.0;
+const MAT_UV_MAX: f32 = 64.5 / 65.0;
+
+fn isWaterMaterialSample(c: vec4<f32>) -> bool {
+  return length(c.rgb - terrain.waterMaterial.rgb) < 0.06 &&
+    abs(c.a - terrain.waterMaterial.a) < 0.10;
+}
+
+// Anisotropic footprint-filtered material sample on the 65x65 rgba8unorm-srgb array, smoothing
+// grazing horizon transitions without bleeding across tile boundaries or pulling water onto land.
+fn sampleMatFootprint(
+  uv: vec2<f32>,
+  dx: vec2<f32>,
+  dy: vec2<f32>,
+  layer: u32,
+  excludeWater: bool,
+) -> vec4<f32> {
+  let c0 = textureSampleLevel(materialTex, linearSampler, uv, i32(layer), 0.0);
+  let footprint = max(length(dx), length(dy)) * 65.0;
+  if (footprint <= 0.85) {
+    return c0;
   }
-  let s01 = textureLoad(slopeTex, vec2<i32>(cx, cy + 2), l, 0).rg;
-  return s00 + v * (s01 - s00) + u * (s11 - s01);
+  let maxSpan = vec2<f32>(2.0 / 65.0);
+  let minUv = vec2<f32>(MAT_UV_MIN);
+  let maxUv = vec2<f32>(MAT_UV_MAX);
+  // Limit filter radius symmetrically by edge distance so shared borders stay bit-exact.
+  let edgeMargin = min(uv - minUv, maxUv - uv);
+  let bound = min(edgeMargin, maxSpan);
+  let ox = clamp(dx * 0.5, -bound, bound);
+  let oy = clamp(dy * 0.5, -bound, bound);
+  let l = i32(layer);
+  let c1 = textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0);
+  let c2 = textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0);
+  let c3 = textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0);
+  let c4 = textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0);
+  let w0 = select(0.36, 0.0, excludeWater && isWaterMaterialSample(c0));
+  let w1 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c1));
+  let w2 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c2));
+  let w3 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c3));
+  let w4 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c4));
+  let wSum = w0 + w1 + w2 + w3 + w4;
+  if (wSum <= 1e-4) {
+    return c0;
+  }
+  let filtered = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / wSum;
+  if (w0 <= 0.0) {
+    return filtered;
+  }
+  return mix(c0, filtered, smoothstep(0.85, 1.85, footprint));
+}
+
+fn hash2i(p: vec2<i32>) -> f32 {
+  var n = u32(p.x) * 374761393u + u32(p.y) * 668265263u;
+  n = (n ^ (n >> 13u)) * 1274126177u;
+  n = n ^ (n >> 16u);
+  return f32(n & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+// Periodic C2 value noise returning (value in [0, 1], dVal/dx, dVal/dy) wrapped cleanly on periodMask.
+fn periodicNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
+  let fl = floor(p);
+  let f = p - fl;
+  let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
+  let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
+
+  let a = hash2i(i0);
+  let b = hash2i(vec2<i32>(i1.x, i0.y));
+  let c = hash2i(vec2<i32>(i0.x, i1.y));
+  let d = hash2i(i1);
+
+  let f2 = f * f;
+  let u = f2 * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let du = 30.0 * f2 * (f - 1.0) * (f - 1.0);
+
+  let k1 = b - a;
+  let k2 = c - a;
+  let k3 = a - b - c + d;
+  return vec3<f32>(
+    a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+    (k1 + k3 * u.y) * du.x,
+    (k2 + k3 * u.x) * du.y,
+  );
 }
 
 @vertex
@@ -198,44 +264,35 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let du = clamp(duUnclamped, terrain.world.x, terrain.world.y);
   let sampleNormU = clamp(morphedNorm.y + (du - duUnclamped) / max(1.0, edgeM), 0.0, 1.0);
 
-  // Sample surface height (>= waterLevel) and water-vertex mask from 67x67 r32float,
-  // and hardware-filtered slope from 65x65 rg16float.
+  // Sample surface height (>= waterLevel) and water-vertex mask from 67x67 r32float.
   let waterLevel = terrain.world.w;
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
   let residentIsCoarse = (packedParent & 0x10000000u) != 0u;
   var surface: vec2<f32>;
-  var slope: vec2<f32>;
   if (residentIsCoarse && !isCoarse) {
     surface = sampleCoarseHeight(atlasUv, layer, waterLevel);
-    slope = sampleCoarseSlope(atlasUv, layer);
   } else {
     surface = sampleHeight(atlasUv.x * 64.0 + 1.0, atlasUv.y * 64.0 + 1.0, layer, waterLevel);
-    slope = sampleSlope(atlasUv, layer);
   }
 
-  // Blend height, water mask, and slope smoothly toward the resident parent tile during CDLOD morph
-  // so omitted fine octaves never pop at L / L+1 boundaries. When the parent uses the coarse
-  // stride-2 mesh, evaluate the coarse triangle surface so odd boundary texels match exactly.
+  let subS = f32(packedParent & 1u);
+  let subU = f32((packedParent >> 1u) & 1u);
+  let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
+
+  // Blend height and water mask smoothly toward the resident parent tile during CDLOD morph
+  // so omitted fine octaves never pop at L / L+1 boundaries.
   if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
     let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-    let subS = f32(packedParent & 1u);
-    let subU = f32((packedParent >> 1u) & 1u);
-    let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
     var parentSurface: vec2<f32>;
-    var parentSlope: vec2<f32>;
     if ((packedParent & 0x20000000u) != 0u) {
       parentSurface = sampleCoarseHeight(parentUv, parentLayer, waterLevel);
-      parentSlope = sampleCoarseSlope(parentUv, parentLayer);
     } else {
       parentSurface = sampleHeight(parentUv.x * 64.0 + 1.0, parentUv.y * 64.0 + 1.0, parentLayer, waterLevel);
-      parentSlope = sampleSlope(parentUv, parentLayer);
     }
     surface = mix(surface, parentSurface, morph);
-    slope = mix(slope, parentSlope, morph);
   }
 
   let h = surface.x;
-  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
 
   // Edge skirt hangs outward (-h) to cover any residual height step between LOD levels.
   let finalH = h - in.gridPos.z * skirtDepthM;
@@ -260,40 +317,124 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     (finalH - camH) + ds * (s2 * sinHalf) - 2.0 * finalH * (sinHalf * sinHalf),
   );
 
-  // Rotate local tangent-frame normal into camera's local frame along the cylinder arc.
-  let worldNormal = vec3<f32>(
-    localN.x * cosTheta - localN.z * sinTheta,
-    localN.y,
-    localN.x * sinTheta + localN.z * cosTheta,
-  );
-
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.worldNormal = worldNormal;
   out.camRelPos = camRelPos;
   out.atlasUv = atlasUv;
-  out.layer = layer;
+  out.parentUv = parentUv;
+  out.detailCoord =
+    vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
+  out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, 0.0);
   out.waterState = vec2<f32>(h - waterLevel, surface.y);
+  out.layerInfo = vec2<u32>(layer, packedParent);
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  // Single hardware sRGB->linear bilinear sample from the 65x65 pre-baked material array.
-  let matUv = (in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0);
-  var mat = textureSampleLevel(materialTex, linearSampler, matUv, i32(in.layer), 0.0);
+  // Derivatives must run in uniform control flow before conditional filtering or morph blends.
+  let minUv = vec2<f32>(MAT_UV_MIN);
+  let maxUv = vec2<f32>(MAT_UV_MAX);
+  let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+  let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+  let uvDx = dpdx(matUv);
+  let uvDy = dpdy(matUv);
+  let pUvDx = dpdx(pMatUv);
+  let pUvDy = dpdy(pMatUv);
+
+  let layer = in.layerInfo.x;
+  let packedParent = in.layerInfo.y;
+  let morph = in.cylAndMorph.z;
+  let waterClearanceM = in.waterState.x;
+  let excludeWater = waterClearanceM > 0.05;
+
+  var mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
+  var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
+
+  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer, excludeWater);
+    let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
+    // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
+    let pIsWater =
+      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
+      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+    mat = mix(mat, mix(pMat, mat, pIsWater), morph);
+    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
+  }
 
   // Open water lies strictly flat at waterLevelM; rising coastal slopes above sea level shed
   // water shading so hills keep their dry land material without blue water bleed.
-  let waterClearanceM = in.waterState.x;
   let waterMask = clamp(in.waterState.y, 0.0, 1.0);
   let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
   mat = mix(mat, terrain.waterMaterial, shoreWater);
+  slope = slope * (1.0 - shoreWater);
 
-  let albedo = mat.rgb;
-  let roughness = mat.a;
+  var albedo = mat.rgb;
+  var roughness = mat.a;
 
-  let N = normalize(in.worldNormal);
+  // Floating-origin-exact close-up procedural micro-detail scaled by quality tier (design 34):
+  // high runs 3 bands + sand wind ripples; low runs 1 lightweight macro band; detail = 0 turns it off.
+  let distM = length(in.camRelPos);
+  let detailQuality = terrain.detail.x;
+  if (detailQuality > 0.0 && distM < 240.0 && shoreWater < 0.98) {
+    let dryWeight = 1.0 - shoreWater;
+    let macroFade = (1.0 - smoothstep(32.0, 240.0, distM)) * dryWeight;
+    let nMacro = periodicNoiseGrad(in.detailCoord * 0.125, 511); // ~8 m surface rolls
+    let isSand = smoothstep(0.84, 0.90, roughness) * smoothstep(0.02, 0.08, albedo.r - albedo.g);
+    let nonSand = 1.0 - isSand;
+
+    if (detailQuality > 0.75) {
+      let rippleFade = (1.0 - smoothstep(14.0, 110.0, distM)) * dryWeight;
+      let microFade = (1.0 - smoothstep(6.0, 48.0, distM)) * dryWeight;
+
+      let nMid = periodicNoiseGrad(in.detailCoord * 0.03125, 127); // ~32 m macro dunes/clumps
+      let nMicro = periodicNoiseGrad(in.detailCoord, 4095); // ~1 m fine grit
+
+      let rippleArg =
+        fract(in.detailCoord.x * 0.5 + in.detailCoord.y * 0.25) * 6.2831853 + (nMacro.x - 0.5) * 3.0;
+      let rippleSlope = cos(rippleArg) * (0.18 * rippleFade * isSand);
+      let sandSlope =
+        vec2<f32>(rippleSlope, rippleSlope * 0.45) +
+        nMacro.yz * (0.095 * macroFade * isSand) +
+        nMid.yz * (0.055 * macroFade * isSand);
+      let sandTone =
+        (nMid.x - 0.5) * 0.22 * macroFade +
+        (nMacro.x - 0.5) * 0.16 * macroFade +
+        (nMicro.x - 0.5) * 0.12 * microFade +
+        sin(rippleArg) * 0.065 * rippleFade;
+
+      let organicSlope =
+        nMicro.yz * (0.11 * microFade * nonSand) +
+        nMacro.yz * (0.06 * macroFade * nonSand) +
+        nMid.yz * (0.03 * macroFade * nonSand);
+      let organicTint =
+        ((nMid.x - 0.5) * 0.16 * macroFade +
+          (nMacro.x - 0.5) * 0.18 * macroFade +
+          (nMicro.x - 0.5) * 0.12 * microFade) *
+        nonSand;
+
+      slope += sandSlope + organicSlope;
+      // Warm sunlit golden crests vs slightly cooler amber dune troughs keep sand tactile in open flats.
+      albedo = albedo * (1.0 + sandTone * isSand + organicTint) +
+        vec3<f32>(0.022, 0.01, -0.018) * (sandTone * isSand);
+      roughness = clamp(roughness + (nMicro.x - 0.5) * 0.10 * microFade, 0.05, 0.98);
+    } else {
+      let lowTone = (nMacro.x - 0.5) * 0.16 * macroFade;
+      slope += nMacro.yz * (0.065 * macroFade);
+      albedo = albedo * (1.0 + lowTone) + vec3<f32>(0.018, 0.008, -0.014) * (lowTone * isSand);
+    }
+  }
+
+  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
+  let cosTheta = in.cylAndMorph.x;
+  let sinTheta = in.cylAndMorph.y;
+  let N = normalize(vec3<f32>(
+    localN.x * cosTheta - localN.z * sinTheta,
+    localN.y,
+    localN.x * sinTheta + localN.z * cosTheta,
+  ));
+
   let L = normalize(frame.sunDir.xyz);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
@@ -309,12 +450,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     spec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
   }
 
-  // Hemisphere ambient scaled by star visibility so shadow-plate dusk dims sky fill naturally.
-  let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis);
+  // Calm extreme chroma at > 500 m (design 33: far distance is calmer than the near) and softly
+  // trim high-luma albedos (sand/snow) so gentle dune slopes retain clear contrast under ACES.
+  let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.22) * (1.0 - shoreWater);
+  let calmedAlbedo = mix(albedo, vec3<f32>(rawLuma), distCalm);
+  let brightTrim = mix(1.0, 0.70, smoothstep(0.28, 0.52, rawLuma));
+  let shadedAlbedo = calmedAlbedo * brightTrim;
+
+  // Hemisphere ambient scaled by star visibility and subtle self-occlusion on away-facing slopes.
+  let skyOcc = 0.50 + 0.50 * ndotl;
+  let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
   let groundFill = vec3<f32>(0.04, 0.035, 0.03) * (0.15 + 0.85 * sunVis);
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
 
-  let diffuse = albedo * sunCol * (ndotl * sunVis * 2.2);
-  let color = albedo * hemi + diffuse + spec;
+  let diffuse = shadedAlbedo * sunCol * (ndotl * sunVis * 2.2);
+  let color = shadedAlbedo * hemi + diffuse + spec;
   return vec4<f32>(color, 1.0);
 }

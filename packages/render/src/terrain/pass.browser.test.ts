@@ -860,4 +860,346 @@ describe('TerrainPass (WebGPU)', () => {
     expect(sawCoarseOcean).toBe(true);
     expect(sawCoarseLowerSlope).toBe(true);
   }, 45_000);
+
+  it('blends distant sand-to-grass boundaries and keeps sand dune shading + near micro-detail', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'high' });
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'high',
+      passes: [{ id: 'terrain', module: { default: () => pass, flag: terrainFlag } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+      sunDir[0] = -0.65;
+      sunDir[1] = 0.25;
+      sunDir[2] = 0.716;
+      sunDir[3] = 1;
+      sunColor[0] = 1;
+      sunColor[1] = 0.9;
+      sunColor[2] = 0.82;
+      sunColor[3] = 0.005;
+      time[0] = 0;
+      time[1] = 0.4;
+    };
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    // 1. Close-up flat sand (level 0, s=0..64, u=0..64): procedural ripples & grain produce
+    // visible variation across a mathematically flat dune surface without blowing out to white.
+    const flatSandH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(2);
+    const flatSandM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1);
+    pass.preloadTile({
+      key: { level: 0, ts: 0, tu: 0 },
+      ringKey,
+      heights: flatSandH,
+      material: flatSandM,
+      minH: 2,
+      maxH: 2,
+    });
+    view.set({ ts0: 0, s: 8, u: 32, h: 4, yaw: 0, pitch: -0.42, fovRad: 1.0 }, true);
+    const nearImg = await captureFrame(r);
+    let minY = 255;
+    let maxY = 0;
+    for (let y = 40; y < 68; y++) {
+      const idx = (y * W + 64) * 4;
+      const lum =
+        0.2126 * (nearImg.rgba[idx] ?? 0) +
+        0.7152 * (nearImg.rgba[idx + 1] ?? 0) +
+        0.0722 * (nearImg.rgba[idx + 2] ?? 0);
+      if (lum < minY) minY = lum;
+      if (lum > maxY) maxY = lum;
+    }
+    expect(maxY).toBeLessThan(245);
+    expect(maxY - minY).toBeGreaterThanOrEqual(3);
+
+    // 2. Distant grazing sand -> grass horizon ridge (level 4, s=1024..2048 m, step=16 m):
+    // dry transition feathering + footprint filter produce an intermediate olive scrub transition
+    // instead of a 1-pixel binary jump between bright sand and saturated green.
+    const ridgeH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const ridgeM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        ridgeH[gy * TILE_HEIGHT_SAMPLES + gx] =
+          gx <= 32 ? 12 + Math.sin(gx * 0.4) * 2 : 12 + (gx - 32) * 3.5;
+      }
+    }
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        ridgeM[iy * TILE_MATERIAL_SAMPLES + ix] = ix <= 31 ? 1 : 2;
+      }
+    }
+    pass.preloadTile({
+      key: { level: 4, ts: 1, tu: 0 },
+      ringKey,
+      heights: ridgeH,
+      material: ridgeM,
+      minH: 10,
+      maxH: 124,
+    });
+    view.set({ ts0: 0, s: 120, u: 512, h: 140, yaw: 0, pitch: -0.12, fovRad: 0.6 }, true);
+    const farImg = await captureFrame(r);
+    let sawSand = false;
+    let sawTransition = false;
+    let sawGrass = false;
+    for (let y = 15; y < 70; y++) {
+      const idx = (y * W + 64) * 4;
+      const rr = farImg.rgba[idx] ?? 0;
+      const gg = farImg.rgba[idx + 1] ?? 0;
+      const bb = farImg.rgba[idx + 2] ?? 0;
+      if (rr + gg + bb < 20) continue;
+      if (rr > gg + 8) sawSand = true;
+      else if (gg > rr + 18) sawGrass = true;
+      else sawTransition = true;
+    }
+    expect(sawSand).toBe(true);
+    expect(sawGrass).toBe(true);
+    expect(sawTransition).toBe(true);
+  }, 45_000);
+
+  it('prevents grazing-coast water bleed, keeps filtered borders symmetric, isolates dry morphs from water parents, and supports detail quality tiers', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+
+    // 1. Grazing coast + symmetric shared border + dry child morphing toward water parent.
+    const pass = new TerrainPass({ initialQuality: 'low' });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    // Grazing-angle level-3 coast (s = 1024..1536, water cols 0..31, rock cols 32..64).
+    const coastH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const coastM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        coastH[gy * TILE_HEIGHT_SAMPLES + gx] = gx <= 32 ? -200 : Math.min(80, (gx - 32) * 8);
+      }
+    }
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        coastM[iy * TILE_MATERIAL_SAMPLES + ix] = ix <= 31 ? 0 : 3;
+      }
+    }
+    pass.preloadTile({
+      key: { level: 3, ts: 2, tu: 0 },
+      ringKey,
+      heights: coastH,
+      material: coastM,
+      minH: -200,
+      maxH: 80,
+    });
+    view.set({ ts0: 0, s: 100, u: 256, h: 90, yaw: 0, pitch: -0.06, fovRad: 0.7 }, true);
+    const coastYs = [32, 34, 36, 38, 40, 42, 44, 46];
+    const coastProbe = probe.samplePixels(coastYs.map((y) => [64, y] as readonly [number, number]));
+    const coastImg = await captureFrame(r);
+    const coastSamples = await coastProbe;
+    let sawDryGrazingCoast = false;
+    for (let i = 0; i < coastYs.length; i++) {
+      const s = coastSamples[i];
+      const y = coastYs[i] as number;
+      if (!s?.hit || s.drawnH <= 0.5) continue;
+      sawDryGrazingCoast = true;
+      const pIdx = (y * W + 64) * 4;
+      expect(coastImg.rgba[pIdx] ?? 0).toBeGreaterThan(coastImg.rgba[pIdx + 2] ?? 0);
+    }
+    expect(sawDryGrazingCoast).toBe(true);
+
+    // Filtered shared-edge symmetry: uniform sand (ts=1, u=1024..1536) beside mixed sand-border
+    // / grass-interior (ts=2, u=1024..1536) at tu=2, level=3 viewed obliquely along the seam.
+    const uniformSandH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(20);
+    const uniformSandM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1);
+    const mixedBorderM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      mixedBorderM[iy * TILE_MATERIAL_SAMPLES] = 1; // col 0 matches uniform sand border
+    }
+    pass.preloadTile({
+      key: { level: 3, ts: 1, tu: 2 },
+      ringKey,
+      heights: uniformSandH,
+      material: uniformSandM,
+      minH: 20,
+      maxH: 20,
+    });
+    pass.preloadTile({
+      key: { level: 3, ts: 2, tu: 2 },
+      ringKey,
+      heights: uniformSandH,
+      material: mixedBorderM,
+      minH: 20,
+      maxH: 20,
+    });
+    view.set({ ts0: 0, s: 1024, u: 1120, h: 120, yaw: 1.45, pitch: -0.22, fovRad: 0.7 }, true);
+    const seamCols = [56, 60, 64, 68, 72];
+    const seamProbe = probe.samplePixels(seamCols.map((x) => [x, 42] as readonly [number, number]));
+    const seamImg = await captureFrame(r);
+    const seamSamples = await seamProbe;
+    for (let i = 0; i < seamCols.length - 1; i++) {
+      const a = seamSamples[i];
+      const b = seamSamples[i + 1];
+      if (!a?.hit || !b?.hit) continue;
+      const sa = a.ts0 * TILE_BASE_M + a.s;
+      const sb = b.ts0 * TILE_BASE_M + b.s;
+      if ((sa < 1024 && sb >= 1024) || (sb < 1024 && sa >= 1024)) {
+        const idxA = (42 * W + (seamCols[i] as number)) * 4;
+        const idxB = (42 * W + (seamCols[i + 1] as number)) * 4;
+        // Both sides immediately straddling the s=1024 shared border keep warm sand color (r > g).
+        expect(seamImg.rgba[idxA] ?? 0).toBeGreaterThan(seamImg.rgba[idxA + 1] ?? 0);
+        expect(seamImg.rgba[idxB] ?? 0).toBeGreaterThan(seamImg.rgba[idxB + 1] ?? 0);
+      }
+    }
+
+    // Dry child (+10 m sand) morphing ~90% toward an all-water parent (-20 m water) stays sand.
+    const camMorph = { ts0: 0, s: 140, u: 32, h: 100 };
+    const selMorph = selectTiles({
+      ring,
+      cam: camMorph,
+      yaw: 0,
+      pitch: -0.25,
+      fovRad: 0.8,
+      aspect: W / H,
+      viewportHeight: H,
+      quality: 'low',
+      refH: 10,
+      frustumCull: true,
+    }).find((s) => s.key.level === 0 && s.key.tu === 0 && s.key.ts >= 4);
+    if (selMorph) {
+      const childS0 = selMorph.key.ts * TILE_BASE_M;
+      const dryChildH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(10);
+      const dryChildM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1);
+      const waterParentH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-20);
+      const waterParentM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
+      pass.preloadTile({
+        key: { level: 1, ts: Math.floor(selMorph.key.ts / 2), tu: 0 },
+        ringKey,
+        heights: waterParentH,
+        material: waterParentM,
+        minH: -20,
+        maxH: -20,
+      });
+      pass.preloadTile({
+        key: selMorph.key,
+        ringKey,
+        heights: dryChildH,
+        material: dryChildM,
+        minH: 10,
+        maxH: 10,
+      });
+      view.set(
+        {
+          ts0: 0,
+          s:
+            childS0 +
+            32 -
+            Math.sqrt(Math.max(100, selMorph.morphEnd * selMorph.morphEnd - 90 * 90)) +
+            16,
+          u: 32,
+          h: 100,
+          yaw: 0,
+          pitch: -0.35,
+          fovRad: 0.9,
+        },
+        true,
+      );
+      const mYs = [34, 38, 42, 46, 50];
+      const mProbe = probe.samplePixels(mYs.map((y) => [64, y] as readonly [number, number]));
+      const mImg = await captureFrame(r);
+      const mSamples = await mProbe;
+      let sawMorphedDry = false;
+      for (let i = 0; i < mYs.length; i++) {
+        const ms = mSamples[i];
+        const y = mYs[i] as number;
+        const absS = (ms?.ts0 ?? 0) * TILE_BASE_M + (ms?.s ?? 0);
+        if (!ms?.hit || absS < childS0 || absS > childS0 + TILE_BASE_M || ms.drawnH < 0.5) continue;
+        sawMorphedDry = true;
+        const pIdx = (y * W + 64) * 4;
+        expect(mImg.rgba[pIdx] ?? 0).toBeGreaterThan((mImg.rgba[pIdx + 2] ?? 0) + 5);
+      }
+      expect(sawMorphedDry).toBe(true);
+    }
+
+    // 2. Detail quality tiers: 'high' (3 bands + ripples) > 'low' (1 macro band) > detail: false (off).
+    const measureSandSpan = async (quality: 'low' | 'high', detail: boolean): Promise<number> => {
+      const qPass = new TerrainPass({ initialQuality: quality, detail });
+      const qView = new FakeView();
+      const qRenderer = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set([terrainFlag]),
+        quality,
+        passes: [{ id: 'terrain', module: { default: () => qPass, flag: terrainFlag } }],
+        view: qView,
+        input: null,
+      });
+      cleanups.push(() => qRenderer.destroy());
+      await qRenderer.start();
+      qRenderer.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+        sunDir[0] = -0.65;
+        sunDir[1] = 0.25;
+        sunDir[2] = 0.716;
+        sunDir[3] = 1;
+        sunColor[0] = 1;
+        sunColor[1] = 0.9;
+        sunColor[2] = 0.82;
+        sunColor[3] = 0.005;
+        time[0] = 0;
+        time[1] = 0.4;
+      };
+      qRenderer.setRing(ring);
+      await waitFor(() => qRenderer.stats.passes.includes('terrain'));
+      for (let ts = 0; ts < 2; ts++) {
+        qPass.preloadTile({
+          key: { level: 0, ts, tu: 0 },
+          ringKey,
+          heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(2),
+          material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1),
+          minH: 2,
+          maxH: 2,
+        });
+      }
+      qView.set({ ts0: 0, s: 8, u: 32, h: 6, yaw: 0, pitch: -0.35, fovRad: 1.0 }, true);
+      const qImg = await captureFrame(qRenderer);
+      let minL = 255;
+      let maxL = 0;
+      for (let y = 40; y < 68; y++) {
+        for (let x = 20; x < 108; x += 4) {
+          const idx = (y * W + x) * 4;
+          const lum =
+            0.2126 * (qImg.rgba[idx] ?? 0) +
+            0.7152 * (qImg.rgba[idx + 1] ?? 0) +
+            0.0722 * (qImg.rgba[idx + 2] ?? 0);
+          if (lum < minL) minL = lum;
+          if (lum > maxL) maxL = lum;
+        }
+      }
+      return maxL - minL;
+    };
+
+    const highSpan = await measureSandSpan('high', true);
+    const lowSpan = await measureSandSpan('low', true);
+    const offSpan = await measureSandSpan('low', false);
+    expect(offSpan).toBeLessThanOrEqual(2);
+    expect(lowSpan).toBeGreaterThan(offSpan + 1);
+    expect(highSpan).toBeGreaterThan(lowSpan);
+  }, 45_000);
 });
