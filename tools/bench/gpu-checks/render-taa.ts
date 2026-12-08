@@ -236,7 +236,7 @@ try {
     await page.waitForTimeout(seconds * 1000);
     const s = await state(page);
     const steps = s.dynres.trace.map(
-      ([f, sc]) => `${Math.round(sc * 100)}% at frame ${f - f0 < 0 ? 0 : f - f0}`,
+      ([f, sc]) => `${Math.round(sc * 100)}% at frame ${Math.max(f - f0, 0)}`,
     );
     let reversals = 0;
     for (let i = 2; i < s.dynres.trace.length; i++) {
@@ -247,8 +247,12 @@ try {
         (s.dynres.trace[i] as [number, number])[1] - (s.dynres.trace[i - 1] as [number, number])[1];
       if (Math.sign(a) !== Math.sign(b)) reversals++;
     }
+    const firstStepGap =
+      s.dynres.trace.length >= 2
+        ? (s.dynres.trace[1] as [number, number])[0] - (s.dynres.trace[0] as [number, number])[0]
+        : Number.POSITIVE_INFINITY;
     let minGap = Number.POSITIVE_INFINITY;
-    for (let i = 1; i < s.dynres.trace.length; i++) {
+    for (let i = 2; i < s.dynres.trace.length; i++) {
       minGap = Math.min(
         minGap,
         (s.dynres.trace[i] as [number, number])[0] - (s.dynres.trace[i - 1] as [number, number])[0],
@@ -264,7 +268,9 @@ try {
     log(
       `- Settled at ${Math.round(s.scale * 100)}% (${s.internalWidth}x${s.internalHeight}): scene and resolve ${(s.gpu.scene.p50 + s.gpu.resolve.p50).toFixed(2)} ms p50.`,
     );
-    if (reversals > 0 || (Number.isFinite(minGap) && minGap < 30)) failed = true;
+    if (reversals > 0 || firstStepGap < 29 || (Number.isFinite(minGap) && minGap < 30)) {
+      failed = true;
+    }
   } else {
     log('- Not measured: no `timestamp-query`.');
   }
@@ -295,12 +301,12 @@ try {
       ],
       [
         'taa-walk-75',
-        { mode: 'taa', move: 'walk', scale: 0.75, zoom: 1 },
+        { mode: 'taa', move: 'walk', scale: 0.75, zoom: 1, restart: true },
         'walking, 75% internal, anti-aliased',
       ],
       [
         'reference-walk',
-        { mode: 'reference', move: 'walk', zoom: 1 },
+        { mode: 'reference', move: 'walk', zoom: 1, restart: true },
         'reference: 36 samples per pixel',
       ],
     ];

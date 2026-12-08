@@ -54,15 +54,18 @@ struct ResolveParams {
 1. **Place in the input.** `inPos = uv * inSize + jitterPx`, where
    `jitterPx = (jitter.x, -jitter.y) * 0.5 * inSize`: the jitter is in `viewProj`, so the
    scene point of this output pixel sits `jitterPx` input pixels away from where it
-   would without it. Read the 3x3 input texels round the nearest one: colour into mean,
-   variance, min and max (in the working space below), and depth to find the nearest
-   surface.
+   would without it. Read the 3x3 input texels round the nearest one for colour (into
+   mean, variance, min and max in the working space below) and the 5-tap `+` texels for
+   depth to find the nearest surface.
 2. **Motion** of that surface, at its own texel: the motion target if written, otherwise
-   `reprojectFromDepth`: `prevViewProj * (invViewProj * vec4(ndc + jitter, depth, 1))`
-   with no divide on the way, so the sky (depth 0, w 0) reprojects as a direction.
-3. **History** at `uv - motion`, cubic convolution from 5 bilinear taps. Lobe depth
-   `0.5 + 0.2 * sharpness` (0.5 is Catmull-Rom). Exact at texel centres for any
-   sharpness, so a still image is never sharpened or blurred by it.
+   `reprojectFromDepth`: `(prevViewProj * invViewProj) * vec4(ndc + jitter, depth, 1)`
+   with `prevViewProj * invViewProj` pre-multiplied once per vertex in `vs`, and no
+   divide on the way, so the sky (depth 0, w 0) reprojects as a direction.
+3. **History** at `uv - motion`, skipped when reset or off-screen, one direct
+   `textureLoad` when motion is under `0.01` output pixels, otherwise cubic convolution
+   from 5 bilinear taps. Lobe depth `0.5 + 0.2 * sharpness` (0.5 is Catmull-Rom). Exact
+   at texel centres for any sharpness, so a still image is never sharpened or blurred by
+   it.
 4. **Clamp** the history to `mean ± k sigma` of the 3x3, inside its min and max, in YCoCg.
    `k` goes from the still to the moving value as the pixel's motion goes from 0 to 1 px
    per frame.
@@ -89,8 +92,8 @@ anti-aliasing on later starts from an empty history.
 
 | Hook | Returns |
 | --- | --- |
-| `jitter(frameIndex, internalW, internalH, quality, out)` | This frame's jitter in NDC (zero with `taa: false`). The frame loop applies `clip.xy += jitter * clip.w` and writes `frame.jitter` |
-| `internalScale(quality, intervalMs)` | Internal resolution as a fraction of the output, inside the tier's limits; one step of 0.05 per 30 frames at most |
+| `jitter(frameIndex, internalW, internalH, qualityLevel, out)` | This frame's jitter in NDC (zero with `taa: false`). The frame loop applies `clip.xy += jitter * clip.w` and writes `frame.jitter` |
+| `internalScale(qualityLevel, intervalMs)` | Internal resolution as a fraction of the output, inside the tier's limits; one step of 0.05 per 30 frames at most |
 | `gpuSample(ms)` | Feeds dynamic resolution a whole-frame GPU time |
 
 ## Portability notes

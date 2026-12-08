@@ -7,13 +7,15 @@
 //
 // One full-screen pass, for each output pixel:
 //   1. Find the pixel's place in the jittered input image and read the 3x3 input texels
-//      around it: colour (for the clamp box) and depth (to pick the nearest surface, so
-//      an edge keeps the history of the thing in front).
+//      around it for colour (the clamp box) and the 5-tap '+' texels for depth (to pick
+//      the nearest surface, so an edge keeps the history of the thing in front).
 //   2. Find how far that surface moved since last frame: its motion vector if a pass
-//      wrote one, otherwise camera motion from its depth through `prevViewProj`.
-//   3. Read the history there with a cubic filter. Bilinear would blur a little more
-//      every frame the camera moves; the cubic's negative lobes hold the detail, and
-//      the sharpness dial deepens them (see `sampleHistory`).
+//      wrote one, otherwise camera motion from its depth through `prevViewProj *
+//      invViewProj` (pre-multiplied once per vertex in `vs`).
+//   3. Read the history there with a cubic filter (or 1 direct texel load when the
+//      pixel did not move; skipped on reset / off-screen). Bilinear would blur a little
+//      more every frame the camera moves; the cubic's negative lobes hold the detail,
+//      and the sharpness dial deepens them (see `sampleHistory`).
 //   4. Clamp the history into the range of colours around the pixel now, in YCoCg, so
 //      what is no longer there (a ghost) is pulled to what is. The same box bounds any
 //      ringing from step 3.
@@ -66,12 +68,23 @@ const MOTION_UNWRITTEN_MIN: f32 = 1.5;
 const MAX_RADIANCE: f32 = 60000.0;
 // Where the blend's tone map levels off, in multiples of the exposed white.
 const TONE_KNEE: f32 = 8.0;
+const INV_TONE_KNEE: f32 = 1.0 / TONE_KNEE;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  // `frame.prevViewProj * frame.invViewProj`, computed once per vertex (3x per frame).
+  @location(0) @interpolate(flat) reproj0: vec4<f32>,
+  @location(1) @interpolate(flat) reproj1: vec4<f32>,
+  @location(2) @interpolate(flat) reproj2: vec4<f32>,
+  @location(3) @interpolate(flat) reproj3: vec4<f32>,
+};
 
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+fn vs(@builtin(vertex_index) i: u32) -> VsOut {
   // One triangle that covers the screen.
   let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-  return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+  let m = frame.prevViewProj * frame.invViewProj;
+  return VsOut(vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0), m[0], m[1], m[2], m[3]);
 }
 
 fn rgbToYCoCg(c: vec3<f32>) -> vec3<f32> {
@@ -96,26 +109,22 @@ fn sane(c: vec3<f32>) -> vec3<f32> {
 // to TONE_KNEE above it. `c` is radiance times exposure, so 1 is roughly display white
 // whatever the scene's brightness.
 fn toneFwd(c: vec3<f32>) -> vec3<f32> {
-  return c / (1.0 + max(c.r, max(c.g, c.b)) / TONE_KNEE);
+  return c / (1.0 + max(c.r, max(c.g, c.b)) * INV_TONE_KNEE);
 }
 
 fn toneInv(c: vec3<f32>) -> vec3<f32> {
-  return c / max(1.0 - max(c.r, max(c.g, c.b)) / TONE_KNEE, 1.0 / 65536.0);
-}
-
-fn exposureNow() -> f32 {
-  return max(frame.exposure.x, 1e-6);
+  return c / max(1.0 - max(c.r, max(c.g, c.b)) * INV_TONE_KNEE, 1.0 / 65536.0);
 }
 
 // Linear HDR to the space everything below works in: exposed, tone mapped, then YCoCg.
-fn toWork(c: vec3<f32>) -> vec3<f32> {
-  return rgbToYCoCg(toneFwd(sane(c) * exposureNow()));
+fn toWork(c: vec3<f32>, expNow: f32) -> vec3<f32> {
+  return rgbToYCoCg(toneFwd(sane(c) * expNow));
 }
 
-fn fromWork(c: vec3<f32>) -> vec3<f32> {
+fn fromWork(c: vec3<f32>, invExp: f32) -> vec3<f32> {
   // After a clamp in YCoCg a component can come out a hair below zero.
   let t = clamp(yCoCgToRgb(c), vec3<f32>(0.0), vec3<f32>(TONE_KNEE * 0.9999));
-  return toneInv(t) / exposureNow();
+  return toneInv(t) * invExp;
 }
 
 fn sampleWeight(distanceOutputPx: vec2<f32>, falloff: f32) -> f32 {
@@ -124,12 +133,10 @@ fn sampleWeight(distanceOutputPx: vec2<f32>, falloff: f32) -> f32 {
 
 // Where the point seen at `uv` (jitter-free, +y down) with reversed-Z `depth` was last
 // frame, if only the camera moved. z is 1 when it was in front of the previous camera.
-fn reprojectFromDepth(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+fn reprojectFromDepth(uv: vec2<f32>, depth: f32, reproj: mat4x4<f32>) -> vec3<f32> {
   // invViewProj has this frame's jitter in it, so it wants jittered NDC.
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
-  // Homogeneous: w is depth / near, which is 0 for the sky. No divide on the way.
-  let p = frame.invViewProj * vec4<f32>(ndc, depth, 1.0);
-  let c = frame.prevViewProj * p;
+  let c = reproj * vec4<f32>(ndc, depth, 1.0);
   if (c.w <= 0.0) {
     return vec3<f32>(uv, 0.0);
   }
@@ -177,11 +184,13 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, c: f32) -> vec4<f32> {
 }
 
 @fragment
-fn fsResolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
   let outSize = params.outSize.xy;
   let inDim = vec2<i32>(textureDimensions(sceneColor));
   let inSize = vec2<f32>(inDim);
-  let uv = pos.xy * params.outSize.zw;
+  let uv = v.pos.xy * params.outSize.zw;
+  let expNow = max(frame.exposure.x, 1e-6);
+  let invExp = 1.0 / expNow;
 
   // 1. This pixel in the jittered input image. The jitter moved the image by this many
   // input pixels (+y down; NDC is +y up).
@@ -194,12 +203,11 @@ fn fsResolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   var m2 = vec3<f32>(0.0);
   var lo = vec3<f32>(1e9);
   var hi = vec3<f32>(-1e9);
-  var nearDepth = -1.0;
-  var nearTexel = texel;
   for (var y = -1; y <= 1; y++) {
+    let py = clamp(texel.y + y, 0, inDim.y - 1);
     for (var x = -1; x <= 1; x++) {
-      let p = clamp(texel + vec2<i32>(x, y), vec2<i32>(0), inDim - vec2<i32>(1));
-      let c = toWork(textureLoad(sceneColor, p, 0).rgb);
+      let p = vec2<i32>(clamp(texel.x + x, 0, inDim.x - 1), py);
+      let c = toWork(textureLoad(sceneColor, p, 0).rgb, expNow);
       m1 += c;
       m2 += c * c;
       lo = min(lo, c);
@@ -207,14 +215,23 @@ fn fsResolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
       if (x == 0 && y == 0) {
         centre = c;
       }
-      // Reversed Z: the largest depth is the nearest surface.
-      let d = textureLoad(sceneDepth, p, 0);
-      if (d > nearDepth) {
-        nearDepth = d;
-        nearTexel = p;
-      }
     }
   }
+  // 5-tap '+' reversed-Z depth dilation: largest depth is nearest surface.
+  let pL = vec2<i32>(max(texel.x - 1, 0), texel.y);
+  let pR = vec2<i32>(min(texel.x + 1, inDim.x - 1), texel.y);
+  let pU = vec2<i32>(texel.x, max(texel.y - 1, 0));
+  let pD = vec2<i32>(texel.x, min(texel.y + 1, inDim.y - 1));
+  var nearDepth = textureLoad(sceneDepth, texel, 0);
+  var nearTexel = texel;
+  let dL = textureLoad(sceneDepth, pL, 0);
+  if (dL > nearDepth) { nearDepth = dL; nearTexel = pL; }
+  let dR = textureLoad(sceneDepth, pR, 0);
+  if (dR > nearDepth) { nearDepth = dR; nearTexel = pR; }
+  let dU = textureLoad(sceneDepth, pU, 0);
+  if (dU > nearDepth) { nearDepth = dU; nearTexel = pU; }
+  let dD = textureLoad(sceneDepth, pD, 0);
+  if (dD > nearDepth) { nearDepth = dD; nearTexel = pD; }
   let mean = m1 / 9.0;
   let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
 
@@ -227,29 +244,38 @@ fn fsResolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   if (params.mode.y > 0.5 || abs(motion.x) >= MOTION_UNWRITTEN_MIN) {
     // The texel's centre in the jittered image, as a jitter-free uv.
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) / inSize;
-    let was = reprojectFromDepth(nearUv, nearDepth);
+    let reproj = mat4x4<f32>(v.reproj0, v.reproj1, v.reproj2, v.reproj3);
+    let was = reprojectFromDepth(nearUv, nearDepth, reproj);
     motion = nearUv - was.xy;
     inFront = was.z > 0.5;
   }
   let prevUv = uv - motion;
   let onScreen = inFront && all(prevUv >= vec2<f32>(0.0)) && all(prevUv <= vec2<f32>(1.0));
+  let distPx = length(motion * outSize);
   // 0 for a still pixel, 1 from a pixel per frame up.
-  let moving = clamp(length(motion * outSize), 0.0, 1.0);
+  let moving = clamp(distPx, 0.0, 1.0);
 
-  // 3. History, and how much it has accumulated. A moving pixel keeps less.
+  // 3. History, and how much it has accumulated. A moving pixel keeps less; a still
+  // pixel lands on its own texel centre and skips the 5-tap cubic; reset/off-screen
+  // skips reading history altogether.
   let wMax = max(mix(params.tune.y, params.mode.w, moving) - 1.0, 1.0);
   let wStore = max(params.tune.y - 1.0, 1.0);
-  let h = sampleHistory(prevUv, outSize, 0.5 + 0.2 * params.tune.x);
-  var weight = min(clamp(h.a, 0.0, 1.0) * wStore, wMax);
-  if (!onScreen || params.mode.x > 0.5) {
-    weight = 0.0;
+  var h = vec4<f32>(0.0);
+  var weight = 0.0;
+  if (onScreen && params.mode.x < 0.5) {
+    if (distPx < 0.01) {
+      h = textureLoad(historyTex, vec2<i32>(v.pos.xy), 0);
+    } else {
+      h = sampleHistory(prevUv, outSize, 0.5 + 0.2 * params.tune.x);
+    }
+    weight = min(clamp(h.a, 0.0, 1.0) * wStore, wMax);
   }
 
   // 4. Clamp the history to what is around the pixel now.
   let width = mix(params.tune.z, params.tune.w, moving);
   let boxLo = max(lo, mean - sigma * width);
   let boxHi = min(hi, mean + sigma * width);
-  let hist = clamp(toWork(h.rgb), boxLo, boxHi);
+  let hist = clamp(toWork(h.rgb, expNow), boxLo, boxHi);
 
   // 5. Blend. The new sample is the nearest input texel; it counts by how close its
   // centre is to this output pixel's centre, in output pixels.
@@ -268,20 +294,19 @@ fn fsResolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   let trust = clamp(weight, 0.0, 1.0);
   let fromSample = alphaSample * trust;
   if (alpha - fromSample > 0.001) {
-    let soft = toWork(textureSampleLevel(sceneColor, linearClamp, inPos / inSize, 0.0).rgb);
+    let soft = toWork(textureSampleLevel(sceneColor, linearClamp, inPos / inSize, 0.0).rgb, expNow);
     result = hist * (1.0 - alpha) + centre * fromSample + soft * (alpha - fromSample);
   }
   let newWeight = min(weight + sampleW, wMax);
-  return vec4<f32>(fromWork(result), newWeight / wStore);
+  return vec4<f32>(fromWork(result, invExp), newWeight / wStore);
 }
 
 // `taa: false`: a plain bilinear upscale of this frame, no history. Alpha 0 says "nothing
 // accumulated", so switching anti-aliasing on later starts from a clean history.
 @fragment
-fn fsUpscale(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let outSize = params.outSize.xy;
+fn fsUpscale(v: VsOut) -> @location(0) vec4<f32> {
   let inSize = vec2<f32>(textureDimensions(sceneColor));
-  let uv = pos.xy * params.outSize.zw;
+  let uv = v.pos.xy * params.outSize.zw;
   // The frame loop sends no jitter when anti-aliasing is off; if it does, undo it.
   let jitterPx = vec2<f32>(frame.jitter.x, -frame.jitter.y) * 0.5 * inSize;
   let c = textureSampleLevel(sceneColor, linearClamp, (uv * inSize + jitterPx) / inSize, 0.0).rgb;

@@ -39,7 +39,7 @@ describe('frame hooks', () => {
     const p = new ResolvePass();
     const got: [number, number] = [9, 9];
     const want: [number, number] = [0, 0];
-    for (const quality of ['low', 'high'] as const) {
+    for (const quality of ['laptop', 'hero'] as const) {
       expect(p.taaFor(quality)).toBe(true);
       let sx = 0;
       let sy = 0;
@@ -57,15 +57,16 @@ describe('frame hooks', () => {
   it('jitter is zero when anti-aliasing is off', () => {
     const p = new ResolvePass({ taa: false });
     const out: [number, number] = [9, 9];
-    p.frameHooks.jitter(3, 1152, 648, 'high', out);
+    p.frameHooks.jitter(3, 1152, 648, 'hero', out);
     expect(out).toEqual([0, 0]);
     expect(p.taaFor('high')).toBe(false);
+    expect(p.taaFor('hero')).toBe(false);
     p.setTaa(undefined);
-    p.frameHooks.jitter(3, 1152, 648, 'high', out);
+    p.frameHooks.jitter(3, 1152, 648, 'hero', out);
     expect(out[0]).not.toBe(0);
     // Writes into a typed array too (the frame loop's uniform scratch).
     const f = new Float32Array(4);
-    p.frameHooks.jitter(3, 1152, 648, 'high', f);
+    p.frameHooks.jitter(3, 1152, 648, 'hero', f);
     expect(f[0]).not.toBe(0);
     expect(f[2]).toBe(0);
   });
@@ -76,7 +77,7 @@ describe('frame hooks', () => {
     expect(p.dynamicResolution).toBeNull();
     // A sample before the first frame has nowhere to go, and does no harm.
     p.frameHooks.gpuSample(5);
-    expect(p.frameHooks.internalScale('high', 16.7)).toBe(hero.internalScaleMax);
+    expect(p.frameHooks.internalScale('hero', 16.7)).toBe(hero.internalScaleMax);
     expect(p.dynamicResolution?.budgetMs).toBe(FRAME_BUDGET_MS.gpuHero);
 
     // Far over the hero budget: down to the tier's floor, one step per 30 frames.
@@ -85,7 +86,7 @@ describe('frame hooks', () => {
     let lastChange = -100;
     for (let f = 0; f < 600; f++) {
       if (f % 4 === 0) p.frameHooks.gpuSample(FRAME_BUDGET_MS.gpuHero * 2);
-      const s = p.frameHooks.internalScale('high', 16.7);
+      const s = p.frameHooks.internalScale('hero', 16.7);
       if (s !== last) {
         expect(f - lastChange).toBeGreaterThanOrEqual(30);
         expect(last - s).toBeCloseTo(0.05, 10);
@@ -100,7 +101,7 @@ describe('frame hooks', () => {
     // Cheap frames: back up to the top.
     for (let f = 0; f < 600; f++) {
       if (f % 4 === 0) p.frameHooks.gpuSample(1);
-      last = p.frameHooks.internalScale('high', 16.7);
+      last = p.frameHooks.internalScale('hero', 16.7);
     }
     expect(last).toBe(hero.internalScaleMax);
   });
@@ -108,17 +109,17 @@ describe('frame hooks', () => {
   it('a change of tier starts again inside the new limits', () => {
     const p = new ResolvePass();
     const laptop = QUALITY_TIERS.laptop;
-    expect(p.frameHooks.internalScale('high', 16.7)).toBe(QUALITY_TIERS.hero.internalScaleMax);
-    const s = p.frameHooks.internalScale('low', 16.7);
+    expect(p.frameHooks.internalScale('hero', 16.7)).toBe(QUALITY_TIERS.hero.internalScaleMax);
+    const s = p.frameHooks.internalScale('laptop', 16.7);
     expect(s).toBe(laptop.internalScaleMax);
     expect(p.dynamicResolution?.min).toBe(laptop.internalScaleMin);
     expect(p.dynamicResolution?.budgetMs).toBe(FRAME_BUDGET_MS.gpu);
     for (let f = 0; f < 400; f++) {
       if (f % 4 === 0) p.frameHooks.gpuSample(40);
-      const v = p.frameHooks.internalScale('low', 16.7);
+      const v = p.frameHooks.internalScale('laptop', 16.7);
       expect(v).toBeGreaterThanOrEqual(laptop.internalScaleMin);
       expect(v).toBeLessThanOrEqual(laptop.internalScaleMax);
     }
-    expect(p.frameHooks.internalScale('low', 16.7)).toBe(laptop.internalScaleMin);
+    expect(p.frameHooks.internalScale('laptop', 16.7)).toBe(laptop.internalScaleMin);
   });
 });

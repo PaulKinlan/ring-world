@@ -88,14 +88,14 @@ export interface ResolveFrameHooks {
     frameIndex: number,
     width: number,
     height: number,
-    quality: Quality,
+    quality: QualityLevel,
     out: { [i: number]: number },
   ): void;
   /**
    * The internal resolution for this frame as a fraction of the output, per axis, inside
    * the tier's limits. Call once per frame; `intervalMs` is the time since the last one.
    */
-  internalScale(quality: Quality, intervalMs: number): number;
+  internalScale(quality: QualityLevel, intervalMs: number): number;
   /** A measured GPU time for one whole frame, ms. Need not be every frame, may be late. */
   gpuSample(ms: number): void;
 }
@@ -124,6 +124,10 @@ interface Bound {
 
 function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
+}
+
+function toQualityLevel(quality: Quality | QualityLevel): QualityLevel {
+  return quality === 'laptop' || quality === 'hero' ? quality : QUALITY_LEVEL_OF[quality];
 }
 
 export class ResolvePass implements RenderPass {
@@ -239,8 +243,8 @@ export class ResolvePass implements RenderPass {
   }
 
   /** Whether this quality gets temporal anti-aliasing (the tier's `taa`, or the override). */
-  taaFor(quality: Quality): boolean {
-    return this.#taaOverride ?? QUALITY_TIERS[QUALITY_LEVEL_OF[quality]].taa;
+  taaFor(quality: Quality | QualityLevel): boolean {
+    return this.#taaOverride ?? QUALITY_TIERS[toQualityLevel(quality)].taa;
   }
 
   /** The dynamic resolution controller in use, for the HUD and benches; null before the first frame. */
@@ -261,7 +265,11 @@ export class ResolvePass implements RenderPass {
     const layout = device.createBindGroupLayout({
       label: 'resolve',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
@@ -394,8 +402,8 @@ export class ResolvePass implements RenderPass {
   }
 
   /** One controller per tier: its limits and budget differ, so a tier change starts again. */
-  #dynresFor(quality: Quality): DynamicResolution {
-    const level = QUALITY_LEVEL_OF[quality];
+  #dynresFor(quality: Quality | QualityLevel): DynamicResolution {
+    const level = toQualityLevel(quality);
     let d = this.#dynres;
     if (!d || this.#dynresLevel !== level) {
       const tier = QUALITY_TIERS[level];
