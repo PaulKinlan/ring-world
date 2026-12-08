@@ -17,7 +17,7 @@ struct ProbeParams {
   groundSeed: vec4<f32>,
   // x: dstSize, y: srcSize, z: filterSpreadUv, w: mipLevel
   mipInfo: vec4<f32>,
-  // Reserved (keeps 128-byte uniform layout).
+  // x: useHifiSkyView (1 when sampling Hillaire SkyViewLUT bound at srcMip/probeSampler, else 0).
   reserved: vec4<f32>,
 };
 
@@ -146,16 +146,30 @@ fn csBakeProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   let warmth = pp.atmos.w;
   let sunCos = dot(dir, sunDir);
 
-  let elev = max(dir.z, 0.012);
-  let airmass = min(1.0 / elev, 48.0);
-  let nearAtm = skyNearAtmosphere(verticalTau * airmass, tint, starCol, skyLight, warmth, sunCos);
+  var skyInScatter: vec3<f32>;
+  var skyTrans: vec3<f32>;
+  var horizonInScatter: vec3<f32>;
+  if (pp.reserved.x > 0.5) {
+    let sv = hifiSampleSkyView(srcMip, probeSampler, vec3<f32>(dir.x, dir.y, max(dir.z, 0.002)));
+    skyInScatter = sv.rgb;
+    skyTrans = vec3<f32>(clamp(sv.a, 0.0, 1.0));
+    let hLen = max(length(dir.xy), 1e-5);
+    let hDir = vec3<f32>(dir.x / hLen, dir.y / hLen, 0.004);
+    horizonInScatter = hifiSampleSkyView(srcMip, probeSampler, normalize(hDir)).rgb;
+  } else {
+    let elev = max(dir.z, 0.012);
+    let airmass = min(1.0 / elev, 48.0);
+    let nearAtm = skyNearAtmosphere(verticalTau * airmass, tint, starCol, skyLight, warmth, sunCos);
+    skyInScatter = nearAtm.inScatter;
+    skyTrans = vec3<f32>(nearAtm.transmittance);
+    horizonInScatter = skyNearAtmosphere(verticalTau * 24.0, tint, starCol, skyLight, warmth, sunCos).inScatter;
+  }
   let beyond = evalBeyondSky(dir, sunDir, starCol, tint);
-  let skyCol = nearAtm.inScatter + nearAtm.transmittance * beyond;
+  let skyCol = skyInScatter + skyTrans * beyond;
 
   // Lower hemisphere blends smoothly into ground-bounced skylight so rough water waves stay grounded.
-  let horizonAtm = skyNearAtmosphere(verticalTau * 24.0, tint, starCol, skyLight, warmth, sunCos);
   let groundCol = pp.groundSeed.rgb * starCol * (max(skyLight, 0.04) * 0.55)
-    + horizonAtm.inScatter * 0.25;
+    + horizonInScatter * 0.25;
   let upMix = smoothstep(-0.08, 0.03, dir.z);
   let outCol = clamp(mix(groundCol, skyCol, upMix), vec3<f32>(0.0), vec3<f32>(65504.0));
   textureStore(dstMip, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));

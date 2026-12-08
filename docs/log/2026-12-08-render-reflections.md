@@ -49,3 +49,10 @@ Strictly inside `owns` (`packages/render/src/reflections/**`, `packages/render/w
 - Re-run uncontended headless Metal 3 check on updated `256×256` probe / skip-resolve head.
 - Confirm `#349` water-surface depth resolution (pass already supports both optional `depth32float` `waterDepth` and analytic inner-cylinder/plane `waterHeightCamRelM`).
 - Once `#151`, `#152`, `#154`, and `#157` land on `main`: merge `origin/main`, delete `contract-mirror.ts`, connect `probe.ts` to `#154`'s sky-view LUT when exposed, verify `reflection-at.wgsl` matches `#152`'s stub signature exactly, run full `pnpm check`, commit final `docs/log/gpu/` report & captures, and mark PR #362 ready for review.
+
+## Hillaire `SkyViewLUT` hookup (`#154`, merged `origin/main` `e91bdeb`)
+
+- Merged `origin/main` `e91bdeb` (includes `#154` / PR `#303` `render-atmosphere-hifi`).
+- Composed `../atmosphere-hifi/common.wgsl` into `PROBE_WGSL` (`packages/render/src/reflections/probe.ts`, `probe.wgsl`) and reused the shared 4-binding compute layout (`pp`, `dstMip`, `srcMip`, `probeSampler`, backed by a 1×1 fallback dummy texture when `#154` is absent).
+- When `AtmosphereHifiPass` (`resources.skyView` + `lutSampler`) is active — either explicitly via `ReflectionsPass.setAtmosphereResources(res, rev)` / `ctx.atmosphere` or auto-discovered zero-alloc from `ctx.passes` — and the camera lies inside a non-vacuum ring's atmosphere slab (`skyVerticalTau > 0`, `camHM < ringAirThicknessM(ring)`, `|camUM| <= widthM / 2`), `csBakeProbe` samples `hifiSampleSkyView(...)` directly and tracks `stats.skyViewRebuilds` to invalidate cleanly. Falls back to `skyNearAtmosphere(...)` otherwise.
+- Verified (CPU): `biome check` 3/3 PASS, `@arcward/render` `tsc --noEmit` PASS, `node tools/check/src/cli.ts` PASS, Node Vitest `src/reflections/` `3/3` files (`12/12` tests) PASS (`274 ms`). Re-running Metal 3 `pass.browser.test.ts` and uncontended `render-reflections.ts --headless` once `#152` + `#157` land (per `#577`).

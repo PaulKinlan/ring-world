@@ -96,6 +96,9 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
     const out = new Float32Array(32);
     buildProbeUniformData(sampleLight(), 0, 2, out);
     expect(out[0]).toBeGreaterThan(0); // halfWidthOverR
+    expect(out[28]).toBe(0); // analytic fallback by default
     expect(out.every((v) => Number.isFinite(v))).toBe(true);
+    buildProbeUniformData(sampleLight(), 0, 2, out, 0, true);
+    expect(out[28]).toBe(1); // Hillaire SkyViewLUT (#154) toggle
   });
 });

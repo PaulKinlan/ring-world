@@ -13,7 +13,13 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import type { HifiAtmosphereResources } from '../atmosphere-hifi/index.ts';
 import { DEFAULT_ARCH_BRIGHTNESS, type ProbeLightState, ReflectionProbe } from './probe.ts';
+
+interface AtmospherePassLike extends RenderPass {
+  readonly resources?: HifiAtmosphereResources | null;
+  readonly stats?: { readonly skyViewRebuilds?: number };
+}
 
 const REFLECTION_FORMAT = RENDER_TARGETS.reflection.format;
 
@@ -35,6 +41,11 @@ export interface ReflectionFrameContext extends FrameContext {
   skyLight?: number;
   warmth?: number;
   archBrightness?: number;
+  /** Active passes supplied by `render-hifi-integration` for zero-alloc `AtmosphereHifiPass` lookup. */
+  passes?: readonly RenderPass[];
+  /** Optional explicit Hillaire `SkyViewLUT` resources from `render-atmosphere-hifi` (#154). */
+  atmosphere?: HifiAtmosphereResources | null;
+  atmosphereSkyViewRevision?: number;
   resetHistory?: boolean;
 }
 
@@ -82,6 +93,9 @@ export interface StandaloneReflectionsOptions {
   readonly skyLight: number;
   readonly warmth: number;
   readonly archBrightness?: number;
+  readonly skyView?: GPUTextureView | null;
+  readonly skyViewSampler?: GPUSampler | null;
+  readonly skyViewRevision?: number;
   readonly frameIndex: number;
   readonly resetHistory?: boolean;
 }
@@ -95,6 +109,8 @@ export class ReflectionsPass implements RenderPass {
   #probe: ReflectionProbe | null = null;
   #ssr: SsrEngine | null = null;
   #ring: RingSpec | null = null;
+  #explicitAtmo: HifiAtmosphereResources | null = null;
+  #explicitAtmoRevision = 0;
   #frameCounter = 0;
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'reflections.compute' };
   readonly #tuning: ReflectionsTuning = {
@@ -189,6 +205,9 @@ export class ReflectionsPass implements RenderPass {
     skyLight: number;
     warmth: number;
     archBrightness: number;
+    skyView: GPUTextureView | null;
+    skyViewSampler: GPUSampler | null;
+    skyViewRevision: number;
     frameIndex: number;
     resetHistory: boolean;
   } = {
@@ -213,6 +232,9 @@ export class ReflectionsPass implements RenderPass {
     skyLight: 1,
     warmth: 0.25,
     archBrightness: DEFAULT_ARCH_BRIGHTNESS,
+    skyView: null,
+    skyViewSampler: null,
+    skyViewRevision: 0,
     frameIndex: 0,
     resetHistory: false,
   };
@@ -258,6 +280,12 @@ export class ReflectionsPass implements RenderPass {
     Object.assign(this.#tuning, patch);
   }
 
+  /** Supplies Hillaire `SkyViewLUT` resources from `AtmosphereHifiPass` (#154), or `null` for analytic sky fallback. */
+  setAtmosphereResources(resources: HifiAtmosphereResources | null, revision = 0): void {
+    this.#explicitAtmo = resources;
+    this.#explicitAtmoRevision = revision;
+  }
+
   markProbeDirty(): void {
     this.#probe?.markDirty();
   }
@@ -293,6 +321,24 @@ export class ReflectionsPass implements RenderPass {
     o.skyLight = ctx.skyLight ?? 1.0;
     o.warmth = ctx.warmth ?? 0.25;
     o.archBrightness = ctx.archBrightness ?? DEFAULT_ARCH_BRIGHTNESS;
+    let atmoRes = ctx.atmosphere ?? this.#explicitAtmo;
+    let atmoRev =
+      ctx.atmosphere !== undefined
+        ? (ctx.atmosphereSkyViewRevision ?? 0)
+        : this.#explicitAtmoRevision;
+    if (!atmoRes && ctx.passes) {
+      for (let i = 0; i < ctx.passes.length; i++) {
+        const p = ctx.passes[i] as AtmospherePassLike;
+        if (p.resources?.skyView && p.resources.lutSampler) {
+          atmoRes = p.resources;
+          atmoRev = p.stats?.skyViewRebuilds ?? 0;
+          break;
+        }
+      }
+    }
+    o.skyView = atmoRes?.skyView ?? null;
+    o.skyViewSampler = atmoRes?.lutSampler ?? null;
+    o.skyViewRevision = atmoRev;
     o.frameIndex = this.#frameCounter;
     o.resetHistory = ctx.resetHistory ?? false;
     this.encodeReflections(o);
@@ -312,7 +358,14 @@ export class ReflectionsPass implements RenderPass {
     pl.skyLight = opts.skyLight;
     pl.warmth = opts.warmth;
     pl.archBrightness = opts.archBrightness ?? DEFAULT_ARCH_BRIGHTNESS;
-    probe.prepare(pl as ProbeLightState, opts.camUM, opts.camHM);
+    probe.prepare(
+      pl as ProbeLightState,
+      opts.camUM,
+      opts.camHM,
+      opts.skyView ?? null,
+      opts.skyViewSampler ?? null,
+      opts.skyViewRevision ?? 0,
+    );
 
     const so = this.#ssrOpts;
     so.frameUniforms = opts.frameUniforms;

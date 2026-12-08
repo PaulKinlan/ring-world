@@ -3,7 +3,9 @@
 // model. Rebuilt only when ring geometry, star direction, irradiance, warmth, or arch brightness
 // change beyond tight tolerances.
 import type { Rgb, RingSpec } from '@arcward/core';
+import atmosCommonWgsl from '../atmosphere-hifi/common.wgsl?raw';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import { ringAirThicknessM } from '../sky/geometry.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
 import probeBodyWgsl from './probe.wgsl?raw';
@@ -18,7 +20,12 @@ const PROBE_PARAMS_FLOATS = 32; // 8 vec4<f32>
 const PROBE_PARAMS_BYTES = PROBE_PARAMS_FLOATS * 4; // 128
 const SUN_DIR_COS_TOLERANCE = Math.cos(0.004); // ~0.23 deg
 
-export const PROBE_WGSL = composeWgsl(OCTAHEDRAL_WGSL, SKY_ATMOS_WGSL, probeBodyWgsl);
+export const PROBE_WGSL = composeWgsl(
+  OCTAHEDRAL_WGSL,
+  SKY_ATMOS_WGSL,
+  atmosCommonWgsl,
+  probeBodyWgsl,
+);
 
 export interface ProbeLightState {
   readonly ring: RingSpec;
@@ -150,6 +157,7 @@ export function buildProbeUniformData(
   camHM: number,
   out: Float32Array,
   mipIndex = 0,
+  useHifiSkyView = false,
 ): void {
   const ring = light.ring;
   const R = Math.max(ring.radiusM, 1000);
@@ -193,7 +201,7 @@ export function buildProbeUniformData(
   out[26] = 1.15 / srcSize;
   out[27] = mipIndex;
 
-  out[28] = 0;
+  out[28] = useHifiSkyView ? 1 : 0;
   out[29] = 0;
   out[30] = 0;
   out[31] = 0;
@@ -207,8 +215,15 @@ export class ReflectionProbe {
   readonly #device: GPUDevice;
   readonly #bakePipeline: GPUComputePipeline;
   readonly #filterPipeline: GPUComputePipeline;
+  readonly #sharedLayout: GPUBindGroupLayout;
+  readonly #dummySkyTex: GPUTexture;
+  readonly #dummySkyView: GPUTextureView;
   readonly #uniforms: GPUBuffer[] = [];
-  readonly #bakeBindGroup: GPUBindGroup;
+  #bakeBindGroup: GPUBindGroup;
+  #boundSkyView: GPUTextureView;
+  #boundSkySampler: GPUSampler;
+  #lastUseSkyView = false;
+  #lastSkyViewRevision = -1;
   readonly #filterBindGroups: GPUBindGroup[] = [];
   readonly #mipViews: GPUTextureView[] = [];
   readonly #scratch = new Float32Array(PROBE_PARAMS_FLOATS);
@@ -259,19 +274,21 @@ export class ReflectionProbe {
       );
     }
 
-    const bakeLayout = device.createBindGroupLayout({
-      label: 'reflections.probe.bake',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: PROBE_FORMAT },
-        },
-      ],
+    this.#dummySkyTex = device.createTexture({
+      label: 'reflections.probe.dummySky',
+      size: { width: 1, height: 1 },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
+    device.queue.writeTexture(
+      { texture: this.#dummySkyTex },
+      new Uint8Array([0, 0, 0, 255]),
+      { bytesPerRow: 4 },
+      { width: 1, height: 1 },
+    );
+    this.#dummySkyView = this.#dummySkyTex.createView();
     const filterLayout = device.createBindGroupLayout({
-      label: 'reflections.probe.filter',
+      label: 'reflections.probe.shared',
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         {
@@ -283,25 +300,22 @@ export class ReflectionProbe {
         { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       ],
     });
+    this.#sharedLayout = filterLayout;
+    const sharedPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [filterLayout] });
     const module = device.createShaderModule({ label: 'reflections.probe', code: PROBE_WGSL });
     this.#bakePipeline = device.createComputePipeline({
       label: 'reflections.probe.bake',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [bakeLayout] }),
+      layout: sharedPipelineLayout,
       compute: { module, entryPoint: 'csBakeProbe' },
     });
     this.#filterPipeline = device.createComputePipeline({
       label: 'reflections.probe.filter',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [filterLayout] }),
+      layout: sharedPipelineLayout,
       compute: { module, entryPoint: 'csPrefilterProbe' },
     });
-    this.#bakeBindGroup = device.createBindGroup({
-      label: 'reflections.probe.bake',
-      layout: bakeLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#uniforms[0] as GPUBuffer } },
-        { binding: 1, resource: this.#mipViews[0] as GPUTextureView },
-      ],
-    });
+    this.#boundSkyView = this.#dummySkyView;
+    this.#boundSkySampler = this.sampler;
+    this.#bakeBindGroup = this.#createBakeBindGroup(this.#dummySkyView, this.sampler);
     for (let m = 1; m < PROBE_MIPS; m++) {
       this.#filterBindGroups.push(
         device.createBindGroup({
@@ -326,13 +340,54 @@ export class ReflectionProbe {
     this.#dirty = true;
   }
 
-  /** Checks dirty state and uploads uniforms only when lighting/ring changed. Returns true if bake queued. */
-  prepare(light: ProbeLightState, camUM: number, camHM: number): boolean {
-    if (!this.#dirty && !probeLightChanged(this.#lastLight, light)) {
+  #createBakeBindGroup(skyView: GPUTextureView, skySampler: GPUSampler): GPUBindGroup {
+    return this.#device.createBindGroup({
+      label: 'reflections.probe.bake',
+      layout: this.#sharedLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#uniforms[0] as GPUBuffer } },
+        { binding: 1, resource: this.#mipViews[0] as GPUTextureView },
+        { binding: 2, resource: skyView },
+        { binding: 3, resource: skySampler },
+      ],
+    });
+  }
+
+  /** Checks dirty state and uploads uniforms only when lighting, ring, or SkyViewLUT changed. Returns true if bake queued. */
+  prepare(
+    light: ProbeLightState,
+    camUM: number,
+    camHM: number,
+    skyView: GPUTextureView | null = null,
+    skySampler: GPUSampler | null = null,
+    skyViewRevision = 0,
+  ): boolean {
+    const useSkyView =
+      skyView !== null &&
+      skySampler !== null &&
+      skyVerticalTau(light.ring) > 0 &&
+      camHM < ringAirThicknessM(light.ring) &&
+      Math.abs(camUM) <= light.ring.widthM * 0.5;
+    const targetView = useSkyView ? skyView : this.#dummySkyView;
+    const targetSampler = useSkyView ? skySampler : this.sampler;
+    const bindingChanged =
+      targetView !== this.#boundSkyView || targetSampler !== this.#boundSkySampler;
+    if (bindingChanged) {
+      this.#boundSkyView = targetView;
+      this.#boundSkySampler = targetSampler;
+      this.#bakeBindGroup = this.#createBakeBindGroup(targetView, targetSampler);
+    }
+    const skyLutChanged =
+      bindingChanged ||
+      useSkyView !== this.#lastUseSkyView ||
+      (useSkyView && skyViewRevision !== this.#lastSkyViewRevision);
+    if (!this.#dirty && !skyLutChanged && !probeLightChanged(this.#lastLight, light)) {
       this.#pendingDispatch = false;
       return false;
     }
     this.#dirty = false;
+    this.#lastUseSkyView = useSkyView;
+    this.#lastSkyViewRevision = useSkyView ? skyViewRevision : -1;
     this.#pendingDispatch = true;
     this.#lastSunDir[0] = light.sunDir[0];
     this.#lastSunDir[1] = light.sunDir[1];
@@ -349,7 +404,7 @@ export class ReflectionProbe {
       archBrightness: light.archBrightness,
     };
     for (let m = 0; m < PROBE_MIPS; m++) {
-      buildProbeUniformData(light, camUM, camHM, this.#scratch, m);
+      buildProbeUniformData(light, camUM, camHM, this.#scratch, m, useSkyView);
       this.#device.queue.writeBuffer(
         this.#uniforms[m] as GPUBuffer,
         0,
@@ -382,6 +437,7 @@ export class ReflectionProbe {
 
   destroy(): void {
     this.texture.destroy();
+    this.#dummySkyTex.destroy();
     for (const u of this.#uniforms) u.destroy();
   }
 }
