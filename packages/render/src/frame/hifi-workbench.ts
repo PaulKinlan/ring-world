@@ -3,6 +3,7 @@
 // rendering a fullscreen debug overlay hook so every shared M1.5 target can be inspected live
 // and measured via `tools/bench/gpu-checks/render-hifi-integration.ts`.
 import {
+  frameMetric,
   type GenJob,
   type GenResult,
   QUALITY_LEVEL_OF,
@@ -20,7 +21,7 @@ import { PrepassPass } from '../prepass/pass.ts';
 import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { SkyPass } from '../sky/pass.ts';
 import { TerrainPass } from '../terrain/pass.ts';
-import { generateSyntheticTile } from '../terrain/synthetic.ts';
+import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { NEAR_M } from './camera.ts';
 import { HIFI_FLAG } from './hifi-hooks.ts';
@@ -298,10 +299,12 @@ const panBtn = document.getElementById('toggle-pan') as HTMLButtonElement;
 const canvas = document.getElementById('canvas') as HTMLCanvasElement;
 if (!showHud) hudEl.classList.add('hidden');
 
+const RENDER_FRAME_METRIC = frameMetric('render');
 const ring = debugRing();
 const synthetic = makeSyntheticPool(ring);
 const fakeView = new FakeView();
-const baseCam = { ts0: 0, s: 120, u: 45, h: 140, yaw: 0.42, pitch: -0.24, fovRad: 1.2 };
+const groundH = Math.max(0, syntheticHeightAt(ring, 0, 120, 45));
+const baseCam = { ts0: 0, s: 120, u: 45, h: groundH + 120, yaw: 0.42, pitch: -0.28, fovRad: 1.2 };
 fakeView.set(baseCam, true);
 
 let renderer: Renderer | null = null;
@@ -411,7 +414,7 @@ async function rebuildRenderer(): Promise<void> {
   for (const name of ['prepass', 'terrain', 'sky', 'scene-copy', 'tonemap']) {
     obs.hist(`gpu.${name}`).reset();
   }
-  obs.hist('frame.render').reset();
+  obs.hist(RENDER_FRAME_METRIC).reset();
 
   const { width, height } = targetSize();
   canvas.width = width;
@@ -578,7 +581,7 @@ const api = {
       'gpu.sky',
       'gpu.scene-copy',
       'gpu.tonemap',
-      'frame.render',
+      RENDER_FRAME_METRIC,
     ]) {
       obs.hist(name).reset();
     }
@@ -619,7 +622,7 @@ const api = {
       sky: readMetricSummary('gpu.sky'),
       sceneCopy: readMetricSummary('gpu.scene-copy'),
       tonemap: readMetricSummary('gpu.tonemap'),
-      cpuFrame: readMetricSummary('frame.render'),
+      cpuFrame: readMetricSummary(RENDER_FRAME_METRIC),
       tiles: terrainPass?.stats.drawnTiles ?? 0,
       prepassDrawers: prepassPass?.stats.opaqueDrawers ?? 0,
       frames: renderer?.stats.frames ?? 0,

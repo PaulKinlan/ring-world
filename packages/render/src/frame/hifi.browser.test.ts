@@ -25,7 +25,7 @@ import { SceneCopyPass, flag as sceneCopyFlag } from '../scene-copy/pass.ts';
 import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
 import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
 import { selectTiles } from '../terrain/select.ts';
-import { generateSyntheticTile } from '../terrain/synthetic.ts';
+import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
 import { composeWgsl } from '../wgsl/index.ts';
@@ -64,6 +64,7 @@ function preloadVisibleTiles(
   pass: TerrainPass,
   ring: RingSpec,
   cam: { ts0: number; s: number; u: number; h: number; yaw: number; pitch: number; fovRad: number },
+  refH: number,
 ): void {
   const rk = computeRingKey(ring);
   const selected = selectTiles({
@@ -75,8 +76,9 @@ function preloadVisibleTiles(
     aspect: 128 / 72,
     viewportHeight: 72,
     quality: 'low',
-    refH: 0,
+    refH,
     frustumCull: true,
+    heightBoundsM: [-100, 1200],
   });
   for (const s of selected) {
     pass.preloadTile(generateSyntheticTile(ring, rk, s.key));
@@ -287,7 +289,8 @@ fn fs() -> @location(0) vec4<f32> {
   it('produces a pixel-identical terrain capture with prepass + neutral stubs vs M1 terrain alone', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const cam = { ts0: 0, s: 32, u: 16, h: 60, yaw: 0.35, pitch: -0.65, fovRad: 1.2 };
+    const groundH = syntheticHeightAt(ring, 0, 12, 0);
+    const cam = { ts0: 0, s: 12, u: 0, h: groundH + 25, yaw: 0.25, pitch: -0.35, fovRad: 1.2 };
 
     const makeRun = async (withHifi: boolean) => {
       const terrain = new TerrainPass({ initialQuality: 'low' });
@@ -310,7 +313,7 @@ fn fs() -> @location(0) vec4<f32> {
       await r.start();
       r.setRing(ring);
       await waitFor(() => r.stats.passes.length === passes.length);
-      preloadVisibleTiles(terrain, ring, cam);
+      preloadVisibleTiles(terrain, ring, cam, groundH);
       const shot = await captureFrame(r);
       expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
       return shot.rgba;
