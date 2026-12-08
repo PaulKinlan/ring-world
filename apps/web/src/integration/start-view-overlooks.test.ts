@@ -272,6 +272,100 @@ describe('collectOverlooks (#296)', () => {
     expect(fallback).toHaveLength(1);
     expect(fallback[0]?.pos.h).toBe(20);
     expect(fallback[0]?.horizonRad).toBeGreaterThan(OPEN_RAD);
+
+    // Entirely submerged ring returns [] instead of an unverified anchor position.
+    const ocean = flatSweep(() => -20);
+    expect(collectOverlooks(spec, ocean, from, 0, ocean.heightAt, { maxSquares: 1 })).toEqual([]);
+    expect(collectOverlooks(spec, ocean, from, 0, undefined, { maxSquares: 1 })).toEqual([]);
+  });
+
+  it('recomputes per-square nearness for cached overlapping blocked candidates across squares', () => {
+    const { spec: baseSpec, from } = smallRing();
+    // widthM = 8000 causes k=0 (half=3000) to expand into k=1 (half=12000 > 8000) before blocked fallback.
+    const spec = { ...baseSpec, widthM: 8000 };
+    const eye = 20 + 1.7;
+    const wallNear = eye + 20 * Math.tan(0.2); // horizon = 0.200 rad at d = 20 m around s = 1500 m
+    const wallFar = eye + 20 * Math.tan(0.197); // horizon = 0.197 rad at d = 20 m around s = 6000 m
+    const heightAt = (ts0: number, s: number, u: number): number => {
+      const ds = deltaPosS(from, { ts0, s, u, h: 0 }, spec.circumferenceM);
+      const dNear = Math.hypot(ds - 1500, u);
+      if (dNear <= 6) return 20;
+      if (dNear >= 15 && dNear <= 25) return wallNear;
+      const dFar = Math.hypot(ds - 6000, u);
+      if (dFar <= 6) return 20;
+      if (dFar >= 15 && dFar <= 25) return wallFar;
+      return -10;
+    };
+    const probeHits = new Map<number, number>();
+    const countedProbe = (ts0: number, s: number, u: number): number => {
+      const ds = deltaPosS(from, { ts0, s, u, h: 0 }, spec.circumferenceM);
+      if (Math.abs(u) < 1e-6 && (Math.abs(ds - 1500) < 1e-6 || Math.abs(ds - 6000) < 1e-6)) {
+        const key = Math.round(ds);
+        probeHits.set(key, (probeHits.get(key) ?? 0) + 1);
+      }
+      return heightAt(ts0, s, u);
+    };
+    const ground = flatSweep(heightAt);
+    const twoPhase = openStart(spec, ground, from, 0, countedProbe);
+    const direct = openStart(spec, ground, from, 0);
+    // Revisited in square 1 (i = 1, nearness = 0.002182), s = 1500 scores ~1.202182 < s = 6000 (~1.205727).
+    expect(deltaPosS(from, twoPhase.pos, spec.circumferenceM)).toBeCloseTo(1500, 6);
+    expect(deltaPosS(from, direct.pos, spec.circumferenceM)).toBeCloseTo(1500, 6);
+    expect(probeHits.get(1500)).toBe(1);
+    expect(probeHits.get(6000)).toBe(1);
+  });
+
+  it('retains probe-open candidates blocked on carved ground with full rescanned horizon fallback', () => {
+    const { spec: baseSpec, from } = smallRing();
+    const spec = { ...baseSpec, widthM: 1200 };
+    const eye = 20 + 1.7;
+    // Coarse bin d = 20 m rises to 0.15 rad (triggers early exit); fine bin d = 10 m rises higher to 0.45 rad.
+    const coarseWall = eye + 20 * Math.tan(0.15);
+    const tallFineWall = eye + 10 * Math.tan(0.45);
+    const carved = flatSweep((ts0, s, u) => {
+      const ds = deltaPosS(from, { ts0, s, u, h: 0 }, spec.circumferenceM);
+      const dSpot = Math.hypot(ds - 750, u);
+      if (dSpot <= 6) return 20;
+      if (dSpot >= 9 && dSpot <= 11) return tallFineWall;
+      if (dSpot >= 18 && dSpot <= 22) return coarseWall;
+      return -10;
+    });
+    const fallback = collectOverlooks(spec, carved, from, 0, () => 20, {
+      count: 3,
+      maxSquares: 1,
+    });
+    const [only] = fallback;
+    expect(fallback).toHaveLength(1);
+    expect(only).toBeDefined();
+    if (only) {
+      expect(deltaPosS(from, only.pos, spec.circumferenceM)).toBeCloseTo(750, 6);
+      expect(only.horizonRad).toBeCloseTo(0.45, 5);
+    }
+  });
+
+  it('collects multiple separated carved-open overlooks discovered during blocked fallback', () => {
+    const { spec: baseSpec, from } = smallRing();
+    const spec = { ...baseSpec, widthM: 1200 };
+    const centers = [-2250, 0, 2250];
+    const probeBlocked = (ts0: number, s: number, u: number): number => {
+      const ds = deltaPosS(from, { ts0, s, u, h: 0 }, spec.circumferenceM);
+      for (const center of centers) {
+        const d = Math.hypot(ds - center, u);
+        if (d <= 6) return 20;
+        if (d >= 15 && d <= 25) return 120; // Uncarved ridge blocks every spot.
+      }
+      return -10;
+    };
+    const carvedOpen = flatSweep(() => 20);
+    const overlooks = collectOverlooks(spec, carvedOpen, from, 0, probeBlocked, {
+      count: 3,
+      minSeparationM: 2000,
+      maxSquares: 1,
+    });
+    expect(overlooks).toHaveLength(3);
+    for (const v of overlooks) {
+      expect(v.horizonRad).toBeLessThanOrEqual(OPEN_RAD);
+    }
   });
 
   it('finds multiple separated open overlooks on a real generated small ring', () => {
