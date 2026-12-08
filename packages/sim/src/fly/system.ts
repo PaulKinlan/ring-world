@@ -3,8 +3,9 @@ import type { System } from '../core/types.ts';
 import { applyWheel, flyStep, pressed } from './fly.ts';
 
 /**
- * The debug fly camera. Available with `?flags=fly` (which also starts in fly mode):
- * the fly toggle switches between fly and walk. The wheel always sets fly speed.
+ * The debug fly camera. The fly toggle switches between fly and walk on its rising edge
+ * (always available in M1, decision `2026-12-08-fly-camera-controls`); `?flags=fly` only
+ * starts in fly mode. The wheel always sets fly speed.
  */
 export const system: System = {
   name: 'fly',
@@ -12,7 +13,7 @@ export const system: System = {
   tick(world, dtS) {
     const { input, view, fly, ring } = world;
     applyWheel(fly, input.cur.wheelAccum - input.prev.wheelAccum);
-    if (world.flags.has('fly') && pressed(input, INPUT_BUTTONS.flyToggle)) {
+    if (pressed(input, INPUT_BUTTONS.flyToggle)) {
       view.mode = view.mode === 'fly' ? 'walk' : 'fly';
     }
     if (!ring || world.path || view.mode !== 'fly') return;

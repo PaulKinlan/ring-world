@@ -98,7 +98,7 @@ describe('fly camera', () => {
     }
   });
 
-  it('flyToggle switches mode on its rising edge, only with the fly flag', () => {
+  it('flyToggle switches mode on its rising edge, with or without the fly flag', () => {
     const w = flyWorld();
     const c = { x: 0, y: 0 };
     stepWorld(w, [fly], input(), c);
@@ -114,7 +114,7 @@ describe('fly camera', () => {
     setRing(plain, ring, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
     stepWorld(plain, [fly], input(), c);
     stepWorld(plain, [fly], input({ buttons: INPUT_BUTTONS.flyToggle }), c);
-    expect(plain.view.mode).toBe('walk');
+    expect(plain.view.mode).toBe('fly');
   });
 
   it('does not move in walk mode or before a ring is set', () => {

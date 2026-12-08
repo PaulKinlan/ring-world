@@ -1,8 +1,8 @@
 # Fly camera controls and sim tick rules
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude (sim-core task, issue #26), for Paul to accept or change
+- Decided by: Paul, 2026-12-08 (decision card: "Same, fly toggle always on"); proposed by Claude (sim-core task)
 
 ## Context
 
@@ -18,9 +18,9 @@ later sim tasks (player-controller, survey-pointer) build on.
 - **Directions:** forward and back follow where you look, pitch included; strafe is
   level; jump flies straight up and crouch straight down (along `h`). The move vector
   is limited to length 1, so diagonals are not faster. Run multiplies speed by 10.
-- **Mode:** `?flags=fly` starts in fly mode and lets the fly toggle (F, pad Y) switch
-  between fly and walk on its rising edge. Without the flag the toggle does nothing
-  (main can still send `setMode`).
+- **Mode:** the fly toggle (F, pad Y) switches between walk and fly on its rising
+  edge, always, with no flag needed in M1. `?flags=fly` only starts in fly mode. Main
+  can also send `setMode`.
 - **Scripted paths** (`followPath`) run on tick time (ticks × 1/60 s), not wall-clock
   time, so a benchmark path visits the same places on every machine. Look input is
   still consumed during a path (so render does not predict it), but it does not turn
