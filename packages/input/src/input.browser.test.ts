@@ -393,6 +393,24 @@ describe('startInput', () => {
       ptr(target, 'pointerdown', 50, 50);
       ptr(target, 'pointerup', 51, 51);
       expect(reqSpy).toHaveBeenCalledTimes(1);
+
+      // With lookRequiresLock: false, pending pre-threshold movement must not double-count via onMove.
+      handle.stop();
+      handle = startInput(target, buffer, {
+        bindings: defaultBindings,
+        lockOnClick: false,
+        lookRequiresLock: false,
+        dragLook: { thresholdPx: 4, sensitivity: 1 },
+      });
+      const startX = read().lookAccumX;
+      ptr(target, 'pointerdown', 100, 100);
+      ptr(target, moveEvent, 102, 100, { movementX: 2, movementY: 0 });
+      ptr(window, 'pointermove', 102, 100, { movementX: 2, movementY: 0 });
+      expect(read().lookAccumX - startX).toBe(0);
+      ptr(target, moveEvent, 106, 100, { movementX: 4, movementY: 0 });
+      ptr(window, 'pointermove', 106, 100, { movementX: 4, movementY: 0 });
+      expect(read().lookAccumX - startX).toBe(6);
+      ptr(target, 'pointerup', 106, 100);
     } finally {
       reqSpy.mockRestore();
     }

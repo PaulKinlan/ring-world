@@ -169,12 +169,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     lockHintEl.classList.remove('aw-show');
   };
   const syncLock = () => {
-    const nextLocked = api.isPointerLocked
-      ? api.isPointerLocked()
-      : doc.pointerLockElement !== null;
+    const nextLocked = api.isPointerLocked ? api.isPointerLocked() : doc.pointerLockElement != null;
     const entered = nextLocked && !pointerLocked;
     pointerLocked = nextLocked;
     host.classList.toggle('aw-locked', pointerLocked);
+    if (entered) {
+      const active = doc.activeElement;
+      if (active instanceof HTMLElement && host.contains(active)) active.blur();
+    }
     if (!pointerLocked || cleanView || suppressLockHint) {
       hideLockHint();
       return;
@@ -247,7 +249,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     if (cleanView) toggleCleanView(false);
     if (api.exitPointerLock) {
       api.exitPointerLock();
-    } else if (doc.pointerLockElement !== null && typeof doc.exitPointerLock === 'function') {
+    } else if (doc.pointerLockElement != null && typeof doc.exitPointerLock === 'function') {
       doc.exitPointerLock();
     }
     const collapse = entry.el.querySelector<HTMLButtonElement>(

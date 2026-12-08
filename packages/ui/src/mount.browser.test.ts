@@ -424,4 +424,30 @@ describe('mountUi', () => {
     expect(ring.contains(document.activeElement)).toBe(true);
     expect(exitSpy).toHaveBeenCalledTimes(4);
   });
+
+  it('treats undefined pointerLockElement as unlocked and blurs overlay focus when lock is acquired (#326)', () => {
+    const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'pointerLockElement');
+    Object.defineProperty(document, 'pointerLockElement', {
+      configurable: true,
+      get: () => undefined,
+    });
+    try {
+      const noApi = mountFake();
+      const noApiHost = noApi.root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+      expect(noApiHost.classList.contains('aw-locked')).toBe(false);
+    } finally {
+      if (desc) Object.defineProperty(document, 'pointerLockElement', desc);
+      else
+        delete (document as unknown as { pointerLockElement?: Element | null }).pointerLockElement;
+    }
+
+    let locked = false;
+    const { panel } = mountFake({ isPointerLocked: () => locked, showLockHint: false });
+    const pauseBtn = panel('time').querySelector<HTMLButtonElement>('button[data-action="pause"]');
+    pauseBtn?.focus();
+    expect(document.activeElement).toBe(pauseBtn);
+    locked = true;
+    document.dispatchEvent(new Event('pointerlockchange'));
+    expect(document.activeElement).not.toBe(pauseBtn);
+  });
 });

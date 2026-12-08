@@ -33,3 +33,9 @@
   - `@arcward/ui`: lint clean (43 files), typecheck clean, **16/16 files, 71/71 tests** (`ui: 0.106 ms per update pass, 0.0070 ms per frame` vs `1 ms/frame` budget).
   - `@arcward/web`: lint clean (48 files), typecheck clean, isolated **13/13 files, 74/74 tests**, copy-fallback **4/4 files, 27/27 tests**.
 - `pnpm --filter @arcward/web build`: built cleanly in `173ms` (`dist/assets/index-C-SUn2CZ.js` `106.10 kB`, gzip `39.83 kB`).
+
+## Round-2 review fixes (Copilot PR #367)
+
+- `packages/input/src/capture.ts`: guarded `onMove` on `dragPointerId !== -1` (instead of `dragging`) so pre-threshold displacement is never double-counted when `lookRequiresLock: false`. Added regression coverage in `packages/input/src/input.browser.test.ts`.
+- `packages/ui/src/mount.ts`: checked `doc.pointerLockElement != null` (instead of `!== null`) in `syncLock` and `focusPanel` so runtimes lacking Pointer Lock support (`undefined`) stay unlocked with interactive panels.
+- `packages/ui/src/mount.ts`: blurred any focused element inside `.aw-ui` immediately upon entering pointer lock (including when `cleanView` is active or `showLockHint` is `false`) so releasing `Alt` after clicking a panel button returns keyboard input to the world. Added regression coverage for both cases in `packages/ui/src/mount.browser.test.ts`.

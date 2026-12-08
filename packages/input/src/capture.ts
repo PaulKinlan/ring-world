@@ -537,7 +537,7 @@ export function startInput(
     release(mouseCode(e.button), e.timeStamp);
   };
   const onMove = (e: PointerEvent): void => {
-    if (dragging || (lookRequiresLock && !locked)) return;
+    if (dragPointerId !== -1 || (lookRequiresLock && !locked)) return;
     const dx = e.movementX;
     const dy = e.movementY;
     if (dx === 0 && dy === 0) return;
