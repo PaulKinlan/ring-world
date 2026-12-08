@@ -10,8 +10,8 @@ pick up the work. Follow these rules whichever tool you are.
    request within 30 minutes.
 2. Do only that task, inside the files it owns.
 3. Write down everything: design changes, questions, decisions and what you did.
-4. Finish the pull request so it closes the issue, answer its review, and say when it
-   is ready. Do not merge it yourself.
+4. Finish the pull request so it closes the issue, answer its review, then turn on
+   auto-merge. GitHub merges it when the checks pass and every thread is resolved.
 
 The rest of this file says exactly how.
 

@@ -8,5 +8,5 @@
 - Paul chose on a card: agents turn it on themselves. Decision
   `docs/decisions/2026-12-08-agents-enable-auto-merge.md`; `AGENTS.md` updated (task
   step 9, the pull request table, "Working alongside other agents").
-- Paul's part: tick "Require conversation resolution before merging" in the `Check`
-  ruleset (sessions cannot change repository settings).
+- Paul ticked "Require conversation resolution before merging" in the `Check` ruleset
+  at 03:53 UTC (read back from the ruleset: `required_review_thread_resolution: true`).

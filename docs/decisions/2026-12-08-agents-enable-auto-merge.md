@@ -20,7 +20,8 @@ issue is open, and the branch has the latest `main` where it matters. GitHub mer
 `check` passes. The planning agent still merges changes to `packages/core`, `AGENTS.md`
 rules and task scope, and sweeps for stuck pull requests.
 
-Paul adds "Require conversation resolution before merging" to the `Check` ruleset, so
+Paul added "Require conversation resolution before merging" to the `Check` ruleset
+(03:53 UTC, verified), so
 GitHub itself refuses a pull request with an unanswered review thread.
 
 ## Consequences
