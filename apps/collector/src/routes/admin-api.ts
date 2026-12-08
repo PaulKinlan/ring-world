@@ -16,6 +16,8 @@ const DEFAULT_SESSIONS_WINDOW_MS = 24 * 3_600_000;
 const SPANS_PER_FRAME = 12;
 const LOAF_SLACK_MS = 100;
 const SESSION_DETAIL_LIMIT = 2000;
+/** Statements per D1 batch. */
+const BATCH = 50;
 
 export class BadRequest extends Error {}
 
@@ -29,7 +31,10 @@ interface Where {
 export interface Query {
   db: 'prod' | 'preview';
   since?: number;
-  before?: number;
+  /** Paging cursor: rows strictly older than this time, or same time and smaller key. */
+  before?: { t: number; key?: string };
+  /** `sessions/<id>` only: rows to skip per table. */
+  offset: number;
   limit: number;
   session?: string;
   name?: string;
@@ -47,12 +52,20 @@ const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_
 export function parseTime(text: string, now: number): number {
   const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(text.trim());
   if (m) return now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+  if (text === 'all') return 0;
   if (/^\d{10,}$/.test(text)) return Number(text);
   if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
     const t = Date.parse(text);
     if (!Number.isNaN(t)) return t;
   }
   throw new BadRequest(`expected 30s, 10m, 2h, 1d, epoch ms or an ISO time, got "${text}"`);
+}
+
+/** `before` is `<time>` or `<time>,<key>` (as `next.before` gives it). */
+function parseCursor(text: string, now: number): { t: number; key?: string } {
+  const comma = text.indexOf(',');
+  if (comma < 0) return { t: parseTime(text, now) };
+  return { t: parseTime(text.slice(0, comma), now), key: text.slice(comma + 1) };
 }
 
 function num(name: string, text: string | null): number | undefined {
@@ -72,7 +85,8 @@ export function parseQuery(params: URLSearchParams, now: number): Query {
   return {
     db,
     since: since === undefined ? undefined : parseTime(since, now),
-    before: before === undefined ? undefined : parseTime(before, now),
+    before: before === undefined ? undefined : parseCursor(before, now),
+    offset: Math.floor(num('offset', params.get('offset')) ?? 0),
     limit: Math.max(1, Math.min(MAX_LIMIT, limit)),
     session: str('session'),
     name: str('name'),
@@ -99,7 +113,11 @@ function where(
     params.push(...p);
   };
   if (q.since !== undefined) add(`${timeCol} >= ?`, q.since);
-  if (q.before !== undefined) add(`${timeCol} < ?`, q.before);
+  if (q.before !== undefined) {
+    if (q.before.key === undefined) add(`${timeCol} < ?`, q.before.t);
+    else
+      add(`(${timeCol} < ? OR (${timeCol} = ? AND id < ?))`, q.before.t, q.before.t, q.before.key);
+  }
   if (q.session !== undefined) add('session = ?', q.session);
   if (opts.thread && q.thread !== undefined) add('thread = ?', q.thread);
   if (opts.build && q.build !== undefined) add('build = ?', q.build);
@@ -143,12 +161,16 @@ async function all<T = Record<string, unknown>>(
   ).results;
 }
 
-/** A page of rows, with the `before` value that fetches the next page. */
-function page(q: Query, rows: Record<string, unknown>[], timeCol: string) {
+/**
+ * A page of rows, with the `before` cursor that fetches the next one. Rows are ordered
+ * by (time, key) descending, and many rows share a time (a batch is stored with one
+ * receive time), so the cursor carries both.
+ */
+function page(q: Query, rows: Record<string, unknown>[], timeCol: string, keyCol = 'id') {
   const last = rows.at(-1);
   const next =
     rows.length === q.limit && last && typeof last[timeCol] === 'number'
-      ? { before: last[timeCol] }
+      ? { before: `${last[timeCol]},${String(last[keyCol])}` }
       : null;
   return { db: q.db, count: rows.length, rows, next };
 }
@@ -167,10 +189,11 @@ async function errors(db: D1Database, q: Query) {
         ]
       : []),
   ]);
-  const rows = await all(db, `SELECT * FROM errors${w.sql} ORDER BY last_seen DESC LIMIT ?`, [
-    ...w.params,
-    q.limit,
-  ]);
+  const rows = await all(
+    db,
+    `SELECT * FROM errors${w.sql} ORDER BY last_seen DESC, id DESC LIMIT ?`,
+    [...w.params, q.limit],
+  );
   return page(q, rows, 'last_seen');
 }
 
@@ -180,7 +203,7 @@ async function reports(db: D1Database, q: Query) {
   if (q.q) extra.push(["body_json LIKE ? ESCAPE '\\'", likeText(q.q)]);
   const w = where(q, 'received_at', { build: true }, extra);
   const rows = (
-    await all(db, `SELECT * FROM reports${w.sql} ORDER BY received_at DESC LIMIT ?`, [
+    await all(db, `SELECT * FROM reports${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`, [
       ...w.params,
       q.limit,
     ])
@@ -191,7 +214,7 @@ async function reports(db: D1Database, q: Query) {
 async function events(db: D1Database, q: Query) {
   const w = where(q, 'received_at', { name: true, thread: true, build: true });
   const rows = (
-    await all(db, `SELECT * FROM events${w.sql} ORDER BY received_at DESC, t DESC LIMIT ?`, [
+    await all(db, `SELECT * FROM events${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`, [
       ...w.params,
       q.limit,
     ])
@@ -202,28 +225,31 @@ async function events(db: D1Database, q: Query) {
 async function spans(db: D1Database, q: Query) {
   const extra: [string, ...Param[]][] = q.minDur !== undefined ? [['dur > ?', q.minDur]] : [];
   const w = where(q, 'received_at', { name: true, thread: true, build: true }, extra);
-  const rows = await all(db, `SELECT * FROM spans${w.sql} ORDER BY received_at DESC LIMIT ?`, [
-    ...w.params,
-    q.limit,
-  ]);
+  const rows = await all(
+    db,
+    `SELECT * FROM spans${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
+    [...w.params, q.limit],
+  );
   return page(q, rows, 'received_at');
 }
 
 async function perf(db: D1Database, q: Query) {
   const w = where(q, 'received_at', { name: true, thread: true, build: true });
-  const rows = await all(db, `SELECT * FROM hists${w.sql} ORDER BY received_at DESC LIMIT ?`, [
-    ...w.params,
-    q.limit,
-  ]);
+  const rows = await all(
+    db,
+    `SELECT * FROM hists${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
+    [...w.params, q.limit],
+  );
   return page(q, rows, 'received_at');
 }
 
 async function counts(db: D1Database, q: Query) {
   const w = where(q, 'received_at', { name: true, thread: true, build: true });
-  const rows = await all(db, `SELECT * FROM counts${w.sql} ORDER BY received_at DESC LIMIT ?`, [
-    ...w.params,
-    q.limit,
-  ]);
+  const rows = await all(
+    db,
+    `SELECT * FROM counts${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
+    [...w.params, q.limit],
+  );
   return page(q, rows, 'received_at');
 }
 
@@ -315,23 +341,42 @@ async function slow(db: D1Database, q: Query) {
   frames.sort((a, b) => b.t0 - a.t0);
   frames.length = Math.min(frames.length, q.limit);
 
+  // The longest span of each session bounds the overlap search below (see
+  // tools/logs queries.ts). D1 takes at most 100 bound values a query and runs a batch
+  // in one round trip, so both steps go in chunks.
   const longest = new Map<string, number>();
-  for (const fr of frames) {
-    let maxDur = longest.get(fr.session);
-    if (maxDur === undefined) {
-      const r = await db
-        .prepare('SELECT max(dur) AS d FROM spans WHERE session = ?')
-        .bind(fr.session)
-        .first<{ d: number | null }>();
-      maxDur = r?.d ?? 0;
-      longest.set(fr.session, maxDur);
-    }
-    fr.spans = await all(
+  const sessionIds = [...new Set(frames.map((f) => f.session))];
+  for (let i = 0; i < sessionIds.length; i += 90) {
+    const ids = sessionIds.slice(i, i + 90);
+    for (const r of await all<{ session: string; d: number | null }>(
       db,
-      'SELECT * FROM spans WHERE session = ? AND t0 >= ? AND t0 < ? AND t0 + dur > ? AND id != ?' +
-        ' ORDER BY dur DESC LIMIT ?',
-      [fr.session, fr.window[0] - maxDur, fr.window[1], fr.window[0], fr.id, SPANS_PER_FRAME],
+      `SELECT session, max(dur) AS d FROM spans WHERE session IN (${ids.map(() => '?').join(', ')}) GROUP BY session`,
+      ids,
+    )) {
+      longest.set(r.session, r.d ?? 0);
+    }
+  }
+  const inside = db.prepare(
+    'SELECT * FROM spans WHERE session = ? AND t0 >= ? AND t0 < ? AND t0 + dur > ? AND id != ?' +
+      ' ORDER BY dur DESC LIMIT ?',
+  );
+  for (let i = 0; i < frames.length; i += BATCH) {
+    const chunk = frames.slice(i, i + BATCH);
+    const results = await db.batch<Record<string, unknown>>(
+      chunk.map((fr) =>
+        inside.bind(
+          fr.session,
+          fr.window[0] - (longest.get(fr.session) ?? 0),
+          fr.window[1],
+          fr.window[0],
+          fr.id,
+          SPANS_PER_FRAME,
+        ),
+      ),
     );
+    chunk.forEach((fr, j) => {
+      fr.spans = results[j]?.results ?? [];
+    });
   }
 
   const histW = where(q, 'received_at', {}, [
@@ -349,7 +394,7 @@ async function slow(db: D1Database, q: Query) {
 /** One row per browser session (visit) seen in the window, newest first. */
 async function sessions(db: D1Database, q: Query, now: number) {
   const since = q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS;
-  const before = q.before ?? Number.MAX_SAFE_INTEGER;
+  const before = q.before ?? { t: Number.MAX_SAFE_INTEGER };
   // D1 allows few terms in a compound SELECT, so each table is grouped on its own and
   // the groups are merged here.
   const tables = [
@@ -413,36 +458,72 @@ async function sessions(db: D1Database, q: Query, now: number) {
     }
   });
   const rows = [...bySession.values()]
-    .filter((s) => s.last_seen < before)
-    .sort((a, b) => b.last_seen - a.last_seen)
+    .filter(
+      (s) =>
+        s.last_seen < before.t ||
+        (s.last_seen === before.t &&
+          before.key !== undefined &&
+          (s.session as string) < before.key),
+    )
+    .sort((a, b) =>
+      b.last_seen !== a.last_seen
+        ? b.last_seen - a.last_seen
+        : (b.session as string) < (a.session as string)
+          ? -1
+          : 1,
+    )
     .slice(0, q.limit);
-  return { ...page(q, rows, 'last_seen'), since };
+  return { ...page(q, rows, 'last_seen', 'session'), since };
 }
 
-/** Everything one session sent, by table, oldest first. */
-async function sessionDetail(db: D1Database, q: Query, id: string) {
+/**
+ * Everything one session sent, by table, oldest first: at most `limit` rows per table
+ * (default and max `SESSION_DETAIL_LIMIT`) from `offset`. `truncated` names the tables
+ * with more rows; `next.offset` fetches them.
+ */
+async function sessionDetail(db: D1Database, q: Query, id: string, params: URLSearchParams) {
+  const limit = params.has('limit')
+    ? Math.min(q.limit, SESSION_DETAIL_LIMIT)
+    : SESSION_DETAIL_LIMIT;
   const get = (table: string, order: string) =>
-    all(db, `SELECT * FROM ${table} WHERE session = ? ORDER BY ${order} LIMIT ?`, [
+    all(db, `SELECT * FROM ${table} WHERE session = ? ORDER BY ${order}, id LIMIT ? OFFSET ?`, [
       id,
-      SESSION_DETAIL_LIMIT,
+      limit + 1,
+      q.offset,
     ]);
-  const [ev, sp, hi, co, er, re] = await Promise.all([
-    get('events', 't'),
-    get('spans', 't0'),
-    get('hists', 't'),
-    get('counts', 't'),
-    get('errors', 'last_seen'),
-    get('reports', 'received_at'),
-  ]);
+  const names = ['events', 'spans', 'hists', 'counts', 'errors', 'reports'] as const;
+  const order = {
+    events: 't',
+    spans: 't0',
+    hists: 't',
+    counts: 't',
+    errors: 'last_seen',
+    reports: 'received_at',
+  };
+  const results = await Promise.all(names.map((n) => get(n, order[n])));
+  const out: Record<string, Record<string, unknown>[]> = {};
+  const truncated: string[] = [];
+  names.forEach((n, i) => {
+    const r = results[i] ?? [];
+    if (r.length > limit) truncated.push(n);
+    out[n] = r.slice(0, limit);
+  });
   return {
     db: q.db,
     session: id,
-    events: ev.map(({ data_json, ...r }) => ({ ...r, data: parseJson(data_json) })),
-    spans: sp,
-    hists: hi,
-    counts: co,
-    errors: er,
-    reports: re.map(({ body_json, ...r }) => ({ ...r, body: parseJson(body_json) })),
+    offset: q.offset,
+    limit,
+    truncated,
+    next: truncated.length ? { offset: q.offset + limit } : null,
+    events: (out.events ?? []).map(({ data_json, ...r }) => ({ ...r, data: parseJson(data_json) })),
+    spans: out.spans,
+    hists: out.hists,
+    counts: out.counts,
+    errors: out.errors,
+    reports: (out.reports ?? []).map(({ body_json, ...r }) => ({
+      ...r,
+      body: parseJson(body_json),
+    })),
   };
 }
 
@@ -475,9 +556,15 @@ async function summary(db: D1Database, q: Query, now: number) {
     one('SELECT count(*) AS n FROM spans WHERE received_at >= ?', since),
     one('SELECT count(*) AS n FROM hists WHERE received_at >= ?', since),
     one(
-      'SELECT count(DISTINCT session) AS n FROM (SELECT session FROM events WHERE received_at >= ?1' +
+      // Every table a session can appear in, as /sessions counts them. D1 limits the
+      // terms of one compound SELECT, so the union is split in two.
+      'SELECT count(DISTINCT session) AS n FROM (' +
+        'SELECT session FROM (SELECT session FROM events WHERE received_at >= ?1' +
         ' UNION ALL SELECT session FROM spans WHERE received_at >= ?1' +
-        ' UNION ALL SELECT session FROM hists WHERE received_at >= ?1)',
+        ' UNION ALL SELECT session FROM hists WHERE received_at >= ?1)' +
+        ' UNION ALL SELECT session FROM (SELECT session FROM counts WHERE received_at >= ?1' +
+        ' UNION ALL SELECT session FROM reports WHERE received_at >= ?1' +
+        ' UNION ALL SELECT session FROM errors WHERE last_seen >= ?1))',
       since,
     ),
     all(
@@ -521,8 +608,8 @@ async function summary(db: D1Database, q: Query, now: number) {
 
 const COMMON = {
   db: 'prod (default) or preview: which database to read (preview only in production)',
-  since: 'only rows at or after: 30s, 15m, 24h, 7d, epoch ms or ISO time',
-  before: 'only rows before (epoch ms): pass next.before from a page to get the next one',
+  since: 'only rows at or after: 30s, 15m, 24h, 7d, epoch ms, ISO time, or all',
+  before: 'paging cursor: pass next.before from a page to get the next one (or epoch ms)',
   limit: `at most this many rows (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT})`,
   session: 'only this session id (one browser visit)',
 };
@@ -575,8 +662,9 @@ export const API_INDEX = {
       params: ['db', 'since', 'before', 'limit'],
     },
     [`${API_PREFIX}/sessions/<id>`]: {
-      about: 'everything one session sent, oldest first',
-      params: ['db'],
+      about:
+        'everything one session sent, oldest first; truncated lists tables with more, next.offset gets them',
+      params: ['db', 'limit (per table, max 2000)', 'offset'],
     },
   },
 };
@@ -625,7 +713,8 @@ export async function handleAdminApi(
       return json(await sessions(db, q, now));
   }
   const m = /^\/sessions\/([^/]{1,200})$/.exec(path);
-  if (m) return json(await sessionDetail(db, q, decodeURIComponent(m[1] as string)));
+  if (m)
+    return json(await sessionDetail(db, q, decodeURIComponent(m[1] as string), url.searchParams));
   return json({ error: 'not found', see: API_PREFIX }, 404);
 }
 

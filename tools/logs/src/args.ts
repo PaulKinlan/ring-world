@@ -110,7 +110,7 @@ export function parseArgs(
     help: false,
     remote: false,
     preview: false,
-    url: env.ARCWARD_ADMIN_URL || DEFAULT_REMOTE_URL,
+    url: (env.ARCWARD_ADMIN_URL || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
   };
   if (env.ARCWARD_LOGS_DB) args.db = env.ARCWARD_LOGS_DB;
   const rest = [...argv];

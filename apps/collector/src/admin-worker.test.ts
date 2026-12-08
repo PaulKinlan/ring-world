@@ -95,10 +95,29 @@ describe('dev', () => {
     expect((await get(dev, '/admin/api/counts')).body.rows).toMatchObject([{ value: 12 }]);
   });
 
-  it('pages with next.before', async () => {
-    const first = (await get(dev, '/admin/api/events?limit=1')).body;
-    expect(first.rows).toHaveLength(1);
-    expect(first.next.before).toBeTypeOf('number');
+  it('pages through rows that share a receive time without skipping any', async () => {
+    // sess-a's two events were stored in one batch, with one received_at.
+    const seen: string[] = [];
+    let before = '';
+    for (let i = 0; i < 5; i++) {
+      const page = (await get(dev, `/admin/api/events?session=sess-a&limit=1${before}`)).body;
+      seen.push(...page.rows.map((r: { name: string }) => r.name));
+      if (!page.next) break;
+      before = `&before=${encodeURIComponent(page.next.before)}`;
+    }
+    expect(seen.sort()).toEqual(['boot', 'loaf']);
+  });
+
+  it('pages one session in full', async () => {
+    const first = (await get(dev, '/admin/api/sessions/sess-a?limit=1')).body;
+    expect(first.truncated).toEqual(['events', 'spans']);
+    expect(first.events).toHaveLength(1);
+    const second = (
+      await get(dev, `/admin/api/sessions/sess-a?limit=1&offset=${first.next.offset}`)
+    ).body;
+    expect(second.events).toHaveLength(1);
+    expect(second.events[0].id).not.toBe(first.events[0].id);
+    expect(second.next).toBeNull();
   });
 
   it('summarises frames and slow frames like pnpm logs', async () => {
@@ -128,6 +147,7 @@ describe('dev', () => {
   it('summarises the window', async () => {
     const { body } = await get(dev, '/admin/api/summary?since=1h');
     expect(body.totals).toMatchObject({ errors: 1, reports: 2, events: 3, sessions: 2 });
+    expect((await get(dev, '/admin/api/summary?since=all')).body.since).toBe(0);
     expect(body.reportsByType.map((r: { type: string }) => r.type).sort()).toEqual([
       'crash',
       'deprecation',

@@ -41,12 +41,20 @@ const defaultFetchKeys: FetchKeys = async (url) => {
   return body.keys ?? [];
 };
 
-/** Signing keys per certs URL, shared by requests in one isolate. */
+/**
+ * Signing keys per certs URL, shared by requests in one isolate. A token naming a key id
+ * we do not have triggers a refetch (Access rotates keys), but at most once per
+ * `REFETCH_MIN_MS`, and concurrent refetches share one request, so forged tokens on
+ * hostnames Access does not cover cannot turn into a stream of fetches and key imports.
+ */
 const cache = new Map<string, { at: number; keys: Map<string, CryptoKey> }>();
+const inflight = new Map<string, Promise<Map<string, CryptoKey>>>();
+const REFETCH_MIN_MS = 60 * 1000;
 
 /** Forgets cached keys (tests). */
 export function clearAccessKeyCache(): void {
   cache.clear();
+  inflight.clear();
 }
 
 async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
@@ -68,27 +76,49 @@ async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
 
 async function keyFor(kid: string, url: string, now: number, fetchKeys: FetchKeys) {
   const hit = cache.get(url);
-  if (hit && now - hit.at < CERTS_TTL_MS && hit.keys.has(kid)) return hit.keys.get(kid);
-  // Unknown kid or stale: fetch again (Access rotates keys).
-  const keys = await importKeys(await fetchKeys(url));
-  cache.set(url, { at: now, keys });
-  return keys.get(kid);
+  const fresh = hit !== undefined && now - hit.at < CERTS_TTL_MS;
+  if (fresh && hit.keys.has(kid)) return hit.keys.get(kid);
+  // Known keys, recently fetched: an unknown kid is not worth another fetch.
+  if (hit && now - hit.at < REFETCH_MIN_MS) return undefined;
+  let pending = inflight.get(url);
+  if (!pending) {
+    pending = fetchKeys(url)
+      .then(importKeys)
+      .then((keys) => {
+        cache.set(url, { at: now, keys });
+        return keys;
+      })
+      .finally(() => inflight.delete(url));
+    inflight.set(url, pending);
+  }
+  return (await pending).get(kid);
 }
 
 function b64urlBytes(s: string): Uint8Array<ArrayBuffer> {
+  if (!/^[A-Za-z0-9_-]*$/.test(s)) throw new AccessDenied('malformed token');
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
-  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+  let bin: string;
+  try {
+    bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+  } catch {
+    throw new AccessDenied('malformed token');
+  }
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
 
 function b64urlJson(s: string): Record<string, unknown> {
+  let value: unknown;
   try {
-    return JSON.parse(new TextDecoder().decode(b64urlBytes(s))) as Record<string, unknown>;
+    value = JSON.parse(new TextDecoder().decode(b64urlBytes(s)));
   } catch {
     throw new AccessDenied('malformed token');
   }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new AccessDenied('malformed token');
+  }
+  return value as Record<string, unknown>;
 }
 
 /**
@@ -108,23 +138,11 @@ export async function verifyAccessJwt(
   if (header.alg !== 'RS256' || typeof header.kid !== 'string') {
     throw new AccessDenied('unsupported token');
   }
-  const issuer = `https://${config.teamDomain}`;
-  const key = await keyFor(
-    header.kid,
-    `${issuer}/cdn-cgi/access/certs`,
-    now,
-    opts.fetchKeys ?? defaultFetchKeys,
-  );
-  if (!key) throw new AccessDenied('unknown signing key');
-  const ok = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    key,
-    b64urlBytes(sig),
-    new TextEncoder().encode(`${h}.${p}`),
-  );
-  if (!ok) throw new AccessDenied('bad signature');
-
+  const signature = b64urlBytes(sig);
   const claims = b64urlJson(p);
+  const issuer = `https://${config.teamDomain}`;
+  // Claims first: they are cheap, and a token for another app never costs a key fetch.
+  // They count only once the signature below checks out.
   const auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!auds.includes(config.aud)) throw new AccessDenied('wrong audience');
   if (claims.iss !== issuer) throw new AccessDenied('wrong issuer');
@@ -135,6 +153,21 @@ export async function verifyAccessJwt(
   if (typeof claims.nbf === 'number' && claims.nbf - SKEW_S > nowS) {
     throw new AccessDenied('not yet valid');
   }
+  const key = await keyFor(
+    header.kid,
+    `${issuer}/cdn-cgi/access/certs`,
+    now,
+    opts.fetchKeys ?? defaultFetchKeys,
+  );
+  if (!key) throw new AccessDenied('unknown signing key');
+  const ok = await crypto.subtle.verify(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    signature,
+    new TextEncoder().encode(`${h}.${p}`),
+  );
+  if (!ok) throw new AccessDenied('bad signature');
+
   return {
     email: typeof claims.email === 'string' ? claims.email : '',
     serviceToken: typeof claims.common_name === 'string' ? claims.common_name : '',

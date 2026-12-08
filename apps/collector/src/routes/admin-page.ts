@@ -55,7 +55,7 @@ export function adminPage(who: string, env: string): string {
     <label>Data <select id="db"><option value="prod">production</option><option value="preview">previews</option></select></label>
     <label>Since <select id="since">
       <option value="1h">1 hour</option><option value="24h" selected>24 hours</option>
-      <option value="7d">7 days</option><option value="30d">30 days</option><option value="">all</option></select></label>
+      <option value="7d">7 days</option><option value="30d">30 days</option><option value="all">all</option></select></label>
     <input id="q" type="search" placeholder="Filter" size="14">
     <label><input id="auto" type="checkbox"> live</label>
     <button id="refresh" type="button">Refresh</button>
@@ -221,10 +221,15 @@ const views = {
       el('h2', {}, 'Endpoints'), table(Object.entries(idx.endpoints).map(([k, v]) => ({ k, about: v.about, params: v.params.join(', ') })),
         [[(r) => el('a', { href: r.k.includes('<') ? '#api' : r.k + '?since=24h', target: '_blank' }, r.k), 'Path'], ['about', 'What'], ['params', 'Parameters']])];
   },
-  async session(_, id) {
-    const s = await api('/sessions/' + encodeURIComponent(id));
+  async session(_, id, offset) {
+    const s = await api('/sessions/' + encodeURIComponent(id), { offset });
+    const more = s.next
+      ? el('p', { class: 'note' }, 'Rows ' + (s.offset + 1) + ' to ' + (s.offset + s.limit) + ' of each list; more in: ' + s.truncated.join(', ') + '. ',
+          el('a', { href: '#session/' + encodeURIComponent(id) + '?db=' + s.db + '&offset=' + s.next.offset }, 'Next rows'))
+      : (s.offset ? el('p', { class: 'note' }, 'From row ' + (s.offset + 1) + ' of each list.') : null);
     return [
       el('h2', {}, 'Session ' + id),
+      more,
       el('h2', {}, 'Errors (' + s.errors.length + ')'),
       table(s.errors, [['last_seen', 'Last seen', 'time'], ['message', 'Message', 'long'], ['stack', 'Stack', 'long'], ['thread', 'Thread']]),
       el('h2', {}, 'Browser reports (' + s.reports.length + ')'),
@@ -253,7 +258,7 @@ async function render() {
   try {
     const args = { since: $('since').value, q: $('q').value };
     const out = tab.startsWith('session/')
-      ? await views.session(args, decodeURIComponent(tab.slice(8)))
+      ? await views.session(args, decodeURIComponent(tab.slice(8)), p.get('offset') ?? '')
       : await views[tab](args);
     if (my === seq) main.replaceChildren(...[out].flat());
   } catch (e) { if (my === seq) show(e); }

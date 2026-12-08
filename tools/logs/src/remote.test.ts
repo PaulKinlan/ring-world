@@ -29,7 +29,7 @@ describe('remoteUrl', () => {
   });
 
   it('takes the site from ARCWARD_ADMIN_URL', () => {
-    const a = parseArgs(['frames', '--remote'], { ARCWARD_ADMIN_URL: 'https://x.test' }, NOW);
+    const a = parseArgs(['frames', '--remote'], { ARCWARD_ADMIN_URL: 'https://x.test/' }, NOW);
     expect(remoteUrl(a)).toMatch(/^https:\/\/x\.test\/admin\/api\/frames\?/);
   });
 

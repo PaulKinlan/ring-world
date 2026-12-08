@@ -104,6 +104,37 @@ describe('verifyAccessJwt', () => {
     expect(fetches).toBe(1);
   });
 
+  it('refetches keys for an unknown kid at most once a minute, sharing one request', async () => {
+    await verify(await sign(good()));
+    expect(fetches).toBe(1);
+    const forged = await sign(good(), otherPriv, 'k9');
+    await Promise.all(
+      [verify(forged), verify(forged), verify(forged)].map((p) => p.catch(() => {})),
+    );
+    expect(fetches).toBe(1);
+    clearAccessKeyCache();
+    fetches = 0;
+    await Promise.all([verify(forged), verify(forged)].map((p) => p.catch(() => {})));
+    expect(fetches).toBe(1);
+  });
+
+  it('fetches no keys for a token for another app', async () => {
+    await expect(verify(await sign({ ...good(), aud: ['other'] }, priv, 'k9'))).rejects.toThrow(
+      'wrong audience',
+    );
+    expect(fetches).toBe(0);
+  });
+
+  it('denies, never throws otherwise, on malformed parts', async () => {
+    const [, p, s] = (await sign(good())).split('.');
+    const nul = b64url(new TextEncoder().encode('null'));
+    await expect(verify(`${nul}.${p}.${s}`)).rejects.toBeInstanceOf(AccessDenied);
+    const [h] = (await sign(good())).split('.');
+    await expect(verify(`${h}.${nul}.${s}`)).rejects.toBeInstanceOf(AccessDenied);
+    await expect(verify(`${h}.${p}.a+b/c=`)).rejects.toBeInstanceOf(AccessDenied);
+    await expect(verify(`${h}.${p}.a`)).rejects.toBeInstanceOf(AccessDenied);
+  });
+
   it('rejects other algorithms and junk', async () => {
     await expect(verify(await sign(good(), priv, 'k1', 'none'))).rejects.toBeInstanceOf(
       AccessDenied,
