@@ -1,12 +1,12 @@
 # 2026-12-08: contract-plants (`#80`, Antigravity, `hydrogen-l-tf-xhigh`)
 
 Task: `contract-plants` (`#80`, `docs/tasks/contract-plants.md`), strictly additive `contract` PR for `@arcward/core`.
-Branch: `antigravity/contract-plants-80` (branched from `origin/main` `ee79020`).
+Branch: `antigravity/contract-plants-80` (branched from `origin/main` `ee79020`, merged `origin/main` `3576213` after `#315`).
 
 ## Affected tasks & downstream packages
 
 - Directly unblocks M1.5 tasks: `#82` (`worldgen-tree-shapes`), `#83` (`worldgen-plants`), and `#84` (`render-ground-cover`).
-- Affects `packages/transport/src/gen-jobs.browser.test.ts` (which previously fell through `if (job.kind === 'genTile')` directly to `job.rows` without narrowing `job.kind === 'genOverview'`; tracked and fixed cleanly in a separate `found` issue/PR before merging `#80` so this `contract` PR stays strictly inside `packages/core` + `docs/plan/`).
+- `#307` (`packages/transport/src/gen-jobs.browser.test.ts` narrowing for `genOverview` before accessing `job.rows`) landed in PR `#315` (`3576213`) and was merged into this branch so `#80` stays strictly inside `packages/core` + `docs/plan/`.
 
 ## What changed
 
@@ -22,9 +22,9 @@ Branch: `antigravity/contract-plants-80` (branched from `origin/main` `ee79020`)
 - `docs/plan/2026-12-08-implementation-plan.md`:
   - Updated section 5 contract sketch with `plants.ts` and `trees: 220, groundcover: 240`.
 
-## Checks (local)
+## Checks (local, post-`#315` merge `379dbe5`)
 
 - `pnpm test core`: 6/6 test files, 37/37 tests passed (`146 ms`).
 - `pnpm exec biome check packages/core/src docs/plan/2026-12-08-implementation-plan.md`: 0 errors.
 - `node tools/check/src/cli.ts`: `repo checks passed: layers, imports, determinism, task files, wgsl`.
-- Downstream workspace `typecheck`: `light`, `noise`, `ringspec`, `worldgen`, `render`, `sim`, `ui`, `web` (plus `core`, `address`, `content`, `detmath`, `input`, `obs`, `rng`, `collector`, `testkit`, `tools/*`) all pass; only `packages/transport/src/gen-jobs.browser.test.ts:39` fails until its unnarrowed `job.rows` fallthrough is guarded in a separate `found` PR.
+- `pnpm check:all`: **75 successful, 75 total** (`51.24s`), all workspace `typecheck`, `lint`, and `test` targets green including `@arcward/transport` and `@arcward/web`.
