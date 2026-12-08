@@ -6,6 +6,7 @@ import type {
   RenderInit,
   RenderPass,
 } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
   discoverJobHandlers,
@@ -22,6 +23,8 @@ import {
   INLAND_WATER_PRIORITY,
   INLAND_WATER_SLICE_BUDGET_MS,
   linkWorldgen,
+  OVERVIEW_BAND_MAX_RETRIES,
+  OVERVIEW_CACHE_MAX_RINGS,
   OVERVIEW_PRIORITY,
 } from './worldgen-link.ts';
 
@@ -31,17 +34,24 @@ afterEach(() => {
 });
 
 function fakePool() {
-  const sent: Array<{ job: GenJob; priority: number; resolve: (r: GenResult) => void }> = [];
+  const sent: Array<{
+    job: GenJob;
+    priority: number;
+    resolve: (r: GenResult) => void;
+    reject: (e: unknown) => void;
+  }> = [];
   const log: string[] = [];
   const cancelled: number[] = [];
   const pool: GenPool = {
     submit(job, priority) {
       log.push(`submit:${job.kind}`);
       let resolve!: (r: GenResult) => void;
-      const result = new Promise<GenResult>((r) => {
-        resolve = r;
+      let reject!: (e: unknown) => void;
+      const result = new Promise<GenResult>((res, rej) => {
+        resolve = res;
+        reject = rej;
       });
-      sent.push({ job, priority, resolve });
+      sent.push({ job, priority, resolve, reject });
       return { id: sent.length - 1, result };
     },
     reprioritise() {},
@@ -330,6 +340,218 @@ describe('linkWorldgen', () => {
     vi.advanceTimersToNextTimer();
     expect(link.inlandWater.added).toBe(INLAND_WATER_IN_FLIGHT);
     expect(f.sent.length).toBe(beforeCount + INLAND_WATER_IN_FLIGHT);
+  });
+
+  it('caches up to OVERVIEW_CACHE_MAX_RINGS completed overviews with LRU eviction and replays without resubmitting', async () => {
+    const events: Array<{ name: string; data: Record<string, unknown> | undefined }> = [];
+    vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      events.push({ name, data });
+    });
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const ringA = ringSpecFromName('amber-hollow', presets.great).spec;
+    const ringB = ringSpecFromName('amber-hollow', presets.orbital).spec;
+    const ringC = ringSpecFromName('amber-hollow', presets.small).spec;
+    const uploads: OverviewData[] = [];
+    link.onInit?.(init(2));
+    link.onRing?.(ringA);
+    link.onPasses?.([sky(uploads)], ringA);
+    for (const s of f.sent.slice()) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(link.overviewCacheSize).toBe(1);
+
+    // Load ring B -> both A and B are resident.
+    link.onRing?.(ringB);
+    for (const s of f.sent.filter((x) => x.job.kind === 'genOverview').slice(2)) {
+      s.resolve(band(s.job));
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(OVERVIEW_CACHE_MAX_RINGS).toBe(2);
+    expect(link.overviewCacheSize).toBe(2);
+    const overviewJobsAfterB = f.sent.filter((x) => x.job.kind === 'genOverview').length;
+    expect(overviewJobsAfterB).toBe(4);
+
+    // Switch back to A -> instant replay from LRU cache, promotes A ahead of B.
+    uploads.length = 0;
+    link.onRing?.(ringA);
+    expect(uploads.length).toBe(2);
+    expect(uploads.every((u) => u.ringKey === ringKey(ringA))).toBe(true);
+    expect(link.overviewBands).toBe(2);
+    expect(f.sent.filter((x) => x.job.kind === 'genOverview').length).toBe(overviewJobsAfterB);
+    expect(events.at(-1)).toMatchObject({
+      name: 'worldgen.overview',
+      data: { bands: 2, cached: true, ms: 0, retried: 0 },
+    });
+
+    // Load ring C -> evicts least-recently-used B while retaining A.
+    link.onRing?.(ringC);
+    for (const s of f.sent.filter((x) => x.job.kind === 'genOverview').slice(4)) {
+      s.resolve(band(s.job));
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(link.overviewCacheSize).toBe(2);
+
+    // A still hits cache; B was evicted and re-submits genOverview.
+    uploads.length = 0;
+    link.onRing?.(ringA);
+    expect(uploads.length).toBe(2);
+    expect(f.sent.filter((x) => x.job.kind === 'genOverview').length).toBe(6);
+
+    link.onRing?.(ringB);
+    expect(f.sent.filter((x) => x.job.kind === 'genOverview').length).toBe(8);
+  });
+
+  it('preserves folded inland water and skips completed provinces while retrying cancelled ones on cache hit', async () => {
+    vi.useFakeTimers();
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const other = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctx = ringContext(bishop);
+    const water = discoverJobHandlers().get('genWaterNetwork');
+    if (!water) throw new Error('no genWaterNetwork handler');
+    const uploads: OverviewData[] = [];
+    link.onInit?.(init(1));
+    link.onRing?.(bishop);
+    link.onPasses?.([sky(uploads)], bishop);
+    f.sent[0]?.resolve(band(f.sent[0].job));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+
+    const initialNets = f.sent.filter((s) => s.job.kind === 'genWaterNetwork');
+    const first = initialNets[0];
+    if (first?.job.kind !== 'genWaterNetwork') throw new Error('missing water job');
+    const doneProvince = first.job.provinceId;
+    const pendingProvince =
+      initialNets[1]?.job.kind === 'genWaterNetwork' ? initialNets[1].job.provinceId : -1;
+    const computed = water.handle(ctx, first.job);
+    if (computed instanceof Promise) throw new Error('expected sync handler');
+    first.resolve(computed.result);
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    vi.advanceTimersByTime(0);
+    expect(link.inlandWater.added).toBe(1);
+
+    // Switch away before the 2 s flush timer expires, then return to bishop.
+    link.onRing?.(other);
+    const netCountBeforeReturn = f.sent.filter((s) => s.job.kind === 'genWaterNetwork').length;
+    uploads.length = 0;
+    link.onRing?.(bishop);
+    expect(uploads.length).toBe(1);
+    expect(link.inlandWater.added).toBe(1);
+    const resumedIds = f.sent
+      .filter((s) => s.job.kind === 'genWaterNetwork')
+      .slice(netCountBeforeReturn)
+      .map((s) => (s.job.kind === 'genWaterNetwork' ? s.job.provinceId : -1));
+    expect(resumedIds).not.toContain(doneProvince);
+    expect(resumedIds).toContain(pendingProvince);
+  });
+
+  it('retries a rejected overview band once, then completes, caches, and emits telemetry on recovery', async () => {
+    const errors: unknown[] = [];
+    const events: Array<{ name: string; data: Record<string, unknown> | undefined }> = [];
+    vi.spyOn(obs, 'error').mockImplementation((e) => {
+      errors.push(e);
+    });
+    vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      events.push({ name, data });
+    });
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const uploads: OverviewData[] = [];
+    link.onInit?.(init(2));
+    link.onRing?.(spec);
+    link.onPasses?.([sky(uploads)], spec);
+    expect(OVERVIEW_BAND_MAX_RETRIES).toBe(1);
+
+    const [b0, b1] = f.sent;
+    b0?.reject(new Error('transient worker crash'));
+    b1?.resolve(band(b1.job));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    const overviewJobs = f.sent.filter((s) => s.job.kind === 'genOverview');
+    expect(overviewJobs.length).toBe(3);
+    expect(overviewJobs[2]?.priority).toBe(OVERVIEW_PRIORITY);
+    expect(overviewJobs[2]?.job).toEqual(b0?.job);
+    expect(errors).toEqual([]);
+    expect(events).toEqual([]);
+
+    overviewJobs[2]?.resolve(band(overviewJobs[2].job));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(uploads.length).toBe(2);
+    expect(link.overviewCacheSize).toBe(1);
+    expect(f.sent.filter((s) => s.job.kind === 'genWaterNetwork').length).toBe(
+      INLAND_WATER_IN_FLIGHT,
+    );
+    expect(events.at(-1)).toMatchObject({
+      name: 'worldgen.overview',
+      data: { bands: 2, cached: false, retried: 1 },
+    });
+  });
+
+  it('stops after one failed retry, logs the error, completes telemetry, and skips caching incomplete overviews', async () => {
+    const errors: unknown[] = [];
+    const events: Array<{ name: string; data: Record<string, unknown> | undefined }> = [];
+    vi.spyOn(obs, 'error').mockImplementation((e) => {
+      errors.push(e);
+    });
+    vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      events.push({ name, data });
+    });
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const other = ringSpecFromName('amber-hollow', presets.small).spec;
+    link.onInit?.(init(2));
+    link.onRing?.(spec);
+    link.onPasses?.([sky()], spec);
+
+    f.sent[0]?.reject(new Error('fail 1'));
+    f.sent[1]?.resolve(band(f.sent[1].job));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    f.sent[2]?.reject(new Error('fail 2'));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+
+    expect(f.sent.filter((s) => s.job.kind === 'genOverview').length).toBe(3);
+    expect(errors.length).toBe(1);
+    expect(link.overviewCacheSize).toBe(0);
+    expect(events.at(-1)).toMatchObject({
+      name: 'worldgen.overview',
+      data: { bands: 1, failed: 1, cached: false, retried: 1 },
+    });
+    // Switching away and back retries fresh instead of replaying a partial overview.
+    link.onRing?.(other);
+    const beforeReturn = f.sent.filter((s) => s.job.kind === 'genOverview').length;
+    link.onRing?.(spec);
+    expect(f.sent.filter((s) => s.job.kind === 'genOverview').length).toBe(beforeReturn + 2);
+  });
+
+  it('does not retry stale rejections across A -> B -> A switches and cancels active retry jobs', async () => {
+    const errors: unknown[] = [];
+    vi.spyOn(obs, 'error').mockImplementation((e) => {
+      errors.push(e);
+    });
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const other = ringSpecFromName('amber-hollow', presets.small).spec;
+    link.onInit?.(init(1));
+    link.onRing?.(spec);
+    link.onPasses?.([sky()], spec);
+    const staleFirst = f.sent[0];
+    // Rapid A -> B -> A before staleFirst rejects.
+    link.onRing?.(other);
+    link.onRing?.(spec);
+    const currentJob = f.sent[2];
+    staleFirst?.reject(new Error('cancelled'));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(errors).toEqual([]);
+    expect(f.sent.length).toBe(3);
+
+    // Reject current job to schedule retry (id 3), then switch rings and assert id 3 is cancelled.
+    currentJob?.reject(new Error('transient'));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(f.sent.length).toBe(4);
+    link.onRing?.(other);
+    expect(f.cancelled).toContain(3);
   });
 
   it('does nothing without worldgen ports', () => {
