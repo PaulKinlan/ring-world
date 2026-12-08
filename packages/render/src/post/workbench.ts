@@ -11,13 +11,12 @@ import {
   gpuPassMetric,
   LIGHT_BLOCK_FLOATS,
   OBS_ENDPOINT,
-  type ObsRecord,
   type Quality,
   type Rgb,
   type RingSpec,
   writeFrameUniforms,
 } from '@arcward/core';
-import { initObs, obs, startHub } from '@arcward/obs';
+import { Hist, type HistSummary, initObs, obs, startHub } from '@arcward/obs';
 import { createGpu } from '../device/device.ts';
 import { GpuTimer } from '../device/gpu-timer.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
@@ -444,7 +443,29 @@ export async function mountPostWorkbench(): Promise<void> {
   };
 
   initObs({ thread: 'main', dev: true });
-  const latestHists = new Map<string, ObsRecord & { k: 'hist' }>();
+  const latestHists = new Map<string, HistSummary>();
+  const windowHists = new Map<string, Hist>();
+  // Mirror per-sample additions before the recorder's 1 s flush resets obs histograms so
+  // multi-second benchmark windows preserve full sample counts and tail spikes.
+  const trackHist = (name: string): void => {
+    const src = obs.hist(name);
+    const dst = new Hist(name);
+    const origAdd = src.add.bind(src);
+    src.add = (ms: number) => {
+      origAdd(ms);
+      dst.add(ms);
+    };
+    windowHists.set(name, dst);
+  };
+  trackHist(gpuPassMetric('scene'));
+  trackHist(gpuPassMetric('post'));
+  const snapshotHists = (): Record<string, HistSummary> => {
+    const merged: Record<string, HistSummary> = Object.fromEntries(latestHists);
+    for (const [name, hist] of windowHists) {
+      if (hist.count > 0) merged[name] = hist.summary();
+    }
+    return merged;
+  };
   const hub = startHub({
     endpoint: OBS_ENDPOINT,
     ctx: {
@@ -486,7 +507,7 @@ export async function mountPostWorkbench(): Promise<void> {
         yaw: state.yaw,
         exposure: state.exposure,
         errors: state.errors.slice(),
-        hists: Object.fromEntries(latestHists),
+        hists: snapshotHists(),
         trace: state.trace.slice(),
       };
     },
@@ -678,18 +699,21 @@ export async function mountPostWorkbench(): Promise<void> {
       applyDials();
     },
   );
+  const applyGradeState = (id: GradePresetId) => {
+    state.gradeId = id;
+    const g = GRADE_PRESETS[id];
+    state.saturation = g.saturation;
+    state.vignette = g.vignette;
+    state.lift = 0;
+    state.gamma = 1;
+    state.gain = 1;
+  };
   const refreshGrades = bindButtons(
     'grades',
     Object.values(GRADE_PRESETS),
     () => state.gradeId,
     (id) => {
-      state.gradeId = id as GradePresetId;
-      const g = GRADE_PRESETS[state.gradeId];
-      state.saturation = g.saturation;
-      state.vignette = g.vignette;
-      state.lift = 0;
-      state.gamma = 1;
-      state.gain = 1;
+      applyGradeState(id as GradePresetId);
       applyDials();
       syncSliders();
     },
@@ -1057,12 +1081,13 @@ export async function mountPostWorkbench(): Promise<void> {
         yaw: state.yaw,
         exposure: state.exposure,
         errors: state.errors.slice(),
-        hists: Object.fromEntries(latestHists),
+        hists: snapshotHists(),
         trace: state.trace.slice(),
       };
     },
     clearHists() {
       latestHists.clear();
+      for (const hist of windowHists.values()) hist.reset();
     },
     setScene(opts: Record<string, unknown>) {
       if (typeof opts.scene === 'string') {
@@ -1077,10 +1102,11 @@ export async function mountPostWorkbench(): Promise<void> {
         postPass.setRing(buildRing());
         refreshStars();
       }
-      if (typeof opts.grade === 'string') {
-        state.gradeId = opts.grade as GradePresetId;
+      if (typeof opts.grade === 'string' && opts.grade in GRADE_PRESETS) {
+        applyGradeState(opts.grade as GradePresetId);
         refreshGrades();
       }
+      if (typeof opts.still === 'boolean') state.still = opts.still;
       if (opts.mode === 'post' || opts.mode === 'm1-fallback') {
         state.mode = opts.mode;
         refreshModes();

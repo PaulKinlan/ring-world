@@ -230,6 +230,16 @@ function grainHashCpu(x: number, y: number): number {
   return v - Math.floor(v);
 }
 
+function linearToSrgbChannel(c: number): number {
+  const x = clamp(c, 0, 1);
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
+}
+
+function srgbToLinearChannel(c: number): number {
+  const x = clamp(c, 0, 1);
+  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+}
+
 /** Direct transcription of `fsFinal` from `demos/proof-of-look/src/wgsl-passes.js` (lines 1002–1018). */
 export function demoPostReference(opts: {
   readonly hdr: Rgb;
@@ -346,9 +356,15 @@ export function evaluateTonemapCpu(opts: {
     const fy = opts.fragPos?.[1] ?? 0;
     const seed = opts.grainSeed ?? 0;
     const n = (grainHashCpu(fx + seed, fy + seed) - 0.5) * grainAmp;
-    r += n;
-    g += n;
-    b += n;
+    if (opts.gammaEncode !== false) {
+      r += n;
+      g += n;
+      b += n;
+    } else {
+      r = srgbToLinearChannel(linearToSrgbChannel(r) + n);
+      g = srgbToLinearChannel(linearToSrgbChannel(g) + n);
+      b = srgbToLinearChannel(linearToSrgbChannel(b) + n);
+    }
   }
 
   return [clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1)];

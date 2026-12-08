@@ -1,6 +1,8 @@
 // 6-level threshold-free, energy-conserving dual-filter compute bloom pyramid with level-0 Karis
 // firefly suppression (docs/tasks/render-post.md). All downsample and upsample dispatches can be
 // encoded inside one shared `GPUComputePassEncoder` via `prepare()` + `encodeIntoPass()`.
+import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+import { composeWgsl } from '../wgsl/compose.ts';
 import bloomWgsl from './bloom.wgsl?raw';
 import { luminanceRec709 } from './exposure.ts';
 
@@ -13,6 +15,34 @@ const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
 const BLOOM_WG_SIZE = 8;
 const BLOOM_PARAMS_FLOATS = 8;
 const BLOOM_PARAMS_BYTES = BLOOM_PARAMS_FLOATS * 4; // 32
+const INDIRECT_STRIDE_BYTES = 12; // 3 * u32 per mip level
+const GATE_BASE_BYTES = BLOOM_LEVELS * 16; // array<vec4<u32>, 6>
+const GATE_INDIRECT_BYTES = BLOOM_LEVELS * INDIRECT_STRIDE_BYTES;
+
+const BLOOM_GATE_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  /* wgsl */ `
+struct BloomGateBase {
+  levels: array<vec4<u32>, ${BLOOM_LEVELS}>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> baseWg: BloomGateBase;
+@group(0) @binding(2) var<storage, read_write> indirect: array<u32, ${BLOOM_LEVELS * 3}>;
+
+@compute @workgroup_size(1)
+fn csGateBloom() {
+  let enabled = frame.artDials.z > 0.0;
+  for (var i = 0u; i < ${BLOOM_LEVELS}u; i++) {
+    let wg = baseWg.levels[i];
+    let o = i * 3u;
+    indirect[o] = select(0u, wg.x, enabled);
+    indirect[o + 1u] = select(0u, wg.y, enabled);
+    indirect[o + 2u] = select(0u, wg.z, enabled);
+  }
+}
+`,
+);
 const MAX_FP16 = 65504;
 const BASE_WEIGHTS = [4, 1, 1, 1, 1] as const;
 
@@ -119,6 +149,11 @@ export class BloomPyramid {
   readonly #downFirstPipeline: GPUComputePipeline;
   readonly #downPipeline: GPUComputePipeline;
   readonly #upPipeline: GPUComputePipeline;
+  readonly #gateLayout: GPUBindGroupLayout;
+  readonly #gatePipeline: GPUComputePipeline;
+  readonly #gateBaseBuf: GPUBuffer;
+  readonly #indirectBuf: GPUBuffer;
+  readonly #gateBaseScratch = new Uint32Array(BLOOM_LEVELS * 4);
   readonly #passDesc: GPUComputePassDescriptor = { label: 'post.bloom' };
   readonly #scratch = new Float32Array(BLOOM_PARAMS_FLOATS);
   #slots: MipSlot[] = [];
@@ -126,12 +161,14 @@ export class BloomPyramid {
   #sourceHeight = 0;
   #level0DownBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   #level0DownBindGroup: GPUBindGroup | null = null;
+  #gateBindGroups = new WeakMap<GPUBuffer, GPUBindGroup>();
+  #activeGateBindGroup: GPUBindGroup | null = null;
   #lastFirefly = -1;
   #lastRadius = -1;
 
   constructor(device: GPUDevice, levels: number = BLOOM_LEVELS) {
     this.#device = device;
-    this.#levels = levels;
+    this.#levels = Math.min(Math.max(1, levels), BLOOM_LEVELS);
     this.#sampler = device.createSampler({
       label: 'post.bloom.linear',
       magFilter: 'linear',
@@ -183,6 +220,33 @@ export class BloomPyramid {
       label: 'post.bloom.up',
       layout: upPipeLayout,
       compute: { module, entryPoint: 'csUp' },
+    });
+    this.#gateBaseBuf = device.createBuffer({
+      label: 'post.bloom.gate.base',
+      size: GATE_BASE_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#indirectBuf = device.createBuffer({
+      label: 'post.bloom.gate.indirect',
+      size: GATE_INDIRECT_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+    });
+    this.#gateLayout = device.createBindGroupLayout({
+      label: 'post.bloom.gate',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const gateModule = device.createShaderModule({
+      label: 'post.bloom.gate',
+      code: BLOOM_GATE_WGSL,
+    });
+    this.#gatePipeline = device.createComputePipeline({
+      label: 'post.bloom.gate',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#gateLayout] }),
+      compute: { module: gateModule, entryPoint: 'csGateBloom' },
     });
   }
 
@@ -307,6 +371,15 @@ export class BloomPyramid {
       });
     }
     this.#slots = slots;
+    this.#gateBaseScratch.fill(0);
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i] as MipSlot;
+      const o = i * 4;
+      this.#gateBaseScratch[o] = slot.wgX;
+      this.#gateBaseScratch[o + 1] = slot.wgY;
+      this.#gateBaseScratch[o + 2] = 1;
+    }
+    this.#device.queue.writeBuffer(this.#gateBaseBuf, 0, this.#gateBaseScratch);
     this.#lastFirefly = -1;
     this.#lastRadius = -1;
     return true;
@@ -365,6 +438,7 @@ export class BloomPyramid {
     height: number,
     fireflyStrength: number = DEFAULT_FIREFLY_STRENGTH,
     radius: number = DEFAULT_BLOOM_RADIUS,
+    gateFrameUniforms: GPUBuffer | null = null,
   ): GPUTextureView {
     this.ensure(width, height);
     this.#uploadStepUniforms(Math.max(0, fireflyStrength), Math.max(0.25, radius));
@@ -384,6 +458,24 @@ export class BloomPyramid {
       this.#level0DownBindGroups.set(sourceView, bg);
     }
     this.#level0DownBindGroup = bg;
+    if (gateFrameUniforms) {
+      let gateBg = this.#gateBindGroups.get(gateFrameUniforms);
+      if (!gateBg) {
+        gateBg = this.#device.createBindGroup({
+          label: 'post.bloom.gate',
+          layout: this.#gateLayout,
+          entries: [
+            { binding: 0, resource: { buffer: gateFrameUniforms } },
+            { binding: 1, resource: { buffer: this.#gateBaseBuf } },
+            { binding: 2, resource: { buffer: this.#indirectBuf } },
+          ],
+        });
+        this.#gateBindGroups.set(gateFrameUniforms, gateBg);
+      }
+      this.#activeGateBindGroup = gateBg;
+    } else {
+      this.#activeGateBindGroup = null;
+    }
     return level0.upView ?? level0.downView;
   }
 
@@ -391,22 +483,41 @@ export class BloomPyramid {
   encodeIntoPass(pass: GPUComputePassEncoder): void {
     const level0 = this.#slots[0];
     if (!level0 || !this.#level0DownBindGroup) return;
+    const gateBg = this.#activeGateBindGroup;
+    if (gateBg) {
+      // Zero all pyramid workgroup counts on the GPU whenever frame.artDials.z <= 0.
+      pass.setPipeline(this.#gatePipeline);
+      pass.setBindGroup(0, gateBg);
+      pass.dispatchWorkgroups(1);
+    }
     pass.setPipeline(this.#downFirstPipeline);
     pass.setBindGroup(0, this.#level0DownBindGroup);
-    pass.dispatchWorkgroups(level0.wgX, level0.wgY, 1);
+    if (gateBg) {
+      pass.dispatchWorkgroupsIndirect(this.#indirectBuf, 0);
+    } else {
+      pass.dispatchWorkgroups(level0.wgX, level0.wgY, 1);
+    }
 
     if (this.#slots.length > 1) {
       pass.setPipeline(this.#downPipeline);
       for (let i = 1; i < this.#slots.length; i++) {
         const slot = this.#slots[i] as MipSlot;
         pass.setBindGroup(0, slot.downBindGroup);
-        pass.dispatchWorkgroups(slot.wgX, slot.wgY, 1);
+        if (gateBg) {
+          pass.dispatchWorkgroupsIndirect(this.#indirectBuf, i * INDIRECT_STRIDE_BYTES);
+        } else {
+          pass.dispatchWorkgroups(slot.wgX, slot.wgY, 1);
+        }
       }
       pass.setPipeline(this.#upPipeline);
       for (let i = this.#slots.length - 2; i >= 0; i--) {
         const slot = this.#slots[i] as MipSlot;
         pass.setBindGroup(0, slot.upBindGroup);
-        pass.dispatchWorkgroups(slot.wgX, slot.wgY, 1);
+        if (gateBg) {
+          pass.dispatchWorkgroupsIndirect(this.#indirectBuf, i * INDIRECT_STRIDE_BYTES);
+        } else {
+          pass.dispatchWorkgroups(slot.wgX, slot.wgY, 1);
+        }
       }
     }
   }
@@ -441,5 +552,9 @@ export class BloomPyramid {
 
   destroy(): void {
     this.#releaseSlots();
+    this.#gateBaseBuf.destroy();
+    this.#indirectBuf.destroy();
+    this.#gateBindGroups = new WeakMap();
+    this.#activeGateBindGroup = null;
   }
 }

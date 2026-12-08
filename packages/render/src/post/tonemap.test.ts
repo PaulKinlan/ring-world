@@ -194,6 +194,26 @@ describe('star-class white balance and art dials', () => {
     expect(noVignette[0]).toBeGreaterThan(base[0]);
   });
 
+  it('applies dithering grain in sRGB display space on -srgb targets (gammaEncode=false)', () => {
+    let maxSrgbCode = 0;
+    for (let x = 0; x < 64; x++) {
+      const lin = evaluateTonemapCpu({
+        hdr: [0, 0, 0],
+        bloom: [0, 0, 0],
+        exposure: 1,
+        dials: DEFAULT_POST_DIALS,
+        uv: [0.5, 0.5],
+        fragPos: [x + 0.5, x * 3 + 0.5],
+        gammaEncode: false,
+      })[0];
+      const enc = lin <= 0.0031308 ? lin * 12.92 : 1.055 * lin ** (1 / 2.4) - 0.055;
+      if (enc * 255 > maxSrgbCode) maxSrgbCode = enc * 255;
+    }
+    // Default grain is 1.5 / 255 centered around 0 -> peak +0.75 code values even at black.
+    expect(maxSrgbCode).toBeGreaterThan(0.5);
+    expect(maxSrgbCode).toBeLessThanOrEqual(0.7501);
+  });
+
   it('packs TonemapParams into 32 aligned floats and provides named grade presets', () => {
     expect(Object.keys(GRADE_PRESETS)).toEqual(
       expect.arrayContaining([

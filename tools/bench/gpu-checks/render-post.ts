@@ -165,6 +165,7 @@ try {
               scene: sc,
               mode: m,
               quality: 'high',
+              still: true,
               autoExposure: sc !== 'hdr-ramp',
               manualExposure: 1.0,
               resetExposure: true,
@@ -200,6 +201,7 @@ try {
             scene: 'first-light',
             mode: m,
             quality: q,
+            still: false,
             autoExposure: true,
             bloom: 1.0,
             grain: 1.0,
@@ -254,6 +256,9 @@ try {
   log(`- Errors reported: ${swept.errors.length ? swept.errors.join('; ') : 'none'}`);
   log('');
   console.log(out.join('\n'));
+  if (swept.errors.length > 0) {
+    process.exitCode = 1;
+  }
 } finally {
   await browser.close();
   await server.close();

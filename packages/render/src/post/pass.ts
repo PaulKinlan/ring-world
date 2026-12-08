@@ -395,6 +395,7 @@ export class PostPass implements FrameHookPass {
           opts.sourceHeight,
           this.#fireflyStrength,
           this.#bloomRadius,
+          opts.artDials === undefined ? opts.frameUniforms : null,
         )
       : opts.sourceView;
 

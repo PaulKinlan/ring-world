@@ -71,6 +71,20 @@ fn grainHash(p: vec2<f32>) -> f32 {
   return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 
+fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x * 12.92;
+  let hi = 1.055 * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055;
+  return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
+fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x / 12.92;
+  let hi = pow((x + 0.055) / 1.055, vec3<f32>(2.4));
+  return select(hi, lo, x <= vec3<f32>(0.04045));
+}
+
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let useFrameArt = params.gainPad.w > 0.5;
@@ -118,7 +132,13 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
 
   let grainAmp = params.liftGrain.w * frameGrainDial;
   if (grainAmp > 0.0) {
-    c += (grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp;
+    let n = (grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp;
+    if (GAMMA_ENCODE) {
+      c = clamp(c + n, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else {
+      // Apply dithering grain in sRGB code-value space before hardware sRGB store encoding.
+      c = srgbToLinear(clamp(linearToSrgb(c) + n, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
   }
 
   return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
