@@ -13,8 +13,10 @@ On macOS, `pnpm bench --gpu-check <task-id>` previously flipped `headless = fals
 - `tools/bench/src/args.ts`:
   - Added optional `platform: string = process.platform` parameter to `parseBenchArgs`.
   - Kept `headless: true` by default for `--gpu-check` when `platform === 'darwin'` (unless `--headed` is explicitly passed), while preserving the `headless: false` default on Linux/Windows where headless SwiftShader falls back to software rendering.
-- `tools/bench/src/args.test.ts`:
-  - Updated `--gpu-check` default tests across both `darwin` (headless by default, `--headed` override) and `linux` (headed by default, `--headless` override).
+- `tools/bench/src/runner.ts` & `tools/bench/gpu-checks/{render-core,render-sky,render-terrain,render-atmosphere,walking-skeleton}.ts`:
+  - Forward `--headless` / `--headed` to standalone GPU-check scripts (`standaloneScriptArgs`), share `resolveGpuScriptHeadless` + `standaloneBrowserLaunchOptions` across all 5 scripts so `render-core`, `render-sky`, etc. also use headless Metal Chrome for Testing on `darwin` instead of opening foreground windows.
+- `tools/bench/src/args.test.ts` & `tools/bench/src/runner.test.ts`:
+  - Updated `--gpu-check` default tests across both `darwin` (headless by default, `--headed` override) and `linux` (headed by default, `--headless` override), plus standalone script forwarding tests.
 
 ## Verification
 
