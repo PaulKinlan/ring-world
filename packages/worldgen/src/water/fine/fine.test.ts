@@ -947,7 +947,7 @@ describe('budget', () => {
   }, 60_000);
 
   // Measure cold and warm L12 tile generation on orbital, tuned and great (issue #340 / PR #452).
-  it('bounds cold and warm L12 tile generation with O(1) fine-grid lookup', () => {
+  it('bounds cold and warm L12 tile generation with O(1) fine-grid lookup', async () => {
     for (const preset of LARGE_PRESETS) {
       const ctx = getCtx(preset);
       // Warm depth-0 province network (budgeted separately under waterNetworkMs) then clear fine caches.
@@ -963,10 +963,12 @@ describe('budget', () => {
       const coldTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
       const coldMs = performance.now() - tCold0;
 
-      // Best of 5 warm runs so a single GC pause on shared 2-core CI runners does not flake.
+      // One untimed warm pass settles V8 JIT/GC from cold sub-lattice allocation, then sample
+      // across brief macrotask yields so one CI runner preemption stall never hits every run.
+      let warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
       let warmMs = Number.POSITIVE_INFINITY;
-      let warmTile = coldTile;
-      for (let r = 0; r < 5; r++) {
+      for (let r = 0; r < 6; r++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
         const tWarm0 = performance.now();
         warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
         const dt = performance.now() - tWarm0;
