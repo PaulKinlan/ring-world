@@ -21,7 +21,7 @@ gzipped; both tools read `.json.gz` directly.
 
 | Preset | Records | Size for 10 s |
 | --- | --- | --- |
-| `all` (default) | Everything below, plus screenshots (headed only), audio, input and style invalidation | Largest |
+| `all` (default) | Everything below (detailed memory dumps every 2 s), plus screenshots (headed only), audio, input and style invalidation | Largest |
 | `gpu` | GPU process, Dawn, command queues, ANGLE, shader compiles, compositor (`cc`, `viz`) | Large |
 | `cpu` | High-resolution V8 sampling, compiles, GC, thread scheduling, IPC, workers | Large |
 | `memory` | Detailed memory dumps every 2 s (V8 heaps, GPU memory, Blink partitions), GC | Medium |

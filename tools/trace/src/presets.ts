@@ -140,7 +140,7 @@ export const PRESETS: Record<PresetName, Preset> = {
     name: 'all',
     about: 'Everything above, plus screenshots, audio, input and invalidation tracking. Large.',
     categories: union(DEVTOOLS, CPU, GPU, MEMORY, STARTUP, EXTRA),
-    memoryDumps: { mode: 'light', ms: 2000 },
+    memoryDumps: { mode: 'detailed', ms: 2000 },
     bufferKb: 500_000,
   },
 };

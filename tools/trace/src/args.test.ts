@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ArgError, DEFAULT_OUT, parseArgs, slugFor, targetUrl } from './args.ts';
-import { launchOptions, tracingParams } from './record.ts';
+import { launchOptions, traceFileName, tracingParams } from './record.ts';
 
 describe('targets', () => {
   const base = 'http://localhost:5173';
@@ -88,5 +88,16 @@ describe('launch and tracing parameters', () => {
     expect(p.transferMode).toBe('ReturnAsStream');
     expect(p.traceConfig.memoryDumpConfig).toBeDefined();
     expect(p.traceConfig.includedCategories.length).toBeGreaterThan(40);
+  });
+});
+
+describe('file names', () => {
+  it('differ for runs in the same second and include the host', () => {
+    const a = parseArgs(['https://preview.test/r/x'], {});
+    const now = new Date('2026-12-08T01:00:00Z');
+    const n1 = traceFileName(a, 'json.gz', now);
+    const n2 = traceFileName(a, 'json.gz', now);
+    expect(n1).not.toBe(n2);
+    expect(n1).toMatch(/^2026-12-08T010000-preview\.test-r-x-all-[0-9a-f]{6}\.json\.gz$/);
   });
 });

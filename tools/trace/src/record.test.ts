@@ -15,6 +15,8 @@ let base = '';
 beforeAll(async () => {
   server = createServer(async (req, res) => {
     const path = (req.url ?? '/').split('?')[0] ?? '/';
+    // Never answers, so the load event never fires.
+    if (path === '/hang') return;
     const file = join(FIXTURE, path === '/' ? 'index.html' : path);
     try {
       const body = await readFile(file);
@@ -86,5 +88,27 @@ describe('recordTrace (headless Chromium)', () => {
       `trace: ${(r.bytes / 1e6).toFixed(1)} MB, ${ev.length} events, ${gpuEvents.length} in the GPU process; processes ${kinds.join(', ')}`,
     );
     expect(gpuEvents.length).toBeGreaterThan(0);
+  }, 90_000);
+
+  it('saves the trace when the page never finishes loading', async () => {
+    const args = parseArgs(
+      [
+        `${base}/hang`,
+        '--headless',
+        '--seconds',
+        '1',
+        '--preset',
+        'light',
+        '--out',
+        join(tmpdir(), 'arcward-trace-test'),
+      ],
+      process.env,
+    );
+    const r = await recordTrace(args, { navTimeoutMs: 1500 });
+    expect(r.navError).toMatch(/Timeout/i);
+    const json = JSON.parse(gunzipSync(await readFile(r.file)).toString('utf8')) as {
+      traceEvents: unknown[];
+    };
+    expect(json.traceEvents.length).toBeGreaterThan(100);
   }, 90_000);
 });

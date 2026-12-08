@@ -1,6 +1,8 @@
 // Launches Chrome, starts a browser-wide trace before the page exists (so tab start-up,
 // worker start, shader compiles and GPU process work are all in it), loads the target,
 // waits, and streams the trace to a file.
+
+import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -35,6 +37,8 @@ export interface TraceResult {
   bytes: number;
   recordedS: number;
   categories: number;
+  /** Set when the page failed to load; the trace up to that point is still saved. */
+  navError?: string;
 }
 
 export function launchOptions(args: TraceArgs): LaunchOptions {
@@ -75,6 +79,16 @@ function stamp(d: Date): string {
   return d.toISOString().replace(/[:]/g, '').replace(/\..+/, '');
 }
 
+/** Time, host, path and preset, plus a random suffix so parallel runs never share a file. */
+export function traceFileName(args: TraceArgs, ext: string, now = new Date()): string {
+  let host = 'local';
+  try {
+    host = new URL(args.url).hostname.replace(/[^a-zA-Z0-9.-]+/g, '-') || 'file';
+  } catch {}
+  const rand = randomBytes(3).toString('hex');
+  return `${stamp(now)}-${host}-${args.slug}-${args.preset}-${rand}.${ext}`;
+}
+
 async function readStream(cdp: CDPSession, handle: string): Promise<Readable> {
   async function* chunks() {
     for (;;) {
@@ -90,6 +104,8 @@ async function readStream(cdp: CDPSession, handle: string): Promise<Readable> {
 
 export interface RecordHooks {
   log?: (line: string) => void;
+  /** How long to wait for the load event. Default 60 s. */
+  navTimeoutMs?: number;
 }
 
 export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Promise<TraceResult> {
@@ -98,7 +114,7 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
   const categories = withCategories(preset.categories, args.categories);
   await mkdir(args.out, { recursive: true });
   const ext = args.format === 'json' ? 'json.gz' : 'pftrace';
-  const file = resolve(join(args.out, `${stamp(new Date())}-${args.slug}-${args.preset}.${ext}`));
+  const file = resolve(join(args.out, traceFileName(args, ext)));
 
   let browser: Browser | undefined;
   try {
@@ -115,20 +131,29 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
     const context = await browser.newContext({ viewport: null });
     const page = await context.newPage();
     page.on('pageerror', (e) => log(`page error: ${e.message}`));
-    await page.goto(args.url, { waitUntil: 'load', timeout: 60_000 });
-    log(`loaded; recording ${args.seconds} s`);
-    await page.waitForTimeout(args.seconds * 1000);
+    let navError: string | undefined;
+    try {
+      await page.goto(args.url, { waitUntil: 'load', timeout: hooks.navTimeoutMs ?? 60_000 });
+      log(`loaded; recording ${args.seconds} s`);
+      await page.waitForTimeout(args.seconds * 1000);
+    } catch (e) {
+      // A page that never loads is exactly what a trace should explain: keep it.
+      navError = e instanceof Error ? e.message.split('\n')[0] : String(e);
+      log(`navigation failed (${navError}); saving the trace so far`);
+    }
 
     await cdp.send('Tracing.end');
     const done = await complete;
     const recordedS = (performance.now() - t0) / 1000;
     if (!done.stream) throw new Error('Chrome returned no trace stream');
     const src = await readStream(cdp, done.stream);
-    const sink = createWriteStream(file);
+    const sink = createWriteStream(file, { flags: 'wx' });
     if (args.format === 'json') await pipeline(src, createGzip(), sink);
     else await pipeline(src, sink);
     const { size } = await stat(file);
-    return { file, bytes: size, recordedS, categories: categories.length };
+    const result: TraceResult = { file, bytes: size, recordedS, categories: categories.length };
+    if (navError) result.navError = navError;
+    return result;
   } finally {
     await browser?.close();
   }
@@ -137,6 +162,7 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
 export function howToOpen(r: TraceResult, format: 'json' | 'proto'): string {
   const mb = (r.bytes / 1e6).toFixed(1);
   const lines = [
+    ...(r.navError ? [`page did not finish loading: ${r.navError}`] : []),
     `wrote ${r.file} (${mb} MB, ${r.recordedS.toFixed(1)} s, ${r.categories} categories)`,
     'Perfetto: open https://ui.perfetto.dev and drag the file in (it stays in your browser).',
   ];

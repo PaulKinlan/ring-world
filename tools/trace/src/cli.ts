@@ -6,6 +6,7 @@ try {
   const args = parseArgs(process.argv.slice(2), process.env);
   const result = await recordTrace(args, { log: (l) => console.error(`trace: ${l}`) });
   console.log(howToOpen(result, args.format));
+  if (result.navError) process.exit(1);
 } catch (e) {
   if (e instanceof ArgError) {
     console.error(e.message);
