@@ -39,6 +39,9 @@ on in the deployed page behind a flag. What is left here:
 ## Definition of done
 
 Plan section 1 acceptance list all checked, with evidence; Paul has the links.
+The arch in the sky shows the real overview map for every preset: the worldgen worker's
+`overview` result (job `genOverview`) reaches the sky pass through `apps/web` (moved here
+from `worldgen-overview`, 2026-12-08).
 
 ## Out of scope
 
