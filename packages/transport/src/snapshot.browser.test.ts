@@ -60,6 +60,20 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
     expect(r.sequence()).toBe(2);
   });
 
+  it('ignores copies in shared mode and copies of the wrong size', () => {
+    const sab = globalThis.crossOriginIsolated ? new SharedArrayBuffer(64) : null;
+    const r = new SnapshotReader(sab, { name: 'view', bytes: 64 });
+    const copy = new ArrayBuffer(64);
+    new Uint8Array(copy).fill(1);
+    r.receive({ v: 1, type: 'snapshot', name: 'view', buffer: copy });
+    expect(new Uint8Array(r.views.buffer)[10]).toBe(sab ? 0 : 1);
+    const before = r.received;
+    expect(r.receive({ v: 1, type: 'snapshot', name: 'view', buffer: new ArrayBuffer(32) })).toBe(
+      !!sab,
+    );
+    expect(r.received).toBe(before);
+  });
+
   it('never shows a torn write under a writer running flat out in a worker', async () => {
     const { shared, buffer } = createSnapshotBuffer(STRESS_BYTES);
     const worker = new Worker(new URL('./test-workers/writer.worker.ts', import.meta.url), {

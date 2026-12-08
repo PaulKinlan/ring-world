@@ -130,8 +130,19 @@ export class SnapshotReader {
   /** Takes a copy message meant for this snapshot. Returns false if it was for another one. */
   receive(msg: SnapshotCopy): boolean {
     if (msg.name !== this.#name) return false;
-    const n = Math.min(msg.buffer.byteLength, this.#bytes.byteLength);
-    this.#bytes.set(new Uint8Array(msg.buffer, 0, n));
+    if (import.meta.env.DEV && msg.v !== PROTOCOL_VERSION) {
+      console.error('[transport] snapshot copy without v: 1', msg);
+      return false;
+    }
+    // Shared mode: the owner writes the buffer directly; a copy here would make this
+    // reader a second writer (see the one-writer rule).
+    if (this.shared) return true;
+    // A copy of another size is not this layout; taking part of it would mix two snapshots.
+    if (!(msg.buffer instanceof ArrayBuffer) || msg.buffer.byteLength !== this.#bytes.byteLength) {
+      if (import.meta.env.DEV) console.error('[transport] snapshot copy of the wrong size', msg);
+      return false;
+    }
+    this.#bytes.set(new Uint8Array(msg.buffer));
     this.#received++;
     return true;
   }

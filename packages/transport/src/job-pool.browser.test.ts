@@ -77,4 +77,19 @@ describe('JobPool', () => {
     expect((await pool.submit({ n: 4 }, 0).result).doubled).toBe(8);
     expect(pool.stats()).toMatchObject({ failed: 1, done: 1 });
   });
+
+  it('rejects a job that cannot be sent and frees its slot', async () => {
+    const pool = new JobPool<SpinJob, SpinResult>(jobPorts(1), { maxInFlightPerWorker: 1 });
+    const bad = pool.submit({ n: 1, fn: () => 1 } as SpinJob, 0);
+    await expect(bad.result).rejects.toThrow();
+    expect((await pool.submit({ n: 2 }, 0).result).doubled).toBe(4);
+    expect(pool.stats()).toMatchObject({ inFlight: 0, failed: 1, done: 1 });
+  });
+
+  it('rejects submissions after close', async () => {
+    const pool = new JobPool<SpinJob, SpinResult>(jobPorts(1), { maxInFlightPerWorker: 1 });
+    pool.close();
+    await expect(pool.submit({ n: 1 }, 0).result).rejects.toThrow(/closed/);
+    expect(pool.stats()).toMatchObject({ queued: 0, inFlight: 0 });
+  });
 });

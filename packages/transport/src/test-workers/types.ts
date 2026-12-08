@@ -5,7 +5,8 @@ export type ToEcho =
   | { v: 1; type: 'never' }
   | { v: 1; type: 'ping'; n: number }
   | { v: 1; type: 'echoBuffer'; buffer: ArrayBuffer }
-  | { v: 1; type: 'slowAdd'; a: number; b: number; ms: number };
+  | { v: 1; type: 'slowAdd'; a: number; b: number; ms: number }
+  | { v: 1; type: 'uncloneable' };
 
 export type FromEcho = { v: 1; type: 'pong'; n: number };
 

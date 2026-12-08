@@ -99,4 +99,34 @@ describe('Channel', () => {
     ch.close();
     await expect(p).rejects.toThrow(/closed/);
   });
+
+  it('reports a reply that cannot be cloned as a remote error', async () => {
+    const ch = echo();
+    await expect(ch.request({ v: 1, type: 'uncloneable' })).rejects.toBeInstanceOf(RemoteError);
+  });
+
+  it('settles the request when sending throws', async () => {
+    const ch = echo();
+    const buffer = new ArrayBuffer(8);
+    await expect(
+      ch.request({ v: 1, type: 'echoBuffer', buffer }, [buffer, buffer]),
+    ).rejects.toThrow();
+    expect(ch.pending).toBe(0);
+  });
+
+  it('still reaches every listener when one unsubscribes during dispatch', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const ch = new Channel<{ v: 1; type: 'a' }, { v: 1; type: 'a' }>(port1);
+    const seen: string[] = [];
+    const off = ch.on('a', () => {
+      seen.push('first');
+      off();
+    });
+    ch.on('a', () => seen.push('second'));
+    port2.postMessage({ v: 1, type: 'a' });
+    port2.postMessage({ v: 1, type: 'a' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(seen).toEqual(['first', 'second', 'second']);
+    ch.close();
+  });
 });
