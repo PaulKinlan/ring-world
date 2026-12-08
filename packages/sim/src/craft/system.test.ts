@@ -1,0 +1,306 @@
+import { deltaPosS, INPUT_BUTTONS } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it, vi } from 'vitest';
+import { startPath } from '../core/path.ts';
+import { stepWorld } from '../core/sim.ts';
+import { discoverSystems } from '../core/systems.ts';
+import { input } from '../core/test-fixtures.ts';
+import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
+import { getPlayerState, setPlayerGround } from '../player/system.ts';
+import {
+  dismountCraft,
+  getCraftState,
+  isCraftMounted,
+  mountCraft,
+  setCraftGround,
+  setCraftTier,
+} from './state.ts';
+import { system as craftSystem } from './system.ts';
+import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
+import { CRAFT_FLAG } from './types.ts';
+
+describe('craft system — discovery, flag gating, suit boost, mode/path precedence, lifecycle', () => {
+  it('is auto-discovered at order 120 (after player, before survey) and completely inert without ?flags=craft', () => {
+    const systems = discoverSystems();
+    const names = systems.map((s) => s.name);
+    expect(names).toContain('craft');
+    expect(names.filter((n) => n === 'craft')).toHaveLength(1);
+    expect(craftSystem.order).toBe(120);
+    expect(names.indexOf('player')).toBeLessThan(names.indexOf('craft'));
+    expect(names.indexOf('craft')).toBeLessThan(names.indexOf('survey'));
+
+    const { spec } = ringSpecFromName('craft-inert', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+
+    // Compare worlds with and without craftSystem when ?flags=craft is absent: bit-identical.
+    const wWith = createWorld();
+    const wWithout = createWorld();
+    setRing(wWith, spec, { ts0: 5, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setRing(wWithout, spec, { ts0: 5, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(wWith, ground);
+    setPlayerGround(wWithout, ground);
+
+    const systemsWithout = systems.filter((s) => s.name !== 'craft');
+    const c1 = { x: 0, y: 0 };
+    const c2 = { x: 0, y: 0 };
+    for (let t = 0; t < 30; t++) {
+      const inp = input({ moveY: 1, buttons: t === 5 ? INPUT_BUTTONS.jump : 0 });
+      stepWorld(wWith, systems, inp, c1);
+      stepWorld(wWithout, systemsWithout, inp, c2);
+    }
+    expect(wWith.view.pos).toEqual(wWithout.view.pos);
+    expect(getCraftState(wWith)).toBeNull();
+    expect(isCraftMounted(wWith)).toBe(false);
+  });
+
+  it('augments mid-air suit dash on second jump without touching walk, sprint, or grounded jumps', () => {
+    const { spec } = ringSpecFromName('craft-suit', presets.small);
+    const C = spec.circumferenceM;
+    const ground = createFlatGround(C, 0);
+    const systems = discoverSystems();
+
+    // Baseline walking & single grounded jump without craft flag.
+    const baseline = createWorld();
+    setRing(baseline, spec, { ts0: 5, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(baseline, ground);
+
+    // World with ?flags=craft and tier === 'suit'.
+    const suited = createWorld([CRAFT_FLAG]);
+    setRing(suited, spec, { ts0: 5, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(suited, ground);
+    setCraftGround(suited, ground);
+    setCraftTier(suited, 'suit');
+
+    const cBase = { x: 0, y: 0 };
+    const cSuit = { x: 0, y: 0 };
+
+    // Ordinary walk + Shift sprint: bit-identical to baseline.
+    for (let t = 0; t < 20; t++) {
+      const inp = input({ moveY: 1, buttons: t >= 10 ? INPUT_BUTTONS.run : 0 });
+      stepWorld(baseline, systems, inp, cBase);
+      stepWorld(suited, systems, inp, cSuit);
+    }
+    expect(suited.view.pos).toEqual(baseline.view.pos);
+    expect(getCraftState(suited)?.energy).toBe(1);
+
+    // Initial grounded jump tick (stepCapsule flips grounded -> false at order 110):
+    // must NOT fire suit dash or consume capacitor charge!
+    const jump1 = input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 1 });
+    stepWorld(baseline, systems, jump1, cBase);
+    stepWorld(suited, systems, jump1, cSuit);
+    expect(suited.view.pos).toEqual(baseline.view.pos);
+    expect(getCraftState(suited)?.energy).toBe(1);
+    expect(getCraftState(suited)?.boostActive).toBe(false);
+
+    // Release jump for 2 airborne ticks so wasAirborne is armed and capsule carries live velocity.
+    for (let t = 0; t < 2; t++) {
+      const air = input({ moveY: 1, buttons: 0, jumpPresses: 1 });
+      stepWorld(baseline, systems, air, cBase);
+      stepWorld(suited, systems, air, cSuit);
+    }
+    const preDashCap = getPlayerState(suited);
+    expect(preDashCap?.grounded).toBe(false);
+    const preDashVelS = preDashCap?.velS ?? 0;
+    const preDashVelH = preDashCap?.velH ?? 0;
+    expect(preDashVelS).toBeGreaterThan(0.5);
+
+    // Second jump press mid-air fires suit dash, preserving live capsule velocity + adding impulses.
+    const dashInp = input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 2 });
+    stepWorld(suited, systems, dashInp, cSuit);
+    const afterDash = getCraftState(suited);
+    expect(afterDash?.energy).toBeCloseTo(1 - DEFAULT_CRAFT_TUNING.suit.boostDrainPerS, 6);
+    expect(afterDash?.boostActive).toBe(true);
+    expect(afterDash?.discontinuity).toBe(true);
+    expect(afterDash?.velS).toBeGreaterThan(
+      preDashVelS + DEFAULT_CRAFT_TUNING.suit.cruiseSpeedMps - 1,
+    );
+    expect(afterDash?.velH).toBeGreaterThan(
+      preDashVelH + DEFAULT_CRAFT_TUNING.suit.suitDashUpMps - 1,
+    );
+
+    // Verify recharge delay holds energy flat immediately after dash ignition,
+    // and survives non-finite or negative dtS without poisoning rechargeDelayS.
+    const energyAtDash = afterDash?.energy ?? 1;
+    const delayAtDash = afterDash?.rechargeDelayS ?? 0;
+    expect(delayAtDash).toBeGreaterThan(0);
+    stepWorld(suited, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), cSuit, Number.NaN);
+    stepWorld(suited, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), cSuit, -1);
+    expect(getCraftState(suited)?.rechargeDelayS).toBe(delayAtDash);
+    stepWorld(suited, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), cSuit);
+    expect(getCraftState(suited)?.energy).toBe(energyAtDash);
+
+    // Carry the full airborne arc across multiple ticks without velocity wipe from player resetCapsule.
+    const posAtDash = { ...suited.view.pos };
+    let peakH = suited.view.pos.h;
+    for (let t = 0; t < 180; t++) {
+      stepWorld(suited, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), cSuit);
+      if (suited.view.pos.h > peakH) peakH = suited.view.pos.h;
+      if (getCraftState(suited)?.grounded) break;
+    }
+    expect(peakH).toBeGreaterThan(EYE_HEIGHT_M + 2.5);
+    expect(deltaPosS(posAtDash, suited.view.pos, C)).toBeGreaterThan(10);
+    // Clean touchdown handoff back to player/system.ts at groundH + EYE_HEIGHT_M.
+    expect(getCraftState(suited)?.grounded).toBe(true);
+    expect(suited.view.pos.h).toBeCloseTo(EYE_HEIGHT_M, 2);
+
+    // Next grounded ticks hand seamlessly back to player controller and recharge capacitor.
+    const eLanded = getCraftState(suited)?.energy ?? 0;
+    for (let t = 0; t < 60; t++) {
+      stepWorld(suited, systems, input({ moveY: 0, buttons: 0, jumpPresses: 2 }), cSuit);
+    }
+    expect(getPlayerState(suited)?.grounded).toBe(true);
+    expect(getCraftState(suited)?.energy).toBeGreaterThan(eLanded);
+  });
+
+  it('yields cleanly to debug fly mode, wheelAccum, and scripted camera paths', () => {
+    const { spec } = ringSpecFromName('craft-precedence', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 2, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, ground);
+    setCraftGround(w, ground);
+    mountCraft(w, 'flycycle');
+
+    const consumed = { x: 0, y: 0 };
+    // Prime and accelerate briefly on flycycle.
+    for (let t = 0; t < 10; t++) {
+      stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    }
+    expect(isCraftMounted(w)).toBe(true);
+
+    // Toggle into fly mode via flyToggle and adjust fly speed via wheelAccum.
+    const prevLog10 = w.fly.speedLog10;
+    stepWorld(
+      w,
+      systems,
+      input({ moveY: 1, buttons: INPUT_BUTTONS.flyToggle, flyTogglePresses: 1, wheelAccum: 400 }),
+      consumed,
+    );
+    expect(w.view.mode).toBe('fly');
+    expect(w.fly.speedLog10).toBeGreaterThan(prevLog10);
+    expect(getCraftState(w)?.boostActive).toBe(false);
+
+    // Return to walk mode and start a scripted path: path keeps full authority over view.pos.
+    setMode(w, 'walk');
+    const pStart = { ts0: 10, s: 0, u: 0, h: 500 };
+    const pEnd = { ts0: 10, s: 50, u: 0, h: 500 };
+    startPath(w, [
+      { pos: pStart, look: [0, 0], atS: 0 },
+      { pos: pEnd, look: [0, 0], atS: 1 },
+    ]);
+    stepWorld(w, systems, input({ moveY: 1, flyTogglePresses: 1, wheelAccum: 400 }), consumed);
+    expect(w.view.pos.ts0).toBe(10);
+    expect(w.view.pos.h).toBeCloseTo(500, 3);
+  });
+
+  it('re-syncs with discontinuity on teleport/setRing/mount/dismount, emits lifecycle-only obs events, and survives NaN/dt<=0', () => {
+    const spy = vi.spyOn(obs, 'event');
+    try {
+      const { spec: specA } = ringSpecFromName('craft-life-a', presets.small);
+      const { spec: specB } = ringSpecFromName('craft-life-b', presets.bishop);
+      const groundA = createFlatGround(specA.circumferenceM, 0);
+      const groundB = createFlatGround(specB.circumferenceM, 10);
+      const systems = discoverSystems();
+
+      const w = createWorld([CRAFT_FLAG]);
+      setRing(w, specA, { ts0: 1, s: 5, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+      setPlayerGround(w, groundA);
+      setCraftGround(w, groundA);
+
+      mountCraft(w, 'flycycle');
+      expect(getCraftState(w)?.discontinuity).toBe(true);
+      expect(isCraftMounted(w)).toBe(true);
+      const eventsAfterMount = spy.mock.calls.filter(([n]) => String(n).startsWith('craft.'));
+      expect(eventsAfterMount.map(([n]) => n)).toEqual(['craft.tier', 'craft.mount']);
+
+      // Steady ticks without boost emit zero per-tick craft obs events.
+      spy.mockClear();
+      const consumed = { x: 0, y: 0 };
+      for (let t = 0; t < 20; t++) {
+        stepWorld(w, systems, input({ moveY: 1 }), consumed);
+      }
+      expect(spy.mock.calls.filter(([n]) => String(n).startsWith('craft.'))).toHaveLength(0);
+
+      // Holding boost emits craft.boost.start exactly once on ignition.
+      for (let t = 0; t < 5; t++) {
+        stepWorld(w, systems, input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
+      }
+      expect(spy.mock.calls.filter(([n]) => n === 'craft.boost.start')).toHaveLength(1);
+
+      // External teleport flags discontinuity and resets velocity.
+      teleport(w, { ts0: 20, s: 3, u: 12, h: 10 }, [0, 0]);
+      stepWorld(w, systems, input(), consumed);
+      expect(getCraftState(w)?.discontinuity).toBe(true);
+      expect(w.view.pos.ts0).toBe(20);
+
+      // Ring switch at identical (ts0, s, u) with higher ground must not restore old ring's height.
+      const prevPos = { ...w.view.pos };
+      setPlayerGround(w, groundB);
+      setCraftGround(w, groundB);
+      setRing(
+        w,
+        specB,
+        { ts0: prevPos.ts0, s: prevPos.s, u: prevPos.u, h: 10 + EYE_HEIGHT_M },
+        [0, 0],
+      );
+      stepWorld(w, systems, input(), consumed);
+      expect(getCraftState(w)?.discontinuity).toBe(true);
+      expect(w.view.pos.ts0).toBe(prevPos.ts0);
+      expect(w.view.pos.h).toBeGreaterThanOrEqual(
+        10 +
+          DEFAULT_CRAFT_TUNING.flycycle.minClearanceM +
+          DEFAULT_CRAFT_TUNING.flycycle.eyeOffsetM -
+          1e-4,
+      );
+
+      // Suit tier with active rechargeDelayS survives dtS = NaN and dtS = -1 without poisoning.
+      setCraftTier(w, 'suit');
+      const suitSt = getCraftState(w);
+      expect(suitSt?.tier).toBe('suit');
+      stepWorld(w, systems, input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }), consumed);
+      stepWorld(w, systems, input({ jumpPresses: 1 }), consumed);
+      stepWorld(w, systems, input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }), consumed);
+      // Land quickly or force grounded on flat groundB, then verify rechargeDelayS resists NaN/-1.
+      teleport(w, { ts0: 3, s: 8, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed);
+      const delayBefore = getCraftState(w)?.rechargeDelayS ?? 0;
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed, Number.NaN);
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed, -1);
+      expect(getCraftState(w)?.rechargeDelayS).toBe(delayBefore);
+      mountCraft(w, 'flycycle');
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed);
+
+      // Survives NaN/Infinity inputs and dtS <= 0 without corrupting state.
+      stepWorld(
+        w,
+        systems,
+        input({ moveX: Number.NaN, moveY: Number.POSITIVE_INFINITY }),
+        consumed,
+        1 / 60,
+      );
+      stepWorld(w, systems, input({ moveY: 1 }), consumed, 0);
+      stepWorld(w, systems, input({ moveY: 1 }), consumed, -1);
+      stepWorld(w, systems, input({ moveY: 1 }), consumed, Number.NaN);
+      const st = getCraftState(w);
+      expect(Number.isFinite(st?.pos.s)).toBe(true);
+      expect(Number.isFinite(st?.pos.u)).toBe(true);
+      expect(Number.isFinite(st?.pos.h)).toBe(true);
+      expect(Number.isFinite(st?.velS)).toBe(true);
+      expect(Number.isFinite(st?.rollRad)).toBe(true);
+      expect(Number.isFinite(st?.energy)).toBe(true);
+
+      // Dismount restores eye cleanly above support and emits craft.dismount.
+      spy.mockClear();
+      dismountCraft(w);
+      expect(isCraftMounted(w)).toBe(false);
+      expect(getCraftState(w)?.discontinuity).toBe(true);
+      expect(w.view.pos.h).toBeGreaterThanOrEqual(10 + EYE_HEIGHT_M);
+      expect(spy.mock.calls.filter(([n]) => n === 'craft.dismount')).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

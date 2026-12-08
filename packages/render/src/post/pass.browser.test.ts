@@ -317,6 +317,16 @@ describe('render-post (WebGPU)', () => {
     const sDown = await readF32Buffer(device, stateBuf, EXPOSURE_STATE_BYTES);
     const expectedDown = adaptExposure(expBright, expDark, 1.0, 1.0, 3.0);
     expect(sDown[0]).toBeCloseTo(expectedDown, 4);
+
+    // Night sky radiance (~0.0061 linear) clamps cleanly at pass.exposureRange.maxExposure (#579)
+    // instead of blowing exposure up to ~keyValue / 0.0061 (~79x).
+    const nightTex = uploadHdrTexture(device, w, h, () => [0.0061, 0.0061, 0.0061]);
+    cleanups.push(() => nightTex.destroy());
+    pass.resetExposure();
+    run(nightTex, 0, 5);
+    const sNight = await readF32Buffer(device, stateBuf, EXPOSURE_STATE_BYTES);
+    expect(sNight[0]).toBeCloseTo(pass.exposureRange.maxExposure, 4);
+    expect(sNight[0]).toBeLessThan(3.2);
   });
 
   it('conserves energy on uniform bloom fields, suppresses fireflies, matches demo POST within 2%, and calls flash hook last', async (t) => {
