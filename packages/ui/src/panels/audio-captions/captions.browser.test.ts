@@ -99,6 +99,8 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
     expect(toggle?.getAttribute('aria-pressed')).toBe('true');
 
     // Measure zero-reflow positional stability & < 0.2 ms DOM update time across rapid cues.
+    const modePanel = panel('mode');
+    const beforeModeRect = modePanel.getBoundingClientRect();
     const beforeRect = el.getBoundingClientRect();
     const times: number[] = [];
     for (let i = 0; i < 60; i++) {
@@ -129,8 +131,11 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
     expect(el.textContent).toContain('Water drips echoing');
 
     const afterRect = el.getBoundingClientRect();
+    const afterModeRect = modePanel.getBoundingClientRect();
     expect(afterRect.bottom).toBe(beforeRect.bottom);
     expect(afterRect.left).toBe(beforeRect.left);
+    expect(afterModeRect.top).toBe(beforeModeRect.top);
+    expect(afterModeRect.left).toBe(beforeModeRect.left);
 
     if (!toggle || !live) throw new Error('expected caption controls');
 

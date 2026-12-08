@@ -32,7 +32,7 @@ const CSS = `
   flex-direction: column;
   align-items: center;
   gap: 0.35em;
-  max-width: min(28em, calc(100dvw - 32px));
+  width: min(28em, calc(100dvw - 32px));
 }
 .aw-panel.aw-p-audio-captions:empty { display: none; }
 .aw-ui.aw-clean .aw-panel.aw-p-audio-captions { display: none; }
@@ -45,13 +45,14 @@ const CSS = `
   align-items: center;
   gap: 0.3em;
 }
-.aw-cap-pill {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.48em;
   padding: 0.34em 0.78em;
   border-radius: var(--aw-radius, 0.8em);
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+  background-color: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
   border: 1px solid var(--aw-control-line, rgb(255 255 255 / 0.28));
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.36);
   color: var(--aw-text, #f3f6fb);
@@ -60,8 +61,8 @@ const CSS = `
   line-height: 1.3;
   transition: opacity 0.16s ease;
 }
-.aw-cap-pill[hidden] { display: none; }
-.aw-cap-dir {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill[hidden] { display: none; }
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-dir {
   display: inline-flex;
   align-items: center;
   gap: 0.25em;
@@ -70,10 +71,11 @@ const CSS = `
   letter-spacing: 0.04em;
   font-size: 0.86em;
 }
-.aw-cap-label {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-label {
   color: var(--aw-text, #f3f6fb);
 }
-.aw-cap-toggle {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
   pointer-events: auto;
   min-width: 24px;
   min-height: 24px;
@@ -81,35 +83,42 @@ const CSS = `
   border-radius: 999px;
   border: 1px solid var(--aw-control-line, rgb(255 255 255 / 0.28));
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+  background-color: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
   color: var(--aw-text, #f3f6fb);
   font: inherit;
   font-size: 0.78em;
   font-weight: 600;
   cursor: pointer;
 }
-.aw-cap-toggle:hover {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
   border-color: var(--aw-accent, #ffc872);
 }
-.aw-cap-toggle:focus-visible {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:hover {
+  border-color: var(--aw-accent, #ffc872);
+  background-color: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:focus-visible {
   outline: 2px solid var(--aw-accent, #ffc872);
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .aw-cap-pill,
-  .aw-cap-toggle {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle {
     transition: none;
     transform: none;
     animation: none;
   }
 }
 @media (forced-colors: active) {
-  .aw-cap-pill,
-  .aw-cap-toggle {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
     background: Canvas;
+    background-color: Canvas;
     color: CanvasText;
     border-color: Highlight;
   }
-  .aw-cap-dir { color: Highlight; }
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-dir { color: Highlight; }
 }
 `;
 
