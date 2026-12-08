@@ -361,6 +361,26 @@ describe('defaults', () => {
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-terrain');
     expect(SKELETON_DEFAULT_FLAGS).toContain('ui-onboarding-and-privacy');
   });
+
+  it('leaves out its hint and status line with hud: false (bench screenshots, #275)', async () => {
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+    sk?.stop();
+    sk = startSkeleton({
+      canvas,
+      message,
+      location: { pathname: `/r/${RING}`, search: `?flags=${PLUMBING.join(',')}`, hash: '' },
+      history: { state: null, replaceState: () => {} },
+      telemetry: false,
+      reload: null,
+      hud: false,
+    });
+    expect(await sk.applied).toBe(true);
+    await sleep(3000);
+    expect(document.getElementById('skeleton-status')).toBeNull();
+    expect(message.textContent).not.toBe(SKELETON_HINT);
+  }, 30_000);
 });
 
 describe('feature flags', () => {
