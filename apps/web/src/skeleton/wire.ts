@@ -15,13 +15,17 @@ import { allFlags, type FeatureFlag, flagsOn } from './flags.ts';
  * is written into the link. m1-integration (issue #40) switched the M1 features on here,
  * one per pull request: `render-sky` (the sky, star and arch with the real overview),
  * `render-atmosphere` (aerial perspective over everything drawn) and `render-terrain`
- * (the ground, from the worldgen workers). The debug grid, the skeleton's stand-in for
+ * (the ground, from the worldgen workers), and the page overlay
+ * `ui-onboarding-and-privacy` (ring panel and presets, time, share link, survey readout,
+ * onboarding hints and the telemetry notice), which replaces the skeleton's hint and
+ * status line. Page flags here are applied like a flag in the link. The debug grid, the skeleton's stand-in for
  * the ground, is no longer a default: `?flags=debug-grid` still draws it.
  */
 export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'render-sky',
   'render-atmosphere',
   'render-terrain',
+  'ui-onboarding-and-privacy',
 ];
 
 /** Shown once the first frame is drawn, until the player presses something. */
@@ -52,13 +56,11 @@ export function startSkeleton(
 ): Skeleton {
   const loc = opts.location ?? globalThis.location;
   const requested = parseFlags(loc.search);
-  const on = flagsOn(requested, flags);
+  const defaults = SKELETON_DEFAULT_FLAGS.filter((f) => !requested.has(`no-${f}`));
+  const on = flagsOn([...requested, ...defaults], flags);
   const boot: AppOptions = {
     ...opts,
-    workerFlags: [
-      ...(opts.workerFlags ?? []),
-      ...SKELETON_DEFAULT_FLAGS.filter((f) => !requested.has(`no-${f}`)),
-    ],
+    workerFlags: [...(opts.workerFlags ?? []), ...defaults],
   };
   for (const f of on) f.configure?.(boot);
   const app = startApp(boot);
