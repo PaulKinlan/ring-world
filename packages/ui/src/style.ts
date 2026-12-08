@@ -483,6 +483,21 @@ export const UI_CSS = `
   padding: 0.16em 0.5em;
   min-height: max(24px, 1.75em);
 }
+.aw-mode-readout {
+  font-size: 0.84em;
+  font-variant-numeric: tabular-nums;
+  color: var(--aw-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 18rem;
+  margin-inline-start: 0.25em;
+}
+.aw-mode-readout[hidden] { display: none; }
+@media (max-width: 520px) {
+  .aw-mode-readout[data-mode="walk"] { display: none; }
+  .aw-mode-readout { max-width: 11rem; }
+}
 
 @media (max-width: 820px) {
   .aw-top-left { top: 8px; left: 8px; }

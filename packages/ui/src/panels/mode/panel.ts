@@ -1,6 +1,13 @@
-// Walk or fly (sim `setMode`), plus compact fly speed presets and debug transport hops (#327).
-import { h, setAttr } from '../../dom.ts';
-import type { DebugHopKind, Panel } from '../../types.ts';
+// Walk or fly (sim `setMode`), inline altitude/speed/sector chip (#250), fly speed presets
+// with /10 and 10x steppers, and debug transport hops (#327).
+import { h, setAttr, setText } from '../../dom.ts';
+import type { DebugHopKind, Panel, UiState } from '../../types.ts';
+import {
+  clampFlySpeedLog10,
+  formatModeReadout,
+  formatModeSpeed,
+  stepFlySpeedLog10,
+} from './format.ts';
 
 const MODES = ['walk', 'fly'] as const;
 const LABELS = { walk: 'Walk', fly: 'Fly' } as const;
@@ -32,6 +39,12 @@ interface HopPreset {
 const DEBUG_HOPS: readonly HopPreset[] = [
   { id: 'ground', label: 'Ground', toast: 'Returning to ground' },
   { id: 'up-200m', label: '+200 m', ariaLabel: 'Hop 200 metres up', toast: 'Hopped +200 m up' },
+  {
+    id: 'ridge-2km',
+    label: 'Ridge 2 km',
+    ariaLabel: 'Jump to 2 kilometres altitude',
+    toast: 'Hopped to 2 km altitude',
+  },
   { id: 'up-5km', label: '+5 km', ariaLabel: 'Hop 5 kilometres up', toast: 'Hopped +5 km up' },
   { id: 'orbit-50km', label: 'Orbit 50 km', toast: 'Hopped to 50 km altitude' },
   {
@@ -49,6 +62,21 @@ const DEBUG_HOPS: readonly HopPreset[] = [
 ];
 
 const SPEED_KEY_CODES = new Set(['BracketLeft', 'BracketRight', 'Minus', 'Equal']);
+const WATCHED_KEYS: readonly (keyof UiState)[] = [
+  'mode',
+  'address',
+  'altitudeM',
+  'speedMps',
+  'flySpeedLog10',
+];
+
+function isRelevant(changed: ReadonlySet<keyof UiState>): boolean {
+  if (changed.size === 0) return true;
+  for (const key of WATCHED_KEYS) {
+    if (changed.has(key)) return true;
+  }
+  return false;
+}
 
 const panel: Panel = {
   id: 'mode',
@@ -69,11 +97,36 @@ const panel: Panel = {
       });
       return b;
     });
-    el.append(h('div', { class: 'aw-row', role: 'group', 'aria-label': 'Movement' }, ...buttons));
+    const readout = h('span', {
+      class: 'aw-mode-readout',
+      'data-role': 'mode-readout',
+      'data-mode': state.mode,
+      'aria-live': 'off',
+      title: 'Live flight speed, elevation, and sector',
+    });
+    el.append(
+      h('div', { class: 'aw-row', role: 'group', 'aria-label': 'Movement' }, ...buttons, readout),
+    );
 
     let flyTools: HTMLElement | null = null;
-    let selectedSpeedLog10: number | null = null;
+    let selectedSpeedLog10: number | null =
+      state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
+        ? clampFlySpeedLog10(state.flySpeedLog10)
+        : null;
     const speedButtons: { preset: SpeedPreset; btn: HTMLButtonElement }[] = [];
+
+    const syncReadout = (): void => {
+      const text = formatModeReadout({
+        mode: state.mode,
+        ...(state.address.sector ? { sector: state.address.sector } : {}),
+        ...(state.altitudeM !== undefined ? { altitudeM: state.altitudeM } : {}),
+        ...(state.speedMps !== undefined ? { speedMps: state.speedMps } : {}),
+        ...(selectedSpeedLog10 !== null ? { flySpeedLog10: selectedSpeedLog10 } : {}),
+      });
+      setAttr(readout, 'data-mode', state.mode);
+      setText(readout, text);
+      readout.hidden = text.length === 0;
+    };
 
     const syncSpeedButtons = (): void => {
       for (const entry of speedButtons) {
@@ -82,37 +135,81 @@ const panel: Panel = {
     };
 
     const setFlySpeed = api.setFlySpeedLog10;
+    const adjustDecade = api.adjustFlySpeedDecade;
     const debugHop = api.debugHop;
-    if (setFlySpeed || debugHop) {
+    if (setFlySpeed || adjustDecade || debugHop) {
       const rows: HTMLElement[] = [];
-      if (setFlySpeed) {
-        const chips = FLY_SPEED_PRESETS.map((preset) => {
+      if (setFlySpeed || adjustDecade) {
+        const makeStepButton = (delta: -1 | 1): HTMLButtonElement => {
           const btn = h(
             'button',
             {
               type: 'button',
-              'aria-pressed': 'false',
-              'data-speed-log10': String(preset.log10),
-              title: 'Set fly speed (or scroll / press [ and ]; hold Shift for 10x)',
+              'data-speed-step': String(delta),
+              'aria-label': delta > 0 ? 'Increase fly speed tenfold' : 'Decrease fly speed tenfold',
+              title: delta > 0 ? 'Multiply fly speed by 10' : 'Divide fly speed by 10',
             },
-            preset.label,
+            delta > 0 ? '10×' : '/10',
           );
           btn.addEventListener('click', () => {
             btn.blur();
-            selectedSpeedLog10 = preset.log10;
-            syncSpeedButtons();
-            setFlySpeed(preset.log10);
-            toast(`Fly speed · ${preset.label}`);
+            const known =
+              selectedSpeedLog10 ??
+              (state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
+                ? clampFlySpeedLog10(state.flySpeedLog10)
+                : null);
+            if (setFlySpeed && (known !== null || !adjustDecade)) {
+              const next = stepFlySpeedLog10(known, delta);
+              selectedSpeedLog10 = next;
+              syncSpeedButtons();
+              syncReadout();
+              setFlySpeed(next);
+              set({ flySpeedLog10: next });
+              toast(`Fly speed · ${formatModeSpeed(10 ** next)}`);
+            } else if (adjustDecade) {
+              adjustDecade(delta);
+              toast(delta > 0 ? 'Fly speed ×10' : 'Fly speed ÷10');
+            }
           });
-          speedButtons.push({ preset, btn });
           return btn;
-        });
+        };
+        const presetChips = setFlySpeed
+          ? FLY_SPEED_PRESETS.map((preset) => {
+              const btn = h(
+                'button',
+                {
+                  type: 'button',
+                  'aria-pressed': 'false',
+                  'data-speed-log10': String(preset.log10),
+                  title: 'Set fly speed (or scroll / press [ and ]; hold Shift for 10x)',
+                },
+                preset.label,
+              );
+              btn.addEventListener('click', () => {
+                btn.blur();
+                selectedSpeedLog10 = preset.log10;
+                syncSpeedButtons();
+                syncReadout();
+                setFlySpeed(preset.log10);
+                set({ flySpeedLog10: preset.log10 });
+                toast(`Fly speed · ${preset.label}`);
+              });
+              speedButtons.push({ preset, btn });
+              return btn;
+            })
+          : [];
         rows.push(
           h(
             'div',
             { class: 'aw-fly-group' },
             h('span', { class: 'aw-fly-label' }, 'Speed'),
-            h('div', { class: 'aw-fly-chips', role: 'group', 'aria-label': 'Fly speed' }, ...chips),
+            h(
+              'div',
+              { class: 'aw-fly-chips', role: 'group', 'aria-label': 'Fly speed' },
+              makeStepButton(-1),
+              ...presetChips,
+              makeStepButton(1),
+            ),
           ),
         );
       }
@@ -154,33 +251,49 @@ const panel: Panel = {
 
     // Clear the highlighted preset when the player nudges speed manually via wheel or keys.
     const win = el.ownerDocument.defaultView;
+    const hasSpeedControls = Boolean(setFlySpeed || adjustDecade);
     const clearSelectedSpeed = (): void => {
-      if (selectedSpeedLog10 === null) return;
+      if (selectedSpeedLog10 === null && state.flySpeedLog10 === undefined) return;
       selectedSpeedLog10 = null;
+      if (state.flySpeedLog10 !== undefined) set({ flySpeedLog10: undefined });
       syncSpeedButtons();
+      syncReadout();
     };
     const onKeyDown = (e: KeyboardEvent): void => {
       if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
     };
-    if (speedButtons.length > 0 && win) {
+    if (hasSpeedControls && win) {
       win.addEventListener('wheel', clearSelectedSpeed, { passive: true });
       win.addEventListener('keydown', onKeyDown, { passive: true });
     }
 
     return {
       render(changed) {
-        if (changed.size > 0 && !changed.has('mode')) return;
+        if (!isRelevant(changed)) return;
         const mode = state.mode;
-        if (mode === 'fly' && prevMode === 'walk') toast(FLY_MODE_TOAST);
-        prevMode = mode;
-        MODES.forEach((m, i) => {
-          const btn = buttons[i];
-          if (btn) setAttr(btn, 'aria-pressed', String(mode === m));
-        });
-        if (flyTools) flyTools.hidden = mode !== 'fly';
+        if (changed.size === 0 || changed.has('mode')) {
+          if (mode === 'fly' && prevMode === 'walk') toast(FLY_MODE_TOAST);
+          prevMode = mode;
+          MODES.forEach((m, i) => {
+            const btn = buttons[i];
+            if (btn) setAttr(btn, 'aria-pressed', String(mode === m));
+          });
+          if (flyTools) flyTools.hidden = mode !== 'fly';
+        }
+        if (changed.size === 0 || changed.has('flySpeedLog10')) {
+          selectedSpeedLog10 =
+            state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
+              ? clampFlySpeedLog10(state.flySpeedLog10)
+              : selectedSpeedLog10;
+          if (changed.has('flySpeedLog10') && state.flySpeedLog10 === undefined) {
+            selectedSpeedLog10 = null;
+          }
+          syncSpeedButtons();
+        }
+        syncReadout();
       },
       destroy() {
-        if (speedButtons.length > 0 && win) {
+        if (hasSpeedControls && win) {
           win.removeEventListener('wheel', clearSelectedSpeed);
           win.removeEventListener('keydown', onKeyDown);
         }
