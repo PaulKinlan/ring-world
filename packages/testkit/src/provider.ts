@@ -237,10 +237,13 @@ function resolveChromiumLaunchOptions(
   return resolved;
 }
 
-class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
+export class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
   private readonly slot: SlotLease;
   private readonly openPageTimeoutMs: number;
   private readonly launchFreshBrowser: (() => Promise<Browser>) | null;
+  private readonly onCloseStart?: () => void;
+  private readonly offCancel?: () => void;
+  private replacingBrowser: Promise<Browser> | null = null;
   private isClosing = false;
 
   constructor(
@@ -249,11 +252,45 @@ class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
     slot: SlotLease,
     openPageTimeoutMs: number,
     launchFreshBrowser: (() => Promise<Browser>) | null,
+    onCloseStart?: () => void,
+    offCancel?: () => void,
   ) {
     super(project, options);
     this.slot = slot;
     this.openPageTimeoutMs = openPageTimeoutMs;
     this.launchFreshBrowser = launchFreshBrowser;
+    this.onCloseStart = onCloseStart;
+    this.offCancel = offCancel;
+  }
+
+  private async replaceBrowser(): Promise<void> {
+    if (!this.launchFreshBrowser) return;
+    if (this.isClosing) {
+      throw new Error('[vitest] The provider was closed.');
+    }
+    if (!this.replacingBrowser) {
+      const launch = this.launchFreshBrowser;
+      const oldBrowser = this.browser;
+      this.browser = null;
+      this.replacingBrowser = (async () => {
+        if (oldBrowser) {
+          await safeDispose(() => oldBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
+        }
+        if (this.isClosing) {
+          throw new Error('[vitest] The provider was closed.');
+        }
+        const fresh = await launch();
+        if (this.isClosing) {
+          await safeDispose(() => fresh.close(), RETRY_DISPOSE_TIMEOUT_MS);
+          throw new Error('[vitest] The provider was closed.');
+        }
+        this.browser = fresh;
+        return fresh;
+      })().finally(() => {
+        this.replacingBrowser = null;
+      });
+    }
+    await this.replacingBrowser;
   }
 
   override async openPage(
@@ -264,6 +301,9 @@ class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
     let lastError: unknown;
     for (let attempt = 1; attempt <= OPEN_PAGE_MAX_ATTEMPTS; attempt++) {
       try {
+        if (this.replacingBrowser) {
+          await this.replacingBrowser;
+        }
         await withTimeout(
           super.openPage(sessionId, url, options),
           this.openPageTimeoutMs,
@@ -286,15 +326,14 @@ class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
           this.contexts.delete(sessionId);
           await safeDispose(() => stuckContext.close(), RETRY_DISPOSE_TIMEOUT_MS);
         }
-        // If no other sessions are using this browser, replace it with a fresh probed one
-        // so a wedged Chromium process cannot fail the retry too.
-        if (this.pages.size === 0 && this.contexts.size === 0 && this.launchFreshBrowser) {
-          const oldBrowser = this.browser;
-          this.browser = null;
-          if (oldBrowser) {
-            await safeDispose(() => oldBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
-          }
-          this.browser = await this.launchFreshBrowser();
+        // If no other sessions are using this browser (or a replacement is already in
+        // flight), share a single replacement launch so concurrent retries never leak a
+        // duplicate Chromium process.
+        if (
+          this.replacingBrowser ||
+          (this.pages.size === 0 && this.contexts.size === 0 && this.launchFreshBrowser)
+        ) {
+          await this.replaceBrowser();
         }
       }
     }
@@ -303,7 +342,12 @@ class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
 
   override async close(options?: BrowserProviderCloseOptions): Promise<void> {
     this.isClosing = true;
+    this.onCloseStart?.();
     try {
+      if (this.replacingBrowser) {
+        const pending = this.replacingBrowser;
+        await safeDispose(() => pending, BROWSER_CLOSE_TIMEOUT_MS);
+      }
       // Never keep a browser warm across slot release, and bound close() so a wedged
       // Chromium process cannot hold the cross-process slot for Vitest's full 30 s timeout.
       await safeDispose(
@@ -311,6 +355,7 @@ class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
         BROWSER_CLOSE_TIMEOUT_MS,
       );
     } finally {
+      this.offCancel?.();
       this.slot.release();
     }
   }
@@ -347,10 +392,11 @@ export function resilientPlaywright(
   // browser session or starting `connectTimeout`, though its TS declaration omits `Awaitable`.
   const asyncProviderFactory = async (project: TestProject): Promise<BrowserProvider> => {
     let cancelled = false;
+    let closing = false;
     const offCancel = project.vitest.onCancel(() => {
       cancelled = true;
     });
-    const shouldAbort = () => cancelled;
+    const shouldAbort = () => cancelled || closing;
 
     let slot: SlotLease | null = null;
     let browser: Browser | null = null;
@@ -402,20 +448,23 @@ export function resilientPlaywright(
         slot,
         openPageTimeoutMs,
         launchFreshBrowser,
+        () => {
+          closing = true;
+        },
+        offCancel,
       );
       if (browser) {
         provider.browser = browser;
       }
       return provider;
     } catch (error) {
+      offCancel();
       if (browser) {
         const failedBrowser = browser;
         await safeDispose(() => failedBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
       }
       slot?.release();
       throw error;
-    } finally {
-      offCancel();
     }
   };
 

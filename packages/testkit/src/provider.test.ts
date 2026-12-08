@@ -1,14 +1,17 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PlaywrightBrowserProvider } from '@vitest/browser-playwright';
 import type { Browser } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { acquireBrowserSlot } from './browser-slots.ts';
+import type { TestProject } from 'vitest/node';
+import { acquireBrowserSlot, type SlotLease } from './browser-slots.ts';
 import {
   BROWSER_LAUNCH_TIMEOUT_MS,
   isRetryableLaunchError,
   launchChromiumWithRetry,
   probeBrowserReady,
+  ResilientPlaywrightProvider,
   resilientPlaywright,
 } from './provider.ts';
 
@@ -184,5 +187,109 @@ describe('resilientPlaywright provider', () => {
     await expect(probeBrowserReady(hungBrowser, 25)).rejects.toThrow(
       /Chromium readiness probe timed out after 25ms/,
     );
+  });
+
+  it('deduplicates concurrent openPage browser replacements so no Chromium process leaks', async () => {
+    const project = {
+      config: { browser: { name: 'chromium', headless: true } },
+      browser: { registerCommand: vi.fn() },
+    } as unknown as TestProject;
+    const slot: SlotLease = {
+      slot: 0,
+      lockPath: '/tmp/fake.lock',
+      token: 'tok',
+      release: vi.fn(),
+    };
+    const initialBrowser = fakeBrowser(true);
+    const replacementBrowser = fakeBrowser(true);
+    const launchFresh = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+      return replacementBrowser;
+    });
+
+    const provider = new ResilientPlaywrightProvider(project, {}, slot, 30, launchFresh);
+    provider.browser = initialBrowser;
+
+    const failedOnce = new Set<string>();
+    const openPageSpy = vi
+      .spyOn(PlaywrightBrowserProvider.prototype, 'openPage')
+      .mockImplementation(async (sessionId: string) => {
+        if (!failedOnce.has(sessionId)) {
+          failedOnce.add(sessionId);
+          throw new Error('transient openPage hang');
+        }
+      });
+
+    try {
+      await Promise.all([
+        provider.openPage('s1', 'http://localhost:23315/', { parallel: true }),
+        provider.openPage('s2', 'http://localhost:23315/', { parallel: true }),
+      ]);
+      expect(launchFresh).toHaveBeenCalledTimes(1);
+      expect(initialBrowser.close).toHaveBeenCalledTimes(1);
+      expect(provider.browser).toBe(replacementBrowser);
+      await provider.close();
+      expect(slot.release).toHaveBeenCalledTimes(1);
+    } finally {
+      openPageSpy.mockRestore();
+    }
+  });
+
+  it('disposes an in-flight replacement browser if close() runs mid-relaunch', async () => {
+    const project = {
+      config: { browser: { name: 'chromium', headless: true } },
+      browser: { registerCommand: vi.fn() },
+    } as unknown as TestProject;
+    const slot: SlotLease = {
+      slot: 0,
+      lockPath: '/tmp/fake.lock',
+      token: 'tok',
+      release: vi.fn(),
+    };
+    const onCloseStart = vi.fn();
+    const offCancel = vi.fn();
+    const lateBrowser = fakeBrowser(true);
+    let resolveLaunch!: (browser: Browser) => void;
+    const launchFresh = vi.fn(
+      () =>
+        new Promise<Browser>((resolve) => {
+          resolveLaunch = resolve;
+        }),
+    );
+
+    const provider = new ResilientPlaywrightProvider(
+      project,
+      {},
+      slot,
+      30,
+      launchFresh,
+      onCloseStart,
+      offCancel,
+    );
+    provider.browser = fakeBrowser(true);
+
+    const openPageSpy = vi
+      .spyOn(PlaywrightBrowserProvider.prototype, 'openPage')
+      .mockRejectedValue(new Error('transient openPage hang'));
+
+    try {
+      const openPromise = provider.openPage('s1', 'http://localhost:23315/', { parallel: false });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(launchFresh).toHaveBeenCalledTimes(1);
+
+      const closePromise = provider.close();
+      expect(onCloseStart).toHaveBeenCalledTimes(1);
+
+      resolveLaunch(lateBrowser);
+      await expect(openPromise).rejects.toThrow(/provider was closed/i);
+      await closePromise;
+
+      expect(lateBrowser.close).toHaveBeenCalledTimes(1);
+      expect(provider.browser).toBeNull();
+      expect(offCancel).toHaveBeenCalledTimes(1);
+      expect(slot.release).toHaveBeenCalledTimes(1);
+    } finally {
+      openPageSpy.mockRestore();
+    }
   });
 });
