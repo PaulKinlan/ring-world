@@ -7,6 +7,7 @@
   "heightAmplitudeM": 1800,
   "ridgeWeight": 0.6,
   "terraceStepM": 0,
+  "waterLook": "glacier-milk",
   "paletteOffsets": {
     "rock": [0.05, 0.12, 0.3],
     "snow": [-0.05, 0.02, 0.08],

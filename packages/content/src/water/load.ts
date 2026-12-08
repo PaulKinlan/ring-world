@@ -1,0 +1,123 @@
+import type { ContentIssue, JsonModules, Loaded } from '../load.ts';
+import { assertSupported, checkSchema, type Schema } from '../schema-check.ts';
+import waterLookSchema from '../schemas/water-look.schema.json' with { type: 'json' };
+import type { WaterLook } from './types.ts';
+
+export const WATER_LOOK_SCHEMA: Schema = waterLookSchema as Schema;
+assertSupported(WATER_LOOK_SCHEMA);
+
+/** The look every province uses when its style names none, or names one that does not exist. */
+export const DEFAULT_WATER_LOOK = 'default';
+
+export interface LoadedWaterLooks {
+  /** All looks, sorted by ASCII key. */
+  readonly looks: readonly WaterLook[];
+  /** Raw file entries in the same order, for validation messages. */
+  readonly files: readonly Loaded<WaterLook>[];
+  /** Index into `looks` by key. */
+  readonly byKey: ReadonlyMap<string, WaterLook>;
+}
+
+/** What the cross-file checks need to know about province styles. */
+export interface WaterLookRefs {
+  readonly provinceStyles: readonly { readonly id: string; readonly waterLook?: string }[];
+}
+
+function unwrap(mod: unknown): unknown {
+  if (typeof mod === 'object' && mod !== null && 'default' in mod) {
+    return (mod as { default: unknown }).default;
+  }
+  return mod;
+}
+
+function keyOf(data: unknown): string {
+  if (typeof data === 'object' && data !== null && 'key' in data) {
+    const key = (data as { key: unknown }).key;
+    if (typeof key === 'string') return key;
+  }
+  return '';
+}
+
+function baseName(file: string): string {
+  return (file.split('/').pop() ?? file).replace(/\.json$/, '');
+}
+
+/** Loads globbed water-look JSON modules, sorted by ASCII key (determinism). Does not validate. */
+export function loadWaterLooks(modules: JsonModules): LoadedWaterLooks {
+  const files: Loaded<WaterLook>[] = Object.entries(modules)
+    .map(([file, mod]) => {
+      const raw = unwrap(mod);
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        return { file, data: raw as WaterLook };
+      }
+      const { $schema: _ignored, ...data } = raw as Record<string, unknown>;
+      return { file, data: data as unknown as WaterLook };
+    })
+    .sort((a, b) => {
+      const x = keyOf(a.data);
+      const y = keyOf(b.data);
+      if (x !== y) return x < y ? -1 : 1;
+      return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
+    });
+  const looks = Object.freeze(files.map((f) => f.data));
+  const byKey = new Map<string, WaterLook>();
+  for (const look of looks) {
+    const k = keyOf(look);
+    if (k && !byKey.has(k)) byKey.set(k, look);
+  }
+  return { looks, files: Object.freeze(files), byKey };
+}
+
+/**
+ * Checks every water look against its schema and the cross-file rules: unique keys,
+ * file names that match keys, a `default` look, and every province style's
+ * `waterLook` naming a look that exists. Returns an empty list when all is well.
+ */
+export function validateWaterLooks(loaded: LoadedWaterLooks, refs: WaterLookRefs): ContentIssue[] {
+  const issues: ContentIssue[] = [];
+  const add = (file: string, message: string) => issues.push({ file, message });
+
+  for (const { file, data } of loaded.files) {
+    for (const m of checkSchema(data, WATER_LOOK_SCHEMA)) add(file, m);
+  }
+  if (issues.length > 0) return issues;
+
+  const seen = new Map<string, string>();
+  for (const { file, data } of loaded.files) {
+    const prev = seen.get(data.key);
+    if (prev) add(file, `key ${JSON.stringify(data.key)} is already used by ${prev}`);
+    seen.set(data.key, file);
+    if (baseName(file) !== data.key)
+      add(file, `file name must be "${data.key}.json" to match its key`);
+  }
+
+  if (!loaded.byKey.has(DEFAULT_WATER_LOOK)) {
+    add('water/', `there must be a "${DEFAULT_WATER_LOOK}" water look for styles that name none`);
+  }
+
+  for (const ps of refs.provinceStyles) {
+    // A malformed style file (e.g. `null`) is reported by the province-style checks; skip it here.
+    if (typeof ps !== 'object' || ps === null) continue;
+    if (ps.waterLook !== undefined && !loaded.byKey.has(ps.waterLook)) {
+      add(`province-styles/${ps.id}.json`, `waterLook: no water look "${ps.waterLook}"`);
+    }
+  }
+  return issues;
+}
+
+/**
+ * The look for a province style: the one its `waterLook` names, else `default`.
+ * An unknown style id also gets `default`.
+ */
+export function resolveWaterLook(
+  loaded: LoadedWaterLooks,
+  refs: WaterLookRefs,
+  provinceStyleKey: string,
+): WaterLook {
+  const named = refs.provinceStyles.find((p) => p?.id === provinceStyleKey)?.waterLook;
+  const look =
+    (named !== undefined ? loaded.byKey.get(named) : undefined) ??
+    loaded.byKey.get(DEFAULT_WATER_LOOK);
+  if (!look) throw new Error(`no "${DEFAULT_WATER_LOOK}" water look`);
+  return look;
+}

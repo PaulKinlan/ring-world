@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "turquoise-shallows",
+  "name": "Turquoise shallows",
+  "absorptionPerM": [0.34, 0.06, 0.02],
+  "scatterRGB": [0.01, 0.06, 0.065],
+  "foamRGB": [0.94, 0.96, 0.96],
+  "roughness": 0.04,
+  "emissiveRGB": [0, 0, 0],
+  "waveScale": 0.3,
+  "note": "Very clear water over pale sand (tropical lagoon): near pure-water absorption, strong back-scatter from fine carbonate particles gives the bright turquoise."
+}

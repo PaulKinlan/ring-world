@@ -7,6 +7,7 @@
   "heightAmplitudeM": 40,
   "ridgeWeight": 0.0,
   "terraceStepM": 0,
+  "waterLook": "mirror-still",
   "paletteOffsets": {
     "sand": [0.35, 0.3, 0.32],
     "water": [0.1, 0.1, 0.12],

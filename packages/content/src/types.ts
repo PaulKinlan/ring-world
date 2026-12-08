@@ -74,6 +74,8 @@ export interface ProvinceStyleData {
   terraceStepM: number;
   /** Linear RGB added to a material's base colour, by material key. */
   paletteOffsets: Readonly<Record<string, Rgb>>;
+  /** Key of the water look (src/water/) used here; `default` when absent. */
+  waterLook?: string;
 }
 
 /** Everything in this package, as loaded from one set of folders. */

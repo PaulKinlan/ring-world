@@ -7,6 +7,7 @@
   "heightAmplitudeM": 1000,
   "ridgeWeight": 0.9,
   "terraceStepM": 0,
+  "waterLook": "turquoise-shallows",
   "paletteOffsets": {
     "water": [0.0, 0.2, 0.18],
     "sand": [0.25, 0.25, 0.2],
