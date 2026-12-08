@@ -193,19 +193,23 @@ function blendMixedDryMaterials(matIds: Uint8Array, waterId: number, hasWater: b
   }
   if (maxX < minX) return;
 
-  const y0 = minY > DRY_BLEND_PASSES ? minY - DRY_BLEND_PASSES : 0;
+  const y0 = Math.max(0, minY - DRY_BLEND_PASSES);
   const y1 = Math.min(maxY + DRY_BLEND_PASSES, maxIdx);
-  const x0 = minX > DRY_BLEND_PASSES ? minX - DRY_BLEND_PASSES : 0;
+  const x0 = Math.max(0, minX - DRY_BLEND_PASSES);
   const x1 = Math.min(maxX + DRY_BLEND_PASSES, maxIdx);
   const hx0 = Math.max(x0, 1);
-  const hx1 = x1 < maxIdx ? x1 : maxIdx - 1;
+  const hx1 = Math.min(x1, maxIdx - 1);
   const vy0 = Math.max(y0, 1);
-  const vy1 = y1 < maxIdx ? y1 : maxIdx - 1;
+  const vy1 = Math.min(y1, maxIdx - 1);
+  // Include the 1-row top/bottom halo read by the vertical pass (vy0 - 1 .. vy1 + 1) so
+  // `_dry*` never retains stale values from an earlier tile bake on internal transition boxes.
+  const hy0 = Math.max(0, vy0 - 1);
+  const hy1 = Math.min(maxIdx, vy1 + 1);
 
   if (!hasWater) {
     // Purely dry mixed tile: sliding registers cut loads 3x and skip every waterId check.
     for (let pass = 0; pass < DRY_BLEND_PASSES; pass++) {
-      for (let iy = y0; iy <= y1; iy++) {
+      for (let iy = hy0; iy <= hy1; iy++) {
         const row = iy * n;
         const leftEdge = row + (hx0 - 1);
         const rightEdge = row + (hx1 + 1);
@@ -287,7 +291,7 @@ function blendMixedDryMaterials(matIds: Uint8Array, waterId: number, hasWater: b
 
   for (let pass = 0; pass < DRY_BLEND_PASSES; pass++) {
     // Horizontal pass: ix = 0 and ix = maxIdx keep their values (no inward leak onto vertical seams).
-    for (let iy = y0; iy <= y1; iy++) {
+    for (let iy = hy0; iy <= hy1; iy++) {
       const row = iy * n;
       const leftEdge = row + (hx0 - 1);
       const rightEdge = row + (hx1 + 1);
@@ -1240,7 +1244,7 @@ export class TileLayerPool {
           const oldRow = oldLevelMap?.get(oldTu);
           if (oldRow) {
             oldRow.delete(oldTs);
-            if (oldRow.size === 0) oldLevelMap?.delete(oldTu);
+            if (oldRow.size === 0 && oldRow !== row) oldLevelMap?.delete(oldTu);
           }
         }
         idx = cand;
