@@ -402,9 +402,12 @@ export function buildTree(
     }
   }
   for (let j = 0; j < ny; j++) {
-    const uC = originU + (j + 0.5) * cellM;
-    if (uC < -half || uC > half) continue;
-    const y = uC / Lu;
+    const u0 = originU + j * cellM;
+    if (u0 + cellM <= -half || u0 >= half) continue;
+    const uC = u0 + 0.5 * cellM;
+    // Clamp rim-straddling cell centres onto the ring floor so border queries stay valid.
+    const uSample = uC < -half ? -half : Math.min(uC, half);
+    const y = uSample / Lu;
     for (let i = 0; i < nx; i++) {
       const sC = originS + (i + 0.5) * cellM;
       const x = sC / Ls;
@@ -422,7 +425,7 @@ export function buildTree(
       if (best !== self) continue;
       const idx = j * nx + i;
       b.flags[idx] = CELL_IN;
-      const h = sampleGround(ctx, sC, uC, octaves, cellM, g.netSeed);
+      const h = sampleGround(ctx, sC, uSample, octaves, cellM, g.netSeed);
       b.ground[idx] = h;
       if (h <= SEA_LEVEL_M) b.flags[idx] = CELL_IN | CELL_SEA;
     }
