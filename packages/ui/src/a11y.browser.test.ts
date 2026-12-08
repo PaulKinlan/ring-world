@@ -3,7 +3,7 @@
 // touch target sizes (24x24), contrast over worst-case white & black skies, and scaling.
 import { frameMetric, gpuPassMetric, type ObsRecord, tickMetric } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { userEvent } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { mountFake } from './test-mount.ts';
 
 function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
@@ -268,5 +268,78 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     host.style.setProperty('--aw-scale', '2');
     expect(parseFloat(getComputedStyle(host).fontSize)).toBeGreaterThan(baseSize * 1.8);
     auditOverlay(root, 'release-2x');
+  });
+
+  it('keeps panels non-overlapping and inside the viewport on mobile (390x844) and narrow tablet (650x800)', async () => {
+    const assertNoOverlap = (root: HTMLElement, width: number, height: number, label: string) => {
+      const panels = [...root.querySelectorAll<HTMLElement>('.aw-panel')].filter(
+        (el) => el.dataset.panel !== 'reticle' && isVisible(el),
+      );
+      expect(panels.length, `${label}: expected visible panels`).toBeGreaterThanOrEqual(5);
+      const boxes = panels.map((el) => ({
+        id: el.dataset.panel ?? el.className,
+        r: el.getBoundingClientRect(),
+      }));
+      for (const { id, r } of boxes) {
+        expect(r.left, `${label}: ${id} clipped left`).toBeGreaterThanOrEqual(-1);
+        expect(r.top, `${label}: ${id} clipped top`).toBeGreaterThanOrEqual(-1);
+        expect(r.right, `${label}: ${id} clipped right`).toBeLessThanOrEqual(width + 1);
+        expect(r.bottom, `${label}: ${id} clipped bottom`).toBeLessThanOrEqual(height + 1);
+      }
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          if (!a || !b) continue;
+          const ox = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
+          const oy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
+          expect(
+            ox > 1 && oy > 1,
+            `${label}: ${a.id} overlaps ${b.id} by ${ox.toFixed(0)}x${oy.toFixed(0)}px`,
+          ).toBe(false);
+        }
+      }
+    };
+
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    try {
+      for (const [w, h, tag] of [
+        [390, 844, 'mobile-390x844'],
+        [650, 800, 'tablet-650x800'],
+      ] as const) {
+        await page.viewport(w, h);
+        const { root, ui } = mountFake({
+          dev: false,
+          telemetry: true,
+          gpc: false,
+          arrival: 'shared',
+          storage: memoryStorage(),
+        });
+        root.style.cssText = `position:fixed;inset:0;width:${w}px;height:${h}px`;
+        ui.update({
+          survey: {
+            kind: 'ground',
+            sector: 'basnen-bi',
+            material: 1,
+            distanceM: 4.77,
+          },
+        });
+        ui.flush();
+        assertNoOverlap(root, w, h, `${tag}-open`);
+        auditOverlay(root, `${tag}-open`);
+
+        root
+          .querySelector<HTMLButtonElement>(
+            '[data-panel="telemetry-notice"] button[data-action="dismiss"]',
+          )
+          ?.click();
+        ui.flush();
+        assertNoOverlap(root, w, h, `${tag}-dismissed`);
+        auditOverlay(root, `${tag}-dismissed`);
+      }
+    } finally {
+      await page.viewport(origW, origH);
+    }
   });
 });

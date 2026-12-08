@@ -395,13 +395,50 @@ export const UI_CSS = `
   .aw-bottom-left { bottom: 8px; left: 8px; }
   .aw-bottom-right { bottom: 8px; right: 8px; }
   .aw-ui .aw-restore { top: 8px; right: 8px; }
-  .aw-area { gap: 6px; max-width: min(23em, calc(100dvw - 16px)); }
+  .aw-area { gap: 6px; max-width: min(22em, calc(50dvw - 12px)); }
+  .aw-ui .aw-area > .aw-panel { max-width: 100%; }
   .aw-panel { padding: 0.58em 0.72em; }
-  .aw-hud { width: min(25em, calc(54dvw - 12px)); font-size: 0.86em; }
+  .aw-hud { width: min(25em, calc(50dvw - 12px)); font-size: 0.86em; }
   .aw-hud canvas { height: 42px; }
   .aw-bar-row { grid-template-columns: 6.2em 1fr 4em 4.4em; gap: 0.35em; }
   .aw-label { min-width: 5.4em; }
-  .aw-errors { width: min(23em, calc(54dvw - 12px)); }
+  .aw-errors { width: min(23em, calc(50dvw - 12px)); }
+}
+
+@media (max-width: 640px) {
+  .aw-ui {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "tl tr"
+      ".  ."
+      "br br"
+      "bl bl";
+    gap: 6px 8px;
+    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+  .aw-area {
+    position: static;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .aw-top-left { grid-area: tl; align-self: start; }
+  .aw-top-right { grid-area: tr; align-self: start; max-width: 48dvw; }
+  .aw-bottom-left { grid-area: bl; align-self: end; }
+  .aw-bottom-right { grid-area: br; align-self: end; align-items: flex-end; }
+  .aw-ui .aw-area > .aw-panel { max-width: 100%; }
+  .aw-ui .aw-bottom-right > .aw-panel:has(.aw-privacy-card:not([hidden])) { width: 100%; }
+  .aw-ui .aw-p-ring-picker .aw-row { flex-wrap: wrap; }
+  .aw-ui .aw-p-ring-picker select { min-width: 6.2em; }
+  .aw-ui .aw-link { width: min(24em, 100%); }
+  .aw-ui .aw-restore {
+    top: max(8px, env(safe-area-inset-top));
+    right: max(8px, env(safe-area-inset-right));
+  }
+  .aw-ui .aw-hud { width: 100%; }
+  .aw-ui .aw-errors { width: 100%; }
 }
 
 @media (pointer: coarse) {
