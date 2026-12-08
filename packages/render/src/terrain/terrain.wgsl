@@ -558,6 +558,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
+  // Wet shoreline transition right above water level (1.5 m dampening & sleek roughness, #252).
+  let wetShoreBand =
+    (1.0 - shoreWater) *
+    (1.0 - smoothstep(0.0, 1.5, max(waterClearanceM, 0.0))) *
+    smoothstep(-0.08, 0.0, waterClearanceM) *
+    (1.0 - smoothstep(0.22, 0.48, dot(slope, slope)));
+  albedo *= mix(1.0, 0.72, wetShoreBand);
+  roughness = mix(roughness, 0.22, wetShoreBand * 0.85);
+
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   let cosTheta = in.cylAndMorph.x;
   let sinTheta = in.cylAndMorph.y;
@@ -579,7 +588,33 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let ndoth = max(dot(N, H), 0.0);
     let shininess = mix(96.0, 4.0, roughness * roughness);
     let specWeight = mix(0.32, 0.02, roughness);
-    spec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
+    let landSpec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
+    spec = landSpec;
+
+    // Anisotropic micro-ripple Fresnel star glint on M1 water (materialId == 0, #252).
+    if (shoreWater > 0.02) {
+      let rippleFade = 1.0 - smoothstep(400.0, 8000.0, distM);
+      let wave = periodicNoiseGrad(in.detailCoord * vec2<f32>(0.24, 0.62), 511);
+      let waveLocalN = normalize(vec3<f32>(
+        localN.x - wave.y * (0.065 * rippleFade),
+        localN.y - wave.z * (0.095 * rippleFade),
+        localN.z,
+      ));
+      let Nw = normalize(vec3<f32>(
+        waveLocalN.x * cosTheta - waveLocalN.z * sinTheta,
+        waveLocalN.y,
+        waveLocalN.x * sinTheta + waveLocalN.z * cosTheta,
+      ));
+      let ndotvW = clamp(dot(Nw, V), 0.001, 1.0);
+      let fresnel = 0.02 + 0.98 * pow(1.0 - ndotvW, 5.0);
+      let ndothW = max(dot(Nw, H), 0.0);
+      let a = max(0.025, roughness * roughness);
+      let a2 = a * a;
+      let denom = ndothW * ndothW * (a2 - 1.0) + 1.0;
+      let ggxD = a2 / (3.14159265 * denom * denom);
+      let waterSpec = sunCol * (min(ggxD * fresnel * max(dot(Nw, L), 0.0) * 0.45, 8.0) * sunVis);
+      spec = mix(landSpec, waterSpec, shoreWater);
+    }
   }
 
   // Calm extreme chroma at > 500 m (design 33: far distance is calmer than the near) and softly
