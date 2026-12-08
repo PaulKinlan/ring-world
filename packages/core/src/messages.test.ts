@@ -5,8 +5,11 @@ import {
   type DebugHop,
   isEnvelope,
   isMessage,
+  type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
+  type RenderToMain,
+  type ShaderDebugMode,
   type SimToMain,
 } from './messages.ts';
 
@@ -33,6 +36,9 @@ describe('messages', () => {
       'resize',
       'setRing',
       'setQuality',
+      'setShaderDebug',
+      'probeShaderDebug',
+      'shaderDebugProbe',
       'snapshot',
       'ready',
       'firstFrame',
@@ -85,6 +91,32 @@ describe('messages', () => {
       })();
       expect(label.startsWith(hop.kind)).toBe(true);
     }
+  });
+
+  it('recognises shader-debug mode and pixel-probe messages (#265)', () => {
+    const modes: readonly ShaderDebugMode[] = ['split', 'depth', 'normals', 'distance'];
+    for (const mode of modes) {
+      const m: MainToRender = { v: PROTOCOL_VERSION, type: 'setShaderDebug', mode, splitX: 0.5 };
+      expect(isMessage(m)).toBe(true);
+    }
+    const req: MainToRender = {
+      v: PROTOCOL_VERSION,
+      type: 'probeShaderDebug',
+      normX: 0.5,
+      normY: 0.5,
+    };
+    expect(isMessage(req)).toBe(true);
+    const res: RenderToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'shaderDebugProbe',
+      normX: 0.5,
+      normY: 0.5,
+      depth: 0.25,
+      distanceM: 0.2,
+      worldPos: [0, 0, -0.2],
+      normal: [0, 0, 1],
+    };
+    expect(isMessage(res)).toBe(true);
   });
 });
 
