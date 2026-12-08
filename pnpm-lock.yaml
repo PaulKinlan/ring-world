@@ -328,6 +328,12 @@ importers:
 
   tools/new-package: {}
 
+  tools/trace:
+    devDependencies:
+      playwright:
+        specifier: 1.65.2
+        version: 1.65.2
+
 packages:
 
   '@biomejs/biome@2.6.10':
