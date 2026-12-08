@@ -26,6 +26,30 @@ describe('shapeStick', () => {
     shapeStick(1, 1, 0.15, 1, out);
     expect(Math.hypot(out.x, out.y)).toBeCloseTo(1);
   });
+
+  it('zeros output instead of producing NaN on non-finite inputs, deadZone >= 1, or exponent <= 0', () => {
+    const cases: [number, number, number, number][] = [
+      [Number.NaN, 0, 0.15, 1],
+      [0, Number.POSITIVE_INFINITY, 0.15, 2],
+      [1.5e308, 1.5e308, 0.15, 1],
+      [1, 0, 1, 1],
+      [1, 0, 1.5, 2],
+      [1, 0, Number.NaN, 1],
+      [0.5, 0.5, 0.15, Number.NaN],
+      [0.5, 0.5, 0.15, 0],
+      [0.5, 0.5, 0.15, -2],
+    ];
+    for (const [x, y, dz, exp] of cases) {
+      out.x = 99;
+      out.y = 99;
+      shapeStick(x, y, dz, exp, out);
+      expect(out).toEqual({ x: 0, y: 0 });
+    }
+    // Negative dead zone clamps to 0 instead of inflating magnitude beyond 1.
+    shapeStick(0.5, 0, -0.5, 1, out);
+    expect(out.x).toBeCloseTo(0.5);
+    expect(out.y).toBe(0);
+  });
 });
 
 describe('padCode', () => {

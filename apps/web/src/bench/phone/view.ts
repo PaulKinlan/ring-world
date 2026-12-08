@@ -32,6 +32,8 @@ export interface PhoneViewOptions {
 
 export interface PhoneView {
   showStart(durationS: number, onStart: () => void): void;
+  /** Shown the moment Start is tapped, until the run begins. */
+  showStarting(): void;
   showRunning(durationS: number): void;
   /** `sent`: telemetry is on, so the report went to the collector. */
   showReport(r: PhoneReport, sent: boolean, onAgain: () => void): void;
@@ -91,6 +93,15 @@ export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}
         go,
       );
     },
+    showStarting() {
+      root.replaceChildren(
+        el(
+          'div',
+          { class: 'phone-status', 'data-phone': 'starting' },
+          'Starting… keep the phone sideways',
+        ),
+      );
+    },
     showRunning(durationS) {
       const status = el('div', { class: 'phone-status', 'data-phone': 'running' });
       root.replaceChildren(status);
@@ -98,7 +109,8 @@ export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}
       const tick = () => {
         if (!status.isConnected) return;
         const left = Math.max(0, Math.ceil(durationS - (performance.now() - t0) / 1000));
-        status.textContent = left > 0 ? `Measuring… ${left} s` : 'Finishing…';
+        status.textContent =
+          left > 0 ? `Measuring… ${left} s left, don't touch the screen` : 'Finishing…';
         setTimeout(tick, 250);
       };
       tick();
