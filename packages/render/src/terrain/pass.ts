@@ -33,6 +33,7 @@ import { deltaAlong } from '../frame/view.ts';
 import { GpuTileCache, qualityTerrainConfig, type TerrainQualityConfig } from './cache.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
+  resolveCoastalFallbackMaterial,
   resolveWaterMaterial,
   type TerrainMaterialColor,
 } from './materials.ts';
@@ -58,12 +59,21 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: world vec4 + waterMaterial vec4 + detail vec4 = 48 bytes. */
+/** TerrainParams uniform buffer size: world + waterMaterial + detail + seabedMaterial = 64 bytes. */
 const WATER_LEVEL_M = 0;
-const TERRAIN_PARAMS_FLOATS = 12;
+const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
 const COARSE_MESH_MIN_LEVEL = 3;
+
+const MAX_SUPPRESS_FLAT_WATER_M = 1e20;
+
+function sanitizeSuppressFlatWaterM(distanceM: number | undefined): number {
+  if (distanceM === undefined || Number.isNaN(distanceM) || distanceM <= 0) return 0;
+  return Number.isFinite(distanceM)
+    ? Math.min(distanceM, MAX_SUPPRESS_FLAT_WATER_M)
+    : MAX_SUPPRESS_FLAT_WATER_M;
+}
 
 function detailLevelFor(quality: Quality, enabled: boolean): number {
   if (!enabled) return 0;
@@ -87,6 +97,12 @@ export interface TerrainPassOptions {
   frustumCull?: boolean;
   /** Enable close-up procedural micro-detail (default true; off switch per design 34). */
   detail?: boolean;
+  /**
+   * Horizontal distance (m) from the camera within which M1 flat-water clamping and shading are
+   * suppressed so submerged carved seabeds render beneath `WaterPass` (#323, #413).
+   * Ramps smoothly back to M1 flat water across `[d, d * 1.15]`. Default `0` (M1 flat water).
+   */
+  suppressFlatWaterBeforeM?: number;
 }
 
 export interface TerrainPassStats {
@@ -156,6 +172,7 @@ export class TerrainPass implements RenderPass {
   #explicitRingKey: RingKey | undefined;
   #quality: Quality;
   readonly #detailEnabled: boolean;
+  #suppressFlatWaterBeforeM: number;
   #frame = 0;
   #startTimeMs = 0;
   #lastSelected = 0;
@@ -164,14 +181,22 @@ export class TerrainPass implements RenderPass {
 
   constructor(opts: TerrainPassOptions = {}) {
     this.#opts = opts;
-    this.#waterMaterial = resolveWaterMaterial(opts.materials ?? DEFAULT_TERRAIN_MATERIALS);
+    const materials = opts.materials ?? DEFAULT_TERRAIN_MATERIALS;
+    this.#waterMaterial = resolveWaterMaterial(materials);
+    const seabedMaterial = resolveCoastalFallbackMaterial(materials);
     this.#detailEnabled = opts.detail ?? true;
+    this.#suppressFlatWaterBeforeM = sanitizeSuppressFlatWaterM(opts.suppressFlatWaterBeforeM);
     this.#quality = opts.initialQuality ?? 'low';
     this.#paramsData[4] = this.#waterMaterial.baseColorRGB[0];
     this.#paramsData[5] = this.#waterMaterial.baseColorRGB[1];
     this.#paramsData[6] = this.#waterMaterial.baseColorRGB[2];
     this.#paramsData[7] = this.#waterMaterial.roughness;
     this.#paramsData[8] = detailLevelFor(this.#quality, this.#detailEnabled);
+    this.#paramsData[9] = this.#suppressFlatWaterBeforeM;
+    this.#paramsData[12] = seabedMaterial.baseColorRGB[0];
+    this.#paramsData[13] = seabedMaterial.baseColorRGB[1];
+    this.#paramsData[14] = seabedMaterial.baseColorRGB[2];
+    this.#paramsData[15] = seabedMaterial.roughness;
     this.#explicitRingKey = opts.ringKey;
     this.#streamer = new TileStreamer(opts.pool ?? null, { store: opts.store });
     this.#selectParams = {
@@ -211,6 +236,31 @@ export class TerrainPass implements RenderPass {
     return true;
   }
 
+  get suppressFlatWaterBeforeM(): number {
+    return this.#suppressFlatWaterBeforeM;
+  }
+
+  /**
+   * Updates the horizontal radius (m) inside which submerged carved seabeds stay unclamped for
+   * `WaterPass` (#323, #413). Toggling between `0` and `> 0` clears cached GPU tiles so uploaded
+   * layers re-bake with matching height/slope preservation.
+   */
+  setSuppressFlatWaterBeforeM(distanceM: number): void {
+    const next = sanitizeSuppressFlatWaterM(distanceM);
+    if (next === this.#suppressFlatWaterBeforeM) return;
+    const prevPreserve = this.#suppressFlatWaterBeforeM > 0;
+    const nextPreserve = next > 0;
+    this.#suppressFlatWaterBeforeM = next;
+    this.#paramsData[9] = next;
+    if (this.#device && this.#paramsBuffer) {
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 9 * 4, this.#paramsData, 9, 1);
+    }
+    if (prevPreserve !== nextPreserve && this.#cache?.setPreserveSeabed(nextPreserve)) {
+      this.#streamer.reset();
+      this.#cache.clear();
+    }
+  }
+
   get stats(): TerrainPassStats {
     const s = this.#streamer.stats;
     const elapsedS = Math.max(0.001, (performance.now() - this.#startTimeMs) / 1000);
@@ -234,7 +284,12 @@ export class TerrainPass implements RenderPass {
     this.#startTimeMs = performance.now();
 
     const cfg = this.#resolveCacheConfig(device, this.#quality);
-    this.#cache = new GpuTileCache(device, cfg, this.#opts.materials ?? DEFAULT_TERRAIN_MATERIALS);
+    this.#cache = new GpuTileCache(
+      device,
+      cfg,
+      this.#opts.materials ?? DEFAULT_TERRAIN_MATERIALS,
+      this.#suppressFlatWaterBeforeM > 0,
+    );
     this.#sampler = device.createSampler({
       label: 'terrain linear',
       addressModeU: 'clamp-to-edge',
@@ -662,7 +717,10 @@ export class TerrainPass implements RenderPass {
         // Exact tile uses true minH/maxH; coarser ancestor adds a conservative margin for
         // finer omitted octaves (at most 5% of ancestor edge + 128 m).
         const margin = curLevel === level ? 0 : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
-        this.#boundsScratch[0] = Math.max(WATER_LEVEL_M, slot.minH - margin);
+        this.#boundsScratch[0] =
+          this.#suppressFlatWaterBeforeM > 0
+            ? slot.minH - margin
+            : Math.max(WATER_LEVEL_M, slot.minH - margin);
         this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, slot.maxH + margin);
         return this.#boundsScratch;
       }
