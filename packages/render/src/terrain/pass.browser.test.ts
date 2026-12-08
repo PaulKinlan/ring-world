@@ -593,13 +593,12 @@ describe('TerrainPass (WebGPU)', () => {
     pass.preloadTile(curvedTile(3, 2, 0));
     pass.preloadTile(curvedTile(3, 3, 0));
 
-    // Probe column x = 64 (u = 136 m) just before (level 2, morph = 1.0) and just past (level 3)
-    // the shared seam at s = 1024 m.
+    // Probe column x = 64 (u = 136 m) strictly inside the morph === 1.0 zone of level 2
+    // (s >= 900..1024 m, py = 36) and across the level-3 coarse mesh (s > 1024 m, py = 34..35).
     const pPromise = probe.samplePixels([
       [64, 34],
       [64, 35],
       [64, 36],
-      [64, 37],
     ]);
     r.frame();
     const samples = await pPromise;
@@ -607,7 +606,7 @@ describe('TerrainPass (WebGPU)', () => {
     let sawCoarse = false;
     for (const s of samples) {
       expect(s.hit).toBe(true);
-      if (s.ds >= 880 && s.ds <= 1024) sawFine = true;
+      if (s.ds >= 900 && s.ds <= 1024) sawFine = true;
       if (s.ds > 1024 && s.ds <= 1536) sawCoarse = true;
       expect(Math.abs(s.drawnH)).toBeLessThan(0.5);
     }
