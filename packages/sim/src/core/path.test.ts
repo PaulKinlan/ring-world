@@ -1,0 +1,53 @@
+import { deltaPosS, type PathKeyframe } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { startPath } from './path.ts';
+import { stepWorld, TICK_S } from './sim.ts';
+import { discoverSystems } from './systems.ts';
+import { input, testRing } from './test-fixtures.ts';
+import { createWorld, setRing, teleport } from './world.ts';
+
+const ring = testRing();
+const C = ring.circumferenceM;
+const lastTs0 = C / 64 - 1;
+
+describe('followPath', () => {
+  it('moves along keyframes across s = 0, ignores input, then sends pathDone', () => {
+    const w = createWorld(['fly']);
+    setRing(w, ring, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    const keyframes: PathKeyframe[] = [
+      { atS: 0, pos: { ts0: lastTs0, s: 32, u: 0, h: 100 }, look: [3, 0] },
+      { atS: 1, pos: { ts0: 0, s: 32, u: 10, h: 200 }, look: [-3, 0.5] },
+    ];
+    startPath(w, keyframes);
+    const systems = discoverSystems();
+    const c = { x: 0, y: 0 };
+    stepWorld(w, systems, input(), c);
+    expect(w.view.pos).toEqual({ ts0: lastTs0, s: 32, u: 0, h: 100 });
+    let ticks = 1;
+    while (w.path && ticks < 200) {
+      stepWorld(w, systems, input({ moveY: 1, lookAccumX: ticks * 50 }), c);
+      expect(Math.abs(deltaPosS(w.view.prev, w.view.pos, C))).toBeLessThan(2);
+      // yaw takes the short way round, through ±π, not through 0
+      expect(Math.abs(w.view.yaw)).toBeGreaterThan(2.9);
+      ticks++;
+    }
+    expect(ticks).toBe(Math.round(1 / TICK_S) + 1);
+    expect(w.view.pos.ts0).toBe(0);
+    expect(w.view.pos.s).toBeCloseTo(32, 9);
+    expect(w.view.pos.h).toBeCloseTo(200, 9);
+    expect(w.outbox).toEqual([{ v: 1, type: 'pathDone' }]);
+  });
+
+  it('an empty path finishes at once; a teleport cancels a path', () => {
+    const w = createWorld();
+    setRing(w, ring, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    startPath(w, []);
+    expect(w.path).toBeNull();
+    expect(w.outbox).toHaveLength(1);
+    startPath(w, [{ atS: 5, pos: { ts0: 1, s: 1, u: 1, h: 1 }, look: [0, 0] }]);
+    teleport(w, { ts0: 2, s: 70, u: 0, h: 0 }, [0, 0]);
+    expect(w.path).toBeNull();
+    expect(w.view.pos).toEqual({ ts0: 3, s: 6, u: 0, h: 0 }); // normalised
+    expect(w.view.prev).toEqual(w.view.pos); // no interpolation across a teleport
+  });
+});

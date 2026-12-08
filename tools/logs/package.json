@@ -14,6 +14,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
-    "logs": "node -e \"console.error('pnpm logs is not built yet: task logs-cli, issue #22');process.exit(1)\""
+    "logs": "node --disable-warning=ExperimentalWarning src/cli.ts"
   }
 }
