@@ -1,0 +1,147 @@
+import { describe, expect, it, vi } from 'vitest';
+import { type DigAtlasDevice, DigAtlasPool, SpanAllocator } from './atlas-pool.ts';
+import { DIG_VERTEX_STRIDE_BYTES, type DigChunkMesh } from './types.ts';
+
+function fakeMesh(vertexCount: number, indexCount: number): DigChunkMesh {
+  return {
+    positions: new Float32Array(vertexCount * 3),
+    normals: new Int8Array(vertexCount * 4),
+    materials: new Uint8Array(vertexCount),
+    indices: new Uint32Array(indexCount),
+    vertexCount,
+    indexCount,
+    bounds: { minS: 0, minU: 0, minH: 0, maxS: 1, maxU: 1, maxH: 1 },
+  };
+}
+
+function fakeDevice() {
+  const destroyed: string[] = [];
+  const writes: Array<{ label: string; offset: number; size: number }> = [];
+  const device: DigAtlasDevice = {
+    createBuffer(desc) {
+      const buf = {
+        label: desc.label ?? 'buf',
+        destroy() {
+          destroyed.push(this.label);
+        },
+      };
+      return buf;
+    },
+    queue: {
+      writeBuffer(buffer, bufferOffset, data, _dataOffset, size) {
+        const label = (buffer as { label?: string }).label ?? 'buf';
+        const bpe = 'BYTES_PER_ELEMENT' in data ? (data as Uint32Array).BYTES_PER_ELEMENT : 1;
+        const byteSize = size === undefined ? data.byteLength : size * bpe;
+        if (byteSize > data.byteLength) {
+          throw new RangeError(
+            `writeBuffer size ${byteSize} exceeds view byteLength ${data.byteLength}`,
+          );
+        }
+        writes.push({ label, offset: bufferOffset, size: byteSize });
+      },
+    },
+  };
+  return { device, destroyed, writes };
+}
+
+describe('SpanAllocator', () => {
+  it('aligns spans, reuses freed holes, and coalesces adjacent releases back to one span', () => {
+    const alloc = new SpanAllocator(100, 20);
+    const a = alloc.alloc(12);
+    const b = alloc.alloc(40);
+    const c = alloc.alloc(25);
+    expect(a).toEqual({ offset: 0, size: 20 });
+    expect(b).toEqual({ offset: 20, size: 40 });
+    expect(c).toEqual({ offset: 60, size: 40 });
+    expect(alloc.usedBytes).toBe(100);
+    expect(alloc.freeSpanCount).toBe(0);
+    expect(alloc.alloc(1)).toBeNull();
+
+    alloc.free(20, 40);
+    expect(alloc.freeSpanCount).toBe(1);
+    alloc.free(0, 20);
+    expect(alloc.freeSpanCount).toBe(1);
+    alloc.free(60, 40);
+    expect(alloc.freeSpanCount).toBe(1);
+    expect(alloc.usedBytes).toBe(0);
+    expect(alloc.alloc(100)).toEqual({ offset: 0, size: 100 });
+  });
+
+  it('rejects out-of-range or overlapping frees', () => {
+    const alloc = new SpanAllocator(64, 4);
+    const s = alloc.alloc(16);
+    expect(s).toEqual({ offset: 0, size: 16 });
+    alloc.free(0, 16);
+    expect(() => alloc.free(0, 16)).toThrow(RangeError);
+    expect(() => alloc.free(60, 8)).toThrow(RangeError);
+  });
+});
+
+describe('DigAtlasPool', () => {
+  it('allocates, updates in place when shrinking, frees on empty mesh, enforces capacity cleanly, and destroys buffers once', () => {
+    const { device, destroyed, writes } = fakeDevice();
+    const pool = new DigAtlasPool(device, {
+      maxVertexBytes: 10 * DIG_VERTEX_STRIDE_BYTES,
+      maxIndexBytes: 24 * 4,
+    });
+
+    const rA = pool.upsert('0,0,0', fakeMesh(4, 6));
+    expect(rA.ok).toBe(true);
+    if (!rA.ok || !rA.slot) throw new Error('expected slot A');
+    expect(rA.reused).toBe(false);
+
+    const rB = pool.upsert('1,0,0', fakeMesh(4, 6));
+    expect(rB.ok).toBe(true);
+    expect(pool.stats()).toEqual({
+      residentChunks: 2,
+      vertexBytesUsed: 8 * DIG_VERTEX_STRIDE_BYTES,
+      vertexBytesCapacity: 10 * DIG_VERTEX_STRIDE_BYTES,
+      indexBytesUsed: 12 * 4,
+      indexBytesCapacity: 24 * 4,
+      freeVertexSpans: 1,
+      freeIndexSpans: 1,
+    });
+
+    // Updating with <= existing reservation updates in place at the exact same offset.
+    const rA2 = pool.upsert('0,0,0', fakeMesh(3, 6));
+    expect(rA2).toMatchObject({
+      ok: true,
+      reused: true,
+      slot: {
+        vertexOffset: rA.slot.vertexOffset,
+        indexOffset: rA.slot.indexOffset,
+        vertexCount: 3,
+      },
+    });
+
+    // Overflowing capacity leaves the existing resident slot intact with consistent allocator accounting.
+    const writeCountBefore = writes.length;
+    const overflow = pool.upsert('0,0,0', fakeMesh(9, 6));
+    expect(overflow).toEqual({ ok: false, reason: 'vertex-capacity' });
+    expect(pool.get('0,0,0')?.vertexOffset).toBe(rA.slot.vertexOffset);
+    expect(pool.stats().vertexBytesUsed).toBe(8 * DIG_VERTEX_STRIDE_BYTES);
+    expect(writes.length).toBe(writeCountBefore);
+
+    // Growing by reclaiming own reservation plus trailing slack succeeds via coalescing.
+    expect(pool.remove('0,0,0')).toBe(true);
+    const grownB = pool.upsert('1,0,0', fakeMesh(10, 12));
+    expect(grownB).toMatchObject({ ok: true, slot: { vertexOffset: 0, vertexCount: 10 } });
+
+    // Upserting an empty mesh removes and releases the chunk slot.
+    const cleared = pool.upsert('1,0,0', fakeMesh(0, 0));
+    expect(cleared).toEqual({ ok: true, slot: null, reused: true });
+    expect(pool.stats().residentChunks).toBe(0);
+    expect(pool.stats().vertexBytesUsed).toBe(0);
+    expect(pool.stats().indexBytesUsed).toBe(0);
+    expect(pool.stats().freeVertexSpans).toBe(1);
+    expect(pool.stats().freeIndexSpans).toBe(1);
+
+    // Idempotent destroy releases both buffers exactly once.
+    const spy = vi.spyOn(device.queue, 'writeBuffer');
+    pool.destroy();
+    pool.destroy();
+    expect(destroyed).toEqual(['digging-atlas-vertices', 'digging-atlas-indices']);
+    expect(() => pool.upsert('2,0,0', fakeMesh(1, 3))).toThrow();
+    expect(spy).not.toHaveBeenCalled();
+  });
+});

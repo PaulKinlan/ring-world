@@ -321,6 +321,10 @@ async function probeWorkerWebGpu(
   }
 }
 
+export function formatSceneErrorLog(sceneId: string, error: string, captureMs: number): string {
+  return `  FAIL ${sceneId}: ${error} (${captureMs.toFixed(0)} ms)`;
+}
+
 export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
@@ -516,6 +520,8 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
             });
           } catch (err) {
             const captureMs = performance.now() - startedAt;
+            const message = err instanceof Error ? err.message : String(err);
+            log(formatSceneErrorLog(scene.id, message, captureMs));
             views.push({
               id: scene.id,
               description: scene.description,
@@ -528,7 +534,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               captureMs,
               status: 'fail',
               currentPath: currentName,
-              error: err instanceof Error ? err.message : String(err),
+              error: message,
             });
           } finally {
             await page.close();

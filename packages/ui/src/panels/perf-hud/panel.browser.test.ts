@@ -195,4 +195,115 @@ describe('perf-hud', () => {
       delete (canvas as { clientHeight?: number }).clientHeight;
     }
   });
+
+  it('plots a click-selected pass sparkline and toggles selection back off (#288)', async () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    const el = panel('perf-hud');
+    const canvas = el.querySelector('canvas') as HTMLCanvasElement;
+    await waitForMeasuredGraph(ui, el, canvas);
+
+    ui.sink.write([
+      hist('render', gpuPassMetric('sky'), 1.2),
+      hist('render', gpuPassMetric('terrain'), 3.4),
+    ]);
+    ui.flush();
+
+    const inspect = el.querySelector<HTMLElement>('.aw-hud-inspect') as HTMLElement;
+    expect(inspect.hidden).toBe(true);
+
+    const skyRow = el.querySelector<HTMLElement>('[data-metric="sky"]') as HTMLElement;
+    const skyBtn = skyRow.querySelector<HTMLButtonElement>('button.aw-name') as HTMLButtonElement;
+    skyRow.click();
+    ui.flush();
+
+    expect(skyRow.classList.contains('aw-selected')).toBe(true);
+    expect(skyBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(inspect.hidden).toBe(false);
+    expect(inspect.textContent).toContain('Inspecting sky:');
+    expect(inspect.textContent).toContain('1.20 ms');
+    expect(inspect.textContent).toContain('1 sample');
+
+    // Subsequent histogram arrivals append samples to the selected sparkline without replacing row nodes.
+    ui.sink.write([hist('render', gpuPassMetric('sky'), 2.4)]);
+    ui.flush();
+    expect(el.querySelector('[data-metric="sky"]')).toBe(skyRow);
+    expect(inspect.textContent).toContain('2.40 ms');
+    expect(inspect.textContent).toContain('2 samples');
+
+    // Second click deselects and hides the inspect caption cleanly.
+    skyBtn.click();
+    ui.flush();
+    expect(skyRow.classList.contains('aw-selected')).toBe(false);
+    expect(skyBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(inspect.hidden).toBe(true);
+  });
+
+  it('exports perf JSON via 1-click Copy JSON and falls back cleanly if clipboard refuses (#288)', async () => {
+    const copied: string[] = [];
+    let shouldFail = false;
+    const { panel, ui } = mountFake({
+      origin: 'https://arcward.example',
+      copyText: async (text) => {
+        if (shouldFail) throw new Error('denied');
+        copied.push(text);
+      },
+    });
+    ui.toggleHud(true);
+    ui.sink.write([
+      {
+        k: 'event',
+        n: 'gpu',
+        th: 'render',
+        t: Date.now(),
+        d: { vendor: 'apple', architecture: 'metal-3', timestamps: true },
+      },
+      {
+        k: 'event',
+        n: 'quality.start',
+        th: 'main',
+        t: Date.now(),
+        d: { quality: 'high', reason: 'default' },
+      },
+      hist('render', gpuPassMetric('sky'), 1.6),
+      { k: 'count', n: tilesMetric('queue'), th: 'render', t: Date.now(), v: 5 },
+    ]);
+    ui.flush();
+
+    const el = panel('perf-hud');
+    const copyBtn = el.querySelector<HTMLButtonElement>('button.aw-hud-copy') as HTMLButtonElement;
+    copyBtn.click();
+    await vi.waitFor(() => {
+      expect(copied.length).toBe(1);
+    });
+
+    const parsed = JSON.parse(copied[0] ?? '{}') as {
+      url: string;
+      adapter: Record<string, unknown> | null;
+      quality: string | null;
+      histograms: Record<string, { p95: number; p50: number; status: string }>;
+      counters: Record<string, { value: number }>;
+    };
+    expect(parsed.url).toContain('https://arcward.example/r/');
+    expect(parsed.adapter).toEqual({
+      vendor: 'apple',
+      architecture: 'metal-3',
+      timestamps: true,
+    });
+    expect(parsed.quality).toBe('high');
+    expect(parsed.histograms['gpu.sky']?.p95).toBe(1.6);
+    expect(parsed.histograms['gpu.sky']?.p50).toBe(0.8);
+    expect(parsed.histograms['gpu.sky']?.status).toBe('ok');
+    expect(parsed.counters['tiles.queue (render)']?.value).toBe(5);
+
+    const copyBox = el.querySelector<HTMLInputElement>('input.aw-link') as HTMLInputElement;
+    expect(copyBox.hidden).toBe(true);
+
+    shouldFail = true;
+    copyBtn.click();
+    await vi.waitFor(() => {
+      expect(copyBox.hidden).toBe(false);
+    });
+    expect(copyBox.value).toContain('"gpu.sky"');
+  });
 });
