@@ -298,9 +298,10 @@ describe('startInput', () => {
       `[input budget] 1000 events (750 ${moveEvent}, 250 key), median ${median.toFixed(3)} ms, min ${min.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
     );
     // The budget is 2 ms. Shared CI runners are several times slower and noisier than a
-    // laptop, so the test fails only at ten times the budget on the best spaced run
-    // (AGENTS.md rule on timing); the benchmark run holds the real number.
-    expect(min).toBeLessThan(20);
+    // laptop, so the test fails only at ten times the budget (AGENTS.md rule on timing);
+    // spacing the 20 runs with short yields avoids one CI preemption burst skewing the
+    // median, while the benchmark run holds the real number.
+    expect(median).toBeLessThan(20);
   });
 });
 
