@@ -29,8 +29,9 @@ const input = startInput(canvas, buffer, { bindings: defaultBindings });
 - **Pointer lock** is requested on click with `unadjustedMovement` (raw mouse input), with
   a plain lock as fallback. The click that takes the lock fires no bound action. The `pointerLocked` button bit mirrors it. Esc (the
   `releasePointer` action) releases it; the browser also does that on its own.
-- **Releases everything** held on window `blur`, when the page is hidden, and on
-  `setBindings` (a held key may mean something else afterwards). Look and wheel totals
+- **Releases everything** held on window `blur`, when the page is hidden, on
+  `setBindings` (a held key may mean something else afterwards), and via
+  `input.releaseAll()` (for overlay sheets taking focus). Look and wheel totals
   are kept.
 - `moveX`/`moveY` are -1, 0 or 1 per axis; diagonals are not normalised here (the sim
   limits the move vector's length, and a gamepad stick will feed the same fields later).

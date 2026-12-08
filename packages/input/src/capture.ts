@@ -85,6 +85,12 @@ export interface InputHandle {
   /** Replace the bindings. Releases everything held, since held keys may now mean something else. */
   setBindings(b: Bindings): void;
   /**
+   * Release every held key, mouse/touch drag, touch stick, virtual button, gamepad bit,
+   * and pending tap latch without dispatching a synthetic window `blur`. Preserves look
+   * and wheel totals; no-op when stopped.
+   */
+  releaseAll(timeMs?: number): void;
+  /**
    * Shift fly speed by `notches` wheel steps (positive speeds up, negative slows down) and
    * immediately publish the snapshot. No-op when stopped, zero, or non-finite.
    */
@@ -508,6 +514,11 @@ export function startInput(
   function releaseAll(timeMs: number): void {
     held.clear();
     counts.fill(0);
+    if (keyLookRaf !== 0) {
+      win.cancelAnimationFrame(keyLookRaf);
+      keyLookRaf = 0;
+    }
+    keyLookLastMs = -1;
     clearDrag();
     canTabRelock = false;
     releasedByAlt = false;
@@ -907,6 +918,10 @@ export function startInput(
       map = compileBindings(b);
       releaseAll(performance.now());
     },
+    releaseAll(timeMs = performance.now()): void {
+      if (stopped) return;
+      releaseAll(timeMs);
+    },
     stop(): void {
       stopped = true;
       win.removeEventListener('keydown', onKeyDown);
@@ -938,8 +953,6 @@ export function startInput(
       win.removeEventListener('gamepaddisconnected', onPadChange);
       if (rafId !== 0) win.cancelAnimationFrame(rafId);
       rafId = 0;
-      if (keyLookRaf !== 0) win.cancelAnimationFrame(keyLookRaf);
-      keyLookRaf = 0;
       if (doc.pointerLockElement === target) exitLock();
       locked = false;
       releaseAll(performance.now());
