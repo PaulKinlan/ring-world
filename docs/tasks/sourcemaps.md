@@ -6,6 +6,11 @@ wave: 4
 package: apps/collector
 owns:
   - apps/collector/src/sourcemaps/**
+  - apps/collector/src/router.ts
+  - apps/collector/src/routes/obs.ts
+  - apps/collector/migrations/2026-12-08-resolved-stack.sql
+  - apps/collector/scripts/build-for-deploy.mjs
+  - apps/collector/src/worker.test.ts
 depends_on: [collector, deploy-pipeline]
 critical_path: false
 size: S

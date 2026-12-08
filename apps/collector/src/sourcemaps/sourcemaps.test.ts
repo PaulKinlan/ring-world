@@ -1,5 +1,10 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fingerprint } from '../lib/fingerprint.ts';
+import { insertStatement, planBatch } from '../routes/obs.ts';
+import { batch } from '../test/samples.ts';
 import {
   createAssetsMapStore,
   decodeMappings,
@@ -348,5 +353,217 @@ describe('private source map store and public path guard', () => {
     expect(fetches).toBe(3);
     expect(await store.get('/assets/a.js')).not.toBeNull();
     expect(fetches).toBe(4);
+  });
+});
+
+describe('collector obs ingest wiring and deploy map relocation', () => {
+  it('resolves stacks in planBatch, keeps raw stack, and fingerprints by resolved frames across builds', async () => {
+    const mapA = makeTestMap(
+      [{ genLine: 0, genCol: 4, sourceIdx: 0, origLine: 41, origCol: 2, nameIdx: 0 }],
+      ['../../packages/sim/src/step.ts'],
+      ['stepSim'],
+    );
+    const mapB = makeTestMap(
+      [{ genLine: 0, genCol: 12, sourceIdx: 0, origLine: 41, origCol: 2, nameIdx: 0 }],
+      ['../../packages/sim/src/step.ts'],
+      ['stepSim'],
+    );
+    const assets: Pick<Fetcher, 'fetch'> = {
+      async fetch(input) {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('/__sourcemaps__/assets/sim-11aa22bb.js.map')) {
+          return new Response(mapA, { status: 200 });
+        }
+        if (url.endsWith('/__sourcemaps__/assets/sim-99ff88ee.js.map')) {
+          return new Response(mapB, { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    };
+    const store = createAssetsMapStore(assets, 'https://arcward.app');
+
+    const planA = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 1,
+          msg: 'terrain height NaN at 12',
+          stack:
+            'Error: terrain height NaN at 12\n    at a (https://arcward.app/assets/sim-11aa22bb.js:1:5)\n    at loop (https://arcward.app/assets/other.js?token=secret:9:1)',
+        },
+      ]),
+      'preview',
+      1000,
+      store,
+    );
+    const planB = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 2,
+          msg: 'terrain height NaN at 99',
+          stack:
+            'Error: terrain height NaN at 99\n    at z (https://arcward.app/assets/sim-99ff88ee.js:1:13)\n    at loop (https://arcward.app/assets/other.js?token=secret:9:1)',
+        },
+      ]),
+      'preview',
+      2000,
+      store,
+    );
+
+    const errA = planA.rows[0]?.values;
+    const errB = planB.rows[0]?.values;
+    expect(errA?.stack).toContain('sim-11aa22bb.js:1:5');
+    expect(errA?.stack).not.toContain('secret');
+    expect(errA?.resolved_stack).toContain('at stepSim (packages/sim/src/step.ts:42:3)');
+    expect(errA?.resolved_stack).not.toContain('secret');
+    expect(errB?.resolved_stack).toContain('at stepSim (packages/sim/src/step.ts:42:3)');
+    // Two different builds & minified function names share the exact same fingerprint.
+    expect(errA?.fingerprint).toBe(errB?.fingerprint);
+  });
+
+  it('keeps distinct fingerprints for unnamed mappings at different sites in the same file while matching across builds', async () => {
+    const mapBuild1 = makeTestMap(
+      [
+        { genLine: 0, genCol: 4, sourceIdx: 0, origLine: 41, origCol: 2 },
+        { genLine: 0, genCol: 20, sourceIdx: 0, origLine: 209, origCol: 8 },
+      ],
+      ['../../packages/sim/src/step.ts'],
+    );
+    const mapBuild2 = makeTestMap(
+      [{ genLine: 0, genCol: 10, sourceIdx: 0, origLine: 41, origCol: 2 }],
+      ['../../packages/sim/src/step.ts'],
+    );
+    const assets: Pick<Fetcher, 'fetch'> = {
+      async fetch(input) {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('/__sourcemaps__/assets/sim-aaaa1111.js.map')) {
+          return new Response(mapBuild1, { status: 200 });
+        }
+        if (url.endsWith('/__sourcemaps__/assets/sim-bbbb2222.js.map')) {
+          return new Response(mapBuild2, { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    };
+    const store = createAssetsMapStore(assets, 'https://arcward.app');
+
+    const siteA1 = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 1,
+          msg: 'invalid state',
+          stack: 'Error: invalid state\n    at a (https://arcward.app/assets/sim-aaaa1111.js:1:5)',
+        },
+      ]),
+      'preview',
+      1000,
+      store,
+    );
+    const siteA2 = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 2,
+          msg: 'invalid state',
+          stack: 'Error: invalid state\n    at z (https://arcward.app/assets/sim-bbbb2222.js:1:11)',
+        },
+      ]),
+      'preview',
+      2000,
+      store,
+    );
+    const siteB1 = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 3,
+          msg: 'invalid state',
+          stack: 'Error: invalid state\n    at b (https://arcward.app/assets/sim-aaaa1111.js:1:21)',
+        },
+      ]),
+      'preview',
+      3000,
+      store,
+    );
+
+    const fpA1 = siteA1.rows[0]?.values.fingerprint;
+    const fpA2 = siteA2.rows[0]?.values.fingerprint;
+    const fpB1 = siteB1.rows[0]?.values.fingerprint;
+    expect(fpA1).toBe(fpA2);
+    expect(fpA1).not.toBe(fpB1);
+    expect(siteA1.rows[0]?.values.resolved_stack).toContain('at packages/sim/src/step.ts:42:3');
+    expect(siteB1.rows[0]?.values.resolved_stack).toContain('at packages/sim/src/step.ts:210:9');
+  });
+
+  it('preserves existing resolved_stack on conflict when a later occurrence is unresolved', () => {
+    let capturedSql = '';
+    const fakeDb = {
+      prepare(sql: string) {
+        capturedSql = sql;
+        return { bind: () => ({}) };
+      },
+    } as unknown as D1Database;
+    insertStatement(fakeDb, {
+      table: 'errors',
+      values: {
+        id: '1',
+        fingerprint: 'fp',
+        first_seen: 1,
+        last_seen: 1,
+        count: 1,
+        message: 'm',
+        stack: 's',
+        resolved_stack: null,
+        build: 'b',
+        gen: 'g',
+        address: '',
+        gpu: '',
+        thread: 'main',
+        session: 'sess',
+      },
+    });
+    expect(capturedSql).toContain(
+      'resolved_stack = COALESCE(excluded.resolved_stack, errors.resolved_stack)',
+    );
+  });
+
+  it('relocates .map files into __sourcemaps__/ and strips sourceMappingURL without shifting lines', async () => {
+    const { relocateSourceMaps } = (await import(
+      new URL('../../scripts/build-for-deploy.mjs', import.meta.url).href
+    )) as { relocateSourceMaps(distDir: string): number };
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-smap-build-'));
+    try {
+      mkdirSync(join(dir, 'assets'), { recursive: true });
+      writeFileSync(
+        join(dir, 'assets', 'main-abc12345.js'),
+        'line1();\nline2();\n//# sourceMappingURL=main-abc12345.js.map\n',
+      );
+      writeFileSync(join(dir, 'assets', 'main-abc12345.js.map'), '{"version":3,"mappings":""}');
+      writeFileSync(join(dir, 'index.html'), '<!doctype html>');
+
+      expect(relocateSourceMaps(dir)).toBe(1);
+      expect(existsSync(join(dir, 'assets', 'main-abc12345.js.map'))).toBe(false);
+      expect(
+        readFileSync(join(dir, '__sourcemaps__', 'assets', 'main-abc12345.js.map'), 'utf8'),
+      ).toBe('{"version":3,"mappings":""}');
+      expect(readFileSync(join(dir, 'assets', 'main-abc12345.js'), 'utf8')).toBe(
+        'line1();\nline2();',
+      );
+
+      // Re-running is idempotent and leaves __sourcemaps__ untouched.
+      expect(relocateSourceMaps(dir)).toBe(0);
+      expect(existsSync(join(dir, '__sourcemaps__', 'assets', 'main-abc12345.js.map'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

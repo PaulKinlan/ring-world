@@ -15,6 +15,12 @@ export interface ResolvedFrame {
 export interface ResolvedStackResult {
   /** Full stack with resolved top frames replaced by original file:line:col lines. */
   readonly resolved: string;
+  /**
+   * Stack formatted for `fingerprint()`: named original frames keep `fn (source:line:col)`
+   * (line-shift tolerant), while unnamed original frames encode `<anon>:line:col` so distinct
+   * unnamed sites in the same source file keep distinct fingerprints across builds.
+   */
+  readonly fingerprintStack: string;
   /** Number of frames successfully mapped to an original source location. */
   readonly resolvedCount: number;
   /** Structured details for the inspected top frames. */
@@ -38,6 +44,7 @@ export async function resolveStack(
   const maxFrames = Math.max(0, opts.maxFrames ?? DEFAULT_MAX_RESOLVED_FRAMES);
   const rawLines = stack.split('\n');
   const outLines: string[] = [];
+  const fpLines: string[] = [];
   const frames: ResolvedFrame[] = [];
   let resolvedCount = 0;
   let seenFrames = 0;
@@ -46,6 +53,7 @@ export async function resolveStack(
     const parsed = parseStackFrame(rawLine);
     if (!parsed || seenFrames >= maxFrames) {
       outLines.push(rawLine);
+      fpLines.push(rawLine);
       continue;
     }
     seenFrames++;
@@ -64,16 +72,27 @@ export async function resolveStack(
       // so fingerprints remain stable across builds (the generated name stays on `generated.fn`).
       const fn = original.name || undefined;
       const formatted = formatResolvedFrame(original.source, original.line, original.column, fn);
+      const fpLine = fn
+        ? formatted
+        : formatResolvedFrame(
+            original.source,
+            original.line,
+            original.column,
+            `<anon>:${original.line}:${original.column}`,
+          );
       outLines.push(formatted);
+      fpLines.push(fpLine);
       frames.push({ generated: parsed, original, formatted });
     } else {
       outLines.push(rawLine);
+      fpLines.push(rawLine);
       frames.push({ generated: parsed, original: null, formatted: rawLine });
     }
   }
 
   return {
     resolved: outLines.join('\n'),
+    fingerprintStack: fpLines.join('\n'),
     resolvedCount,
     frames,
   };
