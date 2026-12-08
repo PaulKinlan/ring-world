@@ -7,5 +7,7 @@ export {
   compileBindings,
   defaultBindings,
   mouseCode,
+  SPEED_STEP,
 } from './bindings.ts';
 export { type InputHandle, type InputOptions, startInput } from './capture.ts';
+export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';

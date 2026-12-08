@@ -1,7 +1,9 @@
 // Bindings: which physical keys and mouse buttons drive which action.
 // Keys are named by KeyboardEvent.code (physical position), so WASD works on any layout.
 // Mouse buttons are named 'Mouse0' (left), 'Mouse1' (middle), 'Mouse2' (right), and so on.
+// Gamepad buttons are named 'Pad0'..'Pad16' by their standard-mapping index (see PAD).
 import { INPUT_BUTTONS } from '@arcward/core';
+import { PAD, padCode } from './gamepad.ts';
 
 /** Every action this package can drive. Axes first, then buttons, then local commands. */
 export const ACTIONS = [
@@ -15,25 +17,36 @@ export const ACTIONS = [
   'survey',
   'crouch',
   'releasePointer',
+  'speedUp',
+  'speedDown',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
 /** Action to the codes bound to it. An action may have several codes; a code may drive several actions. */
 export type Bindings = { readonly [A in Action]: readonly string[] };
 
-/** M1 defaults (task `input`): WASD/arrows move, Shift run, Space jump, F fly, E survey, Esc release. */
+/**
+ * M1 defaults (task `input`): WASD/arrows move, Shift run, Space jump, F fly, E survey,
+ * Esc release, wheel fly speed. Gamepad: left stick move, right stick look, A jump,
+ * left stick click run, B crouch, X survey, Y fly, d-pad up/down fly speed.
+ */
 export const defaultBindings: Bindings = {
   moveForward: ['KeyW', 'ArrowUp'],
   moveBack: ['KeyS', 'ArrowDown'],
   moveLeft: ['KeyA', 'ArrowLeft'],
   moveRight: ['KeyD', 'ArrowRight'],
-  run: ['ShiftLeft', 'ShiftRight'],
-  jump: ['Space'],
-  flyToggle: ['KeyF'],
-  survey: ['KeyE'],
-  crouch: ['ControlLeft', 'KeyC'],
+  run: ['ShiftLeft', 'ShiftRight', padCode(PAD.leftStick)],
+  jump: ['Space', padCode(PAD.a)],
+  flyToggle: ['KeyF', padCode(PAD.y)],
+  survey: ['KeyE', padCode(PAD.x)],
+  crouch: ['ControlLeft', 'KeyC', padCode(PAD.b)],
   releasePointer: ['Escape'],
+  speedUp: [padCode(PAD.up)],
+  speedDown: [padCode(PAD.down)],
 };
+
+/** How far one speedUp/speedDown press moves wheelAccum: one ordinary wheel notch. */
+export const SPEED_STEP = 100;
 
 /** The snapshot button bit each button action sets. Axis and local actions set none. */
 export const ACTION_BUTTON_BITS: Readonly<Record<Action, number>> = {
@@ -47,6 +60,8 @@ export const ACTION_BUTTON_BITS: Readonly<Record<Action, number>> = {
   survey: INPUT_BUTTONS.survey,
   crouch: INPUT_BUTTONS.crouch,
   releasePointer: 0,
+  speedUp: 0,
+  speedDown: 0,
 };
 
 /** The code for a mouse button, as used in bindings. */

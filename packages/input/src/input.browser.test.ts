@@ -8,7 +8,7 @@ import {
 } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import { defaultBindings, type InputHandle, startInput } from './index.ts';
+import { defaultBindings, type InputHandle, PAD, SPEED_STEP, startInput } from './index.ts';
 
 const moveEvent = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
 
@@ -37,6 +37,7 @@ beforeEach(() => {
     lockOnClick: false,
     lookRequiresLock: false,
     onPublish: () => publishes++,
+    gamepad: false,
   });
 });
 afterEach(() => {
@@ -278,5 +279,162 @@ describe('startInput', () => {
       `[input budget] 1000 events (750 ${moveEvent}, 250 key), median ${median.toFixed(3)} ms, min ${runs[0]?.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
     );
     expect(median).toBeLessThan(2);
+  });
+});
+
+interface FakePad {
+  connected: boolean;
+  mapping: string;
+  axes: number[];
+  buttons: { pressed: boolean; value: number }[];
+}
+function fakePad(): FakePad {
+  return {
+    connected: true,
+    mapping: 'standard',
+    axes: [0, 0, 0, 0],
+    buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+  };
+}
+const setButton = (p: FakePad, i: number, pressed: boolean) => {
+  const b = p.buttons[i];
+  if (b) b.pressed = pressed;
+};
+
+describe('gamepad', () => {
+  let pads: (FakePad | null)[];
+  let pad: FakePad;
+  beforeEach(() => {
+    handle.stop();
+    pad = fakePad();
+    pads = [pad];
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      gamepad: { autoPoll: false, getGamepads: () => pads as unknown as Gamepad[] },
+    });
+  });
+
+  it('drives move from the left stick, forward is stick up, with a dead zone', () => {
+    pad.axes = [0.1, -0.1, 0, 0];
+    handle.pollGamepads(0);
+    expect(read()).toMatchObject({ moveX: 0, moveY: 0 });
+    pad.axes = [0, -1, 0, 0];
+    handle.pollGamepads(16);
+    let s = read();
+    expect(s.moveX).toBe(0);
+    expect(s.moveY).toBeCloseTo(1);
+    pad.axes = [1, 0, 0, 0];
+    handle.pollGamepads(32);
+    s = read();
+    expect(s.moveX).toBeCloseTo(1);
+    expect(s.moveY).toBe(0);
+  });
+
+  it('adds keyboard and stick, clamped to -1..1', () => {
+    key('keydown', 'KeyW');
+    pad.axes = [0, -1, 0, 0];
+    handle.pollGamepads(0);
+    expect(read().moveY).toBe(1);
+    pad.axes = [0, 1, 0, 0];
+    handle.pollGamepads(16);
+    expect(read().moveY).toBeCloseTo(0);
+  });
+
+  it('turns the right stick into look movement at lookSpeed per second', () => {
+    pad.axes = [0, 0, 1, 0];
+    handle.pollGamepads(1000); // first poll sets the clock
+    expect(read().lookAccumX).toBe(0);
+    handle.pollGamepads(1100); // 0.1 s at full tilt, default 1200 px/s
+    expect(read().lookAccumX).toBeCloseTo(120);
+    handle.pollGamepads(3000); // a long gap is capped at 0.1 s
+    expect(read().lookAccumX).toBeCloseTo(240);
+  });
+
+  it('presses and releases bound buttons, with one publish per poll', () => {
+    setButton(pad, PAD.a, true);
+    setButton(pad, PAD.x, true);
+    const before = publishes;
+    handle.stop();
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      onPublish: () => publishes++,
+      gamepad: { autoPoll: false, getGamepads: () => pads as unknown as Gamepad[] },
+    });
+    const afterStart = publishes;
+    expect(afterStart).toBeGreaterThan(before);
+    handle.pollGamepads(0);
+    expect(publishes).toBe(afterStart + 1);
+    expect(read().buttons).toBe(INPUT_BUTTONS.jump | INPUT_BUTTONS.survey);
+    handle.pollGamepads(16); // nothing changed: no publish
+    expect(publishes).toBe(afterStart + 1);
+    setButton(pad, PAD.a, false);
+    handle.pollGamepads(32);
+    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
+  });
+
+  it('steps fly speed with the d-pad, once per press', () => {
+    setButton(pad, PAD.up, true);
+    handle.pollGamepads(0);
+    handle.pollGamepads(16);
+    expect(read().wheelAccum).toBe(SPEED_STEP);
+    setButton(pad, PAD.up, false);
+    handle.pollGamepads(32);
+    setButton(pad, PAD.down, true);
+    handle.pollGamepads(48);
+    expect(read().wheelAccum).toBe(0);
+  });
+
+  it('ignores pads without the standard mapping', () => {
+    pad.mapping = '';
+    pad.axes = [0, -1, 0, 0];
+    setButton(pad, PAD.a, true);
+    handle.pollGamepads(0);
+    expect(read()).toMatchObject({ moveY: 0, buttons: 0 });
+  });
+
+  it('releases what a pad held when it disconnects, and on blur until the next poll', () => {
+    setButton(pad, PAD.a, true);
+    pad.axes = [0, -1, 0, 0];
+    handle.pollGamepads(0);
+    window.dispatchEvent(new Event('blur'));
+    expect(read()).toMatchObject({ moveY: 0, buttons: 0 });
+    handle.pollGamepads(16); // still physically held: comes back
+    expect(read().buttons).toBe(INPUT_BUTTONS.jump);
+    pads = [];
+    window.dispatchEvent(new Event('gamepaddisconnected'));
+    expect(read()).toMatchObject({ moveY: 0, buttons: 0 });
+  });
+
+  it('polls by itself on animation frames once a pad connects, and stops with stop()', async () => {
+    handle.stop();
+    pads = [];
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      gamepad: { getGamepads: () => pads as unknown as Gamepad[] },
+    });
+    pads = [pad];
+    setButton(pad, PAD.a, true);
+    window.dispatchEvent(new Event('gamepadconnected'));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    expect(read().buttons).toBe(INPUT_BUTTONS.jump);
+    handle.stop();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    expect(read().buttons).toBe(0);
+  });
+
+  it('meets the budget: a poll of two pads in well under 0.1 ms', () => {
+    pads = [pad, fakePad()];
+    pad.axes = [0.5, -0.5, 0.3, 0.2];
+    const n = 1000;
+    for (let i = 0; i < 100; i++) handle.pollGamepads(i * 16);
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) {
+      setButton(pad, PAD.a, (i & 1) === 0);
+      handle.pollGamepads(10000 + i * 16);
+    }
+    const per = (performance.now() - t0) / n;
+    console.log(`[input budget] gamepad poll, 2 pads: ${(per * 1000).toFixed(2)} us per poll`);
+    expect(per).toBeLessThan(0.1);
   });
 });

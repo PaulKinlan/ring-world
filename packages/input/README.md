@@ -1,6 +1,6 @@
 # @arcward/input
 
-Main-thread keyboard and mouse capture for Arcward (task `input`, issue #16). It writes the
+Main-thread keyboard, mouse and gamepad capture for Arcward (task `input`, issue #16). It writes the
 shared `InputSnapshot` from `@arcward/core`; the sim and render workers read it.
 
 ```ts
@@ -35,19 +35,31 @@ const input = startInput(canvas, buffer, { bindings: defaultBindings });
 - `moveX`/`moveY` are -1, 0 or 1 per axis; diagonals are not normalised here (the sim
   limits the move vector's length, and a gamepad stick will feed the same fields later).
 
+- **Gamepad** (decision `2026-12-08-gamepad-in-m1`): standard-mapping pads only. Left
+  stick adds to `moveX/moveY` (stick up = forward), clamped to -1..1 with the keys.
+  Right stick adds to `lookAccumX/Y` as if it were mouse movement: 1,200 px/s at full
+  tilt, squared response curve. Radial dead zone 0.15. Buttons bind as `Pad<n>`
+  (standard index, see `PAD`). D-pad up/down (`speedUp`/`speedDown`) add or take
+  `SPEED_STEP` (one wheel notch) from `wheelAccum` per press. Several pads add up.
+  Pads are polled on animation frames only while one is connected, and at most one
+  snapshot write happens per poll. Pass `gamepad: { autoPoll: false }` and call
+  `handle.pollGamepads()` from your own loop, or `gamepad: false` to turn it off.
+
 ## Bindings
 
 `Bindings` maps each action to a list of codes. Actions: `moveForward`, `moveBack`,
 `moveLeft`, `moveRight`, `run`, `jump`, `flyToggle`, `survey`, `crouch`,
-`releasePointer`. Defaults: WASD or arrows move, Shift run, Space jump, F fly toggle,
-E survey, Ctrl or C crouch, Esc release. `flyToggle` is a held bit; the sim acts on its
+`releasePointer`, `speedUp`, `speedDown`. Defaults: WASD or arrows move, Shift run, Space jump, F fly toggle,
+E survey, Ctrl or C crouch, Esc release. Pad: A jump, left stick click run, B crouch,
+X survey, Y fly toggle, d-pad up/down fly speed. `flyToggle` is a held bit; the sim acts on its
 rising edge.
 
 ## Not here yet
 
-Gamepad, touch and the remapping UI (design 26 and 30, later tasks).
+Touch, the remapping UI, gamepad settings UI and per-pad button glyphs (design 26 and
+30, later tasks).
 
 ## Budget
 
-1,000 events handled in under 2 ms on the main thread; measured by the budget test in
+1,000 events handled in under 2 ms on the main thread, and a gamepad poll well under 0.1 ms; measured by the budget test in
 `src/input.browser.test.ts` (numbers in `docs/log/2026-12-08-input.md`).

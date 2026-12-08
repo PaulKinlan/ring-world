@@ -1,0 +1,67 @@
+// Gamepad helpers (design 26: standard mapping, dead zones, response curves).
+// The Gamepad API is a page API and has no events for changes, so the main thread polls it
+// once per frame (capture.ts). These helpers are pure so they can be tested in Node.
+
+/** Codes for gamepad buttons in bindings: 'Pad0'..'Pad31', standard-mapping indexes. */
+export const PAD_CODES: readonly string[] = Array.from({ length: 32 }, (_, i) => `Pad${i}`);
+
+/** Standard mapping button indexes, for readable bindings. */
+export const PAD = {
+  a: 0,
+  b: 1,
+  x: 2,
+  y: 3,
+  lb: 4,
+  rb: 5,
+  lt: 6,
+  rt: 7,
+  back: 8,
+  start: 9,
+  leftStick: 10,
+  rightStick: 11,
+  up: 12,
+  down: 13,
+  left: 14,
+  right: 15,
+  home: 16,
+} as const;
+
+export function padCode(button: number): string {
+  return PAD_CODES[button] ?? `Pad${button}`;
+}
+
+export interface GamepadOptions {
+  /** Poll on requestAnimationFrame while a pad is connected. Default true. */
+  autoPoll?: boolean;
+  /** Radial dead zone, 0..1. Default 0.15. */
+  deadZone?: number;
+  /** Right stick at full tilt turns the view this many mouse pixels per second. Default 1200. */
+  lookSpeed?: number;
+  /** Look response exponent: 1 linear, 2 gives fine aim near the centre. Default 2. */
+  lookCurve?: number;
+  /** Source of pads; tests and tools replace it. Default navigator.getGamepads. */
+  getGamepads?: () => ArrayLike<Gamepad | null>;
+}
+
+/**
+ * Radial dead zone with rescaling, then a response curve on the magnitude. Writes into
+ * `out` (no allocation). Inside the dead zone gives 0; full tilt gives magnitude 1.
+ */
+export function shapeStick(
+  x: number,
+  y: number,
+  deadZone: number,
+  exponent: number,
+  out: { x: number; y: number },
+): void {
+  const m = Math.hypot(x, y);
+  if (m <= deadZone || m === 0) {
+    out.x = 0;
+    out.y = 0;
+    return;
+  }
+  const t = Math.min(1, (m - deadZone) / (1 - deadZone));
+  const k = (exponent === 1 ? t : t ** exponent) / m;
+  out.x = x * k;
+  out.y = y * k;
+}
