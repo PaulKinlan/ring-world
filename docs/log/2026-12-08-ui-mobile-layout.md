@@ -42,8 +42,18 @@ Tool: Claude Code, Opus 5.5 (project thread "Lay out the menus for phones").
 - Screenshots (Playwright, `isMobile` + `hasTouch`, device scale 2, workbench `?phone=1`)
   are in `docs/log/2026-12-08-ui-mobile-layout/`.
 
+- Review fixes (Copilot, 6 threads): corner areas no longer catch thumbs below 640x520,
+  hints stack under the survey in portrait (no overlap, tested), hint wording follows
+  layout changes, focus stays in the sheet after self-blurring buttons, M/R/T/K open
+  the sheet first.
+- Preview (after merging main with mobile-shell): Playwright as a phone (844x390,
+  `isMobile`, `hasTouch`) on
+  `https://claude-project-thread-moxn43-arcward.kinlan-test.workers.dev/?flags=mobile-shell,input-touch-and-drag-look,ui-mobile-layout`:
+  Tap to start, then the Menu, hints and touch pad as on the workbench; the sheet opens
+  over the running game (`preview-844x390-*.png`).
+
 ## Left to do
 
-- Check on the preview URL in device emulation with
-  `?flags=mobile-shell,input-touch-and-drag-look,ui-mobile-layout`, and on Paul's phone.
-- Panel hotkeys (T, R, K) with a hardware keyboard on a phone do not open the sheet yet.
+- A look on Paul's real phone (bench-phone-report or the preview link above).
+- mobile-shell's "back to full screen" button (middle of the right edge, only after
+  leaving full screen) sits in the right thumb zone; not changed here.
