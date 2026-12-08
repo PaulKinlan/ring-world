@@ -1,0 +1,222 @@
+// Canonical instanced ribbon mesh and parametric trajectory math for falling water (#325).
+//
+// `evaluateRibbonSurface` mirrors `waterfalls.wgsl`'s ribbon vertex formula verbatim so CPU tests
+// verify lip-continuity, monotonic descent, discharge-scaled width, plunge-pool penetration,
+// and curved-cylinder surface normals without needing a GPU device.
+import { cylinderCamRelPos, cylinderRotateNormal } from '../wgsl/cylinder.ts';
+import type { WaterfallFeature } from './features.ts';
+
+/** Subdivisions across the stream width (uNorm in [-0.5, 0.5]). */
+export const RIBBON_U_SEGMENTS = 10;
+/** Rows upstream of the crest brink (vNorm in [RIBBON_V_MIN, 0]). */
+export const RIBBON_LIP_SEGMENTS = 4;
+/** Rows along the falling trajectory down to the plunge pool (vNorm in [0, 1]). */
+export const RIBBON_DROP_SEGMENTS = 24;
+export const RIBBON_V_SEGMENTS = RIBBON_LIP_SEGMENTS + RIBBON_DROP_SEGMENTS;
+/** Normalized parametric start behind the cliff brink so incoming water tucks with zero gap. */
+export const RIBBON_V_MIN = -0.14;
+export const RIBBON_V_MAX = 1.0;
+
+/** Floats per ribbon vertex: [uNorm, vNorm, edgeTaper, crestMask]. */
+export const RIBBON_VERTEX_STRIDE_FLOATS = 4;
+export const RIBBON_VERTEX_STRIDE_BYTES = RIBBON_VERTEX_STRIDE_FLOATS * 4;
+
+export interface RibbonMesh {
+  readonly vertices: Float32Array;
+  readonly indices: Uint16Array;
+  readonly vertexCount: number;
+  readonly indexCount: number;
+}
+
+export interface RibbonSurfaceSample {
+  /** Local horizontal displacement from lip along (s, u) axes, metres. */
+  readonly dsLocal: number;
+  readonly duLocal: number;
+  /** Elevation above ring datum, metres. */
+  readonly h: number;
+  /** Camera-relative cylinder coordinates, metres. */
+  readonly camRelPos: readonly [number, number, number];
+  /** Outward surface normal rotated onto the ring cylinder in camera-relative frame. */
+  readonly normal: readonly [number, number, number];
+  /** Longitudinal distance along ribbon curve, metres (0 at lip brink). */
+  readonly arcM: number;
+}
+
+/**
+ * Builds the canonical indexed ribbon grid `[uNorm in [-0.5, 0.5]] x [vNorm in [RIBBON_V_MIN, 1]]`.
+ * Rendered double-sided (`cullMode: 'none'`), while triangles keep consistent winding.
+ */
+export function buildRibbonMesh(
+  uSegments = RIBBON_U_SEGMENTS,
+  lipSegments = RIBBON_LIP_SEGMENTS,
+  dropSegments = RIBBON_DROP_SEGMENTS,
+): RibbonMesh {
+  const cols = uSegments + 1;
+  const vSegments = lipSegments + dropSegments;
+  const rows = vSegments + 1;
+  const vertexCount = cols * rows;
+  const vertices = new Float32Array(vertexCount * RIBBON_VERTEX_STRIDE_FLOATS);
+
+  let vi = 0;
+  for (let j = 0; j < rows; j++) {
+    const vNorm =
+      j <= lipSegments ? RIBBON_V_MIN * (1 - j / lipSegments) : (j - lipSegments) / dropSegments;
+    const edgeV = j === rows - 1 ? 0 : 1;
+    const crestMask = Math.exp(-(((vNorm - 0.02) / 0.14) ** 2));
+    for (let i = 0; i < cols; i++) {
+      const uNorm = i / uSegments - 0.5;
+      const edgeU = 1 - Math.min(1, Math.abs(uNorm) * 2) ** 4;
+      const o = vi++ * RIBBON_VERTEX_STRIDE_FLOATS;
+      vertices[o] = uNorm;
+      vertices[o + 1] = vNorm;
+      vertices[o + 2] = edgeU * edgeV;
+      vertices[o + 3] = crestMask;
+    }
+  }
+
+  const indexCount = uSegments * vSegments * 6;
+  const indices = new Uint16Array(indexCount);
+  let k = 0;
+  for (let j = 0; j < vSegments; j++) {
+    for (let i = 0; i < uSegments; i++) {
+      const v00 = j * cols + i;
+      const v10 = v00 + 1;
+      const v01 = v00 + cols;
+      const v11 = v01 + 1;
+      indices[k++] = v00;
+      indices[k++] = v10;
+      indices[k++] = v11;
+      indices[k++] = v00;
+      indices[k++] = v11;
+      indices[k++] = v01;
+    }
+  }
+
+  return { vertices, indices, vertexCount, indexCount };
+}
+
+/** Horizontal overhang length extending upstream behind the brink so no river-to-fall gap opens. */
+export function ribbonLipOverlapM(widthM: number, chuteRunM: number): number {
+  return Math.max(2.5, Math.min(28, Math.max(widthM * 0.42, chuteRunM * 0.22)));
+}
+
+/** Depth tucked below `lipH - dropM` at `vNorm = 1` so the foot embeds into the plunge pool. */
+export function ribbonPlungeSinkM(dropM: number): number {
+  return Math.min(8, Math.max(0.6, dropM * 0.035));
+}
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Evaluates local ribbon profile `(forwardM, heightM, widthScale)` at `(uNorm, vNorm)`.
+ * Exact TypeScript mirror of `ribbonProfile` in `waterfalls.wgsl`.
+ */
+export function evaluateRibbonProfile(
+  feature: Pick<WaterfallFeature, 'kind' | 'lipH' | 'dropM' | 'widthM' | 'chuteRunM'>,
+  uNorm: number,
+  vNorm: number,
+): { forwardM: number; acrossM: number; h: number } {
+  const overlapM = ribbonLipOverlapM(feature.widthM, feature.chuteRunM);
+  const sinkM = ribbonPlungeSinkM(feature.dropM);
+  const upRiseM = Math.min(2.2, Math.max(0.06, feature.dropM * 0.008 + overlapM * 0.015));
+
+  let forwardM: number;
+  let h: number;
+  if (vNorm < 0) {
+    // Upstream lip apron (`vNorm` in [RIBBON_V_MIN, 0]): level/gently sloping toward brink,
+    // meeting the brink `vNorm = 0` at exact height `lipH` and `forwardM = 0` (C0 continuous).
+    const s = Math.min(1, Math.max(0, -vNorm / -RIBBON_V_MIN));
+    forwardM = -s * overlapM;
+    h = feature.lipH + upRiseM * s;
+  } else {
+    const v = Math.min(1, Math.max(0, vNorm));
+    // Parabolic ballistic trajectory: rapid exit past brink turning nearly vertical into pool.
+    const arc = Math.sin(0.5 * Math.PI * v);
+    forwardM = feature.chuteRunM * (0.58 * v + 0.42 * arc);
+    const fallFrac = 0.18 * v + 0.82 * v ** 1.85;
+    const plunge = sinkM * smoothstep(0.9, 1.0, v);
+    h = feature.lipH - feature.dropM * fallFrac - plunge;
+  }
+
+  const fan = feature.kind === 'rimCascade' ? 0.9 : 0.24;
+  const spread = 1 + Math.max(0, vNorm) * fan;
+  const halfW = 0.5 * feature.widthM * spread;
+  const acrossM = uNorm * (2 * halfW);
+  // Subtle rounded cross-stream crown + tucked edge skirts along bank borders.
+  const crownDropM = 4 * uNorm * uNorm * Math.min(0.65, feature.widthM * 0.02);
+  h -= crownDropM;
+
+  return { forwardM, acrossM, h };
+}
+
+/**
+ * Evaluates full ribbon world/camera-relative vertex position and outward surface normal.
+ * `camDs`, `camDu` are `(lip - camera)` offsets in metres along `(s, u)` on the ring.
+ */
+export function evaluateRibbonSurface(
+  feature: Pick<
+    WaterfallFeature,
+    'kind' | 'lipH' | 'dropM' | 'widthM' | 'chuteRunM' | 'flowDirS' | 'flowDirU'
+  >,
+  uNorm: number,
+  vNorm: number,
+  lipMinusCamS: number,
+  lipMinusCamU: number,
+  camH: number,
+  radiusM: number,
+): RibbonSurfaceSample {
+  const dirS = feature.flowDirS;
+  const dirU = feature.flowDirU;
+  // Across tangent perpendicular to flow in local right-handed horizontal basis: (-dirU, dirS)
+  const rightS = -dirU;
+  const rightU = dirS;
+
+  const p = evaluateRibbonProfile(feature, uNorm, vNorm);
+  const epsU = 0.01;
+  const epsV = 0.005;
+  const pu = evaluateRibbonProfile(feature, Math.min(0.5, uNorm + epsU), vNorm);
+  const pv = evaluateRibbonProfile(feature, uNorm, Math.min(1.0, vNorm + epsV));
+
+  const duLocalDeltaForward = pu.forwardM - p.forwardM;
+  const duLocalDeltaAcross = pu.acrossM - p.acrossM;
+  const dU_s = dirS * duLocalDeltaForward + rightS * duLocalDeltaAcross;
+  const dU_u = dirU * duLocalDeltaForward + rightU * duLocalDeltaAcross;
+  const dU_h = pu.h - p.h;
+
+  const dvLocalDeltaForward = pv.forwardM - p.forwardM;
+  const dvLocalDeltaAcross = pv.acrossM - p.acrossM;
+  const dV_s = dirS * dvLocalDeltaForward + rightS * dvLocalDeltaAcross;
+  const dV_u = dirU * dvLocalDeltaForward + rightU * dvLocalDeltaAcross;
+  const dV_h = pv.h - p.h;
+
+  // Outward water-face normal: tangent_u x tangent_v points +forward / +up when flowing.
+  const nxRaw = dU_u * dV_h - dU_h * dV_u;
+  const nyRaw = dU_h * dV_s - dU_s * dV_h;
+  const nzRaw = dU_s * dV_u - dU_u * dV_s;
+  const nLen = Math.hypot(nxRaw, nyRaw, nzRaw) || 1;
+  const nLocalS = nxRaw / nLen;
+  const nLocalU = nyRaw / nLen;
+  const nLocalH = nzRaw / nLen;
+
+  const dsLocal = dirS * p.forwardM + rightS * p.acrossM;
+  const duLocal = dirU * p.forwardM + rightU * p.acrossM;
+  const dsTotal = lipMinusCamS + dsLocal;
+  const duTotal = lipMinusCamU + duLocal;
+
+  const camRelPos = cylinderCamRelPos(dsTotal, duTotal, p.h, camH, radiusM);
+  const normal = cylinderRotateNormal(nLocalS, nLocalU, nLocalH, dsTotal, radiusM);
+
+  const arcM = vNorm < 0 ? p.forwardM : Math.hypot(p.forwardM, Math.max(0, feature.lipH - p.h));
+
+  return {
+    dsLocal,
+    duLocal,
+    h: p.h,
+    camRelPos,
+    normal,
+    arcM,
+  };
+}

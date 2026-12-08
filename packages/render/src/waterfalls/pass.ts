@@ -1,0 +1,777 @@
+// High-fidelity waterfalls, rapids boost, and rim cascades pass (#325).
+// Runs at order 305 (strictly after SkyPass 260, WaterPass 280, and AtmospherePass 300;
+// before CloudsPass 310) behind `?flags=render-waterfalls`.
+//
+// Why order 305: `AtmospherePass` (300) shades only pixels with opaque `depthTex > 0`, whereas
+// kilometres-tall rim cascades stand against the rim wall (SkyPass depth = 0) up to 200+ km
+// away. Drawing waterfalls + mist after 300 in one shared `GPURenderPassEncoder` (`depthReadOnly:
+// true`) applies hardware depth occlusion against foreground terrain while analytically evaluating
+// `SKY_ATMOS_WGSL` aerial perspective per waterfall & mist pixel so near chutes and 200 km rim
+// cascades join terrain, water, and sky seamlessly. Zero per-frame heap allocations in `encode()`.
+import { type WaterLook, waterLookFor } from '@arcward/content';
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  floorMod,
+  QUALITY_LEVEL_OF,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { computeAtmosWarmth } from '../atmosphere/lut.ts';
+import { NEAR_M } from '../frame/camera.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import { AIR_THICKNESS_1G_M } from '../sky/geometry.ts';
+import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
+import {
+  cullWaterfallsInto,
+  MAX_HERO_MIST_VOLUMES,
+  type VisibleWaterfall,
+  type WaterfallCameraState,
+} from './cull.ts';
+import {
+  createRapidsBoostAt,
+  type NetworkFeatureConvertOptions,
+  networkFeaturesToWaterfalls,
+  type RapidsTuning,
+  WATERFALL_FEATURE_KIND,
+  WATERFALL_RAPIDS_TUNING,
+  type WaterfallFeature,
+  type WaterPassRapidsTarget,
+} from './features.ts';
+import {
+  buildBillboardQuadMesh,
+  buildUnitBoxMesh,
+  fillMistBillboardsInto,
+  fillMistVolumesInto,
+  MAX_MIST_BILLBOARDS,
+  MIST_BILLBOARD_INSTANCE_BYTES,
+  MIST_BILLBOARD_INSTANCE_FLOATS,
+  MIST_VOLUME_INSTANCE_BYTES,
+  MIST_VOLUME_INSTANCE_FLOATS,
+} from './mist.ts';
+import {
+  buildRibbonMesh,
+  RIBBON_VERTEX_STRIDE_BYTES,
+  ribbonLipOverlapM,
+  ribbonPlungeSinkM,
+} from './ribbon.ts';
+import waterfallsBodyWgsl from './waterfalls.wgsl?raw';
+
+/** Feature flag gating this pass behind `?flags=render-waterfalls`. */
+export const flag = 'render-waterfalls';
+
+/**
+ * Local pass order: after AtmospherePass (300) and before CloudsPass (310) so both near falls
+ * against terrain and 200+ km rim cascades against the rim wall share exact aerial perspective.
+ */
+export const WATERFALLS_PASS_ORDER = 305;
+
+export const MAX_RIBBON_INSTANCES = 128;
+const RIBBON_INSTANCE_FLOATS = 16; // 4 * vec4<f32> = 64 bytes
+const RIBBON_INSTANCE_BYTES = RIBBON_INSTANCE_FLOATS * 4;
+const WATERFALL_PARAMS_FLOATS = 52; // 13 * vec4<f32> = 208 bytes
+const WATERFALL_PARAMS_BYTES = WATERFALL_PARAMS_FLOATS * 4;
+
+export const WATERFALLS_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  CYLINDER_MATH_WGSL,
+  SKY_LIGHT_WGSL,
+  SKY_ATMOS_WGSL,
+  waterfallsBodyWgsl,
+);
+
+export interface WaterfallsPassStats {
+  readonly registeredFeatures: number;
+  readonly drawnRibbons: number;
+  readonly drawnBillboards: number;
+  readonly drawnVolumes: number;
+  readonly lastEncodeCpuMs: number;
+}
+
+export interface WaterfallsPassOptions {
+  readonly look?: WaterLook;
+  readonly initialFeatures?: readonly WaterfallFeature[];
+  readonly rapidsTuning?: RapidsTuning;
+}
+
+const PREMULTIPLIED_HDR_BLEND: GPUBlendState = {
+  color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+  alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+};
+
+export class WaterfallsPass implements RenderPass {
+  readonly name = 'waterfalls';
+  readonly order = WATERFALLS_PASS_ORDER;
+
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #look: WaterLook;
+  #rapidsTuning: RapidsTuning;
+  #globalFeatures: WaterfallFeature[];
+  readonly #provinceFeatures = new Map<number, WaterfallFeature[]>();
+  #mergedFeatures: WaterfallFeature[] = [];
+  #featuresDirty = true;
+  #rapidsBoostFn: (s: number, u: number) => number = () => 0;
+  #explicitTimeS: number | null = null;
+
+  #layout: GPUBindGroupLayout | null = null;
+  #ribbonPipeline: GPURenderPipeline | null = null;
+  #volumePipeline: GPURenderPipeline | null = null;
+  #billboardPipeline: GPURenderPipeline | null = null;
+
+  #ribbonVbo: GPUBuffer | null = null;
+  #ribbonIbo: GPUBuffer | null = null;
+  #ribbonIndexCount = 0;
+
+  #quadVbo: GPUBuffer | null = null;
+  #quadIbo: GPUBuffer | null = null;
+  #quadIndexCount = 0;
+
+  #boxVbo: GPUBuffer | null = null;
+  #boxIbo: GPUBuffer | null = null;
+  #boxIndexCount = 0;
+
+  #paramsBuffer: GPUBuffer | null = null;
+  #ribbonInstBuffer: GPUBuffer | null = null;
+  #billboardInstBuffer: GPUBuffer | null = null;
+  #volumeInstBuffer: GPUBuffer | null = null;
+
+  #bindGroup: GPUBindGroup | null = null;
+  #boundUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+
+  readonly #paramsData = new Float32Array(WATERFALL_PARAMS_FLOATS);
+  readonly #ribbonData = new Float32Array(MAX_RIBBON_INSTANCES * RIBBON_INSTANCE_FLOATS);
+  readonly #billboardData = new Float32Array(MAX_MIST_BILLBOARDS * MIST_BILLBOARD_INSTANCE_FLOATS);
+  readonly #volumeData = new Float32Array(MAX_HERO_MIST_VOLUMES * MIST_VOLUME_INSTANCE_FLOATS);
+  readonly #visPool: VisibleWaterfall[] = [];
+  readonly #visible: VisibleWaterfall[] = [];
+  readonly #scratchLight = createLightSample();
+
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'waterfalls',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
+
+  #drawnRibbons = 0;
+  #drawnBillboards = 0;
+  #drawnVolumes = 0;
+  #lastEncodeCpuMs = 0;
+
+  constructor(opts: WaterfallsPassOptions = {}) {
+    this.#look = opts.look ?? waterLookFor('default');
+    this.#rapidsTuning = opts.rapidsTuning ?? WATERFALL_RAPIDS_TUNING;
+    this.#globalFeatures = opts.initialFeatures ? [...opts.initialFeatures] : [];
+  }
+
+  get stats(): WaterfallsPassStats {
+    this.#syncFeatureList();
+    return {
+      registeredFeatures: this.#mergedFeatures.length,
+      drawnRibbons: this.#drawnRibbons,
+      drawnBillboards: this.#drawnBillboards,
+      drawnVolumes: this.#drawnVolumes,
+      lastEncodeCpuMs: this.#lastEncodeCpuMs,
+    };
+  }
+
+  /** Spatial boost callback `[0, 1]` for steep rapids reaches and waterfall plunge pools (#323). */
+  get rapidsBoostAt(): (s: number, u: number) => number {
+    this.#syncFeatureList();
+    return this.#rapidsBoostFn;
+  }
+
+  get rapidsTuning(): RapidsTuning {
+    return this.#rapidsTuning;
+  }
+
+  setLook(look: WaterLook): void {
+    this.#look = look;
+  }
+
+  setAnimationTime(timeS: number | null): void {
+    this.#explicitTimeS = timeS;
+  }
+
+  /** Replaces standalone/preset waterfall features without disturbing province-network entries. */
+  setFeatures(features: readonly WaterfallFeature[]): void {
+    this.#globalFeatures = [...features];
+    this.#featuresDirty = true;
+  }
+
+  /** Registers converted `worldgen-water-network` features for one province. */
+  upsertProvinceFeatures(opts: NetworkFeatureConvertOptions): number {
+    const converted = networkFeaturesToWaterfalls(opts);
+    this.#provinceFeatures.set(opts.provinceId, converted);
+    this.#featuresDirty = true;
+    return converted.length;
+  }
+
+  removeProvinceFeatures(provinceId: number): boolean {
+    const removed = this.#provinceFeatures.delete(provinceId);
+    if (removed) this.#featuresDirty = true;
+    return removed;
+  }
+
+  clearFeatures(): void {
+    this.#globalFeatures = [];
+    this.#provinceFeatures.clear();
+    this.#featuresDirty = true;
+    this.#drawnRibbons = 0;
+    this.#drawnBillboards = 0;
+    this.#drawnVolumes = 0;
+  }
+
+  /** Pushes active rapids tuning into `WaterPass` through its optional rapids hook (#323 `#748`). */
+  connectWaterPass(waterPass: WaterPassRapidsTarget | null): void {
+    waterPass?.setRapidsTuning?.(this.#rapidsTuning);
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.#device = device;
+    this.#ring = ring;
+
+    const ribbonMesh = buildRibbonMesh();
+    this.#ribbonIndexCount = ribbonMesh.indexCount;
+    this.#ribbonVbo = device.createBuffer({
+      label: 'waterfalls.ribbonVbo',
+      size: ribbonMesh.vertices.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#ribbonVbo, 0, ribbonMesh.vertices);
+    this.#ribbonIbo = device.createBuffer({
+      label: 'waterfalls.ribbonIbo',
+      size: Math.ceil(ribbonMesh.indices.byteLength / 4) * 4,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#ribbonIbo, 0, ribbonMesh.indices);
+
+    const quadMesh = buildBillboardQuadMesh();
+    this.#quadIndexCount = quadMesh.indexCount;
+    this.#quadVbo = device.createBuffer({
+      label: 'waterfalls.quadVbo',
+      size: quadMesh.vertices.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#quadVbo, 0, quadMesh.vertices);
+    this.#quadIbo = device.createBuffer({
+      label: 'waterfalls.quadIbo',
+      size: Math.ceil(quadMesh.indices.byteLength / 4) * 4,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#quadIbo, 0, quadMesh.indices);
+
+    const boxMesh = buildUnitBoxMesh();
+    this.#boxIndexCount = boxMesh.indexCount;
+    this.#boxVbo = device.createBuffer({
+      label: 'waterfalls.boxVbo',
+      size: boxMesh.vertices.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#boxVbo, 0, boxMesh.vertices);
+    this.#boxIbo = device.createBuffer({
+      label: 'waterfalls.boxIbo',
+      size: Math.ceil(boxMesh.indices.byteLength / 4) * 4,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#boxIbo, 0, boxMesh.indices);
+
+    this.#paramsBuffer = device.createBuffer({
+      label: 'waterfalls.params',
+      size: WATERFALL_PARAMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#ribbonInstBuffer = device.createBuffer({
+      label: 'waterfalls.ribbonInstances',
+      size: MAX_RIBBON_INSTANCES * RIBBON_INSTANCE_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.#billboardInstBuffer = device.createBuffer({
+      label: 'waterfalls.billboardInstances',
+      size: MAX_MIST_BILLBOARDS * MIST_BILLBOARD_INSTANCE_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.#volumeInstBuffer = device.createBuffer({
+      label: 'waterfalls.volumeInstances',
+      size: MAX_HERO_MIST_VOLUMES * MIST_VOLUME_INSTANCE_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+
+    this.#layout = device.createBindGroupLayout({
+      label: 'waterfalls',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'depth' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.VERTEX,
+          buffer: { type: 'read-only-storage' },
+        },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.VERTEX,
+          buffer: { type: 'read-only-storage' },
+        },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'read-only-storage' },
+        },
+      ],
+    });
+
+    const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
+    const module = device.createShaderModule({
+      label: 'waterfalls',
+      code: WATERFALLS_SHADER_WGSL,
+    });
+
+    const vertexLayout: GPUVertexBufferLayout = {
+      arrayStride: RIBBON_VERTEX_STRIDE_BYTES,
+      attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+    };
+
+    const targetState: GPUColorTargetState = {
+      format: SCENE_COLOR_FORMAT,
+      blend: PREMULTIPLIED_HDR_BLEND,
+    };
+
+    this.#ribbonPipeline = await device.createRenderPipelineAsync({
+      label: 'waterfalls.ribbon',
+      layout: pipeLayout,
+      vertex: { module, entryPoint: 'vsRibbon', buffers: [vertexLayout] },
+      fragment: { module, entryPoint: 'fsRibbon', targets: [targetState] },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+    });
+    if (this.#device !== device) return;
+
+    this.#volumePipeline = await device.createRenderPipelineAsync({
+      label: 'waterfalls.volume',
+      layout: pipeLayout,
+      vertex: { module, entryPoint: 'vsVolume', buffers: [vertexLayout] },
+      fragment: { module, entryPoint: 'fsVolume', targets: [targetState] },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'always',
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
+    });
+    if (this.#device !== device) return;
+
+    this.#billboardPipeline = await device.createRenderPipelineAsync({
+      label: 'waterfalls.billboard',
+      layout: pipeLayout,
+      vertex: { module, entryPoint: 'vsBillboard', buffers: [vertexLayout] },
+      fragment: { module, entryPoint: 'fsBillboard', targets: [targetState] },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+    });
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+    this.#featuresDirty = true;
+  }
+
+  encode(ctx: FrameContext): void {
+    const t0 = performance.now();
+    const device = this.#device;
+    const ribbonPipe = this.#ribbonPipeline;
+    const volumePipe = this.#volumePipeline;
+    const billboardPipe = this.#billboardPipeline;
+    if (!device || !ribbonPipe || !volumePipe || !billboardPipe) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    this.#syncFeatureList();
+    if (this.#mergedFeatures.length === 0) {
+      this.#drawnRibbons = 0;
+      this.#drawnBillboards = 0;
+      this.#drawnVolumes = 0;
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const ring = ctx.ring;
+    const C = ring.circumferenceM;
+    const R = Math.max(1000, ring.radiusM);
+    const level = QUALITY_LEVEL_OF[ctx.quality];
+    const isHero = level === 'hero';
+    const timeS =
+      this.#explicitTimeS ??
+      (ctx as FrameContext & { waterTimeS?: number }).waterTimeS ??
+      ctx.timeS;
+
+    const camAbsS = floorMod(ctx.view.ts0 * TILE_BASE_M + ctx.view.s, C);
+    const camTs0 = Math.floor(camAbsS / TILE_BASE_M);
+    const camS = camAbsS - camTs0 * TILE_BASE_M;
+    const camState: WaterfallCameraState = {
+      camTs0,
+      camS,
+      camU: ctx.view.u,
+      camH: ctx.view.h,
+      yaw: ctx.view.yaw,
+      pitch: ctx.view.pitch,
+      fovRad: ctx.view.fovRad > 0 ? ctx.view.fovRad : 1.2,
+      aspect: Math.max(1, ctx.width) / Math.max(1, ctx.height),
+      heightPx: Math.max(1, ctx.height),
+    };
+
+    const ribbonCount = cullWaterfallsInto(
+      this.#mergedFeatures,
+      camState,
+      C,
+      R,
+      isHero,
+      MAX_RIBBON_INSTANCES,
+      this.#visPool,
+      this.#visible,
+    );
+    if (ribbonCount === 0) {
+      this.#drawnRibbons = 0;
+      this.#drawnBillboards = 0;
+      this.#drawnVolumes = 0;
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    // Pack visible ribbon instances.
+    const rData = this.#ribbonData;
+    const halfW = 0.5 * ring.widthM;
+    for (let i = 0; i < ribbonCount; i++) {
+      const v = this.#visible[i] as VisibleWaterfall;
+      const f = v.feature;
+      const o = i * RIBBON_INSTANCE_FLOATS;
+      const absLipS = f.ts0 * TILE_BASE_M + f.s;
+      const sNorm = floorMod(absLipS / C, 1);
+      const uNormRing = Math.max(-1, Math.min(1, f.u / Math.max(1, halfW)));
+      const kindId =
+        f.kind === 'rimCascade'
+          ? WATERFALL_FEATURE_KIND.rimCascade
+          : f.kind === 'dryCascade'
+            ? WATERFALL_FEATURE_KIND.dryCascade
+            : WATERFALL_FEATURE_KIND.waterfall;
+
+      rData[o] = v.lipMinusCamS;
+      rData[o + 1] = v.lipMinusCamU;
+      rData[o + 2] = f.lipH;
+      rData[o + 3] = f.dropM;
+      rData[o + 4] = f.widthM;
+      rData[o + 5] = f.chuteRunM;
+      rData[o + 6] = f.flowDirS;
+      rData[o + 7] = f.flowDirU;
+      rData[o + 8] = f.dischargeM3s;
+      rData[o + 9] = v.opacityScale;
+      rData[o + 10] = kindId;
+      rData[o + 11] = sNorm;
+      rData[o + 12] = uNormRing;
+      rData[o + 13] = ribbonLipOverlapM(f.widthM, f.chuteRunM);
+      rData[o + 14] = ribbonPlungeSinkM(f.dropM);
+      rData[o + 15] = this.#rapidsTuning.foamGain;
+    }
+
+    const windS = (ctx as FrameContext & { windS?: number }).windS ?? 2.4;
+    const windU = (ctx as FrameContext & { windU?: number }).windU ?? 0.6;
+    const volumeCount = isHero
+      ? fillMistVolumesInto(this.#visible, ctx.view.h, R, MAX_HERO_MIST_VOLUMES, this.#volumeData)
+      : 0;
+    const billboardCount = fillMistBillboardsInto(
+      this.#visible,
+      ctx.view.h,
+      R,
+      timeS,
+      windS,
+      windU,
+      MAX_MIST_BILLBOARDS,
+      this.#billboardData,
+    );
+
+    const ribbonInstBuf = this.#ribbonInstBuffer;
+    const billboardInstBuf = this.#billboardInstBuffer;
+    const volumeInstBuf = this.#volumeInstBuffer;
+    const paramsBuf = this.#paramsBuffer;
+    if (!ribbonInstBuf || !billboardInstBuf || !volumeInstBuf || !paramsBuf) return;
+
+    device.queue.writeBuffer(
+      ribbonInstBuf,
+      0,
+      rData.buffer,
+      rData.byteOffset,
+      ribbonCount * RIBBON_INSTANCE_BYTES,
+    );
+    if (volumeCount > 0) {
+      device.queue.writeBuffer(
+        volumeInstBuf,
+        0,
+        this.#volumeData.buffer,
+        this.#volumeData.byteOffset,
+        volumeCount * MIST_VOLUME_INSTANCE_BYTES,
+      );
+    }
+    if (billboardCount > 0) {
+      device.queue.writeBuffer(
+        billboardInstBuf,
+        0,
+        this.#billboardData.buffer,
+        this.#billboardData.byteOffset,
+        billboardCount * MIST_BILLBOARD_INSTANCE_BYTES,
+      );
+    }
+
+    this.#writeUniformParams(device, paramsBuf, ctx, camAbsS, timeS);
+    this.#ensureBindGroup(device, ctx.frameUniforms, ctx.depthView);
+    if (!this.#bindGroup) return;
+
+    this.#colorAttachment.view = ctx.colorView;
+    this.#depthAttachment.view = ctx.depthView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    pass.setBindGroup(0, this.#bindGroup);
+
+    if (this.#ribbonVbo && this.#ribbonIbo) {
+      pass.setPipeline(ribbonPipe);
+      pass.setVertexBuffer(0, this.#ribbonVbo);
+      pass.setIndexBuffer(this.#ribbonIbo, 'uint16');
+      pass.drawIndexed(this.#ribbonIndexCount, ribbonCount, 0, 0, 0);
+    }
+
+    if (volumeCount > 0 && this.#boxVbo && this.#boxIbo) {
+      pass.setPipeline(volumePipe);
+      pass.setVertexBuffer(0, this.#boxVbo);
+      pass.setIndexBuffer(this.#boxIbo, 'uint16');
+      pass.drawIndexed(this.#boxIndexCount, volumeCount, 0, 0, 0);
+    }
+
+    if (billboardCount > 0 && this.#quadVbo && this.#quadIbo) {
+      pass.setPipeline(billboardPipe);
+      pass.setVertexBuffer(0, this.#quadVbo);
+      pass.setIndexBuffer(this.#quadIbo, 'uint16');
+      pass.drawIndexed(this.#quadIndexCount, billboardCount, 0, 0, 0);
+    }
+
+    pass.end();
+    this.#drawnRibbons = ribbonCount;
+    this.#drawnVolumes = volumeCount;
+    this.#drawnBillboards = billboardCount;
+    this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  #syncFeatureList(): void {
+    if (!this.#featuresDirty) return;
+    this.#featuresDirty = false;
+    const merged: WaterfallFeature[] = [...this.#globalFeatures];
+    for (const list of this.#provinceFeatures.values()) {
+      for (let i = 0; i < list.length; i++) merged.push(list[i] as WaterfallFeature);
+    }
+    this.#mergedFeatures = merged;
+    const circ = this.#ring?.circumferenceM ?? 1e9;
+    this.#rapidsBoostFn = createRapidsBoostAt(merged, circ);
+  }
+
+  #writeUniformParams(
+    device: GPUDevice,
+    paramsBuf: GPUBuffer,
+    ctx: FrameContext,
+    camAbsS: number,
+    timeS: number,
+  ): void {
+    const ring = ctx.ring;
+    const R = Math.max(1000, ring.radiusM);
+    const halfW = Math.max(1, 0.5 * ring.widthM);
+    const camSNorm = floorMod(camAbsS / ring.circumferenceM, 1);
+    const u0OverR = ctx.view.u / R;
+    const u0Norm = Math.max(-1, Math.min(1, ctx.view.u / halfW));
+    const eh = ctx.view.h / R;
+    const rc = 1 - eh;
+
+    const airThicknessM =
+      ring.atmosphere.density > 0 ? AIR_THICKNESS_1G_M / Math.max(0.25, ring.gravityG) : 0;
+    const airOverR = airThicknessM / R;
+    const cAir = (airOverR - eh) * (2 - airOverR - eh);
+    const insideNearSlab =
+      airOverR > 0 && ctx.view.h >= 0 && ctx.view.h < airThicknessM && Math.abs(u0Norm) <= 1
+        ? 1
+        : 0;
+    const verticalTau = skyVerticalTau(ring);
+
+    lightAtInto(ring, camAbsS, ctx.view.u, ctx.timeS, this.#scratchLight);
+    const warmth = computeAtmosWarmth(
+      ring.light.kind,
+      this.#scratchLight.sunVisible,
+      this.#scratchLight.sunDirLocal[2],
+    );
+    const sunCosFloor = ring.light.kind === 'artificial' ? 0 : -1;
+
+    const cy = Math.cos(ctx.view.yaw);
+    const sy = Math.sin(ctx.view.yaw);
+    const cp = Math.cos(ctx.view.pitch);
+    const sp = Math.sin(ctx.view.pitch);
+    const tint = ring.atmosphere.tintRGB;
+    const star = ring.star.colorRGB;
+    const d = this.#paramsData;
+
+    d[0] = camSNorm;
+    d[1] = eh;
+    d[2] = rc;
+    d[3] = cAir;
+    d[4] = u0Norm;
+    d[5] = airOverR;
+    d[6] = verticalTau;
+    d[7] = airThicknessM;
+    d[8] = airThicknessM - ctx.view.h;
+    d[9] = 2 - airOverR - eh;
+    d[10] = 1 / halfW;
+    d[11] = R;
+    d[12] = halfW - ctx.view.u;
+    d[13] = halfW + ctx.view.u;
+    d[14] = NEAR_M;
+    d[15] = timeS;
+    d[16] = Math.max(0, this.#scratchLight.skyLight);
+    d[17] = warmth;
+    d[18] = insideNearSlab;
+    d[19] = sunCosFloor;
+    d[20] = tint[0] * 0.008;
+    d[21] = tint[1] * 0.011;
+    d[22] = tint[2] * 0.016;
+    d[23] = 1 / R;
+    d[24] = tint[0];
+    d[25] = tint[1];
+    d[26] = tint[2];
+    d[27] = 1; // hasDepthTex
+    d[28] = star[0];
+    d[29] = star[1];
+    d[30] = star[2];
+    d[31] = 1.15; // mistScatterGain
+    d[32] = this.#look.scatterRGB[0];
+    d[33] = this.#look.scatterRGB[1];
+    d[34] = this.#look.scatterRGB[2];
+    d[35] = this.#look.roughness;
+    d[36] = this.#look.foamRGB[0];
+    d[37] = this.#look.foamRGB[1];
+    d[38] = this.#look.foamRGB[2];
+    d[39] = this.#rapidsTuning.foamBrightness;
+    // Camera right = (-sin yaw, cos yaw, 0) & up = (-sin pitch * cos yaw, -sin pitch * sin yaw, cos pitch)
+    d[40] = -sy;
+    d[41] = cy;
+    d[42] = 0;
+    d[43] = u0OverR;
+    d[44] = -sp * cy;
+    d[45] = -sp * sy;
+    d[46] = cp;
+    d[47] = 1.15; // rimColumnBoost
+    // Camera forward = (cos pitch * cos yaw, cos pitch * sin yaw, sin pitch)
+    d[48] = cp * cy;
+    d[49] = cp * sy;
+    d[50] = sp;
+    d[51] = 0;
+
+    device.queue.writeBuffer(paramsBuf, 0, d.buffer, d.byteOffset, WATERFALL_PARAMS_BYTES);
+  }
+
+  #ensureBindGroup(device: GPUDevice, frameUniforms: GPUBuffer, depthView: GPUTextureView): void {
+    if (
+      this.#bindGroup &&
+      this.#boundUniforms === frameUniforms &&
+      this.#boundDepthView === depthView
+    ) {
+      return;
+    }
+    const layout = this.#layout;
+    const params = this.#paramsBuffer;
+    const rBuf = this.#ribbonInstBuffer;
+    const bBuf = this.#billboardInstBuffer;
+    const vBuf = this.#volumeInstBuffer;
+    if (!layout || !params || !rBuf || !bBuf || !vBuf) return;
+
+    this.#bindGroup = device.createBindGroup({
+      label: 'waterfalls',
+      layout,
+      entries: [
+        { binding: 0, resource: { buffer: frameUniforms } },
+        { binding: 1, resource: { buffer: params } },
+        { binding: 2, resource: depthView },
+        { binding: 3, resource: { buffer: rBuf } },
+        { binding: 4, resource: { buffer: bBuf } },
+        { binding: 5, resource: { buffer: vBuf } },
+      ],
+    });
+    this.#boundUniforms = frameUniforms;
+    this.#boundDepthView = depthView;
+  }
+
+  destroy(): void {
+    this.#ribbonVbo?.destroy();
+    this.#ribbonIbo?.destroy();
+    this.#quadVbo?.destroy();
+    this.#quadIbo?.destroy();
+    this.#boxVbo?.destroy();
+    this.#boxIbo?.destroy();
+    this.#paramsBuffer?.destroy();
+    this.#ribbonInstBuffer?.destroy();
+    this.#billboardInstBuffer?.destroy();
+    this.#volumeInstBuffer?.destroy();
+    this.#ribbonVbo = null;
+    this.#ribbonIbo = null;
+    this.#quadVbo = null;
+    this.#quadIbo = null;
+    this.#boxVbo = null;
+    this.#boxIbo = null;
+    this.#paramsBuffer = null;
+    this.#ribbonInstBuffer = null;
+    this.#billboardInstBuffer = null;
+    this.#volumeInstBuffer = null;
+    this.#layout = null;
+    this.#ribbonPipeline = null;
+    this.#volumePipeline = null;
+    this.#billboardPipeline = null;
+    this.#bindGroup = null;
+    this.#boundUniforms = null;
+    this.#boundDepthView = null;
+    this.#device = null;
+  }
+}
+
+export function createWaterfallsPass(opts: WaterfallsPassOptions = {}): WaterfallsPass {
+  return new WaterfallsPass(opts);
+}
+
+const factory: RenderPassFactory = () => createWaterfallsPass();
+export default factory;
