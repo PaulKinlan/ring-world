@@ -1,6 +1,7 @@
 import type { WorkerScope } from '@arcward/core';
-import { startWorldgenWorker } from '@arcward/worldgen';
-import { installDetmathSeedListener } from '../integration/detmath-seed.ts';
+import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
 
-installDetmathSeedListener();
-startWorldgenWorker(self as unknown as WorkerScope);
+bootstrapSeededWorker(async () => {
+  const { startWorldgenWorker } = await import('@arcward/worldgen');
+  startWorldgenWorker(self as unknown as WorkerScope);
+});

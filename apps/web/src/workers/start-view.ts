@@ -1,5 +1,6 @@
-import { installDetmathSeedListener } from '../integration/detmath-seed.ts';
-import { startStartViewWorker } from '../integration/start-view-worker.ts';
+import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
 
-installDetmathSeedListener();
-startStartViewWorker();
+bootstrapSeededWorker(async () => {
+  const { startStartViewWorker } = await import('../integration/start-view-worker.ts');
+  startStartViewWorker();
+});

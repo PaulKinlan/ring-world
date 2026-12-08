@@ -1,11 +1,26 @@
-import { getDetmathWasmModules } from '@arcward/detmath';
-import { describe, expect, it } from 'vitest';
+import * as detmath from '@arcward/detmath';
+import { describe, expect, it, vi } from 'vitest';
+import benchRenderWorkerSrc from '../bench/workers/render.ts?raw';
+import benchSimWorkerSrc from '../bench/workers/sim.ts?raw';
+import renderWorkerSrc from '../workers/render.ts?raw';
+import simWorkerSrc from '../workers/sim.ts?raw';
+import startViewWorkerSrc from '../workers/start-view.ts?raw';
+import worldgenWorkerSrc from '../workers/worldgen.ts?raw';
 import {
+  bootstrapSeededWorker,
   type DetmathSeedMessage,
-  installDetmathSeedListener,
   isDetmathSeedMessage,
   seedWorkerDetmath,
 } from './detmath-seed.ts';
+
+const WORKER_ENTRIES = [
+  ['src/workers/render.ts', renderWorkerSrc],
+  ['src/workers/sim.ts', simWorkerSrc],
+  ['src/workers/worldgen.ts', worldgenWorkerSrc],
+  ['src/workers/start-view.ts', startViewWorkerSrc],
+  ['src/bench/workers/render.ts', benchRenderWorkerSrc],
+  ['src/bench/workers/sim.ts', benchSimWorkerSrc],
+] as const;
 
 describe('detmath worker module seeding (#342)', () => {
   it('posts cached compiled WebAssembly.Module handles and returns the worker', () => {
@@ -33,7 +48,7 @@ describe('detmath worker module seeding (#342)', () => {
   });
 
   it('rejects malformed or incomplete seed payloads', () => {
-    const valid = getDetmathWasmModules();
+    const valid = detmath.getDetmathWasmModules();
     expect(isDetmathSeedMessage(null)).toBe(false);
     expect(isDetmathSeedMessage({ type: 'init' })).toBe(false);
     expect(isDetmathSeedMessage({ __arcwardDetmathSeed: true, modules: null })).toBe(false);
@@ -42,48 +57,93 @@ describe('detmath worker module seeding (#342)', () => {
     ).toBe(false);
   });
 
-  it('consumes a valid seed message via MessageChannel and passes subsequent messages through', async () => {
+  it('seeds detmath before invoking loadAndStart and replays buffered messages in FIFO order with ports', async () => {
     const ch = new MessageChannel();
-    const receivedByWorker: unknown[] = [];
+    const extra = new MessageChannel();
+    const order: string[] = [];
+    const received: Array<{ data: unknown; portCount: number }> = [];
+    let releaseImport!: () => void;
+    const importGate = new Promise<void>((r) => {
+      releaseImport = r;
+    });
+    const seedSpy = vi.spyOn(detmath, 'seedDetmathWasmModules').mockImplementation(() => {
+      order.push('seed');
+    });
     try {
-      installDetmathSeedListener(ch.port2);
-      const done = new Promise<void>((resolve) => {
-        ch.port2.addEventListener('message', (ev) => {
-          receivedByWorker.push(ev.data);
-          resolve();
-        });
+      const done = new Promise<void>((resolveDone) => {
+        bootstrapSeededWorker(async () => {
+          order.push('load-start');
+          await importGate;
+          order.push('register');
+          ch.port2.addEventListener('message', (ev) => {
+            received.push({ data: ev.data, portCount: ev.ports.length });
+            if (received.length === 3) resolveDone();
+          });
+        }, ch.port2);
       });
-      ch.port2.start();
+
       seedWorkerDetmath(ch.port1);
-      ch.port1.postMessage({ v: 1, type: 'init' });
+      ch.port1.postMessage({ v: 1, type: 'init' }, [extra.port2]);
+      ch.port1.postMessage({ v: 1, type: 'setRing', id: 2 });
+
+      await vi.waitFor(() => {
+        expect(order).toEqual(['seed', 'load-start']);
+      });
+      releaseImport();
+      // Live message sent after loading begins must stay ordered behind buffered messages.
+      ch.port1.postMessage({ v: 1, type: 'setTime', t: 3 });
+
       await done;
-      expect(receivedByWorker).toEqual([{ v: 1, type: 'init' }]);
+      expect(order).toEqual(['seed', 'load-start', 'register']);
+      expect(received).toEqual([
+        { data: { v: 1, type: 'init' }, portCount: 1 },
+        { data: { v: 1, type: 'setRing', id: 2 }, portCount: 0 },
+        { data: { v: 1, type: 'setTime', t: 3 }, portCount: 0 },
+      ]);
     } finally {
+      seedSpy.mockRestore();
+      ch.port1.close();
+      ch.port2.close();
+      extra.port1.close();
+      extra.port2.close();
+    }
+  });
+
+  it('boots cleanly and replays the first message in order when a worker is unseeded', async () => {
+    const ch = new MessageChannel();
+    const received: unknown[] = [];
+    const seedSpy = vi.spyOn(detmath, 'seedDetmathWasmModules');
+    try {
+      const done = new Promise<void>((resolveDone) => {
+        bootstrapSeededWorker(async () => {
+          await Promise.resolve();
+          ch.port2.addEventListener('message', (ev) => {
+            received.push(ev.data);
+            if (received.length === 2) resolveDone();
+          });
+        }, ch.port2);
+      });
+      ch.port1.postMessage({ v: 1, type: 'init' });
+      ch.port1.postMessage({ v: 1, type: 'setRing' });
+      await done;
+      expect(seedSpy).not.toHaveBeenCalled();
+      expect(received).toEqual([
+        { v: 1, type: 'init' },
+        { v: 1, type: 'setRing' },
+      ]);
+    } finally {
+      seedSpy.mockRestore();
       ch.port1.close();
       ch.port2.close();
     }
   });
 
-  it('passes through the first message untouched and detaches when unseeded', async () => {
-    const ch = new MessageChannel();
-    const received: unknown[] = [];
-    try {
-      installDetmathSeedListener(ch.port2);
-      const done = new Promise<void>((resolve) => {
-        ch.port2.addEventListener('message', (ev) => {
-          received.push(ev.data);
-          if (received.length === 2) resolve();
-        });
-      });
-      ch.port2.start();
-      ch.port1.postMessage({ v: 1, type: 'init' });
-      seedWorkerDetmath(ch.port1);
-      await done;
-      expect(received[0]).toEqual({ v: 1, type: 'init' });
-      expect(isDetmathSeedMessage(received[1])).toBe(true);
-    } finally {
-      ch.port1.close();
-      ch.port2.close();
+  it('keeps worker entry modules free of static runtime imports that evaluate noise/detmath before seeding', () => {
+    const forbidden =
+      /^\s*import\s+(?!type\b)[\s\S]*?from\s+['"](@arcward\/(worldgen|sim|render|noise)|.*(worldgen-link|start-view-worker))/m;
+    for (const [label, src] of WORKER_ENTRIES) {
+      expect(src, label).not.toMatch(forbidden);
+      expect(src, label).toContain('bootstrapSeededWorker');
     }
   });
 });

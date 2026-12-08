@@ -26,3 +26,7 @@
 - `pnpm --filter @arcward/web build`: PASS
 - `node tools/check/src/cli.ts`: PASS
 - Full browser suite (isolated + copy fallback) verified on GitHub Actions CI `check` (keeping the Mac GPU lock free for rendering tasks).
+
+## Round 2 (Copilot review feedback)
+- `apps/web/src/integration/detmath-seed.ts` & all 6 worker entries (`apps/web/src/workers/{render,sim,worldgen,start-view}.ts`, `apps/web/src/bench/workers/{render,sim}.ts`): replaced `installDetmathSeedListener()` + static worker imports with `bootstrapSeededWorker(loadAndStart, scope)` calling dynamic `import(...)` only after the first message arrives, so `seedDetmathWasmModules` populates all four slots (`elem`, `pow`, `rempio2`, `trig`) *before* `packages/noise/src/lattice.ts:33-37` evaluates `dcos`/`dsin` at module load time (Copilot thread `PRRT_kwDOWKvz287BQNZk`). Protocol messages arriving during unseeded start or while dynamic imports resolve are buffered (preserving `ports`) and replayed via synchronous `dispatchEvent(new MessageEvent('message', ...))` in strict FIFO order once startup completes.
+- `apps/web/src/integration/detmath-seed.test.ts`: verified `seedDetmathWasmModules` fires strictly before `loadAndStart`, buffered + subsequent messages replay in FIFO order with `ports` intact, unseeded workers still start cleanly and replay from message 0, and none of the 6 worker entry files contain static runtime imports of worldgen/sim/render/noise/worldgen-link/start-view-worker.

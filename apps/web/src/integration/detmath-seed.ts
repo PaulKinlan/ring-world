@@ -15,12 +15,15 @@ export interface DetmathSeedMessage {
 
 interface SeedListenerEvent {
   readonly data: unknown;
+  readonly ports?: readonly MessagePort[];
   stopImmediatePropagation?(): void;
 }
 
-export interface SeedWorkerScope {
+export interface BootstrapWorkerScope {
   addEventListener(type: 'message', listener: (ev: SeedListenerEvent) => void): void;
   removeEventListener(type: 'message', listener: (ev: SeedListenerEvent) => void): void;
+  dispatchEvent(event: Event): boolean;
+  start?(): void;
 }
 
 let cachedModules: DetmathWasmModules | null = null;
@@ -60,20 +63,67 @@ export function seedWorkerDetmath<W extends Pick<Worker, 'postMessage'>>(worker:
 }
 
 /**
- * Installs a one-shot `message` listener that must be registered before the worker's own
- * protocol handler. If the first message carries pre-compiled @arcward/detmath modules, they
- * are installed via `seedDetmathWasmModules` and propagation stops; otherwise the event passes
- * through untouched and the listener detaches immediately.
+ * Defers dynamically importing a worker's runtime graph until the first message arrives so
+ * pre-compiled `@arcward/detmath` modules are installed *before* imported modules evaluate
+ * (for example `packages/noise/src/lattice.ts`, which calls `dcos`/`dsin` at module load).
+ *
+ * If the first message carries valid pre-compiled modules, it is consumed via
+ * `seedDetmathWasmModules` prior to calling `loadAndStart`. Every other message — including
+ * the first message when a worker is started without seeding, and any messages delivered
+ * while `loadAndStart` is awaiting dynamic imports — is buffered and replayed in FIFO order
+ * once `loadAndStart` resolves.
  */
-export function installDetmathSeedListener(
-  scope: SeedWorkerScope = self as unknown as SeedWorkerScope,
+export function bootstrapSeededWorker(
+  loadAndStart: () => Promise<void>,
+  scope: BootstrapWorkerScope = self as unknown as BootstrapWorkerScope,
 ): () => void {
-  const onMessage = (ev: SeedListenerEvent) => {
-    scope.removeEventListener('message', onMessage);
-    if (!isDetmathSeedMessage(ev.data)) return;
-    seedDetmathWasmModules(ev.data.modules);
-    ev.stopImmediatePropagation?.();
+  const buffered: Array<{ data: unknown; ports: MessagePort[] }> = [];
+  let started = false;
+  let disposed = false;
+
+  const runStart = async () => {
+    try {
+      await loadAndStart();
+    } catch (err) {
+      scope.removeEventListener('message', onEarlyMessage);
+      buffered.length = 0;
+      if (!disposed) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
+      return;
+    }
+    scope.removeEventListener('message', onEarlyMessage);
+    const queued = buffered.splice(0);
+    if (disposed) return;
+    for (const entry of queued) {
+      scope.dispatchEvent(new MessageEvent('message', { data: entry.data, ports: entry.ports }));
+    }
   };
-  scope.addEventListener('message', onMessage);
-  return () => scope.removeEventListener('message', onMessage);
+
+  const onEarlyMessage = (ev: SeedListenerEvent) => {
+    if (disposed) return;
+    ev.stopImmediatePropagation?.();
+    if (!started) {
+      started = true;
+      if (isDetmathSeedMessage(ev.data)) {
+        seedDetmathWasmModules(ev.data.modules);
+        void runStart();
+        return;
+      }
+      buffered.push({ data: ev.data, ports: ev.ports ? [...ev.ports] : [] });
+      void runStart();
+      return;
+    }
+    buffered.push({ data: ev.data, ports: ev.ports ? [...ev.ports] : [] });
+  };
+
+  scope.addEventListener('message', onEarlyMessage);
+  scope.start?.();
+  return () => {
+    disposed = true;
+    buffered.length = 0;
+    scope.removeEventListener('message', onEarlyMessage);
+  };
 }

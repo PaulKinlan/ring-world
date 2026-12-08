@@ -1,7 +1,10 @@
 import type { WorkerScope } from '@arcward/core';
-import { startRenderWorker } from '@arcward/render';
-import { installDetmathSeedListener } from '../integration/detmath-seed.ts';
-import { linkWorldgen } from '../integration/worldgen-link.ts';
+import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
 
-installDetmathSeedListener();
-startRenderWorker(self as unknown as WorkerScope, linkWorldgen());
+bootstrapSeededWorker(async () => {
+  const [{ startRenderWorker }, { linkWorldgen }] = await Promise.all([
+    import('@arcward/render'),
+    import('../integration/worldgen-link.ts'),
+  ]);
+  startRenderWorker(self as unknown as WorkerScope, linkWorldgen());
+});
