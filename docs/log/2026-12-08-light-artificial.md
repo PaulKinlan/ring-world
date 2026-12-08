@@ -1,10 +1,44 @@
 # 2026-12-08: light-artificial (Antigravity, Gemini 4 Neon High)
 
-Task: `light-artificial` (#35, `docs/tasks/light-artificial.md`, packages `@arcward/light` and `@arcward/render`).
-Branch: `antigravity/light-artificial-1`.
+Task: `light-artificial` (#35, `docs/tasks/light-artificial.md`).
+Branch: `antigravity/light-artificial-1`, PR #208 (`Refs #35`, PR 1 of 2 — strictly inside existing `owns`).
 
-## Plan
+## Scope (two-PR split)
 
-- Implement Scheme C artificial lighting (`axis-line` and `track-sun` with deterministic per-seed/time flicker, dead segments, and regional outages from `condition`) in `packages/light/src/artificial/**`, wiring cleanly into `packages/light/src/{light,shader/light-wgsl,shader/light-mirror,index}.ts` and `packages/light/workbench/`.
-- Implement artificial light rendering (`packages/render/src/sky/artificial/**`) for drawing the glowing axis line (with dark dead segments and flicker) or moving track sun disc + glow and its light on the arch, wired into `packages/render/src/sky/{pass.ts,sky.wgsl,workbench.ts}`.
-- Implement `tools/bench/gpu-checks/light-artificial.ts` and run real Apple Metal GPU checks (`pnpm bench --gpu-check light-artificial`) capturing full-resolution screenshots of axis-line and track-sun at day, dusk, and night on `small` and `tuned` presets, plus real GPU timing (< 1.5 ms sky pass budget).
+Per coordination on `#114` and `docs/tasks/light-artificial.md` `owns`:
+- **PR #208 (`Refs #35`, this PR):** Implements the complete artificial-light modules strictly inside the 3 owned paths:
+  - `packages/light/src/artificial/**`
+  - `packages/render/src/sky/artificial/**`
+  - `tools/bench/gpu-checks/light-artificial.ts`
+- **Follow-up PR 2 (`Closes #35`, once `[claude planning]` widens `owns` on `#114`):** Wires `packages/light/src/artificial/**` into `packages/light/src/{light.ts,shader/light-wgsl.ts,shader/light-mirror.ts,index.ts}`, `packages/light/workbench/`, and `packages/render/src/sky/{pass.ts,sky.wgsl,presets.ts,workbench.ts}`, and runs full-resolution `pnpm bench --gpu-check light-artificial` captures on Apple Metal 3.
+
+## What was built
+
+- `packages/light/src/artificial/artificial.ts`:
+  - `axis-line`: luminous spine along the central axis with smooth dimming cycle (`smoothstep(-0.35, 0.45, -cos(2pi * dayPhase))`) over `dayLengthS`, light straight overhead `[0, 0, 1]`, and subtle twilight spill from neighbouring live segments.
+  - `track-sun`: shrouded artificial sun riding an inner track (`q = 0.72 * R`), sweeping `sunDirLocal` from `-s` through zenith `[0, 0, 1]` to `+s` with a localized bright noon (`smoothstep(-0.15, 0.65, cos(delta))`) and dark opposite night.
+  - Condition degradation (`condition < 1`): deterministic 24-segment `deadMask` & `dimMask` (contiguous regional outage cluster for `condition <= 0.65` plus scattered dead/flickering segments) and smooth low-frequency (<= 1.25 Hz, WCAG flashing-safe) seeded flicker (`globalFlicker`, `dimGain`). All 24-bit integer masks round-trip exactly through IEEE-754 `f32` (`u32(round(...))` avoids the `>= 2^23` `+ 0.5` round-to-even trap).
+  - Pure `@arcward/detmath` + 32-bit `Math.imul` hashing; allocation-free `artificialLightInto` and `artificialPackUniforms` packing the 16-float `FrameUniforms.light` block.
+- `packages/light/src/artificial/artificial-wgsl.ts` & `artificial-mirror.ts`:
+  - `artificialLightWgsl` (`artificialSegmentHealthWgsl`, `artificialLightSampleAtVec4` taking individual `vec4<f32>` rows for Apple Metal 3 safety) beside its line-for-line `Math.fround` TypeScript mirror.
+- `packages/light/src/artificial/artificial.test.ts`:
+  - 8 test groups covering `axis-line` and `track-sun` cycles & direction sweep, `dayFractionAt`/`timeForDayFraction` round-trips, deterministic seeded flicker, condition outage scaling + high-bit-23 odd mask `f32` exactness, dead-segment dimming, and 6,000-point CPU vs WGSL-mirror agreement across all conditions.
+- `packages/render/src/sky/artificial/artificial.wgsl.ts` & `artificial.browser.test.ts`:
+  - `SKY_ARTIFICIAL_WGSL` (`skyArtSurfaceLight` + `evalArtificialSource`): renders the glowing axis line with dark metallic dead-segment gaps and sputtering brownout segments, and the moving track sun disc + inner guideway rail + dead-rail ember dimming.
+  - Real Chromium WebGPU browser test compiling a full `rgba16float` pipeline and asserting `axis-line` noon/night/dead-gap brightness, `track-sun` horizontal sweep, and dead-rail dimming.
+- `tools/bench/gpu-checks/light-artificial.ts`:
+  - `GpuCheckSpec` discovered by `pnpm bench --list` / `pnpm bench --gpu-check light-artificial`, defining 12 full-resolution shots covering both `axis-line` (`copper-arch`) and `track-sun` (`amber-hollow`) at day, dusk, and night on `small` and `tuned` presets, plus an 8 s sky-pan benchmark against the `1.5 ms` `gpu.sky` budget.
+
+## Measurements
+
+- **`artificialLightInto + artificialPackUniforms`** (20,000 iters, Node 25 Apple Silicon): **`0.87 µs/call`** (well under 2 ms sim / 3 ms render-CPU per-frame budgets).
+- **CPU vs WGSL mirror agreement** (6,000 samples across `axis-line` & `track-sun`, `pristine`/`failing`/`wrecked`): `< 2e-3` `sunVisible`/`skyLight`, `< 1e-4` `sunDirLocal`; every dead-segment centre matches within `< 1e-5`.
+- **WebGPU `SKY_ARTIFICIAL_WGSL` compilation & render test (`artificial.browser.test.ts`):** `rgba16float` + `rgba8unorm` pipelines compiled with `0` errors, passed in `129 ms`.
+
+## Verification
+
+- `pnpm test light`: 3 files, 24/24 tests passed (268 ms).
+- `pnpm --filter @arcward/render exec vitest run src/sky/artificial/artificial.browser.test.ts`: 1/1 passed (129 ms).
+- `pnpm --filter @arcward/light typecheck && lint`, `pnpm --filter @arcward/render typecheck && lint`, `pnpm --filter @arcward/tool-bench typecheck && lint`: 0 errors, 0 warnings.
+- `pnpm bench --list`: discovers `light-artificial` under GPU checks.
+- `node tools/check/src/cli.ts`: `repo checks passed: layers, imports, determinism, task files`.
