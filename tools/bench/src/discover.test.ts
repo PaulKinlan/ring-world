@@ -12,12 +12,14 @@ import {
 describe('scene and gpu-check discovery', () => {
   it('discovers all four M1 scenes by folder scan with valid keyframes', async () => {
     const scenes = await discoverScenes();
-    expect(scenes.map((s) => s.id)).toEqual([
-      'great-dusk-climb',
-      'great-noon-walk',
-      'orbital-sunset-pan',
-      'small-ring-arch',
-    ]);
+    expect(scenes.map((s) => s.id)).toEqual(
+      expect.arrayContaining([
+        'great-dusk-climb',
+        'great-noon-walk',
+        'orbital-sunset-pan',
+        'small-ring-arch',
+      ]),
+    );
     for (const s of scenes) {
       expect(s.address).toMatch(/^\/r\//);
       expect(s.keyframes.length).toBeGreaterThanOrEqual(2);

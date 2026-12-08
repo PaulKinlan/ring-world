@@ -3,6 +3,7 @@
   "include": [
     "src/**/*.ts",
     "scenes/**/*.ts",
+    "visual/**/*.ts",
     "gpu-checks/**/*.ts",
     "workbench/**/*.ts",
     "*.config.ts"
