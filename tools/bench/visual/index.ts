@@ -12,9 +12,12 @@ export {
   type VisualViewReport,
 } from './report.ts';
 export {
+  buildShotUrl,
+  CORE_REFERENCE_VIEW_IDS,
   defaultBaselinesDir,
   defaultVisualOutDir,
   discoverReferenceScenes,
+  filterRunnableReferenceScenes,
   modeSettings,
   runVisualSuite,
   type VisualMode,

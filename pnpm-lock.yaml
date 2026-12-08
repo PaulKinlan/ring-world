@@ -65,6 +65,9 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@arcward/detmath':
+        specifier: workspace:*
+        version: link:../../packages/detmath
       '@arcward/input':
         specifier: workspace:*
         version: link:../../packages/input

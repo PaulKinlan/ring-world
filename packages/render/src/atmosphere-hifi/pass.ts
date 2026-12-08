@@ -1,0 +1,771 @@
+// M1.5 atmosphere prepare pass (order 20, behind ?flags=atmo-hifi):
+//   - Precomputes Hillaire (2020) Transmittance & Multiple-Scattering LUTs on ring/dial changes
+//   - Updates Sky-View LUT & 64-byte SkyLight irradiance buffer (AMBIENT) on sun/height shifts
+//   - Ray-marches 3D Aerial-Perspective Froxel volume (16 slices laptop / 32 slices hero)
+// Automatically discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`).
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  PASS_ORDER,
+  QUALITY_LEVEL_OF,
+  type QualityLevel,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { createLightSample } from '@arcward/light';
+import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import commonWgsl from './common.wgsl?raw';
+import froxelBodyWgsl from './froxel.wgsl?raw';
+import {
+  HIFI_MS_SHADER_WGSL,
+  HIFI_SKYVIEW_SHADER_WGSL,
+  HIFI_TRANS_SHADER_WGSL,
+} from './lut-shaders.ts';
+import { buildMultiScatterLutCpu, buildSkyViewLutCpu, buildTransmittanceLutCpu } from './luts.ts';
+import { effectiveSkyVis, HIFI_SKYLIGHT_WGSL, integrateSkyLightCpu } from './skylight.ts';
+import skylightBodyWgsl from './skylight.wgsl?raw';
+import {
+  DEFAULT_HIFI_ART_DIALS,
+  HIFI_ATMOS_QUALITY_SETTINGS,
+  type HifiArtDials,
+  type HifiAtmosphereResources,
+  type HifiAtmosTierSettings,
+  type SkyLightSample,
+} from './tiers.ts';
+import {
+  HIFI_ATMOS_UNIFORM_BYTES,
+  HIFI_ATMOS_UNIFORM_FLOATS,
+  packHifiAtmosUniforms,
+} from './uniforms.ts';
+
+/** Feature flag gating this pass behind `?flags=atmo-hifi` so M1 output is unchanged by default. */
+export const flag = 'atmo-hifi';
+
+export const HIFI_FROXEL_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${commonWgsl}\n${froxelBodyWgsl}`;
+export const HIFI_SKYLIGHT_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${commonWgsl}\n${HIFI_SKYLIGHT_WGSL}\n${skylightBodyWgsl}`;
+
+const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
+const SKYLIGHT_BUFFER_BYTES = 64; // 4 vec4<f32> = 64 bytes
+
+export interface AtmosphereHifiPrepareStats {
+  lutRebuilds: number;
+  skyViewRebuilds: number;
+  froxelUpdates: number;
+  tier: QualityLevel;
+  lastEncodeCpuMs: number;
+  enabled: boolean;
+  skyLight: SkyLightSample;
+}
+
+export class AtmosphereHifiPass implements RenderPass {
+  readonly name = 'atmosphere-hifi';
+  readonly order = PASS_ORDER.prepare;
+
+  #device: GPUDevice | null = null;
+  #dials: HifiArtDials = { ...DEFAULT_HIFI_ART_DIALS };
+  #tierOverride: QualityLevel | null = null;
+  #enabled = true;
+
+  #paramsBuffer: GPUBuffer | null = null;
+  #skyLightBuffer: GPUBuffer | null = null;
+  #skyLightStaging: GPUBuffer | null = null;
+  #readbackPending = false;
+  #sampler: GPUSampler | null = null;
+
+  #transTex: GPUTexture | null = null;
+  #transView: GPUTextureView | null = null;
+  #msTex: GPUTexture | null = null;
+  #msView: GPUTextureView | null = null;
+  #skyViewTex: GPUTexture | null = null;
+  #skyViewView: GPUTextureView | null = null;
+  #froxelTex: GPUTexture | null = null;
+  #froxelView: GPUTextureView | null = null;
+  #froxelSlicesAllocated = 0;
+
+  #transPipe: GPUComputePipeline | null = null;
+  #transBG: GPUBindGroup | null = null;
+  #msPipe: GPUComputePipeline | null = null;
+  #msBG: GPUBindGroup | null = null;
+  #skyViewPipe: GPUComputePipeline | null = null;
+  #skyViewBG: GPUBindGroup | null = null;
+  #skyLightPipe: GPUComputePipeline | null = null;
+  #skyLightLayout: GPUBindGroupLayout | null = null;
+  #skyLightBG: GPUBindGroup | null = null;
+  #froxelPipe: GPUComputePipeline | null = null;
+  #froxelLayout: GPUBindGroupLayout | null = null;
+  #froxelBG: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+
+  #lutDirty = true;
+  #skyViewDirty = true;
+  #skyLightDirty = true;
+  #lutRebuilds = 0;
+  #skyViewRebuilds = 0;
+  #froxelUpdates = 0;
+  #lastEncodeCpuMs = 0;
+  #activeTier: QualityLevel = 'hero';
+
+  // Keys to avoid redundant static LUT, Sky-View, and SkyLight dispatches on steady frames.
+  readonly #lastStaticKey = new Float64Array(11);
+  readonly #lastSkyViewKey = new Float64Array(5);
+  readonly #lastSkyLightKey = new Float64Array(8);
+  readonly #uniformData = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
+  readonly #lightBlock = new Float32Array(16);
+  readonly #localLight = createLightSample();
+
+  // Cached GPU-readback SkyLight irradiance (updated asynchronously via 64 B staging buffer).
+  #skyLightSample: SkyLightSample = {
+    up: [0, 0, 0],
+    side: [0, 0, 0],
+    down: [0, 0, 0],
+    sunAtCam: [0, 0, 0],
+  };
+
+  get stats(): AtmosphereHifiPrepareStats {
+    return {
+      lutRebuilds: this.#lutRebuilds,
+      skyViewRebuilds: this.#skyViewRebuilds,
+      froxelUpdates: this.#froxelUpdates,
+      tier: this.#activeTier,
+      lastEncodeCpuMs: this.#lastEncodeCpuMs,
+      enabled: this.#enabled,
+      skyLight: this.#skyLightSample,
+    };
+  }
+
+  get resources(): HifiAtmosphereResources | null {
+    if (
+      !this.#transView ||
+      !this.#msView ||
+      !this.#skyViewView ||
+      !this.#froxelView ||
+      !this.#sampler ||
+      !this.#skyLightBuffer ||
+      !this.#paramsBuffer
+    ) {
+      return null;
+    }
+    const cfg = HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier];
+    return {
+      transmittanceView: this.#transView,
+      multiScatterView: this.#msView,
+      skyView: this.#skyViewView,
+      froxelView: this.#froxelView,
+      lutSampler: this.#sampler,
+      skyLightBuffer: this.#skyLightBuffer,
+      paramsBuffer: this.#paramsBuffer,
+      tier: this.#activeTier,
+      froxelSlices: cfg.froxelSlices,
+      froxelMaxDistM: cfg.froxelMaxDistM,
+      archBrightness: this.#dials.archBrightness,
+      skyLight: this.#skyLightSample,
+    };
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.#enabled = enabled;
+  }
+
+  setDials(dials: Partial<HifiArtDials>): void {
+    const next: HifiArtDials = {
+      hazeScale: dials.hazeScale ?? this.#dials.hazeScale,
+      archBrightness: dials.archBrightness ?? this.#dials.archBrightness,
+    };
+    if (
+      next.hazeScale !== this.#dials.hazeScale ||
+      next.archBrightness !== this.#dials.archBrightness
+    ) {
+      this.#lutDirty = true;
+      this.#skyViewDirty = true;
+      this.#skyLightDirty = true;
+    }
+    this.#dials = next;
+  }
+
+  setTierOverride(tier: QualityLevel | null): void {
+    this.#tierOverride = tier;
+  }
+
+  invalidate(): void {
+    this.#lutDirty = true;
+    this.#skyViewDirty = true;
+    this.#skyLightDirty = true;
+  }
+
+  /** Opt-in synchronous CPU SkyLight diagnostic mirror (never called on the render hot path). */
+  computeDiagnosticSkyLightCpu(ctx: {
+    ring: RingSpec;
+    view: Pick<FrameContext['view'], 'ts0' | 's' | 'u' | 'h'>;
+    timeS: number;
+    quality: FrameContext['quality'];
+  }): SkyLightSample {
+    const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
+    const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
+    const tmpOut = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
+    const tmpBlock = new Float32Array(16);
+    const tmpLight = createLightSample();
+    const packed = packHifiAtmosUniforms(
+      ctx.ring,
+      this.#dials,
+      cfg,
+      ctx.view.ts0,
+      ctx.view.s,
+      ctx.view.u,
+      ctx.view.h,
+      ctx.timeS,
+      tmpLight,
+      tmpBlock,
+      tmpOut,
+    );
+    const skyVis = effectiveSkyVis(ctx.ring, packed.sunVisible);
+    const trans = buildTransmittanceLutCpu(packed.params, 64, 16, 24);
+    const ms = buildMultiScatterLutCpu(packed.params, trans, 16, 12);
+    const sv = buildSkyViewLutCpu(
+      packed.params,
+      trans,
+      ms,
+      ctx.view.h,
+      packed.sunDir,
+      skyVis,
+      64,
+      32,
+      16,
+    );
+    return integrateSkyLightCpu(
+      ctx.ring,
+      packed.params,
+      trans,
+      sv,
+      packed.camSNorm,
+      ctx.view.u,
+      ctx.view.h,
+      ctx.timeS,
+      packed.sunDir,
+      packed.sunVisible,
+    );
+  }
+
+  async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.#device = device;
+    this.#lutDirty = true;
+    this.#skyViewDirty = true;
+    this.#skyLightDirty = true;
+    this.#readbackPending = false;
+    this.#lastStaticKey.fill(Number.NaN);
+    this.#lastSkyViewKey.fill(Number.NaN);
+    this.#lastSkyLightKey.fill(Number.NaN);
+
+    const texUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
+    const cfg = HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier];
+
+    this.#paramsBuffer = device.createBuffer({
+      label: 'atmo-hifi uniforms',
+      size: HIFI_ATMOS_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#skyLightBuffer = device.createBuffer({
+      label: 'atmo-hifi skylight',
+      size: SKYLIGHT_BUFFER_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC,
+    });
+    this.#skyLightStaging = device.createBuffer({
+      label: 'atmo-hifi skylight readback',
+      size: SKYLIGHT_BUFFER_BYTES,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    this.#sampler = device.createSampler({
+      label: 'atmo-hifi lut sampler',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      addressModeW: 'clamp-to-edge',
+      magFilter: 'linear',
+      minFilter: 'linear',
+    });
+
+    this.#transTex = device.createTexture({
+      label: 'atmo-hifi transmittance lut',
+      size: { width: cfg.transmittanceW, height: cfg.transmittanceH },
+      format: LUT_FORMAT,
+      usage: texUsage,
+    });
+    this.#transView = this.#transTex.createView();
+
+    this.#msTex = device.createTexture({
+      label: 'atmo-hifi multi-scatter lut',
+      size: { width: cfg.msSize, height: cfg.msSize },
+      format: LUT_FORMAT,
+      usage: texUsage,
+    });
+    this.#msView = this.#msTex.createView();
+
+    this.#skyViewTex = device.createTexture({
+      label: 'atmo-hifi sky-view lut',
+      size: { width: cfg.skyViewW, height: cfg.skyViewH },
+      format: LUT_FORMAT,
+      usage: texUsage,
+    });
+    this.#skyViewView = this.#skyViewTex.createView();
+
+    this.#ensureFroxelTexture(device, cfg);
+
+    // 1. Transmittance compute pipeline
+    const transLayout = device.createBindGroupLayout({
+      label: 'atmo-hifi trans',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: LUT_FORMAT },
+        },
+      ],
+    });
+    const transMod = device.createShaderModule({
+      label: 'atmo-hifi trans',
+      code: HIFI_TRANS_SHADER_WGSL,
+    });
+    this.#transPipe = await device.createComputePipelineAsync({
+      label: 'atmo-hifi trans',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [transLayout] }),
+      compute: { module: transMod, entryPoint: 'buildTransmittance' },
+    });
+    if (this.#device !== device) return;
+    this.#transBG = device.createBindGroup({
+      label: 'atmo-hifi trans',
+      layout: transLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#paramsBuffer } },
+        { binding: 1, resource: this.#transView },
+      ],
+    });
+
+    // 2. Multiple-scattering compute pipeline
+    const msLayout = device.createBindGroupLayout({
+      label: 'atmo-hifi ms',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: LUT_FORMAT },
+        },
+      ],
+    });
+    const msMod = device.createShaderModule({ label: 'atmo-hifi ms', code: HIFI_MS_SHADER_WGSL });
+    this.#msPipe = await device.createComputePipelineAsync({
+      label: 'atmo-hifi ms',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [msLayout] }),
+      compute: { module: msMod, entryPoint: 'buildMultiScatter' },
+    });
+    if (this.#device !== device) return;
+    this.#msBG = device.createBindGroup({
+      label: 'atmo-hifi ms',
+      layout: msLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#paramsBuffer } },
+        { binding: 1, resource: this.#sampler },
+        { binding: 2, resource: this.#transView },
+        { binding: 3, resource: this.#msView },
+      ],
+    });
+
+    // 3. Sky-View compute pipeline
+    const svLayout = device.createBindGroupLayout({
+      label: 'atmo-hifi skyview',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: LUT_FORMAT },
+        },
+      ],
+    });
+    const svMod = device.createShaderModule({
+      label: 'atmo-hifi skyview',
+      code: HIFI_SKYVIEW_SHADER_WGSL,
+    });
+    this.#skyViewPipe = await device.createComputePipelineAsync({
+      label: 'atmo-hifi skyview',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [svLayout] }),
+      compute: { module: svMod, entryPoint: 'buildSkyView' },
+    });
+    if (this.#device !== device) return;
+    this.#skyViewBG = device.createBindGroup({
+      label: 'atmo-hifi skyview',
+      layout: svLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#paramsBuffer } },
+        { binding: 1, resource: this.#sampler },
+        { binding: 2, resource: this.#transView },
+        { binding: 3, resource: this.#msView },
+        { binding: 4, resource: this.#skyViewView },
+      ],
+    });
+
+    // 4. Ambient SkyLight compute pipeline (integrates Sky-View + curved arch)
+    this.#skyLightLayout = device.createBindGroupLayout({
+      label: 'atmo-hifi skylight',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const slMod = device.createShaderModule({
+      label: 'atmo-hifi skylight',
+      code: HIFI_SKYLIGHT_SHADER_WGSL,
+    });
+    this.#skyLightPipe = await device.createComputePipelineAsync({
+      label: 'atmo-hifi skylight',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#skyLightLayout] }),
+      compute: { module: slMod, entryPoint: 'integrateSkyLight' },
+    });
+    if (this.#device !== device) return;
+
+    // 5. 3D Froxel compute pipeline (512 ray-column threads marching front-to-back)
+    this.#froxelLayout = device.createBindGroupLayout({
+      label: 'atmo-hifi froxel',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: LUT_FORMAT, viewDimension: '3d' },
+        },
+      ],
+    });
+    const froxMod = device.createShaderModule({
+      label: 'atmo-hifi froxel',
+      code: HIFI_FROXEL_SHADER_WGSL,
+    });
+    this.#froxelPipe = await device.createComputePipelineAsync({
+      label: 'atmo-hifi froxel',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#froxelLayout] }),
+      compute: { module: froxMod, entryPoint: 'buildFroxel' },
+    });
+  }
+
+  #ensureFroxelTexture(device: GPUDevice, cfg: HifiAtmosTierSettings): boolean {
+    if (this.#froxelTex && this.#froxelSlicesAllocated === cfg.froxelSlices) return false;
+    this.#froxelTex?.destroy();
+    this.#froxelTex = device.createTexture({
+      label: 'atmo-hifi froxel 3d',
+      dimension: '3d',
+      size: { width: cfg.froxelW, height: cfg.froxelH, depthOrArrayLayers: cfg.froxelSlices },
+      format: LUT_FORMAT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+    });
+    this.#froxelView = this.#froxelTex.createView({ dimension: '3d' });
+    this.#froxelSlicesAllocated = cfg.froxelSlices;
+    this.#froxelBG = null;
+    return true;
+  }
+
+  setRing(_ring: RingSpec): void {
+    this.#lutDirty = true;
+    this.#skyViewDirty = true;
+    this.#skyLightDirty = true;
+  }
+
+  encode(ctx: FrameContext): void {
+    const t0 = performance.now();
+    if (!this.#enabled) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const device = this.#device;
+    const paramsBuffer = this.#paramsBuffer;
+    const skyLightBuffer = this.#skyLightBuffer;
+    const sampler = this.#sampler;
+    const transPipe = this.#transPipe;
+    const transBG = this.#transBG;
+    const msPipe = this.#msPipe;
+    const msBG = this.#msBG;
+    const svPipe = this.#skyViewPipe;
+    const svBG = this.#skyViewBG;
+    const slPipe = this.#skyLightPipe;
+    const slLayout = this.#skyLightLayout;
+    const froxPipe = this.#froxelPipe;
+    const froxLayout = this.#froxelLayout;
+    const transView = this.#transView;
+    const msView = this.#msView;
+    const skyViewView = this.#skyViewView;
+    if (
+      !device ||
+      !paramsBuffer ||
+      !skyLightBuffer ||
+      !sampler ||
+      !transPipe ||
+      !transBG ||
+      !msPipe ||
+      !msBG ||
+      !svPipe ||
+      !svBG ||
+      !slPipe ||
+      !slLayout ||
+      !froxPipe ||
+      !froxLayout ||
+      !transView ||
+      !msView ||
+      !skyViewView
+    ) {
+      return;
+    }
+
+    const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
+    this.#activeTier = tier;
+    const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
+    this.#ensureFroxelTexture(device, cfg);
+    const froxelView = this.#froxelView;
+    if (!froxelView) return;
+
+    if (!this.#skyLightBG || !this.#froxelBG || this.#boundFrameUniforms !== ctx.frameUniforms) {
+      this.#skyLightBG = device.createBindGroup({
+        label: 'atmo-hifi skylight',
+        layout: slLayout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: transView },
+          { binding: 4, resource: skyViewView },
+          { binding: 5, resource: { buffer: skyLightBuffer } },
+        ],
+      });
+      this.#froxelBG = device.createBindGroup({
+        label: 'atmo-hifi froxel',
+        layout: froxLayout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: sampler },
+          { binding: 3, resource: transView },
+          { binding: 4, resource: msView },
+          { binding: 5, resource: froxelView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+    }
+
+    const packed = packHifiAtmosUniforms(
+      ctx.ring,
+      this.#dials,
+      cfg,
+      ctx.view.ts0,
+      ctx.view.s,
+      ctx.view.u,
+      ctx.view.h,
+      ctx.timeS,
+      this.#localLight,
+      this.#lightBlock,
+      this.#uniformData,
+    );
+    device.queue.writeBuffer(
+      paramsBuffer,
+      0,
+      this.#uniformData.buffer,
+      this.#uniformData.byteOffset,
+      HIFI_ATMOS_UNIFORM_BYTES,
+    );
+
+    const p = packed.params;
+    const sk = this.#lastStaticKey;
+    const staticChanged =
+      this.#lutDirty ||
+      sk[0] !== p.airThicknessM ||
+      sk[1] !== p.density ||
+      sk[2] !== p.haze ||
+      sk[3] !== p.hazeScale ||
+      sk[4] !== p.tintRGB[0] ||
+      sk[5] !== p.tintRGB[1] ||
+      sk[6] !== p.tintRGB[2] ||
+      sk[7] !== p.starRadiance[0] ||
+      sk[8] !== p.starRadiance[1] ||
+      sk[9] !== p.starRadiance[2] ||
+      sk[10] !== cfg.transmittanceSteps;
+
+    if (staticChanged) {
+      sk[0] = p.airThicknessM;
+      sk[1] = p.density;
+      sk[2] = p.haze;
+      sk[3] = p.hazeScale;
+      sk[4] = p.tintRGB[0];
+      sk[5] = p.tintRGB[1];
+      sk[6] = p.tintRGB[2];
+      sk[7] = p.starRadiance[0];
+      sk[8] = p.starRadiance[1];
+      sk[9] = p.starRadiance[2];
+      sk[10] = cfg.transmittanceSteps;
+      this.#lutDirty = false;
+      this.#skyViewDirty = true;
+      this.#skyLightDirty = true;
+
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi static luts' });
+      cp.setPipeline(transPipe);
+      cp.setBindGroup(0, transBG);
+      cp.dispatchWorkgroups(Math.ceil(cfg.transmittanceW / 8), Math.ceil(cfg.transmittanceH / 8));
+
+      cp.setPipeline(msPipe);
+      cp.setBindGroup(0, msBG);
+      cp.dispatchWorkgroups(Math.ceil(cfg.msSize / 8), Math.ceil(cfg.msSize / 8));
+      cp.end();
+
+      this.#lutRebuilds++;
+    }
+
+    const svk = this.#lastSkyViewKey;
+    const skyViewChanged =
+      this.#skyViewDirty ||
+      Math.abs((svk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
+      Math.abs((svk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
+      Math.abs((svk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
+      Math.abs((svk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
+      Math.abs((svk[4] ?? 0) - ctx.view.h) > 25;
+
+    if (skyViewChanged) {
+      svk[0] = packed.sunDir[0];
+      svk[1] = packed.sunDir[1];
+      svk[2] = packed.sunDir[2];
+      svk[3] = packed.sunVisible;
+      svk[4] = ctx.view.h;
+      this.#skyViewDirty = false;
+      this.#skyLightDirty = true;
+
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skyview' });
+      cp.setPipeline(svPipe);
+      cp.setBindGroup(0, svBG);
+      cp.dispatchWorkgroups(Math.ceil(cfg.skyViewW / 8), Math.ceil(cfg.skyViewH / 8));
+      cp.end();
+
+      this.#skyViewRebuilds++;
+    }
+
+    const slk = this.#lastSkyLightKey;
+    const skyLightChanged =
+      this.#skyLightDirty ||
+      Math.abs((slk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
+      Math.abs((slk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
+      Math.abs((slk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
+      Math.abs((slk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
+      Math.abs((slk[4] ?? 0) - p.archBrightness) > 5e-4 ||
+      Math.abs((slk[5] ?? 0) - packed.camSNorm) > 2e-3 ||
+      Math.abs((slk[6] ?? 0) - ctx.view.u) > 200 ||
+      Math.abs((slk[7] ?? 0) - ctx.timeS) > 1.0;
+
+    if (skyLightChanged) {
+      slk[0] = packed.sunDir[0];
+      slk[1] = packed.sunDir[1];
+      slk[2] = packed.sunDir[2];
+      slk[3] = packed.sunVisible;
+      slk[4] = p.archBrightness;
+      slk[5] = packed.camSNorm;
+      slk[6] = ctx.view.u;
+      slk[7] = ctx.timeS;
+      this.#skyLightDirty = false;
+
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skylight' });
+      cp.setPipeline(slPipe);
+      cp.setBindGroup(0, this.#skyLightBG);
+      cp.dispatchWorkgroups(1);
+      cp.end();
+
+      const staging = this.#skyLightStaging;
+      if (staging && !this.#readbackPending) {
+        this.#readbackPending = true;
+        ctx.encoder.copyBufferToBuffer(skyLightBuffer, 0, staging, 0, SKYLIGHT_BUFFER_BYTES);
+        queueMicrotask(() => {
+          void device.queue
+            .onSubmittedWorkDone()
+            .then(() => {
+              if (this.#device !== device || this.#skyLightStaging !== staging) return;
+              return staging.mapAsync(GPUMapMode.READ);
+            })
+            .then(() => {
+              if (this.#device !== device || this.#skyLightStaging !== staging) return;
+              const f32 = new Float32Array(staging.getMappedRange());
+              this.#skyLightSample = {
+                up: [f32[0] ?? 0, f32[1] ?? 0, f32[2] ?? 0],
+                side: [f32[4] ?? 0, f32[5] ?? 0, f32[6] ?? 0],
+                down: [f32[8] ?? 0, f32[9] ?? 0, f32[10] ?? 0],
+                sunAtCam: [f32[12] ?? 0, f32[13] ?? 0, f32[14] ?? 0],
+              };
+              staging.unmap();
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (this.#device === device) this.#readbackPending = false;
+            });
+        });
+      }
+    }
+
+    const froxPass = ctx.encoder.beginComputePass({ label: 'atmo-hifi froxel' });
+    froxPass.setPipeline(froxPipe);
+    froxPass.setBindGroup(0, this.#froxelBG);
+    froxPass.dispatchWorkgroups(Math.ceil(cfg.froxelW / 8), Math.ceil(cfg.froxelH / 8));
+    froxPass.end();
+    this.#froxelUpdates++;
+
+    this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  destroy(): void {
+    this.#paramsBuffer?.destroy();
+    this.#skyLightBuffer?.destroy();
+    this.#skyLightStaging?.destroy();
+    this.#transTex?.destroy();
+    this.#msTex?.destroy();
+    this.#skyViewTex?.destroy();
+    this.#froxelTex?.destroy();
+    this.#paramsBuffer = null;
+    this.#skyLightBuffer = null;
+    this.#skyLightStaging = null;
+    this.#readbackPending = false;
+    this.#transTex = null;
+    this.#msTex = null;
+    this.#skyViewTex = null;
+    this.#froxelTex = null;
+    this.#transView = null;
+    this.#msView = null;
+    this.#skyViewView = null;
+    this.#froxelView = null;
+    this.#froxelSlicesAllocated = 0;
+    this.#sampler = null;
+    this.#transPipe = null;
+    this.#transBG = null;
+    this.#msPipe = null;
+    this.#msBG = null;
+    this.#skyViewPipe = null;
+    this.#skyViewBG = null;
+    this.#skyLightPipe = null;
+    this.#skyLightLayout = null;
+    this.#skyLightBG = null;
+    this.#froxelPipe = null;
+    this.#froxelLayout = null;
+    this.#froxelBG = null;
+    this.#boundFrameUniforms = null;
+    this.#device = null;
+  }
+}
+
+export function createAtmosphereHifiPass(): AtmosphereHifiPass {
+  return new AtmosphereHifiPass();
+}
+
+const factory: RenderPassFactory = () => createAtmosphereHifiPass();
+export default factory;

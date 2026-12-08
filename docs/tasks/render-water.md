@@ -68,7 +68,7 @@ reported as performance. The items below run with `pnpm bench --gpu-check render
 Paul's computer, results committed to the pull request, which carries the
 `needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
 
-`gpu.water` at 1080p against the budget (0.6 ms laptop tier, 1.5 ms hero) on `river-noon` and `stormy-sea`; full-resolution screenshots of a river bend, a lake with the arch reflected and a shore, for Paul's eye against 33; a 10 s capture walking along a river to look for swimming or stretching normals.
+`gpu.water` at 1080p against the budget (0.6 ms laptop tier, 1.2 ms hero — matching `docs/design/34-rendering-pipeline.md` and `GPU_PASS_BUDGETS_MS.hero.water`) on `river-noon` and `stormy-sea`; full-resolution screenshots of a river bend, a lake with the arch reflected and a shore, for Paul's eye against 33; a 10 s capture walking along a river to look for swimming or stretching normals.
 
 ## Out of scope
 
