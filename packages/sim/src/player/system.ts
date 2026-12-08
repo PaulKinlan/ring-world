@@ -1,0 +1,250 @@
+// Player movement system: kinematic capsule walking, running and jumping in the sim worker,
+// cooperating with `fly/system.ts` (order 100) for walk <-> fly mode switching.
+//
+// Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
+import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import type { System, TickInput, ViewMode, World } from '../core/types.ts';
+import { copyPos, setMode, teleport } from '../core/world.ts';
+import {
+  type CapsuleState,
+  createCapsuleState,
+  createFlatGround,
+  EYE_HEIGHT_M,
+  getFootPos,
+  RUN_SPEED_MPS,
+  resetCapsule,
+  stepCapsule,
+  WALK_SPEED_MPS,
+} from './capsule.ts';
+import { type PlacementResult, resolvePlacement, type SafePlacementOptions } from './place.ts';
+
+interface PlayerRuntime {
+  capsule: CapsuleState;
+  /** Explicitly attached Ground (e.g. worldgen's `groundFor(ctx)` or a test terrain). */
+  customGround: Ground | null;
+  /** Default flat stand-in Ground created per ring when no custom Ground is attached. */
+  defaultGround: Ground | null;
+  lastRing: RingSpec | null;
+  lastMode: ViewMode;
+  /** Eye position written by this system at the end of the previous walk tick, to detect teleports/paths. */
+  lastEyePos: RingPos;
+  hasLastEye: boolean;
+}
+
+const runtimes = new WeakMap<World, PlayerRuntime>();
+
+function isPressed(input: TickInput, bit: number): boolean {
+  return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0;
+}
+
+function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    const footPos: RingPos = {
+      ts0: world.view.pos.ts0,
+      s: world.view.pos.s,
+      u: world.view.pos.u,
+      h: world.view.pos.h - EYE_HEIGHT_M,
+    };
+    rt = {
+      capsule: createCapsuleState(footPos, ring.circumferenceM, false),
+      customGround: null,
+      defaultGround: createFlatGround(ring.circumferenceM, 0),
+      lastRing: ring,
+      lastMode: world.view.mode,
+      lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
+      hasLastEye: false,
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+function activeGround(rt: PlayerRuntime, ring: RingSpec): Ground {
+  if (rt.customGround) return rt.customGround;
+  if (!rt.defaultGround || rt.lastRing !== ring) {
+    rt.defaultGround = createFlatGround(ring.circumferenceM, 0);
+  }
+  return rt.defaultGround;
+}
+
+function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): boolean {
+  return (
+    Math.abs(deltaPosS(a, b, circumferenceM)) > 1e-6 ||
+    Math.abs(a.u - b.u) > 1e-6 ||
+    Math.abs(a.h - b.h) > 1e-6
+  );
+}
+
+/** Attaches a `Ground` implementation (such as worldgen's `groundFor(ctx)`) to `world`. */
+export function setPlayerGround(world: World, ground: Ground | null): void {
+  const existing = runtimes.get(world);
+  if (existing) {
+    existing.customGround = ground;
+    return;
+  }
+  if (!world.ring) {
+    // Store with placeholder origin; will sync when `setRing` runs.
+    runtimes.set(world, {
+      capsule: {
+        origin: { ts0: 0, s: 0, u: 0, h: 0 },
+        localS: 0,
+        localU: 0,
+        localH: 0,
+        velS: 0,
+        velU: 0,
+        velH: 0,
+        grounded: false,
+        onSteepSlope: false,
+        groundNormal: [0, 0, 1],
+        rebaseCount: 0,
+      },
+      customGround: ground,
+      defaultGround: null,
+      lastRing: null,
+      lastMode: world.view.mode,
+      lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
+      hasLastEye: false,
+    });
+    return;
+  }
+  const rt = getOrCreateRuntime(world, world.ring);
+  rt.customGround = ground;
+}
+
+/** Returns the live capsule state for `world` (useful for tests and HUD/debug). */
+export function getPlayerState(world: World): Readonly<CapsuleState> | null {
+  return runtimes.get(world)?.capsule ?? null;
+}
+
+/**
+ * Places the player on `world` using `safePlacement` / `resolvePlacement`:
+ * - If `opts.altM` is clear above ground and water, switches to `'fly'` mode at `altM`.
+ * - Otherwise switches to `'walk'` mode on safe dry walkable ground, positioning the
+ *   camera at `EYE_HEIGHT_M` above the feet and marking the capsule grounded.
+ */
+export function placePlayer(
+  world: World,
+  ground: Ground,
+  target: RingPos,
+  look: readonly [number, number],
+  opts: SafePlacementOptions = {},
+): PlacementResult {
+  const ring = world.ring;
+  const placed = resolvePlacement(ground, target, {
+    circumferenceM: ring?.circumferenceM,
+    widthM: ring?.widthM,
+    ...opts,
+  });
+  setMode(world, placed.mode);
+
+  const eyePos: RingPos =
+    placed.mode === 'walk'
+      ? { ts0: placed.pos.ts0, s: placed.pos.s, u: placed.pos.u, h: placed.pos.h + EYE_HEIGHT_M }
+      : { ...placed.pos };
+  teleport(world, eyePos, look);
+
+  if (ring) {
+    const rt = getOrCreateRuntime(world, ring);
+    rt.customGround = ground;
+    rt.lastRing = ring;
+    rt.lastMode = placed.mode;
+    resetCapsule(rt.capsule, placed.pos, ring.circumferenceM, placed.mode === 'walk');
+    copyPos(world.view.pos, rt.lastEyePos);
+    rt.hasLastEye = placed.mode === 'walk';
+  }
+  return placed;
+}
+
+const scratchFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+/**
+ * Kinematic capsule player controller (order 110, right after `fly` at order 100).
+ *
+ * `fly/system.ts` owns the `flyToggle` rising-edge switch so both systems never
+ * double-toggle `view.mode`. This system tracks mode transitions, teleports, ring
+ * changes and scripted paths so switching between fly and walk is seamless.
+ */
+export const system: System = {
+  name: 'player',
+  order: 110,
+  tick(world, dtS) {
+    const { ring, view, input } = world;
+    if (!ring) return;
+
+    const rt = getOrCreateRuntime(world, ring);
+
+    // Pause walking while in fly mode or while a scripted path is playing.
+    if (world.path || view.mode !== 'walk') {
+      if (rt.lastMode === 'walk') {
+        rt.capsule.velS = 0;
+        rt.capsule.velU = 0;
+        rt.capsule.velH = 0;
+        rt.capsule.grounded = false;
+      }
+      rt.lastMode = view.mode;
+      rt.hasLastEye = false;
+      return;
+    }
+
+    const C = ring.circumferenceM;
+    const ground = activeGround(rt, ring);
+    const ringChanged = rt.lastRing !== ring;
+    const modeEntered = rt.lastMode !== 'walk';
+    // `stepWorld` copied `view.pos` -> `view.prev` at tick start; if `view.prev` differs
+    // from the eye position we wrote on the previous tick, someone called `teleport` or `setRing`.
+    const teleported = !rt.hasLastEye || posChangedExternally(view.prev, rt.lastEyePos, C);
+
+    if (ringChanged || modeEntered || teleported) {
+      rt.lastRing = ring;
+      rt.lastMode = 'walk';
+      const groundH = ground.heightAt(view.pos.ts0, view.pos.s, view.pos.u);
+      const rawFootH = view.pos.h - EYE_HEIGHT_M;
+      const liftedOutOfGround = rawFootH < groundH;
+      const footH = liftedOutOfGround ? groundH : rawFootH;
+      const onSurface = Math.abs(footH - groundH) <= 0.05;
+      resetCapsule(
+        rt.capsule,
+        { ts0: view.pos.ts0, s: view.pos.s, u: view.pos.u, h: footH },
+        C,
+        onSurface,
+      );
+      if (liftedOutOfGround) {
+        view.pos.h = footH + EYE_HEIGHT_M;
+        view.prev.h = view.pos.h;
+      }
+    }
+
+    // Horizontal wish direction in local (s, u) frame (same yaw convention as fly.ts).
+    const cur = input.cur;
+    const fwd = cur.moveY;
+    const side = cur.moveX;
+    let moveS = 0;
+    let moveU = 0;
+    if (fwd !== 0 || side !== 0) {
+      const cy = Math.cos(view.yaw);
+      const sy = Math.sin(view.yaw);
+      const dirS = fwd * cy - side * sy;
+      const dirU = fwd * sy + side * cy;
+      const len = Math.hypot(dirS, dirU);
+      const scale = len > 1 ? 1 / len : 1;
+      const speed = (cur.buttons & INPUT_BUTTONS.run) !== 0 ? RUN_SPEED_MPS : WALK_SPEED_MPS;
+      moveS = dirS * scale * speed;
+      moveU = dirU * scale * speed;
+    }
+
+    const jumpPressed = isPressed(input, INPUT_BUTTONS.jump);
+    const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+
+    stepCapsule(rt.capsule, ground, C, gravityG, moveS, moveU, jumpPressed, dtS);
+
+    getFootPos(rt.capsule, C, scratchFoot);
+    view.pos.ts0 = scratchFoot.ts0;
+    view.pos.s = scratchFoot.s;
+    view.pos.u = scratchFoot.u;
+    view.pos.h = scratchFoot.h + EYE_HEIGHT_M;
+    copyPos(view.pos, rt.lastEyePos);
+    rt.hasLastEye = true;
+    rt.lastMode = 'walk';
+  },
+};

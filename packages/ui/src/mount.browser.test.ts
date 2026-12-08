@@ -36,6 +36,52 @@ describe('mountUi', () => {
     expect(panel('perf-hud').hidden).toBe(false);
   });
 
+  it('toggles clean view with H into a restore pill and ignores H in text inputs and selects', async () => {
+    const { root, panel } = mountFake({
+      dev: true,
+      copyText: () => Promise.reject(new Error('denied')),
+    });
+    const areas = [...root.querySelectorAll<HTMLElement>('.aw-area')];
+    const restore = root.querySelector<HTMLButtonElement>('.aw-restore');
+    expect(restore?.hidden).toBe(true);
+    for (const a of areas) expect(a.hidden).toBe(false);
+
+    // Focusing a <select> must ignore H so native select type-ahead still works.
+    const select = panel('ring-picker').querySelector('select') as HTMLSelectElement;
+    select.focus();
+    await userEvent.keyboard('h');
+    expect(restore?.hidden).toBe(true);
+
+    // Focusing a text input (share fallback field) must also ignore H.
+    panel('share').querySelector('button')?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const linkInput = panel('share').querySelector('input') as HTMLInputElement;
+    expect(document.activeElement).toBe(linkInput);
+    await userEvent.keyboard('h');
+    expect(restore?.hidden).toBe(true);
+    linkInput.blur();
+
+    // Pressing H outside typing targets enters clean view and shows the restore pill.
+    await userEvent.keyboard('h');
+    expect(restore?.hidden).toBe(false);
+    for (const a of areas) expect(a.hidden).toBe(true);
+
+    // Clicking the restore pill brings all panels back, keeping HUD state intact.
+    restore?.click();
+    expect(restore?.hidden).toBe(true);
+    for (const a of areas) expect(a.hidden).toBe(false);
+    expect(panel('perf-hud').hidden).toBe(false);
+
+    // Pressing H on a non-text overlay control (button) still toggles clean view, and H restores.
+    const modeBtn = panel('mode').querySelector('button') as HTMLButtonElement;
+    modeBtn.focus();
+    await userEvent.keyboard('h');
+    expect(restore?.hidden).toBe(false);
+    await userEvent.keyboard('h');
+    expect(restore?.hidden).toBe(true);
+  });
+
   it('updates the DOM at most 4 times a second, and only after a change', async () => {
     let renders = 0;
     const counter: Panel = {
@@ -73,8 +119,10 @@ describe('mountUi', () => {
     );
     expect(controls.length).toBeGreaterThan(6);
     for (const c of controls) {
+      const labelledBy = c.getAttribute('aria-labelledby');
       const name =
         c.getAttribute('aria-label') ??
+        (labelledBy ? root.querySelector(`#${CSS.escape(labelledBy)}`)?.textContent : null) ??
         (c.id ? root.querySelector(`label[for="${c.id}"]`)?.textContent : null) ??
         c.textContent;
       expect(name?.trim(), c.outerHTML).toBeTruthy();
@@ -151,6 +199,30 @@ describe('mountUi', () => {
       ui.destroy();
       root.remove();
     }
+  });
+
+  it('keeps reduced-motion and forced-colors rules valid in Chromium (no mixed vendor selectors)', () => {
+    const { root } = mountFake();
+    const sheet = root.querySelector('style')?.sheet;
+    expect(sheet).toBeTruthy();
+    const mediaRules = [...(sheet?.cssRules ?? [])].filter(
+      (r): r is CSSMediaRule => r instanceof CSSMediaRule,
+    );
+    const reduced = mediaRules.find((r) => r.conditionText.includes('prefers-reduced-motion'));
+    expect(reduced).toBeTruthy();
+    const reducedSelectors = [...(reduced?.cssRules ?? [])].map(
+      (r) => (r as CSSStyleRule).selectorText,
+    );
+    expect(reducedSelectors.some((s) => s.includes('.aw-toast'))).toBe(true);
+    expect(reducedSelectors.some((s) => s.includes('::-webkit-slider-thumb'))).toBe(true);
+
+    const forced = mediaRules.find((r) => r.conditionText.includes('forced-colors'));
+    expect(forced).toBeTruthy();
+    const forcedSelectors = [...(forced?.cssRules ?? [])].map(
+      (r) => (r as CSSStyleRule).selectorText,
+    );
+    expect(forcedSelectors.some((s) => s.includes('::-webkit-slider-runnable-track'))).toBe(true);
+    expect(forcedSelectors.some((s) => s.includes('::-webkit-slider-thumb'))).toBe(true);
   });
 
   it('keeps keys and clicks on its controls away from game input on the window', async () => {

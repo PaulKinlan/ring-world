@@ -2,6 +2,7 @@
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
 import { json } from './lib/body.ts';
+import { handleAdmin, isAdminPath } from './routes/admin.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleHealth } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
@@ -27,6 +28,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
     return json({ error: 'not found' }, 404);
   }
+  // The admin dashboard and its JSON API (task admin-dashboard, docs/ops/admin.md).
+  if (isAdminPath(pathname)) return handleAdmin(request, env);
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {

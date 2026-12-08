@@ -1,0 +1,152 @@
+// Access JWT verification (task admin-dashboard) with a locally generated RS256 key.
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { AccessDenied, clearAccessKeyCache, type Jwk, verifyAccessJwt } from './lib/access.ts';
+
+const TEAM = 'team.cloudflareaccess.com';
+const AUD = 'aud-tag-123';
+const NOW = 1_800_000_000_000;
+let priv: CryptoKey;
+let jwks: Jwk[];
+let otherPriv: CryptoKey;
+
+const b64url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+const enc = (o: unknown) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+
+async function sign(claims: Record<string, unknown>, key = priv, kid = 'k1', alg = 'RS256') {
+  const input = `${enc({ alg, kid, typ: 'JWT' })}.${enc(claims)}`;
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(input));
+  return `${input}.${b64url(new Uint8Array(sig))}`;
+}
+
+async function rsa() {
+  return (await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  )) as CryptoKeyPair;
+}
+
+const good = () => ({
+  aud: [AUD],
+  iss: `https://${TEAM}`,
+  email: 'paul@example.com',
+  sub: 'u1',
+  exp: NOW / 1000 + 600,
+  nbf: NOW / 1000 - 10,
+});
+
+let fetches = 0;
+const verify = (token: string) =>
+  verifyAccessJwt(
+    token,
+    { teamDomain: TEAM, aud: AUD },
+    {
+      now: NOW,
+      fetchKeys: async (url) => {
+        fetches++;
+        expect(url).toBe(`https://${TEAM}/cdn-cgi/access/certs`);
+        return jwks;
+      },
+    },
+  );
+
+beforeAll(async () => {
+  const pair = await rsa();
+  priv = pair.privateKey;
+  jwks = [{ ...((await crypto.subtle.exportKey('jwk', pair.publicKey)) as JsonWebKey), kid: 'k1' }];
+  otherPriv = (await rsa()).privateKey;
+});
+beforeEach(() => {
+  clearAccessKeyCache();
+  fetches = 0;
+});
+
+describe('verifyAccessJwt', () => {
+  it('accepts a good token and caches the keys', async () => {
+    expect(await verify(await sign(good()))).toEqual({
+      email: 'paul@example.com',
+      serviceToken: '',
+      sub: 'u1',
+    });
+    await verify(await sign(good()));
+    expect(fetches).toBe(1);
+  });
+
+  it('reads a service token client id', async () => {
+    const id = await verify(await sign({ ...good(), email: undefined, common_name: 'abc.access' }));
+    expect(id.serviceToken).toBe('abc.access');
+  });
+
+  it.each([
+    ['wrong audience', { aud: ['other'] }],
+    ['wrong issuer', { iss: 'https://evil.cloudflareaccess.com' }],
+    ['expired', { exp: NOW / 1000 - 3600 }],
+    ['not yet valid', { nbf: NOW / 1000 + 3600 }],
+  ])('rejects %s', async (reason, patch) => {
+    await expect(verify(await sign({ ...good(), ...patch }))).rejects.toThrow(reason);
+  });
+
+  it('rejects a signature from another key', async () => {
+    await expect(verify(await sign(good(), otherPriv))).rejects.toThrow('bad signature');
+  });
+
+  it('rejects an unknown key id after refetching', async () => {
+    await expect(verify(await sign(good(), priv, 'k9'))).rejects.toThrow('unknown signing key');
+    expect(fetches).toBe(1);
+  });
+
+  it('refetches keys for an unknown kid at most once a minute, sharing one request', async () => {
+    await verify(await sign(good()));
+    expect(fetches).toBe(1);
+    const forged = await sign(good(), otherPriv, 'k9');
+    await Promise.all(
+      [verify(forged), verify(forged), verify(forged)].map((p) => p.catch(() => {})),
+    );
+    expect(fetches).toBe(1);
+    clearAccessKeyCache();
+    fetches = 0;
+    await Promise.all([verify(forged), verify(forged)].map((p) => p.catch(() => {})));
+    expect(fetches).toBe(1);
+  });
+
+  it('fetches no keys for a token for another app', async () => {
+    await expect(verify(await sign({ ...good(), aud: ['other'] }, priv, 'k9'))).rejects.toThrow(
+      'wrong audience',
+    );
+    expect(fetches).toBe(0);
+  });
+
+  it('denies, never throws otherwise, on malformed parts', async () => {
+    const [, p, s] = (await sign(good())).split('.');
+    const nul = b64url(new TextEncoder().encode('null'));
+    await expect(verify(`${nul}.${p}.${s}`)).rejects.toBeInstanceOf(AccessDenied);
+    const [h] = (await sign(good())).split('.');
+    await expect(verify(`${h}.${nul}.${s}`)).rejects.toBeInstanceOf(AccessDenied);
+    await expect(verify(`${h}.${p}.a+b/c=`)).rejects.toBeInstanceOf(AccessDenied);
+    await expect(verify(`${h}.${p}.a`)).rejects.toBeInstanceOf(AccessDenied);
+  });
+
+  it('rejects other algorithms and junk', async () => {
+    await expect(verify(await sign(good(), priv, 'k1', 'none'))).rejects.toBeInstanceOf(
+      AccessDenied,
+    );
+    await expect(verify('a.b')).rejects.toBeInstanceOf(AccessDenied);
+    await expect(verify('!!.??.##')).rejects.toBeInstanceOf(AccessDenied);
+  });
+
+  it('rejects a tampered payload', async () => {
+    const [h, , s] = (await sign(good())).split('.');
+    await expect(verify(`${h}.${enc({ ...good(), email: 'x@y' })}.${s}`)).rejects.toThrow(
+      'bad signature',
+    );
+  });
+});

@@ -11,7 +11,7 @@ import {
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { FrameRing } from './frames.ts';
-import { groupMetrics, METRIC_STALE_MS, MetricStore } from './metrics.ts';
+import { budgetStatus, groupMetrics, METRIC_STALE_MS, MetricStore } from './metrics.ts';
 
 const hist = (th: ObsRecord['th'], n: string, p95: number, t = 1000): ObsRecord => ({
   k: 'hist',
@@ -26,22 +26,26 @@ const hist = (th: ObsRecord['th'], n: string, p95: number, t = 1000): ObsRecord 
 });
 
 describe('groupMetrics', () => {
-  it('sorts records into threads, passes, phases and counters by name', () => {
+  it('sorts records into threads, passes, phases and counters via core classifyMetric', () => {
     const s = new MetricStore();
     s.add([
-      hist('render', 'render.frame', 2),
-      hist('sim', 'sim.tick', 1),
-      hist('main', 'ui.update', 0.1),
-      hist('render', 'gpu.sky', 1.2),
-      hist('render', 'gpu.terrain', 3),
-      hist('render', 'render.cull', 0.4),
+      hist('main', frameMetric('main'), 1.1),
+      hist('render', frameMetric('render'), 2),
+      hist('sim', tickMetric('sim'), 1),
+      hist('main', UI_UPDATE_METRIC, 0.1),
+      hist('render', gpuPassMetric('sky'), 1.2),
+      hist('render', gpuPassMetric('terrain'), 3),
+      hist('render', renderPhaseMetric('cull'), 0.4),
       hist('main', 'main.loaf', 30),
-      { k: 'count', n: 'tiles.queue', th: 'render', t: 1000, v: 12 },
-      { k: 'count', n: 'mem.ua.bytes', th: 'main', t: 1000, v: 2e8 },
+      // Wrong-thread whole-frame metric must be ignored (strict classifyMetric rule).
+      hist('main', frameMetric('render'), 5),
+      { k: 'count', n: tilesMetric('queue'), th: 'render', t: 1000, v: 12 },
+      { k: 'count', n: memMetric('ua.bytes'), th: 'main', t: 1000, v: 2e8 },
       { k: 'count', n: 'resource.bytes', th: 'main', t: 1000, v: 5 },
     ]);
     const g = groupMetrics(s, 2000);
     expect(g.threads.map((r) => [r.label, r.budget])).toEqual([
+      ['main', FRAME_BUDGET_MS.mainThread],
       ['render', FRAME_BUDGET_MS.renderCpu],
       ['sim', FRAME_BUDGET_MS.sim],
       ['ui', FRAME_BUDGET_MS.ui],
@@ -57,10 +61,19 @@ describe('groupMetrics', () => {
 
   it('keeps the latest value and drops stale rows', () => {
     const s = new MetricStore();
-    s.add([hist('render', 'gpu.sky', 1, 1000)]);
-    s.add([hist('render', 'gpu.sky', 2, 2000)]);
+    s.add([hist('render', gpuPassMetric('sky'), 1, 1000)]);
+    s.add([hist('render', gpuPassMetric('sky'), 2, 2000)]);
     expect(groupMetrics(s, 2000).passes[0]?.p95).toBe(2);
     expect(groupMetrics(s, 2000 + METRIC_STALE_MS + 1).passes).toEqual([]);
+  });
+
+  it('classifies ok, warn and over budget thresholds', () => {
+    expect(budgetStatus(0.5, 2)).toBe('ok');
+    expect(budgetStatus(1.6, 2)).toBe('ok');
+    expect(budgetStatus(1.61, 2)).toBe('warn');
+    expect(budgetStatus(2.0, 2)).toBe('warn');
+    expect(budgetStatus(2.01, 2)).toBe('over');
+    expect(budgetStatus(1, 0)).toBe('ok');
   });
 });
 
