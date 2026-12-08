@@ -86,9 +86,15 @@ export function yCoCgToRgb<T extends { [i: number]: number }>(
   return out;
 }
 
+/** Where the blend's tone map levels off, in multiples of the exposed white. Mirrors TONE_KNEE. */
+export const TONE_KNEE = 8;
+
 /**
  * The reversible tone map the resolve blends in, so one very bright sample cannot
- * outweigh fifteen ordinary ones (Karis 2014): `c / (1 + max(c))`. Mirrors `toneFwd`.
+ * outweigh fifteen ordinary ones (Karis 2014): `c / (1 + max(c) / TONE_KNEE)`, with `c`
+ * already multiplied by the exposure. Below display white (1) it is close to linear, so
+ * ordinary contrast averages almost as light does; above, it levels off at the knee.
+ * Mirrors `toneFwd`.
  */
 export function toneFwd<T extends { [i: number]: number }>(
   r: number,
@@ -96,21 +102,21 @@ export function toneFwd<T extends { [i: number]: number }>(
   b: number,
   out: T,
 ): T {
-  const k = 1 / (1 + Math.max(r, g, b));
+  const k = 1 / (1 + Math.max(r, g, b) / TONE_KNEE);
   out[0] = r * k;
   out[1] = g * k;
   out[2] = b * k;
   return out;
 }
 
-/** The inverse of `toneFwd`: `c / (1 - max(c))`. Mirrors `toneInv`. */
+/** The inverse of `toneFwd`: `c / (1 - max(c) / TONE_KNEE)`. Mirrors `toneInv`. */
 export function toneInv<T extends { [i: number]: number }>(
   r: number,
   g: number,
   b: number,
   out: T,
 ): T {
-  const k = 1 / Math.max(1 - Math.max(r, g, b), 1 / 65536);
+  const k = 1 / Math.max(1 - Math.max(r, g, b) / TONE_KNEE, 1 / 65536);
   out[0] = r * k;
   out[1] = g * k;
   out[2] = b * k;
@@ -118,16 +124,43 @@ export function toneInv<T extends { [i: number]: number }>(
 }
 
 /**
- * Catmull-Rom weights for the four texels around a sample at fraction `f` (0..1) past
- * the second: mirrors the weights in `sampleHistory`. They sum to 1, and w0 and w3 are
- * negative, which is what keeps repeated reprojection from blurring the history.
+ * Cubic convolution weights (Keys 1981) for the four texels around a sample at fraction
+ * `f` (0..1) past the second: mirrors the weights in `sampleHistory`. `c` is the depth of
+ * the negative lobes: 0.5 is Catmull-Rom; the sharpness dial takes it up to 0.7. They sum
+ * to 1, and w0 and w3 are negative, which is what keeps repeated reprojection from
+ * blurring the history. At f = 0 every `c` gives the texel itself.
  */
-export function catmullRomWeights<T extends { [i: number]: number }>(f: number, out: T): T {
-  out[0] = f * (-0.5 + f * (1 - 0.5 * f));
-  out[1] = 1 + f * f * (-2.5 + 1.5 * f);
-  out[2] = f * (0.5 + f * (2 - 1.5 * f));
-  out[3] = f * f * (-0.5 + 0.5 * f);
+export function cubicWeights<T extends { [i: number]: number }>(f: number, c: number, out: T): T {
+  const f2 = f * f;
+  const f3 = f2 * f;
+  out[0] = -c * f3 + 2 * c * f2 - c * f;
+  out[1] = (2 - c) * f3 - (3 - c) * f2 + 1;
+  out[2] = -(2 - c) * f3 + (3 - 2 * c) * f2 + c * f;
+  out[3] = c * f3 - c * f2;
   return out;
+}
+
+/** The lobe depth `c` of the history filter for a sharpness of 0..1. Mirrors the call in `fsResolve`. */
+export function historyLobe(sharpness: number): number {
+  return 0.5 + 0.2 * Math.min(1, Math.max(0, sharpness));
+}
+
+/**
+ * How much a sine of `cyclesPerPixel` is attenuated by one read of the history at
+ * fraction `f` between texels with lobe depth `c`: 1 is untouched. Below 1 the history
+ * blurs a little with every frame of motion. Above 1 the detail is boosted; fed back every
+ * frame it still settles as long as `gain * (1 - 1 / historyFrames)` is below 1.
+ */
+export function cubicGain(f: number, c: number, cyclesPerPixel: number): number {
+  const w = cubicWeights(f, c, [0, 0, 0, 0]);
+  const om = 2 * Math.PI * cyclesPerPixel;
+  let re = 0;
+  let im = 0;
+  for (let k = 0; k < 4; k++) {
+    re += (w[k] as number) * Math.cos(om * (k - 1 - f));
+    im -= (w[k] as number) * Math.sin(om * (k - 1 - f));
+  }
+  return Math.hypot(re, im);
 }
 
 /**

@@ -3,12 +3,15 @@ import { invert, type Mat4, mat4, NEAR_M, transform, viewProjection } from '../f
 import { applyJitter, JITTER_PHASES, jitterNdc } from './jitter.ts';
 import {
   accumulate,
-  catmullRomWeights,
+  cubicGain,
+  cubicWeights,
+  historyLobe,
   MOTION_UNWRITTEN,
   MOTION_UNWRITTEN_MIN,
   reprojectFromDepth,
   rgbToYCoCg,
   sampleWeight,
+  TONE_KNEE,
   toneFwd,
   toneInv,
   yCoCgToRgb,
@@ -250,7 +253,7 @@ describe('colour helpers', () => {
     expect(rgbToYCoCg(0.5, 0.5, 0.5, a)).toEqual([0.5, 0, 0]);
   });
 
-  it('the blend tone map is reversible and bounded', () => {
+  it('the blend tone map is reversible, bounded, and nearly linear below white', () => {
     const a: [number, number, number] = [0, 0, 0];
     const b: [number, number, number] = [0, 0, 0];
     for (const [r, g, bl] of [
@@ -260,45 +263,91 @@ describe('colour helpers', () => {
       [5000, 20, 1],
     ] as const) {
       toneFwd(r, g, bl, a);
-      for (const v of a) expect(v).toBeLessThan(1);
+      for (const v of a) expect(v).toBeLessThan(TONE_KNEE);
       toneInv(a[0], a[1], a[2], b);
       expect(b[0] / Math.max(r, 1e-9)).toBeCloseTo(r === 0 ? 0 : 1, 6);
       expect(b[1]).toBeCloseTo(g, 4);
       expect(b[2]).toBeCloseTo(bl, 4);
     }
-    // One sample of 1000 among fifteen of 0.2 averages near 0.2 in this space, not 62.
+    // One sample of 1000 among fifteen of 0.2 averages to under 1 in this space, not 62.
     let sum = 0;
     for (let i = 0; i < 16; i++) sum += toneFwd(i === 0 ? 1000 : 0.2, 0, 0, a)[0];
     const avg = toneInv(sum / 16, 0, 0, b)[0];
-    expect(avg).toBeLessThan(0.4);
+    expect(avg).toBeLessThan(1);
     expect(avg).toBeGreaterThan(0.2);
+    // Black and white in equal parts: within 12% of the mean of the light itself.
+    const mid = toneInv((toneFwd(0.03, 0, 0, a)[0] + toneFwd(1, 0, 0, a)[0]) / 2, 0, 0, b)[0];
+    expect(mid).toBeGreaterThan(0.515 * 0.88);
+    expect(mid).toBeLessThanOrEqual(0.515);
   });
 });
 
 describe('history filter and accumulation', () => {
-  it('Catmull-Rom weights sum to 1, interpolate, and reproduce a straight line', () => {
+  it('cubic weights sum to 1 and return the texel at a texel centre, for every sharpness', () => {
     const w: [number, number, number, number] = [0, 0, 0, 0];
-    catmullRomWeights(0, w);
-    expect(w[0]).toBeCloseTo(0, 12);
-    expect(w[1]).toBeCloseTo(1, 12);
-    expect(w[2]).toBeCloseTo(0, 12);
-    expect(w[3]).toBeCloseTo(0, 12);
-    catmullRomWeights(1, w);
-    expect(w[0]).toBeCloseTo(0, 12);
-    expect(w[1]).toBeCloseTo(0, 12);
-    expect(w[2]).toBeCloseTo(1, 12);
-    expect(w[3]).toBeCloseTo(0, 12);
-    for (let f = 0; f <= 1; f += 0.125) {
-      catmullRomWeights(f, w);
-      expect(w[0] + w[1] + w[2] + w[3]).toBeCloseTo(1, 12);
-      // Texels at -1, 0, 1, 2 holding a ramp 3x + 2: the sample at f reads 3f + 2.
-      const line = w[0] * -1 + w[1] * 2 + w[2] * 5 + w[3] * 8;
-      expect(line).toBeCloseTo(3 * f + 2, 12);
-      if (f > 0 && f < 1) {
-        expect(w[0]).toBeLessThan(0);
-        expect(w[3]).toBeLessThan(0);
+    for (const sharpness of [0, 0.5, 1]) {
+      const c = historyLobe(sharpness);
+      cubicWeights(0, c, w);
+      expect(w[0]).toBeCloseTo(0, 12);
+      expect(w[1]).toBeCloseTo(1, 12);
+      expect(w[2]).toBeCloseTo(0, 12);
+      expect(w[3]).toBeCloseTo(0, 12);
+      cubicWeights(1, c, w);
+      expect(w[1]).toBeCloseTo(0, 12);
+      expect(w[2]).toBeCloseTo(1, 12);
+      for (let f = 0; f <= 1; f += 0.125) {
+        cubicWeights(f, c, w);
+        expect(w[0] + w[1] + w[2] + w[3]).toBeCloseTo(1, 12);
+        if (f > 0 && f < 1) {
+          expect(w[0]).toBeLessThan(0);
+          expect(w[3]).toBeLessThan(0);
+          // The 5-tap form folds w1 and w2 into one bilinear tap: both must be positive.
+          expect(w[1]).toBeGreaterThan(0);
+          expect(w[2]).toBeGreaterThan(0);
+        }
       }
     }
+    expect(historyLobe(0)).toBe(0.5);
+    expect(historyLobe(1)).toBe(0.7);
+    expect(historyLobe(7)).toBe(0.7);
+  });
+
+  it('sharpness 0 is Catmull-Rom: it reproduces a straight line exactly', () => {
+    const w: [number, number, number, number] = [0, 0, 0, 0];
+    for (let f = 0; f <= 1; f += 0.125) {
+      cubicWeights(f, 0.5, w);
+      // Texels at -1, 0, 1, 2 holding a ramp 3x + 2: the sample at f reads 3f + 2.
+      expect(w[0] * -1 + w[1] * 2 + w[2] * 5 + w[3] * 8).toBeCloseTo(3 * f + 2, 12);
+    }
+  });
+
+  it('more sharpness keeps more detail per reprojection, and the feedback still settles', () => {
+    let worst = 0;
+    for (let cycles = 1 / 64; cycles <= 0.5; cycles += 1 / 64) {
+      for (let f = 0; f <= 1; f += 1 / 32) {
+        const soft = cubicGain(f, historyLobe(0), cycles);
+        const mid = cubicGain(f, historyLobe(0.5), cycles);
+        const sharp = cubicGain(f, historyLobe(1), cycles);
+        expect(mid).toBeGreaterThanOrEqual(soft - 1e-12);
+        expect(sharp).toBeGreaterThanOrEqual(mid - 1e-12);
+        // Catmull-Rom never lifts anything.
+        expect(soft).toBeLessThanOrEqual(1 + 1e-9);
+        worst = Math.max(worst, sharp);
+      }
+    }
+    // The sharpest setting lifts some detail by at most 2% per read...
+    expect(worst).toBeGreaterThan(1);
+    expect(worst).toBeLessThan(1.02);
+    // ...which, fed back every frame through the longest history (24 frames, each new
+    // frame 1/24 of the result), still settles: the loop gain is below 1.
+    expect(worst * (1 - 1 / 24)).toBeLessThan(0.98);
+    // Ten frames of quarter-pixel motion, detail 4 px per cycle: what is left of it.
+    const left = (s: number): number => cubicGain(0.25, historyLobe(s), 0.25) ** 10;
+    expect(left(0)).toBeLessThan(0.6);
+    expect(left(1)).toBeGreaterThan(0.75);
+    console.log(
+      `detail of 4 px/cycle left after 10 reprojections at 0.25 px: sharpness 0 ${left(0).toFixed(2)}, 0.5 ${left(0.5).toFixed(2)}, 1 ${left(1).toFixed(2)}; largest gain per read ${worst.toFixed(4)}`,
+    );
   });
 
   it('a sample counts fully at the pixel centre and less further away', () => {

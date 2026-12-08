@@ -1,0 +1,386 @@
+// The temporal resolve pass (order 800): temporal anti-aliasing with upscaling from the
+// internal resolution to the output (34, "The frame"; docs/tasks/render-taa.md). The
+// shader and what it does are in resolve.wgsl; the jitter it relies on is jitter.ts and
+// the internal resolution is chosen by dynres.ts.
+//
+// It reads, from the frame context: scene colour and depth at the internal resolution,
+// the `motion` target where there is one, last frame's `history`, and the frame uniforms
+// (`invViewProj`, `prevViewProj`, `jitter`). It writes the resolved image, at the output
+// resolution, into `targets.historyWrite`: that texture is both this frame's output (the
+// post pass at 850 reads it) and next frame's history.
+//
+// Until the frame loop provides `ctx.targets` (task render-hifi-integration) there is
+// nothing to resolve and `encode` does nothing.
+//
+// With `taa: false` in the quality tier it is a plain bilinear upscale of this frame.
+import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
+import {
+  FRAME_UNIFORMS_WGSL,
+  type HifiFrameContext,
+  PASS_ORDER_RESOLVE,
+  QUALITY_LEVEL_OF,
+  QUALITY_TIERS,
+  RENDER_TARGET_FORMAT,
+} from './contract-mirror.ts';
+import { MOTION_UNWRITTEN } from './reproject.ts';
+import resolveBodyWgsl from './resolve.wgsl?raw';
+
+/** The pass runs only behind `?flags=taa` until the frame loop's hooks are wired. */
+export const flag = 'taa';
+
+export const RESOLVE_WGSL = `${FRAME_UNIFORMS_WGSL}\n${resolveBodyWgsl}`;
+
+/** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
+const PARAM_FLOATS = 12;
+
+export interface ResolveOptions {
+  /**
+   * Sharpness, 0 to 1: how well fine detail survives reprojection while the camera
+   * moves (the depth of the history filter's negative lobes). A still image is not
+   * affected. Default 0.5.
+   */
+  sharpness?: number;
+  /**
+   * Frames a full history holds for a still pixel: each new frame is 1/n of the result.
+   * Longer flickers less. Default 24.
+   */
+  historyFrames?: number;
+  /** The same for a pixel that moves a pixel or more per frame: shorter blurs less. Default 8. */
+  historyFramesMoving?: number;
+  /** Width of the history clamp in standard deviations of the neighbourhood, for a still pixel. Default 1.5. */
+  clampStill?: number;
+  /** The same for a pixel that moves a pixel or more per frame. Default 1. */
+  clampMoving?: number;
+  /** How fast a sample's weight falls with distance from the output pixel centre. Default 1.5. */
+  sampleFalloff?: number;
+  /**
+   * Overrides the quality tier's `taa` setting: true or false forces it, undefined (the
+   * default) follows the tier. For the workbench and tests.
+   */
+  taa?: boolean;
+}
+
+export interface ResolveStats {
+  /** Frames resolved with history. */
+  resolved: number;
+  /** Frames that were a plain upscale (`taa: false`). */
+  upscaled: number;
+  /** Frames with no targets on the context: nothing done. */
+  skipped: number;
+  /** Bind groups made. Steady state makes none. */
+  bindGroups: number;
+}
+
+interface Bound {
+  color: GPUTextureView | null;
+  depth: GPUTextureView | null;
+  motion: GPUTextureView | null;
+  history: GPUTextureView | null;
+  uniforms: GPUBuffer | null;
+  group: GPUBindGroup | null;
+  /** Frame it was last used, to pick which to replace. */
+  used: number;
+}
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v));
+}
+
+export class ResolvePass implements RenderPass {
+  readonly name = 'resolve';
+  readonly order = PASS_ORDER_RESOLVE;
+  readonly stats: ResolveStats = { resolved: 0, upscaled: 0, skipped: 0, bindGroups: 0 };
+
+  #sharpness: number;
+  #historyFrames: number;
+  #historyMoving: number;
+  #clampStill: number;
+  #clampMoving: number;
+  #falloff: number;
+  #taaOverride: boolean | undefined;
+  #reset = true;
+
+  #device: GPUDevice | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #resolve: GPURenderPipeline | null = null;
+  #upscale: GPURenderPipeline | null = null;
+  #sampler: GPUSampler | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  /** 1x1, stands in for a missing motion or history target. */
+  #blank: GPUTexture | null = null;
+  #blankView: GPUTextureView | null = null;
+  #frame = 0;
+  #wasTaa = false;
+
+  readonly #params = new Float32Array(PARAM_FLOATS);
+  readonly #written = new Float32Array(PARAM_FLOATS).fill(Number.NaN);
+  /** The two history textures swap every frame, so two bind groups cover the steady state. */
+  readonly #bound: [Bound, Bound] = [
+    {
+      color: null,
+      depth: null,
+      motion: null,
+      history: null,
+      uniforms: null,
+      group: null,
+      used: -1,
+    },
+    {
+      color: null,
+      depth: null,
+      motion: null,
+      history: null,
+      uniforms: null,
+      group: null,
+      used: -1,
+    },
+  ];
+  readonly #color: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    // Every pixel is written: nothing to load.
+    loadOp: 'clear',
+    clearValue: { r: 0, g: 0, b: 0, a: 0 },
+    storeOp: 'store',
+  };
+  readonly #desc: GPURenderPassDescriptor = { label: 'resolve', colorAttachments: [this.#color] };
+
+  constructor(opts: ResolveOptions = {}) {
+    this.#sharpness = clamp01(opts.sharpness ?? 0.5);
+    this.#historyFrames = Math.max(2, opts.historyFrames ?? 24);
+    this.#historyMoving = Math.max(2, opts.historyFramesMoving ?? 8);
+    this.#clampStill = Math.max(0, opts.clampStill ?? 1.5);
+    this.#clampMoving = Math.max(0, opts.clampMoving ?? 1);
+    this.#falloff = Math.max(0, opts.sampleFalloff ?? 1.5);
+    this.#taaOverride = opts.taa;
+  }
+
+  get sharpness(): number {
+    return this.#sharpness;
+  }
+
+  /** Sharpness, 0 to 1 (see `ResolveOptions.sharpness`). */
+  setSharpness(v: number): void {
+    this.#sharpness = clamp01(v);
+  }
+
+  /** Tuning, for the workbench. Fields left out keep their value. */
+  setTuning(o: Omit<ResolveOptions, 'taa' | 'sharpness'>): void {
+    if (o.historyFrames !== undefined) this.#historyFrames = Math.max(2, o.historyFrames);
+    if (o.historyFramesMoving !== undefined) {
+      this.#historyMoving = Math.max(2, o.historyFramesMoving);
+    }
+    if (o.clampStill !== undefined) this.#clampStill = Math.max(0, o.clampStill);
+    if (o.clampMoving !== undefined) this.#clampMoving = Math.max(0, o.clampMoving);
+    if (o.sampleFalloff !== undefined) this.#falloff = Math.max(0, o.sampleFalloff);
+  }
+
+  /** Forces anti-aliasing on or off, or (undefined) follows the quality tier again. */
+  setTaa(taa: boolean | undefined): void {
+    this.#taaOverride = taa;
+  }
+
+  /**
+   * Drops the history for the next frame: call on a camera cut (a teleport), where last
+   * frame's image has nothing to do with this one.
+   */
+  resetHistory(): void {
+    this.#reset = true;
+  }
+
+  async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.#device = device;
+    const layout = device.createBindGroupLayout({
+      label: 'resolve',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    this.#layout = layout;
+    const module = device.createShaderModule({ label: 'resolve', code: RESOLVE_WGSL });
+    const pipelineLayout = device.createPipelineLayout({
+      label: 'resolve',
+      bindGroupLayouts: [layout],
+    });
+    const make = (entryPoint: string): Promise<GPURenderPipeline> =>
+      device.createRenderPipelineAsync({
+        label: `resolve ${entryPoint}`,
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint, targets: [{ format: RENDER_TARGET_FORMAT.history }] },
+        primitive: { topology: 'triangle-list' },
+      });
+    const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
+    this.#resolve = resolve;
+    this.#upscale = upscale;
+    this.#sampler = device.createSampler({
+      label: 'resolve linear clamp',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+    this.#paramsBuffer = device.createBuffer({
+      label: 'resolve params',
+      size: PARAM_FLOATS * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#blank = device.createTexture({
+      label: 'resolve blank',
+      size: { width: 1, height: 1 },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    // As a motion target it reads "unwritten"; as a history its alpha 0 reads "empty".
+    device.queue.writeTexture(
+      { texture: this.#blank },
+      // float16: 2.0 is 0x4000.
+      new Uint16Array([0x4000, 0x4000, 0, 0]),
+      {},
+      { width: 1, height: 1 },
+    );
+    this.#blankView = this.#blank.createView();
+    this.#written.fill(Number.NaN);
+    this.#reset = true;
+  }
+
+  setRing(_ring: RingSpec): void {}
+
+  encode(ctx: FrameContext): void {
+    const t = (ctx as HifiFrameContext).targets;
+    const out = t?.historyWrite;
+    const device = this.#device;
+    const resolve = this.#resolve;
+    const upscale = this.#upscale;
+    const paramsBuffer = this.#paramsBuffer;
+    if (!t || !out || !device || !resolve || !upscale || !paramsBuffer) {
+      this.stats.skipped++;
+      return;
+    }
+    const history = t.views.history;
+    const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[ctx.quality]];
+    const taa = (this.#taaOverride ?? tier.taa) && history !== undefined;
+    // Coming back from a plain upscale: what is in the history has no jitter history.
+    if (taa && !this.#wasTaa) this.#reset = true;
+    this.#wasTaa = taa;
+
+    const p = this.#params;
+    p[0] = this.#sharpness;
+    p[1] = this.#historyFrames;
+    p[2] = this.#clampStill;
+    p[3] = this.#clampMoving;
+    p[4] = taa && this.#reset ? 1 : 0;
+    p[5] = t.views.motion ? 0 : 1;
+    p[6] = this.#falloff;
+    // A moving pixel never keeps a longer history than a still one.
+    p[7] = Math.min(this.#historyMoving, this.#historyFrames);
+    p[8] = t.outputWidth;
+    p[9] = t.outputHeight;
+    p[10] = 1 / Math.max(1, t.outputWidth);
+    p[11] = 1 / Math.max(1, t.outputHeight);
+    const w = this.#written;
+    let dirty = false;
+    for (let i = 0; i < PARAM_FLOATS; i++) {
+      if (w[i] !== p[i]) {
+        w[i] = p[i] as number;
+        dirty = true;
+      }
+    }
+    if (dirty) device.queue.writeBuffer(paramsBuffer, 0, p.buffer, p.byteOffset, p.byteLength);
+    if (taa) this.#reset = false;
+
+    const group = this.#groupFor(device, ctx, t.views.motion, history);
+    this.#color.view = out;
+    const pass = ctx.encoder.beginRenderPass(this.#desc);
+    pass.setPipeline(taa ? resolve : upscale);
+    pass.setBindGroup(0, group);
+    pass.draw(3);
+    pass.end();
+    if (taa) this.stats.resolved++;
+    else this.stats.upscaled++;
+    this.#frame++;
+  }
+
+  destroy(): void {
+    this.#paramsBuffer?.destroy();
+    this.#blank?.destroy();
+    this.#paramsBuffer = null;
+    this.#blank = null;
+    this.#blankView = null;
+    this.#resolve = null;
+    this.#upscale = null;
+    this.#layout = null;
+    this.#sampler = null;
+    this.#device = null;
+    for (const b of this.#bound) {
+      b.group = null;
+      b.color = b.depth = b.motion = b.history = null;
+      b.uniforms = null;
+      b.used = -1;
+    }
+  }
+
+  #groupFor(
+    device: GPUDevice,
+    ctx: FrameContext,
+    motion: GPUTextureView | undefined,
+    history: GPUTextureView | undefined,
+  ): GPUBindGroup {
+    const blank = this.#blankView as GPUTextureView;
+    const m = motion ?? blank;
+    const h = history ?? blank;
+    let oldest = this.#bound[0];
+    for (const b of this.#bound) {
+      if (
+        b.group &&
+        b.history === h &&
+        b.color === ctx.colorView &&
+        b.depth === ctx.depthView &&
+        b.motion === m &&
+        b.uniforms === ctx.frameUniforms
+      ) {
+        b.used = this.#frame;
+        return b.group;
+      }
+      if (b.used < oldest.used) oldest = b;
+    }
+    const b = oldest;
+    b.color = ctx.colorView;
+    b.depth = ctx.depthView;
+    b.motion = m;
+    b.history = h;
+    b.uniforms = ctx.frameUniforms;
+    b.used = this.#frame;
+    b.group = device.createBindGroup({
+      label: 'resolve',
+      layout: this.#layout as GPUBindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: ctx.frameUniforms } },
+        { binding: 1, resource: { buffer: this.#paramsBuffer as GPUBuffer } },
+        { binding: 2, resource: ctx.colorView },
+        { binding: 3, resource: ctx.depthView },
+        { binding: 4, resource: m },
+        { binding: 5, resource: h },
+        { binding: 6, resource: this.#sampler as GPUSampler },
+      ],
+    });
+    this.stats.bindGroups++;
+    return b.group;
+  }
+}
+
+/** The value the prepass should clear the `motion` target to: "no vector written here". */
+export const MOTION_CLEAR_VALUE: GPUColor = {
+  r: MOTION_UNWRITTEN,
+  g: MOTION_UNWRITTEN,
+  b: 0,
+  a: 0,
+};
+
+const factory: RenderPassFactory = () => new ResolvePass();
+export default factory;
