@@ -16,6 +16,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@arcward/core": "workspace:*"
+    "@arcward/core": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }

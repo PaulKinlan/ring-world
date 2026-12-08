@@ -18,6 +18,7 @@
   "dependencies": {
     "@arcward/core": "workspace:*",
     "@arcward/transport": "workspace:*",
-    "@arcward/obs": "workspace:*"
+    "@arcward/obs": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }

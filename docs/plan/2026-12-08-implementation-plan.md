@@ -487,7 +487,7 @@ telemetry.
 | Task running | Turborepo | `turbo run check --affected` on PRs; local cache; remote cache later if CI needs it. |
 | Types | TypeScript, strict | `tsc --noEmit` per package (no project references, so no hand-kept list); `@webgpu/types`. |
 | Format and lint | Biome | One config at the root; formatting is enforced. |
-| Unit tests | Vitest | Node environment for pure packages; browser mode with Playwright Chromium for `transport`, `obs`, `render`. |
+| Unit tests | Vitest | Node for pure packages. Browser tests are `*.browser.test.ts`, run in Chromium through `browserTest()` from `@arcward/testkit`, cross-origin isolated by default (so `SharedArrayBuffer` works) and with WebGPU on. |
 | Dev server | Vite + Cloudflare Vite plugin | Native ESM, workers as module workers, collector Worker in the local runtime. |
 | Deploy | Wrangler | Preview version per PR, production from `main`. |
 | Browser runs | Playwright (Chromium) | Smoke tests, screenshots, benchmarks. WebGPU in headless CI via SwiftShader where it works (checked in `render-core`); otherwise those runs are local and nightly only. |

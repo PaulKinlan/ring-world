@@ -13,7 +13,7 @@ importers:
         version: 2.6.10
       '@cloudflare/vite-plugin':
         specifier: 1.72.1
-        version: 1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20260815.1)(wrangler@4.171.1(@cloudflare/workers-types@5.20261207.1)(@types/node@22.20.7)(vitest@5.1.2))
+        version: 1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261203.1)(wrangler@4.171.1(@cloudflare/workers-types@5.20261207.1)(@types/node@22.20.7)(vitest@5.1.2))
       '@cloudflare/vitest-pool-workers':
         specifier: 0.23.0
         version: 0.23.0(@cloudflare/workers-types@5.20261207.1)(@vitest/runner@4.1.11)(@vitest/snapshot@4.1.12)(vitest@5.1.2)
@@ -86,6 +86,9 @@ importers:
       '@arcward/sim':
         specifier: workspace:*
         version: link:../../packages/sim
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../../packages/testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../../packages/transport
@@ -110,6 +113,9 @@ importers:
       '@arcward/obs':
         specifier: workspace:*
         version: link:../obs
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -129,6 +135,9 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/light:
     dependencies:
@@ -156,6 +165,9 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/render:
     dependencies:
@@ -168,6 +180,9 @@ importers:
       '@arcward/obs':
         specifier: workspace:*
         version: link:../obs
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -210,6 +225,9 @@ importers:
       '@arcward/ringspec':
         specifier: workspace:*
         version: link:../ringspec
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -217,11 +235,16 @@ importers:
         specifier: workspace:*
         version: link:../worldgen
 
+  packages/testkit: {}
+
   packages/transport:
     dependencies:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/ui:
     dependencies:
@@ -234,6 +257,9 @@ importers:
       '@arcward/obs':
         specifier: workspace:*
         version: link:../obs
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/worldgen:
     dependencies:
@@ -255,6 +281,9 @@ importers:
       '@arcward/rng':
         specifier: workspace:*
         version: link:../rng
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
@@ -2123,21 +2152,15 @@ snapshots:
     optionalDependencies:
       workerd: 1.20260815.1
 
-  '@cloudflare/unenv-preset@2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260815.1)':
-    dependencies:
-      unenv: 2.0.0-rc.24
-    optionalDependencies:
-      workerd: 1.20260815.1
-
   '@cloudflare/unenv-preset@2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261203.1)':
     dependencies:
       unenv: 2.0.0-rc.24
     optionalDependencies:
       workerd: 1.20261203.1
 
-  '@cloudflare/vite-plugin@1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20260815.1)(wrangler@4.171.1(@cloudflare/workers-types@5.20261207.1)(@types/node@22.20.7)(vitest@5.1.2))':
+  '@cloudflare/vite-plugin@1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261203.1)(wrangler@4.171.1(@cloudflare/workers-types@5.20261207.1)(@types/node@22.20.7)(vitest@5.1.2))':
     dependencies:
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260815.1)
+      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261203.1)
       miniflare: 5.20261201.0-beta(@types/node@22.20.7)
       unenv: 2.0.0-rc.24
       vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)

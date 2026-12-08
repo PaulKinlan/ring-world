@@ -38,6 +38,8 @@ the prototype gets, and the tool every agent uses to check terrain and the arch)
 - Fly camera system: speed on a log scale 1 m/s to 1,000 km/s (mouse wheel, read as the change in
   `wheelAccum`), moves in
   ring coordinates with `deltaS`-safe wrapping, no collision.
+- `followPath` (from `core` messages): moves the view along keyframes for benchmarks,
+  ignoring input, and sends `pathDone` at the end.
 - Writes `ViewSnapshot` every tick (current and previous position for interpolation);
   sends `view` to main at most twice a second. Writes `lookConsumedX/Y` with
   `yaw` and `pitch` so render predicts only new look input.

@@ -23,3 +23,25 @@ Task `core-contracts`, issue #11. Built on the scaffold (PR 41).
   it is fine for indexing the overview; the sky pass must still do its geometry relative to
   the camera (21 rule 5).
 - Typed-array reads use `?? 0` because of `noUncheckedIndexedAccess`.
+
+## Review pass (Claude, Fable 5.2, same day, at Paul's request)
+
+Paul changed the model and asked for a review before continuing. Found and fixed:
+
+- **Messages:** worldgen workers had no `init` (index, job port, obs port): added `MainToGen`.
+  Input copies for the non-isolated fallback had no route: `SnapshotCopy` is now part of
+  `MainToSim` and `MainToRender`. Benchmarks had no way to drive the camera without editing
+  sim: added `followPath` and `pathDone` (and a line in the `sim-core` task). `look` in
+  messages is documented as radians.
+- **Determinism check** now also covers `core` and `detmath` (detmath must itself avoid
+  `Math.sin` and friends; core's coordinate helpers feed generation).
+- **Browser tests** had no shared set-up and CI had no browser: added `@arcward/testkit`
+  with `browserTest()` (Chromium, isolation headers on by default, WebGPU flags), a
+  cached Chromium install in the workflows, and the dependency in every package that
+  will need it, so the lock file does not change again.
+- Checked here: headless Chromium gives a WebGPU adapter and device (software), and a
+  cross-origin isolated page with a worker sharing memory. So `render-core` can have
+  one-frame tests in CI.
+
+Not changed, noted: no audio messages yet (`audio-skeleton` will need a small contract PR);
+the camera's ring angle in the uniforms is float32 (see above).

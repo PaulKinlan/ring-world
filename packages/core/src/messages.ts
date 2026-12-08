@@ -35,7 +35,9 @@ export type MainToRender =
   | RenderInit
   | M<'resize', { width: number; height: number; dpr: number }>
   | M<'setRing', { spec: RingSpec }>
-  | M<'setQuality', { quality: Quality }>;
+  | M<'setQuality', { quality: Quality }>
+  /** Input copies, only when snapshots.input is null. */
+  | SnapshotCopy;
 
 // render -> main
 export type RenderToMain =
@@ -56,11 +58,24 @@ export type SimInit = M<
 >;
 export type MainToSim =
   | SimInit
+  /** `look` is [yaw, pitch] in radians everywhere in messages (addresses use degrees). */
   | M<'setRing', { spec: RingSpec; spawn: RingPos; look: [number, number]; altM?: number }>
   | M<'setTimeScale', { x: number }>
   | M<'setTime', { timeS: number }>
   | M<'teleport', { pos: RingPos; look: [number, number] }>
-  | M<'setMode', { mode: 'walk' | 'fly' }>;
+  | M<'setMode', { mode: 'walk' | 'fly' }>
+  /** Benchmarks and scripted cameras: sim moves the view along the keyframes, ignoring input. */
+  | M<'followPath', { keyframes: PathKeyframe[] }>
+  /** Input copies, only when snapshots.input is null. */
+  | SnapshotCopy;
+
+/** A point on a scripted camera path. Positions are interpolated with deltaPosS, so paths may cross s = 0. */
+export interface PathKeyframe {
+  /** Seconds of real time from the start of the path. */
+  atS: number;
+  pos: RingPos;
+  look: [number, number];
+}
 
 export interface SurveyResult {
   kind: 'ground' | 'arch' | 'sky';
@@ -73,7 +88,21 @@ export interface SurveyResult {
 export type SimToMain =
   | M<'ready'>
   | M<'view', { pos: RingPos; look: [number, number]; timeS: number; mode: 'walk' | 'fly' }>
-  | M<'survey', SurveyResult>;
+  | M<'survey', SurveyResult>
+  | M<'pathDone'>;
+
+// main -> each worldgen worker, once
+export type MainToGen = M<
+  'init',
+  {
+    /** 0-based; the worker's ThreadId is `gen${index}`. */
+    index: number;
+    flags: string[];
+    /** The other end is in the render worker's job pool. */
+    jobs: MessagePort;
+    obs: MessagePort;
+  }
+>;
 
 // render -> worldgen (through the job pool), and replies
 export type GenRequest =
@@ -100,6 +129,7 @@ export type AnyMessage =
   | RenderToMain
   | MainToSim
   | SimToMain
+  | MainToGen
   | GenRequest
   | GenReply
   | SnapshotCopy
