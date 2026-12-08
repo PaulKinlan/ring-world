@@ -5,6 +5,7 @@ import { type CapturedFrame, captureCanvasFrame, type FrameCaptureProvider } fro
 import {
   composePostcardBlob,
   formatPostcardCaption,
+  MAX_POSTCARD_DIM_PX,
   type PostcardCaptionInput,
   postcardFilename,
 } from './compose.ts';
@@ -168,6 +169,10 @@ export interface PostcardOverlayOptions {
   readonly readCaptionInput: () => PostcardCaptionInput;
   readonly container?: HTMLElement;
   readonly provider?: FrameCaptureProvider;
+  /** True when `provider` performs native-resolution rendering at the requested scale (`1×`/`2×`). */
+  readonly nativeScaleCapture?: boolean;
+  /** Fall back to `captureStream()` if `provider` rejects. Default false. */
+  readonly fallbackOnProviderError?: boolean;
   readonly copyText?: (text: string) => Promise<void>;
   readonly downloadBlob?: (blob: Blob, filename: string) => void;
   readonly onExitPointerLock?: () => void;
@@ -273,15 +278,17 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
 
   const scaleLabel = doc.createElement('label');
   scaleLabel.className = 'aw-postcard-check';
-  scaleLabel.title = 'Upscales the captured canvas frame 2× (capped at 4096 px)';
+  scaleLabel.title = options.nativeScaleCapture
+    ? 'Renders one unobstructed frame at 2× resolution (capped at 4096 px)'
+    : 'Upscales the captured canvas frame 2× (capped at 4096 px)';
   const scaleInput = doc.createElement('input');
   scaleInput.type = 'checkbox';
   scaleInput.checked = false;
   const scaleText = doc.createElement('span');
-  scaleText.textContent = 'Export at 2× size';
+  scaleText.textContent = options.nativeScaleCapture ? 'Render at 2× quality' : 'Export at 2× size';
   const scaleHint = doc.createElement('span');
   scaleHint.className = 'aw-postcard-hint';
-  scaleHint.textContent = 'upscale';
+  scaleHint.textContent = options.nativeScaleCapture ? '2× GPU' : 'upscale';
   scaleLabel.append(scaleInput, scaleText, scaleHint);
 
   const actionBtn = doc.createElement('button');
@@ -414,12 +421,19 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     let frame: CapturedFrame | undefined;
     try {
       const caption = formatPostcardCaption(options.readCaptionInput());
-      frame = await captureCanvasFrame(options.canvas, { provider: options.provider });
+      frame = await captureCanvasFrame(options.canvas, {
+        ...(options.provider ? { provider: options.provider } : {}),
+        request: { scale, maxDim: MAX_POSTCARD_DIM_PX },
+        ...(options.fallbackOnProviderError !== undefined
+          ? { fallbackOnProviderError: options.fallbackOnProviderError }
+          : {}),
+      });
+      const composeScale: 1 | 2 = frame.nativeScale === scale ? 1 : scale;
       const { blob, width, height } = await composePostcardBlob(
         frame.source,
         frame.width,
         frame.height,
-        { scale, caption: captioned ? caption : null },
+        { scale: composeScale, caption: captioned ? caption : null },
       );
       if (disposed) return null;
 
@@ -444,6 +458,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
       obs.event('ui.postcard.captured', {
         captioned,
         scale,
+        nativeScale: frame.nativeScale ?? 1,
         width,
         height,
         via: frame.via,

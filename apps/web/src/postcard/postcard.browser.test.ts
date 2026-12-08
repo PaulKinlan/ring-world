@@ -185,6 +185,42 @@ describe('postcard overlay (#251)', () => {
     expect(handle.element.hidden).toBe(false);
   });
 
+  it('draws nativeScale: 2 provider output 1:1 without double-scaling to 4x', async () => {
+    const base = makePaintedCanvas(160, 90, '#224466');
+    const hiRes = makePaintedCanvas(320, 180, '#88aacc');
+    document.body.append(base);
+    elements.push(base);
+
+    const seenScales: Array<number | undefined> = [];
+    const handle = mountPostcardOverlay({
+      canvas: base,
+      nativeScaleCapture: true,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+      provider: async (req) => {
+        seenScales.push(req?.scale);
+        const bitmap = await createImageBitmap(req?.scale === 2 ? hiRes : base);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          via: 'provider',
+          nativeScale: req?.scale === 2 ? 2 : 1,
+          release: () => bitmap.close(),
+        };
+      },
+      copyText: async () => {},
+      downloadBlob: () => {},
+    });
+    handles.push(handle);
+
+    const boxes = handle.element.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    boxes.item(1).checked = true;
+    const res = await handle.capture();
+    expect(seenScales).toEqual([2]);
+    expect(res?.width).toBe(320);
+    expect(res?.height).toBe(180);
+  });
+
   it('does not leak toast object URLs or reopen UI when disposed while clipboard copy is pending', async () => {
     const source = makePaintedCanvas(160, 90, '#336699');
     let resolveCopy!: () => void;

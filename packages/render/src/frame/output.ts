@@ -67,16 +67,22 @@ function sanitizeExtent(n: number): number {
 }
 
 export class TextureOutput implements Output {
-  readonly format: GPUTextureFormat = 'rgba8unorm';
+  readonly format: GPUTextureFormat;
   width: number;
   height: number;
   readonly #device: GPUDevice;
   #texture: GPUTexture | null = null;
 
-  constructor(device: GPUDevice, width: number, height: number) {
+  constructor(
+    device: GPUDevice,
+    width: number,
+    height: number,
+    format: GPUTextureFormat = 'rgba8unorm',
+  ) {
     this.#device = device;
     this.width = sanitizeExtent(width);
     this.height = sanitizeExtent(height);
+    this.format = format;
   }
 
   current(): GPUTexture {

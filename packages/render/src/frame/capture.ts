@@ -1,0 +1,85 @@
+// Pure sizing and readback row-unpacking helpers for one-shot clean frame capture (#251).
+
+/** Default upper bound (px) on either output dimension for one-shot postcard readback. */
+export const DEFAULT_CAPTURE_MAX_DIM = 4096;
+
+/** WebGPU requires `copyTextureToBuffer` `bytesPerRow` to be a multiple of 256 bytes. */
+const COPY_BYTES_PER_ROW_ALIGN = 256;
+
+export interface CaptureDimensions {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Computes scaled one-shot capture dimensions clamped to `min(maxDim, maxTextureDim)` while
+ * preserving aspect ratio.
+ */
+export function computeCaptureDimensions(
+  baseWidth: number,
+  baseHeight: number,
+  scale: 1 | 2 = 1,
+  maxDim: number = DEFAULT_CAPTURE_MAX_DIM,
+  maxTextureDim: number = DEFAULT_CAPTURE_MAX_DIM,
+): CaptureDimensions {
+  if (
+    !(baseWidth > 0 && baseHeight > 0 && Number.isFinite(baseWidth) && Number.isFinite(baseHeight))
+  ) {
+    throw new RangeError(`capture base dimensions must be positive (${baseWidth}×${baseHeight})`);
+  }
+  const safeScale = scale === 2 ? 2 : 1;
+  const safeMaxDim = maxDim > 0 && Number.isFinite(maxDim) ? maxDim : DEFAULT_CAPTURE_MAX_DIM;
+  const safeTexDim =
+    maxTextureDim > 0 && Number.isFinite(maxTextureDim) ? maxTextureDim : DEFAULT_CAPTURE_MAX_DIM;
+  const limit = Math.max(1, Math.min(safeMaxDim, safeTexDim));
+  const longest = Math.max(baseWidth, baseHeight);
+  const applied = Math.min(safeScale, limit / longest);
+  return {
+    width: Math.max(1, Math.round(baseWidth * applied)),
+    height: Math.max(1, Math.round(baseHeight * applied)),
+  };
+}
+
+/** Smallest 256-byte-aligned row stride holding `width` 4-byte pixels. */
+export function alignedBytesPerRow(width: number): number {
+  return Math.ceil((width * 4) / COPY_BYTES_PER_ROW_ALIGN) * COPY_BYTES_PER_ROW_ALIGN;
+}
+
+/**
+ * Copies padded GPU staging rows into a tightly packed `width * height * 4` RGBA8 buffer,
+ * swizzling B and R channels when the source surface uses a `bgra*` texture format.
+ */
+export function unpackReadbackRows(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  bytesPerRow: number,
+  bgra: boolean,
+): Uint8Array<ArrayBuffer> {
+  const rowBytes = width * 4;
+  if (bytesPerRow < rowBytes) {
+    throw new RangeError(`bytesPerRow (${bytesPerRow}) is smaller than rowBytes (${rowBytes})`);
+  }
+  const out = new Uint8Array(new ArrayBuffer(rowBytes * height));
+  if (!bgra) {
+    for (let y = 0; y < height; y++) {
+      const start = y * bytesPerRow;
+      out.set(src.subarray(start, start + rowBytes), y * rowBytes);
+    }
+    return out;
+  }
+  for (let y = 0; y < height; y++) {
+    let i = y * bytesPerRow;
+    let o = y * rowBytes;
+    const end = o + rowBytes;
+    while (o < end) {
+      out[o] = src[i + 2] ?? 0;
+      out[o + 1] = src[i + 1] ?? 0;
+      out[o + 2] = src[i] ?? 0;
+      out[o + 3] = src[i + 3] ?? 0;
+      i += 4;
+      o += 4;
+    }
+  }
+  return out;
+}
