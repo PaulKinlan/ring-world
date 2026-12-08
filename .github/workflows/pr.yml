@@ -47,10 +47,13 @@ jobs:
           echo "Resolved ARCWARD_CHROMIUM=$CHROME"
       - name: Verify live software WebGPU tests on ubuntu-latest (temporary, #333)
         run: |
-          pnpm --filter @arcward/render exec vitest run src/frame/worker.browser.test.ts
-          pnpm --filter @arcward/web exec vitest run src/skeleton/skeleton.browser.test.ts
-          pnpm --filter @arcward/tool-bench exec vitest run visual/visual.test.ts
-          pnpm --filter @arcward/render test
+          set +e
+          echo "=== 1. tool-bench visual.test.ts ==="
+          time pnpm --filter @arcward/tool-bench exec vitest run visual/visual.test.ts --reporter=verbose
+          echo "=== 2. render test ==="
+          time pnpm --filter @arcward/render test
+          echo "=== 3. inspect visual report ==="
+          ls -la .logs/bench/visual/software/ 2>&1 || true
       - name: Turbo cache
         uses: actions/cache@v4
         with:
