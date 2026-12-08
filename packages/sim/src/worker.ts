@@ -39,7 +39,7 @@ import {
   isFullRingSpec,
   placePlayer,
 } from './player/system.ts';
-import { dryWaterState, getWaterState } from './water/state.ts';
+import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
 export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
@@ -222,6 +222,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
           getPlayerGround(world, ring),
           { ts0: cur.ts0, s: cur.s, u: cur.u, h: 0 },
           look,
+          { water: waterEnabled(world) ? activeWater(world) : null },
         );
         break;
       case 'offset': {
@@ -249,7 +250,14 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     if (run) setMode(run.world, m.mode);
   });
   channel.on('setFlySpeed', (m) => {
-    if (run) setFlySpeed(run.world.fly, m.speedLog10);
+    if (!run || !Number.isFinite(m.speedLog10)) return;
+    // Consume any wheel/speed-key accumulator already published before this preset message so
+    // the next tick does not apply an earlier delta on top of the explicit preset (#432).
+    if (run.input.read(readInput, scratchInput)) copyInput(scratchInput, inputState);
+    if (run.world.input.primed) {
+      run.world.input.cur.wheelAccum = inputState.wheelAccum;
+    }
+    setFlySpeed(run.world.fly, m.speedLog10);
   });
   channel.on('debugHop', (m) => {
     if (run) applyDebugHop(run, m);

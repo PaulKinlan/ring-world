@@ -21,3 +21,8 @@
 - `pnpm --filter @arcward/web lint`, `typecheck`, and `build`: PASS
 - `node tools/check/src/cli.ts`: PASS
 - Full browser suite (`ui-onboarding-and-privacy.browser.test.ts` isolated + copy fallback) verified on GitHub Actions CI `check` (keeping the Mac GPU lock free for rendering tasks).
+
+## Round 2 (Copilot review feedback)
+- `packages/sim/src/player/place.ts` & `packages/sim/src/worker.ts`: added optional `water?: Water | null` to `SafePlacementOptions` (combining `waterLevelM` with `sample.surfaceM` whenever `isSurfaceWater(sample.kind) && sample.depthM > 0 && Number.isFinite(sample.surfaceM)` for step-1 `altM`, per-candidate dry checks, and step-3 fallback flight clearance) and passed `water: waterEnabled(world) ? activeWater(world) : null` from `applyDebugHop` `'ground'` (Copilot thread `PRRT_kwDOWKvz287BQTLi`).
+- `packages/sim/src/worker.ts`: inside the `setFlySpeed` handler (after checking `Number.isFinite`), refreshed `inputState` via `run.input.read(readInput, scratchInput)` and aligned `run.world.input.cur.wheelAccum = inputState.wheelAccum` when primed so an earlier unconsumed wheel/speed-key delta cannot overwrite the preset on the next tick, while leaving pending buttons/look intact and keeping later scrolls relative to the preset (Copilot thread `PRRT_kwDOWKvz287BQTMa`).
+- `packages/sim/src/worker.test.ts`: added regression tests for both pending `wheelAccum` synchronization and elevated inland lake ground hops (fallback flight clearance above lake surface + dry shore relocation).
