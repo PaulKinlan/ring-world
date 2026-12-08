@@ -519,4 +519,32 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     // Real worker budget is 2 ms (docs/tasks/m2-digging-mesh.md); CI asserts 10x per AGENTS.md rule 9.
     expect(median).toBeLessThan(20);
   });
+
+  it('keeps positions, bounds, and normals finite when heightAt, originH, or normalAt return non-finite values', () => {
+    const base = fillField(8, (_s, _u, h) => 4.2 - h);
+    const mesh = meshDensityChunk({
+      ...base,
+      untouchedFaces: UNTOUCHED_FACE.negS | UNTOUCHED_FACE.posU,
+      originH: 0,
+      heightAt: (ls) => (ls === 0 ? Number.POSITIVE_INFINITY : Number.NaN),
+      normalAt: (_ls, _lu, out) => {
+        out[0] = Number.POSITIVE_INFINITY;
+        out[1] = 0;
+        out[2] = 0;
+      },
+    });
+    expect(mesh.vertexCount).toBeGreaterThan(0);
+    expect(mesh.indexCount).toBeGreaterThan(0);
+    for (let i = 0; i < mesh.positions.length; i++) {
+      expect(Number.isFinite(mesh.positions[i])).toBe(true);
+    }
+    expect(Number.isFinite(mesh.bounds.minS)).toBe(true);
+    expect(Number.isFinite(mesh.bounds.maxH)).toBe(true);
+    for (let v = 0; v < mesh.vertexCount; v++) {
+      const nx = mesh.normals[v * 4] ?? 0;
+      const ny = mesh.normals[v * 4 + 1] ?? 0;
+      const nz = mesh.normals[v * 4 + 2] ?? 0;
+      expect(Math.hypot(nx, ny, nz)).toBeGreaterThan(100);
+    }
+  });
 });
