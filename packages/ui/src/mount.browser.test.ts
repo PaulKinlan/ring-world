@@ -2,6 +2,7 @@ import { FRAME_BUDGET_MS } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { discoverPanels, mountUi, UI_UPDATE_MS } from './mount.ts';
+import { SCENE_LUMINANCE_DATASET_KEY, SCENE_LUMINANCE_EVENT } from './scrim.ts';
 import { mountFake } from './test-mount.ts';
 import { fakeApi, fakeState } from './testing.ts';
 import type { Panel, UiState } from './types.ts';
@@ -646,5 +647,40 @@ describe('mountUi', () => {
       ce.remove();
     }
     expect(switched).toEqual(['orbital']);
+  });
+
+  it('updates --aw-bg-alpha on flush without re-rendering unrelated panels and stops cleanly (#166)', () => {
+    const renders = vi.fn();
+    const probePanel: Panel = {
+      id: 'time',
+      area: 'top-right',
+      order: 1,
+      mount: () => ({ render: renders }),
+    };
+
+    document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY] = '0';
+    const root = document.createElement('div');
+    document.body.append(root);
+    const ui = mountUi(root, fakeApi(), { panels: [probePanel] });
+    try {
+      const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.74');
+      expect(renders).toHaveBeenCalledTimes(1);
+
+      // Update sceneLuminance only -> updates CSS variable on flush without re-rendering panels.
+      ui.update({ sceneLuminance: 1 });
+      ui.flush();
+      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.88');
+      expect(renders).toHaveBeenCalledTimes(1);
+
+      // Host document luminance event also updates --aw-bg-alpha cleanly, then detaches on destroy.
+      document.dispatchEvent(new CustomEvent(SCENE_LUMINANCE_EVENT, { detail: 0.5 }));
+      ui.flush();
+      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe('0.81');
+    } finally {
+      delete document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY];
+      ui.destroy();
+      root.remove();
+    }
   });
 });

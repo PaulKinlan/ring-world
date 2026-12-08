@@ -519,4 +519,36 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     // Real budget: < 1 ms/frame (and < 0.2 ms/panel); CI asserts 10x per AGENTS.md rule 9.
     expect(perFrameMs).toBeLessThan(10);
   });
+
+  it('passes WCAG 2.2 AA contrast at both sceneLuminance: 0 and sceneLuminance: 1 across scales (#166)', () => {
+    const { root, ui } = mountFake({
+      dev: true,
+      telemetry: true,
+      gpc: false,
+      arrival: 'fresh',
+      storage: memoryStorage(),
+    });
+    ui.sink.write([
+      hist('render', frameMetric('render'), 2.6),
+      hist('sim', tickMetric('sim'), 2.5),
+      hist('render', gpuPassMetric('sky'), 1.1),
+      { k: 'error', th: 'render', t: Date.now(), msg: 'GPUValidationError: test' },
+    ]);
+    const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+
+    for (const [lum, expectedAlpha] of [
+      [0, '0.74'],
+      [1, '0.88'],
+    ] as const) {
+      ui.update({ sceneLuminance: lum });
+      ui.flush();
+      expect(host.style.getPropertyValue('--aw-bg-alpha')).toBe(expectedAlpha);
+      auditOverlay(root, `scrim-lum-${lum}-1x`);
+      host.style.setProperty('--aw-scale', '0.75');
+      auditOverlay(root, `scrim-lum-${lum}-0.75x`);
+      host.style.setProperty('--aw-scale', '2');
+      auditOverlay(root, `scrim-lum-${lum}-2x`);
+      host.style.removeProperty('--aw-scale');
+    }
+  });
 });

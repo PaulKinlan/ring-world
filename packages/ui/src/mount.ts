@@ -4,6 +4,12 @@ import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { RELEASE_GAME_INPUT_EVENT } from './dom.ts';
 import { orderedTourPresets } from './panels/ring-picker/tour.ts';
+import {
+  formatScrimAlpha,
+  parseDatasetLuminance,
+  SCENE_LUMINANCE_DATASET_KEY,
+  SCENE_LUMINANCE_EVENT,
+} from './scrim.ts';
 import { UI_CSS } from './style.ts';
 import type {
   Panel,
@@ -96,7 +102,15 @@ export interface MountOptions {
 export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {}): UiHandle {
   const doc = root.ownerDocument;
   const updateHist = obs.hist(UI_UPDATE_METRIC);
-  const state: UiState = { ...api.initial };
+  const initialDatasetLuminance = parseDatasetLuminance(
+    doc.documentElement?.dataset?.[SCENE_LUMINANCE_DATASET_KEY],
+  );
+  const state: UiState = {
+    ...api.initial,
+    ...(api.initial.sceneLuminance === undefined && initialDatasetLuminance !== undefined
+      ? { sceneLuminance: initialDatasetLuminance }
+      : {}),
+  };
   const changed = new Set<keyof UiState>();
 
   const host = doc.createElement('div');
@@ -242,6 +256,15 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     }
   };
 
+  let lastScrimAlpha = '';
+  const syncScrim = () => {
+    const nextAlpha = formatScrimAlpha(state.sceneLuminance);
+    if (nextAlpha !== lastScrimAlpha) {
+      lastScrimAlpha = nextAlpha;
+      host.style.setProperty('--aw-bg-alpha', nextAlpha);
+    }
+  };
+
   function flush(): void {
     clearTimeout(timer);
     timer = undefined;
@@ -249,6 +272,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     last = performance.now();
     if (cleanView) return;
     const t0 = last;
+    syncScrim();
+    changed.delete('sceneLuminance');
     const any = changed.size > 0;
     for (const m of mounted) {
       if (!(m.dirty || any) || m.el.hidden) continue;
@@ -382,8 +407,17 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       }
     }
   };
+  const onSceneLuminance = (e: Event) => {
+    const detail = (e as CustomEvent<unknown>).detail;
+    if (detail === undefined) {
+      update({ sceneLuminance: undefined });
+    } else if (typeof detail === 'number' && Number.isFinite(detail)) {
+      update({ sceneLuminance: detail });
+    }
+  };
   doc.addEventListener('keydown', onKey);
   doc.addEventListener('pointerlockchange', syncLock);
+  doc.addEventListener(SCENE_LUMINANCE_EVENT, onSceneLuminance);
   syncLock();
 
   if (api.dev) applyHud(true, false);
@@ -412,6 +446,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       lockHintTimer = undefined;
       doc.removeEventListener('keydown', onKey);
       doc.removeEventListener('pointerlockchange', syncLock);
+      doc.removeEventListener(SCENE_LUMINANCE_EVENT, onSceneLuminance);
       host.removeEventListener('keydown', onOverlayKey);
       for (const type of ['pointerdown', 'mousedown', 'wheel', 'contextmenu'] as const) {
         host.removeEventListener(type, stop);

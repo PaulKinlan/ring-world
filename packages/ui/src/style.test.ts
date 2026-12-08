@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { SCRIM_ALPHA_DEFAULT, SCRIM_ALPHA_MAX, SCRIM_ALPHA_MIN } from './scrim.ts';
 import { UI_CSS } from './style.ts';
 
 type Rgb = readonly [number, number, number];
 type Rgba = readonly [number, number, number, number];
 
 function parseColor(raw: string, vars: Map<string, string>): Rgba {
-  const value = raw
-    .trim()
-    .replace(/^var\((--[\w-]+)\)$/, (_, name: string) => vars.get(name) ?? '');
+  let value = raw.trim();
+  for (let pass = 0; pass < 4; pass++) {
+    const next = value.replace(/var\(\s*(--[\w-]+)(?:\s*,\s*([^)]+))?\s*\)/g, (_, name, fb) => {
+      const resolved = vars.get(name as string);
+      if (resolved !== undefined) return resolved;
+      return typeof fb === 'string' ? fb.trim() : '';
+    });
+    if (next === value) break;
+    value = next;
+  }
   const hex = /^#([0-9a-f]{6})$/i.exec(value);
   if (hex?.[1]) {
     const n = hex[1];
@@ -76,6 +84,47 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
           contrastRatio(effectiveFg, effectiveBg),
           `${status} badge over rgb(${sky.join(',')})`,
         ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('keeps panel text, dim text, accent, and status badges >= 4.5:1 across adaptive scrim alphas (0.74..0.88)', () => {
+    const rootBlock = /\.aw-ui\s*\{([^}]+)\}/.exec(UI_CSS)?.[1];
+    expect(rootBlock).toBeDefined();
+    const vars = new Map<string, string>();
+    for (const match of (rootBlock ?? '').matchAll(/(--aw-[\w-]+)\s*:\s*([^;]+);/g)) {
+      if (match[1] && match[2]) vars.set(match[1], match[2].trim());
+    }
+
+    for (const alpha of [SCRIM_ALPHA_MIN, SCRIM_ALPHA_DEFAULT, SCRIM_ALPHA_MAX]) {
+      vars.set('--aw-bg-alpha', String(alpha));
+      const panelBg = parseColor(vars.get('--aw-bg') ?? '', vars);
+
+      for (const token of ['--aw-text', '--aw-dim', '--aw-accent'] as const) {
+        const fg = parseColor(vars.get(token) ?? '', vars);
+        for (const sky of [[255, 255, 255] as const, [0, 0, 0] as const]) {
+          const effectiveBg = compositeOver(panelBg, sky);
+          expect(
+            contrastRatio(compositeOver(fg, effectiveBg), effectiveBg),
+            `${token} at alpha=${alpha} over rgb(${sky.join(',')})`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      for (const status of ['ok', 'warn', 'over'] as const) {
+        const body = new RegExp(`\\.aw-badge\\[data-status="${status}"\\]\\s*\\{([^}]+)\\}`).exec(
+          UI_CSS,
+        )?.[1];
+        expect(body).toBeDefined();
+        const fg = parseColor(/\bcolor:\s*([^;]+);/.exec(body ?? '')?.[1] ?? '', vars);
+        const badgeBg = parseColor(/\bbackground:\s*([^;]+);/.exec(body ?? '')?.[1] ?? '', vars);
+        for (const sky of [[255, 255, 255] as const, [0, 0, 0] as const]) {
+          const effectiveBg = compositeOver(badgeBg, compositeOver(panelBg, sky));
+          expect(
+            contrastRatio(compositeOver(fg, effectiveBg), effectiveBg),
+            `${status} badge at alpha=${alpha} over rgb(${sky.join(',')})`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
   });
