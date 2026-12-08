@@ -83,10 +83,16 @@ describe('telemetry-notice', () => {
     expect(trigger2.hidden).toBe(false);
     expect(trigger2.tabIndex).toBeGreaterThanOrEqual(0);
 
-    // Reopen privacy controls after reload and opt out.
+    // Reopen privacy controls after reload, verify Escape closes them, reopen and opt out.
+    trigger2.focus();
     trigger2.click();
     expect(card2.hidden).toBe(false);
     expect(trigger2.getAttribute('aria-expanded')).toBe('true');
+    trigger2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(card2.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger2);
+    trigger2.click();
+    expect(card2.hidden).toBe(false);
     el2.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
     expect(consentCalls).toEqual([false]);
     ui2.destroy();

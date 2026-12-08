@@ -20,16 +20,23 @@ describe('controls-hint', () => {
     const el = panel('controls-hint');
     expect(el.textContent).toContain('Look up');
 
-    // Dismiss first hint -> advances to movement hint.
-    el.querySelector<HTMLButtonElement>('button[data-action="dismiss"]')?.click();
+    // Dismiss first hint -> advances to movement hint while preserving keyboard focus.
+    const dismiss = el.querySelector<HTMLButtonElement>(
+      'button[data-action="dismiss"]',
+    ) as HTMLButtonElement;
+    dismiss.focus();
+    dismiss.click();
     expect(el.textContent).toContain('W A S D');
+    expect(document.activeElement).toBe(dismiss);
 
-    // Dismiss second hint -> advances to survey hint.
-    el.querySelector<HTMLButtonElement>('button[data-action="dismiss"]')?.click();
+    // Dismiss second hint -> advances to survey hint and drops Hide hints while keeping focus.
+    dismiss.click();
     expect(el.textContent).toContain('survey');
+    expect(el.querySelector('button[data-action="dismiss-all"]')).toBeNull();
+    expect(document.activeElement).toBe(dismiss);
 
     // Dismiss final hint -> panel becomes empty and hidden via :empty CSS.
-    el.querySelector<HTMLButtonElement>('button[data-action="dismiss"]')?.click();
+    dismiss.click();
     expect(el.childElementCount).toBe(0);
     expect(getComputedStyle(el).display).toBe('none');
 

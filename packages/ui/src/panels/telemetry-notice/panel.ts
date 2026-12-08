@@ -175,7 +175,7 @@ const panel: Panel = {
       sync();
     });
 
-    card.addEventListener('keydown', (e) => {
+    el.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !open) return;
       e.preventDefault();
       open = false;

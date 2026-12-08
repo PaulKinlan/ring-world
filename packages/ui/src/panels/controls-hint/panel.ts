@@ -103,7 +103,11 @@ const panel: Panel = {
       }
       el.hidden = false;
       textEl.textContent = current.text;
-      hideAllBtn.hidden = left.length <= 1;
+      if (left.length > 1) {
+        if (!hideAllBtn.isConnected) row.prepend(hideAllBtn);
+      } else {
+        hideAllBtn.remove();
+      }
       if (!textEl.isConnected) el.replaceChildren(style, textEl, row);
     };
 
