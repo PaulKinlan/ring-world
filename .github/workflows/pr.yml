@@ -37,13 +37,20 @@ jobs:
           echo "=== Playwright binaries ==="
           find ~/.cache/ms-playwright -maxdepth 4 \( -name chrome -o -name headless_shell -o -name chrome-headless-shell \) 2>&1 || true
           cat <<'EOF' > ./.probe-webgpu.mjs
+          import http from 'node:http';
           import { chromium } from 'playwright';
+          const server = http.createServer((req, res) => {
+            res.writeHead(200, { 'content-type': 'text/html' });
+            res.end('<!doctype html><canvas id="c" width="16" height="16"></canvas>');
+          });
+          await new Promise((r) => server.listen(0, '127.0.0.1', r));
+          const url = `http://127.0.0.1:${server.address().port}/`;
           async function probe(label, launchOpts) {
             let browser;
             try {
               browser = await chromium.launch(launchOpts);
               const page = await browser.newPage();
-              await page.setContent('<!doctype html><canvas id="c" width="16" height="16"></canvas>');
+              await page.goto(url);
               const res = await page.evaluate(async () => {
                 const src = `self.onmessage = async () => {
                   try {
@@ -67,8 +74,8 @@ jobs:
                     } finally { device.destroy(); }
                   } catch (e) { self.postMessage({ ok: false, err: String(e) }); }
                 };`;
-                const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
-                const w = new Worker(url);
+                const u = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+                const w = new Worker(u);
                 try {
                   return await new Promise((resolve) => {
                     const t = setTimeout(() => resolve({ ok: false, err: 'timeout' }), 15000);
@@ -76,7 +83,7 @@ jobs:
                     w.onerror = (e) => { clearTimeout(t); resolve({ ok: false, err: e.message }); };
                     w.postMessage(null);
                   });
-                } finally { w.terminate(); URL.revokeObjectURL(url); }
+                } finally { w.terminate(); URL.revokeObjectURL(u); }
               });
               console.log(label, JSON.stringify(res));
             } catch (e) {
@@ -91,13 +98,13 @@ jobs:
           await probe(stage + ' channel:chromium + linuxArgs', { headless: true, channel: 'chromium', args: linuxArgs });
           await probe(stage + ' channel:chromium + vulkan+swiftshader', { headless: true, channel: 'chromium', args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--enable-unsafe-swiftshader'] });
           await probe(stage + ' default + vulkan+swiftshader', { headless: true, args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--enable-unsafe-swiftshader'] });
+          server.close();
           EOF
           STAGE=before node ./.probe-webgpu.mjs
           echo "=== Installing mesa-vulkan-drivers ==="
           time (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers)
-          ls -la /usr/share/vulkan/icd.d/ 2>&1 || true
           STAGE=after node ./.probe-webgpu.mjs
-          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json STAGE=after_lvp node ./.probe-webgpu.mjs
+          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json STAGE=after_lvp node ./.probe-webgpu.mjs
           rm -f ./.probe-webgpu.mjs
       - name: Turbo cache
         uses: actions/cache@v4
