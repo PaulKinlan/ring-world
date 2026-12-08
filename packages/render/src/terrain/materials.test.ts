@@ -6,6 +6,7 @@ import {
   MAX_TERRAIN_MATERIALS,
   packTerrainMaterials,
   packTerrainMaterialsRgba8Srgb,
+  resolveWaterMaterial,
 } from './materials.ts';
 
 describe('terrain materials (@arcward/content)', () => {
@@ -57,5 +58,18 @@ describe('terrain materials (@arcward/content)', () => {
     }
     expect(linearToSrgbByte(0)).toBe(0);
     expect(linearToSrgbByte(1)).toBe(255);
+  });
+
+  it('resolves the water material by key or falls back to id 0', () => {
+    const water = resolveWaterMaterial(DEFAULT_TERRAIN_MATERIALS);
+    expect(water.key).toBe('water');
+    expect(water.id).toBe(0);
+
+    const custom = resolveWaterMaterial([
+      { id: 7, key: 'water', baseColorRGB: [0.04, 0.12, 0.2], roughness: 0.08 },
+      { id: 2, key: 'grass', baseColorRGB: [0.1, 0.28, 0.06], roughness: 0.8 },
+    ]);
+    expect(custom.id).toBe(7);
+    expect(custom.baseColorRGB).toEqual([0.04, 0.12, 0.2]);
   });
 });

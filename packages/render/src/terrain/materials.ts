@@ -16,7 +16,25 @@ export interface TerrainMaterialColor {
 /** Terrain materials loaded from @arcward/content. */
 export const DEFAULT_TERRAIN_MATERIALS: readonly TerrainMaterialColor[] = contentMaterials;
 
-/** Packs up to MAX_TERRAIN_MATERIALS entries into `out` (4 floats per entry: r, g, b, roughness). */
+const FALLBACK_WATER_MATERIAL: TerrainMaterialColor = {
+  id: 0,
+  key: 'water',
+  baseColorRGB: [0.02, 0.08, 0.1],
+  roughness: 0.05,
+};
+
+/** Resolves the configured water material (`key === 'water'`, falling back to id 0). */
+export function resolveWaterMaterial(
+  materials: readonly TerrainMaterialColor[] = DEFAULT_TERRAIN_MATERIALS,
+): TerrainMaterialColor {
+  return (
+    materials.find((m) => m.key === 'water') ??
+    materials.find((m) => m.id === 0) ??
+    FALLBACK_WATER_MATERIAL
+  );
+}
+
+/** Packs up to MAX_TERRAIN_MATERIALS entries into `out` (4 linear floats per entry: r, g, b, roughness). */
 export function packTerrainMaterials(
   materials: readonly TerrainMaterialColor[],
   out: Float32Array,
