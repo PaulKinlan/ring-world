@@ -135,7 +135,7 @@ export interface TerrainTileSource {
   readonly capacity: number;
   readonly residentTiles: number;
   /** Read-only resident tile lookup (does not alter LRU order). Defaults `ringKey` to current ring. */
-  lookupSlot(key: TileKey, ringKey?: RingKey): TileSlot | null;
+  lookupSlot(key: TileKey, ringKey?: RingKey): Readonly<TileSlot> | null;
 }
 
 export class TerrainPass implements RenderPass {
@@ -735,7 +735,7 @@ export class TerrainPass implements RenderPass {
       get residentTiles(): number {
         return pass.#cache === cache ? cache.pool.size : 0;
       },
-      lookupSlot(key: TileKey, ringKey?: RingKey): TileSlot | null {
+      lookupSlot(key: TileKey, ringKey?: RingKey): Readonly<TileSlot> | null {
         if (pass.#cache !== cache) return null;
         return cache.pool.get(key, ringKey ?? pass.#ringKey);
       },
