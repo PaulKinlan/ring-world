@@ -8,6 +8,7 @@ import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/s
 import type { DebugHopKind } from '@arcward/ui';
 import { createExploreBinding } from '../integration/explore-api.ts';
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
+import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -129,6 +130,8 @@ const flag: FeatureFlag = {
           ...touchUiApi(app),
           // Phone layout (one Menu button, thumb zones clear) with ?flags=ui-mobile-layout (#382).
           ...mobileLayoutUiApi(app),
+          // Runtime quality tier switcher (?q=low|high) and backing resolution readout (#300).
+          ...qualityUiApi(app),
           // Explore HUD (named survey + Mark, waypoints, discovery toast, atlas) with ?flags=ui-atlas-and-waypoints (#473).
           ...explore.api,
           presets,
