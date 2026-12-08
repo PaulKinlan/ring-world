@@ -58,3 +58,60 @@ against a local mirror, and the pull request stays draft until they land.
 
 - Claimed #159, opened draft #366, read the task, the contract branch, the demo and the
   atmosphere pass.
+- Merged `origin/main` `d998700` (contains `#334` / `#151` `contract-render-hifi`), so all
+  shared pass/uniform/tier/target definitions are imported directly from `@arcward/core`
+  with no local contract mirror (commit `bd0c390`).
+- Implemented the full `render-clouds` slice (continued under Antigravity model `auto`
+  after swarm quota rotation):
+  - `packages/render/src/clouds/model.ts` (+ `model.test.ts`, 14 Node tests): float64
+    shell-constant cylindrical geometry, f32-safe `heightAboveFloor`, monotonic
+    `coverageRemap`, `heightProfile`, `erode`, `cloudDensity`, 16-sample
+    `shadowOpticalDepth`, allocation-free `cloudShadowMatrix(..., out)`, `reprojectUv`,
+    `historyValid`, `henyeyGreenstein`, and 3-octave Wrenninge `starLightEnergy`.
+  - `packages/render/src/clouds/wgsl-common.ts`: float64 `wrapPeriod` over
+    `WEATHER_PERIOD_M = 224_000 m`, `weatherSeedFromRing`, deterministic periodic
+    stand-in `weatherAtStandIn` / `WEATHER_FIELD_WGSL`, low-detail arch helper
+    `archCloudAt` / `ARCH_CLOUD_WGSL`, and `CLOUD_MATH_WGSL`.
+  - `packages/render/src/clouds/noise.ts` (+ `noise.test.ts`, 6 Node tests): one-time
+    per-device compute bake of tileable `128³` Perlin-Worley shape and `32³` inverted
+    Worley detail `rgba8unorm` 3D textures (ref-counted via `WeakMap<GPUDevice, ...>`),
+    plus a dirty-tracked rolling `256×256` 2D weather map spanning `160 km` snapped to
+    whole texels in float64.
+  - `packages/render/src/clouds/shadowmap.ts`: `CloudShadowMap` (`128²` laptop / `256²`
+    hero `rgba16float`, `40 km` extent, 16 slant samples matching `shadowOpticalDepth`)
+    plus per-device `CloudShadowResources` (neutral 1×1 white fallback) and
+    `cloudShadowAtWgsl(group)`.
+  - `packages/render/src/clouds/pass.ts`: `CloudsPass` (`flag = 'render-clouds'`,
+    `PASS_ORDER.clouds = 310`), pipeline-specialized quarter-resolution march
+    (`QUALITY_TIERS.laptop`: 32 view / 3 light steps; `QUALITY_TIERS.hero`: 96 view / 6
+    light steps with empty-space stride skipping), near-air aerial insertion matching
+    `SKY_ATMOS_WGSL`, ping-pong temporal reprojection with depth-validated 2×2 history
+    fetch, `cloudHistoryValid` disocclusion rejection, and depth-aware 3×3 variance
+    clamping, plus full-res bilateral depth-aware upsample & premultiplied composite.
+    Synthesizes an unjittered fallback `prevViewProj` only when `ctx.targets` is absent
+    and `ctx.view` moves (until `#152` populates `frame.prevViewProj`).
+  - `packages/render/src/clouds/workbench.ts` & `packages/render/workbench/clouds.html`:
+    standalone interactive workbench (`SkyPass`, synthetic `TerrainPass`, preview pass
+    multiplying sunlit terrain via `cloudShadowAtWgsl(1)`, optional near conifer
+    silhouettes, `AtmospherePass`, `CloudsPass`).
+  - `packages/render/src/clouds/pass.browser.test.ts`: WebGPU compile, neutral & live
+    `cloudShadowAt`, baked `128³`/`32³` noise range + wrap seam continuity, 8×8 GPU
+    shadow map vs 256-step GPU march optical depth check (`< 5%`), near/sky/far depth
+    ordering, first-frame disocclusion rejection, tier switch, CPU encode time, and
+    vacuum/clear-sky pass-through.
+  - `tools/bench/scenes/ref-high-day.ts` & `tools/bench/gpu-checks/render-clouds.ts`:
+    noon open-downs reference scene and standalone headless GPU check script (laptop/hero
+    internal scales + 7 shots + 20 s moving-weather WebM capture).
+- **CPU verification passed:** `biome check` 12/12 files (0 errors, 0 warnings),
+  `@arcward/render` `tsc --noEmit`, `@arcward/tool-bench` `tsc --noEmit`,
+  `node tools/check/src/cli.ts` (`layers, imports, determinism, task files, wgsl`),
+  Vitest Node `src/clouds` `2/2` files (`20/20` tests), and `tools/bench/src/*.test.ts`
+  `5/5` (`18/18` tests).
+- **Found outside scope:** Filed unassigned issue #403 (`found, bug, size-S`) —
+  `tools/bench/visual/visual.test.ts` hardcodes exactly 4 `ref-*` scenes and fails when
+  `tools/bench/scenes/ref-high-day.ts` is present without committed baselines. Left
+  `tools/bench/visual/**` untouched to stay strictly inside #159 `owns`.
+- **Next:** Run `src/clouds/pass.browser.test.ts` and
+  `node tools/bench/gpu-checks/render-clouds.ts --headless` under the Mac GPU lock,
+  inspect screenshots and the 20 s moving-weather capture, record real-GPU numbers, and
+  hold PR #366 draft until `#154`, `#157`, and `#403` land.
