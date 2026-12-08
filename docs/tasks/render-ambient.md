@@ -8,7 +8,7 @@ owns:
   - packages/render/src/ambient/**
   - packages/render/workbench/ambient.html
   - tools/bench/gpu-checks/render-ambient.ts
-depends_on: [contract-render-hifi, render-taa, render-terrain]
+depends_on: [render-hifi-integration, render-taa]
 critical_path: false
 size: M
 design: [33-visual-target.md, 34-rendering-pipeline.md]
@@ -26,9 +26,13 @@ Terrain height tiles; depth and `normalRoughness`; `motion`; `PASS_ORDER.ambient
 
 - `ambient/horizon.ts` + WGSL: horizon occlusion per terrain tile texel, computed with
   the tile (8 directions, as the demo's `MAP_DERIVE`), stored beside the heights.
-- `ambient/gtao.wgsl` + `pass.ts` (order 260): half-resolution GTAO with temporal
-  accumulation and a bilateral upsample (hero); laptop uses the baked term only.
-- An include `ambientAt(...)` used by every lit pass.
+- `ambient/gtao.wgsl` + `pass.ts` (order 160, after the prepass and before the lit
+  passes): half-resolution GTAO from the prepass depth and normals with temporal
+  accumulation and a bilateral upsample, into the `ambient` target (hero); laptop uses
+  the baked term only.
+- `ambient/ambient-at.wgsl`: the `ambientAt(...)` include every lit pass already calls
+  (the stub comes from `render-hifi-integration`; this task replaces its body). It
+  scales the ambient term only, never direct light.
 
 ## Steps
 

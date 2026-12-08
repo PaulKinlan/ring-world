@@ -479,7 +479,7 @@ struct FOut { @location(0) colour: vec4f, @location(1) dist: f32 };
   let col = shadeSurface(m.albedo, nn, v, m.rough, sv, ao, in.h);
   var o: FOut;
   o.colour = vec4f(col, 0.0);
-  o.dist = dist;
+  o.dist = dist * 0.001;   // km: half floats stop at 65,504
   return o;
 }
 
@@ -535,7 +535,7 @@ fn waveNormal(p: vec2f, dist: f32) -> vec3f {
   let col = under * (1.0 - fres) + sunL * spec * sv;
   var o: FOut;
   o.colour = vec4f(col, fres * (1.0 - foam));   // alpha carries reflectivity to the composite pass
-  o.dist = dist;
+  o.dist = dist * 0.001;   // km: half floats stop at 65,504
   return o;
 }
 `;
@@ -633,7 +633,7 @@ struct FOut { @location(0) colour: vec4f, @location(1) dist: f32 };
   }
   var o: FOut;
   o.colour = vec4f(col, 0.0);
-  o.dist = dist;
+  o.dist = dist * 0.001;   // km: half floats stop at 65,504
   return o;
 }
 `;
@@ -746,7 +746,7 @@ struct FOut { @location(0) colour: vec4f, @location(1) dist: f32 };
   col += alb * vec3f(0.9, 1.0, 0.5) * sunRadianceAt(in.wp.y) * back * 0.35 * sv * in.hgt / PI;
   var o: FOut;
   o.colour = vec4f(col, 0.0);
-  o.dist = dist;
+  o.dist = dist * 0.001;   // km: half floats stop at 65,504
   return o;
 }
 `;
@@ -881,7 +881,7 @@ fn reflection(P: vec3f, r: vec3f, jit: f32) -> vec3f {
     let q = P + r * t;
     let s = project(q);
     if (s.z <= 0.0 || any(s.xy < vec2f(0.0)) || any(s.xy >= F.res.xy)) { break; }
-    let sd = textureLoad(distTex, vec2i(s.xy), 0).x;
+    let sd = textureLoad(distTex, vec2i(s.xy), 0).x * 1000.0;
     let qd = length(q - o);
     if (sd > 0.0 && qd > sd && qd - sd < t * (grow - 1.0) * 1.5 + 2.0) {
       let sc = textureLoad(sceneTex, vec2i(s.xy), 0);
@@ -889,7 +889,9 @@ fn reflection(P: vec3f, r: vec3f, jit: f32) -> vec3f {
         let edge = max(abs(s.x * F.res.z - 0.5), abs(s.y * F.res.w - 0.5)) * 2.0;
         let sky = skyBackground(P, r);
         let skyC = traceAir(P, r, sky.w, sky.rgb, 16, 12, 0.5);
-        return mix(sc.rgb, skyC, smoothstep(0.85, 1.0, edge));
+        // the reflected surface is unhazed in the scene buffer: add the air between it and the water
+        let hitC = traceAir(P, r, length(q - P), sc.rgb, 8, 10, 0.5);
+        return mix(hitC, skyC, smoothstep(0.85, 1.0, edge));
       }
     }
     t *= grow;
@@ -906,7 +908,7 @@ fn reflection(P: vec3f, r: vec3f, jit: f32) -> vec3f {
 @fragment fn fsComposite(@builtin(position) fc: vec4f) -> @location(0) vec4f {
   let px = vec2i(fc.xy);
   let scene = textureLoad(sceneTex, px, 0);
-  let dist = textureLoad(distTex, px, 0).x;
+  let dist = textureLoad(distTex, px, 0).x * 1000.0;
   let o = F.camPos.xyz;
   let d = rayDir(fc.xy);
   let jit = ign(fc.xy, F.camFwd.w);

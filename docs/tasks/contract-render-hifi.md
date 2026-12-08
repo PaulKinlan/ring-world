@@ -26,13 +26,20 @@ The M1 contracts as merged: `RenderPass`, `PASS_ORDER`, `FrameContext`, `frame-u
 
 ## Produces
 
-- `PASS_ORDER` gains `prepare: 20`, `shadows: 50`, `ambient: 260`, `water: 280`,
-  `clouds: 310`, `reflections: 320`, `resolve: 800`, `post: 850` (trees 220 and ground
-  cover 240 come from `contract-plants`).
+- `PASS_ORDER` gains `prepare: 20`, `shadows: 50`, `prepass: 150`, `ambient: 160`,
+  `sceneCopy: 270`, `reflections: 275`, `water: 280`, `clouds: 310`, `resolve: 800`,
+  `post: 850` (trees 220 and ground cover 240 come from `contract-plants`). Lighting
+  reads this frame's occlusion and water reads this frame's reflections (34, "Why this
+  order").
 - `render-targets.ts` (new): names, formats and lifetimes of the shared targets in 34
   ("Targets"): `normalRoughness` (`rgba8unorm`), `motion` (`rg16float`), `sceneCopy`
-  (`rgba16float`, written after order 270), `history` (two `rgba16float`), plus the
+  (`rgba16float`, written at order 270), `ambient` (`r8unorm`, half resolution, hero),
+  `waterSurface` (`rgba16float`, written in the prepass), `reflection` (`rgba16float`,
+  written at 275), `history` (two `rgba16float`), plus the
   internal and output sizes, so passes find targets by name through `FrameContext`.
+- `RenderPass` gains an optional `prepass(...)` entry: a depth, normal and motion only
+  variant that a lit pass offers for order 150 (additive; passes without it are drawn
+  only in their lit pass).
 - Frame uniforms: previous view-projection, sub-pixel jitter, exposure, internal and
   output resolution, cloud shadow map transform, wind vector, and an art-dial block
   (`hazeScale`, `archBrightness`, `bloom`, `grain`). Additive: new fields at the end.
@@ -68,4 +75,4 @@ Nothing: this task has no GPU work. State that in the pull request and skip the 
 
 ## Out of scope
 
-Implementing any pass (their own tasks). The water contract fields beyond `sceneCopy` and order 280 (from `render-water`, 35).
+Implementing any pass (their own tasks). The water contract fields beyond `sceneCopy`, `waterSurface` and order 280 (from `render-water`, 35).

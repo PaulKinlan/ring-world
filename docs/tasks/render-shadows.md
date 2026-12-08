@@ -8,7 +8,7 @@ owns:
   - packages/render/src/shadows/**
   - packages/render/workbench/shadows.html
   - tools/bench/gpu-checks/render-shadows.ts
-depends_on: [contract-render-hifi, render-terrain]
+depends_on: [contract-render-hifi, render-hifi-integration]
 critical_path: false
 size: L
 design: [33-visual-target.md, 34-rendering-pipeline.md, 24-streaming-and-lod.md]
@@ -31,7 +31,7 @@ Long soft shadows across the land when the star is low, and trees, rocks and bui
 - `shadows/cascades.ts`: 2 (laptop) or 4 (hero) cascades, texel-snapped, fitted to the
   view; `shadows/pass.ts` (order 50) renders registered casters (trees, props, structures)
   with indirect draws supplied by their own passes through a caster registry.
-- `shadows/sample.wgsl`: one include, `shadowAt(worldPos, normal)`, combining height-field,
+- `shadows/shadow-at.wgsl` (replacing the stub from `render-hifi-integration`): one include, `shadowAt(worldPos, normal)`, combining height-field,
   cascades (filtered, blended across cascade edges) and the cloud shadow map when present.
 - Contact shadows in screen space for small casters (hero only).
 

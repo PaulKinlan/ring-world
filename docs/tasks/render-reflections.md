@@ -8,7 +8,7 @@ owns:
   - packages/render/src/reflections/**
   - packages/render/workbench/reflections.html
   - tools/bench/gpu-checks/render-reflections.ts
-depends_on: [contract-render-hifi, render-atmosphere-hifi, render-taa]
+depends_on: [render-hifi-integration, render-atmosphere-hifi, render-taa]
 critical_path: false
 size: M
 design: [33-visual-target.md, 34-rendering-pipeline.md, 35-water.md]
@@ -20,16 +20,19 @@ A still lake doubles the arch and the far shore (33 pillar 8). One reflection se
 
 ## Consumes
 
-Depth, `normalRoughness`, `sceneCopy`, `motion`; sky-view table and arch function from the sky and atmosphere passes; `PASS_ORDER.reflections`.
+Depth, `normalRoughness`, `sceneCopy`, `waterSurface`, `motion`; sky-view table and arch function from the sky and atmosphere passes; `PASS_ORDER.reflections`.
 
 ## Produces
 
 - `reflections/probe.ts`: a small sky-and-arch cube (or octahedral) probe, refreshed when
   the light changes, with pre-filtered roughness levels.
-- `reflections/ssr.wgsl` + `pass.ts` (order 320): hierarchical-depth screen-space march
-  (half resolution on laptops), roughness-aware, temporal resolve, falling back to the
-  probe at screen edges and misses.
-- An include `reflectionAt(...)` for the water pass.
+- `reflections/ssr.wgsl` + `pass.ts` (order 275, after the scene copy at 270 and before
+  water at 280): hierarchical-depth screen-space march against `sceneCopy` (half
+  resolution on laptops), roughness-aware, temporal resolve, falling back to the probe at
+  screen edges and misses. It traces from wet opaque surfaces (adding the result to scene
+  colour) and from the water surface in `waterSurface` (into the `reflection` target).
+- `reflections/reflection-at.wgsl`: the `reflectionAt(...)` include the water pass calls
+  at 280 (stub from `render-hifi-integration`; this task replaces its body).
 
 ## Steps
 

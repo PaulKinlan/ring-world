@@ -7,7 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/vegetation-look/**
   - tools/bench/gpu-checks/render-vegetation-look.ts
-depends_on: [render-trees, render-ground-cover, render-shadows, render-atmosphere-hifi]
+depends_on: [render-hifi-integration, render-shadows, render-atmosphere-hifi]
 critical_path: false
 size: M
 design: [33-visual-target.md, 34-rendering-pipeline.md, 12-living-world.md]
@@ -33,7 +33,9 @@ The plant passes' shading entry points; `shadowAt`, `ambientAt`, sky light; the 
 ## Steps
 
 1. Tests: the wind field is continuous and deterministic for a given time and place.
-2. Implement as includes; the plant passes switch to them in this task's pull request (they are merged by then).
+2. Implement by replacing the bodies of the `foliage.wgsl` and `wind.wgsl` stubs that
+   `render-hifi-integration` already includes from the plant passes, keeping their
+   signatures. This task does not edit the plant passes.
 
 ## Definition of done
 
@@ -47,7 +49,7 @@ reported as performance. The items below run with `pnpm bench --gpu-check render
 Paul's computer, results committed to the pull request, which carries the
 `needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
 
-Trees and ground cover GPU time with the new shading (within 34's line: laptop 1.5 ms, hero 2.4 ms); a capture of wind moving through a forest.
+Trees and ground cover GPU time with the new shading (within 34's line: laptop 1.3 ms, hero 2.2 ms); a capture of wind moving through a forest.
 
 ## Out of scope
 

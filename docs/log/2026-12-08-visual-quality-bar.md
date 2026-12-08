@@ -55,3 +55,16 @@ Made with `demos/proof-of-look/capture.cjs` (Playwright), serving the demo folde
 - Real-GPU frame times of the demo at both tiers (needs Paul's computer).
 - Hero-tier stills at full resolution (software rendering takes too long here).
 - TAA, baked cloud noise, the surface library and impostors are task work, not demo work.
+
+## Review fixes (PR 119)
+
+- Pass order changed after review: a depth, normal and motion prepass at 150 and ambient
+  occlusion at 160, so the lit passes read this frame's occlusion; the scene copy at 270
+  and reflections at 275, so water at 280 reads this frame's reflections. Budgets moved
+  0.4 ms from terrain and plants to the prepass; totals unchanged.
+- New task `render-hifi-integration` (wave 5) owns the renderer side: target allocation,
+  prepass, scene copy, jitter and resolution hooks, the hand-over to post, and stub hooks
+  the lit passes call. Feature tasks fill the stubs and no longer edit other passes.
+- Demo: distance target now in km (half precision overflowed past 65 km), maps are
+  regenerated after the frame uniforms are written, grass toggles reset accumulation,
+  SSR hits get the air between water and the reflected point.

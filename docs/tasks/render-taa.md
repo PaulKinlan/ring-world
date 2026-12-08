@@ -8,7 +8,7 @@ owns:
   - packages/render/src/resolve/**
   - packages/render/workbench/resolve.html
   - tools/bench/gpu-checks/render-taa.ts
-depends_on: [contract-render-hifi]
+depends_on: [contract-render-hifi, render-hifi-integration]
 critical_path: false
 size: M
 design: [33-visual-target.md, 34-rendering-pipeline.md, 30-accessibility.md]
@@ -28,7 +28,7 @@ A stable image at a lower internal resolution: sub-pixel jitter, a temporal reso
   depth where a pass writes none), neighbourhood colour clamping in YCoCg, sharpening,
   output at full resolution.
 - `resolve/jitter.ts`: Halton (2, 3) sequence, 16 phases, written into the frame
-  uniforms by the frame loop through a hook `render-core` exposes.
+  uniforms by the frame loop through the jitter hook `render-hifi-integration` adds.
 - `resolve/dynres.ts`: adjusts the internal scale between the tier's limits from the
   GPU time histogram (hysteresis, at most one step per 30 frames).
 

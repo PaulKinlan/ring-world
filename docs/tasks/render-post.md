@@ -8,7 +8,7 @@ owns:
   - packages/render/src/post/**
   - packages/render/workbench/post.html
   - tools/bench/gpu-checks/render-post.ts
-depends_on: [contract-render-hifi]
+depends_on: [contract-render-hifi, render-hifi-integration]
 critical_path: false
 size: M
 design: [33-visual-target.md, 34-rendering-pipeline.md, 30-accessibility.md]
@@ -16,7 +16,7 @@ design: [33-visual-target.md, 34-rendering-pipeline.md, 30-accessibility.md]
 
 ## Goal
 
-The camera of 33 ("Light and colour"): automatic exposure that never pumps, a soft bloom, a filmic tone map and a named grade, replacing M1's plain tone map, with the flash limit applied last.
+The camera of 33 ("Light and colour"): automatic exposure that never pumps, a soft bloom, a filmic tone map and a named grade, replacing M1's plain tone map (the output step `render-hifi-integration` adds hands over to this pass when present), with the flash limit applied last.
 
 ## Consumes
 

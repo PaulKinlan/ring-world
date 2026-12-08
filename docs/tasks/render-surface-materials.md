@@ -8,7 +8,7 @@ owns:
   - packages/render/src/terrain/materials/**
   - packages/render/src/terrain/terrain-material.wgsl
   - tools/bench/gpu-checks/render-surface-materials.ts
-depends_on: [render-terrain, assets-surface-library, contract-render-hifi]
+depends_on: [render-hifi-integration, assets-surface-library]
 critical_path: false
 size: L
 design: [33-visual-target.md, 34-rendering-pipeline.md, 15-province-themes.md, 03-procedural-generation.md]
@@ -49,7 +49,7 @@ reported as performance. The items below run with `pnpm bench --gpu-check render
 Paul's computer, results committed to the pull request, which carries the
 `needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
 
-Terrain GPU time with materials on (within the terrain line of 34: laptop 2.0 ms, hero 2.4 ms); close-up screenshots on `ref-first-light` and `ref-high-day`.
+Terrain GPU time with materials on (within the terrain line of 34: laptop 1.8 ms, hero 2.2 ms); close-up screenshots on `ref-first-light` and `ref-high-day`.
 
 ## Out of scope
 

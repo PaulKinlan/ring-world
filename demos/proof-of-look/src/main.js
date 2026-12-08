@@ -112,7 +112,7 @@ async function main() {
   $('clouds').oninput = () => { state.cloudCoverage = +$('clouds').value; };
   $('haze').oninput = () => { state.haze = +$('haze').value; };
   $('exposure').oninput = () => { state.exposure = +$('exposure').value; };
-  $('walk').onchange = () => { state.walk = $('walk').checked; };
+  $('walk').onchange = () => { state.walk = $('walk').checked; if (state.walk) state.camLift = 0; };
   $('animate').onchange = () => { state.animate = $('animate').checked; };
   $('grass').onchange = () => { state.grass = $('grass').checked; };
   $('hide').onclick = () => document.body.classList.toggle('clean');

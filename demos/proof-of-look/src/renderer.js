@@ -457,8 +457,9 @@ export class Renderer {
     this.fwd = fwd;
   }
 
-  ensureMaps(enc, s) {
-    const q = this.q, d = this.device;
+  // Decide which maps to regenerate and move their centres, before the frame uniforms are written.
+  updateMapCentres(s) {
+    const d = this.device;
     const [x, , z] = s.pos;
     let regenNear = this.mapsDirty, regenFar = this.mapsDirty;
     if (Math.hypot(x - this.nearCentre[0], z - this.nearCentre[1]) > this.nearHalf * 0.45) regenNear = true;
@@ -473,6 +474,11 @@ export class Renderer {
       d.queue.writeBuffer(this.nearMP, 0, new Float32Array([this.nearCentre[0], this.nearCentre[1], this.nearHalf, 12]));
     }
     this.mapsDirty = false;
+    return { regenNear, regenFar };
+  }
+
+  dispatchMaps(enc, { regenNear, regenFar }) {
+    const q = this.q;
     if (!regenNear && !regenFar) return false;
     const pass = enc.beginComputePass({ label: 'maps' });
     for (const which of [regenFar ? 'far' : null, regenNear ? 'near' : null]) {
@@ -491,12 +497,13 @@ export class Renderer {
     const d = this.device, q = this.q;
     const enc = d.createCommandEncoder();
     // accumulation: keep adding frames while nothing moves
-    const key = JSON.stringify([s.pos, s.yaw, s.pitch, s.sunDir, s.time, s.windTime, s.cloudCoverage, s.haze, s.exposureUsed, s.fovY, this.rw, this.rh]);
+    const key = JSON.stringify([s.pos, s.yaw, s.pitch, s.sunDir, s.time, s.windTime, s.cloudCoverage, s.haze, s.exposureUsed, s.fovY, s.grass, this.rw, this.rh]);
     if (key === this.lastKey && s.accumulate) this.accumN = Math.min(this.accumN + 1, 100000); else this.accumN = 0;
     this.lastKey = key;
-    this.writeFrame(s);
     const sk = n => (globalThis.__skip || '').split(',').includes(n);
-    const mapsChanged = sk('maps') ? false : this.ensureMaps(enc, s);
+    const regen = sk('maps') ? null : this.updateMapCentres(s);
+    this.writeFrame(s);
+    const mapsChanged = regen ? this.dispatchMaps(enc, regen) : false;
     const shadowKey = JSON.stringify([s.sunDir, this.nearCentre, this.farCentre]);
     let ts = 0;
     const tsw = (label) => this.hasTimestamps ? { querySet: this.querySet, beginningOfPassWriteIndex: ts++, endOfPassWriteIndex: ts++ } : undefined;

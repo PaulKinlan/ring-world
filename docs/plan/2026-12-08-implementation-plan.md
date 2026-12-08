@@ -709,7 +709,8 @@ milestone, not only to the rendering tasks.
   folder). The bar is reached in M1.5 by these tasks, after the plant tasks:
 
 ```
-M1.5  contract-render-hifi  assets-surface-library            (wave 5)
+M1.5  contract-render-hifi  render-hifi-integration
+      assets-surface-library                                  (wave 5)
       render-taa  render-post  render-shadows  render-atmosphere-hifi
       bench-reference-views                                   (wave 6)
       render-clouds  render-reflections  render-ambient

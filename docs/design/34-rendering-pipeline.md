@@ -38,12 +38,14 @@ Passes in order. Orders marked new need the contract change in task `contract-re
 | 20 (new) | Prepare | Compute: atmosphere look-up tables when the star or ring changes; vegetation and prop scatter, culling and indirect arguments; terrain and cloud shadow maps | `render-atmosphere-hifi`, `render-trees`, `render-shadows`, `render-clouds` |
 | 50 (new) | Shadows | Cascaded shadow maps for trees, props and player-built things | `render-shadows` |
 | 100 | Sky | As M1, plus the multiple-scattering look-up table, rim walls and arch with its own air | `render-sky` (M1), `render-atmosphere-hifi` |
-| 200, 220, 240 | Terrain, trees, ground cover | Opaque geometry, forward shaded; writes HDR colour, depth, normal and roughness, and motion vectors | M1 and plant tasks; materials from `render-surface-library` |
-| 260 (new) | Ambient occlusion | Ground-truth ambient occlusion at half resolution plus terrain horizon occlusion, resolved temporally | `render-ambient` |
-| 280 (new) | Water | After opaque, reads a copy of scene colour and depth (35) | `render-water` (from 35) |
+| 150 (new) | Prepass | Depth, `normalRoughness` and motion vectors for terrain, trees and ground cover (their depth-only variants), plus the water surface into `waterSurface`; nothing is lit yet | `render-hifi-integration` (draws), the opaque and water tasks (their variants) |
+| 160 (new) | Ambient occlusion | Ground-truth ambient occlusion at half resolution from the prepass depth and normals, resolved temporally, into the `ambient` target (hero); laptops skip it and use the baked horizon term | `render-ambient` |
+| 200, 220, 240 | Terrain, trees, ground cover | Opaque geometry, forward shaded with depth test `equal` against the prepass; reads this frame's `ambientAt(...)` and `shadowAt(...)`; writes HDR colour | M1 and plant tasks; hooks from `render-hifi-integration`; materials from `render-surface-materials` |
+| 270 (new) | Scene copy | Copies scene colour (and depth) after opaque into `sceneCopy` | `render-hifi-integration` |
+| 275 (new) | Reflections | Screen-space reflections with a sky-and-arch probe fallback, traced from wet opaque surfaces and from the water surface in `waterSurface`, against `sceneCopy`, into the `reflection` target | `render-reflections` |
+| 280 (new) | Water | After opaque; reads `sceneCopy` for refraction and this frame's `reflectionAt(...)` (35), offset by the wave normal | `render-water` (from 35) |
 | 300 | Atmosphere | Aerial perspective from a froxel volume, matched to the sky | `render-atmosphere` (M1), `render-atmosphere-hifi` |
 | 310 (new) | Clouds | Volumetric clouds, quarter resolution with temporal reprojection, composited against depth | `render-clouds` |
-| 320 (new) | Reflections | Screen-space reflections with a sky-and-arch probe fallback; used by water and wet surfaces | `render-reflections` |
 | 800 (new) | Temporal resolve | TAA with upscaling from the internal resolution; dynamic resolution | `render-taa` |
 | 850 (new) | Post | Exposure from a luminance histogram, bloom, tone map, grade, vignette and grain, then the flash limit (30) | `render-post` |
 | 900 | Debug | As M1 | `render-core` |
@@ -56,8 +58,17 @@ Passes in order. Orders marked new need the contract change in task `contract-re
 | Depth | `depth32float`, reversed Z | M1 |
 | Normal and roughness | `rgba8unorm` (octahedral normal, roughness, material flags) | Ambient occlusion, reflections, decals |
 | Motion vectors | `rg16float` | Temporal resolve and reprojection of clouds and occlusion |
-| Scene colour copy | `rgba16float`, made after opaque | Water refraction (35) |
+| Scene colour copy | `rgba16float`, made at order 270 | Water refraction (35), reflections |
+| Ambient | `r8unorm`, half resolution (hero only) | Written at 160, read by the lit passes through `ambientAt(...)`; it scales only the ambient (sky and bounce) term, never direct light |
+| Water surface | `rgba16float` (view depth, octahedral normal, flags) | Written in the prepass, so reflections can trace from water before the water pass shades it |
+| Reflection | `rgba16float`, half resolution on laptops | Written at 275, read by water at 280 (wet opaque surfaces get theirs added at 275 directly) |
 | History | `rgba16float` x2 | Temporal resolve |
+
+Why this order: lighting must read this frame's occlusion, so occlusion needs depth and
+normals before the lit passes (the prepass); water must read this frame's reflections,
+so reflections run after the scene copy and before water. Wet opaque surfaces get their
+reflection added in the same 275 pass, which writes it straight into scene colour.
+`render-hifi-integration` owns the prepass, the copy and the hooks the lit passes call.
 
 The demo uses 4x multisampling instead of TAA because it is simpler for a single file.
 The engine uses TAA because it also resolves the reduced-rate effects, which is where
@@ -118,12 +129,14 @@ the budget comes from.
   and structures, with texel snapping and filtered edges.
 - **Contact shadows** in screen space for grass and small rocks (hero).
 - **Ambient occlusion:** terrain horizon occlusion baked with the height tiles, plus
-  screen-space GTAO at half resolution (hero; laptop uses the baked term only).
+  screen-space GTAO at half resolution (hero; laptop uses the baked term only), made at
+  order 160 from the prepass and applied by the lit passes to their ambient term only.
 
 ### Water (pillar 8)
 
 As in 35. This section supplies its inputs: the scene colour copy, the normal target,
-the reflection pass and the sky probe. The demo shows that analytic water with a
+the reflection pass (order 275, before water at 280) and the sky probe. The water task
+adds a depth-only variant of its surface to the prepass so reflections can start from it. The demo shows that analytic water with a
 screen-space reflection already doubles the far shore.
 
 ### Image stability and the camera (pillar 9, 10)
@@ -162,13 +175,14 @@ changed in `core/budgets.ts` by `contract-render-hifi`.
 | Prepare (compute) | 0.4 | 0.6 |
 | Shadows | 0.6 | 1.2 |
 | Sky | 0.5 | 0.6 |
-| Terrain | 2.0 | 2.4 |
-| Trees and ground cover | 1.5 | 2.4 |
+| Prepass | 0.4 | 0.4 |
 | Ambient occlusion | 0 | 0.6 |
+| Terrain | 1.8 | 2.2 |
+| Trees and ground cover | 1.3 | 2.2 |
+| Scene copy and reflections | 0.2 | 0.5 |
 | Water | 0.6 | 1.2 |
 | Atmosphere | 0.4 | 0.5 |
 | Clouds | 0.9 | 1.4 |
-| Reflections | 0.2 | 0.5 |
 | Temporal resolve and post | 0.7 | 0.6 |
 | Total | 7.8 | 12.0 |
 
