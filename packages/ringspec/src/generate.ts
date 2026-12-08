@@ -1,0 +1,367 @@
+// Seed plus overrides to a RingSpec (task ringspec; design 01, 02, 03, 07).
+// Ring and star classes are open sets: nothing here compares a class id with a literal.
+// What a class does comes from its data in @arcward/content.
+
+import {
+  type LightOption,
+  type RingClassData,
+  ringClasses,
+  type StarClassData,
+  starClasses,
+} from '@arcward/content';
+import {
+  CIRC_QUANTUM_M,
+  type Condition,
+  GEN_VERSION,
+  type LightScheme,
+  type Rgb,
+  type RingOverrides,
+  type RingSpec,
+  type Seed,
+} from '@arcward/core';
+import { dsqrt } from '@arcward/detmath';
+import { seedFromName } from '@arcward/rng';
+import {
+  ARTIFICIAL_CONDITION,
+  ATMOSPHERE_DENSITY,
+  ATMOSPHERE_HAZE,
+  AU_M,
+  CONDITION_WEIGHTS,
+  G0,
+  NIGHT_FRACTION,
+  OCEAN_FRACTION,
+  PLATE_ECLIPSE_MARGIN,
+  PLATE_MIN_STAR_RADII,
+  PLATE_RADIUS_FRACTION,
+  RAYLEIGH_TINT,
+  SUN_RADIUS_M,
+  TINT_JITTER,
+  TWO_PI,
+} from './constants.ts';
+import {
+  clampTo,
+  inRange,
+  lerp,
+  logDistance,
+  logLerp,
+  type Range,
+  stream,
+  unit,
+  usable,
+  weighted,
+} from './draw.ts';
+
+export interface RingSpecResult {
+  spec: RingSpec;
+  /**
+   * The overrides as built: every key that was passed, with the value actually used.
+   * Equal to the input where nothing needed correcting. Feeding it back in builds the
+   * same ring and returns itself, so the address bar can show it (07).
+   */
+  corrected: RingOverrides;
+}
+
+/** The circumference for a radius, a whole number of CIRC_QUANTUM_M, kept inside `range` where it can be. */
+export function quantiseCircumference(radiusM: number, range: Range): number {
+  const lo = Math.ceil((TWO_PI * range[0]) / CIRC_QUANTUM_M);
+  const hi = Math.floor((TWO_PI * range[1]) / CIRC_QUANTUM_M);
+  let n = Math.round((TWO_PI * radiusM) / CIRC_QUANTUM_M);
+  if (lo <= hi) n = Math.min(Math.max(n, lo), hi);
+  return Math.max(1, n) * CIRC_QUANTUM_M;
+}
+
+/** v = sqrt(g r), m/s (01). */
+export function spinFor(radiusM: number, gravityG: number): number {
+  return dsqrt(gravityG * G0 * radiusM);
+}
+
+function nearestByLog<T>(items: readonly T[], v: number, range: (t: T) => Range): T {
+  let best = items[0] as T;
+  let bestD = Number.POSITIVE_INFINITY;
+  for (const it of items) {
+    const d = logDistance(v, range(it));
+    if (d < bestD) {
+      best = it;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Pick among items whose range holds `v`: the drawn one if it does, else a weighted draw
+ * among those that do, else the one whose range is nearest.
+ */
+function fitting<T>(
+  items: readonly T[],
+  drawn: T,
+  v: number,
+  range: (t: T) => Range,
+  weight: (t: T) => number,
+  u: number,
+): T {
+  if (inRange(v, range(drawn))) return drawn;
+  const fit = items.filter((t) => inRange(v, range(t)));
+  if (fit.length > 0) return weighted(fit, weight, u);
+  return nearestByLog(items, v, range);
+}
+
+/** The light options a class may use. `squares` needs the star inside the ring (02). */
+function lightOptions(rc: RingClassData): readonly LightOption[] {
+  const opts = rc.light.filter((o) => o.kind !== 'squares' || rc.starInside);
+  if (opts.length === 0) throw new Error(`ring class "${rc.id}" has no usable light option`);
+  return opts;
+}
+
+/** The nearest valid option to an impossible one: the class's most likely scheme. */
+function likeliestOption(opts: readonly LightOption[]): LightOption {
+  let best = opts[0] as LightOption;
+  for (const o of opts) if (o.weight > best.weight) best = o;
+  return best;
+}
+
+function rangeOf(r: Range | undefined, what: string, rc: RingClassData): Range {
+  if (!r) throw new Error(`ring class "${rc.id}": light option needs ${what}`);
+  return r;
+}
+
+/**
+ * Build a ring from a seed. `name` is carried into the spec for display only; it does not
+ * change what is generated.
+ */
+export function ringSpecFromSeed(
+  seed: Seed,
+  name: string,
+  overrides: RingOverrides = {},
+): RingSpecResult {
+  const o = overrides;
+  const corrected: RingOverrides = {};
+  if (ringClasses.length === 0) throw new Error('no ring classes in content');
+  if (starClasses.length === 0) throw new Error('no star classes in content');
+
+  // Ring class: weighted draw; an override naming a class that exists wins.
+  const uClass = unit(seed, 'class');
+  const drawnClass = weighted(ringClasses, (c) => c.drawWeight, uClass);
+  let rc: RingClassData = drawnClass;
+  const radiusGiven = usable(o.radiusM, true);
+  if (o.ringClass !== undefined) {
+    rc = ringClasses.find((c) => c.id === o.ringClass) ?? drawnClass;
+    corrected.ringClass = rc.id;
+  } else if (radiusGiven) {
+    // A radius without a class picks the class that fits it (07: radius "instead of" class).
+    rc = fitting(
+      ringClasses,
+      drawnClass,
+      o.radiusM as number,
+      (c) => c.radiusM,
+      (c) => c.drawWeight,
+      uClass,
+    );
+  }
+
+  // Star class.
+  const uStar = unit(seed, 'star');
+  const drawnStar = weighted(starClasses, (s) => s.drawWeight, uStar);
+  let sc: StarClassData = drawnStar;
+  const starGiven = o.starClass !== undefined;
+  if (starGiven) {
+    sc = starClasses.find((s) => s.id === o.starClass) ?? drawnStar;
+    corrected.starClass = sc.id;
+  }
+
+  // Radius, and where the star is inside the ring, the star's luminosity (03: for a ring
+  // round its own star, the radius follows the star, at Earth's sunlight, r = sqrt(L) AU).
+  const uLum = unit(seed, 'luminosity');
+  let circumferenceM: number;
+  let luminositySun: number;
+  let starDistanceM: number;
+  if (rc.starInside) {
+    let r0: number;
+    if (radiusGiven) {
+      r0 = clampTo(o.radiusM as number, rc.radiusM);
+      if (!starGiven) {
+        // From the built (quantised) radius, so feeding `corrected` back picks the same star.
+        const au = quantiseCircumference(r0, rc.radiusM) / TWO_PI / AU_M;
+        const need = au * au;
+        sc = fitting(
+          starClasses,
+          drawnStar,
+          need,
+          (s) => s.luminositySun,
+          (s) => s.drawWeight,
+          uStar,
+        );
+      }
+    } else {
+      r0 = clampTo(dsqrt(logLerp(sc.luminositySun, uLum)) * AU_M, rc.radiusM);
+    }
+    circumferenceM = quantiseCircumference(r0, rc.radiusM);
+    const r = circumferenceM / TWO_PI;
+    // Earth's sunlight at this radius, unless the star cannot shine that brightly.
+    const au = r / AU_M;
+    luminositySun = clampTo(au * au, sc.luminositySun);
+    starDistanceM = r;
+  } else {
+    const r0 = radiusGiven
+      ? clampTo(o.radiusM as number, rc.radiusM)
+      : logLerp(rc.radiusM, unit(seed, 'radius'));
+    circumferenceM = quantiseCircumference(r0, rc.radiusM);
+    luminositySun = logLerp(sc.luminositySun, uLum);
+    // The ring orbits where the star gives Earth's sunlight.
+    starDistanceM = dsqrt(luminositySun) * AU_M;
+  }
+  const radiusM = circumferenceM / TWO_PI;
+  if (o.radiusM !== undefined) corrected.radiusM = radiusM;
+
+  // Width and gravity.
+  const widthM = usable(o.widthM, true)
+    ? clampTo(o.widthM, rc.widthM)
+    : logLerp(rc.widthM, unit(seed, 'width'));
+  if (o.widthM !== undefined) corrected.widthM = widthM;
+  const gravityG = usable(o.gravityG, true)
+    ? clampTo(o.gravityG, rc.gravityG)
+    : lerp(rc.gravityG, unit(seed, 'gravity'));
+  if (o.gravityG !== undefined) corrected.gravityG = gravityG;
+
+  // Spin (01).
+  const spinMps = spinFor(radiusM, gravityG);
+  const rotationS = circumferenceM / spinMps;
+
+  // Condition, used by artificial light.
+  const condition = weighted(CONDITION_WEIGHTS, (c) => c[1], unit(seed, 'condition'))[0];
+
+  // Light scheme (02).
+  const opts = lightOptions(rc);
+  const drawnOpt = weighted(opts, (l) => l.weight, unit(seed, 'light'));
+  let opt = drawnOpt;
+  if (o.light !== undefined) {
+    opt = opts.find((l) => l.kind === o.light) ?? likeliestOption(opts);
+    corrected.light = opt.kind;
+  }
+  const dayGiven = usable(o.dayLengthS, true);
+  const uDay = unit(seed, 'day');
+  const phase = TWO_PI * unit(seed, 'phase');
+  let light: LightScheme;
+  let dayLengthS: number;
+  if (opt.kind === 'squares') {
+    const pc = rangeOf(opt.plateCount, 'plateCount', rc);
+    const count = Math.min(Math.floor(lerp([pc[0], pc[1] + 1], unit(seed, 'plates'))), pc[1]);
+    const dr = rangeOf(opt.dayLengthS, 'dayLengthS', rc);
+    dayLengthS = dayGiven ? clampTo(o.dayLengthS as number, dr) : logLerp(dr, uDay);
+    const night = lerp(NIGHT_FRACTION, unit(seed, 'night'));
+    const starRadiusM = sc.radiusSun * SUN_RADIUS_M;
+    const angularLength = (TWO_PI * night) / count;
+    // A plate of arc θ at radius p hides a star of radius R from the ring (radius r) when
+    // p θ / (r - p) ≥ 2 R / r, that is p ≥ 1 / (θ / 2R + 1 / r). Asking for twice the
+    // star's width keeps a full night through most of each plate's passage.
+    const eclipseRadiusM =
+      1 / (angularLength / (2 * PLATE_ECLIPSE_MARGIN * starRadiusM) + 1 / radiusM);
+    const plateRadiusM = Math.max(
+      radiusM * lerp(PLATE_RADIUS_FRACTION, unit(seed, 'plateRadius')),
+      PLATE_MIN_STAR_RADII * starRadiusM,
+      eclipseRadiusM,
+    );
+    light = {
+      kind: 'squares',
+      plates: {
+        count,
+        plateRadiusM,
+        angularLength,
+        // One plate passes overhead per day, so the plate ring turns once in count days.
+        periodS: dayLengthS * count,
+        phase,
+      },
+    };
+  } else if (opt.kind === 'orbital') {
+    // One rotation is one day (02 option B), so a day override cannot hold.
+    dayLengthS = rotationS;
+    light = {
+      kind: 'orbital',
+      orbit: {
+        tiltRad: lerp(rangeOf(opt.tiltRad, 'tiltRad', rc), unit(seed, 'tilt')),
+        dayLengthS,
+        phase,
+      },
+    };
+  } else {
+    const kinds = opt.artificialKinds;
+    if (!kinds || kinds.length === 0) {
+      throw new Error(`ring class "${rc.id}": artificial light needs artificialKinds`);
+    }
+    const dr = rangeOf(opt.dayLengthS, 'dayLengthS', rc);
+    dayLengthS = dayGiven ? clampTo(o.dayLengthS as number, dr) : logLerp(dr, uDay);
+    light = {
+      kind: 'artificial',
+      artificial: {
+        kind: stream(seed, 'artificialKind').pick(kinds),
+        dayLengthS,
+        phase,
+        condition: ARTIFICIAL_CONDITION[condition],
+      },
+    };
+  }
+  if (o.dayLengthS !== undefined) corrected.dayLengthS = dayLengthS;
+
+  // Seas and air.
+  const oceanStream = stream(seed, 'ocean');
+  const oceanFraction = usable(o.oceanFraction, false)
+    ? clampTo(o.oceanFraction, [0, 1])
+    : lerp(OCEAN_FRACTION, (oceanStream.nextFloat() + oceanStream.nextFloat()) / 2);
+  if (o.oceanFraction !== undefined) corrected.oceanFraction = oceanFraction;
+
+  const tintStream = stream(seed, 'tint');
+  const raw = RAYLEIGH_TINT.map((c) => c * (1 + TINT_JITTER * (2 * tintStream.nextFloat() - 1)));
+  const top = Math.max(...raw);
+  const tintRGB = raw.map((c) => c / top) as unknown as Rgb;
+
+  const spec: RingSpec = {
+    gen: GEN_VERSION,
+    name,
+    seed,
+    ringClass: rc.id,
+    radiusM,
+    widthM,
+    circumferenceM,
+    gravityG,
+    spinMps,
+    rotationS,
+    star: {
+      starClass: sc.id,
+      luminositySun,
+      colorRGB: [sc.colorRGB[0], sc.colorRGB[1], sc.colorRGB[2]],
+      angularRadiusRad: (sc.radiusSun * SUN_RADIUS_M) / starDistanceM,
+    },
+    light,
+    oceanFraction,
+    atmosphere: {
+      density: lerp(ATMOSPHERE_DENSITY, unit(seed, 'density')),
+      tintRGB,
+      haze: lerp(ATMOSPHERE_HAZE, unit(seed, 'haze')),
+    },
+    condition: condition as Condition,
+    rimWallHeightM: lerp(rc.rimWallHeightM, unit(seed, 'rimWall')),
+  };
+  return { spec, corrected: canonicalOverrides(corrected) };
+}
+
+/** Same keys, fixed order, so equal overrides compare and serialise equal. */
+function canonicalOverrides(c: RingOverrides): RingOverrides {
+  const out: RingOverrides = {};
+  if (c.ringClass !== undefined) out.ringClass = c.ringClass;
+  if (c.radiusM !== undefined) out.radiusM = c.radiusM;
+  if (c.widthM !== undefined) out.widthM = c.widthM;
+  if (c.light !== undefined) out.light = c.light;
+  if (c.dayLengthS !== undefined) out.dayLengthS = c.dayLengthS;
+  if (c.gravityG !== undefined) out.gravityG = c.gravityG;
+  if (c.oceanFraction !== undefined) out.oceanFraction = c.oceanFraction;
+  if (c.starClass !== undefined) out.starClass = c.starClass;
+  return out;
+}
+
+/**
+ * Build a ring from its name. The name must already be normalised
+ * (`normaliseRingName` in @arcward/address): this hashes exactly the string given.
+ */
+export function ringSpecFromName(name: string, overrides: RingOverrides = {}): RingSpecResult {
+  return ringSpecFromSeed(seedFromName(name), name, overrides);
+}

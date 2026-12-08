@@ -12,6 +12,11 @@ The public API is whatever `src/index.ts` exports. Nothing else in this package 
 imported by another package. Shared types belong in `@arcward/core`; change them only in
 a separate `contract` pull request.
 
+## Workbench
+
+`pnpm wb noise` once the dev server exists (task app-shell); until then
+`pnpm exec vite packages/noise/workbench` from the repo root.
+
 ## Test in under 30 seconds
 
 ```
@@ -22,8 +27,20 @@ or, from this folder, `pnpm vitest run`.
 
 ## Budgets
 
-See `@arcward/core` `budgets.ts` and plan sections 7 to 13. Record measurements in your
-log file.
+`fbm2` with 8 octaves: 150 ns per call (task `noise`). `pnpm --filter @arcward/noise bench`
+prints every function; numbers in `docs/log/2026-12-08-noise.md`. See also `@arcward/core`
+`budgets.ts` and plan sections 7 to 13.
+
+## How it stays exact and fast
+
+- Every function reduces wrapping coordinates into `[0, period)` first; the result depends
+  only on the reduced coordinate, so the ring wraps bit for bit at every octave.
+- Octave ranges add up: sums are normalised by all `o.octaves` octaves.
+- `fbm2` and `ridged2` repeat the gradient kernel inline, and `src/hash.ts` splits rng's
+  `hash2` into steps (tested equal to it). Calls in that loop cost 4x; keep it written out.
+- Golden fingerprints: `golden/noise.json`, `pnpm golden:update noise`. A change there
+  changes worlds and needs a reason in the PR.
+- Decision: `docs/decisions/2026-12-08-noise-octave-contract.md` (accepted by Paul).
 
 ## Do not touch
 
