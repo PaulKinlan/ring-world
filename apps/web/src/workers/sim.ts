@@ -1,4 +1,4 @@
 import type { WorkerScope } from '@arcward/core';
-import { startSimWorker } from '../stubs/sim.ts'; // becomes '@arcward/sim' when sim-core merges
+import { startSimWorker } from '@arcward/sim';
 
 startSimWorker(self as unknown as WorkerScope);
