@@ -84,19 +84,24 @@ const SRGB_TO_LINEAR = (() => {
   return lut;
 })();
 
+function clampByte(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return Math.min(255, Math.round(v));
+}
+
 /** WCAG 2.2 relative luminance for an 8-bit sRGB triplet (`[0, 1]`). */
 export function srgbByteToRelativeLuminance(r: number, g: number, b: number): number {
-  const rl = SRGB_TO_LINEAR[Math.max(0, Math.min(255, Math.round(r)))] ?? 0;
-  const gl = SRGB_TO_LINEAR[Math.max(0, Math.min(255, Math.round(g)))] ?? 0;
-  const bl = SRGB_TO_LINEAR[Math.max(0, Math.min(255, Math.round(b)))] ?? 0;
+  const rl = SRGB_TO_LINEAR[clampByte(r)] ?? 0;
+  const gl = SRGB_TO_LINEAR[clampByte(g)] ?? 0;
+  const bl = SRGB_TO_LINEAR[clampByte(b)] ?? 0;
   return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
 }
 
 /** WCAG 2.2 red-flash metric (`0` unless `R / (R + G + B) >= 0.80` in linear space). */
 export function srgbByteToRedFlashValue(r: number, g: number, b: number): number {
-  const rl = SRGB_TO_LINEAR[Math.max(0, Math.min(255, Math.round(r)))] ?? 0;
-  const gl = SRGB_TO_LINEAR[Math.max(0, Math.min(255, Math.round(g)))] ?? 0;
-  const bl = SRGB_TO_LINEAR[Math.max(0, Math.min(255, Math.round(b)))] ?? 0;
+  const rl = SRGB_TO_LINEAR[clampByte(r)] ?? 0;
+  const gl = SRGB_TO_LINEAR[clampByte(g)] ?? 0;
+  const bl = SRGB_TO_LINEAR[clampByte(b)] ?? 0;
   const sum = rl + gl + bl;
   if (sum <= 0 || rl / sum < WCAG_RED_SAT_RATIO) return 0;
   return Math.max(0, rl - gl - bl) * WCAG_RED_DELTA_SCALE;
@@ -108,8 +113,13 @@ export function summarizeRgbaFrameGrid(
   cols = DEFAULT_FLASH_GRID_COLS,
   rows = DEFAULT_FLASH_GRID_ROWS,
 ): FlashSample {
-  const { width, height, data, atMs } = frame;
-  const cellCount = cols * rows;
+  const safeCols = Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : DEFAULT_FLASH_GRID_COLS;
+  const safeRows = Number.isFinite(rows) && rows >= 1 ? Math.floor(rows) : DEFAULT_FLASH_GRID_ROWS;
+  const safeW = Number.isSafeInteger(frame.width) && frame.width > 0 ? frame.width : 0;
+  const safeH = Number.isSafeInteger(frame.height) && frame.height > 0 ? frame.height : 0;
+  const atMs = Number.isFinite(frame.atMs) ? frame.atMs : 0;
+  const { data } = frame;
+  const cellCount = safeCols * safeRows;
   const lumSums = new Float64Array(cellCount);
   const redSums = new Float64Array(cellCount);
   const cellCounts = new Uint32Array(cellCount);
@@ -117,12 +127,12 @@ export function summarizeRgbaFrameGrid(
   let totalRed = 0;
   let totalPx = 0;
 
-  if (width > 0 && height > 0 && data.length >= width * height * 4) {
-    for (let y = 0; y < height; y++) {
-      const cy = Math.min(rows - 1, Math.floor((y * rows) / height));
-      const rowCellBase = cy * cols;
-      const rowPxBase = y * width * 4;
-      for (let x = 0; x < width; x++) {
+  if (safeW > 0 && safeH > 0 && data.length >= safeW * safeH * 4) {
+    for (let y = 0; y < safeH; y++) {
+      const cy = Math.min(safeRows - 1, Math.floor((y * safeRows) / safeH));
+      const rowCellBase = cy * safeCols;
+      const rowPxBase = y * safeW * 4;
+      for (let x = 0; x < safeW; x++) {
         const px = rowPxBase + x * 4;
         const rl = SRGB_TO_LINEAR[data[px] ?? 0] ?? 0;
         const gl = SRGB_TO_LINEAR[data[px + 1] ?? 0] ?? 0;
@@ -133,7 +143,7 @@ export function summarizeRgbaFrameGrid(
           sum > 0 && rl / sum >= WCAG_RED_SAT_RATIO
             ? Math.max(0, rl - gl - bl) * WCAG_RED_DELTA_SCALE
             : 0;
-        const cx = Math.min(cols - 1, Math.floor((x * cols) / width));
+        const cx = Math.min(safeCols - 1, Math.floor((x * safeCols) / safeW));
         const cell = rowCellBase + cx;
         lumSums[cell] = (lumSums[cell] ?? 0) + lum;
         redSums[cell] = (redSums[cell] ?? 0) + red;
@@ -315,17 +325,52 @@ export function analyzeFlashSequence(
     };
   }
 
-  const sorted = [...frames].sort((a, b) => a.atMs - b.atMs);
-  const windowMs = opts.windowMs ?? WCAG_FLASH_WINDOW_MS;
-  const maxFlashesPerSecond = opts.maxFlashesPerSecond ?? WCAG_MAX_FLASHES_PER_S;
-  const minDeltaL = opts.minLuminanceDelta ?? WCAG_GENERAL_DELTA_L;
-  const darkMaxL = opts.darkMaxLuminance ?? WCAG_GENERAL_DARK_MAX_L;
-  const areaFraction = opts.areaFraction ?? WCAG_AREA_FRACTION;
+  const sorted = frames.filter((f) => Number.isFinite(f.atMs)).sort((a, b) => a.atMs - b.atMs);
+  if (sorted.length === 0) {
+    return {
+      frameCount: 0,
+      durationMs: 0,
+      maxFrameGeneralFlashesPerS: 0,
+      maxRegionalGeneralFlashesPerS: 0,
+      peakGeneralRegionFraction: 0,
+      maxFrameRedFlashesPerS: 0,
+      maxRegionalRedFlashesPerS: 0,
+      peakRedRegionFraction: 0,
+      maxDeltaL: 0,
+      passed: true,
+    };
+  }
+  const windowMs =
+    opts.windowMs !== undefined && Number.isFinite(opts.windowMs) && opts.windowMs > 0
+      ? opts.windowMs
+      : WCAG_FLASH_WINDOW_MS;
+  const maxFlashesPerSecond =
+    opts.maxFlashesPerSecond !== undefined &&
+    Number.isFinite(opts.maxFlashesPerSecond) &&
+    opts.maxFlashesPerSecond >= 0
+      ? opts.maxFlashesPerSecond
+      : WCAG_MAX_FLASHES_PER_S;
+  const minDeltaL =
+    opts.minLuminanceDelta !== undefined &&
+    Number.isFinite(opts.minLuminanceDelta) &&
+    opts.minLuminanceDelta >= 0
+      ? opts.minLuminanceDelta
+      : WCAG_GENERAL_DELTA_L;
+  const darkMaxL =
+    opts.darkMaxLuminance !== undefined && !Number.isNaN(opts.darkMaxLuminance)
+      ? opts.darkMaxLuminance
+      : WCAG_GENERAL_DARK_MAX_L;
+  const areaFraction =
+    opts.areaFraction !== undefined && Number.isFinite(opts.areaFraction)
+      ? Math.max(0, Math.min(1, opts.areaFraction))
+      : WCAG_AREA_FRACTION;
 
+  const finite0 = (v: number | undefined): number =>
+    v !== undefined && Number.isFinite(v) ? v : 0;
   const times = sorted.map((f) => f.atMs);
   const durationMs = Math.max(0, (times[times.length - 1] ?? 0) - (times[0] ?? 0));
 
-  const frameLumSeries = sorted.map((f) => f.frameLuminance);
+  const frameLumSeries = sorted.map((f) => finite0(f.frameLuminance));
   const frameGeneral = extractFlashTimestamps(times, frameLumSeries, minDeltaL, darkMaxL, false);
   const maxFrameGeneralFlashesPerS = maxCountInWindow(frameGeneral.flashTimes, windowMs);
 
@@ -333,7 +378,7 @@ export function analyzeFlashSequence(
   const cellGenTimes: number[][] = [];
   let maxDeltaL = frameGeneral.maxDelta;
   for (let c = 0; c < cellCount; c++) {
-    const series = sorted.map((f) => f.cellLuminance[c] ?? 0);
+    const series = sorted.map((f) => finite0(f.cellLuminance[c]));
     const res = extractFlashTimestamps(times, series, minDeltaL, darkMaxL, false);
     if (res.maxDelta > maxDeltaL) maxDeltaL = res.maxDelta;
     cellGenTimes.push(res.flashTimes);
@@ -345,7 +390,7 @@ export function analyzeFlashSequence(
     areaFraction,
   );
 
-  const frameRedSeries = sorted.map((f) => f.frameRedValue ?? 0);
+  const frameRedSeries = sorted.map((f) => finite0(f.frameRedValue));
   const frameRed = extractFlashTimestamps(
     times,
     frameRedSeries,
@@ -357,7 +402,7 @@ export function analyzeFlashSequence(
 
   const cellRedTimes: number[][] = [];
   for (let c = 0; c < cellCount; c++) {
-    const series = sorted.map((f) => f.cellRedValues?.[c] ?? 0);
+    const series = sorted.map((f) => finite0(f.cellRedValues?.[c]));
     const res = extractFlashTimestamps(
       times,
       series,

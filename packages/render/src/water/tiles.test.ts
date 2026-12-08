@@ -5,9 +5,14 @@ import {
   type TileData,
   WATER_KIND_IDS,
 } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { generateSyntheticWaterTile } from './synthetic.ts';
-import { packWaterTileData, WATER_SAMPLES } from './tiles.ts';
+import {
+  GpuWaterTileCache,
+  packWaterTileData,
+  WATER_SAMPLES,
+  waterCacheCapacity,
+} from './tiles.ts';
 
 const ring = {
   radiusM: 1e6,
@@ -105,5 +110,65 @@ describe('packWaterTileData', () => {
     }
     expect(sawMid).toBe(true);
     expect(sawMax).toBe(true);
+  });
+
+  it('sanitizes NaN bed heights and guards GpuWaterTileCache capacity, partial allocation, post-destroy, and submersion', () => {
+    const tile = generateSyntheticWaterTile(
+      ring,
+      'r:nan',
+      { level: 0, ts: 0, tu: 0 },
+      'river-bend',
+    );
+    tile.heights[TILE_HEIGHT_SAMPLES + 1] = Number.NaN;
+    const packed = packWaterTileData(tile);
+    expect(packed).not.toBeNull();
+    if (!packed) return;
+    for (let i = 0; i < packed.surfaceBed.length; i++) {
+      expect(Number.isFinite(packed.surfaceBed[i])).toBe(true);
+    }
+
+    expect(waterCacheCapacity('high', Number.NaN)).toBe(192);
+    expect(waterCacheCapacity('low', 12.9)).toBe(12);
+
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const makeDevice = (failOnTex?: number) => {
+        const textures: Array<{ destroyed: boolean }> = [];
+        let calls = 0;
+        const device = {
+          createTexture: vi.fn(() => {
+            calls++;
+            if (failOnTex && calls === failOnTex) throw new Error('oom water tex');
+            const rec = { destroyed: false };
+            textures.push(rec);
+            return {
+              createView: () => ({}) as GPUTextureView,
+              destroy: () => {
+                rec.destroyed = true;
+              },
+            } as unknown as GPUTexture;
+          }),
+          queue: { writeTexture: vi.fn() },
+        } as unknown as GPUDevice;
+        return { device, textures };
+      };
+
+      const oom = makeDevice(2);
+      expect(() => new GpuWaterTileCache(oom.device, 8)).toThrow('oom water tex');
+      expect(oom.textures).toHaveLength(1);
+      expect(oom.textures[0]?.destroyed).toBe(true);
+
+      const ok = makeDevice();
+      const cache = new GpuWaterTileCache(ok.device, Number.NaN);
+      expect(cache.capacity).toBe(1);
+      expect(cache.upsert(packed)).toBe(0);
+      expect(cache.sampleSubmersionDepth(Number.NaN, 0, 0, -5, ring.circumferenceM)).toBe(0);
+      expect(cache.sampleSubmersionDepth(0, 0, 0, Number.NaN, ring.circumferenceM)).toBe(0);
+      cache.destroy();
+      expect(cache.upsert(packed)).toBe(-1);
+      expect(ok.textures.every((t) => t.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

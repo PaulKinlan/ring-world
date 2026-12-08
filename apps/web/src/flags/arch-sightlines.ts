@@ -14,13 +14,14 @@ const flag: FeatureFlag = {
     configuredCanvas = opts.canvas;
   },
   apply(app) {
+    const preferredCanvas = configuredCanvas;
+    configuredCanvas = undefined;
     const search = globalThis.location?.search ?? '';
     if (new URLSearchParams(search).get('benchShot') === '1') {
       return undefined;
     }
     let stopped = false;
     let detach: (() => void) | undefined;
-    const preferredCanvas = configuredCanvas;
     void import('../arch-sightlines/boot.ts').then(
       ({ attachArchSightlines }) => {
         if (stopped) return;

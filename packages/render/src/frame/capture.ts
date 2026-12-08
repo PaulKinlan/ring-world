@@ -42,6 +42,9 @@ export function computeCaptureDimensions(
 
 /** Smallest 256-byte-aligned row stride holding `width` 4-byte pixels. */
 export function alignedBytesPerRow(width: number): number {
+  if (!Number.isInteger(width) || width <= 0) {
+    throw new RangeError(`alignedBytesPerRow width must be a positive integer (${width})`);
+  }
   return Math.ceil((width * 4) / COPY_BYTES_PER_ROW_ALIGN) * COPY_BYTES_PER_ROW_ALIGN;
 }
 
@@ -56,9 +59,20 @@ export function unpackReadbackRows(
   bytesPerRow: number,
   bgra: boolean,
 ): Uint8Array<ArrayBuffer> {
+  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+    throw new RangeError(
+      `unpackReadbackRows dimensions must be positive integers (${width}×${height})`,
+    );
+  }
   const rowBytes = width * 4;
-  if (bytesPerRow < rowBytes) {
+  if (!Number.isInteger(bytesPerRow) || bytesPerRow < rowBytes) {
     throw new RangeError(`bytesPerRow (${bytesPerRow}) is smaller than rowBytes (${rowBytes})`);
+  }
+  const minSrcBytes = (height - 1) * bytesPerRow + rowBytes;
+  if (src.byteLength < minSrcBytes) {
+    throw new RangeError(
+      `readback buffer too small (${src.byteLength} bytes < required ${minSrcBytes})`,
+    );
   }
   const out = new Uint8Array(new ArrayBuffer(rowBytes * height));
   if (!bgra) {

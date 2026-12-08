@@ -338,9 +338,20 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
   const cfg = modeSettings(mode);
-  const settleMs = options.settleMs ?? cfg.settleMs;
-  const channelThreshold = options.channelThreshold ?? DEFAULT_CHANNEL_THRESHOLD;
-  const maxDiffRatio = options.maxDiffRatio ?? DEFAULT_MAX_DIFF_RATIO;
+  const settleMs =
+    options.settleMs !== undefined && Number.isFinite(options.settleMs) && options.settleMs >= 0
+      ? options.settleMs
+      : cfg.settleMs;
+  const channelThreshold =
+    options.channelThreshold !== undefined &&
+    Number.isFinite(options.channelThreshold) &&
+    options.channelThreshold >= 0
+      ? options.channelThreshold
+      : DEFAULT_CHANNEL_THRESHOLD;
+  const maxDiffRatio =
+    options.maxDiffRatio !== undefined && Number.isFinite(options.maxDiffRatio)
+      ? Math.max(0, Math.min(1, options.maxDiffRatio))
+      : DEFAULT_MAX_DIFF_RATIO;
   const baselinesRootDir = options.baselinesDir ?? defaultBaselinesDir(repoRoot);
   const baselinesDir = resolve(baselinesRootDir, mode);
   const outDir = options.outDir ?? resolve(defaultVisualOutDir(repoRoot), mode);
@@ -398,6 +409,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
           const diffName = `${scene.id}.diff.png`;
           const currentOutPath = join(outDir, currentName);
           const baselineRepoPath = join(baselinesDir, `${scene.id}.png`);
+          let wroteCurrent = false;
 
           try {
             const targetUrl = buildShotUrl(
@@ -449,6 +461,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
             const pngBytes = new Uint8Array(await page.screenshot(VISUAL_SCREENSHOT_OPTIONS));
             const captureMs = performance.now() - startedAt;
             await writeFile(currentOutPath, pngBytes);
+            wroteCurrent = true;
             const actual = decodePng(pngBytes);
             const adapterLabel = formatAdapter(ready.adapter);
 
@@ -545,7 +558,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               firstFrameMs: null,
               captureMs,
               status: 'fail',
-              currentPath: currentName,
+              currentPath: wroteCurrent ? currentName : '',
               error: message,
             });
           } finally {
@@ -557,8 +570,11 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
       await context.close();
     }
   } finally {
-    await browser?.close();
-    await server.close();
+    try {
+      await browser?.close();
+    } finally {
+      await server.close();
+    }
   }
 
   const updatedViews = views.filter((v) => v.status === 'updated');
