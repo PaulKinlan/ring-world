@@ -1,6 +1,7 @@
 // Every message between threads (plan section 6). Each has `v: 1` and a `type`.
 // Arrays inside TileData and OverviewData travel in the transfer list, not copied.
 import type { RingPos, TileKey } from './coords.ts';
+import type { CraftTelemetry, CraftTier } from './craft.ts';
 import type {
   AtlasEntry,
   AtlasSnapshot,
@@ -137,6 +138,10 @@ export type MainToSim =
   | M<'repairArtificialSegment', { segmentIndex: number }>
   /** Request a compact deterministic 30-second input-ring crash replay snapshot (#181). */
   | M<'exportCrashReplay', { id: number }>
+  /** Switch the player's active craft tier behind `?flags=craft` (#331). */
+  | M<'setCraftTier', { tier: CraftTier }>
+  /** Update craft comfort options (`reducedMotion`) behind `?flags=craft` (#331). */
+  | M<'setCraftOptions', { reducedMotion?: boolean }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -205,7 +210,9 @@ export type SimToMain =
   /** Updated 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
   | M<'artificialRepairs', { repairedMask: number }>
   /** Compact base64url deterministic crash replay snapshot from sim's input ring (#181). */
-  | M<'crashReplay', { id: number; encoded: string; byteLength: number; error?: string }>;
+  | M<'crashReplay', { id: number; encoded: string; byteLength: number; error?: string }>
+  /** Bounded craft HUD telemetry emitted by sim while `?flags=craft` is active (#331). */
+  | M<'craft', CraftTelemetry>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -319,6 +326,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   clearWaypoint: true,
   repairArtificialSegment: true,
   exportCrashReplay: true,
+  setCraftTier: true,
+  setCraftOptions: true,
   view: true,
   survey: true,
   pathDone: true,
@@ -326,6 +335,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   atlas: true,
   artificialRepairs: true,
   crashReplay: true,
+  craft: true,
   obs: true,
 };
 
