@@ -452,6 +452,65 @@ describe('carving to the rivers', () => {
     expect(afterH).toBe(beforeH);
     expect(afterInfo).toEqual(beforeInfo);
   });
+
+  it('selects the highest wet lake surface regardless of province order on coarse rings (#843)', () => {
+    const smallCtx = ctxFor('amber-reach', 'small');
+    const makeLakeProvince = (provinceId: number, levelM: number): ProvinceCarve => ({
+      provinceId,
+      originS: 0,
+      originU: 0,
+      cellM: 1024,
+      nx: 2,
+      ny: 2,
+      spanS: 2048,
+      count: 0,
+      ax: new Float64Array(0),
+      ay: new Float64Array(0),
+      bx: new Float64Array(0),
+      by: new Float64Array(0),
+      sa: new Float64Array(0),
+      sb: new Float64Array(0),
+      ha: new Float64Array(0),
+      hb: new Float64Array(0),
+      da: new Float64Array(0),
+      db: new Float64Array(0),
+      va: new Float64Array(0),
+      vb: new Float64Array(0),
+      valley: new Float64Array(0),
+      m1: new Float64Array(0),
+      m2: new Float64Array(0),
+      reach: new Float64Array(0),
+      flags: new Uint8Array(0),
+      bucketStart: new Int32Array(5),
+      bucketItems: new Int32Array(0),
+      lakeIndex: new Uint16Array([0, 0, 0, 0]),
+      lakeLevel: new Float64Array([levelM]),
+      lakeDepth: new Float64Array([15]),
+      lakeDry: new Uint8Array([0]),
+      lakeNear: new Uint8Array([1, 1, 1, 1]),
+      gullyDir: new Uint8Array([255, 255, 255, 255]),
+    });
+
+    const lowLake = makeLakeProvince(1, 100);
+    const highLake = makeLakeProvince(2, 120);
+
+    const setLowFirst = createCarveSet();
+    setLowFirst.ctx = smallCtx;
+    setLowFirst.provinces.push(lowLake, highLake);
+    const infoLowFirst = emptyWaterInfo();
+    carveInSet(setLowFirst, 1024, 1024, 90, false, infoLowFirst);
+
+    const setHighFirst = createCarveSet();
+    setHighFirst.ctx = smallCtx;
+    setHighFirst.provinces.push(highLake, lowLake);
+    const infoHighFirst = emptyWaterInfo();
+    carveInSet(setHighFirst, 1024, 1024, 90, false, infoHighFirst);
+
+    expect(infoLowFirst.kind).toBe(WATER_KIND_IDS.lake);
+    expect(infoHighFirst.kind).toBe(WATER_KIND_IDS.lake);
+    expect(infoLowFirst.surfaceM).toBe(120);
+    expect(infoHighFirst.surfaceM).toBe(120);
+  });
 });
 
 void TERRAIN_OCTAVES;

@@ -803,7 +803,12 @@ export function carveInSet(
       dampA[m] = x <= 0 ? 1 : 1 - smoothstep(0, DAMP_MIN_M, x);
       m++;
       cw.m = m;
-      if (info && x < 0 && (p.lakeDry[lake] as number) === 0 && Number.isNaN(lakeWetLevel)) {
+      if (
+        info &&
+        x < 0 &&
+        (p.lakeDry[lake] as number) === 0 &&
+        (Number.isNaN(lakeWetLevel) || level > lakeWetLevel)
+      ) {
         lakeWetLevel = level;
       }
     }
