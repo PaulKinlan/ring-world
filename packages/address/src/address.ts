@@ -36,9 +36,9 @@ function positive(v: number | undefined): number | undefined {
   return v !== undefined && v > 0 ? v : undefined;
 }
 
-/** Fraction of a day, rounded to 3 decimals and wrapped so 1 is 0. */
+/** Fraction of a day, rounded to 3 decimals and wrapped into [0, 1). */
 function wrapT(t: number): number {
-  return (Math.round(t * 1000) % 1000) / 1000;
+  return (((Math.round(t * 1000) % 1000) + 1000) % 1000) / 1000;
 }
 
 /** Heading in degrees, rounded to 0.1 and wrapped to [0, 360). */
@@ -166,8 +166,9 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const star = className(query.get('star'));
   if (star) o.starClass = star;
 
-  const flags = (query.get('flags') ?? '')
-    .split(',')
+  const flags = query
+    .getAll('flags')
+    .flatMap((v) => v.split(','))
     .map((f) => f.trim().toLowerCase())
     .filter((f) => /^[a-z0-9-]+$/.test(f));
   a.flags = [...new Set(flags)].sort();
