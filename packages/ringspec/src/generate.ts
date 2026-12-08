@@ -67,11 +67,11 @@ export interface RingSpecOptions {
 
 function tintStarColor(base: Rgb, tint: Rgb | undefined): Rgb {
   if (!tint) return [base[0], base[1], base[2]];
-  const r = base[0] * tint[0];
-  const g = base[1] * tint[1];
-  const b = base[2] * tint[2];
+  const r = Number.isFinite(tint[0]) ? Math.max(0, base[0] * tint[0]) : base[0];
+  const g = Number.isFinite(tint[1]) ? Math.max(0, base[1] * tint[1]) : base[1];
+  const b = Number.isFinite(tint[2]) ? Math.max(0, base[2] * tint[2]) : base[2];
   const top = Math.max(r, g, b);
-  if (top <= 0) return [base[0], base[1], base[2]];
+  if (!Number.isFinite(top) || top <= 0) return [base[0], base[1], base[2]];
   return [r / top, g / top, b / top];
 }
 
@@ -87,15 +87,22 @@ export interface RingSpecResult {
 
 /** The circumference for a radius, a whole number of CIRC_QUANTUM_M, kept inside `range` where it can be. */
 export function quantiseCircumference(radiusM: number, range: Range): number {
-  const lo = Math.ceil((TWO_PI * range[0]) / CIRC_QUANTUM_M);
-  const hi = Math.floor((TWO_PI * range[1]) / CIRC_QUANTUM_M);
-  let n = Math.round((TWO_PI * radiusM) / CIRC_QUANTUM_M);
+  const lo = Number.isFinite(range[0])
+    ? Math.ceil((TWO_PI * Math.max(0, range[0])) / CIRC_QUANTUM_M)
+    : 1;
+  const hi = Number.isFinite(range[1])
+    ? Math.floor((TWO_PI * Math.max(0, range[1])) / CIRC_QUANTUM_M)
+    : lo;
+  let n = Number.isFinite(radiusM) ? Math.round((TWO_PI * radiusM) / CIRC_QUANTUM_M) : lo;
   if (lo <= hi) n = Math.min(Math.max(n, lo), hi);
   return Math.max(1, n) * CIRC_QUANTUM_M;
 }
 
 /** v = sqrt(g r), m/s (01). */
 export function spinFor(radiusM: number, gravityG: number): number {
+  if (!Number.isFinite(radiusM) || !Number.isFinite(gravityG) || radiusM <= 0 || gravityG <= 0) {
+    return 0;
+  }
   return dsqrt(gravityG * G0 * radiusM);
 }
 
@@ -343,9 +350,14 @@ export function ringSpecFromSeed(
 
   const tintStream = stream(seed, 'tint');
   const baseTint = profile?.tintRGB ?? RAYLEIGH_TINT;
-  const raw = baseTint.map((c) => c * (1 + TINT_JITTER * (2 * tintStream.nextFloat() - 1)));
+  const raw = baseTint.map((c) => {
+    const jitter = 1 + TINT_JITTER * (2 * tintStream.nextFloat() - 1);
+    return Number.isFinite(c) ? Math.max(0, c * jitter) : 0;
+  });
   const top = Math.max(...raw);
-  const tintRGB = (top > 0 ? raw.map((c) => c / top) : [...RAYLEIGH_TINT]) as unknown as Rgb;
+  const tintRGB = (Number.isFinite(top) && top > 0
+    ? raw.map((c) => c / top)
+    : [...RAYLEIGH_TINT]) as unknown as Rgb;
 
   const activeStarTint =
     profile === undefined

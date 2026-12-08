@@ -40,7 +40,13 @@ export function readConsistent(v: SnapshotViews, read: () => void, maxTries = 8)
     const before = Atomics.load(v.i32, SEQ_INDEX);
     if (before & 1) continue;
     read();
-    if (Atomics.load(v.i32, SEQ_INDEX) === before) return true;
+    // Use a no-op release-acquire RMW (`Atomics.or(..., 0)`) rather than `Atomics.load`:
+    // on ARM64, `Atomics.load` emits `ldar`, which prevents later loads from hoisting
+    // before it but allows earlier plain loads in `read()` to sink past it and observe
+    // the next write. `Atomics.or(..., 0)` emits a release-acquire RMW (`ldsetal` /
+    // `ldaxr`+`stlxr`), ordering all preceding plain loads in `read()` before the
+    // sequence re-check without mutating `SEQ_INDEX`.
+    if (Atomics.or(v.i32, SEQ_INDEX, 0) === before) return true;
   }
   return false;
 }

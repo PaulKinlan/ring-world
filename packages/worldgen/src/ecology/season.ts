@@ -142,26 +142,27 @@ export function evalSeasonForcing(
   stepGameS: number,
   out: SeasonForcing,
 ): SeasonForcing {
-  const period = cycle.periodGameS > 0 ? cycle.periodGameS : 86_400;
-  const rawTurns = (stepIndex * stepGameS) / period;
-  const frac = rawTurns - Math.floor(rawTurns);
-  const phaseQ16 = (Math.round(frac * Q16_ONE) + cycle.phaseOffsetQ16) & ECOLOGY_Q_MAX;
+  const safeStep = Number.isFinite(stepIndex) ? stepIndex : 0;
+  const safeStepS = Number.isFinite(stepGameS) && stepGameS > 0 ? stepGameS : 0;
+  const period =
+    Number.isFinite(cycle.periodGameS) && cycle.periodGameS > 0 ? cycle.periodGameS : 86_400;
+  const rawTurns = (safeStep * safeStepS) / period;
+  const frac = Number.isFinite(rawTurns) ? rawTurns - Math.floor(rawTurns) : 0;
+  const phaseOff = Number.isFinite(cycle.phaseOffsetQ16) ? Math.trunc(cycle.phaseOffsetQ16) : 0;
+  const phaseQ16 = (Math.round(frac * Q16_ONE) + phaseOff) & ECOLOGY_Q_MAX;
   const angle = (phaseQ16 / Q16_ONE) * TWO_PI;
   const s = dsin(angle);
   // Wetness peaks slightly lagged from temperature/insolation (cos/sin blend).
   const wetWave = 0.75 * s - 0.66 * dcos(angle);
+  const tempAmp = Number.isFinite(cycle.tempAmplitudeC) ? cycle.tempAmplitudeC : 0;
+  const wetAmp = Number.isFinite(cycle.wetnessAmplitudeQ16) ? cycle.wetnessAmplitudeQ16 : 0;
+  const insAmp = Number.isFinite(cycle.insolationAmplitudeQ16) ? cycle.insolationAmplitudeQ16 : 0;
 
-  out.stepIndex = stepIndex;
+  out.stepIndex = safeStep;
   out.phaseQ16 = phaseQ16;
   // Tenths of °C to match Int16Array cell baseline temperature.
-  out.tempDeltaC = Math.round(cycle.tempAmplitudeC * s * 10);
-  out.wetnessScaleQ16 = Math.max(
-    16_384,
-    Math.min(114_688, Math.round(Q16_ONE + cycle.wetnessAmplitudeQ16 * wetWave)),
-  );
-  out.growthScaleQ16 = Math.max(
-    16_384,
-    Math.min(114_688, Math.round(Q16_ONE + cycle.insolationAmplitudeQ16 * s)),
-  );
+  out.tempDeltaC = Math.round(tempAmp * s * 10);
+  out.wetnessScaleQ16 = Math.max(16_384, Math.min(114_688, Math.round(Q16_ONE + wetAmp * wetWave)));
+  out.growthScaleQ16 = Math.max(16_384, Math.min(114_688, Math.round(Q16_ONE + insAmp * s)));
   return out;
 }
