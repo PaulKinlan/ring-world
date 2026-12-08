@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../test/samples.ts';
 import { fingerprint, topFrames } from './fingerprint.ts';
-import { scrubPageUrl, scrubText, userAgentClass } from './privacy.ts';
+import { scrubAddress, scrubFreeText, scrubPageUrl, scrubText, userAgentClass } from './privacy.ts';
 import { RateLimiter } from './rate-limit.ts';
-import { checkBatch, checkReports } from './validate.ts';
+import { checkBatch, checkReports, MAX_ANALYTICS_RECORDS } from './validate.ts';
 
 describe('userAgentClass', () => {
   it('keeps browser and major version only', () => {
@@ -42,6 +42,24 @@ describe('scrubbing', () => {
       'mail <email> at https://a/b?<query>',
     );
     expect(scrubText('abcdef', 3)).toBe('abc…');
+  });
+});
+
+describe('scrubFreeText and scrubAddress', () => {
+  it('hashes ring names in URLs inside stacks and keeps line and column', async () => {
+    const out = await scrubFreeText('at loop (https://h.test/r/PrivateRing:1:20)', 1000);
+    expect(out).not.toContain('PrivateRing');
+    expect(out).toMatch(/^at loop \(https:\/\/h\.test\/r\/~[0-9a-f]{16}:1:20\)$/);
+    expect(await scrubFreeText('see https://h.test/a.js?token=s for me@x.org', 1000)).toBe(
+      'see https://h.test/a.js for <email>',
+    );
+  });
+  it('keeps seed addresses and reduces the rest', async () => {
+    expect(await scrubAddress('seed:9f3a/s3/1.5,2')).toBe('seed:9f3a/s3/1.5,2');
+    expect(await scrubAddress('seed:9f3a/s3?token=x')).toBe('seed:9f3a/s3');
+    const path = await scrubAddress('/r/Pauls%20Ring/s3?token=secret');
+    expect(path).toMatch(/^\/r\/~[0-9a-f]{16}\/s3$/);
+    expect(await scrubAddress('Pauls Ring')).toMatch(/^~[0-9a-f]{16}$/);
   });
 });
 
@@ -93,6 +111,17 @@ describe('checkBatch', () => {
     ['NaN number', batch([{ k: 'count', n: 'a', th: 'main', t: 1, v: Number.NaN }])],
   ])('rejects %s', (_name, data) => {
     expect(checkBatch(JSON.parse(JSON.stringify(data) ?? 'null')).ok).toBe(false);
+  });
+  it('rejects more hist and count records than Analytics Engine takes per invocation', () => {
+    const many = Array.from({ length: MAX_ANALYTICS_RECORDS + 1 }, () => ({
+      k: 'count' as const,
+      n: 'c',
+      th: 'main' as const,
+      t: 1,
+      v: 1,
+    }));
+    expect(checkBatch(batch(many)).ok).toBe(false);
+    expect(checkBatch(batch(many.slice(1))).ok).toBe(true);
   });
   it('rejects a report delivery that is not an array of reports', () => {
     expect(checkReports({}).ok).toBe(false);
