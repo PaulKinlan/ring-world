@@ -43,11 +43,16 @@ export { placePlants } from './life/placement/place.ts';
 export { growTree } from './life/shapes/grow.ts';
 export {
   addNetworkToOverview,
+  addPackedNetworkToOverview,
   applyInlandWater,
   createOverviewInlandWater,
+  createOverviewInlandWaterForSpec,
   OVERVIEW_WATER_COVER,
   type OverviewInlandWater,
+  overviewProvinceAt,
+  overviewProvinceCount,
   overviewProvinceOrder,
+  overviewStartColumn,
 } from './overview/inland-water.ts';
 export {
   generateOverview,

@@ -7,7 +7,12 @@ import type {
   RenderPass,
 } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { discoverJobHandlers, ringContext } from '@arcward/worldgen';
+import {
+  discoverJobHandlers,
+  overviewProvinceAt,
+  overviewStartColumn,
+  ringContext,
+} from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -235,6 +240,51 @@ describe('linkWorldgen', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(uploads).toEqual([]);
+  });
+
+  it('orders initial inland-water requests outward from getFocusS()', async () => {
+    const f = fakePool();
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const focusS = small.circumferenceM * 0.62;
+    const link = linkWorldgen({ makePool: () => f.pool, getFocusS: () => focusS });
+    link.onInit?.(init(1));
+    link.onRing?.(small);
+    link.onPasses?.([sky()], small);
+    for (const s of f.sent.slice()) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    const nets = f.sent.filter((s) => s.job.kind === 'genWaterNetwork');
+    const startCol = overviewStartColumn(small, focusS);
+    expect(nets.map((n) => (n.job.kind === 'genWaterNetwork' ? n.job.provinceId : -1))).toEqual(
+      Array.from({ length: INLAND_WATER_IN_FLIGHT }, (_, i) =>
+        overviewProvinceAt(small, startCol, i),
+      ),
+    );
+  });
+
+  it('keeps pumping subsequent provinces when a packed water buffer is malformed', async () => {
+    const f = fakePool();
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onRing?.(bishop);
+    link.onPasses?.([sky()], bishop);
+    for (const s of f.sent.slice()) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    const firstNet = f.sent.find((s) => s.job.kind === 'genWaterNetwork');
+    const beforeCount = f.sent.length;
+    firstNet?.resolve({
+      kind: 'waterNetwork',
+      ringKey: ringKey(bishop),
+      provinceId: 0,
+      data: new ArrayBuffer(8),
+      byteLength: 8,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(f.sent.length).toBe(beforeCount + 1);
+    expect(link.inlandWater.added).toBe(0);
   });
 
   it('does nothing without worldgen ports', () => {
