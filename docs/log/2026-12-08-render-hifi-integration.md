@@ -28,8 +28,10 @@
   - `packages/render/src/vegetation-look/foliage.wgsl`: `shadeFoliage(baseLit, albedo, normal, viewDir, sunDir, sunColor, thickness, shadow) -> vec3<f32>` (`baseLit`, matches `#162`).
   - `packages/render/src/vegetation-look/wind.wgsl`: `windOffset(worldPos, stiffness, phase, wind) -> vec3<f32>` (`vec3(0.0)`, `stiffness = 1.0` rigidly pinned, matches `#162`).
 - **Terrain pass wiring** — `packages/render/src/terrain/pass.ts`:
-  - Composes `terrain.wgsl` (left untouched so `wgsl-compile.browser.test.ts` keeps compiling it standalone) with `OCTAHEDRAL_WGSL`, `ambient-at.wgsl`, `shadow-at.wgsl`, the hooked lighting expression (`shadedAlbedo * hemi * ao + (diffuse + spec) * shadow`), and `fsPrepass`.
+  - Composes `terrain.wgsl` (left untouched so `wgsl-compile.browser.test.ts` keeps compiling it standalone) with `@invariant @builtin(position)` (for cross-pipeline depth-`equal` invariance between `fsPrepass` and `fs`), `OCTAHEDRAL_WGSL`, `ambient-at.wgsl`, `shadow-at.wgsl`, the hooked lighting expression (`shadedAlbedo * hemi * ao + (diffuse + spec) * shadow`), and `fsPrepass`.
   - Exposes `prepassKind = 'opaque'` and `prepass(ctx, pass)`, sharing `#prepareDraws` across `prepass` (150) and lit `encode` (200) keyed by `ctx.frameSeq` (immune to mid-frame aborts), and switches to `depthCompare: 'equal'` with a read-only depth attachment whenever `ctx.prepassRan` is true.
+  - Note: `#152` reserves `@group(1)` for `ShadowResources.for(device)` (`#156`, aligned in PR `#360` `0e58918`) and `@group(2)` for ambient (`#158`); a tiny paired wiring PR will attach those bind groups to `terrain`, `trees`, and `groundcover` `pass.ts` once `#156` and `#158` merge.
+  - Filed `#389` (`found`, `size-S`) to add an exact `onFrameTotal(ms)` callback on `packages/render/src/device/gpu-timer.ts` replacing `GpuTotalTracker`'s ~4% bucket-midpoint estimate.
 - **Tests, workbench & GPU check**:
   - `packages/render/src/frame/hifi-targets.test.ts` (7 pure-Node unit tests)
   - `packages/render/src/frame/hifi.browser.test.ts` (3 WebGPU integration tests, including pixel-identical M1 vs prepass+stubs terrain comparison)
@@ -46,11 +48,29 @@
 - `pnpm --filter @arcward/render exec vitest run --project node src/frame/{camera,interval,view,uniforms,hifi-targets,passes}.test.ts`: `6/6` files, `26/26` tests PASS.
 - `pnpm --filter @arcward/tool-bench exec vitest run src/discover.test.ts`: `1/1` file, `3/3` tests PASS (`render-hifi-integration` discovered).
 
-### GPU checks
-- Queued behind active Mac GPU lock holders (`render-taa`, `render-sky`) for headless Apple Metal 3 browser tests (`hifi.browser.test.ts`, `renderer.browser.test.ts`, `wgsl-compile.browser.test.ts`, `terrain/pass.browser.test.ts`) and `node tools/bench/gpu-checks/render-hifi-integration.ts --headless`.
+### GPU checks (headless Apple Metal 3, uncontended, `0` console/page errors)
+- Browser tests (`2145f23` + `ecd746d` above-ground `selectTiles` preload):
+  - `src/wgsl/wgsl-compile.browser.test.ts`: `1/1` PASS (`52 ms`).
+  - `src/frame/renderer.browser.test.ts`: `6/6` PASS (`164 ms`, `0/9216` seam diff, `0.014 ms` CPU/frame).
+  - `src/frame/hifi.browser.test.ts`: `3/3` PASS (`457 ms`, `0` differing pixels between M1 terrain and `prepass` depth-`equal` + neutral stubs on Apple Metal 3). Note: on Linux SwiftShader CI at `ecd746d`, `1/9216` pixel differed prior to adding `@invariant @builtin(position)` to `buildTerrainShaderWgsl()` (re-verified by CI on the follow-up commit).
+- `node tools/bench/gpu-checks/render-hifi-integration.ts --headless` (`2026-12-08T14:12:44Z`, `ecd746d`, above-ground camera `groundH + 120 m`, `apple metal-3`, `timestamps: true`, `0` errors; note run 1 caught `baseCam.h = 140` underground looking up at tile skirts and was discarded in favor of this run):
+
+| Tier (100% output, terrain+sky only) | Prepass | `gpu.prepass` (p50/p95) | `gpu.terrain` (p50/p95) | `gpu.scene-copy` | `frame.render` CPU | Tiles | Prepass budget |
+| --- | --- | --- | --- | --- | --- | ---: | ---: |
+| laptop (`1920x1080`) | on (`equal`) | `0.542 / 0.893 ms` (`n=30`) | `0.595 / 1.240 ms` (`n=30`) | `0.000 ms`* | `0.457 / 0.637 ms` (`n=120`) | 149 | `0.40 ms` |
+| laptop (`1920x1080`) | off (`greater`) | — | `0.623 / 1.062 ms` (`n=30`) | `0.000 ms`* | `0.499 / 0.795 ms` (`n=120`) | 149 | — |
+| hero (`2560x1440`) | on (`equal`) | `0.959 / 1.020 ms` (`n=30`) | `1.104 / 1.935 ms` (`n=30`) | `0.000 ms`* | `0.596 / 0.810 ms` (`n=120`) | 286 | `0.40 ms` |
+| hero (`2560x1440`) | off (`greater`) | — | `1.017 / 1.564 ms` (`n=30`) | `0.000 ms`* | `0.922 / 1.690 ms` (`n=120`) | 286 | — |
+
+  `*` `SceneCopyPass` uses `encoder.copyTextureToTexture` (blit encoder, outside `beginRenderPass`/`beginComputePass`), which `GpuTimer` does not timestamp today.
+  - Notes: measured at full 100% output resolution (before dynamic `0.75×` internal scaling from `#157`) and on terrain-only front-to-back CDLOD without alpha-tested trees/groundcover overdraw (`#84`/`#85` pending); Apple Metal 3's hardware HSR already avoids shading occluded opaque terrain tiles, so the `equal` GPU savings will be re-measured once trees + ground cover plug into `prepass()`. CPU `frame.render` stayed well under the `3 ms` budget and dropped at hero (`0.922 → 0.596 ms` p50, `1.690 → 0.810 ms` p95).
+  - Target memory:
+    - **laptop (`1920x1080`):** shared `RENDER_TARGETS` = **83.06 MiB** (`normalRoughness=7.91`, `motion=7.91`, `ambient=0.00`, `waterSurface=15.82`, `sceneCopy=15.82`, `reflection=3.96`, `history=31.64`); M1 scene color+depth = `23.73 MiB`; combined = **106.79 MiB**.
+    - **hero (`2560x1440`):** shared `RENDER_TARGETS` = **169.63 MiB** (`normalRoughness=14.06`, `motion=14.06`, `ambient=0.88`, `waterSurface=28.13`, `sceneCopy=28.13`, `reflection=28.13`, `history=56.25`); M1 scene color+depth = `42.19 MiB`; combined = **211.82 MiB**.
+  - Screenshots visually inspected (`hifi-laptop-{lit,depth,normalRoughness,motion,sceneCopy}.png`): solid above-ground terrain stretching smoothly into the curving ring arch with zero holes/cracks, smooth reversed-Z log depth gradient, clean octahedral local normals rotating continuously up the arch, smooth motion gradient under camera yaw+pan against the dark `(2, 2)` sky sentinel, and 1:1 `sceneCopy` matching `lit`.
 
 ## Remaining before marking ready
 
-1. Commit headless Apple Metal 3 browser test + `render-hifi-integration` GPU check results and inspect debug-view screenshots.
-2. Wait for `main-red` (`#387`), `#84` (`render-ground-cover`, PR `#310`), and `#85` (`render-trees`, PR `#344`) to clear/merge on `main`.
-3. Merge `origin/main`, add matching `prepass(...)`, `depthCompare: 'equal'`, and neutral WGSL hook wiring (`ambientAt`, `shadowAt`, `shadeFoliage`, `windOffset`) to `trees/pass.ts` and `groundcover/pass.ts`, and re-run `pnpm check` + GPU check.
+1. Confirm `@invariant @builtin(position)` passes Linux SwiftShader CI (`0/9216` differing pixels) and re-run `hifi.browser.test.ts` on Metal 3 alongside the final `#84`+`#85` wiring check.
+2. Wait for `#84` (`render-ground-cover`, PR `#310`) and `#85` (`render-trees`, PR `#344`) to merge on `main`.
+3. Merge `origin/main`, add matching `prepass(...)`, `depthCompare: 'equal'`, and neutral WGSL hook wiring (`ambientAt`, `shadowAt`, `shadeFoliage`, `windOffset`) to `trees/pass.ts` and `groundcover/pass.ts`, commit the final `docs/log/gpu/` report + captures, and re-run `pnpm check` + Metal 3 GPU check.

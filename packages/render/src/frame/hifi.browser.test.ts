@@ -323,6 +323,7 @@ fn fs() -> @location(0) vec4<f32> {
     const hifi = await makeRun(true);
     let nonBlack = 0;
     let differ = 0;
+    let firstDiff = '';
     for (let i = 0; i < m1.length; i += 4) {
       if ((m1[i] ?? 0) + (m1[i + 1] ?? 0) + (m1[i + 2] ?? 0) > 0) nonBlack++;
       if (
@@ -331,10 +332,14 @@ fn fs() -> @location(0) vec4<f32> {
         m1[i + 2] !== hifi[i + 2] ||
         m1[i + 3] !== hifi[i + 3]
       ) {
+        if (!firstDiff) {
+          const px = i / 4;
+          firstDiff = `px=(${px % 128},${Math.floor(px / 128)}) m1=[${m1[i]},${m1[i + 1]},${m1[i + 2]},${m1[i + 3]}] hifi=[${hifi[i]},${hifi[i + 1]},${hifi[i + 2]},${hifi[i + 3]}]`;
+        }
         differ++;
       }
     }
     expect(nonBlack).toBeGreaterThan(1000);
-    expect(differ).toBe(0);
+    expect(differ, firstDiff).toBe(0);
   });
 });

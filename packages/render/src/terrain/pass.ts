@@ -71,6 +71,8 @@ const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
 const COARSE_MESH_MIN_LEVEL = 3;
 
+const TERRAIN_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
+const TERRAIN_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
 const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
 const TERRAIN_LIT_COLOR_HOOKED = [
   '  let screenUv = in.pos.xy * frame.internalSize.zw;',
@@ -143,12 +145,17 @@ fn fsPrepass(in: VOut) -> PrepassOut {
 }
 `;
 
-/** Composes terrain.wgsl with the shared ambientAt/shadowAt hooks and opaque prepass entry point. */
+/** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt hooks, and opaque prepass. */
 export function buildTerrainShaderWgsl(): string {
+  if (!terrainWgsl.includes(TERRAIN_POS_ANCHOR)) {
+    throw new Error('terrain.wgsl position output anchor not found');
+  }
   if (!terrainWgsl.includes(TERRAIN_LIT_COLOR_ANCHOR)) {
     throw new Error('terrain.wgsl lighting hook anchor not found');
   }
-  const hooked = terrainWgsl.replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
+  const hooked = terrainWgsl
+    .replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT)
+    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
