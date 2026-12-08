@@ -585,20 +585,23 @@ describe('TerrainPass (WebGPU)', () => {
       };
     };
 
-    const cam = { ts0: 0, s: 0, u: 136, h: 150 };
-    view.set({ ...cam, yaw: 0, pitch: -0.14, fovRad: 1.2 }, true);
+    const cam = { ts0: 0, s: 0, u: 136, h: 300 };
+    view.set({ ...cam, yaw: 0, pitch: -0.26, fovRad: 1.2 }, true);
     pass.preloadTile(curvedTile(2, 2, 0));
     pass.preloadTile(curvedTile(2, 3, 0));
     pass.preloadTile(curvedTile(3, 1, 0));
     pass.preloadTile(curvedTile(3, 2, 0));
     pass.preloadTile(curvedTile(3, 3, 0));
 
-    // Probe column x = 64 (u = 136 m) strictly inside the morph === 1.0 zone of level 2
-    // (s >= 900..1024 m, py = 36) and across the level-3 coarse mesh (s > 1024 m, py = 34..35).
+    // Probe column x = 64 strictly inside the morph === 1.0 zone of level 2
+    // (s >= 920..1024 m, py = 37..38) and across the level-3 coarse mesh (s > 1024 m, py = 35..36).
+    // Tolerance 2.0 m accommodates depth32float (NEAR_M = 0.05) subpixel precision at ~1 km while
+    // strictly catching the 40 m odd-texel pop if coarse alignment fails.
     const pPromise = probe.samplePixels([
-      [64, 34],
       [64, 35],
       [64, 36],
+      [64, 37],
+      [64, 38],
     ]);
     r.frame();
     const samples = await pPromise;
@@ -608,7 +611,7 @@ describe('TerrainPass (WebGPU)', () => {
       expect(s.hit).toBe(true);
       if (s.ds >= 900 && s.ds <= 1024) sawFine = true;
       if (s.ds > 1024 && s.ds <= 1536) sawCoarse = true;
-      expect(Math.abs(s.drawnH)).toBeLessThan(0.5);
+      expect(Math.abs(s.drawnH)).toBeLessThan(2.0);
     }
     expect(sawFine).toBe(true);
     expect(sawCoarse).toBe(true);
