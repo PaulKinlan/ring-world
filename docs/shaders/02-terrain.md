@@ -78,4 +78,4 @@ Every visible tile instances the same static vertex/index buffer (`TILE_QUADS = 
 
 - **Prepass & depth-equal shading (`order = 150` / `200`):** Add depth/normalRoughness/motion prepass variant so lit terrain draws with `depthCompare: 'equal'` and reads `ambientAt()` (GTAO) and `shadowAt()` (height-field shadows + CSM).
 - **Hybrid scanned CC0 surface materials (`#150` / `render-surface-materials`):** Blend 2 (laptop) to 4 (hero) height/normal/roughness detail maps per pixel with triplanar steep-slope projection and distance fade.
-- **Camera-priority tile streaming (`#212`):** Replace FIFO queue with view-dot/SSE priority, stale cancellation, and velocity look-ahead prefetch.
+- **View-weighted priority & look-ahead streaming (`#212`):** Extend the existing distance/screen-size priority heap (`stream.ts` + `JobPool`) and out-of-view cancellation with view-dot weighting and high-speed velocity look-ahead prefetch.

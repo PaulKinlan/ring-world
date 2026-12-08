@@ -10,7 +10,7 @@
   - `packages/render/src/sky/overview.ts` — procedural stand-in overview and mipmap builder (`prepareOverviewBand`, `buildAlbedoMipLevels`)
 - **Targets:** writes `scene colour` (`rgba16float`, `loadOp: 'load'`); **no depth attachment** (runs first behind all geometry).
 - **GPU budget:** `1.5 ms` at 1080p integrated GPU (M1) / `0.5 ms` laptop, `0.6 ms` hero (M1.5).
-- **M1 real-GPU baseline (`apple metal-3`, 1920×1080, dpr 1, PR #139):** `2,318.2 fps` (`< 0.43 ms` total frame including tone map), 0 errors across all 5 ring presets (`great`, `tuned`, `orbital`, `small`, `broken`).
+- **M1 real-GPU baseline (`apple metal-3`, 1920×1080, dpr 1, PR #139):** `2,318.2 fps` (`< 0.43 ms` total frame including tone map), 0 errors; 9 full-resolution screenshots visually inspected covering `great`, `orbital`, `tuned`, and `small` (workbench also includes `bishop`).
 
 ## Shader composition
 

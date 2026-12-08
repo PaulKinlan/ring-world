@@ -115,16 +115,16 @@ by `lightSampleAtVec4(l0, l1, l2, sNorm, uNorm)` (`packages/light/src/shader/lig
 | Lane | Meaning |
 | --- | --- |
 | `light[0].x` | Scheme discriminant: `0` = shadow squares, `1` = orbital, `2` = artificial |
-| `light[0].y` | `alpha = max(star.angularRadiusRad, 1e-4)` (rad); `<= 0` means light block unpopulated |
+| `light[0].y` | `alpha = max(star.angularRadiusRad, MIN_ALPHA_RAD)` (`MIN_ALPHA_RAD = 1e-6` rad); `<= 0` means light block unpopulated |
 | `light[0].z` | `halfWidthOverR = (0.5 * widthM) / radiusM` |
-| `light[0].w` | `NIGHT_SKY_FLOOR` (`0.025`) |
+| `light[0].w` | `NIGHT_SKY_FLOOR` (`0.02`) |
 
 ### Scheme-specific rows (`light[1..3]`)
 
 | Scheme (`light[0].x`) | `light[1]` (`x, y, z, w`) | `light[2]` (`x, y, z, w`) | `light[3]` |
 | --- | --- | --- | --- |
-| **0: Shadow squares** (`squares.ts`) | `count`, `plateRadiusM / radiusM`, `0.5 * angularLength`, `slotPhase0` (`fract` in f64) | `2π / count`, `plateRingAngle0` (`[0, 2π)` in f64), `twilightHalf = 2.5 * alpha`, `0` | Reserved (`0`) |
-| **1: Orbital** (`orbital.ts`) | `cos(tiltRad)`, `sin(tiltRad)`, `spinPhaseRad` (`[0, 2π)` in f64), `tiltRad` | `ORBITAL_TWILIGHT_LO`, `ORBITAL_TWILIGHT_HI`, `0`, `0` | Reserved (`0`) |
+| **0: Shadow squares** (`squares.ts`) | `count`, `plateRadiusM / radiusM`, `0.5 * angularLength`, `slotPhase0` (`fract` in f64) | `2π / count`, `plateRingAngle0` (`[0, 2π)` in f64), `twilightHalf = SQUARES_TWILIGHT_FACTOR * alpha` (`2 * alpha`), `0` | Reserved (`0`) |
+| **1: Orbital** (`orbital.ts`) | `cos(tiltRad)`, `sin(tiltRad)`, `spinPhaseRad` (`[0, 2π)` in f64), `tiltRad` | `ORBITAL_TWILIGHT_LO` (`-0.18`), `ORBITAL_TWILIGHT_HI` (`0.35`), `0`, `0` | Reserved (`0`) |
 | **2: Artificial** (`light.ts`, extended in `#35`) | `artKind` (`0` = axis-line, `1` = track-sun), `dayFraction` (`0..1`), `condition` (`0..1`), `0` | Extended by `light-artificial` (`#35`) | Extended by `light-artificial` (`#35`) |
 
 ## 5. Precision rules for ring-scale WGSL (`docs/design/21`)

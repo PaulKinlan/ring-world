@@ -30,11 +30,12 @@ flowchart LR
   Clear["Clear Targets (rgba16float = 0, depth32float = 0)"] --> Sky["100: sky (analytic arch, rim walls, star, plates, air)"]
   Sky --> Terrain["200: terrain (instanced 65x65 CDLOD, depth greater, cw)"]
   Terrain --> Probe["250: depth-probe (on-demand compute, tests & bench)"]
-  Probe --> Atmos["300: atmosphere (flat-slab aerial perspective, #36)"]
-  Atmos --> Debug["900: debug-grid (raycast datum grid, ?flags=debug-grid)"]
+  Probe --> Debug["900: debug-grid (raycast datum grid, ?flags=debug-grid)"]
   Debug --> Tone["ToneMap (Narkowicz ACES + sRGB)"]
-  Tone --> Hooks["PostToneMapHook (3 Hz flash limit)"]
+  Tone --> Hooks["PostToneMapHook seam (planned: 3 Hz flash limit)"]
 ```
+
+*(Wave 4 `300: atmosphere` from `#36` will slot between `200: terrain` and `900: debug-grid` once merged.)*
 
 ### Target M1.5 14-stage frame (`docs/design/34-rendering-pipeline.md`)
 
