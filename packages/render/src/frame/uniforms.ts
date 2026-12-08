@@ -17,6 +17,10 @@ import { deltaAlong, ringFraction } from './view.ts';
 
 type V4 = [number, number, number, number];
 
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
 export interface UniformInputs {
   view: ViewState;
   ring: RingSpec | null;
@@ -155,15 +159,24 @@ export class FrameUniformWriter {
 
   write(i: UniformInputs): Float32Array {
     const v = this.#values;
-    const w = Math.max(1, i.width);
-    const h = Math.max(1, i.height);
-    const ow = Math.max(1, i.outputWidth ?? w);
-    const oh = Math.max(1, i.outputHeight ?? h);
-    const jx = i.jitterX ?? 0;
-    const jy = i.jitterY ?? 0;
+    const w = Math.max(1, finiteOr(i.width, 1));
+    const h = Math.max(1, finiteOr(i.height, 1));
+    const ow = Math.max(1, finiteOr(i.outputWidth, w));
+    const oh = Math.max(1, finiteOr(i.outputHeight, h));
+    const jx = finiteOr(i.jitterX, 0);
+    const jy = finiteOr(i.jitterY, 0);
     const ring = i.ring;
+    const rawExposure = finiteOr(i.exposure, 1);
+    const exposure = rawExposure > 0 ? rawExposure : 1;
+    const camTs0 = finiteOr(i.view.ts0, 0);
+    const camS = finiteOr(i.view.s, 0);
+    const camU = finiteOr(i.view.u, 0);
+    const camH = finiteOr(i.view.h, 0);
+    const yaw = finiteOr(i.view.yaw, 0);
+    const pitch = finiteOr(i.view.pitch, 0);
+    const fovRad = finiteOr(i.view.fovRad, 1.2);
 
-    viewProjection(i.view.yaw, i.view.pitch, i.view.fovRad, w / h, this.unjitteredViewProj);
+    viewProjection(yaw, pitch, fovRad, w / h, this.unjitteredViewProj);
     if (jx !== 0 || jy !== 0) {
       applyJitter(this.unjitteredViewProj, jx, jy, this.viewProj);
     } else {
@@ -178,11 +191,12 @@ export class FrameUniformWriter {
     let jumped = false;
     if (this.#hasPrev && !ringChanged && !i.resetHistory) {
       dx = ring
-        ? deltaAlong(this.#prevTs0, this.#prevS, i.view.ts0, i.view.s, ring.circumferenceM)
-        : (i.view.ts0 - this.#prevTs0) * TILE_BASE_M + (i.view.s - this.#prevS);
-      dy = i.view.u - this.#prevU;
-      dz = i.view.h - this.#prevH;
-      jumped = Math.hypot(dx, dy, dz) > TELEPORT_RESET_M;
+        ? deltaAlong(this.#prevTs0, this.#prevS, camTs0, camS, ring.circumferenceM)
+        : (camTs0 - this.#prevTs0) * TILE_BASE_M + (camS - this.#prevS);
+      dy = camU - this.#prevU;
+      dz = camH - this.#prevH;
+      const dist = Math.hypot(dx, dy, dz);
+      jumped = !Number.isFinite(dist) || dist > TELEPORT_RESET_M;
     }
 
     const reset = !this.#hasPrev || ringChanged || jumped || !!i.resetHistory;
@@ -199,7 +213,7 @@ export class FrameUniformWriter {
         dz,
         this.prevViewProj,
         ring ? Math.max(1000, ring.radiusM) : Number.POSITIVE_INFINITY,
-        i.view.h,
+        camH,
       );
       v.jitter[2] = this.#prevJitterX;
       v.jitter[3] = this.#prevJitterY;
@@ -207,12 +221,12 @@ export class FrameUniformWriter {
     v.jitter[0] = jx;
     v.jitter[1] = jy;
 
-    v.originToCamera[0] = i.toCamera[0] ?? 0;
-    v.originToCamera[1] = i.toCamera[1] ?? 0;
-    v.originToCamera[2] = i.toCamera[2] ?? 0;
+    v.originToCamera[0] = finiteOr(i.toCamera[0], 0);
+    v.originToCamera[1] = finiteOr(i.toCamera[1], 0);
+    v.originToCamera[2] = finiteOr(i.toCamera[2], 0);
     // Height above ground needs the terrain; until render-terrain provides it this is the
     // height above the foundation datum.
-    v.originToCamera[3] = i.view.h;
+    v.originToCamera[3] = camH;
 
     v.viewport[0] = w;
     v.viewport[1] = h;
@@ -232,30 +246,30 @@ export class FrameUniformWriter {
       v.ring[1] = ring.widthM;
       v.ring[2] = ring.rimWallHeightM;
       v.ring[3] = ring.gravityG;
-      const f = ringFraction(i.view.ts0, i.view.s, ring.circumferenceM);
+      const f = ringFraction(camTs0, camS, ring.circumferenceM);
       v.cameraRing[0] = f * 2 * Math.PI;
-      v.cameraRing[1] = i.view.u;
-      v.cameraRing[2] = i.view.h;
+      v.cameraRing[1] = camU;
+      v.cameraRing[2] = camH;
       v.cameraRing[3] = f;
       this.lightFill(ring, i.view, v.sunDir, v.sunColor, this.#light, v.time);
     } else {
-      v.time[0] = i.view.timeS;
+      v.time[0] = finiteOr(i.view.timeS, 0);
     }
-    v.time[2] = i.frameIndex % 16777216; // stays exact in float32
-    v.time[3] = i.exposure;
+    v.time[2] = Math.trunc(finiteOr(i.frameIndex, 0)) % 16777216; // stays exact in float32
+    v.time[3] = exposure;
 
-    v.exposure[0] = i.exposure;
-    v.exposure[1] = reset ? i.exposure : this.#prevExposure;
-    v.exposure[2] = i.exposureCompensationStops ?? 0;
+    v.exposure[0] = exposure;
+    v.exposure[1] = reset ? exposure : this.#prevExposure;
+    v.exposure[2] = finiteOr(i.exposureCompensationStops, 0);
     v.exposure[3] = 0;
 
     v.cloudShadow = i.cloudShadow;
     const wind = i.wind;
     if (wind) {
-      v.wind[0] = wind[0];
-      v.wind[1] = wind[1];
-      v.wind[2] = wind[2];
-      v.wind[3] = wind[3];
+      v.wind[0] = finiteOr(wind[0], 0);
+      v.wind[1] = finiteOr(wind[1], 0);
+      v.wind[2] = finiteOr(wind[2], 0);
+      v.wind[3] = finiteOr(wind[3], 0);
     } else {
       v.wind[0] = 0;
       v.wind[1] = 0;
@@ -263,22 +277,22 @@ export class FrameUniformWriter {
       v.wind[3] = 0;
     }
     const dials = i.artDials ?? ART_DIAL_DEFAULTS;
-    v.artDials[0] = dials[0];
-    v.artDials[1] = dials[1];
-    v.artDials[2] = dials[2];
-    v.artDials[3] = dials[3];
+    v.artDials[0] = finiteOr(dials[0], ART_DIAL_DEFAULTS[0]);
+    v.artDials[1] = finiteOr(dials[1], ART_DIAL_DEFAULTS[1]);
+    v.artDials[2] = finiteOr(dials[2], ART_DIAL_DEFAULTS[2]);
+    v.artDials[3] = finiteOr(dials[3], ART_DIAL_DEFAULTS[3]);
 
     writeFrameUniforms(v, this.data);
 
     this.#prevUnjitteredVP.set(this.unjitteredViewProj);
     this.#prevRing = ring;
-    this.#prevTs0 = i.view.ts0;
-    this.#prevS = i.view.s;
-    this.#prevU = i.view.u;
-    this.#prevH = i.view.h;
+    this.#prevTs0 = camTs0;
+    this.#prevS = camS;
+    this.#prevU = camU;
+    this.#prevH = camH;
     this.#prevJitterX = jx;
     this.#prevJitterY = jy;
-    this.#prevExposure = i.exposure;
+    this.#prevExposure = exposure;
     this.#hasPrev = true;
     return this.data;
   }

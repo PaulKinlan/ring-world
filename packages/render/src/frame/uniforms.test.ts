@@ -6,6 +6,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { CanvasOutput } from './output.ts';
 import { FrameUniformWriter } from './uniforms.ts';
 
 const ring = {
@@ -97,5 +98,72 @@ describe('FrameUniformWriter', () => {
     expect(w.artDials).toBe(initialRef);
     expect([...w.artDials]).toEqual([...ART_DIAL_DEFAULTS]);
     expect([...d1.subarray(O.artDials, O.artDials + 4)]).toEqual([...ART_DIAL_DEFAULTS]);
+  });
+
+  it('sanitizes non-finite UniformInputs and CanvasOutput.resize extents (#724)', () => {
+    const w = new FrameUniformWriter();
+    const bad = w.write({
+      view: {
+        ...emptyViewState(),
+        ts0: Number.NaN,
+        s: Number.POSITIVE_INFINITY,
+        u: Number.NaN,
+        h: Number.NaN,
+        yaw: Number.NaN,
+        pitch: Number.NEGATIVE_INFINITY,
+        fovRad: Number.NaN,
+      },
+      ring,
+      toCamera: Float64Array.of(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN),
+      width: Number.NaN,
+      height: Number.NaN,
+      outputWidth: Number.NaN,
+      outputHeight: Number.NEGATIVE_INFINITY,
+      jitterX: Number.NaN,
+      jitterY: Number.POSITIVE_INFINITY,
+      frameIndex: Number.NaN,
+      exposure: Number.NaN,
+      exposureCompensationStops: Number.NaN,
+      wind: [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN],
+      artDials: [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN],
+    });
+    expect(bad.every((x) => Number.isFinite(x))).toBe(true);
+    expect([...w.artDials]).toEqual([...ART_DIAL_DEFAULTS]);
+
+    // Subsequent valid frame must also stay 100% finite (no poisoned #prev* state).
+    const good = w.write({
+      view: emptyViewState(),
+      ring,
+      toCamera: new Float64Array(3),
+      width: 128,
+      height: 72,
+      frameIndex: 1,
+      exposure: 1,
+    });
+    expect(good.every((x) => Number.isFinite(x))).toBe(true);
+
+    // CanvasOutput.resize sanitizes non-finite and <= 0 extents to >= 1.
+    const g = globalThis as Record<string, unknown>;
+    g.GPUTextureUsage ??= { RENDER_ATTACHMENT: 16, COPY_SRC: 1 };
+    const fakeCanvas = {
+      width: 100,
+      height: 100,
+      getContext: () => ({ configure() {}, getCurrentTexture: () => ({}), unconfigure() {} }),
+    };
+    const out = new CanvasOutput(
+      fakeCanvas as unknown as OffscreenCanvas,
+      {} as GPUDevice,
+      'bgra8unorm',
+      false,
+    );
+    out.resize(0, -10);
+    expect(out.width).toBe(1);
+    expect(out.height).toBe(1);
+    out.resize(Number.NaN, Number.POSITIVE_INFINITY);
+    expect(out.width).toBe(1);
+    expect(out.height).toBe(1);
+    out.resize(320.9, 200.4);
+    expect(out.width).toBe(320);
+    expect(out.height).toBe(200);
   });
 });

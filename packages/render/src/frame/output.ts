@@ -49,8 +49,8 @@ export class CanvasOutput implements Output {
   }
 
   resize(width: number, height: number): void {
-    this.#canvas.width = width;
-    this.#canvas.height = height;
+    this.#canvas.width = sanitizeExtent(width);
+    this.#canvas.height = sanitizeExtent(height);
   }
 
   destroy(): void {
