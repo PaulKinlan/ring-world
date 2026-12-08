@@ -1,6 +1,6 @@
 # 21. Player movement and camera
 
-Status: **proposal for Paul to edit.** Choices M1 to M4 are open.
+Status: **proposal for Paul to edit.** Choices MV1 to MV4 are open.
 
 How the player moves and sees, and how positions stay accurate a billion kilometres
 from anywhere. The numbers here follow from 01 and 04.
@@ -14,7 +14,7 @@ you and them.
 - **First person by default.** Field of view adjustable (default 80 degrees
   horizontal, range 60 to 110). Head bob and camera sway are off by default and can be
   turned on (30).
-- **Third person as a toggle** (M1), useful for building, for gliding (where seeing the
+- **Third person as a toggle** (MV1), useful for building, for gliding (where seeing the
   wing helps judge speed) and for photos. It needs a player model and animation, which
   the first prototype does not have.
 - **Photo mode:** pause, free camera within about 50 m of the player, time-of-day and
@@ -50,8 +50,8 @@ Built in this order. Each item is a separate task.
 | Jump | about 1 m at 1 g | Scales with g |
 | Mantle | | Climb onto ledges up to chest height automatically |
 | Swim | 1 m/s | Surface swimming first; diving later |
-| Glide | 10 to 25 m/s | Glide ratio about 10:1; rides rising air from weather (23). The signature traversal, see M2 |
-| Climb | 0.5 m/s | Free climbing on steep rock, see M3 |
+| Glide | 10 to 25 m/s | Glide ratio about 10:1; rides rising air from weather (23). The signature traversal, see MV2 |
+| Climb | 0.5 m/s | Free climbing on steep rock, see MV3 |
 | Later | | Vehicles, a jet pack, ring transit (13), ships (29) |
 
 The glider is the recommended signature move: ridges, cliffs and thermals let a player
@@ -69,7 +69,7 @@ economy. On a small ring it also lets you watch the ground curl up ahead.
   input snapshot in shared memory (14, T3), and the player's own movement is
   predicted the same way the multiplayer client will predict it (22). So single player
   and multiplayer use one controller.
-- Slopes over about 45 degrees cannot be walked up; they can be climbed if M3 allows.
+- Slopes over about 45 degrees cannot be walked up; they can be climbed if MV3 allows.
 - Arriving by link, by respawn or by travel uses one **safe placement** function: find
   ground near the target that is not under water, not inside a structure or a dug
   hole, and not on a slope too steep to stand on.
@@ -119,21 +119,21 @@ glider yet.
 
 ## Open choices
 
-**M1. Camera.**
+**MV1. Camera.**
 - (a) First person only.
 - (b) **First person by default, third person as a toggle.** *Recommended:* first
   person sells scale, third person helps building, gliding and photos.
 - (c) Third person by default.
 
-**M2. Signature traversal.**
+**MV2. Signature traversal.**
 - (a) **Glider.** *Recommended:* fits the pillars, needs no fuel, works with weather.
 - (b) Jet pack: freer, but makes terrain matter less and needs a fuel system.
 - (c) Climbing: very physical, but slow at ring scale.
 
-**M3. Climbing.**
+**MV3. Climbing.**
 - (a) Mantle only (ledges up to chest height).
 - (b) **Free climbing on rock faces, with a stamina limit in survival.**
   *Recommended:* cliffs and rim walls become routes instead of barriers.
 - (c) Climbing only with a tool found later.
 
-**M4. Fall damage in explore mode.** Recommended: none in explore mode, on in survival.
+**MV4. Fall damage in explore mode.** Recommended: none in explore mode, on in survival.

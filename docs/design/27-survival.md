@@ -24,7 +24,7 @@ drinks per in-game day on a normal ring.
 
 ## Hazards
 
-Weather (23), cold and heat, thin air, falls (21, M4), dangerous creatures (12), water,
+Weather (23), cold and heat, thin air, falls (21, MV4), dangerous creatures (12), water,
 breaches, and failing builders' machinery. Combat stays out of scope (00): dangerous
 creatures are avoided, scared off, or survived, until a decision says otherwise.
 
