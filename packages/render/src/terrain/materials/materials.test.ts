@@ -13,7 +13,9 @@ import {
   computeSnowFactor,
   computeTriplanarFactor,
   computeTriplanarWeights,
+  createSurfaceLibrary,
   evaluateStrataTint,
+  generateRgbaMipChain,
   heightBlendWeights,
   isSurfacesEnabled,
   KTX_SS_NONE,
@@ -394,5 +396,119 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(override.tints[2]).not.toEqual(cachedA.tints[2]);
     // Must not poison the string-keyed cache.
     expect(resolveProvinceSurfaceSet('banded-reach')).toBe(cachedA);
+  });
+
+  it('guards ktx2 shift wrap, mip bounds, non-finite weights, and SurfaceLibrary lifecycle (#691)', async () => {
+    // level >= 32 must clamp to 1x1 rather than wrapping shift mod 32 back to baseWidth.
+    expect(ktx2Bc5MipLayout(1024, 1024, 32)).toMatchObject({ width: 1, height: 1 });
+    expect(ktx2Bc5MipLayout(1024, 1024, 64)).toMatchObject({ width: 1, height: 1 });
+
+    // parseKtx2Bc5Header rejects levelCount exceeding floor(log2(max(w, h))) + 1.
+    const badHeader = new Uint8Array(80 + 24 * 10 + 28);
+    badHeader.set([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const dv = new DataView(badHeader.buffer);
+    dv.setUint32(12, VK_FORMAT_BC5_UNORM_BLOCK, true);
+    dv.setUint32(16, 1, true);
+    dv.setUint32(20, 4, true);
+    dv.setUint32(24, 4, true);
+    dv.setUint32(36, 1, true);
+    dv.setUint32(40, 10, true); // max for 4x4 is 3
+    dv.setUint32(44, KTX_SS_NONE, true);
+    expect(() => parseKtx2Bc5Header(badHeader)).toThrow(/exceeds max mip chain/);
+
+    // generateRgbaMipChain rejects invalid dimensions.
+    expect(() =>
+      generateRgbaMipChain({ width: 0, height: 4, data: new Uint8Array(0) }, false),
+    ).toThrow(RangeError);
+
+    // Non-finite weight/strata inputs stay finite.
+    expect(computeTriplanarWeights(Number.NaN, 0, 1)).toEqual([0, 0, 1]);
+    expect(computeTriplanarFactor(Number.NaN)).toBe(0);
+    const lw = computeLayerWeights({
+      slope: Number.NaN,
+      heightM: Number.NaN,
+      moisture: Number.NaN,
+      materialId: 2,
+      maxLayers: 4,
+    });
+    expect(lw.every((v) => Number.isFinite(v))).toBe(true);
+    const hb = heightBlendWeights([Number.NaN, 1, 0, 0], [Number.NaN, 0.5, 0, 0], Number.NaN);
+    expect(hb.every((v) => Number.isFinite(v))).toBe(true);
+    expect(computeDetailFade(Number.NaN)).toBe(1);
+    expect(computeSnowFactor(Number.NaN, Number.NaN, 2, 900)).toBe(0);
+    expect(evaluateStrataTint(Number.NaN, 0, 10, 0.5, 0.02, [1, 1, 1], [0.5, 0.5, 0.5])).toEqual([
+      1, 1, 1,
+    ]);
+
+    // SurfaceLibrary ignores setQuality() after destroy() and sanitizes NaN maxConcurrency.
+    const origStage = (globalThis as { GPUShaderStage?: { FRAGMENT: number; COMPUTE: number } })
+      .GPUShaderStage;
+    const origBuf = (globalThis as { GPUBufferUsage?: { UNIFORM: number; COPY_DST: number } })
+      .GPUBufferUsage;
+    const origTex = (
+      globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage;
+    (globalThis as { GPUShaderStage?: { FRAGMENT: number; COMPUTE: number } }).GPUShaderStage = {
+      FRAGMENT: 2,
+      COMPUTE: 4,
+    };
+    (globalThis as { GPUBufferUsage?: { UNIFORM: number; COPY_DST: number } }).GPUBufferUsage = {
+      UNIFORM: 1,
+      COPY_DST: 2,
+    };
+    (
+      globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
+    try {
+      let samplerCreates = 0;
+      let bindGroupCreates = 0;
+      let cancelledManifest = false;
+      const mockDevice = {
+        features: new Set<string>(),
+        queue: { writeTexture() {}, writeBuffer() {} },
+        createBindGroupLayout: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createSampler: () => {
+          samplerCreates++;
+          return {};
+        },
+        createBindGroup: () => {
+          bindGroupCreates++;
+          return {};
+        },
+      } as unknown as GPUDevice;
+
+      const lib = createSurfaceLibrary(mockDevice, {
+        quality: 'low',
+        maxConcurrency: Number.NaN,
+        fetchFn: async () =>
+          new Response(
+            new ReadableStream({
+              cancel() {
+                cancelledManifest = true;
+              },
+            }),
+            { status: 500 },
+          ),
+      });
+      const report = await lib.startStreaming();
+      expect(report.failed.length).toBe(SURFACE_COUNT);
+      expect(cancelledManifest).toBe(true);
+      const samplersBefore = samplerCreates;
+      const bgsBefore = bindGroupCreates;
+      lib.destroy();
+      lib.setQuality('high');
+      expect(samplerCreates).toBe(samplersBefore);
+      expect(bindGroupCreates).toBe(bgsBefore);
+    } finally {
+      (globalThis as { GPUShaderStage?: { FRAGMENT: number; COMPUTE: number } }).GPUShaderStage =
+        origStage;
+      (globalThis as { GPUBufferUsage?: { UNIFORM: number; COPY_DST: number } }).GPUBufferUsage =
+        origBuf;
+      (
+        globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+      ).GPUTextureUsage = origTex;
+    }
   });
 });

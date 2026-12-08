@@ -97,4 +97,14 @@ describe('terrain 65x65 grid + skirt mesh', () => {
       expect(coarse[i]).toBeLessThan(mesh.vertexCount);
     }
   });
+
+  it('rejects invalid quads, non-divisor/non-positive step, and Uint16 overflow (#691)', () => {
+    expect(() => buildTerrainGridMesh(0)).toThrow(RangeError);
+    expect(() => buildTerrainGridMesh(Number.NaN)).toThrow(RangeError);
+    expect(() => buildTerrainGridMesh(260)).toThrow(RangeError);
+    expect(() => buildTerrainCoarseIndices(64, 0)).toThrow(RangeError);
+    expect(() => buildTerrainCoarseIndices(64, -2)).toThrow(RangeError);
+    expect(() => buildTerrainCoarseIndices(64, 3)).toThrow(RangeError);
+    expect(() => buildTerrainCoarseIndices(64, Number.NaN)).toThrow(RangeError);
+  });
 });
