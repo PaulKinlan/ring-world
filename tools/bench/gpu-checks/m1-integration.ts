@@ -25,7 +25,7 @@ const gpuCheck: GpuCheckSpec = {
   screenshots: presets.flatMap((c) => [
     {
       name: `${c}-ground`,
-      address: `/r/amber-hollow?class=${c}&t=0.4&look=20,-5`,
+      address: `/r/amber-hollow?class=${c}&t=0.4`,
       settleMs: 4000,
       caption: `${c} preset, standing on the ground in the morning`,
     },

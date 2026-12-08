@@ -20,6 +20,7 @@ import {
 import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { findStartPlace } from './integration/start-view.ts';
 import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
@@ -283,6 +284,9 @@ export function startApp(opts: AppOptions): App {
   });
   const spec = app.spec as RingSpec;
 
+  /** Resolves once sim has been sent its ring (after the start search, #284). */
+  let ringSent: Promise<void> = Promise.resolve();
+
   // (4) snapshots and channels.
   const genCount = opts.genWorkers ?? genWorkerCount(navigator.hardwareConcurrency);
   const wiring = step('channels', () => {
@@ -360,18 +364,25 @@ export function startApp(opts: AppOptions): App {
       simRender.port1,
       simObs,
     ]);
-    const setRing: MainToSim = {
-      v: 1,
-      type: 'setRing',
-      spec,
-      spawn: place.pos,
-      look: place.look,
+    const sendRing = (p: Place) => {
+      if (stopped) return;
+      const setRing: MainToSim = { v: 1, type: 'setRing', spec, spawn: p.pos, look: p.look };
+      // sim's player controller places the eye on the ground when the link has no altitude.
+      if (p.altM !== undefined) setRing.altM = p.altM;
+      sim.send(setRing);
+      if (app.address.t !== undefined) {
+        sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, p.pos, app.address.t) });
+      }
     };
-    // sim's player controller places the eye on the ground when the link has no altitude.
-    if (place.altM !== undefined) setRing.altM = place.altM;
-    sim.send(setRing);
-    if (app.address.t !== undefined) {
-      sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, place.pos, app.address.t) });
+    // A link without a sector starts at an open view along the ring (#284), found in short
+    // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
+    if (app.address.sector === undefined && place.altM === undefined) {
+      ringSent = findStartPlace(spec, place, app.address.look !== undefined).then(sendRing, (e) => {
+        obs.error(e, { kind: 'boot.start-view' });
+        sendRing(place);
+      });
+    } else {
+      sendRing(place);
     }
 
     for (let i = 0; i < genCount; i++) {
@@ -434,12 +445,15 @@ export function startApp(opts: AppOptions): App {
     });
   });
 
-  obs.event('boot.started', {
-    ms: performance.now() - t0,
-    shared: app.shared,
-    genWorkers: genCount,
+  // Started once sim has its ring, so callers (bench paths, tests) act on the real place.
+  void ringSent.then(() => {
+    obs.event('boot.started', {
+      ms: performance.now() - t0,
+      shared: app.shared,
+      genWorkers: genCount,
+    });
+    started.resolve(true);
   });
-  started.resolve(true);
   return app;
 }
 
