@@ -1,0 +1,165 @@
+import { decodeSector } from '@arcward/address';
+import { INPUT_BUTTONS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { heightAt, raycastGround, ringContext } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import { stepWorld } from '../core/sim.ts';
+import { discoverSystems } from '../core/systems.ts';
+import { input } from '../core/test-fixtures.ts';
+import { createWorld, setRing } from '../core/world.ts';
+import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
+import { groundSurveyRangeM, surveyView } from './survey.ts';
+import { system as surveySystem } from './system.ts';
+
+describe('survey pointer — arch geometry & worldgen raycast', () => {
+  it('arch distance matches 01 formula 2 * r * sin(phi / 2) on every ring preset', () => {
+    const anglesDeg = [30, 60, 90, 120, 180] as const;
+    for (const [classId, overrides] of Object.entries(presets)) {
+      const { spec } = ringSpecFromName(`survey-${classId}`, overrides);
+      const pos: RingPos = { ts0: 10, s: 12.5, u: 0, h: 0 };
+
+      for (const deg of anglesDeg) {
+        const phi = (deg * Math.PI) / 180;
+        // Design 01: point at angle phi round the ring appears at elevation phi / 2 above level.
+        const elev = phi / 2;
+        const dir = viewDirection(0, elev);
+        const hit = intersectRingArch(spec, pos, dir);
+        expect(hit, `${classId} at ${deg} deg`).not.toBeNull();
+        const expectedDist = 2 * spec.radiusM * Math.sin(phi / 2);
+        // Relative precision better than 1e-12 even on a 153-million-km great ring.
+        expect(Math.abs((hit?.distanceM ?? 0) - expectedDist) / expectedDist).toBeLessThan(1e-12);
+        expect(Math.abs((hit?.phiRad ?? 0) - phi)).toBeLessThan(1e-9);
+        expect(hit?.uM).toBeCloseTo(0, 6);
+      }
+    }
+  });
+
+  it('reports open sky when aiming sideways past the rim walls', () => {
+    const { spec } = ringSpecFromName('survey-small', presets.small);
+    const ctx = ringContext(spec);
+    const pos: RingPos = { ts0: 5, s: 0, u: 0, h: 2000 };
+    // Aim straight across (+u, yaw = pi/2) at pitch = 30 deg -> exits rim wall into open sky.
+    const res = surveyView(ctx, { pos, yaw: Math.PI / 2, pitch: Math.PI / 6 });
+    expect(res).toEqual({ kind: 'sky' });
+  });
+
+  it('rejects ground hits outside the ring band (+/- widthM/2) when aiming outward near a rim', () => {
+    const { spec } = ringSpecFromName('survey-rim', presets.small);
+    const ctx = ringContext(spec);
+    const halfW = spec.widthM * 0.5;
+    // Stand high near the +W/2 rim and aim outward and slightly downward so the ray exits the
+    // ring band above the terrain, even though extrapolated worldgen heights exist beyond +W/2.
+    const rimGround = heightAt(ctx, 5, 0, halfW - 10);
+    const high = Math.max(rimGround, ctx.maxPossibleHeightM) + 500;
+    const outPlus = surveyView(ctx, {
+      pos: { ts0: 5, s: 0, u: halfW - 10, h: high },
+      yaw: Math.PI / 2,
+      pitch: -0.25,
+    });
+    expect(outPlus).toEqual({ kind: 'sky' });
+
+    // Same near the -W/2 rim aiming toward -u.
+    const outMinus = surveyView(ctx, {
+      pos: { ts0: 5, s: 0, u: -(halfW - 10), h: high },
+      yaw: -Math.PI / 2,
+      pitch: -0.25,
+    });
+    expect(outMinus).toEqual({ kind: 'sky' });
+
+    // Camera outside the band aiming away from the ring also returns sky, never ground.
+    const outside = surveyView(ctx, {
+      pos: { ts0: 5, s: 0, u: halfW + 500, h: 10 },
+      yaw: Math.PI / 2,
+      pitch: -0.5,
+    });
+    expect(outside).toEqual({ kind: 'sky' });
+  });
+
+  it('wraps cleanly across s = 0 when surveying the arch forward and backward', () => {
+    const { spec } = ringSpecFromName('survey-wrap', presets.small);
+    const ctx = ringContext(spec);
+    const lastTs0 = spec.circumferenceM / TILE_BASE_M - 1;
+
+    // Standing cleanly above terrain just before s = 0 looking forward (+s) up at phi = 60 deg.
+    const fwdGround = heightAt(ctx, lastTs0, 60, 0);
+    const fwd = surveyView(ctx, {
+      pos: { ts0: lastTs0, s: 60, u: 0, h: Math.max(0, fwdGround) + 500 },
+      yaw: 0,
+      pitch: Math.PI / 6,
+    });
+    expect(fwd.kind).toBe('arch');
+    expect(fwd.sector).toBeDefined();
+    expect(decodeSector(fwd.sector ?? '')).not.toBeNull();
+    expect(fwd.material).toBeTypeOf('number');
+    expect(fwd.distanceM).toBeCloseTo(spec.radiusM, -4); // 2 * R * sin(30 deg) = R
+
+    // Standing cleanly above terrain just after s = 0 looking backward (-s) up at phi = 60 deg.
+    const backGround = heightAt(ctx, 0, 4, 0);
+    const back = surveyView(ctx, {
+      pos: { ts0: 0, s: 4, u: 0, h: Math.max(0, backGround) + 500 },
+      yaw: Math.PI,
+      pitch: Math.PI / 6,
+    });
+    expect(back.kind).toBe('arch');
+    expect(decodeSector(back.sector ?? '')).not.toBeNull();
+    expect(back.distanceM).toBeCloseTo(spec.radiusM, -4);
+  });
+
+  it('ground hits match worldgen raycastGround distance, material and sector', () => {
+    const { spec } = ringSpecFromName('amber-hollow', presets.great);
+    const ctx = ringContext(spec);
+    const groundH = heightAt(ctx, 100, 16, 0);
+    const view = {
+      pos: { ts0: 100, s: 16, u: 0, h: groundH + 50 },
+      yaw: 0.3,
+      pitch: -0.6,
+    };
+
+    const dir = viewDirection(view.yaw, view.pitch);
+    const expected = raycastGround(ctx, view.pos, dir, groundSurveyRangeM(spec));
+    expect(expected.hit).toBe(true);
+
+    const res = surveyView(ctx, view);
+    expect(res.kind).toBe('ground');
+    expect(res.distanceM).toBeCloseTo(expected.distM, 9);
+    expect(res.material).toBe(expected.material);
+    expect(res.sector).toBe(
+      sectorNameAt(spec, expected.pos.ts0 * TILE_BASE_M + expected.pos.s, expected.pos.u),
+    );
+    expect(decodeSector(res.sector ?? '')).not.toBeNull();
+  });
+
+  it('is auto-discovered by discoverSystems and emits a survey message on rising edge', () => {
+    const names = discoverSystems().map((s) => s.name);
+    expect(names).toContain('survey');
+    expect(names.indexOf('player')).toBeLessThan(names.indexOf('survey'));
+
+    const { spec } = ringSpecFromName('survey-sys', presets.orbital);
+    const ctx = ringContext(spec);
+    const w = createWorld(['fly']);
+    // Aim up at the overhead arch (phi = 90 deg -> pitch = 45 deg), well above local terrain.
+    const h0 = Math.max(0, heightAt(ctx, 10, 0, 0)) + 500;
+    setRing(w, spec, { ts0: 10, s: 0, u: 0, h: h0 }, [0, Math.PI / 4]);
+    const consumed = { x: 0, y: 0 };
+
+    // First tick primes input without firing.
+    stepWorld(w, [surveySystem], input(), consumed);
+    expect(w.outbox).toHaveLength(0);
+
+    // Rising edge of survey button emits one survey message.
+    stepWorld(w, [surveySystem], input({ buttons: INPUT_BUTTONS.survey }), consumed);
+    expect(w.outbox).toHaveLength(1);
+    const msg = w.outbox[0];
+    expect(msg?.type).toBe('survey');
+    if (msg?.type === 'survey') {
+      expect(msg.kind).toBe('arch');
+      expect(msg.distanceM).toBeCloseTo(spec.radiusM * Math.SQRT2, -2);
+      expect(decodeSector(msg.sector ?? '')).not.toBeNull();
+    }
+
+    // Holding survey button on subsequent tick does NOT emit again.
+    w.outbox.length = 0;
+    stepWorld(w, [surveySystem], input({ buttons: INPUT_BUTTONS.survey }), consumed);
+    expect(w.outbox).toHaveLength(0);
+  });
+});
