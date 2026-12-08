@@ -165,13 +165,17 @@ describe('startApp', () => {
     const e = env();
     let reloads = 0;
     try {
+      // Reset the shared-origin telemetry cookie right before boot so sibling specs that call
+      // `setTelemetry(false)` in `beforeEach` cannot mask the initial ?telemetry=off change (#632).
+      setTelemetry(true);
       const a = boot(e, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
-      expect(await a.started).toBe(true);
       expect(reloads).toBe(1);
       expect(document.cookie).toContain('arcward_telemetry=off');
+      expect(await a.started).toBe(true);
       expect(e.urls[0]).toBe('/r/amber-hollow');
       a.stop();
       // Already stored: no second reload.
+      setTelemetry(false);
       const e2 = env();
       boot(e2, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
       expect(reloads).toBe(1);
