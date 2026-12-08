@@ -1,0 +1,347 @@
+// Screen-space reflections + octahedral sky-and-arch probe pass at PASS_ORDER.reflections = 275
+// (after sceneCopy at 270 and before water at 280; docs/tasks/render-reflections.md).
+// All compute stages (dirty-checked probe bake + roughness pre-filter, reversed-Z Hi-Z init/down,
+// water SSR, 3x3-clamped temporal resolve, and optional hero wet-opaque SSR) share a single
+// `GPUComputePassEncoder` to stay lean on tile-based GPUs (Apple Metal 3).
+import type { Quality, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
+import {
+  PASS_ORDER_REFLECTIONS,
+  REFLECTION_FORMAT,
+  type ReflectionFrameContext,
+} from './contract-mirror.ts';
+import { DEFAULT_ARCH_BRIGHTNESS, type ProbeLightState, ReflectionProbe } from './probe.ts';
+import reflectionAtWgsl from './reflection-at.wgsl?raw';
+import {
+  DEFAULT_MAX_TRACE_DIST_M,
+  DEFAULT_TEMPORAL_ALPHA,
+  SsrEngine,
+  type SsrPrepareOptions,
+} from './ssr.ts';
+
+/** Feature flag gating this pass until M1.5 enables it in the default pipeline. */
+export const flag = 'render-reflections';
+
+/** WGSL include providing `reflectionAt(uv, reflectDir, roughness)` for the water pass at 280. */
+export const REFLECTION_AT_WGSL = reflectionAtWgsl;
+
+export interface ReflectionsTuning {
+  waterRoughness: number;
+  maxTraceDistM: number;
+  probeOnly: boolean;
+  temporalAlpha: number;
+  enableWetOpaque: boolean;
+}
+
+export interface StandaloneReflectionsOptions {
+  readonly encoder: GPUCommandEncoder;
+  readonly frameUniforms: GPUBuffer;
+  readonly sceneCopyView: GPUTextureView;
+  readonly depthView: GPUTextureView;
+  readonly waterSurfaceView: GPUTextureView;
+  readonly waterDepthView?: GPUTextureView | null;
+  readonly normalRoughnessView?: GPUTextureView | null;
+  readonly motionView?: GPUTextureView | null;
+  readonly colorViewForWetAdd?: GPUTextureView | null;
+  readonly colorFormat?: GPUTextureFormat;
+  readonly copyToReflectionTexture?: GPUTexture | null;
+  readonly sceneWidth: number;
+  readonly sceneHeight: number;
+  readonly quality: Quality;
+  readonly camUM: number;
+  readonly camHM: number;
+  readonly waterHeightCamRelM: number;
+  readonly sunDir: readonly [number, number, number];
+  readonly skyLight: number;
+  readonly warmth: number;
+  readonly archBrightness?: number;
+  readonly frameIndex: number;
+  readonly resetHistory?: boolean;
+}
+
+const DEFAULT_SUN: readonly [number, number, number] = [0.7, 0.2, 0.685565];
+
+export class ReflectionsPass implements RenderPass {
+  readonly name = 'reflections';
+  readonly order = PASS_ORDER_REFLECTIONS;
+
+  #probe: ReflectionProbe | null = null;
+  #ssr: SsrEngine | null = null;
+  #ring: RingSpec | null = null;
+  #frameCounter = 0;
+  readonly #computePassDesc: GPUComputePassDescriptor = { label: 'reflections.compute' };
+  readonly #tuning: ReflectionsTuning = {
+    waterRoughness: 0.02,
+    maxTraceDistM: DEFAULT_MAX_TRACE_DIST_M,
+    probeOnly: false,
+    temporalAlpha: DEFAULT_TEMPORAL_ALPHA,
+    enableWetOpaque: true,
+  };
+  readonly #probeLight: {
+    ring: RingSpec;
+    sunDir: readonly [number, number, number];
+    sunColor: readonly [number, number, number];
+    skyLight: number;
+    warmth: number;
+    archBrightness: number;
+  } = {
+    ring: undefined as unknown as RingSpec,
+    sunDir: DEFAULT_SUN,
+    sunColor: [1, 1, 1],
+    skyLight: 1,
+    warmth: 0.25,
+    archBrightness: DEFAULT_ARCH_BRIGHTNESS,
+  };
+  readonly #ssrOpts: {
+    frameUniforms: GPUBuffer;
+    sceneCopyView: GPUTextureView;
+    depthView: GPUTextureView;
+    waterSurfaceView: GPUTextureView;
+    waterDepthView: GPUTextureView | null;
+    normalRoughnessView: GPUTextureView | null;
+    motionView: GPUTextureView | null;
+    probeView: GPUTextureView;
+    probeSampler: GPUSampler;
+    sceneWidth: number;
+    sceneHeight: number;
+    quality: Quality;
+    waterHeightCamRelM: number;
+    ringRadiusM: number;
+    waterRoughness: number;
+    maxTraceDistM: number;
+    probeOnly: boolean;
+    temporalAlpha: number;
+    resetHistory: boolean;
+    frameIndex: number;
+    enableWetOpaque: boolean;
+  } = {
+    frameUniforms: undefined as unknown as GPUBuffer,
+    sceneCopyView: undefined as unknown as GPUTextureView,
+    depthView: undefined as unknown as GPUTextureView,
+    waterSurfaceView: undefined as unknown as GPUTextureView,
+    waterDepthView: null,
+    normalRoughnessView: null,
+    motionView: null,
+    probeView: undefined as unknown as GPUTextureView,
+    probeSampler: undefined as unknown as GPUSampler,
+    sceneWidth: 1,
+    sceneHeight: 1,
+    quality: 'high',
+    waterHeightCamRelM: -2,
+    ringRadiusM: 1e8,
+    waterRoughness: 0.02,
+    maxTraceDistM: DEFAULT_MAX_TRACE_DIST_M,
+    probeOnly: false,
+    temporalAlpha: DEFAULT_TEMPORAL_ALPHA,
+    resetHistory: false,
+    frameIndex: 0,
+    enableWetOpaque: true,
+  };
+  readonly #copySrc: GPUTexelCopyTextureInfo = { texture: undefined as unknown as GPUTexture };
+  readonly #copyDst: GPUTexelCopyTextureInfo = { texture: undefined as unknown as GPUTexture };
+  readonly #copySize: GPUExtent3DDict = { width: 1, height: 1 };
+  readonly #standaloneOpts: {
+    encoder: GPUCommandEncoder;
+    frameUniforms: GPUBuffer;
+    sceneCopyView: GPUTextureView;
+    depthView: GPUTextureView;
+    waterSurfaceView: GPUTextureView;
+    waterDepthView: GPUTextureView | null;
+    normalRoughnessView: GPUTextureView | null;
+    motionView: GPUTextureView | null;
+    colorViewForWetAdd: GPUTextureView | null;
+    colorFormat: GPUTextureFormat;
+    copyToReflectionTexture: GPUTexture | null;
+    sceneWidth: number;
+    sceneHeight: number;
+    quality: Quality;
+    camUM: number;
+    camHM: number;
+    waterHeightCamRelM: number;
+    sunDir: readonly [number, number, number];
+    skyLight: number;
+    warmth: number;
+    archBrightness: number;
+    frameIndex: number;
+    resetHistory: boolean;
+  } = {
+    encoder: undefined as unknown as GPUCommandEncoder,
+    frameUniforms: undefined as unknown as GPUBuffer,
+    sceneCopyView: undefined as unknown as GPUTextureView,
+    depthView: undefined as unknown as GPUTextureView,
+    waterSurfaceView: undefined as unknown as GPUTextureView,
+    waterDepthView: null,
+    normalRoughnessView: null,
+    motionView: null,
+    colorViewForWetAdd: null,
+    colorFormat: REFLECTION_FORMAT,
+    copyToReflectionTexture: null,
+    sceneWidth: 1,
+    sceneHeight: 1,
+    quality: 'high',
+    camUM: 0,
+    camHM: 2,
+    waterHeightCamRelM: -2,
+    sunDir: DEFAULT_SUN,
+    skyLight: 1,
+    warmth: 0.25,
+    archBrightness: DEFAULT_ARCH_BRIGHTNESS,
+    frameIndex: 0,
+    resetHistory: false,
+  };
+
+  get probeView(): GPUTextureView | null {
+    return this.#probe?.view ?? null;
+  }
+
+  get probeSampler(): GPUSampler | null {
+    return this.#probe?.sampler ?? null;
+  }
+
+  get probeRebuildCount(): number {
+    return this.#probe?.rebuildCount ?? 0;
+  }
+
+  get reflectionTexture(): GPUTexture | null {
+    return this.#ssr?.reflectionTexture ?? null;
+  }
+
+  get reflectionView(): GPUTextureView | null {
+    return this.#ssr?.reflectionView ?? null;
+  }
+
+  get wetOpaqueView(): GPUTextureView | null {
+    return this.#ssr?.wetOpaqueView ?? null;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    this.#probe = new ReflectionProbe(device);
+    this.#ssr = new SsrEngine(device);
+    this.setRing(ring);
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+    this.#probe?.markDirty();
+    this.#ssr?.resetHistory();
+  }
+
+  setTuning(patch: Partial<ReflectionsTuning>): void {
+    Object.assign(this.#tuning, patch);
+  }
+
+  markProbeDirty(): void {
+    this.#probe?.markDirty();
+  }
+
+  resetHistory(): void {
+    this.#ssr?.resetHistory();
+  }
+
+  encode(ctx: ReflectionFrameContext): void {
+    const targets = ctx.targets;
+    const sceneCopy = targets?.views.sceneCopy;
+    const waterSurface = targets?.views.waterSurface;
+    if (!sceneCopy || !waterSurface) return;
+    const o = this.#standaloneOpts;
+    o.encoder = ctx.encoder;
+    o.frameUniforms = ctx.frameUniforms;
+    o.sceneCopyView = sceneCopy;
+    o.depthView = ctx.depthView;
+    o.waterSurfaceView = waterSurface;
+    o.waterDepthView = targets.waterDepth ?? null;
+    o.normalRoughnessView = targets.views.normalRoughness ?? null;
+    o.motionView = targets.views.motion ?? null;
+    o.colorViewForWetAdd = ctx.colorView;
+    o.colorFormat = REFLECTION_FORMAT;
+    o.copyToReflectionTexture = targets.reflectionTexture ?? null;
+    o.sceneWidth = targets.internalWidth;
+    o.sceneHeight = targets.internalHeight;
+    o.quality = ctx.quality;
+    o.camUM = ctx.origin.u;
+    o.camHM = ctx.origin.h;
+    o.waterHeightCamRelM = ctx.waterHeightCamRelM ?? -ctx.origin.h;
+    o.sunDir = ctx.sunDir ?? DEFAULT_SUN;
+    o.skyLight = ctx.skyLight ?? 1.0;
+    o.warmth = ctx.warmth ?? 0.25;
+    o.archBrightness = ctx.archBrightness ?? DEFAULT_ARCH_BRIGHTNESS;
+    o.frameIndex = this.#frameCounter;
+    o.resetHistory = ctx.resetHistory ?? false;
+    this.encodeReflections(o);
+  }
+
+  /** Zero-allocation reflection pipeline entry point shared with the workbench and tests. */
+  encodeReflections(opts: StandaloneReflectionsOptions): void {
+    const probe = this.#probe;
+    const ssr = this.#ssr;
+    const ring = this.#ring;
+    if (!probe || !ssr || !ring) return;
+
+    const pl = this.#probeLight;
+    pl.ring = ring;
+    pl.sunDir = opts.sunDir;
+    pl.sunColor = ring.star.colorRGB;
+    pl.skyLight = opts.skyLight;
+    pl.warmth = opts.warmth;
+    pl.archBrightness = opts.archBrightness ?? DEFAULT_ARCH_BRIGHTNESS;
+    probe.prepare(pl as ProbeLightState, opts.camUM, opts.camHM);
+
+    const so = this.#ssrOpts;
+    so.frameUniforms = opts.frameUniforms;
+    so.sceneCopyView = opts.sceneCopyView;
+    so.depthView = opts.depthView;
+    so.waterSurfaceView = opts.waterSurfaceView;
+    so.waterDepthView = opts.waterDepthView ?? null;
+    so.normalRoughnessView = opts.normalRoughnessView ?? null;
+    so.motionView = opts.motionView ?? null;
+    so.probeView = probe.view;
+    so.probeSampler = probe.sampler;
+    so.sceneWidth = opts.sceneWidth;
+    so.sceneHeight = opts.sceneHeight;
+    so.quality = opts.quality;
+    so.waterHeightCamRelM = opts.waterHeightCamRelM;
+    so.ringRadiusM = ring.radiusM;
+    so.waterRoughness = this.#tuning.waterRoughness;
+    so.maxTraceDistM = this.#tuning.maxTraceDistM;
+    so.probeOnly = this.#tuning.probeOnly;
+    so.temporalAlpha = this.#tuning.temporalAlpha;
+    so.resetHistory = opts.resetHistory ?? false;
+    so.frameIndex = opts.frameIndex;
+    so.enableWetOpaque = this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null;
+    ssr.prepare(so as SsrPrepareOptions);
+
+    const pass = opts.encoder.beginComputePass(this.#computePassDesc);
+    probe.encodeIntoPass(pass);
+    ssr.encodeIntoPass(pass);
+    pass.end();
+
+    const srcTex = ssr.reflectionTexture;
+    const dstTex = opts.copyToReflectionTexture;
+    if (srcTex && dstTex) {
+      this.#copySrc.texture = srcTex;
+      this.#copyDst.texture = dstTex;
+      this.#copySize.width = Math.min(srcTex.width, dstTex.width);
+      this.#copySize.height = Math.min(srcTex.height, dstTex.height);
+      opts.encoder.copyTextureToTexture(this.#copySrc, this.#copyDst, this.#copySize);
+    }
+
+    if (opts.colorViewForWetAdd) {
+      ssr.encodeWetComposite(opts.encoder, opts.colorViewForWetAdd, opts.colorFormat);
+    }
+    this.#frameCounter++;
+  }
+
+  destroy(): void {
+    this.#probe?.destroy();
+    this.#ssr?.destroy();
+    this.#probe = null;
+    this.#ssr = null;
+  }
+}
+
+export function createReflectionsPass(): ReflectionsPass {
+  return new ReflectionsPass();
+}
+
+const factory: RenderPassFactory = createReflectionsPass;
+export default factory;
