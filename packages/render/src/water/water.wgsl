@@ -45,6 +45,8 @@ struct WaterTileInstance {
 @group(0) @binding(6) var reflectionTex: texture_2d<f32>;
 @group(0) @binding(7) var reflectionProbe: texture_2d<f32>;
 @group(0) @binding(8) var reflectionSampler: sampler;
+@group(0) @binding(9) var rippleTex: texture_2d<f32>;
+@group(0) @binding(10) var rippleSampler: sampler;
 
 // Periodic detail domain matching tile.detailOrigin wrap (64 * TILE_BASE_M = 4096 m, #792).
 const WATER_INV_DETAIL_PERIOD: f32 = 1.0 / 4096.0;
@@ -104,57 +106,20 @@ fn waveKindScaleW(kindId: u32) -> f32 {
   return 0.0;
 }
 
-fn hash4iW(i0: vec2<i32>, i1: vec2<i32>) -> vec4<f32> {
-  let x4 = vec4<u32>(u32(i0.x), u32(i1.x), u32(i0.x), u32(i1.x));
-  let y4 = vec4<u32>(u32(i0.y), u32(i0.y), u32(i1.y), u32(i1.y));
-  var n = x4 * 374761393u + y4 * 668265263u;
-  n = (n ^ (n >> vec4<u32>(13u))) * 1274126177u;
-  n = n ^ (n >> vec4<u32>(16u));
-  return vec4<f32>(n & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
+// Two-octave capillary ripple gradient sampled from precomputed seamless periodic texture
+// (`rippleTex`, 64-cell period) with rotated 3-4-5 second octave for >2 km non-repeating detail.
+fn rippleFieldGradMip(p: vec2<f32>, mip: f32) -> vec3<f32> {
+  let t0 = textureSampleLevel(rippleTex, rippleSampler, p * (1.0 / 128.0), mip);
+  let rot = vec2<f32>(p.x - 0.75 * p.y, 0.75 * p.x + p.y) + vec2<f32>(17.3, -9.1);
+  let t1 = textureSampleLevel(rippleTex, rippleSampler, rot * (1.0 / 64.0), mip);
+  let g0 = (t0.gb * 255.0 - 128.0) * (1.0 / 63.0);
+  let g1 = (t1.gb * 255.0 - 128.0) * (1.0 / 63.0);
+  let gr1 = vec2<f32>(g1.x + 0.75 * g1.y, -0.75 * g1.x + g1.y);
+  return vec3<f32>(t0.r * 0.6 + t1.r * 0.4, g0 * 0.325 + gr1 * 0.35);
 }
 
-// Periodic scalar quintic value noise in [0, 1] wrapped cleanly on `periodMask` (power-of-two - 1).
-fn periodicNoiseW(p: vec2<f32>, periodMask: i32) -> f32 {
-  let fl = floor(p);
-  let f = p - fl;
-  let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
-  let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
-  let h = hash4iW(i0, i1);
-  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
-}
-
-// Smooth periodic value noise returning (value in [0, 1], d/dx, d/dy) wrapped cleanly on `periodMask`.
-fn periodicNoiseGradW(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
-  let fl = floor(p);
-  let f = p - fl;
-  let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
-  let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
-  let h = hash4iW(i0, i1);
-  let f2 = f * f;
-  let fm1 = f - 1.0;
-  let u = f2 * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let du = 30.0 * f2 * fm1 * fm1;
-  let k1 = h.y - h.x;
-  let k2 = h.z - h.x;
-  let k3 = h.x - h.y - h.z + h.w;
-  return vec3<f32>(
-    h.x + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
-    (k1 + k3 * u.y) * du.x,
-    (k2 + k3 * u.x) * du.y,
-  );
-}
-
-// Two-octave 4096 m-periodic capillary ripple gradient at metre coordinate `p` (#792).
-// Octave 0: 0.5 cyc/m -> period 2048 cells (mask 2047).
-// Octave 1: 3-4-5 rotated lattice (1.0, -0.75; 0.75, 1.0) = 1.25 cyc/m; shifting p by 4096 m
-// shifts rot by integer multiples of 1024 cells (4096 and +-3072) -> exact wrap on mask 1023.
 fn rippleFieldGrad(p: vec2<f32>) -> vec3<f32> {
-  let n0 = periodicNoiseGradW(p * 0.5, 2047);
-  let rot = vec2<f32>(p.x - 0.75 * p.y, 0.75 * p.x + p.y);
-  let n1 = periodicNoiseGradW(rot + vec2<f32>(17.3, -9.1), 1023);
-  let g1 = vec2<f32>(n1.y + 0.75 * n1.z, -0.75 * n1.y + n1.z);
-  return vec3<f32>(n0.x * 0.6 + n1.x * 0.4, n0.yz * (0.5 * 0.65) + g1 * 0.35);
+  return rippleFieldGradMip(p, 0.0);
 }
 
 @vertex
@@ -167,71 +132,81 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let sb = textureLoad(surfaceBedTex, vec2<i32>(gx, gy), layer, 0);
   let metaSample = textureLoad(waterMetaTex, vec2<i32>(gx, gy), layer, 0);
 
-  let normPos = vec2<f32>(f32(gx), f32(gy)) * (1.0 / 64.0);
-  let edgeM = tile.originEdgeLayer.z;
-  let worldCoord = tile.detailOrigin.xy + normPos * edgeM;
-
   let surfaceM = sb.x;
   let bedM = sb.y;
   let depthM = surfaceM - bedM;
-  let flow = sb.zw;
   let cov = metaSample.r;
-  let kindId = u32(round(metaSample.g * 255.0));
-  let kindScale = waveKindScaleW(kindId);
+  // Collapse completely dry non-apron vertices immediately before Gerstner/cylinder math.
+  if (cov <= 0.0 && depthM < -12.0) {
+    var dryOut: VOut;
+    dryOut.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+    return dryOut;
+  }
 
-  let isHero = water.tuning.z > 0.5;
-  let waveCount = select(2, 5, isHero);
-  let shoreDamp = smoothstep(0.0, 3.2, max(depthM, 0.0)) * cov;
-  let ampScale = water.scatterAndWave.w * water.foamAndWind.w * kindScale * shoreDamp;
-  let g = max(0.5, frame.ring.w * 9.80665);
-  let timeS = water.emissiveAndTime.w;
+  let normPos = vec2<f32>(f32(gx), f32(gy)) * (1.0 / 64.0);
+  let edgeM = tile.originEdgeLayer.z;
+  let worldCoord = tile.detailOrigin.xy + normPos * edgeM;
+  let flow = sb.zw;
+  let kindId = u32(round(metaSample.g * 255.0));
 
   let baseDs = (tile.originEdgeLayer.x + normPos.x * edgeM) - frame.originToCamera.x;
   let baseDu = (tile.originEdgeLayer.y + normPos.y * edgeM) - frame.originToCamera.y;
   let vsDistSq = baseDs * baseDs + baseDu * baseDu;
 
   var disp = vec3<f32>(0.0);
-  var tS = vec3<f32>(1.0, 0.0, 0.0);
-  var bU = vec3<f32>(0.0, 1.0, 0.0);
+  var waveN = vec3<f32>(0.0, 0.0, 1.0);
   var crest: f32 = 0.0;
-  let invN = 1.0 / f32(waveCount);
-  let waveDistFade = 1.0 - smoothstep(110.0, 260.0, sqrt(vsDistSq));
-  let vertexStepM = max(1.0, tile.detailOrigin.w);
-  let effAmpScale = ampScale * waveDistFade;
-  if (effAmpScale > 1e-4 && vsDistSq < 67600.0) {
-    let activeWaves = select(waveCount, 2, vsDistSq > 57600.0);
-    let fracCoord = fract(worldCoord * WATER_INV_DETAIL_PERIOD);
-    for (var i = 0; i < activeWaves; i++) {
-      let w = GERSTNER_WAVES[i];
-      // Attenuate wavelengths below 2x vertex spacing to eliminate Nyquist moire on coarse LOD tiles (#792).
-      let nyquist = 1.0 - smoothstep(w.wavelengthM * 0.25, w.wavelengthM * 0.50, vertexStepM);
-      let a = w.amplitudeM * effAmpScale * nyquist;
-      if (a <= 1e-5) {
-        continue;
+  if (vsDistSq < 67600.0) {
+    let kindScale = waveKindScaleW(kindId);
+    let shoreDamp = smoothstep(0.0, 3.2, max(depthM, 0.0)) * cov;
+    let ampScale = water.scatterAndWave.w * water.foamAndWind.w * kindScale * shoreDamp;
+    if (ampScale > 1e-4) {
+      let waveDistFade = 1.0 - smoothstep(110.0, 260.0, sqrt(vsDistSq));
+      let effAmpScale = ampScale * waveDistFade;
+      if (effAmpScale > 1e-4) {
+        let isHero = water.tuning.z > 0.5;
+        let waveCount = select(2, 5, isHero);
+        let activeWaves = select(waveCount, 2, vsDistSq > 57600.0);
+        let invN = 1.0 / f32(waveCount);
+        let g = max(0.5, frame.ring.w * 9.80665);
+        let timeS = water.emissiveAndTime.w;
+        let vertexStepM = max(1.0, tile.detailOrigin.w);
+        let fracCoord = fract(worldCoord * WATER_INV_DETAIL_PERIOD);
+        var tS = vec3<f32>(1.0, 0.0, 0.0);
+        var bU = vec3<f32>(0.0, 1.0, 0.0);
+        for (var i = 0; i < activeWaves; i++) {
+          let w = GERSTNER_WAVES[i];
+          // Attenuate wavelengths below 2x vertex spacing to eliminate Nyquist moire on coarse LOD tiles (#792).
+          let nyquist = 1.0 - smoothstep(w.wavelengthM * 0.25, w.wavelengthM * 0.50, vertexStepM);
+          let a = w.amplitudeM * effAmpScale * nyquist;
+          if (a <= 1e-5) {
+            continue;
+          }
+          let k = WATER_TAU / w.wavelengthM;
+          let omega = sqrt(g * k) * w.speedScale;
+          let q = min(w.steepness, 0.7 / max(1e-4, k * a * f32(waveCount)));
+          let ph = fract(dot(w.harmonics, fracCoord)) * WATER_TAU - omega * timeS;
+          let cp = cos(ph);
+          let sp = sin(ph);
+          let qa = q * a;
+          let wa = k * a;
+          disp.x += w.dir.x * qa * cp;
+          disp.y += w.dir.y * qa * cp;
+          disp.z += a * sp;
+          tS.x -= w.dir.x * w.dir.x * q * wa * sp;
+          tS.y -= w.dir.x * w.dir.y * q * wa * sp;
+          tS.z += w.dir.x * wa * cp;
+          bU.x -= w.dir.x * w.dir.y * q * wa * sp;
+          bU.y -= w.dir.y * w.dir.y * q * wa * sp;
+          bU.z += w.dir.y * wa * cp;
+          crest += max(0.0, sp) * invN * clamp(effAmpScale * nyquist * 1.6, 0.0, 1.0);
+        }
+        // Prevent steep nearshore Gerstner wave troughs from clipping the bed.
+        disp.z = max(disp.z, -max(0.0, depthM - 0.18));
+        waveN = normalize(cross(tS, bU));
       }
-      let k = WATER_TAU / w.wavelengthM;
-      let omega = sqrt(g * k) * w.speedScale;
-      let q = min(w.steepness, 0.7 / max(1e-4, k * a * f32(waveCount)));
-      let ph = fract(dot(w.harmonics, fracCoord)) * WATER_TAU - omega * timeS;
-      let cp = cos(ph);
-      let sp = sin(ph);
-      let qa = q * a;
-      let wa = k * a;
-      disp.x += w.dir.x * qa * cp;
-      disp.y += w.dir.y * qa * cp;
-      disp.z += a * sp;
-      tS.x -= w.dir.x * w.dir.x * q * wa * sp;
-      tS.y -= w.dir.x * w.dir.y * q * wa * sp;
-      tS.z += w.dir.x * wa * cp;
-      bU.x -= w.dir.x * w.dir.y * q * wa * sp;
-      bU.y -= w.dir.y * w.dir.y * q * wa * sp;
-      bU.z += w.dir.y * wa * cp;
-      crest += max(0.0, sp) * invN * clamp(effAmpScale * nyquist * 1.6, 0.0, 1.0);
     }
   }
-  // Prevent steep nearshore Gerstner wave troughs (incl. horizontal orbital shoreward shift) from clipping the bed.
-  disp.z = max(disp.z, -max(0.0, depthM - 0.18));
-  let waveN = normalize(cross(tS, bU));
 
   let ds = baseDs + disp.x;
   let du = baseDu + disp.y;
@@ -255,12 +230,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   );
 
   var out: VOut;
-  // Collapse completely dry vertices behind the camera far plane so dry tile regions rasterize cheaply.
-  if (cov <= 0.0 && depthM < -12.0) {
-    out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-  } else {
-    out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  }
+  out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.camRelPos = camRelPos;
   out.worldCoord = worldCoord;
   out.flowDepthCov = vec4<f32>(flow, depthM, cov);
@@ -289,10 +259,11 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   let effFlow = select(windVel, flow, speed > 0.05);
   let cycleS = max(0.5, water.flowAndDepth.x);
   let strengthM = water.flowAndDepth.y;
+  let mip = clamp(log2(max(1.0, distM * 0.04)), 0.0, 6.0);
 
   var rSample: vec3<f32>;
   if (isHero && distM < 75.0) {
-    let jitter = periodicNoiseW(in.worldCoord * 0.125, 511) * 0.35;
+    let jitter = textureSampleLevel(rippleTex, rippleSampler, in.worldCoord * (1.0 / 512.0), mip).a * 0.35;
     let t = timeS / cycleS + jitter;
     let p0 = fract(t);
     let p1 = fract(t + 0.5);
@@ -300,12 +271,12 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
     let w1 = 1.0 - w0;
     let d0 = (p0 - 0.5) * strengthM;
     let d1 = (p1 - 0.5) * strengthM;
-    let s0 = rippleFieldGrad(in.worldCoord - effFlow * d0);
-    let s1 = rippleFieldGrad(in.worldCoord - effFlow * d1);
+    let s0 = rippleFieldGradMip(in.worldCoord - effFlow * d0, mip);
+    let s1 = rippleFieldGradMip(in.worldCoord - effFlow * d1, mip);
     rSample = s0 * w0 + s1 * w1;
   } else {
     let offset = effFlow * (timeS * 0.28);
-    rSample = rippleFieldGrad(in.worldCoord - offset);
+    rSample = rippleFieldGradMip(in.worldCoord - offset, mip);
   }
 
   let detailKindScale = waveKindScaleW(u32(round(in.surfaceInfo.y)));
@@ -363,19 +334,27 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (cov <= 0.01 || depthM <= 0.0) {
     discard;
   }
-  let distM = length(in.camRelPos);
-  let farDistM = length(in.camRelPos.xy);
-  let farFade = 1.0 - smoothstep(water.tuning.x, water.tuning.y, farDistM);
-  if (farFade <= 0.005) {
+  let farDistSq = dot(in.camRelPos.xy, in.camRelPos.xy);
+  let farStart = water.tuning.x;
+  let farEnd = water.tuning.y;
+  if (farDistSq >= farEnd * farEnd) {
     discard;
   }
+  var farFade = 1.0;
+  if (farStart <= 0.0 || farDistSq > farStart * farStart) {
+    farFade = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
+    if (farFade <= 0.005) {
+      discard;
+    }
+  }
+  let distM = length(in.camRelPos);
 
   let isHero = water.tuning.z > 0.5;
   let hasSceneCopy = water.tuning.w > 0.5;
   let detail = evaluateSurfaceDetail(in, distM);
   let N = detail.xyz;
   let foamNoise = detail.w;
-  let V = normalize(-in.camRelPos);
+  let V = -in.camRelPos / max(distM, 1e-4);
   let ndotv = clamp(dot(N, V), 0.001, 1.0);
   let R = reflect(-V, N);
 
@@ -399,62 +378,73 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let invInternal = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5);
   let screenUv = in.pos.xy * invInternal;
   var underCol: vec3<f32>;
+  let maxT = max(transmittance.r, max(transmittance.g, transmittance.b));
   if (isHero && hasSceneCopy) {
-    let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
-    let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
-    let refractUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
-    let bg = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
-    underCol = bg * transmittance + bodyCol * (vec3<f32>(1.0) - transmittance);
+    if (maxT > 0.004) {
+      let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
+      let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
+      let refractUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
+      let bg = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
+      underCol = bg * transmittance + bodyCol * (vec3<f32>(1.0) - transmittance);
+    } else {
+      // Deep water already attenuates seabed below 0.4%; skip full-res sceneCopy fetch.
+      underCol = bodyCol;
+    }
   } else {
     // Laptop tier: tinted Beer-Lambert depth fade without a distorted sceneCopy refraction tap.
     let shallowHint = vec3<f32>(0.24, 0.22, 0.17) * (sunCol * sunVis + skyAmbient);
     underCol = mix(bodyCol, shallowHint, transmittance * 0.45);
   }
 
-  // Reflections: hero with live SSR reads reflectionAt (SSR + probe); otherwise sample probe directly.
-  let reflUv = clamp(screenUv + N.xy * 0.018, vec2<f32>(0.0), vec2<f32>(1.0));
-  let hasReflection = water.flowAndDepth.w > 0.5;
-  var reflCol: vec3<f32>;
-  if (isHero && hasReflection) {
-    reflCol = reflectionAt(reflUv, R, baseRough);
-  } else {
-    reflCol = sampleReflectionProbe(R, baseRough);
-  }
-
   // Foam from shore shallows, downstream speed, steep surface drop, and wave crests.
   let speed = length(in.flowDepthCov.xy);
   let slope = in.surfaceInfo.x * 0.35;
-  let shoreBand = 1.0 - smoothstep(0.04, 0.72, depthM);
-  let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
-  let shoreFoam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
-  let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
   let rapidsBoost = in.surfaceInfo.w;
-  let baseRapids = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
-  let boostRapids = rapidsBoost * smoothstep(0.18, 0.68, foamNoise + rapidsBoost * 0.5);
-  let rapidsFoam = clamp((baseRapids + boostRapids) * water.rapids.z, 0.0, 1.0);
-  let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, slope);
-  let dropFoam = clamp(dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45) * water.rapids.z, 0.0, 1.0);
-  let crestFoam = smoothstep(0.55, 1.0, in.surfaceInfo.z) * smoothstep(0.35, 0.8, foamNoise) * 0.75;
-  let foam = clamp(max(max(shoreFoam, rapidsFoam), max(dropFoam, crestFoam)), 0.0, 1.0);
+  var foam: f32 = 0.0;
+  if (depthM < 0.72 || speed > water.rapids.y || rapidsBoost > 0.001 || slope > water.rapids.x || in.surfaceInfo.z > 0.55) {
+    let shoreBand = 1.0 - smoothstep(0.04, 0.72, depthM);
+    let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
+    let shoreFoam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
+    let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
+    let baseRapids = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
+    let boostRapids = rapidsBoost * smoothstep(0.18, 0.68, foamNoise + rapidsBoost * 0.5);
+    let rapidsFoam = clamp((baseRapids + boostRapids) * water.rapids.z, 0.0, 1.0);
+    let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, slope);
+    let dropFoam = clamp(dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45) * water.rapids.z, 0.0, 1.0);
+    let crestFoam = smoothstep(0.55, 1.0, in.surfaceInfo.z) * smoothstep(0.35, 0.8, foamNoise) * 0.75;
+    foam = clamp(max(max(shoreFoam, rapidsFoam), max(dropFoam, crestFoam)), 0.0, 1.0);
+  }
 
   let oneMinusV = 1.0 - ndotv;
   let o2 = oneMinusV * oneMinusV;
   let fresnel = (0.02 + 0.98 * o2 * o2 * oneMinusV) * (1.0 - foam * 0.85);
 
-  // Crisp GGX direct star glint.
-  var spec = vec3<f32>(0.0);
-  if (ndotl > 1e-4 && sunVis > 1e-4) {
-    let H = normalize(L + V);
-    let ndoth = max(dot(N, H), 0.0);
-    let alpha = max(0.008, baseRough * baseRough);
-    let a2 = alpha * alpha;
-    let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-    let D = a2 / (3.14159265 * denom * denom);
-    let glint = min(D * fresnel * ndotl * 0.45, 18.0);
-    spec = sunCol * (glint * sunVis);
-  }
+  var surfaceCol = underCol;
+  if (foam < 0.995) {
+    // Reflections: hero with live SSR reads reflectionAt (SSR + probe); otherwise sample probe directly.
+    let reflUv = clamp(screenUv + N.xy * 0.018, vec2<f32>(0.0), vec2<f32>(1.0));
+    let hasReflection = water.flowAndDepth.w > 0.5;
+    var reflCol: vec3<f32>;
+    if (isHero && hasReflection) {
+      reflCol = reflectionAt(reflUv, R, baseRough);
+    } else {
+      reflCol = sampleReflectionProbe(R, baseRough);
+    }
 
-  let surfaceCol = mix(underCol, reflCol, fresnel) + spec;
+    // Crisp GGX direct star glint.
+    var spec = vec3<f32>(0.0);
+    if (ndotl > 1e-4 && sunVis > 1e-4) {
+      let H = normalize(L + V);
+      let ndoth = max(dot(N, H), 0.0);
+      let alpha = max(0.008, baseRough * baseRough);
+      let a2 = alpha * alpha;
+      let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+      let D = a2 / (3.14159265 * denom * denom);
+      let glint = min(D * fresnel * ndotl * 0.45, 18.0);
+      spec = sunCol * (glint * sunVis);
+    }
+    surfaceCol = mix(underCol, reflCol, fresnel) + spec;
+  }
   let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
   let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
   let color = mix(surfaceCol, foamLit, foam) + emissive * glowDepth;

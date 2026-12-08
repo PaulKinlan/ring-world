@@ -36,6 +36,11 @@ export interface PackedWaterTile {
   readonly wetCount: number;
   readonly minSurfaceM: number;
   readonly maxSurfaceM: number;
+  readonly wetS0Frac: number;
+  readonly wetS1Frac: number;
+  readonly wetU0Frac: number;
+  readonly wetU1Frac: number;
+  readonly flatSurface: boolean;
   readonly dominantKind: number;
   readonly edgeM: number;
 }
@@ -71,20 +76,37 @@ export function packWaterTileData(
   let wetCount = 0;
   let minSurfaceM = Number.POSITIVE_INFINITY;
   let maxSurfaceM = Number.NEGATIVE_INFINITY;
+  let minWetX = n - 1;
+  let maxWetX = 0;
+  let minWetY = n - 1;
+  let maxWetY = 0;
   const kindCounts = new Uint16Array(8);
 
-  for (let i = 0; i < WATER_SAMPLE_COUNT; i++) {
-    const k = wKind[i] ?? 0;
-    const s = wSurf[i] ?? Number.NaN;
-    if (k !== WATER_KIND_IDS.none && Number.isFinite(s)) {
-      wetCount++;
-      if (s < minSurfaceM) minSurfaceM = s;
-      if (s > maxSurfaceM) maxSurfaceM = s;
-      const bucket = k < kindCounts.length ? k : 0;
-      kindCounts[bucket] = (kindCounts[bucket] ?? 0) + 1;
+  for (let y = 0; y < n; y++) {
+    const row = y * n;
+    for (let x = 0; x < n; x++) {
+      const i = row + x;
+      const k = wKind[i] ?? 0;
+      const s = wSurf[i] ?? Number.NaN;
+      if (k !== WATER_KIND_IDS.none && Number.isFinite(s)) {
+        wetCount++;
+        if (s < minSurfaceM) minSurfaceM = s;
+        if (s > maxSurfaceM) maxSurfaceM = s;
+        if (x < minWetX) minWetX = x;
+        if (x > maxWetX) maxWetX = x;
+        if (y < minWetY) minWetY = y;
+        if (y > maxWetY) maxWetY = y;
+        const bucket = k < kindCounts.length ? k : 0;
+        kindCounts[bucket] = (kindCounts[bucket] ?? 0) + 1;
+      }
     }
   }
   if (wetCount === 0) return null;
+  const wetS0Frac = Math.max(0, minWetX - 1) / (n - 1);
+  const wetS1Frac = Math.min(n - 1, maxWetX + 1) / (n - 1);
+  const wetU0Frac = Math.max(0, minWetY - 1) / (n - 1);
+  const wetU1Frac = Math.min(n - 1, maxWetY + 1) / (n - 1);
+  const flatSurface = maxSurfaceM - minSurfaceM <= 0.05;
 
   let dominantKind = WATER_KIND_IDS.sea as number;
   let bestCount = 0;
@@ -213,6 +235,11 @@ export function packWaterTileData(
     wetCount,
     minSurfaceM,
     maxSurfaceM,
+    wetS0Frac,
+    wetS1Frac,
+    wetU0Frac,
+    wetU1Frac,
+    flatSurface,
     dominantKind,
     edgeM,
   };
@@ -228,6 +255,13 @@ export interface ResidentWaterTile {
   keyStr: string;
   edgeM: number;
   wetCount: number;
+  minSurfaceM: number;
+  maxSurfaceM: number;
+  wetS0Frac: number;
+  wetS1Frac: number;
+  wetU0Frac: number;
+  wetU1Frac: number;
+  flatSurface: boolean;
   dominantKind: number;
   lastTouched: number;
   surfaceBedCpu: Float32Array;
@@ -252,6 +286,7 @@ export class GpuWaterTileCache {
   readonly #slots: (ResidentWaterTile | null)[];
   readonly #byKey = new Map<string, ResidentWaterTile>();
   readonly #activeList: ResidentWaterTile[] = [];
+  readonly #scratchKey = { level: 0, ts: 0, tu: 0 };
   #stamp = 0;
   #destroyed = false;
 
@@ -415,6 +450,13 @@ export class GpuWaterTileCache {
         keyStr: packed.keyStr,
         edgeM: packed.edgeM,
         wetCount: packed.wetCount,
+        minSurfaceM: packed.minSurfaceM,
+        maxSurfaceM: packed.maxSurfaceM,
+        wetS0Frac: packed.wetS0Frac,
+        wetS1Frac: packed.wetS1Frac,
+        wetU0Frac: packed.wetU0Frac,
+        wetU1Frac: packed.wetU1Frac,
+        flatSurface: packed.flatSurface,
         dominantKind: packed.dominantKind,
         lastTouched: stamp,
         surfaceBedCpu: packed.surfaceBed,
@@ -426,6 +468,13 @@ export class GpuWaterTileCache {
     } else {
       slot.lastTouched = stamp;
       slot.wetCount = packed.wetCount;
+      slot.minSurfaceM = packed.minSurfaceM;
+      slot.maxSurfaceM = packed.maxSurfaceM;
+      slot.wetS0Frac = packed.wetS0Frac;
+      slot.wetS1Frac = packed.wetS1Frac;
+      slot.wetU0Frac = packed.wetU0Frac;
+      slot.wetU1Frac = packed.wetU1Frac;
+      slot.flatSurface = packed.flatSurface;
       slot.dominantKind = packed.dominantKind;
       slot.surfaceBedCpu = packed.surfaceBed;
       slot.metaCpu = packed.meta;
@@ -454,6 +503,24 @@ export class GpuWaterTileCache {
     this.#slots[slot.layer] = null;
     const ai = this.#activeList.indexOf(slot);
     if (ai >= 0) this.#activeList.splice(ai, 1);
+    return true;
+  }
+
+  /** True when all four child quadrants at `key.level - 1` are resident in this cache. */
+  hasAllChildren(key: TileKey, circumferenceM: number): boolean {
+    if (key.level <= 0 || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return false;
+    const childLevel = key.level - 1;
+    const baseTs = key.ts * 2;
+    const baseTu = key.tu * 2;
+    const sk = this.#scratchKey;
+    sk.level = childLevel;
+    for (let dy = 0; dy < 2; dy++) {
+      sk.tu = baseTu + dy;
+      for (let dx = 0; dx < 2; dx++) {
+        sk.ts = wrapTs(baseTs + dx, childLevel, circumferenceM);
+        if (!this.#byKey.has(tileKeyString(sk))) return false;
+      }
+    }
     return true;
   }
 
@@ -519,5 +586,134 @@ export class GpuWaterTileCache {
     this.clear();
     this.#surfaceBedTex.destroy();
     this.#metaTex.destroy();
+  }
+}
+
+const RIPPLE_TEX_SIZE = 256;
+const RIPPLE_TEX_MIPS = 9; // log2(256) + 1
+const RIPPLE_PERIOD = 64;
+const RIPPLE_CELL_STEP = RIPPLE_PERIOD / RIPPLE_TEX_SIZE; // 0.25 cells per texel
+
+function rippleCornerHash(ix: number, iy: number, seed: number): number {
+  let n = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + seed) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  n = (n ^ (n >>> 16)) >>> 0;
+  return (n & 0x00ffffff) / 16777216;
+}
+
+/**
+ * Generates a seamless 256x256 mipmapped periodic capillary-ripple texture (`rgba8unorm`:
+ * R = value [0,1], G/B = analytical gradient mapped to [0,1], A = independent phase jitter)
+ * so fragment detail uses hardware trilinear filtering instead of per-pixel hash loops.
+ */
+export function createWaterRippleTexture(device: GPUDevice): {
+  texture: GPUTexture;
+  view: GPUTextureView;
+  sampler: GPUSampler;
+} {
+  const mask = RIPPLE_PERIOD - 1;
+  const mip0 = new Uint8Array(RIPPLE_TEX_SIZE * RIPPLE_TEX_SIZE * 4);
+  for (let y = 0; y < RIPPLE_TEX_SIZE; y++) {
+    const py = y * RIPPLE_CELL_STEP;
+    const iy0 = Math.floor(py) & mask;
+    const iy1 = (iy0 + 1) & mask;
+    const fy = py - Math.floor(py);
+    const fy2 = fy * fy;
+    const fym1 = fy - 1;
+    const uy = fy2 * fy * (fy * (fy * 6 - 15) + 10);
+    const duy = 30 * fy2 * fym1 * fym1;
+    for (let x = 0; x < RIPPLE_TEX_SIZE; x++) {
+      const px = x * RIPPLE_CELL_STEP;
+      const ix0 = Math.floor(px) & mask;
+      const ix1 = (ix0 + 1) & mask;
+      const fx = px - Math.floor(px);
+      const fx2 = fx * fx;
+      const fxm1 = fx - 1;
+      const ux = fx2 * fx * (fx * (fx * 6 - 15) + 10);
+      const dux = 30 * fx2 * fxm1 * fxm1;
+
+      const h00 = rippleCornerHash(ix0, iy0, 0);
+      const h10 = rippleCornerHash(ix1, iy0, 0);
+      const h01 = rippleCornerHash(ix0, iy1, 0);
+      const h11 = rippleCornerHash(ix1, iy1, 0);
+      const k1 = h10 - h00;
+      const k2 = h01 - h00;
+      const k3 = h00 - h10 - h01 + h11;
+      const val = h00 + k1 * ux + k2 * uy + k3 * ux * uy;
+      const gx = (k1 + k3 * uy) * dux;
+      const gy = (k2 + k3 * ux) * duy;
+
+      const j00 = rippleCornerHash(ix0, iy0, 0x9e3779b9 | 0);
+      const j10 = rippleCornerHash(ix1, iy0, 0x9e3779b9 | 0);
+      const j01 = rippleCornerHash(ix0, iy1, 0x9e3779b9 | 0);
+      const j11 = rippleCornerHash(ix1, iy1, 0x9e3779b9 | 0);
+      const jit = (j00 * (1 - ux) + j10 * ux) * (1 - uy) + (j01 * (1 - ux) + j11 * ux) * uy;
+
+      const o = (y * RIPPLE_TEX_SIZE + x) * 4;
+      mip0[o] = Math.max(0, Math.min(255, Math.round(val * 255)));
+      mip0[o + 1] = Math.max(0, Math.min(255, Math.round(128 + gx * 63)));
+      mip0[o + 2] = Math.max(0, Math.min(255, Math.round(128 + gy * 63)));
+      mip0[o + 3] = Math.max(0, Math.min(255, Math.round(jit * 255)));
+    }
+  }
+
+  let texture: GPUTexture | null = null;
+  try {
+    texture = device.createTexture({
+      label: 'water.ripples',
+      size: { width: RIPPLE_TEX_SIZE, height: RIPPLE_TEX_SIZE },
+      mipLevelCount: RIPPLE_TEX_MIPS,
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const sampler = device.createSampler({
+      label: 'water.rippleRepeat',
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+    });
+    let prev = mip0;
+    let size = RIPPLE_TEX_SIZE;
+    for (let mip = 0; mip < RIPPLE_TEX_MIPS; mip++) {
+      device.queue.writeTexture(
+        { texture, mipLevel: mip },
+        prev,
+        { bytesPerRow: size * 4 },
+        { width: size, height: size },
+      );
+      if (mip + 1 >= RIPPLE_TEX_MIPS) break;
+      const nextSize = size >> 1;
+      const next = new Uint8Array(nextSize * nextSize * 4);
+      for (let y = 0; y < nextSize; y++) {
+        const sy0 = y * 2;
+        const sy1 = sy0 + 1;
+        for (let x = 0; x < nextSize; x++) {
+          const sx0 = x * 2;
+          const sx1 = sx0 + 1;
+          const o00 = (sy0 * size + sx0) * 4;
+          const o10 = (sy0 * size + sx1) * 4;
+          const o01 = (sy1 * size + sx0) * 4;
+          const o11 = (sy1 * size + sx1) * 4;
+          const dst = (y * nextSize + x) * 4;
+          for (let c = 0; c < 4; c++) {
+            next[dst + c] =
+              ((prev[o00 + c] ?? 0) +
+                (prev[o10 + c] ?? 0) +
+                (prev[o01 + c] ?? 0) +
+                (prev[o11 + c] ?? 0) +
+                2) >>
+              2;
+          }
+        }
+      }
+      prev = next;
+      size = nextSize;
+    }
+    return { texture, view: texture.createView(), sampler };
+  } catch (err) {
+    texture?.destroy();
+    throw err;
   }
 }
