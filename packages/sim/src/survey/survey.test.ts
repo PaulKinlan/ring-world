@@ -43,6 +43,38 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
     expect(res).toEqual({ kind: 'sky' });
   });
 
+  it('rejects ground hits outside the ring band (+/- widthM/2) when aiming outward near a rim', () => {
+    const { spec } = ringSpecFromName('survey-rim', presets.small);
+    const ctx = ringContext(spec);
+    const halfW = spec.widthM * 0.5;
+    // Stand high near the +W/2 rim and aim outward and slightly downward so the ray exits the
+    // ring band above the terrain, even though extrapolated worldgen heights exist beyond +W/2.
+    const rimGround = heightAt(ctx, 5, 0, halfW - 10);
+    const high = Math.max(rimGround, ctx.maxPossibleHeightM) + 500;
+    const outPlus = surveyView(ctx, {
+      pos: { ts0: 5, s: 0, u: halfW - 10, h: high },
+      yaw: Math.PI / 2,
+      pitch: -0.25,
+    });
+    expect(outPlus).toEqual({ kind: 'sky' });
+
+    // Same near the -W/2 rim aiming toward -u.
+    const outMinus = surveyView(ctx, {
+      pos: { ts0: 5, s: 0, u: -(halfW - 10), h: high },
+      yaw: -Math.PI / 2,
+      pitch: -0.25,
+    });
+    expect(outMinus).toEqual({ kind: 'sky' });
+
+    // Camera outside the band aiming away from the ring also returns sky, never ground.
+    const outside = surveyView(ctx, {
+      pos: { ts0: 5, s: 0, u: halfW + 500, h: 10 },
+      yaw: Math.PI / 2,
+      pitch: -0.5,
+    });
+    expect(outside).toEqual({ kind: 'sky' });
+  });
+
   it('wraps cleanly across s = 0 when surveying the arch forward and backward', () => {
     const { spec } = ringSpecFromName('survey-wrap', presets.small);
     const ctx = ringContext(spec);

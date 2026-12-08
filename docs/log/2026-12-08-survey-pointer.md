@@ -51,6 +51,16 @@ Measured locally on macOS (Node 22 + Chromium):
   id fallback; `m`/`km`/`million km` distance formatting; `ground`/`arch`/`sky` readouts.
 - `packages/ui/src/panels/survey-readout/panel.browser.test.ts` (2 tests): hidden empty initial
   state; ground/arch/sky DOM updates and `Clear` button reset.
-- `@arcward/sim` (13 files, 63/63 tests incl. Chromium) and `@arcward/ui` (11 files, 50/50 tests
+- `@arcward/sim` (13 files, 64/64 tests incl. Chromium) and `@arcward/ui` (11 files, 50/50 tests
   incl. Chromium), plus `@arcward/web` typecheck, lint, and Node tests all passed locally; full
   CI suite verified on GitHub Actions `check`.
+
+## Review fixes & follow-up (PR #198)
+
+- Clipped `surveyView`'s ground raycast in `packages/sim/src/survey/survey.ts` to the ring's
+  `[-widthM/2, +widthM/2]` band (`bandRaySpan`) and rejected any hit outside `±widthM/2`,
+  preventing outward rays near a rim from hitting extrapolated terrain outside the ring. Added
+  rim-clipping regression tests in `packages/sim/src/survey/survey.test.ts`.
+- Filed `found` issue #204 (`sim: wire worldgen groundFor(ctx) and safePlacement into player
+  controller and worker setRing`) for the out-of-scope `packages/sim/src/player/**` + `worker.ts`
+  terrain wiring so player movement and survey share the generated height field once wired.
