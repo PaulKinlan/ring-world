@@ -1,0 +1,64 @@
+import { FRAME_BUDGET_MS, type ObsRecord } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { FrameRing } from './frames.ts';
+import { groupMetrics, METRIC_STALE_MS, MetricStore } from './metrics.ts';
+
+const hist = (th: ObsRecord['th'], n: string, p95: number, t = 1000): ObsRecord => ({
+  k: 'hist',
+  n,
+  th,
+  t,
+  count: 10,
+  p50: p95 / 2,
+  p95,
+  p99: p95,
+  max: p95,
+});
+
+describe('groupMetrics', () => {
+  it('sorts records into threads, passes, phases and counters by name', () => {
+    const s = new MetricStore();
+    s.add([
+      hist('render', 'render.frame', 2),
+      hist('sim', 'sim.tick', 1),
+      hist('main', 'ui.update', 0.1),
+      hist('render', 'gpu.sky', 1.2),
+      hist('render', 'gpu.terrain', 3),
+      hist('render', 'render.cull', 0.4),
+      hist('main', 'main.loaf', 30),
+      { k: 'count', n: 'tiles.queue', th: 'render', t: 1000, v: 12 },
+      { k: 'count', n: 'mem.ua.bytes', th: 'main', t: 1000, v: 2e8 },
+      { k: 'count', n: 'resource.bytes', th: 'main', t: 1000, v: 5 },
+    ]);
+    const g = groupMetrics(s, 2000);
+    expect(g.threads.map((r) => [r.label, r.budget])).toEqual([
+      ['render', FRAME_BUDGET_MS.renderCpu],
+      ['sim', FRAME_BUDGET_MS.sim],
+      ['ui', FRAME_BUDGET_MS.ui],
+    ]);
+    expect(g.passes.map((r) => r.label)).toEqual(['sky', 'terrain']);
+    expect(g.passes[0]?.budget).toBe(FRAME_BUDGET_MS.gpu);
+    expect(g.phases.map((r) => r.label)).toEqual(['cull']);
+    expect(g.counters).toEqual([
+      { label: 'mem.ua.bytes', value: 2e8, bytes: true },
+      { label: 'tiles.queue (render)', value: 12, bytes: false },
+    ]);
+  });
+
+  it('keeps the latest value and drops stale rows', () => {
+    const s = new MetricStore();
+    s.add([hist('render', 'gpu.sky', 1, 1000)]);
+    s.add([hist('render', 'gpu.sky', 2, 2000)]);
+    expect(groupMetrics(s, 2000).passes[0]?.p95).toBe(2);
+    expect(groupMetrics(s, 2000 + METRIC_STALE_MS + 1).passes).toEqual([]);
+  });
+});
+
+describe('FrameRing', () => {
+  it('keeps the newest frames in order', () => {
+    const r = new FrameRing(3);
+    for (const v of [1, 2, 3, 4, 5]) r.push(v);
+    expect([r.at(0), r.at(1), r.at(2)]).toEqual([3, 4, 5]);
+    expect(r.stats()).toEqual({ count: 3, mean: 4, max: 5 });
+  });
+});
