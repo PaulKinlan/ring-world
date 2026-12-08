@@ -25,6 +25,6 @@
    - `packages/sim/src/worker.test.ts`
 
 ## Verification
-- `pnpm --filter @arcward/sim exec vitest run --project node`: `20 passed | 1 skipped (21)` files, `179 passed | 1 skipped (180)` tests (`2.58s`, `capture.test.ts` skipped on Node).
+- `pnpm --filter @arcward/sim test`: `21 passed | 1 skipped (22)` files, `182 passed | 1 skipped (183)` tests (`7.20s`, includes `chromium-isolated` `src/core/worker.browser.test.ts` `3/3`; `src/water/capture.test.ts` skipped on Node).
 - `node tools/check/src/cli.ts`: passed (`layers, imports, determinism, task files, wgsl`).
 - `pnpm turbo run typecheck lint --force`: `50/50` tasks successful (`3.824s`).
