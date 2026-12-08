@@ -30,78 +30,57 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
-      - name: Provision software Vulkan (Lavapipe) & full Chromium for WebGPU (#333)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
-          # Keep only the software Lavapipe ICD on headless runners with no hardware GPU
-          # so ANGLE/Dawn initialize Vulkan cleanly without needing VK_ICD_FILENAMES
-          # (which Turbo strict env strips).
-          sudo find /usr/share/vulkan/icd.d -maxdepth 1 -type f ! -name 'lvp_icd*.json' -delete
-          CHROME=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -path '*/chrome-linux64/chrome' -type f | head -n 1)
-          if [ -z "$CHROME" ]; then
-            echo "Playwright full Chromium binary not found" >&2
-            exit 1
-          fi
-          echo "ARCWARD_CHROMIUM=$CHROME" >> "$GITHUB_ENV"
-          echo "Resolved ARCWARD_CHROMIUM=$CHROME"
-      - name: Verify live software WebGPU tests on ubuntu-latest (temporary, #333)
+      - name: Test SwiftShader flags BEFORE vs AFTER mesa-vulkan-drivers (temporary, #333)
         run: |
           set +e
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            import { chromium } from "playwright";
-            import { startBenchServer } from "./tools/bench/src/server.ts";
-            import { compareRgba, decodePng } from "./tools/bench/visual/png.ts";
-            import { buildShotUrl, discoverReferenceScenes } from "./tools/bench/visual/runner.ts";
-            const [scene] = await discoverReferenceScenes(process.cwd(), ["ref-first-light"]);
-            const expected = decodePng(new Uint8Array(readFileSync("tools/bench/visual/baselines/software/ref-first-light.png")));
-            const server = await startBenchServer();
-            const exe = process.env.ARCWARD_CHROMIUM;
-            const url = buildShotUrl(server.url, scene, "low", 1500);
-            const cases = [
-              ["1. lvp + angle=vulkan", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan"] }],
-              ["2. +enable-unsafe-swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--enable-unsafe-swiftshader"] }],
-              ["3. +use-vulkan=swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--use-vulkan=swiftshader", "--enable-unsafe-swiftshader"] }],
-              ["4. +use-vulkan=native", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--use-vulkan=native"] }],
-              ["5. angle=swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }],
-              ["6. no-angle + vulkan=swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--enable-unsafe-swiftshader"] }],
-              ["7. channel:chromium + angle=vulkan", { headless: true, channel: "chromium", args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan"] }],
-              ["8. channel:chromium + swiftshader", { headless: true, channel: "chromium", args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--use-vulkan=swiftshader", "--enable-unsafe-swiftshader"] }],
-            ];
-            for (const [name, opts] of cases) {
-              let browser;
-              try {
-                browser = await chromium.launch(opts);
-                const ctx = await browser.newContext({ viewport: { width: 320, height: 180 }, deviceScaleFactor: 1 });
-                const page = await ctx.newPage();
-                const t0 = performance.now();
-                await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
-                const ready = await page.evaluate(() => globalThis.__arcwardShotReady);
-                const png = new Uint8Array(await page.screenshot({ type: "png", timeout: 15000 }));
-                const actual = decodePng(png);
-                const cmp = compareRgba(actual, expected);
-                const px0 = [actual.data[0], actual.data[1], actual.data[2], actual.data[3]];
-                const pxMid = [actual.data[(90*320+160)*4], actual.data[(90*320+160)*4+1], actual.data[(90*320+160)*4+2]];
-                console.log(name, JSON.stringify({
-                  ms: Math.round(performance.now() - t0),
-                  adapter: ready?.adapter,
-                  firstFrameMs: ready?.firstFrameMs ? Math.round(ready.firstFrameMs) : null,
-                  errors: ready?.errors,
-                  pngBytes: png.length,
-                  px0, pxMid,
-                  diffPct: Number((cmp.diffRatio * 100).toFixed(2)),
-                  meanAbsDiff: Number(cmp.meanAbsDiff.toFixed(2)),
-                  passed: cmp.passed,
-                }));
-              } catch (e) {
-                console.log(name, "ERR:", e instanceof Error ? e.message : String(e));
-              } finally {
-                await browser?.close();
-              }
-            }
-            await server.close();
-          '
+          dpkg -l libvulkan1 mesa-vulkan-drivers 2>&1 || true
+          CHROME=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -path '*/chrome-linux64/chrome' -type f | head -n 1)
+          cat <<'EOF' > ./.test-swift.mjs
+          import { readFileSync } from "node:fs";
+          import { chromium } from "playwright";
+          import { startBenchServer } from "./tools/bench/src/server.ts";
+          import { compareRgba, decodePng } from "./tools/bench/visual/png.ts";
+          import { buildShotUrl, discoverReferenceScenes } from "./tools/bench/visual/runner.ts";
+          const scenes = await discoverReferenceScenes(process.cwd(), process.env.SHOTS ? process.env.SHOTS.split(",") : ["ref-first-light"]);
+          const server = await startBenchServer();
+          const args = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--use-vulkan=swiftshader", "--enable-unsafe-swiftshader"];
+          const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME, args });
+          const ctx = await browser.newContext({ viewport: { width: 320, height: 180 }, deviceScaleFactor: 1 });
+          for (const scene of scenes) {
+            const expected = decodePng(new Uint8Array(readFileSync(`tools/bench/visual/baselines/software/${scene.id}.png`)));
+            const page = await ctx.newPage();
+            const t0 = performance.now();
+            await page.goto(buildShotUrl(server.url, scene, "low", 1200), { waitUntil: "domcontentloaded", timeout: 20000 });
+            const ready = await page.evaluate(() => globalThis.__arcwardShotReady);
+            const png = new Uint8Array(await page.screenshot({ type: "png", timeout: 15000 }));
+            const actual = decodePng(png);
+            const cmp = compareRgba(actual, expected);
+            console.log(process.env.LABEL, scene.id, JSON.stringify({
+              ms: Math.round(performance.now() - t0),
+              adapter: ready?.adapter,
+              firstFrameMs: ready?.firstFrameMs ? Math.round(ready.firstFrameMs) : null,
+              errors: ready?.errors,
+              pngBytes: png.length,
+              diffPct: Number((cmp.diffRatio * 100).toFixed(2)),
+              meanAbsDiff: Number(cmp.meanAbsDiff.toFixed(2)),
+              passed: cmp.passed,
+            }));
+            await page.close();
+          }
+          await browser.close();
+          await server.close();
+          EOF
+          echo "=== BEFORE apt-get (all 4 ref views, 0 extra packages) ==="
+          LABEL=before_apt CHROME="$CHROME" SHOTS="ref-first-light,ref-from-the-ridge,ref-into-the-star,ref-long-dusk" node ./.test-swift.mjs
+          echo "=== Test skeleton.browser.test.ts with wrapper BEFORE apt-get ==="
+          cat <<EOF > /tmp/arcward-chrome-swift.sh
+          #!/usr/bin/env bash
+          exec "$CHROME" --use-vulkan=swiftshader --enable-unsafe-swiftshader "\$@"
+          EOF
+          chmod +x /tmp/arcward-chrome-swift.sh
+          ARCWARD_CHROMIUM=/tmp/arcward-chrome-swift.sh pnpm --filter @arcward/web exec vitest run src/skeleton/skeleton.browser.test.ts
+          ARCWARD_CHROMIUM=/tmp/arcward-chrome-swift.sh pnpm --filter @arcward/render exec vitest run src/frame/worker.browser.test.ts
+          rm -f ./.test-swift.mjs /tmp/arcward-chrome-swift.sh
       - name: Turbo cache
         uses: actions/cache@v4
         with:
