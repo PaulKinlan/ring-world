@@ -1,13 +1,14 @@
 import {
   CIRC_QUANTUM_M,
   deltaPosS,
+  floorMod,
   INPUT_BUTTONS,
   type InputState,
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
-import { groundFor, ringContext } from '@arcward/worldgen';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { createWater, groundFor, heightAt, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { startPath } from '../core/path.ts';
 import { stepWorld } from '../core/sim.ts';
@@ -332,5 +333,72 @@ describe('player system', () => {
     const settledHA = groundA.heightAt(w.view.pos.ts0, w.view.pos.s, w.view.pos.u);
     expect(getPlayerState(w)?.grounded).toBe(true);
     expect(Math.abs(w.view.pos.h - (settledHA + EYE_HEIGHT_M))).toBeLessThan(0.1);
+  });
+
+  it('walks smoothly over the amber-reach river convex bank lip without stalling (#399)', () => {
+    const { spec } = ringSpecFromName('amber-reach', presets.small);
+    const ctx = ringContext(spec);
+    const water = createWater(ctx);
+    const C = spec.circumferenceM;
+
+    const toRing = (absS: number): [number, number] => {
+      const s = floorMod(absS, C);
+      const ts0 = Math.floor(s / TILE_BASE_M);
+      return [ts0, s - ts0 * TILE_BASE_M];
+    };
+
+    // River from #399: amber-reach (small) at s = 10,476,000 m, u = 7,875 m.
+    const riverS = 10_476_000;
+    const riverU = 7875;
+    const [rTs0, rS] = toRing(riverS);
+    const wb = water.waterAt(rTs0, rS, riverU);
+    const flow = Math.hypot(wb.flowS, wb.flowU);
+    expect(wb.kind).toBe('river');
+    expect(flow).toBeGreaterThan(0.3);
+
+    const nS = -wb.flowU / flow;
+    const nU = wb.flowS / flow;
+    let d = 0;
+    for (; d < 100; d += 0.5) {
+      const [t, s] = toRing(riverS + nS * d);
+      if (water.waterAt(t, s, riverU + nU * d).kind === 'none') break;
+    }
+
+    // Start 3 m up the dry bank, facing straight toward the river.
+    const startAbsS = riverS + nS * (d + 3);
+    const startU = riverU + nU * (d + 3);
+    const [ts0, s] = toRing(startAbsS);
+    const startGroundH = heightAt(ctx, ts0, s, startU);
+
+    const w = createWorld();
+    setRing(w, spec, { ts0, s, u: startU, h: startGroundH + EYE_HEIGHT_M }, [
+      Math.atan2(-nU, -nS),
+      0,
+    ]);
+    setPlayerGround(w, groundFor(ctx));
+    const systems = [playerSystem];
+    const consumed = { x: 0, y: 0 };
+
+    const origin = { ts0, s, u: startU, h: 0 };
+    let distAt2s = 0;
+    let distAt4s = 0;
+    let maxFootRiseM = 0;
+    for (let tick = 1; tick <= 240; tick++) {
+      stepWorld(w, systems, input({ moveY: 1 }), consumed);
+      const p = w.view.pos;
+      const ds = deltaPosS(origin, p, C);
+      const du = p.u - origin.u;
+      const dist = Math.hypot(ds, du);
+      const footRise = p.h - EYE_HEIGHT_M - startGroundH;
+      if (tick <= 180 && footRise > maxFootRiseM) maxFootRiseM = footRise;
+      if (tick === 120) distAt2s = dist;
+      if (tick === 240) distAt4s = dist;
+    }
+
+    // Before #399 fix: 2.0 s..4.0 s covered only ~0.24 m (stalled on the convex lip with h rising ~2 cm).
+    // After fix: walks across the convex lip at ~1.4 m/s (~2.2–2.8 m in 2 s..4 s).
+    expect(distAt2s).toBeGreaterThan(2.3);
+    expect(distAt4s - distAt2s).toBeGreaterThan(2.0);
+    expect(maxFootRiseM).toBeLessThan(0.02);
   });
 });

@@ -538,6 +538,12 @@ interface ClearanceSample {
   nh: number;
 }
 
+const RIM_FRAC = 0.85;
+const RIM_DROP_FRAC = 1 - Math.sqrt(1 - RIM_FRAC * RIM_FRAC);
+const PLANAR_ERR_M = 2e-4;
+const PLANAR_CURV_M = 2e-3;
+const REFINE_ITERS = 6;
+
 const RIM_DIRS: readonly (readonly [number, number])[] = [
   [1, 0],
   [-1, 0],
@@ -599,53 +605,143 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
     out: ClearanceSample,
   ): void {
     const h0 = evalHeight(ts0, s, u);
-    surfaceNormalAt(ts0, s, u, out);
-    // Exact lower-hemisphere tangent clearance on a local plane of normal `out`.
-    const safeNh = Math.max(out.nh, 0.05);
-    let bestH = h0 + radiusM * (1 / safeNh - 1);
-    let bestNs = out.ns;
-    let bestNu = out.nu;
-    let bestNh = out.nh;
+    if (radiusM <= 0) {
+      surfaceNormalAt(ts0, s, u, out);
+      out.minFootH = h0;
+      return;
+    }
 
-    // Check 8 points on the capsule lower hemisphere rim to catch sharp creases and cliffs early.
-    if (radiusM > 0) {
-      const r = radiusM * 0.7;
-      const rimDrop = radiusM - Math.sqrt(Math.max(0, radiusM * radiusM - r * r));
-      for (let i = 0; i < RIM_DIRS.length; i++) {
-        const dir = RIM_DIRS[i] as readonly [number, number];
-        const ox = dir[0] * r;
-        const oy = dir[1] * r;
-        const hr = evalHeight(ts0, s + ox, u + oy);
-        const reqH = hr - rimDrop;
-        if (reqH > bestH + 1e-6) {
-          bestH = reqH;
-          if (hr > footH + radiusM) {
-            // Contact is on the cylindrical side above the lower hemisphere: vertical wall normal.
-            bestNs = -dir[0];
-            bestNu = -dir[1];
-            bestNh = 0;
-          } else {
-            // Evaluate terrain surface normal at the rim contact point.
-            surfaceNormalAt(ts0, s + ox, u + oy, out);
-            if (hr - h0 > r * 1.001 && out.nh >= MIN_WALKABLE_NORMAL_H) {
-              // Flat top of a sharp step steeper than 45 deg: block as vertical wall.
-              bestNs = -dir[0];
-              bestNu = -dir[1];
-              bestNh = 0;
-            } else {
-              bestNs = out.ns;
-              bestNu = out.nu;
-              bestNh = out.nh;
-            }
-          }
-        }
+    const r = radiusM;
+    const r2 = r * r;
+    const rimR = r * RIM_FRAC;
+    const rimDrop = r * RIM_DROP_FRAC;
+
+    let bestOx = 0;
+    let bestOy = 0;
+    let bestG = h0;
+    let bestF = h0;
+
+    let gPs = 0;
+    let gMs = 0;
+    let gPu = 0;
+    let gMu = 0;
+    for (let i = 0; i < RIM_DIRS.length; i++) {
+      const dir = RIM_DIRS[i] as readonly [number, number];
+      const ox = dir[0] * rimR;
+      const oy = dir[1] * rimR;
+      const gz = evalHeight(ts0, s + ox, u + oy);
+      if (i === 0) gPs = gz;
+      else if (i === 1) gMs = gz;
+      else if (i === 2) gPu = gz;
+      else if (i === 3) gMu = gz;
+      const fz = gz - rimDrop;
+      if (fz > bestF) {
+        bestF = fz;
+        bestG = gz;
+        bestOx = ox;
+        bestOy = oy;
       }
     }
 
-    out.minFootH = bestH;
-    out.ns = bestNs;
-    out.nu = bestNu;
-    out.nh = bestNh;
+    const invTwoRim = 0.5 / rimR;
+    const dhds = (gPs - gMs) * invTwoRim;
+    const dhdu = (gPu - gMu) * invTwoRim;
+    const grad2 = dhds * dhds + dhdu * dhdu;
+    const curvS = gPs + gMs - 2 * h0;
+    const curvU = gPu + gMu - 2 * h0;
+
+    let isPlanar =
+      Math.abs(curvS) < PLANAR_CURV_M &&
+      Math.abs(curvU) < PLANAR_CURV_M &&
+      bestOx === 0 &&
+      bestOy === 0;
+    if (grad2 > 1e-10) {
+      const nh0 = 1 / Math.sqrt(grad2 + 1);
+      const oxP = r * dhds * nh0;
+      const oyP = r * dhdu * nh0;
+      const gP = evalHeight(ts0, s + oxP, u + oyP);
+      const fP = gP - r * (1 - nh0);
+      const fPlane = h0 + r * (1 / nh0 - 1);
+      const planarMatch =
+        Math.abs(fP - fPlane) < PLANAR_ERR_M &&
+        Math.abs(curvS) < PLANAR_CURV_M &&
+        Math.abs(curvU) < PLANAR_CURV_M;
+      if (fP >= bestF - 1e-6) {
+        bestF = fP;
+        bestG = gP;
+        bestOx = oxP;
+        bestOy = oyP;
+        isPlanar = planarMatch;
+      } else {
+        isPlanar = false;
+      }
+    }
+
+    if (!isPlanar) {
+      let ax = 1;
+      let ay = 0;
+      if (grad2 > 1e-10) {
+        const invGrad = 1 / Math.sqrt(grad2);
+        ax = dhds * invGrad;
+        ay = dhdu * invGrad;
+      }
+      let step = r * 0.25;
+      for (let iter = 0; iter < REFINE_ITERS; iter++) {
+        const baseOx = bestOx;
+        const baseOy = bestOy;
+        for (let d = 0; d < 4; d++) {
+          let cx: number;
+          let cy: number;
+          if (d === 0) {
+            cx = baseOx + step * ax;
+            cy = baseOy + step * ay;
+          } else if (d === 1) {
+            cx = baseOx - step * ax;
+            cy = baseOy - step * ay;
+          } else if (d === 2) {
+            cx = baseOx - step * ay;
+            cy = baseOy + step * ax;
+          } else {
+            cx = baseOx + step * ay;
+            cy = baseOy - step * ax;
+          }
+          let d2 = cx * cx + cy * cy;
+          if (d2 > r2) {
+            const scale = r / Math.sqrt(d2);
+            cx *= scale;
+            cy *= scale;
+            d2 = r2;
+          }
+          const gz = evalHeight(ts0, s + cx, u + cy);
+          const fz = gz - (r - Math.sqrt(Math.max(0, r2 - d2)));
+          if (fz > bestF) {
+            bestF = fz;
+            bestG = gz;
+            bestOx = cx;
+            bestOy = cy;
+          }
+        }
+        step *= 0.5;
+      }
+    }
+
+    const d2 = bestOx * bestOx + bestOy * bestOy;
+    const dist = Math.sqrt(d2);
+    out.minFootH = bestF;
+
+    if (h0 <= footH + r && bestG > footH + r && dist > 1e-6) {
+      // Contact is on the cylindrical side above the lower hemisphere: vertical wall normal.
+      const invD = 1 / dist;
+      out.ns = -bestOx * invD;
+      out.nu = -bestOy * invD;
+      out.nh = 0;
+      return;
+    }
+
+    const invR = 1 / r;
+    out.ns = -bestOx * invR;
+    out.nu = -bestOy * invR;
+    out.nh = Math.sqrt(Math.max(0, r2 - d2)) * invR;
   }
 
   function posAt(from: RingPos, ds: number, du: number, dh: number, t: number, out: RingPos): void {
@@ -673,6 +769,37 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
       evalClearance(from.ts0, from.s, from.u, from.h, radiusM, clr0);
       const gap0 = from.h - clr0.minFootH;
       const dot0 = ds * clr0.ns + du * clr0.nu + dh * clr0.nh;
+
+      // Pure vertical sweep: horizontal position never changes, so minFootH is fixed.
+      if (ds === 0 && du === 0) {
+        if (dh > 0) {
+          return { pos: normalisePos({ ...to }, circumferenceM) };
+        }
+        if (gap0 <= 1e-6) {
+          const resolvedH =
+            clr0.nh >= MIN_WALKABLE_NORMAL_H ? Math.max(from.h, clr0.minFootH) : from.h;
+          return {
+            pos: normalisePos(
+              { ts0: from.ts0, s: from.s, u: from.u, h: resolvedH },
+              circumferenceM,
+            ),
+            hitNormal: [clr0.ns, clr0.nu, clr0.nh],
+          };
+        }
+        if (to.h < clr0.minFootH - 1e-6) {
+          if (clr0.nh < 0.05) {
+            evalClearance(from.ts0, from.s, from.u, clr0.minFootH, radiusM, clr0);
+          }
+          return {
+            pos: normalisePos(
+              { ts0: from.ts0, s: from.s, u: from.u, h: clr0.minFootH },
+              circumferenceM,
+            ),
+            hitNormal: [clr0.ns, clr0.nu, clr0.nh],
+          };
+        }
+        return { pos: normalisePos({ ...to }, circumferenceM) };
+      }
 
       // Already penetrating or touching and moving inward.
       if (gap0 <= 1e-6 && dot0 < -1e-6) {

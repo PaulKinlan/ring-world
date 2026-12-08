@@ -125,6 +125,80 @@ describe('kinematic capsule controller', () => {
     expect(afterDown.s).toBeLessThan(peak.s - 1.5);
   });
 
+  it('crosses a convex bank lip (flat top -> -0.8 m/m bank) at full walk speed without stalling (#399)', () => {
+    // Axis-aligned (+s) and oblique (16.5 deg, 45 deg) convex bank lips matching river bank slope (0.8 m/m, ~38.7 deg).
+    for (const angleDeg of [0, 16.5, 45]) {
+      const rad = (angleDeg * Math.PI) / 180;
+      const dirS = Math.cos(rad);
+      const dirU = Math.sin(rad);
+      const bank = createHeightFieldGround((ts0, s, u) => {
+        const d = signedS(ts0, s, SMALL_C) * dirS + u * dirU;
+        return d > 0 ? -0.8 * d : 0;
+      }, SMALL_C);
+
+      const startDist = -1.5;
+      const startPos: RingPos = {
+        ts0: 0,
+        s: startDist * dirS,
+        u: startDist * dirU,
+        h: 0,
+      };
+      const state = createCapsuleState(startPos, SMALL_C, true);
+
+      let maxH = -Infinity;
+      let minSecondDist = Infinity;
+      let prevDist = startDist;
+      for (let sec = 0; sec < 3; sec++) {
+        for (let t = 0; t < 60; t++) {
+          stepCapsule(
+            state,
+            bank,
+            SMALL_C,
+            1,
+            dirS * WALK_SPEED_MPS,
+            dirU * WALK_SPEED_MPS,
+            false,
+            DT,
+          );
+          const p = getFootPos(state, SMALL_C);
+          if (p.h > maxH) maxH = p.h;
+          expect(state.grounded).toBe(true);
+        }
+        const p = getFootPos(state, SMALL_C);
+        const curDist = signedS(p.ts0, p.s, SMALL_C) * dirS + p.u * dirU;
+        const delta = curDist - prevDist;
+        if (delta < minSecondDist) minSecondDist = delta;
+        prevDist = curDist;
+      }
+
+      // Should never bump upward above the flat bank top, and should not stall in any 1 s window
+      // (on a 38.7 deg slope surface speed is 1.4 m/s => horizontal speed ~1.09 m/s).
+      expect(maxH).toBeLessThan(0.005);
+      expect(minSecondDist).toBeGreaterThan(0.95);
+      expect(prevDist - startDist).toBeGreaterThan(3.4);
+
+      // Walking back up out of the bank onto the flat top should also cross smoothly.
+      const beforeUp = prevDist;
+      for (let t = 0; t < 180; t++) {
+        stepCapsule(
+          state,
+          bank,
+          SMALL_C,
+          1,
+          -dirS * WALK_SPEED_MPS,
+          -dirU * WALK_SPEED_MPS,
+          false,
+          DT,
+        );
+        expect(state.grounded).toBe(true);
+      }
+      const afterUp = getFootPos(state, SMALL_C);
+      const endDist = signedS(afterUp.ts0, afterUp.s, SMALL_C) * dirS + afterUp.u * dirU;
+      expect(beforeUp - endDist).toBeGreaterThan(3.4);
+      expect(afterUp.h).toBeCloseTo(0, 2);
+    }
+  });
+
   it('blocks slopes steeper than 45 deg (cannot walk or jump-spam up, slides laterally)', () => {
     expect(MAX_WALKABLE_SLOPE_RAD).toBeCloseTo(Math.PI / 4, 12);
     const ground = rampGround(3, 60);
