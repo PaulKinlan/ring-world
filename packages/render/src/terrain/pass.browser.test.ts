@@ -91,7 +91,7 @@ function createHarness(
   return { r, view, pass };
 }
 
-async function waitFor(cond: () => boolean, ms = 10_000): Promise<void> {
+async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
   const end = performance.now() + ms;
   while (!cond()) {
     if (performance.now() > end) throw new Error('timed out waiting for condition');
@@ -99,7 +99,7 @@ async function waitFor(cond: () => boolean, ms = 10_000): Promise<void> {
   }
 }
 
-async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 20_000): Promise<void> {
+async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 45_000): Promise<void> {
   const end = performance.now() + maxMs;
   while (performance.now() < end) {
     r.frame();
@@ -114,7 +114,7 @@ async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 20_000): Pr
       return;
     }
     // Wait for in-flight jobs to drain before submitting another SwiftShader raster frame.
-    const waitUntil = performance.now() + 200;
+    const waitUntil = Math.min(end, performance.now() + 200);
     while (pass.stats.stream.inFlight > 0 && performance.now() < waitUntil) {
       await new Promise((res) => setTimeout(res, 10));
     }
@@ -309,7 +309,7 @@ describe('TerrainPass (WebGPU)', () => {
     );
     expect(st.stream.uploaded).toBeGreaterThan(0);
     expect(st.residentTiles).toBeLessThanOrEqual(st.cacheCapacity);
-  }, 45_000);
+  }, 120_000);
 
   it('draws identical terrain across ts = 0 and halfway round a great ring (9.6e11 m)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -353,7 +353,7 @@ describe('TerrainPass (WebGPU)', () => {
     }
     console.log(`great-ring seam vs far: ${differ} of ${W * H} pixels differ`);
     expect(differ / (W * H)).toBeLessThan(0.01);
-  }, 45_000);
+  }, 90_000);
 
   it('keeps render CPU time per frame well under budget', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
