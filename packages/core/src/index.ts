@@ -13,6 +13,7 @@ export * from './light.ts';
 export * from './messages.ts';
 export * from './metric-names.ts';
 export * from './obs.ts';
+export * from './plants.ts';
 export * from './render-pass.ts';
 export * from './ring-spec.ts';
 export * from './worker-scope.ts';
