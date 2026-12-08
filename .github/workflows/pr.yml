@@ -48,32 +48,58 @@ jobs:
       - name: Verify live software WebGPU tests on ubuntu-latest (temporary, #333)
         run: |
           set +e
-          echo "=== 1. visual CLI direct (no skip) ==="
-          time node tools/bench/visual/cli.ts --software --shots ref-first-light
-          echo "=== 2. report.json ==="
-          cat .logs/bench/visual/software/report.json 2>&1 || true
-          echo ""
-          echo "=== 3. trace ref-first-light console + screenshot timing ==="
           node --input-type=module -e '
+            import { readFileSync } from "node:fs";
             import { chromium } from "playwright";
-            import { browserLaunchOptions } from "./tools/bench/src/runner.ts";
             import { startBenchServer } from "./tools/bench/src/server.ts";
+            import { compareRgba, decodePng } from "./tools/bench/visual/png.ts";
             import { buildShotUrl, discoverReferenceScenes } from "./tools/bench/visual/runner.ts";
             const [scene] = await discoverReferenceScenes(process.cwd(), ["ref-first-light"]);
+            const expected = decodePng(new Uint8Array(readFileSync("tools/bench/visual/baselines/software/ref-first-light.png")));
             const server = await startBenchServer();
-            const browser = await chromium.launch(browserLaunchOptions(true));
-            const ctx = await browser.newContext({ viewport: { width: 320, height: 180 }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            page.on("console", m => console.log("CONSOLE[" + m.type() + "]:", m.text()));
-            page.on("pageerror", e => console.log("PAGEERR:", e.message));
-            const t0 = performance.now();
-            await page.goto(buildShotUrl(server.url, scene, "low", 1200), { waitUntil: "domcontentloaded" });
-            const ready = await page.evaluate(() => globalThis.__arcwardShotReady);
-            console.log("READY at +" + (performance.now() - t0).toFixed(0) + "ms:", JSON.stringify(ready));
-            const t1 = performance.now();
-            const png = await page.screenshot({ type: "png" });
-            console.log("SCREENSHOT took " + (performance.now() - t1).toFixed(0) + "ms, bytes=" + png.length);
-            await browser.close();
+            const exe = process.env.ARCWARD_CHROMIUM;
+            const url = buildShotUrl(server.url, scene, "low", 1500);
+            const cases = [
+              ["1. lvp + angle=vulkan", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan"] }],
+              ["2. +enable-unsafe-swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--enable-unsafe-swiftshader"] }],
+              ["3. +use-vulkan=swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--use-vulkan=swiftshader", "--enable-unsafe-swiftshader"] }],
+              ["4. +use-vulkan=native", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--use-vulkan=native"] }],
+              ["5. angle=swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] }],
+              ["6. no-angle + vulkan=swiftshader", { headless: true, executablePath: exe, args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--enable-unsafe-swiftshader"] }],
+              ["7. channel:chromium + angle=vulkan", { headless: true, channel: "chromium", args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan"] }],
+              ["8. channel:chromium + swiftshader", { headless: true, channel: "chromium", args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--use-vulkan=swiftshader", "--enable-unsafe-swiftshader"] }],
+            ];
+            for (const [name, opts] of cases) {
+              let browser;
+              try {
+                browser = await chromium.launch(opts);
+                const ctx = await browser.newContext({ viewport: { width: 320, height: 180 }, deviceScaleFactor: 1 });
+                const page = await ctx.newPage();
+                const t0 = performance.now();
+                await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
+                const ready = await page.evaluate(() => globalThis.__arcwardShotReady);
+                const png = new Uint8Array(await page.screenshot({ type: "png", timeout: 15000 }));
+                const actual = decodePng(png);
+                const cmp = compareRgba(actual, expected);
+                const px0 = [actual.data[0], actual.data[1], actual.data[2], actual.data[3]];
+                const pxMid = [actual.data[(90*320+160)*4], actual.data[(90*320+160)*4+1], actual.data[(90*320+160)*4+2]];
+                console.log(name, JSON.stringify({
+                  ms: Math.round(performance.now() - t0),
+                  adapter: ready?.adapter,
+                  firstFrameMs: ready?.firstFrameMs ? Math.round(ready.firstFrameMs) : null,
+                  errors: ready?.errors,
+                  pngBytes: png.length,
+                  px0, pxMid,
+                  diffPct: Number((cmp.diffRatio * 100).toFixed(2)),
+                  meanAbsDiff: Number(cmp.meanAbsDiff.toFixed(2)),
+                  passed: cmp.passed,
+                }));
+              } catch (e) {
+                console.log(name, "ERR:", e instanceof Error ? e.message : String(e));
+              } finally {
+                await browser?.close();
+              }
+            }
             await server.close();
           '
       - name: Turbo cache
