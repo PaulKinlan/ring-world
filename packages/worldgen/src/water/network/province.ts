@@ -26,6 +26,9 @@ import { evalRimHeight } from '../../terrain/layers.ts';
 export const PROVINCE_ROW_MIN = -3;
 export const PROVINCE_ROW_MAX = 2;
 
+/** Floor edge in province units, a hair inside the rim walls (|yP| <= 2). */
+export const FLOOR_EDGE_UNITS = 2 - 1e-9;
+
 /** `cy + PROVINCE_ROW_BIAS` is the low 3 bits of a province id (1..6). */
 const PROVINCE_ROW_BIAS = 4;
 
@@ -326,7 +329,7 @@ export function crossingPointUnits(
   ctx: RingContext,
   idA: number,
   idB: number,
-): { x: number; y: number } {
+): { x: number; y: number } | null {
   const c = canonicalPair(ctx, idA, idB);
   const sax = siteX(ctx, c.ax, c.ay);
   const say = siteY(ctx, c.ax, c.ay);
@@ -338,14 +341,25 @@ export function crossingPointUnits(
   const px = -(sby - say) * 0.5;
   const py = (sbx - sax) * 0.5;
   const r = toUnit(hash2(ringWaterGraph(ctx).netSeed, c.lo, c.hi)) * 2 - 1;
-  for (const scale of [0.6, 0.3, 0.15]) {
+  const ok = (x: number, y: number) =>
+    y >= -FLOOR_EDGE_UNITS &&
+    y <= FLOOR_EDGE_UNITS &&
+    onlyPairNearest(ctx, x, y, c.ax, c.ay, c.bx, c.by);
+  for (const scale of [0.6, 0.3, 0.15, 0]) {
     const t = r * scale;
     const x = mx + px * t;
     const y = my + py * t;
-    if (y < -2 || y > 2) continue;
-    if (onlyPairNearest(ctx, x, y, c.ax, c.ay, c.bx, c.by)) return { x, y };
+    if (ok(x, y)) return { x, y };
   }
-  return { x: mx, y: my };
+  // The midpoint is off the floor (two rim slivers): try where the bisector meets the rim.
+  if (py !== 0) {
+    for (const edge of [-FLOOR_EDGE_UNITS, FLOOR_EDGE_UNITS]) {
+      const t = (edge - my) / py;
+      const x = mx + px * t;
+      if (ok(x, edge)) return { x, y: edge };
+    }
+  }
+  return null;
 }
 
 const RIM_CASCADE_CHANCE: Record<string, { flowing: number; dry: number }> = {
@@ -401,6 +415,7 @@ export function provinceNode(ctx: RingContext, id: number): ProvinceNode {
     for (const nb of neighbours) {
       if (!lowerThan(ctx, nb, id)) continue;
       const p = crossingPointUnits(ctx, id, nb);
+      if (!p) continue; // their shared border never reaches the floor
       const h = coarseHeightAtUnits(ctx, p.x, p.y);
       if (h < best) {
         best = h;

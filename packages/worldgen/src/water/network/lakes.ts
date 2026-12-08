@@ -54,41 +54,61 @@ export function evaporationM(rainMm: number): number {
 export function terminalLakes(b: Build): void {
   const cellArea = b.cellM * b.cellM;
   const evap = evaporationM(b.node.rainMm);
+  const pos = new Int32Array(b.n).fill(-1);
   for (const basin of b.basins) {
-    const qIn = b.q[basin.seed] as number;
     const size = basin.end - basin.start;
-    let k = Math.round((qIn * SECONDS_PER_YEAR) / evap / cellArea);
-    if (k < 1) k = 1;
-    if (k > size) k = size;
-    const inLake = new Uint8Array(b.n);
-    let level = 0;
-    for (; k >= 1; k--) {
-      inLake.fill(0);
-      level = Number.NEGATIVE_INFINITY;
-      for (let t = 0; t < k; t++) {
-        const c = b.order[basin.start + t] as number;
-        inLake[c] = 1;
-        const l = b.level[c] as number;
-        if (l > level) level = l;
-      }
-      if (k === 1) break;
-      if (level > b.minInflowM) continue;
-      let ok = true;
-      for (let t = k; t < size && ok; t++) {
-        const c = b.order[basin.start + t] as number;
-        const d = downIndex(b, c);
-        if (d >= 0 && inLake[d] && (b.level[c] as number) < level) ok = false;
-      }
-      if (ok) break;
+    const qIn = b.q[basin.seed] as number;
+    let target = Math.round((qIn * SECONDS_PER_YEAR) / evap / cellArea);
+    target = Math.min(Math.max(target, 1), size);
+
+    // The lake of size k is the first k cells the flood popped; its level is their highest.
+    const prefMax = new Float64Array(size);
+    for (let t = 0; t < size; t++) {
+      const c = b.order[basin.start + t] as number;
+      pos[c] = t;
+      const l = b.level[c] as number;
+      prefMax[t] = t === 0 ? l : Math.max(prefMax[t - 1] as number, l);
     }
+    // Size k is ruled out when a cell outside it (position >= k) drains into it (downstream
+    // position < k) and stands lower than the lake (level < prefMax[k - 1]). For one cell the
+    // bad sizes are a run, because prefMax only grows: mark them with a difference array.
+    const bad = new Int32Array(size + 2);
+    for (let t = 1; t < size; t++) {
+      const c = b.order[basin.start + t] as number;
+      const d = downIndex(b, c);
+      if (d < 0) continue;
+      const pd = pos[d] as number;
+      if (pd < 0 || pd >= t) continue;
+      const lc = b.level[c] as number;
+      // First k with prefMax[k - 1] > lc, by binary search over k in [pd + 1, t].
+      let lo = pd + 1;
+      let hi = t + 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((prefMax[mid - 1] as number) > lc) hi = mid;
+        else lo = mid + 1;
+      }
+      if (lo <= t) {
+        bad[lo] = (bad[lo] as number) + 1;
+        bad[t + 1] = (bad[t + 1] as number) - 1;
+      }
+    }
+    let k = 1;
+    let run = 0;
+    for (let kk = 1; kk <= target; kk++) {
+      run += bad[kk] as number;
+      if (run === 0 && (prefMax[kk - 1] as number) <= b.minInflowM) k = kk;
+    }
+    const level = prefMax[k - 1] as number;
     const id = b.lakeOutlet.length;
     b.lakeOutlet.push(-1);
     b.closedLakes.add(id);
-    for (let t = 0; t < Math.max(k, 1); t++) {
+    for (let t = 0; t < k; t++) {
       const c = b.order[basin.start + t] as number;
       b.level[c] = level;
       b.lakeRaw[c] = id;
     }
+    for (let t = 0; t < size; t++) pos[b.order[basin.start + t] as number] = -1;
   }
 }
 
@@ -130,13 +150,16 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
     let levelM = Number.NEGATIVE_INFINITY;
     const wet: number[] = [];
     for (const c of cells) {
+      if ((b.level[c] as number) > (b.ground[c] as number) || closed) wet.push(c);
+    }
+    if (wet.length === 0) continue;
+    keepFourConnected(b, wet);
+    for (const c of wet) {
       const d = (b.level[c] as number) - (b.ground[c] as number);
-      if (d > 0 || closed) wet.push(c);
       if (d > 0) volume += d;
       if (d > maxDepth) maxDepth = d;
       if ((b.level[c] as number) > levelM) levelM = b.level[c] as number;
     }
-    if (wet.length === 0) continue;
     if (!closed && (maxDepth < LAKE_MIN_DEPTH_M || wet.length < LAKE_MIN_CELLS)) continue;
     if (!closed && wet.length > MAX_LAKE_SHARE * provinceCells) continue;
     candidates.push({ raw, closed, wet, maxDepth, levelM, volume });
@@ -172,6 +195,44 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
     });
   }
   return { lakes, lakeIndex };
+}
+
+/**
+ * Keep only the cells 4-connected to the deepest one (in place). The flood joins cells
+ * diagonally, but a lake outline runs along cell edges, so a lake is one edge-connected
+ * patch; cells cut off this way stay as flats at the same level.
+ */
+function keepFourConnected(b: Build, wet: number[]): void {
+  if (wet.length <= 1) return;
+  let deepest = wet[0] as number;
+  for (const c of wet) {
+    const d = (b.level[c] as number) - (b.ground[c] as number);
+    const dd = (b.level[deepest] as number) - (b.ground[deepest] as number);
+    if (d > dd || (d === dd && c < deepest)) deepest = c;
+  }
+  const member = new Set(wet);
+  const seen = new Set<number>([deepest]);
+  const queue = [deepest];
+  for (let q = 0; q < queue.length; q++) {
+    const c = queue[q] as number;
+    const i = c % b.nx;
+    const j = Math.floor(c / b.nx);
+    const next = [
+      i > 0 ? c - 1 : -1,
+      i < b.nx - 1 ? c + 1 : -1,
+      j > 0 ? c - b.nx : -1,
+      j < b.ny - 1 ? c + b.nx : -1,
+    ];
+    for (const k of next) {
+      if (k >= 0 && member.has(k) && !seen.has(k)) {
+        seen.add(k);
+        queue.push(k);
+      }
+    }
+  }
+  let w = 0;
+  for (const c of wet) if (seen.has(c)) wet[w++] = c;
+  wet.length = w;
 }
 
 /** The longest boundary loop of a lake's cells, along cell edges, collinear points removed. */

@@ -565,8 +565,19 @@ export function buildTree(
     b.area[d] = (b.area[d] as number) + (b.area[c] as number);
   }
   for (let idx = 0; idx < n; idx++) {
-    b.q[idx] = saturateDischarge(b.q[idx] as number);
-    b.qExt[idx] = saturateDischarge(b.qExt[idx] as number);
+    const raw = b.q[idx] as number;
+    if (raw <= 0) continue;
+    const sat = saturateDischarge(raw);
+    b.q[idx] = sat;
+    // Keep the share that came from outside, so dry-province flags stay right.
+    b.qExt[idx] = (b.qExt[idx] as number) * (sat / raw);
+  }
+  // The river leaves with the discharge the ring-scale crossing promises downstream, so both
+  // provinces size the channel at the border alike.
+  if (outflow && outCell >= 0) {
+    const raw = b.q[outCell] as number;
+    b.q[outCell] = outflow.dischargeM3s;
+    b.qExt[outCell] = raw > 0 ? (b.qExt[outCell] as number) * (outflow.dischargeM3s / raw) : 0;
   }
 
   terminalLakes(b);
@@ -607,8 +618,13 @@ export function finishTree(b: Build): {
       continue;
     }
     const q = b.q[idx] as number;
-    if (q < STREAM_Q) continue;
-    if ((b.area[idx] as number) < CHANNEL_MIN_CELLS && (b.qExt[idx] as number) < STREAM_Q) continue;
+    // The outflow cell always carries the channel that crosses the border.
+    const isOutflow = b.down[idx] === DOWN_OUTFLOW;
+    if (!isOutflow) {
+      if (q < STREAM_Q) continue;
+      if ((b.area[idx] as number) < CHANNEL_MIN_CELLS && (b.qExt[idx] as number) < STREAM_Q)
+        continue;
+    }
     let nf = f | (q >= RIVER_Q ? CELL_RIVER : CELL_STREAM);
     if (dry && (b.qExt[idx] as number) < 0.5 * q) nf |= CELL_EPHEMERAL;
     const shape = channelShape(q);

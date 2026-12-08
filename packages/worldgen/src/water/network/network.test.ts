@@ -72,10 +72,33 @@ function checkTree(net: WaterNetwork): void {
     if (x.dir === 1) {
       expect(net.down[x.cell]).toBe(DOWN_OUTFLOW);
       expect(net.levelM[x.cell]).toBe(Math.fround(x.heightM));
+      // The border channel carries what the crossing promises downstream.
+      expect(net.dischargeM3s[x.cell]).toBe(Math.fround(x.dischargeM3s));
+      expect((net.flags[x.cell] as number) & (CELL_RIVER | CELL_STREAM)).not.toBe(0);
     } else {
       expect(net.levelM[x.cell] as number).toBeLessThanOrEqual(Math.fround(x.heightM));
     }
   }
+  // Every lake is one edge-connected patch, so its outline covers all its cells.
+  net.lakes.forEach((lake, li) => {
+    const cells: number[] = [];
+    for (let c = 0; c < n; c++) if (net.lakeIndex[c] === li) cells.push(c);
+    expect(cells.length).toBe(lake.cellCount);
+    const set = new Set(cells);
+    const seen = new Set([cells[0]]);
+    const queue = [cells[0] as number];
+    for (let q = 0; q < queue.length; q++) {
+      const c = queue[q] as number;
+      const i = c % net.nx;
+      for (const k of [i > 0 ? c - 1 : -1, i < net.nx - 1 ? c + 1 : -1, c - net.nx, c + net.nx]) {
+        if (set.has(k) && !seen.has(k)) {
+          seen.add(k);
+          queue.push(k);
+        }
+      }
+    }
+    expect(seen.size).toBe(cells.length);
+  });
 }
 
 describe('province ids', () => {
@@ -108,6 +131,9 @@ describe('crossings', () => {
         const { inflows, outflow } = provinceCrossings(ctx, id);
         for (const nb of node.neighbours) {
           expect(crossingBetween(ctx, id, nb)).toEqual(crossingBetween(ctx, nb, id));
+        }
+        for (const x of [...inflows, ...(outflow ? [outflow] : [])]) {
+          expect(Math.abs(x.uM)).toBeLessThanOrEqual(ctx.halfWidthM);
         }
         if (outflow) {
           expect(outflow.from).toBe(id);

@@ -57,6 +57,7 @@ export function crossingBetween(ctx: RingContext, idA: number, idB: number): Cro
   const up = provinceNode(ctx, from);
   const dn = provinceNode(ctx, to);
   const p = crossingPointUnits(ctx, from, to);
+  if (!p) return null;
   // The ground at the border (builder layout and rim, no local terrain), kept inside the
   // pair's height interval.
   const lo =

@@ -3,18 +3,18 @@
   "rings": {
     "bishop/amber-reach": {
       "province": 132,
-      "bytes": 523392,
-      "fingerprint": "8a02bf016cb9d480"
+      "bytes": 523408,
+      "fingerprint": "2043dc1164e0c216"
     },
     "bishop/tidewater": {
       "province": 132,
-      "bytes": 517520,
-      "fingerprint": "c1aa219bce131913"
+      "bytes": 516976,
+      "fingerprint": "0e391276dcb8efa1"
     },
     "bishop/lantern-hollow": {
       "province": 132,
-      "bytes": 516704,
-      "fingerprint": "3c613775fff3e366"
+      "bytes": 516400,
+      "fingerprint": "da14705a5ff50728"
     },
     "great/amber-reach": {
       "province": 6404,
@@ -29,37 +29,37 @@
     "great/lantern-hollow": {
       "province": 6404,
       "bytes": 315040,
-      "fingerprint": "f1d8f6e22b443192"
+      "fingerprint": "cfda6d6dc11c2292"
     },
     "orbital/amber-reach": {
       "province": 20780,
       "bytes": 291568,
-      "fingerprint": "6b77e3ac0b70abf3"
+      "fingerprint": "a9b39acce8e1d269"
     },
     "orbital/tidewater": {
       "province": 20772,
       "bytes": 289244,
-      "fingerprint": "6842cfa84d03defa"
+      "fingerprint": "88c8825f78933dd1"
     },
     "orbital/lantern-hollow": {
       "province": 20772,
       "bytes": 292032,
-      "fingerprint": "974d2d7b6ac02e28"
+      "fingerprint": "2397aeda7f1b9fa4"
     },
     "small/amber-reach": {
       "province": 1052,
-      "bytes": 839572,
-      "fingerprint": "df5ffae8a3448136"
+      "bytes": 839476,
+      "fingerprint": "255bcfea3ed12089"
     },
     "small/tidewater": {
       "province": 1052,
-      "bytes": 842132,
-      "fingerprint": "70ea189cc10bc08d"
+      "bytes": 841476,
+      "fingerprint": "1de07f7807e5ae63"
     },
     "small/lantern-hollow": {
       "province": 1044,
-      "bytes": 836272,
-      "fingerprint": "07f808e323fa14ac"
+      "bytes": 835792,
+      "fingerprint": "543cffa3efa512eb"
     },
     "tuned/amber-reach": {
       "province": 340,
@@ -69,12 +69,12 @@
     "tuned/tidewater": {
       "province": 340,
       "bytes": 797072,
-      "fingerprint": "d34b0252315fec24"
+      "fingerprint": "d2daad0dd7127b5e"
     },
     "tuned/lantern-hollow": {
       "province": 332,
-      "bytes": 796832,
-      "fingerprint": "2bc9c0bdd9c44aa9"
+      "bytes": 796800,
+      "fingerprint": "482dffc469c76cd5"
     }
   }
 }

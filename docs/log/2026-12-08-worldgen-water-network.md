@@ -46,8 +46,8 @@ and the `genWaterNetwork` job handler (`src/water/job.ts`, found by the worker's
 ## Measurements
 
 Node 22 in this cloud container, warm (ring-scale graph built), `network.test.ts` budget
-test, 4 provinces each: bishop 15.4 ms, great 7.3 ms, orbital 8.6 ms, small 20.7 ms,
-tuned 18.2 ms per province (budget 50 ms). Cold first province on a ring: up to about 70 ms
+test, 4 provinces each (after review fixes): bishop 13.6 ms, great 7.2 ms, orbital 7.2 ms, small 24.0 ms,
+tuned 18.9 ms per province (budget 50 ms). Cold first province on a ring: up to about 70 ms
 (JIT plus building the ring-scale graph upstream). Packed size: about 0.5 MB per province.
 
 ## Tests
@@ -68,3 +68,16 @@ run browser tests).
 - A coastal province can drain to a neighbour whose site sits higher than the border; the
   crossing is clamped up to that neighbour's range, leaving a short reach above the ground
   for the carve task to embank. Rare; worth a look when carving.
+
+## Review fixes (Copilot on PR 336)
+
+- Closed-basin lake sizing no longer rescans the basin per candidate size: prefix maxima and
+  a difference array over bad sizes, O(n log n).
+- The outflow cell carries the crossing's discharge and is always a channel, so both sides
+  size the border channel alike (tested).
+- Lakes are 4-connected patches (cells joined only diagonally stay flats), so the outline
+  covers every lake cell (tested). Islands are not lake cells; the outline is the outer edge.
+- Crossings are found on the floor only; a border that never reaches the floor carries no
+  river (tested: |u| <= half width).
+- Saturating discharge keeps the share from outside the province.
+- Golden hashes regenerated (generator `1-dev`).
