@@ -738,7 +738,6 @@ function watchSize(
     if (!observed) {
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      if (lastCssWidth <= 0 || lastCssHeight <= 0) return;
       const { width, height, dpr } = scaledCanvasSize(
         rect.width,
         rect.height,

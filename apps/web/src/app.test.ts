@@ -206,6 +206,10 @@ describe('startApp lifecycle and guards (#693)', () => {
     expect(simW.listenerCount('error')).toBe(1);
     expect(simW.listenerCount('message')).toBe(1);
 
+    // Calling setQuality() before ResizeObserver fires still emits resize via getBoundingClientRect().
+    app.setQuality('low');
+    expect(renderW.sent.some((m) => (m as { type?: string }).type === 'resize')).toBe(true);
+
     // Collapsed 0x0 ResizeObserver update must not emit a 1x1 resize message.
     const sentBeforeResize = renderW.sent.length;
     lastRoCallback?.([{ contentRect: { width: 0, height: 0 } }]);
