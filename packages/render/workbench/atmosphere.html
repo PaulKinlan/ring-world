@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-atmosphere workbench</title>
+    <style>
+      #dock[hidden],
+      #hud[hidden],
+      #stats[hidden],
+      #toggle-hud[hidden],
+      #err[hidden] {
+        display: none;
+      }
+      :root {
+        color-scheme: dark;
+        --bg: #05070c;
+        --panel: rgb(12 16 24 / 0.8);
+        --line: rgb(156 184 228 / 0.24);
+        --text: #eef3fb;
+        --dim: #a5b4cb;
+        --accent: #7cb4ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      #atmos-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: grab;
+        touch-action: none;
+      }
+      #atmos-canvas:active {
+        cursor: grabbing;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        pointer-events: none;
+        text-shadow: 0 1px 2px rgb(0 0 0 / 0.7);
+      }
+      #stats {
+        position: fixed;
+        top: 12px;
+        right: 14px;
+        margin: 0;
+        padding: 8px 11px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        font: 11.5px/1.4 ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #toggle-hud {
+        position: fixed;
+        bottom: 14px;
+        right: 14px;
+        z-index: 5;
+      }
+      #dock {
+        position: fixed;
+        left: 14px;
+        bottom: 14px;
+        max-width: min(880px, calc(100vw - 140px));
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(12px);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        align-items: flex-end;
+      }
+      .group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .label {
+        font-size: 11px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--dim);
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      button {
+        padding: 4px 10px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: rgb(255 255 255 / 0.06);
+        color: var(--text);
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: rgb(255 255 255 / 0.14);
+      }
+      button[data-active='1'] {
+        background: rgb(124 180 255 / 0.26);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      input[type='range'] {
+        width: 150px;
+        accent-color: var(--accent);
+      }
+      label.toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: rgb(124 180 255 / 0.14);
+        cursor: pointer;
+      }
+      .val {
+        font: 11.5px ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        min-width: 72px;
+      }
+      #err {
+        position: fixed;
+        inset: 24px;
+        margin: auto;
+        max-width: 560px;
+        height: fit-content;
+        padding: 16px 20px;
+        border-radius: 12px;
+        background: rgb(44 12 16 / 0.92);
+        border: 1px solid #f07b7b;
+        color: #ffdede;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="atmos-canvas"></canvas>
+    <div id="hud">Loading render-atmosphere…</div>
+    <pre id="stats"></pre>
+    <div id="err" hidden></div>
+
+    <div id="dock">
+      <div class="bar">
+        <div class="group">
+          <span class="label">Ring preset</span>
+          <div id="presets" class="row"></div>
+        </div>
+        <div class="group">
+          <span class="label">Aerial perspective (A)</span>
+          <label class="toggle">
+            <input id="atmos-on" type="checkbox" checked />
+            <span>Atmosphere pass</span>
+          </label>
+        </div>
+        <div class="group">
+          <span class="label">Boundary views</span>
+          <div id="views" class="row"></div>
+        </div>
+      </div>
+
+      <div class="bar">
+        <div class="group">
+          <span class="label">Time of day</span>
+          <div class="row">
+            <input id="time" type="range" min="0" max="1000" value="500" />
+            <span id="time-val" class="val">12:00</span>
+            <button id="play" type="button">Play</button>
+          </div>
+        </div>
+        <div class="group">
+          <span class="label">Camera altitude (2 m – 50 km)</span>
+          <div class="row">
+            <input id="alt" type="range" min="0" max="1000" value="520" />
+            <span id="alt-val" class="val">450 m</span>
+          </div>
+        </div>
+        <div class="group">
+          <span class="label">Haze strength</span>
+          <div class="row">
+            <input id="haze" type="range" min="0" max="100" value="28" />
+            <span id="haze-val" class="val">0.28</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <button id="toggle-hud" type="button">Hide UI (H)</button>
+    <script type="module" src="/src/atmosphere/workbench.ts"></script>
+  </body>
+</html>
