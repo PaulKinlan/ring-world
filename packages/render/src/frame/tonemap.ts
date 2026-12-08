@@ -1,0 +1,108 @@
+// Final pass: HDR scene colour to the canvas. ACES-like curve (Narkowicz 2015 fit) with
+// exposure from the frame uniforms (time.w), then sRGB encoding when the canvas format is
+// not an -srgb one. After it, post-tone-map hooks may draw on the canvas texture (the 3 Hz
+// flash limit from docs/design/30 goes there, as a follow-up task).
+import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+
+export const TONEMAP_WGSL = /* wgsl */ `
+${FRAME_UNIFORMS_WGSL}
+override SRGB_ENCODE: bool = true;
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var scene: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  // One triangle that covers the screen.
+  let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn aces(x: vec3<f32>) -> vec3<f32> {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn srgb(c: vec3<f32>) -> vec3<f32> {
+  let lo = c * 12.92;
+  let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+  return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let hdr = textureLoad(scene, vec2<i32>(pos.xy), 0).rgb;
+  let exposure = select(1.0, frame.time.w, frame.time.w > 0.0);
+  var c = aces(max(hdr, vec3<f32>(0.0)) * exposure);
+  if (SRGB_ENCODE) { c = srgb(c); }
+  return vec4<f32>(c, 1.0);
+}
+`;
+
+/** Runs after the tone map, on the canvas texture. */
+export type PostToneMapHook = (
+  encoder: GPUCommandEncoder,
+  canvasView: GPUTextureView,
+  canvasTexture: GPUTexture,
+) => void;
+
+export class ToneMap {
+  readonly #device: GPUDevice;
+  readonly #pipeline: GPURenderPipeline;
+  readonly #layout: GPUBindGroupLayout;
+  readonly #uniforms: GPUBuffer;
+  #bindGroup: GPUBindGroup | null = null;
+  #bound: GPUTextureView | null = null;
+  readonly #attachment: GPURenderPassColorAttachment;
+  readonly #desc: GPURenderPassDescriptor;
+
+  constructor(device: GPUDevice, canvasFormat: GPUTextureFormat, uniforms: GPUBuffer) {
+    this.#device = device;
+    this.#uniforms = uniforms;
+    this.#layout = device.createBindGroupLayout({
+      label: 'tonemap',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      ],
+    });
+    const module = device.createShaderModule({ label: 'tonemap', code: TONEMAP_WGSL });
+    this.#pipeline = device.createRenderPipeline({
+      label: 'tonemap',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [{ format: canvasFormat }],
+        constants: { SRGB_ENCODE: canvasFormat.endsWith('-srgb') ? 0 : 1 },
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.#attachment = {
+      view: undefined as unknown as GPUTextureView,
+      loadOp: 'clear',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      storeOp: 'store',
+    };
+    this.#desc = { label: 'tonemap', colorAttachments: [this.#attachment] };
+  }
+
+  encode(encoder: GPUCommandEncoder, scene: GPUTextureView, canvas: GPUTextureView): void {
+    if (this.#bound !== scene) {
+      this.#bindGroup = this.#device.createBindGroup({
+        label: 'tonemap',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#uniforms } },
+          { binding: 1, resource: scene },
+        ],
+      });
+      this.#bound = scene;
+    }
+    this.#attachment.view = canvas;
+    const pass = encoder.beginRenderPass(this.#desc);
+    pass.setPipeline(this.#pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.draw(3);
+    pass.end();
+  }
+}

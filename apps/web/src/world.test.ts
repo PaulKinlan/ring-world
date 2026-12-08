@@ -1,0 +1,125 @@
+import { decodeSector, formatAddress, parseAddress } from '@arcward/address';
+import { absS, deltaPosS, type WorldAddress } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  addressFromView,
+  buildRing,
+  placeFromAddress,
+  sectorCounts,
+  sectorOf,
+  sectorSizeM,
+  tAt,
+  timeForT,
+  unzigzagJ,
+  zigzagJ,
+} from './world.ts';
+
+const addr = (s: string): WorldAddress => {
+  const a = parseAddress(s);
+  if ('error' in a) throw new Error(a.error);
+  return a;
+};
+
+describe('places from addresses and back', () => {
+  const { spec } = buildRing('amber-hollow', {});
+  /** A ring narrower than one sector (ringspec's classes may not make one, so set it). */
+  const narrowRing = () => {
+    const thin = buildRing('thin', {}).spec;
+    return { ...thin, widthM: sectorSizeM(thin) / 2 };
+  };
+
+  it('puts a ring with no sector at the start of the centre line', () => {
+    const p = placeFromAddress(spec, addr('/r/amber-hollow'));
+    expect(p?.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    expect(p?.look).toEqual([0, 0]);
+  });
+
+  it('round-trips a position through sector and km offsets to within a metre', () => {
+    const size = sectorSizeM(spec);
+    const counts = sectorCounts(spec);
+    for (const [along, across] of [
+      [0, 0],
+      [size * 3.25, -spec.widthM / 2 + size * 0.5],
+      [spec.circumferenceM - 1, spec.widthM / 2 - 1],
+      [spec.circumferenceM / 2 + 12_345.678, 900],
+    ] as const) {
+      const pos = {
+        ts0: Math.floor(along / 64),
+        s: along - Math.floor(along / 64) * 64,
+        u: across,
+        h: 0,
+      };
+      const view = { pos, look: [0.5, -0.1] as [number, number], timeS: 3600 };
+      const a = addressFromView(spec, addr('/r/amber-hollow'), view);
+      const ij = decodeSector(a.sector as string);
+      expect(ij?.[0]).toBeLessThan(counts.along);
+      expect(Math.abs(unzigzagJ(ij?.[1] ?? 0))).toBeLessThanOrEqual(counts.maxAbsJ);
+      // Through the canonical link text, as a reload would see it.
+      const back = placeFromAddress(spec, addr(formatAddress(a)));
+      expect(back).not.toBeNull();
+      expect(Math.abs(deltaPosS(pos, back?.pos ?? pos, spec.circumferenceM))).toBeLessThan(1);
+      expect(Math.abs((back?.pos.u ?? 0) - pos.u)).toBeLessThan(1);
+      expect(back?.look[0]).toBeCloseTo(0.5, 2);
+      expect(back?.look[1]).toBeCloseTo(-0.1, 2);
+    }
+  });
+
+  it('centres the only band across a ring narrower than a sector on the centre line', () => {
+    const narrow = narrowRing();
+    expect(sectorCounts(narrow).maxAbsJ).toBe(0);
+    const s = sectorOf(narrow, { ts0: 10, s: 0, u: 0, h: 0 });
+    expect(s.y).toBe(0);
+    const p = placeFromAddress(narrow, addr(`/r/thin/${s.sector}`));
+    expect(p?.pos.u).toBe(0);
+  });
+
+  it('rejects a sector that is not on this ring', () => {
+    // tavu-mirel is a valid word pair, but its index across is far past this ring's width.
+    const ij = decodeSector('tavu-mirel');
+    expect(ij).not.toBeNull();
+    const narrow = narrowRing();
+    expect(Math.abs(unzigzagJ(ij?.[1] ?? 0))).toBeGreaterThan(sectorCounts(narrow).maxAbsJ);
+    expect(placeFromAddress(narrow, addr('/r/thin/tavu-mirel'))).toBeNull();
+  });
+
+  it('counts across from the centre line: j = 0 straddles it, positive toward +u', () => {
+    const size = sectorSizeM(spec);
+    const at = (u: number) => sectorOf(spec, { ts0: 0, s: 0, u, h: 0 });
+    expect(at(0).j).toBe(0);
+    expect(at(0).y).toBe(0);
+    expect(at(size * 0.49).j).toBe(0);
+    expect(at(size * 0.51).j).toBe(1);
+    expect(at(-size * 0.51).j).toBe(-1);
+    expect(at(size * 2).y).toBeCloseTo(0, 9);
+    // The rim sectors are cut short; their centre is the middle of the part on the ring.
+    const rim = at(spec.widthM / 2);
+    expect(rim.j).toBe(sectorCounts(spec).maxAbsJ);
+    expect(at(-spec.widthM / 2).j).toBe(-sectorCounts(spec).maxAbsJ);
+  });
+
+  it('zigzags signed j into the sector word and back', () => {
+    for (const j of [0, -1, 1, -2, 2, 37, -38]) expect(unzigzagJ(zigzagJ(j))).toBe(j);
+    expect([0, -1, 1, -2].map(zigzagJ)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('turns ?t= into game time and back', () => {
+    const pos = { ts0: 5, s: 1, u: 0, h: 0 };
+    for (const t of [0, 0.25, 0.82]) {
+      expect(tAt(spec, pos, timeForT(spec, pos, t))).toBeCloseTo(t, 9);
+    }
+    expect(absS(pos)).toBe(321);
+  });
+
+  it('keeps overrides, gen and flags, and leaves alt out', () => {
+    const base = addr('/r/amber-hollow?alt=300&gen=0-old&class=small&flags=debug-grid');
+    const a = addressFromView(spec, base, {
+      pos: { ts0: 0, s: 0, u: 0, h: 50 },
+      look: [0, 0],
+      timeS: 0,
+    });
+    expect(a.alt).toBeUndefined();
+    expect(a.gen).toBe('0-old');
+    expect(a.overrides.ringClass).toBe('small');
+    expect(a.flags).toEqual(['debug-grid']);
+  });
+});
