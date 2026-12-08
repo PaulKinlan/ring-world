@@ -3,7 +3,7 @@
 import { materials as contentMaterials } from '@arcward/content';
 import type { MaterialId, Rgb } from '@arcward/core';
 
-export const MAX_TERRAIN_MATERIALS = 16;
+export const MAX_TERRAIN_MATERIALS = 256;
 
 export interface TerrainMaterialColor {
   readonly id: MaterialId;

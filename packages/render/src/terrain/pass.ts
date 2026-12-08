@@ -54,7 +54,7 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: 16 materials + 1 world vec4 = 272 bytes. */
+/** TerrainParams uniform buffer size: 256 materials + 1 world vec4 = 4112 bytes. */
 const TERRAIN_PARAMS_FLOATS = (MAX_TERRAIN_MATERIALS + 1) * 4;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 
