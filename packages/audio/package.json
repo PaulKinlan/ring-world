@@ -13,7 +13,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run",
+    "soak": "vitest run -c vitest.soak.config.ts --silent=false"
   },
   "dependencies": {
     "@arcward/core": "workspace:*",
