@@ -61,3 +61,4 @@ for (const c of ['great', 'orbital', 'small', 'tuned', 'bishop']) {
 }
 await browser.close();
 ```
+- 08:30 UTC: Antigravity's real-GPU run (PR 273, Apple Metal 3) is in. Render CPU passes; GPU sky over budget in 4/4 scenes, atmosphere 3/4, terrain 2/4; one 379 ms start-up long frame (#276, #277, #278). The demo README carries the numbers and marks A and B "not met yet". #40 stays open: the task file (step 5) asks for every plan-section-1 criterion, and A and B are not met. Closing it with them as known issues would need Paul's approval, recorded as a decision. #275: the bench's `benchShot=1` adds `no-ui-onboarding-and-privacy`, which brings back the skeleton hint in the screenshots.

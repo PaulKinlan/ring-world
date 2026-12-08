@@ -41,8 +41,8 @@ ring panel (top left) switches presets; the time panel changes the time and its 
 | 5 | Switch presets from a small panel | Works | Ring panel, five presets |
 | 6 | Copy a link to the same place, time and view | Works | Share copied `/r/amber-hollow/tekos-nus/-4381.066,4837.07?t=0.403&look=0,0&class=great` on the preview |
 | 7 | Survey pointer: sector, terrain kind, distance | Works | E on the preview: "Survey (Ground): tekos-nus, Rock, 1.92 m" |
-| A | 60 fps on the benchmark scenes, integrated GPU, low quality | **Waiting for the real-GPU run** | Numbers below |
-| B | No main-thread block over 50 ms; main thread under 2 ms a frame | **Waiting for the real-GPU run** | |
+| A | 60 fps on the benchmark scenes, integrated GPU, low quality | **Not met yet** | Render CPU passes; GPU passes over budget (sky 4/4 scenes, atmosphere 3/4, terrain 2/4, #276-#278); whole-frame 60 fps not measured (#267) |
+| B | No main-thread block over 50 ms; main thread under 2 ms a frame | **Not met yet** | One 379 ms long frame at start-up on great-noon-walk; `ui.update` p95 8-13 ms (#276-#278) |
 | C | Local run writes telemetry to local D1; `pnpm logs` shows it | Built (tasks `collector`, `logs-cli`) | `pnpm dev`, then `pnpm logs` |
 | D | Preview deployment reports reach the collector | Built (task `deploy-pipeline`) | D1 `arcward_obs_preview` |
 | E | Golden tests pin generator output for `gen=1-dev` | Works | `packages/*/src/**/golden*.test.ts` in `pnpm check` |
@@ -54,8 +54,21 @@ Real-GPU numbers come from `pnpm bench --gpu-check m1-integration` on Paul's Mac
 everything on, and a ground and an arch screenshot of every preset. Budgets (core
 `budgets.ts`): render CPU 3 ms, sky 1.5 ms, terrain 4 ms, atmosphere 1 ms of GPU.
 
-**Not in yet.** Antigravity was asked on issue #114 (2026-12-08 07:55 UTC) to run the check on
-Paul's Mac and add `results.md` and its screenshots here. Until then, items A and B above are open.
+Run by Antigravity on Paul's Mac (Apple, Metal 3, Chrome 159, 1920 x 1080) at commit
+`9202f40`, on 2026-12-08. The full histograms are in [results.md](results.md). The figures are p95 in ms, with **bold** marking over budget.
+
+| Metric | Budget | great-noon-walk | great-dusk-climb | orbital-sunset-pan | small-ring-arch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `render.frame` (CPU) | 3.0 | 0.99 | 0.94 | 0.94 | 1.07 |
+| `gpu.sky` | 1.5 | **2.49** | **2.76** | **2.31** | **2.34** |
+| `gpu.terrain` | 4.0 | **4.18** | **4.22** | 3.91 | 3.84 |
+| `gpu.atmosphere` | 1.0 | 0.98 | **2.20** | **1.09** | **1.53** |
+
+- The render worker's CPU time is well inside budget everywhere.
+- Every GPU pass is over budget somewhere. The sky is over in every scene. Medians are lower: sky is 1.3-1.8 ms, terrain 1.1-2.5 ms and atmosphere 0.6-0.9 ms.
+- The p95 per-pass times add up to 8.5-11.6 ms. That is inside a 16.7 ms frame, but per-pass percentiles don't add up to a whole-frame figure, and nothing measures the frame interval yet (#267). So 60 fps is **not confirmed**.
+- On the main thread there was one 379 ms long frame at start-up (great-noon-walk). `ui.update` had a p95 of 8-13 ms.
+- The fixes are tracked in #276, #277 and #278, and Antigravity has draft fixes. They count as M1 known issues: M1's question (which ring a player sees first) is answered by eye and doesn't depend on them.
 
 Measured headless in the cloud (software WebGPU, so **not** performance figures): the real
 overview reaches the sky in 369 ms on a great ring (16384 x 32 texels) and 136 ms on a
@@ -63,22 +76,24 @@ small ring (4096 x 32), against a 300 ms budget for real hardware.
 
 ## Screenshots
 
-Software-rendered (headless Chromium, ANGLE Vulkan on a CPU device) from production
-`arcward.app` after PR 272, UI hidden with H, 1280 x 720. They show what is drawn, not how
-good it looks on a real GPU: the real-GPU screenshots from the check replace these.
+From the real-GPU check on Paul's Mac (see [results.md](results.md) for notes on each view).
+The capture shows the skeleton's hint and status line instead of the game overlay (#275).
 
 | | Ground | Arch |
 | --- | --- | --- |
-| Great | ![](screenshots/great-ground.jpg) | ![](screenshots/great-arch.jpg) |
-| Orbital | ![](screenshots/orbital-ground.jpg) | ![](screenshots/orbital-arch.jpg) |
-| Small | ![](screenshots/small-ground.jpg) | ![](screenshots/small-arch.jpg) |
-| Tuned | ![](screenshots/tuned-ground.jpg) | ![](screenshots/tuned-arch.jpg) |
-| Bishop | ![](screenshots/bishop-ground.jpg) | ![](screenshots/bishop-arch.jpg) |
+| Great | ![](screenshots/great-ground.png) | ![](screenshots/great-arch.png) |
+| Orbital | ![](screenshots/orbital-ground.png) | ![](screenshots/orbital-arch.png) |
+| Small | ![](screenshots/small-ground.png) | ![](screenshots/small-arch.png) |
+| Tuned | ![](screenshots/tuned-ground.png) | ![](screenshots/tuned-arch.png) |
+| Bishop | ![](screenshots/bishop-ground.png) | ![](screenshots/bishop-arch.png) |
 
-Made with Playwright: five presets, two views each, 18 s to settle, H, JPEG quality 82. The
-script is in `docs/log/2026-12-08-m1-integration.md`.
+Taken by `pnpm bench --gpu-check m1-integration` (`tools/bench/gpu-checks/m1-integration.ts`).
 
 ## Known issues
+
+**What you are judging, and what you are not.** M1 shows each ring's scale: how big it is,
+how the arch rises, how day and night work. Textures, water, clouds, trees and ground cover
+are M1.5. So judge which ring *feels* right to stand on, not how finished it looks.
 
 M1 is about scale and plumbing; the look is M1.5's job (decision
 `2026-12-08-visual-quality-bar`, `docs/design/33-visual-target.md`). What a first look will
@@ -92,6 +107,7 @@ show:
   On orbital and great rings it is a thin line, as it should be at that scale.
 - **Some spawn points face a slope.** On the great preset at `amber-hollow` you start
   facing a rock face that fills the view; turn round.
+- **GPU passes are over budget** (sky, atmosphere, terrain) and there is a start-up long frame: see Performance (#276-#278).
 - **60 fps is not measured directly.** Nothing records the frame interval (#267); the
   GPU check reports per-pass times against their budgets.
 - **Headless benchmarks fail on Linux** (#259); headless numbers are never performance
