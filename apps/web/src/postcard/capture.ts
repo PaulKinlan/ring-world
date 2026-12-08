@@ -4,19 +4,30 @@
 // An optional `provider` plugs in cleanly for tests and for a future one-shot render-worker
 // `captureFrame` message once the core message contract lands.
 
+export interface FrameCaptureRequestOptions {
+  readonly scale?: 1 | 2;
+  readonly maxDim?: number;
+}
+
 export interface CapturedFrame {
   readonly source: CanvasImageSource;
   readonly width: number;
   readonly height: number;
   readonly via: 'provider' | 'stream' | 'bitmap';
+  /** Set when `provider` already rendered the frame at the requested output scale (`1` or `2`). */
+  readonly nativeScale?: 1 | 2;
   release(): void;
 }
 
-export type FrameCaptureProvider = () => Promise<CapturedFrame>;
+export type FrameCaptureProvider = (req?: FrameCaptureRequestOptions) => Promise<CapturedFrame>;
 
 export interface CaptureCanvasOptions {
   /** Overrides default canvas readback (for tests or render-worker one-shot readback). */
   readonly provider?: FrameCaptureProvider;
+  /** Requested render scale and pixel cap forwarded to `provider`. */
+  readonly request?: FrameCaptureRequestOptions;
+  /** Fall back to `captureStream()` / `createImageBitmap()` if `provider` rejects. Default false. */
+  readonly fallbackOnProviderError?: boolean;
   /** Maximum milliseconds to wait for a compositor frame from `captureStream()`. Default 2500. */
   readonly timeoutMs?: number;
 }
@@ -130,7 +141,13 @@ export async function captureCanvasFrame(
   canvas: HTMLCanvasElement,
   options: CaptureCanvasOptions = {},
 ): Promise<CapturedFrame> {
-  if (options.provider) return options.provider();
+  if (options.provider) {
+    try {
+      return await options.provider(options.request);
+    } catch (providerErr) {
+      if (!options.fallbackOnProviderError) throw providerErr;
+    }
+  }
   if (!(canvas.width > 0 && canvas.height > 0)) {
     throw new Error('Game canvas has no rendered pixels yet');
   }

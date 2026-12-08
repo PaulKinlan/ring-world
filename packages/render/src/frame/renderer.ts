@@ -37,6 +37,12 @@ import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
 import { ShaderDebugPass } from '../shader-debug/pass.ts';
 import {
+  alignedBytesPerRow,
+  computeCaptureDimensions,
+  DEFAULT_CAPTURE_MAX_DIM,
+  unpackReadbackRows,
+} from './capture.ts';
+import {
   type FrameHookPass,
   type FrameHooks,
   findFrameHooks,
@@ -179,6 +185,7 @@ export class Renderer {
   #width: number;
   #height: number;
   #format: GPUTextureFormat = 'bgra8unorm';
+  #capturing = false;
   #uniformBuffer: GPUBuffer | null = null;
   #toneMap: ToneMap | null = null;
   #timer: GpuTimer | null = null;
@@ -359,6 +366,88 @@ export class Renderer {
       const i = this.#hooks.indexOf(hook);
       if (i >= 0) this.#hooks.splice(i, 1);
     };
+  }
+
+  /**
+   * Renders a single unobstructed frame into a transient off-screen `TextureOutput` matching the
+   * active output format (optionally supersampled at `2×`, clamped to `maxDim` and the GPU's
+   * `maxTextureDimension2D`), reads tightly packed RGBA8 bytes back, and immediately restores the
+   * live output target so steady-state frames carry zero `COPY_SRC` overhead (#251).
+   */
+  async captureOneShot(opts: { scale?: 1 | 2; maxDim?: number } = {}): Promise<{
+    width: number;
+    height: number;
+    rgba: Uint8Array<ArrayBuffer>;
+  }> {
+    const gpu = this.#gpu;
+    const prevOut = this.#out;
+    if (this.#destroyed || !gpu || !prevOut) throw new Error('renderer is not ready');
+    if (this.#capturing) throw new Error('frame capture already in progress');
+    if (prevOut.width <= 0 || prevOut.height <= 0) throw new Error('renderer output has zero size');
+    const device = gpu.device;
+    const baseW = prevOut.width;
+    const baseH = prevOut.height;
+    const target = computeCaptureDimensions(
+      baseW,
+      baseH,
+      opts.scale ?? 1,
+      opts.maxDim ?? DEFAULT_CAPTURE_MAX_DIM,
+      device.limits.maxTextureDimension2D,
+    );
+    const resized = target.width !== baseW || target.height !== baseH;
+    const tempOut = new TextureOutput(device, target.width, target.height, this.#format);
+    let width = 0;
+    let height = 0;
+    let bytesPerRow = 0;
+    let staging: GPUBuffer | null = null;
+    let mapped = false;
+    this.#capturing = true;
+    const remove = this.addPostToneMapHook((encoder, _view, texture) => {
+      width = texture.width;
+      height = texture.height;
+      bytesPerRow = alignedBytesPerRow(width);
+      staging = device.createBuffer({
+        label: 'postcard-readback',
+        size: bytesPerRow * height,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow }, { width, height });
+    });
+    try {
+      try {
+        this.#out = tempOut;
+        if (resized) this.#pendingHistoryReset = true;
+        this.frame(performance.now());
+      } finally {
+        remove();
+        if (this.#out === tempOut) this.#out = prevOut;
+        if (resized) this.#pendingHistoryReset = true;
+      }
+      const buf = staging as GPUBuffer | null;
+      if (!buf || width <= 0 || height <= 0) throw new Error('capture frame did not execute');
+      await buf.mapAsync(GPUMapMode.READ);
+      mapped = true;
+      if (this.#destroyed || this.#gpu?.device !== device) {
+        throw new Error('renderer destroyed during frame capture');
+      }
+      const src = new Uint8Array(buf.getMappedRange());
+      const rgba = unpackReadbackRows(
+        src,
+        width,
+        height,
+        bytesPerRow,
+        this.#format.startsWith('bgra'),
+      );
+      return { width, height, rgba };
+    } finally {
+      const buf = staging as GPUBuffer | null;
+      if (buf) {
+        if (mapped) buf.unmap();
+        buf.destroy();
+      }
+      tempOut.destroy();
+      this.#capturing = false;
+    }
   }
 
   /** Renders one frame. `nowMs` is this thread's performance.now() (the rAF time). */
