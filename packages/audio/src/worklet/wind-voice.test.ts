@@ -73,4 +73,21 @@ describe('WindVoice', () => {
     b.render(lb, null, BLOCK, 0.5);
     expect(Array.from(la)).toEqual(Array.from(lb));
   });
+
+  it('guards non-finite sampleRate, initialStrength, and target without poisoning SVF state (#616)', () => {
+    const v = new WindVoice(Number.NaN, Number.NaN);
+    expect(v.sampleRate).toBe(48_000);
+    expect(v.strength).toBe(0);
+    const l = new Float32Array(BLOCK);
+    const r = new Float32Array(BLOCK);
+    v.render(l, r, BLOCK, Number.NaN);
+    v.render(l, r, BLOCK, Number.POSITIVE_INFINITY);
+    v.render(l, r, BLOCK, -5);
+    v.render(l, r, BLOCK, 0.6);
+    expect(Number.isFinite(v.strength)).toBe(true);
+    for (let i = 0; i < BLOCK; i++) {
+      expect(Number.isFinite(l[i])).toBe(true);
+      expect(Number.isFinite(r[i])).toBe(true);
+    }
+  });
 });
