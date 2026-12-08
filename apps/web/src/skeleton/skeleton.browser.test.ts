@@ -7,8 +7,9 @@ import type { SimToMain } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { userEvent } from 'vitest/browser';
+import { SPAWN_EYE_M } from '../app.ts';
 import { allFlags } from './flags.ts';
-import { type Skeleton, startSkeleton } from './wire.ts';
+import { SKELETON_HINT, type Skeleton, startSkeleton } from './wire.ts';
 
 type View = Extract<SimToMain, { type: 'view' }>;
 
@@ -69,6 +70,7 @@ async function canPresent(): Promise<boolean> {
 interface Page {
   sk: Skeleton;
   canvas: HTMLCanvasElement;
+  message: HTMLElement;
   views: View[];
   render: string[];
   latest(): View;
@@ -99,6 +101,7 @@ function boot(flags: string[]): Page {
   return {
     sk,
     canvas,
+    message,
     views,
     render,
     latest: () => views[views.length - 1] as View,
@@ -124,10 +127,10 @@ const distance = (a: View, b: View) => Math.hypot(a.pos.s - b.pos.s, a.pos.u - b
 
 const modes: { label: string; flags: string[]; shared: boolean }[] = crossOriginIsolated
   ? [
-      { label: 'shared memory', flags: ['debug-grid'], shared: true },
-      { label: 'copy fallback by flag', flags: ['debug-grid', 'copy-snapshots'], shared: false },
+      { label: 'shared memory', flags: [], shared: true },
+      { label: 'copy fallback by flag', flags: ['copy-snapshots'], shared: false },
     ]
-  : [{ label: 'copy fallback, page not isolated', flags: ['debug-grid'], shared: false }];
+  : [{ label: 'copy fallback, page not isolated', flags: [], shared: false }];
 
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
   it('starts both workers, moves under keyboard and mouse, and presents a frame', async () => {
@@ -135,11 +138,14 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
     expect(p.sk.app.shared).toBe(shared);
-    expect(p.sk.flags.map((f) => f.name)).toEqual(flags.filter((f) => f === 'copy-snapshots'));
+    expect(p.sk.flags.map((f) => f.name)).toEqual(flags);
+    // The debug grid is on by default, so the page is never an empty black screen.
+    expect(p.sk.app.flags).toContain('debug-grid');
 
-    // Sim is running when its view messages arrive.
+    // Sim is running when its view messages arrive, with the eye above the grid (#144).
     const start = await nextView(p);
     expect(start.mode).toBe('walk');
+    expect(start.pos.h).toBeCloseTo(SPAWN_EYE_M, 5);
 
     // F switches to fly (walking needs the player controller, which is not here yet).
     await tap('KeyF');
@@ -186,6 +192,8 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
       expect(ms).toBeGreaterThan(0);
       expect(p.render).toContain('ready');
       expect(p.render.filter((r) => r.startsWith('fatal'))).toEqual([]);
+      // The hint shows once a frame is drawn (it hid again at the first key press here).
+      expect(p.message.textContent).toBe(SKELETON_HINT);
     } else {
       console.warn('frame presentation not checked: this browser cannot present WebGPU frames');
     }
@@ -234,6 +242,37 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     const after = await nextView(p);
     expect(distance(after, flying)).toBeGreaterThan(1);
     expect(after.look[0]).not.toBe(flying.look[0]);
+  });
+});
+
+describe('defaults', () => {
+  it('turns the debug grid off with no-debug-grid, and keeps it out of the link', async () => {
+    const urls: string[] = [];
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+    sk = startSkeleton({
+      canvas,
+      message,
+      location: { pathname: `/r/${RING}`, search: '?flags=no-debug-grid', hash: '' },
+      history: { state: null, replaceState: (_s, _u, url) => urls.push(String(url)) },
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sk.app.started).toBe(true);
+    expect(sk.app.flags).not.toContain('debug-grid');
+    sk.stop();
+    urls.length = 0;
+    sk = startSkeleton({
+      canvas: document.body.appendChild(document.createElement('canvas')),
+      message,
+      location: { pathname: `/r/${RING}`, search: '', hash: '' },
+      history: { state: null, replaceState: (_s, _u, url) => urls.push(String(url)) },
+      telemetry: false,
+      reload: null,
+    });
+    expect(sk.app.flags).toContain('debug-grid');
+    expect(urls.some((u) => u.includes('debug-grid'))).toBe(false);
   });
 });
 

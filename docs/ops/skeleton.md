@@ -59,9 +59,12 @@ memory off on an isolated page so the copy fallback can be checked anywhere.
 Every push builds a Worker Preview: `https://<branch-slug>-arcward.kinlan-test.workers.dev`
 (the branch name with `/` turned into `-`; the link is also on the pull request).
 
-1. Open `/r/<any-ring-name>?flags=debug-grid,<your-flag>`.
-2. Until the player controller lands you start on the grid's plane (issue #144), so the
-   screen is black: press **F** to fly and hold **Space** to rise, then the grid shows.
+1. Open `/r/<any-ring-name>?flags=<your-flag>`. The debug grid is on by default
+   (`SKELETON_DEFAULT_FLAGS` in `wire.ts`; `?flags=no-debug-grid` turns it off), you start
+   1.7 m above it (`SPAWN_EYE_M` in `app.ts`, until the player controller places you), and
+   a hint shows once the first frame is drawn. If no frame arrives in 8 s, the page says
+   so instead of staying black.
+2. Walking does not move you until the player controller lands: press **F** to fly.
    Click to lock the pointer and look; **W A S D** move; a gamepad's left stick moves, the
    right stick looks, **Y** toggles fly.
 3. In DevTools: `crossOriginIsolated` must be `true`; Sources shows the `render`, `sim` and

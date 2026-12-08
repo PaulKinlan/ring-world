@@ -63,3 +63,19 @@ fitted as they were.
 
 - The real GPU check on Paul's computer (`needs-gpu-check`).
 - Gamepad on the preview was checked only through the test's fake pad.
+
+## Second session: Paul saw a black screen (Chrome, macOS, Apple Metal 3)
+
+His session in the preview D1 had no errors: render ran at ~120 fps (`render.frame` p50
+0.16 ms) but drew nothing, because he opened the page without `?flags=debug-grid` and
+there is nothing else to draw yet, and the eye was on the grid's plane anyway (#144). His
+console was full of `/_/obs` 429s (#145). Fixed in this PR:
+
+- `debug-grid` is on by default in the skeleton (`workerFlags` option on `startApp`,
+  kept out of the link); `?flags=no-debug-grid` turns it off.
+- Spawn at `SPAWN_EYE_M` = 1.7 m when the link has no altitude (#144).
+- A hint after the first frame, and a warning if no frame arrives in 8 s.
+- Telemetry: the obs context address changes at most every 10 s (`obsAddressMs`), and the
+  network sink stops sending after a 429 or 503 until Retry-After (default 30 s) has
+  passed, keeping the rest queued (#145). The second is in `packages/obs`, outside this
+  task; done here at the coordinator's request, with a test.

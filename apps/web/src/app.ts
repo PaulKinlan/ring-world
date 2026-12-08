@@ -77,7 +77,21 @@ export interface AppOptions {
   reload?: (() => void) | null;
   /** Minimum time between address bar updates, ms. Default 5000. */
   urlSyncMs?: number;
+  /**
+   * Flags every worker gets on top of the link's `?flags=`, without changing the link
+   * (the walking skeleton's defaults, such as `debug-grid` until there is terrain).
+   */
+  workerFlags?: readonly string[];
+  /** Minimum time between telemetry address (obs context) updates, ms. Default 10000. */
+  obsAddressMs?: number;
 }
+
+/**
+ * Eye height above the foundation datum when the link gives no altitude. Until the player
+ * controller places you on the ground, this keeps the eye off the debug grid's plane
+ * (issue #144); the stand-in sim used the same 1.7 m.
+ */
+export const SPAWN_EYE_M = 1.7;
 
 export interface App {
   readonly hub: Hub;
@@ -227,7 +241,8 @@ export function startApp(opts: AppOptions): App {
     }
     app.spec = spec;
     app.address = a;
-    app.flags = a.flags.length > 0 ? a.flags : [...parseFlags(search)];
+    const linkFlags = a.flags.length > 0 ? a.flags : [...parseFlags(search)];
+    app.flags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
     hist.replaceState(hist.state, '', link(a));
     const s = sectorOf(spec, p.pos);
     hub.setContext({
@@ -314,8 +329,14 @@ export function startApp(opts: AppOptions): App {
       simRender.port1,
       simObs,
     ]);
-    const setRing: MainToSim = { v: 1, type: 'setRing', spec, spawn: place.pos, look: place.look };
-    if (place.altM !== undefined) setRing.altM = place.altM;
+    const setRing: MainToSim = {
+      v: 1,
+      type: 'setRing',
+      spec,
+      spawn: place.pos,
+      look: place.look,
+      altM: place.altM ?? SPAWN_EYE_M,
+    };
     sim.send(setRing);
     if (app.address.t !== undefined) {
       sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, place.pos, app.address.t) });
@@ -359,9 +380,16 @@ export function startApp(opts: AppOptions): App {
     const onHide = () => sync.flush();
     addEventListener('pagehide', onHide);
     stops.push(() => removeEventListener('pagehide', onHide));
+    // Every context change starts a new telemetry batch, so the address in it is updated
+    // at most once per flush, not on every view message (issue #145).
+    const obsAddressMs = opts.obsAddressMs ?? 10_000;
+    let lastObsAddress = Number.NEGATIVE_INFINITY;
     sim.on('view', (m) => {
       const a = addressFromView(spec, app.address, m);
       sync.push(a);
+      const now = performance.now();
+      if (now - lastObsAddress < obsAddressMs) return;
+      lastObsAddress = now;
       hub.setContext({
         address: seedAddress({
           seed: spec.seed,
