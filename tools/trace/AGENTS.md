@@ -13,7 +13,7 @@ The public API is whatever `src/index.ts` exports.
 ## Test in under 30 seconds
 
 ```
-pnpm test trace
+pnpm test tool-trace
 ```
 
 ## Do not touch
