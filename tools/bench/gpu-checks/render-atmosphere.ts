@@ -8,7 +8,9 @@
 // Options:
 //   --headless        software/headless Chromium (numbers are then NOT performance figures)
 //   --seconds=N       pan capture duration in seconds (default 8)
-//   --out=DIR         directory to save full-resolution terrain/sky boundary screenshots
+//   --out=DIR         directory to save full-resolution preset screenshots
+//                     (default: docs/log/gpu/YYYY-MM-DD-render-atmosphere)
+//   --no-shots        skip screenshot capture
 //   --channel=chrome  use installed Google Chrome instead of Playwright's Chromium
 //
 // Checks (from docs/tasks/render-atmosphere.md):
@@ -29,7 +31,12 @@ const args = new Map(
 );
 const headless = args.has('headless');
 const panSeconds = Number(args.get('seconds') ?? 8);
-const outDir = args.get('out') ?? '';
+const dateStamp = new Date().toISOString().slice(0, 10);
+const defaultOutDir = resolve(
+  fileURLToPath(import.meta.url),
+  `../../../../docs/log/gpu/${dateStamp}-render-atmosphere`,
+);
+const outDir = args.has('no-shots') ? '' : (args.get('out') ?? defaultOutDir);
 const root = resolve(fileURLToPath(import.meta.url), '../../../../packages/render');
 
 interface WbHist {

@@ -384,6 +384,70 @@ describe('AtmospherePass (WebGPU)', () => {
         nearHazeDelta * 1.4,
       );
     }
+
+    // Dawn/dusk boundary join on orbital ring (uses consistent camera-local illumination with SkyPass).
+    const orbital = skyPresetById('orbital').spec;
+    const duskGround = new FlatGroundTestPass();
+    duskGround.maxDistM = 450_000;
+    const duskAtmos = createAtmospherePass();
+    const { renderer: duskR, view: duskV } = await makeRenderer(
+      [createSkyPass(), duskGround, duskAtmos],
+      orbital,
+    );
+    duskV.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 6_000,
+        yaw: 0,
+        pitch: 0.0,
+        fovRad: (35 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.258),
+      },
+      true,
+    );
+    duskAtmos.setEnabled(false);
+    const duskRaw = (await captureFrame(duskR)).rgba;
+    duskAtmos.setEnabled(true);
+    const duskHazed = (await captureFrame(duskR)).rgba;
+
+    let duskBoundaryY = -1;
+    for (let y = 5; y < H - 10; y++) {
+      if (luma(rowMeanRgb(duskRaw, y - 1)) - luma(rowMeanRgb(duskRaw, y)) > 25) {
+        duskBoundaryY = y;
+        break;
+      }
+    }
+    expect(duskBoundaryY).toBeGreaterThan(0);
+    const duskRawStep = Math.abs(
+      luma(rowMeanRgb(duskRaw, duskBoundaryY - 1)) - luma(rowMeanRgb(duskRaw, duskBoundaryY)),
+    );
+    const duskHazedStep = Math.abs(
+      luma(rowMeanRgb(duskHazed, duskBoundaryY - 1)) - luma(rowMeanRgb(duskHazed, duskBoundaryY)),
+    );
+    expect(duskHazedStep).toBeLessThan(duskRawStep * 0.35);
+
+    // Above-atmosphere (50 km) boundary join: far-shell skyFarAtmosphere shades terrain looking down.
+    duskGround.maxDistM = 500_000;
+    duskV.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 50_000,
+        yaw: 0,
+        pitch: -0.1,
+        fovRad: (45 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.5),
+      },
+      true,
+    );
+    duskAtmos.setEnabled(false);
+    const highRaw = (await captureFrame(duskR)).rgba;
+    duskAtmos.setEnabled(true);
+    const highHazed = (await captureFrame(duskR)).rgba;
+    expect(diffFraction(highRaw, highHazed, 2)).toBeGreaterThan(0.15);
   });
 
   it('dims aerial perspective under shadow plates and leaves vacuum rings unchanged', async () => {

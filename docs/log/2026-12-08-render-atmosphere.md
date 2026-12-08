@@ -59,3 +59,12 @@ Visually inspected all 7 captured 1920×1080 screenshots:
 - `orbital-boundary-dusk.jpg`: warm peach-rose sunset horizon haze blends smoothly across shadowed ridges into the twilight sky and slender rising arch.
 - `great-boundary-noon.jpg` & `great-boundary-eclipse.jpg`: noon sky/haze dissolves cleanly into the segmented arch; under shadow-plate eclipse (`t = 0.215`), both sky and distant terrain haze dim into hushed rose-indigo twilight seamlessly.
 - `tuned-boundary-noon.jpg` & `small-boundary-noon.jpg`: sweeping arch and curving rim walls rise smoothly out of the hazed terrain floor with no visible layer boundary.
+
+## Copilot round-1 review fixes
+
+Addressed all 3 Copilot round-1 threads on PR #219:
+1. **`PRRT_kwDOWKvz287BBgsb` (`atmosphere.wgsl`, `lut.ts`):** Preserved near-slab (`m1`) and far-shell (`m2`) airmasses separately for both above-atmosphere flight (`h >= H_air`) and small-ring far-shell re-entry (`dClip > dReenter`), shading `m2` via `skyFarAtmosphere` (using hit-point `surfaceLit`) and compositing `(terrain * T2 + farScatter) * T1 + nearScatter` identically to `SkyPass`. Added full-colour above-atmosphere (`50 km`) and small-ring re-entry regression tests in `lut.test.ts` and `pass.browser.test.ts`.
+2. **`PRRT_kwDOWKvz287BBgs0` (`atmosphere.wgsl`, `lut.ts`):** Switched near-slab illumination (`skyLight`, `warmth`, `sunCos`) to camera-local `lightSampleAtVec4` matching `sky/sky.wgsl:310, 593-600`, eliminating dawn/dusk boundary divergence and cutting fragment shader light calls from 3 to 1. Added full-evaluator dawn/dusk/eclipse boundary tests in `lut.test.ts` and GPU orbital-dusk test in `pass.browser.test.ts`.
+3. **`PRRT_kwDOWKvz287BBgtI` (`tools/bench/gpu-checks/render-atmosphere.ts`):** Defaulted `--out` to `docs/log/gpu/YYYY-MM-DD-render-atmosphere` (with `--no-shots` to skip) so `pnpm bench --gpu-check render-atmosphere` captures all preset boundary screenshots out of the box.
+
+Re-verified after fixes: `@arcward/render` 19/19 files **88/88 tests passed** (`0.00%` golden diff), `typecheck`/`lint`/`tools/check` green, and real Apple Metal 3 GPU check improved to **1,371.7 fps (`0.73 ms/frame`)**, `render.frame` p50 `0.604 ms`, 0 errors.

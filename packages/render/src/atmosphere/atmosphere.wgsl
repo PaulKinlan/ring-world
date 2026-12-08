@@ -1,11 +1,12 @@
 // Full-screen aerial perspective pass (order 300; docs/tasks/render-atmosphere.md).
-// Prepended with FRAME_UNIFORMS_WGSL, lightWgsl, and ATMOS_LUT_WGSL.
+// Prepended with FRAME_UNIFORMS_WGSL, lightWgsl, SKY_ATMOS_WGSL, and ATMOS_LUT_WGSL.
 //
 // Reads reversed-Z scene depth (depth == 0 is sky -> discarded untouched), reconstructs
-// camera-relative terrain distance and direction, evaluates cancellation-free near-slab
-// airmass matching sky.wgsl, samples precomputed Hillaire transmittance & in-scatter LUTs,
-// applies 3-point Simpson shadow-plate light dimming, and outputs vec4(inScatter, transmittance)
-// for single-pass hardware HDR blending: dstColor = dstColor * transmittance + inScatter.
+// camera-relative terrain distance and direction, computes separate cancellation-free near-slab
+// (m1) and far-shell (m2) airmasses matching sky.wgsl, shades far-shell paths (above-atmosphere
+// entry and small-ring re-entry) with skyFarAtmosphere and near-slab paths from the precomputed
+// Hillaire LUTs using camera-local illumination matching sky.wgsl, and composites both into a
+// single-pass hardware HDR blend: dstColor = dstColor * (T1 * T2) + (farScatter * T1 + nearScatter).
 
 const ATMOS_INV_TWO_PI: f32 = 0.15915494309189535;
 
@@ -20,6 +21,8 @@ struct AtmosUniforms {
   slab1: vec4<f32>,
   // xyz: tintRGB, w: unused
   tint: vec4<f32>,
+  // xyz: starColor fallback, w: unused
+  star: vec4<f32>,
   // Fallback packed light block when FrameUniforms.light is zeroed (standalone tests/workbenches).
   fallbackLight: array<vec4<f32>, 4>,
 };
@@ -108,31 +111,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let b = rc * dir.z;
   let discAir = b * b - a * cAir;
 
+  // Separate near-slab (m1) and far-shell (m2) airmasses matching sky.wgsl identically.
   var m1: f32 = 0.0;
-  var segStartM: f32 = 0.0;
-  var segEndM: f32 = 0.0;
+  var m2: f32 = 0.0;
 
   if (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0) {
-    // Camera strictly inside the air slab.
+    // Camera strictly inside the near air slab.
     if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
-      segStartM = 0.0;
-      segEndM = dClip;
-      m1 = dClip / airThicknessM;
+      m1 = max(dClip, 0.0) / airThicknessM;
     } else {
       let sd = sqrt(discAir);
       let dExit = (airMinusH * twoMinusSum) / max(b + sd, 1e-12);
-      let dEnd = min(dExit, dClip);
-      segStartM = 0.0;
-      segEndM = max(dEnd, 0.0);
-      m1 = segEndM / airThicknessM;
-      // Small-ring curved re-entry into far air shell if terrain exceeds vacuum gap.
+      m1 = max(min(dExit, dClip), 0.0) / airThicknessM;
+      // Small-ring far re-entry preserved in m2 for skyFarAtmosphere.
       let dReenter = ((b + sd) / a) * radiusM;
       if (dClip > dReenter) {
-        m1 += (dClip - dReenter) / airThicknessM;
+        m2 = (dClip - dReenter) / airThicknessM;
       }
     }
   } else if (eh >= airOverR && a > 1e-12 && discAir >= 0.0) {
-    // Camera in vacuum above the air slab looking down at terrain.
+    // Camera in vacuum above the air slab looking down at terrain: shaded via skyFarAtmosphere (m2).
     let sd = sqrt(discAir);
     if (cAir <= 0.0 || b > 0.0) {
       let dEnter = select(
@@ -141,14 +139,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         b <= 0.0,
       );
       if (dClip > dEnter) {
-        segStartM = dEnter;
-        segEndM = dClip;
-        m1 = (dClip - dEnter) / airThicknessM;
+        m2 = (dClip - dEnter) / airThicknessM;
       }
     }
   }
 
-  if (m1 <= 0.0) {
+  if (m1 <= 0.0 && m2 <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
@@ -160,63 +156,64 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let light2 = select(atmos.fallbackLight[2], frame.light[2], useFrameLight);
   let lightKind = light0.x;
 
-  // 3-point Simpson light integration along the air-containing segment [segStartM, segEndM]
-  // for smooth shadow-plate dimming and eclipse penumbra warmth across distant ground.
-  let d0 = segStartM;
-  let dMid = 0.5 * (segStartM + segEndM);
-  let d1 = segEndM;
+  let tintRGB = atmos.tint.xyz;
+  let fsCol = frame.sunColor.rgb;
+  let starCol = select(atmos.star.xyz, fsCol, (fsCol.x + fsCol.y + fsCol.z) > 0.0);
 
-  let t0 = d0 * invRadiusM;
-  let phi0 = atan2(t0 * dir.x, -(t0 * dir.z - rc));
-  let s0 = fract(camSNorm + phi0 * ATMOS_INV_TWO_PI);
-  let u0 = clamp(u0Norm + d0 * dir.y * invHalfW, -1.0, 1.0);
-  let lSample0 = lightSampleAtVec4(light0, light1, light2, s0, u0);
-
-  let tMid = dMid * invRadiusM;
-  let phiMid = atan2(tMid * dir.x, -(tMid * dir.z - rc));
-  let sMid = fract(camSNorm + phiMid * ATMOS_INV_TWO_PI);
-  let uMid = clamp(u0Norm + dMid * dir.y * invHalfW, -1.0, 1.0);
-  let lSampleMid = lightSampleAtVec4(light0, light1, light2, sMid, uMid);
-
-  let t1 = d1 * invRadiusM;
-  let phi1 = atan2(t1 * dir.x, -(t1 * dir.z - rc));
-  let s1 = fract(camSNorm + phi1 * ATMOS_INV_TWO_PI);
-  let u1 = clamp(u0Norm + d1 * dir.y * invHalfW, -1.0, 1.0);
-  let lSample1 = lightSampleAtVec4(light0, light1, light2, s1, u1);
-
-  let raySkyLight = 0.25 * lSample0.skyLight + 0.5 * lSampleMid.skyLight + 0.25 * lSample1.skyLight;
-  let w0 = atmosWarmthFor(lightKind, lSample0.sunVisible, lSample0.sunDirLocal.z);
-  let wMid = atmosWarmthFor(lightKind, lSampleMid.sunVisible, lSampleMid.sunDirLocal.z);
-  let w1 = atmosWarmthFor(lightKind, lSample1.sunVisible, lSample1.sunDirLocal.z);
-  let rayWarmth = clamp(0.25 * w0 + 0.5 * wMid + 0.25 * w1, 0.0, 1.0);
-
-  // Match sky.wgsl's sunCos across all three light schemes.
-  var sunCos: f32 = 0.0;
-  if (lightKind < 0.5) {
-    let toStar = vec3<f32>(0.0, -u0OverR, rc);
-    let starAxisDir = toStar / max(length(toStar), 1e-5);
-    sunCos = clamp(dot(dir, starAxisDir), -1.0, 1.0);
-  } else if (lightKind < 1.5) {
-    let sDir = normalize(lSample0.sunDirLocal);
-    sunCos = clamp(dot(dir, sDir), -1.0, 1.0);
-  } else {
-    sunCos = clamp(dir.z, 0.0, 1.0);
+  // 1. Far air shell (m2 > 0): matches sky.wgsl lines 381, 410, 419-421.
+  var T2: f32 = 1.0;
+  var farScatter = vec3<f32>(0.0);
+  if (m2 > 0.0) {
+    let tHit = distM * invRadiusM;
+    let phiHit = atan2(tHit * dir.x, -(tHit * dir.z - rc));
+    let hitSNorm = fract(camSNorm + phiHit * ATMOS_INV_TWO_PI);
+    let hitUNorm = clamp(u0Norm + distM * dir.y * invHalfW, -1.0, 1.0);
+    let hitLight = lightSampleAtVec4(light0, light1, light2, hitSNorm, hitUNorm);
+    let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
+    let farAtmos = skyFarAtmosphere(m2 * verticalTau, tintRGB, starCol, surfaceLit);
+    T2 = farAtmos.transmittance;
+    farScatter = farAtmos.inScatter;
   }
 
-  // Sample precomputed Hillaire LUTs at exact texel-center UVs.
-  let lutU = atmosTexelCenterUv(atmosAirmassToLutU(m1), ATMOS_LUT_W);
-  let lutV = atmosTexelCenterUv(atmosSunCosToLutV(sunCos), ATMOS_LUT_H);
-  let uv = vec2<f32>(lutU, lutV);
+  // 2. Near air slab (m1 > 0): camera-local illumination + precomputed Hillaire LUTs,
+  //    matching sky.wgsl lines 310 & 593-600 for seamless dawn/dusk/eclipse boundaries.
+  var T1: f32 = 1.0;
+  var nearScatter = vec3<f32>(0.0);
+  if (m1 > 0.0) {
+    let localLight = lightSampleAtVec4(light0, light1, light2, camSNorm, clamp(u0Norm, -1.0, 1.0));
+    let warmth = clamp(
+      atmosWarmthFor(lightKind, localLight.sunVisible, localLight.sunDirLocal.z),
+      0.0,
+      1.0,
+    );
 
-  let T = textureSampleLevel(transmittanceLut, lutSampler, uv, 0.0).r;
-  let daySample = textureSampleLevel(dayScatterLut, lutSampler, uv, 0.0);
-  let warmSample = textureSampleLevel(warmDeltaLut, lutSampler, uv, 0.0);
+    var sunCos: f32 = 0.0;
+    if (lightKind < 0.5) {
+      let toStar = vec3<f32>(0.0, -u0OverR, rc);
+      let starAxisDir = toStar / max(length(toStar), 1e-5);
+      sunCos = clamp(dot(dir, starAxisDir), -1.0, 1.0);
+    } else if (lightKind < 1.5) {
+      let sDir = normalize(localLight.sunDirLocal);
+      sunCos = clamp(dot(dir, sDir), -1.0, 1.0);
+    } else {
+      sunCos = clamp(dir.z, 0.0, 1.0);
+    }
 
-  let tintRGB = atmos.tint.xyz;
-  let nightGlow = tintRGB * vec3<f32>(0.008, 0.011, 0.016) * daySample.a;
-  let litScatter = (daySample.rgb + rayWarmth * warmSample.rgb) * max(raySkyLight, 0.0);
-  let inScatter = max(litScatter + nightGlow, vec3<f32>(0.0));
+    let lutU = atmosTexelCenterUv(atmosAirmassToLutU(m1), ATMOS_LUT_W);
+    let lutV = atmosTexelCenterUv(atmosSunCosToLutV(sunCos), ATMOS_LUT_H);
+    let uv = vec2<f32>(lutU, lutV);
 
-  // Hardware blend: dstColor = 1.0 * inScatter + T * dstColor.
-  return vec4<f32>(inScatter, clamp(T, 0.0, 1.0));
+    T1 = textureSampleLevel(transmittanceLut, lutSampler, uv, 0.0).r;
+    let daySample = textureSampleLevel(dayScatterLut, lutSampler, uv, 0.0);
+    let warmSample = textureSampleLevel(warmDeltaLut, lutSampler, uv, 0.0);
+
+    let nightGlow = tintRGB * vec3<f32>(0.008, 0.011, 0.016) * daySample.a;
+    let litScatter = (daySample.rgb + warmth * warmSample.rgb) * max(localLight.skyLight, 0.0);
+    nearScatter = max(litScatter + nightGlow, vec3<f32>(0.0));
+  }
+
+  // Exact compositing matching sky.wgsl: (terrain * T2 + farScatter) * T1 + nearScatter.
+  let totalT = clamp(T1 * T2, 0.0, 1.0);
+  let totalInScatter = max(farScatter * T1 + nearScatter, vec3<f32>(0.0));
+  return vec4<f32>(totalInScatter, totalT);
 }

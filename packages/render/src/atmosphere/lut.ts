@@ -1,12 +1,13 @@
 // Flat-slab / thin-shell Hillaire-style atmosphere LUT mathematics and CPU mirror
 // (docs/tasks/render-atmosphere.md).
 //
-// Consumes `skyVerticalTau`, `evalNearAtmosphere`, and `SKY_ATMOS_WGSL` from `../sky/atmosphere.ts`
-// and `ringAirThicknessM` from `../sky/geometry.ts` so aerial perspective over terrain joins the
-// analytic sky pass with < 1% discrepancy at the far plane.
+// Consumes `skyVerticalTau`, `evalNearAtmosphere`, `evalFarAtmosphere`, and `SKY_ATMOS_WGSL`
+// from `../sky/atmosphere.ts` and `ringAirThicknessM` from `../sky/geometry.ts` so aerial
+// perspective over terrain joins the analytic sky pass with < 1% discrepancy at every regime:
+// inside the air slab, far-shell re-entry, above-atmosphere flight, and dawn/dusk/eclipse.
 import { floorMod, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { evalNearAtmosphere, skyVerticalTau } from '../sky/atmosphere.ts';
+import { evalFarAtmosphere, evalNearAtmosphere, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM, type SkyCameraSetup } from '../sky/geometry.ts';
 
 /** Texel width of the precomputed transmittance and in-scatter LUTs (airmass axis). */
@@ -58,32 +59,30 @@ export function texelCenterUv(p: number, size: number): number {
   return (0.5 + pc * (size - 1)) / size;
 }
 
-export interface TerrainAirSegment {
-  /** Optical path through the ring's air shell, in airmasses (pathM / airThicknessM). */
-  readonly airmass: number;
-  /** Start distance along the ray where air begins (metres, 0 when camera is inside air). */
-  readonly startM: number;
-  /** End distance along the ray where air ends (metres, <= distM). */
-  readonly endM: number;
+export interface TerrainAirPath {
+  /** Near air-slab optical path in airmasses (shaded with near-atmosphere LUT, matching sky.wgsl m1). */
+  readonly m1: number;
+  /** Far air-shell optical path in airmasses (above-atmosphere entry or far-shell re-entry, shaded with skyFarAtmosphere, matching sky.wgsl m2). */
+  readonly m2: number;
 }
 
 /**
- * Computes the optical airmass `m1` and air-containing distance segment `[startM, endM]` for a
- * ray starting at `setup` in unit local-frame direction `(dx, dy, dz)` and terminating on
- * terrain at distance `distM` metres. Matches `sky.wgsl`'s near-slab air path identically
- * (cancellation-free in metres across all ring scales from 2 m to 100,000 km).
+ * Computes separate near-slab (`m1`) and far-shell (`m2`) optical airmasses for a ray starting
+ * at `setup` in unit local-frame direction `(dx, dy, dz)` and terminating on terrain at distance
+ * `distM` metres. Matches `sky.wgsl`'s split `(m1, m2)` air path identically across all ring
+ * scales, including above-atmosphere flight (`h >= H_air`) and small-ring far-shell re-entry.
  */
-export function terrainAirPathAirmass(
+export function terrainAirPathAirmasses(
   ring: RingSpec,
   setup: SkyCameraSetup,
   dx: number,
   dy: number,
   dz: number,
   distM: number,
-): TerrainAirSegment {
+): TerrainAirPath {
   const airThicknessM = ringAirThicknessM(ring);
   if (airThicknessM <= 0 || distM <= 0 || setup.airOverR <= 0) {
-    return { airmass: 0, startM: 0, endM: 0 };
+    return { m1: 0, m2: 0 };
   }
 
   const R = ring.radiusM;
@@ -107,22 +106,20 @@ export function terrainAirPathAirmass(
   // Case 1: camera strictly inside the near air slab (including dry basins below h = 0) and between the rim walls.
   if (setup.eh > -0.1 && setup.eh < setup.airOverR && Math.abs(setup.u0Norm) <= 1) {
     if (b <= 0 || discAir <= 0 || a <= 1e-12) {
-      return { airmass: dClip / airThicknessM, startM: 0, endM: dClip };
+      return { m1: Math.max(0, dClip / airThicknessM), m2: 0 };
     }
     const sd = Math.sqrt(discAir);
     // Cancellation-free exit distance in metres: cAir * R = (H_air - h0) * (2 - airOverR - eh).
     const dExitM = ((airThicknessM - h0) * twoMinusSum) / Math.max(b + sd, 1e-12);
-    const dEnd = Math.min(dExitM, dClip);
-    let m1 = dEnd / airThicknessM;
-    // Small-ring far re-entry: if very distant terrain crosses vacuum and re-enters the far air shell.
+    const m1 = Math.max(0, Math.min(dExitM, dClip) / airThicknessM);
+    // Small-ring far re-entry: preserved separately in m2 so skyFarAtmosphere shades it like SkyPass.
     const dReenterM = ((b + sd) / a) * R;
-    if (dClip > dReenterM) {
-      m1 += (dClip - dReenterM) / airThicknessM;
-    }
-    return { airmass: Math.max(0, m1), startM: 0, endM: Math.max(0, dEnd) };
+    const m2 = dClip > dReenterM ? (dClip - dReenterM) / airThicknessM : 0;
+    return { m1, m2 };
   }
 
-  // Case 2: camera above the air slab (e.g. flying at 50 km) looking down into the ring air.
+  // Case 2: camera in vacuum above the air slab (e.g. flying at 50 km) looking down into the ring air.
+  // Matches sky.wgsl: m1 = 0, far air shell entry goes into m2 and uses skyFarAtmosphere.
   if (setup.eh >= setup.airOverR && a > 1e-12 && discAir >= 0) {
     const sd = Math.sqrt(discAir);
     if (setup.cAir <= 0 || b > 0) {
@@ -131,35 +128,31 @@ export function terrainAirPathAirmass(
           ? ((h0 - airThicknessM) * twoMinusSum) / Math.max(sd - b, 1e-12)
           : ((b + sd) / a) * R;
       if (dClip > dEnterM) {
-        return {
-          airmass: (dClip - dEnterM) / airThicknessM,
-          startM: dEnterM,
-          endM: dClip,
-        };
+        return { m1: 0, m2: (dClip - dEnterM) / airThicknessM };
       }
     }
   }
 
-  return { airmass: 0, startM: 0, endM: 0 };
+  return { m1: 0, m2: 0 };
 }
 
 /**
- * Float32 precision mirror of `atmosphere.wgsl`'s cancellation-free airmass calculation,
- * verifying great-ring precision at h = 2 m, h = 50 km, and grazing horizon rays.
+ * Float32 precision mirror of `atmosphere.wgsl`'s cancellation-free `(m1, m2)` airmass calculation,
+ * verifying great-ring precision at h = 2 m, h = 50 km, dry basins, and rim walls.
  */
-export function terrainAirPathAirmassF32(
+export function terrainAirPathAirmassesF32(
   ring: RingSpec,
   setup: SkyCameraSetup,
   dx: number,
   dy: number,
   dz: number,
   distM: number,
-): number {
+): TerrainAirPath {
   const f = Math.fround;
   const airThicknessM = f(ringAirThicknessM(ring));
   const dM = f(distM);
   const airOverR = f(setup.airOverR);
-  if (airThicknessM <= 0 || dM <= 0 || airOverR <= 0) return 0;
+  if (airThicknessM <= 0 || dM <= 0 || airOverR <= 0) return { m1: 0, m2: 0 };
 
   const R = f(ring.radiusM);
   const eh = f(setup.eh);
@@ -189,17 +182,14 @@ export function terrainAirPathAirmassF32(
 
   if (eh > -0.1 && eh < airOverR && Math.abs(u0Norm) <= 1) {
     if (b <= 0 || discAir <= 0 || a <= 1e-12) {
-      return f(dClip / airThicknessM);
+      return { m1: Math.max(0, f(dClip / airThicknessM)), m2: 0 };
     }
     const sd = f(Math.sqrt(discAir));
     const dExit = f(f(airMinusH * twoMinusSum) / Math.max(f(b + sd), f(1e-12)));
-    const dEnd = Math.min(dExit, dClip);
-    let m1 = f(dEnd / airThicknessM);
+    const m1 = Math.max(0, f(Math.min(dExit, dClip) / airThicknessM));
     const dReenter = f(f(f(b + sd) / a) * R);
-    if (dClip > dReenter) {
-      m1 = f(m1 + f(f(dClip - dReenter) / airThicknessM));
-    }
-    return Math.max(0, m1);
+    const m2 = dClip > dReenter ? f(f(dClip - dReenter) / airThicknessM) : 0;
+    return { m1, m2 };
   }
 
   if (eh >= airOverR && a > 1e-12 && discAir >= 0) {
@@ -210,12 +200,12 @@ export function terrainAirPathAirmassF32(
           ? f(f(f(-airMinusH) * twoMinusSum) / Math.max(f(sd - b), f(1e-12)))
           : f(f(f(b + sd) / a) * R);
       if (dClip > dEnter) {
-        return f(f(dClip - dEnter) / airThicknessM);
+        return { m1: 0, m2: f(f(dClip - dEnter) / airThicknessM) };
       }
     }
   }
 
-  return 0;
+  return { m1: 0, m2: 0 };
 }
 
 export interface AtmosLutTables {
@@ -323,7 +313,7 @@ export interface AtmosSampleResult {
 
 /**
  * Bilinearly samples the precomputed LUTs at `(airmass, sunCos)` and modulates by
- * `(skyLight, warmth)` — exact CPU mirror of `atmosphere.wgsl`.
+ * `(skyLight, warmth)` — exact CPU mirror of the near-slab LUT lookup in `atmosphere.wgsl`.
  */
 export function sampleAtmosLutsCpu(
   luts: AtmosLutTables,
@@ -361,7 +351,8 @@ export function sampleAtmosLutsCpu(
   };
 }
 
-const scratchLight = createLightSample();
+const scratchLocalLight = createLightSample();
+const scratchHitLight = createLightSample();
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
@@ -417,61 +408,10 @@ export function computeAtmosSunCos(
 }
 
 /**
- * Integrates shadow-plate / orbital / artificial sky light and twilight warmth along the
- * air-containing ray segment `[startM, endM]` using 3-point Simpson quadrature (`0.25, 0.5, 0.25`).
- * Exact TypeScript mirror of `integrateRayLight` in `atmosphere.wgsl`.
- */
-export function integrateRayLightCpu(
-  ring: RingSpec,
-  setup: SkyCameraSetup,
-  timeS: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  startM: number,
-  endM: number,
-): { skyLight: number; warmth: number; sunDir: [number, number, number] } {
-  const R = ring.radiusM;
-  const halfW = 0.5 * ring.widthM;
-  const camU = setup.u0Norm * halfW;
-
-  const evalAt = (dM: number) => {
-    const t = dM / R;
-    const qx = t * dx;
-    const qz = t * dz - setup.rc;
-    const phi = Math.atan2(qx, -qz);
-    const sNorm = floorMod(setup.camSNorm + phi * INV_TWO_PI, 1);
-    const uM = Math.min(halfW, Math.max(-halfW, camU + dM * dy));
-    lightAtInto(ring, sNorm * ring.circumferenceM, uM, timeS, scratchLight);
-    return {
-      skyLight: scratchLight.skyLight,
-      warmth: computeAtmosWarmth(
-        ring.light.kind,
-        scratchLight.sunVisible,
-        scratchLight.sunDirLocal[2],
-      ),
-      sunDir: [
-        scratchLight.sunDirLocal[0],
-        scratchLight.sunDirLocal[1],
-        scratchLight.sunDirLocal[2],
-      ] as [number, number, number],
-    };
-  };
-
-  const p0 = evalAt(startM);
-  const pMid = evalAt(0.5 * (startM + endM));
-  const p1 = evalAt(endM);
-
-  return {
-    skyLight: 0.25 * p0.skyLight + 0.5 * pMid.skyLight + 0.25 * p1.skyLight,
-    warmth: 0.25 * p0.warmth + 0.5 * pMid.warmth + 0.25 * p1.warmth,
-    sunDir: p0.sunDir,
-  };
-}
-
-/**
- * Evaluates full terrain aerial perspective on CPU for one pixel ray (`dx, dy, dz`, distance `distM`)
- * using the precomputed LUTs and shadow-plate light integration.
+ * Evaluates full terrain aerial perspective on CPU for one pixel ray (`dx, dy, dz`, distance `distM`),
+ * compositing far-shell (`m2`, shaded via `evalFarAtmosphere` using hit-point light) then near-slab
+ * (`m1`, sampled from the precomputed LUTs using camera-local light) — matching `sky.wgsl` and
+ * `atmosphere.wgsl` identically across all altitudes, presets, and times of day.
  */
 export function evalTerrainAtmosphereCpu(
   ring: RingSpec,
@@ -483,13 +423,73 @@ export function evalTerrainAtmosphereCpu(
   dz: number,
   distM: number,
 ): AtmosSampleResult {
-  const seg = terrainAirPathAirmass(ring, setup, dx, dy, dz, distM);
-  if (seg.airmass <= 0 || luts.verticalTau <= 0) {
+  if (luts.verticalTau <= 0 || distM <= 0) {
     return { transmittance: 1, inScatter: [0, 0, 0] };
   }
-  const rayLight = integrateRayLightCpu(ring, setup, timeS, dx, dy, dz, seg.startM, seg.endM);
-  const sunCos = computeAtmosSunCos(ring.light.kind, setup, rayLight.sunDir, dx, dy, dz);
-  return sampleAtmosLutsCpu(luts, seg.airmass, sunCos, rayLight.skyLight, rayLight.warmth);
+  const { m1, m2 } = terrainAirPathAirmasses(ring, setup, dx, dy, dz, distM);
+  if (m1 <= 0 && m2 <= 0) {
+    return { transmittance: 1, inScatter: [0, 0, 0] };
+  }
+
+  const halfW = 0.5 * ring.widthM;
+  const camU = Math.min(halfW, Math.max(-halfW, setup.u0Norm * halfW));
+
+  // 1. Far air shell (m2 > 0: above-atmosphere entry or small-ring far-shell re-entry),
+  //    shaded identically to sky.wgsl lines 381, 410, 419-421.
+  let T2 = 1;
+  let farR = 0;
+  let farG = 0;
+  let farB = 0;
+  if (m2 > 0) {
+    const tHit = distM / ring.radiusM;
+    const phiHit = Math.atan2(tHit * dx, -(tHit * dz - setup.rc));
+    const hitSNorm = floorMod(setup.camSNorm + phiHit * INV_TWO_PI, 1);
+    const hitUM = Math.min(halfW, Math.max(-halfW, camU + distM * dy));
+    lightAtInto(ring, hitSNorm * ring.circumferenceM, hitUM, timeS, scratchHitLight);
+    const surfaceLit =
+      scratchHitLight.sunVisible * (0.35 + 0.65 * Math.max(scratchHitLight.sunDirLocal[2], 0));
+    const far = evalFarAtmosphere(m2 * luts.verticalTau, luts.tintRGB, luts.starColor, surfaceLit);
+    T2 = far.transmittance;
+    farR = far.inScatter[0];
+    farG = far.inScatter[1];
+    farB = far.inScatter[2];
+  }
+
+  // 2. Near air slab (m1 > 0), sampled from the precomputed LUTs with camera-local illumination
+  //    matching sky.wgsl lines 310 & 593-600 so dawn/dusk/eclipse horizons have zero seam.
+  let T1 = 1;
+  let nearR = 0;
+  let nearG = 0;
+  let nearB = 0;
+  if (m1 > 0) {
+    lightAtInto(ring, setup.camSNorm * ring.circumferenceM, camU, timeS, scratchLocalLight);
+    const warmth = computeAtmosWarmth(
+      ring.light.kind,
+      scratchLocalLight.sunVisible,
+      scratchLocalLight.sunDirLocal[2],
+    );
+    const sunCos = computeAtmosSunCos(
+      ring.light.kind,
+      setup,
+      scratchLocalLight.sunDirLocal,
+      dx,
+      dy,
+      dz,
+    );
+    const near = sampleAtmosLutsCpu(luts, m1, sunCos, scratchLocalLight.skyLight, warmth);
+    T1 = near.transmittance;
+    nearR = near.inScatter[0];
+    nearG = near.inScatter[1];
+    nearB = near.inScatter[2];
+  }
+
+  // Exact compositing of far-shell followed by near-slab:
+  //   out = (terrain * T2 + farScatter) * T1 + nearScatter
+  //       = terrain * (T1 * T2) + (farScatter * T1 + nearScatter)
+  return {
+    transmittance: T1 * T2,
+    inScatter: [farR * T1 + nearR, farG * T1 + nearG, farB * T1 + nearB],
+  };
 }
 
 /** Shared WGSL warp & LUT coordinate helpers included by both `lut.wgsl` and `atmosphere.wgsl`. */

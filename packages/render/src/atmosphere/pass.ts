@@ -30,12 +30,12 @@ export const flag = 'render-atmosphere';
 export const ATMOS_LUT_SHADER_WGSL = `${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${lutBodyWgsl}`;
 
 /** Full composed WGSL source for the aerial perspective screen pass. */
-export const ATMOS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${ATMOS_LUT_WGSL}\n${atmosphereBodyWgsl}`;
+export const ATMOS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${atmosphereBodyWgsl}`;
 
 const LUT_UNIFORM_FLOATS = 8; // 2 vec4s = 32 bytes
 const LUT_UNIFORM_BYTES = LUT_UNIFORM_FLOATS * 4;
 
-const ATMOS_UNIFORM_FLOATS = 36; // 5 vec4s + 4 vec4s fallbackLight = 144 bytes
+const ATMOS_UNIFORM_FLOATS = 40; // 6 vec4s + 4 vec4s fallbackLight = 160 bytes
 const ATMOS_UNIFORM_BYTES = ATMOS_UNIFORM_FLOATS * 4;
 
 const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
@@ -410,9 +410,13 @@ export class AtmospherePass implements RenderPass {
     d[17] = ring.atmosphere.tintRGB[1];
     d[18] = ring.atmosphere.tintRGB[2];
     d[19] = 0;
+    d[20] = ring.star.colorRGB[0];
+    d[21] = ring.star.colorRGB[1];
+    d[22] = ring.star.colorRGB[2];
+    d[23] = 0;
 
     lightUniforms(ring, ctx.timeS, this.#fallbackLight);
-    for (let i = 0; i < 16; i++) d[20 + i] = this.#fallbackLight[i] ?? 0;
+    for (let i = 0; i < 16; i++) d[24 + i] = this.#fallbackLight[i] ?? 0;
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
 
