@@ -18,7 +18,8 @@ import { groundAndWaterAt, heightAt } from '../terrain/layers.ts';
 import { emptyWaterInfo } from '../water/carve/valley.ts';
 import { createWater } from '../water/water-at.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../worker.ts';
-import { featuresNear, sectorFeatures } from './index.ts';
+import { featuresNear, sectorBoundsFor, sectorFeatures } from './index.ts';
+import { snapToStandableNear } from './probe.ts';
 
 const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
 const MAX_WALKABLE_SLOPE = Math.tan(Math.PI / 4); // 1.0 (45 deg)
@@ -522,5 +523,70 @@ describe('notable features (worldgen)', () => {
     );
     // Real budget: 20 us (`BUDGETS.featureLookupUs`); test guard 10x = 200 us (AGENTS.md rule 9).
     expect(bestUs).toBeLessThan(BUDGETS.featureLookupUs * 10);
+  });
+
+  it('rejects non-finite featuresNear inputs, normalises -0 sector indices, and handles exact sector u boundaries', () => {
+    const { spec } = ringSpecFromName('guards-bishop', presets.bishop);
+    const ctx = ringContext(spec);
+
+    // Non-finite position coordinates and invalid radii throw RangeError.
+    expect(() => featuresNear(ctx, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 250)).toThrow(RangeError);
+    expect(() =>
+      featuresNear(ctx, { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0, h: 0 }, 250),
+    ).toThrow(RangeError);
+    expect(() => featuresNear(ctx, { ts0: 0, s: 0, u: Number.NaN, h: 0 }, 250)).toThrow(RangeError);
+    expect(() =>
+      featuresNear(ctx, { ts0: 0, s: 0, u: 0, h: Number.NEGATIVE_INFINITY }, 250),
+    ).toThrow(RangeError);
+    expect(() => featuresNear(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, -1)).toThrow(RangeError);
+
+    // Slightly negative u - radiusM must not poison sectorFeatures(ctx, 0, 0).j with -0.
+    featuresNear(ctx, { ts0: 0, s: 12, u: -100, h: 0 }, 250);
+    const sec00 = sectorFeatures(ctx, 0, 0);
+    expect(Object.is(sec00.i, 0)).toBe(true);
+    expect(Object.is(sec00.j, 0)).toBe(true);
+
+    // Direct -0 arguments to sectorBoundsFor and sectorFeatures normalise to +0.
+    const bNegZero = sectorBoundsFor(spec, -0, -0);
+    expect(Object.is(bNegZero.i, 0)).toBe(true);
+    expect(Object.is(bNegZero.j, 0)).toBe(true);
+    const freshCtx = ringContext(spec);
+    const sfNegZero = sectorFeatures(freshCtx, -0, -0);
+    expect(Object.is(sfNegZero.i, 0)).toBe(true);
+    expect(Object.is(sfNegZero.j, 0)).toBe(true);
+
+    // Querying right on the u = -0.5 * S boundary includes both sector j = -1 and j = 0.
+    const S = sectorSizeM(spec);
+    const secNeg = sectorFeatures(ctx, 0, -1).features;
+    expect(secNeg.length).toBeGreaterThan(0);
+    let nearestToBorder = secNeg[0] as Feature;
+    for (const f of secNeg) {
+      if (f.pos.u > nearestToBorder.pos.u) nearestToBorder = f;
+    }
+    const borderU = -0.5 * S;
+    const distFromBorder = Math.abs(borderU - nearestToBorder.pos.u);
+    const borderQuery: RingPos = {
+      ts0: nearestToBorder.pos.ts0,
+      s: nearestToBorder.pos.s,
+      u: borderU,
+      h: nearestToBorder.pos.h,
+    };
+    const foundFromBorder = featuresNear(ctx, borderQuery, distFromBorder + 1);
+    expect(
+      foundFromBorder.some(
+        (f) => f.id === nearestToBorder.id && f.nameSeed === nearestToBorder.nameSeed,
+      ),
+    ).toBe(true);
+
+    // Narrow / inverted bounds passed to snapToStandableNear never clamp outside bounds.
+    expect(snapToStandableNear(ctx, 100, 0, 200, 100, -10, 10, 20)).toBeNull();
+    expect(snapToStandableNear(ctx, 100, 0, 0, 100, 10, -10, 20)).toBeNull();
+    const narrowProbe = snapToStandableNear(ctx, 100, 0, 100, 100.4, -0.2, 0.2, 50);
+    if (narrowProbe) {
+      expect(narrowProbe.absS).toBeGreaterThanOrEqual(100);
+      expect(narrowProbe.absS).toBeLessThanOrEqual(100.4);
+      expect(narrowProbe.pos.u).toBeGreaterThanOrEqual(-0.2);
+      expect(narrowProbe.pos.u).toBeLessThanOrEqual(0.2);
+    }
   });
 });

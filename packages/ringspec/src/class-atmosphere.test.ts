@@ -1,0 +1,98 @@
+import { ringClasses, starClass } from '@arcward/content';
+import { describe, expect, it } from 'vitest';
+import {
+  CLASS_ATMOSPHERE_FLAG,
+  presets,
+  ringKey,
+  ringSpecFromName,
+  ringSpecFromSeed,
+} from './index.ts';
+import { specProblems } from './validate.ts';
+
+describe('per-class stellar and atmospheric scattering signatures (#287)', () => {
+  it('exports the canonical class-atmosphere flag and leaves default output untouched', () => {
+    expect(CLASS_ATMOSPHERE_FLAG).toBe('class-atmosphere');
+    for (const rc of ringClasses) {
+      const a = ringSpecFromName('amber-hollow', { ringClass: rc.id });
+      const b = ringSpecFromName('amber-hollow', { ringClass: rc.id }, { classAtmosphere: false });
+      expect(a).toEqual(b);
+    }
+  });
+
+  it('produces valid, idempotent, visually distinct signatures across all shipped presets', () => {
+    const signatures = new Set<string>();
+    const specs: Record<string, ReturnType<typeof ringSpecFromName>['spec']> = {};
+    for (const [id, preset] of Object.entries(presets)) {
+      const first = ringSpecFromName('amber-hollow', preset, { classAtmosphere: true });
+      expect(specProblems(first.spec), id).toEqual([]);
+      expect(Math.max(...first.spec.star.colorRGB)).toBe(1);
+      expect(Math.max(...first.spec.atmosphere.tintRGB)).toBe(1);
+      const again = ringSpecFromSeed(first.spec.seed, first.spec.name, first.corrected, {
+        classAtmosphere: true,
+      });
+      expect(ringKey(again.spec)).toBe(ringKey(first.spec));
+      expect(again.corrected).toEqual(first.corrected);
+      specs[id] = first.spec;
+      signatures.add(
+        [
+          first.spec.star.starClass,
+          ...first.spec.star.colorRGB.map((v) => v.toFixed(3)),
+          ...first.spec.atmosphere.tintRGB.map((v) => v.toFixed(3)),
+        ].join(':'),
+      );
+    }
+    expect(signatures.size).toBe(Object.keys(presets).length);
+    // Orbital warms relative to crisp yellow-gold great and cool white high-altitude bishop.
+    const must = (id: string) => {
+      const s = specs[id];
+      if (!s) throw new Error(`missing preset ${id}`);
+      return s;
+    };
+    expect(must('orbital').star.starClass).toBe('orange');
+    expect(must('great').star.starClass).toBe('yellow');
+    expect(must('bishop').star.starClass).toBe('white');
+    expect(must('orbital').star.colorRGB[2]).toBeLessThan(must('great').star.colorRGB[2]);
+    expect(must('great').star.colorRGB[0]).toBeGreaterThan(must('bishop').star.colorRGB[0]);
+    expect(must('bishop').atmosphere.haze).toBeLessThan(must('orbital').atmosphere.haze);
+  });
+
+  it('differentiates artificial luminaire light from natural orbital sunlight on small rings', () => {
+    const orbital = ringSpecFromName(
+      'amber-hollow',
+      { ringClass: 'small', light: 'orbital' },
+      { classAtmosphere: true },
+    ).spec;
+    const artificial = ringSpecFromName(
+      'amber-hollow',
+      { ringClass: 'small', light: 'artificial' },
+      { classAtmosphere: true },
+    ).spec;
+    expect(specProblems(orbital)).toEqual([]);
+    expect(specProblems(artificial)).toEqual([]);
+    // Cool-cyan artificial luminaire spectrum carries stronger blue relative to red than orbital sunlight.
+    expect(artificial.star.colorRGB[2] / artificial.star.colorRGB[0]).toBeGreaterThan(
+      orbital.star.colorRGB[2] / orbital.star.colorRGB[0],
+    );
+  });
+
+  it('honours explicit starClass overrides and starInside radius physics constraints', () => {
+    const red = starClass('red');
+    const explicit = ringSpecFromName(
+      'amber-hollow',
+      { ringClass: 'orbital', light: 'orbital', starClass: 'red' },
+      { classAtmosphere: true },
+    );
+    expect(specProblems(explicit.spec)).toEqual([]);
+    expect(explicit.spec.star.starClass).toBe('red');
+    expect(explicit.spec.star.colorRGB).toEqual(red.colorRGB);
+
+    // Extreme great-ring radius outside yellow star luminosity still selects a compatible star.
+    const hugeGreat = ringSpecFromName(
+      'amber-hollow',
+      { ringClass: 'great', radiusM: 5.0e11 },
+      { classAtmosphere: true },
+    );
+    expect(specProblems(hugeGreat.spec)).toEqual([]);
+    expect(hugeGreat.spec.star.starClass).toBe('white');
+  });
+});

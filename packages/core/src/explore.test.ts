@@ -10,7 +10,9 @@ import {
   type FeatureRef,
   featureRefKey,
   parseFeatureRefKey,
+  parseSectorKey,
   type SectorFeatures,
+  sectorKey,
   type Waypoint,
 } from './explore.ts';
 import {
@@ -97,6 +99,55 @@ describe('featureRefKey', () => {
   });
 });
 
+describe('sectorKey', () => {
+  it('round-trips canonical sector pairs including negative j and safe-integer bounds', () => {
+    const samples: readonly { i: number; j: number }[] = [
+      { i: 0, j: 0 },
+      { i: 12, j: -3 },
+      { i: 999_999, j: -42_000 },
+      { i: -1, j: -1 },
+      { i: Number.MAX_SAFE_INTEGER, j: Number.MIN_SAFE_INTEGER },
+    ];
+    const keys = samples.map(({ i, j }) => sectorKey(i, j));
+    expect(new Set(keys).size).toBe(samples.length);
+    expect(keys[1]).toBe('12/-3');
+    for (let k = 0; k < samples.length; k++) {
+      expect(parseSectorKey(keys[k] as string)).toEqual(samples[k]);
+    }
+    expect(sectorKey(-0, -0)).toBe('0/0');
+  });
+
+  it('rejects non-safe-integer indices when formatting', () => {
+    expect(() => sectorKey(1.5, 0)).toThrow(RangeError);
+    expect(() => sectorKey(0, Number.NaN)).toThrow(RangeError);
+    expect(() => sectorKey(Number.POSITIVE_INFINITY, 0)).toThrow(RangeError);
+    expect(() => sectorKey(Number.MAX_SAFE_INTEGER + 1, 0)).toThrow(RangeError);
+  });
+
+  it('returns null for malformed, non-canonical or unsafe-integer keys', () => {
+    const bad = [
+      '',
+      '1',
+      '1/2/3',
+      '1/',
+      '/2',
+      ' 1/2',
+      '1/2 ',
+      '-0/0',
+      '0/-0',
+      '01/2',
+      '+1/2',
+      '1/2.5',
+      'a/b',
+      '9007199254740992/0',
+      '0/-9007199254740992',
+    ];
+    for (const key of bad) {
+      expect(parseSectorKey(key), key).toBeNull();
+    }
+  });
+});
+
 describe('explore messages, jobs and budgets', () => {
   const pos = { ts0: 10, s: 12.5, u: -400, h: 850 };
   const ref: FeatureRef = { i: 4, j: -2, id: 9 };
@@ -137,6 +188,14 @@ describe('explore messages, jobs and budgets', () => {
     expect(isMessage({ v: PROTOCOL_VERSION, type: 'genSectorFeatures' })).toBe(false);
     expect(isMessage({ v: PROTOCOL_VERSION, type: 'sectorFeatures' })).toBe(false);
     expect(structuredClone(snapshot)).toEqual(snapshot);
+
+    const withVisited: AtlasSnapshot = {
+      ...snapshot,
+      visitedSectors: [sectorKey(4, -2), sectorKey(5, -2), sectorKey(5, -1)],
+    };
+    expect(structuredClone(withVisited)).toEqual(withVisited);
+    expect(isMessage({ v: PROTOCOL_VERSION, type: 'atlas', snapshot: withVisited })).toBe(true);
+    expectTypeOf<AtlasSnapshot['visitedSectors']>().toEqualTypeOf<string[] | undefined>();
   });
 
   it('keeps SurveyResult.feature optional with the expected shape', () => {

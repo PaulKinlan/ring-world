@@ -428,9 +428,9 @@ export const UI_CSS = `
   white-space: nowrap;
 }
 .aw-badge[data-status="ok"] {
-  color: var(--aw-good);
-  border-color: rgb(134 224 162 / 0.45);
-  background: rgb(134 224 162 / 0.12);
+  color: #c8f5d6;
+  border-color: rgb(134 224 162 / 0.55);
+  background: rgb(20 42 28 / 0.48);
 }
 .aw-badge[data-status="warn"] {
   color: #ffe3ba;

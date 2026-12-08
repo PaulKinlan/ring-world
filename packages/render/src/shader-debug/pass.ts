@@ -9,9 +9,13 @@ import {
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  type ShaderDebugMode,
+  type ShaderDebugProbe,
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import commonWgsl from './common.wgsl?raw';
+import { ShaderDebugProbeSampler } from './probe.ts';
 import shaderDebugBodyWgsl from './shader-debug.wgsl?raw';
 
 export const flag = 'shader-debug';
@@ -24,9 +28,9 @@ export const flag = 'shader-debug';
  */
 export const SHADER_DEBUG_ORDER = PASS_ORDER.resolve - 5;
 
-export const SHADER_DEBUG_WGSL = `${FRAME_UNIFORMS_WGSL}\n${shaderDebugBodyWgsl}`;
+export const SHADER_DEBUG_WGSL = `${FRAME_UNIFORMS_WGSL}\n${commonWgsl}\n${shaderDebugBodyWgsl}`;
 
-export type ShaderDebugMode = 'split' | 'depth' | 'normals' | 'distance';
+export type { ShaderDebugMode, ShaderDebugProbe };
 
 const MODE_INDEX: Record<ShaderDebugMode, number> = {
   split: 0,
@@ -101,6 +105,7 @@ export class ShaderDebugPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundUniforms: GPUBuffer | null = null;
   #boundDepthView: GPUTextureView | null = null;
+  #probe = new ShaderDebugProbeSampler();
 
   readonly #paramsData = new Float32Array(4);
   readonly #color: GPURenderPassColorAttachment = {
@@ -137,6 +142,11 @@ export class ShaderDebugPass implements RenderPass {
     if (this.#splitX === clamped) return;
     this.#splitX = clamped;
     this.#dirty = true;
+  }
+
+  /** Queues an on-demand 1x1 depth/normal compute probe at normalized viewport `[normX, normY]`. */
+  requestProbe(normX: number, normY: number): Promise<ShaderDebugProbe | null> {
+    return this.#probe.request(normX, normY);
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
@@ -212,9 +222,13 @@ export class ShaderDebugPass implements RenderPass {
     pass.setBindGroup(0, this.#bindGroup);
     pass.draw(3);
     pass.end();
+    if (this.#probe.hasPending) {
+      this.#probe.encode(device, ctx.encoder, ctx.frameUniforms, ctx.depthView);
+    }
   }
 
   destroy(): void {
+    this.#probe.destroy();
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;

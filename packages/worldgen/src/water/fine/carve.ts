@@ -630,13 +630,24 @@ export function gatherFineCarves(
     gridOut.hasLakes = false;
     gridOut.blocks.length = 0;
   }
-  if (!needsFineLattice(ctx)) return;
+  if (
+    !needsFineLattice(ctx) ||
+    !Number.isFinite(sMid) ||
+    !Number.isFinite(halfS) ||
+    !Number.isFinite(u0) ||
+    !Number.isFinite(u1) ||
+    halfS < 0 ||
+    u1 < u0
+  ) {
+    return;
+  }
   const C = ctx.spec.circumferenceM;
   const blockM = fineBlockEdgeM(ctx);
   const pad = fineLeafCellM(ctx);
   const half = ctx.halfWidthM;
   const sMin = sMid - halfS - pad;
   const sMax = sMid + halfS + pad;
+  if (!Number.isFinite(sMin) || !Number.isFinite(sMax)) return;
   const uMin = Math.max(-half, u0 - pad);
   const uMax = Math.min(half, u1 + pad);
   if (uMin > uMax) return;
@@ -646,6 +657,16 @@ export function gatherFineCarves(
   const bi1 = Math.min(Math.floor(sMax / blockM), bi0 + blocksAround - 1);
   const bj0 = Math.floor(uMin / blockM);
   const bj1 = Math.floor(uMax / blockM);
+  if (
+    !Number.isSafeInteger(bi0) ||
+    !Number.isSafeInteger(bi1) ||
+    !Number.isSafeInteger(bj0) ||
+    !Number.isSafeInteger(bj1) ||
+    bi1 < bi0 ||
+    bj1 < bj0
+  ) {
+    return;
+  }
   const cols = bi1 - bi0 + 1;
   const rows = bj1 - bj0 + 1;
 

@@ -3,6 +3,8 @@
 import {
   type GenJob,
   type GenResult,
+  type ObsPortMessage,
+  type ObsRecord,
   PLANT_FIELD,
   PLANT_INSTANCE_FLOATS,
   PLANT_TILE_LEVEL,
@@ -13,7 +15,9 @@ import {
   type TileKey,
   tileEdgeM,
   tilesAround,
+  tilesMetric,
 } from '@arcward/core';
+import { flushAll, initObs, stopObs } from '@arcward/obs';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
@@ -310,5 +314,57 @@ describe('PlantResidency streaming order and upload budget', () => {
 
     const safePool = new PlantTilePool(Number.NaN);
     expect(safePool.capacity).toBe(1);
+  });
+
+  it('reports instantaneous tree resident/queued gauges across multiple frames without summing (#575)', async () => {
+    const channel = new MessageChannel();
+    const records: ObsRecord[] = [];
+    const drained = new Promise<void>((resolve) => {
+      channel.port2.onmessage = (ev: MessageEvent<ObsPortMessage | { __drain: true }>) => {
+        if ('__drain' in ev.data) {
+          resolve();
+          return;
+        }
+        records.push(...ev.data.records);
+      };
+    });
+    initObs({ thread: 'render', port: channel.port1, dev: false });
+    try {
+      const pool = new DeferredJobClient();
+      const residency = new PlantResidency(pool, { capacity: 16, maxOutstanding: 8 });
+      const scratch = createPlantSelectScratch();
+      const count = selectPlantTilesInto(
+        {
+          ring,
+          cam: { ts0: 2, s: 0, u: 128, h: 2 },
+          maxDistM: 320,
+          yaw: 0,
+          pitch: 0,
+          fovRad: 1.2,
+          aspect: 16 / 9,
+          frustumCull: false,
+        },
+        scratch,
+      );
+      for (let f = 1; f <= 5; f++) {
+        residency.update(scratch.tiles, count, 'ring-gauge', f, f * 16, 1024, () => {});
+      }
+      const queuedAfter = residency.stats.inFlight;
+      flushAll();
+      channel.port1.postMessage({ __drain: true });
+      await drained;
+
+      const byName = new Map(
+        records
+          .filter((r): r is Extract<ObsRecord, { k: 'count' }> => r.k === 'count')
+          .map((r) => [r.n, r.v]),
+      );
+      expect(byName.get(tilesMetric('trees.resident'))).toBe(0);
+      expect(byName.get(tilesMetric('trees.queued'))).toBe(queuedAfter);
+    } finally {
+      stopObs();
+      channel.port1.close();
+      channel.port2.close();
+    }
   });
 });
