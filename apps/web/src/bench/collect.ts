@@ -13,14 +13,18 @@ export function isSoftwareAdapterInfo(adapter: BenchAdapterInfo): boolean {
   return SOFTWARE_ADAPTER_RE.test(text);
 }
 
+interface HistWindow {
+  count: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  max: number;
+}
+
 interface HistBucket {
   thread: string;
   name: string;
-  count: number;
-  p50Weighted: number;
-  p95Weighted: number;
-  p99Weighted: number;
-  max: number;
+  windows: HistWindow[];
 }
 
 function round3(n: number): number {
@@ -31,6 +35,46 @@ function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
   return sorted[idx] ?? 0;
+}
+
+/**
+ * Count-weighted upper median across per-window p50s.
+ * Because `@arcward/core`'s `ObsHist` carries per-window summaries rather than raw buckets,
+ * using weighted median for p50 and worst-window max for p95/p99/max guarantees a slow
+ * window is never averaged away and monotonicity (`p50 <= p95 <= p99 <= max`) always holds.
+ */
+function weightedMedianP50(windows: readonly HistWindow[]): number {
+  const sorted = [...windows].sort((a, b) => a.p50 - b.p50);
+  const total = sorted.reduce((acc, w) => acc + w.count, 0);
+  if (total <= 0) return 0;
+  // Upper weighted median: half-weight threshold so equal [1, 100] windows do not understate.
+  const threshold = total / 2;
+  let seen = 0;
+  for (const w of sorted) {
+    seen += w.count;
+    if (seen > threshold) return w.p50;
+  }
+  return sorted[sorted.length - 1]?.p50 ?? 0;
+}
+
+function mergeHistWindows(windows: readonly HistWindow[]): BenchHistSummary {
+  let count = 0;
+  let p95 = 0;
+  let p99 = 0;
+  let max = 0;
+  for (const w of windows) {
+    count += w.count;
+    if (w.p95 > p95) p95 = w.p95;
+    if (w.p99 > p99) p99 = w.p99;
+    if (w.max > max) max = w.max;
+  }
+  return {
+    count,
+    p50: round3(weightedMedianP50(windows)),
+    p95: round3(p95),
+    p99: round3(p99),
+    max: round3(max),
+  };
 }
 
 function summaryFromSamples(samples: readonly number[]): BenchHistSummary {
@@ -72,9 +116,22 @@ export class BenchCollector implements Sink {
   readonly #spans = new Map<string, { thread: string; name: string; values: number[] }>();
   readonly #counts = new Map<string, number>();
   readonly #errors: string[] = [];
+  readonly #workerThreads = new Set<string>();
+  readonly #histListeners = new Set<(thread: string) => void>();
   #adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   #timestamps = false;
   #firstFrameMs: number | null = null;
+
+  /** Worker threads (non-main) that have delivered at least one record so far. */
+  get workerThreads(): ReadonlySet<string> {
+    return this.#workerThreads;
+  }
+
+  /** Subscribes to incoming histogram flushes by thread id; returns unsubscribe fn. */
+  onHistFlush(fn: (thread: string) => void): () => void {
+    this.#histListeners.add(fn);
+    return () => this.#histListeners.delete(fn);
+  }
 
   recordAdapter(info: Record<string, string>, features: readonly string[] = []): void {
     this.#adapter = {
@@ -96,26 +153,23 @@ export class BenchCollector implements Sink {
 
   write(records: ObsRecord[], _ctx: ObsContext): void {
     for (const r of records) {
+      if (r.th !== 'main') this.#workerThreads.add(r.th);
       if (r.k === 'hist') {
         const key = `${r.th}:${r.n}`;
+        const win: HistWindow = {
+          count: r.count,
+          p50: r.p50,
+          p95: r.p95,
+          p99: r.p99,
+          max: r.max,
+        };
         const prev = this.#hists.get(key);
         if (prev) {
-          prev.count += r.count;
-          prev.p50Weighted += r.p50 * r.count;
-          prev.p95Weighted += r.p95 * r.count;
-          prev.p99Weighted += r.p99 * r.count;
-          prev.max = Math.max(prev.max, r.max);
+          prev.windows.push(win);
         } else {
-          this.#hists.set(key, {
-            thread: r.th,
-            name: r.n,
-            count: r.count,
-            p50Weighted: r.p50 * r.count,
-            p95Weighted: r.p95 * r.count,
-            p99Weighted: r.p99 * r.count,
-            max: r.max,
-          });
+          this.#hists.set(key, { thread: r.th, name: r.n, windows: [win] });
         }
+        for (const fn of this.#histListeners) fn(r.th);
       } else if (r.k === 'span') {
         const key = `${r.th}:${r.n}`;
         let bucket = this.#spans.get(key);
@@ -178,14 +232,9 @@ export class BenchCollector implements Sink {
     };
 
     for (const b of this.#hists.values()) {
-      if (b.count <= 0) continue;
-      addSummary(b.thread, b.name, {
-        count: b.count,
-        p50: round3(b.p50Weighted / b.count),
-        p95: round3(b.p95Weighted / b.count),
-        p99: round3(b.p99Weighted / b.count),
-        max: round3(b.max),
-      });
+      const nonEmpty = b.windows.filter((w) => w.count > 0);
+      if (nonEmpty.length === 0) continue;
+      addSummary(b.thread, b.name, mergeHistWindows(nonEmpty));
     }
 
     // For short runs that finish before a worker's 5 s histogram flush, fall back to spans.

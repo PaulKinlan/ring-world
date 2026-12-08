@@ -9,11 +9,26 @@ import type { BenchRunReport, CompareResult } from './types.ts';
 
 const DEFAULT_OUT_DIR = join(REPO_ROOT, '.logs', 'bench');
 
-function resolveBaselinePath(nameOrPath: string): string {
+export function resolveBaselinePath(nameOrPath: string, outDir = DEFAULT_OUT_DIR): string {
   if (nameOrPath.endsWith('.json') || existsSync(nameOrPath)) {
     return resolve(nameOrPath);
   }
-  return join(DEFAULT_OUT_DIR, `${nameOrPath}.json`);
+  return join(outDir, `${nameOrPath}.json`);
+}
+
+/**
+ * Loads an existing baseline JSON file BEFORE writing any new report or `--save` output,
+ * so `--compare main --save main` and `--compare latest` always compare against the prior run.
+ */
+export async function readBaselineBeforeSave(
+  compareArg: string | undefined,
+  outDir = DEFAULT_OUT_DIR,
+): Promise<{ path: string; report: BenchRunReport } | null> {
+  if (!compareArg) return null;
+  const basePath = resolveBaselinePath(compareArg, outDir);
+  if (!existsSync(basePath)) return null;
+  const report = JSON.parse(await readFile(basePath, 'utf8')) as BenchRunReport;
+  return { path: basePath, report };
 }
 
 async function main(): Promise<void> {
@@ -42,6 +57,7 @@ async function main(): Promise<void> {
   if (args.gpuCheck) {
     const res = await runGpuCheck(args.gpuCheck, {
       headless: args.headless,
+      direct: args.direct,
       chromeArgs: args.chromeArgs,
       ...(args.url ? { url: args.url } : {}),
       ...(args.durationS !== undefined ? { durationS: args.durationS } : {}),
@@ -65,8 +81,18 @@ async function main(): Promise<void> {
         })
       : allScenes;
 
+  // Read any existing baseline BEFORE running/saving so `--compare main --save main`
+  // or `--compare latest` never overwrites the baseline before comparing against it.
+  const loadedBaseline = await readBaselineBeforeSave(args.compare);
+  if (args.compare && !loadedBaseline) {
+    console.error(
+      `[bench] baseline not found at ${resolveBaselinePath(args.compare)}; skipping comparison.`,
+    );
+  }
+
   const report = await runBenchmarks(selected, {
     headless: args.headless,
+    direct: args.direct,
     chromeArgs: args.chromeArgs,
     ...(args.url ? { url: args.url } : {}),
     ...(args.durationS !== undefined ? { durationS: args.durationS } : {}),
@@ -74,6 +100,12 @@ async function main(): Promise<void> {
       if (!args.json) console.error(`[bench] ${line}`);
     },
   });
+
+  let comparison: CompareResult | undefined;
+  if (args.compare && loadedBaseline) {
+    const threshold = args.failOnRegressionPct ?? 10;
+    comparison = compareReports(report, loadedBaseline.report, args.compare, threshold);
+  }
 
   const outFile = args.out ? resolve(args.out) : join(DEFAULT_OUT_DIR, 'latest.json');
   await mkdir(dirname(outFile), { recursive: true });
@@ -83,18 +115,6 @@ async function main(): Promise<void> {
     const savePath = resolveBaselinePath(args.saveBaseline);
     await mkdir(dirname(savePath), { recursive: true });
     await writeFile(savePath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
-  }
-
-  let comparison: CompareResult | undefined;
-  if (args.compare) {
-    const basePath = resolveBaselinePath(args.compare);
-    if (!existsSync(basePath)) {
-      console.error(`[bench] baseline not found at ${basePath}; skipping comparison.`);
-    } else {
-      const baseline = JSON.parse(await readFile(basePath, 'utf8')) as BenchRunReport;
-      const threshold = args.failOnRegressionPct ?? 10;
-      comparison = compareReports(report, baseline, args.compare, threshold);
-    }
   }
 
   if (args.summaryMd) {

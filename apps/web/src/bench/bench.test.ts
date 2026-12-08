@@ -1,6 +1,10 @@
-import type { ObsContext, ObsRecord } from '@arcward/core';
+import type { MainToSim, ObsContext, ObsRecord, SimToMain } from '@arcward/core';
+import type { Hub, Sink } from '@arcward/obs';
+import type { Channel } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
 import { BenchCollector, isSoftwareAdapterInfo } from './collect.ts';
+import { runBench } from './harness.ts';
 import { BUILTIN_BENCH_SCENES, resolveBenchScene, scaleKeyframes } from './scenes.ts';
 
 const ctx: ObsContext = {
@@ -13,7 +17,7 @@ const ctx: ObsContext = {
 };
 
 describe('BenchCollector', () => {
-  it('aggregates weighted histograms, spans, counts, adapter info and errors', () => {
+  it('merges window histograms conservatively (worst-window p95/p99/max) and captures spans/counts/errors', () => {
     const c = new BenchCollector();
     c.recordAdapter({ vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' }, [
       'timestamp-query',
@@ -85,9 +89,9 @@ describe('BenchCollector', () => {
     expect(s.firstFrameMs).toBe(245.6);
     expect(s.threads['render.frame']).toEqual({
       count: 400,
-      p50: 1.75,
-      p95: 3.5,
-      p99: 4.5,
+      p50: 2,
+      p95: 4,
+      p99: 5,
       max: 7.5,
     });
     expect(s.threads['sim.tickMs']).toEqual({
@@ -116,6 +120,51 @@ describe('BenchCollector', () => {
     expect(s.errors).toEqual(['[render] sample warning']);
   });
 
+  it('never averages down tail regressions across two unequal 5s windows', () => {
+    const c = new BenchCollector();
+    c.write(
+      [
+        {
+          k: 'hist',
+          n: 'gpu.sky',
+          th: 'render',
+          t: 5000,
+          count: 300,
+          p50: 1,
+          p95: 1,
+          p99: 1,
+          max: 1,
+        },
+        {
+          k: 'hist',
+          n: 'gpu.sky',
+          th: 'render',
+          t: 10_000,
+          count: 300,
+          p50: 100,
+          p95: 100,
+          p99: 100,
+          max: 100,
+        },
+      ],
+      ctx,
+    );
+    const s = c.summary({
+      scene: 'great-noon-walk',
+      address: '/r/amber-hollow?class=great&t=0.5',
+      quality: 'high',
+      durationS: 10,
+      elapsedMs: 10_000,
+    });
+    expect(s.passes['gpu.sky']).toEqual({
+      count: 600,
+      p50: 100,
+      p95: 100,
+      p99: 100,
+      max: 100,
+    });
+  });
+
   it('identifies software adapters accurately', () => {
     expect(
       isSoftwareAdapterInfo({
@@ -135,6 +184,56 @@ describe('BenchCollector', () => {
     expect(
       isSoftwareAdapterInfo({ vendor: 'apple', architecture: 'metal-3', description: 'Apple M3' }),
     ).toBe(false);
+  });
+});
+
+describe('runBench cancellation', () => {
+  it('rejects the pending promise immediately when stop() is called during pathDone wait', async () => {
+    const sinks = new Set<Sink>();
+    const fakeHub = {
+      telemetry: false,
+      ctx,
+      setContext() {},
+      addSink(s: Sink) {
+        sinks.add(s);
+      },
+      removeSink(s: Sink) {
+        sinks.delete(s);
+      },
+      addPort() {},
+      flush() {},
+      stop() {},
+    } as unknown as Hub;
+
+    const fakeSim = {
+      send() {},
+      on() {
+        return () => {};
+      },
+    } as unknown as Channel<SimToMain, MainToSim>;
+
+    const fakeApp = {
+      hub: fakeHub,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      spec: undefined,
+      flags: [],
+      shared: true,
+      render: undefined,
+      sim: fakeSim,
+      started: Promise.resolve(true),
+      firstFrame: Promise.resolve(10),
+      stop() {},
+    } as unknown as App;
+
+    const scene = BUILTIN_BENCH_SCENES['great-noon-walk'];
+    expect(scene).toBeDefined();
+    const handle = runBench(fakeApp, scene as NonNullable<typeof scene>);
+    // Wait a microtask so runBench advances into the pathDone wait.
+    await Promise.resolve();
+    await Promise.resolve();
+    handle.stop();
+    await expect(handle.promise).rejects.toThrow('benchmark stopped');
+    expect(sinks.size).toBe(0);
   });
 });
 

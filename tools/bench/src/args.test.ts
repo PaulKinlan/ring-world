@@ -5,6 +5,7 @@ describe('parseBenchArgs', () => {
   it('defaults to all scenes in headless mode', () => {
     expect(parseBenchArgs([])).toEqual({
       scenes: [],
+      direct: false,
       headless: true,
       headlessExplicit: false,
       chromeArgs: [],

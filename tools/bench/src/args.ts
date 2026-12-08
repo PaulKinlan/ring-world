@@ -13,6 +13,8 @@ export interface BenchCliArgs {
   summaryMd?: string;
   /** Already-running base URL (if omitted, starts an ephemeral Vite server for apps/web). */
   url?: string;
+  /** When used with `--url`, open `/r/...?bench=<scene>` directly instead of `/src/bench/runner.html`. */
+  direct: boolean;
   /** Cap/scale scene duration in seconds (useful for fast CI runs). */
   durationS?: number;
   /** Run headless (default true for bench, false for --gpu-check). */
@@ -42,6 +44,7 @@ Options:
   --out <file>                   Write JSON report to <file> (default .logs/bench/latest.json)
   --summary-md <file>            Write markdown comparison summary to <file>
   --url <base-url>               Use an already-running server instead of starting Vite
+  --direct                       With --url, open /r/...?bench=<scene> directly instead of /src/bench/runner.html
   --duration <seconds>           Scale scene keyframe durations to <seconds> (e.g. 6 for CI)
   --headed                       Launch headed Chromium (hardware GPU)
   --headless                     Launch headless Chromium (SwiftShader in CI)
@@ -55,6 +58,7 @@ Options:
 export function parseBenchArgs(argv: readonly string[]): BenchCliArgs {
   const args: BenchCliArgs = {
     scenes: [],
+    direct: false,
     headless: true,
     headlessExplicit: false,
     chromeArgs: [],
@@ -120,6 +124,9 @@ export function parseBenchArgs(argv: readonly string[]): BenchCliArgs {
         break;
       case '--url':
         args.url = takeValue('--url');
+        break;
+      case '--direct':
+        args.direct = true;
         break;
       case '--duration': {
         const raw = takeValue('--duration', true);

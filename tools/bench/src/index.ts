@@ -23,13 +23,18 @@ export {
   SCENES_DIR,
 } from './discover.ts';
 export {
+  assertHealthySceneReport,
   browserLaunchOptions,
+  buildRunnerUrl,
   type GpuCheckRunResult,
   HEADED_GPU_ARGS,
   HEADLESS_GPU_ARGS,
+  parseStandaloneScriptMetadata,
   type RunOptions,
   runBenchmarks,
   runGpuCheck,
+  type ShotReadyResult,
+  validateShotReady,
 } from './runner.ts';
 export { type BenchServer, startBenchServer } from './server.ts';
 export type {

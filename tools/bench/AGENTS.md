@@ -48,8 +48,11 @@ M1 scenes: `great-noon-walk`, `great-dusk-climb`, `orbital-sunset-pan`, `small-r
 Prints run metadata (git SHA, branch, GPU mode, Chrome version), followed by one section per
 scene with `p50`, `p95`, `p99`, and `max` (in milliseconds) grouped by `thread` (`render.frame`,
 `sim.tickMs`, `ui.update`, `main.loaf`, ...) and `pass` (`render.encode`, `gpu.sky`, `gpu.terrain`,
-...). When `--compare <baseline>` is given, adds delta percentages (`p50` / `p95`) and marks
+...). Across 5-second `obs` histogram windows, `p50` is the count-weighted upper median of window
+medians while `p95`, `p99`, and `max` take the worst window so slow segments are never averaged
+away. When `--compare <baseline>` is given, adds delta percentages (`p50` / `p95`) and marks
 regressions exceeding the threshold (default `10%`, subject to `MIN_REGRESSION_ABS_MS = 0.2 ms`).
+The baseline is read before writing any new report or `--save` output.
 GPU pass timings (`gpu.*`) collected on software adapters (SwiftShader, llvmpipe, etc.) are
 omitted from performance tables and never compared as regressions (decision
 `2026-12-08-rr4-real-gpu-checks`).

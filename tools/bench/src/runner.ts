@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { type Browser, type BrowserContext, chromium, type LaunchOptions } from 'playwright';
 import {
@@ -37,6 +37,8 @@ export const HEADED_GPU_ARGS = ['--enable-unsafe-webgpu'];
 
 export interface RunOptions {
   headless: boolean;
+  /** Open `/r/...?bench=<scene>` directly instead of `/src/bench/runner.html` (for deployed URLs that wire `attachBench`). */
+  direct?: boolean;
   chromeArgs?: readonly string[];
   url?: string;
   durationS?: number;
@@ -45,15 +47,24 @@ export interface RunOptions {
   log?: (line: string) => void;
 }
 
+export interface ShotReadyResult {
+  adapter: AdapterInfo;
+  isSoftwareAdapter: boolean;
+  firstFrameMs: number | null;
+  errors: string[];
+}
+
 export function browserLaunchOptions(
   headless: boolean,
   extraArgs: readonly string[] = [],
+  executablePath = process.env.ARCWARD_CHROMIUM,
 ): LaunchOptions {
   const opts: LaunchOptions = {
     headless,
     args: [...(headless ? HEADLESS_GPU_ARGS : HEADED_GPU_ARGS), ...extraArgs],
   };
-  if (headless) opts.channel = 'chromium';
+  if (executablePath) opts.executablePath = executablePath;
+  else if (headless) opts.channel = 'chromium';
   return opts;
 }
 
@@ -75,13 +86,19 @@ function mergeFlags(a?: readonly string[], b?: readonly string[]): string[] {
   return [...new Set([...(a ?? []), ...(b ?? [])])].filter(Boolean);
 }
 
-function buildRunnerUrl(
+/**
+ * Builds the navigation URL for a benchmark scene.
+ * Uses `/src/bench/runner.html` by default (including with `--url http://localhost:5173`)
+ * so the standalone bench harness always mounts; pass `direct: true` (`--direct`) to open
+ * `/r/...?bench=<scene>` directly on a deployed page that wires `attachBench`.
+ */
+export function buildRunnerUrl(
   baseUrl: string,
   scene: BenchScene,
-  opts: { useRunnerPage: boolean; durationS?: number; extraFlags?: readonly string[] },
+  opts: { direct?: boolean; durationS?: number; extraFlags?: readonly string[] } = {},
 ): string {
   const flags = mergeFlags(scene.flags, opts.extraFlags);
-  if (opts.useRunnerPage) {
+  if (!opts.direct) {
     const u = new URL('/src/bench/runner.html', baseUrl);
     u.searchParams.set('bench', scene.id);
     u.searchParams.set('address', scene.address);
@@ -112,14 +129,87 @@ function buildShotUrl(baseUrl: string, shot: GpuCheckShot, extraFlags?: readonly
   return u.toString();
 }
 
+/**
+ * Validates that a scene report actually rendered frames without errors (and, when
+ * `requireHardwareGpu` is true, ran on a real hardware WebGPU adapter).
+ */
+export function assertHealthySceneReport(
+  report: SceneReport,
+  opts: { requireHardwareGpu?: boolean; label?: string } = {},
+): void {
+  const label = opts.label ?? `scene "${report.scene}"`;
+  if (report.errors.length > 0) {
+    throw new Error(`${label} failed with errors: ${report.errors.join('; ')}`);
+  }
+  if (report.firstFrameMs === null) {
+    throw new Error(`${label} failed: renderer never produced a first frame`);
+  }
+  if (opts.requireHardwareGpu && (report.isSoftwareAdapter || isSoftwareAdapter(report.adapter))) {
+    throw new Error(
+      `--gpu-check aborted: ${label} ran on a software adapter (${formatAdapter(report.adapter)})`,
+    );
+  }
+}
+
+/** Validates the readiness payload returned by `window.__arcwardShotReady` before saving a PNG. */
+export function validateShotReady(shotName: string, result: ShotReadyResult | undefined): void {
+  if (!result) {
+    throw new Error(
+      `--gpu-check screenshot "${shotName}" failed: window.__arcwardShotReady was not initialised`,
+    );
+  }
+  if (result.errors.length > 0) {
+    throw new Error(
+      `--gpu-check screenshot "${shotName}" failed with renderer errors: ${result.errors.join('; ')}`,
+    );
+  }
+  if (result.firstFrameMs === null) {
+    throw new Error(
+      `--gpu-check screenshot "${shotName}" failed: renderer timed out before first frame`,
+    );
+  }
+  if (result.isSoftwareAdapter || isSoftwareAdapter(result.adapter)) {
+    throw new Error(
+      `--gpu-check screenshot "${shotName}" refused: software GPU adapter detected (${formatAdapter(result.adapter)})`,
+    );
+  }
+}
+
+/** Parses `- Adapter:` and `- Browser:` metadata printed by standalone GPU-check scripts. */
+export function parseStandaloneScriptMetadata(scriptOutput: string): {
+  adapterText: string;
+  adapter: AdapterInfo;
+  browserVersion: string | null;
+  timestamps: boolean;
+} {
+  const adapterMatch = /^-\s*Adapter:\s*(.+)$/im.exec(scriptOutput);
+  const browserMatch = /^-\s*Browser:\s*(.+)$/im.exec(scriptOutput);
+  const adapterText = adapterMatch?.[1]?.trim() ?? '';
+  const cleanedAdapter =
+    adapterText === 'none' || adapterText === '(no description)' ? '' : adapterText;
+  const adapter: AdapterInfo = {
+    vendor: '',
+    architecture: '',
+    description: cleanedAdapter,
+  };
+  const noTimestamps = /no `timestamp-query`|no gpu\.\* histograms/i.test(scriptOutput);
+  return {
+    adapterText: cleanedAdapter,
+    adapter,
+    browserVersion: browserMatch?.[1]?.trim() ?? null,
+    timestamps: !noTimestamps && /\|\s*gpu\./m.test(scriptOutput),
+  };
+}
+
 async function runSceneInContext(
   context: BrowserContext,
   baseUrl: string,
   scene: BenchScene,
   opts: {
-    useRunnerPage: boolean;
+    direct?: boolean;
     durationS?: number;
     extraFlags?: readonly string[];
+    requireHardwareGpu?: boolean;
     log: (s: string) => void;
   },
 ): Promise<SceneReport> {
@@ -153,6 +243,9 @@ async function runSceneInContext(
     if (pageErrors.length > 0) {
       report.errors.push(...pageErrors.map((e) => `[pageerror] ${e}`));
     }
+    assertHealthySceneReport(report, {
+      ...(opts.requireHardwareGpu ? { requireHardwareGpu: true } : {}),
+    });
     return report;
   } finally {
     await page.close();
@@ -177,7 +270,6 @@ export async function runBenchmarks(
       server = await startBenchServer(repoRoot);
       baseUrl = server.url;
     }
-    const useRunnerPage = !opts.url;
     browser = await chromium.launch(browserLaunchOptions(opts.headless, opts.chromeArgs));
     const chromeVersion = browser.version();
     log(`chrome ${chromeVersion} (${opts.headless ? 'headless' : 'headed'}) at ${baseUrl}`);
@@ -186,11 +278,12 @@ export async function runBenchmarks(
     const results: SceneReport[] = [];
     for (const scene of scenes) {
       const runOpts: {
-        useRunnerPage: boolean;
+        direct?: boolean;
         durationS?: number;
         extraFlags?: readonly string[];
         log: (s: string) => void;
-      } = { useRunnerPage, log };
+      } = { log };
+      if (opts.direct) runOpts.direct = true;
       if (opts.durationS !== undefined) runOpts.durationS = opts.durationS;
       const r = await runSceneInContext(context, baseUrl, scene, runOpts);
       results.push(r);
@@ -314,8 +407,8 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
     await mkdir(gpuLogDir, { recursive: true });
 
     if (loaded.kind === 'script') {
-      // Standalone executable check script (e.g. render-core.ts): close our probe browser
-      // and run the script directly, capturing its Markdown report into docs/log/gpu/.
+      // Standalone executable check script (e.g. render-core.ts): close the probe browser,
+      // run the script directly, and validate the adapter ACTUALLY used by the script.
       await browser.close();
       browser = undefined;
       await server?.close();
@@ -327,14 +420,21 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
         cwd: repoRoot,
         encoding: 'utf8',
       }).trim();
+      const parsedMeta = parseStandaloneScriptMetadata(scriptOut);
+      if (!parsedMeta.adapterText || isSoftwareAdapter(parsedMeta.adapter)) {
+        throw new Error(
+          `--gpu-check refused: standalone script reported software or missing adapter (${parsedMeta.adapterText || 'none'})`,
+        );
+      }
+      const actualBrowser = parsedMeta.browserVersion ?? chromeVersion;
       const git = gitInfo(repoRoot);
       const md = [
         `# ${date}: real GPU check — \`${taskId}\``,
         '',
         `- **Commit:** \`${git.sha}\``,
-        `- **Adapter:** ${formatAdapter(probed.adapter)}`,
-        `- **GPU timestamp queries:** ${probed.timestamps ? 'supported' : 'not supported'}`,
-        `- **Platform:** \`${process.platform}-${process.arch}\` · **Chrome:** \`${chromeVersion}\``,
+        `- **Adapter:** ${formatAdapter(parsedMeta.adapter)}`,
+        `- **GPU timestamp queries:** ${parsedMeta.timestamps ? 'supported' : 'not supported'}`,
+        `- **Platform:** \`${process.platform}-${process.arch}\` · **Chrome:** \`${actualBrowser}\``,
         '',
         '## Task checklist ("Needs a real GPU")',
         '',
@@ -348,8 +448,8 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       return {
         logFile,
         assetDir,
-        adapter: probed.adapter,
-        timestamps: probed.timestamps,
+        adapter: parsedMeta.adapter,
+        timestamps: parsedMeta.timestamps,
         scenes: [],
         artifacts: [],
       };
@@ -369,22 +469,19 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       for (const ref of spec.scenes) {
         const scene = resolveScene(ref);
         const runOpts: {
-          useRunnerPage: boolean;
+          direct?: boolean;
           durationS?: number;
           extraFlags?: readonly string[];
+          requireHardwareGpu: boolean;
           log: (s: string) => void;
         } = {
-          useRunnerPage: !opts.url,
+          requireHardwareGpu: true,
           log,
         };
+        if (opts.direct) runOpts.direct = true;
         if (opts.durationS !== undefined) runOpts.durationS = opts.durationS;
         if (spec.flags) runOpts.extraFlags = spec.flags;
         const report = await runSceneInContext(ctx, baseUrl, scene, runOpts);
-        if (report.isSoftwareAdapter) {
-          throw new Error(
-            `--gpu-check aborted: scene "${scene.id}" fell back to software adapter (${formatAdapter(report.adapter)})`,
-          );
-        }
         sceneReports.push(report);
       }
       await ctx.close();
@@ -395,16 +492,24 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       const vp = shot.viewport ?? { width: 1920, height: 1080 };
       const ctx = await browser.newContext({ viewport: vp });
       const page = await ctx.newPage();
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(err.message));
       try {
         log(`capturing screenshot "${shot.name}" (${vp.width}x${vp.height}) ...`);
         await page.goto(buildShotUrl(baseUrl, shot, spec.flags), {
           waitUntil: 'domcontentloaded',
           timeout: 60_000,
         });
-        await page.evaluate(async () => {
-          const p = (globalThis as { __arcwardShotReady?: Promise<unknown> }).__arcwardShotReady;
-          if (p) await p;
+        const readyResult = await page.evaluate(async () => {
+          const p = (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> })
+            .__arcwardShotReady;
+          if (!p) return undefined;
+          return p;
         });
+        if (readyResult && pageErrors.length > 0) {
+          readyResult.errors.push(...pageErrors.map((e) => `[pageerror] ${e}`));
+        }
+        validateShotReady(shot.name, readyResult);
         const pngFile = join(assetDir, `${shot.name}.png`);
         await page.screenshot({ path: pngFile, type: 'png', fullPage: false });
         artifacts.push({
@@ -428,14 +533,17 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
         recordVideo: { dir: assetDir, size: vp },
       });
       let videoPath: string | null = null;
+      let captureReport: SceneReport | undefined;
+      const pageErrors: string[] = [];
       try {
         const page = await ctx.newPage();
+        page.on('pageerror', (err) => pageErrors.push(err.message));
         await page.addInitScript((cfg: BenchScene) => {
           (globalThis as { __arcwardBenchConfig?: BenchScene }).__arcwardBenchConfig = cfg;
         }, scene);
         const capDuration = cap.durationS ?? opts.durationS ?? scene.durationS;
         const targetUrl = buildRunnerUrl(baseUrl, scene, {
-          useRunnerPage: !opts.url,
+          ...(opts.direct ? { direct: true } : {}),
           durationS: capDuration,
           ...(spec.flags ? { extraFlags: spec.flags } : {}),
         });
@@ -446,10 +554,11 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
           undefined,
           { timeout: 30_000 },
         );
-        await page.evaluate(async () => {
-          const api = (globalThis as { __arcwardBench?: { promise: Promise<unknown> } })
+        captureReport = await page.evaluate(async () => {
+          const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
             .__arcwardBench;
-          if (api) await api.promise;
+          if (!api) throw new Error('window.__arcwardBench was not initialised');
+          return api.promise;
         });
         const video = page.video();
         await page.close();
@@ -457,6 +566,23 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       } finally {
         await ctx.close();
       }
+
+      if (captureReport && pageErrors.length > 0) {
+        captureReport.errors.push(...pageErrors.map((e) => `[pageerror] ${e}`));
+      }
+      try {
+        if (!captureReport) {
+          throw new Error(`--gpu-check capture "${cap.name}" returned no benchmark report`);
+        }
+        assertHealthySceneReport(captureReport, {
+          requireHardwareGpu: true,
+          label: `capture "${cap.name}"`,
+        });
+      } catch (err) {
+        if (videoPath) await unlink(videoPath).catch(() => {});
+        throw err;
+      }
+
       if (videoPath) {
         const finalPath = join(assetDir, `${cap.name}.webm`);
         await rename(videoPath, finalPath);
