@@ -306,4 +306,66 @@ describe('perf-hud', () => {
     });
     expect(copyBox.value).toContain('"gpu.sky"');
   });
+
+  it('omits the quality bar when no quality callbacks are provided (#300)', () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    expect(panel('perf-hud').querySelector('[data-role="quality-bar"]')).toBeNull();
+  });
+
+  it('renders High/Low quality toggle and updates backing resolution in place (#300)', () => {
+    let current = { quality: 'high' as 'low' | 'high', width: 1920, height: 1080, dpr: 2 };
+    const listeners = new Set<(info: typeof current) => void>();
+    const switched: ('low' | 'high')[] = [];
+    const { panel, ui, root } = mountFake({
+      getQualityInfo: () => current,
+      subscribeQuality(fn) {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+      setQuality(q) {
+        switched.push(q);
+        current =
+          q === 'low'
+            ? { quality: 'low', width: 1440, height: 810, dpr: 1.5 }
+            : { quality: 'high', width: 1920, height: 1080, dpr: 2 };
+        for (const fn of listeners) fn(current);
+      },
+    });
+    ui.toggleHud(true);
+    const el = panel('perf-hud');
+    const badge = el.querySelector<HTMLElement>('[data-role="quality-res"]');
+    const highBtn = el.querySelector<HTMLButtonElement>('button[data-quality="high"]');
+    const lowBtn = el.querySelector<HTMLButtonElement>('button[data-quality="low"]');
+
+    expect(badge?.textContent).toBe('1920×1080 · high');
+    expect(highBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(lowBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    // Clicking already-active High is a no-op; clicking Low blurs focus, switches tier, and reuses the badge node.
+    highBtn?.click();
+    expect(switched).toEqual([]);
+
+    lowBtn?.focus();
+    lowBtn?.click();
+    expect(document.activeElement).not.toBe(lowBtn);
+    expect(switched).toEqual(['low']);
+    expect(el.querySelector('[data-role="quality-res"]')).toBe(badge);
+    expect(badge?.textContent).toBe('1440×810 · low');
+    expect(lowBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(highBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(root.querySelector('.aw-toast')?.textContent).toBe('Render quality · Low');
+
+    // External resize updates the same badge node without allocating a new element.
+    current = { quality: 'low', width: 1200, height: 675, dpr: 1.5 };
+    for (const fn of listeners) fn(current);
+    expect(el.querySelector('[data-role="quality-res"]')).toBe(badge);
+    expect(badge?.textContent).toBe('1200×675 · low');
+    expect(listeners.size).toBe(1);
+
+    ui.destroy();
+    expect(listeners.size).toBe(0);
+  });
 });

@@ -204,6 +204,97 @@ describe('KTX 2.0 and RGB8 PNG containers', () => {
     const hdr = verifyPng(png1);
     assert.deepEqual(hdr, { width: 16, height: 16, bitDepth: 8, colorType: 2 });
   });
+
+  it('rejects KTX2 KVD overruns, header-aliasing offsets, and unsafe 64-bit level bounds (#627)', () => {
+    const s = makeSyntheticSurface(16);
+    const mip = encodeBc5Mip(s.height, s.height, 16, 16, BC4_EXACT).bytes;
+    const base = writeKtx2({
+      width: 16,
+      height: 16,
+      vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+      levels: [mip],
+      supercompression: KTX_SS_NONE,
+      metadata: { ArcwardSurfaceId: 'test-bounds' },
+    });
+
+    // 1. KVD entry length exceeding kvdByteLength must throw instead of reading into mip payloads.
+    const kvdOverrun = new Uint8Array(base);
+    const v1 = new DataView(kvdOverrun.buffer);
+    const kvdOff = v1.getUint32(56, true);
+    v1.setUint32(kvdOff, 9999, true);
+    assert.throws(() => parseKtx2(kvdOverrun), /KVD entry length.*exceeds KVD bounds/);
+
+    // 2. KVD offset overlapping the 80-byte KTX2 header must throw.
+    const kvdHeaderOverlap = new Uint8Array(base);
+    const v2 = new DataView(kvdHeaderOverlap.buffer);
+    v2.setUint32(56, 16, true);
+    assert.throws(() => parseKtx2(kvdHeaderOverlap), /KVD overlaps header/);
+
+    // 3. Level index with huge 64-bit byteOffset or header-overlapping byteOffset must throw.
+    const badLevel64 = new Uint8Array(base);
+    const v3 = new DataView(badLevel64.buffer);
+    v3.setBigUint64(80, 0xffff_ffff_ffff_ffffn, true);
+    assert.throws(() => parseKtx2(badLevel64), /level 0 out of bounds/);
+
+    const badLevelHeader = new Uint8Array(base);
+    const v4 = new DataView(badLevelHeader.buffer);
+    v4.setBigUint64(80, 12n, true);
+    assert.throws(() => parseKtx2(badLevelHeader), /level 0 out of bounds/);
+  });
+
+  it('rejects zero/invalid PNG dimensions in writeRgbPng and truncated/0x0 IHDR in verifyPng (#627)', () => {
+    assert.throws(() => writeRgbPng(new Uint8Array(0), 0, 0), /invalid dimensions/);
+    assert.throws(() => writeRgbPng(new Uint8Array(0), -4, 0), /invalid dimensions/);
+    assert.throws(() => writeRgbPng(new Uint8Array(0), 1.5, 2), /invalid dimensions/);
+
+    // Construct a PNG whose IHDR chunk has valid CRC but truncated 4-byte payload.
+    const pngSig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const valid = writeRgbPng(new Uint8Array(4 * 4 * 3), 4, 4);
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crcOf = (type: string, data: Uint8Array): number => {
+      const tb = new TextEncoder().encode(type);
+      let c = 0xffffffff;
+      for (const b of tb) c = (crcTable[(c ^ b) & 0xff] ?? 0) ^ (c >>> 8);
+      for (const b of data) c = (crcTable[(c ^ b) & 0xff] ?? 0) ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const makeChunk = (type: string, data: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(12 + data.byteLength);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, data.byteLength, false);
+      out.set(new TextEncoder().encode(type), 4);
+      out.set(data, 8);
+      dv.setUint32(8 + data.byteLength, crcOf(type, data), false);
+      return out;
+    };
+    const restAfterIhdr = valid.subarray(8 + 25);
+    const shortIhdr = makeChunk('IHDR', new Uint8Array(4));
+    const truncatedPng = new Uint8Array(
+      pngSig.byteLength + shortIhdr.byteLength + restAfterIhdr.byteLength,
+    );
+    truncatedPng.set(pngSig, 0);
+    truncatedPng.set(shortIhdr, 8);
+    truncatedPng.set(restAfterIhdr, 8 + shortIhdr.byteLength);
+    assert.throws(() => verifyPng(truncatedPng), /invalid IHDR length/);
+
+    // Construct a PNG whose IHDR chunk has valid 13-byte length and CRC but 0x0 dimensions.
+    const zeroIhdrData = new Uint8Array(13);
+    zeroIhdrData[8] = 8;
+    zeroIhdrData[9] = 2;
+    const zeroIhdr = makeChunk('IHDR', zeroIhdrData);
+    const zeroPng = new Uint8Array(
+      pngSig.byteLength + zeroIhdr.byteLength + restAfterIhdr.byteLength,
+    );
+    zeroPng.set(pngSig, 0);
+    zeroPng.set(zeroIhdr, 8);
+    zeroPng.set(restAfterIhdr, 8 + zeroIhdr.byteLength);
+    assert.throws(() => verifyPng(zeroPng), /invalid IHDR dimensions/);
+  });
 });
 
 describe('Deterministic end-to-end surface packing', () => {
