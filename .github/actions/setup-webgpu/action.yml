@@ -1,0 +1,24 @@
+name: Provision software WebGPU
+description: Installs Mesa Vulkan drivers and configures a full-Chromium SwiftShader wrapper via ARCWARD_CHROMIUM so headless Linux runners can present WebGPU frames to canvases (issue #333).
+runs:
+  using: composite
+  steps:
+    - name: Provision software WebGPU (Mesa Vulkan + SwiftShader Chromium wrapper)
+      shell: bash
+      run: |
+        sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+          apt-get update -qq -o Acquire::Languages=none -o Acquire::http::Timeout=15 -o Acquire::Retries=3
+        sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+          apt-get install -y -qq --no-install-recommends \
+          -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
+          -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+          mesa-vulkan-drivers
+        CHROME=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -path '*/chrome-linux64/chrome' -type f | head -n 1)
+        if [ -z "$CHROME" ]; then
+          echo "Playwright full Chromium binary not found" >&2
+          exit 1
+        fi
+        WRAPPER="$RUNNER_TEMP/arcward-chromium"
+        printf '#!/usr/bin/env bash\nexec "%s" --use-vulkan=swiftshader --enable-unsafe-swiftshader "$@"\n' "$CHROME" > "$WRAPPER"
+        chmod +x "$WRAPPER"
+        echo "ARCWARD_CHROMIUM=$WRAPPER" >> "$GITHUB_ENV"
