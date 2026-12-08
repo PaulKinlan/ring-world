@@ -120,6 +120,41 @@ describe('BenchCollector', () => {
     expect(s.errors).toEqual(['[render] sample warning']);
   });
 
+  it('counts the frame interval as a whole-frame metric, not a render phase (#267)', () => {
+    const c = new BenchCollector();
+    c.write(
+      [
+        {
+          k: 'hist',
+          n: 'render.interval',
+          th: 'render',
+          t: 6000,
+          count: 300,
+          p50: 16.7,
+          p95: 16.9,
+          p99: 33.4,
+          max: 50.1,
+        },
+      ],
+      ctx,
+    );
+    const s = c.summary({
+      scene: 'great-noon-walk',
+      address: '/r/amber-hollow?class=great&t=0.5',
+      quality: 'high',
+      durationS: 10,
+      elapsedMs: 10_200,
+    });
+    expect(s.threads['render.interval']).toEqual({
+      count: 300,
+      p50: 16.7,
+      p95: 16.9,
+      p99: 33.4,
+      max: 50.1,
+    });
+    expect(s.passes['render.interval']).toBeUndefined();
+  });
+
   it('never averages down tail regressions across two unequal 5s windows', () => {
     const c = new BenchCollector();
     c.write(

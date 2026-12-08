@@ -2,6 +2,7 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export type {
+  DebugHopKind,
   Panel,
   PanelArea,
   PanelContext,
