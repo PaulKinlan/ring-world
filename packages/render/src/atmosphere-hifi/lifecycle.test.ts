@@ -7,7 +7,7 @@ import debugGridFactory from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import { HifiSkyPass } from './hifi-sky-pass.ts';
-import { createAtmosphereHifiPass } from './pass.ts';
+import { createAtmosphereHifiPass, replaces as hifiAtmosReplaces } from './pass.ts';
 
 interface TrackedResource {
   readonly label: string;
@@ -337,5 +337,43 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     expect(Number.isFinite(badRing.radiusM) && badRing.radiusM > 0).toBe(true);
     const infRing = debugRing(Number.POSITIVE_INFINITY);
     expect(Number.isFinite(infRing.circumferenceM) && infRing.circumferenceM > 0).toBe(true);
+  });
+
+  it('declares M1 sky/atmosphere replacement and spawns companionPasses matching flags (#736)', async () => {
+    expect(hifiAtmosReplaces).toEqual(['sky', 'atmosphere']);
+    const prep = createAtmosphereHifiPass();
+
+    const both = prep.companionPasses(new Set(['render-sky', 'render-atmosphere', 'atmo-hifi']));
+    expect(both.map((p) => p.name)).toEqual(['hifi-sky', 'atmo-hifi-apply']);
+    expect(both[0]).toBeInstanceOf(HifiSkyPass);
+    expect(both[1]).toBeInstanceOf(AtmosphereHifiApplyPass);
+
+    const skyOnly = prep.companionPasses(new Set(['render-sky', 'atmo-hifi']));
+    expect(skyOnly.map((p) => p.name)).toEqual(['hifi-sky']);
+
+    const atmoOnly = prep.companionPasses(new Set(['render-atmosphere', 'atmo-hifi']));
+    expect(atmoOnly.map((p) => p.name)).toEqual(['atmo-hifi-apply']);
+
+    const neither = prep.companionPasses(new Set(['atmo-hifi']));
+    expect(neither).toEqual([]);
+
+    // HifiSkyPass.setRing refreshes the stand-in overview even after an external uploadOverview.
+    const ringA = debugRing();
+    const ringB = debugRing(10_000_000);
+    const skyMock = makeMockDevice(false);
+    const hifiSky = new HifiSkyPass(prep);
+    await hifiSky.init(skyMock.device, ringA);
+    hifiSky.uploadOverview({
+      ringKey: 'test-ring' as never,
+      width: 4,
+      height: 2,
+      rows: [0, 2],
+      albedo: new Uint8Array(4 * 2 * 4),
+      heights: new Float32Array(4 * 2),
+    });
+    const texCountBefore = skyMock.textures.length;
+    hifiSky.setRing(ringB);
+    expect(skyMock.textures.length).toBeGreaterThan(texCountBefore);
+    hifiSky.destroy();
   });
 });

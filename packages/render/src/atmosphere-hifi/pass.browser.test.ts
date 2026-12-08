@@ -723,4 +723,72 @@ describe('AtmosphereHifi (WebGPU)', () => {
     expect(maxL - minL).toBeGreaterThan(20);
     expect(errors).toEqual([]);
   }, 120_000);
+
+  it('auto-discovered Renderer replaces legacy M1 sky & atmosphere with hifi-sky & atmo-hifi-apply under ?flags=atmo-hifi (#736)', async () => {
+    if (!(await hasWebGpu())) return;
+    const orbital = skyPresetById('orbital').spec;
+
+    // 1. M1 default (atmo-hifi off): legacy sky & atmosphere stay active.
+    const m1Errors: unknown[] = [];
+    const m1View = new FakeView();
+    const m1Renderer = new Renderer({
+      size: { width: W, height: H },
+      quality: 'low',
+      flags: new Set(['render-sky', 'render-atmosphere']),
+      view: m1View,
+      onFatal: (reason) => m1Errors.push(reason),
+    });
+    renderers.push(m1Renderer);
+    await m1Renderer.start();
+    m1Renderer.setRing(orbital);
+    await waitFor(() => m1Renderer.stats.passes.length === 2);
+    expect(m1Renderer.stats.passes).toEqual(['sky', 'atmosphere']);
+    expect(m1Errors).toEqual([]);
+
+    // 2. M1.5 atmo-hifi on: legacy M1 sky & atmosphere are skipped; HifiSkyPass & AtmosphereHifiApplyPass run.
+    const hifiErrors: unknown[] = [];
+    const hifiView = new FakeView();
+    const hifiRenderer = new Renderer({
+      size: { width: W, height: H },
+      quality: 'low',
+      flags: new Set(['render-sky', 'render-atmosphere', hifiFlag]),
+      view: hifiView,
+      onFatal: (reason) => hifiErrors.push(reason),
+    });
+    renderers.push(hifiRenderer);
+    await hifiRenderer.start();
+    hifiRenderer.setRing(orbital);
+    await waitFor(() => hifiRenderer.stats.passes.length === 3);
+    expect(hifiRenderer.stats.passes).toEqual(['atmosphere-hifi', 'hifi-sky', 'atmo-hifi-apply']);
+    hifiView.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 4_000,
+        yaw: 0,
+        pitch: 0.1,
+        fovRad: (45 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.5),
+      },
+      true,
+    );
+    const frame = (await captureFrame(hifiRenderer)).rgba;
+    expect(luma(rowMeanRgb(frame, 10))).toBeGreaterThan(5);
+    expect(hifiErrors).toEqual([]);
+
+    // 3. Respects no-render-atmosphere (only hifi-sky companion runs).
+    const skyOnlyView = new FakeView();
+    const skyOnlyRenderer = new Renderer({
+      size: { width: W, height: H },
+      quality: 'low',
+      flags: new Set(['render-sky', hifiFlag]),
+      view: skyOnlyView,
+    });
+    renderers.push(skyOnlyRenderer);
+    await skyOnlyRenderer.start();
+    skyOnlyRenderer.setRing(orbital);
+    await waitFor(() => skyOnlyRenderer.stats.passes.length === 2);
+    expect(skyOnlyRenderer.stats.passes).toEqual(['atmosphere-hifi', 'hifi-sky']);
+  }, 120_000);
 });

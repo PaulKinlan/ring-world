@@ -64,6 +64,12 @@ export interface FrameHookPass extends RenderPass {
   prepareShadows?(ctx: FrameContext): void;
   /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
   preparePrepass?(ctx: FrameContext): void;
+  /**
+   * Optional companion passes owned by this pass when auto-discovered by `Renderer` (not when
+   * `RendererOptions.passes` is supplied explicitly). Initialized alongside this pass and sorted
+   * into the frame loop by `order`.
+   */
+  companionPasses?(flags: ReadonlySet<string>): readonly RenderPass[];
   /** Resets temporal history buffers after a teleport or ring change. */
   resetHistory?(): void;
 }

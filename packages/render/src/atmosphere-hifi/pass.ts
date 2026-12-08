@@ -15,8 +15,10 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import commonWgsl from './common.wgsl?raw';
 import froxelBodyWgsl from './froxel.wgsl?raw';
+import { HifiSkyPass } from './hifi-sky-pass.ts';
 import {
   HIFI_MS_SHADER_WGSL,
   HIFI_SKYVIEW_SHADER_WGSL,
@@ -41,6 +43,12 @@ import {
 
 /** Feature flag gating this pass behind `?flags=atmo-hifi` so M1 output is unchanged by default. */
 export const flag = 'atmo-hifi';
+
+/**
+ * Legacy M1 pass folders superseded when `?flags=atmo-hifi` is active on auto-discovered
+ * renderers: `HifiSkyPass` replaces `sky` and `AtmosphereHifiApplyPass` replaces `atmosphere`.
+ */
+export const replaces: readonly string[] = ['sky', 'atmosphere'];
 
 export const HIFI_FROXEL_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${commonWgsl}\n${froxelBodyWgsl}`;
 export const HIFI_SKYLIGHT_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${commonWgsl}\n${HIFI_SKYLIGHT_WGSL}\n${skylightBodyWgsl}`;
@@ -195,6 +203,17 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#lutDirty = true;
     this.#skyViewDirty = true;
     this.#skyLightDirty = true;
+  }
+
+  /**
+   * Returns M1.5 companion passes for auto-discovered `Renderer` sessions, honoring `render-sky`
+   * and `render-atmosphere` flags (so `no-render-sky` / `no-render-atmosphere` still disable them).
+   */
+  companionPasses(flags: ReadonlySet<string>): readonly RenderPass[] {
+    const out: RenderPass[] = [];
+    if (flags.has('render-sky')) out.push(new HifiSkyPass(this));
+    if (flags.has('render-atmosphere')) out.push(new AtmosphereHifiApplyPass(this));
+    return out;
   }
 
   /** Opt-in synchronous CPU SkyLight diagnostic mirror (never called on the render hot path). */

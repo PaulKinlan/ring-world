@@ -9,6 +9,11 @@ export interface PassModule {
   default: RenderPassFactory;
   /** The pass runs only when this flag is set. */
   flag?: string;
+  /**
+   * Optional pass folder IDs superseded when this pass is enabled (e.g. `atmosphere-hifi`
+   * replaces legacy M1 `sky` and `atmosphere` with `HifiSkyPass` and `AtmosphereHifiApplyPass`).
+   */
+  replaces?: readonly string[];
 }
 
 export interface PassEntry {
@@ -28,10 +33,22 @@ export function discoverPasses(): PassEntry[] {
     }));
 }
 
-/** The entries that should run with these flags. */
+/** The entries that should run with these flags (omitting any entry superseded via `replaces`). */
 export function enabledPasses(
   entries: readonly PassEntry[],
   flags: ReadonlySet<string>,
 ): PassEntry[] {
-  return entries.filter((e) => e.module.flag === undefined || flags.has(e.module.flag));
+  const active = entries.filter((e) => e.module.flag === undefined || flags.has(e.module.flag));
+  let suppressed: Set<string> | null = null;
+  for (let i = 0; i < active.length; i++) {
+    const rep = active[i]?.module.replaces;
+    if (!rep || rep.length === 0) continue;
+    suppressed ??= new Set<string>();
+    for (let j = 0; j < rep.length; j++) {
+      const id = rep[j];
+      if (id !== undefined) suppressed.add(id);
+    }
+  }
+  if (!suppressed) return active;
+  return active.filter((e) => !suppressed.has(e.id));
 }

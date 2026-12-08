@@ -116,7 +116,6 @@ export class HifiSkyPass implements RenderPass {
   #overviewH = 32;
   #overviewMaxMip = 0;
   #albedoShadow: Uint8Array | null = null;
-  #hasExternalOverview = false;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundSkyView: GPUTextureView | null = null;
@@ -197,7 +196,6 @@ export class HifiSkyPass implements RenderPass {
     this.#pipelines[this.#slot(initKind, 2, true)] = s2;
 
     this.#uploadOverviewData(generateStandInOverview(ring));
-    this.#hasExternalOverview = false;
   }
 
   #slot(lightKind: 0 | 1 | 2, starMode: 0 | 1 | 2, insideAir: boolean): number {
@@ -252,7 +250,6 @@ export class HifiSkyPass implements RenderPass {
   }
 
   uploadOverview(data: OverviewData): void {
-    this.#hasExternalOverview = true;
     this.#uploadOverviewData(data);
   }
 
@@ -328,9 +325,8 @@ export class HifiSkyPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
-    if (!this.#hasExternalOverview) {
-      this.#uploadOverviewData(generateStandInOverview(ring));
-    }
+    if (!this.#device) return;
+    this.#uploadOverviewData(generateStandInOverview(ring));
   }
 
   encode(ctx: FrameContext): void {
@@ -559,7 +555,6 @@ export class HifiSkyPass implements RenderPass {
     this.#albedoView = null;
     this.#heightsView = null;
     this.#albedoShadow = null;
-    this.#hasExternalOverview = false;
     this.#overviewW = 1024;
     this.#overviewH = 32;
     this.#overviewMaxMip = 0;

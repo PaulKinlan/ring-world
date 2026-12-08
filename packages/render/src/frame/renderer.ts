@@ -142,6 +142,7 @@ export class Renderer {
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
+  readonly #autoDiscover: boolean;
   readonly #entries: readonly PassEntry[];
   readonly #targets = new SceneTargets();
   #latestGpuTotalMs = -1;
@@ -208,6 +209,7 @@ export class Renderer {
     // With a canvas, its own size until the first resize; without, `size`.
     this.#width = opts.canvas ? 0 : (opts.size?.width ?? 640);
     this.#height = opts.canvas ? 0 : (opts.size?.height ?? 360);
+    this.#autoDiscover = opts.passes === undefined;
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hifiActive = opts.flags.has('render-hifi');
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -818,6 +820,26 @@ export class Renderer {
           pass.init(gpu.device, ring),
         );
         made.push(pass);
+        if (this.#autoDiscover) {
+          const companions = (pass as FrameHookPass).companionPasses?.(this.#opts.flags);
+          if (companions) {
+            for (const c of companions) {
+              try {
+                await gpuErrorScope(gpu.device, `pass.init.${c.name}`, () =>
+                  c.init(gpu.device, ring),
+                );
+                made.push(c);
+              } catch (cErr) {
+                obs.error(cErr, { kind: 'render.pass', phase: 'init', pass: c.name });
+                try {
+                  c.destroy();
+                } catch {
+                  // already reported the init failure
+                }
+              }
+            }
+          }
+        }
       } catch (err) {
         obs.error(err, { kind: 'render.pass', phase: 'init', pass: p?.name ?? e.id });
         try {
