@@ -16,7 +16,17 @@ interface Env {
   message: HTMLElement;
   urls: string[];
   history: Pick<History, 'replaceState' | 'state'>;
-  sent: { kind: string; msg: { type: string; flags?: string[] } }[];
+  sent: {
+    kind: string;
+    msg: {
+      type: string;
+      flags?: string[];
+      quality?: string;
+      dpr?: number;
+      width?: number;
+      height?: number;
+    };
+  }[];
   workers: WorkerFactory;
 }
 
@@ -168,5 +178,48 @@ describe('startApp', () => {
     expect(e.message.dataset.kind).toBe('error');
     expect(e.message.textContent).toBe(NO_WEBGPU_MESSAGE);
     expect(e.sent).toEqual([]);
+  });
+
+  it('honours ?q=low, caps DPR in init and resize, and switches tiers via setQuality', async () => {
+    const e = env();
+    const a = boot(e, '/r/amber-hollow', '?t=0.25&q=low', { dpr: 3 });
+    expect(await a.started).toBe(true);
+    expect(a.quality).toBe('low');
+    expect(e.urls[0]).toBe('/r/amber-hollow?t=0.25&q=low');
+
+    const renderInit = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init');
+    expect(renderInit?.msg.quality).toBe('low');
+    expect(renderInit?.msg.dpr).toBe(1.5);
+
+    const firstResize = await until(() =>
+      e.sent.find((s) => s.kind === 'render' && s.msg.type === 'resize'),
+    );
+    expect(firstResize.msg.dpr).toBe(1.5);
+    expect(firstResize.msg.width).toBe(480);
+    expect(firstResize.msg.height).toBe(300);
+
+    // Switching to high updates render quality, URL ?q=, and re-emits capped 2x resize.
+    a.setQuality('high');
+    expect(a.quality).toBe('high');
+    expect(e.urls.at(-1)).toContain('q=high');
+    const setQ = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'setQuality');
+    expect(setQ?.msg.quality).toBe('high');
+    const highResize = [...e.sent]
+      .reverse()
+      .find((s) => s.kind === 'render' && s.msg.type === 'resize');
+    expect(highResize?.msg.dpr).toBe(2);
+    expect(highResize?.msg.width).toBe(640);
+    expect(highResize?.msg.height).toBe(400);
+  });
+
+  it('defaults to high quality with 2x DPR cap and drops invalid ?q= from the URL', async () => {
+    const e = env();
+    const a = boot(e, '/r/amber-hollow', '?q=ultra', { dpr: 3 });
+    expect(await a.started).toBe(true);
+    expect(a.quality).toBe('high');
+    expect(e.urls[0]).toBe('/r/amber-hollow');
+    const renderInit = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init');
+    expect(renderInit?.msg.quality).toBe('high');
+    expect(renderInit?.msg.dpr).toBe(2);
   });
 });
