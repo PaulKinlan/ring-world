@@ -84,15 +84,19 @@ function drawGraph(
   selectedRing: FrameRing | null,
   selectedBudgetMs: number,
 ): CanvasRenderingContext2D | null {
-  const dpr = globalThis.devicePixelRatio || 1;
+  const rawDpr = globalThis.devicePixelRatio;
+  const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+  if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight)) return ctx2d;
   const w = Math.round(cssWidth * dpr);
   const hgt = Math.round(cssHeight * dpr);
-  if (w === 0 || hgt === 0) return ctx2d;
+  if (w <= 0 || hgt <= 0) return ctx2d;
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== hgt) canvas.height = hgt;
   const g = ctx2d ?? canvas.getContext('2d');
   if (!g) return null;
   g.clearRect(0, 0, w, hgt);
+  const safeBudgetMs =
+    Number.isFinite(selectedBudgetMs) && selectedBudgetMs > 0 ? selectedBudgetMs : 0;
   const hasOverlay = selectedRing !== null && selectedRing.length > 0;
   const y = (ms: number) => hgt - (Math.min(ms, GRAPH_MAX_MS) / GRAPH_MAX_MS) * hgt;
   // Budget lines: 60 fps and 30 fps.
@@ -106,6 +110,7 @@ function drawGraph(
   g.globalAlpha = hasOverlay ? 0.38 : 1;
   for (let i = 0; i < frames.length; i++) {
     const ms = frames.at(i);
+    if (!Number.isFinite(ms)) continue;
     const style =
       ms > FRAME_BUDGET_MS.total * 2
         ? '#ff8f8f'
@@ -123,16 +128,12 @@ function drawGraph(
 
   if (hasOverlay && selectedRing) {
     const { max: ringMax } = selectedRing.stats();
-    const scaleMax = Math.max(
-      selectedBudgetMs > 0 ? selectedBudgetMs * 1.4 : 1,
-      ringMax * 1.15,
-      0.5,
-    );
+    const scaleMax = Math.max(safeBudgetMs > 0 ? safeBudgetMs * 1.4 : 1, ringMax * 1.15, 0.5);
     const py = (ms: number) =>
       Math.max(dpr, Math.min(hgt - dpr, hgt - (Math.min(ms, scaleMax) / scaleMax) * hgt));
-    if (selectedBudgetMs > 0) {
+    if (safeBudgetMs > 0) {
       g.fillStyle = 'rgba(124, 196, 255, 0.45)';
-      g.fillRect(0, Math.round(py(selectedBudgetMs)), w, Math.max(1, dpr));
+      g.fillRect(0, Math.round(py(safeBudgetMs)), w, Math.max(1, dpr));
     }
     g.strokeStyle = '#7cc4ff';
     g.lineWidth = Math.max(1.5, dpr * 1.5);
@@ -631,11 +632,17 @@ const panel: Panel = {
     const ro =
       typeof ResizeObserver === 'function'
         ? new ResizeObserver((entries) => {
+            if (destroyed) return;
             const entry = entries[entries.length - 1];
             if (!entry) return;
             const w = Math.round(entry.contentRect.width);
             const hgt = Math.round(entry.contentRect.height);
-            if (w === cssWidth && hgt === cssHeight) return;
+            if (
+              !Number.isFinite(w) ||
+              !Number.isFinite(hgt) ||
+              (w === cssWidth && hgt === cssHeight)
+            )
+              return;
             cssWidth = w;
             cssHeight = hgt;
             if (w > 0 && hgt > 0 && visible) {
@@ -669,7 +676,7 @@ const panel: Panel = {
       }
       if (redraw === undefined) {
         redraw = setInterval(() => {
-          if (visible) invalidate();
+          if (visible && !destroyed) invalidate();
         }, 250);
       }
     };
@@ -683,10 +690,12 @@ const panel: Panel = {
 
     return {
       setVisible(show) {
+        if (destroyed) return;
         if (show) start();
         else stop();
       },
       records(records: readonly ObsRecord[]) {
+        if (destroyed) return;
         if (selectedKey !== null && selectedRing) {
           for (let i = 0; i < records.length; i++) {
             const r = records[i];
@@ -706,7 +715,7 @@ const panel: Panel = {
         if (visible) invalidate();
       },
       render(changed) {
-        if (changed.size > 0) return;
+        if (destroyed || changed.size > 0) return;
         const w = ro ? cssWidth : canvas.clientWidth;
         const hgt = ro ? cssHeight : canvas.clientHeight;
         const now = Date.now();

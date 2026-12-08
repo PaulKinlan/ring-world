@@ -138,6 +138,33 @@ describe('mode', () => {
     expect(stepCalls).toEqual([1, -1]);
   });
 
+  it('ignores speed shortcut keys while typing in an input or outside fly mode (#697)', () => {
+    const { panel, ui } = mountFake({
+      initial: fakeState({ mode: 'fly', altitudeM: 200, speedMps: 0, flySpeedLog10: 4 }),
+      adjustFlySpeedDecade: () => {},
+    });
+    const modePanel = panel('mode');
+    const chip4 = modePanel.querySelector('button[data-speed-log10="4"]');
+    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+
+    // Typing `[` inside a text input must not wipe the active speed preset.
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft', bubbles: true }));
+    ui.flush();
+    input.remove();
+    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+
+    // Non-fly mode preserves stored flySpeedLog10 on stray speed keydown until fly is re-entered.
+    ui.update({ mode: 'walk' });
+    ui.flush();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Minus', bubbles: true }));
+    ui.update({ mode: 'fly' });
+    ui.flush();
+    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('omits fly tools when neither optional callback is supplied', () => {
     const { panel } = mountFake({
       initial: fakeState({ mode: 'fly' }),

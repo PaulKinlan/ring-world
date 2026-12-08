@@ -101,6 +101,8 @@ export class MetricStore {
       const key = histKey(r.th, r.n);
       if (r.k === 'hist') {
         if (
+          !Number.isFinite(r.count) ||
+          r.count < 0 ||
           !Number.isFinite(r.p50) ||
           !Number.isFinite(r.p95) ||
           !Number.isFinite(r.p99) ||
@@ -145,6 +147,7 @@ export class MetricStore {
 
   /** Forgets entries older than `METRIC_STALE_MS` (`MEMORY_STALE_MS` for memory counters). */
   prune(now: number): void {
+    if (!Number.isFinite(now)) return;
     for (const [k, v] of this.hists) if (now - v.t > METRIC_STALE_MS) this.hists.delete(k);
     for (const [k, v] of this.counts) {
       const limit = v.bytes ? MEMORY_STALE_MS : METRIC_STALE_MS;
@@ -295,8 +298,9 @@ export function buildPerfSnapshot(
     };
   }
   const fs = frames.stats();
+  const safeNow = Number.isFinite(now) && Math.abs(now) <= 8.64e15 ? now : Date.now();
   return {
-    capturedAt: new Date(now).toISOString(),
+    capturedAt: new Date(safeNow).toISOString(),
     url: resolveSnapshotUrl(api, state),
     adapter: store.adapter ? { ...store.adapter } : null,
     quality: store.quality ?? queryQuality(globalThis.location?.search),

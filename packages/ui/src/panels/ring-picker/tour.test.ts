@@ -47,6 +47,8 @@ describe('ring-picker guided tour helpers', () => {
     expect(activeTourTimeId(0.0)).toBe('night');
     expect(activeTourTimeId(0.99)).toBe('night');
     expect(activeTourTimeId(0.25)).toBeNull();
+    expect(activeTourTimeId(Number.NaN)).toBeNull();
+    expect(activeTourTimeId(Number.POSITIVE_INFINITY)).toBeNull();
   });
 
   it('parses ?tour=1 search param and formats tour navigation URLs', () => {

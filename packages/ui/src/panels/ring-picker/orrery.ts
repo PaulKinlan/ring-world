@@ -56,15 +56,19 @@ export function computeOrreryGeometry(
   const observerX = cx;
   const observerY = cy + ORRERY_RING_R;
 
-  const yawRad = (look?.[0] ?? 0) * DEG_TO_RAD;
-  const pitchRad = (look?.[1] ?? 0) * DEG_TO_RAD;
+  const rawYaw = look?.[0];
+  const rawPitch = look?.[1];
+  const yawRad = (rawYaw !== undefined && Number.isFinite(rawYaw) ? rawYaw : 0) * DEG_TO_RAD;
+  const pitchRad =
+    (rawPitch !== undefined && Number.isFinite(rawPitch) ? rawPitch : 0) * DEG_TO_RAD;
   const cp = Math.cos(pitchRad);
   const dx = cp * Math.cos(yawRad);
   const dy = cp * Math.sin(yawRad);
   const dz = Math.sin(pitchRad);
 
-  const R = ring.radiusM > 0 ? ring.radiusM : 1;
-  const halfWOverR = (ring.widthM > 0 ? ring.widthM * 0.5 : 0) / R;
+  const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+  const widthM = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
+  const halfWOverR = (widthM * 0.5) / R;
   const a2 = dx * dx + dz * dz;
 
   let hitsArch = false;
@@ -100,11 +104,10 @@ export function computeOrreryGeometry(
 
   const refDistM = chordDistanceM ?? 2 * R;
   const archApparentWidthDeg =
-    ring.widthM > 0 && refDistM > 0
-      ? 2 * Math.atan((ring.widthM * 0.5) / refDistM) * RAD_TO_DEG
-      : 0;
+    widthM > 0 && refDistM > 0 ? 2 * Math.atan((widthM * 0.5) / refDistM) * RAD_TO_DEG : 0;
 
-  const f = ((dayFraction % 1) + 1) % 1;
+  const rawF = Number.isFinite(dayFraction) ? dayFraction : 0;
+  const f = ((rawF % 1) + 1) % 1;
   // Angle around circle starting from bottom (`noon = 0.5` points straight toward observer).
   const phaseRad = (f - 0.5) * TWO_PI;
   const phaseX = cx + Math.sin(phaseRad) * ORRERY_PHASE_R;

@@ -74,6 +74,9 @@ describe('groupMetrics', () => {
     expect(s.add([{ k: 'event', n: 'boot.obs', th: 'main', t: 1000 }])).toBe(false);
     expect(s.nextPruneTime()).toBe(Number.POSITIVE_INFINITY);
     expect(s.add([hist('render', gpuPassMetric('sky'), 1, 1000)])).toBe(true);
+    // Non-finite prune timestamp leaves store untouched rather than corrupting state.
+    s.prune(Number.NaN);
+    expect(groupMetrics(s, 1000).passes.length).toBe(1);
     expect(s.nextPruneTime()).toBe(1000 + METRIC_STALE_MS);
     expect(s.add([hist('render', gpuPassMetric('sky'), 2, 2000)])).toBe(true);
     expect(s.nextPruneTime()).toBe(2000 + METRIC_STALE_MS);
@@ -119,12 +122,54 @@ describe('non-finite metric guards (#580)', () => {
         hist('render', gpuPassMetric('sky'), Number.NaN, 1000),
         hist('render', gpuPassMetric('terrain'), Number.POSITIVE_INFINITY, 1000),
         hist('render', gpuPassMetric('water'), 2, Number.NaN),
+        {
+          k: 'hist',
+          n: gpuPassMetric('clouds'),
+          th: 'render',
+          t: 1000,
+          count: Number.NaN,
+          p50: 0.5,
+          p95: 1.0,
+          p99: 1.0,
+          max: 1.0,
+        },
+        {
+          k: 'hist',
+          n: gpuPassMetric('ambient'),
+          th: 'render',
+          t: 1000,
+          count: -5,
+          p50: 0.5,
+          p95: 1.0,
+          p99: 1.0,
+          max: 1.0,
+        },
         { k: 'count', n: tilesMetric('queue'), th: 'render', t: 1000, v: Number.NaN },
       ]),
     ).toBe(false);
     expect(groupMetrics(s, 2000)).toEqual({ threads: [], passes: [], phases: [], counters: [] });
     expect(budgetStatus(Number.NaN, 16)).toBe('ok');
     expect(budgetStatus(16, Number.NaN)).toBe('ok');
+
+    const badNowSnap = buildPerfSnapshot(
+      s,
+      {
+        address: {
+          ring: 'test-ring',
+          sector: 'moss',
+          x: 0,
+          y: 0,
+          t: 0.5,
+          look: [0, 0],
+          overrides: {},
+          flags: [],
+        },
+      },
+      { origin: 'https://arcward.example' },
+      new FrameRing(2),
+      Number.NaN,
+    );
+    expect(Number.isNaN(Date.parse(badNowSnap.capturedAt))).toBe(false);
   });
 });
 

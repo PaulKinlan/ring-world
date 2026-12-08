@@ -24,17 +24,17 @@ import {
   tourStepLabel,
 } from './tour.ts';
 
-function go(api: UiApi, a: WorldAddress): void {
+function go(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   const path = formatAddress(a);
   if (api.navigate) api.navigate(path);
-  else location.assign(path);
+  else (win ?? globalThis).location.assign(path);
 }
 
-function goTour(api: UiApi, a: WorldAddress): void {
+function goTour(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   setTourStored(true);
   const path = formatTourPath(a);
   if (api.navigate) api.navigate(path);
-  else location.assign(path);
+  else (win ?? globalThis).location.assign(path);
 }
 
 const panel: Panel = {
@@ -47,7 +47,8 @@ const panel: Panel = {
     const select = h('select', { id: selectId, class: 'aw-grow' });
     const newWorld = h('button', { type: 'button' }, 'New world');
 
-    const locSearch = el.ownerDocument.defaultView?.location?.search ?? '';
+    const win = el.ownerDocument.defaultView;
+    const locSearch = win?.location?.search ?? '';
     if (isTourInSearch(locSearch)) setTourStored(true);
     let tourOpen = isTourInSearch(locSearch) || isTourStored();
     const tourBtn = h(
@@ -78,13 +79,17 @@ const panel: Panel = {
         v.label,
       );
       btn.addEventListener('click', () => {
-        goTour(api, {
-          ring: state.ring.name,
-          overrides: { ringClass: state.ring.ringClass },
-          look: [...v.look],
-          t: state.dayFraction,
-          flags: state.address.flags,
-        });
+        goTour(
+          api,
+          {
+            ring: state.ring.name,
+            overrides: { ringClass: state.ring.ringClass },
+            look: [...v.look],
+            t: state.dayFraction,
+            flags: state.address.flags,
+          },
+          win,
+        );
       });
       viewButtons.set(v.id, btn);
       viewRow.append(btn);
@@ -297,13 +302,17 @@ const panel: Panel = {
     const stepPreset = (delta: -1 | 1) => {
       const next = adjacentTourPreset(api.presets, state.ring.ringClass, delta);
       if (!next) return;
-      goTour(api, {
-        ring: state.ring.name,
-        overrides: { ringClass: next.id },
-        look: state.address.look ?? [0, 40],
-        t: state.dayFraction,
-        flags: state.address.flags,
-      });
+      goTour(
+        api,
+        {
+          ring: state.ring.name,
+          overrides: { ringClass: next.id },
+          look: state.address.look ?? [0, 40],
+          t: state.dayFraction,
+          flags: state.address.flags,
+        },
+        win,
+      );
     };
     prevBtn.addEventListener('click', () => stepPreset(-1));
     nextBtn.addEventListener('click', () => stepPreset(1));
@@ -356,24 +365,35 @@ const panel: Panel = {
     };
 
     fillOptions();
+    let destroyed = false;
     select.addEventListener('change', () => {
-      if (select.value === state.ring.ringClass) return;
-      go(api, {
-        ring: state.ring.name,
-        overrides: { ringClass: select.value },
-        flags: state.address.flags,
-      });
+      if (destroyed || select.value === state.ring.ringClass) return;
+      go(
+        api,
+        {
+          ring: state.ring.name,
+          overrides: { ringClass: select.value },
+          flags: state.address.flags,
+        },
+        win,
+      );
     });
     newWorld.addEventListener('click', () => {
-      go(api, {
-        ring: randomRingName(api.random ?? Math.random),
-        overrides: {},
-        flags: state.address.flags,
-      });
+      if (destroyed) return;
+      go(
+        api,
+        {
+          ring: randomRingName(api.random ?? Math.random),
+          overrides: {},
+          flags: state.address.flags,
+        },
+        win,
+      );
     });
 
     return {
       render(changed) {
+        if (destroyed) return;
         if (changed.size === 0 || changed.has('ring')) {
           const r = state.ring;
           setText(title, r.name);
@@ -394,6 +414,9 @@ const panel: Panel = {
           syncTourUi();
           syncOrrery();
         }
+      },
+      destroy() {
+        destroyed = true;
       },
     };
   },
