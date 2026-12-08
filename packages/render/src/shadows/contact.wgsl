@@ -63,15 +63,20 @@ fn traceContactShadow(
 
   let maxCoord = depthDims - vec2<i32>(1);
   let fDims = vec2<f32>(depthDims);
+  // Project ray endpoints once; clip-space interpolation is mathematically identical to
+  // multiplying `frame.viewProj * vec4(start + sun * (tFrac * marchLen), 1.0)` each step.
+  let clipStart = frame.viewProj * vec4<f32>(start, 1.0);
+  let clipDelta = frame.viewProj * vec4<f32>(sun * marchLen, 0.0);
+  let invSteps = 1.0 / f32(CONTACT_STEPS);
   var occ = 0.0;
   for (var i = 0; i < CONTACT_STEPS; i++) {
-    let tFrac = clamp((f32(i) + jitter) / f32(CONTACT_STEPS), 0.02, 1.0);
-    let p = start + sun * (tFrac * marchLen);
-    let clip = frame.viewProj * vec4<f32>(p, 1.0);
+    let tFrac = clamp((f32(i) + jitter) * invSteps, 0.02, 1.0);
+    let clip = clipStart + clipDelta * tFrac;
     if (clip.w <= 1e-5) {
       break;
     }
-    let suv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5;
+    let invW = 1.0 / clip.w;
+    let suv = clip.xy * invW * vec2<f32>(0.5, -0.5) + 0.5;
     if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) {
       break;
     }
@@ -80,7 +85,12 @@ fn traceContactShadow(
     if (sceneDepth <= 0.0) {
       continue;
     }
-    let rayZ = linearDepthFromReversedZ(clip.z / clip.w);
+    // Reversed-Z: ray is in front of scene when rayRevZ >= sceneDepth (diff <= 0), so skip two divisions.
+    let rayRevZ = clip.z * invW;
+    if (rayRevZ >= sceneDepth) {
+      continue;
+    }
+    let rayZ = linearDepthFromReversedZ(rayRevZ);
     let sceneZ = linearDepthFromReversedZ(sceneDepth);
     let diff = rayZ - sceneZ;
     if (diff > minDepthBias && diff < thickness) {
@@ -102,11 +112,17 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   if (id.x >= outDims.x || id.y >= outDims.y) {
     return;
   }
+  if (frame.sunDir.z <= 0.0 || frame.sunDir.w <= 0.0) {
+    textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
+    return;
+  }
   let depthDims = vec2<i32>(textureDimensions(depthTex));
   let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
   let coord = clamp(vec2<i32>(floor(uv * vec2<f32>(depthDims))), vec2<i32>(0), depthDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, coord, 0);
-  if (depth <= 0.0) {
+  // Early-out sky and pixels beyond CONTACT_FADE_END_M before loading normalRoughness or unprojecting
+  // (world distance >= linear view depth, so linearDepth >= 45 m guarantees dist >= 45 m).
+  if (depth <= 0.0 || linearDepthFromReversedZ(depth) >= CONTACT_FADE_END_M) {
     textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
     return;
   }

@@ -54,21 +54,8 @@ fn blend(h00: f32, h10: f32, h01: f32, h11: f32, f: vec2<f32>) -> f32 {
   return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
 }
 
-// Ground height at a point: from the level being marched where it covers the point,
-// else from the finest live level above it that does.
-fn heightAt(pos: vec2<f32>, level: i32, count: i32) -> f32 {
-  let own = texelOf(pos, vec2<f32>(0.0), P.levels[level].z);
-  if (inside(own)) {
-    let b = floor(own);
-    let i = vec2<i32>(b);
-    let h = blend(
-      loadNew(i), loadNew(i + vec2<i32>(1, 0)), loadNew(i + vec2<i32>(0, 1)), loadNew(i + vec2<i32>(1, 1)),
-      own - b,
-    );
-    if (h > HF_NO_DATA * 0.5) {
-      return h;
-    }
-  }
+// Fallback height lookup in coarser live levels when `own` is out of bounds or no-data.
+fn heightAtCoarse(pos: vec2<f32>, level: i32, count: i32) -> f32 {
   for (var j = level + 1; j < count; j++) {
     let lv = P.levels[j];
     if (lv.w < 0.5) {
@@ -92,6 +79,23 @@ fn heightAt(pos: vec2<f32>, level: i32, count: i32) -> f32 {
   return HF_NO_DATA;
 }
 
+// Ground height at a point: uses pre-stepped `own` texel coords for the level being marched
+// (avoiding per-step division by `texelM`), falling back to coarser live levels only when needed.
+fn heightAtFast(pos: vec2<f32>, own: vec2<f32>, level: i32, count: i32) -> f32 {
+  if (inside(own)) {
+    let b = floor(own);
+    let i = vec2<i32>(b);
+    let h = blend(
+      loadNew(i), loadNew(i + vec2<i32>(1, 0)), loadNew(i + vec2<i32>(0, 1)), loadNew(i + vec2<i32>(1, 1)),
+      own - b,
+    );
+    if (h > HF_NO_DATA * 0.5) {
+      return h;
+    }
+  }
+  return heightAtCoarse(pos, level, count);
+}
+
 struct MarchOut {
   fullVis: f32,
   farVis: f32,
@@ -104,7 +108,7 @@ struct MarchOut {
 };
 
 // Local visibility + height ceilings counting occluders within this level's reach.
-fn marchVisibility(pos: vec2<f32>, h: f32, level: i32, count: i32) -> MarchOut {
+fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: i32) -> MarchOut {
   var r: MarchOut;
   let fallbackH = select(0.0, h, h > HF_NO_DATA * 0.5);
   r.fullVis = 1.0;
@@ -143,10 +147,11 @@ fn marchVisibility(pos: vec2<f32>, h: f32, level: i32, count: i32) -> MarchOut {
   let minSoft = 0.5 * texel * tanE;
   let farFrom = HF_REACH_TEXELS * texel * 0.5;
   var t = texel * 0.75;
+  var ownAt = cellF + dir * 0.75;
   var full = 1.0;
   var far = 1.0;
   for (var k = 0; k < HF_STEPS; k++) {
-    let ground = heightAt(pos + dir * t, level, count);
+    let ground = heightAtFast(pos + dir * t, ownAt, level, count);
     if (ground > HF_NO_DATA * 0.5) {
       let w = t * soft + minSoft;
       let rayH = h0 + t * tanE;
@@ -181,6 +186,7 @@ fn marchVisibility(pos: vec2<f32>, h: f32, level: i32, count: i32) -> MarchOut {
       }
     }
     t += texel;
+    ownAt += dir;
   }
   r.fullVis = full * full * (3.0 - 2.0 * full);
   r.farVis = far * far * (3.0 - 2.0 * far);
@@ -196,10 +202,11 @@ fn march(@builtin(global_invocation_id) id: vec3<u32>) {
     return;
   }
   let cell = vec2<i32>(i32(id.x), i32(row));
+  let cellF = vec2<f32>(cell);
   let texel = P.levels[level].z;
-  let pos = (vec2<f32>(cell) - HF_HALF_TEXELS) * texel;
+  let pos = (cellF - HF_HALF_TEXELS) * texel;
   let h = textureLoad(newHeights, cell, 0).r;
-  var r = marchVisibility(pos, h, level, count);
+  var r = marchVisibility(cellF, pos, h, level, count);
 
   // What lies beyond this level's reach is in the far part of the level above.
   if (level + 1 < count) {
