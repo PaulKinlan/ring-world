@@ -169,6 +169,20 @@ describe('createResolutionGovernor', () => {
     expect(run.changes.every((c) => c.reason === 'fast')).toBe(true);
   });
 
+  it('a 30 Hz screen: frames counted slow never count as headroom', () => {
+    const run = play(() => 33.333, { durationMs: 120_000, refreshMs: 33.333 });
+    expect(run.final).toBe(0.5);
+    expect(run.changes.every((c) => c.reason === 'slow')).toBe(true);
+  });
+
+  it('a fractional ceiling (DPR 1.25) is never exceeded and never re-sent', () => {
+    const run = play(() => 8.333, { durationMs: 60_000, maxScale: 1.25, initialScale: 0.9 });
+    expect(run.final).toBe(1.25);
+    expect(Math.max(...run.scales)).toBe(1.25);
+    expect(run.changes.every((c) => c.to !== c.from)).toBe(true);
+    expect(play(() => 16.667, { durationMs: 10_000, maxScale: 1.25 }).changes).toEqual([]);
+  });
+
   it('a lower ceiling clamps at once; bad input is ignored', () => {
     let t = 0;
     const changes: ScaleChange[] = [];
@@ -179,9 +193,10 @@ describe('createResolutionGovernor', () => {
     });
     expect(g.observe(Number.NaN, 1000)).toBeUndefined();
     expect(g.observe(30, 0)).toBeUndefined();
-    g.setMaxScale(1.5);
-    expect(g.scale).toBe(1.5);
-    expect(changes).toEqual([{ from: 2, to: 1.5, reason: 'max', p95: 0 }]);
+    g.setMaxScale(1.25);
+    expect(g.scale).toBe(1.25);
+    g.setMaxScale(1.25);
+    expect(changes).toEqual([{ from: 2, to: 1.25, reason: 'max', p95: 0 }]);
     g.setMaxScale(0.2);
     expect(g.scale).toBe(0.5);
     t = 5000;

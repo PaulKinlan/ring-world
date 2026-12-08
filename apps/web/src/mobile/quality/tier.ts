@@ -130,7 +130,6 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
   const { env, boot } = state;
   if (env.fixedScale || state.unsupported) return undefined;
   const ceiling = (): number => effectiveDpr(env.dpr(), app.quality);
-  let quality = app.quality;
   let lastT: number | undefined;
   let stopped = false;
 
@@ -166,10 +165,9 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
     write(records: readonly ObsRecord[]) {
       for (const r of records) {
         if (r.k !== 'hist' || r.n !== FRAME_INTERVAL_METRIC || r.th !== 'render') continue;
-        if (app.quality !== quality) {
-          quality = app.quality;
-          governor.setMaxScale(ceiling());
-        }
+        // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
+        const max = ceiling();
+        if (max !== governor.maxScale) governor.setMaxScale(max);
         // The first window after start (or after a pause) holds shader compiles and tile
         // loads, not the steady frame rate: it only starts the clock.
         if (lastT === undefined) {

@@ -92,7 +92,12 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
   const downWindowMs = opts.downWindowMs ?? d.downWindowMs;
   const baseUpBelowMs = opts.upBelowMs ?? d.upBelowMs;
   const upThreshold = (refresh: number | undefined): number =>
-    refresh !== undefined && refresh > 0 ? Math.max(baseUpBelowMs, refresh * 1.1) : baseUpBelowMs;
+    // Never at or above the step-down threshold: frames counted slow must not count as headroom
+    // (a 30 Hz screen measures 33 ms, and would otherwise climb and fall forever).
+    Math.min(
+      downAboveMs - 0.5,
+      refresh !== undefined && refresh > 0 ? Math.max(baseUpBelowMs, refresh * 1.1) : baseUpBelowMs,
+    );
   let upBelowMs = upThreshold(opts.refreshMs);
   const upHoldMs = opts.upHoldMs ?? d.upHoldMs;
   const minStepGapMs = opts.minStepGapMs ?? d.minStepGapMs;
@@ -113,8 +118,9 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
   let upBlockedUntil = Number.NEGATIVE_INFINITY;
   let probeHoldMs = 0;
 
+  /** Rounds to a step, then clamps, so a fractional ceiling (1.25) is never exceeded. */
   function clamp(s: number): number {
-    return round1(Math.min(maxScale, Math.max(minScale, s)));
+    return Math.min(maxScale, Math.max(minScale, round1(s)));
   }
 
   function forget(): void {
@@ -172,7 +178,7 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
       }
       if (goodMs >= upHoldMs && scale < maxScale) {
         const to = clamp(scale + step);
-        if (t < upBlockedUntil) return undefined;
+        if (to <= scale || t < upBlockedUntil) return undefined;
         change(to, 'fast', p95Ms);
         lastStepAt = t;
         probing = true;
@@ -184,7 +190,7 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
     setMaxScale(next) {
       maxScale = Math.max(minScale, next);
       if (scale > maxScale) {
-        change(round1(maxScale), 'max', 0);
+        change(maxScale, 'max', 0);
         lastStepAt = now();
         forget();
       }

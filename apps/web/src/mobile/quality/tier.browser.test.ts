@@ -82,6 +82,7 @@ describe('configureTier', () => {
     for (const [reason, kind] of [
       ['no WebGPU adapter', 'no-adapter'],
       ['GPU device lost 3 times; last: unknown', 'device-lost'],
+      ['GPU device could not be recreated: OperationError', 'device-lost'],
     ] as const) {
       document.body.replaceChildren();
       const fake = new EventTarget() as Worker;
@@ -195,6 +196,22 @@ describe('applyTier', () => {
     expect(sent).toHaveLength(4);
     off?.();
     expect(sinks).toHaveLength(0);
+  });
+
+  it('follows a devicePixelRatio change with the same quality', () => {
+    let now = 0;
+    let dpr = 3;
+    const boot = bootOpts();
+    const state = configureTier(boot, env({ now: () => now, dpr: () => dpr }));
+    const { app, sinks, sent } = fakeApp();
+    applyTier(app, state as NonNullable<typeof state>);
+    const sink = sinks[0] as Sink;
+    sink.write([hist(0, 16.7)], {} as never);
+    dpr = 1.25;
+    now = 5000;
+    sink.write([hist(now, 16.7)], {} as never);
+    expect(sent.map((m) => (m as { dpr: number }).dpr)).toEqual([1.25]);
+    expect(boot.dpr).toBe(1.25);
   });
 
   it('?scale=fixed keeps the resolution still', () => {
