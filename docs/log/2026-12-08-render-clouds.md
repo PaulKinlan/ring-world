@@ -267,10 +267,28 @@ against a local mirror, and the pull request stays draft until they land.
     - `06-overcast-deck.jpg` & `07-great-ring-noon.jpg`: deep volumetric overcast relief and
       float64 great-ring (`R = 9.6e11 m`) horizon stability beneath the segmented orbital arch.
 
+### Round 4 — integrated with `render-hifi-integration` (`#152`, `9f7eec7`) & `origin/main` (`f17123d`)
+- Merged `origin/main` `f17123d` (including `#85` `render-trees`, `#152` `render-hifi-integration`
+  `9f7eec7`, and `#361` `render-atmosphere-hifi` perf `f17123d`) cleanly with zero conflicts.
+- `packages/render/src/clouds/pass.ts`:
+  - `CloudsPass` now explicitly implements `FrameHookPass` (`Renderer` invokes `resetHistory()`
+    on ring changes, teleports `> 100 m`, and explicit history resets, populates `ctx.targets`
+    automatically via `HIFI_PASS_ORDERS`, and supplies live curved-ring `frame.prevViewProj` so
+    the synthetic fallback matrix only runs in standalone callers lacking `ctx.targets`).
+  - Added zero-allocation `HifiFrameContext.passes` auto-discovery for `atmosphere-hifi` when
+    neither `setAtmosphereSource` nor `setAtmosphereResources` has been explicitly called (so
+    enabling `?flags=atmo-hifi,render-clouds` wires `#154` tables automatically without manual
+    glue); passing `null` to either setter pins the standalone `SKY_ATMOS_WGSL` fallback.
+- `packages/render/src/clouds/pass.browser.test.ts`: step 9 now tests both automatic
+  `HifiFrameContext.passes` discovery (`high`, 32-slice froxel) and explicit `setAtmosphereSource`
+  (`low`, 16-slice froxel reallocation) followed by `setAtmosphereResources(null)` staying on the
+  fallback even while `atmosphere-hifi` remains listed in `ctx.passes`.
+- `tools/bench/gpu-checks/render-clouds.ts`: updated scene caveat to note only `#157`
+  (`render-taa`) remains pending on `main`.
+
 ### Remaining before marking PR #366 ready
-- Wait for upstream PRs to land: `#157` (`render-taa`, PR `#346`) and `#152`
-  (`render-hifi-integration`, PR `#368`). (`#403` / PR `#410` and `#154` / PR `#303` are now
-  merged and integrated.)
-- Merge green `origin/main`, verify live `frame.prevViewProj` and `ref-first-light` capture
-  (clouds in front of distant mountains and behind real near trees), run a clean single-tenant
-  full GPU check (`--seconds=20` WebM + timings), and run full `pnpm check`.
+- Wait solely for upstream `#157` (`render-taa`, PR `#346`) to land on `main` (`#151`, `#403`,
+  `#154`, `#85`, and `#152` are now merged and integrated).
+- Merge green `origin/main` after `#157` lands, verify integrated `ref-first-light` capture, run a
+  clean single-tenant Metal 3 GPU check (`--seconds=20` WebM + timings), verify `pnpm check`, and
+  mark PR `#366` ready for review.

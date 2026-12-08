@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createAtmosphereHifiPass } from '../atmosphere-hifi/index.ts';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses } from '../frame/passes.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { skyPresetById } from '../sky/presets.ts';
@@ -802,12 +803,14 @@ fn main() {
     );
     expect(medianEncodeMs).toBeLessThan(30);
 
-    // 9. Live render-atmosphere-hifi (#154) wiring across hero (32-slice) -> laptop (16-slice)
-    //    froxel reallocation, then clean detachment back to the standalone fallback.
+    // 9. Live render-atmosphere-hifi (#154) zero-alloc discovery via HifiFrameContext.passes (#152)
+    //    across hero (32-slice) -> laptop (16-slice) froxel reallocation, then explicit detachment
+    //    back to the standalone fallback.
     const hifiAtmos = createAtmosphereHifiPass();
     await hifiAtmos.init(device, ring);
     cleanups.push(() => hifiAtmos.destroy());
-    pass.setAtmosphereSource(hifiAtmos);
+    const hifiCtx = ctx as HifiFrameContext;
+    hifiCtx.passes = [hifiAtmos, pass];
     const prevTimeS = ctx.timeS;
     ctx.timeS = timeForDayFraction(ring, 0, 0.5);
     const renderWithHifi = (frameIdx: number, q: 'high' | 'low') => {
@@ -835,6 +838,7 @@ fn main() {
     expect(Number.isFinite(hifiHeroMean[2])).toBe(true);
     expect(hifiHeroMean[0] - bg[0]).toBeGreaterThan(0.15);
 
+    pass.setAtmosphereSource(hifiAtmos);
     renderWithHifi(28, 'low');
     expect(pass.stats.usingHifiAtmosphere).toBe(true);
     const hifiLaptopMean = sampleMeanRgb(
@@ -848,11 +852,13 @@ fn main() {
     expect(Number.isFinite(hifiLaptopMean[0])).toBe(true);
     expect(hifiLaptopMean[0] - bg[0]).toBeGreaterThan(0.15);
 
+    // Explicit null pins standalone fallback even while atmosphere-hifi remains in ctx.passes.
     pass.setAtmosphereResources(null);
     ctx.quality = 'high';
     ctx.timeS = prevTimeS;
     renderOne(29, [0, W, 0, 0], [0, 0]);
     expect(pass.stats.usingHifiAtmosphere).toBe(false);
+    hifiCtx.passes = undefined;
 
     const vacuumRing: RingSpec = {
       ...ring,

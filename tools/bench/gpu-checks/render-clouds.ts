@@ -296,7 +296,7 @@ try {
   );
   log(`- Platform: ${process.platform} ${process.arch}`);
   log(
-    `- Scene caveat: measured on standalone \`workbench/clouds.html\` (${first.clouds.usingHifiAtmosphere ? '`AtmosphereHifiPass` + `HifiSkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmosphereHifiApplyPass` + `CloudsPass` wired to `#154`' : '`SkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmospherePass` + `CloudsPass`'}) using \`ref-high-day\` framing and moving weather (wind 12× during tier timings so weather map updates run continuously); \`render-taa\` (#157) and \`render-hifi-integration\` (#152) are not yet merged onto \`main\`.`,
+    `- Scene caveat: measured on standalone \`workbench/clouds.html\` (${first.clouds.usingHifiAtmosphere ? '`AtmosphereHifiPass` + `HifiSkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmosphereHifiApplyPass` + `CloudsPass` wired to `#154`' : '`SkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmospherePass` + `CloudsPass`'}) using \`ref-high-day\` framing and moving weather (wind 12× during tier timings so weather map updates run continuously); \`render-taa\` (#157) is not yet merged onto \`main\`.`,
   );
   log('');
 

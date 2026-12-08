@@ -25,7 +25,6 @@ import {
   QUALITY_LEVEL_OF,
   QUALITY_TIERS,
   type QualityLevel,
-  type RenderPass,
   type RenderPassFactory,
   type RingSpec,
   renderTargetExtent,
@@ -36,6 +35,7 @@ import { HIFI_SKYLIGHT_WGSL } from '../atmosphere-hifi/skylight.ts';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/tiers.ts';
 import { HIFI_ATMOS_UNIFORM_BYTES } from '../atmosphere-hifi/uniforms.ts';
 import { mat4, viewProjection } from '../frame/camera.ts';
+import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
@@ -844,7 +844,7 @@ export interface CloudsPassOptions {
  * Volumetric cloud pass running at `PASS_ORDER.clouds` (310).
  * Steady-state `encode(ctx)` performs zero heap allocations once quarter-res targets match.
  */
-export class CloudsPass implements RenderPass {
+export class CloudsPass implements FrameHookPass {
   readonly name = 'clouds';
   readonly order = PASS_ORDER.clouds;
   readonly layer: CloudLayer;
@@ -903,6 +903,7 @@ export class CloudsPass implements RenderPass {
   #atmoLiveBg: GPUBindGroup | null = null;
   #atmoResources: HifiAtmosphereResources | null = null;
   #atmoSource: HifiAtmosphereSource | null = null;
+  #atmoManual = false;
   #boundAtmoParams: GPUBuffer | null = null;
   #boundAtmoSkyLight: GPUBuffer | null = null;
   #boundAtmoTrans: GPUTextureView | null = null;
@@ -968,10 +969,11 @@ export class CloudsPass implements RenderPass {
   }
 
   /**
-   * Attaches snapshot atmosphere tables from `AtmosphereHifiPass` (pass `null` to revert to the
-   * standalone `SKY_ATMOS_WGSL` lighting and near-air fallback).
+   * Attaches snapshot atmosphere tables from `AtmosphereHifiPass` (pass `null` to pin the
+   * standalone `SKY_ATMOS_WGSL` lighting and near-air fallback, bypassing `ctx.passes` discovery).
    */
   setAtmosphereResources(resources: HifiAtmosphereResources | null): void {
+    this.#atmoManual = true;
     this.#atmoSource = null;
     this.#atmoResources = resources;
   }
@@ -979,10 +981,29 @@ export class CloudsPass implements RenderPass {
   /**
    * Attaches a live `AtmosphereHifiPass` (or compatible getter) queried at `encode()` time so
    * quality-tier froxel texture reallocations are picked up automatically without stale views.
+   * When neither setter is called, `encode()` discovers an active `atmosphere-hifi` pass from
+   * `HifiFrameContext.passes` with zero allocations.
    */
   setAtmosphereSource(source: HifiAtmosphereSource | null): void {
+    this.#atmoManual = true;
     this.#atmoSource = source;
     this.#atmoResources = null;
+  }
+
+  #findAtmosphereResources(ctx: FrameContext): HifiAtmosphereResources | null {
+    if (this.#atmoManual) {
+      return this.#atmoSource ? this.#atmoSource.resources : this.#atmoResources;
+    }
+    const passes = (ctx as HifiFrameContext).passes;
+    if (!passes) return null;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i];
+      if (p && p.name === 'atmosphere-hifi' && 'resources' in p) {
+        const res = (p as HifiAtmosphereSource).resources;
+        return res ?? null;
+      }
+    }
+    return null;
   }
 
   /** Drops temporal history so the next frame initializes straight from the raw march. */
@@ -1430,10 +1451,9 @@ export class CloudsPass implements RenderPass {
       v.fovRad !== this.#prevFov ||
       aspect !== this.#prevAspect;
 
-    // Until render-hifi-integration (#152) allocates FrameContext.targets and fills
-    // frame.prevViewProj, synthesize the unjittered camera-relative previous matrix when
-    // ctx.view changed. When ctx.view is unchanged, read frame.prevViewProj directly so
-    // unit tests overriding the uniform buffer take effect.
+    // Renderer populates ctx.targets and frame.prevViewProj whenever PASS_ORDER.clouds is active
+    // (render-hifi-integration, #152). Keep the synthetic unjittered previous matrix strictly for
+    // isolated headless callers that invoke CloudsPass.encode() without FrameTargets.
     const useFallback = !ctx.targets && camChanged && !jumped && this.#prevFov > 0;
     if (useFallback) {
       const m = viewProjection(
@@ -1583,7 +1603,7 @@ export class CloudsPass implements RenderPass {
     this.#ensureTargets(device, ctx.width, ctx.height, tier.cloudScale);
     this.#ensureBindGroups(device, ctx.frameUniforms, ctx.depthView, shadow.view as GPUTextureView);
 
-    const hifiRes = this.#atmoSource ? this.#atmoSource.resources : this.#atmoResources;
+    const hifiRes = this.#findAtmosphereResources(ctx);
     const usingHifi = hifiRes !== null;
     const atmoBg = this.#resolveAtmoBindGroup(device, hifiRes);
     const hifiToggled = usingHifi !== this.#prevUsingHifi;
