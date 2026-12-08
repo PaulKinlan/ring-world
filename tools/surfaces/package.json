@@ -1,0 +1,18 @@
+{
+  "name": "@arcward/tool-surfaces",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CC0 scanned surface packer, BC5 KTX2/PNG codecs, and committed library verifier.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 8
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "node --test pack.test.ts"
+  }
+}

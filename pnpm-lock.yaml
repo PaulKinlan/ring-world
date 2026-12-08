@@ -331,6 +331,8 @@ importers:
 
   tools/new-package: {}
 
+  tools/surfaces: {}
+
   tools/trace:
     devDependencies:
       playwright:
