@@ -35,25 +35,46 @@ distinct, unbreakable rock-floor surface.
   float32 vertex offsets `(ds, du, dh)` computed from float64 chunk origins, clockwise
   front-face winding, reversed-Z infinite far plane (`depthCompare: 'greater'`, and
   `'equal'` when the HiFi prepass ran), and `rgba16float` HDR scene colour.
-- A read-only density-chunk view carrying signed distance / density (negative solid,
-  positive air, with a 1-voxel outer skirt border for seam normals and boundary cells) and
-  dominant `MaterialId` (plus an unbreakable-foundation flag) per corner voxel. Live worker
-  streaming connects to `m2-digging-volume` (and any additive `contract-digging` PR for
-  shared job/chunk types) once those merge; add `m2-digging-volume` and `contract-digging`
-  to `depends_on` when claiming this task if both specs are on `main`.
-- Terrain cutout coordination: `TerrainPass` skips or discards untouched level-0 height-field
-  footprints strictly covered by a resident edited chunk via a small additive read-only mask
-  seam (filed/landed separately when integrating, without bloating this task's `owns`).
+- A read-only density-chunk view structurally compatible with `m2-digging-volume`'s
+  `PaddedChunkField` (`{ size, sdf, material }`, row-major
+  `idx = (lh * size + lu) * size + ls`): signed density (`Int8Array` narrow-band or
+  `Float32Array`, `sdf >= 0` solid and `sdf < 0` air matching `heightAt - h`, with optional
+  polarity inversion for negative-inside callers) and primary `MaterialId` per sample
+  corner (identifying foundation via `foundationMaterialId`). Each axis carries
+  `size = span + 2` samples (`0 .. span + 1`) for a half-open edge lattice of `span` cells
+  (`16³` → `18³`, `32³` → `34³`): index `0` is the 1-voxel leading ghost apron
+  (`local = -1`), indices `1 .. span` are the chunk's owned edge origins
+  (`local = 0 .. span - 1`), and index `span + 1` is the shared upper boundary sample
+  (`local = span`). Dual-cell gradients are evaluated strictly from each cell's own
+  `2 × 2 × 2` corners (avoiding the `span + 3` layout that symmetric corner-centered
+  central differences over `span + 1` corners would require). Live worker streaming
+  connects to `m2-digging-volume` (`fillPaddedChunk(..., { spanVoxels, lod })`, and any
+  additive `contract-digging` PR for shared job/chunk types) once those merge; add
+  `m2-digging-volume` and `contract-digging` to `depends_on` when claiming this task if
+  both specs are on `main`.
+- Terrain cutout coordination: `TerrainPass` skips or discards untouched height-field
+  footprints covered by a resident edited chunk across **every** selected terrain LOD level
+  (both fine and coarse tile batches in `packages/render/src/terrain/pass.ts:798-845`), and
+  in **both** the main colour pass and the HiFi depth prepass, via a small additive
+  read-only mask seam (filed/landed separately when integrating, without bloating this
+  task's `owns`), so distant excavations drawn at `lod: 1` are never occluded by coarser
+  untouched height-field tiles.
 
 ## Produces
 
 - `packages/render/src/digging/surface-nets.ts`: pure, deterministic zero-DOM isosurface
   extractor (`meshDensityChunk(chunk, out?): DigChunkMesh`) using Naive Surface Nets
   (smooth quad extraction triangulated consistently along the shorter diagonal with shared
-  indexed vertices and density-gradient normals — no Minecraft-style stepped cubes).
-  - Supports `32³` voxel chunks at `1 m` base spacing (covering one quarter horizontally of
-    a 64 m level-0 terrain tile and stacked vertically from the sculpted foundation floor up
-    past the generated peak height; `1`-voxel padding yields `34³` corner samples).
+  indexed vertices and 8-corner trilinear density-gradient normals — no Minecraft-style
+  stepped cubes).
+  - Supports uniform padded voxel spans (`16³` storage blocks with `18³` samples and `32³`
+    meshing blocks with `34³` samples at `1 m` base spacing, using the exact half-open
+    `0 .. span + 1` sample indexing above — sample `0` leading ghost apron, `1 .. span`
+    owned edge origins, `span + 1` shared upper boundary corner — with dual vertices over
+    the `span + 1` cells spanning `[0, span]` and owned crossing quads strictly on
+    `[1, span]`, matching `m2-digging-volume`'s `PaddedChunkField` without repacking; note
+    a closed `[0, span]` grid with symmetric outer halos on both sides of `span + 1`
+    corners would require `span + 3` = `35` samples and is not used here).
   - Outputs compact transferable typed arrays: camera-origin-relative `positions`
     (`Float32Array`, xyz in chunk-local metres), octahedral or `snorm8x4` `normals`,
     `materials` (`Uint8Array` storing primary `MaterialId` and foundation marker bit),
@@ -61,7 +82,9 @@ distinct, unbreakable rock-floor surface.
     AABB bounds for frustum culling, and exact `vertexCount` / `indexCount`.
   - Produces `0` triangles immediately (fast-path skip) for uniformly solid or uniformly air
     chunks.
-  - Emits exact clockwise winding verified against the outward density gradient (`+grad`).
+  - Emits exact clockwise front-face winding verified against the outward-into-air density
+    normal (`(v1 - v0) × (v2 - v0)` aligned with `-grad(sdf)` when `sdf >= 0` is solid,
+    matching `packages/render/src/terrain/mesh.ts`).
   - Handles the seam where an edited `32³` chunk borders an untouched `1 m` height-field
     tile by snapping perimeter vertices on untouched faces directly to the underlying
     height-field elevation and analytical normal so zero hairline cracks or T-junction
@@ -100,8 +123,8 @@ distinct, unbreakable rock-floor surface.
 1. **Tests first (`packages/render/src/digging/surface-nets.test.ts`, Node):**
    - Uniformly solid and uniformly air chunks return `vertexCount = 0, indexCount = 0`.
    - Planar height-field SDF extracts a watertight smooth grid matching the plane height
-     within `1e-4 m`, with all triangle normals aligned to `+grad` and clockwise front-face
-     winding.
+     within `1e-4 m`, with all triangle normals aligned to the outward-into-air normal
+     (`-grad(sdf)` for `sdf >= 0` solid) and clockwise front-face winding.
    - Spherical cavity and cylindrical tunnel yield closed interior surfaces with zero
      degenerate triangles, zero NaN normals and consistent outward-into-air winding.
    - Two adjacent edited chunks share exact perimeter vertex coordinates (max gap `< 1e-4 m`)
