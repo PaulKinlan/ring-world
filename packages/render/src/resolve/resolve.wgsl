@@ -175,7 +175,7 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let w12 = w1 + w2;
   let tc0 = (tc1 - 1.0) * inv;
   let tc3 = (tc1 + 2.0) * inv;
-  let tc12 = (tc1 + w2 / w12) * inv;
+  let tc12 = (tc1 + w2 / max(w12, vec2<f32>(1e-5))) * inv;
 
   let centre = textureSampleLevel(historyTex, linearClamp, tc12, 0.0);
   let wc = w12.x * w12.y;
@@ -203,7 +203,7 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
     sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb * wd;
     wsum += wd;
   }
-  return vec4<f32>(sum / wsum, centre.a);
+  return vec4<f32>(sum / max(wsum, 1e-5), centre.a);
 }
 
 struct ResolveStep {

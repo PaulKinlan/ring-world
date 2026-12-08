@@ -208,6 +208,7 @@ export class ResolvePass implements RenderPass {
     storeOp: 'store',
   };
   readonly #desc: GPURenderPassDescriptor = { label: 'resolve', colorAttachments: [this.#color] };
+  readonly #csDesc: GPUComputePassDescriptor = { label: 'resolve' };
 
   /** Dynamic resolution for the tier in use; made on the first `internalScale` call. */
   #dynres: DynamicResolution | null = null;
@@ -322,6 +323,7 @@ export class ResolvePass implements RenderPass {
         primitive: { topology: 'triangle-list' },
       });
     const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
+    if (gen !== this.#initGen) return;
     let csLayout: GPUBindGroupLayout | null = null;
     let csResolve: GPUComputePipeline | null = null;
     let csUpscale: GPUComputePipeline | null = null;
@@ -360,42 +362,47 @@ export class ResolvePass implements RenderPass {
       [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
     }
     if (gen !== this.#initGen) return;
-    this.#device = device;
-    this.#layout = layout;
-    this.#resolve = resolve;
-    this.#upscale = upscale;
-    this.#csLayout = csLayout;
-    this.#csResolve = csResolve;
-    this.#csUpscale = csUpscale;
-    this.#sampler = device.createSampler({
-      label: 'resolve linear clamp',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-    this.#paramsBuffer = device.createBuffer({
-      label: 'resolve params',
-      size: PARAM_FLOATS * 4,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#blank = device.createTexture({
-      label: 'resolve blank',
-      size: { width: 1, height: 1 },
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    // As a motion target it reads "unwritten"; as a history its alpha 0 reads "empty".
-    device.queue.writeTexture(
-      { texture: this.#blank },
-      // float16: 2.0 is 0x4000.
-      new Uint16Array([0x4000, 0x4000, 0, 0]),
-      {},
-      { width: 1, height: 1 },
-    );
-    this.#blankView = this.#blank.createView();
-    this.#written.fill(Number.NaN);
-    this.#reset = true;
+    try {
+      this.#device = device;
+      this.#layout = layout;
+      this.#resolve = resolve;
+      this.#upscale = upscale;
+      this.#csLayout = csLayout;
+      this.#csResolve = csResolve;
+      this.#csUpscale = csUpscale;
+      this.#sampler = device.createSampler({
+        label: 'resolve linear clamp',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      this.#paramsBuffer = device.createBuffer({
+        label: 'resolve params',
+        size: PARAM_FLOATS * 4,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#blank = device.createTexture({
+        label: 'resolve blank',
+        size: { width: 1, height: 1 },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      // As a motion target it reads "unwritten"; as a history its alpha 0 reads "empty".
+      device.queue.writeTexture(
+        { texture: this.#blank },
+        // float16: 2.0 is 0x4000.
+        new Uint16Array([0x4000, 0x4000, 0, 0]),
+        {},
+        { width: 1, height: 1 },
+      );
+      this.#blankView = this.#blank.createView();
+      this.#written.fill(Number.NaN);
+      this.#reset = true;
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   setRing(_ring: RingSpec): void {}
@@ -447,18 +454,30 @@ export class ResolvePass implements RenderPass {
     const writeTex = (t as { historyWriteTexture?: GPUTexture }).historyWriteTexture;
     const csResolve = this.#csResolve;
     const csUpscale = this.#csUpscale;
+    const inW = t.internalWidth;
+    const inH = t.internalHeight;
     const useCompute =
       csResolve !== null &&
       csUpscale !== null &&
       writeTex !== undefined &&
       (writeTex.usage & TEX_STORAGE_BINDING) !== 0 &&
+      Number.isFinite(ctx.width) &&
+      Number.isFinite(ctx.height) &&
+      ctx.width >= 1 &&
+      ctx.height >= 1 &&
       ctx.width <= outW &&
       ctx.height <= outH &&
+      Number.isFinite(inW) &&
+      Number.isFinite(inH) &&
+      inW >= 1 &&
+      inH >= 1 &&
+      inW <= outW &&
+      inH <= outH &&
       typeof ctx.encoder.beginComputePass === 'function';
 
     if (useCompute) {
       const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
-      const pass = ctx.encoder.beginComputePass({ label: 'resolve' });
+      const pass = ctx.encoder.beginComputePass(this.#csDesc);
       pass.setPipeline(taa ? csResolve : csUpscale);
       pass.setBindGroup(0, group);
       pass.dispatchWorkgroups(Math.ceil(outW / WG_SIZE_X), Math.ceil(outH / WG_SIZE_Y));
