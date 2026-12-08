@@ -1,32 +1,24 @@
-// The dev server end to end: Vite over HTTPS with the collector Worker in front.
-import { request } from 'node:https';
+// The dev server end to end: Vite with the collector Worker in front.
 import { resolve } from 'node:path';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { devCert } from './cert.ts';
 
 const web = resolve(import.meta.dirname, '..');
 let server: ViteDevServer;
 let base: string;
 
-function get(path: string): Promise<{
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  body: string;
-}> {
-  const ca = devCert(resolve(web, 'node_modules/.cache/arcward-dev-cert')).cert;
-  return new Promise((res, rej) => {
-    const req = request(`${base}${path}`, { ca, headers: { accept: 'text/html,*/*' } }, (r) => {
-      let body = '';
-      r.setEncoding('utf8');
-      r.on('data', (c: string) => {
-        body += c;
-      });
-      r.on('end', () => res({ status: r.statusCode ?? 0, headers: r.headers, body }));
-    });
-    req.on('error', rej);
-    req.end();
+async function get(
+  path: string,
+): Promise<{ status: number; headers: Record<string, string | undefined>; body: string }> {
+  const r = await fetch(`${base}${path}`, {
+    headers: { accept: 'text/html,*/*' },
+    redirect: 'manual',
   });
+  const headers: Record<string, string | undefined> = {};
+  r.headers.forEach((v, k) => {
+    headers[k] = v;
+  });
+  return { status: r.status, headers, body: await r.text() };
 }
 
 beforeAll(async () => {
@@ -39,7 +31,7 @@ beforeAll(async () => {
   await server.listen();
   const addr = server.httpServer?.address();
   if (!addr || typeof addr === 'string') throw new Error('no port');
-  base = `https://localhost:${addr.port}`;
+  base = `http://localhost:${addr.port}`;
 });
 
 afterAll(async () => {
@@ -47,7 +39,7 @@ afterAll(async () => {
 });
 
 describe('pnpm dev', () => {
-  it('serves the game over HTTPS with the isolation and reporting headers', async () => {
+  it('serves the game with the isolation and reporting headers', async () => {
     // A position with a comma is redirected to %2C first: issue #103 (collector).
     for (const path of ['/', '/r/amber-hollow/tavu-mirel?t=0.5', '/src/workers/render.ts']) {
       const r = await get(path);

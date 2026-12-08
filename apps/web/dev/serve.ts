@@ -1,9 +1,9 @@
 // `pnpm dev` and `pnpm wb [pkg]`: migrates the collector's local D1 database, then starts
-// the Vite dev server (vite.config.ts) over HTTPS with the collector Worker in front.
+// the Vite dev server (vite.config.ts) with the collector Worker in front.
 //
-//   pnpm dev              https://localhost:5173/  the game
-//   pnpm wb               https://localhost:5173/wb/  every workbench (opens a browser)
-//   pnpm wb noise         https://localhost:5173/wb/noise/
+//   pnpm dev              http://localhost:5173/  the game
+//   pnpm wb               http://localhost:5173/wb/  every workbench (opens a browser)
+//   pnpm wb noise         http://localhost:5173/wb/noise/
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { createServer } from 'vite';
@@ -49,7 +49,7 @@ if (import.meta.main) {
   await server.listen();
   server.printUrls();
   console.log(
-    '\nThe certificate is self-signed: accept the warning once. Telemetry goes to the local D1 database; see /_/dev/recent or `pnpm logs`.',
+    '\nTelemetry goes to the local D1 database: see /_/dev/recent or `pnpm logs`. Over plain HTTP Chrome does not deliver Reporting-Endpoints reports; check those on a preview deploy (decision 2026-12-08-local-dev-over-http).',
   );
   server.bindCLIShortcuts({ print: true });
 }

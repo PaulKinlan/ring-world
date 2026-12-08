@@ -1,6 +1,7 @@
 // The page boots with the stand-in workers, in the isolated and the copy-fallback modes.
 // vitest.config.ts runs this cross-origin isolated; vitest.copy.config.ts runs it again
 // without isolation.
+import { setTelemetry } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type App,
@@ -87,6 +88,7 @@ function boot(
     dev: false,
     genWorkers: 2,
     urlSyncMs: 100,
+    reload: null,
     ...extra,
   });
   return app;
@@ -137,6 +139,25 @@ describe('startApp', () => {
     expect(await a.started).toBe(true);
     expect(e.message.hidden).toBe(true);
     expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+$/);
+  });
+
+  it('reloads once when ?telemetry= changes the stored setting, and drops it from the link', async () => {
+    const e = env();
+    let reloads = 0;
+    try {
+      const a = boot(e, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
+      expect(await a.started).toBe(true);
+      expect(reloads).toBe(1);
+      expect(document.cookie).toContain('arcward_telemetry=off');
+      expect(e.urls[0]).toBe('/r/amber-hollow');
+      a.stop();
+      // Already stored: no second reload.
+      const e2 = env();
+      boot(e2, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
+      expect(reloads).toBe(1);
+    } finally {
+      setTelemetry(true);
+    }
   });
 
   it('says clearly when WebGPU is missing, and starts no workers', async () => {

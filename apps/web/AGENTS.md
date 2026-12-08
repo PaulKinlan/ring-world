@@ -23,14 +23,15 @@ or, from this folder, `pnpm vitest run`.
 ## Run it
 
 ```
-pnpm dev            # https://localhost:5173/  the game, collector Worker in front
-pnpm wb [pkg]       # https://localhost:5173/wb/[pkg]/  package workbenches
+pnpm dev            # http://localhost:5173/  the game, collector Worker in front
+pnpm wb [pkg]       # http://localhost:5173/wb/[pkg]/  package workbenches
 pnpm --filter @arcward/web build   # static files in dist/, served by the collector
 ```
 
 `pnpm dev` migrates the collector's local D1 database (`apps/collector/.wrangler/state`),
-then starts Vite over HTTPS with a self-signed certificate made by `dev/cert.ts` (accept
-the warning once; Chrome sends `Reporting-Endpoints` reports only over HTTPS). The
+then starts Vite over plain HTTP (decision `2026-12-08-local-dev-over-http`: Chrome does not
+deliver `Reporting-Endpoints` reports over HTTP, so check crash and other browser reports
+on a preview deploy; `ReportingObserver` still works locally). The
 Cloudflare Vite plugin runs the collector Worker in front of every request, so the page,
 its modules and its workers get the production headers, and telemetry lands in the local
 D1 database (`/_/dev/recent`, or `pnpm logs`).

@@ -73,6 +73,8 @@ export interface AppOptions {
   dev?: boolean;
   /** Override the telemetry switch (default: the player's setting). */
   telemetry?: boolean;
+  /** Reloads the page after `?telemetry=` changed the stored setting. null: never (tests). */
+  reload?: (() => void) | null;
   /** Minimum time between address bar updates, ms. Default 5000. */
   urlSyncMs?: number;
 }
@@ -128,11 +130,26 @@ export function startApp(opts: AppOptions): App {
   // (1) obs: this thread's recorder, then the hub that collects every thread's records.
   const t0 = performance.now();
   initObs({ thread: 'main', dev });
+  // ?telemetry=off|on: store it, and reload once if the stored setting changed, because
+  // the browser fixes Reporting-Endpoints per document and the collector set them by the
+  // old cookie (setTelemetry's contract).
+  const cookieBefore = readCookie();
   const search = applyTelemetryQuery(loc.search);
+  if (search !== loc.search && readCookie() !== cookieBefore && opts.reload !== null) {
+    (opts.reload ?? (() => globalThis.location.reload()))();
+  }
+  // If the setting could not be stored (cookies blocked), the parameter stays in the
+  // link, or the next reload would turn telemetry back on.
+  const keptTelemetry = new URLSearchParams(search).get('telemetry');
+  const link = (a: WorldAddress): string => {
+    const url = formatAddress(a);
+    if (keptTelemetry !== 'off' && keptTelemetry !== 'on') return url + loc.hash;
+    return `${url}${url.includes('?') ? '&' : '?'}telemetry=${keptTelemetry}${loc.hash}`;
+  };
   const hubOpts: Parameters<typeof startHub>[0] = {
     endpoint: OBS_ENDPOINT,
     ctx: {
-      build: import.meta.env.MODE,
+      build: import.meta.env.ARCWARD_BUILD ?? 'test',
       gen: GEN_VERSION,
       address: 'boot',
       quality: 'high',
@@ -211,7 +228,7 @@ export function startApp(opts: AppOptions): App {
     app.spec = spec;
     app.address = a;
     app.flags = a.flags.length > 0 ? a.flags : [...parseFlags(search)];
-    hist.replaceState(hist.state, '', formatAddress(a) + loc.hash);
+    hist.replaceState(hist.state, '', link(a));
     const s = sectorOf(spec, p.pos);
     hub.setContext({
       address: seedAddress({ seed: spec.seed, sector: s.sector, x: s.x * 1000, y: s.y * 1000 }),
@@ -335,7 +352,7 @@ export function startApp(opts: AppOptions): App {
     );
 
     const sync: Throttle<WorldAddress> = throttle((a) => {
-      hist.replaceState(hist.state, '', formatAddress(a) + loc.hash);
+      hist.replaceState(hist.state, '', link(a));
       app.address = a;
     }, opts.urlSyncMs ?? 5000);
     stops.push(() => sync.stop());
@@ -379,6 +396,10 @@ export function readAddress(
   const a = parseAddress(pathname + search);
   if ('error' in a) return { address: randomRing(), error: a.error };
   return { address: a };
+}
+
+function readCookie(): string {
+  return (globalThis as { document?: { cookie: string } }).document?.cookie ?? '';
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve(v: T): void } {
