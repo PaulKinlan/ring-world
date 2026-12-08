@@ -531,4 +531,70 @@ describe('AtmosphereHifi (WebGPU)', () => {
     const img = (await captureFrame(renderer)).rgba;
     await verifyOrWriteGolden(GOLDEN_PATH, img);
   }, 45_000);
+
+  it('skips the apply render pass on vacuum rings and covers all specialized sky star modes', async () => {
+    if (!(await hasWebGpu())) return;
+    const orbital = skyPresetById('orbital').spec;
+    const vacuum: RingSpec = {
+      ...orbital,
+      atmosphere: { ...orbital.atmosphere, density: 0, haze: 0 },
+    };
+    const prepare = createAtmosphereHifiPass();
+    const hifiSky = new HifiSkyPass(prepare);
+    const apply = new AtmosphereHifiApplyPass(prepare);
+    const { renderer, view, errors } = await makeRenderer(
+      [prepare, hifiSky, apply],
+      orbital,
+      'high',
+    );
+    const device = renderer.device;
+    expect(device).toBeTruthy();
+    if (!device) return;
+
+    // Exercise specialized inside-air pipelines across noon (starMode 0), dusk (1), and night (2).
+    for (const tf of [0.5, 0.255, 0.0]) {
+      view.set(
+        {
+          ts0: 0,
+          s: 0,
+          u: 0,
+          h: 600,
+          yaw: 0.1,
+          pitch: 0.04,
+          fovRad: (68 * Math.PI) / 180,
+          timeS: timeForDayFraction(orbital, 0, tf),
+        },
+        true,
+      );
+      await captureFrame(renderer);
+    }
+    expect(prepare.resources?.isVacuum).toBe(false);
+
+    // Count `beginRenderPass` calls with label `atmo-hifi apply` on vacuum vs breathable rings.
+    let applyPasses = 0;
+    const origCreateEncoder = device.createCommandEncoder.bind(device);
+    device.createCommandEncoder = (desc?: GPUCommandEncoderDescriptor) => {
+      const enc = origCreateEncoder(desc);
+      const origBegin = enc.beginRenderPass.bind(enc);
+      enc.beginRenderPass = (rpDesc: GPURenderPassDescriptor) => {
+        if (rpDesc.label === 'atmo-hifi apply') applyPasses++;
+        return origBegin(rpDesc);
+      };
+      return enc;
+    };
+    try {
+      renderer.setRing(vacuum);
+      await captureFrame(renderer);
+      expect(prepare.resources?.isVacuum).toBe(true);
+      expect(applyPasses).toBe(0);
+
+      renderer.setRing(orbital);
+      await captureFrame(renderer);
+      expect(prepare.resources?.isVacuum).toBe(false);
+      expect(applyPasses).toBeGreaterThanOrEqual(1);
+    } finally {
+      device.createCommandEncoder = origCreateEncoder;
+    }
+    expect(errors).toEqual([]);
+  }, 30_000);
 });
