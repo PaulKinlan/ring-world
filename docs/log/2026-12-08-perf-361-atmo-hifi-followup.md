@@ -44,3 +44,17 @@ All **15/15** official budget rows (and all 27 scene/tier combinations across `d
 - Visually inspected `1920×1080` captures (`ref-02-into-the-star.png`, `ref-04-long-dusk.png`): crisp solar disc, smooth Mie glare halo, dusk stars intact, seamless horizon-to-arch join.
 - `node tools/check/src/cli.ts`: passed (`layers, imports, determinism, task files, wgsl`).
 - Full `TURBO_SCM_BASE=origin/main pnpm check`: passed across all affected packages (`@arcward/render`, `@arcward/tool-bench`, `@arcward/web`).
+
+## Round 2 — Copilot review fixes (`PR #488`)
+
+Addressed all 4 Copilot review threads (plus `@verifier`'s `leadWarm` monotonic index note):
+1. **`bench-isolated.ts` device error capture (`4844032330`):** added `uncapturederror` listener plus `validation` & `internal` error scopes popped after `onSubmittedWorkDone()`, rejecting the benchmark on any device error.
+2. **`bench-isolated.ts` strict timestamp validation (`4844032429`):** rejected missing `(0, 0)` and non-positive `(t1 <= t0)` pairs, asserted `ms.length === samples`, and passed monotonic `i + leadWarm` so all 48/48 `prepareRebuild` samples advance `timeS`; `render-atmosphere-hifi.ts` also verifies `count >= isolated.samples && p95 > 0`.
+3. **`render-atmosphere-hifi.ts` renderer-free isolated page (`4844032525`):** closes the workbench page (stopping its `rAF` loop and releasing its GPU device) before opening a clean renderer-free page (`/__isolated_bench__.html`) to run `runIsolatedAtmoHifiBench`.
+4. **`render-atmosphere-hifi.ts` 3-scene budget scoring (`4844032616`):** scores all three required scenes (`dusk`, `noon`, `night`) per tier on worst-case p95 and marks any missing/invalid scene as `MISSING TIMESTAMPS` + exit code 1.
+
+Refreshed renderer-free Apple Metal 3 worst-case p95 results (`docs/log/gpu/2026-12-08-render-atmosphere-hifi.md`, `0` errors):
+- `laptop` (`1248×702`): `prepare` `0.038 ms`, `sky` `0.215 ms`, `apply` `0.125 ms`, `sky+apply` **`0.337 ms`** (`<= 0.90 ms`, **PASS**).
+- `hero 0.75×` (`1920×1080`): `prepare` `0.034 ms`, `sky` `0.277 ms`, `apply` `0.136 ms`, `sky+apply` **`0.413 ms`** (`<= 1.10 ms`, **PASS**).
+- `hero 1.00×` native (`2560×1440`): `prepare` `0.017 ms`, `sky` `0.253 ms` (`night`), `apply` `0.114 ms` (`night`), `sky+apply` **`0.367 ms`** (`<= 1.10 ms`, **PASS**).
+

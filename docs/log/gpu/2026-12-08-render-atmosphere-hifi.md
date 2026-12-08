@@ -1,6 +1,6 @@
 # 2026-12-08: real GPU check — `render-atmosphere-hifi`
 
-- **Commit:** `683b79f9ac80`
+- **Commit:** `16dd1c89922e`
 - **Adapter:** apple · metal-3
 - **GPU timestamp queries:** supported
 - **Platform:** `darwin-arm64` · **Chrome:** `159.0.8154.6`
@@ -45,135 +45,135 @@ Atmosphere GPU time (laptop 0.9 ms with LUT rebuild amortised, hero 1.1 ms); the
 
 ### Non-overlapped active-clock GPU benchmark (`laptop`, `hero 1080p`, `hero 1440p` native)
 
-- Adapter: `apple · metal-3` · 48 timed single-pass submits/cell after 40 warmup frames (50% sky / 50% reversed-Z terrain 400 m–35 km, `orbital`, `h = 600 m`).
-- Each pass runs alone in its own serialized burst so Metal 3 TBDR cannot overlap adjacent passes and sustained active P-state is verified against identical-attachment `null` passes.
+- Adapter: `apple · metal-3` · 48 timed single-pass submits/cell after 40 warmup frames in a renderer-free page (50% sky / 50% reversed-Z terrain 400 m–35 km, `orbital`, `h = 600 m`).
+- Each pass runs alone (1 pass per submit + `mapAsync` sync) with zero competing workbench rAF submits; sustained active P-state is verified against identical-attachment `null` passes.
 
 | Tier (internal size) | Scene | `nullSky` p50/p95 | `nullApply` p50/p95 | `prepare` steady p50/p95 | `prepare` rebuild p50/p95 | `hifi-sky` p50/p95 | `apply` p50/p95 | `sky + apply` p50/p95 | `prep + apply` p50/p95 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `laptop` (1248x702) | `dusk` (`t=0.255`) | 0.027 / 0.030 | 0.029 / 0.034 | 0.015 / 0.019 | 0.064 / 0.079 | 0.112 / 0.333 | 0.069 / 0.121 | 0.181 / 0.454 | 0.084 / 0.141 |
-| `laptop` (1248x702) | `noon` (`t=0.500`) | 0.041 / 0.082 | 0.042 / 0.043 | 0.022 / 0.038 | 0.085 / 0.194 | 0.117 / 0.127 | 0.055 / 0.070 | 0.172 / 0.197 | 0.077 / 0.108 |
-| `laptop` (1248x702) | `night` (`t=0.000`) | 0.028 / 0.038 | 0.025 / 0.029 | 0.013 / 0.015 | 0.050 / 0.055 | 0.091 / 0.107 | 0.037 / 0.046 | 0.129 / 0.153 | 0.051 / 0.061 |
-| `hero-1080p` (1920x1080) | `dusk` (`t=0.255`) | 0.045 / 0.051 | 0.045 / 0.050 | 0.019 / 0.021 | 0.066 / 0.083 | 0.163 / 0.176 | 0.082 / 0.102 | 0.245 / 0.278 | 0.101 / 0.122 |
-| `hero-1080p` (1920x1080) | `noon` (`t=0.500`) | 0.045 / 0.071 | 0.043 / 0.064 | 0.018 / 0.020 | 0.056 / 0.066 | 0.126 / 0.141 | 0.074 / 0.094 | 0.199 / 0.235 | 0.092 / 0.114 |
-| `hero-1080p` (1920x1080) | `night` (`t=0.000`) | 0.046 / 0.051 | 0.050 / 0.057 | 0.022 / 0.027 | 0.081 / 0.105 | 0.207 / 0.236 | 0.082 / 0.083 | 0.290 / 0.319 | 0.105 / 0.110 |
-| `hero-1440p` (2560x1440) | `dusk` (`t=0.255`) | 0.071 / 0.232 | 0.068 / 0.110 | 0.015 / 0.016 | 0.046 / 0.049 | 0.198 / 0.207 | 0.102 / 0.104 | 0.300 / 0.311 | 0.117 / 0.120 |
-| `hero-1440p` (2560x1440) | `noon` (`t=0.500`) | 0.065 / 0.066 | 0.067 / 0.070 | 0.015 / 0.016 | 0.048 / 0.052 | 0.169 / 0.176 | 0.105 / 0.147 | 0.273 / 0.323 | 0.120 / 0.163 |
-| `hero-1440p` (2560x1440) | `night` (`t=0.000`) | 0.069 / 0.078 | 0.069 / 0.085 | 0.014 / 0.016 | 0.046 / 0.048 | 0.244 / 0.280 | 0.105 / 0.122 | 0.349 / 0.402 | 0.119 / 0.138 |
+| `laptop` (1248x702) | `dusk` (`t=0.255`) | 0.027 / 0.029 | 0.028 / 0.029 | 0.015 / 0.017 | 0.064 / 0.068 | 0.135 / 0.141 | 0.069 / 0.125 | 0.204 / 0.266 | 0.084 / 0.142 |
+| `laptop` (1248x702) | `noon` (`t=0.500`) | 0.041 / 0.042 | 0.042 / 0.063 | 0.022 / 0.038 | 0.085 / 0.153 | 0.120 / 0.215 | 0.069 / 0.123 | 0.189 / 0.337 | 0.090 / 0.161 |
+| `laptop` (1248x702) | `night` (`t=0.000`) | 0.033 / 0.037 | 0.033 / 0.033 | 0.017 / 0.017 | 0.063 / 0.068 | 0.131 / 0.137 | 0.052 / 0.056 | 0.184 / 0.193 | 0.070 / 0.073 |
+| `hero-1080p` (1920x1080) | `dusk` (`t=0.255`) | 0.066 / 0.076 | 0.066 / 0.082 | 0.033 / 0.034 | 0.108 / 0.195 | 0.270 / 0.277 | 0.108 / 0.136 | 0.378 / 0.413 | 0.142 / 0.170 |
+| `hero-1080p` (1920x1080) | `noon` (`t=0.500`) | 0.066 / 0.075 | 0.066 / 0.076 | 0.027 / 0.033 | 0.086 / 0.108 | 0.184 / 0.235 | 0.108 / 0.136 | 0.293 / 0.372 | 0.135 / 0.169 |
+| `hero-1080p` (1920x1080) | `night` (`t=0.000`) | 0.056 / 0.058 | 0.055 / 0.057 | 0.022 / 0.023 | 0.070 / 0.074 | 0.207 / 0.214 | 0.082 / 0.090 | 0.290 / 0.303 | 0.105 / 0.113 |
+| `hero-1440p` (2560x1440) | `dusk` (`t=0.255`) | 0.071 / 0.076 | 0.071 / 0.078 | 0.016 / 0.017 | 0.051 / 0.052 | 0.195 / 0.208 | 0.104 / 0.111 | 0.299 / 0.319 | 0.120 / 0.127 |
+| `hero-1440p` (2560x1440) | `noon` (`t=0.500`) | 0.066 / 0.076 | 0.067 / 0.071 | 0.015 / 0.015 | 0.046 / 0.047 | 0.167 / 0.170 | 0.102 / 0.107 | 0.269 / 0.278 | 0.117 / 0.123 |
+| `hero-1440p` (2560x1440) | `night` (`t=0.000`) | 0.065 / 0.067 | 0.068 / 0.085 | 0.015 / 0.015 | 0.046 / 0.047 | 0.246 / 0.253 | 0.105 / 0.114 | 0.350 / 0.367 | 0.119 / 0.129 |
 
-### Budget result (scored on non-overlapped active-clock p95, `dusk` pan pose)
+### Budget result (scored on worst-case non-overlapped active-clock p95 across `dusk`, `noon`, `night`)
 
-| Tier | Budget row | p50 ms | p95 ms | Budget ms | On p95 |
-| --- | --- | ---: | ---: | ---: | --- |
-| laptop (1248x702, 0.65x of 1080p) | Prepare (`gpu.atmosphere-hifi` steady froxel) | 0.015 | 0.019 | 0.40 | **PASS** |
-| laptop (1248x702, 0.65x of 1080p) | Sky (`gpu.hifi-sky`) | 0.112 | 0.333 | 0.50 | **PASS** |
-| laptop (1248x702, 0.65x of 1080p) | Atmosphere (`gpu.atmo-hifi-apply`) | 0.069 | 0.121 | 0.40 | **PASS** |
-| laptop (1248x702, 0.65x of 1080p) | Task (sky + atmosphere) | 0.181 | 0.454 | 0.90 | **PASS** |
-| laptop (1248x702, 0.65x of 1080p) | Task (prepare + atmosphere) | 0.084 | 0.141 | 0.90 | **PASS** |
-| hero 0.75x (1920x1080) | Prepare (`gpu.atmosphere-hifi` steady froxel) | 0.019 | 0.021 | 0.60 | **PASS** |
-| hero 0.75x (1920x1080) | Sky (`gpu.hifi-sky`) | 0.163 | 0.176 | 0.60 | **PASS** |
-| hero 0.75x (1920x1080) | Atmosphere (`gpu.atmo-hifi-apply`) | 0.082 | 0.102 | 0.50 | **PASS** |
-| hero 0.75x (1920x1080) | Task (sky + atmosphere) | 0.245 | 0.278 | 1.10 | **PASS** |
-| hero 0.75x (1920x1080) | Task (prepare + atmosphere) | 0.101 | 0.122 | 1.10 | **PASS** |
-| hero 1.00x native (2560x1440) | Prepare (`gpu.atmosphere-hifi` steady froxel) | 0.015 | 0.016 | 0.60 | **PASS** |
-| hero 1.00x native (2560x1440) | Sky (`gpu.hifi-sky`) | 0.198 | 0.207 | 0.60 | **PASS** |
-| hero 1.00x native (2560x1440) | Atmosphere (`gpu.atmo-hifi-apply`) | 0.102 | 0.104 | 0.50 | **PASS** |
-| hero 1.00x native (2560x1440) | Task (sky + atmosphere) | 0.300 | 0.311 | 1.10 | **PASS** |
-| hero 1.00x native (2560x1440) | Task (prepare + atmosphere) | 0.117 | 0.120 | 1.10 | **PASS** |
+| Tier | Budget row | Worst scene | p50 ms | p95 ms | Budget ms | On p95 |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| laptop (1248x702, 0.65x of 1080p) | Prepare (`gpu.atmosphere-hifi` steady froxel) | `noon` | 0.022 | 0.038 | 0.40 | **PASS** |
+| laptop (1248x702, 0.65x of 1080p) | Sky (`gpu.hifi-sky`) | `noon` | 0.120 | 0.215 | 0.50 | **PASS** |
+| laptop (1248x702, 0.65x of 1080p) | Atmosphere (`gpu.atmo-hifi-apply`) | `dusk` | 0.069 | 0.125 | 0.40 | **PASS** |
+| laptop (1248x702, 0.65x of 1080p) | Task (sky + atmosphere) | `noon` | 0.189 | 0.337 | 0.90 | **PASS** |
+| laptop (1248x702, 0.65x of 1080p) | Task (prepare + atmosphere) | `noon` | 0.090 | 0.161 | 0.90 | **PASS** |
+| hero 0.75x (1920x1080) | Prepare (`gpu.atmosphere-hifi` steady froxel) | `dusk` | 0.033 | 0.034 | 0.60 | **PASS** |
+| hero 0.75x (1920x1080) | Sky (`gpu.hifi-sky`) | `dusk` | 0.270 | 0.277 | 0.60 | **PASS** |
+| hero 0.75x (1920x1080) | Atmosphere (`gpu.atmo-hifi-apply`) | `noon` | 0.108 | 0.136 | 0.50 | **PASS** |
+| hero 0.75x (1920x1080) | Task (sky + atmosphere) | `dusk` | 0.378 | 0.413 | 1.10 | **PASS** |
+| hero 0.75x (1920x1080) | Task (prepare + atmosphere) | `dusk` | 0.142 | 0.170 | 1.10 | **PASS** |
+| hero 1.00x native (2560x1440) | Prepare (`gpu.atmosphere-hifi` steady froxel) | `dusk` | 0.016 | 0.017 | 0.60 | **PASS** |
+| hero 1.00x native (2560x1440) | Sky (`gpu.hifi-sky`) | `night` | 0.246 | 0.253 | 0.60 | **PASS** |
+| hero 1.00x native (2560x1440) | Atmosphere (`gpu.atmo-hifi-apply`) | `night` | 0.105 | 0.114 | 0.50 | **PASS** |
+| hero 1.00x native (2560x1440) | Task (sky + atmosphere) | `night` | 0.350 | 0.367 | 1.10 | **PASS** |
+| hero 1.00x native (2560x1440) | Task (prepare + atmosphere) | `night` | 0.119 | 0.129 | 1.10 | **PASS** |
 
-- `laptop`, Prepare (`gpu.atmosphere-hifi` steady froxel): **PASS** (p95 0.019 ms against 0.40 ms; p50 0.015 ms)
-- `laptop`, Sky (`gpu.hifi-sky`): **PASS** (p95 0.333 ms against 0.50 ms; p50 0.112 ms)
-- `laptop`, Atmosphere (`gpu.atmo-hifi-apply`): **PASS** (p95 0.121 ms against 0.40 ms; p50 0.069 ms)
-- `laptop`, Task (sky + atmosphere): **PASS** (p95 0.454 ms against 0.90 ms; p50 0.181 ms)
-- `laptop`, Task (prepare + atmosphere): **PASS** (p95 0.141 ms against 0.90 ms; p50 0.084 ms)
-- `hero-1080p`, Prepare (`gpu.atmosphere-hifi` steady froxel): **PASS** (p95 0.021 ms against 0.60 ms; p50 0.019 ms)
-- `hero-1080p`, Sky (`gpu.hifi-sky`): **PASS** (p95 0.176 ms against 0.60 ms; p50 0.163 ms)
-- `hero-1080p`, Atmosphere (`gpu.atmo-hifi-apply`): **PASS** (p95 0.102 ms against 0.50 ms; p50 0.082 ms)
-- `hero-1080p`, Task (sky + atmosphere): **PASS** (p95 0.278 ms against 1.10 ms; p50 0.245 ms)
-- `hero-1080p`, Task (prepare + atmosphere): **PASS** (p95 0.122 ms against 1.10 ms; p50 0.101 ms)
-- `hero-1440p`, Prepare (`gpu.atmosphere-hifi` steady froxel): **PASS** (p95 0.016 ms against 0.60 ms; p50 0.015 ms)
-- `hero-1440p`, Sky (`gpu.hifi-sky`): **PASS** (p95 0.207 ms against 0.60 ms; p50 0.198 ms)
-- `hero-1440p`, Atmosphere (`gpu.atmo-hifi-apply`): **PASS** (p95 0.104 ms against 0.50 ms; p50 0.102 ms)
-- `hero-1440p`, Task (sky + atmosphere): **PASS** (p95 0.311 ms against 1.10 ms; p50 0.300 ms)
-- `hero-1440p`, Task (prepare + atmosphere): **PASS** (p95 0.120 ms against 1.10 ms; p50 0.117 ms)
-- Summed rows add the percentiles of the passes, so their p95 is an upper bound on the p95 of the sum.
-- OVER is reported here and does not change the exit status; missing GPU timestamps or page errors do.
+- `laptop`, Prepare (`gpu.atmosphere-hifi` steady froxel) (worst: `noon`): **PASS** (p95 0.038 ms against 0.40 ms; p50 0.022 ms)
+- `laptop`, Sky (`gpu.hifi-sky`) (worst: `noon`): **PASS** (p95 0.215 ms against 0.50 ms; p50 0.120 ms)
+- `laptop`, Atmosphere (`gpu.atmo-hifi-apply`) (worst: `dusk`): **PASS** (p95 0.125 ms against 0.40 ms; p50 0.069 ms)
+- `laptop`, Task (sky + atmosphere) (worst: `noon`): **PASS** (p95 0.337 ms against 0.90 ms; p50 0.189 ms)
+- `laptop`, Task (prepare + atmosphere) (worst: `noon`): **PASS** (p95 0.161 ms against 0.90 ms; p50 0.090 ms)
+- `hero-1080p`, Prepare (`gpu.atmosphere-hifi` steady froxel) (worst: `dusk`): **PASS** (p95 0.034 ms against 0.60 ms; p50 0.033 ms)
+- `hero-1080p`, Sky (`gpu.hifi-sky`) (worst: `dusk`): **PASS** (p95 0.277 ms against 0.60 ms; p50 0.270 ms)
+- `hero-1080p`, Atmosphere (`gpu.atmo-hifi-apply`) (worst: `noon`): **PASS** (p95 0.136 ms against 0.50 ms; p50 0.108 ms)
+- `hero-1080p`, Task (sky + atmosphere) (worst: `dusk`): **PASS** (p95 0.413 ms against 1.10 ms; p50 0.378 ms)
+- `hero-1080p`, Task (prepare + atmosphere) (worst: `dusk`): **PASS** (p95 0.170 ms against 1.10 ms; p50 0.142 ms)
+- `hero-1440p`, Prepare (`gpu.atmosphere-hifi` steady froxel) (worst: `dusk`): **PASS** (p95 0.017 ms against 0.60 ms; p50 0.016 ms)
+- `hero-1440p`, Sky (`gpu.hifi-sky`) (worst: `night`): **PASS** (p95 0.253 ms against 0.60 ms; p50 0.246 ms)
+- `hero-1440p`, Atmosphere (`gpu.atmo-hifi-apply`) (worst: `night`): **PASS** (p95 0.114 ms against 0.50 ms; p50 0.105 ms)
+- `hero-1440p`, Task (sky + atmosphere) (worst: `night`): **PASS** (p95 0.367 ms against 1.10 ms; p50 0.350 ms)
+- `hero-1440p`, Task (prepare + atmosphere) (worst: `night`): **PASS** (p95 0.129 ms against 1.10 ms; p50 0.119 ms)
+- Every tier row is scored on the worst p95 across all three required scenes (`dusk`, `noon`, `night`), and summed rows add pass p95s as an upper bound.
+- OVER is reported here and does not change the exit status; missing/invalid GPU timestamps, device validation errors, or page errors do.
 
 ### Multi-pass workbench pan — HERO tier (1920x1080, 6s pan, TBDR-overlapped context)
 
 - 38.5 fps · LUT rebuilds = 4, SkyView rebuilds = 16
-- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 1.439 ms, p95 = 1.466 ms
+- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 1.456 ms, p95 = 1.513 ms
 
 | Budget | p50 ms | p95 ms | Budget ms | On p95 |
 | --- | ---: | ---: | ---: | --- |
-| Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute) | 0.081 | 0.127 | 0.60 | **PASS** |
-| Sky row: `gpu.hifi-sky` | 1.141 | 1.167 | 0.60 | **OVER** |
-| Atmosphere row: `gpu.atmo-hifi-apply` | 1.332 | 1.358 | 0.50 | **OVER** |
-| Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply` | 2.473 | 2.525 | 1.10 | **OVER** |
-| Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply` | 1.413 | 1.485 | 1.10 | **OVER** |
+| Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute) | 0.079 | 0.125 | 0.60 | **PASS** |
+| Sky row: `gpu.hifi-sky` | 1.148 | 1.198 | 0.60 | **OVER** |
+| Atmosphere row: `gpu.atmo-hifi-apply` | 1.340 | 1.397 | 0.50 | **OVER** |
+| Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply` | 2.488 | 2.595 | 1.10 | **OVER** |
+| Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply` | 1.419 | 1.522 | 1.10 | **OVER** |
 
 | Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.atmo-hifi-apply | 15 | 1.332 | 1.358 | 1.358 | 1.358 |
+| gpu.atmo-hifi-apply | 15 | 1.340 | 1.397 | 1.397 | 1.397 |
 | gpu.atmosphere | 15 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.atmosphere-hifi | 15 | 0.081 | 0.127 | 0.127 | 0.127 |
-| gpu.hifi-sky | 15 | 1.141 | 1.167 | 1.167 | 1.167 |
+| gpu.atmosphere-hifi | 15 | 0.079 | 0.125 | 0.126 | 0.126 |
+| gpu.hifi-sky | 15 | 1.148 | 1.198 | 1.198 | 1.198 |
 | gpu.sky | 15 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.terrain | 15 | 1.306 | 1.366 | 1.366 | 1.366 |
-| gpu.tonemap | 15 | 1.439 | 1.466 | 1.466 | 1.466 |
-| render.encode | 57 | 4.368 | 5.915 | 6.100 | 6.100 |
-| render.frame | 57 | 4.431 | 5.935 | 6.200 | 6.200 |
-| render.read | 57 | 0.029 | 0.093 | 0.099 | 0.100 |
-| render.submit | 57 | 0.031 | 0.098 | 0.100 | 0.100 |
-| render.uniforms | 57 | 0.038 | 0.099 | 0.100 | 0.100 |
+| gpu.terrain | 15 | 1.340 | 1.413 | 1.413 | 1.413 |
+| gpu.tonemap | 15 | 1.456 | 1.513 | 1.513 | 1.513 |
+| render.encode | 57 | 4.208 | 5.732 | 5.991 | 6.000 |
+| render.frame | 57 | 4.217 | 5.796 | 6.000 | 6.000 |
+| render.read | 57 | 0.028 | 0.053 | 0.098 | 0.100 |
+| render.submit | 57 | 0.029 | 0.093 | 0.099 | 0.100 |
+| render.uniforms | 57 | 0.032 | 0.098 | 0.100 | 0.100 |
 
 ### Multi-pass workbench pan — LAPTOP tier (1248x702, 6s pan, TBDR-overlapped context)
 
-- 41.5 fps · LUT rebuilds = 5, SkyView rebuilds = 17
-- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 0.792 ms, p95 = 0.835 ms
+- 41.3 fps · LUT rebuilds = 5, SkyView rebuilds = 17
+- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 0.768 ms, p95 = 0.814 ms
 
 | Budget | p50 ms | p95 ms | Budget ms | On p95 |
 | --- | ---: | ---: | ---: | --- |
-| Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute) | 0.033 | 0.069 | 0.40 | **PASS** |
-| Sky row: `gpu.hifi-sky` | 0.656 | 0.690 | 0.50 | **OVER** |
-| Atmosphere row: `gpu.atmo-hifi-apply` | 0.738 | 0.778 | 0.40 | **OVER** |
-| Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply` | 1.395 | 1.468 | 0.90 | **OVER** |
-| Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply` | 0.772 | 0.848 | 0.90 | **PASS** |
+| Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute) | 0.033 | 0.071 | 0.40 | **PASS** |
+| Sky row: `gpu.hifi-sky` | 0.620 | 0.678 | 0.50 | **OVER** |
+| Atmosphere row: `gpu.atmo-hifi-apply` | 0.721 | 0.768 | 0.40 | **OVER** |
+| Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply` | 1.342 | 1.445 | 0.90 | **OVER** |
+| Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply` | 0.755 | 0.838 | 0.90 | **PASS** |
 
 | Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.atmo-hifi-apply | 16 | 0.738 | 0.778 | 0.778 | 0.778 |
+| gpu.atmo-hifi-apply | 16 | 0.721 | 0.768 | 0.768 | 0.768 |
 | gpu.atmosphere | 16 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.atmosphere-hifi | 16 | 0.033 | 0.069 | 0.069 | 0.069 |
-| gpu.hifi-sky | 16 | 0.656 | 0.690 | 0.690 | 0.690 |
+| gpu.atmosphere-hifi | 16 | 0.033 | 0.071 | 0.071 | 0.071 |
+| gpu.hifi-sky | 16 | 0.620 | 0.678 | 0.678 | 0.678 |
 | gpu.sky | 16 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.terrain | 16 | 1.055 | 1.105 | 1.105 | 1.105 |
-| gpu.tonemap | 16 | 0.792 | 0.835 | 0.835 | 0.835 |
-| render.encode | 61 | 2.421 | 2.949 | 3.000 | 3.000 |
-| render.frame | 61 | 2.446 | 2.989 | 3.100 | 3.100 |
-| render.read | 61 | 0.028 | 0.053 | 0.098 | 0.100 |
-| render.submit | 61 | 0.032 | 0.098 | 0.100 | 0.100 |
-| render.uniforms | 61 | 0.033 | 0.098 | 0.100 | 0.100 |
+| gpu.terrain | 16 | 1.022 | 2.250 | 2.364 | 2.393 |
+| gpu.tonemap | 16 | 0.768 | 0.814 | 0.814 | 0.814 |
+| render.encode | 66 | 2.229 | 2.832 | 2.900 | 2.900 |
+| render.frame | 66 | 2.333 | 2.832 | 2.981 | 3.000 |
+| render.read | 66 | 0.028 | 0.054 | 0.099 | 0.100 |
+| render.submit | 66 | 0.034 | 0.098 | 0.100 | 0.100 |
+| render.uniforms | 66 | 0.036 | 0.099 | 0.100 | 0.100 |
 
 ### Multi-pass workbench raw overlapped notes (see active-clock budget result above)
 
-- `hero`, Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute): **PASS** (raw overlapped p95 0.127 ms; p50 0.081 ms)
-- `hero`, Sky row: `gpu.hifi-sky`: **OVER** (raw overlapped p95 1.167 ms; p50 1.141 ms)
-- `hero`, Atmosphere row: `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 1.358 ms; p50 1.332 ms)
-- `hero`, Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 2.525 ms; p50 2.473 ms)
-- `hero`, Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 1.485 ms; p50 1.413 ms)
-- `laptop`, Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute): **PASS** (raw overlapped p95 0.069 ms; p50 0.033 ms)
-- `laptop`, Sky row: `gpu.hifi-sky`: **OVER** (raw overlapped p95 0.690 ms; p50 0.656 ms)
-- `laptop`, Atmosphere row: `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 0.778 ms; p50 0.738 ms)
-- `laptop`, Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 1.468 ms; p50 1.395 ms)
-- `laptop`, Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply`: **PASS** (raw overlapped p95 0.848 ms; p50 0.772 ms)
+- `hero`, Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute): **PASS** (raw overlapped p95 0.125 ms; p50 0.079 ms)
+- `hero`, Sky row: `gpu.hifi-sky`: **OVER** (raw overlapped p95 1.198 ms; p50 1.148 ms)
+- `hero`, Atmosphere row: `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 1.397 ms; p50 1.340 ms)
+- `hero`, Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 2.595 ms; p50 2.488 ms)
+- `hero`, Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 1.522 ms; p50 1.419 ms)
+- `laptop`, Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute): **PASS** (raw overlapped p95 0.071 ms; p50 0.033 ms)
+- `laptop`, Sky row: `gpu.hifi-sky`: **OVER** (raw overlapped p95 0.678 ms; p50 0.620 ms)
+- `laptop`, Atmosphere row: `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 0.768 ms; p50 0.721 ms)
+- `laptop`, Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply`: **OVER** (raw overlapped p95 1.445 ms; p50 1.342 ms)
+- `laptop`, Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply`: **PASS** (raw overlapped p95 0.838 ms; p50 0.755 ms)
 - Raw multi-pass workbench timestamps on macOS Metal 3 include ~3.7x idle-DVFS clock scaling and inter-pass TBDR tile overlap (compare `gpu.tonemap` in the same window); see the non-overlapped active-clock table above for true pass cost including native `2560x1440`.
 
 ### M1 baseline reference (`1920x1080`, 3.5s pan on same hardware)
 
-- `gpu.atmosphere`: p50=1.434ms / p95=1.477ms · `gpu.sky`: p50=1.216ms · `gpu.tonemap`: p50=1.549ms
+- `gpu.atmosphere`: p50=1.411ms / p95=1.474ms · `gpu.sky`: p50=1.165ms · `gpu.tonemap`: p50=1.524ms
 
 ### Continuous sun-sweep LUT rebuild telemetry (`hero`, 4s)
 
-- SkyView+SkyLight rebuilds in 4s sweep: 241 · `gpu.atmosphere-hifi` p50=0.245ms / p95=0.258ms · `gpu.atmo-hifi-apply` p50=1.312ms
+- SkyView+SkyLight rebuilds in 4s sweep: 240 · `gpu.atmosphere-hifi` p50=0.244ms / p95=0.253ms · `gpu.atmo-hifi-apply` p50=1.254ms
 
 - Errors reported: none

@@ -229,6 +229,12 @@ export async function runIsolatedAtmoHifiBench(opts?: {
     .join(' · ');
 
   const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
+  const deviceErrors: string[] = [];
+  device.addEventListener('uncapturederror', (event) => {
+    deviceErrors.push(event.error.message);
+  });
+  device.pushErrorScope('validation');
+  device.pushErrorScope('internal');
   const ring = skyPresetById('orbital').spec;
   const heightM = 600;
   const pitch = 0.04;
@@ -286,6 +292,7 @@ export async function runIsolatedAtmoHifiBench(opts?: {
   // overlap timestamps across queued render passes. Four untimed lead submits stabilize P-state.
   const leadWarm = 4;
   const timeSinglePass = async (
+    label: string,
     encodeTimed: (
       encoder: GPUCommandEncoder,
       idx: number,
@@ -297,20 +304,24 @@ export async function runIsolatedAtmoHifiBench(opts?: {
     const ms: number[] = [];
     for (let i = -leadWarm; i < samples; i++) {
       const enc = device.createCommandEncoder();
-      encodeTimed(enc, Math.max(0, i), querySet, 0, 1);
+      encodeTimed(enc, i + leadWarm, querySet, 0, 1);
       enc.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
       enc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
       device.queue.submit([enc.finish()]);
       await readBuf.mapAsync(GPUMapMode.READ);
       const raw = new BigUint64Array(readBuf.getMappedRange());
-      if (i >= 0) {
-        const t0 = raw[0] ?? 0n;
-        const t1 = raw[1] ?? 0n;
-        if (t1 >= t0) {
-          ms.push(Number(t1 - t0) / 1e6);
-        }
-      }
+      const t0 = raw[0] ?? 0n;
+      const t1 = raw[1] ?? 0n;
       readBuf.unmap();
+      if (i >= 0) {
+        if (t0 === 0n || t1 <= t0) {
+          throw new Error(`invalid GPU timestamp pair for ${label} at sample ${i}: (${t0}, ${t1})`);
+        }
+        ms.push(Number(t1 - t0) / 1e6);
+      }
+    }
+    if (ms.length !== samples) {
+      throw new Error(`expected ${samples} valid GPU samples for ${label}, got ${ms.length}`);
     }
     return summarizeMs(ms);
   };
@@ -468,26 +479,33 @@ export async function runIsolatedAtmoHifiBench(opts?: {
             rp.end();
           };
 
-          const nullSky = await timeSinglePass((enc, _i, qs, b, e) =>
+          const cellTag = `${t.tierId}/${sc.scene}`;
+          const nullSky = await timeSinglePass(`${cellTag}:nullSky`, (enc, _i, qs, b, e) =>
             encodeNull(enc, nullSkyPipe, qs, b, e),
           );
 
-          const nullApply = await timeSinglePass((enc, _i, qs, b, e) =>
+          const nullApply = await timeSinglePass(`${cellTag}:nullApply`, (enc, _i, qs, b, e) =>
             encodeNull(enc, nullApplyPipe, qs, b, e),
           );
 
           // Steady-state prepare (froxel volume only; LUTs amortized).
-          const prepareSteady = await timeSinglePass((enc, _i, qs, b, e) => {
-            const wrapped = wrapEncoderForTimestamps(enc, qs, b, e);
-            prepare.encode(makeCtx(wrapped));
-          });
+          const prepareSteady = await timeSinglePass(
+            `${cellTag}:prepareSteady`,
+            (enc, _i, qs, b, e) => {
+              const wrapped = wrapEncoderForTimestamps(enc, qs, b, e);
+              prepare.encode(makeCtx(wrapped));
+            },
+          );
 
           // Prepare on sun-movement frames (SkyView + SkyLight + froxel rebuild).
-          const prepareRebuild = await timeSinglePass((enc, i, qs, b, e) => {
-            const wrapped = wrapEncoderForTimestamps(enc, qs, b, e);
-            // Advance timeS by 25 s per sample to cross the SkyView + SkyLight dirty thresholds.
-            prepare.encode(makeCtx(wrapped, timeS + (i + 1) * 25));
-          });
+          const prepareRebuild = await timeSinglePass(
+            `${cellTag}:prepareRebuild`,
+            (enc, i, qs, b, e) => {
+              const wrapped = wrapEncoderForTimestamps(enc, qs, b, e);
+              // Advance timeS by 25 s per sample to cross the SkyView + SkyLight dirty thresholds.
+              prepare.encode(makeCtx(wrapped, timeS + (i + 1) * 25));
+            },
+          );
 
           // Restore scene uniforms/LUTs for the exact requested timeFrac & re-boost clock before sky/apply.
           {
@@ -497,12 +515,12 @@ export async function runIsolatedAtmoHifiBench(opts?: {
           }
           await boostClock();
 
-          const hifiSkyStats = await timeSinglePass((enc, _i, qs, b, e) => {
+          const hifiSkyStats = await timeSinglePass(`${cellTag}:hifiSky`, (enc, _i, qs, b, e) => {
             const wrapped = wrapEncoderForTimestamps(enc, qs, b, e);
             hifiSky.encode(makeCtx(wrapped));
           });
 
-          const applyStats = await timeSinglePass((enc, _i, qs, b, e) => {
+          const applyStats = await timeSinglePass(`${cellTag}:apply`, (enc, _i, qs, b, e) => {
             const wrapped = wrapEncoderForTimestamps(enc, qs, b, e);
             apply.encode(makeCtx(wrapped));
           });
@@ -526,6 +544,14 @@ export async function runIsolatedAtmoHifiBench(opts?: {
         colorTex.destroy();
         depthTex.destroy();
       }
+    }
+    await device.queue.onSubmittedWorkDone();
+    const internalErr = await device.popErrorScope();
+    const validationErr = await device.popErrorScope();
+    if (internalErr) deviceErrors.push(`internal: ${internalErr.message}`);
+    if (validationErr) deviceErrors.push(`validation: ${validationErr.message}`);
+    if (deviceErrors.length > 0) {
+      throw new Error(`WebGPU device errors during isolated benchmark: ${deviceErrors.join('; ')}`);
     }
   } finally {
     prepare.destroy();
