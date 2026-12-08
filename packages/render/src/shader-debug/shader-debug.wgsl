@@ -1,5 +1,5 @@
-// Live ?flags=shader-debug buffer inspector pass (order 910, writes HDR scene colour,
-// reads reversed-Z depth32float without attaching depthStencil).
+// Live ?flags=shader-debug buffer inspector pass (orders 795..798 before resolve 800 /
+// post 850, writes HDR scene colour, reads reversed-Z depth32float without depthStencil).
 // Prepended with FRAME_UNIFORMS_WGSL from @arcward/core.
 //
 // Modes (params.config.x):

@@ -1,8 +1,27 @@
+import { PASS_ORDER } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { NEAR_M } from '../frame/camera.ts';
-import { evalDepthColor, evalDepthHeatmap, shaderDebugModeIndex } from './pass.ts';
+import {
+  evalDepthColor,
+  evalDepthHeatmap,
+  SHADER_DEBUG_ORDER,
+  type ShaderDebugMode,
+  ShaderDebugPass,
+  shaderDebugModeIndex,
+} from './pass.ts';
 
 describe('shader-debug pure math', () => {
+  it('places all modes strictly after debug-grid (790) and before resolve/post (800/850)', () => {
+    const modes: readonly ShaderDebugMode[] = ['split', 'depth', 'normals', 'distance'];
+    expect(SHADER_DEBUG_ORDER).toBe(PASS_ORDER.resolve - 5);
+    for (const mode of modes) {
+      const pass = new ShaderDebugPass({ mode });
+      expect(pass.order).toBeGreaterThan(790);
+      expect(pass.order).toBeLessThan(PASS_ORDER.resolve);
+      expect(pass.order).toBeLessThan(PASS_ORDER.post);
+    }
+  });
+
   it('maps modes to stable shader uniform indices', () => {
     expect(shaderDebugModeIndex('split')).toBe(0);
     expect(shaderDebugModeIndex('depth')).toBe(1);

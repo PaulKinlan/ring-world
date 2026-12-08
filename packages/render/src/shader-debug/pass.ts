@@ -1,10 +1,11 @@
-// Live ?flags=shader-debug buffer inspector pass (order 910, Deliverable 3 of #187).
+// Live ?flags=shader-debug buffer inspector pass (orders 795..798, Deliverable 3 of #187).
 // Discovered automatically by packages/render/src/frame/passes.ts (`src/*/pass.ts`).
 // Visualizes reversed-Z scene depth, reconstructed world-space surface normals, and
 // logarithmic distance contours without modifying any geometry pass or core contract.
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  PASS_ORDER,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -15,7 +16,13 @@ import shaderDebugBodyWgsl from './shader-debug.wgsl?raw';
 
 export const flag = 'shader-debug';
 
-export const SHADER_DEBUG_ORDER = 910;
+/**
+ * Scene-space debug order (`795..798` across modes): strictly after `DEBUG_GRID_ORDER`
+ * (`790`) so depth-buffer inspection sees debug-grid geometry, and strictly before
+ * `PASS_ORDER.resolve` (`800`) / `PASS_ORDER.post` (`850`) so M1.5 resolve and tone-map
+ * present the inspector output instead of discarding writes to `ctx.colorView`.
+ */
+export const SHADER_DEBUG_ORDER = PASS_ORDER.resolve - 5;
 
 export const SHADER_DEBUG_WGSL = `${FRAME_UNIFORMS_WGSL}\n${shaderDebugBodyWgsl}`;
 
