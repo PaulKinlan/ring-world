@@ -16,6 +16,8 @@ import {
   compileBindings,
   mouseCode,
   SPEED_STEP,
+  VIRTUAL_CODES,
+  type VirtualAction,
 } from './bindings.ts';
 import { type GamepadOptions, PAD_CODES, shapeStick } from './gamepad.ts';
 import { createTapLatch, DISCRETE_BUTTON_MASK, TAP_LATCH_MS } from './tap-latch.ts';
@@ -28,6 +30,29 @@ export interface DragLookOptions {
   thresholdPx?: number;
   /** Multiplier applied to clientX/clientY drag deltas into lookAccum. Default 1. */
   sensitivity?: number;
+}
+
+export interface TouchOptions {
+  /** Enable dual-zone touch movement (left half) and look (right half). Default: true. */
+  enabled?: boolean;
+  /** Virtual thumbstick maximum radius in CSS px. Default: 56. */
+  stickRadiusPx?: number;
+  /** Radial dead zone (0..1), reused with `shapeStick`. Default: 0.15. */
+  deadZone?: number;
+  /** Multiplier applied to right-zone touch drag deltas into lookAccum. Default: 1.4. */
+  lookScale?: number;
+}
+
+/** Where the floating move stick is, for drawing it: viewport CSS px (clientX/clientY). */
+export interface TouchStickState {
+  active: boolean;
+  /** Where the thumb first landed (the stick's centre; it follows a thumb that runs past the edge). */
+  originX: number;
+  originY: number;
+  /** Where the thumb is now. */
+  x: number;
+  y: number;
+  radiusPx: number;
 }
 
 export interface InputOptions {
@@ -50,6 +75,10 @@ export interface InputOptions {
    * so fast taps (< 16.7 ms) are not missed between 60 Hz sim ticks. Default 25 ms; 0 disables.
    */
   tapLatchMs?: number;
+  /** Touch: left thumb moves, right thumb looks; or false. Default: on. */
+  touch?: TouchOptions | false;
+  /** Keyboard look speed in lookAccum px/s while lookUp/Down/Left/Right are held. Default: 900. */
+  keyLookSpeed?: number;
 }
 
 export interface InputHandle {
@@ -74,6 +103,17 @@ export interface InputHandle {
    * is connected unless `gamepad.autoPoll` is false; call it from your own loop then.
    */
   pollGamepads(timeMs?: number): void;
+  /** Press or release a discrete virtual action (e.g. from touch UI buttons). */
+  setVirtualAction(action: VirtualAction, down: boolean, timeMs?: number): void;
+  /** True while pointer lock, unlocked drag-to-look, or a touch look gesture is active. */
+  isLooking(): boolean;
+  /** Subscribe to transitions in `isLooking()` (for the aim reticle). Returns unsubscribe. */
+  onLookingChange(listener: (looking: boolean) => void): () => void;
+  /**
+   * Subscribe to the floating move stick: called when a left-thumb touch starts, moves and
+   * ends, with one reused state object (read it, do not keep it). Returns unsubscribe.
+   */
+  onTouchStick(listener: (stick: Readonly<TouchStickState>) => void): () => void;
 }
 
 const IDX = {
@@ -86,6 +126,10 @@ const IDX = {
   speedDown: ACTIONS.indexOf('speedDown'),
   toggleLock: ACTIONS.indexOf('togglePointerLock'),
   holdRelease: ACTIONS.indexOf('holdReleasePointer'),
+  lookUp: ACTIONS.indexOf('lookUp'),
+  lookDown: ACTIONS.indexOf('lookDown'),
+  lookLeft: ACTIONS.indexOf('lookLeft'),
+  lookRight: ACTIONS.indexOf('lookRight'),
 };
 const clamp1 = (v: number): number => Math.min(1, Math.max(-1, v));
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
@@ -159,6 +203,39 @@ export function startInput(
   let scheduledExpiry = Number.POSITIVE_INFINITY;
   let stopped = false;
 
+  // Touch: one move thumb (left half) and one look thumb (right half), tracked by pointerId.
+  const touch = opts.touch === false ? null : (opts.touch ?? {});
+  const touchOn = touch !== null && (touch.enabled ?? true);
+  const stickRadius = touch?.stickRadiusPx ?? 56;
+  const touchDeadZone = touch?.deadZone ?? 0.15;
+  const touchLookScale = touch?.lookScale ?? 1.4;
+  let leftId = -1;
+  let rightId = -1;
+  let rightLastX = 0;
+  let rightLastY = 0;
+  let touchMoveX = 0;
+  let touchMoveY = 0;
+  const stick: TouchStickState = {
+    active: false,
+    originX: 0,
+    originY: 0,
+    x: 0,
+    y: 0,
+    radiusPx: stickRadius,
+  };
+  const stickListeners = new Set<(s: Readonly<TouchStickState>) => void>();
+  const prevTouchAction = target.style.touchAction;
+  if (touchOn) target.style.touchAction = 'none';
+
+  // Looking state, for the reticle.
+  let lookingNow = locked;
+  const lookingListeners = new Set<(looking: boolean) => void>();
+
+  // Keyboard look: integrated on animation frames only while a look key is held.
+  const keyLookSpeed = opts.keyLookSpeed ?? 900;
+  let keyLookRaf = 0;
+  let keyLookLastMs = -1;
+
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
 
   function clearLatchTimer(): void {
@@ -200,13 +277,61 @@ export function startInput(
     latchTimer = win.setTimeout(onLatchTimer, Math.max(1, Math.ceil(earliest - nowMs)));
   }
 
+  function isLookingNow(): boolean {
+    return locked || dragging || rightId !== -1;
+  }
+
+  function syncLooking(): void {
+    const now = isLookingNow();
+    if (now === lookingNow) return;
+    lookingNow = now;
+    for (const fn of lookingListeners) fn(now);
+  }
+
+  function emitStick(): void {
+    for (const fn of stickListeners) fn(stick);
+  }
+
+  const anyKeyLook = (): boolean =>
+    down(IDX.lookUp) || down(IDX.lookDown) || down(IDX.lookLeft) || down(IDX.lookRight);
+
+  function keyLookFrame(t: number): void {
+    keyLookRaf = 0;
+    if (stopped || !anyKeyLook()) {
+      keyLookLastMs = -1;
+      return;
+    }
+    const dt = keyLookLastMs < 0 ? 0 : Math.min(0.1, Math.max(0, (t - keyLookLastMs) / 1000));
+    keyLookLastMs = t;
+    if (dt > 0) {
+      const x = (down(IDX.lookRight) ? 1 : 0) - (down(IDX.lookLeft) ? 1 : 0);
+      const y = (down(IDX.lookDown) ? 1 : 0) - (down(IDX.lookUp) ? 1 : 0);
+      if (x !== 0 || y !== 0) {
+        state.lookAccumX += x * keyLookSpeed * dt;
+        state.lookAccumY += y * keyLookSpeed * dt;
+        publish(performance.now());
+      }
+    }
+    keyLookRaf = win.requestAnimationFrame(keyLookFrame);
+  }
+
+  function startKeyLook(): void {
+    if (stopped || keyLookRaf !== 0 || !anyKeyLook()) return;
+    keyLookLastMs = -1;
+    keyLookRaf = win.requestAnimationFrame(keyLookFrame);
+  }
+
   function publish(timeMs: number, nowMs?: number): void {
     let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
     if (latch.hasActive()) buttons = latch.apply(buttons, down, nowMs ?? performance.now());
     state.buttons = buttons;
-    state.moveX = clamp1((down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX);
-    state.moveY = clamp1((down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY);
+    state.moveX = clamp1(
+      (down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX + touchMoveX,
+    );
+    state.moveY = clamp1(
+      (down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY + touchMoveY,
+    );
     state.timeMs = timeMs;
     writeInput(views, state);
     onPublish?.();
@@ -220,6 +345,11 @@ export function startInput(
     const id = releaseCaptureId ?? dragPointerId;
     dragPointerId = -1;
     dragging = false;
+    releaseCapture(id);
+    syncLooking();
+  }
+
+  function releaseCapture(id: number): void {
     if (id !== -1 && typeof target.hasPointerCapture === 'function') {
       try {
         if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
@@ -227,6 +357,55 @@ export function startInput(
         // Ignore if the browser already released capture.
       }
     }
+  }
+
+  function capture(id: number): void {
+    if (typeof target.setPointerCapture !== 'function') return;
+    try {
+      target.setPointerCapture(id);
+    } catch {
+      // Synthetic or already-ended pointers cannot be captured; tracking by id still works.
+    }
+  }
+
+  function endLeft(): void {
+    if (leftId === -1) return;
+    const id = leftId;
+    leftId = -1;
+    touchMoveX = 0;
+    touchMoveY = 0;
+    stick.active = false;
+    releaseCapture(id);
+    emitStick();
+  }
+
+  function endRight(): void {
+    if (rightId === -1) return;
+    const id = rightId;
+    rightId = -1;
+    releaseCapture(id);
+    syncLooking();
+  }
+
+  /** Moves the floating stick to the thumb and writes the shaped move axes. */
+  function updateStick(x: number, y: number): void {
+    let dx = x - stick.originX;
+    let dy = y - stick.originY;
+    const d = Math.hypot(dx, dy);
+    if (d > stickRadius) {
+      // The stick follows a thumb that runs past its edge, so turning back answers at once.
+      const k = (d - stickRadius) / d;
+      stick.originX += dx * k;
+      stick.originY += dy * k;
+      dx = x - stick.originX;
+      dy = y - stick.originY;
+    }
+    stick.x = x;
+    stick.y = y;
+    shapeStick(dx / stickRadius, dy / stickRadius, touchDeadZone, 1, stickOut);
+    touchMoveX = stickOut.x;
+    // Screen up is negative y; forward is +1 in the snapshot.
+    touchMoveY = stickOut.y === 0 ? 0 : -stickOut.y;
   }
 
   /**
@@ -288,6 +467,7 @@ export function startInput(
     held.add(code);
     if (latchTimer !== 0) scheduleLatch(now ?? performance.now());
     if (pub) publish(timeMs, now);
+    startKeyLook();
     return true;
   }
 
@@ -338,6 +518,8 @@ export function startInput(
     padMoveX = 0;
     padMoveY = 0;
     lastPollMs = -1;
+    endLeft();
+    endRight();
     wheel.reset();
     publish(timeMs);
   }
@@ -477,6 +659,7 @@ export function startInput(
       const totalY = e.clientY - dragStartY;
       if (Math.hypot(totalX, totalY) < dragThresholdPx) return;
       dragging = true;
+      syncLooking();
       if (typeof target.setPointerCapture === 'function') {
         try {
           target.setPointerCapture(e.pointerId);
@@ -523,6 +706,55 @@ export function startInput(
   const onLostCapture = (e: PointerEvent): void => {
     if (e.pointerId === dragPointerId) clearDrag();
   };
+  const onTouchDown = (e: PointerEvent): void => {
+    if (e.pointerType !== 'touch' || isEditable(e.target)) return;
+    // No compatibility mouse events: a tap must not ask for pointer lock or press Mouse0.
+    e.preventDefault();
+    const rect = target.getBoundingClientRect();
+    const left = e.clientX - rect.left < rect.width * 0.5;
+    if (left && leftId === -1) {
+      leftId = e.pointerId;
+      stick.active = true;
+      stick.originX = e.clientX;
+      stick.originY = e.clientY;
+      stick.x = e.clientX;
+      stick.y = e.clientY;
+      touchMoveX = 0;
+      touchMoveY = 0;
+      capture(e.pointerId);
+      emitStick();
+    } else if (!left && rightId === -1) {
+      rightId = e.pointerId;
+      rightLastX = e.clientX;
+      rightLastY = e.clientY;
+      capture(e.pointerId);
+      syncLooking();
+    }
+  };
+  const onTouchMove = (e: PointerEvent): void => {
+    const id = e.pointerId;
+    if (id === leftId) {
+      updateStick(e.clientX, e.clientY);
+      publish(e.timeStamp);
+      emitStick();
+    } else if (id === rightId) {
+      const dx = e.clientX - rightLastX;
+      const dy = e.clientY - rightLastY;
+      rightLastX = e.clientX;
+      rightLastY = e.clientY;
+      if (dx === 0 && dy === 0) return;
+      state.lookAccumX += dx * touchLookScale;
+      state.lookAccumY += dy * touchLookScale;
+      publish(e.timeStamp);
+    }
+  };
+  const onTouchEnd = (e: PointerEvent): void => {
+    const id = e.pointerId;
+    if (id === leftId) {
+      endLeft();
+      publish(e.timeStamp);
+    } else if (id === rightId) endRight();
+  };
   const onMouseDown = (e: MouseEvent): void => {
     if (isEditable(e.target)) return;
     // The click that takes the lock is only for that: it must not also fire, say, survey.
@@ -564,6 +796,7 @@ export function startInput(
       clearDrag();
     }
     publish(performance.now());
+    syncLooking();
   };
   const onBlur = (): void => releaseAll(performance.now());
   const onVisibility = (): void => {
@@ -579,10 +812,19 @@ export function startInput(
     if (stopped || typeof target.requestPointerLock !== 'function') return;
     // unadjustedMovement gives raw mouse input (no OS acceleration) where supported (26).
     // Some platforms reject it; fall back to a plain lock, unless stopped meanwhile.
-    const p = target.requestPointerLock({ unadjustedMovement: true }) as Promise<void> | undefined;
+    let p: Promise<void> | undefined;
+    try {
+      p = target.requestPointerLock({ unadjustedMovement: true }) as Promise<void> | undefined;
+    } catch {
+      p = Promise.reject();
+    }
     p?.then(dropIfStopped, () => {
       if (stopped) return;
-      (target.requestPointerLock() as Promise<void> | undefined)?.then(dropIfStopped, () => {});
+      try {
+        (target.requestPointerLock() as Promise<void> | undefined)?.then(dropIfStopped, () => {});
+      } catch {
+        // Refused: drag-to-look keeps working.
+      }
     });
   }
 
@@ -598,6 +840,13 @@ export function startInput(
     win.addEventListener('pointerup', onDragUp);
     win.addEventListener('pointercancel', onDragCancel);
     target.addEventListener('lostpointercapture', onLostCapture);
+  }
+  if (touchOn) {
+    target.addEventListener('pointerdown', onTouchDown);
+    target.addEventListener('pointermove', onTouchMove);
+    target.addEventListener('pointerup', onTouchEnd);
+    target.addEventListener('pointercancel', onTouchEnd);
+    target.addEventListener('lostpointercapture', onTouchEnd);
   }
   target.addEventListener('mousedown', onMouseDown);
   win.addEventListener('mouseup', onMouseUp);
@@ -634,6 +883,26 @@ export function startInput(
         exitLock();
       }
     },
+    setVirtualAction(action: VirtualAction, isDown: boolean, timeMs = performance.now()): void {
+      if (stopped) return;
+      const code = VIRTUAL_CODES[action];
+      if (!code) return;
+      if (isDown) press(code, timeMs);
+      else release(code, timeMs);
+    },
+    isLooking: isLookingNow,
+    onLookingChange(listener) {
+      lookingListeners.add(listener);
+      return () => {
+        lookingListeners.delete(listener);
+      };
+    },
+    onTouchStick(listener) {
+      stickListeners.add(listener);
+      return () => {
+        stickListeners.delete(listener);
+      };
+    },
     setBindings(b: Bindings): void {
       map = compileBindings(b);
       releaseAll(performance.now());
@@ -649,6 +918,14 @@ export function startInput(
         win.removeEventListener('pointercancel', onDragCancel);
         target.removeEventListener('lostpointercapture', onLostCapture);
       }
+      if (touchOn) {
+        target.removeEventListener('pointerdown', onTouchDown);
+        target.removeEventListener('pointermove', onTouchMove);
+        target.removeEventListener('pointerup', onTouchEnd);
+        target.removeEventListener('pointercancel', onTouchEnd);
+        target.removeEventListener('lostpointercapture', onTouchEnd);
+        target.style.touchAction = prevTouchAction;
+      }
       target.removeEventListener('mousedown', onMouseDown);
       win.removeEventListener('mouseup', onMouseUp);
       target.removeEventListener(moveEvent, onMove as EventListener);
@@ -661,9 +938,14 @@ export function startInput(
       win.removeEventListener('gamepaddisconnected', onPadChange);
       if (rafId !== 0) win.cancelAnimationFrame(rafId);
       rafId = 0;
+      if (keyLookRaf !== 0) win.cancelAnimationFrame(keyLookRaf);
+      keyLookRaf = 0;
       if (doc.pointerLockElement === target) exitLock();
       locked = false;
       releaseAll(performance.now());
+      syncLooking();
+      lookingListeners.clear();
+      stickListeners.clear();
     },
   };
 }

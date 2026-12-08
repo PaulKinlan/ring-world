@@ -1,0 +1,274 @@
+// On-screen touch controls for phones and tablets (task input-touch-and-drag-look, #381;
+// designs 26 and 30). The left thumb moves on a floating stick and the right thumb looks,
+// both handled by @arcward/input on the canvas; this panel adds the buttons a thumb cannot
+// do by dragging (Survey, Jump / Up / Down, Fly / Walk) and draws the floating stick.
+// It shows only when the page wires `setVirtualAction`, and only on touch screens.
+import { h, setAttr } from '../../dom.ts';
+import type { Panel, UiTouchStick, UiVirtualAction } from '../../types.ts';
+
+export const TOUCH_PANEL_ID = 'touch-controls';
+
+const CSS = `
+.aw-panel.aw-p-touch-controls {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  pointer-events: none;
+  margin-bottom: env(safe-area-inset-bottom, 0px);
+  margin-right: env(safe-area-inset-right, 0px);
+}
+.aw-p-touch-controls .aw-touch-pad {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  grid-template-areas: "fly jump" "down survey";
+  gap: 12px;
+  justify-content: end;
+  align-items: end;
+}
+.aw-ui .aw-p-touch-controls .aw-touch-btn {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  width: 64px;
+  height: 64px;
+  min-height: 64px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.55);
+  background: rgb(10 13 20 / 0.72);
+  color: #ffffff;
+  font: 600 13px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+}
+.aw-ui .aw-p-touch-controls .aw-touch-btn.aw-touch-main {
+  width: 76px;
+  height: 76px;
+  min-height: 76px;
+}
+.aw-ui .aw-p-touch-controls .aw-touch-btn[data-down="true"],
+.aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"] {
+  background: rgb(255 200 114 / 0.9);
+  border-color: #ffc872;
+  color: #0a0d14;
+}
+.aw-ui .aw-p-touch-controls .aw-touch-btn[hidden] { display: none; }
+.aw-p-touch-controls [data-action="fly"] { grid-area: fly; justify-self: center; }
+.aw-p-touch-controls [data-action="jump"] { grid-area: jump; justify-self: center; }
+.aw-p-touch-controls [data-action="crouch"] { grid-area: down; justify-self: center; }
+.aw-p-touch-controls [data-action="survey"] { grid-area: survey; }
+.aw-p-touch-controls .aw-touch-stick {
+  position: fixed;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 1;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.5);
+  background: rgb(10 13 20 / 0.28);
+  will-change: transform;
+}
+.aw-p-touch-controls .aw-touch-stick[hidden] { display: none; }
+.aw-p-touch-controls .aw-touch-knob {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  left: 50%;
+  top: 50%;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.75);
+  will-change: transform;
+}
+@media (forced-colors: active) {
+  .aw-ui .aw-p-touch-controls .aw-touch-btn {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-ui .aw-p-touch-controls .aw-touch-btn[data-down="true"],
+  .aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-p-touch-controls .aw-touch-stick { border-color: CanvasText; }
+  .aw-p-touch-controls .aw-touch-knob { background: CanvasText; }
+}
+`;
+
+/** How long a keyboard or screen-reader activation holds a button down, ms. */
+const TAP_MS = 60;
+
+const panel: Panel = {
+  id: TOUCH_PANEL_ID,
+  area: 'bottom-right',
+  order: 100,
+  mount({ api, state, el, set, toast }) {
+    const setVirtual = api.setVirtualAction;
+    if (typeof setVirtual !== 'function') {
+      el.hidden = true;
+      return {};
+    }
+    const doc = el.ownerDocument;
+    const win = doc.defaultView ?? window;
+
+    /** A button held while pressed, sending `action` down and up. */
+    const holdButton = (
+      label: string,
+      action: UiVirtualAction,
+      ariaLabel: string,
+      main = false,
+    ): HTMLButtonElement => {
+      const b = h(
+        'button',
+        {
+          type: 'button',
+          class: main ? 'aw-touch-btn aw-touch-main' : 'aw-touch-btn',
+          'aria-label': ariaLabel,
+          'data-action': action,
+        },
+        label,
+      ) as HTMLButtonElement;
+      let pointer = -1;
+      /** Ends the hold; with an event, only if it is the finger that holds it. */
+      const up = (e?: PointerEvent) => {
+        if (pointer === -1 || (e !== undefined && e.pointerId !== pointer)) return;
+        const id = pointer;
+        pointer = -1;
+        b.dataset.down = 'false';
+        try {
+          if (b.hasPointerCapture(id)) b.releasePointerCapture(id);
+        } catch {
+          // Already gone.
+        }
+        setVirtual(action, false);
+      };
+      b.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); // no focus ring, no compatibility mouse events, no double-tap zoom
+        if (pointer !== -1) return;
+        pointer = e.pointerId;
+        try {
+          b.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic events in tests cannot be captured.
+        }
+        b.dataset.down = 'true';
+        setVirtual(action, true);
+      });
+      b.addEventListener('pointerup', up);
+      b.addEventListener('pointercancel', up);
+      b.addEventListener('lostpointercapture', up);
+      // Keyboard and screen-reader activation (a click with no pointer press behind it).
+      b.addEventListener('click', (e) => {
+        if (pointer !== -1 || e.detail > 0) return;
+        setVirtual(action, true);
+        win.setTimeout(() => setVirtual(action, false), TAP_MS);
+      });
+      releasers.push(() => up());
+      return b;
+    };
+
+    const releasers: Array<() => void> = [];
+    const survey = holdButton('Survey', 'survey', 'Survey what you are aiming at', true);
+    const jump = holdButton('Jump', 'jump', 'Jump');
+    const down = holdButton('Down', 'crouch', 'Fly down');
+    const fly = h(
+      'button',
+      { type: 'button', class: 'aw-touch-btn', 'aria-pressed': 'false', 'data-action': 'fly' },
+      'Fly',
+    ) as HTMLButtonElement;
+    fly.addEventListener('pointerdown', (e) => e.preventDefault());
+    fly.addEventListener('click', () => {
+      const next = state.mode === 'fly' ? 'walk' : 'fly';
+      api.setMode(next);
+      set({ mode: next });
+      if (next === 'fly') toast('Flying: right thumb looks, left thumb moves, Up and Down climb.');
+    });
+
+    const pad = h(
+      'div',
+      { class: 'aw-touch-pad', role: 'group', 'aria-label': 'Touch controls' },
+      fly,
+      down,
+      jump,
+      survey,
+    );
+
+    const knob = h('div', { class: 'aw-touch-knob' });
+    const stickEl = h('div', { class: 'aw-touch-stick', 'aria-hidden': 'true' }, knob);
+    stickEl.hidden = true;
+    el.append(h('style', {}, CSS), pad, stickEl);
+
+    const syncMode = () => {
+      const flying = state.mode === 'fly';
+      setAttr(fly, 'aria-pressed', String(flying));
+      fly.textContent = flying ? 'Walk' : 'Fly';
+      fly.setAttribute('aria-label', flying ? 'Stop flying and walk' : 'Fly');
+      jump.textContent = flying ? 'Up' : 'Jump';
+      jump.setAttribute('aria-label', flying ? 'Fly up' : 'Jump');
+      down.hidden = !flying;
+    };
+    syncMode();
+
+    // Show on touch screens: a coarse pointer, or the first touch seen anywhere.
+    const coarse = win.matchMedia?.('(pointer: coarse)');
+    let touched = false;
+    const syncVisible = () => {
+      el.hidden = !(touched || coarse?.matches === true);
+    };
+    const onAnyPointer = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' || touched) return;
+      touched = true;
+      syncVisible();
+    };
+    doc.addEventListener('pointerdown', onAnyPointer, { capture: true, passive: true });
+    coarse?.addEventListener?.('change', syncVisible);
+    syncVisible();
+
+    const drawStick = (s: UiTouchStick) => {
+      if (!s.active) {
+        stickEl.hidden = true;
+        return;
+      }
+      const d = s.radiusPx * 2;
+      if (stickEl.hidden) {
+        stickEl.hidden = false;
+        stickEl.style.width = `${d}px`;
+        stickEl.style.height = `${d}px`;
+      }
+      stickEl.style.transform = `translate(${s.originX - s.radiusPx}px, ${s.originY - s.radiusPx}px)`;
+      let kx = s.x - s.originX;
+      let ky = s.y - s.originY;
+      const m = Math.hypot(kx, ky);
+      if (m > s.radiusPx) {
+        kx *= s.radiusPx / m;
+        ky *= s.radiusPx / m;
+      }
+      knob.style.transform = `translate(${kx}px, ${ky}px)`;
+    };
+    const offStick = api.subscribeTouchStick?.(drawStick);
+    // Input releases everything on blur; let go of the buttons too, so the next press counts.
+    const releaseAll = () => {
+      for (const up of releasers) up();
+    };
+    win.addEventListener('blur', releaseAll);
+
+    return {
+      render(changed) {
+        if (changed.size === 0 || changed.has('mode')) syncMode();
+      },
+      destroy() {
+        releaseAll();
+        win.removeEventListener('blur', releaseAll);
+        offStick?.();
+        doc.removeEventListener('pointerdown', onAnyPointer, { capture: true });
+        coarse?.removeEventListener?.('change', syncVisible);
+      },
+    };
+  },
+};
+
+export default panel;

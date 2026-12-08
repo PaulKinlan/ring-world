@@ -5,6 +5,7 @@ import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import type { DebugHopKind } from '@arcward/ui';
+import { touchUiApi } from '../integration/touch-api.ts';
 import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { addressFromView, placeFromAddress } from '../world.ts';
@@ -205,6 +206,8 @@ const flag: FeatureFlag = {
         }));
 
         const ui = uiPkg.mountUi(root, {
+          // Touch controls and drag-look reticle, when ?flags=input-touch-and-drag-look (#381).
+          ...touchUiApi(app),
           presets,
           dev: app.dev ?? import.meta.env.DEV,
           telemetry: app.hub.telemetry,

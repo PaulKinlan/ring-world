@@ -1,10 +1,41 @@
 import { INPUT_BUTTONS } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { ACTION_BUTTON_BITS, ACTIONS, compileBindings, defaultBindings } from './bindings.ts';
+import {
+  ACTION_BUTTON_BITS,
+  ACTIONS,
+  compileBindings,
+  defaultBindings,
+  keyboardLookBindings,
+  VIRTUAL_CODES,
+} from './bindings.ts';
+
+const LOOK_ACTIONS = new Set(['lookUp', 'lookDown', 'lookLeft', 'lookRight']);
 
 describe('bindings', () => {
-  it('binds every action by default', () => {
-    for (const a of ACTIONS) expect(defaultBindings[a].length).toBeGreaterThan(0);
+  it('binds every action by default except keyboard look', () => {
+    for (const a of ACTIONS) {
+      if (LOOK_ACTIONS.has(a)) expect(defaultBindings[a]).toEqual([]);
+      else expect(defaultBindings[a].length).toBeGreaterThan(0);
+    }
+  });
+
+  it('keeps the arrows on movement by default', () => {
+    expect(defaultBindings.moveForward).toEqual(['KeyW', 'ArrowUp']);
+    expect(defaultBindings.moveRight).toEqual(['KeyD', 'ArrowRight']);
+  });
+
+  it('keyboard-look preset moves on WASD and looks on the arrows', () => {
+    const m = compileBindings(keyboardLookBindings);
+    expect(m.get('KeyW')).toEqual([ACTIONS.indexOf('moveForward')]);
+    expect(m.get('ArrowUp')).toEqual([ACTIONS.indexOf('lookUp')]);
+    expect(m.get('ArrowLeft')).toEqual([ACTIONS.indexOf('lookLeft')]);
+    expect(m.get('Space')).toEqual([ACTIONS.indexOf('jump')]);
+  });
+
+  it('always compiles the virtual codes for on-screen buttons', () => {
+    const m = compileBindings({ ...defaultBindings, survey: [] });
+    expect(m.get(VIRTUAL_CODES.survey)).toEqual([ACTIONS.indexOf('survey')]);
+    expect(m.get(VIRTUAL_CODES.flyToggle)).toEqual([ACTIONS.indexOf('flyToggle')]);
   });
 
   it('compiles codes to action indexes, allowing shared codes', () => {

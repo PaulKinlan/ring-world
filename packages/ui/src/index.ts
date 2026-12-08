@@ -12,4 +12,6 @@ export type {
   UiPreset,
   UiRing,
   UiState,
+  UiTouchStick,
+  UiVirtualAction,
 } from './types.ts';

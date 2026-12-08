@@ -67,4 +67,29 @@ describe('reticle', () => {
     await userEvent.keyboard('h');
     expect(el.closest('.aw-area')?.hasAttribute('hidden')).toBe(false);
   });
+
+  it('follows subscribeAiming for drag and touch look, with no pointerlockchange', () => {
+    let aiming = false;
+    let fire: ((a: boolean) => void) | undefined;
+    let unsubscribed = false;
+    const { panel, ui } = mountFake({
+      isAiming: () => aiming,
+      subscribeAiming: (fn) => {
+        fire = fn;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+    });
+    const el = panel('reticle');
+    expect(el.hidden).toBe(true);
+    aiming = true;
+    fire?.(true);
+    expect(el.hidden).toBe(false);
+    aiming = false;
+    fire?.(false);
+    expect(el.hidden).toBe(true);
+    ui.destroy();
+    expect(unsubscribed).toBe(true);
+  });
 });
