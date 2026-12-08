@@ -76,3 +76,23 @@ Tool: Antigravity (Gemini 4 Neon). Task `ui-onboarding-and-privacy`, issue #131,
   - Confirmed fresh-start hint stepping ("Look up" -> "W A S D" -> "Hide hints"),
     persisted dismissal across reload, and `H` clean-view hide/restore pill.
   - Visually inspected initial and dismissed-pill screenshots.
+
+## Review round 1
+
+Addressed all 6 Copilot threads on PR #199:
+- `PRRT_kwDOWKvz287BAvEO`: Captured arrival intent in `flag.configure(opts)` before boot
+  rewrites `/` (plus `sessionStorage` marker on in-app `navigate()` for New world / class
+  changes) so direct `/r/<ring>` links without a sector are classified as `shared` per
+  design 31; removed the unreliable `sector`-based fallback in `controls-hint/panel.ts`.
+- `PRRT_kwDOWKvz287BAvEg`: Supplied `navigate(path)` in
+  `apps/web/src/flags/ui-onboarding-and-privacy.ts` preserving retained `?telemetry=off|on`
+  query overrides when cookies are blocked.
+- `PRRT_kwDOWKvz287BAvE1` & `PRRT_kwDOWKvz287BAvFp`: Updated both `setTelemetryConsent` in
+  the web flag and the default consent path in `telemetry-notice/panel.ts` to write
+  `?telemetry=off|on` when cookies are blocked AND delete any stale/conflicting
+  `?telemetry=` parameter before reload even when the cookie check matches (with Chromium
+  regression tests).
+- `PRRT_kwDOWKvz287BAvFN` & `PRRT_kwDOWKvz287BAvFc`: Excluded `{ kind: 'sky' }` survey
+  misses from `.aw-reticle-hit` and synced + invalidated `reticle/panel.ts` when aiming
+  resumes so survey changes flushed while hidden never leave stale highlight state (with
+  Chromium regression tests).

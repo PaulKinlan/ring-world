@@ -79,9 +79,9 @@ const panel: Panel = {
   id: 'controls-hint',
   area: 'top-left',
   order: 10,
-  mount({ api, state, el }) {
+  mount({ api, el }) {
     const store = safeStorage(api.storage);
-    const arrival = api.arrival ?? (state.address.sector !== undefined ? 'shared' : 'fresh');
+    const arrival = api.arrival ?? 'fresh';
     const list = arrival === 'shared' ? SHARED_HINTS : FRESH_HINTS;
     const dismissed = loadDismissed(store);
 

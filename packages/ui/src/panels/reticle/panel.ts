@@ -2,7 +2,11 @@
 // indicator with dual-tone dark/light strokes so it stays legible over both blazing sky
 // and dark terrain, suppressed when not aiming (pointer-lock) or during clean view (H).
 import { h } from '../../dom.ts';
-import type { Panel } from '../../types.ts';
+import type { Panel, UiState } from '../../types.ts';
+
+function isSurveyHit(survey: UiState['survey']): boolean {
+  return survey !== null && survey.kind !== 'sky';
+}
 
 const CSS = `
 .aw-panel.aw-p-reticle {
@@ -107,14 +111,23 @@ const panel: Panel = {
   id: 'reticle',
   area: 'top-left',
   order: 50,
-  mount({ api, state, el }) {
+  mount({ api, state, el, invalidate }) {
     const doc = el.ownerDocument;
     el.setAttribute('aria-hidden', 'true');
     el.append(h('style', {}, CSS), buildReticleSvg(doc));
 
+    const syncHit = () => {
+      el.classList.toggle('aw-reticle-hit', isSurveyHit(state.survey));
+    };
+
     const syncVisibility = () => {
+      const wasHidden = el.hidden;
       const aiming = api.isAiming ? api.isAiming() : doc.pointerLockElement !== null;
       el.hidden = !aiming;
+      if (wasHidden && aiming) {
+        syncHit();
+        invalidate();
+      }
     };
     doc.addEventListener('pointerlockchange', syncVisibility);
     syncVisibility();
@@ -122,7 +135,7 @@ const panel: Panel = {
     return {
       render(changed) {
         if (changed.size > 0 && !changed.has('survey')) return;
-        el.classList.toggle('aw-reticle-hit', state.survey !== null);
+        syncHit();
       },
       destroy() {
         doc.removeEventListener('pointerlockchange', syncVisibility);

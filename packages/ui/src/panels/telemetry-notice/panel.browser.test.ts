@@ -125,4 +125,51 @@ describe('telemetry-notice', () => {
     toggle?.click();
     expect(calls).toEqual([true]);
   });
+
+  it('persists URL telemetry override before reload on default path when cookies are blocked', () => {
+    const prevHref = `${location.pathname}${location.search}${location.hash}`;
+    const cookieDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => {},
+    });
+    try {
+      // Blocked cookies + conflicting ?telemetry=on -> Turn off sets ?telemetry=off before reload.
+      history.replaceState(history.state, '', `${location.pathname}?telemetry=on`);
+      let searchAtReload = '';
+      const { panel } = mountFake({
+        telemetry: true,
+        gpc: false,
+        storage: memoryStorage(),
+        reload: () => {
+          searchAtReload = location.search;
+        },
+      });
+      panel('telemetry-notice')
+        .querySelector<HTMLButtonElement>('button[data-action="toggle"]')
+        ?.click();
+      expect(new URLSearchParams(searchAtReload).get('telemetry')).toBe('off');
+
+      // Blocked cookies + retained ?telemetry=off -> Turn on drops telemetry param before reload.
+      history.replaceState(history.state, '', `${location.pathname}?telemetry=off`);
+      let searchAfterOn = 'unchanged';
+      const { panel: panel2 } = mountFake({
+        telemetry: false,
+        gpc: false,
+        storage: memoryStorage(),
+        reload: () => {
+          searchAfterOn = location.search;
+        },
+      });
+      const el2 = panel2('telemetry-notice');
+      el2.querySelector<HTMLButtonElement>('button.aw-privacy-trigger')?.click();
+      el2.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
+      expect(new URLSearchParams(searchAfterOn).has('telemetry')).toBe(false);
+    } finally {
+      history.replaceState(history.state, '', prevHref);
+      if (cookieDesc) Object.defineProperty(document, 'cookie', cookieDesc);
+      else delete (document as { cookie?: string }).cookie;
+    }
+  });
 });

@@ -25,8 +25,9 @@ describe('reticle', () => {
     expect(el.hidden).toBe(true);
   });
 
-  it('suppresses cleanly during H clean view and highlights on survey hit', async () => {
-    const { panel, ui } = mountFake({ isAiming: () => true });
+  it('excludes sky misses from hit highlight and syncs survey updates that arrived while hidden', async () => {
+    let aiming = true;
+    const { panel, ui } = mountFake({ isAiming: () => aiming });
     const el = panel('reticle');
     expect(el.hidden).toBe(false);
 
@@ -37,6 +38,28 @@ describe('reticle', () => {
     ui.flush();
     expect(el.classList.contains('aw-reticle-hit')).toBe(true);
     expect(el.querySelectorAll('button, input, select, [tabindex]').length).toBe(0);
+
+    // Empty sky is a miss and must not keep the hit highlight active.
+    ui.update({ survey: { kind: 'sky' } });
+    ui.flush();
+    expect(el.classList.contains('aw-reticle-hit')).toBe(false);
+
+    // Ground hit turns highlight back on.
+    ui.update({ survey: { kind: 'ground', sector: 'kalo', material: 2, distanceM: 42 } });
+    ui.flush();
+    expect(el.classList.contains('aw-reticle-hit')).toBe(true);
+
+    // Hide reticle, flush a survey clear while hidden, then resume aiming -> no stale hit state.
+    aiming = false;
+    document.dispatchEvent(new Event('pointerlockchange'));
+    expect(el.hidden).toBe(true);
+    ui.update({ survey: { kind: 'sky' } });
+    ui.flush();
+
+    aiming = true;
+    document.dispatchEvent(new Event('pointerlockchange'));
+    expect(el.hidden).toBe(false);
+    expect(el.classList.contains('aw-reticle-hit')).toBe(false);
 
     // Entering clean view (H) hides the area containing the reticle.
     await userEvent.keyboard('h');

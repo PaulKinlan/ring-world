@@ -96,6 +96,22 @@ function browserGpc(): boolean {
   return nav?.globalPrivacyControl === true;
 }
 
+function syncTelemetryUrl(next: boolean, doc: Document, loc: Location): string | null {
+  const stored = telemetryEnabled({ search: '', cookie: doc.cookie, gpc: false }) === next;
+  const url = new URL(loc.href);
+  const existing = url.searchParams.get('telemetry');
+  if (!stored) {
+    url.searchParams.set('telemetry', next ? 'on' : 'off');
+  } else if (existing !== null) {
+    url.searchParams.delete('telemetry');
+  } else {
+    return null;
+  }
+  const nextPath = `${url.pathname}${url.search}${url.hash}`;
+  const curPath = `${loc.pathname}${loc.search}${loc.hash}`;
+  return nextPath === curPath ? null : nextPath;
+}
+
 const panel: Panel = {
   id: 'telemetry-notice',
   area: 'bottom-right',
@@ -202,8 +218,15 @@ const panel: Panel = {
         api.setTelemetryConsent(next);
       } else {
         setTelemetry(next);
-        if (api.reload) api.reload();
-        else location.reload();
+        const nextPath = syncTelemetryUrl(next, el.ownerDocument, location);
+        if (api.reload) {
+          if (nextPath !== null) history.replaceState(history.state, '', nextPath);
+          api.reload();
+        } else if (nextPath !== null) {
+          location.assign(nextPath);
+        } else {
+          location.reload();
+        }
       }
     });
 
