@@ -3,6 +3,7 @@
 import type { RingPos, TileKey } from './coords.ts';
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
+import type { PlantJob, PlantJobResult } from './plants.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
 import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
 
@@ -122,6 +123,7 @@ export type GenJob =
       /** The rows to make, [start, end), so the pool can split one overview over workers. */
       rows: [number, number];
     }
+  | PlantJob
   /** The rivers, lakes and seas of one province (35). */
   | { kind: 'genWaterNetwork'; ringKey: RingKey; provinceId: number };
 
@@ -129,6 +131,7 @@ export type GenJob =
 export type GenResult =
   | { kind: 'tile'; data: TileData }
   | { kind: 'overview'; data: OverviewData }
+  | PlantJobResult
   /** An opaque network: worldgen owns the layout of `data`. `byteLength` survives the transfer. */
   | {
       kind: 'waterNetwork';
@@ -143,7 +146,13 @@ export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
   ? Extract<GenResult, { kind: 'tile' }>
   : J extends { kind: 'genOverview' }
     ? Extract<GenResult, { kind: 'overview' }>
-    : Extract<GenResult, { kind: 'waterNetwork' }>;
+    : J extends { kind: 'genPlants' }
+      ? Extract<GenResult, { kind: 'plants' }>
+      : J extends { kind: 'genTreeMesh' }
+        ? Extract<GenResult, { kind: 'treeMesh' }>
+        : J extends { kind: 'genWaterNetwork' }
+          ? Extract<GenResult, { kind: 'waterNetwork' }>
+          : never;
 
 // copy fallback for snapshots when shared memory is unavailable
 export type SnapshotCopy = M<'snapshot', { name: 'input' | 'view'; buffer: ArrayBuffer }>;

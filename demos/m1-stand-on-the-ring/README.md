@@ -7,7 +7,9 @@ by eye, standing on each preset.)
 **How to run it:** open a link below in current Chrome. Nothing to install. Locally,
 `pnpm dev` and the same paths on the dev server.
 
-**The answer:** waiting for Paul. Record his pick here and in a decision record.
+**The answer:** the small ring (Paul, 2026-12-08; decision
+`docs/decisions/2026-12-08-first-ring-is-small.md`). The home page now starts on a random
+small ring.
 
 ## Stand on each preset
 
