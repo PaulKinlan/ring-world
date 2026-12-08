@@ -21,14 +21,6 @@ export interface BindAtlasOptions {
   readonly wasRejected?: () => boolean;
 }
 
-function isEmptySnapshot(snapshot: AtlasSnapshot): boolean {
-  return (
-    snapshot.entries.length === 0 &&
-    snapshot.waypoints.length === 0 &&
-    snapshot.sectorsVisited === 0
-  );
-}
-
 function channelAtlasLink(sim: Channel<SimToMain, MainToSim>): AtlasSimLink {
   return {
     onAtlas: (listener) => sim.on('atlas', (msg) => listener(msg.snapshot)),
@@ -37,10 +29,13 @@ function channelAtlasLink(sim: Channel<SimToMain, MainToSim>): AtlasSimLink {
 }
 
 /**
- * Loads `activeRingKey` from `store` and posts it to sim via `loadAtlas`, subscribing first so
- * every subsequent `atlas` update for that ring is saved. If an existing record was rejected as
- * corrupt or from an unknown schema version, an empty snapshot echoed right after `loadAtlas(null)`
- * is ignored so the original record stays untouched in IndexedDB.
+ * Loads `activeRingKey` from `store` and posts it to sim via `loadAtlas`. Incoming `atlas`
+ * messages that arrive while `load()` is still pending are held instead of saved so tearing
+ * down mid-load cannot overwrite an existing stored record; once `load()` settles, early
+ * updates are discarded if a stored record was restored or rejected (sim emits its
+ * authoritative post-`loadAtlas` snapshot), or flushed into `save()` when storage was empty.
+ * If an existing record was rejected as corrupt or from an unknown schema version, writes
+ * remain suppressed for the lifetime of this binding so the stored record stays untouched.
  */
 export function bindAtlasChannel(
   link: AtlasSimLink,
@@ -49,20 +44,35 @@ export function bindAtlasChannel(
   opts: BindAtlasOptions = {},
 ): AtlasBinding {
   let stopped = false;
-  let clearedRejected = false;
+  let loadSettled = false;
+  let rejectedForVisit = false;
+  let earlySnapshot: AtlasSnapshot | null = null;
 
   const off = link.onAtlas((snapshot) => {
     if (stopped || snapshot.ringKey !== activeRingKey) return;
-    if (!clearedRejected && opts.wasRejected?.()) {
-      if (isEmptySnapshot(snapshot)) return;
-      clearedRejected = true;
+    if (!loadSettled) {
+      earlySnapshot = snapshot;
+      return;
     }
+    if (rejectedForVisit) return;
     store.save(snapshot);
   });
 
   const deliver = (snapshot: AtlasSnapshot | null): AtlasSnapshot | null => {
-    if (stopped) return null;
+    if (stopped) {
+      earlySnapshot = null;
+      return null;
+    }
+    loadSettled = true;
+    const buffered = earlySnapshot;
+    earlySnapshot = null;
+    if (snapshot === null && opts.wasRejected?.()) {
+      rejectedForVisit = true;
+    }
     link.sendLoadAtlas(snapshot);
+    if (snapshot === null && !rejectedForVisit && buffered !== null) {
+      store.save(buffered);
+    }
     return snapshot;
   };
 
@@ -73,6 +83,7 @@ export function bindAtlasChannel(
     stop() {
       if (stopped) return;
       stopped = true;
+      earlySnapshot = null;
       off();
     },
   };

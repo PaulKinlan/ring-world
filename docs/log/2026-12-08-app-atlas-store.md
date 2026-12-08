@@ -30,3 +30,12 @@ Strictly new files under `apps/web/src/atlas-store/**`, the auto-discovered flag
   - Measured 10,000-entry load (IndexedDB read + full shape validation): **`8.22 ms`** (budget: `< 50 ms`; CI ceiling: `500 ms` per `AGENTS.md` rule 9).
 - `pnpm --filter @arcward/web exec vitest run --config vitest.copy.config.ts src/atlas-store/store.browser.test.ts` (`chromium` copy fallback) — PASS (`1/1` file, `6/6` tests, `212 ms`; 10,000-entry load **`8.70 ms`**).
 - `pnpm --filter @arcward/web exec vitest run src/skeleton/skeleton.browser.test.ts` — PASS (`1/1` file, `10/10` tests, `17.25 s`, run on initial commit verifying `?flags=app-atlas-store` discovery cleanly without affecting defaults).
+
+## Round 2 (Copilot review fixes)
+
+Addressed all 3 valid round-1 Copilot review threads (`16:40:05Z`):
+1. `boot.ts` (`PRRT_kwDOWKvz287BTdVC`): kept write suppression active for the entire visit (`rejectedForVisit = true`) whenever `load()` rejects an existing corrupt or unknown-version record, so `sectorsVisited: 1` or new in-visit discoveries never overwrite the preserved record.
+2. `boot.ts` (`PRRT_kwDOWKvz287BTdWE`): held incoming `atlas` messages in `earlySnapshot` while `store.load()` is pending so tearing down mid-load cannot flush an initial snapshot over saved data; on restore or rejection `earlySnapshot` is dropped ahead of `loadAtlas` (sim sends its authoritative post-`loadAtlas` snapshot), and on a genuinely empty store it is queued once `load()` resolves to `null`.
+3. `store.ts` (`PRRT_kwDOWKvz287BTdXP`): wrapped default `globalThis.indexedDB` getter access in `defaultIndexedDb()` (`try/catch` returning `null`) for restricted/opaque-origin contexts where reading the getter throws `SecurityError`.
+
+Added regression coverage in `store.browser.test.ts` for all three cases. Verified (`biome check` 6/6, `@arcward/web typecheck`, `tools/check`, `vite build` `323 ms` `boot-*.js` `6.14 kB` / `2.31 kB` gzip, `store.browser.test.ts` **6/6** on both `chromium-isolated` `223 ms` / `8.16 ms` 10k load and `chromium` copy `220 ms` / `8.80 ms` 10k load).

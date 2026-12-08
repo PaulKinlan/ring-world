@@ -43,6 +43,14 @@ export interface AtlasStoreOptions {
   readonly onRejected?: (ringKey: RingKey, info: AtlasRejectInfo) => void;
 }
 
+function defaultIndexedDb(): IDBFactory | null {
+  try {
+    return globalThis.indexedDB ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function defaultEventTarget(): Pick<
   EventTarget,
   'addEventListener' | 'removeEventListener'
@@ -71,7 +79,7 @@ function reportRejected(
 export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
   const dbName = opts.dbName ?? ATLAS_DB_NAME;
   const debounceMs = Math.max(0, opts.debounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS);
-  const idb = opts.indexedDB === undefined ? (globalThis.indexedDB ?? null) : opts.indexedDB;
+  const idb = opts.indexedDB === undefined ? defaultIndexedDb() : opts.indexedDB;
   const eventTarget = opts.eventTarget === undefined ? defaultEventTarget() : opts.eventTarget;
   const now = opts.now ?? (() => Date.now());
   const perfNow = opts.perfNow ?? (() => performance.now());

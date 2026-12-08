@@ -293,6 +293,23 @@ describe('createAtlasStore (IndexedDB)', () => {
     expect(await noIdb.load(key)).toBeNull();
     expect(await noIdb.rings()).toEqual([]);
 
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      get() {
+        throw new DOMException('Opaque origin', 'SecurityError');
+      },
+    });
+    try {
+      const throwingGetter = track(createAtlasStore({ eventTarget: null }));
+      throwingGetter.save(snap);
+      await throwingGetter.flush();
+      expect(await throwingGetter.load(key)).toBeNull();
+      expect(await throwingGetter.rings()).toEqual([]);
+    } finally {
+      if (origDesc) Object.defineProperty(globalThis, 'indexedDB', origDesc);
+    }
+
     const throwingIdb = {
       open() {
         throw new DOMException('Storage disabled', 'SecurityError');
@@ -371,10 +388,54 @@ describe('createAtlasStore (IndexedDB)', () => {
     await b3.ready;
     expect(rejected).toBe(true);
     expect(sim3.loaded).toEqual([null]);
+    // Both empty echo, sectorsVisited-only progress, and new discoveries keep rejected record intact for the visit.
     sim3.emitAtlas({ ringKey: corruptKey, entries: [], waypoints: [], sectorsVisited: 0 });
+    sim3.emitAtlas({ ringKey: corruptKey, entries: [], waypoints: [], sectorsVisited: 1 });
+    sim3.emitAtlas(sampleSnapshot(corruptKey, 2, 'New visit camp'));
     await store3.flush();
     expect(await getRawRecord(dbName, corruptKey)).toEqual(futureRecord);
     b3.stop();
+
+    // Delayed load + early sim atlas update + mid-load teardown must NOT overwrite the saved atlas.
+    let releaseLoad: (snap: AtlasSnapshot | null) => void = () => {};
+    const backing = track(createAtlasStore({ dbName, debounceMs: 5_000, eventTarget: null }));
+    const delayedStore: AtlasStore = {
+      ...backing,
+      load: () =>
+        new Promise<AtlasSnapshot | null>((resolve) => {
+          releaseLoad = resolve;
+        }),
+    };
+    const simDelayed = createFakeSimLink();
+    const bDelayed = bindAtlasChannel(simDelayed.link, key, delayedStore);
+    simDelayed.emitAtlas({ ringKey: key, entries: [], waypoints: [], sectorsVisited: 1 });
+    bDelayed.stop();
+    await backing.flush();
+    releaseLoad(saved);
+    await bDelayed.ready;
+    expect(simDelayed.loaded).toEqual([]);
+    expect(await backing.load(key)).toEqual(saved);
+
+    // Early sim update during delayed load of a genuinely empty ring is persisted once load returns null.
+    const emptyKey = '1:5555555555555555:early-empty';
+    const earlySnap = sampleSnapshot(emptyKey, 1, 'Early find');
+    let releaseEmpty: (snap: AtlasSnapshot | null) => void = () => {};
+    const delayedEmpty: AtlasStore = {
+      ...backing,
+      load: () =>
+        new Promise<AtlasSnapshot | null>((resolve) => {
+          releaseEmpty = resolve;
+        }),
+    };
+    const simEmpty = createFakeSimLink();
+    const bEmpty = bindAtlasChannel(simEmpty.link, emptyKey, delayedEmpty);
+    simEmpty.emitAtlas(earlySnap);
+    releaseEmpty(null);
+    await bEmpty.ready;
+    await backing.flush();
+    expect(simEmpty.loaded).toEqual([null]);
+    expect(await backing.load(emptyKey)).toEqual(earlySnap);
+    bEmpty.stop();
   });
 
   it('loads a 10,000-entry atlas intact within budget and emits zero network calls', async () => {
