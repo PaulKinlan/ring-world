@@ -1,6 +1,15 @@
 // Pure-Node regression tests for JobPool, serveJobs, and Channel close/stop lifecycle (#512).
 import { describe, expect, it, vi } from 'vitest';
-import { CancelledError, Channel, JobPool, type PortLike, serveJobs } from './index.ts';
+import {
+  CancelledError,
+  Channel,
+  createSnapshotBuffer,
+  JobPool,
+  type PortLike,
+  SnapshotReader,
+  SnapshotWriter,
+  serveJobs,
+} from './index.ts';
 
 interface FakePort extends PortLike {
   readonly sent: unknown[];
@@ -169,5 +178,100 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
     rejectSlow(new Error('late-err'));
     await new Promise((r) => setTimeout(r, 20));
     expect(port.sent).toEqual([]);
+  });
+
+  it('JobPool normalises NaN maxInFlightPerWorker and NaN priorities without stalling or corrupting heap order (#751)', async () => {
+    const port = makeFakePort();
+    const pool = new JobPool<{ id: number }, number>([port], { maxInFlightPerWorker: Number.NaN });
+    const dispatched: number[] = [];
+
+    // First job fills max=1 slot so remaining jobs queue in IndexedHeap.
+    const j1 = pool.submit({ id: 1 }, 0);
+    const j2 = pool.submit({ id: 2 }, Number.NaN);
+    const j3 = pool.submit({ id: 3 }, 5);
+    const j4 = pool.submit({ id: 4 }, 1);
+    pool.reprioritise(j3.id, Number.NaN);
+    expect(pool.stats()).toMatchObject({ inFlight: 1, queued: 3 });
+
+    const completeNext = () => {
+      const msg = port.sent.shift() as { job: number; payload: { id: number } } | undefined;
+      if (!msg) return;
+      dispatched.push(msg.payload.id);
+      port.deliver({ v: 1, type: 'jobDone', job: msg.job, result: msg.payload.id });
+    };
+
+    while (port.sent.length > 0) completeNext();
+    expect(dispatched).toEqual([1, 4, 2, 3]);
+    expect(await Promise.all([j1.result, j2.result, j3.result, j4.result])).toEqual([1, 2, 3, 4]);
+    pool.close();
+  });
+
+  it('JobPool.close() finishes teardown when cancel postMessage throws, and serveJobs guards jobFailed post throws (#751)', async () => {
+    const port = makeFakePort();
+    let throwOnCancel = false;
+    const origPost = port.postMessage;
+    port.postMessage = (message: unknown) => {
+      const m = message as { type?: string };
+      if (throwOnCancel && m.type === 'cancel') throw new Error('dead port');
+      origPost(message);
+    };
+    const pool = new JobPool<{ id: number }, number>([port], { maxInFlightPerWorker: 1 });
+    const j1 = pool.submit({ id: 1 }, 0);
+    const j2 = pool.submit({ id: 2 }, 1);
+    throwOnCancel = true;
+
+    expect(() => pool.close()).not.toThrow();
+    await expect(j1.result).rejects.toBeInstanceOf(CancelledError);
+    await expect(j2.result).rejects.toBeInstanceOf(CancelledError);
+    expect(port.listenerCount).toBe(0);
+    expect(pool.stats()).toMatchObject({ inFlight: 0, queued: 0 });
+
+    const workerPort = makeFakePort();
+    workerPort.postMessage = () => {
+      throw new Error('detached worker port');
+    };
+    const stop = serveJobs<{ n: number }, number>(workerPort, async () => {
+      throw new Error('handler failure');
+    });
+    workerPort.deliver({ v: 1, type: 'job', job: 1, payload: { n: 1 } });
+    await new Promise((r) => setTimeout(r, 20));
+    stop();
+  });
+
+  it('Channel.request rejects invalid timeoutMs, reply() respects close(), and snapshot helpers reject bad byte sizes (#751)', async () => {
+    const port = makeFakePort();
+    const ch = new Channel<{ v: 1; type: 'req'; rid?: number }, { v: 1; type: 'req' }>(port);
+    for (const bad of [Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+      await expect(
+        ch.request({ v: 1, type: 'req' }, undefined, { timeoutMs: bad }),
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+    expect(ch.pending).toBe(0);
+    expect(port.sent).toEqual([]);
+
+    ch.handle('req', async () => {
+      throw new Error('boom');
+    });
+    port.postMessage = () => {
+      throw new Error('port detached');
+    };
+    port.deliver({ v: 1, type: 'req', rid: 99 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    ch.close();
+    expect(() => ch.reply({ v: 1, type: 'req', rid: 1 }, 'ignored')).not.toThrow();
+
+    for (const bad of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
+      expect(() => createSnapshotBuffer(bad)).toThrow(RangeError);
+      expect(() => new SnapshotReader(null, { name: 'view', bytes: bad })).toThrow(RangeError);
+    }
+    const reader = new SnapshotReader(null, { name: 'view', bytes: 64 });
+    expect(reader.receive(null as never)).toBe(false);
+
+    const { buffer } = createSnapshotBuffer(64);
+    const ports: PortLike[] = [makeFakePort()];
+    const writer = new SnapshotWriter(buffer, { name: 'view', ports });
+    ports.length = 0;
+    expect(() => writer.publish()).not.toThrow();
   });
 });
