@@ -104,19 +104,32 @@ export type MainToGen = M<
   }
 >;
 
-// render -> worldgen (through the job pool), and replies
-export type GenRequest =
-  | M<'setRing', { spec: RingSpec }>
-  | M<'genTile', { job: number; ringKey: RingKey; key: TileKey; priority: number }>
-  | M<
-      'genOverview',
-      { job: number; ringKey: RingKey; width: number; height: number; rows: [number, number] }
-    >
-  | M<'cancel', { job: number }>;
-export type GenReply =
-  | M<'tileDone', { job: number; data: TileData }>
-  | M<'overviewDone', { job: number; data: OverviewData }>
-  | M<'jobFailed', { job: number; error: string }>;
+// render -> worldgen. Jobs travel through @arcward/transport's JobPool, which wraps each
+// one in its own envelope and carries the job number, priority, cancellation and failure
+// itself, so the types here are only the payload and the result.
+
+/** Sent to every worldgen worker with JobPool.broadcast() when the ring changes. */
+export type GenBroadcast = M<'setRing', { spec: RingSpec }>;
+
+/** What render asks a worldgen worker for: the payload of a transport job. */
+export type GenJob =
+  | { kind: 'genTile'; ringKey: RingKey; key: TileKey }
+  | {
+      kind: 'genOverview';
+      ringKey: RingKey;
+      width: number;
+      height: number;
+      /** The rows to make, [start, end), so the pool can split one overview over workers. */
+      rows: [number, number];
+    };
+
+/** What a job resolves to. Typed arrays inside `data` travel in the transfer list. */
+export type GenResult = { kind: 'tile'; data: TileData } | { kind: 'overview'; data: OverviewData };
+
+/** The result type for a given job, for typing a pool: `JobPool<GenJob, GenResult>`. */
+export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
+  ? Extract<GenResult, { kind: 'tile' }>
+  : Extract<GenResult, { kind: 'overview' }>;
 
 // copy fallback for snapshots when shared memory is unavailable
 export type SnapshotCopy = M<'snapshot', { name: 'input' | 'view'; buffer: ArrayBuffer }>;
@@ -130,8 +143,7 @@ export type AnyMessage =
   | MainToSim
   | SimToMain
   | MainToGen
-  | GenRequest
-  | GenReply
+  | GenBroadcast
   | SnapshotCopy
   | ObsPortMessage;
 
@@ -153,12 +165,6 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   view: true,
   survey: true,
   pathDone: true,
-  genTile: true,
-  genOverview: true,
-  cancel: true,
-  tileDone: true,
-  overviewDone: true,
-  jobFailed: true,
   obs: true,
 };
 
