@@ -62,6 +62,19 @@ describe('headers on every response', () => {
     expect(await (await w.fetch('/')).text()).toBe(INDEX_HTML);
   });
 
+  it('serves world links with commas directly without redirecting', async () => {
+    for (const path of [
+      '/r/amber-hollow/tavu-mirel/1,2',
+      '/r/amber-hollow/tavu-mirel/1,2?class=orbital',
+      '/w/amber-hollow/1,2',
+    ]) {
+      const res = await w.fetch(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('location'), path).toBeNull();
+      expect(await res.text(), path).toBe(INDEX_HTML);
+    }
+  });
+
   it('leaves out reporting headers for the opt-out cookie and for GPC', async () => {
     const optOuts: Record<string, string>[] = [
       { Cookie: 'arcward_telemetry=off' },
