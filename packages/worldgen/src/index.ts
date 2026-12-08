@@ -31,6 +31,14 @@ export {
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
 export {
+  addNetworkToOverview,
+  applyInlandWater,
+  createOverviewInlandWater,
+  OVERVIEW_WATER_COVER,
+  type OverviewInlandWater,
+  overviewProvinceOrder,
+} from './overview/inland-water.ts';
+export {
   generateOverview,
   overviewSize,
   overviewTexelCoords,
@@ -48,6 +56,7 @@ export {
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
 export { createWater } from './water/index.ts';
+export { unpackNetwork } from './water/network/pack.ts';
 export {
   discoverJobHandlers,
   type JobModule,
