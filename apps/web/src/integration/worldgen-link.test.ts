@@ -588,4 +588,22 @@ describe('linkWorldgen', () => {
     link.onRing?.(spec);
     expect(link.pool).toBeNull();
   });
+
+  it('cancels prior overview jobs and timers when onInit is called again', () => {
+    const first = fakePool();
+    const second = fakePool();
+    let calls = 0;
+    const link = linkWorldgen({
+      makePool: () => (++calls === 1 ? first.pool : second.pool),
+    });
+    link.onInit?.(init(2));
+    link.onRing?.(spec);
+    link.onPasses?.([sky()], spec);
+    expect(first.sent.length).toBe(2);
+    expect(first.cancelled.length).toBe(0);
+
+    link.onInit?.(init(2));
+    expect(first.cancelled.length).toBe(2);
+    expect(second.sent.length).toBe(2);
+  });
 });

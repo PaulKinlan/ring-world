@@ -32,14 +32,15 @@ export const PHONE_PATH: readonly PathKeyframe[] = [
 
 /** The phone scene for `runBench`, at the page's current address and quality. */
 export function phoneScene(address: string, quality: Quality, durationS = 30): BenchSceneConfig {
+  const safeDurationS = Number.isFinite(durationS) && durationS > 0 ? durationS : 30;
   const last = PHONE_PATH[PHONE_PATH.length - 1]?.atS ?? 30;
-  const k = durationS / last;
+  const k = safeDurationS / last;
   return {
     id: 'phone-walk',
     description: 'First ring: walk, look up at the arch, fly up and back down.',
     address,
     quality,
-    durationS,
+    durationS: safeDurationS,
     keyframes: PHONE_PATH.map((p) => ({
       atS: Math.round(p.atS * k * 1000) / 1000,
       pos: { ...p.pos },
@@ -86,7 +87,18 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000;
  * display's refresh). Exact at those points; an estimate between them.
  */
 export function shareOver(w: IntervalWindow, ms: number): number {
-  if (w.count <= 0 || ms >= w.max) return 0;
+  if (
+    !Number.isFinite(ms) ||
+    !Number.isFinite(w.count) ||
+    w.count <= 0 ||
+    !Number.isFinite(w.p50) ||
+    !Number.isFinite(w.p95) ||
+    !Number.isFinite(w.p99) ||
+    !Number.isFinite(w.max) ||
+    ms >= w.max
+  ) {
+    return 0;
+  }
   const pts: Array<[number, number]> = [
     [0.9 * w.p50, 0],
     [w.p50, 0.5],
@@ -116,9 +128,19 @@ export function windowsInRun(
   startEpoch: number,
 ): { windows: IntervalWindow[]; measuredS: number } {
   const kept: IntervalWindow[] = [];
+  if (!Number.isFinite(startEpoch)) return { windows: kept, measuredS: 0 };
   let ms = 0;
   for (const w of windows) {
-    if (w.t === undefined || w.t0 === undefined || w.t0 < startEpoch) continue;
+    if (
+      w.t === undefined ||
+      w.t0 === undefined ||
+      !Number.isFinite(w.t) ||
+      !Number.isFinite(w.t0) ||
+      w.t0 < startEpoch ||
+      w.t < w.t0
+    ) {
+      continue;
+    }
     kept.push(w);
     ms += w.t - w.t0;
   }
@@ -127,7 +149,15 @@ export function windowsInRun(
 
 /** Merges the run's windows into the numbers the report shows. */
 export function summariseIntervals(windows: readonly IntervalWindow[]): IntervalSummary {
-  const ws = windows.filter((w) => w.count > 0);
+  const ws = windows.filter(
+    (w) =>
+      Number.isFinite(w.count) &&
+      w.count > 0 &&
+      Number.isFinite(w.p50) &&
+      Number.isFinite(w.p95) &&
+      Number.isFinite(w.p99) &&
+      Number.isFinite(w.max),
+  );
   let frames = 0;
   let p95 = 0;
   let worst = 0;
@@ -268,7 +298,9 @@ export function buildPhoneReport(i: PhoneReportInput): PhoneReport {
 
 /** The frame rate to judge by: the lower of the median's and the whole run's. */
 export function honestFps(r: Pick<PhoneReport, 'fps' | 'avgFps'>): number {
-  return Math.min(r.fps, r.avgFps);
+  const fps = Number.isFinite(r.fps) && r.fps > 0 ? r.fps : 0;
+  const avg = Number.isFinite(r.avgFps) && r.avgFps > 0 ? r.avgFps : 0;
+  return Math.min(fps, avg);
 }
 
 const ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';

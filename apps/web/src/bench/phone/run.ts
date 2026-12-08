@@ -5,6 +5,7 @@ import { nowEpoch, obs, type Sink } from '@arcward/obs';
 import type { App } from '../../app.ts';
 import { scaledCanvasSize } from '../../quality.ts';
 import { type RunBenchOptions, runBench } from '../harness.ts';
+import type { BenchHandle } from '../types.ts';
 import {
   buildPhoneReport,
   type Grant,
@@ -42,6 +43,9 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
   let features: string[] = [];
   const errors: string[] = [];
   let windows: IntervalWindow[] | null = null;
+  let activeBench: BenchHandle | null = null;
+  let cancelFirstFrame: (() => void) | null = null;
+  let stopped = false;
   /** The last flush time of `render.interval` per thread: where the next window begins. */
   const lastFlush = new Map<string, number>();
 
@@ -87,6 +91,7 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
 
   return {
     async run(o) {
+      if (stopped) throw new Error('phone probe stopped');
       errors.length = 0;
       const collected: IntervalWindow[] = [];
       // Windows that began before this are left out (windowsInRun). Flushing now starts
@@ -94,15 +99,34 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
       const startEpoch = nowEpoch();
       windows = collected;
       app.hub.flush();
-      const firstFrameMs = await Promise.race([
-        app.firstFrame,
-        new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
-      ]);
       const scene = phoneScene(o.address, app.quality, o.durationS);
+      let firstFrameMs: number | null = null;
       try {
-        const result = await runBench(app, scene, o.bench).promise;
+        firstFrameMs = await new Promise<number | null>((resolve) => {
+          let settled = false;
+          const finish = (v: number | null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            cancelFirstFrame = null;
+            resolve(v);
+          };
+          const timer = setTimeout(() => finish(null), 15_000);
+          cancelFirstFrame = () => finish(null);
+          app.firstFrame.then(
+            (ms) => finish(ms),
+            () => finish(null),
+          );
+        });
+        if (stopped) throw new Error('phone probe stopped');
+        const handle = runBench(app, scene, o.bench);
+        activeBench = handle;
+        const result = await handle.promise;
         errors.push(...result.errors);
       } finally {
+        cancelFirstFrame?.();
+        cancelFirstFrame = null;
+        activeBench = null;
         windows = null;
       }
       const inRun = windowsInRun(collected, startEpoch);
@@ -123,6 +147,12 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
       return report;
     },
     stop() {
+      stopped = true;
+      cancelFirstFrame?.();
+      cancelFirstFrame = null;
+      activeBench?.stop();
+      activeBench = null;
+      windows = null;
       app.hub.removeSink(sink);
       for (const off of offs.splice(0)) off();
     },

@@ -75,7 +75,10 @@ export function scaleKeyframes(
 ): PathKeyframe[] {
   if (keyframes.length === 0) return [];
   const lastAt = keyframes[keyframes.length - 1]?.atS ?? 0;
-  const scale = lastAt > 0 && targetDurationS > 0 ? targetDurationS / lastAt : 1;
+  const scale =
+    Number.isFinite(lastAt) && lastAt > 0 && Number.isFinite(targetDurationS) && targetDurationS > 0
+      ? targetDurationS / lastAt
+      : 1;
   return keyframes.map((k) => ({
     atS: Math.round(k.atS * scale * 1000) / 1000,
     pos: { ...k.pos },
