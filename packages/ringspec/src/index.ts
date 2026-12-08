@@ -1,3 +1,5 @@
 // @arcward/ringspec: Seed plus overrides to a complete, valid RingSpec, with physics coupling and corrections.
 // Public entry point. Other packages may import only from here.
-export {};
+export { type RingSpecResult, ringSpecFromName, ringSpecFromSeed } from './generate.ts';
+export { ringKey, sectorSizeM } from './key.ts';
+export { presets } from './presets.ts';

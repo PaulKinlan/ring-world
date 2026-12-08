@@ -1,0 +1,50 @@
+// Ring keys and the canonical form of a spec.
+
+import { ringClass } from '@arcward/content';
+import type { RingKey, RingSpec } from '@arcward/core';
+import { fingerprint64 } from '@arcward/rng';
+
+const hex16 = (s: bigint) => s.toString(16).padStart(16, '0');
+
+function canonicalValue(v: unknown): unknown {
+  if (typeof v === 'bigint') return hex16(v);
+  if (Array.isArray(v)) return v.map(canonicalValue);
+  if (typeof v === 'object' && v !== null) {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v).sort()) {
+      out[k] = canonicalValue((v as Record<string, unknown>)[k]);
+    }
+    return out;
+  }
+  return v;
+}
+
+/**
+ * The spec as one canonical string: keys sorted at every level, the seed as 16 hex digits,
+ * numbers in ECMAScript's shortest round-trip form (the same in every engine).
+ */
+export function canonicalSpec(spec: RingSpec): string {
+  return JSON.stringify(canonicalValue(spec));
+}
+
+/** fingerprint64 of the canonical spec, name included: what the golden tests store. */
+export function specFingerprint(spec: RingSpec): string {
+  return fingerprint64(new TextEncoder().encode(canonicalSpec(spec)));
+}
+
+/**
+ * `${gen}:${seed as 16 hex digits}:${hash}`. The hash covers everything the overrides can
+ * change. A spec does not record which of its values were overrides, so the hash is taken
+ * over the whole built spec except its display name: two specs share a key exactly when
+ * they describe the same ring.
+ */
+export function ringKey(spec: RingSpec): RingKey {
+  const { name: _name, ...built } = spec;
+  const h = fingerprint64(new TextEncoder().encode(JSON.stringify(canonicalValue(built))));
+  return `${spec.gen}:${hex16(spec.seed)}:${h}`;
+}
+
+/** Edge of a named sector (07), from the spec's ring class. Throws for a class with no content file. */
+export function sectorSizeM(spec: RingSpec): number {
+  return ringClass(spec.ringClass).sectorSizeM;
+}

@@ -1,0 +1,243 @@
+{
+  "names": {
+    "42": {
+      "key": "1-dev:a428ce5471163b02:29c63ebbaee37c79",
+      "fingerprint": "7658100a2fe19954"
+    },
+    "amber-hollow": {
+      "key": "1-dev:4e8a1b200330d2f6:2bf76a4b15a07393",
+      "fingerprint": "d3a664fcf33c0cf4"
+    },
+    "pauls-first-ring": {
+      "key": "1-dev:eb912e38970bd747:0b98536300525188",
+      "fingerprint": "bad200505971de97"
+    },
+    "a": {
+      "key": "1-dev:02c0bdbf481420f8:493a01b6a0d05ddb",
+      "fingerprint": "804567c3106965a5"
+    },
+    "tavu-mirel": {
+      "key": "1-dev:30d0bcd5f5ed2a42:301468bae1136b0f",
+      "fingerprint": "0e3b6e227827adfd"
+    },
+    "glass-meridian": {
+      "key": "1-dev:7b8857af56aaa9ce:d32c334da11f4497",
+      "fingerprint": "b05d568bc54d1486"
+    },
+    "the-long-noon": {
+      "key": "1-dev:5c97664e6ccb641b:4e70dc8fac058087",
+      "fingerprint": "7602a82d9e85716a"
+    },
+    "ü-ring": {
+      "key": "1-dev:ee9ff89249419374:0fade36d80a60844",
+      "fingerprint": "e6ddd86cb35986b4"
+    },
+    "環の世界": {
+      "key": "1-dev:b012f8fccbd05b1b:1b7f9fded55e5cb2",
+      "fingerprint": "13badc79c575bd85"
+    },
+    "ember-breach": {
+      "key": "1-dev:d7914ab227c500a5:b42d11648adc9436",
+      "fingerprint": "64177fba05c62dae"
+    },
+    "golden-0": {
+      "key": "1-dev:30062c563ad4e49e:1453db99efc59076",
+      "fingerprint": "eed8db3b994deeb1"
+    },
+    "golden-1": {
+      "key": "1-dev:c55ab65ceb15405d:1cf28b910cffd3be",
+      "fingerprint": "2805c46c6399a89b"
+    },
+    "golden-2": {
+      "key": "1-dev:c7be593d3c867347:886c61fb97ee7236",
+      "fingerprint": "91ac4159c74bd2af"
+    },
+    "golden-3": {
+      "key": "1-dev:96b3ced945e7726d:485f2bdb4f4b01de",
+      "fingerprint": "225e83c542d098bb"
+    },
+    "golden-4": {
+      "key": "1-dev:c77668b1e65e00f5:9e4f79482b41a394",
+      "fingerprint": "eb5cdc420920eda2"
+    },
+    "golden-5": {
+      "key": "1-dev:dcbf110abdc068f7:cb5a75bb22003d69",
+      "fingerprint": "e4e8c9caae06acfd"
+    },
+    "golden-6": {
+      "key": "1-dev:f4843a05bd8b934d:c6d7b8bd1b55a935",
+      "fingerprint": "40de961a21145ef8"
+    },
+    "golden-7": {
+      "key": "1-dev:fe1fdaee521e2eac:521ba30660b154a2",
+      "fingerprint": "6ab4ea4ce54b7164"
+    },
+    "golden-8": {
+      "key": "1-dev:47326625d6749187:c24d2ebab11c32aa",
+      "fingerprint": "5cc5dc93e27d1ced"
+    },
+    "golden-9": {
+      "key": "1-dev:09107d71bed4e0a4:1658fd97ee4a01c6",
+      "fingerprint": "ba59ed0324242e2f"
+    },
+    "golden-10": {
+      "key": "1-dev:ef0b041a46fb7136:51ea0d5a6e9e0d53",
+      "fingerprint": "63dc4f9b7d13572d"
+    },
+    "golden-11": {
+      "key": "1-dev:866f7bd453e7ee9e:ef5ef380f1483d8c",
+      "fingerprint": "fb38c82124128d66"
+    },
+    "golden-12": {
+      "key": "1-dev:26b8983b595db74e:06390f37098b28db",
+      "fingerprint": "db4e10f543dbe0ac"
+    },
+    "golden-13": {
+      "key": "1-dev:106075f3d4ac9fa6:820764123f00bc64",
+      "fingerprint": "d797cff19c20b5e6"
+    },
+    "golden-14": {
+      "key": "1-dev:fb5f3f6d0415edd4:39491012f0764491",
+      "fingerprint": "b80c1758808de15f"
+    },
+    "golden-15": {
+      "key": "1-dev:ababc55ae63c755a:24a722c01326ccf0",
+      "fingerprint": "363f56624b5cbfe5"
+    },
+    "golden-16": {
+      "key": "1-dev:0a8b8ca82e9b02bf:c4857219466f7ced",
+      "fingerprint": "dc30da1d2c921f1d"
+    },
+    "golden-17": {
+      "key": "1-dev:1f66bf25b5703186:3caf1bf6a771264a",
+      "fingerprint": "0f09f3a87398a907"
+    },
+    "golden-18": {
+      "key": "1-dev:05a286205ae1c7ff:fc3aea86ac5039d9",
+      "fingerprint": "b73312a52ce707ff"
+    },
+    "golden-19": {
+      "key": "1-dev:4d4eb428d28acf7d:6cccd4a583e8b40a",
+      "fingerprint": "e4162d394c88f72e"
+    },
+    "golden-20": {
+      "key": "1-dev:60b1fa84f97074b1:18bd5f23688f8859",
+      "fingerprint": "5b7f3c6214d5a692"
+    },
+    "golden-21": {
+      "key": "1-dev:5a58bef561991883:3a888dfb5909019a",
+      "fingerprint": "5163d8fec755bc1a"
+    },
+    "golden-22": {
+      "key": "1-dev:9bd89f1ee64e686f:269208d00e780634",
+      "fingerprint": "ae0e24e56b55ca26"
+    },
+    "golden-23": {
+      "key": "1-dev:9059dcd40ef59d7c:8807e5d7babf7a59",
+      "fingerprint": "aec58f90e3474a6c"
+    },
+    "golden-24": {
+      "key": "1-dev:dd943aec04662e65:4e5817c2fd2bb78b",
+      "fingerprint": "ed297b901bb569aa"
+    },
+    "golden-25": {
+      "key": "1-dev:66125717f220b99c:d7d8d727d75e016c",
+      "fingerprint": "c709a7f83b22988b"
+    },
+    "golden-26": {
+      "key": "1-dev:b9e1cba387cb300b:9715e4d885e22d27",
+      "fingerprint": "717261ed9e98a943"
+    },
+    "golden-27": {
+      "key": "1-dev:0b68f0030aca89d4:7a1060b0347854ff",
+      "fingerprint": "5e44744a833882bc"
+    },
+    "golden-28": {
+      "key": "1-dev:3cb80ec1af9e64de:68b96a450f159c16",
+      "fingerprint": "05fc413a67576add"
+    },
+    "golden-29": {
+      "key": "1-dev:feb350e30f5b4139:97420e204d42b6be",
+      "fingerprint": "9b34ce4f82f55f3b"
+    },
+    "golden-30": {
+      "key": "1-dev:f3a52f3ed728963b:c604c13abbfb4d48",
+      "fingerprint": "1bfa7a5c52f34281"
+    },
+    "golden-31": {
+      "key": "1-dev:f02adceeec604340:60d5e576c32953cd",
+      "fingerprint": "7ffa528bf0918394"
+    },
+    "golden-32": {
+      "key": "1-dev:799070d60ed873e1:2b72a00cc56cd469",
+      "fingerprint": "e2659f29632dba16"
+    },
+    "golden-33": {
+      "key": "1-dev:dc683780d6d28801:11e589026a05cdcb",
+      "fingerprint": "809dcc33b594ebeb"
+    },
+    "golden-34": {
+      "key": "1-dev:9e5a064fc443ab0c:bb7267f6cc288a88",
+      "fingerprint": "5ac28ea9c1bc1538"
+    },
+    "golden-35": {
+      "key": "1-dev:8fcb31c2262732af:dc40e4463a165b87",
+      "fingerprint": "4c1f58b94c5f3b2e"
+    },
+    "golden-36": {
+      "key": "1-dev:f2f408f734d5c45a:ec2b49e9acf076dd",
+      "fingerprint": "6383c5572f198a65"
+    },
+    "golden-37": {
+      "key": "1-dev:e67139262eb39d90:31aaa1b03c48210c",
+      "fingerprint": "5ce29a54ba41f513"
+    },
+    "golden-38": {
+      "key": "1-dev:bfaf9ca6c30f0c16:cd4d21f1c7245c3a",
+      "fingerprint": "5ce03c542135ca30"
+    },
+    "golden-39": {
+      "key": "1-dev:6ccd1b7a41a1cca0:88c36f173964ed15",
+      "fingerprint": "22237c50be2170cf"
+    }
+  },
+  "overrides": {
+    "squares-on-small": {
+      "key": "1-dev:4e8a1b200330d2f6:c91cf587058a2689",
+      "corrected": {
+        "ringClass": "small",
+        "light": "orbital"
+      }
+    },
+    "unknown-class": {
+      "key": "1-dev:4e8a1b200330d2f6:2bf76a4b15a07393",
+      "corrected": {
+        "ringClass": "tuned",
+        "starClass": "binary"
+      }
+    },
+    "radius-only": {
+      "key": "1-dev:4e8a1b200330d2f6:25a9e7fa8bbb2cca",
+      "corrected": {
+        "radiusM": 5006581.608225818
+      }
+    },
+    "great-orange-30h": {
+      "key": "1-dev:4e8a1b200330d2f6:df9d9c6530fc9e82",
+      "corrected": {
+        "ringClass": "great",
+        "dayLengthS": 108000,
+        "starClass": "orange"
+      }
+    },
+    "out-of-range": {
+      "key": "1-dev:4e8a1b200330d2f6:e111620fcd39b0f2",
+      "corrected": {
+        "widthM": 14431979.807858951,
+        "dayLengthS": 30535.020096951852,
+        "gravityG": 1.5,
+        "oceanFraction": 1
+      }
+    }
+  }
+}

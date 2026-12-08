@@ -1,0 +1,102 @@
+// Checks a built spec against its class data and the physics of 01 and 02. Used by tests;
+// not part of the public API.
+
+import { ringClasses, starClasses } from '@arcward/content';
+import { CIRC_QUANTUM_M, type RingSpec } from '@arcward/core';
+import { datan2, dcos, dsin } from '@arcward/detmath';
+import {
+  AU_M,
+  G0,
+  RIM_WALL_SCALE_HEIGHTS,
+  SCALE_HEIGHT_1G_M,
+  SUN_RADIUS_M,
+  TWO_PI,
+} from './constants.ts';
+import type { Range } from './draw.ts';
+
+const CONDITIONS = new Set(['pristine', 'weathered', 'failing', 'wrecked']);
+/** Relative slack for values recomputed from a rounded circumference. */
+const SLACK = 1e-12;
+
+function within(v: number, r: Range, slack = SLACK): boolean {
+  return v >= r[0] * (1 - slack) && v <= r[1] * (1 + slack);
+}
+
+function rel(a: number, b: number): number {
+  return Math.abs(a - b) / Math.abs(b);
+}
+
+function allFinite(v: unknown, path: string, out: string[]): void {
+  if (typeof v === 'number' && !Number.isFinite(v)) out.push(`${path} is not finite`);
+  else if (typeof v === 'object' && v !== null) {
+    for (const [k, x] of Object.entries(v)) allFinite(x, `${path}.${k}`, out);
+  }
+}
+
+/** Every rule a spec must keep. Empty when valid. */
+export function specProblems(s: RingSpec): string[] {
+  const p: string[] = [];
+  allFinite(s, 'spec', p);
+  const rc = ringClasses.find((c) => c.id === s.ringClass);
+  const sc = starClasses.find((c) => c.id === s.star.starClass);
+  if (!rc) return [...p, `no ring class ${s.ringClass}`];
+  if (!sc) return [...p, `no star class ${s.star.starClass}`];
+
+  const n = s.circumferenceM / CIRC_QUANTUM_M;
+  if (!Number.isInteger(n) || n < 1) p.push(`circumference ${s.circumferenceM} not quantised`);
+  if (rel(s.radiusM, s.circumferenceM / TWO_PI) > 1e-15) p.push('radius != C / 2π');
+  if (!within(s.radiusM, rc.radiusM)) p.push(`radius ${s.radiusM} outside class`);
+  if (!within(s.widthM, rc.widthM)) p.push(`width ${s.widthM} outside class`);
+  if (!within(s.gravityG, rc.gravityG)) p.push(`gravity ${s.gravityG} outside class`);
+  const v = Math.sqrt(s.gravityG * G0 * s.radiusM);
+  if (rel(s.spinMps, v) > 1e-9) p.push('spin != sqrt(g r)');
+  if (rel(s.rotationS, (TWO_PI * s.radiusM) / v) > 1e-9) p.push('rotation != 2πr / v');
+  if (!within(s.rimWallHeightM, rc.rimWallHeightM)) p.push('rim wall outside class');
+  if (s.rimWallHeightM < (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / s.gravityG) {
+    p.push('rim wall too low to hold the air');
+  }
+
+  if (!within(s.star.luminositySun, sc.luminositySun)) p.push('luminosity outside star class');
+  const dist = rc.starInside ? s.radiusM : Math.sqrt(s.star.luminositySun) * AU_M;
+  if (rel(s.star.angularRadiusRad, (sc.radiusSun * SUN_RADIUS_M) / dist) > 1e-9) {
+    p.push('star angular radius inconsistent');
+  }
+
+  const opt = rc.light.find((l) => l.kind === s.light.kind);
+  if (!opt) p.push(`light ${s.light.kind} not offered by class`);
+  if (s.light.kind === 'squares') {
+    if (!rc.starInside) p.push('squares without the star inside');
+    const pl = s.light.plates;
+    if (!Number.isInteger(pl.count)) p.push('plate count not whole');
+    if (opt?.plateCount && !within(pl.count, opt.plateCount, 0)) p.push('plate count outside');
+    if (opt?.dayLengthS && !within(pl.periodS / pl.count, opt.dayLengthS, 1e-12)) {
+      p.push('squares day outside');
+    }
+    if (pl.angularLength * pl.count >= TWO_PI) p.push('plates cover the whole sky');
+    if (pl.plateRadiusM <= 0 || pl.plateRadiusM >= s.radiusM) p.push('plate ring radius');
+    const starR = sc.radiusSun * SUN_RADIUS_M;
+    if (pl.plateRadiusM <= starR) p.push('plates inside the star');
+    // Exact geometry: seen from the ring under a plate's centre, the plate's edge must lie
+    // outside the star's limb, or that night is never a full eclipse.
+    const half = pl.angularLength / 2;
+    const edge = datan2(pl.plateRadiusM * dsin(half), s.radiusM - pl.plateRadiusM * dcos(half));
+    const sinA = starR / s.radiusM;
+    if (edge < datan2(sinA, Math.sqrt(1 - sinA * sinA)))
+      p.push('plates too narrow to hide the star');
+  } else if (s.light.kind === 'orbital') {
+    if (rc.starInside) p.push('orbital with the star inside');
+    if (s.light.orbit.dayLengthS !== s.rotationS) p.push('orbital day != rotation');
+    if (opt?.tiltRad && !within(s.light.orbit.tiltRad, opt.tiltRad, 0)) p.push('tilt outside');
+  } else {
+    const a = s.light.artificial;
+    if (opt?.dayLengthS && !within(a.dayLengthS, opt.dayLengthS)) p.push('artificial day');
+    if (!opt?.artificialKinds?.includes(a.kind)) p.push('artificial kind not offered');
+    if (a.condition < 0 || a.condition > 1) p.push('artificial condition');
+  }
+
+  if (s.oceanFraction < 0 || s.oceanFraction > 1) p.push('ocean fraction');
+  if (!CONDITIONS.has(s.condition)) p.push('condition');
+  if (s.atmosphere.density <= 0) p.push('atmosphere density');
+  if (Math.max(...s.atmosphere.tintRGB) !== 1) p.push('tint not normalised');
+  return p;
+}
