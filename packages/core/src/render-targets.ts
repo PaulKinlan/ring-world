@@ -71,7 +71,18 @@ export const RENDER_TARGETS: Readonly<Record<RenderTargetName, RenderTargetSpec>
     writtenAt: PASS_ORDER.ambient,
     lifetime: 'frame',
   },
-  /** r: view depth of the water surface (m); gb: octahedral normal; a: flags, 0 where there is no water. */
+  /**
+   * The visible water surface, written before the water pass shades it so that
+   * reflections can start from it: view depth, octahedral normal and flags (34), with
+   * flags 0 where there is no water. The exact layout of the channels belongs to the
+   * water task (35).
+   *
+   * A 16-bit float holds about 1 part in 2,000 and overflows above 65,504, so the depth
+   * here is coarse: half a metre at a kilometre, and it must be stored in a unit that
+   * cannot overflow at ring scale. It is good enough to tell where water is and roughly
+   * how far. It is not good enough to place the start of a reflection ray; that point
+   * has to come from a full-precision source (issue #349).
+   */
   waterSurface: {
     format: 'rgba16float',
     basis: 'internal',

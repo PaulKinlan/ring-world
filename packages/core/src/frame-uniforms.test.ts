@@ -125,6 +125,60 @@ describe('frame uniforms', () => {
     expect(Array.from(out)).not.toContain(-7);
   });
 
+  it('takes the jitter out of viewProj when prevViewProj is left out', () => {
+    // A writer that jitters but gives no previous matrix means "nothing moved". The
+    // previous matrix carries no jitter, so a still point must come out with no motion.
+    const O = FRAME_UNIFORM_OFFSETS;
+    const out = new Float32Array(FRAME_UNIFORM_FLOATS);
+    // Column-major, with a perspective row so that clip.w varies with the point.
+    const plain = [1.5, 0, 0, 0, 0, 2.5, 0, 0, 0.25, -0.5, 0, 1, 3, -2, 0.0625, 4];
+    const jx = 0.25;
+    const jy = -0.125;
+    const jittered = plain.slice();
+    for (let c = 0; c < 16; c += 4) {
+      const w = plain[c + 3] as number;
+      jittered[c] = (plain[c] as number) + jx * w;
+      jittered[c + 1] = (plain[c + 1] as number) + jy * w;
+    }
+    writeFrameUniforms(
+      {
+        viewProj: jittered,
+        invViewProj: jittered,
+        originToCamera: [0, 0, 0, 0],
+        ring: [0, 0, 0, 0],
+        cameraRing: [0, 0, 0, 0],
+        sunDir: [0, 0, 1, 1],
+        sunColor: [1, 1, 1, 0],
+        light: new Float32Array(LIGHT_BLOCK_FLOATS),
+        viewport: [1280, 720, 1 / 1280, 1 / 720],
+        time: [0, 0, 0, 1],
+        jitter: [jx, jy, 0, 0],
+      },
+      out,
+    );
+    // Every value here is exact in float32, so the matrices compare exactly.
+    expect(Array.from(out.subarray(O.viewProj, O.viewProj + 16))).toEqual(jittered);
+    expect(Array.from(out.subarray(O.prevViewProj, O.prevViewProj + 16))).toEqual(plain);
+
+    // The same thing as a shader sees it: project a point both ways, remove this frame's
+    // jitter from the current position, and the two agree.
+    const project = (at: number, p: readonly [number, number, number]) => {
+      const row = (r: number) =>
+        (out[at + r] as number) * p[0] +
+        (out[at + 4 + r] as number) * p[1] +
+        (out[at + 8 + r] as number) * p[2] +
+        (out[at + 12 + r] as number);
+      const w = row(3);
+      return [row(0) / w, row(1) / w] as const;
+    };
+    const point = [2, -3, 5] as const;
+    const now = project(O.viewProj, point);
+    const before = project(O.prevViewProj, point);
+    expect(now[0] - (out[O.jitter] as number)).toBeCloseTo(before[0], 6);
+    expect(now[1] - (out[O.jitter + 1] as number)).toBeCloseTo(before[1], 6);
+    expect(now[0]).not.toBeCloseTo(before[0], 3);
+  });
+
   it('writes the M1.5 fields when they are given', () => {
     const O = FRAME_UNIFORM_OFFSETS;
     const out = new Float32Array(FRAME_UNIFORM_FLOATS);

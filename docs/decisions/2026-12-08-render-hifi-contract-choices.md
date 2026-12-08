@@ -31,7 +31,8 @@ they had to be settled in the contract. Each is recorded here with what was not 
    with jitter removed from both. Last frame's uv is `uv - motion`.
 4. **Jitter is inside `viewProj`.** `viewProj` and `invViewProj` include this frame's
    sub-pixel jitter, so M1 passes are anti-aliased without being edited. `jitter` holds
-   this frame's and last frame's offsets in NDC so a shader can take them out.
+   this frame's and last frame's offsets in NDC so a shader can take them out. It is
+   applied as `clip.xy += jitter.xy * clip.w`.
    `prevViewProj` has no jitter, and maps a position relative to *this* frame's camera
    to last frame's clip space (the camera's movement is folded in), because `viewProj`
    is camera-relative and has no translation of its own.
@@ -48,6 +49,13 @@ they had to be settled in the contract. Each is recorded here with what was not 
      Design 34 gives it for laptops only.
    - The hero tier's water GPU budget is 1.2 ms, from the table in 34, which adds up to
      the 12 ms total. Design 35 and the water tasks say 1.5 ms (issue #337).
+9. **`waterSurface` is fixed by format only.** Design 34 puts a view depth in this
+   `rgba16float` target so that reflections can start from the water. A 16-bit float is
+   too coarse for that (about 0.5 m at 1 km) and a depth in metres overflows at 65.5 km.
+   The contract therefore fixes the format and says what the target is for, and leaves
+   the layout of its channels to the water task. Where reflections get a precise start
+   point is an open design question (issue #349); it has to be answered before
+   `render-reflections` or `render-water` starts.
 
 ## Consequences
 

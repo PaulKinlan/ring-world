@@ -19,7 +19,7 @@ struct FrameUniforms {
   time: vec4<f32>,            // seconds into the local day, day fraction 0..1, frame index, exposure
   prevViewProj: mat4x4<f32>,  // this frame's camera-relative position to last frame's clip space, without jitter
   cloudShadow: mat4x4<f32>,   // camera-relative position to cloud shadow map uv (xy in 0..1); identity when there is no map
-  jitter: vec4<f32>,          // xy: this frame's sub-pixel jitter (NDC, already in viewProj); zw: last frame's
+  jitter: vec4<f32>,          // xy: this frame's sub-pixel jitter (NDC, already in viewProj: clip.xy += jitter.xy * clip.w); zw: last frame's
   internalSize: vec4<f32>,    // width, height, 1/width, 1/height (px) of the internal resolution
   outputSize: vec4<f32>,      // width, height, 1/width, 1/height (px) of the output after upscaling
   exposure: vec4<f32>,        // this frame's exposure (same as time.w), last frame's, compensation (stops), unused
@@ -83,12 +83,17 @@ export interface FrameUniformValues {
   /**
    * Maps a position relative to this frame's camera to last frame's clip space, with no
    * jitter in it. It includes how far the camera moved since last frame, so a shader
-   * reprojects with one multiply. Left out: `viewProj` (nothing moved).
+   * reprojects with one multiply. Left out: `viewProj` with this frame's `jitter` taken
+   * back out, which says that nothing moved.
    */
   prevViewProj?: ArrayLike<number>;
   /** Camera-relative position to cloud shadow map uv. Left out: identity. */
   cloudShadow?: ArrayLike<number>;
-  /** xy: this frame's jitter in NDC, as applied to `viewProj`; zw: last frame's. Left out: zero. */
+  /**
+   * xy: this frame's jitter in NDC; zw: last frame's. Whoever sets it has already put it
+   * into `viewProj` and `invViewProj` as `clip.xy += jitter.xy * clip.w` (row 0 of the
+   * matrix plus jitter.x times row 3, and the same for row 1 with jitter.y). Left out: zero.
+   */
   jitter?: V4;
   /** width, height, 1/width, 1/height of the internal resolution. Left out: `viewport`. */
   internalSize?: V4;
@@ -124,7 +129,21 @@ export function writeFrameUniforms(v: FrameUniformValues, out: Float32Array): vo
   put(out, O.viewport, v.viewport, 4);
   put(out, O.time, v.time, 4);
 
-  put(out, O.prevViewProj, v.prevViewProj ?? v.viewProj, 16);
+  if (v.prevViewProj) {
+    put(out, O.prevViewProj, v.prevViewProj, 16);
+  } else {
+    // Nothing moved: this frame's matrix. `prevViewProj` carries no jitter, so the jitter
+    // that is in `viewProj` comes back out (rows 0 and 1 minus jitter times row 3).
+    const jx = v.jitter?.[0] ?? 0;
+    const jy = v.jitter?.[1] ?? 0;
+    for (let c = 0; c < 16; c += 4) {
+      const w = v.viewProj[c + 3] ?? 0;
+      out[O.prevViewProj + c] = (v.viewProj[c] ?? 0) - jx * w;
+      out[O.prevViewProj + c + 1] = (v.viewProj[c + 1] ?? 0) - jy * w;
+      out[O.prevViewProj + c + 2] = v.viewProj[c + 2] ?? 0;
+      out[O.prevViewProj + c + 3] = w;
+    }
+  }
   if (v.cloudShadow) put(out, O.cloudShadow, v.cloudShadow, 16);
   else putIdentity(out, O.cloudShadow);
   if (v.jitter) put(out, O.jitter, v.jitter, 4);

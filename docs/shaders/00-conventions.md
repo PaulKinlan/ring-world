@@ -102,9 +102,9 @@ never move; the eight after `time` were added for the M1.5 pipeline by `contract
 | `light` | `array<vec4<f32>, 4>` | 52 | 208 | 64 | Scheme-specific 16-float block packed by `@arcward/light` `lightUniforms()` |
 | `viewport` | `vec4<f32>` | 68 | 272 | 16 | `width`, `height`, `1/width`, `1/height` (framebuffer pixels) |
 | `time` | `vec4<f32>` | 72 | 288 | 16 | `x`: seconds into local day, `y`: day fraction `0..1`, `z`: frame index, `w`: exposure |
-| `prevViewProj` | `mat4x4<f32>` | 76 | 304 | 64 | This frame's camera-relative position to last frame's clip space, no jitter (camera movement folded in). Neutral: `viewProj` |
+| `prevViewProj` | `mat4x4<f32>` | 76 | 304 | 64 | This frame's camera-relative position to last frame's clip space, no jitter (camera movement folded in). Neutral: `viewProj` with this frame's jitter removed |
 | `cloudShadow` | `mat4x4<f32>` | 92 | 368 | 64 | Camera-relative position to cloud shadow map uv (`xy` in `0..1`). Neutral: identity |
-| `jitter` | `vec4<f32>` | 108 | 432 | 16 | `xy`: this frame's sub-pixel jitter in NDC (already inside `viewProj` and `invViewProj`), `zw`: last frame's. Neutral: `0` |
+| `jitter` | `vec4<f32>` | 108 | 432 | 16 | `xy`: this frame's sub-pixel jitter in NDC (already inside `viewProj` and `invViewProj`, as `clip.xy += jitter.xy * clip.w`), `zw`: last frame's. Neutral: `0` |
 | `internalSize` | `vec4<f32>` | 112 | 448 | 16 | `width`, `height`, `1/width`, `1/height` of the internal resolution. Neutral: `viewport` |
 | `outputSize` | `vec4<f32>` | 116 | 464 | 16 | `width`, `height`, `1/width`, `1/height` of the output after upscaling. Neutral: `viewport` |
 | `exposure` | `vec4<f32>` | 120 | 480 | 16 | `x`: this frame's exposure (same as `time.w`), `y`: last frame's, `z`: compensation in stops, `w`: unused |
