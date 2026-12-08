@@ -277,6 +277,66 @@ describe('worldgen-tree-of-life', () => {
     expect(failingHhi / runs).toBeGreaterThan(weatheredHhi / runs);
   });
 
+  it('excludes flora incompatible with the requested style and reserves slots for available roles', () => {
+    const builtInStyle = provinceStyles[0];
+    if (!builtInStyle) throw new Error('expected at least one built-in provinceStyle');
+    const customStyle = {
+      ...builtInStyle,
+      id: 'custom-basalt-shelf',
+      name: 'Custom Basalt Shelf',
+    };
+    const spec = makeSpec(88n, presets.orbital, { condition: 'weathered' });
+    const builtInTree = generateTreeOfLife(spec);
+    const builtInById = new Map(builtInTree.species.map((s) => [s.id, s]));
+    const builtInAsm = provinceAssemblage(builtInTree, builtInStyle, 88n);
+    for (const m of builtInAsm.members) {
+      const sp = builtInById.get(m.speciesId);
+      if (sp?.plant) {
+        expect(sp.plant.provinceStyles).toContain(builtInStyle.id);
+      }
+    }
+
+    // Custom province style excludes base flora tagged only with built-in style ids.
+    const customTree = generateTreeOfLife(spec, { provinceStyles: [customStyle] });
+    const customById = new Map(customTree.species.map((s) => [s.id, s]));
+    const customAsm = provinceAssemblage(customTree, customStyle, 88n);
+    expect(customAsm.members.some((m) => customById.get(m.speciesId)?.plant !== undefined)).toBe(
+      true,
+    );
+    for (const m of customAsm.members) {
+      const sp = customById.get(m.speciesId);
+      if (sp?.plant) {
+        expect(sp.plant.provinceStyles).toContain(customStyle.id);
+      }
+    }
+
+    // Even when > 12 high-fit producers match the style, weathered assemblages keep available non-producer roles.
+    const sampleProducer = builtInTree.species.find(
+      (s) => s.role === 'producer' && s.styleId === builtInStyle.id,
+    );
+    const sampleConsumer = builtInTree.species.find((s) => s.role !== 'producer');
+    if (!sampleProducer || !sampleConsumer) {
+      throw new Error('expected both producer and non-producer sample species');
+    }
+    const producerHeavyTree = {
+      ...builtInTree,
+      species: [
+        ...Array.from({ length: 15 }, (_, idx) => ({
+          ...sampleProducer,
+          id: `prod-${idx}`,
+        })),
+        { ...sampleConsumer, id: 'cons-grazer', role: 'grazer' as const, styleId: null },
+        { ...sampleConsumer, id: 'cons-predator', role: 'predator' as const, styleId: null },
+      ],
+    };
+    const diverseAsm = provinceAssemblage(producerHeavyTree, builtInStyle, 99n);
+    expect(diverseAsm.members).toHaveLength(12);
+    const roles = new Set(diverseAsm.members.map((m) => m.role));
+    expect(roles.has('producer')).toBe(true);
+    expect(roles.has('grazer')).toBe(true);
+    expect(roles.has('predator')).toBe(true);
+  });
+
   it('matches committed golden fingerprints across reference rings and stays far under budget', () => {
     const fixtures = [
       {

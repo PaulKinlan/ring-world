@@ -96,7 +96,8 @@ const EMPTY_SURVIVAL: SurvivalHooks = {
 
 const VALID_ID_RE = /^[a-z][a-z0-9-]*$/;
 
-function sanitizeSlug(raw: string): string {
+/** Normalizes a province style id to match `@arcward/content`'s plant-species slug schema. */
+export function sanitizeSlug(raw: string): string {
   const lowered = raw
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')

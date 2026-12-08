@@ -9,7 +9,7 @@ import { clamp, dpow, lerp } from '@arcward/detmath';
 import { deriveSeed, Pcg32 } from '@arcward/rng';
 import { type Biosphere, generateBiosphere, type TreeOfLifeOptions } from './biosphere.ts';
 import { deriveLineage, type Lineage } from './lineages.ts';
-import { deriveSpecies, type EcologicalRole, type Species } from './species.ts';
+import { deriveSpecies, type EcologicalRole, type Species, sanitizeSlug } from './species.ts';
 
 const MAX_ASSEMBLAGE_MEMBERS = 12;
 
@@ -101,40 +101,51 @@ export function provinceAssemblage(
     0,
     1,
   );
+  const styleSlug = sanitizeSlug(style.id);
   const scored: { species: Species; fit: number }[] = [];
   for (let i = 0; i < tree.species.length; i++) {
     const sp = tree.species[i] as Species;
+    if (
+      sp.plant &&
+      !sp.plant.provinceStyles.includes(style.id) &&
+      !sp.plant.provinceStyles.includes(styleSlug)
+    ) {
+      continue;
+    }
     const rng = new Pcg32(deriveSeed(seed, sp.id));
     const ruggedFit = 1 - Math.abs(sp.climateAffinity.ruggedness - targetRugged);
-    const styleMatch =
-      sp.styleId === style.id
-        ? 0.45
-        : sp.styleId === null
-          ? 0.2
-          : sp.plant?.provinceStyles.includes(style.id)
-            ? 0.25
-            : 0.02;
+    const styleMatch = sp.styleId === style.id ? 0.45 : sp.styleId === null ? 0.2 : 0.25;
     const roleBonus = sp.role === 'producer' ? 0.18 : 0.08;
     const fit = Math.max(0.01, ruggedFit * 0.55 + styleMatch + roleBonus + rng.range(0, 0.14));
     scored.push({ species: sp, fit });
   }
 
-  scored.sort(
-    (a, b) =>
-      b.fit - a.fit || (a.species.id < b.species.id ? -1 : a.species.id > b.species.id ? 1 : 0),
-  );
+  const byFitDesc = (a: { species: Species; fit: number }, b: { species: Species; fit: number }) =>
+    b.fit - a.fit || (a.species.id < b.species.id ? -1 : a.species.id > b.species.id ? 1 : 0);
+  scored.sort(byFitDesc);
 
   const limit = Math.min(MAX_ASSEMBLAGE_MEMBERS, scored.length);
-  const chosen = scored.slice(0, limit);
-  if (chosen.length === 0) {
+  if (limit === 0) {
     return { ringKey: tree.biosphere.ringKey, styleId: style.id, seed, members: [] };
   }
 
-  // Ensure at least one producer leads into the food web if the tree has any producer at all.
-  if (!chosen.some((c) => c.species.role === 'producer')) {
-    const firstProducer = scored.find((c) => c.species.role === 'producer');
-    if (firstProducer) chosen[chosen.length - 1] = firstProducer;
+  // Reserve one slot for the highest-fit eligible representative of each present ecological role
+  // so producers never crowd out available consumer/decomposer/pollinator roles.
+  const chosen: { species: Species; fit: number }[] = [];
+  const pickedIdx = new Set<number>();
+  const seenRoles = new Set<EcologicalRole>();
+  for (let i = 0; i < scored.length && chosen.length < limit; i++) {
+    const item = scored[i] as { species: Species; fit: number };
+    if (seenRoles.has(item.species.role)) continue;
+    seenRoles.add(item.species.role);
+    pickedIdx.add(i);
+    chosen.push(item);
   }
+  for (let i = 0; i < scored.length && chosen.length < limit; i++) {
+    if (pickedIdx.has(i)) continue;
+    chosen.push(scored[i] as { species: Species; fit: number });
+  }
+  chosen.sort(byFitDesc);
 
   const skew = tree.biosphere.dominanceSkew;
   const fitExp = lerp(0.9, 6.0, skew);

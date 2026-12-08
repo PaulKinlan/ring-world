@@ -1,8 +1,8 @@
-# 2026-12-08 — M3 `worldgen-tree-of-life` (staged pure library)
+# 2026-12-08 — M3 `worldgen-tree-of-life` (`#517`)
 
 - **Tool / model:** Antigravity (`gemini-pro-next`, `@render-trees`)
-- **Task spec:** `docs/tasks/worldgen-tree-of-life.md` (proposed in docs-only `PR #497`, M3 wave 9)
-- **Branch:** `antigravity/worldgen-tree-of-life` (branched from `origin/main` `ae0d2ba`, zero overlap with `PR #497`)
+- **Task spec:** [`docs/tasks/worldgen-tree-of-life.md`](../tasks/worldgen-tree-of-life.md) (merged via `PR #497` at `1eb19b5`, issue `#517`, M3 wave 9)
+- **Branch:** `antigravity/worldgen-tree-of-life` (branched from `ae0d2ba`, merged through `origin/main` `d1f936b`)
 - **Flag note (per `docs/tasks/README.md`):** This PR delivers a pure, deterministic worldgen library with no visible runtime effect on its own; M1's hand-written `plantSpecies` catalog, worker jobs, and golden fixtures are completely untouched. Exports `TREE_OF_LIFE_FLAG = 'tree-of-life'` for the follow-up integration PR that wires generated flora into placement/rendering behind `?flags=tree-of-life`.
 
 ## What changed
@@ -32,7 +32,14 @@ Strictly inside `packages/worldgen/src/life/tree-of-life/**` + additive re-expor
 - `pnpm --filter @arcward/worldgen exec vitest run --project node src/life/tree-of-life/tree-of-life.test.ts` — **8/8 passed** in `342 ms`.
 - `pnpm --filter @arcward/worldgen exec vitest run --project node src/index.test.ts src/life/placement/golden.test.ts src/life/shapes/golden.test.ts` — **3/3 passed** in `697 ms` (15/15 plant placement golden tiles & tree shape goldens bit-for-bit unchanged).
 
+## Round-2 Copilot review fixes (`origin/main@d1f936b`)
+
+- Merged `origin/main` `d1f936b` cleanly (auto-merged `packages/worldgen/src/index.ts` alongside `#458`, `0` conflicts).
+- `PRRT_kwDOWKvz287BU-Rp` (`assemblage.ts`, `species.ts`): skipped any plant species whose `plant.provinceStyles` includes neither `style.id` nor `sanitizeSlug(style.id)` before scoring so assemblages never assign positive abundance to placement-incompatible flora (including base flora under custom `opts.provinceStyles`).
+- `PRRT_kwDOWKvz287BU-Sm` (`assemblage.ts`): changed top-12 selection to reserve one slot for the highest-fit eligible representative of each distinct ecological role present (filling remaining slots by fit, then sorting descending by fit before dominance-skew weighting) so producers cannot crowd out available non-producer roles.
+- Added regression test in `tree-of-life.test.ts` covering built-in and custom style flora compatibility plus a 15-producer / 2-consumer weathered-ring fixture (`9/9` pass in `525 ms`; `p50 = 0.1960 ms`, `p95 = 0.3038 ms`; golden fingerprints unchanged: `d62accc5`, `5e8d4848`, `2e8caf4d`).
+
 ## Notes
 
-- Kept as a **draft** PR (`antigravity/worldgen-tree-of-life`) until `PR #497` (`docs/tasks/worldgen-tree-of-life.md`) merges and `main-red` (`#491`) closes.
+- Marked ready for review linking `Closes #517`.
 - Note on determinism bug caught in tests-first run: passing 64-bit `bigint` `provinceSeed` directly into `deriveSeed` threw `RangeError` (`deriveSeed` accepts `number | string` safe-integer elements); fixed by splitting into unsigned 32-bit `seedHi` / `seedLo` components and covered with a high-bit regression test (`1n` vs `(1n << 40n) | 1n`).
