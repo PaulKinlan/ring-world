@@ -37,31 +37,57 @@ function octaveSeed(seed32: number, i: number): number {
   return hashY(hashLane(hashSeed(seed32), i), OCTAVE_TAG) | 0;
 }
 
-// Octave hash start states for the last few seeds used, so a sum does not hash its seed
-// once per octave (callers sample millions of points under one seed). A pure cache: the
-// result never depends on what it holds. One per worker, as every module is.
-const CACHE_SEEDS = 4;
+// Octave hash start states for recently used seeds, so a sum does not re-hash its seed
+// once per octave when callers alternate across many fields (e.g. multi-province terrain
+// blends and plant cover/clump layers, #365). A pure cache: outputs never depend on what
+// it holds. One per worker, as every module is.
+const CACHE_SET_BITS = 7;
+const CACHE_SETS = 1 << CACHE_SET_BITS; // 128 sets, 2-way LRU -> 256 slots (O(1) lookup)
+const CACHE_SEEDS = CACHE_SETS * 2;
+const CACHE_SET_SHIFT = 32 - CACHE_SET_BITS;
 const CACHE_OCTAVES = 32;
+const SEED_HASH_MUL = 0x9e37_79b1;
 /** Octave 32 would need a lattice of 2^32 cells or more, past the hash's range. */
 export const MAX_OCTAVES = CACHE_OCTAVES;
 const cacheKey = new Int32Array(CACHE_SEEDS);
 const cacheFull = new Uint8Array(CACHE_SEEDS);
+const cacheVictim = new Uint8Array(CACHE_SETS);
 const cacheStart = new Int32Array(CACHE_SEEDS * CACHE_OCTAVES);
-let cacheNext = 0;
+let lastSeed = 0;
+let lastBase = -1;
 
 /** Index into cacheStart of the first octave's hash start state for seed32. */
 function octaveStarts(seed32: number): number {
-  for (let k = 0; k < CACHE_SEEDS; k++) {
-    if (cacheKey[k] === seed32 && cacheFull[k] === 1) return k * CACHE_OCTAVES;
+  if (seed32 === lastSeed && lastBase >= 0) return lastBase;
+  const set = Math.imul(seed32, SEED_HASH_MUL) >>> CACHE_SET_SHIFT;
+  const s0 = set << 1;
+  if (cacheKey[s0] === seed32 && cacheFull[s0] === 1) {
+    const base = s0 * CACHE_OCTAVES;
+    cacheVictim[set] = 1;
+    lastSeed = seed32;
+    lastBase = base;
+    return base;
   }
-  const k = cacheNext;
-  cacheNext = (k + 1) % CACHE_SEEDS;
+  const s1 = s0 | 1;
+  if (cacheKey[s1] === seed32 && cacheFull[s1] === 1) {
+    const base = s1 * CACHE_OCTAVES;
+    cacheVictim[set] = 0;
+    lastSeed = seed32;
+    lastBase = base;
+    return base;
+  }
+  const way = cacheVictim[set] as number;
+  const k = s0 | way;
+  const base = k * CACHE_OCTAVES;
   for (let i = 0; i < CACHE_OCTAVES; i++) {
-    cacheStart[k * CACHE_OCTAVES + i] = hashSeed(octaveSeed(seed32, i));
+    cacheStart[base + i] = hashSeed(octaveSeed(seed32, i));
   }
   cacheKey[k] = seed32;
   cacheFull[k] = 1;
-  return k * CACHE_OCTAVES;
+  cacheVictim[set] = way ^ 1;
+  lastSeed = seed32;
+  lastBase = base;
+  return base;
 }
 
 /**
