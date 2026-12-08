@@ -2,7 +2,8 @@
 // Boots the real startApp with the real @arcward/sim and @arcward/render workers,
 // applies the target world address from `?address=...`, and attaches either `?bench=<scene>`
 // or `?benchShot=1` (for --gpu-check screenshots).
-import type { Quality } from '@arcward/core';
+import { type ObsRecord, type Quality, tilesMetric } from '@arcward/core';
+import type { Sink } from '@arcward/obs';
 import type { WorkerFactory } from '../app.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
@@ -78,12 +79,15 @@ const noopHistory: Pick<History, 'replaceState' | 'state'> = {
 // so benchmarks measure the M1 page as players get it; `?flags=no-<flag>` still turns one
 // off. Screenshots (`benchShot`) leave out the overlay and the skeleton's hint and status
 // line, so the reference views are clear (#275).
-const shotOnly = new URLSearchParams(runnerSearch).get('benchShot') === '1';
+const params = new URLSearchParams(runnerSearch);
+const shotOnly = params.get('benchShot') === '1';
+const shotQuality = shotOnly ? ((params.get('quality') as Quality | null) ?? 'high') : undefined;
 const app = startSkeleton({
   canvas,
   message,
   location: shotOnly ? withFlag(loc, 'no-ui-onboarding-and-privacy') : loc,
   hud: !shotOnly,
+  ...(shotQuality ? { quality: shotQuality } : {}),
   history: noopHistory,
   workers: benchWorkers,
   telemetry: false,
@@ -91,14 +95,53 @@ const app = startSkeleton({
   reload: null,
 }).app;
 
-const params = new URLSearchParams(runnerSearch);
 if (params.has('bench')) {
   attachBench(app, runnerSearch);
-} else if (params.get('benchShot') === '1') {
-  const quality = (params.get('quality') as Quality | null) ?? 'high';
+} else if (shotOnly) {
+  const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
+  const maxTileSettleMs = 25_000;
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   const errors: string[] = [];
+  let terrainSettled = false;
+  let wakeTileWait: (() => void) | null = null;
+  const residentMetric = tilesMetric('resident');
+  const queuedMetric = tilesMetric('queued');
+  const uploadedMetric = tilesMetric('uploaded');
+
+  const tileSink: Sink = {
+    name: 'bench-shot-tiles',
+    write(records: readonly ObsRecord[]) {
+      let sawResident = false;
+      let resident = 0;
+      let queued = 0;
+      let uploaded = 0;
+      for (const r of records) {
+        if (r.th !== 'render' || r.k !== 'count') continue;
+        if (r.n === residentMetric) {
+          sawResident = true;
+          resident = r.v;
+        } else if (r.n === queuedMetric) {
+          queued = r.v;
+        } else if (r.n === uploadedMetric) {
+          uploaded = r.v;
+        }
+      }
+      if (!sawResident) return;
+      // A full 1 s render obs flush with resident tiles, zero queued tile jobs, and zero GPU
+      // uploads means every visible tile has finished streaming and rendered (critical on slow
+      // software WebGPU adapters like SwiftShader where fixed wall-clock settleMs is too few frames).
+      if (resident > 0 && queued === 0 && uploaded === 0) {
+        terrainSettled = true;
+        wakeTileWait?.();
+        wakeTileWait = null;
+      } else {
+        terrainSettled = false;
+      }
+    },
+  };
+  app.hub.addSink(tileSink);
+
   app.render?.on('ready', (m) => {
     adapter = {
       vendor: m.adapter.vendor ?? '',
@@ -107,23 +150,49 @@ if (params.has('bench')) {
       ...(m.adapter.device ? { device: m.adapter.device } : {}),
     };
   });
-  app.render?.on('fatal', (m) => errors.push(m.reason));
+  app.render?.on('fatal', (m) => {
+    errors.push(m.reason);
+    wakeTileWait?.();
+    wakeTileWait = null;
+  });
 
   const ready = (async () => {
-    const ok = await app.started;
-    if (!ok) throw new Error('app failed to start');
-    app.setQuality(quality);
-    const firstFrameMs = await Promise.race([
-      app.firstFrame,
-      new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
-    ]);
-    await new Promise((r) => setTimeout(r, settleMs));
-    return {
-      adapter,
-      isSoftwareAdapter: isSoftwareAdapterInfo(adapter),
-      firstFrameMs,
-      errors,
-    };
+    try {
+      const ok = await app.started;
+      if (!ok) throw new Error('app failed to start');
+      app.setQuality(quality);
+      const firstFrameMs = await Promise.race([
+        app.firstFrame,
+        new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
+      ]);
+      await new Promise((r) => setTimeout(r, settleMs));
+      if (
+        firstFrameMs !== null &&
+        errors.length === 0 &&
+        app.flags.includes('render-terrain') &&
+        !terrainSettled
+      ) {
+        await new Promise<void>((resolveWait) => {
+          const timer = setTimeout(() => {
+            wakeTileWait = null;
+            resolveWait();
+          }, maxTileSettleMs);
+          wakeTileWait = () => {
+            clearTimeout(timer);
+            resolveWait();
+          };
+        });
+      }
+      return {
+        adapter,
+        isSoftwareAdapter: isSoftwareAdapterInfo(adapter),
+        firstFrameMs,
+        errors,
+      };
+    } finally {
+      wakeTileWait = null;
+      app.hub.removeSink(tileSink);
+    }
   })();
 
   (globalThis as { __arcwardShotReady?: Promise<unknown> }).__arcwardShotReady = ready;

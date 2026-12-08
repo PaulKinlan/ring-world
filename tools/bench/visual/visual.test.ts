@@ -266,5 +266,5 @@ describe('reference view software baseline comparison', () => {
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 120_000);
 });
