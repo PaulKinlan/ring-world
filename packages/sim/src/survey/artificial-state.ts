@@ -1,0 +1,104 @@
+// Per-world artificial-light segment repair bitmask and rimward relay substation helpers (#264).
+import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
+import { ARTIFICIAL_SEGMENTS, artificialSegmentMasksInto } from '@arcward/light';
+import type { World } from '../core/types.ts';
+
+export const ARTIFICIAL_SEGMENTS_COUNT = ARTIFICIAL_SEGMENTS;
+export const ALL_ARTIFICIAL_SEGMENTS_MASK = (1 << ARTIFICIAL_SEGMENTS_COUNT) - 1;
+/** Default horizontal proximity radius (metres) around a rimward relay substation site. */
+export const RELAY_SUBSTATION_RADIUS_M = 120;
+
+interface ArtificialRepairRuntime {
+  lastRing: RingSpec | null;
+  repairedMask: number;
+}
+
+const runtimes = new WeakMap<World, ArtificialRepairRuntime>();
+const _masks = { deadMask: 0, dimMask: 0 };
+
+function runtime(world: World): ArtificialRepairRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    rt = { lastRing: world.ring, repairedMask: 0 };
+    runtimes.set(world, rt);
+  }
+  if (rt.lastRing !== world.ring) {
+    rt.lastRing = world.ring;
+    rt.repairedMask = 0;
+  }
+  return rt;
+}
+
+/** Returns the 24-bit repaired-segment mask for `world`, automatically cleared on ring switches. */
+export function getArtificialRepairedMask(world: World): number {
+  return runtime(world).repairedMask;
+}
+
+/** Marks one artificial-light segment (`0..23`) repaired and returns the updated bitmask. */
+export function repairArtificialSegment(
+  world: World,
+  segmentIndex: number,
+): { mask: number; changed: boolean } {
+  if (
+    !Number.isInteger(segmentIndex) ||
+    segmentIndex < 0 ||
+    segmentIndex >= ARTIFICIAL_SEGMENTS_COUNT
+  ) {
+    const cur = getArtificialRepairedMask(world);
+    return { mask: cur, changed: false };
+  }
+  const rt = runtime(world);
+  const next = (rt.repairedMask | (1 << segmentIndex)) & ALL_ARTIFICIAL_SEGMENTS_MASK;
+  const changed = next !== rt.repairedMask;
+  rt.repairedMask = next;
+  return { mask: next, changed };
+}
+
+/**
+ * Deterministic terrain site for segment `segmentIndex`'s rimward relay substation.
+ * Alternates between `+0.44 * widthM` and `-0.44 * widthM` rimward corridors centred on the segment arc.
+ */
+export function relaySubstationPosForSegment(spec: RingSpec, segmentIndex: number): RingPos {
+  const idx =
+    ((Math.trunc(segmentIndex) % ARTIFICIAL_SEGMENTS_COUNT) + ARTIFICIAL_SEGMENTS_COUNT) %
+    ARTIFICIAL_SEGMENTS_COUNT;
+  const s = ((idx + 0.5) / ARTIFICIAL_SEGMENTS_COUNT) * spec.circumferenceM;
+  const u = (idx % 2 === 0 ? 1 : -1) * (spec.widthM * 0.44);
+  return normalisePos({ ts0: 0, s, u, h: 0 }, spec.circumferenceM);
+}
+
+/**
+ * Returns the segment index (`0..23`) of an unrepaired faulted segment whose rimward relay
+ * substation is within `maxDistM` horizontally of `pos`, or `null` on non-artificial rings.
+ */
+export function findRepairableRelayNear(
+  spec: RingSpec,
+  pos: RingPos,
+  repairedMask: number,
+  maxDistM = RELAY_SUBSTATION_RADIUS_M,
+): number | null {
+  if (spec.light.kind !== 'artificial' || !(maxDistM > 0)) return null;
+  const art = spec.light.artificial;
+  const cond = Math.max(0, Math.min(1, art.condition));
+  artificialSegmentMasksInto(spec.seed, cond, _masks);
+  const maskCleared = ~(repairedMask >>> 0) & ALL_ARTIFICIAL_SEGMENTS_MASK;
+  const faultMask =
+    cond < 0.95 ? maskCleared : ((_masks.deadMask | _masks.dimMask) & maskCleared) >>> 0;
+  if (faultMask === 0) return null;
+
+  const maxDistSq = maxDistM * maxDistM;
+  let bestIdx: number | null = null;
+  let bestDistSq = maxDistSq;
+  for (let i = 0; i < ARTIFICIAL_SEGMENTS_COUNT; i++) {
+    if ((faultMask & (1 << i)) === 0) continue;
+    const sub = relaySubstationPosForSegment(spec, i);
+    const ds = deltaPosS(sub, pos, spec.circumferenceM);
+    const du = pos.u - sub.u;
+    const dSq = ds * ds + du * du;
+    if (dSq <= bestDistSq) {
+      bestDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}

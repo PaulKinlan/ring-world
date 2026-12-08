@@ -425,4 +425,75 @@ describe('sim worker telemetry metrics', () => {
     expect(world.view.pos.u).toBeGreaterThanOrEqual(8);
     expect(world.view.pos.h).toBeCloseTo(22 + EYE_HEIGHT_M, 4);
   });
+
+  it('handles repairArtificialSegment and resets repairedMask on setRing (#264)', () => {
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: ['fly'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+
+    const base = ringSpecFromName('worker-art-264', presets.small).spec;
+    const artSpec = {
+      ...base,
+      light: {
+        kind: 'artificial' as const,
+        artificial: { kind: 'axis-line' as const, dayLengthS: 600, phase: 0, condition: 0.4 },
+      },
+    };
+
+    // Ignored cleanly on non-artificial rings.
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: base,
+      spawn: { ts0: 0, s: 0, u: 0, h: 100 },
+      look: [0, 0],
+    });
+    posted.length = 0;
+    deliver({ v: 1, type: 'repairArtificialSegment', segmentIndex: 3 });
+    expect(posted).toEqual([]);
+
+    // Active on artificial-light rings, idempotent on repeats, ignored on invalid indices.
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: artSpec,
+      spawn: { ts0: 0, s: 0, u: 0, h: 100 },
+      look: [0, 0],
+    });
+    posted.length = 0;
+    deliver({ v: 1, type: 'repairArtificialSegment', segmentIndex: -1 });
+    deliver({ v: 1, type: 'repairArtificialSegment', segmentIndex: 24 });
+    deliver({ v: 1, type: 'repairArtificialSegment', segmentIndex: Number.NaN });
+    expect(posted).toEqual([]);
+
+    deliver({ v: 1, type: 'repairArtificialSegment', segmentIndex: 3 });
+    expect(posted).toEqual([{ v: 1, type: 'artificialRepairs', repairedMask: 1 << 3 }]);
+    posted.length = 0;
+    deliver({ v: 1, type: 'repairArtificialSegment', segmentIndex: 3 });
+    expect(posted).toEqual([]);
+
+    // Switching rings resets repairs and broadcasts the cleared mask.
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: base,
+      spawn: { ts0: 0, s: 0, u: 0, h: 100 },
+      look: [0, 0],
+    });
+    expect(posted).toContainEqual({ v: 1, type: 'artificialRepairs', repairedMask: 0 });
+  });
 });
