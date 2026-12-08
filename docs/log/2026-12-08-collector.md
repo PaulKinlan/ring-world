@@ -103,3 +103,20 @@ Worker through wrangler's own local runtime, which needs no new dependency.
 - Stack resolution (`sourcemaps`), deploys (`deploy-pipeline`), `pnpm logs`
   (`logs-cli`) and the game's dev server (`app-shell`) are other tasks. The local D1
   file for `dev:fixture` is under `apps/collector/.wrangler/state/v3/d1/`.
+
+## Review fixes (Copilot review on PR 64)
+
+- URLs inside error messages, stacks and report bodies get the same ring-name hashing
+  as page URLs, keeping `:line:column` (`scrubFreeText`).
+- The obs context address is reduced once per batch before any row is built:
+  `seed:<hex>/...` kept up to any query; `/r/<ring>` and `/w/<ring>` hashed; anything else
+  hashed whole (`scrubAddress`). Errors use the reduced address too.
+- Report bodies are scrubbed recursively; URL-named fields that do not parse as URLs are
+  scrubbed as text.
+- Analytics Engine: at most 250 `hist` plus `count` records per batch (the per-invocation
+  data point limit), checked in every environment so a client that overflows finds out in
+  dev; the obs hub must split larger flushes. Index names over 96 UTF-8 bytes are
+  replaced by a hash (the name stays in the blobs).
+- Event data over 4 KB is stored as a valid `{"truncated":true,...}` marker instead of
+  cut JSON.
+- 51 tests now.

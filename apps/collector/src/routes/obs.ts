@@ -3,7 +3,7 @@ import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
-import { scrubText } from '../lib/privacy.ts';
+import { scrubAddress, scrubFreeText, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { checkBatch } from '../lib/validate.ts';
 
@@ -36,7 +36,9 @@ export interface BatchPlan {
  */
 export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): Promise<BatchPlan> {
   const { ctx } = batch;
-  const base = { session: ctx.session, build: ctx.build, address: ctx.address };
+  const address = await scrubAddress(ctx.address);
+  const ring = ringClass(ctx.address);
+  const base = { session: ctx.session, build: ctx.build, address };
   const rows: Row[] = [];
   const analytics: AnalyticsPoint[] = [];
   const toAnalytics = env === 'prod';
@@ -52,9 +54,9 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
       case 'hist':
         if (toAnalytics) {
           analytics.push({
-            blobs: ['hist', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ringClass(ctx.address)],
+            blobs: ['hist', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ring],
             doubles: [r.p50, r.p95, r.p99, r.max, r.count],
-            indexes: [r.n],
+            indexes: [await analyticsIndex(r.n)],
           });
         } else {
           rows.push({
@@ -79,9 +81,9 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
       case 'count':
         if (toAnalytics) {
           analytics.push({
-            blobs: ['count', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ringClass(ctx.address)],
+            blobs: ['count', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ring],
             doubles: [r.v],
-            indexes: [r.n],
+            indexes: [await analyticsIndex(r.n)],
           });
         } else {
           rows.push({
@@ -100,13 +102,13 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
             thread: r.th,
             name: r.n,
             t: r.t,
-            data_json: r.d === undefined ? null : clip(JSON.stringify(r.d), MAX_DATA),
+            data_json: r.d === undefined ? null : boundedJson(r.d, MAX_DATA),
           },
         });
         break;
       case 'error': {
-        const message = scrubText(r.msg, MAX_MESSAGE);
-        const stack = r.stack === undefined ? null : scrubText(r.stack, MAX_STACK);
+        const message = await scrubFreeText(r.msg, MAX_MESSAGE);
+        const stack = r.stack === undefined ? null : await scrubFreeText(r.stack, MAX_STACK);
         rows.push({
           table: 'errors',
           values: {
@@ -119,7 +121,7 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
             stack,
             build: ctx.build,
             gen: ctx.gen,
-            address: ctx.address,
+            address,
             gpu: ctx.gpu,
             thread: r.th,
             session: ctx.session,
@@ -132,8 +134,17 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
   return { rows, analytics };
 }
 
-function clip(s: string, max: number): string {
-  return s.length > max ? s.slice(0, max) : s;
+/** JSON of `value`, or a valid marker object when it is longer than `max`. */
+function boundedJson(value: unknown, max: number): string {
+  const text = JSON.stringify(value);
+  return text.length > max ? JSON.stringify({ truncated: true, length: text.length }) : text;
+}
+
+/** Analytics Engine indexes are at most 96 bytes: long names are replaced by a hash. */
+const MAX_INDEX_BYTES = 96;
+export async function analyticsIndex(name: string): Promise<string> {
+  if (new TextEncoder().encode(name).byteLength <= MAX_INDEX_BYTES) return name;
+  return `#${await shortHash(name, 32)}`;
 }
 
 /** GPU description reduced to vendor-level class for Analytics Engine blobs. */
