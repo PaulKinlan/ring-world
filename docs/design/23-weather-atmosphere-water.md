@@ -72,11 +72,17 @@ read. Code: `packages/worldgen/src/climate/` (`climateAt`, `climateInto`, `ringC
   there are no trade-wind belts; the prevailing wind simply runs spinward or against the
   spin (seeded per ring for now; tying it to the sweep of the light is a later choice).
 - **A moisture march.** Once per ring, a coarse grid (256 to 1,024 cells around, 25
-  across) is walked downwind twice round the ring. Over the sea, air recovers moisture
-  over about 600 km. Over land it rains out over about 1,500 km, and faster where it is
-  forced to climb (losing all but 1/e of its water over 2,500 m of rise). So coasts
-  facing the wind are wet, continental interiors and the lee of uplands are dry. The
-  grid is blurred across the ring's width, since air mixes that way too.
+  across) is walked downwind round the ring, starting from the row's cyclic fixed point
+  (the ring is closed, so laps repeat until the air entering the first cell stops
+  changing). Over the sea, air recovers moisture over about 600 km. Over land it rains
+  out over about 1,500 km, and faster where it is forced to climb (losing all but 1/e of
+  its water over 2,500 m of rise). So coasts facing the wind are wet, continental
+  interiors and the lee of uplands are dry. Each cell records its mean over its whole
+  length, so a cell far longer than 1,500 km is not wet just because its upwind edge
+  touches the sea. On rings whose builder layout is far larger than Earth's continents
+  (great, orbital) both lengths stretch to half a builder cell: the builders water the
+  interiors (return works, 35). The grid is blurred across the ring's width, since air
+  mixes that way too.
 - **Rain** = 1,100 mm a year x the grid's moisture factor x a province-scale noise term
   (about x0.45 to x2.2, each province has its own weather character, 03) x warmth
   (about 6% more per °C), clamped to 15 to 6,000 mm. Land air never drops below 6%

@@ -24,11 +24,13 @@ network's stand-in rainfall in `src/water/network/province.ts`.
 
 | Preset | Ocean | Grid | Grid build | Rain p5 / p50 / p95 mm | Temp p50 °C | Wetness p50 |
 | --- | --- | --- | --- | --- | --- | --- |
-| bishop | 0.40 | 256 x 25 | 6.3 ms | 119 / 436 / 1,203 | 13.4 | 0.3 |
-| great | 0.74 | 1024 x 25 | 20.8 ms | 461 / 879 / 1,418 | 20.9 | 0.4 |
-| orbital | 0.30 | 1024 x 25 | 23.4 ms | 54 / 309 / 819 | 13.0 | 0.2 |
-| small | 0.54 | 788 x 25 | 14.1 ms | 184 / 498 / 1,271 | 14.4 | 0.3 |
-| tuned | 0.23 | 256 x 25 | 4.4 ms | 35 / 119 / 566 | 7.8 | 0.1 |
+| bishop | 0.40 | 256 x 25 | 4.8 ms | 122 / 443 / 1,237 | 13.4 | 0.3 |
+| great | 0.74 | 1024 x 25 | 16.8 ms | 361 / 724 / 1,066 | 20.9 | 0.4 |
+| orbital | 0.30 | 1024 x 25 | 17.3 ms | 51 / 166 / 504 | 13.0 | 0.2 |
+| small | 0.54 | 788 x 25 | 13.7 ms | 188 / 502 / 1,296 | 14.4 | 0.3 |
+| tuned | 0.23 | 256 x 25 | 4.3 ms | 36 / 149 / 515 | 7.8 | 0.2 |
+
+(After the review fixes below.)
 
 Samples: 4,000 points per preset at |u| < 0.8. Grid build times include first-call JIT.
 `climateInto`: about 0.7 µs a sample (100,000 samples). Budget I set: grid 20 ms per ring
@@ -37,6 +39,16 @@ per worker (one-off, lazy), sample 1 µs; tests fail only at 10x.
 A 2048-cell cap took about 40 ms, so the grid is capped at 1,024 cells around: still at
 least the builder layout's resolution on every preset except great and orbital, whose
 province noise supplies the finer variety.
+
+## Review fixes (Copilot, PR 347)
+
+- One warm-up lap did not settle moisture on short rings (a flat all-land bishop row
+  kept 0.07 to 0.11 instead of the 0.06 floor). `marchRow` now laps until the moisture
+  entering the row is unchanged (cyclic fixed point, at most 400 laps). Test added.
+- Cells far longer than the rainout length recorded their inlet moisture, carrying a
+  wet band hundreds of thousands of km inland on the great preset. A cell now records
+  its mean over its length (exponential mean), and on rings with continent-dwarfing
+  builder cells the moisture lengths scale to half a builder cell. Test added.
 
 ## Left for later
 

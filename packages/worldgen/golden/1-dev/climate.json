@@ -1,28 +1,28 @@
 {
   "presets": {
     "bishop": {
-      "grid": "b449c716e597271e",
-      "samples": "2406c7b947d82483",
+      "grid": "ccfa16005f6a4a9f",
+      "samples": "27e1d975cd2f7170",
       "windSign": -1
     },
     "great": {
-      "grid": "059784fb8e298307",
-      "samples": "0722474176eac2f7",
+      "grid": "4f5fb3128b757de2",
+      "samples": "a9d7d8f1c66258a6",
       "windSign": 1
     },
     "orbital": {
-      "grid": "256e1ebdb2bd7642",
-      "samples": "e720d06fe6c5daa0",
+      "grid": "86399c63d996f2c7",
+      "samples": "19f766b547c84b60",
       "windSign": -1
     },
     "small": {
-      "grid": "eb95d280841d9032",
-      "samples": "113615d0a2af5f6a",
+      "grid": "94b2b78a8e28ee23",
+      "samples": "b22cbed162935e2b",
       "windSign": 1
     },
     "tuned": {
-      "grid": "c4260615dfadc855",
-      "samples": "603e16dea43707ad",
+      "grid": "743e5a5b7bd42a08",
+      "samples": "d36986913f15b3e7",
       "windSign": 1
     }
   }

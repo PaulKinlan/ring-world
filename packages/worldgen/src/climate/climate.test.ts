@@ -5,9 +5,13 @@ import {
   climateAt,
   climateInto,
   createClimateSample,
+  LAND_MOISTURE_FLOOR,
   LAPSE_C_PER_M,
   MAX_RAIN_MM,
   MIN_RAIN_MM,
+  marchRow,
+  RAINOUT_LENGTH_M,
+  RECHARGE_LENGTH_M,
   ringClimate,
 } from './climate.ts';
 
@@ -124,6 +128,45 @@ describe('climate fields', () => {
     expect(wet.length).toBeGreaterThan(20);
     expect(median(dry)).toBeLessThan(300);
     expect(median(wet)).toBeGreaterThan(2 * median(dry));
+  });
+
+  it('settles to the floor on a short all-land ring whatever the start (cyclic fixed point)', () => {
+    // Bishop-sized: 256 cells of 25 km, flat land all round, both wind directions.
+    for (const wind of [1, -1] as const) {
+      const out = new Float64Array(256);
+      marchRow(
+        new Float32Array(256).fill(100),
+        wind,
+        0,
+        25_000,
+        RAINOUT_LENGTH_M,
+        RECHARGE_LENGTH_M,
+        out,
+      );
+      for (const r of out) expect(r).toBeCloseTo(LAND_MOISTURE_FLOOR, 9);
+    }
+  });
+
+  it('rains out within one cell on huge cells instead of carrying a wet band inland', () => {
+    // Great-ring-like spacing: cells of 939,000 km, one sea cell then land.
+    const cellM = 9.39e11 / 1024;
+    const h = new Float32Array(1024).fill(100);
+    h[10] = -100;
+    const out = new Float64Array(1024);
+    marchRow(h, 1, 0, cellM, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out);
+    // The first land cell's mean is barely above the floor (its wet strip is ~0.2% of it).
+    expect(out[11] as number).toBeLessThan(LAND_MOISTURE_FLOOR + 0.01);
+    expect(out[12] as number).toBeCloseTo(LAND_MOISTURE_FLOOR, 6);
+    // With short cells the coast is wet and dries over about the rainout length.
+    const fine = new Float64Array(1024);
+    const hf = new Float32Array(1024).fill(100);
+    for (let i = 0; i < 100; i++) hf[i] = -100;
+    marchRow(hf, 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, fine);
+    expect(fine[100] as number).toBeGreaterThan(0.9);
+    // (Cell 100 also climbs off the beach, so measure from cell 101.)
+    const oneLength = 101 + RAINOUT_LENGTH_M / 20_000;
+    const expected = LAND_MOISTURE_FLOOR + ((fine[101] as number) - LAND_MOISTURE_FLOOR) / Math.E;
+    expect(fine[oneLength] as number).toBeCloseTo(expected, 2);
   });
 
   it('climateInto reuses its output object', () => {
