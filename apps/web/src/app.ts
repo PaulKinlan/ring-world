@@ -128,6 +128,8 @@ export interface App {
   adjustSpeed(notches: number): void;
   /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
   readLiveView(): LiveViewPose | null;
+  /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
+  exitPointerLock(): void;
   stop(): void;
 }
 
@@ -215,6 +217,7 @@ export function startApp(opts: AppOptions): App {
   let stopped = false;
   let emitSize: (() => void) | undefined;
   let adjustInputSpeed: ((notches: number) => void) | undefined;
+  let exitInputPointerLock: (() => void) | undefined;
   let viewReader: SnapshotViews | undefined;
   const viewScratch = emptyViewState();
 
@@ -257,6 +260,9 @@ export function startApp(opts: AppOptions): App {
         },
         look: [viewScratch.yaw, viewScratch.pitch],
       };
+    },
+    exitPointerLock() {
+      if (!stopped) exitInputPointerLock?.();
     },
     stop() {
       stopped = true;
@@ -452,8 +458,10 @@ export function startApp(opts: AppOptions): App {
     if (!app.shared) inputOpts.onPublish = () => writer.publish();
     const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
     adjustInputSpeed = input.adjustSpeed;
+    exitInputPointerLock = input.exitPointerLock;
     stops.push(() => {
       adjustInputSpeed = undefined;
+      exitInputPointerLock = undefined;
       input.stop();
     });
 
