@@ -116,6 +116,11 @@ fn hgPhaseW(cosTheta: f32, g: f32) -> f32 {
   return (1.0 - g2) / (4.0 * WF_PI * pow(denom, 1.5));
 }
 
+fn safeNormalizeW(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len = length(v);
+  return select(fallback, v / max(len, 1e-6), len > 1e-6);
+}
+
 struct LightPointW {
   sunDir: vec3<f32>,
   sunVisible: f32,
@@ -126,9 +131,9 @@ fn evalLightAtRing(sNorm: f32, uNorm: f32) -> LightPointW {
   let fl0 = frame.light[0];
   if ((abs(fl0.x) + abs(fl0.y) + abs(fl0.z) + abs(fl0.w)) > 0.0) {
     let hl = lightSampleAtVec4x4(frame.light[0], frame.light[1], frame.light[2], frame.light[3], sNorm, uNorm);
-    return LightPointW(normalize(hl.sunDirLocal), hl.sunVisible, hl.skyLight);
+    return LightPointW(safeNormalizeW(hl.sunDirLocal, vec3<f32>(0.0, 0.0, 1.0)), hl.sunVisible, hl.skyLight);
   }
-  return LightPointW(normalize(frame.sunDir.xyz), clamp(frame.sunDir.w, 0.0, 1.0), 0.75 * clamp(frame.sunDir.w, 0.0, 1.0) + 0.1);
+  return LightPointW(safeNormalizeW(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0)), clamp(frame.sunDir.w, 0.0, 1.0), 0.75 * clamp(frame.sunDir.w, 0.0, 1.0) + 0.1);
 }
 
 fn waterfallAtmosAt(camRelPos: vec3<f32>) -> SkyAtmosResult {
@@ -209,7 +214,7 @@ fn waterfallAtmosAt(camRelPos: vec3<f32>) -> SkyAtmosResult {
   var T1: f32 = 1.0;
   var nearScatter = vec3<f32>(0.0);
   if (m1 > 0.0) {
-    let localSunDir = normalize(frame.sunDir.xyz);
+    let localSunDir = safeNormalizeW(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
     let sunCos = clamp(dot(dir, localSunDir), wf.sunInfo.w, 1.0);
     let near = skyNearAtmosphere(
       m1 * verticalTau,
@@ -332,7 +337,7 @@ fn vsRibbon(in: RibbonVIn, @builtin(instance_index) instIdx: u32) -> RibbonVOut 
   let radiusM = wf.slab0.w;
 
   let camRelPos = cylinderCamRelPos(dsTotal, duTotal, p.z, camH, radiusM);
-  let worldN = normalize(cylinderRotateNormal(nLocal, dsTotal, radiusM));
+  let worldN = safeNormalizeW(cylinderRotateNormal(nLocal, dsTotal, radiusM), vec3<f32>(0.0, 0.0, 1.0));
   let arcM = select(length(vec2<f32>(p.x, max(0.0, inst.lipAndDrop.z - p.z))), p.x, vNorm < 0.0);
   let atm = waterfallAtmosAt(camRelPos);
 
@@ -362,7 +367,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
 
   let distM = length(in.camRelPos);
   let V = -in.camRelPos / max(distM, 1e-5);
-  var N = normalize(in.worldN);
+  var N = safeNormalizeW(in.worldN, vec3<f32>(0.0, 0.0, 1.0));
   if (!isFront) {
     N = -N;
   }
@@ -385,7 +390,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
 
   let timeS = wf.slab1.w;
   let q = max(1.0, in.meta0.x);
-  let fallSpeed = clamp(5.5 + 0.35 * sqrt(min(dropM, 500.0)) + 0.18 * sqrt(q), 5.5, 22.0);
+  let fallSpeed = clamp(5.5 + 0.35 * sqrt(clamp(dropM, 0.0, 500.0)) + 0.18 * sqrt(q), 5.5, 22.0);
   let arcScale = select(0.16, 0.014, isRim);
   let flowV = arcM * arcScale - timeS * fallSpeed * arcScale;
   let streamCoords = vec2<f32>(uNorm * 11.0, flowV * 3.4);
@@ -405,7 +410,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   let rippleStrength = 0.28 * distAtten;
   let bumpU = (vnoise2W(fineCoords + vec2<f32>(0.15, 0.0)) - fineNoise) * rippleStrength;
   let bumpV = (vnoise2W(fineCoords + vec2<f32>(0.0, 0.15)) - fineNoise) * rippleStrength;
-  let pertN = normalize(N + vec3<f32>(bumpU, bumpV, 0.0));
+  let pertN = safeNormalizeW(N + vec3<f32>(bumpU, bumpV, 0.0), N);
 
   let ndotl = max(dot(pertN, L), 0.0);
   let ndotv = max(dot(pertN, V), 0.05);
@@ -414,7 +419,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
 
   var spec = vec3<f32>(0.0);
   if (ndotl > 1e-4 && sunVis > 1e-4) {
-    let H = normalize(L + V);
+    let H = safeNormalizeW(L + V, vec3<f32>(0.0));
     let ndoth = max(dot(pertN, H), 0.0);
     let rough = mix(max(0.06, wf.waterLook.w), 0.48, foamMask);
     let a2 = rough * rough * rough * rough;
@@ -505,16 +510,19 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   let axisY = vec3<f32>(flowDir.x * cosT, flowDir.y, flowDir.x * sinT);
   let axisZ = vec3<f32>(-sinT, 0.0, cosT);
 
-  let rd = normalize(in.camRelPos);
+  let rd = safeNormalizeW(in.camRelPos, vec3<f32>(0.0, 0.0, 1.0));
   let ro = -center;
   let invHalf = vec3<f32>(1.0) / halfExt;
   let roLocal = vec3<f32>(dot(ro, axisX), dot(ro, axisY), dot(ro, axisZ)) * invHalf;
   let rdLocal = vec3<f32>(dot(rd, axisX), dot(rd, axisY), dot(rd, axisZ)) * invHalf;
 
+  let safeRdX = select(rdLocal.x, 1e-9, abs(rdLocal.x) < 1e-9);
+  let safeRdY = select(rdLocal.y, 1e-9, abs(rdLocal.y) < 1e-9);
+  let safeRdZ = select(rdLocal.z, 1e-9, abs(rdLocal.z) < 1e-9);
   let invRd = vec3<f32>(
-    select(1.0 / rdLocal.x, 1e12, abs(rdLocal.x) < 1e-9),
-    select(1.0 / rdLocal.y, 1e12, abs(rdLocal.y) < 1e-9),
-    select(1.0 / rdLocal.z, 1e12, abs(rdLocal.z) < 1e-9),
+    select(1.0 / safeRdX, 1e12, abs(rdLocal.x) < 1e-9),
+    select(1.0 / safeRdY, 1e12, abs(rdLocal.y) < 1e-9),
+    select(1.0 / safeRdZ, 1e12, abs(rdLocal.z) < 1e-9),
   );
   let tA = (-vec3<f32>(1.0) - roLocal) * invRd;
   let tB = (vec3<f32>(1.0) - roLocal) * invRd;
@@ -535,7 +543,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   let jitter = ignNoise(in.pos.xy, frame.time.z);
 
   // Multiple-scattered bright white aerosol spray mist lit by star and sky hemisphere.
-  let sunDir = normalize(frame.sunDir.xyz);
+  let sunDir = safeNormalizeW(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let starCol = wf.starAndGain.xyz;
   let sunCos = dot(rd, sunDir);
@@ -658,7 +666,7 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  let sunDir = normalize(frame.sunDir.xyz);
+  let sunDir = safeNormalizeW(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let starCol = wf.starAndGain.xyz;
   let sunCos = dot(rd, sunDir);

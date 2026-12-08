@@ -244,17 +244,22 @@ fn limbDarkening(rNorm: f32) -> f32 {
   return max(0.18, 1.0 - 0.45 * om - 0.20 * om * om);
 }
 
+fn safeNormalizeSky(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len = length(v);
+  return select(fallback, v / max(len, 1e-6), len > 1e-6);
+}
+
 // --- Main fragment shader ---
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let dir = normalize(in.ray);
+  let dir = safeNormalizeSky(in.ray, vec3<f32>(0.0, 0.0, 1.0));
   // Pixel angular footprint in radians, evaluated in uniform control flow (1 sqrt instead of 2).
   let ddx = dpdx(dir);
   let ddy = dpdy(dir);
   let pixAng = max(sqrt(max(dot(ddx, ddx), dot(ddy, ddy))), 1e-5);
 
-  let starAlpha = sky.localMeta.w;
+  let starAlpha = max(sky.localMeta.w, 1e-5);
   let starCol = sky.starInfo.xyz;
   let localSunDir = sky.localSun.xyz;
   let localSunVisible = sky.localSun.w;
@@ -282,7 +287,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let b = rc * dir.z;
   let disc = b * b + a * cCyl;
   let hasA = a > 1e-12;
-  let invA = select(0.0, 1.0 / a, hasA);
+  let invA = select(0.0, 1.0 / max(a, 1e-12), hasA);
 
   var tRing: f32 = 1e20;
   var hitOuter = false;
@@ -452,7 +457,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         var rawFarTau: f32 = 0.0;
         if (hitInnerOrWall && tEnd > tReenter) {
           let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-          let farRemFrac = max(0.0, 1.0 - hHit / airOverR);
+          let farRemFrac = max(0.0, 1.0 - hHit / max(airOverR, 1e-12));
           let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
           rawFarTau = max((farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12), 0.0) * verticalTau;
           if (nearFold > 0.0 && tWallPlane < tEnd && tWallPlane < 1e19) {
@@ -473,7 +478,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let sd = sqrt(discAir);
       if (cAir <= 0.0 || b > 0.0) {
         let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-        let farRemFrac = max(0.0, 1.0 - hHit / airOverR);
+        let farRemFrac = max(0.0, 1.0 - hHit / max(airOverR, 1e-12));
         let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
         tau2 = max((farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12), 0.0) * verticalTau;
       }
@@ -514,7 +519,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
 
     if (hitOuter) {
-      let outerN = normalize(vec3<f32>(qx, 0.0, qz));
+      let outerN = safeNormalizeSky(vec3<f32>(qx, 0.0, qz), vec3<f32>(0.0, 0.0, 1.0));
       let ndl = max(dot(outerN, localSunDir), 0.0);
       let panel = 0.82 + 0.18 * vnoise2(vec2<f32>(sNorm * 128.0, uSample * 8.0));
       let hull = vec3<f32>(0.11, 0.12, 0.14) * panel;
@@ -562,10 +567,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
       var spec: f32 = 0.0;
       if (waterMask > 0.001 && hitLight.sunVisible > 0.001 && sL.z > 0.0) {
-        let cylN = normalize(vec3<f32>(-qx, 0.0, -qz));
-        let sunCam = normalize(vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z));
+        let cylN = safeNormalizeSky(vec3<f32>(-qx, 0.0, -qz), vec3<f32>(0.0, 0.0, 1.0));
+        let sunCam = safeNormalizeSky(vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z), cylN);
         let viewCam = -dir;
-        let halfVec = normalize(sunCam + viewCam);
+        let halfVec = safeNormalizeSky(sunCam + viewCam, vec3<f32>(0.0));
         let ndv = max(dot(cylN, viewCam), 0.0);
         let ndh = max(dot(cylN, halfVec), 0.0);
         let omv = 1.0 - ndv;
@@ -620,7 +625,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let starAxisDir = sky.starAxis.xyz;
     let cosStar = clamp(dot(dir, starAxisDir), -1.0, 1.0);
     sunCos = cosStar;
-    let effAlpha = sky.starAux.x;
+    let effAlpha = max(sky.starAux.x, 1e-5);
     let eclipseAmt = sky.starAux.y;
     let penumbra = sky.starAux.z;
     let coneEdge = sky.starInfo.w;
