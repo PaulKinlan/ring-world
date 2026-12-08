@@ -261,6 +261,154 @@ describe('dual-zone touch', () => {
     ptr('pointermove', 1, 50, 20);
     expect(read().moveY).toBe(0);
   });
+
+  it('releases left stick and right touch-look when pointerup or pointercancel lands on window outside target (#524)', () => {
+    start({ touch: { stickRadiusPx: 50, deadZone: 0.1, lookScale: 1 } });
+    const stickStates: TouchStickState[] = [];
+    handle?.onTouchStick((s) => stickStates.push({ ...s }));
+
+    // Left stick starts on target, slides outside target, and releases on window.
+    ptr('pointerdown', 11, 80, 150);
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 11,
+        pointerType: 'touch',
+        clientX: 80,
+        clientY: 80,
+      }),
+    );
+    expect(read().moveY).toBeCloseTo(1, 5);
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 11,
+        pointerType: 'touch',
+        clientX: 80,
+        clientY: 80,
+      }),
+    );
+    expect(read().moveX).toBe(0);
+    expect(read().moveY).toBe(0);
+    expect(stickStates.at(-1)?.active).toBe(false);
+
+    // Right touch-look starts on target and cancels on window outside target.
+    ptr('pointerdown', 12, 300, 100);
+    expect(handle?.isLooking()).toBe(true);
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: 315,
+        clientY: 100,
+      }),
+    );
+    expect(read().lookAccumX).toBe(15);
+    window.dispatchEvent(
+      new PointerEvent('pointercancel', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: 315,
+        clientY: 100,
+      }),
+    );
+    expect(handle?.isLooking()).toBe(false);
+    // Further moves after cancel do not affect look.
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: 350,
+        clientY: 100,
+      }),
+    );
+    expect(read().lookAccumX).toBe(15);
+  });
+
+  it('does not leak touch pointermove/pointerrawupdate into onMove when lookRequiresLock is false (#524)', () => {
+    start({
+      lookRequiresLock: false,
+      touch: { stickRadiusPx: 50, deadZone: 0.1, lookScale: 2 },
+    });
+    const moveEv = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
+
+    // Left stick drag must move only, never rotate look even when movementX/Y are populated.
+    ptr('pointerdown', 21, 80, 150);
+    target.dispatchEvent(
+      new PointerEvent(moveEv, {
+        pointerId: 21,
+        pointerType: 'touch',
+        clientX: 110,
+        clientY: 150,
+        movementX: 30,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    target.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 21,
+        pointerType: 'touch',
+        clientX: 110,
+        clientY: 150,
+        movementX: 30,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    expect(read().moveX).toBeGreaterThan(0);
+    expect(read().lookAccumX).toBe(0);
+    ptr('pointerup', 21, 110, 150);
+
+    // Right look thumb applies touchLookScale exactly once (not + movementX from onMove).
+    ptr('pointerdown', 22, 300, 100);
+    target.dispatchEvent(
+      new PointerEvent(moveEv, {
+        pointerId: 22,
+        pointerType: 'touch',
+        clientX: 310,
+        clientY: 100,
+        movementX: 10,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    target.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 22,
+        pointerType: 'touch',
+        clientX: 310,
+        clientY: 100,
+        movementX: 10,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    expect(read().lookAccumX).toBe(20);
+    ptr('pointerup', 22, 310, 100);
+  });
+
+  it('clamps non-positive stickRadiusPx and ignores non-finite touch coordinates (#524)', () => {
+    start({ touch: { stickRadiusPx: 0, deadZone: 0.1, lookScale: 1 } });
+    ptr('pointerdown', 31, 80, 150);
+    ptr('pointermove', 31, 80, 140);
+    const s = read();
+    expect(Number.isFinite(s.moveX)).toBe(true);
+    expect(Number.isFinite(s.moveY)).toBe(true);
+    expect(s.moveY).toBeCloseTo(1, 5);
+    ptr('pointerup', 31, 80, 140);
+
+    // Non-finite clientX/clientY on touch look must not poison lookAccum.
+    ptr('pointerdown', 32, 300, 100);
+    const badMove = new PointerEvent('pointermove', {
+      pointerId: 32,
+      pointerType: 'touch',
+      bubbles: true,
+    });
+    Object.defineProperty(badMove, 'clientX', { value: Number.NaN });
+    window.dispatchEvent(badMove);
+    ptr('pointermove', 32, 312, 100);
+    expect(read().lookAccumX).toBe(12);
+    ptr('pointerup', 32, 312, 100);
+  });
 });
 
 describe('keyboard look', () => {
@@ -364,6 +512,7 @@ describe('budget', () => {
           pointerType: 'touch',
           clientX: (id === 1 ? 100 : 300) + (i % 40),
           clientY: 100 - (i % 30),
+          bubbles: true,
         }),
       );
     }
