@@ -198,7 +198,7 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
 export function formatAddress(a: WorldAddress): string {
   let path = `/r/${encodeURIComponent(normaliseRingName(a.ring))}`;
   const sector = a.sector?.trim().toLowerCase();
-  if (sector && decodeSector(sector) !== null) {
+  if (sector) {
     path += `/${sector}`;
     if (
       a.x !== undefined &&

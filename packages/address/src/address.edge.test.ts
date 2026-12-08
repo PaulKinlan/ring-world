@@ -104,6 +104,9 @@ describe('review edge cases', () => {
   it('omits empty or invalid gen/class/star/sector and normalises flags identically to parseAddress (#850)', () => {
     const emptyGenAndDirtyFlags = formatAddress({
       ring: 'x',
+      sector: '   ',
+      x: 1,
+      y: 2,
       gen: '',
       overrides: {},
       flags: ['', ' BAD FLAG ', 'taa', 'TAA', 'perf,debug'],
@@ -113,7 +116,7 @@ describe('review edge cases', () => {
 
     const upperAndInvalid = formatAddress({
       ring: 'x',
-      sector: 'not-a-sector',
+      sector: ' TAVU-MIREL ',
       gen: ' 2-DEV ',
       overrides: {
         ringClass: 'Bad_Class',
@@ -121,7 +124,7 @@ describe('review edge cases', () => {
       },
       flags: ['  '],
     });
-    expect(upperAndInvalid).toBe('/r/x?gen=2-dev');
+    expect(upperAndInvalid).toBe('/r/x/tavu-mirel?gen=2-dev');
     expect(formatAddress(ok(upperAndInvalid))).toBe(upperAndInvalid);
   });
 });
