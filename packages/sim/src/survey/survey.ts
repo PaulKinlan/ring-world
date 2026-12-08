@@ -20,7 +20,6 @@ import {
 import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
-import type { SurveyResultWithArtificial } from './artificial-mirror.ts';
 
 /** The water a survey ray lands on (`SurveyResult.water`, 35). */
 export type SurveyWater = NonNullable<SurveyResult['water']>;
@@ -66,7 +65,7 @@ export interface SurveyArtificialOptions {
 }
 
 export interface SurveyQueryOutput {
-  result: SurveyResultWithArtificial;
+  result: SurveyResult;
   hitPos?: RingPos;
   hitDistM?: number;
 }
@@ -198,7 +197,7 @@ export function surveyView(
   water?: Water | null,
   volumeStore?: VolumeStore | null,
   artificial?: SurveyArtificialOptions | null,
-): SurveyResultWithArtificial {
+): SurveyResult {
   return surveyViewWithHit(ctx, view, water, volumeStore, artificial).result;
 }
 

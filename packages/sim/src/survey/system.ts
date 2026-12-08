@@ -34,7 +34,10 @@ export const system: System = {
     if (result.kind === 'ground' && hitPos && world.ring.light.kind === 'artificial') {
       const relaySeg = findRepairableRelayNear(world.ring, hitPos, repairedMask);
       if (relaySeg !== null) {
-        repairArtificialSegment(world, relaySeg);
+        const { mask, changed } = repairArtificialSegment(world, relaySeg);
+        if (changed) {
+          world.outbox.push({ v: 1, type: 'artificialRepairs', repairedMask: mask });
+        }
       }
     }
     const discovery =

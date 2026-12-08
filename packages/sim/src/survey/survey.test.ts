@@ -301,5 +301,34 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
     // Ring switch resets repairs automatically.
     setRing(w, degradedSpec, { ts0: 10, s: 0, u: 0, h: h0 }, [0, Math.PI / 2]);
     expect(getArtificialRepairedMask(w)).toBe(0);
+
+    // Survey tick looking down at a faulted rimward relay substation emits `artificialRepairs`.
+    const relayWorld = createWorld(['fly']);
+    setRing(relayWorld, deadSpec, { ts0: 0, s: 0, u: 0, h: h0 }, [0, -Math.PI / 2]);
+    const deadSegPos = relaySubstationPosForSegment(deadSpec, targetSeg);
+    const groundAtRelay = heightAt(
+      ringContext(deadSpec),
+      deadSegPos.ts0,
+      deadSegPos.s,
+      deadSegPos.u,
+    );
+    relayWorld.view.pos = { ...deadSegPos, h: groundAtRelay + 20 };
+    relayWorld.view.pitch = -Math.PI / 2;
+    const consumed = { x: 0, y: 0 };
+    stepWorld(relayWorld, [surveySystem], input(), consumed, 1 / 60);
+    stepWorld(
+      relayWorld,
+      [surveySystem],
+      input({ buttons: INPUT_BUTTONS.survey }),
+      consumed,
+      1 / 60,
+    );
+    expect(getArtificialRepairedMask(relayWorld) & (1 << targetSeg)).toBe(1 << targetSeg);
+    expect(relayWorld.outbox).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'survey', kind: 'ground' }),
+        { v: 1, type: 'artificialRepairs', repairedMask: 1 << targetSeg },
+      ]),
+    );
   });
 });

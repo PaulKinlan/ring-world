@@ -40,6 +40,7 @@ import {
   isFullRingSpec,
   placePlayer,
 } from './player/system.ts';
+import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
@@ -58,6 +59,7 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'loadAtlas',
   'setWaypoint',
   'clearWaypoint',
+  'repairArtificialSegment',
   'snapshot',
 ];
 
@@ -185,7 +187,12 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   });
   channel.on('setRing', (m) => {
     if (!run) return;
+    const prevRepairs = getArtificialRepairedMask(run.world);
     setRing(run.world, m.spec, m.spawn, m.look, m.altM);
+    const nextRepairs = getArtificialRepairedMask(run.world);
+    if (prevRepairs !== nextRepairs) {
+      channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
+    }
     // Place the player onto generated terrain (or clear flight if altM is above ground)
     // unless `?flags=fly` explicitly requested starting in debug fly mode.
     if (!run.world.flags.has('fly') && isFullRingSpec(m.spec)) {
@@ -279,6 +286,11 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   });
   channel.on('clearWaypoint', (m) => {
     if (run) handleClearWaypoint(run.world, m.id);
+  });
+  channel.on('repairArtificialSegment', (m) => {
+    if (run?.world.ring?.light?.kind !== 'artificial') return;
+    const { mask, changed } = repairArtificialSegment(run.world, m.segmentIndex);
+    if (changed) channel.send({ v: 1, type: 'artificialRepairs', repairedMask: mask });
   });
 
   return {
