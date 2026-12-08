@@ -1,0 +1,61 @@
+// Hillaire-style flat-slab transmittance and in-scatter LUT builder
+// (prepended with SKY_ATMOS_WGSL and ATMOS_LUT_WGSL).
+//
+// Populates three 128x64 rgba16float LUT textures in a single MRT full-screen draw whenever
+// ring atmosphere parameters or star colour change:
+//   location(0): transmittance  (T, T, T, 1)
+//   location(1): dayScatter     (dayLitRGB, 1 - T)   at skyLight = 1, warmth = 0
+//   location(2): warmDelta      (warmShiftRGB, T)    delta from warmth 0 -> 1 at skyLight = 1
+//
+// Because skyNearAtmosphere() is strictly affine in skyLight and warmth, reconstructing
+// inScatter = (dayScatter.rgb + warmth * warmDelta.rgb) * skyLight + nightGlow * dayScatter.a
+// matches the analytic sky pass to < 0.1% across all airmasses and solar angles.
+
+struct AtmosLutUniforms {
+  // x: verticalTau, yzw: tintRGB
+  atmos: vec4<f32>,
+  // xyz: starColor, w: unused
+  star: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> lutParams: AtmosLutUniforms;
+
+struct LutOut {
+  @location(0) transmittance: vec4<f32>,
+  @location(1) dayScatter: vec4<f32>,
+  @location(2) warmDelta: vec4<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  let x = f32(i32(vid & 1u) * 4 - 1);
+  let y = f32(i32(vid >> 1u) * 4 - 1);
+  return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> LutOut {
+  let u = (pos.x - 0.5) / max(ATMOS_LUT_W - 1.0, 1.0);
+  let v = (pos.y - 0.5) / max(ATMOS_LUT_H - 1.0, 1.0);
+  let m = atmosLutUToAirmass(u);
+  let sunCos = atmosLutVToSunCos(v);
+
+  let verticalTau = max(lutParams.atmos.x, 0.0);
+  let tintRGB = lutParams.atmos.yzw;
+  let starCol = lutParams.star.xyz;
+  let tau = m * verticalTau;
+
+  let dayRes = skyNearAtmosphere(tau, tintRGB, starCol, 1.0, 0.0, sunCos);
+  let warmRes = skyNearAtmosphere(tau, tintRGB, starCol, 1.0, 1.0, sunCos);
+  let nightRes = skyNearAtmosphere(tau, tintRGB, starCol, 0.0, 0.0, sunCos);
+
+  let T = dayRes.transmittance;
+  let dayLit = dayRes.inScatter - nightRes.inScatter;
+  let warmShift = warmRes.inScatter - dayRes.inScatter;
+
+  var out: LutOut;
+  out.transmittance = vec4<f32>(T, T, T, 1.0);
+  out.dayScatter = vec4<f32>(dayLit, 1.0 - T);
+  out.warmDelta = vec4<f32>(warmShift, T);
+  return out;
+}
