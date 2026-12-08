@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@arcward/noise workbench</title>
+    <style>
+      body { margin: 0; font: 14px system-ui, sans-serif; background: #111; color: #ddd; }
+      main { display: grid; grid-template-columns: 280px 1fr; gap: 16px; padding: 16px; }
+      fieldset { border: 1px solid #333; border-radius: 6px; margin: 0 0 12px; }
+      label { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; margin: 6px 0; }
+      label input[type='range'], label select { grid-column: 1 / -1; width: 100%; }
+      output { font-variant-numeric: tabular-nums; color: #9cf; }
+      .tiles { display: flex; gap: 0; align-items: flex-start; }
+      .tile { display: grid; gap: 4px; }
+      .tile + .tile canvas { border-left: 1px dashed #f80; }
+      canvas { image-rendering: pixelated; width: 384px; height: 384px; display: block; }
+      #stats { white-space: pre; font-family: ui-monospace, monospace; font-size: 12px; color: #aaa; }
+      p { max-width: 70ch; color: #aaa; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Function</legend>
+          <label>
+            <select name="fn" aria-label="Noise function">
+              <option value="fbm2">fbm2</option>
+              <option value="ridged2">ridged2</option>
+              <option value="warp2">warp2</option>
+              <option value="gradient2">gradient2 (one octave)</option>
+              <option value="value2">value2 (one octave)</option>
+              <option value="slope">gradient2d slope</option>
+            </select>
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>Octaves</legend>
+          <label>octaves <output name="octavesOut"></output><input type="range" name="octaves" min="1" max="12" value="8" /></label>
+          <label>first octave shown <output name="startOut"></output><input type="range" name="start" min="0" max="11" value="0" /></label>
+          <label>gain <output name="gainOut"></output><input type="range" name="gain" min="0.2" max="0.8" step="0.01" value="0.5" /></label>
+          <label>warp strength <output name="warpOut"></output><input type="range" name="warp" min="0" max="3" step="0.05" value="0.75" /></label>
+        </fieldset>
+        <fieldset>
+          <legend>Lattice</legend>
+          <label>period X (cells) <output name="periodOut"></output><input type="range" name="period" min="1" max="16" value="4" /></label>
+          <label>cells shown per tile <output name="spanOut"></output><input type="range" name="span" min="0.25" max="4" step="0.25" value="1" /></label>
+          <label>seed <output name="seedOut"></output><input type="range" name="seed" min="0" max="999" value="1" /></label>
+        </fieldset>
+        <div id="stats"></div>
+      </form>
+      <section>
+        <div class="tiles">
+          <div class="tile"><canvas id="left" width="256" height="256"></canvas><small>last tile before the wrap: x up to the period</small></div>
+          <div class="tile"><canvas id="right" width="256" height="256"></canvas><small>first tile after it: x from 0</small></div>
+        </div>
+        <p>
+          The two tiles are generated independently, the left ending at x = period and the right
+          starting at x = 0. The dashed line is where the ring joins; if wrapping works there is no
+          seam to see. Every octave's period is the first period times 2<sup>i</sup>, so the join is
+          exact at every octave.
+        </p>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

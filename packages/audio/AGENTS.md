@@ -6,6 +6,20 @@ AudioWorklet sound. M1: a wind skeleton.
 - **Tasks:** `audio-skeleton` (see `docs/tasks/`, and the matching GitHub issue).
 - **Plan:** `docs/plan/2026-12-08-implementation-plan.md`.
 
+## How it works
+
+`startAudio(ctx, view)` loads `src/worklet/wind.ts` (Vite `?worker&url`) and plays it
+through a master gain. The worklet reads height and speed from the sim's view snapshot
+in shared memory (`wind-params.ts`, allocation-free); with `view === null` it plays at a
+fixed strength. The synth is `src/worklet/wind-voice.ts`. Underruns come from Chrome's
+`AudioContext.playbackStats` and go to `obs` as `audio.underruns`.
+
+Rule: nothing reachable from `process` allocates. Read the snapshot through `readMotion`,
+not core's `readView` (that one takes a closure).
+
+`pnpm soak` plays 5 minutes of wind on a real AudioContext and fails on any underrun;
+`VITE_SOAK_S=10 pnpm soak` for a short run. `workbench/` has sliders for height and speed.
+
 ## Contract
 
 The public API is whatever `src/index.ts` exports. Nothing else in this package may be
