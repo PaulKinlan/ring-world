@@ -173,7 +173,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   let isHero = water.tuning.z > 0.5;
   let waveCount = select(2, 5, isHero);
-  let shoreDamp = smoothstep(0.0, 1.6, max(depthM, 0.0)) * cov;
+  let shoreDamp = smoothstep(0.0, 3.2, max(depthM, 0.0)) * cov;
   let ampScale = water.scatterAndWave.w * water.foamAndWind.w * kindScale * shoreDamp;
   let g = max(0.5, frame.ring.w * 9.80665);
   let timeS = water.emissiveAndTime.w;
@@ -207,8 +207,8 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
       crest += max(0.0, sp) * invN * clamp(ampScale * 1.6, 0.0, 1.0);
     }
   }
-  // Prevent steep nearshore Gerstner wave troughs from grazing/dipping beneath the carved seabed.
-  disp.z = max(disp.z, -max(0.0, depthM - 0.06));
+  // Prevent steep nearshore Gerstner wave troughs (incl. horizontal orbital shoreward shift) from clipping the bed.
+  disp.z = max(disp.z, -max(0.0, depthM - 0.18));
   let waveN = normalize(cross(tS, bU));
 
   let ds = (tile.originEdgeLayer.x + normPos.x * edgeM + disp.x) - frame.originToCamera.x;
