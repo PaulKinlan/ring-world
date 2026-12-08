@@ -214,7 +214,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
           if (gen !== inlandGen || !inland || res.kind !== 'waterNetwork') return;
           removeId(inlandPending, id);
           inlandQueue.push(res.data);
-          if (inlandDrainTimer === null) drainInland();
+          inlandDrainTimer ??= setTimeout(drainInland, 0);
         },
         (e) => {
           if (gen !== inlandGen) return;

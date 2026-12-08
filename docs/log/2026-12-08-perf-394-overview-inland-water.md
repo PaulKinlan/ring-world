@@ -95,3 +95,18 @@ in dry provinces — `dry` provinces are intentionally not skipped).
 (4 in flight at priority `1e15`, strictly below every tile) because changing `GenJob` /
 `GenResult` would be a separate `packages/core` `contract` PR; `unpackNetwork` CPU/GC
 pressure and eager 46,746-province startup work are removed here with zero contract churn.
+
+## Review round 2 (PR #421, `PRRT_kwDOWKvz287BPyPR`)
+
+- Changed initial `drainInland()` scheduling on `waterNetwork` fulfillment in
+  `apps/web/src/integration/worldgen-link.ts` from an inline call
+  (`if (inlandDrainTimer === null) drainInland()`) to a deferred task
+  (`inlandDrainTimer ??= setTimeout(drainInland, 0)`) so bursts of resolved promises
+  coalesce in `inlandQueue` and share `INLAND_WATER_SLICE_BUDGET_MS` (`0.5 ms`) instead
+  of resetting `t0` on every microtask.
+- Updated fake-timer drainage in `apps/web/src/integration/worldgen-link.test.ts` and
+  added a regression test asserting queued burst coalescing and per-slice yielding across
+  `INLAND_WATER_IN_FLIGHT` completions when `performance.now()` exceeds
+  `INLAND_WATER_SLICE_BUDGET_MS`.
+- Checks: `biome check` (2/2, 0 err/warn), `@arcward/web` `tsc --noEmit`, `tools/check`,
+  Vitest Node `src/integration/worldgen-link.test.ts` **1/1 (11/11, 129 ms)** PASS.

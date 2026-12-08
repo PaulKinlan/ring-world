@@ -20,11 +20,13 @@ import {
   INLAND_WATER_FLUSH_MS,
   INLAND_WATER_IN_FLIGHT,
   INLAND_WATER_PRIORITY,
+  INLAND_WATER_SLICE_BUDGET_MS,
   linkWorldgen,
   OVERVIEW_PRIORITY,
 } from './worldgen-link.ts';
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -179,6 +181,7 @@ describe('linkWorldgen', () => {
         s.resolve(out.result);
       }
       await flush();
+      vi.advanceTimersByTime(0);
       // Nothing is uploaded again before 2 s have passed.
       expect(uploads.length).toBe(afterBands);
       vi.advanceTimersByTime(INLAND_WATER_FLUSH_MS);
@@ -263,6 +266,7 @@ describe('linkWorldgen', () => {
   });
 
   it('keeps pumping subsequent provinces when a packed water buffer is malformed', async () => {
+    vi.useFakeTimers();
     const f = fakePool();
     const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
     const link = linkWorldgen({ makePool: () => f.pool });
@@ -283,8 +287,49 @@ describe('linkWorldgen', () => {
     });
     await Promise.resolve();
     await Promise.resolve();
+    expect(f.sent.length).toBe(beforeCount);
+    vi.advanceTimersByTime(0);
     expect(f.sent.length).toBe(beforeCount + 1);
     expect(link.inlandWater.added).toBe(0);
+  });
+
+  it('defers draining to a timer task so promise bursts share the slice budget and yield', async () => {
+    vi.useFakeTimers();
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const ctx = ringContext(bishop);
+    const water = discoverJobHandlers().get('genWaterNetwork');
+    if (!water) throw new Error('no genWaterNetwork handler');
+    link.onRing?.(bishop);
+    link.onPasses?.([sky()], bishop);
+    for (const s of f.sent.slice()) s.resolve(band(s.job));
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    const open = f.sent.filter((s) => s.job.kind === 'genWaterNetwork');
+    expect(open.length).toBe(INLAND_WATER_IN_FLIGHT);
+    const beforeCount = f.sent.length;
+    for (const s of open) {
+      const out = water.handle(ctx, s.job);
+      if (out instanceof Promise) throw new Error('expected a sync handler');
+      s.resolve(out.result);
+    }
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    // All burst completions coalesce in the queue rather than draining inline per microtask.
+    expect(link.inlandWater.added).toBe(0);
+    let nowMs = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      nowMs += INLAND_WATER_SLICE_BUDGET_MS + 0.1;
+      return nowMs;
+    });
+    for (let i = 1; i < INLAND_WATER_IN_FLIGHT; i++) {
+      vi.advanceTimersToNextTimer();
+      expect(link.inlandWater.added).toBe(i);
+      expect(f.sent.length).toBe(beforeCount);
+    }
+    vi.advanceTimersToNextTimer();
+    expect(link.inlandWater.added).toBe(INLAND_WATER_IN_FLIGHT);
+    expect(f.sent.length).toBe(beforeCount + INLAND_WATER_IN_FLIGHT);
   });
 
   it('does nothing without worldgen ports', () => {
