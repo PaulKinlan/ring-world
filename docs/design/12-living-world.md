@@ -140,8 +140,21 @@ not only near players. Proposed shape, so that it stays affordable and reproduci
   to neighbouring cells, driven by each cell's climate, day and night, and damage.
   Classic predator and prey equations with migration, in fixed-point integer maths so
   every machine gets the same numbers (0013).
-- **Clock.** The grid steps on game time at a coarse rate (about once per game hour to
-  start). Steps are spread over frames in a worker, and never block a frame.
+- **What players notice: seasons and migrations** (decided by Paul on 2026-12-08,
+  decision `2026-12-08-seasons-and-migrations`). Herds move between provinces and
+  plants spread or retreat over hours of play, and the ring has seasons that drive
+  them. Species change only in numbers and range: there is no evolution, so a ring's
+  tree of life is fixed by its seed.
+- **Seasons per ring.** Each ring's spec gets a season cycle, generated like its day
+  scheme: orbital rings from axis tilt and orbit; shadow-square rings from a slow
+  pattern in the plates (longer or shorter nights for some weeks), which the builders
+  may have designed; artificial-light rings from whatever the lights do. A season is a
+  few hours to a few days of game time, so a player sees at least one change in a long
+  session.
+- **Clock.** The grid steps on game time often enough that migrations and spread are
+  visible within an hour of play (about once per game minute to start, tuned so a herd
+  crosses a province in a season). Steps are spread over frames in a worker, and never
+  block a frame.
 - **Starting state.** A new ring starts from the generated assemblages, pre-run to a
   rough balance. That state is what an `/r/` link always opens to, so links still show
   the same world (0008). As time passes the ecology moves away from it.
@@ -150,7 +163,8 @@ not only near players. Proposed shape, so that it stays affordable and reproduci
 - **Multiplayer.** One authority steps the grid for a shared world (a Durable Object, or
   a small set by sector band), and publishes cell numbers to region servers. Clients
   only need the cells near them.
-- **What becomes possible.** Herds migrating across provinces, a predator boom and bust
+- **What becomes possible.** Seasonal herds migrating across provinces, flowering and
+  die-back that sweeps across the land, a predator boom and bust
   you can witness, an invasive plant visibly spreading as a colour change on the arch,
   die-off where shadow plates have stalled, and player hunting or burning having effects
   far beyond where they stood.

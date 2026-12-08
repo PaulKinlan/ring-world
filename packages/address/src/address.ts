@@ -1,0 +1,182 @@
+import type { LightKind, RingClass, RingOverrides, StarClass, WorldAddress } from '@arcward/core';
+import { normaliseRingName } from './names.ts';
+import { decodeSector } from './sector.ts';
+
+const RING_CLASSES: readonly RingClass[] = ['great', 'orbital', 'small', 'bishop', 'tuned'];
+const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
+const STAR_CLASSES: readonly StarClass[] = ['yellow', 'orange', 'red', 'white', 'binary'];
+
+const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
+const GEN = /^[a-z0-9][a-z0-9.-]*$/;
+const DAY = /^(\d+(?:\.\d*)?|\.\d+)(s|m|h|d)?$/;
+const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400 } as const;
+
+/** Rounds to `dp` decimal places; -0 becomes 0. */
+function round(v: number, dp: number): number {
+  const f = 10 ** dp;
+  return Math.round(v * f) / f + 0;
+}
+
+/** Shortest decimal form with at most `dp` places, no exponent, no trailing zeros. */
+function num(v: number, dp: number): string {
+  const s = round(v, dp).toFixed(dp);
+  return dp > 0 ? s.replace(/\.?0+$/, '') : s;
+}
+
+function parseNum(s: string | null | undefined): number | undefined {
+  if (s == null || !NUMBER.test(s.trim())) return undefined;
+  const v = Number(s);
+  return Number.isFinite(v) ? v : undefined;
+}
+
+function oneOf<T extends string>(list: readonly T[], s: string | null): T | undefined {
+  return s !== null && (list as readonly string[]).includes(s) ? (s as T) : undefined;
+}
+
+/** Day length like `6h`, `3d`, `90m`, `45s`; a bare number means hours. Whole seconds. */
+function parseDay(s: string | null): number | undefined {
+  const m = s === null ? null : DAY.exec(s.trim().toLowerCase());
+  if (!m) return undefined;
+  const unit = (m[2] ?? 'h') as keyof typeof UNIT_S;
+  const v = Math.round(Number(m[1]) * UNIT_S[unit]);
+  return v > 0 ? v : undefined;
+}
+
+/** The largest unit that divides the day length exactly. */
+function formatDay(s: number): string {
+  const v = Math.round(s);
+  for (const unit of ['d', 'h', 'm'] as const) {
+    if (v % UNIT_S[unit] === 0) return `${v / UNIT_S[unit]}${unit}`;
+  }
+  return `${v}s`;
+}
+
+function decodeSegment(s: string): string | null {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses `/r/<ring>[/<sector>[/<x>,<y>]][?query]` (07). A full URL is accepted too; its
+ * origin and fragment are ignored. The ring name is normalised and the sector checked.
+ *
+ * Structural problems (no ring, unknown path, a sector that fails its check, a bad
+ * position) are errors. A bad or out-of-range optional parameter is dropped instead, so a
+ * link with one damaged extra still opens the place; unknown parameters are ignored.
+ */
+export function parseAddress(pathAndQuery: string): WorldAddress | { error: string } {
+  let input = pathAndQuery.trim();
+  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(input);
+  if (origin) input = input.slice(origin[0].length);
+  const hash = input.indexOf('#');
+  if (hash >= 0) input = input.slice(0, hash);
+  const q = input.indexOf('?');
+  const path = q >= 0 ? input.slice(0, q) : input;
+  const query = new URLSearchParams(q >= 0 ? input.slice(q + 1) : '');
+
+  const segs = path.split('/').filter((s) => s !== '');
+  if (segs[0] === 'w') {
+    return { error: 'shared world addresses (/w/) are not supported yet' };
+  }
+  if (segs[0] !== 'r') return { error: 'not a ring address: expected /r/<ring>' };
+  if (segs.length > 4) return { error: 'too many path segments' };
+
+  const rawRing = decodeSegment(segs[1] ?? '');
+  const ring = rawRing === null ? '' : normaliseRingName(rawRing);
+  if (ring === '') return { error: 'missing ring name' };
+
+  const a: WorldAddress = { ring, overrides: {}, flags: [] };
+
+  if (segs[2] !== undefined) {
+    const sector = (decodeSegment(segs[2]) ?? '').trim().toLowerCase();
+    if (decodeSector(sector) === null) return { error: `unknown sector: ${sector}` };
+    a.sector = sector;
+  }
+  if (segs[3] !== undefined) {
+    const xy = (decodeSegment(segs[3]) ?? '').split(',');
+    const x = parseNum(xy[0]);
+    const y = parseNum(xy[1]);
+    if (xy.length !== 2 || x === undefined || y === undefined) {
+      return { error: `bad position: ${segs[3]}; expected <x>,<y> in km` };
+    }
+    a.x = round(x, 3);
+    a.y = round(y, 3);
+  }
+
+  const t = parseNum(query.get('t'));
+  if (t !== undefined && t >= 0 && t <= 1) a.t = round(t, 3) % 1;
+  const look = query.get('look')?.split(',');
+  if (look?.length === 2) {
+    const h = parseNum(look[0]);
+    const p = parseNum(look[1]);
+    if (h !== undefined && p !== undefined && p >= -90 && p <= 90) {
+      const tenths = ((Math.round(h * 10) % 3600) + 3600) % 3600;
+      a.look = [tenths / 10, round(p, 1)];
+    }
+  }
+  const alt = parseNum(query.get('alt'));
+  if (alt !== undefined && alt >= 0) a.alt = round(alt, 1);
+  const gen = query.get('gen')?.trim().toLowerCase();
+  if (gen && GEN.test(gen)) a.gen = gen;
+
+  const o: RingOverrides = a.overrides;
+  const ringClass = oneOf(RING_CLASSES, query.get('class'));
+  if (ringClass) o.ringClass = ringClass;
+  const radius = parseNum(query.get('radius'));
+  if (radius !== undefined && radius > 0) o.radiusM = Math.round(radius * 1000);
+  const width = parseNum(query.get('width'));
+  if (width !== undefined && width > 0) o.widthM = Math.round(width * 1000);
+  const light = oneOf(LIGHT_KINDS, query.get('light'));
+  if (light) o.light = light;
+  const day = parseDay(query.get('day'));
+  if (day !== undefined) o.dayLengthS = day;
+  const g = parseNum(query.get('g'));
+  if (g !== undefined && g > 0) o.gravityG = round(g, 3);
+  const ocean = parseNum(query.get('ocean'));
+  if (ocean !== undefined && ocean >= 0 && ocean <= 1) o.oceanFraction = round(ocean, 3);
+  const star = oneOf(STAR_CLASSES, query.get('star'));
+  if (star) o.starClass = star;
+
+  const flags = (query.get('flags') ?? '')
+    .split(',')
+    .map((f) => f.trim().toLowerCase())
+    .filter((f) => /^[a-z0-9-]+$/.test(f));
+  a.flags = [...new Set(flags)].sort();
+  return a;
+}
+
+/**
+ * The canonical link for an address: path, then only the parameters that are present, in
+ * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
+ * ocean, star), then flags (sorted). Leaving a field out is how a caller says "default":
+ * for example the app shell omits `gen` when it is the latest version.
+ */
+export function formatAddress(a: WorldAddress): string {
+  let path = `/r/${encodeURIComponent(normaliseRingName(a.ring))}`;
+  if (a.sector !== undefined) {
+    path += `/${a.sector}`;
+    if (a.x !== undefined && a.y !== undefined) path += `/${num(a.x, 3)},${num(a.y, 3)}`;
+  }
+
+  const q: string[] = [];
+  if (a.t !== undefined) q.push(`t=${num(a.t, 3)}`);
+  if (a.look) q.push(`look=${num(a.look[0], 1)},${num(a.look[1], 1)}`);
+  if (a.alt !== undefined) q.push(`alt=${num(a.alt, 1)}`);
+  if (a.gen !== undefined) q.push(`gen=${encodeURIComponent(a.gen)}`);
+  const o = a.overrides;
+  if (o.ringClass) q.push(`class=${o.ringClass}`);
+  if (o.radiusM !== undefined) q.push(`radius=${num(o.radiusM / 1000, 3)}`);
+  if (o.widthM !== undefined) q.push(`width=${num(o.widthM / 1000, 3)}`);
+  if (o.light) q.push(`light=${o.light}`);
+  if (o.dayLengthS !== undefined) q.push(`day=${formatDay(o.dayLengthS)}`);
+  if (o.gravityG !== undefined) q.push(`g=${num(o.gravityG, 3)}`);
+  if (o.oceanFraction !== undefined) q.push(`ocean=${num(o.oceanFraction, 3)}`);
+  if (o.starClass) q.push(`star=${o.starClass}`);
+  const flags = [...new Set(a.flags)].sort();
+  if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
+
+  return q.length > 0 ? `${path}?${q.join('&')}` : path;
+}
