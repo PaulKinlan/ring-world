@@ -26,9 +26,11 @@ export const PLANT_GOLDEN_CASES: readonly PlantGoldenCase[] = [
   { preset: 'bishop', kind: 'wrap', ts: 0, tu: -3 },
   { preset: 'bishop', kind: 'forest', ts: 703, tu: -7 },
   { preset: 'bishop', kind: 'edge', ts: 779, tu: -20 },
-  { preset: 'great', kind: 'wrap', ts: 0, tu: -6 },
-  { preset: 'great', kind: 'forest', ts: 152, tu: -5 },
-  { preset: 'great', kind: 'edge', ts: 190, tu: 9 },
+  // The great ring's first thousands of km lie under a lake since the ground was carved to
+  // the water (worldgen-water-carve), so its cases sit out on land.
+  { preset: 'great', kind: 'wrap', ts: 0, tu: 312500 },
+  { preset: 'great', kind: 'forest', ts: 1502074061, tu: 156250 },
+  { preset: 'great', kind: 'edge', ts: 375518515, tu: -312500 },
   { preset: 'orbital', kind: 'wrap', ts: 0, tu: -10546 },
   { preset: 'orbital', kind: 'forest', ts: 1121, tu: -32 },
   { preset: 'orbital', kind: 'edge', ts: 1007, tu: 7 },

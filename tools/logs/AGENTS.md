@@ -14,6 +14,7 @@ pnpm logs reports [--type crash]           # browser reports: crash, deprecation
 pnpm logs events [--name loaf | --name frame.*]
 pnpm logs slow [--budget 16.6]             # frames and long animation frames over budget, with their spans
 pnpm logs frames                           # timing histograms per thread and name
+pnpm logs phone-report [run-id] [--remote] # a /bench/phone/ report as a table for a PR
 pnpm logs --follow [command]               # append new rows to .logs/YYYY-MM-DD.jsonl
 pnpm logs --help
 pnpm -s logs errors --remote --since 1h --json   # production, through the admin API

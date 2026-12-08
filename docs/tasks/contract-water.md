@@ -48,8 +48,9 @@ does not touch `render-pass.ts`.
   kind `waterNetwork` (an opaque transferable `ArrayBuffer` plus its byte length; the
   layout belongs to `worldgen-water-network`).
 - `budgets.ts`, added to `BUDGETS` in its existing style: `waterAtUs: 2`, `waterNetworkMs: 50`,
-  `waterGpuMs: 0.6` (laptop tier; the hero-tier figure of 1.5 ms goes wherever
-  `contract-render-hifi` put per-tier budgets, if it has merged).
+  `waterGpuMs: 0.6` (laptop tier; the hero-tier figure of 1.2 ms matches
+  `docs/design/34-rendering-pipeline.md` and lives in `GPU_PASS_BUDGETS_MS.hero.water` from
+  `contract-render-hifi`).
 
 ## Steps
 
