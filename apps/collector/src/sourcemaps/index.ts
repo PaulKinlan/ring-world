@@ -23,6 +23,7 @@ export {
   type AssetsStoreOptions,
   createAssetsMapStore,
   DEFAULT_MAX_CACHED_MAPS,
+  DEFAULT_MAX_MAP_BYTES,
   isBlockedSourceMapPath,
   privateMapPath,
   SOURCEMAP_PREFIX,

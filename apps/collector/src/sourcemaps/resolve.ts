@@ -60,7 +60,9 @@ export async function resolveStack(
 
     if (original) {
       resolvedCount++;
-      const fn = original.name || parsed.fn || undefined;
+      // Omit generated minified names when the source map has no original symbol name,
+      // so fingerprints remain stable across builds (the generated name stays on `generated.fn`).
+      const fn = original.name || undefined;
       const formatted = formatResolvedFrame(original.source, original.line, original.column, fn);
       outLines.push(formatted);
       frames.push({ generated: parsed, original, formatted });

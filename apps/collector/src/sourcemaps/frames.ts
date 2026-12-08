@@ -14,7 +14,7 @@ export interface ParsedFrame {
   readonly column: number;
 }
 
-const V8_FRAME = /^\s*at\s+(?:(.*?)\s+\()?(.*?):(\d+):(\d+)\)?\s*$/;
+const V8_FRAME = /^\s*at\s+(?:async\s+)?(?:(.*?)\s+\()?(.*?):(\d+):(\d+)\)?\s*$/;
 const SM_FRAME = /^\s*(.*?)@(.*?):(\d+):(\d+)\s*$/;
 
 /** Extracts the asset pathname from a frame file string, or `null` if unusable. */

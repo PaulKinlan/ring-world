@@ -213,6 +213,51 @@ describe('stack resolution and fingerprinting', () => {
     const fpB = await fingerprint('TypeError: bad value 99', resB.resolved);
     expect(fpA).toBe(fpB);
   });
+
+  it('resolves anonymous async V8 frames and keeps unnamed-mapping fingerprints stable across builds', async () => {
+    const mapA = parseSourceMap(
+      makeTestMap(
+        [{ genLine: 0, genCol: 10, sourceIdx: 0, origLine: 20, origCol: 2 }],
+        ['../../apps/web/src/app.ts'],
+      ),
+    );
+    const mapB = parseSourceMap(
+      makeTestMap(
+        [{ genLine: 2, genCol: 4, sourceIdx: 0, origLine: 20, origCol: 2 }],
+        ['../../apps/web/src/app.ts'],
+      ),
+    );
+    const store: SourceMapStore = {
+      async get(p) {
+        if (p === '/assets/a-1111aaaa.js') return mapA;
+        if (p === '/assets/b-2222bbbb.js') return mapB;
+        return null;
+      },
+    };
+
+    const stackA = [
+      'Error: boom',
+      '    at async https://arcward.app/assets/a-1111aaaa.js:1:12',
+      '    at minifiedA (https://arcward.app/assets/a-1111aaaa.js:1:12)',
+    ].join('\n');
+    const stackB = [
+      'Error: boom',
+      '    at async https://arcward.app/assets/b-2222bbbb.js:3:5',
+      '    at minifiedB (https://arcward.app/assets/b-2222bbbb.js:3:5)',
+    ].join('\n');
+
+    const resA = await resolveStack(stackA, store);
+    const resB = await resolveStack(stackB, store);
+    expect(resA.resolvedCount).toBe(2);
+    expect(resB.resolvedCount).toBe(2);
+    expect(resA.resolved).not.toContain('minifiedA');
+    expect(resB.resolved).not.toContain('minifiedB');
+    expect(resA.frames[1]?.generated.fn).toBe('minifiedA');
+    expect(resA.resolved).toContain('at apps/web/src/app.ts:21:3');
+    expect(await fingerprint('Error: boom', resA.resolved)).toBe(
+      await fingerprint('Error: boom', resB.resolved),
+    );
+  });
 });
 
 describe('private source map store and public path guard', () => {
@@ -226,12 +271,48 @@ describe('private source map store and public path guard', () => {
     expect(isBlockedSourceMapPath('/r/amber-hollow')).toBe(false);
   });
 
-  it('rejects traversal paths and caches hits/misses with bounded LRU eviction', async () => {
+  it('rejects traversal, URL-encodes double-encoded segments, and enforces streaming byte limits', async () => {
     expect(privateMapPath('/assets/main-3f9a1c2b.js')).toBe(
       '/__sourcemaps__/assets/main-3f9a1c2b.js.map',
     );
     expect(privateMapPath('/assets/../secret.js')).toBeNull();
     expect(privateMapPath('/assets/image.png')).toBeNull();
+
+    // Double-encoded traversal stays URL-encoded inside /__sourcemaps__/ rather than escaping.
+    const doubleEncoded = privateMapPath('/assets/%252e%252e/%252e%252e/secret.js');
+    expect(doubleEncoded).not.toBeNull();
+    const resolvedUrl = new URL(doubleEncoded as string, 'https://arcward.app');
+    expect(resolvedUrl.pathname.startsWith('/__sourcemaps__/')).toBe(true);
+
+    // `#` and `?` inside filenames are percent-encoded instead of becoming URL delimiters.
+    const special = privateMapPath('/assets/chunk%231.js');
+    expect(special).toBe('/__sourcemaps__/assets/chunk%231.js.map');
+    expect(new URL(special as string, 'https://arcward.app').hash).toBe('');
+
+    // Streaming byte limit cancels oversized bodies without buffering the whole payload.
+    let cancelled = false;
+    let chunksPulled = 0;
+    const bigStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled++;
+        controller.enqueue(new Uint8Array(64).fill(65));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const bigAssets: Pick<Fetcher, 'fetch'> = {
+      async fetch() {
+        return new Response(bigStream, { status: 200 });
+      },
+    };
+    const boundedStore = createAssetsMapStore(bigAssets, 'https://arcward.app', {
+      maxMapBytes: 100,
+    });
+    expect(await boundedStore.get('/assets/huge.js')).toBeNull();
+    expect(cancelled).toBe(true);
+    // ReadableStream's default highWaterMark pre-pulls at most one extra chunk before cancel().
+    expect(chunksPulled).toBeLessThanOrEqual(3);
 
     const mapJson = makeTestMap(
       [{ genLine: 0, genCol: 0, sourceIdx: 0, origLine: 0, origCol: 0 }],
