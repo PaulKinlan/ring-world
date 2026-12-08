@@ -33,6 +33,11 @@ export function createWheelLimiter(
   maxBurstPx = WHEEL_MAX_BURST_PX,
   maxRatePxPerMs = WHEEL_MAX_RATE_PX_PER_MS,
 ): WheelLimiter {
+  const burstPx = Number.isFinite(maxBurstPx) && maxBurstPx > 0 ? maxBurstPx : WHEEL_MAX_BURST_PX;
+  const ratePxPerMs =
+    Number.isFinite(maxRatePxPerMs) && maxRatePxPerMs >= 0
+      ? maxRatePxPerMs
+      : WHEEL_MAX_RATE_PX_PER_MS;
   let net = 0;
   let lastMs = -1;
 
@@ -41,19 +46,19 @@ export function createWheelLimiter(
       if (!Number.isFinite(deltaY) || deltaY === 0) return 0;
       const scale = WHEEL_SCALE[deltaMode as 0 | 1 | 2] ?? 1;
       // Positive = rolled away from the player (up), which means faster.
-      const raw = Math.min(maxBurstPx, Math.max(-maxBurstPx, -deltaY * scale));
+      const raw = Math.min(burstPx, Math.max(-burstPx, -deltaY * scale));
       if (raw === 0) return 0;
 
       if (Number.isFinite(timeMs)) {
         if (lastMs >= 0 && timeMs > lastMs) {
-          const decay = (timeMs - lastMs) * maxRatePxPerMs;
+          const decay = (timeMs - lastMs) * ratePxPerMs;
           if (net > 0) net = Math.max(0, net - decay);
           else if (net < 0) net = Math.min(0, net + decay);
         }
         if (lastMs < 0 || timeMs > lastMs) lastMs = timeMs;
       }
 
-      const next = Math.min(maxBurstPx, Math.max(-maxBurstPx, net + raw));
+      const next = Math.min(burstPx, Math.max(-burstPx, net + raw));
       const applied = next - net;
       net = next;
       return applied;

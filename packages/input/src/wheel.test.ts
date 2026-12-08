@@ -69,4 +69,16 @@ describe('wheel limiter', () => {
     expect(w.apply(-100, 0, 50)).toBe(0);
     expect(w.apply(-100, 0, 100)).toBe(0);
   });
+
+  it('falls back to valid defaults when maxBurstPx or maxRatePxPerMs are invalid (#740)', () => {
+    for (const badBurst of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const w = createWheelLimiter(badBurst, 0.5);
+      expect(w.apply(-100, 0, 0)).toBe(WHEEL_MAX_BURST_PX);
+    }
+    for (const badRate of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const w = createWheelLimiter(100, badRate);
+      expect(w.apply(-100, 0, 0)).toBe(100);
+      expect(w.apply(-100, 0, 200)).toBe(100);
+    }
+  });
 });
