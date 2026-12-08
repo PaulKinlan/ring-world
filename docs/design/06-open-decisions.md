@@ -39,7 +39,9 @@ TypeScript first, kept pure so it can be ported (0013).
 ## D7. Minimum hardware: decided
 
 Laptops with integrated GPUs at reduced quality, desktop GPUs at full quality, mobile
-later (decision `2026-12-07-minimum-hardware`).
+later (decision `2026-12-07-minimum-hardware`). A first mobile slice (touch controls on a
+powerful phone, best effort) was started on 2026-12-08: decision
+`2026-12-08-mobile-first-slice`.
 
 ## D8. Tone and setting: decided
 
