@@ -76,7 +76,8 @@ someone else's.
 Options:
 
 - **a) Protect `main` and let GitHub do the merging (recommended).** Branch protection
-  with the `PR checks` job required; squash only; delete branches on merge; auto-merge on.
+  with the `check` job of the `PR checks` workflow required (the status GitHub reports is
+  named `check`); squash only; delete branches on merge; auto-merge on.
   The merger's job becomes "approve by adding a `ready` label", and GitHub merges when
   checks pass. A workflow opens an issue (and adds a `main-red` label) when `Main` fails;
   while that issue is open, only the fix merges. Tests may not depend on wall-clock time.
@@ -336,8 +337,10 @@ These go ahead as written unless Paul objects. The planning thread turns them in
     - `import.meta.glob` order must never decide output; sort by name.
 13. **Cross-origin isolation and Cloudflare.**
     - `COEP: require-corp` blocks any resource without the right headers. The planned
-      texture library, fonts and anything on another origin must be served from the same
-      origin through the Worker. Write that rule into the asset pipeline task before it starts.
+      texture library, fonts and anything on another origin must either be fetched with
+      CORS that the source allows, or come with a permissive `Cross-Origin-Resource-Policy`
+      header; a source that sends neither has to be served from the same origin through
+      the Worker. Write that rule into the asset pipeline task before it starts.
     - `run_worker_first: true` runs the Worker on every static file request. A streaming
       game makes many; check the request count against the plan limits before launch.
     - One shared preview database with per-pull-request migrations means two open pull

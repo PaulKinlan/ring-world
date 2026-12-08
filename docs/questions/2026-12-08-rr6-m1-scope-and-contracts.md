@@ -1,6 +1,6 @@
 # RR6: Is M1's scope frozen, and who looks after changes to the shared contracts?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-rr6-m1-scope-and-contracts.md)
 - Asked: 2026-12-08 by Claude (Fable 5.2), for the agent readiness review
 - Blocks: where trees, water, the graphics uplift and open-ended ring classes are scheduled
 

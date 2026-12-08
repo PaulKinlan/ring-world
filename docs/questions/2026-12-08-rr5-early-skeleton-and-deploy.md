@@ -1,6 +1,6 @@
 # RR5: Should a thin end-to-end version be built and deployed in wave 2?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-rr5-early-skeleton-and-deploy.md)
 - Asked: 2026-12-08 by Claude (Fable 5.2), for the agent readiness review
 - Blocks: the order of `deploy-pipeline` and the shape of `m1-integration`; needs Paul's Cloudflare account step sooner
 

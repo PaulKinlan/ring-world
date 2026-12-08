@@ -1,6 +1,6 @@
 # RR3: How do non-Claude tools get access to the repo and claim tasks?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-rr3-outside-agent-access.md)
 - Asked: 2026-12-08 by Claude (Fable 5.2), for the agent readiness review
 - Blocks: the first outside agent
 

@@ -1,6 +1,6 @@
 # RR2: Should merges wait for the automated review?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-rr2-review-before-merge.md)
 - Asked: 2026-12-08 by Claude (Fable 5.2), for the agent readiness review
 - Blocks: the catch-up on 23 unanswered review comments, two of them in `core`
 
