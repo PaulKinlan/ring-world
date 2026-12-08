@@ -8,8 +8,11 @@
 
 ## Change
 - Split the `#535` integration test (`:327`) into three isolated `it(...)` cases (`sunVis` eclipse gating, floating-origin rebase wind invariance, short-vs-tall blade wind displacement) with explicit `90_000 ms` per-test SwiftShader budgets, prompt `destroy()` calls between harnesses in the blade-height case, and shared `makeFlatGrassGrid` / `attachUniformWind` helpers.
-- Raised `:146` (`draws lush grass on gentle grass terrain...`) from `60_000 ms` default to `120_000 ms` after observing SwiftShader contention timeouts (`#598`, `#530`, `#592`).
+- Raised `:146` (`draws lush grass on gentle grass terrain...`, closing at `:252`) from the `60_000 ms` default to `120_000 ms` after observing SwiftShader contention timeouts (`60814 ms` in run `48133903041`; moved `, 120_000` from `:325` to `:252`).
 - Preserved 100% of existing assertions with zero tolerance or threshold changes.
 
 ## Checks
-- `biome check`, `@arcward/render` `tsc --noEmit`, `node tools/check/src/cli.ts`, and `groundcover/pass.browser.test.ts` on headless Chromium Metal 3.
+- `pnpm exec biome check packages/render/src/groundcover/pass.browser.test.ts docs/log/2026-12-08-fix-605-groundcover-test-timeout.md` — PASS (0 fixes)
+- `pnpm --filter @arcward/render run typecheck` — PASS (`tsc --noEmit`)
+- `node tools/check/src/cli.ts` — PASS
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated --reporter=verbose src/groundcover/pass.browser.test.ts` — **6/6 non-skipped PASS in `1.32 s`** on headless Chromium Metal 3 (`1ms`, `200ms`, `48ms`, `28ms`, `29ms`, `72ms`)

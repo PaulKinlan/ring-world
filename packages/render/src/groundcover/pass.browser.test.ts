@@ -249,7 +249,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(diffPixels(bareWaterShot, waterShot)).toBe(0);
 
     expect(withCover.fatalErrors).toEqual([]);
-  });
+  }, 120_000);
 
   it('matches deterministic golden frame on synthetic terrain at human eye height', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -322,7 +322,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     }
     const diffPct = (diffCount / (W * H)) * 100;
     expect(diffPct, `golden diffPct=${diffPct.toFixed(2)}% maxCh=${maxChDiff}`).toBeLessThan(1.5);
-  }, 120_000);
+  });
 
   it('gates foliage scattering by sunVis (#535)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
