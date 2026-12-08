@@ -486,4 +486,37 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     ui.flush();
     auditOverlay(root, 'fly+hud+atlas-open');
   });
+
+  it('keeps ring-picker Keep view toggle WCAG 2.2 AA compliant across scales and within frame budget (#179)', () => {
+    const { root, ui, panel } = mountFake({
+      storage: memoryStorage(),
+      switchPreset: () => {},
+    });
+    const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+    const keepView = panel('ring-picker').querySelector<HTMLInputElement>(
+      'input[data-role="keep-view"]',
+    );
+    expect(keepView?.checked).toBe(true);
+    ui.flush();
+    auditOverlay(root, 'keep-view-1x');
+
+    host.style.setProperty('--aw-scale', '0.75');
+    auditOverlay(root, 'keep-view-0.75x');
+    host.style.removeProperty('--aw-scale');
+
+    const t0 = performance.now();
+    const n = 20;
+    const base = fakeState();
+    for (let i = 0; i < n; i++) {
+      ui.update({
+        ring: { ...base.ring, ringClass: i % 2 === 0 ? 'class-a' : 'class-b' },
+        dayFraction: (i * 0.05) % 1,
+      });
+      ui.flush();
+    }
+    const perFrameMs = (performance.now() - t0) / n;
+    console.log(`[ui ring-picker keep-view] ${perFrameMs.toFixed(3)} ms/update`);
+    // Real budget: < 1 ms/frame (and < 0.2 ms/panel); CI asserts 10x per AGENTS.md rule 9.
+    expect(perFrameMs).toBeLessThan(10);
+  });
 });

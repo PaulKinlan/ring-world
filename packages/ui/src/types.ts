@@ -104,6 +104,8 @@ export interface UiApi {
   debugHop?(kind: DebugHopKind): void;
   /** Go to a world path such as `/r/name?class=x`. Default: `location.assign`. */
   navigate?(path: string): void;
+  /** Hot-swap the active ring class preset in place without reloading (#179). Falls back to `navigate` when omitted. */
+  switchPreset?(ringClass: RingClass, opts: { preserveView: boolean }): void;
   /** Random numbers for new world names. Default: `Math.random`. */
   random?(): number;
   /** Writes the share link. Default: `navigator.clipboard.writeText`. */
