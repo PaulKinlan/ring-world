@@ -113,6 +113,6 @@ version gets golden tests that must pass for as long as the game exists.
 
 | Path | For |
 | --- | --- |
-| `/w/<id>` | A saved shared world: a ring plus the changes players have made, hosted for multiplayer. Different from `/r/`, which is always the untouched generated ring. |
+| `/w/<ring>/...` | The ring's one shared world (decisions `2026-12-08-one-public-world-per-ring` and `2026-12-08-shared-world-address`): the same ring, sector and position as `/r/`, plus the changes players have made. `/r/` is always the untouched generated ring. |
 | `/u/<universe>/...` | Alternative universes with their own map of rings. |
 | `?join=<code>` | Join a friend's live session at this place. |
