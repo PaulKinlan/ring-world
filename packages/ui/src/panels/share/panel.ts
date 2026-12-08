@@ -170,6 +170,7 @@ const panel: Panel = {
     const doc = el.ownerDocument;
     const storage = resolveStorage(api.storage);
     let bookmarks: VistaBookmark[] = loadBookmarks(storage);
+    let destroyed = false;
 
     const styleEl = h('style', {}, CSS);
 
@@ -342,7 +343,7 @@ const panel: Panel = {
     });
 
     const copyExport = async (kind: 'md' | 'json') => {
-      if (bookmarks.length === 0) return;
+      if (destroyed || bookmarks.length === 0) return;
       const origin = api.origin ?? location.origin;
       const text =
         kind === 'md'
@@ -350,8 +351,10 @@ const panel: Panel = {
           : formatBookmarksJson(origin, bookmarks);
       try {
         await (api.copyText ? api.copyText(text) : navigator.clipboard.writeText(text));
+        if (destroyed) return;
         toast(`Copied ${bookmarks.length} ${kind === 'md' ? 'Markdown' : 'JSON'} vistas`);
       } catch {
+        if (destroyed) return;
         toast('Clipboard permission denied');
       }
     };
@@ -363,8 +366,10 @@ const panel: Panel = {
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (destroyed) return;
       if (e.code !== 'KeyB' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isEditableTarget(e.target)) return;
+      if (doc.querySelector('dialog[open]') || el.closest('.aw-ui.aw-clean')) return;
       e.preventDefault();
       saveCurrentVista();
     };
@@ -374,12 +379,15 @@ const panel: Panel = {
     syncBookmarksUi();
 
     button.addEventListener('click', async () => {
+      if (destroyed) return;
       const url = shareUrl(api.origin ?? location.origin, state.address);
       try {
         await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
+        if (destroyed) return;
         toast('Link copied');
         field.hidden = true;
       } catch {
+        if (destroyed) return;
         // No clipboard permission: show the link, selected, so it can be copied by hand.
         field.value = url;
         field.hidden = false;
@@ -390,6 +398,7 @@ const panel: Panel = {
     });
     return {
       destroy() {
+        destroyed = true;
         doc.removeEventListener('keydown', onKeyDown);
       },
     };

@@ -89,4 +89,33 @@ describe('share', () => {
     expect(toggle?.textContent).toBe('Saved');
     expect(shareEl.querySelector('.aw-bm-jump')).toBeNull();
   });
+
+  it('skips KeyB inside open dialogs and ignores clipboard continuation after destroy (#717)', async () => {
+    let rejectCopy!: (err: Error) => void;
+    const { panel, root, ui } = mountFake({
+      copyText: () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectCopy = reject;
+        }),
+    });
+    const shareEl = panel('share');
+    const toggle = shareEl.querySelector<HTMLButtonElement>('.aw-bm-toggle');
+    const dialog = document.createElement('dialog');
+    root.append(dialog);
+    dialog.showModal();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', bubbles: true }));
+    expect(toggle?.textContent).toBe('Saved');
+    dialog.close();
+    dialog.remove();
+
+    const button = shareEl.querySelector('button') as HTMLButtonElement;
+    button.click();
+    ui.destroy();
+    rejectCopy(new Error('denied'));
+    await tick();
+
+    const field = shareEl.querySelector('input') as HTMLInputElement;
+    expect(field.hidden).toBe(true);
+  });
 });

@@ -46,4 +46,15 @@ describe('spinward compass tape math (#301)', () => {
     const x90 = 270 * COMPASS_PX_PER_DEG + compassTapeOffsetPx(90);
     expect(x90).toBeCloseTo(COMPASS_VIEW_WIDTH_PX * 0.5, 9);
   });
+
+  it('guards non-positive or non-finite stepDeg and non-finite tape geometry (#717)', () => {
+    expect(buildCompassTicks(0)).toEqual([]);
+    expect(buildCompassTicks(-15)).toEqual([]);
+    expect(buildCompassTicks(Number.NaN)).toEqual([]);
+    expect(buildCompassTicks(Number.POSITIVE_INFINITY)).toEqual([]);
+    expect(compassTapeOffsetPx(0, Number.NaN, 0)).toBe(compassTapeOffsetPx(0));
+    expect(compassTapeOffsetPx(Number.POSITIVE_INFINITY, -2, Number.NaN)).toBe(
+      compassTapeOffsetPx(0),
+    );
+  });
 });
