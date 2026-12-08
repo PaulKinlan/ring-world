@@ -40,32 +40,55 @@ export class SceneTargets {
   ensure(device: GPUDevice, width: number, height: number): boolean {
     const w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
     const h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
-    if (this.color && w === this.width && h === this.height) return false;
+    if (
+      this.color &&
+      this.depth &&
+      this.colorView &&
+      this.depthView &&
+      w === this.width &&
+      h === this.height
+    ) {
+      return false;
+    }
+    let nextColor: GPUTexture | null = null;
+    let nextDepth: GPUTexture | null = null;
+    let nextColorView: GPUTextureView;
+    let nextDepthView: GPUTextureView;
+    try {
+      nextColor = device.createTexture({
+        label: 'scene colour',
+        size: { width: w, height: h },
+        format: SCENE_COLOR_FORMAT,
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC,
+      });
+      nextDepth = device.createTexture({
+        label: 'scene depth',
+        size: { width: w, height: h },
+        format: SCENE_DEPTH_FORMAT,
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC,
+      });
+      nextColorView = nextColor.createView();
+      nextDepthView = nextDepth.createView();
+    } catch (err) {
+      nextColor?.destroy();
+      nextDepth?.destroy();
+      throw err;
+    }
     this.destroy();
     this.width = w;
     this.height = h;
-    this.color = device.createTexture({
-      label: 'scene colour',
-      size: { width: w, height: h },
-      format: SCENE_COLOR_FORMAT,
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
-    });
-    this.depth = device.createTexture({
-      label: 'scene depth',
-      size: { width: w, height: h },
-      format: SCENE_DEPTH_FORMAT,
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
-    });
-    this.colorView = this.color.createView();
-    this.depthView = this.depth.createView();
-    this.#colorAttachment.view = this.colorView;
-    this.#depthAttachment.view = this.depthView;
+    this.color = nextColor;
+    this.depth = nextDepth;
+    this.colorView = nextColorView;
+    this.depthView = nextDepthView;
+    this.#colorAttachment.view = nextColorView;
+    this.#depthAttachment.view = nextDepthView;
     return true;
   }
 

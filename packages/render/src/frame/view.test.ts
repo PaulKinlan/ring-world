@@ -106,6 +106,37 @@ describe('interpolateView', () => {
     interpolateView(wide, input, false, 1, GREAT, out);
     expect(out.fovRad).toBe(1.2);
   });
+
+  it('guards non-positive or non-finite circumferenceM and positions without NaN (#884)', () => {
+    const s = snap({ prevTs0: 5, prevS: 1, ts0: 5, s: 3, u: 2, h: 4 });
+    const out = emptyViewState();
+    for (const badCirc of [0, -100, Number.NaN]) {
+      expect(deltaAlong(0, 1, 2, 3, badCirc)).toBe(0);
+      expect(ringFraction(10, 5, badCirc)).toBe(0);
+      interpolateView(s, input, false, 0.5, badCirc, out);
+      expect(Number.isFinite(out.ts0)).toBe(true);
+      expect(Number.isFinite(out.s)).toBe(true);
+      expect(Number.isFinite(out.u)).toBe(true);
+      expect(Number.isFinite(out.h)).toBe(true);
+    }
+
+    const nanSnap = snap({
+      prevTs0: Number.NaN,
+      prevS: 1,
+      ts0: 2,
+      s: 3,
+      prevU: Number.NaN,
+      u: 5,
+      h: Number.POSITIVE_INFINITY,
+    });
+    interpolateView(nanSnap, input, false, 0.5, GREAT, out);
+    expect([
+      Number.isFinite(out.ts0),
+      Number.isFinite(out.s),
+      Number.isFinite(out.u),
+      Number.isFinite(out.h),
+    ]).toEqual([true, true, true, true]);
+  });
 });
 
 describe('tickAlpha', () => {

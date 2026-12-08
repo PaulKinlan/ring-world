@@ -40,6 +40,16 @@ export function deltaAlong(
   bs: number,
   circumferenceM: number,
 ): number {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(ats0) ||
+    !Number.isFinite(as) ||
+    !Number.isFinite(bts0) ||
+    !Number.isFinite(bs)
+  ) {
+    return 0;
+  }
   const tiles = circumferenceM / TILE_BASE_M;
   let dt = (bts0 - ats0) % tiles;
   if (dt > tiles / 2) dt -= tiles;
@@ -77,21 +87,32 @@ export function interpolateView(
   out: ViewState,
 ): ViewState {
   const a = Number.isFinite(alpha) ? Math.min(1, Math.max(0, alpha)) : 0;
-  const d = deltaAlong(snap.prevTs0, snap.prevS, snap.ts0, snap.s, circumferenceM);
-  // Position: start from the previous tick and move alpha of the way along the ring.
-  let ts0 = snap.prevTs0;
-  let s = snap.prevS + d * a;
-  const carry = Math.floor(s / TILE_BASE_M);
-  if (carry !== 0) {
-    ts0 = floorMod(ts0 + carry, circumferenceM / TILE_BASE_M);
-    s -= carry * TILE_BASE_M;
+  const curTs0 = Number.isFinite(snap.ts0) ? snap.ts0 : 0;
+  const curS = Number.isFinite(snap.s) ? snap.s : 0;
+  const prevTs0 = Number.isFinite(snap.prevTs0) ? snap.prevTs0 : curTs0;
+  const prevS = Number.isFinite(snap.prevS) ? snap.prevS : curS;
+  let ts0 = prevTs0;
+  let s = prevS;
+  if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
+    const d = deltaAlong(prevTs0, prevS, curTs0, curS, circumferenceM);
+    // Position: start from the previous tick and move alpha of the way along the ring.
+    s = prevS + d * a;
+    const carry = Math.floor(s / TILE_BASE_M);
+    if (carry !== 0) {
+      ts0 = floorMod(ts0 + carry, circumferenceM / TILE_BASE_M);
+      s -= carry * TILE_BASE_M;
+    }
   }
+  const curU = Number.isFinite(snap.u) ? snap.u : 0;
+  const prevU = Number.isFinite(snap.prevU) ? snap.prevU : curU;
+  const curH = Number.isFinite(snap.h) ? snap.h : 0;
+  const prevH = Number.isFinite(snap.prevH) ? snap.prevH : curH;
   out.tick = snap.tick;
   out.timeS = snap.timeS;
   out.ts0 = ts0;
   out.s = s;
-  out.u = snap.prevU + (snap.u - snap.prevU) * a;
-  out.h = snap.prevH + (snap.h - snap.prevH) * a;
+  out.u = prevU + (curU - prevU) * a;
+  out.h = prevH + (curH - prevH) * a;
   out.prevTs0 = snap.prevTs0;
   out.prevS = snap.prevS;
   out.prevU = snap.prevU;
@@ -163,6 +184,14 @@ export function updateOrigin(
 
 /** Where the camera is round the ring, 0..1, from tile index and offset (exact to float64). */
 export function ringFraction(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s)
+  ) {
+    return 0;
+  }
   const f = (ts0 * TILE_BASE_M) / circumferenceM + s / circumferenceM;
   return f - Math.floor(f);
 }
