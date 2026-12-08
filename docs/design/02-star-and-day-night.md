@@ -11,7 +11,7 @@ noon everywhere, for ever. An inner ring of huge opaque plates orbits between st
 ring, and each plate casts a moving patch of night.
 
 - **Sky:** the star is fixed at the zenith and never moves. No sunrise, no sunset, no
-  long shadows, no seasons. Light is always top-down.
+  long shadows, no natural seasons (a slow pattern in the plates can give seasons; see 12). Light is always top-down.
 - **Nightfall:** a shadow edge sweeps across the land. Dusk is the partial eclipse as a
   plate slides over the star's disc, a few minutes to an hour depending on tuning.
   From a height you can watch the terminator coming.
