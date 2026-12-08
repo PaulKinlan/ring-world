@@ -8,6 +8,7 @@ owns:
   - apps/web/src/integration/**
   - apps/web/src/flags/**   # to delete flags, one small PR each
   - demos/m1-stand-on-the-ring/**
+  - tools/bench/gpu-checks/m1-integration.ts
 depends_on: [app-shell, render-sky, render-terrain, render-atmosphere, worldgen-overview, light, light-artificial, player-controller, survey-pointer, ui-overlay, bench-harness, deploy-pipeline, walking-skeleton]
 critical_path: true
 size: M
@@ -46,3 +47,16 @@ from `worldgen-overview`, 2026-12-08).
 ## Out of scope
 
 Fixing everything found: new problems become new task files.
+
+## Needs a real GPU
+
+The agent's own checks are the tests and low-resolution software-rendered screenshots;
+numbers from software rendering are never reported as performance. The items below run
+with `pnpm bench --gpu-check m1-integration` on Paul's computer, results committed to the
+pull request, which carries the `needs-gpu-check` label until then (decision
+`2026-12-08-rr4-real-gpu-checks`):
+
+- All four benchmark scenes (`great-noon-walk`, `great-dusk-climb`, `orbital-sunset-pan`,
+  `small-ring-arch`) on the real game page with every M1 feature on by default: frame
+  time against the 60 fps budget (plan section 13).
+- Full-resolution screenshots of each preset, ground view and arch view.
