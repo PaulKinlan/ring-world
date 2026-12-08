@@ -36,8 +36,16 @@ rings. Jump height scales with `1/g`: a jump that rises 1 m at 1 g rises 2 m at 
 and takes longer.
 
 Coriolis is ignored on foot (01). For gliding and anything fast it is applied, because
-it is cheap and correct: on a small ring a glider at 15 m/s feels about 0.4% of g
-sideways; on a great ring it is too small to matter.
+it is cheap and correct. The rule, for a ring spinning about its axis:
+
+- Moving **along the spin direction** (round the ring) changes apparent weight: lighter
+  going anti-spinward, heavier going spinward. No sideways push.
+- Moving **up or down** gives a push along the spin direction.
+- Moving **across the ring** (parallel to the axis) gives no Coriolis force at all.
+
+In code this is `-2 * omega x v` with `omega` along the ring axis, not a hand-picked
+direction. On a small ring a glider flying round the ring at 15 m/s weighs about 0.4%
+more or less; on a great ring it is too small to matter.
 
 ## Moving
 
@@ -70,9 +78,11 @@ economy. On a small ring it also lets you watch the ground curl up ahead.
   predicted the same way the multiplayer client will predict it (22). So single player
   and multiplayer use one controller.
 - Slopes over about 45 degrees cannot be walked up; they can be climbed if MV3 allows.
-- Arriving by link, by respawn or by travel uses one **safe placement** function: find
-  ground near the target that is not under water, not inside a structure or a dug
-  hole, and not on a slope too steep to stand on.
+- Arriving by link, by respawn or by travel uses one **safe placement** function. If
+  the link asks for a height (`alt`, 07) and the air there is clear, the player
+  arrives at that height, falling or gliding. Otherwise it finds ground near the
+  target that is not under water, not inside a structure or a dug hole, and not on a
+  slope too steep to stand on.
 
 ## Precision far from the origin
 
