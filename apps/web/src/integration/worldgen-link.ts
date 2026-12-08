@@ -131,7 +131,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let overviewGen = 0;
   let pending: number[] = [];
   const overviewCache = new Map<RingKey, CachedOverview>();
-  let sky: OverviewTaker | null = null;
+  let overviewTakers: OverviewTaker[] = [];
   let inland: OverviewInlandWater | null = null;
   let inlandComplete = false;
   let inlandSpec: RingSpec | null = null;
@@ -167,7 +167,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     inlandDirtyR0 = Number.POSITIVE_INFINITY;
     inlandDirtyR1 = -1;
     for (const b of bands) {
-      if (applyInlandWater(inland, b, dirtyWindow) && upload) sky?.uploadOverview(b);
+      if (applyInlandWater(inland, b, dirtyWindow) && upload) {
+        for (const t of overviewTakers) t.uploadOverview(b);
+      }
     }
   };
 
@@ -327,7 +329,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (cached && cached.width === width && cached.height === height) {
       touchCache(k, cached);
       bands = cached.bands.slice();
-      for (const b of bands) sky?.uploadOverview(b);
+      for (const b of bands) {
+        for (const t of overviewTakers) t.uploadOverview(b);
+      }
       startInland(s, k, width, height, cached);
       obs.event('worldgen.overview', {
         ms: 0,
@@ -398,7 +402,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         removeId(pending, id);
         bands.push(res.data);
         if (inland) applyInlandWater(inland, res.data);
-        sky?.uploadOverview(res.data);
+        for (const t of overviewTakers) t.uploadOverview(res.data);
         finishBand();
       }, onFailure);
     };
@@ -411,7 +415,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     key = ringKey(s);
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
-    if (sky) requestOverview(s, key);
+    if (overviewTakers.length > 0) requestOverview(s, key);
     else if (requested !== key) {
       // Not wanted yet: drop the old ring's active jobs; cached bands stay available for onPasses.
       cancelOverview();
@@ -445,15 +449,17 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       setRing(s);
     },
     onPasses(passes: readonly RenderPass[]) {
-      sky = null;
+      overviewTakers = [];
       for (const p of passes) {
         if (takesPool(p)) p.setJobPool(pool);
-        if (takesOverview(p)) sky = p;
+        if (takesOverview(p)) overviewTakers.push(p);
       }
       // A new set of passes (first ring, or after a device recovery) starts with the
-      // stand-in map: give it every band that has already arrived.
-      if (!sky) return;
-      for (const b of bands) sky.uploadOverview(b);
+      // stand-in map: give every overview consumer every band that has already arrived.
+      if (overviewTakers.length === 0) return;
+      for (const b of bands) {
+        for (const t of overviewTakers) t.uploadOverview(b);
+      }
       if (spec && key) requestOverview(spec, key);
     },
   };
