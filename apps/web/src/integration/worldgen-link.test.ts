@@ -55,11 +55,19 @@ function band(job: GenJob): GenResult {
 const spec = ringSpecFromName('amber-hollow', presets.great).spec;
 
 describe('linkWorldgen', () => {
+  const sky = (uploads: OverviewData[] = []) =>
+    ({
+      name: 'sky',
+      uploadOverview: (d: OverviewData) => uploads.push(d),
+    }) as unknown as RenderPass;
+
   it('broadcasts the ring before asking for the overview, split over the workers', () => {
     const f = fakePool();
     const link = linkWorldgen({ makePool: () => f.pool });
     link.onInit?.(init(3));
     link.onRing?.(spec);
+    expect(f.log).toEqual(['broadcast:setRing']);
+    link.onPasses?.([sky()], spec);
     expect(f.log[0]).toBe('broadcast:setRing');
     expect(f.sent.length).toBe(3);
     for (const s of f.sent) {
@@ -74,8 +82,16 @@ describe('linkWorldgen', () => {
     link.onRing?.(spec);
     expect(f.log).toEqual([]);
     link.onInit?.(init(2));
-    expect(f.log[0]).toBe('broadcast:setRing');
-    expect(f.sent.length).toBe(2);
+    expect(f.log).toEqual(['broadcast:setRing']);
+  });
+
+  it('asks for no overview while no pass takes one', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(2));
+    link.onRing?.(spec);
+    link.onPasses?.([{ name: 'terrain', setJobPool() {} } as unknown as RenderPass], spec);
+    expect(f.sent).toEqual([]);
   });
 
   it('hands the pool to passes that take one and the overview to the sky, again after recovery', async () => {
@@ -95,6 +111,7 @@ describe('linkWorldgen', () => {
     } as unknown as RenderPass;
     link.onPasses?.([sky, terrain], spec);
     expect(pools).toEqual([f.pool]);
+    expect(f.sent.length).toBe(2);
     for (const s of f.sent) s.resolve(band(s.job));
     await Promise.resolve();
     await Promise.resolve();
@@ -108,6 +125,8 @@ describe('linkWorldgen', () => {
     } as unknown as RenderPass;
     link.onPasses?.([sky2], spec);
     expect(uploads2.length).toBe(2);
+    // ...without asking worldgen again.
+    expect(f.sent.length).toBe(2);
   });
 
   it('drops bands of a ring that is no longer current and cancels its jobs', async () => {
@@ -115,16 +134,14 @@ describe('linkWorldgen', () => {
     const link = linkWorldgen({ makePool: () => f.pool });
     link.onInit?.(init(1));
     link.onRing?.(spec);
+    const uploads: OverviewData[] = [];
+    link.onPasses?.([sky(uploads)], spec);
     const first = f.sent[0];
     const other = ringSpecFromName('amber-hollow', presets.small).spec;
     link.onRing?.(other);
     expect(f.cancelled).toEqual([0]);
-    const uploads: OverviewData[] = [];
-    const sky = {
-      name: 'sky',
-      uploadOverview: (d: OverviewData) => uploads.push(d),
-    } as unknown as RenderPass;
-    link.onPasses?.([sky], other);
+    // The new ring's overview is asked for at once, because a sky exists.
+    expect(f.sent.length).toBe(2);
     first?.resolve(band(first.job));
     await Promise.resolve();
     await Promise.resolve();

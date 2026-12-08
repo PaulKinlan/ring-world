@@ -7,6 +7,8 @@
 // - Passes that take a pool (`setJobPool`, the terrain pass) get it.
 // - The sky pass (`uploadOverview`) gets the real overview map: `genOverview` jobs split
 //   into row bands over the pool, kept per ring so a device recovery can upload them again.
+//   It is asked for only once a pass that takes it exists, so a page without the sky
+//   spends no worldgen time on it.
 import {
   type GenBroadcast,
   type GenJob,
@@ -71,14 +73,17 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let spec: RingSpec | null = null;
   let key: RingKey | null = null;
   let bands: OverviewData[] = [];
+  /** The ring the current overview jobs (or bands) are for. */
+  let requested: RingKey | null = null;
   let pending: number[] = [];
   let sky: OverviewTaker | null = null;
 
   const requestOverview = (s: RingSpec, k: RingKey): void => {
-    if (!pool) return;
+    if (!pool || requested === k) return;
     for (const id of pending) pool.cancel(id);
     pending = [];
     bands = [];
+    requested = k;
     const [width, height] = overviewSize(s);
     const t0 = performance.now();
     const rows = splitOverviewRows(height, Math.max(1, workers));
@@ -114,7 +119,14 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     key = ringKey(s);
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
-    requestOverview(s, key);
+    if (sky) requestOverview(s, key);
+    else if (requested !== key) {
+      // Not wanted yet: drop the old ring's jobs and bands; onPasses asks when a sky exists.
+      for (const id of pending) pool.cancel(id);
+      pending = [];
+      bands = [];
+      requested = null;
+    }
   };
 
   return {
@@ -141,7 +153,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       }
       // A new set of passes (first ring, or after a device recovery) starts with the
       // stand-in map: give it every band that has already arrived.
-      if (sky) for (const b of bands) sky.uploadOverview(b);
+      if (!sky) return;
+      for (const b of bands) sky.uploadOverview(b);
+      if (spec && key) requestOverview(spec, key);
     },
   };
 }
