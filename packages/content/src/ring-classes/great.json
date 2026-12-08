@@ -1,0 +1,17 @@
+{
+  "$schema": "../schemas/ring-class.schema.json",
+  "id": "great",
+  "name": "Great ring",
+  "summary": "Niven scale. The star sits at the centre; ground flat to the eye, the arch a thin ribbon behind the star.",
+  "drawWeight": 0.3,
+  "radiusM": [1.0e10, 7.5e11],
+  "widthM": [8.0e8, 2.4e9],
+  "gravityG": [0.6, 1.2],
+  "rimWallHeightM": [1.0e6, 2.0e6],
+  "sectorSizeM": 9961472,
+  "tilePool": { "low": 384, "high": 1024 },
+  "light": [
+    { "kind": "squares", "weight": 1, "plateCount": [8, 40], "dayLengthS": [43200, 691200] }
+  ],
+  "reference": { "radiusM": 1.53e11, "widthM": 1.6e9, "gravityG": 1 }
+}

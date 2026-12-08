@@ -1,0 +1,15 @@
+{
+  "$schema": "../schemas/star-class.schema.json",
+  "id": "binary",
+  "name": "Binary pair",
+  "spectralType": "G+K",
+  "drawWeight": 0.15,
+  "temperatureK": 6000,
+  "luminositySun": [0.5, 3],
+  "typicalLuminositySun": 1.5,
+  "radiusSun": 1.1,
+  "colorRGB": [1.0, 0.901, 0.876],
+  "typicalDistanceM": 183220000000.0,
+  "angularRadiusRad": 0.0041768,
+  "notes": "Two discs. Figures describe the pair's total light and the primary's disc; the companion is the sky's business."
+}
