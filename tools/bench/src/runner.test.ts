@@ -10,6 +10,8 @@ import {
   HEADED_GPU_ARGS,
   headlessGpuArgs,
   parseStandaloneScriptMetadata,
+  resolveGpuScriptHeadless,
+  standaloneScriptArgs,
   validateShotReady,
 } from './runner.ts';
 import type { BenchRunReport, BenchScene, SceneReport } from './types.ts';
@@ -172,5 +174,22 @@ describe('runner validation helpers', () => {
       headless: false,
       args: HEADED_GPU_ARGS,
     });
+  });
+
+  it('forwards --headless/--headed to standalone GPU scripts and defaults darwin scripts to headless', () => {
+    expect(
+      standaloneScriptArgs('tools/bench/gpu-checks/render-sky.ts', { headless: true }),
+    ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headless']);
+    expect(
+      standaloneScriptArgs('tools/bench/gpu-checks/render-sky.ts', {
+        headless: false,
+        durationS: 8.4,
+      }),
+    ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headed', '--seconds=8']);
+
+    expect(resolveGpuScriptHeadless(new Map(), 'darwin')).toBe(true);
+    expect(resolveGpuScriptHeadless(new Map([['headed', '1']]), 'darwin')).toBe(false);
+    expect(resolveGpuScriptHeadless(new Map(), 'linux')).toBe(false);
+    expect(resolveGpuScriptHeadless(new Map([['headless', '1']]), 'linux')).toBe(true);
   });
 });
