@@ -1,7 +1,7 @@
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
-import { scrubPageUrl, scrubText, userAgentClass } from '../lib/privacy.ts';
+import { scrubFreeText, scrubPageUrl, userAgentClass } from '../lib/privacy.ts';
 import { type BrowserReport, checkReports } from '../lib/validate.ts';
 
 const MAX_BYTES = 65536;
@@ -67,15 +67,31 @@ async function reportRow(r: BrowserReport, now: number, headerUa: string | null)
   };
 }
 
-/** Report bodies carry URLs (sourceFile, blockedURL...) and messages: scrub them. */
+/**
+ * Report bodies carry URLs (sourceFile, blockedURL...), messages and stacks, sometimes
+ * nested: scrub every string leaf. Fields named like URLs that do not parse as URLs are
+ * scrubbed as text.
+ */
 async function scrubBody(body: BrowserReport['body']): Promise<string> {
   if (!body) return '{}';
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(body)) {
-    if (typeof value !== 'string') out[key] = value;
-    else if (/url|sourceFile|referrer/i.test(key)) out[key] = (await scrubPageUrl(value)) ?? value;
-    else out[key] = scrubText(value, 4096);
-  }
-  const text = JSON.stringify(out);
+  const text = JSON.stringify(await scrubValue(body, '', 0));
   return text.length > MAX_BODY_JSON ? JSON.stringify({ truncated: true }) : text;
+}
+
+async function scrubValue(value: unknown, key: string, depth: number): Promise<unknown> {
+  if (typeof value === 'string') {
+    if (/url|sourceFile|referrer/i.test(key)) {
+      const url = await scrubPageUrl(value);
+      if (url) return url;
+    }
+    return scrubFreeText(value, 4096);
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= 8) return '<nested>';
+  if (Array.isArray(value)) {
+    return Promise.all(value.map((v) => scrubValue(v, key, depth + 1)));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = await scrubValue(v, k, depth + 1);
+  return out;
 }

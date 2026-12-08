@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../test/samples.ts';
 import { fingerprint, topFrames } from './fingerprint.ts';
-import { scrubPageUrl, scrubText, userAgentClass } from './privacy.ts';
+import { scrubAddress, scrubFreeText, scrubPageUrl, scrubText, userAgentClass } from './privacy.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { checkBatch, checkReports } from './validate.ts';
 
@@ -42,6 +42,29 @@ describe('scrubbing', () => {
       'mail <email> at https://a/b?<query>',
     );
     expect(scrubText('abcdef', 3)).toBe('abc…');
+  });
+});
+
+describe('scrubFreeText and scrubAddress', () => {
+  it('hashes ring names in URLs inside stacks and keeps line and column', async () => {
+    const out = await scrubFreeText('at loop (https://h.test/r/PrivateRing:1:20)', 1000);
+    expect(out).not.toContain('PrivateRing');
+    expect(out).toMatch(/^at loop \(https:\/\/h\.test\/r\/~[0-9a-f]{16}:1:20\)$/);
+    const prefix = await scrubFreeText(
+      'compare https://h/r/home with https://h/r/home-paul-smith',
+      1000,
+    );
+    expect(prefix).not.toMatch(/home|paul|smith/);
+    expect(await scrubFreeText('see https://h.test/a.js?token=s for me@x.org', 1000)).toBe(
+      'see https://h.test/a.js for <email>',
+    );
+  });
+  it('keeps seed addresses and reduces the rest', async () => {
+    expect(await scrubAddress('seed:9f3a/s3/1.5,2')).toBe('seed:9f3a/s3/1.5,2');
+    expect(await scrubAddress('seed:9f3a/s3?token=x')).toBe('seed:9f3a/s3');
+    const path = await scrubAddress('/r/Pauls%20Ring/s3?token=secret');
+    expect(path).toMatch(/^\/r\/~[0-9a-f]{16}\/s3$/);
+    expect(await scrubAddress('Pauls Ring')).toMatch(/^~[0-9a-f]{16}$/);
   });
 });
 

@@ -2,6 +2,12 @@ import type { ObsBatch, ObsContext, ObsRecord } from '@arcward/core';
 
 /** At most this many records in one batch (a 64 KB batch of tiny records). */
 export const MAX_RECORDS = 2000;
+/**
+ * A Worker invocation may write at most 250 Analytics Engine data points. In production
+ * `hist` and `count` records past this many in one batch are stored in D1 instead, so no
+ * record is lost.
+ */
+export const MAX_ANALYTICS_RECORDS = 250;
 const MAX_NAME = 128;
 const MAX_CTX = 256;
 
