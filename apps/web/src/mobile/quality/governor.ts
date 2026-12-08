@@ -86,8 +86,12 @@ const round1 = (x: number): number => Math.round(x * 10) / 10;
 
 export function createResolutionGovernor(opts: GovernorOptions): ResolutionGovernor {
   const d = GOVERNOR_DEFAULTS;
-  const minScale = opts.minScale ?? d.minScale;
-  const step = opts.step ?? d.step;
+  const minScale =
+    opts.minScale !== undefined && Number.isFinite(opts.minScale) && opts.minScale > 0
+      ? opts.minScale
+      : d.minScale;
+  const step =
+    opts.step !== undefined && Number.isFinite(opts.step) && opts.step > 0 ? opts.step : d.step;
   const downAboveMs = opts.downAboveMs ?? d.downAboveMs;
   const downWindowMs = opts.downWindowMs ?? d.downWindowMs;
   const baseUpBelowMs = opts.upBelowMs ?? d.upBelowMs;
@@ -96,7 +100,9 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
     // (a 30 Hz screen measures 33 ms, and would otherwise climb and fall forever).
     Math.min(
       downAboveMs - 0.5,
-      refresh !== undefined && refresh > 0 ? Math.max(baseUpBelowMs, refresh * 1.1) : baseUpBelowMs,
+      refresh !== undefined && Number.isFinite(refresh) && refresh > 0
+        ? Math.max(baseUpBelowMs, refresh * 1.1)
+        : baseUpBelowMs,
     );
   let upBelowMs = upThreshold(opts.refreshMs);
   const upHoldMs = opts.upHoldMs ?? d.upHoldMs;
@@ -105,8 +111,15 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
   const maxProbeHoldMs = opts.maxProbeHoldMs ?? d.maxProbeHoldMs;
   const now = opts.now;
 
-  let maxScale = Math.max(minScale, opts.maxScale);
-  let scale = clamp(opts.initialScale ?? maxScale);
+  let maxScale =
+    Number.isFinite(opts.maxScale) && opts.maxScale > 0
+      ? Math.max(minScale, opts.maxScale)
+      : minScale;
+  const rawInitial =
+    opts.initialScale !== undefined && Number.isFinite(opts.initialScale)
+      ? opts.initialScale
+      : maxScale;
+  let scale = clamp(rawInitial);
   /** Recent windows, newest last; only as many as cover `downWindowMs`. */
   let recent: Array<{ p95: number; span: number }> = [];
   /** How long every window has been under `upBelowMs`, ms. */
@@ -142,7 +155,9 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
       return maxScale;
     },
     observe(p95Ms, spanMs) {
-      if (!(spanMs > 0) || !Number.isFinite(p95Ms)) return undefined;
+      if (!(spanMs > 0 && Number.isFinite(spanMs)) || !(p95Ms >= 0 && Number.isFinite(p95Ms))) {
+        return undefined;
+      }
       const t = now();
       recent.push({ p95: p95Ms, span: spanMs });
       // Keep only the newest windows that cover downWindowMs.
@@ -188,6 +203,7 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
       return undefined;
     },
     setMaxScale(next) {
+      if (!Number.isFinite(next) || next <= 0) return;
       maxScale = Math.max(minScale, next);
       if (scale > maxScale) {
         change(maxScale, 'max', 0);

@@ -203,4 +203,41 @@ describe('createResolutionGovernor', () => {
     g.setMaxScale(1.5);
     expect(g.scale).toBe(0.5);
   });
+
+  it('guards NaN, Infinity and negative inputs in constructor, setMaxScale and observe (#613)', () => {
+    let t = 0;
+    const changes: ScaleChange[] = [];
+    const badInit = createResolutionGovernor({
+      maxScale: Number.NaN,
+      initialScale: Number.POSITIVE_INFINITY,
+      minScale: Number.NaN,
+      step: -1,
+      refreshMs: Number.POSITIVE_INFINITY,
+      now: () => t,
+      onScale: (c) => changes.push(c),
+    });
+    expect(badInit.maxScale).toBe(0.5);
+    expect(badInit.scale).toBe(0.5);
+
+    const g = createResolutionGovernor({
+      maxScale: 1.5,
+      initialScale: 1.0,
+      now: () => t,
+      onScale: (c) => changes.push(c),
+    });
+    g.setMaxScale(Number.NaN);
+    g.setMaxScale(Number.POSITIVE_INFINITY);
+    g.setMaxScale(0);
+    g.setMaxScale(-2);
+    expect(g.maxScale).toBe(1.5);
+    expect(g.scale).toBe(1.0);
+
+    // Infinite span or negative p95 must be ignored without poisoning state or counting as headroom.
+    t = 5000;
+    expect(g.observe(30, Number.POSITIVE_INFINITY)).toBeUndefined();
+    t = 10_000;
+    expect(g.observe(-5, 6000)).toBeUndefined();
+    expect(g.scale).toBe(1.0);
+    expect(changes).toEqual([]);
+  });
 });

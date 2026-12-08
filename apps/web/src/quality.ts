@@ -68,10 +68,16 @@ export function scaledCanvasSize(
 ): { width: number; height: number; dpr: number } {
   const raw = normaliseDpr(rawDpr);
   const dpr = effectiveDpr(raw, quality);
+  const safeW = Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 0;
+  const safeH = Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : 0;
   if (
     deviceBox &&
-    Math.abs(deviceBox.inlineSize - cssWidth * raw) <= DEVICE_BOX_TOLERANCE_PX &&
-    Math.abs(deviceBox.blockSize - cssHeight * raw) <= DEVICE_BOX_TOLERANCE_PX
+    Number.isFinite(deviceBox.inlineSize) &&
+    Number.isFinite(deviceBox.blockSize) &&
+    deviceBox.inlineSize > 0 &&
+    deviceBox.blockSize > 0 &&
+    Math.abs(deviceBox.inlineSize - safeW * raw) <= DEVICE_BOX_TOLERANCE_PX &&
+    Math.abs(deviceBox.blockSize - safeH * raw) <= DEVICE_BOX_TOLERANCE_PX
   ) {
     return {
       width: deviceBox.inlineSize / raw,
@@ -80,8 +86,8 @@ export function scaledCanvasSize(
     };
   }
   return {
-    width: cssWidth,
-    height: cssHeight,
+    width: safeW,
+    height: safeH,
     dpr,
   };
 }

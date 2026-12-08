@@ -20,8 +20,15 @@ const flag: FeatureFlag = {
   turnsOn:
     'phones (or any device with the flag in the link) start at low quality, the canvas resolution adapts to the frame rate, and a missing WebGPU gets a full-screen message',
   configure(opts) {
+    state?.dispose();
     const search = (opts.location ?? globalThis.location).search;
-    state = configureTier(opts, browserTierEnv(search, parseFlags(search), opts));
+    const mine = configureTier(opts, browserTierEnv(search, parseFlags(search), opts));
+    state = mine;
+    if (!mine) return undefined;
+    return () => {
+      mine.dispose();
+      if (state === mine) state = undefined;
+    };
   },
   apply(app) {
     return state ? applyTier(app, state) : undefined;
