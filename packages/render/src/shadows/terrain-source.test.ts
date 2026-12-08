@@ -2,8 +2,9 @@ import type { RingKey, TileData } from '@arcward/core';
 import { TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { TileLayerPool } from '../terrain/cache.ts';
+import type { TerrainTileSource } from '../terrain/pass.ts';
 import { HF_MAX_BLITS, type HfBlit, hfPlanBlits, hfTileLevel } from './heightfield-math.ts';
-import { TileCacheTerrainSource } from './terrain-source.ts';
+import { TerrainTileSourceAdapter, TileCacheTerrainSource } from './terrain-source.ts';
 
 const ring = 'ring-a' as RingKey;
 const other = 'ring-b' as RingKey;
@@ -79,5 +80,39 @@ describe('TileCacheTerrainSource', () => {
     expect(new Set(out.slice(0, n).map((b) => `${b.x0},${b.y0}`))).toEqual(
       new Set(['64,64', '64,128', '128,64', '128,128']),
     );
+  });
+
+  it('adapts TerrainPass.terrainTileSource (#309) and tracks texture generation', () => {
+    const pool = new TileLayerPool(8);
+    const slot = pool.allocate(tile(ring, 2, 10, -3), 1);
+    expect(slot).toBeTruthy();
+    const viewA = {} as GPUTextureView;
+    const viewB = {} as GPUTextureView;
+    let currentView = viewA;
+    let generation = 1;
+    const tileSource: TerrainTileSource = {
+      ringKey: ring,
+      get heightView() {
+        return currentView;
+      },
+      slopeView: {} as GPUTextureView,
+      materialView: {} as GPUTextureView,
+      get generation() {
+        return generation;
+      },
+      capacity: 8,
+      residentTiles: 1,
+      lookupSlot: (k, rk = ring) => pool.get(k, rk),
+    };
+    const adapted = new TerrainTileSourceAdapter(tileSource);
+    expect(adapted.heightView).toBe(viewA);
+    expect(adapted.generation).toBe(1);
+    expect(adapted.layerOf(2, 10, -3)).toBe(slot?.layer);
+    expect(adapted.layerOf(2, 11, -3)).toBe(-1);
+
+    currentView = viewB;
+    generation = 4;
+    expect(adapted.heightView).toBe(viewB);
+    expect(adapted.generation).toBe(4);
   });
 });

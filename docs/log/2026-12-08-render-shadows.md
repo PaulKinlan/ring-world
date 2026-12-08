@@ -31,15 +31,20 @@ request stays a draft.
 
 ## Verification
 
-- **Tests (`9/9` shadow files, `66/66` tests PASS on `apple metal-3` + Node):**
-  - Node (`5/5` files, `50/50` tests): `casters.test.ts` (7), `contact-math.test.ts` (4), `terrain-source.test.ts` (3), `cascades.test.ts` (20, `computeCascades` ~`0.7-4.6 us/call`), `heightfield-math.test.ts` (16).
-  - Browser WebGPU (`4/4` files, `16/16` tests on `apple metal-3`, 0 GPU validation errors): `contact.browser.test.ts` (1), `pass.browser.test.ts` (2), `cascade-part.browser.test.ts` (8), `heightfield.browser.test.ts` (5).
+- **Tests (post-`#152` merge, `apple metal-3` + Node):**
+  - `src/shadows/` (`9/9` files, `67/67` tests PASS) + `src/frame/hifi.browser.test.ts` (`3/3` PASS) -> `10/10` files, `70/70` tests PASS (`4.58 s`, `0` GPU validation errors):
+    - Node (`5/5` files, `51/51` tests): `casters.test.ts` (7), `contact-math.test.ts` (4), `terrain-source.test.ts` (4), `cascades.test.ts` (20, `computeCascades` `0.750 us/call`), `heightfield-math.test.ts` (16).
+    - Browser WebGPU (`4/4` files, `16/16` tests on `apple metal-3`, `0` GPU validation errors): `contact.browser.test.ts` (1), `pass.browser.test.ts` (2), `cascade-part.browser.test.ts` (8), `heightfield.browser.test.ts` (5).
+  - Full `@arcward/render` Node (`36/36` files, `196/196` PASS, `6.76 s`), `@arcward/tool-bench` (`5/5` files, `18/18` PASS, `925 ms`), `@arcward/render` + `@arcward/tool-bench` `tsc --noEmit`, `biome check` (`27` files), `node tools/check/src/cli.ts`: PASS.
 - **Real-GPU check (`pnpm bench --headless --gpu-check render-shadows`, synthetic workbench scene, `apple metal-3`, `0` errors):**
   - See [GPU check report](gpu/2026-12-08-render-shadows.md) and captures under `docs/log/gpu/2026-12-08-render-shadows/`.
   - `laptop` (`1920x1080`, `low`, budget `0.6 ms` p95): walk `0.209 ms` p50 / `0.236 ms` p95 (**PASS**); continuous-HF sweep `0.418 ms` p50 / `0.786 ms` p95 (`gpu.tonemap` `0.982 / 0.982 ms`).
   - `hero` (`2560x1440`, `high`, budget `1.2 ms` p95): walk `1.345 ms` p50 / `1.942 ms` p95; sweep `1.657 ms` p50 / `2.357 ms` p95 (measured at 60 Hz under Metal 3 DVFS where baseline `gpu.tonemap` is `1.852 / 2.046 ms`).
   - Visually inspected `60°`, `30°`, `12°` (laptop & hero), `4°`, `debug-hf-levels-12deg`, and `debug-cascades-12deg`: zero acne, grounded contact, smooth HF level & cascade transitions.
 
-## Pending upstream integration
+## Upstream integration (`#152` + `#85` + `#309` + `#361`)
 
-- `PR #360` stays draft until `#152` (`render-hifi-integration`, `PR #368`) and `#85` (`render-trees`, `PR #344`) land on `main`, after which `origin/main` can be merged cleanly, `ref-first-light` / `great-forest-walk` re-checked with lit `shadowAt` + trees wired, and `PR #360` marked ready for review.
+- Merged `origin/main` (`f17123d`, including `#152` `render-hifi-integration` `9f7eec7`, `#85` `render-trees` `4f76658`, `#309` `TerrainTileSource` `c1f8578`, and `#361` `atmosphere-hifi` `f17123d`).
+- Kept `packages/render/src/shadows/shadow-at.wgsl` as the neutral 0-binding fallback stub so lit passes continue compiling until the follow-up bind-group wiring PR connects `ShadowResources` / `ContactShadowPass` across `terrain`, `trees`, and `groundcover`.
+- Added `TerrainTileSourceAdapter` (`packages/render/src/shadows/terrain-source.ts`) + `HeightfieldPart.terrainSource` (`heightfield.ts`), and wired `ShadowsPass.encode(ctx)` (`pass.ts`) to auto-attach `TerrainPass.terrainTileSource` from `HifiFrameContext.passes` when no explicit source is set.
+- Retains `needs-gpu-check` for the post-wiring `ref-first-light` / `great-forest-walk` measurement once lit passes bind `shadowAtWgsl` and `ContactShadowPass`.

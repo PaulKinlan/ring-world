@@ -158,6 +158,11 @@ export class HeightfieldPart implements ShadowPart {
     return this.#heights;
   }
 
+  /** Current terrain height source, or null when unset. */
+  get terrainSource(): ShadowTerrainSource | null {
+    return this.#source;
+  }
+
   /** Hands in the terrain heights, or null to stop. Call again if the source object changes. */
   setTerrainSource(source: ShadowTerrainSource | null): void {
     this.#source = source;

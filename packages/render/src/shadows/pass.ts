@@ -11,12 +11,26 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import type { TerrainTileSource } from '../terrain/pass.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { HeightfieldPart } from './heightfield.ts';
 import type { ShadowPart } from './part.ts';
 import { ShadowResources } from './resources.ts';
+import { TerrainTileSourceAdapter } from './terrain-source.ts';
 
 export const flag = 'render-shadows';
+
+function findTerrainTileSource(
+  passes: readonly RenderPass[] | undefined,
+): TerrainTileSource | null {
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i] as { terrainTileSource?: TerrainTileSource | null } | undefined;
+    if (p && 'terrainTileSource' in p) return p.terrainTileSource ?? null;
+  }
+  return null;
+}
 
 export class ShadowsPass implements RenderPass {
   readonly name = 'shadows';
@@ -27,6 +41,8 @@ export class ShadowsPass implements RenderPass {
   readonly cascades: CascadeShadowPart;
   readonly #parts: ShadowPart[];
   #resources: ShadowResources | null = null;
+  #autoTileSource: TerrainTileSource | null = null;
+  #autoAdapter: TerrainTileSourceAdapter | null = null;
 
   constructor(heightfield = new HeightfieldPart(), cascades = new CascadeShadowPart()) {
     this.heightfield = heightfield;
@@ -52,6 +68,15 @@ export class ShadowsPass implements RenderPass {
   encode(ctx: FrameContext): void {
     const resources = this.#resources;
     if (!resources) return;
+    const current = this.heightfield.terrainSource;
+    if (current === null || current === this.#autoAdapter) {
+      const tileSource = findTerrainTileSource((ctx as HifiFrameContext).passes);
+      if (tileSource !== this.#autoTileSource) {
+        this.#autoTileSource = tileSource;
+        this.#autoAdapter = tileSource ? new TerrainTileSourceAdapter(tileSource) : null;
+        this.heightfield.setTerrainSource(this.#autoAdapter);
+      }
+    }
     const parts = this.#parts;
     for (let i = 0; i < parts.length; i++) (parts[i] as ShadowPart).encode(ctx, resources);
     resources.flush();
@@ -59,6 +84,8 @@ export class ShadowsPass implements RenderPass {
 
   destroy(): void {
     for (const p of this.#parts) p.destroy();
+    this.#autoTileSource = null;
+    this.#autoAdapter = null;
     this.#resources?.destroy();
     this.#resources = null;
   }
