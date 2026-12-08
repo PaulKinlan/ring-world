@@ -1,4 +1,5 @@
 export {
+  DEFAULT_STALE_MS,
   HEARTBEAT_MS,
   type LockLike,
   MARKER_PREFIX,

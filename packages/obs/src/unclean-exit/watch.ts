@@ -10,6 +10,8 @@ import type { Sink } from '../sink.ts';
 
 export const MARKER_PREFIX = 'arcward.obs.alive:';
 export const HEARTBEAT_MS = 1000;
+/** Without Web Locks, a marker is considered dead only after missing at least 3 heartbeats. */
+export const DEFAULT_STALE_MS = HEARTBEAT_MS * 3;
 
 export interface UncleanExitMemory {
   jsHeapUsedBytes?: number;
@@ -42,8 +44,14 @@ export interface UncleanExitOptions {
   target?: EventTarget;
   /** Web Locks API for multi-tab liveness checks (default: `navigator.locks`). */
   locks?: LockLike | null;
-  /** Heartbeat period in ms. Enforced to at least 1000 ms in production (default: 1000). */
+  /** Heartbeat period in ms. Clamped to >= 1000 ms so writes happen at most once a second. */
   intervalMs?: number;
+  /**
+   * Fallback staleness threshold in ms when Web Locks are unavailable (default: 3 * intervalMs).
+   * Fresh markers younger than this are re-checked after `staleMs` so live sibling tabs are
+   * never falsely reported as crashed.
+   */
+  staleMs?: number;
   /** Clock returning epoch ms (default: `nowEpoch`). */
   now?: () => number;
   /** Unique per-tab marker id (default: random). */
@@ -203,8 +211,10 @@ function emitUncleanExit(marker: UncleanExitMarker): void {
  * Watches the current page for an unclean exit (crash or kill without `pagehide`).
  *
  * On start-up, inspects `localStorage` for any leftover marker from a dead prior session
- * and reports each as a `session.unclean-exit` event via `obs.event`. While running,
- * refreshes this tab's marker at most once per second and removes it on `pagehide`.
+ * and reports each as a `session.unclean-exit` event via `obs.event`. When Web Locks are
+ * unavailable, fresh markers younger than `staleMs` are deferred and re-checked so live
+ * sibling tabs are never falsely reported as crashed. While running, refreshes this tab's
+ * marker at most once per second and removes it on `pagehide`.
  *
  * Returns a stop function that cleans up timers, listeners, and the current marker.
  */
@@ -215,6 +225,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
   const target = opts.target ?? globalThis;
   const locks = opts.locks === null ? undefined : (opts.locks ?? defaultLocks());
   const intervalMs = Math.max(opts.intervalMs ?? HEARTBEAT_MS, HEARTBEAT_MS);
+  const staleMs = Math.max(opts.staleMs ?? intervalMs * 3, intervalMs * 2);
   const now = opts.now ?? nowEpoch;
   const tabId = opts.tabId ?? makeTabId();
   const myKey = `${MARKER_PREFIX}${tabId}`;
@@ -224,6 +235,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
   let lastBeatAt = Number.NEGATIVE_INFINITY;
   let timer: ReturnType<typeof setInterval> | undefined;
   let releaseLock: (() => void) | undefined;
+  const pendingRechecks = new Set<ReturnType<typeof setTimeout>>();
 
   // Passively capture latest memory counter figures (e.g. `mem.ua.bytes`) emitted through obs.
   const trackedMem: Record<string, number> = {};
@@ -295,7 +307,54 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
     }
   }
 
+  function clearPendingRechecks(): void {
+    for (const id of pendingRechecks) clearTimeout(id);
+    pendingRechecks.clear();
+  }
+
+  function checkWithoutLocks(key: string): void {
+    if (stopped) return;
+    const raw = safeGet(storage as Storage, key);
+    if (raw === null) return;
+    const marker = parseMarker(raw);
+    if (!marker) {
+      // Corrupt / non-v1 marker: remove without emitting.
+      safeRemove(storage as Storage, key);
+      return;
+    }
+    const age = now() - marker.at;
+    if (age >= staleMs) {
+      safeRemove(storage as Storage, key);
+      emitUncleanExit(marker);
+      return;
+    }
+    // Fresh marker without Web Locks: wait until it would become stale, then re-check whether
+    // a live sibling tab kept advancing its heartbeat.
+    const waitMs = Math.max(staleMs - Math.max(age, 0), intervalMs);
+    const id = setTimeout(() => {
+      pendingRechecks.delete(id);
+      if (stopped) return;
+      const latestRaw = safeGet(storage as Storage, key);
+      if (latestRaw === null) return;
+      const latest = parseMarker(latestRaw);
+      if (!latest) {
+        safeRemove(storage as Storage, key);
+        return;
+      }
+      if (now() - latest.at >= staleMs) {
+        safeRemove(storage as Storage, key);
+        emitUncleanExit(latest);
+      }
+    }, waitMs);
+    pendingRechecks.add(id);
+  }
+
   function reportKeyIfOrphaned(key: string): void {
+    if (!locks) {
+      checkWithoutLocks(key);
+      return;
+    }
+
     const claimAndEmit = () => {
       if (stopped) return;
       const raw = safeGet(storage as Storage, key);
@@ -305,11 +364,6 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
       if (marker) emitUncleanExit(marker);
     };
 
-    if (!locks) {
-      claimAndEmit();
-      return;
-    }
-
     try {
       void locks
         .request(key, { ifAvailable: true }, (lock) => {
@@ -318,7 +372,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
         })
         .catch(() => {});
     } catch {
-      claimAndEmit();
+      checkWithoutLocks(key);
     }
   }
 
@@ -335,6 +389,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
   const onPageHide = () => {
     hidden = true;
     stopTimer();
+    clearPendingRechecks();
     safeRemove(storage, myKey);
     dropOwnLock();
   };
@@ -357,6 +412,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
     stopped = true;
     hidden = true;
     stopTimer();
+    clearPendingRechecks();
     target.removeEventListener('pagehide', onPageHide);
     target.removeEventListener('pageshow', onPageShow);
     hub.removeSink(memSink);

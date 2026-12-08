@@ -4,6 +4,7 @@ import { type Hub, startHub } from '../hub.ts';
 import { initObs, obs, stopObs } from '../recorder.ts';
 import type { Sink } from '../sink.ts';
 import {
+  DEFAULT_STALE_MS,
   HEARTBEAT_MS,
   type LockLike,
   MARKER_PREFIX,
@@ -65,11 +66,10 @@ function makeHub(session: string, address = 'seed:00000000000000ff/tavu/10,20') 
 }
 
 let activeHub: Hub | undefined;
-let stopWatch: (() => void) | undefined;
+const stops: Array<() => void> = [];
 
 afterEach(() => {
-  stopWatch?.();
-  stopWatch = undefined;
+  while (stops.length > 0) stops.pop()?.();
   activeHub?.stop();
   activeHub = undefined;
   stopObs();
@@ -77,15 +77,16 @@ afterEach(() => {
 });
 
 describe('watchUncleanExit (unit)', () => {
-  it('emits session.unclean-exit for a leftover marker and clears it', () => {
+  it('emits session.unclean-exit for a stale leftover marker and clears it', () => {
     const storage = memoryStorage();
+    const clock = 1_700_000_010_000;
     storage.setItem(
       `${MARKER_PREFIX}dead-tab`,
       JSON.stringify({
         v: 1,
         session: 'prior-sess',
         address: 'seed:00000000000000aa/kalo/100,-50',
-        at: 1_700_000_000_000,
+        at: clock - DEFAULT_STALE_MS - 1000,
         memory: { jsHeapUsedBytes: 42_000_000, 'mem.ua.bytes': 64_000_000 },
       }),
     );
@@ -93,7 +94,9 @@ describe('watchUncleanExit (unit)', () => {
     const { hub, records } = makeHub('new-sess');
     activeHub = hub;
     const target = new EventTarget();
-    stopWatch = watchUncleanExit(hub, { storage, target, locks: null, tabId: 'live-tab' });
+    stops.push(
+      watchUncleanExit(hub, { storage, target, locks: null, now: () => clock, tabId: 'live-tab' }),
+    );
     hub.flush();
 
     expect(storage.getItem(`${MARKER_PREFIX}dead-tab`)).toBeNull();
@@ -104,7 +107,7 @@ describe('watchUncleanExit (unit)', () => {
     expect(ev?.k === 'event' && ev.d).toEqual({
       session: 'prior-sess',
       address: 'seed:00000000000000aa/kalo/100,-50',
-      at: 1_700_000_000_000,
+      at: clock - DEFAULT_STALE_MS - 1000,
       memory: { jsHeapUsedBytes: 42_000_000, 'mem.ua.bytes': 64_000_000 },
     });
   });
@@ -114,7 +117,8 @@ describe('watchUncleanExit (unit)', () => {
     const target = new EventTarget();
     const { hub, records } = makeHub('sess-1');
     activeHub = hub;
-    stopWatch = watchUncleanExit(hub, { storage, target, locks: null, tabId: 'tab-1' });
+    const stop1 = watchUncleanExit(hub, { storage, target, locks: null, tabId: 'tab-1' });
+    stops.push(stop1);
     expect(storage.getItem(`${MARKER_PREFIX}tab-1`)).not.toBeNull();
 
     // Normal pagehide clears the marker.
@@ -131,14 +135,13 @@ describe('watchUncleanExit (unit)', () => {
     target.dispatchEvent(new Event('pagehide'));
     expect(storage.getItem(`${MARKER_PREFIX}tab-1`)).toBeNull();
 
-    // Next session starts cleanly with zero unclean-exit events.
-    stopWatch();
+    stop1();
     hub.stop();
     stopObs();
 
     const next = makeHub('sess-2');
     activeHub = next.hub;
-    stopWatch = watchUncleanExit(next.hub, { storage, target: new EventTarget(), locks: null });
+    stops.push(watchUncleanExit(next.hub, { storage, target: new EventTarget(), locks: null }));
     next.hub.flush();
     expect(next.records.filter((r) => r.k === 'event' && r.n === 'session.unclean-exit')).toEqual(
       [],
@@ -154,13 +157,16 @@ describe('watchUncleanExit (unit)', () => {
     const { hub } = makeHub('sess-beat', 'seed:0000000000000001');
     activeHub = hub;
 
-    stopWatch = watchUncleanExit(hub, {
-      storage,
-      target,
-      locks: null,
-      now: () => clock,
-      tabId: 'beat-tab',
-    });
+    stops.push(
+      watchUncleanExit(hub, {
+        storage,
+        target,
+        locks: null,
+        intervalMs: 100, // clamped to >= 1000 ms
+        now: () => clock,
+        tabId: 'beat-tab',
+      }),
+    );
 
     const initial = parseMarker(storage.getItem(`${MARKER_PREFIX}beat-tab`) ?? '');
     expect(initial?.at).toBe(1_700_000_000_000);
@@ -183,6 +189,95 @@ describe('watchUncleanExit (unit)', () => {
     expect(updated?.at).toBe(1_700_000_001_500);
     expect(updated?.address).toBe('seed:0000000000000002/kalo/50,60');
     expect(updated?.memory?.['mem.ua.bytes']).toBe(128_000_000);
+  });
+
+  it('does not falsely report a live sibling tab when Web Locks are unavailable (locks: null)', () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    const storage = memoryStorage();
+    const { hub, records } = makeHub('sibling-shared');
+    activeHub = hub;
+
+    // Two active watchers share localStorage with locks: null.
+    stops.push(
+      watchUncleanExit(hub, {
+        storage,
+        target: new EventTarget(),
+        locks: null,
+        now: () => clock,
+        tabId: 'tab-a',
+      }),
+    );
+
+    clock += 200;
+    vi.advanceTimersByTime(200);
+
+    stops.push(
+      watchUncleanExit(hub, {
+        storage,
+        target: new EventTarget(),
+        locks: null,
+        now: () => clock,
+        tabId: 'tab-b',
+      }),
+    );
+
+    // Advance across several heartbeat intervals: tab-a keeps beating, so tab-b must never
+    // delete tab-a's marker or emit a false unclean-exit event.
+    for (let i = 0; i < 5; i++) {
+      clock += HEARTBEAT_MS;
+      vi.advanceTimersByTime(HEARTBEAT_MS);
+    }
+    hub.flush();
+
+    expect(records.filter((r) => r.k === 'event' && r.n === 'session.unclean-exit')).toEqual([]);
+    expect(storage.getItem(`${MARKER_PREFIX}tab-a`)).not.toBeNull();
+    expect(storage.getItem(`${MARKER_PREFIX}tab-b`)).not.toBeNull();
+  });
+
+  it('reports a recently crashed tab after staleMs when Web Locks are unavailable', () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    const storage = memoryStorage();
+
+    // Fresh marker left behind 200 ms ago by a tab that just crashed (no longer beating).
+    storage.setItem(
+      `${MARKER_PREFIX}just-crashed`,
+      JSON.stringify({
+        v: 1,
+        session: 'recent-crash',
+        address: 'seed:00000000000000bb',
+        at: clock - 200,
+      }),
+    );
+
+    const { hub, records } = makeHub('reopened');
+    activeHub = hub;
+    stops.push(
+      watchUncleanExit(hub, {
+        storage,
+        target: new EventTarget(),
+        locks: null,
+        now: () => clock,
+        tabId: 'tab-new',
+      }),
+    );
+
+    // Not reported immediately while ambiguous.
+    hub.flush();
+    expect(records.filter((r) => r.k === 'event' && r.n === 'session.unclean-exit')).toEqual([]);
+
+    // Once staleMs elapses with no heartbeat update, the dead marker is reported and removed.
+    clock += DEFAULT_STALE_MS;
+    vi.advanceTimersByTime(DEFAULT_STALE_MS);
+    hub.flush();
+
+    const ev = records.find((r) => r.k === 'event' && r.n === 'session.unclean-exit');
+    expect(ev?.k === 'event' && ev.d).toMatchObject({
+      session: 'recent-crash',
+      address: 'seed:00000000000000bb',
+    });
+    expect(storage.getItem(`${MARKER_PREFIX}just-crashed`)).toBeNull();
   });
 
   it('does not falsely report a live sibling tab whose Web Lock is still held', async () => {
@@ -215,12 +310,14 @@ describe('watchUncleanExit (unit)', () => {
 
     const { hub, records } = makeHub('second-tab');
     activeHub = hub;
-    stopWatch = watchUncleanExit(hub, {
-      storage,
-      target: new EventTarget(),
-      locks: mockLocks,
-      tabId: 'tab-2',
-    });
+    stops.push(
+      watchUncleanExit(hub, {
+        storage,
+        target: new EventTarget(),
+        locks: mockLocks,
+        tabId: 'tab-2',
+      }),
+    );
     await Promise.resolve();
     hub.flush();
 
@@ -230,6 +327,7 @@ describe('watchUncleanExit (unit)', () => {
 
   it('scrubs leftover marker addresses via scrubText and ignores corrupt JSON or throwing storage', () => {
     const storage = memoryStorage();
+    const clock = 1_700_000_010_000;
     storage.setItem(`${MARKER_PREFIX}corrupt`, '{not-json');
     storage.setItem(
       `${MARKER_PREFIX}secret`,
@@ -237,18 +335,21 @@ describe('watchUncleanExit (unit)', () => {
         v: 1,
         session: 'old',
         address: 'https://arcward.app/r/amber/tavu/1,2?token=supersecret',
-        at: 1_700_000_000_000,
+        at: clock - DEFAULT_STALE_MS - 1000,
       }),
     );
 
     const { hub, records } = makeHub('clean-sess');
     activeHub = hub;
-    stopWatch = watchUncleanExit(hub, {
-      storage,
-      target: new EventTarget(),
-      locks: null,
-      tabId: 'ok-tab',
-    });
+    stops.push(
+      watchUncleanExit(hub, {
+        storage,
+        target: new EventTarget(),
+        locks: null,
+        now: () => clock,
+        tabId: 'ok-tab',
+      }),
+    );
     hub.flush();
 
     expect(storage.getItem(`${MARKER_PREFIX}corrupt`)).toBeNull();

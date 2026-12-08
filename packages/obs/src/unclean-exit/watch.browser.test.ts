@@ -2,8 +2,15 @@ import type { ObsContext, ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Hub, startHub } from '../hub.ts';
 import { initObs, stopObs } from '../recorder.ts';
-import type { Sink } from '../sink.ts';
-import { MARKER_PREFIX, watchUncleanExit, writeHeartbeatMarker } from './index.ts';
+import { MARKER_PREFIX, writeHeartbeatMarker } from './index.ts';
+
+interface ChildHandle {
+  records: ObsRecord[];
+  flush(): ObsRecord[];
+  stop(): void;
+}
+
+type ChildWindow = Window & { __uncleanChild?: ChildHandle };
 
 function clearMarkers(): void {
   const keys: string[] = [];
@@ -24,47 +31,56 @@ async function until<T>(fn: () => T | undefined, ms = 5000): Promise<T> {
   }
 }
 
-function makeBrowserHub(session: string, address = 'seed:00000000000000ff/tavu/10,20') {
-  initObs({ thread: 'main', dev: false });
-  const ctx: ObsContext = {
-    build: 'test',
-    gen: '1-dev',
-    address,
-    quality: 'high',
-    gpu: 'test',
-    session,
-  };
-  const records: ObsRecord[] = [];
-  const sink: Sink = {
-    name: 'memory',
-    write(rs) {
-      records.push(...rs);
-    },
-  };
-  const hub = startHub({
-    endpoint: '/_/obs',
-    ctx,
-    ports: [],
-    flushMs: 60_000,
-    telemetry: false,
-    observePage: false,
+async function openChildPage(params: {
+  session: string;
+  address?: string;
+  tabId: string;
+  mode?: 'normal' | 'crash';
+}): Promise<{ iframe: HTMLIFrameElement; child: ChildHandle }> {
+  const url = new URL('./fixtures/child.html', import.meta.url);
+  url.searchParams.set('session', params.session);
+  url.searchParams.set('tabId', params.tabId);
+  if (params.address) url.searchParams.set('address', params.address);
+  if (params.mode) url.searchParams.set('mode', params.mode);
+
+  const ready = new Promise<void>((resolve) => {
+    const onMsg = (ev: MessageEvent) => {
+      if (
+        ev.data &&
+        typeof ev.data === 'object' &&
+        ev.data.type === 'unclean-child-ready' &&
+        ev.data.tabId === params.tabId
+      ) {
+        window.removeEventListener('message', onMsg);
+        resolve();
+      }
+    };
+    window.addEventListener('message', onMsg);
   });
-  hub.addSink(sink);
-  return { hub, records };
-}
 
-function spawnSameOriginFrame(): HTMLIFrameElement {
   const iframe = document.createElement('iframe');
-  iframe.src = 'about:blank';
+  iframe.src = url.href;
   document.body.appendChild(iframe);
-  return iframe;
+  await ready;
+
+  const child = (iframe.contentWindow as ChildWindow).__uncleanChild;
+  if (!child) throw new Error('child page did not expose __uncleanChild');
+  return { iframe, child };
 }
 
-const cleanups: Array<() => void> = [];
+const frames: HTMLIFrameElement[] = [];
 let activeHub: Hub | undefined;
 
 afterEach(() => {
-  while (cleanups.length > 0) cleanups.pop()?.();
+  while (frames.length > 0) {
+    const f = frames.pop();
+    try {
+      (f?.contentWindow as ChildWindow | null)?.__uncleanChild?.stop();
+    } catch {
+      // Frame may already be detached.
+    }
+    f?.remove();
+  }
   activeHub?.stop();
   activeHub = undefined;
   stopObs();
@@ -72,47 +88,34 @@ afterEach(() => {
 });
 
 describe('watchUncleanExit in a real browser', () => {
-  it('detects a tab killed without pagehide on reopen (real localStorage + Web Locks)', async () => {
+  it('detects a child browsing context terminated without pagehide when reopened', async () => {
     clearMarkers();
 
-    // Session 1 runs in a real same-origin browsing context, acquires a real Web Lock on that
-    // context's navigator.locks, and writes its marker into localStorage. Using a detached
-    // EventTarget means removing the iframe destroys the browsing context (releasing its
-    // Web Lock immediately, just like a tab crash) without firing `pagehide`.
-    const frame1 = spawnSameOriginFrame();
-    const win1 = frame1.contentWindow as Window & typeof globalThis;
-    const { hub: hub1 } = makeBrowserHub('crashed-session', 'seed:00000000000000cc/kalo/40,50');
-    const crashTarget = new EventTarget();
-    const stop1 = watchUncleanExit(hub1, {
-      storage: win1.localStorage,
-      target: crashTarget,
-      locks: win1.navigator.locks,
-      intervalMs: 60_000,
+    // Child 1 runs its own Hub, timer, and watchUncleanExit inside its own browsing context.
+    const page1 = await openChildPage({
+      session: 'crashed-session',
+      address: 'seed:00000000000000cc/kalo/40,50',
       tabId: 'crashed-tab',
+      mode: 'crash',
     });
-    cleanups.push(stop1);
+    expect(localStorage.getItem(`${MARKER_PREFIX}crashed-tab`)).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 40));
 
-    // Wait until frame1 actually holds its Web Lock.
-    await until(() => (localStorage.getItem(`${MARKER_PREFIX}crashed-tab`) ? true : undefined));
-    await new Promise((r) => setTimeout(r, 30));
-
-    // Kill frame1 without firing pagehide (analogous to page.crash / OOM kill).
-    frame1.remove();
-    hub1.stop();
-    stopObs();
-
-    // Marker remains behind in localStorage after the unclean kill.
+    // Removing the iframe terminates Child 1's JS realm, timers, and Web Lock without firing pagehide.
+    page1.iframe.remove();
     expect(localStorage.getItem(`${MARKER_PREFIX}crashed-tab`)).not.toBeNull();
 
-    // Session 2 opens and starts watchUncleanExit: detects the dead lock and reports the crash.
-    const { hub: hub2, records } = makeBrowserHub('reopened-session');
-    activeHub = hub2;
-    const stop2 = watchUncleanExit(hub2, { tabId: 'reopened-tab' });
-    cleanups.push(stop2);
+    // Child 2 opens as a fresh page and immediately reports Child 1's unclean exit.
+    const page2 = await openChildPage({
+      session: 'reopened-session',
+      tabId: 'reopened-tab',
+      mode: 'normal',
+    });
+    frames.push(page2.iframe);
 
     const ev = await until(() => {
-      hub2.flush();
-      return records.find((r) => r.k === 'event' && r.n === 'session.unclean-exit');
+      const hits = page2.child.flush();
+      return hits[0];
     });
     expect(ev.k === 'event' && ev.d).toMatchObject({
       session: 'crashed-session',
@@ -122,83 +125,75 @@ describe('watchUncleanExit in a real browser', () => {
     expect(localStorage.getItem(`${MARKER_PREFIX}crashed-tab`)).toBeNull();
   });
 
-  it('produces no record after a normal close/reload that fires pagehide', async () => {
+  it('produces no record after a normal close that fires pagehide', async () => {
     clearMarkers();
 
-    const frame1 = spawnSameOriginFrame();
-    const win1 = frame1.contentWindow as Window & typeof globalThis;
-    const { hub: hub1 } = makeBrowserHub('clean-session');
-    const stop1 = watchUncleanExit(hub1, {
-      storage: win1.localStorage,
-      target: win1,
-      locks: win1.navigator.locks,
-      intervalMs: 60_000,
+    const page1 = await openChildPage({
+      session: 'clean-session',
       tabId: 'clean-tab',
+      mode: 'normal',
     });
-    cleanups.push(stop1);
     expect(localStorage.getItem(`${MARKER_PREFIX}clean-tab`)).not.toBeNull();
 
-    // Removing the iframe fires a real browser `pagehide` on `win1`.
-    frame1.remove();
-    hub1.stop();
-    stopObs();
-
+    // Normal removal fires a real browser `pagehide` inside Child 1, clearing its marker.
+    page1.iframe.remove();
     expect(localStorage.getItem(`${MARKER_PREFIX}clean-tab`)).toBeNull();
 
-    const { hub: hub2, records } = makeBrowserHub('next-session');
-    activeHub = hub2;
-    const stop2 = watchUncleanExit(hub2, { tabId: 'next-tab' });
-    cleanups.push(stop2);
-    await new Promise((r) => setTimeout(r, 50));
-    hub2.flush();
+    const page2 = await openChildPage({
+      session: 'next-session',
+      tabId: 'next-tab',
+      mode: 'normal',
+    });
+    frames.push(page2.iframe);
+    await new Promise((r) => setTimeout(r, 60));
 
-    expect(records.filter((r) => r.k === 'event' && r.n === 'session.unclean-exit')).toEqual([]);
+    expect(page2.child.flush()).toEqual([]);
   });
 
   it('does not falsely report a live sibling browsing context holding its Web Lock', async () => {
     clearMarkers();
 
-    const frame1 = spawnSameOriginFrame();
-    cleanups.push(() => frame1.remove());
-    const win1 = frame1.contentWindow as Window & typeof globalThis;
-
-    // Acquire a real Web Lock in frame1's browsing context and write a matching marker.
-    let releaseSibling: (() => void) | undefined;
-    let lockHeld = false;
-    void win1.navigator.locks.request(`${MARKER_PREFIX}live-sibling`, () => {
-      lockHeld = true;
-      return new Promise<void>((resolve) => {
-        releaseSibling = resolve;
-      });
+    const page1 = await openChildPage({
+      session: 'sibling-live',
+      tabId: 'live-sibling',
+      mode: 'normal',
     });
-    cleanups.push(() => releaseSibling?.());
-    await until(() => (lockHeld ? true : undefined));
+    frames.push(page1.iframe);
+    await new Promise((r) => setTimeout(r, 40));
 
-    localStorage.setItem(
-      `${MARKER_PREFIX}live-sibling`,
-      JSON.stringify({
-        v: 1,
-        session: 'sibling-live',
-        address: 'seed:0000000000000011',
-        at: Date.now(),
-      }),
-    );
-
-    const { hub, records } = makeBrowserHub('second-session');
-    activeHub = hub;
-    const stop = watchUncleanExit(hub, { tabId: 'second-tab' });
-    cleanups.push(stop);
+    const page2 = await openChildPage({
+      session: 'second-session',
+      tabId: 'second-tab',
+      mode: 'normal',
+    });
+    frames.push(page2.iframe);
     await new Promise((r) => setTimeout(r, 80));
-    hub.flush();
 
-    expect(records.filter((r) => r.k === 'event' && r.n === 'session.unclean-exit')).toEqual([]);
+    expect(page2.child.flush()).toEqual([]);
     expect(localStorage.getItem(`${MARKER_PREFIX}live-sibling`)).not.toBeNull();
   });
 
   it('heartbeat stays well under the 0.05 ms per second budget', () => {
     clearMarkers();
-    const { hub } = makeBrowserHub('perf-session');
+    initObs({ thread: 'main', dev: false });
+    const ctx: ObsContext = {
+      build: 'test',
+      gen: '1-dev',
+      address: 'seed:00000000000000ff/tavu/10,20',
+      quality: 'high',
+      gpu: 'test',
+      session: 'perf-session',
+    };
+    const hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [],
+      flushMs: 60_000,
+      telemetry: false,
+      observePage: false,
+    });
     activeHub = hub;
+
     const key = `${MARKER_PREFIX}perf-tab`;
     const trackedMem = { 'mem.ua.bytes': 64_000_000 };
 
