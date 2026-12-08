@@ -21,7 +21,7 @@
 - **`gpu.sky` (budget 1.5 ms):** OVER at p95 on all 4 scenes (`2.31–2.76 ms`; p50 `1.28–1.81 ms`).
 - **`gpu.terrain` (budget 4.0 ms):** OVER at p95 on `great-noon-walk` (`4.18 ms`) and `great-dusk-climb` (`4.22 ms`); PASS on `orbital-sunset-pan` (`3.91 ms`) and `small-ring-arch` (`3.84 ms`); p50 is `1.13–2.54 ms` across all four.
 - **`gpu.atmosphere` (budget 1.0 ms):** OVER at p95 on `great-dusk-climb` (`2.20 ms`), `small-ring-arch` (`1.53 ms`), and `orbital-sunset-pan` (`1.09 ms`); PASS on `great-noon-walk` (`0.98 ms`); p50 is `0.62–0.90 ms` across all four.
-- **Whole-frame 60 fps headroom:** Summed active GPU passes (`gpu.sky + gpu.terrain + gpu.atmosphere + gpu.tonemap`) are `4.4–5.9 ms` at p50 (`8.5–11.6 ms` at p95), and `render.frame` CPU p95 is `0.94–1.07 ms`, staying within the 16.7 ms (60 fps) frame budget.
+- **Per-pass sums vs whole-frame 60 fps:** Summing the separate per-pass percentiles (`gpu.sky` + `gpu.terrain` + `gpu.atmosphere` + `gpu.tonemap`) gives `4.4–5.9 ms` (sum of p50s) and `8.5–11.6 ms` (sum of p95s), and `render.frame` measures render-worker CPU time only (`0.94–1.07 ms` p95), not presentation intervals. Because sums of per-pass percentiles are not whole-frame GPU percentiles and end-to-end presentation frame intervals are not recorded here (see #267), whole-frame 60 fps compliance remains unconfirmed by these histograms alone.
 - **Other telemetry notes:** One `main.loaf` of `379.33 ms` occurred during `great-noon-walk` startup, and `ui.update` p95 ranged `8.35–12.81 ms`.
 
 ## Full frame-time and per-pass GPU histograms
@@ -82,7 +82,7 @@
 - **`great-ground` & `tuned-ground`**: At the default `/r/amber-hollow?t=0.4&look=20,-5` spawn, the camera stands immediately in front of a steep rocky slope (filling most of `great-ground` and the left half of `tuned-ground`, with green hills and water visible on the right of `tuned-ground`).
 - **`orbital-ground`**: Wide pale sandy/bright plain with green hills along the horizon and a faint vertical arch line rising in the sky.
 - **`small-ground` & `bishop-ground`**: Default `/r/amber-hollow` spawns over undulating blue water-material terrain (unflattened M1 water terrain) stretching into atmospheric haze, with distant peaks on the far left of `small-ground` and a faint arch overhead.
-- **HUD note**: All 10 captures display the walking-skeleton top hint and `#skeleton-status` bottom-left pill (`Walking · ... · F flies`) rather than the `@arcward/ui` panels (expected if the bench screenshot harness opens the page without the overlay flag or if skeleton chrome is still active on default routes).
+- **HUD discrepancy (`#275`)**: Build `9202f40` enables `ui-onboarding-and-privacy` by default (`apps/web/src/skeleton/wire.ts:24–29`), which normally suppresses the skeleton HUD (`wire.ts:69–75`). However, during `benchShot=1` captures, `apps/web/src/bench/entry.ts:71–75` injects `no-ui-onboarding-and-privacy` to keep the `@arcward/ui` overlay out of reference views — inadvertently re-enabling the walking-skeleton top hint and `#skeleton-status` bottom-left pill (`Walking · ... · F flies`) across all 10 screenshots. Reported as a capture/configuration discrepancy (tracked in #275) rather than expected clean-view output.
 
 ## Full-resolution screenshots
 
