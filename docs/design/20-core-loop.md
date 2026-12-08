@@ -1,6 +1,6 @@
 # 20. Core loop: what a player does before survival exists
 
-Status: **proposal for Paul to edit.** Choices marked C1 to C3 are open.
+Status: **proposal for Paul to edit.** C1 is decided; C2 and C3 are open.
 
 The first release is a walk (00). A walk on its own is a tech demo, so this section
 says what a player does with it, minute to minute and over a session, without hunger,
@@ -100,12 +100,8 @@ fun at all.
 
 ## Open choices
 
-**C1. What is the main reward in explore mode?**
-- (a) Nothing formal: a pure sandbox, the view is the reward.
-- (b) **Survey and travel:** the atlas, survey upgrades and the transit network.
-  *Recommended:* gives a reason to travel without adding combat or an economy, and it
-  carries straight into survival.
-- (c) A light story chase: follow builder fragments from site to site (28).
+**C1. Main reward in explore mode: decided.** Survey and travel: the atlas, survey
+upgrades and the transit network (decision `2026-12-08-explore-reward-survey-and-travel`).
 
 **C2. Can players name what they discover?**
 - (a) No: everything uses generated names.
