@@ -88,11 +88,8 @@ have their own GPU budget line in 08 and scale with quality.
 
 ## Open choices
 
-**W1. How dynamic is weather?**
-- (a) Static per region: each place has its fixed weather.
-- (b) **Deterministic function of time**, plus local detail. *Recommended:* the sky
-  changes, everyone sees the same storm, links stay reproducible.
-- (c) Full simulation: richest, but cannot be shared or reproduced at ring scale.
+**W1. How dynamic is weather: decided.** A deterministic function of place and time,
+plus local detail (decision `2026-12-08-weather-function-of-time`).
 
 **W2. Can players change water?** (a) No. (b) **Locally, by digging, stored as
 edits.** *Recommended.* (c) Full fluid simulation everywhere.

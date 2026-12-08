@@ -87,7 +87,5 @@ account ids.
 **P2. Country.** (a) **Store nothing about location.** *Recommended* for now.
 (b) Store country only, useful for knowing where to add servers later.
 
-**P3. Default.**
-- (a) **On by default, with a clear first-run notice and an easy off switch.**
-  *Recommended* as the current plan in 08, subject to the legal check before launch.
-- (b) Off until the player opts in: cleanest consent, much less data.
+**P3. Default: decided.** On by default, with a clear first-run notice and an easy
+off switch (decision `2026-12-08-telemetry-on-by-default`).
