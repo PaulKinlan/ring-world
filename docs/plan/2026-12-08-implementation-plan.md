@@ -578,7 +578,7 @@ do fewer than four tasks wait to be picked up.
 - **P2. Two workers for sim and render** (T1 in 14). Decided by Paul: two, measured
   (decision `2026-12-08-sim-and-render-workers.md`).
 - **P3. Tooling** above (pnpm, Turborepo, Biome, Vitest, Vite, Playwright, Wrangler).
-  Proposed in 09; recorded in decision `2026-12-08-build-tooling.md` as proposed.
+  Accepted by Paul (decision `2026-12-08-build-tooling.md`).
 - **P4. Artificial light in M1.** Proposed as a stub (always lit); full version with the
   first small ring as decision 0010 says.
 - **P5. Generator version** stays `1-dev` until public release; golden tests still run.

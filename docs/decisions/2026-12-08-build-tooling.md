@@ -1,8 +1,8 @@
 # Build tooling and repository layout for implementation
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: (Paul to decide)
+- Decided by: Paul
 
 ## Context
 Implementation is about to start with many agents in parallel (09). The plan in
