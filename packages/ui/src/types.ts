@@ -1,6 +1,8 @@
 import type {
   AtlasEntry,
   AtlasSnapshot,
+  CraftTelemetry,
+  CraftTier,
   ObsRecord,
   Quality,
   RingClass,
@@ -10,7 +12,6 @@ import type {
   WorldAddress,
 } from '@arcward/core';
 import type { SetWaypointInput } from './panels/atlas/helpers.ts';
-import type { CraftTelemetry, CraftTier } from './panels/craft/contract-mirror.ts';
 
 export type { CraftTelemetry as UiCraftState, CraftTier };
 

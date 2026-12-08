@@ -1,6 +1,6 @@
 // Pure zero-DOM formatting and cycling helpers for the Craft HUD panel (`?flags=craft`, #331).
+import { CRAFT_TIERS, type CraftTelemetry, type CraftTier } from '@arcward/core';
 import { formatModeAltitude, formatModeSpeed } from '../mode/format.ts';
-import { CRAFT_TIERS, type CraftTelemetry, type CraftTier } from './contract-mirror.ts';
 
 export interface CraftTierOption {
   readonly id: CraftTier;

@@ -1,8 +1,8 @@
 // Craft tier selector and rotating-frame telemetry instruments (`?flags=craft`, #331).
 // Completely hidden when `api.setCraftTier` is omitted so default pages stay unchanged.
+import type { CraftTier } from '@arcward/core';
 import { collapsibleHeader, h, setAttr, setText } from '../../dom.ts';
 import type { Panel, UiState } from '../../types.ts';
-import type { CraftTier } from './contract-mirror.ts';
 import {
   CRAFT_TIER_OPTIONS,
   craftTierHint,
