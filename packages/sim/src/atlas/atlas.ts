@@ -8,8 +8,10 @@ import {
   type FeatureKind,
   type FeatureRef,
   featureRefKey,
+  parseSectorKey,
   type RingKey,
   type RingPos,
+  sectorKey,
   type Waypoint,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -130,7 +132,7 @@ export class RingAtlas {
   /** Marks sector `(i, j)` as stood in. Returns true only when the visited count increases. */
   visitSector(i: number, j: number): boolean {
     if (!Number.isSafeInteger(i) || !Number.isSafeInteger(j)) return false;
-    const key = `${i + 0}/${j + 0}`;
+    const key = sectorKey(i, j);
     if (this.#visitedSectors.has(key)) return false;
     this.#visitedSectors.add(key);
     this.#dirty = true;
@@ -267,18 +269,27 @@ export class RingAtlas {
       Number.isFinite(snapshot.sectorsVisited) && snapshot.sectorsVisited > 0
         ? Math.min(Math.floor(snapshot.sectorsVisited), Number.MAX_SAFE_INTEGER)
         : 0;
-    // `AtlasSnapshot` currently persists only the aggregate `sectorsVisited` count (see #542 for
-    // adding optional `visitedSectors?: string[]` in `@arcward/core`). Seed known sectors with the
-    // grounded standing sector plus restored `'arrived'` entry sectors up to `count` so revisiting
-    // those sectors after reload does not inflate the count.
-    if (count > 0) {
+    if (Array.isArray(snapshot.visitedSectors)) {
+      for (let i = 0; i < snapshot.visitedSectors.length; i++) {
+        const rawKey = snapshot.visitedSectors[i];
+        if (typeof rawKey !== 'string') continue;
+        const parsed = parseSectorKey(rawKey);
+        if (parsed) this.#visitedSectors.add(sectorKey(parsed.i, parsed.j));
+      }
+    } else if (count > 0) {
+      // Legacy `ATLAS_VERSION = 1` snapshots written without `visitedSectors` (#542): seed known
+      // sectors with the grounded standing sector plus restored `'arrived'` entry sectors up to
+      // `count` so revisiting those sectors after reload does not inflate the count.
       if (standingSectorKey !== null) {
-        this.#visitedSectors.add(standingSectorKey);
+        const parsedStanding = parseSectorKey(standingSectorKey);
+        if (parsedStanding) {
+          this.#visitedSectors.add(sectorKey(parsedStanding.i, parsedStanding.j));
+        }
       }
       for (const entry of this.#entries.values()) {
         if (this.#visitedSectors.size >= count) break;
         if (entry.how === 'arrived') {
-          this.#visitedSectors.add(`${entry.ref.i}/${entry.ref.j}`);
+          this.#visitedSectors.add(sectorKey(entry.ref.i, entry.ref.j));
         }
       }
     }
@@ -327,6 +338,7 @@ export class RingAtlas {
       entries,
       waypoints,
       sectorsVisited: this.sectorsVisited,
+      visitedSectors: [...this.#visitedSectors],
     };
   }
 

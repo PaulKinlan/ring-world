@@ -107,4 +107,17 @@ describe('vista bookmarks (#301)', () => {
       'https://arcward.app/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud',
     );
   });
+
+  it('guards non-finite now/max and malformed export origins cleanly (#717)', () => {
+    const bm = createBookmark(fakeState(), 'Safe', Number.NaN);
+    expect(Number.isFinite(bm.savedAt)).toBe(true);
+    expect(bm.id.startsWith('NaN')).toBe(false);
+
+    expect(upsertBookmark([], bm, Number.NaN)).toEqual([]);
+    expect(upsertBookmark([], bm, -1)).toEqual([]);
+
+    expect(formatBookmarksMarkdown('not a url', [bm])).toBe(`- [Safe](${bm.path})`);
+    const parsed = JSON.parse(formatBookmarksJson('', [bm])) as Array<{ url: string }>;
+    expect(parsed[0]?.url).toBe(bm.path);
+  });
 });

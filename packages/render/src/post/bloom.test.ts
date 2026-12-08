@@ -86,5 +86,25 @@ describe('dual-filter bloom mip pyramid', () => {
       expect(Number.isFinite(ch)).toBe(true);
       expect(ch).toBeGreaterThanOrEqual(0);
     }
+
+    expect(computeBloomMips(Number.NaN, Number.POSITIVE_INFINITY, 3)).toEqual([
+      { width: 1, height: 1 },
+      { width: 1, height: 1 },
+      { width: 1, height: 1 },
+    ]);
+    expect(computeBloomMips(64, 64, Number.NaN)).toEqual([]);
+    expect(bloomUpsampleWeight(Number.NaN, 6)).toBe(0);
+    expect(bloomUpsampleWeight(0, Number.NaN)).toBe(0);
+    const nanK = karisDownsampleCpu(
+      [
+        [2, 2, 2],
+        [2, 2, 2],
+        [2, 2, 2],
+        [2, 2, 2],
+        [2, 2, 2],
+      ],
+      Number.NaN,
+    );
+    expect(nanK[0]).toBeCloseTo(2, 5);
   });
 });

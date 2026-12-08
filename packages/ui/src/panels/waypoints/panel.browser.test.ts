@@ -1,6 +1,8 @@
 import { CIRC_QUANTUM_M, TILE_BASE_M, type Waypoint } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
+import { fakeApi } from '../../testing.ts';
+import waypointsPanel from './panel.ts';
 import { MAX_WAYPOINTS } from './project.ts';
 
 const C = CIRC_QUANTUM_M * 4;
@@ -105,5 +107,113 @@ describe('waypoints panel', () => {
     });
     ui.flush();
     expect(visible()).toHaveLength(MAX_WAYPOINTS);
+  });
+
+  it('hides waypoints with non-finite coordinates and never restarts rAF when rendered after destroy', () => {
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+    try {
+      const { ui, panel } = mountFake({
+        explore: true,
+        readViewSnapshot: (out) => {
+          out.ts0 = 0;
+          out.s = 0;
+          out.u = 0;
+          out.h = 0;
+          out.yaw = 0;
+          out.pitch = 0;
+          out.fovRad = Math.PI / 2;
+          return true;
+        },
+        initial: {
+          ring: {
+            name: 'r',
+            ringClass: 'c',
+            radiusM: R,
+            circumferenceM: C,
+            widthM: 50_000,
+            dayLengthS: 86_400,
+            gravityG: 1,
+          },
+          address: { ring: 'r', overrides: {}, flags: [] },
+          dayFraction: 0.25,
+          timeScale: 1,
+          mode: 'walk',
+          survey: null,
+          atlas: {
+            ringKey: '1-dev:c:1',
+            entries: [],
+            waypoints: [
+              { id: 1, pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 }, label: 'Corrupt' },
+              { id: 2, pos: { ts0: 2, s: 0, u: 0, h: 0 }, label: 'Valid' },
+            ],
+            sectorsVisited: 0,
+          },
+        },
+      });
+      const el = panel('waypoints');
+      const visible = [...el.querySelectorAll<HTMLElement>('.aw-wp-marker')].filter(
+        (m) => !m.hidden,
+      );
+      expect(visible).toHaveLength(1);
+      expect(visible[0]?.dataset.waypointId).toBe('2');
+      expect(visible[0]?.style.transform).not.toContain('NaN');
+
+      ui.destroy();
+
+      // Calling a mounted panel instance's render() after destroy() must be a no-op.
+      const host = document.createElement('div');
+      document.body.append(host);
+      try {
+        const inst = waypointsPanel.mount({
+          el: host,
+          api: fakeApi({
+            explore: true,
+            readViewSnapshot(out) {
+              out.ts0 = 0;
+              out.s = 0;
+              out.u = 0;
+              out.h = 0;
+              out.yaw = 0;
+              out.pitch = 0;
+              out.fovRad = Math.PI / 2;
+              return true;
+            },
+          }),
+          state: {
+            ring: {
+              name: 'r',
+              ringClass: 'c',
+              radiusM: R,
+              circumferenceM: C,
+              widthM: 50_000,
+              dayLengthS: 86_400,
+              gravityG: 1,
+            },
+            address: { ring: 'r', overrides: {}, flags: [] },
+            dayFraction: 0.25,
+            timeScale: 1,
+            mode: 'walk',
+            survey: null,
+            atlas: {
+              ringKey: '1-dev:c:1',
+              entries: [],
+              waypoints: [{ id: 3, pos: { ts0: 2, s: 0, u: 0, h: 0 }, label: 'Late' }],
+              sectorsVisited: 0,
+            },
+          },
+          toast() {},
+          invalidate() {},
+          set() {},
+        });
+        inst.destroy?.();
+        const callsBefore = rafSpy.mock.calls.length;
+        inst.render?.(new Set(['atlas']));
+        expect(rafSpy.mock.calls.length).toBe(callsBefore);
+      } finally {
+        host.remove();
+      }
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });

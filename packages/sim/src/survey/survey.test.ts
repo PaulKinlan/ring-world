@@ -8,6 +8,12 @@ import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
+import {
+  findRepairableRelayNear,
+  getArtificialRepairedMask,
+  relaySubstationPosForSegment,
+  repairArtificialSegment,
+} from './artificial-state.ts';
 import { groundSurveyRangeM, surveyView, surveyViewWithHit } from './survey.ts';
 import { system as surveySystem } from './system.ts';
 
@@ -220,5 +226,109 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
     expect(
       intersectRingArch(spec, { ts0: 0, s: 0, u: 0, h: Number.POSITIVE_INFINITY }, dir),
     ).toBeNull();
+  });
+
+  it('inspects overhead axis-line / track-sun segments and restores faulted relays (#264)', () => {
+    const { spec: base } = ringSpecFromName('survey-art-264', presets.small);
+    const degradedSpec = {
+      ...base,
+      light: {
+        kind: 'artificial' as const,
+        artificial: { kind: 'axis-line' as const, dayLengthS: 600, phase: 0, condition: 0.45 },
+      },
+    };
+    const ctx = ringContext(degradedSpec);
+    const h0 = Math.max(0, heightAt(ctx, 10, 0, 0)) + 200;
+    const upHit = surveyView(
+      ctx,
+      { pos: { ts0: 10, s: 0, u: 0, h: h0 }, yaw: 0, pitch: Math.PI / 2 },
+      null,
+      null,
+      { timeS: 10, repairedMask: 0 },
+    );
+    expect(upHit.kind).toBe('sky');
+    expect(upHit.distanceM).toBeCloseTo(degradedSpec.radiusM * 0.28 - h0, -1);
+    expect(upHit.artificial).toBeDefined();
+    const segIdx = upHit.artificial?.segmentIndex ?? -1;
+    expect(segIdx).toBeGreaterThanOrEqual(0);
+    expect(segIdx).toBeLessThan(24);
+    expect(upHit.artificial?.segmentNumber).toBe(segIdx + 1);
+    expect(upHit.artificial?.conditionPct).toBe(45);
+    expect(upHit.artificial?.repaired).toBe(false);
+
+    // Sideways rimward ray misses the overhead axis spine cleanly.
+    const miss = surveyView(ctx, {
+      pos: { ts0: 10, s: 0, u: 0, h: h0 },
+      yaw: Math.PI / 2,
+      pitch: 0.4,
+    });
+    expect(miss.artificial).toBeUndefined();
+
+    // Rimward relay repair clears a faulted segment back to nominal and resets on setRing.
+    const deadSpec = {
+      ...base,
+      light: {
+        kind: 'artificial' as const,
+        artificial: { kind: 'track-sun' as const, dayLengthS: 600, phase: 0, condition: 0 },
+      },
+    };
+    const w = createWorld(['fly']);
+    setRing(w, deadSpec, { ts0: 10, s: 0, u: 0, h: h0 }, [0, Math.PI / 2]);
+    expect(getArtificialRepairedMask(w)).toBe(0);
+
+    const deadHit = surveyView(ringContext(deadSpec), w.view, null, null, {
+      timeS: 0,
+      repairedMask: getArtificialRepairedMask(w),
+    });
+    expect(deadHit.artificial?.fault).toBe('dead');
+    const targetSeg = deadHit.artificial?.segmentIndex ?? 0;
+
+    const relayPos = relaySubstationPosForSegment(deadSpec, targetSeg);
+    expect(findRepairableRelayNear(deadSpec, relayPos, 0)).toBe(targetSeg);
+    const { mask, changed } = repairArtificialSegment(w, targetSeg);
+    expect(changed).toBe(true);
+    expect((mask & (1 << targetSeg)) !== 0).toBe(true);
+    expect(findRepairableRelayNear(deadSpec, relayPos, mask)).toBeNull();
+
+    const repairedHit = surveyView(ringContext(deadSpec), w.view, null, null, {
+      timeS: 0,
+      repairedMask: getArtificialRepairedMask(w),
+    });
+    expect(repairedHit.artificial?.fault).toBe('nominal');
+    expect(repairedHit.artificial?.health).toBe(1);
+    expect(repairedHit.artificial?.repaired).toBe(true);
+
+    // Ring switch resets repairs automatically.
+    setRing(w, degradedSpec, { ts0: 10, s: 0, u: 0, h: h0 }, [0, Math.PI / 2]);
+    expect(getArtificialRepairedMask(w)).toBe(0);
+
+    // Survey tick looking down at a faulted rimward relay substation emits `artificialRepairs`.
+    const relayWorld = createWorld(['fly']);
+    setRing(relayWorld, deadSpec, { ts0: 0, s: 0, u: 0, h: h0 }, [0, -Math.PI / 2]);
+    const deadSegPos = relaySubstationPosForSegment(deadSpec, targetSeg);
+    const groundAtRelay = heightAt(
+      ringContext(deadSpec),
+      deadSegPos.ts0,
+      deadSegPos.s,
+      deadSegPos.u,
+    );
+    relayWorld.view.pos = { ...deadSegPos, h: groundAtRelay + 20 };
+    relayWorld.view.pitch = -Math.PI / 2;
+    const consumed = { x: 0, y: 0 };
+    stepWorld(relayWorld, [surveySystem], input(), consumed, 1 / 60);
+    stepWorld(
+      relayWorld,
+      [surveySystem],
+      input({ buttons: INPUT_BUTTONS.survey }),
+      consumed,
+      1 / 60,
+    );
+    expect(getArtificialRepairedMask(relayWorld) & (1 << targetSeg)).toBe(1 << targetSeg);
+    expect(relayWorld.outbox).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'survey', kind: 'ground' }),
+        { v: 1, type: 'artificialRepairs', repairedMask: 1 << targetSeg },
+      ]),
+    );
   });
 });

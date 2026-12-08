@@ -197,6 +197,7 @@ export function cellClumpNoise(cs: number, cu: number): number {
  * Size fade factor in `[0, 1]`: `1` inside `0.75 * maxRangeM`, smoothstep to `0` at `maxRangeM`.
  */
 export function computeFadeFactor(distM: number, maxRangeM: number): number {
+  if (!Number.isFinite(distM) || !Number.isFinite(maxRangeM) || maxRangeM <= 0) return 0;
   if (distM <= 0) return 1;
   if (distM >= maxRangeM) return 0;
   const fadeStart = maxRangeM * FADE_START_FRACTION;
@@ -213,16 +214,20 @@ export function effectiveCellDensity(
   clumping: number,
   clumpNoise01: number,
 ): number {
+  if (!Number.isFinite(densityPerHa)) return 0;
   const baseP = Math.max(0, Math.min(1, densityPerHa / CELLS_PER_HA));
   if (baseP <= 0 || baseP >= 1) return baseP;
+  const safeClump = Number.isFinite(clumping) ? Math.max(0, Math.min(1, clumping)) : 0;
+  const safeNoise = Number.isFinite(clumpNoise01) ? clumpNoise01 : 0.5;
   const maxAmp = Math.min(0.85, (1 - baseP) / baseP);
-  const amp = Math.max(0, Math.min(1, clumping)) * maxAmp;
-  const u = clumpNoise01 * 2 - 1; // symmetric in [-1, 1], mean 0
+  const amp = safeClump * maxAmp;
+  const u = safeNoise * 2 - 1; // symmetric in [-1, 1], mean 0
   return Math.max(0, Math.min(1, baseP * (1 + amp * u)));
 }
 
 /** Clumping amplitude of one species, as used by `effectiveCellDensity` and scatter.wgsl. */
 export function clumpAmplitude(densityPerHa: number, clumping: number): number {
+  if (!Number.isFinite(densityPerHa) || !Number.isFinite(clumping)) return 0;
   const baseP = Math.max(0, Math.min(1, densityPerHa / CELLS_PER_HA));
   if (baseP <= 0 || baseP >= 1) return 0;
   return Math.max(0, Math.min(1, clumping)) * Math.min(0.85, (1 - baseP) / baseP);
@@ -428,7 +433,22 @@ export function computeGridFrameInto(
   out.maxRangeM = maxRangeM;
   out.fadeStartM = maxRangeM * FADE_START_FRACTION;
 
-  if (!enabledOverride || speedMps > MAX_GROUNDCOVER_SPEED_MPS) {
+  if (
+    !enabledOverride ||
+    !Number.isFinite(speedMps) ||
+    speedMps > MAX_GROUNDCOVER_SPEED_MPS ||
+    !Number.isFinite(cam.ts0) ||
+    !Number.isFinite(cam.s) ||
+    !Number.isFinite(cam.u) ||
+    !Number.isFinite(origin.absS) ||
+    !Number.isFinite(origin.u) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(pitch) ||
+    !Number.isFinite(fovRad) ||
+    !Number.isFinite(aspect)
+  ) {
     out.enabled = false;
     out.cols = 0;
     out.rows = 0;

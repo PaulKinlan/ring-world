@@ -112,6 +112,13 @@ describe('Follower', () => {
     expect(tablesFor('slow')).toEqual(['spans', 'events', 'hists']);
     expect(tablesFor(undefined)).toHaveLength(6);
   });
+
+  it('rejects non-finite start timestamps (#708)', () => {
+    const fix = fixture();
+    f = fix;
+    expect(() => new Follower(fix.db, ['errors'], Number.NaN)).toThrow(RangeError);
+    expect(() => new Follower(fix.db, ['errors'], Number.POSITIVE_INFINITY)).toThrow(RangeError);
+  });
 });
 
 describe('appendLines', () => {

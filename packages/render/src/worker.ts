@@ -12,6 +12,7 @@ import {
   type RenderPass,
   type RenderToMain,
   type RingSpec,
+  type TransferItem,
   VIEW_SNAPSHOT_BYTES,
   type WorkerScope,
 } from '@arcward/core';
@@ -47,7 +48,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   // Messages that arrive while the device is still being created are applied after it.
   const early: MainToRender[] = [];
 
-  const post = (m: RenderToMain): void => scope.postMessage(m);
+  const post = (m: RenderToMain, transfer?: TransferItem[]): void => {
+    if (transfer) scope.postMessage(m, transfer);
+    else scope.postMessage(m);
+  };
   const raf =
     scope.requestAnimationFrame?.bind(scope) ??
     ((cb: (t: number) => void) => setTimeout(() => cb(performance.now()), 16) as unknown as number);
@@ -84,6 +88,36 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         break;
       case 'setQuality':
         r.setQuality(m.quality);
+        break;
+      case 'captureFrame':
+        void r
+          .captureOneShot({
+            ...(m.scale !== undefined ? { scale: m.scale } : {}),
+            ...(m.maxDim !== undefined ? { maxDim: m.maxDim } : {}),
+          })
+          .then(
+            ({ width, height, rgba }) => {
+              if (stopped) return;
+              const buf = rgba.buffer;
+              post(
+                { v: PROTOCOL_VERSION, type: 'capturedFrame', id: m.id, width, height, rgba: buf },
+                [buf],
+              );
+            },
+            (err: unknown) => {
+              if (stopped) return;
+              const error = err instanceof Error ? err.message : String(err);
+              post({
+                v: PROTOCOL_VERSION,
+                type: 'capturedFrame',
+                id: m.id,
+                width: 0,
+                height: 0,
+                rgba: null,
+                error,
+              });
+            },
+          );
         break;
       case 'setShaderDebug':
         r.setShaderDebug(m.mode, m.splitX);

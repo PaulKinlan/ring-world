@@ -24,10 +24,12 @@ export interface LayerWeightInput {
 }
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(v, hi));
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
   if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
@@ -43,11 +45,14 @@ export function computeTriplanarWeights(
   nz: number,
   sharpness = DEFAULT_TRIPLANAR_SHARPNESS,
 ): [number, number, number] {
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+    return [0, 0, 1];
+  }
   const len = Math.hypot(nx, ny, nz);
   const ux = len > 1e-6 ? Math.abs(nx) / len : 0;
   const uy = len > 1e-6 ? Math.abs(ny) / len : 0;
   const uz = len > 1e-6 ? Math.abs(nz) / len : 1;
-  const p = Math.max(1, sharpness);
+  const p = Number.isFinite(sharpness) ? Math.max(1, sharpness) : DEFAULT_TRIPLANAR_SHARPNESS;
   // Small symmetric floor prevents 0/0 without creating a corner kink.
   const bx = ux ** p + 1e-5;
   const by = uy ** p + 1e-5;
@@ -166,11 +171,11 @@ export function heightBlendWeights(
   heights: Vec4,
   contrast = DEFAULT_HEIGHT_CONTRAST,
 ): [number, number, number, number] {
-  const c = Math.max(0.02, contrast);
-  const b0 = Math.max(0, baseWeights[0]);
-  const b1 = Math.max(0, baseWeights[1]);
-  const b2 = Math.max(0, baseWeights[2]);
-  const b3 = Math.max(0, baseWeights[3]);
+  const c = Number.isFinite(contrast) ? Math.max(0.02, contrast) : DEFAULT_HEIGHT_CONTRAST;
+  const b0 = Number.isFinite(baseWeights[0]) ? Math.max(0, baseWeights[0]) : 0;
+  const b1 = Number.isFinite(baseWeights[1]) ? Math.max(0, baseWeights[1]) : 0;
+  const b2 = Number.isFinite(baseWeights[2]) ? Math.max(0, baseWeights[2]) : 0;
+  const b3 = Number.isFinite(baseWeights[3]) ? Math.max(0, baseWeights[3]) : 0;
   const bSum = b0 + b1 + b2 + b3;
   if (bSum <= 1e-6) return [1, 0, 0, 0];
 
@@ -222,7 +227,16 @@ export function evaluateStrataTint(
   colorB: Rgb,
 ): [number, number, number] {
   const st = clamp(strength, 0, 1);
-  if (st <= 0 || invStepM <= 0) return [1, 1, 1];
+  if (
+    st <= 0 ||
+    !Number.isFinite(invStepM) ||
+    invStepM <= 0 ||
+    !Number.isFinite(detailS) ||
+    !Number.isFinite(detailU) ||
+    !Number.isFinite(heightM)
+  ) {
+    return [1, 1, 1];
+  }
   const tau = Math.PI * 2;
   const warp =
     Math.sin(detailS * 0.0065 + detailU * 0.0042) * 0.24 +

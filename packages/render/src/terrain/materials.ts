@@ -68,18 +68,19 @@ export function packTerrainMaterials(
     out[o + 3] = 0.85;
   }
   for (const m of materials) {
-    if (m.id < 0 || m.id >= MAX_TERRAIN_MATERIALS) continue;
+    if (!Number.isInteger(m.id) || m.id < 0 || m.id >= MAX_TERRAIN_MATERIALS) continue;
     const o = offsetFloats + m.id * 4;
-    out[o] = m.baseColorRGB[0];
-    out[o + 1] = m.baseColorRGB[1];
-    out[o + 2] = m.baseColorRGB[2];
-    out[o + 3] = m.roughness;
+    out[o] = Number.isFinite(m.baseColorRGB[0]) ? m.baseColorRGB[0] : 0.22;
+    out[o + 1] = Number.isFinite(m.baseColorRGB[1]) ? m.baseColorRGB[1] : 0.2;
+    out[o + 2] = Number.isFinite(m.baseColorRGB[2]) ? m.baseColorRGB[2] : 0.19;
+    out[o + 3] = Number.isFinite(m.roughness) ? m.roughness : 0.85;
   }
 }
 
 /** Converts a linear channel in [0, 1] to an IEC 61966-2-1 sRGB byte. */
 export function linearToSrgbByte(linear: number): number {
-  const c = Math.max(0, Math.min(1, linear));
+  if (!Number.isFinite(linear) || linear <= 0) return 0;
+  const c = Math.min(1, linear);
   const s = c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
   return Math.max(0, Math.min(255, Math.round(s * 255)));
 }
@@ -104,14 +105,12 @@ export function packTerrainMaterialsRgba8Srgb(
     out[o + 3] = defA;
   }
   for (const m of materials) {
-    if (m.id < 0 || m.id >= MAX_TERRAIN_MATERIALS) continue;
+    if (!Number.isInteger(m.id) || m.id < 0 || m.id >= MAX_TERRAIN_MATERIALS) continue;
     const o = m.id * 4;
     out[o] = linearToSrgbByte(m.baseColorRGB[0]);
     out[o + 1] = linearToSrgbByte(m.baseColorRGB[1]);
     out[o + 2] = linearToSrgbByte(m.baseColorRGB[2]);
-    out[o + 3] = Math.max(
-      0,
-      Math.min(255, Math.round(Math.max(0, Math.min(1, m.roughness)) * 255)),
-    );
+    const rough = Number.isFinite(m.roughness) ? m.roughness : 0.85;
+    out[o + 3] = Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(1, rough)) * 255)));
   }
 }

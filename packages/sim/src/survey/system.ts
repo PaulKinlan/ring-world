@@ -8,6 +8,11 @@ import { discretePressCount } from '../core/input.ts';
 import type { System } from '../core/types.ts';
 import { getActiveDigVolume } from '../digging/state.ts';
 import { activeWater, sharedRingContext, waterEnabled } from '../water/state.ts';
+import {
+  findRepairableRelayNear,
+  getArtificialRepairedMask,
+  repairArtificialSegment,
+} from './artificial-state.ts';
 import { surveyViewWithHit } from './survey.ts';
 
 /** Survey pointer system (order 200, runs after movement systems so it surveys the new view). */
@@ -21,7 +26,20 @@ export const system: System = {
     const ctx = sharedRingContext(world.ring);
     const water = waterEnabled(world) ? activeWater(world) : null;
     const volume = getActiveDigVolume(world)?.store ?? null;
-    const { result, hitPos, hitDistM } = surveyViewWithHit(ctx, world.view, water, volume);
+    const repairedMask = getArtificialRepairedMask(world);
+    const { result, hitPos, hitDistM } = surveyViewWithHit(ctx, world.view, water, volume, {
+      timeS: world.clock.timeS,
+      repairedMask,
+    });
+    if (result.kind === 'ground' && hitPos && world.ring.light.kind === 'artificial') {
+      const relaySeg = findRepairableRelayNear(world.ring, hitPos, repairedMask);
+      if (relaySeg !== null) {
+        const { mask, changed } = repairArtificialSegment(world, relaySeg);
+        if (changed) {
+          world.outbox.push({ v: 1, type: 'artificialRepairs', repairedMask: mask });
+        }
+      }
+    }
     const discovery =
       atlasEnabled(world) && hitPos !== undefined && hitDistM !== undefined
         ? attachSurveyFeature(world, world.ring, result, hitPos, hitDistM, world.view)

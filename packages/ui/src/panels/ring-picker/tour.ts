@@ -85,6 +85,7 @@ export function tourStepLabel(
 
 /** Returns the matching time bookmark id when `dayFraction` is near one, else `null`. */
 export function activeTourTimeId(dayFraction: number): string | null {
+  if (!Number.isFinite(dayFraction)) return null;
   const f = ((dayFraction % 1) + 1) % 1;
   for (const t of TOUR_TIMES) {
     const diff = Math.abs(f - t.fraction);

@@ -85,6 +85,8 @@ export type MainToRender =
   | M<'setShaderDebug', { mode: ShaderDebugMode; splitX?: number }>
   /** Request a 1×1 pixel depth/normal probe at normalized `[0, 1]` viewport coordinates (#265). */
   | M<'probeShaderDebug', { normX: number; normY: number }>
+  /** Update the 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
+  | M<'setArtificialRepairs', { repairedMask: number }>
   /** Request a one-shot HUD-free frame readback without keeping persistent swapchain `COPY_SRC` (#251). */
   | M<'captureFrame', FrameCaptureRequest>
   /** Input copies, only when snapshots.input is null. */
@@ -131,6 +133,8 @@ export type MainToSim =
   | M<'setWaypoint', { pos: RingPos; label: string; feature?: FeatureRef }>
   /** Remove an active waypoint by id (20). */
   | M<'clearWaypoint', { id: number }>
+  /** Repair one faulted Scheme C artificial-light segment (`0..23`) (#264). */
+  | M<'repairArtificialSegment', { segmentIndex: number }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -154,6 +158,25 @@ export interface PathKeyframe {
   look: [number, number];
 }
 
+/** Fault classification for a Scheme C artificial-light spine segment (#264). */
+export type ArtificialSegmentFault = 'nominal' | 'brownout' | 'flicker' | 'dead';
+
+/** Diagnostic metadata when a survey ray hits the overhead artificial-light spine (#264). */
+export interface SurveyArtificialSegment {
+  /** Zero-based segment index (`0..23`). */
+  readonly segmentIndex: number;
+  /** One-based display segment number (`1..24`). */
+  readonly segmentNumber: number;
+  readonly fault: ArtificialSegmentFault;
+  /** Local ring artificial-light condition percentage (`0..100`). */
+  readonly conditionPct: number;
+  /** Effective segment health in `[0, 1]`. */
+  readonly health: number;
+  /** Lateral off-axis distance from the spine centerline in metres. */
+  readonly offAxisM: number;
+  readonly repaired: boolean;
+}
+
 export interface SurveyResult {
   kind: 'ground' | 'arch' | 'sky';
   sector?: string;
@@ -163,6 +186,8 @@ export interface SurveyResult {
   water?: { kind: Exclude<WaterKind, 'none'>; depthM: number };
   /** Set when the ray snaps to a notable feature (20). */
   feature?: { ref: FeatureRef; kind: FeatureKind; nameSeed: number; discovered: boolean };
+  /** Set when the upward ray intersects the overhead `axis-line` / `track-sun` spine (#264). */
+  artificial?: SurveyArtificialSegment;
 }
 
 // sim -> main
@@ -174,7 +199,9 @@ export type SimToMain =
   /** Emitted when sim records a newly discovered notable feature (20). */
   | M<'discovery', { entry: AtlasEntry }>
   /** Current ring atlas, sent after `loadAtlas` and on each change at most once a second (20). */
-  | M<'atlas', { snapshot: AtlasSnapshot }>;
+  | M<'atlas', { snapshot: AtlasSnapshot }>
+  /** Updated 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
+  | M<'artificialRepairs', { repairedMask: number }>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -269,6 +296,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setShaderDebug: true,
   probeShaderDebug: true,
   shaderDebugProbe: true,
+  setArtificialRepairs: true,
   captureFrame: true,
   capturedFrame: true,
   snapshot: true,
@@ -285,11 +313,13 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   loadAtlas: true,
   setWaypoint: true,
   clearWaypoint: true,
+  repairArtificialSegment: true,
   view: true,
   survey: true,
   pathDone: true,
   discovery: true,
   atlas: true,
+  artificialRepairs: true,
   obs: true,
 };
 

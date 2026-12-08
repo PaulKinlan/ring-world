@@ -42,10 +42,13 @@ export interface CameraWrap {
 }
 
 function clamp01(x: number): number {
+  if (!Number.isFinite(x)) return 0;
   return Math.max(0, Math.min(1, x));
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp01((x - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
 }
@@ -75,9 +78,9 @@ export function computeCameraWrapInto(
   h: number,
   out: CameraWrap,
 ): CameraWrap {
-  const sf = (absS / MICRO_LIFE_BOX_XY_M) % 1;
-  const uf = (u / MICRO_LIFE_BOX_XY_M) % 1;
-  const hf = (h / MICRO_LIFE_BOX_Z_M) % 1;
+  const sf = Number.isFinite(absS) ? (absS / MICRO_LIFE_BOX_XY_M) % 1 : 0;
+  const uf = Number.isFinite(u) ? (u / MICRO_LIFE_BOX_XY_M) % 1 : 0;
+  const hf = Number.isFinite(h) ? (h / MICRO_LIFE_BOX_Z_M) % 1 : 0;
   out.sFrac = sf < 0 ? sf + 1 : sf;
   out.uFrac = uf < 0 ? uf + 1 : uf;
   out.hFrac = hf < 0 ? hf + 1 : hf;
@@ -147,16 +150,19 @@ export function packMicroLifeUniforms(
   starRGB: readonly [number, number, number],
   sunDir: readonly [number, number, number],
 ): void {
-  const cy = Math.cos(yaw);
-  const sy = Math.sin(yaw);
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
+  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+  const safePitch = Number.isFinite(pitch) ? pitch : 0;
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const cy = Math.cos(safeYaw);
+  const sy = Math.sin(safeYaw);
+  const cp = Math.cos(safePitch);
+  const sp = Math.sin(safePitch);
 
   // vec4 0: camWrap (sFrac, uFrac, hFrac, timeS)
-  out[0] = wrap.sFrac;
-  out[1] = wrap.uFrac;
-  out[2] = wrap.hFrac;
-  out[3] = timeS;
+  out[0] = Number.isFinite(wrap.sFrac) ? wrap.sFrac : 0;
+  out[1] = Number.isFinite(wrap.uFrac) ? wrap.uFrac : 0;
+  out[2] = Number.isFinite(wrap.hFrac) ? wrap.hFrac : 0;
+  out[3] = safeTimeS;
 
   // vec4 1: box (boxXY, boxZ, seedFloat, maxPulseHz)
   out[4] = MICRO_LIFE_BOX_XY_M;
@@ -183,20 +189,20 @@ export function packMicroLifeUniforms(
   out[19] = 0;
 
   // vec4 5: gains (pollenGain, fireflyGain, debrisGain, coolTint)
-  out[20] = blend.pollenGain;
-  out[21] = blend.fireflyGain;
-  out[22] = blend.debrisGain;
-  out[23] = blend.coolTint;
+  out[20] = clamp01(blend.pollenGain);
+  out[21] = clamp01(blend.fireflyGain);
+  out[22] = clamp01(blend.debrisGain);
+  out[23] = clamp01(blend.coolTint);
 
   // vec4 6: starTint (r, g, b, 0)
-  out[24] = starRGB[0];
-  out[25] = starRGB[1];
-  out[26] = starRGB[2];
+  out[24] = Number.isFinite(starRGB[0]) ? starRGB[0] : 1;
+  out[25] = Number.isFinite(starRGB[1]) ? starRGB[1] : 1;
+  out[26] = Number.isFinite(starRGB[2]) ? starRGB[2] : 1;
   out[27] = 0;
 
   // vec4 7: sunDirLocal (x, y, z, 0)
-  out[28] = sunDir[0];
-  out[29] = sunDir[1];
-  out[30] = sunDir[2];
+  out[28] = Number.isFinite(sunDir[0]) ? sunDir[0] : 0;
+  out[29] = Number.isFinite(sunDir[1]) ? sunDir[1] : 0;
+  out[30] = Number.isFinite(sunDir[2]) ? sunDir[2] : 1;
   out[31] = 0;
 }

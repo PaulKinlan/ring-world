@@ -84,17 +84,37 @@ options
   -h, --help       this text`;
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+/** Node.js `setTimeout` caps signed 32-bit delays at 2^31 - 1 ms (~24.8 days); larger values wrap to 1 ms. */
+export const MAX_INTERVAL_MS = 2_147_483_647;
 
 /** `10m` -> ten minutes before `now`; an ISO time -> that time. Epoch ms. */
 export function parseSince(text: string, now: number): number {
   const trimmed = text.trim();
   const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(trimmed);
-  if (m) return now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+  if (m) {
+    const out = now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+    if (Number.isFinite(out)) return out;
+    throw new ArgError(`--since: duration out of range, got "${text}"`);
+  }
   if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
     const t = Date.parse(trimmed);
-    if (!Number.isNaN(t)) return t;
+    if (Number.isFinite(t)) return t;
   }
   throw new ArgError(`--since: expected 30s, 10m, 2h, 1d or an ISO time, got "${text}"`);
+}
+
+function validateRemoteUrl(flag: string, raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ArgError(`${flag}: expected an http(s) URL, got "${raw}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ArgError(`${flag}: expected an http(s) URL, got "${raw}"`);
+  }
+  return trimmed;
 }
 
 function positiveNumber(flag: string, text: string | undefined): number {
@@ -165,9 +185,14 @@ export function parseArgs(
       case '--budget':
         args.budget = positiveNumber(a, value(a));
         break;
-      case '--interval':
-        args.interval = positiveNumber(a, value(a));
+      case '--interval': {
+        const ms = positiveNumber(a, value(a));
+        if (ms > MAX_INTERVAL_MS) {
+          throw new ArgError(`${a}: must be at most ${MAX_INTERVAL_MS} ms, got "${ms}"`);
+        }
+        args.interval = ms;
         break;
+      }
       case '--db':
         args.db = value(a);
         break;
@@ -190,7 +215,7 @@ export function parseArgs(
         args.preview = true;
         break;
       case '--url':
-        args.url = value(a).replace(/\/+$/, '');
+        args.url = validateRemoteUrl(a, value(a));
         break;
       default:
         if (a.startsWith('-')) throw new ArgError(`unknown option ${a}\n\n${USAGE}`);
@@ -212,5 +237,6 @@ export function parseArgs(
     args.db = undefined;
   }
   if (args.preview && !args.remote) throw new ArgError('--preview needs --remote');
+  if (args.remote) args.url = validateRemoteUrl('--url', args.url);
   return args;
 }

@@ -267,6 +267,55 @@ describe('PlantResidency streaming order and upload budget', () => {
     expect(u.rankNorm).toBeCloseTo(2 / 4, 2);
   });
 
+  it('skips non-finite plant instances and guards non-finite selectPlantTilesInto and pool capacities', () => {
+    const tile = makePlantTile('ring-a', 0, 0, 3, 1, 0);
+    // Corrupt instance 0 with NaN height and instance 1 with non-positive scale.
+    tile.instances[0 * PLANT_INSTANCE_FLOATS + PLANT_FIELD.h] = Number.NaN;
+    tile.instances[1 * PLANT_INSTANCE_FLOATS + PLANT_FIELD.scale] = 0;
+    tile.instances[2 * PLANT_INSTANCE_FLOATS + PLANT_FIELD.tint] = Number.NaN;
+    const out = new Uint32Array(3 * PACKED_TREE_INSTANCE_U32S);
+    const meta = packPlantTile(tile, out, () => 0);
+    expect(meta.count).toBe(1);
+    expect(Number.isFinite(meta.minH)).toBe(true);
+    expect(Number.isFinite(meta.maxH)).toBe(true);
+    const unpacked = unpackPlantInstance(out, 0);
+    expect(Number.isFinite(unpacked.h)).toBe(true);
+    expect(unpacked.tint).toBe(0);
+
+    const scratch = createPlantSelectScratch();
+    expect(
+      selectPlantTilesInto(
+        {
+          ring,
+          cam: { ts0: 0, s: 0, u: 0, h: 0 },
+          maxDistM: Number.POSITIVE_INFINITY,
+          yaw: 0,
+          pitch: 0,
+          fovRad: 1.2,
+          aspect: 16 / 9,
+        },
+        scratch,
+      ),
+    ).toBe(0);
+    expect(
+      selectPlantTilesInto(
+        {
+          ring,
+          cam: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+          maxDistM: 500,
+          yaw: 0,
+          pitch: 0,
+          fovRad: 1.2,
+          aspect: 16 / 9,
+        },
+        scratch,
+      ),
+    ).toBe(0);
+
+    const safePool = new PlantTilePool(Number.NaN);
+    expect(safePool.capacity).toBe(1);
+  });
+
   it('reports instantaneous tree resident/queued gauges across multiple frames without summing (#575)', async () => {
     const channel = new MessageChannel();
     const records: ObsRecord[] = [];

@@ -1,12 +1,15 @@
 // Plain-text output for people. Agents should use --json.
 import type { ErrorRow, EventRow, HistSummary, ReportRow, SlowReport, SpanRow } from './queries.ts';
 
-/** `2026-12-08 02:41:07.123` in UTC. */
+/** `2026-12-08 02:41:07.123` in UTC, or `?` when `ms` is not a valid epoch timestamp. */
 export function time(ms: number): string {
-  return new Date(ms).toISOString().replace('T', ' ').slice(0, 23);
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '?';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '?';
+  return d.toISOString().replace('T', ' ').slice(0, 23);
 }
 
-const n1 = (v: number) => v.toFixed(1);
+const n1 = (v: number) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(1) : '?');
 
 function indent(text: string, by = '    '): string {
   return text

@@ -17,6 +17,9 @@ export interface SourceMapStore {
   get(scriptPathname: string): Promise<ParsedSourceMap | null>;
 }
 
+const SOURCEMAP_SEGMENT = SOURCEMAP_PREFIX.slice(1).toLowerCase();
+const MAX_DECODE_PASSES = 3;
+
 function safeDecodePath(pathname: string): string {
   try {
     return decodeURIComponent(pathname);
@@ -25,17 +28,50 @@ function safeDecodePath(pathname: string): string {
   }
 }
 
+function decodePass(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    // Decode any individually valid segments even if another segment has malformed `%` escapes.
+    return pathname
+      .split('/')
+      .map((seg) => safeDecodePath(seg))
+      .join('/');
+  }
+}
+
+function isBlockedDecodedPath(candidate: string): boolean {
+  const normalized = candidate.replace(/\\/g, '/').toLowerCase();
+  const rawSegments = normalized.split('/').filter(Boolean);
+  const resolved: string[] = [];
+  for (const seg of rawSegments) {
+    if (seg === SOURCEMAP_SEGMENT) return true;
+    if (seg === '.') continue;
+    if (seg === '..') {
+      resolved.pop();
+      continue;
+    }
+    resolved.push(seg);
+  }
+  if (resolved.includes(SOURCEMAP_SEGMENT)) return true;
+  const last = resolved[resolved.length - 1] ?? '';
+  return last.replace(/\0+$/, '').endsWith('.map');
+}
+
 /**
  * True for any public request path that targets a source map (`.map`) or the private
- * `/__sourcemaps__` directory. The public router must answer these with HTTP 404.
+ * `/__sourcemaps__` directory (including dot-segment, double-slash, backslash, or
+ * multi-encoded forms). The public router must answer these with HTTP 404.
  */
 export function isBlockedSourceMapPath(pathname: string): boolean {
-  const decoded = safeDecodePath(pathname).replace(/\\/g, '/').toLowerCase();
-  if (decoded === SOURCEMAP_PREFIX || decoded.startsWith(`${SOURCEMAP_PREFIX}/`)) {
-    return true;
+  let current = pathname;
+  for (let pass = 0; pass <= MAX_DECODE_PASSES; pass++) {
+    if (isBlockedDecodedPath(current)) return true;
+    const next = decodePass(current);
+    if (next === current) break;
+    current = next;
   }
-  const clean = decoded.replace(/\/+$/, '');
-  return clean.endsWith('.map');
+  return false;
 }
 
 /**
@@ -115,8 +151,16 @@ export function createAssetsMapStore(
   origin: string,
   opts: AssetsStoreOptions = {},
 ): SourceMapStore {
-  const maxEntries = Math.max(1, opts.maxEntries ?? DEFAULT_MAX_CACHED_MAPS);
-  const maxMapBytes = Math.max(1, opts.maxMapBytes ?? DEFAULT_MAX_MAP_BYTES);
+  const rawMaxEntries = opts.maxEntries;
+  const maxEntries =
+    rawMaxEntries !== undefined && Number.isFinite(rawMaxEntries)
+      ? Math.max(1, Math.floor(rawMaxEntries))
+      : DEFAULT_MAX_CACHED_MAPS;
+  const rawMaxMapBytes = opts.maxMapBytes;
+  const maxMapBytes =
+    rawMaxMapBytes !== undefined && Number.isFinite(rawMaxMapBytes)
+      ? Math.max(1, Math.floor(rawMaxMapBytes))
+      : DEFAULT_MAX_MAP_BYTES;
   const cache = new Map<string, ParsedSourceMap | null>();
 
   const setCache = (key: string, value: ParsedSourceMap | null): void => {
@@ -151,6 +195,8 @@ export function createAssetsMapStore(
             if (text !== null) {
               parsed = parseSourceMap(text);
             }
+          } else {
+            await res.body?.cancel().catch(() => {});
           }
         }
       } catch {

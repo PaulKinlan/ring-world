@@ -161,6 +161,14 @@ function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
 }
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function finiteClamp(v: number, lo: number, hi: number, fallback: number): number {
+  return Number.isFinite(v) ? clamp(v, lo, hi) : fallback;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
@@ -195,11 +203,11 @@ export function computeStarWhiteBalance(
   starColorRgb: Rgb,
   strength: number = DEFAULT_POST_DIALS.whiteBalanceStrength,
 ): [number, number, number] {
-  const s = clamp(strength, 0, 1);
+  const s = finiteClamp(strength, 0, 1, DEFAULT_POST_DIALS.whiteBalanceStrength);
   if (s <= 0) return [1, 1, 1];
-  const sr = Math.max(starColorRgb[0], 0.05);
-  const sg = Math.max(starColorRgb[1], 0.05);
-  const sb = Math.max(starColorRgb[2], 0.05);
+  const sr = Math.max(finiteOr(starColorRgb[0], REFERENCE_STAR_RGB[0]), 0.05);
+  const sg = Math.max(finiteOr(starColorRgb[1], REFERENCE_STAR_RGB[1]), 0.05);
+  const sb = Math.max(finiteOr(starColorRgb[2], REFERENCE_STAR_RGB[2]), 0.05);
   const rawR = clamp(REFERENCE_STAR_RGB[0] / sr, 0.5, 2.0);
   const rawG = clamp(REFERENCE_STAR_RGB[1] / sg, 0.5, 2.0);
   const rawB = clamp(REFERENCE_STAR_RGB[2] / sb, 0.5, 2.0);
@@ -304,29 +312,51 @@ export function evaluateTonemapCpu(opts: {
   readonly sunVisible?: number;
 }): [number, number, number] {
   const d = opts.dials;
-  const wb = opts.whiteBalance ?? d.whiteBalanceOverride ?? [1, 1, 1];
-  const bloomMix = clamp(DEMO_BLOOM_MIX * d.bloom * (opts.artDialBloom ?? 1), 0, 1);
-  const h0 = Math.max(opts.hdr[0], 0);
-  const h1 = Math.max(opts.hdr[1], 0);
-  const h2 = Math.max(opts.hdr[2], 0);
-  const b0 = Math.max(opts.bloom[0], 0);
-  const b1 = Math.max(opts.bloom[1], 0);
-  const b2 = Math.max(opts.bloom[2], 0);
-  const comp = d.exposureCompensation + (opts.exposureCompensationStops ?? 0);
-  const expScale = opts.exposure * d.manualExposure * 2 ** comp;
+  const wbRaw = opts.whiteBalance ?? d.whiteBalanceOverride ?? [1, 1, 1];
+  const wb0 = Math.max(0, finiteOr(wbRaw[0], 1));
+  const wb1 = Math.max(0, finiteOr(wbRaw[1], 1));
+  const wb2 = Math.max(0, finiteOr(wbRaw[2], 1));
+  const bloomMix = finiteClamp(
+    DEMO_BLOOM_MIX * finiteOr(d.bloom, 0) * finiteOr(opts.artDialBloom ?? 1, 1),
+    0,
+    1,
+    0,
+  );
+  const h0 = sanitize(opts.hdr[0]);
+  const h1 = sanitize(opts.hdr[1]);
+  const h2 = sanitize(opts.hdr[2]);
+  const b0 = sanitize(opts.bloom[0]);
+  const b1 = sanitize(opts.bloom[1]);
+  const b2 = sanitize(opts.bloom[2]);
+  const comp = finiteClamp(
+    finiteOr(d.exposureCompensation, 0) + finiteOr(opts.exposureCompensationStops ?? 0, 0),
+    -20,
+    20,
+    0,
+  );
+  const safeExposure = Number.isFinite(opts.exposure) && opts.exposure > 0 ? opts.exposure : 1;
+  const safeManual = Math.max(0, finiteOr(d.manualExposure, 1));
+  const expScale = safeExposure * safeManual * 2 ** comp;
 
-  let r = Math.max((h0 * (1 - bloomMix) + b0 * bloomMix) * expScale * wb[0], 0);
-  let g = Math.max((h1 * (1 - bloomMix) + b1 * bloomMix) * expScale * wb[1], 0);
-  let b = Math.max((h2 * (1 - bloomMix) + b2 * bloomMix) * expScale * wb[2], 0);
+  let r = Math.max((h0 * (1 - bloomMix) + b0 * bloomMix) * expScale * wb0, 0);
+  let g = Math.max((h1 * (1 - bloomMix) + b1 * bloomMix) * expScale * wb1, 0);
+  let b = Math.max((h2 * (1 - bloomMix) + b2 * bloomMix) * expScale * wb2, 0);
 
-  const sunVis = clamp(opts.sunVisible ?? 1, 0, 1);
-  const penumbra = clamp(4 * sunVis * (1 - sunVis), 0, 1) * clamp(d.eclipsePenumbraTint ?? 1, 0, 2);
-  const sTintR = d.shadowTint[0] + (0.8 - d.shadowTint[0]) * 0.65 * penumbra;
-  const sTintG = d.shadowTint[1] + (0.88 - d.shadowTint[1]) * 0.65 * penumbra;
-  const sTintB = d.shadowTint[2] + (1.24 - d.shadowTint[2]) * 0.65 * penumbra;
-  const hTintR = d.highlightTint[0] + (1.18 - d.highlightTint[0]) * 0.65 * penumbra;
-  const hTintG = d.highlightTint[1] + (0.96 - d.highlightTint[1]) * 0.65 * penumbra;
-  const hTintB = d.highlightTint[2] + (0.78 - d.highlightTint[2]) * 0.65 * penumbra;
+  const sunVis = finiteClamp(opts.sunVisible ?? 1, 0, 1, 1);
+  const penumbra =
+    clamp(4 * sunVis * (1 - sunVis), 0, 1) * finiteClamp(d.eclipsePenumbraTint ?? 1, 0, 2, 1);
+  const st0 = Math.max(0, finiteOr(d.shadowTint[0], DEMO_SHADOW_TINT[0]));
+  const st1 = Math.max(0, finiteOr(d.shadowTint[1], DEMO_SHADOW_TINT[1]));
+  const st2 = Math.max(0, finiteOr(d.shadowTint[2], DEMO_SHADOW_TINT[2]));
+  const ht0 = Math.max(0, finiteOr(d.highlightTint[0], DEMO_HIGHLIGHT_TINT[0]));
+  const ht1 = Math.max(0, finiteOr(d.highlightTint[1], DEMO_HIGHLIGHT_TINT[1]));
+  const ht2 = Math.max(0, finiteOr(d.highlightTint[2], DEMO_HIGHLIGHT_TINT[2]));
+  const sTintR = st0 + (0.8 - st0) * 0.65 * penumbra;
+  const sTintG = st1 + (0.88 - st1) * 0.65 * penumbra;
+  const sTintB = st2 + (1.24 - st2) * 0.65 * penumbra;
+  const hTintR = ht0 + (1.18 - ht0) * 0.65 * penumbra;
+  const hTintG = ht1 + (0.96 - ht1) * 0.65 * penumbra;
+  const hTintB = ht2 + (0.78 - ht2) * 0.65 * penumbra;
 
   const lumaIn = luminanceRec709(r, g, b);
   const splitT = smoothstep(0.05, 0.6, lumaIn);
@@ -334,26 +364,32 @@ export function evaluateTonemapCpu(opts: {
   g *= sTintG + (hTintG - sTintG) * splitT;
   b *= sTintB + (hTintB - sTintB) * splitT;
 
-  [r, g, b] = acesFitted([r * d.preExposureScale, g * d.preExposureScale, b * d.preExposureScale]);
+  const preScale = Math.max(0, finiteOr(d.preExposureScale, DEMO_PRE_EXPOSURE_SCALE));
+  [r, g, b] = acesFitted([r * preScale, g * preScale, b * preScale]);
 
-  r =
-    clamp(r * Math.max(d.gain[0], 0) + d.lift[0] * (1 - r), 0, 1) **
-    (1 / Math.max(d.gamma[0], 0.05));
-  g =
-    clamp(g * Math.max(d.gain[1], 0) + d.lift[1] * (1 - g), 0, 1) **
-    (1 / Math.max(d.gamma[1], 0.05));
-  b =
-    clamp(b * Math.max(d.gain[2], 0) + d.lift[2] * (1 - b), 0, 1) **
-    (1 / Math.max(d.gamma[2], 0.05));
+  const gain0 = Math.max(finiteOr(d.gain[0], 1), 0);
+  const gain1 = Math.max(finiteOr(d.gain[1], 1), 0);
+  const gain2 = Math.max(finiteOr(d.gain[2], 1), 0);
+  const lift0 = finiteOr(d.lift[0], 0);
+  const lift1 = finiteOr(d.lift[1], 0);
+  const lift2 = finiteOr(d.lift[2], 0);
+  const gamma0 = Math.max(finiteOr(d.gamma[0], 1), 0.05);
+  const gamma1 = Math.max(finiteOr(d.gamma[1], 1), 0.05);
+  const gamma2 = Math.max(finiteOr(d.gamma[2], 1), 0.05);
+  r = clamp(r * gain0 + lift0 * (1 - r), 0, 1) ** (1 / gamma0);
+  g = clamp(g * gain1 + lift1 * (1 - g), 0, 1) ** (1 / gamma1);
+  b = clamp(b * gain2 + lift2 * (1 - b), 0, 1) ** (1 / gamma2);
 
+  const sat = Math.max(0, finiteOr(d.saturation, DEMO_SATURATION));
   const lumaOut = luminanceRec709(r, g, b);
-  r = Math.max(lumaOut + (r - lumaOut) * d.saturation, 0);
-  g = Math.max(lumaOut + (g - lumaOut) * d.saturation, 0);
-  b = Math.max(lumaOut + (b - lumaOut) * d.saturation, 0);
+  r = Math.max(lumaOut + (r - lumaOut) * sat, 0);
+  g = Math.max(lumaOut + (g - lumaOut) * sat, 0);
+  b = Math.max(lumaOut + (b - lumaOut) * sat, 0);
 
-  const qx = opts.uv[0] - 0.5;
-  const qy = opts.uv[1] - 0.5;
-  const vig = clamp(1 - (qx * qx + qy * qy) * d.vignette, 0, 1);
+  const qx = finiteOr(opts.uv[0], 0.5) - 0.5;
+  const qy = finiteOr(opts.uv[1], 0.5) - 0.5;
+  const vigStrength = Math.max(0, finiteOr(d.vignette, DEMO_VIGNETTE));
+  const vig = clamp(1 - (qx * qx + qy * qy) * vigStrength, 0, 1);
   r *= vig;
   g *= vig;
   b *= vig;
@@ -364,11 +400,13 @@ export function evaluateTonemapCpu(opts: {
     b = Math.max(b, 0) ** (1 / 2.2);
   }
 
-  const grainAmp = Math.max(0, DEMO_GRAIN_STRENGTH * d.grain * (opts.artDialGrain ?? 1)) / 255;
+  const grainAmp =
+    Math.max(0, DEMO_GRAIN_STRENGTH * finiteOr(d.grain, 0) * finiteOr(opts.artDialGrain ?? 1, 1)) /
+    255;
   if (grainAmp > 0) {
-    const fx = opts.fragPos?.[0] ?? 0;
-    const fy = opts.fragPos?.[1] ?? 0;
-    const seed = opts.grainSeed ?? 0;
+    const fx = finiteOr(opts.fragPos?.[0] ?? 0, 0);
+    const fy = finiteOr(opts.fragPos?.[1] ?? 0, 0);
+    const seed = finiteOr(opts.grainSeed ?? 0, 0);
     const n = (grainHashCpu(fx + seed, fy + seed) - 0.5) * grainAmp;
     if (opts.gammaEncode !== false) {
       r += n;
@@ -401,43 +439,55 @@ export interface PackTonemapInputs {
 export function packTonemapParams(out: Float32Array, input: PackTonemapInputs): void {
   const d = input.dials;
   const wb = d.whiteBalanceOverride ?? input.whiteBalance;
-  out[0] = clamp(DEMO_BLOOM_MIX * d.bloom * (input.artDialBloom ?? 1), 0, 1);
-  out[1] = Math.max(0, d.manualExposure);
-  out[2] = d.exposureCompensation + (input.exposureCompensationStops ?? 0);
+  out[0] = finiteClamp(
+    DEMO_BLOOM_MIX * finiteOr(d.bloom, 0) * finiteOr(input.artDialBloom ?? 1, 1),
+    0,
+    1,
+    0,
+  );
+  out[1] = Math.max(0, finiteOr(d.manualExposure, 1));
+  out[2] = finiteClamp(
+    finiteOr(d.exposureCompensation, 0) + finiteOr(input.exposureCompensationStops ?? 0, 0),
+    -20,
+    20,
+    0,
+  );
   out[3] = d.autoExposure ? 1 : 0;
 
-  out[4] = wb[0];
-  out[5] = wb[1];
-  out[6] = wb[2];
-  out[7] = Math.max(0, d.vignette);
+  out[4] = Math.max(0, finiteOr(wb[0], 1));
+  out[5] = Math.max(0, finiteOr(wb[1], 1));
+  out[6] = Math.max(0, finiteOr(wb[2], 1));
+  out[7] = Math.max(0, finiteOr(d.vignette, DEMO_VIGNETTE));
 
-  out[8] = d.shadowTint[0];
-  out[9] = d.shadowTint[1];
-  out[10] = d.shadowTint[2];
-  out[11] = Math.max(0, d.preExposureScale);
+  out[8] = Math.max(0, finiteOr(d.shadowTint[0], DEMO_SHADOW_TINT[0]));
+  out[9] = Math.max(0, finiteOr(d.shadowTint[1], DEMO_SHADOW_TINT[1]));
+  out[10] = Math.max(0, finiteOr(d.shadowTint[2], DEMO_SHADOW_TINT[2]));
+  out[11] = Math.max(0, finiteOr(d.preExposureScale, DEMO_PRE_EXPOSURE_SCALE));
 
-  out[12] = d.highlightTint[0];
-  out[13] = d.highlightTint[1];
-  out[14] = d.highlightTint[2];
-  out[15] = Math.max(0, d.saturation);
+  out[12] = Math.max(0, finiteOr(d.highlightTint[0], DEMO_HIGHLIGHT_TINT[0]));
+  out[13] = Math.max(0, finiteOr(d.highlightTint[1], DEMO_HIGHLIGHT_TINT[1]));
+  out[14] = Math.max(0, finiteOr(d.highlightTint[2], DEMO_HIGHLIGHT_TINT[2]));
+  out[15] = Math.max(0, finiteOr(d.saturation, DEMO_SATURATION));
 
-  out[16] = d.lift[0];
-  out[17] = d.lift[1];
-  out[18] = d.lift[2];
-  out[19] = Math.max(0, DEMO_GRAIN_STRENGTH * d.grain * (input.artDialGrain ?? 1)) / 255;
+  out[16] = finiteOr(d.lift[0], 0);
+  out[17] = finiteOr(d.lift[1], 0);
+  out[18] = finiteOr(d.lift[2], 0);
+  out[19] =
+    Math.max(0, DEMO_GRAIN_STRENGTH * finiteOr(d.grain, 0) * finiteOr(input.artDialGrain ?? 1, 1)) /
+    255;
 
-  out[20] = Math.max(d.gamma[0], 0.05);
-  out[21] = Math.max(d.gamma[1], 0.05);
-  out[22] = Math.max(d.gamma[2], 0.05);
-  out[23] = input.grainSeed;
+  out[20] = Math.max(finiteOr(d.gamma[0], 1), 0.05);
+  out[21] = Math.max(finiteOr(d.gamma[1], 1), 0.05);
+  out[22] = Math.max(finiteOr(d.gamma[2], 1), 0.05);
+  out[23] = finiteOr(input.grainSeed, 0);
 
-  out[24] = Math.max(d.gain[0], 0);
-  out[25] = Math.max(d.gain[1], 0);
-  out[26] = Math.max(d.gain[2], 0);
+  out[24] = Math.max(finiteOr(d.gain[0], 1), 0);
+  out[25] = Math.max(finiteOr(d.gain[1], 1), 0);
+  out[26] = Math.max(finiteOr(d.gain[2], 1), 0);
   out[27] = input.useFrameArtDials ? 1 : 0;
 
   out[28] = input.useFrameExposureComp ? 1 : 0;
-  out[29] = clamp(d.eclipsePenumbraTint ?? 1, 0, 2);
+  out[29] = finiteClamp(d.eclipsePenumbraTint ?? 1, 0, 2, 1);
   out[30] = 0;
   out[31] = 0;
 }
@@ -467,44 +517,56 @@ export class PostToneMapStage {
     GPUTextureView,
     { frame: GPUBuffer; bloom: GPUTextureView; exposure: GPUBuffer; group: GPUBindGroup }
   >();
+  #destroyed = false;
 
   constructor(device: GPUDevice) {
     this.#device = device;
-    this.#sampler = device.createSampler({
-      label: 'post.tonemap.linear',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-    this.#paramsBuffer = device.createBuffer({
-      label: 'post.tonemap.params',
-      size: TONEMAP_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#layout = device.createBindGroupLayout({
-      label: 'post.tonemap',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      ],
-    });
-    this.#pipelineLayout = device.createPipelineLayout({
-      label: 'post.tonemap',
-      bindGroupLayouts: [this.#layout],
-    });
-    this.#module = device.createShaderModule({ label: 'post.tonemap', code: POST_TONEMAP_WGSL });
-    this.#attachment = {
-      view: undefined as unknown as GPUTextureView,
-      loadOp: 'clear',
-      clearValue: { r: 0, g: 0, b: 0, a: 1 },
-      storeOp: 'store',
-    };
-    this.#passDesc = { label: 'post.tonemap', colorAttachments: [this.#attachment] };
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      this.#sampler = device.createSampler({
+        label: 'post.tonemap.linear',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      paramsBuffer = device.createBuffer({
+        label: 'post.tonemap.params',
+        size: TONEMAP_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#paramsBuffer = paramsBuffer;
+      this.#layout = device.createBindGroupLayout({
+        label: 'post.tonemap',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.FRAGMENT,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      this.#pipelineLayout = device.createPipelineLayout({
+        label: 'post.tonemap',
+        bindGroupLayouts: [this.#layout],
+      });
+      this.#module = device.createShaderModule({ label: 'post.tonemap', code: POST_TONEMAP_WGSL });
+      this.#attachment = {
+        view: undefined as unknown as GPUTextureView,
+        loadOp: 'clear',
+        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        storeOp: 'store',
+      };
+      this.#passDesc = { label: 'post.tonemap', colorAttachments: [this.#attachment] };
+    } catch (err) {
+      paramsBuffer?.destroy();
+      throw err;
+    }
   }
 
   #pipelineFor(format: GPUTextureFormat): GPURenderPipeline {
@@ -528,6 +590,7 @@ export class PostToneMapStage {
   }
 
   encode(encoder: GPUCommandEncoder, opts: TonemapEncodeOptions): void {
+    if (this.#destroyed) return;
     this.#device.queue.writeBuffer(
       this.#paramsBuffer,
       0,
@@ -571,6 +634,8 @@ export class PostToneMapStage {
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
     this.#paramsBuffer.destroy();
     this.#pipelines.clear();
     this.#bindGroups = new WeakMap();
