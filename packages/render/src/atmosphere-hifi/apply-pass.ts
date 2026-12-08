@@ -13,7 +13,7 @@ import { SKY_ATMOS_WGSL } from '../sky/atmosphere.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import applyBodyWgsl from './apply.wgsl?raw';
 import commonWgsl from './common.wgsl?raw';
-import type { AtmosphereHifiPass } from './pass.ts';
+import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
 
 export const HIFI_APPLY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${commonWgsl}\n${applyBodyWgsl}`;
 
@@ -21,7 +21,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   readonly name = 'atmo-hifi-apply';
   readonly order = PASS_ORDER.atmosphere;
 
-  readonly #prepare: AtmosphereHifiPass;
+  readonly #prepare: HifiPrepareResolver;
   #device: GPUDevice | null = null;
   #initToken = 0;
   #pipeline: GPURenderPipeline | null = null;
@@ -48,8 +48,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     depthStencilAttachment: this.#depth,
   };
 
-  constructor(prepare: AtmosphereHifiPass) {
-    this.#prepare = prepare;
+  constructor(prepare?: HifiAtmosphereSource) {
+    this.#prepare = new HifiPrepareResolver(prepare);
   }
 
   setEnabled(enabled: boolean): void {
@@ -124,7 +124,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const layout = this.#layout;
-    const res = this.#prepare.resources;
+    const res = this.#prepare.resources(ctx);
     if (!device || !pipeline || !layout || !res || res.isVacuum) return;
 
     if (
@@ -163,6 +163,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
 
   destroy(): void {
     this.#initToken++;
+    this.#prepare.reset();
     this.#pipeline = null;
     this.#layout = null;
     this.#bindGroup = null;

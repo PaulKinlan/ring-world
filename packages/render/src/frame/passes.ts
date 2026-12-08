@@ -9,6 +9,8 @@ export interface PassModule {
   default: RenderPassFactory;
   /** The pass runs only when this flag is set. */
   flag?: string;
+  /** Optional flags that suppress this pass when active (e.g. `atmo-hifi` supersedes M1 sky/atmosphere). */
+  supersededBy?: readonly string[];
 }
 
 export interface PassEntry {
@@ -33,5 +35,9 @@ export function enabledPasses(
   entries: readonly PassEntry[],
   flags: ReadonlySet<string>,
 ): PassEntry[] {
-  return entries.filter((e) => e.module.flag === undefined || flags.has(e.module.flag));
+  return entries.filter(
+    (e) =>
+      (e.module.flag === undefined || flags.has(e.module.flag)) &&
+      !(e.module.supersededBy?.some((f) => flags.has(f)) ?? false),
+  );
 }
