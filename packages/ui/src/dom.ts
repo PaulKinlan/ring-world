@@ -1,5 +1,8 @@
 // A tiny element builder, so panels stay short and build their DOM once.
 
+/** Dispatched on `.aw-ui` when a panel invokes `UiApi.releaseGameInput()` to release held buttons. */
+export const RELEASE_GAME_INPUT_EVENT = 'aw-release-game-input';
+
 type Attrs = Record<string, string | number | boolean | undefined>;
 
 /** Creates an element with attributes and children. `false`/`undefined` attributes are left off. */
