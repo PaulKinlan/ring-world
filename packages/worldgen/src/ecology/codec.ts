@@ -100,6 +100,9 @@ export function computeEcologyConfigHash(
 
 /** Serialises mutable `EcologyGrid` state (`stepIndex`, `current`, `damageQ16`) to little-endian bytes. */
 export function encodeEcologyState(grid: Readonly<EcologyGrid>): Uint8Array {
+  if (grid.inStep) {
+    throw new Error('encodeEcologyState: cannot encode while grid.inStep is true');
+  }
   const { cols, rows, cellCount, speciesCount } = grid.layout;
   const abundanceCount = cellCount * speciesCount;
   const totalBytes = HEADER_BYTES + abundanceCount * 2 + cellCount * 2;
@@ -137,6 +140,9 @@ export function encodeEcologyState(grid: Readonly<EcologyGrid>): Uint8Array {
 export function decodeEcologyStateInto(bytes: Uint8Array, target: EcologyGrid): void {
   if (target.inStep) {
     throw new Error('decodeEcologyStateInto: cannot decode while target.inStep is true');
+  }
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError('decodeEcologyStateInto: bytes must be a Uint8Array');
   }
   if (bytes.byteLength < HEADER_BYTES) {
     throw new Error(`decodeEcologyStateInto: truncated header (${bytes.byteLength} bytes)`);

@@ -97,6 +97,7 @@ export function startWorldgenWorker(
   let obsPort: MessagePort | null = null;
   let threadId: ThreadId = 'gen0';
   let initialised = false;
+  let listenersAttached = false;
 
   const postError = (msg: string, stack?: string, src?: string): void => {
     if (!obsPort) return;
@@ -114,7 +115,11 @@ export function startWorldgenWorker(
         },
       ],
     };
-    obsPort.postMessage(message);
+    try {
+      obsPort.postMessage(message);
+    } catch {
+      // Port may already be closed or detached during shutdown.
+    }
   };
 
   const onError = (ev: ErrorEvent): void => {
@@ -148,10 +153,19 @@ export function startWorldgenWorker(
     obsPort = msg.obs;
     scope.addEventListener('error', onError);
     scope.addEventListener('unhandledrejection', onRejection);
+    listenersAttached = true;
 
     stopJobs = serveJobs<GenJob, GenResult>(
       msg.jobs,
       (job) => {
+        if (
+          !job ||
+          typeof job !== 'object' ||
+          typeof job.kind !== 'string' ||
+          typeof job.ringKey !== 'string'
+        ) {
+          throw new Error('worldgen worker received malformed job payload');
+        }
         const handler = handlers.get(job.kind);
         if (!handler) {
           throw new Error(`worldgen worker has no handler for job kind "${job.kind}"`);
@@ -164,7 +178,7 @@ export function startWorldgenWorker(
       },
       {
         onMessage(m) {
-          if (isMessage(m) && m.type === 'setRing') {
+          if (isMessage(m) && m.type === 'setRing' && m.spec && typeof m.spec === 'object') {
             setRing(m.spec);
           }
         },
@@ -188,8 +202,25 @@ export function startWorldgenWorker(
       stopJobs?.();
       stopJobs = null;
       unlistenScope();
-      obsPort?.close();
-      obsPort = null;
+      if (listenersAttached) {
+        const removableScope = scope as WorkerScope & {
+          removeEventListener?: WorkerScope['addEventListener'];
+        };
+        removableScope.removeEventListener?.('error', onError);
+        removableScope.removeEventListener?.('unhandledrejection', onRejection);
+        listenersAttached = false;
+      }
+      contexts.clear();
+      ringOrder.length = 0;
+      current = null;
+      if (obsPort) {
+        try {
+          obsPort.close();
+        } catch {
+          // Ignore close errors on stubbed or already-closed ports.
+        }
+        obsPort = null;
+      }
     },
   };
 }

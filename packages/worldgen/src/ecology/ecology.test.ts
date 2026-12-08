@@ -434,4 +434,96 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
     // Real budget: < 200 ms median (design 12). Shared CI ceiling: 10x = 2000 ms (AGENTS.md rule 9).
     expect(median).toBeLessThan(2000);
   });
+
+  it('guards mid-step encode, non-finite sample/season/layout inputs, and negative/overflow Q16 scales (#679)', () => {
+    // 1. Layout rejects unsafe maxCells and avoids NaN on huge dimensions where maxCells*widthM overflows.
+    expect(() => computeEcologyLayout(1000, 1000, 10, { maxCells: 1e20 })).toThrow(RangeError);
+    const huge = computeEcologyLayout(1e305, 1e305, 8, { maxCells: 65_536 });
+    expect(Number.isSafeInteger(huge.cols)).toBe(true);
+    expect(Number.isSafeInteger(huge.rows)).toBe(true);
+    expect(huge.cellCount).toBeLessThanOrEqual(65_536);
+
+    // 2. evalSeasonForcing produces finite outputs on non-finite stepIndex, stepGameS, and cycle fields.
+    const spec = makeSpec('small', 'amber-hollow');
+    const cycle = deriveSeasonCycle(spec);
+    const outSeason = createSeasonForcing();
+    evalSeasonForcing(cycle, Number.NaN, 60, outSeason);
+    expect(Number.isFinite(outSeason.stepIndex)).toBe(true);
+    expect(Number.isFinite(outSeason.tempDeltaC)).toBe(true);
+    expect(Number.isFinite(outSeason.wetnessScaleQ16)).toBe(true);
+    expect(Number.isFinite(outSeason.growthScaleQ16)).toBe(true);
+
+    evalSeasonForcing(
+      {
+        ...cycle,
+        periodGameS: Number.POSITIVE_INFINITY,
+        phaseOffsetQ16: Number.NaN,
+        tempAmplitudeC: Number.NaN,
+        wetnessAmplitudeQ16: Number.NaN,
+        insolationAmplitudeQ16: Number.POSITIVE_INFINITY,
+      },
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      outSeason,
+    );
+    expect(Number.isFinite(outSeason.tempDeltaC)).toBe(true);
+    expect(Number.isFinite(outSeason.wetnessScaleQ16)).toBe(true);
+    expect(Number.isFinite(outSeason.growthScaleQ16)).toBe(true);
+
+    // 3. sampleEcologyInto rejects non-finite coordinates; decodeEcologyStateInto rejects non-Uint8Array.
+    const ctx = ringContext(spec);
+    const tree = generateTreeOfLife(spec);
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 64, maxSpecies: 8, warmupSteps: 0 });
+    const sampleOut = new Float32Array(grid.layout.speciesCount);
+    expect(() => sampleEcologyInto(grid, Number.NaN, 0, sampleOut)).toThrow(RangeError);
+    expect(() => sampleEcologyInto(grid, Number.POSITIVE_INFINITY, 0, sampleOut)).toThrow(
+      RangeError,
+    );
+    expect(() => sampleEcologyInto(grid, 0.5, Number.NaN, sampleOut)).toThrow(RangeError);
+    expect(() => sampleEcologyInto(grid, 0.5, Number.NEGATIVE_INFINITY, sampleOut)).toThrow(
+      RangeError,
+    );
+    expect(() => decodeEcologyStateInto(null as unknown as Uint8Array, grid)).toThrow(TypeError);
+
+    // 4. stepEcologyCols rejects negative/non-finite Q16 scales and seasonForcingOverride BEFORE setting inStep.
+    expect(() => stepEcologyCols(grid, 0, 1, { growthScaleQ16: -1 })).toThrow(RangeError);
+    expect(grid.inStep).toBe(false);
+    expect(() => stepEcologyCols(grid, 0, 1, { migrationScaleQ16: Number.NaN })).toThrow(
+      RangeError,
+    );
+    expect(grid.inStep).toBe(false);
+    expect(() => stepEcologyCols(grid, 0, 1, { damageRecoveryQ16: -10 })).toThrow(RangeError);
+    expect(grid.inStep).toBe(false);
+    expect(() =>
+      stepEcologyCols(grid, 0, 1, {
+        seasonForcingOverride: {
+          stepIndex: 0,
+          phaseQ16: 0,
+          tempDeltaC: Number.NaN,
+          wetnessScaleQ16: 65_536,
+          growthScaleQ16: 65_536,
+        },
+      }),
+    ).toThrow(RangeError);
+    expect(grid.inStep).toBe(false);
+
+    // 5. Large positive finite Q16 scales (> 131_072) clamp cleanly without uint32 overflow.
+    expect(() =>
+      stepEcologyGrid(grid, {
+        growthScaleQ16: 500_000,
+        intakeScaleQ16: 500_000,
+        mortalityScaleQ16: 500_000,
+        migrationScaleQ16: 500_000,
+        damageRecoveryQ16: 500_000,
+      }),
+    ).not.toThrow();
+
+    // 6. encodeEcologyState rejects mid-step grids (grid.inStep === true) so torn damageQ16 is never encoded.
+    stepEcologyCols(grid, 0, 1);
+    expect(grid.inStep).toBe(true);
+    expect(() => encodeEcologyState(grid)).toThrow(/inStep/);
+    stepEcologyCols(grid, 1, grid.layout.cols - 1);
+    commitEcologyStep(grid);
+    expect(() => encodeEcologyState(grid)).not.toThrow();
+  });
 });

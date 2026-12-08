@@ -212,10 +212,25 @@ function mulQ16(a: number, b: number): number {
 
 /** Scales an unsigned Q0.16 value `a` (`0..65_535`) by a wider Q16 multiplier `scale` (`0..131_072`). */
 function scaleQ16(a: number, scale: number): number {
-  if (scale <= 65_535) return (Math.imul(a, scale) >>> 0) >>> 16;
-  const half = scale >>> 1;
+  if (!Number.isFinite(scale) || scale <= 0) return 0;
+  const clamped = scale > 131_072 ? 131_072 : Math.floor(scale);
+  if (clamped <= 65_535) return (Math.imul(a, clamped) >>> 0) >>> 16;
+  const half = clamped >>> 1;
   const prod = (Math.imul(a, half) >>> 0) >>> 15;
   return Math.min(prod, ECOLOGY_Q_MAX);
+}
+
+function validateStepScale(
+  name: string,
+  val: number | undefined,
+  fallback: number,
+  max: number,
+): number {
+  if (val === undefined) return fallback;
+  if (!Number.isFinite(val) || val < 0) {
+    throw new RangeError(`stepEcologyCols: invalid ${name} ${val}`);
+  }
+  return Math.min(max, Math.floor(val));
 }
 
 /** Cell linear index in column-major order (`col * rows + row`). */
@@ -439,21 +454,61 @@ export function stepEcologyCols(
       `stepEcologyCols: range [${startCol}, ${startCol + colCount}) out of [0, ${cols})`,
     );
   }
+
+  const growthScale = validateStepScale('growthScaleQ16', config?.growthScaleQ16, Q16_ONE, 131_072);
+  const intakeScale = validateStepScale('intakeScaleQ16', config?.intakeScaleQ16, Q16_ONE, 131_072);
+  const mortalityScale = validateStepScale(
+    'mortalityScaleQ16',
+    config?.mortalityScaleQ16,
+    Q16_ONE,
+    131_072,
+  );
+  const migrationScale = validateStepScale(
+    'migrationScaleQ16',
+    config?.migrationScaleQ16,
+    Q16_ONE,
+    131_072,
+  );
+  const damageRecovery = validateStepScale(
+    'damageRecoveryQ16',
+    config?.damageRecoveryQ16,
+    DEFAULT_DAMAGE_RECOVERY_Q16,
+    ECOLOGY_Q_MAX,
+  );
+
+  const override = config?.seasonForcingOverride;
+  let seasonTempDelta: number;
+  let seasonWetScale: number;
+  let seasonGrowthScale: number;
+  if (override !== undefined) {
+    if (!Number.isFinite(override.tempDeltaC)) {
+      throw new RangeError(
+        `stepEcologyCols: invalid seasonForcingOverride.tempDeltaC ${override.tempDeltaC}`,
+      );
+    }
+    seasonTempDelta = Math.round(override.tempDeltaC);
+    seasonWetScale = validateStepScale(
+      'seasonForcingOverride.wetnessScaleQ16',
+      override.wetnessScaleQ16,
+      Q16_ONE,
+      131_072,
+    );
+    seasonGrowthScale = validateStepScale(
+      'seasonForcingOverride.growthScaleQ16',
+      override.growthScaleQ16,
+      Q16_ONE,
+      131_072,
+    );
+  } else {
+    const forcing = evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, scratchSeason);
+    seasonTempDelta = forcing.tempDeltaC;
+    seasonWetScale = forcing.wetnessScaleQ16;
+    seasonGrowthScale = forcing.growthScaleQ16;
+  }
+
   grid.inStep = true;
   if (speciesCount === 0) return;
 
-  const forcing =
-    config?.seasonForcingOverride ??
-    evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, scratchSeason);
-  const seasonTempDelta = forcing.tempDeltaC;
-  const seasonWetScale = forcing.wetnessScaleQ16;
-  const seasonGrowthScale = forcing.growthScaleQ16;
-
-  const growthScale = config?.growthScaleQ16 ?? Q16_ONE;
-  const intakeScale = config?.intakeScaleQ16 ?? Q16_ONE;
-  const mortalityScale = config?.mortalityScaleQ16 ?? Q16_ONE;
-  const migrationScale = config?.migrationScaleQ16 ?? Q16_ONE;
-  const damageRecovery = config?.damageRecoveryQ16 ?? DEFAULT_DAMAGE_RECOVERY_Q16;
   const runBiology = growthScale !== 0 || intakeScale !== 0 || mortalityScale !== 0;
 
   const curArr = grid.current;
@@ -895,6 +950,9 @@ export function sampleEcologyInto(
   opts?: Readonly<SampleEcologyOptions>,
 ): Float32Array {
   const { cols, rows, speciesCount } = grid.layout;
+  if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
+    throw new RangeError(`sampleEcologyInto: sNorm=${sNorm} uNorm=${uNorm} must be finite`);
+  }
   if (out.length < speciesCount) {
     throw new RangeError(
       `sampleEcologyInto: out.length ${out.length} < speciesCount ${speciesCount}`,
