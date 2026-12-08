@@ -1,0 +1,71 @@
+// Names of the obs metrics that more than one package must agree on: the threads that
+// record them and the HUD that draws them (decision 2026-12-08-hud-metric-names).
+// Build names with the helpers below so a typo is a compile error, not an empty HUD row.
+import type { FRAME_BUDGET_MS } from './budgets.ts';
+import type { ThreadId } from './ids.ts';
+
+/** Whole-frame CPU time of a thread that draws or prepares frames (hist, ms). */
+export type FrameMetricName = `${ThreadId}.frame`;
+/** One fixed tick of a thread that simulates (hist, ms). */
+export type TickMetricName = `${ThreadId}.tick`;
+/** One GPU pass, timestamp-query time (hist, ms). */
+export type GpuPassMetricName = `gpu.${string}`;
+/** One CPU phase inside the render thread's frame (hist, ms). Never `render.frame`. */
+export type RenderPhaseMetricName = `render.${string}`;
+/** Tile streaming counters (count, per second). */
+export type TilesMetricName = `tiles.${string}`;
+/** Memory figures (count, bytes). */
+export type MemMetricName = `mem.${string}`;
+
+/** The overlay's own update cost (hist, ms). */
+export const UI_UPDATE_METRIC = 'ui.update';
+
+export const frameMetric = (thread: ThreadId): FrameMetricName => `${thread}.frame`;
+export const tickMetric = (thread: ThreadId): TickMetricName => `${thread}.tick`;
+export const gpuPassMetric = (pass: string): GpuPassMetricName => `gpu.${pass}`;
+export const renderPhaseMetric = (phase: string): RenderPhaseMetricName => `render.${phase}`;
+export const tilesMetric = (what: string): TilesMetricName => `tiles.${what}`;
+export const memMetric = (what: string): MemMetricName => `mem.${what}`;
+
+export type FrameBudgetKey = keyof typeof FRAME_BUDGET_MS;
+
+/** Which frame budget a thread's whole-frame or tick time is held against. */
+export function threadBudgetKey(thread: ThreadId): FrameBudgetKey {
+  if (thread === 'main') return 'mainThread';
+  if (thread === 'render') return 'renderCpu';
+  if (thread === 'sim') return 'sim';
+  return 'total';
+}
+
+export type MetricClass =
+  | { group: 'thread'; budget: FrameBudgetKey }
+  | { group: 'gpuPass'; pass: string; budget: 'gpu' }
+  | { group: 'renderPhase'; phase: string; budget: 'renderCpu' }
+  | { group: 'counter'; bytes: boolean };
+
+/**
+ * Where a metric belongs, from its record kind, name and thread; null for names outside
+ * the shared table (still recorded and sent, not drawn by the HUD).
+ */
+export function classifyMetric(
+  kind: 'hist' | 'count',
+  name: string,
+  thread: ThreadId,
+): MetricClass | null {
+  if (kind === 'count') {
+    if (name.startsWith('tiles.')) return { group: 'counter', bytes: false };
+    if (name.startsWith('mem.')) return { group: 'counter', bytes: true };
+    return null;
+  }
+  if (name === UI_UPDATE_METRIC) return { group: 'thread', budget: 'ui' };
+  if (name === `${thread}.frame` || name === `${thread}.tick`) {
+    return { group: 'thread', budget: threadBudgetKey(thread) };
+  }
+  if (name.startsWith('gpu.') && name.length > 4) {
+    return { group: 'gpuPass', pass: name.slice(4), budget: 'gpu' };
+  }
+  if (name.startsWith('render.') && name.length > 7 && name !== 'render.frame') {
+    return { group: 'renderPhase', phase: name.slice(7), budget: 'renderCpu' };
+  }
+  return null;
+}
