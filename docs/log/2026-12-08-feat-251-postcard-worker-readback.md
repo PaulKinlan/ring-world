@@ -18,10 +18,10 @@
 - `biome check` across all touched render and web files — 0 errors, 0 warnings.
 - `pnpm --filter @arcward/render typecheck` & `pnpm --filter @arcward/web typecheck` — PASS.
 - `node tools/check/src/cli.ts` — PASS (`layers, imports, determinism, task files, wgsl`).
-- `pnpm --filter @arcward/web build` — PASS (`303 ms`, lazy `boot-*.js` chunk).
-- Node Vitest: `@arcward/render` `src/frame/capture.test.ts` **1/1 (`3/3 PASS`, `2 ms`)**; `@arcward/web` `src/postcard/` **2/2 (`8/8 PASS`, `137 ms`: `compose.test.ts` 6/6, `worker-capture.test.ts` 2/2)**.
+- `pnpm --filter @arcward/web build` — PASS (`375 ms`, lazy `boot-*.js` chunk).
+- Node Vitest: `@arcward/render` `src/frame/capture.test.ts` **1/1 (`3/3 PASS`, `2 ms`)**; `@arcward/web` `src/postcard/` **2/2 (`8/8 PASS`, `135 ms`: `compose.test.ts` 6/6, `worker-capture.test.ts` 2/2)**.
 - Headless Chromium Metal 3 Vitest:
   - `@arcward/render` `src/frame/capture.browser.test.ts` — **1/1 (`2/2 PASS`, `29 ms`)** (`1×` `160×90`, `2×` `320×180`, `maxDim: 200` `200×113`, live output target restored immediately to `160×90`, concurrent capture rejected cleanly).
-  - `@arcward/render` `src/frame/renderer.browser.test.ts` — **1/1 (`6/6 PASS`, `198 ms`)** (golden `28/9216`, seam vs far `0/9216`, CPU `0.014 ms`).
-  - `@arcward/web` `src/postcard/postcard.browser.test.ts` — **1/1 (`4/4 PASS`, `103 ms`)** (incl. `nativeScale: 2` composited `1:1` without doubling to `4×`).
-- Live WebGPU E2E (`apps/web/dist`, `/r/amber-hollow?t=0.45&flags=postcard&telemetry=off`, `1280×720` viewport, `Render at 2× quality` / `2× GPU` checked, visually inspected): downloaded unobstructed **`2560×1440`** **`arcward-amber-hollow-10-48.png`** (**`1,202,704 bytes`**, upper-75% luminance `mean = 205.7`, `std = 14.1`), toast `"Postcard saved · Link copied"`, live canvas stayed healthy with **`0` console errors** and **`0` page errors**.
+  - `@arcward/render` `src/frame/renderer.browser.test.ts` — **1/1 (`6/6 PASS`, `172 ms`)** (golden `28/9216`, seam vs far `0/9216`, CPU `0.014 ms`).
+  - `@arcward/web` `src/postcard/postcard.browser.test.ts` — **1/1 (`6/6 PASS`, `98 ms`)** (incl. `nativeScale: 2` composited `1:1` without doubling to `4×` and post-`#667` dispose/ring-switch guards).
+- Live WebGPU E2E (`apps/web/dist`, `/r/amber-hollow?t=0.45&flags=postcard&telemetry=off`, `1280×720` viewport, `Render at 2× quality` / `2× GPU` checked, visually inspected): downloaded unobstructed **`2560×1440`** **`arcward-amber-hollow-10-48.png`** (**`1,200,384 bytes`**, upper-75% luminance `mean = 205.7`, `std = 14.1`), toast `"Postcard saved · Link copied"`, live canvas stayed healthy with **`0` console errors** and **`0` page errors**.
