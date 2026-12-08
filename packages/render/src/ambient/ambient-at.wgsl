@@ -50,10 +50,14 @@ fn upsampleAmbientPacked(
   let d01 = abs(s01.y - linearDepthM) * invSigma;
   let d11 = abs(s11.y - linearDepthM) * invSigma;
 
-  let w00 = (1.0 - frac.x) * (1.0 - frac.y) * exp(-d00 * d00);
-  let w10 = frac.x * (1.0 - frac.y) * exp(-d10 * d10);
-  let w01 = (1.0 - frac.x) * frac.y * exp(-d01 * d01);
-  let w11 = frac.x * frac.y * exp(-d11 * d11);
+  let fx = frac.x;
+  let ifx = 1.0 - fx;
+  let fy = frac.y;
+  let ify = 1.0 - fy;
+  let w00 = ifx * ify * exp2(-d00 * d00 * 1.44269504);
+  let w10 = fx * ify * exp2(-d10 * d10 * 1.44269504);
+  let w01 = ifx * fy * exp2(-d01 * d01 * 1.44269504);
+  let w11 = fx * fy * exp2(-d11 * d11 * 1.44269504);
 
   sumAo = s00.x * w00 + s10.x * w10 + s01.x * w01 + s11.x * w11;
   sumW = w00 + w10 + w01 + w11;
@@ -98,10 +102,14 @@ fn upsampleAmbientR8(
   let e01 = abs(z01 - linearDepthM) * invSigma;
   let e11 = abs(z11 - linearDepthM) * invSigma;
 
-  let w00 = (1.0 - frac.x) * (1.0 - frac.y) * exp(-e00 * e00);
-  let w10 = frac.x * (1.0 - frac.y) * exp(-e10 * e10);
-  let w01 = (1.0 - frac.x) * frac.y * exp(-e01 * e01);
-  let w11 = frac.x * frac.y * exp(-e11 * e11);
+  let fx = frac.x;
+  let ifx = 1.0 - fx;
+  let fy = frac.y;
+  let ify = 1.0 - fy;
+  let w00 = ifx * ify * exp2(-e00 * e00 * 1.44269504);
+  let w10 = fx * ify * exp2(-e10 * e10 * 1.44269504);
+  let w01 = ifx * fy * exp2(-e01 * e01 * 1.44269504);
+  let w11 = fx * fy * exp2(-e11 * e11 * 1.44269504);
 
   let a00 = textureLoad(ambientTex, c00, 0).r;
   let a10 = textureLoad(ambientTex, c10, 0).r;
