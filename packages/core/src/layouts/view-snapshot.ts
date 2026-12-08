@@ -20,11 +20,30 @@ export const VIEW_OFFSETS = {
   pitch: 100, // f32 radians
   fovRad: 104, // f32 vertical field of view
   mode: 108, // u32, see VIEW_MODE
-  tickTimeMs: 112, // f64 performance.now() when this tick was written
+  tickTimeMs: 112, // f64 epoch ms when this tick was written, see tickTimeMs below
 } as const;
 export const VIEW_SNAPSHOT_BYTES = 128;
 
 export const VIEW_MODE = { walk: 0, fly: 1 } as const;
+
+/** Fixed sim tick rate (21). Render interpolates between ticks. */
+export const SIM_TICK_HZ = 60;
+export const SIM_TICK_MS = 1000 / SIM_TICK_HZ;
+
+/**
+ * Look convention shared by sim and render. Render adds the input it has seen but sim
+ * has not yet folded in (`lookAccum - lookConsumed`) on top of sim's yaw and pitch, so
+ * both sides must use exactly this:
+ *
+ *   yaw   += dx * LOOK_RAD_PER_PX   (pointer right turns toward +u)
+ *   pitch -= dy * LOOK_RAD_PER_PX   (pointer down looks down)
+ *   pitch is clamped to +-LOOK_PITCH_LIMIT_RAD
+ *
+ * A user sensitivity setting, when one exists, scales pixels in `input` before they
+ * reach `lookAccum`, never here.
+ */
+export const LOOK_RAD_PER_PX = 0.0025;
+export const LOOK_PITCH_LIMIT_RAD = Math.PI / 2 - 0.01;
 
 export interface ViewState {
   tick: number;
@@ -43,6 +62,12 @@ export interface ViewState {
   pitch: number;
   fovRad: number;
   mode: number;
+  /**
+   * Epoch milliseconds when sim wrote this tick: `performance.timeOrigin +
+   * performance.now()` in the sim worker (obs `nowEpoch()`). Not bare
+   * `performance.now()`: every worker has its own time origin, so only epoch values
+   * compare across threads.
+   */
   tickTimeMs: number;
 }
 

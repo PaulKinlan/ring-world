@@ -85,11 +85,20 @@ export function fromAbsS(absSM: number, circumferenceM: number, u = 0, h = 0): R
 /** Re-normalises a position whose `s` has run outside [0, 64), wrapping round the ring. */
 export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
   if (pos.s >= 0 && pos.s < TILE_BASE_M) return pos;
-  const carry = Math.floor(pos.s / TILE_BASE_M);
+  let carry = Math.floor(pos.s / TILE_BASE_M);
+  let s = pos.s - carry * TILE_BASE_M;
+  // A tiny negative s (say -1e-15) rounds up to exactly one tile; it is the start of the next one.
+  if (s >= TILE_BASE_M) {
+    s = 0;
+    carry += 1;
+  } else if (s < 0) {
+    // A denormal negative s divides to -0, so no carry was taken; it is the start of this tile.
+    s = 0;
+  }
   const tiles = circumferenceM / TILE_BASE_M;
   return {
     ts0: floorMod(pos.ts0 + carry, tiles),
-    s: pos.s - carry * TILE_BASE_M,
+    s,
     u: pos.u,
     h: pos.h,
   };
