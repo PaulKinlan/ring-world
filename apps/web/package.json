@@ -29,6 +29,7 @@
     "@arcward/worldgen": "workspace:*",
     "@arcward/ui": "workspace:*",
     "@arcward/audio": "workspace:*",
-    "@arcward/light": "workspace:*"
+    "@arcward/light": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }

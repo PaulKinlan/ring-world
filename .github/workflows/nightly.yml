@@ -3,7 +3,7 @@
 name: Nightly
 on:
   schedule:
-    - cron: '17 3 * * *'
+    - cron: "17 3 * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,4 +19,12 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Chromium for browser tests (cached)
+        uses: actions/cache@v4
+        id: pw
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - if: steps.pw.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install chromium
       - run: pnpm check:all

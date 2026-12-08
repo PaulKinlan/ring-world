@@ -22,6 +22,7 @@
     "@arcward/detmath": "workspace:*",
     "@arcward/content": "workspace:*",
     "@arcward/ringspec": "workspace:*",
-    "@arcward/transport": "workspace:*"
+    "@arcward/transport": "workspace:*",
+    "@arcward/testkit": "workspace:*"
   }
 }

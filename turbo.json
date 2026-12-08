@@ -1,5 +1,6 @@
 {
   "$schema": "https://turborepo.com/schema.json",
+  "globalPassThroughEnv": ["ARCWARD_CHROMIUM", "CI", "PLAYWRIGHT_BROWSERS_PATH"],
   "tasks": {
     "transit": {
       "dependsOn": ["^transit"]

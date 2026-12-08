@@ -4,6 +4,8 @@ import { relative, resolve } from 'node:path';
 import { listTs } from './workspace.ts';
 
 export const DETERMINISTIC_PACKAGES = [
+  'packages/core',
+  'packages/detmath',
   'packages/rng',
   'packages/noise',
   'packages/ringspec',

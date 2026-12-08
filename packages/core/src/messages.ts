@@ -1,0 +1,146 @@
+// Every message between threads (plan section 6). Each has `v: 1` and a `type`.
+// Arrays inside TileData and OverviewData travel in the transfer list, not copied.
+import type { RingPos, TileKey } from './coords.ts';
+import type { Quality } from './ids.ts';
+import type { ObsRecord } from './obs.ts';
+import type { RingKey, RingSpec } from './ring-spec.ts';
+import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
+
+export const PROTOCOL_VERSION = 1;
+type M<T extends string, P = object> = { v: 1; type: T } & P;
+
+/** Shared-memory snapshots; null when not cross-origin isolated (then copies come by `snapshot` messages). */
+export interface SnapshotBuffers {
+  input: SharedArrayBuffer | null;
+  view: SharedArrayBuffer | null;
+}
+
+// main -> render
+export type RenderInit = M<
+  'init',
+  {
+    canvas: OffscreenCanvas;
+    quality: Quality;
+    flags: string[];
+    dpr: number;
+    snapshots: SnapshotBuffers;
+    /** One port per worldgen worker, for the job pool. */
+    worldgen: MessagePort[];
+    /** Receives view and input copies from sim and main when snapshots are null. */
+    snapshotPort: MessagePort;
+    obs: MessagePort;
+  }
+>;
+export type MainToRender =
+  | RenderInit
+  | M<'resize', { width: number; height: number; dpr: number }>
+  | M<'setRing', { spec: RingSpec }>
+  | M<'setQuality', { quality: Quality }>
+  /** Input copies, only when snapshots.input is null. */
+  | SnapshotCopy;
+
+// render -> main
+export type RenderToMain =
+  | M<'ready', { adapter: Record<string, string>; features: string[] }>
+  | M<'firstFrame', { ms: number }>
+  | M<'fatal', { reason: string }>;
+
+// main -> sim
+export type SimInit = M<
+  'init',
+  {
+    flags: string[];
+    snapshots: SnapshotBuffers;
+    /** Where sim posts view copies when snapshots are null (the render worker). */
+    snapshotPort: MessagePort;
+    obs: MessagePort;
+  }
+>;
+export type MainToSim =
+  | SimInit
+  /** `look` is [yaw, pitch] in radians everywhere in messages (addresses use degrees). */
+  | M<'setRing', { spec: RingSpec; spawn: RingPos; look: [number, number]; altM?: number }>
+  | M<'setTimeScale', { x: number }>
+  | M<'setTime', { timeS: number }>
+  | M<'teleport', { pos: RingPos; look: [number, number] }>
+  | M<'setMode', { mode: 'walk' | 'fly' }>
+  /** Benchmarks and scripted cameras: sim moves the view along the keyframes, ignoring input. */
+  | M<'followPath', { keyframes: PathKeyframe[] }>
+  /** Input copies, only when snapshots.input is null. */
+  | SnapshotCopy;
+
+/** A point on a scripted camera path. Positions are interpolated with deltaPosS, so paths may cross s = 0. */
+export interface PathKeyframe {
+  /** Seconds of real time from the start of the path. */
+  atS: number;
+  pos: RingPos;
+  look: [number, number];
+}
+
+export interface SurveyResult {
+  kind: 'ground' | 'arch' | 'sky';
+  sector?: string;
+  material?: MaterialId;
+  distanceM?: number;
+}
+
+// sim -> main
+export type SimToMain =
+  | M<'ready'>
+  | M<'view', { pos: RingPos; look: [number, number]; timeS: number; mode: 'walk' | 'fly' }>
+  | M<'survey', SurveyResult>
+  | M<'pathDone'>;
+
+// main -> each worldgen worker, once
+export type MainToGen = M<
+  'init',
+  {
+    /** 0-based; the worker's ThreadId is `gen${index}`. */
+    index: number;
+    flags: string[];
+    /** The other end is in the render worker's job pool. */
+    jobs: MessagePort;
+    obs: MessagePort;
+  }
+>;
+
+// render -> worldgen (through the job pool), and replies
+export type GenRequest =
+  | M<'setRing', { spec: RingSpec }>
+  | M<'genTile', { job: number; ringKey: RingKey; key: TileKey; priority: number }>
+  | M<
+      'genOverview',
+      { job: number; ringKey: RingKey; width: number; height: number; rows: [number, number] }
+    >
+  | M<'cancel', { job: number }>;
+export type GenReply =
+  | M<'tileDone', { job: number; data: TileData }>
+  | M<'overviewDone', { job: number; data: OverviewData }>
+  | M<'jobFailed', { job: number; error: string }>;
+
+// copy fallback for snapshots when shared memory is unavailable
+export type SnapshotCopy = M<'snapshot', { name: 'input' | 'view'; buffer: ArrayBuffer }>;
+
+// every thread -> main hub; the hub adds the context
+export type ObsPortMessage = M<'obs', { records: ObsRecord[] }>;
+
+export type AnyMessage =
+  | MainToRender
+  | RenderToMain
+  | MainToSim
+  | SimToMain
+  | MainToGen
+  | GenRequest
+  | GenReply
+  | SnapshotCopy
+  | ObsPortMessage;
+
+/** True if `x` looks like one of our messages of the current protocol version. */
+export function isMessage(x: unknown): x is AnyMessage {
+  return (
+    typeof x === 'object' &&
+    x !== null &&
+    (x as { v?: unknown }).v === PROTOCOL_VERSION &&
+    typeof (x as { type?: unknown }).type === 'string'
+  );
+}

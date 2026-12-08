@@ -274,6 +274,12 @@ Also in `core`, each in its own file:
 Contract changes after `core-contracts` merges go in their own small PR labelled
 `contract`, one at a time (09).
 
+As built (task `core-contracts`), the code in `packages/core/src/` is the reference; it
+differs from the sketches above in small ways: `Orientation` has no roll; `FrameContext`
+also carries the floating `origin`, `width` and `height`; `OverviewData` carries `rows`;
+`RenderPassFactory` is what each pass file default-exports; `WorkerScope` and a narrow
+`TransferItem` let worker code and the collector type-check without the WebWorker library.
+
 ## 6. Threads and messages in M1
 
 ```
@@ -481,7 +487,7 @@ telemetry.
 | Task running | Turborepo | `turbo run check --affected` on PRs; local cache; remote cache later if CI needs it. |
 | Types | TypeScript, strict | `tsc --noEmit` per package (no project references, so no hand-kept list); `@webgpu/types`. |
 | Format and lint | Biome | One config at the root; formatting is enforced. |
-| Unit tests | Vitest | Node environment for pure packages; browser mode with Playwright Chromium for `transport`, `obs`, `render`. |
+| Unit tests | Vitest | Node for pure packages. Browser tests are `*.browser.test.ts`, run in Chromium through `browserTest()` from `@arcward/testkit`, cross-origin isolated by default (so `SharedArrayBuffer` works) and with WebGPU on. |
 | Dev server | Vite + Cloudflare Vite plugin | Native ESM, workers as module workers, collector Worker in the local runtime. |
 | Deploy | Wrangler | Preview version per PR, production from `main`. |
 | Browser runs | Playwright (Chromium) | Smoke tests, screenshots, benchmarks. WebGPU in headless CI via SwiftShader where it works (checked in `render-core`); otherwise those runs are local and nightly only. |

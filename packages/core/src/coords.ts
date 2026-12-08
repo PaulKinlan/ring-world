@@ -1,0 +1,142 @@
+// Ring coordinates, tiles and the one safe way to subtract positions (plan section 4).
+
+/** Edge of a level-0 tile, metres. */
+export const TILE_BASE_M = 64;
+/** Quads per tile edge at every level. Level 0 samples every metre. */
+export const TILE_QUADS = 64;
+/** Levels 0..12: 64 m to 262,144 m tiles. */
+export const TILE_LEVELS = 13;
+/** The circumference is a whole multiple of this (2^18 m, the largest tile), so every level wraps exactly. */
+export const CIRC_QUANTUM_M = 262144;
+
+/**
+ * A position on the ring. `ts0` is the whole level-0 tile index along the ring, `s` the
+ * offset inside that tile (0 <= s < 64), `u` metres across from the centre line, `h`
+ * metres above the foundation datum (toward the axis). Always float64.
+ */
+export interface RingPos {
+  ts0: number;
+  s: number;
+  u: number;
+  h: number;
+}
+
+/** A terrain tile: level, index along the ring (wraps) and across (does not). */
+export interface TileKey {
+  level: number;
+  ts: number;
+  tu: number;
+}
+
+/** Radians, in the local frame: yaw 0 = spin direction (+s), positive toward +u; pitch up positive. */
+export interface Orientation {
+  yaw: number;
+  pitch: number;
+}
+
+/** Floor modulo: result in [0, n). Exact for the magnitudes used here. */
+export function floorMod(a: number, n: number): number {
+  const r = a % n;
+  return r < 0 ? r + n : r;
+}
+
+/** Tile edge in metres at a level. */
+export function tileEdgeM(level: number): number {
+  return TILE_BASE_M * (1 << level);
+}
+
+/** How many tiles of a level fit round the ring. Throws if the circumference is not quantised. */
+export function tilesAround(level: number, circumferenceM: number): number {
+  const n = circumferenceM / tileEdgeM(level);
+  if (!Number.isInteger(n)) {
+    throw new Error(
+      `circumference ${circumferenceM} m is not a whole number of level ${level} tiles`,
+    );
+  }
+  return n;
+}
+
+/** Wraps a tile index along the ring into [0, tilesAround). */
+export function wrapTs(ts: number, level: number, circumferenceM: number): number {
+  return floorMod(ts, tilesAround(level, circumferenceM));
+}
+
+/** Absolute distance along the ring, metres, in [0, C) when pos is normalised. */
+export function absS(pos: RingPos): number {
+  return pos.ts0 * TILE_BASE_M + pos.s;
+}
+
+/** Wraps an absolute distance along the ring into [0, C). */
+export function wrapAbsS(absSM: number, circumferenceM: number): number {
+  return floorMod(absSM, circumferenceM);
+}
+
+/** Builds a normalised RingPos from an absolute s (wrapped into [0, C)). */
+export function fromAbsS(absSM: number, circumferenceM: number, u = 0, h = 0): RingPos {
+  const x = floorMod(absSM, circumferenceM);
+  const ts0 = Math.floor(x / TILE_BASE_M);
+  return { ts0, s: x - ts0 * TILE_BASE_M, u, h };
+}
+
+/** Re-normalises a position whose `s` has run outside [0, 64), wrapping round the ring. */
+export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
+  if (pos.s >= 0 && pos.s < TILE_BASE_M) return pos;
+  const carry = Math.floor(pos.s / TILE_BASE_M);
+  const tiles = circumferenceM / TILE_BASE_M;
+  return {
+    ts0: floorMod(pos.ts0 + carry, tiles),
+    s: pos.s - carry * TILE_BASE_M,
+    u: pos.u,
+    h: pos.h,
+  };
+}
+
+/**
+ * The shortest signed distance from a to b along the ring, in (-C/2, C/2].
+ * The only way to subtract positions along s (21, precision rule 3).
+ */
+export function deltaS(a: number, b: number, circumferenceM: number): number {
+  let d = (b - a) % circumferenceM;
+  if (d > circumferenceM / 2) d -= circumferenceM;
+  else if (d <= -circumferenceM / 2) d += circumferenceM;
+  return d;
+}
+
+/** deltaS between two RingPos, computed from tile indices first so it stays exact far from 0. */
+export function deltaPosS(a: RingPos, b: RingPos, circumferenceM: number): number {
+  const tiles = circumferenceM / TILE_BASE_M;
+  let dt = (b.ts0 - a.ts0) % tiles;
+  if (dt > tiles / 2) dt -= tiles;
+  else if (dt < -tiles / 2) dt += tiles;
+  return deltaS(0, dt * TILE_BASE_M + (b.s - a.s), circumferenceM);
+}
+
+/** The tile of a level containing a position. */
+export function tileKeyAt(pos: RingPos, level: number, circumferenceM: number): TileKey {
+  const edge = tileEdgeM(level);
+  const ts = Math.floor(absS(pos) / edge);
+  return { level, ts: wrapTs(ts, level, circumferenceM), tu: Math.floor(pos.u / edge) };
+}
+
+/** The parent tile one level up. */
+export function parentKey(k: TileKey): TileKey {
+  return { level: k.level + 1, ts: Math.floor(k.ts / 2), tu: Math.floor(k.tu / 2) };
+}
+
+/** The four children one level down, ordered (ts, tu), (ts+1, tu), (ts, tu+1), (ts+1, tu+1). */
+export function childKeys(k: TileKey): [TileKey, TileKey, TileKey, TileKey] {
+  const level = k.level - 1;
+  const ts = k.ts * 2;
+  const tu = k.tu * 2;
+  return [
+    { level, ts, tu },
+    { level, ts: ts + 1, tu },
+    { level, ts, tu: tu + 1 },
+    { level, ts: ts + 1, tu: tu + 1 },
+  ];
+}
+
+/** Stable string form for maps and caches: `L/ts/tu`. */
+export function tileKeyString(k: TileKey): string {
+  return `${k.level}/${k.ts}/${k.tu}`;
+}
