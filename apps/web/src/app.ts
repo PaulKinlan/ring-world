@@ -20,6 +20,7 @@ import {
 import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { startPlace } from './integration/start-view.ts';
 import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
@@ -270,6 +271,8 @@ export function startApp(opts: AppOptions): App {
       a = withoutPlace(a);
       p = placeFromAddress(spec, a) as Place;
     }
+    // A link without a sector starts at an open view along the ring (#284).
+    if (a.sector === undefined) p = startPlace(spec, p, a.look !== undefined);
     app.spec = spec;
     app.address = a;
     const linkFlags = a.flags.length > 0 ? a.flags : [...parseFlags(search)];
