@@ -1,0 +1,46 @@
+import type { WorldAddress } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { formatAddress, parseAddress } from './address.ts';
+
+// Cases from the review of PR 49.
+function ok(s: string): WorldAddress {
+  const a = parseAddress(s);
+  if ('error' in a) throw new Error(`${s}: ${a.error}`);
+  return a;
+}
+
+describe('review edge cases', () => {
+  it('drops a day length too large to be finite', () => {
+    expect(ok(`/r/x?day=${'9'.repeat(400)}h`).overrides).toEqual({});
+  });
+
+  it('drops numbers too large to print without an exponent', () => {
+    expect(parseAddress(`/r/x/tavu-mirel/${'9'.repeat(30)},0`)).toHaveProperty('error');
+    expect(ok(`/r/x?radius=${'9'.repeat(30)}`).overrides).toEqual({});
+  });
+
+  it('rejects an empty segment inside the path', () => {
+    expect(parseAddress('/r//tavu-mirel')).toEqual({ error: 'empty path segment' });
+    expect(parseAddress('/r/x//tavu-mirel')).toEqual({ error: 'empty path segment' });
+    expect(ok('/r/x/tavu-mirel/').sector).toBe('tavu-mirel');
+  });
+
+  it('drops overrides that round to zero', () => {
+    expect(ok('/r/x?radius=0.0001&width=0.0004&g=0.0001').overrides).toEqual({});
+  });
+
+  it('wraps cyclic values when formatting', () => {
+    const link = formatAddress({
+      ring: 'x',
+      t: 0.9999,
+      look: [359.99, 0],
+      overrides: {},
+      flags: [],
+    });
+    expect(link).toBe('/r/x?t=0&look=0,0');
+    expect(formatAddress(ok(link))).toBe(link);
+    expect(formatAddress({ ring: 'x', look: [-90, 0], overrides: {}, flags: [] })).toBe(
+      '/r/x?look=270,0',
+    );
+  });
+});

@@ -14,7 +14,8 @@ export function normaliseRingName(input: string): string {
       .normalize('NFC')
       .toLowerCase()
       .replace(/[\s_-]+/gu, '-')
-      .replace(/[^\p{L}\p{N}-]/gu, '')
+      // Marks still here belong to other scripts and change the letter (कि is not क): keep them.
+      .replace(/[^\p{L}\p{M}\p{N}-]/gu, '')
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '')
   );

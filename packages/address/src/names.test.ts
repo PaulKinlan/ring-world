@@ -15,6 +15,8 @@ describe('normaliseRingName', () => {
     ['Éclair Ñandú', 'eclair-nandu'],
     ['東京 リング', '東京-リング'],
     ['!!!', ''],
+    ['कि', 'कि'],
+    ['क', 'क'],
   ])('%s -> %s', (input, out) => {
     expect(normaliseRingName(input)).toBe(out);
   });
