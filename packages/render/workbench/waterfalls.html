@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-waterfalls workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.72);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+        backdrop-filter: blur(8px);
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 600px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.78);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.88);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Synthetic waterfall preset">
+        <option value="cascade-10m">10 m Cascade</option>
+        <option value="cataract-300m">300 m Cataract</option>
+        <option value="rim-cascade-5km">5 km Rim Cascade</option>
+      </select>
+      <select id="sel-view" title="Camera angle">
+        <option value="base">Base view</option>
+        <option value="mid-2km">Mid distance (2 km)</option>
+        <option value="rim-200km">Rim cascade (200 km)</option>
+        <option value="rim-close">Rim cascade close</option>
+      </select>
+      <select id="sel-time" title="Time of day">
+        <option value="0.42">Morning</option>
+        <option value="0.46">Forenoon</option>
+        <option value="0.50">Noon</option>
+        <option value="0.26">Dusk edge</option>
+      </select>
+      <button id="btn-tier" type="button">Tier: laptop</button>
+      <button id="btn-dry" type="button">Cascade: flowing</button>
+      <button id="btn-play" type="button">Animating</button>
+    </div>
+    <script type="module" src="../src/waterfalls/workbench.ts"></script>
+  </body>
+</html>

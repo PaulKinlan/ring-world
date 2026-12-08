@@ -1,6 +1,7 @@
 // ?flags=worldgen-notable-features: draws debug posts and score labels over notable
 // features near the player so walking-scale density can be inspected on a live run.
 import { deltaPosS, type Feature } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -24,10 +25,15 @@ export function clampFeatureLabelPos(
   cssW: number,
   cssH: number,
 ): readonly [number, number] {
-  const maxX = Math.max(LABEL_MARGIN_X, Math.floor(cssW - boxW - LABEL_MARGIN_X));
-  const maxY = Math.max(LABEL_MIN_Y, Math.floor(cssH - LABEL_MIN_Y));
-  const lx = Math.min(Math.max(Math.round(anchorX - boxW * 0.5), LABEL_MARGIN_X), maxX);
-  const ly = Math.min(Math.max(Math.round(anchorY - 14), LABEL_MIN_Y), maxY);
+  const safeAx = Number.isFinite(anchorX) ? anchorX : 0;
+  const safeAy = Number.isFinite(anchorY) ? anchorY : 0;
+  const safeBoxW = Number.isFinite(boxW) && boxW > 0 ? boxW : 0;
+  const safeCssW = Number.isFinite(cssW) && cssW > 0 ? cssW : 0;
+  const safeCssH = Number.isFinite(cssH) && cssH > 0 ? cssH : 0;
+  const maxX = Math.max(LABEL_MARGIN_X, Math.floor(safeCssW - safeBoxW - LABEL_MARGIN_X));
+  const maxY = Math.max(LABEL_MIN_Y, Math.floor(safeCssH - LABEL_MIN_Y));
+  const lx = Math.min(Math.max(Math.round(safeAx - safeBoxW * 0.5), LABEL_MARGIN_X), maxX);
+  const ly = Math.min(Math.max(Math.round(safeAy - 14), LABEL_MIN_Y), maxY);
   return [lx, ly];
 }
 
@@ -37,10 +43,13 @@ export function computeBadgeRect(
   cssW: number,
   cssH: number,
 ): readonly [number, number, number, number] {
-  const maxX = Math.max(LABEL_MARGIN_X, Math.floor(cssW - badgeW - LABEL_MARGIN_X));
-  const bx = Math.min(Math.max(Math.round((cssW - badgeW) * 0.5), LABEL_MARGIN_X), maxX);
-  const by = Math.max(LABEL_MARGIN_X, Math.floor(cssH - BADGE_HEIGHT - BADGE_MARGIN_BOTTOM));
-  return [bx, by, badgeW, BADGE_HEIGHT];
+  const safeBadgeW = Number.isFinite(badgeW) && badgeW > 0 ? badgeW : 0;
+  const safeCssW = Number.isFinite(cssW) && cssW > 0 ? cssW : 0;
+  const safeCssH = Number.isFinite(cssH) && cssH > 0 ? cssH : 0;
+  const maxX = Math.max(LABEL_MARGIN_X, Math.floor(safeCssW - safeBadgeW - LABEL_MARGIN_X));
+  const bx = Math.min(Math.max(Math.round((safeCssW - safeBadgeW) * 0.5), LABEL_MARGIN_X), maxX);
+  const by = Math.max(LABEL_MARGIN_X, Math.floor(safeCssH - BADGE_HEIGHT - BADGE_MARGIN_BOTTOM));
+  return [bx, by, safeBadgeW, BADGE_HEIGHT];
 }
 
 const KIND_COLORS: Readonly<Record<string, string>> = {
@@ -63,6 +72,8 @@ const flag: FeatureFlag = {
     hostCanvas = opts.canvas;
   },
   apply(app) {
+    const preferredCanvas = hostCanvas;
+    hostCanvas = undefined;
     const spec = app.spec;
     if (!spec) return;
 
@@ -74,7 +85,7 @@ const flag: FeatureFlag = {
     overlay.style.cssText = `position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:${OVERLAY_Z_INDEX};`;
     overlay.dataset.flag = 'worldgen-notable-features';
 
-    const parent = hostCanvas?.parentElement ?? document.body;
+    const parent = preferredCanvas?.parentElement ?? document.body;
     parent.append(overlay);
     const ctx2d = overlay.getContext('2d');
 
@@ -85,6 +96,7 @@ const flag: FeatureFlag = {
         }
       | undefined;
     unsubSim = app.sim?.on('view', (m) => {
+      if (stopped) return;
       latestMsgPose = { pos: m.pos, look: m.look };
     });
 
@@ -98,11 +110,15 @@ const flag: FeatureFlag = {
         ) => Feature[])
       | undefined;
 
-    void import('@arcward/worldgen').then((wg) => {
-      if (stopped) return;
-      worldCtx = wg.ringContext(spec);
-      queryNear = wg.featuresNear;
-    });
+    void import('@arcward/worldgen')
+      .then((wg) => {
+        if (stopped) return;
+        worldCtx = wg.ringContext(spec);
+        queryNear = wg.featuresNear;
+      })
+      .catch((err: unknown) => {
+        obs.error(err, { kind: 'flag.apply', flag: 'worldgen-notable-features' });
+      });
 
     let lastQueryPos: { ts0: number; s: number; u: number; h: number } | undefined;
     let cachedFeatures: Feature[] = [];
@@ -132,7 +148,7 @@ const flag: FeatureFlag = {
       const uz = cp;
 
       const fwd = vx * fx + vy * fy + vz * fz;
-      if (fwd <= 0.25) return null;
+      if (!Number.isFinite(fwd) || fwd <= 0.25) return null;
       const right = vx * rx + vy * ry;
       const up = vx * ux + vy * uy + vz * uz;
 
@@ -140,7 +156,16 @@ const flag: FeatureFlag = {
       const aspect = Math.max(0.25, width / Math.max(1, height));
       const ndcX = (right * (f / aspect)) / fwd;
       const ndcY = (up * f) / fwd;
-      if (ndcX < -1.2 || ndcX > 1.2 || ndcY < -1.2 || ndcY > 1.2) return null;
+      if (
+        !Number.isFinite(ndcX) ||
+        !Number.isFinite(ndcY) ||
+        ndcX < -1.2 ||
+        ndcX > 1.2 ||
+        ndcY < -1.2 ||
+        ndcY > 1.2
+      ) {
+        return null;
+      }
 
       return [(ndcX * 0.5 + 0.5) * width, (0.5 - ndcY * 0.5) * height, fwd];
     };
@@ -148,9 +173,19 @@ const flag: FeatureFlag = {
     const draw = () => {
       if (stopped) return;
       rafId = requestAnimationFrame(draw);
-      if (!ctx2d || !worldCtx || !queryNear) return;
+      if (
+        !ctx2d ||
+        !worldCtx ||
+        !queryNear ||
+        !(spec.radiusM > 0) ||
+        !Number.isFinite(spec.radiusM) ||
+        !(spec.circumferenceM > 0) ||
+        !Number.isFinite(spec.circumferenceM)
+      ) {
+        return;
+      }
 
-      const rect = (hostCanvas ?? overlay).getBoundingClientRect();
+      const rect = (preferredCanvas ?? overlay).getBoundingClientRect();
       const dpr = Math.min(2, globalThis.devicePixelRatio || 1);
       const cssW = Math.max(1, Math.round(rect.width));
       const cssH = Math.max(1, Math.round(rect.height));
@@ -169,7 +204,17 @@ const flag: FeatureFlag = {
       ctx2d.clearRect(0, 0, cssW, cssH);
 
       const pose = app.readLiveView() ?? latestMsgPose;
-      if (!pose) return;
+      if (
+        !pose ||
+        !Number.isFinite(pose.pos.ts0) ||
+        !Number.isFinite(pose.pos.s) ||
+        !Number.isFinite(pose.pos.u) ||
+        !Number.isFinite(pose.pos.h) ||
+        !Number.isFinite(pose.look[0]) ||
+        !Number.isFinite(pose.look[1])
+      ) {
+        return;
+      }
 
       const movedEnough =
         lastQueryPos === undefined ||
@@ -179,7 +224,7 @@ const flag: FeatureFlag = {
         ) >= REFRESH_MOVE_M;
       if (movedEnough) {
         cachedFeatures = queryNear(worldCtx, pose.pos, SEARCH_RADIUS_M);
-        lastQueryPos = pose.pos;
+        lastQueryPos = { ts0: pose.pos.ts0, s: pose.pos.s, u: pose.pos.u, h: pose.pos.h };
       }
 
       const [yaw, pitch] = pose.look;

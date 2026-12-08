@@ -38,18 +38,19 @@ const flag: FeatureFlag = {
     };
     const ac = new AbortController();
     let userActed = false;
-    const onUserInput = () => {
-      userActed = true;
-      ac.abort();
-      disposePool();
-    };
     const win = typeof window !== 'undefined' ? window : null;
-    win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
-    win?.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
     const removeInputListeners = () => {
       win?.removeEventListener('keydown', onUserInput);
       win?.removeEventListener('pointerdown', onUserInput);
     };
+    const onUserInput = () => {
+      userActed = true;
+      removeInputListeners();
+      ac.abort();
+      disposePool();
+    };
+    win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
+    win?.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
 
     void import('../integration/start-view.ts')
       .then(({ createSectorFeatureWorkerPool, findSectorLandingPlace }) => {
