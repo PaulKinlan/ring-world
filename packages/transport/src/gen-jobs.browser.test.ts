@@ -90,4 +90,38 @@ describe('worldgen jobs over the job pool', () => {
     pool.close();
     stop();
   });
+
+  it('sends a ring change to every worker, not just the one that takes the next job', async () => {
+    const seen: number[] = [];
+    const ports: MessagePort[] = [];
+    const stops: (() => void)[] = [];
+    for (let w = 0; w < 3; w++) {
+      const { port1, port2 } = new MessageChannel();
+      ports.push(port1);
+      stops.push(
+        serveJobs<GenJob, GenResult>(
+          port2,
+          () => {
+            throw new Error('no jobs in this test');
+          },
+          {
+            onMessage(msg) {
+              if (isMessage(msg) && msg.type === 'setRing') seen.push(w);
+            },
+          },
+        ),
+      );
+    }
+    const pool = new JobPool<GenJob, GenResult>(ports, { maxInFlightPerWorker: 2 });
+    const broadcast: GenBroadcast = {
+      v: 1,
+      type: 'setRing',
+      spec: {} as unknown as GenBroadcast['spec'],
+    };
+    pool.broadcast(broadcast);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen.sort()).toEqual([0, 1, 2]);
+    pool.close();
+    for (const stop of stops) stop();
+  });
 });
