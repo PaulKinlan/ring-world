@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FRAME_BUDGET_MS } from './budgets.ts';
 import {
   classifyMetric,
+  FRAME_INTERVAL_METRIC,
   frameMetric,
   gpuPassMetric,
   memMetric,
@@ -91,5 +92,18 @@ describe('shared metric names', () => {
     expect(classifyMetric('hist', 'tiles.queued', 'render')).toBeNull();
     expect(classifyMetric('count', 'gpu.sky', 'render')).toBeNull();
     expect(classifyMetric('count', 'input.events', 'main')).toBeNull();
+  });
+
+  it('holds the frame interval against the whole frame, not the render CPU budget', () => {
+    expect(FRAME_INTERVAL_METRIC).toBe('render.interval');
+    expect(classifyMetric('hist', FRAME_INTERVAL_METRIC, 'render')).toEqual({
+      group: 'thread',
+      budget: 'total',
+    });
+    // Only the render thread presents frames.
+    expect(classifyMetric('hist', FRAME_INTERVAL_METRIC, 'main')).toBeNull();
+    expect(classifyMetric('count', FRAME_INTERVAL_METRIC, 'render')).toBeNull();
+    // The name is taken, so no render phase may use it.
+    expect(() => renderPhaseMetric('interval')).toThrow(RangeError);
   });
 });
