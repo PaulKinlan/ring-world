@@ -37,7 +37,7 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   const onKeyDown = (e: KeyboardEvent) => {
     if (!overlay || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
     if (isEditableTarget(e.target)) return;
-    if (e.code === 'KeyK') {
+    if (e.code === 'KeyV') {
       e.preventDefault();
       overlay.toggle();
     }

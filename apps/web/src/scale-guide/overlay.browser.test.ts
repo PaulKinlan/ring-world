@@ -32,8 +32,24 @@ describe('Scale Comparator overlay (?flags=scale-guide, #167)', () => {
     const earthCircle = handle.svg.querySelector<SVGCircleElement>(
       'g[data-scale-ref="moon-earth"] circle:nth-of-type(2)',
     );
+    const refCard = handle.svg.querySelector<SVGRectElement>('g[data-scale-ref="moon-earth"] rect');
     expect(Number(moonCircle?.getAttribute('r'))).toBeGreaterThan(2);
     expect(Number(earthCircle?.getAttribute('r'))).toBeGreaterThanOrEqual(2);
+    const cardX = Number(refCard?.getAttribute('x'));
+    const cardY = Number(refCard?.getAttribute('y'));
+    const cardW = Number(refCard?.getAttribute('width'));
+    const cardH = Number(refCard?.getAttribute('height'));
+    expect(cardX).toBeGreaterThan(700);
+    for (const g of visibleTicks) {
+      const pill = g.querySelector('rect');
+      const px = Number(pill?.getAttribute('x'));
+      const py = Number(pill?.getAttribute('y'));
+      const pw = Number(pill?.getAttribute('width'));
+      const ph = Number(pill?.getAttribute('height'));
+      const overlaps =
+        px < cardX + cardW && px + pw > cardX && py < cardY + cardH && py + ph > cardY;
+      expect(overlaps).toBe(false);
+    }
 
     // Button click meets WCAG 2.5.8 target size (>= 24x24) and toggles overlay off/on.
     const rect = handle.toggleButton.getBoundingClientRect();

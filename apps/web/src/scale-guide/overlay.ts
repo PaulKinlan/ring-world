@@ -229,7 +229,7 @@ export function createScaleGuideOverlay(
   const earthLabel =
     summary.zenithEarthAngularRad >= 0.0002
       ? `Earth at zenith (${formatAngleDeg(summary.zenithEarthAngularRad)})`
-      : `Earth at zenith (${formatAngleDeg(summary.zenithEarthAngularRad)}, ${formatScaleCount(summary.circumferenceEarths)} around)`;
+      : `Earth at zenith (${formatAngleDeg(summary.zenithEarthAngularRad)} · ${formatScaleCount(summary.circumferenceEarths)}×)`;
   earthText.textContent = earthLabel;
 
   refGroup.append(refBg, moonCircle, moonText, earthCircle, earthText);
@@ -248,8 +248,8 @@ export function createScaleGuideOverlay(
   toggleButton.className = 'aw-scale-guide-btn';
   toggleButton.dataset.action = 'toggle-scale-guide';
   toggleButton.setAttribute('aria-pressed', 'true');
-  toggleButton.setAttribute('aria-label', 'Toggle scale comparator overlay (K)');
-  toggleButton.textContent = 'Scale (K)';
+  toggleButton.setAttribute('aria-label', 'Toggle scale comparator overlay (V)');
+  toggleButton.textContent = 'Scale (V)';
 
   summaryBar.append(summarySpan, toggleButton);
 
@@ -298,20 +298,28 @@ export function createScaleGuideOverlay(
 
     svg.setAttribute('viewBox', `0 0 ${widthPx} ${heightPx}`);
 
-    // Update true-angular Moon (0.5 deg) & Earth-at-zenith reference card in lower-centre/upper-mid clear band.
+    // Place true-angular Moon (0.5 deg) & Earth-at-zenith card in clear bottom-right band
+    // above Privacy, keeping the central arch & calipers completely unobstructed.
     const moonR = Math.max(
       2.5,
-      Math.min(44, angularRadiusToPx(0.5 * MOON_ANGULAR_DIAMETER_RAD, fov, heightPx)),
+      Math.min(36, angularRadiusToPx(0.5 * MOON_ANGULAR_DIAMETER_RAD, fov, heightPx)),
     );
     const earthRawR = angularRadiusToPx(0.5 * summary.zenithEarthAngularRad, fov, heightPx);
-    const earthR = Math.max(2, Math.min(44, earthRawR));
+    const earthR = Math.max(2, Math.min(36, earthRawR));
     const maxR = Math.max(moonR, earthR, 10);
-    const cardW = Math.min(widthPx - 24, Math.max(230, maxR * 2 + 195));
-    const row1Y = 16 + maxR;
+    const longestTextLen = Math.max(
+      (moonText.textContent ?? '').length,
+      (earthText.textContent ?? '').length,
+    );
+    const cardW = Math.min(
+      widthPx - 24,
+      Math.max(240, Math.ceil(longestTextLen * 6.4) + maxR * 2 + 38),
+    );
+    const row1Y = 14 + maxR;
     const row2Y = row1Y + maxR * 2 + 10;
     const cardH = row2Y + maxR + 12;
-    const cardX = Math.max(12, Math.round((widthPx - cardW) * 0.5));
-    const cardY = Math.max(54, Math.round(heightPx - cardH - 18));
+    const cardX = Math.max(12, Math.round(widthPx - cardW - 14));
+    const cardY = Math.max(88, Math.round(heightPx - cardH - 54));
 
     refBg.setAttribute('x', String(cardX));
     refBg.setAttribute('y', String(cardY));
@@ -398,6 +406,15 @@ export function createScaleGuideOverlay(
       let pillY = Math.max(88, Math.min(heightPx - 32, pCenter.y - 10));
       if (Math.abs(pillY - lastPillY) < 22) {
         pillY = Math.max(88, Math.min(heightPx - 32, lastPillY + 22));
+      }
+      // If pill box overlaps the Moon/Earth reference card, flip to left side of the arch caliper.
+      if (
+        pillX < cardX + cardW + 8 &&
+        pillX + pillW > cardX - 8 &&
+        pillY < cardY + cardH + 6 &&
+        pillY + 20 > cardY - 6
+      ) {
+        pillX = Math.max(12, Math.min(x1, x2) - 16 - pillW);
       }
       lastPillY = pillY;
 
