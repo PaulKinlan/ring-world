@@ -274,4 +274,59 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
     ports.length = 0;
     expect(() => writer.publish()).not.toThrow();
   });
+
+  it('guards Channel.send and JobPool.broadcast after close(), clears Channel handlers, and rejects frozen request asynchronously (#885)', async () => {
+    const chPort = makeFakePort();
+    const ch = new Channel<{ v: 1; type: 'ping'; rid?: number }, { v: 1; type: 'ping' }>(chPort);
+
+    // 1. Frozen request message rejects asynchronously with TypeError and leaves pending === 0.
+    const frozen = Object.freeze({ v: 1 as const, type: 'ping' as const });
+    const reqPromise = ch.request(frozen, undefined, { timeoutMs: 5_000 });
+    expect(reqPromise).toBeInstanceOf(Promise);
+    await expect(reqPromise).rejects.toBeInstanceOf(TypeError);
+    expect(ch.pending).toBe(0);
+    expect(chPort.sent).toEqual([]);
+
+    // 2. Channel.send() is a no-op after close(), and close() clears retained handlers.
+    const seen: unknown[] = [];
+    const stickyListeners: Array<(ev: MessageEvent) => void> = [];
+    const stickyPort: PortLike = {
+      postMessage(message: unknown) {
+        chPort.postMessage(message);
+      },
+      addEventListener(_type: 'message', listener: (ev: MessageEvent) => void) {
+        stickyListeners.push(listener);
+      },
+      removeEventListener() {
+        // Intentionally retain listener to verify Channel.close() clears #handlers itself.
+      },
+    };
+    const stickyCh = new Channel<{ v: 1; type: 'ping' }, { v: 1; type: 'ping' }>(stickyPort);
+    const unsub = stickyCh.on('ping', (m) => seen.push(m));
+    stickyCh.close();
+    stickyCh.send({ v: 1, type: 'ping' });
+    expect(chPort.sent).toEqual([]);
+    for (const fn of stickyListeners) fn({ data: { v: 1, type: 'ping' } } as MessageEvent);
+    expect(seen).toEqual([]);
+    // Unsubscribing after close is idempotent; subscribing after close does not retain handlers.
+    expect(() => unsub()).not.toThrow();
+    const unsubAfter = stickyCh.on('ping', (m) => seen.push(m));
+    for (const fn of stickyListeners) fn({ data: { v: 1, type: 'ping' } } as MessageEvent);
+    expect(() => unsubAfter()).not.toThrow();
+    expect(seen).toEqual([]);
+    ch.close();
+
+    // 3. JobPool.broadcast() is a no-op after close().
+    const p1 = makeFakePort();
+    const p2 = makeFakePort();
+    const pool = new JobPool<{ id: number }, number>([p1, p2], { maxInFlightPerWorker: 1 });
+    pool.broadcast({ v: 1, type: 'setRing' });
+    expect(p1.sent).toHaveLength(1);
+    expect(p2.sent).toHaveLength(1);
+
+    pool.close();
+    pool.broadcast({ v: 1, type: 'setRing' });
+    expect(p1.sent).toHaveLength(1);
+    expect(p2.sent).toHaveLength(1);
+  });
 });
