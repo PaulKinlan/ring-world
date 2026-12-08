@@ -26,7 +26,14 @@ import { defaultBindings, type InputHandle, type InputOptions, startInput } from
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
-import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
+import {
+  type BackingResolution,
+  backingCanvasSize,
+  effectiveDpr,
+  nextQualityUrlParam,
+  resolveQuality,
+  scaledCanvasSize,
+} from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
@@ -128,6 +135,8 @@ export interface App {
   readonly flags: readonly string[];
   /** Active render quality tier (`'low'` or `'high'`). */
   readonly quality: Quality;
+  /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
+  readonly backingSize: BackingResolution;
   /** True when snapshots are shared memory, false when they are copied over ports. */
   readonly shared: boolean;
   readonly render: Channel<RenderToMain, MainToRender> | undefined;
@@ -138,6 +147,8 @@ export interface App {
   readonly firstFrame: Promise<number>;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
   setQuality(quality: Quality): void;
+  /** Subscribes to quality tier and backing-resolution updates (#300). Returns its remover. */
+  onQualityChange(listener: (info: BackingResolution) => void): () => void;
   /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
   adjustSpeed(notches: number): void;
   /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
@@ -236,6 +247,37 @@ export function startApp(opts: AppOptions): App {
   let exitInputPointerLock: (() => void) | undefined;
   let viewReader: SnapshotViews | undefined;
   const viewScratch = emptyViewState();
+  const qualityListeners = new Set<(info: BackingResolution) => void>();
+  stops.push(() => qualityListeners.clear());
+
+  const initialRect =
+    typeof opts.canvas.getBoundingClientRect === 'function'
+      ? opts.canvas.getBoundingClientRect()
+      : { width: 0, height: 0 };
+  const initialScaled = scaledCanvasSize(
+    initialRect.width,
+    initialRect.height,
+    readDpr(),
+    initialQuality.quality,
+  );
+  let backingSize: BackingResolution = backingCanvasSize(
+    initialScaled.width,
+    initialScaled.height,
+    initialScaled.dpr,
+    initialQuality.quality,
+  );
+  const updateBackingSize = (next: BackingResolution): void => {
+    if (
+      backingSize.quality === next.quality &&
+      backingSize.width === next.width &&
+      backingSize.height === next.height &&
+      backingSize.dpr === next.dpr
+    ) {
+      return;
+    }
+    backingSize = next;
+    for (const listener of qualityListeners) listener(next);
+  };
 
   const app = {
     hub,
@@ -244,6 +286,9 @@ export function startApp(opts: AppOptions): App {
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
+    get backingSize(): BackingResolution {
+      return backingSize;
+    },
     shared: false,
     render: undefined as Channel<RenderToMain, MainToRender> | undefined,
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
@@ -253,13 +298,28 @@ export function startApp(opts: AppOptions): App {
     setQuality(quality: Quality) {
       if (stopped || quality === app.quality) return;
       app.quality = quality;
-      keptQuality = quality;
+      keptQuality = nextQualityUrlParam(quality, initialQuality.urlParam, initialQuality.quality);
       hub.setContext({ quality });
       app.render?.send({ v: 1, type: 'setQuality', quality });
       if (app.address.ring !== '') {
         hist.replaceState(hist.state, '', link(app.address));
       }
       emitSize?.();
+      if (backingSize.quality !== quality) {
+        updateBackingSize({
+          quality,
+          width: backingSize.width,
+          height: backingSize.height,
+          dpr: effectiveDpr(readDpr(), quality),
+        });
+      }
+    },
+    onQualityChange(listener: (info: BackingResolution) => void): () => void {
+      if (stopped) return () => {};
+      qualityListeners.add(listener);
+      return () => {
+        qualityListeners.delete(listener);
+      };
     },
     adjustSpeed(notches: number) {
       if (!stopped) adjustInputSpeed?.(notches);
@@ -501,6 +561,7 @@ export function startApp(opts: AppOptions): App {
       opts.dpr === undefined,
       () => app.quality,
       (width, height, dpr) => {
+        updateBackingSize(backingCanvasSize(width, height, dpr, app.quality));
         render.send({ v: 1, type: 'resize', width, height, dpr });
       },
     );

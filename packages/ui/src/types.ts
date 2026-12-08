@@ -2,6 +2,7 @@ import type {
   AtlasEntry,
   AtlasSnapshot,
   ObsRecord,
+  Quality,
   RingClass,
   RingPos,
   SurveyResult,
@@ -154,6 +155,20 @@ export interface UiApi {
   readViewSnapshot?(out: ViewState): boolean;
   /** Optional exact hit position override for marking the active survey result. */
   getSurveyHitPos?(survey: SurveyResult): RingPos | null;
+  /** Reads the active offscreen render quality tier and backing resolution (#300). */
+  getQualityInfo?(): UiQualityInfo;
+  /** Subscribes to runtime quality tier and backing-resolution updates (#300). */
+  subscribeQuality?(listener: (info: UiQualityInfo) => void): () => void;
+  /** Switches the active render quality tier (`'low'` or `'high'`) without reloading (#300). */
+  setQuality?(quality: Quality): void;
+}
+
+/** Active offscreen render quality tier and backing pixel dimensions for `perf-hud` (#300). */
+export interface UiQualityInfo {
+  readonly quality: Quality;
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
 }
 
 /** Buttons the on-screen touch controls press (the same names as `@arcward/input`'s). */

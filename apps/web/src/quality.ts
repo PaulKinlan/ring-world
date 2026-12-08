@@ -111,3 +111,53 @@ export function startQuality(
   if (env.coarsePointer) return { quality: 'low', reason: 'coarse-pointer' };
   return { quality: 'high', reason: 'default' };
 }
+
+/** Fallback maximum texture edge matching `Renderer.resize` before adapter limits load. */
+export const DEFAULT_MAX_BACKING_DIM = 8192;
+
+/** Active offscreen WebGPU backing dimensions alongside the quality tier that produced them (#300). */
+export interface BackingResolution {
+  readonly quality: Quality;
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+}
+
+/**
+ * Converts a `scaledCanvasSize` result into integer backing framebuffer pixels matching
+ * `Renderer.resize` (`Math.max(1, Math.min(maxDim, Math.round(dim * dpr)))`). Returns
+ * `0 × 0` when CSS dimensions are non-positive or non-finite.
+ */
+export function backingCanvasSize(
+  width: number,
+  height: number,
+  dpr: number,
+  quality: Quality,
+  maxDim: number = DEFAULT_MAX_BACKING_DIM,
+): BackingResolution {
+  const safeDpr = normaliseDpr(dpr);
+  const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 1;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { quality, width: 0, height: 0, dpr: safeDpr };
+  }
+  return {
+    quality,
+    width: Math.max(1, Math.min(safeMax, Math.round(width * safeDpr))),
+    height: Math.max(1, Math.min(safeMax, Math.round(height * safeDpr))),
+    dpr: safeDpr,
+  };
+}
+
+/**
+ * Computes the `?q=` URL parameter to persist after a runtime quality change (#300).
+ * Keeps `?q=` explicit whenever the page loaded with one; otherwise emits `?q=` only while
+ * departing from the initial default quality so clean default URLs remain uncluttered.
+ */
+export function nextQualityUrlParam(
+  next: Quality,
+  initialUrlParam: Quality | undefined,
+  defaultQuality: Quality = 'high',
+): Quality | undefined {
+  if (initialUrlParam !== undefined) return next;
+  return next === defaultQuality ? undefined : next;
+}

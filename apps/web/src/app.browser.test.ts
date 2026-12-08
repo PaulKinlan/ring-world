@@ -268,13 +268,25 @@ describe('startApp', () => {
     expect(renderInit?.msg.quality).toBe('high');
     expect(renderInit?.msg.dpr).toBe(2);
 
-    // Switching from default (no ?q= in URL) still records ?q=low in the URL.
+    // Switching from default (no ?q= in URL) still records ?q=low in the URL and notifies listeners (#300).
+    const seen: { quality: string; width: number; height: number; dpr: number }[] = [];
+    const unsub = a.onQualityChange((info) => seen.push(info));
     a.setQuality('low');
     expect(a.quality).toBe('low');
+    expect(a.backingSize.quality).toBe('low');
+    expect(a.backingSize.dpr).toBe(1.5);
+    expect(seen.at(-1)?.quality).toBe('low');
     expect(e.urls.at(-1)).toBe('/r/amber-hollow?q=low');
     const lowResize = [...e.sent]
       .reverse()
       .find((s) => s.kind === 'render' && s.msg.type === 'resize');
     expect(lowResize?.msg.dpr).toBe(1.5);
+
+    // Switching back to the initial default tier keeps clean URLs free of redundant ?q=high (#300).
+    a.setQuality('high');
+    expect(a.quality).toBe('high');
+    expect(a.backingSize.dpr).toBe(2);
+    expect(e.urls.at(-1)).toBe('/r/amber-hollow');
+    unsub();
   });
 });

@@ -10,6 +10,7 @@ export type {
   UiApi,
   UiHandle,
   UiPreset,
+  UiQualityInfo,
   UiRing,
   UiState,
   UiTouchStick,
