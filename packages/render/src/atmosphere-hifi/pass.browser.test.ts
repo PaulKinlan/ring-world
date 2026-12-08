@@ -783,4 +783,62 @@ describe('AtmosphereHifi (WebGPU)', () => {
       renderer.destroy();
     }
   }, 60_000);
+
+  it('renders bright daytime blue upper sky (not black outer hull) when camera dips below datum in a basin (#793)', async () => {
+    if (!(await hasWebGpu())) return;
+    const orbital = skyPresetById('orbital').spec;
+    const prepare = createAtmosphereHifiPass();
+    const hifiSky = new HifiSkyPass(prepare);
+    const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], orbital, 'high');
+    const dayTimeS = timeForDayFraction(orbital, 0, 0.45);
+
+    const renderAtH = async (h: number) => {
+      view.set(
+        {
+          ts0: 2,
+          s: 12,
+          u: -48,
+          h,
+          yaw: 2.85,
+          pitch: 0.24,
+          fovRad: (60 * Math.PI) / 180,
+          timeS: dayTimeS,
+        },
+        true,
+      );
+      return (await captureFrame(renderer)).rgba;
+    };
+
+    const above = await renderAtH(22);
+    const dipping = await renderAtH(-0.1);
+    const basin = await renderAtH(-203.4);
+    expect(errors).toEqual([]);
+
+    const topMean = (rgba: Uint8Array): [number, number, number] => {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let y = 4; y < 24; y++) {
+        for (let x = 16; x < W - 16; x++) {
+          const i = (y * W + x) * 4;
+          r += rgba[i] ?? 0;
+          g += rgba[i + 1] ?? 0;
+          b += rgba[i + 2] ?? 0;
+          n++;
+        }
+      }
+      return [r / n, g / n, b / n];
+    };
+
+    const mAbove = topMean(above);
+    const mDip = topMean(dipping);
+    const mBasin = topMean(basin);
+    // Daytime upper sky must stay blue and bright (not dark exterior outer hull ~20/255).
+    expect(mDip[2]).toBeGreaterThan(100);
+    expect(mDip[2]).toBeGreaterThan(mDip[0]);
+    expect(Math.abs(mDip[2] - mAbove[2])).toBeLessThan(12);
+    expect(mBasin[2]).toBeGreaterThan(100);
+    expect(Math.abs(mBasin[2] - mAbove[2])).toBeLessThan(12);
+  }, 60_000);
 });
