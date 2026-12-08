@@ -1,0 +1,21 @@
+{
+  "name": "@arcward/address",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "World URLs: parse, format, normalise ring names, encode sectors as pronounceable words.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 2
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*"
+  }
+}

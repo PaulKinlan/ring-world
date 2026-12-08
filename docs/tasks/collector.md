@@ -45,7 +45,8 @@ runs locally (D1 as local SQLite) and on Cloudflare.
   the first blob (`blobs`: kind, name, thread, build, gpu class, ring class). `hist`
   doubles: p50, p95, p99, max, count. `count` doubles: value. Errors, events, reports and
   sampled spans go to D1.
-- Telemetry opt-out (plan section 10): with cookie `arcward_telemetry=off`, omit
+- Telemetry opt-out (plan section 10; decision P3 in `docs/design/32`): with cookie
+  `arcward_telemetry=off`, or a `Sec-GPC: 1` request header, omit
   `Reporting-Endpoints`, `Document-Policy` and every `report-to` parameter, and drop
   incoming reports and batches that carry the cookie.
 

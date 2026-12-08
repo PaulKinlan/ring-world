@@ -1,0 +1,21 @@
+{
+  "name": "@arcward/input",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Main-thread input capture into the shared input snapshot.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 5
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*"
+  }
+}

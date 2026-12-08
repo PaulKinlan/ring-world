@@ -1,0 +1,21 @@
+{
+  "name": "@arcward/content",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Content as data: ring classes, star classes, materials, province styles. One JSON file each, found by folder scan.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 2
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*"
+  }
+}

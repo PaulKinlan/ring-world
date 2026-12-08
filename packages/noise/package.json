@@ -1,0 +1,22 @@
+{
+  "name": "@arcward/noise",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Periodic lattice noise and fractal combinations that wrap exactly round the ring.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 2
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/rng": "workspace:*",
+    "@arcward/detmath": "workspace:*"
+  }
+}

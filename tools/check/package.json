@@ -1,0 +1,21 @@
+{
+  "name": "@arcward/tool-check",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Repository checks: package layers, import boundaries, determinism bans, task-file lint, the task board.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 8
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  }
+}

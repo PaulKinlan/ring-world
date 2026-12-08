@@ -1,0 +1,19 @@
+{
+  "name": "@arcward/tool-logs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "`pnpm logs`: read local telemetry from the dev collector database.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 8
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests",
+    "logs": "node -e \"console.error('pnpm logs is not built yet: task logs-cli, issue #22');process.exit(1)\""
+  }
+}

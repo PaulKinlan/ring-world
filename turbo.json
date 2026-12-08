@@ -1,0 +1,35 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "tasks": {
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
+    "typecheck": {
+      "inputs": [
+        "src/**",
+        "workbench/**",
+        "tsconfig.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ],
+      "outputs": [],
+      "dependsOn": ["transit"]
+    },
+    "lint": {
+      "inputs": ["src/**", "workbench/**", "*.json", "*.ts", "$TURBO_ROOT$/biome.json"],
+      "outputs": []
+    },
+    "test": {
+      "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
+      "outputs": [],
+      "dependsOn": ["transit"]
+    },
+    "golden:update": {
+      "cache": false
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    }
+  }
+}
