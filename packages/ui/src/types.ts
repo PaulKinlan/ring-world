@@ -69,6 +69,8 @@ export interface UiHandle {
   };
   /** Shows or hides the performance HUD (also the backquote key). */
   toggleHud(show?: boolean): void;
+  /** Hides or restores the overlay into a compact restore pill (also the H key). */
+  toggleCleanView?(clean?: boolean): void;
   /** Applies pending changes to the DOM now. For tests and screenshots. */
   flush(): void;
   destroy(): void;
