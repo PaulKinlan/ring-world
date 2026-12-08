@@ -254,7 +254,8 @@ function snapBoundaryToHeightField(
     const h1 = heightAt(snapX, u1) - originH;
     const lo = Math.min(h0, h1);
     const hi = Math.max(h0, h1);
-    const faceHasSurface = (v2 >= 0 || v3 >= 0) && (v6 <= 0 || v7 <= 0);
+    // Boundary plane `snapX` sits at `gs1` (`ds = 1`): corners v1 (1,0,0), v3 (1,1,0), v5 (1,0,1), v7 (1,1,1).
+    const faceHasSurface = (v1 >= 0 || v3 >= 0) && (v5 <= 0 || v7 <= 0);
     if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
       const clampedU = Math.max(u0, Math.min(u1, py));
       const t = (clampedU - u0) / cellWorldM;
@@ -271,7 +272,8 @@ function snapBoundaryToHeightField(
     const h1 = heightAt(s1, snapY) - originH;
     const lo = Math.min(h0, h1);
     const hi = Math.max(h0, h1);
-    const faceHasSurface = (v1 >= 0 || v3 >= 0) && (v5 <= 0 || v7 <= 0);
+    // Boundary plane `snapY` sits at `gu1` (`du = 1`): corners v2 (0,1,0), v3 (1,1,0), v6 (0,1,1), v7 (1,1,1).
+    const faceHasSurface = (v2 >= 0 || v3 >= 0) && (v6 <= 0 || v7 <= 0);
     if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
       const clampedS = Math.max(s0, Math.min(s1, px));
       const t = (clampedS - s0) / cellWorldM;

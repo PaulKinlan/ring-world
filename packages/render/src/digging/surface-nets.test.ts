@@ -348,6 +348,42 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     expect(stretched).toBe(0);
   });
 
+  it('tests only boundary-plane corners (ds=1 on S faces, du=1 on U faces) when deciding sloped face snapping', () => {
+    const span = 8;
+    const pad = 1;
+    const size = span + 2 * pad;
+    const idxOf = (s: number, u: number, h: number) =>
+      ((h + pad) * size + (u + pad)) * size + (s + pad);
+
+    // posS face (s = 8) all air inside cell s=[7,8], u=[4,5], h=[4,5], while interior s=7 corner (v2) is solid.
+    const sChunk = fillField(span, () => -1);
+    sChunk.sdf[idxOf(7, 5, 4)] = 1;
+    const sMesh = meshDensityChunk({
+      ...sChunk,
+      untouchedFaces: UNTOUCHED_FACE.posS,
+      heightAt: (_s, u) => (u <= 4 ? 4.2 : 5.4),
+    });
+    assertValidMesh(sMesh);
+    expect(sMesh.vertexCount).toBe(8);
+    for (let i = 0; i < sMesh.vertexCount; i++) {
+      expect(sMesh.positions[i * 3]).toBeLessThan(8);
+    }
+
+    // Symmetrically, posU face (u = 8) all air while interior u=7 corner (v1) is solid must never snap to u = 8.
+    const uChunk = fillField(span, () => -1);
+    uChunk.sdf[idxOf(5, 7, 4)] = 1;
+    const uMesh = meshDensityChunk({
+      ...uChunk,
+      untouchedFaces: UNTOUCHED_FACE.posU,
+      heightAt: (s, _u) => (s <= 4 ? 4.2 : 5.4),
+    });
+    assertValidMesh(uMesh);
+    expect(uMesh.vertexCount).toBe(8);
+    for (let i = 0; i < uMesh.vertexCount; i++) {
+      expect(uMesh.positions[i * 3 + 1]).toBeLessThan(8);
+    }
+  });
+
   it('snaps an untouched border on a nonlinear quadratic height field onto the exact piecewise-linear terrain boundary polyline', () => {
     const heightAt = (_s: number, u: number) => 6.2 + 0.1 * u * u;
     const chunk = fillField(16, (s, u, h) => heightAt(s, u) - h);
