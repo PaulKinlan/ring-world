@@ -311,4 +311,101 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     expect(dryOut[TILE_HEIGHT_SAMPLES + 1]).toBe(0);
     expect(dryBufs.materialScratch[1]).toBe(paletteBytes[2 * 4 + 1]);
   });
+
+  it('feathers mixed dry transitions across multi-texel bands with bit-exact shared edges', () => {
+    // Left half ix <= 31: sand (1); right half ix >= 32: grass (2).
+    const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        heights[gy * TILE_HEIGHT_SAMPLES + gx] = gx <= 32 ? 12 : 24;
+      }
+    }
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        material[iy * TILE_MATERIAL_SAMPLES + ix] = ix <= 31 ? 1 : 2;
+      }
+    }
+    const bufs = makeBuffers();
+    bakeTerrainLayer(
+      { key: { level: 4, ts: 0, tu: 0 }, ringKey: 'r', heights, material, minH: 12, maxH: 24 },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      bufs.heightScratch,
+      bufs.slopeScratch,
+      bufs.materialScratch,
+      bufs.materialScratchU32,
+    );
+
+    const row = 32 * TILE_MATERIAL_SAMPLES;
+    const sandR = paletteBytes[1 * 4] ?? 0;
+    const grassR = paletteBytes[2 * 4] ?? 0;
+    // Far from boundary keeps pure sand/grass; transition columns form a monotonic gradient.
+    expect(bufs.materialScratch[(row + 0) * 4]).toBe(sandR);
+    expect(bufs.materialScratch[(row + 64) * 4]).toBe(grassR);
+    const r30 = bufs.materialScratch[(row + 30) * 4] ?? 0;
+    const r31 = bufs.materialScratch[(row + 31) * 4] ?? 0;
+    const r32 = bufs.materialScratch[(row + 32) * 4] ?? 0;
+    const r33 = bufs.materialScratch[(row + 33) * 4] ?? 0;
+    expect(sandR).toBeGreaterThan(r30);
+    expect(r30).toBeGreaterThan(r31);
+    expect(r31).toBeGreaterThan(r32);
+    expect(r32).toBeGreaterThan(r33);
+    expect(r33).toBeGreaterThan(grassR);
+
+    // Adjacent tiles with differing private interior dry materials agree bit-for-bit on shared edge.
+    const westM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1);
+    const eastM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1);
+    const flatH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(15);
+    westM[20 * TILE_MATERIAL_SAMPLES + 64] = 2;
+    eastM[20 * TILE_MATERIAL_SAMPLES + 0] = 2;
+    westM[20 * TILE_MATERIAL_SAMPLES + 63] = 3; // private interior rock only in west
+    const wBufs = makeBuffers();
+    const eBufs = makeBuffers();
+    bakeTerrainLayer(
+      {
+        key: { level: 3, ts: 0, tu: 0 },
+        ringKey: 'r',
+        heights: flatH,
+        material: westM,
+        minH: 15,
+        maxH: 15,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      wBufs.heightScratch,
+      wBufs.slopeScratch,
+      wBufs.materialScratch,
+      wBufs.materialScratchU32,
+    );
+    bakeTerrainLayer(
+      {
+        key: { level: 3, ts: 1, tu: 0 },
+        ringKey: 'r',
+        heights: flatH,
+        material: eastM,
+        minH: 15,
+        maxH: 15,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      eBufs.heightScratch,
+      eBufs.slopeScratch,
+      eBufs.materialScratch,
+      eBufs.materialScratchU32,
+    );
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      const wOff = (iy * TILE_MATERIAL_SAMPLES + 64) * 4;
+      const eOff = (iy * TILE_MATERIAL_SAMPLES + 0) * 4;
+      for (let c = 0; c < 4; c++) {
+        expect(wBufs.materialScratch[wOff + c]).toBe(eBufs.materialScratch[eOff + c]);
+      }
+    }
+  });
 });

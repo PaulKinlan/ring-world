@@ -300,7 +300,7 @@ export class TerrainPass implements RenderPass {
         },
         {
           binding: 4,
-          visibility: GPUShaderStage.VERTEX,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
           texture: { sampleType: 'float', viewDimension: '2d-array' },
         },
         {
@@ -499,10 +499,12 @@ export class TerrainPass implements RenderPass {
       const tileOriginS = dsCenter - edgeM * 0.5;
       const tileOriginU = k.tu * edgeM - origU;
       const skirtDepthM = Math.max(4, edgeM * 0.04);
-      const sampleStepM = tileEdgeM(d.residentLevel) / TILE_QUADS;
+      // Periodic 4096 m (64 level-0 tiles) origin anchor keeps procedural close-up detail
+      // bit-exact across floating-origin rebases on great rings (9.6e11 m).
+      const detailOriginS = floorMod(tileTs0, 64) * TILE_BASE_M;
+      const detailOriginU = floorMod(k.tu * scale0, 64) * TILE_BASE_M;
 
       // Opportunistically pass the resident parent layer only when the tile reaches the morph zone.
-      let parentStepM = 0;
       const isCoarseFlag = isCoarseBatch ? 0x40000000 : 0;
       const parentIsCoarseFlag = k.level + 1 >= COARSE_MESH_MIN_LEVEL ? 0x20000000 : 0;
       const residentIsCoarseFlag = d.residentLevel >= COARSE_MESH_MIN_LEVEL ? 0x10000000 : 0;
@@ -519,7 +521,6 @@ export class TerrainPass implements RenderPass {
           ? cache.pool.touch(probe, this.#ringKey, this.#frame)
           : cache.pool.get(probe, this.#ringKey);
         if (parentSlot) {
-          parentStepM = tileEdgeM(probe.level) / TILE_QUADS;
           const subS = k.ts & 1;
           const subU = k.tu & 1;
           packedParent =
@@ -541,12 +542,12 @@ export class TerrainPass implements RenderPass {
       f32[o + 4] = d.uvOffsetS;
       f32[o + 5] = d.uvOffsetU;
       f32[o + 6] = d.uvScale;
-      f32[o + 7] = sampleStepM;
+      f32[o + 7] = detailOriginS;
 
       f32[o + 8] = sel.morphStart;
       f32[o + 9] = sel.morphEnd;
       f32[o + 10] = refH;
-      f32[o + 11] = parentStepM;
+      f32[o + 11] = detailOriginU;
 
       u32[o + 12] = d.residentLayer >>> 0;
       u32[o + 13] = k.level >>> 0;

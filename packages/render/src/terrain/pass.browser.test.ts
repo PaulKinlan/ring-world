@@ -860,4 +860,107 @@ describe('TerrainPass (WebGPU)', () => {
     expect(sawCoarseOcean).toBe(true);
     expect(sawCoarseLowerSlope).toBe(true);
   }, 45_000);
+
+  it('blends distant sand-to-grass boundaries and keeps sand dune shading + near micro-detail', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'low' });
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [{ id: 'terrain', module: { default: () => pass, flag: terrainFlag } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+      sunDir[0] = -0.65;
+      sunDir[1] = 0.25;
+      sunDir[2] = 0.716;
+      sunDir[3] = 1;
+      sunColor[0] = 1;
+      sunColor[1] = 0.9;
+      sunColor[2] = 0.82;
+      sunColor[3] = 0.005;
+      time[0] = 0;
+      time[1] = 0.4;
+    };
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    // 1. Close-up flat sand (level 0, s=0..64, u=0..64): procedural ripples & grain produce
+    // visible variation across a mathematically flat dune surface without blowing out to white.
+    const flatSandH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(2);
+    const flatSandM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1);
+    pass.preloadTile({
+      key: { level: 0, ts: 0, tu: 0 },
+      ringKey,
+      heights: flatSandH,
+      material: flatSandM,
+      minH: 2,
+      maxH: 2,
+    });
+    view.set({ ts0: 0, s: 8, u: 32, h: 4, yaw: 0, pitch: -0.42, fovRad: 1.0 }, true);
+    const nearImg = await captureFrame(r);
+    let minY = 255;
+    let maxY = 0;
+    for (let y = 40; y < 68; y++) {
+      const idx = (y * W + 64) * 4;
+      const lum =
+        0.2126 * (nearImg.rgba[idx] ?? 0) +
+        0.7152 * (nearImg.rgba[idx + 1] ?? 0) +
+        0.0722 * (nearImg.rgba[idx + 2] ?? 0);
+      if (lum < minY) minY = lum;
+      if (lum > maxY) maxY = lum;
+    }
+    expect(maxY).toBeLessThan(245);
+    expect(maxY - minY).toBeGreaterThanOrEqual(3);
+
+    // 2. Distant grazing sand -> grass horizon ridge (level 4, s=1024..2048 m, step=16 m):
+    // dry transition feathering + footprint filter produce an intermediate olive scrub transition
+    // instead of a 1-pixel binary jump between bright sand and saturated green.
+    const ridgeH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const ridgeM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        ridgeH[gy * TILE_HEIGHT_SAMPLES + gx] =
+          gx <= 32 ? 12 + Math.sin(gx * 0.4) * 2 : 12 + (gx - 32) * 3.5;
+      }
+    }
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        ridgeM[iy * TILE_MATERIAL_SAMPLES + ix] = ix <= 31 ? 1 : 2;
+      }
+    }
+    pass.preloadTile({
+      key: { level: 4, ts: 1, tu: 0 },
+      ringKey,
+      heights: ridgeH,
+      material: ridgeM,
+      minH: 10,
+      maxH: 124,
+    });
+    view.set({ ts0: 0, s: 120, u: 512, h: 140, yaw: 0, pitch: -0.12, fovRad: 0.6 }, true);
+    const farImg = await captureFrame(r);
+    let sawSand = false;
+    let sawTransition = false;
+    let sawGrass = false;
+    for (let y = 15; y < 70; y++) {
+      const idx = (y * W + 64) * 4;
+      const rr = farImg.rgba[idx] ?? 0;
+      const gg = farImg.rgba[idx + 1] ?? 0;
+      const bb = farImg.rgba[idx + 2] ?? 0;
+      if (rr + gg + bb < 20) continue;
+      if (rr > gg + 8) sawSand = true;
+      else if (gg > rr + 18) sawGrass = true;
+      else sawTransition = true;
+    }
+    expect(sawSand).toBe(true);
+    expect(sawGrass).toBe(true);
+    expect(sawTransition).toBe(true);
+  }, 45_000);
 });
