@@ -367,4 +367,38 @@ describe('terrain camera-priority queue & look-ahead (#212)', () => {
     expect(cache.get(pf.key, 'ring-q')).toBeNull();
     expect(streamer.stats.staleDropped).toBeGreaterThanOrEqual(1);
   });
+
+  it('keeps current-frame LRU slots locked when prefetch evicts only stale old slots', async () => {
+    const pool = new MockJobPool();
+    // Capacity = 3: 1 current-frame pinned leaf + 2 stale leaves from frame 1.
+    const cache = new TileLayerPool(3);
+    const streamer = new TileStreamer(pool);
+    const ring = debugRing();
+
+    const active = sel({ level: 0, ts: 0, tu: 0 }, 30, 300, 1);
+    const oldA: TileKey = { level: 0, ts: 5, tu: 0 };
+    const oldB: TileKey = { level: 0, ts: 6, tu: 0 };
+    cache.allocate(makeTileData(active.key), 1);
+    cache.allocate(makeTileData(oldA), 1);
+    cache.allocate(makeTileData(oldB), 1);
+
+    const pf = sel({ level: 0, ts: 30, tu: 0 }, 200, 220, 1);
+    // Only 1 active tile (< capacity 3), so spare stale slots can absorb prefetch without touching frame 2 active slot.
+    streamer.update([active], cache, ring, 'ring-q', 2, 100, TILE_UPLOAD_BYTES * 8, undefined, 1, [
+      pf,
+    ]);
+
+    const pfJob = pool.submitted.find(
+      (e) => e.job.kind === 'genTile' && tileKeyString(e.job.key) === '0/30/0',
+    );
+    expect(pfJob).toBeDefined();
+    pool.completeTile(pfJob?.id as number, 11);
+    await flushMicrotasks();
+
+    streamer.update([active], cache, ring, 'ring-q', 3, 120, TILE_UPLOAD_BYTES * 8, undefined, 1, [
+      pf,
+    ]);
+    expect(cache.get(active.key, 'ring-q')).not.toBeNull();
+    expect(cache.get(pf.key, 'ring-q')).not.toBeNull();
+  });
 });
