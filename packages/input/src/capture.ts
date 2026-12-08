@@ -243,11 +243,32 @@ export function startInput(
     const actions = map.get(code);
     if (!actions) return false;
     if (held.has(code)) return true;
-    held.add(code);
     let handled = false;
     let now: number | undefined;
     for (const a of actions) {
-      if (a === IDX.toggleLock && suppressToggle) continue;
+      if (a === IDX.toggleLock) {
+        if (suppressToggle || (!locked && !(canTabRelock && lockOnClick))) continue;
+        counts[a] = (counts[a] ?? 0) + 1;
+        if (locked) {
+          canTabRelock = true;
+          releasedByAlt = false;
+          exitLock();
+        } else {
+          canTabRelock = false;
+          requestLock();
+        }
+        handled = true;
+        continue;
+      }
+      if (a === IDX.holdRelease) {
+        if (!locked) continue;
+        counts[a] = (counts[a] ?? 0) + 1;
+        releasedByAlt = true;
+        canTabRelock = false;
+        exitLock();
+        handled = true;
+        continue;
+      }
       const prev = counts[a] ?? 0;
       counts[a] = prev + 1;
       const bit = BITS[a] ?? 0;
@@ -255,37 +276,19 @@ export function startInput(
         if (now === undefined) now = performance.now();
         latch.onPress(a, bit, clockMs ?? now, now);
       }
-      if (a === IDX.toggleLock) {
-        if (locked) {
-          canTabRelock = true;
-          releasedByAlt = false;
-          exitLock();
-          handled = true;
-        } else if (canTabRelock && lockOnClick) {
-          canTabRelock = false;
-          requestLock();
-          handled = true;
-        }
-      } else if (a === IDX.holdRelease) {
-        if (locked) {
-          releasedByAlt = true;
-          canTabRelock = false;
-          exitLock();
-          handled = true;
-        }
-      } else {
-        handled = true;
-        if (a === IDX.release) {
-          canTabRelock = false;
-          releasedByAlt = false;
-          if (locked) exitLock();
-        } else if (a === IDX.speedUp) state.wheelAccum += SPEED_STEP;
-        else if (a === IDX.speedDown) state.wheelAccum -= SPEED_STEP;
-      }
+      handled = true;
+      if (a === IDX.release) {
+        canTabRelock = false;
+        releasedByAlt = false;
+        if (locked) exitLock();
+      } else if (a === IDX.speedUp) state.wheelAccum += SPEED_STEP;
+      else if (a === IDX.speedDown) state.wheelAccum -= SPEED_STEP;
     }
+    if (!handled) return false;
+    held.add(code);
     if (latchTimer !== 0) scheduleLatch(now ?? performance.now());
-    if (pub && handled) publish(timeMs, now);
-    return handled;
+    if (pub) publish(timeMs, now);
+    return true;
   }
 
   function release(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
