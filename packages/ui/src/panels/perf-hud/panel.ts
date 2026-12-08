@@ -1,5 +1,6 @@
 // Performance HUD (08): main-thread frame time graph, per-thread and per-pass bars from
-// obs histograms, tile counters and memory. Hidden until the backquote key.
+// obs histograms, click-to-inspect sparkline overlay, 1-click JSON export (#288), tile counters
+// and memory. Hidden until the backquote key.
 import { FRAME_BUDGET_MS, type ObsRecord } from '@arcward/core';
 import { h, setText } from '../../dom.ts';
 import { formatBytes, formatMs } from '../../format.ts';
@@ -9,7 +10,9 @@ import {
   type BarRow,
   type BudgetStatus,
   budgetStatus,
+  buildPerfSnapshot,
   groupMetrics,
+  histKey,
   MetricStore,
 } from './metrics.ts';
 
@@ -29,7 +32,7 @@ const STATUS_META: Record<BudgetStatus, { sym: string; text: string; phrase: str
 
 interface BarRowDom {
   row: HTMLDivElement;
-  name: HTMLSpanElement;
+  name: HTMLButtonElement;
   bar: HTMLDivElement;
   fill: HTMLElement;
   p50: HTMLElement;
@@ -38,6 +41,10 @@ interface BarRowDom {
   badgeSym: HTMLSpanElement;
   badgeTxt: HTMLSpanElement;
   badgeSr: HTMLSpanElement;
+  label: string;
+  p50Ms: number;
+  p95Ms: number;
+  budgetMs: number;
   fillPct: string;
   p50Pct: string;
   title: string;
@@ -46,6 +53,7 @@ interface BarRowDom {
   clampedStr: string;
   valuetext: string;
   status: BudgetStatus | null;
+  selected: boolean;
   stamp: number;
 }
 
@@ -68,6 +76,8 @@ function drawGraph(
   cssWidth: number,
   cssHeight: number,
   ctx2d: CanvasRenderingContext2D | null,
+  selectedRing: FrameRing | null,
+  selectedBudgetMs: number,
 ): CanvasRenderingContext2D | null {
   const dpr = globalThis.devicePixelRatio || 1;
   const w = Math.round(cssWidth * dpr);
@@ -78,6 +88,7 @@ function drawGraph(
   const g = ctx2d ?? canvas.getContext('2d');
   if (!g) return null;
   g.clearRect(0, 0, w, hgt);
+  const hasOverlay = selectedRing !== null && selectedRing.length > 0;
   const y = (ms: number) => hgt - (Math.min(ms, GRAPH_MAX_MS) / GRAPH_MAX_MS) * hgt;
   // Budget lines: 60 fps and 30 fps.
   g.fillStyle = 'rgba(255,255,255,0.22)';
@@ -87,6 +98,7 @@ function drawGraph(
   const bw = w / n;
   const barW = Math.max(1, bw - dpr * 0.5);
   let lastStyle = '';
+  g.globalAlpha = hasOverlay ? 0.38 : 1;
   for (let i = 0; i < frames.length; i++) {
     const ms = frames.at(i);
     const style =
@@ -102,6 +114,42 @@ function drawGraph(
     const top = y(ms);
     g.fillRect((n - frames.length + i) * bw, top, barW, hgt - top);
   }
+  g.globalAlpha = 1;
+
+  if (hasOverlay && selectedRing) {
+    const { max: ringMax } = selectedRing.stats();
+    const scaleMax = Math.max(
+      selectedBudgetMs > 0 ? selectedBudgetMs * 1.4 : 1,
+      ringMax * 1.15,
+      0.5,
+    );
+    const py = (ms: number) =>
+      Math.max(dpr, Math.min(hgt - dpr, hgt - (Math.min(ms, scaleMax) / scaleMax) * hgt));
+    if (selectedBudgetMs > 0) {
+      g.fillStyle = 'rgba(124, 196, 255, 0.45)';
+      g.fillRect(0, Math.round(py(selectedBudgetMs)), w, Math.max(1, dpr));
+    }
+    g.strokeStyle = '#7cc4ff';
+    g.lineWidth = Math.max(1.5, dpr * 1.5);
+    g.beginPath();
+    const count = selectedRing.length;
+    const offset = selectedRing.capacity - count;
+    let lastX = 0;
+    let lastY = 0;
+    for (let i = 0; i < count; i++) {
+      const px = (offset + i + 0.5) * bw;
+      const sy = py(selectedRing.at(i));
+      if (i === 0) g.moveTo(px, sy);
+      else g.lineTo(px, sy);
+      lastX = px;
+      lastY = sy;
+    }
+    if (count > 1) g.stroke();
+    g.fillStyle = '#7cc4ff';
+    g.beginPath();
+    g.arc(lastX, lastY, Math.max(2, dpr * 2), 0, Math.PI * 2);
+    g.fill();
+  }
   return g;
 }
 
@@ -111,8 +159,21 @@ function barsSection(title: string): BarsSection {
   return { root, grid, rows: new Map() };
 }
 
-function createBarRow(key: string, label: string): BarRowDom {
-  const name = h('span', { class: 'aw-name', title: label }, label);
+function createBarRow(
+  key: string,
+  label: string,
+  onSelect: (metricKey: string) => void,
+): BarRowDom {
+  const name = h(
+    'button',
+    {
+      type: 'button',
+      class: 'aw-name',
+      'aria-pressed': 'false',
+      title: `Inspect ${label} sparkline`,
+    },
+    label,
+  );
   const fill = h('i');
   const p50 = h('b');
   const bar = h(
@@ -139,6 +200,9 @@ function createBarRow(key: string, label: string): BarRowDom {
     value,
     badge,
   );
+  row.addEventListener('click', () => {
+    onSelect(row.dataset.key ?? key);
+  });
   return {
     row,
     name,
@@ -150,6 +214,10 @@ function createBarRow(key: string, label: string): BarRowDom {
     badgeSym,
     badgeTxt,
     badgeSr,
+    label,
+    p50Ms: 0,
+    p95Ms: 0,
+    budgetMs: 0,
     fillPct: '',
     p50Pct: '',
     title: '',
@@ -158,13 +226,19 @@ function createBarRow(key: string, label: string): BarRowDom {
     clampedStr: '',
     valuetext: '',
     status: null,
+    selected: false,
     stamp: 0,
   };
 }
 
 let nextSyncStamp = 0;
 
-function syncBars(section: BarsSection, rows: readonly BarRow[]): void {
+function syncBars(
+  section: BarsSection,
+  rows: readonly BarRow[],
+  selectedKey: string | null,
+  onSelect: (metricKey: string) => void,
+): void {
   const { grid, rows: cache } = section;
   const stamp = ++nextSyncStamp;
   for (let i = 0; i < rows.length; i++) {
@@ -172,10 +246,19 @@ function syncBars(section: BarsSection, rows: readonly BarRow[]): void {
     if (!r) continue;
     let dom = cache.get(r.key);
     if (!dom) {
-      dom = createBarRow(r.key, r.label);
+      dom = createBarRow(r.key, r.label, onSelect);
       cache.set(r.key, dom);
     }
     dom.stamp = stamp;
+    dom.p50Ms = r.p50;
+    dom.p95Ms = r.p95;
+    dom.budgetMs = r.budget;
+    const isSelected = r.key === selectedKey;
+    if (dom.selected !== isSelected) {
+      dom.selected = isSelected;
+      dom.row.classList.toggle('aw-selected', isSelected);
+      dom.name.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+    }
     const status = budgetStatus(r.p95, r.budget);
     const meta = STATUS_META[status];
     if (dom.status !== status) {
@@ -280,11 +363,26 @@ const panel: Panel = {
   area: 'top-right',
   order: 20,
   toggled: true,
-  mount({ el, invalidate }) {
+  mount({ api, state, el, toast, invalidate }) {
     const frames = new FrameRing(GRAPH_FRAMES);
     const store = new MetricStore();
+    const copyBtn = h(
+      'button',
+      { type: 'button', class: 'aw-hud-copy', title: 'Copy performance snapshot JSON' },
+      'Copy JSON',
+    );
+    const head = h('div', { class: 'aw-hud-head' }, h('h2', {}, 'Performance'), copyBtn);
     const canvas = h('canvas', { 'aria-hidden': 'true' });
     const summary = h('div', { class: 'aw-hud-summary', role: 'status', 'aria-live': 'off' });
+    const inspect = h('div', { class: 'aw-hud-inspect', hidden: true });
+    // Shown only when clipboard refuses: a selectable box so JSON can still be copied by hand.
+    const copyBox = h('input', {
+      type: 'text',
+      readonly: true,
+      class: 'aw-link',
+      'aria-label': 'Performance snapshot JSON',
+      hidden: true,
+    });
     const threads = barsSection('Threads');
     const passes = barsSection('GPU passes');
     const phases = barsSection('Render phases');
@@ -293,9 +391,11 @@ const panel: Panel = {
     const hud = h(
       'div',
       { class: 'aw-hud' },
-      h('h2', {}, 'Performance'),
+      head,
       canvas,
       summary,
+      inspect,
+      copyBox,
       threads.root,
       passes.root,
       phases.root,
@@ -307,17 +407,135 @@ const panel: Panel = {
     let last = 0;
     let visible = false;
     let redraw: ReturnType<typeof setInterval> | undefined;
+    let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
     let cssWidth = 0;
     let cssHeight = 0;
     let ctx2d: CanvasRenderingContext2D | null = null;
     let storeDirty = true;
     let nextPruneAt = Number.POSITIVE_INFINITY;
     let lastSummaryText = '';
+    let lastInspectText = '';
     let baseCounterEntries: { label: string; text: string }[] = [];
+
+    let selectedKey: string | null = null;
+    let selectedRing: FrameRing | null = null;
+    let selectedLabel = '';
+    let selectedP50Ms = 0;
+    let selectedBudgetMs = 0;
 
     const warmCtx = () => {
       ctx2d ??= canvas.getContext('2d');
     };
+
+    const updateInspectLine = () => {
+      if (selectedKey === null || !selectedRing || selectedRing.length === 0) {
+        if (!inspect.hidden) inspect.hidden = true;
+        if (lastInspectText !== '') {
+          lastInspectText = '';
+          inspect.textContent = '';
+        }
+        return;
+      }
+      const n = selectedRing.length;
+      const latest = selectedRing.at(n - 1);
+      const budgetSuffix = selectedBudgetMs > 0 ? ` · budget ${formatMs(selectedBudgetMs)}` : '';
+      const text = `Inspecting ${selectedLabel}: p95 ${formatMs(latest)} · p50 ${formatMs(selectedP50Ms)}${budgetSuffix} (${n} ${n === 1 ? 'sample' : 'samples'})`;
+      if (inspect.hidden) inspect.hidden = false;
+      if (lastInspectText !== text) {
+        lastInspectText = text;
+        inspect.textContent = text;
+      }
+    };
+
+    const syncSelectionDom = () => {
+      for (const section of [threads, passes, phases] as const) {
+        for (const [k, dom] of section.rows) {
+          const isSelected = k === selectedKey;
+          if (dom.selected !== isSelected) {
+            dom.selected = isSelected;
+            dom.row.classList.toggle('aw-selected', isSelected);
+            dom.name.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+          }
+          if (isSelected) {
+            selectedLabel = dom.label;
+            selectedP50Ms = dom.p50Ms;
+            selectedBudgetMs = dom.budgetMs;
+          }
+        }
+      }
+      updateInspectLine();
+    };
+
+    const selectMetric = (key: string) => {
+      if (selectedKey === key) {
+        selectedKey = null;
+        selectedRing?.clear();
+        selectedLabel = '';
+        selectedP50Ms = 0;
+        selectedBudgetMs = 0;
+        syncSelectionDom();
+        invalidate();
+        return;
+      }
+      selectedKey = key;
+      selectedRing ??= new FrameRing(GRAPH_FRAMES);
+      selectedRing.clear();
+      for (const section of [threads, passes, phases] as const) {
+        const dom = section.rows.get(key);
+        if (dom) {
+          selectedLabel = dom.label;
+          selectedP50Ms = dom.p50Ms;
+          selectedBudgetMs = dom.budgetMs;
+          selectedRing.push(dom.p95Ms);
+          break;
+        }
+      }
+      if (selectedRing.length === 0) {
+        const entry = store.hists.get(key);
+        if (entry) {
+          selectedLabel = entry.n;
+          selectedP50Ms = entry.p50;
+          selectedRing.push(entry.p95);
+        }
+      }
+      syncSelectionDom();
+      invalidate();
+    };
+
+    copyBox.addEventListener('blur', () => {
+      copyBox.hidden = true;
+    });
+    copyBox.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      copyBox.hidden = true;
+      copyBtn.focus();
+    });
+    copyBtn.addEventListener('click', async () => {
+      const mem = (performance as Performance & { memory?: PerfMemory }).memory;
+      const json = JSON.stringify(
+        buildPerfSnapshot(store, state, api, frames, Date.now(), mem?.usedJSHeapSize),
+        null,
+        2,
+      );
+      try {
+        await (api.copyText ? api.copyText(json) : navigator.clipboard.writeText(json));
+        copyBox.hidden = true;
+        copyBtn.textContent = 'Copied';
+        if (copyResetTimer !== undefined) clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+          copyBtn.textContent = 'Copy JSON';
+          copyResetTimer = undefined;
+        }, 1500);
+        toast('Perf JSON copied');
+      } catch {
+        copyBox.value = json;
+        copyBox.hidden = false;
+        copyBox.focus();
+        copyBox.select();
+        toast('Copy perf JSON from the box');
+      }
+    });
 
     // Read graph canvas dimensions asynchronously via ResizeObserver so flush() never forces
     // synchronous style/layout recalculation across newly mounted or mutated panels (#277).
@@ -371,6 +589,15 @@ const panel: Panel = {
         else stop();
       },
       records(records: readonly ObsRecord[]) {
+        if (selectedKey !== null && selectedRing) {
+          for (let i = 0; i < records.length; i++) {
+            const r = records[i];
+            if (r?.k === 'hist' && histKey(r.th, r.n) === selectedKey) {
+              selectedRing.push(r.p95);
+              selectedP50Ms = r.p50;
+            }
+          }
+        }
         if (!store.add(records)) return;
         storeDirty = true;
         if (visible) invalidate();
@@ -379,16 +606,6 @@ const panel: Panel = {
         if (changed.size > 0) return;
         const w = ro ? cssWidth : canvas.clientWidth;
         const hgt = ro ? cssHeight : canvas.clientHeight;
-        ctx2d = drawGraph(canvas, frames, w, hgt, ctx2d);
-        const s = frames.stats();
-        const summaryText =
-          s.count === 0
-            ? 'Main thread: measuring'
-            : `Main thread ${formatMs(s.mean)} avg, ${Math.round(1000 / s.mean)} fps, worst ${formatMs(s.max)}`;
-        if (lastSummaryText !== summaryText) {
-          lastSummaryText = summaryText;
-          summary.textContent = summaryText;
-        }
         const now = Date.now();
         const mem = (performance as Performance & { memory?: PerfMemory }).memory;
         const needStore = storeDirty || now > nextPruneAt;
@@ -403,12 +620,35 @@ const panel: Panel = {
           ] as const) {
             const empty = rows.length === 0;
             if (section.root.hidden !== empty) section.root.hidden = empty;
-            syncBars(section, rows);
+            syncBars(section, rows, selectedKey, selectMetric);
+            if (selectedKey !== null) {
+              const selectedRow = section.rows.get(selectedKey);
+              if (selectedRow) {
+                selectedLabel = selectedRow.label;
+                selectedP50Ms = selectedRow.p50Ms;
+                selectedBudgetMs = selectedRow.budgetMs;
+              }
+            }
+          }
+          if (selectedKey !== null && !store.hists.has(selectedKey)) {
+            selectedKey = null;
+            selectedRing?.clear();
           }
           baseCounterEntries = g.counters.map((c) => ({
             label: c.label,
             text: c.bytes ? formatBytes(c.value) : String(Math.round(c.value)),
           }));
+        }
+        updateInspectLine();
+        ctx2d = drawGraph(canvas, frames, w, hgt, ctx2d, selectedRing, selectedBudgetMs);
+        const s = frames.stats();
+        const summaryText =
+          s.count === 0
+            ? 'Main thread: measuring'
+            : `Main thread ${formatMs(s.mean)} avg, ${Math.round(1000 / s.mean)} fps, worst ${formatMs(s.max)}`;
+        if (lastSummaryText !== summaryText) {
+          lastSummaryText = summaryText;
+          summary.textContent = summaryText;
         }
         if (mem) {
           const entries = [
@@ -425,6 +665,10 @@ const panel: Panel = {
       },
       destroy() {
         stop();
+        if (copyResetTimer !== undefined) {
+          clearTimeout(copyResetTimer);
+          copyResetTimer = undefined;
+        }
         ro?.disconnect();
       },
     };

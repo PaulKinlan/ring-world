@@ -1,6 +1,8 @@
 // Turns obs records into the HUD's rows. Which record goes where is decided by its name,
 // with `classifyMetric` from @arcward/core (decision 2026-12-08-hud-metric-names): whole
 // thread frame and tick times, ui.update, GPU passes, render phases, tiles and memory.
+
+import { formatAddress } from '@arcward/address';
 import {
   classifyMetric,
   FRAME_BUDGET_MS,
@@ -10,6 +12,13 @@ import {
   type ThreadId,
   UI_UPDATE_METRIC,
 } from '@arcward/core';
+import type { UiApi, UiState } from '../../types.ts';
+import type { FrameRing } from './frames.ts';
+
+/** Canonical store key separating colliding display labels across threads. */
+export function histKey(th: ThreadId, n: string): string {
+  return `${th}\u0000${n}`;
+}
 
 /** Rows not refreshed for this long are dropped (histograms arrive every 5 s). */
 export const METRIC_STALE_MS = 15_000;
@@ -46,8 +55,11 @@ interface HistEntry {
   th: ThreadId;
   n: string;
   t: number;
+  count: number;
   p50: number;
   p95: number;
+  p99: number;
+  max: number;
   cls: MetricClass;
 }
 
@@ -59,21 +71,45 @@ interface CountEntry {
   bytes: boolean;
 }
 
-/** Latest histogram summary and counter value per thread and name. */
+/** Latest histogram summary, counter value, adapter and quality metadata per thread and name. */
 export class MetricStore {
   readonly hists = new Map<string, HistEntry>();
   readonly counts = new Map<string, CountEntry>();
+  adapter: Record<string, unknown> | null = null;
+  quality: string | null = null;
 
-  /** Adds metrics that belong in the HUD; returns true if any entry changed. */
+  /** Adds metrics that belong in the HUD; returns true if any bar or counter entry changed. */
   add(records: readonly ObsRecord[]): boolean {
     let added = false;
     for (const r of records) {
+      if (r.k === 'event') {
+        if (r.n === 'gpu' && r.d) {
+          this.adapter = { ...r.d };
+        } else if (
+          (r.n === 'quality.start' || r.n === 'quality.scale' || r.n === 'quality.refresh') &&
+          r.d
+        ) {
+          const q = r.d.quality ?? r.d.tier;
+          if (typeof q === 'string' && q.length > 0) this.quality = q;
+        }
+        continue;
+      }
       if (r.k !== 'hist' && r.k !== 'count') continue;
       const cls = classifyMetric(r.k, r.n, r.th);
       if (cls === null) continue;
-      const key = `${r.th}\u0000${r.n}`;
+      const key = histKey(r.th, r.n);
       if (r.k === 'hist') {
-        this.hists.set(key, { th: r.th, n: r.n, t: r.t, p50: r.p50, p95: r.p95, cls });
+        this.hists.set(key, {
+          th: r.th,
+          n: r.n,
+          t: r.t,
+          count: r.count,
+          p50: r.p50,
+          p95: r.p95,
+          p99: r.p99,
+          max: r.max,
+          cls,
+        });
         added = true;
       } else if (cls.group === 'counter') {
         this.counts.set(key, { th: r.th, n: r.n, t: r.t, v: r.v, bytes: cls.bytes });
@@ -152,4 +188,110 @@ export function groupMetrics(store: MetricStore, now: number): Groups {
   g.phases.sort(byLabel);
   g.counters.sort(byLabel);
   return g;
+}
+
+export interface PerfHistogramSnapshot {
+  th: ThreadId;
+  n: string;
+  count: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  max: number;
+  budgetMs: number;
+  status: BudgetStatus;
+}
+
+export interface PerfCounterSnapshot {
+  th: ThreadId;
+  n: string;
+  value: number;
+  bytes: boolean;
+}
+
+export interface PerfSnapshot {
+  capturedAt: string;
+  url: string;
+  adapter: Record<string, unknown> | null;
+  quality: string | null;
+  mainThread: { count: number; meanMs: number; maxMs: number };
+  histograms: Record<string, PerfHistogramSnapshot>;
+  counters: Record<string, PerfCounterSnapshot>;
+}
+
+function resolveSnapshotUrl(api: Pick<UiApi, 'origin'>, state: Pick<UiState, 'address'>): string {
+  const path = formatAddress(state.address);
+  const origin = api.origin ?? globalThis.location?.origin;
+  if (!origin) return path;
+  try {
+    return new URL(path, origin).href;
+  } catch {
+    return path;
+  }
+}
+
+function queryQuality(search: string | undefined): string | null {
+  if (!search) return null;
+  const params = new URLSearchParams(search);
+  const q = params.get('quality') ?? params.get('q');
+  return q && q.length > 0 ? q : null;
+}
+
+/** Builds a serializable performance snapshot for 1-click JSON export in bug reports (#288). */
+export function buildPerfSnapshot(
+  store: MetricStore,
+  state: Pick<UiState, 'address'>,
+  api: Pick<UiApi, 'origin'>,
+  frames: FrameRing,
+  now: number,
+  jsHeapBytes?: number,
+): PerfSnapshot {
+  store.prune(now);
+  const histograms: Record<string, PerfHistogramSnapshot> = {};
+  const histEntries = [...store.hists.values()].sort(
+    (a, b) => a.n.localeCompare(b.n) || a.th.localeCompare(b.th),
+  );
+  for (const e of histEntries) {
+    const c = e.cls;
+    if (c.group === 'counter') continue;
+    const budgetMs = FRAME_BUDGET_MS[c.budget];
+    const key = e.n in histograms ? `${e.n} (${e.th})` : e.n;
+    histograms[key] = {
+      th: e.th,
+      n: e.n,
+      count: e.count,
+      p50: e.p50,
+      p95: e.p95,
+      p99: e.p99,
+      max: e.max,
+      budgetMs,
+      status: budgetStatus(e.p95, budgetMs),
+    };
+  }
+  const counters: Record<string, PerfCounterSnapshot> = {};
+  const countEntries = [...store.counts.values()].sort(
+    (a, b) => a.n.localeCompare(b.n) || a.th.localeCompare(b.th),
+  );
+  for (const c of countEntries) {
+    const key = c.th === 'main' && !(c.n in counters) ? c.n : `${c.n} (${c.th})`;
+    counters[key] = { th: c.th, n: c.n, value: c.v, bytes: c.bytes };
+  }
+  if (typeof jsHeapBytes === 'number' && Number.isFinite(jsHeapBytes)) {
+    counters['mem.jsHeap.main'] = {
+      th: 'main',
+      n: 'mem.jsHeap.main',
+      value: jsHeapBytes,
+      bytes: true,
+    };
+  }
+  const fs = frames.stats();
+  return {
+    capturedAt: new Date(now).toISOString(),
+    url: resolveSnapshotUrl(api, state),
+    adapter: store.adapter ? { ...store.adapter } : null,
+    quality: store.quality ?? queryQuality(globalThis.location?.search),
+    mainThread: { count: fs.count, meanMs: fs.mean, maxMs: fs.max },
+    histograms,
+    counters,
+  };
 }

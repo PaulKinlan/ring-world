@@ -21,6 +21,12 @@ export class FrameRing {
     }
   }
 
+  /** Resets all stored samples without reallocating the backing buffer. */
+  clear(): void {
+    this.start = 0;
+    this.length = 0;
+  }
+
   /** The i-th oldest frame time. */
   at(i: number): number {
     return this.buf[(this.start + i) % this.capacity] ?? 0;
