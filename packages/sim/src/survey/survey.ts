@@ -9,6 +9,7 @@ import {
   type SurveyResult,
   type Water,
 } from '@arcward/core';
+import { inspectArtificialAxisRay } from '@arcward/light';
 import {
   type RingContext,
   raycastGround,
@@ -19,7 +20,7 @@ import {
 import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
-import { inspectArtificialAxisRay, type SurveyResultWithArtificial } from './artificial-mirror.ts';
+import type { SurveyResultWithArtificial } from './artificial-mirror.ts';
 
 /** The water a survey ray lands on (`SurveyResult.water`, 35). */
 export type SurveyWater = NonNullable<SurveyResult['water']>;
