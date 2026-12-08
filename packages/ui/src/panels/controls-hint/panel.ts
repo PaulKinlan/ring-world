@@ -110,14 +110,14 @@ const panel: Panel = {
     const store = safeStorage(api.storage);
     const arrival = api.arrival ?? 'fresh';
     const win = el.ownerDocument.defaultView;
-    const touch = api.mobileLayout === true && win !== null && phoneLayoutApplies(win);
-    const list = touch
-      ? arrival === 'shared'
-        ? TOUCH_SHARED_HINTS
-        : TOUCH_FRESH_HINTS
-      : arrival === 'shared'
-        ? SHARED_HINTS
-        : FRESH_HINTS;
+    // Touch wording while the phone layout applies; it can start or stop on a rotation or
+    // resize, so the list is chosen each time it is drawn.
+    const touch = () => api.mobileLayout === true && win !== null && phoneLayoutApplies(win);
+    let list = currentList();
+    function currentList(): readonly Hint[] {
+      if (touch()) return arrival === 'shared' ? TOUCH_SHARED_HINTS : TOUCH_FRESH_HINTS;
+      return arrival === 'shared' ? SHARED_HINTS : FRESH_HINTS;
+    }
     const dismissed = loadDismissed(store);
 
     const style = h('style', {}, CSS);
@@ -161,7 +161,22 @@ const panel: Panel = {
     });
 
     draw();
-    return {};
+    if (!api.mobileLayout || win === null) return {};
+    const coarse = win.matchMedia?.('(pointer: coarse)');
+    const onLayout = () => {
+      const next = currentList();
+      if (next === list) return;
+      list = next;
+      draw();
+    };
+    win.addEventListener('resize', onLayout);
+    coarse?.addEventListener?.('change', onLayout);
+    return {
+      destroy() {
+        win.removeEventListener('resize', onLayout);
+        coarse?.removeEventListener?.('change', onLayout);
+      },
+    };
   },
 };
 

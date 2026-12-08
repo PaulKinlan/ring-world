@@ -4,7 +4,7 @@
 // layout is untouched without the flag.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
-import { inThumbZone, MENU_PANEL_IDS, thumbZones } from './mobile-layout.ts';
+import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
 import { mountUi } from './mount.ts';
 import { type FakeApi, fakeApi } from './testing.ts';
 import type { UiApi, UiHandle, UiVirtualAction } from './types.ts';
@@ -73,7 +73,8 @@ function mountPhone(over: Partial<UiApi> = {}): Mounted {
     ...over,
   });
   const root = document.createElement('div');
-  root.style.cssText = 'position:fixed;inset:0';
+  // As the page mounts it (apps/web): the root itself never takes touches.
+  root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
   document.body.append(root);
   const ui = mountUi(root, api);
   live.push({ ui, root });
@@ -125,6 +126,17 @@ describe('mobile layout: thumb zones', () => {
       m.ui.flush();
       expect(m.root.querySelector('.aw-ui')?.classList.contains('aw-phone')).toBe(true);
       expect(offenders(m.root)).toEqual([]);
+      // The survey readout and the hint do not cover each other either.
+      const survey = m.root.querySelector<HTMLElement>('[data-panel="survey-readout"]');
+      const hint = m.root.querySelector<HTMLElement>('[data-panel="controls-hint"]');
+      expect(survey?.childElementCount).toBeGreaterThan(0);
+      expect(hint?.hidden).toBe(false);
+      expect(
+        overlaps(
+          survey?.getBoundingClientRect() as DOMRect,
+          hint?.getBoundingClientRect() as DOMRect,
+        ),
+      ).toBe(false);
       // The touch controls are there, in the right thumb zone.
       const pad = m.root.querySelector<HTMLElement>('[data-panel="touch-controls"]');
       expect(pad?.hidden).toBe(false);
@@ -140,6 +152,15 @@ describe('mobile layout: thumb zones', () => {
       expect(b.top).toBeLessThan(40);
     });
   }
+
+  it('lets thumbs drag through the empty corner areas on a small phone', async () => {
+    await page.viewport(600, 360);
+    const m = mountPhone();
+    const hit = document.elementFromPoint(600 - 150, 360 - 60);
+    expect(hit === null || !m.root.contains(hit) || hit.closest('.aw-panel') !== null).toBe(true);
+    const areaHit = document.elementFromPoint(40, 300) as HTMLElement | null;
+    expect(areaHit?.closest('.aw-area')).toBeFalsy();
+  });
 
   it('keeps a long toast out of the thumb zones', async () => {
     await page.viewport(740, 360);
@@ -235,6 +256,37 @@ describe('mobile layout: the menu', () => {
     expect(m.menuButton().getAttribute('aria-label')).toBe('Menu');
   });
 
+  it('keeps focus in the sheet after a panel button blurs itself', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    m.menuButton().click();
+    const fly = [...m.sheet().querySelectorAll<HTMLButtonElement>('[data-panel="mode"] button')][1];
+    fly?.focus();
+    fly?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.sheet().contains(document.activeElement)).toBe(true);
+    let reached = 0;
+    const onKey = () => reached++;
+    window.addEventListener('keydown', onKey);
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }),
+    );
+    window.removeEventListener('keydown', onKey);
+    expect(reached).toBe(0);
+  });
+
+  it('opens the sheet for the panel hotkeys (T for time)', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }),
+    );
+    expect(m.sheet().open).toBe(true);
+    expect(m.sheet().querySelector('[data-panel="time"]')?.contains(document.activeElement)).toBe(
+      true,
+    );
+  });
+
   it('sets ?q= through navigate', async () => {
     await page.viewport(844, 390);
     const m = mountPhone();
@@ -250,6 +302,19 @@ describe('mobile layout: the menu', () => {
     const text = m.root.querySelector('[data-panel="controls-hint"]')?.textContent ?? '';
     expect(text).toMatch(/right thumb/);
     expect(text).not.toMatch(/W A S D/);
+  });
+
+  it('switches hint wording when the layout starts or stops applying', async () => {
+    await page.viewport(1024, 768);
+    const m = mountPhone();
+    const hint = () => m.root.querySelector('[data-panel="controls-hint"]')?.textContent ?? '';
+    expect(hint()).toMatch(/W A S D|drag or click/);
+    await page.viewport(844, 390);
+    window.dispatchEvent(new Event('resize'));
+    expect(hint()).toMatch(/right thumb/);
+    await page.viewport(1024, 768);
+    window.dispatchEvent(new Event('resize'));
+    expect(hint()).not.toMatch(/right thumb/);
   });
 
   it('keeps ui.update within its budget', async () => {

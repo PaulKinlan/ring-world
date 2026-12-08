@@ -43,6 +43,11 @@ export function inThumbZone(box: Box, width: number, height: number): boolean {
   return thumbZones(width, height).some((z) => overlaps(box, z));
 }
 
+/** True when the viewport is taller than it is wide. */
+export function isPortrait(win: Window): boolean {
+  return win.innerHeight > win.innerWidth;
+}
+
 /**
  * Whether the phone layout applies in `win` now: the primary pointer is coarse and the
  * short side of the viewport is under 500 CSS px. Tablets and laptops keep the M1 layout.
@@ -67,11 +72,17 @@ export const MENU_PANEL_IDS: readonly string[] = [
 /** Panels that move to the top centre of the screen on a phone, in this order. */
 export const TOP_CENTRE_PANEL_IDS: readonly string[] = ['survey-readout'];
 
-/** Panels that move to the bottom centre, between the thumbs, on a phone. */
+/**
+ * Panels that move to the bottom centre, between the thumbs, on a landscape phone. In
+ * portrait the touch pad is wider than the right third, so they join the top centre flow.
+ */
 export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint'];
 
 /** The phone layout's CSS. All of it is under `.aw-ui.aw-phone`. */
 export const PHONE_CSS = `
+/* The corner areas are layout only on a phone: thumbs dragging over their empty parts
+   must reach the canvas (below 640x520 the laptop CSS makes them full grid cells). */
+.aw-ui.aw-phone .aw-area { pointer-events: none; }
 .aw-ui.aw-phone .aw-top-right {
   top: max(8px, env(safe-area-inset-top, 0px));
   right: max(8px, env(safe-area-inset-right, 0px));
@@ -161,17 +172,17 @@ export const PHONE_CSS = `
   overflow: auto;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
   pointer-events: none;
 }
 .aw-ui.aw-phone .aw-phone-bottom > .aw-panel { max-width: 100%; }
-/* Portrait: the touch pad is wider than the right third, so hints go up top instead. */
+/* Portrait: the survey readout and hints share one column under the Menu button. */
 @media (orientation: portrait) {
-  .aw-ui.aw-phone .aw-phone-bottom {
+  .aw-ui.aw-phone .aw-phone-top {
     top: calc(max(8px, env(safe-area-inset-top, 0px)) + 60px);
-    bottom: auto;
     width: calc(100vw - 32px);
-    max-height: calc(40dvh - 72px);
+    max-width: calc(100vw - 32px);
+    max-height: calc(40dvh - max(8px, env(safe-area-inset-top, 0px)) - 64px);
+    align-items: stretch;
   }
 }
 .aw-ui.aw-phone .aw-phone-bottom .aw-row { flex-wrap: wrap; }

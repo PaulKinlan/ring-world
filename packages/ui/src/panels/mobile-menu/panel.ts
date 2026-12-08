@@ -8,6 +8,7 @@
 import { h, setAttr, uid } from '../../dom.ts';
 import {
   BOTTOM_CENTRE_PANEL_IDS,
+  isPortrait,
   MENU_PANEL_IDS,
   PHONE_CSS,
   phoneLayoutApplies,
@@ -24,6 +25,18 @@ interface Moved {
 }
 
 type Quality = 'low' | 'high';
+
+/** The overlay's panel hotkeys (mount.ts) whose panels live in the sheet on a phone. */
+const SHEET_HOTKEYS: ReadonlySet<string> = new Set(['KeyM', 'KeyR', 'KeyT', 'KeyK']);
+
+function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el?.tagName) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = (el as HTMLInputElement).type;
+  return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+}
 
 function currentQuality(search: string): Quality | null {
   const q = new URLSearchParams(search).get('q')?.trim().toLowerCase();
@@ -82,7 +95,7 @@ const panel: Panel = {
     const body = h('div', { class: 'aw-sheet-body' });
     const sheet = h(
       'dialog',
-      { id: sheetId, class: 'aw-sheet', 'aria-labelledby': titleId },
+      { id: sheetId, class: 'aw-sheet', 'aria-labelledby': titleId, tabindex: '-1' },
       h('div', { class: 'aw-sheet-head' }, h('h2', { id: titleId }, 'Menu'), close),
       body,
     ) as HTMLDialogElement;
@@ -179,6 +192,24 @@ const panel: Panel = {
         closeSheet();
       }
     });
+    // Some panels blur their button after a press (Mode, fly speed, hops). Keep focus in the
+    // open sheet, so keys still stop at the overlay instead of reaching the game.
+    sheet.addEventListener('focusout', () => {
+      queueMicrotask(() => {
+        if (!sheet.open) return;
+        const a = doc.activeElement;
+        if (a === null || a === doc.body || !sheet.contains(a)) sheet.focus();
+      });
+    });
+    // The panel hotkeys (M, R, T, K) focus panels that now live in the sheet: open it
+    // first (capture phase, before the overlay's own handler focuses the panel).
+    const onHotkey = (e: KeyboardEvent) => {
+      if (!active || sheet.open || !SHEET_HOTKEYS.has(e.code)) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isTypingTarget(e.target)) return;
+      openSheet();
+    };
+    doc.addEventListener('keydown', onHotkey, { capture: true });
     sheet.addEventListener('cancel', (e) => {
       e.preventDefault();
       closeSheet();
@@ -198,7 +229,7 @@ const panel: Panel = {
       el.replaceChildren(button);
       host.append(top, bottom, sheet);
       for (const id of TOP_CENTRE_PANEL_IDS) move(id, top);
-      for (const id of BOTTOM_CENTRE_PANEL_IDS) move(id, bottom);
+      for (const id of BOTTOM_CENTRE_PANEL_IDS) move(id, isPortrait(win) ? top : bottom);
       for (const id of MENU_PANEL_IDS) {
         if (id === 'telemetry-notice') body.append(qualityPanel);
         move(id, body);
@@ -218,10 +249,19 @@ const panel: Panel = {
       el.replaceChildren();
       host.classList.remove('aw-phone');
     };
+    /** Hints sit between the thumbs in landscape and under the survey in portrait. */
+    const placeHints = () => {
+      const into = isPortrait(win) ? top : bottom;
+      for (const id of BOTTOM_CENTRE_PANEL_IDS) {
+        const p = moved.find((m) => m.el.dataset.panel === id)?.el;
+        if (p && p.parentElement !== into) into.append(p);
+      }
+    };
     const sync = () => {
       const want = phoneLayoutApplies(win);
       if (want && !active) activate();
       else if (!want && active) deactivate();
+      else if (active) placeHints();
     };
 
     const coarse = win.matchMedia?.('(pointer: coarse)');
@@ -239,6 +279,7 @@ const panel: Panel = {
       destroy() {
         win.removeEventListener('resize', sync);
         coarse?.removeEventListener?.('change', sync);
+        doc.removeEventListener('keydown', onHotkey, { capture: true });
         if (active) deactivate();
         style.remove();
       },
