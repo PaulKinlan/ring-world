@@ -32,15 +32,22 @@
 
 - `r1` (`97bfd85`): passed full Linux CI (`check` run `48100075059`: `SUCCESS`, `Workers Builds: SUCCESS`).
 - `r2` (`f5834e3`, merged `7014306` and removed `contract-mirror.ts`): passed full Linux CI (`check` run `48106835076`: `SUCCESS`, `Workers Builds: SUCCESS`).
-- `r3` (live `apps/web/src/integration/explore-api.ts` wiring, `releaseGameInput()` on Atlas open, and removed remaining 14 test `noNonNullAssertion` warnings):
-  - `pnpm exec biome check` on all edited files — 0 errors, 0 warnings.
-  - `pnpm --filter @arcward/ui typecheck` — pass.
-  - `pnpm --filter @arcward/web typecheck` — pass.
-  - `pnpm --filter @arcward/web exec vitest run src/integration/explore-api.test.ts src/integration/mobile-layout-api.test.ts src/integration/touch-api.test.ts` — 3/3 files, 6/6 tests pass (287 ms).
-  - `node tools/check/src/cli.ts` — pass (`layers, imports, determinism, task files, wgsl`).
+- `r3` (`70601d2`, live `apps/web/src/integration/explore-api.ts` wiring, `releaseGameInput()` on Atlas open, and removed remaining 14 test `noNonNullAssertion` warnings): passed full Linux CI (`check` run `48113522371`: `SUCCESS`, `Workers Builds: SUCCESS`; `[ui atlas budget] 10,000 entries + 16 waypoints flush median 0.340 ms (max 1.605 ms)` vs `1.0 ms` budget).
+- `r4` (visual-inspection polish + screenshots):
+  - `packages/ui/src/panels/waypoints/panel.ts` & `panel.browser.test.ts`: cached each pill's `halfW`/`halfH` on visibility, label, distance, or off-screen state changes (zero per-frame layout reads during steady pans) and clamped rendered `(drawX, drawY)` inside `[halfW + 12, width - halfW - 12] × [halfH + 12, height - halfH - 12]` so off-screen clamped markers never clip past the viewport edge; lowered `.aw-p-waypoints` `z-index` from `8` to `1` so interactive panels stack above world markers. Added viewport-bounds containment assertion for clamped markers.
+  - `packages/ui/src/panels/atlas/panel.ts`: anchored `.aw-p-atlas.aw-atlas-open` with `position: fixed; right: 12px; bottom: 12px; max-height: calc(100dvh - 24px); overflow-y: auto; z-index: 20` (and viewport height `min(14.5em, 32dvh)`) so the Atlas header, `Close` button, and sector/feature counters never overflow off the top of the screen when other right-side panels are present or at 200% `--aw-scale: 2`.
+  - `packages/ui/src/panels/discovery-toast/panel.ts`: raised `z-index` to `16` and backdrop opacity to `0.96` so top-clamped overhead-arch waypoint pills cannot bleed through the toast.
+  - Captured and visually inspected 3 `1280×720` overlay screenshots under `docs/log/ui/2026-12-08-ui-atlas-and-waypoints/`:
+    - `small-ring.jpg` (`brightwater`, `501 km`, `4 / 120` sectors visited, `9` features found): named survey readout (`Hundanfa Peak` + `NEW` + `Mark M`), discovery toast (`Purmesas Rift`), projected waypoints (`Mount Loze Zoni 598 m`, `Murlerkos Drop 1.84 km`), and open Atlas drawer fully framed inside the viewport.
+    - `great-ring.jpg` (`halcyon-span`, `153 million km`, `19 / 58,593,744` sectors visited, `142` features found): left-clamped off-screen marker (`Henis Rift 936 m` with left chevron, fully inside the `12 px` edge inset), named survey readout (`Kurdapul Spine` + `NEW`), discovery toast (`Surhin Bisso Rift`), and open Atlas drawer.
+    - `great-ring-200pct.jpg` (`--aw-scale: 2`, 200% text scaling): Atlas drawer header, counters, filter chips, virtualised rows, and waypoint `Remove` buttons stay readable and framed inside `1280×720`.
+  - `pnpm exec biome check` (4 edited files) — 0 errors, 0 warnings.
+  - `pnpm --filter @arcward/ui typecheck` & `node tools/check/src/cli.ts` — pass.
+  - Headless Chromium (`pnpm --filter @arcward/ui exec vitest run src/panels/{atlas,waypoints,discovery-toast,survey-readout}/panel.browser.test.ts`) — **4/4 files, 11/11 tests PASS (`1.33 s`)**:
+    - `[ui atlas budget] 10,000 entries + 16 waypoints flush median 0.120 ms (max 0.540 ms)` vs `1.0 ms` budget.
 
 ## Remaining before marking Ready for Review
 
-1. Wait for `main-red` `#501` to close and `sim-atlas` (#471 / `PR #474`) to land on `main` (then merge `origin/main` cleanly).
-2. Verify end-to-end on the deployed preview (and local capture) with `?flags=sim-atlas,app-atlas-store,ui-atlas-and-waypoints`, adding small- and great-ring panel screenshots and the recorded 10,000-entry `[ui atlas budget]` median/max ms measurement to this log.
+1. Wait for `main-red` `#549` to close (`PR #551`) and `sim-atlas` (#471 / `PR #474`) to land on `main`, then merge `origin/main` cleanly.
+2. Spot-check the deployed Cloudflare preview URL with `?flags=sim-atlas,app-atlas-store,ui-atlas-and-waypoints` and record the verification line here.
 3. Flip PR from Draft to Ready with `Closes #473`.

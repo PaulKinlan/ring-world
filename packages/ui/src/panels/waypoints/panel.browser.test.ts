@@ -87,6 +87,12 @@ describe('waypoints panel', () => {
     expect(behind?.querySelector('.aw-wp-arrow')?.hasAttribute('hidden')).toBe(false);
     expect(behind?.querySelector('.aw-wp-pin')?.hasAttribute('hidden')).toBe(true);
     expect(Number(behind?.dataset.x)).toBeGreaterThan(Number(ahead?.dataset.x));
+    const behindRect = behind?.getBoundingClientRect();
+    const hostRect = el.getBoundingClientRect();
+    if (behindRect && hostRect.width > 200) {
+      expect(behindRect.right).toBeLessThanOrEqual(hostRect.right + 1);
+      expect(behindRect.left).toBeGreaterThanOrEqual(hostRect.left - 1);
+    }
 
     // At most 16 markers are displayed even if a snapshot carries more.
     const twenty: Waypoint[] = Array.from({ length: 20 }, (_, i) => ({

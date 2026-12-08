@@ -36,8 +36,15 @@ const CSS = `
   max-width: min(26.5em, calc(100dvw - 24px));
 }
 .aw-panel.aw-p-atlas.aw-atlas-open {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
   width: min(26.5em, calc(100dvw - 24px));
-  background: rgb(10 13 20 / 0.90);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 20;
+  background: rgb(10 13 20 / 0.94);
 }
 .aw-atlas-toggle {
   display: inline-flex;
@@ -108,8 +115,8 @@ const CSS = `
 }
 .aw-atlas-viewport {
   position: relative;
-  height: min(19em, 40dvh);
-  min-height: 8em;
+  height: min(14.5em, 32dvh);
+  min-height: 7em;
   overflow-y: auto;
   border: 1px solid var(--aw-line);
   border-radius: var(--aw-control-radius);

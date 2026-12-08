@@ -23,7 +23,7 @@ const CSS = `
   pointer-events: none;
   user-select: none;
   overflow: hidden;
-  z-index: 8;
+  z-index: 1;
 }
 .aw-panel.aw-p-waypoints:empty { display: none; }
 .aw-wp-marker {
@@ -124,6 +124,10 @@ interface MarkerSlot {
   lastY: number;
   lastDeg: number;
   lastOff: boolean;
+  lastLabel: string;
+  lastDist: string;
+  halfW: number;
+  halfH: number;
 }
 
 const panel: Panel = {
@@ -185,6 +189,10 @@ const panel: Panel = {
           lastY: Number.NaN,
           lastDeg: Number.NaN,
           lastOff: false,
+          lastLabel: '',
+          lastDist: '',
+          halfW: 0,
+          halfH: 0,
         });
         frag.append(root);
       }
@@ -234,29 +242,48 @@ const panel: Panel = {
           height,
           projScratch,
         );
+        const wasHidden = slot.root.hidden;
         slot.root.hidden = false;
         slot.root.dataset.waypointId = String(wp.id);
-        setText(slot.label, wp.label);
-        setText(slot.dist, formatLength(projScratch.distanceM));
+        const distText = formatLength(projScratch.distanceM);
+        let sizeDirty = wasHidden || slot.halfW === 0;
+        if (wp.label !== slot.lastLabel) {
+          slot.lastLabel = wp.label;
+          setText(slot.label, wp.label);
+          sizeDirty = true;
+        }
+        if (distText !== slot.lastDist) {
+          slot.lastDist = distText;
+          setText(slot.dist, distText);
+          sizeDirty = true;
+        }
         if (projScratch.offScreen !== slot.lastOff) {
           slot.lastOff = projScratch.offScreen;
           slot.root.dataset.offscreen = String(projScratch.offScreen);
           slot.pin.toggleAttribute('hidden', projScratch.offScreen);
           slot.arrow.toggleAttribute('hidden', !projScratch.offScreen);
+          sizeDirty = true;
         }
+        if (sizeDirty) {
+          slot.halfW = slot.root.offsetWidth * 0.5;
+          slot.halfH = slot.root.offsetHeight * 0.5;
+        }
+        const padX = Math.max(12, slot.halfW + 12);
+        const padY = Math.max(12, slot.halfH + 12);
+        const drawX =
+          width > padX * 2 ? Math.max(padX, Math.min(width - padX, projScratch.x)) : width * 0.5;
+        const drawY =
+          height > padY * 2 ? Math.max(padY, Math.min(height - padY, projScratch.y)) : height * 0.5;
         if (projScratch.offScreen && !(Math.abs(projScratch.arrowDeg - slot.lastDeg) < 0.5)) {
           slot.lastDeg = projScratch.arrowDeg;
           slot.arrow.style.transform = `rotate(${projScratch.arrowDeg.toFixed(1)}deg)`;
         }
-        if (
-          !(Math.abs(projScratch.x - slot.lastX) < 0.25) ||
-          !(Math.abs(projScratch.y - slot.lastY) < 0.25)
-        ) {
-          slot.lastX = projScratch.x;
-          slot.lastY = projScratch.y;
-          slot.root.dataset.x = projScratch.x.toFixed(1);
-          slot.root.dataset.y = projScratch.y.toFixed(1);
-          slot.root.style.transform = `translate3d(${projScratch.x.toFixed(1)}px, ${projScratch.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        if (!(Math.abs(drawX - slot.lastX) < 0.25) || !(Math.abs(drawY - slot.lastY) < 0.25)) {
+          slot.lastX = drawX;
+          slot.lastY = drawY;
+          slot.root.dataset.x = drawX.toFixed(1);
+          slot.root.dataset.y = drawY.toFixed(1);
+          slot.root.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       }
       for (let i = count; i < slots.length; i++) {

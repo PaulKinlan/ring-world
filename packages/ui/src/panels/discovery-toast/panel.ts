@@ -24,7 +24,7 @@ const CSS = `
   backdrop-filter: none;
   box-shadow: none;
   pointer-events: none;
-  z-index: 12;
+  z-index: 16;
   max-width: min(26em, calc(100dvw - 32px));
 }
 .aw-panel.aw-p-discovery-toast:empty { display: none; }
@@ -35,7 +35,7 @@ const CSS = `
   gap: 0.16em;
   padding: 0.62em 1.25em;
   border-radius: var(--aw-radius);
-  background: rgb(10 13 20 / 0.90);
+  background: rgb(10 13 20 / 0.96);
   border: 1px solid rgb(255 200 114 / 0.55);
   border-top: 2px solid var(--aw-accent);
   box-shadow: 0 10px 28px rgb(0 0 0 / 0.48);
