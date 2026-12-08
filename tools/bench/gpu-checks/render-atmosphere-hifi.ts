@@ -278,6 +278,12 @@ try {
   }
   log('');
 
+  // Budgets are scored on p95, the same statistic the bench runner uses for `budgetsMs`
+  // (tools/bench/src/compare.ts). An OVER result is reported, not an exit failure: the runner
+  // discards the report when this script exits non-zero, and an over-budget result still has
+  // to be committed. Missing GPU timestamps and page errors do fail the exit status.
+  const budgetVerdicts: string[] = [];
+
   // 3. Steady pan benchmarks at both `hero` and `laptop` quality tiers
   const benchTier = async (tier: 'hero' | 'laptop', budgetMs: number) => {
     await page.evaluate((tr) => {
@@ -326,15 +332,24 @@ try {
     }
     const atmoTotalP50 = (prep?.p50 ?? 0) + (apply?.p50 ?? 0);
     const atmoTotalP95 = (prep?.p95 ?? 0) + (apply?.p95 ?? 0);
-    const passBudget = Boolean(prep && apply && atmoTotalP50 <= budgetMs);
+    const verdict =
+      !prep || !apply ? 'MISSING TIMESTAMPS' : atmoTotalP95 <= budgetMs ? 'PASS' : 'OVER';
+    budgetVerdicts.push(
+      `\`${tier}\`: **${verdict}** (p95 ${atmoTotalP95.toFixed(3)} ms against ${budgetMs.toFixed(2)} ms; p50 ${atmoTotalP50.toFixed(3)} ms)`,
+    );
 
     log(
       `### ${tier.toUpperCase()} tier (${st.viewport.width}x${st.viewport.height}, ${panSeconds}s pan, budget <= ${budgetMs.toFixed(2)} ms)`,
     );
     log('');
     log(
-      `- **Measured:** ${fps.toFixed(1)} fps · \`atmosphere-hifi\` + \`atmo-hifi-apply\` p50 = **${atmoTotalP50.toFixed(3)} ms**, p95 = **${atmoTotalP95.toFixed(3)} ms** [${!prep || !apply ? 'MISSING TIMESTAMPS' : passBudget ? 'PASS' : `OVER (${tonemap ? `vs tonemap p50=${tonemap.p50.toFixed(3)}ms TBDR floor` : 'TBDR floor'})`}]`,
+      `- **Measured:** ${fps.toFixed(1)} fps · \`atmosphere-hifi\` + \`atmo-hifi-apply\` p50 = **${atmoTotalP50.toFixed(3)} ms**, p95 = **${atmoTotalP95.toFixed(3)} ms** (sum of the two passes) · budget on p95: **${verdict}**`,
     );
+    if (tonemap) {
+      log(
+        `- For scale, \`gpu.tonemap\` (a plain full-screen pass) in the same window: p50 = ${tonemap.p50.toFixed(3)} ms, p95 = ${tonemap.p95.toFixed(3)} ms`,
+      );
+    }
     if (hsky) {
       log(
         `- \`hifi-sky\`: p50 = ${hsky.p50.toFixed(3)} ms, p95 = ${hsky.p95.toFixed(3)} ms · LUT rebuilds = ${st.hifi.lutRebuilds}, SkyView rebuilds = ${st.hifi.skyViewRebuilds}`,
@@ -354,6 +369,14 @@ try {
 
   await benchTier('hero', HERO_BUDGET_MS);
   await benchTier('laptop', LAPTOP_BUDGET_MS);
+
+  log('### Budget result (scored on p95, as `tools/bench/src/compare.ts` does)');
+  log('');
+  for (const v of budgetVerdicts) log(`- ${v}`);
+  log(
+    '- OVER is reported here and does not change the exit status; missing GPU timestamps or page errors do.',
+  );
+  log('');
 
   // M1 single-scatter baseline at 1920x1080 on identical scene for apples-to-apples TBDR comparison.
   await page.evaluate(() => {
