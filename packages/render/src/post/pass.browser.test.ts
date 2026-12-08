@@ -414,15 +414,15 @@ describe('render-post (WebGPU)', () => {
       expect(Math.abs((rgba[idx + c] ?? 0) / 255 - (expected[c] ?? 0))).toBeLessThan(0.02);
     }
 
-    // 2. Verify firefly suppression on GPU bloom reduces a 1000-radiance spike compared to unweighted bloom.
-    const renderBloomPeak = async (firefly: number): Promise<number> => {
+    // 2. Verify uniform bloom energy conservation and Karis firefly suppression directly on GPU output.
+    const renderBloomSample = async (src: GPUTexture, firefly: number): Promise<number> => {
       const target = device.createTexture({
         size: { width: w, height: h },
         format: 'rgba16float',
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       });
       const e = device.createCommandEncoder();
-      const bView = bloom.encode(e, fireflyTex.createView(), w, h, firefly, 1.0);
+      const bView = bloom.encode(e, src.createView(), w, h, firefly, 1.0);
       const mod = device.createShaderModule({
         code: /* wgsl */ `
           @group(0) @binding(0) var t: texture_2d<f32>;
@@ -456,8 +456,10 @@ describe('render-post (WebGPU)', () => {
       target.destroy();
       return sample[0];
     };
-    const peakRaw = await renderBloomPeak(0);
-    const peakKaris = await renderBloomPeak(DEFAULT_FIREFLY_STRENGTH);
+    const uniformBloom = await renderBloomSample(uniformTex, DEFAULT_FIREFLY_STRENGTH);
+    expect(uniformBloom).toBeCloseTo(hdrColor[0], 1);
+    const peakRaw = await renderBloomSample(fireflyTex, 0);
+    const peakKaris = await renderBloomSample(fireflyTex, DEFAULT_FIREFLY_STRENGTH);
     expect(peakRaw).toBeGreaterThan(peakKaris * 4);
     expect(peakKaris).toBeGreaterThan(0.95);
     expect(peakKaris).toBeLessThan(3.0);

@@ -316,21 +316,29 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     col = starCol * sp.radiance.y * (0.65 + 0.35 * limb);
   }
 
-  // Ridged landscape + reflective valley lake below the horizon.
+  // Layered landscape + curved valley lake below the horizon.
   let ridge1 = 0.015 + 0.045 * valueNoise(vec2<f32>(az * 5.0 + 1.2, 2.0)) + 0.018 * valueNoise(vec2<f32>(az * 13.0, 5.0));
   if (elev < ridge1) {
-    let depthT = clamp((ridge1 - elev) / 0.42, 0.0, 1.0);
-    let texN = valueNoise(vec2<f32>(az * 28.0, 1.0 / max(ridge1 - elev, 0.015) * 0.35));
-    let nearGrass = mix(vec3<f32>(0.18, 0.26, 0.07), vec3<f32>(0.48, 0.14, 0.07), smoothstep(0.45, 0.72, texN));
-    var ground = nearGrass * starCol * sp.radiance.z * (0.45 + 0.9 * max(sunDir.z, 0.1));
-    // Lake ribbon in the basin reflecting the sky & solar glitter.
-    let inLake = abs(d.y + 0.04) < mix(0.08, 0.24, depthT) && elev < -0.025 && elev > -0.18;
-    if (inLake) {
-      let glitter = pow(max(dot(normalize(vec3<f32>(d.x, d.y, -d.z)), sunDir), 0.0), 140.0) * sp.radiance.y * 0.08;
-      ground = mix(ground * 0.35 + vec3<f32>(0.02, 0.08, 0.09) * sp.radiance.z, horizonCol * 0.75 + starCol * glitter, 0.65);
+    let dist = clamp(0.08 / max(ridge1 - elev, 0.008), 0.2, 12.0);
+    let gx = d.x / max(-elev + 0.02, 0.02);
+    let gy = d.y / max(-elev + 0.02, 0.02);
+    let p = vec2<f32>(gx, gy);
+    let n1 = valueNoise(p * 0.35 + vec2<f32>(1.7, 4.2));
+    let n2 = valueNoise(p * 1.15 - vec2<f32>(2.4, 0.9));
+    let nearGrass = mix(vec3<f32>(0.18, 0.27, 0.08), vec3<f32>(0.42, 0.34, 0.11), smoothstep(0.32, 0.72, n1));
+    let canopy = mix(nearGrass, vec3<f32>(0.38, 0.11, 0.06), smoothstep(0.54, 0.78, n2));
+    var ground = canopy * starCol * sp.radiance.z * (0.55 + 0.95 * max(sunDir.z, 0.15));
+    let shoreWave = (valueNoise(vec2<f32>(gx * 0.22, 1.3)) - 0.5) * 0.16;
+    let basin = abs(d.y + 0.03 + shoreWave) / mix(0.06, 0.26, clamp((-elev - 0.015) / 0.22, 0.0, 1.0));
+    let lakeFade = (1.0 - smoothstep(0.72, 1.0, basin)) * smoothstep(-0.012, -0.04, elev) * (1.0 - smoothstep(-0.19, -0.26, elev));
+    if (lakeFade > 0.001) {
+      let reflDir = normalize(vec3<f32>(d.x, d.y + (n2 - 0.5) * 0.015, max(-d.z, 0.02)));
+      let glitter = pow(max(dot(reflDir, sunDir), 0.0), 180.0) * sp.radiance.y * 0.08;
+      let waterCol = mix(vec3<f32>(0.02, 0.09, 0.11) * sp.radiance.z, horizonCol * 0.78 + starCol * glitter, 0.62);
+      ground = mix(ground, waterCol, lakeFade);
     }
-    let aerial = pow(1.0 - depthT, 2.2) * clamp(0.35 + sp.flags.x * 0.65, 0.0, 0.95);
-    col = mix(ground, horizonCol * 0.85, aerial);
+    let aerial = clamp(1.0 - exp(-dist * (0.14 + sp.flags.x * 0.28)), 0.0, 0.92);
+    col = mix(ground, horizonCol * 0.88, aerial);
   }
 
   return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
@@ -349,6 +357,7 @@ export async function mountPostWorkbench(): Promise<void> {
   const canvas = document.getElementById('post-canvas') as HTMLCanvasElement;
   const histCanvas = document.getElementById('hist-canvas') as HTMLCanvasElement | null;
   const hud = document.getElementById('hud') as HTMLElement;
+  const rightPanel = document.getElementById('right-panel') as HTMLElement | null;
   const statsEl = document.getElementById('stats') as HTMLElement;
   const dock = document.getElementById('dock') as HTMLElement;
   const toggleBtn = document.getElementById('toggle-hud') as HTMLButtonElement;
@@ -357,6 +366,7 @@ export async function mountPostWorkbench(): Promise<void> {
   let hudVisible = qs.get('hud') !== '0';
   const syncHudVisibility = () => {
     hud.style.display = hudVisible ? '' : 'none';
+    if (rightPanel) rightPanel.style.display = hudVisible ? '' : 'none';
     statsEl.style.display = hudVisible ? '' : 'none';
     dock.style.display = hudVisible ? '' : 'none';
     toggleBtn.textContent = hudVisible ? 'Hide UI (H)' : 'Show UI (H)';

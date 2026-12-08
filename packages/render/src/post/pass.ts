@@ -101,6 +101,7 @@ export class PostPass implements RenderPass {
   #fixedDtS: number | null = null;
   #lastWallMs = -1;
   #frameCounter = 0;
+  readonly #computePassDesc: GPUComputePassDescriptor = { label: 'post.compute' };
   readonly #hooks: PostToneMapHook[] = [];
   readonly #tonemapParams = new Float32Array(TONEMAP_PARAMS_FLOATS);
   readonly #packScratch: {
@@ -331,7 +332,8 @@ export class PostPass implements RenderPass {
     const artGrain = opts.artDials ? opts.artDials[ART_DIAL.grain] : 1;
     const dtS = this.#resolveDt(opts.dtS);
 
-    if (this.#dials.autoExposure) {
+    const autoExp = this.#dials.autoExposure;
+    if (autoExp) {
       const eo = this.#exposureOpts;
       eo.frameUniforms = opts.frameUniforms;
       eo.sceneView = opts.sourceView;
@@ -342,7 +344,7 @@ export class PostPass implements RenderPass {
       eo.starAngularRadiusRad = this.#ring?.star.angularRadiusRad ?? 0;
       eo.range = this.#range;
       eo.config = this.#exposureConfig;
-      exposure.encode(opts.encoder, eo);
+      exposure.prepare(eo);
     }
 
     const pack = this.#packScratch;
@@ -356,8 +358,7 @@ export class PostPass implements RenderPass {
 
     const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
     const bloomView = bloomActive
-      ? bloom.encode(
-          opts.encoder,
+      ? bloom.prepare(
           opts.sourceView,
           opts.sourceWidth,
           opts.sourceHeight,
@@ -365,6 +366,15 @@ export class PostPass implements RenderPass {
           this.#bloomRadius,
         )
       : opts.sourceView;
+
+    // Combine histogram metering, adaptation, and the entire 6-level dual-filter bloom pyramid
+    // into one compute pass encoder (eliminates 12 per-pass encoder boundaries on tile GPUs).
+    if (autoExp || bloomActive) {
+      const computePass = opts.encoder.beginComputePass(this.#computePassDesc);
+      if (autoExp) exposure.encodeIntoPass(computePass);
+      if (bloomActive) bloom.encodeIntoPass(computePass);
+      computePass.end();
+    }
 
     const to = this.#tonemapOpts;
     to.frameUniforms = opts.frameUniforms;

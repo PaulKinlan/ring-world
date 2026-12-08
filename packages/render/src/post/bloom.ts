@@ -1,7 +1,6 @@
-// 6-level threshold-free, energy-conserving dual-filter bloom pyramid with level-0 Karis firefly
-// suppression (docs/tasks/render-post.md). Upsamples back into the same pyramid with hardware
-// constant-factor blending (`w = k / (k + 1)`) so memory bandwidth is halved and every octave
-// contributes exactly 1 / BLOOM_LEVELS of the combined halo energy.
+// 6-level threshold-free, energy-conserving dual-filter compute bloom pyramid with level-0 Karis
+// firefly suppression (docs/tasks/render-post.md). All downsample and upsample dispatches can be
+// encoded inside one shared `GPUComputePassEncoder` via `prepare()` + `encodeIntoPass()`.
 import bloomWgsl from './bloom.wgsl?raw';
 import { luminanceRec709 } from './exposure.ts';
 
@@ -11,7 +10,9 @@ export const DEFAULT_BLOOM_RADIUS = 1.0;
 export const BLOOM_WGSL = bloomWgsl;
 
 const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
-const BLOOM_PARAMS_BYTES = 16;
+const BLOOM_WG_SIZE = 8;
+const BLOOM_PARAMS_FLOATS = 8;
+const BLOOM_PARAMS_BYTES = BLOOM_PARAMS_FLOATS * 4; // 32
 const MAX_FP16 = 65504;
 const BASE_WEIGHTS = [4, 1, 1, 1, 1] as const;
 
@@ -41,7 +42,7 @@ export function computeBloomMips(
 
 /**
  * Source blend weight `w` used when combining upsampled level `levelIndex + 1` into `levelIndex`
- * (`dst = mix(dst, src, w)`). Yields an exact uniform `1 / levels` weight for every mip level.
+ * (`dst = mix(base, blurredCoarse, w)`). Yields an exact uniform `1 / levels` weight per octave.
  */
 export function bloomUpsampleWeight(levelIndex: number, levels: number = BLOOM_LEVELS): number {
   const combinedCount = levels - 1 - levelIndex;
@@ -66,7 +67,7 @@ function sanitizeChannel(v: number): number {
   return Math.min(v, MAX_FP16);
 }
 
-/** CPU mirror of level-0 `fsDown` Dual-Kawase downsample with Karis firefly weighting. */
+/** CPU mirror of level-0 `csDownFirst` Dual-Kawase downsample with Karis firefly weighting. */
 export function karisDownsampleCpu(
   taps: readonly [RgbTuple, RgbTuple, RgbTuple, RgbTuple, RgbTuple],
   fireflyStrength: number = DEFAULT_FIREFLY_STRENGTH,
@@ -95,26 +96,31 @@ export function karisDownsampleCpu(
 interface MipSlot {
   readonly width: number;
   readonly height: number;
-  readonly texture: GPUTexture;
-  readonly view: GPUTextureView;
+  readonly wgX: number;
+  readonly wgY: number;
+  readonly downTexture: GPUTexture;
+  readonly downView: GPUTextureView;
   readonly downUniform: GPUBuffer;
   readonly downBindGroup: GPUBindGroup | null;
-  readonly downPassDesc: GPURenderPassDescriptor;
+  readonly upTexture: GPUTexture | null;
+  readonly upView: GPUTextureView | null;
   readonly upUniform: GPUBuffer | null;
   readonly upBindGroup: GPUBindGroup | null;
-  readonly upPassDesc: GPURenderPassDescriptor | null;
-  readonly upBlendColor: GPUColorDict;
+  readonly upWeight: number;
 }
 
-/** Manages the 6-level HDR bloom textures, cached bind groups and render pass descriptors. */
+/** Manages the 6-level compute HDR bloom textures and cached bind groups. */
 export class BloomPyramid {
   readonly #device: GPUDevice;
   readonly #levels: number;
-  readonly #layout: GPUBindGroupLayout;
+  readonly #downLayout: GPUBindGroupLayout;
+  readonly #upLayout: GPUBindGroupLayout;
   readonly #sampler: GPUSampler;
-  readonly #downPipeline: GPURenderPipeline;
-  readonly #upPipeline: GPURenderPipeline;
-  readonly #scratch = new Float32Array(4);
+  readonly #downFirstPipeline: GPUComputePipeline;
+  readonly #downPipeline: GPUComputePipeline;
+  readonly #upPipeline: GPUComputePipeline;
+  readonly #passDesc: GPUComputePassDescriptor = { label: 'post.bloom' };
+  readonly #scratch = new Float32Array(BLOOM_PARAMS_FLOATS);
   #slots: MipSlot[] = [];
   #sourceWidth = 0;
   #sourceHeight = 0;
@@ -133,57 +139,56 @@ export class BloomPyramid {
       addressModeU: 'clamp-to-edge',
       addressModeV: 'clamp-to-edge',
     });
-    this.#layout = device.createBindGroupLayout({
-      label: 'post.bloom',
+    const sharedEntries: GPUBindGroupLayoutEntry[] = [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      {
+        binding: 2,
+        visibility: GPUShaderStage.COMPUTE,
+        storageTexture: { access: 'write-only', format: BLOOM_FORMAT },
+      },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+    ];
+    this.#downLayout = device.createBindGroupLayout({
+      label: 'post.bloom.down',
+      entries: sharedEntries,
+    });
+    this.#upLayout = device.createBindGroupLayout({
+      label: 'post.bloom.up',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        ...sharedEntries,
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
       ],
     });
-    const pipelineLayout = device.createPipelineLayout({
-      label: 'post.bloom',
-      bindGroupLayouts: [this.#layout],
+    const downPipeLayout = device.createPipelineLayout({
+      label: 'post.bloom.down',
+      bindGroupLayouts: [this.#downLayout],
+    });
+    const upPipeLayout = device.createPipelineLayout({
+      label: 'post.bloom.up',
+      bindGroupLayouts: [this.#upLayout],
     });
     const module = device.createShaderModule({ label: 'post.bloom', code: BLOOM_WGSL });
-    this.#downPipeline = device.createRenderPipeline({
-      label: 'post.bloom.down',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vsFull' },
-      fragment: { module, entryPoint: 'fsDown', targets: [{ format: BLOOM_FORMAT }] },
-      primitive: { topology: 'triangle-list' },
+    this.#downFirstPipeline = device.createComputePipeline({
+      label: 'post.bloom.downFirst',
+      layout: downPipeLayout,
+      compute: { module, entryPoint: 'csDownFirst' },
     });
-    this.#upPipeline = device.createRenderPipeline({
+    this.#downPipeline = device.createComputePipeline({
+      label: 'post.bloom.down',
+      layout: downPipeLayout,
+      compute: { module, entryPoint: 'csDown' },
+    });
+    this.#upPipeline = device.createComputePipeline({
       label: 'post.bloom.up',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vsFull' },
-      fragment: {
-        module,
-        entryPoint: 'fsUp',
-        targets: [
-          {
-            format: BLOOM_FORMAT,
-            blend: {
-              color: {
-                operation: 'add',
-                srcFactor: 'constant',
-                dstFactor: 'one-minus-constant',
-              },
-              alpha: {
-                operation: 'add',
-                srcFactor: 'one',
-                dstFactor: 'zero',
-              },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list' },
+      layout: upPipeLayout,
+      compute: { module, entryPoint: 'csUp' },
     });
   }
 
   get outputView(): GPUTextureView | null {
-    return this.#slots[0]?.view ?? null;
+    const slot0 = this.#slots[0];
+    return slot0 ? (slot0.upView ?? slot0.downView) : null;
   }
 
   get mipSizes(): readonly BloomMipSize[] {
@@ -206,24 +211,42 @@ export class BloomPyramid {
     this.#sourceHeight = h;
 
     const sizes = computeBloomMips(w, h, this.#levels);
-    const textures: GPUTexture[] = [];
-    const views: GPUTextureView[] = [];
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
+    const downTexs: GPUTexture[] = [];
+    const downViews: GPUTextureView[] = [];
+    const upTexs: (GPUTexture | null)[] = [];
+    const upViews: (GPUTextureView | null)[] = [];
+
     for (let i = 0; i < sizes.length; i++) {
       const sz = sizes[i] as BloomMipSize;
-      const tex = this.#device.createTexture({
-        label: `post.bloom.mip${i}`,
+      const dt = this.#device.createTexture({
+        label: `post.bloom.down${i}`,
         size: { width: sz.width, height: sz.height },
         format: BLOOM_FORMAT,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        usage,
       });
-      textures.push(tex);
-      views.push(tex.createView());
+      downTexs.push(dt);
+      downViews.push(dt.createView());
+      if (i < sizes.length - 1) {
+        const ut = this.#device.createTexture({
+          label: `post.bloom.up${i}`,
+          size: { width: sz.width, height: sz.height },
+          format: BLOOM_FORMAT,
+          usage,
+        });
+        upTexs.push(ut);
+        upViews.push(ut.createView());
+      } else {
+        upTexs.push(null);
+        upViews.push(null);
+      }
     }
 
     const slots: MipSlot[] = [];
     for (let i = 0; i < sizes.length; i++) {
       const sz = sizes[i] as BloomMipSize;
-      const view = views[i] as GPUTextureView;
+      const downView = downViews[i] as GPUTextureView;
+      const upView = upViews[i] ?? null;
       const downUniform = this.#device.createBuffer({
         label: `post.bloom.down.u${i}`,
         size: BLOOM_PARAMS_BYTES,
@@ -234,26 +257,16 @@ export class BloomPyramid {
           ? null
           : this.#device.createBindGroup({
               label: `post.bloom.down.bg${i}`,
-              layout: this.#layout,
+              layout: this.#downLayout,
               entries: [
-                { binding: 0, resource: views[i - 1] as GPUTextureView },
+                { binding: 0, resource: downViews[i - 1] as GPUTextureView },
                 { binding: 1, resource: this.#sampler },
-                { binding: 2, resource: { buffer: downUniform } },
+                { binding: 2, resource: downView },
+                { binding: 3, resource: { buffer: downUniform } },
               ],
             });
-      const downPassDesc: GPURenderPassDescriptor = {
-        label: `post.bloom.down.${i}`,
-        colorAttachments: [
-          {
-            view,
-            loadOp: 'clear',
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            storeOp: 'store',
-          },
-        ],
-      };
 
-      const hasUp = i < sizes.length - 1;
+      const hasUp = upView !== null;
       const upUniform = hasUp
         ? this.#device.createBuffer({
             label: `post.bloom.up.u${i}`,
@@ -261,37 +274,36 @@ export class BloomPyramid {
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
           })
         : null;
+      const coarseView = hasUp ? (upViews[i + 1] ?? (downViews[i + 1] as GPUTextureView)) : null;
       const upBindGroup =
-        hasUp && upUniform
+        hasUp && upUniform && coarseView
           ? this.#device.createBindGroup({
               label: `post.bloom.up.bg${i}`,
-              layout: this.#layout,
+              layout: this.#upLayout,
               entries: [
-                { binding: 0, resource: views[i + 1] as GPUTextureView },
+                { binding: 0, resource: coarseView },
                 { binding: 1, resource: this.#sampler },
-                { binding: 2, resource: { buffer: upUniform } },
+                { binding: 2, resource: upView },
+                { binding: 3, resource: { buffer: upUniform } },
+                { binding: 4, resource: downView },
               ],
             })
           : null;
-      const upPassDesc: GPURenderPassDescriptor | null = hasUp
-        ? {
-            label: `post.bloom.up.${i}`,
-            colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
-          }
-        : null;
-      const weight = bloomUpsampleWeight(i, sizes.length);
+
       slots.push({
         width: sz.width,
         height: sz.height,
-        texture: textures[i] as GPUTexture,
-        view,
+        wgX: Math.ceil(sz.width / BLOOM_WG_SIZE),
+        wgY: Math.ceil(sz.height / BLOOM_WG_SIZE),
+        downTexture: downTexs[i] as GPUTexture,
+        downView,
         downUniform,
         downBindGroup,
-        downPassDesc,
+        upTexture: upTexs[i] ?? null,
+        upView,
         upUniform,
         upBindGroup,
-        upPassDesc,
-        upBlendColor: { r: weight, g: weight, b: weight, a: 1 },
+        upWeight: bloomUpsampleWeight(i, sizes.length),
       });
     }
     this.#slots = slots;
@@ -311,8 +323,12 @@ export class BloomPyramid {
       const srcH = i === 0 ? this.#sourceHeight : (this.#slots[i - 1] as MipSlot).height;
       s[0] = 1 / srcW;
       s[1] = 1 / srcH;
-      s[2] = i === 0 ? fireflyStrength : 0;
-      s[3] = i === 0 ? 1 : 0;
+      s[2] = 1 / slot.width;
+      s[3] = 1 / slot.height;
+      s[4] = slot.width;
+      s[5] = slot.height;
+      s[6] = i === 0 ? fireflyStrength : 0;
+      s[7] = 0;
       this.#device.queue.writeBuffer(
         slot.downUniform,
         0,
@@ -325,8 +341,12 @@ export class BloomPyramid {
         const coarse = this.#slots[i + 1] as MipSlot;
         s[0] = (0.5 / coarse.width) * radius;
         s[1] = (0.5 / coarse.height) * radius;
-        s[2] = 0;
-        s[3] = 0;
+        s[2] = 1 / slot.width;
+        s[3] = 1 / slot.height;
+        s[4] = slot.width;
+        s[5] = slot.height;
+        s[6] = 0;
+        s[7] = slot.upWeight;
         this.#device.queue.writeBuffer(
           slot.upUniform,
           0,
@@ -338,9 +358,8 @@ export class BloomPyramid {
     }
   }
 
-  /** Encodes downsample + energy-conserving upsample and returns mip 0's `GPUTextureView`. */
-  encode(
-    encoder: GPUCommandEncoder,
+  /** Ensures targets, step uniforms and source binding are ready before `encodeIntoPass()`. */
+  prepare(
     sourceView: GPUTextureView,
     width: number,
     height: number,
@@ -353,42 +372,63 @@ export class BloomPyramid {
     if (this.#boundSource !== sourceView || !this.#level0DownBindGroup) {
       this.#level0DownBindGroup = this.#device.createBindGroup({
         label: 'post.bloom.down.bg0',
-        layout: this.#layout,
+        layout: this.#downLayout,
         entries: [
           { binding: 0, resource: sourceView },
           { binding: 1, resource: this.#sampler },
-          { binding: 2, resource: { buffer: level0.downUniform } },
+          { binding: 2, resource: level0.downView },
+          { binding: 3, resource: { buffer: level0.downUniform } },
         ],
       });
       this.#boundSource = sourceView;
     }
+    return level0.upView ?? level0.downView;
+  }
 
-    for (let i = 0; i < this.#slots.length; i++) {
-      const slot = this.#slots[i] as MipSlot;
-      const bg = i === 0 ? this.#level0DownBindGroup : slot.downBindGroup;
-      const pass = encoder.beginRenderPass(slot.downPassDesc);
+  /** Dispatches all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
+  encodeIntoPass(pass: GPUComputePassEncoder): void {
+    const level0 = this.#slots[0];
+    if (!level0 || !this.#level0DownBindGroup) return;
+    pass.setPipeline(this.#downFirstPipeline);
+    pass.setBindGroup(0, this.#level0DownBindGroup);
+    pass.dispatchWorkgroups(level0.wgX, level0.wgY, 1);
+
+    if (this.#slots.length > 1) {
       pass.setPipeline(this.#downPipeline);
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
-    }
-
-    for (let i = this.#slots.length - 2; i >= 0; i--) {
-      const slot = this.#slots[i] as MipSlot;
-      const pass = encoder.beginRenderPass(slot.upPassDesc as GPURenderPassDescriptor);
+      for (let i = 1; i < this.#slots.length; i++) {
+        const slot = this.#slots[i] as MipSlot;
+        pass.setBindGroup(0, slot.downBindGroup);
+        pass.dispatchWorkgroups(slot.wgX, slot.wgY, 1);
+      }
       pass.setPipeline(this.#upPipeline);
-      pass.setBlendConstant(slot.upBlendColor);
-      pass.setBindGroup(0, slot.upBindGroup);
-      pass.draw(3);
-      pass.end();
+      for (let i = this.#slots.length - 2; i >= 0; i--) {
+        const slot = this.#slots[i] as MipSlot;
+        pass.setBindGroup(0, slot.upBindGroup);
+        pass.dispatchWorkgroups(slot.wgX, slot.wgY, 1);
+      }
     }
+  }
 
-    return level0.view;
+  /** Standalone entry point opening one compute pass and returning the combined bloom view. */
+  encode(
+    encoder: GPUCommandEncoder,
+    sourceView: GPUTextureView,
+    width: number,
+    height: number,
+    fireflyStrength: number = DEFAULT_FIREFLY_STRENGTH,
+    radius: number = DEFAULT_BLOOM_RADIUS,
+  ): GPUTextureView {
+    const outView = this.prepare(sourceView, width, height, fireflyStrength, radius);
+    const pass = encoder.beginComputePass(this.#passDesc);
+    this.encodeIntoPass(pass);
+    pass.end();
+    return outView;
   }
 
   #releaseSlots(): void {
     for (const slot of this.#slots) {
-      slot.texture.destroy();
+      slot.downTexture.destroy();
+      slot.upTexture?.destroy();
       slot.downUniform.destroy();
       slot.upUniform?.destroy();
     }

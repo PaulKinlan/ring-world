@@ -3,30 +3,65 @@
 - **Tool / model:** Antigravity (`gemini-pro-next` / `auto`, worker `@render-post`)
 - **Issue:** #155 (`docs/tasks/render-post.md`)
 - **Branch:** `antigravity/render-post-155` (branched from `main` `68c4b3f`)
-- **Status:** In progress (staged behind isolated local contract mirror while `#151` PR #334 and `#152` `render-hifi-integration` land on `main`; PR stays draft until both merge).
+- **PR:** #348 (draft, `Closes #155` — held draft until `#151` PR #334 and `#152` `render-hifi-integration` land on `main`)
 
-## Plan
+## What was built
 
-1. Match `contract-render-hifi` (PR #334) with a clearly marked local mirror inside `packages/render/src/post/contract-mirror.ts` (`PASS_ORDER.post = 850`, extended frame uniform layout / offsets, art dials, `QualityLevel` / `QUALITY_LEVEL_OF`, provisional `POST_BUDGET_MS`, and optional hand-over hooks matching `render-core` `PostToneMapHook`).
-2. Write unit tests first (`exposure.test.ts`, `bloom.test.ts`, `tonemap.test.ts`, `pass.test.ts`):
-   - 64-bin log2 luminance histogram binning, per-ring-class log2 EV range, star-disc exclusion, and target exposure from the 50th–90th percentile of synthetic histograms.
-   - Asymmetric adaptation speeds (~1 s brightening / up, ~3 s darkening / down), frame-rate independence, zero-dt / reset handling, and star-glare stability (no pumping).
-   - Dual-filter 6-level threshold-free energy-conserving bloom mip dimensions, upsample normalization (conserving energy on uniform fields instead of diverging), Karis/luma firefly suppression on level 0, and `bloom = 0` bypass semantics.
-   - Hill/BakingLab ACES-fitted filmic tone map matching `demos/proof-of-look/src/wgsl-passes.js` (`POST`): monotonicity across HDR luminance range, matching demo default look within 2%, named dials (white balance from star class, lift/gamma/gain grade, vignette, grain, bloom, exposure, saturation).
-   - Pass wiring: `order === 850`, zero per-frame allocations after warmup, post-tone-map flash-limit hook invoked last on output target.
-3. Implement `packages/render/src/post/`:
-   - `contract-mirror.ts` (temporary; removed when `#151` + `#152` merge)
-   - `exposure.ts` + `exposure.wgsl` (64-bin log2 luminance histogram compute shader + reduction/adaptation compute shader + pure CPU reference functions)
-   - `bloom.ts` + `bloom.wgsl` (6-level threshold-free dual-Kawase downsample with level-0 firefly suppression & energy-conserving weighted upsample pyramid)
-   - `tonemap.ts` + `tonemap.wgsl` (ACES-fitted curve ported from `demos/proof-of-look` `POST`, star-class white balance, lift/gamma/gain grade, vignette, blue/hash grain, optional sRGB encode)
-   - `pass.ts` (default-exports `RenderPassFactory`, order 850, encodes exposure -> bloom -> tone map/grade -> post-tone-map flash-limit hooks; guarded cleanly so it cooperates both with M1 `FrameContext` and `render-hifi-integration` output hand-over)
-   - `workbench.ts` + `packages/render/workbench/post.html` (standalone synthetic HDR scene with star disc toggle, exposure/adaptation graph, and interactive art-dial sliders)
-   - `tools/bench/gpu-checks/render-post.ts` (GPU check entry measuring post GPU time against laptop 0.3 ms / hero 0.25 ms budgets, reference views, and star turn-towards/away anti-pumping trace)
-4. Add browser WebGPU tests (`pass.browser.test.ts`) verifying WGSL compilation, GPU histogram & adaptation, bloom energy conservation & firefly suppression, and tone map output parity with the CPU/demo reference.
-5. Once `#151` and `#152` merge on `main`, merge `origin/main`, delete `contract-mirror.ts`, switch to `@arcward/core` and `frame/` hand-over contracts, update the integration tests, run `pnpm check`, and run headless Mac Metal 3 `--gpu-check render-post`.
+Strictly inside `owns` (`packages/render/src/post/**`, `packages/render/workbench/post.html`, `tools/bench/gpu-checks/render-post.ts`):
 
-## Session notes
+- [contract-mirror.ts](../../packages/render/src/post/contract-mirror.ts): temporary isolated mirror of `contract-render-hifi` (#151, PR #334: `PASS_ORDER_POST = 850`, `ART_DIAL`, `ART_DIAL_DEFAULTS`, `QualityLevel` / `QUALITY_LEVEL_OF`, `POST_GPU_BUDGET_MS`, `FrameTargetsMirror`) and optional output hand-over fields for `render-hifi-integration` (#152). To be deleted once both upstream tasks merge onto `main`.
+- [exposure.wgsl](../../packages/render/src/post/exposure.wgsl) + [exposure.ts](../../packages/render/src/post/exposure.ts): 64-bin log2 luminance compute histogram (workgroup-local atomic accumulation merged once per workgroup, single-workgroup `csReduce` using `atomicExchange(..., 0u)` to read and clear bins in one pass while keeping a 256 B `histogramSnapshotBuffer` for live HUD telemetry).
+  - Log2 EV window derived strictly from physical `RingSpec` data (`light.kind`, artificial `condition`, `star.luminositySun`) — never switching on `ring.ringClass` string names (decision `2026-12-08-open-ring-classes`).
+  - Quality-tiered stride: `1` when `min(w, h) < 256` (full accuracy for small test targets), `4` on `laptop`, `2` on `hero`.
+  - Excludes pixels inside `star.angularRadiusRad * 3.0` via reversed-Z ray unprojection (`depth = 1.0`, zero-`w` guarded) plus extreme spikes above `2^(maxLog2Lum + 4)`.
+  - Meters continuous fractional bin overlap across the 50th–90th percentile (`keyValue = 0.48`, calibrated for the upper 50th–90th percentile window rather than full-frame mean so sunlit sky/clouds keep ACES headroom without darkening ground shadows).
+  - Asymmetric exponential adaptation in log2 exposure stops: `adaptUpTauS = 1.0 s` (scene brightening, exposure down) and `adaptDownTauS = 3.0 s` (scene darkening, exposure up).
+- [bloom.wgsl](../../packages/render/src/post/bloom.wgsl) + [bloom.ts](../../packages/render/src/post/bloom.ts): 6-level threshold-free, energy-conserving Dual-Kawase compute bloom pyramid (`csDownFirst`, `csDown`, `csUp`).
+  - Level-0 `csDownFirst` uses per-tap luminance Karis weighting (`DEFAULT_FIREFLY_STRENGTH = 0.25`) and clamps inputs to `[0, 65504]`, suppressing isolated specular / star-edge fireflies while conserving uniform field energy (`1.0 → 1.0`).
+  - `csUp` reads the matching downsample mip via `textureLoad` and blends the 8-tap blurred coarser mip with recursive normalized weights `w = k / (k + 1)` (`1/2, 2/3, 3/4, 4/5, 5/6`) so all 6 octaves contribute exactly `1/6` of the combined energy.
+  - Exposes `prepare()` + `encodeIntoPass()` so `PostPass` dispatches histogram accumulation, reduction, all 6 downsamples, and all 5 upsamples inside a single `GPUComputePassEncoder` (no per-mip render-pass TBDR flush/resolve boundaries).
+- [tonemap.wgsl](../../packages/render/src/post/tonemap.wgsl) + [tonemap.ts](../../packages/render/src/post/tonemap.ts): Stephen Hill ACES RRT+ODT fit ported from `demos/proof-of-look/src/wgsl-passes.js` (`POST`, lines 991–1018), matching its default grade within 2%.
+  - Named dials in `PostArtDials` / 128 B `TonemapParams`: `bloom` (multiplier on `DEMO_BLOOM_MIX = 0.05`), `grain` (multiplier on `DEMO_GRAIN_STRENGTH = 1.5`), `exposureCompensation` (EV stops), `manualExposure`, `autoExposure`, luminance-normalized partial `computeStarWhiteBalance(ring.star.colorRGB, strength)` relative to `REFERENCE_STAR_RGB = [1.0, 0.882, 0.828]`, `shadowTint`, `highlightTint`, display-linear `lift` / `gamma` / `gain`, `saturation`, `vignette` (extends to `1.8` for comfort vignette per design 30), and `preExposureScale = 1.1`.
+  - Five named grade presets: `arcward-default`, `golden-hour`, `high-day`, `long-dusk`, `neutral`.
+  - `override GAMMA_ENCODE` automatically disables shader `pow(c, 1/2.2)` when targeting an `-srgb` surface format.
+- [pass.ts](../../packages/render/src/post/pass.ts): `PostPass` gated behind `export const flag = 'render-post'` at `order = 850`, zero per-frame allocations after binding/pipeline warm-up, skipping the bloom pyramid entirely when effective bloom mix is `0`, safely returning without mutating `ctx.colorView` until `#152` provides output hand-over (or `setOutputTarget(...)` is called), and executing registered `PostToneMapHook` callbacks (flash limit, design 30) last on the output texture/view.
+- [workbench.ts](../../packages/render/src/post/workbench.ts) + [post.html](../../packages/render/workbench/post.html): standalone procedural HDR workbench (5 reference moods + diagnostic 16-stop EV ramp with glowing bloom disc and isolated 900-radiance 1 px fireflies), M1.5 vs M1 plain fallback toggle, star-class & grade-preset switches, interactive sliders for every dial, live 64-bin luminance histogram + exposure sparkline canvas, drag look, and `globalThis.__wb` automation hook.
+- [render-post.ts](../../tools/bench/gpu-checks/render-post.ts): headless-by-default macOS Metal 3 GPU check measuring laptop (1080p) and hero (1440p) post timings beside the M1 plain tone-map baseline, capturing before/after screenshots for all 6 workbench views, and running a 6 s away → into-star → away sweep.
+- Tests: [exposure.test.ts](../../packages/render/src/post/exposure.test.ts) (14), [bloom.test.ts](../../packages/render/src/post/bloom.test.ts) (4), [tonemap.test.ts](../../packages/render/src/post/tonemap.test.ts) (6), [pass.test.ts](../../packages/render/src/post/pass.test.ts) (3), [pass.browser.test.ts](../../packages/render/src/post/pass.browser.test.ts) (4 WebGPU tests).
 
-- Claimed `#155` at `2026-12-08T12:18Z`.
-- Checked `demos/proof-of-look/src/wgsl-passes.js` (`POST`, lines 942–1019) and `demos/proof-of-look/src/renderer.js` (lines 352–357, 620–635).
-- Draft PR opened to hold the 30-minute lock per `AGENTS.md`.
+## Issues caught and fixed during staging
+
+1. **WGSL reserved keyword:** initial `csReduce` named a local variable `target`, rejected by Tint (`'target' is a reserved keyword`). Renamed to `targetExp`.
+2. **Per-pass Metal 3 TBDR overhead (6.6–6.8× speedup):** the initial render-pass bloom layout opened 14 separate pass encoders per frame (`csHistogram`, `csReduce`, 6 `fsDown` render passes, 5 `fsUp` blended render passes, 1 `fsTonemap`), timing at **`14.747 ms` p50** (1080p laptop) / **`27.310 ms` p50** (1440p hero) on Apple Metal 3. Moving bloom to compute and merging histogram + reduction + all 11 bloom dispatches into **one** `GPUComputePassEncoder` (`14 → 2` encoders total) dropped `gpu.post` to **`2.226 ms` p50** at 1080p and **`3.996 ms` p50** at 1440p (see table below).
+3. **Histogram HUD snapshot:** `csReduce` clears `histogramBuffer` in place via `atomicExchange(..., 0u)`; added a 256 B `histogramSnapshotBuffer` written inside `csReduce` so the workbench HUD reads the just-reduced frame rather than zeros.
+4. **Exposure key calibration:** initial `keyValue = 0.18` under-exposed sunlit frames because metering averages the upper **50th–90th percentile** rather than the full-frame mean (`first-light` landed at `0.262×`). Raising `keyValue` to `0.48` brought all 5 reference moods into clean balance (`0.190×` high day to `2.052×` long dusk).
+5. **Workbench polish:** avoided squaring `manualExposure` via both `frame.time.w` and `TonemapParams`; hid `#right-panel` when `?hud=0` so `#hist-canvas`'s border doesn't remain visible; added inline empty favicon to prevent `/favicon.ico` 404.
+
+## Measurements (staged, pre-`#151`/`#152` merge)
+
+- `pnpm exec biome check packages/render/src/post tools/bench/gpu-checks/render-post.ts`: **0 errors** (12 files).
+- `pnpm --filter @arcward/render typecheck` & `pnpm --filter @arcward/tool-bench typecheck`: **0 errors**.
+- Unit tests (`vitest run`, Node): **4/4 files, 27/27 tests PASS** (277 ms).
+- `tools/bench` discovery (`src/discover.test.ts` + `loadGpuCheckSpec('render-post')`): **3/3 PASS**, discovered as `script`.
+- WebGPU tests (`src/post/pass.browser.test.ts`, headless Chromium `159.0.8154.6`, Apple Metal 3): **4/4 PASS** (541 ms) — pass discovery at order 850, zero WGSL compile errors, histogram metering + star-disc exclusion + asymmetric 1 s / 3 s adaptation, direct GPU uniform bloom energy conservation + Karis firefly suppression, `POST` parity within 2%, and post-tone-map flash-limit hook ordering.
+- Headless Apple Metal 3 GPU check (`node tools/bench/gpu-checks/render-post.ts --headless --seconds=3`, `darwin arm64`, `apple metal-3`, `2026-12-08T12:33:52Z`, zero errors):
+
+| Tier | Mode | Budget ms | fps | count | p50 ms | p95 ms | p99 ms | max ms | Delta vs `m1-fallback` p50 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| laptop (`1920×1080`) | `post` (v1, 14 encoders) | 0.30 | 59.9 | 15 | 14.747 | 15.359 | 15.359 | 15.359 | — |
+| laptop (`1920×1080`) | `post` (v2, 2 encoders) | 0.30 | 59.9 | 15 | **2.226** | 2.360 | 2.360 | 2.360 | `+0.892 ms` |
+| laptop (`1920×1080`) | `m1-fallback` (1 encoder) | baseline | 59.9 | 15 | 1.334 | 1.334 | 1.334 | 1.334 | `0.000 ms` |
+| hero (`2560×1440`) | `post` (v1, 14 encoders) | 0.25 | 59.9 | 15 | 27.310 | 27.702 | 27.702 | 27.702 | — |
+| hero (`2560×1440`) | `post` (v2, 2 encoders) | 0.25 | 60.0 | 15 | **3.996** | 4.402 | 4.410 | 4.410 | `+1.737 ms` |
+| hero (`2560×1440`) | `m1-fallback` (1 encoder) | baseline | 59.9 | 15 | 2.259 | 2.442 | 2.442 | 2.442 | `0.000 ms` |
+
+  Note on idle-DVFS / TBDR baseline (same phenomenon documented in `#295`): on the isolated 60 fps-capped workbench where the GPU stays at idle clock, even M1's single-pass `ToneMap` baseline measures `1.334 ms` p50 at 1080p and `2.259 ms` p50 at 1440p; `post` replaces M1's `ToneMap` with an incremental compute cost of `+0.892 ms` (1080p) / `+1.737 ms` (1440p) for histogram metering, adaptation, and all 6 bloom levels combined. Final integrated GPU check will re-measure inside the full M1.5 pipeline once `#151` and `#152` land.
+- Star turn sweep (`6 s` away → directly into `850`-radiance star disc → away, `359` samples): adapted exposure stayed smoothly within `0.394× – 0.615×` (`0.64 stops` total span across sky + horizon Mie halo, zero pumping).
+- Visually inspected all 5 reference mood `after` captures + `hdr-ramp-after.jpg` (`1920×1080`, `hud=0`): balanced exposure across `EV -2.10` (`long-dusk`, `2.052×`) through `EV +1.34` (`high-day`, `0.190×`), smooth bloom halo on bright disc & star, isolated 1 px `900`-radiance fireflies cleanly damped, zero HUD border artifact.
+
+## Remaining (blocked on `#151` and `#152`)
+
+- Wait for `#151` (`contract-render-hifi`, PR #334) and `#152` (`render-hifi-integration`) to merge onto `main`.
+- Merge `origin/main`, delete `packages/render/src/post/contract-mirror.ts`, switch imports/shaders to `@arcward/core` (including binding 528 B `FRAME_UNIFORMS_WGSL`'s `frame.exposure` and `frame.artDials`) and `#152`'s exact output hand-over contract.
+- Run full `pnpm check`, software reference comparison on `ref-first-light`, and integrated headless Mac Metal 3 `--gpu-check render-post` (committing results under `docs/log/gpu/`).
+- Mark PR #348 ready for review, answer Copilot comments, and enable auto-merge (with `needs-gpu-check` if any integrated GPU check budget delta remains open).

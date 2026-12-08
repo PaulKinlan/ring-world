@@ -46,7 +46,10 @@ export const DEFAULT_EXPOSURE_CONFIG: Readonly<ExposureConfig> = {
   highPercentile: 0.9,
   adaptUpTauS: 1.0,
   adaptDownTauS: 3.0,
-  keyValue: 0.18,
+  // Calibrated for the upper 50th–90th percentile metering window (lit midtones / sky rather than
+  // full-frame average), matching demos/proof-of-look ground-irradiance brightness while leaving
+  // sunlit clouds headroom on the ACES filmic shoulder.
+  keyValue: 0.48,
   starExclusionScale: 3.0,
   defaultExposure: 1.0,
 };
@@ -106,7 +109,7 @@ fn csReduce(@builtin(local_invocation_index) li: u32) {
 
   let prevRaw = state[0].x;
   let prev = select(params.limits.w, prevRaw, prevRaw > 0.0);
-  var target = prev;
+  var targetExp = prev;
   let minLog2 = params.logRange.x;
   let rangeLog2 = params.logRange.y - minLog2;
   let binWidth = rangeLog2 / f32(HISTOGRAM_BINS);
@@ -130,31 +133,31 @@ fn csReduce(@builtin(local_invocation_index) li: u32) {
     }
     if (weightSum > 0.0) {
       let avgLum = exp2(weightedLog2 / weightSum);
-      target = clamp(params.logRange.w / max(avgLum, 1e-6), params.limits.y, params.limits.z);
+      targetExp = clamp(params.logRange.w / max(avgLum, 1e-6), params.limits.y, params.limits.z);
     }
   } else if (params.sampling.w > 0.5) {
-    target = clamp(params.limits.w, params.limits.y, params.limits.z);
+    targetExp = clamp(params.limits.w, params.limits.y, params.limits.z);
   }
 
   let dt = params.limits.x;
   var adapted = prev;
   if (params.sampling.w > 0.5 || prevRaw <= 0.0) {
-    adapted = target;
+    adapted = targetExp;
   } else if (dt > 0.0) {
     // Lower target exposure means scene luminance rose (light adaptation -> adaptUpTauS).
-    let tau = select(params.percentiles.w, params.percentiles.z, target < prev);
+    let tau = select(params.percentiles.w, params.percentiles.z, targetExp < prev);
     if (tau <= 0.0) {
-      adapted = target;
+      adapted = targetExp;
     } else {
       let alpha = 1.0 - exp(-dt / tau);
       let curLog = log2(max(prev, 1e-6));
-      let tgtLog = log2(max(target, 1e-6));
+      let tgtLog = log2(max(targetExp, 1e-6));
       adapted = clamp(exp2(mix(curLog, tgtLog, alpha)), params.limits.y, params.limits.z);
     }
   }
 
   let adaptedLog2Lum = log2(max(params.logRange.w / max(adapted, 1e-6), 1e-12));
-  state[0] = vec4<f32>(adapted, prev, target, adaptedLog2Lum);
+  state[0] = vec4<f32>(adapted, prev, targetExp, adaptedLog2Lum);
 }
 `;
 
@@ -377,11 +380,12 @@ export class ExposureStage {
   readonly #histPipeline: GPUComputePipeline;
   readonly #reducePipeline: GPUComputePipeline;
   readonly #reduceBindGroup: GPUBindGroup;
-  readonly #histPassDesc: GPUComputePassDescriptor = { label: 'post.exposure.histogram' };
-  readonly #reducePassDesc: GPUComputePassDescriptor = { label: 'post.exposure.reduce' };
+  readonly #histPassDesc: GPUComputePassDescriptor = { label: 'post.exposure' };
   #histBindGroup: GPUBindGroup | null = null;
   #boundFrame: GPUBuffer | null = null;
   #boundScene: GPUTextureView | null = null;
+  #wgX = 1;
+  #wgY = 1;
   #needsReset = true;
 
   constructor(device: GPUDevice) {
@@ -473,8 +477,8 @@ export class ExposureStage {
     this.#needsReset = true;
   }
 
-  /** Encodes histogram build + reduction into `encoder`. Allocates nothing once bindings warm up. */
-  encode(encoder: GPUCommandEncoder, opts: ExposureEncodeOptions): void {
+  /** Uploads uniforms and refreshes cached bind groups prior to `encodeIntoPass()`. */
+  prepare(opts: ExposureEncodeOptions): void {
     const cfg = opts.config ?? DEFAULT_EXPOSURE_CONFIG;
     const width = Math.max(1, opts.width | 0);
     const height = Math.max(1, opts.height | 0);
@@ -535,20 +539,28 @@ export class ExposureStage {
 
     const sampleW = Math.ceil(width / stride);
     const sampleH = Math.ceil(height / stride);
-    const wgX = Math.ceil(sampleW / HISTOGRAM_WORKGROUP_X);
-    const wgY = Math.ceil(sampleH / HISTOGRAM_WORKGROUP_Y);
+    this.#wgX = Math.ceil(sampleW / HISTOGRAM_WORKGROUP_X);
+    this.#wgY = Math.ceil(sampleH / HISTOGRAM_WORKGROUP_Y);
+  }
 
-    const histPass = encoder.beginComputePass(this.#histPassDesc);
-    histPass.setPipeline(this.#histPipeline);
-    histPass.setBindGroup(0, this.#histBindGroup);
-    histPass.dispatchWorkgroups(wgX, wgY, 1);
-    histPass.end();
+  /** Dispatches histogram accumulation + reduction inside an open `GPUComputePassEncoder`. */
+  encodeIntoPass(pass: GPUComputePassEncoder): void {
+    if (!this.#histBindGroup) return;
+    pass.setPipeline(this.#histPipeline);
+    pass.setBindGroup(0, this.#histBindGroup);
+    pass.dispatchWorkgroups(this.#wgX, this.#wgY, 1);
 
-    const reducePass = encoder.beginComputePass(this.#reducePassDesc);
-    reducePass.setPipeline(this.#reducePipeline);
-    reducePass.setBindGroup(0, this.#reduceBindGroup);
-    reducePass.dispatchWorkgroups(1, 1, 1);
-    reducePass.end();
+    pass.setPipeline(this.#reducePipeline);
+    pass.setBindGroup(0, this.#reduceBindGroup);
+    pass.dispatchWorkgroups(1, 1, 1);
+  }
+
+  /** Encodes histogram build + reduction into one compute pass. Allocates nothing after warm-up. */
+  encode(encoder: GPUCommandEncoder, opts: ExposureEncodeOptions): void {
+    this.prepare(opts);
+    const pass = encoder.beginComputePass(this.#histPassDesc);
+    this.encodeIntoPass(pass);
+    pass.end();
   }
 
   destroy(): void {

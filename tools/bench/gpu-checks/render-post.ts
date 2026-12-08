@@ -186,42 +186,48 @@ try {
     log('');
   }
 
-  // 2. Post pass GPU timings across laptop (1080p) and hero (1440p) tiers.
+  // 2. Post pass GPU timings across laptop (1080p) and hero (1440p) tiers, plus M1 plain baseline.
   log('### Post pass GPU time');
   log('');
-  log('| Tier | Budget ms | fps | gpu.post count | p50 ms | p95 ms | p99 ms | max ms |');
-  log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  log('| Tier | Mode | Budget ms | fps | count | p50 ms | p95 ms | p99 ms | max ms |');
+  log('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const tier of TIERS) {
     await page.setViewportSize({ width: tier.width, height: tier.height });
-    await page.evaluate((q) => {
-      (globalThis as unknown as { __wb: WbHandle }).__wb.setScene({
-        scene: 'first-light',
-        mode: 'post',
-        quality: q,
-        autoExposure: true,
-        bloom: 1.0,
-        grain: 1.0,
-        hud: false,
-      });
-    }, tier.quality);
-    await page.waitForTimeout(1000);
-    await page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.clearHists());
-    const f0 = (await state()).frames;
-    const t0 = Date.now();
-    await page.waitForTimeout(Math.max(sampleSeconds, 2) * 1000);
-    const st = await state();
-    const fps = ((st.frames - f0) * 1000) / Math.max(1, Date.now() - t0);
-    const h = Object.entries(st.hists).find(
-      ([k]) => k.startsWith('gpu.') && k.endsWith('post'),
-    )?.[1];
-    if (h) {
-      log(
-        `| ${tier.label} | ${tier.budgetMs.toFixed(2)} | ${fps.toFixed(1)} | ${h.count} | ${h.p50.toFixed(3)} | ${h.p95.toFixed(3)} | ${h.p99.toFixed(3)} | ${h.max.toFixed(3)} |`,
+    for (const mode of ['post', 'm1-fallback'] as const) {
+      await page.evaluate(
+        ({ q, m }) => {
+          (globalThis as unknown as { __wb: WbHandle }).__wb.setScene({
+            scene: 'first-light',
+            mode: m,
+            quality: q,
+            autoExposure: true,
+            bloom: 1.0,
+            grain: 1.0,
+            hud: false,
+          });
+        },
+        { q: tier.quality, m: mode },
       );
-    } else {
-      log(
-        `| ${tier.label} | ${tier.budgetMs.toFixed(2)} | ${fps.toFixed(1)} | 0 | n/a | n/a | n/a | n/a |`,
-      );
+      await page.waitForTimeout(800);
+      await page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.clearHists());
+      const f0 = (await state()).frames;
+      const t0 = Date.now();
+      await page.waitForTimeout(Math.max(sampleSeconds, 2) * 1000);
+      const st = await state();
+      const fps = ((st.frames - f0) * 1000) / Math.max(1, Date.now() - t0);
+      const h = Object.entries(st.hists).find(
+        ([k]) => k.startsWith('gpu.') && k.endsWith('post'),
+      )?.[1];
+      const budget = mode === 'post' ? tier.budgetMs.toFixed(2) : 'baseline';
+      if (h) {
+        log(
+          `| ${tier.label} | ${mode} | ${budget} | ${fps.toFixed(1)} | ${h.count} | ${h.p50.toFixed(3)} | ${h.p95.toFixed(3)} | ${h.p99.toFixed(3)} | ${h.max.toFixed(3)} |`,
+        );
+      } else {
+        log(
+          `| ${tier.label} | ${mode} | ${budget} | ${fps.toFixed(1)} | 0 | n/a | n/a | n/a | n/a |`,
+        );
+      }
     }
   }
   log('');
