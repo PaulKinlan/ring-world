@@ -56,6 +56,12 @@ at 150 (passes run in ascending order), when no depth exists yet, so returning t
 that saving. Keep the sky after depth exists (after 150) when the prepass lands, and update
 `PASS_ORDER.sky` in `packages/core` to match then.
 
+Similarly, the scene-space `DebugGridPass` (`?flags=debug-grid`) draws depth-tested HDR lines
+into `ctx.colorView` at local order `790` (`PASS_ORDER.resolve - 10`, after `clouds` at 310 and
+strictly before `resolve` at 800 and `post` at 850) so TAA resolve and post-processing capture
+and tone-map its output instead of presenting an earlier snapshot (#455). `PASS_ORDER.debug`
+(900) remains reserved for post-presentation overlay debug passes.
+
 ### Targets
 
 | Target | Format | Why |
