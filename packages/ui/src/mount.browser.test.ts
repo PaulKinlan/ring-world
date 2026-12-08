@@ -1,5 +1,5 @@
 import { FRAME_BUDGET_MS } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { discoverPanels, mountUi, UI_UPDATE_MS } from './mount.ts';
 import { mountFake } from './test-mount.ts';
@@ -343,5 +343,111 @@ describe('mountUi', () => {
       for (const t of ['keydown', 'mousedown', 'pointerdown', 'wheel'])
         window.removeEventListener(t, listen);
     }
+  });
+
+  it('toggles .aw-locked and auto-fades the pointer-lock hint, suppressed by unlock, clean view, or showLockHint: false (#326)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let locked = false;
+      const { root, ui } = mountFake({ isPointerLocked: () => locked });
+      const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+      const hint = root.querySelector<HTMLElement>('.aw-lock-hint') as HTMLElement;
+      expect(host.classList.contains('aw-locked')).toBe(false);
+      expect(hint.classList.contains('aw-show')).toBe(false);
+
+      locked = true;
+      document.dispatchEvent(new Event('pointerlockchange'));
+      expect(host.classList.contains('aw-locked')).toBe(true);
+      expect(hint.classList.contains('aw-show')).toBe(true);
+      expect(hint.textContent).toContain('Tab for cursor');
+
+      await vi.advanceTimersByTimeAsync(3600);
+      expect(hint.classList.contains('aw-show')).toBe(false);
+
+      // Re-entering lock shows the hint again; clean view (H) hides it immediately.
+      locked = false;
+      document.dispatchEvent(new Event('pointerlockchange'));
+      locked = true;
+      document.dispatchEvent(new Event('pointerlockchange'));
+      expect(hint.classList.contains('aw-show')).toBe(true);
+      ui.toggleCleanView?.(true);
+      expect(hint.hidden).toBe(true);
+      expect(hint.classList.contains('aw-show')).toBe(false);
+
+      const suppressed = mountFake({ isPointerLocked: () => true, showLockHint: false });
+      const suppressedHint = suppressed.root.querySelector<HTMLElement>(
+        '.aw-lock-hint',
+      ) as HTMLElement;
+      expect(suppressedHint.hidden).toBe(true);
+      expect(suppressedHint.classList.contains('aw-show')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases pointer lock, expands collapsed panels, and focuses controls on M/R/T/K, blurring on Escape (#326)', () => {
+    const exitSpy = vi.fn();
+    const { panel, ui } = mountFake({ exitPointerLock: exitSpy });
+    const ring = panel('ring-picker');
+    const time = panel('time');
+    const share = panel('share');
+
+    // Collapse ring picker first so the hotkey must expand it before focusing.
+    const collapseBtn = ring.querySelector<HTMLButtonElement>('button.aw-collapse');
+    collapseBtn?.click();
+    expect(collapseBtn?.getAttribute('aria-expanded')).toBe('false');
+
+    // Also start from clean view to confirm panel hotkeys restore the overlay.
+    ui.toggleCleanView?.(true);
+    const pressKey = (code: string, target: EventTarget = document.body) => {
+      const ev = new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+
+    expect(pressKey('KeyR').defaultPrevented).toBe(true);
+    expect(exitSpy).toHaveBeenCalledTimes(1);
+    expect(collapseBtn?.getAttribute('aria-expanded')).toBe('true');
+    expect(ring.contains(document.activeElement)).toBe(true);
+
+    // Pressing Escape on a focused overlay control blurs back to the world.
+    pressKey('Escape', document.activeElement as HTMLElement);
+    expect(ring.contains(document.activeElement)).toBe(false);
+
+    expect(pressKey('KeyT').defaultPrevented).toBe(true);
+    expect(time.contains(document.activeElement)).toBe(true);
+
+    expect(pressKey('KeyK', document.activeElement as HTMLElement).defaultPrevented).toBe(true);
+    expect(share.contains(document.activeElement)).toBe(true);
+
+    expect(pressKey('KeyM', document.activeElement as HTMLElement).defaultPrevented).toBe(true);
+    expect(ring.contains(document.activeElement)).toBe(true);
+    expect(exitSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it('treats undefined pointerLockElement as unlocked and blurs overlay focus when lock is acquired (#326)', () => {
+    const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'pointerLockElement');
+    Object.defineProperty(document, 'pointerLockElement', {
+      configurable: true,
+      get: () => undefined,
+    });
+    try {
+      const noApi = mountFake();
+      const noApiHost = noApi.root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+      expect(noApiHost.classList.contains('aw-locked')).toBe(false);
+    } finally {
+      if (desc) Object.defineProperty(document, 'pointerLockElement', desc);
+      else
+        delete (document as unknown as { pointerLockElement?: Element | null }).pointerLockElement;
+    }
+
+    let locked = false;
+    const { panel } = mountFake({ isPointerLocked: () => locked, showLockHint: false });
+    const pauseBtn = panel('time').querySelector<HTMLButtonElement>('button[data-action="pause"]');
+    pauseBtn?.focus();
+    expect(document.activeElement).toBe(pauseBtn);
+    locked = true;
+    document.dispatchEvent(new Event('pointerlockchange'));
+    expect(document.activeElement).not.toBe(pauseBtn);
   });
 });

@@ -19,8 +19,12 @@ describe('bindings', () => {
     expect(bits).not.toContain(INPUT_BUTTONS.pointerLocked);
   });
 
-  it('includes keyboard defaults for fly speed up and down', () => {
+  it('includes keyboard defaults for fly speed and pointer-lock cursor release', () => {
     expect(defaultBindings.speedUp).toEqual(expect.arrayContaining(['BracketRight', 'Equal']));
     expect(defaultBindings.speedDown).toEqual(expect.arrayContaining(['BracketLeft', 'Minus']));
+    expect(defaultBindings.togglePointerLock).toContain('Tab');
+    expect(defaultBindings.holdReleasePointer).toEqual(
+      expect.arrayContaining(['AltLeft', 'AltRight']),
+    );
   });
 });

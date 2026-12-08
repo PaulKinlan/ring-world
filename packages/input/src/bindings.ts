@@ -19,6 +19,8 @@ export const ACTIONS = [
   'releasePointer',
   'speedUp',
   'speedDown',
+  'togglePointerLock',
+  'holdReleasePointer',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -43,6 +45,8 @@ export const defaultBindings: Bindings = {
   releasePointer: ['Escape'],
   speedUp: ['BracketRight', 'Equal', padCode(PAD.up)],
   speedDown: ['BracketLeft', 'Minus', padCode(PAD.down)],
+  togglePointerLock: ['Tab'],
+  holdReleasePointer: ['AltLeft', 'AltRight'],
 };
 
 /** How far one speedUp/speedDown press moves wheelAccum: one ordinary wheel notch. */
@@ -62,6 +66,8 @@ export const ACTION_BUTTON_BITS: Readonly<Record<Action, number>> = {
   releasePointer: 0,
   speedUp: 0,
   speedDown: 0,
+  togglePointerLock: 0,
+  holdReleasePointer: 0,
 };
 
 /** The code for a mouse button, as used in bindings. */

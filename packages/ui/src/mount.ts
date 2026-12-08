@@ -16,6 +16,13 @@ import type {
 /** The DOM is updated at most this often (task: at most 4 times a second). */
 export const UI_UPDATE_MS = 250;
 const TOAST_MS = 2500;
+const LOCK_HINT_MS = 3500;
+const PANEL_HOTKEYS: Readonly<Record<string, string>> = {
+  KeyM: 'ring-picker',
+  KeyR: 'ring-picker',
+  KeyT: 'time',
+  KeyK: 'share',
+};
 /** Passed to `render` when everything should be drawn. */
 const ALL: ReadonlySet<keyof UiState> = new Set();
 const AREAS: readonly PanelArea[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
@@ -86,6 +93,16 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   restoreBtn.append(restoreLabel, restoreKey);
   host.append(restoreBtn);
 
+  const suppressLockHint =
+    api.showLockHint === false ||
+    new URLSearchParams(doc.defaultView?.location?.search ?? '').get('benchShot') === '1';
+  const lockHintEl = doc.createElement('div');
+  lockHintEl.className = 'aw-lock-hint';
+  lockHintEl.setAttribute('aria-hidden', 'true');
+  lockHintEl.textContent = 'Tab for cursor · Hold Alt to peek · Esc to exit';
+  if (suppressLockHint) lockHintEl.hidden = true;
+  host.append(lockHintEl);
+
   const toastEl = doc.createElement('div');
   toastEl.className = 'aw-toast';
   toastEl.setAttribute('role', 'status');
@@ -144,6 +161,32 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
 
   let hudShown = false;
   let cleanView = false;
+  let pointerLocked = false;
+  let lockHintTimer: ReturnType<typeof setTimeout> | undefined;
+  const hideLockHint = () => {
+    clearTimeout(lockHintTimer);
+    lockHintTimer = undefined;
+    lockHintEl.classList.remove('aw-show');
+  };
+  const syncLock = () => {
+    const nextLocked = api.isPointerLocked ? api.isPointerLocked() : doc.pointerLockElement != null;
+    const entered = nextLocked && !pointerLocked;
+    pointerLocked = nextLocked;
+    host.classList.toggle('aw-locked', pointerLocked);
+    if (entered) {
+      const active = doc.activeElement;
+      if (active instanceof HTMLElement && host.contains(active)) active.blur();
+    }
+    if (!pointerLocked || cleanView || suppressLockHint) {
+      hideLockHint();
+      return;
+    }
+    if (entered) {
+      lockHintEl.classList.add('aw-show');
+      clearTimeout(lockHintTimer);
+      lockHintTimer = setTimeout(hideLockHint, LOCK_HINT_MS);
+    }
+  };
 
   function flush(): void {
     clearTimeout(timer);
@@ -181,6 +224,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     host.classList.toggle('aw-clean', cleanView);
     for (const el of areas.values()) el.hidden = cleanView;
     restoreBtn.hidden = !cleanView;
+    lockHintEl.hidden = cleanView || suppressLockHint;
+    if (cleanView) hideLockHint();
     for (const m of mounted) {
       if (m.panel.toggled) m.inst.setVisible?.(!cleanView && hudShown);
       if (!cleanView && !m.el.hidden) m.dirty = true;
@@ -198,14 +243,46 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
 
   restoreBtn.addEventListener('click', () => toggleCleanView(false));
 
+  const focusPanel = (panelId: string): boolean => {
+    const entry = mounted.find((m) => m.panel.id === panelId && !m.el.hidden);
+    if (!entry) return false;
+    if (cleanView) toggleCleanView(false);
+    if (api.exitPointerLock) {
+      api.exitPointerLock();
+    } else if (doc.pointerLockElement != null && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+    const collapse = entry.el.querySelector<HTMLButtonElement>(
+      'button.aw-collapse[aria-expanded="false"]',
+    );
+    collapse?.click();
+    const control =
+      entry.el.querySelector<HTMLElement>(
+        '.aw-body select:not(:disabled):not([hidden]), .aw-body button:not(:disabled):not([hidden]), .aw-body input:not(:disabled):not([hidden])',
+      ) ??
+      entry.el.querySelector<HTMLElement>(
+        'button:not(:disabled):not([hidden]), select:not(:disabled):not([hidden]), input:not(:disabled):not([hidden])',
+      );
+    control?.focus();
+    return true;
+  };
+
   // Focus boundary: keys, clicks and wheel turns aimed at the overlay's controls stop here,
   // so game input (listening on the window) does not also act on them: Space on a button
   // must press the button, not jump, and a click must not take the pointer lock. Key-ups
-  // still pass, so a key held before focus moved is released. Backquote and H are handled
-  // here, since they no longer reach the document.
+  // still pass, so a key held before focus moved is released. Backquote, H and panel hotkeys
+  // are handled here, since they no longer reach the document; Escape blurs back to the world.
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
-    if (e.code === 'Backquote' || e.code === 'KeyH') onKey(e);
+    if (e.code === 'Escape' && !e.defaultPrevented) {
+      const active = doc.activeElement;
+      if (active instanceof HTMLElement && host.contains(active)) {
+        active.blur();
+        e.preventDefault();
+      }
+    } else if (e.code === 'Backquote' || e.code === 'KeyH' || e.code in PANEL_HOTKEYS) {
+      onKey(e);
+    }
     e.stopPropagation();
   };
   host.addEventListener('keydown', onOverlayKey);
@@ -220,9 +297,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       toggleHud();
     } else if (e.code === 'KeyH') {
       toggleCleanView();
+    } else if (!e.shiftKey) {
+      const panelId = PANEL_HOTKEYS[e.code];
+      if (panelId && focusPanel(panelId)) e.preventDefault();
     }
   };
   doc.addEventListener('keydown', onKey);
+  doc.addEventListener('pointerlockchange', syncLock);
+  syncLock();
 
   if (api.dev) applyHud(true, false);
   flush();
@@ -241,7 +323,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     destroy() {
       clearTimeout(timer);
       clearTimeout(toastTimer);
+      clearTimeout(lockHintTimer);
       doc.removeEventListener('keydown', onKey);
+      doc.removeEventListener('pointerlockchange', syncLock);
       for (const m of mounted) m.inst.destroy?.();
       host.remove();
     },
