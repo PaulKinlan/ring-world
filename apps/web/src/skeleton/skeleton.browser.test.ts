@@ -137,15 +137,24 @@ const modes: { label: string; flags: string[]; shared: boolean }[] = crossOrigin
     ]
   : [{ label: 'copy fallback, page not isolated', flags: [], shared: false }];
 
+/**
+ * The plumbing tests below check workers, input, snapshots and presenting, not the
+ * picture: they draw the debug grid instead of terrain and aerial perspective, which in
+ * software WebGPU slow the page's frames enough to time out a canvas screenshot. The
+ * defaults themselves are covered under 'defaults'.
+ */
+const PLUMBING = ['debug-grid', 'no-render-terrain', 'no-render-atmosphere'];
+
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
   it('starts both workers, moves under keyboard and mouse, and presents a frame', async () => {
-    const p = boot(flags);
+    const p = boot([...flags, ...PLUMBING]);
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
     expect(p.sk.app.shared).toBe(shared);
     expect(p.sk.flags.map((f) => f.name)).toEqual(flags);
-    // The debug grid is on by default, so the page is never an empty black screen.
+    // This plumbing test draws the debug grid instead of terrain (see PLUMBING).
     expect(p.sk.app.flags).toContain('debug-grid');
+    expect(p.sk.app.flags).not.toContain('render-terrain');
 
     // Sim is running when its view messages arrive, with the eye above the grid (#144):
     // the player controller stands you on the ground.
@@ -249,20 +258,29 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
         Object.defineProperty(Navigator.prototype, 'getGamepads', real);
     };
 
-    const p = boot(flags);
+    const p = boot([...flags, ...PLUMBING]);
     expect(await p.sk.app.started).toBe(true);
     await nextView(p);
 
+    // Hold Y until sim reports fly mode: the pad is polled once per animation frame, and
+    // with terrain on, software WebGPU can hold a frame longer than a quick tap (the toggle
+    // fires on the press edge, so holding it does not toggle twice).
     (buttons[3] as { pressed: boolean }).pressed = true;
-    await sleep(150);
-    (buttons[3] as { pressed: boolean }).pressed = false;
     const flying = await until(() => p.latest().mode === 'fly' && p.latest(), 20_000, 'fly mode');
+    (buttons[3] as { pressed: boolean }).pressed = false;
 
-    // Left stick forward, right stick right.
+    // Left stick forward, right stick right, held until sim has moved and turned (polled
+    // per animation frame, which software WebGPU with terrain on can slow right down).
     pad.axes = [0, -1, 1, 0];
-    await sleep(600);
+    const after = await until(
+      () => {
+        const v = p.latest();
+        return distance(v, flying) > 1 && v.look[0] !== flying.look[0] && v;
+      },
+      20_000,
+      'the pad to move and turn the view',
+    );
     pad.axes = [0, 0, 0, 0];
-    const after = await nextView(p);
     expect(distance(after, flying)).toBeGreaterThan(1);
     expect(after.look[0]).not.toBe(flying.look[0]);
   }, 60_000);
@@ -282,7 +300,7 @@ describe('status line', () => {
 });
 
 describe('defaults', () => {
-  it('turns the debug grid off with no-debug-grid, and keeps it out of the link', async () => {
+  it('draws the debug grid only when asked, and keeps the defaults out of the link', async () => {
     const urls: string[] = [];
     const canvas = document.createElement('canvas');
     const message = document.createElement('div');
@@ -290,25 +308,26 @@ describe('defaults', () => {
     sk = startSkeleton({
       canvas,
       message,
-      location: { pathname: `/r/${RING}`, search: '?flags=no-debug-grid', hash: '' },
+      location: { pathname: `/r/${RING}`, search: '', hash: '' },
       history: { state: null, replaceState: (_s, _u, url) => urls.push(String(url)) },
       telemetry: false,
       reload: null,
     });
     expect(await sk.app.started).toBe(true);
     expect(sk.app.flags).not.toContain('debug-grid');
+    expect(sk.app.flags).toContain('render-terrain');
+    expect(urls.some((u) => u.includes('flags='))).toBe(false);
     sk.stop();
-    urls.length = 0;
     sk = startSkeleton({
       canvas: document.body.appendChild(document.createElement('canvas')),
       message,
-      location: { pathname: `/r/${RING}`, search: '', hash: '' },
-      history: { state: null, replaceState: (_s, _u, url) => urls.push(String(url)) },
+      location: { pathname: `/r/${RING}`, search: '?flags=debug-grid', hash: '' },
+      history: { state: null, replaceState: () => {} },
       telemetry: false,
       reload: null,
     });
+    expect(await sk.app.started).toBe(true);
     expect(sk.app.flags).toContain('debug-grid');
-    expect(urls.some((u) => u.includes('debug-grid'))).toBe(false);
   });
 
   it('has every M1 feature switched on so far on by default, each with an off switch', async () => {
@@ -333,6 +352,7 @@ describe('defaults', () => {
     }
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-sky');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-atmosphere');
+    expect(SKELETON_DEFAULT_FLAGS).toContain('render-terrain');
   });
 });
 

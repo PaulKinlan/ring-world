@@ -59,8 +59,9 @@ memory off on an isolated page so the copy fallback can be checked anywhere.
 Every push builds a Worker Preview: `https://<branch-slug>-arcward.kinlan-test.workers.dev`
 (the branch name with `/` turned into `-`; the link is also on the pull request).
 
-1. Open `/r/<any-ring-name>?flags=<your-flag>`. The debug grid is on by default
-   (`SKELETON_DEFAULT_FLAGS` in `wire.ts`; `?flags=no-debug-grid` turns it off), sim's
+1. Open `/r/<any-ring-name>?flags=<your-flag>`. The M1 render passes (sky, atmosphere,
+   terrain) are on by default (`SKELETON_DEFAULT_FLAGS` in `wire.ts`; `?flags=no-<flag>`
+   turns one off, `?flags=debug-grid` adds the debug grid), sim's
    player controller stands you on the ground at eye height, and a hint shows once the
    first frame is drawn. If no frame arrives in 8 s, the page says so instead of staying
    black. The line at the bottom shows walk or fly, speed, height and place.

@@ -12,20 +12,21 @@ import { allFlags, type FeatureFlag, flagsOn } from './flags.ts';
 
 /**
  * Flags every worker gets by default; `?flags=no-<flag>` turns one off, and none of them
- * is written into the link. m1-integration (issue #40) switches the M1 features on here,
+ * is written into the link. m1-integration (issue #40) switched the M1 features on here,
  * one per pull request: `render-sky` (the sky, star and arch with the real overview),
- * `render-atmosphere` (aerial perspective over everything drawn).
- * The debug grid stays on until the terrain is on by default.
+ * `render-atmosphere` (aerial perspective over everything drawn) and `render-terrain`
+ * (the ground, from the worldgen workers). The debug grid, the skeleton's stand-in for
+ * the ground, is no longer a default: `?flags=debug-grid` still draws it.
  */
 export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
-  'debug-grid',
   'render-sky',
   'render-atmosphere',
+  'render-terrain',
 ];
 
 /** Shown once the first frame is drawn, until the player presses something. */
 export const SKELETON_HINT =
-  'Walking skeleton: only the debug grid so far. Click to look around, W A S D walk, F flies (then Space goes up, C goes down and scrolling changes speed). The line at the bottom shows your mode and speed.';
+  'Click to look around, W A S D walk, F flies (then Space goes up, C goes down and scrolling changes speed). The line at the bottom shows your mode and speed.';
 /** Shown if no frame has been drawn this long after the workers started. */
 export const NO_FRAME_MS = 8000;
 export const NO_FRAME_MESSAGE =
