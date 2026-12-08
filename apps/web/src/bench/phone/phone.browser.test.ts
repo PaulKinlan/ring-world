@@ -106,21 +106,60 @@ describe('phone report page', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.run).toBe('test42');
 
-    const view = createPhoneView(document.body);
+    const copied: string[] = [];
+    const view = createPhoneView(document.body, {
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
     view.showReport(report, false, () => {});
     expect(view.root.querySelector('[data-phone="sent"]')?.textContent).toMatch(/Not sent/);
     expect(view.root.querySelector('[data-phone="run"]')?.textContent).toBe('test42');
     expect(view.root.querySelector('[data-phone="fps"]')?.textContent).toMatch(/fps/);
     expect(view.root.textContent).toMatch(/no timestamp queries/);
+
+    const copyBtn = view.root.querySelector<HTMLButtonElement>('[data-phone="copy-run"]');
+    expect(copyBtn?.textContent).toBe('Copy run id');
+    copyBtn?.click();
+    await Promise.resolve();
+    expect(copied).toEqual(['test42']);
+    expect(copyBtn?.textContent).toBe('Copied');
+
+    // Clipboard failure shows clear feedback and selects the run id text for manual copying.
+    const failingView = createPhoneView(document.body, {
+      copyText: async () => {
+        throw new Error('denied');
+      },
+    });
+    failingView.showReport(report, true, () => {});
+    const failBtn = failingView.root.querySelector<HTMLButtonElement>('[data-phone="copy-run"]');
+    failBtn?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(failBtn?.textContent).toBe('Copy failed');
+    expect(window.getSelection()?.toString()).toBe('test42');
   });
 
-  it('shows a start button that starts the run once', () => {
+  it('shows a start button reflecting durationS that starts the run once', () => {
     const view = createPhoneView(document.body);
     let n = 0;
-    view.showStart(() => n++);
+    view.showStart(12, () => n++);
     const b = view.root.querySelector<HTMLButtonElement>('[data-phone="start"]');
+    expect(b?.textContent).toBe('Start the 12 second run');
+    expect(view.root.textContent).toContain('for 12 seconds');
     b?.click();
     b?.click();
     expect(n).toBe(1);
+
+    view.showStart(1, () => {});
+    expect(view.root.querySelector('[data-phone="start"]')?.textContent).toBe(
+      'Start the 1 second run',
+    );
+    expect(view.root.textContent).toContain('for 1 second,');
+
+    view.showStart(0.04, () => {});
+    expect(view.root.querySelector('[data-phone="start"]')?.textContent).toBe(
+      'Start the 0.04 second run',
+    );
+    expect(view.root.textContent).toContain('for 0.04 seconds,');
   });
 });
