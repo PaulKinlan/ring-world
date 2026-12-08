@@ -101,7 +101,7 @@ if (params.has('bench')) {
   const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
   const fullSettle = params.get('fullSettle') === '1';
-  const maxTileSettleMs = fullSettle ? 90_000 : 60_000;
+  const maxTileSettleMs = fullSettle ? 180_000 : 120_000;
   // On CPU software WebGPU adapters (~1 FPS on 65x65 foreground meshes), TerrainPass's 4-tile/frame
   // upload cap takes ~55 s to drain all ~181 far-horizon tiles even though worldgen finishes in a
   // few seconds (`queued === 0`). Once worldgen is idle and >= 112 highest-priority tiles have
@@ -203,7 +203,7 @@ if (params.has('bench')) {
       app.setQuality(quality);
       const firstFrameMs = await Promise.race([
         app.firstFrame,
-        new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
+        new Promise<null>((r) => setTimeout(() => r(null), 30_000)),
       ]);
       await new Promise((r) => setTimeout(r, settleMs));
       if (

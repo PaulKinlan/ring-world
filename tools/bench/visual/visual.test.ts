@@ -11,6 +11,7 @@ import {
   defaultBaselinesDir,
   discoverReferenceScenes,
   filterRunnableReferenceScenes,
+  formatSceneErrorLog,
   modeSettings,
   runVisualSuite,
   softwareBaselineSkipReason,
@@ -83,6 +84,14 @@ describe('bench visual unit helpers', () => {
     expect(html).toContain('Before (Baseline)');
     expect(html).toContain('After (Current)');
     expect(html).toContain('Pixel Diff');
+  });
+
+  it('formats per-scene errors with the FAIL prefix forwarded by visual tests (#553)', () => {
+    const line = formatSceneErrorLog('ref-first-light', 'tile settle timeout', 60123);
+    expect(line.trimStart().startsWith('FAIL ')).toBe(true);
+    expect(line).toContain('ref-first-light');
+    expect(line).toContain('tile settle timeout');
+    expect(line).toContain('60123 ms');
   });
 
   it('parses CLI options and keeps macOS hardware captures headless', () => {
@@ -270,5 +279,5 @@ describe('reference view software baseline comparison', () => {
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
-  }, 240_000);
+  }, 420_000);
 });
