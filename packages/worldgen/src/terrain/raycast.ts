@@ -105,12 +105,16 @@ export function raycastGround(
   });
 
   if (maxDistM <= 0 || !Number.isFinite(maxDistM)) return miss();
-  const len = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-  if (len === 0 || !Number.isFinite(len)) return miss();
+  const maxAbs = Math.max(Math.abs(dir[0]), Math.abs(dir[1]), Math.abs(dir[2]));
+  if (maxAbs === 0 || !Number.isFinite(maxAbs)) return miss();
 
-  const ds = dir[0] / len;
-  const du = dir[1] / len;
-  const dh = dir[2] / len;
+  const nx = dir[0] / maxAbs;
+  const ny = dir[1] / maxAbs;
+  const nz = dir[2] / maxAbs;
+  const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  const ds = nx / nLen;
+  const du = ny / nLen;
+  const dh = nz / nLen;
   const horiz = Math.sqrt(ds * ds + du * du);
 
   // Starting on or below the surface is an immediate hit at distance 0.
