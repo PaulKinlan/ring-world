@@ -1,12 +1,39 @@
-// Workbench: the overlay over a painted backdrop, driven by a fake game. `?dev=0` shows the
-// release build. Fake obs records feed the HUD and errors panel.
-import type { ObsRecord } from '@arcward/core';
+// Workbench: the overlay over a painted backdrop, driven by a fake game.
+// Query flags: `?dev=0` release build, `?sky=bright` blazing sky contrast check,
+// `?collapsed=1` collapsed panels, `?clean=1` clean-view restore pill, `?scale=1.25` UI scale.
+import {
+  frameMetric,
+  gpuPassMetric,
+  memMetric,
+  type ObsRecord,
+  renderPhaseMetric,
+  tickMetric,
+  tilesMetric,
+  UI_UPDATE_METRIC,
+} from '@arcward/core';
 import { mountUi } from '../src/index.ts';
 import { fakeApi } from '../src/testing.ts';
 
 const params = new URLSearchParams(location.search);
+if (params.get('sky') === 'bright') {
+  document.getElementById('game')?.classList.add('bright');
+}
+const uiRoot = document.getElementById('ui') as HTMLElement;
+const scaleParam = params.get('scale');
 const api = fakeApi({ dev: params.get('dev') !== '0' });
-const ui = mountUi(document.getElementById('ui') as HTMLElement, api);
+const ui = mountUi(uiRoot, api);
+if (scaleParam) {
+  const host = uiRoot.querySelector<HTMLElement>('.aw-ui');
+  host?.style.setProperty('--aw-scale', scaleParam);
+}
+if (params.get('collapsed') === '1') {
+  for (const btn of uiRoot.querySelectorAll<HTMLButtonElement>('button.aw-collapse')) {
+    btn.click();
+  }
+}
+if (params.get('clean') === '1') {
+  ui.toggleCleanView?.(true);
+}
 
 // A fake sim: the day advances at the chosen speed.
 let day = api.initial.dayFraction;
@@ -23,8 +50,8 @@ setInterval(() => {
   ui.update({ dayFraction: day, address: { ...api.initial.address, t: day } });
 }, 500);
 
-// Fake telemetry, every second, as the hub would deliver it.
-const jitter = (v: number) => v * (0.8 + Math.random() * 0.4);
+// Fake telemetry, every second, exercising OK, WARN (>80%) and OVER (>100%) states.
+const jitter = (v: number) => v * (0.94 + Math.random() * 0.12);
 const hist = (th: ObsRecord['th'], n: string, p95: number): ObsRecord => {
   const p = jitter(p95);
   return {
@@ -35,22 +62,22 @@ const hist = (th: ObsRecord['th'], n: string, p95: number): ObsRecord => {
     count: 60,
     p50: p * 0.6,
     p95: p,
-    p99: p * 1.2,
-    max: p * 1.5,
+    p99: p * 1.15,
+    max: p * 1.35,
   };
 };
 const feed = () =>
   ui.sink.write([
-    hist('main', 'ui.update', 0.3),
-    hist('render', 'render.frame', 2.2),
-    hist('sim', 'sim.tick', 0.9),
-    hist('render', 'gpu.sky', 1.1),
-    hist('render', 'gpu.terrain', 3.6),
-    hist('render', 'gpu.atmosphere', 0.8),
-    hist('render', 'render.cull', 0.3),
-    hist('render', 'render.upload', 0.7),
-    { k: 'count', n: 'tiles.queue', th: 'render', t: Date.now(), v: Math.round(jitter(14)) },
-    { k: 'count', n: 'mem.ua.bytes', th: 'main', t: Date.now(), v: 312e6 },
+    hist('main', UI_UPDATE_METRIC, 0.24),
+    hist('render', frameMetric('render'), 2.65), // WARN vs 3 ms
+    hist('sim', tickMetric('sim'), 2.25), // OVER vs 2 ms
+    hist('render', gpuPassMetric('sky'), 1.1),
+    hist('render', gpuPassMetric('terrain'), 3.6),
+    hist('render', gpuPassMetric('atmosphere'), 0.8),
+    hist('render', renderPhaseMetric('cull'), 0.3),
+    hist('render', renderPhaseMetric('upload'), 0.7),
+    { k: 'count', n: tilesMetric('queue'), th: 'render', t: Date.now(), v: Math.round(jitter(14)) },
+    { k: 'count', n: memMetric('ua.bytes'), th: 'main', t: Date.now(), v: 312e6 },
   ]);
 feed();
 setInterval(feed, 1000);

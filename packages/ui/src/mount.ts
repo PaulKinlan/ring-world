@@ -1,5 +1,5 @@
 // The overlay: four corner areas of panels over the canvas, one DOM update pass at most
-// every 250 ms, a toast line, and the backquote key for the HUD.
+// every 250 ms, a toast line, backquote for the HUD, and H for clean view.
 import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { UI_CSS } from './style.ts';
@@ -26,6 +26,19 @@ export function discoverPanels(): Panel[] {
   return Object.values(mods)
     .map((m) => m.default)
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const t = target as HTMLElement | null;
+  if (!t) return false;
+  if (t.isContentEditable) return true;
+  const tag = t.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (t as HTMLInputElement).type;
+    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+  }
+  return false;
 }
 
 interface Mounted {
@@ -59,6 +72,20 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     areas.set(a, el);
     host.append(el);
   }
+  const restoreBtn = doc.createElement('button');
+  restoreBtn.type = 'button';
+  restoreBtn.className = 'aw-restore';
+  restoreBtn.setAttribute('aria-keyshortcuts', 'h');
+  restoreBtn.title = 'Show overlay (H)';
+  restoreBtn.hidden = true;
+  const restoreLabel = doc.createElement('span');
+  restoreLabel.textContent = 'Show UI';
+  const restoreKey = doc.createElement('kbd');
+  restoreKey.setAttribute('aria-hidden', 'true');
+  restoreKey.textContent = 'H';
+  restoreBtn.append(restoreLabel, restoreKey);
+  host.append(restoreBtn);
+
   const toastEl = doc.createElement('div');
   toastEl.className = 'aw-toast';
   toastEl.setAttribute('role', 'status');
@@ -115,10 +142,14 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     mounted.push(m);
   }
 
+  let hudShown = false;
+  let cleanView = false;
+
   function flush(): void {
     clearTimeout(timer);
     timer = undefined;
     last = performance.now();
+    if (cleanView) return;
     const t0 = last;
     const any = changed.size > 0;
     for (const m of mounted) {
@@ -131,26 +162,49 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     updateHist.add(performance.now() - t0);
   }
 
-  let hudShown = false;
   const toggleHud = (show = !hudShown) => {
     hudShown = show;
     for (const m of mounted) {
       if (!m.panel.toggled) continue;
       m.el.hidden = !show;
-      m.inst.setVisible?.(show);
+      m.inst.setVisible?.(show && !cleanView);
       if (show) m.dirty = true;
     }
-    if (show) schedule();
+    if (show && !cleanView) schedule();
   };
+
+  const toggleCleanView = (clean = !cleanView) => {
+    if (clean === cleanView) return;
+    const hadRestoreFocus = doc.activeElement === restoreBtn;
+    cleanView = clean;
+    host.classList.toggle('aw-clean', cleanView);
+    for (const el of areas.values()) el.hidden = cleanView;
+    restoreBtn.hidden = !cleanView;
+    for (const m of mounted) {
+      if (m.panel.toggled) m.inst.setVisible?.(!cleanView && hudShown);
+      if (!cleanView && !m.el.hidden) m.dirty = true;
+    }
+    if (!cleanView) {
+      schedule();
+      if (hadRestoreFocus) {
+        const first = host.querySelector<HTMLElement>(
+          '.aw-area button:not([hidden]), .aw-area select:not([hidden]), .aw-area input:not([hidden])',
+        );
+        first?.focus();
+      }
+    }
+  };
+
+  restoreBtn.addEventListener('click', () => toggleCleanView(false));
 
   // Focus boundary: keys, clicks and wheel turns aimed at the overlay's controls stop here,
   // so game input (listening on the window) does not also act on them: Space on a button
   // must press the button, not jump, and a click must not take the pointer lock. Key-ups
-  // still pass, so a key held before focus moved is released. Backquote is handled here,
-  // since it no longer reaches the document.
+  // still pass, so a key held before focus moved is released. Backquote and H are handled
+  // here, since they no longer reach the document.
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
-    if (e.code === 'Backquote') onKey(e);
+    if (e.code === 'Backquote' || e.code === 'KeyH') onKey(e);
     e.stopPropagation();
   };
   host.addEventListener('keydown', onOverlayKey);
@@ -159,15 +213,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   }
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.code !== 'Backquote' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-    const t = e.target as HTMLElement | null;
-    if (
-      t &&
-      (t.tagName === 'TEXTAREA' ||
-        (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text'))
-    )
-      return;
-    toggleHud();
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isTypingTarget(e.target)) return;
+    if (e.code === 'Backquote') {
+      toggleHud();
+    } else if (e.code === 'KeyH') {
+      toggleCleanView();
+    }
   };
   doc.addEventListener('keydown', onKey);
 
@@ -183,6 +235,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       },
     },
     toggleHud,
+    toggleCleanView,
     flush,
     destroy() {
       clearTimeout(timer);

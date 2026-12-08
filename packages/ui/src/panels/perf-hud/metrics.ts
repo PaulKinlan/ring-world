@@ -15,7 +15,20 @@ export const METRIC_STALE_MS = 15_000;
 /** Memory is sampled once a minute (obs `observeMemory`), so it is kept longer. */
 export const MEMORY_STALE_MS = 150_000;
 
+/** Non-colour budget state shown alongside every HUD bar (30-accessibility). */
+export type BudgetStatus = 'ok' | 'warn' | 'over';
+
+export function budgetStatus(p95: number, budget: number): BudgetStatus {
+  if (budget <= 0) return 'ok';
+  const frac = p95 / budget;
+  if (frac > 1) return 'over';
+  if (frac > 0.8) return 'warn';
+  return 'ok';
+}
+
 export interface BarRow {
+  /** Stable unique identity (`<thread>\0<metric>`) so colliding display labels stay distinct. */
+  key: string;
   label: string;
   p50: number;
   p95: number;
@@ -64,7 +77,7 @@ export class MetricStore {
     }
   }
 
-  /** Forgets entries older than `METRIC_STALE_MS`. */
+  /** Forgets entries older than `METRIC_STALE_MS` (`MEMORY_STALE_MS` for memory counters). */
   prune(now: number): void {
     for (const [k, v] of this.hists) if (now - v.t > METRIC_STALE_MS) this.hists.delete(k);
     for (const [k, v] of this.counts) {
@@ -81,15 +94,17 @@ export interface Groups {
   counters: CounterRow[];
 }
 
-const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
+const byLabel = (a: { label: string; key?: string }, b: { label: string; key?: string }) =>
+  a.label.localeCompare(b.label) || (a.key ?? '').localeCompare(b.key ?? '');
 
 export function groupMetrics(store: MetricStore, now: number): Groups {
   store.prune(now);
   const g: Groups = { threads: [], passes: [], phases: [], counters: [] };
-  for (const e of store.hists.values()) {
+  for (const [key, e] of store.hists) {
     const c = e.cls;
     if (c.group === 'counter') continue;
     const row = (label: string): BarRow => ({
+      key,
       label,
       p50: e.p50,
       p95: e.p95,

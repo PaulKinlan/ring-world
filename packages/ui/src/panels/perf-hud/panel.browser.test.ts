@@ -1,4 +1,11 @@
-import type { ObsRecord } from '@arcward/core';
+import {
+  frameMetric,
+  gpuPassMetric,
+  type ObsRecord,
+  renderPhaseMetric,
+  tickMetric,
+  tilesMetric,
+} from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 
@@ -26,25 +33,106 @@ describe('perf-hud', () => {
     expect(canvas.width).toBeGreaterThan(0);
   });
 
-  it('shows per-thread and per-pass bars against their budgets, and counters', () => {
+  it('shows per-thread and per-pass bars with non-colour budget indicators and counters', () => {
     const { panel, ui } = mountFake();
     ui.toggleHud(true);
     ui.sink.write([
-      hist('render', 'render.frame', 2),
-      hist('sim', 'sim.tick', 3),
-      hist('render', 'gpu.sky', 1),
-      hist('render', 'render.upload', 0.5),
-      { k: 'count', n: 'tiles.queue', th: 'render', t: Date.now(), v: 7 },
+      hist('render', frameMetric('render'), 2.6), // 86.7% of 3 ms -> WARN
+      hist('sim', tickMetric('sim'), 3), // 150% of 2 ms -> OVER
+      hist('render', gpuPassMetric('sky'), 1), // 12.5% of 8 ms -> OK
+      hist('render', renderPhaseMetric('upload'), 0.5), // 16.7% of 3 ms -> OK
+      { k: 'count', n: tilesMetric('queue'), th: 'render', t: Date.now(), v: 7 },
     ]);
     ui.flush();
     const el = panel('perf-hud');
     const names = [...el.querySelectorAll('.aw-name')].map((n) => n.textContent);
     expect(names).toEqual(['render', 'sim', 'sky', 'upload']);
-    // sim at 3 ms is over its 2 ms budget; render at 2 ms is within its 3 ms.
     const bars = [...el.querySelectorAll('.aw-bar')];
+    expect(bars[0]?.classList.contains('aw-near')).toBe(true);
     expect(bars[1]?.classList.contains('aw-over')).toBe(true);
-    expect(bars[0]?.classList.contains('aw-over')).toBe(false);
+    expect(bars[2]?.classList.contains('aw-over')).toBe(false);
+    expect(bars[2]?.classList.contains('aw-near')).toBe(false);
+    // Non-colour status badges + meter ARIA values (30-accessibility).
+    const badges = [...el.querySelectorAll<HTMLElement>('.aw-badge')];
+    expect(badges.map((b) => b.dataset.status)).toEqual(['warn', 'over', 'ok', 'ok']);
+    expect(badges[0]?.textContent).toContain('WARN');
+    expect(badges[1]?.textContent).toContain('OVER');
+    expect(badges[2]?.textContent).toContain('OK');
+    expect(bars[0]?.getAttribute('role')).toBe('meter');
+    expect(bars[0]?.getAttribute('aria-valuetext')).toContain('near budget');
+    expect(bars[1]?.getAttribute('aria-valuetext')).toBe('3.00 ms of 2.00 ms (over budget)');
+    // Over-budget aria-valuenow must stay clamped within [aria-valuemin, aria-valuemax].
+    expect(bars[1]?.getAttribute('aria-valuenow')).toBe('2.00');
+    expect(bars[1]?.getAttribute('aria-valuemax')).toBe('2');
+    expect(bars[2]?.getAttribute('aria-valuetext')).toContain('within budget');
     expect(el.textContent).toContain('tiles.queue (render)');
+  });
+
+  it('keeps distinct DOM rows when two metrics share a display label', () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    ui.sink.write([
+      hist('render', frameMetric('render'), 1.2),
+      hist('render', tickMetric('render'), 2.7),
+    ]);
+    ui.flush();
+    const el = panel('perf-hud');
+    const firstRows = [...el.querySelectorAll('.aw-bar-row')];
+    expect(firstRows.length).toBe(2);
+    expect([...el.querySelectorAll('.aw-bar-val')].map((v) => v.textContent)).toEqual([
+      '1.20 ms',
+      '2.70 ms',
+    ]);
+
+    ui.sink.write([
+      hist('render', frameMetric('render'), 1.5),
+      hist('render', tickMetric('render'), 3.4),
+    ]);
+    ui.flush();
+    const nextRows = [...el.querySelectorAll('.aw-bar-row')];
+    expect(nextRows.length).toBe(2);
+    expect(nextRows[0]).toBe(firstRows[0]);
+    expect(nextRows[1]).toBe(firstRows[1]);
+    expect([...el.querySelectorAll('.aw-bar-val')].map((v) => v.textContent)).toEqual([
+      '1.50 ms',
+      '3.40 ms',
+    ]);
+  });
+
+  it('reuses bar DOM nodes across updates so hover tooltips survive', () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    ui.sink.write([
+      hist('render', frameMetric('render'), 1.2),
+      hist('sim', tickMetric('sim'), 0.8),
+      hist('render', gpuPassMetric('sky'), 1.0),
+    ]);
+    ui.flush();
+    const el = panel('perf-hud');
+    const firstRows = [...el.querySelectorAll('.aw-bar-row')];
+    const firstBars = [...el.querySelectorAll('.aw-bar')];
+    const firstBadges = [...el.querySelectorAll('.aw-badge')];
+    expect(firstRows.length).toBe(3);
+
+    // Push updated timings for the same labels — nodes must remain strictly identical.
+    ui.sink.write([
+      hist('render', frameMetric('render'), 2.7),
+      hist('sim', tickMetric('sim'), 2.5),
+      hist('render', gpuPassMetric('sky'), 1.4),
+    ]);
+    ui.flush();
+    const nextRows = [...el.querySelectorAll('.aw-bar-row')];
+    const nextBars = [...el.querySelectorAll('.aw-bar')];
+    const nextBadges = [...el.querySelectorAll('.aw-badge')];
+    expect(nextRows.length).toBe(3);
+    for (let i = 0; i < firstRows.length; i++) {
+      expect(nextRows[i]).toBe(firstRows[i]);
+      expect(nextBars[i]).toBe(firstBars[i]);
+      expect(nextBadges[i]).toBe(firstBadges[i]);
+    }
+    expect(nextBars[0]?.classList.contains('aw-near')).toBe(true);
+    expect(nextBars[1]?.classList.contains('aw-over')).toBe(true);
+    expect((nextBadges[1] as HTMLElement).dataset.status).toBe('over');
   });
 
   it('hides sections with no data', () => {
