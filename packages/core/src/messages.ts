@@ -40,11 +40,32 @@ export type RenderInit = M<
     obs: MessagePort;
   }
 >;
+/** Visualization mode for `?flags=shader-debug` (`ShaderDebugPass`). */
+export type ShaderDebugMode = 'split' | 'depth' | 'normals' | 'distance';
+
+/** 1×1 depth/normal readback snapshot from the active render depth target (#265). */
+export interface ShaderDebugProbe {
+  readonly normX: number;
+  readonly normY: number;
+  /** Reversed-Z raw depth in `[0, 1]` (`0` = far/sky). */
+  readonly depth: number;
+  /** Linear view distance in metres (`Infinity` on sky). */
+  readonly distanceM: number;
+  /** Camera-relative world offset in metres, or `null` on sky. */
+  readonly worldPos: readonly [number, number, number] | null;
+  /** Reconstructed outward surface normal in `(s, u, h)` coordinates, or `null` on sky. */
+  readonly normal: readonly [number, number, number] | null;
+}
+
 export type MainToRender =
   | RenderInit
   | M<'resize', { width: number; height: number; dpr: number }>
   | M<'setRing', { spec: RingSpec }>
   | M<'setQuality', { quality: Quality }>
+  /** Switch `?flags=shader-debug` pass visualization mode or split position live (#265). */
+  | M<'setShaderDebug', { mode: ShaderDebugMode; splitX?: number }>
+  /** Request a 1×1 pixel depth/normal probe at normalized `[0, 1]` viewport coordinates (#265). */
+  | M<'probeShaderDebug', { normX: number; normY: number }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -52,7 +73,9 @@ export type MainToRender =
 export type RenderToMain =
   | M<'ready', { adapter: Record<string, string>; features: string[] }>
   | M<'firstFrame', { ms: number }>
-  | M<'fatal', { reason: string }>;
+  | M<'fatal', { reason: string }>
+  /** Result of the latest `probeShaderDebug` readback (#265). */
+  | M<'shaderDebugProbe', ShaderDebugProbe>;
 
 // main -> sim
 export type SimInit = M<
@@ -220,6 +243,9 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   resize: true,
   setRing: true,
   setQuality: true,
+  setShaderDebug: true,
+  probeShaderDebug: true,
+  shaderDebugProbe: true,
   snapshot: true,
   ready: true,
   firstFrame: true,
