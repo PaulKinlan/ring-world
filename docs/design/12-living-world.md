@@ -232,8 +232,7 @@ strangeness comes from the sky and the ruins.
 **L2. How creatures get their shape.**
 a) Fully procedural bodies and animation. b) An authored kit of parts assembled by the
 generator. c) Procedural now, built so authored parts can be added later.
-Recommended: c. Nothing waits on a modelling pipeline, and the skeleton format leaves
-room for authored detail.
+**Decided by Paul on 2026-12-08: c** (decision `2026-12-08-creatures-procedural-first`).
 
 **L3. How deep the ecosystem simulation goes.**
 a) Rules only: roles decide placement and behaviour, populations recover by rule.
