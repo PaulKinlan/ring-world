@@ -132,8 +132,12 @@ const IDX = {
   lookRight: ACTIONS.indexOf('lookRight'),
 };
 const clamp1 = (v: number): number => Math.min(1, Math.max(-1, v));
-const finiteOr = (v: number | undefined, fallback: number): number =>
-  v !== undefined && Number.isFinite(v) ? v : fallback;
+const nonNegFiniteOr = (v: number | undefined, fallback: number): number =>
+  v !== undefined && Number.isFinite(v) && v >= 0 ? v : fallback;
+const positiveFiniteOr = (v: number | undefined, fallback: number): number =>
+  v !== undefined && Number.isFinite(v) && v > 0 ? v : fallback;
+const deadZoneOr = (v: number | undefined, fallback: number): number =>
+  v !== undefined && Number.isFinite(v) && v >= 0 && v < 1 ? v : fallback;
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
 
 function isEditable(t: EventTarget | null): boolean {
@@ -163,8 +167,8 @@ export function startInput(
   const lookRequiresLock = opts.lookRequiresLock ?? true;
   const dragOpt = opts.dragLook === false ? null : (opts.dragLook ?? {});
   const dragLookEnabled = dragOpt !== null && (dragOpt.enabled ?? true);
-  const dragThresholdPx = Math.max(0, finiteOr(dragOpt?.thresholdPx, 4));
-  const dragSensitivity = finiteOr(dragOpt?.sensitivity, 1);
+  const dragThresholdPx = nonNegFiniteOr(dragOpt?.thresholdPx, 4);
+  const dragSensitivity = nonNegFiniteOr(dragOpt?.sensitivity, 1);
   const doc = target.ownerDocument;
   const win = doc.defaultView ?? window;
 
@@ -186,9 +190,9 @@ export function startInput(
   let dragging = false;
 
   const pad = opts.gamepad === false ? null : (opts.gamepad ?? {});
-  const deadZone = finiteOr(pad?.deadZone, 0.15);
-  const lookSpeed = finiteOr(pad?.lookSpeed, 1200);
-  const lookCurve = finiteOr(pad?.lookCurve, 2);
+  const deadZone = deadZoneOr(pad?.deadZone, 0.15);
+  const lookSpeed = nonNegFiniteOr(pad?.lookSpeed, 1200);
+  const lookCurve = positiveFiniteOr(pad?.lookCurve, 2);
   const nav = win.navigator;
   const getGamepads =
     pad?.getGamepads ?? (() => (nav.getGamepads ? nav.getGamepads() : ([] as Gamepad[])));
@@ -205,9 +209,12 @@ export function startInput(
   // Touch: one move thumb (left half) and one look thumb (right half), tracked by pointerId.
   const touch = opts.touch === false ? null : (opts.touch ?? {});
   const touchOn = touch !== null && (touch.enabled ?? true);
-  const stickRadius = Math.max(1, finiteOr(touch?.stickRadiusPx, 56));
-  const touchDeadZone = finiteOr(touch?.deadZone, 0.15);
-  const touchLookScale = finiteOr(touch?.lookScale, 1.4);
+  const stickRadius =
+    touch?.stickRadiusPx !== undefined && Number.isFinite(touch.stickRadiusPx)
+      ? Math.max(1, touch.stickRadiusPx)
+      : 56;
+  const touchDeadZone = deadZoneOr(touch?.deadZone, 0.15);
+  const touchLookScale = nonNegFiniteOr(touch?.lookScale, 1.4);
   let leftId = -1;
   let rightId = -1;
   let rightLastX = 0;
@@ -231,7 +238,7 @@ export function startInput(
   const lookingListeners = new Set<(looking: boolean) => void>();
 
   // Keyboard look: integrated on animation frames only while a look key is held.
-  const keyLookSpeed = finiteOr(opts.keyLookSpeed, 900);
+  const keyLookSpeed = nonNegFiniteOr(opts.keyLookSpeed, 900);
   let keyLookRaf = 0;
   let keyLookLastMs = -1;
 
@@ -259,6 +266,10 @@ export function startInput(
     keyLookRaf = 0;
     if (stopped || !anyKeyLook()) {
       keyLookLastMs = -1;
+      return;
+    }
+    if (!Number.isFinite(t)) {
+      keyLookRaf = win.requestAnimationFrame(keyLookFrame);
       return;
     }
     const dt = keyLookLastMs < 0 ? 0 : Math.min(0.1, Math.max(0, (t - keyLookLastMs) / 1000));
@@ -291,7 +302,7 @@ export function startInput(
     state.moveY = clamp1(
       (down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY + touchMoveY,
     );
-    state.timeMs = timeMs;
+    state.timeMs = Number.isFinite(timeMs) ? timeMs : performance.now();
     writeInput(views, state);
     onPublish?.();
   }
@@ -885,12 +896,14 @@ export function startInput(
     },
     isLooking: isLookingNow,
     onLookingChange(listener) {
+      if (stopped) return () => {};
       lookingListeners.add(listener);
       return () => {
         lookingListeners.delete(listener);
       };
     },
     onTouchStick(listener) {
+      if (stopped) return () => {};
       stickListeners.add(listener);
       return () => {
         stickListeners.delete(listener);
