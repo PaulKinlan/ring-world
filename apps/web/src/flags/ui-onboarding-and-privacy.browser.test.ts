@@ -254,7 +254,11 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
       {
         canvas,
         message,
-        location: { pathname: '/r/amber-hollow', search: '?flags=no-ui-onboarding-and-privacy', hash: '' },
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=no-ui-onboarding-and-privacy',
+          hash: '',
+        },
         history: { state: null, replaceState: () => {} },
         workers,
         hasWebGPU: true,
