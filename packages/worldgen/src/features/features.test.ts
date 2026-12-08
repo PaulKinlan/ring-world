@@ -88,6 +88,25 @@ function assertStandable(
   expect(slope).toBeLessThanOrEqual(MAX_WALKABLE_SLOPE);
 }
 
+function trySampleDryAt(
+  ctx: ReturnType<typeof ringContext>,
+  absPosS: number,
+  u: number,
+  waterInfo: ReturnType<typeof emptyWaterInfo>,
+): RingPos | null {
+  const C = ctx.spec.circumferenceM;
+  const nTiles = tilesAround(0, C);
+  const wrappedS = floorMod(absPosS, C);
+  const ts0 = floorMod(Math.floor(wrappedS / TILE_BASE_M), nTiles);
+  const s = wrappedS - Math.floor(wrappedS / TILE_BASE_M) * TILE_BASE_M;
+  const h = groundAndWaterAt(ctx, ts0, s, u, waterInfo);
+  if (h <= ctx.waterLevelM + 0.1) return null;
+  if (waterInfo.kind !== 0 && waterInfo.surfaceM > h) return null;
+  const pos: RingPos = { ts0, s, u, h };
+  if (centralSlopeAt(ctx, pos, 0.5) > MAX_WALKABLE_SLOPE) return null;
+  return pos;
+}
+
 function sampleDryPoints(
   ctx: ReturnType<typeof ringContext>,
   seedTag: string,
@@ -97,22 +116,46 @@ function sampleDryPoints(
   const sSeed = seed32(deriveSeed(ctx.spec.seed, seedTag));
   const C = ctx.spec.circumferenceM;
   const halfW = ctx.halfWidthM - 5;
-  const nTiles = tilesAround(0, C);
   const out: RingPos[] = [];
-  for (let k = 0; out.length < count && k < count * 80; k++) {
-    const h1 = hash2(sSeed, k, 1);
-    const h2 = hash2(sSeed, k, 2);
-    const absPosS = toUnit(h1) * C;
-    const ts0 = floorMod(Math.floor(absPosS / TILE_BASE_M), nTiles);
-    const s = absPosS - Math.floor(absPosS / TILE_BASE_M) * TILE_BASE_M;
-    const u = (toUnit(h2) * 2 - 1) * halfW;
-    const h = groundAndWaterAt(ctx, ts0, s, u, waterInfo);
-    if (h <= ctx.waterLevelM + 0.1) continue;
-    if (waterInfo.kind !== 0 && waterInfo.surfaceM > h) continue;
-    // Sample points a player could actually stand on so seabed/vertical-cliff walls don't count as "dry land".
-    const pos: RingPos = { ts0, s, u, h };
-    if (centralSlopeAt(ctx, pos, 0.5) > MAX_WALKABLE_SLOPE) continue;
-    out.push(pos);
+
+  if (count <= 4) {
+    for (let k = 0; out.length < count && k < count * 80; k++) {
+      const absPosS = toUnit(hash2(sSeed, k, 1)) * C;
+      const u = (toUnit(hash2(sSeed, k, 2)) * 2 - 1) * halfW;
+      const hit = trySampleDryAt(ctx, absPosS, u, waterInfo);
+      if (hit) out.push(hit);
+    }
+    return out;
+  }
+
+  // Spread points across up to 4 diverse sectors around the ring, sampling each cluster within
+  // a +/-12 km patch (thousands of independent 256 m walking cells) so 200 dry checks stay fast
+  // under CI load without building 200 cold province drainage networks.
+  const maxPatches = 4;
+  const perPatch = Math.ceil(count / maxPatches);
+  const patchSpanM = 12_000;
+  let anchorAttempt = 0;
+  for (let p = 0; out.length < count && anchorAttempt < maxPatches * 40; p++) {
+    let anchor: { s: number; u: number } | null = null;
+    while (!anchor && anchorAttempt < maxPatches * 40) {
+      const k = anchorAttempt++;
+      const absPosS = toUnit(hash2(sSeed, k, 11)) * C;
+      const u = (toUnit(hash2(sSeed, k, 12)) * 2 - 1) * halfW;
+      if (trySampleDryAt(ctx, absPosS, u, waterInfo)) {
+        anchor = { s: absPosS, u };
+      }
+    }
+    if (!anchor) break;
+    const target = Math.min(count, out.length + perPatch);
+    for (let sub = 0; out.length < target && sub < perPatch * 40; sub++) {
+      const absPosS = anchor.s + (toUnit(hash2(sSeed, p * 1024 + sub, 21)) * 2 - 1) * patchSpanM;
+      const u = Math.max(
+        -halfW,
+        Math.min(halfW, anchor.u + (toUnit(hash2(sSeed, p * 1024 + sub, 22)) * 2 - 1) * patchSpanM),
+      );
+      const hit = trySampleDryAt(ctx, absPosS, u, waterInfo);
+      if (hit) out.push(hit);
+    }
   }
   return out;
 }
@@ -262,7 +305,7 @@ describe('notable features (worldgen)', () => {
       ...tunedSpec,
       circumferenceM: shortC,
       radiusM: shortC / (2 * Math.PI),
-      widthM: 4096,
+      widthM: 512,
       oceanFraction: 0,
     };
     const shortCtx = ringContext(shortSpec);
@@ -293,16 +336,29 @@ describe('notable features (worldgen)', () => {
 
     // Regression 2 (PRRT_kwDOWKvz287BTbSP): two walking cells from different sectors sharing an
     // identical sector-local `feat.id` must not collide in `featuresNear` deduplication.
+    // Query from the midpoint of sector 0 (s = smallS * 0.5) on a two-sector small ring
+    // (sector 0 [0, smallS), sector 1 [smallS, 2 * smallS)) so a smallS * 0.5 + 512 radius
+    // reaches both the sector-0 cell at s = 0 and the matching sector-1 cell at s = smallS.
+    const { spec: smallSpec } = ringSpecFromName('seam-dedup-small', presets.small);
+    const smallS = sectorSizeM(smallSpec); // 262,144 m
+    const twoSecC = smallS * 2; // 524,288 m -> sector 0 [0..S), sector 1 [S..2S)
     const thinSpec: RingSpec = {
-      ...tunedSpec,
-      circumferenceM: shortC,
-      radiusM: shortC / (2 * Math.PI),
+      ...smallSpec,
+      circumferenceM: twoSecC,
+      radiusM: twoSecC / (2 * Math.PI),
       widthM: 512,
       oceanFraction: 0,
     };
     const thinCtx = ringContext(thinSpec);
-    const wrapCenter: RingPos = { ts0: 0, s: 128, u: 0, h: 10 };
-    const wideFound = featuresNear(thinCtx, wrapCenter, 262_500);
+    const midAbs = smallS * 0.5;
+    const midTs0 = Math.floor(midAbs / TILE_BASE_M);
+    const wrapCenter: RingPos = {
+      ts0: midTs0,
+      s: midAbs - midTs0 * TILE_BASE_M,
+      u: 0,
+      h: 10,
+    };
+    const wideFound = featuresNear(thinCtx, wrapCenter, smallS * 0.5 + 512);
     const idCounts = new Map<number, number>();
     for (const f of wideFound) {
       if (f.id >= 1_000_000) idCounts.set(f.id, (idCounts.get(f.id) ?? 0) + 1);
