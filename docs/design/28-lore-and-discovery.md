@@ -1,6 +1,6 @@
 # 28. Lore and discovery
 
-Status: **proposal for Paul to edit.** Choices L1 to L3 are open. The setting is
+Status: **proposal for Paul to edit.** Choices LO1 to LO3 are open. The setting is
 original: Niven is the physical reference only (00). No names, species or story are
 borrowed. Tone varies per ring, and the first ring is old, failing and mostly empty
 (decision `2026-12-07-tone-varies-per-ring`).
@@ -64,14 +64,14 @@ as stars.
 
 ## Open choices
 
-**L1. How much authored story?**
+**LO1. How much authored story?**
 - (a) None: generated histories only.
 - (b) **A short authored thread across rings on top of generated histories.**
   *Recommended:* a reason to travel between rings, at a writing cost we can control.
 - (c) A full narrative campaign.
 
-**L2. Are there living people anywhere?** Population varies per ring (03). Recommended:
+**LO2. Are there living people anywhere?** Population varies per ring (03). Recommended:
 the first ring has none; some later rings have remnant communities, designed with
 survival.
 
-**L3. The builders' script as progression?** Recommended: yes.
+**LO3. The builders' script as progression?** Recommended: yes.

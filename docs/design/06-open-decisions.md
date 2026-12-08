@@ -69,7 +69,7 @@ Highest impact first:
 - **25 audio:** A1 music, A2 3D panning, A3 recorded or synthesised.
 - **26 input:** I1 touch, I2 gamepad in the first prototype.
 - **27 survival:** S1 tone, S2 rest, S3 death, S4 transit repair.
-- **28 lore:** L1 authored story, L2 living people, L3 script as progression.
+- **28 lore:** LO1 authored story, LO2 living people, LO3 script as progression.
 - **29 leaving the ring:** LR1 travel between rings, LR2 free flight, LR3 first time off the ring.
 - **30 accessibility:** AC1 target standard.
 - **31 onboarding:** O1 opening, O3 hints on shared links.
