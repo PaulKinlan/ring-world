@@ -1,5 +1,18 @@
 // @arcward/worldgen: The pure world function: heights, materials, tiles, the overview, ground queries, and the worldgen worker.
 // Public entry point. Other packages may import only from here.
+
+export {
+  BASE_RAIN_MM,
+  type ClimateSample,
+  climateAt,
+  climateInto,
+  createClimateSample,
+  LAPSE_C_PER_M,
+  MAX_RAIN_MM,
+  MIN_RAIN_MM,
+  type RingClimate,
+  ringClimate,
+} from './climate/climate.ts';
 export {
   BUILDER_HEIGHT_SCALE_M,
   createProvinceBlend,

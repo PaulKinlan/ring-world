@@ -1,0 +1,29 @@
+{
+  "presets": {
+    "bishop": {
+      "grid": "08feb385cdc4bba5",
+      "samples": "3d702c6e5ccf2ea0",
+      "windSign": -1
+    },
+    "great": {
+      "grid": "c232823c9653e8a2",
+      "samples": "72603da5a7288b6d",
+      "windSign": 1
+    },
+    "orbital": {
+      "grid": "125132935e87f2c8",
+      "samples": "92789922c74f48dd",
+      "windSign": -1
+    },
+    "small": {
+      "grid": "8cca79df64c7638e",
+      "samples": "1602648a0e57d729",
+      "windSign": 1
+    },
+    "tuned": {
+      "grid": "b696f1fcb7719e42",
+      "samples": "61180767f877fdb0",
+      "windSign": 1
+    }
+  }
+}

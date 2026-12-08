@@ -95,8 +95,8 @@ pool in odd places, and need neighbouring tiles to agree on a path, which breaks
 is lowest; a crossing's bed is the ground at the border clamped strictly between the two
 provinces' heights, so heights fall along every path. The lattice is 1 to 2 km on small and
 bishop rings but must coarsen on larger rings to fit the budget (proposed decision
-`2026-12-08-province-ids-and-water-lattice`, issue #340). Rainfall is a stand-in field
-until a shared climate field exists (issue #339).
+`2026-12-08-province-ids-and-water-lattice`, issue #340). Rainfall at each province
+site comes from the shared climate fields (23, "Climate"; issue #339).
 
 ### River size
 

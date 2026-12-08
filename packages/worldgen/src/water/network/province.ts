@@ -7,8 +7,8 @@
 // memoised per context because a crossing's discharge depends on everything upstream of it.
 import { floorMod } from '@arcward/core';
 import { clamp, dsqrt } from '@arcward/detmath';
-import { fbm2, type Octaves } from '@arcward/noise';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
+import { climateInto, createClimateSample } from '../../climate/climate.ts';
 import {
   BUILDER_HEIGHT_SCALE_M,
   evalBuilderRaw,
@@ -17,6 +17,8 @@ import {
   SEA_LEVEL_M,
 } from '../../context/ring-context.ts';
 import { evalRimHeight } from '../../terrain/layers.ts';
+
+const climateScratch = createClimateSample();
 
 /**
  * Province rows (grid cell `cy`) that can own any of the ring floor. Sites sit in
@@ -155,7 +157,7 @@ export interface ProvinceNode {
   /** Coarse height at the site (clamped onto the floor), metres. Sea if <= sea level. */
   readonly repM: number;
   readonly sea: boolean;
-  /** Rainfall, mm a year (a stand-in for the climate fields; see the log). */
+  /** Rainfall at the site, mm a year, from the climate fields (`climateInto`). */
   readonly rainMm: number;
   /** Rim cascade on this province's rim edge: 0 none, 1 flowing, 2 dry (stopped works). */
   readonly cascade: 0 | 1 | 2;
@@ -172,9 +174,7 @@ export interface ProvinceNode {
 }
 
 interface RingWaterGraph {
-  readonly rainSeed: number;
   readonly netSeed: number;
-  readonly rainOctaves: Octaves;
   readonly nodes: Map<number, ProvinceNode>;
   readonly reps: Map<number, number>;
   readonly outQ: Map<number, number>;
@@ -188,11 +188,8 @@ export function ringWaterGraph(ctx: RingContext): RingWaterGraph {
   if (g) return g;
   const world = deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen);
   const water = deriveSeed(world, 'water');
-  const firstPeriodX = Math.max(2, Math.round(ctx.provincePeriodS / 6));
   g = {
-    rainSeed: seed32(deriveSeed(water, 'rain')),
     netSeed: seed32(deriveSeed(water, 'net')),
-    rainOctaves: { octaves: 2, lacunarity: 2, gain: 0.5, firstPeriodX, firstPeriodY: 0 },
     nodes: new Map(),
     reps: new Map(),
     outQ: new Map(),
@@ -380,11 +377,15 @@ export function provinceNode(ctx: RingContext, id: number): ProvinceNode {
   const repM = repHeight(ctx, id);
   const sea = repM <= SEA_LEVEL_M;
 
-  // Rainfall: a smooth seeded field over the ring (stand-in for 03's climate fields).
-  const sNorm = x / ctx.provincePeriodS;
-  const n = fbm2(g.rainSeed, sNorm * g.rainOctaves.firstPeriodX, y * 0.6, g.rainOctaves);
-  const wet = clamp(0.5 + 0.75 * n, 0, 1);
-  const rainMm = 60 + 2800 * wet * wet;
+  // Rainfall from the shared climate fields (23 "Climate"), read once at the site. x and y
+  // are province grid units: x around the ring (may be unwrapped), y in [-2, 2] across it.
+  const rainMm = climateInto(
+    ctx,
+    floorMod(x / ctx.provincePeriodS, 1),
+    clamp(y / (PROVINCE_U_CELLS * 0.5), -1, 1),
+    climateScratch,
+    repM,
+  ).rainMm;
 
   // Rim cascade: only provinces that own the rim edge straight out from their site.
   let cascade: 0 | 1 | 2 = 0;

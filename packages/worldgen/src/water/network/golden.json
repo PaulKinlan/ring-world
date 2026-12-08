@@ -4,77 +4,77 @@
     "bishop/amber-reach": {
       "province": 132,
       "bytes": 523408,
-      "fingerprint": "2043dc1164e0c216"
+      "fingerprint": "a0743f05e934894d"
     },
     "bishop/tidewater": {
       "province": 132,
       "bytes": 516976,
-      "fingerprint": "0e391276dcb8efa1"
+      "fingerprint": "61ff6e30b4e3ac73"
     },
     "bishop/lantern-hollow": {
       "province": 132,
-      "bytes": 516400,
-      "fingerprint": "da14705a5ff50728"
+      "bytes": 516376,
+      "fingerprint": "05f35f0216015b24"
     },
     "great/amber-reach": {
       "province": 6404,
       "bytes": 314976,
-      "fingerprint": "ae1d4185c5c6c04f"
+      "fingerprint": "c52d598c23c7ceda"
     },
     "great/tidewater": {
       "province": 6412,
       "bytes": 315360,
-      "fingerprint": "1aa8642dfb04c114"
+      "fingerprint": "f05c0ad1d3fbcd39"
     },
     "great/lantern-hollow": {
       "province": 6404,
       "bytes": 315040,
-      "fingerprint": "cfda6d6dc11c2292"
+      "fingerprint": "f71c97f397c5bc1d"
     },
     "orbital/amber-reach": {
       "province": 20780,
       "bytes": 291568,
-      "fingerprint": "a9b39acce8e1d269"
+      "fingerprint": "21d07bd60aa40d52"
     },
     "orbital/tidewater": {
       "province": 20772,
       "bytes": 289244,
-      "fingerprint": "88c8825f78933dd1"
+      "fingerprint": "4661976a550ea4ea"
     },
     "orbital/lantern-hollow": {
       "province": 20772,
       "bytes": 292032,
-      "fingerprint": "2397aeda7f1b9fa4"
+      "fingerprint": "a9ca9ae6368d8a6b"
     },
     "small/amber-reach": {
       "province": 1052,
-      "bytes": 839476,
-      "fingerprint": "255bcfea3ed12089"
+      "bytes": 839092,
+      "fingerprint": "bfeee161d19b9a7b"
     },
     "small/tidewater": {
       "province": 1052,
       "bytes": 841476,
-      "fingerprint": "1de07f7807e5ae63"
+      "fingerprint": "4a63b28bf166371d"
     },
     "small/lantern-hollow": {
       "province": 1044,
       "bytes": 835792,
-      "fingerprint": "543cffa3efa512eb"
+      "fingerprint": "ee16a313cce7b196"
     },
     "tuned/amber-reach": {
       "province": 340,
       "bytes": 799892,
-      "fingerprint": "fdfd757d82d44216"
+      "fingerprint": "675692711e74af47"
     },
     "tuned/tidewater": {
       "province": 340,
       "bytes": 797072,
-      "fingerprint": "d2daad0dd7127b5e"
+      "fingerprint": "efe955ef4ab9ca23"
     },
     "tuned/lantern-hollow": {
       "province": 332,
       "bytes": 796800,
-      "fingerprint": "482dffc469c76cd5"
+      "fingerprint": "f5749143572224f7"
     }
   }
 }
