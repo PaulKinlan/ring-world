@@ -1,6 +1,7 @@
 // Adapter and device set-up (plan section 8): high-performance adapter, timestamp queries
 // when the adapter has them, limits recorded, errors watched through obs.
 import { obs, watchDevice } from '@arcward/obs';
+import { attachVramTracker, type VramTracker } from './vram.ts';
 
 export interface Gpu {
   adapter: GPUAdapter;
@@ -9,6 +10,8 @@ export interface Gpu {
   info: Record<string, string>;
   features: string[];
   timestamps: boolean;
+  /** Live estimated GPU VRAM tracker attached to `device` (`mem.gpu.est`, #190). */
+  vram: VramTracker;
 }
 
 /** Limits worth knowing when a pass misbehaves on someone's machine. */
@@ -46,5 +49,6 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   const features = [...device.features].map(String).sort();
   obs.event('gpu', { ...info, features: features.join(','), timestamps });
   watchDevice(device);
-  return { adapter, device, info, features, timestamps };
+  const vram = attachVramTracker(device);
+  return { adapter, device, info, features, timestamps, vram };
 }
