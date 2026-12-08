@@ -21,19 +21,19 @@ fn csHiZInit(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let maxCoord = vec2<i32>(i32(dims.srcWidth) - 1, i32(dims.srcHeight) - 1);
   let base = vec2<i32>(gid.xy) * 2;
-  let d00 = textureLoad(depthSrc, clamp(base, vec2<i32>(0), maxCoord), 0);
-  let d10 = textureLoad(depthSrc, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), maxCoord), 0);
-  let d01 = textureLoad(depthSrc, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), maxCoord), 0);
-  let d11 = textureLoad(depthSrc, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), maxCoord), 0);
+  let d00 = textureLoad(depthSrc, min(base, maxCoord), 0);
+  let d10 = textureLoad(depthSrc, min(base + vec2<i32>(1, 0), maxCoord), 0);
+  let d01 = textureLoad(depthSrc, min(base + vec2<i32>(0, 1), maxCoord), 0);
+  let d11 = textureLoad(depthSrc, min(base + vec2<i32>(1, 1), maxCoord), 0);
   var best = max(max(d00, d10), max(d01, d11));
   if ((dims.srcWidth & 1u) != 0u && gid.x + 1u == dims.dstWidth) {
-    let e0 = textureLoad(depthSrc, clamp(base + vec2<i32>(2, 0), vec2<i32>(0), maxCoord), 0);
-    let e1 = textureLoad(depthSrc, clamp(base + vec2<i32>(2, 1), vec2<i32>(0), maxCoord), 0);
+    let e0 = textureLoad(depthSrc, min(base + vec2<i32>(2, 0), maxCoord), 0);
+    let e1 = textureLoad(depthSrc, min(base + vec2<i32>(2, 1), maxCoord), 0);
     best = max(best, max(e0, e1));
   }
   if ((dims.srcHeight & 1u) != 0u && gid.y + 1u == dims.dstHeight) {
-    let e0 = textureLoad(depthSrc, clamp(base + vec2<i32>(0, 2), vec2<i32>(0), maxCoord), 0);
-    let e1 = textureLoad(depthSrc, clamp(base + vec2<i32>(1, 2), vec2<i32>(0), maxCoord), 0);
+    let e0 = textureLoad(depthSrc, min(base + vec2<i32>(0, 2), maxCoord), 0);
+    let e1 = textureLoad(depthSrc, min(base + vec2<i32>(1, 2), maxCoord), 0);
     best = max(best, max(e0, e1));
   }
   textureStore(dstHiZ, vec2<i32>(gid.xy), vec4<f32>(best, 0.0, 0.0, 1.0));
@@ -46,10 +46,10 @@ fn csHiZDown(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let maxCoord = vec2<i32>(i32(dims.srcWidth) - 1, i32(dims.srcHeight) - 1);
   let base = vec2<i32>(gid.xy) * 2;
-  let d00 = textureLoad(hizSrc, clamp(base, vec2<i32>(0), maxCoord), 0).x;
-  let d10 = textureLoad(hizSrc, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), maxCoord), 0).x;
-  let d01 = textureLoad(hizSrc, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), maxCoord), 0).x;
-  let d11 = textureLoad(hizSrc, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), maxCoord), 0).x;
+  let d00 = textureLoad(hizSrc, min(base, maxCoord), 0).x;
+  let d10 = textureLoad(hizSrc, min(base + vec2<i32>(1, 0), maxCoord), 0).x;
+  let d01 = textureLoad(hizSrc, min(base + vec2<i32>(0, 1), maxCoord), 0).x;
+  let d11 = textureLoad(hizSrc, min(base + vec2<i32>(1, 1), maxCoord), 0).x;
   let best = max(max(d00, d10), max(d01, d11));
   textureStore(dstHiZ, vec2<i32>(gid.xy), vec4<f32>(best, 0.0, 0.0, 1.0));
 }
