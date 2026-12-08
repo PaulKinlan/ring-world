@@ -2,12 +2,12 @@
 id: m1-integration
 title: "Put M1 together and hand it to Paul"
 milestone: M1
-wave: 5
+wave: 6
 package: apps/web (and small follow-ups in owning packages)
 owns:
   - apps/web/src/integration/**
   - demos/m1-stand-on-the-ring/**
-depends_on: [app-shell, render-sky, render-terrain, render-atmosphere, worldgen-overview, light, light-artificial, player-controller, survey-pointer, ui-overlay, bench-harness, deploy-pipeline]
+depends_on: [app-shell, render-sky, render-terrain, render-atmosphere, worldgen-overview, light, light-artificial, player-controller, survey-pointer, ui-overlay, bench-harness, deploy-pipeline, render-trees, render-ground-cover]
 critical_path: true
 size: M
 design: [00-vision.md, 01-physics-and-scale.md, 04-rendering.md]
@@ -22,7 +22,7 @@ benchmark numbers, ready for Paul to stand on each preset and choose the first r
 ## Steps
 
 1. Replace every stand-in with the real thing (real `Ground` in the controller, real
-   overview in the sky, light uniforms from `light`). Fixes inside other packages go
+   overview in the sky, light uniforms from `light`, live plant tiles in the trees pass). Fixes inside other packages go
    to small PRs that their package owners would accept; note each in the log.
 2. Run all benchmark scenes on a laptop with an integrated GPU and on a desktop GPU;
    record numbers against the budgets.

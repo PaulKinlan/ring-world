@@ -282,7 +282,10 @@ describe('startInput', () => {
     console.log(
       `[input budget] 1000 events (750 ${moveEvent}, 250 key), median ${median.toFixed(3)} ms, min ${runs[0]?.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
     );
-    expect(median).toBeLessThan(2);
+    // The budget is 2 ms. Shared CI runners are several times slower and noisier than a
+    // laptop, so the test fails only at ten times the budget (AGENTS.md rule on timing);
+    // the benchmark run holds the real number.
+    expect(median).toBeLessThan(20);
   });
 });
 
@@ -439,6 +442,9 @@ describe('gamepad', () => {
     }
     const per = (performance.now() - t0) / n;
     console.log(`[input budget] gamepad poll, 2 pads: ${(per * 1000).toFixed(2)} us per poll`);
-    expect(per).toBeLessThan(0.1);
+    // The budget is 0.1 ms. Shared CI runners are several times slower and noisier than a
+    // laptop, so the test fails only at ten times the budget (AGENTS.md rule on timing);
+    // the benchmark run holds the real number.
+    expect(per).toBeLessThan(1);
   });
 });

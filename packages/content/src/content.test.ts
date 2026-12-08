@@ -1,4 +1,4 @@
-import type { RingClass, StarClass } from '@arcward/core';
+import type { KnownRingClass, KnownStarClass } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   formatIssues,
@@ -16,8 +16,8 @@ import { AU_M, areaM2, EARTH_AREA_M2, rotationS, spinMps } from './physics.ts';
 
 // Lazy glob: lists the files without loading them.
 const STILLS = Object.keys(import.meta.glob('../../../assets/concepts/**/*.jpg'));
-const RING_CLASSES: RingClass[] = ['bishop', 'great', 'orbital', 'small', 'tuned'];
-const STAR_CLASSES: StarClass[] = ['binary', 'orange', 'red', 'white', 'yellow'];
+const RING_CLASSES: KnownRingClass[] = ['bishop', 'great', 'orbital', 'small', 'tuned'];
+const STAR_CLASSES: KnownStarClass[] = ['binary', 'orange', 'red', 'white', 'yellow'];
 
 const real = {
   ringClasses: import.meta.glob('./ring-classes/*.json', { eager: true }),
@@ -61,7 +61,7 @@ describe('ring classes follow design section 01', () => {
   // The table in 01 (and its worked tuned example), as printed. Tolerance: 1%, or half
   // the last printed digit where the table rounds more coarsely than that.
   const table: Record<
-    RingClass,
+    KnownRingClass,
     { spinKmS: [number, number]; period: [number, number]; earths?: [number, number] }
   > = {
     great: { spinKmS: [1225, 1], period: [9.1 * 86400, 0.05 * 86400], earths: [3e6, 0.5e6] },
@@ -119,7 +119,7 @@ describe('ring classes follow design section 01', () => {
 });
 
 describe('light schemes follow design section 02', () => {
-  const share = (id: RingClass, kind: string) => {
+  const share = (id: string, kind: string) => {
     const opts = ringClass(id).light;
     const total = opts.reduce((a, o) => a + o.weight, 0);
     return (opts.find((o) => o.kind === kind)?.weight ?? 0) / total;

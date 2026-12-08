@@ -16,5 +16,12 @@ describe('newPackage', () => {
     expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toContain('Layer:** 4');
     expect(() => newPackage({ root, name: 'weather', layer: 4 })).toThrow('already exists');
     expect(() => newPackage({ root, name: 'Bad Name', layer: 1 })).toThrow('kebab-case');
+    expect(() =>
+      newPackage({ root, name: 'other', layer: 1, group: 'package' as 'packages' }),
+    ).toThrow('group must be one of');
+    // The same package name in another group would make workspace resolution ambiguous.
+    expect(() => newPackage({ root, name: 'weather', layer: 7, group: 'apps' })).toThrow(
+      '@arcward/weather already exists in packages/weather',
+    );
   });
 });
