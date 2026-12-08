@@ -398,11 +398,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let albedo = ov.rgb;
       let waterMask = ov.a;
 
-      // Skip 4-tap finite-difference relief texture reads on distant high-LOD arch pixels and pure water.
+      // Skip 4-tap finite-difference relief texture reads once continuous LOD/water fade zeroes out.
       var slopeS: f32 = 0.0;
       var slopeU: f32 = 0.0;
       let reliefScale = clamp(1.0 - lod * 0.25, 0.0, 1.0) * (1.0 - waterMask);
-      if (lod < 2.0 && reliefScale > 0.01) {
+      if (reliefScale > 0.01) {
         let invW = sky.rotInv.z;
         let invH = sky.rotInv.w;
         let hL = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(invW, 0.0), 0.0).r;

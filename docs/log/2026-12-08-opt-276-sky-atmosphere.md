@@ -65,3 +65,19 @@ Baseline (`main` `9202f40`, PR `#273`) vs Optimized (`#281`):
 **Observation on Apple Metal 3 DVFS (`gpu.atmosphere` vs `gpu.tonemap`):**
 - Across every single run (unthrottled workbenches, `--duration 10` M1 scenes, full-duration `m1-integration`, and `light-artificial`), `gpu.atmosphere` executes **0.04–0.17 ms faster than untouched `gpu.tonemap`** (which reads 1 texel + runs ACES/sRGB), indicating `AtmospherePass` has reached the `1920x1080 rgba16float` TBDR render-pass load/store bandwidth floor and that >`1.0 ms` readings in low-load vsync scenes coincide with macOS GPU downclocking (inferred from all passes scaling ~1.7–2.1x together with untouched `gpu.tonemap`).
 - Visually inspected all 10 captured `1920x1080` `m1-integration` preset screenshots (`great`, `orbital`, `small`, `tuned`, `bishop` × `ground`, `arch`), `render-sky` `great-edge-eclipse.jpg`, and `light-artificial` screenshots (`small-axis-line-day.png`, `small-track-sun-dusk.png`): zero cracks, zero artifacts, clean terrain-occluded horizon, and identical seamless arch/sky/haze appearance.
+
+## Copilot Round-1 Review Fixes (`PR #281`, post-`7921367`)
+
+1. **`packages/render/src/atmosphere/atmosphere.wgsl` + `packages/render/src/atmosphere/lut.ts` (`m1 > ATMOS_LUT_MAX_M` continuity):**
+   - `T1` used analytic `exp(-m1 * verticalTau)` while `dayScatterLut`/`warmDeltaLut` clamp `m1` at `ATMOS_LUT_MAX_M` (`80.0`). In `atmosphere.wgsl`, branched `if (m1 > ATMOS_LUT_MAX_M)` onto the shared analytic `skyNearAtmosphere(...)` function so extinction and daytime/twilight in-scatter use identical optical depth (C0 continuous with zero LUT clamp darkening in thin atmospheres), and mirrored the same `airmass > ATMOS_LUT_MAX_M -> evalNearAtmosphere(...)` fallback in `sampleAtmosLutsCpu` (`lut.ts`).
+2. **`packages/render/src/sky/sky.wgsl` (`reliefScale` continuity across `lod >= 2.0`):**
+   - Removed the abrupt `lod < 2.0` guard from the `overviewHeights` finite-difference check so the continuous `reliefScale = clamp(1.0 - lod * 0.25, 0.0, 1.0) * (1.0 - waterMask)` fade down to `reliefScale > 0.01` (`lod ≈ 3.96`) is preserved with zero LOD-2 seam or popping.
+3. **Verification after final code edits:**
+   - Added regression tests in `src/atmosphere/lut.test.ts` (thin atmosphere `airmass = 160 > ATMOS_LUT_MAX_M` vs `evalNearAtmosphere`) and `src/atmosphere/pass.browser.test.ts` (thin-ring WebGPU `h = 28 km` / `2,850 km` grazing sightline).
+   - `pnpm --filter @arcward/render test`: **27/27 files, 110/110 tests passed** (`0.00%` golden diff on `great-night-128x72.json`, `tuned-night-128x72.json`, `atmos-seam-128x72.json`; `0 vs C/2 = 0.03%`, `0 vs C = 0.00%`).
+   - `pnpm --filter @arcward/render typecheck && pnpm --filter @arcward/render lint && node tools/check/src/cli.ts`: **0 errors**.
+   - **Real Metal 3 (`pnpm bench great-noon-walk great-dusk-climb orbital-sunset-pan small-ring-arch --headed --duration 15`, `high`, `apple · metal-3`, Chrome `159.0.8154.6`):**
+     - `great-noon-walk`: `gpu.sky` `0.42 / 0.74 ms`, `gpu.atmosphere` `0.49 / 0.86 ms` (`tonemap` `0.49 / 0.93`)
+     - `great-dusk-climb`: `gpu.sky` `0.60 / 0.71 ms`, `gpu.atmosphere` `0.77 / 0.83 ms` (`tonemap` `0.81 / 0.87`)
+     - `orbital-sunset-pan`: `gpu.sky` `0.45 / 0.77 ms`, `gpu.atmosphere` `0.51 / 0.87 ms` (`tonemap` `0.55 / 0.94`)
+     - `small-ring-arch`: `gpu.sky` `0.57 / 0.78 ms`, `gpu.atmosphere` `0.62 / 0.87 ms` (`tonemap` `0.66 / 0.92`)

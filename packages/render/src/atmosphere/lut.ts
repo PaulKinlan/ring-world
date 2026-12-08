@@ -325,6 +325,16 @@ export function sampleAtmosLutsCpu(
   if (luts.verticalTau <= 0 || airmass <= 0) {
     return { transmittance: 1, inScatter: [0, 0, 0] };
   }
+  if (airmass > ATMOS_LUT_MAX_M) {
+    return evalNearAtmosphere(
+      airmass * luts.verticalTau,
+      luts.tintRGB,
+      luts.starColor,
+      skyLight,
+      warmth,
+      sunCos,
+    );
+  }
   const u = airmassToLutU(airmass);
   const v = sunCosToLutV(sunCos);
 
