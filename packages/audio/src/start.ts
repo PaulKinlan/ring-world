@@ -52,6 +52,11 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   return s && typeof s.underrunEvents === 'number' ? s : null;
 }
 
+function sanitizeVolume(v: number | undefined, fallback: number): number {
+  if (v === undefined) return fallback;
+  return Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0;
+}
+
 /**
  * Starts the wind. `view` is the sim's view snapshot (shared memory), or null when the
  * page is not cross-origin isolated: the wind then plays at a fixed strength.
@@ -62,7 +67,7 @@ export function startAudio(
   opts: StartAudioOptions = {},
 ): AudioHandle {
   const output = ctx.createGain();
-  output.gain.value = opts.volume ?? 0.6;
+  output.gain.value = sanitizeVolume(opts.volume, 0.6);
   output.connect(ctx.destination);
 
   let node: AudioWorkletNode | null = null;
@@ -122,6 +127,11 @@ export function startAudio(
     };
     node.onprocessorerror = () => {
       failed = true;
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+      pending.length = 0;
       obs.error(new Error('wind processor failed'));
       rejectWaiting('wind processor failed');
     };
@@ -140,6 +150,11 @@ export function startAudio(
   })();
   ready.catch((err: unknown) => {
     failed = true;
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    pending.length = 0;
     obs.error(err, { where: 'audio.start' });
     rejectWaiting('audio failed to start');
   });
@@ -151,10 +166,14 @@ export function startAudio(
       return underruns;
     },
     setVolume(v: number) {
-      output.gain.setTargetAtTime(v, ctx.currentTime, 0.05);
+      if (stopped) return;
+      output.gain.setTargetAtTime(sanitizeVolume(v, 0), ctx.currentTime, 0.05);
     },
     override(strength: number | null) {
-      send({ type: 'override', strength });
+      if (stopped || failed) return;
+      const safe =
+        strength === null || !Number.isFinite(strength) ? null : Math.min(1, Math.max(0, strength));
+      send({ type: 'override', strength: safe });
     },
     stats() {
       if (stopped || failed) return Promise.reject(new Error('audio is not running'));
@@ -173,11 +192,21 @@ export function startAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (timer !== undefined) clearInterval(timer);
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
       pollUnderruns();
       rejectWaiting('audio stopped');
-      send({ type: 'stop' });
-      node?.disconnect();
+      if (node) {
+        node.port.postMessage({ type: 'stop' } satisfies WindIn);
+        node.port.onmessage = null;
+        node.onprocessorerror = null;
+        node.port.close();
+        node.disconnect();
+      } else {
+        pending.length = 0;
+      }
       output.disconnect();
       obs.event('audio.stop', { underruns });
     },

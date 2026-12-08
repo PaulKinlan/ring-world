@@ -53,7 +53,9 @@ export function readMotion(v: MotionViews, out: Motion, maxTries = 32): boolean 
     const ps = v.f64[O.prevS / 8] ?? 0;
     const pu = v.f64[O.prevU / 8] ?? 0;
     const ph = v.f64[O.prevH / 8] ?? 0;
-    if (Atomics.load(v.i32, SEQ_INDEX) !== before) continue;
+    // Release-acquire RMW prevents preceding plain f64 loads from sinking past the closing
+    // sequence re-check on weakly-ordered CPUs (ARM64) without mutating SEQ_INDEX (#616).
+    if (Atomics.or(v.i32, SEQ_INDEX, 0) !== before) continue;
     out.seq = before;
     out.heightM = h;
     out.speedMps = speedFrom(ts0 - pts0, s - ps, u - pu, h - ph);

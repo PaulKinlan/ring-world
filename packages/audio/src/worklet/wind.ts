@@ -39,7 +39,8 @@ class WindProcessor extends AudioWorkletProcessor {
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
     const opts = (options.processorOptions ?? {}) as Partial<WindOptions>;
-    this.#fixed = opts.fixedStrength ?? FIXED_STRENGTH;
+    const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
+    this.#fixed = Number.isFinite(rawFixed) ? Math.min(1, Math.max(0, rawFixed)) : FIXED_STRENGTH;
     this.#target = this.#fixed;
     this.#reader = opts.view
       ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
@@ -51,9 +52,12 @@ class WindProcessor extends AudioWorkletProcessor {
   #onMessage(m: WindIn): void {
     switch (m.type) {
       case 'override':
-        this.#override = m.strength === null ? -1 : m.strength;
+        this.#override =
+          m.strength === null || !Number.isFinite(m.strength)
+            ? -1
+            : Math.min(1, Math.max(0, m.strength));
         // Back to the fixed strength until the next snapshot read (none without shared memory).
-        if (m.strength === null) this.#target = this.#fixed;
+        if (this.#override < 0) this.#target = this.#fixed;
         break;
       case 'stats': {
         const out: WindOut = {

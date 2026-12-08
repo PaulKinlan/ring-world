@@ -8,6 +8,17 @@ import { windCutoffHz, windGain } from '../wind-params.ts';
 /** How fast the sound follows a change of strength: time constant, seconds. */
 export const STRENGTH_SMOOTH_S = 0.4;
 const Q = 0.9;
+const DENORMAL_FLOOR = 1e-20;
+
+function flushDenormal(x: number): number {
+  return x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR ? x : 0;
+}
+
+function clampStrength(x: number, fallback: number): number {
+  if (!Number.isFinite(x)) return fallback;
+  if (x <= 0) return 0;
+  return Math.min(x, 1);
+}
 
 /** One channel: its own noise and a TPT state-variable low-pass (Zavalishin). */
 class Channel {
@@ -39,11 +50,11 @@ export class WindVoice {
   readonly #smooth: number;
 
   constructor(sampleRate: number, initialStrength: number, seed = 0x9e3779b9) {
-    this.sampleRate = sampleRate;
-    this.strength = initialStrength;
+    this.sampleRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48_000;
+    this.strength = clampStrength(initialStrength, 0);
     this.#l = new Channel(seed);
     this.#r = new Channel(seed ^ 0x5bd1e995);
-    this.#smooth = 1 - Math.exp(-1 / (STRENGTH_SMOOTH_S * sampleRate));
+    this.#smooth = 1 - Math.exp(-1 / (STRENGTH_SMOOTH_S * this.sampleRate));
   }
 
   /** Gust multiplier at a time: two slow, unrelated cycles, deeper when the wind is strong. */
@@ -61,8 +72,9 @@ export class WindVoice {
   render(left: Float32Array, right: Float32Array | null, n: number, target: number): void {
     // Filter coefficients once per block, from the strength at the block's middle.
     const k = this.#smooth;
-    let st = this.strength;
-    const mid = st + (target - st) * (1 - (1 - k) ** (n / 2));
+    let st = clampStrength(this.strength, 0);
+    const safeTarget = clampStrength(target, st);
+    const mid = st + (safeTarget - st) * (1 - (1 - k) ** (n / 2));
     const fc = Math.min(windCutoffHz(mid), this.sampleRate * 0.45);
     const g = Math.tan((Math.PI * fc) / this.sampleRate);
     const kq = 1 / Q;
@@ -73,7 +85,7 @@ export class WindVoice {
     const L = this.#l;
     const R = this.#r;
     for (let i = 0; i < n; i++) {
-      st += (target - st) * k;
+      st += (safeTarget - st) * k;
       const amp = windGain(st) * gust;
       // Left
       let v0 = L.noise();
@@ -93,6 +105,10 @@ export class WindVoice {
         right[i] = v2 * amp;
       }
     }
+    L.ic1 = flushDenormal(L.ic1);
+    L.ic2 = flushDenormal(L.ic2);
+    R.ic1 = flushDenormal(R.ic1);
+    R.ic2 = flushDenormal(R.ic2);
     this.strength = st;
     this.frames += n;
   }

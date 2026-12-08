@@ -71,7 +71,12 @@ export function startAmbienceAudio(
   opts: StartAmbienceOptions = {},
 ): AmbienceAudioHandle {
   const output = ctx.createGain();
-  output.gain.value = opts.volume ?? 0.6;
+  output.gain.value =
+    opts.volume === undefined
+      ? 0.6
+      : Number.isFinite(opts.volume)
+        ? Math.min(2, Math.max(0, opts.volume))
+        : 0;
   output.connect(ctx.destination);
 
   const currentParams = sanitizeAmbienceParams(opts.initialParams ?? {}, emptyAmbienceParams());
@@ -141,6 +146,10 @@ export function startAmbienceAudio(
     };
     node.onprocessorerror = () => {
       failed = true;
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
       pending.length = 0;
       obs.error(new Error('ambience processor failed'));
       rejectWaiting('ambience processor failed');
@@ -161,6 +170,10 @@ export function startAmbienceAudio(
   })();
   ready.catch((err: unknown) => {
     failed = true;
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
     pending.length = 0;
     obs.error(err, { where: 'audio.ambience.start' });
     rejectWaiting('ambience audio failed to start');
@@ -207,12 +220,21 @@ export function startAmbienceAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (timer !== undefined) clearInterval(timer);
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
       pollUnderruns();
       rejectWaiting('audio stopped');
-      if (node) node.port.postMessage({ type: 'stop' } satisfies AmbienceIn);
-      else pending.length = 0;
-      node?.disconnect();
+      if (node) {
+        node.port.postMessage({ type: 'stop' } satisfies AmbienceIn);
+        node.port.onmessage = null;
+        node.onprocessorerror = null;
+        node.port.close();
+        node.disconnect();
+      } else {
+        pending.length = 0;
+      }
       output.disconnect();
       obs.event('audio.ambience.stop', { underruns });
     },

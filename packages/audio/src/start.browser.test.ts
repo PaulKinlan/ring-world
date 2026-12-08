@@ -83,6 +83,26 @@ describe('startAudio', () => {
     await expect(audio.stats()).rejects.toThrow('not running');
   });
 
+  it('sanitizes non-finite/negative volume and override and ignores calls after stop (#616)', async () => {
+    const ctx = new OfflineAudioContext(2, RATE, RATE);
+    const audio = startAudio(ctx, null, { volume: Number.NaN, fixedStrength: Number.NaN });
+    expect(audio.output.gain.value).toBe(0);
+    expect(() => audio.setVolume(Number.NaN)).not.toThrow();
+    expect(() => audio.setVolume(Number.POSITIVE_INFINITY)).not.toThrow();
+    expect(() => audio.setVolume(-1)).not.toThrow();
+    audio.setVolume(0.8);
+    audio.override(Number.NaN);
+    await audio.ready;
+    const out = await ctx.startRendering();
+    const l = out.getChannelData(0);
+    for (let i = 0; i < l.length; i += 64) {
+      expect(Number.isFinite(l[i])).toBe(true);
+    }
+    audio.stop();
+    expect(() => audio.setVolume(0.5)).not.toThrow();
+    expect(() => audio.override(0.5)).not.toThrow();
+  });
+
   it('follows the snapshot as it changes while playing', async () => {
     const view = viewBuffer({ h: 0 });
     const ctx = await liveContext();
