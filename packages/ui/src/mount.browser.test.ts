@@ -201,6 +201,30 @@ describe('mountUi', () => {
     }
   });
 
+  it('keeps reduced-motion and forced-colors rules valid in Chromium (no mixed vendor selectors)', () => {
+    const { root } = mountFake();
+    const sheet = root.querySelector('style')?.sheet;
+    expect(sheet).toBeTruthy();
+    const mediaRules = [...(sheet?.cssRules ?? [])].filter(
+      (r): r is CSSMediaRule => r instanceof CSSMediaRule,
+    );
+    const reduced = mediaRules.find((r) => r.conditionText.includes('prefers-reduced-motion'));
+    expect(reduced).toBeTruthy();
+    const reducedSelectors = [...(reduced?.cssRules ?? [])].map(
+      (r) => (r as CSSStyleRule).selectorText,
+    );
+    expect(reducedSelectors.some((s) => s.includes('.aw-toast'))).toBe(true);
+    expect(reducedSelectors.some((s) => s.includes('::-webkit-slider-thumb'))).toBe(true);
+
+    const forced = mediaRules.find((r) => r.conditionText.includes('forced-colors'));
+    expect(forced).toBeTruthy();
+    const forcedSelectors = [...(forced?.cssRules ?? [])].map(
+      (r) => (r as CSSStyleRule).selectorText,
+    );
+    expect(forcedSelectors.some((s) => s.includes('::-webkit-slider-runnable-track'))).toBe(true);
+    expect(forcedSelectors.some((s) => s.includes('::-webkit-slider-thumb'))).toBe(true);
+  });
+
   it('keeps keys and clicks on its controls away from game input on the window', async () => {
     const { panel, ui } = mountFake();
     const seen: string[] = [];

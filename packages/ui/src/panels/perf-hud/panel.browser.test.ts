@@ -60,9 +60,43 @@ describe('perf-hud', () => {
     expect(badges[2]?.textContent).toContain('OK');
     expect(bars[0]?.getAttribute('role')).toBe('meter');
     expect(bars[0]?.getAttribute('aria-valuetext')).toContain('near budget');
-    expect(bars[1]?.getAttribute('aria-valuetext')).toContain('over budget');
+    expect(bars[1]?.getAttribute('aria-valuetext')).toBe('3.00 ms of 2.00 ms (over budget)');
+    // Over-budget aria-valuenow must stay clamped within [aria-valuemin, aria-valuemax].
+    expect(bars[1]?.getAttribute('aria-valuenow')).toBe('2.00');
+    expect(bars[1]?.getAttribute('aria-valuemax')).toBe('2');
     expect(bars[2]?.getAttribute('aria-valuetext')).toContain('within budget');
     expect(el.textContent).toContain('tiles.queue (render)');
+  });
+
+  it('keeps distinct DOM rows when two metrics share a display label', () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    ui.sink.write([
+      hist('render', frameMetric('render'), 1.2),
+      hist('render', tickMetric('render'), 2.7),
+    ]);
+    ui.flush();
+    const el = panel('perf-hud');
+    const firstRows = [...el.querySelectorAll('.aw-bar-row')];
+    expect(firstRows.length).toBe(2);
+    expect([...el.querySelectorAll('.aw-bar-val')].map((v) => v.textContent)).toEqual([
+      '1.20 ms',
+      '2.70 ms',
+    ]);
+
+    ui.sink.write([
+      hist('render', frameMetric('render'), 1.5),
+      hist('render', tickMetric('render'), 3.4),
+    ]);
+    ui.flush();
+    const nextRows = [...el.querySelectorAll('.aw-bar-row')];
+    expect(nextRows.length).toBe(2);
+    expect(nextRows[0]).toBe(firstRows[0]);
+    expect(nextRows[1]).toBe(firstRows[1]);
+    expect([...el.querySelectorAll('.aw-bar-val')].map((v) => v.textContent)).toEqual([
+      '1.50 ms',
+      '3.40 ms',
+    ]);
   });
 
   it('reuses bar DOM nodes across updates so hover tooltips survive', () => {

@@ -415,8 +415,12 @@ export const UI_CSS = `
   .aw-toast,
   .aw-chev,
   .aw-ui button,
-  .aw-ui select,
-  .aw-ui input[type="range"]::-webkit-slider-thumb,
+  .aw-ui select {
+    transition: none;
+  }
+  .aw-ui input[type="range"]::-webkit-slider-thumb {
+    transition: none;
+  }
   .aw-ui input[type="range"]::-moz-range-thumb {
     transition: none;
   }
@@ -521,12 +525,19 @@ export const UI_CSS = `
     color: CanvasText;
     border-color: CanvasText;
   }
-  .aw-ui input[type="range"]::-webkit-slider-runnable-track,
+  .aw-ui input[type="range"]::-webkit-slider-runnable-track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
   .aw-ui input[type="range"]::-moz-range-track {
     background: Canvas;
     border: 1px solid CanvasText;
   }
-  .aw-ui input[type="range"]::-webkit-slider-thumb,
+  .aw-ui input[type="range"]::-webkit-slider-thumb {
+    background: Highlight;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
   .aw-ui input[type="range"]::-moz-range-thumb {
     background: Highlight;
     border: 1px solid CanvasText;

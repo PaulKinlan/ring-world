@@ -91,7 +91,7 @@ function barsSection(title: string): BarsSection {
   return { root, grid, rows: new Map() };
 }
 
-function createBarRow(label: string): BarRowDom {
+function createBarRow(key: string, label: string): BarRowDom {
   const name = h('span', { class: 'aw-name', title: label }, label);
   const fill = h('i');
   const p50 = h('b');
@@ -111,7 +111,14 @@ function createBarRow(label: string): BarRowDom {
   const badgeTxt = h('span', { class: 'aw-badge-txt' });
   const badgeSr = h('span', { class: 'aw-sr-only' });
   const badge = h('span', { class: 'aw-badge' }, badgeSym, badgeTxt, badgeSr);
-  const row = h('div', { class: 'aw-bar-row', 'data-metric': label }, name, bar, value, badge);
+  const row = h(
+    'div',
+    { class: 'aw-bar-row', 'data-metric': label, 'data-key': key },
+    name,
+    bar,
+    value,
+    badge,
+  );
   return {
     row,
     name,
@@ -133,20 +140,20 @@ function createBarRow(label: string): BarRowDom {
 function syncBars(section: BarsSection, rows: readonly BarRow[]): void {
   const { grid, rows: cache } = section;
   const seen = new Set<string>();
-  for (const r of rows) seen.add(r.label);
-  for (const [label, dom] of cache) {
-    if (!seen.has(label)) {
+  for (const r of rows) seen.add(r.key);
+  for (const [key, dom] of cache) {
+    if (!seen.has(key)) {
       dom.row.remove();
-      cache.delete(label);
+      cache.delete(key);
     }
   }
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (!r) continue;
-    let dom = cache.get(r.label);
+    let dom = cache.get(r.key);
     if (!dom) {
-      dom = createBarRow(r.label);
-      cache.set(r.label, dom);
+      dom = createBarRow(r.key, r.label);
+      cache.set(r.key, dom);
     }
     const status = budgetStatus(r.p95, r.budget);
     const meta = STATUS_META[status];
@@ -178,8 +185,9 @@ function syncBars(section: BarsSection, rows: readonly BarRow[]): void {
       dom.title = title;
       dom.bar.title = title;
     }
+    const clampedNow = r.budget > 0 ? Math.min(r.budget, Math.max(0, r.p95)) : 0;
     setAttr(dom.bar, 'aria-valuemax', String(r.budget));
-    setAttr(dom.bar, 'aria-valuenow', r.p95.toFixed(2));
+    setAttr(dom.bar, 'aria-valuenow', clampedNow.toFixed(2));
     setAttr(dom.bar, 'aria-valuetext', `${p95Text} of ${budgetText} (${meta.phrase})`);
     setText(dom.value, p95Text);
     if (grid.children[i] !== dom.row) {

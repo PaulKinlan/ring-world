@@ -27,6 +27,8 @@ export function budgetStatus(p95: number, budget: number): BudgetStatus {
 }
 
 export interface BarRow {
+  /** Stable unique identity (`<thread>\0<metric>`) so colliding display labels stay distinct. */
+  key: string;
   label: string;
   p50: number;
   p95: number;
@@ -92,15 +94,17 @@ export interface Groups {
   counters: CounterRow[];
 }
 
-const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
+const byLabel = (a: { label: string; key?: string }, b: { label: string; key?: string }) =>
+  a.label.localeCompare(b.label) || (a.key ?? '').localeCompare(b.key ?? '');
 
 export function groupMetrics(store: MetricStore, now: number): Groups {
   store.prune(now);
   const g: Groups = { threads: [], passes: [], phases: [], counters: [] };
-  for (const e of store.hists.values()) {
+  for (const [key, e] of store.hists) {
     const c = e.cls;
     if (c.group === 'counter') continue;
     const row = (label: string): BarRow => ({
+      key,
       label,
       p50: e.p50,
       p95: e.p95,
