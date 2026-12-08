@@ -1,19 +1,7 @@
 // Writes the stress snapshot as fast as it can.
-import { beginWrite, endWrite, type SnapshotViews } from '@arcward/core';
 import { SnapshotWriter } from '../index.ts';
-import { STRESS_COUNT, STRESS_FIRST, STRESS_SUM, type ToWriter } from './types.ts';
-
-function writeStress(v: SnapshotViews, k: number): void {
-  beginWrite(v);
-  let sum = 0;
-  for (let i = 0; i < STRESS_COUNT; i++) {
-    const x = (k * 2654435761 + i) >>> 0;
-    v.u32[STRESS_FIRST + i] = x;
-    sum = (sum + x) >>> 0;
-  }
-  v.u32[STRESS_SUM] = sum;
-  endWrite(v);
-}
+import { writeStress } from './stress.ts';
+import type { ToWriter } from './types.ts';
 
 self.onmessage = (ev: MessageEvent<ToWriter>) => {
   const { buffer, port, durationMs, maxWrites } = ev.data;
