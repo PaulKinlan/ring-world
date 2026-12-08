@@ -170,17 +170,27 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(diffPixels(bareShot, grassShot)).toBeGreaterThan(200);
 
     // 3. Flying speed > 50 m/s turns ground cover off cleanly (matches bare terrain frame).
-    // Two rapid steps at 4 m per 50 ms tick (= 80 m/s) across smooth ticks (`jump = false`).
-    withCover.view.set({ ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35 }, false);
+    // Two ticks moving 4 m per 50 ms tick (= 80 m/s), spaced by a brief wait so interpolateView advances (alpha > 0).
+    withCover.view.set(
+      { ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 },
+      false,
+    );
+    await new Promise((res) => setTimeout(res, 15));
     await captureFrame(withCover.r);
-    withCover.view.set({ ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35 }, false);
+    withCover.view.set(
+      { ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 },
+      false,
+    );
+    await new Promise((res) => setTimeout(res, 15));
     const fastShot = (await captureFrame(withCover.r)).rgba;
     expect(withCover.groundCover.stats.speedMps).toBeGreaterThan(50);
     expect(withCover.groundCover.stats.enabled).toBe(false);
     expect(withCover.groundCover.stats.drawnCells).toBe(0);
 
-    // Capture bare at the same s = 40 camera for exact visual parity when groundcover is off.
-    bare.view.set({ ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35 }, true);
+    // Capture bare at the exact s = 36..40 band & timeS = 43200 for parity when groundcover is off.
+    bare.view.set({ ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 }, false);
+    bare.view.set({ ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 }, false);
+    await new Promise((res) => setTimeout(res, 15));
     const bareFastShot = (await captureFrame(bare.r)).rgba;
     expect(diffPixels(bareFastShot, fastShot)).toBe(0);
 

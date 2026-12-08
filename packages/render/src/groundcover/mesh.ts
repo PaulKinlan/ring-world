@@ -1,8 +1,8 @@
 // Static instanced blade-clump geometry shared by all ground cover cells.
 // One cell instance expands into a fanned tuft of curved, tapered blades:
-//   - Low quality draws BLADES_LOW (3) blades, 2 quads + tip each (9 triangles per clump).
-//   - High quality draws BLADES_HIGH (4) blades, 3 quads + tip each (20 triangles per clump).
-// Both share one GPU vertex buffer + one GPU index buffer, switched by drawIndexed count.
+//   - Low quality draws 4 slender blades, 2 quads + tip each (12 triangles per clump).
+//   - High quality draws 5 slender blades, 3 quads + tip each (25 triangles per clump).
+// Both share one GPU vertex buffer + one GPU index buffer, switched by drawIndexedIndirect slice.
 import type { Quality } from '@arcward/core';
 
 export const BLADE_VERTEX_FLOATS = 4;
@@ -35,10 +35,8 @@ function appendBladeStrip(
     verts.push(bladeIndex, lv, -1, radialScale);
     verts.push(bladeIndex, lv, 1, radialScale);
   }
-  // Pointed blade tip at lv = 1.0, side = 0.0
   verts.push(bladeIndex, 1, 0, radialScale);
 
-  // Quad segments up to (segments - 1), then terminating triangle at the tip.
   for (let seg = 0; seg < segments - 1; seg++) {
     const i0 = baseVertex + seg * 2;
     const i1 = i0 + 1;
@@ -52,24 +50,24 @@ function appendBladeStrip(
   inds.push(topLeft, topRight, tip);
 }
 
-/** Builds the shared blade-clump vertex and index buffers for low (3x2) and high (4x3) LODs. */
+/** Builds the shared blade-clump vertex and index buffers for low (3x2) and high (5x3) LODs. */
 export function buildClumpMesh(): ClumpMeshData {
   const verts: number[] = [];
   const inds: number[] = [];
 
-  // Region A (low): 3 blades x 2 segments + tip = 15 verts, 27 indices (9 tris)
+  // Region A (low): 3 fanned blades x 2 segments + tip = 15 verts, 27 indices (9 tris)
   const lowStart = 0;
   for (let b = 0; b < 3; b++) {
-    appendBladeStrip(verts, inds, b, 2, b === 0 ? 0.0 : 1.0);
+    appendBladeStrip(verts, inds, b, 2, b === 0 ? 0.15 : 1.0);
   }
   const lowCount = inds.length - lowStart;
   const lowVertCount = verts.length / BLADE_VERTEX_FLOATS;
 
-  // Region B (high): 4 blades x 3 segments + tip = 28 verts, 60 indices (20 tris)
+  // Region B (high): 5 blades x 3 segments + tip = 35 verts, 75 indices (25 tris)
   const highStart = inds.length;
   const highVertOffset = verts.length / BLADE_VERTEX_FLOATS;
-  for (let b = 0; b < 4; b++) {
-    appendBladeStrip(verts, inds, b, 3, b === 0 ? 0.0 : 1.0);
+  for (let b = 0; b < 5; b++) {
+    appendBladeStrip(verts, inds, b, 3, b === 0 ? 0.12 : 1.0);
   }
   const highCount = inds.length - highStart;
   const highVertCount = verts.length / BLADE_VERTEX_FLOATS - highVertOffset;

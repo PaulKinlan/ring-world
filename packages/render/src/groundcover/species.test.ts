@@ -13,12 +13,12 @@ import {
 } from './species.ts';
 
 describe('groundcover species packing & clump mesh', () => {
-  it('builds consistent low (3x2) and high (4x3) clump blade geometry in one shared buffer', () => {
+  it('builds consistent low (3x2) and high (5x3) clump blade geometry in one shared buffer', () => {
     const mesh = buildClumpMesh();
     expect(mesh.vertices.length % BLADE_VERTEX_FLOATS).toBe(0);
     const totalVerts = mesh.vertices.length / BLADE_VERTEX_FLOATS;
-    expect(mesh.low.indexCount).toBe(27); // 3 blades * (2*2 + 1) -> 3 * 3 tris = 9 tris * 3 indices
-    expect(mesh.high.indexCount).toBe(60); // 4 blades * 5 tris * 3 indices
+    expect(mesh.low.indexCount).toBe(27); // 3 blades * 3 tris * 3 indices
+    expect(mesh.high.indexCount).toBe(75); // 5 blades * 5 tris * 3 indices
     expect(mesh.indices.length).toBe(mesh.low.indexCount + mesh.high.indexCount);
     for (const idx of mesh.indices) {
       expect(idx).toBeGreaterThanOrEqual(0);

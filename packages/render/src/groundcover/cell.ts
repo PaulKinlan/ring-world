@@ -334,8 +334,8 @@ export function computeGridFrameInto(
   // Compute tight horizontal AABB in metres around the visible frustum wedge inside `maxRangeM`,
   // falling back to the full circle when looking steeply down/up or with very wide FOV.
   const tanHalfY = Math.tan(Math.max(0.1, fovRad) * 0.5);
-  const halfHoriz = Math.atan(tanHalfY * Math.max(0.25, aspect)) + 0.18;
-  const padBehind = 2.5;
+  const halfHoriz = Math.atan(tanHalfY * Math.max(0.25, aspect)) + 0.08;
+  const padBehind = 1.0;
   let minOffsetS = -maxRangeM;
   let maxOffsetS = maxRangeM;
   let minOffsetU = -maxRangeM;

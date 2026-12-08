@@ -56,6 +56,7 @@ flags.add(groundCoverFlag);
 initObs({ thread: 'main', dev: true });
 const latest = new Map<string, ObsRecord & { k: 'hist' }>();
 const errors: string[] = [];
+let gpuHistFlushes = 0;
 let adapterText = '';
 let timestamps = false;
 const hub = startHub({
@@ -76,9 +77,11 @@ const hub = startHub({
 hub.addSink({
   name: 'groundcover-workbench',
   write(records) {
+    let sawGpuHist = false;
     for (const r of records) {
       if (r.k === 'hist') {
         latest.set(r.n, r);
+        if (r.n === 'gpu.groundcover') sawGpuHist = true;
         if (r.n.startsWith('gpu.')) timestamps = true;
       } else if (r.k === 'error') {
         errors.push(r.msg);
@@ -88,6 +91,7 @@ hub.addSink({
         hub.setContext({ gpu: adapterText || '?' });
       }
     }
+    if (sawGpuHist) gpuHistFlushes += 1;
   },
 });
 
@@ -382,6 +386,7 @@ Object.assign(globalThis, {
     stats: () => ({
       ready,
       fps,
+      gpuHistFlushes,
       adapter: adapterText,
       timestamps,
       stats,

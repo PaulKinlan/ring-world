@@ -1,14 +1,13 @@
 // Procedural ground cover render pass (order 240, behind `?flags=render-ground-cover`).
-// Consumes terrain height/slope/material 2D array textures and @arcward/content groundcover
-// species, drawing world-anchored 0.5 m blade clumps in one instanced draw call.
-//
-// Temporary local constant for PASS_ORDER.groundcover until #80 (contract-plants) merges
-// into main; swap to `PASS_ORDER.groundcover` once #80 lands.
+// Runs a fast compute scatter/cull pass (`scatter.wgsl`) over world-anchored 0.5 m cells
+// sampling terrain height, slope, and material 2D texture arrays, followed by one indirect
+// draw (`groundcover.wgsl`) of fanned curved blade clumps.
 import type { GroundcoverSpecies } from '@arcward/content';
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
+  PASS_ORDER,
   type Quality,
   type RenderPass,
   type RenderPassFactory,
@@ -22,7 +21,12 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { deltaAlong } from '../frame/view.ts';
 import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain/materials.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
-import { computeGridFrameInto, createGridFrame, MAX_GROUNDCOVER_SPEED_MPS } from './cell.ts';
+import {
+  CELLS_PER_HA,
+  computeGridFrameInto,
+  createGridFrame,
+  MAX_GROUNDCOVER_SPEED_MPS,
+} from './cell.ts';
 import groundcoverWgsl from './groundcover.wgsl?raw';
 import {
   BLADE_VERTEX_STRIDE_BYTES,
@@ -30,8 +34,8 @@ import {
   type ClumpMeshData,
   clumpSliceForQuality,
 } from './mesh.ts';
+import scatterWgsl from './scatter.wgsl?raw';
 import {
-  MATERIAL_BLOCK_FLOATS,
   packMaterialClassifiers,
   packSpeciesUniforms,
   resolveGroundCoverSpecies,
@@ -45,24 +49,14 @@ import {
 
 export const flag = 'render-ground-cover';
 
-/** Temporary local constant matching docs/tasks/contract-plants.md (`PASS_ORDER.groundcover = 240`). */
-const GROUNDCOVER_PASS_ORDER = 240;
-
 /** Period of integer wind frequencies (1, 2, 4 rad/s) for seamless wrapping. */
 const WIND_PERIOD_S = 200 * Math.PI;
 
-/**
- * GroundCoverParams WGSL uniform layout:
- *   0..3   gridInfo (vec4<f32>)
- *   4..7   gridCellInfo (vec4<i32>)
- *   8..11  gridDims (vec4<u32>)
- *   12..15 worldParams (vec4<f32>)
- *   16..19 camFwd (vec4<f32>)
- *   20..55 tiles[9] (9 * vec4<f32> = 36)
- *   56..87 materials[8] (8 * vec4<f32> = 32)
- *   88..91 matMeta (vec4<u32>)
- *   92..251 species[8] (8 * 20 = 160)
- */
+/** Max surviving clump instances compacted per frame (`65,536 * 48 B = 3.0 MB`). */
+const MAX_CLUMP_INSTANCES = 65_536;
+const CLUMP_INSTANCE_BYTES = 48;
+const INDIRECT_ARGS_BYTES = 20;
+
 const PARAMS_OFF_GRID_INFO = 0;
 const PARAMS_OFF_GRID_CELL_INFO = 4;
 const PARAMS_OFF_GRID_DIMS = 8;
@@ -111,7 +105,7 @@ export interface GroundCoverPassStats {
 
 export class GroundCoverPass implements RenderPass {
   readonly name = 'groundcover';
-  readonly order = GROUNDCOVER_PASS_ORDER;
+  readonly order = PASS_ORDER.groundcover;
 
   readonly #materials: readonly TerrainMaterialColor[];
   readonly #overrideSpecies: readonly GroundcoverSpecies[] | undefined;
@@ -121,6 +115,8 @@ export class GroundCoverPass implements RenderPass {
   readonly #paramsF32 = new Float32Array(this.#paramsBuf);
   readonly #paramsI32 = new Int32Array(this.#paramsBuf);
   readonly #paramsU32 = new Uint32Array(this.#paramsBuf);
+  readonly #resetLowArgs = new Uint32Array(5);
+  readonly #resetHighArgs = new Uint32Array(5);
   readonly #grid = createGridFrame();
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
@@ -139,17 +135,28 @@ export class GroundCoverPass implements RenderPass {
     colorAttachments: [this.#color],
     depthStencilAttachment: this.#depth,
   };
+  readonly #computePassDesc: GPUComputePassDescriptor = {
+    label: 'groundcover cull',
+  };
 
   #device: GPUDevice | null = null;
-  #pipeline: GPURenderPipeline | null = null;
-  #bindGroupLayout: GPUBindGroupLayout | null = null;
-  #bindGroup: GPUBindGroup | null = null;
+  #computePipeline: GPUComputePipeline | null = null;
+  #computeLayout: GPUBindGroupLayout | null = null;
+  #computeBindGroup: GPUBindGroup | null = null;
+
+  #renderPipeline: GPURenderPipeline | null = null;
+  #renderLayout: GPUBindGroupLayout | null = null;
+  #renderBindGroup: GPUBindGroup | null = null;
+
   #boundUniforms: GPUBuffer | null = null;
   #boundSource: GroundCoverTerrainSource | null = null;
   #boundGen = -1;
+
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
+  #clumpBuffer: GPUBuffer | null = null;
+  #indirectBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
 
   #externalSource: GroundCoverTerrainSource | null;
@@ -162,9 +169,15 @@ export class GroundCoverPass implements RenderPass {
   #enabled: boolean;
   #windStrength: number;
   #speciesCount = 0;
+  #maxDensityProb = 0;
 
-  // Smooth camera velocity tracking across sim ticks + frames (teleports stay 0).
-  #hasPrevFrame = false;
+  // Exact sim-tick velocity tracking + frame-delta fallback (teleports with prev===curr reset to 0).
+  #hasPrevSample = false;
+  #prevViewTick = -1;
+  #prevTickPrevTs0 = 0;
+  #prevTickPrevS = 0;
+  #prevTickPrevU = 0;
+  #prevTickPrevH = 0;
   #prevFrameTs0 = 0;
   #prevFrameS = 0;
   #prevFrameU = 0;
@@ -187,6 +200,15 @@ export class GroundCoverPass implements RenderPass {
     this.#overrideSpecies = opts.species;
     this.#speciesList = resolveGroundCoverSpecies(opts.provinceStyleId, opts.species);
     this.#meshData = buildClumpMesh();
+
+    const lowSlice = clumpSliceForQuality(this.#meshData, 'low');
+    this.#resetLowArgs[0] = lowSlice.indexCount;
+    this.#resetLowArgs[2] = lowSlice.indexOffset;
+
+    const highSlice = clumpSliceForQuality(this.#meshData, 'high');
+    this.#resetHighArgs[0] = highSlice.indexCount;
+    this.#resetHighArgs[2] = highSlice.indexOffset;
+
     this.#packStaticUniforms();
   }
 
@@ -206,7 +228,7 @@ export class GroundCoverPass implements RenderPass {
   /** Attaches or detaches an external terrain tile source (e.g. TerrainPass once #309 lands). */
   setTerrainSource(source: GroundCoverTerrainSource | null): void {
     this.#externalSource = source;
-    this.#bindGroup = null;
+    this.#computeBindGroup = null;
     if (source && this.#fallbackSource) {
       this.#fallbackSource.destroy();
       this.#fallbackSource = null;
@@ -263,13 +285,14 @@ export class GroundCoverPass implements RenderPass {
     });
     device.queue.writeBuffer(this.#vertexBuffer, 0, this.#meshData.vertices);
 
-    const idxBytes = Math.ceil(this.#meshData.indices.byteLength / 4) * 4;
+    const paddedIdx = new Uint16Array(Math.ceil(this.#meshData.indices.length / 2) * 2);
+    paddedIdx.set(this.#meshData.indices);
     this.#indexBuffer = device.createBuffer({
       label: 'groundcover clump indices',
-      size: idxBytes,
+      size: paddedIdx.byteLength,
       usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
     });
-    device.queue.writeBuffer(this.#indexBuffer, 0, this.#meshData.indices);
+    device.queue.writeBuffer(this.#indexBuffer, 0, paddedIdx);
 
     this.#paramsBuffer = device.createBuffer({
       label: 'groundcover params',
@@ -277,8 +300,46 @@ export class GroundCoverPass implements RenderPass {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    this.#bindGroupLayout = device.createBindGroupLayout({
-      label: 'groundcover',
+    this.#clumpBuffer = device.createBuffer({
+      label: 'groundcover surviving clumps',
+      size: MAX_CLUMP_INSTANCES * CLUMP_INSTANCE_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+
+    this.#indirectBuffer = device.createBuffer({
+      label: 'groundcover indirect args',
+      size: INDIRECT_ARGS_BYTES,
+      usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+
+    this.#computeLayout = device.createBindGroupLayout({
+      label: 'groundcover cull',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+
+    this.#renderLayout = device.createBindGroupLayout({
+      label: 'groundcover render',
       entries: [
         {
           binding: 0,
@@ -293,60 +354,59 @@ export class GroundCoverPass implements RenderPass {
         {
           binding: 2,
           visibility: GPUShaderStage.VERTEX,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.VERTEX,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.VERTEX,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.VERTEX,
-          sampler: { type: 'filtering' },
+          buffer: { type: 'read-only-storage' },
         },
       ],
     });
 
-    const module = device.createShaderModule({
-      label: 'groundcover',
+    const computeModule = device.createShaderModule({
+      label: 'groundcover cull',
+      code: `${FRAME_UNIFORMS_WGSL}\n${scatterWgsl}`,
+    });
+    const renderModule = device.createShaderModule({
+      label: 'groundcover render',
       code: `${FRAME_UNIFORMS_WGSL}\n${groundcoverWgsl}`,
     });
 
-    this.#pipeline = await device.createRenderPipelineAsync({
-      label: 'groundcover',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#bindGroupLayout] }),
-      vertex: {
-        module,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: BLADE_VERTEX_STRIDE_BYTES,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-          },
-        ],
-      },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [{ format: 'rgba16float' }],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'none',
-        frontFace: 'cw',
-      },
-      depthStencil: {
-        format: 'depth32float',
-        depthWriteEnabled: true,
-        depthCompare: 'greater',
-      },
-    });
+    const [computePipeline, renderPipeline] = await Promise.all([
+      device.createComputePipelineAsync({
+        label: 'groundcover cull',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
+        compute: { module: computeModule, entryPoint: 'cs' },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'groundcover render',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#renderLayout] }),
+        vertex: {
+          module: renderModule,
+          entryPoint: 'vs',
+          buffers: [
+            {
+              arrayStride: BLADE_VERTEX_STRIDE_BYTES,
+              attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+            },
+          ],
+        },
+        fragment: {
+          module: renderModule,
+          entryPoint: 'fs',
+          targets: [{ format: 'rgba16float' }],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'none',
+          frontFace: 'cw',
+        },
+        depthStencil: {
+          format: 'depth32float',
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      }),
+    ]);
+
+    this.#computePipeline = computePipeline;
+    this.#renderPipeline = renderPipeline;
   }
 
   setRing(ring: RingSpec): void {
@@ -361,11 +421,23 @@ export class GroundCoverPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const device = this.#device;
-    const pipeline = this.#pipeline;
+    const computePipeline = this.#computePipeline;
+    const renderPipeline = this.#renderPipeline;
     const vertexBuffer = this.#vertexBuffer;
     const indexBuffer = this.#indexBuffer;
     const paramsBuffer = this.#paramsBuffer;
-    if (!device || !pipeline || !vertexBuffer || !indexBuffer || !paramsBuffer) return;
+    const indirectBuffer = this.#indirectBuffer;
+    if (
+      !device ||
+      !computePipeline ||
+      !renderPipeline ||
+      !vertexBuffer ||
+      !indexBuffer ||
+      !paramsBuffer ||
+      !indirectBuffer
+    ) {
+      return;
+    }
 
     const t0 = performance.now();
     this.#quality = ctx.quality;
@@ -434,7 +506,6 @@ export class GroundCoverPass implements RenderPass {
       return;
     }
 
-    // Write frame-varying scalar uniforms into pre-allocated scratch buffer.
     const f32 = this.#paramsF32;
     const i32 = this.#paramsI32;
     const u32 = this.#paramsU32;
@@ -451,43 +522,53 @@ export class GroundCoverPass implements RenderPass {
 
     u32[PARAMS_OFF_GRID_DIMS] = grid.cols >>> 0;
     u32[PARAMS_OFF_GRID_DIMS + 1] = grid.rows >>> 0;
-    // dims[2] = speciesCount, dims[3] = materialCount (set in #packStaticUniforms)
 
     f32[PARAMS_OFF_WORLD] = WATER_LEVEL_M;
     f32[PARAMS_OFF_WORLD + 1] = this.#windStrength;
-    f32[PARAMS_OFF_WORLD + 2] = ctx.quality === 'high' ? 1.0 : 0.5;
+    f32[PARAMS_OFF_WORLD + 2] = this.#maxDensityProb;
     f32[PARAMS_OFF_WORLD + 3] = floorMod(ctx.timeS, WIND_PERIOD_S);
 
     const fwdS = Math.cos(ctx.view.yaw);
     const fwdU = Math.sin(ctx.view.yaw);
     const tanHalfY = Math.tan(Math.max(0.1, ctx.view.fovRad) * 0.5);
-    const halfH = Math.atan(tanHalfY * aspect) + 0.22;
+    const halfH = Math.atan(tanHalfY * aspect) + 0.08;
     const effHalfH = Math.min(Math.PI, halfH + Math.abs(ctx.view.pitch) * 1.15);
     const minHorizDot = Math.abs(ctx.view.pitch) > 1.25 ? -1 : Math.cos(effHalfH);
     f32[PARAMS_OFF_CAM_FWD] = fwdS;
     f32[PARAMS_OFF_CAM_FWD + 1] = fwdU;
-    f32[PARAMS_OFF_CAM_FWD + 2] = Math.sin(ctx.view.pitch);
+    f32[PARAMS_OFF_CAM_FWD + 2] = MAX_CLUMP_INSTANCES;
     f32[PARAMS_OFF_CAM_FWD + 3] = minHorizDot;
 
     device.queue.writeBuffer(paramsBuffer, 0, this.#paramsBuf, 0, PARAMS_BYTES);
+    // Queue write executes before command buffer submission, resetting instanceCount = 0 with zero blit pass.
+    device.queue.writeBuffer(
+      indirectBuffer,
+      0,
+      ctx.quality === 'high' ? this.#resetHighArgs : this.#resetLowArgs,
+    );
 
-    this.#ensureBindGroup(device, ctx.frameUniforms, source);
-    if (!this.#bindGroup) {
+    this.#ensureBindGroups(device, ctx.frameUniforms, source);
+    if (!this.#computeBindGroup || !this.#renderBindGroup) {
       this.#lastDrawnCells = 0;
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
-    const slice = clumpSliceForQuality(this.#meshData, ctx.quality);
+    const cpass = ctx.encoder.beginComputePass(this.#computePassDesc);
+    cpass.setPipeline(computePipeline);
+    cpass.setBindGroup(0, this.#computeBindGroup);
+    cpass.dispatchWorkgroups(Math.ceil(grid.cols / 8), Math.ceil(grid.rows / 8), 1);
+    cpass.end();
+
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.setVertexBuffer(0, vertexBuffer);
-    pass.setIndexBuffer(indexBuffer, 'uint16');
-    pass.drawIndexed(slice.indexCount, grid.instanceCount, slice.indexOffset, 0, 0);
-    pass.end();
+    const rpass = ctx.encoder.beginRenderPass(this.#passDesc);
+    rpass.setPipeline(renderPipeline);
+    rpass.setBindGroup(0, this.#renderBindGroup);
+    rpass.setVertexBuffer(0, vertexBuffer);
+    rpass.setIndexBuffer(indexBuffer, 'uint16');
+    rpass.drawIndexedIndirect(indirectBuffer, 0);
+    rpass.end();
 
     this.#lastDrawnCells = grid.instanceCount;
     this.#lastEncodeCpuMs = performance.now() - t0;
@@ -503,9 +584,16 @@ export class GroundCoverPass implements RenderPass {
     this.#indexBuffer = null;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
-    this.#pipeline = null;
-    this.#bindGroupLayout = null;
-    this.#bindGroup = null;
+    this.#clumpBuffer?.destroy();
+    this.#clumpBuffer = null;
+    this.#indirectBuffer?.destroy();
+    this.#indirectBuffer = null;
+    this.#computePipeline = null;
+    this.#renderPipeline = null;
+    this.#computeLayout = null;
+    this.#renderLayout = null;
+    this.#computeBindGroup = null;
+    this.#renderBindGroup = null;
     this.#boundUniforms = null;
     this.#boundSource = null;
     this.#boundGen = -1;
@@ -521,28 +609,42 @@ export class GroundCoverPass implements RenderPass {
         this.#pool,
         this.#materials,
       );
-      this.#bindGroup = null;
+      this.#computeBindGroup = null;
     }
     return this.#fallbackSource;
   }
 
-  #ensureBindGroup(
+  #ensureBindGroups(
     device: GPUDevice,
     frameUniforms: GPUBuffer,
     source: GroundCoverTerrainSource,
   ): void {
+    if (!this.#computeLayout || !this.#renderLayout || !this.#paramsBuffer || !this.#clumpBuffer) {
+      return;
+    }
+    if (!this.#renderBindGroup || this.#boundUniforms !== frameUniforms) {
+      this.#renderBindGroup = device.createBindGroup({
+        label: 'groundcover render',
+        layout: this.#renderLayout,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          { binding: 1, resource: { buffer: this.#paramsBuffer } },
+          { binding: 2, resource: { buffer: this.#clumpBuffer } },
+        ],
+      });
+    }
     if (
-      this.#bindGroup &&
+      this.#computeBindGroup &&
       this.#boundUniforms === frameUniforms &&
       this.#boundSource === source &&
       this.#boundGen === source.generation
     ) {
       return;
     }
-    if (!this.#bindGroupLayout || !this.#paramsBuffer || !this.#sampler) return;
-    this.#bindGroup = device.createBindGroup({
-      label: 'groundcover',
-      layout: this.#bindGroupLayout,
+    if (!this.#indirectBuffer || !this.#sampler) return;
+    this.#computeBindGroup = device.createBindGroup({
+      label: 'groundcover cull',
+      layout: this.#computeLayout,
       entries: [
         { binding: 0, resource: { buffer: frameUniforms } },
         { binding: 1, resource: { buffer: this.#paramsBuffer } },
@@ -550,6 +652,8 @@ export class GroundCoverPass implements RenderPass {
         { binding: 3, resource: source.slopeView },
         { binding: 4, resource: source.materialView },
         { binding: 5, resource: this.#sampler },
+        { binding: 6, resource: { buffer: this.#clumpBuffer } },
+        { binding: 7, resource: { buffer: this.#indirectBuffer } },
       ],
     });
     this.#boundUniforms = frameUniforms;
@@ -569,54 +673,98 @@ export class GroundCoverPass implements RenderPass {
     this.#paramsU32[PARAMS_OFF_GRID_DIMS + 2] = this.#speciesCount >>> 0;
     this.#paramsU32[PARAMS_OFF_GRID_DIMS + 3] = Math.min(8, matSpec.materialCount) >>> 0;
     this.#paramsU32[PARAMS_OFF_MAT_META] = matSpec.waterId >>> 0;
-    // Keep unused material floats zeroed cleanly.
-    void MATERIAL_BLOCK_FLOATS;
+
+    let maxP = 0;
+    let maxAmp = 0;
+    for (const sp of this.#speciesList) {
+      const p = Math.max(0, Math.min(1, sp.densityPerHa / CELLS_PER_HA));
+      if (p > maxP) maxP = p;
+      const amp = p > 0 && p < 1 ? sp.clumping * Math.min(0.85, (1 - p) / p) : 0;
+      if (amp > maxAmp) maxAmp = amp;
+    }
+    this.#maxDensityProb = maxP;
+    this.#paramsF32[PARAMS_OFF_MAT_META + 1] = maxAmp;
   }
 
   #resetVelocity(): void {
-    this.#hasPrevFrame = false;
+    this.#hasPrevSample = false;
+    this.#prevViewTick = -1;
     this.#smoothedSpeedMps = 0;
   }
 
   #measureSpeedMps(ctx: FrameContext, nowMs: number): number {
     const v = ctx.view;
     const C = ctx.ring.circumferenceM;
-
-    // Primary source: simulation tick displacement over SIM_TICK_MS (returns 0 on jump=true).
-    const simDs = deltaAlong(v.prevTs0, v.prevS, v.ts0, v.s, C);
-    const simDu = v.u - v.prevU;
-    const simDh = v.h - v.prevH;
-    const simDist = Math.hypot(simDs, simDu, simDh);
     const tickDtS = SIM_TICK_MS / 1000;
-    let instantSpeed = simDist / tickDtS;
 
-    // Treat very large single-step jumps (> 500 m in 50 ms = > 10 km/s) as camera teleports.
-    if (simDist > 500) {
-      instantSpeed = 0;
+    const interpDs = deltaAlong(v.prevTs0, v.prevS, v.ts0, v.s, C);
+    const interpDist = Math.hypot(interpDs, v.u - v.prevU, v.h - v.prevH);
+    if (interpDist === 0) {
+      this.#prevViewTick = v.tick;
+      this.#prevTickPrevTs0 = v.prevTs0;
+      this.#prevTickPrevS = v.prevS;
+      this.#prevTickPrevU = v.prevU;
+      this.#prevTickPrevH = v.prevH;
+      this.#prevFrameTs0 = v.ts0;
+      this.#prevFrameS = v.s;
+      this.#prevFrameU = v.u;
+      this.#prevFrameH = v.h;
+      this.#prevFrameNowMs = nowMs;
+      this.#hasPrevSample = true;
+      this.#smoothedSpeedMps = 0;
+      return 0;
     }
 
-    // Secondary source: frame-to-frame motion if caller drives cam directly without prev*.
-    if (this.#hasPrevFrame) {
+    let measuredSpeed = 0;
+
+    if (this.#hasPrevSample && v.tick > this.#prevViewTick) {
+      const dTicks = v.tick - this.#prevViewTick;
+      const tickDs = deltaAlong(this.#prevTickPrevTs0, this.#prevTickPrevS, v.prevTs0, v.prevS, C);
+      const tickDist = Math.hypot(
+        tickDs,
+        v.prevU - this.#prevTickPrevU,
+        v.prevH - this.#prevTickPrevH,
+      );
+      if (tickDist > 0 && tickDist < 500 * dTicks) {
+        measuredSpeed = tickDist / (dTicks * tickDtS);
+      }
+      this.#prevViewTick = v.tick;
+      this.#prevTickPrevTs0 = v.prevTs0;
+      this.#prevTickPrevS = v.prevS;
+      this.#prevTickPrevU = v.prevU;
+      this.#prevTickPrevH = v.prevH;
+    } else if (!this.#hasPrevSample) {
+      this.#prevViewTick = v.tick;
+      this.#prevTickPrevTs0 = v.prevTs0;
+      this.#prevTickPrevS = v.prevS;
+      this.#prevTickPrevU = v.prevU;
+      this.#prevTickPrevH = v.prevH;
+    }
+
+    if (measuredSpeed === 0 && this.#hasPrevSample) {
       const dtS = (nowMs - this.#prevFrameNowMs) / 1000;
       if (dtS > 0.002 && dtS < 0.5) {
         const frameDs = deltaAlong(this.#prevFrameTs0, this.#prevFrameS, v.ts0, v.s, C);
         const frameDist = Math.hypot(frameDs, v.u - this.#prevFrameU, v.h - this.#prevFrameH);
-        const frameSpeed = frameDist < 500 ? frameDist / dtS : 0;
-        if (instantSpeed === 0 && frameSpeed > 0 && frameDist < 500) {
-          instantSpeed = frameSpeed;
+        if (frameDist < 500) {
+          measuredSpeed = frameDist / dtS;
         }
       }
     }
 
-    this.#hasPrevFrame = true;
+    this.#hasPrevSample = true;
     this.#prevFrameTs0 = v.ts0;
     this.#prevFrameS = v.s;
     this.#prevFrameU = v.u;
     this.#prevFrameH = v.h;
     this.#prevFrameNowMs = nowMs;
 
-    this.#smoothedSpeedMps =
-      instantSpeed === 0 ? 0 : this.#smoothedSpeedMps * 0.4 + instantSpeed * 0.6;
+    if (measuredSpeed > 0) {
+      this.#smoothedSpeedMps =
+        this.#smoothedSpeedMps === 0
+          ? measuredSpeed
+          : this.#smoothedSpeedMps * 0.35 + measuredSpeed * 0.65;
+    }
     return this.#smoothedSpeedMps;
   }
 }
