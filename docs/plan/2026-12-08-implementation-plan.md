@@ -37,6 +37,9 @@ generation, the URL, telemetry and the Cloudflare deployment.
 6. Copy a link that brings someone else to the same place, time and view.
 7. Point the survey pointer at the ground or at the arch and read what it is (for M1,
    the sector name and kind of terrain) and how far away it is (20, in PR 8).
+8. Walk among trees and ground cover, which are there as scale markers (decision
+   `2026-12-08-trees-in-first-prototype`): the same forest for everyone at the same
+   address, full shapes nearby and cheap stand-ins out to about 3 km.
 
 **What M1 proves (acceptance, checked by Paul)**
 
@@ -50,7 +53,8 @@ generation, the URL, telemetry and the Cloudflare deployment.
   production collector.
 - Golden tests pin the generator output for version `gen=1-dev` (no link promise yet, 07).
 
-**Not in M1:** digging (10), life (12), sound beyond a skeleton, multiplayer, fast
+**Not in M1:** digging (10), creatures and the ecology simulation (12; plants are in,
+item 8), sound beyond a skeleton, multiplayer, fast
 travel, HTML-in-canvas (the overlay path only), other browsers.
 
 ## 2. Repository layout
@@ -375,6 +379,24 @@ heights and sweeps, never worldgen directly, so dug volumes (10) can slot in beh
 - **Budgets** (worker, low-end laptop): one tile under 4 ms; overview of 8192 × 64 under
   300 ms split over the pool; `heightAt` under 5 µs.
 
+### Plants in M1
+
+Added by decision `2026-12-08-trees-in-first-prototype`. Contracts are in task
+`contract-plants` (`PlantTile`, `TreeMesh`, plant jobs).
+
+- **Species** are a small hand-written set in `content/life/plant-species/`, one file
+  each (`content-plant-species`); the generated tree of life replaces them in M3.
+- **Placement** (`worldgen-plants`): per 256 m tile, a jittered 4 m grid of candidates
+  accepted against a seeded density field (province, material, slope, altitude, water,
+  clearing noise). Instances are sorted by a rank hash, so any prefix is an evenly
+  thinned subset: far levels of detail draw fewer trees and none of them move.
+- **Shapes** (`worldgen-tree-shapes`): four variants per species grown by recursive
+  branching, with a full and a simplified level in one buffer, made on demand in the
+  worldgen pool.
+- **Budgets:** one tile placed under 2 ms; one variant grown under 20 ms.
+- Known gap, left for after the M1 review: plant cover is not yet in the overview, so
+  forest colour stops at 3 km and does not show on the arch.
+
 ## 8. Rendering in M1
 
 `@arcward/render` runs in the render worker. Folders: `device/` (adapter, device, loss
@@ -396,6 +418,12 @@ and are found by `import.meta.glob('./*/pass.ts')`, so adding a pass edits no li
   frame uniforms. Missing tiles fall back to their parent, so nothing is ever a hole.
 - **Atmosphere (order 300):** aerial perspective over terrain from depth, matched to the
   sky pass haze so terrain fades into the arch with no seam.
+- **Trees (order 220)** (`render-trees`): instanced full meshes to 120 m, simplified
+  meshes to 500 m, impostor quads from a per-ring atlas to 3 km, cross-faded by
+  dithered alpha; lit like terrain; write depth so the atmosphere hazes them.
+- **Ground cover (order 240)** (`render-ground-cover`): one draw of blade clumps in
+  world-anchored cells around the camera, placed in the vertex shader from the terrain
+  textures. Decoration only.
 - **Uploads:** at most `uploadBytesPerFrame` (quality setting) of tile data per frame.
 - **Timing:** WebGPU timestamp queries per pass where `timestamp-query` exists, reported
   through `obs` as GPU time histograms.
@@ -534,6 +562,8 @@ quality level, a scripted camera path and a duration. M1 scenes:
 - `great-dusk-climb`: great ring, flying from the ground to 40 km at a shadow edge.
 - `orbital-sunset-pan`: orbital, slow 360° pan at sunset.
 - `small-ring-arch`: small ring, looking up the arch while walking.
+- `great-forest-walk`: great ring, walking 60 s through dense forest (added by
+  `render-trees`).
 
 The runner opens `/r/...?bench=<scene>`, the app runs the path, and `obs` histograms are
 collected and compared with `main`. Budgets come from `core/budgets.ts` (08 table:
@@ -562,9 +592,13 @@ Tasks are in `docs/tasks/`, each with `wave` and `depends_on`. Summary:
 wave 0  repo-scaffold ──▶ core-contracts                     (one agent, back to back)
 wave 1  detmath  rng  address  transport  obs-client  content-ring-classes  collector  input
 wave 2  noise  ringspec  render-core  app-shell  sim-core  ui-overlay  logs-cli  audio-skeleton
+        contract-plants  content-plant-species
 wave 3  worldgen-terrain  light  render-sky  render-terrain  player-controller  bench-harness  deploy-pipeline
+        worldgen-tree-shapes
 wave 4  worldgen-overview  render-atmosphere  survey-pointer  sourcemaps  light-artificial
-wave 5  m1-integration  (then Paul's review)
+        worldgen-plants  render-ground-cover
+wave 5  render-trees
+wave 6  m1-integration  (then Paul's review)
 ```
 
 **Critical path.** Two chains of about the same length; a slip on either delays M1:
@@ -574,6 +608,10 @@ wave 5  m1-integration  (then Paul's review)
   starts on synthetic heights, so it does not wait for world generation.
 - Generation: `repo-scaffold → core-contracts → rng → noise → worldgen-terrain →
   worldgen-overview → m1-integration`.
+
+- Plants (added 2026-12-08) make both chains one task longer: `worldgen-terrain →
+  worldgen-plants → render-trees → m1-integration`, and `render-terrain → render-trees`.
+  `render-trees` is large; it starts on a synthetic plant tile in its workbench.
 
 The sky, the player controller and the survey pointer need real terrain only at
 integration; each has a workbench or stand-in so it can be built earlier.
@@ -620,7 +658,9 @@ written in parallel. This plan leaves room for them:
   events; atlas and waypoint UI.
 - **M2 Digging:** editable volume near the player, smooth meshing with materials,
   sparse per-chunk edits, foundation depth (10).
-- **M3 Living world:** plants placement and impostors, ecology grid, first creatures (12).
+- **M3 Living world:** generated species from the tree of life in place of M1's
+  hand-written set, plant cover in the overview and on the arch, ecology grid, first
+  creatures (12).
 - **M4 Travel and regions:** fast travel (13), Durable Object regions, saved changes,
   `/w/` links.
 - **M5 Survival:** inventory, crafting, hunger, building parts.
