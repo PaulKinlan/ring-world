@@ -107,7 +107,7 @@ Structures are not terrain. They are objects placed in the world.
   join between volume chunks and height field tiles. The step 3 prototype does not
   need this, but its terrain code must sit behind the interface.
 - **Addresses (07):** `/r/...` links always show the untouched generated ring. A world
-  with edits is a saved world, `/w/<id>`, as already reserved.
+  with edits is the ring's shared world, `/w/<ring>/...` (22).
 - **Multiplayer (05):** edits and placed parts are the main things synchronised and
   stored per region.
 - **Performance (08):** volume meshing gets its own budget and benchmark scenes.
