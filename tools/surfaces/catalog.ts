@@ -20,9 +20,13 @@ export interface AmbientCgSource {
   kind: 'ambientcg';
   zipUrl: string;
   zipSize: number;
+  zipSha256: string;
   heightFile: string;
+  heightSha256: string;
   normalFile: string;
+  normalSha256: string;
   roughnessFile: string;
+  roughnessSha256: string;
 }
 
 export interface SurfaceCatalogEntry {
@@ -239,9 +243,13 @@ export const SURFACE_CATALOG: readonly SurfaceCatalogEntry[] = [
       kind: 'ambientcg',
       zipUrl: 'https://ambientcg.com/get?file=Ground094B_2K-PNG.zip',
       zipSize: 58452456,
+      zipSha256: 'e031a656e59508040cd87b99e3cf78b71e5974d74906d9fee5f58bf5afd6ac13',
       heightFile: 'Ground094B_2K-PNG_Displacement.png',
+      heightSha256: 'a945c3d8610e243d00403be1d24cf18a1edff8ff4a53b508fb866fdbeb21600c',
       normalFile: 'Ground094B_2K-PNG_NormalGL.png',
+      normalSha256: 'cbfff618db8d5aa14f54607f97335bb7e33c0410ede69b620fdb520c272eb3f5',
       roughnessFile: 'Ground094B_2K-PNG_Roughness.png',
+      roughnessSha256: 'b1aa23bf0fa82916e36eb9a53999ae195c2aed85ad08f444874fab4688f18023',
     },
   },
   {
@@ -264,9 +272,13 @@ export const SURFACE_CATALOG: readonly SurfaceCatalogEntry[] = [
       kind: 'ambientcg',
       zipUrl: 'https://ambientcg.com/get?file=Moss002_2K-PNG.zip',
       zipSize: 73874597,
+      zipSha256: '1680a0ab21bc103ce2efa5b49787d65e64dbed68156d7bce5ae2b094b5f356c7',
       heightFile: 'Moss002_2K-PNG_Displacement.png',
+      heightSha256: 'c0ddb99ff71acd5ef5ff3812f9a2051c0166617fcfe0d7ac43efa11e1d83f5c3',
       normalFile: 'Moss002_2K-PNG_NormalGL.png',
+      normalSha256: '11926b7b8b5dc48473f42820b2e7d5571209161a4a4038ee2f8d1ed6365d9f6e',
       roughnessFile: 'Moss002_2K-PNG_Roughness.png',
+      roughnessSha256: '6b9218297c457eea3f21c9d7b6bb7e29fd7f507a0ba66889d6f068039ca39519',
     },
   },
   {
@@ -347,9 +359,13 @@ export const SURFACE_CATALOG: readonly SurfaceCatalogEntry[] = [
       kind: 'ambientcg',
       zipUrl: 'https://ambientcg.com/get?file=Ice003_2K-PNG.zip',
       zipSize: 48814916,
+      zipSha256: 'a1ee6985a48bcf144eecabe2e638b043378c9e661d90ac4e47584ecd7b09406f',
       heightFile: 'Ice003_2K-PNG_Displacement.png',
+      heightSha256: 'b495b747cfd090c11cb496949dd962be0c3fbbf1ce24a9f20e187b4c79894497',
       normalFile: 'Ice003_2K-PNG_NormalGL.png',
+      normalSha256: 'f184a348e66a9d8a32a394d95c30552b7fbdf6e500742f5457330a577bd7dd95',
       roughnessFile: 'Ice003_2K-PNG_Roughness.png',
+      roughnessSha256: '381c43af7d14d9d0958fd88276788232840870d2225eed0206b14d20a647c324',
     },
   },
   {

@@ -195,8 +195,9 @@ export function writeKtx2(opts: Ktx2WriteOptions): Uint8Array {
   const sgdByteLength = 0;
 
   // Per KTX 2.0 spec §3.10: level payloads are stored smallest (levelCount - 1) to largest (0).
-  // Alignment is 16 bytes (lcm(texelBlockSize=16, 4)) when uncompressed, or 4 bytes when ZLIB.
-  const levelAlign = scheme === KTX_SS_NONE ? 16 : 4;
+  // Uncompressed levels align to lcm(texelBlockSize=16, 4) = 16 bytes; supercompressed levels
+  // (supercompressionScheme != 0) MUST use alignment 1 (contiguous, zero gap between levels).
+  const levelAlign = scheme === KTX_SS_NONE ? 16 : 1;
   let cursor =
     kvdByteLength > 0
       ? alignUp(kvdByteOffset + kvdByteLength, levelAlign)
@@ -276,8 +277,17 @@ export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
   const kvdByteOffset = view.getUint32(56, true);
   const kvdByteLength = view.getUint32(60, true);
 
+  if (pixelWidth < 1 || pixelHeight < 1) {
+    throw new Error(`parseKtx2: invalid dimensions ${pixelWidth}x${pixelHeight}`);
+  }
+  if (HEADER_BYTES + levelCount * LEVEL_INDEX_ENTRY_BYTES > bytes.byteLength) {
+    throw new Error(`parseKtx2: level index (${levelCount} levels) exceeds file length`);
+  }
   if (dfdByteOffset + dfdByteLength > bytes.byteLength || dfdByteLength < 28) {
     throw new Error('parseKtx2: DFD out of bounds');
+  }
+  if (kvdByteLength > 0 && kvdByteOffset + kvdByteLength > bytes.byteLength) {
+    throw new Error('parseKtx2: KVD out of bounds');
   }
   const dfdWord2 = view.getUint32(dfdByteOffset + 12, true);
   const dfdColorModel = dfdWord2 & 0xff;

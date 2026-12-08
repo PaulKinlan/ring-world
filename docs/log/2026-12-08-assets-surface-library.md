@@ -21,8 +21,8 @@ Exact byte totals verified by `node tools/surfaces/pack.ts --verify` and `node -
 
 | Tier & Format | Measured Total | Budget | Result |
 | --- | --- | --- | --- |
-| **1K BC5 KTX2** (13 surfaces, 1024 normal / 512 HR + full mips) | `9.63 MB` (`9,627,976` bytes) | `< 12.00 MB` | **PASS** (19.8% headroom) |
-| **2K BC5 KTX2** (13 surfaces, 2048 normal / 1024 HR + full mips) | `37.77 MB` (`37,773,027` bytes) | `< 40.00 MB` | **PASS** (5.6% headroom) |
+| **1K BC5 KTX2** (13 surfaces, 1024 normal / 512 HR + full mips) | `9.63 MB` (`9,627,718` bytes) | `< 12.00 MB` | **PASS** (19.8% headroom) |
+| **2K BC5 KTX2** (13 surfaces, 2048 normal / 1024 HR + full mips) | `37.77 MB` (`37,772,733` bytes) | `< 40.00 MB` | **PASS** (5.6% headroom) |
 | **1K Fallback PNG** (512 normal / 256 HR RGB8) | `8.04 MB` (`8,038,867` bytes) | `< 12.00 MB` | **PASS** (33.0% headroom) |
 | **2K Fallback PNG** (1024 normal / 512 HR RGB8) | `32.06 MB` (`32,059,142` bytes) | `< 40.00 MB` | **PASS** (19.9% headroom) |
 
@@ -48,8 +48,9 @@ Per-surface colour-free statistics & 2K BC5 PSNR:
 
 - Visually inspected packed normal maps (`rock-layered`, `salt-crust`, `pebbles`, `ice`, `bark-furrowed`) confirming crisp tangent-space normal detail and seamless tiling.
 - Verified exact byte-for-byte reproducibility by re-packing and comparing `manifest.json` SHA-256 hashes (0 diffs).
-- `node --test tools/surfaces/pack.test.ts`: all unit & committed-library tests PASS.
+- `node --test tools/surfaces/pack.test.ts`: all 8 unit & committed-library tests PASS (including KTX2 ZLIB alignment-1 mip contiguity and tampered-cache MD5/SHA-256 rejection).
 - `pnpm exec tsc --noEmit -p tools/surfaces/tsconfig.json`, `pnpm exec biome check tools/surfaces`, and `TURBO_SCM_BASE=origin/main pnpm check`: PASS.
+- Follow-up filed: `#237` (`found, dependencies, size-S`) to register `tools/surfaces/package.json` + `pnpm-lock.yaml` workspace link + Turbo inputs covering `assets/surfaces/**` in a dedicated `dependencies` PR per `AGENTS.md` step 5.
 
 ## Needs a real GPU
 

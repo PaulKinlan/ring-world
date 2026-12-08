@@ -53,8 +53,8 @@ indexed by [`manifest.json`](./manifest.json).
 
 | Tier & Format | Total Size | Budget | Headroom |
 | --- | --- | --- | --- |
-| **1K BC5 KTX2** (13 surfaces, full mip chains) | **9.63 MB** (`9,627,976` B) | `< 12.00 MB` | 19.8% under budget |
-| **2K BC5 KTX2** (13 surfaces, full mip chains) | **37.77 MB** (`37,773,027` B) | `< 40.00 MB` | 5.6% under budget |
+| **1K BC5 KTX2** (13 surfaces, full mip chains) | **9.63 MB** (`9,627,718` B) | `< 12.00 MB` | 19.8% under budget |
+| **2K BC5 KTX2** (13 surfaces, full mip chains) | **37.77 MB** (`37,772,733` B) | `< 40.00 MB` | 5.6% under budget |
 | **1K Fallback PNG** (non-BC GPUs) | **8.04 MB** (`8,038,867` B) | `< 12.00 MB` | 33.0% under budget |
 | **2K Fallback PNG** (non-BC GPUs) | **32.06 MB** (`32,059,142` B) | `< 40.00 MB` | 19.9% under budget |
 

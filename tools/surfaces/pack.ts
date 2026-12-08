@@ -428,6 +428,57 @@ function resolveCachedSourcePaths(
   };
 }
 
+function md5Hex(bytes: Uint8Array): string {
+  return createHash('md5').update(bytes).digest('hex');
+}
+
+function assertFileDigest(
+  filePath: string,
+  expected: string,
+  algo: 'md5' | 'sha256',
+  label: string,
+): void {
+  const bytes = new Uint8Array(readFileSync(filePath));
+  const actual = algo === 'md5' ? md5Hex(bytes) : sha256Hex(bytes);
+  const tag = algo === 'md5' ? 'MD5' : 'SHA-256';
+  if (actual !== expected) {
+    throw new Error(
+      `${tag} mismatch for ${label} (${filePath}): got ${actual}, expected ${expected}`,
+    );
+  }
+}
+
+/** Validate all three cached input maps for `entry` against their pinned catalog digests. */
+export function verifyCachedSourceInputs(cacheDir: string, entry: SurfaceCatalogEntry): void {
+  const paths = resolveCachedSourcePaths(cacheDir, entry);
+  for (const p of [paths.heightPath, paths.normalPath, paths.roughnessPath]) {
+    if (!existsSync(p)) {
+      throw new Error(
+        `Missing cached source ${p} for surface "${entry.id}". Re-run with --download.`,
+      );
+    }
+  }
+  if (entry.source.kind === 'polyhaven') {
+    assertFileDigest(paths.heightPath, entry.source.heightMd5, 'md5', `${entry.id} height`);
+    assertFileDigest(paths.normalPath, entry.source.normalMd5, 'md5', `${entry.id} normal`);
+    assertFileDigest(
+      paths.roughnessPath,
+      entry.source.roughnessMd5,
+      'md5',
+      `${entry.id} roughness`,
+    );
+  } else {
+    assertFileDigest(paths.heightPath, entry.source.heightSha256, 'sha256', `${entry.id} height`);
+    assertFileDigest(paths.normalPath, entry.source.normalSha256, 'sha256', `${entry.id} normal`);
+    assertFileDigest(
+      paths.roughnessPath,
+      entry.source.roughnessSha256,
+      'sha256',
+      `${entry.id} roughness`,
+    );
+  }
+}
+
 async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEntry): Promise<void> {
   const paths = resolveCachedSourcePaths(cacheDir, entry);
   if (
@@ -435,6 +486,7 @@ async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEnt
     existsSync(paths.normalPath) &&
     existsSync(paths.roughnessPath)
   ) {
+    verifyCachedSourceInputs(cacheDir, entry);
     return;
   }
   mkdirSync(paths.dir, { recursive: true });
@@ -446,11 +498,14 @@ async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEnt
       [entry.source.roughnessUrl, paths.roughnessPath, entry.source.roughnessMd5],
     ];
     for (const [url, dest, expectedMd5] of jobs) {
-      if (existsSync(dest)) continue;
+      if (existsSync(dest)) {
+        assertFileDigest(dest, expectedMd5, 'md5', url);
+        continue;
+      }
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
       const buf = new Uint8Array(await res.arrayBuffer());
-      const md5 = createHash('md5').update(buf).digest('hex');
+      const md5 = md5Hex(buf);
       if (md5 !== expectedMd5) {
         throw new Error(`MD5 mismatch for ${url}: got ${md5}, expected ${expectedMd5}`);
       }
@@ -458,13 +513,22 @@ async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEnt
     }
   } else {
     const zipPath = join(paths.dir, 'source.zip');
-    if (!existsSync(zipPath)) {
+    if (existsSync(zipPath)) {
+      assertFileDigest(zipPath, entry.source.zipSha256, 'sha256', entry.source.zipUrl);
+    } else {
       const res = await fetch(entry.source.zipUrl);
       if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${entry.source.zipUrl}`);
       const buf = new Uint8Array(await res.arrayBuffer());
+      const hash = sha256Hex(buf);
+      if (hash !== entry.source.zipSha256) {
+        throw new Error(
+          `SHA-256 mismatch for ${entry.source.zipUrl}: got ${hash}, expected ${entry.source.zipSha256}`,
+        );
+      }
       writeFileSync(zipPath, buf);
     }
     execFileSync('unzip', ['-o', '-q', zipPath, '-d', paths.dir]);
+    verifyCachedSourceInputs(cacheDir, entry);
   }
 }
 
@@ -506,15 +570,10 @@ export async function packLibrary(opts: {
   for (const item of SURFACE_CATALOG) {
     if (opts.download) {
       await ensureSourceDownloaded(opts.cacheDir, item);
+    } else {
+      verifyCachedSourceInputs(opts.cacheDir, item);
     }
     const paths = resolveCachedSourcePaths(opts.cacheDir, item);
-    for (const p of [paths.heightPath, paths.normalPath, paths.roughnessPath]) {
-      if (!existsSync(p)) {
-        throw new Error(
-          `Missing cached source ${p} for surface "${item.id}". Re-run with --download.`,
-        );
-      }
-    }
 
     const height = decodeGrayViaFfmpeg(paths.heightPath, size);
     const roughness = decodeGrayViaFfmpeg(paths.roughnessPath, size);
@@ -686,6 +745,8 @@ export function verifyPackedLibrary(outDir: string): string[] {
     return [`Missing manifest: ${manifestPath}`];
   }
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as SurfaceManifest;
+  const expectedIds = new Set(SURFACE_CATALOG.map((c) => c.id));
+  const seenIds = new Set<string>();
   if (manifest.surfaces.length !== SURFACE_CATALOG.length) {
     errors.push(
       `Expected ${SURFACE_CATALOG.length} surfaces in manifest, found ${manifest.surfaces.length}`,
@@ -698,6 +759,9 @@ export function verifyPackedLibrary(outDir: string): string[] {
   let fb2kSum = 0;
 
   for (const s of manifest.surfaces) {
+    if (seenIds.has(s.id)) errors.push(`Duplicate surface id in manifest: ${s.id}`);
+    seenIds.add(s.id);
+    if (!expectedIds.has(s.id)) errors.push(`Unexpected surface id in manifest: ${s.id}`);
     if (s.licence !== 'CC0-1.0') {
       errors.push(`${s.id}: non-CC0 licence ${s.licence}`);
     }
@@ -730,6 +794,15 @@ export function verifyPackedLibrary(outDir: string): string[] {
       }
       if (parsed.levelCount !== ref.mipCount) {
         errors.push(`${ref.path}: mipCount ${parsed.levelCount} != manifest ${ref.mipCount}`);
+      }
+      if (parsed.supercompressionScheme === KTX_SS_ZLIB) {
+        for (let i = 1; i < parsed.levels.length; i++) {
+          const smaller = parsed.levels[i];
+          const larger = parsed.levels[i - 1];
+          if (smaller && larger && larger.byteOffset !== smaller.byteOffset + smaller.byteLength) {
+            errors.push(`${ref.path}: non-contiguous ZLIB mip levels ${i} -> ${i - 1}`);
+          }
+        }
       }
       if (tier === '1k') bc1kSum += bytes.byteLength;
       else bc2kSum += bytes.byteLength;

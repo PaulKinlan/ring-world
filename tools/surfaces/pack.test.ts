@@ -1,8 +1,9 @@
 // Automated tests for tools/surfaces (BC5 encoder/decoder, KTX2 writer/parser,
 // PNG fallback writer/verifier, deterministic packing, and committed library verification).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   BC4_EXACT,
@@ -33,6 +34,7 @@ import {
   type RawSurfacePlanes,
   type SurfaceManifest,
   sha256Hex,
+  verifyCachedSourceInputs,
   verifyPackedLibrary,
 } from './pack.ts';
 import { verifyPng, writeRgbPng } from './png.ts';
@@ -165,13 +167,29 @@ describe('KTX 2.0 and RGB8 PNG containers', () => {
       assert.equal(parsed.metadata.ArcwardSurfaceId, 'test-rock');
 
       // Per KTX2 spec §3.10, smallest mip sits at lowest byteOffset and largest at highest.
+      // Supercompressed levels MUST be tightly packed (alignment 1, zero gaps); uncompressed
+      // BC5 levels align to 16 bytes (lcm(texelBlockSize=16, 4)).
       for (let i = 0; i < parsed.levels.length; i++) {
-        assert.deepEqual(parsed.levels[i]?.data, mips[i]);
+        const cur = parsed.levels[i];
+        assert.ok(cur);
+        assert.deepEqual(cur.data, mips[i]);
+        if (scheme === KTX_SS_NONE) {
+          assert.equal(cur.byteOffset % 16, 0, `uncompressed level ${i} not 16-byte aligned`);
+        }
         if (i > 0) {
+          const prev = parsed.levels[i - 1];
+          assert.ok(prev);
           assert.ok(
-            (parsed.levels[i]?.byteOffset ?? 0) < (parsed.levels[i - 1]?.byteOffset ?? 0),
+            cur.byteOffset < prev.byteOffset,
             'levels must be laid out smallest-to-largest in file',
           );
+          if (scheme === KTX_SS_ZLIB) {
+            assert.equal(
+              prev.byteOffset,
+              cur.byteOffset + cur.byteLength,
+              `ZLIB levels ${i} and ${i - 1} must be contiguous with alignment 1`,
+            );
+          }
         }
       }
     }
@@ -205,6 +223,32 @@ describe('Deterministic end-to-end surface packing', () => {
     const stats = computeChannelStats(planes.height);
     assert.ok(stats.mean > 0.45 && stats.mean < 0.55);
     assert.ok(stats.std > 0.1);
+  });
+
+  it('rejects tampered cached Poly Haven and ambientCG inputs via pinned digests', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-surface-digest-'));
+    try {
+      const phEntry = SURFACE_CATALOG.find((e) => e.source.kind === 'polyhaven');
+      const acgEntry = SURFACE_CATALOG.find((e) => e.source.kind === 'ambientcg');
+      assert.ok(phEntry && acgEntry);
+      assert.equal(acgEntry.source.kind, 'ambientcg');
+
+      const phDir = join(tmp, phEntry.id);
+      mkdirSync(phDir, { recursive: true });
+      writeFileSync(join(phDir, 'disp.png'), 'tampered');
+      writeFileSync(join(phDir, 'nor.png'), 'tampered');
+      writeFileSync(join(phDir, 'rough.png'), 'tampered');
+      assert.throws(() => verifyCachedSourceInputs(tmp, phEntry), /MD5 mismatch/);
+
+      const acgDir = join(tmp, acgEntry.id);
+      mkdirSync(acgDir, { recursive: true });
+      writeFileSync(join(acgDir, acgEntry.source.heightFile), 'tampered');
+      writeFileSync(join(acgDir, acgEntry.source.normalFile), 'tampered');
+      writeFileSync(join(acgDir, acgEntry.source.roughnessFile), 'tampered');
+      assert.throws(() => verifyCachedSourceInputs(tmp, acgEntry), /SHA-256 mismatch/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
