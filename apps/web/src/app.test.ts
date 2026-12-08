@@ -389,6 +389,21 @@ describe('startApp lifecycle and guards (#693)', () => {
     });
 
     // Subsequent sim view evaluates addressFromView against the swapped bishopSpec.
+    // First simulate an older in-flight pre-swap `great` view arriving right after updateRing:
+    // it must be ignored so rapid follow-up swaps never inherit stale coordinates or altitude.
+    simW.dispatch('message', {
+      data: {
+        v: 1,
+        type: 'view',
+        pos: { ts0: 100, s: 12, u: -294_912_000, h: 320 },
+        look: [0.5, 0.7],
+        timeS: greatTimeS,
+        mode: 'walk',
+      },
+    });
+    expect(app.readCurrentView?.()?.mode).toBe('fly');
+    expect(app.readCurrentView?.()?.pos.h).toBe(295);
+
     const bishopViewPos = { ts0: 2, s: 12, u: 50, h: 295 };
     simW.dispatch('message', {
       data: {
