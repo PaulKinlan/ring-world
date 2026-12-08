@@ -7,6 +7,8 @@ export interface WakeLockSentinelLike {
 }
 
 export interface PhoneLockEnv {
+  /** Per-request time limit, ms (default LOCK_TIMEOUT_MS); tests shorten it. */
+  readonly timeoutMs?: number;
   readonly doc: {
     readonly documentElement: {
       requestFullscreen?: (options?: FullscreenOptions) => Promise<void>;
@@ -42,6 +44,25 @@ function defaultEnv(): PhoneLockEnv {
     ...(wl ? { wakeLock: wl } : {}),
     ...(orientation ? { orientation } : {}),
   };
+}
+
+/** How long one full-screen, wake-lock or orientation request may take before the run starts anyway (ms). */
+export const LOCK_TIMEOUT_MS = 1500;
+
+function withTimeout(p: Promise<Grant>, ms: number): Promise<Grant> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('denied'), ms);
+    p.then(
+      (g) => {
+        clearTimeout(timer);
+        resolve(g);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve('denied');
+      },
+    );
+  });
 }
 
 export async function acquirePhoneLocks(
@@ -82,9 +103,14 @@ export async function acquirePhoneLocks(
     }
   };
 
-  // All three requests stem from the user tap that started the benchmark run.
-  const fullscreen = await requestFullscreen();
-  const [wakeLock, orientationLock] = await Promise.all([requestWakeLock(), lockSideways()]);
+  // All three requests stem from the user tap that started the benchmark run. A browser
+  // can leave one pending (an orientation lock while full screen is still settling), so
+  // each gets LOCK_TIMEOUT_MS and counts as denied after that: the run never waits on it.
+  const fullscreen = await withTimeout(requestFullscreen(), env.timeoutMs ?? LOCK_TIMEOUT_MS);
+  const [wakeLock, orientationLock] = await Promise.all([
+    withTimeout(requestWakeLock(), env.timeoutMs ?? LOCK_TIMEOUT_MS),
+    withTimeout(lockSideways(), env.timeoutMs ?? LOCK_TIMEOUT_MS),
+  ]);
 
   let released = false;
   const release = async (): Promise<void> => {

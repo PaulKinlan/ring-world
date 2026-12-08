@@ -79,4 +79,19 @@ describe('acquirePhoneLocks (#393)', () => {
     expect(exitFullscreen).not.toHaveBeenCalled();
     expect(unlock).not.toHaveBeenCalled();
   });
+
+  it('starts the run anyway when a request never settles (first tap on a phone)', async () => {
+    const env: PhoneLockEnv = {
+      timeoutMs: 20,
+      doc: { documentElement: { requestFullscreen: async () => {} } },
+      wakeLock: { request: () => new Promise(() => {}) },
+      orientation: { lock: () => new Promise(() => {}) },
+    };
+    const locks = await acquirePhoneLocks(env);
+    expect(locks.grants).toEqual({
+      fullscreen: 'granted',
+      wakeLock: 'denied',
+      orientationLock: 'denied',
+    });
+  });
 });
