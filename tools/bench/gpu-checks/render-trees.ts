@@ -137,18 +137,20 @@ async function waitSettled(
   page: import('playwright').Page,
   targetRev: number,
   label: string,
+  skipTerrain = false,
 ): Promise<WbState> {
   try {
     await page.waitForFunction(
-      (rev) => {
+      ({ rev, noTerrain }) => {
         const st = (globalThis as unknown as { __wb: WbApi }).__wb.stats().stats;
         const t = st?.terrain;
         const tr = st?.trees;
         const terrainOk =
-          !!t &&
-          t.selectedTiles > 0 &&
-          t.stream.missingDraws === 0 &&
-          (t.selectedTiles >= t.cacheCapacity || t.stream.inFlight === 0);
+          noTerrain ||
+          (!!t &&
+            t.selectedTiles > 0 &&
+            t.stream.missingDraws === 0 &&
+            (t.selectedTiles >= t.cacheCapacity || t.stream.inFlight === 0));
         return (
           !!st &&
           st.ackedCameraRev >= rev &&
@@ -161,7 +163,7 @@ async function waitSettled(
           tr.pendingBakeViews === 0
         );
       },
-      targetRev,
+      { rev: targetRev, noTerrain: skipTerrain },
       { timeout: 45_000 },
     );
   } catch (err) {
@@ -184,18 +186,20 @@ try {
         viewport: { width: 1920, height: 1080 },
         deviceScaleFactor: 1,
       });
+  const emptyState = (): WbState => ({
+    fps: 0,
+    stats: null,
+    status: [],
+    errors: [],
+    hists: {},
+  });
   const state = () =>
     page
       ? page.evaluate(() => (globalThis as unknown as { __wb: WbApi }).__wb.stats())
-      : Promise.resolve<WbState>({
-          fps: 0,
-          stats: null,
-          status: [],
-          errors: [],
-          hists: {},
-        });
-  let s: WbState = await state();
+      : Promise.resolve(emptyState());
+  let s: WbState = emptyState();
   let isSoftware = false;
+  let budgetFailed = false;
   let treesHist: WbHist | undefined;
   if (page) {
     page.on('console', (m) => {
@@ -308,7 +312,8 @@ try {
       log('');
       log('No `gpu.trees` histogram reported (adapter lacks `timestamp-query`).');
     } else if (!isSoftware) {
-      const verdict = treesHist.p95 <= BUDGET_TREES_GPU_MS ? 'PASS' : 'FAIL';
+      budgetFailed = treesHist.p95 > BUDGET_TREES_GPU_MS;
+      const verdict = budgetFailed ? 'FAIL' : 'PASS';
       log('');
       log(
         `- Budget verdict (p95): **${verdict}** (\`gpu.trees\` p50 = ${treesHist.p50.toFixed(3)} ms, p95 = ${treesHist.p95.toFixed(3)} ms vs ${BUDGET_TREES_GPU_MS.toFixed(1)} ms budget)`,
@@ -371,7 +376,7 @@ try {
               pitch: st.pitch,
             });
           }, stop);
-          const cur = await waitSettled(page, rev, `${preset}-${stop.name}`);
+          const cur = await waitSettled(page, rev, `${preset}-${stop.name}`, treesOnly);
           const tr = cur.stats?.trees;
           const file = join(outDir, `trees-${preset}-${stop.name}.png`);
           await page.screenshot({ path: file });
@@ -391,7 +396,7 @@ try {
         wb.setSunVis(0.18);
         return wb.setCamera({ ts0: 12, s: 24, u: 32, altAboveGround: 65, yaw: 0.28, pitch: -0.26 });
       });
-      const shadowCur = await waitSettled(page, shadowRev, 'orbital-plate-shadow');
+      const shadowCur = await waitSettled(page, shadowRev, 'orbital-plate-shadow', treesOnly);
       const shadowFile = join(outDir, 'trees-orbital-plate-shadow.png');
       await page.screenshot({ path: shadowFile });
       log(
@@ -418,7 +423,7 @@ try {
             }),
           sAdd,
         );
-        await waitSettled(page, rev, `sweep-${sAdd}m`);
+        await waitSettled(page, rev, `sweep-${sAdd}m`, treesOnly);
         const file = join(outDir, `trees-sweep-${String(idx + 1).padStart(2, '0')}-${sAdd}m.png`);
         await page.screenshot({ path: file });
         log(`- +${sAdd} m: \`${file}\``);
@@ -611,7 +616,7 @@ try {
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, 'report.md'), reportText, 'utf8');
   }
-  if ((!liveOnly && !treesHist && !isSoftware) || liveErrors.length > 0) {
+  if ((!liveOnly && !isSoftware && (!treesHist || budgetFailed)) || allErrors.length > 0) {
     process.exitCode = 1;
   }
 } finally {

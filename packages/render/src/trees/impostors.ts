@@ -233,6 +233,7 @@ export class ImpostorAtlas {
   readonly #bindGroup: GPUBindGroup;
   readonly #pipeline: GPURenderPipeline;
   readonly #taskScratch: BakeTask[] = [];
+  readonly #retiredTextures: { encoder: GPUCommandEncoder; texture: GPUTexture }[] = [];
   readonly #dynOffset: [number] = [0];
   readonly #colorAtt0: GPURenderPassColorAttachment;
   readonly #colorAtt1: GPURenderPassColorAttachment;
@@ -409,6 +410,22 @@ export class ImpostorAtlas {
    * Renders up to `maxViews` queued impostor tiles into their variant array layers.
    * Calls `onVariantReady(slot)` whenever a variant finishes its 16th and final view.
    */
+  /** Destroys replaced atlas textures recorded as copy sources on earlier command encoders. */
+  retireSubmitted(currentEncoder: GPUCommandEncoder): void {
+    const retired = this.#retiredTextures;
+    if (retired.length === 0) return;
+    let keep = 0;
+    for (let i = 0; i < retired.length; i++) {
+      const entry = retired[i] as { encoder: GPUCommandEncoder; texture: GPUTexture };
+      if (entry.encoder === currentEncoder) {
+        retired[keep++] = entry;
+      } else {
+        entry.texture.destroy();
+      }
+    }
+    retired.length = keep;
+  }
+
   encodePending(
     encoder: GPUCommandEncoder,
     vertexBuffer: GPUBuffer,
@@ -417,6 +434,7 @@ export class ImpostorAtlas {
     maxViews: number,
     onVariantReady: (slot: number) => void,
   ): number {
+    this.retireSubmitted(encoder);
     const tasks = this.queue.take(
       Math.min(maxViews, IMPOSTOR_VIEWS_PER_VARIANT),
       this.#taskScratch,
@@ -519,6 +537,10 @@ export class ImpostorAtlas {
 
   destroy(): void {
     this.queue.reset();
+    for (let i = 0; i < this.#retiredTextures.length; i++) {
+      this.#retiredTextures[i]?.texture.destroy();
+    }
+    this.#retiredTextures.length = 0;
     this.#albedoTex.destroy();
     this.#normalDepthTex.destroy();
     this.#depthTex.destroy();
@@ -543,8 +565,10 @@ export class ImpostorAtlas {
       { texture: created.normalDepthTex },
       size,
     );
-    this.#albedoTex.destroy();
-    this.#normalDepthTex.destroy();
+    this.#retiredTextures.push(
+      { encoder, texture: this.#albedoTex },
+      { encoder, texture: this.#normalDepthTex },
+    );
     this.#albedoTex = created.albedoTex;
     this.#normalDepthTex = created.normalDepthTex;
     this.#albedoView = created.albedoView;

@@ -1,7 +1,7 @@
 // CPU unit tests for shared tree vertex/index buffer allocation and variant slot keying.
 import { TREE_VARIANTS, type TreeMesh } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
-import { MAX_TREE_VARIANTS, SharedMeshAtlas, treeVariantKey } from './meshes.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { MAX_TREE_VARIANTS, SharedMeshAtlas, TreeMeshCache, treeVariantKey } from './meshes.ts';
 
 function fakeMesh(
   species: number,
@@ -66,5 +66,53 @@ describe('SharedMeshAtlas', () => {
       expect(atlas.reserveSlot(Math.floor(i / TREE_VARIANTS), i % TREE_VARIANTS)).toBe(i);
     }
     expect(atlas.reserveSlot(99, 0)).toBe(-1);
+  });
+
+  it('keeps replaced GPU buffers alive until a subsequent command encoder is flushed', () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1, INDEX: 2, COPY_SRC: 4, COPY_DST: 8 });
+    try {
+      const destroyed: object[] = [];
+      const copies: { src: object; dst: object; size: number }[] = [];
+      const device = {
+        createBuffer: ({ label }: { label: string }) => {
+          const buf = {
+            label,
+            destroy: () => destroyed.push(buf),
+          };
+          return buf;
+        },
+        queue: { writeBuffer: () => {} },
+      } as unknown as GPUDevice;
+      const makeEncoder = () =>
+        ({
+          copyBufferToBuffer: (src: object, _so: number, dst: object, _do: number, size: number) =>
+            copies.push({ src, dst, size }),
+        }) as unknown as GPUCommandEncoder;
+
+      const cache = new TreeMeshCache(device, null, 'ring');
+      const initialV = cache.vertexBuffer;
+      const initialI = cache.indexBuffer;
+      const enc1 = makeEncoder();
+      cache.preload(fakeMesh(0, 0, 16, 24, 12), enc1);
+      // Force both vertex and index shared buffers to grow on the same encoder.
+      cache.preload(fakeMesh(0, 1, cache.atlas.vertexCapacity, cache.atlas.indexCapacity, 0), enc1);
+      expect(copies.length).toBe(2);
+      expect(destroyed).not.toContain(initialV);
+      expect(destroyed).not.toContain(initialI);
+
+      // Same encoder must keep copy sources intact.
+      cache.flushUploads(enc1, () => {});
+      expect(destroyed).not.toContain(initialV);
+      expect(destroyed).not.toContain(initialI);
+
+      // Next frame's distinct encoder retires the replaced buffers.
+      const enc2 = makeEncoder();
+      cache.flushUploads(enc2, () => {});
+      expect(destroyed).toContain(initialV);
+      expect(destroyed).toContain(initialI);
+      cache.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

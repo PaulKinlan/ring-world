@@ -87,3 +87,13 @@ Verified on `apple metal-3` (headless Chrome `159.0.8154.6`, `1920x1080`, `dpr 1
   - Captures committed & inspected: `trees-live-great-greenwood.png` (clean orchid spires, sunburst crowns, turquoise fronds under the great-ring arch, zero terrain artifacts), `trees-live-great-walk.png` (end-of-walk canopy), and `trees-live-orbital-redwold.png` (dense crimson domes, amber parasols, turquoise fronds; two flat axis-aligned lower-left tiles still in `TerrainPass` coarse fallback after 9.5 s cold teleport).
 - CI on `0059aca`: `PR checks / check` **SUCCESS**, `Workers Builds: arcward` **SUCCESS**.
 - Local CPU checks on `0059aca`: `biome check` 0 errors/warnings, `tsc --noEmit` (`@arcward/render`, `@arcward/tool-bench`, `@arcward/web`) 0 errors, `node tools/check/src/cli.ts` PASS, `vitest` Node `src/trees` `4/4` (`18/18`) + `src/frame/passes.test.ts` `1/1` + `tools/bench/src/discover.test.ts` `1/1` (`3/3`) PASS.
+
+### Round 2 Copilot review fixes (`2026-12-08T14:41Z`)
+
+Addressed all 5 review threads from Copilot on PR `#344` (`0208113`):
+
+1. **Deferred GPU resource retirement on atlas growth** (`packages/render/src/trees/meshes.ts`, `packages/render/src/trees/impostors.ts`, `packages/render/src/trees/pass.ts`): `TreeMeshCache` and `ImpostorAtlas` now retain replaced copy-source buffers/textures tagged with their recording `GPUCommandEncoder` and destroy them via `retireSubmitted(currentEncoder)` once a distinct frame encoder arrives (called unconditionally each frame in `TreePass.encode`, at the top of `flushUploads`/`#uploadNow`/`encodePending`, and drained on `destroy()`). Added a regression test in `packages/render/src/trees/meshes.test.ts`.
+2. **Workbench GPU-check state initialization** (`tools/bench/gpu-checks/render-trees.ts`): replaced the premature `await state()` call before `page.goto(url)` with `emptyState()` so non-`--live-only` invocations do not dereference `window.__wb` on `about:blank`.
+3. **Keyboard fly controls after preset selection** (`packages/render/src/trees/workbench.ts`): moved `!manualOverride` onto the `autoWalk` branch only so WASD/Q/E/Space remain responsive after clicking a distance preset while automatic walking stays paused.
+4. **`--trees-only` readiness check** (`tools/bench/gpu-checks/render-trees.ts`): threaded `skipTerrain = treesOnly` into `waitSettled()` so captures without `TerrainPass` do not time out waiting for `terrain.selectedTiles > 0`.
+5. **GPU-check exit code** (`tools/bench/gpu-checks/render-trees.ts`): switched the error gate from `liveErrors` to `allErrors` (including workbench `s.errors`) and tracked hardware workbench `budgetFailed` (`treesHist.p95 > BUDGET_TREES_GPU_MS`) after emitting stdout/`report.md`.

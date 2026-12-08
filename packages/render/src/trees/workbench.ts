@@ -220,8 +220,8 @@ setInterval(() => {
   pitch -= (input.lookAccumY - view.state.lookConsumedY) * LOOK_RAD_PER_PX;
   pitch = Math.max(-LOOK_PITCH_LIMIT_RAD, Math.min(LOOK_PITCH_LIMIT_RAD, pitch));
 
-  if (!manualOverride && !still) {
-    if (autoWalk) {
+  if (!still) {
+    if (!manualOverride && autoWalk) {
       walkClock += dt;
       // Cruise steadily through the forest canopy transition bands with gentle height undulation.
       sOffset += 16 * dt;

@@ -795,6 +795,7 @@ export class TreePass implements RenderPass {
     if (meshes.byteLength !== prevMeshBytes) this.#reportMemory();
 
     // Amortize impostor atlas view bakes across frames (or drain up to one full variant when flushed).
+    impostors.retireSubmitted(ctx.encoder);
     if (impostors.queue.pendingViews > 0) {
       const budget = this.#flushImpostors ? IMPOSTOR_VIEWS_PER_VARIANT : this.#bakeViewsPerFrame;
       impostors.encodePending(

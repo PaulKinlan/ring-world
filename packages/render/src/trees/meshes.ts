@@ -230,6 +230,11 @@ interface QueuedMeshUpload {
   mesh: TreeMesh;
 }
 
+interface RetiredBuffer {
+  encoder: GPUCommandEncoder;
+  buffer: GPUBuffer;
+}
+
 /** GPU-backed cache owning one shared vertex GPUBuffer and one shared uint32 index GPUBuffer. */
 export class TreeMeshCache {
   readonly atlas = new SharedMeshAtlas();
@@ -237,6 +242,7 @@ export class TreeMeshCache {
   #pool: TileJobClient | null;
   #vertexBuffer: GPUBuffer;
   #indexBuffer: GPUBuffer;
+  readonly #retiredBuffers: RetiredBuffer[] = [];
   #vertexScratch = new Float32Array(8192 * TREE_VERTEX_FLOATS);
   readonly #inFlight = new Map<number, PendingMeshJob>();
   readonly #pendingUploads: QueuedMeshUpload[] = [];
@@ -338,11 +344,28 @@ export class TreeMeshCache {
     return slot;
   }
 
+  /** Destroys replaced buffers recorded as copy sources on earlier command encoders. */
+  retireSubmitted(currentEncoder: GPUCommandEncoder): void {
+    const retired = this.#retiredBuffers;
+    if (retired.length === 0) return;
+    let keep = 0;
+    for (let i = 0; i < retired.length; i++) {
+      const entry = retired[i] as RetiredBuffer;
+      if (entry.encoder === currentEncoder) {
+        retired[keep++] = entry;
+      } else {
+        entry.buffer.destroy();
+      }
+    }
+    retired.length = keep;
+  }
+
   /**
    * Flushes completed `genTreeMesh` uploads into the shared vertex/index buffers using `encoder`
    * when buffer growth requires `copyBufferToBuffer`. Invokes `onReady(slot)` for each new mesh.
    */
   flushUploads(encoder: GPUCommandEncoder, onReady: (slot: TreeVariantAllocation) => void): void {
+    this.retireSubmitted(encoder);
     if (this.#pendingUploads.length === 0) return;
     for (let i = 0; i < this.#pendingUploads.length; i++) {
       const item = this.#pendingUploads[i] as QueuedMeshUpload;
@@ -373,11 +396,16 @@ export class TreeMeshCache {
     this.#failedUntil.clear();
     this.atlas.clear();
     this.#loadedCount = 0;
+    for (let i = 0; i < this.#retiredBuffers.length; i++) {
+      (this.#retiredBuffers[i] as RetiredBuffer).buffer.destroy();
+    }
+    this.#retiredBuffers.length = 0;
     this.#vertexBuffer.destroy();
     this.#indexBuffer.destroy();
   }
 
   #uploadNow(slot: number, mesh: TreeMesh, encoder: GPUCommandEncoder): TreeVariantAllocation {
+    this.retireSubmitted(encoder);
     const res = this.atlas.allocate(slot, mesh);
     if (res.grewVertices) {
       const next = this.#device.createBuffer({
@@ -393,8 +421,10 @@ export class TreeMeshCache {
           0,
           res.baseVertex * TREE_VERTEX_STRIDE_BYTES,
         );
+        this.#retiredBuffers.push({ encoder, buffer: this.#vertexBuffer });
+      } else {
+        this.#vertexBuffer.destroy();
       }
-      this.#vertexBuffer.destroy();
       this.#vertexBuffer = next;
     }
     if (res.grewIndices) {
@@ -406,8 +436,10 @@ export class TreeMeshCache {
       const baseIndex = res.lod0FirstIndex - mesh.lods[0].first;
       if (baseIndex > 0) {
         encoder.copyBufferToBuffer(this.#indexBuffer, 0, next, 0, baseIndex * 4);
+        this.#retiredBuffers.push({ encoder, buffer: this.#indexBuffer });
+      } else {
+        this.#indexBuffer.destroy();
       }
-      this.#indexBuffer.destroy();
       this.#indexBuffer = next;
     }
 
