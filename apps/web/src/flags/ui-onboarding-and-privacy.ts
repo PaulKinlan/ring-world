@@ -1,6 +1,7 @@
 // ?flags=ui-onboarding-and-privacy: mounts @arcward/ui (including first-run telemetry
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
 import { absS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
+import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -49,8 +50,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let teardown: (() => void) | undefined;
 
-    void Promise.all([import('@arcward/light'), import('@arcward/ui')])
-      .then(([light, uiPkg]) => {
+    void import('@arcward/ui')
+      .then((uiPkg) => {
         if (stopped) return;
         const root = document.createElement('div');
         root.id = 'arcward-ui';
@@ -59,7 +60,7 @@ const flag: FeatureFlag = {
 
         let lastPos =
           placeFromAddress(spec, app.address)?.pos ?? fromAbsS(0, spec.circumferenceM, 0, 0);
-        const dayLen = light.dayLengthS(spec);
+        const dayLen = dayLengthS(spec);
         const presets = Object.keys(ringPresets).map((id) => ({
           id,
           name: labelPreset(id),
@@ -80,7 +81,7 @@ const flag: FeatureFlag = {
               gravityG: spec.gravityG,
             },
             address: app.address,
-            dayFraction: app.address.t ?? light.dayFractionAt(spec, absS(lastPos), 0),
+            dayFraction: app.address.t ?? dayFractionAt(spec, absS(lastPos), 0),
             timeScale: 1,
             mode: 'walk',
             survey: null,
@@ -89,7 +90,7 @@ const flag: FeatureFlag = {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTimeScale', x });
           },
           setTimeOfDay(fraction) {
-            const timeS = light.timeForDayFraction(spec, absS(lastPos), fraction);
+            const timeS = timeForDayFraction(spec, absS(lastPos), fraction);
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
           },
           setMode(mode) {
@@ -138,7 +139,7 @@ const flag: FeatureFlag = {
           const address = addressFromView(spec, app.address, m);
           ui.update({
             address,
-            dayFraction: light.dayFractionAt(spec, absS(m.pos), m.timeS),
+            dayFraction: dayFractionAt(spec, absS(m.pos), m.timeS),
             mode: m.mode,
           });
         });

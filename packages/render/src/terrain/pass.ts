@@ -28,6 +28,7 @@ import {
   tileEdgeM,
   wrapTs,
 } from '@arcward/core';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { deltaAlong } from '../frame/view.ts';
 import { GpuTileCache, qualityTerrainConfig, type TerrainQualityConfig } from './cache.ts';
 import {
@@ -39,7 +40,6 @@ import {
 import { buildTerrainGridMesh, GRID_VERTEX_STRIDE_BYTES } from './mesh.ts';
 import { createSelectScratch, type SelectParams, selectTilesInto } from './select.ts';
 import {
-  fallbackRingKey,
   type TileJobClient,
   type TileStore,
   TileStreamer,
@@ -54,18 +54,18 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: 16 materials + 1 world vec4 = 272 bytes. */
+/** TerrainParams uniform buffer size: 256 materials + 1 world vec4 = 4112 bytes. */
 const TERRAIN_PARAMS_FLOATS = (MAX_TERRAIN_MATERIALS + 1) * 4;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 
 export interface TerrainPassOptions {
   /** Worldgen JobPool<GenJob, GenResult> (or compatible TileJobClient). */
   pool?: TileJobClient | null;
-  /** Optional explicit ringKey (overrides fallbackRingKey when provided). */
+  /** Optional explicit ringKey (overrides @arcward/ringspec ringKey when provided). */
   ringKey?: RingKey;
   /** Optional persistent/worker tile cache seam (OPFS in a follow-up task). */
   store?: TileStore;
-  /** Material palette override (defaults to DEFAULT_TERRAIN_MATERIALS mirroring @arcward/content). */
+  /** Material palette override (defaults to DEFAULT_TERRAIN_MATERIALS from @arcward/content). */
   materials?: readonly TerrainMaterialColor[];
   /** Optional cache config override (for tests or benches). */
   cacheConfig?: Partial<TerrainQualityConfig>;
@@ -202,7 +202,7 @@ export class TerrainPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.#device = device;
     this.#ring = ring;
-    this.#ringKey = this.#explicitRingKey ?? fallbackRingKey(ring);
+    this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
     this.#startTimeMs = performance.now();
 
     const cfg = this.#resolveCacheConfig(device, this.#quality);
@@ -310,7 +310,7 @@ export class TerrainPass implements RenderPass {
   setRing(ring: RingSpec, ringKey?: RingKey): void {
     this.#ring = ring;
     if (ringKey !== undefined) this.#explicitRingKey = ringKey;
-    const nextKey = this.#explicitRingKey ?? fallbackRingKey(ring);
+    const nextKey = this.#explicitRingKey ?? computeRingKey(ring);
     if (nextKey !== this.#ringKey) {
       this.#ringKey = nextKey;
       this.#streamer.reset();

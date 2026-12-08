@@ -1,5 +1,6 @@
 import { decodeSector, encodeSector, formatAddress, parseAddress } from '@arcward/address';
 import { absS, deltaPosS, type WorldAddress } from '@arcward/core';
+import { dayFractionAt, lightAt } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
 import {
   addressFromView,
@@ -108,12 +109,35 @@ describe('places from addresses and back', () => {
     }
   });
 
-  it('turns ?t= into game time and back', () => {
+  it('turns ?t= into game time and back in agreement with @arcward/light across schemes and positions', () => {
     const pos = { ts0: 5, s: 1, u: 0, h: 0 };
-    for (const t of [0, 0.25, 0.82]) {
-      expect(tAt(spec, pos, timeForT(spec, pos, t))).toBeCloseTo(t, 9);
-    }
     expect(absS(pos)).toBe(321);
+    for (const [ringClass, lightKind] of [
+      ['great', 'squares'],
+      ['orbital', 'orbital'],
+      ['small', 'artificial'],
+    ] as const) {
+      const { spec: s } = buildRing(`light-${lightKind}`, { ringClass, light: lightKind });
+      expect(s.light.kind).toBe(lightKind);
+      for (const along of [321, s.circumferenceM * 0.37]) {
+        const p = {
+          ts0: Math.floor(along / 64),
+          s: along - Math.floor(along / 64) * 64,
+          u: 0,
+          h: 0,
+        };
+        for (const t of [0, 0.25, 0.5, 0.82]) {
+          const timeS = timeForT(s, p, t);
+          const got = tAt(s, p, timeS);
+          const wrapErr = Math.min(Math.abs(got - t), 1 - Math.abs(got - t));
+          expect(wrapErr).toBeLessThan(1e-9);
+          expect(got).toBe(dayFractionAt(s, absS(p), timeS));
+        }
+        // Noon (?t=0.5) must actually be lit (sun visible) under real @arcward/light (#229).
+        const noon = lightAt(s, absS(p), 0, timeForT(s, p, 0.5));
+        expect(noon.sunVisible).toBeGreaterThan(0.5);
+      }
+    }
   });
 
   it('keeps overrides, gen and flags, and leaves alt out', () => {

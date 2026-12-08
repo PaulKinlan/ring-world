@@ -11,6 +11,10 @@ const flag: FeatureFlag = {
     const sim = app.sim;
     const spec = app.spec;
     if (!sim || !spec) return;
+    // The full overlay flag already mounts `survey-readout` and routes sim `survey`
+    // messages into it; mounting a second `.aw-ui` host here overlaps Share and duplicates
+    // the readout panel (issue #228).
+    if (app.flags.includes('ui-onboarding-and-privacy')) return;
 
     let stopped = false;
     let host: HTMLDivElement | null = null;

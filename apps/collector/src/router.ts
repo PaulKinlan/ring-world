@@ -7,6 +7,7 @@ import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleHealth } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
+import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
@@ -14,6 +15,10 @@ export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
 /** Routes a request; the caller adds the headers. */
 export async function route(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
+  // Source maps and the private /__sourcemaps__ asset prefix are never served publicly (#37).
+  if (isBlockedSourceMapPath(pathname)) {
+    return json({ error: 'not found' }, 404);
+  }
   if (pathname.startsWith('/_/')) {
     switch (pathname) {
       case OBS_ENDPOINT:

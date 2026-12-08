@@ -6,6 +6,7 @@ import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { checkBatch, MAX_ANALYTICS_RECORDS } from '../lib/validate.ts';
+import { createAssetsMapStore, resolveStack, type SourceMapStore } from '../sourcemaps/index.ts';
 
 /** The hub flushes every 10 s plus a beacon on pagehide: 20 at once, then one per 5 s. */
 const limiter = new RateLimiter(20, 0.2);
@@ -13,6 +14,27 @@ const limiter = new RateLimiter(20, 0.2);
 const MAX_MESSAGE = 1024;
 const MAX_STACK = 8192;
 const MAX_DATA = 4096;
+const MAX_CACHED_ORIGINS = 4;
+
+/** Isolate-scoped LRU source-map stores keyed by ASSETS binding and request origin. */
+const mapStores = new WeakMap<Fetcher, Map<string, SourceMapStore>>();
+
+function getMapStore(assets: Fetcher, origin: string): SourceMapStore {
+  let byOrigin = mapStores.get(assets);
+  if (!byOrigin) {
+    byOrigin = new Map();
+    mapStores.set(assets, byOrigin);
+  }
+  const existing = byOrigin.get(origin);
+  if (existing) return existing;
+  const created = createAssetsMapStore(assets, origin);
+  byOrigin.set(origin, created);
+  if (byOrigin.size > MAX_CACHED_ORIGINS) {
+    const oldest = byOrigin.keys().next().value;
+    if (oldest !== undefined) byOrigin.delete(oldest);
+  }
+  return created;
+}
 
 type Value = string | number | null;
 export interface Row {
@@ -35,7 +57,12 @@ export interface BatchPlan {
  * 250 data points per invocation, and past that to D1; everything else, and everything
  * in dev and preview, goes to D1.
  */
-export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): Promise<BatchPlan> {
+export async function planBatch(
+  batch: ObsBatch,
+  env: Env['ENV'],
+  now: number,
+  mapStore?: SourceMapStore,
+): Promise<BatchPlan> {
   const { ctx } = batch;
   const address = await scrubAddress(ctx.address);
   const ring = ringClass(ctx.address);
@@ -110,16 +137,26 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
       case 'error': {
         const message = await scrubFreeText(r.msg, MAX_MESSAGE);
         const stack = r.stack === undefined ? null : await scrubFreeText(r.stack, MAX_STACK);
+        let resolvedStack: string | null = null;
+        let fingerprintStack = r.stack;
+        if (r.stack !== undefined && mapStore) {
+          const resolved = await resolveStack(r.stack, mapStore);
+          if (resolved.resolvedCount > 0) {
+            resolvedStack = await scrubFreeText(resolved.resolved, MAX_STACK);
+            fingerprintStack = resolved.fingerprintStack;
+          }
+        }
         rows.push({
           table: 'errors',
           values: {
             id,
-            fingerprint: await fingerprint(r.msg, r.stack),
+            fingerprint: await fingerprint(r.msg, fingerprintStack),
             first_seen: now,
             last_seen: now,
             count: 1,
             message,
             stack,
+            resolved_stack: resolvedStack,
             build: ctx.build,
             gen: ctx.gen,
             address,
@@ -177,6 +214,7 @@ export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
       ' ON CONFLICT(fingerprint) DO UPDATE SET last_seen = excluded.last_seen,' +
       ' count = errors.count + 1, build = excluded.build, gen = excluded.gen,' +
       ' address = excluded.address, gpu = excluded.gpu, stack = excluded.stack,' +
+      ' resolved_stack = COALESCE(excluded.resolved_stack, errors.resolved_stack),' +
       ' session = excluded.session, thread = excluded.thread';
   }
   return db.prepare(sql).bind(...cols.map((c) => row.values[c] ?? null));
@@ -213,7 +251,10 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
   const now = Date.now();
   if (!limiter.take(batch.ctx.session, now)) return json({ error: 'rate limited' }, 429);
 
-  const plan = await planBatch(batch, env.ENV, now);
+  const hasStackError = batch.records.some((r) => r.k === 'error' && r.stack !== undefined);
+  const mapStore =
+    hasStackError && env.ASSETS ? getMapStore(env.ASSETS, new URL(request.url).origin) : undefined;
+  const plan = await planBatch(batch, env.ENV, now, mapStore);
   if (plan.rows.length > 0) {
     await env.OBS_DB.batch(plan.rows.map((row) => insertStatement(env.OBS_DB, row)));
   }

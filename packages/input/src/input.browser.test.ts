@@ -275,7 +275,7 @@ describe('startInput', () => {
     );
   });
 
-  it('meets the main-thread budget: 1,000 events in under 2 ms', () => {
+  it('meets the main-thread budget: 1,000 events in under 2 ms', async () => {
     const events: Event[] = [];
     for (let i = 0; i < 1000; i++) {
       if (i % 4 === 3) {
@@ -284,18 +284,23 @@ describe('startInput', () => {
     }
     const runs: number[] = [];
     for (let r = -5; r < 20; r++) {
+      // Short yield between timed rounds prevents one 62-task CI preemption burst from
+      // skewing every sample back-to-back.
+      if (r >= 0) await new Promise((resolve) => setTimeout(resolve, 15));
       const t0 = performance.now();
       for (const e of events) (e instanceof KeyboardEvent ? window : target).dispatchEvent(e);
       if (r >= 0) runs.push(performance.now() - t0); // the first 5 runs warm the JIT
     }
     runs.sort((a, b) => a - b);
     const median = runs[runs.length >> 1] ?? Infinity;
+    const min = runs[0] ?? Infinity;
     console.log(
-      `[input budget] 1000 events (750 ${moveEvent}, 250 key), median ${median.toFixed(3)} ms, min ${runs[0]?.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
+      `[input budget] 1000 events (750 ${moveEvent}, 250 key), median ${median.toFixed(3)} ms, min ${min.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
     );
     // The budget is 2 ms. Shared CI runners are several times slower and noisier than a
     // laptop, so the test fails only at ten times the budget (AGENTS.md rule on timing);
-    // the benchmark run holds the real number.
+    // spacing the 20 runs with short yields avoids one CI preemption burst skewing the
+    // median, while the benchmark run holds the real number.
     expect(median).toBeLessThan(20);
   });
 });

@@ -9,6 +9,7 @@ import {
   type MainToSim,
   OBS_ENDPOINT,
   parseFlags,
+  type Quality,
   type RenderToMain,
   type RingSpec,
   type SimToMain,
@@ -19,6 +20,7 @@ import {
 import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
@@ -84,6 +86,10 @@ export interface AppOptions {
   workerFlags?: readonly string[];
   /** Minimum time between telemetry address (obs context) updates, ms. Default 10000. */
   obsAddressMs?: number;
+  /** Override the render quality tier (default: `?q=low|high` or `'high'`). */
+  quality?: Quality;
+  /** Override `devicePixelRatio` before DPR capping, for tests. */
+  dpr?: number;
 }
 
 export interface App {
@@ -92,6 +98,8 @@ export interface App {
   readonly address: WorldAddress;
   readonly spec: RingSpec | undefined;
   readonly flags: readonly string[];
+  /** Active render quality tier (`'low'` or `'high'`). */
+  readonly quality: Quality;
   /** True when snapshots are shared memory, false when they are copied over ports. */
   readonly shared: boolean;
   readonly render: Channel<RenderToMain, MainToRender> | undefined;
@@ -100,6 +108,8 @@ export interface App {
   readonly started: Promise<boolean>;
   /** Resolves with ms since navigation start when render reports its first frame. */
   readonly firstFrame: Promise<number>;
+  /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
+  setQuality(quality: Quality): void;
   stop(): void;
 }
 
@@ -148,10 +158,22 @@ export function startApp(opts: AppOptions): App {
   // If the setting could not be stored (cookies blocked), the parameter stays in the
   // link, or the next reload would turn telemetry back on.
   const keptTelemetry = new URLSearchParams(search).get('telemetry');
+  const initialQuality = resolveQuality(search, opts.quality);
+  let keptQuality: Quality | undefined = initialQuality.urlParam;
+  const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
   const link = (a: WorldAddress): string => {
-    const url = formatAddress(a);
-    if (keptTelemetry !== 'off' && keptTelemetry !== 'on') return url + loc.hash;
-    return `${url}${url.includes('?') ? '&' : '?'}telemetry=${keptTelemetry}${loc.hash}`;
+    let url = formatAddress(a);
+    const extras: string[] = [];
+    if (keptTelemetry === 'off' || keptTelemetry === 'on') {
+      extras.push(`telemetry=${keptTelemetry}`);
+    }
+    if (keptQuality !== undefined) {
+      extras.push(`q=${keptQuality}`);
+    }
+    if (extras.length > 0) {
+      url += `${url.includes('?') ? '&' : '?'}${extras.join('&')}`;
+    }
+    return url + loc.hash;
   };
   const hubOpts: Parameters<typeof startHub>[0] = {
     endpoint: OBS_ENDPOINT,
@@ -159,7 +181,7 @@ export function startApp(opts: AppOptions): App {
       build: import.meta.env.ARCWARD_BUILD ?? 'test',
       gen: GEN_VERSION,
       address: 'boot',
-      quality: 'high',
+      quality: initialQuality.quality,
       gpu: 'unknown',
       session: crypto.randomUUID(),
     },
@@ -172,17 +194,33 @@ export function startApp(opts: AppOptions): App {
   stops.push(() => hub.stop());
   obs.event('boot.obs', { ms: performance.now() - t0 });
 
+  let stopped = false;
+  let emitSize: (() => void) | undefined;
+
   const app = {
     hub,
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
+    quality: initialQuality.quality as Quality,
     shared: false,
     render: undefined as Channel<RenderToMain, MainToRender> | undefined,
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
     started: started.promise,
     firstFrame: firstFrame.promise,
+    setQuality(quality: Quality) {
+      if (stopped || quality === app.quality) return;
+      app.quality = quality;
+      keptQuality = quality;
+      hub.setContext({ quality });
+      app.render?.send({ v: 1, type: 'setQuality', quality });
+      if (app.address.ring !== '') {
+        hist.replaceState(hist.state, '', link(app.address));
+      }
+      emitSize?.();
+    },
     stop() {
+      stopped = true;
       for (const s of stops.splice(0).reverse()) s();
       for (const w of live.splice(0)) w.terminate();
     },
@@ -284,9 +322,9 @@ export function startApp(opts: AppOptions): App {
         v: 1,
         type: 'init',
         canvas: offscreen,
-        quality: 'high',
+        quality: app.quality,
         flags,
-        dpr: devicePixelRatio,
+        dpr: effectiveDpr(readDpr(), app.quality),
         snapshots,
         worldgen: genPorts,
         snapshotPort: simRender.port2,
@@ -360,11 +398,17 @@ export function startApp(opts: AppOptions): App {
     const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
     stops.push(() => input.stop());
 
-    stops.push(
-      watchSize(opts.canvas, (width, height, dpr) => {
+    const sizeWatcher = watchSize(
+      opts.canvas,
+      readDpr,
+      opts.dpr === undefined,
+      () => app.quality,
+      (width, height, dpr) => {
         render.send({ v: 1, type: 'resize', width, height, dpr });
-      }),
+      },
     );
+    emitSize = sizeWatcher.emit;
+    stops.push(sizeWatcher.stop);
 
     const sync: Throttle<WorldAddress> = throttle((a) => {
       hist.replaceState(hist.state, '', link(a));
@@ -432,24 +476,56 @@ function withoutPlace(a: WorldAddress): WorldAddress {
   return rest;
 }
 
-/** Calls `fn` with the canvas size in device pixels now and on every change. */
+/** Calls `fn` with the capped offscreen canvas size and DPR now and on every resize. */
 function watchSize(
   canvas: HTMLCanvasElement,
+  readDpr: () => number,
+  useDeviceBox: boolean,
+  getQuality: () => Quality,
   fn: (width: number, height: number, dpr: number) => void,
-): () => void {
+): { stop(): void; emit(): void } {
+  let lastCssWidth = 0;
+  let lastCssHeight = 0;
+  let lastBox: { readonly inlineSize: number; readonly blockSize: number } | undefined;
+  let observed = false;
+
+  const emit = (): void => {
+    if (!observed) {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const { width, height, dpr } = scaledCanvasSize(
+        rect.width,
+        rect.height,
+        readDpr(),
+        getQuality(),
+      );
+      fn(width, height, dpr);
+      return;
+    }
+    const { width, height, dpr } = scaledCanvasSize(
+      lastCssWidth,
+      lastCssHeight,
+      readDpr(),
+      getQuality(),
+      useDeviceBox ? lastBox : undefined,
+    );
+    fn(width, height, dpr);
+  };
+
   const ro = new ResizeObserver((entries) => {
     const e = entries[entries.length - 1];
     if (!e) return;
+    observed = true;
+    lastCssWidth = e.contentRect.width;
+    lastCssHeight = e.contentRect.height;
     const box = e.devicePixelContentBoxSize?.[0];
-    const dpr = devicePixelRatio;
-    const w = box ? box.inlineSize : Math.round(e.contentRect.width * dpr);
-    const h = box ? box.blockSize : Math.round(e.contentRect.height * dpr);
-    fn(w, h, dpr);
+    lastBox = box ? { inlineSize: box.inlineSize, blockSize: box.blockSize } : undefined;
+    emit();
   });
   try {
     ro.observe(canvas, { box: 'device-pixel-content-box' });
   } catch {
     ro.observe(canvas);
   }
-  return () => ro.disconnect();
+  return { stop: () => ro.disconnect(), emit };
 }

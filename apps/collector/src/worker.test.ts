@@ -75,6 +75,21 @@ describe('headers on every response', () => {
     }
   });
 
+  it('returns 404 for public source map and /__sourcemaps__ paths', async () => {
+    for (const path of [
+      '/app.js.map',
+      '/assets/main-11aa22bb.js.map',
+      '/__sourcemaps__/app.js.map',
+      '/__sourcemaps__',
+      '/%5F%5Fsourcemaps%5F%5F/assets/main.js.map',
+    ]) {
+      const res = await w.fetch(path);
+      await res.arrayBuffer();
+      expect(res.status, path).toBe(404);
+      for (const h of REQUIRED) expect(res.headers.get(h), `${path} ${h}`).toBeTruthy();
+    }
+  });
+
   it('leaves out reporting headers for the opt-out cookie and for GPC', async () => {
     const optOuts: Record<string, string>[] = [
       { Cookie: 'arcward_telemetry=off' },
@@ -198,10 +213,11 @@ describe('POST /_/obs', () => {
     await obsPost(batch([err('x is undefined (12)', 'sim-11aa22bb.js')], 'sess-a'));
     await obsPost(batch([err('x is undefined (40)', 'sim-99ff88ee.js')], 'sess-b'));
     await obsPost(batch([err('something else', 'sim-11aa22bb.js')], 'sess-c'));
-    const rows = w.query<{ count: number; message: string }>(
-      'SELECT count, message FROM errors ORDER BY count DESC',
+    const rows = w.query<{ count: number; message: string; resolved_stack: string | null }>(
+      'SELECT count, message, resolved_stack FROM errors ORDER BY count DESC',
     );
     expect(rows.map((r) => r.count)).toEqual([2, 1]);
+    expect(rows.every((r) => r.resolved_stack === null)).toBe(true);
   });
 
   it('rejects malformed and oversized batches', async () => {

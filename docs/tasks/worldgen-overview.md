@@ -37,7 +37,9 @@ pixel at 1080p).
 
 ## Definition of done
 
-Tests and budget pass; the sky workbench shows real overviews for all presets.
+Tests and budget pass. Showing real overviews in the sky is done by `m1-integration` in
+`apps/web`, where the worldgen worker's `overview` result is handed to the sky pass:
+`render` does not depend on `worldgen`.
 
 ## Out of scope
 

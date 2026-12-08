@@ -16,6 +16,7 @@ import {
   TILE_MATERIAL_SAMPLES,
   type TileData,
 } from '@arcward/core';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { JobPool, serveJobs } from '@arcward/transport';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
@@ -26,7 +27,6 @@ import { captureFrame, FakeView } from '../frame/testing.ts';
 import { DepthProbePass } from './depth-probe.ts';
 import { TerrainPass, type TerrainPassOptions, flag as terrainFlag } from './pass.ts';
 import { selectTiles } from './select.ts';
-import { fallbackRingKey } from './stream.ts';
 import { generateSyntheticTile, syntheticHeightAt } from './synthetic.ts';
 
 const W = 128;
@@ -170,7 +170,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('renders a deterministic golden frame on synthetic terrain', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringKey = fallbackRingKey(ring);
+    const ringKey = computeRingKey(ring);
     const { r, view, pass } = createHarness({ frustumCull: true });
     await r.start();
     r.setRing(ring);
@@ -400,7 +400,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_600_000_000 };
-    const ringKey = fallbackRingKey(ring);
+    const ringKey = computeRingKey(ring);
     const pass = new TerrainPass({ initialQuality: 'low' });
     const probe = new DepthProbePass();
     const view = new FakeView();
@@ -475,7 +475,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('blends fine tile height smoothly toward its resident parent when fully morphed', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringKey = fallbackRingKey(ring);
+    const ringKey = computeRingKey(ring);
     const pass = new TerrainPass({ initialQuality: 'low', frustumCull: false });
     const probe = new DepthProbePass();
     const view = new FakeView();
