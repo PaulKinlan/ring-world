@@ -89,4 +89,26 @@ describe('speed slider', () => {
       expect(sliderToScale(scaleToSlider(x))).toBe(x);
     }
   });
+
+  it('handles NaN, Infinity, and out-of-range values safely (#580)', () => {
+    expect(formatLength(Number.NaN)).toBe('—');
+    expect(formatLength(Number.POSITIVE_INFINITY)).toBe('—');
+    expect(formatDuration(Number.NaN)).toBe('—');
+    expect(formatGravity(Number.NaN)).toBe('—');
+    expect(formatScale(Number.NaN)).toBe('paused');
+    expect(formatScale(Number.POSITIVE_INFINITY)).toBe('paused');
+    expect(formatScale(-5)).toBe('paused');
+    expect(formatDayClock(Number.NaN)).toBe('00:00');
+    expect(formatDayClock(Number.POSITIVE_INFINITY)).toBe('00:00');
+    expect(formatMs(Number.NaN)).toBe('—');
+    expect(formatBytes(Number.NaN)).toBe('—');
+    expect(formatBytes(-100)).toBe('0.0 MB');
+    expect(sliderToScale(Number.NaN)).toBe(1);
+    expect(sliderToScale(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(sliderToScale(-2)).toBe(1);
+    expect(sliderToScale(99)).toBe(100_000);
+    expect(scaleToSlider(Number.NaN)).toBe(0);
+    expect(scaleToSlider(-10)).toBe(0);
+    expect(scaleToSlider(Number.POSITIVE_INFINITY)).toBe(0);
+  });
 });

@@ -12,6 +12,7 @@ export class FrameRing {
   }
 
   push(ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0) return;
     if (this.length < this.capacity) {
       this.buf[(this.start + this.length) % this.capacity] = ms;
       this.length++;

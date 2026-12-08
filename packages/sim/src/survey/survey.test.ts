@@ -8,7 +8,7 @@ import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
-import { groundSurveyRangeM, surveyView } from './survey.ts';
+import { groundSurveyRangeM, surveyView, surveyViewWithHit } from './survey.ts';
 import { system as surveySystem } from './system.ts';
 
 describe('survey pointer — arch geometry & worldgen raycast', () => {
@@ -161,5 +161,64 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
     w.outbox.length = 0;
     stepWorld(w, [surveySystem], input({ buttons: INPUT_BUTTONS.survey }), consumed);
     expect(w.outbox).toHaveLength(0);
+  });
+
+  it('normalises waterAt samples and hitPos across the s = 0 wrap seam (#581)', () => {
+    const { spec } = ringSpecFromName('survey-water-wrap', presets.small);
+    const ctx = ringContext(spec);
+    const tiles = spec.circumferenceM / TILE_BASE_M;
+    const lastTs0 = tiles - 1;
+    const waterSurface = ctx.maxPossibleHeightM + 50;
+
+    let calls = 0;
+    let sawWrappedTile = false;
+    const water = {
+      waterAt(ts0: number, s: number, u: number) {
+        calls++;
+        expect(s).toBeGreaterThanOrEqual(0);
+        expect(s).toBeLessThan(TILE_BASE_M);
+        expect(ts0).toBeGreaterThanOrEqual(0);
+        expect(ts0).toBeLessThan(tiles);
+        if (ts0 === lastTs0) sawWrappedTile = true;
+        // Put a lake strictly on the last tile before s = 0 (at least 10 m behind the camera).
+        if (ts0 === lastTs0 && s <= TILE_BASE_M - 10 && Math.abs(u) < 50) {
+          return {
+            kind: 'lake' as const,
+            surfaceM: waterSurface,
+            depthM: 5,
+            flowS: 0,
+            flowU: 0,
+          };
+        }
+        return { kind: 'none' as const, surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    };
+
+    // Stand just past s = 0 (ts0 = 0, s = 4) looking anti-spinward (-s) across the seam.
+    const out = surveyViewWithHit(
+      ctx,
+      { pos: { ts0: 0, s: 4, u: 0, h: waterSurface + 8 }, yaw: Math.PI, pitch: -0.35 },
+      water,
+    );
+    expect(calls).toBeGreaterThan(0);
+    expect(sawWrappedTile).toBe(true);
+    expect(out.result.kind).toBe('ground');
+    expect(out.result.water?.kind).toBe('lake');
+    expect(out.hitPos).toBeDefined();
+    expect(out.hitPos?.ts0).toBe(lastTs0);
+    expect(out.hitPos?.s).toBeGreaterThanOrEqual(0);
+    expect(out.hitPos?.s).toBeLessThan(TILE_BASE_M);
+    expect(decodeSector(out.result.sector ?? '')).not.toBeNull();
+  });
+
+  it('rejects non-finite RingPos coordinates in intersectRingArch instead of returning NaN (#581)', () => {
+    const { spec } = ringSpecFromName('survey-nan', presets.small);
+    const dir = viewDirection(0, Math.PI / 4);
+    expect(intersectRingArch(spec, { ts0: 0, s: 0, u: Number.NaN, h: 0 }, dir)).toBeNull();
+    expect(intersectRingArch(spec, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, dir)).toBeNull();
+    expect(intersectRingArch(spec, { ts0: 0, s: Number.NaN, u: 0, h: 0 }, dir)).toBeNull();
+    expect(
+      intersectRingArch(spec, { ts0: 0, s: 0, u: 0, h: Number.POSITIVE_INFINITY }, dir),
+    ).toBeNull();
   });
 });

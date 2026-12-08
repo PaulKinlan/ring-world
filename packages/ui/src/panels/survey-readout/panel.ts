@@ -1,36 +1,255 @@
-// Survey readout: shows the sector, surface material and distance of the last survey
-// pointer hit (ground, arch or open sky; design 20, task `survey-pointer`).
+// Survey readout: shows the sector, surface material, distance, and (under
+// `?flags=ui-atlas-and-waypoints`) snapped notable feature name, "New" badge, and Mark
+// waypoint action (M / pad X) of the last survey pointer hit (design 20).
 //
 // Stays empty (hidden via `.aw-panel:empty { display: none }`) until a survey arrives or
 // after the user clears it, so `mountUi` keeps calling `render` on future `survey` updates.
-import type { SurveyResult } from '@arcward/core';
+import {
+  type AtlasEntry,
+  emptyViewState,
+  featureRefKey,
+  type RingPos,
+  type SurveyResult,
+  type WorldAddress,
+} from '@arcward/core';
 import { h, setText } from '../../dom.ts';
-import type { Panel } from '../../types.ts';
+import type { Panel, UiRing } from '../../types.ts';
+import {
+  isEditableTarget,
+  isExploreEnabled,
+  type SetWaypointInput,
+  watchGamepadButton,
+} from '../atlas/helpers.ts';
+import { estimateSurveyHitPos } from '../waypoints/project.ts';
 import { formatSurveyReadout } from './format.ts';
+import {
+  buildSurveyPointUrl,
+  computeLocalSectorPinDelta,
+  computePinDelta,
+  estimateLocalSectorPinPos,
+  formatScaleHint,
+  formatSurveyOrientation,
+  type LocalSectorPinPos,
+  lookToRadians,
+  MAX_SURVEY_PINS,
+  pushSurveyPin,
+  type SurveyPin,
+} from './theodolite.ts';
+
+/** Standard gamepad mapping index for X (Mark action per task `ui-atlas-and-waypoints`). */
+const PAD_X_BUTTON = 2;
+
+function ringHistoryKey(ring: UiRing): string {
+  return `${ring.name}\0${ring.ringClass}\0${ring.radiusM}\0${ring.circumferenceM ?? ''}`;
+}
+
+const CSS = `
+.aw-p-survey-readout .aw-survey-feature {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2em;
+  margin-bottom: 0.4em;
+  padding-bottom: 0.4em;
+  border-bottom: 1px solid var(--aw-line);
+}
+.aw-p-survey-readout .aw-survey-feature[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-feature-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  flex-wrap: wrap;
+}
+.aw-p-survey-readout .aw-survey-feature-kind {
+  font-size: 0.78em;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--aw-accent);
+}
+.aw-p-survey-readout .aw-survey-new {
+  display: inline-block;
+  padding: 0.08em 0.45em;
+  border-radius: 999px;
+  background: var(--aw-accent);
+  color: #0a0d14;
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.35;
+}
+.aw-p-survey-readout .aw-survey-new[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-feature-name {
+  font-size: 1.15em;
+  font-weight: 650;
+  color: var(--aw-text);
+  overflow-wrap: anywhere;
+}
+.aw-p-survey-readout .aw-mark-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  min-height: max(26px, 2em);
+}
+.aw-p-survey-readout .aw-mark-btn[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-scale {
+  display: block;
+  margin-top: 0.12em;
+  font-size: 0.84em;
+  color: var(--aw-dim);
+}
+.aw-p-survey-readout .aw-survey-scale[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+  margin-top: 0.45em;
+}
+.aw-p-survey-readout .aw-survey-actions[hidden] { display: none; }
+.aw-p-survey-readout .aw-copy-point-btn {
+  align-self: flex-start;
+  min-height: max(26px, 2em);
+}
+.aw-p-survey-readout .aw-survey-link { width: 100%; }
+.aw-p-survey-readout .aw-survey-link[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-history {
+  margin-top: 0.5em;
+  padding-top: 0.45em;
+  border-top: 1px solid var(--aw-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.28em;
+}
+.aw-p-survey-readout .aw-survey-history[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-delta {
+  font-size: 0.86em;
+  font-weight: 600;
+  color: var(--aw-accent);
+}
+.aw-p-survey-readout .aw-survey-delta[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-pins {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2em;
+}
+.aw-p-survey-readout .aw-survey-pin[hidden] { display: none; }
+.aw-p-survey-readout .aw-survey-pin-row,
+.aw-p-survey-readout .aw-survey-pin-btn {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5em;
+  font-size: 0.84em;
+  padding: 0.2em 0.4em;
+  border-radius: var(--aw-control-radius);
+  text-align: left;
+}
+.aw-p-survey-readout .aw-survey-pin-row {
+  color: var(--aw-text);
+  background: var(--aw-surface-hi);
+}
+.aw-p-survey-readout .aw-survey-pin-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--aw-dim);
+  min-height: max(24px, 1.85em);
+}
+.aw-p-survey-readout .aw-survey-pin-btn[aria-pressed='true'] {
+  color: var(--aw-text);
+  border-color: var(--aw-control-line);
+  background: var(--aw-control-bg);
+}
+.aw-p-survey-readout .aw-survey-pin-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aw-p-survey-readout .aw-survey-pin-dist {
+  flex: none;
+  color: var(--aw-dim);
+}
+@media (max-height: 460px) {
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-bearing-dt,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-bearing,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-scale,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-actions,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-history {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-p-survey-readout .aw-survey-new {
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid HighlightText;
+  }
+  .aw-p-survey-readout .aw-survey-pin-btn[aria-pressed='true'] {
+    border-color: Highlight;
+  }
+}
+`;
 
 const panel: Panel = {
   id: 'survey-readout',
   area: 'top-right',
   order: 10,
-  mount({ state, el, set }) {
+  mount({ api, state, el, set, toast }) {
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    const viewScratch = emptyViewState();
+
+    const styleEl = h('style', {}, CSS);
     const heading = h('h2', {}, 'Survey');
     heading.style.margin = '0';
+    const markKbd = h('kbd', { 'aria-hidden': 'true' }, 'M');
+    const markBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-mark-btn',
+        'aria-keyshortcuts': 'm',
+        title: 'Set waypoint on surveyed spot (M, pad X)',
+        hidden: true,
+      },
+      'Mark',
+      markKbd,
+    );
     const clearBtn = h('button', { type: 'button', 'aria-label': 'Clear survey readout' }, 'Clear');
     clearBtn.addEventListener('click', () => set({ survey: null }));
 
+    const featKind = h('span', { class: 'aw-survey-feature-kind' });
+    const featNew = h('span', { class: 'aw-survey-new', hidden: true }, 'New');
+    const featName = h('div', { class: 'aw-survey-feature-name' });
+    const featBlock = h(
+      'div',
+      { class: 'aw-survey-feature', hidden: true },
+      h('div', { class: 'aw-survey-feature-meta' }, featKind, featNew),
+      featName,
+    );
+
     const title = h('div', { class: 'aw-title' });
     const kindVal = h('dd');
+    const bearingLabel = h('dt', { class: 'aw-survey-bearing-dt', hidden: true }, 'Bearing');
+    const bearingVal = h('dd', { class: 'aw-survey-bearing', hidden: true });
     const matLabel = h('dt', {}, 'Surface');
     const matVal = h('dd');
     const depthLabel = h('dt', {}, 'Depth');
     const depthVal = h('dd');
     const distLabel = h('dt', {}, 'Distance');
-    const distVal = h('dd');
+    const distText = h('span');
+    const scaleHint = h('span', { class: 'aw-survey-scale', hidden: true });
+    const distVal = h('dd', {}, distText, scaleHint);
     const facts = h(
       'dl',
       { class: 'aw-facts' },
       h('dt', {}, 'Target'),
       kindVal,
+      bearingLabel,
+      bearingVal,
       matLabel,
       matVal,
       depthLabel,
@@ -38,34 +257,386 @@ const panel: Panel = {
       distLabel,
       distVal,
     );
+    const copyBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-copy-point-btn',
+        title: 'Copy a direct link to this surveyed spot',
+      },
+      'Copy link',
+    );
+    const copyField = h('input', {
+      type: 'text',
+      readonly: true,
+      class: 'aw-link aw-survey-link',
+      'aria-label': 'Link to surveyed spot',
+      hidden: true,
+    });
+    copyField.addEventListener('blur', () => {
+      copyField.hidden = true;
+    });
+    copyField.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      copyField.hidden = true;
+      copyBtn.focus();
+    });
+    const actionsRow = h('div', { class: 'aw-survey-actions', hidden: true }, copyBtn, copyField);
+
+    const deltaLine = h('div', { class: 'aw-survey-delta', hidden: true });
+    const pinList = h('ol', { class: 'aw-survey-pins', 'aria-label': 'Recent survey pins' });
+    interface PinSlot {
+      item: HTMLLIElement;
+      label: HTMLSpanElement;
+      dist: HTMLSpanElement;
+      btn?: HTMLButtonElement;
+    }
+    const pinSlots: PinSlot[] = [];
+    for (let i = 0; i < MAX_SURVEY_PINS; i++) {
+      const labelEl = h('span', { class: 'aw-survey-pin-label' });
+      const distEl = h('span', { class: 'aw-survey-pin-dist' });
+      if (i === 0) {
+        const row = h(
+          'div',
+          { class: 'aw-survey-pin-row', 'aria-current': 'true' },
+          labelEl,
+          distEl,
+        );
+        const item = h('li', { class: 'aw-survey-pin', hidden: true }, row);
+        pinSlots.push({ item, label: labelEl, dist: distEl });
+        pinList.append(item);
+      } else {
+        const idx = i;
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-survey-pin-btn',
+            'aria-pressed': 'false',
+            title: 'Compare current survey against this pin',
+          },
+          labelEl,
+          distEl,
+        );
+        btn.addEventListener('click', () => {
+          compareIndex = idx;
+          renderHistory();
+        });
+        const item = h('li', { class: 'aw-survey-pin', hidden: true }, btn);
+        pinSlots.push({ item, label: labelEl, dist: distEl, btn });
+        pinList.append(item);
+      }
+    }
+    const historyBlock = h('div', { class: 'aw-survey-history', hidden: true }, deltaLine, pinList);
+
+    const headerRow = h(
+      'div',
+      { class: 'aw-row' },
+      heading,
+      h('span', { class: 'aw-grow' }),
+      clearBtn,
+    );
     const live = h('span', { class: 'aw-sr-only', role: 'status', 'aria-live': 'polite' });
     const body = h(
       'div',
       { class: 'aw-body' },
-      h('div', { class: 'aw-row' }, heading, h('span', { class: 'aw-grow' }), clearBtn),
+      styleEl,
+      headerRow,
+      featBlock,
       title,
       facts,
+      actionsRow,
+      historyBlock,
       live,
     );
 
     let lastSurvey: SurveyResult | null | undefined;
+    let lastExplore = false;
+    let lastInAtlas = false;
+    let lastPointUrl: string | null = null;
+    let lastRingKey = ringHistoryKey(state.ring);
+    let cachedEntriesRef: readonly AtlasEntry[] | undefined;
+    let cachedAtlasByKey: Map<string, AtlasEntry> | null = null;
+    let capturedViewPos: RingPos | null = null;
+    let capturedYaw: number | null = null;
+    let capturedPitch: number | null = null;
+    let capturedHitPos: RingPos | null = null;
+    let capturedLocalPos: LocalSectorPinPos | null = null;
+    let capturedAddress: WorldAddress | null = null;
+    let currentLabel = '';
+    let currentPointUrl: string | null = null;
+    let pins: SurveyPin[] = [];
+    let compareIndex = 1;
+
+    const renderHistory = () => {
+      const show = pins.length >= 2 && state.survey !== null && state.survey.kind !== 'sky';
+      historyBlock.hidden = !show;
+      if (!show) return;
+      const activeCompare = Math.max(1, Math.min(compareIndex, pins.length - 1));
+      compareIndex = activeCompare;
+      const latest = pins[0];
+      const refPin = pins[activeCompare];
+      const delta =
+        latest?.pos && refPin?.pos
+          ? computePinDelta(refPin.pos, latest.pos, state.ring.radiusM, state.ring.circumferenceM)
+          : latest?.localPos && refPin?.localPos
+            ? computeLocalSectorPinDelta(refPin.localPos, latest.localPos)
+            : null;
+      deltaLine.hidden = delta === null;
+      if (delta) setText(deltaLine, delta.text);
+
+      for (let i = 0; i < MAX_SURVEY_PINS; i++) {
+        const slot = pinSlots[i];
+        if (!slot) continue;
+        const pin = pins[i];
+        slot.item.hidden = !pin;
+        if (!pin) continue;
+        setText(slot.label, `${i + 1}. ${pin.label}`);
+        setText(slot.dist, pin.distance ?? '');
+        if (slot.btn) {
+          slot.btn.setAttribute('aria-pressed', i === activeCompare ? 'true' : 'false');
+        }
+      }
+    };
+
+    const lookupAtlasEntry = (key: string): AtlasEntry | undefined => {
+      const entries = state.atlas?.entries;
+      if (!entries || entries.length === 0) return undefined;
+      if (entries !== cachedEntriesRef) {
+        cachedEntriesRef = entries;
+        const map = new Map<string, AtlasEntry>();
+        for (const entry of entries) {
+          map.set(featureRefKey(entry.ref), entry);
+        }
+        cachedAtlasByKey = map;
+      }
+      return cachedAtlasByKey?.get(key);
+    };
+
+    const resolveHitPos = (survey: SurveyResult): RingPos | null => {
+      if (survey.kind === 'sky') return null;
+      const fromFeature = survey.feature
+        ? lookupAtlasEntry(featureRefKey(survey.feature.ref))?.pos
+        : undefined;
+      return fromFeature ?? api.getSurveyHitPos?.(survey) ?? capturedHitPos;
+    };
+
+    const resolveMarkInput = (): SetWaypointInput | null => {
+      if (!isExploreEnabled(api.explore, state.address.flags)) return null;
+      const survey = state.survey;
+      if (!api.setWaypoint || !survey || survey.kind === 'sky') return null;
+      const pos = resolveHitPos(survey);
+      if (!pos) return null;
+      const label = currentLabel || survey.sector || survey.kind;
+      return survey.feature ? { pos, label, feature: survey.feature.ref } : { pos, label };
+    };
+
+    copyBtn.addEventListener('click', async () => {
+      const url = currentPointUrl;
+      if (!url) return;
+      try {
+        await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
+        if (currentPointUrl !== url) return;
+        toast('Point link copied');
+        copyField.hidden = true;
+      } catch {
+        if (currentPointUrl !== url) return;
+        copyField.value = url;
+        copyField.hidden = false;
+        copyField.focus();
+        copyField.select();
+        toast('Copy the link from the box');
+      }
+    });
+
+    const triggerMark = (): boolean => {
+      const req = resolveMarkInput();
+      if (!req || !api.setWaypoint) return false;
+      api.setWaypoint(req);
+      toast(`Marked ${req.label}`);
+      return true;
+    };
+
+    markBtn.addEventListener('click', () => {
+      markBtn.blur();
+      triggerMark();
+    });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isEditableTarget(e.target)) return;
+      if (!triggerMark()) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    doc.addEventListener('keydown', onKeyDown, true);
+
+    const padWatch = win
+      ? watchGamepadButton(
+          win,
+          PAD_X_BUTTON,
+          () => resolveMarkInput() !== null,
+          () => {
+            triggerMark();
+          },
+        )
+      : null;
 
     return {
       render(changed) {
-        if (changed.size > 0 && !changed.has('survey')) return;
-        const survey = state.survey;
-        if (survey === lastSurvey) return;
-        lastSurvey = survey;
-
-        if (!survey) {
-          body.remove();
+        if (
+          changed.size > 0 &&
+          !changed.has('survey') &&
+          !changed.has('atlas') &&
+          !changed.has('address') &&
+          !changed.has('ring')
+        ) {
           return;
         }
+        const survey = state.survey;
+        const explore = isExploreEnabled(api.explore, state.address.flags);
+        const surveyChanged = survey !== lastSurvey;
+        const nextRingKey = ringHistoryKey(state.ring);
+        const ringChanged = nextRingKey !== lastRingKey;
+        if (ringChanged) {
+          lastRingKey = nextRingKey;
+          pins = [];
+          compareIndex = 1;
+          copyField.hidden = true;
+        }
+
+        if (!survey) {
+          lastSurvey = survey;
+          lastExplore = explore;
+          lastInAtlas = false;
+          lastPointUrl = null;
+          capturedViewPos = null;
+          capturedYaw = null;
+          capturedPitch = null;
+          capturedHitPos = null;
+          capturedLocalPos = null;
+          capturedAddress = null;
+          currentLabel = '';
+          currentPointUrl = null;
+          copyField.hidden = true;
+          body.remove();
+          padWatch?.sync();
+          return;
+        }
+
+        const inAtlas =
+          explore && survey.feature !== undefined
+            ? lookupAtlasEntry(featureRefKey(survey.feature.ref)) !== undefined
+            : false;
+
+        if (surveyChanged) {
+          copyField.hidden = true;
+          capturedAddress = state.address;
+          if (api.readViewSnapshot?.(viewScratch)) {
+            capturedViewPos = {
+              ts0: viewScratch.ts0,
+              s: viewScratch.s,
+              u: viewScratch.u,
+              h: viewScratch.h,
+            };
+            capturedYaw = viewScratch.yaw;
+            capturedPitch = viewScratch.pitch;
+          } else {
+            const addrLook = lookToRadians(state.address.look);
+            capturedViewPos = null;
+            capturedYaw = addrLook?.yaw ?? null;
+            capturedPitch = addrLook?.pitch ?? null;
+          }
+          capturedHitPos =
+            survey.kind !== 'sky' && survey.distanceM !== undefined && capturedViewPos
+              ? estimateSurveyHitPos(
+                  {
+                    pos: capturedViewPos,
+                    yaw: capturedYaw ?? 0,
+                    pitch: capturedPitch ?? 0,
+                  },
+                  survey.distanceM,
+                  state.ring.radiusM,
+                  state.ring.circumferenceM,
+                )
+              : null;
+          capturedLocalPos =
+            survey.kind !== 'sky' && capturedHitPos === null
+              ? estimateLocalSectorPinPos(
+                  state.address,
+                  capturedYaw,
+                  capturedPitch,
+                  survey.distanceM,
+                  state.ring.radiusM,
+                  state.ring.circumferenceM,
+                )
+              : null;
+        }
+
+        const resolvedPos = resolveHitPos(survey);
+        const origin = api.origin ?? win?.location.origin ?? location.origin;
+        const nextPointUrl = buildSurveyPointUrl(
+          origin,
+          capturedAddress ?? state.address,
+          survey,
+          capturedViewPos,
+          resolvedPos,
+          state.ring.radiusM,
+          state.ring.circumferenceM,
+          capturedLocalPos,
+        );
+        const posRefined =
+          !surveyChanged && pins[0]?.survey === survey && pins[0].pos !== resolvedPos;
+
+        if (
+          !surveyChanged &&
+          !ringChanged &&
+          !posRefined &&
+          explore === lastExplore &&
+          inAtlas === lastInAtlas &&
+          nextPointUrl === lastPointUrl
+        ) {
+          return;
+        }
+        lastSurvey = survey;
+        lastExplore = explore;
+        lastInAtlas = inAtlas;
+        if (nextPointUrl !== lastPointUrl) copyField.hidden = true;
+        lastPointUrl = nextPointUrl;
+        currentPointUrl = nextPointUrl;
+
         if (!body.isConnected) el.append(body);
 
-        const f = formatSurveyReadout(survey);
+        const f = formatSurveyReadout(explore ? survey : { ...survey, feature: undefined });
+        const hasFeature = explore && f.feature !== undefined;
+        featBlock.hidden = !hasFeature;
+        if (hasFeature && f.feature) {
+          setText(featKind, f.feature.kindLabel);
+          setText(featName, f.feature.name);
+          featNew.hidden = !f.feature.isNew;
+          currentLabel = f.feature.name;
+        } else {
+          featNew.hidden = true;
+          currentLabel = f.title;
+        }
+
+        const canMark = resolveMarkInput() !== null;
+        markBtn.hidden = !canMark;
+        if (canMark && !markBtn.isConnected) headerRow.insertBefore(markBtn, clearBtn);
+        else if (!canMark && markBtn.isConnected) markBtn.remove();
+        padWatch?.sync();
+
         setText(title, f.title);
         setText(kindVal, f.kindLabel);
+
+        const orientation =
+          capturedYaw !== null && capturedPitch !== null
+            ? formatSurveyOrientation(capturedYaw, capturedPitch, survey.kind)
+            : null;
+        bearingLabel.hidden = orientation === null;
+        bearingVal.hidden = orientation === null;
+        if (orientation !== null) setText(bearingVal, orientation);
 
         const hasMat = f.material !== null;
         matLabel.hidden = !hasMat;
@@ -80,9 +651,39 @@ const panel: Panel = {
         const hasDist = f.distance !== null;
         distLabel.hidden = !hasDist;
         distVal.hidden = !hasDist;
-        if (f.distance !== null) setText(distVal, f.distance);
+        if (f.distance !== null) setText(distText, f.distance);
+        const hint = hasDist ? formatScaleHint(survey.distanceM) : null;
+        scaleHint.hidden = hint === null;
+        if (hint !== null) setText(scaleHint, hint);
+
+        actionsRow.hidden = currentPointUrl === null;
+
+        if (survey.kind !== 'sky') {
+          if (surveyChanged || pins[0]?.survey !== survey) {
+            pins = pushSurveyPin(
+              pins,
+              {
+                survey,
+                label: currentLabel,
+                distance: f.distance,
+                pos: resolvedPos,
+                localPos: capturedLocalPos,
+              },
+              MAX_SURVEY_PINS,
+            );
+            compareIndex = 1;
+          } else {
+            pins[0].label = currentLabel;
+            pins[0].pos = resolvedPos;
+          }
+        }
+        renderHistory();
 
         setText(live, f.announcement);
+      },
+      destroy() {
+        doc.removeEventListener('keydown', onKeyDown, true);
+        padWatch?.destroy();
       },
     };
   },

@@ -90,6 +90,36 @@ describe('headers on every response', () => {
     }
   });
 
+  it('serves /assets/surfaces/ textures with MIME + immutable cache headers and 404s missing assets (#569)', async () => {
+    const manifest = await w.fetch('/assets/surfaces/manifest.json');
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers.get('content-type')).toMatch(/^application\/json/);
+    expect(manifest.headers.get('cache-control')).toContain('max-age=300');
+    for (const h of REQUIRED) expect(manifest.headers.get(h), h).toBeTruthy();
+    expect(await manifest.json()).toEqual({ version: 1 });
+
+    const ktx = await w.fetch('/assets/surfaces/1k/bc/rock-layered.normal.ktx2');
+    expect(ktx.status).toBe(200);
+    expect(ktx.headers.get('content-type')).toBe('image/ktx2');
+    expect(ktx.headers.get('cache-control')).toContain('immutable');
+    for (const h of REQUIRED) expect(ktx.headers.get(h), h).toBeTruthy();
+    expect(Array.from(new Uint8Array(await ktx.arrayBuffer()).slice(0, 4))).toEqual([
+      0xab, 0x4b, 0x54, 0x58,
+    ]);
+
+    // Missing surface asset must return 404 JSON rather than SPA index.html fallback.
+    const missing = await w.fetch('/assets/surfaces/1k/bc/missing.normal.ktx2');
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get('content-type')).toMatch(/^application\/json/);
+    for (const h of REQUIRED) expect(missing.headers.get(h), h).toBeTruthy();
+    await missing.arrayBuffer();
+
+    const postRes = await w.fetch('/assets/surfaces/manifest.json', { method: 'POST' });
+    expect(postRes.status).toBe(405);
+    expect(postRes.headers.get('allow')).toBe('GET, HEAD');
+    await postRes.arrayBuffer();
+  });
+
   it('leaves out reporting headers for the opt-out cookie and for GPC', async () => {
     const optOuts: Record<string, string>[] = [
       { Cookie: 'arcward_telemetry=off' },
