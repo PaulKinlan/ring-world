@@ -169,8 +169,8 @@ Under `packages/worldgen/src/ecology/` (re-exported additively from
     `deltaQ16`.
   - `setCellDamage(grid: EcologyGrid, col: number, row: number, damageQ16: number): void`:
     same step-boundary-only contract — throws `Error` without mutating `grid` when
-    `grid.inStep === true`, otherwise wraps `col`, clamps `row` and `damageQ16` to
-    `[0, ECOLOGY_Q_MAX]`.
+    `grid.inStep === true`, otherwise wraps `col` modulo `cols`, clamps `row` to
+    `[0, rows - 1]`, and clamps `damageQ16` to `[0, ECOLOGY_Q_MAX]`.
   - `sampleEcologyInto(grid: EcologyGrid, sNorm: number, uNorm: number, out: Float32Array): Float32Array`:
     allocation-free query normalizing `grid.current` densities to `[0, 1]` at `(sNorm, uNorm)`
     (wrapping `sNorm` via `floorMod`, clamping `uNorm` to `[-1, 1]`, optional nearest or
@@ -215,9 +215,12 @@ Under `packages/worldgen/src/ecology/` (re-exported additively from
      across a half-cycle alters producer growth balance and moves consumer centroid toward
      higher-suitability neighbour cells; `tree.species` identity/count never mutates.
    - Impulse feedback, boundary guard & zero-alloc sampling: `applyCellDelta` and
-     `setCellDamage` wrap `col`, clamp to `[0, ECOLOGY_Q_MAX]`, are reflected immediately
-     in `sampleEcologyInto`, and throw `Error` without mutating `grid` if invoked mid-step
-     between `stepEcologyCols` and `commitEcologyStep` (`inStep === true`), ensuring
+     `setCellDamage` wrap `col` modulo `cols`, clamp `row` to `[0, rows - 1]`, and clamp
+     the updated density / `damageQ16` to `[0, ECOLOGY_Q_MAX]`. `applyCellDelta` is
+     reflected immediately in `sampleEcologyInto`, whereas `setCellDamage` updates
+     `grid.damageQ16` immediately and affects sampled `grid.current` densities only after
+     stepping. Both throw `Error` without mutating `grid` if invoked mid-step between
+     `stepEcologyCols` and `commitEcologyStep` (`inStep === true`), ensuring
      boundary-applied mutations stay independent of slice count.
    - Codec round-trip & validation: `encodeEcologyState` -> `decodeEcologyStateInto`
      reproduces `stepIndex`, `current`, and `damageQ16` byte-for-byte; truncated bytes,
