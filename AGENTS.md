@@ -170,3 +170,10 @@ record it as `proposed` and say so in your pull request.
    Tests run many at once on shared CI machines, so a tight limit there fails at random
    and blocks everyone. The real budgets are held by the benchmark run (`pnpm bench`),
    which compares against `main`.
+10. **Dependencies are at least 14 days old.** `pnpm-workspace.yaml` sets
+    `minimumReleaseAge`, so pnpm refuses any package version published in the last 14
+    days. Paul's registry does not carry newer files, so a younger version breaks his
+    install even if it works for you. Pin exact versions, pick the newest one that is old
+    enough, and never add a package to `minimumReleaseAgeExclude` without asking Paul
+    (decision `2026-12-08-dependency-minimum-age`). Use pnpm only; npm and yarn are not
+    supported in this workspace.
