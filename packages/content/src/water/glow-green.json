@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "glow-green",
+  "name": "Glow green",
+  "absorptionPerM": [0.6, 0.12, 0.25],
+  "scatterRGB": [0.01, 0.04, 0.025],
+  "foamRGB": [0.75, 0.95, 0.85],
+  "roughness": 0.04,
+  "emissiveRGB": [0.08, 0.35, 0.22],
+  "waveScale": 0.1,
+  "note": "Invented (15, glow fen): marsh water full of light-giving microbes, green-white glow seen best at night; absorption tinted green by the same organisms, which absorb red and blue."
+}

@@ -17,7 +17,7 @@ export interface BenchCliArgs {
   direct: boolean;
   /** Cap/scale scene duration in seconds (useful for fast CI runs). */
   durationS?: number;
-  /** Run headless (default true for bench, false for --gpu-check). */
+  /** Run headless (default true except non-macOS --gpu-check). */
   headless: boolean;
   /** Explicit override for --headed / --headless. */
   headlessExplicit: boolean;
@@ -46,16 +46,19 @@ Options:
   --url <base-url>               Use an already-running server instead of starting Vite
   --direct                       With --url, open /r/...?bench=<scene> directly instead of /src/bench/runner.html
   --duration <seconds>           Scale scene keyframe durations to <seconds> (e.g. 6 for CI)
-  --headed                       Launch headed Chromium (hardware GPU)
-  --headless                     Launch headless Chromium (SwiftShader in CI)
+  --headed                       Launch headed Chromium (hardware GPU; foreground window)
+  --headless                     Launch headless Chromium (Metal GPU on macOS, SwiftShader in CI)
   --chrome-arg <flag>            Pass an extra flag to Chromium (repeatable)
-  --gpu-check <task-id>          Run real-GPU check for docs/tasks/<task-id>.md (refuses software GPU)
+  --gpu-check <task-id>          Run real-GPU check for docs/tasks/<task-id>.md (headless Metal on macOS, refuses software GPU)
   --list                         List discovered benchmark scenes and gpu-check specs
   --json                         Print JSON report to stdout
   -h, --help                     Show this help
 `;
 
-export function parseBenchArgs(argv: readonly string[]): BenchCliArgs {
+export function parseBenchArgs(
+  argv: readonly string[],
+  platform: string = process.platform,
+): BenchCliArgs {
   const args: BenchCliArgs = {
     scenes: [],
     direct: false,
@@ -142,7 +145,9 @@ export function parseBenchArgs(argv: readonly string[]): BenchCliArgs {
         break;
       case '--gpu-check':
         args.gpuCheck = takeValue('--gpu-check');
-        if (!args.headlessExplicit) args.headless = false;
+        // On macOS, headless Chrome for Testing (`channel: 'chromium'`) acquires Apple Metal
+        // without opening a foreground window or stealing desktop focus.
+        if (!args.headlessExplicit && platform !== 'darwin') args.headless = false;
         break;
       default:
         if (tok.startsWith('-')) {
