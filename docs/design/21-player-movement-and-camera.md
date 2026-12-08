@@ -133,10 +133,8 @@ the precision rules above from day one. Survey pointer from 20. No glider yet.
 **MV1. Camera: decided.** First person only (decision
 `2026-12-08-first-person-camera`).
 
-**MV2. Signature traversal.**
-- (a) **Glider.** *Recommended:* fits the pillars, needs no fuel, works with weather.
-- (b) Jet pack: freer, but makes terrain matter less and needs a fuel system.
-- (c) Climbing: very physical, but slow at ring scale.
+**MV2. Signature traversal: decided.** The glider (decision
+`2026-12-08-glider-signature-traversal`).
 
 **MV3. Climbing.**
 - (a) Mantle only (ledges up to chest height).
