@@ -78,8 +78,12 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
   let sunCos = dot(dir, sunDir);
   var beyond = vec3<f32>(0.002, 0.003, 0.006);
   let mu = max(sunCos, 0.0);
-  beyond += starCol * pow(mu, 180.0) * max(skyLight, 0.05) * 4.5;
-  beyond += starCol * pow(mu, 16.0) * max(skyLight, 0.05) * 0.25;
+  let mu2 = mu * mu;
+  let mu4 = mu2 * mu2;
+  let mu8 = mu4 * mu4;
+  let mu16 = mu8 * mu8;
+  let skyScale = max(skyLight, 0.05);
+  beyond += starCol * (pow(mu, 180.0) * 4.5 + mu16 * 0.25) * skyScale;
   if (sunCos > pp.sunDir.w) {
     beyond += starCol * max(skyLight, 0.1) * 14.0;
   }
