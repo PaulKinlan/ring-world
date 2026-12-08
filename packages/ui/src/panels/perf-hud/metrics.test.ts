@@ -1,5 +1,6 @@
 import {
   FRAME_BUDGET_MS,
+  FRAME_INTERVAL_METRIC,
   frameMetric,
   gpuPassMetric,
   memMetric,
@@ -31,6 +32,7 @@ describe('groupMetrics', () => {
     s.add([
       hist('main', frameMetric('main'), 1.1),
       hist('render', frameMetric('render'), 2),
+      hist('render', FRAME_INTERVAL_METRIC, 16.7),
       hist('sim', tickMetric('sim'), 1),
       hist('main', UI_UPDATE_METRIC, 0.1),
       hist('render', gpuPassMetric('sky'), 1.2),
@@ -39,12 +41,14 @@ describe('groupMetrics', () => {
       hist('main', 'main.loaf', 30),
       // Wrong-thread whole-frame metric must be ignored (strict classifyMetric rule).
       hist('main', frameMetric('render'), 5),
+      hist('main', FRAME_INTERVAL_METRIC, 16.7),
       { k: 'count', n: tilesMetric('queue'), th: 'render', t: 1000, v: 12 },
       { k: 'count', n: memMetric('ua.bytes'), th: 'main', t: 1000, v: 2e8 },
       { k: 'count', n: 'resource.bytes', th: 'main', t: 1000, v: 5 },
     ]);
     const g = groupMetrics(s, 2000);
     expect(g.threads.map((r) => [r.label, r.budget])).toEqual([
+      ['frame interval', FRAME_BUDGET_MS.total],
       ['main', FRAME_BUDGET_MS.mainThread],
       ['render', FRAME_BUDGET_MS.renderCpu],
       ['sim', FRAME_BUDGET_MS.sim],
