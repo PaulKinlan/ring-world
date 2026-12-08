@@ -16,6 +16,7 @@ import {
   sampleLightMirror,
   timeForDayFraction,
 } from './index.ts';
+import { plateEdgeAngle } from './squares.ts';
 
 const TWO_PI = 2 * Math.PI;
 const HALF_PI = Math.PI / 2;
@@ -519,5 +520,91 @@ describe('preset metrics and performance', () => {
     console.info(`lightAtInto + lightUniforms: ${usPerCall.toFixed(3)} us/call (${iters} iters)`);
     // Real target < 10 us/call; 10x CI threshold = 100 us/call.
     expect(usPerCall).toBeLessThan(100);
+  });
+
+  it('guards non-finite inputs and degenerate radii/day lengths across squares and orbital (#826)', () => {
+    expect(plateEdgeAngle(Number.NaN, 0.5)).toBe(0);
+    expect(Number.isFinite(plateEdgeAngle(0.2, Number.NaN))).toBe(true);
+    expect(plateEdgeAngle(Number.POSITIVE_INFINITY, 0.5)).toBeCloseTo(HALF_PI, 12);
+    expect(plateEdgeAngle(Number.NEGATIVE_INFINITY, 0.5)).toBeCloseTo(-HALF_PI, 12);
+
+    const sqBase = presetSpec('great');
+    const orbBase = presetSpec('orbital');
+    if (sqBase.light.kind !== 'squares' || orbBase.light.kind !== 'orbital') {
+      throw new Error('unexpected light kind');
+    }
+
+    const degenerateSpecs: RingSpec[] = [
+      sqBase,
+      orbBase,
+      {
+        ...sqBase,
+        radiusM: 0,
+        widthM: Number.POSITIVE_INFINITY,
+        star: { ...sqBase.star, angularRadiusRad: Number.NaN },
+        light: {
+          kind: 'squares',
+          plates: {
+            ...sqBase.light.plates,
+            count: 0,
+            periodS: -10,
+            plateRadiusM: Number.NaN,
+            angularLength: Number.NaN,
+            phase: Number.NaN,
+          },
+        },
+      },
+      {
+        ...orbBase,
+        radiusM: -5,
+        widthM: Number.NaN,
+        star: { ...orbBase.star, angularRadiusRad: -1 },
+        light: {
+          kind: 'orbital',
+          orbit: {
+            ...orbBase.light.orbit,
+            dayLengthS: 0,
+            tiltRad: Number.NaN,
+            phase: Number.POSITIVE_INFINITY,
+          },
+        },
+      },
+    ];
+
+    const out = createLightSample();
+    const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    for (const spec of degenerateSpecs) {
+      expect(Number.isFinite(dayLengthS(spec))).toBe(true);
+      expect(dayLengthS(spec)).toBeGreaterThanOrEqual(0);
+      expect(Number.isFinite(duskDurationS(spec))).toBe(true);
+      expect(duskDurationS(spec)).toBeGreaterThanOrEqual(0);
+
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const frac = dayFractionAt(spec, bad, bad);
+        expect(Number.isFinite(frac)).toBe(true);
+        expect(frac).toBeGreaterThanOrEqual(0);
+        expect(frac).toBeLessThan(1);
+
+        const t = timeForDayFraction(spec, bad, bad);
+        expect(Number.isFinite(t)).toBe(true);
+        expect(t).toBeGreaterThanOrEqual(0);
+
+        lightAtInto(spec, bad, bad, bad, out);
+        expect(out.sunDirLocal.every(Number.isFinite)).toBe(true);
+        expect(Math.hypot(out.sunDirLocal[0], out.sunDirLocal[1], out.sunDirLocal[2])).toBeCloseTo(
+          1,
+          9,
+        );
+        expect(Number.isFinite(out.sunVisible)).toBe(true);
+        expect(out.sunVisible).toBeGreaterThanOrEqual(0);
+        expect(out.sunVisible).toBeLessThanOrEqual(1);
+        expect(Number.isFinite(out.skyLight)).toBe(true);
+        expect(out.skyLight).toBeGreaterThanOrEqual(0);
+        expect(out.skyLight).toBeLessThanOrEqual(1);
+
+        lightUniforms(spec, bad, buf);
+        expect(Array.from(buf).every(Number.isFinite)).toBe(true);
+      }
+    }
   });
 });
