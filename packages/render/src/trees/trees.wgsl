@@ -24,7 +24,7 @@ struct VisibleTree {
 };
 
 struct DrawBucket {
-  // x: bucketIndex (0..191), y: speciesIndex (0..63), z: variantSlot (0..63), w: reserved
+  // x: bucketIndex (0..255; bit 6 set for LOD 1 simplified buckets), y: speciesIndex (0..63), z: variantSlot (0..63), w: reserved
   ids: vec4<u32>,
   // x: heightM, y: radiusM, z: boundHalfExtentM, w: reserved
   dims: vec4<f32>,
@@ -47,9 +47,9 @@ struct VIn {
 
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) camRelPos: vec3<f32>,
-  @location(1) worldNormal: vec3<f32>,
-  // x: signed fadeCode, y: isLeaf, z: tint
+  @location(0) worldNormal: vec3<f32>,
+  @location(1) shadedAlbedo: vec3<f32>,
+  // x: signed fadeCode (flat per instance), y: isLeaf, z: precomputed backScatter
   @location(2) shadeData: vec3<f32>,
 };
 
@@ -71,6 +71,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   var lu = hx * sy + hy * cy;
 
   // Wind sway driven strictly by attrs.y (trunk base stays pinned at attrs.y = 0).
+  // Skip sub-pixel leaf flutter on Band 1 (LOD 1 distant simplified meshes: bit 6 set).
   let sway = clamp(in.attrs.y, 0.0, 1.0);
   if (sway > 0.0 && treeParams.wind.y > 0.0) {
     let t = treeParams.wind.x;
@@ -78,8 +79,11 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     let bend = sway * sqrt(sway);
     let primary = sin(t * 1.15 + phase) * (0.28 * amp * bend);
     let secondary = cos(t * 1.87 + phase * 1.7 + lh * 0.22) * (0.13 * amp * sway * sway);
-    let flutter = sin(t * 4.3 + phase * 3.1 + in.position.x * 1.9 + in.position.z * 2.3) *
-      (0.06 * treeParams.wind.y * sway * in.attrs.x);
+    var flutter = 0.0;
+    if ((bucket.ids.x & 64u) == 0u && in.attrs.x > 0.0) {
+      flutter = sin(t * 4.3 + phase * 3.1 + in.position.x * 1.9 + in.position.z * 2.3) *
+        (0.06 * treeParams.wind.y * sway * in.attrs.x);
+    }
     ls += primary * 0.84 - secondary * 0.54 + flutter;
     lu += primary * 0.54 + secondary * 0.84 - flutter * 0.6;
   }
@@ -87,38 +91,64 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let ds = inst.posScale.x + ls;
   let du = inst.posScale.y + lu;
   let h = inst.posScale.z + lh;
-  let camRelPos = cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x);
+
+  // Share cylinder trig once across both position placement and normal rotation.
+  let R = max(1000.0, frame.ring.x);
+  let theta = ds / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = sincSafe(theta);
+  let s2 = sincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let twoSinHalfSq = 2.0 * sinHalf * sinHalf;
+  let cosTheta = 1.0 - twoSinHalfSq;
+  let camRelPos = vec3<f32>(
+    ds * s1 - h * sinTheta,
+    du,
+    (h - frame.cameraRing.z) + ds * (s2 * sinHalf) - h * twoSinHalfSq,
+  );
 
   let nhx = in.normal.x;
   let nhy = -in.normal.z;
-  let localN = vec3<f32>(nhx * cy - nhy * sy, nhx * sy + nhy * cy, in.normal.y);
-  let worldNormal = cylinderRotateNormal(localN, ds, frame.ring.x);
+  let nTanX = nhx * cy - nhy * sy;
+  let nTanY = nhx * sy + nhy * cy;
+  let worldNormal = vec3<f32>(
+    nTanX * cosTheta - in.normal.y * sinTheta,
+    nTanY,
+    nTanX * sinTheta + in.normal.y * cosTheta,
+  );
+
+  // Precompute palette lookup, distance calming, brightTrim, and backlit scatter per vertex
+  // (isLeaf is 0 or 1 per triangle).
+  let spIdx = min(bucket.ids.y, 63u);
+  let colors = palette.entries[spIdx];
+  let isLeaf = clamp(in.attrs.x, 0.0, 1.0);
+  let leafCol = mix(colors.leafA.rgb, colors.leafB.rgb, clamp(inst.yawTintFadePhase.y, 0.0, 1.0));
+  let albedo = mix(colors.bark.rgb, leafCol, isLeaf);
+  let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let distM = length(camRelPos);
+  let distCalm = clamp((distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);
+  let calmedAlbedo = mix(albedo, vec3<f32>(rawLuma), distCalm);
+  let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
+  let shadedAlbedo = calmedAlbedo * brightTrim;
+
+  let viewDir = -camRelPos / max(distM, 1e-4);
+  let L = normalize(frame.sunDir.xyz);
+  let bs = clamp(dot(viewDir, -L), 0.0, 1.0);
+  let backScatter = (bs * bs * bs) * isLeaf * 0.28;
 
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.camRelPos = camRelPos;
   out.worldNormal = worldNormal;
-  out.shadeData = vec3<f32>(inst.yawTintFadePhase.z, in.attrs.x, inst.yawTintFadePhase.y);
+  out.shadedAlbedo = shadedAlbedo;
+  out.shadeData = vec3<f32>(inst.yawTintFadePhase.z, isLeaf, backScatter);
   return out;
-}
-
-fn shadeMeshFragment(in: VOut) -> vec4<f32> {
-  let spIdx = min(bucket.ids.y, 63u);
-  let colors = palette.entries[spIdx];
-  let leafCol = mix(colors.leafA.rgb, colors.leafB.rgb, clamp(in.shadeData.z, 0.0, 1.0));
-  let isLeaf = clamp(in.shadeData.y, 0.0, 1.0);
-  let albedo = mix(colors.bark.rgb, leafCol, isLeaf);
-
-  let distM = length(in.camRelPos);
-  let viewDir = -in.camRelPos / max(distM, 1e-4);
-  let color = shadeTreeSurface(albedo, in.worldNormal, viewDir, distM, isLeaf);
-  return vec4<f32>(color, 1.0);
 }
 
 // Discard-free entry point for non-fading trees so hardware HSR and early-Z stay enabled.
 @fragment
 fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
-  return shadeMeshFragment(in);
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);
 }
 
 // Dithered cross-fade entry point used strictly inside the 20% band transition zones.
@@ -127,5 +157,5 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (!treeDitherKeep(in.clipPos.xy, in.shadeData.x)) {
     discard;
   }
-  return shadeMeshFragment(in);
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);
 }
