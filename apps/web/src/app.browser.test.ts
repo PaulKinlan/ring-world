@@ -1,0 +1,172 @@
+// The page boots with the stand-in workers, in the isolated and the copy-fallback modes.
+// vitest.config.ts runs this cross-origin isolated; vitest.copy.config.ts runs it again
+// without isolation.
+import { setTelemetry } from '@arcward/obs';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  type App,
+  defaultWorkers,
+  NO_WEBGPU_MESSAGE,
+  startApp,
+  type WorkerFactory,
+} from './app.ts';
+
+interface Env {
+  canvas: HTMLCanvasElement;
+  message: HTMLElement;
+  urls: string[];
+  history: Pick<History, 'replaceState' | 'state'>;
+  sent: { kind: string; msg: { type: string; flags?: string[] } }[];
+  workers: WorkerFactory;
+}
+
+let app: App | undefined;
+afterEach(() => {
+  app?.stop();
+  app = undefined;
+  document.body.replaceChildren();
+});
+
+function env(): Env {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width: 320px; height: 200px';
+  const message = document.createElement('div');
+  message.hidden = true;
+  document.body.append(canvas, message);
+  const urls: string[] = [];
+  const sent: Env['sent'] = [];
+  const workers: WorkerFactory = (kind, index) => {
+    const w = defaultWorkers(kind, index);
+    const post = w.postMessage.bind(w) as (m: unknown, t?: Transferable[]) => void;
+    w.postMessage = ((m: unknown, t?: Transferable[]) => {
+      sent.push({
+        kind: kind === 'worldgen' ? `gen${index}` : kind,
+        msg: m as Env['sent'][0]['msg'],
+      });
+      post(m, t);
+    }) as Worker['postMessage'];
+    return w;
+  };
+  return {
+    canvas,
+    message,
+    urls,
+    sent,
+    workers,
+    history: {
+      state: null,
+      replaceState: (_s: unknown, _u: string, url?: string | URL | null) => {
+        urls.push(String(url));
+      },
+    },
+  };
+}
+
+async function until<T>(f: () => T | undefined, ms = 15_000): Promise<T> {
+  const end = performance.now() + ms;
+  for (;;) {
+    const v = f();
+    if (v !== undefined && v !== false) return v;
+    if (performance.now() > end) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+function boot(
+  e: Env,
+  path: string,
+  search: string,
+  extra: Partial<Parameters<typeof startApp>[0]> = {},
+): App {
+  app = startApp({
+    canvas: e.canvas,
+    message: e.message,
+    location: { pathname: path, search, hash: '' },
+    history: e.history,
+    workers: e.workers,
+    telemetry: false,
+    dev: false,
+    genWorkers: 2,
+    urlSyncMs: 100,
+    reload: null,
+    ...extra,
+  });
+  return app;
+}
+
+describe('startApp', () => {
+  for (const sharedMemory of [true, false]) {
+    it(`boots, draws a first frame and keeps the address bar on the view (sharedMemory option ${sharedMemory})`, async () => {
+      const e = env();
+      const a = boot(e, '/r/amber-hollow', '?t=0.25&flags=debug-grid', { sharedMemory });
+      expect(await a.started).toBe(true);
+      expect(a.shared).toBe(crossOriginIsolated && sharedMemory);
+      // Step 3: the canonical address is written back at once.
+      expect(e.urls[0]).toBe('/r/amber-hollow?t=0.25&flags=debug-grid');
+      expect(e.message.hidden).toBe(true);
+      // Every worker got the flags in init; render got the canvas.
+      const inits = e.sent.filter((s) => s.msg.type === 'init');
+      expect(inits.map((s) => s.kind).sort()).toEqual(['gen0', 'gen1', 'render', 'sim']);
+      for (const s of inits) expect(s.msg.flags).toEqual(['debug-grid']);
+      // Step 7: render reports its first frame.
+      const ms = await a.firstFrame;
+      expect(ms).toBeGreaterThan(0);
+      // URL sync: sim's view moves the address to a sector and position.
+      const synced = await until(() =>
+        e.urls.find((u) => /^\/r\/amber-hollow\/[a-z]+-[a-z]+\//.test(u)),
+      );
+      expect(synced).toContain('t=0.25');
+      expect(synced).toContain('flags=debug-grid');
+    });
+  }
+
+  it('shows an error for a bad address and falls back to a random ring', async () => {
+    const e = env();
+    let n = 0;
+    const a = boot(e, '/r/amber-hollow/not-a-sector', '', { random: () => (n++ * 0.37) % 1 });
+    expect(await a.started).toBe(true);
+    expect(e.message.hidden).toBe(false);
+    expect(e.message.dataset.kind).toBe('warning');
+    expect(e.message.textContent).toContain('unknown sector');
+    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+$/);
+    expect(e.urls[0]).not.toBe('/r/amber-hollow');
+    expect(a.spec?.name).toBe(a.address.ring);
+  });
+
+  it('opens / on a random ring without an error', async () => {
+    const e = env();
+    const a = boot(e, '/', '');
+    expect(await a.started).toBe(true);
+    expect(e.message.hidden).toBe(true);
+    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+$/);
+  });
+
+  it('reloads once when ?telemetry= changes the stored setting, and drops it from the link', async () => {
+    const e = env();
+    let reloads = 0;
+    try {
+      const a = boot(e, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
+      expect(await a.started).toBe(true);
+      expect(reloads).toBe(1);
+      expect(document.cookie).toContain('arcward_telemetry=off');
+      expect(e.urls[0]).toBe('/r/amber-hollow');
+      a.stop();
+      // Already stored: no second reload.
+      const e2 = env();
+      boot(e2, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
+      expect(reloads).toBe(1);
+    } finally {
+      setTelemetry(true);
+    }
+  });
+
+  it('says clearly when WebGPU is missing, and starts no workers', async () => {
+    const e = env();
+    const a = boot(e, '/r/amber-hollow', '', { hasWebGPU: false });
+    expect(await a.started).toBe(false);
+    expect(e.message.hidden).toBe(false);
+    expect(e.message.dataset.kind).toBe('error');
+    expect(e.message.textContent).toBe(NO_WEBGPU_MESSAGE);
+    expect(e.sent).toEqual([]);
+  });
+});
