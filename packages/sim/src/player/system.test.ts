@@ -9,12 +9,14 @@ import {
 } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { groundFor, ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { startPath } from '../core/path.ts';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { dismountCraft, mountCraft, setCraftGround } from '../craft/state.ts';
+import { CRAFT_FLAG } from '../craft/types.ts';
 import {
   createFlatGround,
   createHeightFieldGround,
@@ -385,5 +387,34 @@ describe('player system', () => {
       stepWorld(w, systems, input({ moveY: 1 }), consumed);
     }
     expect(deltaPosS(before, w.view.pos, spec.circumferenceM)).toBeGreaterThan(0.5);
+  });
+
+  it('pauses capsule sweep while craft owns view under ?flags=craft and resumes on dismount (#798)', () => {
+    const spec = ringSpecFromName('player-craft-pause', presets.small).spec;
+    const baseGround = createFlatGround(spec.circumferenceM, 0);
+    const sweepSpy = vi.fn(baseGround.sweepCapsule);
+    const spyGround = {
+      heightAt: baseGround.heightAt,
+      sweepCapsule: sweepSpy,
+    };
+
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, spyGround);
+    setCraftGround(w, baseGround);
+
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    mountCraft(w, 'flycycle');
+    sweepSpy.mockClear();
+    for (let t = 0; t < 15; t++) {
+      stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    }
+    expect(sweepSpy).not.toHaveBeenCalled();
+
+    dismountCraft(w);
+    stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    expect(sweepSpy).toHaveBeenCalled();
   });
 });

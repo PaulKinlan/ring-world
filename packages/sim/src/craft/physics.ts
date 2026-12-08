@@ -54,7 +54,7 @@ export function airDensityAt(
   ring: Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'>,
   heightM: number,
 ): number {
-  const d0 = ring.atmosphere.density;
+  const d0 = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(d0) || d0 <= 0) return 0;
   const h = Number.isFinite(heightM) ? heightM : 0;
   const g = Math.max(0.1, safeGravityG(ring));

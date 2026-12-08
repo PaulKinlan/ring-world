@@ -15,6 +15,8 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { SnapshotWriter } from '@arcward/transport';
 import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isCraftMounted, mountCraft, setCraftGround } from './craft/state.ts';
+import { CRAFT_FLAG } from './craft/types.ts';
 import { createFlatGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
 import { setPlayerGround } from './player/system.ts';
@@ -602,5 +604,50 @@ describe('sim worker telemetry metrics', () => {
     onSnap.port2.close();
     onObs.port1.close();
     onObs.port2.close();
+  });
+
+  it('dismounts active craft when debugHop kind ground runs (#798)', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [CRAFT_FLAG],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const ring = ringSpecFromName('worker-craft-798', presets.small).spec;
+    const flat = createFlatGround(ring.circumferenceM, 12);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 0, s: 20, u: 0, h: 12 + EYE_HEIGHT_M },
+      look: [0, 0],
+    });
+    setPlayerGround(world, flat);
+    setCraftGround(world, flat);
+    mountCraft(world, 'flycycle');
+    expect(isCraftMounted(world)).toBe(true);
+    expect(world.view.pos.h).toBeGreaterThan(12 + EYE_HEIGHT_M);
+
+    posted.length = 0;
+    deliver({ v: 1, type: 'debugHop', kind: 'ground' });
+    expect(isCraftMounted(world)).toBe(false);
+    expect(world.view.mode).toBe('walk');
+    expect(world.view.pos.h).toBeCloseTo(12 + EYE_HEIGHT_M, 3);
+    expect(posted.at(-1)).toMatchObject({ type: 'view', mode: 'walk' });
   });
 });

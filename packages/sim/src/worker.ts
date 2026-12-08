@@ -33,6 +33,7 @@ import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
+import { dismountCraft, isCraftMounted } from './craft/state.ts';
 import { setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -289,6 +290,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
     switch (hop.kind) {
       case 'ground':
+        if (isCraftMounted(world)) dismountCraft(world);
         dryWaterState(getWaterState(world));
         placePlayer(
           world,
