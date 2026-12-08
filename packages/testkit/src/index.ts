@@ -1,7 +1,29 @@
 // @arcward/testkit: shared test set-up. Imported only from vitest.config.ts files and tests.
 export {
+  BROWSER_CONNECT_TIMEOUT_MS,
+  BROWSER_MAX_WORKERS,
   type BrowserTestOptions,
   browserTest,
+  ISOLATION_HEADERS,
+  TEST_TIMEOUT_MS,
   webgpuLaunchArgs,
   webgpuLaunchOptions,
 } from './browser.ts';
+export {
+  type AcquireSlotOptions,
+  acquireBrowserSlot,
+  DEFAULT_BROWSER_SLOTS,
+  defaultBrowserSlots,
+  defaultSlotDir,
+  isPidAlive,
+  type SlotLease,
+} from './browser-slots.ts';
+export {
+  BROWSER_LAUNCH_MAX_ATTEMPTS,
+  BROWSER_LAUNCH_TIMEOUT_MS,
+  isRetryableLaunchError,
+  type LaunchWithRetryOptions,
+  launchChromiumWithRetry,
+  type ResilientPlaywrightOptions,
+  resilientPlaywright,
+} from './provider.ts';
