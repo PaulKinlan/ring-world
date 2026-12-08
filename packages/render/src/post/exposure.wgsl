@@ -23,6 +23,20 @@ struct ExposureParams {
 @group(0) @binding(3) var<storage, read_write> histogram: array<atomic<u32>, 64>;
 
 var<workgroup> localHist: array<atomic<u32>, 64>;
+var<workgroup> wgCheckStar: u32;
+var<workgroup> wgSunDir: vec3<f32>;
+
+fn viewRayAt(px: vec2<f32>, invSize: vec2<f32>, invViewProj: mat4x4<f32>) -> vec3<f32> {
+  let uv = (px + vec2<f32>(0.5)) * invSize;
+  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let world = invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let len2 = dot(world.xyz, world.xyz);
+  if (abs(world.w) <= 1e-6 || len2 <= 1e-12) {
+    return vec3<f32>(0.0);
+  }
+  let sgn = select(-1.0, 1.0, world.w > 0.0);
+  return world.xyz * (sgn * inverseSqrt(len2));
+}
 
 fn isPixelInStarCone(
   px: vec2<f32>,
@@ -31,41 +45,62 @@ fn isPixelInStarCone(
   sunDirNorm: vec3<f32>,
   cosCutoff: f32,
 ) -> bool {
-  let uv = (px + vec2<f32>(0.5)) * invSize;
-  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-  let world = invViewProj * vec4<f32>(ndc, 1.0, 1.0);
-  let len2 = dot(world.xyz, world.xyz);
-  if (abs(world.w) <= 1e-6 || len2 <= 1e-12) {
-    return false;
-  }
-  let sgn = select(-1.0, 1.0, world.w > 0.0);
-  return dot(world.xyz, sunDirNorm) * sgn * inverseSqrt(len2) > cosCutoff;
+  let ray = viewRayAt(px, invSize, invViewProj);
+  return dot(ray, sunDirNorm) > cosCutoff;
 }
 
 @compute @workgroup_size(16, 16, 1)
 fn csHistogram(
   @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>,
   @builtin(local_invocation_index) li: u32,
 ) {
   if (li < HISTOGRAM_BINS) {
     atomicStore(&localHist[li], 0u);
   }
+  let stride = max(u32(params.sampling.z), 1u);
+  if (li == 0u) {
+    var checkStar = 0u;
+    var sunDirNorm = vec3<f32>(0.0);
+    if (params.star.x < 1.5 && frame.sunDir.w > 0.0 && frame.sunColor.w > 0.0) {
+      let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+      if (sunLen2 > 0.5) {
+        sunDirNorm = frame.sunDir.xyz * inverseSqrt(sunLen2);
+        let halfSpan = 8.0 * f32(stride);
+        let centerPx = (vec2<f32>(wid.xy * 16u) + vec2<f32>(7.5)) * f32(stride);
+        let cRay = viewRayAt(centerPx, params.star.zw, frame.invViewProj);
+        let r00 = viewRayAt(centerPx + vec2<f32>(-halfSpan, -halfSpan), params.star.zw, frame.invViewProj);
+        let r10 = viewRayAt(centerPx + vec2<f32>(halfSpan, -halfSpan), params.star.zw, frame.invViewProj);
+        let r01 = viewRayAt(centerPx + vec2<f32>(-halfSpan, halfSpan), params.star.zw, frame.invViewProj);
+        let r11 = viewRayAt(centerPx + vec2<f32>(halfSpan, halfSpan), params.star.zw, frame.invViewProj);
+        let tileCos = min(min(dot(cRay, r00), dot(cRay, r10)), min(dot(cRay, r01), dot(cRay, r11)));
+        let starCos = params.star.x;
+        if (tileCos > 0.0 && starCos > 0.0) {
+          let tileSin = sqrt(max(1.0 - tileCos * tileCos, 0.0));
+          let starSin = sqrt(max(1.0 - starCos * starCos, 0.0));
+          let combinedCos = tileCos * starCos - tileSin * starSin;
+          if (dot(cRay, sunDirNorm) > combinedCos) {
+            checkStar = 1u;
+          }
+        } else {
+          checkStar = 1u;
+        }
+      }
+    }
+    wgCheckStar = checkStar;
+    wgSunDir = sunDirNorm;
+  }
   workgroupBarrier();
 
   let width = u32(params.sampling.x);
   let height = u32(params.sampling.y);
-  let stride = max(u32(params.sampling.z), 1u);
   let px = gid.xy * stride;
 
   if (px.x < width && px.y < height) {
     var includePixel = true;
-    if (params.star.x < 1.5 && frame.sunDir.w > 0.0 && frame.sunColor.w > 0.0) {
-      let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-      if (sunLen2 > 0.5) {
-        let sunDirNorm = frame.sunDir.xyz * inverseSqrt(sunLen2);
-        if (isPixelInStarCone(vec2<f32>(px), params.star.zw, frame.invViewProj, sunDirNorm, params.star.x)) {
-          includePixel = false;
-        }
+    if (wgCheckStar != 0u) {
+      if (isPixelInStarCone(vec2<f32>(px), params.star.zw, frame.invViewProj, wgSunDir, params.star.x)) {
+        includePixel = false;
       }
     }
 

@@ -384,4 +384,115 @@ describe('Renderer (WebGPU)', () => {
     r2.frame();
     expect(sawWithDepth).toBe(true);
   });
+
+  it('coalesces pre-sceneCopy sky passes (260..269) and flushes before sceneCopy (#794)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    let skyGuestHasDepth: boolean | undefined;
+    let sceneCopyShared: unknown = 'unset';
+    let guestPipe: GPURenderPipeline | null = null;
+    let hostPassBegun = 0;
+
+    const skyHost: PassEntry = {
+      id: 'coalesce-sky-host',
+      module: {
+        default: () => ({
+          name: 'coalesce-sky-host',
+          order: 260,
+          init: async (device) => {
+            const mod = device.createShaderModule({
+              code: `
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                  let x = select(-1.0, 3.0, i == 1u);
+                  let y = select(-1.0, 3.0, i == 2u);
+                  return vec4<f32>(x, y, 0.0, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4<f32> {
+                  return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+                }
+              `,
+            });
+            guestPipe = device.createRenderPipeline({
+              layout: 'auto',
+              vertex: { module: mod, entryPoint: 'vs' },
+              fragment: { module: mod, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+              depthStencil: {
+                format: 'depth32float',
+                depthWriteEnabled: false,
+                depthCompare: 'always',
+              },
+            });
+          },
+          setRing: () => {},
+          encode: (ctx) => {
+            hostPassBegun++;
+            const rp = ctx.encoder.beginRenderPass({
+              label: 'sky-host-depth',
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+              depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+            });
+            rp.end();
+          },
+          destroy: () => {
+            guestPipe = null;
+          },
+        }),
+      },
+    };
+
+    const skyGuest: PassEntry = {
+      id: 'coalesce-sky-guest',
+      module: {
+        default: () => ({
+          name: 'coalesce-sky-guest',
+          order: 265,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            const shared = (ctx as HifiFrameContext).sharedColorPass;
+            skyGuestHasDepth = shared?.hasDepth;
+            if (shared?.hasDepth && guestPipe) {
+              shared.encoder.setPipeline(guestPipe);
+              shared.encoder.draw(3);
+            }
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const sceneCopyBarrier: PassEntry = {
+      id: 'coalesce-scenecopy-barrier',
+      module: {
+        default: () => ({
+          name: 'coalesce-scenecopy-barrier',
+          order: PASS_ORDER.sceneCopy,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            sceneCopyShared = (ctx as HifiFrameContext).sharedColorPass;
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 3, h: 10, pitch: -0.35 }, true);
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set(),
+      quality: 'low',
+      passes: [skyHost, skyGuest, sceneCopyBarrier],
+      view,
+    });
+    made.push(r);
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.length === 3);
+    const out = await pixels(r);
+    expect(hostPassBegun).toBe(1);
+    expect(skyGuestHasDepth).toBe(true);
+    expect(sceneCopyShared).toBeUndefined();
+    expect(px(out, W / 2, H / 2)[1]).toBeGreaterThan(100);
+  });
 });

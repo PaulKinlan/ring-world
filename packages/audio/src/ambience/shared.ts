@@ -39,6 +39,11 @@ function isSharedViews(views: AmbienceViews): boolean {
   return typeof SharedArrayBuffer !== 'undefined' && views.i32.buffer instanceof SharedArrayBuffer;
 }
 
+/** Reads the current seqlock sequence word safely for both shared and non-shared buffers. */
+export function readAmbienceSeq(views: AmbienceViews): number {
+  return isSharedViews(views) ? Atomics.load(views.i32, SEQ_INDEX) : (views.i32[SEQ_INDEX] ?? 0);
+}
+
 const writeScratch: AmbienceParams = {
   shelter: 0,
   waterProximity: 0,
