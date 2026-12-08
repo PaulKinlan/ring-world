@@ -2,6 +2,7 @@
 // every 250 ms, a toast line, backquote for the HUD, and H for clean view.
 import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { RELEASE_GAME_INPUT_EVENT } from './dom.ts';
 import { UI_CSS } from './style.ts';
 import type {
   Panel,
@@ -135,6 +136,12 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     if (changed.size > 0) schedule();
   };
 
+  const releaseGameInput = () => {
+    host.dispatchEvent(new Event(RELEASE_GAME_INPUT_EVENT));
+    api.releaseGameInput?.();
+  };
+  const panelApi: UiApi = { ...api, releaseGameInput };
+
   const mounted: Mounted[] = [];
   const panels = (options.panels ?? discoverPanels()).filter((p) => api.dev || !p.devOnly);
   for (const panel of panels) {
@@ -145,7 +152,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     areas.get(panel.area)?.append(el);
     const m: Mounted = { panel, el, inst: {}, dirty: true };
     const ctx: PanelContext = {
-      api,
+      api: panelApi,
       state,
       el,
       toast,
