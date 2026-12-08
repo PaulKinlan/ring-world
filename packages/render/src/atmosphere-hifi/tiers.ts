@@ -108,5 +108,6 @@ export interface HifiAtmosphereResources {
   readonly froxelSlices: number;
   readonly froxelMaxDistM: number;
   readonly archBrightness: number;
+  readonly isVacuum: boolean;
   readonly skyLight: SkyLightSample;
 }

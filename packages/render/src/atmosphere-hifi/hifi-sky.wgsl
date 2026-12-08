@@ -1,8 +1,16 @@
-// M1.5 Sky Pass fragment/vertex body (`hifi-sky.wgsl`, order 240):
+// M1.5 Sky Pass fragment/vertex body (`hifi-sky.wgsl`, order `SKY_PASS_ORDER` = 260):
 // Draws analytic ring arch + overview + arch's own thin air limb + `archBrightness` art dial,
 // rim walls, star disc/plates/glare, and inertial starfield, composited with the Hillaire (2020)
 // multi-scattering `SkyViewLUT` (seamlessly matching `apply.wgsl` at the horizon).
 // Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, SKY_ATMOS_WGSL, SKY_ARTIFICIAL_WGSL, and common.wgsl.
+
+// Pipeline-overridable constants let `HifiSkyPass` specialize away unused lighting schemes
+// (notably the Scheme C artificial-source code path), exosphere/outer-hull cylinder branches,
+// and masked starfield / galactic-dust layers to lower fragment register pressure on TBDR GPUs.
+// Defaults keep raw `HIFI_SKY_SHADER_WGSL` (`fs`) dynamic and valid for every scheme and altitude.
+override HSKY_LIGHT_KIND: u32 = 3u;
+override HSKY_STAR_MODE: u32 = 2u;
+override HSKY_INSIDE_AIR: bool = false;
 
 const HSKY_PI: f32 = 3.141592653589793;
 const HSKY_TWO_PI: f32 = 6.283185307179586;
@@ -32,7 +40,7 @@ struct HifiSkyUniforms {
   starInfo: vec4<f32>,
   // x: effAlpha, y: eclipseAmt / sunUp, z: penumbra / glareBase, w: lowWarm / duskFrac
   starAux: vec4<f32>,
-  // x: archBrightness, y: airThicknessM, z: isVacuum, w: unused
+  // x: archBrightness, y: airThicknessM, z: isVacuum, w: conservative atmospheric star-cover [0, 1]
   hifi: vec4<f32>,
   fallback0: vec4<f32>,
   fallback1: vec4<f32>,
@@ -53,6 +61,11 @@ struct VOut {
   @location(0) ray: vec3<f32>,
 };
 
+struct HskyStarEval {
+  col: vec3<f32>,
+  glare: vec3<f32>,
+};
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
@@ -62,6 +75,29 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
   out.ray = nearP.xyz / nearP.w;
   return out;
+}
+
+fn hskyLightKind() -> u32 {
+  if (HSKY_LIGHT_KIND < 3u) {
+    return HSKY_LIGHT_KIND;
+  }
+  return select(select(2u, 1u, sky.localMeta.z < 1.5), 0u, sky.localMeta.z < 0.5);
+}
+
+// Reads uniform light rows directly on the surface-hit path instead of hoisting a 16-float
+// `select()` copy into per-thread registers for every pure-sky fragment.
+fn hskySampleSurfaceLight(sNorm: f32, uNorm: f32) -> LightSampleWgsl {
+  if (frame.light[0].y > 0.0) {
+    return lightSampleAtVec4x4(
+      frame.light[0],
+      frame.light[1],
+      frame.light[2],
+      frame.light[3],
+      sNorm,
+      uNorm,
+    );
+  }
+  return lightSampleAtVec4x4(sky.fallback0, sky.fallback1, sky.fallback2, sky.fallback3, sNorm, uNorm);
 }
 
 fn hskyHash3u(p: vec3<u32>) -> u32 {
@@ -78,8 +114,9 @@ fn hskyHash31(p: vec3<i32>, seed: u32) -> f32 {
 }
 
 fn hskyVnoise2(p: vec2<f32>) -> f32 {
-  let i = vec2<i32>(floor(p));
-  let f = fract(p);
+  let pf = floor(p);
+  let i = vec2<i32>(pf);
+  let f = p - pf;
   let u = f * f * (3.0 - 2.0 * f);
   let a = hskyHash31(vec3<i32>(i.x, i.y, 17), 9137u);
   let b = hskyHash31(vec3<i32>(i.x + 1, i.y, 17), 9137u);
@@ -90,22 +127,34 @@ fn hskyVnoise2(p: vec2<f32>) -> f32 {
 
 fn hskyStarLayer(dIn: vec3<f32>, scale: f32, threshold: f32, pixAng: f32, seed: u32) -> vec3<f32> {
   let p = dIn * scale;
-  let cell = vec3<i32>(floor(p));
-  let f = fract(p);
+  let pf = floor(p);
+  let cell = vec3<i32>(pf);
   let h0 = hskyHash31(cell, seed);
   if (h0 < threshold) {
     return vec3<f32>(0.0);
   }
+  let s1 = seed + 13u;
+  let h1 = hskyHash3u(vec3<u32>(
+    bitcast<u32>(cell.x) + s1,
+    bitcast<u32>(cell.y) + s1 * 1664525u,
+    bitcast<u32>(cell.z) + s1 * 1013904223u,
+  ));
+  let inv255: f32 = 1.0 / 255.0;
   let j = vec3<f32>(
-    hskyHash31(cell, seed + 13u),
-    hskyHash31(cell, seed + 29u),
-    hskyHash31(cell, seed + 47u),
-  ) * 0.6 + 0.2;
-  let radius = max(0.08, min(0.32, pixAng * scale * 0.85));
-  let core = 1.0 - smoothstep(0.0, radius, length(f - j));
+    f32(h1 & 255u),
+    f32((h1 >> 8u) & 255u),
+    f32((h1 >> 16u) & 255u),
+  ) * (0.6 * inv255) + 0.2;
+  let radius = clamp(pixAng * scale * 0.85, 0.08, 0.32);
+  let d = (p - pf) - j;
+  let d2 = dot(d, d);
+  if (d2 >= radius * radius) {
+    return vec3<f32>(0.0);
+  }
+  let core = 1.0 - smoothstep(0.0, radius, sqrt(d2));
   let mag = (h0 - threshold) / (1.0 - threshold);
   let lum = core * core * (0.25 + 6.5 * mag * mag * mag);
-  let temp = hskyHash31(cell, seed + 71u);
+  let temp = f32(h1 >> 24u) * inv255;
   let tint = mix(
     mix(vec3<f32>(0.72, 0.84, 1.0), vec3<f32>(1.0, 0.98, 0.94), smoothstep(0.0, 0.55, temp)),
     vec3<f32>(1.0, 0.78, 0.56),
@@ -114,15 +163,51 @@ fn hskyStarLayer(dIn: vec3<f32>, scale: f32, threshold: f32, pixAng: f32, seed: 
   return tint * lum;
 }
 
-fn hskyStarfield(dir: vec3<f32>, ca: f32, sa: f32, pixAng: f32) -> vec3<f32> {
+// Smoothly fades procedural star layers and the galactic dust band to zero before either the
+// per-pixel sky-luminance early exits or the `HSKY_STAR_MODE` specialization switches
+// (`skyCover >= 0.22` for layer 2 + galactic band, `skyCover >= 0.85` for layer 1), ensuring
+// continuous transitions with zero popping across twilight, rim boundaries, altitude, and thin air.
+fn hskyStarfieldVisible(
+  dir: vec3<f32>,
+  pixAng: f32,
+  starWeight: f32,
+  skyLuma: f32,
+) -> vec3<f32> {
+  if (HSKY_STAR_MODE == 0u) {
+    return vec3<f32>(0.0);
+  }
+  let skyCover = sky.hifi.w;
+  let dayFade1 = 1.0 - smoothstep(0.68, 0.85, skyCover);
+  let lo1 = skyLuma * 0.10;
+  let hi1 = max(skyLuma * 0.22, lo1 + 1e-5);
+  let visFade1 = smoothstep(lo1, hi1, starWeight) * dayFade1;
+  if (visFade1 <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let ca = sky.rotInv.x;
+  let sa = sky.rotInv.y;
   let dIn = vec3<f32>(ca * dir.x - sa * dir.z, dir.y, sa * dir.x + ca * dir.z);
-  var col = hskyStarLayer(dIn, 130.0, 0.992, pixAng, 101u);
-  col += hskyStarLayer(dIn, 270.0, 0.9955, pixAng, 313u) * 0.45;
-  let galLat = abs(dot(dIn, HSKY_GAL_NORMAL));
-  if (galLat < 0.52) {
-    let band = exp(-galLat * galLat * 24.0);
-    let dust = hskyVnoise2(vec2<f32>(atan2(dIn.z, dIn.x) * 3.5, dIn.y * 5.0));
-    col += vec3<f32>(0.012, 0.015, 0.024) * band * (0.55 + 0.9 * dust);
+  var col = hskyStarLayer(dIn, 130.0, 0.992, pixAng, 101u) * visFade1;
+  if (HSKY_STAR_MODE >= 2u) {
+    let nightFade2 = 1.0 - smoothstep(0.14, 0.22, skyCover);
+    if (nightFade2 > 0.0) {
+      let lo2 = skyLuma * 0.24;
+      let hi2 = max(skyLuma * 0.42, lo2 + 1e-5);
+      let visFade2 = smoothstep(lo2, hi2, starWeight) * nightFade2;
+      if (visFade2 > 0.0) {
+        col += hskyStarLayer(dIn, 270.0, 0.9955, pixAng, 313u) * (0.45 * visFade2);
+      }
+      let galFloor = max(0.001, skyLuma * 0.015);
+      let galFade = smoothstep(galFloor, galFloor * 2.0, starWeight * 0.035) * nightFade2;
+      if (galFade > 0.0) {
+        let galLat = abs(dot(dIn, HSKY_GAL_NORMAL));
+        if (galLat < 0.52) {
+          let band = exp(-galLat * galLat * 24.0);
+          let dust = hskyVnoise2(vec2<f32>(atan2(dIn.z, dIn.x) * 3.5, dIn.y * 5.0));
+          col += vec3<f32>(0.012, 0.015, 0.024) * band * (0.55 + 0.9 * dust) * galFade;
+        }
+      }
+    }
   }
   return col;
 }
@@ -137,12 +222,11 @@ fn hskyLimbDarkening(rNorm: f32) -> f32 {
 fn hskyArchOwnAir(
   cosView: f32,
   surfaceLit: f32,
-  tintRGB: vec3<f32>,
-  starCol: vec3<f32>,
   tau2: f32,
-  archBrightness: f32,
   shadedIn: vec3<f32>,
 ) -> vec3<f32> {
+  let tintRGB = sky.atmos.xyz;
+  let starCol = sky.starInfo.xyz;
   let archAirDepth = 1.0 - exp(-0.35 / max(cosView, 0.02));
   let archLimbCol = mix(tintRGB * vec3<f32>(0.45, 0.72, 1.0), vec3<f32>(0.55, 0.78, 1.0), 0.4);
   var col = shadedIn * (1.0 - 0.42 * archAirDepth) + archLimbCol * starCol * (archAirDepth * surfaceLit * 0.22);
@@ -150,43 +234,194 @@ fn hskyArchOwnAir(
     let farAtmos = skyFarAtmosphere(tau2, tintRGB, starCol, surfaceLit);
     col = col * farAtmos.transmittance + farAtmos.inScatter;
   }
-  return col * archBrightness;
+  return col * sky.hifi.x;
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let dir = normalize(in.ray);
-  let pixAng = max(max(length(dpdx(dir)), length(dpdy(dir))), 1e-5);
-
-  let useFrameLight = frame.light[0].y > 0.0;
-  let light0 = select(sky.fallback0, frame.light[0], useFrameLight);
-  let light1 = select(sky.fallback1, frame.light[1], useFrameLight);
-  let light2 = select(sky.fallback2, frame.light[2], useFrameLight);
-  let light3 = select(sky.fallback3, frame.light[3], useFrameLight);
-
-  let lightKind = sky.localMeta.z;
-  let starAlpha = sky.localMeta.w;
+fn hskyShadeWall(
+  wallPhi: f32,
+  wallHOverR: f32,
+  wallSideSign: f32,
+  isVacuum: bool,
+  tau2: f32,
+) -> vec3<f32> {
+  let airOverR = sky.shell.y;
+  let wallHNorm = clamp(wallHOverR / sky.shell.x, 0.0, 1.0);
+  let tintRGB = sky.atmos.xyz;
   let starCol = sky.starInfo.xyz;
-  let localSunDir = sky.localSun.xyz;
-  let localSunVisible = sky.localSun.w;
-  let localSkyLight = sky.localMeta.x;
-  let warmth = sky.localMeta.y;
+  let wallSNorm = fract(sky.cam.x + wallPhi * HSKY_INV_TWO_PI);
+  let wallLight = hskySampleSurfaceLight(wallSNorm, wallSideSign);
+  let surfaceLit = wallLight.sunVisible;
+  let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
+  let strata = 0.5 + 0.5 * hskyVnoise2(vec2<f32>(sTex, wallHNorm * 16.0));
+  let inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
+  let baseRock = mix(vec3<f32>(0.06, 0.065, 0.075), vec3<f32>(0.11, 0.115, 0.125), strata);
+  let vacuumWall = mix(vec3<f32>(0.025, 0.03, 0.045), vec3<f32>(0.05, 0.058, 0.078), strata);
+  let rock = mix(vacuumWall, baseRock, inAirFrac);
+  let wallNdotL = max(0.15, 0.35 + 0.65 * (-wallSideSign * wallLight.sunDirLocal.y + 0.35 * wallLight.sunDirLocal.z));
+  let wallDiffuse = starCol * (wallLight.sunVisible * wallNdotL * 0.32 + wallLight.skyLight * 0.12 * inAirFrac);
+  let ambient = tintRGB * vec3<f32>(0.014, 0.02, 0.034) * inAirFrac + vec3<f32>(0.004, 0.006, 0.01);
+  var shaded = rock * (wallDiffuse + ambient);
+  if (!isVacuum && tau2 > 0.0) {
+    let farAtmos = skyFarAtmosphere(tau2, tintRGB, starCol, surfaceLit);
+    shaded = shaded * farAtmos.transmittance + farAtmos.inScatter;
+  }
+  return shaded;
+}
 
-  let camSNorm = sky.cam.x;
+fn hskyShadeInnerArch(
+  dir: vec3<f32>,
+  pixAng: f32,
+  tRing: f32,
+  ringUNorm: f32,
+  isVacuum: bool,
+  tau2: f32,
+) -> vec3<f32> {
+  let qx = tRing * dir.x;
+  let qz = tRing * dir.z - sky.cam.z;
+  let phi = atan2(qx, -qz);
+  let sNorm = fract(sky.cam.x + phi * HSKY_INV_TWO_PI);
+  let uSample = clamp(ringUNorm, -1.0, 1.0);
+  let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
+  let duTex = tRing * pixAng * sky.band.y * 0.5 * sky.overview.y;
+  let dsTex = max(tRing * pixAng * HSKY_INV_TWO_PI, 1e-6) * sky.overview.x;
+  let lod = clamp(log2(max(max(dsTex, duTex), 1.0)), 0.0, sky.overview.z);
+  let ov = textureSampleLevel(overviewAlbedo, overviewSampler, uv, lod);
+  let albedo = ov.rgb;
+  let waterMask = ov.a;
+  let farArchMix = smoothstep(0.05, 0.25, tRing);
+
+  let cylN = normalize(vec3<f32>(-qx, 0.0, -qz));
+  let archViewCos = max(0.02, dot(cylN, -dir));
+
+  let hitLight = hskySampleSurfaceLight(sNorm, uSample);
+  let sL = hitLight.sunDirLocal;
+  let ndl = max(sL.z, 0.0);
+  let ambFloor = mix(0.18, 0.06, farArchMix);
+  let diffuseTerm = hitLight.sunVisible * (ambFloor + (1.0 - ambFloor) * ndl);
+  let sunScale = mix(1.15, 2.55, farArchMix);
+  let starCol = sky.starInfo.xyz;
+  let skyBounce = hitLight.skyLight * mix(0.16, 0.07, farArchMix) * mix(vec3<f32>(0.55, 0.72, 1.0), sky.atmos.xyz, 0.5);
+  let nightFill = vec3<f32>(0.008, 0.011, 0.018);
+
+  var spec: f32 = 0.0;
+  if (waterMask > 0.001 && hitLight.sunVisible > 0.001 && sL.z > 0.0) {
+    let sunCam = normalize(vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z));
+    let halfVec = normalize(sunCam - dir);
+    let ndv = max(dot(cylN, -dir), 0.0);
+    let ndh = max(dot(cylN, halfVec), 0.0);
+    let omv = 1.0 - ndv;
+    let omv2 = omv * omv;
+    let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
+    let h2 = ndh * ndh;
+    let h4 = h2 * h2;
+    let h8 = h4 * h4;
+    let h64 = h8 * h8 * h8 * h8 * h8 * h8 * h8 * h8;
+    spec = waterMask * hitLight.sunVisible * sL.z * (0.05 + 0.95 * fresnel) * (h64 * h8 * 1.8 + h8 * h2 * 0.14);
+  }
+
+  let surfaceCol = albedo * (starCol * diffuseTerm * sunScale + starCol * skyBounce + nightFill) + starCol * spec;
+  if (isVacuum) {
+    return surfaceCol * sky.hifi.x;
+  }
+  let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * ndl);
+  return hskyArchOwnAir(archViewCos, surfaceLit, tau2, surfaceCol);
+}
+
+fn hskyEvalStar(
+  dir: vec3<f32>,
+  tEnd: f32,
+  surfaceCov: f32,
+  hitWall: bool,
+  wallCov: f32,
+  hitRing: bool,
+  bandCov: f32,
+  pixAng: f32,
+  colIn: vec3<f32>,
+) -> HskyStarEval {
+  var col = colIn;
+  var glare = vec3<f32>(0.0);
+  let starCol = sky.starInfo.xyz;
+  let kind = hskyLightKind();
+
+  if (kind == 0u) {
+    let cosStar = clamp(dot(dir, sky.starAxis.xyz), -1.0, 1.0);
+    let ang = acos(cosStar);
+    let effAlpha = sky.starAux.x;
+    let eclipseAmt = sky.starAux.y;
+    let localSunVisible = sky.localSun.w;
+    let gCore = select(0.0, exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45, ang < effAlpha * 18.0);
+    if (ang < effAlpha * 1.4 && !(hitWall && wallCov > 0.5) && !(hitRing && bandCov > 0.5)) {
+      let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
+      if (discCov > 0.0) {
+        let ld = hskyLimbDarkening(clamp(ang / max(effAlpha, 1e-5), 0.0, 1.0));
+        col = mix(col, starCol * (38.0 * ld * localSunVisible), discCov);
+      }
+    }
+    let dayGlare = (gCore + 0.009 / (ang + 0.012)) * localSunVisible;
+    let corona = select(0.0, exp(-max(ang - effAlpha, 0.0) / (effAlpha * 4.0)), ang < effAlpha * 48.0);
+    glare = starCol * (dayGlare + corona * (0.12 + 0.88 * eclipseAmt) * 0.35);
+  } else if (kind == 1u) {
+    let sDir = sky.starAxis.xyz;
+    let cosStar = clamp(dot(dir, sDir), -1.0, 1.0);
+    let ang = acos(cosStar);
+    let starAlpha = sky.localMeta.w;
+    let glareBase = sky.starAux.z;
+    let lowWarm = sky.starAux.w;
+    let vis = select(1.0, 0.0, hitWall || (hitRing && bandCov > 0.5));
+    if (ang < starAlpha + pixAng * 0.9 && vis > 0.0) {
+      let discCov = (1.0 - smoothstep(starAlpha - pixAng * 0.9, starAlpha + pixAng * 0.9, ang)) * vis;
+      if (discCov > 0.0) {
+        let ld = hskyLimbDarkening(clamp(ang / max(starAlpha, 1e-5), 0.0, 1.0));
+        let lowSun = 1.0 - smoothstep(0.0, 0.28, max(sDir.z, 0.0));
+        let horizonTint = mix(starCol, vec3<f32>(1.0, 0.46, 0.18), lowSun * 0.72);
+        col = mix(col, mix(horizonTint, vec3<f32>(1.0), ld * 0.45) * (36.0 * ld), discCov);
+      }
+    }
+    let gCore = select(0.0, exp(-(ang * ang) / (starAlpha * starAlpha * 28.0)) * 1.8, ang < starAlpha * 18.0);
+    let gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
+    glare = mix(starCol, vec3<f32>(1.0, 0.58, 0.28), lowWarm * 0.55) * gAmt;
+  } else {
+    let useFrameLight = frame.light[0].y > 0.0;
+    let l1 = select(sky.fallback1, frame.light[1], useFrameLight);
+    let l2 = select(sky.fallback2, frame.light[2], useFrameLight);
+    let l3 = select(sky.fallback3, frame.light[3], useFrameLight);
+    let artRes = evalArtificialSourcePrecomputed(
+      dir, sky.cam.z, sky.band.w, sky.cam.x, tEnd, surfaceCov, pixAng, starCol,
+      sky.starAxis.xyz, sky.starAxis.w, sky.starAux.x, sky.starInfo.w,
+      sky.localMeta.y, sky.starAux.z, sky.starAux.w, l1, l2, l3, col,
+    );
+    col = artRes.col;
+    glare = artRes.glare;
+  }
+
+  return HskyStarEval(col, glare);
+}
+
+fn hskySampleNearAtmos(dir: vec3<f32>, tSlabNear: f32) -> vec4<f32> {
+  let sv = hifiSampleSkyView(skyViewTex, lutSampler, dir);
+  let fullDist = hifiLutSlabDist(sky.cam.y * frame.ring.x, dir.z, sky.hifi.y);
+  let actualDist = tSlabNear * frame.ring.x;
+  if (fullDist > 1.0 && actualDist < fullDist * 0.995) {
+    let frac = clamp(actualDist / fullDist, 0.0, 1.0);
+    let svT = pow(max(sv.a, 1e-4), frac);
+    let svL = sv.rgb * select(frac, (1.0 - svT) / (1.0 - sv.a), sv.a < 0.99);
+    return vec4<f32>(svL, svT);
+  }
+  return sv;
+}
+
+fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
   let eh = sky.cam.y;
   let rc = sky.cam.z;
   let cCyl = sky.cam.w;
   let halfWOverR = sky.band.x;
   let rOverHalfW = sky.band.y;
   let u0Norm = sky.band.z;
-  let u0OverR = sky.band.w;
   let wallOverR = sky.shell.x;
   let airOverR = sky.shell.y;
   let cAir = sky.shell.z;
   let verticalTau = sky.shell.w;
-  let tintRGB = sky.atmos.xyz;
-  let archBrightness = sky.hifi.x;
-  let isVacuum = sky.hifi.z > 0.5;
+  let isVacuum = select(sky.hifi.z > 0.5, false, HSKY_INSIDE_AIR);
 
   // --- 1. Analytic ray-cylinder intersection ---
   let a = dir.x * dir.x + dir.z * dir.z;
@@ -198,7 +433,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var bandCov: f32 = 0.0;
   var ringUNorm: f32 = 0.0;
 
-  if (cCyl > 0.0 && a > 1e-12) {
+  if (HSKY_INSIDE_AIR) {
+    if (a > 1e-12) {
+      let sq = sqrt(max(disc, 0.0));
+      let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / a, b >= 0.0);
+      let uN = u0Norm + t * dir.y * rOverHalfW;
+      let duFoot = max(t * pixAng * rOverHalfW, 1e-6);
+      let cov = clamp((min(1.0, uN + 0.5 * duFoot) - max(-1.0, uN - 0.5 * duFoot)) / duFoot, 0.0, 1.0);
+      if (cov > 0.0) {
+        tRing = t;
+        bandCov = cov;
+        ringUNorm = uN;
+      }
+    }
+  } else if (cCyl > 0.0 && a > 1e-12) {
     let sq = sqrt(max(disc, 0.0));
     let t = select(cCyl / max(sq - b, 1e-30), (b + sq) / a, b >= 0.0);
     let uN = u0Norm + t * dir.y * rOverHalfW;
@@ -255,7 +503,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var hitWall = false;
   var wallCov: f32 = 0.0;
   var wallHOverR: f32 = 0.0;
-  var wallHNorm: f32 = 0.0;
   var wallSideSign: f32 = 1.0;
   var wallPhi: f32 = 0.0;
   var tWallPlane: f32 = 1e20;
@@ -278,7 +525,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             hitWall = true;
             wallCov = cov;
             wallHOverR = wallH;
-            wallHNorm = clamp(wallH / wallOverR, 0.0, 1.0);
             wallSideSign = outSign;
             wallPhi = atan2(wqx, -wqz);
           }
@@ -294,17 +540,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var m1: f32 = 0.0;
   var m2: f32 = 0.0;
   var tSlabNear: f32 = 0.0;
-  if (airOverR > 0.0) {
+  if (HSKY_INSIDE_AIR || airOverR > 0.0) {
     let discAir = b * b - a * cAir;
-    if (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0) {
+    if (HSKY_INSIDE_AIR || (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0)) {
       if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
         tSlabNear = min(tEnd, tWallPlane);
         if (hitInnerOrWall) {
-          // The ray never leaves the air. The SkyView lookup (section 6) covers the first
-          // tNear of it; what lies past both that and the ray's highest point is far haze.
-          // At the ray that grazes the top of the air, tHigh equals tReenter below, so m2
-          // is continuous there. It used to step from 0, which drew a straight seam
-          // across the base of the arch on small rings.
           let tHigh = select(0.0, b / a, b > 0.0 && a > 1e-12);
           let tNear = hifiNearCoveredDist(eh * frame.ring.x, dir.z, sky.hifi.y) / frame.ring.x;
           m2 = max(0.0, tEnd - max(tHigh, tNear)) / airOverR;
@@ -334,176 +575,52 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let tau1 = max(m1, 0.0) * verticalTau;
   let tau2 = max(m2, 0.0) * verticalTau;
+  let hasNear = select(!isVacuum && tau1 > 0.0 && eh < airOverR && abs(u0Norm) <= 1.0, tSlabNear > 0.0, HSKY_INSIDE_AIR);
 
-  // --- 4. Shade arch / rim wall / outer hull ---
-  var surfaceCol = vec3<f32>(0.0);
-  var surfaceLit: f32 = 0.0;
-  var surfaceCov: f32 = 0.0;
-  var archViewCos: f32 = 1.0;
-
-  if (hitWall) {
-    let wallSNorm = fract(camSNorm + wallPhi * HSKY_INV_TWO_PI);
-    let wallLight = lightSampleAtVec4x4(light0, light1, light2, light3, wallSNorm, wallSideSign);
-    surfaceLit = wallLight.sunVisible;
-    let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
-    let strata = 0.5 + 0.5 * hskyVnoise2(vec2<f32>(sTex, wallHNorm * 16.0));
-    let inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
-    let baseRock = mix(vec3<f32>(0.06, 0.065, 0.075), vec3<f32>(0.11, 0.115, 0.125), strata);
-    let vacuumWall = mix(vec3<f32>(0.025, 0.03, 0.045), vec3<f32>(0.05, 0.058, 0.078), strata);
-    let rock = mix(vacuumWall, baseRock, inAirFrac);
-    let wallNdotL = max(0.15, 0.35 + 0.65 * (-wallSideSign * wallLight.sunDirLocal.y + 0.35 * wallLight.sunDirLocal.z));
-    let wallDiffuse = starCol * (wallLight.sunVisible * wallNdotL * 0.32 + wallLight.skyLight * 0.12 * inAirFrac);
-    let ambient = tintRGB * vec3<f32>(0.014, 0.02, 0.034) * inAirFrac + vec3<f32>(0.004, 0.006, 0.01);
-    surfaceCol = rock * (wallDiffuse + ambient);
-    surfaceCov = wallCov;
-  } else if (hitRing) {
-    let qx = tRing * dir.x;
-    let qz = tRing * dir.z - rc;
-    let phi = atan2(qx, -qz);
-    let sNorm = fract(camSNorm + phi * HSKY_INV_TWO_PI);
-    let uSample = clamp(ringUNorm, -1.0, 1.0);
-    let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
-
-    if (hitOuter) {
-      let outerN = normalize(vec3<f32>(qx, 0.0, qz));
-      let ndl = max(dot(outerN, localSunDir), 0.0);
-      surfaceCol = vec3<f32>(0.11, 0.12, 0.14) * (starCol * (0.04 + 0.55 * ndl) + vec3<f32>(0.008, 0.01, 0.015));
-      surfaceCov = bandCov;
-    } else {
-      let duTex = tRing * pixAng * rOverHalfW * 0.5 * sky.overview.y;
-      let dsTex = max(tRing * pixAng * HSKY_INV_TWO_PI, 1e-6) * sky.overview.x;
-      let lod = clamp(log2(max(max(dsTex, duTex), 1.0)), 0.0, sky.overview.z);
-      let ov = textureSampleLevel(overviewAlbedo, overviewSampler, uv, lod);
-      let albedo = ov.rgb;
-      let waterMask = ov.a;
-      let farArchMix = smoothstep(0.05, 0.25, tRing);
-
-      let cylN = normalize(vec3<f32>(-qx, 0.0, -qz));
-      archViewCos = max(0.02, dot(cylN, -dir));
-
-      let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, sNorm, uSample);
-      let sL = hitLight.sunDirLocal;
-      let ndl = max(sL.z, 0.0);
-      let ambFloor = mix(0.18, 0.06, farArchMix);
-      let diffuseTerm = hitLight.sunVisible * (ambFloor + (1.0 - ambFloor) * ndl);
-      let sunScale = mix(1.15, 2.55, farArchMix);
-      let skyBounce = hitLight.skyLight * mix(0.16, 0.07, farArchMix) * mix(vec3<f32>(0.55, 0.72, 1.0), tintRGB, 0.5);
-      let nightFill = vec3<f32>(0.008, 0.011, 0.018);
-
-      var spec: f32 = 0.0;
-      if (waterMask > 0.001 && hitLight.sunVisible > 0.001 && sL.z > 0.0) {
-        let sunCam = normalize(vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z));
-        let halfVec = normalize(sunCam - dir);
-        let ndv = max(dot(cylN, -dir), 0.0);
-        let ndh = max(dot(cylN, halfVec), 0.0);
-        let omv = 1.0 - ndv;
-        let omv2 = omv * omv;
-        let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
-        let h2 = ndh * ndh;
-        let h4 = h2 * h2;
-        let h8 = h4 * h4;
-        let h64 = h8 * h8 * h8 * h8 * h8 * h8 * h8 * h8;
-        spec = waterMask * hitLight.sunVisible * sL.z * (0.05 + 0.95 * fresnel) * (h64 * h8 * 1.8 + h8 * h2 * 0.14);
-      }
-
-      surfaceCol = albedo * (starCol * diffuseTerm * sunScale + starCol * skyBounce + nightFill) + starCol * spec;
-      surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(sL.z, 0.0));
-      surfaceCov = bandCov;
-    }
+  var sv = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  if (hasNear) {
+    sv = hskySampleNearAtmos(dir, tSlabNear);
   }
 
-  var spaceCol = vec3<f32>(0.0);
+  let surfaceCov = select(select(0.0, bandCov, hitRing), wallCov, hitWall);
+  let starFade = select(
+    1.0,
+    1.0 - clamp(sky.localMeta.x * 1.25 * (1.0 - sv.a * 0.5), 0.0, 0.96),
+    hasNear && surfaceCov <= 0.01,
+  );
+  var col = vec3<f32>(0.0);
   if (surfaceCov < 0.999) {
-    spaceCol = hskyStarfield(dir, sky.rotInv.x, sky.rotInv.y, pixAng);
+    let skyLuma = select(0.0, dot(sv.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), hasNear);
+    col = hskyStarfieldVisible(dir, pixAng, starFade * sv.a, skyLuma);
   }
-
-  var col = spaceCol;
   if (surfaceCov > 0.0) {
-    var shaded = surfaceCol;
+    var shaded: vec3<f32>;
     if (hitWall) {
-      if (!isVacuum && tau2 > 0.0) {
-        let farAtmos = skyFarAtmosphere(tau2, tintRGB, starCol, surfaceLit);
-        shaded = shaded * farAtmos.transmittance + farAtmos.inScatter;
-      }
-    } else if (!hitOuter) {
-      if (!isVacuum) {
-        shaded = hskyArchOwnAir(archViewCos, surfaceLit, tintRGB, starCol, tau2, archBrightness, shaded);
-      } else {
-        shaded *= archBrightness;
-      }
+      shaded = hskyShadeWall(wallPhi, wallHOverR, wallSideSign, isVacuum, tau2);
+    } else if (hitOuter) {
+      let qx = tRing * dir.x;
+      let qz = tRing * dir.z - rc;
+      let outerN = normalize(vec3<f32>(qx, 0.0, qz));
+      let ndl = max(dot(outerN, sky.localSun.xyz), 0.0);
+      shaded = vec3<f32>(0.11, 0.12, 0.14) * (sky.starInfo.xyz * (0.04 + 0.55 * ndl) + vec3<f32>(0.008, 0.01, 0.015));
+    } else {
+      shaded = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2);
     }
-    col = mix(spaceCol, shaded, surfaceCov);
+    col = mix(col, shaded, surfaceCov);
   }
 
-  // --- 5. Star disc / shadow plates / orbital / artificial ---
-  var sunCos: f32 = 0.0;
-  var glare = vec3<f32>(0.0);
-
-  if (lightKind < 0.5) {
-    let starAxisDir = sky.starAxis.xyz;
-    let cosStar = clamp(dot(dir, starAxisDir), -1.0, 1.0);
-    sunCos = cosStar;
-    let ang = acos(cosStar);
-    let effAlpha = sky.starAux.x;
-    let eclipseAmt = sky.starAux.y;
-    let gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45;
-    if (ang < effAlpha * 1.4 && !(hitWall && wallCov > 0.5) && !(hitRing && bandCov > 0.5)) {
-      let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
-      if (discCov > 0.0) {
-        let ld = hskyLimbDarkening(clamp(ang / max(effAlpha, 1e-5), 0.0, 1.0));
-        col = mix(col, starCol * (38.0 * ld * localSunVisible), discCov);
-      }
-    }
-    let dayGlare = (gCore + 0.009 / (ang + 0.012)) * localSunVisible;
-    glare = starCol * (dayGlare + exp(-max(ang - effAlpha, 0.0) / (effAlpha * 4.0)) * (0.12 + 0.88 * eclipseAmt) * 0.35);
-  } else if (lightKind < 1.5) {
-    let sDir = sky.starAxis.xyz;
-    let cosStar = clamp(dot(dir, sDir), -1.0, 1.0);
-    sunCos = cosStar;
-    let ang = acos(cosStar);
-    let glareBase = sky.starAux.z;
-    let lowWarm = sky.starAux.w;
-    let vis = select(1.0, 0.0, hitWall || (hitRing && bandCov > 0.5));
-    if (ang < starAlpha + pixAng * 0.9 && vis > 0.0) {
-      let discCov = (1.0 - smoothstep(starAlpha - pixAng * 0.9, starAlpha + pixAng * 0.9, ang)) * vis;
-      if (discCov > 0.0) {
-        let ld = hskyLimbDarkening(clamp(ang / max(starAlpha, 1e-5), 0.0, 1.0));
-        let lowSun = 1.0 - smoothstep(0.0, 0.28, max(sDir.z, 0.0));
-        let horizonTint = mix(starCol, vec3<f32>(1.0, 0.46, 0.18), lowSun * 0.72);
-        col = mix(col, mix(horizonTint, vec3<f32>(1.0), ld * 0.45) * (36.0 * ld), discCov);
-      }
-    }
-    let gCore = exp(-(ang * ang) / (starAlpha * starAlpha * 28.0)) * 1.8;
-    let gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
-    glare = mix(starCol, vec3<f32>(1.0, 0.58, 0.28), lowWarm * 0.55) * gAmt;
+  let starRes = hskyEvalStar(dir, tEnd, surfaceCov, hitWall, wallCov, hitRing, bandCov, pixAng, col);
+  if (hasNear) {
+    col = starRes.col * starFade * sv.a + sv.rgb + starRes.glare * (0.25 + 0.75 * sv.a);
   } else {
-    let artRes = evalArtificialSourcePrecomputed(
-      dir, rc, u0OverR, camSNorm, tEnd, surfaceCov, pixAng, starCol,
-      sky.starAxis.xyz, sky.starAxis.w, sky.starAux.x, sky.starInfo.w,
-      warmth, sky.starAux.z, sky.starAux.w, light1, light2, light3, col,
-    );
-    col = artRes.col;
-    glare = artRes.glare;
-    sunCos = artRes.sunCos;
+    col = starRes.col + starRes.glare;
   }
-
-  // --- 6. Near flat-slab atmosphere from Hillaire multi-scattering SkyViewLUT ---
-  if (!isVacuum && tau1 > 0.0 && eh < airOverR && abs(u0Norm) <= 1.0) {
-    let sv = hifiSampleSkyView(skyViewTex, lutSampler, dir);
-    let fullDist = hifiLutSlabDist(eh * frame.ring.x, dir.z, sky.hifi.y);
-    let actualDist = tSlabNear * frame.ring.x;
-    var svT = sv.a;
-    var svL = sv.rgb;
-    if (fullDist > 1.0 && actualDist < fullDist * 0.995) {
-      let frac = clamp(actualDist / fullDist, 0.0, 1.0);
-      svT = pow(max(sv.a, 1e-4), frac);
-      svL = sv.rgb * select(frac, (1.0 - svT) / (1.0 - sv.a), sv.a < 0.99);
-    }
-    let starFade = select(1.0, 1.0 - clamp(localSkyLight * 1.25 * (1.0 - svT * 0.5), 0.0, 0.96), surfaceCov <= 0.01);
-    col = col * starFade * svT + svL + glare * (0.25 + 0.75 * svT);
-  } else {
-    col += glare;
-  }
-
   return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  let dir = normalize(in.ray);
+  let pixAng = max(max(length(dpdx(dir)), length(dpdy(dir))), 1e-5);
+  return hskyFsGeneral(dir, pixAng);
 }

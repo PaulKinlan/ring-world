@@ -25,7 +25,7 @@ import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
-import { HifiSkyPass } from './hifi-sky-pass.ts';
+import { computeHifiSkyStarCover, HifiSkyPass, selectHifiSkyStarMode } from './hifi-sky-pass.ts';
 import { createAtmosphereHifiPass, flag as hifiFlag } from './pass.ts';
 
 const W = 128;
@@ -531,4 +531,196 @@ describe('AtmosphereHifi (WebGPU)', () => {
     const img = (await captureFrame(renderer)).rgba;
     await verifyOrWriteGolden(GOLDEN_PATH, img);
   }, 45_000);
+
+  it('skips the apply render pass on vacuum rings and covers all specialized sky star modes', async () => {
+    if (!(await hasWebGpu())) return;
+    const orbital = skyPresetById('orbital').spec;
+    const vacuum: RingSpec = {
+      ...orbital,
+      atmosphere: { ...orbital.atmosphere, density: 0, haze: 0 },
+    };
+    const prepare = createAtmosphereHifiPass();
+    const hifiSky = new HifiSkyPass(prepare);
+    const apply = new AtmosphereHifiApplyPass(prepare);
+    const { renderer, view, errors } = await makeRenderer(
+      [prepare, hifiSky, apply],
+      orbital,
+      'high',
+    );
+    const device = renderer.device;
+    expect(device).toBeTruthy();
+    if (!device) return;
+
+    // Exercise specialized inside-air pipelines across noon (starMode 0), dusk (1), and night (2).
+    for (const tf of [0.5, 0.255, 0.0]) {
+      view.set(
+        {
+          ts0: 0,
+          s: 0,
+          u: 0,
+          h: 600,
+          yaw: 0.1,
+          pitch: 0.04,
+          fovRad: (68 * Math.PI) / 180,
+          timeS: timeForDayFraction(orbital, 0, tf),
+        },
+        true,
+      );
+      await captureFrame(renderer);
+    }
+    expect(prepare.resources?.isVacuum).toBe(false);
+
+    // Count `beginRenderPass` calls with label `atmo-hifi apply` on vacuum vs breathable rings.
+    let applyPasses = 0;
+    const origCreateEncoder = device.createCommandEncoder.bind(device);
+    device.createCommandEncoder = (desc?: GPUCommandEncoderDescriptor) => {
+      const enc = origCreateEncoder(desc);
+      const origBegin = enc.beginRenderPass.bind(enc);
+      enc.beginRenderPass = (rpDesc: GPURenderPassDescriptor) => {
+        if (rpDesc.label === 'atmo-hifi apply') applyPasses++;
+        return origBegin(rpDesc);
+      };
+      return enc;
+    };
+    try {
+      renderer.setRing(vacuum);
+      await captureFrame(renderer);
+      expect(prepare.resources?.isVacuum).toBe(true);
+      expect(applyPasses).toBe(0);
+
+      renderer.setRing(orbital);
+      await captureFrame(renderer);
+      expect(prepare.resources?.isVacuum).toBe(false);
+      expect(applyPasses).toBeGreaterThanOrEqual(1);
+    } finally {
+      device.createCommandEncoder = origCreateEncoder;
+    }
+    expect(errors).toEqual([]);
+  }, 30_000);
+
+  it('retains full stars in thin/high air and transitions continuously across star-mode and air boundaries', async () => {
+    if (!(await hasWebGpu())) return;
+    const orbital = skyPresetById('orbital').spec;
+    const airM = ringAirThicknessM(orbital);
+    const thin: RingSpec = {
+      ...orbital,
+      atmosphere: { ...orbital.atmosphere, density: 0.1 },
+    };
+
+    // Conservative CPU gate stays in mode 2 (starCover === 0) for thin air, dim stars, high air, and rim edges.
+    expect(
+      selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 0.1, 0.016, 1, 600, airM, 0)),
+    ).toBe(2);
+    expect(
+      selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, 0.16, 0.2, 600, airM, 0)),
+    ).toBe(2);
+    expect(
+      selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, 0.16, 1, airM * 0.5, airM, 0)),
+    ).toBe(2);
+    expect(selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, 0.16, 1, 600, airM, 1))).toBe(
+      2,
+    );
+    expect(selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, 0.16, 1, 600, airM, 0))).toBe(
+      0,
+    );
+
+    const prepare = createAtmosphereHifiPass();
+    const hifiSky = new HifiSkyPass(prepare);
+    const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], orbital, 'high');
+    const vTau = 0.16;
+    const findHeightForStarCover = (target: number): number => {
+      let lo = 0;
+      let hi = airM;
+      for (let i = 0; i < 40; i++) {
+        const mid = 0.5 * (lo + hi);
+        if (computeHifiSkyStarCover(true, 1, 1, vTau, 1, mid, airM, 0) > target) lo = mid;
+        else hi = mid;
+      }
+      return 0.5 * (lo + hi);
+    };
+    const renderZenith = async (ring: RingSpec, h: number, timeFrac: number) => {
+      renderer.setRing(ring);
+      view.set(
+        {
+          ts0: 0,
+          s: 0,
+          u: 0,
+          h,
+          yaw: 0.4,
+          pitch: 1.25,
+          fovRad: (68 * Math.PI) / 180,
+          timeS: timeForDayFraction(ring, 0, timeFrac),
+        },
+        true,
+      );
+      return (await captureFrame(renderer)).rgba;
+    };
+
+    // Crossing starMode 2 -> 1 (starCover 0.22) and 1 -> 0 (starCover 0.85) at fixed timeFrac
+    // (bit-identical inertial star rotation) produces zero pixel change across the entire frame.
+    const hMode2 = findHeightForStarCover(0.2199);
+    const hMode1Lo = findHeightForStarCover(0.2201);
+    expect(
+      selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, vTau, 1, hMode2, airM, 0)),
+    ).toBe(2);
+    expect(
+      selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, vTau, 1, hMode1Lo, airM, 0)),
+    ).toBe(1);
+    expect(
+      diffFraction(
+        await renderZenith(orbital, hMode2, 0.5),
+        await renderZenith(orbital, hMode1Lo, 0.5),
+        1,
+      ),
+    ).toBe(0);
+
+    const hMode1Hi = findHeightForStarCover(0.8499);
+    const hMode0 = findHeightForStarCover(0.8501);
+    expect(
+      selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, vTau, 1, hMode1Hi, airM, 0)),
+    ).toBe(1);
+    expect(
+      selectHifiSkyStarMode(computeHifiSkyStarCover(true, 1, 1, vTau, 1, hMode0, airM, 0)),
+    ).toBe(0);
+    expect(
+      diffFraction(
+        await renderZenith(orbital, hMode1Hi, 0.5),
+        await renderZenith(orbital, hMode0, 0.5),
+        1,
+      ),
+    ).toBe(0);
+
+    // Crossing the upper-atmosphere fade knee (altCover reaching 0 at ~8,818 m for airM = 30 km)
+    // at noon and the insideAir shell boundary (airM) at night both stay continuous (±10 m avoids
+    // changing the physical Rayleigh column depth across the frame).
+    const hAltKnee = Math.max(1000, airM * 0.28) * -Math.log(0.35);
+    expect(computeHifiSkyStarCover(true, 1, 1, vTau, 1, hAltKnee - 10, airM, 0)).toBeGreaterThan(0);
+    expect(computeHifiSkyStarCover(true, 1, 1, vTau, 1, hAltKnee + 10, airM, 0)).toBe(0);
+    expect(
+      diffFraction(
+        await renderZenith(orbital, hAltKnee - 10, 0.5),
+        await renderZenith(orbital, hAltKnee + 10, 0.5),
+        1,
+      ),
+    ).toBe(0);
+    expect(
+      diffFraction(
+        await renderZenith(orbital, airM - 10, 0.0),
+        await renderZenith(orbital, airM + 10, 0.0),
+        1,
+      ),
+    ).toBe(0);
+
+    // Thin daytime atmosphere retains distinct star pixels above the dark zenith background.
+    const thinDay = await renderZenith(thin, 600, 0.5);
+    let minL = 255;
+    let maxL = 0;
+    for (let i = 0; i < thinDay.length; i += 4) {
+      const y = luma([thinDay[i] ?? 0, thinDay[i + 1] ?? 0, thinDay[i + 2] ?? 0]);
+      if (y < minL) minL = y;
+      if (y > maxL) maxL = y;
+    }
+    expect(maxL - minL).toBeGreaterThan(20);
+    expect(errors).toEqual([]);
+  }, 30_000);
 });

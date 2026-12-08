@@ -116,7 +116,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     const pipeline = this.#pipeline;
     const layout = this.#layout;
     const res = this.#prepare.resources;
-    if (!device || !pipeline || !layout || !res) return;
+    if (!device || !pipeline || !layout || !res || res.isVacuum) return;
 
     if (
       !this.#bindGroup ||
