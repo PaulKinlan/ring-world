@@ -744,8 +744,9 @@ export class PlantResidency {
       const hit = this.#tilePool.touchByString(sel.keyStr, ringKey, frame);
       if (hit) continue;
       if (!sel.inView) continue;
-      // Add subtle bias (+100) beyond the terrain's urgent near-tile range so plants never starve ground tiles.
-      const prio = sel.minDistM + 100;
+      // Yield to near/mid terrain refinement on the shared JobPool so ground directly under trees
+      // finishes tessellating before distant level-2 plant tiles stream in.
+      const prio = sel.minDistM + 2000;
       wantedPriority.set(sel.keyStr, prio);
     }
 

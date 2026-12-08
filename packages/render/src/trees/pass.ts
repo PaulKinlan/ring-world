@@ -273,7 +273,7 @@ export class TreePass implements RenderPass {
 
   readonly #variantSlotLookup = (species: number, variant: number): number => {
     const sp = this.#species[species];
-    if (sp && sp.kind !== 'tree') return -1;
+    if (sp?.kind !== 'tree') return -1;
     const meshes = this.#meshes;
     if (!meshes) return -1;
     const prevCount = meshes.atlas.slotCount;
