@@ -6,7 +6,8 @@ import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
 import type { DebugHopKind } from '@arcward/ui';
-import { createExploreBinding } from '../integration/explore-api.ts';
+import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
+import { createExploreBinding, totalRingSectors } from '../integration/explore-api.ts';
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
 import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
@@ -100,6 +101,7 @@ const flag: FeatureFlag = {
   apply(app) {
     const spec = app.spec;
     if (!spec) return undefined;
+    const curSpec = () => app.spec ?? spec;
     const arrival = pendingArrival ?? detectArrival(globalThis.location?.pathname ?? '');
     pendingArrival = undefined;
     let stopped = false;
@@ -126,6 +128,8 @@ const flag: FeatureFlag = {
         }));
 
         const ui = uiPkg.mountUi(root, {
+          // Live 1-9 / Keep view ring preset hot-swap, when ?flags=instant-class-switch (#179).
+          ...instantClassSwitchUiApi(app),
           // Touch controls and drag-look reticle, when ?flags=input-touch-and-drag-look (#381).
           ...touchUiApi(app),
           // Phone layout (one Menu button, thumb zones clear) with ?flags=ui-mobile-layout (#382).
@@ -162,7 +166,7 @@ const flag: FeatureFlag = {
           },
           setTimeOfDay(fraction) {
             if (!Number.isFinite(fraction)) return;
-            const timeS = timeForDayFraction(spec, absS(lastPos), fraction);
+            const timeS = timeForDayFraction(curSpec(), absS(lastPos), fraction);
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
           },
           setMode(mode) {
@@ -256,6 +260,7 @@ const flag: FeatureFlag = {
           ) {
             return;
           }
+          const activeSpec = curSpec();
           const nowMs = performance.now();
           let speedMps: number | undefined;
           if (nowMs < suppressSpeedUntilMs) {
@@ -264,7 +269,7 @@ const flag: FeatureFlag = {
             if (lastViewMs >= 0 && nowMs > lastViewMs) {
               const dtS = (nowMs - lastViewMs) / 1_000;
               if (dtS <= 5) {
-                const ds = deltaPosS(lastViewPos, m.pos, spec.circumferenceM);
+                const ds = deltaPosS(lastViewPos, m.pos, activeSpec.circumferenceM);
                 const du = m.pos.u - lastViewPos.u;
                 const dh = m.pos.h - lastViewPos.h;
                 const speed = Math.hypot(ds, du, dh) / dtS;
@@ -275,13 +280,40 @@ const flag: FeatureFlag = {
           }
           lastViewPos = m.pos;
           lastPos = m.pos;
-          const address = addressFromView(spec, app.address, m);
+          const address = addressFromView(activeSpec, app.address, m);
           ui.update({
             address,
-            dayFraction: dayFractionAt(spec, absS(m.pos), m.timeS),
+            dayFraction: dayFractionAt(activeSpec, absS(m.pos), m.timeS),
             mode: m.mode,
             altitudeM: m.pos.h,
             ...(speedMps !== undefined ? { speedMps } : {}),
+          });
+        });
+        const offRing = app.onRingChange?.((u) => {
+          if (stopped) return;
+          lastViewMs = -1;
+          suppressSpeedUntilMs = performance.now() + 250;
+          const nextPos = u.altM !== undefined ? { ...u.spawn, h: u.altM } : u.spawn;
+          lastViewPos = nextPos;
+          lastPos = nextPos;
+          ui.update({
+            ring: {
+              name: u.address.ring,
+              ringClass: u.spec.ringClass,
+              radiusM: u.spec.radiusM,
+              widthM: u.spec.widthM,
+              dayLengthS: dayLengthS(u.spec),
+              gravityG: u.spec.gravityG,
+              spectacles: ringSpectacles(u.spec),
+              ...(explore.enabled
+                ? {
+                    circumferenceM: u.spec.circumferenceM,
+                    totalSectors: totalRingSectors(u.spec),
+                  }
+                : {}),
+            },
+            address: u.address,
+            dayFraction: dayFractionAt(u.spec, absS(u.spawn), u.timeS),
           });
         });
         const offSurvey = app.sim?.on('survey', (m) => {
@@ -301,6 +333,7 @@ const flag: FeatureFlag = {
         teardown = () => {
           offRepairs?.();
           offSurvey?.();
+          offRing?.();
           offView?.();
           app.hub.removeSink(ui.sink);
           ui.destroy();

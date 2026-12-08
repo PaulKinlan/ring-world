@@ -1,5 +1,7 @@
+import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { genWorkerCount, startApp, type WorkerFactory } from './app.ts';
+import { type AppRingUpdate, genWorkerCount, startApp, type WorkerFactory } from './app.ts';
+import { buildRing, tAt, timeForT } from './world.ts';
 
 class FakeWorker {
   readonly kind: string;
@@ -271,5 +273,137 @@ describe('startApp lifecycle and guards (#693)', () => {
     expect(renderW.terminated).toBe(true);
     expect(renderW.listenerCount('error')).toBe(0);
     expect(renderW.listenerCount('message')).toBe(0);
+  });
+
+  it('updateRing swaps app.spec, updates replaceState preserving params, broadcasts setRing/setTime, and keeps sim.view synced (#179)', () => {
+    cleanupDom = installNodeDomStubs();
+    // Simulate blocked cookies so `?telemetry=off` stays in the query string across replaceState.
+    Object.defineProperty(globalThis.document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => {},
+    });
+    const created: FakeWorker[] = [];
+    const workers: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      created.push(w);
+      return w as unknown as Worker;
+    };
+    const urls: string[] = [];
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: {
+        pathname: '/r/amber-hollow',
+        search: '?class=great&flags=hud&q=low&telemetry=off&tour=1',
+        hash: '',
+      },
+      history: {
+        state: null,
+        replaceState: (_s, _t, u) => {
+          urls.push(String(u));
+        },
+      },
+      workers,
+      hasWebGPU: true,
+      sharedMemory: false,
+      telemetry: false,
+      dev: false,
+      reload: null,
+      genWorkers: 1,
+      urlSyncMs: 0,
+    });
+    const renderW = created.find((w) => w.kind === 'render') as FakeWorker;
+    const simW = created.find((w) => w.kind === 'sim') as FakeWorker;
+    const eventSpy = vi.spyOn(obs, 'event');
+    const seenUpdates: AppRingUpdate[] = [];
+    const offRing = app.onRingChange?.((u) => seenUpdates.push(u));
+
+    // Advance sim view to fly mode at dayFraction 0.45.
+    const greatSpec = app.spec;
+    if (!greatSpec) throw new Error('expected greatSpec');
+    const greatPos = { ts0: 100, s: 12, u: 50, h: 320 };
+    const greatTimeS = timeForT(greatSpec, greatPos, 0.45);
+    simW.dispatch('message', {
+      data: {
+        v: 1,
+        type: 'view',
+        pos: greatPos,
+        look: [0.5, 0.7],
+        timeS: greatTimeS,
+        mode: 'fly',
+      },
+    });
+    expect(app.readCurrentView?.()?.mode).toBe('fly');
+
+    const { spec: bishopSpec, corrected } = buildRing('amber-hollow', { ringClass: 'bishop' });
+    const bishopSpawn = { ts0: 2, s: 8, u: 50, h: 0 };
+    const bishopTimeS = timeForT(bishopSpec, bishopSpawn, 0.45);
+    app.updateRing?.({
+      spec: bishopSpec,
+      address: {
+        ring: 'amber-hollow',
+        overrides: corrected,
+        flags: ['hud'],
+        t: 0.45,
+        look: [28.65, 40.1],
+      },
+      spawn: bishopSpawn,
+      look: [0.5, 0.7],
+      timeS: bishopTimeS,
+      altM: 295,
+      mode: 'fly',
+      fromClass: 'great',
+      toClass: 'bishop',
+      keepView: true,
+    });
+
+    expect(app.spec).toBe(bishopSpec);
+    expect(app.address.overrides.ringClass).toBe('bishop');
+    expect(seenUpdates).toHaveLength(1);
+    const lastUrl = urls.at(-1) ?? '';
+    expect(lastUrl).toContain('class=bishop');
+    expect(lastUrl).toContain('flags=hud');
+    expect(lastUrl).toContain('telemetry=off');
+    expect(lastUrl).toContain('q=low');
+    expect(lastUrl).toContain('tour=1');
+
+    const lastRenderMsg = renderW.sent.at(-1) as { type: string; spec: typeof bishopSpec };
+    expect(lastRenderMsg.type).toBe('setRing');
+    expect(lastRenderMsg.spec.ringClass).toBe('bishop');
+    const simTail = simW.sent.slice(-2) as [
+      { type: string; spec: typeof bishopSpec; altM?: number },
+      { type: string; timeS: number },
+    ];
+    expect(simTail[0].type).toBe('setRing');
+    expect(simTail[0].spec.ringClass).toBe('bishop');
+    expect(simTail[0].altM).toBe(295);
+    expect(simTail[1].type).toBe('setTime');
+    expect(simTail[1].timeS).toBe(bishopTimeS);
+
+    expect(eventSpy).toHaveBeenCalledWith('ring.hot_swap', {
+      from: 'great',
+      to: 'bishop',
+      keepView: true,
+      mode: 'fly',
+    });
+
+    // Subsequent sim view evaluates addressFromView against the swapped bishopSpec.
+    const bishopViewPos = { ts0: 2, s: 12, u: 50, h: 295 };
+    simW.dispatch('message', {
+      data: {
+        v: 1,
+        type: 'view',
+        pos: bishopViewPos,
+        look: [0.5, 0.7],
+        timeS: bishopTimeS,
+        mode: 'fly',
+      },
+    });
+    expect(app.address.t).toBeCloseTo(tAt(bishopSpec, bishopViewPos, bishopTimeS), 4);
+    expect(app.address.overrides.ringClass).toBe('bishop');
+
+    offRing?.();
+    app.stop();
   });
 });

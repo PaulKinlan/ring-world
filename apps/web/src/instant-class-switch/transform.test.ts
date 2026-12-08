@@ -1,0 +1,236 @@
+import { formatAddress } from '@arcward/address';
+import { absS, floorMod, type RingClass } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { buildRing, tAt, timeForT } from '../world.ts';
+import { buildHotSwapAddress, computeHotSwapTransform, formatHotSwapUrl } from './transform.ts';
+
+const ALL_CLASSES: readonly RingClass[] = ['great', 'orbital', 'tuned', 'small', 'bishop'];
+
+describe('instant-class-switch transform (#179)', () => {
+  it('clamps cross-ring coordinate u within +-0.48 * newSpec.widthM across all 5 ring classes', () => {
+    const { spec: great } = buildRing('amber-hollow', { ringClass: 'great' });
+    const { spec: bishop } = buildRing('amber-hollow', { ringClass: 'bishop' });
+    // Near the rim of `great` (vastly wider than `bishop`).
+    const edgePos = { ts0: 1000, s: 12, u: great.widthM * 0.45, h: 120 };
+    const negEdgePos = { ts0: 1000, s: 12, u: -great.widthM * 0.45, h: 120 };
+
+    const toBishop = computeHotSwapTransform({
+      oldSpec: great,
+      newSpec: bishop,
+      pos: edgePos,
+      look: [0.4, 0.7],
+      lastTimeS: 5000,
+      mode: 'walk',
+      oldGroundH: 20,
+      newGroundH: 35,
+    });
+    expect(toBishop.spawn.u).toBeCloseTo(bishop.widthM * 0.48, 6);
+
+    const negToBishop = computeHotSwapTransform({
+      oldSpec: great,
+      newSpec: bishop,
+      pos: negEdgePos,
+      look: [0.4, 0.7],
+      lastTimeS: 5000,
+      mode: 'walk',
+      oldGroundH: 20,
+      newGroundH: 35,
+    });
+    expect(negToBishop.spawn.u).toBeCloseTo(-bishop.widthM * 0.48, 6);
+
+    for (const fromCls of ALL_CLASSES) {
+      const { spec: fromSpec } = buildRing('amber-hollow', { ringClass: fromCls });
+      for (const toCls of ALL_CLASSES) {
+        const { spec: toSpec } = buildRing('amber-hollow', { ringClass: toCls });
+        const res = computeHotSwapTransform({
+          oldSpec: fromSpec,
+          newSpec: toSpec,
+          pos: { ts0: 5, s: 20, u: fromSpec.widthM * 0.49, h: 50 },
+          look: [1.1, 0.5],
+          lastTimeS: 1000,
+          mode: 'walk',
+          oldGroundH: 10,
+          newGroundH: 10,
+        });
+        expect(Math.abs(res.spawn.u)).toBeLessThanOrEqual(toSpec.widthM * 0.48 + 1e-6);
+        expect(res.spawn.ts0).toBeGreaterThanOrEqual(0);
+        expect(res.spawn.s).toBeGreaterThanOrEqual(0);
+        expect(res.spawn.s).toBeLessThan(64);
+      }
+    }
+  });
+
+  it('preserves fractional ring arc along circumference across size changes', () => {
+    const { spec: great } = buildRing('brightwater', { ringClass: 'great' });
+    const { spec: small } = buildRing('brightwater', { ringClass: 'small' });
+    const frac = 0.375;
+    const rawS = frac * great.circumferenceM;
+    const ts0 = Math.floor(rawS / 64);
+    const s = rawS - ts0 * 64;
+
+    const res = computeHotSwapTransform({
+      oldSpec: great,
+      newSpec: small,
+      pos: { ts0, s, u: 42, h: 100 },
+      look: [0.25, 0.6],
+      lastTimeS: 1200,
+      mode: 'walk',
+      oldGroundH: 10,
+      newGroundH: 25,
+    });
+
+    const gotFrac = floorMod(absS(res.spawn), small.circumferenceM) / small.circumferenceM;
+    expect(gotFrac).toBeCloseTo(frac, 4);
+  });
+
+  it('preserves (h - oldGroundH) in fly mode and omits altM in walk mode while keeping exact [yaw, pitch]', () => {
+    const { spec: oldSpec } = buildRing('brightwater', { ringClass: 'great' });
+    const { spec: newSpec } = buildRing('brightwater', { ringClass: 'bishop' });
+    const look: [number, number] = [1.85, 0.72];
+
+    const fly = computeHotSwapTransform({
+      oldSpec,
+      newSpec,
+      pos: { ts0: 20, s: 15, u: 10, h: 420 },
+      look,
+      lastTimeS: 2000,
+      mode: 'fly',
+      oldGroundH: 85,
+      newGroundH: 140,
+    });
+    expect(fly.altM).toBe(140 + (420 - 85));
+    expect(fly.look).toEqual(look);
+
+    // Negative clearance clamps to 0 above newGroundH.
+    const lowFly = computeHotSwapTransform({
+      oldSpec,
+      newSpec,
+      pos: { ts0: 20, s: 15, u: 10, h: 50 },
+      look,
+      lastTimeS: 2000,
+      mode: 'fly',
+      oldGroundH: 85,
+      newGroundH: 140,
+    });
+    expect(lowFly.altM).toBe(140);
+
+    const walk = computeHotSwapTransform({
+      oldSpec,
+      newSpec,
+      pos: { ts0: 20, s: 15, u: 10, h: 86.7 },
+      look,
+      lastTimeS: 2000,
+      mode: 'walk',
+      oldGroundH: 85,
+      newGroundH: 140,
+    });
+    expect('altM' in walk).toBe(false);
+    expect(walk.altM).toBeUndefined();
+    expect(walk.look).toEqual(look);
+  });
+
+  it('preserves dayFraction across presets with different day lengths', () => {
+    const { spec: great } = buildRing('brightwater', { ringClass: 'great' });
+    const { spec: bishop } = buildRing('brightwater', { ringClass: 'bishop' });
+    const { spec: orbital } = buildRing('brightwater', { ringClass: 'orbital' });
+
+    const startPos = { ts0: 400, s: 32, u: 0, h: 50 };
+    const startT = 0.73;
+    const startTimeS = timeForT(great, startPos, startT);
+
+    const toBishop = computeHotSwapTransform({
+      oldSpec: great,
+      newSpec: bishop,
+      pos: startPos,
+      look: [0, 0.7],
+      lastTimeS: startTimeS,
+      mode: 'fly',
+      oldGroundH: 0,
+      newGroundH: 0,
+    });
+    expect(toBishop.dayFraction).toBeCloseTo(startT, 6);
+    expect(tAt(bishop, toBishop.spawn, toBishop.timeS)).toBeCloseTo(startT, 6);
+
+    const toOrbital = computeHotSwapTransform({
+      oldSpec: bishop,
+      newSpec: orbital,
+      pos: toBishop.spawn,
+      look: toBishop.look,
+      lastTimeS: toBishop.timeS,
+      mode: 'fly',
+      oldGroundH: 0,
+      newGroundH: 0,
+    });
+    expect(toOrbital.dayFraction).toBeCloseTo(startT, 6);
+    expect(tAt(orbital, toOrbital.spawn, toOrbital.timeS)).toBeCloseTo(startT, 6);
+  });
+
+  it('updates ?class= without losing ring name, unrelated overrides, flags, q, telemetry, or tour=1', () => {
+    const { spec: newSpec, corrected } = buildRing('brightwater', {
+      ringClass: 'bishop',
+      gravityG: 0.9,
+    });
+    const addr = buildHotSwapAddress({
+      spec: newSpec,
+      correctedOverrides: corrected,
+      currentAddress: {
+        ring: 'brightwater',
+        sector: 'kalo',
+        x: 0.1,
+        y: -0.2,
+        t: 0.4,
+        look: [90, 40],
+        overrides: { ringClass: 'great', gravityG: 0.9 },
+        flags: ['ui-onboarding-and-privacy', 'instant-class-switch'],
+        gen: newSpec.gen,
+      },
+      spawn: { ts0: 10, s: 5, u: 0, h: 120 },
+      look: [0, (40 * Math.PI) / 180],
+      timeS: timeForT(newSpec, { ts0: 10, s: 5, u: 0, h: 120 }, 0.4),
+    });
+
+    expect(addr.ring).toBe('brightwater');
+    expect(addr.overrides.ringClass).toBe('bishop');
+    expect(addr.overrides.gravityG).toBeCloseTo(0.9, 6);
+    expect(addr.gen).toBeUndefined();
+    expect(addr.flags).toEqual(['ui-onboarding-and-privacy', 'instant-class-switch']);
+
+    const url = formatHotSwapUrl(
+      addr,
+      '?class=great&flags=ui-onboarding-and-privacy,instant-class-switch&q=low&telemetry=off&tour=1',
+      '#view',
+      formatAddress,
+    );
+    expect(url).toContain('/r/brightwater/');
+    expect(url).toContain('class=bishop');
+    expect(url).toContain('g=0.9');
+    expect(url).toContain('flags=instant-class-switch,ui-onboarding-and-privacy');
+    expect(url).toContain('q=low');
+    expect(url).toContain('telemetry=off');
+    expect(url).toContain('tour=1');
+    expect(url.endsWith('#view')).toBe(true);
+  });
+
+  it('guards non-finite coordinates, timeS, look, and ground heights', () => {
+    const { spec: oldSpec } = buildRing('brightwater', { ringClass: 'great' });
+    const { spec: newSpec } = buildRing('brightwater', { ringClass: 'small' });
+
+    const res = computeHotSwapTransform({
+      oldSpec,
+      newSpec,
+      pos: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN, h: Number.NaN },
+      look: [Number.NaN, Number.NEGATIVE_INFINITY],
+      lastTimeS: Number.NaN,
+      mode: 'fly',
+      oldGroundH: Number.NaN,
+      newGroundH: Number.NaN,
+    });
+    expect(Number.isFinite(res.spawn.ts0)).toBe(true);
+    expect(Number.isFinite(res.spawn.s)).toBe(true);
+    expect(Number.isFinite(res.spawn.u)).toBe(true);
+    expect(Number.isFinite(res.spawn.h)).toBe(true);
+    expect(Number.isFinite(res.altM)).toBe(true);
+    expect(Number.isFinite(res.timeS)).toBe(true);
+    expect(res.look).toEqual([0, 0]);
+  });
+});

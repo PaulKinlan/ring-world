@@ -12,6 +12,7 @@ import {
   parseFlags,
   type Quality,
   type RenderToMain,
+  type RingClass,
   type RingPos,
   type RingSpec,
   readView,
@@ -19,12 +20,14 @@ import {
   type SnapshotBuffers,
   type SnapshotViews,
   snapshotViews,
+  VIEW_MODE,
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
 import {
   type BackingResolution,
@@ -127,6 +130,28 @@ export interface LiveViewPose {
   readonly look: readonly [number, number];
 }
 
+/** Most recent view state across shared snapshot and sim `view` messages (#179). */
+export interface AppViewSnapshot {
+  readonly pos: RingPos;
+  readonly look: readonly [number, number];
+  readonly timeS: number;
+  readonly mode: 'walk' | 'fly';
+}
+
+/** Live ring-class hot-swap payload applied through `App.updateRing` (#179). */
+export interface AppRingUpdate {
+  readonly spec: RingSpec;
+  readonly address: WorldAddress;
+  readonly spawn: RingPos;
+  readonly look: readonly [number, number];
+  readonly timeS: number;
+  readonly altM?: number;
+  readonly mode: 'walk' | 'fly';
+  readonly fromClass: RingClass;
+  readonly toClass: RingClass;
+  readonly keepView: boolean;
+}
+
 export interface App {
   readonly hub: Hub;
   /** Whether development telemetry/HUD defaults were requested for this app. */
@@ -155,6 +180,12 @@ export interface App {
   adjustSpeed(notches: number): void;
   /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
   readLiveView(): LiveViewPose | null;
+  /** Returns the latest known view position, orientation, clock time, and mode (#179). */
+  readCurrentView?(): AppViewSnapshot | null;
+  /** Hot-swaps the active ring spec, address, and worker state without reloading the page (#179). */
+  updateRing?(next: AppRingUpdate): void;
+  /** Subscribes to live ring swaps performed through `updateRing` (#179). Returns its remover. */
+  onRingChange?(listener: (next: AppRingUpdate) => void): () => void;
   /** The running input capture, once input has started; undefined before and after stop. */
   readonly input?: InputHandle;
   /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
@@ -207,23 +238,17 @@ export function startApp(opts: AppOptions): App {
   // If the setting could not be stored (cookies blocked), the parameter stays in the
   // link, or the next reload would turn telemetry back on.
   const keptTelemetry = new URLSearchParams(search).get('telemetry');
+  const keptTour = new URLSearchParams(search).get('tour') === '1';
   const initialQuality = resolveQuality(search, opts.quality);
   let keptQuality: Quality | undefined = initialQuality.urlParam;
   const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
-  const link = (a: WorldAddress): string => {
-    let url = formatAddress(a);
-    const extras: string[] = [];
-    if (keptTelemetry === 'off' || keptTelemetry === 'on') {
-      extras.push(`telemetry=${keptTelemetry}`);
-    }
-    if (keptQuality !== undefined) {
-      extras.push(`q=${keptQuality}`);
-    }
-    if (extras.length > 0) {
-      url += `${url.includes('?') ? '&' : '?'}${extras.join('&')}`;
-    }
-    return url + loc.hash;
-  };
+  const link = (a: WorldAddress): string =>
+    appendKeptQueryExtras(formatAddress(a), {
+      telemetry: keptTelemetry,
+      quality: keptQuality,
+      tour: keptTour,
+      hash: loc.hash,
+    });
   const hubOpts: Parameters<typeof startHub>[0] = {
     endpoint: OBS_ENDPOINT,
     ctx: {
@@ -247,10 +272,16 @@ export function startApp(opts: AppOptions): App {
   let emitSize: (() => void) | undefined;
   let adjustInputSpeed: ((notches: number) => void) | undefined;
   let exitInputPointerLock: (() => void) | undefined;
+  let clearPendingUrlSync: (() => void) | undefined;
+  let sendRingUpdate: ((next: AppRingUpdate) => void) | undefined;
   let viewReader: SnapshotViews | undefined;
+  let lastView: AppViewSnapshot | null = null;
+  let lastLiveSwapTick = -1;
   const viewScratch = emptyViewState();
   const qualityListeners = new Set<(info: BackingResolution) => void>();
+  const ringListeners = new Set<(next: AppRingUpdate) => void>();
   stops.push(() => qualityListeners.clear());
+  stops.push(() => ringListeners.clear());
 
   const initialRect =
     typeof opts.canvas.getBoundingClientRect === 'function'
@@ -340,6 +371,71 @@ export function startApp(opts: AppOptions): App {
         look: [viewScratch.yaw, viewScratch.pitch],
       };
     },
+    readCurrentView(): AppViewSnapshot | null {
+      if (stopped || !app.spec) return null;
+      if (
+        viewReader &&
+        readView(viewReader, viewScratch) &&
+        viewScratch.tick !== 0 &&
+        viewScratch.tick !== lastLiveSwapTick
+      ) {
+        return {
+          pos: {
+            ts0: viewScratch.ts0,
+            s: viewScratch.s,
+            u: viewScratch.u,
+            h: viewScratch.h,
+          },
+          look: [viewScratch.yaw, viewScratch.pitch],
+          timeS: viewScratch.timeS,
+          mode: viewScratch.mode === VIEW_MODE.fly ? 'fly' : 'walk',
+        };
+      }
+      if (!lastView) return null;
+      return {
+        pos: { ...lastView.pos },
+        look: [lastView.look[0], lastView.look[1]],
+        timeS: lastView.timeS,
+        mode: lastView.mode,
+      };
+    },
+    updateRing(next: AppRingUpdate): void {
+      if (stopped || !app.spec) return;
+      app.spec = next.spec;
+      app.address = next.address;
+      clearPendingUrlSync?.();
+      hist.replaceState(hist.state, '', link(next.address));
+      hub.setContext({ address: formatAddress(next.address) });
+      if (viewReader && readView(viewReader, viewScratch)) {
+        lastLiveSwapTick = viewScratch.tick;
+      }
+      lastView = {
+        pos: {
+          ts0: next.spawn.ts0,
+          s: next.spawn.s,
+          u: next.spawn.u,
+          h: next.altM ?? next.spawn.h,
+        },
+        look: [next.look[0], next.look[1]],
+        timeS: next.timeS,
+        mode: next.mode,
+      };
+      sendRingUpdate?.(next);
+      obs.event('ring.hot_swap', {
+        from: next.fromClass,
+        to: next.toClass,
+        keepView: next.keepView,
+        mode: next.mode,
+      });
+      for (const listener of ringListeners) listener(next);
+    },
+    onRingChange(listener: (next: AppRingUpdate) => void): () => void {
+      if (stopped) return () => {};
+      ringListeners.add(listener);
+      return () => {
+        ringListeners.delete(listener);
+      };
+    },
     exitPointerLock() {
       if (!stopped) exitInputPointerLock?.();
     },
@@ -408,6 +504,12 @@ export function startApp(opts: AppOptions): App {
     app.spec = spec;
     app.address = a;
     app.flags = resolvedFlags;
+    lastView = {
+      pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
+      look: [p.look[0], p.look[1]],
+      timeS: a.t !== undefined ? timeForT(spec, p.pos, a.t) : 0,
+      mode: resolvedFlags.includes('fly') ? 'fly' : 'walk',
+    };
     hist.replaceState(hist.state, '', link(a));
     const s = sectorOf(spec, p.pos);
     hub.setContext({
@@ -525,14 +627,45 @@ export function startApp(opts: AppOptions): App {
       );
       const sendRing = (p: Place) => {
         if (stopped) return;
-        const setRing: MainToSim = { v: 1, type: 'setRing', spec, spawn: p.pos, look: p.look };
+        const activeSpec = app.spec ?? spec;
+        const timeS = app.address.t !== undefined ? timeForT(activeSpec, p.pos, app.address.t) : 0;
+        lastView = {
+          pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
+          look: [p.look[0], p.look[1]],
+          timeS,
+          mode: app.flags.includes('fly') ? 'fly' : 'walk',
+        };
+        const setRing: MainToSim = {
+          v: 1,
+          type: 'setRing',
+          spec: activeSpec,
+          spawn: p.pos,
+          look: p.look,
+        };
         // sim's player controller places the eye on the ground when the link has no altitude.
         if (p.altM !== undefined) setRing.altM = p.altM;
         sim.send(setRing);
         if (app.address.t !== undefined) {
-          sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, p.pos, app.address.t) });
+          sim.send({ v: 1, type: 'setTime', timeS });
         }
       };
+      sendRingUpdate = (next: AppRingUpdate) => {
+        if (stopped) return;
+        render.send({ v: 1, type: 'setRing', spec: next.spec });
+        const simMsg: Extract<MainToSim, { type: 'setRing' }> = {
+          v: 1,
+          type: 'setRing',
+          spec: next.spec,
+          spawn: next.spawn,
+          look: [next.look[0], next.look[1]],
+        };
+        if (next.altM !== undefined) simMsg.altM = next.altM;
+        sim.send(simMsg);
+        sim.send({ v: 1, type: 'setTime', timeS: next.timeS });
+      };
+      stops.push(() => {
+        sendRingUpdate = undefined;
+      });
       // A link without a sector starts at an open view along the ring (#284), found in short
       // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
       if (app.address.sector === undefined && place.altM === undefined) {
@@ -612,7 +745,11 @@ export function startApp(opts: AppOptions): App {
         hist.replaceState(hist.state, '', link(a));
         app.address = a;
       }, opts.urlSyncMs ?? 5000);
-      stops.push(() => sync.stop());
+      clearPendingUrlSync = () => sync.stop();
+      stops.push(() => {
+        clearPendingUrlSync = undefined;
+        sync.stop();
+      });
       const onHide = () => sync.flush();
       addEventListener('pagehide', onHide);
       stops.push(() => removeEventListener('pagehide', onHide));
@@ -627,7 +764,15 @@ export function startApp(opts: AppOptions): App {
       let lastObsAddress = Number.NEGATIVE_INFINITY;
       sim.on('view', (m) => {
         if (stopped) return;
-        const a = addressFromView(spec, app.address, m);
+        const activeSpec = app.spec;
+        if (!activeSpec) return;
+        lastView = {
+          pos: { ...m.pos },
+          look: [m.look[0], m.look[1]],
+          timeS: m.timeS,
+          mode: m.mode,
+        };
+        const a = addressFromView(activeSpec, app.address, m);
         sync.push(a);
         const now = performance.now();
         if (now - lastObsAddress < obsAddressMs) return;
