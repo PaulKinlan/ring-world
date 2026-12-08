@@ -1,4 +1,4 @@
-import { featureName } from '@arcward/address';
+import { encodeSector, featureName } from '@arcward/address';
 import { CIRC_QUANTUM_M } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
@@ -182,5 +182,189 @@ describe('survey-readout', () => {
     ui.update({ survey: { kind: 'sky' } });
     ui.flush();
     expect(el.querySelector('.aw-mark-btn')).toBeNull();
+  });
+
+  it('shows ring bearing/elevation, scale hint, Copy link action with fallback, and selectable 3-pin delta (#211)', async () => {
+    const sector = encodeSector(8, 2);
+    const C = CIRC_QUANTUM_M * 4;
+    const pose = { ts0: 10, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 };
+    const copyText = vi.fn().mockResolvedValue(undefined);
+    const { ui, panel } = mountFake({
+      origin: 'https://arcward.app',
+      copyText,
+      readViewSnapshot: (out) => {
+        out.ts0 = pose.ts0;
+        out.s = pose.s;
+        out.u = pose.u;
+        out.h = pose.h;
+        out.yaw = pose.yaw;
+        out.pitch = pose.pitch;
+        out.fovRad = Math.PI / 2;
+        return true;
+      },
+      initial: {
+        ring: {
+          name: 'amber-hollow',
+          ringClass: 'class-b',
+          radiusM: C / (Math.PI * 2),
+          circumferenceM: C,
+          widthM: 50_000,
+          dayLengthS: 43_200,
+          gravityG: 0.74,
+        },
+        address: { ring: 'amber-hollow', sector, x: 1, y: 2, overrides: {}, flags: [] },
+        dayFraction: 0.5,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+    });
+    const el = panel('survey-readout');
+
+    // Pin 1: 300 m spinward on flat ground → (s + 300 m, u = 0, h = 10 m).
+    ui.update({ survey: { kind: 'ground', sector, material: 2, distanceM: 300 } });
+    ui.flush();
+    expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe('000° Spinward · 0° level');
+    expect(el.querySelector<HTMLElement>('.aw-survey-scale')?.hidden).toBe(true);
+    expect(el.querySelector<HTMLElement>('.aw-survey-history')?.hidden).toBe(true);
+
+    const copyBtn = el.querySelector<HTMLButtonElement>('.aw-copy-point-btn');
+    copyBtn?.click();
+    await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(1));
+    expect(copyText).toHaveBeenCalledWith(`https://arcward.app/r/amber-hollow/${sector}/1.3,2`);
+
+    // Pin 2: 300 m spinward, pitched +45°? Use exact 500 m along +u at +90° rimward, elevated +40 m.
+    pose.h = 50;
+    pose.yaw = Math.PI / 2;
+    ui.update({ survey: { kind: 'ground', sector, material: 3, distanceM: 400 } });
+    ui.flush();
+    expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe(
+      '090° Rimward (+u) · 0° level',
+    );
+    expect(el.querySelector<HTMLElement>('.aw-survey-history')?.hidden).toBe(false);
+    // Relative to Pin 1 (ds = -300 m, du = +400 m → span = 500 m, Δh = +40 m).
+    expect(el.querySelector('.aw-survey-delta')?.textContent).toBe('Span: 500 m · Δh: +40 m');
+
+    // Pin 3: distant arch hit pitched +42° shows Earth/tube scale hint and caps pin list at 3.
+    pose.yaw = 0;
+    pose.pitch = (42 * Math.PI) / 180;
+    ui.update({ survey: { kind: 'arch', sector, material: 0, distanceM: 24_600_000 } });
+    ui.flush();
+    expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe(
+      '000° Spinward · +42° up-arch',
+    );
+    expect(el.querySelector('.aw-survey-scale')?.textContent).toBe(
+      '~1.9× Earth diameter · ~41 min by tube',
+    );
+    const visiblePins = [...el.querySelectorAll<HTMLLIElement>('.aw-survey-pin')].filter(
+      (li) => !li.hidden,
+    );
+    expect(visiblePins).toHaveLength(3);
+
+    // Selecting the 3rd pin toggles comparison anchor aria-pressed.
+    const pinBtns = el.querySelectorAll<HTMLButtonElement>('.aw-survey-pin-btn');
+    expect(pinBtns[0]?.getAttribute('aria-pressed')).toBe('true');
+    pinBtns[1]?.click();
+    expect(pinBtns[1]?.getAttribute('aria-pressed')).toBe('true');
+    expect(pinBtns[0]?.getAttribute('aria-pressed')).toBe('false');
+
+    // Clipboard rejection reveals the readonly selectable link fallback box.
+    copyText.mockRejectedValueOnce(new Error('denied'));
+    copyBtn?.click();
+    const field = el.querySelector<HTMLInputElement>('.aw-survey-link');
+    await vi.waitFor(() => expect(field?.hidden).toBe(false));
+    expect(field?.value).toContain(`https://arcward.app/r/amber-hollow/${sector}`);
+
+    // Switching rings clears pin history and hides the copy fallback input.
+    ui.update({
+      ring: {
+        name: 'other-ring',
+        ringClass: 'class-b',
+        radiusM: C / (Math.PI * 2),
+        circumferenceM: C,
+        widthM: 50_000,
+        dayLengthS: 43_200,
+        gravityG: 0.74,
+      },
+      address: { ring: 'other-ring', overrides: {}, flags: [] },
+      survey: { kind: 'ground', sector, material: 2, distanceM: 100 },
+    });
+    ui.flush();
+    expect(el.querySelector<HTMLElement>('.aw-survey-history')?.hidden).toBe(true);
+    expect(field?.hidden).toBe(true);
+  });
+
+  it('shows bearing, Copy link coordinates, and same-vantage delta from state.address when readViewSnapshot is omitted', async () => {
+    const sector = encodeSector(4, -1);
+    const copyText = vi.fn().mockResolvedValue(undefined);
+    const { ui, panel } = mountFake({
+      origin: 'https://arcward.app',
+      copyText,
+      initial: {
+        ring: {
+          name: 'amber-hollow',
+          ringClass: 'class-b',
+          radiusM: 347_000_000,
+          widthM: 14_400_000,
+          dayLengthS: 43_200,
+          gravityG: 0.74,
+        },
+        address: {
+          ring: 'amber-hollow',
+          sector,
+          x: 1,
+          y: 2,
+          look: [0, 42],
+          overrides: {},
+          flags: [],
+        },
+        dayFraction: 0.45,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+    });
+    const el = panel('survey-readout');
+
+    // Arch hit without readViewSnapshot displays bearing from state.address.look.
+    ui.update({ survey: { kind: 'arch', sector, material: 2, distanceM: 465_000_000 } });
+    ui.flush();
+    expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe(
+      '000° Spinward · +42° up-arch',
+    );
+
+    // Two ground hits from the same vantage compute exact <x>,<y> link and Span + Δh.
+    ui.update({
+      address: {
+        ring: 'amber-hollow',
+        sector,
+        x: 1,
+        y: 2,
+        look: [0, 0],
+        overrides: {},
+        flags: [],
+      },
+      survey: { kind: 'ground', sector, material: 2, distanceM: 300 },
+    });
+    ui.flush();
+    el.querySelector<HTMLButtonElement>('.aw-copy-point-btn')?.click();
+    await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(1));
+    expect(copyText).toHaveBeenCalledWith(`https://arcward.app/r/amber-hollow/${sector}/1.3,2`);
+
+    ui.update({
+      address: {
+        ring: 'amber-hollow',
+        sector,
+        x: 1,
+        y: 2,
+        look: [90, 30],
+        overrides: {},
+        flags: [],
+      },
+      survey: { kind: 'ground', sector, material: 3, distanceM: 200 },
+    });
+    ui.flush();
+    expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe('090° Rimward (+u) · +30° up');
+    expect(el.querySelector('.aw-survey-delta')?.textContent).toContain('Δh: +100 m');
   });
 });
