@@ -101,3 +101,8 @@ record it as `proposed` and say so in your pull request.
    change shared contracts and dependencies only in their own small pull request.
 9. **Performance is a requirement.** Follow `docs/design/08-performance-and-observability.md`:
    respect the frame budgets, and send all telemetry through `obs`.
+   **Timing in tests:** a test that measures wall-clock time may fail only at ten times
+   its budget, with the real budget in a comment and the measured number printed.
+   Tests run many at once on shared CI machines, so a tight limit there fails at random
+   and blocks everyone. The real budgets are held by the benchmark run (`pnpm bench`),
+   which compares against `main`.
