@@ -1,12 +1,41 @@
 // Number formatting for the overlay. Pure, so it is tested in Node.
 
-const group = new Intl.NumberFormat('en', { maximumFractionDigits: 0 });
+let groupLazy: Intl.NumberFormat | undefined;
+let sig3Lazy: Intl.NumberFormat | undefined;
 
-const sig3 = new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
+function addCommas(s: string): string {
+  const dot = s.indexOf('.');
+  const intEnd = dot === -1 ? s.length : dot;
+  const start = s[0] === '-' ? 1 : 0;
+  if (intEnd - start <= 3) return s;
+  let out = s.slice(0, start);
+  const first = (intEnd - start) % 3 || 3;
+  let i = start + first;
+  out += s.slice(start, i);
+  for (; i < intEnd; i += 3) out += `,${s.slice(i, i + 3)}`;
+  return dot === -1 ? out : out + s.slice(dot);
+}
+
+/** Integer grouped with thousands separators (avoids eager Intl ICU init on startup). */
+function groupInt(v: number): string {
+  if (Number.isFinite(v) && Math.abs(v) < 1e15) {
+    const r = Math.round(v);
+    return addCommas(String(r === 0 ? 0 : r));
+  }
+  groupLazy ??= new Intl.NumberFormat('en', { maximumFractionDigits: 0 });
+  return groupLazy.format(Math.round(v));
+}
 
 /** Three significant figures, grouped: 1.23, 45.6, 953,000. */
 function sig(v: number): string {
-  return sig3.format(v);
+  if (!Number.isFinite(v) || v === 0) return v === 0 ? '0' : String(v);
+  const abs = Math.abs(v);
+  if (abs >= 1e-4 && abs < 1e15) {
+    const rounded = Number(v.toPrecision(3));
+    return addCommas(String(rounded === 0 ? 0 : rounded));
+  }
+  sig3Lazy ??= new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
+  return sig3Lazy.format(v);
 }
 
 /** A length in metres with sensible units: m, km, million km. */
@@ -34,7 +63,7 @@ export function formatGravity(g: number): string {
 /** A time scale: ×1, ×250, ×100,000; 0 is "paused". */
 export function formatScale(x: number): string {
   if (x === 0) return 'paused';
-  return `×${x < 10 ? Number(x.toFixed(1)) : group.format(Math.round(x))}`;
+  return `×${x < 10 ? Number(x.toFixed(1)) : groupInt(x)}`;
 }
 
 /** Fraction of the local day as a 24-hour clock, e.g. 0.5 → "12:00". */

@@ -1,5 +1,5 @@
 // Walk or fly (sim `setMode`).
-import { h } from '../../dom.ts';
+import { h, setAttr } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 
 const MODES = ['walk', 'fly'] as const;
@@ -24,7 +24,8 @@ const panel: Panel = {
       render(changed) {
         if (changed.size > 0 && !changed.has('mode')) return;
         MODES.forEach((m, i) => {
-          buttons[i]?.setAttribute('aria-pressed', String(state.mode === m));
+          const btn = buttons[i];
+          if (btn) setAttr(btn, 'aria-pressed', String(state.mode === m));
         });
       },
     };

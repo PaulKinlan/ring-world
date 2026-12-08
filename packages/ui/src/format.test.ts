@@ -18,6 +18,8 @@ describe('formatLength', () => {
     expect(formatLength(1_000_000)).toBe('1,000 km');
     expect(formatLength(9.53e10)).toBe('95.3 million km');
     expect(formatLength(1.496e11)).toBe('150 million km');
+    expect(formatLength(0)).toBe('0 m');
+    expect(formatLength(-1250)).toBe('-1.25 km');
   });
 });
 
@@ -27,6 +29,7 @@ describe('formatDuration', () => {
     expect(formatDuration(90 * 60)).toBe('90 min');
     expect(formatDuration(30 * 3600)).toBe('30 h');
     expect(formatDuration(7.5 * 86400)).toBe('7.5 days');
+    expect(formatDuration(0.0000123)).toBe('0.0000123 s');
   });
 });
 
