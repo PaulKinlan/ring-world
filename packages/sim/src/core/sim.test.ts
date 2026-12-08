@@ -1,0 +1,114 @@
+import {
+  INPUT_BUTTONS,
+  type InputState,
+  LOOK_PITCH_LIMIT_RAD,
+  LOOK_RAD_PER_PX,
+} from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { stepWorld } from './sim.ts';
+import { discoverSystems, orderSystems } from './systems.ts';
+import { input, testRing } from './test-fixtures.ts';
+import type { World } from './types.ts';
+import { createWorld, setRing } from './world.ts';
+
+/** A scripted input stream: a cheap deterministic generator, so both runs see the same. */
+function scriptedInput(tick: number, acc: InputState): InputState {
+  const phase = Math.floor(tick / 97) % 7;
+  acc.moveY = phase < 4 ? 1 : phase === 4 ? -1 : 0;
+  acc.moveX = phase === 2 ? 1 : phase === 5 ? -1 : 0;
+  acc.buttons = (phase === 3 ? INPUT_BUTTONS.jump : 0) | (phase === 6 ? INPUT_BUTTONS.run : 0);
+  acc.lookAccumX += ((tick * 7919) % 13) - 6;
+  acc.lookAccumY += ((tick * 104729) % 5) - 2;
+  if (tick % 500 === 0) acc.wheelAccum += 100;
+  return acc;
+}
+
+function run(ticks: number): World {
+  const w = createWorld(['fly']);
+  setRing(w, testRing(), { ts0: 3, s: 12.5, u: -40, h: 2 }, [0.3, 0]);
+  const systems = discoverSystems();
+  const acc = input();
+  const consumed = { x: 0, y: 0 };
+  for (let t = 0; t < ticks; t++) stepWorld(w, systems, { ...scriptedInput(t, acc) }, consumed);
+  return w;
+}
+
+describe('stepWorld', () => {
+  it('is deterministic: same inputs give the same positions after 10,000 ticks', () => {
+    const a = run(10_000);
+    const b = run(10_000);
+    expect(a.view.pos).toEqual(b.view.pos);
+    expect(a.view.yaw).toBe(b.view.yaw);
+    expect(a.view.pitch).toBe(b.view.pitch);
+    expect(a.clock.timeS).toBe(b.clock.timeS);
+    expect(a.tick).toBe(10_000);
+    // And it actually went somewhere.
+    expect(Math.abs(a.view.pos.ts0 - 3) + Math.abs(a.view.pos.u + 40)).toBeGreaterThan(1);
+  });
+
+  it('folds new look input into yaw and pitch, and tracks what it consumed', () => {
+    const w = createWorld(['fly']);
+    setRing(w, testRing(), { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, [], input(), consumed);
+    stepWorld(w, [], input({ lookAccumX: 100, lookAccumY: 40 }), consumed);
+    expect(w.view.yaw).toBeCloseTo(100 * LOOK_RAD_PER_PX, 12);
+    expect(w.view.pitch).toBeCloseTo(-40 * LOOK_RAD_PER_PX, 12);
+    expect(consumed).toEqual({ x: 100, y: 40 });
+    stepWorld(w, [], input({ lookAccumX: 100, lookAccumY: -1e6 }), consumed);
+    expect(w.view.pitch).toBe(LOOK_PITCH_LIMIT_RAD);
+  });
+
+  it('does not read input totals from before the first tick as movement', () => {
+    const w = createWorld(['fly']);
+    setRing(w, testRing(), { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, discoverSystems(), input({ lookAccumX: 5e5, wheelAccum: 1e6 }), consumed);
+    expect(w.view.yaw).toBe(0);
+    expect(w.fly.speedLog10).toBe(1);
+    expect(consumed.x).toBe(5e5);
+  });
+
+  it('keeps the previous position for interpolation', () => {
+    const w = createWorld(['fly']);
+    setRing(w, testRing(), { ts0: 0, s: 10, u: 0, h: 0 }, [0, 0]);
+    const systems = discoverSystems();
+    const c = { x: 0, y: 0 };
+    stepWorld(w, systems, input({ moveY: 1 }), c);
+    expect(w.view.prev.s).toBe(10);
+    expect(w.view.pos.s).toBeGreaterThan(10);
+  });
+
+  it('one tick with only the fly system stays far inside its 0.5 ms budget', { retry: 0 }, () => {
+    const w = createWorld(['fly']);
+    setRing(w, testRing(), { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    const systems = discoverSystems();
+    const acc = input();
+    const c = { x: 0, y: 0 };
+    for (let t = 0; t < 2000; t++) stepWorld(w, systems, scriptedInput(t, acc), c); // warm up
+    const n = 20_000;
+    const t0 = performance.now();
+    for (let t = 0; t < n; t++) stepWorld(w, systems, scriptedInput(t, acc), c);
+    const perTickMs = (performance.now() - t0) / n;
+    console.log(`sim tick (clock + fly): ${(perTickMs * 1000).toFixed(2)} us`);
+    // Budget 0.5 ms (task sim-core); fails only at 10x (AGENTS.md rule 9).
+    expect(perTickMs).toBeLessThan(5);
+  });
+});
+
+describe('systems', () => {
+  it('are found by folder scan, clock first', () => {
+    const names = discoverSystems().map((s) => s.name);
+    expect(names[0]).toBe('clock');
+    expect(names).toContain('fly');
+  });
+
+  it('orders by order then name and rejects duplicates and missing exports', () => {
+    const mk = (name: string, order: number) => ({ system: { name, order, tick() {} } });
+    expect(
+      orderSystems({ a: mk('b', 1), b: mk('a', 1), c: mk('z', 0) }).map((s) => s.name),
+    ).toEqual(['z', 'a', 'b']);
+    expect(() => orderSystems({ a: mk('x', 1), b: mk('x', 2) })).toThrow(/two systems/);
+    expect(() => orderSystems({ 'bad/system.ts': {} })).toThrow(/does not export/);
+  });
+});
