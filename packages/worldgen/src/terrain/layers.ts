@@ -224,6 +224,31 @@ export function evalBaseHeightNormalised(
 }
 
 /**
+ * Full-detail ground height in metres above sea level (datum = 0 m), without river/lake
+ * carving. Allocates nothing and never builds province water networks; equals `heightAt`
+ * away from carved water features.
+ */
+export function baseHeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
+  let nTs0 = ts0;
+  let nS = s;
+  if (nS < 0 || nS >= TILE_BASE_M) {
+    let carry = Math.floor(nS / TILE_BASE_M);
+    nS -= carry * TILE_BASE_M;
+    if (nS >= TILE_BASE_M) {
+      nS = 0;
+      carry += 1;
+    } else if (nS < 0) {
+      nS = 0;
+    }
+    nTs0 += carry;
+  }
+  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
+    nTs0 = floorMod(nTs0, ctx.tilesAround0);
+  }
+  return evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
+}
+
+/**
  * Full-detail ground height in metres above sea level (datum = 0 m).
  * `Math.fround(heightAt(ctx, ts0, s, u))` equals the level-0 tile sample bit for bit.
  */

@@ -14,6 +14,7 @@ import { type Crossing, provinceCrossings } from './crossings.ts';
 import { finishLakes, type Lake, terminalLakes } from './lakes.ts';
 import {
   DRY_RAIN_MM,
+  outflowPerennialDischarge,
   type ProvinceNode,
   provinceCellOf,
   provinceNode,
@@ -137,6 +138,10 @@ export interface Build {
   readonly q: Float64Array;
   /** Discharge that came from outside the province (inflows, cascade). */
   readonly qExt: Float64Array;
+  /** Perennial discharge (non-arid local runoff, perennial inflows, flowing rim cascade). */
+  readonly qPerennial: Float64Array;
+  /** Whether the province's ring-scale outflow crossing is ephemeral. */
+  readonly outflowEphemeral: boolean;
   /** Cells upstream of each cell, itself included. */
   readonly area: Int32Array;
   /** Raw lake id from the flood, or -1. */
@@ -371,6 +376,8 @@ export function buildTree(
     level: new Float64Array(n),
     q: new Float64Array(n),
     qExt: new Float64Array(n),
+    qPerennial: new Float64Array(n),
+    outflowEphemeral: false,
     area: new Int32Array(n),
     lakeRaw: new Int32Array(n).fill(-1),
     lakeOutlet: [],
@@ -539,10 +546,12 @@ export function buildTree(
   for (const c of crossings) if (c.dir === 0 && c.cell >= 0) cap(c.cell, c.heightM);
 
   // Discharge: runoff from every cell plus the sources, summed downstream.
+  const dry = node.rainMm < DRY_RAIN_MM;
   const runoff = (node.rainMm * 0.001 * cellM * cellM * RUNOFF_FRACTION) / SECONDS_PER_YEAR;
   for (let idx = 0; idx < n; idx++) {
     if (((b.flags[idx] as number) & CELL_IN) !== 0) {
       b.q[idx] = runoff;
+      if (!dry) b.qPerennial[idx] = runoff;
       b.area[idx] = 1;
     }
   }
@@ -550,11 +559,14 @@ export function buildTree(
     if (c.dir === 0 && c.cell >= 0) {
       b.q[c.cell] = (b.q[c.cell] as number) + c.dischargeM3s;
       b.qExt[c.cell] = (b.qExt[c.cell] as number) + c.dischargeM3s;
+      b.qPerennial[c.cell] =
+        (b.qPerennial[c.cell] as number) + outflowPerennialDischarge(ctx, c.from);
     }
   }
   if (cascadeCell >= 0 && node.cascadeQ > 0) {
     b.q[cascadeCell] = (b.q[cascadeCell] as number) + node.cascadeQ;
     b.qExt[cascadeCell] = (b.qExt[cascadeCell] as number) + node.cascadeQ;
+    b.qPerennial[cascadeCell] = (b.qPerennial[cascadeCell] as number) + node.cascadeQ;
   }
   for (let k = b.orderLength - 1; k >= 0; k--) {
     const c = b.order[k] as number;
@@ -562,22 +574,27 @@ export function buildTree(
     if (d < 0) continue;
     b.q[d] = (b.q[d] as number) + (b.q[c] as number);
     b.qExt[d] = (b.qExt[d] as number) + (b.qExt[c] as number);
+    b.qPerennial[d] = (b.qPerennial[d] as number) + (b.qPerennial[c] as number);
     b.area[d] = (b.area[d] as number) + (b.area[c] as number);
   }
   for (let idx = 0; idx < n; idx++) {
     const raw = b.q[idx] as number;
     if (raw <= 0) continue;
     const sat = saturateDischarge(raw);
+    const scale = sat / raw;
     b.q[idx] = sat;
-    // Keep the share that came from outside, so dry-province flags stay right.
-    b.qExt[idx] = (b.qExt[idx] as number) * (sat / raw);
+    // Keep the external and perennial shares, so dry/wet flags stay right across saturation.
+    b.qExt[idx] = (b.qExt[idx] as number) * scale;
+    b.qPerennial[idx] = (b.qPerennial[idx] as number) * scale;
   }
-  // The river leaves with the discharge the ring-scale crossing promises downstream, so both
-  // provinces size the channel at the border alike.
+  // The river leaves with the discharge and ephemeral state the ring-scale crossing promises
+  // downstream, so both provinces size and classify the channel at the border alike.
   if (outflow && outCell >= 0) {
     const raw = b.q[outCell] as number;
     b.q[outCell] = outflow.dischargeM3s;
     b.qExt[outCell] = raw > 0 ? (b.qExt[outCell] as number) * (outflow.dischargeM3s / raw) : 0;
+    b.qPerennial[outCell] = outflowPerennialDischarge(ctx, provinceId);
+    (b as { outflowEphemeral: boolean }).outflowEphemeral = outflow.ephemeral;
   }
 
   terminalLakes(b);
@@ -607,7 +624,6 @@ export function finishTree(b: Build): {
   const widthM = new Float32Array(b.n);
   const depthM = new Float32Array(b.n);
   const speedMps = new Float32Array(b.n);
-  const dry = b.node.rainMm < DRY_RAIN_MM;
   const wet = b.node.rainMm >= WET_RAIN_MM;
   for (let idx = 0; idx < b.n; idx++) {
     const f = b.flags[idx] as number;
@@ -626,7 +642,9 @@ export function finishTree(b: Build): {
         continue;
     }
     let nf = f | (q >= RIVER_Q ? CELL_RIVER : CELL_STREAM);
-    if (dry && (b.qExt[idx] as number) < 0.5 * q) nf |= CELL_EPHEMERAL;
+    if (isOutflow ? b.outflowEphemeral : (b.qPerennial[idx] as number) < 0.5 * q) {
+      nf |= CELL_EPHEMERAL;
+    }
     const shape = channelShape(q);
     widthM[idx] = shape.widthM;
     depthM[idx] = shape.depthM;
