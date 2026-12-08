@@ -9,11 +9,29 @@ import {
   PHONE_SEARCH_LIMIT,
   pickPhoneReport,
 } from './phone-report.ts';
-import type { ErrorRow, EventRow, HistSummary, ReportRow, SlowReport } from './queries.ts';
+import type {
+  ErrorRow,
+  EventRow,
+  HistSummary,
+  ReportRow,
+  SlowFrame,
+  SlowHist,
+  SlowReport,
+} from './queries.ts';
 
 export class RemoteError extends Error {}
 
+export const REMOTE_TIMEOUT_MS = 15_000;
+
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+
+function requireArray<T>(obj: Record<string, unknown>, key: string, url: string): T[] {
+  const value = obj[key];
+  if (!Array.isArray(value)) {
+    throw new RemoteError(`${url}: expected "${key}" array in response`);
+  }
+  return value as T[];
+}
 
 /** The API request for one command. */
 export function remoteUrl(a: LogsArgs): string {
@@ -42,6 +60,7 @@ export async function runRemote(
   a: LogsArgs,
   env: Record<string, string | undefined>,
   fetchFn: Fetch = fetch,
+  timeoutMs = REMOTE_TIMEOUT_MS,
 ): Promise<string> {
   const id = env.ARCWARD_ACCESS_CLIENT_ID;
   const secret = env.ARCWARD_ACCESS_CLIENT_SECRET;
@@ -52,51 +71,101 @@ export async function runRemote(
     );
   }
   const url = remoteUrl(a);
-  const res = await fetchFn(url, {
-    headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret },
-    redirect: 'manual',
-  });
-  if (res.status >= 300 && res.status < 400) {
-    throw new RemoteError(
-      `${url}: Cloudflare Access asked for a login, so the service token was not accepted ` +
-        '(wrong id or secret, expired, or not in the "arcward agents" policy).',
-    );
-  }
-  if (res.status === 401 || res.status === 403) {
-    throw new RemoteError(`${url}: HTTP ${res.status}: the service token was refused by Access.`);
-  }
-  const text = await res.text();
-  let body: Record<string, unknown>;
+  const resolvedTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REMOTE_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () =>
+      controller.abort(
+        new DOMException(`Request timed out after ${resolvedTimeoutMs} ms`, 'TimeoutError'),
+      ),
+    resolvedTimeoutMs,
+  );
+  let res: Response;
+  let text: string;
   try {
-    body = JSON.parse(text) as Record<string, unknown>;
+    res = await fetchFn(url, {
+      headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret },
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      throw new RemoteError(
+        `${url}: Cloudflare Access asked for a login, so the service token was not accepted ` +
+          '(wrong id or secret, expired, or not in the "arcward agents" policy).',
+      );
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new RemoteError(`${url}: HTTP ${res.status}: the service token was refused by Access.`);
+    }
+    text = await res.text();
+  } catch (err) {
+    if (err instanceof RemoteError) throw err;
+    if (controller.signal.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
+      throw new RemoteError(`${url}: request timed out after ${resolvedTimeoutMs} ms`, {
+        cause: err,
+      });
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new RemoteError(`${url}: request failed: ${msg}`, { cause: err });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
   } catch {
     throw new RemoteError(`${url}: HTTP ${res.status}, not JSON: ${text.slice(0, 200)}`);
   }
-  if (!res.ok) throw new RemoteError(`${url}: HTTP ${res.status}: ${String(body.error ?? text)}`);
+  const body =
+    typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  if (!res.ok) {
+    const rawErr = body?.error;
+    const detail =
+      rawErr === undefined
+        ? text.slice(0, 200)
+        : typeof rawErr === 'string'
+          ? rawErr
+          : JSON.stringify(rawErr);
+    throw new RemoteError(`${url}: HTTP ${res.status}: ${detail}`);
+  }
+  if (!body) {
+    throw new RemoteError(`${url}: expected a JSON object response`);
+  }
 
   switch (a.command) {
     case 'errors': {
-      const rows = body.rows as ErrorRow[];
+      const rows = requireArray<ErrorRow>(body, 'rows', url);
       return a.json ? JSON.stringify(rows) : formatErrors(rows, { rawStack: a.rawStack });
     }
     case 'reports': {
-      const rows = body.rows as ReportRow[];
+      const rows = requireArray<ReportRow>(body, 'rows', url);
       return a.json ? JSON.stringify(rows) : formatReports(rows);
     }
     case 'events': {
-      const rows = body.rows as EventRow[];
+      const rows = requireArray<EventRow>(body, 'rows', url);
       return a.json ? JSON.stringify(rows) : formatEvents(rows);
     }
     case 'slow': {
-      const r = { budget: body.budget, frames: body.frames, hists: body.hists } as SlowReport;
+      if (typeof body.budget !== 'number' || !Number.isFinite(body.budget)) {
+        throw new RemoteError(`${url}: expected numeric "budget" in slow response`);
+      }
+      const r: SlowReport = {
+        budget: body.budget,
+        frames: requireArray<SlowFrame>(body, 'frames', url),
+        hists: requireArray<SlowHist>(body, 'hists', url),
+      };
       return a.json ? JSON.stringify(r) : formatSlow(r);
     }
     case 'frames': {
-      const rows = body.rows as HistSummary[];
+      const rows = requireArray<HistSummary>(body, 'rows', url);
       return a.json ? JSON.stringify(rows) : formatFrames(rows, a.budget);
     }
     case 'phone-report': {
-      const row = pickPhoneReport(body.rows as EventRow[], a.run);
+      const row = pickPhoneReport(requireArray<EventRow>(body, 'rows', url), a.run);
       return a.json ? JSON.stringify(row ?? null) : formatPhoneReport(row, a.run);
     }
     default:

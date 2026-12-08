@@ -1,0 +1,298 @@
+// TypeScript loader and pure CPU reference mirrors for `foliage.wgsl` (#162).
+import { composeWgsl } from '../wgsl/compose.ts';
+import foliageWgslRaw from './foliage.wgsl?raw';
+import { type Vec3Tuple, WIND_WGSL } from './wind.ts';
+
+/** Raw WGSL source providing `foliageClumpDetail`, `shadeFoliage`, and `farForestTerrainColor`. */
+export const FOLIAGE_WGSL: string = foliageWgslRaw;
+
+/** Combined wind + foliage WGSL snippet deduplicated via `composeWgsl`. */
+export const VEGETATION_LOOK_WGSL: string = composeWgsl(WIND_WGSL, FOLIAGE_WGSL);
+
+/** Default distance (m) where terrain begins taking on far-forest macro canopy colour. */
+export const DEFAULT_IMPOSTOR_FADE_START_M = 1800;
+/** Default distance (m) where tree impostors finish fading out into terrain forest tint. */
+export const DEFAULT_IMPOSTOR_FADE_END_M = 3000;
+
+const INV_PI = 1 / Math.PI;
+const CLUMP_PERIOD = 64;
+const INV_CLUMP_PERIOD = 1 / CLUMP_PERIOD;
+
+export type ReadonlyVec3 = readonly [number, number, number];
+
+export interface FoliageClumpResult {
+  albedo: Vec3Tuple;
+  normal: Vec3Tuple;
+  clump: number;
+  thickness: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(v, hi));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function mix(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function safeNormalize(
+  x: number,
+  y: number,
+  z: number,
+  fx: number,
+  fy: number,
+  fz: number,
+): Vec3Tuple {
+  const len2 = x * x + y * y + z * z;
+  if (len2 <= 1e-10) return [fx, fy, fz];
+  const inv = 1 / Math.sqrt(len2);
+  return [x * inv, y * inv, z * inv];
+}
+
+function foliageHash3(ix: number, iy: number, iz: number): number {
+  let h =
+    (Math.imul(ix >>> 0, 0x27d4_eb2d) ^
+      Math.imul(iy >>> 0, 0x1656_67b1) ^
+      Math.imul(iz >>> 0, 0x9e37_79b9)) >>>
+    0;
+  h = (h ^ (h >>> 15)) >>> 0;
+  h = Math.imul(h, 0x85eb_ca6b) >>> 0;
+  h = (h ^ (h >>> 13)) >>> 0;
+  h = Math.imul(h, 0xc2b2_ae35) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return (h & 0x00ff_ffff) * (1 / 16_777_216);
+}
+
+function wrapCoord(v: number): number {
+  const w = v - Math.floor(v * INV_CLUMP_PERIOD) * CLUMP_PERIOD;
+  return w >= CLUMP_PERIOD || w < 0 ? 0 : w;
+}
+
+function foliageNoise3(px: number, py: number, pz: number): number {
+  const wx = wrapCoord(px);
+  const wy = wrapCoord(py);
+  const wz = wrapCoord(pz);
+  const fx = Math.floor(wx);
+  const fy = Math.floor(wy);
+  const fz = Math.floor(wz);
+  const tx = wx - fx;
+  const ty = wy - fy;
+  const tz = wz - fz;
+  const ux = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+  const uy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+  const uz = tz * tz * tz * (tz * (tz * 6 - 15) + 10);
+  const x0 = fx & 63;
+  const y0 = fy & 63;
+  const z0 = fz & 63;
+  const x1 = (x0 + 1) & 63;
+  const y1 = (y0 + 1) & 63;
+  const z1 = (z0 + 1) & 63;
+
+  const c000 = foliageHash3(x0, y0, z0);
+  const c100 = foliageHash3(x1, y0, z0);
+  const c010 = foliageHash3(x0, y1, z0);
+  const c110 = foliageHash3(x1, y1, z0);
+  const c001 = foliageHash3(x0, y0, z1);
+  const c101 = foliageHash3(x1, y0, z1);
+  const c011 = foliageHash3(x0, y1, z1);
+  const c111 = foliageHash3(x1, y1, z1);
+
+  const x00 = mix(c000, c100, ux);
+  const x10 = mix(c010, c110, ux);
+  const x01 = mix(c001, c101, ux);
+  const x11 = mix(c011, c111, ux);
+  return mix(mix(x00, x10, uy), mix(x01, x11, uy), uz);
+}
+
+function foliageClumpField(qx: number, qy: number, qz: number): number {
+  return (
+    foliageNoise3(qx, qy, qz) * 0.67 +
+    foliageNoise3(qx * 2 + 13.7, qy * 2 + 29.1, qz * 2 + 7.3) * 0.33
+  );
+}
+
+/** Pure TypeScript mirror of `foliageClumpDetail` in `foliage.wgsl`. */
+export function foliageClumpDetail(
+  baseAlbedo: ReadonlyVec3,
+  worldNormal: ReadonlyVec3,
+  detailPos: ReadonlyVec3,
+  tint: number,
+  baseThickness: number,
+  distM: number,
+): FoliageClumpResult {
+  const nBase = safeNormalize(worldNormal[0], worldNormal[1], worldNormal[2], 0, 0, 1);
+  const ar = Math.max(baseAlbedo[0], 0);
+  const ag = Math.max(baseAlbedo[1], 0);
+  const ab = Math.max(baseAlbedo[2], 0);
+  const clampedThick = clamp(baseThickness, 0, 1);
+  const d = Math.max(distM, 0);
+  const detailFade = 1 - smoothstep(45, 220, d);
+  const microFade = 1 - smoothstep(14, 75, d);
+  if (detailFade <= 0.001) {
+    return { albedo: [ar, ag, ab], normal: nBase, clump: 0.5, thickness: clampedThick };
+  }
+  const qx = detailPos[0] * 0.85;
+  const qy = detailPos[1] * 0.85;
+  const qz = detailPos[2] * 0.85;
+  const clump = foliageClumpField(qx, qy, qz);
+  const micro = foliageNoise3(
+    detailPos[0] * 3.4 + 3.1,
+    detailPos[1] * 3.4 + 17.9,
+    detailPos[2] * 3.4 + 23.3,
+  );
+  const eps = 0.25;
+  const gx = foliageClumpField(qx + eps, qy, qz) - clump;
+  const gy = foliageClumpField(qx, qy + eps, qz) - clump;
+  const gz = foliageClumpField(qx, qy, qz + eps) - clump;
+  const gradScale = (0.48 * detailFade) / eps;
+  const normal = safeNormalize(
+    nBase[0] - gx * gradScale,
+    nBase[1] - gy * gradScale,
+    nBase[2] - gz * gradScale,
+    nBase[0],
+    nBase[1],
+    nBase[2],
+  );
+  const macroGain = mix(1, 0.64 + 0.72 * clump, detailFade);
+  const microGain = mix(1, 0.86 + 0.28 * micro, microFade);
+  const gain = macroGain * microGain;
+  const tipMask = smoothstep(0.6, 0.84, clump) * detailFade * (0.24 + 0.14 * clamp(tint, 0, 1));
+  const tr = Math.max(ar * 1.32 + 0.03, ar);
+  const tg = Math.max(ag * 1.24 + 0.02, ag);
+  const tb = Math.max(ab * 1.08 + 0.005, ab);
+  return {
+    albedo: [mix(ar * gain, tr, tipMask), mix(ag * gain, tg, tipMask), mix(ab * gain, tb, tipMask)],
+    normal,
+    clump,
+    thickness: clamp(clampedThick + (0.5 - clump) * 0.42 * detailFade, 0, 1),
+  };
+}
+
+function transmissionTint(ar: number, ag: number, ab: number): Vec3Tuple {
+  const luma = Math.max(ar * 0.2126 + ag * 0.7152 + ab * 0.0722, 1e-4);
+  const fr = mix(ar, Math.min((ar * ar) / luma, ar * 2.1), 0.42);
+  const fg = mix(ag, Math.min((ag * ag) / luma, ag * 2.1), 0.42);
+  const fb = mix(ab, Math.min((ab * ab) / luma, ab * 2.1), 0.42);
+  const warmth = clamp((ar + ag * 0.8 - ab * 1.4) / Math.max(ar + ag + ab, 1e-4), 0, 1);
+  return [fr * mix(0.96, 1.14, warmth), fg * mix(1.06, 0.92, warmth), fb * mix(1.02, 0.56, warmth)];
+}
+
+/** Pure TypeScript mirror of `shadeFoliage` in `foliage.wgsl`. */
+export function shadeFoliage(
+  baseLit: ReadonlyVec3,
+  albedo: ReadonlyVec3,
+  normal: ReadonlyVec3,
+  viewDir: ReadonlyVec3,
+  sunDir: ReadonlyVec3,
+  sunColor: ReadonlyVec3,
+  thickness: number,
+  shadow: number,
+): Vec3Tuple {
+  const br = Math.max(baseLit[0], 0);
+  const bg = Math.max(baseLit[1], 0);
+  const bb = Math.max(baseLit[2], 0);
+  const trans = 1 - clamp(thickness, 0, 1);
+  const vis = clamp(shadow, 0, 1);
+  const sr = Math.max(sunColor[0], 0);
+  const sg = Math.max(sunColor[1], 0);
+  const sb = Math.max(sunColor[2], 0);
+  if (trans <= 0 || vis <= 0 || sr * sr + sg * sg + sb * sb <= 1e-12) {
+    return [br, bg, bb];
+  }
+  const V = safeNormalize(viewDir[0], viewDir[1], viewDir[2], 1, 0, 0);
+  const L = safeNormalize(sunDir[0], sunDir[1], sunDir[2], 0, 0, 1);
+  let N = safeNormalize(normal[0], normal[1], normal[2], 0, 0, 1);
+  const ndotv = N[0] * V[0] + N[1] * V[1] + N[2] * V[2];
+  if (ndotv < 0) {
+    N = safeNormalize(
+      N[0] - 1.4 * ndotv * V[0],
+      N[1] - 1.4 * ndotv * V[1],
+      N[2] - 1.4 * ndotv * V[2],
+      -N[0],
+      -N[1],
+      -N[2],
+    );
+  }
+  const ar = Math.max(albedo[0], 0);
+  const ag = Math.max(albedo[1], 0);
+  const ab = Math.max(albedo[2], 0);
+  const ndotl = N[0] * L[0] + N[1] * L[1] + N[2] * L[2];
+  const clampNdotl = Math.max(ndotl, 0);
+  const wrapDiffuse = Math.max(ndotl + 0.48, 0) / 1.48;
+  const wrapLift = Math.max(wrapDiffuse - clampNdotl, 0) * (0.58 * trans);
+
+  const backVec = safeNormalize(
+    L[0] + N[0] * 0.35,
+    L[1] + N[1] * 0.35,
+    L[2] + N[2] * 0.35,
+    L[0],
+    L[1],
+    L[2],
+  );
+  const vDotBack = clamp(-(V[0] * backVec[0] + V[1] * backVec[1] + V[2] * backVec[2]), 0, 1);
+  const backPeak = vDotBack * vDotBack * vDotBack;
+  const backHalo = vDotBack * Math.sqrt(vDotBack) * 0.22;
+  const revWrap = Math.max(-ndotl + 0.4, 0) / 1.4;
+  const tc = transmissionTint(ar, ag, ab);
+  const transAmount = trans * (0.45 + 0.55 * trans);
+  const scatterWeight = (backPeak * 1.45 + backHalo + revWrap * 0.34) * transAmount;
+
+  const H = safeNormalize(L[0] + V[0], L[1] + V[1], L[2] + V[2], N[0], N[1], N[2]);
+  const ndoth = clamp(N[0] * H[0] + N[1] * H[1] + N[2] * H[2], 0, 1);
+  const h2 = ndoth * ndoth;
+  const h4 = h2 * h2;
+  const h16 = h4 * h4 * h4 * h4;
+  const nv = clamp(N[0] * V[0] + N[1] * V[1] + N[2] * V[2], 0, 1);
+  const fresnel = (1 - nv) ** 3;
+  const sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);
+  const sheen = h16 * 0.08 * trans * sheenMask;
+
+  const scale = vis * 2.2 * INV_PI;
+  return [
+    br + (ar * wrapLift + tc[0] * scatterWeight + sheen) * sr * scale,
+    bg + (ag * wrapLift + tc[1] * scatterWeight + sheen) * sg * scale,
+    bb + (ab * wrapLift + tc[2] * scatterWeight + sheen) * sb * scale,
+  ];
+}
+
+/** Pure TypeScript mirror of `farForestTerrainColor` in `foliage.wgsl`. */
+export function farForestTerrainColor(
+  terrainAlbedo: ReadonlyVec3,
+  canopyAlbedo: ReadonlyVec3,
+  canopyCover: number,
+  distM: number,
+  impostorFadeStartM: number,
+  impostorFadeEndM: number,
+  worldNormal: ReadonlyVec3,
+  viewDir: ReadonlyVec3,
+): Vec3Tuple {
+  const tr = Math.max(terrainAlbedo[0], 0);
+  const tg = Math.max(terrainAlbedo[1], 0);
+  const tb = Math.max(terrainAlbedo[2], 0);
+  const cover = clamp(canopyCover, 0, 1);
+  const span = Math.max(impostorFadeEndM - impostorFadeStartM, 1e-3);
+  const fade = smoothstep(impostorFadeStartM, impostorFadeStartM + span, distM);
+  if (cover <= 0 || fade <= 0) return [tr, tg, tb];
+  const N = safeNormalize(worldNormal[0], worldNormal[1], worldNormal[2], 0, 0, 1);
+  const V = safeNormalize(viewDir[0], viewDir[1], viewDir[2], 0, 0, 1);
+  const grazing = 1 - clamp(N[0] * V[0] + N[1] * V[1] + N[2] * V[2], 0, 1);
+  const apparentCover = clamp(cover * (0.86 + 0.28 * grazing), 0, 0.94);
+
+  const cr = Math.max(canopyAlbedo[0], 0);
+  const cg = Math.max(canopyAlbedo[1], 0);
+  const cb = Math.max(canopyAlbedo[2], 0);
+  const luma = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+  const distCalm = clamp((distM - 500) / 3500, 0, 0.28);
+  const cavityTrap = mix(0.92, 0.76, apparentCover);
+  const t = apparentCover * fade;
+  return [
+    mix(tr, mix(cr, luma, distCalm) * cavityTrap, t),
+    mix(tg, mix(cg, luma, distCalm) * cavityTrap, t),
+    mix(tb, mix(cb, luma, distCalm) * cavityTrap, t),
+  ];
+}

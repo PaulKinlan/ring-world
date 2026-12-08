@@ -78,6 +78,7 @@ export {
 } from './terrain/layers.ts';
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
+export * from './volume/index.ts';
 export { createWater } from './water/index.ts';
 export { unpackNetwork } from './water/network/pack.ts';
 export {
