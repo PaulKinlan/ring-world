@@ -22,22 +22,25 @@
   - `panel.ts` & `panel.browser.test.ts`: under the explore flag, displays feature kind, name, and high-contrast `"New"` pill above sector/distance, and lazily mounts the `Mark` button (`M` capture shortcut outside editable targets; connected standard gamepad X button 2) emitting `api.setWaypoint({ pos, label, feature })` on snapped features (preferring exact `entry.pos` when cached in `state.atlas`) or bare ground/arch beam hits (omitted for open sky or when flag is off).
 - **`packages/ui/src/types.ts` & `packages/ui/src/mount.browser.test.ts`**: minimal additive optional fields on `UiRing`, `UiState`, and `UiApi` (at the ends of each interface, disjoint from open `PR #461`'s `releaseGameInput`) plus adding `atlas`, `discovery-toast`, and `waypoints` to the panel discovery inventory test.
 - **`apps/web/src/flags/ui-atlas-and-waypoints.ts`**: feature-flag registration file.
+- **`apps/web/src/integration/explore-api.ts` & `explore-api.test.ts`** (wired in `apps/web/src/flags/ui-onboarding-and-privacy.ts`): mirrors `touchUiApi` / `mobileLayoutUiApi` so the page is completely untouched (no sim listeners, empty callbacks) unless `?flags=ui-atlas-and-waypoints` is set. When enabled, subscribes synchronously before the async `@arcward/ui` chunk resolves (buffering early `atlas` / `discovery` frames so a restored IndexedDB snapshot from `app-atlas-store` is never dropped), disposes on teardown or failed import, streams subsequent `atlas` and `discovery` messages into `ui.update(...)`, forwards `setWaypoint` / `clearWaypoint`, populates `ring.circumferenceM` and `ring.totalSectors` via `sectorCounts(spec)`, and implements `readViewSnapshot(out)` preferring `app.readLiveView()` with `DEFAULT_FOV_RAD` from `@arcward/sim` and falling back to the latest `sim.on('view')` frame. Opening the Atlas sheet also invokes `api.releaseGameInput?.()` alongside `api.exitPointerLock?.()` (`#416`).
 
 ## Shortcuts compatibility note
 
 - The task spec binds **Mark** to `(M, pad X)` and **Atlas** to `(Tab, pad View)`. To stay backwards-compatible when the flag is off (or when using the overlay with a keyboard), `KeyM` only intercepts when `?flags=ui-atlas-and-waypoints` is active and a markable survey readout is displayed (otherwise `ring-picker` keeps `M`), and `Tab` only toggles Atlas when focus is outside `.aw-ui` and outside editable inputs (avoiding any WCAG keyboard trap). Note for final wiring review: `Pad2` (X) is also bound to `survey` in `@arcward/input` default bindings and `Tab` also toggles pointer-lock cursor mode in `@arcward/input` (`PR #367`).
 
-## Local verification (`c1f8578` base, CPU-only / zero Mac GPU)
+## Local verification (`7014306` base, CPU-only / zero Mac GPU)
 
-- `pnpm exec biome check` on all 18 touched files — 0 errors (0 warnings in production modules; 14 `noNonNullAssertion` warnings confined to new browser test files, cleanable in the promotion commit).
-- `pnpm --filter @arcward/ui typecheck` — pass.
-- `pnpm --filter @arcward/web typecheck` — pass.
-- `pnpm --filter @arcward/ui exec vitest run --project node` — 6/6 files, 28/28 tests pass (439 ms).
-- `node tools/check/src/cli.ts` — pass (`layers, imports, determinism, task files, wgsl`).
-- Full `@arcward/ui` Chromium browser suite (incl. 10,000-entry virtualisation + `ui.update` budget log and WCAG 2.2 AA contrast / target-size / 200%-scale audit) runs on Linux CI `check` for this draft PR.
+- `r1` (`97bfd85`): passed full Linux CI (`check` run `48100075059`: `SUCCESS`, `Workers Builds: SUCCESS`).
+- `r2` (`f5834e3`, merged `7014306` and removed `contract-mirror.ts`): passed full Linux CI (`check` run `48106835076`: `SUCCESS`, `Workers Builds: SUCCESS`).
+- `r3` (live `apps/web/src/integration/explore-api.ts` wiring, `releaseGameInput()` on Atlas open, and removed remaining 14 test `noNonNullAssertion` warnings):
+  - `pnpm exec biome check` on all edited files — 0 errors, 0 warnings.
+  - `pnpm --filter @arcward/ui typecheck` — pass.
+  - `pnpm --filter @arcward/web typecheck` — pass.
+  - `pnpm --filter @arcward/web exec vitest run src/integration/explore-api.test.ts src/integration/mobile-layout-api.test.ts src/integration/touch-api.test.ts` — 3/3 files, 6/6 tests pass (287 ms).
+  - `node tools/check/src/cli.ts` — pass (`layers, imports, determinism, task files, wgsl`).
 
 ## Remaining before marking Ready for Review
 
-1. Wait for `sim-atlas` (#471 / `PR #474`) to land on `main` (`contract-explore` #456 / `PR #466` already merged at `7014306` and swapped to direct `@arcward/core` imports; `97bfd85` passed full Linux CI `check` run `48100075059`).
-2. Wire live `sim` ↔ `ui` plumbing (`atlas`, `discovery`, `setWaypoint`, `clearWaypoint`, `readViewSnapshot`, `totalSectors`, `circumferenceM`) behind `?flags=ui-atlas-and-waypoints`, clean remaining test non-null assertion warnings, and record small/great-ring panel screenshots + 10k-entry `ui.update` budget timing.
+1. Wait for `main-red` `#501` to close and `sim-atlas` (#471 / `PR #474`) to land on `main` (then merge `origin/main` cleanly).
+2. Verify end-to-end on the deployed preview (and local capture) with `?flags=sim-atlas,app-atlas-store,ui-atlas-and-waypoints`, adding small- and great-ring panel screenshots and the recorded 10,000-entry `[ui atlas budget]` median/max ms measurement to this log.
 3. Flip PR from Draft to Ready with `Closes #473`.

@@ -7,12 +7,17 @@ import { FEATURE_KINDS } from './helpers.ts';
 const C = CIRC_QUANTUM_M * 4;
 const R = C / (Math.PI * 2);
 
+function must<T>(value: T | null | undefined, label: string): T {
+  if (value == null) throw new Error(`expected ${label}`);
+  return value;
+}
+
 function makeEntries(count: number): AtlasEntry[] {
   const out = new Array<AtlasEntry>(count);
   for (let i = 0; i < count; i++) {
     out[i] = {
       ref: { i: Math.floor(i / 64), j: (i % 7) - 3, id: i },
-      kind: FEATURE_KINDS[i % FEATURE_KINDS.length]!,
+      kind: must(FEATURE_KINDS[i % FEATURE_KINDS.length], 'feature kind'),
       nameSeed: i + 1000,
       pos: { ts0: i * 4, s: 12, u: (i % 5) * 100, h: 25 },
       atMs: 1_000_000 + i * 1000,
@@ -69,7 +74,10 @@ function effectiveBg(el: HTMLElement, backdrop: Rgba): Rgba {
     cur = cur.parentElement;
   }
   let acc = backdrop;
-  for (let i = chain.length - 1; i >= 0; i--) acc = composite(chain[i]!, acc);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const layer = chain[i];
+    if (layer) acc = composite(layer, acc);
+  }
   return acc;
 }
 
@@ -140,7 +148,7 @@ describe('atlas panel', () => {
       },
     });
     const el = panel('atlas');
-    const sheet = el.querySelector<HTMLElement>('.aw-atlas-sheet')!;
+    const sheet = must(el.querySelector<HTMLElement>('.aw-atlas-sheet'), 'atlas sheet');
     expect(sheet.hidden).toBe(true);
 
     // Tab outside the overlay toggles the atlas open and releases pointer lock.
@@ -151,7 +159,7 @@ describe('atlas panel', () => {
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
 
     // Tab dispatched inside the overlay is NOT intercepted (no keyboard trap).
-    const toggleBtn = el.querySelector<HTMLButtonElement>('.aw-atlas-toggle')!;
+    const toggleBtn = must(el.querySelector<HTMLButtonElement>('.aw-atlas-toggle'), 'atlas toggle');
     toggleBtn.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true }),
     );
@@ -182,9 +190,9 @@ describe('atlas panel', () => {
     // Selecting an entry emits setWaypoint with its exact pos, ref and generated name.
     visibleRows()[0]?.click();
     expect(setWaypoint).toHaveBeenCalledWith({
-      pos: entries[2]!.pos,
+      pos: entries[2]?.pos,
       label: featureName('peak', 33),
-      feature: entries[2]!.ref,
+      feature: entries[2]?.ref,
     });
 
     // Empty kind shows helpful empty copy.
@@ -253,12 +261,13 @@ describe('atlas panel', () => {
     expect(rows().length).toBeGreaterThan(0);
     expect(rows().length).toBeLessThan(32);
     // Top row is the newest entry (id 9999).
+    const newest = must(entries[9999], 'newest entry');
     expect(rows()[0]?.querySelector('.aw-atlas-row-name')?.textContent).toBe(
-      featureName(entries[9999]!.kind, entries[9999]!.nameSeed),
+      featureName(newest.kind, newest.nameSeed),
     );
 
     // Scrolling deep shifts the rendered slice without adding DOM nodes.
-    const viewport = el.querySelector<HTMLElement>('.aw-atlas-viewport')!;
+    const viewport = must(el.querySelector<HTMLElement>('.aw-atlas-viewport'), 'atlas viewport');
     viewport.scrollTop = 5_000 * 50;
     viewport.dispatchEvent(new Event('scroll'));
     expect(rows().length).toBeLessThan(32);
@@ -360,7 +369,7 @@ describe('atlas panel', () => {
         '.aw-survey-feature-kind, .aw-survey-feature-name, .aw-survey-new, .aw-disc-kicker, .aw-disc-name, .aw-wp-label, .aw-wp-dist, .aw-atlas-row-name, .aw-atlas-row-meta, .aw-atlas-stat dt, .aw-atlas-stat dd',
       )) {
         if (node.closest('[hidden]')) continue;
-        const fg = parseColor(getComputedStyle(node).color)!;
+        const fg = must(parseColor(getComputedStyle(node).color), `color for ${node.className}`);
         expect(
           contrast(fg, effectiveBg(node, white)),
           `white bg contrast ${node.className}`,
@@ -373,11 +382,14 @@ describe('atlas panel', () => {
     }
 
     // Readable at 200% text scale without collapsing virtual row height.
-    const host = root.querySelector<HTMLElement>('.aw-ui')!;
+    const host = must(root.querySelector<HTMLElement>('.aw-ui'), 'ui host');
     host.style.setProperty('--aw-scale', '2');
     atlasEl.querySelector<HTMLButtonElement>('.aw-atlas-toggle')?.click();
     atlasEl.querySelector<HTMLButtonElement>('.aw-atlas-toggle')?.click();
-    const firstItem = atlasEl.querySelector<HTMLElement>('.aw-atlas-item:not([hidden])')!;
+    const firstItem = must(
+      atlasEl.querySelector<HTMLElement>('.aw-atlas-item:not([hidden])'),
+      'first atlas item',
+    );
     expect(firstItem.getBoundingClientRect().height).toBeGreaterThanOrEqual(85);
   });
 });

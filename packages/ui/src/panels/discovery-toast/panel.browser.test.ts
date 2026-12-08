@@ -45,8 +45,9 @@ describe('discovery-toast panel', () => {
     const exitPointerLock = vi.fn();
     const { ui, panel, root } = mountFake({ explore: true, exitPointerLock });
     const el = panel('discovery-toast');
-    const live = el.querySelector<HTMLElement>('[role="status"]')!;
-    const card = el.querySelector<HTMLElement>('.aw-disc-card')!;
+    const live = el.querySelector<HTMLElement>('[role="status"]');
+    const card = el.querySelector<HTMLElement>('.aw-disc-card');
+    if (!live || !card) throw new Error('expected discovery toast elements');
     expect(live.getAttribute('aria-live')).toBe('polite');
     expect(card.hidden).toBe(true);
 

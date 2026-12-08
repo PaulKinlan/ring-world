@@ -582,6 +582,7 @@ const panel: Panel = {
       el.classList.toggle('aw-atlas-open', open);
       setAttr(toggleBtn, 'aria-expanded', String(open));
       if (open) {
+        api.releaseGameInput?.();
         api.exitPointerLock?.();
         cachedVpHeight = 0;
         renderWindow(true);
