@@ -1,0 +1,122 @@
+import type { ObsRecord } from '@arcward/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { attachLocal, flushAll, flushObs, initObs, obs, stopObs } from './recorder.ts';
+
+function capture(): ObsRecord[] {
+  const got: ObsRecord[] = [];
+  attachLocal((rs) => got.push(...rs));
+  return got;
+}
+
+afterEach(() => stopObs());
+
+describe('recorder with nobody listening', () => {
+  it('a span costs under 50 ns (bench)', () => {
+    initObs({ thread: 'sim', dev: false });
+    let x = 0;
+    const fn = () => {
+      x++;
+      return x;
+    };
+    const N = 2_000_000;
+    for (let i = 0; i < 100_000; i++) obs.span('warm', fn);
+    let best = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < 5; round++) {
+      const t0 = performance.now();
+      for (let i = 0; i < N; i++) obs.span('frame.sim', fn);
+      best = Math.min(best, ((performance.now() - t0) * 1e6) / N);
+    }
+    console.info(`obs.span, no sink: ${best.toFixed(2)} ns per call`);
+    expect(best).toBeLessThan(50);
+    expect(x).toBeGreaterThan(0);
+  });
+
+  it('begin/end with no sink returns a no-op token', () => {
+    initObs({ thread: 'sim', dev: false });
+    const t = obs.begin('a');
+    expect(t).toBe(-1);
+    obs.end(t);
+  });
+});
+
+describe('recorder with a listener', () => {
+  it('records spans with thread id, epoch times and duration', () => {
+    initObs({ thread: 'render', dev: false, sampleEvery: 1 });
+    const got = capture();
+    const before = Date.now();
+    const v = obs.span('outer', () => obs.span('inner', () => 7));
+    const tok = obs.begin('pair');
+    obs.end(tok);
+    flushObs();
+    expect(v).toBe(7);
+    const spans = got.filter((r) => r.k === 'span');
+    expect(spans.map((s) => s.n)).toEqual(['inner', 'outer', 'pair']);
+    for (const s of spans) {
+      expect(s.th).toBe('render');
+      if (s.k !== 'span') continue;
+      expect(Math.abs(s.t0 - before)).toBeLessThan(1000);
+      expect(s.d).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('keeps spans for 1 in sampleEvery frames', () => {
+    initObs({ thread: 'sim', dev: false, sampleEvery: 4 });
+    const got = capture();
+    for (let f = 0; f < 40; f++) {
+      obs.frame();
+      obs.span('step', () => 0);
+    }
+    flushObs();
+    expect(got.filter((r) => r.k === 'span')).toHaveLength(10);
+  });
+
+  it('never samples errors, and flushes them at once', () => {
+    initObs({ thread: 'gen0', dev: false, sampleEvery: 1000 });
+    const got = capture();
+    obs.frame();
+    obs.error(new TypeError('bad tile'), { tile: 3 });
+    const e = got.find((r) => r.k === 'error');
+    expect(e).toMatchObject({ k: 'error', th: 'gen0', msg: 'TypeError: bad tile', d: { tile: 3 } });
+    expect(e?.k === 'error' && e.stack).toContain('bad tile');
+  });
+
+  it('sums counts per flush and summarises histograms', () => {
+    initObs({ thread: 'main', dev: false });
+    const got = capture();
+    obs.count('draws', 3);
+    obs.count('draws', 4);
+    const h = obs.hist('frame.ms');
+    for (let i = 1; i <= 100; i++) h.add(i / 10);
+    flushAll();
+    expect(got.find((r) => r.k === 'count')).toMatchObject({ n: 'draws', v: 7 });
+    const hr = got.find((r) => r.k === 'hist');
+    expect(hr).toMatchObject({ n: 'frame.ms', count: 100, max: 10 });
+    expect(hr?.k === 'hist' && hr.p50).toBeCloseTo(5, 0);
+  });
+
+  it('sends over a MessagePort as an obs message', async () => {
+    const { port1, port2 } = new MessageChannel();
+    initObs({ thread: 'sim', port: port1, dev: false });
+    const msg = new Promise<unknown>((resolve) => {
+      port2.onmessage = (ev) => resolve(ev.data);
+    });
+    obs.event('ring.loaded', { ms: 12 });
+    flushObs();
+    expect(await msg).toMatchObject({
+      v: 1,
+      type: 'obs',
+      records: [{ k: 'event', n: 'ring.loaded', th: 'sim', d: { ms: 12 } }],
+    });
+    port1.close();
+    port2.close();
+  });
+
+  it('drops spans past capacity and counts the loss', () => {
+    initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
+    const got = capture();
+    for (let i = 0; i < 5000; i++) obs.end(obs.begin('x'));
+    flushObs();
+    expect(got.filter((r) => r.k === 'span')).toHaveLength(4096);
+    expect(got.find((r) => r.k === 'count' && r.n === 'obs.dropped')).toMatchObject({ v: 904 });
+  });
+});

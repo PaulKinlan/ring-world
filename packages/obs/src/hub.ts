@@ -1,0 +1,143 @@
+// The main-thread hub (plan section 10): gathers records from every thread's obs port and
+// from the main thread itself, watches the page, and hands everything to the sinks.
+import { isMessage, type ObsContext, type ObsRecord } from '@arcward/core';
+import {
+  observeMemory,
+  observePageErrors,
+  observePerformance,
+  observeReports,
+} from './browser-sources.ts';
+import { telemetryEnabled } from './consent.ts';
+import { attachLocal, currentThread, flushAll, obs } from './recorder.ts';
+import { scrubText } from './scrub.ts';
+import type { Sink } from './sink.ts';
+import { consoleSink } from './sinks/console.ts';
+import { type NetworkSinkOptions, networkSink } from './sinks/network.ts';
+import { userTimingSink } from './sinks/user-timing.ts';
+
+export interface HubOptions {
+  /** The collector route, normally OBS_ENDPOINT. */
+  endpoint: string;
+  ctx: ObsContext;
+  /** One obs port per worker. More can be added with `addPort`. */
+  ports: MessagePort[];
+  /** How often batches go to the network, ms. Plan: 10000. */
+  flushMs: number;
+  /** Development build: console (everything) and User Timing sinks. Default false. */
+  dev?: boolean;
+  /** Override the telemetry switch (default: `telemetryEnabled()`). Off keeps only console output. */
+  telemetry?: boolean;
+  /** Watch the page (reports, performance, errors, memory). Default true. */
+  observePage?: boolean;
+  /** For tests. */
+  network?: Partial<NetworkSinkOptions>;
+}
+
+export interface Hub {
+  /** Whether records may leave the browser. */
+  readonly telemetry: boolean;
+  readonly ctx: ObsContext;
+  /** Address changes as you walk. Records made before the change keep the old context. */
+  setContext(partial: Partial<ObsContext>): void;
+  addSink(sink: Sink): void;
+  removeSink(sink: Sink): void;
+  addPort(port: MessagePort): void;
+  /** Sends what is buffered. `final` uses sendBeacon, for page hide. */
+  flush(final?: boolean): void;
+  stop(): void;
+}
+
+/** Ring names a player typed must not reach telemetry (docs/design/32 P1). */
+function safeContext(ctx: ObsContext): ObsContext {
+  return { ...ctx, address: scrubText(ctx.address) };
+}
+
+export function startHub(opts: HubOptions): Hub {
+  if (currentThread() !== 'main') throw new Error('startHub runs on the main thread only');
+  const telemetry = opts.telemetry ?? telemetryEnabled();
+  const dev = opts.dev ?? false;
+  let ctx = safeContext(opts.ctx);
+  const sinks: Sink[] = [consoleSink(dev ? 'all' : 'errors')];
+  if (dev) sinks.push(userTimingSink());
+  if (telemetry) sinks.push(networkSink({ endpoint: opts.endpoint, ...opts.network }));
+  const ports: MessagePort[] = [];
+  const stops: Array<() => void> = [];
+
+  function receive(records: ObsRecord[]): void {
+    for (const s of sinks) {
+      try {
+        s.write(records, ctx);
+      } catch (e) {
+        // A broken sink must not take the others down, nor loop through obs.
+        console.error(`[obs] sink ${s.name} failed`, e);
+      }
+    }
+  }
+
+  function addPort(port: MessagePort): void {
+    port.onmessage = (ev: MessageEvent) => {
+      const m = ev.data;
+      if (isMessage(m) && m.type === 'obs') receive(m.records);
+    };
+    ports.push(port);
+  }
+
+  function flush(final = false): void {
+    flushAll();
+    for (const s of sinks) {
+      try {
+        s.flush?.(final);
+      } catch (e) {
+        console.error(`[obs] sink ${s.name} flush failed`, e);
+      }
+    }
+  }
+
+  attachLocal(receive);
+  for (const p of opts.ports) addPort(p);
+
+  if (opts.observePage ?? true) {
+    stops.push(observePageErrors(), observeReports(), observePerformance(), observeMemory());
+    const onHide = () => flush(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush(true);
+    };
+    addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVisibility);
+    stops.push(() => {
+      removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onVisibility);
+    });
+  }
+
+  const timer = setInterval(() => flush(false), opts.flushMs);
+  stops.push(() => clearInterval(timer));
+  obs.event('obs.start', { telemetry, dev });
+
+  return {
+    telemetry,
+    get ctx() {
+      return ctx;
+    },
+    setContext(partial) {
+      flushAll();
+      ctx = safeContext({ ...ctx, ...partial });
+    },
+    addSink(sink) {
+      sinks.push(sink);
+    },
+    removeSink(sink) {
+      const i = sinks.indexOf(sink);
+      if (i >= 0) sinks.splice(i, 1);
+    },
+    addPort,
+    flush,
+    stop() {
+      for (const s of stops) s();
+      flush(true);
+      for (const s of sinks) s.close?.();
+      for (const p of ports) p.onmessage = null;
+      attachLocal(undefined);
+    },
+  };
+}

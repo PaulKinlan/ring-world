@@ -1,0 +1,307 @@
+// The per-thread recorder: one instance per thread (each worker loads its own copy of
+// the module). Spans, histograms, counters, events and errors are buffered here and
+// flushed over the thread's obs port, or straight to the hub on the main thread.
+//
+// Cost rule (08): with no port and no hub, every call returns at once. In hot paths
+// `begin`/`end` and `Hist.add` write to typed arrays and never allocate.
+import type { ObsPortMessage, ObsRecord, ThreadId } from '@arcward/core';
+import { Hist } from './hist.ts';
+import { scrubStack, scrubText, scrubUrl } from './scrub.ts';
+
+export interface ObsInitOptions {
+  thread: ThreadId;
+  /** Where this thread's records go. Leave out on the main thread (the hub takes them). */
+  port?: MessagePort;
+  /** Spans are kept for 1 in this many frames (see `obs.frame`). Default 60. Errors are never sampled. */
+  sampleEvery?: number;
+  /** Development build: with nothing listening, events also print to this thread's console. */
+  dev: boolean;
+}
+
+/** Records are flushed this often (ms). Errors flush at once. */
+export const FLUSH_MS = 1000;
+/** Histograms are summarised and reset this often (ms), plan section 10. */
+export const HIST_FLUSH_MS = 5000;
+/** Completed spans kept between flushes; more are dropped and counted. */
+export const SPAN_CAPACITY = 4096;
+/** Spans open at the same time (nesting depth across all names). */
+const OPEN_SLOTS = 256;
+/** Events and errors kept between flushes. */
+const RECORD_CAPACITY = 1024;
+
+type Deliver = (records: ObsRecord[]) => void;
+
+// --- state (module-level so hot paths read plain variables) -------------------------
+let thread: ThreadId = 'main';
+let port: MessagePort | undefined;
+let local: Deliver | undefined;
+let dev = false;
+let active = false;
+let sampleEvery = 60;
+let frameNo = 0;
+let sampled = true;
+let timer: ReturnType<typeof setInterval> | undefined;
+let lastHistFlush = 0;
+
+const nameIds = new Map<string, number>();
+const names: string[] = [];
+
+const openName = new Uint16Array(OPEN_SLOTS);
+const openT0 = new Float64Array(OPEN_SLOTS);
+let nextToken = 0;
+
+const spanName = new Uint16Array(SPAN_CAPACITY);
+const spanT0 = new Float64Array(SPAN_CAPACITY);
+const spanD = new Float64Array(SPAN_CAPACITY);
+let spanLen = 0;
+let spansDropped = 0;
+
+const hists = new Map<string, Hist>();
+const counts = new Map<string, number>();
+let pending: ObsRecord[] = [];
+
+const perf = globalThis.performance;
+const origin = perf.timeOrigin;
+
+function nameId(name: string): number {
+  let id = nameIds.get(name);
+  if (id === undefined) {
+    id = names.length;
+    names.push(name);
+    nameIds.set(name, id);
+  }
+  return id;
+}
+
+/** Wall-clock milliseconds since the epoch, the same scale on every thread. */
+export function nowEpoch(): number {
+  return origin + perf.now();
+}
+
+function refreshActive(): void {
+  active = port !== undefined || local !== undefined;
+}
+
+/** Starts this thread's recorder. Call once, first thing in each thread's entry point. */
+export function initObs(opts: ObsInitOptions): void {
+  thread = opts.thread;
+  port = opts.port;
+  dev = opts.dev;
+  sampleEvery = Math.max(1, Math.floor(opts.sampleEvery ?? 60));
+  frameNo = 0;
+  sampled = true;
+  lastHistFlush = perf.now();
+  refreshActive();
+  if (timer !== undefined) clearInterval(timer);
+  timer = setInterval(flushObs, FLUSH_MS);
+  // Node: do not hold the process open for telemetry.
+  (timer as { unref?: () => void }).unref?.();
+}
+
+/** Main thread only: the hub receives this thread's records directly. */
+export function attachLocal(deliver: Deliver | undefined): void {
+  local = deliver;
+  refreshActive();
+}
+
+/** The thread this recorder reports as. */
+export function currentThread(): ThreadId {
+  return thread;
+}
+
+/** Stops the flush timer and clears everything. For tests and teardown. */
+export function stopObs(): void {
+  if (timer !== undefined) clearInterval(timer);
+  timer = undefined;
+  port = undefined;
+  local = undefined;
+  active = false;
+  spanLen = 0;
+  spansDropped = 0;
+  pending = [];
+  hists.clear();
+  counts.clear();
+}
+
+function push(r: ObsRecord): void {
+  if (pending.length >= RECORD_CAPACITY) {
+    spansDropped++;
+    return;
+  }
+  pending.push(r);
+}
+
+/** Sends everything buffered now. Called on a timer, after errors, and on page hide. */
+export function flushObs(): void {
+  if (!active) return;
+  const t = nowEpoch();
+  const out = pending;
+  pending = [];
+  for (let i = 0; i < spanLen; i++) {
+    out.push({
+      k: 'span',
+      n: names[spanName[i] ?? 0] ?? '?',
+      th: thread,
+      t0: origin + (spanT0[i] ?? 0),
+      d: spanD[i] ?? 0,
+    });
+  }
+  spanLen = 0;
+  if (spansDropped > 0) {
+    counts.set('obs.dropped', (counts.get('obs.dropped') ?? 0) + spansDropped);
+    spansDropped = 0;
+  }
+  for (const [n, v] of counts) out.push({ k: 'count', n, th: thread, t, v });
+  counts.clear();
+  if (perf.now() - lastHistFlush >= HIST_FLUSH_MS) flushHists(out, t);
+  if (out.length > 0) deliver(out);
+}
+
+function flushHists(out: ObsRecord[], t: number): void {
+  lastHistFlush = perf.now();
+  for (const h of hists.values()) {
+    if (h.count === 0) continue;
+    out.push({ k: 'hist', n: h.name, th: thread, t, ...h.summary() });
+    h.reset();
+  }
+}
+
+/** Summarises histograms now, whatever the interval. For page hide and tests. */
+export function flushAll(): void {
+  if (!active) return;
+  const out: ObsRecord[] = [];
+  flushHists(out, nowEpoch());
+  pending.push(...out);
+  flushObs();
+}
+
+function deliver(records: ObsRecord[]): void {
+  if (local) {
+    local(records);
+  } else if (port) {
+    const msg: ObsPortMessage = { v: 1, type: 'obs', records };
+    port.postMessage(msg);
+  }
+}
+
+/** Turns anything thrown into an error record, scrubbed per docs/design/32. */
+export function errorRecord(
+  err: unknown,
+  data: Record<string, unknown> | undefined,
+  th: ThreadId,
+  src?: string,
+): ObsRecord {
+  let msg: string;
+  let stack: string | undefined;
+  if (err instanceof Error) {
+    msg = `${err.name}: ${err.message}`;
+    stack = err.stack;
+  } else if (typeof err === 'string') {
+    msg = err;
+  } else {
+    try {
+      msg = JSON.stringify(err) ?? String(err);
+    } catch {
+      msg = String(err);
+    }
+  }
+  const r: ObsRecord = { k: 'error', th, t: nowEpoch(), msg: scrubText(msg) };
+  if (stack) r.stack = scrubStack(stack);
+  if (src) r.src = scrubUrl(src);
+  if (data) r.d = data;
+  return r;
+}
+
+const NO_TOKEN = -1;
+
+/** The telemetry API every module uses (08). */
+export const obs = {
+  /** Marks the start of a frame. Decides whether this frame's spans are kept (1 in `sampleEvery`). */
+  frame(): void {
+    frameNo++;
+    sampled = frameNo % sampleEvery === 0;
+  },
+
+  /** Times `fn`. Free when nothing listens or the frame is not sampled. */
+  span<T>(name: string, fn: () => T): T {
+    if (!active || !sampled) return fn();
+    const tok = obs.begin(name);
+    try {
+      return fn();
+    } finally {
+      obs.end(tok);
+    }
+  },
+
+  /** Opens a span without a closure. Pair with `end`. Allocation-free. */
+  begin(name: string): number {
+    if (!active || !sampled) return NO_TOKEN;
+    const tok = nextToken;
+    nextToken = (nextToken + 1) & 0x3fffffff;
+    const slot = tok & (OPEN_SLOTS - 1);
+    openName[slot] = nameId(name);
+    openT0[slot] = perf.now();
+    return tok;
+  },
+
+  /** Closes the span `begin` returned. Allocation-free. */
+  end(token: number): void {
+    if (token < 0) return;
+    const slot = token & (OPEN_SLOTS - 1);
+    if (spanLen >= SPAN_CAPACITY) {
+      spansDropped++;
+      return;
+    }
+    const t0 = openT0[slot] ?? 0;
+    spanName[spanLen] = openName[slot] ?? 0;
+    spanT0[spanLen] = t0;
+    spanD[spanLen] = perf.now() - t0;
+    spanLen++;
+  },
+
+  /** A named histogram, created once; keep the returned object and call `add(ms)` per sample. */
+  hist(name: string): Hist {
+    let h = hists.get(name);
+    if (!h) {
+      h = new Hist(name);
+      hists.set(name, h);
+    }
+    return h;
+  },
+
+  /** Adds `v` to a counter; the sum over each flush interval is sent. */
+  count(name: string, v: number): void {
+    if (!active) return;
+    counts.set(name, (counts.get(name) ?? 0) + v);
+  },
+
+  /** Something notable happened. */
+  event(name: string, data?: Record<string, unknown>): void {
+    if (!active) {
+      // Nobody listens: in development, say it on this thread's console.
+      if (dev) console.info(`[obs:${thread}] ${name}`, data ?? '');
+      return;
+    }
+    const r: ObsRecord = { k: 'event', n: name, th: thread, t: nowEpoch() };
+    if (data) r.d = data;
+    push(r);
+  },
+
+  /** Something went wrong. Never sampled; flushed at once. */
+  error(err: unknown, data?: Record<string, unknown>): void {
+    obs.errorFrom(err, data);
+  },
+
+  /** As `error`, with the script URL it came from. Used by the error hooks. */
+  errorFrom(err: unknown, data?: Record<string, unknown>, src?: string): void {
+    if (!active) {
+      // Nobody listens: errors still show locally, always.
+      console.error(`[obs:${thread}]`, err, data ?? '');
+      return;
+    }
+    pending.push(errorRecord(err, data, thread, src));
+    flushObs();
+  },
+};
+
+export type Obs = typeof obs;

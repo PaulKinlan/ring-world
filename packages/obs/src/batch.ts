@@ -1,0 +1,79 @@
+// Batches for the collector: at most OBS_MAX_BATCH_BYTES of JSON each (plan section 10).
+import { OBS_MAX_BATCH_BYTES, type ObsBatch, type ObsContext, type ObsRecord } from '@arcward/core';
+
+/** UTF-8 length of a string without allocating a buffer. */
+export function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+/** A record too big for any batch on its own loses its bulk rather than being lost. */
+function shrink(r: ObsRecord): ObsRecord {
+  if (r.k === 'error') {
+    const out: ObsRecord = { k: 'error', th: r.th, t: r.t, msg: r.msg.slice(0, 500) };
+    if (r.stack) out.stack = r.stack.slice(0, 4000);
+    if (r.src) out.src = r.src;
+    out.d = { truncated: true };
+    return out;
+  }
+  if (r.k === 'event') return { k: 'event', n: r.n, th: r.th, t: r.t, d: { truncated: true } };
+  return r;
+}
+
+export interface SplitResult {
+  /** JSON bodies, each an ObsBatch of at most `maxBytes`. */
+  bodies: string[];
+  /** Records that could not fit even when shrunk. */
+  dropped: number;
+}
+
+/** Splits records into ObsBatch JSON bodies of at most `maxBytes` each, in order. */
+export function splitBatches(
+  ctx: ObsContext,
+  records: readonly ObsRecord[],
+  maxBytes: number = OBS_MAX_BATCH_BYTES,
+): SplitResult {
+  const head = `{"v":1,"ctx":${JSON.stringify(ctx)},"records":[`;
+  const tail = ']}';
+  const base = utf8Length(head) + utf8Length(tail);
+  const bodies: string[] = [];
+  let dropped = 0;
+  let parts: string[] = [];
+  let size = base;
+  for (const rec of records) {
+    let json = JSON.stringify(rec);
+    let len = utf8Length(json);
+    if (base + len > maxBytes) {
+      json = JSON.stringify(shrink(rec));
+      len = utf8Length(json);
+      if (base + len > maxBytes) {
+        dropped++;
+        continue;
+      }
+    }
+    const sep = parts.length > 0 ? 1 : 0;
+    if (size + sep + len > maxBytes) {
+      bodies.push(head + parts.join(',') + tail);
+      parts = [];
+      size = base;
+    }
+    size += (parts.length > 0 ? 1 : 0) + len;
+    parts.push(json);
+  }
+  if (parts.length > 0) bodies.push(head + parts.join(',') + tail);
+  return { bodies, dropped };
+}
+
+/** Parses a body back; for tests and the dev tools. */
+export function parseBatch(body: string): ObsBatch {
+  return JSON.parse(body) as ObsBatch;
+}
