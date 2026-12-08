@@ -38,6 +38,10 @@ export const BUDGETS = {
   waterNetworkMs: 50,
   /** Water pass GPU time at 1080p on an integrated GPU. */
   waterGpuMs: 0.6,
+  /** One sector's ranked notable-feature list in a worker, low-end laptop (20). */
+  sectorFeaturesMs: 30,
+  /** Nearest notable feature lookup to a point (20). */
+  featureLookupUs: 20,
 } as const;
 
 /** The GPU time each group of passes may spend per frame, in milliseconds, for one tier. */

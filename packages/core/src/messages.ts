@@ -1,6 +1,13 @@
 // Every message between threads (plan section 6). Each has `v: 1` and a `type`.
 // Arrays inside TileData and OverviewData travel in the transfer list, not copied.
 import type { RingPos, TileKey } from './coords.ts';
+import type {
+  AtlasEntry,
+  AtlasSnapshot,
+  FeatureKind,
+  FeatureRef,
+  SectorFeatures,
+} from './explore.ts';
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
@@ -72,6 +79,12 @@ export type MainToSim =
   | M<'debugHop', DebugHop>
   /** Benchmarks and scripted cameras: sim moves the view along the keyframes, ignoring input. */
   | M<'followPath', { keyframes: PathKeyframe[] }>
+  /** Restore the saved atlas for the active ring, or clear with `null` (20). */
+  | M<'loadAtlas', { snapshot: AtlasSnapshot | null }>
+  /** Place a waypoint at a ring position, optionally anchored to a notable feature (20). */
+  | M<'setWaypoint', { pos: RingPos; label: string; feature?: FeatureRef }>
+  /** Remove an active waypoint by id (20). */
+  | M<'clearWaypoint', { id: number }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -102,6 +115,8 @@ export interface SurveyResult {
   distanceM?: number;
   /** Set when the ray lands on water: what kind, and how deep it is at that point (35). */
   water?: { kind: Exclude<WaterKind, 'none'>; depthM: number };
+  /** Set when the ray snaps to a notable feature (20). */
+  feature?: { ref: FeatureRef; kind: FeatureKind; nameSeed: number; discovered: boolean };
 }
 
 // sim -> main
@@ -109,7 +124,11 @@ export type SimToMain =
   | M<'ready'>
   | M<'view', { pos: RingPos; look: [number, number]; timeS: number; mode: 'walk' | 'fly' }>
   | M<'survey', SurveyResult>
-  | M<'pathDone'>;
+  | M<'pathDone'>
+  /** Emitted when sim records a newly discovered notable feature (20). */
+  | M<'discovery', { entry: AtlasEntry }>
+  /** Current ring atlas, sent after `loadAtlas` and on each change at most once a second (20). */
+  | M<'atlas', { snapshot: AtlasSnapshot }>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -144,7 +163,9 @@ export type GenJob =
     }
   | PlantJob
   /** The rivers, lakes and seas of one province (35). */
-  | { kind: 'genWaterNetwork'; ringKey: RingKey; provinceId: number };
+  | { kind: 'genWaterNetwork'; ringKey: RingKey; provinceId: number }
+  /** Ranked notable features of one sector (20). */
+  | { kind: 'genSectorFeatures'; ringKey: RingKey; i: number; j: number };
 
 /** What a job resolves to. Typed arrays and buffers inside `data` travel in the transfer list. */
 export type GenResult =
@@ -158,7 +179,9 @@ export type GenResult =
       provinceId: number;
       data: ArrayBuffer;
       byteLength: number;
-    };
+    }
+  /** Ranked notable features for one sector, sorted by `score` descending (20). */
+  | { kind: 'sectorFeatures'; data: SectorFeatures };
 
 /** The result type for a given job, for typing a pool: `JobPool<GenJob, GenResult>`. */
 export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
@@ -171,7 +194,9 @@ export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
         ? Extract<GenResult, { kind: 'treeMesh' }>
         : J extends { kind: 'genWaterNetwork' }
           ? Extract<GenResult, { kind: 'waterNetwork' }>
-          : never;
+          : J extends { kind: 'genSectorFeatures' }
+            ? Extract<GenResult, { kind: 'sectorFeatures' }>
+            : never;
 
 // copy fallback for snapshots when shared memory is unavailable
 export type SnapshotCopy = M<'snapshot', { name: 'input' | 'view'; buffer: ArrayBuffer }>;
@@ -206,9 +231,14 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setFlySpeed: true,
   debugHop: true,
   followPath: true,
+  loadAtlas: true,
+  setWaypoint: true,
+  clearWaypoint: true,
   view: true,
   survey: true,
   pathDone: true,
+  discovery: true,
+  atlas: true,
   obs: true,
 };
 

@@ -3,6 +3,7 @@
 export * from './address.ts';
 export * from './budgets.ts';
 export * from './coords.ts';
+export * from './explore.ts';
 export * from './flags.ts';
 export * from './frame-uniforms.ts';
 export * from './ids.ts';
