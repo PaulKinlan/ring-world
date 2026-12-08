@@ -1,0 +1,147 @@
+// AudioWorkletProcessor 'arcward-ambience': zero-allocation procedural wind, shelter/submersion
+// attenuation, and stereo-panned water proximity bed (docs/tasks/audio-ambience.md).
+import { VIEW_SNAPSHOT_BYTES } from '@arcward/core';
+import { SnapshotReader } from '@arcward/transport';
+import { emptyMotion, FIXED_STRENGTH, readMotion } from '../wind-params.ts';
+import { emptyAmbienceParams, mergeAmbienceParams, sanitizeAmbienceParams } from './params.ts';
+import {
+  AMBIENCE_PROCESSOR,
+  type AmbienceIn,
+  type AmbienceOut,
+  type AmbienceWorkletOptions,
+} from './protocol.ts';
+import { type AmbienceViews, ambienceViews, readAmbienceParams } from './shared.ts';
+import { AmbienceVoice } from './voice.ts';
+
+declare const sampleRate: number;
+declare function registerProcessor(
+  name: string,
+  ctor: new (options: AudioWorkletNodeOptions) => unknown,
+): void;
+declare class AudioWorkletProcessor {
+  readonly port: MessagePort;
+  constructor(options?: AudioWorkletNodeOptions);
+}
+
+/** Poll shared snapshots every 4 render quanta (512 frames, ~10.7 ms at 48 kHz). */
+const READ_EVERY_BLOCKS = 4;
+
+class AmbienceProcessor extends AudioWorkletProcessor {
+  readonly #voice: AmbienceVoice;
+  readonly #viewReader: SnapshotReader | null;
+  readonly #paramViews: AmbienceViews | null;
+  readonly #motion = emptyMotion();
+  readonly #params = emptyAmbienceParams();
+  readonly #fixedStrength: number;
+  #heightM = 0;
+  #speedMps = 0;
+  #hasLiveMotion = false;
+  #windOverride = -1;
+  #stopped = false;
+  #blocks = 0;
+  #viewReads = 0;
+  #failedViewReads = 0;
+  #paramReads = 0;
+  #failedParamReads = 0;
+
+  constructor(options: AudioWorkletNodeOptions) {
+    super(options);
+    const opts = (options.processorOptions ?? {}) as Partial<AmbienceWorkletOptions>;
+    this.#fixedStrength = opts.fixedStrength ?? FIXED_STRENGTH;
+    if (opts.initialParams) sanitizeAmbienceParams(opts.initialParams, this.#params);
+    this.#viewReader = opts.view
+      ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
+      : null;
+    this.#paramViews = opts.paramsBuffer ? ambienceViews(opts.paramsBuffer) : null;
+    this.#voice = new AmbienceVoice(
+      sampleRate,
+      opts.seed ?? 0x9e37_79b9,
+      this.#params,
+      0,
+      0,
+      this.#fixedStrength,
+    );
+    this.port.onmessage = (ev: MessageEvent<AmbienceIn>) => this.#onMessage(ev.data);
+  }
+
+  #onMessage(m: AmbienceIn): void {
+    switch (m.type) {
+      case 'params':
+        mergeAmbienceParams(this.#params, m.params);
+        break;
+      case 'windOverride':
+        this.#windOverride = m.strength === null || !Number.isFinite(m.strength) ? -1 : m.strength;
+        break;
+      case 'stats': {
+        const out: AmbienceOut = {
+          type: 'stats',
+          id: m.id,
+          blocks: this.#blocks,
+          viewReads: this.#viewReads,
+          failedViewReads: this.#failedViewReads,
+          paramReads: this.#paramReads,
+          failedParamReads: this.#failedParamReads,
+          windLevel: this.#voice.windLevel,
+          waterLevel: this.#voice.waterLevel,
+          sharedView: this.#viewReader !== null,
+          sharedParams: this.#paramViews !== null,
+        };
+        this.port.postMessage(out);
+        break;
+      }
+      case 'stop':
+        this.#stopped = true;
+        break;
+    }
+  }
+
+  process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    if (this.#stopped) return false;
+    const out = outputs[0];
+    const left = out?.[0];
+    if (!left) return true;
+    const right = out[1] ?? null;
+
+    if (this.#blocks % READ_EVERY_BLOCKS === 0) {
+      if (this.#viewReader) {
+        this.#viewReads++;
+        const m = this.#motion;
+        if (readMotion(this.#viewReader.views, m)) {
+          if (m.seq > 0) {
+            this.#heightM = m.heightM;
+            this.#speedMps = m.speedMps;
+            this.#hasLiveMotion = true;
+          }
+        } else {
+          this.#failedViewReads++;
+        }
+      }
+      if (this.#paramViews) {
+        this.#paramReads++;
+        if (!readAmbienceParams(this.#paramViews, this.#params)) {
+          // Sequence 0 before the first writer commit is expected; count only torn/contended reads.
+          if (Atomics.load(this.#paramViews.i32, 0) !== 0) {
+            this.#failedParamReads++;
+          }
+        }
+      }
+    }
+
+    const override =
+      this.#windOverride >= 0 ? this.#windOverride : this.#hasLiveMotion ? -1 : this.#fixedStrength;
+    this.#voice.render(
+      left,
+      right,
+      left.length,
+      this.#heightM,
+      this.#speedMps,
+      this.#params,
+      override,
+    );
+    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    this.#blocks++;
+    return true;
+  }
+}
+
+registerProcessor(AMBIENCE_PROCESSOR, AmbienceProcessor);

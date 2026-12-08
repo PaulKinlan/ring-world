@@ -62,8 +62,13 @@ export function stripNonCode(src: string): string {
     const d = src[i + 1];
     if (inTemplate) {
       if (c === '\\') {
-        out += blank(c) + blank(d ?? ' ');
-        i += 2;
+        if (i + 1 < n) {
+          out += ` ${blank(d as string)}`;
+          i += 2;
+        } else {
+          out += ' ';
+          i++;
+        }
       } else if (c === '`') {
         inTemplate = false;
         out += '_';
@@ -86,16 +91,20 @@ export function stripNonCode(src: string): string {
       i++;
       let inClass = false;
       while (i < n && src[i] !== '\n' && (inClass || src[i] !== '/')) {
-        if (src[i] === '\\') {
-          out += ' ';
-          i++;
-        } else if (src[i] === '[') inClass = true;
+        if (src[i] === '\\' && i + 1 < n && src[i + 1] !== '\n') {
+          out += '  ';
+          i += 2;
+          continue;
+        }
+        if (src[i] === '[') inClass = true;
         else if (src[i] === ']') inClass = false;
-        out += blank(src[i] ?? ' ');
+        out += blank(src[i] as string);
         i++;
       }
-      out += '_';
-      i++;
+      if (i < n && src[i] === '/') {
+        out += '_';
+        i++;
+      }
     } else if (c === '/' && d === '/') {
       while (i < n && src[i] !== '\n') {
         out += ' ';
@@ -109,15 +118,18 @@ export function stripNonCode(src: string): string {
       out += ' ';
       i++;
       while (i < n && src[i] !== c && src[i] !== '\n') {
-        if (src[i] === '\\') {
-          out += ' ';
-          i++;
+        if (src[i] === '\\' && i + 1 < n) {
+          out += ` ${blank(src[i + 1] as string)}`;
+          i += 2;
+          continue;
         }
-        out += blank(src[i] ?? ' ');
+        out += blank(src[i] as string);
         i++;
       }
-      out += '_';
-      i++;
+      if (i < n && src[i] === c) {
+        out += '_';
+        i++;
+      }
     } else if (c === '`') {
       inTemplate = true;
       out += ' ';
@@ -151,12 +163,24 @@ export function stripNonCode(src: string): string {
  * and wrong for the rare `if (x) /re/.test(y)`; the cost of that case is a false report
  * (loud), never a hidden one.
  */
-function regexMayStart(codeSoFar: string): boolean {
+export function regexMayStart(codeSoFar: string): boolean {
   const before = codeSoFar.trimEnd();
   if (before === '') return true;
   if (before.endsWith('++') || before.endsWith('--')) return false; // n++ / 2
   const last = before[before.length - 1] as string;
-  if ('(,=:[!&|?{};+-*%<>~^'.includes(last)) return true;
+  if (last === '!') {
+    // Distinguish TypeScript postfix non-null assertions (`count! / 2`, `arr[0]! / 2`, `fn()! / 2`)
+    // from prefix logical negation (`!/re/.test(x)`, `return !/re/.test(x)`).
+    const prev = before.slice(0, -1).trimEnd();
+    if (prev !== '') {
+      const prevLast = prev[prev.length - 1] as string;
+      const prevIsKeyword =
+        /(?:^|[^\w$.])(?:return|throw|typeof|case|in|of|void|do|else|yield|await)$/.test(prev);
+      if (!prevIsKeyword && /[\w$)\]]/.test(prevLast)) return false;
+    }
+    return true;
+  }
+  if ('(,=:[&|?{};+-*%<>~^'.includes(last)) return true;
   return /(?:^|[^\w$.])(?:return|throw|typeof|case|in|of|void|do|else|yield|await)$/.test(before);
 }
 
