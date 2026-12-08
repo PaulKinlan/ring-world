@@ -13,6 +13,8 @@ describe('golden vectors (Node)', () => {
         new URL('../golden/rng.json', import.meta.url),
         `${JSON.stringify(now, null, 2)}\n`,
       );
+      // The imported `golden` is the old file: nothing to compare against until the next run.
+      return;
     }
     expect(now).toEqual(golden);
   });
