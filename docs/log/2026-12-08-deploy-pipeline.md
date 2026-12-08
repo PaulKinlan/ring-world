@@ -35,5 +35,23 @@ Tool: Claude Code, Claude Opus 5.5. PR #100, branch `claude/deploy-pipeline-2942
 - Previews do not inherit top-level vars or bindings; everything is repeated.
 - Workers Builds runs its install in the root directory using the lockfile it finds.
 
+## Verified on the preview (03:05 UTC, commit 2fb0037)
+- Preview build `6825743c` succeeded: migration applied to `arcward_obs_preview`,
+  `wrangler preview` published
+  https://claude-deploy-pipeline-2942-arcward.kinlan-test.workers.dev.
+- Headers on `/`: COEP `require-corp`, COOP `same-origin` (both with `report-to`),
+  CORP, Document-Policy, `Reporting-Endpoints: default="<preview origin>/_/reports"`.
+  `/_/health` says `env: preview`, `isolation: enforce`.
+- Headless Chromium (Playwright): `crossOriginIsolated === true`, SharedArrayBuffer
+  present; the fixture's "send an obs batch" button got 204.
+- D1 through the connector: `arcward_obs_preview` has 1 error ("fixture error") and 1
+  event; `arcward_obs` has no tables yet (not migrated until the first production build),
+  so nothing reached production.
+- The GitHub check "Workers Builds: arcward" appeared on the PR, green.
+- Other open branches (e.g. `claude/render-core-24`) also got preview builds; they fail
+  until they merge `main` after this lands, because the build script is not on them.
+  Noted in the ops guide.
+
 ## Left
-- Verify the preview URL, then production after merge (definition of done).
+- After merge: production build, the same checks on
+  https://arcward.kinlan-test.workers.dev, and a docs-only push starting no build.

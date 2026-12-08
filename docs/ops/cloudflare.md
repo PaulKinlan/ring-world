@@ -56,6 +56,43 @@ everything they need is repeated under `previews`. Local development and the tes
 `ENV=dev` themselves (`--var ENV:dev` in `dev:fixture`, and `src/test/worker.ts`).
 Source maps are uploaded with every version (`upload_source_maps`).
 
+## Finding a branch's preview URL
+
+A branch's preview lives at a stable URL that follows its latest build:
+
+    https://<branch, with / and other symbols turned into ->-arcward.kinlan-test.workers.dev
+
+For example `claude/deploy-pipeline-2942` is
+`https://claude-deploy-pipeline-2942-arcward.kinlan-test.workers.dev`. Each build also
+has a unique deployment URL, printed at the end of its log. On the pull request, the
+check run "Workers Builds: arcward" links to the build, and Cloudflare's app comments
+the URL when it posts one. `GET /_/health` on any deployment answers with its `env`
+(`preview` or `prod`) and isolation mode.
+
+## Seeing browser reports and errors from a preview
+
+Local development is plain HTTP (decision `2026-12-08-local-dev-over-http`), and Chrome
+delivers endpoint reports (crash, deprecation, intervention, COOP and COEP violations)
+only over HTTPS, so these are tested on a branch preview.
+
+1. Open the branch's preview URL in Chrome and do the thing that should produce the
+   report. Every response carries
+   `Reporting-Endpoints: default="<that preview's origin>/_/reports"`, so the browser
+   posts reports back to the same preview. Chrome batches them: allow a minute or so,
+   and keep the tab open (crash reports arrive on the next load).
+2. The Worker stores reports in table `reports` of `arcward_obs_preview` (all previews
+   share it; the `url` column says which page sent it). Errors and events sent by `obs`
+   to `/_/obs` go to tables `errors` and `events` of the same database.
+3. Read them through the Cloudflare connector, for example:
+   `POST /accounts/{account}/d1/database/f9347cd7-3ad6-4ebb-adb7-461386e479a4/query` with
+   `{"sql": "SELECT received_at, type, url, body_json FROM reports ORDER BY received_at DESC LIMIT 20"}`,
+   or in the dashboard under D1 > `arcward_obs_preview` > Console. `/_/dev/recent`
+   answers only when `ENV=dev`, so it is not available on previews.
+4. Previews also write to the Analytics Engine dataset `arcward_obs_preview`, and Worker
+   logs are on (Workers & Pages > `arcward` > Observability, filtered by version).
+
+Production works the same way with `arcward_obs`.
+
 ## Reading a build log
 
 - On the pull request: the Cloudflare check run links to the build, and its comment
@@ -119,6 +156,13 @@ having rolled back: check which of its statements took effect before fixing.
 Preview builds apply migrations from every branch to the one shared preview database,
 so a branch with a bad migration can break other branches' previews. Fix it the same
 way, and if needed recreate `arcward_obs_preview` (it holds only test data).
+
+## Branches older than the pipeline
+
+A branch whose `apps/collector` predates the merge of task `deploy-pipeline` has no
+`scripts/build-for-deploy.mjs`, so its preview build fails at the build command and a
+red "Workers Builds: arcward" check appears on its pull request. That check is not the
+required `check` and does not block a merge. Merging `main` into the branch fixes it.
 
 ## Things that are deliberately absent
 
