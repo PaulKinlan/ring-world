@@ -30,7 +30,12 @@ import {
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { deltaAlong } from '../frame/view.ts';
-import { GpuTileCache, qualityTerrainConfig, type TerrainQualityConfig } from './cache.ts';
+import {
+  GpuTileCache,
+  qualityTerrainConfig,
+  type TerrainQualityConfig,
+  type TileSlot,
+} from './cache.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   resolveCoastalFallbackMaterial,
@@ -116,6 +121,23 @@ export interface TerrainPassStats {
   lastEncodeCpuMs: number;
 }
 
+/**
+ * Read-only view of TerrainPass's resident GPU tile cache and slot lookup for downstream
+ * passes (`GroundCoverPass`, `TreesPass`) so they reuse TerrainPass's texture arrays with
+ * zero redundant GPU tile memory (#309).
+ */
+export interface TerrainTileSource {
+  readonly ringKey: RingKey;
+  readonly heightView: GPUTextureView;
+  readonly slopeView: GPUTextureView;
+  readonly materialView: GPUTextureView;
+  readonly generation: number;
+  readonly capacity: number;
+  readonly residentTiles: number;
+  /** Read-only resident tile lookup (does not alter LRU order). Defaults `ringKey` to current ring. */
+  lookupSlot(key: TileKey, ringKey?: RingKey): Readonly<TileSlot> | null;
+}
+
 export class TerrainPass implements RenderPass {
   readonly name = 'terrain';
   readonly order = PASS_ORDER.terrain;
@@ -167,6 +189,7 @@ export class TerrainPass implements RenderPass {
   #paramsBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
   #cache: GpuTileCache | null = null;
+  #tileSource: TerrainTileSource | null = null;
   #ring: RingSpec | null = null;
   #ringKey: RingKey = '';
   #explicitRingKey: RingKey | undefined;
@@ -241,6 +264,20 @@ export class TerrainPass implements RenderPass {
   }
 
   /**
+   * Read-only GPU tile cache and slot-lookup handle for downstream passes (`GroundCoverPass`,
+   * `TreesPass`), or null before `init()` / after `destroy()`. The returned handle stays live
+   * across ring switches and quality reconfigurations (updating `ringKey`, views, and `generation`).
+   */
+  get terrainTileSource(): TerrainTileSource | null {
+    return this.#tileSource;
+  }
+
+  /** Method alias for `terrainTileSource` (for duck-typed pass wiring in `worldgen-link`). */
+  getTerrainTileSource(): TerrainTileSource | null {
+    return this.#tileSource;
+  }
+
+  /**
    * Updates the horizontal radius (m) inside which submerged carved seabeds stay unclamped for
    * `WaterPass` (#323, #413). Toggling between `0` and `> 0` clears cached GPU tiles so uploaded
    * layers re-bake with matching height/slope preservation.
@@ -284,12 +321,14 @@ export class TerrainPass implements RenderPass {
     this.#startTimeMs = performance.now();
 
     const cfg = this.#resolveCacheConfig(device, this.#quality);
-    this.#cache = new GpuTileCache(
+    const cache = new GpuTileCache(
       device,
       cfg,
       this.#opts.materials ?? DEFAULT_TERRAIN_MATERIALS,
       this.#suppressFlatWaterBeforeM > 0,
     );
+    this.#cache = cache;
+    this.#tileSource = this.#createTileSource(cache);
     this.#sampler = device.createSampler({
       label: 'terrain linear',
       addressModeU: 'clamp-to-edge',
@@ -651,6 +690,7 @@ export class TerrainPass implements RenderPass {
 
   destroy(): void {
     this.#streamer.reset();
+    this.#tileSource = null;
     this.#cache?.destroy();
     this.#cache = null;
     this.#vertexBuffer?.destroy();
@@ -669,6 +709,37 @@ export class TerrainPass implements RenderPass {
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;
     this.#device = null;
+  }
+
+  #createTileSource(cache: GpuTileCache): TerrainTileSource {
+    const pass = this;
+    return {
+      get ringKey(): RingKey {
+        return pass.#ringKey;
+      },
+      get heightView(): GPUTextureView {
+        return cache.heightView;
+      },
+      get slopeView(): GPUTextureView {
+        return cache.slopeView;
+      },
+      get materialView(): GPUTextureView {
+        return cache.materialView;
+      },
+      get generation(): number {
+        return cache.generation;
+      },
+      get capacity(): number {
+        return cache.capacity;
+      },
+      get residentTiles(): number {
+        return pass.#cache === cache ? cache.pool.size : 0;
+      },
+      lookupSlot(key: TileKey, ringKey?: RingKey): Readonly<TileSlot> | null {
+        if (pass.#cache !== cache) return null;
+        return cache.pool.get(key, ringKey ?? pass.#ringKey);
+      },
+    };
   }
 
   #resolveCacheConfig(device: GPUDevice, quality: Quality): TerrainQualityConfig {
