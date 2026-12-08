@@ -91,6 +91,8 @@ export function traceFileName(args: TraceArgs, ext: string, now = new Date()): s
 
 export function readStream(cdp: Pick<CDPSession, 'send'>, handle: string): Readable {
   let closing: Promise<void> | undefined;
+  let reading = false;
+  let ended = false;
   const close = (): Promise<void> => {
     if (!closing) {
       closing = (async () => {
@@ -103,26 +105,43 @@ export function readStream(cdp: Pick<CDPSession, 'send'>, handle: string): Reada
     }
     return closing;
   };
-  async function* chunks() {
-    try {
-      for (;;) {
-        const r = await cdp.send('IO.read', { handle, size: 1 << 20 });
-        if (r.data)
-          yield r.base64Encoded ? Buffer.from(r.data, 'base64') : Buffer.from(r.data, 'utf8');
-        if (r.eof) break;
-      }
-    } finally {
-      await close();
-    }
-  }
-  const readable = Readable.from(chunks());
-  const origDestroy = readable._destroy.bind(readable);
-  readable._destroy = (err, cb) => {
-    origDestroy(err, (destroyErr) => {
-      void close().finally(() => cb(destroyErr ?? err));
-    });
-  };
-  return readable;
+  return new Readable({
+    read() {
+      if (reading || ended || closing) return;
+      reading = true;
+      void (async () => {
+        try {
+          while (!ended && !closing && !this.destroyed) {
+            const r = await cdp.send('IO.read', { handle, size: 1 << 20 });
+            if (ended || closing || this.destroyed) return;
+            const buf = r.data
+              ? r.base64Encoded
+                ? Buffer.from(r.data, 'base64')
+                : Buffer.from(r.data, 'utf8')
+              : undefined;
+            if (r.eof) {
+              ended = true;
+              await close();
+              if (this.destroyed) return;
+              if (buf) this.push(buf);
+              if (!this.destroyed) this.push(null);
+              return;
+            }
+            if (buf && !this.push(buf)) return;
+          }
+        } catch (err) {
+          if (this.destroyed || closing) return;
+          this.destroy(err instanceof Error ? err : new Error(String(err)));
+        } finally {
+          reading = false;
+        }
+      })();
+    },
+    destroy(err, cb) {
+      ended = true;
+      void close().finally(() => cb(err));
+    },
+  });
 }
 
 export interface TracingCompletion {

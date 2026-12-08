@@ -21,7 +21,7 @@
   - Rejected any unknown positional argument starting with `-` (`a.startsWith('-')`) while keeping `--categories -gpu` working (single-dash flag values remain allowed).
   - Stripped all trailing slashes from `base` with `/\/+$/` in both `targetUrl()` and `--scene` URL construction.
 - `tools/trace/src/record.ts`:
-  - Refactored and exported `readStream()` with an idempotent `closing` promise invoked from both the async generator `finally` block and `readable._destroy`, ensuring `IO.close` runs exactly once even when `pipeline()` fails before the first chunk is pulled (e.g. `EEXIST`), without masking the original error.
+  - Refactored and exported `readStream()` as a `Readable` with an idempotent `closing` promise invoked on EOF and immediately inside `destroy(err, cb)`, ensuring `IO.close` runs once without blocking on a pending `IO.read` when the sink fails mid-stream (`ENOSPC`) or before the first pull (`EEXIST`), and without masking the original error.
   - Added and exported `watchTracingComplete(browser, cdp)` which rejects immediately if `!browser.isConnected()` or on `browser.once('disconnected')`, cleans up listeners on settlement or early `dispose()`, and suppresses unhandled rejections if the browser disconnects before `await complete.promise` is reached.
   - Wrapped `readStream` + `pipeline` in `try { ... } finally { src.destroy(); }` and `recordTrace` `finally` with `complete?.dispose()` before `browser?.close()`.
 - `tools/trace/src/args.test.ts` & `tools/trace/src/record.test.ts`:

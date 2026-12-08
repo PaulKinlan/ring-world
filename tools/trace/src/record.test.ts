@@ -177,6 +177,48 @@ describe('readStream (#522)', () => {
     expect(closes).toBe(1);
   });
 
+  it('closes the CDP IO handle immediately when the sink fails during a pending IO.read', async () => {
+    let reads = 0;
+    let closes = 0;
+    let resolveDeferredRead: ((v: { data: string; eof: boolean }) => void) | undefined;
+    let onSecondReadStarted: (() => void) | undefined;
+    const secondReadStarted = new Promise<void>((ok) => {
+      onSecondReadStarted = ok;
+    });
+
+    const cdp: Pick<CDPSession, 'send'> = {
+      send: (async (method: string) => {
+        if (method === 'IO.read') {
+          reads++;
+          if (reads === 1) return { data: 'first', base64Encoded: false, eof: false };
+          onSecondReadStarted?.();
+          return new Promise<{ data: string; eof: boolean }>((ok) => {
+            resolveDeferredRead = ok;
+          });
+        }
+        if (method === 'IO.close') {
+          closes++;
+          return {};
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as CDPSession['send'],
+    };
+
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        // Wait until the second IO.read is actively in flight before failing the sink.
+        void secondReadStarted.then(() => cb(new Error('ENOSPC: stalled read')));
+      },
+    });
+
+    await expect(pipeline(readStream(cdp, 'h-deferred'), sink)).rejects.toThrow(/ENOSPC/);
+    expect(closes).toBe(1);
+    // Settling the abandoned IO.read later must be a safe no-op.
+    resolveDeferredRead?.({ data: 'late', eof: true });
+    await Promise.resolve();
+    expect(closes).toBe(1);
+  });
+
   it('closes the CDP IO handle even when createWriteStream fails immediately with EEXIST', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'arcward-trace-eexist-'));
     try {
