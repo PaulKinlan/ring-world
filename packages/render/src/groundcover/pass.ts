@@ -466,203 +466,208 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     if (this.#device) this.#destroyGpuResources();
     const gen = ++this.#initGen;
-    this.#device = device;
-    this.#ring = ring;
-    this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
-    this.#resetVelocity();
+    try {
+      this.#device = device;
+      this.#ring = ring;
+      this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
+      this.#resetVelocity();
 
-    this.#sampler = device.createSampler({
-      label: 'groundcover terrain linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-    });
+      this.#sampler = device.createSampler({
+        label: 'groundcover terrain linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+      });
 
-    this.#vertexBuffer = device.createBuffer({
-      label: 'groundcover clump vertices',
-      size: this.#meshData.vertices.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#vertexBuffer, 0, this.#meshData.vertices);
+      this.#vertexBuffer = device.createBuffer({
+        label: 'groundcover clump vertices',
+        size: this.#meshData.vertices.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#vertexBuffer, 0, this.#meshData.vertices);
 
-    const paddedIdx = new Uint16Array(Math.ceil(this.#meshData.indices.length / 2) * 2);
-    paddedIdx.set(this.#meshData.indices);
-    this.#indexBuffer = device.createBuffer({
-      label: 'groundcover clump indices',
-      size: paddedIdx.byteLength,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#indexBuffer, 0, paddedIdx);
+      const paddedIdx = new Uint16Array(Math.ceil(this.#meshData.indices.length / 2) * 2);
+      paddedIdx.set(this.#meshData.indices);
+      this.#indexBuffer = device.createBuffer({
+        label: 'groundcover clump indices',
+        size: paddedIdx.byteLength,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#indexBuffer, 0, paddedIdx);
 
-    this.#paramsBuffer = device.createBuffer({
-      label: 'groundcover params',
-      size: PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+      this.#paramsBuffer = device.createBuffer({
+        label: 'groundcover params',
+        size: PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
 
-    this.#clumpBuffer = device.createBuffer({
-      label: 'groundcover surviving clumps',
-      size: MAX_CLUMP_INSTANCES * CLUMP_INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
+      this.#clumpBuffer = device.createBuffer({
+        label: 'groundcover surviving clumps',
+        size: MAX_CLUMP_INSTANCES * CLUMP_INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
 
-    this.#indirectBuffer = device.createBuffer({
-      label: 'groundcover indirect args',
-      size: INDIRECT_ARGS_BYTES,
-      usage:
-        GPUBufferUsage.INDIRECT |
-        GPUBufferUsage.STORAGE |
-        GPUBufferUsage.COPY_DST |
-        GPUBufferUsage.COPY_SRC,
-    });
+      this.#indirectBuffer = device.createBuffer({
+        label: 'groundcover indirect args',
+        size: INDIRECT_ARGS_BYTES,
+        usage:
+          GPUBufferUsage.INDIRECT |
+          GPUBufferUsage.STORAGE |
+          GPUBufferUsage.COPY_DST |
+          GPUBufferUsage.COPY_SRC,
+      });
 
-    this.#computeLayout = device.createBindGroupLayout({
-      label: 'groundcover cull',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-
-    this.#renderLayout = device.createBindGroupLayout({
-      label: 'groundcover render',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
-
-    const computeModule = device.createShaderModule({
-      label: 'groundcover cull',
-      code: `${FRAME_UNIFORMS_WGSL}\n${scatterWgsl}`,
-    });
-    const renderModule = device.createShaderModule({
-      label: 'groundcover render',
-      code: buildGroundCoverShaderWgsl(),
-    });
-    this.#shadows?.release();
-    const shadows = ShadowResources.acquire(device);
-    this.#shadows = shadows;
-    const prevAmbient = this.#ambient;
-    const ambient = AmbientResources.acquire(device);
-    this.#ambient = ambient;
-    prevAmbient?.release();
-    const renderLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#renderLayout, shadows.layout, ambient.layout],
-    });
-    const vertexState: GPUVertexState = {
-      module: renderModule,
-      entryPoint: 'vs',
-      buffers: [
-        {
-          arrayStride: BLADE_VERTEX_STRIDE_BYTES,
-          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-        },
-      ],
-    };
-    const primitiveState: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      cullMode: 'none',
-      frontFace: 'cw',
-    };
-
-    const [computePipeline, renderPipeline, renderPipelineEqual, prepassPipeline] =
-      await Promise.all([
-        device.createComputePipelineAsync({
-          label: 'groundcover cull',
-          layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
-          compute: { module: computeModule, entryPoint: 'cs' },
-        }),
-        device.createRenderPipelineAsync({
-          label: 'groundcover render',
-          layout: renderLayout,
-          vertex: vertexState,
-          fragment: {
-            module: renderModule,
-            entryPoint: 'fs',
-            targets: [{ format: 'rgba16float' }],
+      this.#computeLayout = device.createBindGroupLayout({
+        label: 'groundcover cull',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
           },
-          primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
+          {
+            binding: 3,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
-        }),
-        device.createRenderPipelineAsync({
-          label: 'groundcover.equal',
-          layout: renderLayout,
-          vertex: vertexState,
-          fragment: {
-            module: renderModule,
-            entryPoint: 'fs',
-            targets: [{ format: 'rgba16float' }],
+          {
+            binding: 4,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
-          primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
-          },
-        }),
-        device.createRenderPipelineAsync({
-          label: 'groundcover.prepass',
-          layout: renderLayout,
-          vertex: vertexState,
-          fragment: {
-            module: renderModule,
-            entryPoint: 'fsPrepass',
-            targets: [
-              { format: RENDER_TARGETS.normalRoughness.format },
-              { format: RENDER_TARGETS.motion.format },
-            ],
-          },
-          primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
-        }),
-      ]);
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
 
-    if (gen !== this.#initGen) return;
-    this.#computePipeline = computePipeline;
-    this.#renderPipeline = renderPipeline;
-    this.#renderPipelineEqual = renderPipelineEqual;
-    this.#prepassPipeline = prepassPipeline;
+      this.#renderLayout = device.createBindGroupLayout({
+        label: 'groundcover render',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+
+      const computeModule = device.createShaderModule({
+        label: 'groundcover cull',
+        code: `${FRAME_UNIFORMS_WGSL}\n${scatterWgsl}`,
+      });
+      const renderModule = device.createShaderModule({
+        label: 'groundcover render',
+        code: buildGroundCoverShaderWgsl(),
+      });
+      this.#shadows?.release();
+      const shadows = ShadowResources.acquire(device);
+      this.#shadows = shadows;
+      const prevAmbient = this.#ambient;
+      const ambient = AmbientResources.acquire(device);
+      this.#ambient = ambient;
+      prevAmbient?.release();
+      const renderLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#renderLayout, shadows.layout, ambient.layout],
+      });
+      const vertexState: GPUVertexState = {
+        module: renderModule,
+        entryPoint: 'vs',
+        buffers: [
+          {
+            arrayStride: BLADE_VERTEX_STRIDE_BYTES,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+          },
+        ],
+      };
+      const primitiveState: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        cullMode: 'none',
+        frontFace: 'cw',
+      };
+
+      const [computePipeline, renderPipeline, renderPipelineEqual, prepassPipeline] =
+        await Promise.all([
+          device.createComputePipelineAsync({
+            label: 'groundcover cull',
+            layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
+            compute: { module: computeModule, entryPoint: 'cs' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover render',
+            layout: renderLayout,
+            vertex: vertexState,
+            fragment: {
+              module: renderModule,
+              entryPoint: 'fs',
+              targets: [{ format: 'rgba16float' }],
+            },
+            primitive: primitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: true,
+              depthCompare: 'greater',
+            },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover.equal',
+            layout: renderLayout,
+            vertex: vertexState,
+            fragment: {
+              module: renderModule,
+              entryPoint: 'fs',
+              targets: [{ format: 'rgba16float' }],
+            },
+            primitive: primitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: false,
+              depthCompare: 'equal',
+            },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover.prepass',
+            layout: renderLayout,
+            vertex: vertexState,
+            fragment: {
+              module: renderModule,
+              entryPoint: 'fsPrepass',
+              targets: [
+                { format: RENDER_TARGETS.normalRoughness.format },
+                { format: RENDER_TARGETS.motion.format },
+              ],
+            },
+            primitive: primitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: true,
+              depthCompare: 'greater',
+            },
+          }),
+        ]);
+
+      if (gen !== this.#initGen) return;
+      this.#computePipeline = computePipeline;
+      this.#renderPipeline = renderPipeline;
+      this.#renderPipelineEqual = renderPipelineEqual;
+      this.#prepassPipeline = prepassPipeline;
+    } catch (err) {
+      if (gen === this.#initGen) this.#destroyGpuResources();
+      throw err;
+    }
   }
 
   resetHistory(): void {
