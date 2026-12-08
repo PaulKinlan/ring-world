@@ -80,5 +80,5 @@ Highest impact first:
 - **28 lore:** LO1 authored story, LO2 living people, LO3 script as progression.
 - **29 leaving the ring:** LR1 travel between rings, LR2 free flight, LR3 first time off the ring.
 - **30 accessibility:** AC1 target standard.
-- **31 onboarding:** O1 opening, O3 hints on shared links.
+- **31 onboarding:** O1 opening (decided: straight onto the ground), O3 hints on shared links.
 - **32 telemetry privacy:** P1 ring names, P2 country, P3 default (decided: on, with notice and off switch).

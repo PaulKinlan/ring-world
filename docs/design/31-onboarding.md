@@ -59,11 +59,8 @@ minutes work.
 
 ## Open choices
 
-**O1. Opening for a fresh start.**
-- (a) **Straight onto the ground at a chosen viewpoint and time.** *Recommended:*
-  cheap, and the sky does the work.
-- (b) A short descent from the rim or from orbit: spectacular, but a cinematic to build
-  and a delay before play.
+**O1. Opening for a fresh start: decided.** Straight onto the ground at a chosen
+viewpoint and time (decision `2026-12-08-fresh-start-on-the-ground`).
 
 **O2. Which ring does a new player start on?** This is D1, to be chosen by eye in the
 step 3 prototype. Onboarding works for any class.
