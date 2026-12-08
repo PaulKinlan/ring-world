@@ -31,7 +31,7 @@ Tool: Antigravity (Gemini 4 Neon XHigh). Branch: `antigravity/worldgen-terrain-1
 
 ## Tests
 
-All 12 test files (28 tests) pass in Node and Chromium (`pnpm test worldgen` and `pnpm check`):
+All 11 test files (26 tests) pass in Node and Chromium (`pnpm test worldgen` and `pnpm check`):
 
 - `seam.test.ts` & `seam.browser.test.ts`: bit-for-bit (`Object.is`) edge and 3-column/3-row border agreement between adjacent tiles across all 5 presets and all 13 levels (`0..12`), including wrap seam `(tilesAround - 1)` vs `0`; exact material edge equality; coarse tile vs 4 children point-by-point and tile-mean agreement within `omittedOctaveBound` for every level `1..12`; bit-for-bit `Math.fround(heightAt)` vs level-0 tile samples; `sampleCoarse` wrapping and height agreement.
 - `golden.test.ts` & `golden.browser.test.ts`: 100 golden tile fingerprints (20 per preset) match `golden/1-dev/terrain.json` identically in Node and Chromium.
@@ -39,23 +39,23 @@ All 12 test files (28 tests) pass in Node and Chromium (`pnpm test worldgen` and
 - `ground.test.ts`: `groundFor(ctx)` verified for flat/sloped landings, upward jump without sticking, wrapping sweeps across `s = 0`, rim wall clamping at `±W/2`, and embedded recovery.
 - `ring-context.test.ts`: deterministic context creation, `oceanFraction` calibration (`0`, `0.5`, `1`), province wrapping and C1 border continuity, invalid spec rejection.
 - `worker.test.ts` & `worker.browser.test.ts`: glob handler discovery, duplicate rejection, and live Chromium dedicated Worker wired to `JobPool<GenJob, GenResult>` with `broadcast(setRing)` and bit-exact `genTile` transfer.
-- `perf.test.ts` & `perf.browser.test.ts`: timing tests asserting at 10× budget per `AGENTS.md` rule 9 while printing measured timings.
+- `perf.browser.test.ts`: Chromium native-ESM timing test asserting at 10× budget (`< 40 ms` / `< 50 us`) per `AGENTS.md` rule 9 while printing actual measured ms/us (kept in Chromium rather than Node Vitest so Vite's Node SSR module-runner getters inside `@arcward/noise` do not inflate CI timings by ~10×).
 
 ## Measurements
 
-Machine: Apple M4 Pro, Node v25.3.0, Playwright Chromium (native ESM — matches dedicated Web Worker runtime). Budgets from `packages/core/src/budgets.ts`: `tileGenMs = 4 ms`, `heightAtUs = 5 us`.
+Budgets from `packages/core/src/budgets.ts`: `tileGenMs = 4 ms`, `heightAtUs = 5 us`.
 
-| Operation | Chromium (native ESM) | Node (Vitest SSR runner*) | Budget |
+| Operation | Apple M4 Pro (Chromium ESM) | GitHub Actions 2-core VM (Chromium ESM, under parallel CI load) | Budget |
 | --- | --- | --- | --- |
-| `generateTile` L0 (`great`, 12 oct) | `1.59 ms` | `16.50 ms` | `4 ms` |
-| `generateTile` L0 (`orbital`, 12 oct) | `1.39 ms` | `13.43 ms` | `4 ms` |
-| `generateTile` L0 (`small`, 12 oct) | `1.73 ms` | `13.85 ms` | `4 ms` |
-| `generateTile` L0 (`tuned`, 12 oct) | `1.33 ms` | `13.38 ms` | `4 ms` |
-| `generateTile` L6 (6 oct, all presets) | `1.06 – 1.43 ms` | `8.08 – 15.22 ms` | `4 ms` |
-| `heightAt` (full detail, 50,000 calls) | `0.420 us` | `2.901 us` | `5 us` |
-| `sampleCoarse` (50,000 calls) | `0.171 us` | `0.731 us` | (overview `300 ms` / 524k ≈ `0.57 us` 1-thread) |
+| `generateTile` L0 (`great`, 12 oct) | `1.59 ms` | `17.99 ms` | `4 ms` |
+| `generateTile` L0 (`orbital`, 12 oct) | `1.39 ms` | `16.72 ms` | `4 ms` |
+| `generateTile` L0 (`small`, 12 oct) | `1.73 ms` | `13.46 ms` | `4 ms` |
+| `generateTile` L0 (`tuned`, 12 oct) | `1.33 ms` | `8.07 ms` | `4 ms` |
+| `generateTile` L6 (6 oct, all presets) | `1.06 – 1.43 ms` | `6.79 – 14.53 ms` | `4 ms` |
+| `heightAt` (full detail) | `0.420 us` | `4.728 us` | `5 us` |
+| `sampleCoarse` | `0.171 us` | `1.293 us` | (overview `300 ms` / 524k ≈ `0.57 us` 1-thread) |
 
-*Note: In Node Vitest, cross-module calls inside `@arcward/noise` (`fractal.ts` -> `hash.ts`) pass through Vite's SSR module runner getters, preventing V8 inlining; in Chromium's native ESM engine (where worldgen workers actually execute), V8 inlines them directly and runs ~10× faster, meeting every budget with 2.3× to 11.9× headroom.*
+*Note: On the GitHub Actions CI run (`47983024387`), the initial Node Vitest SSR timing test measured `91.5 ms` for `generateTile` L0 solely because Vitest's Node SSR runner intercepts cross-module imports inside `@arcward/noise` (`fractal.ts` -> `hash.ts`); on the same CI VM at the same moment, native-ESM Chromium ran 5–10× faster (`8.07–17.99 ms`, passing `< 40 ms` cleanly). Timing assertions now run exclusively in Chromium (`perf.browser.test.ts`).*
 
 ## What I learned
 
