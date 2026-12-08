@@ -81,6 +81,10 @@ describe('scrubFreeText and scrubAddress', () => {
     ).toBe('/r/amber-hollow/tavu-mirel/1.5,-2?t=0.82&look=270,15&class=orbital');
     expect(await scrubAddress('/r/Pauls%20Ring/s3?token=secret')).toBe('/r/Pauls%20Ring/s3');
     expect(await scrubAddress('/r/alice%40example.com/s3?t=0.5')).toBe('/r/<email>/s3?t=0.5');
+    expect(await scrubAddress('/r/alice%40example.com%2F..%2Fadmin/s3')).toBe(
+      '/r/<email>%2F..%2Fadmin/s3',
+    );
+    expect(await scrubAddress('/r/prefix%20alice%40example.com/s3')).toBe('/r/prefix%20<email>/s3');
     expect(await scrubAddress('Pauls Ring')).toMatch(/^~[0-9a-f]{16}$/);
   });
 });
@@ -123,6 +127,21 @@ describe('checkBatch', () => {
       ]),
     );
     expect(r.ok).toBe(true);
+  });
+  it('accepts long world addresses up to 2048 chars while still rejecting >2048 (#504)', () => {
+    const longFlags = Array.from({ length: 24 }, (_, i) => `feature-flag-${i}`).join(',');
+    const longAddress = `/r/amber-hollow/tavu-mirel/12.345,-6.789?t=0.5&look=270,15&flags=${longFlags}`;
+    expect(longAddress.length).toBeGreaterThan(256);
+    expect(longAddress.length).toBeLessThanOrEqual(2048);
+    expect(checkBatch({ ...batch([]), ctx: { ...batch([]).ctx, address: longAddress } }).ok).toBe(
+      true,
+    );
+    expect(
+      checkBatch({
+        ...batch([]),
+        ctx: { ...batch([]).ctx, address: `/r/${'a'.repeat(2046)}` },
+      }).ok,
+    ).toBe(false);
   });
   it.each([
     ['not an object', 'x'],

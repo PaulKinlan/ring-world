@@ -31,6 +31,12 @@ export {
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
 export {
+  featuresNear,
+  type SectorBounds,
+  sectorBoundsFor,
+  sectorFeatures,
+} from './features/index.ts';
+export {
   PLANT_CELL_AREA_M2,
   PLANT_CELL_SIZE_M,
   PLANT_CELLS_PER_TILE,
@@ -72,6 +78,7 @@ export {
 } from './terrain/layers.ts';
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
+export * from './volume/index.ts';
 export { createWater } from './water/index.ts';
 export { unpackNetwork } from './water/network/pack.ts';
 export {

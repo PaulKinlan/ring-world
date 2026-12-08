@@ -104,4 +104,49 @@ describe('runRemote', () => {
       runRemote(args('errors', '--remote'), ENV, fake(500, '<html>').fn),
     ).rejects.toThrow(/not JSON/);
   });
+
+  it('wraps network errors, applies an AbortSignal timeout, and guards malformed JSON shapes (#521)', async () => {
+    const netFail = async (_url: string, init: RequestInit) => {
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      throw new TypeError('fetch failed');
+    };
+    await expect(runRemote(args('errors', '--remote'), ENV, netFail)).rejects.toThrow(RemoteError);
+
+    const stall = (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener(
+          'abort',
+          () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')),
+          { once: true },
+        );
+      });
+    await expect(runRemote(args('errors', '--remote'), ENV, stall, 20)).rejects.toThrow(
+      RemoteError,
+    );
+
+    // Valid non-object JSON on both error and OK responses must throw RemoteError instead of TypeError.
+    await expect(
+      runRemote(args('errors', '--remote'), ENV, fake(500, JSON.stringify(null)).fn),
+    ).rejects.toThrow(RemoteError);
+    await expect(
+      runRemote(args('errors', '--remote'), ENV, fake(502, JSON.stringify('bad gateway')).fn),
+    ).rejects.toThrow(RemoteError);
+    await expect(
+      runRemote(args('errors', '--remote'), ENV, fake(200, JSON.stringify(null)).fn),
+    ).rejects.toThrow(RemoteError);
+    await expect(
+      runRemote(args('errors', '--remote'), ENV, fake(200, JSON.stringify([])).fn),
+    ).rejects.toThrow(RemoteError);
+    await expect(
+      runRemote(args('errors', '--remote'), ENV, fake(200, JSON.stringify('ok')).fn),
+    ).rejects.toThrow(RemoteError);
+
+    // HTTP 200 objects missing expected array fields must throw RemoteError rather than crashing formatters.
+    await expect(runRemote(args('errors', '--remote'), ENV, fake(200, {}).fn)).rejects.toThrow(
+      RemoteError,
+    );
+    await expect(
+      runRemote(args('slow', '--remote'), ENV, fake(200, { budget: 16.6 }).fn),
+    ).rejects.toThrow(RemoteError);
+  });
 });

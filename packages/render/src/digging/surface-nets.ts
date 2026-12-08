@@ -64,6 +64,7 @@ export class DigMesherScratch {
   readonly cornerVal = new Float32Array(8);
   readonly cornerMat = new Uint8Array(8);
   readonly normalScratch: [number, number, number] = [0, 0, 1];
+  readonly snapScratch: [number, number, number] = [0, 0, 0];
   readonly bounds: DigChunkBounds = emptyBounds();
 
   ensureCells(count: number): Int32Array {
@@ -203,8 +204,86 @@ function writeTrilinearNormal(
   }
 }
 
-function clampCoord(g: number, max: number): number {
-  return Math.max(0, Math.min(max, g));
+function snapBoundaryToHeightField(
+  snapNegS: boolean,
+  snapPosS: boolean,
+  snapNegU: boolean,
+  snapPosU: boolean,
+  cs: number,
+  cu: number,
+  ch: number,
+  cellDim: number,
+  cellWorldM: number,
+  spanWorldM: number,
+  cellH0: number,
+  cellH1: number,
+  v2: number,
+  v3: number,
+  v6: number,
+  v7: number,
+  v1: number,
+  v5: number,
+  px: number,
+  py: number,
+  originH: number,
+  heightAt: (localS: number, localU: number) => number,
+  outPos: [number, number, number],
+): boolean {
+  const snapX = snapNegS ? 0 : snapPosS ? spanWorldM : cs * cellWorldM;
+  const snapY = snapNegU ? 0 : snapPosU ? spanWorldM : cu * cellWorldM;
+  const cornerH = heightAt(snapX, snapY) - originH;
+  const inCell =
+    ch === cellDim - 1
+      ? cornerH >= cellH0 && cornerH <= cellH1
+      : cornerH >= cellH0 && cornerH < cellH1;
+  if (inCell && v3 >= 0 && v7 <= 0) {
+    outPos[0] = snapX;
+    outPos[1] = snapY;
+    outPos[2] = cornerH;
+    return true;
+  }
+  // When a sloped height field crosses an integer elevation inside the boundary face cell,
+  // place the vertex strictly on the piecewise-linear terrain/mesh.ts edge joining adjacent
+  // integer grid samples while leaving deeper subsurface cavity cells completely untouched.
+  const onSFace = snapNegS || snapPosS;
+  const onUFace = snapNegU || snapPosU;
+  if (onSFace && !onUFace && cu > 0) {
+    const u0 = (cu - 1) * cellWorldM;
+    const u1 = cu * cellWorldM;
+    const h0 = heightAt(snapX, u0) - originH;
+    const h1 = heightAt(snapX, u1) - originH;
+    const lo = Math.min(h0, h1);
+    const hi = Math.max(h0, h1);
+    // Boundary plane `snapX` sits at `gs1` (`ds = 1`): corners v1 (1,0,0), v3 (1,1,0), v5 (1,0,1), v7 (1,1,1).
+    const faceHasSurface = (v1 >= 0 || v3 >= 0) && (v5 <= 0 || v7 <= 0);
+    if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
+      const clampedU = Math.max(u0, Math.min(u1, py));
+      const t = (clampedU - u0) / cellWorldM;
+      outPos[0] = snapX;
+      outPos[1] = clampedU;
+      outPos[2] = h0 + (h1 - h0) * t;
+      return true;
+    }
+  }
+  if (onUFace && !onSFace && cs > 0) {
+    const s0 = (cs - 1) * cellWorldM;
+    const s1 = cs * cellWorldM;
+    const h0 = heightAt(s0, snapY) - originH;
+    const h1 = heightAt(s1, snapY) - originH;
+    const lo = Math.min(h0, h1);
+    const hi = Math.max(h0, h1);
+    // Boundary plane `snapY` sits at `gu1` (`du = 1`): corners v2 (0,1,0), v3 (1,1,0), v6 (0,1,1), v7 (1,1,1).
+    const faceHasSurface = (v2 >= 0 || v3 >= 0) && (v6 <= 0 || v7 <= 0);
+    if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
+      const clampedS = Math.max(s0, Math.min(s1, px));
+      const t = (clampedS - s0) / cellWorldM;
+      outPos[0] = clampedS;
+      outPos[1] = snapY;
+      outPos[2] = h0 + (h1 - h0) * t;
+      return true;
+    }
+  }
+  return false;
 }
 
 function emitQuad(
@@ -295,6 +374,11 @@ export function meshDensityChunk(
   if (step !== 1 && step !== 2) {
     throw new RangeError(`subsample must be 1 or 2, got ${String(step)}`);
   }
+  if (pad < step) {
+    throw new RangeError(
+      `pad (${pad}) must be >= subsample (${step}) for seamless boundaries; pass a pre-coarsened pad=1 field with subsample=1 instead`,
+    );
+  }
   if (span % step !== 0) {
     throw new RangeError(`chunk interior span (${span}) must be divisible by subsample (${step})`);
   }
@@ -319,7 +403,6 @@ export function meshDensityChunk(
   const cellDim = spanCells + 1;
   const cellSlice = cellDim * cellDim;
   const cellVertex = scratch.ensureCells(cellDim * cellSlice);
-  const maxG = size - 1;
   const rowStride = size;
   const sliceStride = size * size;
   const baseG = pad - step;
@@ -329,7 +412,7 @@ export function meshDensityChunk(
   const heightAt = untouched !== 0 ? chunk.heightAt : undefined;
   const normalAt = heightAt ? chunk.normalAt : undefined;
   const originH = chunk.originH ?? 0;
-  const needsClamp = baseG < 0;
+  const snapScratch = scratch.snapScratch;
 
   const cornerVal = scratch.cornerVal;
   const cornerMat = scratch.cornerMat;
@@ -345,17 +428,17 @@ export function meshDensityChunk(
 
   // Pass 1: emit one dual vertex per sign-changing cell strictly from its 8 corners.
   for (let ch = 0; ch < cellDim; ch++) {
-    const rawH0 = baseG + ch * step;
-    const gh0 = needsClamp ? clampCoord(rawH0, maxG) : rawH0;
-    const gh1 = needsClamp ? clampCoord(rawH0 + step, maxG) : rawH0 + step;
+    const gh0 = baseG + ch * step;
+    const gh1 = gh0 + step;
     const zh0 = gh0 * sliceStride;
     const zh1 = gh1 * sliceStride;
     const cellBaseH = ch * cellSlice;
+    const cellH0 = (gh0 - pad) * voxelSizeM;
+    const cellH1 = cellH0 + cellWorldM;
 
     for (let cu = 0; cu < cellDim; cu++) {
-      const rawU0 = baseG + cu * step;
-      const gu0 = needsClamp ? clampCoord(rawU0, maxG) : rawU0;
-      const gu1 = needsClamp ? clampCoord(rawU0 + step, maxG) : rawU0 + step;
+      const gu0 = baseG + cu * step;
+      const gu1 = gu0 + step;
       const yu0 = gu0 * rowStride;
       const yu1 = gu1 * rowStride;
       const cellBaseHU = cellBaseH + cu * cellDim;
@@ -364,9 +447,8 @@ export function meshDensityChunk(
       const snapPosU = (untouched & UNTOUCHED_FACE.posU) !== 0 && cu === spanCells;
 
       for (let cs = 0; cs < cellDim; cs++) {
-        const rawS0 = baseG + cs * step;
-        const gs0 = needsClamp ? clampCoord(rawS0, maxG) : rawS0;
-        const gs1 = needsClamp ? clampCoord(rawS0 + step, maxG) : rawS0 + step;
+        const gs0 = baseG + cs * step;
+        const gs1 = gs0 + step;
 
         const i0 = zh0 + yu0 + gs0;
         const i1 = zh0 + yu0 + gs1;
@@ -443,19 +525,44 @@ export function meshDensityChunk(
         const fy = sumY * invCross;
         const fz = sumZ * invCross;
 
-        let px = (rawS0 - pad) * voxelSizeM + fx * cellWorldM;
-        let py = (rawU0 - pad) * voxelSizeM + fy * cellWorldM;
-        let pz = (rawH0 - pad) * voxelSizeM + fz * cellWorldM;
+        let px = (gs0 - pad) * voxelSizeM + fx * cellWorldM;
+        let py = (gu0 - pad) * voxelSizeM + fy * cellWorldM;
+        let pz = cellH0 + fz * cellWorldM;
 
         const snapNegS = (untouched & UNTOUCHED_FACE.negS) !== 0 && cs === 0;
         const snapPosS = (untouched & UNTOUCHED_FACE.posS) !== 0 && cs === spanCells;
-        const snapped = heightAt !== undefined && (snapNegS || snapPosS || snapNegU || snapPosU);
-        if (snapped && heightAt) {
-          if (snapNegS) px = 0;
-          else if (snapPosS) px = spanWorldM;
-          if (snapNegU) py = 0;
-          else if (snapPosU) py = spanWorldM;
-          pz = heightAt(px, py) - originH;
+        const snapped =
+          heightAt !== undefined &&
+          (snapNegS || snapPosS || snapNegU || snapPosU) &&
+          snapBoundaryToHeightField(
+            snapNegS,
+            snapPosS,
+            snapNegU,
+            snapPosU,
+            cs,
+            cu,
+            ch,
+            cellDim,
+            cellWorldM,
+            spanWorldM,
+            cellH0,
+            cellH1,
+            v2,
+            v3,
+            v6,
+            v7,
+            v1,
+            v5,
+            px,
+            py,
+            originH,
+            heightAt,
+            snapScratch,
+          );
+        if (snapped) {
+          px = snapScratch[0];
+          py = snapScratch[1];
+          pz = snapScratch[2];
         }
 
         if (snapped && normalAt) {
