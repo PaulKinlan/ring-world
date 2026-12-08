@@ -1,0 +1,657 @@
+// Pure deterministic RK2 craft integrator for suit boost, flycycle hover, and personal ship
+// flight (docs/tasks/sim-flycycle-and-boost.md, Refs #331).
+import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
+import { clampPitch, wrapAngle } from '../core/look.ts';
+import { wrapPos } from '../core/pos.ts';
+import {
+  CAPSULE_HEIGHT_M,
+  CAPSULE_RADIUS_M,
+  MIN_WALKABLE_NORMAL_H,
+  STANDARD_GRAVITY_MPS2,
+} from '../player/capsule.ts';
+import { isSurfaceWater } from '../water/state.ts';
+import {
+  airDensityAt,
+  ringGravityMps2,
+  ringOmegaRadS,
+  rotatingFrameAccel,
+  safeGravityG,
+} from './physics.ts';
+import {
+  DEFAULT_CRAFT_TUNING,
+  DISCONTINUITY_DELTA_SPEED_MPS,
+  MAX_COMFORT_ROLL_RAD,
+  MIN_AXIS_CLEARANCE_M,
+  REDUCED_MOTION_ROLL_SCALE,
+  RIM_MARGIN_M,
+  SHIP_MIN_SPEED_CAP_MPS,
+  SHIP_SPIN_SPEED_CAP_FACTOR,
+} from './tuning.ts';
+import type { CraftAccel, CraftControls, CraftState, CraftTier, CraftTierParams } from './types.ts';
+
+interface StepAux {
+  hoverTrimM: number;
+  prevYaw: number;
+  hasPrevYaw: boolean;
+  prevAscend: boolean;
+  hopCooldownS: number;
+}
+
+const auxMap = new WeakMap<CraftState, StepAux>();
+
+function getAux(state: CraftState): StepAux {
+  let aux = auxMap.get(state);
+  if (!aux) {
+    aux = {
+      hoverTrimM: DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM,
+      prevYaw: 0,
+      hasPrevYaw: false,
+      prevAscend: false,
+      hopCooldownS: 0,
+    };
+    auxMap.set(state, aux);
+  }
+  return aux;
+}
+
+/** Resets internal trim/turn trackers for `state` (called on mount/tier switch/teleport). */
+export function resetCraftAux(state: CraftState, hoverTargetM?: number): void {
+  const aux = getAux(state);
+  aux.hoverTrimM = hoverTargetM ?? DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM;
+  aux.prevYaw = 0;
+  aux.hasPrevYaw = false;
+  aux.prevAscend = false;
+  aux.hopCooldownS = 0;
+}
+
+/** Creates a fresh normalised `CraftState` anchored at `pos`. */
+export function createCraftState(
+  pos: RingPos,
+  circumferenceM: number,
+  tier: CraftTier = 'none',
+): CraftState {
+  const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
+  const p: RingPos = {
+    ts0: Number.isFinite(pos.ts0) ? pos.ts0 : 0,
+    s: Number.isFinite(pos.s) ? pos.s : 0,
+    u: Number.isFinite(pos.u) ? pos.u : 0,
+    h: Number.isFinite(pos.h) ? pos.h : 0,
+  };
+  wrapPos(p, safeC);
+  const state: CraftState = {
+    tier,
+    mounted: tier === 'flycycle' || tier === 'ship',
+    pos: p,
+    velS: 0,
+    velU: 0,
+    velH: 0,
+    rollRad: 0,
+    energy: 1,
+    boostActive: false,
+    rechargeDelayS: 0,
+    altAglM: 0,
+    overWater: false,
+    grounded: false,
+    airDensity: 0,
+    effectiveG: 1,
+    discontinuity: false,
+  };
+  getAux(state);
+  return state;
+}
+
+function clampFinite(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(hi, Math.max(lo, v));
+}
+
+interface SupportSample {
+  groundH: number;
+  supportH: number;
+  overWater: boolean;
+}
+
+const scratchSupport: SupportSample = { groundH: 0, supportH: 0, overWater: false };
+const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
+const scratchA1: CraftAccel = { aS: 0, aU: 0, aH: 0 };
+const scratchA2: CraftAccel = { aS: 0, aU: 0, aH: 0 };
+const scratchMidPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchSweepFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchSweepTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+/** Queries effective support surface `max(groundH, waterSurfaceM)` with zero heap allocations. */
+export function sampleCraftSupport(
+  pos: RingPos,
+  ground: Ground | null,
+  water: Water | null,
+  out: SupportSample = scratchSupport,
+): SupportSample {
+  let groundH = 0;
+  if (ground) {
+    const gh = ground.heightAt(pos.ts0, pos.s, pos.u);
+    if (Number.isFinite(gh)) groundH = gh;
+  }
+  let supportH = groundH;
+  let overWater = false;
+  if (water) {
+    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    if (
+      isSurfaceWater(sample.kind) &&
+      Number.isFinite(sample.depthM) &&
+      sample.depthM > 0 &&
+      Number.isFinite(sample.surfaceM) &&
+      sample.surfaceM >= groundH
+    ) {
+      supportH = sample.surfaceM;
+      overWater = true;
+    }
+  }
+  out.groundH = groundH;
+  out.supportH = supportH;
+  out.overWater = overWater;
+  return out;
+}
+
+function advanceCapacitor(
+  state: CraftState,
+  params: CraftTierParams,
+  wantBoost: boolean,
+  dtS: number,
+): void {
+  const canBurn = state.boostActive ? state.energy > 0 : state.energy >= params.boostMinEnergy;
+  if (wantBoost && canBurn) {
+    state.boostActive = true;
+    state.energy = Math.max(0, state.energy - params.boostDrainPerS * dtS);
+    state.rechargeDelayS = params.rechargeDelayS;
+    if (state.energy <= 0) state.boostActive = false;
+    return;
+  }
+  state.boostActive = false;
+  if (state.rechargeDelayS > 0) {
+    state.rechargeDelayS = Math.max(0, state.rechargeDelayS - dtS);
+    return;
+  }
+  if (state.energy < 1) {
+    const rate = state.grounded ? params.rechargeRateGroundedPerS : params.rechargeRateAirbornePerS;
+    state.energy = Math.min(1, state.energy + rate * dtS);
+  }
+}
+
+function enforceEnvelopes(
+  pos: RingPos,
+  state: CraftState,
+  supportH: number,
+  minClearanceM: number,
+  maxH: number,
+  maxU: number,
+  maxSpeedMps: number,
+): void {
+  const minH = supportH + minClearanceM;
+  if (pos.h < minH) {
+    pos.h = minH;
+    if (state.velH < 0) state.velH = 0;
+  }
+  if (pos.h > maxH) {
+    pos.h = maxH;
+    if (state.velH > 0) state.velH = 0;
+  }
+  if (pos.u > maxU) {
+    pos.u = maxU;
+    if (state.velU > 0) state.velU = 0;
+  } else if (pos.u < -maxU) {
+    pos.u = -maxU;
+    if (state.velU < 0) state.velU = 0;
+  }
+  if (maxSpeedMps > 0) {
+    const speedSq = state.velS * state.velS + state.velU * state.velU + state.velH * state.velH;
+    if (speedSq > maxSpeedMps * maxSpeedMps) {
+      const scale = maxSpeedMps / Math.sqrt(speedSq);
+      state.velS *= scale;
+      state.velU *= scale;
+      state.velH *= scale;
+    }
+  }
+}
+
+function updateTelemetry(
+  state: CraftState,
+  ring: RingSpec,
+  omega: number,
+  ground: Ground | null,
+  water: Water | null,
+  minClearanceM: number,
+  hoverTrimM: number,
+): void {
+  const sup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
+  state.overWater = sup.overWater;
+  state.altAglM = Math.max(0, state.pos.h - sup.supportH);
+  if (state.tier === 'flycycle') {
+    state.grounded = state.altAglM <= hoverTrimM + 0.6;
+  } else if (state.tier === 'ship') {
+    state.grounded = state.altAglM <= minClearanceM + 0.05 && Math.abs(state.velH) < 0.5;
+  }
+  state.airDensity = airDensityAt(ring, state.pos.h);
+  const rot = rotatingFrameAccel(
+    ring.radiusM,
+    omega,
+    state.pos.h,
+    state.velS,
+    state.velH,
+    scratchRot,
+  );
+  state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
+}
+
+function sanitiseState(state: CraftState, circumferenceM: number): void {
+  if (!Number.isFinite(state.pos.ts0)) state.pos.ts0 = 0;
+  if (!Number.isFinite(state.pos.s)) state.pos.s = 0;
+  if (!Number.isFinite(state.pos.u)) state.pos.u = 0;
+  if (!Number.isFinite(state.pos.h)) state.pos.h = 0;
+  if (!Number.isFinite(state.velS)) state.velS = 0;
+  if (!Number.isFinite(state.velU)) state.velU = 0;
+  if (!Number.isFinite(state.velH)) state.velH = 0;
+  if (!Number.isFinite(state.rollRad)) state.rollRad = 0;
+  if (!Number.isFinite(state.energy)) state.energy = 1;
+  else state.energy = Math.min(1, Math.max(0, state.energy));
+  if (!Number.isFinite(state.rechargeDelayS) || state.rechargeDelayS < 0) state.rechargeDelayS = 0;
+  wrapPos(state.pos, circumferenceM);
+}
+
+/**
+ * Advances `state` in place by one tick `dtS` under `controls`, mutating `state` with zero
+ * heap allocations on the steady path.
+ */
+export function stepCraft(
+  state: CraftState,
+  ring: RingSpec,
+  ground: Ground | null,
+  water: Water | null,
+  controls: Readonly<CraftControls>,
+  dtS: number,
+  tuning: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>> = DEFAULT_CRAFT_TUNING,
+): CraftState {
+  if (!Number.isFinite(dtS) || dtS <= 0) return state;
+  const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : MIN_AXIS_CLEARANCE_M;
+  const C =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
+  const W = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
+  const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
+  const maxH = Math.max(0, R - MIN_AXIS_CLEARANCE_M);
+  const omega = ringOmegaRadS(ring);
+  const gMps2 = ringGravityMps2(ring);
+  const vSpin = omega * R;
+
+  sanitiseState(state, C);
+
+  const fwd = clampFinite(controls.forward, -1, 1);
+  const str = clampFinite(controls.strafe, -1, 1);
+  const ascend = Boolean(controls.ascend);
+  const descend = Boolean(controls.descend);
+  const boostHeld = Boolean(controls.boost);
+  const boostPressed = Boolean(controls.boostPressed);
+  const yaw = Number.isFinite(controls.yaw) ? controls.yaw : 0;
+  const pitch = Number.isFinite(controls.pitch) ? clampPitch(controls.pitch) : 0;
+  const reducedMotion = Boolean(controls.reducedMotion);
+
+  const prevVelS = state.velS;
+  const prevVelU = state.velU;
+  const prevVelH = state.velH;
+  state.discontinuity = false;
+
+  if (state.tier === 'none') {
+    state.mounted = false;
+    state.boostActive = false;
+    state.rollRad = 0;
+    updateTelemetry(state, ring, omega, ground, water, 0, 0);
+    return state;
+  }
+
+  const params = tuning[state.tier];
+  const aux = getAux(state);
+
+  // --- Tier 1: Suit mid-air jet dash ---
+  if (state.tier === 'suit') {
+    state.mounted = false;
+    state.rollRad = 0;
+    if (boostPressed && !state.grounded && state.energy >= params.boostMinEnergy) {
+      const cy = Math.cos(yaw);
+      const sy = Math.sin(yaw);
+      let dS = fwd * cy - str * sy;
+      let dU = fwd * sy + str * cy;
+      const dLen = Math.hypot(dS, dU);
+      if (dLen > 1e-6) {
+        dS /= dLen;
+        dU /= dLen;
+      } else {
+        dS = cy;
+        dU = sy;
+      }
+      state.velS += dS * params.cruiseSpeedMps;
+      state.velU += dU * params.cruiseSpeedMps;
+      state.velH += params.suitDashUpMps;
+      state.energy = Math.max(0, state.energy - params.boostDrainPerS);
+      state.rechargeDelayS = params.rechargeDelayS;
+      state.boostActive = true;
+      state.grounded = false;
+    } else if (state.rechargeDelayS > 0) {
+      state.rechargeDelayS = Math.max(0, state.rechargeDelayS - dtS);
+    } else if (state.energy < 1) {
+      const rate = state.grounded
+        ? params.rechargeRateGroundedPerS
+        : params.rechargeRateAirbornePerS;
+      state.energy = Math.min(1, state.energy + rate * dtS);
+    }
+
+    if (!state.grounded) {
+      const rot = rotatingFrameAccel(R, omega, state.pos.h, state.velS, state.velH, scratchRot);
+      const nextVelS = state.velS + rot.aS * dtS;
+      const nextVelH = state.velH + rot.aH * dtS;
+      const avgVelS = 0.5 * (state.velS + nextVelS);
+      const avgVelH = 0.5 * (state.velH + nextVelH);
+      const rEff = Math.max(MIN_AXIS_CLEARANCE_M, R - state.pos.h);
+      const dsDatum = (R / rEff) * avgVelS * dtS;
+      const du = state.velU * dtS;
+      const dh = avgVelH * dtS;
+      state.velS = nextVelS;
+      state.velH = nextVelH;
+
+      scratchSweepFrom.ts0 = state.pos.ts0;
+      scratchSweepFrom.s = state.pos.s;
+      scratchSweepFrom.u = state.pos.u;
+      scratchSweepFrom.h = state.pos.h;
+
+      scratchSweepTo.ts0 = state.pos.ts0;
+      scratchSweepTo.s = state.pos.s + dsDatum;
+      scratchSweepTo.u = state.pos.u + du;
+      scratchSweepTo.h = state.pos.h + dh;
+      wrapPos(scratchSweepTo, C);
+
+      if (ground) {
+        const hit = ground.sweepCapsule(
+          scratchSweepFrom,
+          scratchSweepTo,
+          CAPSULE_RADIUS_M,
+          CAPSULE_HEIGHT_M,
+        );
+        state.pos.ts0 = hit.pos.ts0;
+        state.pos.s = hit.pos.s;
+        state.pos.u = hit.pos.u;
+        state.pos.h = hit.pos.h;
+        wrapPos(state.pos, C);
+        if (hit.hitNormal) {
+          const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
+          if (nLen > 1e-9) {
+            const ns = hit.hitNormal[0] / nLen;
+            const nu = hit.hitNormal[1] / nLen;
+            const nh = hit.hitNormal[2] / nLen;
+            if (nh >= MIN_WALKABLE_NORMAL_H && state.velH <= 0) {
+              state.grounded = true;
+              state.boostActive = false;
+              state.velS = 0;
+              state.velU = 0;
+              state.velH = 0;
+            } else {
+              const vInto = state.velS * ns + state.velU * nu + state.velH * nh;
+              if (vInto < 0) {
+                state.velS -= vInto * ns;
+                state.velU -= vInto * nu;
+                state.velH -= vInto * nh;
+              }
+            }
+          }
+        }
+      } else {
+        state.pos.ts0 = scratchSweepTo.ts0;
+        state.pos.s = scratchSweepTo.s;
+        state.pos.u = scratchSweepTo.u;
+        state.pos.h = scratchSweepTo.h;
+        if (state.pos.h <= 0) {
+          state.pos.h = 0;
+          state.grounded = true;
+          state.boostActive = false;
+          state.velS = 0;
+          state.velU = 0;
+          state.velH = 0;
+        }
+      }
+      const sup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
+      enforceEnvelopes(state.pos, state, sup.groundH, 0, maxH, maxU, 0);
+      if (state.pos.h <= sup.groundH + 1e-4 && state.velH <= 0) {
+        state.grounded = true;
+        state.boostActive = false;
+        state.velS = 0;
+        state.velU = 0;
+        state.velH = 0;
+      }
+    }
+
+    updateTelemetry(state, ring, omega, ground, water, 0, 0);
+    const dv = Math.hypot(state.velS - prevVelS, state.velU - prevVelU, state.velH - prevVelH);
+    state.discontinuity = dv > DISCONTINUITY_DELTA_SPEED_MPS;
+    aux.prevYaw = yaw;
+    aux.hasPrevYaw = true;
+    aux.prevAscend = ascend;
+    return state;
+  }
+
+  // --- Mounted tiers: 'flycycle' and 'ship' ---
+  state.mounted = true;
+  const isFlycycle = state.tier === 'flycycle';
+  const maxSpeedMps = isFlycycle
+    ? 0
+    : Math.max(SHIP_MIN_SPEED_CAP_MPS, SHIP_SPIN_SPEED_CAP_FACTOR * vSpin);
+
+  // Capacitor update (boost held or rising edge).
+  advanceCapacitor(state, params, boostHeld || boostPressed, dtS);
+
+  // Flycycle hover trim & ridge-hop impulse.
+  if (isFlycycle) {
+    if (ascend && !descend) {
+      aux.hoverTrimM = Math.min(
+        params.hoverMaxTrimM,
+        aux.hoverTrimM + params.hoverTrimRateMps * dtS,
+      );
+    } else if (descend && !ascend) {
+      aux.hoverTrimM = Math.max(
+        params.hoverMinTrimM,
+        aux.hoverTrimM - params.hoverTrimRateMps * dtS,
+      );
+    }
+    const initSup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
+    const initAlt = state.pos.h - initSup.supportH;
+    if (ascend && !aux.prevAscend && aux.hopCooldownS <= 0 && initAlt <= aux.hoverTrimM + 1.5) {
+      state.velH = Math.max(state.velH, params.ridgeHopVelMps);
+      aux.hopCooldownS = 0.6;
+    }
+  }
+
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+
+  // Precompute horizontal wish vector (flycycle) or 3D thrust vector (ship).
+  let wishFwd = fwd;
+  let wishStr = str;
+  const hInLen = Math.hypot(wishFwd, wishStr);
+  if (hInLen > 1) {
+    wishFwd /= hInLen;
+    wishStr /= hInLen;
+  }
+
+  let shipDirS = 0;
+  let shipDirU = 0;
+  let shipDirH = 0;
+  let shipHasThrust = false;
+  let shipThrustMag = 0;
+  if (!isFlycycle) {
+    const vertCmd = (ascend ? 1 : 0) - (descend ? 1 : 0);
+    if (fwd !== 0 || str !== 0 || vertCmd !== 0) {
+      shipDirS = fwd * cp * cy - str * sy;
+      shipDirU = fwd * cp * sy + str * cy;
+      shipDirH = fwd * sp + vertCmd;
+      const dLen = Math.hypot(shipDirS, shipDirU, shipDirH);
+      if (dLen > 1e-9) {
+        const inv = dLen > 1 ? 1 / dLen : 1;
+        shipDirS *= inv;
+        shipDirU *= inv;
+        shipDirH *= inv;
+        shipHasThrust = true;
+        const climbFloor = Math.max(1.8, 1.5 * safeGravityG(ring)) * STANDARD_GRAVITY_MPS2;
+        const baseThrust = Math.max(params.thrustAccelMps2, climbFloor);
+        shipThrustMag = state.boostActive
+          ? Math.max(params.boostThrustAccelMps2, baseThrust * 3.6)
+          : baseThrust;
+      }
+    }
+  }
+
+  const evalAccel = (
+    p: RingPos,
+    vS: number,
+    vU: number,
+    vH: number,
+    supH: number,
+    out: CraftAccel,
+  ): void => {
+    rotatingFrameAccel(R, omega, p.h, vS, vH, scratchRot);
+    let aS = scratchRot.aS;
+    let aU = scratchRot.aU;
+    let aH = scratchRot.aH;
+
+    if (isFlycycle) {
+      const targetSpeed = state.boostActive ? params.boostSpeedMps : params.cruiseSpeedMps;
+      const wFwd = wishFwd * targetSpeed;
+      const wLat = wishStr * targetSpeed;
+      const vFwd = vS * cy + vU * sy;
+      const vLat = -vS * sy + vU * cy;
+      const fwdGain = state.boostActive ? 3.2 : 2.2;
+      const maxFwdA = state.boostActive ? params.boostThrustAccelMps2 : params.thrustAccelMps2;
+      const aFwd = Math.max(-maxFwdA, Math.min(maxFwdA, (wFwd - vFwd) * fwdGain));
+      const aLat = (wLat - vLat) * params.lateralGripPerS;
+      aS += aFwd * cy - aLat * sy;
+      aU += aFwd * sy + aLat * cy;
+
+      // Critically damped hover cushion over terrain & surface water (active even on vacuum rings).
+      const targetH = supH + aux.hoverTrimM;
+      const altAboveTarget = p.h - targetH;
+      if (altAboveTarget <= 4.0) {
+        const k = params.hoverOmegaRadS * params.hoverOmegaRadS;
+        const c = 2 * params.hoverDampingRatio * params.hoverOmegaRadS;
+        const rawHover = -scratchRot.aH + k * (targetH - p.h) - c * vH;
+        const hopping = aux.hopCooldownS > 0.15 && vH > 0;
+        const minHover = hopping ? 0 : -0.5 * gMps2;
+        aH += Math.max(minHover, rawHover);
+      }
+    } else {
+      const rho = airDensityAt(ring, p.h);
+      if (rho > 0) {
+        const drag = params.dragPerS * rho;
+        aS -= drag * vS;
+        aU -= drag * vU;
+        aH -= drag * vH;
+      }
+      if (shipHasThrust) {
+        aS += shipDirS * shipThrustMag;
+        aU += shipDirU * shipThrustMag;
+        aH += shipDirH * shipThrustMag;
+        // Aerodynamic lift balances apparent weight smoothly during level atmospheric flight.
+        if (rho > 0 && !descend) {
+          aH += -scratchRot.aH * Math.min(1, rho / 0.1);
+        }
+      }
+    }
+
+    out.aS = aS;
+    out.aU = aU;
+    out.aH = aH;
+  };
+
+  // Adaptive RK2 substep count (1..16) driven by hover frequency & angular arc rate.
+  const rEff0 = Math.max(MIN_AXIS_CLEARANCE_M, R - state.pos.h);
+  let steps = 1;
+  if (isFlycycle && params.hoverOmegaRadS > 0) {
+    steps = Math.max(steps, Math.ceil((dtS * params.hoverOmegaRadS) / 0.25));
+  }
+  const arcSteps = Math.ceil((Math.abs(state.velS) * dtS) / (rEff0 * 0.002));
+  if (arcSteps > steps) steps = arcSteps;
+  if (steps > 16) steps = 16;
+
+  const hDt = dtS / steps;
+  for (let i = 0; i < steps; i++) {
+    const sup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
+    const supH = sup.supportH;
+    const h0 = state.pos.h;
+    const vS0 = state.velS;
+    const vU0 = state.velU;
+    const vH0 = state.velH;
+    const rEff1 = Math.max(MIN_AXIS_CLEARANCE_M, R - h0);
+
+    evalAccel(state.pos, vS0, vU0, vH0, supH, scratchA1);
+
+    // Midpoint estimate at t + 0.5 * hDt.
+    const halfDt = 0.5 * hDt;
+    const midVS = vS0 + scratchA1.aS * halfDt;
+    const midVU = vU0 + scratchA1.aU * halfDt;
+    const midVH = vH0 + scratchA1.aH * halfDt;
+    scratchMidPos.ts0 = state.pos.ts0;
+    scratchMidPos.s = state.pos.s + (R / rEff1) * vS0 * halfDt;
+    scratchMidPos.u = state.pos.u + vU0 * halfDt;
+    scratchMidPos.h = Math.min(maxH, h0 + vH0 * halfDt);
+    wrapPos(scratchMidPos, C);
+
+    const midSupH = isFlycycle
+      ? sampleCraftSupport(scratchMidPos, ground, water, scratchSupport).supportH
+      : supH;
+    evalAccel(scratchMidPos, midVS, midVU, midVH, midSupH, scratchA2);
+
+    const rEffMid = Math.max(MIN_AXIS_CLEARANCE_M, R - scratchMidPos.h);
+    state.pos.s += (R / rEffMid) * midVS * hDt;
+    state.pos.u += midVU * hDt;
+    state.pos.h += midVH * hDt;
+    wrapPos(state.pos, C);
+
+    state.velS = vS0 + scratchA2.aS * hDt;
+    state.velU = vU0 + scratchA2.aU * hDt;
+    state.velH = vH0 + scratchA2.aH * hDt;
+
+    const endSup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
+    enforceEnvelopes(
+      state.pos,
+      state,
+      endSup.supportH,
+      params.minClearanceM,
+      maxH,
+      maxU,
+      maxSpeedMps,
+    );
+  }
+
+  updateTelemetry(state, ring, omega, ground, water, params.minClearanceM, aux.hoverTrimM);
+
+  // First-person comfort-clamped banking roll (positive into right turns, <= 0.22 rad).
+  const horizSpeed = Math.hypot(state.velS, state.velU);
+  const maxRoll =
+    Math.min(MAX_COMFORT_ROLL_RAD, params.maxRollRad) *
+    (reducedMotion ? REDUCED_MOTION_ROLL_SCALE : 1);
+  let targetRoll = 0;
+  if (horizSpeed >= 0.5 && maxRoll > 0) {
+    const yawRate = aux.hasPrevYaw ? wrapAngle(yaw - aux.prevYaw) / dtS : 0;
+    const speedFactor = Math.min(1, horizSpeed / 10);
+    const rawRoll = (yawRate * 0.18 + str * 0.16) * speedFactor;
+    targetRoll = Math.max(-maxRoll, Math.min(maxRoll, rawRoll));
+  }
+  const rollBlend = 1 - Math.exp(-10 * dtS);
+  state.rollRad += (targetRoll - state.rollRad) * rollBlend;
+  if (horizSpeed < 0.5 && Math.abs(state.rollRad) < 1e-4) state.rollRad = 0;
+  if (Math.abs(state.rollRad) > maxRoll) state.rollRad = Math.sign(state.rollRad) * maxRoll;
+
+  const dv = Math.hypot(state.velS - prevVelS, state.velU - prevVelU, state.velH - prevVelH);
+  state.discontinuity = dv > DISCONTINUITY_DELTA_SPEED_MPS;
+
+  aux.prevYaw = yaw;
+  aux.hasPrevYaw = true;
+  aux.prevAscend = ascend;
+  aux.hopCooldownS = Math.max(0, aux.hopCooldownS - dtS);
+  return state;
+}

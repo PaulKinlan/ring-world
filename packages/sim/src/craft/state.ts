@@ -1,0 +1,229 @@
+// Per-world craft runtime state and public mount/dismount/tier helpers
+// (docs/tasks/sim-flycycle-and-boost.md, Refs #331).
+import type { Ground, RingPos, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { wrapPos } from '../core/pos.ts';
+import type { World } from '../core/types.ts';
+import { copyPos } from '../core/world.ts';
+import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
+import { getPlayerGround } from '../player/system.ts';
+import { activeWater, waterEnabled } from '../water/state.ts';
+import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
+import { createCraftState, resetCraftAux, sampleCraftSupport } from './step.ts';
+import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
+import type { CraftAccel, CraftState, CraftTier, MountedCraftTier } from './types.ts';
+
+export interface CraftRuntime {
+  state: CraftState;
+  customGround: Ground | null;
+  lastRing: RingSpec | null;
+  lastEyePos: RingPos;
+  hasLastEye: boolean;
+  /** Armed at the end of an airborne walk tick so an initial grounded jump never triggers suit dash. */
+  wasAirborne: boolean;
+  /** True while craft temporarily owns an airborne suit-dash arc until touchdown. */
+  suitDashActive: boolean;
+  /** True when the last tick had boostActive=true (used to emit low-frequency `craft.boost.start`). */
+  prevBoostActive: boolean;
+}
+
+const runtimes = new WeakMap<World, CraftRuntime>();
+const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
+
+export function peekCraftRuntime(world: World): CraftRuntime | undefined {
+  return runtimes.get(world);
+}
+
+export function getOrCreateCraftRuntime(world: World): CraftRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    const C = world.ring?.circumferenceM ?? 64;
+    const footPos: RingPos = {
+      ts0: world.view.pos.ts0,
+      s: world.view.pos.s,
+      u: world.view.pos.u,
+      h: world.view.pos.h - EYE_HEIGHT_M,
+    };
+    rt = {
+      state: createCraftState(footPos, C, 'none'),
+      customGround: null,
+      lastRing: world.ring,
+      lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
+      hasLastEye: false,
+      wasAirborne: false,
+      suitDashActive: false,
+      prevBoostActive: false,
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+export function resolveCraftGround(rt: CraftRuntime, world: World, ring: RingSpec): Ground {
+  return rt.customGround ?? getPlayerGround(world, ring);
+}
+
+/** Returns the live craft state for `world`, or `null` when craft has never been activated. */
+export function getCraftState(world: World): Readonly<CraftState> | null {
+  return runtimes.get(world)?.state ?? null;
+}
+
+/** True when `world` currently has a mounted craft (`'flycycle'` or `'ship'`). */
+export function isCraftMounted(world: World): boolean {
+  return runtimes.get(world)?.state.mounted ?? false;
+}
+
+/** Attaches a test/host `Ground` override for craft queries (`null` falls back to `getPlayerGround`). */
+export function setCraftGround(world: World, ground: Ground | null): void {
+  getOrCreateCraftRuntime(world).customGround = ground;
+}
+
+function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier): void {
+  const ring = world.ring;
+  if (!ring) return;
+  const ground = resolveCraftGround(rt, world, ring);
+  const water = waterEnabled(world) ? activeWater(world) : null;
+  const sup = sampleCraftSupport(rt.state.pos, ground, water);
+  rt.state.overWater = sup.overWater;
+  rt.state.altAglM = Math.max(0, rt.state.pos.h - sup.supportH);
+  rt.state.airDensity = airDensityAt(ring, rt.state.pos.h);
+  const omega = ringOmegaRadS(ring);
+  const rot = rotatingFrameAccel(
+    ring.radiusM,
+    omega,
+    rt.state.pos.h,
+    rt.state.velS,
+    rt.state.velH,
+    scratchRot,
+  );
+  rt.state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
+  if (tier === 'flycycle') {
+    rt.state.grounded = rt.state.altAglM <= DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM + 0.6;
+  } else if (tier === 'ship') {
+    rt.state.grounded = rt.state.altAglM <= DEFAULT_CRAFT_TUNING.ship.minClearanceM + 0.05;
+  }
+}
+
+/** Mounts the player into `'flycycle'` or `'ship'`, placing craft datum cleanly above support. */
+export function mountCraft(world: World, tier: MountedCraftTier): void {
+  const rt = getOrCreateCraftRuntime(world);
+  const prevTier = rt.state.tier;
+  const wasMounted = rt.state.mounted;
+  const params = DEFAULT_CRAFT_TUNING[tier];
+  const prevEyeOffset =
+    wasMounted && (prevTier === 'flycycle' || prevTier === 'ship')
+      ? DEFAULT_CRAFT_TUNING[prevTier].eyeOffsetM
+      : EYE_HEIGHT_M;
+
+  const ring = world.ring;
+  const baseH = world.view.pos.h - prevEyeOffset;
+  rt.state.pos.ts0 = world.view.pos.ts0;
+  rt.state.pos.s = world.view.pos.s;
+  rt.state.pos.u = world.view.pos.u;
+  rt.state.pos.h = baseH;
+  if (ring) {
+    wrapPos(rt.state.pos, ring.circumferenceM);
+    const ground = resolveCraftGround(rt, world, ring);
+    const water = waterEnabled(world) ? activeWater(world) : null;
+    const sup = sampleCraftSupport(rt.state.pos, ground, water);
+    const minMountH =
+      sup.supportH + (tier === 'flycycle' ? params.hoverTargetM : params.minClearanceM);
+    if (rt.state.pos.h < minMountH) rt.state.pos.h = minMountH;
+  }
+
+  rt.state.tier = tier;
+  rt.state.mounted = true;
+  rt.state.velS = 0;
+  rt.state.velU = 0;
+  rt.state.velH = 0;
+  rt.state.rollRad = 0;
+  rt.state.boostActive = false;
+  rt.state.discontinuity = true;
+  rt.wasAirborne = false;
+  rt.suitDashActive = false;
+  rt.prevBoostActive = false;
+  rt.lastRing = ring;
+  resetCraftAux(rt.state, params.hoverTargetM);
+
+  // Sync camera eye cleanly to the craft eye datum.
+  world.view.pos.ts0 = rt.state.pos.ts0;
+  world.view.pos.s = rt.state.pos.s;
+  world.view.pos.u = rt.state.pos.u;
+  world.view.pos.h = rt.state.pos.h + params.eyeOffsetM;
+  copyPos(world.view.pos, world.view.prev);
+  copyPos(world.view.pos, rt.lastEyePos);
+  rt.hasLastEye = true;
+
+  refreshMountTelemetry(rt, world, tier);
+
+  if (prevTier !== tier) {
+    obs.event('craft.tier', { from: prevTier, to: tier });
+  }
+  if (!wasMounted || prevTier !== tier) {
+    obs.event('craft.mount', { tier });
+  }
+}
+
+/** Dismounts any mounted craft and restores player eye height cleanly above support. */
+export function dismountCraft(world: World): void {
+  const rt = runtimes.get(world);
+  if (!rt?.state.mounted) return;
+  const prevTier = rt.state.tier;
+  const ring = world.ring;
+
+  let footH = rt.state.pos.h;
+  if (ring) {
+    const ground = resolveCraftGround(rt, world, ring);
+    const water = waterEnabled(world) ? activeWater(world) : null;
+    const sup = sampleCraftSupport(rt.state.pos, ground, water);
+    footH = Math.max(sup.supportH, footH);
+  }
+
+  rt.state.pos.h = footH;
+  rt.state.tier = 'none';
+  rt.state.mounted = false;
+  rt.state.velS = 0;
+  rt.state.velU = 0;
+  rt.state.velH = 0;
+  rt.state.rollRad = 0;
+  rt.state.boostActive = false;
+  rt.state.discontinuity = true;
+  rt.hasLastEye = false;
+  rt.wasAirborne = false;
+  rt.suitDashActive = false;
+  rt.prevBoostActive = false;
+  resetCraftAux(rt.state);
+
+  world.view.pos.ts0 = rt.state.pos.ts0;
+  world.view.pos.s = rt.state.pos.s;
+  world.view.pos.u = rt.state.pos.u;
+  world.view.pos.h = footH + EYE_HEIGHT_M;
+  copyPos(world.view.pos, world.view.prev);
+
+  obs.event('craft.dismount', { tier: prevTier });
+}
+
+/** Switches the player's craft tier, mounting/dismounting and emitting lifecycle obs events. */
+export function setCraftTier(world: World, tier: CraftTier): void {
+  if (tier === 'flycycle' || tier === 'ship') {
+    mountCraft(world, tier);
+    return;
+  }
+  const rt = getOrCreateCraftRuntime(world);
+  const prevTier = rt.state.tier;
+  if (rt.state.mounted) {
+    dismountCraft(world);
+  }
+  rt.state.tier = tier;
+  rt.state.mounted = false;
+  rt.state.boostActive = false;
+  rt.state.rollRad = 0;
+  rt.wasAirborne = false;
+  rt.suitDashActive = false;
+  rt.prevBoostActive = false;
+  rt.hasLastEye = false;
+  if (prevTier !== tier) {
+    rt.state.discontinuity = true;
+    obs.event('craft.tier', { from: prevTier, to: tier });
+  }
+}

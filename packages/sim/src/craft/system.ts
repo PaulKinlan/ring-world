@@ -1,0 +1,324 @@
+// Auto-discovered craft sim system (order 120: after clock 0, water 50, fly 100, player 110;
+// before survey 200). Strictly inactive unless `?flags=craft` is in `world.flags`.
+//
+// Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
+import { deltaPosS, INPUT_BUTTONS, type RingPos } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { discretePressCount } from '../core/input.ts';
+import { wrapPos } from '../core/pos.ts';
+import type { System } from '../core/types.ts';
+import { copyPos } from '../core/world.ts';
+import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
+import { getPlayerState } from '../player/system.ts';
+import { activeWater, waterEnabled } from '../water/state.ts';
+import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
+import { type CraftRuntime, peekCraftRuntime, resolveCraftGround } from './state.ts';
+import { resetCraftAux, sampleCraftSupport, stepCraft } from './step.ts';
+import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
+import { CRAFT_FLAG, type CraftAccel, type CraftControls } from './types.ts';
+
+const scratchControls: CraftControls = {
+  forward: 0,
+  strafe: 0,
+  ascend: false,
+  descend: false,
+  boost: false,
+  boostPressed: false,
+  yaw: 0,
+  pitch: 0,
+  reducedMotion: false,
+};
+
+const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
+
+function posChangedExternally(
+  viewPrev: RingPos,
+  lastEye: RingPos,
+  circumferenceM: number,
+  groundH: number,
+): boolean {
+  if (Math.abs(deltaPosS(viewPrev, lastEye, circumferenceM)) > 1e-6) return true;
+  if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
+  if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
+  // `player/system.ts` clamps `view.prev.h` upward to `groundH + EYE_HEIGHT_M` when
+  // `rawFootH < groundH`; treat that exact clamp as internal rather than an external teleport.
+  if (
+    Number.isFinite(groundH) &&
+    lastEye.h - EYE_HEIGHT_M < groundH &&
+    Math.abs(viewPrev.h - (groundH + EYE_HEIGHT_M)) <= 1e-5
+  ) {
+    viewPrev.h = lastEye.h;
+    return false;
+  }
+  return true;
+}
+
+function resetOnPause(rt: CraftRuntime): void {
+  rt.state.boostActive = false;
+  rt.state.rollRad = 0;
+  rt.state.discontinuity = false;
+  rt.hasLastEye = false;
+  rt.wasAirborne = false;
+  rt.suitDashActive = false;
+  rt.prevBoostActive = false;
+}
+
+/** Personal craft, flycycle hover, and suit boost system (`order: 120`). */
+export const system: System = {
+  name: 'craft',
+  order: 120,
+  tick(world, dtS) {
+    if (!world.flags.has(CRAFT_FLAG) || !world.ring) return;
+    const rt = peekCraftRuntime(world);
+    if (!rt) return;
+
+    const { ring, view, input } = world;
+    const state = rt.state;
+
+    // Debug fly camera and scripted camera paths keep full authority.
+    if (world.path || view.mode !== 'walk') {
+      resetOnPause(rt);
+      rt.lastRing = ring;
+      return;
+    }
+
+    if (state.tier === 'none') {
+      rt.hasLastEye = false;
+      rt.wasAirborne = false;
+      rt.suitDashActive = false;
+      rt.prevBoostActive = false;
+      rt.lastRing = ring;
+      return;
+    }
+
+    const C = ring.circumferenceM;
+    const ground = resolveCraftGround(rt, world, ring);
+    const water = waterEnabled(world) ? activeWater(world) : null;
+    const cur = input.cur;
+
+    // --- Tier 1: Suit mid-air jet dash ---
+    if (state.tier === 'suit') {
+      const suitParams = DEFAULT_CRAFT_TUNING.suit;
+      const ringChanged = rt.lastRing !== ring;
+      const playerState = getPlayerState(world);
+      const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
+
+      if (rt.suitDashActive) {
+        const teleported =
+          !ringChanged &&
+          (!rt.hasLastEye ||
+            posChangedExternally(
+              view.prev,
+              rt.lastEyePos,
+              C,
+              ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u),
+            ));
+        if (ringChanged || teleported) {
+          rt.suitDashActive = false;
+          rt.wasAirborne = false;
+          rt.hasLastEye = false;
+          rt.prevBoostActive = false;
+          rt.lastRing = ring;
+          state.velS = 0;
+          state.velU = 0;
+          state.velH = 0;
+          state.boostActive = false;
+          state.discontinuity = true;
+          return;
+        }
+
+        scratchControls.forward = cur.moveY;
+        scratchControls.strafe = cur.moveX;
+        scratchControls.ascend = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
+        scratchControls.descend = (cur.buttons & INPUT_BUTTONS.crouch) !== 0;
+        scratchControls.boost = false;
+        scratchControls.boostPressed = false;
+        scratchControls.yaw = view.yaw;
+        scratchControls.pitch = view.pitch;
+        scratchControls.reducedMotion = false;
+
+        stepCraft(state, ring, ground, water, scratchControls, dtS);
+
+        view.pos.ts0 = state.pos.ts0;
+        view.pos.s = state.pos.s;
+        view.pos.u = state.pos.u;
+        view.pos.h = state.pos.h + EYE_HEIGHT_M;
+        copyPos(view.pos, rt.lastEyePos);
+        rt.hasLastEye = true;
+        rt.lastRing = ring;
+
+        if (state.grounded) {
+          rt.suitDashActive = false;
+          rt.wasAirborne = false;
+          rt.hasLastEye = false;
+          rt.prevBoostActive = false;
+        }
+        return;
+      }
+
+      // Not currently in a suit dash: never touch `view.pos` unless a mid-air dash ignites.
+      if (ringChanged) {
+        rt.wasAirborne = false;
+        rt.hasLastEye = false;
+        rt.lastRing = ring;
+        state.discontinuity = true;
+      }
+
+      const grounded = playerState ? playerState.grounded : true;
+      const validDt = Number.isFinite(dtS) && dtS > 0;
+      // Recharge capacitor during ordinary walking / falling.
+      if (validDt) {
+        if (state.rechargeDelayS > 0) {
+          state.rechargeDelayS = Math.max(0, state.rechargeDelayS - dtS);
+        } else if (state.energy < 1) {
+          const rate = grounded
+            ? suitParams.rechargeRateGroundedPerS
+            : suitParams.rechargeRateAirbornePerS;
+          state.energy = Math.min(1, state.energy + rate * dtS);
+        }
+      }
+
+      if (
+        validDt &&
+        !ringChanged &&
+        rt.wasAirborne &&
+        jumpPressed &&
+        playerState !== null &&
+        !playerState.grounded &&
+        state.energy >= suitParams.boostMinEnergy
+      ) {
+        // Seed suit dash from live player capsule position & velocity before touching view.pos.
+        state.pos.ts0 = view.pos.ts0;
+        state.pos.s = view.pos.s;
+        state.pos.u = view.pos.u;
+        state.pos.h = view.pos.h - EYE_HEIGHT_M;
+        wrapPos(state.pos, C);
+        state.velS = playerState.velS;
+        state.velU = playerState.velU;
+        state.velH = playerState.velH;
+        state.grounded = false;
+
+        scratchControls.forward = cur.moveY;
+        scratchControls.strafe = cur.moveX;
+        scratchControls.ascend = true;
+        scratchControls.descend = false;
+        scratchControls.boost = false;
+        scratchControls.boostPressed = true;
+        scratchControls.yaw = view.yaw;
+        scratchControls.pitch = view.pitch;
+        scratchControls.reducedMotion = false;
+
+        stepCraft(state, ring, ground, water, scratchControls, dtS);
+        state.discontinuity = true;
+        rt.suitDashActive = !state.grounded;
+        rt.prevBoostActive = state.boostActive;
+
+        view.pos.ts0 = state.pos.ts0;
+        view.pos.s = state.pos.s;
+        view.pos.u = state.pos.u;
+        view.pos.h = state.pos.h + EYE_HEIGHT_M;
+        copyPos(view.pos, rt.lastEyePos);
+        rt.hasLastEye = rt.suitDashActive;
+        rt.lastRing = ring;
+
+        obs.event('craft.boost.start', { tier: 'suit', energy: state.energy });
+        if (state.grounded) {
+          rt.wasAirborne = false;
+        }
+        return;
+      }
+
+      // Mirror read-only telemetry without mutating `view.pos`.
+      state.pos.ts0 = view.pos.ts0;
+      state.pos.s = view.pos.s;
+      state.pos.u = view.pos.u;
+      state.pos.h = view.pos.h - EYE_HEIGHT_M;
+      state.velS = playerState?.velS ?? 0;
+      state.velU = playerState?.velU ?? 0;
+      state.velH = playerState?.velH ?? 0;
+      state.grounded = grounded;
+      state.boostActive = false;
+      state.rollRad = 0;
+      if (!ringChanged) state.discontinuity = false;
+      const sup = sampleCraftSupport(state.pos, ground, water);
+      state.overWater = sup.overWater;
+      state.altAglM = Math.max(0, state.pos.h - sup.supportH);
+      state.airDensity = airDensityAt(ring, state.pos.h);
+      const omega = ringOmegaRadS(ring);
+      const rot = rotatingFrameAccel(
+        ring.radiusM,
+        omega,
+        state.pos.h,
+        state.velS,
+        state.velH,
+        scratchRot,
+      );
+      state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
+
+      // Arm `wasAirborne` only at the end of a completed airborne walk tick.
+      rt.wasAirborne = playerState !== null && !playerState.grounded;
+      rt.lastRing = ring;
+      return;
+    }
+
+    // --- Mounted craft tiers: 'flycycle' and 'ship' ---
+    const params = DEFAULT_CRAFT_TUNING[state.tier];
+    const ringChanged = rt.lastRing !== ring;
+    const teleported =
+      !ringChanged &&
+      (!rt.hasLastEye ||
+        posChangedExternally(
+          view.prev,
+          rt.lastEyePos,
+          C,
+          ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u),
+        ));
+    let forcedDiscontinuity = false;
+
+    if (ringChanged || teleported) {
+      rt.lastRing = ring;
+      state.pos.ts0 = view.prev.ts0;
+      state.pos.s = view.prev.s;
+      state.pos.u = view.prev.u;
+      state.pos.h = view.prev.h - params.eyeOffsetM;
+      wrapPos(state.pos, C);
+      state.velS = 0;
+      state.velU = 0;
+      state.velH = 0;
+      state.rollRad = 0;
+      state.boostActive = false;
+      rt.prevBoostActive = false;
+      resetCraftAux(state, params.hoverTargetM);
+      forcedDiscontinuity = true;
+    }
+
+    const boostHeld = (cur.buttons & INPUT_BUTTONS.run) !== 0;
+    const prevBoostHeld = (input.prev.buttons & INPUT_BUTTONS.run) !== 0;
+
+    scratchControls.forward = cur.moveY;
+    scratchControls.strafe = cur.moveX;
+    scratchControls.ascend = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
+    scratchControls.descend = (cur.buttons & INPUT_BUTTONS.crouch) !== 0;
+    scratchControls.boost = boostHeld;
+    scratchControls.boostPressed = boostHeld && !prevBoostHeld;
+    scratchControls.yaw = view.yaw;
+    scratchControls.pitch = view.pitch;
+    scratchControls.reducedMotion = false;
+
+    stepCraft(state, ring, ground, water, scratchControls, dtS);
+    if (forcedDiscontinuity) state.discontinuity = true;
+
+    if (state.boostActive && !rt.prevBoostActive) {
+      obs.event('craft.boost.start', { tier: state.tier, energy: state.energy });
+    }
+    rt.prevBoostActive = state.boostActive;
+
+    view.pos.ts0 = state.pos.ts0;
+    view.pos.s = state.pos.s;
+    view.pos.u = state.pos.u;
+    view.pos.h = state.pos.h + params.eyeOffsetM;
+    copyPos(view.pos, rt.lastEyePos);
+    rt.hasLastEye = true;
+    rt.lastRing = ring;
+  },
+};

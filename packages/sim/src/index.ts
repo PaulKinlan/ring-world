@@ -19,6 +19,43 @@ export type {
 } from './core/types.ts';
 export { createWorld, DEFAULT_FOV_RAD, setMode, setRing, teleport } from './core/world.ts';
 export {
+  airDensityAt,
+  craftAirThicknessM,
+  ringGravityMps2,
+  ringOmegaRadS,
+  rotatingFrameAccel,
+} from './craft/physics.ts';
+export {
+  dismountCraft,
+  getCraftState,
+  isCraftMounted,
+  mountCraft,
+  setCraftGround,
+  setCraftTier,
+} from './craft/state.ts';
+export { createCraftState, stepCraft } from './craft/step.ts';
+export {
+  AIR_THICKNESS_1G_M,
+  ATMOSPHERE_FADE_FRACTION,
+  DEFAULT_CRAFT_TUNING,
+  DISCONTINUITY_DELTA_SPEED_MPS,
+  EARTH_SCALE_HEIGHT_M,
+  MAX_COMFORT_ROLL_RAD,
+  MIN_AXIS_CLEARANCE_M,
+  REDUCED_MOTION_ROLL_SCALE,
+  RIM_MARGIN_M,
+  SUIT_DASH_UP_MPS,
+} from './craft/tuning.ts';
+export {
+  CRAFT_FLAG,
+  type CraftAccel,
+  type CraftControls,
+  type CraftState,
+  type CraftTier,
+  type CraftTierParams,
+  type MountedCraftTier,
+} from './craft/types.ts';
+export {
   DEFAULT_MAX_EDIT_HISTORY,
   DIG_SNAPSHOT_VERSION,
   type DigEditEntry,
