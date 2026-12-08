@@ -10,6 +10,7 @@ export {
 export {
   type AtlasBinding,
   type AtlasSimLink,
+  type AttachAtlasStoreOptions,
   attachAtlasStore,
   type BindAtlasOptions,
   bindAtlasChannel,

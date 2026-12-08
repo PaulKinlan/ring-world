@@ -19,6 +19,15 @@ export interface AtlasBinding {
 export interface BindAtlasOptions {
   /** Returns true when `load(ringKey)` rejected an existing corrupt or future-version record. */
   readonly wasRejected?: () => boolean;
+  /** Latest snapshot captured before `bindAtlasChannel` attached (e.g. while lazy-loading, #576). */
+  readonly initialSnapshot?: AtlasSnapshot | null;
+}
+
+export interface AttachAtlasStoreOptions extends AtlasStoreOptions {
+  /** Latest snapshot captured before `attachAtlasStore` ran (#576). */
+  readonly initialSnapshot?: AtlasSnapshot | null;
+  /** Latest snapshots keyed by `ringKey` captured before `attachAtlasStore` ran (#576). */
+  readonly initialSnapshots?: ReadonlyMap<RingKey, AtlasSnapshot>;
 }
 
 function channelAtlasLink(sim: Channel<SimToMain, MainToSim>): AtlasSimLink {
@@ -46,7 +55,10 @@ export function bindAtlasChannel(
   let stopped = false;
   let loadSettled = false;
   let rejectedForVisit = false;
-  let earlySnapshot: AtlasSnapshot | null = null;
+  let earlySnapshot: AtlasSnapshot | null =
+    opts.initialSnapshot && opts.initialSnapshot.ringKey === activeRingKey
+      ? opts.initialSnapshot
+      : null;
 
   const off = link.onAtlas((snapshot) => {
     if (stopped || snapshot.ringKey !== activeRingKey) return;
@@ -96,7 +108,7 @@ export function bindAtlasChannel(
  */
 export function attachAtlasStore(
   app: Pick<App, 'spec' | 'sim'>,
-  opts: AtlasStoreOptions = {},
+  opts: AttachAtlasStoreOptions = {},
 ): () => void {
   if (!app.spec || !app.sim) return () => {};
   const activeKey = ringKey(app.spec);
@@ -108,8 +120,10 @@ export function attachAtlasStore(
       opts.onRejected?.(rk, info);
     },
   });
+  const initialSnapshot = opts.initialSnapshots?.get(activeKey) ?? opts.initialSnapshot ?? null;
   const binding = bindAtlasChannel(channelAtlasLink(app.sim), activeKey, store, {
     wasRejected: () => rejected,
+    initialSnapshot,
   });
   return () => {
     binding.stop();
