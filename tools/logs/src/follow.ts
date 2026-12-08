@@ -23,16 +23,6 @@ export function tablesFor(command: Command | undefined): Table[] {
   }
 }
 
-/** The column a table's new rows are found by. Errors update in place, so `last_seen`. */
-const TIME_COL: Record<Table, string> = {
-  errors: 'last_seen',
-  reports: 'received_at',
-  events: 'received_at',
-  spans: 'received_at',
-  hists: 'received_at',
-  counts: 'received_at',
-};
-
 export interface FollowLine {
   table: Table;
   [col: string]: unknown;
@@ -45,62 +35,94 @@ export function logFile(dir: string, ms: number): string {
   return join(dir, `${new Date(ms).toISOString().slice(0, 10)}.jsonl`);
 }
 
+/** Rows read per table per poll; the rest are read on the next poll. */
+export const BATCH = 5000;
 /**
- * Remembers how far each table has been read. A row is new when its time is later than
- * the cursor, or equal to it and not seen yet (rows can share a millisecond).
+ * Errors are updated in place, and the collector takes `now` before its write commits, so
+ * a slower request can commit an older `last_seen` after a newer one. Errors are re-read
+ * this far behind the newest `last_seen` seen, and deduplicated by id and count.
+ */
+export const ERROR_LOOKBACK_MS = 60_000;
+
+/**
+ * Remembers how far each table has been read. Append-only tables are read by SQLite
+ * `rowid`, which is insertion (commit) order, so a row is never skipped because its
+ * timestamp is older than one already read, and rows sharing a millisecond are paged
+ * through like any others. Errors are read by `last_seen` with a lookback window.
  */
 export class Follower {
-  private readonly cursor = new Map<Table, number>();
-  private readonly seenAtCursor = new Map<Table, Set<string>>();
-  private readonly stmts = new Map<Table, ReturnType<DatabaseSync['prepare']>>();
-
   private readonly tables: readonly Table[];
   private readonly session: string | undefined;
+  private readonly from: number;
+  private readonly rowCursor = new Map<Table, number>();
+  private errorCursor: number;
+  /** `id:count` of error rows already emitted, with their `last_seen`. */
+  private readonly errorSeen = new Map<string, number>();
+  private readonly db: DatabaseSync;
 
   constructor(db: DatabaseSync, tables: readonly Table[], from: number, session?: string) {
+    this.db = db;
     this.tables = tables;
     this.session = session;
+    this.from = from;
+    this.errorCursor = from;
     for (const t of tables) {
-      this.cursor.set(t, from);
-      this.seenAtCursor.set(t, new Set());
-      const col = TIME_COL[t];
-      const bySession = session === undefined ? '' : ' AND session = ?';
-      this.stmts.set(
-        t,
-        db.prepare(`SELECT * FROM ${t} WHERE ${col} >= ?${bySession} ORDER BY ${col} LIMIT 5000`),
-      );
+      if (t === 'errors') continue;
+      // Start just before the first row received since `from`, or after the last row.
+      const first = db
+        .prepare(`SELECT min(rowid) AS r FROM ${t} WHERE received_at >= ?`)
+        .get(from) as { r: number | null } | undefined;
+      const last = db.prepare(`SELECT max(rowid) AS r FROM ${t}`).get() as
+        | { r: number | null }
+        | undefined;
+      this.rowCursor.set(t, first?.r != null ? first.r - 1 : (last?.r ?? 0));
     }
   }
 
   /** New rows since the last call, oldest first per table. */
   poll(): FollowLine[] {
     const out: FollowLine[] = [];
+    const bySession = this.session === undefined ? '' : ' AND session = ?';
+    const sessionParam = this.session === undefined ? [] : [this.session];
     for (const t of this.tables) {
-      const col = TIME_COL[t];
-      const from = this.cursor.get(t) ?? 0;
-      const seen = this.seenAtCursor.get(t) ?? new Set<string>();
-      const stmt = this.stmts.get(t);
-      if (!stmt) continue;
-      const params = this.session === undefined ? [from] : [from, this.session];
-      const rows = stmt.all(...params) as Record<string, unknown>[];
-      let max = from;
-      let atMax = new Set<string>(seen);
-      for (const row of rows) {
-        const at = row[col] as number;
-        // An error row keeps its id while its count grows: key by id and count.
-        const key = t === 'errors' ? `${row.id}:${row.count}` : String(row.id);
-        if (at === from && seen.has(key)) continue;
-        if (at > max) {
-          max = at;
-          atMax = new Set();
-        }
-        if (at === max) atMax.add(key);
+      if (t === 'errors') {
+        this.pollErrors(out, bySession, sessionParam);
+        continue;
+      }
+      let cursor = this.rowCursor.get(t) ?? 0;
+      const rows = this.db
+        .prepare(
+          `SELECT rowid AS _rowid, * FROM ${t} WHERE rowid > ? AND received_at >= ?${bySession}` +
+            ' ORDER BY rowid LIMIT ?',
+        )
+        .all(cursor, this.from, ...sessionParam, BATCH) as Record<string, unknown>[];
+      for (const { _rowid, ...row } of rows) {
+        cursor = _rowid as number;
         out.push({ table: t, ...row });
       }
-      this.cursor.set(t, max);
-      this.seenAtCursor.set(t, atMax);
+      this.rowCursor.set(t, cursor);
     }
     return out;
+  }
+
+  private pollErrors(out: FollowLine[], bySession: string, sessionParam: string[]): void {
+    const rows = this.db
+      .prepare(`SELECT * FROM errors WHERE last_seen >= ?${bySession} ORDER BY last_seen`)
+      .all(this.errorCursor - ERROR_LOOKBACK_MS, ...sessionParam) as Record<string, unknown>[];
+    let newest = this.errorCursor;
+    for (const row of rows) {
+      const at = row.last_seen as number;
+      if (at < this.from) continue;
+      // An error row keeps its id while its count grows: key by id and count.
+      const key = `${row.id}:${row.count}`;
+      if (this.errorSeen.has(key)) continue;
+      this.errorSeen.set(key, at);
+      newest = Math.max(newest, at);
+      out.push({ table: 'errors', ...row });
+    }
+    this.errorCursor = newest;
+    const forget = newest - 2 * ERROR_LOOKBACK_MS;
+    for (const [k, at] of this.errorSeen) if (at < forget) this.errorSeen.delete(k);
   }
 }
 

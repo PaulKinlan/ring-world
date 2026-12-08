@@ -150,10 +150,13 @@ function eventRow({ data_json, ...r }: Record<string, unknown>): EventRow {
 
 // --- slow -----------------------------------------------------------------------------
 
-/** A span is a whole frame when it is named `frame` or `frame.<thread or phase>` at top level. */
+/** A span is a whole frame when it is named `frame` or `frame.<name>` (one dot). */
 export function isFrameSpanName(name: string): boolean {
-  return name === 'frame' || /^frame\.[a-z0-9_-]+$/i.test(name);
+  return name === 'frame' || /^frame\.[^.]+$/.test(name);
 }
+
+/** `isFrameSpanName` in SQL, so it applies before LIMIT. */
+const FRAME_NAME_SQL = "(name = 'frame' OR (name GLOB 'frame.?*' AND name NOT GLOB 'frame.*.*'))";
 
 export interface SlowFrame {
   /** The span's or event's row id. */
@@ -163,11 +166,17 @@ export interface SlowFrame {
   session: string;
   thread: string;
   name: string;
-  /** Start and duration, epoch ms. For a `loaf` with no `start` in its data, estimated. */
+  /** Start, epoch ms. For a `loaf` with no `start` in its data, estimated as `t - ms`. */
   t0: number;
+  /** Measured duration. */
   ms: number;
   /** True when `t0` was estimated from the event time (see AGENTS.md). */
   approx: boolean;
+  /**
+   * The window its spans were matched in, epoch ms: `[t0, t0 + ms]`, widened by
+   * `LOAF_SLACK_MS` at the start when `t0` is estimated.
+   */
+  window: [number, number];
   /** `loaf` only: the event data (blocking time, top scripts). */
   data?: unknown;
   /** Spans of the same session that overlap this frame, longest first. */
@@ -205,15 +214,13 @@ export const LOAF_SLACK_MS = 100;
 export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): SlowReport {
   const frames: SlowFrame[] = [];
 
-  const spanW = where(f, 'received_at', [
-    ['dur > ?', f.budget],
-    ["(name = 'frame' OR name LIKE 'frame.%')"],
-  ]);
+  // Both candidate lists are filtered fully in SQL and ordered newest first, so LIMIT
+  // never hides a qualifying frame behind rows that would be dropped afterwards.
+  const spanW = where(f, 'received_at', [['dur > ?', f.budget], [FRAME_NAME_SQL]]);
   const spanRows = db
-    .prepare(`SELECT * FROM spans${spanW.sql} ORDER BY dur DESC LIMIT ?`)
-    .all(...spanW.params, f.limit * 4) as unknown as SpanRow[];
+    .prepare(`SELECT * FROM spans${spanW.sql} ORDER BY t0 DESC LIMIT ?`)
+    .all(...spanW.params, f.limit) as unknown as SpanRow[];
   for (const s of spanRows) {
-    if (!isFrameSpanName(s.name)) continue;
     frames.push({
       id: s.id,
       kind: 'span',
@@ -223,28 +230,33 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
       t0: s.t0,
       ms: s.dur,
       approx: false,
+      window: [s.t0, s.t0 + s.dur],
       spans: [],
     });
   }
 
-  const loafW = where(f, 'received_at', [["name = 'loaf'"]]);
+  const loafW = where(f, 'received_at', [
+    ["name = 'loaf'"],
+    ["json_valid(data_json) AND json_extract(data_json, '$.ms') > ?", f.budget],
+  ]);
   const loafs = db
     .prepare(`SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`)
-    .all(...loafW.params, f.limit * 4) as Record<string, unknown>[];
+    .all(...loafW.params, f.limit) as Record<string, unknown>[];
   for (const e of loafs.map(eventRow)) {
     const d = (e.data ?? {}) as { ms?: unknown; start?: unknown };
     const ms = typeof d.ms === 'number' ? d.ms : 0;
-    if (ms <= f.budget) continue;
     const hasStart = typeof d.start === 'number';
+    const t0 = hasStart ? (d.start as number) : e.t - ms;
     frames.push({
       id: e.id,
       kind: 'loaf',
       session: e.session,
       thread: e.thread,
       name: e.name,
-      t0: hasStart ? (d.start as number) : e.t - ms - LOAF_SLACK_MS,
-      ms: hasStart ? ms : ms + LOAF_SLACK_MS,
+      t0,
+      ms,
       approx: !hasStart,
+      window: [hasStart ? t0 : t0 - LOAF_SLACK_MS, t0 + ms],
       data: e.data,
       spans: [],
     });
@@ -271,9 +283,9 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
     // `id != ?` leaves out the frame span itself, which overlaps its own window.
     fr.spans = inside.all(
       fr.session,
-      fr.t0 - maxDur,
-      fr.t0 + fr.ms,
-      fr.t0,
+      fr.window[0] - maxDur,
+      fr.window[1],
+      fr.window[0],
       fr.id,
       SPANS_PER_FRAME,
     ) as unknown as SpanRow[];

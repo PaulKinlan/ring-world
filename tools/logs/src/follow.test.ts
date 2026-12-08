@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { appendLines, Follower, logFile, tablesFor } from './follow.ts';
+import { appendLines, BATCH, Follower, logFile, tablesFor } from './follow.ts';
 import { type Fixture, fixture, T } from './test/fixture.ts';
 
 let f: Fixture | undefined;
@@ -27,6 +27,67 @@ describe('Follower', () => {
     ev('same-ms', T - 8_000 + 0);
     ev('later', T + 1);
     expect(fo.poll().map((l) => l.id)).toEqual(['same-ms', 'later']);
+    expect(fo.poll()).toEqual([]);
+  });
+
+  it('pages through rows that share a millisecond, past one batch', () => {
+    f = fixture();
+    const fo = new Follower(f.db, ['events'], T + 1);
+    f.db.exec('BEGIN');
+    for (let i = 0; i < BATCH + 10; i++) {
+      f.insert('events', {
+        id: `tie${i}`,
+        received_at: T + 5,
+        session: 's1',
+        thread: 'main',
+        name: 'x',
+        t: T,
+      });
+    }
+    f.db.exec('COMMIT');
+    expect(fo.poll()).toHaveLength(BATCH);
+    expect(fo.poll()).toHaveLength(10);
+    expect(fo.poll()).toEqual([]);
+  });
+
+  it('does not skip a row that commits after a newer one', () => {
+    f = fixture();
+    const fo = new Follower(f.db, ['events', 'errors'], T + 1);
+    f.insert('events', {
+      id: 'newer',
+      received_at: T + 50,
+      session: 's1',
+      thread: 'main',
+      name: 'x',
+      t: T,
+    });
+    expect(fo.poll().map((l) => l.id)).toEqual(['newer']);
+    f.insert('events', {
+      id: 'older',
+      received_at: T + 20,
+      session: 's1',
+      thread: 'main',
+      name: 'x',
+      t: T,
+    });
+    expect(fo.poll().map((l) => l.id)).toEqual(['older']);
+    // The same for errors, which are upserted with their receive time.
+    f.insert('errors', {
+      id: 'en',
+      fingerprint: 'n',
+      first_seen: T + 50,
+      last_seen: T + 50,
+      message: 'n',
+    });
+    expect(fo.poll().map((l) => l.id)).toEqual(['en']);
+    f.insert('errors', {
+      id: 'eo',
+      fingerprint: 'o',
+      first_seen: T + 20,
+      last_seen: T + 20,
+      message: 'o',
+    });
+    expect(fo.poll().map((l) => l.id)).toEqual(['eo']);
     expect(fo.poll()).toEqual([]);
   });
 

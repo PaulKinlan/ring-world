@@ -65,7 +65,7 @@ export function formatSlow(r: SlowReport): string {
     );
     if (f.kind === 'loaf' && f.data) out.push(`    ${short(f.data, 300)}`);
     if (f.spans.length === 0) out.push('    (no sampled spans in this frame)');
-    for (const s of f.spans) out.push(`  ${spanLine(s, f.t0)}`);
+    for (const s of f.spans) out.push(`  ${spanLine(s, f.window[0])}`);
   }
   if (r.hists.length > 0) {
     out.push('', `Frame-time windows with p95 over ${r.budget} ms:`);

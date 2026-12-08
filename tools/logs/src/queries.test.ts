@@ -73,8 +73,9 @@ describe('slow', () => {
 
   it('estimates the window of a long animation frame from its event time', () => {
     const loaf = r().frames.find((x) => x.kind === 'loaf');
-    expect(loaf).toMatchObject({ approx: true, thread: 'main' });
-    expect(loaf?.t0).toBeLessThan(T - 10_000 - 80);
+    // The measured duration is kept; only the matching window is widened.
+    expect(loaf).toMatchObject({ approx: true, thread: 'main', ms: 80, t0: T - 10_080 });
+    expect(loaf?.window).toEqual([T - 10_180, T - 10_000]);
     expect(loaf?.spans.map((s) => s.id)).toEqual(['sp-in-loaf']);
   });
 
@@ -96,6 +97,37 @@ describe('slow', () => {
 
   it('lists frame-time histogram windows over budget, but not other histograms', () => {
     expect(r().hists.map((h) => [h.name, h.p95])).toEqual([['frame.ms', 22]]);
+  });
+
+  it('applies the frame-name and budget filters before the limit', () => {
+    const g = fixture();
+    // Newer than the slow frame: long spans that are not whole frames, and short loafs.
+    for (let i = 0; i < 6; i++) {
+      g.insert('spans', {
+        id: `deep${i}`,
+        received_at: T,
+        session: 's1',
+        thread: 'render',
+        name: 'frame.render.sky',
+        t0: T - 1000 + i,
+        dur: 90,
+      });
+      g.insert('events', {
+        id: `short${i}`,
+        received_at: T,
+        session: 's1',
+        thread: 'main',
+        name: 'loaf',
+        t: T - 500 + i,
+        data_json: JSON.stringify({ ms: 60 }),
+      });
+    }
+    const one = querySlow(g.db, { limit: 1, budget: 70 });
+    expect(one.frames.map((x) => x.id)).toEqual(['ev-loaf']);
+    const spansOnly = querySlow(g.db, { limit: 1, budget: 16.6, session: 's1' });
+    expect(spansOnly.frames).toHaveLength(1);
+    expect(spansOnly.frames[0]?.id).not.toMatch(/^deep/);
+    g.dispose();
   });
 
   it('respects a larger budget', () => {

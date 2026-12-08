@@ -46,8 +46,9 @@ Playwright, then `pnpm -s logs errors --since 5m --json` lists that run's errors
   budget. Spans are sampled (1 frame in 60 by default), so only sampled frames show.
 - A **long animation frame** is an obs `loaf` event (from `PerformanceObserver`) longer
   than the budget. Its event has no start time yet, so its window is estimated as
-  `[t - ms - 100, t]` and marked `approx` / "window estimated"; when obs adds a `start`
-  (epoch ms) to the event data, it is used instead.
+  `t - ms`, its spans are matched in `[t - ms - 100, t]`, and it is marked `approx` /
+  "window estimated" (`ms` stays the measured duration). When obs adds a `start` (epoch
+  ms) to the event data (issue #102), it is used instead.
 - **Their spans** are the spans of the same session, on any thread, that overlap the
   frame's window, longest first (at most 12).
 - Histogram windows named `frame` or `frame.*` whose p95 is over budget are listed after.
@@ -62,6 +63,11 @@ to `.logs/YYYY-MM-DD.jsonl` (UTC date, git-ignored). It starts from now, or from
 `--since`. It prints errors, reports and events as they arrive (`--json`: every row).
 An error that repeats is written again with its new count. With a command it follows
 only that command's tables.
+
+Append-only tables are read by SQLite `rowid` (insertion order), not by time: the
+collector stamps `received_at` before its write commits, so a slow request can commit
+an older time after a newer one, and a time cursor would skip it. Errors are upserted,
+so they are re-read 60 s behind the newest `last_seen` and deduplicated by id and count.
 
 ## Contract
 
