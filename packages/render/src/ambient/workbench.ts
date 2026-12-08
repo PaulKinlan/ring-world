@@ -1003,7 +1003,10 @@ async function main(): Promise<void> {
       ambientTex = device.createTexture({
         size: { width: renderTargetExtent(intW, 0.5), height: renderTargetExtent(intH, 0.5) },
         format: AMBIENT_TARGET_FORMAT,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_DST,
       });
       depthView = depthTex.createView();
       normalView = normalTex.createView();
@@ -1355,11 +1358,12 @@ async function main(): Promise<void> {
       height: intH,
       targets: {
         views: { normalRoughness: normalView, motion: motionView, ambient: ambientView },
+        textures: { ambient: ambientTex },
         internalWidth: intW,
         internalHeight: intH,
         outputWidth: outW,
         outputHeight: outH,
-      },
+      } as NonNullable<Parameters<AmbientPass['encode']>[0]['targets']>,
     });
     if (frameCount > 0) pushSample(cpuSamples, ambientPass.stats.lastEncodeCpuMs);
 

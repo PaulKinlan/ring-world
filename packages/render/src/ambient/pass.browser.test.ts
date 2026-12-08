@@ -12,6 +12,7 @@ import { octEncode } from '../wgsl/index.ts';
 import {
   AMBIENT_AT_WGSL,
   AMBIENT_BLIT_WGSL,
+  AMBIENT_PACK_R8_WGSL,
   AMBIENT_TARGET_FORMAT,
   AmbientPass,
   ambientSampleWgsl,
@@ -339,6 +340,7 @@ describe('AmbientPass (WebGPU)', () => {
     try {
       await assertShaderCompiles(gpu.device, 'horizon.wgsl', HORIZON_OCCLUSION_WGSL);
       await assertShaderCompiles(gpu.device, 'gtao.wgsl', GTAO_SHADER_WGSL);
+      await assertShaderCompiles(gpu.device, 'ambient-pack-r8', AMBIENT_PACK_R8_WGSL);
       await assertShaderCompiles(gpu.device, 'ambient-blit', AMBIENT_BLIT_WGSL);
       await assertShaderCompiles(
         gpu.device,
@@ -590,6 +592,136 @@ describe('AmbientPass (WebGPU)', () => {
       pass.destroy();
       gb.destroy();
       gpu2.device.destroy();
+    }
+  });
+
+  it('packs r8unorm via csPackR8 + copyBufferToTexture with zero render passes and matches fallback blit', async () => {
+    const gpu = await createGpu(navigator.gpu);
+    const { device } = gpu;
+    // Non-multiple-of-4 halfW (81) exercises trailing-lane packing and 256-byte row alignment.
+    const width = 162;
+    const height = 100;
+    const halfW = Math.ceil(width * 0.5);
+    const halfH = Math.ceil(height * 0.5);
+    const gb = renderSyntheticGbuffer(device, width, height, 0, -0.22, 0.95, (rx, ry, rz) => {
+      let bestT = Infinity;
+      let nx = 0;
+      let ny = 0;
+      let nz = 1;
+      if (rz < -1e-4) bestT = -2.0 / rz;
+      const a = rx * rx + ry * ry;
+      const b = -2 * (rx * 7.0);
+      const c = 7.0 * 7.0 - 0.65 * 0.65;
+      const disc = b * b - 4 * a * c;
+      if (disc > 0 && a > 1e-6) {
+        const tCyl = (-b - Math.sqrt(disc)) / (2 * a);
+        const hitZ = 2.0 + rz * tCyl;
+        if (tCyl > NEAR_M && tCyl < bestT && hitZ >= 0 && hitZ <= 12) {
+          bestT = tCyl;
+          const hx = rx * tCyl - 7.0;
+          const hy = ry * tCyl;
+          const inv = 1 / Math.hypot(hx, hy);
+          nx = hx * inv;
+          ny = hy * inv;
+          nz = 0;
+        }
+      }
+      return Number.isFinite(bestT) ? { linZ: bestT, nx, ny, nz } : null;
+    });
+    const copyDstTex = device.createTexture({
+      size: { width: halfW, height: halfH },
+      format: AMBIENT_TARGET_FORMAT,
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+    });
+    const copyDstView = copyDstTex.createView();
+    const colorTex = device.createTexture({
+      size: { width: 4, height: 4 },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const colorView = colorTex.createView();
+    const depthView = gb.depthTex.createView();
+    const normalView = gb.normalTex.createView();
+    const motionView = gb.motionTex.createView();
+    const passFast = new AmbientPass();
+    const passBlit = new AmbientPass();
+    try {
+      await Promise.all([passFast.init(device, TEST_RING), passBlit.init(device, TEST_RING)]);
+      const view = emptyViewState();
+      view.yaw = gb.yaw;
+      view.pitch = gb.pitch;
+      view.fovRad = gb.fovY;
+
+      let fastRenderPasses = 0;
+      let fastCopies = 0;
+      for (let i = 0; i < 6; i++) {
+        const enc = device.createCommandEncoder();
+        const countedEnc = new Proxy(enc, {
+          get(target, prop) {
+            if (prop === 'beginRenderPass') {
+              return (desc: GPURenderPassDescriptor) => {
+                fastRenderPasses++;
+                return target.beginRenderPass(desc);
+              };
+            }
+            if (prop === 'copyBufferToTexture') {
+              return (
+                src: GPUTexelCopyBufferInfo,
+                dst: GPUTexelCopyTextureInfo,
+                size: GPUExtent3DStrict,
+              ) => {
+                fastCopies++;
+                return target.copyBufferToTexture(src, dst, size);
+              };
+            }
+            const val: unknown = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+        passFast.encode({
+          device,
+          encoder: countedEnc,
+          colorView,
+          depthView,
+          frameUniforms: gb.uniformBuf,
+          view,
+          origin: { absS: 0, u: 0, h: 0 },
+          ring: TEST_RING,
+          timeS: i / 60,
+          quality: 'high',
+          width,
+          height,
+          targets: {
+            views: { normalRoughness: normalView, motion: motionView, ambient: copyDstView },
+            textures: { ambient: copyDstTex },
+            internalWidth: width,
+            internalHeight: height,
+            outputWidth: width,
+            outputHeight: height,
+          } as NonNullable<Parameters<AmbientPass['encode']>[0]['targets']>,
+        });
+        device.queue.submit([enc.finish()]);
+      }
+      await device.queue.onSubmittedWorkDone();
+      expect(fastRenderPasses).toBe(0);
+      expect(fastCopies).toBe(6);
+
+      await runFrames(device, passBlit, gb, 'high', 6);
+      const fastBytes = await readR8Texture(device, copyDstTex, halfW, halfH);
+      const blitBytes = await readR8Texture(device, gb.ambientTex, halfW, halfH);
+      let maxByteDiff = 0;
+      for (let i = 0; i < fastBytes.length; i++) {
+        maxByteDiff = Math.max(maxByteDiff, Math.abs((fastBytes[i] ?? 0) - (blitBytes[i] ?? 0)));
+      }
+      expect(maxByteDiff).toBeLessThanOrEqual(1);
+    } finally {
+      passFast.destroy();
+      passBlit.destroy();
+      copyDstTex.destroy();
+      colorTex.destroy();
+      gb.destroy();
+      device.destroy();
     }
   });
 });
