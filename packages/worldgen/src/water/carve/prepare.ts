@@ -315,6 +315,8 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
     let ax = x.sM - net.originS;
     ax -= Math.round((ax - pb[0]) / C) * C;
     const shape = channelShape(x.dischargeM3s);
+    const inFlags =
+      ((fc & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) | (x.ephemeral ? SEG_DRY : 0);
     push(
       ax,
       x.uM - net.originU,
@@ -328,7 +330,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
       net.depthM[x.cell] as number,
       shape.speedMps,
       net.speedMps[x.cell] as number,
-      kindOf(fc),
+      inFlags,
       n + x.cell,
     );
   }

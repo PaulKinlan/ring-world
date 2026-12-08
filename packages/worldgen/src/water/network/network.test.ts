@@ -4,14 +4,23 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { discoverJobHandlers } from '../../worker.ts';
+import { prepareProvince, SEG_DRY } from '../carve/prepare.ts';
 import { jobHandler } from '../job.ts';
 import { crossingBetween, provinceCrossings } from './crossings.ts';
 import { FEATURE_KIND } from './features.ts';
 import { LAKE_CLOSED, LAKE_SALTY } from './lakes.ts';
 import { clearWaterNetworkCache, generateWaterNetwork, packedWaterNetwork } from './network.ts';
 import { packNetwork, unpackNetwork, WATER_NETWORK_VERSION } from './pack.ts';
-import { provinceCellOf, provinceIdAt, provinceIdOf, provinceNode } from './province.ts';
 import {
+  DRY_RAIN_MM,
+  outflowPerennialDischarge,
+  provinceCellOf,
+  provinceIdAt,
+  provinceIdOf,
+  provinceNode,
+} from './province.ts';
+import {
+  buildTree,
   CELL_EPHEMERAL,
   CELL_IN,
   CELL_OUTLET,
@@ -188,11 +197,157 @@ describe('crossings', () => {
           uM: x.uM,
           heightM: x.heightM,
           dischargeM3s: x.dischargeM3s,
+          ephemeral: x.ephemeral,
         });
       }
     }
   });
+
+  it('agrees on CELL_EPHEMERAL and carved SEG_DRY across province borders (#371)', () => {
+    // Regression check for the exact crossing reported in #371 (small amber-reach: 1045 -> dst).
+    // Before #371, 1045's outflow cell was flagged ephemeral while dst's inflow cell was perennial.
+    const amber = ctxFor('amber-reach', 'small');
+    const dstId = provinceIdAt(
+      amber,
+      Math.floor(amber.tilesAround0 / 3),
+      0,
+      amber.halfWidthM * 0.15,
+    );
+    const srcNet = generateWaterNetwork(amber, 1045);
+    const dstNet = generateWaterNetwork(amber, dstId);
+    const outX = srcNet.crossings.find((c) => c.dir === 1 && c.to === dstId);
+    const inX = dstNet.crossings.find((c) => c.dir === 0 && c.from === 1045);
+    expect(outX).toBeDefined();
+    expect(inX).toBeDefined();
+    if (outX && inX) {
+      expect(outX.ephemeral).toBe(inX.ephemeral);
+      expect(((srcNet.flags[outX.cell] as number) & CELL_EPHEMERAL) !== 0).toBe(outX.ephemeral);
+      expect(((dstNet.flags[inX.cell] as number) & CELL_EPHEMERAL) !== 0).toBe(inX.ephemeral);
+      const srcCarve = prepareProvince(amber, srcNet);
+      const dstCarve = prepareProvince(amber, dstNet);
+      const outSeg = findBorderSegment(amber, srcCarve, srcNet, outX.sM, outX.uM, 'end');
+      const inSeg = findBorderSegment(amber, dstCarve, dstNet, inX.sM, inX.uM, 'start');
+      expect(outSeg).toBeGreaterThanOrEqual(0);
+      expect(inSeg).toBeGreaterThanOrEqual(0);
+      expect(((srcCarve.flags[outSeg] as number) & SEG_DRY) !== 0).toBe(outX.ephemeral);
+      expect(((dstCarve.flags[inSeg] as number) & SEG_DRY) !== 0).toBe(inX.ephemeral);
+    }
+
+    // Across all ring classes, outflow and inflow segments at every sampled crossing must agree,
+    // and ephemeral inflows into dry provinces must stay ephemeral instead of flipping wet.
+    let checked = 0;
+    let sawEphemeral = false;
+    let sawEphemeralIntoDry = false;
+    let sawPerennial = false;
+    for (const preset of CLASSES) {
+      const ctx = ctxFor(`cross-eph-${preset}`, preset);
+      const nets = new Map<number, WaterNetwork>();
+      const getNet = (id: number): WaterNetwork => {
+        let net = nets.get(id);
+        if (!net) {
+          net = generateWaterNetwork(ctx, id);
+          nets.set(id, net);
+        }
+        return net;
+      };
+      for (const id of sampleIds(ctx)) {
+        const fromNet = getNet(id);
+        const out = fromNet.crossings.find((c) => c.dir === 1 && c.cell >= 0);
+        if (!out) continue;
+        const toNet = getNet(out.to);
+        const inn = toNet.crossings.find((c) => c.dir === 0 && c.from === id && c.cell >= 0);
+        if (!inn) continue;
+        expect(inn.ephemeral).toBe(out.ephemeral);
+        expect(((fromNet.flags[out.cell] as number) & CELL_EPHEMERAL) !== 0).toBe(out.ephemeral);
+
+        const fromCarve = prepareProvince(ctx, fromNet);
+        const toCarve = prepareProvince(ctx, toNet);
+        const outSegIdx = findBorderSegment(ctx, fromCarve, fromNet, out.sM, out.uM, 'end');
+        const inSegIdx = findBorderSegment(ctx, toCarve, toNet, inn.sM, inn.uM, 'start');
+        expect(outSegIdx).toBeGreaterThanOrEqual(0);
+        if (inSegIdx >= 0) {
+          const outDry = ((fromCarve.flags[outSegIdx] as number) & SEG_DRY) !== 0;
+          const inDry = ((toCarve.flags[inSegIdx] as number) & SEG_DRY) !== 0;
+          expect(outDry).toBe(out.ephemeral);
+          expect(inDry).toBe(out.ephemeral);
+          checked++;
+          if (out.ephemeral) {
+            sawEphemeral = true;
+            if (toNet.dry && ((toNet.flags[inn.cell] as number) & CELL_EPHEMERAL) !== 0) {
+              sawEphemeralIntoDry = true;
+            }
+          } else {
+            sawPerennial = true;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(5);
+    expect(sawEphemeral).toBe(true);
+    expect(sawEphemeralIntoDry).toBe(true);
+    expect(sawPerennial).toBe(true);
+  }, 60_000);
+
+  it('preserves fractional perennial inflow accounting between ring and lattice scales', () => {
+    let checkedMixed = 0;
+    for (const preset of CLASSES) {
+      const ctx = ctxFor(`cross-mixed-${preset}`, preset);
+      for (const id of sampleIds(ctx)) {
+        const { inflows } = provinceCrossings(ctx, id);
+        const mixed = inflows.filter((c) => {
+          const pq = outflowPerennialDischarge(ctx, c.from);
+          return pq > 1e-6 && pq < c.dischargeM3s - 1e-6;
+        });
+        if (mixed.length === 0) continue;
+        const { build: b, crossings } = buildTree(ctx, id);
+        if (b.node.cascadeQ > 0) continue;
+        const isDry = b.node.rainMm < DRY_RAIN_MM;
+        for (const c of crossings) {
+          if (c.dir !== 0 || c.cell < 0) continue;
+          const pq = outflowPerennialDischarge(ctx, c.from);
+          if (!(pq > 1e-6 && pq < c.dischargeM3s - 1e-6)) continue;
+          // Only check headwater inflow cells (area === 1, single inflow at this cell) so we
+          // can assert the exact fractional perennial share against ring-scale accounting.
+          const sameCellInflows = crossings.filter((x) => x.dir === 0 && x.cell === c.cell);
+          if (sameCellInflows.length !== 1 || (b.area[c.cell] as number) !== 1) continue;
+          if (b.down[c.cell] === DOWN_OUTFLOW) continue;
+          const q = b.q[c.cell] as number;
+          const qPer = b.qPerennial[c.cell] as number;
+          const qExt = b.qExt[c.cell] as number;
+          const localQ = q - qExt;
+          const expectedPer = qExt * (pq / c.dischargeM3s) + (isDry ? 0 : localQ);
+          expect(qPer).toBeCloseTo(expectedPer, 6);
+          // Must strictly preserve the fractional share rather than rounding to 0 or full inflow.
+          expect(qPer).toBeGreaterThan(isDry ? 0 : localQ);
+          expect(qPer).toBeLessThan(q);
+          checkedMixed++;
+        }
+      }
+    }
+    expect(checkedMixed).toBeGreaterThan(0);
+  }, 60_000);
 });
+
+function findBorderSegment(
+  ctx: ReturnType<typeof ringContext>,
+  carve: ReturnType<typeof prepareProvince>,
+  net: WaterNetwork,
+  sM: number,
+  uM: number,
+  end: 'start' | 'end',
+): number {
+  const C = ctx.spec.circumferenceM;
+  const targetU = uM - net.originU;
+  for (let k = 0; k < carve.count; k++) {
+    const x = (end === 'start' ? carve.ax[k] : carve.bx[k]) as number;
+    const y = (end === 'start' ? carve.ay[k] : carve.by[k]) as number;
+    if (Math.abs(y - targetU) > 1e-3) continue;
+    let dx = net.originS + x - sM;
+    dx -= Math.round(dx / C) * C;
+    if (Math.abs(dx) < 1e-3) return k;
+  }
+  return -1;
+}
 
 describe('arid and wet provinces', () => {
   it('flags rivers in dry provinces as dry most of the time, and closed dry lakes as salty', () => {
@@ -242,12 +397,23 @@ describe('features', () => {
 describe('packing', () => {
   it('round-trips byte for byte, version first', () => {
     const ctx = ctxFor('pack', 'small');
-    for (const id of sampleIds(ctx).slice(0, 4)) {
-      const buf = packNetwork(generateWaterNetwork(ctx, id));
+    let sawTrue = false;
+    let sawFalse = false;
+    for (const id of sampleIds(ctx)) {
+      const net = generateWaterNetwork(ctx, id);
+      const buf = packNetwork(net);
       expect(new Uint8Array(buf)[0]).toBe(WATER_NETWORK_VERSION);
-      const again = packNetwork(unpackNetwork(buf));
+      const unpacked = unpackNetwork(buf);
+      expect(unpacked.crossings).toEqual(net.crossings);
+      for (const c of unpacked.crossings) {
+        if (c.ephemeral) sawTrue = true;
+        else sawFalse = true;
+      }
+      const again = packNetwork(unpacked);
       expect(new Uint8Array(again)).toEqual(new Uint8Array(buf));
     }
+    expect(sawTrue).toBe(true);
+    expect(sawFalse).toBe(true);
   });
 
   it('refuses another version and a wrong length', () => {

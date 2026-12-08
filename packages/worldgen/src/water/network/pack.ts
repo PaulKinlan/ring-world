@@ -21,7 +21,7 @@
 //   u8[n] flags, u8[n] down, f32[n] groundM, f32[n] levelM, f32[n] dischargeM3s,
 //   f32[n] widthM, f32[n] depthM, f32[n] speedMps, u16[n] lakeIndex
 // Crossings, 48 bytes each:
-//   u8 dir, u8 0, u16 0, u32 other province, i32 cell, u32 0,
+//   u8 dir, u8 flags (1 ephemeral), u16 0, u32 other province, i32 cell, u32 0,
 //   f64 sM (wrapped), f64 uM, f64 heightM, f64 dischargeM3s
 // Lakes, 32 bytes each:
 //   f32 levelM, f32 areaM2, f32 maxDepthM, i32 outletCell, u32 polygon start (floats),
@@ -100,6 +100,7 @@ export function packNetwork(net: WaterNetwork): ArrayBuffer {
   let o = crossAt;
   for (const c of net.crossings) {
     v.setUint8(o, c.dir);
+    v.setUint8(o + 1, c.ephemeral ? 1 : 0);
     v.setUint32(o + 4, c.dir === 0 ? c.from : c.to, true);
     v.setInt32(o + 8, c.cell, true);
     v.setFloat64(o + 16, c.sM, true);
@@ -175,6 +176,7 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
   for (let k = 0; k < nc; k++) {
     const o = crossAt + k * CROSSING_BYTES;
     const dir = v.getUint8(o) === 0 ? 0 : 1;
+    const ephemeral = (v.getUint8(o + 1) & 1) !== 0;
     const other = v.getUint32(o + 4, true);
     crossings.push({
       dir,
@@ -185,6 +187,7 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
       uM: v.getFloat64(o + 24, true),
       heightM: v.getFloat64(o + 32, true),
       dischargeM3s: v.getFloat64(o + 40, true),
+      ephemeral,
     });
   }
   const lakes: Lake[] = [];
