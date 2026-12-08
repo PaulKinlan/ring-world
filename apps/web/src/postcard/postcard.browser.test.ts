@@ -1,0 +1,184 @@
+import type { WorldAddress } from '@arcward/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { mountPostcardOverlay, type PostcardOverlayHandle } from './overlay.ts';
+
+const ADDRESS: WorldAddress = {
+  ring: 'amber-hollow',
+  sector: 'basne-gen',
+  x: 120,
+  y: 340,
+  t: 0.5097222,
+  look: [180, 8],
+  overrides: {},
+  flags: ['postcard'],
+};
+
+function makePaintedCanvas(width: number, height: number, fill: string): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('missing 2d context');
+  ctx.fillStyle = fill;
+  ctx.fillRect(0, 0, width, height);
+  return canvas;
+}
+
+async function readBottomCenterLuma(blob: Blob): Promise<number> {
+  const bitmap = await createImageBitmap(blob);
+  const probe = document.createElement('canvas');
+  probe.width = bitmap.width;
+  probe.height = bitmap.height;
+  const ctx = probe.getContext('2d');
+  if (!ctx) throw new Error('missing 2d context');
+  ctx.drawImage(bitmap, 0, 0);
+  const px = ctx.getImageData(Math.floor(bitmap.width / 2), bitmap.height - 6, 1, 1).data;
+  bitmap.close();
+  probe.width = 0;
+  probe.height = 0;
+  return 0.2126 * (px[0] ?? 0) + 0.7152 * (px[1] ?? 0) + 0.0722 * (px[2] ?? 0);
+}
+
+describe('postcard overlay (#251)', () => {
+  const handles: PostcardOverlayHandle[] = [];
+  const elements: HTMLElement[] = [];
+
+  afterEach(() => {
+    while (handles.length > 0) handles.pop()?.dispose();
+    while (elements.length > 0) elements.pop()?.remove();
+  });
+
+  it('captures captioned and clean 1x/2x PNGs and copies the share URL', async () => {
+    const source = makePaintedCanvas(320, 180, '#d8e6f8');
+    document.body.append(source);
+    elements.push(source);
+
+    const downloads: Array<{ filename: string; blob: Blob }> = [];
+    const copied: string[] = [];
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({
+        address: ADDRESS,
+        ringClass: 'great',
+        dayFraction: (12 * 60 + 14) / (24 * 60),
+        origin: 'https://arcward.app',
+      }),
+      provider: async () => {
+        const bitmap = await createImageBitmap(source);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          via: 'provider',
+          release: () => bitmap.close(),
+        };
+      },
+      copyText: async (text) => {
+        copied.push(text);
+      },
+      downloadBlob: (blob, filename) => {
+        downloads.push({ blob, filename });
+      },
+    });
+    handles.push(handle);
+
+    const captioned = await handle.capture();
+    expect(captioned).not.toBeNull();
+    expect(captioned?.filename).toBe('arcward-amber-hollow-12-14.png');
+    expect(captioned?.width).toBe(320);
+    expect(captioned?.height).toBe(180);
+    expect(captioned?.blob.type).toBe('image/png');
+    expect(captioned?.clipboardCopied).toBe(true);
+    expect(copied[0]).toMatch(/^https:\/\/arcward\.app\/r\/amber-hollow\/basne-gen/);
+    expect(downloads).toHaveLength(1);
+    const captionedBottomLuma = captioned ? await readBottomCenterLuma(captioned.blob) : 255;
+
+    // Open popover, disable caption stamp, enable 2x export scaling.
+    const pill = handle.element.querySelector<HTMLButtonElement>('.aw-postcard-pill');
+    pill?.click();
+    const boxes = handle.element.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    const captionBox = boxes.item(0);
+    const scaleBox = boxes.item(1);
+    captionBox.checked = false;
+    captionBox.dispatchEvent(new Event('change'));
+    scaleBox.checked = true;
+
+    const clean2x = await handle.capture();
+    expect(clean2x?.width).toBe(640);
+    expect(clean2x?.height).toBe(360);
+    const cleanBottomLuma = clean2x ? await readBottomCenterLuma(clean2x.blob) : 0;
+    // The dark caption scrim visibly lowers luminance near the bottom edge when enabled.
+    expect(captionedBottomLuma).toBeLessThan(cleanBottomLuma - 80);
+  });
+
+  it('reveals fallback link box when clipboard refuses and suppresses P inside text inputs', async () => {
+    const source = makePaintedCanvas(160, 90, '#446688');
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    document.body.append(source, textInput);
+    elements.push(source, textInput);
+
+    let captures = 0;
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+      provider: async () => {
+        captures += 1;
+        const bitmap = await createImageBitmap(source);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          via: 'provider',
+          release: () => bitmap.close(),
+        };
+      },
+      copyText: async () => {
+        throw new Error('clipboard denied');
+      },
+      downloadBlob: () => {},
+    });
+    handles.push(handle);
+
+    textInput.focus();
+    textInput.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(captures).toBe(0);
+
+    const res = await handle.capture();
+    expect(captures).toBe(1);
+    expect(res?.clipboardCopied).toBe(false);
+    const fallback = handle.element.querySelector<HTMLInputElement>('.aw-postcard-link');
+    expect(fallback?.hidden).toBe(false);
+    expect(fallback?.value).toMatch(/^https:\/\/arcward\.app\/r\/amber-hollow/);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    const popover = handle.element.querySelector<HTMLElement>('.aw-postcard-popover');
+    expect(popover?.hidden).toBe(true);
+  });
+
+  it('hides chrome whenever #arcward-ui enters clean view (.aw-clean)', async () => {
+    const source = makePaintedCanvas(120, 80, '#223344');
+    const uiMount = document.createElement('div');
+    uiMount.id = 'arcward-ui';
+    const uiInner = document.createElement('div');
+    uiInner.className = 'aw-ui';
+    uiMount.append(uiInner);
+    document.body.append(source, uiMount);
+    elements.push(source, uiMount);
+
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+    });
+    handles.push(handle);
+
+    expect(handle.element.hidden).toBe(false);
+    uiInner.classList.add('aw-clean');
+    await Promise.resolve();
+    expect(handle.element.hidden).toBe(true);
+    uiInner.classList.remove('aw-clean');
+    await Promise.resolve();
+    expect(handle.element.hidden).toBe(false);
+  });
+});

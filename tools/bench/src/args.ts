@@ -9,6 +9,8 @@ export interface BenchCliArgs {
   saveBaseline?: string;
   /** Output JSON path (default `.logs/bench/latest.json`). */
   out?: string;
+  /** Optional compact `{ commit, adapter, resolution, scenes }` JSON summary path (#286). */
+  summaryJson?: string;
   /** Optional markdown summary file path (for nightly CI issues). */
   summaryMd?: string;
   /** Already-running base URL (if omitted, starts an ephemeral Vite server for apps/web). */
@@ -47,6 +49,7 @@ Options:
   --fail-on-regression <pct>     Exit non-zero if any non-software metric regresses > <pct>%
   --save <name>                  Save this run as .logs/bench/<name>.json
   --out <file>                   Write JSON report to <file> (default .logs/bench/latest.json)
+  --summary-json <file>          Write compact { commit, adapter, resolution, scenes } JSON summary
   --summary-md <file>            Write markdown comparison summary to <file>
   --url <base-url>               Use an already-running server instead of starting Vite
   --direct                       With --url, open /r/...?bench=<scene> directly instead of /src/bench/runner.html
@@ -157,6 +160,9 @@ export function parseBenchArgs(
         break;
       case '--out':
         args.out = takeValue('--out');
+        break;
+      case '--summary-json':
+        args.summaryJson = takeValue('--summary-json');
         break;
       case '--summary-md':
         args.summaryMd = takeValue('--summary-md');

@@ -420,24 +420,41 @@ describe('keyboard look', () => {
   });
 
   it('keyboard-look preset turns the view while an arrow is held, then stops', async () => {
+    const rawRaf = window.requestAnimationFrame.bind(window);
+    const nextFrames = (count = 2): Promise<void> =>
+      new Promise((resolve) => {
+        let left = count;
+        const step = (): void => {
+          if (--left <= 0) resolve();
+          else rawRaf(step);
+        };
+        rawRaf(step);
+      });
+
     start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
     const raf = vi.spyOn(window, 'requestAnimationFrame');
-    key('keydown', 'KeyW');
-    expect(read().moveY).toBe(1);
-    expect(raf).not.toHaveBeenCalled(); // no idle frames for movement keys
-    key('keydown', 'ArrowRight');
-    await new Promise((r) => setTimeout(r, 120));
-    const s = read();
-    expect(s.lookAccumX).toBeGreaterThan(0);
-    expect(s.lookAccumY).toBe(0);
-    key('keyup', 'ArrowRight');
-    await new Promise((r) => setTimeout(r, 40));
-    const calls = raf.mock.calls.length;
-    const x = read().lookAccumX;
-    await new Promise((r) => setTimeout(r, 60));
-    expect(raf.mock.calls.length).toBe(calls); // the loop has stopped
-    expect(read().lookAccumX).toBe(x);
-    raf.mockRestore();
+    try {
+      key('keydown', 'KeyW');
+      expect(read().moveY).toBe(1);
+      expect(raf).not.toHaveBeenCalled(); // no idle frames for movement keys
+      key('keydown', 'ArrowRight');
+      // keyLookFrame skips dt=0 on rAF #1 and advances starting on rAF #2; poll instead of a fixed sleep.
+      await vi.waitFor(() => expect(read().lookAccumX).toBeGreaterThan(0), {
+        timeout: 5_000,
+        interval: 16,
+      });
+      expect(read().lookAccumY).toBe(0);
+      key('keyup', 'ArrowRight');
+      // Let any already-queued rAF tick see the released key before asserting the loop stopped.
+      await nextFrames(2);
+      const calls = raf.mock.calls.length;
+      const x = read().lookAccumX;
+      await nextFrames(2);
+      expect(raf.mock.calls.length).toBe(calls); // the loop has stopped
+      expect(read().lookAccumX).toBe(x);
+    } finally {
+      raf.mockRestore();
+    }
   });
 });
 
@@ -499,7 +516,7 @@ describe('virtual actions', () => {
 });
 
 describe('budget', () => {
-  it('1,000 touch events stay well inside the main-thread budget', () => {
+  it('1,000 touch events stay well inside the main-thread budget', async () => {
     start();
     ptr('pointerdown', 1, 100, 100);
     ptr('pointerdown', 2, 300, 100);
@@ -516,11 +533,22 @@ describe('budget', () => {
         }),
       );
     }
-    const t0 = performance.now();
-    for (const e of events) target.dispatchEvent(e);
-    const ms = performance.now() - t0;
-    console.log(`1,000 touch pointermove events: ${ms.toFixed(2)} ms`);
+    const runs: number[] = [];
+    for (let r = -5; r < 20; r++) {
+      // Short yield between timed rounds prevents one CI preemption burst from
+      // skewing every sample back-to-back (matching input.browser.test.ts).
+      if (r >= 0) await new Promise((resolve) => setTimeout(resolve, 15));
+      const t0 = performance.now();
+      for (const e of events) target.dispatchEvent(e);
+      if (r >= 0) runs.push(performance.now() - t0); // the first 5 runs warm the JIT
+    }
+    runs.sort((a, b) => a - b);
+    const median = runs[runs.length >> 1] ?? Infinity;
+    const min = runs[0] ?? Infinity;
+    console.log(
+      `[touch budget] 1,000 touch pointermove events, median ${median.toFixed(3)} ms, min ${min.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
+    );
     // Real budget 2 ms (AGENTS.md rule 9: CI guard at ten times).
-    expect(ms).toBeLessThan(20);
+    expect(median).toBeLessThan(20);
   });
 });
