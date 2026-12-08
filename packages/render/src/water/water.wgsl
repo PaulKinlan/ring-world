@@ -47,6 +47,7 @@ struct WaterTileInstance {
 @group(0) @binding(8) var reflectionSampler: sampler;
 @group(0) @binding(9) var rippleTex: texture_2d<f32>;
 @group(0) @binding(10) var rippleSampler: sampler;
+@group(1) @binding(0) var sceneDepthTex: texture_depth_2d;
 
 // Periodic detail domain matching tile.detailOrigin wrap (64 * TILE_BASE_M = 4096 m, #792).
 const WATER_INV_DETAIL_PERIOD: f32 = 1.0 / 4096.0;
@@ -122,6 +123,46 @@ fn rippleFieldGrad(p: vec2<f32>) -> vec3<f32> {
   return rippleFieldGradMip(p, 0.0);
 }
 
+fn gerstnerStep(
+  w: GerstnerSpec,
+  effAmpScale: f32,
+  vertexStepM: f32,
+  fracCoord: vec2<f32>,
+  g: f32,
+  timeS: f32,
+  waveCountF: f32,
+  invN: f32,
+  disp: ptr<function, vec3<f32>>,
+  tS: ptr<function, vec3<f32>>,
+  bU: ptr<function, vec3<f32>>,
+  crest: ptr<function, f32>,
+) {
+  // Attenuate wavelengths below 2x vertex spacing to eliminate Nyquist moire on coarse LOD tiles (#792).
+  let nyquist = 1.0 - smoothstep(w.wavelengthM * 0.25, w.wavelengthM * 0.50, vertexStepM);
+  let a = w.amplitudeM * effAmpScale * nyquist;
+  if (a <= 1e-5) {
+    return;
+  }
+  let k = WATER_TAU / w.wavelengthM;
+  let omega = sqrt(g * k) * w.speedScale;
+  let q = min(w.steepness, 0.7 / max(1e-4, k * a * waveCountF));
+  let ph = fract(dot(w.harmonics, fracCoord)) * WATER_TAU - omega * timeS;
+  let cp = cos(ph);
+  let sp = sin(ph);
+  let qa = q * a;
+  let wa = k * a;
+  (*disp).x += w.dir.x * qa * cp;
+  (*disp).y += w.dir.y * qa * cp;
+  (*disp).z += a * sp;
+  (*tS).x -= w.dir.x * w.dir.x * q * wa * sp;
+  (*tS).y -= w.dir.x * w.dir.y * q * wa * sp;
+  (*tS).z += w.dir.x * wa * cp;
+  (*bU).x -= w.dir.x * w.dir.y * q * wa * sp;
+  (*bU).y -= w.dir.y * w.dir.y * q * wa * sp;
+  (*bU).z += w.dir.y * wa * cp;
+  (*crest) += max(0.0, sp) * invN * clamp(effAmpScale * nyquist * 1.6, 0.0, 1.0);
+}
+
 @vertex
 fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let tile = waterTiles[instIdx];
@@ -165,41 +206,20 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
       let effAmpScale = ampScale * waveDistFade;
       if (effAmpScale > 1e-4) {
         let isHero = water.tuning.z > 0.5;
-        let waveCount = select(2, 5, isHero);
-        let activeWaves = select(waveCount, 2, vsDistSq > 57600.0);
-        let invN = 1.0 / f32(waveCount);
+        let waveCountF = select(2.0, 5.0, isHero);
+        let invN = 1.0 / waveCountF;
         let g = max(0.5, frame.ring.w * 9.80665);
         let timeS = water.emissiveAndTime.w;
         let vertexStepM = max(1.0, tile.detailOrigin.w);
         let fracCoord = fract(worldCoord * WATER_INV_DETAIL_PERIOD);
         var tS = vec3<f32>(1.0, 0.0, 0.0);
         var bU = vec3<f32>(0.0, 1.0, 0.0);
-        for (var i = 0; i < activeWaves; i++) {
-          let w = GERSTNER_WAVES[i];
-          // Attenuate wavelengths below 2x vertex spacing to eliminate Nyquist moire on coarse LOD tiles (#792).
-          let nyquist = 1.0 - smoothstep(w.wavelengthM * 0.25, w.wavelengthM * 0.50, vertexStepM);
-          let a = w.amplitudeM * effAmpScale * nyquist;
-          if (a <= 1e-5) {
-            continue;
-          }
-          let k = WATER_TAU / w.wavelengthM;
-          let omega = sqrt(g * k) * w.speedScale;
-          let q = min(w.steepness, 0.7 / max(1e-4, k * a * f32(waveCount)));
-          let ph = fract(dot(w.harmonics, fracCoord)) * WATER_TAU - omega * timeS;
-          let cp = cos(ph);
-          let sp = sin(ph);
-          let qa = q * a;
-          let wa = k * a;
-          disp.x += w.dir.x * qa * cp;
-          disp.y += w.dir.y * qa * cp;
-          disp.z += a * sp;
-          tS.x -= w.dir.x * w.dir.x * q * wa * sp;
-          tS.y -= w.dir.x * w.dir.y * q * wa * sp;
-          tS.z += w.dir.x * wa * cp;
-          bU.x -= w.dir.x * w.dir.y * q * wa * sp;
-          bU.y -= w.dir.y * w.dir.y * q * wa * sp;
-          bU.z += w.dir.y * wa * cp;
-          crest += max(0.0, sp) * invN * clamp(effAmpScale * nyquist * 1.6, 0.0, 1.0);
+        gerstnerStep(GERSTNER_WAVES[0], effAmpScale, vertexStepM, fracCoord, g, timeS, waveCountF, invN, &disp, &tS, &bU, &crest);
+        gerstnerStep(GERSTNER_WAVES[1], effAmpScale, vertexStepM, fracCoord, g, timeS, waveCountF, invN, &disp, &tS, &bU, &crest);
+        if (isHero && vsDistSq <= 57600.0) {
+          gerstnerStep(GERSTNER_WAVES[2], effAmpScale, vertexStepM, fracCoord, g, timeS, waveCountF, invN, &disp, &tS, &bU, &crest);
+          gerstnerStep(GERSTNER_WAVES[3], effAmpScale, vertexStepM, fracCoord, g, timeS, waveCountF, invN, &disp, &tS, &bU, &crest);
+          gerstnerStep(GERSTNER_WAVES[4], effAmpScale, vertexStepM, fracCoord, g, timeS, waveCountF, invN, &disp, &tS, &bU, &crest);
         }
         // Prevent steep nearshore Gerstner wave troughs from clipping the bed.
         disp.z = max(disp.z, -max(0.0, depthM - 0.18));
@@ -262,7 +282,9 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   let mip = clamp(log2(max(1.0, distM * 0.04)), 0.0, 6.0);
 
   var rSample: vec3<f32>;
-  if (isHero && distM < 75.0) {
+  // Two-phase flow-map crossfading prevents UV shear on flowing rivers; uniform wind drift
+  // over calm lakes/seas scrolls cleanly with a single ripple pair (-60% ripple texture fetches).
+  if (isHero && distM < 75.0 && speed > 0.05) {
     let jitter = textureSampleLevel(rippleTex, rippleSampler, in.worldCoord * (1.0 / 512.0), mip).a * 0.35;
     let t = timeS / cycleS + jitter;
     let p0 = fract(t);
@@ -371,6 +393,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let farStart = water.tuning.x;
   let farEnd = water.tuning.y;
   if (farDistSq >= farEnd * farEnd) {
+    discard;
+  }
+  let sceneZ = textureLoad(sceneDepthTex, vec2<i32>(in.pos.xy), 0);
+  if (in.pos.z <= sceneZ) {
     discard;
   }
   var farFade = 1.0;

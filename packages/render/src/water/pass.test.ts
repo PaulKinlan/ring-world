@@ -560,6 +560,44 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       expect(drawCalls).toHaveLength(2);
       const indexCounts = drawCalls.map((c) => c.indexCount).sort((a, b) => a - b);
       expect(indexCounts[0]).toBeLessThan(indexCounts[1] ?? 0);
+      const beginMock = encoder.beginRenderPass as ReturnType<typeof vi.fn>;
+      expect(
+        (beginMock.mock.calls[0]?.[0] as GPURenderPassDescriptor | undefined)
+          ?.depthStencilAttachment,
+      ).toBeUndefined();
+
+      // Re-encoding with the same depthView reuses the cached water.depth bind group (0 extra creates).
+      const bgMock = device.createBindGroup as ReturnType<typeof vi.fn>;
+      const depthCreatesAfterFirst = bgMock.mock.calls.filter(
+        (c) => (c[0] as { label?: string })?.label === 'water.depth',
+      ).length;
+      expect(depthCreatesAfterFirst).toBe(1);
+      pass.encode({
+        ...baseCtx,
+        view: { ts0: 0, s: -10, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(
+        bgMock.mock.calls.filter((c) => (c[0] as { label?: string })?.label === 'water.depth')
+          .length,
+      ).toBe(1);
+
+      // Depthless sharedColorPass draws directly without opening a new render pass.
+      const sharedCalls: number[] = [];
+      const sharedEnc = {
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn((_ic: number, inst: number) => sharedCalls.push(inst)),
+      } as unknown as GPURenderPassEncoder;
+      const passesBeforeShared = beginMock.mock.calls.length;
+      pass.encode({
+        ...baseCtx,
+        sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+        view: { ts0: 0, s: -10, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(beginMock.mock.calls.length).toBe(passesBeforeShared);
+      expect(sharedCalls.reduce((a, b) => a + b, 0)).toBe(5);
 
       // Looking sharply up (pitch = +0.9 rad, camera at h = 250 m above water h = 0 m) culls near-below tiles outside vertical frustum.
       drawCalls.length = 0;

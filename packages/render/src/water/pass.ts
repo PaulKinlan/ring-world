@@ -250,6 +250,7 @@ export class WaterPass implements RenderPass {
   #explicitUnderwaterDepthM: number | null = null;
   #explicitTimeS: number | null = null;
   #layout: GPUBindGroupLayout | null = null;
+  #depthLayout: GPUBindGroupLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
   #underwaterLayout: GPUBindGroupLayout | null = null;
@@ -263,6 +264,8 @@ export class WaterPass implements RenderPass {
     emptyBindGroupSlot(),
   ];
   #bgNextSlot: 0 | 1 = 0;
+  #depthBindGroup: GPUBindGroup | null = null;
+  #boundLitDepth: GPUTextureView | null = null;
   #uwBindGroup: GPUBindGroup | null = null;
   #boundUwDepth: GPUTextureView | null = null;
 
@@ -275,14 +278,9 @@ export class WaterPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
-  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
-    view: undefined as unknown as GPUTextureView,
-    depthReadOnly: true,
-  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'water',
     colorAttachments: [this.#colorAttachment],
-    depthStencilAttachment: this.#depthAttachment,
   };
   readonly #uwColorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -455,6 +453,12 @@ export class WaterPass implements RenderPass {
         { binding: 10, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
+    const depthLayout = device.createBindGroupLayout({
+      label: 'water.depth',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    });
     const underwaterLayout = device.createBindGroupLayout({
       label: 'water.underwater',
       entries: [
@@ -468,7 +472,10 @@ export class WaterPass implements RenderPass {
       label: 'water.underwater',
       code: UNDERWATER_FOG_WGSL,
     });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const prepassPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const litPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [layout, depthLayout],
+    });
     const vertexState: GPUVertexState = {
       module: waterMod,
       entryPoint: 'vs',
@@ -488,7 +495,7 @@ export class WaterPass implements RenderPass {
     const [pipeline, prepassPipeline, underwaterPipeline] = await Promise.all([
       device.createRenderPipelineAsync({
         label: 'water.lit',
-        layout: pipelineLayout,
+        layout: litPipelineLayout,
         vertex: vertexState,
         fragment: {
           module: waterMod,
@@ -508,15 +515,10 @@ export class WaterPass implements RenderPass {
           ],
         },
         primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater',
-        },
       }),
       device.createRenderPipelineAsync({
         label: 'water.prepass',
-        layout: pipelineLayout,
+        layout: prepassPipelineLayout,
         vertex: vertexState,
         fragment: {
           module: waterMod,
@@ -563,6 +565,7 @@ export class WaterPass implements RenderPass {
       this.#device = device;
       this.#ring = ring;
       this.#layout = layout;
+      this.#depthLayout = depthLayout;
       this.#underwaterLayout = underwaterLayout;
       const maxLayers = device.limits?.maxTextureArrayLayers ?? 256;
       const cap =
@@ -666,10 +669,17 @@ export class WaterPass implements RenderPass {
     }
   }
 
-  #drawBatches(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline): void {
+  #drawBatches(
+    pass: GPURenderPassEncoder,
+    pipeline: GPURenderPipeline,
+    depthBindGroup: GPUBindGroup | null,
+  ): void {
     if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
+    if (depthBindGroup) {
+      pass.setBindGroup(1, depthBindGroup);
+    }
     pass.setVertexBuffer(0, this.#vertexBuffer);
     const fineCount = this.#preparedFineCount;
     const coarseCount = this.#preparedCoarseCount;
@@ -717,7 +727,7 @@ export class WaterPass implements RenderPass {
       this.#preparedDrawCount = drawCount;
     }
     if (drawCount === 0 || !this.#bindGroup) return;
-    this.#drawBatches(pass, prepassPipeline);
+    this.#drawBatches(pass, prepassPipeline, null);
   }
 
   encode(baseCtx: FrameContext): void {
@@ -739,11 +749,19 @@ export class WaterPass implements RenderPass {
     }
     this.#lastDrawn = drawCount;
     if (drawCount > 0 && this.#bindGroup) {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
-      const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      this.#drawBatches(pass, pipeline);
-      pass.end();
+      this.#ensureDepthBindGroup(device, ctx.depthView);
+      if (this.#depthBindGroup) {
+        const shared =
+          ctx.sharedColorPass && !ctx.sharedColorPass.hasDepth ? ctx.sharedColorPass.encoder : null;
+        if (shared) {
+          this.#drawBatches(shared, pipeline, this.#depthBindGroup);
+        } else {
+          this.#colorAttachment.view = ctx.colorView;
+          const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+          this.#drawBatches(pass, pipeline, this.#depthBindGroup);
+          pass.end();
+        }
+      }
     }
 
     // Underwater fog + tint overlay when camera is submerged below resident water surface.
@@ -1150,6 +1168,17 @@ export class WaterPass implements RenderPass {
     this.#bindGroup = group;
   }
 
+  #ensureDepthBindGroup(device: GPUDevice, depthView: GPUTextureView): void {
+    if (this.#depthBindGroup && this.#boundLitDepth === depthView) return;
+    if (!this.#depthLayout) return;
+    this.#depthBindGroup = device.createBindGroup({
+      label: 'water.depth',
+      layout: this.#depthLayout,
+      entries: [{ binding: 0, resource: depthView }],
+    });
+    this.#boundLitDepth = depthView;
+  }
+
   #ensureUnderwaterBindGroup(device: GPUDevice, depthView: GPUTextureView): void {
     if (this.#uwBindGroup && this.#boundUwDepth === depthView) return;
     if (!this.#underwaterLayout || !this.#underwaterBuffer) return;
@@ -1186,6 +1215,7 @@ export class WaterPass implements RenderPass {
     this.#underwaterBuffer = null;
     this.#sampler = null;
     this.#layout = null;
+    this.#depthLayout = null;
     this.#underwaterLayout = null;
     this.#dummyBlack?.destroy();
     this.#dummyBlack = null;
@@ -1210,6 +1240,8 @@ export class WaterPass implements RenderPass {
       slot.probe = null;
     }
     this.#bgNextSlot = 0;
+    this.#depthBindGroup = null;
+    this.#boundLitDepth = null;
     this.#uwBindGroup = null;
     this.#boundUwDepth = null;
     this.#preparedFrameSeq = -1;
