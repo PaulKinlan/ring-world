@@ -37,7 +37,11 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
-import { buildTerrainGridMesh, GRID_VERTEX_STRIDE_BYTES } from '../terrain/mesh.ts';
+import {
+  buildTerrainCoarseIndices,
+  buildTerrainGridMesh,
+  GRID_VERTEX_STRIDE_BYTES,
+} from '../terrain/mesh.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { DEFAULT_FLOW_CYCLE_S, DEFAULT_FLOW_STRENGTH_M, packWaterLook } from './math.ts';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
@@ -70,6 +74,10 @@ export const flag = 'render-water';
 
 /** Maximum instanced wet tiles rendered per frame. */
 export const MAX_WATER_DRAW_TILES = 256;
+/** Distant / coarse-level wet tiles switch to a stride-4 16x16 grid (16x fewer triangles). */
+const COARSE_WATER_MIN_LEVEL = 2;
+const COARSE_WATER_DIST_M = 96;
+const COARSE_WATER_GRID_STEP = 4;
 const INSTANCE_FLOATS = 8; // 2 * vec4<f32> = 32 bytes
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const WATER_PARAMS_FLOATS = 28; // 7 * vec4<f32> = 112 bytes
@@ -220,7 +228,9 @@ export class WaterPass implements RenderPass {
   #cache: GpuWaterTileCache | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
+  #coarseIndexBuffer: GPUBuffer | null = null;
   #indexCount = 0;
+  #coarseIndexCount = 0;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #underwaterBuffer: GPUBuffer | null = null;
@@ -250,6 +260,7 @@ export class WaterPass implements RenderPass {
   #boundUwDepth: GPUTextureView | null = null;
 
   readonly #instanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
+  readonly #coarseInstanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #paramsData = new Float32Array(WATER_PARAMS_FLOATS);
   readonly #uwData = new Float32Array(12);
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -278,6 +289,8 @@ export class WaterPass implements RenderPass {
 
   #preparedFrameSeq = -1;
   #preparedDrawCount = 0;
+  #preparedFineCount = 0;
+  #preparedCoarseCount = 0;
   #lastDrawn = 0;
   #lastUnderwaterDepthM = 0;
   #initGen = 0;
@@ -389,6 +402,8 @@ export class WaterPass implements RenderPass {
   clearTiles(): void {
     this.#cache?.clear();
     this.#preparedDrawCount = 0;
+    this.#preparedFineCount = 0;
+    this.#preparedCoarseCount = 0;
     this.#lastDrawn = 0;
   }
 
@@ -554,7 +569,8 @@ export class WaterPass implements RenderPass {
           : waterCacheCapacity(this.#quality, maxLayers);
       this.#cache = new GpuWaterTileCache(device, cap);
 
-      // Reuse terrain's shared 65x65 indexed grid mesh so tile spacing and borders stay identical.
+      // Reuse terrain's shared 65x65 indexed grid mesh so tile spacing and borders stay identical,
+      // plus a stride-4 16x16 coarse index buffer for distant/coarse wet tiles (#747).
       const mesh = buildTerrainGridMesh(TILE_QUADS);
       this.#indexCount = mesh.indexCount;
       this.#vertexBuffer = device.createBuffer({
@@ -570,6 +586,16 @@ export class WaterPass implements RenderPass {
         usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
       });
       device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
+
+      const coarseIndices = buildTerrainCoarseIndices(TILE_QUADS, COARSE_WATER_GRID_STEP);
+      this.#coarseIndexCount = coarseIndices.length;
+      const coarseBytes = Math.ceil(coarseIndices.byteLength / 4) * 4;
+      this.#coarseIndexBuffer = device.createBuffer({
+        label: 'water.gridIndicesCoarse',
+        size: coarseBytes,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#coarseIndexBuffer, 0, coarseIndices);
 
       this.#instanceBuffer = device.createBuffer({
         label: 'water.instances',
@@ -626,6 +652,23 @@ export class WaterPass implements RenderPass {
     }
   }
 
+  #drawBatches(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline): void {
+    if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.setVertexBuffer(0, this.#vertexBuffer);
+    const fineCount = this.#preparedFineCount;
+    const coarseCount = this.#preparedCoarseCount;
+    if (fineCount > 0) {
+      pass.setIndexBuffer(this.#indexBuffer, 'uint16');
+      pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
+    }
+    if (coarseCount > 0 && this.#coarseIndexBuffer) {
+      pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
+      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
+    }
+  }
+
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {
     const ctx = baseCtx as WaterFrameContext;
     const device = this.#device;
@@ -635,11 +678,7 @@ export class WaterPass implements RenderPass {
     this.#preparedFrameSeq = ctx.frameSeq !== undefined ? ctx.frameSeq : -2;
     this.#preparedDrawCount = drawCount;
     if (drawCount === 0 || !this.#bindGroup) return;
-    pass.setPipeline(prepassPipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.setVertexBuffer(0, this.#vertexBuffer);
-    pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-    pass.drawIndexed(this.#indexCount, drawCount, 0, 0, 0);
+    this.#drawBatches(pass, prepassPipeline);
   }
 
   encode(baseCtx: FrameContext): void {
@@ -664,11 +703,7 @@ export class WaterPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.setVertexBuffer(0, this.#vertexBuffer);
-      pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-      pass.drawIndexed(this.#indexCount, drawCount, 0, 0, 0);
+      this.#drawBatches(pass, pipeline);
       pass.end();
     }
 
@@ -753,8 +788,10 @@ export class WaterPass implements RenderPass {
 
     if (syncHasSceneCopy && this.#paramsBuffer) {
       const nextHasSceneCopy = realSceneCopy ? 1 : 0;
-      if (this.#paramsData[19] !== nextHasSceneCopy) {
+      const nextHasReflection = realReflection ? 1 : 0;
+      if (this.#paramsData[19] !== nextHasSceneCopy || this.#paramsData[23] !== nextHasReflection) {
         this.#paramsData[19] = nextHasSceneCopy;
+        this.#paramsData[23] = nextHasReflection;
         device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
       }
     }
@@ -769,8 +806,11 @@ export class WaterPass implements RenderPass {
 
     this.#quality = ctx.quality;
     const resident = cache.resident;
-    const drawCount = Math.min(resident.length, MAX_WATER_DRAW_TILES);
-    if (drawCount === 0) return 0;
+    if (resident.length === 0) {
+      this.#preparedFineCount = 0;
+      this.#preparedCoarseCount = 0;
+      return 0;
+    }
 
     const C = ctx.ring.circumferenceM;
     if (
@@ -779,11 +819,138 @@ export class WaterPass implements RenderPass {
       !Number.isFinite(ctx.origin.absS) ||
       !Number.isFinite(ctx.origin.u)
     ) {
+      this.#preparedFineCount = 0;
+      this.#preparedCoarseCount = 0;
       return 0;
     }
 
-    if (!this.#refreshBindings(device, ctx, cache, false)) return 0;
+    const origX = floorMod(ctx.origin.absS, C);
+    const origTs0 = Math.floor(origX / TILE_BASE_M);
+    const origS = origX - origTs0 * TILE_BASE_M;
+    const origU = ctx.origin.u;
+
+    const view = ctx.view;
+    const hasView =
+      view !== undefined &&
+      Number.isFinite(view.ts0) &&
+      Number.isFinite(view.s) &&
+      Number.isFinite(view.u) &&
+      Number.isFinite(view.yaw) &&
+      Number.isFinite(view.pitch) &&
+      Number.isFinite(view.fovRad);
+    const camTs0 = hasView ? view.ts0 : origTs0;
+    const camS = hasView ? view.s : origS;
+    const camU = hasView ? view.u : origU;
+
+    // Horizontal frustum wedge planes matching terrain/select.ts (+ wave safety pad).
+    let wedgeActive = false;
+    let cy = 1;
+    let sy = 0;
+    let lAx = 0;
+    let lAy = 0;
+    let rAx = 0;
+    let rAy = 0;
+    let nearLimit = 0;
+    if (hasView) {
+      cy = Math.cos(view.yaw);
+      sy = Math.sin(view.yaw);
+      const cp = Math.cos(view.pitch);
+      const sp = Math.sin(view.pitch);
+      const aspect =
+        Number.isFinite(ctx.width) && Number.isFinite(ctx.height) && ctx.height > 0
+          ? Math.max(0.1, ctx.width / ctx.height)
+          : 16 / 9;
+      const f = 1 / Math.tan(Math.max(0.1, view.fovRad) * 0.5);
+      const denom = cp - Math.abs(sp) / f;
+      if (denom > 1e-4) {
+        wedgeActive = true;
+        const rx = -sy;
+        const ry = cy;
+        // Slight padding (+0.15 rad eq.) ensures displaced Gerstner wave crests near edges stay drawn.
+        const df = denom * (f / aspect) + 0.15;
+        lAx = cy + df * rx;
+        lAy = sy + df * ry;
+        rAx = cy - df * rx;
+        rAy = sy - df * ry;
+        nearLimit = denom * NEAR_M - 8;
+      }
+    }
+
+    // Add origin-to-camera safety margin when ctx.view is absent; exact camera bounds when present.
+    const farMax = this.#farFadeEndM + (hasView ? 8 : 1064);
+    const farMaxSq = farMax * farMax;
+    const coarseDistSq = COARSE_WATER_DIST_M * COARSE_WATER_DIST_M;
+    const hasCoarseMesh = this.#coarseIndexBuffer !== null && this.#coarseIndexCount > 0;
+    const out = this.#instanceData;
+    const coarseOut = this.#coarseInstanceData;
+    let fineCount = 0;
+    let coarseCount = 0;
+
+    for (let i = 0; i < resident.length && fineCount + coarseCount < MAX_WATER_DRAW_TILES; i++) {
+      const slot = resident[i] as ResidentWaterTile;
+      const k = slot.key;
+      const edgeM = tileEdgeM(k.level);
+      const scale0 = 1 << k.level;
+      const tileTs0 = k.ts * scale0;
+      const centerTs0 = k.level === 0 ? tileTs0 : tileTs0 + (scale0 >> 1);
+      const centerS = k.level === 0 ? TILE_BASE_M * 0.5 : 0;
+
+      const camDsCenter = hasView
+        ? deltaAlong(camTs0, camS, centerTs0, centerS, C)
+        : deltaAlong(origTs0, origS, centerTs0, centerS, C);
+      const halfEdge = edgeM * 0.5;
+      const camDs0 = camDsCenter - halfEdge;
+      const camDs1 = camDsCenter + halfEdge;
+      const camDu0 = k.tu * edgeM - camU;
+      const camDu1 = camDu0 + edgeM;
+      const nearS = camDs0 > 0 ? camDs0 : Math.min(camDs1, 0);
+      const nearU = camDu0 > 0 ? camDu0 : Math.min(camDu1, 0);
+      const nearDistSq = nearS * nearS + nearU * nearU;
+      if (nearDistSq > farMaxSq) continue;
+
+      if (wedgeActive) {
+        const safeR = Math.max(edgeM, 192);
+        if (nearDistSq > safeR * safeR) {
+          const maxFwd = (cy >= 0 ? camDs1 : camDs0) * cy + (sy >= 0 ? camDu1 : camDu0) * sy;
+          if (maxFwd < nearLimit) continue;
+          const maxL = (lAx >= 0 ? camDs1 : camDs0) * lAx + (lAy >= 0 ? camDu1 : camDu0) * lAy;
+          if (maxL < 0) continue;
+          const maxR = (rAx >= 0 ? camDs1 : camDs0) * rAx + (rAy >= 0 ? camDu1 : camDu0) * rAy;
+          if (maxR < 0) continue;
+        }
+      }
+
+      cache.touchSlot(slot);
+
+      const dsCenter = hasView ? deltaAlong(origTs0, origS, centerTs0, centerS, C) : camDsCenter;
+      const useCoarse =
+        hasCoarseMesh && (k.level >= COARSE_WATER_MIN_LEVEL || nearDistSq >= coarseDistSq);
+      const dst = useCoarse ? coarseOut : out;
+      const o = (useCoarse ? coarseCount++ : fineCount++) * INSTANCE_FLOATS;
+      dst[o] = dsCenter - halfEdge;
+      dst[o + 1] = k.tu * edgeM - origU;
+      dst[o + 2] = edgeM;
+      dst[o + 3] = slot.layer;
+      dst[o + 4] = floorMod(tileTs0, 64) * TILE_BASE_M;
+      dst[o + 5] = floorMod(k.tu * scale0, 64) * TILE_BASE_M;
+      dst[o + 6] = slot.dominantKind;
+      dst[o + 7] = 0;
+    }
+
+    const drawCount = fineCount + coarseCount;
+    this.#preparedFineCount = fineCount;
+    this.#preparedCoarseCount = coarseCount;
+    if (drawCount === 0) return 0;
+
+    if (!this.#refreshBindings(device, ctx, cache, false)) {
+      this.#preparedFineCount = 0;
+      this.#preparedCoarseCount = 0;
+      return 0;
+    }
+    const reflPass = findReflectionsPass(ctx.passes);
     const realSceneCopy = ctx.sceneCopyView ?? ctx.targets?.views.sceneCopy;
+    const realReflection =
+      ctx.reflectionView ?? reflPass?.reflectionView ?? ctx.targets?.views.reflection;
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const rawTimeS = this.#explicitTimeS ?? ctx.waterTimeS ?? ctx.timeS;
@@ -799,36 +966,15 @@ export class WaterPass implements RenderPass {
     p[20] = this.#flowCycleS;
     p[21] = this.#flowStrengthM;
     p[22] = NEAR_M;
-    p[23] = 0;
+    p[23] = realReflection ? 1 : 0;
     p[24] = this.#rapidsSlopeThreshold;
     p[25] = this.#rapidsSpeedThresholdMs;
     p[26] = this.#rapidsFoamGain;
     p[27] = this.#rapidsFoamBrightness;
     device.queue.writeBuffer(paramsBuf, 0, p);
 
-    const origX = floorMod(ctx.origin.absS, C);
-    const origTs0 = Math.floor(origX / TILE_BASE_M);
-    const origS = origX - origTs0 * TILE_BASE_M;
-    const origU = ctx.origin.u;
-    const out = this.#instanceData;
-    for (let i = 0; i < drawCount; i++) {
-      const slot = resident[i] as ResidentWaterTile;
-      const k = slot.key;
-      const edgeM = tileEdgeM(k.level);
-      const scale0 = 1 << k.level;
-      const tileTs0 = k.ts * scale0;
-      const centerTs0 = k.level === 0 ? tileTs0 : tileTs0 + (scale0 >> 1);
-      const centerS = k.level === 0 ? TILE_BASE_M * 0.5 : 0;
-      const dsCenter = deltaAlong(origTs0, origS, centerTs0, centerS, C);
-      const o = i * INSTANCE_FLOATS;
-      out[o] = dsCenter - edgeM * 0.5;
-      out[o + 1] = k.tu * edgeM - origU;
-      out[o + 2] = edgeM;
-      out[o + 3] = slot.layer;
-      out[o + 4] = floorMod(tileTs0, 64) * TILE_BASE_M;
-      out[o + 5] = floorMod(k.tu * scale0, 64) * TILE_BASE_M;
-      out[o + 6] = slot.dominantKind;
-      out[o + 7] = 0;
+    if (coarseCount > 0) {
+      out.set(coarseOut.subarray(0, coarseCount * INSTANCE_FLOATS), fineCount * INSTANCE_FLOATS);
     }
     device.queue.writeBuffer(
       instanceBuf,
@@ -916,7 +1062,12 @@ export class WaterPass implements RenderPass {
     this.#vertexBuffer = null;
     this.#indexBuffer?.destroy();
     this.#indexBuffer = null;
+    this.#coarseIndexBuffer?.destroy();
+    this.#coarseIndexBuffer = null;
     this.#indexCount = 0;
+    this.#coarseIndexCount = 0;
+    this.#preparedFineCount = 0;
+    this.#preparedCoarseCount = 0;
     this.#instanceBuffer?.destroy();
     this.#instanceBuffer = null;
     this.#paramsBuffer?.destroy();

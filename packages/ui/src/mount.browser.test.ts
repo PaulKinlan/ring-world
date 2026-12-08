@@ -3,10 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { discoverPanels, mountUi, UI_UPDATE_MS } from './mount.ts';
 import { mountFake } from './test-mount.ts';
-import { fakeApi } from './testing.ts';
+import { fakeApi, fakeState } from './testing.ts';
 import type { Panel, UiState } from './types.ts';
 
 const ids = () => discoverPanels().map((p) => p.id);
+
+function dispatchKey(init: KeyboardEventInit, target: EventTarget = document.body): KeyboardEvent {
+  const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(ev);
+  return ev;
+}
 
 describe('mountUi', () => {
   it('finds every panel folder', () => {
@@ -490,5 +496,155 @@ describe('mountUi', () => {
       ui.destroy();
       root.remove();
     }
+  });
+
+  it('binds 1-9 hotkeys dynamically via orderedTourPresets and preserves view (#179)', () => {
+    const switched: { ringClass: string; preserveView: boolean }[] = [];
+    const { panel } = mountFake({
+      presets: [
+        { id: 'bishop', name: 'Bishop' },
+        { id: 'small', name: 'Small' },
+        { id: 'custom-ring', name: 'Custom' },
+        { id: 'great', name: 'Great' },
+        { id: 'orbital', name: 'Orbital' },
+        { id: 'tuned', name: 'Tuned' },
+      ],
+      initial: {
+        ...fakeState(),
+        ring: { ...fakeState().ring, ringClass: 'orbital' },
+      },
+      switchPreset(ringClass, opts) {
+        switched.push({ ringClass, preserveView: opts.preserveView });
+      },
+    });
+
+    // Ordered via orderedTourPresets: great, orbital, tuned, small, bishop, custom-ring.
+    for (const code of ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6']) {
+      expect(dispatchKey({ code }).defaultPrevented).toBe(true);
+    }
+    expect(switched).toEqual([
+      { ringClass: 'great', preserveView: true },
+      { ringClass: 'orbital', preserveView: true },
+      { ringClass: 'tuned', preserveView: true },
+      { ringClass: 'small', preserveView: true },
+      { ringClass: 'bishop', preserveView: true },
+      { ringClass: 'custom-ring', preserveView: true },
+    ]);
+
+    // Out-of-range digit keys are ignored.
+    expect(dispatchKey({ code: 'Digit7' }).defaultPrevented).toBe(false);
+    expect(dispatchKey({ code: 'Digit9' }).defaultPrevented).toBe(false);
+    expect(switched).toHaveLength(6);
+
+    // Non-editable overlay focus (button or Keep view checkbox) still handles 1-9 via onOverlayKey,
+    // including key-only synthetic events where `code` is omitted.
+    const keepView = panel('ring-picker').querySelector<HTMLInputElement>(
+      'input[data-role="keep-view"]',
+    );
+    keepView?.focus();
+    expect(dispatchKey({ key: '1' }, keepView as HTMLElement).defaultPrevented).toBe(true);
+    expect(switched.at(-1)).toEqual({ ringClass: 'great', preserveView: true });
+    const newWorld = [...panel('ring-picker').querySelectorAll('button')].find(
+      (b) => b.textContent === 'New world',
+    );
+    newWorld?.focus();
+    expect(dispatchKey({ code: 'Digit5' }, newWorld as HTMLElement).defaultPrevented).toBe(true);
+    expect(switched.at(-1)).toEqual({ ringClass: 'bishop', preserveView: true });
+  });
+
+  it('ignores 1-9 hotkeys on modifiers, editable inputs, open dialogs, clean view, shader-debug, or missing switchPreset (#179)', () => {
+    // When switchPreset is not wired, 1-9 keys do nothing and do not trigger navigate.
+    const unpatched = mountFake({
+      presets: [{ id: 'great', name: 'Great' }],
+    });
+    expect(dispatchKey({ code: 'Digit1' }).defaultPrevented).toBe(false);
+    expect(unpatched.api.callsOf('navigate')).toEqual([]);
+
+    const switched: string[] = [];
+    const { panel, ui, root } = mountFake({
+      presets: [
+        { id: 'great', name: 'Great' },
+        { id: 'orbital', name: 'Orbital' },
+        { id: 'tuned', name: 'Tuned' },
+        { id: 'small', name: 'Small' },
+        { id: 'bishop', name: 'Bishop' },
+      ],
+      switchPreset(ringClass) {
+        switched.push(ringClass);
+      },
+    });
+
+    // Modifiers & repeat.
+    for (const mod of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { shiftKey: true },
+      { repeat: true },
+    ]) {
+      expect(dispatchKey({ code: 'Digit1', ...mod }).defaultPrevented).toBe(false);
+    }
+
+    // Editable elements: INPUT (text), TEXTAREA, SELECT, contentEditable.
+    const textInput = document.createElement('input');
+    const textarea = document.createElement('textarea');
+    const ce = document.createElement('div');
+    ce.contentEditable = 'true';
+    const select = panel('ring-picker').querySelector('select') as HTMLSelectElement;
+    document.body.append(textInput, textarea, ce);
+    try {
+      for (const el of [textInput, textarea, ce, select]) {
+        el.focus();
+        expect(dispatchKey({ code: 'Digit2' }, el).defaultPrevented).toBe(false);
+      }
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      // Open modal <dialog open>.
+      const dlg = document.createElement('dialog');
+      dlg.setAttribute('open', '');
+      document.body.append(dlg);
+      try {
+        expect(dispatchKey({ code: 'Digit3' }).defaultPrevented).toBe(false);
+      } finally {
+        dlg.remove();
+      }
+
+      // Clean view (.aw-ui.aw-clean).
+      ui.toggleCleanView?.(true);
+      expect(dispatchKey({ code: 'Digit4' }).defaultPrevented).toBe(false);
+      ui.toggleCleanView?.(false);
+
+      // Root host .aw-clean class applied directly.
+      const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+      host.classList.add('aw-clean');
+      expect(dispatchKey({ code: 'Digit4' }).defaultPrevented).toBe(false);
+      host.classList.remove('aw-clean');
+
+      // ?flags=shader-debug via state.address.flags (1-4 shader shortcuts + 5 ignored).
+      ui.update({ address: { ...fakeState().address, flags: ['hud', 'shader-debug'] } });
+      ui.flush();
+      expect(dispatchKey({ code: 'Digit1' }).defaultPrevented).toBe(false);
+      expect(dispatchKey({ code: 'Digit5' }).defaultPrevented).toBe(false);
+
+      // Clearing shader-debug restores 1-5 hotkeys.
+      ui.update({ address: { ...fakeState().address, flags: ['hud'] } });
+      ui.flush();
+      expect(dispatchKey({ code: 'Digit2' }).defaultPrevented).toBe(true);
+      expect(switched).toEqual(['orbital']);
+
+      // ?flags=shader-debug in URL search params is also respected dynamically.
+      const prevUrl = window.location.href;
+      try {
+        window.history.replaceState(null, '', '?flags=hud,shader-debug');
+        expect(dispatchKey({ code: 'Digit3' }).defaultPrevented).toBe(false);
+      } finally {
+        window.history.replaceState(null, '', prevUrl);
+      }
+    } finally {
+      textInput.remove();
+      textarea.remove();
+      ce.remove();
+    }
+    expect(switched).toEqual(['orbital']);
   });
 });

@@ -11,7 +11,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { PrepassPass } from '../prepass/pass.ts';
 import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { JITTER_PHASES, jitterNdc } from './jitter.ts';
-import factory, { flag, MOTION_CLEAR_VALUE, RESOLVE_WGSL, ResolvePass } from './pass.ts';
+import factory, {
+  flag,
+  MOTION_CLEAR_VALUE,
+  RESOLVE_COMPUTE_WGSL,
+  RESOLVE_WGSL,
+  ResolvePass,
+} from './pass.ts';
 import { MOTION_UNWRITTEN, MOTION_UNWRITTEN_MIN, TONE_KNEE } from './reproject.ts';
 
 describe('resolve pass', () => {
@@ -325,5 +331,128 @@ describe('frame hooks', () => {
       expect(v).toBeLessThanOrEqual(laptop.internalScaleMax);
     }
     expect(p.frameHooks.internalScale('laptop', 16.7)).toBe(laptop.internalScaleMin);
+  });
+
+  it('dispatches shared-tile compute when STORAGE_BINDING is present and falls back cleanly otherwise', async () => {
+    expect(RESOLVE_COMPUTE_WGSL).toContain('fn csResolve');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('fn csUpscale');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('var<workgroup> wgTile');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('@binding(7) var historyOut');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2, STORAGE_BINDING: 8 });
+    try {
+      const computeCalls: Array<{ x: number; y: number; pipeline: string }> = [];
+      const renderCalls: Array<{ pipeline: string }> = [];
+      const makePipeline = (label: string) => ({ label });
+      const device = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: (d: GPURenderPipelineDescriptor) =>
+          Promise.resolve(makePipeline(d.label ?? 'render')),
+        createComputePipelineAsync: (d: GPUComputePipelineDescriptor) =>
+          Promise.resolve(makePipeline(d.label ?? 'compute')),
+        createSampler: () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeTexture: () => {}, writeBuffer: () => {} },
+      } as unknown as GPUDevice;
+
+      const pass = new ResolvePass();
+      await pass.init(device, {} as RingSpec);
+
+      const histA = { usage: 8 | 4, createView: () => ({}) } as unknown as GPUTexture;
+      const histB = { usage: 8 | 4, createView: () => ({}) } as unknown as GPUTexture;
+      const viewA = {} as GPUTextureView;
+      const viewB = {} as GPUTextureView;
+      const noStorageTex = { usage: 4, createView: () => ({}) } as unknown as GPUTexture;
+      const colorView = {} as GPUTextureView;
+      const depthView = {} as GPUTextureView;
+      const uniforms = {} as GPUBuffer;
+
+      const makeEncoder = () => {
+        let curPipe = '';
+        return {
+          beginComputePass: () => ({
+            setPipeline: (p: { label: string }) => {
+              curPipe = p.label;
+            },
+            setBindGroup: () => {},
+            dispatchWorkgroups: (x: number, y = 1) =>
+              computeCalls.push({ x, y, pipeline: curPipe }),
+            end: () => {},
+          }),
+          beginRenderPass: () => ({
+            setPipeline: (p: { label: string }) => {
+              curPipe = p.label;
+            },
+            setBindGroup: () => {},
+            draw: () => renderCalls.push({ pipeline: curPipe }),
+            end: () => {},
+          }),
+        };
+      };
+
+      const run = (
+        w: number,
+        h: number,
+        outW: number,
+        outH: number,
+        readView: GPUTextureView,
+        writeView: GPUTextureView,
+        writeTex: GPUTexture,
+        quality: 'low' | 'hero' = 'hero',
+      ) => {
+        pass.encode({
+          device,
+          encoder: makeEncoder(),
+          colorView,
+          depthView,
+          frameUniforms: uniforms,
+          quality,
+          width: w,
+          height: h,
+          targets: {
+            historyWrite: writeView,
+            historyWriteTexture: writeTex,
+            views: { history: readView },
+            internalWidth: w,
+            internalHeight: h,
+            outputWidth: outW,
+            outputHeight: outH,
+          },
+        } as unknown as FrameContext);
+      };
+
+      // Ping-pong frames 0..3 keep compute steady-state at 2 cached bind groups.
+      run(1440, 810, 1920, 1080, viewB, viewA, histA, 'hero');
+      run(1440, 810, 1920, 1080, viewA, viewB, histB, 'hero');
+      run(1440, 810, 1920, 1080, viewB, viewA, histA, 'hero');
+      run(1440, 810, 1920, 1080, viewA, viewB, histB, 'hero');
+      expect(computeCalls).toHaveLength(4);
+      expect(computeCalls[0]).toEqual({ x: 120, y: 135, pipeline: 'resolve csResolve' });
+      expect(renderCalls).toHaveLength(0);
+      expect(pass.stats.bindGroups).toBe(2);
+
+      // taa: false dispatches csUpscale compute path cleanly, then restores TAA.
+      pass.setTaa(false);
+      run(1440, 810, 1920, 1080, viewB, viewA, histA, 'hero');
+      expect(computeCalls.at(-1)).toEqual({ x: 120, y: 135, pipeline: 'resolve csUpscale' });
+      pass.setTaa(true);
+
+      // Missing STORAGE_BINDING or supersampling falls back cleanly to fsResolve.
+      run(1440, 810, 1920, 1080, viewA, viewB, noStorageTex, 'hero');
+      run(2000, 1200, 1920, 1080, viewB, viewA, histA, 'hero');
+      expect(renderCalls).toHaveLength(2);
+      expect(renderCalls[0]).toEqual({ pipeline: 'resolve fsResolve' });
+      expect(renderCalls[1]).toEqual({ pipeline: 'resolve fsResolve' });
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

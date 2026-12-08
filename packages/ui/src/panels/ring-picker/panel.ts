@@ -37,15 +37,112 @@ function goTour(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   else (win ?? globalThis).location.assign(path);
 }
 
+const CSS = `
+.aw-p-ring-picker .aw-keep-view-row {
+  gap: 0.35em;
+  align-items: center;
+}
+.aw-p-ring-picker .aw-keep-view-row[hidden] {
+  display: none;
+}
+.aw-p-ring-picker input.aw-keep-view {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-content: center;
+  width: max(24px, 1.85em);
+  height: max(24px, 1.85em);
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.aw-p-ring-picker input.aw-keep-view::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--aw-control-bg);
+  border: 1px solid var(--aw-control-line);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.aw-p-ring-picker input.aw-keep-view:hover:not(:disabled)::before {
+  background: var(--aw-control-hover);
+  border-color: rgb(255 255 255 / 0.42);
+}
+.aw-p-ring-picker input.aw-keep-view:checked::before {
+  background: var(--aw-accent);
+  border-color: var(--aw-accent);
+}
+.aw-p-ring-picker input.aw-keep-view:checked::after {
+  content: "";
+  position: absolute;
+  width: 4.5px;
+  height: 8.5px;
+  border-right: 2px solid #0d111a;
+  border-bottom: 2px solid #0d111a;
+  transform: translateY(-1px) rotate(45deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-ring-picker input.aw-keep-view::before {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-p-ring-picker input.aw-keep-view::before {
+    background: Canvas;
+    border-color: ButtonText;
+  }
+  .aw-p-ring-picker input.aw-keep-view:checked::before {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .aw-p-ring-picker input.aw-keep-view:checked::after {
+    border-color: HighlightText;
+  }
+}
+`;
+
 const panel: Panel = {
   id: 'ring-picker',
   area: 'top-left',
   order: 0,
   mount({ api, state, el, set }) {
+    const styleEl = h('style', {}, CSS);
     const title = h('div', { class: 'aw-title' });
     const selectId = uid('class');
     const select = h('select', { id: selectId, class: 'aw-grow' });
     const newWorld = h('button', { type: 'button' }, 'New world');
+    const keepViewId = uid('keep-view');
+    const keepViewInput = h('input', {
+      id: keepViewId,
+      type: 'checkbox',
+      class: 'aw-keep-view',
+      'data-role': 'keep-view',
+      title: 'Hot-swap ring class in place keeping elevation, look, and time of day',
+    });
+    keepViewInput.checked = true;
+    const keepViewLabel = h(
+      'label',
+      {
+        for: keepViewId,
+        title: 'Hot-swap ring class in place keeping elevation, look, and time of day',
+      },
+      'Keep view',
+    );
+    const keepViewRow = h(
+      'div',
+      { class: 'aw-row aw-keep-view-row', 'data-role': 'keep-view-row' },
+      keepViewInput,
+      keepViewLabel,
+    );
+    const syncKeepView = () => {
+      keepViewRow.hidden = typeof api.switchPreset !== 'function';
+    };
+    syncKeepView();
 
     const win = el.ownerDocument.defaultView;
     const locSearch = win?.location?.search ?? '';
@@ -271,6 +368,7 @@ const panel: Panel = {
         newWorld,
         tourBtn,
       ),
+      keepViewRow,
       dl,
       orreryBox,
       tourBox,
@@ -282,7 +380,7 @@ const panel: Panel = {
     header.button.style.flex = '1 1 auto';
     header.button.style.minWidth = '0';
     header.heading.append(orreryBtn);
-    el.append(header.heading, body);
+    el.append(styleEl, header.heading, body);
 
     const syncTourUi = () => {
       tourBtn.setAttribute('aria-pressed', tourOpen ? 'true' : 'false');
@@ -368,6 +466,10 @@ const panel: Panel = {
     let destroyed = false;
     select.addEventListener('change', () => {
       if (destroyed || select.value === state.ring.ringClass) return;
+      if (api.switchPreset && keepViewInput.checked) {
+        api.switchPreset(select.value, { preserveView: true });
+        return;
+      }
       go(
         api,
         {
@@ -394,6 +496,7 @@ const panel: Panel = {
     return {
       render(changed) {
         if (destroyed) return;
+        syncKeepView();
         if (changed.size === 0 || changed.has('ring')) {
           const r = state.ring;
           setText(title, r.name);

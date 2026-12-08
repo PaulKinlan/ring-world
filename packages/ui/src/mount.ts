@@ -3,6 +3,7 @@
 import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { RELEASE_GAME_INPUT_EVENT } from './dom.ts';
+import { orderedTourPresets } from './panels/ring-picker/tour.ts';
 import { UI_CSS } from './style.ts';
 import type {
   Panel,
@@ -45,6 +46,24 @@ function isTypingTarget(target: EventTarget | null): boolean {
   if (tag === 'INPUT') {
     const type = (t as HTMLInputElement).type;
     return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+  }
+  return false;
+}
+
+function presetHotkeyIndex(e: KeyboardEvent): number {
+  if (e.shiftKey) return -1;
+  const match = /^Digit([1-9])$/.exec(e.code);
+  if (match) return Number(match[1]) - 1;
+  if (!e.code && /^[1-9]$/.test(e.key)) return Number(e.key) - 1;
+  return -1;
+}
+
+function searchHasFlag(search: string, name: string): boolean {
+  if (!search) return false;
+  for (const raw of new URLSearchParams(search).getAll('flags')) {
+    for (const token of raw.split(',')) {
+      if (token.trim() === name) return true;
+    }
   }
   return false;
 }
@@ -312,7 +331,12 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
         active.blur();
         e.preventDefault();
       }
-    } else if (e.code === 'Backquote' || e.code === 'KeyH' || e.code in PANEL_HOTKEYS) {
+    } else if (
+      e.code === 'Backquote' ||
+      e.code === 'KeyH' ||
+      e.code in PANEL_HOTKEYS ||
+      presetHotkeyIndex(e) >= 0
+    ) {
       onKey(e);
     }
     e.stopPropagation();
@@ -322,17 +346,40 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     host.addEventListener(type, stop);
   }
 
+  const isShaderDebugActive = (): boolean =>
+    (state.address.flags?.includes('shader-debug') ?? false) ||
+    searchHasFlag(doc.defaultView?.location?.search ?? '', 'shader-debug');
+
   const onKey = (e: KeyboardEvent) => {
     if (destroyed || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (isTypingTarget(e.target)) return;
+    if (isTypingTarget(e.target) || isTypingTarget(doc.activeElement)) return;
     if (e.code === 'Backquote') {
       toggleHud();
     } else if (e.code === 'KeyH') {
-      if (host.querySelector('dialog[open]')) return;
+      if (doc.querySelector('dialog[open]')) return;
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
-      if (panelId && focusPanel(panelId)) e.preventDefault();
+      if (panelId && focusPanel(panelId)) {
+        e.preventDefault();
+        return;
+      }
+      const digitIndex = presetHotkeyIndex(e);
+      if (digitIndex >= 0) {
+        if (
+          cleanView ||
+          host.classList.contains('aw-clean') ||
+          doc.querySelector('dialog[open]') !== null ||
+          isShaderDebugActive()
+        ) {
+          return;
+        }
+        const preset = orderedTourPresets(api.presets)[digitIndex];
+        if (preset && api.switchPreset) {
+          api.switchPreset(preset.id, { preserveView: true });
+          e.preventDefault();
+        }
+      }
     }
   };
   doc.addEventListener('keydown', onKey);

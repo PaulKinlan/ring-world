@@ -1,8 +1,8 @@
 // GPU-driven local micro-life, dusk fireflies, sunlit pollen, and wind debris (`?flags=micro-life`, #192 PR 2).
 // Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`). Runs at order 320
 // (right after `PASS_ORDER.clouds = 310`, strictly before `PASS_ORDER.resolve = 800` / `post = 850`)
-// with reversed-Z depth test (`depthCompare: 'greater-equal'`, `depthReadOnly: true`) so foreground
-// terrain, trees, and rim walls occlude airborne particles cleanly.
+// with additive HDR blend and explicit `texture_depth_2d` reversed-Z occlusion reads (no
+// `depthStencilAttachment`, avoiding full-screen depth tile loads/transitions on TBDR GPUs, #736).
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
@@ -13,7 +13,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import {
   type CameraWrap,
   computeCameraWrapInto,
@@ -55,6 +55,7 @@ export class MicroLifePass implements RenderPass {
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
   #seedU32 = 1;
   #override: MicroLifeDebugOverride | null = null;
@@ -64,9 +65,22 @@ export class MicroLifePass implements RenderPass {
   readonly #lightSample = createLightSample();
   readonly #wrap: CameraWrap = { sFrac: 0, uFrac: 0, hFrac: 0 };
   readonly #blend: MicroLifeBlend = { pollenGain: 0, fireflyGain: 0, debrisGain: 0, coolTint: 0 };
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
 
   /** Last frame's instanced billboard count (`0` when fast-path skipped on vacuum rings). */
   lastInstanceCount = 0;
+
+  constructor() {
+    this.#passDesc = {
+      label: 'micro-life',
+      colorAttachments: [this.#colorAttachment],
+    };
+  }
 
   /** Sets optional test/workbench overrides (`null` clears). */
   setDebugOverride(override: MicroLifeDebugOverride | null): void {
@@ -87,6 +101,11 @@ export class MicroLifePass implements RenderPass {
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'depth' },
+        },
       ],
     });
     const paramsBuffer = device.createBuffer({
@@ -113,12 +132,7 @@ export class MicroLifePass implements RenderPass {
             },
           ],
         },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
       });
     } catch (err) {
       paramsBuffer.destroy();
@@ -177,7 +191,11 @@ export class MicroLifePass implements RenderPass {
     );
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
 
-    if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
       const layout = this.#layout;
       if (!layout) return;
       this.#bindGroup = device.createBindGroup({
@@ -186,20 +204,19 @@ export class MicroLifePass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
     }
 
     const instances = particleCountForQuality(ctx.quality);
-    const rp = ctx.encoder.beginRenderPass({
-      label: 'micro-life',
-      colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
-      depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
-    });
+    this.#colorAttachment.view = ctx.colorView;
+    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
     rp.setPipeline(pipeline);
     rp.setBindGroup(0, this.#bindGroup);
-    rp.draw(6, instances);
+    rp.draw(4, instances);
     rp.end();
     this.lastInstanceCount = instances;
   }
@@ -211,6 +228,8 @@ export class MicroLifePass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }
 }

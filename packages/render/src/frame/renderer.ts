@@ -42,6 +42,7 @@ import {
   DEFAULT_CAPTURE_MAX_DIM,
   unpackReadbackRows,
 } from './capture.ts';
+import { ColorPassCoalescer } from './coalesce.ts';
 import {
   type FrameHookPass,
   type FrameHooks,
@@ -144,6 +145,7 @@ export class Renderer {
   readonly #opts: RendererOptions;
   readonly #entries: readonly PassEntry[];
   readonly #targets = new SceneTargets();
+  readonly #coalescer = new ColorPassCoalescer();
   #latestGpuTotalMs = -1;
   readonly #internalSize = new Int32Array(2);
   readonly #jitterScratch = new Float32Array(2);
@@ -614,7 +616,9 @@ export class Renderer {
     try {
       encoder = device.createCommandEncoder();
       const passEncoder = timer.begin(encoder);
-      ctx.encoder = passEncoder;
+      const coalescer = this.#coalescer;
+      ctx.encoder = coalescer.begin(passEncoder, ctx.colorView, ctx.depthView);
+      ctx.sharedColorPass = undefined;
       encoder.beginRenderPass(targets.clear).end();
       if (ring) {
         ctx.ring = ring;
@@ -626,6 +630,7 @@ export class Renderer {
           try {
             p.prepareShadows(ctx);
           } catch (e) {
+            coalescer.abandon();
             timer.abort();
             this.#dropPass(p, e, 'prepareShadows');
             return;
@@ -649,6 +654,10 @@ export class Renderer {
             ctx.targets.views.motion = undefined;
             hidUnpopulatedMotion = true;
           }
+          const coalesceHere = p.order >= PASS_ORDER.water && p.order < PASS_ORDER.resolve;
+          if (!coalesceHere) coalescer.flush();
+          coalescer.setEligible(coalesceHere);
+          ctx.sharedColorPass = coalesceHere ? coalescer.currentSharedPass() : undefined;
           let canvasTexture: GPUTexture | undefined;
           let canvasView: GPUTextureView | undefined;
           if (i === postIdx) {
@@ -665,6 +674,7 @@ export class Renderer {
           } catch (e) {
             // The encoder may be locked inside the pass's render pass, and the pass's
             // resources are referenced: abandon this frame unsubmitted, drop the pass.
+            coalescer.abandon();
             timer.abort();
             this.#dropPass(p, e, 'encode');
             return;
@@ -673,6 +683,7 @@ export class Renderer {
             ctx.resolvedHistory = true;
           }
           if (i === postIdx && canvasTexture && canvasView) {
+            coalescer.flush();
             if (!ctx.postToneMapHooksRan) {
               for (let k = 0; k < this.#hooks.length; k++) {
                 (this.#hooks[k] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
@@ -685,6 +696,9 @@ export class Renderer {
             postEncoded = true;
           }
         }
+        coalescer.flush();
+        coalescer.setEligible(false);
+        ctx.sharedColorPass = undefined;
         if (!postEncoded) {
           timer.beginSegment(passes.length);
         }
@@ -705,6 +719,8 @@ export class Renderer {
       timer.endSegment();
       timer.resolve(encoder);
     } finally {
+      this.#coalescer.abandon();
+      ctx.sharedColorPass = undefined;
       ctx.outputView = undefined;
       ctx.outputTexture = undefined;
       ctx.postToneMapHooks = undefined;

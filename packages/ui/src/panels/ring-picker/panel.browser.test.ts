@@ -173,4 +173,65 @@ describe('ring-picker', () => {
     expect(btn?.getAttribute('aria-expanded')).toBe('false');
     expect(box?.hidden).toBe(true);
   });
+
+  it('hides Keep view when switchPreset is omitted and falls back to navigate (#179)', () => {
+    const { panel, api } = mountFake();
+    const el = panel('ring-picker');
+    const keepView = el.querySelector<HTMLInputElement>('input[data-role="keep-view"]');
+    const row = el.querySelector<HTMLElement>('[data-role="keep-view-row"]');
+    expect(keepView).not.toBeNull();
+    expect(row?.hidden).toBe(true);
+
+    const select = el.querySelector('select') as HTMLSelectElement;
+    select.value = 'class-c';
+    select.dispatchEvent(new Event('change'));
+    expect(api.callsOf('navigate')).toEqual([['/r/brightwater?class=class-c&flags=hud']]);
+  });
+
+  it('defaults Keep view to checked when switchPreset is given and switches dropdown presets in place (#179)', () => {
+    const switched: { ringClass: string; preserveView: boolean }[] = [];
+    const { panel, api } = mountFake({
+      switchPreset(ringClass, opts) {
+        switched.push({ ringClass, preserveView: opts.preserveView });
+      },
+    });
+    const el = panel('ring-picker');
+    const row = el.querySelector<HTMLElement>('[data-role="keep-view-row"]');
+    const keepView = el.querySelector<HTMLInputElement>('input[data-role="keep-view"]');
+    expect(row?.hidden).toBe(false);
+    expect(keepView?.checked).toBe(true);
+    const label = el.querySelector<HTMLLabelElement>(`label[for="${keepView?.id}"]`);
+    expect(label?.textContent?.trim()).toBe('Keep view');
+
+    const select = el.querySelector('select') as HTMLSelectElement;
+    select.value = 'class-c';
+    select.dispatchEvent(new Event('change'));
+    expect(switched).toEqual([{ ringClass: 'class-c', preserveView: true }]);
+    expect(api.callsOf('navigate')).toEqual([]);
+
+    // Unchecking Keep view performs a full page navigation on select change; rechecking restores live swap.
+    keepView?.click();
+    expect(keepView?.checked).toBe(false);
+    select.value = 'class-a';
+    select.dispatchEvent(new Event('change'));
+    expect(switched).toHaveLength(1);
+    expect(api.callsOf('navigate')).toEqual([['/r/brightwater?class=class-a&flags=hud']]);
+
+    keepView?.click();
+    expect(keepView?.checked).toBe(true);
+    select.value = 'class-c';
+    select.dispatchEvent(new Event('change'));
+    expect(switched).toEqual([
+      { ringClass: 'class-c', preserveView: true },
+      { ringClass: 'class-c', preserveView: true },
+    ]);
+
+    // New world always navigates to a fresh ring rather than calling switchPreset.
+    const newWorldBtn = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent === 'New world',
+    );
+    newWorldBtn?.click();
+    expect(api.callsOf('navigate')).toHaveLength(2);
+    expect(switched).toHaveLength(2);
+  });
 });
