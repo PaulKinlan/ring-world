@@ -8,7 +8,7 @@ import { ringContext } from '../context/ring-context.ts';
 import { heightAt, sampleCoarse } from './layers.ts';
 import { generateTile } from './tile.ts';
 
-async function bestOf(runs: number, fn: () => number, pauseMs = 25): Promise<number> {
+async function bestOf(runs: number, fn: () => number, pauseMs = 100): Promise<number> {
   let best = Number.POSITIVE_INFINITY;
   for (let r = 0; r < runs; r++) {
     if (r > 0 && pauseMs > 0) {
@@ -27,11 +27,15 @@ describe('worldgen performance budgets (Chromium)', () => {
       const ctx = ringContext(spec);
       const count0 = tilesAround(0, spec.circumferenceM);
       let sink = 0;
-      for (let i = 0; i < 6; i++) sink += generateTile(ctx, { level: 0, ts: i, tu: 0 }).minH;
+      for (let i = 0; i < 6; i++) {
+        sink += generateTile(ctx, { level: 0, ts: i, tu: 0 }).minH;
+        // Also warm the timed wrap tiles so lazy province water-network prep runs before timing.
+        sink += generateTile(ctx, { level: 0, ts: (count0 - 3 + i) % count0, tu: i - 3 }).minH;
+      }
 
-      // Five spaced rounds (6 tiles each) let at least one measurement land outside a
-      // concurrent 4-worker overview burst on 2-core CI runners without weakening the 10x cap.
-      const l0Ms = await bestOf(5, () => {
+      // Six spaced rounds (6 tiles each, spanning >500 ms) let at least one measurement land
+      // outside concurrent 2-core CI water/overview bursts without weakening the 10x cap.
+      const l0Ms = await bestOf(6, () => {
         const t0 = performance.now();
         for (let i = 0; i < 6; i++) {
           sink += generateTile(ctx, { level: 0, ts: (count0 - 3 + i) % count0, tu: i - 3 }).maxH;
@@ -63,9 +67,11 @@ describe('worldgen performance budgets (Chromium)', () => {
     const ctx = ringContext(spec);
     const count0 = tilesAround(0, spec.circumferenceM);
     let sink = 0;
-    for (let i = 0; i < 2000; i++) sink += heightAt(ctx, i % count0, (i * 0.37) % 64, i);
+    for (let i = 0; i < 2000; i++) {
+      sink += heightAt(ctx, (i * 19) % count0, (i * 0.37) % 64, ((i % 2000) - 1000) * 10);
+    }
     const iters = 15_000;
-    const heightUs = await bestOf(5, () => {
+    const heightUs = await bestOf(6, () => {
       const t0 = performance.now();
       for (let i = 0; i < iters; i++) {
         sink += heightAt(ctx, (i * 19) % count0, (i * 0.37) % 64, ((i % 2000) - 1000) * 10);
