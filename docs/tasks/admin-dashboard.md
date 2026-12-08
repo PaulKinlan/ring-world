@@ -12,6 +12,8 @@ owns:
   - apps/collector/src/env.ts         # new optional bindings and vars
   - apps/collector/wrangler.jsonc     # Access vars and the preview database binding
   - docs/ops/admin.md
+  - AGENTS.md                         # the "Reading production telemetry" section only
+  - apps/collector/AGENTS.md          # one line each in Tasks and Run it locally
   - docs/decisions/2026-12-08-admin-behind-cloudflare-access.md
   - tools/logs/**
 depends_on: [collector, logs-cli, deploy-pipeline]

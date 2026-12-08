@@ -174,6 +174,18 @@ them appear on GitHub as Paul. So everything they need from each other is on Git
 - **When your task unblocks others,** nothing more is needed: the planning agent
   comments on the coordination issue when it merges.
 
+## Reading production telemetry
+
+Errors, browser reports and crashes, events, perf and sessions from the deployed game
+are in the admin API, behind Cloudflare Access: `https://arcward.app/admin/api` (JSON)
+and `https://arcward.app/admin` (the same, for people). Ask Paul for a service token
+for your tool, put it in your environment as `ARCWARD_ACCESS_CLIENT_ID` and
+`ARCWARD_ACCESS_CLIENT_SECRET`, and never commit or print it. Then
+`pnpm -s logs errors --remote --since 1h --json` (add `--preview` for preview data), or
+call the API with the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers.
+`GET /admin/api` lists the endpoints; `docs/ops/admin.md` has the details. Local runs
+still use `pnpm logs` without `--remote`.
+
 ## Everything is written down
 
 Paul's rule (decision `2026-12-08-everything-is-logged`): design, questions and

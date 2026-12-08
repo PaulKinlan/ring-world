@@ -3,7 +3,7 @@
 The Cloudflare Worker: serves the game with isolation and reporting headers, stores telemetry in D1 and Analytics Engine.
 
 - **Layer:** 7. May depend only on packages of a lower layer: `@arcward/core`.
-- **Tasks:** `collector`, `deploy-pipeline`, `sourcemaps` (see `docs/tasks/`, and the matching GitHub issue).
+- **Tasks:** `collector`, `deploy-pipeline`, `sourcemaps`, `admin-dashboard` (`/admin`, docs/ops/admin.md) (see `docs/tasks/`, and the matching GitHub issue).
 - **Plan:** `docs/plan/2026-12-08-implementation-plan.md`.
 
 ## Contract
@@ -29,7 +29,7 @@ pnpm --filter @arcward/collector dev:fixture   # https://localhost:8787, serves 
 This migrates the local D1 database (`.wrangler/state/v3/d1/`) and runs the Worker over
 HTTPS (Chrome delivers `Reporting-Endpoints` reports only over HTTPS). This fixture is
 the one local exception: the game's dev server stays on plain HTTP and endpoint reports
-are tested on previews (decision `2026-12-08-local-dev-over-http`). Open `/_/dev/recent` to see what was stored. Stored
+are tested on previews (decision `2026-12-08-local-dev-over-http`). Open `/_/dev/recent` or `/admin` to see what was stored. Stored
 errors, events and reports are also printed as one JSON line each in the output.
 
 - `src/worker.ts` is the Worker entry (`wrangler.jsonc` `main`); `src/index.ts` is the
