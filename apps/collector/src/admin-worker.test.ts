@@ -1,6 +1,9 @@
 // The admin dashboard and API in the real Worker (task admin-dashboard): open in dev,
 // absent in production without a valid Access token.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Env } from './env.ts';
+import { handleAdminApi } from './routes/admin-api.ts';
+import { adminPage } from './routes/admin-page.ts';
 import { batch, crash, deprecation } from './test/samples.ts';
 import { startTestWorker, type TestWorker } from './test/worker.ts';
 
@@ -198,5 +201,255 @@ describe('prod without Access', () => {
     const res = await prod.fetch('/administrator');
     await res.arrayBuffer();
     expect(res.status).toBe(200);
+  });
+});
+
+function fakeDb(tag: 'prod' | 'preview'): D1Database {
+  const mkStmt = (sql: string) => ({
+    bind: () => ({
+      all: async <T = Record<string, unknown>>() => {
+        if (sql.includes('GROUP BY thread, name')) {
+          return {
+            results: [
+              {
+                thread: tag,
+                name: 'frame',
+                windows: 1,
+                samples: 10,
+                p50: 4.2,
+                p95: 7.5,
+                p99: 9,
+                max: 11,
+                overBudget: 0,
+              },
+            ] as T[],
+            success: true,
+            meta: {},
+          };
+        }
+        return {
+          results: [
+            { id: `${tag}-1`, thread: tag, name: 'gpu.sky', t: 1000, p95: 0.4, value: 3 },
+          ] as T[],
+          success: true,
+          meta: {},
+        };
+      },
+      first: async <T = Record<string, unknown>>() => ({ n: 1 }) as T,
+    }),
+  });
+  return {
+    prepare: (sql: string) => mkStmt(sql),
+  } as unknown as D1Database;
+}
+
+describe('Analytics Engine SQL routing (#183)', () => {
+  it('routes db=prod /frames, /perf, /counts to Analytics Engine when configured', async () => {
+    const queries: string[] = [];
+    const fetchMock: typeof fetch = async (_url, init) => {
+      const sql = String(init?.body ?? '');
+      queries.push(sql);
+      if (sql.includes('GROUP BY thread, name')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                thread: 'render',
+                name: 'frame',
+                windows: '12',
+                samples: '3600',
+                p50: 4.1,
+                p95: '11.2',
+                p99: 14,
+                max: 18.5,
+                overBudget: '1',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (sql.includes("blob1 = 'count'")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                thread: 'gen0',
+                name: 'tiles',
+                build: 'b1',
+                gpu: 'apple',
+                ring: 'great',
+                t: '1700000010000',
+                value: 42,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              thread: 'render',
+              name: 'gpu.clouds',
+              build: 'b1',
+              gpu: 'apple',
+              ring: 'great',
+              t: 1_700_000_020_000,
+              count: 300,
+              p50: 0.36,
+              p95: 0.58,
+              p99: 0.8,
+              max: 1.1,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const env: Env = {
+      ASSETS: {} as Fetcher,
+      OBS_DB: fakeDb('prod'),
+      OBS_DB_PREVIEW: fakeDb('preview'),
+      ISOLATION_MODE: 'enforce',
+      ENV: 'prod',
+      CF_ACCOUNT_ID: 'acct-1',
+      AE_API_TOKEN: 'tok-1',
+      AE_DATASET: 'arcward_obs',
+    };
+
+    const framesRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/frames?since=1h&budget=16.6'),
+      env,
+      1_700_003_600_000,
+      fetchMock,
+    );
+    expect(framesRes.status).toBe(200);
+    const framesBody = (await framesRes.json()) as Record<string, unknown>;
+    expect(framesBody).toMatchObject({
+      db: 'prod',
+      source: 'analytics-engine',
+      budget: 16.6,
+      rows: [
+        { thread: 'render', name: 'frame', windows: 12, samples: 3600, p95: 11.2, overBudget: 1 },
+      ],
+    });
+
+    const perfRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/perf?limit=1&name=gpu.*'),
+      env,
+      1_700_003_600_000,
+      fetchMock,
+    );
+    const perfBody = (await perfRes.json()) as Record<string, unknown>;
+    expect(perfBody).toMatchObject({
+      db: 'prod',
+      source: 'analytics-engine',
+      next: { before: '1700000020000' },
+      rows: [{ name: 'gpu.clouds', gpu: 'apple', p95: 0.58 }],
+    });
+
+    const countsRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/counts?thread=gen0'),
+      env,
+      1_700_003_600_000,
+      fetchMock,
+    );
+    expect(await countsRes.json()).toMatchObject({
+      db: 'prod',
+      source: 'analytics-engine',
+      rows: [{ thread: 'gen0', name: 'tiles', value: 42 }],
+    });
+
+    const summaryRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/summary'),
+      env,
+      1_700_003_600_000,
+      fetchMock,
+    );
+    expect(await summaryRes.json()).toMatchObject({ analyticsEngine: true });
+    expect(queries).toHaveLength(3);
+  });
+
+  it('keeps db=preview, session queries, missing secrets, and failed AE calls on D1', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      let fetchCalls = 0;
+      const failFetch: typeof fetch = async () => {
+        fetchCalls++;
+        return new Response('ae unavailable', { status: 502 });
+      };
+
+      const envWithSecrets: Env = {
+        ASSETS: {} as Fetcher,
+        OBS_DB: fakeDb('prod'),
+        OBS_DB_PREVIEW: fakeDb('preview'),
+        ISOLATION_MODE: 'enforce',
+        ENV: 'prod',
+        CF_ACCOUNT_ID: 'acct-1',
+        AE_API_TOKEN: 'tok-1',
+      };
+
+      const previewRes = await handleAdminApi(
+        new Request('https://arcward.app/admin/api/frames?db=preview'),
+        envWithSecrets,
+        1_700_003_600_000,
+        failFetch,
+      );
+      expect(await previewRes.json()).toMatchObject({
+        db: 'preview',
+        source: 'd1',
+        rows: [{ thread: 'preview' }],
+      });
+      expect(fetchCalls).toBe(0);
+
+      const sessionRes = await handleAdminApi(
+        new Request('https://arcward.app/admin/api/perf?session=sess-a'),
+        envWithSecrets,
+        1_700_003_600_000,
+        failFetch,
+      );
+      expect(await sessionRes.json()).toMatchObject({
+        db: 'prod',
+        source: 'd1',
+        rows: [{ thread: 'prod' }],
+      });
+      expect(fetchCalls).toBe(0);
+
+      const noCredsEnv: Env = { ...envWithSecrets, AE_API_TOKEN: undefined };
+      const noCredsRes = await handleAdminApi(
+        new Request('https://arcward.app/admin/api/counts'),
+        noCredsEnv,
+        1_700_003_600_000,
+        failFetch,
+      );
+      expect(await noCredsRes.json()).toMatchObject({ db: 'prod', source: 'd1' });
+      expect(fetchCalls).toBe(0);
+
+      const fallbackRes = await handleAdminApi(
+        new Request('https://arcward.app/admin/api/frames'),
+        envWithSecrets,
+        1_700_003_600_000,
+        failFetch,
+      );
+      expect(fallbackRes.status).toBe(200);
+      expect(await fallbackRes.json()).toMatchObject({
+        db: 'prod',
+        source: 'd1',
+        rows: [{ thread: 'prod' }],
+      });
+      expect(fetchCalls).toBe(1);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('includes updated Analytics Engine source notes in adminPage HTML', () => {
+    const html = adminPage('local dev', 'dev');
+    expect(html).toContain('s.analyticsEngine');
+    expect(html).toContain("frames.source === 'analytics-engine'");
   });
 });

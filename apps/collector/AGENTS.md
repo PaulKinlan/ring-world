@@ -3,7 +3,7 @@
 The Cloudflare Worker: serves the game with isolation and reporting headers, stores telemetry in D1 and Analytics Engine.
 
 - **Layer:** 7. May depend only on packages of a lower layer: `@arcward/core`.
-- **Tasks:** `collector`, `deploy-pipeline`, `sourcemaps`, `admin-dashboard` (`/admin`, docs/ops/admin.md) (see `docs/tasks/`, and the matching GitHub issue).
+- **Tasks:** `collector`, `deploy-pipeline`, `sourcemaps`, `admin-dashboard`, `collector-analytics-engine` (`/admin`, `docs/ops/admin.md`) (see `docs/tasks/`, and the matching GitHub issue).
 - **Plan:** `docs/plan/2026-12-08-implementation-plan.md`.
 
 ## Contract
