@@ -255,3 +255,38 @@ describe('octave seed cache (#365)', () => {
     }
   });
 });
+
+describe('input guards (#734)', () => {
+  it('rejects invalid octave ranges, non-positive/non-finite gain, negative periods, and short out buffers', async () => {
+    const { wrap } = await import('./lattice.ts');
+
+    // fbm2 & ridged2 reject invalid octave counts, negative/inverted/NaN bounds, and invalid gain.
+    for (const fn of [fbm2, ridged2] as const) {
+      expect(() => fn(SEED, 1, 2, { ...O, octaves: 0 })).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, { ...O, octaves: Number.POSITIVE_INFINITY }, 0, 4)).toThrow(
+        RangeError,
+      );
+      expect(() => fn(SEED, 1, 2, { ...O, octaves: 33 }, 0, 4)).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, O, -1, 4)).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, O, 5, 3)).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, O, 0, Number.NaN)).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, O, 0, 1.5)).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, { ...O, gain: 0 })).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, { ...O, gain: -1 })).toThrow(RangeError);
+      expect(() => fn(SEED, 1, 2, { ...O, gain: Number.NaN })).toThrow(RangeError);
+    }
+
+    // Empty valid range [k, k) returns 0 cleanly without NaN.
+    expect(fbm2(SEED, 1.5, 2.5, O, 3, 3)).toBe(0);
+    expect(ridged2(SEED, 1.5, 2.5, O, 3, 3)).toBe(0);
+
+    // Negative / non-finite wrap periods throw RangeError.
+    expect(() => wrap(1.5, -4)).toThrow(RangeError);
+    expect(() => wrap(1.5, Number.NaN)).toThrow(RangeError);
+    expect(() => wrap(1.5, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+
+    // Short output buffers throw RangeError.
+    expect(() => gradient2d(SEED, 1, 2, P, new Float64Array(2))).toThrow(RangeError);
+    expect(() => warp2(SEED, 1, 2, O, 1, new Float64Array(2))).toThrow(RangeError);
+  });
+});

@@ -155,4 +155,23 @@ describe('detmath lazy WebAssembly runtime (#342)', () => {
       expect(counts.module).toBe(0);
     });
   });
+
+  it('ignores malformed or non-Module entries passed to seedDetmathWasmModules (#734)', async () => {
+    await withInstrumentedEnv(async (_counts, loadFresh) => {
+      const mod = await loadFresh();
+      mod.seedDetmathWasmModules(
+        null as unknown as Partial<import('./index.ts').DetmathWasmModules>,
+      );
+      mod.seedDetmathWasmModules({
+        elem: {} as unknown as WebAssembly.Module,
+        pow: 'bad' as unknown as WebAssembly.Module,
+        rempio2: 42 as unknown as WebAssembly.Module,
+        trig: null as unknown as WebAssembly.Module,
+      });
+      // Malformed entries must not poison the lazy compilation fallback.
+      expect(mod.dexp(0)).toBe(1);
+      expect(mod.dpow(2, 8)).toBe(256);
+      expect(mod.dsin(0)).toBe(0);
+    });
+  });
 });
