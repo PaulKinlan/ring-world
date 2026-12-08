@@ -8,6 +8,40 @@ const SEARCH_RADIUS_M = 320;
 const POST_HEIGHT_M = 14;
 const REFRESH_MOVE_M = 8;
 const DEFAULT_FOV_RAD = 2 * Math.atan(Math.tan((80 * Math.PI) / 360) * (9 / 16));
+const LABEL_MARGIN_X = 8;
+const LABEL_MIN_Y = 17; // 8 px viewport margin + half of the 18 px callout box height.
+const BADGE_HEIGHT = 22;
+const BADGE_MARGIN_BOTTOM = 12;
+
+/** Stacking order kept strictly below `.aw-ui` (`z-index: 10`) so HUD panels stay on top. */
+export const OVERLAY_Z_INDEX = 5;
+
+/** Clamps a callout label's top-left `x` and vertical-center `y` inside the overlay canvas. */
+export function clampFeatureLabelPos(
+  anchorX: number,
+  anchorY: number,
+  boxW: number,
+  cssW: number,
+  cssH: number,
+): readonly [number, number] {
+  const maxX = Math.max(LABEL_MARGIN_X, Math.floor(cssW - boxW - LABEL_MARGIN_X));
+  const maxY = Math.max(LABEL_MIN_Y, Math.floor(cssH - LABEL_MIN_Y));
+  const lx = Math.min(Math.max(Math.round(anchorX - boxW * 0.5), LABEL_MARGIN_X), maxX);
+  const ly = Math.min(Math.max(Math.round(anchorY - 14), LABEL_MIN_Y), maxY);
+  return [lx, ly];
+}
+
+/** Places the compact density summary badge centered along the bottom edge, clear of corner panels and the top-center strip. */
+export function computeBadgeRect(
+  badgeW: number,
+  cssW: number,
+  cssH: number,
+): readonly [number, number, number, number] {
+  const maxX = Math.max(LABEL_MARGIN_X, Math.floor(cssW - badgeW - LABEL_MARGIN_X));
+  const bx = Math.min(Math.max(Math.round((cssW - badgeW) * 0.5), LABEL_MARGIN_X), maxX);
+  const by = Math.max(LABEL_MARGIN_X, Math.floor(cssH - BADGE_HEIGHT - BADGE_MARGIN_BOTTOM));
+  return [bx, by, badgeW, BADGE_HEIGHT];
+}
 
 const KIND_COLORS: Readonly<Record<string, string>> = {
   peak: '#f59e0b',
@@ -37,8 +71,7 @@ const flag: FeatureFlag = {
     let unsubSim: (() => void) | undefined;
 
     const overlay = document.createElement('canvas');
-    overlay.style.cssText =
-      'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:12;';
+    overlay.style.cssText = `position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:${OVERLAY_Z_INDEX};`;
     overlay.dataset.flag = 'worldgen-notable-features';
 
     const parent = hostCanvas?.parentElement ?? document.body;
@@ -196,9 +229,8 @@ const flag: FeatureFlag = {
         const anchor = pTop ?? pBot;
         if (!anchor) continue;
         const label = `${feat.kind} ${feat.score.toFixed(2)} (${Math.round(horizDist)}m)`;
-        const tw = ctx2d.measureText(label).width + 10;
-        const lx = Math.round(anchor[0] - tw * 0.5);
-        const ly = Math.round(anchor[1] - 14);
+        const tw = Math.ceil(ctx2d.measureText(label).width) + 10;
+        const [lx, ly] = clampFeatureLabelPos(anchor[0], anchor[1], tw, cssW, cssH);
         ctx2d.fillStyle = 'rgba(7, 9, 13, 0.82)';
         ctx2d.fillRect(lx, ly - 9, tw, 18);
         ctx2d.strokeStyle = color;
@@ -208,13 +240,14 @@ const flag: FeatureFlag = {
         ctx2d.fillText(label, lx + 5, ly);
       }
 
-      // Compact debug readout confirming active flag and 250 m density near player.
+      // Compact debug readout centered near the bottom edge so corner HUD panels stay unobstructed.
       const badge = `notable-features: ${within250} <= 250m (${cachedFeatures.length} <= ${SEARCH_RADIUS_M}m)`;
-      const bw = ctx2d.measureText(badge).width + 14;
+      const bw = Math.ceil(ctx2d.measureText(badge).width) + 14;
+      const [bx, by, rectW, rectH] = computeBadgeRect(bw, cssW, cssH);
       ctx2d.fillStyle = 'rgba(7, 9, 13, 0.78)';
-      ctx2d.fillRect(12, 12, bw, 22);
+      ctx2d.fillRect(bx, by, rectW, rectH);
       ctx2d.fillStyle = '#38bdf8';
-      ctx2d.fillText(badge, 19, 23);
+      ctx2d.fillText(badge, bx + 7, by + rectH * 0.5);
     };
 
     rafId = requestAnimationFrame(draw);
