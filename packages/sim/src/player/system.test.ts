@@ -3,10 +3,11 @@ import {
   deltaPosS,
   INPUT_BUTTONS,
   type InputState,
+  normalisePos,
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { groundFor, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { startPath } from '../core/path.ts';
@@ -332,5 +333,36 @@ describe('player system', () => {
     const settledHA = groundA.heightAt(w.view.pos.ts0, w.view.pos.s, w.view.pos.u);
     expect(getPlayerState(w)?.grounded).toBe(true);
     expect(Math.abs(w.view.pos.h - (settledHA + EYE_HEIGHT_M))).toBeLessThan(0.1);
+  });
+
+  it('walks smoothly across amber-reach convex bank lip without rising or stalling (issue #399)', () => {
+    const spec = ringSpecFromName('amber-reach', presets.small).spec;
+    const ground = groundFor(ringContext(spec));
+    const C = spec.circumferenceM;
+    const startP = normalisePos({ ts0: 0, s: 10476000 + 33.5, u: 7875, h: 0 }, C);
+    const startGroundH = ground.heightAt(startP.ts0, startP.s, startP.u);
+
+    const w = createWorld();
+    setRing(w, spec, { ...startP, h: startGroundH + EYE_HEIGHT_M }, [Math.PI, 0]);
+    const systems = [playerSystem];
+    const consumed = { x: 0, y: 0 };
+
+    let prev = { ...w.view.pos };
+    let minPerSec = Infinity;
+    let maxRiseOverStartM = 0;
+    const startEyeH = w.view.pos.h;
+
+    for (let sec = 0; sec < 7; sec++) {
+      for (let t = 0; t < 60; t++) {
+        stepWorld(w, systems, input({ moveY: 1 }), consumed);
+        maxRiseOverStartM = Math.max(maxRiseOverStartM, w.view.pos.h - startEyeH);
+      }
+      const cur = w.view.pos;
+      minPerSec = Math.min(minPerSec, Math.hypot(deltaPosS(prev, cur, C), cur.u - prev.u));
+      prev = { ...cur };
+    }
+
+    expect(maxRiseOverStartM).toBeLessThan(0.01);
+    expect(minPerSec).toBeGreaterThan(0.95);
   });
 });
