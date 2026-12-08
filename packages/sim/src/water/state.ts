@@ -1,0 +1,112 @@
+// The water a player is in (35-water.md, task `sim-water`): the per-world `WaterState`
+// the water system writes each tick, and the `Water` source it samples.
+//
+// Behind `?flags=sim-water` until it is switched on by default.
+import type { RingSpec, Water, WaterKind } from '@arcward/core';
+import { createWater, type RingContext, ringContext } from '@arcward/worldgen';
+import type { World } from '../core/types.ts';
+
+/** The flag that switches water on in the sim (`?flags=sim-water`). */
+export const SIM_WATER_FLAG = 'sim-water';
+
+/** How the controller moves the player this tick, from the water depth over the bed. */
+export type WaterMode = 'dry' | 'walk' | 'wade' | 'swim';
+
+/** The water at the player, written by `water/system.ts` and the controller's water hook. */
+export interface WaterState {
+  /** Surface water at the player's column; `'none'` for dry ground and groundwater. */
+  kind: WaterKind;
+  /** Water surface, metres above the datum (NaN when `kind` is `'none'`). */
+  surfaceM: number;
+  /** Depth of water over the bed at the player's column, metres. */
+  depthM: number;
+  /** Depth of the surface above the player's feet, metres (0 when the feet are above it). */
+  feetDepthM: number;
+  /** Flow velocity along s and u, m/s. */
+  flowS: number;
+  flowU: number;
+  /** How the controller moved the player on the last tick. */
+  mode: WaterMode;
+}
+
+export function dryWaterState(out?: WaterState): WaterState {
+  const s = out ?? ({} as WaterState);
+  s.kind = 'none';
+  s.surfaceM = Number.NaN;
+  s.depthM = 0;
+  s.feetDepthM = 0;
+  s.flowS = 0;
+  s.flowU = 0;
+  s.mode = 'dry';
+  return s;
+}
+
+/** Kinds the player can stand, wade or swim in. Groundwater is below the ground: dry here. */
+export function isSurfaceWater(kind: WaterKind): boolean {
+  return kind === 'river' || kind === 'stream' || kind === 'lake' || kind === 'sea';
+}
+
+interface WaterRuntime {
+  state: WaterState;
+  /** Attached `Water` (tests, or a host-provided service). Null uses the ring's generated water. */
+  custom: Water | null;
+}
+
+const runtimes = new WeakMap<World, WaterRuntime>();
+const contextCache = new WeakMap<RingSpec, RingContext>();
+const waterCache = new WeakMap<RingSpec, Water>();
+
+/**
+ * One `RingContext` per ring spec for the whole sim worker, so ground, water and survey share
+ * the province water networks they build (25-95 ms each) instead of building them twice.
+ */
+export function sharedRingContext(spec: RingSpec): RingContext {
+  let ctx = contextCache.get(spec);
+  if (!ctx) {
+    ctx = ringContext(spec);
+    contextCache.set(spec, ctx);
+  }
+  return ctx;
+}
+
+/** True when `ring` carries the full RingSpec metadata `@arcward/worldgen` needs. */
+function isFullRingSpec(ring: RingSpec): boolean {
+  return typeof ring.seed === 'bigint' && typeof ring.ringClass === 'string';
+}
+
+/** The ring's generated water (`createWater`), or null for partial test fixtures. */
+export function defaultWaterForRing(ring: RingSpec): Water | null {
+  if (!isFullRingSpec(ring)) return null;
+  let w = waterCache.get(ring);
+  if (!w) {
+    w = createWater(sharedRingContext(ring));
+    waterCache.set(ring, w);
+  }
+  return w;
+}
+
+function runtime(world: World): WaterRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    rt = { state: dryWaterState(), custom: null };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+/** Attaches a `Water` to `world` (a fake in tests); null goes back to the ring's own water. */
+export function setWorldWater(world: World, water: Water | null): void {
+  runtime(world).custom = water;
+}
+
+/** The `Water` the sim samples for `world`, or null when there is none. */
+export function activeWater(world: World): Water | null {
+  const rt = runtimes.get(world);
+  if (rt?.custom) return rt.custom;
+  return world.ring ? defaultWaterForRing(world.ring) : null;
+}
+
+/** The live water state for `world`: the water at the player, and how they move in it. */
+export function getWaterState(world: World): WaterState {
+  return runtime(world).state;
+}
