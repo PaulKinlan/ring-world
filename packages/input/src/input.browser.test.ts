@@ -185,16 +185,20 @@ describe('startInput', () => {
     target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
     expect(read().buttons).toBe(INPUT_BUTTONS.pointerLocked | INPUT_BUTTONS.survey);
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    // Real pointer events from the click (and the lock re-centring) may already have added
+    // look; compare against a baseline taken just before, in the same task.
+    let base = read().lookAccumX;
     move(4, 0);
-    expect(read().lookAccumX).toBe(4);
+    expect(read().lookAccumX - base).toBe(4);
     const unlocked = new Promise((r) =>
       document.addEventListener('pointerlockchange', r, { once: true }),
     );
     key('keydown', 'Escape');
     await unlocked;
     expect(read().buttons & INPUT_BUTTONS.pointerLocked).toBe(0);
+    base = read().lookAccumX;
     move(4, 0);
-    expect(read().lookAccumX).toBe(4);
+    expect(read().lookAccumX - base).toBe(0);
   });
 
   it('maps mouse buttons as Mouse<n> codes', () => {
