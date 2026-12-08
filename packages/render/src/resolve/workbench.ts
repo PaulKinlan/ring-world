@@ -174,18 +174,22 @@ class PassTimer {
     const querySet = this.#querySet;
     return new Proxy(encoder, {
       get: (target, prop) => {
-        if (prop === 'beginRenderPass') {
-          return (desc: GPURenderPassDescriptor): GPURenderPassEncoder => {
-            if (this.#slot >= PassTimer.MAX) return target.beginRenderPass(desc);
-            const i = this.#slot++;
-            return target.beginRenderPass({
-              ...desc,
-              timestampWrites: {
-                querySet,
-                beginningOfPassWriteIndex: i * 2,
-                endOfPassWriteIndex: i * 2 + 1,
-              },
-            });
+        if (prop === 'beginRenderPass' || prop === 'beginComputePass') {
+          return (desc?: GPURenderPassDescriptor | GPUComputePassDescriptor) => {
+            const tw =
+              this.#slot < PassTimer.MAX
+                ? {
+                    querySet,
+                    beginningOfPassWriteIndex: this.#slot * 2,
+                    endOfPassWriteIndex: this.#slot++ * 2 + 1,
+                  }
+                : undefined;
+            if (prop === 'beginRenderPass') {
+              const d = desc as GPURenderPassDescriptor;
+              return target.beginRenderPass(tw ? { ...d, timestampWrites: tw } : d);
+            }
+            const d = desc as GPUComputePassDescriptor | undefined;
+            return target.beginComputePass(tw ? { ...d, timestampWrites: tw } : d);
           };
         }
         const v: unknown = Reflect.get(target, prop, target);
