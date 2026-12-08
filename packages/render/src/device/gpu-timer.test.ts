@@ -175,20 +175,39 @@ function nsPair(startNs: bigint, endNs: bigint): [number, number, number, number
   ];
 }
 
+interface DrainBarrier {
+  readonly __drain: number;
+}
+
 describe('GpuTimer', () => {
   let records: ObsRecord[] = [];
   let channel: MessageChannel;
+  let nextDrainId = 0;
+  let drainWaiters: Map<number, () => void>;
 
   async function drain(): Promise<ObsRecord[]> {
+    // flushAll() posts synchronously onto channel.port1; a barrier posted immediately after
+    // uses MessagePort FIFO ordering so every flushed batch arrives without fixed sleeps (#388).
     flushAll();
-    await new Promise((r) => setTimeout(r, 10));
+    const id = ++nextDrainId;
+    await new Promise<void>((resolve) => {
+      drainWaiters.set(id, resolve);
+      channel.port1.postMessage({ __drain: id } satisfies DrainBarrier);
+    });
     return records;
   }
 
   beforeEach(() => {
     records = [];
+    drainWaiters = new Map();
     channel = new MessageChannel();
-    channel.port2.onmessage = (ev: MessageEvent<ObsPortMessage>) => {
+    channel.port2.onmessage = (ev: MessageEvent<ObsPortMessage | DrainBarrier>) => {
+      if ('__drain' in ev.data) {
+        const resolve = drainWaiters.get(ev.data.__drain);
+        drainWaiters.delete(ev.data.__drain);
+        resolve?.();
+        return;
+      }
       records.push(...ev.data.records);
     };
     initObs({ thread: 'render', port: channel.port1, dev: false });
@@ -196,6 +215,7 @@ describe('GpuTimer', () => {
 
   afterEach(() => {
     stopObs();
+    drainWaiters.clear();
     channel.port1.close();
     channel.port2.close();
   });
@@ -387,6 +407,67 @@ describe('GpuTimer', () => {
     expect(records.find((r) => r.k === 'count' && r.n === 'gpu.timer.skipped')).toMatchObject({
       v: 1,
     });
+    timer.destroy();
+  });
+
+  it('invokes onFrameTotal with the exact summed segment ms without emitting gpu.frame (#389)', async () => {
+    const gpu = createFakeGpu();
+    const totals: number[] = [];
+    const timer = new GpuTimer(gpu.device, true, (ms) => totals.push(ms));
+    timer.setSegments(['prepass', 'terrain', 'post']);
+
+    const runTimed = (words: number[]) => {
+      gpu.setNextWords(words);
+      for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+      const raw = gpu.makeEncoder();
+      const enc = timer.begin(raw);
+      timer.beginSegment(0);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      timer.beginSegment(1);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      enc.beginComputePass().end();
+      timer.endSegment();
+      timer.resolve(raw);
+      timer.afterSubmit();
+    };
+
+    // 0.42 ms + (1.25 ms + 0.33 ms) across a 32-bit nanosecond boundary = 2.00 ms exact.
+    const base = 0xffff_ff00n;
+    runTimed([
+      ...nsPair(base, base + 420_000n),
+      ...nsPair(base + 500_000n, base + 1_750_000n),
+      ...nsPair(base + 1_800_000n, base + 2_130_000n),
+    ]);
+    await Promise.resolve();
+    await drain();
+    expect(totals).toHaveLength(1);
+    expect(totals[0]).toBeCloseTo(2.0, 6);
+    expect(records.find((r) => 'n' in r && r.n === 'gpu.prepass')).toBeDefined();
+    expect(records.find((r) => 'n' in r && r.n === 'gpu.frame')).toBeUndefined();
+    expect(gpu.buffers.every((b) => !b.mapped)).toBe(true);
+
+    // Replacing and clearing via setOnFrameTotal takes effect on subsequent readbacks.
+    const nextTotals: number[] = [];
+    timer.setOnFrameTotal((ms) => nextTotals.push(ms));
+    runTimed([
+      ...nsPair(0n, 750_000n),
+      ...nsPair(1_000_000n, 1_500_000n),
+      ...nsPair(2_000_000n, 2_250_000n),
+    ]);
+    await Promise.resolve();
+    await drain();
+    expect(totals).toHaveLength(1);
+    expect(nextTotals).toEqual([1.5]);
+
+    timer.setOnFrameTotal(null);
+    runTimed([
+      ...nsPair(0n, 100_000n),
+      ...nsPair(100_000n, 200_000n),
+      ...nsPair(200_000n, 300_000n),
+    ]);
+    await Promise.resolve();
+    await drain();
+    expect(nextTotals).toEqual([1.5]);
     timer.destroy();
   });
 });

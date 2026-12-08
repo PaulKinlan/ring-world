@@ -23,3 +23,9 @@ it should merge that first.
 
 Assumptions: Chrome on Android first; landscape is the main orientation; a phone is "a
 device whose primary pointer is coarse". Decision `2026-12-08-mobile-first-slice`.
+
+## Paul's answers (cards, 14:06 UTC)
+
+Chrome on Android is checked first. Controls: left thumb moves, right thumb looks. Both
+recorded in decision `2026-12-08-mobile-first-slice`. `bench-phone-report` is merged
+(PR 385): the link for a real-phone check is https://arcward.app/bench/phone/.

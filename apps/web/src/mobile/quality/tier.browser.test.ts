@@ -1,0 +1,223 @@
+// mobile-quality-tier in a real page: the start rule, the unsupported screen (no WebGPU,
+// no adapter, lost device) and the governor driving `resize` from `render.interval`.
+import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
+import type { Sink } from '@arcward/obs';
+import { setTelemetry } from '@arcward/obs';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { App, AppOptions } from '../../app.ts';
+import { type Skeleton, startSkeleton } from '../../skeleton/wire.ts';
+import { applyTier, configureTier, type TierEnv } from './tier.ts';
+import { UNSUPPORTED_ID } from './unsupported.ts';
+
+const ANDROID_CHROME =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const HREF = 'https://arcward.app/r/tessaly-dawn?s=12';
+
+function env(over: Partial<TierEnv> = {}): TierEnv {
+  return {
+    coarsePointer: true,
+    forced: false,
+    fixedScale: false,
+    hasWebGPU: true,
+    search: '',
+    href: HREF,
+    userAgent: ANDROID_CHROME,
+    doc: document,
+    dpr: () => 3,
+    now: () => performance.now(),
+    later: (fn) => fn(),
+    ...over,
+  };
+}
+
+function bootOpts(): AppOptions {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width:400px;height:200px';
+  document.body.append(canvas);
+  return { canvas, message: document.createElement('div') };
+}
+
+let sk: Skeleton | undefined;
+beforeEach(() => setTelemetry(false));
+afterEach(() => {
+  sk?.stop();
+  sk = undefined;
+  document.body.replaceChildren();
+});
+
+describe('configureTier', () => {
+  it('changes nothing on a fine-pointer device without the flag', () => {
+    const boot = bootOpts();
+    const before = { ...boot };
+    expect(configureTier(boot, env({ coarsePointer: false }))).toBeUndefined();
+    expect(boot).toEqual(before);
+  });
+
+  it('starts a phone at low quality unless the link says ?q=', () => {
+    const a = bootOpts();
+    configureTier(a, env());
+    expect(a.quality).toBe('low');
+    const b = bootOpts();
+    configureTier(b, env({ search: '?q=high' }));
+    expect(b.quality).toBeUndefined();
+    const c = bootOpts();
+    configureTier(c, env({ coarsePointer: false, forced: true }));
+    expect(c.quality).toBeUndefined();
+  });
+
+  it('shows the unsupported screen, naming Chrome on Android and the link, when navigator.gpu is absent', () => {
+    configureTier(bootOpts(), env({ hasWebGPU: false }));
+    const el = document.getElementById(UNSUPPORTED_ID) as HTMLElement;
+    expect(el).not.toBeNull();
+    expect(el.dataset.reason).toBe('no-webgpu');
+    expect(el.textContent).toContain('Chrome 121');
+    expect(el.textContent).toContain('Android');
+    expect((el.querySelector('input') as HTMLInputElement).value).toBe(HREF);
+    const box = el.getBoundingClientRect();
+    expect(box.width).toBe(innerWidth);
+    expect(box.height).toBe(innerHeight);
+  });
+
+  it('shows it when the render worker reports no adapter or a lost device', () => {
+    for (const [reason, kind] of [
+      ['no WebGPU adapter', 'no-adapter'],
+      ['GPU device lost 3 times; last: unknown', 'device-lost'],
+      ['GPU device could not be recreated: OperationError', 'device-lost'],
+    ] as const) {
+      document.body.replaceChildren();
+      const fake = new EventTarget() as Worker;
+      const boot = bootOpts();
+      boot.workers = () => fake;
+      configureTier(boot, env());
+      boot.workers?.('render', 0);
+      fake.dispatchEvent(new MessageEvent('message', { data: { v: 1, type: 'fatal', reason } }));
+      expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe(kind);
+    }
+  });
+
+  it('leaves other renderer failures to the page', () => {
+    const fake = new EventTarget() as Worker;
+    const boot = bootOpts();
+    boot.workers = () => fake;
+    configureTier(boot, env());
+    boot.workers?.('render', 0);
+    fake.dispatchEvent(
+      new MessageEvent('message', { data: { v: 1, type: 'fatal', reason: 'shader failed' } }),
+    );
+    expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
+  });
+
+  it('end to end: a forced page with no WebGPU shows the screen over the boot message', async () => {
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+    sk = startSkeleton({
+      canvas,
+      message,
+      hasWebGPU: false,
+      location: { pathname: '/r/tessaly-dawn', search: '?flags=mobile-quality-tier', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sk.app.started).toBe(false);
+    await Promise.resolve();
+    expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe('no-webgpu');
+  });
+
+  it('end to end: a desktop page without the flag is unchanged', async () => {
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+    sk = startSkeleton({
+      canvas,
+      message,
+      hasWebGPU: false,
+      location: { pathname: '/r/tessaly-dawn', search: '', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sk.app.started).toBe(false);
+    await Promise.resolve();
+    expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
+    expect(sk.app.quality).toBe('high');
+  });
+});
+
+describe('applyTier', () => {
+  function fakeApp(): { app: App; sinks: Sink[]; sent: MainToRender[] } {
+    const sinks: Sink[] = [];
+    const sent: MainToRender[] = [];
+    const app = {
+      quality: 'low',
+      hub: {
+        addSink: (s: Sink) => sinks.push(s),
+        removeSink: (s: Sink) => sinks.splice(sinks.indexOf(s), 1),
+      },
+      render: { send: (m: MainToRender) => sent.push(m) },
+    } as unknown as App;
+    return { app, sinks, sent };
+  }
+  const hist = (t: number, p95: number, count = 150): ObsRecord => ({
+    k: 'hist',
+    n: FRAME_INTERVAL_METRIC,
+    th: 'render',
+    t,
+    count,
+    p50: p95,
+    p95,
+    p99: p95,
+    max: p95,
+  });
+
+  it('steps the canvas scale down from the low-quality cap when frames are slow, one resize each', () => {
+    let now = 0;
+    const boot = bootOpts();
+    const state = configureTier(boot, env({ now: () => now }));
+    const { app, sinks, sent } = fakeApp();
+    const off = applyTier(app, state as NonNullable<typeof state>);
+    expect(sinks).toHaveLength(1);
+    const sink = sinks[0] as Sink;
+    // The first window only starts the clock (boot stalls are not the frame rate).
+    sink.write([hist(0, 250)], {} as never);
+    expect(sent).toHaveLength(0);
+    for (let i = 1; i <= 4; i++) {
+      now = i * 5000;
+      sink.write([hist(now, 33.3)], {} as never);
+    }
+    const resizes = sent.filter((m) => m.type === 'resize');
+    expect(resizes.map((m) => (m as { dpr: number }).dpr)).toEqual([1.4, 1.3, 1.2, 1.1]);
+    expect((resizes[0] as { width: number }).width).toBe(400);
+    expect(boot.dpr).toBe(1.1);
+    // A paused window (few frames) is not counted as a measure.
+    now = 25_000;
+    sink.write([hist(now, 33.3, 3)], {} as never);
+    expect(sent).toHaveLength(4);
+    off?.();
+    expect(sinks).toHaveLength(0);
+  });
+
+  it('follows a devicePixelRatio change with the same quality', () => {
+    let now = 0;
+    let dpr = 3;
+    const boot = bootOpts();
+    const state = configureTier(boot, env({ now: () => now, dpr: () => dpr }));
+    const { app, sinks, sent } = fakeApp();
+    applyTier(app, state as NonNullable<typeof state>);
+    const sink = sinks[0] as Sink;
+    sink.write([hist(0, 16.7)], {} as never);
+    dpr = 1.25;
+    now = 5000;
+    sink.write([hist(now, 16.7)], {} as never);
+    expect(sent.map((m) => (m as { dpr: number }).dpr)).toEqual([1.25]);
+    expect(boot.dpr).toBe(1.25);
+  });
+
+  it('?scale=fixed keeps the resolution still', () => {
+    const state = configureTier(bootOpts(), env({ fixedScale: true }));
+    const { app, sinks } = fakeApp();
+    expect(applyTier(app, state as NonNullable<typeof state>)).toBeUndefined();
+    expect(sinks).toHaveLength(0);
+  });
+});

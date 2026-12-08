@@ -23,6 +23,11 @@ import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong } from '../frame/view.ts';
 
 export const MAX_TILE_LEVEL = TILE_LEVELS - 1;
+/** Minimum CDLOD split multiplier C (> 2 * sqrt(2)) preserving 2:1 balance and morph alignment. */
+export const MIN_LOD_MULTIPLIER = 3.5;
+
+const LOD_CAP_SEARCH_STEPS = 6;
+const DIST_CAP_SEARCH_STEPS = 16;
 
 export interface SelectParams {
   ring: RingSpec;
@@ -39,6 +44,13 @@ export interface SelectParams {
   frustumCull?: boolean;
   /** Optional draw horizon override (m). */
   maxDrawDistM?: number;
+  /**
+   * Optional upper bound on selected tile count (e.g. `TerrainCache.capacity`).
+   * When exceeded, the CDLOD multiplier is smoothly lowered down to `MIN_LOD_MULTIPLIER` (3.5,
+   * preserving 2:1 quadtree balance and morph ranges), and if the view still overflows, the
+   * effective draw distance is shortened until the selection fits.
+   */
+  maxTiles?: number;
   /** Explicit conservative terrain height band for frustum culling (m). */
   heightBoundsM?: readonly [number, number];
   /**
@@ -110,7 +122,7 @@ export function computeLodMultiplier(
   if (quality === 'high') {
     return Math.max(3.85, Math.min(5.2, sseC));
   }
-  return Math.max(3.5, Math.min(4.5, sseC));
+  return Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));
 }
 
 /**
@@ -308,20 +320,28 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const R = ring.radiusM;
   const halfW = ring.widthM * 0.5;
   const frustumCull = params.frustumCull ?? true;
-  const maxDrawDist = params.maxDrawDistM ?? defaultMaxDrawDist(quality, cam.h - refH, C);
+  const baseDrawDist = params.maxDrawDistM ?? defaultMaxDrawDist(quality, cam.h - refH, C);
+  const cap =
+    params.maxTiles !== undefined && Number.isFinite(params.maxTiles)
+      ? Math.max(0, Math.floor(params.maxTiles))
+      : Number.POSITIVE_INFINITY;
+  if (cap === 0) {
+    scratch.count = 0;
+    return 0;
+  }
   const explicitBounds = params.heightBoundsM;
   const tileHeightBounds = params.tileHeightBounds;
 
-  const lodC = computeLodMultiplier(quality, viewportHeight, fovRad);
-  const morphStartRatio = computeMorphStartRatio(lodC);
+  const baseLodC = computeLodMultiplier(quality, viewportHeight, fovRad);
+  let lodC = baseLodC;
+  let morphStartRatio = computeMorphStartRatio(lodC);
+  let maxDrawDist = baseDrawDist;
   const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
   const dz = cam.h - refH;
 
   if (frustumCull) {
     buildFrustumPlanes(yaw, pitch, fovRad, aspect, scratch.planes);
   }
-
-  scratch.count = 0;
 
   const pushTile = (
     level: number,
@@ -457,30 +477,87 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     nAround,
   );
   const camRootTu = Math.floor(cam.u / rootEdge);
-  const span = Math.ceil(maxDrawDist / rootEdge) + 1;
-
   const minRimTu = Math.floor(-halfW / rootEdge);
   const maxRimTu = Math.ceil(halfW / rootEdge) - 1;
-  const tuStart = Math.max(minRimTu, camRootTu - span);
-  const tuEnd = Math.min(maxRimTu, camRootTu + span);
 
-  if (span * 2 + 1 >= nAround) {
-    // Visit every root round the ring once in deterministic order relative to camera.
-    for (let i = 0; i < nAround; i++) {
-      const ts = floorMod(camRootTs + i, nAround);
-      for (let tu = tuStart; tu <= tuEnd; tu++) {
-        visit(MAX_TILE_LEVEL, ts, tu);
+  const traverse = (nextLodC: number, nextDrawDist: number): number => {
+    lodC = nextLodC;
+    morphStartRatio = computeMorphStartRatio(nextLodC);
+    maxDrawDist = nextDrawDist;
+    scratch.count = 0;
+
+    const span = Math.ceil(nextDrawDist / rootEdge) + 1;
+    const tuStart = Math.max(minRimTu, camRootTu - span);
+    const tuEnd = Math.min(maxRimTu, camRootTu + span);
+
+    if (span * 2 + 1 >= nAround) {
+      // Visit every root round the ring once in deterministic order relative to camera.
+      for (let i = 0; i < nAround; i++) {
+        const ts = floorMod(camRootTs + i, nAround);
+        for (let tu = tuStart; tu <= tuEnd; tu++) {
+          visit(MAX_TILE_LEVEL, ts, tu);
+        }
+      }
+    } else {
+      for (let dts = -span; dts <= span; dts++) {
+        const ts = floorMod(camRootTs + dts, nAround);
+        for (let tu = tuStart; tu <= tuEnd; tu++) {
+          visit(MAX_TILE_LEVEL, ts, tu);
+        }
       }
     }
-  } else {
-    for (let dts = -span; dts <= span; dts++) {
-      const ts = floorMod(camRootTs + dts, nAround);
-      for (let tu = tuStart; tu <= tuEnd; tu++) {
-        visit(MAX_TILE_LEVEL, ts, tu);
-      }
-    }
+    return scratch.count;
+  };
+
+  if (traverse(baseLodC, baseDrawDist) <= cap) {
+    return scratch.count;
   }
 
+  // First lower the split multiplier toward MIN_LOD_MULTIPLIER so the full horizon stays visible
+  // while preserving strict 2:1 balance (C > 2 * sqrt(2)) and aligned morph ranges.
+  if (baseLodC > MIN_LOD_MULTIPLIER && traverse(MIN_LOD_MULTIPLIER, baseDrawDist) <= cap) {
+    let lo = MIN_LOD_MULTIPLIER;
+    let hi = baseLodC;
+    let lastLod = MIN_LOD_MULTIPLIER;
+    for (let i = 0; i < LOD_CAP_SEARCH_STEPS; i++) {
+      const mid = 0.5 * (lo + hi);
+      lastLod = mid;
+      if (traverse(mid, baseDrawDist) <= cap) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lastLod !== lo) {
+      traverse(lo, baseDrawDist);
+    }
+    return scratch.count;
+  }
+
+  // If even MIN_LOD_MULTIPLIER exceeds cap (e.g. tight cache capacity or wide unculled view),
+  // shorten the effective draw distance instead of overflowing and pinning every cache layer.
+  // Seed the lower bound at the camera-to-reference distance (clamped to the requested horizon)
+  // so small positive caps still retain the underfoot tile.
+  const floorLod = Math.min(baseLodC, MIN_LOD_MULTIPLIER);
+  let hi = Math.max(0, baseDrawDist);
+  const rimDistU = Math.max(0, Math.abs(cam.u) - halfW);
+  let lo = Math.min(hi, Math.hypot(rimDistU, dz));
+  let lastDist = baseDrawDist;
+  for (let i = 0; i < DIST_CAP_SEARCH_STEPS; i++) {
+    const mid = 0.5 * (lo + hi);
+    lastDist = mid;
+    if (traverse(floorLod, mid) <= cap) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lastDist !== lo) {
+    traverse(floorLod, lo);
+  }
+  if (scratch.count > cap) {
+    scratch.count = cap;
+  }
   return scratch.count;
 }
 

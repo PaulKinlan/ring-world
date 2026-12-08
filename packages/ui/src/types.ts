@@ -87,6 +87,45 @@ export interface UiApi {
   storage?: Pick<Storage, 'getItem' | 'setItem'>;
   /** Whether aim reticle should show (explore pointer-lock). Default: `document.pointerLockElement !== null`. */
   isAiming?(): boolean;
+  /** Whether pointer lock is currently active (dims panels and shows lock hint). Default: `document.pointerLockElement !== null`. */
+  isPointerLocked?(): boolean;
+  /** Programmatically release pointer lock when a panel hotkey opens UI. Default: `document.exitPointerLock()`. */
+  exitPointerLock?(): void;
+  /**
+   * Releases any in-flight game input (held keys, drag/touch look, touch stick, virtual
+   * buttons) before an overlay takes focus, so nothing stays stuck while UI is open.
+   */
+  releaseGameInput?(): void;
+  /** Show the auto-fading pointer-lock cursor hint. Default: true except when `?benchShot=1`. */
+  showLockHint?: boolean;
+  /**
+   * Press or release a game button from the on-screen touch controls (task
+   * `input-touch-and-drag-look`). The touch-controls panel shows only when this is given.
+   */
+  setVirtualAction?(action: UiVirtualAction, down: boolean): void;
+  /** Tells the reticle when aiming starts or stops without pointer lock (drag or touch look). */
+  subscribeAiming?(listener: (aiming: boolean) => void): () => void;
+  /** Where the floating move stick is, so the touch-controls panel can draw it. */
+  subscribeTouchStick?(listener: (stick: UiTouchStick) => void): () => void;
+  /**
+   * Allow the phone layout (task `ui-mobile-layout`): on a coarse pointer with a short side
+   * under 500 CSS px, panels fold behind one Menu button and the thumb zones stay clear.
+   * Default false, which leaves the laptop layout exactly as it is.
+   */
+  mobileLayout?: boolean;
+}
+
+/** Buttons the on-screen touch controls press (the same names as `@arcward/input`'s). */
+export type UiVirtualAction = 'survey' | 'jump' | 'flyToggle' | 'crouch';
+
+/** The floating move stick, in viewport CSS px. */
+export interface UiTouchStick {
+  readonly active: boolean;
+  readonly originX: number;
+  readonly originY: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
 }
 
 export interface UiHandle {

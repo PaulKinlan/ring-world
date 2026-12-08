@@ -8,6 +8,7 @@ import {
   coarseHeightAtUnits,
   crossingPointUnits,
   outflowDischarge,
+  outflowEphemeral,
   provinceNode,
   unitS,
   unitU,
@@ -34,6 +35,8 @@ export interface Crossing {
   readonly heightM: number;
   /** Ring-scale discharge through the crossing, m³/s. */
   readonly dischargeM3s: number;
+  /** Whether the crossing river is dry most of the time (carries < 50% perennial water). */
+  readonly ephemeral: boolean;
 }
 
 /**
@@ -72,6 +75,7 @@ export function crossingBetween(ctx: RingContext, idA: number, idB: number): Cro
     uM: p.y * unitU(ctx),
     heightM,
     dischargeM3s: outflowDischarge(ctx, from),
+    ephemeral: outflowEphemeral(ctx, from),
   };
 }
 

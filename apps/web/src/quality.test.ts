@@ -6,6 +6,7 @@ import {
   parseQualityParam,
   resolveQuality,
   scaledCanvasSize,
+  startQuality,
 } from './quality.ts';
 
 describe('quality and DPR capping', () => {
@@ -128,5 +129,25 @@ describe('quality and DPR capping', () => {
       blockSize: 2530,
     });
     expect(snapped).toEqual({ width: 1172 / 3, height: 2530 / 3, dpr: 2 });
+  });
+});
+
+describe('startQuality (mobile-quality-tier)', () => {
+  const fine = { coarsePointer: false };
+  const coarse = { coarsePointer: true };
+  it.each([
+    ['', fine, undefined, 'high', 'default'],
+    ['', coarse, undefined, 'low', 'coarse-pointer'],
+    ['?q=high', coarse, undefined, 'high', 'url'],
+    ['?q=low', fine, undefined, 'low', 'url'],
+    ['?q=bogus', coarse, undefined, 'low', 'coarse-pointer'],
+    ['?q=low', coarse, 'high', 'high', 'override'],
+    ['', fine, 'low', 'low', 'override'],
+  ] as const)('%s coarse=%o override=%s -> %s (%s)', (search, env, override, quality, reason) => {
+    expect(startQuality(search, env, override)).toEqual({ quality, reason });
+  });
+
+  it('leaves desktop (fine pointer, no ?q=) at the old default', () => {
+    expect(startQuality('', fine).quality).toBe(resolveQuality('').quality);
   });
 });
