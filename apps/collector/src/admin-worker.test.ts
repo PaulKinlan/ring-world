@@ -9,7 +9,11 @@ let prod: TestWorker;
 beforeAll(async () => {
   [dev, prod] = await Promise.all([startTestWorker(), startTestWorker({ ENV: 'prod' })]);
   const post = (path: string, body: unknown, type = 'application/json') =>
-    dev.fetch(path, { method: 'POST', headers: { 'Content-Type': type }, body: JSON.stringify(body) });
+    dev.fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': type },
+      body: JSON.stringify(body),
+    });
   await post(
     '/_/obs',
     batch(
@@ -18,9 +22,25 @@ beforeAll(async () => {
         { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 80, start: 1900 } },
         { k: 'span', n: 'frame', th: 'render', t0: 1500, d: 40 },
         { k: 'span', n: 'gen.tile', th: 'gen0', t0: 1910, d: 30 },
-        { k: 'hist', n: 'frame', th: 'render', t: 3000, count: 300, p50: 9, p95: 21, p99: 30, max: 44 },
+        {
+          k: 'hist',
+          n: 'frame',
+          th: 'render',
+          t: 3000,
+          count: 300,
+          p50: 9,
+          p95: 21,
+          p99: 30,
+          max: 44,
+        },
         { k: 'count', n: 'chunks', th: 'gen0', t: 3000, v: 12 },
-        { k: 'error', t: 2500, msg: 'boom', stack: 'Error: boom\n    at f (http://x/a.js:1:1)', th: 'sim' },
+        {
+          k: 'error',
+          t: 2500,
+          msg: 'boom',
+          stack: 'Error: boom\n    at f (http://x/a.js:1:1)',
+          th: 'sim',
+        },
       ],
       'sess-a',
     ),
@@ -39,6 +59,7 @@ const get = async (w: TestWorker, path: string, init?: RequestInit) => {
   try {
     body = JSON.parse(text);
   } catch {}
+  // biome-ignore lint/suspicious/noExplicitAny: test reads loosely shaped JSON
   return { res, body: body as Record<string, any> };
 };
 
@@ -59,13 +80,17 @@ describe('dev', () => {
   });
 
   it('lists errors, reports, events, spans, perf and counts', async () => {
-    expect((await get(dev, '/admin/api/errors')).body.rows).toMatchObject([{ message: 'boom', count: 1, session: 'sess-a' }]);
+    expect((await get(dev, '/admin/api/errors')).body.rows).toMatchObject([
+      { message: 'boom', count: 1, session: 'sess-a' },
+    ]);
     const reports = (await get(dev, '/admin/api/reports?type=crash')).body;
     expect(reports.rows).toHaveLength(1);
     expect(reports.rows[0].body.reason).toBe('unresponsive');
     const events = (await get(dev, '/admin/api/events?session=sess-a&name=lo*')).body;
     expect(events.rows).toMatchObject([{ name: 'loaf', data: { ms: 80 } }]);
-    expect((await get(dev, '/admin/api/spans?min_dur=35')).body.rows).toMatchObject([{ name: 'frame' }]);
+    expect((await get(dev, '/admin/api/spans?min_dur=35')).body.rows).toMatchObject([
+      { name: 'frame' },
+    ]);
     expect((await get(dev, '/admin/api/perf')).body.rows).toMatchObject([{ p95: 21 }]);
     expect((await get(dev, '/admin/api/counts')).body.rows).toMatchObject([{ value: 12 }]);
   });
@@ -77,7 +102,9 @@ describe('dev', () => {
   });
 
   it('summarises frames and slow frames like pnpm logs', async () => {
-    expect((await get(dev, '/admin/api/frames')).body.rows).toMatchObject([{ name: 'frame', overBudget: 1 }]);
+    expect((await get(dev, '/admin/api/frames')).body.rows).toMatchObject([
+      { name: 'frame', overBudget: 1 },
+    ]);
     const slow = (await get(dev, '/admin/api/slow')).body;
     expect(slow.frames.map((f: { kind: string }) => f.kind).sort()).toEqual(['loaf', 'span']);
     const loaf = slow.frames.find((f: { kind: string }) => f.kind === 'loaf');
@@ -88,7 +115,10 @@ describe('dev', () => {
   it('lists sessions and one session in full', async () => {
     const s = (await get(dev, '/admin/api/sessions')).body;
     expect(s.rows.map((r: { session: string }) => r.session).sort()).toEqual(['sess-a', 'sess-b']);
-    expect(s.rows.find((r: { session: string }) => r.session === 'sess-a')).toMatchObject({ errors: 1, events: 2 });
+    expect(s.rows.find((r: { session: string }) => r.session === 'sess-a')).toMatchObject({
+      errors: 1,
+      events: 2,
+    });
     const one = (await get(dev, '/admin/api/sessions/sess-a')).body;
     expect(one.events).toHaveLength(2);
     expect(one.errors).toHaveLength(1);
@@ -98,7 +128,10 @@ describe('dev', () => {
   it('summarises the window', async () => {
     const { body } = await get(dev, '/admin/api/summary?since=1h');
     expect(body.totals).toMatchObject({ errors: 1, reports: 2, events: 3, sessions: 2 });
-    expect(body.reportsByType.map((r: { type: string }) => r.type).sort()).toEqual(['crash', 'deprecation']);
+    expect(body.reportsByType.map((r: { type: string }) => r.type).sort()).toEqual([
+      'crash',
+      'deprecation',
+    ]);
   });
 
   it('rejects bad input', async () => {
@@ -111,11 +144,14 @@ describe('dev', () => {
 });
 
 describe('prod without Access', () => {
-  it.each(['/admin', '/admin/', '/admin/api', '/admin/api/errors'])('%s is absent', async (path) => {
-    const { res, body } = await get(prod, path);
-    expect(res.status).toBe(404);
-    expect(JSON.stringify(body)).not.toContain('boom');
-  });
+  it.each(['/admin', '/admin/', '/admin/api', '/admin/api/errors'])(
+    '%s is absent',
+    async (path) => {
+      const { res, body } = await get(prod, path);
+      expect(res.status).toBe(404);
+      expect(JSON.stringify(body)).not.toContain('boom');
+    },
+  );
 
   it('ignores a forged token', async () => {
     const forged = 'eyJhbGciOiJSUzI1NiIsImtpZCI6IngifQ.eyJhdWQiOiJ4In0.c2ln';

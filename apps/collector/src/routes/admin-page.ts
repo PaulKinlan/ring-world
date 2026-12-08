@@ -95,8 +95,8 @@ function go(tab, extra = {}) {
   location.hash = tab + (p.size ? '?' + p : '');
 }
 async function api(path, params = {}) {
-  const p = new URLSearchParams({ db: $('db').value, ...params });
-  for (const [k, v] of [...p]) if (v === '' || v == null) p.delete(k);
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries({ db: $('db').value, ...params })) if (v !== '' && v != null) p.set(k, v);
   const res = await fetch(API + path + '?' + p, { credentials: 'same-origin' });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || res.statusText);
@@ -112,8 +112,9 @@ function addressLink(a) {
 }
 function long(text, open = false) {
   if (text == null || text === '') return '';
+  const compact = typeof text === 'string' ? text : JSON.stringify(text);
+  if (compact.length < 120 && !compact.includes('\\n')) return el('pre', {}, compact);
   const s = typeof text === 'string' ? text : JSON.stringify(text, null, 2);
-  if (s.length < 120 && !s.includes('\\n')) return el('pre', {}, s);
   const d = el('details', {}, el('summary', {}, s.split('\\n')[0].slice(0, 110) + '…'), el('pre', {}, s));
   if (open) d.open = true;
   return d;

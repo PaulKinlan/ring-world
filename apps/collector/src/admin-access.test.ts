@@ -10,7 +10,10 @@ let jwks: Jwk[];
 let otherPriv: CryptoKey;
 
 const b64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
 const enc = (o: unknown) => b64url(new TextEncoder().encode(JSON.stringify(o)));
 
 async function sign(claims: Record<string, unknown>, key = priv, kid = 'k1', alg = 'RS256') {
@@ -21,7 +24,12 @@ async function sign(claims: Record<string, unknown>, key = priv, kid = 'k1', alg
 
 async function rsa() {
   return (await crypto.subtle.generateKey(
-    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
     true,
     ['sign', 'verify'],
   )) as CryptoKeyPair;
@@ -38,19 +46,23 @@ const good = () => ({
 
 let fetches = 0;
 const verify = (token: string) =>
-  verifyAccessJwt(token, { teamDomain: TEAM, aud: AUD }, {
-    now: NOW,
-    fetchKeys: async (url) => {
-      fetches++;
-      expect(url).toBe(`https://${TEAM}/cdn-cgi/access/certs`);
-      return jwks;
+  verifyAccessJwt(
+    token,
+    { teamDomain: TEAM, aud: AUD },
+    {
+      now: NOW,
+      fetchKeys: async (url) => {
+        fetches++;
+        expect(url).toBe(`https://${TEAM}/cdn-cgi/access/certs`);
+        return jwks;
+      },
     },
-  });
+  );
 
 beforeAll(async () => {
   const pair = await rsa();
   priv = pair.privateKey;
-  jwks = [{ ...(await crypto.subtle.exportKey('jwk', pair.publicKey)), kid: 'k1' }];
+  jwks = [{ ...((await crypto.subtle.exportKey('jwk', pair.publicKey)) as JsonWebKey), kid: 'k1' }];
   otherPriv = (await rsa()).privateKey;
 });
 beforeEach(() => {
@@ -60,7 +72,11 @@ beforeEach(() => {
 
 describe('verifyAccessJwt', () => {
   it('accepts a good token and caches the keys', async () => {
-    expect(await verify(await sign(good()))).toEqual({ email: 'paul@example.com', serviceToken: '', sub: 'u1' });
+    expect(await verify(await sign(good()))).toEqual({
+      email: 'paul@example.com',
+      serviceToken: '',
+      sub: 'u1',
+    });
     await verify(await sign(good()));
     expect(fetches).toBe(1);
   });
@@ -89,13 +105,17 @@ describe('verifyAccessJwt', () => {
   });
 
   it('rejects other algorithms and junk', async () => {
-    await expect(verify(await sign(good(), priv, 'k1', 'none'))).rejects.toBeInstanceOf(AccessDenied);
+    await expect(verify(await sign(good(), priv, 'k1', 'none'))).rejects.toBeInstanceOf(
+      AccessDenied,
+    );
     await expect(verify('a.b')).rejects.toBeInstanceOf(AccessDenied);
     await expect(verify('!!.??.##')).rejects.toBeInstanceOf(AccessDenied);
   });
 
   it('rejects a tampered payload', async () => {
     const [h, , s] = (await sign(good())).split('.');
-    await expect(verify(`${h}.${enc({ ...good(), email: 'x@y' })}.${s}`)).rejects.toThrow('bad signature');
+    await expect(verify(`${h}.${enc({ ...good(), email: 'x@y' })}.${s}`)).rejects.toThrow(
+      'bad signature',
+    );
   });
 });

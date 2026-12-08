@@ -135,7 +135,12 @@ async function all<T = Record<string, unknown>>(
   sql: string,
   params: Param[],
 ): Promise<T[]> {
-  return (await db.prepare(sql).bind(...params).all<T>()).results;
+  return (
+    await db
+      .prepare(sql)
+      .bind(...params)
+      .all<T>()
+  ).results;
 }
 
 /** A page of rows, with the `before` value that fetches the next page. */
@@ -152,7 +157,15 @@ function page(q: Query, rows: Record<string, unknown>[], timeCol: string) {
 
 async function errors(db: D1Database, q: Query) {
   const w = where(q, 'last_seen', { thread: true, build: true }, [
-    ...(q.q ? [["(message LIKE ? ESCAPE '\\' OR stack LIKE ? ESCAPE '\\')", likeText(q.q), likeText(q.q)] as [string, ...Param[]]] : []),
+    ...(q.q
+      ? [
+          [
+            "(message LIKE ? ESCAPE '\\' OR stack LIKE ? ESCAPE '\\')",
+            likeText(q.q),
+            likeText(q.q),
+          ] as [string, ...Param[]],
+        ]
+      : []),
   ]);
   const rows = await all(db, `SELECT * FROM errors${w.sql} ORDER BY last_seen DESC LIMIT ?`, [
     ...w.params,
@@ -248,11 +261,14 @@ interface SlowFrame {
 async function slow(db: D1Database, q: Query) {
   const frames: SlowFrame[] = [];
   const spanW = where(q, 'received_at', {}, [['dur > ?', q.budget], [FRAME_NAME_SQL]]);
-  for (const s of await all<{ id: string; session: string; thread: string; name: string; t0: number; dur: number }>(
-    db,
-    `SELECT * FROM spans${spanW.sql} ORDER BY t0 DESC LIMIT ?`,
-    [...spanW.params, q.limit],
-  )) {
+  for (const s of await all<{
+    id: string;
+    session: string;
+    thread: string;
+    name: string;
+    t0: number;
+    dur: number;
+  }>(db, `SELECT * FROM spans${spanW.sql} ORDER BY t0 DESC LIMIT ?`, [...spanW.params, q.limit])) {
     frames.push({
       id: s.id,
       kind: 'span',
@@ -270,11 +286,14 @@ async function slow(db: D1Database, q: Query) {
     ["name = 'loaf'"],
     ["json_valid(data_json) AND json_extract(data_json, '$.ms') > ?", q.budget],
   ]);
-  for (const e of await all<{ id: string; session: string; thread: string; name: string; t: number; data_json: string }>(
-    db,
-    `SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`,
-    [...loafW.params, q.limit],
-  )) {
+  for (const e of await all<{
+    id: string;
+    session: string;
+    thread: string;
+    name: string;
+    t: number;
+    data_json: string;
+  }>(db, `SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`, [...loafW.params, q.limit])) {
     const d = (parseJson(e.data_json) ?? {}) as { ms?: unknown; start?: unknown };
     const ms = typeof d.ms === 'number' ? d.ms : 0;
     const hasStart = typeof d.start === 'number';
@@ -331,18 +350,72 @@ async function slow(db: D1Database, q: Query) {
 async function sessions(db: D1Database, q: Query, now: number) {
   const since = q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS;
   const before = q.before ?? Number.MAX_SAFE_INTEGER;
-  const part = (table: string, time: string) =>
-    `SELECT session, ${time} AS at, build, ${table === 'reports' ? 'NULL' : 'address'} AS address, '${table}' AS src FROM ${table}` +
-    ` WHERE ${time} >= ?1 AND session IS NOT NULL`;
-  const sql =
-    `WITH s AS (${['events', 'spans', 'hists', 'counts', 'reports'].map((t) => part(t, 'received_at')).join(' UNION ALL ')}` +
-    ` UNION ALL ${part('errors', 'last_seen')})` +
-    ' SELECT session, min(at) AS first_seen, max(at) AS last_seen, count(*) AS records,' +
-    " sum(src = 'events') AS events, sum(src = 'spans') AS spans, sum(src = 'hists') AS hists," +
-    " sum(src = 'reports') AS reports, sum(src = 'errors') AS errors," +
-    ' max(build) AS build, max(address) AS address FROM s GROUP BY session' +
-    ' HAVING max(at) < ?2 ORDER BY last_seen DESC LIMIT ?3';
-  const rows = await all(db, sql, [since, before, q.limit]);
+  // D1 allows few terms in a compound SELECT, so each table is grouped on its own and
+  // the groups are merged here.
+  const tables = [
+    ['events', 'received_at'],
+    ['spans', 'received_at'],
+    ['hists', 'received_at'],
+    ['counts', 'received_at'],
+    ['reports', 'received_at'],
+    ['errors', 'last_seen'],
+  ] as const;
+  interface Group {
+    session: string;
+    first_seen: number;
+    last_seen: number;
+    n: number;
+    build: string | null;
+    address: string | null;
+  }
+  const groups = await Promise.all(
+    tables.map(([t, time]) =>
+      all<Group>(
+        db,
+        `SELECT session, min(${time}) AS first_seen, max(${time}) AS last_seen, count(*) AS n,` +
+          ` max(build) AS build, ${t === 'reports' ? 'NULL' : 'max(address)'} AS address` +
+          ` FROM ${t} WHERE ${time} >= ? AND session IS NOT NULL GROUP BY session`,
+        [since],
+      ),
+    ),
+  );
+  const bySession = new Map<
+    string,
+    Record<string, unknown> & { last_seen: number; first_seen: number }
+  >();
+  groups.forEach((rows, i) => {
+    const table = tables[i]?.[0] as string;
+    for (const g of rows) {
+      let s = bySession.get(g.session);
+      if (!s) {
+        s = {
+          session: g.session,
+          first_seen: g.first_seen,
+          last_seen: g.last_seen,
+          records: 0,
+          events: 0,
+          spans: 0,
+          hists: 0,
+          counts: 0,
+          reports: 0,
+          errors: 0,
+          build: null,
+          address: null,
+        };
+        bySession.set(g.session, s);
+      }
+      s.first_seen = Math.min(s.first_seen, g.first_seen);
+      s.last_seen = Math.max(s.last_seen, g.last_seen);
+      s.records = (s.records as number) + g.n;
+      s[table] = g.n;
+      s.build ??= g.build;
+      s.address ??= g.address;
+    }
+  });
+  const rows = [...bySession.values()]
+    .filter((s) => s.last_seen < before)
+    .sort((a, b) => b.last_seen - a.last_seen)
+    .slice(0, q.limit);
   return { ...page(q, rows, 'last_seen'), since };
 }
 
@@ -377,35 +450,54 @@ async function sessionDetail(db: D1Database, q: Query, id: string) {
 async function summary(db: D1Database, q: Query, now: number) {
   const since = q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS;
   const one = async (sql: string, ...p: Param[]) =>
-    (await db.prepare(sql).bind(...p).first<{ n: number }>())?.n ?? 0;
-  const [errorsSeen, errorHits, reportsN, eventsN, spansN, histsN, sessionsN, byType, topErrors, builds] =
-    await Promise.all([
-      one('SELECT count(*) AS n FROM errors WHERE last_seen >= ?', since),
-      one('SELECT coalesce(sum(count), 0) AS n FROM errors WHERE last_seen >= ?', since),
-      one('SELECT count(*) AS n FROM reports WHERE received_at >= ?', since),
-      one('SELECT count(*) AS n FROM events WHERE received_at >= ?', since),
-      one('SELECT count(*) AS n FROM spans WHERE received_at >= ?', since),
-      one('SELECT count(*) AS n FROM hists WHERE received_at >= ?', since),
-      one(
-        'SELECT count(DISTINCT session) AS n FROM (SELECT session FROM events WHERE received_at >= ?1' +
-          ' UNION ALL SELECT session FROM spans WHERE received_at >= ?1' +
-          ' UNION ALL SELECT session FROM hists WHERE received_at >= ?1)',
-        since,
-      ),
-      all(db, 'SELECT type, count(*) AS n FROM reports WHERE received_at >= ? GROUP BY type ORDER BY n DESC', [since]),
-      all(
-        db,
-        'SELECT fingerprint, message, count, first_seen, last_seen, thread, build FROM errors' +
-          ' WHERE last_seen >= ? ORDER BY count DESC LIMIT 10',
-        [since],
-      ),
-      all(
-        db,
-        'SELECT build, count(DISTINCT session) AS sessions, max(received_at) AS last_seen FROM events' +
-          ' WHERE received_at >= ? AND build IS NOT NULL GROUP BY build ORDER BY last_seen DESC LIMIT 10',
-        [since],
-      ),
-    ]);
+    (
+      await db
+        .prepare(sql)
+        .bind(...p)
+        .first<{ n: number }>()
+    )?.n ?? 0;
+  const [
+    errorsSeen,
+    errorHits,
+    reportsN,
+    eventsN,
+    spansN,
+    histsN,
+    sessionsN,
+    byType,
+    topErrors,
+    builds,
+  ] = await Promise.all([
+    one('SELECT count(*) AS n FROM errors WHERE last_seen >= ?', since),
+    one('SELECT coalesce(sum(count), 0) AS n FROM errors WHERE last_seen >= ?', since),
+    one('SELECT count(*) AS n FROM reports WHERE received_at >= ?', since),
+    one('SELECT count(*) AS n FROM events WHERE received_at >= ?', since),
+    one('SELECT count(*) AS n FROM spans WHERE received_at >= ?', since),
+    one('SELECT count(*) AS n FROM hists WHERE received_at >= ?', since),
+    one(
+      'SELECT count(DISTINCT session) AS n FROM (SELECT session FROM events WHERE received_at >= ?1' +
+        ' UNION ALL SELECT session FROM spans WHERE received_at >= ?1' +
+        ' UNION ALL SELECT session FROM hists WHERE received_at >= ?1)',
+      since,
+    ),
+    all(
+      db,
+      'SELECT type, count(*) AS n FROM reports WHERE received_at >= ? GROUP BY type ORDER BY n DESC',
+      [since],
+    ),
+    all(
+      db,
+      'SELECT fingerprint, message, count, first_seen, last_seen, thread, build FROM errors' +
+        ' WHERE last_seen >= ? ORDER BY count DESC LIMIT 10',
+      [since],
+    ),
+    all(
+      db,
+      'SELECT build, count(DISTINCT session) AS sessions, max(received_at) AS last_seen FROM events' +
+        ' WHERE received_at >= ? AND build IS NOT NULL GROUP BY build ORDER BY last_seen DESC LIMIT 10',
+      [since],
+    ),
+  ]);
   return {
     db: q.db,
     since,
@@ -441,17 +533,51 @@ export const API_INDEX = {
   auth: 'Cloudflare Access: a browser signed in as Paul, or headers CF-Access-Client-Id and CF-Access-Client-Secret of an Access service token.',
   common: COMMON,
   endpoints: {
-    [`${API_PREFIX}/summary`]: { about: 'totals, report types, top errors and builds (default since 24h)', params: ['db', 'since'] },
-    [`${API_PREFIX}/errors`]: { about: 'errors grouped by fingerprint, by last_seen', params: ['...common', 'thread', 'build', 'q (text in message or stack)'] },
-    [`${API_PREFIX}/reports`]: { about: 'browser reports: crash, deprecation, intervention, coop, coep...', params: ['...common', 'type', 'build', 'q (text in body)'] },
-    [`${API_PREFIX}/events`]: { about: 'obs events (loaf, navigation, ...)', params: ['...common', 'name (or prefix*)', 'thread', 'build'] },
-    [`${API_PREFIX}/spans`]: { about: 'sampled spans', params: ['...common', 'name', 'thread', 'build', 'min_dur (ms)'] },
-    [`${API_PREFIX}/perf`]: { about: 'histogram windows (p50/p95/p99/max). Production sends most to Analytics Engine, not here.', params: ['...common', 'name', 'thread', 'build'] },
-    [`${API_PREFIX}/counts`]: { about: 'counters', params: ['...common', 'name', 'thread', 'build'] },
-    [`${API_PREFIX}/frames`]: { about: 'histograms summarised per thread and name (pnpm logs frames)', params: ['db', 'since', 'session', 'build', 'budget (ms)', 'limit'] },
-    [`${API_PREFIX}/slow`]: { about: 'frames and long animation frames over budget with their spans (pnpm logs slow)', params: ['db', 'since', 'session', 'budget (ms)', 'limit'] },
-    [`${API_PREFIX}/sessions`]: { about: 'one row per session with record counts (default since 24h)', params: ['db', 'since', 'before', 'limit'] },
-    [`${API_PREFIX}/sessions/<id>`]: { about: 'everything one session sent, oldest first', params: ['db'] },
+    [`${API_PREFIX}/summary`]: {
+      about: 'totals, report types, top errors and builds (default since 24h)',
+      params: ['db', 'since'],
+    },
+    [`${API_PREFIX}/errors`]: {
+      about: 'errors grouped by fingerprint, by last_seen',
+      params: ['...common', 'thread', 'build', 'q (text in message or stack)'],
+    },
+    [`${API_PREFIX}/reports`]: {
+      about: 'browser reports: crash, deprecation, intervention, coop, coep...',
+      params: ['...common', 'type', 'build', 'q (text in body)'],
+    },
+    [`${API_PREFIX}/events`]: {
+      about: 'obs events (loaf, navigation, ...)',
+      params: ['...common', 'name (or prefix*)', 'thread', 'build'],
+    },
+    [`${API_PREFIX}/spans`]: {
+      about: 'sampled spans',
+      params: ['...common', 'name', 'thread', 'build', 'min_dur (ms)'],
+    },
+    [`${API_PREFIX}/perf`]: {
+      about:
+        'histogram windows (p50/p95/p99/max). Production sends most to Analytics Engine, not here.',
+      params: ['...common', 'name', 'thread', 'build'],
+    },
+    [`${API_PREFIX}/counts`]: {
+      about: 'counters',
+      params: ['...common', 'name', 'thread', 'build'],
+    },
+    [`${API_PREFIX}/frames`]: {
+      about: 'histograms summarised per thread and name (pnpm logs frames)',
+      params: ['db', 'since', 'session', 'build', 'budget (ms)', 'limit'],
+    },
+    [`${API_PREFIX}/slow`]: {
+      about: 'frames and long animation frames over budget with their spans (pnpm logs slow)',
+      params: ['db', 'since', 'session', 'budget (ms)', 'limit'],
+    },
+    [`${API_PREFIX}/sessions`]: {
+      about: 'one row per session with record counts (default since 24h)',
+      params: ['db', 'since', 'before', 'limit'],
+    },
+    [`${API_PREFIX}/sessions/<id>`]: {
+      about: 'everything one session sent, oldest first',
+      params: ['db'],
+    },
   },
 };
 
