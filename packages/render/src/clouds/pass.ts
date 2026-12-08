@@ -1486,11 +1486,6 @@ export class CloudsPass implements FrameHookPass {
     ) {
       return;
     }
-    this.#destroyTargets();
-    this.#fullW = width;
-    this.#fullH = height;
-    this.#qW = qW;
-    this.#qH = qH;
     const usage =
       GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
     const makeTex = (label: string) =>
@@ -1500,32 +1495,71 @@ export class CloudsPass implements FrameHookPass {
         format: 'rgba16float',
         usage,
       });
-    this.#rawColor = makeTex('clouds raw color');
-    this.#rawDepth = makeTex('clouds raw depth');
-    this.#rawColorView = this.#rawColor.createView();
-    this.#rawDepthView = this.#rawDepth.createView();
-    const hc0 = makeTex('clouds history color 0');
-    const hc1 = makeTex('clouds history color 1');
-    const hd0 = makeTex('clouds history depth 0');
-    const hd1 = makeTex('clouds history depth 1');
-    this.#histColor = [hc0, hc1];
-    this.#histDepth = [hd0, hd1];
-    this.#histColorViews = [hc0.createView(), hc1.createView()];
-    this.#histDepthViews = [hd0.createView(), hd1.createView()];
     const tilesX = Math.max(1, Math.ceil(width / 32));
     const tilesY = Math.max(1, Math.ceil(height / 32));
     const tileBufBytes = tilesX * tilesY * 4;
+
+    let rawColor: GPUTexture | null = null;
+    let rawDepth: GPUTexture | null = null;
+    let hc0: GPUTexture | null = null;
+    let hc1: GPUTexture | null = null;
+    let hd0: GPUTexture | null = null;
+    let hd1: GPUTexture | null = null;
+    let tileFlagsBuf: GPUBuffer | null = null;
+    let tileCoordsBuf: GPUBuffer | null = null;
+    let rawColorView: GPUTextureView;
+    let rawDepthView: GPUTextureView;
+    let histColorViews: [GPUTextureView, GPUTextureView];
+    let histDepthViews: [GPUTextureView, GPUTextureView];
+    try {
+      rawColor = makeTex('clouds raw color');
+      rawDepth = makeTex('clouds raw depth');
+      rawColorView = rawColor.createView();
+      rawDepthView = rawDepth.createView();
+      hc0 = makeTex('clouds history color 0');
+      hc1 = makeTex('clouds history color 1');
+      hd0 = makeTex('clouds history depth 0');
+      hd1 = makeTex('clouds history depth 1');
+      histColorViews = [hc0.createView(), hc1.createView()];
+      histDepthViews = [hd0.createView(), hd1.createView()];
+      tileFlagsBuf = device.createBuffer({
+        label: 'clouds tile flags',
+        size: tileBufBytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      tileCoordsBuf = device.createBuffer({
+        label: 'clouds tile coords',
+        size: tileBufBytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
+      });
+    } catch (err) {
+      tileCoordsBuf?.destroy();
+      tileFlagsBuf?.destroy();
+      hd1?.destroy();
+      hd0?.destroy();
+      hc1?.destroy();
+      hc0?.destroy();
+      rawDepth?.destroy();
+      rawColor?.destroy();
+      throw err;
+    }
+
+    this.#destroyTargets();
+    this.#fullW = width;
+    this.#fullH = height;
+    this.#qW = qW;
+    this.#qH = qH;
+    this.#rawColor = rawColor;
+    this.#rawDepth = rawDepth;
+    this.#rawColorView = rawColorView;
+    this.#rawDepthView = rawDepthView;
+    this.#histColor = [hc0, hc1];
+    this.#histDepth = [hd0, hd1];
+    this.#histColorViews = histColorViews;
+    this.#histDepthViews = histDepthViews;
     this.#tileFlagsBytes = tileBufBytes;
-    this.#tileFlagsBuf = device.createBuffer({
-      label: 'clouds tile flags',
-      size: tileBufBytes,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    this.#tileCoordsBuf = device.createBuffer({
-      label: 'clouds tile coords',
-      size: tileBufBytes,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
-    });
+    this.#tileFlagsBuf = tileFlagsBuf;
+    this.#tileCoordsBuf = tileCoordsBuf;
     this.#histRead = 0;
     this.#resetNext = true;
     this.#boundDepthView = null;

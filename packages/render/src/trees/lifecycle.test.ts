@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CloudsPass } from '../clouds/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { GroundCoverPass } from '../groundcover/pass.ts';
 import { ImpostorAtlas } from './impostors.ts';
@@ -173,6 +174,163 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       );
       expect(mock.createdBuffers).toBe(1);
       expect(mock.destroyedBuffers).toEqual([1]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('GroundCoverPass.init cleans up all allocated buffers when pipeline creation rejects (#882)', async () => {
+    stubGpuGlobals();
+    try {
+      const mock = makeMockDevice({ failRenderPipeline: true });
+      const pass = new GroundCoverPass();
+      await expect(pass.init(mock.device, debugRing())).rejects.toThrow('pipeline failed');
+      expect(mock.createdBuffers).toBeGreaterThanOrEqual(5);
+      expect(new Set(mock.destroyedBuffers).size).toBe(mock.createdBuffers);
+      expect(new Set(mock.destroyedTextures).size).toBe(mock.createdTextures);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('TreePass.init cleans up all allocated buffers and textures when pipeline creation rejects (#882)', async () => {
+    stubGpuGlobals();
+    try {
+      let renderPipeCalls = 0;
+      const mock = makeMockDevice();
+      // Let ImpostorAtlas.create succeed (1st render pipeline), then fail TreePass's own render pipeline.
+      (
+        mock.device as unknown as {
+          createRenderPipelineAsync: () => Promise<Record<string, never>>;
+        }
+      ).createRenderPipelineAsync = () => {
+        renderPipeCalls++;
+        return renderPipeCalls > 1
+          ? Promise.reject(new Error('tree pipeline oom'))
+          : Promise.resolve({});
+      };
+      const pass = new TreePass();
+      await expect(pass.init(mock.device, debugRing())).rejects.toThrow('tree pipeline oom');
+      expect(mock.createdBuffers).toBeGreaterThanOrEqual(11);
+      expect(mock.createdTextures).toBeGreaterThanOrEqual(3);
+      expect(new Set(mock.destroyedBuffers).size).toBe(mock.createdBuffers);
+      expect(new Set(mock.destroyedTextures).size).toBe(mock.createdTextures);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('CloudsPass.#ensureTargets cleans up partial allocations on resize OOM and preserves live targets (#882)', async () => {
+    stubGpuGlobals();
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      STORAGE_BINDING: 8,
+      RENDER_ATTACHMENT: 16,
+    });
+    try {
+      const mock = makeMockDevice();
+      const noopCompute = {
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        dispatchWorkgroups: () => {},
+        end: () => {},
+      };
+      const devExt = mock.device as unknown as {
+        createComputePipeline: () => Record<string, never>;
+        createCommandEncoder: () => unknown;
+        createBuffer: (desc: { label?: string }) => unknown;
+      };
+      devExt.createComputePipeline = () => ({});
+      devExt.createCommandEncoder = () => ({
+        beginComputePass: () => noopCompute,
+        copyBufferToBuffer: () => {},
+        clearBuffer: () => {},
+        finish: () => ({}),
+      });
+      let failNextTileCoords = false;
+      const origCreateBuffer = mock.device.createBuffer.bind(mock.device);
+      devExt.createBuffer = (desc) => {
+        if (failNextTileCoords && desc.label === 'clouds tile coords') {
+          throw new Error('clouds resize oom');
+        }
+        return origCreateBuffer(desc as GPUBufferDescriptor);
+      };
+
+      const pass = new CloudsPass();
+      const ring = debugRing();
+      await pass.init(mock.device, ring);
+
+      const noopRender = {
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        setScissorRect: () => {},
+        draw: () => {},
+        drawIndirect: () => {},
+        end: () => {},
+      };
+      const makeCtx = (width: number, height: number) =>
+        ({
+          device: mock.device,
+          encoder: {
+            beginComputePass: () => noopCompute,
+            beginRenderPass: () => noopRender,
+            clearBuffer: () => {},
+          },
+          colorView: {},
+          depthView: {},
+          frameUniforms: {},
+          view: {
+            ts0: 0,
+            s: 0,
+            u: 0,
+            h: 100,
+            yaw: 0,
+            pitch: 0,
+            fovRad: 1,
+            timeS: 0,
+            mode: 'walk',
+          },
+          origin: { absS: 0, u: 0, h: 0 },
+          timeS: 0,
+          quality: 'high',
+          width,
+          height,
+        }) as unknown as Parameters<CloudsPass['encode']>[0];
+
+      // First encode allocates valid targets.
+      pass.encode(makeCtx(128, 128));
+      const bufsAfterFirst = mock.createdBuffers;
+      const texsAfterFirst = mock.createdTextures;
+      const destroyedTexBeforeOom = mock.destroyedTextures.length;
+      const destroyedBufBeforeOom = mock.destroyedBuffers.length;
+
+      // Resize throws on the last allocation ('clouds tile coords'): partial targets must be
+      // destroyed while the original targets remain intact and undestroyed.
+      failNextTileCoords = true;
+      expect(() => pass.encode(makeCtx(256, 256))).toThrow('clouds resize oom');
+      const partialTexs = mock.createdTextures - texsAfterFirst;
+      const partialBufs = mock.createdBuffers - bufsAfterFirst;
+      expect(partialTexs).toBe(6);
+      expect(partialBufs).toBe(1);
+      expect(mock.destroyedTextures.length - destroyedTexBeforeOom).toBe(partialTexs);
+      expect(mock.destroyedBuffers.length - destroyedBufBeforeOom).toBe(partialBufs);
+
+      // Re-encoding at original dimensions still succeeds using the preserved targets.
+      failNextTileCoords = false;
+      expect(() => pass.encode(makeCtx(128, 128))).not.toThrow();
+      const destroyedTexBeforeDestroy = mock.destroyedTextures.length;
+      const destroyedBufBeforeDestroy = mock.destroyedBuffers.length;
+
+      pass.destroy();
+      // Every CloudsPass-owned texture (including the 6 preserved first-encode targets) and buffer
+      // is destroyed; only the 1 device-cached neutral CloudShadowResources fallback remains.
+      expect(mock.destroyedTextures.length - destroyedTexBeforeDestroy).toBeGreaterThanOrEqual(6);
+      expect(mock.destroyedBuffers.length - destroyedBufBeforeDestroy).toBeGreaterThanOrEqual(2);
+      expect(new Set(mock.destroyedTextures).size).toBeGreaterThanOrEqual(mock.createdTextures - 1);
+      expect(new Set(mock.destroyedBuffers).size).toBeGreaterThanOrEqual(mock.createdBuffers - 1);
     } finally {
       vi.unstubAllGlobals();
     }

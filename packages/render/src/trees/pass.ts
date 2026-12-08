@@ -832,393 +832,397 @@ export class TreePass implements RenderPass {
     // Support clean re-initialization after device loss on the same instance.
     if (this.#device) this.destroy();
     const gen = ++this.#initGen;
+    try {
+      this.#device = device;
+      this.#ring = ring;
+      this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
+      this.#bucketStrideBytes = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
+      if (this.#bucketUniformData.byteLength !== BUCKET_COUNT * this.#bucketStrideBytes) {
+        this.#bucketUniformData = new ArrayBuffer(BUCKET_COUNT * this.#bucketStrideBytes);
+        this.#bucketUniformF32 = new Float32Array(this.#bucketUniformData);
+        this.#bucketUniformU32 = new Uint32Array(this.#bucketUniformData);
+      }
 
-    this.#device = device;
-    this.#ring = ring;
-    this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
-    this.#bucketStrideBytes = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
-    if (this.#bucketUniformData.byteLength !== BUCKET_COUNT * this.#bucketStrideBytes) {
-      this.#bucketUniformData = new ArrayBuffer(BUCKET_COUNT * this.#bucketStrideBytes);
-      this.#bucketUniformF32 = new Float32Array(this.#bucketUniformData);
-      this.#bucketUniformU32 = new Uint32Array(this.#bucketUniformData);
-    }
+      const cfg = this.#resolveResidencyConfig(this.#quality);
+      this.#poolCapacity = cfg.capacity;
+      this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
+      this.#residency.reconfigure(cfg.capacity, cfg.maxOutstanding);
+      this.#residency.setJobClient(this.#poolClient);
 
-    const cfg = this.#resolveResidencyConfig(this.#quality);
-    this.#poolCapacity = cfg.capacity;
-    this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
-    this.#residency.reconfigure(cfg.capacity, cfg.maxOutstanding);
-    this.#residency.setJobClient(this.#poolClient);
+      this.#speciesPaletteBuffer = device.createBuffer({
+        label: 'trees species palette',
+        size: SPECIES_PALETTE_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
+      this.#paletteDirty = false;
 
-    this.#speciesPaletteBuffer = device.createBuffer({
-      label: 'trees species palette',
-      size: SPECIES_PALETTE_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
-    this.#paletteDirty = false;
+      this.#meshes = new TreeMeshCache(device, this.#poolClient, this.#ringKey);
+      const impostors = await ImpostorAtlas.create(device, this.#speciesPaletteBuffer);
+      if (gen !== this.#initGen) {
+        impostors.destroy();
+        return;
+      }
+      this.#impostors = impostors;
+      this.#createPackedPoolBuffer(device, cfg.capacity);
 
-    this.#meshes = new TreeMeshCache(device, this.#poolClient, this.#ringKey);
-    const impostors = await ImpostorAtlas.create(device, this.#speciesPaletteBuffer);
-    if (gen !== this.#initGen) {
-      impostors.destroy();
-      return;
-    }
-    this.#impostors = impostors;
-    this.#createPackedPoolBuffer(device, cfg.capacity);
+      this.#cullConfigBuffer = device.createBuffer({
+        label: 'trees cull config',
+        size: CULL_CONFIG_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#variantTableBuffer = device.createBuffer({
+        label: 'trees variant table',
+        size: VARIANT_TABLE_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#cullTilesBuffer = device.createBuffer({
+        label: 'trees cull tiles',
+        size: MAX_CULL_TILES * CULL_TILE_STRIDE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.#chunksBuffer = device.createBuffer({
+        label: 'trees cull chunks',
+        size: MAX_CHUNKS * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.#countersBuffer = device.createBuffer({
+        label: 'trees counters',
+        size: COUNTERS_U32S * 4,
+        usage: GPUBufferUsage.STORAGE,
+      });
+      this.#indirectArgsBuffer = device.createBuffer({
+        label: 'trees indirect args',
+        size: INDIRECT_ARGS_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+      });
+      this.#visibleInstancesBuffer = device.createBuffer({
+        label: 'trees visible instances',
+        size: (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES,
+        usage: GPUBufferUsage.STORAGE,
+      });
+      this.#treeParamsBuffer = device.createBuffer({
+        label: 'trees params',
+        size: TREE_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#bucketUniformBuffer = device.createBuffer({
+        label: 'trees draw buckets',
+        size: BUCKET_COUNT * this.#bucketStrideBytes,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#sampler = device.createSampler({
+        label: 'trees impostor linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+      });
 
-    this.#cullConfigBuffer = device.createBuffer({
-      label: 'trees cull config',
-      size: CULL_CONFIG_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#variantTableBuffer = device.createBuffer({
-      label: 'trees variant table',
-      size: VARIANT_TABLE_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#cullTilesBuffer = device.createBuffer({
-      label: 'trees cull tiles',
-      size: MAX_CULL_TILES * CULL_TILE_STRIDE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    this.#chunksBuffer = device.createBuffer({
-      label: 'trees cull chunks',
-      size: MAX_CHUNKS * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    this.#countersBuffer = device.createBuffer({
-      label: 'trees counters',
-      size: COUNTERS_U32S * 4,
-      usage: GPUBufferUsage.STORAGE,
-    });
-    this.#indirectArgsBuffer = device.createBuffer({
-      label: 'trees indirect args',
-      size: INDIRECT_ARGS_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
-    });
-    this.#visibleInstancesBuffer = device.createBuffer({
-      label: 'trees visible instances',
-      size: (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES,
-      usage: GPUBufferUsage.STORAGE,
-    });
-    this.#treeParamsBuffer = device.createBuffer({
-      label: 'trees params',
-      size: TREE_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#bucketUniformBuffer = device.createBuffer({
-      label: 'trees draw buckets',
-      size: BUCKET_COUNT * this.#bucketStrideBytes,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#sampler = device.createSampler({
-      label: 'trees impostor linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-    });
-
-    this.#cullBgl = device.createBindGroupLayout({
-      label: 'trees cull',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-    this.#bucketBgl = device.createBindGroupLayout({
-      label: 'trees draw bucket',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DRAW_BUCKET_BYTES },
-        },
-      ],
-    });
-    this.#bucketBindGroup = device.createBindGroup({
-      label: 'trees draw buckets',
-      layout: this.#bucketBgl,
-      entries: [
-        {
-          binding: 0,
-          resource: { buffer: this.#bucketUniformBuffer, offset: 0, size: DRAW_BUCKET_BYTES },
-        },
-      ],
-    });
-    this.#meshBgl = device.createBindGroupLayout({
-      label: 'trees mesh',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-        { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      ],
-    });
-    this.#impostorBgl = device.createBindGroupLayout({
-      label: 'trees impostor',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-      ],
-    });
-
-    const cullModule = device.createShaderModule({
-      label: 'trees cull',
-      code: TREE_CULL_SHADER_WGSL,
-    });
-    const cullLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullBgl] });
-    const meshModule = device.createShaderModule({
-      label: 'trees mesh',
-      code: TREE_MESH_SHADER_WGSL,
-    });
-    const impostorModule = device.createShaderModule({
-      label: 'trees impostor',
-      code: TREE_IMPOSTOR_SHADER_WGSL,
-    });
-
-    this.#shadows?.release();
-    const shadows = ShadowResources.acquire(device);
-    this.#shadows = shadows;
-    const prevAmbient = this.#ambient;
-    const ambient = AmbientResources.acquire(device);
-    this.#ambient = ambient;
-    prevAmbient?.release();
-    const meshPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#meshBgl, this.#bucketBgl, shadows.layout, ambient.layout],
-    });
-    const meshVertex: GPUVertexState = {
-      module: meshModule,
-      entryPoint: 'vs',
-      buffers: [
-        {
-          arrayStride: TREE_VERTEX_STRIDE_BYTES,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x3' },
-            { shaderLocation: 1, offset: 12, format: 'float32x3' },
-            { shaderLocation: 2, offset: 24, format: 'float32x2' },
-          ],
-        },
-      ],
-    };
-
-    const impostorPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl, shadows.layout, ambient.layout],
-    });
-    const prepassTargets: GPUColorTargetState[] = [
-      { format: RENDER_TARGETS.normalRoughness.format },
-      { format: RENDER_TARGETS.motion.format },
-    ];
-    const meshPrimitive: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      cullMode: 'back',
-      frontFace: 'cw',
-    };
-    const impostorPrimitive: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      cullMode: 'none',
-    };
-    const depthGreater: GPUDepthStencilState = {
-      format: SCENE_DEPTH_FORMAT,
-      depthWriteEnabled: true,
-      depthCompare: 'greater',
-    };
-    const depthEqual: GPUDepthStencilState = {
-      format: SCENE_DEPTH_FORMAT,
-      depthWriteEnabled: false,
-      depthCompare: 'equal',
-    };
-
-    const [
-      clearP,
-      countP,
-      prefixP,
-      scatterP,
-      meshOpaqueP,
-      meshFadeP,
-      impostorP,
-      meshOpaqueEqP,
-      meshFadeEqP,
-      impostorEqP,
-      meshOpaquePreP,
-      meshFadePreP,
-      impostorPreP,
-    ] = await Promise.all([
-      device.createComputePipelineAsync({
-        label: 'trees cull clear',
-        layout: cullLayout,
-        compute: { module: cullModule, entryPoint: 'csClear' },
-      }),
-      device.createComputePipelineAsync({
-        label: 'trees cull count',
-        layout: cullLayout,
-        compute: { module: cullModule, entryPoint: 'csCount' },
-      }),
-      device.createComputePipelineAsync({
-        label: 'trees cull prefix',
-        layout: cullLayout,
-        compute: { module: cullModule, entryPoint: 'csPrefixSum' },
-      }),
-      device.createComputePipelineAsync({
-        label: 'trees cull scatter',
-        layout: cullLayout,
-        compute: { module: cullModule, entryPoint: 'csScatter' },
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees mesh opaque',
-        layout: meshPipelineLayout,
-        vertex: meshVertex,
-        fragment: {
-          module: meshModule,
-          entryPoint: 'fsOpaque',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: meshPrimitive,
-        depthStencil: depthGreater,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees mesh fade',
-        layout: meshPipelineLayout,
-        vertex: meshVertex,
-        fragment: {
-          module: meshModule,
-          entryPoint: 'fs',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: meshPrimitive,
-        depthStencil: depthGreater,
-      }),
-      device.createRenderPipelineAsync({
+      this.#cullBgl = device.createBindGroupLayout({
+        label: 'trees cull',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
+      this.#bucketBgl = device.createBindGroupLayout({
+        label: 'trees draw bucket',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DRAW_BUCKET_BYTES },
+          },
+        ],
+      });
+      this.#bucketBindGroup = device.createBindGroup({
+        label: 'trees draw buckets',
+        layout: this.#bucketBgl,
+        entries: [
+          {
+            binding: 0,
+            resource: { buffer: this.#bucketUniformBuffer, offset: 0, size: DRAW_BUCKET_BYTES },
+          },
+        ],
+      });
+      this.#meshBgl = device.createBindGroupLayout({
+        label: 'trees mesh',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+      this.#impostorBgl = device.createBindGroupLayout({
         label: 'trees impostor',
-        layout: impostorPipelineLayout,
-        vertex: { module: impostorModule, entryPoint: 'vs' },
-        fragment: {
-          module: impostorModule,
-          entryPoint: 'fs',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: impostorPrimitive,
-        depthStencil: depthGreater,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees mesh opaque equal',
-        layout: meshPipelineLayout,
-        vertex: meshVertex,
-        fragment: {
-          module: meshModule,
-          entryPoint: 'fsOpaque',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: meshPrimitive,
-        depthStencil: depthEqual,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees mesh fade equal',
-        layout: meshPipelineLayout,
-        vertex: meshVertex,
-        fragment: {
-          module: meshModule,
-          entryPoint: 'fs',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: meshPrimitive,
-        depthStencil: depthEqual,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees impostor equal',
-        layout: impostorPipelineLayout,
-        vertex: { module: impostorModule, entryPoint: 'vs' },
-        fragment: {
-          module: impostorModule,
-          entryPoint: 'fs',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: impostorPrimitive,
-        depthStencil: depthEqual,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees mesh opaque prepass',
-        layout: meshPipelineLayout,
-        vertex: meshVertex,
-        fragment: {
-          module: meshModule,
-          entryPoint: 'fsPrepassOpaque',
-          targets: prepassTargets,
-        },
-        primitive: meshPrimitive,
-        depthStencil: depthGreater,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees mesh fade prepass',
-        layout: meshPipelineLayout,
-        vertex: meshVertex,
-        fragment: {
-          module: meshModule,
-          entryPoint: 'fsPrepassFade',
-          targets: prepassTargets,
-        },
-        primitive: meshPrimitive,
-        depthStencil: depthGreater,
-      }),
-      device.createRenderPipelineAsync({
-        label: 'trees impostor prepass',
-        layout: impostorPipelineLayout,
-        vertex: { module: impostorModule, entryPoint: 'vs' },
-        fragment: {
-          module: impostorModule,
-          entryPoint: 'fsPrepass',
-          targets: prepassTargets,
-        },
-        primitive: impostorPrimitive,
-        depthStencil: depthGreater,
-      }),
-    ]);
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          {
+            binding: 4,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
+          },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
+          },
+          { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        ],
+      });
 
-    if (gen !== this.#initGen) return;
-    this.#clearPipeline = clearP;
-    this.#countPipeline = countP;
-    this.#prefixPipeline = prefixP;
-    this.#scatterPipeline = scatterP;
-    this.#meshOpaquePipeline = meshOpaqueP;
-    this.#meshFadePipeline = meshFadeP;
-    this.#impostorPipeline = impostorP;
-    this.#meshOpaqueEqualPipeline = meshOpaqueEqP;
-    this.#meshFadeEqualPipeline = meshFadeEqP;
-    this.#impostorEqualPipeline = impostorEqP;
-    this.#meshOpaquePrepassPipeline = meshOpaquePreP;
-    this.#meshFadePrepassPipeline = meshFadePreP;
-    this.#impostorPrepassPipeline = impostorPreP;
-    this.#variantsDirty = true;
-    this.#reportMemory();
+      const cullModule = device.createShaderModule({
+        label: 'trees cull',
+        code: TREE_CULL_SHADER_WGSL,
+      });
+      const cullLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullBgl] });
+      const meshModule = device.createShaderModule({
+        label: 'trees mesh',
+        code: TREE_MESH_SHADER_WGSL,
+      });
+      const impostorModule = device.createShaderModule({
+        label: 'trees impostor',
+        code: TREE_IMPOSTOR_SHADER_WGSL,
+      });
+
+      this.#shadows?.release();
+      const shadows = ShadowResources.acquire(device);
+      this.#shadows = shadows;
+      const prevAmbient = this.#ambient;
+      const ambient = AmbientResources.acquire(device);
+      this.#ambient = ambient;
+      prevAmbient?.release();
+      const meshPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#meshBgl, this.#bucketBgl, shadows.layout, ambient.layout],
+      });
+      const meshVertex: GPUVertexState = {
+        module: meshModule,
+        entryPoint: 'vs',
+        buffers: [
+          {
+            arrayStride: TREE_VERTEX_STRIDE_BYTES,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x2' },
+            ],
+          },
+        ],
+      };
+
+      const impostorPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl, shadows.layout, ambient.layout],
+      });
+      const prepassTargets: GPUColorTargetState[] = [
+        { format: RENDER_TARGETS.normalRoughness.format },
+        { format: RENDER_TARGETS.motion.format },
+      ];
+      const meshPrimitive: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        cullMode: 'back',
+        frontFace: 'cw',
+      };
+      const impostorPrimitive: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        cullMode: 'none',
+      };
+      const depthGreater: GPUDepthStencilState = {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      };
+      const depthEqual: GPUDepthStencilState = {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'equal',
+      };
+
+      const [
+        clearP,
+        countP,
+        prefixP,
+        scatterP,
+        meshOpaqueP,
+        meshFadeP,
+        impostorP,
+        meshOpaqueEqP,
+        meshFadeEqP,
+        impostorEqP,
+        meshOpaquePreP,
+        meshFadePreP,
+        impostorPreP,
+      ] = await Promise.all([
+        device.createComputePipelineAsync({
+          label: 'trees cull clear',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csClear' },
+        }),
+        device.createComputePipelineAsync({
+          label: 'trees cull count',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csCount' },
+        }),
+        device.createComputePipelineAsync({
+          label: 'trees cull prefix',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csPrefixSum' },
+        }),
+        device.createComputePipelineAsync({
+          label: 'trees cull scatter',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csScatter' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh opaque',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fsOpaque',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: meshPrimitive,
+          depthStencil: depthGreater,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh fade',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: meshPrimitive,
+          depthStencil: depthGreater,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees impostor',
+          layout: impostorPipelineLayout,
+          vertex: { module: impostorModule, entryPoint: 'vs' },
+          fragment: {
+            module: impostorModule,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: impostorPrimitive,
+          depthStencil: depthGreater,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh opaque equal',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fsOpaque',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: meshPrimitive,
+          depthStencil: depthEqual,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh fade equal',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: meshPrimitive,
+          depthStencil: depthEqual,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees impostor equal',
+          layout: impostorPipelineLayout,
+          vertex: { module: impostorModule, entryPoint: 'vs' },
+          fragment: {
+            module: impostorModule,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: impostorPrimitive,
+          depthStencil: depthEqual,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh opaque prepass',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fsPrepassOpaque',
+            targets: prepassTargets,
+          },
+          primitive: meshPrimitive,
+          depthStencil: depthGreater,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh fade prepass',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fsPrepassFade',
+            targets: prepassTargets,
+          },
+          primitive: meshPrimitive,
+          depthStencil: depthGreater,
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees impostor prepass',
+          layout: impostorPipelineLayout,
+          vertex: { module: impostorModule, entryPoint: 'vs' },
+          fragment: {
+            module: impostorModule,
+            entryPoint: 'fsPrepass',
+            targets: prepassTargets,
+          },
+          primitive: impostorPrimitive,
+          depthStencil: depthGreater,
+        }),
+      ]);
+
+      if (gen !== this.#initGen) return;
+      this.#clearPipeline = clearP;
+      this.#countPipeline = countP;
+      this.#prefixPipeline = prefixP;
+      this.#scatterPipeline = scatterP;
+      this.#meshOpaquePipeline = meshOpaqueP;
+      this.#meshFadePipeline = meshFadeP;
+      this.#impostorPipeline = impostorP;
+      this.#meshOpaqueEqualPipeline = meshOpaqueEqP;
+      this.#meshFadeEqualPipeline = meshFadeEqP;
+      this.#impostorEqualPipeline = impostorEqP;
+      this.#meshOpaquePrepassPipeline = meshOpaquePreP;
+      this.#meshFadePrepassPipeline = meshFadePreP;
+      this.#impostorPrepassPipeline = impostorPreP;
+      this.#variantsDirty = true;
+      this.#reportMemory();
+    } catch (err) {
+      if (gen === this.#initGen) this.destroy();
+      throw err;
+    }
   }
 
   setRing(ring: RingSpec, ringKey?: RingKey): void {
@@ -1755,12 +1759,13 @@ export class TreePass implements RenderPass {
   }
 
   #createPackedPoolBuffer(device: GPUDevice, capacity: number): void {
-    this.#packedPoolBuffer?.destroy();
-    this.#packedPoolBuffer = device.createBuffer({
+    const next = device.createBuffer({
       label: `trees plant pool (${capacity})`,
       size: capacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
+    this.#packedPoolBuffer?.destroy();
+    this.#packedPoolBuffer = next;
     this.#poolGen++;
   }
 
