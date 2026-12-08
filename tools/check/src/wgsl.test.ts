@@ -54,6 +54,35 @@ describe('wgsl portability and binding checks', () => {
     );
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('real.ts:6:');
+
+    // Regexes with `{` inside template interpolations, postfix `! /` divisions on the same line,
+    // and marked `/* wgsl */` literals nested inside unmarked template `${...}` expressions.
+    const tricky = [
+      `const a = \`$${'{/[{]/.test(v)}'}\`;`,
+      'const half = count! / 2; const s1 = /* wgsl */ `',
+      `  $${'{/[{]/.test(v)}'}`,
+      '  @group(0) @binding(3) var<uniform> frame: FrameUniforms;',
+      '`;',
+      `const wrapped = \`/* wgsl */ \` + \`prefix $${'{wrap(/* wgsl */ `'}`,
+      '  @group(0) @binding(4) var<uniform> frame: FrameUniforms;',
+      '`)}`;',
+    ].join('\n');
+    const trickySnippets = extractInlineWgsl(tricky);
+    expect(trickySnippets).toHaveLength(2);
+    expect(trickySnippets[0]?.startLine).toBe(2);
+    expect(trickySnippets[1]?.startLine).toBe(6);
+    const e0 = lintWgslSource(
+      trickySnippets[0]?.code ?? '',
+      'tricky.ts',
+      (trickySnippets[0]?.startLine ?? 1) - 1,
+    );
+    const e1 = lintWgslSource(
+      trickySnippets[1]?.code ?? '',
+      'tricky.ts',
+      (trickySnippets[1]?.startLine ?? 1) - 1,
+    );
+    expect(e0[0]).toContain('tricky.ts:4:');
+    expect(e1[0]).toContain('tricky.ts:7:');
   });
 
   it('rejects FrameUniforms bound outside @group(0) @binding(0) var<uniform>', () => {

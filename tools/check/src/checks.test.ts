@@ -58,6 +58,8 @@ describe('imports', () => {
           'const doc = `\nimport { z } from "@arcward/core/deep";\n`;',
           'const str = "import(\'@arcward/core/deep\')";',
           'const re = /[\'"]/; // regex with quotes must not desync scanner',
+          "const half = count! / 2; const badAfterNonNull = import('@arcward/core/nonnull');",
+          'const ratio = +"8" / (await import("@arcward/noise/after-str")).value;',
           "import {\n  /* don't break on apostrophes or ; semicolons */\n  foo,\n} from '@arcward/core/internal';",
           "const dyn = () => import(/* note */ '@arcward/rng/secret');",
         ].join('\n'),
@@ -74,6 +76,9 @@ describe('imports', () => {
       ];
       const errors = checkImports(tmp, pkgs);
       expect(errors).toEqual([
+        "sample.ts: deep import '@arcward/core/nonnull'; import '@arcward/core' instead",
+        "sample.ts: deep import '@arcward/noise/after-str'; import '@arcward/noise' instead",
+        'sample.ts: imports @arcward/noise but @arcward/sample does not list it in package.json',
         "sample.ts: deep import '@arcward/core/internal'; import '@arcward/core' instead",
         "sample.ts: deep import '@arcward/rng/secret'; import '@arcward/rng' instead",
         'sample.ts: imports @arcward/rng but @arcward/sample does not list it in package.json',
@@ -137,6 +142,12 @@ describe('determinism', () => {
     }
     const afterUnterminated = stripNonCode("'unterminated\nMath.sin(x)");
     expect(afterUnterminated.split('\n')[1]).toBe('Math.sin(x)');
+
+    // Postfix TS non-null assertion `!` before `/` is division, while prefix `!` before `/` is regex.
+    const postfixDiv = stripNonCode('const x = count! / 2 + Math.sin(y);');
+    expect(postfixDiv).toContain('Math.sin(y)');
+    const prefixNeg = stripNonCode('return !/Math.sin/.test(s);');
+    expect(prefixNeg).not.toContain('Math.sin');
   });
 });
 

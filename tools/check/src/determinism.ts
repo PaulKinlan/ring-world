@@ -168,7 +168,19 @@ export function regexMayStart(codeSoFar: string): boolean {
   if (before === '') return true;
   if (before.endsWith('++') || before.endsWith('--')) return false; // n++ / 2
   const last = before[before.length - 1] as string;
-  if ('(,=:[!&|?{};+-*%<>~^'.includes(last)) return true;
+  if (last === '!') {
+    // Distinguish TypeScript postfix non-null assertions (`count! / 2`, `arr[0]! / 2`, `fn()! / 2`)
+    // from prefix logical negation (`!/re/.test(x)`, `return !/re/.test(x)`).
+    const prev = before.slice(0, -1).trimEnd();
+    if (prev !== '') {
+      const prevLast = prev[prev.length - 1] as string;
+      const prevIsKeyword =
+        /(?:^|[^\w$.])(?:return|throw|typeof|case|in|of|void|do|else|yield|await)$/.test(prev);
+      if (!prevIsKeyword && /[\w$)\]]/.test(prevLast)) return false;
+    }
+    return true;
+  }
+  if ('(,=:[&|?{};+-*%<>~^'.includes(last)) return true;
   return /(?:^|[^\w$.])(?:return|throw|typeof|case|in|of|void|do|else|yield|await)$/.test(before);
 }
 

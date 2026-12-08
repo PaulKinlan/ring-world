@@ -202,61 +202,158 @@ function skipTsString(src: string, start: number): number {
 
 /**
  * Skips a TS `${...}` template interpolation starting right after `${`, respecting nested
- * braces, comments, strings, and nested template literals. Appends newline-preserving blanks
- * into `out` if provided, and returns the index right after the matching `}`.
+ * braces, comments, strings, regex literals, and nested template literals. Appends
+ * newline-preserving blanks into `out` and also extracts any nested `/* wgsl *\/` templates
+ * into `extracted`, returning the index right after the matching `}`.
  */
-function skipTsInterpolation(src: string, start: number, out?: string[]): number {
+function skipTsInterpolation(
+  src: string,
+  start: number,
+  out: string[],
+  extracted: { code: string; startLine: number }[],
+): number {
   let i = start;
   let depth = 1;
+  let exprCode = '';
+  const templates: number[] = [];
+  let inTemplate = false;
   const blankRange = (a: number, b: number) => {
-    if (!out) return;
     for (let k = a; k < b; k++) out.push(src[k] === '\n' ? '\n' : ' ');
   };
-  while (i < src.length && depth > 0) {
+  while (i < src.length && (inTemplate || depth > 0)) {
     const ch = src[i] as string;
     const nx = src[i + 1];
-    if (ch === '/' && nx === '/') {
+    if (inTemplate) {
+      if (ch === '\\' && i + 1 < src.length) {
+        blankRange(i, i + 2);
+        i += 2;
+      } else if (ch === '`') {
+        inTemplate = false;
+        out.push(' ');
+        exprCode += '_';
+        i++;
+      } else if (ch === '$' && nx === '{') {
+        inTemplate = false;
+        templates.push(0);
+        out.push(' ', ' ');
+        exprCode += '  ';
+        i += 2;
+      } else {
+        out.push(ch === '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && nx !== '/' && nx !== '*' && regexMayStart(exprCode)) {
+      const s = i;
+      i = skipTsRegex(src, i);
+      blankRange(s, i);
+      exprCode += '_';
+    } else if (ch === '/' && nx === '/') {
       const s = i;
       while (i < src.length && src[i] !== '\n') i++;
       blankRange(s, i);
+      exprCode += ' ';
     } else if (ch === '/' && nx === '*') {
       const s = i;
       const end = src.indexOf('*/', i + 2);
-      i = end === -1 ? src.length : end + 2;
+      if (end === -1) {
+        blankRange(s, src.length);
+        return src.length;
+      }
+      const comment = src.slice(i, end + 2);
+      i = end + 2;
       blankRange(s, i);
+      exprCode += ' ';
+      if (/^\/\*\s*wgsl\s*\*\/$/.test(comment)) {
+        const wsStart = i;
+        let j = i;
+        while (j < src.length && /\s/.test(src[j] as string)) j++;
+        if (src[j] === '`') {
+          blankRange(wsStart, j + 1);
+          i = readMarkedWgslTemplate(src, j + 1, extracted, out);
+          exprCode += '_';
+        }
+      }
     } else if (ch === "'" || ch === '"') {
       const s = i;
       i = skipTsString(src, i);
       blankRange(s, i);
+      exprCode += '_';
     } else if (ch === '`') {
-      const s = i;
-      i = skipTsTemplate(src, i);
-      blankRange(s, i);
+      inTemplate = true;
+      out.push(' ');
+      i++;
     } else {
-      if (ch === '{') depth++;
-      else if (ch === '}') depth--;
-      if (out) out.push(ch === '\n' ? '\n' : ' ');
+      if (templates.length > 0) {
+        const top = templates.length - 1;
+        if (ch === '{') templates[top] = (templates[top] as number) + 1;
+        else if (ch === '}') {
+          if (templates[top] === 0) {
+            templates.pop();
+            inTemplate = true;
+            out.push(' ');
+            exprCode += ' ';
+            i++;
+            continue;
+          }
+          templates[top] = (templates[top] as number) - 1;
+        }
+      } else {
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+      }
+      out.push(ch === '\n' ? '\n' : ' ');
+      exprCode += ch;
       i++;
     }
   }
   return i;
 }
 
-/** Skips a non-WGSL TS template literal starting at the opening backtick. */
-function skipTsTemplate(src: string, start: number): number {
-  let i = start + 1;
+/**
+ * Reads a `/* wgsl *\/` template body starting right after its opening backtick, pushes the
+ * extracted snippet into `extracted`, optionally appends newline-preserving blanks to
+ * `outerBlank`, and returns the index right after the closing backtick (or EOF).
+ */
+function readMarkedWgslTemplate(
+  src: string,
+  start: number,
+  extracted: { code: string; startLine: number }[],
+  outerBlank?: string[],
+): number {
+  const startLine = lineAt(src, start);
+  const body: string[] = [];
+  let i = start;
   while (i < src.length) {
     const ch = src[i] as string;
     if (ch === '\\' && i + 1 < src.length) {
+      body.push(src.slice(i, i + 2));
+      if (outerBlank) {
+        outerBlank.push(' ', src[i + 1] === '\n' ? '\n' : ' ');
+      }
       i += 2;
-    } else if (ch === '`') {
-      return i + 1;
-    } else if (ch === '$' && src[i + 1] === '{') {
-      i = skipTsInterpolation(src, i + 2);
-    } else {
-      i++;
+      continue;
     }
+    if (ch === '`') {
+      if (outerBlank) outerBlank.push(' ');
+      i++;
+      break;
+    }
+    if (ch === '$' && src[i + 1] === '{') {
+      body.push('  ');
+      const interpStart = i;
+      i = skipTsInterpolation(src, i + 2, body, extracted);
+      if (outerBlank) {
+        for (let k = interpStart; k < i; k++) outerBlank.push(src[k] === '\n' ? '\n' : ' ');
+      }
+      continue;
+    }
+    body.push(ch);
+    if (outerBlank) outerBlank.push(ch === '\n' ? '\n' : ' ');
+    i++;
   }
+  extracted.push({ code: body.join(''), startLine });
   return i;
 }
 
@@ -278,17 +375,37 @@ function skipTsRegex(src: string, start: number): number {
 
 /**
  * Extracts inline WGSL template literals tagged with `/* wgsl *\/` from a TypeScript file,
- * ignoring markers inside TS comments, strings, or regexes and returning each snippet
- * alongside its 1-based starting line in the host file.
+ * ignoring markers inside TS comments, strings, or regexes, while still traversing executable
+ * `${...}` expressions inside unmarked templates. Returns each snippet alongside its 1-based
+ * starting line in the host file.
  */
 export function extractInlineWgsl(tsSource: string): { code: string; startLine: number }[] {
   const out: { code: string; startLine: number }[] = [];
   const n = tsSource.length;
   let i = 0;
   let codeSoFar = '';
+  const templates: number[] = [];
+  let inTemplate = false;
   while (i < n) {
     const c = tsSource[i] as string;
     const d = tsSource[i + 1];
+    if (inTemplate) {
+      if (c === '\\' && i + 1 < n) {
+        i += 2;
+      } else if (c === '`') {
+        inTemplate = false;
+        codeSoFar += '_';
+        i++;
+      } else if (c === '$' && d === '{') {
+        inTemplate = false;
+        templates.push(0);
+        codeSoFar += '  ';
+        i += 2;
+      } else {
+        i++;
+      }
+      continue;
+    }
     if (c === '/' && d !== '/' && d !== '*' && regexMayStart(codeSoFar)) {
       i = skipTsRegex(tsSource, i);
       codeSoFar += '_';
@@ -299,8 +416,8 @@ export function extractInlineWgsl(tsSource: string): { code: string; startLine: 
       i = skipTsString(tsSource, i);
       codeSoFar += '_';
     } else if (c === '`') {
-      i = skipTsTemplate(tsSource, i);
-      codeSoFar += '_';
+      inTemplate = true;
+      i++;
     } else if (c === '/' && d === '*') {
       const end = tsSource.indexOf('*/', i + 2);
       if (end === -1) break;
@@ -311,32 +428,23 @@ export function extractInlineWgsl(tsSource: string): { code: string; startLine: 
       let j = i;
       while (j < n && /\s/.test(tsSource[j] as string)) j++;
       if (tsSource[j] !== '`') continue;
-      const start = j + 1;
-      const startLine = lineAt(tsSource, start);
-      const body: string[] = [];
-      i = start;
-      while (i < n) {
-        const ch = tsSource[i] as string;
-        if (ch === '\\' && i + 1 < n) {
-          body.push(tsSource.slice(i, i + 2));
-          i += 2;
-          continue;
-        }
-        if (ch === '`') {
-          i++;
-          break;
-        }
-        if (ch === '$' && tsSource[i + 1] === '{') {
-          body.push('  ');
-          i = skipTsInterpolation(tsSource, i + 2, body);
-          continue;
-        }
-        body.push(ch);
-        i++;
-      }
+      i = readMarkedWgslTemplate(tsSource, j + 1, out);
       codeSoFar += '_';
-      out.push({ code: body.join(''), startLine });
     } else {
+      if (templates.length > 0) {
+        const top = templates.length - 1;
+        if (c === '{') templates[top] = (templates[top] as number) + 1;
+        else if (c === '}') {
+          if (templates[top] === 0) {
+            templates.pop();
+            inTemplate = true;
+            codeSoFar += ' ';
+            i++;
+            continue;
+          }
+          templates[top] = (templates[top] as number) - 1;
+        }
+      }
       codeSoFar += c;
       i++;
     }

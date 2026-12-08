@@ -86,11 +86,16 @@ export function stripNonImportCode(src: string): string {
         }
         i++;
       }
-      if (i < n && src[i] === c) i++;
+      const closed = i < n && src[i] === c;
+      if (closed) i++;
       if (keepSpecifier) {
         out += src.slice(start, i);
       } else {
-        for (let k = start; k < i; k++) out += blank(src[k] as string);
+        // Leave `_` on the closing quote (matching stripNonCode) so division right after a
+        // string literal (e.g. `+"8" / (await import(...))`) is not misread as a regex literal.
+        const blankEnd = closed ? i - 1 : i;
+        for (let k = start; k < blankEnd; k++) out += blank(src[k] as string);
+        if (closed) out += '_';
       }
     } else if (c === '`') {
       inTemplate = true;
