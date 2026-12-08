@@ -107,6 +107,7 @@ describe('shader-debug UI overlay', () => {
 
     const layer = parent.querySelector<HTMLElement>('[data-shader-debug-probe-layer]');
     expect(layer?.hidden).toBe(false);
+    expect(layer ? getComputedStyle(layer).pointerEvents : null).toBe('auto');
     layer?.dispatchEvent(
       new PointerEvent('pointerdown', { clientX: 250, clientY: 125, bubbles: true }),
     );

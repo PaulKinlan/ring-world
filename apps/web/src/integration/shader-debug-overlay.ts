@@ -331,7 +331,8 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   const probeLayer = document.createElement('div');
   probeLayer.dataset.shaderDebugProbeLayer = '1';
   probeLayer.hidden = true;
-  probeLayer.style.cssText = 'position:fixed;inset:0;z-index:24;cursor:crosshair;';
+  probeLayer.style.cssText =
+    'position:fixed;inset:0;z-index:24;cursor:crosshair;pointer-events:auto;';
 
   const reticle = document.createElement('div');
   reticle.dataset.shaderDebugReticle = '1';
