@@ -58,4 +58,6 @@ Flying from 2 m to 50 km and back on the synthetic terrain shows no cracks or ho
 
 ## Out of scope
 
-Vegetation, editable volumes (M2), aerial perspective (`render-atmosphere`).
+Vegetation, editable volumes (M2), aerial perspective (`render-atmosphere`). The OPFS
+tile cache keyed by generator version, seed and tile, and per-kind priority queues from
+`docs/design/24` (PR 8), are a follow-up task; keep `stream.ts` shaped so they slot in.

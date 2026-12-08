@@ -65,5 +65,6 @@ CPU histograms arrive in the local collector; device loss recovers.
 
 ## Out of scope
 
-Sky, terrain, atmosphere passes (own tasks). Main-thread fallback for browsers without
+Sky, terrain, atmosphere passes (own tasks). The renderer-enforced 3 Hz flash limit
+from `docs/design/30` (PR 8) is a follow-up task; leave a post-tone-map hook for it. Main-thread fallback for browsers without
 WebGPU in workers (not needed: Chrome first).
