@@ -29,11 +29,15 @@ describe('userAgentClass', () => {
 });
 
 describe('scrubbing', () => {
-  it('drops query and fragment and hashes the ring name', async () => {
-    const a = await scrubPageUrl('https://x.test/r/Pauls%20Ring/s3?x=1#f');
-    const b = await scrubPageUrl('https://x.test/r/pauls ring/s3');
-    expect(a).toMatch(/^https:\/\/x\.test\/r\/~[0-9a-f]{16}\/s3$/);
-    expect(a).toBe(b);
+  it('preserves shareable world paths and canonical world params while dropping secrets and fragments', async () => {
+    expect(
+      await scrubPageUrl(
+        'https://x.test/r/amber-hollow/tavu-mirel/1,2?t=0.5&class=great&token=secret#frag',
+      ),
+    ).toBe('https://x.test/r/amber-hollow/tavu-mirel/1,2?t=0.5&class=great');
+    expect(await scrubPageUrl('https://x.test/r/Pauls%20Ring/s3?x=1#f')).toBe(
+      'https://x.test/r/Pauls%20Ring/s3',
+    );
     expect(await scrubPageUrl('https://x.test/assets/a.js?v=1')).toBe('https://x.test/assets/a.js');
     expect(await scrubPageUrl('not a url')).toBeNull();
   });
@@ -46,24 +50,37 @@ describe('scrubbing', () => {
 });
 
 describe('scrubFreeText and scrubAddress', () => {
-  it('hashes ring names in URLs inside stacks and keeps line and column', async () => {
-    const out = await scrubFreeText('at loop (https://h.test/r/PrivateRing:1:20)', 1000);
-    expect(out).not.toContain('PrivateRing');
-    expect(out).toMatch(/^at loop \(https:\/\/h\.test\/r\/~[0-9a-f]{16}:1:20\)$/);
-    const prefix = await scrubFreeText(
-      'compare https://h/r/home with https://h/r/home-paul-smith',
+  it('preserves world links in URLs inside stacks while stripping secrets and emails', async () => {
+    const out = await scrubFreeText(
+      'at loop (https://h.test/r/amber-hollow?t=0.5&token=s:1:20)',
       1000,
     );
-    expect(prefix).not.toMatch(/home|paul|smith/);
+    expect(out).toBe('at loop (https://h.test/r/amber-hollow?t=0.5:1:20)');
     expect(await scrubFreeText('see https://h.test/a.js?token=s for me@x.org', 1000)).toBe(
       'see https://h.test/a.js for <email>',
     );
+    expect(await scrubFreeText('at f (https://h.test/assets/alice@example.com.js:1:2)', 1000)).toBe(
+      'at f (https://h.test/assets/<email>:1:2)',
+    );
   });
-  it('keeps seed addresses and reduces the rest', async () => {
+  it('re-encodes world query parameter values without breaking canonical commas', async () => {
+    expect(
+      await scrubAddress('/r/amber-hollow?flags=debug%26token%3Dsecret&look=180,10&token=drop'),
+    ).toBe('/r/amber-hollow?flags=debug%26token%3Dsecret&look=180,10');
+    expect(
+      await scrubPageUrl('https://x.test/r/amber-hollow?flags=a%26b%3Dc&look=270,15#frag'),
+    ).toBe('https://x.test/r/amber-hollow?flags=a%26b%3Dc&look=270,15');
+  });
+  it('preserves exact shareable world links and legacy seed addresses, hashing unrecognised strings', async () => {
     expect(await scrubAddress('seed:9f3a/s3/1.5,2')).toBe('seed:9f3a/s3/1.5,2');
     expect(await scrubAddress('seed:9f3a/s3?token=x')).toBe('seed:9f3a/s3');
-    const path = await scrubAddress('/r/Pauls%20Ring/s3?token=secret');
-    expect(path).toMatch(/^\/r\/~[0-9a-f]{16}\/s3$/);
+    expect(
+      await scrubAddress(
+        '/r/amber-hollow/tavu-mirel/1.5,-2?t=0.82&look=270,15&class=orbital&token=secret#here',
+      ),
+    ).toBe('/r/amber-hollow/tavu-mirel/1.5,-2?t=0.82&look=270,15&class=orbital');
+    expect(await scrubAddress('/r/Pauls%20Ring/s3?token=secret')).toBe('/r/Pauls%20Ring/s3');
+    expect(await scrubAddress('/r/alice%40example.com/s3?t=0.5')).toBe('/r/<email>/s3?t=0.5');
     expect(await scrubAddress('Pauls Ring')).toMatch(/^~[0-9a-f]{16}$/);
   });
 });

@@ -46,16 +46,22 @@ describe('planBatch', () => {
 });
 
 describe('planBatch privacy and limits', () => {
-  it('reduces typed addresses on every row, errors included', async () => {
+  it('preserves exact shareable world links while stripping secret query params on every row', async () => {
     const b = batch([
       { k: 'event', n: 'e', th: 'main', t: 1 },
-      { k: 'error', th: 'main', t: 1, msg: 'm', stack: 'at f (https://h/r/PrivateRing:1:2)' },
+      {
+        k: 'error',
+        th: 'main',
+        t: 1,
+        msg: 'm for me@example.com',
+        stack: 'at f (https://h/r/amber-hollow?t=0.5&token=secret:1:2)',
+      },
     ]);
-    b.ctx.address = '/r/Pauls%20Ring/s3?token=secret';
+    b.ctx.address = '/r/amber-hollow/tavu-mirel/1,2?t=0.5&class=great&token=secret';
     const plan = await planBatch(b, 'dev', 1);
     for (const row of plan.rows) {
-      expect(String(row.values.address)).toMatch(/^\/r\/~[0-9a-f]{16}\/s3$/);
-      expect(JSON.stringify(row.values)).not.toMatch(/Pauls|PrivateRing|secret/);
+      expect(row.values.address).toBe('/r/amber-hollow/tavu-mirel/1,2?t=0.5&class=great');
+      expect(JSON.stringify(row.values)).not.toMatch(/secret|me@example\.com/);
     }
   });
   it('keeps event data valid JSON when it is too long', async () => {

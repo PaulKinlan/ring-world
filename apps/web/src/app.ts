@@ -17,7 +17,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
-import { applyTelemetryQuery, type Hub, initObs, obs, seedAddress, startHub } from '@arcward/obs';
+import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
@@ -239,7 +239,7 @@ export function startApp(opts: AppOptions): App {
     hist.replaceState(hist.state, '', link(a));
     const s = sectorOf(spec, p.pos);
     hub.setContext({
-      address: seedAddress({ seed: spec.seed, sector: s.sector, x: s.x * 1000, y: s.y * 1000 }),
+      address: formatAddress({ ...a, sector: s.sector, x: s.x, y: s.y }),
     });
     return p;
   });
@@ -385,12 +385,7 @@ export function startApp(opts: AppOptions): App {
       if (now - lastObsAddress < obsAddressMs) return;
       lastObsAddress = now;
       hub.setContext({
-        address: seedAddress({
-          seed: spec.seed,
-          sector: a.sector as string,
-          x: (a.x ?? 0) * 1000,
-          y: (a.y ?? 0) * 1000,
-        }),
+        address: formatAddress(a),
       });
     });
   });
