@@ -146,11 +146,25 @@ function cloneOrigin(origin: RingPos): ResidentMeta {
   };
 }
 
+function isFiniteOrigin(origin: RingPos): boolean {
+  return (
+    Number.isFinite(origin.ts0) &&
+    Number.isFinite(origin.s) &&
+    Number.isFinite(origin.u) &&
+    Number.isFinite(origin.h)
+  );
+}
+
 function distanceSqToCamera(origin: RingPos, ctx: FrameContext): number {
-  const ds = deltaPosS(ctx.view, origin, ctx.ring.circumferenceM);
+  const C = ctx.ring.circumferenceM;
+  if (!(C > 0) || !Number.isFinite(C) || !isFiniteOrigin(origin)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const ds = deltaPosS(ctx.view, origin, C);
   const du = origin.u - ctx.view.u;
   const dh = origin.h - ctx.view.h;
-  return ds * ds + du * du + dh * dh;
+  const distSq = ds * ds + du * du + dh * dh;
+  return Number.isFinite(distSq) ? distSq : Number.POSITIVE_INFINITY;
 }
 
 export class DiggingPass implements FrameHookPass {
@@ -220,11 +234,25 @@ export class DiggingPass implements FrameHookPass {
   readonly #originScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
   constructor(options: DiggingPassOptions = {}) {
-    this.#maxChunks = options.maxChunks ?? DEFAULT_MAX_CHUNKS;
-    this.#maxVertexBytes = options.maxVertexBytes ?? DEFAULT_MAX_VERTEX_BYTES;
-    this.#maxIndexBytes = options.maxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
-    this.#maxUploadsPerFrame = Math.max(1, options.maxUploadsPerFrame ?? DIG_MAX_UPLOADS_PER_FRAME);
-    this.#uploadSliceMs = Math.max(0, options.uploadSliceMs ?? DIG_UPLOAD_SLICE_MS);
+    const rawMaxChunks = options.maxChunks ?? DEFAULT_MAX_CHUNKS;
+    this.#maxChunks =
+      Number.isInteger(rawMaxChunks) && rawMaxChunks > 0 ? rawMaxChunks : DEFAULT_MAX_CHUNKS;
+    const rawVert = options.maxVertexBytes ?? DEFAULT_MAX_VERTEX_BYTES;
+    this.#maxVertexBytes =
+      Number.isInteger(rawVert) && rawVert > 0 && rawVert % DIG_VERTEX_STRIDE_BYTES === 0
+        ? rawVert
+        : DEFAULT_MAX_VERTEX_BYTES;
+    const rawIdx = options.maxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
+    this.#maxIndexBytes =
+      Number.isInteger(rawIdx) && rawIdx > 0 && rawIdx % 4 === 0 ? rawIdx : DEFAULT_MAX_INDEX_BYTES;
+    const rawUploads = options.maxUploadsPerFrame ?? DIG_MAX_UPLOADS_PER_FRAME;
+    this.#maxUploadsPerFrame =
+      Number.isFinite(rawUploads) && rawUploads >= 1
+        ? Math.floor(rawUploads)
+        : DIG_MAX_UPLOADS_PER_FRAME;
+    const rawSlice = options.uploadSliceMs ?? DIG_UPLOAD_SLICE_MS;
+    this.#uploadSliceMs =
+      Number.isFinite(rawSlice) && rawSlice >= 0 ? rawSlice : DIG_UPLOAD_SLICE_MS;
     this.#instanceData = new Float32Array(new ArrayBuffer(this.#maxChunks * INSTANCE_BYTES));
   }
 
@@ -242,6 +270,7 @@ export class DiggingPass implements FrameHookPass {
 
   /** Queues a pre-meshed edited chunk for bounded GPU upload (replaces any earlier queued entry for `key`). */
   enqueueChunk(key: string, origin: RingPos, mesh: DigChunkMesh): void {
+    if (!isFiniteOrigin(origin)) return;
     this.#pending.set(key, {
       kind: 'mesh',
       key,
@@ -252,6 +281,7 @@ export class DiggingPass implements FrameHookPass {
 
   /** Queues a padded density chunk to be meshed via Naive Surface Nets and uploaded inside the frame budget. */
   enqueueDensityChunk(key: string, origin: RingPos, chunk: DensityChunkView): void {
+    if (!isFiniteOrigin(origin)) return;
     this.#pending.set(key, {
       kind: 'density',
       key,
@@ -276,12 +306,39 @@ export class DiggingPass implements FrameHookPass {
   /** Clears all resident and pending edited chunks without releasing GPU pool buffers. */
   clearChunks(): void {
     this.#pending.clear();
+    this.#pendingKeys.length = 0;
+    this.#pendingDist.length = 0;
     this.#resident.clear();
     this.#pool?.clear();
+    this.#draws.length = 0;
     this.#drawCount = 0;
+    this.#preparedFrameSeq = -1;
+  }
+
+  #releaseGpuResources(): void {
+    this.#resident.clear();
+    this.#draws.length = 0;
+    this.#drawCount = 0;
+    this.#preparedFrameSeq = -1;
+    this.#pool?.destroy();
+    this.#pool = null;
+    this.#paletteBuffer?.destroy();
+    this.#paletteBuffer = null;
+    this.#instanceBuffer?.destroy();
+    this.#instanceBuffer = null;
+    this.#bgl = null;
+    this.#bindGroup = null;
+    this.#cachedFrameUniforms = null;
+    this.#litGreaterPipeline = null;
+    this.#litEqualPipeline = null;
+    this.#debugGreaterPipeline = null;
+    this.#debugEqualPipeline = null;
+    this.#prepassPipeline = null;
+    this.#device = null;
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.#releaseGpuResources();
     this.#destroyed = false;
     this.#device = device;
     this.#pool = new DigAtlasPool(device, {
@@ -511,6 +568,9 @@ export class DiggingPass implements FrameHookPass {
 
     const C = ctx.ring.circumferenceM;
     const camU = ctx.view.u;
+    if (!(C > 0) || !Number.isFinite(C) || !Number.isFinite(camU) || !Number.isFinite(ctx.view.h)) {
+      return;
+    }
     let instanceIndex = 0;
 
     for (const meta of this.#resident.values()) {
@@ -523,6 +583,9 @@ export class DiggingPass implements FrameHookPass {
       this.#originScratch.h = meta.h;
       const ds = deltaPosS(ctx.view, this.#originScratch, C);
       const du = meta.u - camU;
+      const dh = meta.h - ctx.view.h;
+      const distSq = ds * ds + du * du + dh * dh;
+      if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(distSq)) continue;
       const o = instanceIndex * INSTANCE_FLOATS;
       this.#instanceData[o] = ds;
       this.#instanceData[o + 1] = du;
@@ -533,8 +596,6 @@ export class DiggingPass implements FrameHookPass {
       this.#instanceData[o + 6] = meta.modH;
       this.#instanceData[o + 7] = 0;
 
-      const dh = meta.h - ctx.view.h;
-      const distSq = ds * ds + du * du + dh * dh;
       let draw = this.#draws[instanceIndex];
       if (!draw) {
         draw = { slot, instanceIndex, distSq };
@@ -630,21 +691,7 @@ export class DiggingPass implements FrameHookPass {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.clearChunks();
-    this.#pool?.destroy();
-    this.#pool = null;
-    this.#paletteBuffer?.destroy();
-    this.#paletteBuffer = null;
-    this.#instanceBuffer?.destroy();
-    this.#instanceBuffer = null;
-    this.#bgl = null;
-    this.#bindGroup = null;
-    this.#cachedFrameUniforms = null;
-    this.#litGreaterPipeline = null;
-    this.#litEqualPipeline = null;
-    this.#debugGreaterPipeline = null;
-    this.#debugEqualPipeline = null;
-    this.#prepassPipeline = null;
-    this.#device = null;
+    this.#releaseGpuResources();
   }
 }
 

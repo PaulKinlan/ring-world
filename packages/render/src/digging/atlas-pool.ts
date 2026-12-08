@@ -65,6 +65,9 @@ export class SpanAllocator {
   }
 
   free(offset: number, size: number): void {
+    if (!Number.isInteger(offset) || !Number.isInteger(size)) {
+      throw new RangeError(`span offset and size must be integers, got [${offset}, ${size})`);
+    }
     if (size <= 0) return;
     if (offset < 0 || offset + size > this.capacity) {
       throw new RangeError(`span [${offset}, ${offset + size}) exceeds capacity ${this.capacity}`);
@@ -156,27 +159,43 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
   #destroyed = false;
 
   constructor(device: DigAtlasDevice, options: DigAtlasPoolOptions) {
-    if (options.maxVertexBytes % DIG_VERTEX_STRIDE_BYTES !== 0) {
+    if (
+      !Number.isInteger(options.maxVertexBytes) ||
+      options.maxVertexBytes <= 0 ||
+      options.maxVertexBytes % DIG_VERTEX_STRIDE_BYTES !== 0
+    ) {
       throw new RangeError(
-        `maxVertexBytes (${options.maxVertexBytes}) must be a multiple of ${DIG_VERTEX_STRIDE_BYTES}`,
+        `maxVertexBytes (${options.maxVertexBytes}) must be a positive multiple of ${DIG_VERTEX_STRIDE_BYTES}`,
       );
     }
-    if (options.maxIndexBytes % 4 !== 0) {
-      throw new RangeError(`maxIndexBytes (${options.maxIndexBytes}) must be a multiple of 4`);
+    if (
+      !Number.isInteger(options.maxIndexBytes) ||
+      options.maxIndexBytes <= 0 ||
+      options.maxIndexBytes % 4 !== 0
+    ) {
+      throw new RangeError(
+        `maxIndexBytes (${options.maxIndexBytes}) must be a positive multiple of 4`,
+      );
     }
     this.#device = device;
     this.#vertAlloc = new SpanAllocator(options.maxVertexBytes, DIG_VERTEX_STRIDE_BYTES);
     this.#idxAlloc = new SpanAllocator(options.maxIndexBytes, 4);
-    this.vertexBuffer = device.createBuffer({
+    const vertexBuffer = device.createBuffer({
       label: 'digging-atlas-vertices',
       size: options.maxVertexBytes,
       usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
     }) as TBuffer;
-    this.indexBuffer = device.createBuffer({
-      label: 'digging-atlas-indices',
-      size: options.maxIndexBytes,
-      usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
-    }) as TBuffer;
+    try {
+      this.indexBuffer = device.createBuffer({
+        label: 'digging-atlas-indices',
+        size: options.maxIndexBytes,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
+      }) as TBuffer;
+    } catch (err) {
+      vertexBuffer.destroy();
+      throw err;
+    }
+    this.vertexBuffer = vertexBuffer;
   }
 
   #ensurePackScratch(bytes: number): Uint8Array<ArrayBuffer> {
@@ -188,24 +207,40 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
     return this.#packScratch;
   }
 
-  #asArrayBufferIndices(indices: Uint32Array): Uint32Array<ArrayBuffer> {
-    if (indices.buffer instanceof ArrayBuffer) {
-      return indices as Uint32Array<ArrayBuffer>;
+  #asArrayBufferIndices(indices: Uint32Array, count: number): Uint32Array<ArrayBuffer> {
+    const view = indices.length === count ? indices : indices.subarray(0, count);
+    if (view.buffer instanceof ArrayBuffer) {
+      return view as Uint32Array<ArrayBuffer>;
     }
-    if (this.#indexScratch.length < indices.length) {
-      this.#indexScratch = new Uint32Array(new ArrayBuffer(indices.byteLength));
+    if (this.#indexScratch.length < count) {
+      this.#indexScratch = new Uint32Array(new ArrayBuffer(count * 4));
     }
-    this.#indexScratch.set(indices);
-    return this.#indexScratch.subarray(0, indices.length);
+    this.#indexScratch.set(view);
+    return this.#indexScratch.subarray(0, count);
   }
 
   upsert(key: string, mesh: DigChunkMesh): DigAtlasUpsertResult {
     if (this.#destroyed) {
       throw new Error('DigAtlasPool has been destroyed');
     }
+    if (
+      !Number.isInteger(mesh.vertexCount) ||
+      mesh.vertexCount < 0 ||
+      !Number.isInteger(mesh.indexCount) ||
+      mesh.indexCount < 0
+    ) {
+      throw new RangeError(
+        `mesh vertexCount (${mesh.vertexCount}) and indexCount (${mesh.indexCount}) must be non-negative integers`,
+      );
+    }
     if (mesh.vertexCount === 0 || mesh.indexCount === 0) {
       const had = this.remove(key);
       return { ok: true, slot: null, reused: had };
+    }
+    if (mesh.positions.length < mesh.vertexCount * 3 || mesh.indices.length < mesh.indexCount) {
+      throw new RangeError(
+        `mesh typed arrays shorter than declared counts (vertices=${mesh.vertexCount}, indices=${mesh.indexCount})`,
+      );
     }
 
     const needVert = alignUp(mesh.vertexCount * DIG_VERTEX_STRIDE_BYTES, DIG_VERTEX_STRIDE_BYTES);
@@ -258,7 +293,7 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
     }
 
     const packed = packDigVertices(mesh, this.#ensurePackScratch(needVert));
-    const idxView = this.#asArrayBufferIndices(mesh.indices);
+    const idxView = this.#asArrayBufferIndices(mesh.indices, mesh.indexCount);
     this.#device.queue.writeBuffer(
       this.vertexBuffer,
       vertexSpan.offset,
@@ -267,7 +302,7 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
       packed.byteLength,
     );
     // WebGPU GPUQueue.writeBuffer interprets `size` in elements for TypedArray sources.
-    this.#device.queue.writeBuffer(this.indexBuffer, indexSpan.offset, idxView, 0, idxView.length);
+    this.#device.queue.writeBuffer(this.indexBuffer, indexSpan.offset, idxView, 0, mesh.indexCount);
 
     const slot: DigChunkSlot = {
       key,

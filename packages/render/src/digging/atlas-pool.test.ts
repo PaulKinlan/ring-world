@@ -74,6 +74,11 @@ describe('SpanAllocator', () => {
     alloc.free(0, 16);
     expect(() => alloc.free(0, 16)).toThrow(RangeError);
     expect(() => alloc.free(60, 8)).toThrow(RangeError);
+    expect(() => alloc.free(Number.NaN, 16)).toThrow(RangeError);
+    expect(() => alloc.free(0, Number.NaN)).toThrow(RangeError);
+    expect(() => alloc.free(0.5, 4)).toThrow(RangeError);
+    expect(alloc.usedBytes).toBe(0);
+    expect(alloc.freeSpanCount).toBe(1);
   });
 });
 
@@ -143,5 +148,50 @@ describe('DigAtlasPool', () => {
     expect(destroyed).toEqual(['digging-atlas-vertices', 'digging-atlas-indices']);
     expect(() => pool.upsert('2,0,0', fakeMesh(1, 3))).toThrow();
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('writes strictly mesh.indexCount elements for oversized scratch arrays and cleans up vertexBuffer if indexBuffer creation fails', () => {
+    const { device, writes } = fakeDevice();
+    const pool = new DigAtlasPool(device, {
+      maxVertexBytes: 8 * DIG_VERTEX_STRIDE_BYTES,
+      maxIndexBytes: 12 * 4,
+    });
+    const scratchMesh: DigChunkMesh = {
+      ...fakeMesh(3, 3),
+      indices: new Uint32Array(64), // much larger than indexCount=3 and even maxIndexBytes!
+    };
+    const res = pool.upsert('scratch', scratchMesh);
+    expect(res.ok).toBe(true);
+    const idxWrite = writes.find((w) => w.label === 'digging-atlas-indices');
+    expect(idxWrite).toEqual({ label: 'digging-atlas-indices', offset: 0, size: 3 * 4 });
+
+    expect(() => pool.upsert('bad', { ...fakeMesh(3, 3), indexCount: -3 })).toThrow(RangeError);
+    expect(() => pool.upsert('short', { ...fakeMesh(3, 6), indices: new Uint32Array(2) })).toThrow(
+      RangeError,
+    );
+    pool.destroy();
+
+    const destroyedOnFail: string[] = [];
+    let call = 0;
+    const failingDevice: DigAtlasDevice = {
+      createBuffer(desc) {
+        call += 1;
+        if (call === 2) throw new Error('OOM creating index buffer');
+        return {
+          destroy() {
+            destroyedOnFail.push(desc.label ?? 'buf');
+          },
+        };
+      },
+      queue: { writeBuffer() {} },
+    };
+    expect(
+      () =>
+        new DigAtlasPool(failingDevice, {
+          maxVertexBytes: 4 * DIG_VERTEX_STRIDE_BYTES,
+          maxIndexBytes: 16,
+        }),
+    ).toThrow('OOM creating index buffer');
+    expect(destroyedOnFail).toEqual(['digging-atlas-vertices']);
   });
 });

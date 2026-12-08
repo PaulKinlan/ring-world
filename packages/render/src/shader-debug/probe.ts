@@ -28,7 +28,18 @@ export function decodeProbeReadback(
   data: Float32Array,
 ): ShaderDebugProbe {
   const depth = data[3] ?? 0;
-  if (!(depth > 0)) {
+  const wx = data[0] ?? 0;
+  const wy = data[1] ?? 0;
+  const wz = data[2] ?? 0;
+  const dist = Math.hypot(wx, wy, wz);
+  if (
+    !Number.isFinite(depth) ||
+    !(depth > 0) ||
+    !Number.isFinite(wx) ||
+    !Number.isFinite(wy) ||
+    !Number.isFinite(wz) ||
+    !Number.isFinite(dist)
+  ) {
     return {
       normX,
       normY,
@@ -38,17 +49,18 @@ export function decodeProbeReadback(
       normal: null,
     };
   }
-  const wx = data[0] ?? 0;
-  const wy = data[1] ?? 0;
-  const wz = data[2] ?? 0;
-  const validNormal = (data[7] ?? 0) > 0.5;
+  const nx = data[4] ?? 0;
+  const ny = data[5] ?? 0;
+  const nz = data[6] ?? 0;
+  const validNormal =
+    (data[7] ?? 0) > 0.5 && Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz);
   return {
     normX,
     normY,
     depth,
-    distanceM: Math.hypot(wx, wy, wz),
+    distanceM: dist,
     worldPos: [wx, wy, wz],
-    normal: validNormal ? [data[4] ?? 0, data[5] ?? 0, data[6] ?? 0] : null,
+    normal: validNormal ? [nx, ny, nz] : null,
   };
 }
 
@@ -65,6 +77,7 @@ export class ShaderDebugProbeSampler {
 
   readonly #reqData = new Float32Array(4);
   #pending: PendingProbe | null = null;
+  #active: PendingProbe | null = null;
   #queued: PendingProbe | null = null;
   #reading = false;
   #destroyed = false;
@@ -104,6 +117,7 @@ export class ShaderDebugProbeSampler {
   ): void {
     if (this.#destroyed || this.#reading || !this.#pending) return;
     if (this.#device !== device) {
+      this.#gen++;
       this.#releaseGpuResources();
       this.#initGpuResources(device);
     }
@@ -135,6 +149,7 @@ export class ShaderDebugProbeSampler {
 
     const req = this.#pending;
     this.#pending = null;
+    this.#active = req;
     this.#reading = true;
     const gen = this.#gen;
 
@@ -151,49 +166,71 @@ export class ShaderDebugProbeSampler {
     pass.end();
     encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, PROBE_BYTES);
 
-    const finishRead = () => {
-      this.#reading = false;
-      if (!this.#destroyed && gen === this.#gen && !this.#pending && this.#queued) {
-        this.#pending = this.#queued;
-        this.#queued = null;
+    const finishRead = (result: ShaderDebugProbe | null) => {
+      if (this.#active === req) this.#active = null;
+      if (gen === this.#gen) {
+        this.#reading = false;
+        if (!this.#destroyed && !this.#pending && this.#queued) {
+          this.#pending = this.#queued;
+          this.#queued = null;
+        }
+      }
+      req.resolve(result);
+    };
+
+    const safeUnmap = () => {
+      try {
+        if (readBuf.mapState === 'mapped') readBuf.unmap();
+      } catch {
+        // Buffer may already be destroyed on device loss.
       }
     };
 
     // Defer readback until after Renderer.frame() submits the command buffer synchronously.
     queueMicrotask(() => {
       if (this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) {
-        finishRead();
-        req.resolve(null);
+        finishRead(null);
         return;
       }
       void device.queue
         .onSubmittedWorkDone()
         .then(() => {
-          if (this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) return;
-          return readBuf.mapAsync(GPUMapMode.READ);
+          if (this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) return false;
+          return readBuf.mapAsync(GPUMapMode.READ).then(() => true);
         })
-        .then(() => {
-          if (this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) {
-            finishRead();
-            req.resolve(null);
+        .then((mapped) => {
+          if (!mapped || this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) {
+            if (mapped) safeUnmap();
+            finishRead(null);
             return;
           }
           const copy = new Float32Array(8);
-          copy.set(new Float32Array(readBuf.getMappedRange(), 0, 8));
-          readBuf.unmap();
-          finishRead();
-          req.resolve(decodeProbeReadback(req.normX, req.normY, copy));
+          try {
+            copy.set(new Float32Array(readBuf.getMappedRange(), 0, 8));
+          } finally {
+            safeUnmap();
+          }
+          finishRead(decodeProbeReadback(req.normX, req.normY, copy));
         })
         .catch(() => {
-          try {
-            if (readBuf.mapState === 'mapped') readBuf.unmap();
-          } catch {
-            // Buffer may already be destroyed on device loss.
-          }
-          finishRead();
-          req.resolve(null);
+          safeUnmap();
+          finishRead(null);
         });
     });
+  }
+
+  /** Resets sampler state for pass re-initialization after `destroy()` or device recovery. */
+  reset(): void {
+    this.#destroyed = false;
+    this.#gen++;
+    this.#pending?.resolve(null);
+    this.#pending = null;
+    this.#active?.resolve(null);
+    this.#active = null;
+    this.#queued?.resolve(null);
+    this.#queued = null;
+    this.#reading = false;
+    this.#releaseGpuResources();
   }
 
   destroy(): void {
@@ -201,6 +238,8 @@ export class ShaderDebugProbeSampler {
     this.#gen++;
     this.#pending?.resolve(null);
     this.#pending = null;
+    this.#active?.resolve(null);
+    this.#active = null;
     this.#queued?.resolve(null);
     this.#queued = null;
     this.#reading = false;
