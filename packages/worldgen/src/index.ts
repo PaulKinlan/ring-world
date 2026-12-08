@@ -17,6 +17,12 @@ export {
   sampleProvinceInto,
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
+export {
+  generateOverview,
+  overviewSize,
+  overviewTexelCoords,
+  splitOverviewRows,
+} from './overview/overview.ts';
 export { groundFor } from './terrain/ground.ts';
 export {
   classifyMaterial,
