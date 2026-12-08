@@ -58,10 +58,12 @@ export function writeAmbienceParams(views: AmbienceViews, params: Readonly<Ambie
   const shared = isSharedViews(views);
   const i32 = views.i32;
   const f32 = views.f32;
-  const prev = shared ? Atomics.load(i32, SEQ_INDEX) : (i32[SEQ_INDEX] ?? 0);
-  const odd = (prev + 1) | 1;
-  if (shared) Atomics.store(i32, SEQ_INDEX, odd);
-  else i32[SEQ_INDEX] = odd;
+  // Seq-cst RMW (ldaddal on ARM64) orders payload stores strictly between odd/even transitions.
+  if (shared) {
+    Atomics.add(i32, SEQ_INDEX, 1);
+  } else {
+    i32[SEQ_INDEX] = ((i32[SEQ_INDEX] ?? 0) + 1) | 0;
+  }
 
   f32[FLOAT_BASE + 0] = writeScratch.shelter;
   f32[FLOAT_BASE + 1] = writeScratch.waterProximity;
@@ -74,9 +76,14 @@ export function writeAmbienceParams(views: AmbienceViews, params: Readonly<Ambie
   f32[FLOAT_BASE + 8] = writeScratch.waterGain;
   f32[FLOAT_BASE + 9] = writeScratch.mono ? 1 : 0;
 
-  const even = (odd + 1) >>> 0;
-  if (shared) Atomics.store(i32, SEQ_INDEX, even);
-  else i32[SEQ_INDEX] = even;
+  if (shared) {
+    const prevOdd = Atomics.add(i32, SEQ_INDEX, 1);
+    // Avoid landing on committed seq === 0 across signed 32-bit wraparound (-1 + 1 -> 0).
+    if (prevOdd === -1) Atomics.add(i32, SEQ_INDEX, 2);
+  } else {
+    const nextEven = ((i32[SEQ_INDEX] ?? 0) + 1) | 0;
+    i32[SEQ_INDEX] = nextEven === 0 ? 2 : nextEven;
+  }
 }
 
 /**
@@ -104,7 +111,8 @@ export function readAmbienceParams(
     const windGain = f32[FLOAT_BASE + 7] ?? 1;
     const waterGain = f32[FLOAT_BASE + 8] ?? 1;
     const mono = (f32[FLOAT_BASE + 9] ?? 0) >= 0.5;
-    const after = shared ? Atomics.load(i32, SEQ_INDEX) : (i32[SEQ_INDEX] ?? 0);
+    // Release-acquire RMW prevents preceding plain f32 loads from reordering past the closing check on ARM64.
+    const after = shared ? Atomics.or(i32, SEQ_INDEX, 0) : (i32[SEQ_INDEX] ?? 0);
     if (after !== before) continue;
     out.shelter = shelter;
     out.waterProximity = waterProximity;
