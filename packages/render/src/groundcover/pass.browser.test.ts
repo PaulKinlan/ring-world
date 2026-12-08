@@ -19,7 +19,8 @@ import { captureFrame, FakeView } from '../frame/testing.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
-import { GroundCoverPass, flag as groundCoverFlag } from './pass.ts';
+import { buildGroundCoverShaderWgsl, GroundCoverPass, flag as groundCoverFlag } from './pass.ts';
+import { resolveGroundCoverSpecies } from './species.ts';
 
 const W = 128;
 const H = 72;
@@ -322,4 +323,191 @@ describe('GroundCoverPass (WebGPU)', () => {
     const diffPct = (diffCount / (W * H)) * 100;
     expect(diffPct, `golden diffPct=${diffPct.toFixed(2)}% maxCh=${maxChDiff}`).toBeLessThan(1.5);
   });
+
+  it('gates foliage scattering by sunVis, locks shared wind across origin rebases, and scales wind by bladeHeight (#535)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const shader = buildGroundCoverShaderWgsl();
+    expect(shader).toContain('sunCol * sunVis');
+    expect(shader).toContain('windBladeDisplacement(windWorldSU, bladeHeight');
+
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+    const grassTiles: TileData[] = [];
+    for (let tu = -1; tu <= 1; tu++) {
+      for (let ts = 0; ts <= 2; ts++) {
+        grassTiles.push(makeFlatTile(ringKey, { level: 0, ts, tu }, 25, 2));
+      }
+    }
+
+    // 1. sunVis = 0 (full shadow-plate eclipse): shadeFoliage must inject zero direct star radiance.
+    const sunVisRef = { current: 0 };
+    const sunColRef: [number, number, number] = [12, 10, 8];
+    const eclipse = createHarness('low', true, 'bloom-downs');
+    eclipse.groundCover.setWindStrength(0);
+    eclipse.r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.6, 0.3, 0.74);
+      sunDir[0] = 0.6 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.74 * inv;
+      sunDir[3] = sunVisRef.current;
+      sunColor[0] = sunColRef[0];
+      sunColor[1] = sunColRef[1];
+      sunColor[2] = sunColRef[2];
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    await eclipse.r.start();
+    eclipse.r.setRing(ring);
+    await waitFor(() => eclipse.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(eclipse.terrain, eclipse.groundCover, grassTiles);
+    eclipse.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: 0 },
+      true,
+    );
+    const eclipseBrightSun = (await captureFrame(eclipse.r)).rgba;
+
+    sunColRef[0] = 0;
+    sunColRef[1] = 0;
+    sunColRef[2] = 0;
+    const eclipseBlackSun = (await captureFrame(eclipse.r)).rgba;
+    expect(diffPixels(eclipseBrightSun, eclipseBlackSun)).toBe(0);
+
+    // Sanity: turning sunVis back to 1 with the bright star visibly lights the grass.
+    sunVisRef.current = 1;
+    sunColRef[0] = 12;
+    sunColRef[1] = 10;
+    sunColRef[2] = 8;
+    const litGrass = (await captureFrame(eclipse.r)).rgba;
+    expect(diffPixels(eclipseBrightSun, litGrass)).toBeGreaterThan(200);
+
+    const attachWind = (
+      r: Renderer,
+      windRef: { current: readonly [number, number, number, number] },
+    ) => {
+      const origWrite = r.uniforms.write.bind(r.uniforms);
+      r.uniforms.write = (ui) => origWrite({ ...ui, wind: windRef.current });
+    };
+
+    // 2. Floating-origin rebase invariance under strong frame.wind (windStrength = 0 isolates wind.wgsl).
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+    const windH = createHarness('low', true, 'bloom-downs');
+    windH.groundCover.setWindStrength(0);
+    const rebaseWind: { current: readonly [number, number, number, number] } = {
+      current: [12, 5, 0.9, 1.7],
+    };
+    attachWind(windH.r, rebaseWind);
+    await windH.r.start();
+    windH.r.setRing(ring);
+    await waitFor(() => windH.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(windH.terrain, windH.groundCover, grassTiles);
+    // Initial origin is (0, 0, 0) since camera (96, 32) is well within REBASE_M (1000 m).
+    windH.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const beforeRebase = (await captureFrame(windH.r)).rgba;
+    expect(windH.r.stats.rebases).toBe(0);
+
+    // Sanity: non-zero frame.wind actually moves the blades relative to still air.
+    rebaseWind.current = [0, 0, 0, 0];
+    const stillBeforeRebase = (await captureFrame(windH.r)).rgba;
+    expect(diffPixels(beforeRebase, stillBeforeRebase)).toBeGreaterThan(80);
+    rebaseWind.current = [12, 5, 0.9, 1.7];
+
+    // Teleport > 1000 m away and back to force floating origin to rebase from (0, 0) to (96, 32).
+    windH.view.set(
+      { ts0: 30, s: 0, u: 0, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    windH.r.frame();
+    windH.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const afterRebase = (await captureFrame(windH.r)).rgba;
+    expect(windH.r.stats.rebases).toBeGreaterThanOrEqual(2);
+    expect(diffPixels(beforeRebase, afterRebase)).toBe(0);
+
+    // 3. Short blades scale shared wind displacement toward 0 without sinking beneath flat terrain.
+    const baseSpecies = resolveGroundCoverSpecies('bloom-downs');
+    const shortSpecies = baseSpecies.map((sp) => ({
+      ...sp,
+      heightM: [0.08, 0.08] as [number, number],
+    }));
+    const tallSpecies = baseSpecies.map((sp) => ({
+      ...sp,
+      heightM: [0.9, 0.9] as [number, number],
+    }));
+    const makeSpeciesHarness = async (species: typeof shortSpecies) => {
+      const view = new FakeView();
+      const terrain = new TerrainPass({ initialQuality: 'low', detail: false });
+      const groundCover = new GroundCoverPass({
+        initialQuality: 'low',
+        windStrength: 0,
+        species,
+      });
+      const r = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set([groundCoverFlag]),
+        quality: 'low',
+        passes: [
+          { id: 'terrain', module: { default: () => terrain } },
+          { id: 'groundcover', module: { default: () => groundCover } },
+        ],
+        view,
+        input: null,
+      });
+      const windRef: { current: readonly [number, number, number, number] } = {
+        current: [0, 0, 0, 0],
+      };
+      attachWind(r, windRef);
+      r.uniforms.lightFill = skyLightFill;
+      made.push(r);
+      await r.start();
+      r.setRing(ring);
+      await waitFor(() => r.stats.passes.includes('groundcover'));
+      preloadNeighborhood(terrain, groundCover, grassTiles);
+      view.set(
+        { ts0: 1, s: 32, u: 32, h: 26.1, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+        true,
+      );
+      return { r, groundCover, windRef };
+    };
+
+    const bareShort = createHarness('low', false, 'bloom-downs');
+    await bareShort.r.start();
+    bareShort.r.setRing(ring);
+    await waitFor(() => bareShort.r.stats.passes.includes('terrain'));
+    for (const tile of grassTiles) bareShort.terrain.preloadTile(tile);
+    bareShort.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.1, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareLowCam = (await captureFrame(bareShort.r)).rgba;
+
+    const shortH = await makeSpeciesHarness(shortSpecies);
+    shortH.windRef.current = [0, 0, 0, 0];
+    const shortStill = (await captureFrame(shortH.r)).rgba;
+    shortH.windRef.current = [14, 6, 1.0, 2.3];
+    const shortWind = (await captureFrame(shortH.r)).rgba;
+
+    const tallH = await makeSpeciesHarness(tallSpecies);
+    tallH.windRef.current = [0, 0, 0, 0];
+    const tallStill = (await captureFrame(tallH.r)).rgba;
+    tallH.windRef.current = [14, 6, 1.0, 2.3];
+    const tallWind = (await captureFrame(tallH.r)).rgba;
+
+    // Short blades stay above the flat terrain under strong wind (not driven underground).
+    const shortVisibleStill = diffPixels(bareLowCam, shortStill);
+    const shortVisibleWind = diffPixels(bareLowCam, shortWind);
+    expect(shortVisibleStill).toBeGreaterThan(40);
+    expect(shortVisibleWind).toBeGreaterThan(shortVisibleStill * 0.6);
+    // And short blades displace much less than tall blades under identical wind.
+    const shortDelta = diffPixels(shortStill, shortWind);
+    const tallDelta = diffPixels(tallStill, tallWind);
+    expect(tallDelta).toBeGreaterThan(150);
+    expect(shortDelta).toBeLessThan(tallDelta * 0.5);
+  }, 45_000);
 });

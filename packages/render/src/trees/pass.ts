@@ -26,6 +26,7 @@ import {
   type RingKey,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
   type TreeMesh,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -38,6 +39,7 @@ import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
+import { type Vec2Tuple, WIND_PERIOD_M, wrapWindOriginSU } from '../vegetation-look/wind.ts';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
 import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
@@ -110,9 +112,10 @@ const DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
 const VISIBLE_TREE_BYTES = 32; // 2 x vec4<f32>
 const MAX_VISIBLE_MESH = 32_768;
 const MAX_VISIBLE_IMPOSTOR = 98_304;
-const TREE_PARAMS_BYTES = 16;
+const TREE_PARAMS_BYTES = 32;
 const WIND_PERIOD_S = 1024;
 const PERIODIC_ANCHOR_M = 4096;
+const TILES_PER_WIND_PERIOD = WIND_PERIOD_M / TILE_BASE_M;
 
 const TREE_LIGHT_LIT_SIG_ANCHOR = [
   'fn shadeTreeLit(',
@@ -170,6 +173,8 @@ const TREE_LIGHT_RET_HOOKED = [
   '  let thickness = mix(1.0, 0.35, isLeaf);',
   '  return shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh);',
 ].join('\n');
+const TREE_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
+const TREE_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const TREE_POS_ANCHOR = '  @builtin(position) clipPos: vec4<f32>,';
 const TREE_POS_INVARIANT = '  @invariant @builtin(position) clipPos: vec4<f32>,';
 const TREE_MESH_VOUT_ANCHOR = '  @location(2) shadeData: vec3<f32>,';
@@ -194,7 +199,8 @@ const TREE_MESH_WIND_ANCHOR = [
   '  let h = inst.posScale.z + lh;',
 ].join('\n');
 const TREE_MESH_WIND_HOOKED = [
-  '  let sharedWind = windOffset(inst.posScale.xyz, 1.0 - sway, phase, frame.wind);',
+  '  let windPos = vec3<f32>(treeParams.windOrigin.x + inst.posScale.x, treeParams.windOrigin.y + inst.posScale.y, inst.posScale.z);',
+  '  let sharedWind = windOffset(windPos, 1.0 - sway, phase, frame.wind);',
   '  let ds = inst.posScale.x + ls + sharedWind.x;',
   '  let du = inst.posScale.y + lu + sharedWind.y;',
   '  let h = inst.posScale.z + lh + sharedWind.z;',
@@ -218,7 +224,7 @@ const TREE_MESH_WIND_HOOKED = [
   '  var dtWind = treeParams.wind.x - prevWindT;',
   '  if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }',
   '  let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);',
-  '  let prevSharedWind = windOffset(inst.posScale.xyz, 1.0 - sway, phase, prevFrameWind);',
+  '  let prevSharedWind = windOffset(windPos, 1.0 - sway, phase, prevFrameWind);',
   '  let prevCamRelPos = cylinderCamRelPos(',
   '    inst.posScale.x + prevLs + prevSharedWind.x,',
   '    inst.posScale.y + prevLu + prevSharedWind.y,',
@@ -250,8 +256,9 @@ const TREE_IMP_VOUT_HOOKED = [
 const TREE_IMP_WIND_ANCHOR =
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent);';
 const TREE_IMP_WIND_HOOKED = [
+  '  let windPos = vec3<f32>(treeParams.windOrigin.x + ds, treeParams.windOrigin.y + du, baseH);',
   '  let stiffImp = 1.0 - topMask * topMask;',
-  '  let sharedWind = windOffset(vec3<f32>(ds, du, baseH), stiffImp, phase, frame.wind);',
+  '  let sharedWind = windOffset(windPos, stiffImp, phase, frame.wind);',
   '  let worldSharedWind = vec3<f32>(sharedWind.x * cosTheta - sharedWind.z * sinTheta, sharedWind.y, sharedWind.x * sinTheta + sharedWind.z * cosTheta);',
   '  let prevWindT = treeParams.wind.z;',
   '  let prevWindStr = treeParams.wind.w;',
@@ -259,7 +266,7 @@ const TREE_IMP_WIND_HOOKED = [
   '  var dtWind = treeParams.wind.x - prevWindT;',
   '  if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }',
   '  let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);',
-  '  let prevSharedWind = windOffset(vec3<f32>(ds, du, baseH), stiffImp, phase, prevFrameWind);',
+  '  let prevSharedWind = windOffset(windPos, stiffImp, phase, prevFrameWind);',
   '  let prevWorldSharedWind = vec3<f32>(prevSharedWind.x * cosTheta - prevSharedWind.z * sinTheta, prevSharedWind.y, prevSharedWind.x * sinTheta + prevSharedWind.z * cosTheta);',
   '  let prevWindDelta = worldRight * (prevSwayOffset - swayOffset) + (prevWorldSharedWind - worldSharedWind);',
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;',
@@ -413,7 +420,13 @@ function buildTreeLightingWgsl(): string {
 
 /** Composes trees.wgsl with invariant clip position, M1.5 neutral hooks, and opaque/fade prepass. */
 export function buildTreeMeshShaderWgsl(): string {
-  let hooked = replaceAnchor(treesWgsl, TREE_POS_ANCHOR, TREE_POS_INVARIANT, 'trees.wgsl position');
+  let hooked = replaceAnchor(
+    treesWgsl,
+    TREE_PARAMS_WIND_ANCHOR,
+    TREE_PARAMS_WIND_HOOKED,
+    'trees.wgsl TreeParams',
+  );
+  hooked = replaceAnchor(hooked, TREE_POS_ANCHOR, TREE_POS_INVARIANT, 'trees.wgsl position');
   hooked = replaceAnchor(hooked, TREE_MESH_VOUT_ANCHOR, TREE_MESH_VOUT_HOOKED, 'trees.wgsl VOut');
   hooked = replaceAnchor(hooked, TREE_MESH_BASE_ANCHOR, TREE_MESH_BASE_HOOKED, 'trees.wgsl base');
   hooked = replaceAnchor(hooked, TREE_MESH_WIND_ANCHOR, TREE_MESH_WIND_HOOKED, 'trees.wgsl wind');
@@ -442,6 +455,12 @@ export function buildTreeMeshShaderWgsl(): string {
 export function buildTreeImpostorShaderWgsl(): string {
   let hooked = replaceAnchor(
     impostorDrawWgsl,
+    TREE_PARAMS_WIND_ANCHOR,
+    TREE_PARAMS_WIND_HOOKED,
+    'impostor-draw.wgsl TreeParams',
+  );
+  hooked = replaceAnchor(
+    hooked,
     TREE_POS_ANCHOR,
     TREE_POS_INVARIANT,
     'impostor-draw.wgsl position',
@@ -559,7 +578,8 @@ export class TreePass implements RenderPass {
   readonly #cullTileF32 = new Float32Array(this.#cullTileBuf);
   readonly #cullTileU32 = new Uint32Array(this.#cullTileBuf);
   readonly #chunkData = new Uint32Array(MAX_CHUNKS);
-  readonly #treeParamsData = new Float32Array(4);
+  readonly #treeParamsData = new Float32Array(8);
+  readonly #windOrigin: Vec2Tuple = [0, 0];
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #dynOffset: [number] = [0];
   readonly #color: GPURenderPassColorAttachment = {
@@ -1471,10 +1491,16 @@ export class TreePass implements RenderPass {
     );
     const curWindTime = floorMod(ctx.timeS, WIND_PERIOD_S);
     const curWindStrength = this.#windStrength;
+    const camWindS = floorMod(ctx.view.ts0, TILES_PER_WIND_PERIOD) * TILE_BASE_M + ctx.view.s;
+    const windOrigin = wrapWindOriginSU(camWindS, ctx.view.u, this.#windOrigin);
     this.#treeParamsData[0] = curWindTime;
     this.#treeParamsData[1] = curWindStrength;
     this.#treeParamsData[2] = this.#hasPrevWind ? this.#prevWindTime : curWindTime;
     this.#treeParamsData[3] = this.#hasPrevWind ? this.#prevWindStrength : curWindStrength;
+    this.#treeParamsData[4] = windOrigin[0];
+    this.#treeParamsData[5] = windOrigin[1];
+    this.#treeParamsData[6] = 0;
+    this.#treeParamsData[7] = 0;
     this.#prevWindTime = curWindTime;
     this.#prevWindStrength = curWindStrength;
     this.#hasPrevWind = true;
