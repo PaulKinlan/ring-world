@@ -26,8 +26,15 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { GroundCoverPass, flag as groundCoverFlag } from '../groundcover/pass.ts';
+import type { GroundCoverTerrainSource } from '../groundcover/terrain-source.ts';
 import { DepthProbePass } from './depth-probe.ts';
-import { TerrainPass, type TerrainPassOptions, flag as terrainFlag } from './pass.ts';
+import {
+  TerrainPass,
+  type TerrainPassOptions,
+  type TerrainTileSource,
+  flag as terrainFlag,
+} from './pass.ts';
 import { selectTiles } from './select.ts';
 import { generateSyntheticTile, syntheticHeightAt } from './synthetic.ts';
 
@@ -1515,5 +1522,110 @@ describe('TerrainPass (WebGPU)', () => {
       expect(sawFadeFine, `includeLevel2=${includeLevel2} hits=[${hitSummary}]`).toBe(true);
       expect(sawFadeCoarse, `includeLevel2=${includeLevel2} hits=[${hitSummary}]`).toBe(true);
     }
+  }, 45_000);
+
+  it('exposes a live read-only terrainTileSource handle compatible with GroundCoverPass (#309)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ringA = debugRing(2 * Math.PI * 1e10);
+    const ringKeyA = computeRingKey(ringA);
+    const ringB = { ...ringA, seed: ringA.seed + 1n };
+    const ringKeyB = computeRingKey(ringB);
+
+    const terrain = new TerrainPass({ initialQuality: 'low', cacheConfig: { capacity: 16 } });
+    // Before init, both getter and method return null.
+    expect(terrain.terrainTileSource).toBeNull();
+    expect(terrain.getTerrainTileSource()).toBeNull();
+
+    const groundCover = new GroundCoverPass({ initialQuality: 'low' });
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag, groundCoverFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => terrain, flag: terrainFlag } },
+        { id: 'groundcover', module: { default: () => groundCover, flag: groundCoverFlag } },
+      ],
+      view,
+      input: null,
+      onPasses(passes) {
+        const src = terrain.terrainTileSource;
+        expect(src).not.toBeNull();
+        expect(passes.length).toBe(2);
+        groundCover.setTerrainSource(src);
+      },
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ringA);
+    await waitFor(
+      () => r.stats.passes.includes('terrain') && r.stats.passes.includes('groundcover'),
+    );
+
+    const source: TerrainTileSource | null = terrain.terrainTileSource;
+    expect(source).not.toBeNull();
+    if (!source) return;
+    // Stable cached handle across repeated accesses and alias method.
+    expect(terrain.getTerrainTileSource()).toBe(source);
+    expect(terrain.terrainTileSource).toBe(source);
+    // Compile-time + runtime check that TerrainTileSource satisfies GroundCoverTerrainSource.
+    const gcSource: GroundCoverTerrainSource = source;
+    expect(gcSource.ringKey).toBe(ringKeyA);
+    expect(gcSource.heightView).toBeDefined();
+    expect(gcSource.slopeView).toBeDefined();
+    expect(gcSource.materialView).toBeDefined();
+    expect(gcSource.generation).toBe(0);
+    expect(source.capacity).toBe(16);
+    expect(source.residentTiles).toBe(0);
+
+    // Preload flat grass tiles directly into TerrainPass (material id 1 = grass) and verify
+    // read-only lookup and end-to-end GroundCoverPass rendering with zero fallback cache.
+    const makeGrassTile = (ts: number, tu: number): TileData => ({
+      key: { level: 0, ts, tu },
+      ringKey: ringKeyA,
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(12),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1),
+      minH: 12,
+      maxH: 12,
+    });
+    expect(terrain.preloadTile(makeGrassTile(0, 0))).toBe(true);
+    expect(terrain.preloadTile(makeGrassTile(1, 0))).toBe(true);
+    expect(source.residentTiles).toBe(2);
+
+    const slotDefault = source.lookupSlot({ level: 0, ts: 0, tu: 0 });
+    expect(slotDefault).not.toBeNull();
+    expect(slotDefault?.ringKey).toBe(ringKeyA);
+    expect(slotDefault?.minH).toBe(12);
+    const frameBeforeLookup = slotDefault?.lastUsedFrame;
+    const slotExplicit = source.lookupSlot({ level: 0, ts: 0, tu: 0 }, ringKeyA);
+    expect(slotExplicit).toBe(slotDefault);
+    expect(slotExplicit?.lastUsedFrame).toBe(frameBeforeLookup);
+    // Wrong ringKey and missing tiles return null.
+    expect(source.lookupSlot({ level: 0, ts: 0, tu: 0 }, ringKeyB)).toBeNull();
+    expect(source.lookupSlot({ level: 0, ts: 99, tu: 0 })).toBeNull();
+
+    // Render one frame standing on the preloaded grass tile and confirm GroundCoverPass draws
+    // clumps directly from TerrainPass's shared GPU tile cache.
+    view.set({ ts0: 0, s: 16, u: 16, h: 14, yaw: 0, pitch: -0.25, fovRad: 1.2 }, true);
+    r.frame();
+    expect(groundCover.stats.usingSharedTerrainSource).toBe(true);
+    expect(groundCover.stats.residentWindowTiles).toBeGreaterThanOrEqual(1);
+    const clumps = await groundCover.readClumpCount();
+    expect(clumps).toBeGreaterThan(0);
+
+    // Switching rings updates ringKey live on the same handle and drops old-ring tiles.
+    terrain.setRing(ringB);
+    expect(source.ringKey).toBe(ringKeyB);
+    expect(source.residentTiles).toBe(0);
+    expect(source.lookupSlot({ level: 0, ts: 0, tu: 0 })).toBeNull();
+    expect(source.lookupSlot({ level: 0, ts: 0, tu: 0 }, ringKeyA)).toBeNull();
+
+    // Destroying clears the accessor and renders any previously held handle safely inert.
+    r.destroy();
+    expect(terrain.terrainTileSource).toBeNull();
+    expect(terrain.getTerrainTileSource()).toBeNull();
+    expect(source.residentTiles).toBe(0);
+    expect(source.lookupSlot({ level: 0, ts: 0, tu: 0 })).toBeNull();
   }, 45_000);
 });
