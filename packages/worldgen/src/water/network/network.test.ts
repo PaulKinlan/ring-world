@@ -44,28 +44,50 @@ function sampleIds(ctx: ReturnType<typeof ringContext>): number[] {
 
 function checkTree(net: WaterNetwork): void {
   const n = net.nx * net.ny;
+  // 0 = unvisited, 1 = on current path (detects cycles), 2 = verified to reach an outlet.
+  const state = new Uint8Array(n);
+  const path: number[] = [];
   for (let c = 0; c < n; c++) {
     const f = net.flags[c] as number;
     if ((f & CELL_IN) === 0) {
-      expect(net.down[c]).toBe(DOWN_NONE);
+      if (net.down[c] !== DOWN_NONE) expect(net.down[c]).toBe(DOWN_NONE);
       continue;
     }
+    if (state[c] === 2) continue;
     // Exactly one downstream neighbour, inside the province, until an outlet.
+    path.length = 0;
     let at = c;
-    let steps = 0;
-    while (((net.flags[at] as number) & CELL_OUTLET) === 0) {
+    while (state[at] !== 2) {
+      if (state[at] === 1) throw new Error(`cycle in province ${net.provinceId}`);
+      state[at] = 1;
+      path.push(at);
+      if (((net.flags[at] as number) & CELL_OUTLET) !== 0) {
+        const down = net.down[at];
+        if (down !== DOWN_NONE && down !== DOWN_OUTFLOW) {
+          expect(down === DOWN_NONE || down === DOWN_OUTFLOW).toBe(true);
+        }
+        break;
+      }
       const d = downIndex(net, at);
-      expect(
-        d,
-        `cell ${at} of province ${net.provinceId} has no downstream cell`,
-      ).toBeGreaterThanOrEqual(0);
-      expect((net.flags[d] as number) & CELL_IN).toBe(CELL_IN);
-      // The level never rises downstream.
-      expect(net.levelM[d] as number).toBeLessThanOrEqual(net.levelM[at] as number);
+      if (d < 0) {
+        expect(
+          d,
+          `cell ${at} of province ${net.provinceId} has no downstream cell`,
+        ).toBeGreaterThanOrEqual(0);
+      }
+      const df = net.flags[d] as number;
+      if ((df & CELL_IN) !== CELL_IN) {
+        expect(df & CELL_IN).toBe(CELL_IN);
+      }
+      // The level never rises downstream (`!(<=)` also catches NaN).
+      const dl = net.levelM[d] as number;
+      const al = net.levelM[at] as number;
+      if (!(dl <= al)) {
+        expect(dl).toBeLessThanOrEqual(al);
+      }
       at = d;
-      if (++steps > n) throw new Error(`cycle in province ${net.provinceId}`);
     }
-    expect(net.down[at] === DOWN_NONE || net.down[at] === DOWN_OUTFLOW).toBe(true);
+    for (let i = 0; i < path.length; i++) state[path[i] as number] = 2;
   }
   for (const x of net.crossings) {
     if (x.cell < 0) continue;
