@@ -12,7 +12,13 @@ import {
   type RingContext,
   sampleProvinceInto,
 } from '../context/ring-context.ts';
+import {
+  type ProvinceAssemblage,
+  provinceAssemblage,
+  type TreeOfLife,
+} from '../life/tree-of-life/index.ts';
 import { sampleCoarse } from '../terrain/layers.ts';
+import { computeEcologyConfigHash } from './codec.ts';
 import {
   buildFoodWeb,
   ECOLOGY_ROLE_ID,
@@ -35,11 +41,6 @@ import {
   type SeasonCycle,
   type SeasonForcing,
 } from './season.ts';
-import {
-  type EcologyTreeOfLife,
-  type ProvinceAssemblage,
-  provinceAssemblageCompat,
-} from './tree-compat.ts';
 
 const Q16_ONE = 65_536;
 const ROLE_PRODUCER = ECOLOGY_ROLE_ID.producer;
@@ -74,6 +75,10 @@ export interface EcologyGrid {
   next: Uint16Array;
   /** Mutable per-cell environmental damage in Q0.16 (`0` healthy .. `65_535` devastated). */
   readonly damageQ16: Uint16Array;
+  /** True between the first `stepEcologyCols` slice and `commitEcologyStep`. */
+  inStep: boolean;
+  /** Immutable 64-bit configuration fingerprint validated by the binary codec. */
+  readonly configHash: bigint;
   /** Monotonic integer simulation step counter. */
   stepIndex: number;
 }
@@ -100,9 +105,9 @@ export interface CreateEcologyGridOptions {
   readonly stepGameS?: number;
   readonly warmupSteps?: number;
   readonly seasonOverride?: SeasonCycle;
-  /** Optional custom province assemblage resolver (defaults to `provinceAssemblageCompat`). */
+  /** Optional custom province assemblage resolver (defaults to `provinceAssemblage`). */
   readonly assemblageFor?: (
-    tree: EcologyTreeOfLife,
+    tree: TreeOfLife,
     style: ProvinceStyleEntry['data'],
     provinceSeed: Seed,
   ) => ProvinceAssemblage;
@@ -152,7 +157,10 @@ function fillColDynSuit(
   const colOff = col * rows;
   if (!hasTempShift && !hasWetShift) {
     const start = colOff * speciesCount;
-    out.set(suitArr.subarray(start, start + rows * speciesCount));
+    const len = rows * speciesCount;
+    for (let i = 0; i < len; i++) {
+      out[i] = suitArr[start + i] as number;
+    }
     return;
   }
   const wetHalf = wetBlend >>> 1;
@@ -249,7 +257,7 @@ function computeStaticSuitability(
  */
 export function createEcologyGrid(
   ctx: RingContext,
-  tree: EcologyTreeOfLife,
+  tree: TreeOfLife,
   opts: CreateEcologyGridOptions = {},
 ): EcologyGrid {
   const stepGameS = opts.stepGameS ?? ECOLOGY_DEFAULT_STEP_GAME_S;
@@ -297,7 +305,7 @@ export function createEcologyGrid(
 
   const climateScratch = createClimateSample();
   const blendScratch = createProvinceBlend();
-  const resolveAssemblage = opts.assemblageFor ?? provinceAssemblageCompat;
+  const resolveAssemblage = opts.assemblageFor ?? provinceAssemblage;
   const assemblageCache = new Map<string, ProvinceAssemblage>();
 
   for (let col = 0; col < cols; col++) {
@@ -371,8 +379,17 @@ export function createEcologyGrid(
     }
   }
 
+  const rk = ringKey(ctx.spec);
+  const configHash = computeEcologyConfigHash({
+    ringKey: rk,
+    layout,
+    stepGameS,
+    season,
+    foodWeb,
+  });
+
   const grid: EcologyGrid = {
-    ringKey: ringKey(ctx.spec),
+    ringKey: rk,
     seed: ctx.spec.seed,
     layout,
     season,
@@ -387,6 +404,8 @@ export function createEcologyGrid(
     current,
     next,
     damageQ16,
+    inStep: false,
+    configHash,
     stepIndex: 0,
   };
 
@@ -420,6 +439,7 @@ export function stepEcologyCols(
       `stepEcologyCols: range [${startCol}, ${startCol + colCount}) out of [0, ${cols})`,
     );
   }
+  grid.inStep = true;
   if (speciesCount === 0) return;
 
   const forcing =
@@ -791,11 +811,12 @@ export function stepEcologyCols(
   }
 }
 
-/** Swaps double buffers (`current` <-> `next`) and increments `grid.stepIndex` by 1. */
+/** Swaps double buffers (`current` <-> `next`), clears `grid.inStep`, and increments `grid.stepIndex` by 1. */
 export function commitEcologyStep(grid: EcologyGrid): void {
   const prev = grid.current;
   grid.current = grid.next;
   grid.next = prev;
+  grid.inStep = false;
   grid.stepIndex += 1;
 }
 
@@ -816,6 +837,9 @@ export function applyCellDelta(
   speciesSlot: number,
   deltaQ16: number,
 ): number {
+  if (grid.inStep) {
+    throw new Error('applyCellDelta: cannot mutate grid while grid.inStep is true');
+  }
   const { cols, rows, speciesCount } = grid.layout;
   if (!Number.isInteger(speciesSlot) || speciesSlot < 0 || speciesSlot >= speciesCount) {
     throw new RangeError(`applyCellDelta: speciesSlot ${speciesSlot} out of [0, ${speciesCount})`);
@@ -843,6 +867,9 @@ export function setCellDamage(
   row: number,
   damageQ16: number,
 ): void {
+  if (grid.inStep) {
+    throw new Error('setCellDamage: cannot mutate grid while grid.inStep is true');
+  }
   const { cols, rows } = grid.layout;
   if (!Number.isInteger(col) || !Number.isInteger(row)) {
     throw new RangeError(`setCellDamage: col=${col} row=${row} must be integers`);

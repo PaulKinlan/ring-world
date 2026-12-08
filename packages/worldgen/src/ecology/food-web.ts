@@ -2,13 +2,8 @@
 // Selects up to `ECOLOGY_MAX_SPECIES = 32` species stably across represented roles and packs
 // species parameters + trophic links into cache-local typed arrays for integer stepping.
 import { clamp } from '@arcward/detmath';
+import type { EcologicalRole, Habitat, Species, TreeOfLife } from '../life/tree-of-life/index.ts';
 import { ECOLOGY_MAX_SPECIES, ECOLOGY_Q_MAX } from './layout.ts';
-import type {
-  EcologicalRole,
-  EcologyTreeOfLife,
-  EcologyTreeSpecies,
-  Habitat,
-} from './tree-compat.ts';
 
 const Q16_ONE = 65_536;
 
@@ -136,10 +131,7 @@ function habitatsCompatible(a: Habitat, b: Habitat): boolean {
  * ecological roles and builds deterministic trophic links connecting producers, herbivores,
  * pollinators, predators, scavengers, decomposers, and aquatic filter-feeders.
  */
-export function buildFoodWeb(
-  tree: EcologyTreeOfLife,
-  opts: { maxSpecies?: number } = {},
-): EcologyFoodWeb {
+export function buildFoodWeb(tree: TreeOfLife, opts: { maxSpecies?: number } = {}): EcologyFoodWeb {
   const rawMax = opts.maxSpecies ?? ECOLOGY_MAX_SPECIES;
   if (!Number.isInteger(rawMax) || rawMax < 0) {
     throw new RangeError(`buildFoodWeb: invalid maxSpecies ${rawMax}`);
@@ -147,14 +139,14 @@ export function buildFoodWeb(
   const cap = Math.min(rawMax, ECOLOGY_MAX_SPECIES);
 
   // Round-robin across ecological roles so every represented role stays present under the cap.
-  const buckets = new Map<EcologicalRole, { sp: EcologyTreeSpecies; idx: number }[]>();
+  const buckets = new Map<EcologicalRole, { sp: Species; idx: number }[]>();
   for (const role of ROLE_ORDER) buckets.set(role, []);
   for (let i = 0; i < tree.species.length; i++) {
-    const sp = tree.species[i] as EcologyTreeSpecies;
+    const sp = tree.species[i] as Species;
     buckets.get(sp.role)?.push({ sp, idx: i });
   }
 
-  const chosen: { sp: EcologyTreeSpecies; idx: number }[] = [];
+  const chosen: { sp: Species; idx: number }[] = [];
   const cursors = new Map<EcologicalRole, number>();
   for (const role of ROLE_ORDER) cursors.set(role, 0);
 
@@ -165,7 +157,7 @@ export function buildFoodWeb(
       const list = buckets.get(role);
       const c = cursors.get(role) ?? 0;
       if (list && c < list.length) {
-        chosen.push(list[c] as { sp: EcologyTreeSpecies; idx: number });
+        chosen.push(list[c] as { sp: Species; idx: number });
         cursors.set(role, c + 1);
         added = true;
       }
@@ -180,7 +172,7 @@ export function buildFoodWeb(
   const slotById = new Map<string, number>();
 
   for (let slot = 0; slot < chosen.length; slot++) {
-    const { sp, idx } = chosen[slot] as { sp: EcologyTreeSpecies; idx: number };
+    const { sp, idx } = chosen[slot] as { sp: Species; idx: number };
     const base = roleDefaults(sp.role, sp.habitat);
     const rugged = clamp(sp.climateAffinity.ruggedness, 0, 1);
     const optimalTempC =

@@ -1,14 +1,15 @@
 // Deterministic unit, conservation, trophic, seasonal, codec, golden, and timing tests
 // for `worldgen-ecology-grid` (#537, docs/tasks/worldgen-ecology-grid.md).
 import type { RingOverrides, RingSpec } from '@arcward/core';
-import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { deriveSeed, Pcg32 } from '@arcward/rng';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
+import { generateTreeOfLife } from '../life/tree-of-life/index.ts';
 import {
   applyCellDelta,
   buildFoodWeb,
   commitEcologyStep,
+  computeEcologyConfigHash,
   computeEcologyLayout,
   createEcologyGrid,
   createSeasonForcing,
@@ -19,13 +20,9 @@ import {
   ECOLOGY_FLAG,
   ECOLOGY_MAX_SPECIES,
   ECOLOGY_Q_MAX,
-  type EcologicalRole,
-  type EcologyTreeOfLife,
-  type EcologyTreeSpecies,
   ecologyCellIndex,
   encodeEcologyState,
   evalSeasonForcing,
-  type Habitat,
   sampleEcologyInto,
   setCellDamage,
   stepEcologyCols,
@@ -39,48 +36,6 @@ function makeSpec(
   overrides: RingOverrides = {},
 ): RingSpec {
   return ringSpecFromName(name, { ringClass, ...overrides }).spec;
-}
-
-/** Deterministic synthetic `TreeOfLife` fixture covering all 8 roles and 4 habitats. */
-function makeSyntheticTree(spec: RingSpec, count = 24): EcologyTreeOfLife {
-  const roles: readonly EcologicalRole[] = [
-    'producer',
-    'producer',
-    'grazer',
-    'browser',
-    'predator',
-    'pollinator',
-    'scavenger',
-    'decomposer',
-    'filter-feeder',
-  ];
-  const habitats: readonly Habitat[] = ['land', 'land', 'land', 'sea', 'air', 'wall'];
-  const rng = new Pcg32(deriveSeed(spec.seed, 'ecology:test-tree'));
-  const species: EcologyTreeSpecies[] = [];
-  for (let i = 0; i < count; i++) {
-    const role = roles[i % roles.length] as EcologicalRole;
-    const habitat = role === 'filter-feeder' ? 'sea' : (habitats[i % habitats.length] as Habitat);
-    species.push({
-      id: `sp-${i}-${role}`,
-      lineageIndex: i % 8,
-      styleId: null,
-      habitat,
-      role,
-      climateAffinity: {
-        temperature: 0.25 + rng.nextFloat() * 0.5,
-        moisture: 0.2 + rng.nextFloat() * 0.6,
-        ruggedness: 0.15 + rng.nextFloat() * 0.65,
-      },
-    });
-  }
-  return {
-    biosphere: {
-      ringKey: ringKey(spec),
-      seed: spec.seed,
-      dominanceSkew: spec.condition === 'failing' ? 0.75 : 0.25,
-    },
-    species,
-  };
 }
 
 function fnv1a32(bytes: Uint8Array): string {
@@ -137,10 +92,10 @@ describe('EcologyGrid determinism, slicing, and conservation', () => {
   it('is byte-identical across repeated runs and matches uneven column slices bit-for-bit across s=0', () => {
     const spec = makeSpec('small', 'amber-hollow');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 16);
+    const tree = generateTreeOfLife(spec);
 
-    const g1 = createEcologyGrid(ctx, tree, { maxCells: 256, warmupSteps: 6 });
-    const g2 = createEcologyGrid(ctx, tree, { maxCells: 256, warmupSteps: 6 });
+    const g1 = createEcologyGrid(ctx, tree, { maxCells: 256, maxSpecies: 16, warmupSteps: 6 });
+    const g2 = createEcologyGrid(ctx, tree, { maxCells: 256, maxSpecies: 16, warmupSteps: 6 });
     expect(g1.current).toEqual(g2.current);
     expect(g1.stepIndex).toBe(0);
 
@@ -164,12 +119,12 @@ describe('EcologyGrid determinism, slicing, and conservation', () => {
   it('conserves exact integer mass under pure migration across col=0 seam and rim walls', () => {
     const spec = makeSpec('small', 'glass-reach');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 12);
-    const grid = createEcologyGrid(ctx, tree, { maxCells: 256, warmupSteps: 0 });
+    const tree = generateTreeOfLife(spec);
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 256, maxSpecies: 12, warmupSteps: 0 });
     const { cols, rows, speciesCount } = grid.layout;
 
-    // Pick a mobile grazer slot and clear grid to test isolated spikes cleanly.
-    const slot = grid.foodWeb.species.findIndex((s) => s.role === 'grazer');
+    // Pick a mobile consumer slot and clear grid to test isolated spikes cleanly.
+    const slot = grid.foodWeb.species.findIndex((s) => s.migrationRateQ16 > 4_000);
     expect(slot).toBeGreaterThanOrEqual(0);
     grid.current.fill(0);
     // Give uniform non-zero suitability so spikes diffuse freely across boundaries.
@@ -206,8 +161,8 @@ describe('EcologyGrid determinism, slicing, and conservation', () => {
   it('enforces bounds, depresses damaged cells, and exhibits predator-prey / producer-consumer coupling', () => {
     const spec = makeSpec('small', 'cinder-arch');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 12);
-    const grid = createEcologyGrid(ctx, tree, { maxCells: 128, warmupSteps: 0 });
+    const tree = generateTreeOfLife(spec);
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 128, maxSpecies: 16, warmupSteps: 0 });
     const { rows, speciesCount } = grid.layout;
 
     // Find a linked (consumer, producer) pair.
@@ -283,11 +238,12 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
     // Summer (+tempDelta) pulls centroid west toward the cooler cell; winter (-tempDelta) pulls east.
     const spec = makeSpec('small', 'amber-hollow');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 8);
+    const tree = generateTreeOfLife(spec);
     const beforeIds = tree.species.map((s) => s.id);
-    const grid = createEcologyGrid(ctx, tree, { maxCells: 64, warmupSteps: 0 });
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 64, maxSpecies: 16, warmupSteps: 0 });
     const { cols, rows, speciesCount } = grid.layout;
-    const cSlot = grid.foodWeb.species.findIndex((s) => s.role === 'grazer');
+    const cSlot = grid.foodWeb.species.findIndex((s) => s.migrationRateQ16 > 4_000);
+    expect(cSlot).toBeGreaterThanOrEqual(0);
     const optT = grid.optTempTenths[cSlot] as number;
 
     const runSeasonDrift = (tempDeltaC: number): number => {
@@ -331,8 +287,8 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
   it('applies wrapped/clamped deltas and reflects them immediately in sampleEcologyInto', () => {
     const spec = makeSpec('small', 'amber-hollow');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 8);
-    const grid = createEcologyGrid(ctx, tree, { maxCells: 64, warmupSteps: 0 });
+    const tree = generateTreeOfLife(spec);
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 64, maxSpecies: 8, warmupSteps: 0 });
     grid.current.fill(0);
 
     // Negative col wraps to cols - 1; excessive delta clamps to ECOLOGY_Q_MAX.
@@ -354,19 +310,33 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
 
     expect(() => applyCellDelta(grid, 0, 0, 99, 10)).toThrow(RangeError);
     expect(() => applyCellDelta(grid, 0, 0, 0, Number.NaN)).toThrow(RangeError);
+
+    // Step-boundary guard: applyCellDelta and setCellDamage reject mid-step calls without mutating.
+    stepEcologyCols(grid, 0, 1);
+    expect(grid.inStep).toBe(true);
+    const midCur = grid.current.slice();
+    const midDmg = grid.damageQ16.slice();
+    expect(() => applyCellDelta(grid, 0, 0, 0, 100)).toThrow(Error);
+    expect(() => setCellDamage(grid, 0, 0, 500)).toThrow(Error);
+    expect(grid.current).toEqual(midCur);
+    expect(grid.damageQ16).toEqual(midDmg);
+    stepEcologyCols(grid, 1, grid.layout.cols - 1);
+    commitEcologyStep(grid);
+    expect(grid.inStep).toBe(false);
   });
 
-  it('round-trips binary codec cleanly and rejects corrupt payloads without mutating target', () => {
+  it('round-trips binary codec cleanly and rejects corrupt/mismatched payloads without mutating target', () => {
     const spec = makeSpec('small', 'velvet-tide');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 10);
-    const src = createEcologyGrid(ctx, tree, { maxCells: 128, warmupSteps: 4 });
+    const tree = generateTreeOfLife(spec);
+    const src = createEcologyGrid(ctx, tree, { maxCells: 128, maxSpecies: 10, warmupSteps: 4 });
     setCellDamage(src, 1, 0, 12_345);
     stepEcologyGrid(src);
     stepEcologyGrid(src);
 
+    expect(src.configHash).toBe(computeEcologyConfigHash(src));
     const encoded = encodeEcologyState(src);
-    const dst = createEcologyGrid(ctx, tree, { maxCells: 128, warmupSteps: 0 });
+    const dst = createEcologyGrid(ctx, tree, { maxCells: 128, maxSpecies: 10, warmupSteps: 0 });
     decodeEcologyStateInto(encoded, dst);
     expect(dst.stepIndex).toBe(src.stepIndex);
     expect(dst.current).toEqual(src.current);
@@ -391,11 +361,23 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
     const badDim = encoded.slice();
     new DataView(badDim.buffer).setUint32(8, src.layout.cols + 1, true);
     expect(() => decodeEcologyStateInto(badDim, dst)).toThrow();
-    // 5. Mismatched ringKey checksum
-    const badRing = encoded.slice();
-    new DataView(badRing.buffer).setUint32(20, 0xdeadbeef, true);
-    expect(() => decodeEcologyStateInto(badRing, dst)).toThrow();
+    // 5. Mismatched configHash (same ringKey and dimensions, altered seasonOverride)
+    const diffSeason = createEcologyGrid(ctx, tree, {
+      maxCells: 128,
+      maxSpecies: 10,
+      warmupSteps: 0,
+      seasonOverride: { ...src.season, periodGameS: src.season.periodGameS + 3600 },
+    });
+    expect(diffSeason.configHash).not.toBe(src.configHash);
+    expect(() => decodeEcologyStateInto(encoded, diffSeason)).toThrow();
+    // 6. target.inStep === true rejected without mutating target
+    stepEcologyCols(dst, 0, 1);
+    expect(() => decodeEcologyStateInto(encoded, dst)).toThrow();
+    stepEcologyCols(dst, 1, dst.layout.cols - 1);
+    commitEcologyStep(dst);
 
+    // Re-decode valid state and verify original snapshot matches before mid-step.
+    decodeEcologyStateInto(encoded, dst);
     expect(dst.stepIndex).toBe(snapStep);
     expect(dst.current).toEqual(snapCurrent);
     expect(dst.damageQ16).toEqual(snapDamage);
@@ -404,20 +386,20 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
   it('matches deterministic golden checksum at stepIndex=0 and stepIndex=24', () => {
     const spec = makeSpec('small', 'amber-hollow');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 12);
-    const grid = createEcologyGrid(ctx, tree, { maxCells: 128, warmupSteps: 8 });
+    const tree = generateTreeOfLife(spec);
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 128, maxSpecies: 12, warmupSteps: 8 });
 
     const h0 = fnv1a32(encodeEcologyState(grid));
     for (let i = 0; i < 24; i++) stepEcologyGrid(grid);
     expect(grid.stepIndex).toBe(24);
     const h24 = fnv1a32(encodeEcologyState(grid));
 
-    // Locked golden FNV-1a hashes of the encoded binary state for small/amber-hollow (128 cells, 12 sp).
-    expect(h0).toBe('4c8d2fdf');
-    expect(h24).toBe('b47103b0');
+    // Locked golden FNV-1a hashes of the encoded binary state for small/amber-hollow (real TreeOfLife, 128 cells, 12 sp).
+    expect(h0).toBe('dc5652d1');
+    expect(h24).toBe('8943166d');
 
     // Re-running from scratch produces the exact same checksums.
-    const grid2 = createEcologyGrid(ctx, tree, { maxCells: 128, warmupSteps: 8 });
+    const grid2 = createEcologyGrid(ctx, tree, { maxCells: 128, maxSpecies: 12, warmupSteps: 8 });
     expect(fnv1a32(encodeEcologyState(grid2))).toBe(h0);
     for (let i = 0; i < 24; i++) stepEcologyGrid(grid2);
     expect(fnv1a32(encodeEcologyState(grid2))).toBe(h24);
@@ -427,9 +409,10 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
   it('steps a full-size default great-ring grid well within the 200 ms budget (10x CI cap)', () => {
     const spec = makeSpec('great', 'amber-hollow');
     const ctx = ringContext(spec);
-    const tree = makeSyntheticTree(spec, 30);
+    const tree = generateTreeOfLife(spec);
     const fw = buildFoodWeb(tree);
-    expect(fw.species.length).toBe(30);
+    expect(fw.species.length).toBeGreaterThanOrEqual(24);
+    expect(fw.species.length).toBeLessThanOrEqual(ECOLOGY_MAX_SPECIES);
 
     const grid = createEcologyGrid(ctx, tree, {
       maxCells: ECOLOGY_DEFAULT_MAX_CELLS,

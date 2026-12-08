@@ -1,5 +1,6 @@
 // Public exports for `@arcward/worldgen` coarse ecology grid (`docs/tasks/worldgen-ecology-grid.md`).
 export {
+  computeEcologyConfigHash,
   decodeEcologyStateInto,
   ECOLOGY_CODEC_MAGIC,
   ECOLOGY_CODEC_VERSION,
@@ -48,12 +49,3 @@ export {
   type SeasonCycle,
   type SeasonForcing,
 } from './season.ts';
-export type {
-  AssemblageMember,
-  ClimateAffinity,
-  EcologicalRole,
-  EcologyTreeOfLife,
-  EcologyTreeSpecies,
-  Habitat,
-  ProvinceAssemblage,
-} from './tree-compat.ts';
