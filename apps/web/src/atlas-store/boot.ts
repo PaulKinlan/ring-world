@@ -1,8 +1,7 @@
-import type { MainToSim, RingKey, SimToMain } from '@arcward/core';
+import type { AtlasSnapshot, MainToSim, RingKey, SimToMain } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { Channel } from '@arcward/transport';
 import type { App } from '../app.ts';
-import type { AtlasSimMessage, AtlasSnapshot, LoadAtlasMainMessage } from './contract-mirror.ts';
 import { type AtlasStore, type AtlasStoreOptions, createAtlasStore } from './store.ts';
 
 /** Narrow sim channel surface needed by `bindAtlasChannel` (decoupled for tests). */
@@ -30,17 +29,10 @@ function isEmptySnapshot(snapshot: AtlasSnapshot): boolean {
   );
 }
 
-// TODO(#456): Remove this narrow bridge once `MainToSim` / `SimToMain` include `loadAtlas` and `atlas`.
-type UntypedAtlasChannel = {
-  on(type: 'atlas', fn: (msg: AtlasSimMessage) => void): () => void;
-  send(msg: LoadAtlasMainMessage): void;
-};
-
 function channelAtlasLink(sim: Channel<SimToMain, MainToSim>): AtlasSimLink {
-  const ch = sim as unknown as UntypedAtlasChannel;
   return {
-    onAtlas: (listener) => ch.on('atlas', (msg) => listener(msg.snapshot)),
-    sendLoadAtlas: (snapshot) => ch.send({ v: 1, type: 'loadAtlas', snapshot }),
+    onAtlas: (listener) => sim.on('atlas', (msg) => listener(msg.snapshot)),
+    sendLoadAtlas: (snapshot) => sim.send({ v: 1, type: 'loadAtlas', snapshot }),
   };
 }
 

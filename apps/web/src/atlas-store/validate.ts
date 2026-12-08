@@ -1,5 +1,4 @@
-import type { RingKey } from '@arcward/core';
-import { ATLAS_VERSION, type AtlasSnapshot, FEATURE_KIND_IDS } from './contract-mirror.ts';
+import { ATLAS_VERSION, type AtlasSnapshot, FEATURE_KIND_IDS, type RingKey } from '@arcward/core';
 
 /** Stored envelope written to the `rings` IndexedDB object store (keyed by `ringKey`). */
 export interface StoredAtlasRecord {

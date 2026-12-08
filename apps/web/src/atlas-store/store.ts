@@ -1,6 +1,5 @@
-import type { RingKey } from '@arcward/core';
+import { ATLAS_VERSION, type AtlasSnapshot, type RingKey } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ATLAS_VERSION, type AtlasSnapshot } from './contract-mirror.ts';
 import {
   type AtlasRejectInfo,
   type AtlasRingSummary,

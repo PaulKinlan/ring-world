@@ -1,7 +1,7 @@
+import { ATLAS_VERSION, type AtlasEntry, type AtlasSnapshot } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type AtlasSimLink, bindAtlasChannel } from './boot.ts';
-import { ATLAS_VERSION, type AtlasEntry, type AtlasSnapshot } from './contract-mirror.ts';
 import { ATLAS_STORE_NAME, type AtlasStore, createAtlasStore } from './store.ts';
 
 const createdDbs: string[] = [];

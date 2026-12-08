@@ -1,21 +1,19 @@
 export {
+  ATLAS_VERSION,
+  type AtlasEntry,
+  type AtlasSnapshot,
+  FEATURE_KIND_IDS,
+  type FeatureKind,
+  type FeatureRef,
+  type Waypoint,
+} from '@arcward/core';
+export {
   type AtlasBinding,
   type AtlasSimLink,
   attachAtlasStore,
   type BindAtlasOptions,
   bindAtlasChannel,
 } from './boot.ts';
-export {
-  ATLAS_VERSION,
-  type AtlasEntry,
-  type AtlasSimMessage,
-  type AtlasSnapshot,
-  FEATURE_KIND_IDS,
-  type FeatureKind,
-  type FeatureRef,
-  type LoadAtlasMainMessage,
-  type Waypoint,
-} from './contract-mirror.ts';
 export {
   ATLAS_DB_NAME,
   ATLAS_DB_VERSION,
