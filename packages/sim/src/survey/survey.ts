@@ -8,7 +8,13 @@ import {
   type SurveyResult,
   type Water,
 } from '@arcward/core';
-import { type RingContext, raycastGround, sampleCoarse } from '@arcward/worldgen';
+import {
+  type RingContext,
+  raycastGround,
+  raycastVolume,
+  sampleCoarse,
+  type VolumeStore,
+} from '@arcward/worldgen';
 import type { View } from '../core/types.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
 
@@ -63,6 +69,7 @@ export function surveyViewWithHit(
   ctx: RingContext,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
+  volumeStore?: VolumeStore | null,
 ): SurveyQueryOutput {
   const dir = viewDirection(view.yaw, view.pitch);
   const halfW = ctx.spec.widthM * 0.5;
@@ -81,7 +88,10 @@ export function surveyViewWithHit(
             ctx.spec.circumferenceM,
           )
         : view.pos;
-    const groundHit = raycastGround(ctx, startPos, dir, tEnd - tStart);
+    const groundHit =
+      volumeStore && volumeStore.editedChunkCount > 0
+        ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
+        : raycastGround(ctx, startPos, dir, tEnd - tStart);
     const hitGround = groundHit.hit && Math.abs(groundHit.pos.u) <= halfW + 1e-6;
     const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
     // Water is found on its own along the ray, so water in front of a dry far bank, or
@@ -143,8 +153,9 @@ export function surveyView(
   ctx: RingContext,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
+  volumeStore?: VolumeStore | null,
 ): SurveyResult {
-  return surveyViewWithHit(ctx, view, water).result;
+  return surveyViewWithHit(ctx, view, water, volumeStore).result;
 }
 
 function surfaceWater(

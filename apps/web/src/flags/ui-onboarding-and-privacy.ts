@@ -5,6 +5,7 @@ import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import type { DebugHopKind } from '@arcward/ui';
+import { createExploreBinding } from '../integration/explore-api.ts';
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { parseQualityParam } from '../quality.ts';
@@ -88,6 +89,7 @@ const flag: FeatureFlag = {
     pendingArrival = undefined;
     let stopped = false;
     let teardown: (() => void) | undefined;
+    const explore = createExploreBinding(app, spec);
 
     void import('@arcward/ui')
       .then((uiPkg) => {
@@ -110,6 +112,8 @@ const flag: FeatureFlag = {
           ...touchUiApi(app),
           // Phone layout (one Menu button, thumb zones clear) with ?flags=ui-mobile-layout (#382).
           ...mobileLayoutUiApi(app),
+          // Explore HUD (named survey + Mark, waypoints, discovery toast, atlas) with ?flags=ui-atlas-and-waypoints (#473).
+          ...explore.api,
           presets,
           dev: app.dev ?? import.meta.env.DEV,
           telemetry: app.hub.telemetry,
@@ -122,12 +126,14 @@ const flag: FeatureFlag = {
               widthM: spec.widthM,
               dayLengthS: dayLen,
               gravityG: spec.gravityG,
+              ...explore.ring,
             },
             address: app.address,
             dayFraction: app.address.t ?? dayFractionAt(spec, absS(lastPos), 0),
             timeScale: 1,
             mode: 'walk',
             survey: null,
+            ...explore.initialState(),
           },
           setTimeScale(x) {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTimeScale', x });
@@ -188,6 +194,7 @@ const flag: FeatureFlag = {
           },
         });
 
+        explore.attach(ui);
         app.hub.addSink(ui.sink);
         const offView = app.sim?.on('view', (m) => {
           lastPos = m.pos;
@@ -212,12 +219,14 @@ const flag: FeatureFlag = {
         };
       })
       .catch((e) => {
+        explore.dispose();
         obs.error(e, { kind: 'flag.apply', flag: 'ui-onboarding-and-privacy' });
       });
 
     return () => {
       stopped = true;
       teardown?.();
+      explore.dispose();
     };
   },
 };

@@ -1,6 +1,8 @@
 // ?flags=app-atlas-store (task app-atlas-store, #460): persists each ring's atlas locally in
 // IndexedDB, sends `loadAtlas` to sim after `setRing`, and saves debounced `atlas` updates
-// (every 5 s and on `pagehide`). Heavy module code stays behind a dynamic import.
+// (every 5 s and on `pagehide`). Heavy module code stays behind a dynamic import while a tiny
+// synchronous listener captures any initial `atlas` snapshot arriving mid-import (#576).
+import type { AtlasSnapshot } from '@arcward/core';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const flag: FeatureFlag = {
@@ -8,19 +10,36 @@ const flag: FeatureFlag = {
   task: 'app-atlas-store',
   turnsOn: 'Persist each ring atlas locally in IndexedDB between visits',
   apply(app) {
+    if (!app.spec || !app.sim) return;
     let stopped = false;
     let detach: (() => void) | undefined;
+    const pending = new Map<string, AtlasSnapshot>();
+    let offEarly: (() => void) | undefined = app.sim.on('atlas', (msg) => {
+      pending.set(msg.snapshot.ringKey, msg.snapshot);
+    });
+    const releaseEarly = () => {
+      offEarly?.();
+      offEarly = undefined;
+      pending.clear();
+    };
     void import('../atlas-store/boot.ts').then(
       ({ attachAtlasStore }) => {
-        if (stopped) return;
-        detach = attachAtlasStore(app);
+        if (stopped) {
+          releaseEarly();
+          return;
+        }
+        const buffered = new Map(pending);
+        releaseEarly();
+        detach = attachAtlasStore(app, buffered.size > 0 ? { initialSnapshots: buffered } : {});
       },
       () => {
+        releaseEarly();
         // Storage persistence is optional; dynamic load failure never stops the game.
       },
     );
     return () => {
       stopped = true;
+      releaseEarly();
       detach?.();
       detach = undefined;
     };
