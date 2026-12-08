@@ -184,7 +184,9 @@ const views = {
       table(s.reportsByType, [['type', 'Type'], ['n', 'Count', 'num']], (r) => r.type === 'crash' ? 'bad' : ''),
       el('h2', {}, 'Builds seen'),
       table(s.builds, [['build', 'Build'], ['sessions', 'Sessions', 'num'], ['last_seen', 'Last seen', 'time']]),
-      el('p', { class: 'note' }, 'Production sends most perf histograms to Analytics Engine, so the Perf tab shows only what reached D1.'),
+      el('p', { class: 'note' }, s.analyticsEngine
+        ? 'Production perf histograms (perf, counts, frames) query Workers Analytics Engine; summary totals above reflect D1 tables.'
+        : 'Production sends most perf histograms to Analytics Engine, so without Analytics Engine API credentials the Perf tab shows only what reached D1.'),
     ];
   },
   async errors({ since, q }) {
@@ -207,6 +209,9 @@ const views = {
     const [frames, slow] = await Promise.all([api('/frames', { since }), api('/slow', { since, limit: 50 })]);
     return [
       el('h2', {}, 'Frame and timing histograms (over ' + frames.budget + ' ms p95 marked)'),
+      el('p', { class: 'note' }, frames.source === 'analytics-engine'
+        ? 'Source: Workers Analytics Engine (sample-interval weighted).'
+        : 'Source: D1 telemetry tables.'),
       table(frames.rows, [['thread', 'Thread'], ['name', 'Name'], ['windows', 'Windows', 'num'], ['samples', 'Samples', 'num'],
         ['p50', 'p50 ms', 'num'], ['p95', 'p95 ms', 'num'], ['p99', 'p99 ms', 'num'], ['max', 'max ms', 'num'], ['overBudget', 'Over', 'num']],
         (r) => r.p95 > frames.budget ? 'warn' : ''),

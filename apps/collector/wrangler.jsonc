@@ -50,7 +50,9 @@
     // the Worker checks the Access token against these. Previews leave them unset, so
     // previews serve no admin.
     "ACCESS_TEAM_DOMAIN": "aifocus-team.cloudflareaccess.com",
-    "ACCESS_AUD": "7b471f83defb3d94c62234b58b32dcbb7e9d26b0ba19e17579e7bb0272379e85"
+    "ACCESS_AUD": "7b471f83defb3d94c62234b58b32dcbb7e9d26b0ba19e17579e7bb0272379e85",
+    // Analytics Engine dataset queried when CF_ACCOUNT_ID and AE_API_TOKEN secrets are set.
+    "AE_DATASET": "arcward_obs"
   },
   "observability": { "enabled": true },
   // Production's public origin. Paul registered arcward.app and attached it on

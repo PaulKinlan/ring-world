@@ -4,6 +4,14 @@
 // with the local formatters. Every value from the query string is a bound parameter;
 // table and column names come only from the constants below.
 import type { Env } from '../env.ts';
+import {
+  type AnalyticsBaseFilter,
+  type AnalyticsEngineConfig,
+  hasAnalyticsEngineConfig,
+  queryAnalyticsCounts,
+  queryAnalyticsFrames,
+  queryAnalyticsPerf,
+} from '../lib/analytics-sql.ts';
 import { json } from '../lib/body.ts';
 
 export const API_PREFIX = '/admin/api';
@@ -254,38 +262,134 @@ async function spans(db: D1Database, q: Query) {
   return page(q, rows, 'received_at');
 }
 
-async function perf(db: D1Database, q: Query) {
-  const w = where(q, 'received_at', { name: true, thread: true, build: true });
-  const rows = await all(
-    db,
-    `SELECT * FROM hists${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
-    [...w.params, q.limit],
-  );
-  return page(q, rows, 'received_at');
+function aeConfig(env: Env): AnalyticsEngineConfig | undefined {
+  if (!hasAnalyticsEngineConfig(env)) return undefined;
+  return {
+    accountId: env.CF_ACCOUNT_ID as string,
+    apiToken: env.AE_API_TOKEN as string,
+    ...(env.AE_DATASET ? { dataset: env.AE_DATASET } : {}),
+  };
 }
 
-async function counts(db: D1Database, q: Query) {
-  const w = where(q, 'received_at', { name: true, thread: true, build: true });
-  const rows = await all(
-    db,
-    `SELECT * FROM counts${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
-    [...w.params, q.limit],
+function aeFilter(q: Query): AnalyticsBaseFilter {
+  const filter: AnalyticsBaseFilter = { limit: q.limit };
+  if (q.since !== undefined) filter.since = q.since;
+  if (q.before !== undefined) filter.beforeT = q.before.t;
+  if (q.thread !== undefined) filter.thread = q.thread;
+  if (q.build !== undefined) filter.build = q.build;
+  if (q.name !== undefined) filter.name = q.name;
+  return filter;
+}
+
+function aePage<T extends { t: number }>(q: Query, rows: T[]) {
+  const last = rows.at(-1);
+  const next =
+    rows.length === q.limit && last && typeof last.t === 'number'
+      ? { before: String(last.t) }
+      : null;
+  return { db: q.db, source: 'analytics-engine' as const, count: rows.length, rows, next };
+}
+
+async function queryWithAnalyticsFallback<TAe, TD1>(
+  endpoint: 'perf' | 'counts' | 'frames',
+  env: Env,
+  q: Query,
+  runAe: (cfg: AnalyticsEngineConfig) => Promise<TAe>,
+  runD1: () => Promise<TD1>,
+): Promise<TAe | TD1> {
+  // Analytics Engine holds production metrics without session IDs; preview and
+  // session-scoped queries read D1 directly, and AE errors fall back cleanly.
+  const cfg = q.db === 'prod' && q.session === undefined ? aeConfig(env) : undefined;
+  if (cfg) {
+    try {
+      return await runAe(cfg);
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          arcward: 'analytics-engine-fallback',
+          endpoint,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+  }
+  return runD1();
+}
+
+async function perf(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch) {
+  return queryWithAnalyticsFallback(
+    'perf',
+    env,
+    q,
+    async (cfg) => aePage(q, await queryAnalyticsPerf(cfg, aeFilter(q), fetchFn)),
+    async () => {
+      const w = where(q, 'received_at', { name: true, thread: true, build: true });
+      const rows = await all(
+        db,
+        `SELECT * FROM hists${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
+        [...w.params, q.limit],
+      );
+      return { ...page(q, rows, 'received_at'), source: 'd1' as const };
+    },
   );
-  return page(q, rows, 'received_at');
+}
+
+async function counts(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch) {
+  return queryWithAnalyticsFallback(
+    'counts',
+    env,
+    q,
+    async (cfg) => aePage(q, await queryAnalyticsCounts(cfg, aeFilter(q), fetchFn)),
+    async () => {
+      const w = where(q, 'received_at', { name: true, thread: true, build: true });
+      const rows = await all(
+        db,
+        `SELECT * FROM counts${w.sql} ORDER BY received_at DESC, id DESC LIMIT ?`,
+        [...w.params, q.limit],
+      );
+      return { ...page(q, rows, 'received_at'), source: 'd1' as const };
+    },
+  );
 }
 
 /** Histograms summarised per thread and name, slowest p95 first (`pnpm logs frames`). */
-async function frames(db: D1Database, q: Query) {
-  const w = where(q, 'received_at', { build: true });
-  const rows = await all(
-    db,
-    'SELECT thread, name, count(*) AS windows, sum(count) AS samples,' +
-      ' sum(p50 * count) / max(sum(count), 1) AS p50, max(p95) AS p95, max(p99) AS p99,' +
-      ` max(max) AS max, sum(p95 > ?) AS overBudget FROM hists${w.sql}` +
-      ' GROUP BY thread, name ORDER BY p95 DESC LIMIT ?',
-    [q.budget, ...w.params, q.limit],
+async function frames(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch) {
+  return queryWithAnalyticsFallback(
+    'frames',
+    env,
+    q,
+    async (cfg) => {
+      const rows = await queryAnalyticsFrames(
+        cfg,
+        {
+          ...(q.since !== undefined ? { since: q.since } : {}),
+          ...(q.build !== undefined ? { build: q.build } : {}),
+          budget: q.budget,
+          limit: q.limit,
+        },
+        fetchFn,
+      );
+      return {
+        db: q.db,
+        source: 'analytics-engine' as const,
+        budget: q.budget,
+        count: rows.length,
+        rows,
+      };
+    },
+    async () => {
+      const w = where(q, 'received_at', { build: true });
+      const rows = await all(
+        db,
+        'SELECT thread, name, count(*) AS windows, sum(count) AS samples,' +
+          ' sum(p50 * count) / max(sum(count), 1) AS p50, max(p95) AS p95, max(p99) AS p99,' +
+          ` max(max) AS max, sum(p95 > ?) AS overBudget FROM hists${w.sql}` +
+          ' GROUP BY thread, name ORDER BY p95 DESC LIMIT ?',
+        [q.budget, ...w.params, q.limit],
+      );
+      return { db: q.db, source: 'd1' as const, budget: q.budget, count: rows.length, rows };
+    },
   );
-  return { db: q.db, budget: q.budget, count: rows.length, rows };
 }
 
 const FRAME_NAME_SQL = "(name = 'frame' OR (name GLOB 'frame.?*' AND name NOT GLOB 'frame.*.*'))";
@@ -551,7 +655,7 @@ async function sessionDetail(db: D1Database, q: Query, id: string, params: URLSe
 }
 
 /** Totals for the window and the noisiest errors: the dashboard's first screen. */
-async function summary(db: D1Database, q: Query, now: number) {
+async function summary(db: D1Database, q: Query, now: number, env: Env) {
   const since = q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS;
   const one = async (sql: string, ...p: Param[]) =>
     (
@@ -610,6 +714,7 @@ async function summary(db: D1Database, q: Query, now: number) {
   ]);
   return {
     db: q.db,
+    analyticsEngine: q.db === 'prod' && hasAnalyticsEngineConfig(env),
     since,
     now,
     totals: {
@@ -665,15 +770,17 @@ export const API_INDEX = {
     },
     [`${API_PREFIX}/perf`]: {
       about:
-        'histogram windows (p50/p95/p99/max). Production sends most to Analytics Engine, not here.',
+        'histogram windows (p50/p95/p99/max). Queries Workers Analytics Engine on db=prod when credentials are configured, otherwise D1.',
       params: ['...common', 'name', 'thread', 'build'],
     },
     [`${API_PREFIX}/counts`]: {
-      about: 'counters',
+      about:
+        'counters. Queries Workers Analytics Engine on db=prod when credentials are configured, otherwise D1.',
       params: ['...common', 'name', 'thread', 'build'],
     },
     [`${API_PREFIX}/frames`]: {
-      about: 'histograms summarised per thread and name (pnpm logs frames)',
+      about:
+        'histograms summarised per thread and name (pnpm logs frames). Uses Workers Analytics Engine on db=prod when configured.',
       params: ['db', 'since', 'session', 'build', 'budget (ms)', 'limit'],
     },
     [`${API_PREFIX}/slow`]: {
@@ -697,6 +804,7 @@ export async function handleAdminApi(
   request: Request,
   env: Env,
   now = Date.now(),
+  fetchFn: typeof fetch = fetch,
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return json({ error: 'method not allowed' }, 405);
@@ -715,7 +823,7 @@ export async function handleAdminApi(
   if (!db) return json({ error: 'the preview database is readable only from production' }, 400);
   switch (path) {
     case '/summary':
-      return json(await summary(db, q, now));
+      return json(await summary(db, q, now, env));
     case '/errors':
       return json(await errors(db, q));
     case '/reports':
@@ -725,11 +833,11 @@ export async function handleAdminApi(
     case '/spans':
       return json(await spans(db, q));
     case '/perf':
-      return json(await perf(db, q));
+      return json(await perf(db, q, env, fetchFn));
     case '/counts':
-      return json(await counts(db, q));
+      return json(await counts(db, q, env, fetchFn));
     case '/frames':
-      return json(await frames(db, q));
+      return json(await frames(db, q, env, fetchFn));
     case '/slow':
       return json(await slow(db, q));
     case '/sessions':
