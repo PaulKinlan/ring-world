@@ -211,11 +211,66 @@ against a local mirror, and the pull request stays draft until they land.
     it while matching ground shadows glide synchronously across the sunlit hills; zero
     flicker, zero ghost trails, and zero bleeding onto the 5 foreground conifers.
 
+### Round 3 — wired `render-atmosphere-hifi` (`#154`, merged at `98527a3`)
+- Merged `origin/main` `98527a3` (bringing in `#403` / PR `#410` and `#154` / PR `#303`) cleanly
+  with zero conflicts.
+- `packages/render/src/clouds/pass.ts`:
+  - Added optional `@group(1)` bindings (`hifiU`, `hifiSkyLight`, `hifiTransTex`,
+    `hifiSkyViewTex`, `hifiFroxelTex`, `hifiLutSampler`) on `CLOUD_MARCH_WGSL` backed by
+    pre-allocated 1×1 neutral fallback textures and zeroed uniform buffers when detached so
+    standalone callers and M1-sky fallback paths require no separate pipeline layout.
+  - Added `setAtmosphereResources(resources: HifiAtmosphereResources | null)` (snapshot push,
+    matching `#160`) and `setAtmosphereSource(source: HifiAtmosphereSource | null)` (live
+    getter queried during `encode()` with handle-equality bind-group caching so quality-tier
+    `froxelView` reallocations between 16 and 32 slices never bind a destroyed texture view),
+    plus `stats.usingHifiAtmosphere` and automatic temporal-history reset on mode switches.
+  - When attached (`cu.hifi.x > 0.5`): computes direct solar endpoints from
+    `hifiU.star.xyz * HIFI_INV_SOLAR * hifiSampleTrans(...)` at `baseM` / `topM` (with
+    `smoothstep(-0.05, 0.08, sunElev)` horizon roll-off), reads hemisphere sky/ground ambient
+    from `hifiSkyLight` (`mix(up, side, 0.40) * 1.35` and `down * 0.95`), and inserts clouds
+    into the already-hazed frame buffer using `hifiCloudNearAerial` (matching
+    `atmosphere-hifi/apply.wgsl:33-62`, trilinear 3D froxel lookup + Sky-View LUT tail, gated
+    to inside the air slab).
+- `packages/render/src/clouds/workbench.ts`: defaults to `AtmosphereHifiPass` + `HifiSkyPass`
+  + `AtmosphereHifiApplyPass` with `cloudsPass.setAtmosphereSource(hifiAtmosPass)` (pass
+  `?atmo=m1` to compare against the M1 `SkyPass` + `AtmospherePass` fallback) and displays the
+  active atmosphere source in the HUD stats readout.
+- `packages/render/src/clouds/pass.browser.test.ts`: added live `AtmosphereHifiPass` wiring
+  assertion covering `high` (32-slice froxel) → `low` (16-slice froxel) reallocation (finite,
+  brightened sunlit cloud pixels, `stats.usingHifiAtmosphere === true`) and clean detachment
+  via `setAtmosphereResources(null)` (`usingHifiAtmosphere === false`), 0 validation errors.
+- `tools/bench/gpu-checks/render-clouds.ts`: logs active `Atmosphere source` and reflects
+  the live pass stack in the scene caveat text.
+- **Checks (round 3):**
+  - CPU: `biome check`, `@arcward/render` + `@arcward/tool-bench` `tsc --noEmit`,
+    `node tools/check/src/cli.ts`, Vitest Node `src/clouds/` **2/2 (20/20)** — all PASS.
+  - GPU (`apple metal-3`, headless Chromium `159.0.8154.6`):
+    - `src/clouds/pass.browser.test.ts`: **2/2 PASS** (`1550 ms`, `shadowRelErr = 0.16%`,
+      median CPU encode `0.010 ms`, 0 validation errors).
+    - `node tools/bench/gpu-checks/render-clouds.ts --headless --no-video`: **exit 0, 0 errors**,
+      `Atmosphere source: render-atmosphere-hifi (#154)`, steady-state last-frame CPU encode
+      `0.020 ms`, `59.9–60.0 fps`. (Note: timing rows in `docs/log/gpu/2026-12-08-render-clouds.md`
+      are marked **CONTENDED** due to a 5 s lock race overlapping with `render-waterfalls`;
+      clean single-tenant round-2 table retained right below.)
+  - **Visual inspection of all 7 `#154`-wired JPGs** (`docs/log/gpu/2026-12-08-render-clouds/`):
+    - `01-high-day-noon.jpg` / `02-high-day-off.jpg`: clean balanced HDR exposure against
+      `HifiSkyPass` and the luminous ring arch, cool blue-violet shadowed bases driven by
+      `SkyLightUniforms`, silky seamless horizon blend via the 3D aerial froxel volume (zero
+      double-hazing seam), and matching ground shadows across the hills.
+    - `03-high-day-shadow-map.jpg`: ridge overlook with haze matching the froxel terrain pass
+      and ground shadows aligned to the bottom-left transmittance inset.
+    - `04-first-light-trees.jpg`: warm golden-peach ozone/Rayleigh-reddened dawn cumulus tops
+      directly from `#154`'s transmittance LUT over slate-blue undersides with crisp zero-halo
+      foreground conifer silhouettes (`95–145 m`).
+    - `05-into-star-silver.jpg`: luminous forward-scattering silver rims blending naturally into
+      the `HifiSkyPass` solar aureole.
+    - `06-overcast-deck.jpg` & `07-great-ring-noon.jpg`: deep volumetric overcast relief and
+      float64 great-ring (`R = 9.6e11 m`) horizon stability beneath the segmented orbital arch.
+
 ### Remaining before marking PR #366 ready
-- Wait for upstream PRs to land: `#154` (`render-atmosphere-hifi`, PR #303), `#157`
-  (`render-taa`, PR #346), `#152` (`render-hifi-integration`, PR #368), and `#403`
-  (`tools/bench/visual/visual.test.ts`, PR #410).
-- Merge green `origin/main`, swap stand-in `SKY_ATMOS_WGSL` haze/skylight hooks to `#154`,
-  verify live `frame.prevViewProj` and `ref-first-light` capture (clouds in front of
-  distant mountains and behind real near trees), re-measure `gpu.clouds` in the full frame
-  (under steady GPU load / tracking raw DVFS parity), and run full `pnpm check`.
+- Wait for upstream PRs to land: `#157` (`render-taa`, PR `#346`) and `#152`
+  (`render-hifi-integration`, PR `#368`). (`#403` / PR `#410` and `#154` / PR `#303` are now
+  merged and integrated.)
+- Merge green `origin/main`, verify live `frame.prevViewProj` and `ref-first-light` capture
+  (clouds in front of distant mountains and behind real near trees), run a clean single-tenant
+  full GPU check (`--seconds=20` WebM + timings), and run full `pnpm check`.

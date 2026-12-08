@@ -9,7 +9,8 @@
 //      curved cylindrical ring cloud shell with spatio-temporal interleaved gradient noise
 //      offset, Wrenninge 3-octave multiple scattering, two-lobe Henyey-Greenstein phase,
 //      powder term, sky/ground ambient fill, and near-air aerial perspective from
-//      `SKY_ATMOS_WGSL` (ready to swap onto render-atmosphere-hifi tables once #154 lands).
+//      `render-atmosphere-hifi` transmittance/SkyLight/froxel tables when attached (with a
+//      standalone `SKY_ATMOS_WGSL` fallback when running without `AtmosphereHifiPass`).
 //   4. Quarter-resolution ping-pong temporal reprojection rejecting disocclusions via
 //      `cloudHistoryValid` (`CLOUD_HISTORY_DEPTH_TOLERANCE = 0.1`, slack `50 m`) plus a
 //      depth-aware 3x3 variance clamp to suppress moving-weather ghosting.
@@ -30,6 +31,10 @@ import {
   renderTargetExtent,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import hifiAtmosCommonWgsl from '../atmosphere-hifi/common.wgsl?raw';
+import { HIFI_SKYLIGHT_WGSL } from '../atmosphere-hifi/skylight.ts';
+import type { HifiAtmosphereResources } from '../atmosphere-hifi/tiers.ts';
+import { HIFI_ATMOS_UNIFORM_BYTES } from '../atmosphere-hifi/uniforms.ts';
 import { mat4, viewProjection } from '../frame/camera.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
@@ -49,8 +54,9 @@ import {
 /** Feature flag enabling volumetric clouds via `?flags=render-clouds`. */
 export const flag = 'render-clouds';
 
-const PASS_UNIFORM_FLOATS = 56; // mat4x4 (16) + 10 * vec4 (40)
-const PASS_UNIFORM_BYTES = PASS_UNIFORM_FLOATS * 4; // 224
+const PASS_UNIFORM_FLOATS = 60; // mat4x4 (16) + 11 * vec4 (44)
+const PASS_UNIFORM_BYTES = PASS_UNIFORM_FLOATS * 4; // 240
+const HIFI_SKYLIGHT_BYTES = 64; // 4 * vec4<f32>
 const TELEPORT_RESET_M = 5_000;
 const TIME_JUMP_RESET_S = 10;
 
@@ -77,12 +83,16 @@ struct CloudPassUniforms {
   temporal: vec4<f32>,
   // x: shadowOverlay (1/0), y: detailStrength (1/0), z: jitterEnabled (1/0), w: minDistBaseM
   controls: vec4<f32>,
+  // x: useHifiAtmos (1/0), yzw: reserved
+  hifi: vec4<f32>,
 };
 `;
 
 export const CLOUD_MARCH_WGSL = /* wgsl */ `
 ${FRAME_UNIFORMS_WGSL}
 ${SKY_ATMOS_WGSL}
+${hifiAtmosCommonWgsl}
+${HIFI_SKYLIGHT_WGSL}
 ${CLOUD_MATH_WGSL}
 ${CLOUD_PASS_UNIFORMS_WGSL}
 
@@ -101,6 +111,48 @@ override CLOUD_MAX_EMPTY_STRIDE: i32 = 2;
 @group(0) @binding(7) var clampSampler: sampler;
 @group(0) @binding(8) var outColor: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var outDepth: texture_storage_2d<rgba16float, write>;
+
+@group(1) @binding(0) var<uniform> hifiU: HifiAtmosUniforms;
+@group(1) @binding(1) var<uniform> hifiSkyLight: SkyLightUniforms;
+@group(1) @binding(2) var hifiTransTex: texture_2d<f32>;
+@group(1) @binding(3) var hifiSkyViewTex: texture_2d<f32>;
+@group(1) @binding(4) var hifiFroxelTex: texture_3d<f32>;
+@group(1) @binding(5) var hifiLutSampler: sampler;
+
+// Matches hifiEvalNearAerial in atmosphere-hifi/apply.wgsl so clouds insert cleanly into
+// HifiSkyPass / AtmosphereHifiApplyPass radiance without double-hazing.
+fn hifiCloudNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyAtmosResult {
+  if (hifiU.flags.y > 0.5 || dNearM <= 0.0 || hifiU.slab0.x <= 0.0) {
+    return SkyAtmosResult(1.0, vec3<f32>(0.0));
+  }
+  let maxDist = max(hifiU.slab1.w, 1.0);
+  let slices = max(hifiU.ground.w, 1.0);
+  let wNorm = sqrt(clamp(dNearM / maxDist, 0.0, 1.0));
+  let zUv = (0.5 + wNorm * (slices - 1.0)) / slices;
+  let froxel = textureSampleLevel(
+    hifiFroxelTex,
+    hifiLutSampler,
+    vec3<f32>(clamp(screenUv, vec2<f32>(0.0), vec2<f32>(1.0)), zUv),
+    0.0,
+  );
+  var scat = froxel.rgb;
+  var tr = froxel.a;
+  if (dNearM > maxDist) {
+    let tail = smoothstep(maxDist, maxDist * 1.45, dNearM);
+    let sv = hifiSampleSkyView(hifiSkyViewTex, hifiLutSampler, dir);
+    let fullDist = hifiLutSlabDist(hifiU.cam0.w, dir.z, hifiU.slab0.x);
+    var svScat = sv.rgb;
+    var svTr = sv.a;
+    if (fullDist > 1.0 && dNearM < fullDist * 0.995) {
+      let frac = clamp(dNearM / fullDist, 0.0, 1.0);
+      svTr = pow(max(sv.a, 1e-4), frac);
+      svScat = sv.rgb * select(frac, (1.0 - svTr) / (1.0 - sv.a), sv.a < 0.99);
+    }
+    scat = mix(scat, svScat, tail);
+    tr = mix(tr, svTr, tail);
+  }
+  return SkyAtmosResult(clamp(tr, 0.0, 1.0), max(scat, vec3<f32>(0.0)));
+}
 
 // Interleaved gradient noise + golden-ratio frame sequence (low-discrepancy blue-like offset).
 fn cloudStepJitter(px: vec2<u32>, frameSlot: f32) -> f32 {
@@ -223,19 +275,42 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunElev = sunDir.z;
   let sunDay = smoothstep(-0.04, 0.08, sunElev) * sunVis;
+  let useHifi = cu.hifi.x > 0.5;
+  let activeSunDay = select(sunDay, smoothstep(-0.05, 0.08, sunElev) * sunVis, useHifi);
   let skyLight = clamp(smoothstep(-0.12, 0.28, sunElev) * (0.25 + 0.75 * sunVis), 0.0, 1.0);
   let warmth = clamp(1.0 - smoothstep(0.0, 0.34, max(sunElev, 0.0)), 0.0, 1.0) * sunVis;
   let tauV = cu.shell1.y * max(frame.artDials.x, 0.0);
   let mu = dot(dir, sunDir);
   let powderTermBase = smoothstep(0.15, 0.85, mu);
+  let tintRGB = cu.atmosTint.xyz;
 
-  // Hoist loop-invariant solar transmittance endpoints and 3-octave HG phase weights.
-  let invSunElev = 1.0 / max(sunElev, 0.045);
-  let sunExt = vec3<f32>(0.16, 0.40, 0.82) * tauV;
-  let airBase = clamp(1.0 - baseM * cu.shell1.z, 0.05, 1.0);
-  let airTop = clamp(1.0 - topM * cu.shell1.z, 0.05, 1.0);
-  let sunRadBase = frame.sunColor.rgb * exp(-min(airBase * invSunElev, 14.0) * sunExt) * (sunDay * 16.0);
-  let sunRadTop = frame.sunColor.rgb * exp(-min(airTop * invSunElev, 14.0) * sunExt) * (sunDay * 16.0);
+  // Hoist loop-invariant solar transmittance endpoints, ambient hemisphere fill, and 3-octave HG phases.
+  var sunRadBase: vec3<f32>;
+  var sunRadTop: vec3<f32>;
+  var skyTop: vec3<f32>;
+  var groundBounce: vec3<f32>;
+  if (useHifi) {
+    let starNorm = hifiU.star.xyz * HIFI_INV_SOLAR;
+    let tBase = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, baseM, sunElev);
+    let tTop = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, topM, sunElev);
+    sunRadBase = starNorm * tBase * (activeSunDay * 16.0);
+    sunRadTop = starNorm * tTop * (activeSunDay * 16.0);
+    skyTop = mix(hifiSkyLight.up.xyz, hifiSkyLight.side.xyz, 0.40) * 1.35;
+    groundBounce = hifiSkyLight.down.xyz * 0.95;
+  } else {
+    let invSunElev = 1.0 / max(sunElev, 0.045);
+    let sunExt = vec3<f32>(0.16, 0.40, 0.82) * tauV;
+    let airBase = clamp(1.0 - baseM * cu.shell1.z, 0.05, 1.0);
+    let airTop = clamp(1.0 - topM * cu.shell1.z, 0.05, 1.0);
+    sunRadBase = frame.sunColor.rgb * exp(-min(airBase * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
+    sunRadTop = frame.sunColor.rgb * exp(-min(airTop * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
+    let zenithTint = tintRGB * vec3<f32>(0.78, 0.86, 0.94);
+    let horizTint = mix(vec3<f32>(0.72, 0.82, 0.96), tintRGB, 0.25);
+    let warmAmb = mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.72, 0.48), warmth * 0.65);
+    skyTop = mix(zenithTint, horizTint, 0.48) * frame.sunColor.rgb * warmAmb * (skyLight * 1.02);
+    groundBounce = mix(vec3<f32>(0.15, 0.19, 0.27), horizTint * 0.30, 0.45) * frame.sunColor.rgb * warmAmb * (skyLight * 0.72);
+  }
+  let nightFill = tintRGB * vec3<f32>(0.012, 0.016, 0.024);
 
   let ph0 = mix(
     cloudHenyeyGreenstein(mu, CLOUD_PHASE_FORWARD_G),
@@ -256,14 +331,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   );
   let msExt1 = CLOUD_MS_EXTINCTION;
   let msExt2 = CLOUD_MS_EXTINCTION * CLOUD_MS_EXTINCTION;
-
-  let tintRGB = cu.atmosTint.xyz;
-  let zenithTint = tintRGB * vec3<f32>(0.78, 0.86, 0.94);
-  let horizTint = mix(vec3<f32>(0.72, 0.82, 0.96), tintRGB, 0.25);
-  let warmAmb = mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.72, 0.48), warmth * 0.65);
-  let skyTop = mix(zenithTint, horizTint, 0.48) * frame.sunColor.rgb * warmAmb * (skyLight * 1.02);
-  let groundBounce = mix(vec3<f32>(0.15, 0.19, 0.27), horizTint * 0.30, 0.45) * frame.sunColor.rgb * warmAmb * (skyLight * 0.72);
-  let nightFill = tintRGB * vec3<f32>(0.012, 0.016, 0.024);
 
   var T: f32 = 1.0;
   var L = vec3<f32>(0.0);
@@ -341,7 +408,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let dens = d * cu.layer.w * densityScale * distFade;
       if (dens > 0.002) {
         var od: f32 = 0.0;
-        if (sunDay > 1e-4) {
+        if (activeSunDay > 1e-4) {
           var ls: f32 = CLOUD_LIGHT_STEP_M;
           var lt: f32 = 0.0;
           let effTopM = baseM + 1.0 / invEffThick;
@@ -400,12 +467,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let reprojDistM = select(0.5 * (t0 + t1), dAcc / wAcc, wAcc > 1e-4);
   var outL = L;
-  if (T < 0.9999 && tauV > 0.0 && cu.shell1.z > 0.0) {
+  if (T < 0.9999) {
     // Exact insertion of (L, T) at reprojDistM into an already-hazed background colour buffer:
     // L_1 + T_1 * (L + T * (L_2 + T_2 * bg)) = (1 - T) * L_1 + T_1 * L + T * bg_hazed.
-    let tauCloud = tauV * (reprojDistM * cu.shell1.z);
-    let atm = skyNearAtmosphere(tauCloud, tintRGB, frame.sunColor.rgb, skyLight, warmth, mu);
-    outL = atm.transmittance * L + (1.0 - T) * atm.inScatter;
+    if (useHifi) {
+      let inSlab = hifiU.flags.z > -0.1 && hifiU.flags.z < hifiU.geom.x && abs(hifiU.geom.z) <= 1.0;
+      if (inSlab) {
+        let atm = hifiCloudNearAerial(uv, dir, reprojDistM);
+        outL = atm.transmittance * L + (1.0 - T) * atm.inScatter;
+      }
+    } else if (tauV > 0.0 && cu.shell1.z > 0.0) {
+      let tauCloud = tauV * (reprojDistM * cu.shell1.z);
+      let atm = skyNearAtmosphere(tauCloud, tintRGB, frame.sunColor.rgb, skyLight, warmth, mu);
+      outL = atm.transmittance * L + (1.0 - T) * atm.inScatter;
+    }
   }
 
   textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(outL, T));
@@ -743,6 +818,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 }
 `;
 
+export interface HifiAtmosphereSource {
+  readonly resources: HifiAtmosphereResources | null;
+}
+
 export interface CloudsPassStats {
   quarterWidth: number;
   quarterHeight: number;
@@ -751,6 +830,7 @@ export interface CloudsPassStats {
   historyResets: number;
   lastEncodeCpuMs: number;
   active: boolean;
+  usingHifiAtmosphere: boolean;
 }
 
 export interface CloudsPassOptions {
@@ -776,6 +856,7 @@ export class CloudsPass implements RenderPass {
     historyResets: 0,
     lastEncodeCpuMs: 0,
     active: false,
+    usingHifiAtmosphere: false,
   };
 
   /** Runtime toggle for workbenches and A/B comparisons. */
@@ -808,11 +889,27 @@ export class CloudsPass implements RenderPass {
   #shadow: CloudShadowMap | null = null;
   #uniformBuffer: GPUBuffer | null = null;
   #marchLayout: GPUBindGroupLayout | null = null;
+  #atmoLayout: GPUBindGroupLayout | null = null;
   #reprojLayout: GPUBindGroupLayout | null = null;
   #compLayout: GPUBindGroupLayout | null = null;
   #marchPipes: Record<QualityLevel, GPUComputePipeline> | null = null;
   #reprojPipe: GPUComputePipeline | null = null;
   #compPipe: GPURenderPipeline | null = null;
+  #fallbackAtmoParams: GPUBuffer | null = null;
+  #fallbackSkyLight: GPUBuffer | null = null;
+  #fallbackTex2d: GPUTexture | null = null;
+  #fallbackTex3d: GPUTexture | null = null;
+  #atmoFallbackBg: GPUBindGroup | null = null;
+  #atmoLiveBg: GPUBindGroup | null = null;
+  #atmoResources: HifiAtmosphereResources | null = null;
+  #atmoSource: HifiAtmosphereSource | null = null;
+  #boundAtmoParams: GPUBuffer | null = null;
+  #boundAtmoSkyLight: GPUBuffer | null = null;
+  #boundAtmoTrans: GPUTextureView | null = null;
+  #boundAtmoSkyView: GPUTextureView | null = null;
+  #boundAtmoFroxel: GPUTextureView | null = null;
+  #boundAtmoSampler: GPUSampler | null = null;
+  #prevUsingHifi = false;
   #rawColor: GPUTexture | null = null;
   #rawDepth: GPUTexture | null = null;
   #rawColorView: GPUTextureView | null = null;
@@ -868,6 +965,24 @@ export class CloudsPass implements RenderPass {
 
   get shadowMap(): CloudShadowMap | null {
     return this.#shadow;
+  }
+
+  /**
+   * Attaches snapshot atmosphere tables from `AtmosphereHifiPass` (pass `null` to revert to the
+   * standalone `SKY_ATMOS_WGSL` lighting and near-air fallback).
+   */
+  setAtmosphereResources(resources: HifiAtmosphereResources | null): void {
+    this.#atmoSource = null;
+    this.#atmoResources = resources;
+  }
+
+  /**
+   * Attaches a live `AtmosphereHifiPass` (or compatible getter) queried at `encode()` time so
+   * quality-tier froxel texture reallocations are picked up automatically without stale views.
+   */
+  setAtmosphereSource(source: HifiAtmosphereSource | null): void {
+    this.#atmoSource = source;
+    this.#atmoResources = null;
   }
 
   /** Drops temporal history so the next frame initializes straight from the raw march. */
@@ -965,8 +1080,56 @@ export class CloudsPass implements RenderPass {
       label: 'clouds composite',
       code: CLOUD_COMPOSITE_WGSL,
     });
+    this.#atmoLayout = device.createBindGroupLayout({
+      label: 'clouds hifi atmosphere layout',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      ],
+    });
+    this.#fallbackAtmoParams = device.createBuffer({
+      label: 'clouds hifi atmos fallback params',
+      size: HIFI_ATMOS_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM,
+    });
+    this.#fallbackSkyLight = device.createBuffer({
+      label: 'clouds hifi skylight fallback',
+      size: HIFI_SKYLIGHT_BYTES,
+      usage: GPUBufferUsage.UNIFORM,
+    });
+    this.#fallbackTex2d = device.createTexture({
+      label: 'clouds hifi fallback 2d',
+      size: { width: 1, height: 1 },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.#fallbackTex3d = device.createTexture({
+      label: 'clouds hifi fallback 3d',
+      dimension: '3d',
+      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const fallback2dView = this.#fallbackTex2d.createView();
+    this.#atmoFallbackBg = device.createBindGroup({
+      label: 'clouds hifi atmosphere fallback bg',
+      layout: this.#atmoLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#fallbackAtmoParams } },
+        { binding: 1, resource: { buffer: this.#fallbackSkyLight } },
+        { binding: 2, resource: fallback2dView },
+        { binding: 3, resource: fallback2dView },
+        { binding: 4, resource: this.#fallbackTex3d.createView({ dimension: '3d' }) },
+        { binding: 5, resource: this.#noise.clampSampler },
+      ],
+    });
+
     const marchPipeLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#marchLayout],
+      bindGroupLayouts: [this.#marchLayout, this.#atmoLayout],
     });
 
     const laptopTier = QUALITY_TIERS.laptop;
@@ -1185,6 +1348,50 @@ export class CloudsPass implements RenderPass {
     this.#boundShadowView = shadowView;
   }
 
+  #resolveAtmoBindGroup(device: GPUDevice, res: HifiAtmosphereResources | null): GPUBindGroup {
+    if (!res) {
+      if (this.#atmoLiveBg) {
+        this.#atmoLiveBg = null;
+        this.#boundAtmoParams = null;
+        this.#boundAtmoSkyLight = null;
+        this.#boundAtmoTrans = null;
+        this.#boundAtmoSkyView = null;
+        this.#boundAtmoFroxel = null;
+        this.#boundAtmoSampler = null;
+      }
+      return this.#atmoFallbackBg as GPUBindGroup;
+    }
+    if (
+      !this.#atmoLiveBg ||
+      this.#boundAtmoParams !== res.paramsBuffer ||
+      this.#boundAtmoSkyLight !== res.skyLightBuffer ||
+      this.#boundAtmoTrans !== res.transmittanceView ||
+      this.#boundAtmoSkyView !== res.skyView ||
+      this.#boundAtmoFroxel !== res.froxelView ||
+      this.#boundAtmoSampler !== res.lutSampler
+    ) {
+      this.#atmoLiveBg = device.createBindGroup({
+        label: 'clouds hifi atmosphere bg',
+        layout: this.#atmoLayout as GPUBindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: res.paramsBuffer } },
+          { binding: 1, resource: { buffer: res.skyLightBuffer } },
+          { binding: 2, resource: res.transmittanceView },
+          { binding: 3, resource: res.skyView },
+          { binding: 4, resource: res.froxelView },
+          { binding: 5, resource: res.lutSampler },
+        ],
+      });
+      this.#boundAtmoParams = res.paramsBuffer;
+      this.#boundAtmoSkyLight = res.skyLightBuffer;
+      this.#boundAtmoTrans = res.transmittanceView;
+      this.#boundAtmoSkyView = res.skyView;
+      this.#boundAtmoFroxel = res.froxelView;
+      this.#boundAtmoSampler = res.lutSampler;
+    }
+    return this.#atmoLiveBg;
+  }
+
   #buildFallbackPrevVp(
     ctx: FrameContext,
     ring: RingSpec,
@@ -1281,6 +1488,7 @@ export class CloudsPass implements RenderPass {
 
     if (!active) {
       this.stats.active = false;
+      this.stats.usingHifiAtmosphere = false;
       if (!this.#lastShadowCleared) {
         if (shadow.view) CloudShadowResources.for(device).reset(shadow.view);
         shadow.encode(ctx.encoder, {
@@ -1375,8 +1583,15 @@ export class CloudsPass implements RenderPass {
     this.#ensureTargets(device, ctx.width, ctx.height, tier.cloudScale);
     this.#ensureBindGroups(device, ctx.frameUniforms, ctx.depthView, shadow.view as GPUTextureView);
 
+    const hifiRes = this.#atmoSource ? this.#atmoSource.resources : this.#atmoResources;
+    const usingHifi = hifiRes !== null;
+    const atmoBg = this.#resolveAtmoBindGroup(device, hifiRes);
+    const hifiToggled = usingHifi !== this.#prevUsingHifi;
+    this.#prevUsingHifi = usingHifi;
+    this.stats.usingHifiAtmosphere = usingHifi;
+
     const { useFallback, jumped } = this.#buildFallbackPrevVp(ctx, ring);
-    const reset = this.#resetNext || jumped || !this.reprojectEnabled;
+    const reset = this.#resetNext || jumped || hifiToggled || !this.reprojectEnabled;
     if (reset) this.stats.historyResets++;
     this.#resetNext = false;
 
@@ -1429,6 +1644,10 @@ export class CloudsPass implements RenderPass {
     u[53] = this.detailEnabled ? 1 : 0;
     u[54] = this.jitterEnabled ? 1 : 0;
     u[55] = Math.max(0, this.layer.baseM - camHM);
+    u[56] = usingHifi ? 1 : 0;
+    u[57] = 0;
+    u[58] = 0;
+    u[59] = 0;
     this.#frameSlot = (this.#frameSlot + 1) & 63;
 
     device.queue.writeBuffer(uBuf, 0, u.buffer, u.byteOffset, PASS_UNIFORM_BYTES);
@@ -1440,6 +1659,7 @@ export class CloudsPass implements RenderPass {
     const marchPass = ctx.encoder.beginComputePass({ label: 'clouds march' });
     marchPass.setPipeline(marchPipes[level]);
     marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
+    marchPass.setBindGroup(1, atmoBg);
     marchPass.dispatchWorkgroups(wgX, wgY, 1);
     marchPass.end();
 
@@ -1473,9 +1693,27 @@ export class CloudsPass implements RenderPass {
     this.#shadow?.destroy();
     this.#noise?.destroy();
     this.#uniformBuffer?.destroy();
+    this.#fallbackAtmoParams?.destroy();
+    this.#fallbackSkyLight?.destroy();
+    this.#fallbackTex2d?.destroy();
+    this.#fallbackTex3d?.destroy();
     this.#shadow = null;
     this.#noise = null;
     this.#uniformBuffer = null;
+    this.#fallbackAtmoParams = null;
+    this.#fallbackSkyLight = null;
+    this.#fallbackTex2d = null;
+    this.#fallbackTex3d = null;
+    this.#atmoLayout = null;
+    this.#atmoFallbackBg = null;
+    this.#atmoLiveBg = null;
+    this.#boundAtmoParams = null;
+    this.#boundAtmoSkyLight = null;
+    this.#boundAtmoTrans = null;
+    this.#boundAtmoSkyView = null;
+    this.#boundAtmoFroxel = null;
+    this.#boundAtmoSampler = null;
+    this.#prevUsingHifi = false;
     this.#marchPipes = null;
     this.#reprojPipe = null;
     this.#compPipe = null;

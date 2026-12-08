@@ -69,6 +69,7 @@ interface WbState {
     historyResets: number;
     lastEncodeCpuMs: number;
     active: boolean;
+    usingHifiAtmosphere: boolean;
   };
 }
 interface WbHandle {
@@ -295,7 +296,7 @@ try {
   );
   log(`- Platform: ${process.platform} ${process.arch}`);
   log(
-    '- Scene caveat: measured on standalone `workbench/clouds.html` (`SkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmospherePass` + `CloudsPass`) using `ref-high-day` framing and moving weather (wind 12× during tier timings so weather map updates run continuously); `render-atmosphere-hifi` (#154), `render-taa` (#157), and `render-hifi-integration` (#152) are not yet merged onto `main`.',
+    `- Scene caveat: measured on standalone \`workbench/clouds.html\` (${first.clouds.usingHifiAtmosphere ? '`AtmosphereHifiPass` + `HifiSkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmosphereHifiApplyPass` + `CloudsPass` wired to `#154`' : '`SkyPass` + synthetic `TerrainPass` + ground-shadow preview + `AtmospherePass` + `CloudsPass`'}) using \`ref-high-day\` framing and moving weather (wind 12× during tier timings so weather map updates run continuously); \`render-taa\` (#157) and \`render-hifi-integration\` (#152) are not yet merged onto \`main\`.`,
   );
   log('');
 
@@ -373,6 +374,9 @@ try {
   log('');
 
   const finalStats = await readStats();
+  log(
+    `- Atmosphere source: ${finalStats.clouds.usingHifiAtmosphere ? 'render-atmosphere-hifi (#154)' : 'standalone SKY_ATMOS_WGSL fallback'}`,
+  );
   log(`- Steady-state CPU encode (last frame): ${finalStats.clouds.lastEncodeCpuMs.toFixed(3)} ms`);
   log(`- Errors reported: ${finalStats.errors.length ? finalStats.errors.join('; ') : 'none'}`);
   log('');

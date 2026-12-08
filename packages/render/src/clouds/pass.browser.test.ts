@@ -17,7 +17,9 @@ import {
   type RingSpec,
   writeFrameUniforms,
 } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createAtmosphereHifiPass } from '../atmosphere-hifi/index.ts';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
 import { discoverPasses } from '../frame/passes.ts';
@@ -800,13 +802,65 @@ fn main() {
     );
     expect(medianEncodeMs).toBeLessThan(30);
 
+    // 9. Live render-atmosphere-hifi (#154) wiring across hero (32-slice) -> laptop (16-slice)
+    //    froxel reallocation, then clean detachment back to the standalone fallback.
+    const hifiAtmos = createAtmosphereHifiPass();
+    await hifiAtmos.init(device, ring);
+    cleanups.push(() => hifiAtmos.destroy());
+    pass.setAtmosphereSource(hifiAtmos);
+    const prevTimeS = ctx.timeS;
+    ctx.timeS = timeForDayFraction(ring, 0, 0.5);
+    const renderWithHifi = (frameIdx: number, q: 'high' | 'low') => {
+      ctx.quality = q;
+      writeTestFrameUniforms(device, harness.frameBuf, ring, W, H, pitch, sunDir, frameIdx);
+      const enc = device.createCommandEncoder();
+      harness.fill(enc, bg, [0, W, 0, 0], [0, 0]);
+      ctx.encoder = enc;
+      hifiAtmos.encode(ctx);
+      pass.encode(ctx);
+      device.queue.submit([enc.finish()]);
+    };
+    renderWithHifi(27, 'high');
+    expect(pass.stats.usingHifiAtmosphere).toBe(true);
+    const hifiHeroMean = sampleMeanRgb(
+      await readRgba16fTex(device, harness.color, W, H),
+      W,
+      48,
+      16,
+      80,
+      48,
+    );
+    expect(Number.isFinite(hifiHeroMean[0])).toBe(true);
+    expect(Number.isFinite(hifiHeroMean[1])).toBe(true);
+    expect(Number.isFinite(hifiHeroMean[2])).toBe(true);
+    expect(hifiHeroMean[0] - bg[0]).toBeGreaterThan(0.15);
+
+    renderWithHifi(28, 'low');
+    expect(pass.stats.usingHifiAtmosphere).toBe(true);
+    const hifiLaptopMean = sampleMeanRgb(
+      await readRgba16fTex(device, harness.color, W, H),
+      W,
+      48,
+      16,
+      80,
+      48,
+    );
+    expect(Number.isFinite(hifiLaptopMean[0])).toBe(true);
+    expect(hifiLaptopMean[0] - bg[0]).toBeGreaterThan(0.15);
+
+    pass.setAtmosphereResources(null);
+    ctx.quality = 'high';
+    ctx.timeS = prevTimeS;
+    renderOne(29, [0, W, 0, 0], [0, 0]);
+    expect(pass.stats.usingHifiAtmosphere).toBe(false);
+
     const vacuumRing: RingSpec = {
       ...ring,
       atmosphere: { ...ring.atmosphere, density: 0 },
     };
     pass.setRing(vacuumRing);
     ctx.ring = vacuumRing;
-    renderOne(28, [0, W, 0, 0], [0, 0]);
+    renderOne(30, [0, W, 0, 0], [0, 0]);
     const vacMean = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,
@@ -820,7 +874,7 @@ fn main() {
     pass.setRing(ring);
     ctx.ring = ring;
     pass.layer.coverage = 0;
-    renderOne(29, [0, W, 0, 0], [0, 0]);
+    renderOne(31, [0, W, 0, 0], [0, 0]);
     const clearMean = sampleMeanRgb(
       await readRgba16fTex(device, harness.color, W, H),
       W,

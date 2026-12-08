@@ -25,6 +25,12 @@ import { timeForDayFraction } from '@arcward/light';
 import { initObs, startHub } from '@arcward/obs';
 import { JobPool } from '@arcward/transport';
 import { flag as atmosFlag, createAtmospherePass } from '../atmosphere/pass.ts';
+import {
+  AtmosphereHifiApplyPass,
+  createAtmosphereHifiPass,
+  HifiSkyPass,
+  flag as hifiAtmosFlag,
+} from '../atmosphere-hifi/index.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FakeView } from '../frame/testing.ts';
@@ -525,28 +531,56 @@ export function startCloudsWorkbench(): void {
   };
   broadcastRing(state.spec);
 
+  const useHifiAtmos = q.get('atmo') !== 'm1';
   const view = new FakeView();
-  const skyPass = createSkyPass();
+  const skyPass = useHifiAtmos ? null : createSkyPass();
+  const hifiAtmosPass = useHifiAtmos ? createAtmosphereHifiPass() : null;
+  const hifiSkyPass = hifiAtmosPass ? new HifiSkyPass(hifiAtmosPass) : null;
   const terrainPass = new TerrainPass({ pool, initialQuality: quality });
   const groundShadowPass = new GroundShadowPreviewPass();
   const nearTreesPass = new NearTreeSilhouettesPass();
-  const atmosPass = createAtmospherePass();
+  const atmosPass = useHifiAtmos ? null : createAtmospherePass();
+  const hifiApplyPass = hifiAtmosPass ? new AtmosphereHifiApplyPass(hifiAtmosPass) : null;
   const cloudsPass = createCloudsPass();
+  if (hifiAtmosPass) cloudsPass.setAtmosphereSource(hifiAtmosPass);
+  const uploadOverview = (ov: OverviewData) => {
+    skyPass?.uploadOverview(ov);
+    hifiSkyPass?.uploadOverview(ov);
+  };
+
+  const passEntries = [
+    ...(hifiAtmosPass
+      ? [{ id: 'atmosphere-hifi', module: { default: () => hifiAtmosPass, flag: hifiAtmosFlag } }]
+      : []),
+    ...(hifiSkyPass
+      ? [{ id: 'hifi-sky', module: { default: () => hifiSkyPass, flag: hifiAtmosFlag } }]
+      : []),
+    ...(skyPass ? [{ id: 'sky', module: { default: () => skyPass, flag: skyFlag } }] : []),
+    { id: 'terrain', module: { default: () => terrainPass, flag: terrainFlag } },
+    { id: 'wb-shadow', module: { default: () => groundShadowPass, flag: 'wb-shadow' } },
+    { id: 'wb-trees', module: { default: () => nearTreesPass, flag: 'wb-trees' } },
+    ...(hifiApplyPass
+      ? [{ id: 'atmo-hifi-apply', module: { default: () => hifiApplyPass, flag: hifiAtmosFlag } }]
+      : []),
+    ...(atmosPass
+      ? [{ id: 'atmosphere', module: { default: () => atmosPass, flag: atmosFlag } }]
+      : []),
+    { id: 'clouds', module: { default: () => cloudsPass, flag: cloudsFlag } },
+  ];
 
   const renderer = new Renderer({
     canvas,
-    flags: new Set([skyFlag, terrainFlag, atmosFlag, cloudsFlag, 'wb-shadow', 'wb-trees']),
+    flags: new Set([
+      ...(useHifiAtmos ? [hifiAtmosFlag] : [skyFlag, atmosFlag]),
+      terrainFlag,
+      cloudsFlag,
+      'wb-shadow',
+      'wb-trees',
+    ]),
     quality,
     view,
     readable: q.get('readable') === '1',
-    passes: [
-      { id: 'sky', module: { default: () => skyPass, flag: skyFlag } },
-      { id: 'terrain', module: { default: () => terrainPass, flag: terrainFlag } },
-      { id: 'wb-shadow', module: { default: () => groundShadowPass, flag: 'wb-shadow' } },
-      { id: 'wb-trees', module: { default: () => nearTreesPass, flag: 'wb-trees' } },
-      { id: 'atmosphere', module: { default: () => atmosPass, flag: atmosFlag } },
-      { id: 'clouds', module: { default: () => cloudsPass, flag: cloudsFlag } },
-    ],
+    passes: passEntries,
     onFatal(reason) {
       state.fatal = reason;
       errEl.textContent = reason;
@@ -554,7 +588,7 @@ export function startCloudsWorkbench(): void {
     },
     onPasses() {
       const ov = buildMatchedOverview(state.spec);
-      skyPass.uploadOverview(ov);
+      uploadOverview(ov);
       preloadVisibleTiles();
       state.ready = true;
     },
@@ -676,7 +710,7 @@ export function startCloudsWorkbench(): void {
       state.spec = structuredClone(p.spec);
       broadcastRing(state.spec);
       renderer.setRing(state.spec);
-      skyPass.uploadOverview(buildMatchedOverview(state.spec));
+      uploadOverview(buildMatchedOverview(state.spec));
       syncView(true);
       preloadVisibleTiles();
       applyPassSettings(true);
@@ -866,7 +900,7 @@ export function startCloudsWorkbench(): void {
       if (ringChanged) {
         broadcastRing(state.spec);
         renderer.setRing(state.spec);
-        skyPass.uploadOverview(buildMatchedOverview(state.spec));
+        uploadOverview(buildMatchedOverview(state.spec));
       }
       syncView(true);
       preloadVisibleTiles();
@@ -915,7 +949,7 @@ export function startCloudsWorkbench(): void {
         statsEl.textContent =
           `fps       ${state.fps.toFixed(1)}\n` +
           `res       ${canvas.width}×${canvas.height} (q ${cs.quarterWidth}×${cs.quarterHeight})\n` +
-          `shadow    ${cs.shadowMapSize}×${cs.shadowMapSize}  weather #${cs.weatherUpdates}\n` +
+          `shadow    ${cs.shadowMapSize}×${cs.shadowMapSize}  weather #${cs.weatherUpdates}  atmo ${cs.usingHifiAtmosphere ? 'hifi' : 'm1'}\n` +
           `gpu.cloud ${gClouds ? `${gClouds.p50.toFixed(2)} / ${gClouds.p95.toFixed(2)} ms` : 'n/a'}\n` +
           `cpu.cloud ${cs.lastEncodeCpuMs.toFixed(3)} ms  frame ${rFrame ? `${rFrame.p50.toFixed(2)} ms` : 'n/a'}`;
       }
