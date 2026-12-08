@@ -87,7 +87,7 @@ const flag: FeatureFlag = {
 
         const ui = uiPkg.mountUi(root, {
           presets,
-          dev: import.meta.env.DEV,
+          dev: app.dev ?? import.meta.env.DEV,
           telemetry: app.hub.telemetry,
           arrival,
           initial: {

@@ -315,6 +315,10 @@ const panel: Panel = {
     let lastSummaryText = '';
     let baseCounterEntries: { label: string; text: string }[] = [];
 
+    const warmCtx = () => {
+      ctx2d ??= canvas.getContext('2d');
+    };
+
     // Read graph canvas dimensions asynchronously via ResizeObserver so flush() never forces
     // synchronous style/layout recalculation across newly mounted or mutated panels (#277).
     const ro =
@@ -327,7 +331,10 @@ const panel: Panel = {
             if (w === cssWidth && hgt === cssHeight) return;
             cssWidth = w;
             cssHeight = hgt;
-            if (w > 0 && hgt > 0 && visible) invalidate();
+            if (w > 0 && hgt > 0 && visible) {
+              warmCtx();
+              invalidate();
+            }
           })
         : null;
     ro?.observe(canvas);
@@ -339,6 +346,7 @@ const panel: Panel = {
     };
     const start = () => {
       visible = true;
+      warmCtx();
       if (raf === 0) {
         last = 0;
         raf = requestAnimationFrame(tick);

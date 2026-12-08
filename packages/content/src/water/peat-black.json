@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "peat-black",
+  "name": "Peat black",
+  "absorptionPerM": [1.5, 3.5, 7.0],
+  "scatterRGB": [0.006, 0.003, 0.001],
+  "foamRGB": [0.8, 0.7, 0.55],
+  "roughness": 0.03,
+  "emissiveRGB": [0, 0, 0],
+  "waveScale": 0.15,
+  "note": "Bog or blackwater stream: humic matter (CDOM) absorbs blue several metres-1 and green strongly, with almost no particles to scatter, so it looks black from above and tea-brown in a cupped hand; foam is yellow-brown."
+}
