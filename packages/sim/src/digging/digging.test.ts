@@ -1,6 +1,13 @@
-import { emptyInputState, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { emptyInputState, INPUT_BUTTONS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { heightAt } from '@arcward/worldgen';
+import {
+  foundationHeightAt,
+  groundWithVolume,
+  heightAt,
+  raycastVolume,
+  sampleVolumeInto,
+  type VolumeSample,
+} from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { stepWorld, TICK_S } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
@@ -31,13 +38,6 @@ import {
   importWorldDigSnapshot,
   undoWorldDig,
 } from './system.ts';
-import {
-  foundationHeightAt,
-  groundWithVolume,
-  raycastVolume,
-  sampleVolumeInto,
-  type VolumeSample,
-} from './volume-mirror.ts';
 
 function smallRing() {
   return ringSpecFromName('dig-test-ring', presets.small).spec;
@@ -178,6 +178,21 @@ describe('digRaycastView, brush tool clamping, and reach / cadence guards', () =
     expect(surveyPit.kind).toBe('ground');
     if (surveyPit.kind === 'ground') {
       expect(surveyPit.distanceM).toBeGreaterThan(groundHit.distM + 1.5);
+    }
+
+    // Live survey system tick (`INPUT_BUTTONS.survey`) also rays through the active edited volume.
+    const systems = discoverSystems();
+    const input = emptyInputState();
+    const consumed = { x: 0, y: 0 };
+    // Prime baseline input snapshot on tick 1 so tick 2 sees the rising edge of `surveyPresses`.
+    stepWorld(world, systems, input, consumed, TICK_S);
+    input.buttons = INPUT_BUTTONS.survey;
+    input.surveyPresses = 1;
+    stepWorld(world, systems, input, consumed, TICK_S);
+    const surveyMsg = world.outbox.find((m) => m.type === 'survey');
+    expect(surveyMsg).toBeDefined();
+    if (surveyMsg && surveyMsg.type === 'survey' && surveyMsg.kind === 'ground') {
+      expect(surveyMsg.distanceM).toBeGreaterThan(groundHit.distM + 1.5);
     }
   });
 

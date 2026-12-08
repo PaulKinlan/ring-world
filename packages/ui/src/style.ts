@@ -323,20 +323,57 @@ export const UI_CSS = `
 .aw-lock-hint.aw-show { opacity: 1; transform: translate(-50%, 0); }
 .aw-lock-hint[hidden] { display: none; }
 .aw-hud { width: min(26.5em, calc(100dvw - 24px)); font-size: 0.92em; }
+.aw-hud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+  margin-bottom: 0.45em;
+}
+.aw-hud-head h2 { margin: 0; }
+.aw-ui .aw-hud-copy {
+  font-size: 0.82em;
+  padding: 0.16em 0.58em;
+  min-height: max(24px, 1.8em);
+  white-space: nowrap;
+}
 .aw-hud canvas { display: block; width: 100%; height: 54px; }
 .aw-hud-summary { margin-top: 0.28em; color: var(--aw-text); }
+.aw-hud-inspect { margin-top: 0.2em; color: var(--aw-dim); font-size: 0.86em; }
+.aw-hud-inspect[hidden] { display: none; }
 .aw-bars { display: flex; flex-direction: column; gap: 0.28em; margin-top: 0.35em; }
 .aw-bar-row {
   display: grid;
   grid-template-columns: 6.2em 1fr 4.4em 4.6em;
   gap: 0.45em;
   align-items: center;
+  cursor: pointer;
+  border-radius: var(--aw-control-radius);
 }
-.aw-bar-row .aw-name {
+.aw-bar-row.aw-selected { background: rgb(255 255 255 / 0.06); }
+.aw-ui .aw-bar-row .aw-name {
+  background: transparent;
+  border-color: transparent;
+  padding: 0.14em 0.35em;
+  min-height: max(24px, 1.75em);
+  min-width: 24px;
+  font-weight: 400;
+  text-align: start;
   color: var(--aw-dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.aw-ui .aw-bar-row .aw-name:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.10);
+  border-color: var(--aw-line);
+  color: var(--aw-text);
+}
+.aw-ui .aw-bar-row .aw-name[aria-pressed="true"] {
+  color: var(--aw-text);
+  background: var(--aw-accent-bg);
+  border-color: var(--aw-accent);
+  font-weight: 600;
 }
 .aw-bar-val { text-align: end; white-space: nowrap; }
 .aw-bar {

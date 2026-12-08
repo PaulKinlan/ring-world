@@ -11,8 +11,9 @@ describe('parseSince', () => {
     expect(parseSince('1d', NOW)).toBe(NOW - 86_400_000);
     expect(parseSince('1.5m', NOW)).toBe(NOW - 90_000);
   });
-  it('reads ISO times', () => {
+  it('reads ISO times (including surrounding whitespace)', () => {
     expect(parseSince('2026-12-08T11:00:00Z', NOW)).toBe(NOW - 3_600_000);
+    expect(parseSince(' 2026-12-08T11:00:00Z ', NOW)).toBe(NOW - 3_600_000);
   });
   it('rejects anything else', () => {
     expect(() => parseSince('yesterday', NOW)).toThrow(ArgError);
@@ -50,7 +51,13 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['eros'])).toThrow(/unknown command "eros"/);
     expect(() => parseArgs(['errors', '--bogus'])).toThrow(/unknown option --bogus/);
     expect(() => parseArgs(['errors', 'reports'])).toThrow(/one command at a time/);
-    expect(() => parseArgs(['errors', '--limit', '0'])).toThrow(/positive number/);
+    expect(() => parseArgs(['errors', '--limit', '0'])).toThrow(/positive/);
+    expect(() => parseArgs(['errors', '--limit', '0.5'])).toThrow(ArgError);
+    expect(() => parseArgs(['errors', '--limit', '1.5'])).toThrow(ArgError);
+    expect(() => parseArgs(['errors', '--limit', '-1'])).toThrow(ArgError);
+    expect(() => parseArgs(['errors', '--limit', 'NaN'])).toThrow(ArgError);
+    expect(() => parseArgs(['errors', '--limit', 'Infinity'])).toThrow(ArgError);
+    expect(parseArgs(['errors', '--limit', '1']).limit).toBe(1);
     expect(() => parseArgs(['errors', '--since'])).toThrow(/needs a value/);
   });
   it('lets --help through without a command', () => {

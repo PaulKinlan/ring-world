@@ -1,11 +1,11 @@
 // Deterministic sparse edit log, exact chunk-restoring undo, replay, and snapshot persistence
 // hooks for player terrain digging (task sim-digging, design 10 & 22).
 import { floorMod, normalisePos } from '@arcward/core';
-import type { RingContext } from '@arcward/worldgen';
 import {
   chunkKeyAt,
-  chunkKeyString,
+  chunkKeyId,
   createVolumeStore,
+  type RingContext,
   VOLUME_BAND_M,
   VOLUME_CHUNK_VOXELS,
   VOLUME_VOXEL_M,
@@ -13,7 +13,7 @@ import {
   type VolumeChunkKey,
   type VolumeEditResult,
   type VolumeStore,
-} from './volume-mirror.ts';
+} from '@arcward/worldgen';
 
 /** Version tag stored in exported digging snapshots. */
 export const DIG_SNAPSHOT_VERSION = 1;
@@ -124,7 +124,7 @@ function captureAffectedBefore(
         const ch = cKey.ch + dch;
         const key: VolumeChunkKey = { cs, cu, ch };
         if (store.hasChunk(key)) {
-          before.set(chunkKeyString(key), { key, bytes: store.packChunk(key) });
+          before.set(chunkKeyId(key.cs, key.cu, key.ch), { key, bytes: store.packChunk(key) });
         }
       }
     }
@@ -185,7 +185,7 @@ export class DigEditLog {
       const k = result.touched[i] as VolumeChunkKey;
       const copy: VolumeChunkKey = { cs: k.cs, cu: k.cu, ch: k.ch };
       touchedCopy.push(copy);
-      const ks = chunkKeyString(copy);
+      const ks = chunkKeyId(copy.cs, copy.cu, copy.ch);
       const prev = candidateBefore.get(ks);
       before.set(ks, prev ?? { key: copy, bytes: null });
     }
@@ -282,14 +282,14 @@ export function importDigSnapshot(
 
   const dirtyMap = new Map<string, VolumeChunkKey>();
   for (const prev of store.listEditedChunks()) {
-    dirtyMap.set(chunkKeyString(prev), prev);
+    dirtyMap.set(chunkKeyId(prev.cs, prev.cu, prev.ch), prev);
   }
 
   store.clear();
   for (const key of staging.listEditedChunks()) {
     const packed = staging.packChunk(key);
     store.unpackChunk(packed);
-    dirtyMap.set(chunkKeyString(key), key);
+    dirtyMap.set(chunkKeyId(key.cs, key.cu, key.ch), key);
   }
 
   const touched = [...dirtyMap.values()];

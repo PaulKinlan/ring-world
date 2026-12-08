@@ -37,9 +37,12 @@ try {
     process.exit(0);
   }
   const { db, file } = openDatabase(a.db);
-  if (a.follow) await follow(db, a, file);
-  console.log(runOnce(db, a));
-  db.close();
+  try {
+    if (a.follow) await follow(db, a, file);
+    console.log(runOnce(db, a));
+  } finally {
+    db.close();
+  }
 } catch (e) {
   if (e instanceof ArgError || e instanceof NoDatabase || e instanceof RemoteError) {
     console.error(e.message);

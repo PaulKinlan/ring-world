@@ -1,0 +1,358 @@
+// Unit tests for shared vegetation wind field, backlit foliage shading, leaf-clump breakup,
+// and far-forest terrain albedo continuity (task `render-vegetation-look`, #162).
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_IMPOSTOR_FADE_END_M,
+  DEFAULT_IMPOSTOR_FADE_START_M,
+  DEFAULT_WIND,
+  FOLIAGE_WGSL,
+  farForestTerrainColor,
+  foliageClumpDetail,
+  shadeFoliage,
+  VEGETATION_LOOK_WGSL,
+  WIND_PERIOD_M,
+  WIND_WGSL,
+  type WindUniform,
+  windAt,
+  windBladeDisplacement,
+  windOffset,
+  windTreeDisplacement,
+  wrapWindOriginSU,
+} from './index.ts';
+
+function dist3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function luma(rgb: readonly [number, number, number]): number {
+  return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+}
+
+describe('vegetation wind field (#162)', () => {
+  it('is deterministic for identical coordinates and wind uniforms', () => {
+    const w: WindUniform = [5.2, -2.1, 0.72, 14.375];
+    const samples = [
+      [0, 0, 2],
+      [17.4, -83.2, 8.5],
+      [511.9, 1023.7, 0.6],
+      [-2049.25, 4096.125, 14.0],
+    ] as const;
+    for (const [s, u, h] of samples) {
+      expect(windAt(s, u, w)).toEqual(windAt(s, u, w));
+      expect(windOffset(s, u, h, 0.25, 1.1, w)).toEqual(windOffset(s, u, h, 0.25, 1.1, w));
+      expect(windTreeDisplacement(s, u, 1.2, -0.7, h, 0.8, 1, 1.1, w)).toEqual(
+        windTreeDisplacement(s, u, 1.2, -0.7, h, 0.8, 1, 1.1, w),
+      );
+      expect(windBladeDisplacement(s, u, 0.65, 1.0, 0.9, 0.4, w)).toEqual(
+        windBladeDisplacement(s, u, 0.65, 1.0, 0.9, 0.4, w),
+      );
+    }
+  });
+
+  it('returns strict zero in still air and at pinned roots (stiffness = 1 / sway = 0 / lv = 0)', () => {
+    const still: WindUniform = [0, 0, 0, 27.4];
+    expect(windAt(12.3, -45.6, still)).toEqual([0, 0, 0]);
+    expect(windOffset(12.3, -45.6, 5.0, 0.0, 0.7, still)).toEqual([0, 0, 0]);
+    expect(windTreeDisplacement(12.3, -45.6, 1, 2, 5, 1.0, 1.0, 0.7, still)).toEqual([0, 0, 0]);
+    expect(windBladeDisplacement(12.3, -45.6, 0.7, 1.0, 1.0, 0.7, still)).toEqual([0, 0, 0]);
+
+    const gale: WindUniform = [12, -5, 1.0, 9.2];
+    expect(windOffset(12.3, -45.6, 5.0, 1.0, 0.7, gale)).toEqual([0, 0, 0]);
+    expect(windTreeDisplacement(12.3, -45.6, 1, 2, 0, 0.0, 1.0, 0.7, gale)).toEqual([0, 0, 0]);
+    expect(windBladeDisplacement(12.3, -45.6, 0.7, 0.0, 1.0, 0.7, gale)).toEqual([0, 0, 0]);
+    expect(windBladeDisplacement(12.3, -45.6, 0.0, 1.0, 1.0, 0.7, gale)).toEqual([0, 0, 0]);
+  });
+
+  it('is continuous in space and time across lattice boundaries, TAU phase wraps, and large windTime', () => {
+    const eps = 1e-3;
+    const baseTimes = [0, Math.PI, 18.75, 43_200.125];
+    const probeCoords = [
+      [0, 0],
+      [32, 64],
+      [64, -32],
+      [512, 256],
+      [1024, 1024],
+      [-0.0004, 1023.9996],
+    ] as const;
+
+    for (const t of baseTimes) {
+      const w0: WindUniform = [6.0, 2.5, 0.8, t];
+      const wt: WindUniform = [6.0, 2.5, 0.8, t + eps];
+      for (const [s, u] of probeCoords) {
+        const a = windAt(s, u, w0);
+        expect(dist3(a, windAt(s + eps, u, w0))).toBeLessThan(0.02);
+        expect(dist3(a, windAt(s, u + eps, w0))).toBeLessThan(0.02);
+        expect(dist3(a, windAt(s, u, wt))).toBeLessThan(0.05);
+
+        const o = windOffset(s, u, 6, 0.15, 0.9, w0);
+        expect(dist3(o, windOffset(s + eps, u, 6, 0.15, 0.9, w0))).toBeLessThan(0.01);
+        expect(dist3(o, windOffset(s, u + eps, 6, 0.15, 0.9, w0))).toBeLessThan(0.01);
+        expect(dist3(o, windOffset(s, u, 6, 0.15, 0.9, wt))).toBeLessThan(0.01);
+
+        const tree = windTreeDisplacement(s, u, 0.8, -0.4, 6, 0.9, 1.0, 0.9, w0);
+        expect(
+          dist3(tree, windTreeDisplacement(s, u, 0.8, -0.4, 6, 0.9, 1.0, 0.9, wt)),
+        ).toBeLessThan(0.02);
+      }
+    }
+  });
+
+  it('wraps seamlessly modulo WIND_PERIOD_M (1024 m) across 1 km origin rebases and great-ring offsets', () => {
+    const w: WindUniform = [DEFAULT_WIND[0], DEFAULT_WIND[1], DEFAULT_WIND[2], 12.6];
+    const originA: [number, number] = [0, 0];
+    const originB: [number, number] = [0, 0];
+    const treeWorldS = 1_234_567.35;
+    const treeWorldU = -987_654.2;
+
+    // Simulate a 1,000 m floating-origin rebase without shifting world position.
+    wrapWindOriginSU(1_234_000, -987_000, originA);
+    wrapWindOriginSU(1_235_000, -988_000, originB);
+    const localAS = treeWorldS - 1_234_000;
+    const localAU = treeWorldU - -987_000;
+    const localBS = treeWorldS - 1_235_000;
+    const localBU = treeWorldU - -988_000;
+
+    const dispA = windOffset(originA[0] + localAS, originA[1] + localAU, 4.5, 0.2, 0.5, w);
+    const dispB = windOffset(originB[0] + localBS, originB[1] + localBU, 4.5, 0.2, 0.5, w);
+    expect(dist3(dispA, dispB)).toBeLessThan(1e-5);
+
+    // Direct 1024 m shift invariance.
+    const base = windAt(137.4, -291.8, w);
+    const shifted = windAt(137.4 + WIND_PERIOD_M * 3, -291.8 - WIND_PERIOD_M * 2, w);
+    expect(dist3(base, shifted)).toBeLessThan(1e-6);
+
+    // Great-ring scale wrap keeps values strictly inside [0, WIND_PERIOD_M).
+    wrapWindOriginSU(9.6e11 + 42.5, -8e8 - 10.25, originA);
+    expect(originA[0]).toBeGreaterThanOrEqual(0);
+    expect(originA[0]).toBeLessThan(WIND_PERIOD_M);
+    expect(originA[1]).toBeGreaterThanOrEqual(0);
+    expect(originA[1]).toBeLessThan(WIND_PERIOD_M);
+  });
+
+  it('advects coherent gust fronts downwind so trees and grass respond together', () => {
+    const vx = 8.0;
+    const vy = 0.0;
+    const dt = 2.0;
+    const advShiftX = vx * 1.25 * dt;
+    const w0: WindUniform = [vx, vy, 0.95, 4.0];
+    const w1: WindUniform = [vx, vy, 0.95, 4.0 + dt];
+
+    let num = 0;
+    let denA = 0;
+    let denB = 0;
+    const g0: number[] = [];
+    const g1: number[] = [];
+    for (let i = 0; i < 64; i++) {
+      const s = i * 16;
+      const u = (i % 8) * 37;
+      g0.push(windAt(s, u, w0)[2]);
+      g1.push(windAt(s + advShiftX, u, w1)[2]);
+    }
+    const mean0 = g0.reduce((a, b) => a + b, 0) / g0.length;
+    const mean1 = g1.reduce((a, b) => a + b, 0) / g1.length;
+    for (let i = 0; i < g0.length; i++) {
+      const a = (g0[i] as number) - mean0;
+      const b = (g1[i] as number) - mean1;
+      num += a * b;
+      denA += a * a;
+      denB += b * b;
+    }
+    const corr = num / Math.sqrt(denA * denB);
+    expect(corr).toBeGreaterThan(0.75);
+
+    // Stronger height fraction bends further downwind with non-positive vertical foreshortening.
+    const mid = windBladeDisplacement(40, 20, 0.8, 0.5, 1.0, 0.2, w0);
+    const tip = windBladeDisplacement(40, 20, 0.8, 1.0, 1.0, 0.2, w0);
+    expect(Math.hypot(tip[0], tip[1])).toBeGreaterThan(Math.hypot(mid[0], mid[1]) * 3);
+    expect(tip[2]).toBeLessThanOrEqual(0);
+    expect(windOffset(40, 20, 6.0, 0.1, 0.2, w0)[2]).toBeLessThanOrEqual(0);
+  });
+});
+
+describe('foliage translucency, clump detail, and far-forest continuity (#162)', () => {
+  const sunDir: readonly [number, number, number] = [0.9848, 0, 0.1736]; // low golden-hour star (+s)
+  const sunColor: readonly [number, number, number] = [1.8, 1.25, 0.72];
+  const baseAmbient: readonly [number, number, number] = [0.06, 0.05, 0.06];
+
+  it('produces strong backlit glow when viewing thin canopies into the star', () => {
+    const crimson: readonly [number, number, number] = [0.48, 0.07, 0.06];
+    const normalAwayFromSun: readonly [number, number, number] = [-0.85, 0.1, 0.52];
+    const viewIntoStar: readonly [number, number, number] = [-0.98, 0.04, -0.19];
+    const viewSideways: readonly [number, number, number] = [0, 1, 0];
+
+    const opaque = shadeFoliage(
+      baseAmbient,
+      crimson,
+      normalAwayFromSun,
+      viewIntoStar,
+      sunDir,
+      sunColor,
+      1.0,
+      1.0,
+    );
+    const sideways = shadeFoliage(
+      baseAmbient,
+      crimson,
+      normalAwayFromSun,
+      viewSideways,
+      sunDir,
+      sunColor,
+      0.15,
+      1.0,
+    );
+    const backlit = shadeFoliage(
+      baseAmbient,
+      crimson,
+      normalAwayFromSun,
+      viewIntoStar,
+      sunDir,
+      sunColor,
+      0.15,
+      1.0,
+    );
+
+    expect(opaque).toEqual([...baseAmbient]);
+    expect(luma(sideways)).toBeGreaterThan(luma(opaque));
+    expect(luma(backlit)).toBeGreaterThan(luma(sideways) * 2.5);
+    expect(backlit[0]).toBeGreaterThan(backlit[2] * 3);
+  });
+
+  it('preserves alien foliage hue brightness (turquoise frond & violet blossom) under backlighting', () => {
+    const normal: readonly [number, number, number] = [-0.8, 0, 0.6];
+    const viewIntoStar: readonly [number, number, number] = [-0.985, 0, -0.17];
+    const whiteSun: readonly [number, number, number] = [1.5, 1.5, 1.5];
+
+    const turquoise = shadeFoliage(
+      [0, 0, 0],
+      [0.08, 0.56, 0.52],
+      normal,
+      viewIntoStar,
+      sunDir,
+      whiteSun,
+      0.1,
+      1.0,
+    );
+    expect(turquoise[1]).toBeGreaterThan(0.5);
+    expect(turquoise[2]).toBeGreaterThan(0.4);
+
+    const violet = shadeFoliage(
+      [0, 0, 0],
+      [0.44, 0.14, 0.58],
+      normal,
+      viewIntoStar,
+      sunDir,
+      whiteSun,
+      0.1,
+      1.0,
+    );
+    expect(violet[2]).toBeGreaterThan(0.5);
+    expect(violet[0]).toBeGreaterThan(0.3);
+  });
+
+  it('respects cast shadows and leaves caller ambient/AO unscaled', () => {
+    const alb: readonly [number, number, number] = [0.35, 0.42, 0.12];
+    const normal: readonly [number, number, number] = [-0.7, 0.2, 0.68];
+    const view: readonly [number, number, number] = [-0.95, 0, -0.31];
+
+    // Full cast shadow emits baseLit verbatim (no glowing leaks in shadow).
+    expect(shadeFoliage(baseAmbient, alb, normal, view, sunDir, sunColor, 0.1, 0.0)).toEqual([
+      ...baseAmbient,
+    ]);
+
+    // Added direct scatter is strictly invariant to caller's ambient occlusion value in baseLit.
+    const litHighAo = shadeFoliage([0.2, 0.25, 0.3], alb, normal, view, sunDir, sunColor, 0.2, 1.0);
+    const litLowAo = shadeFoliage(
+      [0.04, 0.05, 0.06],
+      alb,
+      normal,
+      view,
+      sunDir,
+      sunColor,
+      0.2,
+      1.0,
+    );
+    expect(litHighAo[0] - 0.2).toBeCloseTo(litLowAo[0] - 0.04, 6);
+    expect(litHighAo[1] - 0.25).toBeCloseTo(litLowAo[1] - 0.05, 6);
+    expect(litHighAo[2] - 0.3).toBeCloseTo(litLowAo[2] - 0.06, 6);
+  });
+
+  it('adds normalized leaf-clump variation up close and fades out smoothly beyond 220 m', () => {
+    const baseAlb: readonly [number, number, number] = [0.42, 0.12, 0.08];
+    const baseN: readonly [number, number, number] = [0, 0, 1];
+    const nearA = foliageClumpDetail(baseAlb, baseN, [1.2, 2.4, 3.1], 0.6, 0.35, 10);
+    const nearB = foliageClumpDetail(baseAlb, baseN, [2.7, 4.1, 3.8], 0.6, 0.35, 10);
+    expect(Math.hypot(...nearA.normal)).toBeCloseTo(1, 6);
+    expect(dist3(nearA.albedo, nearB.albedo)).toBeGreaterThan(0.01);
+
+    const far = foliageClumpDetail(baseAlb, baseN, [1.2, 2.4, 3.1], 0.6, 0.35, 250);
+    expect(far.albedo).toEqual([...baseAlb]);
+    expect(far.normal).toEqual([0, 0, 1]);
+    expect(far.thickness).toBe(0.35);
+  });
+
+  it('blends far-forest terrain albedo only past the impostor fade start and increases monotonically', () => {
+    const grass: readonly [number, number, number] = [0.22, 0.28, 0.12];
+    const canopy: readonly [number, number, number] = [0.46, 0.08, 0.07];
+    const n: readonly [number, number, number] = [0, 0, 1];
+    const v: readonly [number, number, number] = [-0.9, 0, 0.4359];
+
+    expect(
+      farForestTerrainColor(
+        grass,
+        canopy,
+        0.8,
+        1200,
+        DEFAULT_IMPOSTOR_FADE_START_M,
+        DEFAULT_IMPOSTOR_FADE_END_M,
+        n,
+        v,
+      ),
+    ).toEqual([...grass]);
+    expect(
+      farForestTerrainColor(
+        grass,
+        canopy,
+        0.0,
+        5000,
+        DEFAULT_IMPOSTOR_FADE_START_M,
+        DEFAULT_IMPOSTOR_FADE_END_M,
+        n,
+        v,
+      ),
+    ).toEqual([...grass]);
+
+    const mid = farForestTerrainColor(
+      grass,
+      canopy,
+      0.85,
+      2400,
+      DEFAULT_IMPOSTOR_FADE_START_M,
+      DEFAULT_IMPOSTOR_FADE_END_M,
+      n,
+      v,
+    );
+    const far = farForestTerrainColor(
+      grass,
+      canopy,
+      0.85,
+      3600,
+      DEFAULT_IMPOSTOR_FADE_START_M,
+      DEFAULT_IMPOSTOR_FADE_END_M,
+      n,
+      v,
+    );
+    expect(mid[0]).toBeGreaterThan(grass[0]);
+    expect(far[0]).toBeGreaterThan(mid[0]);
+    expect(far[1]).toBeLessThan(mid[1]);
+  });
+
+  it('exports the verbatim #152 WGSL hook signatures and combined snippet', () => {
+    expect(WIND_WGSL).toMatch(/fn\s+windOffset\s*\(/);
+    expect(WIND_WGSL).toMatch(/fn\s+windAt\s*\(/);
+    expect(FOLIAGE_WGSL).toMatch(/fn\s+shadeFoliage\s*\(/);
+    expect(FOLIAGE_WGSL).toMatch(/fn\s+foliageClumpDetail\s*\(/);
+    expect(FOLIAGE_WGSL).toMatch(/fn\s+farForestTerrainColor\s*\(/);
+    expect(VEGETATION_LOOK_WGSL).toContain('fn windOffset');
+    expect(VEGETATION_LOOK_WGSL).toContain('fn shadeFoliage');
+  });
+});

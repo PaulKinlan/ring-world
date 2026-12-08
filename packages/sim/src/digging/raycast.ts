@@ -1,9 +1,13 @@
 // Dig/place raycast from the player's camera view clipped to the ring width band (task sim-digging).
 import { type MaterialId, normalisePos, type RingPos } from '@arcward/core';
-import { type RingContext, raycastGround } from '@arcward/worldgen';
+import {
+  type RingContext,
+  raycastGround,
+  raycastVolume,
+  type VolumeStore,
+} from '@arcward/worldgen';
 import type { View } from '../core/types.ts';
 import { viewDirection } from '../survey/arch.ts';
-import { raycastVolume, type VolumeStore } from './volume-mirror.ts';
 
 /** Maximum player reach for digging and placing terrain edits, metres. */
 export const MAX_DIG_REACH_M = 16;

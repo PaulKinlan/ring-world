@@ -1,19 +1,19 @@
 // Lazy per-world digging state, active brush tool clamping, and dirty-chunk queue (task sim-digging).
 import { floorMod, type Ground, type MaterialId, type RingSpec } from '@arcward/core';
-import type { RingContext } from '@arcward/worldgen';
-import type { World } from '../core/types.ts';
-import { isFullRingSpec, setPlayerGround } from '../player/system.ts';
-import { sharedRingContext } from '../water/state.ts';
-import { DEFAULT_MAX_EDIT_HISTORY, DigEditLog } from './edit-log.ts';
 import {
-  chunkKeyString,
+  chunkKeyId,
   createVolumeStore,
   groundWithVolume,
+  type RingContext,
   VOLUME_CHUNK_VOXELS,
   VOLUME_VOXEL_M,
   type VolumeChunkKey,
   type VolumeStore,
-} from './volume-mirror.ts';
+} from '@arcward/worldgen';
+import type { World } from '../core/types.ts';
+import { isFullRingSpec, setPlayerGround } from '../player/system.ts';
+import { sharedRingContext } from '../water/state.ts';
+import { DEFAULT_MAX_EDIT_HISTORY, DigEditLog } from './edit-log.ts';
 
 /** Feature flag guarding all digging runtime integration (`?flags=digging`). */
 export const DIGGING_FLAG = 'digging';
@@ -251,7 +251,7 @@ export function recordDirtyChunks(
   const added: VolumeChunkKey[] = [];
   const push = (cs: number, cu: number, ch: number): void => {
     const key: VolumeChunkKey = { cs: floorMod(cs, nCs), cu, ch };
-    const ks = chunkKeyString(key);
+    const ks = chunkKeyId(key.cs, key.cu, key.ch);
     if (!rt.dirty.has(ks)) {
       rt.dirty.set(ks, key);
       added.push(key);

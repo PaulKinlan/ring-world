@@ -5,6 +5,7 @@
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { deltaPosS } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import type { VolumeBrushOp, VolumeChunkKey, VolumeEditResult } from '@arcward/worldgen';
 import type { System, World } from '../core/types.ts';
 import { defaultGroundForRing, setPlayerGround } from '../player/system.ts';
 import {
@@ -31,7 +32,6 @@ import {
   resetDiggingVolume,
   sanitizeFillMaterial,
 } from './state.ts';
-import type { VolumeBrushOp, VolumeChunkKey, VolumeEditResult } from './volume-mirror.ts';
 
 const applyHist = obs.hist('dig.applyMs');
 
