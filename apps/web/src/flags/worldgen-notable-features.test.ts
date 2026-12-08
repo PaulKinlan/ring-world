@@ -2,7 +2,11 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import { allFlags } from '../skeleton/flags.ts';
-import flag from './worldgen-notable-features.ts';
+import flag, {
+  clampFeatureLabelPos,
+  computeBadgeRect,
+  OVERLAY_Z_INDEX,
+} from './worldgen-notable-features.ts';
 
 describe('worldgen-notable-features flag', () => {
   it('registers uniquely in allFlags() under ?flags=worldgen-notable-features', () => {
@@ -26,5 +30,25 @@ describe('worldgen-notable-features flag', () => {
     } as unknown as App;
     expect(flag.apply?.(fakeApp)).toBeUndefined();
     expect(spec.ringClass).toBe('small');
+  });
+
+  it('clamps feature labels strictly inside viewport margins on all edges', () => {
+    expect(clampFeatureLabelPos(1275, 4, 140, 1280, 720)).toEqual([1132, 17]);
+    expect(clampFeatureLabelPos(-20, 750, 140, 1280, 720)).toEqual([8, 703]);
+    expect(clampFeatureLabelPos(640, 360, 140, 1280, 720)).toEqual([570, 346]);
+    // Oversized label anchors safely at the left/top margin without going negative.
+    expect(clampFeatureLabelPos(50, 10, 400, 300, 24)).toEqual([8, 17]);
+    // Fractional widths still keep lx + boxW <= cssW - 8.
+    const [lx] = clampFeatureLabelPos(1279, 200, 139.6, 1280, 720);
+    expect(lx + 139.6).toBeLessThanOrEqual(1272);
+  });
+
+  it('centers the density badge along the bottom edge below the interactive HUD layer', () => {
+    expect(OVERLAY_Z_INDEX).toBeGreaterThanOrEqual(0);
+    expect(OVERLAY_Z_INDEX).toBeLessThan(10);
+    const [bx, by, bw, bh] = computeBadgeRect(260, 1280, 720);
+    expect([bx, by, bw, bh]).toEqual([510, 686, 260, 22]);
+    // Narrow viewport clamps badge cleanly to the left margin.
+    expect(computeBadgeRect(400, 320, 400)[0]).toBe(8);
   });
 });

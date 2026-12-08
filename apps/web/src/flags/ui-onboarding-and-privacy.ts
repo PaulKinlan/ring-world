@@ -1,11 +1,14 @@
 // ?flags=ui-onboarding-and-privacy: mounts @arcward/ui (including first-run telemetry
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
-import { absS, type DebugHop, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
+import { absS, type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
 import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
+import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
 import type { DebugHopKind } from '@arcward/ui';
+import { createExploreBinding } from '../integration/explore-api.ts';
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
+import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -21,13 +24,17 @@ let pendingArrival: 'fresh' | 'shared' | undefined;
  */
 export function buildNavigationUrl(path: string, currentSearch: string, origin: string): string {
   const dest = new URL(path, origin);
-  const keptTelemetry = new URLSearchParams(currentSearch).get('telemetry');
+  const params = new URLSearchParams(currentSearch);
+  const keptTelemetry = params.get('telemetry');
   if ((keptTelemetry === 'off' || keptTelemetry === 'on') && !dest.searchParams.has('telemetry')) {
     dest.searchParams.set('telemetry', keptTelemetry);
   }
   const keptQuality = parseQualityParam(currentSearch);
   if (keptQuality !== undefined && !dest.searchParams.has('q')) {
     dest.searchParams.set('q', keptQuality);
+  }
+  if (params.get('tour') === '1' && !dest.searchParams.has('tour')) {
+    dest.searchParams.set('tour', '1');
   }
   return `${dest.pathname}${dest.search}${dest.hash}`;
 }
@@ -61,6 +68,8 @@ function toDebugHop(kind: DebugHopKind): DebugHop {
       return { kind: 'ground' };
     case 'up-200m':
       return { kind: 'offset', dh: 200 };
+    case 'ridge-2km':
+      return { kind: 'altitude', altM: 2_000 };
     case 'up-5km':
       return { kind: 'offset', dh: 5_000 };
     case 'orbit-50km':
@@ -80,6 +89,13 @@ const flag: FeatureFlag = {
   configure(opts) {
     const loc = opts.location ?? globalThis.location;
     pendingArrival = detectArrival(loc?.pathname ?? '');
+    if (new URLSearchParams(loc?.search ?? '').get('tour') === '1') {
+      try {
+        sessionStorage.setItem('arcward.ui.tour', '1');
+      } catch {
+        // Ignore blocked storage.
+      }
+    }
   },
   apply(app) {
     const spec = app.spec;
@@ -88,6 +104,7 @@ const flag: FeatureFlag = {
     pendingArrival = undefined;
     let stopped = false;
     let teardown: (() => void) | undefined;
+    const explore = createExploreBinding(app, spec);
 
     void import('@arcward/ui')
       .then((uiPkg) => {
@@ -99,6 +116,9 @@ const flag: FeatureFlag = {
 
         const initialPlace = placeFromAddress(spec, app.address);
         let lastPos = initialPlace?.pos ?? fromAbsS(0, spec.circumferenceM, 0, 0);
+        let lastViewPos = lastPos;
+        let lastViewMs = -1;
+        let suppressSpeedUntilMs = 0;
         const dayLen = dayLengthS(spec);
         const presets = Object.keys(ringPresets).map((id) => ({
           id,
@@ -110,6 +130,10 @@ const flag: FeatureFlag = {
           ...touchUiApi(app),
           // Phone layout (one Menu button, thumb zones clear) with ?flags=ui-mobile-layout (#382).
           ...mobileLayoutUiApi(app),
+          // Runtime quality tier switcher (?q=low|high) and backing resolution readout (#300).
+          ...qualityUiApi(app),
+          // Explore HUD (named survey + Mark, waypoints, discovery toast, atlas) with ?flags=ui-atlas-and-waypoints (#473).
+          ...explore.api,
           presets,
           dev: app.dev ?? import.meta.env.DEV,
           telemetry: app.hub.telemetry,
@@ -122,12 +146,14 @@ const flag: FeatureFlag = {
               widthM: spec.widthM,
               dayLengthS: dayLen,
               gravityG: spec.gravityG,
+              ...explore.ring,
             },
             address: app.address,
             dayFraction: app.address.t ?? dayFractionAt(spec, absS(lastPos), 0),
             timeScale: 1,
             mode: 'walk',
             survey: null,
+            ...explore.initialState(),
           },
           setTimeScale(x) {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTimeScale', x });
@@ -147,10 +173,18 @@ const flag: FeatureFlag = {
           },
           setFlySpeedLog10(log10) {
             if (!Number.isFinite(log10)) return;
-            app.sim?.send({ v: PROTOCOL_VERSION, type: 'setFlySpeed', speedLog10: log10 });
+            const clamped = Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, log10));
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'setFlySpeed', speedLog10: clamped });
+            ui.update({ flySpeedLog10: clamped });
+          },
+          adjustFlySpeedDecade(delta) {
+            app.adjustSpeed(delta * NOTCHES_PER_DECADE);
           },
           debugHop(kind) {
             const hop = toDebugHop(kind);
+            // Ignore consecutive-view velocity deltas briefly so async hop teleports never spike the readout.
+            lastViewMs = -1;
+            suppressSpeedUntilMs = performance.now() + 250;
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'debugHop', ...hop });
             if (kind !== 'ground') ui.update({ mode: 'fly' });
           },
@@ -188,14 +222,35 @@ const flag: FeatureFlag = {
           },
         });
 
+        explore.attach(ui);
         app.hub.addSink(ui.sink);
         const offView = app.sim?.on('view', (m) => {
+          const nowMs = performance.now();
+          let speedMps: number | undefined;
+          if (nowMs < suppressSpeedUntilMs) {
+            lastViewMs = -1;
+          } else {
+            if (lastViewMs >= 0 && nowMs > lastViewMs) {
+              const dtS = (nowMs - lastViewMs) / 1_000;
+              if (dtS <= 5) {
+                const ds = deltaPosS(lastViewPos, m.pos, spec.circumferenceM);
+                const du = m.pos.u - lastViewPos.u;
+                const dh = m.pos.h - lastViewPos.h;
+                const speed = Math.hypot(ds, du, dh) / dtS;
+                if (Number.isFinite(speed)) speedMps = speed;
+              }
+            }
+            lastViewMs = nowMs;
+          }
+          lastViewPos = m.pos;
           lastPos = m.pos;
           const address = addressFromView(spec, app.address, m);
           ui.update({
             address,
             dayFraction: dayFractionAt(spec, absS(m.pos), m.timeS),
             mode: m.mode,
+            altitudeM: m.pos.h,
+            ...(speedMps !== undefined ? { speedMps } : {}),
           });
         });
         const offSurvey = app.sim?.on('survey', (m) => {
@@ -212,12 +267,14 @@ const flag: FeatureFlag = {
         };
       })
       .catch((e) => {
+        explore.dispose();
         obs.error(e, { kind: 'flag.apply', flag: 'ui-onboarding-and-privacy' });
       });
 
     return () => {
       stopped = true;
       teardown?.();
+      explore.dispose();
     };
   },
 };

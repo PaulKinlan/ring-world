@@ -1,0 +1,93 @@
+import type { WorldAddress } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  computePostcardSize,
+  formatPostcardCaption,
+  formatPostcardClock,
+  formatRingClassLabel,
+  MAX_POSTCARD_DIM_PX,
+  postcardFilename,
+} from './compose.ts';
+
+const SAMPLE_ADDRESS: WorldAddress = {
+  ring: 'amber-hollow',
+  sector: 'basne-gen',
+  x: 158.72,
+  y: 457.73,
+  t: 0.51,
+  look: [180, 8.2],
+  overrides: {},
+  flags: ['render-hifi', 'postcard'],
+};
+
+describe('postcard formatting helpers', () => {
+  it('formats wrapped day fractions as 24-hour HH:MM strings', () => {
+    expect(formatPostcardClock(0)).toBe('00:00');
+    expect(formatPostcardClock(0.5)).toBe('12:00');
+    expect(formatPostcardClock((12 * 60 + 14) / (24 * 60))).toBe('12:14');
+    expect(formatPostcardClock(-0.25)).toBe('18:00');
+    expect(formatPostcardClock(1.25)).toBe('06:00');
+    expect(formatPostcardClock(undefined)).toBe('');
+    expect(formatPostcardClock(Number.NaN)).toBe('');
+  });
+
+  it('formats known and custom ring class labels consistently', () => {
+    expect(formatRingClassLabel('great')).toBe('Great Ring');
+    expect(formatRingClassLabel('tuned')).toBe('Tuned Ring');
+    expect(formatRingClassLabel('small')).toBe('Small Ring');
+    expect(formatRingClassLabel('orbital')).toBe('Orbital Ring');
+    expect(formatRingClassLabel('bishop')).toBe('Bishop Ring');
+    expect(formatRingClassLabel('custom')).toBe('Custom Ring');
+    expect(formatRingClassLabel('')).toBe('');
+    expect(formatRingClassLabel(undefined)).toBe('');
+  });
+
+  it('composes structured caption text and protocol-free canonical link', () => {
+    const caption = formatPostcardCaption({
+      address: SAMPLE_ADDRESS,
+      ringClass: 'great',
+      dayFraction: (12 * 60 + 14) / (24 * 60),
+      origin: 'https://arcward.app',
+    });
+    expect(caption.title).toBe('amber-hollow');
+    expect(caption.subtitle).toBe('Great Ring · basne-gen · 12:14');
+    expect(caption.clock).toBe('12:14');
+    expect(caption.fullUrl).toMatch(/^https:\/\/arcward\.app\/r\/amber-hollow\/basne-gen/);
+    expect(caption.displayUrl.startsWith('arcward.app/r/amber-hollow/basne-gen')).toBe(true);
+    expect(caption.line).toContain('amber-hollow · Great Ring · basne-gen · 12:14 · arcward.app/');
+  });
+
+  it('omits empty metadata parts cleanly', () => {
+    const caption = formatPostcardCaption({
+      address: { ring: 'quiet-band', overrides: {}, flags: [] },
+      origin: 'https://arcward.app',
+    });
+    expect(caption.title).toBe('quiet-band');
+    expect(caption.subtitle).toBe('');
+    expect(caption.clock).toBe('');
+    expect(caption.displayUrl).toBe('arcward.app/r/quiet-band');
+  });
+
+  it('sanitizes postcard download filenames', () => {
+    expect(postcardFilename('amber-hollow', '12:14')).toBe('arcward-amber-hollow-12-14.png');
+    expect(postcardFilename('  My Ring / #42! ', '06:05')).toBe('arcward-my-ring-42-06-05.png');
+    expect(postcardFilename('!!!', '')).toBe('arcward-ring.png');
+  });
+
+  it('caps scaled postcard dimensions at MAX_POSTCARD_DIM_PX while preserving aspect ratio', () => {
+    expect(computePostcardSize(1280, 720, 1)).toEqual({
+      width: 1280,
+      height: 720,
+      appliedScale: 1,
+    });
+    expect(computePostcardSize(1280, 720, 2)).toEqual({
+      width: 2560,
+      height: 1440,
+      appliedScale: 2,
+    });
+    const capped = computePostcardSize(3840, 2160, 2);
+    expect(capped.width).toBe(MAX_POSTCARD_DIM_PX);
+    expect(capped.height).toBe(2304);
+    expect(() => computePostcardSize(0, 720, 1)).toThrow(RangeError);
+  });
+});

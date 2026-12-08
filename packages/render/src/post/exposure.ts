@@ -170,6 +170,17 @@ export function luminanceRec709(r: number, g: number, b: number): number {
 }
 
 /**
+ * Lower log2 luminance floor used to cap automatic dark-adaptation gain (`maxExposure`).
+ * Decoupled from the 64-bin histogram floor (`minLog2Lum`, down to `-8..-10`) so dark sky
+ * and shadow samples are still binned without boosting night scenes (~0.006 linear sky glow)
+ * by ~80x–490x into bright washed-out daylight (#579), while keeping dusk/shaded midground
+ * luminance (`>= 0.25`, `-2 EV`) completely unclamped.
+ */
+export const DEFAULT_MIN_EXPOSURE_LOG2 = -2.4;
+/** Maximum extra negative log2 exposure floor shift granted to dim degraded artificial rings. */
+export const MIN_ARTIFICIAL_EXPOSURE_SHIFT_LOG2 = -0.75;
+
+/**
  * Derives the 64-bin log2 luminance window strictly from physical `RingSpec` data (never
  * switching on `ring.ringClass`, respecting decision `2026-12-08-open-ring-classes`).
  */
@@ -179,6 +190,7 @@ export function exposureRangeForRing(
 ): ExposureRange {
   let minLog2 = -8.0;
   let maxLog2 = 8.0;
+  let artificialFloorShift = 0.0;
   if (ring.light.kind === 'squares') {
     // Shadow-plate rings pair deep abrupt dusk/eclipse under the plate with a bright lit arch.
     minLog2 = -9.0;
@@ -188,12 +200,18 @@ export function exposureRangeForRing(
     const condShift = Math.log2(cond);
     minLog2 = -10.0 + condShift;
     maxLog2 = 6.0 + 0.5 * condShift;
+    artificialFloorShift = clamp(condShift * 0.25, MIN_ARTIFICIAL_EXPOSURE_SHIFT_LOG2, 0.0);
   }
   const lumShift = clamp(Math.log2(Math.max(ring.star.luminositySun, 0.005)) * 0.25, -2.0, 2.0);
   const minLog2Lum = minLog2 + lumShift;
   const maxLog2Lum = maxLog2 + lumShift;
+  const minExposureLog2 = clamp(
+    DEFAULT_MIN_EXPOSURE_LOG2 + artificialFloorShift,
+    minLog2Lum,
+    maxLog2Lum,
+  );
   const minExposure = keyValue / 2 ** maxLog2Lum;
-  const maxExposure = keyValue / 2 ** minLog2Lum;
+  const maxExposure = keyValue / 2 ** minExposureLog2;
   return { minLog2Lum, maxLog2Lum, minExposure, maxExposure };
 }
 
