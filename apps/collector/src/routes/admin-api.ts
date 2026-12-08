@@ -182,7 +182,8 @@ async function errors(db: D1Database, q: Query) {
     ...(q.q
       ? [
           [
-            "(message LIKE ? ESCAPE '\\' OR stack LIKE ? ESCAPE '\\')",
+            "(message LIKE ? ESCAPE '\\' OR stack LIKE ? ESCAPE '\\' OR resolved_stack LIKE ? ESCAPE '\\')",
+            likeText(q.q),
             likeText(q.q),
             likeText(q.q),
           ] as [string, ...Param[]],

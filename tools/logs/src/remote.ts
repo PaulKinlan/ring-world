@@ -62,7 +62,7 @@ export async function runRemote(
   switch (a.command) {
     case 'errors': {
       const rows = body.rows as ErrorRow[];
-      return a.json ? JSON.stringify(rows) : formatErrors(rows);
+      return a.json ? JSON.stringify(rows) : formatErrors(rows, { rawStack: a.rawStack });
     }
     case 'reports': {
       const rows = body.rows as ReportRow[];

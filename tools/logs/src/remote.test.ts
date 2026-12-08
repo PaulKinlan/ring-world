@@ -67,6 +67,19 @@ describe('runRemote', () => {
     expect(JSON.parse(await runRemote(args('errors', '--remote', '--json'), ENV, f.fn))).toEqual([
       row,
     ]);
+
+    const mapped = {
+      ...row,
+      stack: 'at a (/assets/index.js:1:10)',
+      resolved_stack: 'at renderFrame (packages/render/src/frame.ts:99:4)',
+    };
+    const fm = fake(200, { rows: [mapped] });
+    expect(await runRemote(args('errors', '--remote'), ENV, fm.fn)).toContain(
+      'at renderFrame (packages/render/src/frame.ts:99:4)',
+    );
+    expect(await runRemote(args('errors', '--remote', '--raw-stack'), ENV, fm.fn)).toContain(
+      'at a (/assets/index.js:1:10)',
+    );
   });
 
   it('passes slow reports through', async () => {

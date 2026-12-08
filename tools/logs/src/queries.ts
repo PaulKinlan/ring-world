@@ -17,6 +17,7 @@ export interface ErrorRow {
   count: number;
   message: string;
   stack: string | null;
+  resolved_stack?: string | null;
   build: string | null;
   gen: string | null;
   address: string | null;
