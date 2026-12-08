@@ -1,0 +1,33 @@
+// Request routing for the collector Worker (plan section 10).
+import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
+import type { Env } from './env.ts';
+import { json } from './lib/body.ts';
+import { handleDevRecent } from './routes/dev-recent.ts';
+import { handleHealth } from './routes/health.ts';
+import { handleObs } from './routes/obs.ts';
+import { handleReports } from './routes/reports.ts';
+
+export const HEALTH_ENDPOINT = '/_/health';
+export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
+
+/** Routes a request; the caller adds the headers. */
+export async function route(request: Request, env: Env): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  if (pathname.startsWith('/_/')) {
+    switch (pathname) {
+      case OBS_ENDPOINT:
+        return handleObs(request, env);
+      case REPORTS_ENDPOINT:
+        return handleReports(request, env);
+      case HEALTH_ENDPOINT:
+        return handleHealth(request, env);
+      case DEV_RECENT_ENDPOINT:
+        if (env.ENV === 'dev') return handleDevRecent(env);
+        break;
+    }
+    return json({ error: 'not found' }, 404);
+  }
+  // Everything else is the game: files from the Vite build, and index.html for
+  // /, /r/<address> and /w/<ring> (not_found_handling: single-page-application).
+  return env.ASSETS.fetch(request);
+}
