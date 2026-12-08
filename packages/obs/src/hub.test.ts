@@ -96,4 +96,101 @@ describe('hub context', () => {
     hub.stop();
     expect(closes).toBe(1);
   });
+
+  it('attaches sanitized crash replays on dev/preview errors and strictly strips them in prod (#181)', async () => {
+    // 1. Dev/preview with telemetry ON attaches sanitized base64url replay <= 3,584 B on errors.
+    initObs({ thread: 'main', dev: true });
+    const devCh = new MessageChannel();
+    const seenDev: Array<Record<string, unknown> | undefined> = [];
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [devCh.port1],
+      flushMs: 60000,
+      dev: true,
+      allowCrashReplayUpload: true,
+      telemetry: true,
+      observePage: false,
+      network: {
+        fetch: async () => new Response(null, { status: 204 }),
+        beacon: () => true,
+      },
+    });
+    hub.addSink({
+      name: 'capture',
+      write(rs) {
+        for (const r of rs) if (r.k === 'error') seenDev.push(r.d);
+      },
+    });
+    hub.setCrashReplayProvider(() => 'QUJDREVGR0hJSktMTU5PUA');
+    const errMsg: ObsPortMessage = {
+      v: 1,
+      type: 'obs',
+      records: [{ k: 'error', th: 'sim', t: nowEpoch(), msg: 'boom', d: { kind: 'sim.tick' } }],
+    };
+    devCh.port2.postMessage(errMsg);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seenDev).toEqual([{ kind: 'sim.tick', replay: 'QUJDREVGR0hJSktMTU5PUA' }]);
+
+    // Rejects non-base64url / oversized strings.
+    seenDev.length = 0;
+    hub.setCrashReplayProvider(() => 'not valid base64url with spaces!@');
+    devCh.port2.postMessage(errMsg);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seenDev).toEqual([{ kind: 'sim.tick' }]);
+    devCh.port2.close();
+    hub.stop();
+    hub = undefined;
+    stopObs();
+
+    // 2. Production (`allowCrashReplayUpload: false`) ignores provider AND strips any incoming d.replay.
+    initObs({ thread: 'main', dev: false });
+    const prodCh = new MessageChannel();
+    const seenProd: Array<Record<string, unknown> | undefined> = [];
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [prodCh.port1],
+      flushMs: 60000,
+      dev: false,
+      allowCrashReplayUpload: false,
+      telemetry: true,
+      observePage: false,
+      network: {
+        fetch: async () => new Response(null, { status: 204 }),
+        beacon: () => true,
+      },
+    });
+    hub.addSink({
+      name: 'capture-prod',
+      write(rs) {
+        for (const r of rs) if (r.k === 'error' || r.k === 'event') seenProd.push(r.d);
+      },
+    });
+    hub.setCrashReplayProvider(() => 'QUJDREVGR0hJSktMTU5PUA');
+    const prodMsg: ObsPortMessage = {
+      v: 1,
+      type: 'obs',
+      records: [
+        {
+          k: 'error',
+          th: 'sim',
+          t: nowEpoch(),
+          msg: 'prod-boom',
+          d: { kind: 'sim.tick', replay: 'SHOULD_BE_STRIPPED' },
+        },
+        {
+          k: 'event',
+          n: 'session.unclean-exit',
+          th: 'main',
+          t: nowEpoch(),
+          d: { session: 's', replay: 'ALSO_STRIPPED' },
+        },
+      ],
+    };
+    prodCh.port2.postMessage(prodMsg);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seenProd).toEqual([{ kind: 'sim.tick' }, { session: 's' }]);
+    prodCh.port2.close();
+  });
 });

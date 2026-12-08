@@ -18,6 +18,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFlatGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
 import { setPlayerGround } from './player/system.ts';
+import {
+  CRASH_REPLAY_FLAG,
+  CRASH_REPLAY_MAX_ENCODED_BYTES,
+  decodeCrashReplay,
+} from './replay/index.ts';
 import { getWaterState, setWorldWater } from './water/state.ts';
 import { type SimWorkerHandle, startSimWorker } from './worker.ts';
 
@@ -495,5 +500,107 @@ describe('sim worker telemetry metrics', () => {
       look: [0, 0],
     });
     expect(posted).toContainEqual({ v: 1, type: 'artificialRepairs', repairedMask: 0 });
+  });
+
+  it('records and exports a valid crash replay behind ?flags=crash-replay and stays silent when off (#181)', async () => {
+    // 1. Flag off: exportCrashReplay returns an empty payload.
+    const offScope = fakeScope();
+    const offSnap = new MessageChannel();
+    const offObs = new MessageChannel();
+    handle = startSimWorker(offScope.scope);
+    offScope.deliver({
+      v: 1,
+      type: 'init',
+      flags: ['fly'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: offSnap.port2,
+      obs: offObs.port2,
+    });
+    const spec = ringSpecFromName('worker-replay-181', presets.small).spec;
+    offScope.deliver({
+      v: 1,
+      type: 'setRing',
+      spec,
+      spawn: { ts0: 2, s: 10, u: 0, h: 120 },
+      look: [0.2, 0],
+    });
+    offScope.posted.length = 0;
+    offScope.deliver({ v: 1, type: 'exportCrashReplay', id: 7 });
+    expect(offScope.posted).toContainEqual({
+      v: 1,
+      type: 'crashReplay',
+      id: 7,
+      encoded: '',
+      byteLength: 0,
+    });
+    handle.stop();
+    handle = null;
+    offSnap.port1.close();
+    offSnap.port2.close();
+    offObs.port1.close();
+    offObs.port2.close();
+
+    // 2. Flag on: records live ticks, resets cleanly on teleport, and exports a decodable trace <= 3,584 B.
+    const onScope = fakeScope();
+    const onSnap = new MessageChannel();
+    const onObs = new MessageChannel();
+    handle = startSimWorker(onScope.scope);
+    onScope.deliver({
+      v: 1,
+      type: 'init',
+      flags: ['fly', CRASH_REPLAY_FLAG],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: onSnap.port2,
+      obs: onObs.port2,
+    });
+    onScope.deliver({
+      v: 1,
+      type: 'setRing',
+      spec,
+      spawn: { ts0: 5, s: 12, u: -10, h: 150 },
+      look: [0.1, -0.05],
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    onScope.posted.length = 0;
+    onScope.deliver({ v: 1, type: 'exportCrashReplay', id: 11 });
+    const msg = onScope.posted.find(
+      (m: unknown) => (m as { type?: string }).type === 'crashReplay',
+    ) as { v: 1; type: 'crashReplay'; id: number; encoded: string; byteLength: number } | undefined;
+    expect(msg).toBeDefined();
+    expect(msg?.id).toBe(11);
+    expect(msg?.byteLength).toBeGreaterThan(0);
+    expect(msg?.byteLength).toBeLessThanOrEqual(CRASH_REPLAY_MAX_ENCODED_BYTES);
+    expect(msg?.byteLength).toBe(msg?.encoded.length);
+    const decoded = decodeCrashReplay(msg?.encoded ?? '');
+    expect(decoded.anchor.spec.name).toBe(spec.name);
+    expect(decoded.anchor.spawn.ts0).toBe(5);
+    expect(decoded.ticks.length).toBeGreaterThan(0);
+
+    // Discontinuity reset via teleport updates the anchor cleanly.
+    onScope.deliver({
+      v: 1,
+      type: 'teleport',
+      pos: { ts0: 42, s: 3, u: 8, h: 200 },
+      look: [-0.4, 0.1],
+    });
+    onScope.posted.length = 0;
+    onScope.deliver({ v: 1, type: 'exportCrashReplay', id: 12 });
+    const afterTeleport = onScope.posted.find(
+      (m: unknown) => (m as { type?: string }).type === 'crashReplay',
+    ) as { encoded: string } | undefined;
+    const decodedAfter = decodeCrashReplay(afterTeleport?.encoded ?? '');
+    expect(decodedAfter.anchor.spawn.ts0).toBe(42);
+    expect(decodedAfter.anchor.spawn.h).toBe(200);
+
+    onSnap.port1.close();
+    onSnap.port2.close();
+    onObs.port1.close();
+    onObs.port2.close();
   });
 });
