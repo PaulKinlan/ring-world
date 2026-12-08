@@ -21,7 +21,7 @@ struct WaterParams {
   emissiveAndTime: vec4<f32>,
   // x: farFadeStartM, y: farFadeEndM, z: isHero (1 or 0), w: hasSceneCopy (1 or 0)
   tuning: vec4<f32>,
-  // x: flowCycleS, y: flowStrengthM, z: nearM (0.05), w: hasDepthTex (1 or 0)
+  // x: flowCycleS, y: flowStrengthM, z: nearM (0.05), w: hasReflection (1 or 0)
   flowAndDepth: vec4<f32>,
   // x: slopeThreshold, y: speedThresholdMs, z: foamGain, w: foamBrightness (#325 rapids hook)
   rapids: vec4<f32>,
@@ -174,13 +174,18 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let g = max(0.5, frame.ring.w * 9.80665);
   let timeS = water.emissiveAndTime.w;
 
+  let baseDs = (tile.originEdgeLayer.x + normPos.x * edgeM) - frame.originToCamera.x;
+  let baseDu = (tile.originEdgeLayer.y + normPos.y * edgeM) - frame.originToCamera.y;
+  let vsDistSq = baseDs * baseDs + baseDu * baseDu;
+
   var disp = vec3<f32>(0.0);
   var tS = vec3<f32>(1.0, 0.0, 0.0);
   var bU = vec3<f32>(0.0, 1.0, 0.0);
   var crest: f32 = 0.0;
   let invN = 1.0 / f32(waveCount);
-  if (ampScale > 1e-4) {
-    for (var i = 0; i < waveCount; i++) {
+  if (ampScale > 1e-4 && vsDistSq < 3240000.0) {
+    let activeWaves = select(waveCount, 2, vsDistSq > 57600.0);
+    for (var i = 0; i < activeWaves; i++) {
       let w = GERSTNER_WAVES[i];
       let k = 6.2831853 / w.wavelengthM;
       let omega = sqrt(g * k) * w.speedScale;
@@ -207,8 +212,8 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   disp.z = max(disp.z, -max(0.0, depthM - 0.18));
   let waveN = normalize(cross(tS, bU));
 
-  let ds = (tile.originEdgeLayer.x + normPos.x * edgeM + disp.x) - frame.originToCamera.x;
-  let du = (tile.originEdgeLayer.y + normPos.y * edgeM + disp.y) - frame.originToCamera.y;
+  let ds = baseDs + disp.x;
+  let du = baseDu + disp.y;
   // Pull skirt ring slightly below water level without extending dry quads above the bank.
   let finalH = surfaceM + disp.z - in.gridPos.z * 0.02;
   let camH = frame.cameraRing.z;
@@ -248,7 +253,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   // Returns (normal.x, normal.y, normal.z, foamNoise01) in camera-relative local frame.
   let cosT = in.cyl.x;
   let sinT = in.cyl.y;
-  let distFade = 1.0 - smoothstep(45.0, 420.0, distM);
+  let distFade = 1.0 - smoothstep(32.0, 180.0, distM);
   if (distFade <= 0.001) {
     let wn = in.waveNormal;
     let farN = normalize(vec3<f32>(wn.x * cosT - wn.z * sinT, wn.y, wn.x * sinT + wn.z * cosT));
@@ -265,7 +270,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   let strengthM = water.flowAndDepth.y;
 
   var rSample: vec3<f32>;
-  if (isHero) {
+  if (isHero && distM < 75.0) {
     let jitter = valueNoiseW(in.worldCoord * 0.15) * 0.35;
     let t = timeS / cycleS + jitter;
     let p0 = fract(t);
@@ -383,10 +388,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     underCol = mix(bodyCol, shallowHint, transmittance * 0.45);
   }
 
-  // Reflections: hero reads SSR blended with the sky-and-arch probe; laptop reads the probe only.
+  // Reflections: hero with live SSR reads reflectionAt (SSR + probe); otherwise sample probe directly.
   let reflUv = clamp(screenUv + N.xy * 0.018, vec2<f32>(0.0), vec2<f32>(1.0));
+  let hasReflection = water.flowAndDepth.w > 0.5;
   var reflCol: vec3<f32>;
-  if (isHero) {
+  if (isHero && hasReflection) {
     reflCol = reflectionAt(reflUv, R, baseRough);
   } else {
     reflCol = sampleReflectionProbe(R, baseRough);

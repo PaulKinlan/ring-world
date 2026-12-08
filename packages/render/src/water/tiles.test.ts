@@ -167,6 +167,29 @@ describe('packWaterTileData', () => {
       cache.destroy();
       expect(cache.upsert(packed)).toBe(-1);
       expect(ok.textures.every((t) => t.destroyed)).toBe(true);
+
+      // touchSlot preserves actively visible tile against LRU eviction.
+      const lru = new GpuWaterTileCache(ok.device, 2);
+      const t0 = packWaterTileData(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      const t1 = packWaterTileData(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 1, tu: 0 }, 'river-bend'),
+      );
+      const t2 = packWaterTileData(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 2, tu: 0 }, 'river-bend'),
+      );
+      expect(t0 && t1 && t2).toBeTruthy();
+      if (t0 && t1 && t2) {
+        lru.upsert(t0);
+        lru.upsert(t1);
+        const firstSlot = lru.resident[0];
+        if (firstSlot) lru.touchSlot(firstSlot);
+        lru.upsert(t2);
+        const keys = lru.resident.map((s) => s.key.ts);
+        expect(keys).toEqual([0, 2]);
+      }
+      lru.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

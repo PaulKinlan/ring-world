@@ -172,4 +172,105 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('culls behind-camera and out-of-range tiles and batches fine vs coarse grid draws (#747)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const buffers: Array<{ label: string; destroyed: boolean }> = [];
+      const device = {
+        limits: { maxTextureArrayLayers: 16 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn((desc: { label?: string }) => {
+          const rec = { label: desc.label ?? '', destroyed: false };
+          buffers.push(rec);
+          return {
+            destroy: () => {
+              rec.destroyed = true;
+            },
+          } as unknown as GPUBuffer;
+        }),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 8, farFadeStartM: 400, farFadeEndM: 800 });
+      await pass.init(device, ring);
+
+      // 1 near fine tile ahead (0, 1, 0 -> s=64..128), 1 coarse distant tile ahead (2, 1, 0 -> s=256..512),
+      // 1 behind camera (0, -8, 0 -> s=-512..-448), 1 beyond farFadeEndM (0, 20, 0 -> s=1280..1344).
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 1, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 2, ts: 1, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 99_992, tu: 0 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 20, tu: 0 }, 'stormy-sea'),
+      );
+
+      const drawCalls: Array<{ indexCount: number; instanceCount: number; firstInstance: number }> =
+        [];
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(
+            (indexCount: number, instanceCount: number, _fi: number, _bv: number, fInst = 0) => {
+              drawCalls.push({ indexCount, instanceCount, firstInstance: fInst });
+            },
+          ),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const ctx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 10 },
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+      } as unknown as WaterFrameContext;
+      pass.encode(ctx);
+
+      expect(pass.stats.residentTiles).toBe(4);
+      expect(pass.stats.drawnTiles).toBe(2);
+      expect(drawCalls).toHaveLength(2);
+      expect(drawCalls[0]).toMatchObject({ instanceCount: 1, firstInstance: 0 });
+      expect(drawCalls[1]).toMatchObject({ instanceCount: 1, firstInstance: 1 });
+      expect(drawCalls[1]?.indexCount).toBeLessThan(drawCalls[0]?.indexCount ?? 0);
+
+      pass.destroy();
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

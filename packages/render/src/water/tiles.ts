@@ -293,6 +293,11 @@ export class GpuWaterTileCache {
     return this.#activeList;
   }
 
+  /** Marks an actively visible slot as recently used without allocating. */
+  touchSlot(slot: ResidentWaterTile): void {
+    slot.lastTouched = ++this.#stamp;
+  }
+
   upsert(packed: PackedWaterTile): number {
     if (this.#destroyed) return -1;
     const stamp = ++this.#stamp;
