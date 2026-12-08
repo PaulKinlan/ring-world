@@ -20,7 +20,13 @@ if (params.get('sky') === 'bright') {
 }
 const uiRoot = document.getElementById('ui') as HTMLElement;
 const scaleParam = params.get('scale');
-const api = fakeApi({ dev: params.get('dev') !== '0' });
+// `?phone=1`: allow the phone layout (task ui-mobile-layout) and show the touch controls;
+// open it in device emulation (a coarse pointer, short side under 500 px) to see it.
+const phone = params.get('phone') === '1';
+const api = fakeApi({
+  dev: params.get('dev') !== '0',
+  ...(phone ? { mobileLayout: true, setVirtualAction: () => {} } : {}),
+});
 const ui = mountUi(uiRoot, api);
 if (scaleParam) {
   const host = uiRoot.querySelector<HTMLElement>('.aw-ui');

@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import { createResolutionGovernor, type ScaleChange } from './governor.ts';
+
+/** The p95 of a list of intervals. */
+function p95(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] as number;
+}
+
+interface Run {
+  changes: Array<ScaleChange & { t: number }>;
+  final: number;
+  scales: number[];
+}
+
+/**
+ * Plays a trace through a governor. `interval(t, scale)` is the frame interval (ms) at time
+ * t (ms) and the current scale: recorded traces ignore the scale, modelled ones depend on it.
+ * Frames are summarised into windows of `windowMs`, as the obs histogram does.
+ */
+function play(
+  interval: (t: number, scale: number) => number,
+  opts: {
+    durationMs: number;
+    windowMs?: number;
+    maxScale?: number;
+    initialScale?: number;
+    refreshMs?: number;
+  },
+): Run {
+  let t = 0;
+  const changes: Run['changes'] = [];
+  const scales: number[] = [];
+  const g = createResolutionGovernor({
+    maxScale: opts.maxScale ?? 1.5,
+    ...(opts.initialScale !== undefined ? { initialScale: opts.initialScale } : {}),
+    ...(opts.refreshMs !== undefined ? { refreshMs: opts.refreshMs } : {}),
+    now: () => t,
+    onScale: (c) => changes.push({ ...c, t }),
+  });
+  const windowMs = opts.windowMs ?? 1000;
+  let windowStart = 0;
+  let samples: number[] = [];
+  while (t < opts.durationMs) {
+    const dt = interval(t, g.scale);
+    t += dt;
+    samples.push(dt);
+    if (t - windowStart >= windowMs) {
+      g.observe(p95(samples), t - windowStart);
+      scales.push(g.scale);
+      windowStart = t;
+      samples = [];
+    }
+  }
+  return { changes, final: g.scale, scales };
+}
+
+/** Most direction reversals (down then up, or up then down) in any `spanMs` of the run. */
+function maxReversals(changes: Run['changes'], spanMs: number): number {
+  const rev: number[] = [];
+  for (let i = 1; i < changes.length; i++) {
+    const a = changes[i - 1] as ScaleChange;
+    const b = changes[i] as ScaleChange & { t: number };
+    if (Math.sign(a.to - a.from) !== Math.sign(b.to - b.from)) rev.push(b.t);
+  }
+  let most = 0;
+  for (let i = 0; i < rev.length; i++) {
+    let n = 0;
+    for (let j = i; j < rev.length && (rev[j] as number) - (rev[i] as number) < spanMs; j++) n++;
+    most = Math.max(most, n);
+  }
+  return most;
+}
+
+function minGap(changes: Run['changes']): number {
+  let gap = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < changes.length; i++) {
+    gap = Math.min(gap, (changes[i]?.t as number) - (changes[i - 1]?.t as number));
+  }
+  return gap;
+}
+
+/** A GPU-bound frame: fixed cost plus a cost per backing pixel, on a 60 Hz display. */
+function gpuBound(fixedMs: number, perScale2Ms: number) {
+  return (_t: number, scale: number): number => {
+    const work = fixedMs + perScale2Ms * scale * scale;
+    return Math.ceil(work / 16.667) * 16.667;
+  };
+}
+
+describe('createResolutionGovernor', () => {
+  it('steady 60 fps at the ceiling: no step at all', () => {
+    const run = play(() => 16.667, { durationMs: 60_000 });
+    expect(run.changes).toEqual([]);
+    expect(run.final).toBe(1.5);
+  });
+
+  it('steady 30 fps that never improves: steps down to the floor, one step a second at most, and stops there', () => {
+    const run = play(() => 33.333, { durationMs: 30_000 });
+    expect(run.final).toBe(0.5);
+    expect(run.changes.every((c) => c.reason === 'slow')).toBe(true);
+    expect(run.changes).toHaveLength(10);
+    expect(minGap(run.changes)).toBeGreaterThanOrEqual(1000);
+    expect(Math.min(...run.scales)).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('a 2-second spike on a 60 Hz screen: at most one step down, one back, settles at the ceiling', () => {
+    const spike = (t: number) => (t > 10_000 && t < 12_000 ? 40 : 16.667);
+    const run = play(spike, { durationMs: 40_000, refreshMs: 16.667 });
+    // Windows that straddle the spike are slow too, so it may take two steps down.
+    expect(run.changes.length).toBeLessThanOrEqual(4);
+    expect(maxReversals(run.changes, 10_000)).toBeLessThanOrEqual(1);
+    expect(run.final).toBe(1.5);
+  });
+
+  it('a 2-second spike on a 120 Hz screen: back up once frames are under 14 ms again', () => {
+    const spike = (t: number) => (t > 10_000 && t < 12_000 ? 40 : 8.333);
+    const run = play(spike, { durationMs: 40_000 });
+    expect(run.changes.length).toBeLessThanOrEqual(4);
+    expect(maxReversals(run.changes, 10_000)).toBeLessThanOrEqual(1);
+    expect(run.final).toBe(1.5);
+  });
+
+  it("without a known refresh rate, 60 fps is not taken as headroom (the task's 14 ms rule)", () => {
+    const spike = (t: number) => (t > 10_000 && t < 12_000 ? 40 : 16.667);
+    const run = play(spike, { durationMs: 40_000 });
+    expect(run.changes.length).toBeGreaterThan(0);
+    expect(run.changes.every((c) => c.reason === 'slow')).toBe(true);
+    expect(run.final).toBeLessThan(1.5);
+  });
+
+  it('a slow thermal slide (60 to 30 fps over a minute, GPU-bound): follows it down and never hunts', () => {
+    // The phone heats up: the same frame costs 1x at t=0 and 2x at t=60 s.
+    const slide = (t: number, scale: number) => {
+      const heat = 1 + Math.min(1, t / 60_000);
+      return gpuBound(2, 6 * heat)(t, scale);
+    };
+    const run = play(slide, { durationMs: 120_000, refreshMs: 16.667 });
+    expect(run.final).toBeLessThan(1.5);
+    expect(run.final).toBeGreaterThanOrEqual(0.5);
+    expect(maxReversals(run.changes, 10_000)).toBeLessThanOrEqual(2);
+    // Once hot, it holds 60 fps at the scale it found: at most one probe up and back a minute.
+    expect(run.changes.filter((c) => c.t > 60_000).length).toBeLessThanOrEqual(2);
+    expect(gpuBound(2, 12)(0, run.final)).toBeLessThanOrEqual(16.667);
+  });
+
+  it('GPU-bound at the ceiling: settles on the highest scale that holds 60 fps and stays', () => {
+    // 2 + 9 s^2 ms: 1.5 costs 22 ms (30 fps), 1.3 costs 17.2 ms (30 fps), 1.2 costs 15 ms (60).
+    const run = play(gpuBound(2, 9), { durationMs: 120_000, refreshMs: 16.667 });
+    expect(run.final).toBe(1.2);
+    // It probes 1.3 once, finds it slow, and does not try again for 30 s.
+    expect(maxReversals(run.changes, 10_000)).toBeLessThanOrEqual(2);
+    const after = run.changes.filter((c) => c.t > 40_000);
+    expect(after.length).toBeLessThanOrEqual(4);
+  });
+
+  it('works on the 5-second windows the obs histogram really sends', () => {
+    const run = play(gpuBound(2, 9), { durationMs: 120_000, windowMs: 5000, refreshMs: 16.667 });
+    // Most of the last minute at 1.2 (an occasional probe of 1.3 is allowed).
+    const lastMinute = run.scales.slice(-12);
+    expect(lastMinute.filter((s) => s === 1.2).length).toBeGreaterThanOrEqual(10);
+    expect(maxReversals(run.changes, 10_000)).toBeLessThanOrEqual(2);
+    expect(minGap(run.changes)).toBeGreaterThanOrEqual(1000);
+  });
+
+  it('starts below the ceiling and climbs when there is headroom', () => {
+    const run = play(() => 8.333, { durationMs: 60_000, initialScale: 0.5, maxScale: 1 });
+    expect(run.final).toBe(1);
+    expect(run.changes.every((c) => c.reason === 'fast')).toBe(true);
+  });
+
+  it('a 30 Hz screen: frames counted slow never count as headroom', () => {
+    const run = play(() => 33.333, { durationMs: 120_000, refreshMs: 33.333 });
+    expect(run.final).toBe(0.5);
+    expect(run.changes.every((c) => c.reason === 'slow')).toBe(true);
+  });
+
+  it('a fractional ceiling (DPR 1.25) is never exceeded and never re-sent', () => {
+    const run = play(() => 8.333, { durationMs: 60_000, maxScale: 1.25, initialScale: 0.9 });
+    expect(run.final).toBe(1.25);
+    expect(Math.max(...run.scales)).toBe(1.25);
+    expect(run.changes.every((c) => c.to !== c.from)).toBe(true);
+    expect(play(() => 16.667, { durationMs: 10_000, maxScale: 1.25 }).changes).toEqual([]);
+  });
+
+  it('a lower ceiling clamps at once; bad input is ignored', () => {
+    let t = 0;
+    const changes: ScaleChange[] = [];
+    const g = createResolutionGovernor({
+      maxScale: 2,
+      now: () => t,
+      onScale: (c) => changes.push(c),
+    });
+    expect(g.observe(Number.NaN, 1000)).toBeUndefined();
+    expect(g.observe(30, 0)).toBeUndefined();
+    g.setMaxScale(1.25);
+    expect(g.scale).toBe(1.25);
+    g.setMaxScale(1.25);
+    expect(changes).toEqual([{ from: 2, to: 1.25, reason: 'max', p95: 0 }]);
+    g.setMaxScale(0.2);
+    expect(g.scale).toBe(0.5);
+    t = 5000;
+    g.setMaxScale(1.5);
+    expect(g.scale).toBe(0.5);
+  });
+});

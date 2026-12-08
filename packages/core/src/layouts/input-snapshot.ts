@@ -12,6 +12,9 @@ export const INPUT_OFFSETS = {
   lookAccumX: 24, // f64, total horizontal pointer movement, pixels
   lookAccumY: 32, // f64, total vertical pointer movement, pixels
   wheelAccum: 40, // f64, total wheel movement (fly speed)
+  jumpPresses: 48, // u32, wrapping monotonic discrete jump press count
+  flyTogglePresses: 52, // u32, wrapping monotonic discrete fly-toggle press count
+  surveyPresses: 56, // u32, wrapping monotonic discrete survey press count
 } as const;
 export const INPUT_SNAPSHOT_BYTES = 64;
 
@@ -32,10 +35,27 @@ export interface InputState {
   lookAccumX: number;
   lookAccumY: number;
   wheelAccum: number;
+  /** Wrapping uint32 count of discrete jump presses; readers take `(cur - prev) >>> 0`. */
+  jumpPresses: number;
+  /** Wrapping uint32 count of discrete fly-toggle presses; readers take `(cur - prev) >>> 0`. */
+  flyTogglePresses: number;
+  /** Wrapping uint32 count of discrete survey presses; readers take `(cur - prev) >>> 0`. */
+  surveyPresses: number;
 }
 
 export function emptyInputState(): InputState {
-  return { buttons: 0, timeMs: 0, moveX: 0, moveY: 0, lookAccumX: 0, lookAccumY: 0, wheelAccum: 0 };
+  return {
+    buttons: 0,
+    timeMs: 0,
+    moveX: 0,
+    moveY: 0,
+    lookAccumX: 0,
+    lookAccumY: 0,
+    wheelAccum: 0,
+    jumpPresses: 0,
+    flyTogglePresses: 0,
+    surveyPresses: 0,
+  };
 }
 
 const O = INPUT_OFFSETS;
@@ -49,6 +69,9 @@ export function writeInput(v: SnapshotViews, s: InputState): void {
   v.f64[O.lookAccumX / 8] = s.lookAccumX;
   v.f64[O.lookAccumY / 8] = s.lookAccumY;
   v.f64[O.wheelAccum / 8] = s.wheelAccum;
+  v.u32[O.jumpPresses / 4] = s.jumpPresses >>> 0;
+  v.u32[O.flyTogglePresses / 4] = s.flyTogglePresses >>> 0;
+  v.u32[O.surveyPresses / 4] = s.surveyPresses >>> 0;
   endWrite(v);
 }
 
@@ -62,5 +85,8 @@ export function readInput(v: SnapshotViews, out: InputState): boolean {
     out.lookAccumX = v.f64[O.lookAccumX / 8] ?? 0;
     out.lookAccumY = v.f64[O.lookAccumY / 8] ?? 0;
     out.wheelAccum = v.f64[O.wheelAccum / 8] ?? 0;
+    out.jumpPresses = v.u32[O.jumpPresses / 4] ?? 0;
+    out.flyTogglePresses = v.u32[O.flyTogglePresses / 4] ?? 0;
+    out.surveyPresses = v.u32[O.surveyPresses / 4] ?? 0;
   });
 }

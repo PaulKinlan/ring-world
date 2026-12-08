@@ -14,6 +14,7 @@ describe('mountUi', () => {
       [
         'controls-hint',
         'errors',
+        'mobile-menu',
         'mode',
         'perf-hud',
         'reticle',
@@ -22,6 +23,7 @@ describe('mountUi', () => {
         'survey-readout',
         'telemetry-notice',
         'time',
+        'touch-controls',
       ].sort(),
     );
   });

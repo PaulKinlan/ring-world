@@ -59,7 +59,7 @@ Built in this order. Each item is a separate task.
 | Run | 5 m/s | Hold or toggle (30) |
 | Jump | about 1 m at 1 g | Scales with g |
 | Mantle | | Climb onto ledges up to chest height automatically |
-| Swim | 1 m/s | Surface swimming first; diving later |
+| Swim | 1 m/s (1.8 running) | Water over 0.4 m deep slows walking (wading); over 1.4 m you swim, floating at the surface; jump rises, crouch dives; the current carries you (35, task `sim-water`) |
 | Glide | 10 to 25 m/s | Glide ratio about 10:1; rides rising air from weather (23). The signature traversal, see MV2 |
 | Climb | 0.5 m/s | Free climbing on steep rock, see MV3 |
 | Later | | Vehicles, a jet pack, ring transit (13), ships (29) |

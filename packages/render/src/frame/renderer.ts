@@ -1,18 +1,24 @@
 // The renderer: device, targets, uniforms, passes and one frame of work. The worker entry
 // (worker.ts) drives it with requestAnimationFrame; tests and benches call `frame()`.
 //
-// Per frame, in order: read the view and input snapshots, interpolate and predict look,
-// move the floating origin, write the frame uniforms, clear the targets, encode the passes
-// in `order`, tone map to the canvas, run post-tone-map hooks, submit. Code on this path
-// allocates nothing of its own; the WebGPU calls that must return new objects (command
-// encoder, the canvas texture and its view, the command buffer) are the only exceptions.
+// Per frame, in order: read the view and input snapshots, poll summed GPU time for dynamic
+// resolution hooks, resolve internal drawing extent and optional sub-pixel jitter, interpolate
+// and predict look, move the floating origin, write the 528-byte frame uniforms (including
+// unjittered `prevViewProj`), clear the targets, encode the passes in ascending design-34
+// `order` (handing output directly to the pass at `PASS_ORDER.post` when present, falling back
+// to M1's `ToneMap` otherwise), run post-tone-map hooks, submit, and swap TAA history when a
+// pass at `PASS_ORDER.resolve` ran. Code on this path allocates nothing of its own; the WebGPU
+// calls that must return new objects (command encoder, the canvas texture and its view, the
+// command buffer) are the only exceptions.
 import {
   emptyInputState,
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
-  type FrameContext,
   frameMetric,
   type InputState,
+  PASS_ORDER,
+  QUALITY_LEVEL_OF,
+  QUALITY_TIERS,
   type Quality,
   type RenderPass,
   type RingSpec,
@@ -26,6 +32,16 @@ import {
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
 import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
+import {
+  type FrameHookPass,
+  type FrameHooks,
+  findFrameHooks,
+  type HifiFrameContext,
+  needsHifiTargets,
+  resolveInternalSize,
+  sortPassesInOrder,
+} from './hifi-hooks.ts';
+import { HifiTargets } from './hifi-targets.ts';
 import { CanvasOutput, type Output, TextureOutput } from './output.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { SceneTargets } from './targets.ts';
@@ -35,6 +51,9 @@ import { emptyOrigin, interpolateView, tickAlpha, updateOrigin } from './view.ts
 
 /** Device losses recovered per session before giving up (plan section 8). */
 export const MAX_RECOVERIES = 3;
+
+const DEFAULT_FRAME_MS = 1000 / 60;
+const MAX_FRAME_DELTA_MS = 250;
 
 /** What the renderer reads snapshots through: @arcward/transport's SnapshotReader fits. */
 export interface SnapshotSource {
@@ -76,6 +95,12 @@ export interface RendererStats {
   /** Names of the passes running, in order. */
   passes: string[];
   lastCpuMs: number;
+  /** Internal scene drawing resolution in px (equals output when dynamic scaling is inactive). */
+  internalWidth: number;
+  internalHeight: number;
+  /** Final presented output resolution in px. */
+  outputWidth: number;
+  outputHeight: number;
 }
 
 interface Hists {
@@ -93,14 +118,23 @@ export class Renderer {
     rebases: 0,
     passes: [],
     lastCpuMs: 0,
+    internalWidth: 0,
+    internalHeight: 0,
+    outputWidth: 0,
+    outputHeight: 0,
   };
   readonly uniforms = new FrameUniformWriter();
   readonly origin = emptyOrigin();
+  /** Shared M1.5 render targets (allocated only when `render-hifi` or an M1.5 pass is active). */
+  readonly hifiTargets = new HifiTargets();
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
   readonly #entries: readonly PassEntry[];
   readonly #targets = new SceneTargets();
+  #latestGpuTotalMs = -1;
+  readonly #internalSize = new Int32Array(2);
+  readonly #jitterScratch = new Float32Array(2);
   #snap: ViewState = emptyViewState();
   /** Read target: promoted to #snap only when the seqlock read succeeds. */
   #stage: ViewState = emptyViewState();
@@ -112,13 +146,26 @@ export class Renderer {
     toCamera: this.#toCamera,
     width: 1,
     height: 1,
+    outputWidth: 1,
+    outputHeight: 1,
+    jitterX: 0,
+    jitterY: 0,
     frameIndex: 0,
     exposure: 1,
+    resetHistory: false,
   };
   readonly #commands: GPUCommandBuffer[] = [];
   readonly #hooks: PostToneMapHook[] = [];
   readonly #hist: Hists;
-  readonly #ctx: FrameContext;
+  readonly #ctx: HifiFrameContext;
+  #explicitFrameHooks: FrameHooks | null = null;
+  #passFrameHooks: FrameHooks | null = null;
+  #hifiActive = false;
+  #hasResolvePass = false;
+  #postPassIndex = -1;
+  #pendingHistoryReset = false;
+  #frameSeq = 0;
+  #lastFrameNowMs = Number.NaN;
   #gpu: Gpu | null = null;
   #out: Output | null = null;
   #width: number;
@@ -145,6 +192,7 @@ export class Renderer {
     this.#width = opts.canvas ? 0 : (opts.size?.width ?? 640);
     this.#height = opts.canvas ? 0 : (opts.size?.height ?? 360);
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
+    this.#hifiActive = opts.flags.has('render-hifi');
     this.#hist = {
       read: obs.hist(renderPhaseMetric('read')),
       uniforms: obs.hist(renderPhaseMetric('uniforms')),
@@ -165,6 +213,16 @@ export class Renderer {
       quality: opts.quality,
       width: 1,
       height: 1,
+      targets: undefined,
+      passes: this.#passes,
+      prepassRan: false,
+      resolvedHistory: false,
+      dtS: DEFAULT_FRAME_MS / 1000,
+      outputView: undefined,
+      outputTexture: undefined,
+      outputFormat: undefined,
+      postToneMapHooks: undefined,
+      postToneMapHooksRan: false,
     };
   }
 
@@ -183,7 +241,7 @@ export class Renderer {
     return this.#firstFrameMs;
   }
 
-  /** The canvas format the tone map writes. */
+  /** The canvas format the final output pass writes. */
   get format(): GPUTextureFormat {
     return this.#format;
   }
@@ -192,13 +250,35 @@ export class Renderer {
     return this.#ring;
   }
 
+  /** Internal scene target exposure (read-only accessor for workbenches and tests). */
+  get sceneTargets(): SceneTargets {
+    return this.#targets;
+  }
+
   setSnapshots(view: SnapshotSource | null, input: SnapshotSource | null): void {
     this.#opts.view = view;
     this.#opts.input = input;
   }
 
+  /**
+   * Registers explicit jitter / dynamic-resolution hooks (takes precedence over a pass's
+   * `frameHooks` property). Pass `null` to defer back to the active pass list.
+   */
+  setFrameHooks(hooks: FrameHooks | null): void {
+    this.#explicitFrameHooks = hooks;
+  }
+
+  /** Requests a clean temporal history reset on the next rendered frame. */
+  resetHistory(): void {
+    this.#pendingHistoryReset = true;
+    this.uniforms.resetHistory();
+  }
+
   setRing(ring: RingSpec): void {
     const first = this.#ring === null;
+    if (!first && this.#ring !== ring) {
+      this.#pendingHistoryReset = true;
+    }
     this.#ring = ring;
     if (!this.#gpu) return;
     if (first) void this.#initPasses(this.#setupGen);
@@ -240,6 +320,13 @@ export class Renderer {
     obs.frame();
     const t0 = performance.now();
 
+    const rawDeltaMs = Number.isFinite(this.#lastFrameNowMs)
+      ? nowMs - this.#lastFrameNowMs
+      : DEFAULT_FRAME_MS;
+    const rafDeltaMs =
+      rawDeltaMs > 0 && rawDeltaMs <= MAX_FRAME_DELTA_MS ? rawDeltaMs : DEFAULT_FRAME_MS;
+    this.#lastFrameNowMs = nowMs;
+
     // 1. Snapshots.
     const view = this.#opts.view;
     if (view?.read(readView, this.#stage)) {
@@ -255,10 +342,41 @@ export class Renderer {
     const haveInput = !!input && input.sequence() !== 0 && input.read(readInput, this.#input);
     const t1 = performance.now();
 
-    // 2. Camera, origin, uniforms.
+    // 2. Dynamic resolution, jitter, camera, origin, uniforms.
     const ring = this.#ring;
-    const width = out.width;
-    const height = out.height;
+    const qualityLevel = QUALITY_LEVEL_OF[this.#quality];
+    const activeHooks = this.#explicitFrameHooks ?? this.#passFrameHooks;
+    const gpuMs = this.#latestGpuTotalMs;
+    if (gpuMs >= 0) {
+      this.#latestGpuTotalMs = -1;
+      activeHooks?.gpuSample?.(gpuMs);
+    }
+
+    const outputWidth = Math.max(1, out.width);
+    const outputHeight = Math.max(1, out.height);
+    const maxDim = device.limits.maxTextureDimension2D;
+    resolveInternalSize(
+      outputWidth,
+      outputHeight,
+      qualityLevel,
+      ring ? activeHooks : null,
+      rafDeltaMs,
+      maxDim,
+      this.#internalSize,
+    );
+    const width = this.#internalSize[0] as number;
+    const height = this.#internalSize[1] as number;
+
+    let jitterX = 0;
+    let jitterY = 0;
+    if (ring && activeHooks?.jitter && QUALITY_TIERS[qualityLevel].taa) {
+      this.#jitterScratch[0] = 0;
+      this.#jitterScratch[1] = 0;
+      activeHooks.jitter(this.stats.frames, width, height, qualityLevel, this.#jitterScratch);
+      jitterX = this.#jitterScratch[0] as number;
+      jitterY = this.#jitterScratch[1] as number;
+    }
+
     if (ring) {
       // Sim stamps ticks in epoch ms (core view-snapshot.ts); fall back to when this thread
       // first saw the tick if the stamp is missing.
@@ -276,12 +394,23 @@ export class Renderer {
       interpolateView(this.#snap, this.#input, haveInput, 1, 1 << 30, this.view);
       this.#toCamera.fill(0);
     }
+
     const ui = this.#uniformInputs;
     ui.ring = ring;
     ui.width = width;
     ui.height = height;
+    ui.outputWidth = outputWidth;
+    ui.outputHeight = outputHeight;
+    ui.jitterX = jitterX;
+    ui.jitterY = jitterY;
     ui.frameIndex = this.stats.frames;
+    ui.resetHistory = this.#pendingHistoryReset;
     const data = this.uniforms.write(ui);
+    const shouldResetHistory = this.#pendingHistoryReset || this.uniforms.teleported;
+    this.#pendingHistoryReset = false;
+    if (shouldResetHistory) {
+      this.#notifyResetHistory();
+    }
     device.queue.writeBuffer(uniforms, 0, data.buffer, data.byteOffset, FRAME_UNIFORMS_BYTES);
     const t2 = performance.now();
 
@@ -300,8 +429,29 @@ export class Renderer {
     ctx.quality = this.#quality;
     ctx.width = width;
     ctx.height = height;
+    ctx.passes = this.#passes;
+    ctx.prepassRan = false;
+    ctx.frameSeq = ++this.#frameSeq;
+    ctx.resolvedHistory = false;
+    ctx.dtS = rafDeltaMs / 1000;
+    ctx.outputView = undefined;
+    ctx.outputTexture = undefined;
+    ctx.outputFormat = this.#format;
+    ctx.postToneMapHooks = undefined;
+    ctx.postToneMapHooksRan = false;
+
+    if (this.#hifiActive) {
+      this.hifiTargets.ensure(device, qualityLevel, width, height, outputWidth, outputHeight);
+      this.hifiTargets.frame.sceneColorTexture = targets.color ?? undefined;
+      this.hifiTargets.frame.sceneDepthTexture = targets.depth ?? undefined;
+      ctx.targets = this.hifiTargets.frame;
+    } else {
+      ctx.targets = undefined;
+    }
+
     this.#encoding = true;
     let encoder: GPUCommandEncoder;
+    let postEncoded = false;
     try {
       encoder = device.createCommandEncoder();
       const passEncoder = timer.begin(encoder);
@@ -310,8 +460,34 @@ export class Renderer {
       if (ring) {
         ctx.ring = ring;
         const passes = this.#passes;
+        const postIdx = this.#postPassIndex;
+        let hidUnpopulatedMotion = false;
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as RenderPass;
+          // If no prepass populated `motion` this frame (e.g. standalone ?flags=taa without
+          // ?flags=render-hifi), hide the zero-initialized view so temporal consumers fall back
+          // to depth reprojection instead of treating zeros as stationary motion.
+          // `HifiTargets.ensure()` restores the view on the next frame without allocating.
+          if (
+            !hidUnpopulatedMotion &&
+            this.#hifiActive &&
+            !ctx.prepassRan &&
+            ctx.targets &&
+            p.order > PASS_ORDER.prepass
+          ) {
+            ctx.targets.views.motion = undefined;
+            hidUnpopulatedMotion = true;
+          }
+          let canvasTexture: GPUTexture | undefined;
+          let canvasView: GPUTextureView | undefined;
+          if (i === postIdx) {
+            canvasTexture = out.current();
+            canvasView = canvasTexture.createView();
+            ctx.outputView = canvasView;
+            ctx.outputTexture = canvasTexture;
+            ctx.postToneMapHooks = this.#hooks;
+            ctx.postToneMapHooksRan = false;
+          }
           timer.beginSegment(i);
           try {
             p.encode(ctx);
@@ -322,19 +498,45 @@ export class Renderer {
             this.#dropPass(p, e, 'encode');
             return;
           }
+          if (p.order === PASS_ORDER.resolve && this.#hifiActive) {
+            ctx.resolvedHistory = true;
+          }
+          if (i === postIdx && canvasTexture && canvasView) {
+            if (!ctx.postToneMapHooksRan) {
+              for (let k = 0; k < this.#hooks.length; k++) {
+                (this.#hooks[k] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
+              }
+              ctx.postToneMapHooksRan = true;
+            }
+            ctx.outputView = undefined;
+            ctx.outputTexture = undefined;
+            ctx.postToneMapHooks = undefined;
+            postEncoded = true;
+          }
         }
-        timer.beginSegment(passes.length);
+        if (!postEncoded) {
+          timer.beginSegment(passes.length);
+        }
       } else {
         timer.beginSegment(0);
       }
-      const canvasTexture = out.current();
-      const canvasView = canvasTexture.createView();
-      toneMap.encode(passEncoder, ctx.colorView, canvasView);
-      for (let i = 0; i < this.#hooks.length; i++)
-        (this.#hooks[i] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
+      if (!postEncoded) {
+        const canvasTexture = out.current();
+        const canvasView = canvasTexture.createView();
+        const toneSrc =
+          ctx.resolvedHistory && ctx.targets?.historyWrite
+            ? ctx.targets.historyWrite
+            : ctx.colorView;
+        toneMap.encode(passEncoder, toneSrc, canvasView);
+        for (let i = 0; i < this.#hooks.length; i++)
+          (this.#hooks[i] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
+      }
       timer.endSegment();
       timer.resolve(encoder);
     } finally {
+      ctx.outputView = undefined;
+      ctx.outputTexture = undefined;
+      ctx.postToneMapHooks = undefined;
       this.#encoding = false;
     }
     const t3 = performance.now();
@@ -343,6 +545,9 @@ export class Renderer {
     this.#commands[0] = encoder.finish();
     device.queue.submit(this.#commands);
     timer.afterSubmit();
+    if (ctx.resolvedHistory && this.#hifiActive) {
+      this.hifiTargets.swapHistory();
+    }
     const t4 = performance.now();
 
     h.read.add(t1 - t0);
@@ -351,6 +556,10 @@ export class Renderer {
     h.submit.add(t4 - t3);
     h.frame.add(t4 - t0);
     this.stats.lastCpuMs = t4 - t0;
+    this.stats.internalWidth = width;
+    this.stats.internalHeight = height;
+    this.stats.outputWidth = outputWidth;
+    this.stats.outputHeight = outputHeight;
     this.stats.frames++;
     if (this.#firstFrameMs < 0) this.#firstFrameMs = t4 - this.#startMs;
   }
@@ -361,6 +570,16 @@ export class Renderer {
     this.#teardown();
     this.#gpu?.device.destroy();
     this.#gpu = null;
+  }
+
+  #notifyResetHistory(): void {
+    const passes = this.#passes;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i] as FrameHookPass | undefined;
+      if (p?.resetHistory) {
+        this.#guard(p, () => p.resetHistory?.(), 'resetHistory');
+      }
+    }
   }
 
   async #setup(): Promise<Gpu> {
@@ -401,10 +620,14 @@ export class Renderer {
       'tonemap',
       () => new ToneMap(device, this.#format, this.#uniformBuffer as GPUBuffer),
     );
-    this.#timer = new GpuTimer(device, gpu.timestamps);
+    this.#timer = new GpuTimer(device, gpu.timestamps, (totalMs) => {
+      this.#latestGpuTotalMs = totalMs;
+    });
     this.#timer.setSegments(['tonemap']);
+    this.#latestGpuTotalMs = -1;
     this.#out = out;
     this.#gpu = gpu;
+    this.uniforms.resetHistory();
     this.#opts.onDevice?.(gpu);
     if (this.#ring) await this.#initPasses(gen);
     return gpu;
@@ -438,7 +661,7 @@ export class Renderer {
       for (const p of made) this.#guard(p, () => p.destroy(), 'destroy');
       return;
     }
-    made.sort((a, b) => a.order - b.order);
+    sortPassesInOrder(made);
     // Install first, so a pass that throws in setRing below is removed from the live list.
     this.#passes = made;
     if (this.#ring !== ring) {
@@ -454,10 +677,25 @@ export class Renderer {
   }
 
   #syncSegments(): void {
-    const names = this.#passes.map((p) => p.name);
+    const passes = this.#passes;
+    const names = passes.map((p) => p.name);
     this.stats.passes = names;
-    if (names.length + 1 > MAX_SEGMENTS) obs.event('render.too-many-passes', { n: names.length });
-    this.#timer?.setSegments([...names, 'tonemap']);
+    this.#hifiActive = needsHifiTargets(this.#opts.flags, passes);
+    if (!this.#hifiActive) {
+      this.hifiTargets.destroy();
+    }
+    this.#hasResolvePass = false;
+    this.#postPassIndex = -1;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i] as RenderPass;
+      if (p.order === PASS_ORDER.resolve) this.#hasResolvePass = true;
+      if (p.order === PASS_ORDER.post) this.#postPassIndex = i;
+    }
+    this.#passFrameHooks = this.#hasResolvePass ? findFrameHooks(passes) : null;
+    const segments = this.#postPassIndex >= 0 ? names : [...names, 'tonemap'];
+    if (segments.length > MAX_SEGMENTS) obs.event('render.too-many-passes', { n: names.length });
+    this.#timer?.setSegments(segments);
+    this.#latestGpuTotalMs = -1;
   }
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
@@ -481,14 +719,20 @@ export class Renderer {
     for (const p of this.#passes) this.#guard(p, () => p.destroy(), 'destroy');
     this.#passes = [];
     this.stats.passes = [];
+    this.#passFrameHooks = null;
+    this.#hasResolvePass = false;
+    this.#postPassIndex = -1;
+    this.#latestGpuTotalMs = -1;
     this.#timer?.destroy();
     this.#timer = null;
+    this.hifiTargets.destroy();
     this.#targets.destroy();
     this.#uniformBuffer?.destroy();
     this.#uniformBuffer = null;
     this.#toneMap = null;
     this.#out?.destroy();
     this.#out = null;
+    this.uniforms.resetHistory();
   }
 
   async #onLost(device: GPUDevice, info: GPUDeviceLostInfo): Promise<void> {

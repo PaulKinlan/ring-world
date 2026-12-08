@@ -6,22 +6,21 @@ export {
   type Bindings,
   compileBindings,
   defaultBindings,
+  keyboardLookBindings,
   mouseCode,
   SPEED_STEP,
+  VIRTUAL_CODES,
+  type VirtualAction,
 } from './bindings.ts';
 export {
   type DragLookOptions,
   type InputHandle,
   type InputOptions,
   startInput,
+  type TouchOptions,
+  type TouchStickState,
 } from './capture.ts';
 export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';
-export {
-  createTapLatch,
-  DISCRETE_BUTTON_MASK,
-  TAP_LATCH_MS,
-  type TapLatch,
-} from './tap-latch.ts';
 export {
   createWheelLimiter,
   WHEEL_MAX_BURST_PX,
