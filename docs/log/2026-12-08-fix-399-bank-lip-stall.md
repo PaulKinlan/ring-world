@@ -47,3 +47,4 @@ When approaching a convex river bank lip (`0 m/m` floodplain transitioning onto 
 - `pnpm --filter @arcward/worldgen exec vitest run src/terrain/ground.test.ts`: PASS (`6/6`)
 - `pnpm --filter @arcward/sim exec vitest run src/player/`: PASS (`3/3` files, `30/30` tests)
 - `WATER_CAPTURE_DIR=... pnpm --filter @arcward/sim exec vitest run src/water/capture.test.ts`: PASS (`1/1`)
+- `pnpm check`: PASS (`9/9` turbo tasks in `40.469 s`: `@arcward/worldgen` `38/39` files `112/113` tests (`1` env-gated skip), `@arcward/sim` `14/15` files `89/90` tests (`1` `capture.test.ts` env-gated skip, verified directly above), `@arcward/web` `19/19` (`120/120`) + copy-mode `6/6` (`43/43`))
