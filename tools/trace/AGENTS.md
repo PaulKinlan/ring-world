@@ -3,6 +3,7 @@
 `pnpm trace`: launch Chrome and record a full trace (DevTools and Perfetto) of a world address or bench scene.
 
 - **Layer:** 8. May depend only on packages of a lower layer.
+- **Tasks:** `trace-cli` (see `docs/tasks/`, issue #59). User guide: `TRACE.md`.
 - **Plan:** `docs/plan/2026-12-08-implementation-plan.md`.
 
 ## Contract
