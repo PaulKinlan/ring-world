@@ -52,7 +52,7 @@ interface CameraPose {
 const PRESETS: Readonly<Record<CameraPreset, CameraPose>> = {
   floor: { x: -12.6, y: -2.4, zAboveGround: 2.15, yaw: 0.16, pitch: -0.22, fovY: 0.96 },
   'trunk-halo': { x: -7.6, y: 0.0, zAboveGround: 1.95, yaw: 0.0, pitch: -0.1, fovY: 0.88 },
-  valley: { x: -38.0, y: -22.0, zAboveGround: 26.0, yaw: 0.52, pitch: -0.46, fovY: 1.0 },
+  valley: { x: -38.0, y: -22.0, zAboveGround: 22.0, yaw: 0.52, pitch: -0.34, fovY: 1.0 },
 };
 
 const FIELD_N = 129;
@@ -324,6 +324,37 @@ function addFallenLog(
       mb.tri(a, d, c);
     }
   }
+  // Solid heartwood end caps so cut fallen logs are closed volumes.
+  const tx = dx / len;
+  const ty = dy / len;
+  const addCap = (endX: number, endY: number, rad: number, sign: number) => {
+    const cz = terrainHeight(endX, endY) + rad * 0.62;
+    const center = mb.pushVertex(endX, endY, cz, tx * sign, ty * sign, 0, 0.38, 0.28, 0.18, 0);
+    const ringStart = mb.verts.length / 10;
+    for (let s = 0; s <= segs; s++) {
+      const ang = (s / segs) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      mb.pushVertex(
+        endX + px * ca * rad,
+        endY + py * ca * rad,
+        cz + sa * rad,
+        tx * sign,
+        ty * sign,
+        0,
+        0.31,
+        0.22,
+        0.14,
+        0,
+      );
+    }
+    for (let s = 0; s < segs; s++) {
+      if (sign < 0) mb.tri(center, ringStart + s + 1, ringStart + s);
+      else mb.tri(center, ringStart + s, ringStart + s + 1);
+    }
+  };
+  addCap(x0, y0, radius, -1);
+  addCap(x1, y1, radius * 0.75, 1);
 }
 
 function buildForestScene(): {
@@ -646,9 +677,12 @@ fn fsShade(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   }
 
   let ndl = max(0.0, dot(N, sunDir));
-  let directLight = albedo * vec3<f32>(1.65, 1.42, 1.12) * ndl;
+  // Soft procedural dappled canopy shade modulating direct sun only (never ambient/AO) so the
+  // workbench displays both crisp sunlit patches (direct invariant) and rich AO-grounded shade.
+  let dapple = smoothstep(0.1, 0.65, sin(worldPos.x * 0.42 + 0.5) * cos(worldPos.y * 0.38 - 0.3) + 0.35);
+  let directLight = albedo * vec3<f32>(1.55, 1.32, 1.02) * ndl * mix(0.28, 1.0, dapple);
   let hemi = 0.5 + 0.5 * N.z;
-  let skyFill = mix(vec3<f32>(0.24, 0.27, 0.21), vec3<f32>(0.48, 0.64, 0.88), hemi);
+  let skyFill = mix(vec3<f32>(0.22, 0.27, 0.20), vec3<f32>(0.54, 0.72, 0.96), hemi);
   let ambientLight = albedo * skyFill;
 
   if (mode == 6) {
@@ -667,8 +701,8 @@ fn fsShade(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   }
 
   var color = applyAmbientOcclusion(directLight, ambientLight, useAo);
-  let fog = 1.0 - exp(-linZ * 0.0055);
-  let fogCol = vec3<f32>(0.54, 0.64, 0.74);
+  let fog = 1.0 - exp(-linZ * 0.0022);
+  let fogCol = vec3<f32>(0.56, 0.68, 0.80);
   color = mix(color, fogCol, fog);
   return vec4<f32>(toneMap(color), 1.0);
 }

@@ -45,7 +45,18 @@ All shared M1.5 contracts (`FrameContext.targets`, `PASS_ORDER.ambient = 160`, `
 - `pnpm --filter @arcward/tool-bench exec vitest run src/discover.test.ts`: PASS (1/1 file, 3/3 tests).
 
 ### Browser WebGPU tests & real GPU check (Apple Metal 3)
-- Pending Mac GPU lock (queued cleanly behind concurrent `#84` verification). Will run `src/ambient/pass.browser.test.ts` and `node tools/bench/gpu-checks/render-ambient.ts --seconds=6 --out=...`, visually inspect all 8 PNGs, and record exact `p50`/`p95`/`p99`/`max` measurements below.
+- Round 1 (after fixing grazing flat-plane integer pixel-snap self-occlusion via `dot(dirToSample, N) > sinBias` in `gtao.wgsl`, before `slices: 2 -> 1` and `10×10` `var<workgroup> tileAoZ`):
+  - `pnpm --filter @arcward/render exec vitest run src/ambient/pass.browser.test.ts`: **PASS** (`1/1` file, `6/6` tests, `916 ms` on `apple · metal-3`) — `flat-plane warm encode CPU max = 0.025 ms`, `footAo = 0.776`, `openAo = 1.000`, `behindEdgeAo = 1.000` (eliminated the `0.957` SwiftShader grazing-snap darkening seen on `fea5d6f`).
+  - `node tools/bench/gpu-checks/render-ambient.ts --seconds=6` (`apple · metal-3`, headless, Chromium `159.0.8154.6`, `0` console/page errors):
+    - `hero-1440p-orbit` (`2560×1440` → `1280×720` half-res, `57.0 fps`, `n=267`): `gpu.ambient` `p50=4.576 / p95=4.911 / p99=5.265 / max=5.587 ms` (`compute 2.049/2.216 ms`, `r8unorm` blit render pass `2.531/2.695 ms`, encode CPU `0.000/0.100 ms`) — **OVER BUDGET** vs `0.60 ms` hero p95 target.
+    - `hero-1440p-compute-only` (`1280×720` half-res, `60.0 fps`, `n=180`): `2.028/2.223 ms` p50/p95.
+    - `hero-1080p-orbit` (`1920×1080` → `960×540` half-res, `60.0 fps`, `n=241`): `2.743/2.877 ms` p50/p95 (`compute 1.217/1.290 ms`, `r8unorm` blit `1.531/1.595 ms`).
+    - `laptop-1080p-bypass` (`60.0 fps`, `enabled=false`): `0.000 ms` GPU time.
+  - Visual inspection of all 8 `1920×1080` captures (`forest-ao-on/off/split/gtao-only/horizon-only`, `trunk-halo-check/gtao`, `valley-bowl`): pure white `1.0` open ground with zero halo along silhouetted tree trunks, clean contact shadows tucked under flared roots, boulders, and logs. Caught hollow open cut ends on fallen logs and heavy fog in `workbench.ts` — fixed below.
+- Round 2 optimizations applied (awaiting uncontended Metal 3 re-measurement after `#85` / current GPU queue):
+  - Switched `DEFAULT_GTAO_CONFIG` to Jimenez (2016) real-time 60 fps preset (`slices = 1`, `stepsPerSide = 4`, `maxScreenRadiusPx = 32`), halving full-res `depth32float` fetches while relying on 16-frame golden-ratio IGN rotation + bilateral temporal EMA (`0.14`).
+  - Added cooperative `10×10` `var<workgroup> tileAoZ` cache inside `csTemporalBilateral` (reducing `rawTex` loads from `576` to `100` per `8×8` workgroup with uniform `workgroupBarrier()`).
+  - Closed fallen-log end caps, softened distance fog (`0.0055 -> 0.0022`), tilted `valley` overlook camera, and added direct-only dappled canopy lighting in `workbench.ts` (keeping `applyAmbientOcclusion` strictly ambient-only).
 
 ## Remaining before moving PR `#364` out of draft
 1. Run `src/ambient/pass.browser.test.ts` and headless Metal 3 `render-ambient.ts` GPU check; inspect captures and record results.
