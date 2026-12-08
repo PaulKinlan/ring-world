@@ -82,6 +82,7 @@ and `tools/bench/gpu-checks/render-taa.ts` (plus docs/logs):
   - Real `Renderer` integration (`withPrepass = true` and standalone `withPrepass = false`, 75% internal scale, teleport > 100 m): `resolvePass.stats.resolved = 8`, `bindGroups = 2`, non-black tonemapped ground corners beyond 75% internal extent, `0` WebGPU errors.
 - Full `pnpm check` post-`#152` merge (`9/9` turbo tasks PASS in `42.055 s` across `//`, `@arcward/render`, `@arcward/tool-bench`, `@arcward/web`).
 - Round-2 Copilot review fixes (post-`683b79f` merge): wrapped `fromWork()` output in `sane()` (`resolve.wgsl` + `reproject.ts` + regression test in `reproject.test.ts`) to prevent `rgba16float` overflow past `65504`, excluded buttons/interactive elements from global `keydown` shortcuts in `workbench.ts`, and made `tools/bench/gpu-checks/render-taa.ts` fail on non-empty workbench `errors` / `pageerror`s.
+- Post-`#490` merge check (`origin/main` `6a1d198`): added `120_000` test timeouts to the two multi-walk SwiftShader tests in `src/resolve/pass.browser.test.ts`; full `pnpm check` passed (`9/9` turbo tasks in `41.453 s` — `@arcward/render` `66/66` files / `387` tests including `src/resolve/pass.browser.test.ts` `13/13` in `1324 ms` and `src/frame/hifi.browser.test.ts` `4/4` in `387 ms`; `@arcward/tool-bench` `6/6` files / `27` tests; `@arcward/web` `24/24` + `8/8` files / `167` + `58` tests).
 
 ### Real GPU check (`pnpm bench --headless --gpu-check render-taa`, `apple metal-3`, `2026-12-08T16:00:13.955Z`)
 
