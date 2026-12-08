@@ -119,7 +119,11 @@ const flag: FeatureFlag = {
     let handle: SoundscapeAudioHandle | null = null;
     let timer: ReturnType<typeof setInterval> | undefined;
 
-    let lastTimeS = 0;
+    let lastTimeS = (() => {
+      const cur = app.readCurrentView?.();
+      return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+    })();
+    let hasSimTime = false;
     let repairedMask = 0;
     const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
     let hasPrev = false;
@@ -152,6 +156,7 @@ const flag: FeatureFlag = {
     const offView = app.sim?.on('view', (m) => {
       if (disposed || !Number.isFinite(m.timeS)) return;
       lastTimeS = m.timeS;
+      hasSimTime = true;
     });
 
     const offRepairs = app.sim?.on('artificialRepairs', (m) => {
@@ -197,7 +202,16 @@ const flag: FeatureFlag = {
       prevTimeMs = now;
 
       const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
-      lightMod.lightAtInto(spec, absS(live.pos), live.pos.u, lastTimeS, lightScratch, repairedMask);
+      const curView = hasSimTime ? null : app.readCurrentView?.();
+      const lightTimeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastTimeS;
+      lightMod.lightAtInto(
+        spec,
+        absS(live.pos),
+        live.pos.u,
+        lightTimeS,
+        lightScratch,
+        repairedMask,
+      );
 
       let groundH: number | undefined;
       if (worldgenMod) {

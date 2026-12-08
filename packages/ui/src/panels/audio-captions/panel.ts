@@ -212,7 +212,7 @@ const panel: Panel = {
           continue;
         }
         ref.li.hidden = false;
-        setText(ref.dir, `${slot.chevron} ${slot.tag}`);
+        setText(ref.dir, `${slot.chevron} ${slot.tag} `);
         setText(ref.label, slot.ariaText);
       }
     };
