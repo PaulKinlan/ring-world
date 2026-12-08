@@ -51,6 +51,14 @@ export function intersectRingArch(
   const W = spec.widthM;
   const C = spec.circumferenceM;
   if (!(R > 0) || !(W > 0) || !(C > 0)) return null;
+  if (
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h)
+  ) {
+    return null;
+  }
 
   const len = Math.hypot(dir[0], dir[1], dir[2]);
   if (!Number.isFinite(len) || len === 0) return null;
@@ -93,12 +101,13 @@ export function intersectRingArch(
   const tryRoot = (t: number): ArchHit | null => {
     if (!Number.isFinite(t) || t <= minDistM) return null;
     const uM = pos.u + t * dy;
-    if (Math.abs(uM) > halfW) return null;
+    if (!Number.isFinite(uM) || Math.abs(uM) > halfW) return null;
     const xHit = t * dx;
     const zFromAxis = rc - t * dz;
     const phiRad = Math.atan2(xHit, zFromAxis);
     const rawSNorm = floorMod(sNorm0 + phiRad / TWO_PI, 1);
     const sNorm = rawSNorm >= 1 ? 0 : rawSNorm;
+    if (!Number.isFinite(sNorm)) return null;
     return {
       distanceM: t,
       sNorm,

@@ -163,9 +163,15 @@ export function resolvePlacement(
   opts: SafePlacementOptions = {},
 ): PlacementResult {
   const circumferenceM = opts.circumferenceM;
-  const waterLevelM = opts.waterLevelM ?? DEFAULT_WATER_LEVEL_M;
+  const waterLevelM =
+    opts.waterLevelM !== undefined && Number.isFinite(opts.waterLevelM)
+      ? opts.waterLevelM
+      : DEFAULT_WATER_LEVEL_M;
   const maxSlopeRad = opts.maxSlopeRad ?? MAX_WALKABLE_SLOPE_RAD;
-  const maxSearchRadiusM = opts.maxSearchRadiusM ?? DEFAULT_MAX_SEARCH_RADIUS_M;
+  const maxSearchRadiusM =
+    opts.maxSearchRadiusM !== undefined && Number.isFinite(opts.maxSearchRadiusM)
+      ? Math.max(0, opts.maxSearchRadiusM)
+      : DEFAULT_MAX_SEARCH_RADIUS_M;
   const radiusM = opts.capsuleRadiusM ?? CAPSULE_RADIUS_M;
   const heightM = opts.capsuleHeightM ?? CAPSULE_HEIGHT_M;
   const maxU = opts.widthM !== undefined ? Math.max(0, opts.widthM * 0.5 - radiusM) : Infinity;

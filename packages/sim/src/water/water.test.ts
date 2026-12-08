@@ -21,7 +21,12 @@ import {
   EYE_HEIGHT_M,
   WALK_SPEED_MPS,
 } from '../player/capsule.ts';
-import { getPlayerState, setPlayerGround } from '../player/system.ts';
+import {
+  getPlayerState,
+  placePlayer,
+  system as playerSystem,
+  setPlayerGround,
+} from '../player/system.ts';
 import { surveyView } from '../survey/survey.ts';
 import {
   FLOAT_FEET_DEPTH_M,
@@ -31,6 +36,7 @@ import {
   wadeSpeedFactor,
 } from './controller.ts';
 import { getWaterState, NO_SIM_WATER_FLAG, SIM_WATER_FLAG, setWorldWater } from './state.ts';
+import { system as waterSystem } from './system.ts';
 
 const C = 16 * CIRC_QUANTUM_M;
 const TS0 = 10;
@@ -396,5 +402,53 @@ describe('survey reads water', () => {
     const res = surveyView(ctx, { pos, yaw: 0, pitch: -Math.PI / 4 }, water);
     expect(res.kind).toBe('ground');
     expect(res.water).toBeUndefined();
+  });
+
+  it('resets stale swim hysteresis on teleport/placePlayer and ignores non-finite water samples (#581)', () => {
+    const w = createWorld();
+    const spec = ringSpecFromName('water-reset', presets.small).spec;
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, ground);
+
+    // Tile 0: deep water (3 m); Tile 1: wading-depth water (1.3 m, between SWIM_EXIT_DEPTH_M and SWIM_DEPTH_M);
+    // Tile 2: non-finite surfaceM / depthM.
+    setWorldWater(w, {
+      waterAt(ts0) {
+        if (ts0 === 0) return { kind: 'sea', surfaceM: 3, depthM: 3, flowS: 0, flowU: 0 };
+        if (ts0 === 1) return { kind: 'lake', surfaceM: 1.3, depthM: 1.3, flowS: 0, flowU: 0 };
+        return {
+          kind: 'lake',
+          surfaceM: Number.NaN,
+          depthM: Number.POSITIVE_INFINITY,
+          flowS: Number.NaN,
+          flowU: Number.NaN,
+        };
+      },
+    });
+
+    const systems = [waterSystem, playerSystem];
+    const consumed = { x: 0, y: 0 };
+    for (let i = 0; i < 5; i++) stepWorld(w, systems, input(), consumed);
+    expect(getWaterState(w).mode).toBe('swim');
+
+    // Teleport from deep water into 1.3 m wading water: must wade (not stay stuck in swim).
+    teleport(w, { ts0: 1, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(w, systems, input(), consumed);
+    expect(getWaterState(w).mode).toBe('wade');
+
+    // Non-finite water sample must be treated as dry without poisoning feetDepthM.
+    teleport(w, { ts0: 2, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(w, systems, input(), consumed);
+    expect(getWaterState(w).mode).toBe('dry');
+    expect(getWaterState(w).kind).toBe('none');
+    expect(Number.isFinite(getWaterState(w).feetDepthM)).toBe(true);
+
+    // placePlayer immediately clears stale swim state even before the next tick.
+    teleport(w, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(w, systems, input(), consumed);
+    expect(getWaterState(w).mode).toBe('swim');
+    placePlayer(w, ground, { ts0: 1, s: 10, u: 0, h: 0 }, [0, 0], { waterLevelM: -10 });
+    expect(getWaterState(w).mode).toBe('dry');
   });
 });

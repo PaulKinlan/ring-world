@@ -206,6 +206,8 @@ export function stepCapsule(
   dtS: number,
 ): void {
   if (!Number.isFinite(dtS) || dtS <= 0) return;
+  const wishS = Number.isFinite(moveS) ? moveS : 0;
+  const wishU = Number.isFinite(moveU) ? moveU : 0;
   const g = (Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1) * STANDARD_GRAVITY_MPS2;
   const origin = state.origin;
 
@@ -217,7 +219,7 @@ export function stepCapsule(
   }
 
   // Grounded and standing still: verify support straight down without applying gravity slide.
-  if (state.grounded && !jumped && moveS === 0 && moveU === 0) {
+  if (state.grounded && !jumped && wishS === 0 && wishU === 0) {
     state.velS = 0;
     state.velU = 0;
     state.velH = 0;
@@ -256,18 +258,18 @@ export function stepCapsule(
 
   if (startedGrounded) {
     state.onSteepSlope = false;
-    state.velS = moveS;
-    state.velU = moveU;
+    state.velS = wishS;
+    state.velU = wishU;
     state.velH = 0;
-    const horizSpeed = Math.hypot(moveS, moveU);
+    const horizSpeed = Math.hypot(wishS, wishU);
     const stepLen = horizSpeed * dtS;
     const ns = state.groundNormal[0];
     const nu = state.groundNormal[1];
     const nh = state.groundNormal[2];
     if (nh >= MIN_WALKABLE_NORMAL_H && stepLen > 0) {
       // Project horizontal wish vector onto the walkable ground plane and preserve surface speed.
-      const rawS = moveS * dtS;
-      const rawU = moveU * dtS;
+      const rawS = wishS * dtS;
+      const rawU = wishU * dtS;
       const rawH = -(rawS * ns + rawU * nu) / nh;
       const slopeLen = Math.hypot(rawS, rawU, rawH);
       const scale = slopeLen > 1e-12 ? stepLen / slopeLen : 1;
@@ -275,14 +277,14 @@ export function stepCapsule(
       remU = rawU * scale;
       remH = rawH * scale;
     } else {
-      remS = moveS * dtS;
-      remU = moveU * dtS;
+      remS = wishS * dtS;
+      remU = wishU * dtS;
       remH = 0;
     }
   } else {
     if (!state.onSteepSlope) {
-      state.velS = moveS;
-      state.velU = moveU;
+      state.velS = wishS;
+      state.velU = wishU;
     }
     // Exact constant-acceleration midpoint step: zero parabolic drift at 60 Hz.
     const nextVelH = Math.max(-MAX_FALL_SPEED_MPS, state.velH - g * dtS);

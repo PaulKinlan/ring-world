@@ -365,4 +365,25 @@ describe('player system', () => {
     expect(maxRiseOverStartM).toBeLessThan(0.01);
     expect(minPerSec).toBeGreaterThan(0.95);
   });
+
+  it('ignores non-finite movement inputs without poisoning capsule or view.pos (#581)', () => {
+    const spec = ringSpecFromName('player-nan', presets.small).spec;
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const w = createWorld();
+    setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, ground);
+    const systems = [playerSystem];
+    const consumed = { x: 0, y: 0 };
+
+    stepWorld(w, systems, input({ moveX: Number.NaN, moveY: Number.POSITIVE_INFINITY }), consumed);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+
+    const before = { ...w.view.pos };
+    for (let t = 0; t < 30; t++) {
+      stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    }
+    expect(deltaPosS(before, w.view.pos, spec.circumferenceM)).toBeGreaterThan(0.5);
+  });
 });

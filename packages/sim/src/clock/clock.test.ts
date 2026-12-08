@@ -40,4 +40,13 @@ describe('clock', () => {
     expect(system.order).toBe(0);
     expect(w.clock.timeS).toBe(0.5);
   });
+
+  it('ignores non-finite and non-positive dtS in advanceClock (#581)', () => {
+    const c = { timeS: 12, scale: 1 };
+    advanceClock(c, Number.NaN);
+    advanceClock(c, Number.POSITIVE_INFINITY);
+    advanceClock(c, -1);
+    advanceClock(c, 0);
+    expect(c.timeS).toBe(12);
+  });
 });

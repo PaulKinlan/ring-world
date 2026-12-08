@@ -144,4 +144,21 @@ describe('safePlacement', () => {
     expect(cliffFallback.exact).toBe(false);
     expect(cliffFallback.pos.h).toBeGreaterThan(allCliff.heightAt(0, 10, 0));
   });
+
+  it('handles non-finite maxSearchRadiusM and waterLevelM without hanging or emitting NaN (#581)', () => {
+    const allOcean = createFlatGround(C, -100);
+    const res = resolvePlacement(
+      allOcean,
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      {
+        circumferenceM: C,
+        maxSearchRadiusM: Number.POSITIVE_INFINITY,
+        waterLevelM: Number.NaN,
+      },
+    );
+    expect(res.mode).toBe('fly');
+    expect(Number.isFinite(res.pos.s)).toBe(true);
+    expect(Number.isFinite(res.pos.u)).toBe(true);
+    expect(Number.isFinite(res.pos.h)).toBe(true);
+  });
 });

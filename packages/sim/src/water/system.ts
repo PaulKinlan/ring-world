@@ -25,7 +25,13 @@ export const system: System = {
     const water = activeWater(world);
     const pos = world.view.pos;
     const sample = water?.waterAt(pos.ts0, pos.s, pos.u);
-    if (!sample || !isSurfaceWater(sample.kind) || !(sample.depthM > 0)) {
+    if (
+      !sample ||
+      !isSurfaceWater(sample.kind) ||
+      !Number.isFinite(sample.depthM) ||
+      !(sample.depthM > 0) ||
+      !Number.isFinite(sample.surfaceM)
+    ) {
       dryWaterState(state);
       return;
     }
