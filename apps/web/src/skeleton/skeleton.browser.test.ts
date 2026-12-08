@@ -332,6 +332,7 @@ describe('defaults', () => {
       }
     }
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-sky');
+    expect(SKELETON_DEFAULT_FLAGS).toContain('render-atmosphere');
   });
 });
 

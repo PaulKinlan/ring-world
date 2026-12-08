@@ -13,10 +13,15 @@ import { allFlags, type FeatureFlag, flagsOn } from './flags.ts';
 /**
  * Flags every worker gets by default; `?flags=no-<flag>` turns one off, and none of them
  * is written into the link. m1-integration (issue #40) switches the M1 features on here,
- * one per pull request: `render-sky` (the sky, star and arch with the real overview).
+ * one per pull request: `render-sky` (the sky, star and arch with the real overview),
+ * `render-atmosphere` (aerial perspective over everything drawn).
  * The debug grid stays on until the terrain is on by default.
  */
-export const SKELETON_DEFAULT_FLAGS: readonly string[] = ['debug-grid', 'render-sky'];
+export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
+  'debug-grid',
+  'render-sky',
+  'render-atmosphere',
+];
 
 /** Shown once the first frame is drawn, until the player presses something. */
 export const SKELETON_HINT =
