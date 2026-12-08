@@ -135,6 +135,8 @@ export type MainToSim =
   | M<'clearWaypoint', { id: number }>
   /** Repair one faulted Scheme C artificial-light segment (`0..23`) (#264). */
   | M<'repairArtificialSegment', { segmentIndex: number }>
+  /** Request a compact deterministic 30-second input-ring crash replay snapshot (#181). */
+  | M<'exportCrashReplay', { id: number }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -201,7 +203,9 @@ export type SimToMain =
   /** Current ring atlas, sent after `loadAtlas` and on each change at most once a second (20). */
   | M<'atlas', { snapshot: AtlasSnapshot }>
   /** Updated 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
-  | M<'artificialRepairs', { repairedMask: number }>;
+  | M<'artificialRepairs', { repairedMask: number }>
+  /** Compact base64url deterministic crash replay snapshot from sim's input ring (#181). */
+  | M<'crashReplay', { id: number; encoded: string; byteLength: number; error?: string }>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -314,12 +318,14 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setWaypoint: true,
   clearWaypoint: true,
   repairArtificialSegment: true,
+  exportCrashReplay: true,
   view: true,
   survey: true,
   pathDone: true,
   discovery: true,
   atlas: true,
   artificialRepairs: true,
+  crashReplay: true,
   obs: true,
 };
 
