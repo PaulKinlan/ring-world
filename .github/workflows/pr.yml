@@ -32,8 +32,13 @@ jobs:
         run: pnpm exec playwright install chromium
       - name: Provision software WebGPU (Mesa Vulkan + SwiftShader Chromium wrapper)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+            apt-get update -qq -o Acquire::http::Timeout=15 -o Acquire::Retries=3
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+            apt-get install -y -qq --no-install-recommends \
+            -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+            mesa-vulkan-drivers
           CHROME=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -path '*/chrome-linux64/chrome' -type f | head -n 1)
           if [ -z "$CHROME" ]; then
             echo "Playwright full Chromium binary not found" >&2
