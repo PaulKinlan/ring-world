@@ -4,7 +4,7 @@
   its default of ten tasks at once on a 4-core GitHub runner, so every package's
   headless Chromium ran together. Timing tests then failed for no real reason
   (#216, #222, and main red #225).
-- Change: `.github/workflows/pr.yml` and `main.yml` pass `--concurrency=3` (pnpm hands
+- Change: `.github/workflows/pr.yml`, `main.yml` and `nightly.yml` pass `--concurrency=3` (pnpm hands
   the flag on to turbo, the last command of the script). Local runs are unchanged.
 - Not changed: packages that have no Vitest config still get Vitest's 5 s default time
   limit; their slow tests set their own limit (as PR 231 does for `address`).
