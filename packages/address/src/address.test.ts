@@ -205,5 +205,7 @@ describe('round trip', () => {
       expect(back, link).toEqual(a);
       expect(formatAddress(back as WorldAddress)).toBe(link);
     }
-  });
+    // 20k deep comparisons take about 1 s alone but passed 5 s when every package's tests
+    // ran at once on CI, which made the main workflow fail.
+  }, 60_000);
 });

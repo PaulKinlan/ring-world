@@ -1,12 +1,11 @@
 // Imports must go through another package's entry and be declared as a dependency,
 // and relative imports must not leave the package.
 import { readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { listTs, type Pkg } from './workspace.ts';
 
 const IMPORT_RE =
   /^\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|^\s*import\s*['"]([^'"]+)['"]/gm;
-/(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|import\s+['"]([^'"]+)['"]/g;
 
 export function checkImports(root: string, pkgs: Pkg[]): string[] {
   const errors: string[] = [];
@@ -28,7 +27,7 @@ export function checkImports(root: string, pkgs: Pkg[]): string[] {
           }
         } else if (spec.startsWith('.')) {
           const target = resolve(join(file, '..'), spec);
-          if (!target.startsWith(pkgRoot)) {
+          if (target !== pkgRoot && !target.startsWith(pkgRoot + sep)) {
             errors.push(
               `${rel}: relative import '${spec}' leaves the package; use the other package's entry`,
             );

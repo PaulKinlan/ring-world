@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkDeterminism } from './determinism.ts';
+import { checkDeterminism, stripNonCode } from './determinism.ts';
 import { checkImports } from './imports.ts';
 import { checkLayers } from './layers.ts';
 import { formatBoard, readTasks } from './tasks.ts';
@@ -24,6 +24,7 @@ describe('layers', () => {
       ),
     ).toBe(true);
     expect(errors.some((e) => e.includes('@arcward/noise: missing "arcward"'))).toBe(true);
+    expect(errors.some((e) => e.includes('@arcward/wide: "exports" must map'))).toBe(true);
   });
 });
 
@@ -35,6 +36,10 @@ describe('imports', () => {
     const errors = checkImports(fx('bad-imports'), readWorkspace(fx('bad-imports')));
     expect(errors.some((e) => e.includes("deep import '@arcward/core/src/thing.ts'"))).toBe(true);
     expect(errors.some((e) => e.includes('leaves the package'))).toBe(true);
+    // A sibling folder whose name starts with this package's name is still outside it.
+    expect(
+      errors.some((e) => e.includes("'../../noise-extra/src/index.ts' leaves the package")),
+    ).toBe(true);
     expect(
       errors.some((e) => e.includes('imports @arcward/core but @arcward/noise does not list it')),
     ).toBe(true);
@@ -47,13 +52,26 @@ describe('determinism', () => {
   });
   it('rejects Math.sin, **, Math.random and Date.now, but not comments or tests', () => {
     const errors = checkDeterminism(fx('bad-determinism'), ['packages/noise']);
-    expect(errors).toHaveLength(4);
     expect(errors.map((e) => e.split("'")[1])).toEqual([
       'Math.sin',
-      '2 ** 3',
+      '**',
       'Math.random',
       'Date.now',
+      'Math.cos',
+      '**',
+      'Math.log',
     ]);
+    // Operations split over two lines are reported on the line they start on.
+    expect(errors[4]).toContain('index.ts:8:');
+    expect(errors[5]).toContain('index.ts:10:');
+  });
+  it('blanks comments and strings but keeps code inside template expressions', () => {
+    const src = "a /* x ** y */ + 'p ** q' + `r ** $".concat('{s ** t} **` // u ** v\nb');
+    const code = stripNonCode(src);
+    expect(code).toHaveLength(src.length);
+    expect(code.match(/\*\*/g)).toHaveLength(1);
+    expect(code).toContain('s ** t');
+    expect(code.endsWith('\nb')).toBe(true);
   });
 });
 
@@ -76,6 +94,8 @@ describe('task files', () => {
     expect(has('no status field')).toBe(true);
     expect(has("missing section '## Goal'")).toBe(true);
     expect(has('dependency cycle')).toBe(true);
+    expect(has('e.md: front matter must be a list of key: value fields')).toBe(true);
+    expect(has('f.md: depends_on must be a list of task ids')).toBe(true);
   });
   it('accepts the real task files in this repository', () => {
     expect(readTasks(repo).errors).toEqual([]);

@@ -39,9 +39,92 @@ const BANNED = [
   'random',
 ];
 const BANNED_RE = new RegExp(
-  `\\bMath\\.(${BANNED.join('|')})\\b|[\\w)\\]]\\s*\\*\\*\\s*[\\w(.]|\\bDate\\.now\\b|\\bnew Date\\b`,
+  `\\bMath\\s*\\.\\s*(${BANNED.join('|')})\\b|\\*\\*|\\bDate\\s*\\.\\s*now\\b|\\bnew\\s+Date\\b`,
   'g',
 );
+
+/**
+ * Replaces comments and the contents of string and template literals with spaces, keeping
+ * every newline, so the scan sees only code and line numbers still match. Code inside
+ * `${...}` of a template is kept.
+ */
+export function stripNonCode(src: string): string {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  const blank = (c: string): string => (c === '\n' ? '\n' : ' ');
+  // Stack of template nesting: each entry is the brace depth inside a `${...}`.
+  const templates: number[] = [];
+  let inTemplate = false;
+  while (i < n) {
+    const c = src[i] as string;
+    const d = src[i + 1];
+    if (inTemplate) {
+      if (c === '\\') {
+        out += blank(c) + blank(d ?? ' ');
+        i += 2;
+      } else if (c === '`') {
+        inTemplate = false;
+        out += ' ';
+        i++;
+      } else if (c === '$' && d === '{') {
+        inTemplate = false;
+        templates.push(0);
+        out += '  ';
+        i += 2;
+      } else {
+        out += blank(c);
+        i++;
+      }
+      continue;
+    }
+    if (c === '/' && d === '/') {
+      while (i < n && src[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+    } else if (c === '/' && d === '*') {
+      const end = src.indexOf('*/', i + 2);
+      const stop = end === -1 ? n : end + 2;
+      for (; i < stop; i++) out += blank(src[i] as string);
+    } else if (c === "'" || c === '"') {
+      out += ' ';
+      i++;
+      while (i < n && src[i] !== c && src[i] !== '\n') {
+        if (src[i] === '\\') {
+          out += ' ';
+          i++;
+        }
+        out += blank(src[i] ?? ' ');
+        i++;
+      }
+      out += ' ';
+      i++;
+    } else if (c === '`') {
+      inTemplate = true;
+      out += ' ';
+      i++;
+    } else {
+      if (templates.length > 0) {
+        const top = templates.length - 1;
+        if (c === '{') templates[top] = (templates[top] as number) + 1;
+        else if (c === '}') {
+          if (templates[top] === 0) {
+            templates.pop();
+            inTemplate = true;
+            out += ' ';
+            i++;
+            continue;
+          }
+          templates[top] = (templates[top] as number) - 1;
+        }
+      }
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
 
 /** Test files may use Math.* freely (to compare against), so only non-test sources are checked. */
 export function checkDeterminism(root: string, dirs = DETERMINISTIC_PACKAGES): string[] {
@@ -49,17 +132,14 @@ export function checkDeterminism(root: string, dirs = DETERMINISTIC_PACKAGES): s
   for (const dir of dirs) {
     for (const file of listTs(resolve(root, dir, 'src'))) {
       if (file.endsWith('.test.ts') || file.endsWith('.bench.ts')) continue;
-      const lines = readFileSync(file, 'utf8').split('\n');
-      lines.forEach((line, i) => {
-        const trimmed = line.trimStart();
-        if (trimmed.startsWith('*') || trimmed.startsWith('/*')) return; // block comments
-        const code = line.replace(/\/\/.*$/, '');
-        for (const m of code.matchAll(BANNED_RE)) {
-          errors.push(
-            `${relative(root, file)}:${i + 1}: '${m[0]}' is not deterministic across engines; use @arcward/detmath`,
-          );
-        }
-      });
+      const code = stripNonCode(readFileSync(file, 'utf8'));
+      for (const m of code.matchAll(BANNED_RE)) {
+        const line = code.slice(0, m.index).split('\n').length;
+        const what = m[0].replace(/\s+/g, '');
+        errors.push(
+          `${relative(root, file)}:${line}: '${what}' is not deterministic across engines; use @arcward/detmath`,
+        );
+      }
     }
   }
   return errors;

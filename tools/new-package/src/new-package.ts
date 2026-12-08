@@ -1,6 +1,8 @@
 // Creates a package stub that passes every repository check (plan section 2).
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+
+const GROUPS: readonly string[] = ['packages', 'apps', 'tools'];
 
 export interface NewPackageOptions {
   root: string;
@@ -14,9 +16,20 @@ export function newPackage(o: NewPackageOptions): string {
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(o.name)) throw new Error('name must be kebab-case');
   if (!Number.isInteger(o.layer) || o.layer < 0) throw new Error('layer must be a whole number');
   const group = o.group ?? 'packages';
+  if (!GROUPS.includes(group)) throw new Error(`group must be one of ${GROUPS.join(', ')}`);
   const dir = join(o.root, group, o.name);
   if (existsSync(dir)) throw new Error(`${relative(o.root, dir)} already exists`);
   const pkgName = `@arcward/${group === 'tools' ? `tool-${o.name}` : o.name}`;
+  for (const g of GROUPS) {
+    const groupDir = join(o.root, g);
+    if (!existsSync(groupDir)) continue;
+    for (const entry of readdirSync(groupDir)) {
+      const manifest = join(groupDir, entry, 'package.json');
+      if (!existsSync(manifest)) continue;
+      const other = (JSON.parse(readFileSync(manifest, 'utf8')) as { name?: string }).name;
+      if (other === pkgName) throw new Error(`${pkgName} already exists in ${g}/${entry}`);
+    }
+  }
   const purpose = o.purpose ?? 'TODO: one sentence on what this package is for.';
   mkdirSync(join(dir, 'src'), { recursive: true });
   const pkg = {

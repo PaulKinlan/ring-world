@@ -42,7 +42,9 @@ issue each (the claim and the status). The plan behind them is
    budgets the task states, and record the numbers.
 7. **Log.** Add `docs/log/YYYY-MM-DD-<task-id>.md` (rule 3 below).
 8. **Open the pull request.** Title says what it does. Body starts with `Closes #<issue>`
-   and lists what was checked. Keep it small; unfinished but safe work can merge behind a
+   and lists what was checked. If a task takes several pull requests, only the last one
+   says `Closes`; the earlier ones say `Refs #<issue>`, so the issue stays open (and
+   tasks that depend on it stay blocked) until the task meets its definition of done. Keep it small; unfinished but safe work can merge behind a
    flag (`?flags=name`) with a follow-up issue.
 9. **See it through.** Fix failing checks and answer review comments on your own pull
    request. Do not merge it: Paul merges, or the coordinating agent does when Paul has
@@ -99,3 +101,8 @@ record it as `proposed` and say so in your pull request.
    change shared contracts and dependencies only in their own small pull request.
 9. **Performance is a requirement.** Follow `docs/design/08-performance-and-observability.md`:
    respect the frame budgets, and send all telemetry through `obs`.
+   **Timing in tests:** a test that measures wall-clock time may fail only at ten times
+   its budget, with the real budget in a comment and the measured number printed.
+   Tests run many at once on shared CI machines, so a tight limit there fails at random
+   and blocks everyone. The real budgets are held by the benchmark run (`pnpm bench`),
+   which compares against `main`.

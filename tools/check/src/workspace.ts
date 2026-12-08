@@ -8,6 +8,8 @@ export interface Pkg {
   layer: number | undefined;
   deps: string[]; // workspace package names this one declares
   exportsEntry: string | undefined;
+  /** Every key of the export map ('.' for a plain string). */
+  exportKeys: string[];
 }
 
 export const GROUPS = ['apps', 'packages', 'tools'] as const;
@@ -38,6 +40,7 @@ export function readWorkspace(root: string): Pkg[] {
           .filter((d) => d.startsWith('@arcward/'))
           .sort(),
         exportsEntry: typeof exp === 'string' ? exp : exp?.['.'],
+        exportKeys: typeof exp === 'string' ? ['.'] : Object.keys(exp ?? {}),
       });
     }
   }

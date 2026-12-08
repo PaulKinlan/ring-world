@@ -11,7 +11,7 @@ export function checkLayers(pkgs: Pkg[]): string[] {
       errors.push(`${p.name}: missing "arcward": { "layer": N } in package.json`);
       continue;
     }
-    if (p.exportsEntry !== './src/index.ts') {
+    if (p.exportsEntry !== './src/index.ts' || p.exportKeys.length !== 1) {
       errors.push(`${p.name}: "exports" must map "." to "./src/index.ts" and nothing else`);
     }
     for (const d of p.deps) {
