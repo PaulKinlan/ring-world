@@ -690,81 +690,94 @@ export class SsrEngine {
 
   constructor(device: GPUDevice) {
     this.#device = device;
-    this.#linSampler = device.createSampler({
-      label: 'reflections.linear',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-    this.#dummyWaterDepth = device.createTexture({
-      label: 'reflections.dummyWaterDepth',
-      size: { width: 1, height: 1 },
-      format: RENDER_TARGETS.waterDepth.format,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    device.queue.writeTexture(
-      { texture: this.#dummyWaterDepth },
-      new Float32Array([0]),
-      { bytesPerRow: 4 },
-      { width: 1, height: 1 },
-    );
-    this.#dummyWaterDepthView = this.#dummyWaterDepth.createView();
-    this.#dummyRgba = device.createTexture({
-      label: 'reflections.dummyRgba',
-      size: { width: 1, height: 1 },
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.#dummyRgbaView = this.#dummyRgba.createView();
-    this.#dummyMotion = device.createTexture({
-      label: 'reflections.dummyMotion',
-      size: { width: 1, height: 1 },
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.#dummyMotionView = this.#dummyMotion.createView();
-
-    this.#ssrParamsBuf = device.createBuffer({
-      label: 'reflections.ssr.params',
-      size: SSR_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#resolveParamsBuf = device.createBuffer({
-      label: 'reflections.resolve.params',
-      size: RESOLVE_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
-    const copySrcUsage = GPUBufferUsage.COPY_SRC ?? 0x04;
-    const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
-    const indirectUsage = GPUBufferUsage.INDIRECT ?? 0x100;
-    const mapReadUsage = GPUBufferUsage.MAP_READ ?? 0x01;
-    this.#wetFlagBuf = device.createBuffer({
-      label: 'reflections.wetFlag',
-      size: 4,
-      usage: storageUsage | copySrcUsage | copyDstUsage,
-    });
-    this.#wetFlagStaging = device.createBuffer({
-      label: 'reflections.wetFlag.staging',
-      size: 4,
-      usage: mapReadUsage | copyDstUsage,
-    });
-
+    let dummyWaterDepth: GPUTexture | null = null;
+    let dummyRgba: GPUTexture | null = null;
+    let dummyMotion: GPUTexture | null = null;
+    let ssrParamsBuf: GPUBuffer | null = null;
+    let resolveParamsBuf: GPUBuffer | null = null;
+    let wetFlagBuf: GPUBuffer | null = null;
+    let wetFlagStaging: GPUBuffer | null = null;
     let indirectBuf: GPUBuffer | null = null;
     let indirectInitBuf: GPUBuffer | null = null;
     try {
+      this.#linSampler = device.createSampler({
+        label: 'reflections.linear',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      dummyWaterDepth = device.createTexture({
+        label: 'reflections.dummyWaterDepth',
+        size: { width: 1, height: 1 },
+        format: RENDER_TARGETS.waterDepth.format,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.#dummyWaterDepth = dummyWaterDepth;
+      device.queue.writeTexture(
+        { texture: dummyWaterDepth },
+        new Float32Array([0]),
+        { bytesPerRow: 4 },
+        { width: 1, height: 1 },
+      );
+      this.#dummyWaterDepthView = dummyWaterDepth.createView();
+      dummyRgba = device.createTexture({
+        label: 'reflections.dummyRgba',
+        size: { width: 1, height: 1 },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.#dummyRgba = dummyRgba;
+      this.#dummyRgbaView = dummyRgba.createView();
+      dummyMotion = device.createTexture({
+        label: 'reflections.dummyMotion',
+        size: { width: 1, height: 1 },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.#dummyMotion = dummyMotion;
+      this.#dummyMotionView = dummyMotion.createView();
+
+      ssrParamsBuf = device.createBuffer({
+        label: 'reflections.ssr.params',
+        size: SSR_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#ssrParamsBuf = ssrParamsBuf;
+      resolveParamsBuf = device.createBuffer({
+        label: 'reflections.resolve.params',
+        size: RESOLVE_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#resolveParamsBuf = resolveParamsBuf;
+      const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
+      const copySrcUsage = GPUBufferUsage.COPY_SRC ?? 0x04;
+      const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
+      const indirectUsage = GPUBufferUsage.INDIRECT ?? 0x100;
+      const mapReadUsage = GPUBufferUsage.MAP_READ ?? 0x01;
+      wetFlagBuf = device.createBuffer({
+        label: 'reflections.wetFlag',
+        size: 4,
+        usage: storageUsage | copySrcUsage | copyDstUsage,
+      });
+      this.#wetFlagBuf = wetFlagBuf;
+      wetFlagStaging = device.createBuffer({
+        label: 'reflections.wetFlag.staging',
+        size: 4,
+        usage: mapReadUsage | copyDstUsage,
+      });
+      this.#wetFlagStaging = wetFlagStaging;
       indirectBuf = device.createBuffer({
         label: 'reflections.indirect',
         size: INDIRECT_BYTES,
         usage: storageUsage | indirectUsage | copyDstUsage,
       });
+      this.#indirectBuf = indirectBuf;
       indirectInitBuf = device.createBuffer({
         label: 'reflections.indirect.init',
         size: INDIRECT_BYTES,
         usage: copySrcUsage | copyDstUsage,
       });
-      this.#indirectBuf = indirectBuf;
       this.#indirectInitBuf = indirectInitBuf;
 
       const hizMod = device.createShaderModule({ label: 'reflections.hiz', code: HIZ_WGSL });
@@ -940,15 +953,15 @@ export class SsrEngine {
         colorAttachments: [this.#compAttachment],
       };
     } catch (err) {
-      indirectBuf?.destroy();
       indirectInitBuf?.destroy();
-      this.#dummyWaterDepth.destroy();
-      this.#dummyRgba.destroy();
-      this.#dummyMotion.destroy();
-      this.#ssrParamsBuf.destroy();
-      this.#resolveParamsBuf.destroy();
-      this.#wetFlagBuf.destroy();
-      this.#wetFlagStaging.destroy();
+      indirectBuf?.destroy();
+      wetFlagStaging?.destroy();
+      wetFlagBuf?.destroy();
+      resolveParamsBuf?.destroy();
+      ssrParamsBuf?.destroy();
+      dummyMotion?.destroy();
+      dummyRgba?.destroy();
+      dummyWaterDepth?.destroy();
       throw err;
     }
   }

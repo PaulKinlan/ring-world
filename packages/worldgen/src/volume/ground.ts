@@ -27,6 +27,9 @@ const SURFACE_SCAN_STEP_M = 0.5;
 const SURFACE_BISECT_ITERS = 16;
 const PUSH_ITERS = 6;
 const MIN_SUBSTEP_M = 0.08;
+const MAX_SWEEP_STEPS = 512;
+const MAX_CAPSULE_PROBES = 16;
+const MAX_OPEN_AIR_GRAD = 16;
 const CONTACT_EPS_M = 1e-4;
 
 const sScratch: VolumeSample = { densityM: 0, material: 0 };
@@ -219,6 +222,9 @@ function spherePenetrationInto(
   outNormal: [number, number, number],
 ): number {
   const d = sampleVolumeInto(ctx, store, ts0, s, u, h, sScratch).densityM;
+  if (d < -(radiusM * MAX_OPEN_AIR_GRAD + CONTACT_EPS_M)) {
+    return 0;
+  }
   const gradLen = gradAndNormalInto(ctx, store, ts0, s, u, h, outNormal);
   const scale = Math.max(1, gradLen);
   if (d >= 0) {
@@ -361,12 +367,33 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
         return fallback.sweepCapsule(from, to, radiusM, heightM);
       }
 
-      const travel = Math.sqrt(dsMove * dsMove + duMove * duMove + dhMove * dhMove);
+      if (!Number.isFinite(dsMove) || !Number.isFinite(duMove) || !Number.isFinite(dhMove)) {
+        return { pos: nFrom };
+      }
+      const maxDelta = Math.max(Math.abs(dsMove), Math.abs(duMove), Math.abs(dhMove));
+      let travel = 0;
+      if (maxDelta > 0) {
+        const sNorm = dsMove / maxDelta;
+        const uNorm = duMove / maxDelta;
+        const hNorm = dhMove / maxDelta;
+        travel = maxDelta * Math.sqrt(sNorm * sNorm + uNorm * uNorm + hNorm * hNorm);
+      }
+      if (!Number.isFinite(travel)) {
+        return { pos: nFrom };
+      }
       const maxStep = Math.max(MIN_SUBSTEP_M, r * 0.4);
-      const steps = Math.max(1, Math.ceil(travel / maxStep));
+      const rawSteps = Math.ceil(travel / maxStep);
+      const steps =
+        !Number.isFinite(rawSteps) || rawSteps > MAX_SWEEP_STEPS
+          ? MAX_SWEEP_STEPS
+          : Math.max(1, rawSteps);
       const invSteps = 1 / steps;
       const axisSpan = totalH - 2 * r;
-      const probeCount = axisSpan <= 1e-4 ? 1 : Math.max(2, Math.ceil(axisSpan / r) + 1);
+      const rawProbes = axisSpan <= 1e-4 ? 1 : Math.ceil(axisSpan / r) + 1;
+      const probeCount =
+        !Number.isFinite(rawProbes) || rawProbes > MAX_CAPSULE_PROBES
+          ? MAX_CAPSULE_PROBES
+          : Math.max(axisSpan <= 1e-4 ? 1 : 2, rawProbes);
 
       let curTs0 = nFrom.ts0;
       let curS = nFrom.s;

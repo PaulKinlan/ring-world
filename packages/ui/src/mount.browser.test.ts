@@ -692,4 +692,29 @@ describe('mountUi', () => {
       root.remove();
     }
   });
+
+  it('does not steal focus on M/R/T/K panel hotkeys while a non-sheet modal dialog is open (#836)', () => {
+    const { panel } = mountFake();
+    const dialog = document.createElement('dialog');
+    const dialogBtn = document.createElement('button');
+    dialogBtn.type = 'button';
+    dialogBtn.textContent = 'Close modal';
+    dialog.append(dialogBtn);
+    document.body.append(dialog);
+    dialog.showModal();
+    try {
+      dialogBtn.focus();
+      expect(document.activeElement).toBe(dialogBtn);
+      for (const code of ['KeyM', 'KeyR', 'KeyT', 'KeyK']) {
+        const ev = new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true });
+        dialogBtn.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(false);
+        expect(document.activeElement).toBe(dialogBtn);
+      }
+      expect(panel('time').contains(document.activeElement)).toBe(false);
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+  });
 });

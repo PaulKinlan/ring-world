@@ -209,51 +209,58 @@ export class SkyPass implements RenderPass {
     this.#hasRealOverview = false;
     this.#pipelines = [null, null, null];
     this.#device = device;
-    this.#layout = device.createBindGroupLayout({
-      label: 'sky',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-      ],
-    });
-    this.#shaderModule = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
-    this.#pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-    this.#paramsBuffer = device.createBuffer({
-      label: 'sky uniforms',
-      size: SKY_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#sampler = device.createSampler({
-      label: 'sky overview sampler',
-      addressModeU: 'repeat',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'linear',
-    });
-    // Upload the procedural stand-in overview immediately so texture transfer overlaps
-    // active-scheme async pipeline compilation (#182).
-    this.#uploadOverviewData(generateStandInOverview(ring));
+    try {
+      this.#layout = device.createBindGroupLayout({
+        label: 'sky',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        ],
+      });
+      this.#shaderModule = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
+      this.#pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
+      this.#paramsBuffer = device.createBuffer({
+        label: 'sky uniforms',
+        size: SKY_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#sampler = device.createSampler({
+        label: 'sky overview sampler',
+        addressModeU: 'repeat',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+      });
+      // Upload the procedural stand-in overview immediately so texture transfer overlaps
+      // active-scheme async pipeline compilation (#182).
+      this.#uploadOverviewData(generateStandInOverview(ring));
 
-    // Runs after the opaque passes (SKY_PASS_ORDER > PASS_ORDER.groundcover) with equal depth at z = 0.0 and
-    // writes no depth, so hardware early-Z skips 100% of foreground-terrain pixels.
-    // Compile ONLY the active ring's lighting scheme on the boot critical path, then pre-warm
-    // the remaining two schemes asynchronously in the background (#182).
-    const primaryKind = skyLightKindForRing(ring);
-    const primaryPipeline = await device.createRenderPipelineAsync(this.#pipelineDesc(primaryKind));
-    if (gen !== this.#compileGen || this.#device !== device) return;
-    this.#pipelines[primaryKind] = primaryPipeline;
-    this.#pipelineReadyMs = performance.now();
+      // Runs after the opaque passes (SKY_PASS_ORDER > PASS_ORDER.groundcover) with equal depth at z = 0.0 and
+      // writes no depth, so hardware early-Z skips 100% of foreground-terrain pixels.
+      // Compile ONLY the active ring's lighting scheme on the boot critical path, then pre-warm
+      // the remaining two schemes asynchronously in the background (#182).
+      const primaryKind = skyLightKindForRing(ring);
+      const primaryPipeline = await device.createRenderPipelineAsync(
+        this.#pipelineDesc(primaryKind),
+      );
+      if (gen !== this.#compileGen || this.#device !== device) return;
+      this.#pipelines[primaryKind] = primaryPipeline;
+      this.#pipelineReadyMs = performance.now();
 
-    for (const kind of ALL_SKY_LIGHT_KINDS) {
-      if (kind !== primaryKind) void this.#prewarmSecondary(device, kind, gen);
+      for (const kind of ALL_SKY_LIGHT_KINDS) {
+        if (kind !== primaryKind) void this.#prewarmSecondary(device, kind, gen);
+      }
+    } catch (err) {
+      if (gen === this.#compileGen) this.destroy();
+      throw err;
     }
   }
 
@@ -288,24 +295,37 @@ export class SkyPass implements RenderPass {
       this.#overviewHeight !== band.height;
 
     if (resized) {
-      this.#albedoTex?.destroy();
-      this.#heightsTex?.destroy();
       const mips = overviewMipCount(band.width, band.height);
-      this.#albedoTex = device.createTexture({
+      const nextAlbedoTex = device.createTexture({
         label: 'sky overview albedo',
         size: { width: band.width, height: band.height },
         mipLevelCount: mips,
         format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
-      this.#heightsTex = device.createTexture({
-        label: 'sky overview heights',
-        size: { width: band.width, height: band.height },
-        format: 'r16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      });
-      this.#albedoView = this.#albedoTex.createView();
-      this.#heightsView = this.#heightsTex.createView();
+      let nextHeightsTex: GPUTexture | undefined;
+      let nextAlbedoView: GPUTextureView;
+      let nextHeightsView: GPUTextureView;
+      try {
+        nextHeightsTex = device.createTexture({
+          label: 'sky overview heights',
+          size: { width: band.width, height: band.height },
+          format: 'r16float',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        nextAlbedoView = nextAlbedoTex.createView();
+        nextHeightsView = nextHeightsTex.createView();
+      } catch (err) {
+        nextHeightsTex?.destroy();
+        nextAlbedoTex.destroy();
+        throw err;
+      }
+      const prevAlbedo = this.#albedoTex;
+      const prevHeights = this.#heightsTex;
+      this.#albedoTex = nextAlbedoTex;
+      this.#heightsTex = nextHeightsTex;
+      this.#albedoView = nextAlbedoView;
+      this.#heightsView = nextHeightsView;
       this.#overviewWidth = band.width;
       this.#overviewHeight = band.height;
       this.#overviewMaxMip = mips - 1;
@@ -313,6 +333,8 @@ export class SkyPass implements RenderPass {
       // Force bind group rebuild next encode.
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      prevAlbedo?.destroy();
+      prevHeights?.destroy();
     }
 
     const albedoTex = this.#albedoTex;

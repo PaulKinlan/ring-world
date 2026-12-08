@@ -136,4 +136,31 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     expect(() => encodeVolumeChunk(0, 0, -0x8000_0001, sdf, null)).toThrow(RangeError);
     expect(() => encodeVolumeChunk(0, 0, 1.25, sdf, null)).toThrow(RangeError);
   });
+
+  it('bounds sweepCapsule steps and probeCount when extreme displacements intersect edited chunks (#861)', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: h0 + 20 },
+      radiusM: 2,
+      material: ctx.materialIds.rock,
+    });
+    const g = groundWithVolume(ctx, store);
+    const start: RingPos = { ts0: 0, s: 8, u: 0, h: h0 + 25 };
+
+    // Overflowing dh^2 (1e308) touching an edited chunk must not produce steps = Infinity.
+    const t0 = performance.now();
+    const overflowRes = g.sweepCapsule(start, { ts0: 0, s: 8, u: 0, h: 1e308 }, 0.35, 1.8);
+    expect(Number.isFinite(overflowRes.pos.h)).toBe(true);
+
+    // Multi-kilometre sweep + huge capsule height intersecting an edited chunk stays bounded.
+    const hugeSweep = g.sweepCapsule(start, { ts0: 0, s: 8, u: 0, h: h0 + 1e7 }, 0.35, 1e9);
+    const elapsedMs = performance.now() - t0;
+    expect(Number.isFinite(hugeSweep.pos.h)).toBe(true);
+    // Real budget: < 100 ms; 10x CI margin per AGENTS.md rule 9.
+    console.log(`sweepCapsule extreme displacement + probe cap: ${elapsedMs.toFixed(2)} ms`);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });

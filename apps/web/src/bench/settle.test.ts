@@ -1,0 +1,93 @@
+import { type ObsRecord, tilesMetric } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  createShotSettleTracker,
+  SHOT_SETTLE_BASE_MS,
+  SHOT_SETTLE_HARD_CAP_MS,
+  SHOT_SETTLE_PROGRESS_GRACE_MS,
+} from './settle.ts';
+
+function flushRecords(resident: number, queued: number, uploaded: number, t = 1000): ObsRecord[] {
+  return [
+    { k: 'count', n: tilesMetric('resident'), th: 'render', t, v: resident },
+    { k: 'count', n: tilesMetric('queued'), th: 'render', t, v: queued },
+    { k: 'count', n: tilesMetric('uploaded'), th: 'render', t, v: uploaded },
+  ];
+}
+
+describe('createShotSettleTracker (#858)', () => {
+  it('extends past the 120 s base deadline while SwiftShader is actively uploading near softwareUploadedFloor', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    tracker.setAdapter({
+      vendor: 'google',
+      architecture: 'swiftshader',
+      description: 'Google SwiftShader',
+    });
+
+    // Exact #858 CI flake repro: 109/112 uploaded at 118 s (queued = 0, actively uploading 10 tiles).
+    expect(tracker.ingest(flushRecords(99, 0, 99), 110_000)).toBe(false);
+    expect(tracker.ingest(flushRecords(109, 0, 10), 118_000)).toBe(false);
+    expect(tracker.snapshot().settled).toBe(false);
+
+    // At 120 s base deadline, recent upload (2 s ago) grants a grace extension rather than failing.
+    const d1 = tracker.evaluateTimeout(0, SHOT_SETTLE_BASE_MS);
+    expect(d1.timedOut).toBe(false);
+    expect(d1.retryInMs).toBe(SHOT_SETTLE_PROGRESS_GRACE_MS - 2_000);
+
+    // Next flush uploads the remaining tiles -> settles immediately via softwareUploadedFloor (119 >= 112).
+    expect(tracker.ingest(flushRecords(119, 0, 10), 126_000)).toBe(true);
+    expect(tracker.snapshot().settled).toBe(true);
+  });
+
+  it('times out promptly at the 120 s base deadline when streaming genuinely stalls', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    tracker.setAdapter({
+      vendor: 'google',
+      architecture: 'swiftshader',
+      description: 'Google SwiftShader',
+    });
+
+    // Last upload occurred at 30 s (> 45 s grace before 120 s).
+    expect(tracker.ingest(flushRecords(40, 12, 40), 30_000)).toBe(false);
+    expect(tracker.ingest(flushRecords(40, 12, 0), 90_000)).toBe(false);
+
+    const decision = tracker.evaluateTimeout(0, SHOT_SETTLE_BASE_MS);
+    expect(decision.timedOut).toBe(true);
+    expect(decision.message).toContain('120000 ms');
+    expect(decision.message).toContain('resident=40, queued=12, uploaded=0, totalUploaded=40');
+  });
+
+  it('enforces the 240 s hard ceiling even if uploads keep trickling', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    expect(tracker.ingest(flushRecords(50, 5, 1), SHOT_SETTLE_HARD_CAP_MS - 1_000)).toBe(false);
+
+    const decision = tracker.evaluateTimeout(0, SHOT_SETTLE_HARD_CAP_MS);
+    expect(decision.timedOut).toBe(true);
+    expect(decision.message).toContain('240000 ms');
+  });
+
+  it('respects fullSettle=true by waiting for uploaded===0 even on software adapters', () => {
+    const tracker = createShotSettleTracker({ fullSettle: true });
+    tracker.setAdapter({
+      vendor: 'google',
+      architecture: 'swiftshader',
+      description: 'Google SwiftShader',
+    });
+
+    expect(tracker.ingest(flushRecords(140, 0, 140), 10_000)).toBe(false);
+    expect(tracker.snapshot().settled).toBe(false);
+    expect(tracker.ingest(flushRecords(140, 0, 0), 11_000)).toBe(true);
+    expect(tracker.snapshot().settled).toBe(true);
+  });
+
+  it('wakes immediately and records errors on terrain/render/worldgen errors', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    const woke = tracker.ingest(
+      [{ k: 'error', th: 'render', t: 500, msg: 'device lost', d: { kind: 'terrain.tile' } }],
+      500,
+    );
+    expect(woke).toBe(true);
+    expect(tracker.snapshot().settled).toBe(false);
+    expect(tracker.snapshot().errors).toEqual(['[render] device lost']);
+  });
+});
