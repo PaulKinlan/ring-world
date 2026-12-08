@@ -36,20 +36,23 @@ for (let i = 0; i < GRADIENTS; i++) {
   GY[i] = dsin(a) * GRAD_LENGTH;
 }
 const INV_2_31 = 1 / 0x8000_0000;
-const TWO_53 = 9007199254740992;
+const TWO_52 = 4503599627370496;
+const TWO_31 = 2147483648;
 
 /** Reduce a coordinate into [0, period) on a wrapping axis; leave it alone if period is 0. */
 export function wrap(x: number, period: number): number {
   if (period === 0) return x;
   if (x >= 0 && x < period) return x + 0; // the usual case; + 0 turns -0 into +0
-  if (x > -TWO_53 && x < TWO_53) {
-    // Exact, and the same bits as floorMod: k * period is an integer below 2^53, and x - k * period
-    // is a multiple of x's own spacing and smaller than x, so it is representable. x / period may
-    // round so that k is one off; the corrections fix that.
+  if (x > -TWO_52 && x < TWO_52 && period <= TWO_31) {
+    // Exact, and the same bits as floorMod. With |x| < 2^52 and period <= 2^31, k * period is an
+    // integer below 2^53, so exact; x - k * period is a multiple of x's own spacing and no
+    // bigger than x, so representable. x / period may round so that k is one off, and adding
+    // period to a tiny negative remainder can round up to period; the corrections fix both
+    // (floorMod returns 0 for a result that would round to period).
     const k = Math.floor(x / period);
     let r = x - k * period;
     if (r < 0) r += period;
-    else if (r >= period) r -= period;
+    if (r >= period) r -= period;
     return r + 0;
   }
   return floorMod(x, period); // % is exact but slow (a libm call in V8)
