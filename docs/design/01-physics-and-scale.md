@@ -24,8 +24,8 @@ All at 1 g. Figures computed from the formulas above.
 | --- | --- | --- | --- | --- |
 | Radius | 153 million km | 1.86 million km | 5,000 km | 1,000 km |
 | Width | 1.6 million km | about 6,000 km | 320 km | 500 km |
-| Spin speed | 1,225 km/s | 135 km/s | 7 km/s | 3.1 km/s |
-| Rotation period | 9.1 days | 24 hours | 75 minutes | 34 minutes |
+| Spin speed | 1,225 km/s | 135 km/s | 7 km/s | 3.13 km/s |
+| Rotation period | 9.1 days | 24 hours | 75 minutes | 33.4 minutes |
 | Area | 3 million Earths | 137 Earths | 2% of Earth | 0.6% of Earth |
 | Star | At the centre | Ring orbits it | Ring orbits it, or artificial light | Ring orbits it, or artificial light |
 | Ground rise 100 km ahead | 3 cm | 2.7 m | 1 km | 5 km |
