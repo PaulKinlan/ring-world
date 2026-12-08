@@ -59,6 +59,8 @@ struct HifiSkyUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
+  // x: ringR, y: 1/max(ringR, 1.0)
+  @location(1) @interpolate(flat) ringScale: vec2<f32>,
 };
 
 struct HskyStarEval {
@@ -71,9 +73,11 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
   let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let R = frame.ring.x;
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
   out.ray = nearP.xyz / nearP.w;
+  out.ringScale = vec2<f32>(R, 1.0 / max(R, 1.0));
   return out;
 }
 
@@ -425,10 +429,10 @@ fn hskyEvalStar(
   return HskyStarEval(col, glare);
 }
 
-fn hskySampleNearAtmos(dir: vec3<f32>, tSlabNear: f32) -> vec4<f32> {
+fn hskySampleNearAtmos(dir: vec3<f32>, tSlabNear: f32, camHM: f32, ringR: f32) -> vec4<f32> {
   let sv = hifiSampleSkyView(skyViewTex, lutSampler, dir);
-  let fullDist = hifiLutSlabDist(sky.cam.y * frame.ring.x, dir.z, sky.hifi.y);
-  let actualDist = tSlabNear * frame.ring.x;
+  let fullDist = hifiLutSlabDist(camHM, dir.z, sky.hifi.y);
+  let actualDist = tSlabNear * ringR;
   if (fullDist > 1.0 && actualDist < fullDist * 0.995) {
     let frac = clamp(actualDist / fullDist, 0.0, 1.0);
     let svT = pow(max(sv.a, 1e-4), frac);
@@ -438,7 +442,7 @@ fn hskySampleNearAtmos(dir: vec3<f32>, tSlabNear: f32) -> vec4<f32> {
   return sv;
 }
 
-fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
+fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32> {
   let eh = sky.cam.y;
   let rc = sky.cam.z;
   let cCyl = sky.cam.w;
@@ -564,21 +568,24 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
   let tEnd = select(select(1e20, tRing, hitRing), tWall, hitWall && wallCov > 0.5);
   let hitInnerOrWall = (hitWall && wallCov > 0.5) || (hitRing && !hitOuter);
 
+  let safeRingR = max(ringScale.x, 1.0);
+  let invSafeRingR = ringScale.y;
+  let camHM = eh * safeRingR;
+  let invSafeAirOverR = 1.0 / max(airOverR, 1e-12);
+
   // --- 3. Near/far slab airmasses ---
   var m1: f32 = 0.0;
   var m2: f32 = 0.0;
   var tSlabNear: f32 = 0.0;
   if (HSKY_INSIDE_AIR || airOverR > 0.0) {
-    let safeAirOverR = max(airOverR, 1e-12);
-    let safeRingR = max(frame.ring.x, 1.0);
     let discAir = b * b - a * cAir;
     if (HSKY_INSIDE_AIR || (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0)) {
       if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
         tSlabNear = min(tEnd, tWallPlane);
         if (hitInnerOrWall) {
           let tHigh = select(0.0, b / a, b > 0.0 && a > 1e-12);
-          let tNear = hifiNearCoveredDist(eh * safeRingR, dir.z, sky.hifi.y) / safeRingR;
-          m2 = max(0.0, tEnd - max(tHigh, tNear)) / safeAirOverR;
+          let tNear = hifiNearCoveredDist(camHM, dir.z, sky.hifi.y) * invSafeRingR;
+          m2 = max(0.0, tEnd - max(tHigh, tNear)) * invSafeAirOverR;
         }
       } else {
         let sd = sqrt(discAir);
@@ -587,17 +594,17 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
         tSlabNear = min(tExit, min(tEnd, tWallPlane));
         if (hitInnerOrWall && tEnd > tReenter) {
           let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-          let farRemFrac = max(0.0, 1.0 - hHit / safeAirOverR);
+          let farRemFrac = max(0.0, 1.0 - hHit * invSafeAirOverR);
           let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
           m2 = (farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12);
         }
       }
-      m1 = max(tSlabNear, 0.0) / safeAirOverR;
+      m1 = max(tSlabNear, 0.0) * invSafeAirOverR;
     } else if (hitInnerOrWall && a > 1e-12 && discAir >= 0.0) {
       let sd = sqrt(discAir);
       if (cAir <= 0.0 || b > 0.0) {
         let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-        let farRemFrac = max(0.0, 1.0 - hHit / safeAirOverR);
+        let farRemFrac = max(0.0, 1.0 - hHit * invSafeAirOverR);
         let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
         m2 = (farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12);
       }
@@ -609,7 +616,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
 
   var sv = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   if (hasNear) {
-    sv = hskySampleNearAtmos(dir, tSlabNear);
+    sv = hskySampleNearAtmos(dir, tSlabNear, camHM, safeRingR);
   }
 
   let surfaceCov = select(select(0.0, bandCov, hitRing), wallCov, hitWall);
@@ -619,7 +626,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
     hasNear && surfaceCov <= 0.01,
   );
   var col = vec3<f32>(0.0);
-  if (surfaceCov < 0.999) {
+  if (HSKY_STAR_MODE != 0u && surfaceCov < 0.999) {
     let skyLuma = select(0.0, dot(sv.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), hasNear);
     col = hskyStarfieldVisible(dir, pixAng, starFade * sv.a, skyLuma);
   }
@@ -651,6 +658,8 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let dir = normalize(in.ray);
-  let pixAng = max(max(length(dpdx(dir)), length(dpdy(dir))), 1e-5);
-  return hskyFsGeneral(dir, pixAng);
+  let dx = dpdx(dir);
+  let dy = dpdy(dir);
+  let pixAng = sqrt(max(max(dot(dx, dx), dot(dy, dy)), 1e-10));
+  return hskyFsGeneral(dir, pixAng, in.ringScale);
 }
