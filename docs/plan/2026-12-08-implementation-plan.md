@@ -516,8 +516,8 @@ sim 2 ms, render CPU 3 ms, GPU 8 ms, UI 1 ms, main thread 2 ms).
 
 ## 14. How agents work on tasks
 
-1. Pick a task whose dependencies have all merged, and claim it (section 16, open
-   point P1). Do not start a task that overlaps an open claim.
+1. Pick a task whose dependencies have all merged, and claim it by assigning yourself
+   its GitHub issue (decision `2026-12-08-task-tracking.md`). Do not start a task that overlaps an open claim.
 2. Read: this plan, the task file, the package `AGENTS.md`, and the design sections the
    task lists.
 3. Stay inside the files the task owns. If a contract in `core` must change, stop and
@@ -558,10 +558,9 @@ do fewer than four tasks wait to be picked up.
 
 ## 16. Open points for Paul
 
-- **P1. Where tasks are tracked.** Recommended: the task files in `docs/tasks/` are the
+- **P1. Where tasks are tracked. Decided by Paul (decision `2026-12-08-task-tracking.md`):** the task files in `docs/tasks/` are the
   specification (reviewed here, in a PR), and when you approve, each becomes a GitHub
-  issue that links its file; agents claim by assigning the issue. Alternatives: files
-  only (claims through draft PRs), or issues only.
+  issue that links its file; agents claim by assigning the issue.
 - **P2. Two workers for sim and render** (T1 in 14). Taken as two for M1, measured.
 - **P3. Tooling** above (pnpm, Turborepo, Biome, Vitest, Vite, Playwright, Wrangler).
   Proposed in 09; recorded in decision `2026-12-08-build-tooling.md` as proposed.
