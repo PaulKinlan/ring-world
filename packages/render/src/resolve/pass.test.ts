@@ -165,15 +165,33 @@ describe('resolve pass', () => {
       expect(params[10]).toBe(1);
       expect(params[11]).toBe(1);
 
-      // destroy() called while an async init() is still awaiting pipelines must not leak new buffers.
-      const deferred = makeDevice(true);
+      // Partial OOM during post-await resource creation destroys already-allocated buffer.
+      const oomDevice = {
+        ...makeDevice(),
+        createTexture: () => {
+          throw new Error('oom');
+        },
+      } as unknown as GPUDevice;
+      await expect(pass.init(oomDevice, ring)).rejects.toThrow('oom');
+      expect(bufId).toBe(3);
+      expect(destroyedBuffers).toEqual([1, 2, 3]);
+      expect(destroyedTextures).toEqual([1, 2]);
+
+      // destroy() called while an async init() is still awaiting render pipelines must skip
+      // compute pipeline compilation and not leak new buffers.
+      const computeCreateSpy = vi.fn(() => Promise.resolve({}));
+      const deferred = {
+        ...makeDevice(true),
+        createComputePipelineAsync: computeCreateSpy,
+      } as unknown as GPUDevice;
       const pending = pass.init(deferred, ring);
       pass.destroy();
       for (const resolve of resolvePipelineGates) resolve();
       await pending;
-      expect(bufId).toBe(2);
+      expect(computeCreateSpy).not.toHaveBeenCalled();
+      expect(bufId).toBe(3);
       expect(texId).toBe(2);
-      expect(destroyedBuffers).toEqual([1, 2]);
+      expect(destroyedBuffers).toEqual([1, 2, 3]);
       expect(destroyedTextures).toEqual([1, 2]);
     } finally {
       vi.unstubAllGlobals();
@@ -344,6 +362,7 @@ describe('frame hooks', () => {
     vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2, STORAGE_BINDING: 8 });
     try {
       const computeCalls: Array<{ x: number; y: number; pipeline: string }> = [];
+      const computeDescs: unknown[] = [];
       const renderCalls: Array<{ pipeline: string }> = [];
       const makePipeline = (label: string) => ({ label });
       const device = {
@@ -376,15 +395,18 @@ describe('frame hooks', () => {
       const makeEncoder = () => {
         let curPipe = '';
         return {
-          beginComputePass: () => ({
-            setPipeline: (p: { label: string }) => {
-              curPipe = p.label;
-            },
-            setBindGroup: () => {},
-            dispatchWorkgroups: (x: number, y = 1) =>
-              computeCalls.push({ x, y, pipeline: curPipe }),
-            end: () => {},
-          }),
+          beginComputePass: (desc?: unknown) => {
+            computeDescs.push(desc);
+            return {
+              setPipeline: (p: { label: string }) => {
+                curPipe = p.label;
+              },
+              setBindGroup: () => {},
+              dispatchWorkgroups: (x: number, y = 1) =>
+                computeCalls.push({ x, y, pipeline: curPipe }),
+              end: () => {},
+            };
+          },
           beginRenderPass: () => ({
             setPipeline: (p: { label: string }) => {
               curPipe = p.label;
@@ -434,6 +456,9 @@ describe('frame hooks', () => {
       run(1440, 810, 1920, 1080, viewA, viewB, histB, 'hero');
       expect(computeCalls).toHaveLength(4);
       expect(computeCalls[0]).toEqual({ x: 120, y: 135, pipeline: 'resolve csResolve' });
+      // Pre-allocated descriptor reused across frames (0 per-frame allocations).
+      expect(computeDescs[0]).toBe(computeDescs[1]);
+      expect(computeDescs[1]).toBe(computeDescs[3]);
       expect(renderCalls).toHaveLength(0);
       expect(pass.stats.bindGroups).toBe(2);
 
@@ -443,12 +468,32 @@ describe('frame hooks', () => {
       expect(computeCalls.at(-1)).toEqual({ x: 120, y: 135, pipeline: 'resolve csUpscale' });
       pass.setTaa(true);
 
-      // Missing STORAGE_BINDING or supersampling falls back cleanly to fsResolve.
+      // Missing STORAGE_BINDING, supersampling, <= 0 ctx dimensions, or internalWidth > outW
+      // all fall back cleanly to fsResolve.
       run(1440, 810, 1920, 1080, viewA, viewB, noStorageTex, 'hero');
       run(2000, 1200, 1920, 1080, viewB, viewA, histA, 'hero');
-      expect(renderCalls).toHaveLength(2);
-      expect(renderCalls[0]).toEqual({ pipeline: 'resolve fsResolve' });
-      expect(renderCalls[1]).toEqual({ pipeline: 'resolve fsResolve' });
+      run(0, 810, 1920, 1080, viewA, viewB, histB, 'hero');
+      pass.encode({
+        device,
+        encoder: makeEncoder(),
+        colorView,
+        depthView,
+        frameUniforms: uniforms,
+        quality: 'hero',
+        width: 1440,
+        height: 810,
+        targets: {
+          historyWrite: viewA,
+          historyWriteTexture: histA,
+          views: { history: viewB },
+          internalWidth: 2560,
+          internalHeight: 810,
+          outputWidth: 1920,
+          outputHeight: 1080,
+        },
+      } as unknown as FrameContext);
+      expect(renderCalls).toHaveLength(4);
+      expect(renderCalls.every((c) => c.pipeline === 'resolve fsResolve')).toBe(true);
 
       pass.destroy();
     } finally {
