@@ -91,7 +91,10 @@ export class Channel<In extends Msg, Out extends Msg> {
       const l = this.#handlers.get(type);
       if (!l) return;
       const i = l.indexOf(fn as Handler);
-      if (i >= 0) this.#handlers.set(type, l.slice(0, i).concat(l.slice(i + 1)));
+      if (i < 0) return;
+      const next = l.slice(0, i).concat(l.slice(i + 1));
+      if (next.length === 0) this.#handlers.delete(type);
+      else this.#handlers.set(type, next);
     };
   }
 
@@ -181,6 +184,7 @@ export class Channel<In extends Msg, Out extends Msg> {
   }
 
   #replyValue(msg: In, v: unknown): void {
+    if (this.#closed) return;
     try {
       if (v instanceof Transfer) this.reply(msg, v.value, v.transfer);
       else this.reply(msg, v);
@@ -191,6 +195,7 @@ export class Channel<In extends Msg, Out extends Msg> {
   }
 
   #replyError(re: number | undefined, e: unknown): void {
+    if (this.#closed) return;
     if (typeof re !== 'number') {
       this.#onError(e instanceof Error ? e : new Error(String(e)), undefined);
       return;

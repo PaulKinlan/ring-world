@@ -160,6 +160,10 @@ export class JobPool<Job, Result> {
     this.#closed = true;
     for (const id of [...this.#entries.keys()]) this.cancel(id);
     for (const u of this.#unlisten) u();
+    // Listeners are detached so in-flight worker replies will never arrive; release retained
+    // entries and zero in-flight counts.
+    this.#entries.clear();
+    this.#inFlight.fill(0);
   }
 
   #pump(): void {
@@ -190,18 +194,20 @@ export class JobPool<Job, Result> {
         this.#failed++;
         e.reject(err);
       }
+      e.job = undefined as never;
       e.transfer = undefined;
     }
   }
 
   #onMessage(worker: number, data: unknown): void {
-    const m = data as FromWorker;
+    const m = data as FromWorker | null;
     if (import.meta.env.DEV) {
       if (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION) {
         console.error('[transport] job pool: message without v: 1', m);
         return;
       }
     }
+    if (typeof m !== 'object' || m === null) return;
     if (m.type !== 'jobDone' && m.type !== 'jobFailed' && m.type !== 'jobSkipped') {
       if (import.meta.env.DEV) console.error('[transport] job pool: unknown message', m);
       return;
@@ -251,10 +257,11 @@ export function serveJobs<Job, Result>(
   const cancelled = new Set<number>();
   let running = false;
   let scheduled = false;
+  let stopped = false;
   // A MessageChannel posts a task with no timer clamping, unlike setTimeout.
   const tick = new MessageChannel();
   const schedule = (): void => {
-    if (scheduled || running) return;
+    if (stopped || scheduled || running) return;
     scheduled = true;
     tick.port2.postMessage(0);
   };
@@ -264,7 +271,7 @@ export function serveJobs<Job, Result>(
   };
   const next = async (): Promise<void> => {
     scheduled = false;
-    if (head >= queue.length) return;
+    if (stopped || head >= queue.length) return;
     const item = queue[head] as { job: number; payload: Job };
     queue[head++] = undefined as never;
     if (head > 64 && head * 2 > queue.length) {
@@ -278,18 +285,20 @@ export function serveJobs<Job, Result>(
       running = true;
       try {
         const out = await handler(item.payload);
-        try {
-          post({ v: PROTOCOL_VERSION, type: 'jobDone', job, result: out.result }, out.transfer);
-        } catch (e) {
-          // Uncloneable result or bad transfer list.
-          post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
+        if (!stopped) {
+          try {
+            post({ v: PROTOCOL_VERSION, type: 'jobDone', job, result: out.result }, out.transfer);
+          } catch (e) {
+            // Uncloneable result or bad transfer list.
+            post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
+          }
         }
       } catch (e) {
-        post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
+        if (!stopped) post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
       }
       running = false;
     }
-    if (head < queue.length) schedule();
+    if (!stopped && head < queue.length) schedule();
   };
   tick.port1.onmessage = () => void next();
   const unlisten = listen(port, (ev) => {
@@ -311,7 +320,14 @@ export function serveJobs<Job, Result>(
     } else opts.onMessage?.(m);
   });
   return () => {
+    if (stopped) return;
+    stopped = true;
     unlisten();
+    queue.length = 0;
+    head = 0;
+    cancelled.clear();
+    tick.port1.onmessage = null;
     tick.port1.close();
+    tick.port2.close();
   };
 }

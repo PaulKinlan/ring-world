@@ -95,4 +95,17 @@ describe('JobPool', () => {
     await expect(pool.submit({ n: 1 }, 0).result).rejects.toThrow(/closed/);
     expect(pool.stats()).toMatchObject({ queued: 0, inFlight: 0 });
   });
+
+  it('close() cancels in-flight and queued jobs and clears inFlight to 0 (#512)', async () => {
+    const pool = new JobPool<SpinJob, SpinResult>(jobPorts(1), { maxInFlightPerWorker: 2 });
+    const a = pool.submit({ n: 1, gate: 'a' }, 0);
+    const b = pool.submit({ n: 2, gate: 'b' }, 1);
+    const c = pool.submit({ n: 3 }, 2);
+    expect(pool.stats()).toMatchObject({ inFlight: 2, queued: 1 });
+    pool.close();
+    await expect(a.result).rejects.toBeInstanceOf(CancelledError);
+    await expect(b.result).rejects.toBeInstanceOf(CancelledError);
+    await expect(c.result).rejects.toBeInstanceOf(CancelledError);
+    expect(pool.stats()).toMatchObject({ inFlight: 0, queued: 0, cancelled: 3 });
+  });
 });
