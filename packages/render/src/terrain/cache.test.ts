@@ -134,6 +134,52 @@ describe('terrain LRU TileLayerPool', () => {
     expect(highBig.capacity).toBeGreaterThan(256);
     expect(high.uploadBytesPerFrame).toBeGreaterThanOrEqual(low.uploadBytesPerFrame);
   });
+
+  it('retains known height bounds after GPU eviction and resets on clear or ring switch (#341)', () => {
+    const pool = new TileLayerPool(2);
+    const k0: TileKey = { level: 3, ts: 10, tu: -2 };
+    const k1: TileKey = { level: 3, ts: 11, tu: -2 };
+    const k2: TileKey = { level: 3, ts: 12, tu: -2 };
+    const t0 = { ...fakeTile(k0, 'ring-a', 5), minH: -40, maxH: 185 };
+    const t1 = { ...fakeTile(k1, 'ring-a', 5), minH: 0, maxH: 420 };
+    const t2 = { ...fakeTile(k2, 'ring-a', 5), minH: 10, maxH: 90 };
+
+    pool.allocate(t0, 1);
+    pool.allocate(t1, 2);
+    // Evicts k0 from the 2-slot GPU pool while keeping its lightweight height bounds.
+    pool.allocate(t2, 3);
+    expect(pool.get(k0, 'ring-a')).toBeNull();
+
+    const out: [number, number] = [0, 0];
+    expect(pool.getKnownHeightBounds(k0, 'ring-a', out)).toBe(true);
+    expect(out).toEqual([-40, 185]);
+    expect(pool.getKnownHeightBoundsByCoords(3, 10, -2, 'ring-a', out)).toBe(true);
+    expect(out).toEqual([-40, 185]);
+
+    // Wrong ringKey returns false without polluting existing entries.
+    expect(pool.getKnownHeightBounds(k0, 'ring-b', out)).toBe(false);
+
+    // Switching ring on allocate clears previous ring's bounds.
+    pool.allocate(fakeTile(k0, 'ring-b', 77), 4);
+    expect(pool.getKnownHeightBounds(k1, 'ring-a', out)).toBe(false);
+    expect(pool.getKnownHeightBounds(k0, 'ring-b', out)).toBe(true);
+    expect(out).toEqual([77, 77]);
+
+    // clear() wipes retained bounds cleanly.
+    pool.clear();
+    expect(pool.getKnownHeightBounds(k0, 'ring-b', out)).toBe(false);
+
+    // Resident coarse tile stays in the known-bounds index even after >4096 other allocations.
+    const rootKey: TileKey = { level: 12, ts: 0, tu: 0 };
+    pool.allocate({ ...fakeTile(rootKey, 'ring-c', 12), minH: -5, maxH: 950 }, 1);
+    for (let i = 1; i <= 4200; i++) {
+      pool.touch(rootKey, 'ring-c', i + 1);
+      pool.allocate(fakeTile({ level: 0, ts: i, tu: 0 }, 'ring-c', i), i + 1);
+    }
+    expect(pool.get(rootKey, 'ring-c')).not.toBeNull();
+    expect(pool.getKnownHeightBoundsByCoords(12, 0, 0, 'ring-c', out)).toBe(true);
+    expect(out).toEqual([-5, 950]);
+  });
 });
 
 describe('terrain water surface baking (bakeTerrainLayer)', () => {
@@ -569,5 +615,161 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     expect(outMix[11 * TILE_HEIGHT_SAMPLES + 11]).toBeCloseTo(-9.5, 5);
     expect(outMix[12 * TILE_HEIGHT_SAMPLES + 12]).toBeCloseTo(-0.001, 5);
     expect(outMix[13 * TILE_HEIGHT_SAMPLES + 13]).toBeCloseTo(18.0, 5);
+  });
+
+  it('matches full-grid dry blending, clamps extreme half slopes finite, and keeps corner fallback symmetric (#341)', () => {
+    const n = TILE_MATERIAL_SAMPLES;
+    // Extreme cliff height step (> 65504 slope) must clamp to finite IEEE-754 half max (0x7bff / 0xfbff).
+    const cliffH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(0);
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 33; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        cliffH[gy * TILE_HEIGHT_SAMPLES + gx] = 1e6;
+      }
+    }
+    const patchM = new Uint8Array(n * n).fill(2); // grass
+    for (let iy = 20; iy <= 26; iy++) {
+      for (let ix = 38; ix <= 44; ix++) {
+        patchM[iy * n + ix] = 3; // rock island inside grass
+      }
+    }
+    const bufs = makeBuffers();
+    bakeTerrainLayer(
+      {
+        key: { level: 0, ts: 0, tu: 0 },
+        ringKey: 'r',
+        heights: cliffH,
+        material: patchM,
+        minH: 0,
+        maxH: 1e6,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      bufs.heightScratch,
+      bufs.slopeScratch,
+      bufs.materialScratch,
+      bufs.materialScratchU32,
+    );
+
+    // Slope half-floats must never overflow to +-Infinity (0x7c00 / 0xfc00) or NaN.
+    for (let i = 0; i < bufs.slopeScratch.length; i++) {
+      const hBits = bufs.slopeScratch[i] as number;
+      expect(hBits & 0x7c00).not.toBe(0x7c00);
+    }
+
+    // Far-from-patch grass texel (5, 5) matches exact palette sRGB byte; blended border texel (38, 23)
+    // sits strictly between grass and rock.
+    const farOff = (5 * n + 5) * 4;
+    expect(bufs.materialScratch[farOff]).toBe(paletteBytes[2 * 4]);
+    expect(bufs.materialScratch[farOff + 1]).toBe(paletteBytes[2 * 4 + 1]);
+    expect(bufs.materialScratch[farOff + 2]).toBe(paletteBytes[2 * 4 + 2]);
+    const borderOff = (23 * n + 38) * 4;
+    const grassR = paletteBytes[2 * 4] as number;
+    const rockR = paletteBytes[3 * 4] as number;
+    const loR = Math.min(grassR, rockR);
+    const hiR = Math.max(grassR, rockR);
+    expect(bufs.materialScratch[borderOff]).toBeGreaterThan(loR);
+    expect(bufs.materialScratch[borderOff]).toBeLessThan(hiR);
+
+    // 4-corner symmetry when diagonal interior land sits 1 texel inside each corner.
+    const cornerM = new Uint8Array(n * n).fill(0);
+    const cornerH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-10);
+    for (const [cx, cy] of [
+      [1, 1],
+      [n - 2, 1],
+      [1, n - 2],
+      [n - 2, n - 2],
+    ] as const) {
+      cornerM[cy * n + cx] = 2;
+      cornerH[(cy + 1) * TILE_HEIGHT_SAMPLES + (cx + 1)] = 5;
+    }
+    const cBufs = makeBuffers();
+    bakeTerrainLayer(
+      {
+        key: { level: 1, ts: 0, tu: 0 },
+        ringKey: 'r',
+        heights: cornerH,
+        material: cornerM,
+        minH: -10,
+        maxH: 5,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      cBufs.heightScratch,
+      cBufs.slopeScratch,
+      cBufs.materialScratch,
+      cBufs.materialScratchU32,
+    );
+    const c00 = (0 * n + 0) * 4;
+    for (const [cx, cy] of [
+      [n - 1, 0],
+      [0, n - 1],
+      [n - 1, n - 1],
+    ] as const) {
+      const cOff = (cy * n + cx) * 4;
+      for (let ch = 0; ch < 4; ch++) {
+        expect(cBufs.materialScratch[cOff + ch]).toBe(cBufs.materialScratch[c00 + ch]);
+      }
+    }
+
+    // Timing sanity (AGENTS.md rule 9: real budget <= 3.0 ms for a 10-tile high-quality burst;
+    // test fails only at 10x budget = 30 ms to avoid CI flakes).
+    const coastM = new Uint8Array(n * n);
+    const coastH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    for (let iy = 0; iy < n; iy++) {
+      for (let ix = 0; ix < n; ix++) {
+        coastM[iy * n + ix] = ix < 24 ? 0 : ix < 40 ? 1 : 2;
+      }
+    }
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        coastH[gy * TILE_HEIGHT_SAMPLES + gx] = gx < 25 ? -30 : (gx - 25) * 2;
+      }
+    }
+    const coastTile: TileData = {
+      key: { level: 2, ts: 0, tu: 0 },
+      ringKey: 'r',
+      heights: coastH,
+      material: coastM,
+      minH: -30,
+      maxH: 84,
+    };
+    const tBufs = makeBuffers();
+    // Warm up JIT.
+    for (let i = 0; i < 4; i++) {
+      bakeTerrainLayer(
+        coastTile,
+        0,
+        linearPalette,
+        paletteBytes,
+        paletteU32,
+        tBufs.heightScratch,
+        tBufs.slopeScratch,
+        tBufs.materialScratch,
+        tBufs.materialScratchU32,
+      );
+    }
+    const t0 = performance.now();
+    for (let i = 0; i < 10; i++) {
+      bakeTerrainLayer(
+        coastTile,
+        0,
+        linearPalette,
+        paletteBytes,
+        paletteU32,
+        tBufs.heightScratch,
+        tBufs.slopeScratch,
+        tBufs.materialScratch,
+        tBufs.materialScratchU32,
+      );
+    }
+    const burstMs = performance.now() - t0;
+    console.log(
+      `[cache.test] 10 mixed coastal tile bakes: ${burstMs.toFixed(2)} ms (real budget 3.0 ms)`,
+    );
+    expect(burstMs).toBeLessThan(30);
   });
 });
