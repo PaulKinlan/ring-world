@@ -86,6 +86,17 @@ describe('positions along the ring', () => {
     expect(absS(fromAbsS(-5, C))).toBe(C - 5);
   });
 
+  it('normalisePos keeps s below one tile when a tiny negative s rounds up', () => {
+    const C = 1024 * CIRC_QUANTUM_M;
+    for (const tiny of [-1e-15, -Number.MIN_VALUE, -1e-300]) {
+      const p = normalisePos({ ts0: 5, s: tiny, u: 0, h: 0 }, C);
+      expect(p.s).toBeGreaterThanOrEqual(0);
+      expect(p.s).toBeLessThan(64);
+      expect(p).toEqual({ ts0: 5, s: 0, u: 0, h: 0 });
+    }
+    expect(normalisePos({ ts0: 0, s: -1e-15, u: 0, h: 0 }, C).ts0).toBe(0);
+  });
+
   it('normalisePos carries s across tiles and round the ring', () => {
     const C = PRESETS.small;
     const last = C / TILE_BASE_M - 1;
