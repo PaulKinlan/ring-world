@@ -29,6 +29,7 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
+      - uses: ./.github/actions/setup-webgpu
       - run: pnpm check:all --concurrency=3
 
   bench:
@@ -51,6 +52,7 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
+      - uses: ./.github/actions/setup-webgpu
       - name: Restore main benchmark baseline
         uses: actions/cache/restore@v4
         with:

@@ -30,12 +30,13 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
+      - uses: ./.github/actions/setup-webgpu
       - name: Turbo cache
         uses: actions/cache@v4
         with:
           path: .turbo/cache
-          key: turbo-${{ runner.os }}-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-
+          key: turbo-webgpu-${{ runner.os }}-${{ hashFiles('.github/actions/setup-webgpu/action.yml') }}-${{ github.sha }}
+          restore-keys: turbo-webgpu-${{ runner.os }}-${{ hashFiles('.github/actions/setup-webgpu/action.yml') }}-
       - name: Checks (affected packages only)
         # Three tasks at a time (4-core runner, issue #227).
         run: pnpm check --concurrency=3
