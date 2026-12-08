@@ -1,6 +1,7 @@
 // Contextual first-light & shared-link controls hint (docs/design/31-onboarding.md).
 // Shows one short dismissible prompt at a time (no text walls), persisted across visits.
 import { h } from '../../dom.ts';
+import { phoneLayoutApplies } from '../../mobile-layout.ts';
 import type { Panel } from '../../types.ts';
 
 export const HINTS_DISMISSED_KEY = 'arcward.ui.dismissedHints';
@@ -29,6 +30,29 @@ const SHARED_HINTS: readonly Hint[] = [
   {
     id: 'shared-controls',
     text: 'Click to look · W A S D move · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · H hides UI.',
+  },
+];
+
+// On a phone with the phone layout on (task ui-mobile-layout): touch wording, shown once.
+const TOUCH_FRESH_HINTS: readonly Hint[] = [
+  {
+    id: 'touch-look-up',
+    text: 'Drag your right thumb to look around. Look up to see the ring arch overhead.',
+  },
+  {
+    id: 'touch-move',
+    text: 'Left thumb moves. Fly takes off, Up and Down climb. Menu has time, ring and share.',
+  },
+  {
+    id: 'touch-survey',
+    text: 'Aim at the ground or the arch and tap Survey to see what it is and how far.',
+  },
+];
+
+const TOUCH_SHARED_HINTS: readonly Hint[] = [
+  {
+    id: 'touch-shared-controls',
+    text: 'Left thumb moves, right thumb looks. Fly takes off, Survey reads what you aim at, Menu has the rest.',
   },
 ];
 
@@ -85,7 +109,15 @@ const panel: Panel = {
   mount({ api, el }) {
     const store = safeStorage(api.storage);
     const arrival = api.arrival ?? 'fresh';
-    const list = arrival === 'shared' ? SHARED_HINTS : FRESH_HINTS;
+    const win = el.ownerDocument.defaultView;
+    const touch = api.mobileLayout === true && win !== null && phoneLayoutApplies(win);
+    const list = touch
+      ? arrival === 'shared'
+        ? TOUCH_SHARED_HINTS
+        : TOUCH_FRESH_HINTS
+      : arrival === 'shared'
+        ? SHARED_HINTS
+        : FRESH_HINTS;
     const dismissed = loadDismissed(store);
 
     const style = h('style', {}, CSS);
