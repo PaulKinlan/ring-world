@@ -14,6 +14,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
-    "bench": "node -e \"console.error('pnpm bench is not built yet: task bench-harness, issue #28');process.exit(1)\""
+    "bench": "node src/cli.ts"
   }
 }
