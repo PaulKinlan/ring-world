@@ -29,3 +29,17 @@ log file.
 
 Files outside this folder, except through the task that owns them. Root files and the
 lock file change only in dependency pull requests.
+
+## What is here
+
+One file per concept, all re-exported from `src/index.ts`:
+`ids.ts`, `ring-spec.ts`, `coords.ts` (tiles, `deltaS`, `deltaPosS`), `worldgen.ts`
+(`TileData`, `OverviewData`, `CoarseSample`, `Ground`), `light.ts`, `address.ts`, `obs.ts`,
+`render-pass.ts`, `frame-uniforms.ts` (WGSL text plus offsets), `messages.ts`,
+`layouts/` (seqlock, input and view snapshots), `flags.ts`, `budgets.ts`, `worker-scope.ts`.
+
+## Proposing a contract change
+
+1. Open a small PR that changes only this package (and its tests), labelled `contract`.
+2. Say which tasks it affects. One contract PR at a time.
+3. Work that depends on it starts after it merges.

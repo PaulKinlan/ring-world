@@ -274,6 +274,12 @@ Also in `core`, each in its own file:
 Contract changes after `core-contracts` merges go in their own small PR labelled
 `contract`, one at a time (09).
 
+As built (task `core-contracts`), the code in `packages/core/src/` is the reference; it
+differs from the sketches above in small ways: `Orientation` has no roll; `FrameContext`
+also carries the floating `origin`, `width` and `height`; `OverviewData` carries `rows`;
+`RenderPassFactory` is what each pass file default-exports; `WorkerScope` and a narrow
+`TransferItem` let worker code and the collector type-check without the WebWorker library.
+
 ## 6. Threads and messages in M1
 
 ```

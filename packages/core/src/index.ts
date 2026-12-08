@@ -1,3 +1,18 @@
-// @arcward/core: Contracts only: shared types, constants, message and shared-buffer layouts. No algorithms, no dependencies.
-// Public entry point. Other packages may import only from here.
-export {};
+// @arcward/core: contracts only. Shared types, constants, message and buffer layouts.
+// Change in a separate `contract` pull request (see AGENTS.md).
+export * from './address.ts';
+export * from './budgets.ts';
+export * from './coords.ts';
+export * from './flags.ts';
+export * from './frame-uniforms.ts';
+export * from './ids.ts';
+export * from './layouts/input-snapshot.ts';
+export * from './layouts/seqlock.ts';
+export * from './layouts/view-snapshot.ts';
+export * from './light.ts';
+export * from './messages.ts';
+export * from './obs.ts';
+export * from './render-pass.ts';
+export * from './ring-spec.ts';
+export * from './worker-scope.ts';
+export * from './worldgen.ts';
