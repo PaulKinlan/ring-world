@@ -54,13 +54,26 @@ export function shapeStick(
   exponent: number,
   out: { x: number; y: number },
 ): void {
-  const m = Math.hypot(x, y);
-  if (m <= deadZone || m === 0) {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(deadZone) ||
+    !Number.isFinite(exponent) ||
+    deadZone >= 1 ||
+    exponent <= 0
+  ) {
     out.x = 0;
     out.y = 0;
     return;
   }
-  const t = Math.min(1, (m - deadZone) / (1 - deadZone));
+  const dz = Math.max(0, deadZone);
+  const m = Math.hypot(x, y);
+  if (m <= dz || m === 0 || !Number.isFinite(m)) {
+    out.x = 0;
+    out.y = 0;
+    return;
+  }
+  const t = Math.min(1, (m - dz) / (1 - dz));
   const k = (exponent === 1 ? t : t ** exponent) / m;
   out.x = x * k;
   out.y = y * k;

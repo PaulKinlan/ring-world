@@ -34,7 +34,8 @@ import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
 import { NEAR_M } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
+import { ShadowResources } from '../shadows/resources.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
@@ -113,6 +114,26 @@ const TREE_PARAMS_BYTES = 16;
 const WIND_PERIOD_S = 1024;
 const PERIODIC_ANCHOR_M = 4096;
 
+const TREE_LIGHT_LIT_SIG_ANCHOR = [
+  'fn shadeTreeLit(',
+  '  shadedAlbedo: vec3<f32>,',
+  '  worldN: vec3<f32>,',
+  '  isLeaf: f32,',
+  '  backScatter: f32,',
+  ') -> vec3<f32> {',
+].join('\n');
+const TREE_LIGHT_LIT_SIG_HOOKED = [
+  'fn shadeTreeLit(',
+  '  shadedAlbedo: vec3<f32>,',
+  '  worldN: vec3<f32>,',
+  '  isLeaf: f32,',
+  '  backScatter: f32,',
+  '  viewDir: vec3<f32>,',
+  '  distM: f32,',
+  '  camRelPos: vec3<f32>,',
+  '  screenUv: vec2<f32>,',
+  ') -> vec3<f32> {',
+].join('\n');
 const TREE_LIGHT_SIG_ANCHOR = [
   'fn shadeTreeSurface(',
   '  albedo: vec3<f32>,',
@@ -133,6 +154,10 @@ const TREE_LIGHT_SIG_HOOKED = [
   '  screenUv: vec2<f32>,',
   ') -> vec3<f32> {',
 ].join('\n');
+const TREE_LIGHT_SURFACE_RET_ANCHOR =
+  '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter);';
+const TREE_LIGHT_SURFACE_RET_HOOKED =
+  '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter, viewDir, distM, camRelPos, screenUv);';
 const TREE_LIGHT_RET_ANCHOR = [
   '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2);',
   '  return shadedAlbedo * hemi + direct;',
@@ -150,7 +175,8 @@ const TREE_POS_INVARIANT = '  @invariant @builtin(position) clipPos: vec4<f32>,'
 const TREE_MESH_VOUT_ANCHOR = '  @location(2) shadeData: vec3<f32>,';
 const TREE_MESH_VOUT_HOOKED = [
   '  @location(2) shadeData: vec3<f32>,',
-  '  @location(3) prevCamRelPos: vec3<f32>,',
+  '  @location(3) camRelPos: vec3<f32>,',
+  '  @location(4) prevCamRelPos: vec3<f32>,',
 ].join('\n');
 const TREE_MESH_BASE_ANCHOR = [
   '  var ls = hx * cy - hy * sy;',
@@ -181,8 +207,11 @@ const TREE_MESH_WIND_HOOKED = [
   '    let pBend = sway * sqrt(sway);',
   '    let pPrimary = sin(prevWindT * 1.15 + phase) * (0.28 * pAmp * pBend);',
   '    let pSecondary = cos(prevWindT * 1.87 + phase * 1.7 + lh * 0.22) * (0.13 * pAmp * sway * sway);',
-  '    let pFlutter = sin(prevWindT * 4.3 + phase * 3.1 + in.position.x * 1.9 + in.position.z * 2.3) *',
-  '      (0.06 * prevWindStr * sway * in.attrs.x);',
+  '    var pFlutter = 0.0;',
+  '    if ((bucket.ids.x & 64u) == 0u && in.attrs.x > 0.0) {',
+  '      pFlutter = sin(prevWindT * 4.3 + phase * 3.1 + in.position.x * 1.9 + in.position.z * 2.3) *',
+  '        (0.06 * prevWindStr * sway * in.attrs.x);',
+  '    }',
   '    prevLs += pPrimary * 0.84 - pSecondary * 0.54 + pFlutter;',
   '    prevLu += pPrimary * 0.54 + pSecondary * 0.84 - pFlutter * 0.6;',
   '  }',
@@ -198,22 +227,28 @@ const TREE_MESH_WIND_HOOKED = [
   '    frame.ring.x,',
   '  );',
 ].join('\n');
-const TREE_MESH_OUT_ANCHOR = '  out.camRelPos = camRelPos;';
+const TREE_MESH_OUT_ANCHOR = '  out.worldNormal = worldNormal;';
 const TREE_MESH_OUT_HOOKED = [
+  '  out.worldNormal = worldNormal;',
   '  out.camRelPos = camRelPos;',
   '  out.prevCamRelPos = prevCamRelPos;',
 ].join('\n');
 const TREE_MESH_CALL_ANCHOR =
-  '  let color = shadeTreeSurface(albedo, in.worldNormal, viewDir, distM, isLeaf);';
-const TREE_MESH_CALL_HOOKED =
-  '  let color = shadeTreeSurface(albedo, in.worldNormal, viewDir, distM, isLeaf, in.camRelPos, in.clipPos.xy * frame.internalSize.zw);';
-const TREE_IMP_VOUT_ANCHOR = '  @location(4) @interpolate(flat) instParams: vec4<f32>,';
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);';
+const TREE_MESH_CALL_HOOKED = [
+  '  let distM = length(in.camRelPos);',
+  '  let viewDir = -in.camRelPos / max(distM, 1e-4);',
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw), 1.0);',
+].join('\n');
+const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat) lightParams: vec2<f32>,';
 const TREE_IMP_VOUT_HOOKED = [
-  '  @location(4) @interpolate(flat) instParams: vec4<f32>,',
-  '  @location(5) prevWindDelta: vec3<f32>,',
+  '  @location(3) @interpolate(flat) lightParams: vec2<f32>,',
+  '  @location(4) @interpolate(flat) hookViewDirDist: vec4<f32>,',
+  '  @location(5) camRelPos: vec3<f32>,',
+  '  @location(6) prevWindDelta: vec3<f32>,',
 ].join('\n');
 const TREE_IMP_WIND_ANCHOR =
-  '  let camRelPos = centerCamRel + worldRight * (q.x * halfExtent + swayOffset) + worldUp * (q.y * halfExtent);';
+  '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent);';
 const TREE_IMP_WIND_HOOKED = [
   '  let stiffImp = 1.0 - topMask * topMask;',
   '  let sharedWind = windOffset(vec3<f32>(ds, du, baseH), stiffImp, phase, frame.wind);',
@@ -227,24 +262,20 @@ const TREE_IMP_WIND_HOOKED = [
   '  let prevSharedWind = windOffset(vec3<f32>(ds, du, baseH), stiffImp, phase, prevFrameWind);',
   '  let prevWorldSharedWind = vec3<f32>(prevSharedWind.x * cosTheta - prevSharedWind.z * sinTheta, prevSharedWind.y, prevSharedWind.x * sinTheta + prevSharedWind.z * cosTheta);',
   '  let prevWindDelta = worldRight * (prevSwayOffset - swayOffset) + (prevWorldSharedWind - worldSharedWind);',
-  '  let camRelPos = centerCamRel + worldRight * (q.x * halfExtent + swayOffset) + worldUp * (q.y * halfExtent) + worldSharedWind;',
+  '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;',
 ].join('\n');
-const TREE_IMP_OUT_ANCHOR =
-  '  out.instParams = vec4<f32>(inst.yawTintFadePhase.y, inst.yawTintFadePhase.z, distM, halfExtent);';
+const TREE_IMP_OUT_ANCHOR = '  out.lightParams = vec2<f32>(distCalm, backScatter);';
 const TREE_IMP_OUT_HOOKED = [
-  '  out.instParams = vec4<f32>(inst.yawTintFadePhase.y, inst.yawTintFadePhase.z, distM, halfExtent);',
+  '  out.lightParams = vec2<f32>(distCalm, backScatter);',
+  '  out.hookViewDirDist = vec4<f32>(worldViewDir, distM);',
+  '  out.camRelPos = camRelPos;',
   '  out.prevWindDelta = prevWindDelta;',
 ].join('\n');
 const TREE_IMP_CALL_ANCHOR =
-  '  let color = shadeTreeSurface(albedo, worldN, in.worldViewDir, in.instParams.z, 0.72);';
+  '  let color = shadeTreeLit(shadedAlbedo, worldN, 0.72, in.lightParams.y);';
 const TREE_IMP_CALL_HOOKED = [
-  '  let depthOffsetTmp = (ndSample.a - 0.5) * 2.0 * in.instParams.w;',
-  '  let fragDepthTmp = clamp((in.clipRay.x + in.clipRay.z * depthOffsetTmp) / max(in.clipRay.y + in.clipRay.w * depthOffsetTmp, 1e-4), 0.0, 1.0);',
   '  let screenUvTmp = in.clipPos.xy * frame.internalSize.zw;',
-  '  let ndcTmp = vec2<f32>(screenUvTmp.x * 2.0 - 1.0, 1.0 - screenUvTmp.y * 2.0);',
-  '  let worldHTmp = frame.invViewProj * vec4<f32>(ndcTmp, fragDepthTmp, 1.0);',
-  '  let hitCamRelPos = select(-in.worldViewDir * (in.instParams.z - depthOffsetTmp), worldHTmp.xyz / worldHTmp.w, worldHTmp.w > 1e-6);',
-  '  let color = shadeTreeSurface(albedo, worldN, in.worldViewDir, in.instParams.z, 0.72, hitCamRelPos, screenUvTmp);',
+  '  let color = shadeTreeLit(shadedAlbedo, worldN, 0.72, in.lightParams.y, in.hookViewDirDist.xyz, in.hookViewDirDist.w, in.camRelPos, screenUvTmp);',
 ].join('\n');
 
 const TREE_MESH_PREPASS_WGSL = /* wgsl */ `
@@ -287,60 +318,63 @@ fn fsPrepassFade(in: VOut) -> TreePrepassOut {
 }
 `;
 
+// Matches impostor-draw.wgsl (#409): omits `@builtin(frag_depth)` so Early-Z stays active
+// and `#impostorEqualPipeline` matches the invariant quad clip depth written here.
 const TREE_IMP_PREPASS_WGSL = /* wgsl */ `
 struct TreeImpPrepassOut {
   @location(0) normalRoughness: vec4<f32>,
   @location(1) motion: vec2<f32>,
-  @builtin(frag_depth) depth: f32,
 };
 
 @fragment
 fn fsPrepass(in: VOut) -> TreeImpPrepassOut {
-  if (!treeDitherKeep(in.clipPos.xy, in.instParams.y)) {
+  if (!treeDitherKeep(in.clipPos.xy, in.atlasParams.z)) {
     discard;
   }
-  let elevT = smoothstep(0.35, 0.65, in.viewParams.y);
-  let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
-  let elevRow = select(0.0, 1.0, elevNoise < elevT);
+  let elevT = in.atlasParams.y;
+  var elevRow = 0.0;
+  if (elevT >= 1.0) {
+    elevRow = 1.0;
+  } else if (elevT > 0.0) {
+    let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
+    elevRow = select(0.0, 1.0, elevNoise < elevT);
+  }
   let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
   let atlasUv = vec2<f32>(
-    (in.viewParams.x + inset.x) * IMPOSTOR_INV_AZIMUTHS,
+    (in.atlasParams.x + inset.x) * IMPOSTOR_INV_AZIMUTHS,
     (elevRow + inset.y) * IMPOSTOR_INV_ELEVATIONS,
   );
   let layer = i32(bucket.ids.z);
   let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
-  let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
-  if (albedoSample.a < 0.45 || ndSample.a <= 0.001) {
+  if (albedoSample.a < 0.45) {
     discard;
   }
+  let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
   let nLocal = ndSample.rgb * 2.0 - 1.0;
-  let yaw = in.viewParams.z;
-  let cy = cos(yaw);
-  let sy = sin(yaw);
-  let nTan = vec3<f32>(nLocal.x * cy - nLocal.y * sy, nLocal.x * sy + nLocal.y * cy, nLocal.z);
-  let worldN = normalize(cylinderRotateNormal(nTan, in.viewParams.w, frame.ring.x));
-  let depthOffsetM = (ndSample.a - 0.5) * 2.0 * in.instParams.w;
-  let hitClipZ = in.clipRay.x + in.clipRay.z * depthOffsetM;
-  let hitClipW = in.clipRay.y + in.clipRay.w * depthOffsetM;
-  let fragDepth = clamp(hitClipZ / max(hitClipW, 1e-4), 0.0, 1.0);
+  let cy = in.rotTrig.x;
+  let sy = in.rotTrig.y;
+  let sinTheta = in.rotTrig.z;
+  let cosTheta = in.rotTrig.w;
+  let nTanX = nLocal.x * cy - nLocal.y * sy;
+  let nTanY = nLocal.x * sy + nLocal.y * cy;
+  let worldN = normalize(vec3<f32>(
+    nTanX * cosTheta - nLocal.z * sinTheta,
+    nTanY,
+    nTanX * sinTheta + nLocal.z * cosTheta,
+  ));
   let curJitUv = in.clipPos.xy * frame.internalSize.zw;
   let curUv = curJitUv - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let curJitNdc = vec2<f32>(curJitUv.x * 2.0 - 1.0, 1.0 - curJitUv.y * 2.0);
-  let curWorldH = frame.invViewProj * vec4<f32>(curJitNdc, fragDepth, 1.0);
+  let prevCamRelPos = in.camRelPos + in.prevWindDelta;
+  let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (curWorldH.w > 1e-6) {
-    let prevCamRelPos = curWorldH.xyz / curWorldH.w + in.prevWindDelta;
-    let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
-    if (prevClip.w > 1e-6) {
-      let prevNdc = prevClip.xy / prevClip.w;
-      let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-      motionUv = curUv - prevUv;
-    }
+  if (prevClip.w > 1e-6) {
+    let prevNdc = prevClip.xy / prevClip.w;
+    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    motionUv = curUv - prevUv;
   }
   var out: TreeImpPrepassOut;
   out.normalRoughness = vec4<f32>(octEncode(worldN), 0.76, 3.0 / 255.0);
   out.motion = motionUv;
-  out.depth = fragDepth;
   return out;
 }
 `;
@@ -350,14 +384,31 @@ function replaceAnchor(src: string, anchor: string, replacement: string, label: 
   return src.replace(anchor, replacement);
 }
 
+function replaceAllAnchor(src: string, anchor: string, replacement: string, label: string): string {
+  if (!src.includes(anchor)) throw new Error(`${label} anchor not found`);
+  return src.replaceAll(anchor, replacement);
+}
+
 function buildTreeLightingWgsl(): string {
-  const withSig = replaceAnchor(
+  let hooked = replaceAnchor(
     TREE_LIGHTING_WGSL,
+    TREE_LIGHT_LIT_SIG_ANCHOR,
+    TREE_LIGHT_LIT_SIG_HOOKED,
+    'trees/lighting.ts shadeTreeLit signature',
+  );
+  hooked = replaceAnchor(hooked, TREE_LIGHT_RET_ANCHOR, TREE_LIGHT_RET_HOOKED, 'trees/lighting.ts');
+  hooked = replaceAnchor(
+    hooked,
     TREE_LIGHT_SIG_ANCHOR,
     TREE_LIGHT_SIG_HOOKED,
-    'trees/lighting.ts signature',
+    'trees/lighting.ts shadeTreeSurface signature',
   );
-  return replaceAnchor(withSig, TREE_LIGHT_RET_ANCHOR, TREE_LIGHT_RET_HOOKED, 'trees/lighting.ts');
+  return replaceAnchor(
+    hooked,
+    TREE_LIGHT_SURFACE_RET_ANCHOR,
+    TREE_LIGHT_SURFACE_RET_HOOKED,
+    'trees/lighting.ts shadeTreeSurface call',
+  );
 }
 
 /** Composes trees.wgsl with invariant clip position, M1.5 neutral hooks, and opaque/fade prepass. */
@@ -367,7 +418,7 @@ export function buildTreeMeshShaderWgsl(): string {
   hooked = replaceAnchor(hooked, TREE_MESH_BASE_ANCHOR, TREE_MESH_BASE_HOOKED, 'trees.wgsl base');
   hooked = replaceAnchor(hooked, TREE_MESH_WIND_ANCHOR, TREE_MESH_WIND_HOOKED, 'trees.wgsl wind');
   hooked = replaceAnchor(hooked, TREE_MESH_OUT_ANCHOR, TREE_MESH_OUT_HOOKED, 'trees.wgsl out');
-  hooked = replaceAnchor(
+  hooked = replaceAllAnchor(
     hooked,
     TREE_MESH_CALL_ANCHOR,
     TREE_MESH_CALL_HOOKED,
@@ -378,7 +429,7 @@ export function buildTreeMeshShaderWgsl(): string {
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientAtWgsl,
-    shadowAtWgsl,
+    shadowAtWgsl(2),
     foliageWgsl,
     windWgsl,
     buildTreeLightingWgsl(),
@@ -424,7 +475,7 @@ export function buildTreeImpostorShaderWgsl(): string {
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientAtWgsl,
-    shadowAtWgsl,
+    shadowAtWgsl(2),
     foliageWgsl,
     windWgsl,
     buildTreeLightingWgsl(),
@@ -584,6 +635,7 @@ export class TreePass implements RenderPass {
   #bucketBgl: GPUBindGroupLayout | null = null;
   #cullBindGroup: GPUBindGroup | null = null;
   #meshBindGroup: GPUBindGroup | null = null;
+  #shadows: ShadowResources | null = null;
   #impostorBindGroup: GPUBindGroup | null = null;
   #bucketBindGroup: GPUBindGroup | null = null;
   #boundUniforms: GPUBuffer | null = null;
@@ -863,7 +915,7 @@ export class TreePass implements RenderPass {
           buffer: { type: 'uniform' },
         },
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
         { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
@@ -907,8 +959,11 @@ export class TreePass implements RenderPass {
       code: TREE_IMPOSTOR_SHADER_WGSL,
     });
 
+    this.#shadows?.release();
+    const shadows = ShadowResources.acquire(device);
+    this.#shadows = shadows;
     const meshPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#meshBgl, this.#bucketBgl],
+      bindGroupLayouts: [this.#meshBgl, this.#bucketBgl, shadows.layout],
     });
     const meshVertex: GPUVertexState = {
       module: meshModule,
@@ -926,7 +981,7 @@ export class TreePass implements RenderPass {
     };
 
     const impostorPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl],
+      bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl, shadows.layout],
     });
     const prepassTargets: GPUColorTargetState[] = [
       { format: RENDER_TARGETS.normalRoughness.format },
@@ -1462,10 +1517,15 @@ export class TreePass implements RenderPass {
     const activeMaskHi = this.#preparedActiveMaskHi;
     const slots = meshes.atlas.slots;
     const stride = this.#bucketStrideBytes;
+    const shadows = this.#shadows;
+    if (!shadows) return;
+    shadows.flush();
+    const shadowBg = shadows.bindGroup;
     const dyn = this.#dynOffset;
 
     if ((frameBandMask & (BAND_BIT_FULL | BAND_BIT_SIMPLE)) !== 0 && this.#meshBindGroup) {
       rpass.setBindGroup(0, this.#meshBindGroup);
+      rpass.setBindGroup(2, shadowBg);
       rpass.setVertexBuffer(0, meshes.vertexBuffer);
       rpass.setIndexBuffer(meshes.indexBuffer, 'uint32');
 
@@ -1526,6 +1586,7 @@ export class TreePass implements RenderPass {
     ) {
       rpass.setPipeline(impostorPipeline);
       rpass.setBindGroup(0, this.#impostorBindGroup);
+      rpass.setBindGroup(2, shadowBg);
       for (let v = 0; v < variantCount; v++) {
         if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
         if (!impostors.queue.isReady(v)) continue;
@@ -1572,6 +1633,8 @@ export class TreePass implements RenderPass {
     this.#bucketBgl = null;
     this.#cullBindGroup = null;
     this.#meshBindGroup = null;
+    this.#shadows?.release();
+    this.#shadows = null;
     this.#impostorBindGroup = null;
     this.#bucketBindGroup = null;
     this.#clearPipeline = null;

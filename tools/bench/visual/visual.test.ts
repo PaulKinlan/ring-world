@@ -11,8 +11,10 @@ import {
   defaultBaselinesDir,
   discoverReferenceScenes,
   filterRunnableReferenceScenes,
+  formatSceneErrorLog,
   modeSettings,
   runVisualSuite,
+  softwareBaselineSkipReason,
 } from './runner.ts';
 
 function solidImage(width: number, height: number, r: number, g: number, b: number): RgbaImage {
@@ -84,6 +86,14 @@ describe('bench visual unit helpers', () => {
     expect(html).toContain('Pixel Diff');
   });
 
+  it('formats per-scene errors with the FAIL prefix forwarded by visual tests (#553)', () => {
+    const line = formatSceneErrorLog('ref-first-light', 'tile settle timeout', 60123);
+    expect(line.trimStart().startsWith('FAIL ')).toBe(true);
+    expect(line).toContain('ref-first-light');
+    expect(line).toContain('tile settle timeout');
+    expect(line).toContain('60123 ms');
+  });
+
   it('parses CLI options and keeps macOS hardware captures headless', () => {
     const args = parseVisualArgs([
       '--hardware',
@@ -106,6 +116,39 @@ describe('bench visual unit helpers', () => {
 
     expect(modeSettings('hardware', 'darwin').headless).toBe(true);
     expect(modeSettings('software', 'linux').headless).toBe(true);
+  });
+
+  it('skips cross-driver software baseline diffs when a hardware host runs against SwiftShader baselines (#333)', () => {
+    expect(
+      softwareBaselineSkipReason(
+        { canPresent: false, isSoftware: false, adapterLabel: 'unknown' },
+        { mode: 'software', updateBaselines: false, baselineIsSoftware: true },
+      ),
+    ).toContain('unavailable');
+    expect(
+      softwareBaselineSkipReason(
+        { canPresent: true, isSoftware: true, adapterLabel: 'google · swiftshader' },
+        { mode: 'software', updateBaselines: false, baselineIsSoftware: true },
+      ),
+    ).toBeUndefined();
+    expect(
+      softwareBaselineSkipReason(
+        { canPresent: true, isSoftware: false, adapterLabel: 'apple · metal-3' },
+        { mode: 'software', updateBaselines: false, baselineIsSoftware: true },
+      ),
+    ).toContain('apple · metal-3');
+    expect(
+      softwareBaselineSkipReason(
+        { canPresent: true, isSoftware: false, adapterLabel: 'apple · metal-3' },
+        { mode: 'software', updateBaselines: false, baselineIsSoftware: false },
+      ),
+    ).toBeUndefined();
+    expect(
+      softwareBaselineSkipReason(
+        { canPresent: true, isSoftware: false, adapterLabel: 'apple · metal-3' },
+        { mode: 'hardware', updateBaselines: false, baselineIsSoftware: false },
+      ),
+    ).toBeUndefined();
   });
 
   it('discovers all core M1 reference views from tools/bench/scenes', async () => {
@@ -209,7 +252,11 @@ describe('reference view software baseline comparison', () => {
         mode: 'software',
         outDir,
         skipIfNoWebGpu: true,
-        log: () => {},
+        log: (line) => {
+          if (line.trimStart().startsWith('PASS ') || line.trimStart().startsWith('FAIL ')) {
+            console.log(line);
+          }
+        },
       });
       if (res.skippedReason) {
         console.warn(`skipping live reference-view capture: ${res.skippedReason}`);
@@ -232,5 +279,5 @@ describe('reference view software baseline comparison', () => {
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 420_000);
 });

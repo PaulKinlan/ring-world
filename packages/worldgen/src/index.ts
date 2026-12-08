@@ -31,6 +31,12 @@ export {
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
 export {
+  featuresNear,
+  type SectorBounds,
+  sectorBoundsFor,
+  sectorFeatures,
+} from './features/index.ts';
+export {
   PLANT_CELL_AREA_M2,
   PLANT_CELL_SIZE_M,
   PLANT_CELLS_PER_TILE,
@@ -41,6 +47,35 @@ export {
 } from './life/placement/density.ts';
 export { placePlants } from './life/placement/place.ts';
 export { growTree } from './life/shapes/grow.ts';
+export {
+  type AssemblageMember,
+  type Biosphere,
+  type ClimateAffinity,
+  DRIFTER_STRANGENESS_THRESHOLD,
+  type DuskResponse,
+  deriveLineage,
+  deriveSpecies,
+  type EcologicalRole,
+  type FloraBodyPlan,
+  type Gait,
+  generateBiosphere,
+  generateTreeOfLife,
+  gravityHeightScale,
+  type Habitat,
+  type KingdomId,
+  type Lineage,
+  MAX_LINEAGES,
+  MIN_LINEAGES,
+  type ProvinceAssemblage,
+  provinceAssemblage,
+  type Species,
+  type SurfaceKind,
+  type SurvivalHooks,
+  type Symmetry,
+  TREE_OF_LIFE_FLAG,
+  type TreeOfLife,
+  type TreeOfLifeOptions,
+} from './life/tree-of-life/index.ts';
 export {
   addNetworkToOverview,
   addPackedNetworkToOverview,
@@ -72,6 +107,7 @@ export {
 } from './terrain/layers.ts';
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
+export * from './volume/index.ts';
 export { createWater } from './water/index.ts';
 export { unpackNetwork } from './water/network/pack.ts';
 export {

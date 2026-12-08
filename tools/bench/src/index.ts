@@ -1,5 +1,13 @@
-// @arcward/tool-bench: Benchmark scenes, Playwright runner, baseline comparison and --gpu-check.
+// @arcward/tool-bench: Benchmark scenes, Playwright runner, baseline comparison, visual suite and --gpu-check.
 // Public entry point. Other packages may import only from here.
+export { parseVisualArgs, runVisualCli, type VisualCliArgs } from '../visual/cli.ts';
+export {
+  discoverReferenceScenes,
+  runVisualSuite,
+  type VisualMode,
+  type VisualRunOptions,
+  type VisualSuiteResult,
+} from '../visual/runner.ts';
 export { type BenchCliArgs, parseBenchArgs, USAGE } from './args.ts';
 export {
   compareReports,

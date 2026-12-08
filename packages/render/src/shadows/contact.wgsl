@@ -1,0 +1,123 @@
+// Screen-space contact shadow compute shader (`contact.ts`).
+// Prepended with `FRAME_UNIFORMS_WGSL` and `DEPTH_RECONSTRUCT_WGSL`.
+// Reads internal reversed-Z `depth32float` and `normalRoughness` (`rgba8unorm`, octahedral
+// local normal in `.rg`), marches 12 short world-space steps towards `frame.sunDir.xyz`,
+// and writes visibility `[0, 1]` to `.r` of an `rgba8unorm` target bound by `ShadowResources`.
+
+const CONTACT_STEPS: i32 = 12;
+const CONTACT_FADE_START_M: f32 = 30.0;
+const CONTACT_FADE_END_M: f32 = 45.0;
+const CONTACT_MIN_MARCH_M: f32 = 0.6;
+const CONTACT_MAX_MARCH_M: f32 = 1.8;
+const CONTACT_MARCH_DIST_SCALE: f32 = 0.12;
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var normalRoughnessTex: texture_2d<f32>;
+@group(0) @binding(3) var outContact: texture_storage_2d<rgba8unorm, write>;
+
+// Interleaved gradient noise in [0, 1) keyed by pixel coordinates and frame index.
+fn contactIgn(px: vec2<f32>, frameIdx: f32) -> f32 {
+  let q = px + (frameIdx % 64.0) * 5.588238;
+  return fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
+}
+
+fn octDecodeContact(e: vec2<f32>) -> vec3<f32> {
+  var v = vec3<f32>(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+  if (v.z < 0.0) {
+    let sx = select(-1.0, 1.0, v.x >= 0.0);
+    let sy = select(-1.0, 1.0, v.y >= 0.0);
+    v = vec3<f32>((1.0 - abs(v.y)) * sx, (1.0 - abs(v.x)) * sy, v.z);
+  }
+  return normalize(v);
+}
+
+fn traceContactShadow(
+  uv: vec2<f32>,
+  depth: f32,
+  normal: vec3<f32>,
+  depthDims: vec2<i32>,
+  jitter: f32,
+) -> f32 {
+  let sun = frame.sunDir.xyz;
+  if (depth <= 0.0 || sun.z <= 0.0 || frame.sunDir.w <= 0.0) {
+    return 1.0;
+  }
+  if (dot(normal, sun) <= 0.0) {
+    return 1.0;
+  }
+
+  let ndc0 = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let pos = unprojectReversedZ(ndc0, depth, frame.invViewProj);
+  let dist = length(pos);
+  if (dist >= CONTACT_FADE_END_M) {
+    return 1.0;
+  }
+
+  let marchLen = clamp(dist * CONTACT_MARCH_DIST_SCALE, CONTACT_MIN_MARCH_M, CONTACT_MAX_MARCH_M);
+  let normalBias = max(0.015, dist * (1.0 / max(1.0, f32(depthDims.y))) * 1.5);
+  let thickness = max(0.25, marchLen * 0.55);
+  let minDepthBias = max(0.012, dist * 0.002);
+  let start = pos + normal * normalBias;
+  let distFade = 1.0 - smoothstep(CONTACT_FADE_START_M, CONTACT_FADE_END_M, dist);
+
+  let maxCoord = depthDims - vec2<i32>(1);
+  let fDims = vec2<f32>(depthDims);
+  var occ = 0.0;
+  for (var i = 0; i < CONTACT_STEPS; i++) {
+    let tFrac = clamp((f32(i) + jitter) / f32(CONTACT_STEPS), 0.02, 1.0);
+    let p = start + sun * (tFrac * marchLen);
+    let clip = frame.viewProj * vec4<f32>(p, 1.0);
+    if (clip.w <= 1e-5) {
+      break;
+    }
+    let suv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5;
+    if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) {
+      break;
+    }
+    let coord = clamp(vec2<i32>(floor(suv * fDims)), vec2<i32>(0), maxCoord);
+    let sceneDepth = textureLoad(depthTex, coord, 0);
+    if (sceneDepth <= 0.0) {
+      continue;
+    }
+    let rayZ = linearDepthFromReversedZ(clip.z / clip.w);
+    let sceneZ = linearDepthFromReversedZ(sceneDepth);
+    let diff = rayZ - sceneZ;
+    if (diff > minDepthBias && diff < thickness) {
+      let rayFade = 1.0 - smoothstep(0.85, 1.0, tFrac);
+      let edge = max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0;
+      let edgeFade = 1.0 - smoothstep(0.85, 1.0, edge);
+      occ = max(occ, rayFade * edgeFade * distFade);
+      if (occ >= 0.999) {
+        break;
+      }
+    }
+  }
+  return 1.0 - occ;
+}
+
+@compute @workgroup_size(8, 8)
+fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
+  let outDims = textureDimensions(outContact);
+  if (id.x >= outDims.x || id.y >= outDims.y) {
+    return;
+  }
+  let depthDims = vec2<i32>(textureDimensions(depthTex));
+  let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
+  let coord = clamp(vec2<i32>(floor(uv * vec2<f32>(depthDims))), vec2<i32>(0), depthDims - vec2<i32>(1));
+  let depth = textureLoad(depthTex, coord, 0);
+  if (depth <= 0.0) {
+    textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
+    return;
+  }
+  let nrDims = vec2<i32>(textureDimensions(normalRoughnessTex));
+  var normal = vec3<f32>(0.0, 0.0, 1.0);
+  if (nrDims.x > 1 && nrDims.y > 1) {
+    let nrCoord = clamp(vec2<i32>(floor(uv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
+    let nr = textureLoad(normalRoughnessTex, nrCoord, 0);
+    normal = octDecodeContact(nr.rg * 2.0 - 1.0);
+  }
+  let jitter = clamp(contactIgn(vec2<f32>(id.xy), frame.time.z), 0.02, 0.98);
+  let vis = traceContactShadow(uv, depth, normal, depthDims, jitter);
+  textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(vis, 0.0, 0.0, 1.0));
+}

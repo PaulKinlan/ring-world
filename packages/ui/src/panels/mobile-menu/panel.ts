@@ -161,12 +161,10 @@ const panel: Panel = {
 
     const openSheet = () => {
       if (sheet.open) return;
-      // Hand the touches to the sheet: let go of the stick, the look finger and any held
-      // button, exactly as the game does when the tab loses focus (input and the touch
-      // panel both release everything on window blur). The modal sheet then covers the
-      // canvas, so no new touch reaches the game until it closes. Workaround until input
-      // has a public release (issue #416).
-      win.dispatchEvent(new Event('blur'));
+      // Hand input to the sheet: release held keys, stick, look finger and virtual buttons
+      // via the host app's InputHandle.releaseAll() and overlay touch controls before the
+      // modal dialog covers the canvas.
+      api.releaseGameInput?.();
       syncQuality();
       sheet.showModal();
       setAttr(button, 'aria-expanded', 'true');
