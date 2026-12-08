@@ -9,6 +9,7 @@ import {
   ShaderDebugPass,
   shaderDebugModeIndex,
 } from './pass.ts';
+import { clampProbeCoord, decodeProbeReadback } from './probe.ts';
 
 describe('shader-debug pure math', () => {
   it('places all modes strictly after debug-grid (790) and before resolve/post (800/850)', () => {
@@ -44,5 +45,31 @@ describe('shader-debug pure math', () => {
     // Clamping outside [0, 1] stays bounded.
     expect(evalDepthHeatmap(-5)).toEqual(evalDepthHeatmap(0));
     expect(evalDepthHeatmap(5)).toEqual(evalDepthHeatmap(1));
+  });
+
+  it('clamps probe coordinates and decodes sky, surface, and degenerate readbacks', () => {
+    expect(clampProbeCoord(-0.5)).toBe(0);
+    expect(clampProbeCoord(2)).toBe(1);
+    expect(clampProbeCoord(Number.NaN)).toBe(0.5);
+
+    const sky = decodeProbeReadback(0.25, 0.1, new Float32Array(8));
+    expect(sky).toEqual({
+      normX: 0.25,
+      normY: 0.1,
+      depth: 0,
+      distanceM: Number.POSITIVE_INFINITY,
+      worldPos: null,
+      normal: null,
+    });
+
+    const hit = decodeProbeReadback(0.5, 0.75, new Float32Array([12, -3, -4, 0.004, 0, 0, 1, 1]));
+    expect(hit.depth).toBeCloseTo(0.004, 6);
+    expect(hit.distanceM).toBeCloseTo(13, 5);
+    expect(hit.worldPos).toEqual([12, -3, -4]);
+    expect(hit.normal).toEqual([0, 0, 1]);
+
+    const degen = decodeProbeReadback(0.5, 0.5, new Float32Array([3, 4, 0, 0.01, 0, 0, 1, 0]));
+    expect(degen.worldPos).toEqual([3, 4, 0]);
+    expect(degen.normal).toBeNull();
   });
 });

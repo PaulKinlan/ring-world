@@ -466,4 +466,169 @@ describe('createAtlasStore (IndexedDB)', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     if (beaconSpy) expect(beaconSpy).not.toHaveBeenCalled();
   });
+
+  it('recovers and reopens IndexedDB after an unexpected db.onclose event and guards NaN debounceMs', async () => {
+    const key = '1:5555555555555555:reopen';
+    const snap = sampleSnapshot(key, 1, 'After close');
+    let opens = 0;
+    interface FakeDbHandle {
+      onversionchange: (() => void) | null;
+      onclose: (() => void) | null;
+      closed: boolean;
+    }
+    const openedDbs: FakeDbHandle[] = [];
+    const rows = new Map<string, unknown>();
+
+    const fakeIdb = {
+      open() {
+        opens += 1;
+        const req: {
+          result?: unknown;
+          onupgradeneeded: (() => void) | null;
+          onsuccess: (() => void) | null;
+          onerror: (() => void) | null;
+          onblocked: (() => void) | null;
+        } = {
+          onupgradeneeded: null,
+          onsuccess: null,
+          onerror: null,
+          onblocked: null,
+        };
+        const db = {
+          onversionchange: null as (() => void) | null,
+          onclose: null as (() => void) | null,
+          closed: false,
+          close() {
+            db.closed = true;
+          },
+          transaction(_storeName: string, _mode: string) {
+            if (db.closed) throw new DOMException('Connection closed', 'InvalidStateError');
+            const tx: {
+              oncomplete: (() => void) | null;
+              onerror: (() => void) | null;
+              onabort: (() => void) | null;
+              objectStore(): {
+                put(rec: { ringKey: string }): void;
+                get(k: string): {
+                  result?: unknown;
+                  onsuccess: (() => void) | null;
+                  onerror: (() => void) | null;
+                };
+              };
+            } = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  put(rec) {
+                    rows.set(rec.ringKey, rec);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  get(k) {
+                    const getReq: {
+                      result?: unknown;
+                      onsuccess: (() => void) | null;
+                      onerror: (() => void) | null;
+                    } = {
+                      result: rows.get(k),
+                      onsuccess: null,
+                      onerror: null,
+                    };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        openedDbs.push(db);
+        req.result = db;
+        queueMicrotask(() => req.onsuccess?.());
+        return req as unknown as IDBOpenDBRequest;
+      },
+    } as unknown as IDBFactory;
+
+    const store = track(
+      createAtlasStore({ indexedDB: fakeIdb, debounceMs: Number.NaN, eventTarget: null }),
+    );
+    store.save(snap);
+    await store.flush();
+    expect(opens).toBe(1);
+
+    // Simulate browser forcibly closing the IDB connection (eviction / clear site data).
+    const firstDb = openedDbs[0];
+    expect(firstDb).toBeDefined();
+    if (firstDb) {
+      firstDb.closed = true;
+      firstDb.onclose?.();
+    }
+
+    const loaded = await store.load(key);
+    expect(opens).toBe(2);
+    expect(loaded).toEqual(snap);
+  });
+
+  it('round-trips visitedSectors, accepts legacy records without it, and rejects corrupt visitedSectors (#681)', async () => {
+    const events: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    const eventSpy = vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      if (name === 'atlas.store.rejected') events.push({ name, data });
+    });
+    try {
+      const dbName = freshDbName('visited-sectors');
+      const okKey = '1:5555555555555555:visited-ok';
+      const legacyKey = '1:6666666666666666:visited-legacy';
+      const badTypeKey = '1:7777777777777777:visited-bad-type';
+      const badKeyFormat = '1:8888888888888888:visited-bad-key';
+
+      const withVisited: AtlasSnapshot = {
+        ...sampleSnapshot(okKey, 2, 'Visited camp'),
+        sectorsVisited: 3,
+        visitedSectors: ['0/0', '1/0', '-2/3'],
+      };
+      const legacySnap = sampleSnapshot(legacyKey, 1, 'Legacy camp');
+      expect(legacySnap.visitedSectors).toBeUndefined();
+
+      const store = track(createAtlasStore({ dbName, debounceMs: 5_000, eventTarget: null }));
+      store.save(withVisited);
+      await store.flush();
+      store.save(legacySnap);
+      await store.flush();
+
+      const badTypeRecord = {
+        version: ATLAS_VERSION,
+        ringKey: badTypeKey,
+        savedAtMs: 50_000,
+        snapshot: { ...sampleSnapshot(badTypeKey, 1), visitedSectors: '0/0' },
+      };
+      const badKeyRecord = {
+        version: ATLAS_VERSION,
+        ringKey: badKeyFormat,
+        savedAtMs: 51_000,
+        snapshot: { ...sampleSnapshot(badKeyFormat, 1), visitedSectors: ['0/0', '01/2'] },
+      };
+      await putRawRecord(dbName, badTypeRecord);
+      await putRawRecord(dbName, badKeyRecord);
+
+      const reader = track(createAtlasStore({ dbName, eventTarget: null }));
+      expect(await reader.load(okKey)).toEqual(withVisited);
+      expect(await reader.load(legacyKey)).toEqual(legacySnap);
+      expect(await reader.load(badTypeKey)).toBeNull();
+      expect(await reader.load(badKeyFormat)).toBeNull();
+
+      // Corrupt records remain untouched in IndexedDB and are omitted from rings() where header fails.
+      expect(await getRawRecord(dbName, badTypeKey)).toEqual(badTypeRecord);
+      expect(await getRawRecord(dbName, badKeyFormat)).toEqual(badKeyRecord);
+
+      expect(events.map((e) => e.data?.reason)).toEqual(['invalid-snapshot', 'invalid-snapshot']);
+      const serialized = JSON.stringify(events);
+      expect(serialized).not.toContain('01/2');
+      expect(serialized).not.toContain(badTypeKey);
+      expect(serialized).not.toContain(badKeyFormat);
+    } finally {
+      eventSpy.mockRestore();
+    }
+  });
 });

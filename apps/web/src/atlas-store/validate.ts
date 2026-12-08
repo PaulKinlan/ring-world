@@ -1,4 +1,10 @@
-import { ATLAS_VERSION, type AtlasSnapshot, FEATURE_KIND_IDS, type RingKey } from '@arcward/core';
+import {
+  ATLAS_VERSION,
+  type AtlasSnapshot,
+  FEATURE_KIND_IDS,
+  parseSectorKey,
+  type RingKey,
+} from '@arcward/core';
 
 /** Stored envelope written to the `rings` IndexedDB object store (keyed by `ringKey`). */
 export interface StoredAtlasRecord {
@@ -143,13 +149,22 @@ export async function validateAtlasRecord(
     !Number.isSafeInteger(snap.sectorsVisited) ||
     snap.sectorsVisited < 0 ||
     !Array.isArray(snap.entries) ||
-    !Array.isArray(snap.waypoints)
+    !Array.isArray(snap.waypoints) ||
+    (snap.visitedSectors !== undefined && !Array.isArray(snap.visitedSectors))
   ) {
     return reject('invalid-snapshot');
   }
 
-  const sliceBudgetMs = opts.sliceBudgetMs ?? DEFAULT_SLICE_BUDGET_MS;
-  const chunkSize = Math.max(1, opts.chunkSize ?? DEFAULT_CHUNK_SIZE);
+  const sliceBudgetMs =
+    opts.sliceBudgetMs !== undefined &&
+    Number.isFinite(opts.sliceBudgetMs) &&
+    opts.sliceBudgetMs >= 0
+      ? opts.sliceBudgetMs
+      : DEFAULT_SLICE_BUDGET_MS;
+  const chunkSize =
+    opts.chunkSize !== undefined && Number.isFinite(opts.chunkSize)
+      ? Math.max(1, Math.floor(opts.chunkSize))
+      : DEFAULT_CHUNK_SIZE;
   const now = opts.now ?? (() => performance.now());
   let sliceStart = now();
 
@@ -171,6 +186,20 @@ export async function validateAtlasRecord(
     if (!isValidWaypoint(waypoints[i])) return reject('invalid-waypoint');
   }
 
+  if (snap.visitedSectors !== undefined) {
+    const visited = snap.visitedSectors as unknown[];
+    for (let i = 0; i < visited.length; i++) {
+      if (i > 0 && i % chunkSize === 0 && now() - sliceStart >= sliceBudgetMs) {
+        await yieldMacrotask();
+        sliceStart = now();
+      }
+      const key = visited[i];
+      if (typeof key !== 'string' || parseSectorKey(key) === null) {
+        return reject('invalid-snapshot');
+      }
+    }
+  }
+
   return { ok: true, snapshot: snap as unknown as AtlasSnapshot };
 }
 
@@ -189,6 +218,7 @@ export function readRingSummary(raw: unknown): AtlasRingSummary | null {
   if (
     !Array.isArray(snap.entries) ||
     !Array.isArray(snap.waypoints) ||
+    (snap.visitedSectors !== undefined && !Array.isArray(snap.visitedSectors)) ||
     typeof snap.sectorsVisited !== 'number' ||
     !Number.isSafeInteger(snap.sectorsVisited) ||
     snap.sectorsVisited < 0

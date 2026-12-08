@@ -149,4 +149,26 @@ describe('verifyAccessJwt', () => {
       'bad signature',
     );
   });
+
+  it('cancels response body when default JWKS fetch returns non-OK (#680)', async () => {
+    let cancelled = false;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 503 },
+      )) as typeof fetch;
+    try {
+      await expect(
+        verifyAccessJwt(await sign(good()), { teamDomain: TEAM, aud: AUD }, { now: NOW }),
+      ).rejects.toThrow('certs: HTTP 503');
+      expect(cancelled).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

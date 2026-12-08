@@ -1,0 +1,699 @@
+// Ambient occlusion render pass (`#158 render-ambient`, order 160, flag `render-ambient`).
+//
+// Tier split (docs/tasks/render-ambient.md, docs/design/34-rendering-pipeline.md):
+// - `laptop` (`quality === 'low'`): zero screen-space work; callers sample baked terrain horizon
+//   occlusion directly (`HorizonOcclusionBaker` / `bakeHorizonOcclusionCpu`, `ambientAt` with
+//   `gtaoStrength = 0`).
+// - `hero` (`quality === 'high'`): half-resolution Jimenez (2016) GTAO + depth-aware 3x3 Gaussian
+//   bilateral denoise + motion-reprojected temporal variance clamp in ONE GPUComputePassEncoder
+//   (packed WebGPU-core-portable `r32uint` via `pack2x16float(ao, linZ)`), followed by a single
+//   3-vertex fullscreen blit into the `r8unorm` half-res `ambient` target matching PR #334.
+//
+// Steady-state `encode(ctx)` performs zero GPU or JS object allocations.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  GPU_PASS_BUDGETS_MS,
+  memMetric,
+  PASS_ORDER,
+  QUALITY_LEVEL_OF,
+  QUALITY_TIERS,
+  type QualityLevel,
+  RENDER_TARGETS,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+  renderTargetExtent,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
+import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import ambientAtWgsl from './ambient-at.wgsl?raw';
+import { DEFAULT_GTAO_CONFIG, type GtaoConfig } from './gtao.ts';
+import gtaoWgsl from './gtao.wgsl?raw';
+import { AmbientResources } from './resources.ts';
+
+export const PASS_ORDER_AMBIENT = PASS_ORDER.ambient;
+export const AMBIENT_TARGET_FORMAT = RENDER_TARGETS.ambient.format;
+export const AMBIENT_HERO_GPU_BUDGET_MS = GPU_PASS_BUDGETS_MS.hero.ambient;
+
+/** Feature flag gate until `#152 render-hifi-integration` switches M1.5 AO on unconditionally. */
+export const flag = 'render-ambient';
+
+/** Composed half-res GTAO + temporal bilateral compute WGSL module source. */
+export const GTAO_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  DEPTH_RECONSTRUCT_WGSL,
+  OCTAHEDRAL_WGSL,
+  gtaoWgsl,
+);
+
+/** Reusable lit-pass occlusion hook WGSL (`ambientAt`, `combineAmbientOcclusion`, `applyAmbientOcclusion`). */
+export const AMBIENT_AT_WGSL = ambientAtWgsl;
+
+/** Fullscreen half-res blit unpacking `.x` visibility from `r32uint` into `r8unorm`. */
+export const AMBIENT_BLIT_WGSL = /* wgsl */ `
+@group(0) @binding(0) var packedAoTex: texture_2d<u32>;
+
+@vertex
+fn vsFullscreen(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  let x = f32((vid << 1u) & 2u) * 2.0 - 1.0;
+  let y = 1.0 - f32(vid & 2u) * 2.0;
+  return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fsBlitAmbient(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
+  let dims = vec2<i32>(textureDimensions(packedAoTex));
+  let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+  let packed = unpack2x16float(textureLoad(packedAoTex, coord, 0).r);
+  return vec4<f32>(clamp(packed.x, 0.0, 1.0), 0.0, 0.0, 1.0);
+}
+`;
+
+export { renderTargetExtent } from '@arcward/core';
+export {
+  applyAmbientOcclusion,
+  combineAmbientOcclusion,
+  DEFAULT_GTAO_CONFIG,
+  type GtaoConfig,
+  gtaoDistanceFalloff,
+  gtaoIntegrateSlice,
+  temporalVarianceClamp,
+} from './gtao.ts';
+export {
+  bakeHorizonOcclusionCpu,
+  HORIZON_ANGLE_OFFSET_RAD,
+  HORIZON_ANGLE_STEP_RAD,
+  HORIZON_DEFAULT_GAIN,
+  HORIZON_DIRECTIONS,
+  HORIZON_OCCLUSION_WGSL,
+  HORIZON_STEPS,
+  type HorizonBakeOptions,
+  HorizonOcclusionBaker,
+  sampleHorizonOcclusionAt,
+} from './horizon.ts';
+export { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from './resources.ts';
+
+/**
+ * External G-buffer hook for standalone workbenches and tests until `#152 render-hifi-integration`
+ * populates `ctx.targets` on every frame.
+ */
+export interface AmbientExternalInputs {
+  depthView?: GPUTextureView;
+  normalRoughnessView: GPUTextureView;
+  motionView: GPUTextureView;
+  /** Optional `r8unorm` half-res output override; if omitted an owned fallback texture is written. */
+  ambientView?: GPUTextureView;
+  /** Internal resolution width matching `depthView`/`normalRoughnessView`. Defaults to `ctx.width`. */
+  internalWidth?: number;
+  /** Internal resolution height matching `depthView`/`normalRoughnessView`. Defaults to `ctx.height`. */
+  internalHeight?: number;
+}
+
+export interface AmbientPassStats {
+  tier: QualityLevel;
+  enabled: boolean;
+  internalWidth: number;
+  internalHeight: number;
+  halfWidth: number;
+  halfHeight: number;
+  historyValid: boolean;
+  frameIndex: number;
+  lastEncodeCpuMs: number;
+  vramBytes: number;
+}
+
+const GTAO_UNIFORM_BYTES = 128;
+
+export class AmbientPass implements RenderPass {
+  readonly name = 'ambient';
+  readonly order = PASS_ORDER_AMBIENT;
+  readonly stats: AmbientPassStats = {
+    tier: 'laptop',
+    enabled: false,
+    internalWidth: 0,
+    internalHeight: 0,
+    halfWidth: 0,
+    halfHeight: 0,
+    historyValid: false,
+    frameIndex: 0,
+    lastEncodeCpuMs: 0,
+    vramBytes: 0,
+  };
+
+  readonly #config: GtaoConfig = { ...DEFAULT_GTAO_CONFIG };
+  readonly #uniformF32 = new Float32Array(GTAO_UNIFORM_BYTES / 4);
+  readonly #uniformU32 = new Uint32Array(this.#uniformF32.buffer);
+  readonly #blitAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    clearValue: { r: 1, g: 0, b: 0, a: 1 },
+    loadOp: 'clear',
+    storeOp: 'store',
+  };
+  readonly #blitPassDesc: GPURenderPassDescriptor = {
+    label: 'ambient r8unorm blit',
+    colorAttachments: [this.#blitAttachment],
+  };
+
+  #device: GPUDevice | null = null;
+  #resources: AmbientResources | null = null;
+  #ringKey = '';
+  #computeBgl: GPUBindGroupLayout | null = null;
+  #gtaoPipeline: GPUComputePipeline | null = null;
+  #denoisePipeline: GPUComputePipeline | null = null;
+  #blitBgl: GPUBindGroupLayout | null = null;
+  #blitPipeline: GPURenderPipeline | null = null;
+  #uniformBuffer: GPUBuffer | null = null;
+
+  #rawTex: GPUTexture | null = null;
+  #rawView: GPUTextureView | null = null;
+  #historyTex: [GPUTexture, GPUTexture] | null = null;
+  #historyViews: [GPUTextureView, GPUTextureView] | null = null;
+  #fallbackAmbientTex: GPUTexture | null = null;
+  #fallbackAmbientView: GPUTextureView | null = null;
+
+  #gtaoBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
+  #denoiseBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
+  #blitBindGroups: [GPUBindGroup, GPUBindGroup] | null = null;
+
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #boundNormalRoughView: GPUTextureView | null = null;
+  #boundMotionView: GPUTextureView | null = null;
+
+  #external: AmbientExternalInputs | null = null;
+  #internalWidth = 0;
+  #internalHeight = 0;
+  #halfWidth = 0;
+  #halfHeight = 0;
+  #historyIndex: 0 | 1 = 0;
+  #historyValid = false;
+  #frameIndex = 0;
+  #skipR8Blit = false;
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    this.#device = device;
+    this.#resources = AmbientResources.for(device);
+    this.#resources.clear();
+    this.#ringKey = ringKey(ring);
+
+    const computeBgl = device.createBindGroupLayout({
+      label: 'ambient gtao',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d' },
+        },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+        },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'uint', viewDimension: '2d' },
+        },
+        {
+          binding: 6,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'uint', viewDimension: '2d' },
+        },
+        {
+          binding: 7,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: 'r32uint', viewDimension: '2d' },
+        },
+      ],
+    });
+    const computeLayout = device.createPipelineLayout({
+      label: 'ambient gtao',
+      bindGroupLayouts: [computeBgl],
+    });
+    const computeModule = device.createShaderModule({
+      label: 'ambient gtao',
+      code: GTAO_SHADER_WGSL,
+    });
+    const [gtaoPipeline, denoisePipeline] = await Promise.all([
+      device.createComputePipelineAsync({
+        label: 'ambient csGtao',
+        layout: computeLayout,
+        compute: { module: computeModule, entryPoint: 'csGtao' },
+      }),
+      device.createComputePipelineAsync({
+        label: 'ambient csTemporalBilateral',
+        layout: computeLayout,
+        compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
+      }),
+    ]);
+
+    const blitBgl = device.createBindGroupLayout({
+      label: 'ambient blit',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'uint', viewDimension: '2d' },
+        },
+      ],
+    });
+    const blitModule = device.createShaderModule({
+      label: 'ambient blit',
+      code: AMBIENT_BLIT_WGSL,
+    });
+    const blitPipeline = await device.createRenderPipelineAsync({
+      label: 'ambient r8unorm blit',
+      layout: device.createPipelineLayout({ label: 'ambient blit', bindGroupLayouts: [blitBgl] }),
+      vertex: { module: blitModule, entryPoint: 'vsFullscreen' },
+      fragment: {
+        module: blitModule,
+        entryPoint: 'fsBlitAmbient',
+        targets: [{ format: AMBIENT_TARGET_FORMAT }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    });
+
+    const uniformBuffer = device.createBuffer({
+      label: 'ambient gtao uniforms',
+      size: GTAO_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    this.#computeBgl = computeBgl;
+    this.#gtaoPipeline = gtaoPipeline;
+    this.#denoisePipeline = denoisePipeline;
+    this.#blitBgl = blitBgl;
+    this.#blitPipeline = blitPipeline;
+    this.#uniformBuffer = uniformBuffer;
+    this.resetHistory();
+  }
+
+  setRing(ring: RingSpec): void {
+    const next = ringKey(ring);
+    if (next !== this.#ringKey) {
+      this.#ringKey = next;
+      this.resetHistory();
+    }
+  }
+
+  /** Overrides selected GTAO runtime parameters without reallocating GPU pipelines. */
+  setConfig(partial: Partial<GtaoConfig>): void {
+    Object.assign(this.#config, partial);
+  }
+
+  get config(): Readonly<GtaoConfig> {
+    return this.#config;
+  }
+
+  /** Wires standalone G-buffer views before `#152 render-hifi-integration` supplies `ctx.targets`. */
+  setExternalInputs(inputs: AmbientExternalInputs | null): void {
+    this.#external = inputs;
+    this.#invalidateBindGroups();
+    this.resetHistory();
+  }
+
+  /** Diagnostic toggle allowing GPU checks to isolate compute cost from the `r8unorm` blit pass. */
+  setSkipR8Blit(skip: boolean): void {
+    this.#skipR8Blit = skip;
+  }
+
+  /** Discards temporal history on camera cuts, teleports, resize, or quality transitions. */
+  resetHistory(): void {
+    this.#historyValid = false;
+    this.#frameIndex = 0;
+    this.stats.historyValid = false;
+    this.stats.frameIndex = 0;
+  }
+
+  /** Latest half-resolution packed `(ao, linZ)` `r32uint` texture view for `ambientAt(...)`. */
+  get packedView(): GPUTextureView | null {
+    if (!this.#historyViews || !this.stats.enabled) return null;
+    const latest = 1 - this.#historyIndex;
+    return this.#historyViews[latest] ?? null;
+  }
+
+  /** Fallback half-resolution `r8unorm` view written when neither `ctx.targets` nor external inputs pass one. */
+  get ambientView(): GPUTextureView | null {
+    return this.#fallbackAmbientView;
+  }
+
+  encode(ctx: FrameContext): void {
+    const t0 = performance.now();
+    const tier = QUALITY_LEVEL_OF[ctx.quality];
+    this.stats.tier = tier;
+    const scale = RENDER_TARGETS.ambient.scale[tier];
+    if (
+      !QUALITY_TIERS[tier].gtao ||
+      scale <= 0 ||
+      !this.#device ||
+      !this.#gtaoPipeline ||
+      !this.#denoisePipeline ||
+      !this.#blitPipeline ||
+      !this.#uniformBuffer
+    ) {
+      if (this.stats.enabled) this.resetHistory();
+      this.stats.enabled = false;
+      this.#resources?.clear();
+      this.stats.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const ext = this.#external;
+    const targetViews = ctx.targets?.views;
+    const depthView = ext?.depthView ?? ctx.depthView;
+    const normalRoughView = ext?.normalRoughnessView ?? targetViews?.normalRoughness;
+    const motionView = ext?.motionView ?? targetViews?.motion;
+    if (!depthView || !normalRoughView || !motionView) {
+      if (this.stats.enabled) this.resetHistory();
+      this.stats.enabled = false;
+      this.#resources?.clear();
+      this.stats.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const internalW = Math.max(
+      1,
+      Math.floor(ext?.internalWidth ?? ctx.targets?.internalWidth ?? ctx.width),
+    );
+    const internalH = Math.max(
+      1,
+      Math.floor(ext?.internalHeight ?? ctx.targets?.internalHeight ?? ctx.height),
+    );
+    const halfW = renderTargetExtent(internalW, scale);
+    const halfH = renderTargetExtent(internalH, scale);
+    const externalAmbient = ext?.ambientView ?? targetViews?.ambient;
+    const needFallbackAmbient = !this.#skipR8Blit && externalAmbient === undefined;
+
+    this.#ensureTargets(this.#device, internalW, internalH, halfW, halfH, needFallbackAmbient);
+    this.#ensureBindGroups(this.#device, ctx.frameUniforms, depthView, normalRoughView, motionView);
+
+    const gtaoBgs = this.#gtaoBindGroups;
+    const denoiseBgs = this.#denoiseBindGroups;
+    const blitBgs = this.#blitBindGroups;
+    if (!gtaoBgs || !denoiseBgs || !blitBgs) {
+      this.stats.enabled = false;
+      this.stats.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const curr = this.#historyIndex;
+    this.#writeUniforms(ctx, internalW, internalH, halfW, halfH);
+
+    const groupsX = (halfW + 7) >> 3;
+    const groupsY = (halfH + 7) >> 3;
+    const cpass = ctx.encoder.beginComputePass({ label: 'ambient gtao+denoise' });
+    cpass.setPipeline(this.#gtaoPipeline);
+    cpass.setBindGroup(0, gtaoBgs[curr]);
+    cpass.dispatchWorkgroups(groupsX, groupsY);
+    cpass.setPipeline(this.#denoisePipeline);
+    cpass.setBindGroup(0, denoiseBgs[curr]);
+    cpass.dispatchWorkgroups(groupsX, groupsY);
+    cpass.end();
+
+    const ambientOut = externalAmbient ?? this.#fallbackAmbientView;
+    if (!this.#skipR8Blit && ambientOut) {
+      this.#blitAttachment.view = ambientOut;
+      const rpass = ctx.encoder.beginRenderPass(this.#blitPassDesc);
+      rpass.setPipeline(this.#blitPipeline);
+      rpass.setBindGroup(0, blitBgs[curr]);
+      rpass.draw(3);
+      rpass.end();
+    }
+
+    this.#historyIndex = curr === 0 ? 1 : 0;
+    this.#historyValid = true;
+    this.#frameIndex = (this.#frameIndex + 1) >>> 0;
+    this.#resources?.setPacked(this.#historyViews?.[curr] ?? null, 1);
+    this.stats.enabled = true;
+    this.stats.internalWidth = internalW;
+    this.stats.internalHeight = internalH;
+    this.stats.halfWidth = halfW;
+    this.stats.halfHeight = halfH;
+    this.stats.historyValid = true;
+    this.stats.frameIndex = this.#frameIndex;
+    this.stats.lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  #writeUniforms(
+    ctx: FrameContext,
+    internalW: number,
+    internalH: number,
+    halfW: number,
+    halfH: number,
+  ): void {
+    const yaw = ctx.view.yaw;
+    const pitch = ctx.view.pitch;
+    const fovY = ctx.view.fovRad > 1e-4 ? ctx.view.fovRad : (60 * Math.PI) / 180;
+    const aspect = internalW / Math.max(1, internalH);
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const tanHalf = Math.tan(fovY * 0.5);
+    const f = 1 / Math.max(1e-5, tanHalf);
+    const f32 = this.#uniformF32;
+    const u32 = this.#uniformU32;
+    const cfg = this.#config;
+
+    // Matches camera.ts basis (right = (-sin yaw, cos yaw, 0), forward = (cp*cy, cp*sy, sp)).
+    f32[0] = -sy;
+    f32[1] = cy;
+    f32[2] = 0;
+    f32[3] = tanHalf * aspect;
+
+    f32[4] = -sp * cy;
+    f32[5] = -sp * sy;
+    f32[6] = cp;
+    f32[7] = tanHalf;
+
+    f32[8] = cp * cy;
+    f32[9] = cp * sy;
+    f32[10] = sp;
+    f32[11] = f;
+
+    f32[12] = Math.max(0.05, cfg.radiusM);
+    f32[13] = Math.max(0, Math.min(0.95, cfg.falloffStartRatio));
+    f32[14] = Math.max(1, cfg.maxScreenRadiusPx);
+    f32[15] = Math.max(0, cfg.horizonBiasRad);
+
+    f32[16] = Math.max(0, cfg.fadeStartM);
+    f32[17] = Math.max(cfg.fadeStartM + 1, cfg.fadeEndM);
+    f32[18] = Math.max(0, Math.min(1, cfg.temporalAlpha));
+    f32[19] = Math.max(0, cfg.varianceGamma);
+
+    u32[20] = halfW >>> 0;
+    u32[21] = halfH >>> 0;
+    u32[22] = internalW >>> 0;
+    u32[23] = internalH >>> 0;
+
+    u32[24] = Math.max(1, Math.floor(cfg.slices)) >>> 0;
+    u32[25] = Math.max(1, Math.floor(cfg.stepsPerSide)) >>> 0;
+    u32[26] = this.#frameIndex >>> 0;
+    u32[27] = this.#historyValid ? 1 : 0;
+
+    f32[28] = Math.max(0.1, cfg.power);
+    f32[29] = 0;
+    f32[30] = 0;
+    f32[31] = 0;
+
+    this.#device?.queue.writeBuffer(this.#uniformBuffer as GPUBuffer, 0, f32);
+  }
+
+  #ensureTargets(
+    device: GPUDevice,
+    internalW: number,
+    internalH: number,
+    halfW: number,
+    halfH: number,
+    needFallbackAmbient: boolean,
+  ): void {
+    const sizeChanged =
+      !this.#rawTex ||
+      !this.#historyTex ||
+      this.#halfWidth !== halfW ||
+      this.#halfHeight !== halfH ||
+      this.#internalWidth !== internalW ||
+      this.#internalHeight !== internalH;
+    const fallbackChanged = needFallbackAmbient !== (this.#fallbackAmbientTex !== null);
+    if (!sizeChanged && !fallbackChanged) return;
+
+    if (sizeChanged) {
+      this.#destroyTargets();
+      const usage =
+        GPUTextureUsage.STORAGE_BINDING |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_SRC;
+      const desc: GPUTextureDescriptor = {
+        size: { width: halfW, height: halfH },
+        format: 'r32uint',
+        usage,
+      };
+      this.#rawTex = device.createTexture({ ...desc, label: 'ambient raw packed' });
+      this.#rawView = this.#rawTex.createView();
+      const h0 = device.createTexture({ ...desc, label: 'ambient history 0' });
+      const h1 = device.createTexture({ ...desc, label: 'ambient history 1' });
+      this.#historyTex = [h0, h1];
+      this.#historyViews = [h0.createView(), h1.createView()];
+      this.#internalWidth = internalW;
+      this.#internalHeight = internalH;
+      this.#halfWidth = halfW;
+      this.#halfHeight = halfH;
+      this.#invalidateBindGroups();
+      this.resetHistory();
+    }
+
+    if (needFallbackAmbient && !this.#fallbackAmbientTex) {
+      this.#fallbackAmbientTex = device.createTexture({
+        label: 'ambient r8unorm fallback',
+        size: { width: halfW, height: halfH },
+        format: AMBIENT_TARGET_FORMAT,
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC,
+      });
+      this.#fallbackAmbientView = this.#fallbackAmbientTex.createView();
+    } else if (!needFallbackAmbient && this.#fallbackAmbientTex) {
+      this.#fallbackAmbientTex.destroy();
+      this.#fallbackAmbientTex = null;
+      this.#fallbackAmbientView = null;
+    }
+
+    const bytes = halfW * halfH * (12 + (this.#fallbackAmbientTex ? 1 : 0)) + GTAO_UNIFORM_BYTES;
+    const delta = bytes - this.stats.vramBytes;
+    this.stats.vramBytes = bytes;
+    if (delta !== 0) obs.count(memMetric('ambient'), delta);
+  }
+
+  #ensureBindGroups(
+    device: GPUDevice,
+    frameUniforms: GPUBuffer,
+    depthView: GPUTextureView,
+    normalRoughView: GPUTextureView,
+    motionView: GPUTextureView,
+  ): void {
+    if (
+      this.#gtaoBindGroups &&
+      this.#denoiseBindGroups &&
+      this.#blitBindGroups &&
+      this.#boundFrameUniforms === frameUniforms &&
+      this.#boundDepthView === depthView &&
+      this.#boundNormalRoughView === normalRoughView &&
+      this.#boundMotionView === motionView
+    ) {
+      return;
+    }
+    const computeBgl = this.#computeBgl;
+    const blitBgl = this.#blitBgl;
+    const uniformBuffer = this.#uniformBuffer;
+    const rawView = this.#rawView;
+    const historyViews = this.#historyViews;
+    if (!computeBgl || !blitBgl || !uniformBuffer || !rawView || !historyViews) return;
+
+    const makeComputeBg = (
+      label: string,
+      auxIn: GPUTextureView,
+      historyPrev: GPUTextureView,
+      packedOut: GPUTextureView,
+    ): GPUBindGroup =>
+      device.createBindGroup({
+        label,
+        layout: computeBgl,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          { binding: 1, resource: { buffer: uniformBuffer } },
+          { binding: 2, resource: depthView },
+          { binding: 3, resource: normalRoughView },
+          { binding: 4, resource: motionView },
+          { binding: 5, resource: auxIn },
+          { binding: 6, resource: historyPrev },
+          { binding: 7, resource: packedOut },
+        ],
+      });
+
+    // For csGtao, bind `history[prev]` to unused read slots 5 and 6 so `rawView` is strictly write-only.
+    this.#gtaoBindGroups = [
+      makeComputeBg('ambient gtao 0', historyViews[1], historyViews[1], rawView),
+      makeComputeBg('ambient gtao 1', historyViews[0], historyViews[0], rawView),
+    ];
+    this.#denoiseBindGroups = [
+      makeComputeBg('ambient denoise 0', rawView, historyViews[1], historyViews[0]),
+      makeComputeBg('ambient denoise 1', rawView, historyViews[0], historyViews[1]),
+    ];
+    this.#blitBindGroups = [
+      device.createBindGroup({
+        label: 'ambient blit 0',
+        layout: blitBgl,
+        entries: [{ binding: 0, resource: historyViews[0] }],
+      }),
+      device.createBindGroup({
+        label: 'ambient blit 1',
+        layout: blitBgl,
+        entries: [{ binding: 0, resource: historyViews[1] }],
+      }),
+    ];
+    this.#boundFrameUniforms = frameUniforms;
+    this.#boundDepthView = depthView;
+    this.#boundNormalRoughView = normalRoughView;
+    this.#boundMotionView = motionView;
+  }
+
+  #invalidateBindGroups(): void {
+    this.#gtaoBindGroups = null;
+    this.#denoiseBindGroups = null;
+    this.#blitBindGroups = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#boundNormalRoughView = null;
+    this.#boundMotionView = null;
+  }
+
+  #destroyTargets(): void {
+    this.#rawTex?.destroy();
+    this.#rawTex = null;
+    this.#rawView = null;
+    if (this.#historyTex) {
+      this.#historyTex[0].destroy();
+      this.#historyTex[1].destroy();
+      this.#historyTex = null;
+      this.#historyViews = null;
+    }
+    this.#fallbackAmbientTex?.destroy();
+    this.#fallbackAmbientTex = null;
+    this.#fallbackAmbientView = null;
+    this.#internalWidth = 0;
+    this.#internalHeight = 0;
+    this.#halfWidth = 0;
+    this.#halfHeight = 0;
+    if (this.stats.vramBytes !== 0) {
+      obs.count(memMetric('ambient'), -this.stats.vramBytes);
+      this.stats.vramBytes = 0;
+    }
+  }
+
+  destroy(): void {
+    this.#destroyTargets();
+    this.#invalidateBindGroups();
+    this.#uniformBuffer?.destroy();
+    this.#uniformBuffer = null;
+    this.#computeBgl = null;
+    this.#gtaoPipeline = null;
+    this.#denoisePipeline = null;
+    this.#blitBgl = null;
+    this.#blitPipeline = null;
+    this.#resources?.clear();
+    this.#resources = null;
+    this.#device = null;
+    this.stats.enabled = false;
+    this.resetHistory();
+  }
+}
+
+const createAmbientPass: RenderPassFactory = () => new AmbientPass();
+export default createAmbientPass;

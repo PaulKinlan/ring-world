@@ -98,6 +98,7 @@ export class CascadeShadowPart implements ShadowPart {
   }
 
   init(device: GPUDevice, _ring: RingSpec, resources: ShadowResources): void {
+    this.destroy();
     this.#device = device;
     this.#resources = resources;
     const align = device.limits.minUniformBufferOffsetAlignment;
@@ -158,8 +159,11 @@ export class CascadeShadowPart implements ShadowPart {
     input.camH = view.h;
     input.yaw = view.yaw;
     input.pitch = view.pitch;
-    input.fovRad = view.fovRad > 0 ? view.fovRad : 1.2;
-    input.aspect = ctx.width / Math.max(1, ctx.height);
+    input.fovRad =
+      Number.isFinite(view.fovRad) && view.fovRad > 0 && view.fovRad < Math.PI ? view.fovRad : 1.2;
+    const safeW = Number.isFinite(ctx.width) && ctx.width > 0 ? ctx.width : 1;
+    const safeH = Number.isFinite(ctx.height) && ctx.height > 0 ? ctx.height : 1;
+    input.aspect = safeW / safeH;
     input.cascades = wanted ? this.#layers : 0;
     input.mapSize = this.#mapSize;
     input.distanceM = SHADOW_DISTANCE_M[level];
@@ -245,6 +249,8 @@ export class CascadeShadowPart implements ShadowPart {
     this.#casterGroups = [];
     this.#device = null;
     this.#lastCount = -1;
+    this.#lastSize = -1;
+    this.#clear = false;
   }
 
   /** Texels per side of the maps as made: the tier's size, within the device's limit. */

@@ -355,4 +355,25 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
     expect(VEGETATION_LOOK_WGSL).toContain('fn windOffset');
     expect(VEGETATION_LOOK_WGSL).toContain('fn shadeFoliage');
   });
+
+  it('guards non-finite coordinates in wrapWindOriginSU, windAt, and foliageClumpDetail (#668)', () => {
+    const wrapped: [number, number] = [1, 1];
+    wrapWindOriginSU(Number.NaN, Number.POSITIVE_INFINITY, wrapped);
+    expect(wrapped).toEqual([0, 0]);
+
+    const w = windAt(Number.NaN, Number.NEGATIVE_INFINITY, DEFAULT_WIND);
+    expect(w.every((v) => Number.isFinite(v))).toBe(true);
+
+    const clump = foliageClumpDetail(
+      [0.2, 0.5, 0.15],
+      [0, 0, 1],
+      [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY],
+      0.5,
+      0.4,
+      10,
+    );
+    expect(Number.isFinite(clump.clump)).toBe(true);
+    expect(clump.albedo.every((v) => Number.isFinite(v))).toBe(true);
+    expect(clump.normal.every((v) => Number.isFinite(v))).toBe(true);
+  });
 });

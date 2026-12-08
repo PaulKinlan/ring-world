@@ -2,7 +2,8 @@ import { featureName } from '@arcward/address';
 import type { AtlasEntry } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
-import { DISCOVERY_TOAST_MS } from './panel.ts';
+import { fakeApi } from '../../testing.ts';
+import discoveryToastPanel, { DISCOVERY_TOAST_MS } from './panel.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -89,6 +90,65 @@ describe('discovery-toast panel', () => {
       expect(announcements).toBeLessThanOrEqual(1);
     } finally {
       observer.disconnect();
+    }
+  });
+
+  it('handles malformed feature refs safely and ignores render calls after destroy without leaking timers', () => {
+    vi.useFakeTimers();
+    const { ui, panel } = mountFake({ explore: true });
+    const el = panel('discovery-toast');
+    const card = el.querySelector<HTMLElement>('.aw-disc-card');
+    if (!card) throw new Error('expected discovery toast card');
+
+    ui.update({
+      latestDiscovery: {
+        ...entry(7, 'peak', 3000),
+        ref: { i: Number.NaN, j: 0, id: 7 },
+      },
+    });
+    ui.flush();
+    expect(card.hidden).toBe(false);
+    expect(el.querySelector('.aw-disc-name')?.textContent).toBe(featureName('peak', 507));
+
+    // Post-destroy render() on the panel instance must not schedule a new hide timer.
+    const host = document.createElement('div');
+    document.body.append(host);
+    try {
+      const state = {
+        ring: {
+          name: 'r',
+          ringClass: 'c',
+          radiusM: 1e6,
+          widthM: 1e4,
+          dayLengthS: 86_400,
+          gravityG: 1,
+        },
+        address: { ring: 'r', overrides: {}, flags: [] },
+        dayFraction: 0.25,
+        timeScale: 1,
+        mode: 'walk' as const,
+        survey: null,
+        latestDiscovery: entry(9, 'canyon', 5000),
+      };
+      const inst = discoveryToastPanel.mount({
+        el: host,
+        api: fakeApi({ explore: true }),
+        state,
+        toast() {},
+        invalidate() {},
+        set() {},
+      });
+      inst.destroy?.();
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      try {
+        inst.render?.(new Set(['latestDiscovery']));
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+        expect(host.childElementCount).toBe(0);
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    } finally {
+      host.remove();
     }
   });
 });

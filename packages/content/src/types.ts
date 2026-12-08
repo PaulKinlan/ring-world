@@ -17,6 +17,22 @@ export interface LightOption {
   artificialKinds?: readonly ('axis-line' | 'track-sun')[];
 }
 
+/** Optional curated stellar and atmospheric scattering signature for a ring class (#287). */
+export interface RingAtmosphereProfile {
+  /** Preferred star class id when per-class D1 atmosphere signatures are enabled. */
+  starClass?: StarClass;
+  /** Linear RGB multiplier tinted onto natural star light (renormalised to peak 1). */
+  starTint?: Rgb;
+  /** Linear RGB multiplier tinted onto luminaire light when `light.kind === 'artificial'`. */
+  artificialStarTint?: Rgb;
+  /** Baseline linear RGB Rayleigh/haze scattering tint (before per-seed jitter and normalisation). */
+  tintRGB: Rgb;
+  /** Air density range relative to Earth sea level (01-physics-and-scale.md). */
+  density?: Range;
+  /** Art-directed haze strength range in `[0, 1]`. */
+  haze?: Range;
+}
+
 export interface RingClassData {
   id: RingClass;
   name: string;
@@ -36,6 +52,8 @@ export interface RingClassData {
   light: readonly LightOption[];
   /** The worked example in design section 01. */
   reference: { radiusM: number; widthM: number; gravityG: number };
+  /** Optional curated stellar temperature and atmospheric scattering profile (#287). */
+  atmosphereProfile?: RingAtmosphereProfile;
 }
 
 export interface StarClassData {

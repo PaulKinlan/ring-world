@@ -1,7 +1,7 @@
 // Shared UI-only helpers for the explore-loop overlay panels (`?flags=ui-atlas-and-waypoints`).
 // Contract types (`FeatureKind`, `FeatureRef`, `featureRefKey`, `Waypoint`, `AtlasEntry`,
 // `AtlasSnapshot`, `SurveyResult`) come directly from `@arcward/core` (#456 / PR #466).
-import type { FeatureKind, FeatureRef, RingPos } from '@arcward/core';
+import { type FeatureKind, type FeatureRef, featureRefKey, type RingPos } from '@arcward/core';
 
 /** Feature flag enabling the M1.6 atlas, waypoint markers, discovery toast and survey mark UI. */
 export const EXPLORE_FLAG = 'ui-atlas-and-waypoints';
@@ -35,6 +35,17 @@ export function formatFeatureKind(kind: string): string {
   }
   const first = kind[0];
   return first ? first.toUpperCase() + kind.slice(1) : 'Feature';
+}
+
+/**
+ * Formats a `FeatureRef` via canonical `featureRefKey`, falling back without throwing if a
+ * persisted or malformed entry carries non-safe-integer coordinates.
+ */
+export function safeFeatureRefKey(ref: FeatureRef): string {
+  if (Number.isSafeInteger(ref.i) && Number.isSafeInteger(ref.j) && Number.isSafeInteger(ref.id)) {
+    return featureRefKey(ref);
+  }
+  return `${ref.i}/${ref.j}/${ref.id}`;
 }
 
 export interface SetWaypointInput {

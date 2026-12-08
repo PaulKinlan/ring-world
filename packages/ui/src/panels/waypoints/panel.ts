@@ -242,6 +242,14 @@ const panel: Panel = {
           height,
           projScratch,
         );
+        if (
+          !Number.isFinite(projScratch.distanceM) ||
+          !Number.isFinite(projScratch.x) ||
+          !Number.isFinite(projScratch.y)
+        ) {
+          slot.root.hidden = true;
+          continue;
+        }
         const wasHidden = slot.root.hidden;
         slot.root.hidden = false;
         slot.root.dataset.waypointId = String(wp.id);
@@ -302,7 +310,7 @@ const panel: Panel = {
     };
 
     const syncLoop = () => {
-      if (waypoints.length === 0 || !api.readViewSnapshot) {
+      if (destroyed || waypoints.length === 0 || !api.readViewSnapshot) {
         stopLoop();
         return;
       }
@@ -313,6 +321,7 @@ const panel: Panel = {
 
     return {
       render(changed) {
+        if (destroyed) return;
         if (
           changed.size > 0 &&
           !changed.has('atlas') &&

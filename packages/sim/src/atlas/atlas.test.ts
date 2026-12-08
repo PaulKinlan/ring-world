@@ -368,7 +368,7 @@ describe('sim-atlas', () => {
       sectorsVisited: 2,
     };
     const loaded = handleLoadAtlas(world, saved);
-    expect(loaded).toEqual(saved);
+    expect(loaded).toEqual({ ...saved, visitedSectors: ['1/0', '0/0'] });
 
     // Standing in sector 1 after reload and walking back to arrived sector 0 keeps sectorsVisited at 2.
     stepAtlas(world);
@@ -558,7 +558,7 @@ describe('sim-atlas worker message wiring', () => {
     deliver({ v: 1, type: 'loadAtlas', snapshot: saved });
     const atlasReplies = posted.filter((m) => m.type === 'atlas');
     expect(atlasReplies).toHaveLength(1);
-    expect(atlasReplies[0]?.snapshot).toEqual(saved);
+    expect(atlasReplies[0]?.snapshot).toEqual({ ...saved, visitedSectors: ['0/0'] });
 
     // Snapshot for a different ring is ignored with no replacement `atlas` reply.
     deliver({ v: 1, type: 'loadAtlas', snapshot: { ...saved, ringKey: keyB, entries: [] } });
@@ -581,5 +581,144 @@ describe('sim-atlas worker message wiring', () => {
     deliver({ v: 1, type: 'clearWaypoint', id: addedId });
     const afterClear = handle.world ? getWorldAtlas(handle.world)?.snapshot() : undefined;
     expect(afterClear?.waypoints.map((w) => w.id)).toEqual([3]);
+  });
+
+  it('guards non-finite sectors/timestamps, deduplicates loaded waypoint ids, and hardens snap/stepAtlas (#662)', () => {
+    const ring = makeRing(19n);
+    const key = ringKey(ring);
+    const atlas = new RingAtlas(key);
+
+    // Non-safe-integer sectors are rejected instead of adding "NaN/0".
+    expect(atlas.visitSector(Number.NaN, 0)).toBe(false);
+    expect(atlas.visitSector(0, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(atlas.visitSector(1.5, 0)).toBe(false);
+    expect(atlas.sectorsVisited).toBe(0);
+
+    // Non-finite atMs is normalised to 0.
+    const peak = makeFeature();
+    const rec = atlas.recordDiscovery({ i: 0, j: 0, id: peak.id }, peak, 'surveyed', Number.NaN);
+    expect(rec.entry.atMs).toBe(0);
+
+    // Duplicate waypoint ids in loadSnapshot are deduplicated (latest wins) and non-array fields do not throw.
+    const dupSnap: AtlasSnapshot = {
+      ringKey: key,
+      entries: [],
+      waypoints: [
+        { id: 4, pos: { ts0: 1, s: 0, u: 0, h: 0 }, label: 'Old' },
+        { id: 5, pos: { ts0: 2, s: 0, u: 0, h: 0 }, label: 'Five' },
+        { id: 4, pos: { ts0: 3, s: 0, u: 0, h: 0 }, label: 'Updated' },
+      ],
+      sectorsVisited: 1e300,
+    };
+    expect(atlas.loadSnapshot(dupSnap)).toBe(true);
+    expect(atlas.snapshot().waypoints.map((w) => [w.id, w.label])).toEqual([
+      [5, 'Five'],
+      [4, 'Updated'],
+    ]);
+    expect(atlas.clearWaypoint(4)).toBe(true);
+    expect(atlas.clearWaypoint(4)).toBe(false);
+    expect(Number.isSafeInteger(atlas.sectorsVisited)).toBe(true);
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: null as unknown as AtlasSnapshot['entries'],
+        waypoints: null as unknown as AtlasSnapshot['waypoints'],
+        sectorsVisited: 0,
+      }),
+    ).toBe(true);
+
+    // snapFeatureOnRay rejects Infinity dir, NaN snapRad, and NaN feature score/sizeM.
+    const origin: RingPos = { ts0: 10, s: 0, u: 0, h: 0 };
+    const validAhead = makeFeature({ id: 2, pos: { ts0: 10, s: 50, u: 0, h: 0 }, score: 0.5 });
+    const nanScore = makeFeature({
+      id: 1,
+      pos: { ts0: 10, s: 50, u: 0, h: 0 },
+      score: Number.NaN,
+    });
+    const behind = makeFeature({ id: 3, pos: { ts0: 9, s: 10, u: 0, h: 0 }, score: 1 });
+    expect(
+      snapFeatureOnRay(ring, origin, [Number.POSITIVE_INFINITY, 0, 0], [validAhead]),
+    ).toBeNull();
+    expect(snapFeatureOnRay(ring, origin, [1, 0, 0], [behind], undefined, Number.NaN)).toBeNull();
+    expect(snapFeatureOnRay(ring, origin, [1, 0, 0], [nanScore, validAhead])?.id).toBe(2);
+
+    // stepAtlas and attachSurveyFeature do not call featuresNear or poison sectors on non-finite pos.
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    const fake = fakeSource([validAhead]);
+    setWorldFeatureSource(world, fake.source);
+    setRing(world, ring, origin, [0, 0]);
+    world.view.pos.s = Number.NaN;
+    stepAtlas(world);
+    stepAtlas(world);
+    expect(fake.calls).toBe(0);
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(0);
+    const survey: SurveyResult = { kind: 'ground', distanceM: 50 };
+    expect(attachSurveyFeature(world, ring, survey, origin, 50, world.view)).toBeNull();
+    expect(fake.calls).toBe(0);
+  });
+
+  it('persists visitedSectors across reloads so revisiting empty sectors never inflates sectorsVisited (#542, #681)', () => {
+    const ring = makeRing(23n);
+    const key = ringKey(ring);
+    const secTiles = Math.ceil((sectorSizeM(ring) + 64) / 64);
+    const ground = createFlatGround(ring.circumferenceM, 10);
+
+    // Session 1: walk across 3 sectors with zero discoveries.
+    const world1 = createWorld([SIM_ATLAS_FLAG]);
+    setWorldFeatureSource(world1, fakeSource([]).source);
+    setPlayerGround(world1, ground);
+    setRing(world1, ring, { ts0: 1, s: 10, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    placePlayer(world1, ground, { ts0: 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world1);
+    placePlayer(world1, ground, { ts0: secTiles + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world1);
+    placePlayer(world1, ground, { ts0: secTiles * 2 + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world1);
+
+    const saved = getWorldAtlas(world1)?.snapshot();
+    expect(saved?.sectorsVisited).toBe(3);
+    expect(saved?.visitedSectors).toEqual(['0/0', '1/0', '2/0']);
+
+    // Session 2: reload standing in sector 2/0, then walk back through empty sectors 0/0 and 1/0.
+    const world2 = createWorld([SIM_ATLAS_FLAG]);
+    setWorldFeatureSource(world2, fakeSource([]).source);
+    setPlayerGround(world2, ground);
+    setRing(world2, ring, { ts0: secTiles * 2 + 1, s: 10, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    placePlayer(world2, ground, { ts0: secTiles * 2 + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    expect(saved).toBeDefined();
+    const loaded = handleLoadAtlas(world2, saved ?? null);
+    expect(loaded?.visitedSectors).toEqual(['0/0', '1/0', '2/0']);
+
+    stepAtlas(world2);
+    expect(getWorldAtlas(world2)?.sectorsVisited).toBe(3);
+    placePlayer(world2, ground, { ts0: 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world2);
+    placePlayer(world2, ground, { ts0: secTiles + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world2);
+    expect(getWorldAtlas(world2)?.sectorsVisited).toBe(3);
+
+    // Entering an unvisited 4th sector increments the count once.
+    placePlayer(world2, ground, { ts0: secTiles * 3 + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world2);
+    expect(getWorldAtlas(world2)?.sectorsVisited).toBe(4);
+    expect(getWorldAtlas(world2)?.snapshot().visitedSectors).toEqual(['0/0', '1/0', '2/0', '3/0']);
+
+    // loadSnapshot ignores non-canonical or non-string visitedSectors entries and preserves sectorsVisited floor.
+    const atlas = new RingAtlas(key);
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: [],
+        waypoints: [],
+        sectorsVisited: 3,
+        visitedSectors: ['0/0', '01/2', '-0/0', 'bad', 42 as unknown as string, '-3/4', '0/0'],
+      }),
+    ).toBe(true);
+    expect(atlas.sectorsVisited).toBe(3);
+    expect(atlas.snapshot().visitedSectors).toEqual(['0/0', '-3/4']);
+    expect(atlas.visitSector(0, 0)).toBe(false);
+    expect(atlas.visitSector(-3, 4)).toBe(false);
+    expect(atlas.visitSector(5, 0)).toBe(true);
+    expect(atlas.sectorsVisited).toBe(4);
   });
 });

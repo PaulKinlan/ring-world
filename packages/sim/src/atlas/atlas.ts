@@ -8,8 +8,10 @@ import {
   type FeatureKind,
   type FeatureRef,
   featureRefKey,
+  parseSectorKey,
   type RingKey,
   type RingPos,
+  sectorKey,
   type Waypoint,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -129,7 +131,8 @@ export class RingAtlas {
 
   /** Marks sector `(i, j)` as stood in. Returns true only when the visited count increases. */
   visitSector(i: number, j: number): boolean {
-    const key = `${i + 0}/${j + 0}`;
+    if (!Number.isSafeInteger(i) || !Number.isSafeInteger(j)) return false;
+    const key = sectorKey(i, j);
     if (this.#visitedSectors.has(key)) return false;
     this.#visitedSectors.add(key);
     this.#dirty = true;
@@ -148,6 +151,7 @@ export class RingAtlas {
     atMs: number,
   ): DiscoveryOutcome {
     const key = featureRefKey(ref);
+    const safeAtMs = Number.isFinite(atMs) ? atMs : 0;
     const existing = this.#entries.get(key);
     if (!existing) {
       const created: AtlasEntry = {
@@ -155,7 +159,7 @@ export class RingAtlas {
         kind: feature.kind,
         nameSeed: feature.nameSeed,
         pos: clonePos(feature.pos),
-        atMs,
+        atMs: safeAtMs,
         how,
       };
       this.#entries.set(key, created);
@@ -171,7 +175,7 @@ export class RingAtlas {
     }
     if (existing.how === 'surveyed' && how === 'arrived') {
       existing.how = 'arrived';
-      existing.atMs = atMs;
+      existing.atMs = safeAtMs;
       this.#dirty = true;
       obs.event('atlas.discovery', {
         ref: key,
@@ -210,8 +214,9 @@ export class RingAtlas {
       return false;
     }
     this.#entries.clear();
-    for (let i = 0; i < snapshot.entries.length; i++) {
-      const raw = snapshot.entries[i];
+    const rawEntries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
+    for (let i = 0; i < rawEntries.length; i++) {
+      const raw = rawEntries[i];
       if (!raw || !isValidRef(raw.ref) || !isValidPos(raw.pos) || !isFeatureKind(raw.kind)) {
         continue;
       }
@@ -232,14 +237,17 @@ export class RingAtlas {
     }
 
     this.#waypoints.length = 0;
-    const validWaypoints: Waypoint[] = [];
-    for (let i = 0; i < snapshot.waypoints.length; i++) {
-      const wp = snapshot.waypoints[i];
+    const rawWaypoints = Array.isArray(snapshot.waypoints) ? snapshot.waypoints : [];
+    const dedupedWaypoints = new Map<number, Waypoint>();
+    for (let i = 0; i < rawWaypoints.length; i++) {
+      const wp = rawWaypoints[i];
       if (!wp || !Number.isSafeInteger(wp.id) || wp.id < 1 || !isValidPos(wp.pos)) continue;
       if (wp.id >= this.#waypointIds.next) {
         this.#waypointIds.next = wp.id + 1;
       }
-      validWaypoints.push(
+      dedupedWaypoints.delete(wp.id);
+      dedupedWaypoints.set(
+        wp.id,
         isValidRef(wp.feature)
           ? {
               id: wp.id,
@@ -250,6 +258,7 @@ export class RingAtlas {
           : { id: wp.id, pos: clonePos(wp.pos), label: String(wp.label) },
       );
     }
+    const validWaypoints = [...dedupedWaypoints.values()];
     const start = Math.max(0, validWaypoints.length - MAX_WAYPOINTS);
     for (let i = start; i < validWaypoints.length; i++) {
       this.#waypoints.push(validWaypoints[i] as Waypoint);
@@ -258,20 +267,29 @@ export class RingAtlas {
     this.#visitedSectors.clear();
     const count =
       Number.isFinite(snapshot.sectorsVisited) && snapshot.sectorsVisited > 0
-        ? Math.floor(snapshot.sectorsVisited)
+        ? Math.min(Math.floor(snapshot.sectorsVisited), Number.MAX_SAFE_INTEGER)
         : 0;
-    // `AtlasSnapshot` currently persists only the aggregate `sectorsVisited` count (see #542 for
-    // adding optional `visitedSectors?: string[]` in `@arcward/core`). Seed known sectors with the
-    // grounded standing sector plus restored `'arrived'` entry sectors up to `count` so revisiting
-    // those sectors after reload does not inflate the count.
-    if (count > 0) {
+    if (Array.isArray(snapshot.visitedSectors)) {
+      for (let i = 0; i < snapshot.visitedSectors.length; i++) {
+        const rawKey = snapshot.visitedSectors[i];
+        if (typeof rawKey !== 'string') continue;
+        const parsed = parseSectorKey(rawKey);
+        if (parsed) this.#visitedSectors.add(sectorKey(parsed.i, parsed.j));
+      }
+    } else if (count > 0) {
+      // Legacy `ATLAS_VERSION = 1` snapshots written without `visitedSectors` (#542): seed known
+      // sectors with the grounded standing sector plus restored `'arrived'` entry sectors up to
+      // `count` so revisiting those sectors after reload does not inflate the count.
       if (standingSectorKey !== null) {
-        this.#visitedSectors.add(standingSectorKey);
+        const parsedStanding = parseSectorKey(standingSectorKey);
+        if (parsedStanding) {
+          this.#visitedSectors.add(sectorKey(parsedStanding.i, parsedStanding.j));
+        }
       }
       for (const entry of this.#entries.values()) {
         if (this.#visitedSectors.size >= count) break;
         if (entry.how === 'arrived') {
-          this.#visitedSectors.add(`${entry.ref.i}/${entry.ref.j}`);
+          this.#visitedSectors.add(sectorKey(entry.ref.i, entry.ref.j));
         }
       }
     }
@@ -320,6 +338,7 @@ export class RingAtlas {
       entries,
       waypoints,
       sectorsVisited: this.sectorsVisited,
+      visitedSectors: [...this.#visitedSectors],
     };
   }
 

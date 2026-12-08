@@ -200,9 +200,11 @@ export class ResolveHarness {
     this.pass = new ResolvePass(o.resolve);
     this.motion = o.motion ?? 'mover';
     this.jitter = o.jitter ?? true;
-    this.outputWidth = Math.max(1, Math.round(o.outputWidth));
-    this.outputHeight = Math.max(1, Math.round(o.outputHeight));
-    this.#scale = o.scale ?? 1;
+    this.outputWidth = Number.isFinite(o.outputWidth) ? Math.max(1, Math.round(o.outputWidth)) : 1;
+    this.outputHeight = Number.isFinite(o.outputHeight)
+      ? Math.max(1, Math.round(o.outputHeight))
+      : 1;
+    this.#scale = o.scale !== undefined && Number.isFinite(o.scale) && o.scale > 0 ? o.scale : 1;
     const uniform = (label: string, size: number): GPUBuffer =>
       device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.#frameBuffer = uniform('harness frame uniforms', FRAME_UNIFORMS_BYTES);
@@ -283,7 +285,7 @@ export class ResolveHarness {
 
   /** Changes the internal resolution. The history is at the output size and is kept. */
   setScale(scale: number): void {
-    if (scale === this.#scale) return;
+    if (!Number.isFinite(scale) || scale <= 0 || scale === this.#scale) return;
     this.#scale = scale;
     destroySceneTargets(this.#scene);
     this.#scene = null;
@@ -292,6 +294,7 @@ export class ResolveHarness {
 
   /** Changes the output size. The history is recreated (and so starts empty). */
   resize(outputWidth: number, outputHeight: number): void {
+    if (!Number.isFinite(outputWidth) || !Number.isFinite(outputHeight)) return;
     const w = Math.max(1, Math.round(outputWidth));
     const h = Math.max(1, Math.round(outputHeight));
     if (w === this.outputWidth && h === this.outputHeight) return;
@@ -445,21 +448,32 @@ export class ResolveHarness {
       size: bytesPerRow * height,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
-    const encoder = this.device.createCommandEncoder();
-    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, { width, height });
-    this.device.queue.submit([encoder.finish()]);
-    await buffer.mapAsync(GPUMapMode.READ);
-    const src = new Uint16Array(buffer.getMappedRange());
-    const data = new Float32Array(width * height * 4);
-    const rowWords = bytesPerRow / 2;
-    for (let y = 0; y < height; y++) {
-      for (let i = 0; i < width * 4; i++) {
-        data[y * width * 4 + i] = halfToFloat(src[y * rowWords + i] as number);
+    let mapped = false;
+    try {
+      const encoder = this.device.createCommandEncoder();
+      encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, { width, height });
+      this.device.queue.submit([encoder.finish()]);
+      await buffer.mapAsync(GPUMapMode.READ);
+      mapped = true;
+      const src = new Uint16Array(buffer.getMappedRange());
+      const data = new Float32Array(width * height * 4);
+      const rowWords = bytesPerRow / 2;
+      for (let y = 0; y < height; y++) {
+        for (let i = 0; i < width * 4; i++) {
+          data[y * width * 4 + i] = halfToFloat(src[y * rowWords + i] as number);
+        }
       }
+      return { width, height, data };
+    } finally {
+      if (mapped) {
+        try {
+          buffer.unmap();
+        } catch {
+          // Device may already be lost.
+        }
+      }
+      buffer.destroy();
     }
-    buffer.unmap();
-    buffer.destroy();
-    return { width, height, data };
   }
 
   /** The frame uniform buffer of the last frame (for a tone map that reads exposure from it). */

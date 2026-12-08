@@ -47,7 +47,7 @@ export class SceneCopyPass implements RenderPass {
 
     const srcColor = targets.sceneColorTexture;
     const dstColor = targets.textures.sceneCopy;
-    if (!srcColor || !dstColor) return;
+    if (!srcColor || !dstColor || srcColor === dstColor) return;
 
     this.#extent.width = Math.min(srcColor.width, dstColor.width);
     this.#extent.height = Math.min(srcColor.height, dstColor.height);
@@ -62,6 +62,7 @@ export class SceneCopyPass implements RenderPass {
     if (
       srcDepth &&
       dstDepth &&
+      srcDepth !== dstDepth &&
       srcDepth.width > 0 &&
       srcDepth.height > 0 &&
       srcDepth.width === dstDepth.width &&
@@ -75,7 +76,13 @@ export class SceneCopyPass implements RenderPass {
     }
   }
 
-  destroy(): void {}
+  destroy(): void {
+    const none = undefined as unknown as GPUTexture;
+    this.#colorSrc.texture = none;
+    this.#colorDst.texture = none;
+    this.#depthSrc.texture = none;
+    this.#depthDst.texture = none;
+  }
 }
 
 const factory: RenderPassFactory = () => new SceneCopyPass();
