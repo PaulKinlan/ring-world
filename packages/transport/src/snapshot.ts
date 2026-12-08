@@ -34,14 +34,22 @@ export function isShared(buffer: ArrayBufferLike): buffer is SharedArrayBuffer {
   return typeof SharedArrayBuffer === 'function' && buffer instanceof SharedArrayBuffer;
 }
 
+function assertSnapshotBytes(fn: string, bytes: number): number {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    throw new RangeError(`${fn}: expected non-negative safe integer byte length, got ${bytes}`);
+  }
+  return bytes;
+}
+
 /** A SharedArrayBuffer when this context is cross-origin isolated, otherwise a plain ArrayBuffer. */
 export function createSnapshotBuffer(bytes: number): {
   shared: boolean;
   buffer: SharedArrayBuffer | ArrayBuffer;
 } {
+  const safeBytes = assertSnapshotBytes('createSnapshotBuffer', bytes);
   return sharedMemoryAvailable()
-    ? { shared: true, buffer: new SharedArrayBuffer(bytes) }
-    : { shared: false, buffer: new ArrayBuffer(bytes) };
+    ? { shared: true, buffer: new SharedArrayBuffer(safeBytes) }
+    : { shared: false, buffer: new ArrayBuffer(safeBytes) };
 }
 
 export interface SnapshotWriterOptions {
@@ -62,7 +70,7 @@ export class SnapshotWriter {
     this.views = snapshotViews(buffer);
     this.shared = isShared(buffer);
     this.#name = opts.name;
-    this.#ports = opts.ports ?? [];
+    this.#ports = opts.ports ? opts.ports.slice() : [];
   }
 
   /**
@@ -107,7 +115,8 @@ export class SnapshotReader {
   constructor(source: SharedArrayBuffer | null, opts: SnapshotReaderOptions) {
     this.#name = opts.name;
     this.shared = source !== null;
-    const buffer = source ?? new ArrayBuffer(opts.bytes);
+    const safeBytes = assertSnapshotBytes('SnapshotReader', opts.bytes);
+    const buffer = source ?? new ArrayBuffer(safeBytes);
     this.#bytes = new Uint8Array(buffer);
     this.views = snapshotViews(buffer);
   }
@@ -129,7 +138,7 @@ export class SnapshotReader {
 
   /** Takes a copy message meant for this snapshot. Returns false if it was for another one. */
   receive(msg: SnapshotCopy): boolean {
-    if (msg.name !== this.#name) return false;
+    if (typeof msg !== 'object' || msg === null || msg.name !== this.#name) return false;
     if (import.meta.env.DEV && msg.v !== PROTOCOL_VERSION) {
       console.error('[transport] snapshot copy without v: 1', msg);
       return false;

@@ -103,6 +103,11 @@ export class Channel<In extends Msg, Out extends Msg> {
     const { signal, timeoutMs } = opts;
     if (this.#closed) return Promise.reject(new Error('channel closed'));
     if (signal?.aborted) return Promise.reject(signal.reason);
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
+      return Promise.reject(
+        new RangeError(`Channel.request: timeoutMs must be finite and >= 0, got ${timeoutMs}`),
+      );
+    }
     const id = this.#nextId++;
     (msg as Out & { rid: number }).rid = id;
     return new Promise<R>((resolve, reject) => {
@@ -138,6 +143,7 @@ export class Channel<In extends Msg, Out extends Msg> {
 
   /** Answers a message that came from `request`. Does nothing if it was a plain `send`. */
   reply(req: In, value: unknown, transfer?: Transferable[]): void {
+    if (this.#closed) return;
     const re = (req as In & { rid?: number }).rid;
     if (typeof re !== 'number') return;
     const r: Reply = { v: PROTOCOL_VERSION, type: REPLY_TYPE, re, ok: true, value };
@@ -201,7 +207,11 @@ export class Channel<In extends Msg, Out extends Msg> {
       return;
     }
     const r: Reply = { v: PROTOCOL_VERSION, type: REPLY_TYPE, re, ok: false, error: errorText(e) };
-    this.#port.postMessage(r);
+    try {
+      this.#port.postMessage(r);
+    } catch {
+      // Port closed/detached while reporting remote handler failure.
+    }
   }
 
   #settle(id: number): Pending | undefined {

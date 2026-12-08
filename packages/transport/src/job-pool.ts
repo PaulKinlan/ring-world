@@ -47,6 +47,17 @@ type FromWorker =
   | { v: 1; type: 'jobFailed'; job: number; error: string }
   | { v: 1; type: 'jobSkipped'; job: number };
 
+function sanitizeMaxInFlight(value: number): number {
+  return Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
+}
+
+function sanitizePriority(priority: number): number {
+  if (typeof priority !== 'number' || Number.isNaN(priority)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return priority;
+}
+
 const less = (a: Entry<unknown, unknown>, b: Entry<unknown, unknown>): boolean =>
   a.priority < b.priority || (a.priority === b.priority && a.seq < b.seq);
 
@@ -69,7 +80,7 @@ export class JobPool<Job, Result> {
     if (ports.length === 0) throw new Error('JobPool needs at least one port');
     this.#ports = ports.slice();
     this.#inFlight = ports.map(() => 0);
-    this.#max = Math.max(1, Math.floor(opts.maxInFlightPerWorker));
+    this.#max = sanitizeMaxInFlight(opts.maxInFlightPerWorker);
     this.#unlisten = ports.map((p, i) => listen(p, (ev) => this.#onMessage(i, ev.data)));
   }
 
@@ -97,7 +108,7 @@ export class JobPool<Job, Result> {
     const e: Entry<Job, Result> = {
       heapIndex: -1,
       id,
-      priority,
+      priority: sanitizePriority(priority),
       seq: this.#seq++,
       job,
       transfer,
@@ -116,7 +127,7 @@ export class JobPool<Job, Result> {
   reprioritise(id: number, priority: number): void {
     const e = this.#entries.get(id);
     if (!e || e.worker >= 0) return;
-    e.priority = priority;
+    e.priority = sanitizePriority(priority);
     this.#queue.update(e);
   }
 
@@ -131,7 +142,11 @@ export class JobPool<Job, Result> {
       this.#entries.delete(id);
     } else {
       // Keep the entry until the worker answers, so its slot stays counted.
-      this.#ports[e.worker]?.postMessage({ v: PROTOCOL_VERSION, type: 'cancel', job: id });
+      try {
+        this.#ports[e.worker]?.postMessage({ v: PROTOCOL_VERSION, type: 'cancel', job: id });
+      } catch {
+        // Dead or detached worker port: caller still receives CancelledError and close() finishes.
+      }
     }
     e.reject(new CancelledError(`job ${id} cancelled`));
   }
@@ -158,12 +173,15 @@ export class JobPool<Job, Result> {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    for (const id of [...this.#entries.keys()]) this.cancel(id);
-    for (const u of this.#unlisten) u();
-    // Listeners are detached so in-flight worker replies will never arrive; release retained
-    // entries and zero in-flight counts.
-    this.#entries.clear();
-    this.#inFlight.fill(0);
+    try {
+      for (const id of [...this.#entries.keys()]) this.cancel(id);
+    } finally {
+      for (const u of this.#unlisten) u();
+      // Listeners are detached so in-flight worker replies will never arrive; release retained
+      // entries and zero in-flight counts.
+      this.#entries.clear();
+      this.#inFlight.fill(0);
+    }
   }
 
   #pump(): void {
@@ -269,6 +287,13 @@ export function serveJobs<Job, Result>(
     if (transfer?.length) port.postMessage(msg, transfer);
     else port.postMessage(msg);
   };
+  const safePost = (msg: unknown): void => {
+    try {
+      post(msg);
+    } catch {
+      // Detached or closed port during error reporting: avoid unhandled rejection in tick handler.
+    }
+  };
   const next = async (): Promise<void> => {
     scheduled = false;
     if (stopped || head >= queue.length) return;
@@ -280,7 +305,7 @@ export function serveJobs<Job, Result>(
     }
     const job = item.job;
     if (cancelled.delete(job)) {
-      post({ v: PROTOCOL_VERSION, type: 'jobSkipped', job });
+      safePost({ v: PROTOCOL_VERSION, type: 'jobSkipped', job });
     } else {
       running = true;
       try {
@@ -290,11 +315,12 @@ export function serveJobs<Job, Result>(
             post({ v: PROTOCOL_VERSION, type: 'jobDone', job, result: out.result }, out.transfer);
           } catch (e) {
             // Uncloneable result or bad transfer list.
-            post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
+            safePost({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
           }
         }
       } catch (e) {
-        if (!stopped) post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
+        if (!stopped)
+          safePost({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
       }
       running = false;
     }
