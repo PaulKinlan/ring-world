@@ -1,0 +1,290 @@
+// The phone layout's Menu button and sheet (task ui-mobile-layout, #382). When the page
+// allows it (`UiApi.mobileLayout`) and the layout applies (coarse pointer, short side under
+// 500 CSS px; see mobile-layout.ts), this panel moves the laptop panels into a modal sheet
+// behind one Menu button at the top right, puts the survey readout and hints at the top
+// centre, and leaves the bottom corners to the touch controls. It moves the panels' own
+// elements, so they keep working unchanged, and puts them back when the layout stops
+// applying (a rotation or a resize to tablet size).
+import { h, setAttr, uid } from '../../dom.ts';
+import {
+  BOTTOM_CENTRE_PANEL_IDS,
+  isPortrait,
+  MENU_PANEL_IDS,
+  PHONE_CSS,
+  phoneLayoutApplies,
+  TOP_CENTRE_PANEL_IDS,
+} from '../../mobile-layout.ts';
+import type { Panel } from '../../types.ts';
+
+export const MOBILE_MENU_PANEL_ID = 'mobile-menu';
+
+/** Moved panel elements and the placeholders that mark where they came from. */
+interface Moved {
+  el: HTMLElement;
+  mark: Comment;
+}
+
+type Quality = 'low' | 'high';
+
+/** The overlay's panel hotkeys (mount.ts) whose panels live in the sheet on a phone. */
+const SHEET_HOTKEYS: ReadonlySet<string> = new Set(['KeyM', 'KeyR', 'KeyT', 'KeyK']);
+
+function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el?.tagName) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = (el as HTMLInputElement).type;
+  return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+}
+
+function currentQuality(search: string): Quality | null {
+  const q = new URLSearchParams(search).get('q')?.trim().toLowerCase();
+  return q === 'low' || q === 'high' ? q : null;
+}
+
+const panel: Panel = {
+  id: MOBILE_MENU_PANEL_ID,
+  area: 'top-right',
+  // First in its corner, so the button sits in the corner itself.
+  order: -100,
+  mount({ api, el }) {
+    // Off unless the page asks for it: the element stays empty and `:empty` hides it, so
+    // the laptop layout is exactly the M1 one.
+    if (!api.mobileLayout) return {};
+    const doc = el.ownerDocument;
+    const win = doc.defaultView ?? window;
+    const host = el.closest<HTMLElement>('.aw-ui');
+    if (!host) return {};
+
+    const style = h('style', {}, PHONE_CSS);
+    host.append(style);
+
+    // The Menu button.
+    const sheetId = uid('menu');
+    const dot = h('span', { class: 'aw-menu-dot', 'aria-hidden': 'true' });
+    dot.hidden = true;
+    const button = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-menu-btn',
+        'aria-haspopup': 'dialog',
+        'aria-controls': sheetId,
+        'aria-expanded': 'false',
+        'data-action': 'menu',
+      },
+      h('span', { class: 'aw-menu-icon', 'aria-hidden': 'true' }),
+      h('span', {}, 'Menu'),
+      dot,
+    ) as HTMLButtonElement;
+
+    // The sheet: a modal dialog, so focus stays in it, the rest of the page is inert while
+    // it is open, and Escape or the Android back gesture closes it.
+    const titleId = uid('menu-title');
+    const close = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-sheet-close',
+        'aria-label': 'Close menu',
+        'data-action': 'close',
+      },
+      'Close',
+    ) as HTMLButtonElement;
+    const body = h('div', { class: 'aw-sheet-body' });
+    const sheet = h(
+      'dialog',
+      { id: sheetId, class: 'aw-sheet', 'aria-labelledby': titleId, tabindex: '-1' },
+      h('div', { class: 'aw-sheet-head' }, h('h2', { id: titleId }, 'Menu'), close),
+      body,
+    ) as HTMLDialogElement;
+
+    // Quality: the page's `?q=low|high`, which a reload applies. No choice = automatic.
+    const qualityLabelId = uid('quality');
+    const qualityButtons = (['low', 'high'] as const).map((q) => {
+      const b = h(
+        'button',
+        { type: 'button', 'aria-pressed': 'false', 'data-quality': q },
+        q === 'low' ? 'Low' : 'High',
+      ) as HTMLButtonElement;
+      b.addEventListener('click', () => {
+        const url = new URL(win.location.href);
+        url.searchParams.set('q', q);
+        const path = `${url.pathname}${url.search}${url.hash}`;
+        if (api.navigate) api.navigate(path);
+        else win.location.assign(path);
+      });
+      return b;
+    });
+    const qualityPanel = h(
+      'section',
+      {
+        class: 'aw-panel aw-p-quality',
+        'data-panel': 'quality',
+        'aria-labelledby': qualityLabelId,
+      },
+      h('h2', { id: qualityLabelId }, 'Quality'),
+      h(
+        'div',
+        { class: 'aw-row aw-quality-row', role: 'group', 'aria-labelledby': qualityLabelId },
+        ...qualityButtons,
+      ),
+    );
+    const syncQuality = () => {
+      const q = currentQuality(win.location.search);
+      for (const b of qualityButtons) setAttr(b, 'aria-pressed', String(b.dataset.quality === q));
+    };
+
+    const top = h('div', { class: 'aw-phone-top' });
+    const bottom = h('div', { class: 'aw-phone-bottom' });
+
+    let active = false;
+    const moved: Moved[] = [];
+    const panelEl = (id: string) =>
+      host.querySelector<HTMLElement>(`.aw-area > [data-panel="${id}"]`);
+    const move = (id: string, into: HTMLElement) => {
+      const p = panelEl(id);
+      if (!p) return;
+      const mark = doc.createComment(`aw-phone:${id}`);
+      p.replaceWith(mark);
+      into.append(p);
+      moved.push({ el: p, mark });
+    };
+
+    /** A first-run notice (the privacy card) is waiting inside the closed sheet. */
+    const syncDot = () => {
+      const waiting = body.querySelector('.aw-privacy-card:not([hidden])') !== null;
+      dot.hidden = !waiting || sheet.open;
+      button.setAttribute('aria-label', waiting ? 'Menu, a notice is waiting' : 'Menu');
+    };
+
+    const openSheet = () => {
+      if (sheet.open) return;
+      // Hand the touches to the sheet: let go of the stick, the look finger and any held
+      // button, exactly as the game does when the tab loses focus (input and the touch
+      // panel both release everything on window blur). The modal sheet then covers the
+      // canvas, so no new touch reaches the game until it closes. Workaround until input
+      // has a public release (issue #416).
+      win.dispatchEvent(new Event('blur'));
+      syncQuality();
+      sheet.showModal();
+      setAttr(button, 'aria-expanded', 'true');
+      dot.hidden = true;
+      close.focus();
+    };
+    const onClosed = () => {
+      setAttr(button, 'aria-expanded', 'false');
+      syncDot();
+    };
+    const closeSheet = () => {
+      if (sheet.open) sheet.close();
+      onClosed();
+    };
+    button.addEventListener('click', openSheet);
+    close.addEventListener('click', closeSheet);
+    sheet.addEventListener('close', onClosed);
+    // Escape (unless a panel inside used it first, as the privacy card does) and the back
+    // gesture close the sheet. Keys stop here, so the game never sees them.
+    sheet.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        closeSheet();
+      }
+    });
+    // Some panels blur their button after a press (Mode, fly speed, hops). Keep focus in the
+    // open sheet, so keys still stop at the overlay instead of reaching the game.
+    sheet.addEventListener('focusout', () => {
+      queueMicrotask(() => {
+        if (!sheet.open) return;
+        const a = doc.activeElement;
+        if (a === null || a === doc.body || !sheet.contains(a)) sheet.focus();
+      });
+    });
+    // The panel hotkeys (M, R, T, K) focus panels that now live in the sheet: open it
+    // first (capture phase, before the overlay's own handler focuses the panel).
+    const onHotkey = (e: KeyboardEvent) => {
+      if (!active || sheet.open || !SHEET_HOTKEYS.has(e.code)) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isTypingTarget(e.target)) return;
+      openSheet();
+    };
+    doc.addEventListener('keydown', onHotkey, { capture: true });
+    sheet.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      closeSheet();
+    });
+    // A tap on the dimmed backdrop (outside the sheet's box) closes it too.
+    sheet.addEventListener('click', (e) => {
+      if (e.target !== sheet) return;
+      const r = sheet.getBoundingClientRect();
+      const inside =
+        e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+      if (!inside) closeSheet();
+    });
+
+    const activate = () => {
+      active = true;
+      host.classList.add('aw-phone');
+      el.replaceChildren(button);
+      host.append(top, bottom, sheet);
+      for (const id of TOP_CENTRE_PANEL_IDS) move(id, top);
+      for (const id of BOTTOM_CENTRE_PANEL_IDS) move(id, isPortrait(win) ? top : bottom);
+      for (const id of MENU_PANEL_IDS) {
+        if (id === 'telemetry-notice') body.append(qualityPanel);
+        move(id, body);
+      }
+      if (!qualityPanel.isConnected) body.append(qualityPanel);
+      syncQuality();
+      syncDot();
+    };
+    const deactivate = () => {
+      active = false;
+      closeSheet();
+      for (const { el: p, mark } of moved.splice(0).reverse()) mark.replaceWith(p);
+      qualityPanel.remove();
+      top.remove();
+      bottom.remove();
+      sheet.remove();
+      el.replaceChildren();
+      host.classList.remove('aw-phone');
+    };
+    /** Hints sit between the thumbs in landscape and under the survey in portrait. */
+    const placeHints = () => {
+      const into = isPortrait(win) ? top : bottom;
+      for (const id of BOTTOM_CENTRE_PANEL_IDS) {
+        const p = moved.find((m) => m.el.dataset.panel === id)?.el;
+        if (p && p.parentElement !== into) into.append(p);
+      }
+    };
+    const sync = () => {
+      const want = phoneLayoutApplies(win);
+      if (want && !active) activate();
+      else if (!want && active) deactivate();
+      else if (active) placeHints();
+    };
+
+    const coarse = win.matchMedia?.('(pointer: coarse)');
+    win.addEventListener('resize', sync);
+    coarse?.addEventListener?.('change', sync);
+    // Every other panel has mounted by the overlay's first update; move them then.
+    let started = false;
+
+    return {
+      render() {
+        if (started) return;
+        started = true;
+        sync();
+      },
+      destroy() {
+        win.removeEventListener('resize', sync);
+        coarse?.removeEventListener?.('change', sync);
+        doc.removeEventListener('keydown', onHotkey, { capture: true });
+        if (active) deactivate();
+        style.remove();
+      },
+    };
+  },
+};
+
+export default panel;

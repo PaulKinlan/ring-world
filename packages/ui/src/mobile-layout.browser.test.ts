@@ -1,0 +1,364 @@
+// The phone layout (task ui-mobile-layout, #382): thumb zones stay clear at the three
+// landscape phone sizes and in portrait, every M1 control is reachable through the Menu,
+// opening the menu hands input to the sheet and closing it gives it back, and the laptop
+// layout is untouched without the flag.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
+import { mountUi } from './mount.ts';
+import { type FakeApi, fakeApi } from './testing.ts';
+import type { UiApi, UiHandle, UiVirtualAction } from './types.ts';
+
+const LANDSCAPE: readonly (readonly [number, number])[] = [
+  [844, 390],
+  [932, 430],
+  [740, 360],
+];
+const PORTRAIT: readonly [number, number] = [390, 844];
+
+function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v) };
+}
+
+// Headless Chromium has a fine pointer; phones have a coarse one.
+const realMatchMedia = window.matchMedia.bind(window);
+let coarse = true;
+function fakeMatchMedia(query: string): MediaQueryList {
+  if (query.replace(/\s/g, '') === '(pointer:coarse)') {
+    const fake = new EventTarget() as MediaQueryList;
+    Object.defineProperties(fake, {
+      matches: { get: () => coarse },
+      media: { value: query },
+    });
+    return fake;
+  }
+  return realMatchMedia(query);
+}
+
+const live: { ui: UiHandle; root: HTMLElement }[] = [];
+
+beforeEach(() => {
+  coarse = true;
+  window.matchMedia = fakeMatchMedia as typeof window.matchMedia;
+});
+
+afterEach(async () => {
+  for (const { ui, root } of live.splice(0)) {
+    ui.destroy();
+    root.remove();
+  }
+  window.matchMedia = realMatchMedia;
+  await page.viewport(1280, 720);
+});
+
+interface Mounted {
+  ui: UiHandle;
+  api: FakeApi;
+  root: HTMLElement;
+  held: Map<UiVirtualAction, boolean>;
+  menuButton(): HTMLButtonElement;
+  sheet(): HTMLDialogElement;
+}
+
+function mountPhone(over: Partial<UiApi> = {}): Mounted {
+  const held = new Map<UiVirtualAction, boolean>();
+  const api = fakeApi({
+    dev: true,
+    mobileLayout: true,
+    storage: memoryStorage(),
+    telemetry: true,
+    gpc: false,
+    setVirtualAction: (a, down) => void held.set(a, down),
+    ...over,
+  });
+  const root = document.createElement('div');
+  // As the page mounts it (apps/web): the root itself never takes touches.
+  root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+  document.body.append(root);
+  const ui = mountUi(root, api);
+  live.push({ ui, root });
+  return {
+    ui,
+    api,
+    root,
+    held,
+    menuButton: () => root.querySelector<HTMLButtonElement>('.aw-menu-btn') as HTMLButtonElement,
+    sheet: () => root.querySelector<HTMLDialogElement>('dialog.aw-sheet') as HTMLDialogElement,
+  };
+}
+
+/** Every visible overlay box other than the touch controls: panels, their parts, toasts. */
+function offenders(root: HTMLElement): string[] {
+  const w = window.innerWidth;
+  const hgt = window.innerHeight;
+  const out: string[] = [];
+  const boxes = root.querySelectorAll<HTMLElement>(
+    '.aw-panel, .aw-panel *, .aw-menu-btn, .aw-toast, .aw-restore, .aw-lock-hint',
+  );
+  for (const el of boxes) {
+    if (el.closest('[data-panel="touch-controls"]') || el.closest('dialog:not([open])')) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+    if (inThumbZone(el.getBoundingClientRect(), w, hgt)) {
+      out.push(el.closest<HTMLElement>('[data-panel]')?.dataset.panel ?? el.className);
+    }
+  }
+  return [...new Set(out)];
+}
+
+describe('mobile layout: thumb zones', () => {
+  for (const [w, hgt] of [...LANDSCAPE, PORTRAIT]) {
+    it(`keeps both thumb zones clear at ${w}x${hgt}`, async () => {
+      await page.viewport(w, hgt);
+      const m = mountPhone({
+        initial: {
+          ...fakeApi().initial,
+          survey: {
+            kind: 'ground',
+            distanceM: 1234,
+            sector: 'Sector 12',
+            material: 'Loam',
+          } as unknown as NonNullable<UiApi['initial']['survey']>,
+        },
+      });
+      m.ui.toggleHud(true);
+      m.ui.flush();
+      expect(m.root.querySelector('.aw-ui')?.classList.contains('aw-phone')).toBe(true);
+      expect(offenders(m.root)).toEqual([]);
+      // The survey readout and the hint do not cover each other either.
+      const survey = m.root.querySelector<HTMLElement>('[data-panel="survey-readout"]');
+      const hint = m.root.querySelector<HTMLElement>('[data-panel="controls-hint"]');
+      expect(survey?.childElementCount).toBeGreaterThan(0);
+      expect(hint?.hidden).toBe(false);
+      expect(
+        overlaps(
+          survey?.getBoundingClientRect() as DOMRect,
+          hint?.getBoundingClientRect() as DOMRect,
+        ),
+      ).toBe(false);
+      // The touch controls are there, in the right thumb zone.
+      const pad = m.root.querySelector<HTMLElement>('[data-panel="touch-controls"]');
+      expect(pad?.hidden).toBe(false);
+      const r = pad?.getBoundingClientRect() as DOMRect;
+      expect(r.right).toBeGreaterThan(w - 24);
+      expect(r.bottom).toBeLessThanOrEqual(hgt);
+      expect(r.top).toBeGreaterThan(thumbZones(w, hgt)[1].top);
+      // The Menu button is a big enough target, at the top right.
+      const b = m.menuButton().getBoundingClientRect();
+      expect(b.width).toBeGreaterThanOrEqual(44);
+      expect(b.height).toBeGreaterThanOrEqual(44);
+      expect(b.right).toBeGreaterThan(w - 80);
+      expect(b.top).toBeLessThan(40);
+    });
+  }
+
+  it('lets thumbs drag through the empty corner areas on a small phone', async () => {
+    await page.viewport(600, 360);
+    const m = mountPhone();
+    const hit = document.elementFromPoint(600 - 150, 360 - 60);
+    expect(hit === null || !m.root.contains(hit) || hit.closest('.aw-panel') !== null).toBe(true);
+    const areaHit = document.elementFromPoint(40, 300) as HTMLElement | null;
+    expect(areaHit?.closest('.aw-area')).toBeFalsy();
+  });
+
+  it('keeps a long toast out of the thumb zones', async () => {
+    await page.viewport(740, 360);
+    const m = mountPhone();
+    m.root.querySelector<HTMLButtonElement>('[data-action="fly"]')?.click();
+    const toast = m.root.querySelector<HTMLElement>('.aw-toast');
+    expect(toast?.classList.contains('aw-show')).toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(inThumbZone(toast?.getBoundingClientRect() as DOMRect, 740, 360)).toBe(false);
+  });
+});
+
+describe('mobile layout: the menu', () => {
+  it('puts every M1 control in the menu sheet, plus quality', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    const sheet = m.sheet();
+    for (const id of MENU_PANEL_IDS) {
+      expect(sheet.querySelector(`[data-panel="${id}"]`), id).not.toBeNull();
+    }
+    expect(sheet.querySelector('[data-panel="quality"] [data-quality="low"]')).not.toBeNull();
+    // Ring picker with New world, time of day, walk / fly, share, privacy.
+    expect(sheet.querySelector('[data-panel="ring-picker"] select')).not.toBeNull();
+    expect(sheet.querySelector('[data-panel="time"] input[type="range"]')).not.toBeNull();
+    expect(sheet.querySelectorAll('[data-panel="mode"] button').length).toBeGreaterThan(1);
+    expect(sheet.querySelector('[data-panel="share"] button')).not.toBeNull();
+    expect(sheet.querySelector('[data-panel="telemetry-notice"] button')).not.toBeNull();
+  });
+
+  it('opens as a labelled modal dialog, and Escape and Close shut it', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    const sheet = m.sheet();
+    expect(sheet.open).toBe(false);
+    m.menuButton().click();
+    expect(sheet.open).toBe(true);
+    expect(m.menuButton().getAttribute('aria-expanded')).toBe('true');
+    const label = document.getElementById(sheet.getAttribute('aria-labelledby') ?? '');
+    expect(label?.textContent).toBe('Menu');
+    expect(sheet.contains(document.activeElement)).toBe(true);
+    // The sheet stays inside the viewport and every control in it is a usable target.
+    const r = sheet.getBoundingClientRect();
+    expect(r.top).toBeGreaterThanOrEqual(0);
+    expect(r.bottom).toBeLessThanOrEqual(391);
+    sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(sheet.open).toBe(false);
+    expect(m.menuButton().getAttribute('aria-expanded')).toBe('false');
+    m.menuButton().click();
+    const close = sheet.querySelector<HTMLButtonElement>('[data-action="close"]');
+    expect(close?.getAttribute('aria-label')).toBe('Close menu');
+    close?.click();
+    expect(sheet.open).toBe(false);
+  });
+
+  it('lets go of held touch buttons and the stick when it opens, and keys stay out of the game', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    let blurs = 0;
+    const onBlur = () => blurs++;
+    window.addEventListener('blur', onBlur);
+    const jump = m.root.querySelector<HTMLButtonElement>('[data-action="jump"]') as HTMLElement;
+    jump.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, bubbles: true }));
+    expect(m.held.get('jump')).toBe(true);
+    m.menuButton().click();
+    window.removeEventListener('blur', onBlur);
+    // Input releases the stick and the look finger on window blur, as on a tab switch.
+    expect(blurs).toBe(1);
+    expect(m.held.get('jump')).toBe(false);
+    let reached = 0;
+    const onKey = () => reached++;
+    window.addEventListener('keydown', onKey);
+    m.sheet()
+      .querySelector('button')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }));
+    window.removeEventListener('keydown', onKey);
+    expect(reached).toBe(0);
+    m.sheet().close();
+    // Closed: the canvas area is live again (nothing inert, no open modal).
+    expect(m.sheet().open).toBe(false);
+    expect(document.querySelector('dialog[open]')).toBeNull();
+  });
+
+  it('marks the Menu button while the first-run privacy notice waits inside', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    const dot = m.root.querySelector<HTMLElement>('.aw-menu-dot');
+    expect(dot?.hidden).toBe(false);
+    expect(m.menuButton().getAttribute('aria-label')).toBe('Menu, a notice is waiting');
+    m.menuButton().click();
+    m.sheet().querySelector<HTMLButtonElement>('[data-action="dismiss"]')?.click();
+    m.sheet().querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
+    expect(dot?.hidden).toBe(true);
+    expect(m.menuButton().getAttribute('aria-label')).toBe('Menu');
+  });
+
+  it('keeps focus in the sheet after a panel button blurs itself', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    m.menuButton().click();
+    const fly = [...m.sheet().querySelectorAll<HTMLButtonElement>('[data-panel="mode"] button')][1];
+    fly?.focus();
+    fly?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.sheet().contains(document.activeElement)).toBe(true);
+    let reached = 0;
+    const onKey = () => reached++;
+    window.addEventListener('keydown', onKey);
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }),
+    );
+    window.removeEventListener('keydown', onKey);
+    expect(reached).toBe(0);
+  });
+
+  it('opens the sheet for the panel hotkeys (T for time)', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }),
+    );
+    expect(m.sheet().open).toBe(true);
+    expect(m.sheet().querySelector('[data-panel="time"]')?.contains(document.activeElement)).toBe(
+      true,
+    );
+  });
+
+  it('sets ?q= through navigate', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    m.menuButton().click();
+    m.sheet().querySelector<HTMLButtonElement>('[data-quality="low"]')?.click();
+    const [[path]] = m.api.callsOf('navigate') as [[string]];
+    expect(new URL(path, 'https://x.test').searchParams.get('q')).toBe('low');
+  });
+
+  it('shows touch wording in the hints', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    const text = m.root.querySelector('[data-panel="controls-hint"]')?.textContent ?? '';
+    expect(text).toMatch(/right thumb/);
+    expect(text).not.toMatch(/W A S D/);
+  });
+
+  it('switches hint wording when the layout starts or stops applying', async () => {
+    await page.viewport(1024, 768);
+    const m = mountPhone();
+    const hint = () => m.root.querySelector('[data-panel="controls-hint"]')?.textContent ?? '';
+    expect(hint()).toMatch(/W A S D|drag or click/);
+    await page.viewport(844, 390);
+    window.dispatchEvent(new Event('resize'));
+    expect(hint()).toMatch(/right thumb/);
+    await page.viewport(1024, 768);
+    window.dispatchEvent(new Event('resize'));
+    expect(hint()).not.toMatch(/right thumb/);
+  });
+
+  it('keeps ui.update within its budget', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    // Budget 1 ms per update (task); fail only at ten times that (AGENTS.md rule 9).
+    const t0 = performance.now();
+    const n = 50;
+    for (let i = 0; i < n; i++) {
+      m.ui.update({ dayFraction: i / n, mode: i % 2 ? 'fly' : 'walk' });
+      m.ui.flush();
+    }
+    const per = (performance.now() - t0) / n;
+    console.info(`ui.update + flush in the phone layout: ${per.toFixed(3)} ms`);
+    expect(per).toBeLessThan(10);
+  });
+});
+
+describe('mobile layout: when it applies', () => {
+  it('puts everything back when the viewport grows past phone size', async () => {
+    await page.viewport(844, 390);
+    const m = mountPhone();
+    const time = m.root.querySelector<HTMLElement>('[data-panel="time"]');
+    expect(time?.closest('dialog')).not.toBeNull();
+    await page.viewport(1280, 800);
+    window.dispatchEvent(new Event('resize'));
+    expect(m.root.querySelector('.aw-ui')?.classList.contains('aw-phone')).toBe(false);
+    expect(time?.closest('dialog')).toBeNull();
+    expect(time?.parentElement?.classList.contains('aw-bottom-left')).toBe(true);
+    expect(m.root.querySelector('.aw-menu-btn')).toBeNull();
+  });
+
+  it('does nothing on a fine pointer, or without the flag', async () => {
+    await page.viewport(844, 390);
+    coarse = false;
+    const a = mountPhone();
+    expect(a.root.querySelector('.aw-phone')).toBeNull();
+    expect(a.root.querySelector('[data-panel="mobile-menu"]')?.childElementCount).toBe(0);
+    coarse = true;
+    const b = mountPhone({ mobileLayout: false });
+    expect(b.root.querySelector('.aw-phone')).toBeNull();
+    const menu = b.root.querySelector<HTMLElement>('[data-panel="mobile-menu"]');
+    expect(menu?.childElementCount).toBe(0);
+    expect(getComputedStyle(menu as HTMLElement).display).toBe('none');
+    expect(b.root.querySelector('style')?.textContent).not.toContain('aw-phone');
+  });
+});

@@ -1,0 +1,198 @@
+import { describe, expect, it } from 'vitest';
+import { mountFake } from '../../test-mount.ts';
+import type { UiTouchStick, UiVirtualAction } from '../../types.ts';
+
+const touchSeen = () =>
+  document.dispatchEvent(
+    new PointerEvent('pointerdown', { pointerType: 'touch', pointerId: 99, bubbles: true }),
+  );
+
+function wired() {
+  const sent: [UiVirtualAction, boolean][] = [];
+  let stickFn: ((s: UiTouchStick) => void) | undefined;
+  const m = mountFake({
+    setVirtualAction: (a, d) => sent.push([a, d]),
+    subscribeTouchStick: (fn) => {
+      stickFn = fn;
+      return () => {
+        stickFn = undefined;
+      };
+    },
+  });
+  const el = m.panel('touch-controls');
+  const btn = (action: string) =>
+    el.querySelector<HTMLButtonElement>(`[data-action="${action}"]`) as HTMLButtonElement;
+  return {
+    ...m,
+    el,
+    sent,
+    btn,
+    stick: (s: UiTouchStick) => stickFn?.(s),
+    hasStick: () => !!stickFn,
+  };
+}
+
+function luminance(rgb: string): number {
+  const [r, g, b] = (rgb.match(/[\d.]+/g) ?? []).slice(0, 3).map((v) => {
+    const c = Number(v) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+}
+
+describe('touch-controls', () => {
+  it('stays hidden with no buttons when the page does not wire setVirtualAction', () => {
+    const { panel } = mountFake();
+    touchSeen();
+    const el = panel('touch-controls');
+    expect(el.hidden).toBe(true);
+    expect(el.querySelectorAll('button').length).toBe(0);
+  });
+
+  it('is hidden on a mouse desktop and shows once a touch is seen', () => {
+    const { el } = wired();
+    // The test browser has a fine pointer.
+    expect(el.hidden).toBe(true);
+    touchSeen();
+    expect(el.hidden).toBe(false);
+  });
+
+  it('hides with the rest of the overlay in clean view', () => {
+    const { el, ui } = wired();
+    touchSeen();
+    ui.toggleCleanView?.(true);
+    expect(el.offsetParent).toBeNull();
+    ui.toggleCleanView?.(false);
+    expect(el.offsetParent).not.toBeNull();
+  });
+
+  it('holds survey and jump while pressed and releases on up, cancel or lost capture', () => {
+    const { btn, sent } = wired();
+    touchSeen();
+    const survey = btn('survey');
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      survey.dispatchEvent(
+        new PointerEvent('pointerdown', { pointerId: 5, pointerType: 'touch', bubbles: true }),
+      );
+      expect(survey.dataset.down).toBe('true');
+      survey.dispatchEvent(new PointerEvent(end, { pointerId: 5, pointerType: 'touch' }));
+      expect(survey.dataset.down).toBe('false');
+    }
+    expect(sent).toEqual([
+      ['survey', true],
+      ['survey', false],
+      ['survey', true],
+      ['survey', false],
+      ['survey', true],
+      ['survey', false],
+    ]);
+  });
+
+  it('a keyboard activation taps the button', async () => {
+    const { btn, sent } = wired();
+    btn('jump').click();
+    expect(sent).toEqual([['jump', true]]);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(sent).toEqual([
+      ['jump', true],
+      ['jump', false],
+    ]);
+  });
+
+  it('Fly switches mode, and flying shows Up and Down', () => {
+    const { btn, api, ui } = wired();
+    touchSeen();
+    expect(btn('crouch').hidden).toBe(true);
+    expect(btn('jump').textContent).toBe('Jump');
+    btn('fly').click();
+    expect(api.callsOf('setMode')).toEqual([['fly']]);
+    ui.flush();
+    expect(btn('fly').getAttribute('aria-pressed')).toBe('true');
+    expect(btn('fly').textContent).toBe('Walk');
+    expect(btn('jump').textContent).toBe('Up');
+    expect(btn('crouch').hidden).toBe(false);
+  });
+
+  it('buttons are at least 44 px, labelled and high contrast', () => {
+    const { el, btn, ui } = wired();
+    touchSeen();
+    btn('fly').click();
+    ui.flush();
+    const buttons = [...el.querySelectorAll<HTMLButtonElement>('button')];
+    expect(buttons.length).toBe(4);
+    for (const b of buttons) {
+      const r = b.getBoundingClientRect();
+      expect(r.width).toBeGreaterThanOrEqual(44);
+      expect(r.height).toBeGreaterThanOrEqual(44);
+      expect(b.getAttribute('aria-label')).toBeTruthy();
+      const cs = getComputedStyle(b);
+      // Text over the button's own near-opaque fill (dark, or amber when pressed).
+      const [a, b2] = [luminance(cs.color), luminance(cs.backgroundColor)];
+      const ratio = (Math.max(a, b2) + 0.05) / (Math.min(a, b2) + 0.05);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('draws the floating stick under the thumb', () => {
+    const { el, stick, hasStick, ui } = wired();
+    touchSeen();
+    expect(hasStick()).toBe(true);
+    const s = el.querySelector<HTMLElement>('.aw-touch-stick') as HTMLElement;
+    expect(s.hidden).toBe(true);
+    stick({ active: true, originX: 100, originY: 300, x: 100, y: 260, radiusPx: 56 });
+    expect(s.hidden).toBe(false);
+    expect(s.style.transform).toBe('translate(44px, 244px)');
+    const knob = s.querySelector<HTMLElement>('.aw-touch-knob') as HTMLElement;
+    expect(knob.style.transform).toBe('translate(0px, -40px)');
+    stick({ active: false, originX: 0, originY: 0, x: 0, y: 0, radiusPx: 56 });
+    expect(s.hidden).toBe(true);
+    ui.destroy();
+    expect(hasStick()).toBe(false);
+  });
+
+  it('a second finger on a held button does not release the first', () => {
+    const { btn, sent } = wired();
+    const jump = btn('jump');
+    const ev = (t: string, id: number) =>
+      jump.dispatchEvent(
+        new PointerEvent(t, { pointerId: id, pointerType: 'touch', bubbles: true }),
+      );
+    ev('pointerdown', 1);
+    ev('pointerdown', 2);
+    ev('pointerup', 2);
+    expect(jump.dataset.down).toBe('true');
+    expect(sent).toEqual([['jump', true]]);
+    ev('pointerup', 1);
+    expect(sent).toEqual([
+      ['jump', true],
+      ['jump', false],
+    ]);
+  });
+
+  it('window blur lets go of held buttons so the next press works', () => {
+    const { btn, sent } = wired();
+    const s = btn('survey');
+    const down = (id: number) =>
+      s.dispatchEvent(
+        new PointerEvent('pointerdown', { pointerId: id, pointerType: 'touch', bubbles: true }),
+      );
+    down(1);
+    window.dispatchEvent(new Event('blur'));
+    expect(s.dataset.down).toBe('false');
+    down(2);
+    expect(sent).toEqual([
+      ['survey', true],
+      ['survey', false],
+      ['survey', true],
+    ]);
+  });
+
+  it('a held button is released when the overlay goes away', () => {
+    const { btn, sent, ui } = wired();
+    btn('survey').dispatchEvent(
+      new PointerEvent('pointerdown', { pointerId: 3, pointerType: 'touch', bubbles: true }),
+    );
+    ui.destroy();
+    expect(sent.at(-1)).toEqual(['survey', false]);
+  });
+});
