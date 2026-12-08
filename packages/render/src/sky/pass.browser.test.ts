@@ -6,6 +6,7 @@
 // - OverviewData upload (full + banded row upload) visibly updates the rendered arch
 // - low-res software golden comparison + render CPU time
 import { type OverviewData, PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
@@ -465,6 +466,85 @@ describe('SkyPass (WebGPU)', () => {
     expect(postPeakL).toBeGreaterThan(200);
     expect(prePeakX).toBeGreaterThan(W / 2 + 4);
     expect(postPeakX).toBeLessThan(W / 2 - 4);
+  });
+
+  it('preserves daytime ocean-vs-land arch contrast and great-arch dash visibility (#284)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view, getSkyPass } = makeSkyRenderer();
+    await r.start();
+
+    const baseSmall = skyPresetById('small').spec;
+    const hazySmall = {
+      ...baseSmall,
+      atmosphere: { ...baseSmall.atmosphere, density: 1.19, haze: 0.34 },
+    };
+    r.setRing(hazySmall);
+    await waitFor(() => r.stats.passes.includes('sky'));
+
+    const archPose = {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 300,
+      yaw: 0,
+      pitch: 0.7,
+      fovRad: 1.1,
+      timeS: timeForDayFraction(hazySmall, 0, 0.4),
+    };
+    view.set(archPose, true);
+
+    getSkyPass()?.uploadOverview(makeSolidOverview(64, 16, [5, 20, 26, 255]));
+    const oceanRgba = (await captureFrame(r)).rgba;
+
+    getSkyPass()?.uploadOverview(makeSolidOverview(64, 16, [140, 115, 77, 0]));
+    const landRgba = (await captureFrame(r)).rgba;
+
+    const oceanArch = luma(px(oceanRgba, W / 2, H / 2));
+    const landArch = luma(px(landRgba, W / 2, H / 2));
+    expect(landArch - oceanArch).toBeGreaterThan(20);
+
+    const baseGreat = skyPresetById('great').spec;
+    const hazyGreat = {
+      ...baseGreat,
+      atmosphere: { ...baseGreat.atmosphere, density: 1.19, haze: 0.34 },
+    };
+    r.setRing(hazyGreat);
+    view.set({ ...archPose, timeS: timeForDayFraction(hazyGreat, 0, 0.4) }, true);
+    getSkyPass()?.uploadOverview(makeSolidOverview(64, 16, [140, 115, 77, 0]));
+    const greatArchRgba = (await captureFrame(r)).rgba;
+    let bestContrast = 0;
+    for (let y = Math.floor(H * 0.15); y < Math.floor(H * 0.65); y++) {
+      const archL = luma(px(greatArchRgba, W / 2, y));
+      const skyL = luma(px(greatArchRgba, Math.floor(W * 0.35), y));
+      bestContrast = Math.max(bestContrast, archL - skyL);
+    }
+    // At 128x72 great-arch angular width covers ~0.5 px; full-res 1080p reaches ~40 sRGB luma.
+    expect(bestContrast).toBeGreaterThan(15);
+
+    // Smooth near-to-far lighting/relief blend across tRing in [0.05, 0.25] has no abrupt step.
+    const bishop = skyPresetById('bishop').spec;
+    r.setRing({ ...bishop, atmosphere: { ...bishop.atmosphere, haze: 0.02 } });
+    getSkyPass()?.uploadOverview(makeSolidOverview(64, 16, [120, 120, 100, 0]));
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 10_000,
+        yaw: 0,
+        pitch: -0.14,
+        fovRad: 0.45,
+        timeS: timeForDayFraction(bishop, 0, 0.5),
+      },
+      true,
+    );
+    const transRgba = (await captureFrame(r)).rgba;
+    let maxStep = 0;
+    for (let y = Math.floor(H * 0.2); y < Math.floor(H * 0.9); y++) {
+      const step = Math.abs(luma(px(transRgba, W / 2, y)) - luma(px(transRgba, W / 2, y - 1)));
+      maxStep = Math.max(maxStep, step);
+    }
+    expect(maxStep).toBeLessThan(8);
   });
 
   it('keeps sky pass CPU encode time small', async (t) => {

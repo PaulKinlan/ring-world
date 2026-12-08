@@ -63,12 +63,14 @@ describe('sky shared atmosphere model', () => {
     expect(vacHaze.verticalTau).toBe(0);
   });
 
-  it('produces thin blue far-arch limb scattering when lit and none in deep shadow', () => {
+  it('produces thin blue far-arch limb scattering without washing out dark ocean albedos', () => {
     const tint: [number, number, number] = [0.175, 0.41, 1];
     const star: [number, number, number] = [1, 0.9, 0.85];
     const lit = evalFarAtmosphere(0.4, tint, star, 1);
+    const hazyLit = evalFarAtmosphere(0.6, tint, star, 1);
     const dark = evalFarAtmosphere(0.4, tint, star, 0);
     expect(lit.inScatter[2]).toBeGreaterThan(lit.inScatter[0]);
+    expect(hazyLit.inScatter[2]).toBeLessThan(0.2);
     expect(dark.inScatter).toEqual([0, 0, 0]);
   });
 });
