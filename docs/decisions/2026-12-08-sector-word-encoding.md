@@ -28,6 +28,13 @@ promised to keep working (0008), so they are recorded here.
 - **Flags** are deduplicated and sorted in the canonical link.
 - **`/w/`** links (shared worlds, M4) are recognised and reported as not supported yet.
 
+## Change, 2026-12-08: the second index is signed
+Paul decided (decision card: "Across counted from the centre line") that sectors across
+the ring are numbered from the centre line, so `j` can be negative
+(`2026-12-08-sector-grid-geometry.md`). The second word carries `zigzag(j) * 16 + check`,
+where `zigzag(j)` is `2j` for `j >= 0` and `-2j - 1` for `j < 0`, and the check is taken
+over `i` and `zigzag(j)`. Every name that was valid before is still valid.
+
 ## Consequences
 - Accepted for building now. Paul re-confirms the scheme before public release, together
   with the rude-word filter, because that filter may change the syllable table. Only
