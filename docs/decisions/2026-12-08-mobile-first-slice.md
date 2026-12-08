@@ -20,6 +20,10 @@ commitment to low-end phones or to feature parity.
   best effort: they start at low quality and scale resolution to hold frame rate.
 - Tasks: `input-touch-and-drag-look` (already written, now gets its issue),
   `mobile-shell`, `mobile-quality-tier`, `bench-phone-report`, `ui-mobile-layout`.
-- Chrome first, as for desktop (decision `2026-12-08-workers-and-threads`). Which phone
-  browser is checked first, and the control scheme, are asked of Paul as cards.
+- **Phone browser checked first: Chrome on Android** (Paul, card, 2026-12-08 14:06 UTC).
+  iPhone Safari gets whatever works without extra effort.
+- **Control scheme: left thumb moves, right thumb looks** (Paul, card, 2026-12-08 14:06
+  UTC): a stick appears where the left thumb lands, dragging on the right looks, small
+  buttons for fly, jump and survey. This is what `input-touch-and-drag-look` specifies.
+  Not chosen: two fixed on-screen sticks; tap where you want to go.
 - Real-phone checks go through `bench-phone-report`: one link for Paul to open.
