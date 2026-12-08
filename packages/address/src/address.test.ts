@@ -173,7 +173,7 @@ describe('round trip', () => {
     );
     const a: WorldAddress = { ring, overrides: {}, flags: [] };
     if (maybe(rand)) {
-      a.sector = encodeSector(Math.floor(rand() * 2 ** 32), Math.floor(rand() * 2 ** 16));
+      a.sector = encodeSector(Math.floor(rand() * 2 ** 32), Math.floor(rand() * 2 ** 16) - 2 ** 15);
       if (maybe(rand)) {
         a.x = dp(rand, 10_000, 3, -5000);
         a.y = dp(rand, 2_000, 3, -1000);

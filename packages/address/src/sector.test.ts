@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { decodeSector, encodeSector, SECTOR_I_LIMIT, SECTOR_J_LIMIT } from './sector.ts';
+import {
+  decodeSector,
+  encodeSector,
+  SECTOR_I_LIMIT,
+  SECTOR_J_LIMIT,
+  SECTOR_J_MIN,
+} from './sector.ts';
 import { SYLLABLE_COUNT, splitSyllables, syllable } from './syllables.ts';
 import { seeded } from './test-rand.ts';
 
@@ -36,7 +42,7 @@ describe('sector words', () => {
 
   it('round trips edge values', () => {
     const is = [0, 1, 374, 375, 376, 140999, 141000, 2 ** 31, SECTOR_I_LIMIT - 1];
-    const js = [0, 1, 15, 16, 23, 24, 8811, 8812, SECTOR_J_LIMIT - 1];
+    const js = [0, 1, -1, 7, -8, 8, 11, -12, 4405, -4406, SECTOR_J_LIMIT - 1, SECTOR_J_MIN];
     for (const i of is) {
       for (const j of js) {
         expect(decodeSector(encodeSector(i, j))).toEqual([i, j]);
@@ -48,7 +54,7 @@ describe('sector words', () => {
     const rand = seeded(12);
     for (let n = 0; n < 100_000; n++) {
       const i = Math.floor(rand() * SECTOR_I_LIMIT);
-      const j = Math.floor(rand() * SECTOR_J_LIMIT);
+      const j = SECTOR_J_MIN + Math.floor(rand() * (SECTOR_J_LIMIT - SECTOR_J_MIN));
       const name = encodeSector(i, j);
       if (decodeSector(name)?.[0] !== i || decodeSector(name)?.[1] !== j) {
         expect.fail(`${i},${j} -> ${name} -> ${decodeSector(name)}`);
@@ -56,9 +62,26 @@ describe('sector words', () => {
     }
   });
 
+  it('counts across from the centre line, with the shortest words nearest to it', () => {
+    // The example from 07 sits on the -u side now that j is signed.
+    expect(decodeSector('tavu-mirel')).toEqual([113220, -2188]);
+    const len = (j: number) => (encodeSector(0, j).split('-')[1] ?? '').length;
+    for (const j of [0, -1, 1, -2, 2, -11, 11]) expect(len(j)).toBeLessThanOrEqual(3);
+    expect(len(SECTOR_J_MIN)).toBeGreaterThan(len(0));
+    // j and -j never share a name.
+    for (let j = 1; j < 300; j++) expect(encodeSector(5, j)).not.toBe(encodeSector(5, -j));
+  });
+
+  it('gives every sector across the ring its own name', () => {
+    const seen = new Set<string>();
+    for (let j = -400; j <= 400; j++) seen.add(encodeSector(77, j));
+    expect(seen.size).toBe(801);
+  });
+
   it('keeps names short for realistic grids', () => {
     // A great ring of ~1e9 km has ~1e5 sectors of 10,000 km along it and ~100 across.
-    expect(encodeSector(99_999, 99)).toMatch(/^[a-z]{4,6}-[a-z]{4,6}$/);
+    expect(encodeSector(99_999, -50)).toMatch(/^[a-z]{4,6}-[a-z]{4,6}$/);
+    expect(encodeSector(99_999, 49)).toMatch(/^[a-z]{4,6}-[a-z]{4,6}$/);
     expect(encodeSector(SECTOR_I_LIMIT - 1, SECTOR_J_LIMIT - 1).length).toBeLessThanOrEqual(24);
   });
 
@@ -70,6 +93,8 @@ describe('sector words', () => {
     expect(() => encodeSector(-1, 0)).toThrow(RangeError);
     expect(() => encodeSector(SECTOR_I_LIMIT, 0)).toThrow(RangeError);
     expect(() => encodeSector(0, SECTOR_J_LIMIT)).toThrow(RangeError);
+    expect(() => encodeSector(0, SECTOR_J_MIN - 1)).toThrow(RangeError);
+    expect(() => encodeSector(0, -0.5)).toThrow(RangeError);
     expect(() => encodeSector(1.5, 0)).toThrow(RangeError);
   });
 

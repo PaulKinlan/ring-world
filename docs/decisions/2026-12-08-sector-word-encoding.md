@@ -14,8 +14,8 @@ promised to keep working (0008), so they are recorded here.
   `n r l s`: 375 syllables. Every syllable starts with a consonant, so words split one way.
 - **Words:** bijective variable-length numbering in base 375, most significant syllable
   first, so small numbers give short words and no number has two spellings.
-- **Sector name:** `<word(i)>-<word(j * 16 + check)>`, where `check` is a 4-bit hash of
-  `i` and `j`. `i` in [0, 2^32) needs at most 4 syllables, `j` at most 3. The hash salt is
+- **Sector name:** `<word(i)>-<word(n * 16 + check)>`, where `n = zigzag(j)` (see the
+  change below; `j` is signed, in [-2^15, 2^15)) and `check` is a 4-bit hash of `i` and `n`. `i` in [0, 2^32) needs at most 4 syllables, `j` at most 3. The hash salt is
   chosen so that 07's example `tavu-mirel` is valid.
 - **Precision:** position x, y and override numbers to 3 decimals (metres for km
   values); `t` to 3 decimals; `look` and `alt` to 1 decimal. Heading wraps to [0, 360);

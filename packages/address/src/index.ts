@@ -2,4 +2,10 @@
 // Public entry point. Other packages may import only from here.
 export { formatAddress, parseAddress } from './address.ts';
 export { normaliseRingName, randomRingName } from './names.ts';
-export { decodeSector, encodeSector, SECTOR_I_LIMIT, SECTOR_J_LIMIT } from './sector.ts';
+export {
+  decodeSector,
+  encodeSector,
+  SECTOR_I_LIMIT,
+  SECTOR_J_LIMIT,
+  SECTOR_J_MIN,
+} from './sector.ts';
