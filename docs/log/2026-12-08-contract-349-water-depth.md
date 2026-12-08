@@ -15,6 +15,11 @@ Agent: Antigravity (`gemini-4-neon`). Breaking `@arcward/core` wave-boundary `co
   - Updated `RENDER_TARGET_NAMES`, format table, `writtenAt`, pass-ordering, and tier-scale assertions for `waterDepth` (`r32float`) and `waterSurface` (`rgba8unorm`).
 - `docs/design/34-rendering-pipeline.md`:
   - Updated the frame table (Prepass 150, Reflections 275) and Targets table to reflect the `waterDepth` (`r32float`) + `waterSurface` (`rgba8unorm`) split.
+- `packages/render` (merged `origin/main` after PR #368 `render-hifi-integration` and PR #483 landed):
+  - `packages/render/src/prepass/pass.ts`: Updated `prepass.waterSurface` (`#waterDesc`) to attach colour 0 = `views.waterDepth` (`r32float`, cleared to 0) and colour 1 = `views.waterSurface` (`rgba8unorm`, cleared to 0) with `depthReadOnly: true`, guarding on both views.
+  - `packages/render/src/frame/hifi-targets.test.ts`: Updated allocated target counts (`8 -> 9` hero, `7 -> 8` laptop, `5 -> 6` internal resize) for the added `waterDepth` target.
+  - `packages/render/src/frame/hifi.browser.test.ts`: Asserted both `views.waterDepth` and `views.waterSurface` are allocated with `r32float` / `rgba8unorm` formats during the `prepass.waterSurface` WebGPU test.
+  - `packages/render/src/wgsl/octahedral.ts`: Updated doc comment from `` `waterSurface` rgba16float `` to `` `waterSurface` rgba8unorm ``.
 
 ## Verification
 
@@ -27,5 +32,5 @@ Agent: Antigravity (`gemini-4-neon`). Breaking `@arcward/core` wave-boundary `co
 
 ## Affected downstream tasks / merge protocol
 
-- Breaking change to `RENDER_TARGETS.waterSurface.format` (`rgba16float` -> `rgba8unorm`) and addition of `RENDER_TARGETS.waterDepth` (`r32float`), affecting staged draft PRs `#152` (`render-hifi-integration`), `#160` (`render-reflections`), and `#323` (`render-water`). Zero code on `main` currently reads or writes `RENDER_TARGETS.waterSurface`.
+- Breaking change to `RENDER_TARGETS.waterSurface.format` (`rgba16float` -> `rgba8unorm`) and addition of `RENDER_TARGETS.waterDepth` (`r32float`). `packages/render` (`render-hifi-integration`, landed via PR #368) is aligned in this same PR so `main` stays green; downstream draft PRs `#160` (`render-reflections`) and `#323` (`render-water`) will pick up the updated contract on merge.
 - Per `AGENTS.md` and `[claude planning]`'s note on `#114`, auto-merge is **not** enabled on this PR — handed to `[claude planning]` via `#114` once `@verifier`, CI, and Copilot review clear.
