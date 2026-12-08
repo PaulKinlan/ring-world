@@ -19,6 +19,12 @@ export type MemMetricName = `mem.${string}`;
 
 /** The overlay's own update cost (hist, ms). */
 export const UI_UPDATE_METRIC = 'ui.update';
+/**
+ * Time between one render-worker frame callback and the next (hist, ms): what the player
+ * sees as frame rate. Held against the whole frame (16.6 ms), unlike `render.frame`, which
+ * is the render thread's CPU work inside a frame.
+ */
+export const FRAME_INTERVAL_METRIC = 'render.interval';
 
 export const frameMetric = (thread: ThreadId): FrameMetricName => `${thread}.frame`;
 export const tickMetric = (thread: ThreadId): TickMetricName => `${thread}.tick`;
@@ -29,9 +35,12 @@ export function gpuPassMetric(pass: string): GpuPassMetricName {
   }
   return `gpu.${pass}`;
 }
-/** `frame` and `tick` are reserved: `render.frame` is the render thread's whole frame. */
+/**
+ * `frame`, `tick` and `interval` are reserved: `render.frame` is the render thread's whole
+ * frame and `render.interval` is FRAME_INTERVAL_METRIC.
+ */
 export function renderPhaseMetric(phase: string): RenderPhaseMetricName {
-  if (phase === 'frame' || phase === 'tick' || phase === '') {
+  if (phase === 'frame' || phase === 'tick' || phase === 'interval' || phase === '') {
     throw new RangeError(`render phase name is reserved or empty: "${phase}"`);
   }
   return `render.${phase}`;
@@ -70,6 +79,9 @@ export function classifyMetric(
     return null;
   }
   if (name === UI_UPDATE_METRIC) return { group: 'thread', budget: 'ui' };
+  if (name === FRAME_INTERVAL_METRIC) {
+    return thread === 'render' ? { group: 'thread', budget: 'total' } : null;
+  }
   // Whole-thread names belong to the thread in their prefix and to nothing else, so a
   // `render.tick` or `render.frame` from another thread is never taken for a phase.
   if (name.endsWith('.frame') || name.endsWith('.tick')) {

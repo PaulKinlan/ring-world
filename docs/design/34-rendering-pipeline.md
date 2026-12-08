@@ -50,6 +50,12 @@ Passes in order. Orders marked new need the contract change in task `contract-re
 | 850 (new) | Post | Exposure from a luminance histogram, bloom, tone map, grade, vignette and grain, then the flash limit (30) | `render-post` |
 | 900 | Debug | As M1 | `render-core` |
 
+The M1 sky pass draws at a local order of 260 (after the opaque passes, before the scene
+copy) so early-Z skips every pixel they cover (#338). The table's 100 runs before the prepass
+at 150 (passes run in ascending order), when no depth exists yet, so returning to 100 would lose
+that saving. Keep the sky after depth exists (after 150) when the prepass lands, and update
+`PASS_ORDER.sky` in `packages/core` to match then.
+
 ### Targets
 
 | Target | Format | Why |

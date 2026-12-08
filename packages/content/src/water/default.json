@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "default",
+  "name": "Open water",
+  "absorptionPerM": [0.36, 0.065, 0.015],
+  "scatterRGB": [0.004, 0.022, 0.045],
+  "foamRGB": [0.9, 0.92, 0.94],
+  "roughness": 0.06,
+  "emissiveRGB": [0, 0, 0],
+  "waveScale": 0.6,
+  "note": "Clear open-ocean water: pure-water absorption at about 650/550/450 nm (Pope & Fry 1997: 0.34, 0.056, 0.009 per m) plus a little dissolved organic matter in blue."
+}

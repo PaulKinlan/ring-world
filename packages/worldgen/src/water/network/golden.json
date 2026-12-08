@@ -1,0 +1,80 @@
+{
+  "gen": "1-dev",
+  "rings": {
+    "bishop/amber-reach": {
+      "province": 132,
+      "bytes": 523408,
+      "fingerprint": "2043dc1164e0c216"
+    },
+    "bishop/tidewater": {
+      "province": 132,
+      "bytes": 516976,
+      "fingerprint": "0e391276dcb8efa1"
+    },
+    "bishop/lantern-hollow": {
+      "province": 132,
+      "bytes": 516400,
+      "fingerprint": "da14705a5ff50728"
+    },
+    "great/amber-reach": {
+      "province": 6404,
+      "bytes": 314976,
+      "fingerprint": "ae1d4185c5c6c04f"
+    },
+    "great/tidewater": {
+      "province": 6412,
+      "bytes": 315360,
+      "fingerprint": "1aa8642dfb04c114"
+    },
+    "great/lantern-hollow": {
+      "province": 6404,
+      "bytes": 315040,
+      "fingerprint": "cfda6d6dc11c2292"
+    },
+    "orbital/amber-reach": {
+      "province": 20780,
+      "bytes": 291568,
+      "fingerprint": "a9b39acce8e1d269"
+    },
+    "orbital/tidewater": {
+      "province": 20772,
+      "bytes": 289244,
+      "fingerprint": "88c8825f78933dd1"
+    },
+    "orbital/lantern-hollow": {
+      "province": 20772,
+      "bytes": 292032,
+      "fingerprint": "2397aeda7f1b9fa4"
+    },
+    "small/amber-reach": {
+      "province": 1052,
+      "bytes": 839476,
+      "fingerprint": "255bcfea3ed12089"
+    },
+    "small/tidewater": {
+      "province": 1052,
+      "bytes": 841476,
+      "fingerprint": "1de07f7807e5ae63"
+    },
+    "small/lantern-hollow": {
+      "province": 1044,
+      "bytes": 835792,
+      "fingerprint": "543cffa3efa512eb"
+    },
+    "tuned/amber-reach": {
+      "province": 340,
+      "bytes": 799892,
+      "fingerprint": "fdfd757d82d44216"
+    },
+    "tuned/tidewater": {
+      "province": 340,
+      "bytes": 797072,
+      "fingerprint": "d2daad0dd7127b5e"
+    },
+    "tuned/lantern-hollow": {
+      "province": 332,
+      "bytes": 796800,
+      "fingerprint": "482dffc469c76cd5"
+    }
+  }
+}
