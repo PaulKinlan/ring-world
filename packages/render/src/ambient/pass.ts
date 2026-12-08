@@ -373,21 +373,25 @@ export class AmbientPass implements RenderPass {
       size: GTAO_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    let packParamsBuf: GPUBuffer;
+    let packParamsBuf: GPUBuffer | null = null;
+    let resources: AmbientResources | null = null;
     try {
       packParamsBuf = device.createBuffer({
         label: 'ambient pack r8 params',
         size: PACK_R8_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
+      resources = AmbientResources.acquire(device);
+      resources.clear();
     } catch (err) {
+      resources?.release();
+      packParamsBuf?.destroy();
       uniformBuffer.destroy();
       throw err;
     }
 
     this.#device = device;
-    this.#resources = AmbientResources.for(device);
-    this.#resources.clear();
+    this.#resources = resources;
     this.#ringKey = nextRingKey;
     this.#computeBgl = computeBgl;
     this.#gtaoPipeline = gtaoPipeline;
@@ -468,7 +472,7 @@ export class AmbientPass implements RenderPass {
       this.stats.enabled = false;
       this.#resources?.clear();
       // Release half-res GTAO targets when downgraded to laptop tier so VRAM returns to 0.
-      if (this.#rawTex || this.#historyTex || this.#fallbackAmbientTex) {
+      if (this.#rawTex || this.#historyTex || this.#fallbackAmbientTex || this.#r8StageBuf) {
         this.#destroyTargets();
         this.#invalidateBindGroups();
       }
@@ -704,12 +708,28 @@ export class AmbientPass implements RenderPass {
         format: 'r32uint',
         usage,
       };
-      this.#rawTex = device.createTexture({ ...desc, label: 'ambient raw packed' });
-      this.#rawView = this.#rawTex.createView();
-      const h0 = device.createTexture({ ...desc, label: 'ambient history 0' });
-      const h1 = device.createTexture({ ...desc, label: 'ambient history 1' });
-      this.#historyTex = [h0, h1];
-      this.#historyViews = [h0.createView(), h1.createView()];
+      let rawTex: GPUTexture | null = null;
+      let h0: GPUTexture | null = null;
+      let h1: GPUTexture | null = null;
+      try {
+        rawTex = device.createTexture({ ...desc, label: 'ambient raw packed' });
+        const rawView = rawTex.createView();
+        h0 = device.createTexture({ ...desc, label: 'ambient history 0' });
+        h1 = device.createTexture({ ...desc, label: 'ambient history 1' });
+        const h0View = h0.createView();
+        const h1View = h1.createView();
+        this.#rawTex = rawTex;
+        this.#rawView = rawView;
+        this.#historyTex = [h0, h1];
+        this.#historyViews = [h0View, h1View];
+      } catch (err) {
+        h1?.destroy();
+        h0?.destroy();
+        rawTex?.destroy();
+        this.#invalidateBindGroups();
+        this.resetHistory();
+        throw err;
+      }
       this.#internalWidth = internalW;
       this.#internalHeight = internalH;
       this.#halfWidth = halfW;
@@ -884,6 +904,9 @@ export class AmbientPass implements RenderPass {
   }
 
   #destroyTargets(): void {
+    // Revert shared lit-pass bindGroup to fallback BEFORE destroying history textures so
+    // downstream lit passes never sample a destroyed view if reallocating targets throws.
+    this.#resources?.clear();
     this.#rawTex?.destroy();
     this.#rawTex = null;
     this.#rawView = null;
@@ -926,6 +949,7 @@ export class AmbientPass implements RenderPass {
     this.#blitBgl = null;
     this.#blitPipeline = null;
     this.#resources?.clear();
+    this.#resources?.release();
     this.#resources = null;
     this.#device = null;
     this.stats.enabled = false;

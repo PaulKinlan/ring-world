@@ -1,4 +1,4 @@
-import { deltaPosS, INPUT_BUTTONS } from '@arcward/core';
+import { deltaPosS, INPUT_BUTTONS, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,8 +7,9 @@ import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
-import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
+import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState, setPlayerGround } from '../player/system.ts';
+import { getWaterState, setWorldWater } from '../water/state.ts';
 import {
   dismountCraft,
   getCraftState,
@@ -299,6 +300,147 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
       expect(getCraftState(w)?.discontinuity).toBe(true);
       expect(w.view.pos.h).toBeGreaterThanOrEqual(10 + EYE_HEIGHT_M);
       expect(spy.mock.calls.filter(([n]) => n === 'craft.dismount')).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('pauses player capsule & water step while craft owns view and clears stale swim on mount (#798)', () => {
+    const { spec } = ringSpecFromName('craft-player-pause', presets.small);
+    const C = spec.circumferenceM;
+    const baseGround = createHeightFieldGround((_ts0, s) => (s >= 12 ? 3.5 : 0), C);
+    let playerSweepCalls = 0;
+    const spyGround = {
+      heightAt: baseGround.heightAt,
+      sweepCapsule: (...args: Parameters<typeof baseGround.sweepCapsule>) => {
+        playerSweepCalls++;
+        return baseGround.sweepCapsule(...args);
+      },
+    };
+    const deepWater: Water = {
+      waterAt: () => ({ kind: 'river', surfaceM: 2, depthM: 4, flowS: 1, flowU: 0 }),
+    };
+
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 5, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, spyGround);
+    setCraftGround(w, baseGround);
+    setWorldWater(w, deepWater);
+
+    // Seed stale swimming state as if dismounting/mounting straight out of a river.
+    const ws = getWaterState(w);
+    ws.kind = 'river';
+    ws.surfaceM = 2;
+    ws.depthM = 4;
+    ws.mode = 'swim';
+
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    mountCraft(w, 'flycycle');
+    expect(ws.mode).toBe('dry');
+    expect(ws.kind).toBe('none');
+
+    // Clear initial tick, then ride forward across water + rising step while descending trim.
+    stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    playerSweepCalls = 0;
+    for (let t = 0; t < 40; t++) {
+      stepWorld(w, systems, input({ moveY: 1, buttons: INPUT_BUTTONS.crouch }), consumed);
+      expect(getCraftState(w)?.discontinuity).toBe(false);
+    }
+    expect(playerSweepCalls).toBe(0);
+    expect(ws.mode).toBe('dry');
+    expect(getPlayerState(w)?.grounded).toBe(false);
+    expect(getPlayerState(w)?.velS).toBe(0);
+
+    // Dismount onto land resumes ordinary player capsule stepping cleanly.
+    dismountCraft(w);
+    stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    expect(playerSweepCalls).toBeGreaterThan(0);
+  });
+
+  it('blocks underwater suit dash ignition in swim mode and hands deep-water plunge cleanly to swim (#798)', () => {
+    const spy = vi.spyOn(obs, 'event');
+    try {
+      const { spec } = ringSpecFromName('craft-suit-water', presets.small);
+      const C = spec.circumferenceM;
+      // Dry bank at u < 5 (ground = 5 m), deep lake at u >= 5 (ground = 0, surface = 4 m).
+      const terrain = createHeightFieldGround((_ts0, _s, u) => (u < 5 ? 5 : 0), C);
+      const lakeWater: Water = {
+        waterAt: (_ts0, _s, u) =>
+          u >= 5
+            ? { kind: 'lake', surfaceM: 4, depthM: 4, flowS: 0, flowU: 0 }
+            : { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 },
+      };
+
+      const systems = discoverSystems();
+      const consumed = { x: 0, y: 0 };
+
+      // Part 1: swimming in deep water with suit tier must NOT ignite dash on Space/jump.
+      const swimWorld = createWorld([CRAFT_FLAG]);
+      setRing(swimWorld, spec, { ts0: 0, s: 10, u: 20, h: 3 }, [0, 0]);
+      setPlayerGround(swimWorld, terrain);
+      setCraftGround(swimWorld, terrain);
+      setWorldWater(swimWorld, lakeWater);
+      setCraftTier(swimWorld, 'suit');
+
+      for (let t = 0; t < 5; t++) {
+        stepWorld(swimWorld, systems, input(), consumed);
+      }
+      expect(getWaterState(swimWorld).mode).toBe('swim');
+      expect(getPlayerState(swimWorld)?.grounded).toBe(false);
+
+      spy.mockClear();
+      for (let p = 1; p <= 4; p++) {
+        stepWorld(
+          swimWorld,
+          systems,
+          input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: p }),
+          consumed,
+        );
+      }
+      expect(spy.mock.calls.filter(([n]) => n === 'craft.boost.start')).toHaveLength(0);
+      expect(getCraftState(swimWorld)?.energy).toBe(1);
+      expect(getCraftState(swimWorld)?.boostActive).toBe(false);
+      expect(getWaterState(swimWorld).mode).toBe('swim');
+
+      // Part 2: jump off dry bank, double-jump dash forward into lake -> hands cleanly to swim, not seabed!
+      const diveWorld = createWorld([CRAFT_FLAG]);
+      setRing(diveWorld, spec, { ts0: 0, s: 10, u: 2, h: 5 + EYE_HEIGHT_M }, [Math.PI / 2, 0]);
+      setPlayerGround(diveWorld, terrain);
+      setCraftGround(diveWorld, terrain);
+      setWorldWater(diveWorld, lakeWater);
+      setCraftTier(diveWorld, 'suit');
+
+      stepWorld(diveWorld, systems, input({ moveY: 1 }), consumed);
+      stepWorld(
+        diveWorld,
+        systems,
+        input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }),
+        consumed,
+      );
+      stepWorld(diveWorld, systems, input({ moveY: 1, buttons: 0, jumpPresses: 1 }), consumed);
+      stepWorld(
+        diveWorld,
+        systems,
+        input({ moveY: 1, buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }),
+        consumed,
+      );
+      expect(getCraftState(diveWorld)?.boostActive).toBe(true);
+
+      let minFootHInWater = Infinity;
+      let enteredSwim = false;
+      for (let t = 0; t < 240; t++) {
+        stepWorld(diveWorld, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), consumed);
+        if (diveWorld.view.pos.u >= 6 && getWaterState(diveWorld).mode === 'swim') {
+          enteredSwim = true;
+          minFootHInWater = Math.min(minFootHInWater, diveWorld.view.pos.h - EYE_HEIGHT_M);
+          break;
+        }
+      }
+      expect(enteredSwim).toBe(true);
+      // Stopped by water swim handoff near lake surface (4 m), never plunging all the way to h = 0 bed.
+      expect(minFootHInWater).toBeGreaterThan(1.5);
     } finally {
       spy.mockRestore();
     }

@@ -2,15 +2,23 @@
 // before survey 200). Strictly inactive unless `?flags=craft` is in `world.flags`.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, INPUT_BUTTONS, type RingPos } from '@arcward/core';
+import { deltaPosS, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
-import type { System } from '../core/types.ts';
+import type { System, World } from '../core/types.ts';
 import { copyPos } from '../core/world.ts';
 import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
-import { activeWater, waterEnabled } from '../water/state.ts';
+import { SWIM_DEPTH_M } from '../water/controller.ts';
+import {
+  activeWater,
+  dryWaterState,
+  getWaterState,
+  isSurfaceWater,
+  waterEnabled,
+} from '../water/state.ts';
+import { setCraftControllingView } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import { type CraftRuntime, peekCraftRuntime, resolveCraftGround } from './state.ts';
 import { resetCraftAux, sampleCraftSupport, stepCraft } from './step.ts';
@@ -53,7 +61,30 @@ function posChangedExternally(
   return true;
 }
 
-function resetOnPause(rt: CraftRuntime): void {
+const DEEP_WATER_HANDOFF_DEPTH_M = 0.5;
+
+function plungedIntoDeepWater(pos: Readonly<RingPos>, velH: number, water: Water | null): boolean {
+  if (!water || velH > 0) return false;
+  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+  return (
+    isSurfaceWater(sample.kind) &&
+    Number.isFinite(sample.depthM) &&
+    sample.depthM > SWIM_DEPTH_M &&
+    Number.isFinite(sample.surfaceM) &&
+    pos.h <= sample.surfaceM - DEEP_WATER_HANDOFF_DEPTH_M
+  );
+}
+
+function endSuitDash(rt: CraftRuntime, world: World): void {
+  rt.suitDashActive = false;
+  rt.wasAirborne = false;
+  rt.hasLastEye = false;
+  rt.prevBoostActive = false;
+  rt.state.boostActive = false;
+  setCraftControllingView(world, false);
+}
+
+function resetOnPause(rt: CraftRuntime, world: World): void {
   rt.state.boostActive = false;
   rt.state.rollRad = 0;
   rt.state.discontinuity = false;
@@ -61,6 +92,7 @@ function resetOnPause(rt: CraftRuntime): void {
   rt.wasAirborne = false;
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
+  setCraftControllingView(world, rt.state.mounted);
 }
 
 /** Personal craft, flycycle hover, and suit boost system (`order: 120`). */
@@ -68,16 +100,22 @@ export const system: System = {
   name: 'craft',
   order: 120,
   tick(world, dtS) {
-    if (!world.flags.has(CRAFT_FLAG) || !world.ring) return;
+    if (!world.flags.has(CRAFT_FLAG) || !world.ring) {
+      setCraftControllingView(world, false);
+      return;
+    }
     const rt = peekCraftRuntime(world);
-    if (!rt) return;
+    if (!rt) {
+      setCraftControllingView(world, false);
+      return;
+    }
 
     const { ring, view, input } = world;
     const state = rt.state;
 
     // Debug fly camera and scripted camera paths keep full authority.
     if (world.path || view.mode !== 'walk') {
-      resetOnPause(rt);
+      resetOnPause(rt, world);
       rt.lastRing = ring;
       return;
     }
@@ -88,6 +126,7 @@ export const system: System = {
       rt.suitDashActive = false;
       rt.prevBoostActive = false;
       rt.lastRing = ring;
+      setCraftControllingView(world, false);
       return;
     }
 
@@ -114,15 +153,11 @@ export const system: System = {
               ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u),
             ));
         if (ringChanged || teleported) {
-          rt.suitDashActive = false;
-          rt.wasAirborne = false;
-          rt.hasLastEye = false;
-          rt.prevBoostActive = false;
+          endSuitDash(rt, world);
           rt.lastRing = ring;
           state.velS = 0;
           state.velU = 0;
           state.velH = 0;
-          state.boostActive = false;
           state.discontinuity = true;
           return;
         }
@@ -147,16 +182,14 @@ export const system: System = {
         rt.hasLastEye = true;
         rt.lastRing = ring;
 
-        if (state.grounded) {
-          rt.suitDashActive = false;
-          rt.wasAirborne = false;
-          rt.hasLastEye = false;
-          rt.prevBoostActive = false;
+        if (state.grounded || plungedIntoDeepWater(state.pos, state.velH, water)) {
+          endSuitDash(rt, world);
         }
         return;
       }
 
       // Not currently in a suit dash: never touch `view.pos` unless a mid-air dash ignites.
+      setCraftControllingView(world, false);
       if (ringChanged) {
         rt.wasAirborne = false;
         rt.hasLastEye = false;
@@ -164,6 +197,8 @@ export const system: System = {
         state.discontinuity = true;
       }
 
+      const waterState = waterEnabled(world) ? getWaterState(world) : null;
+      const inSwimWater = waterState?.mode === 'swim';
       const grounded = playerState ? playerState.grounded : true;
       const validDt = Number.isFinite(dtS) && dtS > 0;
       // Recharge capacitor during ordinary walking / falling.
@@ -181,12 +216,14 @@ export const system: System = {
       if (
         validDt &&
         !ringChanged &&
+        !inSwimWater &&
         rt.wasAirborne &&
         jumpPressed &&
         playerState !== null &&
         !playerState.grounded &&
         state.energy >= suitParams.boostMinEnergy
       ) {
+        if (waterState) dryWaterState(waterState);
         // Seed suit dash from live player capsule position & velocity before touching view.pos.
         state.pos.ts0 = view.pos.ts0;
         state.pos.s = view.pos.s;
@@ -210,7 +247,8 @@ export const system: System = {
 
         stepCraft(state, ring, ground, water, scratchControls, dtS);
         state.discontinuity = true;
-        rt.suitDashActive = !state.grounded;
+        const keepDash = !state.grounded && !plungedIntoDeepWater(state.pos, state.velH, water);
+        rt.suitDashActive = keepDash;
         rt.prevBoostActive = state.boostActive;
 
         view.pos.ts0 = state.pos.ts0;
@@ -218,13 +256,12 @@ export const system: System = {
         view.pos.u = state.pos.u;
         view.pos.h = state.pos.h + EYE_HEIGHT_M;
         copyPos(view.pos, rt.lastEyePos);
-        rt.hasLastEye = rt.suitDashActive;
+        rt.hasLastEye = keepDash;
         rt.lastRing = ring;
+        setCraftControllingView(world, keepDash);
 
         obs.event('craft.boost.start', { tier: 'suit', energy: state.energy });
-        if (state.grounded) {
-          rt.wasAirborne = false;
-        }
+        if (!keepDash) endSuitDash(rt, world);
         return;
       }
 
@@ -255,13 +292,14 @@ export const system: System = {
       );
       state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
 
-      // Arm `wasAirborne` only at the end of a completed airborne walk tick.
-      rt.wasAirborne = playerState !== null && !playerState.grounded;
+      // Arm `wasAirborne` only at the end of a completed non-swimming airborne walk tick.
+      rt.wasAirborne = playerState !== null && !playerState.grounded && !inSwimWater;
       rt.lastRing = ring;
       return;
     }
 
     // --- Mounted craft tiers: 'flycycle' and 'ship' ---
+    setCraftControllingView(world, true);
     const params = DEFAULT_CRAFT_TUNING[state.tier];
     const ringChanged = rt.lastRing !== ring;
     const teleported =

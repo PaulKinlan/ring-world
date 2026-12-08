@@ -7,6 +7,7 @@ import { groundFor } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, setMode, teleport } from '../core/world.ts';
+import { isCraftControllingView } from '../craft/control.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
 import { dryWaterState, getWaterState, sharedRingContext } from '../water/state.ts';
 import {
@@ -210,8 +211,8 @@ export const system: System = {
 
     const rt = getOrCreateRuntime(world, ring);
 
-    // Pause walking while in fly mode or while a scripted path is playing.
-    if (world.path || view.mode !== 'walk') {
+    // Pause walking while in fly mode, while craft owns the view, or while a scripted path plays.
+    if (world.path || view.mode !== 'walk' || isCraftControllingView(world)) {
       if (rt.lastMode === 'walk') {
         rt.capsule.velS = 0;
         rt.capsule.velU = 0;

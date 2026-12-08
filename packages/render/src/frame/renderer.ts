@@ -916,8 +916,20 @@ export class Renderer {
   }
 
   #teardown(): void {
+    this.#coalescer.abandon();
+    this.#ctx.sharedColorPass = undefined;
+    this.#ctx.encoder = undefined as unknown as GPUCommandEncoder;
+    this.#ctx.colorView = undefined as unknown as GPUTextureView;
+    this.#ctx.depthView = undefined as unknown as GPUTextureView;
+    this.#ctx.frameUniforms = undefined as unknown as GPUBuffer;
+    this.#ctx.device = undefined as unknown as GPUDevice;
+    this.#ctx.targets = undefined;
+    this.#ctx.outputView = undefined;
+    this.#ctx.outputTexture = undefined;
+    this.#ctx.postToneMapHooks = undefined;
     for (const p of this.#passes) this.#guard(p, () => p.destroy(), 'destroy');
     this.#passes = [];
+    this.#ctx.passes = this.#passes;
     this.stats.passes = [];
     this.#passFrameHooks = null;
     this.#hasResolvePass = false;

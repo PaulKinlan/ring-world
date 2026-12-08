@@ -8,15 +8,15 @@ function isCoalesceableDescriptor(
   colorView: GPUTextureView,
   depthView: GPUTextureView,
 ): boolean {
-  if (descriptor.occlusionQuerySet != null) return false;
-  let colorCount = 0;
+  if (descriptor.occlusionQuerySet != null || descriptor.maxDrawCount !== undefined) return false;
+  let idx = 0;
   let colorMatch: GPURenderPassColorAttachment | null = null;
   for (const attachment of descriptor.colorAttachments) {
     if (attachment != null) {
-      colorCount++;
-      if (colorCount > 1) return false;
+      if (idx !== 0) return false;
       colorMatch = attachment;
     }
+    idx++;
   }
   if (!colorMatch || colorMatch.view !== colorView) return false;
   if (colorMatch.storeOp !== 'store' || colorMatch.resolveTarget != null) return false;
@@ -43,6 +43,7 @@ export class ColorPassCoalescer {
   #activePass: GPURenderPassEncoder | null = null;
   #activeEnded = false;
   #activeHasDepth = false;
+  #debugGroupDepth = 0;
   readonly #sharedSlot: { encoder: GPURenderPassEncoder; hasDepth: boolean } = {
     encoder: undefined as unknown as GPURenderPassEncoder,
     hasDepth: false,
@@ -158,9 +159,11 @@ export class ColorPassCoalescer {
       },
       pushDebugGroup: (groupLabel: string) => {
         passTarget().pushDebugGroup(groupLabel);
+        this.#debugGroupDepth++;
       },
       popDebugGroup: () => {
         passTarget().popDebugGroup();
+        if (this.#debugGroupDepth > 0) this.#debugGroupDepth--;
       },
       insertDebugMarker: (markerLabel: string) => {
         passTarget().insertDebugMarker(markerLabel);
@@ -217,6 +220,7 @@ export class ColorPassCoalescer {
         this.#activePass = pass;
         this.#activeEnded = false;
         this.#activeHasDepth = descriptor.depthStencilAttachment != null;
+        this.#debugGroupDepth = 0;
         return this.#passProxy;
       }
       return enc.beginRenderPass(descriptor);
@@ -255,6 +259,9 @@ export class ColorPassCoalescer {
     this.#activePass = null;
     this.#activeEnded = false;
     this.#activeHasDepth = false;
+    this.#debugGroupDepth = 0;
+    this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
+    this.#sharedSlot.hasDepth = false;
     return this.#encoderProxy;
   }
 
@@ -265,12 +272,12 @@ export class ColorPassCoalescer {
 
   /**
    * Returns the open deferred `ctx.colorView` pass if a preceding eligible pass opened and
-   * ended it cleanly; returns `undefined` (and flushes if unended) otherwise.
+   * ended it cleanly; returns `undefined` (and flushes if unended or debug groups unbalanced) otherwise.
    */
   currentSharedPass(): SharedColorPass | undefined {
     if (!this.#activePass) return undefined;
-    if (!this.#activeEnded) {
-      // Defensive flush if a pass opened a render pass and returned without calling end().
+    if (!this.#activeEnded || this.#debugGroupDepth !== 0) {
+      // Defensive flush if a pass returned without calling end() or left a debug group open.
       this.flush();
       return undefined;
     }
@@ -282,10 +289,13 @@ export class ColorPassCoalescer {
   /** Ends any deferred `GPURenderPassEncoder` immediately. Safe when idle. */
   flush(): void {
     const p = this.#activePass;
-    if (!p) return;
     this.#activePass = null;
     this.#activeEnded = false;
     this.#activeHasDepth = false;
+    this.#debugGroupDepth = 0;
+    this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
+    this.#sharedSlot.hasDepth = false;
+    if (!p) return;
     p.end();
   }
 
@@ -294,9 +304,12 @@ export class ColorPassCoalescer {
     this.#activePass = null;
     this.#activeEnded = false;
     this.#activeHasDepth = false;
+    this.#debugGroupDepth = 0;
     this.#deferEligible = false;
     this.#rawEncoder = null;
     this.#colorView = null;
     this.#depthView = null;
+    this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
+    this.#sharedSlot.hasDepth = false;
   }
 }

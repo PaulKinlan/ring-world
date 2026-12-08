@@ -3,6 +3,7 @@
 import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { RELEASE_GAME_INPUT_EVENT } from './dom.ts';
+import { craftTierLabel, defaultCraftTelemetry, nextCraftTier } from './panels/craft/format.ts';
 import { orderedTourPresets } from './panels/ring-picker/tour.ts';
 import {
   formatScrimAlpha,
@@ -359,6 +360,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     } else if (
       e.code === 'Backquote' ||
       e.code === 'KeyH' ||
+      e.code === 'KeyG' ||
       e.code in PANEL_HOTKEYS ||
       presetHotkeyIndex(e) >= 0
     ) {
@@ -386,6 +388,22 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
       if (panelId && focusPanel(panelId)) {
+        e.preventDefault();
+        return;
+      }
+      if (e.code === 'KeyG' && api.setCraftTier) {
+        if (
+          cleanView ||
+          host.classList.contains('aw-clean') ||
+          doc.querySelector('dialog[open]') !== null
+        ) {
+          return;
+        }
+        const cur = state.craft ?? defaultCraftTelemetry('none', false);
+        const nextTier = nextCraftTier(cur.tier);
+        api.setCraftTier(nextTier);
+        update({ craft: defaultCraftTelemetry(nextTier, cur.reducedMotion) });
+        toast(`Craft: ${craftTierLabel(nextTier)}`);
         e.preventDefault();
         return;
       }
