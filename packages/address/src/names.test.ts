@@ -56,7 +56,9 @@ describe('normaliseRingName', () => {
       expect(normaliseRingName(once), JSON.stringify(s)).toBe(once);
       expect(once).not.toMatch(/^\p{M}|-\p{M}/u);
     }
-  });
+    // 40k Unicode normalisations take ~140 ms alone but passed 5 s when every package's tests
+    // ran at once on CI (#225); matches address.test.ts and testkit's 60 s limit.
+  }, 60_000);
 
   it('is idempotent', () => {
     for (const s of ["Paul's  First__Ring", 'Éclair', 'a - b - c']) {
