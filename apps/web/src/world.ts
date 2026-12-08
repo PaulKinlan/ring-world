@@ -23,23 +23,48 @@ export function buildRing(
 }
 
 /**
- * One band of sectors: [start, end) metres along (or across, from the -u edge), the last
- * band cut short by the ring's end. Its centre is the middle of what is on the ring, so on
- * a ring narrower than a sector the only band across is centred on the centre line.
- * Proposed decision 2026-12-08-sector-grid-geometry.
+ * One band of sectors along the ring: [start, end) metres of absolute s, the last band
+ * cut short by the ring's end. Its centre is the middle of what is on the ring.
+ * Decision 2026-12-08-sector-grid-geometry (accepted).
  */
-function band(index: number, size: number, extent: number): { start: number; centre: number } {
-  const start = index * size;
-  const end = Math.min(start + size, extent);
-  return { start, centre: (start + end) / 2 };
+function alongCentre(i: number, size: number, circumference: number): number {
+  const start = i * size;
+  return (start + Math.min(start + size, circumference)) / 2;
 }
 
-/** Sectors along and across. Along is capped by the sector word range, across likewise. */
-export function sectorCounts(spec: RingSpec): { along: number; across: number } {
+/**
+ * Across, sectors are counted from the centre line: j (signed) covers u in
+ * [(j - 1/2)·S, (j + 1/2)·S), cut short by the rims; its centre is the middle of the part
+ * on the ring, so a ring narrower than a sector has only j = 0, centred on u = 0.
+ */
+function acrossCentre(j: number, size: number, width: number): number {
+  const lo = Math.max((j - 0.5) * size, -width / 2);
+  const hi = Math.min((j + 0.5) * size, width / 2);
+  return (lo + hi) / 2;
+}
+
+/** The largest |j| on a ring: the last band whose lower edge is inside the rim. */
+function maxAbsJ(size: number, width: number): number {
+  return Math.max(0, Math.ceil(width / (2 * size) + 0.5) - 1);
+}
+
+/**
+ * Signed j in the sector word, by zigzag (0, -1, 1, -2, ... as 0, 1, 2, 3, ...). The
+ * address package will carry signed j itself; then delete these two and pass j through.
+ */
+export function zigzagJ(j: number): number {
+  return j >= 0 ? 2 * j : -2 * j - 1;
+}
+export function unzigzagJ(n: number): number {
+  return n % 2 === 0 ? n / 2 : -(n + 1) / 2;
+}
+
+/** Sectors along, and the largest |j| across. Capped by the sector word range. */
+export function sectorCounts(spec: RingSpec): { along: number; maxAbsJ: number } {
   const size = sectorSizeM(spec);
   return {
     along: Math.min(Math.ceil(spec.circumferenceM / size), SECTOR_I_LIMIT),
-    across: Math.min(Math.ceil(spec.widthM / size), SECTOR_J_LIMIT),
+    maxAbsJ: Math.min(maxAbsJ(size, spec.widthM), Math.floor((SECTOR_J_LIMIT - 1) / 2)),
   };
 }
 
@@ -62,38 +87,38 @@ export function placeFromAddress(spec: RingSpec, a: WorldAddress): Place | null 
   const size = sectorSizeM(spec);
   const W = spec.widthM;
   let along = 0;
-  let across = W / 2;
+  let u = 0;
   if (a.sector !== undefined) {
     const ij = decodeSector(a.sector);
     if (!ij) return null;
     const counts = sectorCounts(spec);
-    if (ij[0] >= counts.along || ij[1] >= counts.across) return null;
-    along = band(ij[0], size, spec.circumferenceM).centre + (a.x ?? 0) * 1000;
-    across = band(ij[1], size, W).centre + (a.y ?? 0) * 1000;
+    const j = unzigzagJ(ij[1]);
+    if (ij[0] >= counts.along || Math.abs(j) > counts.maxAbsJ) return null;
+    along = alongCentre(ij[0], size, spec.circumferenceM) + (a.x ?? 0) * 1000;
+    u = acrossCentre(j, size, W) + (a.y ?? 0) * 1000;
   }
-  const u = Math.min(Math.max(across - W / 2, -W / 2), W / 2);
   const place: Place = {
-    pos: fromAbsS(along, spec.circumferenceM, u, 0),
+    pos: fromAbsS(along, spec.circumferenceM, Math.min(Math.max(u, -W / 2), W / 2), 0),
     look: a.look ? [a.look[0] * DEG, a.look[1] * DEG] : [0, 0],
   };
   if (a.alt !== undefined) place.altM = a.alt;
   return place;
 }
 
-/** The sector and kilometre offsets of a position. */
+/** The sector (with signed j) and kilometre offsets of a position. */
 export function sectorOf(
   spec: RingSpec,
   pos: RingPos,
-): { sector: string; x: number; y: number; along: number; across: number } {
+): { sector: string; i: number; j: number; x: number; y: number } {
   const size = sectorSizeM(spec);
   const counts = sectorCounts(spec);
   const along = floorMod(absS(pos), spec.circumferenceM);
-  const across = Math.min(Math.max(pos.u + spec.widthM / 2, 0), spec.widthM);
+  const u = Math.min(Math.max(pos.u, -spec.widthM / 2), spec.widthM / 2);
   const i = Math.min(Math.floor(along / size), counts.along - 1);
-  const j = Math.min(Math.floor(across / size), counts.across - 1);
-  const x = (along - band(i, size, spec.circumferenceM).centre) / 1000;
-  const y = (across - band(j, size, spec.widthM).centre) / 1000;
-  return { sector: encodeSector(i, j), x, y, along, across };
+  const j = Math.min(Math.max(Math.floor(u / size + 0.5), -counts.maxAbsJ), counts.maxAbsJ);
+  const x = (along - alongCentre(i, size, spec.circumferenceM)) / 1000;
+  const y = (u - acrossCentre(j, size, spec.widthM)) / 1000;
+  return { sector: encodeSector(i, zigzagJ(j)), i, j, x, y };
 }
 
 /** Game time for `?t=` at a place. */

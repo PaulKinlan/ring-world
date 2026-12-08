@@ -10,6 +10,8 @@ import {
   sectorSizeM,
   tAt,
   timeForT,
+  unzigzagJ,
+  zigzagJ,
 } from './world.ts';
 
 const addr = (s: string): WorldAddress => {
@@ -46,7 +48,7 @@ describe('places from addresses and back', () => {
       const a = addressFromView(spec, addr('/r/amber-hollow'), view);
       const ij = decodeSector(a.sector as string);
       expect(ij?.[0]).toBeLessThan(counts.along);
-      expect(ij?.[1]).toBeLessThan(counts.across);
+      expect(Math.abs(unzigzagJ(ij?.[1] ?? 0))).toBeLessThanOrEqual(counts.maxAbsJ);
       // Through the canonical link text, as a reload would see it.
       const back = placeFromAddress(spec, addr(formatAddress(a)));
       expect(back).not.toBeNull();
@@ -59,7 +61,7 @@ describe('places from addresses and back', () => {
 
   it('centres the only band across a ring narrower than a sector on the centre line', () => {
     const narrow = buildRing('thin', { widthM: 2000 }).spec;
-    expect(sectorCounts(narrow).across).toBe(1);
+    expect(sectorCounts(narrow).maxAbsJ).toBe(0);
     const s = sectorOf(narrow, { ts0: 10, s: 0, u: 0, h: 0 });
     expect(s.y).toBe(0);
     const p = placeFromAddress(narrow, addr(`/r/thin/${s.sector}`));
@@ -71,8 +73,28 @@ describe('places from addresses and back', () => {
     const ij = decodeSector('tavu-mirel');
     expect(ij).not.toBeNull();
     const narrow = buildRing('thin', { widthM: 2000 }).spec;
-    expect((ij?.[1] ?? 0) >= sectorCounts(narrow).across).toBe(true);
+    expect(Math.abs(unzigzagJ(ij?.[1] ?? 0))).toBeGreaterThan(sectorCounts(narrow).maxAbsJ);
     expect(placeFromAddress(narrow, addr('/r/thin/tavu-mirel'))).toBeNull();
+  });
+
+  it('counts across from the centre line: j = 0 straddles it, positive toward +u', () => {
+    const size = sectorSizeM(spec);
+    const at = (u: number) => sectorOf(spec, { ts0: 0, s: 0, u, h: 0 });
+    expect(at(0).j).toBe(0);
+    expect(at(0).y).toBe(0);
+    expect(at(size * 0.49).j).toBe(0);
+    expect(at(size * 0.51).j).toBe(1);
+    expect(at(-size * 0.51).j).toBe(-1);
+    expect(at(size * 2).y).toBeCloseTo(0, 9);
+    // The rim sectors are cut short; their centre is the middle of the part on the ring.
+    const rim = at(spec.widthM / 2);
+    expect(rim.j).toBe(sectorCounts(spec).maxAbsJ);
+    expect(at(-spec.widthM / 2).j).toBe(-sectorCounts(spec).maxAbsJ);
+  });
+
+  it('zigzags signed j into the sector word and back', () => {
+    for (const j of [0, -1, 1, -2, 2, 37, -38]) expect(unzigzagJ(zigzagJ(j))).toBe(j);
+    expect([0, -1, 1, -2].map(zigzagJ)).toEqual([0, 1, 2, 3]);
   });
 
   it('turns ?t= into game time and back', () => {

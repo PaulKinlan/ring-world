@@ -1,8 +1,8 @@
 # Where sectors sit on the ring
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude (Opus 5.5), task `app-shell` (issue #20); for Paul to accept
+- Decided by: Paul, 2026-12-08 (decision card: "Across counted from the centre line"), against the proposal to count from the -u edge
 
 ## Context
 
@@ -12,20 +12,27 @@ which way the second index runs, or what happens where the ring's length or widt
 a whole number of sectors. The app shell turns addresses into places and back, so it
 needs an answer, and once links are public it cannot change.
 
+The app-shell task proposed counting across from the `-u` edge. Paul chose counting from
+the centre line instead, because then the names of mid-ring sectors survive a change to
+the ring's width.
+
 ## Decision
 
 - Sector edge `S = ringspec.sectorSizeM(spec)`.
-- Along the ring, sector `i` covers `[i·S, (i+1)·S)` metres of absolute `s` from `s = 0`,
-  in the spin direction. The last one is cut short by the end of the ring.
-- Across, sector `j` covers `[j·S, (j+1)·S)` metres measured from the `-u` edge of the
-  ring (`u = -width/2`). The last one is cut short by the far edge.
-- A sector's centre is the middle of the part of it that is on the ring. So on a ring
-  narrower than one sector, the one band across is centred on the centre line, and `y`
-  is simply the distance from it.
-- `x` is kilometres along from that centre in the spin direction, `y` kilometres toward
-  `+u`.
-- A sector index past the ring's last sector (along or across) is an error, and the
-  page opens the ring at its first sector with a warning.
+- **Along the ring**, sector `i` covers `[i·S, (i+1)·S)` metres of absolute `s` from
+  `s = 0`, in the spin direction. The last one is cut short by the end of the ring.
+- **Across**, `j` is a signed whole number counted from the centre line. Sector `j`
+  covers `u` in `[(j - 1/2)·S, (j + 1/2)·S)`, so `j = 0` straddles the centre line and
+  positive `j` runs toward `+u`. The edge sectors are cut short by the rims.
+- A sector's centre is the middle of the part of it that is on the ring. A ring narrower
+  than one sector has only `j = 0`, centred on the centre line.
+- In link text, signed `j` is carried by zigzag (`n = j >= 0 ? 2j : -2j - 1`) inside the
+  existing second sector word (the `address` package; until it supports signed `j`, the
+  app shell maps it with `zigzagJ` / `unzigzagJ` in `apps/web/src/world.ts`).
+- `x` is kilometres along from the sector's centre in the spin direction, `y` kilometres
+  toward `+u`.
+- A sector past the ring's last one (along, or `|j|` past the rim) is an error, and the
+  page opens the ring at its start with a warning.
 - A link with no sector opens the ring at `s = 0` on the centre line; a sector with no
   position opens its centre (until worldgen picks a viewpoint, 07).
 - Heading in `look` is the same angle as `yaw` in core (0 = spin direction, positive
