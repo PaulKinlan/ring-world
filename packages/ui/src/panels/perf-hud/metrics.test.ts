@@ -29,6 +29,7 @@ describe('groupMetrics', () => {
   it('sorts records into threads, passes, phases and counters via core classifyMetric', () => {
     const s = new MetricStore();
     s.add([
+      hist('main', frameMetric('main'), 1.1),
       hist('render', frameMetric('render'), 2),
       hist('sim', tickMetric('sim'), 1),
       hist('main', UI_UPDATE_METRIC, 0.1),
@@ -44,6 +45,7 @@ describe('groupMetrics', () => {
     ]);
     const g = groupMetrics(s, 2000);
     expect(g.threads.map((r) => [r.label, r.budget])).toEqual([
+      ['main', FRAME_BUDGET_MS.mainThread],
       ['render', FRAME_BUDGET_MS.renderCpu],
       ['sim', FRAME_BUDGET_MS.sim],
       ['ui', FRAME_BUDGET_MS.ui],

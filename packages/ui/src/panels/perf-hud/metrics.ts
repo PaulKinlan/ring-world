@@ -1,8 +1,10 @@
-// Turns obs records into the HUD's rows using `@arcward/core`'s shared metric table
-// (decision 2026-12-08-hud-metric-names).
+// Turns obs records into the HUD's rows by name, with `classifyMetric` from `@arcward/core`
+// (decision 2026-12-08-hud-metric-names): whole-thread frame/tick times, ui.update, GPU
+// passes, render phases, tiles and memory.
 import {
   classifyMetric,
   FRAME_BUDGET_MS,
+  type MetricClass,
   type ObsRecord,
   type ThreadId,
   UI_UPDATE_METRIC,
@@ -43,6 +45,7 @@ interface HistEntry {
   t: number;
   p50: number;
   p95: number;
+  cls: MetricClass;
 }
 
 interface CountEntry {
@@ -60,19 +63,14 @@ export class MetricStore {
 
   add(records: readonly ObsRecord[]): void {
     for (const r of records) {
+      if (r.k !== 'hist' && r.k !== 'count') continue;
+      const cls = classifyMetric(r.k, r.n, r.th);
+      if (cls === null) continue;
+      const key = `${r.th}\u0000${r.n}`;
       if (r.k === 'hist') {
-        this.hists.set(`${r.th}\u0000${r.n}`, { th: r.th, n: r.n, t: r.t, p50: r.p50, p95: r.p95 });
-      } else if (r.k === 'count') {
-        const cls = classifyMetric('count', r.n, r.th);
-        if (cls?.group === 'counter') {
-          this.counts.set(`${r.th}\u0000${r.n}`, {
-            th: r.th,
-            n: r.n,
-            t: r.t,
-            v: r.v,
-            bytes: cls.bytes,
-          });
-        }
+        this.hists.set(key, { th: r.th, n: r.n, t: r.t, p50: r.p50, p95: r.p95, cls });
+      } else if (cls.group === 'counter') {
+        this.counts.set(key, { th: r.th, n: r.n, t: r.t, v: r.v, bytes: cls.bytes });
       }
     }
   }
@@ -100,17 +98,17 @@ export function groupMetrics(store: MetricStore, now: number): Groups {
   store.prune(now);
   const g: Groups = { threads: [], passes: [], phases: [], counters: [] };
   for (const e of store.hists.values()) {
-    const cls = classifyMetric('hist', e.n, e.th);
-    if (!cls || cls.group === 'counter') continue;
-    const budget = FRAME_BUDGET_MS[cls.budget];
-    if (cls.group === 'thread') {
-      const label = e.n === UI_UPDATE_METRIC ? 'ui' : e.th === 'main' ? e.n : e.th;
-      g.threads.push({ label, p50: e.p50, p95: e.p95, budget });
-    } else if (cls.group === 'gpuPass') {
-      g.passes.push({ label: cls.pass, p50: e.p50, p95: e.p95, budget });
-    } else if (cls.group === 'renderPhase') {
-      g.phases.push({ label: cls.phase, p50: e.p50, p95: e.p95, budget });
-    }
+    const c = e.cls;
+    if (c.group === 'counter') continue;
+    const row = (label: string): BarRow => ({
+      label,
+      p50: e.p50,
+      p95: e.p95,
+      budget: FRAME_BUDGET_MS[c.budget],
+    });
+    if (c.group === 'thread') g.threads.push(row(e.n === UI_UPDATE_METRIC ? 'ui' : e.th));
+    else if (c.group === 'gpuPass') g.passes.push(row(c.pass));
+    else if (c.group === 'renderPhase') g.phases.push(row(c.phase));
   }
   for (const c of store.counts.values()) {
     g.counters.push({
