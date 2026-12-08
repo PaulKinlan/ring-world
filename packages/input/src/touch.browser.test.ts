@@ -420,24 +420,41 @@ describe('keyboard look', () => {
   });
 
   it('keyboard-look preset turns the view while an arrow is held, then stops', async () => {
+    const rawRaf = window.requestAnimationFrame.bind(window);
+    const nextFrames = (count = 2): Promise<void> =>
+      new Promise((resolve) => {
+        let left = count;
+        const step = (): void => {
+          if (--left <= 0) resolve();
+          else rawRaf(step);
+        };
+        rawRaf(step);
+      });
+
     start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
     const raf = vi.spyOn(window, 'requestAnimationFrame');
-    key('keydown', 'KeyW');
-    expect(read().moveY).toBe(1);
-    expect(raf).not.toHaveBeenCalled(); // no idle frames for movement keys
-    key('keydown', 'ArrowRight');
-    await new Promise((r) => setTimeout(r, 120));
-    const s = read();
-    expect(s.lookAccumX).toBeGreaterThan(0);
-    expect(s.lookAccumY).toBe(0);
-    key('keyup', 'ArrowRight');
-    await new Promise((r) => setTimeout(r, 40));
-    const calls = raf.mock.calls.length;
-    const x = read().lookAccumX;
-    await new Promise((r) => setTimeout(r, 60));
-    expect(raf.mock.calls.length).toBe(calls); // the loop has stopped
-    expect(read().lookAccumX).toBe(x);
-    raf.mockRestore();
+    try {
+      key('keydown', 'KeyW');
+      expect(read().moveY).toBe(1);
+      expect(raf).not.toHaveBeenCalled(); // no idle frames for movement keys
+      key('keydown', 'ArrowRight');
+      // keyLookFrame skips dt=0 on rAF #1 and advances starting on rAF #2; poll instead of a fixed sleep.
+      await vi.waitFor(() => expect(read().lookAccumX).toBeGreaterThan(0), {
+        timeout: 5_000,
+        interval: 16,
+      });
+      expect(read().lookAccumY).toBe(0);
+      key('keyup', 'ArrowRight');
+      // Let any already-queued rAF tick see the released key before asserting the loop stopped.
+      await nextFrames(2);
+      const calls = raf.mock.calls.length;
+      const x = read().lookAccumX;
+      await nextFrames(2);
+      expect(raf.mock.calls.length).toBe(calls); // the loop has stopped
+      expect(read().lookAccumX).toBe(x);
+    } finally {
+      raf.mockRestore();
+    }
   });
 });
 
