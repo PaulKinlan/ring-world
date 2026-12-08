@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import {
+  clampFlySpeedLog10,
+  DEFAULT_FLY_SPEED_LOG10,
+  formatModeAltitude,
+  formatModeReadout,
+  formatModeSpeed,
+  stepFlySpeedLog10,
+} from './format.ts';
+
+describe('mode panel readout formatters (#250)', () => {
+  it('formats speeds deterministically without 1000 m/s rounding glitches', () => {
+    expect(formatModeSpeed(Number.NaN)).toBe('0 m/s');
+    expect(formatModeSpeed(-5)).toBe('0 m/s');
+    expect(formatModeSpeed(0)).toBe('0 m/s');
+    expect(formatModeSpeed(42.4)).toBe('42 m/s');
+    expect(formatModeSpeed(999.6)).toBe('1.0 km/s');
+    expect(formatModeSpeed(1_500)).toBe('1.5 km/s');
+    expect(formatModeSpeed(9_960)).toBe('10 km/s');
+    expect(formatModeSpeed(1_000_000)).toBe('1,000 km/s');
+  });
+
+  it('formats altitudes cleanly across negatives, zero, metres, and kilometres', () => {
+    expect(formatModeAltitude(Number.POSITIVE_INFINITY)).toBe('0 m');
+    expect(formatModeAltitude(-0.2)).toBe('0 m');
+    expect(formatModeAltitude(-14.2)).toBe('-14 m');
+    expect(formatModeAltitude(1.65)).toBe('2 m');
+    expect(formatModeAltitude(180)).toBe('180 m');
+    expect(formatModeAltitude(999.7)).toBe('1.0 km');
+    expect(formatModeAltitude(24_540)).toBe('24.5 km');
+    expect(formatModeAltitude(99_960)).toBe('100 km');
+    expect(formatModeAltitude(-2_500)).toBe('-2.5 km');
+  });
+
+  it('builds compact inline readouts for walk and fly modes', () => {
+    expect(formatModeReadout({ mode: 'walk' })).toBe('');
+    expect(formatModeReadout({ mode: 'walk', sector: 'bar-ba' })).toBe('bar-ba');
+    expect(formatModeReadout({ mode: 'walk', altitudeM: 1.7 })).toBe('h 2 m');
+    expect(formatModeReadout({ mode: 'walk', sector: 'bar-ba', altitudeM: 1.7 })).toBe(
+      'bar-ba · 2 m',
+    );
+    expect(formatModeReadout({ mode: 'fly', speedMps: 42, altitudeM: 180, sector: 'bar-ba' })).toBe(
+      '42 m/s · h 180 m · bar-ba',
+    );
+    // Stationary hover falls back to the selected fly cruise speed so 10x / preset clicks register immediately.
+    expect(
+      formatModeReadout({ mode: 'fly', speedMps: 0, flySpeedLog10: 4, altitudeM: 24_500 }),
+    ).toBe('10 km/s · h 24.5 km');
+    expect(formatModeReadout({ mode: 'fly', speedMps: 0, altitudeM: 50 })).toBe('0 m/s · h 50 m');
+  });
+
+  it('clamps and steps fly speed log10 exponents across [0, 6]', () => {
+    expect(clampFlySpeedLog10(Number.NaN)).toBe(DEFAULT_FLY_SPEED_LOG10);
+    expect(clampFlySpeedLog10(-3)).toBe(0);
+    expect(clampFlySpeedLog10(9)).toBe(6);
+    expect(stepFlySpeedLog10(null, 1)).toBe(DEFAULT_FLY_SPEED_LOG10 + 1);
+    expect(stepFlySpeedLog10(0, -1)).toBe(0);
+    expect(stepFlySpeedLog10(6, 1)).toBe(6);
+    expect(stepFlySpeedLog10(2, 1)).toBe(3);
+    expect(stepFlySpeedLog10(2, -1)).toBe(1);
+  });
+});
