@@ -96,3 +96,11 @@ test compares canvas screenshots before and after moving where the browser can p
 so a disconnected sim-to-render snapshot fails it (checked by disconnecting
 `view.listen` in render: the copy-fallback test failed); the GPU-check probe is installed
 before boot through an init script, and a fatal during measurement fails the check.
+
+## Merging main (04:22 UTC): the player controller landed (#122)
+
+With `@arcward/sim`'s player controller, setRing places you on the ground at its own eye
+height (1.65 m), and an explicit `altM` above ground now means "start flying there". So
+the skeleton's 1.7 m default (`SPAWN_EYE_M`) is removed again: it would have fought the
+controller. Walking now moves you; the test checks W in walk mode, and the hint and
+status line say so.

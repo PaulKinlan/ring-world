@@ -86,13 +86,6 @@ export interface AppOptions {
   obsAddressMs?: number;
 }
 
-/**
- * Eye height above the foundation datum when the link gives no altitude. Until the player
- * controller places you on the ground, this keeps the eye off the debug grid's plane
- * (issue #144); the stand-in sim used the same 1.7 m.
- */
-export const SPAWN_EYE_M = 1.7;
-
 export interface App {
   readonly hub: Hub;
   /** The address the page was opened at, corrected; then the latest written one. */
@@ -335,8 +328,9 @@ export function startApp(opts: AppOptions): App {
       spec,
       spawn: place.pos,
       look: place.look,
-      altM: place.altM ?? SPAWN_EYE_M,
     };
+    // sim's player controller places the eye on the ground when the link has no altitude.
+    if (place.altM !== undefined) setRing.altM = place.altM;
     sim.send(setRing);
     if (app.address.t !== undefined) {
       sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, place.pos, app.address.t) });

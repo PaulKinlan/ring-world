@@ -7,7 +7,6 @@ import type { SimToMain } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import { SPAWN_EYE_M } from '../app.ts';
 import { allFlags } from './flags.ts';
 import { SKELETON_HINT, type Skeleton, startSkeleton, statusText } from './wire.ts';
 
@@ -142,10 +141,19 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     // The debug grid is on by default, so the page is never an empty black screen.
     expect(p.sk.app.flags).toContain('debug-grid');
 
-    // Sim is running when its view messages arrive, with the eye above the grid (#144).
+    // Sim is running when its view messages arrive, with the eye above the grid (#144):
+    // the player controller stands you on the ground.
     const start = await nextView(p);
     expect(start.mode).toBe('walk');
-    expect(start.pos.h).toBeCloseTo(SPAWN_EYE_M, 5);
+    expect(start.pos.h).toBeGreaterThan(1);
+
+    // W walks forward.
+    key('keydown', 'KeyW');
+    await sleep(600);
+    key('keyup', 'KeyW');
+    const walked = await nextView(p);
+    expect(walked.mode).toBe('walk');
+    expect(distance(walked, start)).toBeGreaterThan(0.5);
     await until(
       () => document.getElementById('skeleton-status')?.textContent?.startsWith('Walking'),
       5_000,
@@ -256,7 +264,9 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
 describe('status line', () => {
   it('reads walk or fly, speed and height', () => {
-    expect(statusText('walk', 0, 1.7, 'ba-bil 1.000, 0.000 km')).toMatch(/^Walking.*press F/);
+    expect(statusText('walk', 0, 1.7, 'ba-bil 1.000, 0.000 km')).toBe(
+      'Walking · ba-bil 1.000, 0.000 km · F flies',
+    );
     expect(statusText('fly', 12, 35.04, 'x')).toBe(
       'Flying 12 m/s · height 35.0 m · x · scroll changes speed, F walks',
     );
