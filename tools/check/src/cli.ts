@@ -4,6 +4,7 @@ import { checkDeterminism } from './determinism.ts';
 import { checkImports } from './imports.ts';
 import { checkLayers } from './layers.ts';
 import { readTasks } from './tasks.ts';
+import { checkWgsl } from './wgsl.ts';
 import { readWorkspace } from './workspace.ts';
 
 export function runAll(root: string): string[] {
@@ -13,6 +14,7 @@ export function runAll(root: string): string[] {
     ...checkImports(root, pkgs),
     ...checkDeterminism(root),
     ...readTasks(root).errors,
+    ...checkWgsl(root),
   ];
 }
 
@@ -24,5 +26,5 @@ if (import.meta.main) {
     for (const e of errors) console.error(`  ${e}`);
     process.exit(1);
   }
-  console.log('repo checks passed: layers, imports, determinism, task files');
+  console.log('repo checks passed: layers, imports, determinism, task files, wgsl');
 }
