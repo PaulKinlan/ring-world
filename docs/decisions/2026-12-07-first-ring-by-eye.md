@@ -1,6 +1,6 @@
 # The first ring a player sees is chosen by eye in the prototype
 
-- Status: accepted
+- Status: superseded by `2026-12-08-first-ring-is-small`
 - Date: 2026-12-07
 - Decided by: Paul
 

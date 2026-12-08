@@ -139,17 +139,17 @@ describe('startApp', () => {
     expect(e.message.hidden).toBe(false);
     expect(e.message.dataset.kind).toBe('warning');
     expect(e.message.textContent).toContain('unknown sector');
-    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+$/);
+    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small$/);
     expect(e.urls[0]).not.toBe('/r/amber-hollow');
     expect(a.spec?.name).toBe(a.address.ring);
   });
 
-  it('opens / on a random ring without an error', async () => {
+  it('opens / on a random small ring without an error', async () => {
     const e = env();
     const a = boot(e, '/', '');
     expect(await a.started).toBe(true);
     expect(e.message.hidden).toBe(true);
-    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+$/);
+    expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small$/);
   });
 
   it('reloads once when ?telemetry= changes the stored setting, and drops it from the link', async () => {

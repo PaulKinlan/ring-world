@@ -3,11 +3,11 @@
 These are Paul's to make. Each has a recommendation so work can continue, but none is
 locked. When one is decided it becomes a record in `../decisions/`.
 
-## D1. Which ring does a new player see first: deferred on purpose
+## D1. Which ring does a new player see first: decided
 
-All classes are in the game (0009). Paul will choose the first impression by eye in the
-step 3 prototype (decision `2026-12-07-first-ring-by-eye`). Concept sketch 01 in
-`assets/concepts/sky-from-the-ground/` is the first input.
+A small ring (decision `2026-12-08-first-ring-is-small`). Paul chose by eye from the five M1
+presets on 2026-12-08. The home page starts on a random small ring; named rings and "New
+world" are unchanged. All classes stay in the game (0009).
 
 ## D2. Day and night: decided
 
