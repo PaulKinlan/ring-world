@@ -53,9 +53,9 @@ fn hifiSampleMedium(u: HifiAtmosUniforms, hMetres: f32) -> HifiMedium {
     return HifiMedium(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0));
   }
   let y = max(0.0, hMetres);
-  let rayD = exp(-y / u.slab0.y);
-  let mieD = exp(-y / u.slab0.z);
-  let ozD = max(0.0, 1.0 - abs(y - u.slab0.w) / u.slab1.x);
+  let rayD = select(0.0, exp(-y / max(u.slab0.y, 1.0)), u.slab0.y > 0.0);
+  let mieD = select(0.0, exp(-y / max(u.slab0.z, 1.0)), u.slab0.z > 0.0);
+  let ozD = select(0.0, max(0.0, 1.0 - abs(y - u.slab0.w) / max(u.slab1.x, 1.0)), u.slab1.x > 0.0);
 
   let rs = u.ray.xyz * rayD;
   let ms = u.ray.w * mieD;

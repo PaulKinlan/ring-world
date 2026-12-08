@@ -71,7 +71,7 @@ fn hifiEvalNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyAt
     if (fullDist > 1.0 && dNearM < fullDist * 0.995) {
       let frac = clamp(dNearM / fullDist, 0.0, 1.0);
       svTr = pow(max(sv.a, 1e-4), frac);
-      svScat = sv.rgb * select(frac, (1.0 - svTr) / (1.0 - sv.a), sv.a < 0.99);
+      svScat = sv.rgb * select(frac, (1.0 - svTr) / max(1.0 - sv.a, 1e-5), sv.a < 0.99);
     }
     scat = mix(scat, svScat, tail);
     tr = mix(tr, svTr, tail);

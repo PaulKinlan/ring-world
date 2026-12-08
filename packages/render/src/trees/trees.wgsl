@@ -133,7 +133,8 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let shadedAlbedo = calmedAlbedo * brightTrim;
 
   let viewDir = -camRelPos / max(distM, 1e-4);
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen = length(frame.sunDir.xyz);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
   let bs = clamp(dot(viewDir, -L), 0.0, 1.0);
   let backScatter = (bs * bs * bs) * isLeaf * 0.28;
 

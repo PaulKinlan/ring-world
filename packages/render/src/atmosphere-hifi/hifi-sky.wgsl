@@ -245,7 +245,7 @@ fn hskyShadeWall(
   tau2: f32,
 ) -> vec3<f32> {
   let airOverR = sky.shell.y;
-  let wallHNorm = clamp(wallHOverR / sky.shell.x, 0.0, 1.0);
+  let wallHNorm = clamp(wallHOverR / max(sky.shell.x, 1e-12), 0.0, 1.0);
   let tintRGB = sky.atmos.xyz;
   let starCol = sky.starInfo.xyz;
   let wallSNorm = fract(sky.cam.x + wallPhi * HSKY_INV_TWO_PI);
@@ -360,7 +360,7 @@ fn hskyEvalStar(
     } else {
       ang = hskyFastAcos(cosStar);
     }
-    let effAlpha = sky.starAux.x;
+    let effAlpha = max(sky.starAux.x, 1e-5);
     let eclipseAmt = sky.starAux.y;
     let localSunVisible = sky.localSun.w;
     var gCore: f32 = 0.0;
@@ -370,7 +370,7 @@ fn hskyEvalStar(
     if (ang < effAlpha * 1.4 && !(hitWall && wallCov > 0.5) && !(hitRing && bandCov > 0.5)) {
       let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
       if (discCov > 0.0) {
-        let ld = hskyLimbDarkening(clamp(ang / max(effAlpha, 1e-5), 0.0, 1.0));
+        let ld = hskyLimbDarkening(clamp(ang / effAlpha, 0.0, 1.0));
         col = mix(col, starCol * (38.0 * ld * localSunVisible), discCov);
       }
     }
@@ -389,14 +389,14 @@ fn hskyEvalStar(
     } else {
       ang = hskyFastAcos(cosStar);
     }
-    let starAlpha = sky.localMeta.w;
+    let starAlpha = max(sky.localMeta.w, 1e-5);
     let glareBase = sky.starAux.z;
     let lowWarm = sky.starAux.w;
     let vis = select(1.0, 0.0, hitWall || (hitRing && bandCov > 0.5));
     if (ang < starAlpha + pixAng * 0.9 && vis > 0.0) {
       let discCov = (1.0 - smoothstep(starAlpha - pixAng * 0.9, starAlpha + pixAng * 0.9, ang)) * vis;
       if (discCov > 0.0) {
-        let ld = hskyLimbDarkening(clamp(ang / max(starAlpha, 1e-5), 0.0, 1.0));
+        let ld = hskyLimbDarkening(clamp(ang / starAlpha, 0.0, 1.0));
         let lowSun = 1.0 - smoothstep(0.0, 0.28, max(sDir.z, 0.0));
         let horizonTint = mix(starCol, vec3<f32>(1.0, 0.46, 0.18), lowSun * 0.72);
         col = mix(col, mix(horizonTint, vec3<f32>(1.0), ld * 0.45) * (36.0 * ld), discCov);
@@ -432,7 +432,7 @@ fn hskySampleNearAtmos(dir: vec3<f32>, tSlabNear: f32) -> vec4<f32> {
   if (fullDist > 1.0 && actualDist < fullDist * 0.995) {
     let frac = clamp(actualDist / fullDist, 0.0, 1.0);
     let svT = pow(max(sv.a, 1e-4), frac);
-    let svL = sv.rgb * select(frac, (1.0 - svT) / (1.0 - sv.a), sv.a < 0.99);
+    let svL = sv.rgb * select(frac, (1.0 - svT) / max(1.0 - sv.a, 1e-5), sv.a < 0.99);
     return vec4<f32>(svL, svT);
   }
   return sv;
@@ -569,14 +569,16 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
   var m2: f32 = 0.0;
   var tSlabNear: f32 = 0.0;
   if (HSKY_INSIDE_AIR || airOverR > 0.0) {
+    let safeAirOverR = max(airOverR, 1e-12);
+    let safeRingR = max(frame.ring.x, 1.0);
     let discAir = b * b - a * cAir;
     if (HSKY_INSIDE_AIR || (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0)) {
       if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
         tSlabNear = min(tEnd, tWallPlane);
         if (hitInnerOrWall) {
           let tHigh = select(0.0, b / a, b > 0.0 && a > 1e-12);
-          let tNear = hifiNearCoveredDist(eh * frame.ring.x, dir.z, sky.hifi.y) / frame.ring.x;
-          m2 = max(0.0, tEnd - max(tHigh, tNear)) / airOverR;
+          let tNear = hifiNearCoveredDist(eh * safeRingR, dir.z, sky.hifi.y) / safeRingR;
+          m2 = max(0.0, tEnd - max(tHigh, tNear)) / safeAirOverR;
         }
       } else {
         let sd = sqrt(discAir);
@@ -585,17 +587,17 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32) -> vec4<f32> {
         tSlabNear = min(tExit, min(tEnd, tWallPlane));
         if (hitInnerOrWall && tEnd > tReenter) {
           let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-          let farRemFrac = max(0.0, 1.0 - hHit / airOverR);
+          let farRemFrac = max(0.0, 1.0 - hHit / safeAirOverR);
           let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
           m2 = (farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12);
         }
       }
-      m1 = max(tSlabNear, 0.0) / airOverR;
+      m1 = max(tSlabNear, 0.0) / safeAirOverR;
     } else if (hitInnerOrWall && a > 1e-12 && discAir >= 0.0) {
       let sd = sqrt(discAir);
       if (cAir <= 0.0 || b > 0.0) {
         let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-        let farRemFrac = max(0.0, 1.0 - hHit / airOverR);
+        let farRemFrac = max(0.0, 1.0 - hHit / safeAirOverR);
         let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
         m2 = (farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12);
       }
