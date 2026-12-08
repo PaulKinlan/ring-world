@@ -49,6 +49,18 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+function isVisibleControl(el: HTMLElement): boolean {
+  if (el.hidden || el.closest('[hidden]')) return false;
+  return !(el as HTMLButtonElement | HTMLInputElement | HTMLSelectElement).disabled;
+}
+
+function firstFocusable(container: ParentNode, selector: string): HTMLElement | null {
+  for (const el of container.querySelectorAll<HTMLElement>(selector)) {
+    if (isVisibleControl(el)) return el;
+  }
+  return null;
+}
+
 interface Mounted {
   panel: Panel;
   el: HTMLElement;
@@ -111,23 +123,29 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   host.append(toastEl);
   root.append(host);
 
+  let destroyed = false;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   const toast = (text: string) => {
+    if (destroyed) return;
     toastEl.textContent = text;
     toastEl.classList.add('aw-show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('aw-show'), TOAST_MS);
+    toastTimer = setTimeout(() => {
+      toastTimer = undefined;
+      if (!destroyed) toastEl.classList.remove('aw-show');
+    }, TOAST_MS);
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let last = Number.NEGATIVE_INFINITY;
   const schedule = () => {
-    if (timer !== undefined) return;
+    if (destroyed || timer !== undefined) return;
     const wait = Math.max(0, last + UI_UPDATE_MS - performance.now());
     timer = setTimeout(flush, wait);
   };
 
   const update = (change: Partial<UiState>) => {
+    if (destroyed) return;
     for (const k of Object.keys(change) as (keyof UiState)[]) {
       if (state[k] === change[k]) continue;
       (state as unknown as Record<string, unknown>)[k] = change[k];
@@ -185,6 +203,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     lockHintEl.classList.remove('aw-show');
   };
   const syncLock = () => {
+    if (destroyed) return;
     const nextLocked = api.isPointerLocked ? api.isPointerLocked() : doc.pointerLockElement != null;
     const entered = nextLocked && !pointerLocked;
     pointerLocked = nextLocked;
@@ -207,6 +226,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   function flush(): void {
     clearTimeout(timer);
     timer = undefined;
+    if (destroyed) return;
     last = performance.now();
     if (cleanView) return;
     const t0 = last;
@@ -222,6 +242,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   }
 
   const applyHud = (show: boolean, doSchedule: boolean) => {
+    if (destroyed) return;
     hudShown = show;
     for (const m of mounted) {
       if (!m.panel.toggled) continue;
@@ -234,7 +255,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   const toggleHud = (show = !hudShown) => applyHud(show, true);
 
   const toggleCleanView = (clean = !cleanView) => {
-    if (clean === cleanView) return;
+    if (destroyed || clean === cleanView) return;
     const hadRestoreFocus = doc.activeElement === restoreBtn;
     cleanView = clean;
     host.classList.toggle('aw-clean', cleanView);
@@ -249,9 +270,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     if (!cleanView) {
       schedule();
       if (hadRestoreFocus) {
-        const first = host.querySelector<HTMLElement>(
-          '.aw-area button:not([hidden]), .aw-area select:not([hidden]), .aw-area input:not([hidden])',
-        );
+        const first = firstFocusable(host, '.aw-area button, .aw-area select, .aw-area input');
         first?.focus();
       }
     }
@@ -260,6 +279,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   restoreBtn.addEventListener('click', () => toggleCleanView(false));
 
   const focusPanel = (panelId: string): boolean => {
+    if (destroyed) return false;
     const entry = mounted.find((m) => m.panel.id === panelId && !m.el.hidden);
     if (!entry) return false;
     if (cleanView) toggleCleanView(false);
@@ -273,12 +293,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     );
     collapse?.click();
     const control =
-      entry.el.querySelector<HTMLElement>(
-        '.aw-body select:not(:disabled):not([hidden]), .aw-body button:not(:disabled):not([hidden]), .aw-body input:not(:disabled):not([hidden])',
-      ) ??
-      entry.el.querySelector<HTMLElement>(
-        'button:not(:disabled):not([hidden]), select:not(:disabled):not([hidden]), input:not(:disabled):not([hidden])',
-      );
+      firstFocusable(entry.el, '.aw-body select, .aw-body button, .aw-body input') ??
+      firstFocusable(entry.el, 'button, select, input');
     control?.focus();
     return true;
   };
@@ -307,11 +323,12 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   }
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (destroyed || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
     if (e.code === 'Backquote') {
       toggleHud();
     } else if (e.code === 'KeyH') {
+      if (host.querySelector('dialog[open]')) return;
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
@@ -330,6 +347,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     sink: {
       name: 'ui',
       write(records: readonly ObsRecord[]) {
+        if (destroyed) return;
         for (const m of mounted) m.inst.records?.(records);
       },
     },
@@ -337,11 +355,20 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     toggleCleanView,
     flush,
     destroy() {
+      if (destroyed) return;
+      destroyed = true;
       clearTimeout(timer);
+      timer = undefined;
       clearTimeout(toastTimer);
+      toastTimer = undefined;
       clearTimeout(lockHintTimer);
+      lockHintTimer = undefined;
       doc.removeEventListener('keydown', onKey);
       doc.removeEventListener('pointerlockchange', syncLock);
+      host.removeEventListener('keydown', onOverlayKey);
+      for (const type of ['pointerdown', 'mousedown', 'wheel', 'contextmenu'] as const) {
+        host.removeEventListener(type, stop);
+      }
       for (const m of mounted) m.inst.destroy?.();
       host.remove();
     },

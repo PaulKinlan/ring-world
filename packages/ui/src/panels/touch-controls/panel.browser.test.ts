@@ -195,4 +195,64 @@ describe('touch-controls', () => {
     ui.destroy();
     expect(sent.at(-1)).toEqual(['survey', false]);
   });
+
+  it('cancels pending keyboard-tap timer on destroy, blur, and overlapping pointer hold (#580)', async () => {
+    // 1. Destroy cancels pending TAP_MS timer and releases immediately (no post-destroy callback).
+    const a = wired();
+    a.btn('jump').click();
+    expect(a.sent).toEqual([['jump', true]]);
+    a.ui.destroy();
+    expect(a.sent).toEqual([
+      ['jump', true],
+      ['jump', false],
+    ]);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(a.sent).toEqual([
+      ['jump', true],
+      ['jump', false],
+    ]);
+
+    // 2. Window blur releases an in-flight keyboard tap immediately and cancels its timer.
+    const b = wired();
+    b.btn('survey').click();
+    expect(b.sent).toEqual([['survey', true]]);
+    window.dispatchEvent(new Event('blur'));
+    expect(b.sent).toEqual([
+      ['survey', true],
+      ['survey', false],
+    ]);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(b.sent).toEqual([
+      ['survey', true],
+      ['survey', false],
+    ]);
+
+    // 3. A finger hold starting within 60 ms of a keyboard tap is NOT released early by TAP_MS.
+    const c = wired();
+    const jump = c.btn('jump');
+    jump.click();
+    jump.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerId: 11, pointerType: 'touch', bubbles: true }),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    expect(jump.dataset.down).toBe('true');
+    expect(c.sent.every(([, down]) => down)).toBe(true);
+    jump.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, pointerType: 'touch' }));
+    expect(c.sent.at(-1)).toEqual(['jump', false]);
+  });
+
+  it('hides stick on non-finite/non-positive radiusPx and updates size when radius changes (#580)', () => {
+    const { el, stick } = wired();
+    touchSeen();
+    const s = el.querySelector<HTMLElement>('.aw-touch-stick') as HTMLElement;
+    stick({ active: true, originX: 100, originY: 100, x: 110, y: 100, radiusPx: 50 });
+    expect(s.hidden).toBe(false);
+    expect(s.style.width).toBe('100px');
+    stick({ active: true, originX: 100, originY: 100, x: 110, y: 100, radiusPx: 70 });
+    expect(s.style.width).toBe('140px');
+    stick({ active: true, originX: 100, originY: 100, x: 110, y: 100, radiusPx: Number.NaN });
+    expect(s.hidden).toBe(true);
+    stick({ active: true, originX: 100, originY: 100, x: 110, y: 100, radiusPx: 0 });
+    expect(s.hidden).toBe(true);
+  });
 });

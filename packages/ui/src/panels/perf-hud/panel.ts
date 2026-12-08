@@ -406,6 +406,7 @@ const panel: Panel = {
     let raf = 0;
     let last = 0;
     let visible = false;
+    let destroyed = false;
     let redraw: ReturnType<typeof setInterval> | undefined;
     let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
     let cssWidth = 0;
@@ -520,15 +521,17 @@ const panel: Panel = {
       );
       try {
         await (api.copyText ? api.copyText(json) : navigator.clipboard.writeText(json));
+        if (destroyed) return;
         copyBox.hidden = true;
         copyBtn.textContent = 'Copied';
         if (copyResetTimer !== undefined) clearTimeout(copyResetTimer);
         copyResetTimer = setTimeout(() => {
-          copyBtn.textContent = 'Copy JSON';
+          if (!destroyed) copyBtn.textContent = 'Copy JSON';
           copyResetTimer = undefined;
         }, 1500);
         toast('Perf JSON copied');
       } catch {
+        if (destroyed) return;
         copyBox.value = json;
         copyBox.hidden = false;
         copyBox.focus();
@@ -558,11 +561,16 @@ const panel: Panel = {
     ro?.observe(canvas);
 
     const tick = (t: number) => {
-      if (last > 0) frames.push(t - last);
+      if (destroyed) return;
+      if (last > 0) {
+        const dt = t - last;
+        if (Number.isFinite(dt) && dt > 0) frames.push(dt);
+      }
       last = t;
       raf = requestAnimationFrame(tick);
     };
     const start = () => {
+      if (destroyed) return;
       visible = true;
       warmCtx();
       if (raf === 0) {
@@ -592,7 +600,12 @@ const panel: Panel = {
         if (selectedKey !== null && selectedRing) {
           for (let i = 0; i < records.length; i++) {
             const r = records[i];
-            if (r?.k === 'hist' && histKey(r.th, r.n) === selectedKey) {
+            if (
+              r?.k === 'hist' &&
+              histKey(r.th, r.n) === selectedKey &&
+              Number.isFinite(r.p95) &&
+              Number.isFinite(r.p50)
+            ) {
               selectedRing.push(r.p95);
               selectedP50Ms = r.p50;
             }
@@ -642,10 +655,11 @@ const panel: Panel = {
         updateInspectLine();
         ctx2d = drawGraph(canvas, frames, w, hgt, ctx2d, selectedRing, selectedBudgetMs);
         const s = frames.stats();
+        const fpsText = s.mean > 0 ? `${Math.round(1000 / s.mean)} fps` : '— fps';
         const summaryText =
           s.count === 0
             ? 'Main thread: measuring'
-            : `Main thread ${formatMs(s.mean)} avg, ${Math.round(1000 / s.mean)} fps, worst ${formatMs(s.max)}`;
+            : `Main thread ${formatMs(s.mean)} avg, ${fpsText}, worst ${formatMs(s.max)}`;
         if (lastSummaryText !== summaryText) {
           lastSummaryText = summaryText;
           summary.textContent = summaryText;
@@ -664,6 +678,7 @@ const panel: Panel = {
         }
       },
       destroy() {
+        destroyed = true;
         stop();
         if (copyResetTimer !== undefined) {
           clearTimeout(copyResetTimer);

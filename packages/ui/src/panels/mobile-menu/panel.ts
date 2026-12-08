@@ -159,21 +159,29 @@ const panel: Panel = {
       button.setAttribute('aria-label', waiting ? 'Menu, a notice is waiting' : 'Menu');
     };
 
+    let isOpen = false;
+    let deactivating = false;
     const openSheet = () => {
-      if (sheet.open) return;
+      if (!sheet.isConnected || sheet.open) return;
       // Hand input to the sheet: release held keys, stick, look finger and virtual buttons
       // via the host app's InputHandle.releaseAll() and overlay touch controls before the
       // modal dialog covers the canvas.
       api.releaseGameInput?.();
       syncQuality();
       sheet.showModal();
+      isOpen = true;
       setAttr(button, 'aria-expanded', 'true');
       dot.hidden = true;
       close.focus();
     };
     const onClosed = () => {
+      if (!isOpen) return;
+      isOpen = false;
       setAttr(button, 'aria-expanded', 'false');
       syncDot();
+      if (!deactivating && active && button.isConnected) {
+        button.focus();
+      }
     };
     const closeSheet = () => {
       if (sheet.open) sheet.close();
@@ -237,6 +245,7 @@ const panel: Panel = {
       syncDot();
     };
     const deactivate = () => {
+      deactivating = true;
       active = false;
       closeSheet();
       for (const { el: p, mark } of moved.splice(0).reverse()) mark.replaceWith(p);
@@ -246,6 +255,7 @@ const panel: Panel = {
       sheet.remove();
       el.replaceChildren();
       host.classList.remove('aw-phone');
+      deactivating = false;
     };
     /** Hints sit between the thumbs in landscape and under the survey in portrait. */
     const placeHints = () => {

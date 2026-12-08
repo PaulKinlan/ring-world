@@ -133,6 +133,18 @@ const panel: Panel = {
         label,
       ) as HTMLButtonElement;
       let pointer = -1;
+      let tapTimer: number | undefined;
+      let tapActive = false;
+      const clearTap = (releaseAction: boolean) => {
+        if (tapTimer !== undefined) {
+          win.clearTimeout(tapTimer);
+          tapTimer = undefined;
+        }
+        if (tapActive) {
+          tapActive = false;
+          if (releaseAction) setVirtual(action, false);
+        }
+      };
       /** Ends the hold; with an event, only if it is the finger that holds it. */
       const up = (e?: PointerEvent) => {
         if (pointer === -1 || (e !== undefined && e.pointerId !== pointer)) return;
@@ -149,6 +161,8 @@ const panel: Panel = {
       b.addEventListener('pointerdown', (e) => {
         e.preventDefault(); // no focus ring, no compatibility mouse events, no double-tap zoom
         if (pointer !== -1) return;
+        // Cancel any pending keyboard tap release so it cannot end this finger hold early.
+        clearTap(false);
         pointer = e.pointerId;
         try {
           b.setPointerCapture(e.pointerId);
@@ -164,10 +178,23 @@ const panel: Panel = {
       // Keyboard and screen-reader activation (a click with no pointer press behind it).
       b.addEventListener('click', (e) => {
         if (pointer !== -1 || e.detail > 0) return;
-        setVirtual(action, true);
-        win.setTimeout(() => setVirtual(action, false), TAP_MS);
+        if (tapTimer !== undefined) win.clearTimeout(tapTimer);
+        if (!tapActive) {
+          tapActive = true;
+          setVirtual(action, true);
+        }
+        tapTimer = win.setTimeout(() => {
+          tapTimer = undefined;
+          if (tapActive) {
+            tapActive = false;
+            setVirtual(action, false);
+          }
+        }, TAP_MS);
       });
-      releasers.push(() => up());
+      releasers.push(() => {
+        up();
+        clearTap(true);
+      });
       return b;
     };
 
@@ -228,14 +255,24 @@ const panel: Panel = {
     coarse?.addEventListener?.('change', syncVisible);
     syncVisible();
 
+    let lastDiameter = 0;
     const drawStick = (s: UiTouchStick) => {
-      if (!s.active) {
+      if (
+        !s.active ||
+        !Number.isFinite(s.radiusPx) ||
+        s.radiusPx <= 0 ||
+        !Number.isFinite(s.originX) ||
+        !Number.isFinite(s.originY) ||
+        !Number.isFinite(s.x) ||
+        !Number.isFinite(s.y)
+      ) {
         stickEl.hidden = true;
         return;
       }
       const d = s.radiusPx * 2;
-      if (stickEl.hidden) {
+      if (stickEl.hidden || d !== lastDiameter) {
         stickEl.hidden = false;
+        lastDiameter = d;
         stickEl.style.width = `${d}px`;
         stickEl.style.height = `${d}px`;
       }

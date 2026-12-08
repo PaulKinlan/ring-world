@@ -29,7 +29,7 @@ export const MEMORY_STALE_MS = 150_000;
 export type BudgetStatus = 'ok' | 'warn' | 'over';
 
 export function budgetStatus(p95: number, budget: number): BudgetStatus {
-  if (budget <= 0) return 'ok';
+  if (!Number.isFinite(p95) || !Number.isFinite(budget) || budget <= 0) return 'ok';
   const frac = p95 / budget;
   if (frac > 1) return 'over';
   if (frac > 0.8) return 'warn';
@@ -95,10 +95,19 @@ export class MetricStore {
         continue;
       }
       if (r.k !== 'hist' && r.k !== 'count') continue;
+      if (!Number.isFinite(r.t)) continue;
       const cls = classifyMetric(r.k, r.n, r.th);
       if (cls === null) continue;
       const key = histKey(r.th, r.n);
       if (r.k === 'hist') {
+        if (
+          !Number.isFinite(r.p50) ||
+          !Number.isFinite(r.p95) ||
+          !Number.isFinite(r.p99) ||
+          !Number.isFinite(r.max)
+        ) {
+          continue;
+        }
         this.hists.set(key, {
           th: r.th,
           n: r.n,
@@ -112,6 +121,7 @@ export class MetricStore {
         });
         added = true;
       } else if (cls.group === 'counter') {
+        if (!Number.isFinite(r.v)) continue;
         this.counts.set(key, { th: r.th, n: r.n, t: r.t, v: r.v, bytes: cls.bytes });
         added = true;
       }

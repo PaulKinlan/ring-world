@@ -99,6 +99,33 @@ describe('FrameRing', () => {
     expect([r.at(0), r.at(1), r.at(2)]).toEqual([3, 4, 5]);
     expect(r.stats()).toEqual({ count: 3, mean: 4, max: 5 });
   });
+
+  it('ignores NaN, Infinity, and negative durations (#580)', () => {
+    const r = new FrameRing(4);
+    r.push(Number.NaN);
+    r.push(Number.POSITIVE_INFINITY);
+    r.push(-10);
+    expect(r.stats()).toEqual({ count: 0, mean: 0, max: 0 });
+    r.push(16);
+    expect(r.stats()).toEqual({ count: 1, mean: 16, max: 16 });
+  });
+});
+
+describe('non-finite metric guards (#580)', () => {
+  it('skips non-finite histograms, counters, and timestamps in MetricStore', () => {
+    const s = new MetricStore();
+    expect(
+      s.add([
+        hist('render', gpuPassMetric('sky'), Number.NaN, 1000),
+        hist('render', gpuPassMetric('terrain'), Number.POSITIVE_INFINITY, 1000),
+        hist('render', gpuPassMetric('water'), 2, Number.NaN),
+        { k: 'count', n: tilesMetric('queue'), th: 'render', t: 1000, v: Number.NaN },
+      ]),
+    ).toBe(false);
+    expect(groupMetrics(s, 2000)).toEqual({ threads: [], passes: [], phases: [], counters: [] });
+    expect(budgetStatus(Number.NaN, 16)).toBe('ok');
+    expect(budgetStatus(16, Number.NaN)).toBe('ok');
+  });
 });
 
 describe('shared names', () => {
