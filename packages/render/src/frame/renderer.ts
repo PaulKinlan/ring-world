@@ -547,8 +547,22 @@ export class Renderer {
     ui.jitterX = jitterX;
     ui.jitterY = jitterY;
     ui.frameIndex = this.stats.frames;
+    ui.cloudShadow = undefined;
     ui.artDials = this.#artDials;
     ui.resetHistory = this.#pendingHistoryReset;
+    if (ring) {
+      const passes = this.#passes;
+      for (let i = 0; i < passes.length; i++) {
+        const p = passes[i] as FrameHookPass;
+        if (!p.prepareFrameUniforms) continue;
+        try {
+          p.prepareFrameUniforms(ring, this.view, this.view.timeS, this.#quality, ui);
+        } catch (e) {
+          this.#dropPass(p, e, 'prepareFrameUniforms');
+          i--;
+        }
+      }
+    }
     const data = this.uniforms.write(ui);
     const shouldResetHistory = this.#pendingHistoryReset || this.uniforms.teleported;
     this.#pendingHistoryReset = false;
@@ -605,6 +619,18 @@ export class Renderer {
       if (ring) {
         ctx.ring = ring;
         const passes = this.#passes;
+        for (let i = 0; i < passes.length; i++) {
+          const p = passes[i] as FrameHookPass;
+          if (!p.prepareShadows) continue;
+          timer.beginSegment(i);
+          try {
+            p.prepareShadows(ctx);
+          } catch (e) {
+            timer.abort();
+            this.#dropPass(p, e, 'prepareShadows');
+            return;
+          }
+        }
         const postIdx = this.#postPassIndex;
         let hidUnpopulatedMotion = false;
         for (let i = 0; i < passes.length; i++) {

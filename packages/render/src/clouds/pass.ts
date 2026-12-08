@@ -24,10 +24,12 @@ import {
   PASS_ORDER,
   QUALITY_LEVEL_OF,
   QUALITY_TIERS,
+  type Quality,
   type QualityLevel,
   type RenderPassFactory,
   type RingSpec,
   renderTargetExtent,
+  type ViewState,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import hifiAtmosCommonWgsl from '../atmosphere-hifi/common.wgsl?raw';
@@ -37,9 +39,17 @@ import { HIFI_ATMOS_UNIFORM_BYTES } from '../atmosphere-hifi/uniforms.ts';
 import { mat4, viewProjection } from '../frame/camera.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import type { UniformInputs } from '../frame/uniforms.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
-import { type CloudLayer, STAND_IN_LAYER, shellConstantM } from './model.ts';
+import {
+  CLOUD_SHADOW_MIN_SUN_Z,
+  type CloudLayer,
+  cloudShadowMatrix,
+  STAND_IN_LAYER,
+  shellConstantM,
+} from './model.ts';
 import { CloudNoise, type CloudNoiseOptions } from './noise.ts';
 import { CloudShadowMap, CloudShadowResources } from './shadowmap.ts';
 import {
@@ -882,11 +892,13 @@ export class CloudsPass implements FrameHookPass {
   readonly #lightSample = createLightSample();
   readonly #sunDirScratch: [number, number, number] = [0, 0, 1];
   readonly #uniformData = new Float32Array(PASS_UNIFORM_FLOATS);
+  readonly #cloudShadowMatrix = new Float32Array(16);
   readonly #prevVpF64 = mat4();
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #noise: CloudNoise | null = null;
   #shadow: CloudShadowMap | null = null;
+  #shadows: ShadowResources | null = null;
   #uniformBuffer: GPUBuffer | null = null;
   #marchLayout: GPUBindGroupLayout | null = null;
   #atmoLayout: GPUBindGroupLayout | null = null;
@@ -943,6 +955,13 @@ export class CloudsPass implements FrameHookPass {
   #prevAspect = 1;
   #prevTimeS = 0;
   #lastShadowCleared = false;
+  #preparedShadowSeq = -1;
+  #preparedShadowCpuMs = 0;
+  #preparedActive = false;
+  #preparedShapeOffsetU = 0;
+  #preparedShapeOffsetV = 0;
+  #preparedDetailOffsetU = 0;
+  #preparedDetailOffsetV = 0;
   readonly #colorAttachment: GPURenderPassColorAttachment;
   readonly #compPassDesc: GPURenderPassDescriptor;
 
@@ -1015,6 +1034,11 @@ export class CloudsPass implements FrameHookPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.#device = device;
     this.#ring = ring;
+    this.#preparedShadowSeq = -1;
+    this.#preparedShadowCpuMs = 0;
+    const prevShadows = this.#shadows;
+    this.#shadows = ShadowResources.acquire(device);
+    prevShadows?.release();
     this.#noise = new CloudNoise(device, this.#opts.noise);
     this.#shadow = new CloudShadowMap(device, {
       extentM: this.#opts.shadowExtentM,
@@ -1219,6 +1243,8 @@ export class CloudsPass implements FrameHookPass {
   setRing(ring: RingSpec): void {
     this.#ring = ring;
     this.#noise?.invalidateWeather();
+    this.#preparedShadowSeq = -1;
+    this.#preparedShadowCpuMs = 0;
     this.resetHistory();
   }
 
@@ -1482,33 +1508,104 @@ export class CloudsPass implements FrameHookPass {
     return { useFallback, jumped };
   }
 
-  encode(ctx: FrameContext): void {
-    const device = this.#device;
-    const noise = this.#noise;
-    const shadow = this.#shadow;
-    const marchPipes = this.#marchPipes;
-    const reprojPipe = this.#reprojPipe;
-    const compPipe = this.#compPipe;
-    const uBuf = this.#uniformBuffer;
-    if (!device || !noise || !shadow || !marchPipes || !reprojPipe || !compPipe || !uBuf) {
-      return;
-    }
-    const tStart = performance.now();
-    const ring = ctx.ring ?? this.#ring;
-    if (!ring) return;
-
-    const level = QUALITY_LEVEL_OF[ctx.quality];
-    const tier = QUALITY_TIERS[level];
-    const active =
+  #isCloudActive(ring: RingSpec): boolean {
+    return (
       this.enabled &&
       ring.atmosphere.density > 0 &&
       this.layer.coverage > 0 &&
       this.layer.density > 0 &&
-      this.layer.topM > this.layer.baseM;
+      this.layer.topM > this.layer.baseM
+    );
+  }
 
+  #resolveSunDir(
+    ring: RingSpec,
+    camAbsSM: number,
+    camUM: number,
+    timeS: number,
+  ): [number, number, number] {
+    const sunDir = this.#sunDirScratch;
+    if (this.sunDirOverride) {
+      const len = Math.hypot(
+        this.sunDirOverride[0],
+        this.sunDirOverride[1],
+        this.sunDirOverride[2],
+      );
+      const inv = len > 1e-9 ? 1 / len : 1;
+      sunDir[0] = this.sunDirOverride[0] * inv;
+      sunDir[1] = this.sunDirOverride[1] * inv;
+      sunDir[2] = this.sunDirOverride[2] * inv;
+    } else {
+      lightAtInto(ring, camAbsSM, camUM, timeS, this.#lightSample);
+      sunDir[0] = this.#lightSample.sunDirLocal[0];
+      sunDir[1] = this.#lightSample.sunDirLocal[1];
+      sunDir[2] = this.#lightSample.sunDirLocal[2];
+    }
+    return sunDir;
+  }
+
+  /**
+   * Computes `frame.cloudShadow` before `Renderer` uploads `FrameUniforms`, so lit passes
+   * sampling `ShadowResources` see current-frame cloud shadow coordinates with zero 1-frame lag.
+   */
+  prepareFrameUniforms(
+    ring: RingSpec,
+    view: Readonly<ViewState>,
+    timeS: number,
+    quality: Quality,
+    inputs: UniformInputs,
+  ): void {
+    const shadow = this.#shadow;
+    if (!shadow || !this.#device || !this.#isCloudActive(ring)) {
+      inputs.cloudShadow = undefined;
+      return;
+    }
+    const camAbsSM = absS(view);
+    const camUM = view.u;
+    const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, timeS);
+    if (sunDir[2] < CLOUD_SHADOW_MIN_SUN_Z) {
+      inputs.cloudShadow = undefined;
+      return;
+    }
+    const level = QUALITY_LEVEL_OF[quality];
+    const size = shadow.targetSize(level);
+    const texelM = shadow.extentM / size;
+    const centreX = Math.round(camAbsSM / texelM) * texelM - camAbsSM;
+    const centreY = Math.round(camUM / texelM) * texelM - camUM;
+    cloudShadowMatrix(sunDir, -view.h, centreX, centreY, shadow.extentM, this.#cloudShadowMatrix);
+    inputs.cloudShadow = this.#cloudShadowMatrix;
+  }
+
+  /**
+   * Runs weather + cloud transmittance compute ahead of opaque passes (`terrain`, `trees`,
+   * `groundcover`, `water`) so `ShadowResources` holds this frame's cloud shadow texture before
+   * any surface shader invokes `shadowAt(...)`.
+   */
+  prepareShadows(ctx: FrameContext): void {
+    const device = this.#device;
+    const noise = this.#noise;
+    const shadow = this.#shadow;
+    if (!device || !noise || !shadow) return;
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) return;
+    const tStart = performance.now();
+    this.#prepareShadowStep(ctx, device, noise, shadow, ring);
+    this.#preparedShadowCpuMs = performance.now() - tStart;
+    this.#preparedShadowSeq = (ctx as HifiFrameContext).frameSeq ?? -1;
+  }
+
+  #prepareShadowStep(
+    ctx: FrameContext,
+    device: GPUDevice,
+    noise: CloudNoise,
+    shadow: CloudShadowMap,
+    ring: RingSpec,
+  ): boolean {
+    const level = QUALITY_LEVEL_OF[ctx.quality];
+    const active = this.#isCloudActive(ring);
+    this.#preparedActive = active;
     if (!active) {
-      this.stats.active = false;
-      this.stats.usingHifiAtmosphere = false;
+      this.#shadows?.setCloudShadow(null);
       if (!this.#lastShadowCleared) {
         if (shadow.view) CloudShadowResources.for(device).reset(shadow.view);
         shadow.encode(ctx.encoder, {
@@ -1526,13 +1623,10 @@ export class CloudsPass implements FrameHookPass {
         });
         this.#lastShadowCleared = true;
       }
-      this.resetHistory();
-      this.stats.lastEncodeCpuMs = performance.now() - tStart;
-      return;
+      return false;
     }
-    this.#lastShadowCleared = false;
-    this.stats.active = true;
 
+    this.#lastShadowCleared = false;
     const camAbsSM = absS(ctx.view);
     const camUM = ctx.view.u;
     const camHM = ctx.view.h;
@@ -1543,7 +1637,6 @@ export class CloudsPass implements FrameHookPass {
     const windShapeU = windTimeS * this.windMps[1];
     const seed = weatherSeedFromRing(ring.seed);
 
-    // 1. Update rolling 2D weather window when origin, wind, coverage, or seed changes.
     noise.updateWeather(ctx.encoder, {
       camAbsSM,
       camUM,
@@ -1553,7 +1646,6 @@ export class CloudsPass implements FrameHookPass {
       seed,
     });
 
-    // Float64 modular phase offsets keep 3D tile sampling crisp at great-ring coordinates.
     const shapeOffsetU =
       wrapPeriod(wrapPeriod(camAbsSM, SHAPE_PERIOD_M) + windShapeS, SHAPE_PERIOD_M) /
       SHAPE_PERIOD_M;
@@ -1566,25 +1658,7 @@ export class CloudsPass implements FrameHookPass {
       wrapPeriod(wrapPeriod(camUM, DETAIL_PERIOD_M) + windShapeU * 1.5, DETAIL_PERIOD_M) /
       DETAIL_PERIOD_M;
 
-    const sunDir = this.#sunDirScratch;
-    if (this.sunDirOverride) {
-      const len = Math.hypot(
-        this.sunDirOverride[0],
-        this.sunDirOverride[1],
-        this.sunDirOverride[2],
-      );
-      const inv = len > 1e-9 ? 1 / len : 1;
-      sunDir[0] = this.sunDirOverride[0] * inv;
-      sunDir[1] = this.sunDirOverride[1] * inv;
-      sunDir[2] = this.sunDirOverride[2] * inv;
-    } else {
-      lightAtInto(ring, camAbsSM, camUM, ctx.timeS, this.#lightSample);
-      sunDir[0] = this.#lightSample.sunDirLocal[0];
-      sunDir[1] = this.#lightSample.sunDirLocal[1];
-      sunDir[2] = this.#lightSample.sunDirLocal[2];
-    }
-
-    // 2. Update top-down cloud shadow transmittance map (16 slant samples).
+    const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, ctx.timeS);
     shadow.encode(ctx.encoder, {
       noise,
       layer: this.layer,
@@ -1598,6 +1672,57 @@ export class CloudsPass implements FrameHookPass {
       shapeOffsetV,
       typeModStrength: this.typeModStrength,
     });
+
+    const shadowActive = sunDir[2] >= CLOUD_SHADOW_MIN_SUN_Z;
+    this.#shadows?.setCloudShadow(shadowActive ? (shadow.view ?? null) : null);
+
+    this.#preparedShapeOffsetU = shapeOffsetU;
+    this.#preparedShapeOffsetV = shapeOffsetV;
+    this.#preparedDetailOffsetU = detailOffsetU;
+    this.#preparedDetailOffsetV = detailOffsetV;
+    return true;
+  }
+
+  encode(ctx: FrameContext): void {
+    const device = this.#device;
+    const noise = this.#noise;
+    const shadow = this.#shadow;
+    const marchPipes = this.#marchPipes;
+    const reprojPipe = this.#reprojPipe;
+    const compPipe = this.#compPipe;
+    const uBuf = this.#uniformBuffer;
+    if (!device || !noise || !shadow || !marchPipes || !reprojPipe || !compPipe || !uBuf) {
+      return;
+    }
+    const tStart = performance.now();
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) return;
+
+    const frameSeq = (ctx as HifiFrameContext).frameSeq;
+    const preRun = frameSeq !== undefined && this.#preparedShadowSeq === frameSeq;
+    const priorCpuMs = preRun ? this.#preparedShadowCpuMs : 0;
+    this.#preparedShadowSeq = -1;
+    this.#preparedShadowCpuMs = 0;
+
+    const active = preRun
+      ? this.#preparedActive
+      : this.#prepareShadowStep(ctx, device, noise, shadow, ring);
+    if (!active) {
+      this.stats.active = false;
+      this.stats.usingHifiAtmosphere = false;
+      this.resetHistory();
+      this.stats.lastEncodeCpuMs = priorCpuMs + (performance.now() - tStart);
+      return;
+    }
+    this.stats.active = true;
+
+    const level = QUALITY_LEVEL_OF[ctx.quality];
+    const tier = QUALITY_TIERS[level];
+    const camHM = ctx.view.h;
+    const shapeOffsetU = this.#preparedShapeOffsetU;
+    const shapeOffsetV = this.#preparedShapeOffsetV;
+    const detailOffsetU = this.#preparedDetailOffsetU;
+    const detailOffsetV = this.#preparedDetailOffsetV;
 
     // 3. Allocate quarter-res march & ping-pong history targets on resize / scale change.
     this.#ensureTargets(device, ctx.width, ctx.height, tier.cloudScale);
@@ -1705,11 +1830,16 @@ export class CloudsPass implements FrameHookPass {
     this.stats.quarterHeight = this.#qH;
     this.stats.shadowMapSize = shadow.size;
     this.stats.weatherUpdates = noise.weatherUpdates;
-    this.stats.lastEncodeCpuMs = performance.now() - tStart;
+    this.stats.lastEncodeCpuMs = priorCpuMs + (performance.now() - tStart);
   }
 
   destroy(): void {
     this.#destroyTargets();
+    if (this.#shadows) {
+      this.#shadows.setCloudShadow(null);
+      this.#shadows.release();
+      this.#shadows = null;
+    }
     this.#shadow?.destroy();
     this.#noise?.destroy();
     this.#uniformBuffer?.destroy();

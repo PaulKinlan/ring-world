@@ -109,7 +109,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
     }
   }
-  let transmittance = exp(-od);
+  let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  let edgeFade = smoothstep(su.bounds.w * 0.6, ${CLOUD_SHADOW_EDGE_FADE}, edge);
+  let transmittance = mix(1.0, exp(-od), edgeFade);
   textureStore(outShadow, vec2<i32>(gid.xy), vec4<f32>(transmittance, od, 0.0, 1.0));
 }
 `;
@@ -364,6 +366,11 @@ export class CloudShadowMap {
 
   get size(): number {
     return this.#size;
+  }
+
+  /** Expected shadow map resolution for `level`, honoring any constructor `size` override. */
+  targetSize(level: QualityLevel): number {
+    return this.#sizeOverride ?? CLOUD_SHADOW_SIZE[level];
   }
 
   get texture(): GPUTexture | null {

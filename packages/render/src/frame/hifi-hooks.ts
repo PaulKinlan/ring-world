@@ -6,12 +6,16 @@ import {
   type FrameTargets,
   PASS_ORDER,
   QUALITY_TIERS,
+  type Quality,
   type QualityLevel,
   type RenderPass,
   type RenderTargetName,
+  type RingSpec,
   renderTargetExtent,
+  type ViewState,
 } from '@arcward/core';
 import type { PostToneMapHook } from './tonemap.ts';
+import type { UniformInputs } from './uniforms.ts';
 
 /** Flag gating the M1.5 shared prepass (150) and scene-copy (270) passes. */
 export const HIFI_FLAG = 'render-hifi';
@@ -41,6 +45,23 @@ export interface FrameHooks {
 /** Optional extensions a RenderPass may expose to participate in M1.5 frame hooks. */
 export interface FrameHookPass extends RenderPass {
   readonly frameHooks?: FrameHooks;
+  /**
+   * Optional early-frame hook run by `Renderer` before `writeFrameUniforms` so a pass (e.g.
+   * `CloudsPass`) can publish matrices such as `cloudShadow` into `FrameUniforms` with zero lag.
+   */
+  prepareFrameUniforms?(
+    ring: RingSpec,
+    view: Readonly<ViewState>,
+    timeS: number,
+    quality: Quality,
+    inputs: UniformInputs,
+  ): void;
+  /**
+   * Optional pre-loop compute hook run by `Renderer` before the ordered pass loop (timed in the
+   * pass's own `GpuTimer` segment) so passes ordered after opaque geometry can populate shadow
+   * resources read during `terrain`..`water`.
+   */
+  prepareShadows?(ctx: FrameContext): void;
   /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
   preparePrepass?(ctx: FrameContext): void;
   /** Resets temporal history buffers after a teleport or ring change. */
