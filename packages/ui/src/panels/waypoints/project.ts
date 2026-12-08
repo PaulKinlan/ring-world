@@ -1,0 +1,207 @@
+// Cylindrical float64 ring-coordinate projection for waypoint markers (design 20, task
+// `ui-atlas-and-waypoints`). Matches the renderer's local camera frame (`x = +s` spinward,
+// `y = +u` across / right when yaw = 0, `z = +h` up toward the ring axis) and avoids
+// catastrophic cancellation on great rings (R ~ 1.53e11 m).
+import { deltaPosS, floorMod, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
+
+/** Maximum simultaneously rendered waypoint markers (task `ui-atlas-and-waypoints`). */
+export const MAX_WAYPOINTS = 16;
+/** Screen-edge inset for clamped off-screen markers, in CSS px. */
+export const DEFAULT_MARKER_MARGIN_PX = 34;
+
+const TWO_PI = Math.PI * 2;
+const MIN_FORWARD_M = 1e-4;
+
+export interface ViewPose {
+  readonly pos: RingPos;
+  /** Radians; 0 looks along +s, increasing yaw turns right toward +u. */
+  readonly yaw: number;
+  /** Radians; positive looks up toward the ring axis (+h). */
+  readonly pitch: number;
+  /** Vertical field of view, radians. */
+  readonly fovRad: number;
+}
+
+export interface ProjectedMarker {
+  /** Horizontal position in viewport CSS px (clamped inside `[margin, width - margin]` off-screen). */
+  x: number;
+  /** Vertical position in viewport CSS px (clamped inside `[margin, height - margin]` off-screen). */
+  y: number;
+  /** Straight-line chord distance from the camera to the target in metres. */
+  distanceM: number;
+  /** True when clamped to the viewport border (outside the frustum or behind the camera). */
+  offScreen: boolean;
+  /** True when the target lies at or behind the camera image plane. */
+  behind: boolean;
+  /** Direction angle in degrees pointing toward the target (0 = right, 90 = down, -90 = up). */
+  arrowDeg: number;
+}
+
+/** Returns an explicit valid circumference, or falls back to `2 * pi * radiusM`. */
+export function ringCircumferenceM(radiusM: number, circumferenceM?: number): number {
+  if (circumferenceM !== undefined && Number.isFinite(circumferenceM) && circumferenceM > 0) {
+    return circumferenceM;
+  }
+  return TWO_PI * radiusM;
+}
+
+/**
+ * Projects `target` on the ring inner surface into viewport CSS coordinates, writing into
+ * `out` so the per-frame marker loop allocates nothing.
+ *
+ * Uses `deltaPosS` (tile-index-first wrap across `s = 0`) and the half-angle identity
+ * `1 - cos(theta) = 2 * sin(theta / 2)^2` so markers on nearby ground (metres away) and on
+ * the far overhead arch (hundreds of millions of km away) both stay accurate in float64.
+ */
+export function projectRingPosInto(
+  view: ViewPose,
+  target: RingPos,
+  radiusM: number,
+  circumferenceM: number | undefined,
+  width: number,
+  height: number,
+  out: ProjectedMarker,
+  marginPx = DEFAULT_MARKER_MARGIN_PX,
+): ProjectedMarker {
+  const C = ringCircumferenceM(radiusM, circumferenceM);
+  const rEff = C / TWO_PI;
+  const ds = C > 0 ? deltaPosS(view.pos, target, C) : 0;
+  const theta = rEff > 0 ? ds / rEff : 0;
+  const sinT = Math.sin(theta);
+  const sinHalf = Math.sin(theta * 0.5);
+  const rTarget = rEff - target.h;
+
+  // Local camera-relative offset on the inner cylinder: +x spinward, +y across (+u), +z up (+h).
+  const x = rTarget * sinT;
+  const y = target.u - view.pos.u;
+  const z = target.h - view.pos.h + 2 * rTarget * sinHalf * sinHalf;
+  out.distanceM = Math.hypot(x, y, z);
+
+  // Camera orthonormal basis matching `packages/render/src/frame/camera.ts`.
+  const cy = Math.cos(view.yaw);
+  const sy = Math.sin(view.yaw);
+  const cp = Math.cos(view.pitch);
+  const sp = Math.sin(view.pitch);
+  const camF = x * (cp * cy) + y * (cp * sy) + z * sp;
+  const camR = x * -sy + y * cy;
+  const camU = x * (-sp * cy) + y * (-sp * sy) + z * cp;
+
+  const safeW = Math.max(1, width);
+  const safeH = Math.max(1, height);
+  const aspect = safeW / safeH;
+  const clampedFov = Math.min(Math.PI - 0.05, Math.max(0.05, view.fovRad));
+  const f = 1 / Math.tan(clampedFov * 0.5);
+  const fa = f / aspect;
+  const cx = safeW * 0.5;
+  const cyPx = safeH * 0.5;
+  const margin = Math.max(0, Math.min(marginPx, cx, cyPx));
+  const halfW = Math.max(0, cx - margin);
+  const halfH = Math.max(0, cyPx - margin);
+
+  const behind = camF <= MIN_FORWARD_M;
+  out.behind = behind;
+
+  if (!behind) {
+    const sx = ((fa * camR) / camF) * cx + cx;
+    const syPx = cyPx - ((f * camU) / camF) * cyPx;
+    if (sx >= margin && sx <= safeW - margin && syPx >= margin && syPx <= safeH - margin) {
+      out.x = sx;
+      out.y = syPx;
+      out.offScreen = false;
+      out.arrowDeg = 0;
+      return out;
+    }
+  }
+
+  // Clamp along the screen-space direction vector (never dividing by negative camF so markers
+  // behind the viewer stay on the correct left/right and upper/lower border).
+  let dx = fa * camR * cx;
+  let dy = -f * camU * cyPx;
+  if (Math.abs(dx) < 1e-12 && Math.abs(dy) < 1e-12) {
+    dx = 0;
+    dy = 1;
+  }
+  const scaleX = halfW > 0 ? Math.abs(dx) / halfW : 0;
+  const scaleY = halfH > 0 ? Math.abs(dy) / halfH : 0;
+  const scale = Math.max(scaleX, scaleY);
+  out.x = scale > 0 ? cx + dx / scale : cx;
+  out.y = scale > 0 ? cyPx + dy / scale : cyPx;
+  out.offScreen = true;
+  out.arrowDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  return out;
+}
+
+/** Convenience allocating wrapper over `projectRingPosInto` for tests and one-off lookups. */
+export function projectRingPos(
+  view: ViewPose,
+  target: RingPos,
+  radiusM: number,
+  width: number,
+  height: number,
+  circumferenceM?: number,
+  marginPx = DEFAULT_MARKER_MARGIN_PX,
+): ProjectedMarker {
+  return projectRingPosInto(
+    view,
+    target,
+    radiusM,
+    circumferenceM,
+    width,
+    height,
+    { x: 0, y: 0, distanceM: 0, offScreen: false, behind: false, arrowDeg: 0 },
+    marginPx,
+  );
+}
+
+/**
+ * Reconstructs a `RingPos` from the viewer's pose and a survey ray distance `distanceM` so
+ * clicking Mark on a bare ground or arch survey hit sets a waypoint where the beam landed.
+ */
+export function estimateSurveyHitPos(
+  view: Pick<ViewPose, 'pos' | 'yaw' | 'pitch'>,
+  distanceM: number,
+  radiusM: number,
+  circumferenceM?: number,
+): RingPos | null {
+  if (!Number.isFinite(distanceM) || distanceM < 0) return null;
+  const C = ringCircumferenceM(radiusM, circumferenceM);
+  if (!(C > 0)) return null;
+  const rEff = C / TWO_PI;
+  const cp = Math.cos(view.pitch);
+  const dx = cp * Math.cos(view.yaw);
+  const dy = cp * Math.sin(view.yaw);
+  const dz = Math.sin(view.pitch);
+
+  // Near hits stay in the tangent frame (matching `groundSurveyRangeM` in `@arcward/sim`)
+  // so great-ring ground marks keep exact tile-local precision.
+  const tangentRangeM = Math.max(2_000, Math.min(50_000, rEff * 0.01));
+  if (distanceM < tangentRangeM) {
+    return normalisePos(
+      {
+        ts0: view.pos.ts0,
+        s: view.pos.s + dx * distanceM,
+        u: view.pos.u + dy * distanceM,
+        h: view.pos.h + dz * distanceM,
+      },
+      C,
+    );
+  }
+
+  const rc = rEff - view.pos.h;
+  const xHit = distanceM * dx;
+  const zFromAxis = rc - distanceM * dz;
+  const phi = Math.atan2(xHit, zFromAxis);
+  const rHit = Math.hypot(xHit, zFromAxis);
+  const tiles = C / TILE_BASE_M;
+  const totalTiles = floorMod(
+    view.pos.ts0 + view.pos.s / TILE_BASE_M + (phi / TWO_PI) * tiles,
+    tiles,
+  );
+  const ts0 = Math.floor(totalTiles);
+  return {
+    ts0,
+    s: (totalTiles - ts0) * TILE_BASE_M,
+    u: view.pos.u + dy * distanceM,
+    h: rEff - rHit,
+  };
+}
