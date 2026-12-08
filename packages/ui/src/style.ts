@@ -4,7 +4,7 @@ export const UI_CSS = `
 .aw-ui {
   --aw-scale: 1;
   --aw-sc: clamp(0.75, var(--aw-scale, 1), 2);
-  --aw-bg: rgb(10 13 20 / 0.78);
+  --aw-bg: rgb(10 13 20 / var(--aw-bg-alpha, 0.78));
   --aw-bg-strong: rgb(10 13 20 / 0.94);
   --aw-surface-hi: rgb(255 255 255 / 0.06);
   --aw-line: rgb(255 255 255 / 0.18);

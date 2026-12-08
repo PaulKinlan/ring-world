@@ -35,6 +35,7 @@ struct SsrParams {
 @group(0) @binding(9) var linSampler: sampler;
 @group(0) @binding(10) var probeSampler: sampler;
 @group(0) @binding(11) var rawOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var<storage, read_write> wetFlag: atomic<u32>;
 
 // Interleaved gradient noise (Jimenez 2014) for jittered marching when temporal resolve is active.
 fn ignNoise(px: vec2<f32>, frameIdx: f32) -> f32 {
@@ -323,25 +324,27 @@ fn csWaterSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(8, 8, 1)
 fn csWetOpaqueSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let outW = u32(sp.sceneSize.x);
-  let outH = u32(sp.sceneSize.y);
-  if (gid.x >= outW || gid.y >= outH) {
+  let outDims = textureDimensions(rawOut);
+  if (gid.x >= outDims.x || gid.y >= outDims.y) {
     return;
   }
-  let px = vec2<i32>(gid.xy);
-  let nr = textureLoad(normalRoughness, px, 0);
+  let outPx = vec2<i32>(gid.xy);
+  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(outDims);
+  let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
+  let scenePx = min(vec2<i32>(uv * sp.sceneSize.xy), maxScenePx);
+  let nr = textureLoad(normalRoughness, scenePx, 0);
   let wetness = nr.a;
   let roughness = nr.b;
   if (wetness <= 0.01 || roughness > sp.trace.z) {
-    textureStore(rawOut, px, vec4<f32>(0.0));
+    textureStore(rawOut, outPx, vec4<f32>(0.0));
     return;
   }
-  let sceneDepth = textureLoad(depthTex, px, 0);
+  let sceneDepth = textureLoad(depthTex, scenePx, 0);
   if (sceneDepth <= 1e-6) {
-    textureStore(rawOut, px, vec4<f32>(0.0));
+    textureStore(rawOut, outPx, vec4<f32>(0.0));
     return;
   }
-  let pxF = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+  let pxF = vec2<f32>(scenePx) + vec2<f32>(0.5);
   let ndc = pixelToNdc(pxF, sp.sceneSize.zw);
   let originPos = unprojectReversedZ(ndc, sceneDepth, frame.invViewProj);
   let d2 = dot(originPos, originPos);
@@ -355,7 +358,7 @@ fn csWetOpaqueSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
   let fresnel = (0.04 + 0.96 * (om2 * om2 * om)) * (1.0 - roughness * 0.75);
   let scale = fresnel * wetness;
   if (scale <= 0.002) {
-    textureStore(rawOut, px, vec4<f32>(0.0));
+    textureStore(rawOut, outPx, vec4<f32>(0.0));
     return;
   }
   let reflDir = normalize(reflect(viewRay, nrm));
@@ -385,5 +388,9 @@ fn csWetOpaqueSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else {
     reflCol = sampleProbe(reflDir, roughness);
   }
-  textureStore(rawOut, px, vec4<f32>(reflCol * scale, 1.0));
+  let col = reflCol * scale;
+  textureStore(rawOut, outPx, vec4<f32>(col, 1.0));
+  if (col.x + col.y + col.z > 1e-5 && atomicLoad(&wetFlag) == 0u) {
+    atomicStore(&wetFlag, 1u);
+  }
 }

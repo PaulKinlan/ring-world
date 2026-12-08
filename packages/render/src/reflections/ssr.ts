@@ -27,6 +27,7 @@ const WG_SIZE = 8;
 const SSR_PARAMS_FLOATS = 24; // 6 vec4<f32>
 const SSR_PARAMS_BYTES = SSR_PARAMS_FLOATS * 4; // 96
 const RESOLVE_PARAMS_BYTES = 16;
+const WET_FLAG_ZERO = new Uint32Array([0]);
 
 export const HIZ_WGSL = hizWgsl;
 export const SSR_WGSL = composeWgsl(
@@ -36,7 +37,7 @@ export const SSR_WGSL = composeWgsl(
   ssrBodyWgsl,
 );
 
-/** 3x3 neighborhood-clamped temporal reflection resolver (runs inside the same compute pass). */
+/** 5-tap cross neighborhood-clamped temporal reflection resolver (runs inside the same compute pass). */
 export const SSR_RESOLVE_WGSL = /* wgsl */ `
 struct ResolveParams {
   width: u32,
@@ -59,19 +60,10 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let px = vec2<i32>(gid.xy);
   let cur = textureLoad(curTex, px, 0);
-  if (rp.alpha <= 0.001) {
+  // Early-out non-water pixels (csWaterSsr writes exact 0.0; probe always has > 0 radiance).
+  if (cur.r + cur.g + cur.b + cur.a <= 0.0 || rp.alpha <= 0.001) {
     textureStore(dstTex, px, cur);
     return;
-  }
-  let maxPx = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
-  var boxMin = cur.rgb;
-  var boxMax = cur.rgb;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let nb = textureLoad(curTex, clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), maxPx), 0).rgb;
-      boxMin = min(boxMin, nb);
-      boxMax = max(boxMax, nb);
-    }
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(rp.width), f32(rp.height));
   let motion = textureSampleLevel(motionTex, linSampler, uv, 0.0).xy;
@@ -80,6 +72,13 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(dstTex, px, cur);
     return;
   }
+  let maxPx = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
+  let nL = textureLoad(curTex, vec2<i32>(max(px.x - 1, 0), px.y), 0).rgb;
+  let nR = textureLoad(curTex, vec2<i32>(min(px.x + 1, maxPx.x), px.y), 0).rgb;
+  let nU = textureLoad(curTex, vec2<i32>(px.x, max(px.y - 1, 0)), 0).rgb;
+  let nD = textureLoad(curTex, vec2<i32>(px.x, min(px.y + 1, maxPx.y)), 0).rgb;
+  let boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
+  let boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
   let prev = textureSampleLevel(prevTex, linSampler, prevUv, 0.0);
   let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
   let blend = clamp(rp.alpha, 0.0, 0.95);
@@ -91,16 +90,25 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 export const OPAQUE_COMPOSITE_WGSL = /* wgsl */ `
 @group(0) @binding(0) var wetTex: texture_2d<f32>;
+@group(0) @binding(1) var wetSampler: sampler;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
 
 @vertex
-fn vsFull(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+fn vsFull(@builtin(vertex_index) vi: u32) -> VOut {
   let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
-  return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+  var o: VOut;
+  o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+  o.uv = vec2<f32>(p.x, 1.0 - p.y);
+  return o;
 }
 
 @fragment
-fn fsAdd(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let c = textureLoad(wetTex, vec2<i32>(pos.xy), 0).rgb;
+fn fsAdd(in: VOut) -> @location(0) vec4<f32> {
+  let c = textureSampleLevel(wetTex, wetSampler, in.uv, 0.0).rgb;
   return vec4<f32>(c, 0.0);
 }
 `;
@@ -422,6 +430,8 @@ export class SsrEngine {
   readonly #resolveParamsBuf: GPUBuffer;
   readonly #resolveParamsU32 = new Uint32Array(4);
   readonly #resolveParamsF32 = new Float32Array(this.#resolveParamsU32.buffer);
+  readonly #wetFlagBuf: GPUBuffer;
+  readonly #wetFlagStaging: GPUBuffer;
   readonly #compAttachment: GPURenderPassColorAttachment;
   readonly #compPassDesc: GPURenderPassDescriptor;
 
@@ -429,6 +439,8 @@ export class SsrEngine {
   #sceneH = 0;
   #reflW = 0;
   #reflH = 0;
+  #wetW = 0;
+  #wetH = 0;
   #hizTex: GPUTexture | null = null;
   #hizMipViews: GPUTextureView[] = [];
   #hizUniforms: GPUBuffer[] = [];
@@ -451,8 +463,16 @@ export class SsrEngine {
   #opaqueBg: GPUBindGroup | null = null;
   #resolveBgs: [GPUBindGroup, GPUBindGroup] | null = null;
   #boundMotion: GPUTextureView | null = null;
+  #boundNrView: GPUTextureView | null = null;
   #boundDims: [number, number, number, number] = [0, 0, 0, 0];
   #boundRefs: unknown[] = [];
+
+  #retiredTextures: GPUTexture[] = [];
+  #retiredBuffers: GPUBuffer[] = [];
+  #wetDryStreak = 0;
+  #wetReadPending = false;
+  #prevWetEnabled = false;
+  #wetGen = 0;
 
   #runHiZ = false;
   #runResolve = false;
@@ -506,6 +526,20 @@ export class SsrEngine {
       label: 'reflections.resolve.params',
       size: RESOLVE_PARAMS_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
+    const copySrcUsage = GPUBufferUsage.COPY_SRC ?? 0x04;
+    const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
+    const mapReadUsage = GPUBufferUsage.MAP_READ ?? 0x01;
+    this.#wetFlagBuf = device.createBuffer({
+      label: 'reflections.wetFlag',
+      size: 4,
+      usage: storageUsage | copySrcUsage | copyDstUsage,
+    });
+    this.#wetFlagStaging = device.createBuffer({
+      label: 'reflections.wetFlag.staging',
+      size: 4,
+      usage: mapReadUsage | copyDstUsage,
     });
 
     const hizMod = device.createShaderModule({ label: 'reflections.hiz', code: HIZ_WGSL });
@@ -577,6 +611,7 @@ export class SsrEngine {
             visibility: GPUShaderStage.COMPUTE,
             storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
           },
+          { binding: 12, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         ],
       });
       const ssrPipeLayout = device.createPipelineLayout({
@@ -627,6 +662,7 @@ export class SsrEngine {
         label: 'reflections.composite',
         entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         ],
       });
       this.#compositePipeLayout = device.createPipelineLayout({
@@ -648,6 +684,8 @@ export class SsrEngine {
       this.#dummyMotion.destroy();
       this.#ssrParamsBuf.destroy();
       this.#resolveParamsBuf.destroy();
+      this.#wetFlagBuf.destroy();
+      this.#wetFlagStaging.destroy();
       throw err;
     }
   }
@@ -674,8 +712,29 @@ export class SsrEngine {
     return this.#wetView;
   }
 
+  get retiredTextureCount(): number {
+    return this.#retiredTextures.length;
+  }
+
+  get wetDrySkipped(): boolean {
+    return this.#wetDryStreak >= 2;
+  }
+
   resetHistory(): void {
     this.#historyValid = false;
+    this.#wetDryStreak = 0;
+    this.#wetGen++;
+  }
+
+  #drainRetired(): void {
+    for (let i = 0; i < this.#retiredTextures.length; i++) {
+      (this.#retiredTextures[i] as GPUTexture).destroy();
+    }
+    this.#retiredTextures.length = 0;
+    for (let i = 0; i < this.#retiredBuffers.length; i++) {
+      (this.#retiredBuffers[i] as GPUBuffer).destroy();
+    }
+    this.#retiredBuffers.length = 0;
   }
 
   #ensureTargets(sceneW: number, sceneH: number, reflW: number, reflH: number): void {
@@ -688,12 +747,14 @@ export class SsrEngine {
     ) {
       return;
     }
-    this.#releaseTargets();
+    this.#releaseTargets(true);
     this.#sceneW = sceneW;
     this.#sceneH = sceneH;
     this.#reflW = reflW;
     this.#reflH = reflH;
     this.#historyValid = false;
+    this.#wetDryStreak = 0;
+    this.#wetGen++;
 
     const sizes = computeHiZMips(sceneW, sceneH, 2); // mip 0 (1/2 res) + mip 1 (1/4 res) for lean GPU skip
     this.#hizMipSizes = sizes;
@@ -759,9 +820,15 @@ export class SsrEngine {
     this.#histTex = [h0, h1];
     this.#histViews = [h0.createView(), h1.createView()];
 
+    // Trace hero wet-opaque reflections at half resolution (4x fewer rays + 4x less VRAM/bandwidth)
+    // and bilinearly upsample in encodeWetComposite (wet rocks have roughness >= 0.08 + normal bump).
+    const wetW = renderTargetExtent(sceneW, 0.5);
+    const wetH = renderTargetExtent(sceneH, 0.5);
+    this.#wetW = wetW;
+    this.#wetH = wetH;
     this.#wetTex = this.#device.createTexture({
       label: 'reflections.wetOpaque',
-      size: { width: sceneW, height: sceneH },
+      size: { width: wetW, height: wetH },
       format: REFLECTION_FORMAT,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
     });
@@ -769,12 +836,17 @@ export class SsrEngine {
     this.#wetCompositeBg = this.#device.createBindGroup({
       label: 'reflections.wetComposite',
       layout: this.#compositeLayout,
-      entries: [{ binding: 0, resource: this.#wetView }],
+      entries: [
+        { binding: 0, resource: this.#wetView },
+        { binding: 1, resource: this.#linSampler },
+      ],
     });
   }
 
   prepare(opts: SsrPrepareOptions): void {
     if (this.#destroyed) return;
+    // Destroy targets retired on prior resize/frame now that prior command buffers were submitted (#771).
+    this.#drainRetired();
     const tier = ssrConfigForQuality(opts.quality);
     const sceneW =
       Number.isFinite(opts.sceneWidth) && opts.sceneWidth >= 1 ? Math.floor(opts.sceneWidth) : 1;
@@ -784,7 +856,11 @@ export class SsrEngine {
     const reflH = renderTargetExtent(sceneH, tier.scale);
     this.#ensureTargets(sceneW, sceneH, reflW, reflH);
 
-    if (opts.resetHistory) this.#historyValid = false;
+    if (opts.resetHistory) {
+      this.#historyValid = false;
+      this.#wetDryStreak = 0;
+      this.#wetGen++;
+    }
     this.#histIndex = 1 - this.#histIndex;
     const hizMip1Size = (this.#hizMipSizes[1] ?? this.#hizMipSizes[0]) as HiZMipSize;
     const hizReadView = (this.#hizMipViews[1] ?? this.#hizMipViews[0]) as GPUTextureView;
@@ -792,6 +868,16 @@ export class SsrEngine {
     this.#runHiZ = !opts.probeOnly && Math.min(sceneW, sceneH) >= 32;
     this.#runWetOpaque =
       tier.ssrOpaque && opts.enableWetOpaque && opts.normalRoughnessView !== null;
+    if (this.#runWetOpaque && !this.#prevWetEnabled) {
+      this.#wetDryStreak = 0;
+      this.#wetGen++;
+    }
+    this.#prevWetEnabled = this.#runWetOpaque;
+    if (opts.normalRoughnessView !== this.#boundNrView) {
+      this.#boundNrView = opts.normalRoughnessView;
+      this.#wetDryStreak = 0;
+      this.#wetGen++;
+    }
     const safeTemporalAlpha = finiteOr(opts.temporalAlpha, 0);
     const temporalWanted = opts.motionView !== null && safeTemporalAlpha > 0.001;
     this.#runResolve = temporalWanted;
@@ -880,6 +966,7 @@ export class SsrEngine {
             { binding: 9, resource: this.#linSampler },
             { binding: 10, resource: opts.probeSampler },
             { binding: 11, resource: dst },
+            { binding: 12, resource: { buffer: this.#wetFlagBuf } },
           ],
         });
       this.#waterBg = makeBg('reflections.water.bg', this.#rawView as GPUTextureView);
@@ -920,6 +1007,61 @@ export class SsrEngine {
     this.#historyValid = temporalWanted;
   }
 
+  /** Resets `wetFlag` before the compute pass when hero wet opaque SSR will run. */
+  clearWetFlag(encoder: GPUCommandEncoder): void {
+    if (this.#destroyed || !this.#runWetOpaque) return;
+    if (typeof encoder.clearBuffer === 'function') {
+      encoder.clearBuffer(this.#wetFlagBuf, 0, 4);
+    } else {
+      this.#device.queue.writeBuffer(this.#wetFlagBuf, 0, WET_FLAG_ZERO);
+    }
+  }
+
+  /** Starts a non-blocking GPU->CPU readback of `wetFlag` after `encodeIntoPass`. */
+  readbackWetFlag(encoder: GPUCommandEncoder): void {
+    if (this.#destroyed || !this.#runWetOpaque || this.#wetReadPending) return;
+    const staging = this.#wetFlagStaging;
+    if (staging.mapState !== undefined && staging.mapState !== 'unmapped') return;
+    if (
+      typeof encoder.copyBufferToBuffer !== 'function' ||
+      typeof staging.mapAsync !== 'function' ||
+      typeof this.#device.queue?.onSubmittedWorkDone !== 'function'
+    ) {
+      return;
+    }
+    encoder.copyBufferToBuffer(this.#wetFlagBuf, 0, staging, 0, 4);
+    this.#wetReadPending = true;
+    const gen = this.#wetGen;
+    const queue = this.#device.queue;
+    queueMicrotask(() => {
+      void queue
+        .onSubmittedWorkDone()
+        .then(() => {
+          if (this.#destroyed || this.#wetFlagStaging !== staging) return;
+          return staging.mapAsync(GPUMapMode.READ);
+        })
+        .then(() => {
+          if (this.#destroyed || this.#wetFlagStaging !== staging) return;
+          try {
+            const wet = new Uint32Array(staging.getMappedRange())[0] ?? 1;
+            if (gen === this.#wetGen) {
+              this.#wetDryStreak = wet !== 0 ? 0 : Math.min(this.#wetDryStreak + 1, 8);
+            }
+          } finally {
+            try {
+              staging.unmap();
+            } catch {
+              // Buffer may already be unmapped or destroyed on device loss.
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (this.#wetFlagStaging === staging) this.#wetReadPending = false;
+        });
+    });
+  }
+
   /** Encodes Hi-Z build, water SSR, temporal resolve and optional hero wet opaque SSR in one pass. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
     if (this.#destroyed || !this.#waterBg) return;
@@ -953,11 +1095,7 @@ export class SsrEngine {
     if (this.#runWetOpaque) {
       pass.setPipeline(this.#opaquePipe);
       pass.setBindGroup(0, this.#opaqueBg);
-      pass.dispatchWorkgroups(
-        Math.ceil(this.#sceneW / WG_SIZE),
-        Math.ceil(this.#sceneH / WG_SIZE),
-        1,
-      );
+      pass.dispatchWorkgroups(Math.ceil(this.#wetW / WG_SIZE), Math.ceil(this.#wetH / WG_SIZE), 1);
     }
   }
 
@@ -968,6 +1106,7 @@ export class SsrEngine {
     format: GPUTextureFormat = REFLECTION_FORMAT,
   ): void {
     if (this.#destroyed || !this.#runWetOpaque || !this.#wetCompositeBg) return;
+    if (this.#wetDryStreak >= 2) return;
     let pipe = this.#compositePipes.get(format);
     if (!pipe) {
       pipe = this.#device.createRenderPipeline({
@@ -999,15 +1138,23 @@ export class SsrEngine {
     pass.end();
   }
 
-  #releaseTargets(): void {
-    this.#hizTex?.destroy();
-    for (const u of this.#hizUniforms) u.destroy();
-    this.#rawTex?.destroy();
-    if (this.#histTex) {
-      this.#histTex[0].destroy();
-      this.#histTex[1].destroy();
+  #releaseTargets(retireOnly: boolean): void {
+    const disposeTex = (t: GPUTexture | null) => {
+      if (!t) return;
+      if (retireOnly) this.#retiredTextures.push(t);
+      else t.destroy();
+    };
+    disposeTex(this.#hizTex);
+    for (const u of this.#hizUniforms) {
+      if (retireOnly) this.#retiredBuffers.push(u);
+      else u.destroy();
     }
-    this.#wetTex?.destroy();
+    disposeTex(this.#rawTex);
+    if (this.#histTex) {
+      disposeTex(this.#histTex[0]);
+      disposeTex(this.#histTex[1]);
+    }
+    disposeTex(this.#wetTex);
     this.#hizTex = null;
     this.#hizMipViews = [];
     this.#hizUniforms = [];
@@ -1020,6 +1167,8 @@ export class SsrEngine {
     this.#histViews = null;
     this.#wetTex = null;
     this.#wetView = null;
+    this.#wetW = 0;
+    this.#wetH = 0;
     this.#wetCompositeBg = null;
     this.#waterBg = null;
     this.#opaqueBg = null;
@@ -1031,12 +1180,15 @@ export class SsrEngine {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
-    this.#releaseTargets();
+    this.#drainRetired();
+    this.#releaseTargets(false);
     this.#dummyWaterDepth.destroy();
     this.#dummyRgba.destroy();
     this.#dummyMotion.destroy();
     this.#ssrParamsBuf.destroy();
     this.#resolveParamsBuf.destroy();
+    this.#wetFlagBuf.destroy();
+    this.#wetFlagStaging.destroy();
     this.#compositePipes.clear();
   }
 }

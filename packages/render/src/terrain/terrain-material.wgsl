@@ -428,7 +428,13 @@ fn evaluateTerrainSurfaceGrad(
   // Beyond the detail fade band settle strictly to base area weights and manifest means (no tiling).
   let detailVis = max(fineFade, macroFade * macroBlend * 0.55);
   let triFactor = surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w);
-  let triWeights = surfaceTriplanarWeights(macroN, 4.0);
+  var triWeights = vec3<f32>(0.0, 0.0, 1.0);
+  if (triFactor > 0.004 && detailVis > 0.001) {
+    let u = abs(macroN);
+    let u2 = u * u;
+    let b = u2 * u2 + vec3<f32>(1e-5);
+    triWeights = b / (b.x + b.y + b.z);
+  }
   let tintBlend = clamp(surfaceMat.strataColorB.a, 0.0, 1.0);
   let safeBase = max(baseAlbedo, vec3<f32>(0.0));
 
@@ -483,58 +489,84 @@ fn evaluateTerrainSurfaceGrad(
       }
     }
 
-    let s0 = surfaceSampleLayer(surfaceMat.layerIds.x, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.x);
-    let s1 = surfaceSampleLayer(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.y);
-    let s2 = surfaceSampleLayer(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.z);
-    let s3 = surfaceSampleLayer(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.w);
+    if (detailVis <= 0.001) {
+      let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, tintBlend);
+      let col1 = mix(safeBase, surfaceMat.layerTint1.rgb, tintBlend);
+      let col2 = mix(safeBase, surfaceMat.layerTint2.rgb, tintBlend);
+      let col3 = mix(safeBase, surfaceMat.layerTint3.rgb, tintBlend);
+      albedo = col0 * baseW.x + col1 * baseW.y + col2 * baseW.z + col3 * baseW.w;
+      let r0 = clamp(surfaceMat.layerTint0.a, 0.06, 0.98);
+      let r1 = clamp(surfaceMat.layerTint1.a, 0.06, 0.98);
+      let r2 = clamp(surfaceMat.layerTint2.a, 0.06, 0.98);
+      let r3 = clamp(surfaceMat.layerTint3.a, 0.06, 0.98);
+      roughness = r0 * baseW.x + r1 * baseW.y + r2 * baseW.z + r3 * baseW.w;
+      localN = macroN;
 
-    let rawW = surfaceHeightBlend(
-      baseW,
-      vec4<f32>(s0.height, s1.height, s2.height, s3.height),
-      surfaceMat.strata.z,
-    );
-    let w = mix(baseW, rawW, detailVis);
+      let rockExposure = clamp(baseW.z + baseW.y * 0.45 + 0.15 * surfaceSmooth(0.05, 0.25, slope), 0.0, 1.0);
+      let strataFade = 1.0 - surfaceSmooth(1800.0, 6000.0, d) * 0.45;
+      let strataMod = surfaceStrataTint(
+        detailPosM.xy,
+        detailPosM.z,
+        surfaceMat.strata.x * rockExposure * strataFade,
+        surfaceMat.strata.y,
+        surfaceMat.strataColorA.rgb,
+        surfaceMat.strataColorB.rgb,
+      );
+      albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+    } else {
+      let s0 = surfaceSampleLayer(surfaceMat.layerIds.x, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.x);
+      let s1 = surfaceSampleLayer(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.y);
+      let s2 = surfaceSampleLayer(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.z);
+      let s3 = surfaceSampleLayer(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.w);
 
-    let st0 = surfaceMat.layerStats[min(surfaceMat.layerIds.x, 15u)];
-    let st1 = surfaceMat.layerStats[min(surfaceMat.layerIds.y, 15u)];
-    let st2 = surfaceMat.layerStats[min(surfaceMat.layerIds.z, 15u)];
-    let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 15u)];
+      let rawW = surfaceHeightBlend(
+        baseW,
+        vec4<f32>(s0.height, s1.height, s2.height, s3.height),
+        surfaceMat.strata.z,
+      );
+      let w = mix(baseW, rawW, detailVis);
 
-    // Subtle ambient-cavity shading driven strictly by each layer's zero-mean micro-height relief.
-    let c0 = clamp(1.0 + (s0.height - st0.y) * (0.72 * detailVis), 0.68, 1.32);
-    let c1 = clamp(1.0 + (s1.height - st1.y) * (0.72 * detailVis), 0.68, 1.32);
-    let c2 = clamp(1.0 + (s2.height - st2.y) * (0.72 * detailVis), 0.68, 1.32);
-    let c3 = clamp(1.0 + (s3.height - st3.y) * (0.72 * detailVis), 0.68, 1.32);
+      let st0 = surfaceMat.layerStats[min(surfaceMat.layerIds.x, 15u)];
+      let st1 = surfaceMat.layerStats[min(surfaceMat.layerIds.y, 15u)];
+      let st2 = surfaceMat.layerStats[min(surfaceMat.layerIds.z, 15u)];
+      let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 15u)];
 
-    let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, tintBlend) * c0;
-    let col1 = mix(safeBase, surfaceMat.layerTint1.rgb, tintBlend) * c1;
-    let col2 = mix(safeBase, surfaceMat.layerTint2.rgb, tintBlend) * c2;
-    let col3 = mix(safeBase, surfaceMat.layerTint3.rgb, tintBlend) * c3;
+      // Subtle ambient-cavity shading driven strictly by each layer's zero-mean micro-height relief.
+      let c0 = clamp(1.0 + (s0.height - st0.y) * (0.72 * detailVis), 0.68, 1.32);
+      let c1 = clamp(1.0 + (s1.height - st1.y) * (0.72 * detailVis), 0.68, 1.32);
+      let c2 = clamp(1.0 + (s2.height - st2.y) * (0.72 * detailVis), 0.68, 1.32);
+      let c3 = clamp(1.0 + (s3.height - st3.y) * (0.72 * detailVis), 0.68, 1.32);
 
-    albedo = col0 * w.x + col1 * w.y + col2 * w.z + col3 * w.w;
-    // Calibrate each colour-free scanned roughness map around the province slot's target roughness.
-    let r0 = clamp(surfaceMat.layerTint0.a + (s0.roughness - st0.z) * detailVis, 0.06, 0.98);
-    let r1 = clamp(surfaceMat.layerTint1.a + (s1.roughness - st1.z) * detailVis, 0.06, 0.98);
-    let r2 = clamp(surfaceMat.layerTint2.a + (s2.roughness - st2.z) * detailVis, 0.06, 0.98);
-    let r3 = clamp(surfaceMat.layerTint3.a + (s3.roughness - st3.z) * detailVis, 0.06, 0.98);
-    roughness = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
-    localN = surfaceSafeNormalize(
-      s0.normal * w.x + s1.normal * w.y + s2.normal * w.z + s3.normal * w.w,
-      macroN,
-    );
+      let col0 = mix(safeBase, surfaceMat.layerTint0.rgb, tintBlend) * c0;
+      let col1 = mix(safeBase, surfaceMat.layerTint1.rgb, tintBlend) * c1;
+      let col2 = mix(safeBase, surfaceMat.layerTint2.rgb, tintBlend) * c2;
+      let col3 = mix(safeBase, surfaceMat.layerTint3.rgb, tintBlend) * c3;
 
-    // Sedimentary strata bands read strongest on exposed layered cliffs and gently across slopes.
-    let rockExposure = clamp(w.z + w.y * 0.45 + 0.15 * surfaceSmooth(0.05, 0.25, slope), 0.0, 1.0);
-    let strataFade = 1.0 - surfaceSmooth(1800.0, 6000.0, d) * 0.45;
-    let strataMod = surfaceStrataTint(
-      detailPosM.xy,
-      detailPosM.z,
-      surfaceMat.strata.x * rockExposure * strataFade,
-      surfaceMat.strata.y,
-      surfaceMat.strataColorA.rgb,
-      surfaceMat.strataColorB.rgb,
-    );
-    albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+      albedo = col0 * w.x + col1 * w.y + col2 * w.z + col3 * w.w;
+      // Calibrate each colour-free scanned roughness map around the province slot's target roughness.
+      let r0 = clamp(surfaceMat.layerTint0.a + (s0.roughness - st0.z) * detailVis, 0.06, 0.98);
+      let r1 = clamp(surfaceMat.layerTint1.a + (s1.roughness - st1.z) * detailVis, 0.06, 0.98);
+      let r2 = clamp(surfaceMat.layerTint2.a + (s2.roughness - st2.z) * detailVis, 0.06, 0.98);
+      let r3 = clamp(surfaceMat.layerTint3.a + (s3.roughness - st3.z) * detailVis, 0.06, 0.98);
+      roughness = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
+      localN = surfaceSafeNormalize(
+        s0.normal * w.x + s1.normal * w.y + s2.normal * w.z + s3.normal * w.w,
+        macroN,
+      );
+
+      // Sedimentary strata bands read strongest on exposed layered cliffs and gently across slopes.
+      let rockExposure = clamp(w.z + w.y * 0.45 + 0.15 * surfaceSmooth(0.05, 0.25, slope), 0.0, 1.0);
+      let strataFade = 1.0 - surfaceSmooth(1800.0, 6000.0, d) * 0.45;
+      let strataMod = surfaceStrataTint(
+        detailPosM.xy,
+        detailPosM.z,
+        surfaceMat.strata.x * rockExposure * strataFade,
+        surfaceMat.strata.y,
+        surfaceMat.strataColorA.rgb,
+        surfaceMat.strataColorB.rgb,
+      );
+      albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+    }
   }
 
   // Optional frost / snow cap blend on `materialId == 4u` or high elevations above `snowLineM`.

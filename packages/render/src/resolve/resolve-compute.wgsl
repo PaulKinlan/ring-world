@@ -22,7 +22,7 @@ fn csResolve(
   let outDim = vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5));
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
-  let inDim = vec2<i32>(textureDimensions(sceneColor));
+  let inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
   let inSize = vec2<f32>(inDim);
   let invInSize = 1.0 / inSize;
   let expNow = max(frame.exposure.x, 1e-6);
@@ -91,12 +91,14 @@ fn csResolve(
   let inPos = uv * inSize + jitterPx;
   let texel = clamp(vec2<i32>(floor(inPos)), vec2<i32>(0), inDim - vec2<i32>(1));
 
-  let xm = max(texel.x - 1, 0) - tileMin.x;
-  let xc = texel.x - tileMin.x;
-  let xp = min(texel.x + 1, inDim.x - 1) - tileMin.x;
-  let ym = (max(texel.y - 1, 0) - tileMin.y) * WG_TILE_STRIDE;
-  let yc = (texel.y - tileMin.y) * WG_TILE_STRIDE;
-  let yp = (min(texel.y + 1, inDim.y - 1) - tileMin.y) * WG_TILE_STRIDE;
+  let maxTileX = max(tileSpan.x - 1, 0);
+  let maxTileY = max(tileSpan.y - 1, 0);
+  let xm = clamp(max(texel.x - 1, 0) - tileMin.x, 0, maxTileX);
+  let xc = clamp(texel.x - tileMin.x, 0, maxTileX);
+  let xp = clamp(min(texel.x + 1, inDim.x - 1) - tileMin.x, 0, maxTileX);
+  let ym = clamp(max(texel.y - 1, 0) - tileMin.y, 0, maxTileY) * WG_TILE_STRIDE;
+  let yc = clamp(texel.y - tileMin.y, 0, maxTileY) * WG_TILE_STRIDE;
+  let yp = clamp(min(texel.y + 1, inDim.y - 1) - tileMin.y, 0, maxTileY) * WG_TILE_STRIDE;
 
   // Fold the 3x3 sequentially to keep live scalar registers minimal.
   let c11 = wgTile[yc + xc];
@@ -158,10 +160,10 @@ fn csResolve(
     let bPos = clamp(inPos - vec2<f32>(0.5), vec2<f32>(0.0), inSize - vec2<f32>(1.0));
     let bFloor = floor(bPos);
     let frac = bPos - bFloor;
-    let ix0 = i32(bFloor.x) - tileMin.x;
-    let iy0 = i32(bFloor.y) - tileMin.y;
-    let ix1 = min(i32(bFloor.x) + 1, inDim.x - 1) - tileMin.x;
-    let iy1 = min(i32(bFloor.y) + 1, inDim.y - 1) - tileMin.y;
+    let ix0 = clamp(i32(bFloor.x) - tileMin.x, 0, maxTileX);
+    let iy0 = clamp(i32(bFloor.y) - tileMin.y, 0, maxTileY);
+    let ix1 = clamp(min(i32(bFloor.x) + 1, inDim.x - 1) - tileMin.x, 0, maxTileX);
+    let iy1 = clamp(min(i32(bFloor.y) + 1, inDim.y - 1) - tileMin.y, 0, maxTileY);
     let row0 = iy0 * WG_TILE_STRIDE;
     let row1 = iy1 * WG_TILE_STRIDE;
     let top = mix(wgTile[row0 + ix0].xyz, wgTile[row0 + ix1].xyz, frac.x);
@@ -178,7 +180,7 @@ fn csUpscale(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (outCoord.x >= outDim.x || outCoord.y >= outDim.y) {
     return;
   }
-  let inSize = vec2<f32>(textureDimensions(sceneColor));
+  let inSize = max(vec2<f32>(textureDimensions(sceneColor)), vec2<f32>(1.0));
   let uv = (vec2<f32>(outCoord) + 0.5) * params.outSize.zw;
   let jitterPx = vec2<f32>(frame.jitter.x, -frame.jitter.y) * 0.5 * inSize;
   let c = textureSampleLevel(sceneColor, linearClamp, uv + jitterPx / inSize, 0.0).rgb;

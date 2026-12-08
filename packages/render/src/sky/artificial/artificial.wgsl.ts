@@ -111,7 +111,9 @@ fn skyArtSurfaceLight(
   let vx = q * sin(delta);
   let vy = -uOverR;
   let vz = 1.0 - q * cos(delta);
-  let dNorm = normalize(vec3<f32>(vx, vy, vz));
+  let dVec = vec3<f32>(vx, vy, vz);
+  let dLen = length(dVec);
+  let dNorm = select(vec3<f32>(0.0, 0.0, 1.0), dVec / max(dLen, 1e-6), dLen > 1e-6);
 
   let cosD = cos(delta);
   let beam = smoothstep(SKY_ART_TRACK_LO, SKY_ART_TRACK_HI, cosD);
@@ -249,13 +251,14 @@ fn evalTrackSunCore(
   }
 
   // 2. Moving track-sun disc (visible whenever closer than any ring/wall hit).
+  let safeEffAlpha = max(effAlpha, 1e-5);
   if (sunDist < tEnd) {
     var gCore: f32 = 0.0;
     if (ang < coneEdge) {
-      if (ang < effAlpha + pixAng * 0.9) {
-        let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
+      if (ang < safeEffAlpha + pixAng * 0.9) {
+        let discCov = 1.0 - smoothstep(safeEffAlpha - pixAng * 0.9, safeEffAlpha + pixAng * 0.9, ang);
         if (discCov > 0.0) {
-          let rNorm = clamp(ang / effAlpha, 0.0, 1.0);
+          let rNorm = clamp(ang / safeEffAlpha, 0.0, 1.0);
           let ld = skyArtLimb(rNorm);
           let shroudCol = vec3<f32>(0.014, 0.017, 0.022);
           let emitCol = mix(discTint, vec3<f32>(1.0), 0.45 * ld * rawRailHealth) * (36.0 * sunPower * ld);
@@ -263,7 +266,7 @@ fn evalTrackSunCore(
           col = mix(col, coreCol, discCov);
         }
       }
-      gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.9;
+      gCore = exp(-(ang * ang) / (safeEffAlpha * safeEffAlpha * 24.0)) * 1.9;
     }
     if (sunPower > 1e-5) {
       let gTail = 0.014 / (ang + 0.014);

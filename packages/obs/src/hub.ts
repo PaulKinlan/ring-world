@@ -25,6 +25,12 @@ export interface HubOptions {
   flushMs: number;
   /** Development build: console (everything) and User Timing sinks. Default false. */
   dev?: boolean;
+  /**
+   * Permits attaching sanitized base64url crash-replay traces (`<= 3,584 B`) to error records
+   * when a provider is registered via `hub.setCrashReplayProvider`. Defaults to `true` in dev
+   * and `*.workers.dev` previews, and `false` in production (`docs/questions/2026-12-08-crash-replay-telemetry.md`).
+   */
+  allowCrashReplayUpload?: boolean;
   /** Override the telemetry switch (default: `telemetryEnabled()`). Off keeps only console output. */
   telemetry?: boolean;
   /** Watch the page (reports, performance, errors, memory). Default true. */
@@ -42,6 +48,11 @@ export interface Hub {
   addSink(sink: Sink): void;
   removeSink(sink: Sink): void;
   addPort(port: MessagePort): void;
+  /**
+   * Registers (or clears with `null`) a synchronous provider of the latest encoded base64url
+   * crash replay (`?flags=crash-replay`). Ignored when `allowCrashReplayUpload` is false (prod).
+   */
+  setCrashReplayProvider(provider: (() => string | undefined) | null): void;
   /** Sends what is buffered. `final` uses sendBeacon, for page hide. */
   flush(final?: boolean): void;
   stop(): void;
@@ -49,6 +60,29 @@ export interface Hub {
 
 /** Contexts remembered for records that arrive late from workers. */
 const CONTEXT_HISTORY = 256;
+/** Maximum crash replay string length accepted for collector `MAX_DATA = 4096` headroom (#181). */
+const MAX_CRASH_REPLAY_CHARS = 3584;
+const COLLECTOR_MAX_DATA_BYTES = 4096;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function sanitizeCrashReplay(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (raw.length === 0 || raw.length > MAX_CRASH_REPLAY_CHARS) return undefined;
+  if (!BASE64URL_RE.test(raw)) return undefined;
+  return raw;
+}
+
+function isPreviewHostname(): boolean {
+  const host = globalThis.location?.hostname;
+  if (typeof host !== 'string' || host.length === 0) return false;
+  return host === 'localhost' || host === '127.0.0.1' || host.endsWith('.workers.dev');
+}
+
+function stripReplayField(r: ObsRecord): ObsRecord {
+  if ((r.k !== 'error' && r.k !== 'event') || !r.d || !('replay' in r.d)) return r;
+  const { replay: _removed, ...rest } = r.d;
+  return Object.keys(rest).length > 0 ? { ...r, d: rest } : { ...r, d: undefined };
+}
 
 function recordTime(r: ObsRecord): number {
   return r.k === 'span' ? r.t0 : r.t;
@@ -67,6 +101,8 @@ export function startHub(opts: HubOptions): Hub {
   if (currentThread() !== 'main') throw new Error('startHub runs on the main thread only');
   const telemetry = opts.telemetry ?? telemetryEnabled();
   const dev = opts.dev ?? false;
+  const allowCrashReplay = opts.allowCrashReplayUpload ?? (dev || isPreviewHostname());
+  let crashReplayProvider: (() => string | undefined) | null = null;
   let ctx = safeContext(opts.ctx);
   const sinks: Sink[] = [consoleSink(dev ? 'all' : 'errors')];
   if (dev) sinks.push(userTimingSink());
@@ -99,7 +135,50 @@ export function startHub(opts: HubOptions): Hub {
     }
   }
 
-  function receive(records: ObsRecord[]): void {
+  function prepareRecords(records: ObsRecord[]): ObsRecord[] {
+    if (!allowCrashReplay) {
+      let stripped: ObsRecord[] | null = null;
+      for (let i = 0; i < records.length; i++) {
+        const r = records[i] as ObsRecord;
+        const clean = stripReplayField(r);
+        if (clean !== r) {
+          stripped ??= records.slice();
+          stripped[i] = clean;
+        }
+      }
+      return stripped ?? records;
+    }
+    if (!telemetry || !crashReplayProvider) return records;
+    let out: ObsRecord[] | null = null;
+    let cachedReplay: string | undefined;
+    let queried = false;
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i] as ObsRecord;
+      if (r.k !== 'error') continue;
+      if (r.d && 'replay' in r.d) continue;
+      if (!queried) {
+        queried = true;
+        try {
+          cachedReplay = sanitizeCrashReplay(crashReplayProvider());
+        } catch {
+          cachedReplay = undefined;
+        }
+      }
+      if (!cachedReplay) break;
+      const nextData = { ...(r.d ?? {}), replay: cachedReplay };
+      try {
+        if (JSON.stringify(nextData).length > COLLECTOR_MAX_DATA_BYTES) continue;
+      } catch {
+        continue;
+      }
+      out ??= records.slice();
+      out[i] = { ...r, d: nextData };
+    }
+    return out ?? records;
+  }
+
+  function receive(incoming: ObsRecord[]): void {
+    const records = prepareRecords(incoming);
     const latest = history[history.length - 1]?.from ?? 0;
     if (records.every((r) => recordTime(r) >= latest)) {
       write(records, ctx);
@@ -184,10 +263,14 @@ export function startHub(opts: HubOptions): Hub {
       if (i >= 0) sinks.splice(i, 1);
     },
     addPort,
+    setCrashReplayProvider(provider) {
+      crashReplayProvider = allowCrashReplay ? provider : null;
+    },
     flush,
     stop() {
       if (stopped) return;
       stopped = true;
+      crashReplayProvider = null;
       for (const s of stops) s();
       flush(true);
       for (const s of sinks) s.close?.();

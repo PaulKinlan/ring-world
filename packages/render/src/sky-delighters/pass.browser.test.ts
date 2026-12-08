@@ -182,5 +182,25 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     occludedPass.setDebugOverride({ nightGain: 1, sunVisible: 0.2 });
     const occFrame = await captureFrame(rOcc);
     expect(sumRgb(occFrame.rgba)).toBe(0);
+
+    // 6. Off-frustum culling: looking straight down (-z) when meteors/sisters/corona lie in upper sky
+    // emits zero draw calls (`lastDrawCalls === 0`) and adds zero energy.
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch: -Math.PI / 2 + 0.05,
+        fovRad: 1.0,
+        timeS: meteorTimeS,
+      },
+      true,
+    );
+    pass.setDebugOverride({ nightGain: 1, sunVisible: 0.2 });
+    const downFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(sumRgb(downFrame.rgba)).toBe(0);
   });
 });

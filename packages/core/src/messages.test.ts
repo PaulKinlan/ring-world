@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { CraftTelemetry } from './craft.ts';
 import { parseFlags } from './flags.ts';
 import {
   type AnyMessage,
@@ -57,6 +58,8 @@ describe('messages', () => {
       'clearWaypoint',
       'repairArtificialSegment',
       'exportCrashReplay',
+      'setCraftTier',
+      'setCraftOptions',
       'view',
       'survey',
       'pathDone',
@@ -64,6 +67,7 @@ describe('messages', () => {
       'atlas',
       'artificialRepairs',
       'crashReplay',
+      'craft',
       'obs',
     ];
     for (const type of allTypes) {
@@ -226,6 +230,43 @@ describe('messages', () => {
       error: 'crash-replay flag disabled',
     };
     expect(isMessage(errResp)).toBe(true);
+  });
+
+  it('recognises craft tier commands and telemetry messages (#331)', () => {
+    const setTier: Extract<MainToSim, { type: 'setCraftTier' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'setCraftTier',
+      tier: 'flycycle',
+    };
+    expect(isMessage(setTier)).toBe(true);
+
+    const setOpts: Extract<MainToSim, { type: 'setCraftOptions' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'setCraftOptions',
+      reducedMotion: true,
+    };
+    expect(isMessage(setOpts)).toBe(true);
+
+    const telemetry: Extract<SimToMain, { type: 'craft' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'craft',
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 35,
+      velS: 35,
+      velU: 0,
+      velH: 0,
+      altAglM: 1.8,
+      energy: 1,
+      boostActive: false,
+      overWater: false,
+      grounded: true,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0.05,
+      reducedMotion: true,
+    } satisfies { v: typeof PROTOCOL_VERSION; type: 'craft' } & CraftTelemetry;
+    expect(isMessage(telemetry)).toBe(true);
   });
 });
 
