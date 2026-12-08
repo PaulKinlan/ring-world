@@ -643,7 +643,7 @@ describe('startInput', () => {
     expect(target.style.touchAction).toBe('none');
   });
 
-  it('ignores Meta (Cmd) keydown shortcuts while still allowing Control crouch and late keyup (#524)', () => {
+  it('ignores Meta (Cmd) keydown shortcuts and clears held keyboard keys on Meta transitions without affecting other sources (#524)', () => {
     const cmdW = new KeyboardEvent('keydown', { code: 'KeyW', metaKey: true, cancelable: true });
     window.dispatchEvent(cmdW);
     expect(cmdW.defaultPrevented).toBe(false);
@@ -669,12 +669,23 @@ describe('startInput', () => {
     window.dispatchEvent(ctrlW);
     expect(read().buttons & INPUT_BUTTONS.crouch).toBeTruthy();
     expect(read().moveY).toBe(1);
-
-    // A key held before Meta was pressed still releases cleanly on keyup.
-    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', metaKey: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW' }));
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft' }));
+
+    // macOS sequence: hold W + a virtual button, press Cmd, release W (keyup suppressed by OS),
+    // then release Cmd -> keyboard W is cleared while non-keyboard inputs stay held.
+    handle.setVirtualAction('survey', true);
+    key('keydown', 'KeyW');
+    expect(read().moveY).toBe(1);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBeTruthy();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'MetaLeft', key: 'Meta', metaKey: true }),
+    );
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'MetaLeft', key: 'Meta' }));
     expect(read().moveY).toBe(0);
-    expect(read().buttons & INPUT_BUTTONS.crouch).toBe(0);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBeTruthy();
+    handle.setVirtualAction('survey', false);
+    expect(read().buttons).toBe(0);
   });
 
   it('ignores non-finite pointer movement and drag coordinates instead of poisoning lookAccum (#524)', () => {

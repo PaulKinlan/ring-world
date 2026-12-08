@@ -449,6 +449,27 @@ export function startInput(
     return handled;
   }
 
+  const isNonKeyboardCode = (code: string): boolean =>
+    code.startsWith('Mouse') || code.startsWith('Pad') || code.startsWith('Virtual');
+
+  function releaseKeyboardKeys(timeMs: number): void {
+    if (held.size === 0) return;
+    releasedByAlt = false;
+    let changed = false;
+    for (const code of held) {
+      if (isNonKeyboardCode(code)) continue;
+      if (release(code, timeMs, false)) changed = true;
+    }
+    if (changed) {
+      if (!anyKeyLook() && keyLookRaf !== 0) {
+        win.cancelAnimationFrame(keyLookRaf);
+        keyLookRaf = 0;
+        keyLookLastMs = -1;
+      }
+      publish(timeMs);
+    }
+  }
+
   function releaseAll(timeMs: number): void {
     held.clear();
     counts.fill(0);
@@ -557,9 +578,17 @@ export function startInput(
     else pollGamepads(); // the last pad went away: release what it held
   };
 
+  const isMetaEvent = (e: KeyboardEvent): boolean =>
+    e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight';
+
   const onKeyDown = (e: KeyboardEvent): void => {
-    // Let OS/browser Meta (Cmd) shortcuts pass through; macOS also suppresses keyup while Meta is held.
-    if (isEditable(e.target) || e.metaKey) return;
+    // Let OS/browser Meta (Cmd) shortcuts pass through, and clear held keyboard keys on Meta
+    // transitions because macOS suppresses keyup events for keys released while Cmd is held.
+    if (e.metaKey || isMetaEvent(e)) {
+      releaseKeyboardKeys(e.timeStamp);
+      return;
+    }
+    if (isEditable(e.target)) return;
     const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
@@ -592,6 +621,10 @@ export function startInput(
     if (press(e.code, e.timeStamp, true, suppressToggle)) e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
+    if (isMetaEvent(e)) {
+      releaseKeyboardKeys(e.timeStamp);
+      return;
+    }
     // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
     if (release(e.code, e.timeStamp) && !isEditable(e.target)) e.preventDefault();
   };
