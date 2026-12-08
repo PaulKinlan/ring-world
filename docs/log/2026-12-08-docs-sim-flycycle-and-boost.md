@@ -23,11 +23,20 @@ wave 11, `packages/sim`, size `M`, `critical_path: false`) following
   existing systems at orders `clock: 0`, `water: 50`, `fly: 100`, `player: 110`, `survey: 200`
   (assigning `craft` to `order: 120`).
 - **Atmosphere fields on `RingSpec`:** Verified `packages/core/src/ring-spec.ts` provides
-  `atmosphere.density`, `gravityG`, and `rimWallHeightM` (no `airThicknessM` field), so the
-  spec derives `scaleHeightM = 8_500 / gravityG` and
-  `topM = min(rimWallHeightM, 12 * scaleHeightM)` (`102 km` at `1 g`, matching
-  `docs/design/01-physics-and-scale.md`'s Earth-like atmosphere layer) with a smooth fade to
-  exact `0` and no branching on `ring.ringClass`.
+  `atmosphere.density`, `gravityG`, and `rimWallHeightM` (no `airThicknessM` field), and
+  aligned the drag slab lid (`craftAirThicknessM`) with the existing `ringAirThicknessM`
+  derivation in `packages/render/src/sky/geometry.ts:15,102-106` (`AIR_THICKNESS_1G_M = 30_000`,
+  `topM = min(30_000 / max(0.1, gravityG), max(100, rimWallHeightM * 0.95))` = `30 km` at
+  `1 g` with tall rims, mirrored locally to preserve Layer-5 package isolation) so ship drag
+  reaches exact `0` at the rendered atmosphere edge with no branching on `ring.ringClass`.
+- **Suit-boost cooperation with `player/system.ts` & `capsule.ts` (r2 review fixes):**
+  Verified `stepCapsule` (`packages/sim/src/player/capsule.ts:213-216`) clears `grounded` on
+  the grounded jump tick itself (so `craft` at `order: 120` gates suit dash on a prior-tick
+  `wasAirborne` latch) and `player/system.ts:229-245` resets capsule velocity via
+  `resetCapsule` (`capsule.ts:155-177`) on external `view.pos` changes (so `suitDashActive`
+  seeds from live capsule velocity at ignition and holds temporary sole kinematic ownership
+  via `ground.sweepCapsule` until touchdown, matching the mounted-craft handoff; upward boost
+  uses constant launch velocity `SUIT_DASH_UP_MPS` per `capsule.ts:195`).
 - **Gravity and spin presets (`G0 = 9.80665 m/s^2`, `packages/ringspec/src/constants.ts:6`):**
   Verified against `packages/content/src/ring-classes/*.json` and
   `docs/design/01-physics-and-scale.md` via `v = sqrt(G0 * r)`, `omega = v / r`,

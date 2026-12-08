@@ -120,10 +120,12 @@ appended to `packages/sim/src/index.ts`:
     exposing a clean reset cue for future temporal anti-aliasing integration)
 - `CraftTierParams` and `DEFAULT_CRAFT_TUNING: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>>`
   in `tuning.ts`, explicitly marked **provisional** pending design acceptance:
-  - `suit`: mid-air dash speed impulse `~18 m/s`, upward kick scaled by `1 / gravityG`
-    (equivalent to `~2.5 m` apex at `1 g`), capacitor drain per dash `0.5`, minimum trigger
-    charge `0.35`, recharge delay `0.45 s`, full recharge `~1.8 s` grounded (`~3.6 s`
-    airborne).
+  - `suit`: mid-air dash speed impulse `~18 m/s`, constant upward launch velocity boost
+    `SUIT_DASH_UP_MPS ≈ 7.0 m/s` (matching `stepCapsule`'s constant-launch convention in
+    `packages/sim/src/player/capsule.ts:195` so upward apex gain `v^2 / (2g)` scales
+    inversely with `gravityG`, equivalent to `~2.5 m` from rest at `1 g`), capacitor drain
+    per dash `0.5`, minimum trigger charge `0.35`, recharge delay `0.45 s`, full recharge
+    `~1.8 s` grounded (`~3.6 s` airborne).
   - `flycycle`: target hover clearance `1.8 m` (trim adjustable within `[1.0, 3.5] m` via
     `ascend`/`descend`, plus brief ridge-hop impulse), hard clearance floor `0.5 m`,
     critically damped hover spring-damper, cruise speed `~35 m/s`, boost speed `~85 m/s`,
@@ -140,7 +142,9 @@ appended to `packages/sim/src/index.ts`:
     singularity), `RIM_MARGIN_M = 50` (soft clamp keeping `u` inside
     `[-ring.widthM / 2 + RIM_MARGIN_M, ring.widthM / 2 - RIM_MARGIN_M]`, clamping cleanly to
     `0` on degenerate test widths `<= 2 * RIM_MARGIN_M`), `EARTH_SCALE_HEIGHT_M = 8_500`,
-    `ATMOSPHERE_TOP_SCALE_HEIGHTS = 12`, `ATMOSPHERE_FADE_FRACTION = 0.15`.
+    `AIR_THICKNESS_1G_M = 30_000` (local mirror of `packages/render/src/sky/geometry.ts:15`
+    so Layer-5 `@arcward/sim` does not import sibling Layer-5 `@arcward/render`),
+    `ATMOSPHERE_FADE_FRACTION = 0.15`.
 
 ### Pure rotating-ring & atmosphere physics (`physics.ts`, `step.ts`)
 
@@ -157,13 +161,19 @@ appended to `packages/sim/src/index.ts`:
   - `tuned` (`r = 100,000 km`): `v_spin = 31,315.6 m/s`, `omega = 3.1316e-4 rad/s`, `T = 334.4 min`
   - `orbital` (`r = 1,860,000 km`): `v_spin = 135,056.9 m/s`, `omega = 7.2611e-5 rad/s`, `T = 1,442.2 min`
   - `great` (`r = 153,000,000 km`): `v_spin = 1,224,915.3 m/s`, `omega = 8.0060e-6 rad/s`, `T = 13,080.2 min`
+- `craftAirThicknessM(ring: Pick<RingSpec, 'gravityG' | 'rimWallHeightM'>): number`: local
+  mirror of `ringAirThicknessM` in `packages/render/src/sky/geometry.ts:102-106` (kept local
+  because Layer-5 `@arcward/sim` cannot import sibling Layer-5 `@arcward/render`; may later
+  be hoisted into `@arcward/core` by a small `contract-*` PR):
+  `g = Math.max(0.1, safeGravityG)` and
+  `Math.min(AIR_THICKNESS_1G_M / g, Math.max(100, ring.rimWallHeightM * 0.95))` (`30 km` on
+  a `1 g` reference ring with rims `>= 31.6 km`, matching the visible sky and high-fidelity
+  atmosphere lid rather than retaining drag past the rendered atmosphere edge).
 - `airDensityAt(ring: Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'>, heightM: number): number`:
   - Returns exact `0` when `!Number.isFinite(ring.atmosphere.density) || ring.atmosphere.density <= 0`.
-  - Computes `scaleHeightM = EARTH_SCALE_HEIGHT_M / gravityG` and
-    `topM = Math.min(ring.rimWallHeightM, scaleHeightM * ATMOSPHERE_TOP_SCALE_HEIGHTS)`
-    (`102 km` on a `1 g` reference ring; derived solely from existing `RingSpec` fields
-    because `RingSpec` carries `atmosphere.density` and `rimWallHeightM`, not an
-    `airThicknessM` field).
+  - Computes `scaleHeightM = EARTH_SCALE_HEIGHT_M / Math.max(0.1, safeGravityG)` and
+    `topM = craftAirThicknessM(ring)` (`30 km` at `1 g`, derived solely from existing
+    `RingSpec` fields `atmosphere.density`, `gravityG`, and `rimWallHeightM`).
   - Returns exact `0` for `heightM >= topM`; below `topM`, evaluates
     `ring.atmosphere.density * Math.exp(-Math.max(0, heightM) / scaleHeightM)` multiplied by
     a smooth cubic Hermite taper from `1` to `0` across the top `15%` (`[0.85 * topM, topM]`).
@@ -228,19 +238,44 @@ appended to `packages/sim/src/index.ts`:
     place the player eye cleanly at `max(supportH, state.pos.h) + EYE_HEIGHT_M`, flag
     `discontinuity = true`, and allow `player/system.ts` to re-sync seamlessly on the next
     tick via its existing `posChangedExternally` guard.
-  - When `tier === 'suit'` and `world.view.mode === 'walk'`: trigger the jet dash only on
-    `discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0` while airborne
-    (`getPlayerState(world)?.grounded === false`), applying the decaying horizontal/vertical
-    dash offset onto `world.view.pos` (clamped `>= groundH + EYE_HEIGHT_M`) and resetting
-    cleanly on touchdown, teleport, or mode exit. When no dash is active and capacitor is
-    full, leave `world.view.pos` untouched bit-for-bit.
+  - When `tier === 'suit'` and `world.view.mode === 'walk'`:
+    - **Double-jump arming (`wasAirborne`):** because `player/system.ts` runs `stepCapsule`
+      at `order: 110` and sets `capsule.grounded = false` on the grounded jump tick itself
+      (`packages/sim/src/player/capsule.ts:213-216`), track a per-world `wasAirborne: boolean`
+      latch in `CraftRuntime` (cleared to `false` on mount/dismount, ring change, teleport,
+      mode exit, or whenever `getPlayerState(world)?.grounded !== false`, and armed to `true`
+      only at the *end* of a completed `'walk'` tick whose capsule is airborne). Trigger the
+      suit dash only when `rt.wasAirborne` is already `true` **and**
+      `discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0` while
+      `getPlayerState(world)?.grounded === false`, so an ordinary grounded jump never consumes
+      charge or fires a dash.
+    - **Velocity-preserving airborne handoff (`suitDashActive`):** do **not** apply per-tick
+      position offsets directly on top of `player/system.ts`'s `view.pos` while expecting the
+      capsule to keep integrating, because `player/system.ts:229-245` detects external
+      `view.pos` writes as teleports on the next tick and calls `resetCapsule`
+      (`packages/sim/src/player/capsule.ts:155-177`), wiping `velS`/`velU`/`velH` to `0`.
+      Instead, on dash ignition (before `craft` has mutated `view.pos`, so the capsule still
+      holds its exact live jump/fall velocity), copy the player's foot position
+      (`view.pos.h - EYE_HEIGHT_M`) and `(capsule.velS, capsule.velU, capsule.velH)` from
+      `getPlayerState(world)` into `rt.state`, add the heading dash impulse and upward
+      `SUIT_DASH_UP_MPS` kick, and set `rt.suitDashActive = true`. While `rt.suitDashActive`
+      is `true`, `craft/system.ts` takes temporary sole kinematic ownership of the airborne
+      arc using the same `rt.lastEyePos` vs `view.prev` external-teleport guard as mounted
+      craft (sweeping solid movement with `ground.sweepCapsule` when `ground` is non-null,
+      restoring `view.prev` if `player/system.ts` clamped it, and ignoring `player`'s
+      intermediate `order: 110` step so `resetCapsule` never wipes airborne velocity
+      mid-dash). On touchdown (`rt.state.grounded === true`), clear `rt.suitDashActive = false`
+      and `rt.wasAirborne = false` with `world.view.pos.h = rt.state.pos.h + EYE_HEIGHT_M` so
+      `player/system.ts` re-syncs cleanly onto grounded rest on the next tick. When
+      `!rt.suitDashActive`, leave `world.view.pos` untouched bit-for-bit.
 - Note for future follow-up: if profiling later shows the bypassed `player/system.ts` tick
-  overhead matters during high-speed mounted flight, a separate 1-line guard calling
-  `isCraftMounted(world)` may be added to `packages/sim/src/player/system.ts` once Wave 11
-  `sim-digging` hooks settle.
+  overhead matters during high-speed mounted flight — or if suit boost later needs to fold
+  directly inside `stepCapsule` without temporary handoff — land a small prerequisite/follow-up
+  PR editing `packages/sim/src/player/system.ts` (e.g. an `isCraftControlled(world)` guard or
+  impulse hook) once Wave 11 `sim-digging` hooks settle.
 - Public runtime helpers re-exported from `packages/sim/src/index.ts`:
-  - `CRAFT_FLAG`, `DEFAULT_CRAFT_TUNING`, `airDensityAt`, `createCraftState`,
-    `ringGravityMps2`, `ringOmegaRadS`, `rotatingFrameAccel`, `stepCraft`
+  - `CRAFT_FLAG`, `DEFAULT_CRAFT_TUNING`, `airDensityAt`, `craftAirThicknessM`,
+    `createCraftState`, `ringGravityMps2`, `ringOmegaRadS`, `rotatingFrameAccel`, `stepCraft`
   - `getCraftState(world: World): Readonly<CraftState> | null`
   - `isCraftMounted(world: World): boolean`
   - `setCraftTier(world: World, tier: CraftTier): void` (emits `obs.event('craft.tier', ...)`
@@ -260,9 +295,11 @@ appended to `packages/sim/src/index.ts`:
    - `ringOmegaRadS` and `ringGravityMps2` matching the five `docs/design/01-physics-and-scale.md`
      reference presets (`bishop`, `small`, `tuned`, `orbital`, `great`), plus safe fallback
      on non-positive/non-finite `gravityG` and `spinMps`.
-   - `airDensityAt`: exact `0` on vacuum rings (`atmosphere.density = 0`), monotonic decay
-     with altitude, smooth reach to exact `0` at `topM = min(rimWallHeightM, 12 * 8500 / g)`,
-     and inverse `gravityG` scaling.
+   - `craftAirThicknessM` and `airDensityAt`: matches `ringAirThicknessM`
+     (`30_000 / max(0.1, g)`, capped at `max(100, rimWallHeightM * 0.95)` = `30 km` at `1 g`
+     with tall rims), exact `0` on vacuum rings (`atmosphere.density = 0`), monotonic decay
+     with altitude, smooth cubic Hermite fade to exact `0` at `topM`, and inverse `gravityG`
+     scaling.
    - `rotatingFrameAccel` signs in `(s, u, h)`: spinward (`velS > 0`) yields heavier outward
      acceleration (`|aH| > g`); anti-spinward (`velS = -omega * r_eff`) yields exact `aH = 0`
      (`effectiveG = 0`); ascending (`velH > 0`) drifts spinward (`aS > 0`); descending
@@ -285,8 +322,13 @@ appended to `packages/sim/src/index.ts`:
    - Personal ship transition: drag-limited cruise inside `rho ~ 1` atmosphere vs sustained
      drag-free acceleration above `topM`, immediate drag-free thrust on a vacuum ring, and
      speed clamping at `max(2_000, 1.05 * v_spin)`.
-   - Suit boost: untouched walk / `Shift`-sprint / grounded jump; airborne jump triggers dash
-     impulse once above minimum capacitor charge, respects recharge cooldown, and clamps above
+   - Suit boost: untouched walk and `Shift`-sprint; an initial grounded jump press (where
+     `stepCapsule` flips `grounded` to `false` on the same tick at `order: 110`) does **not**
+     spend capacitor charge or fire the dash; a second jump press on a subsequent airborne
+     tick (once `wasAirborne` is armed) seeds from live capsule `(velS, velU, velH)` rather
+     than resetting them to `0`, carries the full airborne arc across multiple ticks without
+     velocity wipe from `player/system.ts`'s `resetCapsule`, respects recharge cooldown, sweeps
+     against `ground`, and hands cleanly back to `player/system.ts` on touchdown at
      `groundH + EYE_HEIGHT_M`.
    - `system.ts` via `stepWorld` and `discoverSystems`: system discovered at `order: 120` with
      no duplicate name; completely inert (bit-identical `view.pos` and `getCraftState(world) === null`)
