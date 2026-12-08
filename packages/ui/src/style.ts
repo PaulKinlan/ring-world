@@ -347,7 +347,7 @@ export const UI_CSS = `
   background: rgb(134 224 162 / 0.12);
 }
 .aw-badge[data-status="warn"] {
-  color: var(--aw-warn);
+  color: #ffe3ba;
   border-color: rgb(255 184 102 / 0.72);
   border-style: dashed;
   background: rgb(255 184 102 / 0.18);
