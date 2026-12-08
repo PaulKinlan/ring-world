@@ -24,13 +24,23 @@ import type {
   SceneReport,
 } from './types.ts';
 
-/** WebGPU in headless Chrome without a GPU: SwiftShader over Vulkan. */
-export const HEADLESS_GPU_ARGS = [
-  '--enable-unsafe-webgpu',
-  '--enable-features=Vulkan',
-  '--use-vulkan=swiftshader',
-  '--use-webgpu-adapter=swiftshader',
-];
+/**
+ * Headless Chromium WebGPU flags per host OS (matching `@arcward/testkit` `webgpuLaunchArgs`):
+ * - Linux uses ANGLE on Vulkan (SwiftShader when no hardware GPU exists, issue #24/#259);
+ *   passing `--use-vulkan=swiftshader --use-webgpu-adapter=swiftshader` drops the adapter on
+ *   newer Linux Chromium builds (`chromium-1243`, issue #259).
+ * - macOS and other non-Linux hosts use their native backend (`--enable-unsafe-webgpu` only,
+ *   issue #141).
+ */
+export function headlessGpuArgs(platform: string = process.platform): string[] {
+  if (platform === 'linux') {
+    return ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+  }
+  return ['--enable-unsafe-webgpu'];
+}
+
+/** WebGPU launch flags for headless Chrome on the current platform. */
+export const HEADLESS_GPU_ARGS: readonly string[] = headlessGpuArgs();
 
 /** Headed Chrome: uses the machine's real hardware GPU. */
 export const HEADED_GPU_ARGS = ['--enable-unsafe-webgpu'];
@@ -57,14 +67,16 @@ export interface ShotReadyResult {
 export function browserLaunchOptions(
   headless: boolean,
   extraArgs: readonly string[] = [],
-  executablePath = process.env.ARCWARD_CHROMIUM,
+  executablePath: string | undefined = process.env.ARCWARD_CHROMIUM,
+  platform: string = process.platform,
 ): LaunchOptions {
   const opts: LaunchOptions = {
     headless,
-    args: [...(headless ? HEADLESS_GPU_ARGS : HEADED_GPU_ARGS), ...extraArgs],
+    args: [...(headless ? headlessGpuArgs(platform) : HEADED_GPU_ARGS), ...extraArgs],
   };
   if (executablePath) opts.executablePath = executablePath;
-  else if (headless) opts.channel = 'chromium';
+  // On macOS without ARCWARD_CHROMIUM, full Chrome for Testing preserves worker WebGPU timestamps (#141).
+  else if (headless && platform === 'darwin') opts.channel = 'chromium';
   return opts;
 }
 
