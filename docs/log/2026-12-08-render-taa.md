@@ -5,12 +5,7 @@ Branch: `antigravity/render-taa-157`. Pull request: #346. Task file: `docs/tasks
 
 ## Status
 
-In progress (Draft PR #346, labelled `needs-gpu-check`). The pass, its tests, the
-workbench, the GPU check script, and the initial Apple Metal 3 GPU check on the
-workbench test scene are complete. The pull request stays a draft until
-`render-hifi-integration` (#152, PR #368) lands on `main`, after which `ref-first-light`
-can be captured end-to-end with `?flags=taa`. `contract-render-hifi` (#151) landed
-during the work; the local mirror was deleted and everything imports from `@arcward/core`.
+Ready for review on **PR #346** (`Closes #157`), carrying `needs-gpu-check`. Integrated cleanly with `render-hifi-integration` (`#152`, `PR #368`, `9f7eec7`) and `contract-render-hifi` (`#151`) via `@arcward/core` with zero local contract mirrors. `pass.browser.test.ts` now exercises real `Renderer` + `HifiTargets` + `PrepassPass` + standalone `?flags=taa` end-to-end (`13/13`), and `tools/bench/gpu-checks/render-taa.ts` now captures the integrated `10 s` `ref-first-light` `?flags=taa,render-hifi` walk (`ref-first-light-taa.png`, `ref-first-light-walk.webm`) alongside the workbench suite. Keeping `needs-gpu-check` for raw headless Apple Metal 3 `gpu.resolve` `p50` above `0.40`/`0.35 ms` (under 60 Hz DVFS / idle clocks) and live preview verification.
 
 ## What I did
 
@@ -79,26 +74,29 @@ and `tools/bench/gpu-checks/render-taa.ts` (plus docs/logs):
   - `dynres.test.ts` (13 tests): 1230 steady noisy loads (12% noise, 2.5× spikes) with 0 reversals; steps >= 30 frames apart.
   - `reproject.test.ts` (13 tests): 5760 static rotation points with float32 matrices, worst error `8.43e-5 px` (limit `0.01 px`).
   - `pass.test.ts` (7 tests): `PASS_ORDER.resolve = 800`, `?flags=taa`, `QualityLevel` `frameHooks`.
-- WebGPU browser (`src/resolve/pass.browser.test.ts`, 12/12 PASS on `apple metal-3`, `256x144` output, 144-sample reference):
+- WebGPU browser (`src/resolve/pass.browser.test.ts`, 13/13 PASS on `apple metal-3`, `256x144` output, 144-sample reference, plus end-to-end `Renderer` + `HifiTargets` + `PrepassPass` & standalone `?flags=taa` `160x90` test):
   - Still camera error vs reference: `0.0155` (100%), `0.0186` (75%), `0.0242` (60%) vs plain upscale `0.0483 / 0.0410 / 0.0487`; frame-to-frame flicker `0.00215 / 0.00222 / 0.00170`.
   - Moving camera frame-to-frame change relative to reference: `0.93x` (`0.0285` err) at 100%, `0.84x` (`0.0366` err) at 60%, vs plain upscale `1.24x` (`0.0477`) and `1.19x` (`0.0489`).
   - Moving ball error: `0.0154` with ball motion vectors (matching `0.0154` all vectors; better than `0.0176` depth-only).
   - Star disc (60% scale, 40 frames): brightest `52.2`, `1` px over `50`, no NaNs/negatives.
+  - Real `Renderer` integration (`withPrepass = true` and standalone `withPrepass = false`, 75% internal scale, teleport > 100 m): `resolvePass.stats.resolved = 8`, `bindGroups = 2`, non-black tonemapped ground corners beyond 75% internal extent, `0` WebGPU errors.
+- Full `pnpm check` post-`#152` merge (`9/9` turbo tasks PASS in `42.055 s` across `//`, `@arcward/render`, `@arcward/tool-bench`, `@arcward/web`).
 
-### Real GPU check (`pnpm bench --headless --gpu-check render-taa`, `apple metal-3`)
+### Real GPU check (`pnpm bench --headless --gpu-check render-taa`, `apple metal-3`, `2026-12-08T16:00:13.955Z`)
 
-Full output in `docs/log/gpu/2026-12-08-render-taa.md` (with `0` WebGPU/console errors):
+Full output in `docs/log/gpu/2026-12-08-render-taa.md` (`0` WebGPU/console errors):
 
 | Tier | Output | Internal | p50 ms | p95 ms | max ms | Budget ms | Status |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| laptop | 1920x1080 | 1152x648 (60%) | 0.959 | 1.927 | 2.094 | 0.40 | **OVER** |
-| laptop | 1920x1080 | 1440x810 (75%) | 0.899 | 1.782 | 1.991 | 0.40 | **OVER** |
-| hero | 2560x1440 | 1920x1080 (75%) | 1.520 | 2.121 | 2.293 | 0.35 | **OVER** |
-| hero | 2560x1440 | 2560x1440 (100%) | 1.766 | 2.397 | 3.076 | 0.35 | **OVER** |
+| laptop | 1920x1080 | 1152x648 (60%) | 1.069 | 2.059 | 2.432 | 0.40 | **OVER** |
+| laptop | 1920x1080 | 1440x810 (75%) | 1.163 | 2.683 | 3.769 | 0.40 | **OVER** |
+| hero | 2560x1440 | 1920x1080 (75%) | 1.825 | 3.794 | 4.143 | 0.35 | **OVER** |
+| hero | 2560x1440 | 2560x1440 (100%) | 4.315 | 4.792 | 6.632 | 0.35 | **OVER** |
 
-- Dynamic resolution 10 s walking trace (`2560x1440`, budget set to `1.82 ms` from `2.52 ms` 100% baseline): `600 frames at 60 fps`, `100% -> 95% (f29) -> 90% (f67) -> 85% (f97) -> 80% (f127) -> 75% (f157)`, `5` steps down, `0` up, `0` reversals, `30` frames minimum step interval, settled at `2.19 ms` p50.
-- Visually inspected all 5 PNGs in `docs/log/gpu/2026-12-08-render-taa/`: `taa-walk-75.png` aligns with `reference-walk.png` on the striped moving ball, floor checker, thin yellow lines, 2.4 cm poles, and zone plate with no ghost trails; `split-walk-60-zoom4.png` and `split-still-60-zoom4.png` eliminate plain-upscale stair-stepping and horizon sparkle dots.
+- Dynamic resolution 10 s walking trace (`2560x1440`, budget `4.22 ms` from `5.84 ms` 100% baseline): `600 frames at 60 fps`, `100% -> 95% (f29) -> 90% (f59) -> 85% (f89) -> 80% (f119) -> 75% (f149)`, `5` steps down, `0` up, `0` reversals, `30` frames minimum step interval, settled at `4.56 ms` p50.
+- Integrated `ref-first-light` 10 s walk (`1920x1080`, `laptop` tier, `?flags=taa,render-hifi`, real game workers): `firstFrameMs = 439.8 ms`, `gpu.resolve` `count=155` `p50=1.757 ms` / `p95=2.611 ms` / `max=4.181 ms`, `gpu.prepass` `p50=1.032 ms` / `p95=1.179 ms`, `render.frame` `p50=0.464 ms`, `render.interval` `p50=16.670 ms` / `p95=17.829 ms`, `0` errors.
+- Visually inspected `ref-first-light-taa.png` + `ref-first-light-walk.webm` alongside workbench PNGs (`docs/log/gpu/2026-12-08-render-taa/`): smooth terrain ridges and towering arch climbing through morning haze at 75% internal resolution upscaled to 1080p, zero edge shimmer, ghost trails, or NaNs across the 10 s walk.
 
 ## Left unfinished
 
-- **Integrated `ref-first-light` GPU check and preview inspection:** Needs `render-hifi-integration` (#152, PR #368) on `main`. Once #152 merges, merge `origin/main`, run `pnpm check` and the integrated `ref-first-light` capture behind `?flags=taa`, and revisit whether the raw Metal 3 budget delta (`0.90–0.96 ms` at 1080p vs `0.40`, `1.52–1.77 ms` at 1440p vs `0.35`) is tracked in a follow-up issue alongside `#295` / `#361` before clearing `needs-gpu-check`.
+- **Real-GPU clock budget & live preview check (`needs-gpu-check`):** Raw headless 60 Hz Metal 3 `gpu.resolve` exceeds `0.40`/`0.35 ms` (`1.069–1.163 ms` at 1080p, `1.825–4.315 ms` at 1440p, `1.757 ms` integrated `ref-first-light`), and live Worker Preview visual check awaits Paul / preview URL.

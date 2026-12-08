@@ -5,8 +5,16 @@
 // resolution. They check what the image looks like, never how long it takes.
 import type { FrameContext } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import debugGridFactory, { flag as debugGridFlag } from '../debug/pass.ts';
+import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import prepassFactory, {
+  flag as hifiFlag,
+  MOTION_CLEAR_VALUE as PREPASS_MOTION_CLEAR,
+} from '../prepass/pass.ts';
 import { type HarnessImage, type HarnessOptions, halfToFloat, ResolveHarness } from './harness.ts';
 import factory, { flag, MOTION_CLEAR_VALUE, RESOLVE_WGSL, ResolvePass } from './pass.ts';
 
@@ -396,6 +404,87 @@ describe('resolve pass', () => {
     // ...and has not bled over the sky: it is about 2 degrees across, a few dozen pixels.
     expect(bright).toBeLessThan(img.width * img.height * 0.02);
   });
+
+  it('integrates cleanly with Renderer, HifiTargets, PrepassPass, and standalone ?flags=taa', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    expect(MOTION_CLEAR_VALUE).toEqual({
+      r: PREPASS_MOTION_CLEAR,
+      g: PREPASS_MOTION_CLEAR,
+      b: 0,
+      a: 0,
+    });
+
+    const runScenario = async (withPrepass: boolean) => {
+      const resolvePass = new ResolvePass();
+      const view = new FakeView();
+      const flags = withPrepass
+        ? new Set([debugGridFlag, hifiFlag, flag])
+        : new Set([debugGridFlag, flag]);
+      const passes = [
+        ...(withPrepass
+          ? [{ id: 'prepass', module: { default: prepassFactory, flag: hifiFlag } }]
+          : []),
+        { id: 'debug', module: { default: debugGridFactory, flag: debugGridFlag } },
+        { id: 'resolve', module: { default: () => resolvePass, flag } },
+      ];
+      const errors: string[] = [];
+      const r = new Renderer({
+        size: { width: 160, height: 90 },
+        flags,
+        quality: 'low',
+        passes,
+        view,
+        input: null,
+        onDevice: (gpu) => {
+          gpu.device.addEventListener('uncapturederror', (e) => {
+            errors.push((e as GPUUncapturedErrorEvent).error.message);
+          });
+        },
+      });
+      cleanups.push(() => r.destroy());
+      await r.start();
+      r.setRing(debugRing());
+      const deadline = performance.now() + 20_000;
+      while (!r.stats.passes.includes('resolve')) {
+        if (performance.now() > deadline) throw new Error('timed out waiting for ResolvePass');
+        await new Promise((res) => setTimeout(res, 10));
+      }
+
+      expect(r.stats.passes).toEqual(
+        withPrepass ? ['prepass', 'debug', 'resolve'] : ['debug', 'resolve'],
+      );
+      for (let f = 0; f < 6; f++) {
+        view.set({ ts0: 0, s: f * 0.25, u: 0, h: 5, yaw: 0, pitch: -0.35, fovRad: 1.2 }, f === 0);
+        r.frame(f * (1000 / 60));
+      }
+      const img = await captureFrame(r);
+      expect(r.stats.outputWidth).toBe(160);
+      expect(r.stats.outputHeight).toBe(90);
+      expect(r.stats.internalWidth).toBeLessThan(160);
+      expect(r.stats.internalHeight).toBeLessThan(90);
+      expect(resolvePass.stats.resolved).toBe(7);
+      expect(resolvePass.stats.skipped).toBe(0);
+      expect(resolvePass.stats.bindGroups).toBe(2);
+      expect(r.hifiTargets.frame.views.history).toBeDefined();
+
+      // Ground region (beyond internal 75% right/bottom extent too) must hold real tonemapped pixels.
+      const groundRightCorner = ((82 * img.width + 150) * 4) | 0;
+      expect(
+        (img.rgba[groundRightCorner] ?? 0) +
+          (img.rgba[groundRightCorner + 1] ?? 0) +
+          (img.rgba[groundRightCorner + 2] ?? 0),
+      ).toBeGreaterThan(0);
+
+      // Teleport > 100 m must reset history cleanly without WebGPU errors.
+      view.set({ ts0: 0, s: 500, u: 0, h: 5, yaw: 0, pitch: -0.35, fovRad: 1.2 }, true);
+      await captureFrame(r);
+      expect(resolvePass.stats.resolved).toBe(8);
+      expect(errors).toEqual([]);
+    };
+
+    await runScenario(true);
+    await runScenario(false);
+  }, 30_000);
 });
 
 describe('halfToFloat', () => {

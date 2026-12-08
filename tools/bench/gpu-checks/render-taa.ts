@@ -20,15 +20,22 @@
 //   2. A 10 s walk capture for ghosting and shimmer, anti-aliased beside a plain upscale.
 //   3. The internal resolution trace while walking, with dynamic resolution holding a
 //      GPU budget the scene does not fit at full resolution.
-//
-// Until render-hifi-integration (#152) gives the frame loop its targets, the walk is
-// over the workbench's high-contrast test scene, not `ref-first-light`.
+//   4. A 10 s walk capture over `ref-first-light` with `?flags=taa,render-hifi` via the real
+//      `@arcward/web` workers, checking integrated `gpu.resolve` timing and errors.
 import { mkdir, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type Browser, chromium, type Page } from 'playwright';
 import { createServer } from 'vite';
-import { resolveGpuScriptHeadless, standaloneBrowserLaunchOptions } from '../src/runner.ts';
+import refFirstLight from '../scenes/ref-first-light.ts';
+import {
+  assertHealthySceneReport,
+  buildRunnerUrl,
+  resolveGpuScriptHeadless,
+  standaloneBrowserLaunchOptions,
+} from '../src/runner.ts';
+import { startBenchServer } from '../src/server.ts';
+import type { BenchScene, SceneReport } from '../src/types.ts';
 
 const args = new Map(
   process.argv.slice(2).map((a) => {
@@ -338,6 +345,114 @@ try {
     log('');
     log(`- Errors reported: ${errs.length ? errs.join('; ') : 'none'}`);
     log('');
+  }
+
+  // 4. Integrated `ref-first-light` 10 s walk (`?flags=taa,render-hifi`).
+  const repoRoot = resolve(fileURLToPath(import.meta.url), '../../../..');
+  const refServer = await startBenchServer(repoRoot);
+  try {
+    const refWalkScene: BenchScene = {
+      id: 'ref-first-light-walk',
+      description: 'Slow 10 s walk over ref-first-light with ?flags=taa,render-hifi.',
+      address: refFirstLight.address,
+      quality: 'low',
+      durationS: seconds,
+      flags: ['taa', 'render-hifi'],
+      keyframes: [
+        { atS: 0, pos: { ts0: 34_089_392, s: 0, u: -2_688_000, h: 46.28 }, look: [0, 0.157] },
+        {
+          atS: seconds * 0.5,
+          pos: { ts0: 34_089_392, s: 5, u: -2_687_997, h: 46.28 },
+          look: [0.14, 0.13],
+        },
+        {
+          atS: seconds,
+          pos: { ts0: 34_089_392, s: 10, u: -2_688_000, h: 46.28 },
+          look: [-0.08, 0.157],
+        },
+      ],
+    };
+    const vp = { width: 1920, height: 1080 };
+    const refCtx = await browser.newContext({
+      viewport: vp,
+      deviceScaleFactor: 1,
+      ...(outDir ? { recordVideo: { dir: outDir, size: vp } } : {}),
+    });
+    const refPage = await refCtx.newPage();
+    const refPageErrors: string[] = [];
+    refPage.on('pageerror', (e) => refPageErrors.push(e.message));
+    await refPage.addInitScript((cfg: BenchScene) => {
+      (globalThis as { __arcwardBenchConfig?: BenchScene }).__arcwardBenchConfig = cfg;
+    }, refWalkScene);
+    const targetUrl = buildRunnerUrl(refServer.url, refWalkScene, { durationS: seconds });
+    await refPage.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await refPage.waitForFunction(
+      () => Boolean((globalThis as { __arcwardBench?: unknown }).__arcwardBench),
+      undefined,
+      { timeout: 30_000 },
+    );
+    const refReport = await refPage.evaluate(async () => {
+      const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
+        .__arcwardBench;
+      if (!api) throw new Error('window.__arcwardBench was not initialised');
+      return api.promise;
+    });
+    if (refPageErrors.length > 0) {
+      refReport.errors.push(...refPageErrors.map((e) => `[pageerror] ${e}`));
+    }
+    if (outDir) {
+      await refPage.screenshot({ path: join(outDir, 'ref-first-light-taa.png'), type: 'png' });
+    }
+    const refVideo = refPage.video();
+    await refPage.close();
+    const refVideoPath = refVideo ? await refVideo.path() : null;
+    await refCtx.close();
+    assertHealthySceneReport(refReport, { label: 'ref-first-light-walk' });
+    if (refVideoPath && outDir) {
+      await rename(refVideoPath, join(outDir, 'ref-first-light-walk.webm'));
+    }
+
+    log(`### Integrated ref-first-light walk (${seconds} s, laptop tier, ?flags=taa,render-hifi)`);
+    log('');
+    log(
+      `- Adapter: ${refReport.adapter.vendor} ${refReport.adapter.architecture} ${refReport.adapter.description}`.trim(),
+    );
+    log(`- First frame: ${refReport.firstFrameMs?.toFixed(1) ?? 'n/a'} ms`);
+    const refResolve = refReport.passes['gpu.resolve'];
+    const refPrepass = refReport.passes['gpu.prepass'];
+    const refFrame = refReport.threads['render.frame'];
+    const refInterval = refReport.threads['render.interval'];
+    if (refResolve) {
+      log(
+        `- \`gpu.resolve\`: count=${refResolve.count}, p50=${refResolve.p50.toFixed(3)} ms, p95=${refResolve.p95.toFixed(3)} ms, max=${refResolve.max.toFixed(3)} ms`,
+      );
+    } else {
+      log('- `gpu.resolve`: not reported');
+    }
+    if (refPrepass) {
+      log(
+        `- \`gpu.prepass\`: count=${refPrepass.count}, p50=${refPrepass.p50.toFixed(3)} ms, p95=${refPrepass.p95.toFixed(3)} ms, max=${refPrepass.max.toFixed(3)} ms`,
+      );
+    }
+    if (refFrame) {
+      log(
+        `- \`render.frame\`: p50=${refFrame.p50.toFixed(3)} ms, p95=${refFrame.p95.toFixed(3)} ms`,
+      );
+    }
+    if (refInterval) {
+      log(
+        `- \`render.interval\`: p50=${refInterval.p50.toFixed(3)} ms, p95=${refInterval.p95.toFixed(3)} ms`,
+      );
+    }
+    if (outDir) {
+      log(
+        `- Artifacts: \`ref-first-light-taa.png\`, \`ref-first-light-walk.webm\` (${seconds} s walk)`,
+      );
+    }
+    log(`- Errors reported: ${refReport.errors.length ? refReport.errors.join('; ') : 'none'}`);
+    log('');
+  } finally {
+    await refServer.close();
   }
   console.log(out.join('\n'));
 } finally {
