@@ -139,3 +139,94 @@ export function buildTerrainGridMesh(quads = TILE_QUADS): TerrainGridMesh {
     indexCount: k,
   };
 }
+
+/**
+ * Builds a coarse stride-`step` uint16 index buffer (default `step = 2` -> 33x33 grid + skirts,
+ * 2,304 triangles vs 8,704) referencing the same shared 65x65 vertex buffer for distant tiles.
+ */
+export function buildTerrainCoarseIndices(quads = TILE_QUADS, step = 2): Uint16Array {
+  const vertsPerSide = quads + 1;
+  const surfaceVerts = vertsPerSide * vertsPerSide;
+  const southStart = surfaceVerts;
+  const northStart = southStart + vertsPerSide;
+  const westStart = northStart + vertsPerSide;
+  const eastStart = westStart + vertsPerSide;
+
+  const coarseQuads = Math.floor(quads / step);
+  const indices = new Uint16Array((coarseQuads * coarseQuads * 2 + 4 * coarseQuads * 2) * 3);
+  let k = 0;
+
+  for (let j = 0; j < quads; j += step) {
+    for (let i = 0; i < quads; i += step) {
+      const v00 = j * vertsPerSide + i;
+      const v10 = v00 + step;
+      const v01 = v00 + step * vertsPerSide;
+      const v11 = v01 + step;
+      indices[k++] = v00;
+      indices[k++] = v10;
+      indices[k++] = v11;
+      indices[k++] = v00;
+      indices[k++] = v11;
+      indices[k++] = v01;
+    }
+  }
+
+  // South skirt (j = 0, outward -u).
+  for (let i = 0; i < quads; i += step) {
+    const t0 = i;
+    const t1 = i + step;
+    const b0 = southStart + i;
+    const b1 = b0 + step;
+    indices[k++] = t0;
+    indices[k++] = b0;
+    indices[k++] = t1;
+    indices[k++] = t1;
+    indices[k++] = b0;
+    indices[k++] = b1;
+  }
+
+  // North skirt (j = quads, outward +u).
+  const topRow = quads * vertsPerSide;
+  for (let i = 0; i < quads; i += step) {
+    const t0 = topRow + i;
+    const t1 = t0 + step;
+    const b0 = northStart + i;
+    const b1 = b0 + step;
+    indices[k++] = t0;
+    indices[k++] = t1;
+    indices[k++] = b0;
+    indices[k++] = t1;
+    indices[k++] = b1;
+    indices[k++] = b0;
+  }
+
+  // West skirt (i = 0, outward -s).
+  for (let j = 0; j < quads; j += step) {
+    const t0 = j * vertsPerSide;
+    const t1 = (j + step) * vertsPerSide;
+    const b0 = westStart + j;
+    const b1 = b0 + step;
+    indices[k++] = t0;
+    indices[k++] = t1;
+    indices[k++] = b0;
+    indices[k++] = t1;
+    indices[k++] = b1;
+    indices[k++] = b0;
+  }
+
+  // East skirt (i = quads, outward +s).
+  for (let j = 0; j < quads; j += step) {
+    const t0 = j * vertsPerSide + quads;
+    const t1 = (j + step) * vertsPerSide + quads;
+    const b0 = eastStart + j;
+    const b1 = b0 + step;
+    indices[k++] = t0;
+    indices[k++] = b0;
+    indices[k++] = t1;
+    indices[k++] = t1;
+    indices[k++] = b0;
+    indices[k++] = b1;
+  }
+
+  return indices;
+}
