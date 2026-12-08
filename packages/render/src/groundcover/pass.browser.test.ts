@@ -322,7 +322,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     }
     const diffPct = (diffCount / (W * H)) * 100;
     expect(diffPct, `golden diffPct=${diffPct.toFixed(2)}% maxCh=${maxChDiff}`).toBeLessThan(1.5);
-  });
+  }, 120_000);
 
   it('gates foliage scattering by sunVis (#535)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();

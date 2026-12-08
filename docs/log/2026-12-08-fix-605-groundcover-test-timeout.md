@@ -7,7 +7,8 @@
 `packages/render/src/groundcover/pass.browser.test.ts:327` packed 5 separate WebGPU `Renderer` + `TerrainPass` + `GroundCoverPass` harnesses and 10 sequential `captureFrame()` readbacks inside a single `it(...)` test with a hardcoded `45_000 ms` timeout, causing `afterEach` cleanup to defer until test end and triggering SwiftShader CI timeouts under concurrent test execution.
 
 ## Change
-- Split the `#535` integration test into three isolated `it(...)` cases (`sunVis` eclipse gating, floating-origin rebase wind invariance, short-vs-tall blade wind displacement) with explicit `90_000 ms` per-test SwiftShader budgets, prompt `destroy()` calls between harnesses in the blade-height case, and shared `makeFlatGrassGrid` / `attachUniformWind` helpers.
+- Split the `#535` integration test (`:327`) into three isolated `it(...)` cases (`sunVis` eclipse gating, floating-origin rebase wind invariance, short-vs-tall blade wind displacement) with explicit `90_000 ms` per-test SwiftShader budgets, prompt `destroy()` calls between harnesses in the blade-height case, and shared `makeFlatGrassGrid` / `attachUniformWind` helpers.
+- Raised `:146` (`draws lush grass on gentle grass terrain...`) from `60_000 ms` default to `120_000 ms` after observing SwiftShader contention timeouts (`#598`, `#530`, `#592`).
 - Preserved 100% of existing assertions with zero tolerance or threshold changes.
 
 ## Checks
