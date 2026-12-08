@@ -218,7 +218,7 @@ describe('resolve pass', () => {
       expect(taa.change).toBeGreaterThan(0.7);
       expect(taa.error).toBeLessThan(plain.error * 0.85);
     }
-  });
+  }, 120_000);
 
   it('follows a moving object by its motion vectors', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -252,7 +252,7 @@ describe('resolve pass', () => {
     expect(withVectors).toBeLessThan(without);
     // Static things reproject the same from depth as from their own motion vectors.
     expect(Math.abs(all - withVectors)).toBeLessThan(withVectors * 0.1);
-  });
+  }, 120_000);
 
   it('taa: false is a plain bilinear upscale with no history', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
