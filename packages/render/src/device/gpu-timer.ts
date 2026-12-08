@@ -5,7 +5,7 @@
 // compute pass that writes one timestamp at its start. Pass i's time is marker[i + 1] -
 // marker[i]. The markers cost a few microseconds of GPU each.
 //
-// Readback uses a small ring of mappable buffers. If every buffer is still waiting to be
+// One frame in TIME_EVERY is timed. Readback uses a small ring of mappable buffers. If every buffer is still waiting to be
 // mapped, that frame is not timed (counted as `gpu.timer.skipped`). Results arrive a frame
 // or two late, which does not matter for histograms. Browsers may round timestamps (100 us
 // in Chrome without the WebGPU developer features flag), so single small passes read as 0
@@ -16,6 +16,8 @@ import { type Hist, obs } from '@arcward/obs';
 export const MAX_SEGMENTS = 32;
 const SLOTS = MAX_SEGMENTS + 1;
 const RING = 3;
+/** Frames between timed frames: 15 samples a second at 60 fps is plenty for 5 s histograms. */
+export const TIME_EVERY = 4;
 
 interface Readback {
   buffer: GPUBuffer;
@@ -36,6 +38,7 @@ export class GpuTimer {
   readonly #frameHist: Hist;
   #current: Readback | null = null;
   #marks = 0;
+  #frame = 0;
   #names: string[] = [];
   #hists: Hist[] = [];
 
@@ -86,6 +89,8 @@ export class GpuTimer {
     this.#current = null;
     this.#marks = 0;
     if (!this.enabled) return false;
+    // Readback allocates (a promise and a mapped range), so time 1 frame in TIME_EVERY.
+    if (++this.#frame % TIME_EVERY !== 0) return false;
     for (let i = 0; i < this.#ring.length; i++) {
       const rb = this.#ring[i] as Readback;
       if (rb.state === 0) {

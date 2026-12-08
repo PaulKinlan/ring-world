@@ -251,7 +251,7 @@ async function heapCheck(page: import('playwright').Page): Promise<void> {
   };
   walk(profile.head, null);
   log(
-    `- ${n} frames sampled; ${(total / n).toFixed(0)} bytes allocated per frame in the worker (all sources, sampled).`,
+    `- ${n} frames sampled after 1,500 warm-up frames at 320 x 180; ${(total / n).toFixed(0)} bytes allocated per frame in the worker (all sources, sampled, collected garbage included).`,
   );
   log('');
   log('| Where (innermost frame in our code) | bytes per frame |');

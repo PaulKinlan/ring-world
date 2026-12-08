@@ -59,12 +59,18 @@ From `node tools/bench/gpu-checks/render-core.ts --headless --heap`:
 
 | What | Result |
 | --- | --- |
-| Frame rate at 1920 x 1080, debug grid | 5.8 fps (SwiftShader) |
-| `render.frame` (CPU) p50 / p95 | 0.27 / 0.83 ms |
-| `gpu.debug`, `gpu.tonemap` p50 | 65 / 37 ms (SwiftShader) |
-| Allocations in the render worker over 603 frames (sampling heap profiler, 32 B interval) | about 14 bytes per frame: `GpuTimer.afterSubmit` (the `mapAsync` promise) 5.9, the readback view 4.0, the rAF callback 1.7; everything else under 0.3 |
+| Frame rate at 1920 x 1080, debug grid | 6.4 fps (SwiftShader) |
+| `render.frame` (CPU) p50 / p95 | 0.22 / 0.35 ms |
+| `gpu.debug`, `gpu.tonemap` p50 | 62 / 36 ms (SwiftShader) |
+| Allocations in the render worker, 600 frames after 1,500 warm-up frames (sampling heap profiler, 32 B interval, collected garbage included) | about 600 bytes per frame: 316 in `Renderer.frame`, which are the WebGPU objects each frame must create (command encoder, output texture and view, command buffer); 54 in core's `readView` (it passes a closure to `readConsistent`); 83 in GPU timer readback (1 frame in 4 is timed); 37 in `FrameUniformWriter.write`; 34 in the two passes' `beginRenderPass` encoders; the rest under 15 each |
 | Device loss in the workbench | recovered 3 times, about 5 s each in SwiftShader |
 | CPU per frame in the browser test (128 x 72, 300 frames) | 0.04 ms |
+
+A first run without counting collected garbage, and without warm-up, read 14 bytes per
+frame; the review pointed out that sampling then misses short-lived objects. Counted
+properly and before warm-up (frame code still interpreted, floats boxed) it was 3.4 KB;
+after warm-up 894 bytes, then 595 after reusing the uniform inputs object and timing one
+frame in four. What is left is mostly WebGPU's own per-frame objects.
 
 The task's "under 1 ms of render CPU per frame" looks met with room (the budget is about
 the CPU side, so SwiftShader's slow GPU does not change it); the 60 fps and GPU numbers

@@ -28,7 +28,7 @@ import { CanvasOutput, type Output, TextureOutput } from './output.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
-import { FrameUniformWriter } from './uniforms.ts';
+import { FrameUniformWriter, type UniformInputs } from './uniforms.ts';
 import { emptyOrigin, interpolateView, tickAlpha, updateOrigin } from './view.ts';
 
 /** Device losses recovered per session before giving up (plan section 8). */
@@ -98,6 +98,15 @@ export class Renderer {
   #stage: ViewState = emptyViewState();
   readonly #input: InputState = emptyInputState();
   readonly #toCamera = new Float64Array(3);
+  readonly #uniformInputs: UniformInputs = {
+    view: this.view,
+    ring: null,
+    toCamera: this.#toCamera,
+    width: 1,
+    height: 1,
+    frameIndex: 0,
+    exposure: 1,
+  };
   readonly #commands: GPUCommandBuffer[] = [];
   readonly #hooks: PostToneMapHook[] = [];
   readonly #hist: Hists;
@@ -259,15 +268,12 @@ export class Renderer {
       interpolateView(this.#snap, this.#input, haveInput, 1, 1 << 30, this.view);
       this.#toCamera.fill(0);
     }
-    const data = this.uniforms.write({
-      view: this.view,
-      ring,
-      toCamera: this.#toCamera,
-      width,
-      height,
-      frameIndex: this.stats.frames,
-      exposure: 1,
-    });
+    const ui = this.#uniformInputs;
+    ui.ring = ring;
+    ui.width = width;
+    ui.height = height;
+    ui.frameIndex = this.stats.frames;
+    const data = this.uniforms.write(ui);
     device.queue.writeBuffer(uniforms, 0, data.buffer, data.byteOffset, FRAME_UNIFORMS_BYTES);
     const t2 = performance.now();
 
