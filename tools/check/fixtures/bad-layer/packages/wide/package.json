@@ -1,0 +1,1 @@
+{"name": "@arcward/wide", "exports": {".": "./src/index.ts", "./internal": "./src/internal.ts"}, "arcward": {"layer": 1}}

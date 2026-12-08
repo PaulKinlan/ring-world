@@ -42,7 +42,9 @@ issue each (the claim and the status). The plan behind them is
    budgets the task states, and record the numbers.
 7. **Log.** Add `docs/log/YYYY-MM-DD-<task-id>.md` (rule 3 below).
 8. **Open the pull request.** Title says what it does. Body starts with `Closes #<issue>`
-   and lists what was checked. Keep it small; unfinished but safe work can merge behind a
+   and lists what was checked. If a task takes several pull requests, only the last one
+   says `Closes`; the earlier ones say `Refs #<issue>`, so the issue stays open (and
+   tasks that depend on it stay blocked) until the task meets its definition of done. Keep it small; unfinished but safe work can merge behind a
    flag (`?flags=name`) with a follow-up issue.
 9. **See it through.** Fix failing checks and answer review comments on your own pull
    request. Do not merge it: Paul merges, or the coordinating agent does when Paul has
