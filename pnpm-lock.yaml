@@ -128,7 +128,11 @@ importers:
 
   packages/core: {}
 
-  packages/detmath: {}
+  packages/detmath:
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/input:
     dependencies:
