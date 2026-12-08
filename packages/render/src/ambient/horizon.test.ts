@@ -1,0 +1,86 @@
+// CPU unit tests for 8-direction terrain horizon occlusion matching demos/proof-of-look MAP_DERIVE.
+import { describe, expect, it } from 'vitest';
+import {
+  bakeHorizonOcclusionCpu,
+  HORIZON_DEFAULT_GAIN,
+  HORIZON_DIRECTIONS,
+  HORIZON_STEPS,
+  sampleHorizonOcclusionAt,
+} from './horizon.ts';
+
+function fillGrid(size: number, fn: (x: number, y: number) => number): Float32Array {
+  const out = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      out[y * size + x] = fn(x, y);
+    }
+  }
+  return out;
+}
+
+describe('terrain horizon occlusion (MAP_DERIVE 8-direction march)', () => {
+  it('returns exactly 1.0 everywhere on a flat plane and at a ridge peak', () => {
+    expect(HORIZON_DIRECTIONS).toBe(8);
+    expect(HORIZON_STEPS).toBe(7);
+    const n = 33;
+    const flat = fillGrid(n, () => 42);
+    const flatAo = bakeHorizonOcclusionCpu(flat, n, n, 4);
+    for (let i = 0; i < flatAo.length; i++) {
+      expect(flatAo[i]).toBe(1);
+    }
+
+    const cx = 16;
+    const cy = 16;
+    const peak = fillGrid(n, (x, y) => 200 - Math.hypot(x - cx, y - cy) * 3);
+    expect(sampleHorizonOcclusionAt(peak, n, n, cx, cy, 4)).toBe(1);
+  });
+
+  it('matches the analytic horizon formula inside a constant-slope conical bowl', () => {
+    const n = 129;
+    const c = 64;
+    const texelM = 2;
+    for (const slope of [0.25, 0.5, 1.0, 2.0]) {
+      const cone = fillGrid(n, (x, y) => slope * Math.hypot(x - c, y - c) * texelM);
+      const measured = sampleHorizonOcclusionAt(cone, n, n, c, c, texelM);
+      const analyticSin = slope / Math.sqrt(1 + slope * slope);
+      const expected = Math.max(0, Math.min(1, 1 - analyticSin * HORIZON_DEFAULT_GAIN));
+      // Rounded integer sample offsets shift radius slightly at small steps (r = 1, 2).
+      expect(Math.abs(measured - expected)).toBeLessThan(0.06);
+    }
+  });
+
+  it('decreases monotonically from rim to mid-slope to floor inside a parabolic bowl', () => {
+    const n = 65;
+    const c = 32;
+    const texelM = 2;
+    const shallow = fillGrid(n, (x, y) => {
+      const r = Math.hypot(x - c, y - c) * texelM;
+      return 0.008 * r * r;
+    });
+    const deep = fillGrid(n, (x, y) => {
+      const r = Math.hypot(x - c, y - c) * texelM;
+      return 0.03 * r * r;
+    });
+    const centerShallow = sampleHorizonOcclusionAt(shallow, n, n, c, c, texelM);
+    const midShallow = sampleHorizonOcclusionAt(shallow, n, n, c + 14, c, texelM);
+    const rimShallow = sampleHorizonOcclusionAt(shallow, n, n, c + 30, c, texelM);
+    const centerDeep = sampleHorizonOcclusionAt(deep, n, n, c, c, texelM);
+
+    expect(centerShallow).toBeLessThan(midShallow);
+    expect(midShallow).toBeLessThan(rimShallow);
+    expect(centerDeep).toBeLessThan(centerShallow);
+    expect(centerDeep).toBeGreaterThanOrEqual(0);
+    expect(rimShallow).toBeLessThanOrEqual(1);
+  });
+
+  it('supports baking the interior 65x65 texels of a border-padded 67x67 tile into r8unorm bytes', () => {
+    const srcN = 67;
+    const dstN = 65;
+    const bowl = fillGrid(srcN, (x, y) => 0.02 * ((x - 33) ** 2 + (y - 33) ** 2));
+    const bytes = new Uint8Array(dstN * dstN);
+    bakeHorizonOcclusionCpu(bowl, srcN, srcN, 4, bytes, { border: 1 });
+    const centerF = sampleHorizonOcclusionAt(bowl, srcN, srcN, 33, 33, 4);
+    expect(bytes[32 * dstN + 32]).toBe(Math.round(centerF * 255));
+    expect(bytes[32 * dstN + 32] ?? 255).toBeLessThan(bytes[0] ?? 0);
+  });
+});

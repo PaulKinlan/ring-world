@@ -1,0 +1,144 @@
+// Per-device `@group(2)` bind-group registry and WGSL include helper for `#158 render-ambient`,
+// matching the `ShadowResources.for(device)` / `shadowAtWgsl(1)` convention agreed with `#152`
+// (`render-hifi-integration`) so lit passes (`terrain`, `trees`, `groundcover`) stay collision-free
+// across groups 0 (pass), 1 (shadows), 2 (ambient), and 3 (surface materials).
+//
+// Defaults safely to a 1x1 stand-in packed texture with `gtaoStrength = 0` whenever
+// `?flags=render-ambient` is disabled or the renderer runs on the `laptop` tier.
+import { NEAR_M } from '../frame/camera.ts';
+import ambientAtWgsl from './ambient-at.wgsl?raw';
+
+/** Reserved bind-group index for ambient occlusion across M1.5 lit passes. */
+export const AMBIENT_BIND_GROUP = 2;
+
+/**
+ * Pure occlusion helper WGSL stripped of the zero-binding `ambientAt` compatibility stub so
+ * `ambientSampleWgsl(group)` can declare the real bound 3-arg `ambientAt` without redefinition.
+ */
+const STUB_MARKER = '// @ambient-stub-begin';
+const AMBIENT_HELPERS_WGSL = ambientAtWgsl.includes(STUB_MARKER)
+  ? ambientAtWgsl.slice(0, ambientAtWgsl.indexOf(STUB_MARKER))
+  : ambientAtWgsl;
+
+/**
+ * Returns self-contained WGSL binding `AmbientResources.for(device).layout` at `@group(group)`
+ * (default `AMBIENT_BIND_GROUP = 2`) and defining `ambientAt(screenUv, bakedHorizonAo, linearDepthM)`.
+ */
+export function ambientSampleWgsl(group: number = AMBIENT_BIND_GROUP): string {
+  const g = Math.max(0, Math.floor(group));
+  return `${AMBIENT_HELPERS_WGSL}
+@group(${g}) @binding(0) var<uniform> ambientSampleParams: vec4<f32>;
+@group(${g}) @binding(1) var ambientPackedTex: texture_2d<u32>;
+
+fn ambientAt(screenUv: vec2<f32>, bakedHorizonAo: f32, linearDepthM: f32) -> f32 {
+  return ambientAtExplicit(
+    screenUv,
+    bakedHorizonAo,
+    linearDepthM,
+    ambientSampleParams.x,
+    ambientPackedTex,
+  );
+}
+`;
+}
+
+const REGISTRY = new WeakMap<GPUDevice, AmbientResources>();
+
+/** Per-device `@group(2)` layout and auto-defaulting cached bind groups updated by `AmbientPass`. */
+export class AmbientResources {
+  readonly layout: GPUBindGroupLayout;
+  readonly #device: GPUDevice;
+  readonly #paramsBuf: GPUBuffer;
+  readonly #paramsF32 = new Float32Array([0, NEAR_M, 0, 0]);
+  readonly #fallbackTex: GPUTexture;
+  readonly #fallbackView: GPUTextureView;
+  readonly #fallbackBg: GPUBindGroup;
+  readonly #bgCache = new WeakMap<GPUTextureView, GPUBindGroup>();
+  #currentBg: GPUBindGroup;
+  #lastStrength = 0;
+
+  private constructor(device: GPUDevice) {
+    this.#device = device;
+    this.layout = device.createBindGroupLayout({
+      label: 'ambient shared resources',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'uint', viewDimension: '2d' },
+        },
+      ],
+    });
+    this.#paramsBuf = device.createBuffer({
+      label: 'ambient sample params',
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#paramsBuf, 0, this.#paramsF32);
+    this.#fallbackTex = device.createTexture({
+      label: 'ambient fallback packed',
+      size: { width: 1, height: 1 },
+      format: 'r32uint',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    this.#fallbackView = this.#fallbackTex.createView();
+    this.#fallbackBg = this.#makeBindGroup(this.#fallbackView, 'ambient sample fallback');
+    this.#currentBg = this.#fallbackBg;
+  }
+
+  static for(device: GPUDevice): AmbientResources {
+    let inst = REGISTRY.get(device);
+    if (!inst) {
+      inst = new AmbientResources(device);
+      REGISTRY.set(device, inst);
+    }
+    return inst;
+  }
+
+  /** Active bind group matching `this.layout` (neutral stand-in when GTAO is inactive). */
+  get bindGroup(): GPUBindGroup {
+    return this.#currentBg;
+  }
+
+  /** Current GTAO blend strength published to lit shaders (`0` = baked horizon occlusion only). */
+  get gtaoStrength(): number {
+    return this.#lastStrength;
+  }
+
+  /** Publishes the current frame's half-res packed `(ao, linZ)` view with zero steady-state allocs. */
+  setPacked(view: GPUTextureView | null, gtaoStrength: number): void {
+    const clamped = view ? Math.max(0, Math.min(1, gtaoStrength)) : 0;
+    if (clamped !== this.#lastStrength) {
+      this.#lastStrength = clamped;
+      this.#paramsF32[0] = clamped;
+      this.#device.queue.writeBuffer(this.#paramsBuf, 0, this.#paramsF32);
+    }
+    if (!view || clamped <= 0) {
+      this.#currentBg = this.#fallbackBg;
+      return;
+    }
+    let bg = this.#bgCache.get(view);
+    if (!bg) {
+      bg = this.#makeBindGroup(view, 'ambient sample packed');
+      this.#bgCache.set(view, bg);
+    }
+    this.#currentBg = bg;
+  }
+
+  /** Reverts lit-pass binding to the neutral baked-horizon-only stand-in (e.g. pass destroy). */
+  clear(): void {
+    this.setPacked(null, 0);
+  }
+
+  #makeBindGroup(view: GPUTextureView, label: string): GPUBindGroup {
+    return this.#device.createBindGroup({
+      label,
+      layout: this.layout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#paramsBuf } },
+        { binding: 1, resource: view },
+      ],
+    });
+  }
+}
