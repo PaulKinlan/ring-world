@@ -11,9 +11,3 @@ export function startWorkerObs(scope: WorkerScope, thread: ThreadId, port: Messa
 export function asPort(scope: WorkerScope): PortLike {
   return scope as unknown as PortLike;
 }
-
-/** The worker's frame callback: requestAnimationFrame where the worker has it. */
-export function nextFrame(scope: WorkerScope, fn: (t: number) => void): void {
-  if (scope.requestAnimationFrame) scope.requestAnimationFrame(fn);
-  else setTimeout(() => fn(performance.now()), 16);
-}

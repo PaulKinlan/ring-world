@@ -1,0 +1,90 @@
+# The walking skeleton: switching your work on behind a flag
+
+Owner: task `walking-skeleton` (issue #90). Decision `2026-12-08-rr5-early-skeleton-and-deploy`:
+every task switches its work on in the real, deployed page behind `?flags=<name>`, so the
+parts meet each other long before integration. Task `m1-integration` removes the flags one
+at a time as the work becomes the default.
+
+## What the page is
+
+`apps/web/src/main.ts` calls `startSkeleton` (`apps/web/src/skeleton/wire.ts`), which:
+
+1. reads `?flags=` and picks the flag files in `apps/web/src/flags/` that match;
+2. lets each one change the boot options (`configure`);
+3. starts the page with `startApp` (`apps/web/src/app.ts`): obs hub, the real render worker
+   (`@arcward/render`), the real sim worker (`@arcward/sim`), the worldgen stand-in until
+   `worldgen-terrain` merges, snapshots in shared memory (or copied, see below), and
+   `@arcward/input` (keyboard, mouse with pointer lock, gamepad);
+4. once the workers have started, calls each flag's `apply(app)`.
+
+Flags that need no page code (render passes that export `flag`, sim's `fly`) work without a
+file: every name in `?flags=` reaches every worker.
+
+## Adding your flag
+
+Add one file, `apps/web/src/flags/<your-task-id>.ts`. It is found by `import.meta.glob`;
+there is no list to edit.
+
+```ts
+import type { FeatureFlag } from '../skeleton/flags.ts';
+
+const flag: FeatureFlag = {
+  name: 'audio',                 // ?flags=audio; lower-case letters, digits, dashes
+  task: 'audio-skeleton',        // docs/tasks/<task>.md
+  turnsOn: 'wind sound from the AudioWorklet',
+  // Optional, before boot: change AppOptions (e.g. sharedMemory).
+  configure(opts) {},
+  // Optional, after the workers start. Import heavy code here, dynamically: every flag
+  // file is in the page's main bundle. Return a function to switch it off, if any.
+  apply(app) {
+    let stop: (() => void) | undefined;
+    void import('@arcward/audio').then((a) => { stop = a.startAudio(/* ... */); });
+    return () => stop?.();
+  },
+};
+export default flag;
+```
+
+`app` (`App` in `app.ts`) gives you the obs hub, the address and ring spec, whether
+snapshots are shared, and the `render` and `sim` channels (add listeners with `.on`).
+A flag that throws in `apply` is reported through obs (`flag.apply`) and the rest of the
+page keeps running. The skeleton's browser test fails if two files claim one name or a
+file has no default export.
+
+One flag exists today: `copy-snapshots` (`flags/walking-skeleton.ts`), which turns shared
+memory off on an isolated page so the copy fallback can be checked anywhere.
+
+## Checking it on your preview
+
+Every push builds a Worker Preview: `https://<branch-slug>-arcward.kinlan-test.workers.dev`
+(the branch name with `/` turned into `-`; the link is also on the pull request).
+
+1. Open `/r/<any-ring-name>?flags=<your-flag>`. The debug grid is on by default
+   (`SKELETON_DEFAULT_FLAGS` in `wire.ts`; `?flags=no-debug-grid` turns it off), sim's
+   player controller stands you on the ground at eye height, and a hint shows once the
+   first frame is drawn. If no frame arrives in 8 s, the page says so instead of staying
+   black. The line at the bottom shows walk or fly, speed, height and place.
+2. **W A S D** walk; **F** flies (Space up, C down, scroll for speed).
+   Click to lock the pointer and look; **W A S D** move; a gamepad's left stick moves, the
+   right stick looks, **Y** toggles fly.
+3. In DevTools: `crossOriginIsolated` must be `true`; Sources shows the `render`, `sim` and
+   `gen0` workers.
+4. Add `copy-snapshots` to the flags: everything must behave the same.
+5. Telemetry from previews lands in the D1 database `arcward_obs_preview` (tables `spans`,
+   `hists`, `events`, `errors`), with the commit in `build`. Query it from the Cloudflare
+   dashboard or the Cloudflare connector, e.g.
+   `SELECT thread, name, count(*) FROM hists WHERE build = '<12-char sha>' GROUP BY 1, 2`.
+
+## Tests
+
+`apps/web/src/skeleton/skeleton.browser.test.ts` starts the page headless three ways
+(isolated, isolated with `copy-snapshots`, not isolated), sends keyboard, pointer and
+gamepad input, and checks that sim's view moves and turns and that a frame is presented.
+GitHub's runners cannot present WebGPU frames to a canvas, so there the presentation check
+is skipped with a warning; everything else runs.
+
+## Real GPU
+
+`node tools/bench/gpu-checks/walking-skeleton.ts` (later `pnpm bench --gpu-check
+walking-skeleton`) opens the page from the dev server and prints the adapter, the first
+frame time and every thread's histograms as Markdown for the pull request.

@@ -8,6 +8,7 @@ file that uses it (named below) and delete the stand-in.
 | Stand-in | Real one | Task | Used by |
 | --- | --- | --- | --- |
 | `light.ts` | `@arcward/light` | `light` | `src/world.ts` |
-| `render.ts` | `startRenderWorker` in `@arcward/render` | `render-core` (#24) | `src/workers/render.ts` |
-| `sim.ts` | `startSimWorker` in `@arcward/sim` | `sim-core` (#26) | `src/workers/sim.ts` |
 | `worldgen.ts` | `startWorldgenWorker` in `@arcward/worldgen` | `worldgen-terrain` | `src/workers/worldgen.ts` |
+
+The render and sim stand-ins were swapped for `@arcward/render` and `@arcward/sim` by task
+`walking-skeleton` (#90).

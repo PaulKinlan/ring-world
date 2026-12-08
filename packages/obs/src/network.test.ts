@@ -44,6 +44,42 @@ describe('network sink', () => {
     expect(sink.stats.sent).toBe(3);
   });
 
+  it('stops sending after a 429 and keeps the rest queued until the back-off ends (#145)', async () => {
+    let t = 0;
+    const statuses: number[] = [];
+    let answer = 429;
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      now: () => t,
+      fetch: async () => {
+        statuses.push(answer);
+        return new Response(null, {
+          status: answer,
+          headers: answer === 429 ? { 'retry-after': '20' } : {},
+        });
+      },
+    });
+    // Three contexts would be three requests; the first is refused.
+    sink.write([ev('a')], ctxA);
+    sink.write([ev('b')], ctxB);
+    sink.write([ev('c')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(statuses).toEqual([429]);
+    // Still inside Retry-After: a flush sends nothing.
+    t = 19_000;
+    sink.flush?.(false);
+    await sink.idle();
+    expect(statuses).toEqual([429]);
+    // After it, the queued records go.
+    t = 20_001;
+    answer = 204;
+    sink.flush?.(false);
+    await sink.idle();
+    expect(statuses).toEqual([429, 204, 204]);
+    expect(sink.stats).toMatchObject({ sent: 2, failed: 1 });
+  });
+
   it('sends one request at a time, because keepalive shares one 64 KB quota', async () => {
     let inFlight = 0;
     let most = 0;

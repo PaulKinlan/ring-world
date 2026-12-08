@@ -9,12 +9,18 @@ import type { Sink } from '../sink.ts';
 export const NETWORK_BUFFER_MAX = 20000;
 /** After an error, send within this many ms rather than waiting for the timer. */
 const ERROR_FLUSH_MS = 1000;
+/** After a 429 or 503 with no usable Retry-After, wait this long before sending again. */
+export const NETWORK_BACKOFF_MS = 30_000;
+/** Never wait longer than this, whatever Retry-After says. */
+const MAX_BACKOFF_MS = 5 * 60_000;
 
 export interface NetworkSinkOptions {
   endpoint: string;
   fetch?: typeof fetch;
   beacon?: (url: string, body: string) => boolean;
   maxBytes?: number;
+  /** Clock for the back-off, ms. Default performance.now. */
+  now?: () => number;
 }
 
 interface Group {
@@ -40,6 +46,13 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let held = 0;
   let errorTimer: ReturnType<typeof setTimeout> | undefined;
   const stats = { sent: 0, failed: 0, dropped: 0 };
+  const now = opts.now ?? (() => performance.now());
+  /**
+   * When the collector says it is busy (429, 503), nothing more is sent until this time:
+   * the rest of the outbox stays queued (bounded by `trim`) for a later flush, so one
+   * busy answer never turns into a burst of further rejected requests (issue #145).
+   */
+  let backoffUntil = 0;
 
   function trim(): void {
     for (const g of groups) {
@@ -68,8 +81,17 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       headers: { 'content-type': 'application/json' },
     }).then(
       (res) => {
-        if (res.ok) stats.sent++;
-        else stats.failed++;
+        if (res.ok) {
+          stats.sent++;
+          return;
+        }
+        stats.failed++;
+        if (res.status === 429 || res.status === 503) {
+          const after = Number(res.headers.get('retry-after'));
+          const ms = after > 0 ? Math.min(after * 1000, MAX_BACKOFF_MS) : NETWORK_BACKOFF_MS;
+          backoffUntil = now() + ms;
+          draining = false;
+        }
       },
       () => {
         stats.failed++;
@@ -109,6 +131,10 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
 
   function pump(): void {
     if (inFlight || !draining) return;
+    if (now() < backoffUntil) {
+      draining = false;
+      return;
+    }
     const body = next();
     if (body === undefined) {
       draining = false;
