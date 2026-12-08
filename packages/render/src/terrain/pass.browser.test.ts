@@ -12,6 +12,8 @@ import {
   type GenResult,
   type RingSpec,
   TILE_BASE_M,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
   type TileData,
 } from '@arcward/core';
 import { JobPool, serveJobs } from '@arcward/transport';
@@ -190,6 +192,7 @@ describe('TerrainPass (WebGPU)', () => {
       quality: 'low',
       refH: groundH,
       frustumCull: true,
+      heightBoundsM: [-100, 1200],
     });
     for (const s of selected) {
       pass.preloadTile(generateSyntheticTile(ring, ringKey, s.key));
@@ -390,5 +393,128 @@ describe('TerrainPass (WebGPU)', () => {
     // Real budget: render CPU < 2 ms per frame (docs/tasks/render-terrain.md).
     // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9.
     expect(meanFrame).toBeLessThan(20);
+  }, 30_000);
+
+  it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_600_000_000 };
+    const ringKey = fallbackRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'low' });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    const bigU = 400_000_000;
+    const h0 = syntheticHeightAt(ring, 0, 10, bigU);
+    const cam = { ts0: 0, s: 10, u: bigU, h: h0 + 15 };
+    // Look along +u across the ring: if float32 absolute u collapsed vertices into 32 m bands,
+    // adjacent pixels would all land at the same quantized du.
+    view.set({ ...cam, yaw: Math.PI / 2, pitch: -0.65, fovRad: 1.2 }, true);
+    const selected = selectTiles({
+      ring,
+      cam,
+      yaw: Math.PI / 2,
+      pitch: -0.65,
+      fovRad: 1.2,
+      aspect: W / H,
+      viewportHeight: H,
+      quality: 'low',
+      refH: h0,
+      frustumCull: true,
+      heightBoundsM: [-100, 1200],
+    });
+    for (const s of selected) {
+      pass.preloadTile(generateSyntheticTile(ring, ringKey, s.key));
+    }
+    const pPromise = probe.samplePixels([
+      [64, 52],
+      [64, 56],
+      [64, 60],
+      [64, 64],
+    ]);
+    r.frame();
+    const samples = await pPromise;
+    expect(samples.every((s) => s.hit)).toBe(true);
+    // Strict monotonic decrease in forward du as screen y moves closer to feet, proving no 32 m collapse!
+    for (let i = 1; i < samples.length; i++) {
+      const prev = samples[i - 1]?.du ?? 0;
+      const cur = samples[i]?.du ?? 0;
+      expect(prev - cur).toBeGreaterThan(0.5);
+      expect(prev - cur).toBeLessThan(12);
+    }
+  }, 30_000);
+
+  it('blends fine tile height smoothly toward its resident parent when fully morphed', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = fallbackRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'low', frustumCull: false });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    const flatTile = (level: number, ts: number, tu: number, h: number): TileData => ({
+      key: { level, ts, tu },
+      ringKey,
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    // Camera at (ts0=0, s=0, u=32, h=45) looking along +s at level-0 tile (0/3/0) [s = 192..256]:
+    // - Near edge s = 196 m has morphDist = 201.1 m < morphStart(0) = 203.8 m -> morph === 0.0
+    //   (draws pure fine tile height = 10 m).
+    // - Far half s = 224..256 m has morphDist >= morphEnd(0) = 224 m -> morph === 1.0
+    //   (MUST blend smoothly to parent (1/1/0) height = 30 m with zero height step).
+    const cam = { ts0: 0, s: 0, u: 32, h: 45 };
+    view.set({ ...cam, yaw: 0, pitch: -0.11, fovRad: 1.2 }, true);
+    pass.preloadTile(flatTile(0, 2, 0, 10));
+    pass.preloadTile(flatTile(0, 3, 0, 10));
+    pass.preloadTile(flatTile(1, 1, 0, 30));
+
+    // Pixel (64, 33) hits (0/3/0) near ds = 240 m (morph === 1.0 -> parent h = 30 m);
+    // pixel (64, 39) hits (0/3/0) near ds = 196 m (morph === 0.0 -> fine h = 10 m).
+    const pPromise = probe.samplePixels([
+      [64, 33],
+      [64, 39],
+    ]);
+    r.frame();
+    const [farSample, nearSample] = await pPromise;
+    expect(farSample?.hit).toBe(true);
+    expect(nearSample?.hit).toBe(true);
+    expect(farSample?.ds ?? 0).toBeGreaterThan(224);
+    expect(Math.abs((farSample?.drawnH ?? 0) - 30)).toBeLessThan(1.0);
+    expect(nearSample?.ds ?? 0).toBeGreaterThan(192);
+    expect(nearSample?.ds ?? 0).toBeLessThan(204);
+    expect(Math.abs((nearSample?.drawnH ?? 0) - 10)).toBeLessThan(1.0);
   }, 30_000);
 });

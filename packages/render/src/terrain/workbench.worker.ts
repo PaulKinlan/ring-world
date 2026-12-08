@@ -30,6 +30,10 @@ let pool: JobPool<GenJob, GenResult> | null = null;
 let input: SnapshotReader | null = null;
 let running = false;
 let firstSent = false;
+let requestedCameraRev = 0;
+let requestedViewTick = 0;
+let ackedCameraRev = 0;
+let lastStatsPostMs = 0;
 const early: MainToRender[] = [];
 
 const post = (m: RenderToMain | Record<string, unknown>): void => scope.postMessage(m);
@@ -39,6 +43,21 @@ const raf =
 
 function asShared(b: SharedArrayBuffer | null): SharedArrayBuffer | null {
   return b && typeof SharedArrayBuffer === 'function' && b instanceof SharedArrayBuffer ? b : null;
+}
+
+function postStats(r: Renderer): void {
+  lastStatsPostMs = performance.now();
+  post({
+    type: 'wb:stats',
+    frames: r.stats.frames,
+    recoveries: r.stats.recoveries,
+    rebases: r.stats.rebases,
+    passes: r.stats.passes,
+    lastCpuMs: r.stats.lastCpuMs,
+    hasDevice: r.device !== null,
+    ackedCameraRev,
+    terrain: terrainPass?.stats ?? null,
+  });
 }
 
 const tick = (t: number): void => {
@@ -51,6 +70,23 @@ const tick = (t: number): void => {
   if (!firstSent && renderer.firstFrameMs >= 0) {
     firstSent = true;
     post({ v: PROTOCOL_VERSION, type: 'firstFrame', ms: Math.round(renderer.firstFrameMs) });
+  }
+  // Acknowledge a camera revision only AFTER renderer.frame() has observed the matching view tick.
+  let ackedNow = false;
+  if (requestedCameraRev > ackedCameraRev && renderer.view.tick >= requestedViewTick) {
+    ackedCameraRev = requestedCameraRev;
+    ackedNow = true;
+  }
+  const ts = terrainPass?.stats;
+  const streaming =
+    !!ts &&
+    (ts.stream.inFlight > 0 ||
+      ts.stream.readyQueue > 0 ||
+      ts.stream.fallbackDraws > 0 ||
+      ts.stream.missingDraws > 0);
+  const interval = streaming ? 50 : 500;
+  if (ackedNow || performance.now() - lastStatsPostMs >= interval) {
+    postStats(renderer);
   }
   raf(tick);
 };
@@ -150,7 +186,20 @@ const init = async (m: RenderInit): Promise<void> => {
 };
 
 scope.addEventListener('message', (ev: MessageEvent) => {
-  const m = ev.data as { type?: string; id?: number; coords?: [number, number][] } | null;
+  const m = ev.data as {
+    type?: string;
+    id?: number;
+    rev?: number;
+    viewTick?: number;
+    coords?: [number, number][];
+  } | null;
+  if (m?.type === 'wb:syncCamera' && typeof m.rev === 'number' && typeof m.viewTick === 'number') {
+    if (m.rev > requestedCameraRev) {
+      requestedCameraRev = m.rev;
+      requestedViewTick = m.viewTick;
+    }
+    return;
+  }
   if (m?.type === 'wb:probeDepth' && typeof m.id === 'number' && Array.isArray(m.coords)) {
     if (!depthProbe) {
       post({ type: 'wb:probeDepthResult', id: m.id, error: 'depth probe not ready' });
@@ -177,18 +226,3 @@ scope.addEventListener('message', (ev: MessageEvent) => {
   else if (msg.type === 'snapshot') input?.receive(msg);
   else early.push(msg);
 });
-
-setInterval(() => {
-  const r = renderer;
-  if (!r) return;
-  post({
-    type: 'wb:stats',
-    frames: r.stats.frames,
-    recoveries: r.stats.recoveries,
-    rebases: r.stats.rebases,
-    passes: r.stats.passes,
-    lastCpuMs: r.stats.lastCpuMs,
-    hasDevice: r.device !== null,
-    terrain: terrainPass?.stats ?? null,
-  });
-}, 500);

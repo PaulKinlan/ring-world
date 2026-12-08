@@ -97,15 +97,32 @@ interface WantedEntry {
   key: TileKey;
   keyStr: string;
   priority: number;
+  isSelectedLeaf: boolean;
+}
+
+function canonicalSpecValue(v: unknown): unknown {
+  if (typeof v === 'bigint') return v.toString(16).padStart(16, '0');
+  if (Array.isArray(v)) return v.map(canonicalSpecValue);
+  if (typeof v === 'object' && v !== null) {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v).sort()) {
+      out[k] = canonicalSpecValue((v as Record<string, unknown>)[k]);
+    }
+    return out;
+  }
+  return v;
 }
 
 /**
  * Deterministic fallback ring key when @arcward/ringspec's ringKey isn't supplied yet
  * (workaround for issue #149 until @arcward/ringspec or FrameContext provides ringKey).
+ * Covers every generation-affecting RingSpec field (all fields except display `name`),
+ * mirroring packages/ringspec/src/key.ts so changing rimWallHeightM, oceanFraction, etc.
+ * always invalidates resident tiles and cancels stale requests.
  */
 export function fallbackRingKey(ring: RingSpec): RingKey {
-  const seedHex = ring.seed.toString(16).padStart(16, '0');
-  return `${ring.gen}:${seedHex}:${ring.ringClass}:${ring.circumferenceM}:${ring.widthM}`;
+  const { name: _name, ...built } = ring;
+  return JSON.stringify(canonicalSpecValue(built));
 }
 
 /** Priority for a desired tile (lower runs first in JobPool): closer & larger on screen wins. */
@@ -129,6 +146,9 @@ export class TileStreamer {
   readonly #wantedList: WantedEntry[] = [];
   readonly #readyList: ReadyTile[] = [];
   readonly #draws: ResolvedDrawTile[] = [];
+  readonly #exactLayers = new Set<number>();
+  readonly #fallbackDeps = new Map<number, number>();
+  readonly #missingFallbackLayer = new Map<string, number>();
   readonly #uploadBudget = new UploadBudget(0);
   readonly #failedUntil = new Map<string, number>();
   #ringKey: RingKey = '';
@@ -210,21 +230,36 @@ export class TileStreamer {
 
     const wanted = this.#wanted;
     wanted.clear();
+    const exactLayers = this.#exactLayers;
+    const fallbackDeps = this.#fallbackDeps;
+    const missingFallbackLayer = this.#missingFallbackLayer;
+    exactLayers.clear();
+    fallbackDeps.clear();
+    missingFallbackLayer.clear();
 
-    // 1. Touch resident tiles & nearest resident ancestors; collect missing tiles.
+    // 1. Touch resident tiles & nearest resident ancestors; collect missing tiles and track
+    //    fallback-only dependency counts so ready leaves can safely replace fallbacks once
+    //    their dependents are covered (preventing cache-pinning deadlocks).
     for (let i = 0; i < selectedCount; i++) {
       const sel = selected[i] as SelectedTile;
       const keyStr = tileKeyString(sel.key);
       const exact = cache.touchByString(keyStr, ringKey, frame);
-      if (exact) continue;
+      if (exact) {
+        exactLayers.add(exact.layer);
+        continue;
+      }
 
       // Exact tile is missing: find nearest resident ancestor and pin it for this frame.
       const ancestor = this.#findResidentAncestor(sel.key, ringKey, cache, frame);
+      if (ancestor) {
+        missingFallbackLayer.set(keyStr, ancestor.layer);
+        fallbackDeps.set(ancestor.layer, (fallbackDeps.get(ancestor.layer) ?? 0) + 1);
+      }
       const prio = tileRequestPriority(sel.distanceM, sel.screenPx);
-      this.#recordWanted(sel.key, keyStr, prio);
+      this.#recordWanted(sel.key, keyStr, prio, true);
 
-      // If NO ancestor is resident yet, also request the coarse root (and one mid level) with
-      // hole-filling urgency so a complete fallback covers the viewport within a few ms.
+      // If NO ancestor is resident yet, also request the coarse root with hole-filling
+      // urgency so a complete fallback covers the viewport within a few ms.
       if (!ancestor && sel.key.level < MAX_LEVEL) {
         let root: TileKey = sel.key;
         while (root.level < MAX_LEVEL) {
@@ -232,7 +267,7 @@ export class TileStreamer {
         }
         const rootStr = tileKeyString(root);
         if (!cache.getByString(rootStr, ringKey)) {
-          this.#recordWanted(root, rootStr, fallbackRootPriority(root.level, sel.distanceM));
+          this.#recordWanted(root, rootStr, fallbackRootPriority(root.level, sel.distanceM), false);
         }
       }
     }
@@ -272,10 +307,29 @@ export class TileStreamer {
       for (let i = 0; i < this.#readyList.length; i++) {
         const item = this.#readyList[i] as ReadyTile;
         if (!this.#uploadBudget.canConsume(TILE_UPLOAD_BYTES)) break;
-        const slot = cache.allocate(item.data, frame);
-        if (!slot) break; // pool fully pinned to this frame; retry next frame
+        const fbLayer = missingFallbackLayer.get(item.keyStr);
+        let slot = cache.allocate(item.data, frame);
+        if (!slot && fbLayer !== undefined && !exactLayers.has(fbLayer)) {
+          // If this tile is the last remaining draw depending on a fallback-only ancestor,
+          // unpin that fallback so the exact leaf can replace it in place.
+          if ((fallbackDeps.get(fbLayer) ?? 0) <= 1) {
+            cache.unpinLayer(fbLayer, frame);
+            slot = cache.allocate(item.data, frame);
+          }
+        }
+        if (!slot) continue;
         this.#uploadBudget.tryConsume(TILE_UPLOAD_BYTES);
         onUpload?.(slot.layer, item.data);
+        const w = wanted.get(item.keyStr);
+        if (w?.isSelectedLeaf) exactLayers.add(slot.layer);
+        if (fbLayer !== undefined) {
+          const remaining = (fallbackDeps.get(fbLayer) ?? 1) - 1;
+          fallbackDeps.set(fbLayer, remaining);
+          missingFallbackLayer.delete(item.keyStr);
+          if (remaining <= 0 && !exactLayers.has(fbLayer)) {
+            cache.unpinLayer(fbLayer, frame);
+          }
+        }
         this.#ready.delete(item.keyStr);
         wanted.delete(item.keyStr);
         uploadedThisFrame++;
@@ -366,16 +420,18 @@ export class TileStreamer {
     return this.#draws;
   }
 
-  #recordWanted(key: TileKey, keyStr: string, priority: number): void {
+  #recordWanted(key: TileKey, keyStr: string, priority: number, isSelectedLeaf: boolean): void {
     const prev = this.#wanted.get(keyStr);
     if (!prev) {
       this.#wanted.set(keyStr, {
         key: { level: key.level, ts: key.ts, tu: key.tu },
         keyStr,
         priority,
+        isSelectedLeaf,
       });
-    } else if (priority < prev.priority) {
-      prev.priority = priority;
+    } else {
+      if (priority < prev.priority) prev.priority = priority;
+      if (isSelectedLeaf) prev.isSelectedLeaf = true;
     }
   }
 

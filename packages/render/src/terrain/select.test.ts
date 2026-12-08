@@ -279,4 +279,39 @@ describe('terrain CDLOD selectTiles', () => {
     }
     expect(checkedPairs).toBeGreaterThan(0);
   });
+
+  it('never falsely culls tall terrain with unknown or high tileHeightBounds, while culling flat tiles behind camera', () => {
+    const ring = debugRing();
+    // Looking steeply upward (+0.6 rad): a 6,000 m peak ahead at ~4 km is in view, while a flat
+    // [0, 200] m patch behind the camera at ds = -4 km is strictly outside the frustum.
+    const base = makeParams({
+      ring,
+      cam: { ts0: 100, s: 0, u: 0, h: 20 },
+      yaw: 0,
+      pitch: 0.6,
+      frustumCull: true,
+    });
+
+    // With unknown bounds (no heightBoundsM, no tileHeightBounds), height rejection is skipped.
+    const unknownBounds = selectTiles(base);
+    expect(unknownBounds.some((t) => t.key.ts > 100 >> t.key.level)).toBe(true);
+
+    // With per-tile bounds reporting a 6,000 m peak ahead, ahead tiles stay selected while
+    // flat [0, 200] tiles behind the camera are culled.
+    const highPeak = selectTiles({
+      ...base,
+      tileHeightBounds: (level, ts) => {
+        const tileTs0 = ts * (1 << level);
+        return tileTs0 >= 100 ? [0, 6000] : [0, 200];
+      },
+    });
+    expect(highPeak.length).toBeGreaterThan(0);
+    expect(highPeak.length).toBeLessThan(unknownBounds.length);
+    // The 6,000 m mountain tile ahead is retained (would have been culled under a 2,000 m cap).
+    const hasHighAhead = highPeak.some((t) => {
+      const tileTs0 = t.key.ts * (1 << t.key.level);
+      return tileTs0 > 120 && tileTs0 < 250;
+    });
+    expect(hasHighAhead).toBe(true);
+  });
 });

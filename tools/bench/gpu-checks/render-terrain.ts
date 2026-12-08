@@ -71,6 +71,7 @@ interface WbState {
     rebases: number;
     hasDevice: boolean;
     passes: string[];
+    ackedCameraRev: number;
     terrain: TerrainPassStats | null;
   } | null;
   status: string[];
@@ -96,7 +97,7 @@ interface WbApi {
     altAboveGround?: number;
     yaw?: number;
     pitch?: number;
-  }): void;
+  }): number;
   setAutoFly(on: boolean): void;
   probeDepth(coords: [number, number][]): Promise<DepthSample[]>;
 }
@@ -229,8 +230,8 @@ try {
 
   for (const stop of stops) {
     const { alt, pitch } = stop;
-    await page.evaluate(
-      ({ h, p }) => {
+    const rev = await page.evaluate(
+      ({ h, p }) =>
         (globalThis as unknown as { __wb: WbApi }).__wb.setCamera({
           ts0: 12,
           s: 16,
@@ -238,31 +239,34 @@ try {
           altAboveGround: h,
           yaw: 0.2,
           pitch: p,
-        });
-      },
+        }),
       { h: alt, p: pitch },
     );
 
-    // Wait for visible tiles to stream in cleanly.
-    await page
-      .waitForFunction(
-        () => {
-          const t = (globalThis as unknown as { __wb: WbApi }).__wb.stats().stats?.terrain;
-          return (
-            !!t &&
-            t.selectedTiles > 0 &&
-            t.stream.missingDraws === 0 &&
-            t.stream.fallbackDraws === 0 &&
-            t.stream.inFlight === 0 &&
-            t.stream.readyQueue === 0
-          );
-        },
-        undefined,
-        { timeout: 15_000 },
-      )
-      .catch(() => {});
-    // Let one render + stats tick paint the settled frame and HUD.
-    await page.waitForTimeout(80);
+    // Wait for the render worker to acknowledge this exact camera revision AND settle all tiles.
+    await page.waitForFunction(
+      (targetRev) => {
+        const st = (globalThis as unknown as { __wb: WbApi }).__wb.stats().stats;
+        const t = st?.terrain;
+        return (
+          !!st &&
+          st.ackedCameraRev >= targetRev &&
+          !!t &&
+          t.selectedTiles > 0 &&
+          t.stream.missingDraws === 0 &&
+          t.stream.fallbackDraws === 0 &&
+          t.stream.inFlight === 0 &&
+          t.stream.readyQueue === 0
+        );
+      },
+      rev,
+      { timeout: 15_000 },
+    );
+    // Wait one animation frame after acked convergence so the canvas presents the settled frame.
+    await page.evaluate(
+      () =>
+        new Promise<void>((res) => requestAnimationFrame(() => requestAnimationFrame(() => res()))),
+    );
 
     // Probe 9 pixels in the terrain-covered lower center of the viewport.
     const probeCoords: [number, number][] = [];

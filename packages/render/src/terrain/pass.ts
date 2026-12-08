@@ -99,6 +99,7 @@ export class TerrainPass implements RenderPass {
   readonly #paramsData = new Float32Array(TERRAIN_PARAMS_FLOATS);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #probeKey: TileKey = { level: 0, ts: 0, tu: 0 };
+  readonly #boundsScratch: [number, number] = [0, 0];
   readonly #selectParams: SelectParams;
 
   readonly #color: GPURenderPassColorAttachment = {
@@ -156,6 +157,7 @@ export class TerrainPass implements RenderPass {
       quality: this.#quality,
       refH: 0,
       frustumCull: opts.frustumCull ?? true,
+      tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
     };
   }
 
@@ -385,6 +387,18 @@ export class TerrainPass implements RenderPass {
       return;
     }
 
+    // Update camera-relative rim limits in float64 on CPU so terrain.wgsl never adds/subtracts
+    // large absolute camera u in float32 (preserves sub-mm precision even at u = 4e8 m).
+    if (this.#paramsBuffer) {
+      const halfW = ctx.ring.widthM * 0.5;
+      const wo = MAX_TERRAIN_MATERIALS * 4;
+      this.#paramsData[wo] = -halfW - ctx.view.u;
+      this.#paramsData[wo + 1] = halfW - ctx.view.u;
+      this.#paramsData[wo + 2] = ctx.ring.rimWallHeightM;
+      this.#paramsData[wo + 3] = 0;
+      device.queue.writeBuffer(this.#paramsBuffer, wo * 4, this.#paramsData, wo, 4);
+    }
+
     // Compute float64 tile corner offsets from the floating origin (exact wrap via tile center, zero alloc).
     const C = ctx.ring.circumferenceM;
     const origX = floorMod(ctx.origin.absS, C);
@@ -393,6 +407,8 @@ export class TerrainPass implements RenderPass {
     const origU = ctx.origin.u;
     const f32 = this.#instanceF32;
     const u32 = this.#instanceU32;
+    const probe = this.#probeKey;
+    const keepParentWarm = cache.pool.size * 2 < cache.capacity;
 
     for (let i = 0; i < drawCount; i++) {
       const d = draws[i];
@@ -410,6 +426,26 @@ export class TerrainPass implements RenderPass {
       const skirtDepthM = Math.max(4, edgeM * 0.04);
       const sampleStepM = tileEdgeM(d.residentLevel) / TILE_QUADS;
 
+      // Opportunistically pass the resident parent layer so morphed vertices blend height and
+      // slope smoothly into the parent's representation (zero height step or popping).
+      let parentStepM = 0;
+      let packedParent = 0;
+      if (d.residentLevel === k.level && k.level < TILE_LEVELS - 1) {
+        probe.level = k.level + 1;
+        probe.ts = Math.floor(k.ts / 2);
+        probe.tu = Math.floor(k.tu / 2);
+        const parentSlot = keepParentWarm
+          ? cache.pool.touch(probe, this.#ringKey, this.#frame)
+          : cache.pool.get(probe, this.#ringKey);
+        if (parentSlot) {
+          parentStepM = tileEdgeM(probe.level) / TILE_QUADS;
+          const subS = k.ts & 1;
+          const subU = k.tu & 1;
+          packedParent =
+            (0x80000000 | ((parentSlot.layer & 0x1fffffff) << 2) | (subU << 1) | subS) >>> 0;
+        }
+      }
+
       const o = i * TILE_INSTANCE_FLOATS;
       f32[o] = tileOriginS;
       f32[o + 1] = tileOriginU;
@@ -424,12 +460,12 @@ export class TerrainPass implements RenderPass {
       f32[o + 8] = sel.morphStart;
       f32[o + 9] = sel.morphEnd;
       f32[o + 10] = refH;
-      f32[o + 11] = 0;
+      f32[o + 11] = parentStepM;
 
       u32[o + 12] = d.residentLayer >>> 0;
       u32[o + 13] = k.level >>> 0;
       u32[o + 14] = d.residentLevel >>> 0;
-      u32[o + 15] = 0;
+      u32[o + 15] = packedParent;
     }
 
     device.queue.writeBuffer(
@@ -487,13 +523,46 @@ export class TerrainPass implements RenderPass {
 
   #uploadParams(ring: RingSpec): void {
     const o = MAX_TERRAIN_MATERIALS * 4;
-    this.#paramsData[o] = ring.widthM * 0.5;
-    this.#paramsData[o + 1] = ring.rimWallHeightM;
-    this.#paramsData[o + 2] = 1;
+    const halfW = ring.widthM * 0.5;
+    this.#paramsData[o] = -halfW;
+    this.#paramsData[o + 1] = halfW;
+    this.#paramsData[o + 2] = ring.rimWallHeightM;
     this.#paramsData[o + 3] = 0;
     if (this.#device && this.#paramsBuffer) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
+  }
+
+  /**
+   * Derives conservative per-tile height bounds from resident tile / ancestor metadata.
+   * Returns null when neither the tile nor any ancestor is resident so select.ts skips
+   * height-based frustum rejection until true bounds are known.
+   */
+  #lookupTileHeightBounds(level: number, ts: number, tu: number): readonly [number, number] | null {
+    const cache = this.#cache;
+    if (!cache) return null;
+    const probe = this.#probeKey;
+    let curLevel = level;
+    let curTs = ts;
+    let curTu = tu;
+    while (curLevel < TILE_LEVELS) {
+      probe.level = curLevel;
+      probe.ts = curTs;
+      probe.tu = curTu;
+      const slot = cache.pool.get(probe, this.#ringKey);
+      if (slot) {
+        // Exact tile uses true minH/maxH; coarser ancestor adds a conservative margin for
+        // finer omitted octaves (at most 5% of ancestor edge + 128 m).
+        const margin = curLevel === level ? 0 : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
+        this.#boundsScratch[0] = slot.minH - margin;
+        this.#boundsScratch[1] = slot.maxH + margin;
+        return this.#boundsScratch;
+      }
+      curLevel++;
+      curTs = Math.floor(curTs / 2);
+      curTu = Math.floor(curTu / 2);
+    }
+    return null;
   }
 
   #ensureBindGroup(device: GPUDevice, frameUniforms: GPUBuffer, cache: GpuTileCache): void {

@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { TILE_UPLOAD_BYTES, TileLayerPool } from './cache.ts';
 import type { SelectedTile } from './select.ts';
-import { type TileJobClient, type TileStore, TileStreamer } from './stream.ts';
+import { fallbackRingKey, type TileJobClient, type TileStore, TileStreamer } from './stream.ts';
 
 interface MockEntry {
   id: number;
@@ -269,5 +269,82 @@ describe('terrain TileStreamer', () => {
     expect(pool.submitted.length).toBeGreaterThan(0);
     streamer.reset();
     expect(pool.cancelledIds.length).toBe(pool.submitted.length);
+  });
+
+  it('includes all generation-affecting RingSpec fields in fallbackRingKey (excluding name)', () => {
+    const base = debugRing();
+    const renamed = { ...base, name: 'other-display-name' };
+    const tallerRim = { ...base, rimWallHeightM: base.rimWallHeightM + 500 };
+    const wetter = { ...base, oceanFraction: 0.75 };
+    const heavier = { ...base, gravityG: 1.4 };
+
+    expect(fallbackRingKey(renamed)).toBe(fallbackRingKey(base));
+    expect(fallbackRingKey(tallerRim)).not.toBe(fallbackRingKey(base));
+    expect(fallbackRingKey(wetter)).not.toBe(fallbackRingKey(base));
+    expect(fallbackRingKey(heavier)).not.toBe(fallbackRingKey(base));
+  });
+
+  it('replaces a fallback-only ancestor when cache is full so leaf uploads never deadlock', async () => {
+    const pool = new MockJobPool();
+    // Exact 2-layer pool: leaf A + ancestor P of leaf B occupy both slots.
+    const cache = new TileLayerPool(2);
+    const streamer = new TileStreamer(pool);
+    const ring = debugRing();
+
+    const leafA: TileKey = { level: 0, ts: 0, tu: 0 };
+    const leafB: TileKey = { level: 0, ts: 2, tu: 0 };
+    const ancestorP: TileKey = { level: 1, ts: 1, tu: 0 };
+
+    const mkTile = (key: TileKey, h: number): TileData => ({
+      key,
+      ringKey: 'ring-cap',
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    // Seed slot 0 = exact leaf A, slot 1 = fallback ancestor P of leaf B.
+    cache.allocate(mkTile(leafA, 10), 1);
+    cache.allocate(mkTile(ancestorP, 20), 1);
+
+    const selected = [sel(leafA, 20, 300), sel(leafB, 40, 250)];
+    // Frame 2: leaf A exact, leaf B falls back to P, job submitted for leaf B.
+    const draws1 = streamer.update(
+      selected,
+      cache,
+      ring,
+      'ring-cap',
+      2,
+      100,
+      TILE_UPLOAD_BYTES * 4,
+    );
+    expect(draws1.length).toBe(2);
+    expect(streamer.stats.fallbackDraws).toBe(1);
+
+    const jobB = pool.submitted.find(
+      (e) => e.job.kind === 'genTile' && tileKeyString(e.job.key) === '0/2/0',
+    );
+    expect(jobB).toBeDefined();
+    pool.completeTile(jobB?.id as number, 35);
+    await flushMicrotasks();
+
+    // Frame 3: leaf B is ready and MUST replace fallback P instead of deadlocking.
+    const uploadedKeys: string[] = [];
+    const draws2 = streamer.update(
+      selected,
+      cache,
+      ring,
+      'ring-cap',
+      3,
+      116,
+      TILE_UPLOAD_BYTES * 4,
+      (_layer, data) => uploadedKeys.push(tileKeyString(data.key)),
+    );
+    expect(uploadedKeys).toEqual(['0/2/0']);
+    expect(draws2.length).toBe(2);
+    expect(streamer.stats.fallbackDraws).toBe(0);
+    expect(draws2.every((d) => d.residentLevel === 0)).toBe(true);
+    expect(cache.size).toBe(2);
   });
 });

@@ -220,6 +220,16 @@ export class TileLayerPool {
     return slot;
   }
 
+  /** Unpins a slot (e.g. a fallback-only ancestor whose dependents are now covered) so it may be evicted. */
+  unpinLayer(layer: number, frame: number): void {
+    const slot = this.#slots[layer];
+    if (!slot?.occupied) return;
+    if (slot.lastUsedFrame >= frame) {
+      slot.lastUsedFrame = frame - 1;
+      this.#moveToTail(layer);
+    }
+  }
+
   /** Resets all slots without allocating new arrays. */
   clear(): void {
     this.#byKey.clear();
@@ -262,6 +272,19 @@ export class TileLayerPool {
     if (this.#head !== -1) (this.#slots[this.#head] as TileSlot).prev = layer;
     else this.#tail = layer;
     this.#head = layer;
+  }
+
+  #moveToTail(layer: number): void {
+    if (layer === this.#tail) return;
+    const s = this.#slots[layer] as TileSlot;
+    if (s.prev !== -1) (this.#slots[s.prev] as TileSlot).next = s.next;
+    if (s.next !== -1) (this.#slots[s.next] as TileSlot).prev = s.prev;
+    if (layer === this.#head) this.#head = s.next;
+    s.next = -1;
+    s.prev = this.#tail;
+    if (this.#tail !== -1) (this.#slots[this.#tail] as TileSlot).next = layer;
+    else this.#head = layer;
+    this.#tail = layer;
   }
 }
 

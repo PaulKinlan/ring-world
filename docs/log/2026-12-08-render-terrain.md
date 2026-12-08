@@ -28,42 +28,53 @@ Filed per `AGENTS.md` ("Report what you find"):
 - **#149** (`found`, `size-S`, `dependencies`): `packages/render/package.json` does not list `@arcward/content` or `@arcward/ringspec`.
   - *Workaround:* `packages/render/src/terrain/materials.ts` holds a single isolated mirror of the 6 M1 materials (`packages/content/src/materials/*.json`), and `packages/render/src/terrain/stream.ts` provides `fallbackRingKey(ring)` when no explicit `ringKey` is passed.
 
+## Copilot round-1 review fixes (all 6 threads addressed + regression tests)
+
+1. **Conservative per-tile height bounds & height-independent horizontal frustum wedge (`select.ts`, `pass.ts`, `select.test.ts`):** Replaced the hard-coded `[-100, 2000]` default height band with per-tile bounds lookup from resident tile/ancestor metadata (`#lookupTileHeightBounds`). Added exact derived zero-`z` horizontal wedge planes (`H0..H2`, valid whenever `|pitch| + fov/2 < pi/2`) so behind-camera and out-of-wedge tiles are still rejected when height bounds are unknown or wide, while tall peaks or rim uplift ahead are never falsely culled.
+2. **Canonical `fallbackRingKey` (`stream.ts`, `stream.test.ts`):** Included every `RingSpec` geometry/worldgen/lighting/atmosphere/rim field (omitting only display `name`) so changing `rimWallHeightM`, `oceanFraction`, `condition`, `atmosphere`, `star`, or `light` always invalidates cached tiles.
+3. **Fallback-ancestor eviction deadlock fix (`cache.ts`, `stream.ts`, `stream.test.ts`):** Added `TileLayerPool.unpinLayer()` and per-layer fallback dependency tracking in `TileStreamer` so a ready leaf that is the sole remaining dependent of a fallback-only ancestor unpins and replaces that ancestor in place instead of starving when the pool is full.
+4. **Float64 camera-relative rim clamping (`pass.ts`, `terrain.wgsl`, `pass.browser.test.ts`):** Computed camera-relative rim bounds `(-halfW - view.u, halfW - view.u)` on CPU in float64 per frame and clamped `duUnclamped` directly against them in `terrain.wgsl`, eliminating float32 banding at large across-ring coordinates (`u = 400,000,000 m`).
+5. **Smooth parent height & slope blending during CDLOD morph (`pass.ts`, `terrain.wgsl`, `pass.browser.test.ts`):** Passed the resident parent layer and quadrant opportunistically in `tileInfo.w` and blended sampled height and slopes smoothly toward the parent representation over `morph ∈ [0, 1]`, eliminating LOD-boundary height steps/popping when fine octaves are omitted from coarser tiles.
+6. **Camera-revision acknowledgement in workbench & GPU check (`workbench.ts`, `workbench.worker.ts`, `tools/bench/gpu-checks/render-terrain.ts`):** Added monotonic `cameraRevision` + `wb:syncCamera` -> `ackedCameraRev` acknowledgement only after `renderer.frame()` observes `view.tick >= requestedViewTick`, ensuring five-height GPU checks never read pre-teleport stats.
+
 ## Measurements
 
 ### Unit and browser tests (headless Chromium, SwiftShader — CPU & correctness only, not GPU perf)
 
 Command: `pnpm --filter @arcward/render exec vitest run src/terrain/ src/frame/renderer.browser.test.ts src/frame/passes.test.ts`
 
-- Pure Node tests: 21/21 passed (`select.test.ts` 7, `cache.test.ts` 7, `stream.test.ts` 4, `synthetic.test.ts` 2, `mesh.test.ts` 1).
-- Browser WebGPU tests (`pass.browser.test.ts`, 5/5 passed):
+- Pure Node tests: 24/24 passed (`select.test.ts` 8, `cache.test.ts` 7, `stream.test.ts` 6, `synthetic.test.ts` 2, `mesh.test.ts` 1).
+- Browser WebGPU tests (`pass.browser.test.ts`, 7/7 passed):
   - Deterministic golden image (`128 × 72`): **0 of 9,216 pixels differ**.
   - Great-ring (`9.6e11 m`) seam (`ts0 = 0`) vs halfway round (`~4.8e11 m`, floating-origin rebase): **0 of 9,216 pixels differ**.
-  - Fly path `2 m → 200 m → 2 km → 15 km → 50 km → 15 km → 2 km → 200 m → 2 m`: **0 crack/hole pixels** at all 9 stops; drawn reversed-Z depth matches walked `syntheticHeightAt`; 362 tiles uploaded (`208.3 tiles/s`), mean request-to-visible `25.2 ms`, resident capped at `256/256`.
-  - Render CPU per frame (60 moving frames after 10 warm-up frames): **`0.099 ms` total (`0.089 ms` terrain pass)** vs `2 ms` budget.
+  - Great-ring across-ring precision (`u = 400,000,000 m`): strict monotonic sub-metre depth progression with zero float32 quantization collapse.
+  - Parent-blended CDLOD morph (`0/3/0` over `1/1/0`): `morph === 0` draws pure fine height (`10 m`) and `morph === 1` blends smoothly to parent height (`30 m`) within `< 1 m`.
+  - Fly path `2 m → 200 m → 2 km → 15 km → 50 km → 15 km → 2 km → 200 m → 2 m`: **0 crack/hole pixels** at all 9 stops; drawn reversed-Z depth matches walked `syntheticHeightAt`; 438 tiles uploaded (`135.4 tiles/s`), mean request-to-visible `185.8 ms`, resident capped at `256/256`.
+  - Render CPU per frame (25 moving frames after 5 warm-up frames): **`0.210 ms` total (`0.199 ms` terrain pass)** vs `2 ms` budget.
 - Existing `renderer.browser.test.ts` (5/5) and `passes.test.ts` (1/1): unchanged, 100% green (`terrain` runs only behind `?flags=render-terrain`).
 
-### Real-GPU check on macOS (`apple metal-3`)
+### Real-GPU check on macOS (`apple metal-3`, post-review fixes)
 
-Command: `node tools/bench/gpu-checks/render-terrain.ts --seconds=10` (headed Chromium `159.0.8154.6`, `darwin arm64`, `apple metal-3`, `1920 × 1080`, `dpr 1`, `low` quality, 2 m ↔ 50 km fly path, 2 synthetic worldgen workers):
+Command: `node tools/bench/gpu-checks/render-terrain.ts --seconds=8` (headed Chromium `159.0.8154.6`, `darwin arm64`, `apple metal-3`, `1920 × 1080`, `dpr 1`, `low` quality, 2 m ↔ 50 km fly path, 2 synthetic worldgen workers):
 
-- **Frame rate:** `1,346.7 fps` (`0.74 ms/frame` total wall-clock including terrain, tone map, and present — well under the `4 ms` terrain GPU budget at 1080p low quality).
-- **Streaming:** `430` tiles uploaded (`33.1 tiles/s` steady along fly path), mean request-to-visible **`16.1 ms`**, resident `256/256`, `0` errors.
-- **CPU histograms (5 s window, 8,007 frames):**
-  - `render.frame`: **p50 `0.086 ms`**, p95 `0.132 ms`, p99 `0.158 ms`, max `0.545 ms` (budget: `< 2 ms`).
-  - `render.encode`: p50 `0.081 ms`, p95 `0.120 ms`, p99 `0.139 ms`, max `0.525 ms`.
-  - `render.uniforms`: p50 `0.027 ms`, p95 `0.035 ms`.
+- **Frame rate:** `1,177.8 fps` (`0.85 ms/frame` total wall-clock including terrain, tone map, and present — well under the `4 ms` terrain GPU budget at 1080p low quality).
+- **Streaming:** `466` tiles uploaded (`42.9 tiles/s` steady along fly path), mean request-to-visible **`13.9 ms`**, resident `256/256`, `0` errors.
+- **CPU histograms (5 s window, 5,962 frames):**
+  - `render.frame`: **p50 `0.123 ms`**, p95 `0.175 ms`, p99 `0.209 ms`, max `1.020 ms` (budget: `< 2 ms`).
+  - `render.encode`: p50 `0.116 ms`, p95 `0.168 ms`, p99 `0.193 ms`, max `1.005 ms`.
+  - `render.uniforms`: p50 `0.027 ms`, p95 `0.050 ms`.
   - `render.submit`: p50 `0.027 ms`, p95 `0.030 ms`.
-  - `render.read`: p50 `0.027 ms`, p95 `0.051 ms`.
-- **GPU timestamp note:** `gpu.terrain`, `gpu.tonemap`, and `gpu.depth-probe` all reported `0.000 ms` across 2,002 timed frames because Apple Metal 3 optimizes away `render-core`'s empty-compute-pass timestamp markers (`packages/render/src/device/gpu-timer.ts`); total uncapped frame time (`0.74 ms` at 1,346.7 fps) bounds combined terrain + tonemap GPU time strictly below `0.74 ms` vs the `4 ms` budget.
+  - `render.read`: p50 `0.015 ms`, p95 `0.015 ms`.
+- **GPU timestamp note:** `gpu.terrain`, `gpu.tonemap`, and `gpu.depth-probe` all reported `0.000 ms` across 1,490 timed frames because Apple Metal 3 optimizes away `render-core`'s empty-compute-pass timestamp markers (`packages/render/src/device/gpu-timer.ts`); total uncapped frame time (`0.85 ms` at 1,177.8 fps) bounds combined terrain + tonemap GPU time strictly below `0.85 ms` vs the `4 ms` budget.
 - **Five-height visual inspection & drawn-ground vs walked-ground (`heightAt`) depth probe:**
 
 | Altitude (m) | Drawn tiles | Missing | Max height error vs `syntheticHeightAt` (m) | Visual inspection (1920 × 1080) |
 | ---: | ---: | ---: | ---: | --- |
-| 2 | 50 | 0 | 0.004 | Smooth sunlit grass hills, rising ring arch curvature visible ahead, 0 cracks/holes |
-| 200 | 217 | 0 | 0.048 | Rolling hills, rock outcrops, distant snow peaks and rising ring horizon, 0 cracks/holes |
-| 2,000 | 128 | 0 | 1.214 | Alpine ridges, snow highlands, inland sea, seamless LOD transitions, 0 cracks/holes |
-| 15,000 | 73 | 0 | 9.140 | High-altitude ranges & sunlit sea glint, 0 cracks/holes (delta from omitted fine octaves) |
-| 50,000 | 73 | 0 | 22.024 | Orbital-altitude view, seamless coarse tiles, 0 cracks/holes (delta from omitted fine octaves) |
+| 2 | 206 | 0 | 0.004 | Smooth sunlit grass hills, rising ring arch curvature visible ahead, 0 cracks/holes |
+| 200 | 192 | 0 | 0.048 | Rolling hills, rock outcrops, distant snow peaks and rising ring horizon, 0 cracks/holes |
+| 2,000 | 126 | 0 | 1.214 | Alpine ridges, snow highlands, inland sea, seamless LOD transitions, 0 cracks/holes |
+| 15,000 | 71 | 0 | 9.140 | High-altitude ranges & sunlit sea glint, 0 cracks/holes (delta from omitted fine octaves) |
+| 50,000 | 47 | 0 | 22.024 | Orbital-altitude view, seamless coarse tiles, 0 cracks/holes (delta from omitted fine octaves) |
 
 ## What is left / follow-ups
 

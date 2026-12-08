@@ -10,7 +10,9 @@
 struct TerrainParams {
   // 16 material slots: rgb = linear albedo, a = roughness (ids 0..5 match @arcward/content).
   materials: array<vec4<f32>, 16>,
-  // x: halfWidthM (ring.widthM * 0.5), y: rimWallHeightM, z: ambientBoost, w: unused
+  // x: camera-relative south rim limit (-W/2 - camU, m);
+  // y: camera-relative north rim limit (+W/2 - camU, m);
+  // z: rimWallHeightM; w: unused
   world: vec4<f32>,
 };
 
@@ -20,9 +22,10 @@ struct TileInstance {
   // xy: uvOffset inside resident texture layer (0..1); z: uvScale (1 / 2^ancestorDelta);
   // w: sampleStepM = tileEdgeM(residentLevel) / 64.0
   atlasUvAndStep: vec4<f32>,
-  // x: morphStart (m); y: morphEnd (m); z: refH (m); w: unused
+  // x: morphStart (m); y: morphEnd (m); z: refH (m); w: parentSampleStepM (0 if no resident parent)
   morphParams: vec4<f32>,
-  // x: texture array layer; y: selected tile level; z: resident tile level; w: unused
+  // x: texture array layer; y: selected tile level; z: resident tile level;
+  // w: bit 31 = hasParent, bits 2..30 = parentLayer, bit 1 = subU, bit 0 = subS
   tileInfo: vec4<u32>,
 };
 
@@ -154,23 +157,36 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let ds = (tileOriginS + morphedNorm.x * edgeM) - frame.originToCamera.x;
   let duUnclamped = (tileOriginU + morphedNorm.y * edgeM) - frame.originToCamera.y;
 
-  // Clamp across-ring u cleanly to the rim walls +-W/2 so coarse tiles never overhang.
-  let halfW = terrain.world.x;
-  let ringU = frame.cameraRing.y + duUnclamped;
-  let clampedRingU = clamp(ringU, -halfW, halfW);
-  let du = clampedRingU - frame.cameraRing.y;
-  let sampleNormU = clamp(morphedNorm.y + (clampedRingU - ringU) / max(1.0, edgeM), 0.0, 1.0);
+  // Clamp camera-relative du directly against float64-computed rim limits (no absolute u in f32).
+  let du = clamp(duUnclamped, terrain.world.x, terrain.world.y);
+  let sampleNormU = clamp(morphedNorm.y + (du - duUnclamped) / max(1.0, edgeM), 0.0, 1.0);
 
   // Sample height and seamless border-sample normal from the 67x67 height texture array.
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
   let gx = atlasUv.x * 64.0 + 1.0;
   let gy = atlasUv.y * 64.0 + 1.0;
   let hs = sampleHeightAndSlope(gx, gy, layer);
-  let h = hs.x;
+  var h = hs.x;
 
   let invStep = 1.0 / max(1e-4, sampleStepM);
-  let dhds = hs.y * invStep;
-  let dhdu = hs.z * invStep;
+  var dhds = hs.y * invStep;
+  var dhdu = hs.z * invStep;
+
+  // Blend height and slope smoothly toward the resident parent tile during CDLOD morph so
+  // omitted fine octaves never pop at L / L+1 boundaries.
+  let packedParent = tile.tileInfo.w;
+  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+    let parentLayer = (packedParent >> 2u) & 0x1fffffffu;
+    let subS = f32(packedParent & 1u);
+    let subU = f32((packedParent >> 1u) & 1u);
+    let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
+    let parentHs = sampleHeightAndSlope(parentUv.x * 64.0 + 1.0, parentUv.y * 64.0 + 1.0, parentLayer);
+    let invParentStep = 1.0 / max(1e-4, tile.morphParams.w);
+    h = mix(h, parentHs.x, morph);
+    dhds = mix(dhds, parentHs.y * invParentStep, morph);
+    dhdu = mix(dhdu, parentHs.z * invParentStep, morph);
+  }
+
   let localN = normalize(vec3<f32>(-dhds, -dhdu, 1.0));
 
   // Edge skirt hangs outward (-h) to cover any residual height step between LOD levels.

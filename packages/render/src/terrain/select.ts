@@ -39,8 +39,14 @@ export interface SelectParams {
   frustumCull?: boolean;
   /** Optional draw horizon override (m). */
   maxDrawDistM?: number;
-  /** Conservative terrain height band for frustum culling (m). */
+  /** Explicit conservative terrain height band for frustum culling (m). */
   heightBoundsM?: readonly [number, number];
+  /**
+   * Optional per-tile height bounds lookup (e.g. from resident tile / ancestor metadata).
+   * When both `tileHeightBounds` returns null and `heightBoundsM` is omitted, height-based
+   * frustum rejection is skipped so tall peaks with unknown bounds can never be falsely culled.
+   */
+  tileHeightBounds?: (level: number, ts: number, tu: number) => readonly [number, number] | null;
 }
 
 export interface SelectedTile {
@@ -61,7 +67,7 @@ export interface SelectedTile {
 export interface SelectScratch {
   tiles: SelectedTile[];
   count: number;
-  /** Reusable frustum plane normals (5 planes * 4 floats: nx, ny, nz, d). */
+  /** Reusable frustum planes (5 3D planes + 3 height-independent horizontal wedge planes, 4 floats each). */
   planes: Float64Array;
 }
 
@@ -80,7 +86,7 @@ export function createSelectScratch(initialCapacity = 512): SelectScratch {
   return {
     tiles,
     count: 0,
-    planes: new Float64Array(5 * 4),
+    planes: new Float64Array(8 * 4),
   };
 }
 
@@ -182,6 +188,37 @@ function buildFrustumPlanes(
   out[17] = fy - f * uy;
   out[18] = fz - f * uz;
   out[19] = 0;
+
+  // Derived height-independent (nz = 0) horizontal wedge planes by eliminating z between
+  // near/left/right and top/bottom. Whenever |pitch| + fov/2 < pi/2 (denom > 0), these are
+  // exact non-negative linear combinations of the 5 frustum half-spaces, so they safely cull
+  // behind-camera and out-of-wedge tiles even when a tile's height bounds are unknown or wide.
+  const denom = cp - Math.abs(sp) / f;
+  if (denom > 1e-4) {
+    // Plane 5 (horizontal behind-camera cutoff): hFwd >= denom * NEAR_M
+    out[20] = cy;
+    out[21] = sy;
+    out[22] = 0;
+    out[23] = -denom * NEAR_M;
+    // Plane 6 (horizontal left wedge): hFwd + (denom * fa) * hRight >= 0
+    const df = denom * fa;
+    out[24] = cy + df * rx;
+    out[25] = sy + df * ry;
+    out[26] = 0;
+    out[27] = 0;
+    // Plane 7 (horizontal right wedge): hFwd - (denom * fa) * hRight >= 0
+    out[28] = cy - df * rx;
+    out[29] = sy - df * ry;
+    out[30] = 0;
+    out[31] = 0;
+  } else {
+    for (let o = 20; o < 32; o += 4) {
+      out[o] = 0;
+      out[o + 1] = 0;
+      out[o + 2] = 0;
+      out[o + 3] = 1;
+    }
+  }
 }
 
 /** Exact cancellation-free cylinder placement matching terrain.wgsl (for conservative frustum AABB). */
@@ -206,8 +243,10 @@ function tileIntersectsFrustum(
   camH: number,
   radiusM: number,
   planes: Float64Array,
+  startPlane: number,
+  endPlane: number,
 ): boolean {
-  // Sample cylinder (x, z) at endpoints, midpoint, and ds = 0 (if straddled) for minH and maxH.
+  // Sample cylinder (x, z) at endpoints, midpoint, and extrema (ds = 0, +-pi/2*R) for minH and maxH.
   const dsMid = 0.5 * (ds0 + ds1);
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
@@ -231,6 +270,9 @@ function tileIntersectsFrustum(
   visit(ds1);
   visit(dsMid);
   if (ds0 < 0 && ds1 > 0) visit(0);
+  const qtrC = radiusM * Math.PI * 0.5;
+  if (ds0 < qtrC && ds1 > qtrC) visit(qtrC);
+  if (ds0 < -qtrC && ds1 > -qtrC) visit(-qtrC);
 
   // Conservative sagitta margin for very wide angular tiles on small rings.
   const spanTheta = Math.abs(ds1 - ds0) / radiusM;
@@ -242,7 +284,7 @@ function tileIntersectsFrustum(
     maxZ += sagitta;
   }
 
-  for (let p = 0; p < 5; p++) {
+  for (let p = startPlane; p < endPlane; p++) {
     const o = p * 4;
     const nx = planes[o] ?? 0;
     const ny = planes[o + 1] ?? 0;
@@ -267,8 +309,8 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const halfW = ring.widthM * 0.5;
   const frustumCull = params.frustumCull ?? true;
   const maxDrawDist = params.maxDrawDistM ?? defaultMaxDrawDist(quality, cam.h - refH, C);
-  const minH = params.heightBoundsM?.[0] ?? -100;
-  const maxH = params.heightBoundsM?.[1] ?? Math.min(2000, Math.max(800, ring.rimWallHeightM));
+  const explicitBounds = params.heightBoundsM;
+  const tileHeightBounds = params.tileHeightBounds;
 
   const lodC = computeLodMultiplier(quality, viewportHeight, fovRad);
   const morphStartRatio = computeMorphStartRatio(lodC);
@@ -340,25 +382,53 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
 
     if (minDist > maxDrawDist) return;
 
-    // Frustum culling (keep an immediate footstep safety ring <= 256 m so fast turns never
-    // flash underfoot, while culling distant tiles behind the camera).
+    // Frustum culling: keep an immediate footstep safety ring <= 256 m so fast turns never
+    // flash underfoot. When tile height bounds are known, test all 8 planes (5 3D frustum
+    // planes + 3 height-independent horizontal wedge planes); when unknown, test only the
+    // 3 height-independent horizontal wedge planes across physical ring radii so tall peaks
+    // or rim walls can never be culled while tiles behind the camera are still rejected.
     if (frustumCull && minDist > Math.min(edgeM, 256)) {
+      const bounds = tileHeightBounds?.(level, ts, tu) ?? explicitBounds ?? null;
       const clampedDu0 = Math.max(du0, -halfW - cam.u);
       const clampedDu1 = Math.min(du1, halfW - cam.u);
-      if (
-        !tileIntersectsFrustum(
-          ds0,
-          ds1,
-          clampedDu0,
-          clampedDu1,
-          minH,
-          maxH,
-          cam.h,
-          R,
-          scratch.planes,
-        )
-      ) {
-        return;
+      if (bounds !== null) {
+        if (
+          !tileIntersectsFrustum(
+            ds0,
+            ds1,
+            clampedDu0,
+            clampedDu1,
+            bounds[0],
+            bounds[1],
+            cam.h,
+            R,
+            scratch.planes,
+            0,
+            8,
+          )
+        ) {
+          return;
+        }
+      } else {
+        const minPhysH = -Math.min(R * 0.1, 20_000);
+        const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
+        if (
+          !tileIntersectsFrustum(
+            ds0,
+            ds1,
+            clampedDu0,
+            clampedDu1,
+            minPhysH,
+            maxPhysH,
+            cam.h,
+            R,
+            scratch.planes,
+            5,
+            8,
+          )
+        ) {
+          return;
+        }
       }
     }
 

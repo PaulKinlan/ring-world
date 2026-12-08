@@ -175,6 +175,7 @@ let flyClock = 0;
 const keys = new Set<string>();
 let flySpeed = 40;
 let manualCameraOverride = false;
+let cameraRevision = 0;
 
 function currentGroundH(): number {
   return syntheticHeightAt(ring, ts0, sOffset, camU);
@@ -301,6 +302,7 @@ interface WorkerStats {
   passes: string[];
   lastCpuMs: number;
   hasDevice: boolean;
+  ackedCameraRev: number;
   terrain: TerrainPassStats | null;
 }
 
@@ -391,7 +393,7 @@ Object.assign(globalThis, {
       altAboveGround?: number;
       yaw?: number;
       pitch?: number;
-    }) => {
+    }): number => {
       manualCameraOverride = true;
       autoFly = false;
       if (p.ts0 !== undefined) ts0 = p.ts0;
@@ -401,8 +403,11 @@ Object.assign(globalThis, {
       if (p.yaw !== undefined) yaw = p.yaw;
       if (p.pitch !== undefined) pitch = p.pitch;
       publishView(true);
+      const rev = ++cameraRevision;
+      worker.postMessage({ type: 'wb:syncCamera', rev, viewTick: view.state.tick });
       syncButtons();
       renderPanel();
+      return rev;
     },
     setAutoFly: (on: boolean) => {
       manualCameraOverride = false;
