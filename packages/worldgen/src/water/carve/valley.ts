@@ -41,6 +41,11 @@ import { gullyDepth } from './streams.ts';
 
 /** Banks stand at least this far above the water beside a channel, metres. */
 export const BANK_M = 0.3;
+/**
+ * Inner face of a bank, metres per metre: under the 45 degree walkable limit, so a player can
+ * step down into a river and climb back out (#374; it was 2, which the capsule took for a wall).
+ */
+export const BANK_INNER_SLOPE = 0.8;
 /** Valley floor rise per metre from the channel edge, before it blends into the terrain. */
 const VALLEY_FLOOR_SLOPE = 0.08;
 /** Outer face of a bank (levee), metres per metre. */
@@ -426,7 +431,7 @@ export function carveInSet(
         const x = d - hw;
         let lev =
           S +
-          Math.min(2 * x, BANK_M) -
+          Math.min(BANK_INNER_SLOPE * x, BANK_M) -
           LEVEE_SLOPE * (x > plateau ? x - plateau : 0) -
           SINK_M * smoothstep(plateau + 0.5 * LEVEE_REACH_M, plateau + LEVEE_REACH_M, x);
         if (fade > 0) lev -= SINK_M * fade;
