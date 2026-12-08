@@ -1,0 +1,353 @@
+// The cloud maths in TypeScript (docs/tasks/render-clouds.md). The shaders in this folder
+// mirror these functions line for line, and the tests check them here, where they can be
+// compared with brute force. Ported from demos/proof-of-look (`cloudDensity`,
+// `marchClouds`, `cloudShadow`), with one change: the demo's layer is a flat slab, and
+// on the ring the floor curves up, so the layer is a shell between two cylinders.
+//
+// Frame, as in every pass: the camera is at the origin, x is along +s, y is across the
+// ring (+u), z is up, towards the axis. Distances are metres.
+
+/** Extinction per metre of path at density 1. */
+export const CLOUD_SIGMA_PER_M = 0.045;
+/** The march stops here; density fades out over the last 40% of it. */
+export const CLOUD_MAX_DISTANCE_M = 70_000;
+/** Powder term: `1 - exp(-density * sigma * CLOUD_POWDER_M)`. */
+export const CLOUD_POWDER_M = 220;
+/** First step towards the star, and how much each next step grows. */
+export const CLOUD_LIGHT_STEP_M = 40;
+export const CLOUD_LIGHT_STEP_GROWTH = 1.9;
+/** Multiple-scattering octaves: energy, extinction and phase eccentricity each shrink by these. */
+export const CLOUD_MS_OCTAVES = 3;
+export const CLOUD_MS_ENERGY = 0.55;
+export const CLOUD_MS_EXTINCTION = 0.4;
+export const CLOUD_MS_ECCENTRICITY = 0.6;
+/** Two-lobe phase: forward and back eccentricity, and the share of the back lobe. */
+export const CLOUD_PHASE_FORWARD_G = 0.75;
+export const CLOUD_PHASE_BACK_G = -0.2;
+export const CLOUD_PHASE_BACK_SHARE = 0.35;
+/** How much of the threshold coverage removes: at coverage 1 the shape has to clear 0.1. */
+export const CLOUD_COVERAGE_REACH = 0.9;
+/**
+ * Heights sampled through the layer for one texel of the shadow map. Measured on the test
+ * volume of model.test.ts against a 2,048-step march: 8 samples are 7% to 23% out on
+ * average, 16 are 2% to 3.5% out. Single rays that graze a cloud edge stay far out at any
+ * affordable count, because density is cut off at a threshold there.
+ */
+export const CLOUD_SHADOW_SAMPLES = 16;
+/** Below this sine of the star's elevation the shadow map is not used (shadows run off to the horizon). */
+export const CLOUD_SHADOW_MIN_SUN_Z = 0.05;
+/** History is kept when the two frames' march ends differ by less than this fraction, or this many metres. */
+export const CLOUD_HISTORY_DEPTH_TOLERANCE = 0.1;
+export const CLOUD_HISTORY_DEPTH_SLACK_M = 50;
+
+/** One cloud layer: where it sits above the floor, and the two dials the weather sets. */
+export interface CloudLayer {
+  baseM: number;
+  topM: number;
+  /** 0 clear sky to 1 overcast. */
+  coverage: number;
+  /** Scales density; 1 is the designed look. */
+  density: number;
+}
+
+/** A stand-in for the weather function until `weatherAt` exists (design 23). */
+export const STAND_IN_LAYER: Readonly<CloudLayer> = {
+  baseM: 1500,
+  topM: 4000,
+  coverage: 0.45,
+  density: 1,
+};
+
+export function clamp01(x: number): number {
+  return Math.min(Math.max(x, 0), 1);
+}
+
+/** WGSL `smoothstep`, for `e0 < e1` only (the other order is indeterminate in WGSL). */
+export function smoothstep(e0: number, e1: number, x: number): number {
+  const t = clamp01((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Density 0..1 from a shape value 0..1 and the coverage: coverage lowers the threshold
+ * the shape has to clear, and what clears it is stretched back to 0..1. Never falls when
+ * either input rises.
+ */
+export function coverageRemap(shape: number, coverage: number): number {
+  const threshold = 1 - clamp01(coverage) * CLOUD_COVERAGE_REACH;
+  if (threshold >= 1) return 0;
+  return clamp01((shape - threshold) / (1 - threshold));
+}
+
+/**
+ * How full the layer is at a height fraction 0 (base) to 1 (top): a quick rise off a
+ * flat base, then a fall towards the top that starts lower down when there is more cover
+ * (as in the demo: heavy cover is flatter on top, light cover is cut off still billowing).
+ */
+export function heightProfile(heightFraction: number, coverage: number): number {
+  if (heightFraction <= 0 || heightFraction >= 1) return 0;
+  const rise = smoothstep(0, 0.12, heightFraction);
+  const fall = 1 - smoothstep(0.35, 1, heightFraction * (0.6 + 0.4 * clamp01(coverage)));
+  return rise * fall;
+}
+
+/** Wears the edges away with the detail noise; less so towards the top. */
+export function erode(density: number, detail: number, heightFraction: number): number {
+  const threshold = detail * 0.35 * (1 - heightFraction * 0.5);
+  if (threshold >= 1) return 0;
+  return clamp01((density - threshold) / (1 - threshold));
+}
+
+/** Density at one point, given the two noise values there. Mirrors `cloudDensity` in the shader. */
+export function cloudDensity(
+  layer: CloudLayer,
+  heightM: number,
+  shape: number,
+  detail: number | null,
+  localCoverage: number = layer.coverage,
+): number {
+  const hf = (heightM - layer.baseM) / (layer.topM - layer.baseM);
+  if (hf <= 0 || hf >= 1) return 0;
+  let d = coverageRemap(shape * heightProfile(hf, localCoverage), localCoverage);
+  if (d <= 0) return 0;
+  if (detail !== null) d = erode(d, detail, hf);
+  return d * layer.density;
+}
+
+/**
+ * Height above the floor of a camera-relative point, for a camera at height `h0` on a
+ * ring of radius `R`. Written so that it loses nothing on a great ring in 32-bit floats:
+ * it never subtracts two numbers the size of `R`.
+ */
+export function heightAboveFloor(px: number, pz: number, h0: number, R: number): number {
+  const a = R - h0 - pz;
+  return h0 + pz - (px * px) / (Math.sqrt(px * px + a * a) + a);
+}
+
+/** The constant the shader needs for one shell height, computed here in 64 bits: metres. */
+export function shellConstantM(levelM: number, h0: number, R: number): number {
+  return (levelM - h0) * (2 - levelM / R - h0 / R);
+}
+
+/**
+ * Where a ray is above a height `levelM`: [t0, t1] in metres along the ray, or null when
+ * it never is. `dx`, `dz` are the unit direction's components along +s and up.
+ */
+export function aboveLevel(
+  dx: number,
+  dz: number,
+  levelM: number,
+  h0: number,
+  R: number,
+): [number, number] | null {
+  const a = dx * dx + dz * dz;
+  if (a < 1e-12) return h0 > levelM ? [0, Number.POSITIVE_INFINITY] : null;
+  const b = (1 - h0 / R) * dz;
+  // c in units of R: positive when the camera is below the level.
+  const c = shellConstantM(levelM, h0, R) / R;
+  const disc = b * b - a * c;
+  if (disc <= 0) return null;
+  const sd = Math.sqrt(disc);
+  // The two roots of a t^2 - 2 b t + c = 0, each from the form that does not cancel.
+  const q = b >= 0 ? b + sd : b - sd;
+  const r0 = (q / a) * R;
+  const r1 = q !== 0 ? (c / q) * R : 0;
+  const lo = Math.min(r0, r1);
+  const hi = Math.max(r0, r1);
+  if (hi <= 0) return null;
+  return [Math.max(lo, 0), hi];
+}
+
+/**
+ * The first stretch of a ray that lies inside the layer, in metres along the ray, cut at
+ * `limitM`; null when there is none. A ray can enter the shell twice (up through it, and
+ * down through it again far round a small ring): only the first is marched.
+ */
+export function shellSegment(
+  dx: number,
+  dz: number,
+  layer: Pick<CloudLayer, 'baseM' | 'topM'>,
+  h0: number,
+  R: number,
+  limitM: number,
+): [number, number] | null {
+  const overBase = aboveLevel(dx, dz, layer.baseM, h0, R);
+  if (!overBase) return null;
+  const overTop = aboveLevel(dx, dz, layer.topM, h0, R);
+  let t0 = overBase[0];
+  let t1 = overBase[1];
+  if (overTop) {
+    if (overTop[0] > t0) {
+      t1 = overTop[0];
+    } else {
+      t0 = overTop[1];
+    }
+  }
+  t1 = Math.min(t1, limitM);
+  return t1 > t0 ? [t0, t1] : null;
+}
+
+/** Density at a camera-relative point; already includes the layer's density dial. */
+export type DensityField = (x: number, y: number, z: number) => number;
+
+/** Optical depth along a ray from the origin, as the march sums it: midpoint steps offset by `jitter` 0..1. */
+export function marchOpticalDepth(
+  field: DensityField,
+  dir: readonly [number, number, number],
+  t0: number,
+  t1: number,
+  steps: number,
+  jitter = 0.5,
+  origin: readonly [number, number, number] = [0, 0, 0],
+): number {
+  if (!(t1 > t0) || steps <= 0) return 0;
+  const dt = (t1 - t0) / steps;
+  let od = 0;
+  for (let i = 0; i < steps; i++) {
+    const t = t0 + (i + jitter) * dt;
+    od +=
+      field(origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t) *
+      CLOUD_SIGMA_PER_M *
+      dt;
+  }
+  return od;
+}
+
+/**
+ * Optical depth towards the star as one texel of the shadow map sums it. The texel stands
+ * for the star's ray through the point (x, y) of the plane z = `refZ`; the layer is taken
+ * as flat between `baseZ` and `topZ` across the map, and sampled at evenly spaced heights.
+ */
+export function shadowOpticalDepth(
+  field: DensityField,
+  x: number,
+  y: number,
+  refZ: number,
+  baseZ: number,
+  topZ: number,
+  sun: readonly [number, number, number],
+  samples: number = CLOUD_SHADOW_SAMPLES,
+): number {
+  if (sun[2] < CLOUD_SHADOW_MIN_SUN_Z) return 0;
+  const slant = (topZ - baseZ) / samples / sun[2];
+  let od = 0;
+  for (let i = 0; i < samples; i++) {
+    const z = baseZ + ((i + 0.5) / samples) * (topZ - baseZ);
+    const t = (z - refZ) / sun[2];
+    od += field(x + sun[0] * t, y + sun[1] * t, z) * CLOUD_SIGMA_PER_M * slant;
+  }
+  return od;
+}
+
+/**
+ * The matrix that takes a camera-relative point to its texel of the shadow map (uv in
+ * 0..1 in x and y): slide the point along the star's ray to the plane z = `refZ`, then
+ * scale. Column-major, as WGSL `mat4x4<f32>` and the frame uniform `cloudShadow` want it.
+ */
+export function cloudShadowMatrix(
+  sun: readonly [number, number, number],
+  refZ: number,
+  centreX: number,
+  centreY: number,
+  extentM: number,
+  out: Float32Array = new Float32Array(16),
+): Float32Array {
+  out.fill(0);
+  const k = 1 / extentM;
+  const sz = Math.max(sun[2], CLOUD_SHADOW_MIN_SUN_Z);
+  const shearX = -sun[0] / sz;
+  const shearY = -sun[1] / sz;
+  // u = (x + shearX * (z - refZ) - centreX) / extent + 0.5, and the same for v with y.
+  out[0] = k;
+  out[5] = k;
+  out[8] = shearX * k;
+  out[9] = shearY * k;
+  out[10] = 1;
+  out[12] = (-shearX * refZ - centreX) * k + 0.5;
+  out[13] = (-shearY * refZ - centreY) * k + 0.5;
+  out[15] = 1;
+  return out;
+}
+
+/** `m * (x, y, z, 1)` for a column-major 4x4. */
+export function transformPoint(
+  m: ArrayLike<number>,
+  x: number,
+  y: number,
+  z: number,
+): [number, number, number, number] {
+  const g = (i: number): number => m[i] ?? 0;
+  return [
+    g(0) * x + g(4) * y + g(8) * z + g(12),
+    g(1) * x + g(5) * y + g(9) * z + g(13),
+    g(2) * x + g(6) * y + g(10) * z + g(14),
+    g(3) * x + g(7) * y + g(11) * z + g(15),
+  ];
+}
+
+/**
+ * Where a camera-relative point of this frame was on screen last frame: uv, 0..1 across
+ * the target with v down, or null when it was behind the camera. `prevViewProj` is the
+ * frame uniform of that name (this frame's camera-relative position to last frame's clip
+ * space, without jitter).
+ */
+export function reprojectUv(
+  prevViewProj: ArrayLike<number>,
+  x: number,
+  y: number,
+  z: number,
+): [number, number] | null {
+  const c = transformPoint(prevViewProj, x, y, z);
+  if (c[3] <= 0) return null;
+  return [(c[0] / c[3]) * 0.5 + 0.5, 0.5 - (c[1] / c[3]) * 0.5];
+}
+
+/**
+ * Whether last frame's cloud at `prevUv` may be blended into this pixel. `marchEnd` is
+ * how far a pixel's march was allowed to go: the nearer of the opaque surface and the
+ * end of the layer. If it changed, something came between the camera and the cloud or
+ * moved out of the way, and the history shows the wrong thing: too little cloud where a
+ * surface used to hide it, or cloud painted over a surface that is now in front.
+ */
+export function historyValid(
+  prevUv: readonly [number, number] | null,
+  marchEndNowM: number,
+  marchEndHistoryM: number,
+): boolean {
+  if (!prevUv) return false;
+  if (prevUv[0] < 0 || prevUv[0] > 1 || prevUv[1] < 0 || prevUv[1] > 1) return false;
+  const tolerance = Math.max(
+    CLOUD_HISTORY_DEPTH_TOLERANCE * marchEndNowM,
+    CLOUD_HISTORY_DEPTH_SLACK_M,
+  );
+  return Math.abs(marchEndNowM - marchEndHistoryM) <= tolerance;
+}
+
+/** Henyey-Greenstein phase function. */
+export function henyeyGreenstein(mu: number, g: number): number {
+  const g2 = g * g;
+  return (1 - g2) / (4 * Math.PI * Math.max(1 + g2 - 2 * g * mu, 1e-4) ** 1.5);
+}
+
+/**
+ * Star light reaching the eye from one sample, per unit of star radiance: the two-lobe
+ * phase and Beer's law, summed over the multiple-scattering octaves. `opticalDepthToStar`
+ * is density times metres towards the star (not yet times sigma), `mu` the cosine between
+ * the view ray and the star.
+ */
+export function starLightEnergy(opticalDepthToStar: number, mu: number): number {
+  let energy = 0;
+  let a = 1;
+  let b = 1;
+  let c = 1;
+  for (let o = 0; o < CLOUD_MS_OCTAVES; o++) {
+    const forward = henyeyGreenstein(mu * c, CLOUD_PHASE_FORWARD_G);
+    const back = henyeyGreenstein(mu * c, CLOUD_PHASE_BACK_G);
+    const phase = forward + (back - forward) * CLOUD_PHASE_BACK_SHARE;
+    energy += a * phase * Math.exp(-CLOUD_SIGMA_PER_M * opticalDepthToStar * b);
+    a *= CLOUD_MS_ENERGY;
+    b *= CLOUD_MS_EXTINCTION;
+    c *= CLOUD_MS_ECCENTRICITY;
+  }
+  return energy;
+}

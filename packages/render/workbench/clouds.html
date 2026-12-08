@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-clouds workbench</title>
+    <style>
+      #dock[hidden],
+      #hud[hidden],
+      #stats[hidden],
+      #toggle-hud[hidden],
+      #err[hidden] {
+        display: none;
+      }
+      :root {
+        color-scheme: dark;
+        --bg: #05070c;
+        --panel: rgb(12 16 24 / 0.8);
+        --line: rgb(156 184 228 / 0.24);
+        --text: #eef3fb;
+        --dim: #a5b4cb;
+        --accent: #7cb4ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      #clouds-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: grab;
+        touch-action: none;
+      }
+      #clouds-canvas:active {
+        cursor: grabbing;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        pointer-events: none;
+      }
+      #stats {
+        position: fixed;
+        top: 12px;
+        right: 14px;
+        margin: 0;
+        padding: 8px 11px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        font: 11.5px/1.4 ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #toggle-hud {
+        position: fixed;
+        bottom: 14px;
+        right: 14px;
+        z-index: 5;
+      }
+      #dock {
+        position: fixed;
+        left: 50%;
+        bottom: 14px;
+        transform: translateX(-50%);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 14px;
+        max-width: calc(100vw - 140px);
+        padding: 10px 14px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(12px);
+      }
+      .row {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .row label {
+        color: var(--dim);
+        font-size: 12px;
+      }
+      .val {
+        min-width: 44px;
+        text-align: right;
+        font: 11.5px/1 ui-monospace, Menlo, monospace;
+      }
+      button {
+        padding: 4px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: rgb(26 34 48 / 0.85);
+        color: var(--text);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button[data-active='1'] {
+        border-color: var(--accent);
+        background: rgb(52 88 140 / 0.8);
+      }
+      #presets {
+        display: inline-flex;
+        gap: 4px;
+      }
+      input[type='range'] {
+        width: 86px;
+        accent-color: var(--accent);
+      }
+      #err {
+        position: fixed;
+        inset: 24px auto auto 50%;
+        transform: translateX(-50%);
+        padding: 10px 14px;
+        border-radius: 8px;
+        background: rgb(110 20 26 / 0.92);
+        border: 1px solid rgb(255 130 130 / 0.5);
+        color: #fff;
+        font-family: ui-monospace, Menlo, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="clouds-canvas"></canvas>
+    <div id="hud">Loading volumetric clouds…</div>
+    <pre id="stats"></pre>
+    <div id="err" hidden></div>
+    <button id="toggle-hud" type="button">Hide UI (H)</button>
+    <div id="dock">
+      <div id="presets"></div>
+      <div class="row">
+        <input id="ctl-enabled" type="checkbox" checked />
+        <label for="ctl-enabled">Clouds</label>
+      </div>
+      <div class="row">
+        <input id="ctl-reproject" type="checkbox" checked />
+        <label for="ctl-reproject">Reproject</label>
+      </div>
+      <div class="row">
+        <input id="ctl-shadow-overlay" type="checkbox" />
+        <label for="ctl-shadow-overlay">Shadow map</label>
+      </div>
+      <div class="row">
+        <input id="ctl-trees" type="checkbox" />
+        <label for="ctl-trees">Near trees</label>
+      </div>
+      <button id="btn-weather" type="button">Pause wind</button>
+      <button id="btn-quality" type="button">Tier: Hero (96 steps)</button>
+      <div class="row">
+        <label for="ctl-coverage">Cover</label>
+        <input id="ctl-coverage" type="range" min="0" max="100" value="45" />
+        <span id="val-coverage" class="val">0.45</span>
+      </div>
+      <div class="row">
+        <label for="ctl-density">Density</label>
+        <input id="ctl-density" type="range" min="0" max="200" value="100" />
+        <span id="val-density" class="val">1.00</span>
+      </div>
+      <div class="row">
+        <label for="ctl-base">Base</label>
+        <input id="ctl-base" type="range" min="500" max="4000" step="100" value="1500" />
+        <span id="val-base" class="val">1500 m</span>
+      </div>
+      <div class="row">
+        <label for="ctl-top">Top</label>
+        <input id="ctl-top" type="range" min="1500" max="8000" step="100" value="4000" />
+        <span id="val-top" class="val">4000 m</span>
+      </div>
+      <div class="row">
+        <label for="ctl-time">Time</label>
+        <input id="ctl-time" type="range" min="0" max="1000" value="500" />
+        <span id="val-time" class="val">12:00</span>
+      </div>
+      <div class="row">
+        <label for="ctl-wind">Wind</label>
+        <input id="ctl-wind" type="range" min="0" max="200" value="60" />
+        <span id="val-wind" class="val">6.0×</span>
+      </div>
+    </div>
+    <script type="module">
+      import { startCloudsWorkbench } from '../src/clouds/workbench.ts';
+
+      startCloudsWorkbench();
+    </script>
+  </body>
+</html>
