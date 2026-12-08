@@ -38,6 +38,7 @@ import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
   buildRing,
+  CLASS_ATMOSPHERE_FLAG,
   type Place,
   placeFromAddress,
   sectorOf,
@@ -379,7 +380,14 @@ export function startApp(opts: AppOptions): App {
       );
       obs.event('boot.bad-address', { error });
     }
-    const { spec, corrected } = buildRing(address.ring, address.overrides);
+    const linkFlags = address.flags.length > 0 ? address.flags : [...parseFlags(search)];
+    const resolvedFlags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
+    const classAtmosphere = resolvedFlags.includes(CLASS_ATMOSPHERE_FLAG);
+    const { spec, corrected } = buildRing(
+      address.ring,
+      address.overrides,
+      classAtmosphere ? { classAtmosphere: true } : undefined,
+    );
     let a: WorldAddress = { ...address, overrides: corrected };
     if (a.gen === spec.gen) delete a.gen;
     let p = placeFromAddress(spec, a);
@@ -395,8 +403,7 @@ export function startApp(opts: AppOptions): App {
     }
     app.spec = spec;
     app.address = a;
-    const linkFlags = a.flags.length > 0 ? a.flags : [...parseFlags(search)];
-    app.flags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
+    app.flags = resolvedFlags;
     hist.replaceState(hist.state, '', link(a));
     const s = sectorOf(spec, p.pos);
     hub.setContext({

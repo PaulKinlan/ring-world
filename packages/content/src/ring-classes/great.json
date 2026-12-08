@@ -14,5 +14,12 @@
   "light": [
     { "kind": "squares", "weight": 1, "plateCount": [8, 40], "dayLengthS": [43200, 691200] }
   ],
-  "reference": { "radiusM": 1.53e11, "widthM": 1.6e9, "gravityG": 1 }
+  "reference": { "radiusM": 1.53e11, "widthM": 1.6e9, "gravityG": 1 },
+  "atmosphereProfile": {
+    "starClass": "yellow",
+    "starTint": [1, 0.97, 0.9],
+    "tintRGB": [0.13, 0.37, 1],
+    "density": [0.85, 1.25],
+    "haze": [0.14, 0.48]
+  }
 }

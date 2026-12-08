@@ -38,6 +38,7 @@ export type {
   PlantSpeciesBase,
   ProvinceStyleData,
   Range,
+  RingAtmosphereProfile,
   RingClassData,
   StarClassData,
   TreeSpecies,

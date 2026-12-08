@@ -20,5 +20,13 @@
       "dayLengthS": [14400, 172800]
     }
   ],
-  "reference": { "radiusM": 5.0e6, "widthM": 3.2e5, "gravityG": 1 }
+  "reference": { "radiusM": 5.0e6, "widthM": 3.2e5, "gravityG": 1 },
+  "atmosphereProfile": {
+    "starClass": "yellow",
+    "starTint": [0.98, 0.96, 0.91],
+    "artificialStarTint": [0.86, 0.96, 1],
+    "tintRGB": [0.15, 0.52, 1],
+    "density": [0.72, 1.15],
+    "haze": [0.11, 0.38]
+  }
 }
