@@ -35,4 +35,25 @@ describe('workbench discovery', () => {
     expect(html).toContain('href="/wb/noise/fbm.html"');
     expect(workbenchIndex([], 'sky')).toContain('No workbench in packages/sky/workbench/');
   });
+
+  it('blocks URL-encoded, double-encoded, backslash, and NUL traversal in workbenchTarget and tolerates non-dir workbenches (#727)', () => {
+    expect(workbenchTarget(repo, '/wb/noise/%2e%2e/%2e%2e/package.json')).toBeUndefined();
+    expect(workbenchTarget(repo, '/wb/noise/%252e%252e/src/index.ts')).toBeUndefined();
+    expect(workbenchTarget(repo, '/wb/noise/..%2fsrc/index.ts')).toBeUndefined();
+    expect(workbenchTarget(repo, '/wb/noise/..\\src\\index.ts')).toBeUndefined();
+    expect(workbenchTarget(repo, '/wb/noise/fbm.html%00.js')).toBeUndefined();
+    expect(workbenchTarget(repo, '/wb/noise/%E0%A4%A')).toBeUndefined();
+    expect(workbenchTarget(repo, '/wb/noise//fbm.html')).toBeUndefined();
+
+    // Missing packages/ dir or file named workbench does not throw.
+    const emptyRepo = mkdtempSync(join(tmpdir(), 'arcward-wb-empty-'));
+    try {
+      expect(findWorkbenches(emptyRepo)).toEqual([]);
+      mkdirSync(join(emptyRepo, 'packages/broken'), { recursive: true });
+      writeFileSync(join(emptyRepo, 'packages/broken/workbench'), 'not a dir');
+      expect(findWorkbenches(emptyRepo)).toEqual([]);
+    } finally {
+      rmSync(emptyRepo, { recursive: true, force: true });
+    }
+  });
 });
