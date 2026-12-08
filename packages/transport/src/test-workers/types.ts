@@ -14,7 +14,12 @@ export interface SpinJob {
   n: number;
   spinMs?: number;
   bytes?: number;
+  /** Hold the job (and so the worker's queue) until a `release` broadcast names this gate. */
+  gate?: string;
 }
+
+/** Broadcast to the jobs worker: lets a job waiting on `gate` finish. */
+export type ReleaseGate = { v: 1; type: 'release'; gate: string };
 export interface SpinResult {
   n: number;
   doubled: number;
