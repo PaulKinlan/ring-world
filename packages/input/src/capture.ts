@@ -132,6 +132,8 @@ const IDX = {
   lookRight: ACTIONS.indexOf('lookRight'),
 };
 const clamp1 = (v: number): number => Math.min(1, Math.max(-1, v));
+const finiteOr = (v: number | undefined, fallback: number): number =>
+  v !== undefined && Number.isFinite(v) ? v : fallback;
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
 
 function isEditable(t: EventTarget | null): boolean {
@@ -161,8 +163,8 @@ export function startInput(
   const lookRequiresLock = opts.lookRequiresLock ?? true;
   const dragOpt = opts.dragLook === false ? null : (opts.dragLook ?? {});
   const dragLookEnabled = dragOpt !== null && (dragOpt.enabled ?? true);
-  const dragThresholdPx = Math.max(0, dragOpt?.thresholdPx ?? 4);
-  const dragSensitivity = dragOpt?.sensitivity ?? 1;
+  const dragThresholdPx = Math.max(0, finiteOr(dragOpt?.thresholdPx, 4));
+  const dragSensitivity = finiteOr(dragOpt?.sensitivity, 1);
   const doc = target.ownerDocument;
   const win = doc.defaultView ?? window;
 
@@ -184,9 +186,9 @@ export function startInput(
   let dragging = false;
 
   const pad = opts.gamepad === false ? null : (opts.gamepad ?? {});
-  const deadZone = pad?.deadZone ?? 0.15;
-  const lookSpeed = pad?.lookSpeed ?? 1200;
-  const lookCurve = pad?.lookCurve ?? 2;
+  const deadZone = finiteOr(pad?.deadZone, 0.15);
+  const lookSpeed = finiteOr(pad?.lookSpeed, 1200);
+  const lookCurve = finiteOr(pad?.lookCurve, 2);
   const nav = win.navigator;
   const getGamepads =
     pad?.getGamepads ?? (() => (nav.getGamepads ? nav.getGamepads() : ([] as Gamepad[])));
@@ -203,9 +205,9 @@ export function startInput(
   // Touch: one move thumb (left half) and one look thumb (right half), tracked by pointerId.
   const touch = opts.touch === false ? null : (opts.touch ?? {});
   const touchOn = touch !== null && (touch.enabled ?? true);
-  const stickRadius = touch?.stickRadiusPx ?? 56;
-  const touchDeadZone = touch?.deadZone ?? 0.15;
-  const touchLookScale = touch?.lookScale ?? 1.4;
+  const stickRadius = Math.max(1, finiteOr(touch?.stickRadiusPx, 56));
+  const touchDeadZone = finiteOr(touch?.deadZone, 0.15);
+  const touchLookScale = finiteOr(touch?.lookScale, 1.4);
   let leftId = -1;
   let rightId = -1;
   let rightLastX = 0;
@@ -229,7 +231,7 @@ export function startInput(
   const lookingListeners = new Set<(looking: boolean) => void>();
 
   // Keyboard look: integrated on animation frames only while a look key is held.
-  const keyLookSpeed = opts.keyLookSpeed ?? 900;
+  const keyLookSpeed = finiteOr(opts.keyLookSpeed, 900);
   let keyLookRaf = 0;
   let keyLookLastMs = -1;
 
@@ -447,6 +449,27 @@ export function startInput(
     return handled;
   }
 
+  const isNonKeyboardCode = (code: string): boolean =>
+    code.startsWith('Mouse') || code.startsWith('Pad') || code.startsWith('Virtual');
+
+  function releaseKeyboardKeys(timeMs: number): void {
+    if (held.size === 0) return;
+    releasedByAlt = false;
+    let changed = false;
+    for (const code of held) {
+      if (isNonKeyboardCode(code)) continue;
+      if (release(code, timeMs, false)) changed = true;
+    }
+    if (changed) {
+      if (!anyKeyLook() && keyLookRaf !== 0) {
+        win.cancelAnimationFrame(keyLookRaf);
+        keyLookRaf = 0;
+        keyLookLastMs = -1;
+      }
+      publish(timeMs);
+    }
+  }
+
   function releaseAll(timeMs: number): void {
     held.clear();
     counts.fill(0);
@@ -487,13 +510,20 @@ export function startInput(
       for (let j = 0; j < b.length && j < 32; j++) if (b[j]?.pressed) mask |= 1 << j;
       // Several pads add up, so a second pad or a handheld's built-in one both work.
       const a = p.axes;
-      lx += a[0] ?? 0;
-      ly += a[1] ?? 0;
-      rx += a[2] ?? 0;
-      ry += a[3] ?? 0;
+      const a0 = a[0];
+      const a1 = a[1];
+      const a2 = a[2];
+      const a3 = a[3];
+      if (a0 !== undefined && Number.isFinite(a0)) lx += a0;
+      if (a1 !== undefined && Number.isFinite(a1)) ly += a1;
+      if (a2 !== undefined && Number.isFinite(a2)) rx += a2;
+      if (a3 !== undefined && Number.isFinite(a3)) ry += a3;
     }
-    const dt = lastPollMs < 0 ? 0 : Math.min(0.1, Math.max(0, (timeMs - lastPollMs) / 1000));
-    lastPollMs = any ? timeMs : -1;
+    const validTime = Number.isFinite(timeMs);
+    const dt =
+      lastPollMs < 0 || !validTime ? 0 : Math.min(0.1, Math.max(0, (timeMs - lastPollMs) / 1000));
+    if (validTime) lastPollMs = any ? timeMs : -1;
+    else if (!any) lastPollMs = -1;
     let changed = false;
 
     shapeStick(clamp1(lx), clamp1(ly), deadZone, 1, stickOut);
@@ -517,13 +547,13 @@ export function startInput(
         const bit = 1 << j;
         if (!(diff & bit)) continue;
         const code = PAD_CODES[j] ?? '';
-        if (mask & bit) press(code, timeMs, false);
-        else release(code, timeMs, false);
+        if (mask & bit) press(code, validTime ? timeMs : performance.now(), false);
+        else release(code, validTime ? timeMs : performance.now(), false);
       }
       padMask = mask;
       changed = true;
     }
-    if (changed) publish(timeMs);
+    if (changed) publish(validTime ? timeMs : performance.now());
   }
 
   // Poll on animation frames only while a pad is connected, so a page with no pad does
@@ -548,9 +578,18 @@ export function startInput(
     else pollGamepads(); // the last pad went away: release what it held
   };
 
+  const isMetaEvent = (e: KeyboardEvent): boolean =>
+    e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight';
+
   const onKeyDown = (e: KeyboardEvent): void => {
+    // Let OS/browser Meta (Cmd) shortcuts pass through, and clear held keyboard keys on Meta
+    // transitions because macOS suppresses keyup events for keys released while Cmd is held.
+    if (e.metaKey || isMetaEvent(e)) {
+      releaseKeyboardKeys(e.timeStamp);
+      return;
+    }
     if (isEditable(e.target)) return;
-    const suppressToggle = e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
+    const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
       if (!actions) return;
@@ -582,6 +621,10 @@ export function startInput(
     if (press(e.code, e.timeStamp, true, suppressToggle)) e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
+    if (isMetaEvent(e)) {
+      releaseKeyboardKeys(e.timeStamp);
+      return;
+    }
     // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
     if (release(e.code, e.timeStamp) && !isEditable(e.target)) e.preventDefault();
   };
@@ -590,6 +633,7 @@ export function startInput(
     if (!e.isPrimary || e.button !== 0) return;
     if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
     if (isEditable(e.target)) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     dragPointerId = e.pointerId;
     dragStartX = e.clientX;
     dragStartY = e.clientY;
@@ -599,6 +643,7 @@ export function startInput(
   };
   const onDragMove = (e: PointerEvent): void => {
     if (e.pointerId !== dragPointerId || locked) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (!dragging) {
       const totalX = e.clientX - dragStartX;
       const totalY = e.clientY - dragStartY;
@@ -653,6 +698,7 @@ export function startInput(
   };
   const onTouchDown = (e: PointerEvent): void => {
     if (e.pointerType !== 'touch' || isEditable(e.target)) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     // No compatibility mouse events: a tap must not ask for pointer lock or press Mouse0.
     e.preventDefault();
     const rect = target.getBoundingClientRect();
@@ -678,11 +724,13 @@ export function startInput(
   };
   const onTouchMove = (e: PointerEvent): void => {
     const id = e.pointerId;
+    if (id !== leftId && id !== rightId) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (id === leftId) {
       updateStick(e.clientX, e.clientY);
       publish(e.timeStamp);
       emitStick();
-    } else if (id === rightId) {
+    } else {
       const dx = e.clientX - rightLastX;
       const dy = e.clientY - rightLastY;
       rightLastX = e.clientX;
@@ -714,10 +762,10 @@ export function startInput(
     release(mouseCode(e.button), e.timeStamp);
   };
   const onMove = (e: PointerEvent): void => {
-    if (dragPointerId !== -1 || (lookRequiresLock && !locked)) return;
+    if (e.pointerType === 'touch' || dragPointerId !== -1 || (lookRequiresLock && !locked)) return;
     const dx = e.movementX;
     const dy = e.movementY;
-    if (dx === 0 && dy === 0) return;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
     state.lookAccumX += dx;
     state.lookAccumY += dy;
     publish(e.timeStamp);
@@ -788,9 +836,9 @@ export function startInput(
   }
   if (touchOn) {
     target.addEventListener('pointerdown', onTouchDown);
-    target.addEventListener('pointermove', onTouchMove);
-    target.addEventListener('pointerup', onTouchEnd);
-    target.addEventListener('pointercancel', onTouchEnd);
+    win.addEventListener('pointermove', onTouchMove);
+    win.addEventListener('pointerup', onTouchEnd);
+    win.addEventListener('pointercancel', onTouchEnd);
     target.addEventListener('lostpointercapture', onTouchEnd);
   }
   target.addEventListener('mousedown', onMouseDown);
@@ -849,6 +897,7 @@ export function startInput(
       };
     },
     setBindings(b: Bindings): void {
+      if (stopped) return;
       map = compileBindings(b);
       releaseAll(performance.now());
     },
@@ -857,6 +906,7 @@ export function startInput(
       releaseAll(timeMs);
     },
     stop(): void {
+      if (stopped) return;
       stopped = true;
       win.removeEventListener('keydown', onKeyDown);
       win.removeEventListener('keyup', onKeyUp);
@@ -869,9 +919,9 @@ export function startInput(
       }
       if (touchOn) {
         target.removeEventListener('pointerdown', onTouchDown);
-        target.removeEventListener('pointermove', onTouchMove);
-        target.removeEventListener('pointerup', onTouchEnd);
-        target.removeEventListener('pointercancel', onTouchEnd);
+        win.removeEventListener('pointermove', onTouchMove);
+        win.removeEventListener('pointerup', onTouchEnd);
+        win.removeEventListener('pointercancel', onTouchEnd);
         target.removeEventListener('lostpointercapture', onTouchEnd);
         target.style.touchAction = prevTouchAction;
       }
