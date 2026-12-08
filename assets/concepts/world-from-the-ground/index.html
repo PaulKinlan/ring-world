@@ -58,7 +58,7 @@
     <div class="group"><span id="tlabel">Time of day</span><div class="row"><input id="time" type="range" min="0" max="1" step="0.001" value="0" aria-labelledby="tlabel"><button id="play" aria-pressed="true">Playing</button></div></div>
     <div class="group"><span>Movement</span><div class="row"><button id="walk" aria-pressed="true">Drifting forward</button><button id="turn">Turn around</button><button id="up">Look up</button></div></div>
     <div class="group"><span id="hlabel">Air clarity</span><input id="haze" type="range" min="0.02" max="0.6" step="0.01" value="0.10" aria-labelledby="hlabel"></div>
-    <div class="group"><span id="alabel">Eye height</span><input id="alt" type="range" min="0" max="1" step="0.001" value="0.2" aria-labelledby="alabel"></div>
+    <div class="group"><span id="alabel">Eye height</span><input id="alt" type="range" min="0" max="1" step="0.001" value="0.5" aria-labelledby="alabel"></div>
   </div>
 
   <div class="note" id="note"></div>
@@ -173,7 +173,9 @@ uniform vec3 uCam;        // camera position in local metres (x spinward, y up, 
 uniform float uAirM;      // air shell thickness in metres
 uniform vec2 uTowerO;     // where the tower group starts: the camera's starting point
 uniform float uAmp, uSeaBias, uSnow, uPylons, uGlow, uRough, uWalk;
-uniform vec3 cGround, cVeg, cRock, cWater, cAccent;
+uniform vec3 cGround, cVeg, cRock, cWater, cAccent, cAccent2, cMist;
+uniform float uScale;      // longest terrain wavelength in metres
+uniform float uTerrace, uSpire, uCanopy, uMirror, uLiq, uBloom, uStrata, uMist;
 
 vec3 farScene(vec3 d, float pixAng, float eh){
   float a = d.x*d.x + d.y*d.y;
@@ -295,8 +297,22 @@ vec3 farScene(vec3 d, float pixAng, float eh){
 
 // ---------- near terrain (local, in metres) ----------
 float floorAt(float x){ float dx = x - uCam.x; return dx*dx/(2.0*uRm); }   // the ring floor curves up along the spin direction
+float gCan, gSpi, gId;                                   // set by terrainH for the material code
+vec2 worley(vec2 p){                                      // distance to the nearest cell point, and that cell's id
+  vec2 i = floor(p), f = fract(p); float best = 9.0, id = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++){
+    vec2 g = vec2(float(x), float(y));
+    vec2 o = vec2(hash21(i + g), hash21(i + g + 17.3));
+    float dd = length(g + o - f);
+    if (dd < best){ best = dd; id = hash21(i + g + 41.7); }
+  }
+  return vec2(best, id);
+}
+// The camera drifts along the line z = 0.2 x. Tall features are kept off that line, so the
+// JavaScript copy of the ground height (which leaves them out) is still right under the camera.
+float pathClear(vec2 p){ return smoothstep(120.0, 420.0, abs(p.y - 0.2*p.x)*0.98); }
 float terrainH(vec2 p, float foot){
-  float sum = 0.0, wsum = 0.0, l = 9000.0, w = 1.0;
+  float sum = 0.0, wsum = 0.0, l = uScale, w = 1.0;
   vec2 q = p;
   for (int i = 0; i < 12; i++){
     float fade = clamp(l/(foot*2.0) - 1.0, 0.0, 1.0);
@@ -309,6 +325,28 @@ float terrainH(vec2 p, float foot){
   float f = sum/max(wsum, 1e-3);
   float broad = vnoise(p/42000.0 + 3.7);
   float h = uAmp*((f*2.0 - 1.0)*(0.35 + 0.9*broad) + uSeaBias + (broad - 0.5)*0.9);
+  gCan = 0.0; gSpi = 0.0; gId = 0.0;
+  float pc = pathClear(p);
+  if (uTerrace > 0.0){                                    // stepped mesas
+    float st = uAmp*0.24, k = h/st, fk = floor(k);
+    h = mix(h, st*(fk + smoothstep(0.72, 0.98, k - fk)), uTerrace*pc);
+  }
+  if (uSpire > 0.0){                                      // stone needles
+    vec2 wv = worley(p/760.0 + 3.0);
+    float pil = (1.0 - smoothstep(0.16, 0.27, wv.x))*step(0.4, wv.y)*pc;
+    gSpi = pil; gId = wv.y;
+    h += uSpire*(0.35 + 0.65*wv.y)*pil*(0.85 + 0.15*vnoise(p/40.0));
+  }
+  if (uCanopy > 0.0){                                     // giant dome-crowned growth
+    float m = smoothstep(0.38, 0.55, vnoise(p/2600.0 + 5.0))*smoothstep(1.0, 10.0, h)*pc;
+    if (m > 0.0){
+      vec2 wv = worley(p/110.0);
+      float dome = sqrt(max(1.0 - wv.x*wv.x*1.9, 0.0));
+      float lod = clamp(110.0/(foot*4.0) - 0.25, 0.0, 1.0);
+      gCan = m; gId = wv.y;
+      h += uCanopy*m*(0.55 + 0.45*wv.y)*mix(0.7, dome, lod);
+    }
+  }
   return h + floorAt(p.x);
 }
 float surfaceY(vec2 p, float foot){ return max(terrainH(p, foot), floorAt(p.x)); }
@@ -362,12 +400,22 @@ void main(){
   // march the near terrain
   vec3 ro = uCam;
   float tMax = 160000.0, t = 0.3; bool hit = false;
-  for (int i = 0; i < 180; i++){
+  float tPrev = t, stepK = (uSpire + uTerrace + uCanopy) > 0.0 ? 0.3 : 0.5;
+  for (int i = 0; i < 240; i++){
     vec3 p = ro + d*t;
     float h = p.y - surfaceY(p.xz, t*pixAng);
     if (h < 0.0015*t){ hit = true; break; }
-    t += max(h*0.5, t*0.012);
+    tPrev = t;
+    t += max(h*stepK, t*0.008);
     if (t > tMax) break;
+  }
+  if (hit){                                               // close in on the surface between the last two steps
+    float a = tPrev, bb = t;
+    for (int i = 0; i < 7; i++){
+      float m = 0.5*(a + bb); vec3 p = ro + d*m;
+      if (p.y - surfaceY(p.xz, m*pixAng) < 0.0) bb = m; else a = m;
+    }
+    t = bb;
   }
   vec3 pn; float tp = uPylons > 0.5 ? pylonHit(ro, d, pn) : 1e9;
 
@@ -379,6 +427,7 @@ void main(){
     float foot = t*pixAng;
     float e = max(foot*1.5, 0.4);
     float hC = terrainH(p.xz, foot);
+    float cCan = gCan, cSpi = gSpi, cId = gId;
     float floorY = floorAt(p.x);
     bool water = hC < floorY;
     vec3 n;
@@ -413,6 +462,18 @@ void main(){
       col = alb*(sunCol*direct*cloudSh*0.6 + vec3(0.25,0.35,0.5)*skyLight*0.4) + skyRef*(0.08 + 0.9*fres);
       vec3 hv = normalize(Ldir - d);
       col += sunCol*direct*cloudSh*pow(max(hv.y, 0.0), 900.0)*2.5;
+      if (uMirror > 0.5){                                 // still, shallow water: the sky and the arch, upside down
+        vec3 rd = normalize(vec3(d.x, max(-d.y, 0.003), d.z));
+        vec3 ref = farScene(rd, pixAng, uCam.y/uRm + 2.0/uRm);
+        col = mix(col, ref*mix(vec3(1.0), cWater*2.2, 0.30), 0.82*(1.0 - 0.6*depth));
+      }
+      if (uLiq > 0.0){                                    // liquid that gives off its own light
+        float fl = fractal(p.xz + vec2(uTime*2500.0, 0.0), 180.0, max(foot, 1.0), 19.0);
+        float em = uLiq >= 1.0 ? 1.0 : (1.0 - skyLight);
+        if (uLiq >= 1.0) col = vec3(0.012, 0.008, 0.008);  // dark crust
+        float hot = smoothstep(0.42, 0.70, fl);
+        col += mix(cAccent, cAccent2, hot*hot)*uLiq*em*((uLiq >= 1.0 ? 0.06 : 0.22) + 1.1*hot);
+      }
     } else {
       float slope = 1.0 - n.y;
       float ptch = fractal(p.xz, 1800.0, max(foot, 3.0), 71.0);
@@ -425,10 +486,27 @@ void main(){
       alb = mix(alb, cAccent, acc*0.55);
       float mid = fractal(p.xz + 300.0, 240.0, max(foot, 0.5), 23.0);
       alb = mix(alb, mix(cVeg, cGround, 0.5)*0.85, smoothstep(0.45, 0.62, mid)*0.6*(1.0 - smoothstep(0.22, 0.45, slope)));
+      if (uStrata > 0.0){                                 // banded rock
+        float bnd = (hC - floorY)/(uAmp*0.11) + 0.8*fractal(p.xz, 2400.0, max(foot, 3.0), 33.0);
+        float s1 = 0.5 + 0.5*sin(bnd*6.2832), s2 = 0.5 + 0.5*sin(bnd*2.7 + 1.3);
+        vec3 band = mix(mix(cRock, cAccent, smoothstep(0.35, 0.65, s1)), cAccent2, smoothstep(0.78, 0.95, s2));
+        band = mix(band, (cRock + cAccent)*0.5, smoothstep(6.0, 40.0, foot));          // far away the bands blur together
+        alb = mix(alb, band, uStrata*clamp(0.08 + slope*3.5, 0.0, 1.0));
+      }
+      if (uBloom > 0.0){                                  // drifts of flower colour
+        float bl = smoothstep(0.50, 0.60, fractal(p.xz + 77.0, 700.0, max(foot, 2.0), 61.0));
+        float hue = vnoise(p.xz/1500.0 + 9.0);
+        vec3 fc = mix(mix(cAccent, cAccent2, smoothstep(0.38, 0.50, hue)), vec3(1.0, 0.86, 0.90), smoothstep(0.62, 0.74, hue));
+        alb = mix(alb, fc, uBloom*bl*(1.0 - smoothstep(0.15, 0.4, slope))*smoothstep(0.01, 0.05, rel));
+      }
+      alb = mix(alb, mix(cRock, cVeg, smoothstep(0.80, 0.97, n.y)), cSpi);
+      alb = mix(alb, mix(mix(cVeg*0.55, cVeg, smoothstep(0.1, 0.5, cId)), cAccent2, smoothstep(0.55, 0.9, cId))*(0.55 + 0.6*fract(cId*7.3)), cCan);
       alb *= 0.62 + 0.76*fine;
       vec3 amb = vec3(0.30,0.42,0.62)*skyLight*(0.35 + 0.35*n.y) + vec3(0.010,0.014,0.026);
       col = alb*(sunCol*direct*ndl*sh*cloudSh*1.25 + amb);
-      col += cAccent*acc*uGlow*(1.0 - skyLight)*0.9;                                   // things that glow at night
+      col += cAccent*acc*uGlow*(1.0 - skyLight)*0.9;
+      col += mix(cAccent2, cAccent, fine)*uGlow*(1.0 - skyLight)*0.30*smoothstep(0.50, 0.58, ptch)*(0.3 + fine);   // glowing ground cover
+      col += mix(cAccent, cAccent2, smoothstep(0.3, 0.7, cId))*cCan*uGlow*(1.0 - skyLight)*(0.25 + 1.5*smoothstep(0.35, 0.95, n.y))*(0.4 + 0.6*fract(cId*7.3));                                   // things that glow at night
     }
   } else if (tp < 1e8){
     tHit = tp;
@@ -445,6 +523,7 @@ void main(){
   if (tHit < 1e8){
     float tau = uHaze*tHit/uAirM;
     vec3 fog = mix(vec3(0.72,0.82,0.95), vec3(1.0,0.60,0.34), warm*0.6)*uStarCol*skyLight*2.2 + vec3(0.004,0.006,0.014);
+    fog = mix(fog, cMist*uStarCol*skyLight*1.9 + cMist*0.012, uMist);
     col = col*exp(-tau) + fog*(1.0 - exp(-tau*3.0));
   } else {
     col = farScene(d, pixAng, uCam.y/uRm + 2.0/uRm);
@@ -452,6 +531,7 @@ void main(){
 
   float expo = mix(2.6, 1.0, clamp(skyLight, 0.0, 1.0));
   col = 1.0 - exp(-col*expo);
+  col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.28), 0.0);   // a little extra colour after tone mapping
   col = pow(col, vec3(1.0/2.2));
   outColor = vec4(col, 1.0);
 }
@@ -471,21 +551,31 @@ void main(){
   ];
   var SCHEMES = ['Shadow plates', 'Orbiting star', 'Artificial light'];
   function hex(h){ var n = parseInt(h.slice(1), 16); return [((n>>16)&255)/255, ((n>>8)&255)/255, (n&255)/255].map(function(v){ return Math.pow(v, 2.2); }); }
+  // c: ground, growth, rock, liquid, accent, second accent, mist
   var PROVS = [
-    { id:'drowned', name:'Drowned gardens', c:['#56603a','#2f6b3f','#8a8272','#2f6f73','#d98ab0'], amp:260, sea:0.02, snow:0, pyl:0, glow:0, rough:0.15,
-      note:'A designed landscape gone to marsh: low terraces, long shallow water, overgrowth. Pink is whatever has taken over the old planting.' },
-    { id:'spill', name:'Spill mountains', c:['#7d7468','#4f6a4a','#3c3936','#8fb4c4','#f2f4f7'], amp:2400, sea:0.45, snow:1, pyl:0, glow:0, rough:0.85,
-      note:'Rim-side ranges of dumped sediment. Cold, raw and steep. With an orbiting star, scrub to dusk for long shadows; under shadow plates the light is always from straight above.' },
-    { id:'glass', name:'Glass plains', c:['#c9cfd6','#8f9a7a','#3b4048','#6fa3b5','#e8b04a'], amp:90, sea:0.06, snow:0, pyl:1, glow:0, rough:0.0,
-      note:'Stripped to the foundation, then dusted with soil. Flat, pale and reflective, with builder towers one to three kilometres tall for scale.' },
-    { id:'ember', name:'Ember steppe', c:['#b98b4f','#8a7a3a','#5c3f2e','#3c5560','#e8562a'], amp:520, sea:0.50, snow:0, pyl:0, glow:0, rough:0.35,
-      note:'Dry grassland under a failing plate: long dusks and burnt colour. Best seen on the great ring at dusk.' },
-    { id:'night', name:'Long night', c:['#2a3140','#3f5a58','#1e222b','#16324a','#7df0d0'], amp:700, sea:0.12, snow:0, pyl:1, glow:1, rough:0.55,
-      note:'Under a stalled plate it is always night. Frost, fungus and things that glow, lit by the arch. Scrub time to night to see it as intended.' },
-    { id:'coast', name:'Machine coast', c:['#9a9488','#5a7a5a','#2e3238','#2a6a8a','#ffcc33'], amp:420, sea:0.05, snow:0, pyl:1, glow:1, rough:0.4,
-      note:'Builder works at the surface along a sea: pylons and sea walls. The towers carry lights at night.' }
+    { id:'redwold', name:'Redwold', c:['#3a2a3a','#c2183f','#4a3550','#0f6f78','#ff9a1f','#ff4fa3','#ffb3c7'], amp:520, sea:0.10, rough:0.25, canopy:85, bloom:0.35, mist:0.35, alt:0.55,
+      note:'A forest of dome-crowned giants in crimson, rose and orange over dark soil, cut by teal water. Whatever was planted here has had a very long time to change.' },
+    { id:'mirror', name:'Stillwater pans', c:['#f4e3e6','#e0528c','#c9a3b8','#7fd6d0','#ff5fa8','#ff8a5c','#ffd9e6'], amp:45, sea:-0.40, rough:0.0, mirror:1, bloom:0.5, mist:0.12, alt:0.3, ring:'tuned', t:0.06,
+      note:'Salt flats under a hand of still water. The ground is white and pink, the water is a mirror, and the arch stands in it upside down.' },
+    { id:'strata', name:'Banded reach', c:['#d9763a','#3fae7a','#a8322a','#19c2c2','#f6e3b4','#7a3fb0','#ffc89a'], amp:1500, sea:0.30, rough:0.35, terrace:1, strata:1, mist:0.25, alt:0.72, ring:'orbital', t:0.16,
+      note:'Stepped mesas of layered rock in rust, cream and violet, with green in the creases and bright water at the bottom. This is the dry province, and it is not plain.' },
+    { id:'needles', name:'Needle sea', c:['#e9dcb8','#34c26a','#9a8fd0','#12c7c0','#ffe66b','#2fe0a0','#c8fff0'], amp:140, sea:-0.30, rough:0.1, spire:1100, strata:0.35, mist:0.3, alt:0.5, ring:'tuned', t:0.08,
+      note:'Hundreds of stone needles up to a kilometre tall standing in a warm, shallow, turquoise sea, each with a green cap.' },
+    { id:'bloom', name:'Bloom downs', c:['#6fae3a','#2f9e44','#7a6a5a','#2a7fd0','#ffd21f','#8f4fe0','#fff0b3'], amp:520, sea:0.22, rough:0.05, bloom:1, mist:0.2, alt:0.5, ring:'orbital', t:0.12,
+      note:'Rolling green downs covered in drifts of flower colour, yellow shading to violet by district.' },
+    { id:'breach', name:'Ember breach', c:['#1c1a1f','#5a1f1a','#0e0d10','#3a0f08','#ff6a1a','#ffd04a','#ff7a3a'], amp:900, sea:-0.05, rough:0.85, liq:1, mist:0.55, alt:0.55,
+      note:'Where the ring foundation has cracked and something hot comes through. Black rock, and rivers and lakes that glow.' },
+    { id:'ice', name:'Blue shelf', c:['#bfe6ff','#7fd0ff','#3f7fc0','#19e0ff','#e8fbff','#9a7bff','#d9f2ff'], amp:1700, sea:0.30, rough:0.7, snow:1, strata:0.5, mist:0.3, alt:0.6, ring:'orbital', t:0.15,
+      note:'A cold rim province: blue ice banded like rock, snow on top, and melt lakes of a blue that does not look natural.' },
+    { id:'glow', name:'Glow fen', c:['#1d2440','#2a4a66','#141a30','#0c2a4a','#3dffd0','#b56bff','#3a5a9a'], amp:260, sea:-0.14, rough:0.2, canopy:60, liq:0.9, glow:1, mist:0.4, alt:0.5, t:0.5, pitch:0.12,
+      note:'Under a stalled shadow plate it is always night. The fen makes its own light: green-white water, violet and teal growth, the arch overhead.' },
+    { id:'dunes', name:'Amber erg', c:['#f2a53a','#d06a2a','#b5532a','#1fb5a8','#ffe0a0','#ff7a3a','#ffd9a0'], amp:260, sea:0.55, rough:1.0, scale:2600, mist:0.35, alt:0.45, ring:'orbital', t:0.19,
+      note:'The one true desert: sharp-crested dunes in deep amber with long blue shadows when the star is low.' },
+    { id:'coast', name:'Machine coast', c:['#e6dfd0','#12a37f','#2e3238','#0f7fd6','#ffb000','#ff4a2a','#cfe6ff'], amp:420, sea:-0.02, rough:0.4, pyl:1, glow:1, bloom:0.45, alt:0.55, ring:'tuned', t:0.1,
+      note:'Builder works at the surface along a bright sea: towers one to three kilometres tall that carry lights at night.' }
   ];
-  var state = { p:PRESETS[0], prov:PROVS[0], scheme:0, yaw:0, pitch:0.10, fov:75, time:0.0, playing:true, haze:0.10, alt:0.2, walk:true, dist:0, start:0 };
+  PROVS.forEach(function(p){ ['snow','pyl','glow','rough','terrace','spire','canopy','mirror','liq','bloom','strata','mist'].forEach(function(k){ if (p[k] === undefined) p[k] = 0; }); if (!p.scale) p.scale = 9000; });
+  var state = { p:PRESETS[0], prov:PROVS[0], scheme:0, yaw:0, pitch:0.10, fov:75, time:0.0, playing:true, haze:0.10, alt:0.5, walk:true, dist:0, start:0 };
   var AIR = 30000;
 
   function compile(type, src){ var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -500,7 +590,7 @@ void main(){
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   var U = {}; ['uRes','uYaw','uPitch','uTanH','uTime','uW','uAir','uEh','uRm','uWall','uScheme','uStarAng','uHaze','uTilt','uStarCol','uOcean',
-    'uCam','uTowerO','uAirM','uAmp','uSeaBias','uSnow','uPylons','uGlow','uRough','uWalk','cGround','cVeg','cRock','cWater','cAccent']
+    'uCam','uTowerO','uAirM','uAmp','uSeaBias','uSnow','uPylons','uGlow','uRough','uWalk','cGround','cVeg','cRock','cWater','cAccent','cAccent2','cMist','uTerrace','uSpire','uCanopy','uMirror','uLiq','uBloom','uStrata','uMist','uScale']
     .forEach(function(n){ U[n] = gl.getUniformLocation(prog, n); });
 
   // CPU copy of the terrain height, to keep the camera on the ground
@@ -514,7 +604,7 @@ void main(){
   function vnoise(x, y){ x = fr(x); y = fr(y); var ix = Math.floor(x), iy = Math.floor(y), fx = fr(x-ix), fy = fr(y-iy); fx = fx*fx*(3-2*fx); fy = fy*fy*(3-2*fy);
     var a = hash21(ix,iy), b = hash21(ix+1,iy), c = hash21(ix,iy+1), d = hash21(ix+1,iy+1); return (a+(b-a)*fx)*(1-fy) + (c+(d-c)*fx)*fy; }
   function terrainH(px, pz){
-    var pr = state.prov, sum = 0, wsum = 0, l = 9000, w = 1, qx = fr(px), qz = fr(pz);
+    var pr = state.prov, sum = 0, wsum = 0, l = pr.scale, w = 1, qx = fr(px), qz = fr(pz);
     for (var i = 0; i < 12; i++){ var o = fr(11 + i*7.1); var n = vnoise(fr(fr(qx/l) + o), fr(fr(qz/l) + o)); n = n + (1 - Math.abs(2*n-1) - n)*pr.rough;
       sum += w*n; wsum += w; var nx = fr(fr(0.8*qx) + fr(0.6*qz)), nz = fr(fr(-0.6*qx) + fr(0.8*qz)); qx = nx; qz = nz; l *= 0.5; w *= 0.5; }
     var f = sum/wsum, broad = vnoise(fr(fr(px/42000) + fr(3.7)), fr(fr(pz/42000) + fr(3.7)));
@@ -522,6 +612,7 @@ void main(){
   }
   function findStart(){
     var pr = state.prov, first = -1;
+    if (pr.mirror){ for (var m = 0; m < 600; m++){ if (terrainH(m*120, m*24) < -3 && terrainH(m*120 + 600, m*24 + 120) < -1) return m*120; } return 0; }   // start out in the shallows
     for (var k = 0; k < 600; k++){ var dd = k*120, rel = terrainH(dd, dd*0.2);
       if (rel > 3 && first < 0) first = dd;
       if (rel > 2 && rel < Math.max(15, 0.3*pr.amp) && terrainH(dd + 150, dd*0.2 + 30) > 0.5 && (pr.sea > 0.3 || terrainH(dd + 900, dd*0.2 + 180) < -1)) return dd; }
@@ -541,8 +632,14 @@ void main(){
     });
     if (had >= 0 && el.children[had]) el.children[had].focus();
   }
+  // each province opens at the eye height, and where it has one the time of day, that suits it
+  function applyProv(){ var pr = state.prov; state.alt = pr.alt; document.getElementById('alt').value = pr.alt;
+    if (pr.pitch !== undefined) state.pitch = pr.pitch;
+    var rg = PRESETS.filter(function(p){ return p.id === (pr.ring || 'great'); })[0]; state.p = rg; state.scheme = rg.schemes[0];
+    if (pr.t === undefined){ state.time = 0; document.getElementById('time').value = 0; }
+    if (pr.t !== undefined){ state.time = pr.t; document.getElementById('time').value = pr.t; setPlay(false); } }
   function renderUI(){
-    mkButtons(document.getElementById('provs'), PROVS.map(function(p){ return { label:p.name, pressed:p === state.prov }; }), function(i){ state.prov = PROVS[i]; state.start = state.dist = findStart(); renderUI(); });
+    mkButtons(document.getElementById('provs'), PROVS.map(function(p){ return { label:p.name, pressed:p === state.prov }; }), function(i){ state.prov = PROVS[i]; state.start = state.dist = findStart(); applyProv(); renderUI(); });
     mkButtons(document.getElementById('presets'), PRESETS.map(function(p){ return { label:p.name, pressed:p === state.p }; }), function(i){ state.p = PRESETS[i]; state.scheme = state.p.schemes[0]; state.start = state.dist = findStart(); renderUI(); });
     mkButtons(document.getElementById('schemes'), SCHEMES.map(function(s, i){ return { label:s, pressed:i === state.scheme, disabled:state.p.schemes.indexOf(i) < 0 }; }), function(i){ state.scheme = i; renderUI(); });
     document.getElementById('note').innerHTML = '<p><b>' + state.prov.name + '.</b> ' + state.prov.note + '</p>';
@@ -577,7 +674,8 @@ void main(){
   document.getElementById('alt').addEventListener('input', function(e){ state.alt = parseFloat(e.target.value); });
 
   var q = new URLSearchParams(location.search), hid = (location.hash || '').replace('#','');
-  var pv = PROVS.filter(function(p){ return p.id === (q.get('prov') || hid); })[0]; if (pv) state.prov = pv;
+  applyProv();
+  var pv = PROVS.filter(function(p){ return p.id === (q.get('prov') || hid); })[0]; if (pv) { state.prov = pv; applyProv(); }
   var rg = PRESETS.filter(function(p){ return p.id === q.get('ring'); })[0]; if (rg) { state.p = rg; state.scheme = rg.schemes[0]; }
   if (q.get('scheme') !== null) state.scheme = parseInt(q.get('scheme'), 10);
   if (q.get('t') !== null) { state.time = parseFloat(q.get('t')); setPlay(false); timeEl.value = state.time; }
@@ -613,6 +711,9 @@ void main(){
     gl.uniform1f(U.uPylons, pr.pyl); gl.uniform1f(U.uGlow, pr.glow); gl.uniform1f(U.uRough, pr.rough); gl.uniform1f(U.uWalk, state.dist);
     gl.uniform3fv(U.cGround, hex(pr.c[0])); gl.uniform3fv(U.cVeg, hex(pr.c[1])); gl.uniform3fv(U.cRock, hex(pr.c[2]));
     gl.uniform3fv(U.cWater, hex(pr.c[3])); gl.uniform3fv(U.cAccent, hex(pr.c[4]));
+    gl.uniform3fv(U.cAccent2, hex(pr.c[5])); gl.uniform3fv(U.cMist, hex(pr.c[6]));
+    gl.uniform1f(U.uTerrace, pr.terrace); gl.uniform1f(U.uSpire, pr.spire); gl.uniform1f(U.uCanopy, pr.canopy); gl.uniform1f(U.uMirror, pr.mirror);
+    gl.uniform1f(U.uLiq, pr.liq); gl.uniform1f(U.uBloom, pr.bloom); gl.uniform1f(U.uStrata, pr.strata); gl.uniform1f(U.uMist, pr.mist); gl.uniform1f(U.uScale, pr.scale);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     var eh = eyeHeight();
     document.getElementById('hud').innerHTML = '<b>' + pr.name + '</b> · ' + p.name + ' · ' + SCHEMES[state.scheme] + '<br>' + phaseName() +

@@ -9,7 +9,7 @@ water and builder towers around you, with the ring sky from sketch 01 above.
 
 ## What it is for
 
-A first look at mood and scale at eye level: how the six proposed province palettes
+A first look at mood and scale at eye level: how the ten province themes (design 15)
 read as land, how light behaves on terrain under each day and night scheme, and how
 the arch sits over a landscape.
 
@@ -26,6 +26,17 @@ and colour through the day, shadows from a low star, tower sizes and distances.
 
 Placeholder: terrain shape (noise, not world generation), materials, water, cloud
 shadows, and the towers (plain blocks, 1 to 3.5 km tall). No plants, animals or buildings.
+
+## Second pass (2026-12-08)
+
+Paul found the first pass bland and plain. The sketch now has ten provinces, each with
+its own landform as well as its own colours: dome forest, mirror water, stepped banded
+mesas, stone needles, flower downs, glowing lava, banded ice, a night fen that lights
+itself, sharp dunes, and a builder coast. Each province opens on the ring, time of day
+and eye height that suit it; all of those can still be changed.
+
+Rough edges: step lines on the needles, blurry near ground when the eye is high,
+Stillwater pans shows little land, and the growth domes are plain blobs.
 
 ## What it showed
 

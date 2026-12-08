@@ -18,6 +18,8 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [10-digging-and-building.md](10-digging-and-building.md) | Editable terrain and player-built structures |
 | [11-name-shortlist.md](11-name-shortlist.md) | Candidate names for the game, with first availability checks |
 | [13-fast-travel.md](13-fast-travel.md) | Getting across a ring quickly: the numbers and the options |
+| [15-province-themes.md](15-province-themes.md) | Rules for province themes and the first vivid set |
+| [16-caves-and-underground.md](16-caves-and-underground.md) | Natural caves, the undercroft and starwells |
 
 ## The design in one page
 
