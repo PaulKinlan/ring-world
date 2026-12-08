@@ -575,7 +575,8 @@ do fewer than four tasks wait to be picked up.
 - **P1. Where tasks are tracked. Decided by Paul (decision `2026-12-08-task-tracking.md`):** the task files in `docs/tasks/` are the
   specification (reviewed here, in a PR), and when you approve, each becomes a GitHub
   issue that links its file; agents claim by assigning the issue.
-- **P2. Two workers for sim and render** (T1 in 14). Taken as two for M1, measured.
+- **P2. Two workers for sim and render** (T1 in 14). Decided by Paul: two, measured
+  (decision `2026-12-08-sim-and-render-workers.md`).
 - **P3. Tooling** above (pnpm, Turborepo, Biome, Vitest, Vite, Playwright, Wrangler).
   Proposed in 09; recorded in decision `2026-12-08-build-tooling.md` as proposed.
 - **P4. Artificial light in M1.** Proposed as a stub (always lit); full version with the
