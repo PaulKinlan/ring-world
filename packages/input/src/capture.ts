@@ -43,7 +43,7 @@ export interface TouchOptions {
   lookScale?: number;
 }
 
-/** Where the floating move stick is, for drawing it: CSS px relative to the target. */
+/** Where the floating move stick is, for drawing it: viewport CSS px (clientX/clientY). */
 export interface TouchStickState {
   active: boolean;
   /** Where the thumb first landed (the stick's centre; it follows a thumb that runs past the edge). */
@@ -592,8 +592,8 @@ export function startInput(
       if (left && leftId === -1) {
         leftId = e.pointerId;
         stick.active = true;
-        stick.originX = e.clientX - rect.left;
-        stick.originY = e.clientY - rect.top;
+        stick.originX = e.clientX;
+        stick.originY = e.clientY;
         stick.x = stick.originX;
         stick.y = stick.originY;
         touchMoveX = 0;
@@ -620,8 +620,7 @@ export function startInput(
   const onPointerMove = (e: PointerEvent): void => {
     const id = e.pointerId;
     if (id === leftId) {
-      const rect = target.getBoundingClientRect();
-      updateStick(e.clientX - rect.left, e.clientY - rect.top);
+      updateStick(e.clientX, e.clientY);
       publish(e.timeStamp);
       emitStick();
       return;

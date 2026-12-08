@@ -22,6 +22,7 @@ describe('mountUi', () => {
         'survey-readout',
         'telemetry-notice',
         'time',
+        'touch-controls',
       ].sort(),
     );
   });
