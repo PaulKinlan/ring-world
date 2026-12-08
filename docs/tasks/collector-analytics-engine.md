@@ -101,10 +101,10 @@ or in local `ENV=dev`, endpoints must fall back cleanly to D1 without breaking e
   to `tools/logs`.
 - No secrets or account tokens are committed to `wrangler.jsonc` or git.
 - `pnpm check` passes across affected packages.
-- Manual post-deploy step noted for Paul: create a read-only Cloudflare API token
-  (`Account: Account Analytics: Read`) and set `AE_API_TOKEN` / `CF_ACCOUNT_ID` via
-  `wrangler secret put`, then confirm `https://arcward.app/admin/api/frames` returns live
-  production histograms.
+- No step for Paul. He has said Cloudflare is set up without token secrets (2026-12-08
+  02:00 UTC), so nobody asks him to create or set `AE_API_TOKEN`. The Analytics Engine
+  route ships dormant and `/admin/api/frames` keeps its existing fallback. Whether to add
+  a read-only token later is an open question in `docs/questions/`, answered by Paul.
 
 ## Out of scope
 
