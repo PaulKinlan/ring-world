@@ -75,5 +75,45 @@ describe('artificial segment inspection (#264)', () => {
     // Looking downward or far off-axis misses the spine.
     expect(inspectArtificialAxisRay(spec, art, 0, origin, [0, 0, -1])).toBeNull();
     expect(inspectArtificialAxisRay(spec, art, 0, origin, [0, 0.5, Math.sqrt(0.75)])).toBeNull();
+
+    // Unnormalized direction yields identical distanceM, offAxisM, and segmentIndex.
+    const scaled = inspectArtificialAxisRay(spec, art, 0, origin, [0, 0, 5]);
+    expect(scaled).not.toBeNull();
+    expect(scaled?.distanceM).toBeCloseTo(hit?.distanceM ?? 0, 6);
+    expect(scaled?.segmentIndex).toBe(hit?.segmentIndex);
+
+    // Non-finite inputs are rejected cleanly instead of bypassing > checks or leaking NaN.
+    expect(inspectArtificialAxisRay(spec, art, 0, origin, [0, Number.NaN, 1])).toBeNull();
+    expect(
+      inspectArtificialAxisRay(spec, art, 0, { ...origin, uM: Number.NaN }, [0, 0, 1]),
+    ).toBeNull();
+    expect(inspectArtificialAxisRay(spec, art, 0, origin, [0, 0, 1], Number.NaN)).toBeNull();
+    expect(
+      inspectArtificialAxisRay(spec, art, 0, origin, [0, 0, 1], spec.radiusM * 2, Number.NaN),
+    ).toBeNull();
+
+    // Tiny negative sNorm wraps cleanly into [0, 1) and non-finite condition/timeS stay finite.
+    const seamHit = inspectArtificialAxisRay(
+      spec,
+      { ...art, condition: Number.NaN },
+      Number.NaN,
+      { sNorm: -1e-17, uM: 0, hM: 2 },
+      [0, 0, 1],
+    );
+    expect(seamHit).not.toBeNull();
+    expect(seamHit?.sNorm).toBeGreaterThanOrEqual(0);
+    expect(seamHit?.sNorm).toBeLessThan(1);
+    expect(Number.isFinite(seamHit?.health)).toBe(true);
+    expect(Number.isFinite(seamHit?.conditionPct)).toBe(true);
+
+    const nanDiag = artificialSegmentDiagnostic(
+      spec,
+      { ...art, condition: Number.NaN },
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(nanDiag.segmentIndex).toBe(0);
+    expect(Number.isFinite(nanDiag.health)).toBe(true);
+    expect(Number.isFinite(nanDiag.conditionPct)).toBe(true);
   });
 });

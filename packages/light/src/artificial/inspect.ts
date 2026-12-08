@@ -51,6 +51,12 @@ const ALL_SEGMENTS_MASK = (1 << ARTIFICIAL_SEGMENTS) - 1;
 const _inspectMasks: ArtificialSegmentMasks = { deadMask: 0, dimMask: 0 };
 const _inspectFlicker: ArtificialFlicker = { globalFlicker: 1, dimGain: 1 };
 
+function unitFract(x: number): number {
+  if (!Number.isFinite(x)) return 0;
+  const f = fract(x);
+  return f >= 1 || f < 0 ? 0 : f;
+}
+
 /** Clears bits in `masks` for any segments marked repaired (`bit i = 1`). Mutates `masks` cleanly. */
 export function applyRepairedSegmentsMask(
   masks: ArtificialSegmentMasks,
@@ -70,13 +76,14 @@ export function artificialSegmentDiagnostic(
   sNorm: number,
   repairedMask = 0,
 ): ArtificialSegmentDiagnostic {
-  const cond = clamp(art.condition, 0, 1);
-  const segIndex = Math.floor(fract(sNorm) * ARTIFICIAL_SEGMENTS) % ARTIFICIAL_SEGMENTS;
+  const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const segIndex = Math.floor(unitFract(sNorm) * ARTIFICIAL_SEGMENTS) % ARTIFICIAL_SEGMENTS;
   const segBit = 1 << segIndex;
   const repaired = ((repairedMask >>> 0) & segBit) !== 0;
 
   artificialSegmentMasksInto(spec.seed, cond, _inspectMasks);
-  artificialFlickerInto(spec.seed, timeS, cond, _inspectFlicker);
+  artificialFlickerInto(spec.seed, safeTimeS, cond, _inspectFlicker);
   if (repairedMask !== 0) {
     applyRepairedSegmentsMask(_inspectMasks, repairedMask);
   }
@@ -124,12 +131,29 @@ export function inspectArtificialAxisRay(
   repairedMask = 0,
 ): ArtificialAxisHit | null {
   const R = spec.radiusM;
-  if (!(R > 0)) return null;
+  if (!Number.isFinite(R) || !(R > 0)) return null;
+  if (
+    !Number.isFinite(origin.sNorm) ||
+    !Number.isFinite(origin.uM) ||
+    !Number.isFinite(origin.hM) ||
+    !Number.isFinite(dir[0]) ||
+    !Number.isFinite(dir[1]) ||
+    !Number.isFinite(dir[2]) ||
+    !Number.isFinite(maxDistM) ||
+    maxDistM < 0 ||
+    !Number.isFinite(hitToleranceOverR) ||
+    hitToleranceOverR < 0
+  ) {
+    return null;
+  }
+  const dirLen = dsqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (!(dirLen > 1e-12)) return null;
+  const invLen = 1 / dirLen;
+  const dx = dir[0] * invLen;
+  const dy = dir[1] * invLen;
+  const dz = dir[2] * invLen;
   const rc = (R - origin.hM) / R;
   const uOverR = origin.uM / R;
-  const dx = dir[0];
-  const dy = dir[1];
-  const dz = dir[2];
   const a = dx * dx + dz * dz;
   const b = rc * dz;
   if (b <= 0 || a <= 1e-12) return null;
@@ -142,15 +166,15 @@ export function inspectArtificialAxisRay(
   const tNear = (b - dsqrt(dSpine)) / a;
   if (!(tNear > 0)) return null;
   const distanceM = tNear * R;
-  if (distanceM > maxDistM) return null;
+  if (!(distanceM <= maxDistM)) return null;
 
   const distTube = Math.abs(uOverR + tNear * dy);
-  if (distTube > hitToleranceOverR) return null;
+  if (!(distTube <= hitToleranceOverR)) return null;
 
   const rpx = tNear * dx;
   const rpz = tNear * dz - rc;
   const theta = datan2(rpx, -rpz);
-  const sNorm = fract(origin.sNorm + theta / TWO_PI);
+  const sNorm = unitFract(origin.sNorm + theta / TWO_PI);
   const diag = artificialSegmentDiagnostic(spec, art, timeS, sNorm, repairedMask);
 
   return {

@@ -1,5 +1,6 @@
 import { ringClasses, starClass } from '@arcward/content';
 import { describe, expect, it } from 'vitest';
+import { quantiseCircumference, spinFor } from './generate.ts';
 import {
   CLASS_ATMOSPHERE_FLAG,
   presets,
@@ -94,5 +95,13 @@ describe('per-class stellar and atmospheric scattering signatures (#287)', () =>
     );
     expect(specProblems(hugeGreat.spec)).toEqual([]);
     expect(hugeGreat.spec.star.starClass).toBe('white');
+
+    // Non-finite / negative helper inputs never leak NaN or Infinity.
+    const qNan = quantiseCircumference(Number.NaN, [5e6, 1.5e7]);
+    expect(Number.isFinite(qNan)).toBe(true);
+    expect(qNan).toBeGreaterThan(0);
+    expect(spinFor(-1000, 1)).toBe(0);
+    expect(spinFor(Number.NaN, 1)).toBe(0);
+    expect(spinFor(5e6, Number.POSITIVE_INFINITY)).toBe(0);
   });
 });

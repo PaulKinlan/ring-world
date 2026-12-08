@@ -109,5 +109,41 @@ describe('nextSpectacle almanac (#176)', () => {
         expect(f).toBeLessThan(1);
       }
     }
+
+    // Non-finite absS/timeS and degenerate zero-plate or infinite-day specs stay finite in [0, 1).
+    const nanPos = nextSpectacle(SQUARES, Number.NaN, Number.NaN, 'dawn');
+    expect(Number.isFinite(nanPos.timeS)).toBe(true);
+    expect(Number.isFinite(nanPos.waitS)).toBe(true);
+    expect(nanPos.dayFraction).toBeGreaterThanOrEqual(0);
+    expect(nanPos.dayFraction).toBeLessThan(1);
+
+    const seamWrap = nextSpectacle(ORBITAL, -1e-17, 0, 'dusk');
+    expect(Number.isFinite(seamWrap.waitS)).toBe(true);
+    expect(seamWrap.dayFraction).toBeGreaterThanOrEqual(0);
+    expect(seamWrap.dayFraction).toBeLessThan(1);
+
+    const zeroPlates: RingSpec = {
+      ...SQUARES,
+      light: {
+        kind: 'squares',
+        plates: { count: 0, plateRadiusM: 1e10, angularLength: 0.1, periodS: 0, phase: 0 },
+      },
+    };
+    const degen = nextSpectacle(zeroPlates, 0, 100);
+    expect(Number.isFinite(degen.waitS)).toBe(true);
+    expect(Number.isFinite(degen.timeS)).toBe(true);
+    expect(degen.dayFraction).toBeGreaterThanOrEqual(0);
+    expect(degen.dayFraction).toBeLessThan(1);
+
+    const infDay: RingSpec = {
+      ...ORBITAL,
+      light: {
+        kind: 'orbital',
+        orbit: { dayLengthS: Number.POSITIVE_INFINITY, tiltRad: Number.NaN, phase: 0 },
+      },
+    };
+    const infEv = nextSpectacle(infDay, 0, 100);
+    expect(Number.isFinite(infEv.waitS)).toBe(true);
+    expect(Number.isFinite(infEv.timeS)).toBe(true);
   });
 });

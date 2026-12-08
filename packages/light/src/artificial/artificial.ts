@@ -72,7 +72,7 @@ export function artificialSegmentMasksInto(
   condition: number,
   out: ArtificialSegmentMasks,
 ): ArtificialSegmentMasks {
-  const cond = clamp(condition, 0, 1);
+  const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
   if (cond <= 0) {
     out.deadMask = ALL_SEGMENTS_MASK >>> 0;
     out.dimMask = 0;
@@ -148,7 +148,7 @@ export function artificialFlickerInto(
   condition: number,
   out: ArtificialFlicker,
 ): ArtificialFlicker {
-  const cond = clamp(condition, 0, 1);
+  const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
   if (cond <= 0) {
     out.globalFlicker = 0;
     out.dimGain = 0;
@@ -162,10 +162,11 @@ export function artificialFlickerInto(
 
   const s32 = seedHash32(seed);
   const damage = 1 - cond;
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
 
   // Smooth 1.25 Hz quantized value-noise envelope (no high-frequency strobing).
   const tickRate = 1.25;
-  const scaled = timeS * tickRate;
+  const scaled = safeTimeS * tickRate;
   const t0 = Math.floor(scaled);
   const frac = scaled - t0;
   const blend = frac * frac * (3 - 2 * frac);
@@ -180,7 +181,7 @@ export function artificialFlickerInto(
   const globalFlicker = clamp(1 - dipStrength * dip, 0.55, 1);
 
   // Slower 0.6 Hz oscillation for brownout segments.
-  const slowScaled = timeS * 0.6;
+  const slowScaled = safeTimeS * 0.6;
   const s0 = Math.floor(slowScaled);
   const sFrac = slowScaled - s0;
   const sBlend = sFrac * sFrac * (3 - 2 * sFrac);
@@ -226,20 +227,23 @@ export function artificialSegmentHealth(
   dimMask: number,
   dimGain: number,
 ): number {
-  const scaled = fract(sNorm) * ARTIFICIAL_SEGMENTS;
+  const safeSNorm = Number.isFinite(sNorm) ? fract(sNorm) : 0;
+  const norm = safeSNorm >= 1 || safeSNorm < 0 ? 0 : safeSNorm;
+  const safeDimGain = Number.isFinite(dimGain) ? clamp(dimGain, 0, 1) : 0;
+  const scaled = norm * ARTIFICIAL_SEGMENTS;
   const idx = Math.floor(scaled) % ARTIFICIAL_SEGMENTS;
   const local = scaled - Math.floor(scaled);
-  const cur = segmentValue(idx, deadMask, dimMask, dimGain);
+  const cur = segmentValue(idx, deadMask, dimMask, safeDimGain);
 
   if (local < SEG_FEATHER) {
     const prevIdx = (idx + ARTIFICIAL_SEGMENTS - 1) % ARTIFICIAL_SEGMENTS;
-    const prev = segmentValue(prevIdx, deadMask, dimMask, dimGain);
+    const prev = segmentValue(prevIdx, deadMask, dimMask, safeDimGain);
     const t = smoothstep(0, 1, 0.5 + 0.5 * (local / SEG_FEATHER));
     return prev + (cur - prev) * t;
   }
   if (local > 1 - SEG_FEATHER) {
     const nextIdx = (idx + 1) % ARTIFICIAL_SEGMENTS;
-    const next = segmentValue(nextIdx, deadMask, dimMask, dimGain);
+    const next = segmentValue(nextIdx, deadMask, dimMask, safeDimGain);
     const t = smoothstep(0, 1, 0.5 + 0.5 * ((1 - local) / SEG_FEATHER));
     return next + (cur - next) * t;
   }

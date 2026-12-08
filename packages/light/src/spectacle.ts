@@ -45,6 +45,12 @@ function sanitizeLeadS(leadS: number): number {
   return Number.isFinite(leadS) && leadS > 0 ? leadS : 0;
 }
 
+function unitFract(x: number): number {
+  if (!Number.isFinite(x)) return 0;
+  const f = fract(x);
+  return f >= 1 || f < 0 ? 0 : f;
+}
+
 /** Concise, physically accurate UI label for a spectacle under the given light scheme. */
 export function spectacleLabel(kind: SpectacleKind, lightKind: RingSpec['light']['kind']): string {
   if (kind === 'dawn') return 'Dawn';
@@ -60,33 +66,47 @@ export function spectacleLabel(kind: SpectacleKind, lightKind: RingSpec['light']
 }
 
 function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
+  const safeAlpha = Number.isFinite(spec.star.angularRadiusRad)
+    ? Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD)
+    : MIN_ALPHA_RAD;
   switch (spec.light.kind) {
     case 'squares': {
       const plates = spec.light.plates;
-      const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
-      const pOverR = plates.plateRadiusM / spec.radiusM;
-      const halfLen = 0.5 * plates.angularLength;
+      if (
+        !Number.isFinite(plates.count) ||
+        !(plates.count > 0) ||
+        !Number.isFinite(spec.radiusM) ||
+        !(spec.radiusM > 0)
+      ) {
+        return 0;
+      }
+      const pOverR = Number.isFinite(plates.plateRadiusM) ? plates.plateRadiusM / spec.radiusM : 0;
+      const halfLen = Number.isFinite(plates.angularLength)
+        ? Math.max(0, 0.5 * plates.angularLength)
+        : 0;
       const slotAngle = TWO_PI / plates.count;
-      const ratio = pOverR > 0 ? dsin(alpha) / pOverR : 1;
+      const ratio = pOverR > 0 ? dsin(safeAlpha) / pOverR : 1;
       const phiEdge =
-        ratio < 1 ? datan2(ratio, dsqrt(Math.max(0, 1 - ratio * ratio))) - alpha : HALF_PI - alpha;
+        ratio < 1
+          ? datan2(ratio, dsqrt(Math.max(0, 1 - ratio * ratio))) - safeAlpha
+          : HALF_PI - safeAlpha;
       const innerContact = Math.max(0, Math.min(0.5 * slotAngle, halfLen - phiEdge));
       const outerContact = Math.max(0, Math.min(0.5 * slotAngle, halfLen + phiEdge));
-      if (kind === 'dawn') return fract(innerContact / slotAngle);
-      if (kind === 'dusk') return fract(-outerContact / slotAngle);
+      if (kind === 'dawn') return unitFract(innerContact / slotAngle);
+      if (kind === 'dusk') return unitFract(-outerContact / slotAngle);
       // Diamond-ring totality contact: trailing side of dusk where the star disc vanishes.
-      return fract(-innerContact / slotAngle);
+      return unitFract(-innerContact / slotAngle);
     }
     case 'orbital': {
       const orbit = spec.light.orbit;
-      const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
-      const cosTilt = Math.max(0, dcos(orbit.tiltRad));
+      const tiltRad = Number.isFinite(orbit.tiltRad) ? orbit.tiltRad : 0;
+      const cosTilt = Math.max(0, dcos(tiltRad));
       const angleForZ = (z: number): number =>
         cosTilt > 1e-9 ? dacos(clamp(-z / cosTilt, -1, 1)) : HALF_PI;
-      if (kind === 'dawn') return fract(angleForZ(-alpha) / TWO_PI);
-      if (kind === 'dusk') return fract(1 - angleForZ(alpha) / TWO_PI);
+      if (kind === 'dawn') return unitFract(angleForZ(-safeAlpha) / TWO_PI);
+      if (kind === 'dusk') return unitFract(1 - angleForZ(safeAlpha) / TWO_PI);
       // Archlight twilight: moment the descending star limb clears below the local horizon.
-      return fract(1 - angleForZ(-alpha) / TWO_PI);
+      return unitFract(1 - angleForZ(-safeAlpha) / TWO_PI);
     }
     case 'artificial': {
       const isAxis = spec.light.artificial.kind === 'axis-line';
@@ -94,9 +114,9 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       const hi = isAxis ? AXIS_CYCLE_HI : TRACK_BEAM_HI;
       const thetaLo = dacos(-lo);
       const thetaHi = dacos(-hi);
-      if (kind === 'dawn') return fract(thetaLo / TWO_PI);
-      if (kind === 'dusk') return fract(1 - thetaHi / TWO_PI);
-      return fract(1 - thetaLo / TWO_PI);
+      if (kind === 'dawn') return unitFract(thetaLo / TWO_PI);
+      if (kind === 'dusk') return unitFract(1 - thetaHi / TWO_PI);
+      return unitFract(1 - thetaLo / TWO_PI);
     }
   }
 }
@@ -112,8 +132,8 @@ export function spectacleDayFraction(
 ): number {
   const dayS = dayLengthS(spec);
   const safeLead = sanitizeLeadS(leadS);
-  const leadFrac = dayS > 0 ? safeLead / dayS : 0;
-  return fract(spectacleOnsetFraction(spec, kind) - leadFrac);
+  const leadFrac = Number.isFinite(dayS) && dayS > 0 ? safeLead / dayS : 0;
+  return unitFract(spectacleOnsetFraction(spec, kind) - leadFrac);
 }
 
 /** Lists all jumpable spectacles for `spec` with exact local day fractions and scheme-native labels. */
@@ -122,7 +142,8 @@ export function ringSpectacles(
   leadS = DEFAULT_SPECTACLE_LEAD_S,
 ): readonly SpectacleDescriptor[] {
   const safeLead = sanitizeLeadS(leadS);
-  const durationS = duskDurationS(spec);
+  const rawDuration = duskDurationS(spec);
+  const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
   return SPECTACLE_KINDS.map((kind) => ({
     kind,
     label: spectacleLabel(kind, spec.light.kind),
@@ -144,16 +165,20 @@ export function nextSpectacle(
   leadS = DEFAULT_SPECTACLE_LEAD_S,
 ): SpectacleEvent {
   const baseTime = Number.isFinite(timeS) ? timeS : 0;
-  const dayS = dayLengthS(spec);
+  const safeAbsS = Number.isFinite(absS) ? absS : 0;
+  const rawDayS = dayLengthS(spec);
+  const dayS = Number.isFinite(rawDayS) && rawDayS > 0 ? rawDayS : 0;
   const safeLead = sanitizeLeadS(leadS);
-  const durationS = duskDurationS(spec);
-  const curFrac = dayS > 0 ? dayFractionAt(spec, absS, baseTime) : 0;
+  const rawDuration = duskDurationS(spec);
+  const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
+  const rawCurFrac = dayS > 0 ? dayFractionAt(spec, safeAbsS, baseTime) : 0;
+  const curFrac = unitFract(rawCurFrac);
   const candidates = kind === undefined ? SPECTACLE_KINDS : [kind];
 
   let best: SpectacleEvent | null = null;
   for (const candidate of candidates) {
     const targetFrac = spectacleDayFraction(spec, candidate, safeLead);
-    const rawDelta = fract(targetFrac - curFrac);
+    const rawDelta = unitFract(targetFrac - curFrac);
     const deltaFrac = dayS > 0 && rawDelta <= 1e-12 ? 1 : rawDelta;
     const waitS = dayS > 0 ? deltaFrac * dayS : 0;
     if (best === null || waitS < best.waitS) {
