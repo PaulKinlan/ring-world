@@ -1,0 +1,437 @@
+// M1.5 SkyPass (`hifi-sky-pass.ts`, order `SKY_PASS_ORDER`):
+// Draws analytic ring arch (with arch's own thin air & `archBrightness` dial), rim walls,
+// star & starfield, composited with the Hillaire multi-scattering `SkyViewLUT` built by
+// `AtmosphereHifiPass` (order 20), guaranteeing zero terrain/sky horizon seam.
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type OverviewData,
+  type RenderPass,
+  type RingSpec,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { SKY_ARTIFICIAL_WGSL } from '../sky/artificial/index.ts';
+import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import { makeSkyCameraSetup, ringAirThicknessM, writeSkyCameraUniforms } from '../sky/geometry.ts';
+import { packSkyLightBlock, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import {
+  buildAlbedoMipLevels,
+  generateStandInOverview,
+  overviewMipCount,
+  prepareOverviewBand,
+} from '../sky/overview.ts';
+import { SKY_PASS_ORDER } from '../sky/pass.ts';
+import commonWgsl from './common.wgsl?raw';
+import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
+import type { AtmosphereHifiPass } from './pass.ts';
+
+export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
+
+// The same order as the M1 sky pass this one stands in for: after every opaque pass, so
+// early-Z skips the pixels they cover, and not equal to any of their orders (#338).
+const HIFI_SKY_PASS_ORDER = SKY_PASS_ORDER;
+const HIFI_SKY_UNIFORM_FLOATS = 64; // 12 vec4s + 4 vec4s fallback = 256 bytes
+const HIFI_SKY_UNIFORM_BYTES = HIFI_SKY_UNIFORM_FLOATS * 4;
+
+const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
+  pristine: 1,
+  weathered: 0.85,
+  failing: 0.5,
+  wrecked: 0.2,
+};
+
+function clamp(x: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, x));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+export class HifiSkyPass implements RenderPass {
+  readonly name = 'hifi-sky';
+  readonly order = HIFI_SKY_PASS_ORDER;
+
+  readonly #prepare: AtmosphereHifiPass;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #overviewSampler: GPUSampler | null = null;
+  #albedoTex: GPUTexture | null = null;
+  #heightsTex: GPUTexture | null = null;
+  #albedoView: GPUTextureView | null = null;
+  #heightsView: GPUTextureView | null = null;
+  #overviewW = 1024;
+  #overviewH = 32;
+  #overviewMaxMip = 0;
+  #albedoShadow: Uint8Array | null = null;
+  #hasExternalOverview = false;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundSkyView: GPUTextureView | null = null;
+
+  readonly #uniformData = new Float32Array(HIFI_SKY_UNIFORM_FLOATS);
+  readonly #lightBlock = new Float32Array(16);
+  readonly #localLight = createLightSample();
+
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'hifi-sky',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
+
+  constructor(prepare: AtmosphereHifiPass) {
+    this.#prepare = prepare;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.#device = device;
+    this.#layout = device.createBindGroupLayout({
+      label: 'hifi-sky',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    this.#paramsBuffer = device.createBuffer({
+      label: 'hifi-sky uniforms',
+      size: HIFI_SKY_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#overviewSampler = device.createSampler({
+      label: 'hifi-sky overview sampler',
+      addressModeU: 'repeat',
+      addressModeV: 'clamp-to-edge',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+    });
+
+    const mod = device.createShaderModule({ label: 'hifi-sky', code: HIFI_SKY_SHADER_WGSL });
+    this.#pipeline = await device.createRenderPipelineAsync({
+      label: 'hifi-sky',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      vertex: { module: mod, entryPoint: 'vs' },
+      fragment: {
+        module: mod,
+        entryPoint: 'fs',
+        targets: [{ format: SCENE_COLOR_FORMAT }],
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'equal',
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    this.#uploadOverviewData(generateStandInOverview(ring));
+    this.#hasExternalOverview = false;
+  }
+
+  uploadOverview(data: OverviewData): void {
+    this.#hasExternalOverview = true;
+    this.#uploadOverviewData(data);
+  }
+
+  #uploadOverviewData(data: OverviewData): void {
+    const device = this.#device;
+    if (!device) return;
+    const band = prepareOverviewBand(data, device.limits.maxTextureDimension2D);
+    if (band.rowCount <= 0) return;
+
+    const { width, height } = band;
+    const mipCount = overviewMipCount(width, height);
+    if (
+      !this.#albedoTex ||
+      !this.#heightsTex ||
+      this.#overviewW !== width ||
+      this.#overviewH !== height
+    ) {
+      this.#albedoTex?.destroy();
+      this.#heightsTex?.destroy();
+      this.#albedoTex = device.createTexture({
+        label: 'hifi-sky overview albedo',
+        size: { width, height },
+        mipLevelCount: mipCount,
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.#heightsTex = device.createTexture({
+        label: 'hifi-sky overview heights',
+        size: { width, height },
+        format: 'r16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.#albedoView = this.#albedoTex.createView();
+      this.#heightsView = this.#heightsTex.createView();
+      this.#overviewW = width;
+      this.#overviewH = height;
+      this.#overviewMaxMip = Math.max(0, mipCount - 1);
+      this.#albedoShadow = new Uint8Array(width * height * 4);
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+    }
+
+    const albedoTex = this.#albedoTex;
+    const heightsTex = this.#heightsTex;
+    const shadow = this.#albedoShadow;
+    if (!albedoTex || !heightsTex || !shadow) return;
+
+    device.queue.writeTexture(
+      { texture: albedoTex, mipLevel: 0, origin: { x: 0, y: band.rowStart } },
+      band.albedo as Uint8Array<ArrayBuffer>,
+      { bytesPerRow: width * 4, rowsPerImage: band.rowCount },
+      { width, height: band.rowCount },
+    );
+    shadow.set(band.albedo, band.rowStart * width * 4);
+
+    const mips = buildAlbedoMipLevels(shadow, width, height);
+    for (let level = 0; level < mips.length; level++) {
+      const m = mips[level];
+      if (!m) continue;
+      device.queue.writeTexture(
+        { texture: albedoTex, mipLevel: level + 1 },
+        m.data as Uint8Array<ArrayBuffer>,
+        { bytesPerRow: m.width * 4, rowsPerImage: m.height },
+        { width: m.width, height: m.height },
+      );
+    }
+    device.queue.writeTexture(
+      { texture: heightsTex, origin: { x: 0, y: band.rowStart } },
+      band.heightsF16 as Uint16Array<ArrayBuffer>,
+      { bytesPerRow: width * 2, rowsPerImage: band.rowCount },
+      { width, height: band.rowCount },
+    );
+  }
+
+  setRing(ring: RingSpec): void {
+    if (!this.#hasExternalOverview) {
+      this.#uploadOverviewData(generateStandInOverview(ring));
+    }
+  }
+
+  encode(ctx: FrameContext): void {
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const paramsBuffer = this.#paramsBuffer;
+    const overviewSampler = this.#overviewSampler;
+    const albedoView = this.#albedoView;
+    const heightsView = this.#heightsView;
+    const res = this.#prepare.resources;
+    if (
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !overviewSampler ||
+      !albedoView ||
+      !heightsView ||
+      !res
+    ) {
+      return;
+    }
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundSkyView !== res.skyView
+    ) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'hifi-sky',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: albedoView },
+          { binding: 3, resource: heightsView },
+          { binding: 4, resource: overviewSampler },
+          { binding: 5, resource: res.skyView },
+          { binding: 6, resource: res.lutSampler },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundSkyView = res.skyView;
+    }
+
+    const ring = ctx.ring;
+    const setup = makeSkyCameraSetup(
+      ring,
+      ctx.view.ts0,
+      ctx.view.s,
+      ctx.view.u,
+      ctx.view.h,
+      ctx.timeS,
+    );
+    const vTau = skyVerticalTau(ring);
+    const airM = ringAirThicknessM(ring);
+    const isVac = airM <= 0 || ring.atmosphere.density <= 0 || ring.atmosphere.haze <= 0;
+    const camUClamped = clamp(ctx.view.u, -0.5 * ring.widthM, 0.5 * ring.widthM);
+    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, this.#localLight);
+
+    const sd = this.#localLight.sunDirLocal;
+    const starAlpha = Math.max(ring.star.angularRadiusRad, 1e-4);
+    const lKind = ring.light.kind === 'squares' ? 0 : ring.light.kind === 'orbital' ? 1 : 2;
+    let warmth = 0;
+    if (lKind === 0) {
+      const sv = clamp(this.#localLight.sunVisible, 0, 1);
+      warmth = 4 * sv * (1 - sv) * 0.75;
+    } else if (lKind === 1) {
+      warmth = (1 - smoothstep(0, 0.3, sd[2])) * smoothstep(-0.18, 0.04, sd[2]);
+    }
+
+    const d = this.#uniformData;
+    writeSkyCameraUniforms(
+      ring,
+      ctx.view.ts0,
+      ctx.view.s,
+      ctx.view.u,
+      ctx.view.h,
+      ctx.timeS,
+      vTau,
+      d,
+      0,
+    );
+    const inertialAngleRad = d[15] ?? 0;
+    d[16] = this.#overviewW;
+    d[17] = this.#overviewH;
+    d[18] = this.#overviewMaxMip;
+    d[19] = CONDITION_SCORE[ring.condition] ?? 0.5;
+    d[20] = Math.cos(inertialAngleRad);
+    d[21] = Math.sin(inertialAngleRad);
+    d[22] = 1 / Math.max(1, this.#overviewW);
+    d[23] = 1 / Math.max(1, this.#overviewH);
+
+    d[24] = sd[0];
+    d[25] = sd[1];
+    d[26] = sd[2];
+    d[27] = clamp(this.#localLight.sunVisible, 0, 1);
+    d[28] = Math.max(0, this.#localLight.skyLight);
+    d[29] = warmth;
+    d[30] = lKind;
+    d[31] = starAlpha;
+
+    const starRgb = ring.star.colorRGB;
+    const starLum = Math.max(0.05, ring.star.luminositySun);
+    const sr = Math.max(0, starRgb[0] * starLum);
+    const sg = Math.max(0, starRgb[1] * starLum);
+    const sb = Math.max(0, starRgb[2] * starLum);
+    let sx = 0;
+    let sy = 0;
+    let sz = 1;
+    let starDist = 1;
+    let coneEdge = 0.14;
+    let sAuxX = starAlpha;
+    let sAuxY = 0;
+    let sAuxZ = 0;
+    let sAuxW = 0;
+    if (lKind === 0) {
+      sy = -setup.u0OverR;
+      sz = setup.rc;
+      const inv = 1 / Math.max(Math.hypot(sy, sz), 1e-5);
+      sy *= inv;
+      sz *= inv;
+      const distRatio = Math.hypot(setup.rc, setup.u0OverR);
+      starDist = distRatio;
+      sAuxX = starAlpha / Math.max(distRatio, 0.15);
+      sAuxY = 1 - clamp(this.#localLight.sunVisible, 0, 1);
+      coneEdge = sAuxX * 18;
+    } else if (lKind === 1) {
+      const inv = 1 / Math.max(Math.hypot(sd[0], sd[1], sd[2]), 1e-5);
+      sx = sd[0] * inv;
+      sy = sd[1] * inv;
+      sz = sd[2] * inv;
+      const sunUp = smoothstep(-0.08, 0.06, sz);
+      sAuxY = sunUp;
+      sAuxZ = clamp(this.#localLight.sunVisible, 0, 1) * sunUp;
+      sAuxW = 1 - smoothstep(0, 0.3, sz);
+      coneEdge = Math.max(starAlpha * 16, 0.14);
+    } else {
+      coneEdge = 0.08;
+      const art = ring.light.kind === 'artificial' ? ring.light.artificial : null;
+      const phase = art
+        ? (((ctx.timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1
+        : 0.5;
+      const dDist = Math.abs(phase - 0.5);
+      sAuxX = clamp(art?.condition ?? 1, 0, 1);
+      sAuxW = smoothstep(0.14, 0.32, dDist);
+      sAuxZ = (1 - sAuxW) * (0.2 + 0.8 * sAuxX);
+      sx = 0;
+      sy = -setup.u0OverR;
+      sz = setup.rc;
+    }
+
+    d[32] = sx;
+    d[33] = sy;
+    d[34] = sz;
+    d[35] = starDist;
+    d[36] = sr;
+    d[37] = sg;
+    d[38] = sb;
+    d[39] = coneEdge;
+
+    d[40] = sAuxX;
+    d[41] = sAuxY;
+    d[42] = sAuxZ;
+    d[43] = sAuxW;
+
+    d[44] = res.archBrightness;
+    d[45] = airM;
+    d[46] = isVac ? 1 : 0;
+    d[47] = vTau;
+
+    packSkyLightBlock(ring, ctx.timeS, this.#lightBlock);
+    for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
+
+    device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, HIFI_SKY_UNIFORM_BYTES);
+
+    this.#colorAttachment.view = ctx.colorView;
+    this.#depthAttachment.view = ctx.depthView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.draw(3);
+    pass.end();
+  }
+
+  destroy(): void {
+    this.#paramsBuffer?.destroy();
+    this.#albedoTex?.destroy();
+    this.#heightsTex?.destroy();
+    this.#paramsBuffer = null;
+    this.#albedoTex = null;
+    this.#heightsTex = null;
+    this.#albedoView = null;
+    this.#heightsView = null;
+    this.#overviewSampler = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundSkyView = null;
+    this.#device = null;
+  }
+}

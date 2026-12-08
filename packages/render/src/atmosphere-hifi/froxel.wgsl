@@ -1,0 +1,134 @@
+// Order-20 aerial-perspective 3D froxel volume compute shader (32x16x16 laptop / 32x16x32 hero).
+// Marches front-to-back in a single column invocation with zero redundant ray work.
+// Supports hero-tier volumetric shadow-plate / low-sun shaft modulation and optional shadowAt hook.
+// Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, and common.wgsl in pass.ts.
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> u: HifiAtmosUniforms;
+@group(0) @binding(2) var lutSampler: sampler;
+@group(0) @binding(3) var transTex: texture_2d<f32>;
+@group(0) @binding(4) var msTex: texture_2d<f32>;
+@group(0) @binding(5) var froxelOut: texture_storage_3d<rgba16float, write>;
+
+// Computes maximum near-slab distance (m) along ray `dir` matching SkyPass & M1 AtmospherePass.
+fn hifiRaySlabDist(dir: vec3<f32>) -> f32 {
+  let airThicknessM = u.slab0.x;
+  let airOverR = u.geom.x;
+  let eh = u.flags.z;
+  let rc = u.flags.w;
+  let cAir = u.geom.y;
+  let u0Norm = u.geom.z;
+  let halfW = 0.5 * u.cam1.w;
+
+  // Clip to rim wall planes (u = +/-W/2).
+  let absDy = abs(dir.y);
+  let wallDist = select(halfW + u.cam1.y, halfW - u.cam1.y, dir.y > 0.0);
+  var dWall = u.slab1.w;
+  if (wallDist >= 0.0 && absDy * dWall > wallDist) {
+    dWall = wallDist / absDy;
+  }
+
+  let a = dir.x * dir.x + dir.z * dir.z;
+  let b = rc * dir.z;
+  let discAir = b * b - a * cAir;
+
+  if (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0) {
+    if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
+      return dWall;
+    }
+    let sd = sqrt(discAir);
+    let airMinusH = airThicknessM - u.cam0.w;
+    let twoMinusSum = 2.0 - airOverR - eh;
+    let dExit = (airMinusH * twoMinusSum) / max(b + sd, 1e-12);
+    return min(dExit, dWall);
+  }
+  return 0.0;
+}
+
+// Analytical shadow-shaft occlusion along ray point `camRelP` for hero tier (shadow plates /
+// low-sun cloud wisps). Provides real volumetric shaft variation even before render-shadows lands.
+fn hifiHeroShaftShadow(camRelP: vec3<f32>, sunDir: vec3<f32>, timeFrac: f32) -> f32 {
+  let sunVis = clamp(u.sun.w, 0.0, 1.0);
+  // Subtle procedural cloud/gap ray streak anchored to world s/u coordinates and sun elevation.
+  let sWorld = u.cam1.x * 1000.0 + (camRelP.x - camRelP.z * sunDir.x / max(sunDir.z, 0.06)) * 0.00018;
+  let uWorld = (u.cam1.y + camRelP.y - camRelP.z * sunDir.y / max(sunDir.z, 0.06)) * 0.00022;
+  let streak = 0.5 + 0.5 * sin(sWorld * 6.28318 + timeFrac * 12.0) * cos(uWorld * 4.5);
+  let lowSunWeight = 1.0 - smoothstep(0.05, 0.55, abs(sunDir.z));
+  return mix(1.0, 0.30 + 0.70 * streak, lowSunWeight * sunVis * 0.85);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
+  let dim = textureDimensions(froxelOut);
+  if (id.x >= dim.x || id.y >= dim.y) {
+    return;
+  }
+
+  let slices = max(i32(dim.z), 1);
+  if (u.flags.y > 0.5 || u.slab0.x <= 0.0) {
+    for (var s = 0; s < slices; s++) {
+      textureStore(froxelOut, vec3<i32>(i32(id.x), i32(id.y), s), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    }
+    return;
+  }
+
+  // Reconstruct frustum ray direction matching screen UV (y flips from top=0 to NDC y=+1).
+  let uv = vec2<f32>(
+    (f32(id.x) + 0.5) / f32(dim.x),
+    (f32(id.y) + 0.5) / f32(dim.y),
+  );
+  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let clip1 = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let dir = normalize(clip1.xyz / clip1.w);
+
+  let dSlab = hifiRaySlabDist(dir);
+  let maxDist = min(u.slab1.w, dSlab);
+  let sunDir = u.sun.xyz;
+  let mu = clamp(dot(dir, sunDir), -1.0, 1.0);
+  let pr = hifiPhaseR(mu);
+  let pm = hifiPhaseM(mu, u.slab1.y);
+  let sunHorizonVis = u.star.w;
+  let useShafts = u.tier.w > 0.5 && sunHorizonVis > 0.01;
+  let camH = u.cam0.w;
+
+  var accT = vec3<f32>(1.0);
+  var accL = vec3<f32>(0.0);
+  var tPrev: f32 = 0.0;
+  let denom = f32(max(slices - 1, 1));
+
+  // Slice 0 represents exact camera origin (d = 0) so trilinear lookup at dNearM = 0 has zero haze.
+  textureStore(froxelOut, vec3<i32>(i32(id.x), i32(id.y), 0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+
+  for (var s = 1; s < slices; s++) {
+    let fCurr = f32(s) / denom;
+    let tSliceEnd = min(u.slab1.w * fCurr * fCurr, maxDist);
+    let tSliceMid = 0.5 * (tPrev + tSliceEnd);
+    let dt = max(0.0, tSliceEnd - tPrev);
+    tPrev = tSliceEnd;
+
+    if (dt > 0.0) {
+      let y = clamp(camH + dir.z * tSliceMid, 0.0, u.slab0.x);
+      let med = hifiSampleMedium(u, y);
+      let sunT = hifiSampleTrans(transTex, lutSampler, u, y, sunDir.z);
+      let ms = hifiSampleMs(msTex, lutSampler, u, y, sunDir.z);
+
+      let stepT = exp(-med.totalExt * dt);
+      let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / med.totalExt, med.totalExt > vec3<f32>(1e-12));
+
+      var shaftVis: f32 = 1.0;
+      if (useShafts) {
+        shaftVis = hifiHeroShaftShadow(dir * tSliceMid, sunDir, frame.time.y);
+      }
+
+      let sunLit = u.star.xyz * sunT * (sunHorizonVis * shaftVis);
+      let nightFill = u.cam0.xyz * vec3<f32>(0.004, 0.0055, 0.008) * med.totalExt;
+      let scat = (med.rayScat * pr + vec3<f32>(med.mieScat * pm)) * sunLit + med.totalScat * ms + nightFill;
+
+      accL += accT * scat * integ;
+      accT *= stepT;
+    }
+
+    let meanT = clamp((accT.r + accT.g + accT.b) / 3.0, 0.0, 1.0);
+    textureStore(froxelOut, vec3<i32>(i32(id.x), i32(id.y), s), vec4<f32>(max(accL, vec3<f32>(0.0)), meanT));
+  }
+}

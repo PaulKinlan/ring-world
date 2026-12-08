@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Arcward · atmosphere-hifi workbench (M1 vs M1.5)</title>
+    <style>
+      :root {
+        --bg: #0b0e14;
+        --panel: rgb(14 19 28 / 0.84);
+        --line: rgb(255 255 255 / 0.14);
+        --text: #e7eef8;
+        --dim: #92a4bf;
+        --accent: #7cb4ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      #hud[hidden],
+      #stats[hidden],
+      #dock[hidden],
+      #toggle-hud[hidden],
+      #err[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.35 ui-sans-serif, system-ui, -apple-system, sans-serif;
+        user-select: none;
+      }
+      #hifi-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: grab;
+      }
+      #hifi-canvas:active {
+        cursor: grabbing;
+      }
+      #hud {
+        position: fixed;
+        top: 14px;
+        left: 14px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(8px);
+        pointer-events: none;
+        font-size: 12px;
+        max-width: min(640px, 72vw);
+      }
+      #stats {
+        position: fixed;
+        top: 14px;
+        right: 14px;
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(8px);
+        pointer-events: none;
+        font: 11.5px/1.45 ui-monospace, Menlo, monospace;
+        color: #c9d8ef;
+        min-width: 245px;
+      }
+      #toggle-hud {
+        position: fixed;
+        bottom: 14px;
+        right: 14px;
+        z-index: 10;
+      }
+      #dock {
+        position: fixed;
+        left: 14px;
+        bottom: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-width: min(1040px, calc(100vw - 128px));
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 14px;
+        padding: 9px 12px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+      }
+      .group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .label {
+        font-size: 11px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--dim);
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      button {
+        padding: 4px 10px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: rgb(255 255 255 / 0.06);
+        color: var(--text);
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: rgb(255 255 255 / 0.14);
+      }
+      button[data-active='1'] {
+        background: rgb(124 180 255 / 0.26);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      input[type='range'] {
+        width: 140px;
+        accent-color: var(--accent);
+      }
+      .val {
+        font: 11.5px ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        min-width: 68px;
+      }
+      #err {
+        position: fixed;
+        inset: 24px;
+        margin: auto;
+        max-width: 560px;
+        height: fit-content;
+        padding: 16px 20px;
+        border-radius: 12px;
+        background: rgb(44 12 16 / 0.92);
+        border: 1px solid #f07b7b;
+        color: #ffdede;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="hifi-canvas"></canvas>
+    <div id="hud">Loading render-atmosphere-hifi…</div>
+    <pre id="stats"></pre>
+    <div id="err" hidden></div>
+
+    <div id="dock">
+      <div class="bar">
+        <div class="group">
+          <span class="label">Pipeline (M)</span>
+          <div id="modes" class="row">
+            <button type="button" data-mode="hifi" data-active="1">M1.5 (?flags=atmo-hifi)</button>
+            <button type="button" data-mode="m1" data-active="0">M1 (Baseline)</button>
+          </div>
+        </div>
+        <div class="group">
+          <span class="label">Quality tier (Q)</span>
+          <div id="tiers" class="row">
+            <button type="button" data-tier="hero" data-active="1">Hero (100% · 32)</button>
+            <button type="button" data-tier="laptop" data-active="0">Laptop (70% · 16)</button>
+          </div>
+        </div>
+        <div class="group">
+          <span class="label">Ring preset</span>
+          <div id="presets" class="row"></div>
+        </div>
+        <div class="group">
+          <span class="label">Reference views</span>
+          <div id="views" class="row"></div>
+        </div>
+      </div>
+
+      <div class="bar">
+        <div class="group">
+          <span class="label">Time of day</span>
+          <div class="row">
+            <input id="time" type="range" min="0" max="1000" value="500" />
+            <span id="time-val" class="val">12:00</span>
+            <button id="play" type="button">Play</button>
+            <button id="sweep" type="button">Noon → Dusk</button>
+          </div>
+        </div>
+        <div class="group">
+          <span class="label">Altitude (2 m – 50 km)</span>
+          <div class="row">
+            <input id="alt" type="range" min="0" max="1000" value="520" />
+            <span id="alt-val" class="val">450 m</span>
+          </div>
+        </div>
+        <div class="group">
+          <span class="label">hazeScale</span>
+          <div class="row">
+            <input id="haze-scale" type="range" min="0" max="300" value="100" />
+            <span id="haze-scale-val" class="val">1.00</span>
+          </div>
+        </div>
+        <div class="group">
+          <span class="label">archBrightness</span>
+          <div class="row">
+            <input id="arch-bright" type="range" min="0" max="300" value="100" />
+            <span id="arch-bright-val" class="val">1.00</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <button id="toggle-hud" type="button">Hide UI (H)</button>
+    <script type="module" src="/src/atmosphere-hifi/workbench.ts"></script>
+  </body>
+</html>
