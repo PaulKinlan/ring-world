@@ -61,7 +61,7 @@ export function createCraftController(app: App): CraftController {
   return {
     setCraftTier(tier) {
       if (stopped) return;
-      if (tier !== 'none' && lastSimMode === 'fly') {
+      if (tier !== 'none' && (lastSimMode === 'fly' || app.readCurrentView?.()?.mode === 'fly')) {
         lastSimMode = 'walk';
         app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
       }
