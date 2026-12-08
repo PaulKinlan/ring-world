@@ -6,6 +6,7 @@
 //
 // Tests that need no browser stay as *.test.ts and run in Node from the default config.
 import { defineConfig, type ViteUserConfig } from 'vitest/config';
+import { isCiEnv } from './browser-slots.ts';
 import { resilientPlaywright } from './provider.ts';
 
 export interface BrowserTestOptions {
@@ -18,6 +19,8 @@ export interface BrowserTestOptions {
    * game (docs/design/14). Default true. Set false to test the copy fallback.
    */
   isolated?: boolean;
+  /** Override max parallel browser tabs per Vitest package. */
+  maxWorkers?: number;
 }
 
 /** Headers the game is served with; the collector sends the same ones. */
@@ -37,11 +40,27 @@ export const TEST_TIMEOUT_MS = 60_000;
 export const BROWSER_CONNECT_TIMEOUT_MS = 90_000;
 
 /**
- * Cap parallel browser tabs per Vitest package (Vitest defaults to up to 12 on a 14-core
- * Mac). Combined with the cross-process browser slot semaphore, this prevents concurrent
- * packages and agents from spawning hundreds of Chromium renderer/GPU processes at once.
+ * Cap parallel browser tabs per Vitest package on desktop hosts (Vitest defaults to up to
+ * 12 on a 14-core Mac). Combined with the cross-process browser slot semaphore, this
+ * prevents concurrent packages and agents from spawning hundreds of Chromium renderer/GPU
+ * processes at once.
  */
 export const BROWSER_MAX_WORKERS = 4;
+
+/**
+ * Cap parallel browser tabs per Vitest package on CI (`CI=true`).
+ * Linux CI runs SwiftShader software WebGPU, which already parallelizes rasterization across
+ * all vCPUs internally; running 4 tabs at once oversubscribes the runner and multiplies
+ * per-test wall time by 3-4x, causing WebGPU render tests to time out (issue #639).
+ */
+export const CI_BROWSER_MAX_WORKERS = 1;
+
+/** Max parallel browser tabs for the current host (`CI_BROWSER_MAX_WORKERS` on CI, else `BROWSER_MAX_WORKERS`). */
+export function defaultBrowserMaxWorkers(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  return isCiEnv(env) ? CI_BROWSER_MAX_WORKERS : BROWSER_MAX_WORKERS;
+}
 
 /**
  * Chromium WebGPU launch flags per host OS:
@@ -105,7 +124,7 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
           test: {
             name: isolated ? 'chromium-isolated' : 'chromium',
             include,
-            maxWorkers: BROWSER_MAX_WORKERS,
+            maxWorkers: options.maxWorkers ?? defaultBrowserMaxWorkers(),
             sequence: { groupOrder: 1 },
             browser: {
               enabled: true,

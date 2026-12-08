@@ -22,6 +22,14 @@ import { join } from 'node:path';
 /** Default max concurrent Chromium browser test instances per host across all processes. */
 export const DEFAULT_BROWSER_SLOTS = 3;
 
+/**
+ * Default max concurrent Chromium browser test instances on CI runners (`CI=true`).
+ * Paired with `CI_BROWSER_MAX_WORKERS = 1`, this bounds total concurrent SwiftShader tabs
+ * across `turbo --concurrency=3` to at most 2 (instead of 3 x 4 = 12) while keeping a
+ * second slot free so fast browser packages do not wait behind `@arcward/render` (issue #639).
+ */
+export const CI_BROWSER_SLOTS = 2;
+
 /** Default lease duration before a browser slot lock is considered abandoned (15 min). */
 export const DEFAULT_SLOT_MAX_LEASE_MS = 15 * 60_000;
 
@@ -93,15 +101,22 @@ export function defaultSlotDir(
   return join('/tmp', `arcward-testkit-browser-slots-${uid}`);
 }
 
+/** True when running under a CI environment (`CI` set and not `'0'` or `'false'`). */
+export function isCiEnv(env: Record<string, string | undefined> = process.env): boolean {
+  const raw = env.CI?.trim().toLowerCase();
+  return Boolean(raw && raw !== '0' && raw !== 'false');
+}
+
 /**
  * Parses `ARCWARD_BROWSER_SLOTS` when set to a positive integer, otherwise returns
- * `DEFAULT_BROWSER_SLOTS`.
+ * `CI_BROWSER_SLOTS` on CI (`CI=true`) or `DEFAULT_BROWSER_SLOTS` locally.
  */
 export function defaultBrowserSlots(env: Record<string, string | undefined> = process.env): number {
+  const fallback = isCiEnv(env) ? CI_BROWSER_SLOTS : DEFAULT_BROWSER_SLOTS;
   const raw = env.ARCWARD_BROWSER_SLOTS?.trim();
-  if (!raw) return DEFAULT_BROWSER_SLOTS;
+  if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_BROWSER_SLOTS;
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
   return parsed;
 }
 

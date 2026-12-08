@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   acquireBrowserSlot,
+  CI_BROWSER_SLOTS,
   DEFAULT_BROWSER_SLOTS,
   defaultBrowserSlots,
   defaultSlotDir,
+  isCiEnv,
   isPidAlive,
 } from './browser-slots.ts';
 
@@ -27,8 +29,21 @@ afterEach(() => {
 });
 
 describe('browser-slots', () => {
-  it('parses ARCWARD_BROWSER_SLOTS or falls back to DEFAULT_BROWSER_SLOTS', () => {
+  it('parses ARCWARD_BROWSER_SLOTS or falls back to CI_BROWSER_SLOTS / DEFAULT_BROWSER_SLOTS', () => {
+    expect(isCiEnv({})).toBe(false);
+    expect(isCiEnv({ CI: '' })).toBe(false);
+    expect(isCiEnv({ CI: '0' })).toBe(false);
+    expect(isCiEnv({ CI: 'false' })).toBe(false);
+    expect(isCiEnv({ CI: 'FALSE' })).toBe(false);
+    expect(isCiEnv({ CI: 'true' })).toBe(true);
+    expect(isCiEnv({ CI: '1' })).toBe(true);
+
     expect(defaultBrowserSlots({})).toBe(DEFAULT_BROWSER_SLOTS);
+    expect(defaultBrowserSlots({ CI: 'false' })).toBe(DEFAULT_BROWSER_SLOTS);
+    expect(defaultBrowserSlots({ CI: 'true' })).toBe(CI_BROWSER_SLOTS);
+    expect(defaultBrowserSlots({ CI: '1' })).toBe(CI_BROWSER_SLOTS);
+    expect(defaultBrowserSlots({ CI: 'true', ARCWARD_BROWSER_SLOTS: '3' })).toBe(3);
+    expect(defaultBrowserSlots({ CI: 'true', ARCWARD_BROWSER_SLOTS: '0' })).toBe(CI_BROWSER_SLOTS);
     expect(defaultBrowserSlots({ ARCWARD_BROWSER_SLOTS: '5' })).toBe(5);
     expect(defaultBrowserSlots({ ARCWARD_BROWSER_SLOTS: ' 2 ' })).toBe(2);
     expect(defaultBrowserSlots({ ARCWARD_BROWSER_SLOTS: '0' })).toBe(DEFAULT_BROWSER_SLOTS);

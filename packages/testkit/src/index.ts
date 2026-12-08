@@ -4,6 +4,8 @@ export {
   BROWSER_MAX_WORKERS,
   type BrowserTestOptions,
   browserTest,
+  CI_BROWSER_MAX_WORKERS,
+  defaultBrowserMaxWorkers,
   ISOLATION_HEADERS,
   TEST_TIMEOUT_MS,
   webgpuLaunchArgs,
@@ -12,9 +14,11 @@ export {
 export {
   type AcquireSlotOptions,
   acquireBrowserSlot,
+  CI_BROWSER_SLOTS,
   DEFAULT_BROWSER_SLOTS,
   defaultBrowserSlots,
   defaultSlotDir,
+  isCiEnv,
   isPidAlive,
   type SlotLease,
 } from './browser-slots.ts';
