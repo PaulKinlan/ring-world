@@ -1,0 +1,161 @@
+import type {
+  GenBroadcast,
+  GenJob,
+  GenResult,
+  OverviewData,
+  RenderInit,
+  RenderPass,
+} from '@arcward/core';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { type GenPool, linkWorldgen, OVERVIEW_PRIORITY } from './worldgen-link.ts';
+
+function fakePool() {
+  const sent: Array<{ job: GenJob; priority: number; resolve: (r: GenResult) => void }> = [];
+  const log: string[] = [];
+  const cancelled: number[] = [];
+  const pool: GenPool = {
+    submit(job, priority) {
+      log.push(`submit:${job.kind}`);
+      let resolve!: (r: GenResult) => void;
+      const result = new Promise<GenResult>((r) => {
+        resolve = r;
+      });
+      sent.push({ job, priority, resolve });
+      return { id: sent.length - 1, result };
+    },
+    reprioritise() {},
+    cancel(id) {
+      cancelled.push(id);
+    },
+    broadcast(msg: GenBroadcast) {
+      log.push(`broadcast:${msg.type}`);
+    },
+  };
+  return { pool, sent, log, cancelled };
+}
+
+const init = (ports: number) =>
+  ({ worldgen: Array.from({ length: ports }, () => ({}) as MessagePort) }) as unknown as RenderInit;
+
+function band(job: GenJob): GenResult {
+  if (job.kind !== 'genOverview') throw new Error('not an overview job');
+  const rows = job.rows[1] - job.rows[0];
+  const data: OverviewData = {
+    ringKey: job.ringKey,
+    width: job.width,
+    height: job.height,
+    rows: job.rows,
+    albedo: new Uint8Array(job.width * rows * 4),
+    heights: new Float32Array(job.width * rows),
+  };
+  return { kind: 'overview', data };
+}
+
+const spec = ringSpecFromName('amber-hollow', presets.great).spec;
+
+describe('linkWorldgen', () => {
+  const sky = (uploads: OverviewData[] = []) =>
+    ({
+      name: 'sky',
+      uploadOverview: (d: OverviewData) => uploads.push(d),
+    }) as unknown as RenderPass;
+
+  it('broadcasts the ring before asking for the overview, split over the workers', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(3));
+    link.onRing?.(spec);
+    expect(f.log).toEqual(['broadcast:setRing']);
+    link.onPasses?.([sky()], spec);
+    expect(f.log[0]).toBe('broadcast:setRing');
+    expect(f.sent.length).toBe(3);
+    for (const s of f.sent) {
+      expect(s.priority).toBe(OVERVIEW_PRIORITY);
+      expect(s.job).toMatchObject({ kind: 'genOverview', ringKey: ringKey(spec) });
+    }
+  });
+
+  it('a ring that arrives before init is broadcast once the pool exists', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onRing?.(spec);
+    expect(f.log).toEqual([]);
+    link.onInit?.(init(2));
+    expect(f.log).toEqual(['broadcast:setRing']);
+  });
+
+  it('asks for no overview while no pass takes one', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(2));
+    link.onRing?.(spec);
+    link.onPasses?.([{ name: 'terrain', setJobPool() {} } as unknown as RenderPass], spec);
+    expect(f.sent).toEqual([]);
+  });
+
+  it('hands the pool to passes that take one and the overview to the sky, again after recovery', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(2));
+    link.onRing?.(spec);
+    const pools: unknown[] = [];
+    const uploads: OverviewData[] = [];
+    const terrain = {
+      name: 'terrain',
+      setJobPool: (p: unknown) => pools.push(p),
+    } as unknown as RenderPass;
+    const sky = {
+      name: 'sky',
+      uploadOverview: (d: OverviewData) => uploads.push(d),
+    } as unknown as RenderPass;
+    link.onPasses?.([sky, terrain], spec);
+    expect(pools).toEqual([f.pool]);
+    expect(f.sent.length).toBe(2);
+    for (const s of f.sent) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads.length).toBe(2);
+    expect(link.overviewBands).toBe(2);
+    // Device recovery: new passes get every band again.
+    const uploads2: OverviewData[] = [];
+    const sky2 = {
+      name: 'sky',
+      uploadOverview: (d: OverviewData) => uploads2.push(d),
+    } as unknown as RenderPass;
+    link.onPasses?.([sky2], spec);
+    expect(uploads2.length).toBe(2);
+    // ...without asking worldgen again.
+    expect(f.sent.length).toBe(2);
+  });
+
+  it('drops bands of a ring that is no longer current and cancels its jobs', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onRing?.(spec);
+    const uploads: OverviewData[] = [];
+    link.onPasses?.([sky(uploads)], spec);
+    const first = f.sent[0];
+    const other = ringSpecFromName('amber-hollow', presets.small).spec;
+    link.onRing?.(other);
+    expect(f.cancelled).toEqual([0]);
+    // The new ring's overview is asked for at once, because a sky exists.
+    expect(f.sent.length).toBe(2);
+    first?.resolve(band(first.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(uploads).toEqual([]);
+  });
+
+  it('does nothing without worldgen ports', () => {
+    const link = linkWorldgen({
+      makePool: () => {
+        throw new Error('no pool expected');
+      },
+    });
+    link.onInit?.(init(0));
+    link.onRing?.(spec);
+    expect(link.pool).toBeNull();
+  });
+});

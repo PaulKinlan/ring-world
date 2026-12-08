@@ -29,7 +29,7 @@ function debugPasses(flags: ReadonlySet<string>): PassEntry[] {
   return enabledPasses(entries, flags);
 }
 
-function setup(flags = ['debug-grid']) {
+function setup(flags = ['debug-grid'], onPasses?: (names: string[]) => void) {
   const view = new FakeView();
   // 10 m above the datum, looking along +s and 20 degrees down, near the seam of the ring.
   view.set({ ts0: 0, s: 3, u: 2, h: 10, yaw: 0.3, pitch: -0.35, fovRad: 1.2 }, true);
@@ -47,6 +47,7 @@ function setup(flags = ['debug-grid']) {
     onFatal: (reason) => {
       fatal = reason;
     },
+    ...(onPasses ? { onPasses: (ps) => onPasses(ps.map((p) => p.name)) } : {}),
   });
   made.push(r);
   return { view, r, fatal: () => fatal };
@@ -158,6 +159,20 @@ describe('Renderer (WebGPU)', () => {
     await waitFor(() => fatal() !== '');
     expect(fatal()).toMatch(/lost 4 times/);
     expect(r.device).toBe(null);
+  });
+
+  it('hands each new set of passes to onPasses, again after a device recovery (#148)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const calls: string[][] = [];
+    const { r } = setup(['debug-grid'], (names) => calls.push(names));
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => calls.length === 1);
+    expect(calls[0]).toEqual(['debug']);
+    const before = r.device;
+    before?.destroy();
+    await waitFor(() => calls.length === 2);
+    expect(calls[1]).toEqual(['debug']);
   });
 
   it('drops a pass that throws, abandons that frame, and keeps drawing', async (t) => {

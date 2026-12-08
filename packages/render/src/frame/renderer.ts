@@ -61,6 +61,12 @@ export interface RendererOptions {
   onFatal?: (reason: string) => void;
   /** After each device (re)creation. */
   onDevice?: (gpu: Gpu) => void;
+  /**
+   * After a set of passes is created and installed: on the first ring and again after each
+   * device recovery. Lets the page hand passes what they need from outside the renderer,
+   * such as the worldgen job pool (issue #148).
+   */
+  onPasses?: (passes: readonly RenderPass[], ring: RingSpec) => void;
 }
 
 export interface RendererStats {
@@ -440,6 +446,11 @@ export class Renderer {
       for (const p of made.slice()) this.#guard(p, () => p.setRing(now), 'setRing');
     }
     this.#syncSegments();
+    try {
+      this.#opts.onPasses?.(this.#passes.slice(), this.#ring as RingSpec);
+    } catch (e) {
+      obs.error(e, { kind: 'render.onPasses' });
+    }
   }
 
   #syncSegments(): void {
