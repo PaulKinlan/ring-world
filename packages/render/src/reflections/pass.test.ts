@@ -214,4 +214,165 @@ describe('ReflectionsPass contract', () => {
     ssr.prepare(baseOpts);
     expect(textures.length).toBe(beforePostDestroy);
   });
+
+  it('defers target destruction across resizes (#771) and skips dry wetComposite after 2 dry readbacks', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUMapMode', { READ: 1 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+
+    const textures: Array<{
+      label?: string;
+      destroyed: boolean;
+      destroy(): void;
+      createView(): object;
+    }> = [];
+    const buffers: Array<{ label?: string; destroyed: boolean; destroy(): void }> = [];
+    let wetFlagVal = 0;
+    let renderPassesBegun = 0;
+
+    const device = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: (desc: { label?: string }) => {
+        const t = {
+          ...(desc.label !== undefined ? { label: desc.label } : {}),
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          createView: () => ({}),
+        };
+        textures.push(t);
+        return t;
+      },
+      createBuffer: (desc: { label?: string }) => {
+        const isStaging = desc.label === 'reflections.wetFlag.staging';
+        const b = {
+          ...(desc.label !== undefined ? { label: desc.label } : {}),
+          destroyed: false,
+          mapState: 'unmapped' as 'unmapped' | 'mapped',
+          async mapAsync() {
+            this.mapState = 'mapped';
+          },
+          getMappedRange() {
+            return new Uint32Array([wetFlagVal]).buffer;
+          },
+          unmap() {
+            this.mapState = 'unmapped';
+          },
+          destroy() {
+            this.destroyed = true;
+          },
+        };
+        if (!isStaging) {
+          delete (b as { mapState?: string }).mapState;
+        }
+        buffers.push(b);
+        return b;
+      },
+      queue: {
+        writeTexture() {},
+        writeBuffer() {},
+        onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    } as unknown as GPUDevice;
+
+    const fakeEncoder = {
+      clearBuffer() {},
+      copyBufferToBuffer() {},
+      beginRenderPass: () => {
+        renderPassesBegun++;
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const ssr = new SsrEngine(device);
+    const probe = new ReflectionProbe(device);
+    const fakeView = {} as GPUTextureView;
+    const sampler = {} as GPUSampler;
+    const opts = {
+      frameUniforms: {} as GPUBuffer,
+      sceneCopyView: fakeView,
+      depthView: fakeView,
+      waterSurfaceView: fakeView,
+      waterDepthView: null,
+      normalRoughnessView: fakeView,
+      motionView: null,
+      probeView: probe.view,
+      probeSampler: sampler,
+      sceneWidth: 127,
+      sceneHeight: 97,
+      quality: 'high' as const,
+      waterHeightCamRelM: 0,
+      ringRadiusM: 1e6,
+      waterRoughness: 0.02,
+      maxTraceDistM: 1000,
+      probeOnly: false,
+      temporalAlpha: 0.8,
+      resetHistory: false,
+      frameIndex: 0,
+      enableWetOpaque: true,
+    };
+
+    ssr.prepare(opts);
+    const firstGenHist1 = textures.find((t) => t.label === 'reflections.history1');
+    expect(firstGenHist1?.destroyed).toBe(false);
+
+    // Resize: first-generation targets stay alive for the active frame's earlier prepass.
+    ssr.prepare({ ...opts, sceneWidth: 96, sceneHeight: 64, frameIndex: 1 });
+    expect(ssr.retiredTextureCount).toBe(5);
+    expect(firstGenHist1?.destroyed).toBe(false);
+
+    // Next frame drains retired targets after queue submission.
+    ssr.prepare({ ...opts, sceneWidth: 96, sceneHeight: 64, frameIndex: 2 });
+    expect(ssr.retiredTextureCount).toBe(0);
+    expect(firstGenHist1?.destroyed).toBe(true);
+
+    // Dry-scene readback: runs wetComposite while dry streak < 2, then skips.
+    for (let f = 0; f < 2; f++) {
+      ssr.clearWetFlag(fakeEncoder);
+      ssr.readbackWetFlag(fakeEncoder);
+      ssr.encodeWetComposite(fakeEncoder, fakeView);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(renderPassesBegun).toBe(2);
+    expect(ssr.wetDrySkipped).toBe(true);
+    ssr.encodeWetComposite(fakeEncoder, fakeView);
+    expect(renderPassesBegun).toBe(2);
+
+    // Transition back to wet immediately restores composite once readback sees wet=1.
+    wetFlagVal = 1;
+    ssr.readbackWetFlag(fakeEncoder);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ssr.wetDrySkipped).toBe(false);
+    ssr.encodeWetComposite(fakeEncoder, fakeView);
+    expect(renderPassesBegun).toBe(3);
+
+    probe.destroy();
+    ssr.destroy();
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+    expect(buffers.every((b) => b.destroyed)).toBe(true);
+  });
 });

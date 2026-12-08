@@ -401,6 +401,7 @@ export class ReflectionsPass implements FrameHookPass {
     so.frameIndex = opts.frameIndex;
     so.enableWetOpaque = this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null;
     ssr.prepare(so as SsrPrepareOptions);
+    ssr.clearWetFlag(opts.encoder);
 
     const pass = opts.encoder.beginComputePass(this.#computePassDesc);
     probe.encodeIntoPass(pass);
@@ -417,6 +418,7 @@ export class ReflectionsPass implements FrameHookPass {
       opts.encoder.copyTextureToTexture(this.#copySrc, this.#copyDst, this.#copySize);
     }
 
+    ssr.readbackWetFlag(opts.encoder);
     if (opts.colorViewForWetAdd) {
       ssr.encodeWetComposite(opts.encoder, opts.colorViewForWetAdd, opts.colorFormat);
     }

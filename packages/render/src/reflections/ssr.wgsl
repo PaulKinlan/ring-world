@@ -35,6 +35,7 @@ struct SsrParams {
 @group(0) @binding(9) var linSampler: sampler;
 @group(0) @binding(10) var probeSampler: sampler;
 @group(0) @binding(11) var rawOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var<storage, read_write> wetFlag: atomic<u32>;
 
 // Interleaved gradient noise (Jimenez 2014) for jittered marching when temporal resolve is active.
 fn ignNoise(px: vec2<f32>, frameIdx: f32) -> f32 {
@@ -387,5 +388,9 @@ fn csWetOpaqueSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else {
     reflCol = sampleProbe(reflDir, roughness);
   }
-  textureStore(rawOut, outPx, vec4<f32>(reflCol * scale, 1.0));
+  let col = reflCol * scale;
+  textureStore(rawOut, outPx, vec4<f32>(col, 1.0));
+  if (col.x + col.y + col.z > 1e-5 && atomicLoad(&wetFlag) == 0u) {
+    atomicStore(&wetFlag, 1u);
+  }
 }
