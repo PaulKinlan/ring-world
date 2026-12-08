@@ -1,8 +1,7 @@
 // Zero-barrier compute fast path for temporal resolve (order 800), appended after
 // resolve.wgsl by pass.ts. Uses 8x4 (single SIMD32) workgroups with zero workgroup
-// shared memory and zero workgroupBarrier() stalls so Apple Metal 3 maintains full SIMD
-// occupancy while L1 texture cache coalesces neighboring 3x3 sceneColor / '+' sceneDepth
-// loads and writes directly to historyOut (skipping render-pass attachment setup).
+// shared memory, zero workgroupBarrier() stalls, and a checkerboard 7-tap ('+' cross +
+// 2 alternating diagonal corners) L1 neighborhood to stay under Metal 3 register/texture pressure.
 
 @group(0) @binding(7) var historyOut: texture_storage_2d<rgba16float, write>;
 
@@ -27,30 +26,27 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let inPos = uv * inSize + jitterPx;
   let texel = clamp(vec2<i32>(floor(inPos)), vec2<i32>(0), inDim - vec2<i32>(1));
 
-  var centre = vec3<f32>(0.0);
-  var m1 = vec3<f32>(0.0);
-  var m2 = vec3<f32>(0.0);
-  var lo = vec3<f32>(1e9);
-  var hi = vec3<f32>(-1e9);
-  for (var y = -1; y <= 1; y++) {
-    let py = clamp(texel.y + y, 0, inDim.y - 1);
-    for (var x = -1; x <= 1; x++) {
-      let p = vec2<i32>(clamp(texel.x + x, 0, inDim.x - 1), py);
-      let c = toWorkFast(textureLoad(sceneColor, p, 0).rgb, expNow, expInvKnee);
-      m1 += c;
-      m2 += c * c;
-      lo = min(lo, c);
-      hi = max(hi, c);
-      if (x == 0 && y == 0) {
-        centre = c;
-      }
-    }
-  }
+  let xm = max(texel.x - 1, 0);
+  let xp = min(texel.x + 1, inDim.x - 1);
+  let ym = max(texel.y - 1, 0);
+  let yp = min(texel.y + 1, inDim.y - 1);
+  let centre = toWorkFast(textureLoad(sceneColor, texel, 0).rgb, expNow, expInvKnee);
+  let cL = toWorkFast(textureLoad(sceneColor, vec2<i32>(xm, texel.y), 0).rgb, expNow, expInvKnee);
+  let cR = toWorkFast(textureLoad(sceneColor, vec2<i32>(xp, texel.y), 0).rgb, expNow, expInvKnee);
+  let cU = toWorkFast(textureLoad(sceneColor, vec2<i32>(texel.x, ym), 0).rgb, expNow, expInvKnee);
+  let cD = toWorkFast(textureLoad(sceneColor, vec2<i32>(texel.x, yp), 0).rgb, expNow, expInvKnee);
+  let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
+  let d0 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip), 0).rgb, expNow, expInvKnee);
+  let d1 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip), 0).rgb, expNow, expInvKnee);
+  let m1 = (centre + cL + cR + cU + cD + d0 + d1) * (9.0 / 7.0);
+  let m2 = (centre * centre + cL * cL + cR * cR + cU * cU + cD * cD + d0 * d0 + d1 * d1) * (9.0 / 7.0);
+  let lo = min(min(centre, min(d0, d1)), min(min(cL, cR), min(cU, cD)));
+  let hi = max(max(centre, max(d0, d1)), max(max(cL, cR), max(cU, cD)));
 
-  let pL = vec2<i32>(max(texel.x - 1, 0), texel.y);
-  let pR = vec2<i32>(min(texel.x + 1, inDim.x - 1), texel.y);
-  let pU = vec2<i32>(texel.x, max(texel.y - 1, 0));
-  let pD = vec2<i32>(texel.x, min(texel.y + 1, inDim.y - 1));
+  let pL = vec2<i32>(xm, texel.y);
+  let pR = vec2<i32>(xp, texel.y);
+  let pU = vec2<i32>(texel.x, ym);
+  let pD = vec2<i32>(texel.x, yp);
   var nearDepth = textureLoad(sceneDepth, texel, 0);
   var nearTexel = texel;
   let dL = textureLoad(sceneDepth, pL, 0);

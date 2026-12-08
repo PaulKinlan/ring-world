@@ -382,7 +382,6 @@ fn resolveSurfaceMotion(
   jitterPx: vec2<f32>,
   invInSize: vec2<f32>,
   reproj: mat4x4<f32>,
-  usePrecompReproj: bool,
 ) -> vec3<f32> {
   if (params.mode.y <= 0.5) {
     let m = textureLoad(motionTex, nearTexel, 0).xy;
@@ -391,11 +390,7 @@ fn resolveSurfaceMotion(
     }
   }
   let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
-  let was = select(
-    reprojectFromMatrices(nearUv, nearDepth),
-    reprojectFromDepth(nearUv, nearDepth, reproj),
-    usePrecompReproj,
-  );
+  let was = reprojectFromDepth(nearUv, nearDepth, reproj);
   return vec3<f32>(nearUv - was.xy, was.z);
 }
 
@@ -453,7 +448,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
   if (dD > nearDepth) { nearDepth = dD; nearTexel = pD; }
 
   let reproj = mat4x4<f32>(v.reproj0, v.reproj1, v.reproj2, v.reproj3);
-  let surf = resolveSurfaceMotion(nearTexel, nearDepth, jitterPx, invInSize, reproj, true);
+  let surf = resolveSurfaceMotion(nearTexel, nearDepth, jitterPx, invInSize, reproj);
   return resolveFinish(
     vec2<i32>(v.pos.xy),
     outSize,
