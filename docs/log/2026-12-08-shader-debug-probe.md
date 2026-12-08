@@ -17,14 +17,14 @@
    - Keeps `?flags=shader-debug` lightweight in the main bundle by dynamically importing `shader-debug-overlay.ts` (`7.74 kB` / `3.14 kB` gzip lazy chunk).
    - Provides click + keyboard (`1`–`4`) zero-reload mode pills (`Split`, `Depth`, `Normals`, `Distance`), live split divider slider (`split` mode), `[P] Probe` crosshair capture layer + `Center` sample readout, and an `obs` hub sink surfacing `gpu.sky`, `gpu.terrain`, `gpu.atmosphere`, and `gpu.tonemap` (plus additional `gpu.*` passes) against `FRAME_BUDGET_MS.gpu`.
 
-## Checks & Measurements
+## Checks & Measurements (post `origin/main@dd0bf59` / `PR #554` merge, `0` diff in `packages/core`)
 
 - `pnpm exec biome check`: `0` errors across all touched files.
-- `pnpm exec turbo run typecheck --concurrency=3`: **25/25 packages** pass.
+- `pnpm exec turbo run typecheck --concurrency=3`: **25/25 packages** pass (`1.627 s`).
 - `node tools/check/src/cli.ts`: passes (layers, imports, determinism, task files, WGSL lint).
-- `pnpm --filter @arcward/render exec vitest run --project node src/shader-debug/pass.test.ts`: **4/4** tests pass (`2 ms`).
-- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/shader-debug/pass.browser.test.ts src/frame/renderer.browser.test.ts` (Apple Metal 3): **2/2 files, 9/9 tests pass in `1.31 s`** (`renderer.browser.test.ts` `6/6` `159 ms`, `pass.browser.test.ts` `3/3` `292 ms` verifying zero-allocation unflagged probe rejection, live `setShaderDebug`, datum `(0, 0, +1)` compute readback, and sky `depth = 0`).
-- `pnpm --filter @arcward/web exec vitest run --project node`: **18/18 files, 112/112 tests pass in `2.21 s`** (including `flags/shader-debug.test.ts` `3/3`).
-- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/shader-debug.browser.test.ts src/skeleton/skeleton.browser.test.ts`: **2/2 files, 11/11 tests pass in `18.90 s`** (and re-verified `shader-debug.browser.test.ts` **1/1 `4 ms`** after fixing `pointer-events: auto` on `probeLayer`).
+- `pnpm --filter @arcward/render exec vitest run --project node src/shader-debug/pass.test.ts`: **4/4** tests pass (`2 ms`). (`41/41` render Node suite **243/243** pass pre-merge.)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/shader-debug/pass.browser.test.ts src/frame/renderer.browser.test.ts` (Apple Metal 3, post-merge): **2/2 files, 9/9 tests pass in `1.57 s`** (`pass.browser.test.ts` **3/3 `74 ms`** verifying zero-alloc unflagged rejection, live `setShaderDebug`, datum `(0, 0, +1)` compute readback, and sky `depth = 0`; `renderer.browser.test.ts` **6/6 `170 ms`**).
+- `pnpm --filter @arcward/web exec vitest run --project node src/flags/shader-debug.test.ts`: **3/3** tests pass (`2 ms`). (`18/18` web Node suite **112/112** pass pre-merge.)
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/shader-debug.browser.test.ts`: **1/1 passes (`5 ms`, `785 ms` total)** (`skeleton.browser.test.ts` **10/10** pass pre-merge).
 - `pnpm --filter @arcward/web build`: `dist/assets/shader-debug-overlay-*.js` emitted as a lazy `7.76 kB` (`3.14 kB` gzip) chunk.
-- **Built-app headless Chromium E2E (`apps/web/dist`, `/r/amber-hollow?flags=shader-debug&telemetry=off`, Apple Metal 3):** verified zero-reload mode pills (`Depth`/`Normals`/`Distance`), `[P] Probe` crosshair layer capture (`0.500, 0.500` sky vs `0.500, 0.861` terrain -> `z 0.002963`, `dist 17.8 m`, `pos (-17.52, -0.01, -3.29) m`, `norm (0.102, -0.005, 0.995)`), live GPU budget chips (`sky 0.75ms`, `terrain 1.51ms`, `atmosphere 0.82ms`, `tonemap 0.98ms`, `shader-debug 0.94ms`), `0` console/page errors.
+- **Live Cloudflare preview (`https://3ac92705-arcward.kinlan-test.workers.dev/r/amber-hollow?flags=shader-debug&telemetry=off`, Apple Metal 3):** HTTP `200`, zero-reload mode pills (`Depth`/`Normals`/`Distance`), `[P] Probe` crosshair layer capture (`0.500, 0.500` sky vs `0.500, 0.861` terrain -> `z 0.002963`, `dist 17.8 m`, `pos (-17.52, -0.01, -3.29) m`, `norm (0.102, -0.005, 0.995)`), live GPU budget chips (`sky 0.75ms`, `terrain 1.57ms`, `atmosphere 0.85ms`, `tonemap 1.16ms`, `shader-debug 1.04ms`), `0` console/page errors.
