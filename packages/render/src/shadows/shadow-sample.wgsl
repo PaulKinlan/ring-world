@@ -105,14 +105,14 @@ fn shadowCascadeSample(clip: vec3<f32>, cascade: i32) -> f32 {
 }
 
 // One cascade at a point: filtered depth compare, with the point pushed off its surface
-// by a texel and a half of that cascade against acne (the cascades leave four texels of
-// margin round what the camera sees, and the filter takes one more).
+// along the normal to absorb adjacent-texel PCF offsets without detaching shadows at low
+// star elevations (the cascades leave four texels of margin round what the camera sees).
 fn shadowCascadeOne(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32 {
   let m = shadowU.cascadeViewProj[cascade];
   // The first row of an orthographic matrix is 1 / half-width, so a texel is 2 / (|row| * texels).
   let rowLen = length(vec3<f32>(m[0][0], m[1][0], m[2][0]));
   let texelM = 2.0 * shadowU.cascadeInfo.z / max(rowLen, 1e-9);
-  let clip = (m * vec4<f32>(worldPos + normal * (texelM * 1.5), 1.0)).xyz;
+  let clip = (m * vec4<f32>(worldPos + normal * (texelM * 0.65), 1.0)).xyz;
   // A point off the map (it can only be outside the view) or nearer the star than the map starts is lit.
   if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
     return 1.0;

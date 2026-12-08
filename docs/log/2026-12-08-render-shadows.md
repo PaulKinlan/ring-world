@@ -12,3 +12,34 @@ Claimed #156 and opened the draft pull request. Its dependencies are not on `mai
 `render-hifi-integration` (#152, unclaimed). Until they land this work uses a small
 local mirror of the #151 contract inside `packages/render/src/shadows/`, and the pull
 request stays a draft.
+
+## Completed implementation (`light` + helper `shadow-cascades`, `hydrogen-l-tf-xhigh`)
+
+1. **Contract swap (`ae35d65`):** Switched onto landed `@arcward/core` contracts (`#151`), removed the temporary local mirror, and wired cascade shadows, cascade blending, and cloud shadow modulation.
+2. **Height-field terrain shadows (`heightfield-math.ts`, `heightfield-blit.wgsl`, `heightfield-march.wgsl`, `heightfield.ts`, `function-source.ts`, `terrain-source.ts`, `5ef2180`):**
+   - 6-level (`laptop`) / 8-level (`hero`) texel-snapped ring-offset stack marching 96 steps towards the star over resident terrain tiles (`TileCacheTerrainSource` or analytic `FunctionTerrainSource`), storing `[full, far]` visibility.
+3. **Cascaded shadow maps & caster registry (`cascades.ts`, `casters.ts`, `cascade-part.ts`):**
+   - 2 cascades x `1024^2` (`laptop`, `400 m`) / 4 cascades x `2048^2` (`hero`, `1200 m`), texel-snapped light spheres (`CASTER_REACH_M = 1000 m`), `registerShadowCaster` / `SHADOW_CASTER_WGSL` / `SHADOW_DEPTH_STENCIL` (`depth32float`, `'less'`).
+   - Tuned bias to `SHADOW_DEPTH_BIAS_SLOPE_SCALE = 1.6` + `0.65 * texelM` receiver normal offset in `shadow-sample.wgsl` after inspecting `60°`/`30°`/`12°`/`4°` workbench captures: removes low-angle peter-panning on `0.45 m`, `0.85 m`, gate pillars, and `125 m` towers without grazing-face acne at `60°` or `12°`.
+4. **Screen-space contact shadows (`contact-math.ts`, `contact.wgsl`, `contact.ts`, `0e58918`, `6124512`):**
+   - Hero-only (`QUALITY_TIERS[level].contactShadows`) compute ray march over reversed-Z `depth32float`, faded across `30..45 m`. Switched `CONTACT_SHADOW_FORMAT` from `r8unorm` to `rgba8unorm` so `STORAGE_BINDING` succeeds on core WebGPU adapters without `texture-formats-tier1`.
+5. **Composition & `#152` compatibility (`pass.ts`, `resources.ts`, `shadow-at.ts`, `shadow-at.wgsl`, `shadow-sample.wgsl`):**
+   - `ShadowsPass` (`?flags=render-shadows`, `PASS_ORDER.shadows = 50`).
+   - Reserved `@group(1)` for `ShadowResources.for(device)` (`shadowAtWgsl(1)` emits `shadow-sample.wgsl`). Kept `shadow-at.wgsl` as the zero-binding neutral stub matching `#152` (`PR #368`) so existing passes compile cleanly until `#152` + `#156` wire `@group(1)` in lit shaders.
+6. **Workbench & GPU check (`packages/render/workbench/shadows.html`, `src/shadows/workbench.ts`, `tools/bench/gpu-checks/render-shadows.ts`, `c0be7e8`):**
+   - Analytic `FunctionTerrainSource` terrain + 13 boxes spanning cascade boundaries, `shadowAtWgsl(1)` lit pass, star elevation/azimuth sliders, sweep/walk modes, and `hf-level` / `cascade` / `shadow` overlays.
+
+## Verification
+
+- **Tests (`9/9` shadow files, `66/66` tests PASS on `apple metal-3` + Node):**
+  - Node (`5/5` files, `50/50` tests): `casters.test.ts` (7), `contact-math.test.ts` (4), `terrain-source.test.ts` (3), `cascades.test.ts` (20, `computeCascades` ~`0.7-4.6 us/call`), `heightfield-math.test.ts` (16).
+  - Browser WebGPU (`4/4` files, `16/16` tests on `apple metal-3`, 0 GPU validation errors): `contact.browser.test.ts` (1), `pass.browser.test.ts` (2), `cascade-part.browser.test.ts` (8), `heightfield.browser.test.ts` (5).
+- **Real-GPU check (`pnpm bench --headless --gpu-check render-shadows`, synthetic workbench scene, `apple metal-3`, `0` errors):**
+  - See [GPU check report](gpu/2026-12-08-render-shadows.md) and captures under `docs/log/gpu/2026-12-08-render-shadows/`.
+  - `laptop` (`1920x1080`, `low`, budget `0.6 ms` p95): walk `0.209 ms` p50 / `0.236 ms` p95 (**PASS**); continuous-HF sweep `0.418 ms` p50 / `0.786 ms` p95 (`gpu.tonemap` `0.982 / 0.982 ms`).
+  - `hero` (`2560x1440`, `high`, budget `1.2 ms` p95): walk `1.345 ms` p50 / `1.942 ms` p95; sweep `1.657 ms` p50 / `2.357 ms` p95 (measured at 60 Hz under Metal 3 DVFS where baseline `gpu.tonemap` is `1.852 / 2.046 ms`).
+  - Visually inspected `60°`, `30°`, `12°` (laptop & hero), `4°`, `debug-hf-levels-12deg`, and `debug-cascades-12deg`: zero acne, grounded contact, smooth HF level & cascade transitions.
+
+## Pending upstream integration
+
+- `PR #360` stays draft until `#152` (`render-hifi-integration`, `PR #368`) and `#85` (`render-trees`, `PR #344`) land on `main`, after which `origin/main` can be merged cleanly, `ref-first-light` / `great-forest-walk` re-checked with lit `shadowAt` + trees wired, and `PR #360` marked ready for review.

@@ -371,7 +371,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
     r.frame();
     // The shadow of the box's centre lands 7 m of height further from the star: 3.5 m back.
     const texel = r.part.frame.texelM[0] as number;
-    const off = 1.5 * texel; // the receiver offset `shadowAt` applies along the normal
+    const off = 0.65 * texel; // the receiver offset `shadowAt` applies along the normal
     const nx: V3 = [1, 0, 0];
     const [thrown, under, top, side, topBare, sideBare] = await r.probe([
       [16.5, 0, GROUND, 0],

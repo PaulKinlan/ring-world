@@ -18,7 +18,7 @@
 // `render-hifi-integration`), so this script measures on the synthetic shadows workbench
 // (`FunctionTerrainSource` + 13 box casters) and reports that explicitly.
 import { mkdir, rename } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type Browser, chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -43,7 +43,9 @@ const defaultOutDir = resolve(
   `../../../../docs/log/gpu/${dateStamp}-render-shadows`,
 );
 const outDir = args.has('no-shots') ? '' : (args.get('out') ?? defaultOutDir);
-const root = resolve(fileURLToPath(import.meta.url), '../../../../packages/render');
+const repoRoot = resolve(fileURLToPath(import.meta.url), '../../../..');
+const root = resolve(repoRoot, 'packages/render');
+const relPath = (p: string) => relative(repoRoot, p).replaceAll('\\', '/');
 
 interface WbHist {
   count: number;
@@ -334,7 +336,7 @@ try {
       }, s.scene);
       const file = join(outDir, s.name);
       await shotPage.screenshot({ path: file });
-      log(`- \`${s.name}\` -> \`${file}\``);
+      log(`- \`${s.name}\` -> \`${relPath(file)}\``);
     }
     await shotPage.close();
     await shotCtx.close();
@@ -367,7 +369,7 @@ try {
     });
     const heroFile = join(outDir, 'angle-12deg-hero.png');
     await heroPage.screenshot({ path: heroFile });
-    log(`- \`angle-12deg-hero.png\` -> \`${heroFile}\``);
+    log(`- \`angle-12deg-hero.png\` -> \`${relPath(heroFile)}\``);
     await heroPage.close();
     await heroCtx.close();
 
@@ -404,7 +406,7 @@ try {
     if (rawVidPath) {
       const targetVid = join(outDir, 'shimmer-star-sweep.webm');
       await rename(rawVidPath, targetVid);
-      log(`- \`shimmer-star-sweep.webm\` -> \`${targetVid}\``);
+      log(`- \`shimmer-star-sweep.webm\` -> \`${relPath(targetVid)}\``);
     }
     log('');
   }

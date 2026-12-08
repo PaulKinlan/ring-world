@@ -72,7 +72,7 @@ export const SHADOW_CASTER_UNIFORM_BYTES = SHADOW_CASTER_UNIFORM_FLOATS * 4; // 
  */
 export const SHADOW_DEPTH_BIAS = 4;
 /** Depth bias per unit of depth slope (depth change across one texel of the map). */
-export const SHADOW_DEPTH_BIAS_SLOPE_SCALE = 2;
+export const SHADOW_DEPTH_BIAS_SLOPE_SCALE = 1.6;
 
 /**
  * The depth state every caster pipeline uses. Depth 0 is nearest the star and the maps
