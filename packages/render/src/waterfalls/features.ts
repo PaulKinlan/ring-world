@@ -6,6 +6,7 @@
 
 import type { RingSpec } from '@arcward/core';
 import { floorMod, TILE_BASE_M } from '@arcward/core';
+import { DEFAULT_RAPIDS_TUNING, type RapidsTuning } from '../water/pass.ts';
 
 /** Mirrors `FEATURE_KIND` in `packages/worldgen/src/water/network/features.ts`. */
 export const WATERFALL_FEATURE_KIND = {
@@ -70,22 +71,9 @@ export interface WaterfallFeature {
 }
 
 /**
- * Rapids tuning parameters shared with `WaterPass` (`packages/render/src/water/pass.ts`, #323).
- * Staged behind optional method call `water.setRapidsTuning?.(tuning)` until PR #404 integrates.
+ * Rapids tuning parameters shared directly with `WaterPass` (`packages/render/src/water/pass.ts`, #323).
  */
-export interface RapidsTuning {
-  readonly slopeThreshold: number;
-  readonly speedThresholdMs: number;
-  readonly foamGain: number;
-  readonly foamBrightness: number;
-}
-
-export const DEFAULT_RAPIDS_TUNING: Readonly<RapidsTuning> = {
-  slopeThreshold: 0.05,
-  speedThresholdMs: 1.1,
-  foamGain: 1.0,
-  foamBrightness: 1.0,
-};
+export { DEFAULT_RAPIDS_TUNING, type RapidsTuning };
 
 export const WATERFALL_RAPIDS_TUNING: Readonly<RapidsTuning> = {
   slopeThreshold: 0.018,
@@ -375,7 +363,7 @@ export function buildWaterfallPreset(
           chuteRunM: 85,
           flowDirS: 1,
           flowDirU: 0,
-          rapidsRadiusM: 34,
+          rapidsRadiusM: 12,
         },
       ],
     };

@@ -18,13 +18,16 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
+import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
 import { createSkyPass } from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
+import { WaterPass, flag as waterFlag } from '../water/pass.ts';
 import {
   buildWaterfallPreset,
   type RapidsTuning,
@@ -281,7 +284,7 @@ describe('WaterfallsPass WebGPU integration', () => {
     expect(wfPass.stats.drawnVolumes).toBe(1);
     expect(maxPixelDiff(laptopRgba, heroRgba)).toBeGreaterThan(2);
     expect(fatals).toEqual([]);
-  });
+  }, 90_000);
 
   it('draws visible sunlit 5 km rim cascade at 200 km distance and respects terrain depth occlusion', async (t) => {
     if (!(await hasWebGpu())) {
@@ -398,5 +401,95 @@ describe('WaterfallsPass WebGPU integration', () => {
     occWf.setFeatures(synth10.features);
     const occWithFall = (await captureFrame(occR)).rgba;
     expect(maxPixelDiff(occBg, occWithFall)).toBe(0);
-  });
+  }, 90_000);
+
+  it('wires live WaterPass setRapidsTuning and rapidsBoostAt along a 10 m waterfall and rapids reach', async (t) => {
+    if (!(await hasWebGpu())) {
+      t.skip('No WebGPU adapter in browser environment');
+      return;
+    }
+
+    const ring = skyPresetById('tuned').spec;
+    const synth10 = createSyntheticWaterfallScene('cascade-10m', ring);
+    const view = new FakeView();
+    const skyPass = createSkyPass();
+    const terrainPass = new TerrainPass({ initialQuality: 'low', detail: false });
+    terrainPass.setSuppressFlatWaterBeforeM(3600);
+    const sceneCopyPass = new SceneCopyPass();
+    const waterPass = new WaterPass({ initialQuality: 'low' });
+    const atmosPass = createAtmospherePass();
+    const wfPass = createWaterfallsPass({
+      look: waterLookFor('clear-teal'),
+      initialFeatures: synth10.features,
+    });
+    wfPass.connectWaterPass(waterPass);
+
+    const fatals: string[] = [];
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([
+        'render-sky',
+        'render-terrain',
+        HIFI_FLAG,
+        waterFlag,
+        'render-atmosphere',
+        waterfallsFlag,
+      ]),
+      quality: 'low',
+      passes: [
+        { id: 'sky', module: { default: () => skyPass } },
+        { id: 'terrain', module: { default: () => terrainPass } },
+        { id: 'scene-copy', module: { default: () => sceneCopyPass } },
+        { id: 'water', module: { default: () => waterPass } },
+        { id: 'atmosphere', module: { default: () => atmosPass } },
+        { id: 'waterfalls', module: { default: () => wfPass } },
+      ],
+      view,
+      input: null,
+      onFatal: (reason) => fatals.push(reason),
+    });
+    r.uniforms.lightFill = skyLightFill;
+    created.push(r);
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 6);
+    skyPass.uploadOverview(buildOverview(ring));
+
+    for (const tile of synth10.buildTiles()) {
+      terrainPass.preloadTile(tile);
+      if (tile.key.level === 0) {
+        waterPass.upsertTile(tile, { rapidsBoostAt: wfPass.rapidsBoostAt });
+      }
+    }
+    expect(waterPass.stats.residentTiles).toBeGreaterThan(0);
+
+    const rap = synth10.features.find((f) => f.kind === 'rapids');
+    if (!rap) throw new Error('missing rapids feature in cascade-10m');
+    expect(wfPass.rapidsBoostAt(rap.ts0 * 64 + rap.s + 24, rap.u)).toBeGreaterThan(0.5);
+    expect(wfPass.rapidsBoostAt(rap.ts0 * 64 + rap.s, rap.u + 200)).toBe(0);
+
+    const cam = synth10.defaultCamera;
+    const camTs0 = Math.floor(cam.s / 64);
+    view.set(
+      {
+        ts0: camTs0,
+        s: cam.s - camTs0 * 64,
+        u: cam.u,
+        h: cam.h,
+        yaw: cam.yaw,
+        pitch: cam.pitch,
+        fovRad: (cam.fovDeg * Math.PI) / 180,
+        timeS: timeForDayFraction(ring, cam.s, 0.46),
+        mode: VIEW_MODE.fly,
+      },
+      true,
+    );
+
+    wfPass.setAnimationTime(1.5);
+    await captureFrame(r);
+    expect(waterPass.stats.drawnTiles).toBeGreaterThan(0);
+    expect(wfPass.stats.drawnRibbons).toBe(1);
+    expect(fatals).toEqual([]);
+  }, 90_000);
 });

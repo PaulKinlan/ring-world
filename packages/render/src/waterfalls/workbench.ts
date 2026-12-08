@@ -1,7 +1,8 @@
 // Interactive workbench backing `packages/render/workbench/waterfalls.html` (#325).
-// Renders SkyPass (260) + TerrainPass (200) + AtmospherePass (300) + WaterfallsPass (305)
-// across the three required synthetic presets: `cascade-10m`, `cataract-300m`, and `rim-cascade-5km`
-// (both at the base and from 200 km away), with laptop (`billboards`) vs hero (`volume`) toggle.
+// Renders SkyPass (260) + TerrainPass (200) + SceneCopyPass (270) + WaterPass (280) +
+// AtmospherePass (300) + WaterfallsPass (305) across the three required synthetic presets:
+// `cascade-10m`, `cataract-300m`, and `rim-cascade-5km` (both at the base and from 200 km away),
+// with laptop (`billboards`) vs hero (`volume`) toggle and live `WaterPass` rapids boost wiring.
 import { waterLookFor } from '@arcward/content';
 import {
   floorMod,
@@ -23,10 +24,12 @@ import { createAtmospherePass } from '../atmosphere/pass.ts';
 import type { PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { FakeView } from '../frame/testing.ts';
+import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
 import { createSkyPass } from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
+import { WaterPass } from '../water/pass.ts';
 import type { WaterfallFeature, WaterfallPresetId } from './features.ts';
 import { WaterfallsPass, type WaterfallsPassStats } from './pass.ts';
 import { createSyntheticWaterfallScene, type SyntheticWaterfallScene } from './synthetic.ts';
@@ -114,19 +117,34 @@ const terrainPass = new TerrainPass({
   initialQuality: tier === 'hero' ? 'high' : 'low',
   detail: true,
 });
+terrainPass.setSuppressFlatWaterBeforeM(3600);
+const sceneCopyPass = new SceneCopyPass();
+const waterPass = new WaterPass({
+  initialQuality: tier === 'hero' ? 'high' : 'low',
+});
 const atmosPass = createAtmospherePass();
 const waterfallsPass = new WaterfallsPass({ look: waterLookFor('clear-teal') });
+waterfallsPass.connectWaterPass(waterPass);
 
 const passes: PassEntry[] = [
   { id: 'sky', module: { default: () => skyPass } },
   { id: 'terrain', module: { default: () => terrainPass } },
+  { id: 'scene-copy', module: { default: () => sceneCopyPass } },
+  { id: 'water', module: { default: () => waterPass } },
   { id: 'atmosphere', module: { default: () => atmosPass } },
   { id: 'waterfalls', module: { default: () => waterfallsPass } },
 ];
 
 const renderer = new Renderer({
   canvas,
-  flags: new Set(['render-sky', 'render-terrain', 'render-atmosphere', 'render-waterfalls']),
+  flags: new Set([
+    'render-sky',
+    'render-terrain',
+    'render-hifi',
+    'render-water',
+    'render-atmosphere',
+    'render-waterfalls',
+  ]),
   quality: tier === 'hero' ? 'high' : 'low',
   readable: true,
   passes,
@@ -180,9 +198,18 @@ function applyScenario(resetCam: boolean): void {
       dryMode && f.kind === 'rimCascade' ? { ...f, kind: 'dryCascade', dischargeM3s: 0 } : f,
     );
     waterfallsPass.setFeatures(featList);
-    waterfallsPass.setLook(waterLookFor(preset === 'cascade-10m' ? 'clear-teal' : 'default'));
+    waterfallsPass.connectWaterPass(waterPass);
+    const look = waterLookFor(preset === 'cascade-10m' ? 'clear-teal' : 'default');
+    waterfallsPass.setLook(look);
+    waterPass.setLook(look);
+    waterPass.clearTiles();
+    const waterTileLevel = preset === 'cascade-10m' ? 0 : 2;
     for (const tile of scene.buildTiles()) {
       terrainPass.preloadTile(tile);
+      // WaterPass renders every resident tile without quadtree LOD selection; upload a single level.
+      if (tile.key.level === waterTileLevel) {
+        waterPass.upsertTile(tile, { rapidsBoostAt: waterfallsPass.rapidsBoostAt });
+      }
     }
   }
 
@@ -393,7 +420,7 @@ async function boot(): Promise<void> {
   hub.setContext({ gpu: gpuDesc });
   renderer.setRing(ring);
   const tEnd = performance.now() + 10_000;
-  while (renderer.stats.passes.length < 4 && performance.now() < tEnd) {
+  while (renderer.stats.passes.length < 6 && performance.now() < tEnd) {
     await new Promise((r) => setTimeout(r, 10));
   }
   skyPass.uploadOverview(buildOverview(ring));

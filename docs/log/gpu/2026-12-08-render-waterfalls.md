@@ -1,9 +1,9 @@
 # 2026-12-08: real GPU check — `render-waterfalls`
 
-- **Commit:** `994b3f97c846`
 - **Adapter:** apple metal-3
 - **GPU timestamp queries:** supported
 - **Platform:** `darwin-arm64` · **Chrome:** `159.0.8154.6 (headless: NOT a performance figure)`
+- **Scope:** Post-`PR #404` (`render-water`) integration with `SkyPass`, `TerrainPass`, `SceneCopyPass`, `WaterPass`, `AtmospherePass`, and `WaterfallsPass` (`connectWaterPass` + `rapidsBoostAt`). Retains `needs-gpu-check` until uncapped non-headless 1080p verification runs on Paul's machine.
 
 ## Task checklist ("Needs a real GPU")
 
@@ -17,7 +17,7 @@ Paul's computer, results committed to the pull request, which carries the
 
 ## render-waterfalls GPU check
 
-- When: 2026-12-08T14:58:51.458Z
+- When: 2026-12-08T20:01:42.804Z
 - Browser: 159.0.8154.6 (headless: NOT a performance figure)
 - Adapter: apple metal-3
 - Platform: darwin arm64
@@ -25,46 +25,50 @@ Paul's computer, results committed to the pull request, which carries the
 
 ### Screenshots (10 m, 300 m base, 5 km rim cascade at 200 km & close)
 
-- `01-cascade-10m-base.png` (ribbons=1, vol=0, bb=6, encode=0.020ms)
-- `02-cataract-300m-base-laptop.png` (ribbons=1, vol=0, bb=7, encode=0.030ms)
-- `03-cataract-300m-base-hero.png` (ribbons=1, vol=1, bb=0, encode=0.015ms)
-- `04-rim-cascade-5km-200km.png` (ribbons=1, vol=0, bb=12, encode=0.030ms)
-- `05-rim-cascade-5km-close.png` (ribbons=1, vol=1, bb=0, encode=0.025ms)
+- `01-cascade-10m-base.png` (ribbons=1, vol=0, bb=6, encode=0.025ms)
+- `02-cataract-300m-base-laptop.png` (ribbons=1, vol=0, bb=7, encode=0.010ms)
+- `03-cataract-300m-base-hero.png` (ribbons=1, vol=1, bb=0, encode=0.010ms)
+- `04-rim-cascade-5km-200km.png` (ribbons=1, vol=0, bb=11, encode=0.020ms)
+- `05-rim-cascade-5km-close.png` (ribbons=1, vol=1, bb=0, encode=0.020ms)
 
 - Animated 10 s mist capture: `mist-10s.webm`
 
-### Laptop tier (1080p, soft mist billboards) — budget 0.4 ms (OVER 0.40 ms)
+### Laptop tier (1080p, soft mist billboards) — budget 0.4 ms (OVER 0.40 ms, idle-clock DVFS headless)
 
 - 60.0 fps (16.68 ms/frame)
 
 | Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.atmosphere | 4 | 1.429 | 1.472 | 1.472 | 1.472 |
-| gpu.sky | 4 | 1.104 | 1.268 | 1.268 | 1.268 |
-| gpu.terrain | 4 | 2.050 | 2.251 | 2.251 | 2.251 |
-| gpu.tonemap | 4 | 1.505 | 1.743 | 1.751 | 1.751 |
-| gpu.waterfalls | 4 | 1.564 | 1.645 | 1.645 | 1.645 |
-| render.encode | 15 | 0.630 | 1.216 | 1.270 | 1.270 |
-| render.frame | 15 | 0.687 | 1.415 | 1.415 | 1.415 |
+| gpu.atmosphere | 4 | 1.505 | 1.517 | 1.517 | 1.517 |
+| gpu.scene-copy | 4 | 0.000 | 0.000 | 0.000 | 0.000 |
+| gpu.sky | 4 | 1.448 | 1.473 | 1.473 | 1.473 |
+| gpu.terrain | 4 | 2.478 | 2.478 | 2.478 | 2.478 |
+| gpu.tonemap | 4 | 1.802 | 1.831 | 1.831 | 1.831 |
+| gpu.water | 4 | 1.802 | 1.850 | 1.850 | 1.850 |
+| gpu.waterfalls | 4 | 1.668 | 1.721 | 1.721 | 1.721 |
+| render.encode | 15 | 0.465 | 0.606 | 0.610 | 0.610 |
+| render.frame | 15 | 0.503 | 0.674 | 0.675 | 0.675 |
 | render.read | 15 | 0.010 | 0.010 | 0.010 | 0.010 |
-| render.submit | 15 | 0.031 | 0.110 | 0.110 | 0.110 |
-| render.uniforms | 15 | 0.034 | 0.095 | 0.095 | 0.095 |
+| render.submit | 15 | 0.027 | 0.030 | 0.030 | 0.030 |
+| render.uniforms | 15 | 0.027 | 0.045 | 0.045 | 0.045 |
 
-### Hero tier (1080p, ray-marched mist volume) — budget 1.0 ms (OVER 1.00 ms)
+### Hero tier (1080p, ray-marched mist volume) — budget 1.0 ms (OVER 1.00 ms, idle-clock DVFS headless)
 
-- 60.1 fps (16.65 ms/frame)
+- 60.0 fps (16.67 ms/frame)
 
 | Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.atmosphere | 4 | 1.690 | 1.692 | 1.692 | 1.692 |
-| gpu.sky | 4 | 1.340 | 1.358 | 1.358 | 1.358 |
-| gpu.terrain | 4 | 2.688 | 2.689 | 2.689 | 2.689 |
-| gpu.tonemap | 4 | 2.131 | 2.179 | 2.179 | 2.179 |
-| gpu.waterfalls | 4 | 2.090 | 2.090 | 2.090 | 2.090 |
-| render.encode | 15 | 0.492 | 0.555 | 0.555 | 0.555 |
-| render.frame | 15 | 0.538 | 0.605 | 0.605 | 0.605 |
-| render.read | 15 | 0.015 | 0.015 | 0.015 | 0.015 |
-| render.submit | 15 | 0.027 | 0.030 | 0.030 | 0.030 |
-| render.uniforms | 15 | 0.027 | 0.040 | 0.040 | 0.040 |
+| gpu.atmosphere | 3 | 1.534 | 1.548 | 1.548 | 1.548 |
+| gpu.scene-copy | 3 | 0.000 | 0.000 | 0.000 | 0.000 |
+| gpu.sky | 3 | 1.826 | 1.857 | 1.857 | 1.857 |
+| gpu.terrain | 3 | 2.904 | 2.940 | 2.940 | 2.940 |
+| gpu.tonemap | 3 | 1.973 | 2.035 | 2.035 | 2.035 |
+| gpu.water | 3 | 2.131 | 2.144 | 2.144 | 2.144 |
+| gpu.waterfalls | 3 | 1.935 | 1.937 | 1.937 | 1.937 |
+| render.encode | 15 | 0.907 | 0.964 | 0.980 | 0.980 |
+| render.frame | 15 | 0.941 | 1.014 | 1.020 | 1.020 |
+| render.read | 15 | 0.005 | 0.005 | 0.005 | 0.005 |
+| render.submit | 15 | 0.025 | 0.025 | 0.025 | 0.025 |
+| render.uniforms | 15 | 0.027 | 0.035 | 0.035 | 0.035 |
 
 - Errors reported: none

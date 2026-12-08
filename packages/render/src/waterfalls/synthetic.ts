@@ -106,10 +106,17 @@ export function createSyntheticWaterfallScene(
     const plungeCarve =
       smoothstep(main.widthM * 1.7 + 12, 0, footDist) * Math.min(8, main.dropM * 0.08 + 2.2);
 
+    const downstreamCarve =
+      preset === 'cascade-10m' && along > main.chuteRunM * 0.55
+        ? smoothstep(channelHalfW * 1.35, 0, across) *
+          smoothstep(main.chuteRunM * 0.5, main.chuteRunM * 0.85, along) *
+          1.8
+        : 0;
+
     const wallExtra =
       wallRise * (cliffTransition * 18 + (preset === 'cataract-300m' ? 110 : 9) + ridgeNoise);
 
-    return plateauH + wallExtra - channelCarve - plungeCarve;
+    return plateauH + wallExtra - channelCarve - plungeCarve - downstreamCarve;
   };
 
   const materialAt = (sAbsM: number, uM: number, h: number): number => {
@@ -244,11 +251,11 @@ export function createSyntheticWaterfallScene(
   let defaultCamera: SyntheticWaterfallScene['defaultCamera'];
   if (preset === 'cascade-10m') {
     defaultCamera = {
-      s: floorMod(lipS + 62, c),
-      u: lipU - 6,
-      h: baseBedH + 8.5,
-      yaw: Math.atan2(6, -54),
-      pitch: 0.02,
+      s: floorMod(lipS + 86, c),
+      u: lipU - 10,
+      h: baseBedH + 11.5,
+      yaw: Math.atan2(10, -78),
+      pitch: -0.055,
       fovDeg: 62,
     };
   } else if (preset === 'cataract-300m') {
