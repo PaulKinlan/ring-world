@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { seedAddress, telemetryCookie, telemetryEnabled } from './consent.ts';
+import { applyTelemetryQuery, seedAddress, telemetryCookie, telemetryEnabled } from './consent.ts';
 import { scrubStack, scrubText, scrubUrl } from './scrub.ts';
 
 describe('scrubbing (docs/design/32)', () => {
@@ -16,6 +16,10 @@ describe('scrubbing (docs/design/32)', () => {
   it('keeps stack file and line', () => {
     const s = 'Error: x\n    at f (https://a.test/assets/m.js?v=1:10:5)';
     expect(scrubStack(s)).toBe('Error: x\n    at f (https://a.test/assets/m.js:10:5)');
+  });
+  it('drops the whole query in a stack frame, colons included', () => {
+    const s = 'at f (https://a.test/m.js?token=abc:def:10:5)';
+    expect(scrubStack(s)).toBe('at f (https://a.test/m.js:10:5)');
   });
   it('caps long free text', () => {
     expect(scrubText('y'.repeat(2000)).length).toBeLessThan(510);
@@ -42,6 +46,40 @@ describe('telemetry switch', () => {
     expect(telemetryCookie(true, false)).toBe(
       'arcward_telemetry=; Max-Age=0; Path=/; SameSite=Lax',
     );
+  });
+});
+
+describe('applyTelemetryQuery', () => {
+  it('keeps ?telemetry=off in the URL when the cookie could not be stored', () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { document: g.document, location: g.location, history: g.history };
+    let replaced = false;
+    g.document = {
+      get cookie() {
+        return '';
+      },
+      set cookie(_v: string) {},
+    };
+    g.location = { search: '?telemetry=off', pathname: '/r/x', hash: '', protocol: 'https:' };
+    g.history = { state: null, replaceState: () => (replaced = true) };
+    try {
+      expect(applyTelemetryQuery('?telemetry=off')).toBe('?telemetry=off');
+      expect(replaced).toBe(false);
+      let jar = '';
+      g.document = {
+        get cookie() {
+          return jar;
+        },
+        set cookie(v: string) {
+          jar = v.split(';')[0] ?? '';
+        },
+      };
+      (g.location as { search: string }).search = '?telemetry=off&a=1';
+      expect(applyTelemetryQuery('?telemetry=off&a=1')).toBe('?a=1');
+      expect(replaced).toBe(true);
+    } finally {
+      Object.assign(g, saved);
+    }
   });
 });
 

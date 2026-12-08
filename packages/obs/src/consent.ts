@@ -34,13 +34,16 @@ function cookieValue(cookie: string): string | undefined {
   return undefined;
 }
 
-/** Whether telemetry may leave this browser. `?telemetry=on|off` wins, then the setting, then GPC. */
+/**
+ * Whether telemetry may leave this browser. Global Privacy Control always wins (a shared
+ * link cannot override it); then `?telemetry=on|off`; then the stored setting.
+ */
 export function telemetryEnabled(env: ConsentEnv = browserEnv()): boolean {
+  if (env.gpc) return false;
   const q = new URLSearchParams(env.search).get('telemetry');
   if (q === 'off') return false;
   if (q === 'on') return true;
-  if (cookieValue(env.cookie) === 'off') return false;
-  return !env.gpc;
+  return cookieValue(env.cookie) !== 'off';
 }
 
 /** The cookie string that records the setting. */
@@ -61,11 +64,33 @@ export function setTelemetry(on: boolean): boolean {
   return true;
 }
 
-/** Applies `?telemetry=off|on` to the stored setting, so the choice outlives the link. */
-export function applyTelemetryQuery(search: string = browserEnv().search): void {
-  const q = new URLSearchParams(search).get('telemetry');
-  if (q === 'off') setTelemetry(false);
-  else if (q === 'on') setTelemetry(true);
+/**
+ * Applies `?telemetry=off|on` to the stored setting, so the choice outlives the link,
+ * then removes the parameter from the address bar. Otherwise a later change in the
+ * settings would be undone by the same URL on the reload that applies it. Call it before
+ * `startHub`. Returns the URL search string without the parameter.
+ */
+export function applyTelemetryQuery(search: string = browserEnv().search): string {
+  const params = new URLSearchParams(search);
+  const q = params.get('telemetry');
+  if (q !== 'off' && q !== 'on') return search;
+  setTelemetry(q === 'on');
+  // Keep the parameter unless the setting really was stored (cookies can be blocked);
+  // otherwise removing it would silently undo an opt-out.
+  const doc = (globalThis as { document?: { cookie: string } }).document;
+  const stored = cookieValue(doc?.cookie ?? '') === 'off';
+  if (stored !== (q === 'off')) return search;
+  params.delete('telemetry');
+  const rest = params.toString();
+  const next = rest ? `?${rest}` : '';
+  const g = globalThis as {
+    location?: { pathname: string; hash: string; search: string };
+    history?: { replaceState(data: unknown, unused: string, url: string): void; state: unknown };
+  };
+  if (g.history && g.location && g.location.search === search) {
+    g.history.replaceState(g.history.state, '', `${g.location.pathname}${next}${g.location.hash}`);
+  }
+  return next;
 }
 
 /**

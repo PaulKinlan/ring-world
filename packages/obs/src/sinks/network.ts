@@ -1,8 +1,8 @@
 // Sends ObsBatch JSON to the collector: fetch(keepalive) on the timer, sendBeacon on
 // page hide (plan section 10). Records are grouped by the context they were made under,
 // so a batch never carries an address from after its records.
-import type { ObsContext, ObsRecord } from '@arcward/core';
-import { splitBatches } from '../batch.ts';
+import { OBS_MAX_BATCH_BYTES, type ObsContext, type ObsRecord } from '@arcward/core';
+import { splitBatches, utf8Length } from '../batch.ts';
 import type { Sink } from '../sink.ts';
 
 /** Records held while the network is slow; beyond this the oldest non-errors go. */
@@ -25,6 +25,8 @@ interface Group {
 export interface NetworkSink extends Sink {
   /** Bodies that failed or records dropped so far; reported as `obs.net.*` counts. */
   readonly stats: { sent: number; failed: number; dropped: number };
+  /** Resolves when the outbox is drained and no request is in flight. For tests. */
+  idle(): Promise<void>;
 }
 
 function defaultBeacon(url: string, body: string): boolean {
@@ -50,43 +52,121 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     }
   }
 
+  /**
+   * Requests go one at a time, because the 64 KB keepalive quota is shared by all in
+   * flight. Unsent records stay in `groups` (bounded by `trim`) until their request
+   * starts, so page hide can still beacon them and nothing is sent twice.
+   */
+  let inFlight: Promise<void> | undefined;
+  let draining = false;
+
+  function post(body: string): Promise<void> {
+    return doFetch(opts.endpoint, {
+      method: 'POST',
+      body,
+      keepalive: true,
+      headers: { 'content-type': 'application/json' },
+    }).then(
+      (res) => {
+        if (res.ok) stats.sent++;
+        else stats.failed++;
+      },
+      () => {
+        stats.failed++;
+      },
+    );
+  }
+
+  /** Takes the next body off the front of the outbox, or undefined when it is empty. */
+  function next(): string | undefined {
+    while (groups.length > 0) {
+      const g = groups[0];
+      if (!g || g.records.length === 0) {
+        groups.shift();
+        continue;
+      }
+      let r: ReturnType<typeof splitBatches>;
+      try {
+        r = splitBatches(g.ctx, g.records, opts.maxBytes);
+      } catch {
+        // One bad group must not block the others.
+        stats.dropped += g.records.length;
+        held -= g.records.length;
+        groups.shift();
+        continue;
+      }
+      const n = r.covers[0] ?? g.records.length;
+      g.records.splice(0, n);
+      held -= n;
+      if (r.bodies.length === 0) {
+        stats.dropped += r.dropped;
+        continue;
+      }
+      return r.bodies[0];
+    }
+    return undefined;
+  }
+
+  function pump(): void {
+    if (inFlight || !draining) return;
+    const body = next();
+    if (body === undefined) {
+      draining = false;
+      return;
+    }
+    inFlight = post(body).then(() => {
+      inFlight = undefined;
+      pump();
+    });
+  }
+
   function send(final: boolean): void {
     if (errorTimer !== undefined) clearTimeout(errorTimer);
     errorTimer = undefined;
-    const out = groups;
+    if (!final) {
+      draining = true;
+      pump();
+      return;
+    }
+    // Page hide: there is no later. Everything not yet started goes by beacon. Beacons
+    // share one quota of about 64 KB, so errors go first, then the rest while it fits.
+    draining = false;
+    const gs = groups;
     groups = [];
     held = 0;
-    for (const g of out) {
-      if (g.records.length === 0) continue;
-      const { bodies, dropped } = splitBatches(g.ctx, g.records, opts.maxBytes);
-      stats.dropped += dropped;
-      for (const body of bodies) {
-        if (final) {
-          if (beacon(opts.endpoint, body)) stats.sent++;
-          else stats.failed++;
-        } else {
-          doFetch(opts.endpoint, {
-            method: 'POST',
-            body,
-            keepalive: true,
-            headers: { 'content-type': 'application/json' },
-          }).then(
-            (res) => {
-              if (res.ok) stats.sent++;
-              else stats.failed++;
-            },
-            () => {
-              stats.failed++;
-            },
-          );
+    const bodiesOf = (pick: (r: ObsRecord) => boolean): string[] => {
+      const out: string[] = [];
+      for (const g of gs) {
+        const recs = g.records.filter(pick);
+        if (recs.length === 0) continue;
+        try {
+          const r = splitBatches(g.ctx, recs, opts.maxBytes);
+          stats.dropped += r.dropped;
+          out.push(...r.bodies);
+        } catch {
+          stats.dropped += recs.length;
         }
       }
+      return out;
+    };
+    let budget = opts.maxBytes ?? OBS_MAX_BATCH_BYTES;
+    for (const body of [...bodiesOf((r) => r.k === 'error'), ...bodiesOf((r) => r.k !== 'error')]) {
+      const len = utf8Length(body);
+      if (len > budget || !beacon(opts.endpoint, body)) {
+        stats.failed++;
+        continue;
+      }
+      budget -= len;
+      stats.sent++;
     }
   }
 
   return {
     name: 'network',
     stats,
+    async idle() {
+      while (inFlight) await inFlight;
+    },
     write(records, ctx) {
       let g = groups[groups.length - 1];
       if (!g || g.ctx !== ctx) {

@@ -8,7 +8,7 @@ import {
   observeReports,
 } from './browser-sources.ts';
 import { telemetryEnabled } from './consent.ts';
-import { attachLocal, currentThread, flushAll, obs } from './recorder.ts';
+import { attachLocal, currentThread, flushAll, nowEpoch, obs } from './recorder.ts';
 import { scrubText } from './scrub.ts';
 import type { Sink } from './sink.ts';
 import { consoleSink } from './sinks/console.ts';
@@ -47,6 +47,13 @@ export interface Hub {
   stop(): void;
 }
 
+/** Contexts remembered for records that arrive late from workers. */
+const CONTEXT_HISTORY = 256;
+
+function recordTime(r: ObsRecord): number {
+  return r.k === 'span' ? r.t0 : r.t;
+}
+
 /** Ring names a player typed must not reach telemetry (docs/design/32 P1). */
 function safeContext(ctx: ObsContext): ObsContext {
   return { ...ctx, address: scrubText(ctx.address) };
@@ -62,16 +69,51 @@ export function startHub(opts: HubOptions): Hub {
   if (telemetry) sinks.push(networkSink({ endpoint: opts.endpoint, ...opts.network }));
   const ports: MessagePort[] = [];
   const stops: Array<() => void> = [];
+  /**
+   * Recent contexts with the time each took effect, oldest first. Workers flush once a
+   * second, so their records can arrive after a change; each record gets the context
+   * that was current when it was made.
+   */
+  const history: Array<{ from: number; ctx: ObsContext }> = [{ from: 0, ctx }];
 
-  function receive(records: ObsRecord[]): void {
+  function ctxAt(t: number): ObsContext {
+    for (let i = history.length - 1; i > 0; i--) {
+      const h = history[i];
+      if (h && t >= h.from) return h.ctx;
+    }
+    return history[0]?.ctx ?? ctx;
+  }
+
+  function write(records: ObsRecord[], c: ObsContext): void {
     for (const s of sinks) {
       try {
-        s.write(records, ctx);
+        s.write(records, c);
       } catch (e) {
         // A broken sink must not take the others down, nor loop through obs.
         console.error(`[obs] sink ${s.name} failed`, e);
       }
     }
+  }
+
+  function receive(records: ObsRecord[]): void {
+    const latest = history[history.length - 1]?.from ?? 0;
+    if (records.every((r) => recordTime(r) >= latest)) {
+      write(records, ctx);
+      return;
+    }
+    // Split into runs that share a context, keeping order.
+    let run: ObsRecord[] = [];
+    let runCtx: ObsContext | undefined;
+    for (const r of records) {
+      const c = ctxAt(recordTime(r));
+      if (runCtx && c !== runCtx) {
+        write(run, runCtx);
+        run = [];
+      }
+      runCtx = c;
+      run.push(r);
+    }
+    if (runCtx && run.length > 0) write(run, runCtx);
   }
 
   function addPort(port: MessagePort): void {
@@ -122,6 +164,8 @@ export function startHub(opts: HubOptions): Hub {
     setContext(partial) {
       flushAll();
       ctx = safeContext({ ...ctx, ...partial });
+      history.push({ from: nowEpoch(), ctx });
+      if (history.length > CONTEXT_HISTORY) history.shift();
     },
     addSink(sink) {
       sinks.push(sink);

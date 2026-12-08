@@ -32,6 +32,7 @@ describe('network sink', () => {
     sink.write([ev('a1'), ev('a2')], ctxA);
     sink.write([ev('b1')], ctxB);
     sink.flush?.(false);
+    await sink.idle();
     expect(posts).toHaveLength(2);
     expect(posts[0]?.init.keepalive).toBe(true);
     expect(posts[0]?.url).toBe('/_/obs');
@@ -40,7 +41,134 @@ describe('network sink', () => {
     sink.write([ev('c')], ctxA);
     sink.flush?.(true);
     expect(beacons).toHaveLength(1);
-    await Promise.resolve();
-    expect(sink.stats.sent).toBeGreaterThanOrEqual(1);
+    expect(sink.stats.sent).toBe(3);
+  });
+
+  it('sends one request at a time, because keepalive shares one 64 KB quota', async () => {
+    let inFlight = 0;
+    let most = 0;
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 2000,
+      fetch: async () => {
+        most = Math.max(most, ++inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight--;
+        return new Response(null, { status: 204 });
+      },
+    });
+    sink.write(
+      Array.from({ length: 100 }, (_, i) => ev(`e${i}`)),
+      ctxA,
+    );
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.sent).toBeGreaterThan(1);
+    expect(most).toBe(1);
+  });
+
+  it('on page hide, beacons errors first and stays within one quota', () => {
+    const beacons: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 4000,
+      beacon: (_u, body) => {
+        beacons.push(body);
+        return true;
+      },
+    });
+    const big = (n: string): ObsRecord => ({
+      k: 'event',
+      n,
+      th: 'main',
+      t: 1,
+      d: { pad: 'x'.repeat(1500) },
+    });
+    sink.write([big('a'), big('b'), big('c'), big('d')], ctxA);
+    sink.write([{ k: 'error', th: 'sim', t: 2, msg: 'late error' }], ctxA);
+    sink.flush?.(true);
+    const total = beacons.reduce((n, b) => n + b.length, 0);
+    expect(total).toBeLessThanOrEqual(4000);
+    expect(parseBatch(beacons[0] ?? '').records[0]).toMatchObject({
+      k: 'error',
+      msg: 'late error',
+    });
+    expect(sink.stats.failed).toBeGreaterThan(0);
+  });
+
+  it('a record that cannot be serialised loses its data, not the flush', async () => {
+    const posts: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      fetch: async (_u, init) => {
+        posts.push(String(init?.body));
+        return new Response(null, { status: 204 });
+      },
+    });
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    sink.write(
+      [
+        ev('ok'),
+        { k: 'event', n: 'seed', th: 'main', t: 1, d: { seed: 2n ** 63n } },
+        { k: 'event', n: 'cyc', th: 'main', t: 1, d: cyclic },
+      ],
+      ctxA,
+    );
+    sink.flush?.(false);
+    await sink.idle();
+    const recs = parseBatch(posts[0] ?? '').records;
+    expect(recs.map((r) => (r.k === 'event' ? r.n : ''))).toEqual(['ok', 'seed', 'cyc']);
+    expect(recs[1]).toMatchObject({ d: { seed: '9223372036854775808' } });
+    expect(recs[2]).toMatchObject({ d: { truncated: true } });
+  });
+
+  it('page hide beacons what is still queued behind a request in flight, once', async () => {
+    const posted: string[] = [];
+    const beacons: string[] = [];
+    let release: () => void = () => {};
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 1000,
+      fetch: (_u, init) => {
+        posted.push(String(init?.body));
+        return new Promise((ok) => {
+          release = () => ok(new Response(null, { status: 204 }));
+        });
+      },
+      beacon: (_u, body) => {
+        beacons.push(body);
+        return true;
+      },
+    });
+    const pad = (n: string): ObsRecord => ({
+      k: 'event',
+      n,
+      th: 'main',
+      t: 1,
+      d: { pad: 'x'.repeat(300) },
+    });
+    sink.write([pad('a'), pad('b'), pad('c')], ctxA);
+    sink.write([{ k: 'error', th: 'sim', t: 2, msg: 'queued error' }], ctxA);
+    sink.flush?.(false);
+    expect(posted).toHaveLength(1);
+    sink.flush?.(true);
+    expect(parseBatch(beacons[0] ?? '').records[0]).toMatchObject({ msg: 'queued error' });
+    release();
+    await sink.idle();
+    // Nothing that went by beacon is posted again.
+    expect(posted).toHaveLength(1);
+  });
+
+  it('keeps the unsent backlog bounded while a request stalls', async () => {
+    const sink = networkSink({ endpoint: '/_/obs', fetch: () => new Promise(() => {}) });
+    for (let i = 0; i < 30; i++) {
+      sink.write(
+        Array.from({ length: 1000 }, (_, j) => ev(`e${i}.${j}`)),
+        ctxA,
+      );
+      sink.flush?.(false);
+    }
+    expect(sink.stats.dropped).toBeGreaterThan(0);
   });
 });
