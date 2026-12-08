@@ -227,6 +227,7 @@ export interface ResidentWaterTile {
   key: TileKey;
   keyStr: string;
   edgeM: number;
+  wetCount: number;
   dominantKind: number;
   lastTouched: number;
   surfaceBedCpu: Float32Array;
@@ -242,11 +243,11 @@ export function waterCacheCapacity(quality: Quality, maxArrayLayers: number): nu
 }
 
 export class GpuWaterTileCache {
-  readonly capacity: number;
-  readonly surfaceBedTex: GPUTexture;
-  readonly metaTex: GPUTexture;
-  readonly surfaceBedView: GPUTextureView;
-  readonly metaView: GPUTextureView;
+  #capacity: number;
+  #surfaceBedTex: GPUTexture;
+  #metaTex: GPUTexture;
+  #surfaceBedView: GPUTextureView;
+  #metaView: GPUTextureView;
   readonly #device: GPUDevice;
   readonly #slots: (ResidentWaterTile | null)[];
   readonly #byKey = new Map<string, ResidentWaterTile>();
@@ -256,32 +257,118 @@ export class GpuWaterTileCache {
 
   constructor(device: GPUDevice, capacity: number) {
     this.#device = device;
-    this.capacity = Number.isFinite(capacity) ? Math.max(1, Math.floor(capacity)) : 1;
-    this.#slots = new Array<ResidentWaterTile | null>(this.capacity).fill(null);
+    this.#capacity = Number.isFinite(capacity) ? Math.max(1, Math.floor(capacity)) : 1;
+    this.#slots = new Array<ResidentWaterTile | null>(this.#capacity).fill(null);
     let surfaceBedTex: GPUTexture | null = null;
     let metaTex: GPUTexture | null = null;
     try {
       surfaceBedTex = device.createTexture({
         label: 'water.surfaceBed',
-        size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.capacity },
+        size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.#capacity },
         format: 'rgba32float',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
       metaTex = device.createTexture({
         label: 'water.meta',
-        size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.capacity },
+        size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.#capacity },
         format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
-      this.surfaceBedTex = surfaceBedTex;
-      this.metaTex = metaTex;
-      this.surfaceBedView = surfaceBedTex.createView({ dimension: '2d-array' });
-      this.metaView = metaTex.createView({ dimension: '2d-array' });
+      this.#surfaceBedTex = surfaceBedTex;
+      this.#metaTex = metaTex;
+      this.#surfaceBedView = surfaceBedTex.createView({ dimension: '2d-array' });
+      this.#metaView = metaTex.createView({ dimension: '2d-array' });
     } catch (err) {
       surfaceBedTex?.destroy();
       metaTex?.destroy();
       throw err;
     }
+  }
+
+  get capacity(): number {
+    return this.#capacity;
+  }
+
+  get surfaceBedTex(): GPUTexture {
+    return this.#surfaceBedTex;
+  }
+
+  get metaTex(): GPUTexture {
+    return this.#metaTex;
+  }
+
+  get surfaceBedView(): GPUTextureView {
+    return this.#surfaceBedView;
+  }
+
+  get metaView(): GPUTextureView {
+    return this.#metaView;
+  }
+
+  /**
+   * Grows the GPU texture-array pool to `newCapacity` layers while preserving every resident
+   * tile in its existing layer index (#792). Exception-safe: leaves the current textures intact
+   * if allocation fails.
+   */
+  resize(newCapacity: number): boolean {
+    if (this.#destroyed) return false;
+    const nextCap = Number.isFinite(newCapacity) ? Math.max(1, Math.floor(newCapacity)) : 1;
+    if (nextCap <= this.#capacity) return false;
+
+    let nextSurfaceBedTex: GPUTexture | null = null;
+    let nextMetaTex: GPUTexture | null = null;
+    let nextSurfaceBedView: GPUTextureView;
+    let nextMetaView: GPUTextureView;
+    try {
+      nextSurfaceBedTex = this.#device.createTexture({
+        label: 'water.surfaceBed',
+        size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: nextCap },
+        format: 'rgba32float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      nextMetaTex = this.#device.createTexture({
+        label: 'water.meta',
+        size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: nextCap },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      nextSurfaceBedView = nextSurfaceBedTex.createView({ dimension: '2d-array' });
+      nextMetaView = nextMetaTex.createView({ dimension: '2d-array' });
+    } catch (err) {
+      nextSurfaceBedTex?.destroy();
+      nextMetaTex?.destroy();
+      throw err;
+    }
+
+    for (let i = 0; i < this.#activeList.length; i++) {
+      const slot = this.#activeList[i] as ResidentWaterTile;
+      this.#device.queue.writeTexture(
+        { texture: nextSurfaceBedTex, origin: { x: 0, y: 0, z: slot.layer } },
+        slot.surfaceBedCpu.buffer,
+        { offset: slot.surfaceBedCpu.byteOffset, bytesPerRow: WATER_SAMPLES * 16 },
+        { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: 1 },
+      );
+      this.#device.queue.writeTexture(
+        { texture: nextMetaTex, origin: { x: 0, y: 0, z: slot.layer } },
+        slot.metaCpu.buffer,
+        { offset: slot.metaCpu.byteOffset, bytesPerRow: WATER_SAMPLES * 4 },
+        { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: 1 },
+      );
+    }
+
+    const oldSurfaceBedTex = this.#surfaceBedTex;
+    const oldMetaTex = this.#metaTex;
+    this.#surfaceBedTex = nextSurfaceBedTex;
+    this.#metaTex = nextMetaTex;
+    this.#surfaceBedView = nextSurfaceBedView;
+    this.#metaView = nextMetaView;
+    for (let i = this.#capacity; i < nextCap; i++) {
+      this.#slots.push(null);
+    }
+    this.#capacity = nextCap;
+    oldSurfaceBedTex.destroy();
+    oldMetaTex.destroy();
+    return true;
   }
 
   get size(): number {
@@ -327,6 +414,7 @@ export class GpuWaterTileCache {
         key: packed.key,
         keyStr: packed.keyStr,
         edgeM: packed.edgeM,
+        wetCount: packed.wetCount,
         dominantKind: packed.dominantKind,
         lastTouched: stamp,
         surfaceBedCpu: packed.surfaceBed,
@@ -337,19 +425,20 @@ export class GpuWaterTileCache {
       this.#activeList.push(slot);
     } else {
       slot.lastTouched = stamp;
+      slot.wetCount = packed.wetCount;
       slot.dominantKind = packed.dominantKind;
       slot.surfaceBedCpu = packed.surfaceBed;
       slot.metaCpu = packed.meta;
     }
 
     this.#device.queue.writeTexture(
-      { texture: this.surfaceBedTex, origin: { x: 0, y: 0, z: slot.layer } },
+      { texture: this.#surfaceBedTex, origin: { x: 0, y: 0, z: slot.layer } },
       packed.surfaceBed.buffer,
       { offset: packed.surfaceBed.byteOffset, bytesPerRow: WATER_SAMPLES * 16 },
       { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: 1 },
     );
     this.#device.queue.writeTexture(
-      { texture: this.metaTex, origin: { x: 0, y: 0, z: slot.layer } },
+      { texture: this.#metaTex, origin: { x: 0, y: 0, z: slot.layer } },
       packed.meta.buffer,
       { offset: packed.meta.byteOffset, bytesPerRow: WATER_SAMPLES * 4 },
       { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: 1 },
@@ -428,7 +517,7 @@ export class GpuWaterTileCache {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.clear();
-    this.surfaceBedTex.destroy();
-    this.metaTex.destroy();
+    this.#surfaceBedTex.destroy();
+    this.#metaTex.destroy();
   }
 }

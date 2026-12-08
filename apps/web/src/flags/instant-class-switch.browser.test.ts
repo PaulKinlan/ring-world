@@ -255,7 +255,9 @@ describe('instant-class-switch integration (#179)', () => {
       await vi.waitFor(
         () => {
           const v = sk?.app.readCurrentView?.();
-          if (v?.mode !== 'fly') throw new Error('waiting for fly mode');
+          if (v?.mode !== 'fly' || v.pos.h <= 200) {
+            throw new Error('waiting for fly mode after debugHop');
+          }
         },
         { timeout: 6_000 },
       );
@@ -289,11 +291,19 @@ describe('instant-class-switch integration (#179)', () => {
       });
       expect(urls.at(-1)).toContain('class=tuned');
 
-      // Wait briefly for post-swap render & sim frames and assert upward pitch + zero errors.
-      await new Promise((r) => setTimeout(r, 250));
-      const finalView = sk.app.readCurrentView?.();
-      expect(finalView?.mode).toBe('fly');
-      expect(finalView?.look[1]).toBeCloseTo((40 * Math.PI) / 180, 2);
+      // Poll until the post-swap sim/render view is settled in fly mode at +40 deg pitch (#807).
+      const finalView = await vi.waitFor(
+        () => {
+          const v = sk?.app.readCurrentView?.();
+          if (v?.mode !== 'fly' || Math.abs(v.look[1] - (40 * Math.PI) / 180) > 0.02) {
+            throw new Error(`waiting for settled fly view (got ${v?.mode})`);
+          }
+          return v;
+        },
+        { timeout: 6_000 },
+      );
+      expect(finalView.mode).toBe('fly');
+      expect(finalView.look[1]).toBeCloseTo((40 * Math.PI) / 180, 2);
       expect(obsErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
       expect(message.hidden).toBe(true);
