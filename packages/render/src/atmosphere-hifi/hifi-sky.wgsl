@@ -327,6 +327,15 @@ fn hskyShadeInnerArch(
   return hskyArchOwnAir(archViewCos, surfaceLit, tau2, surfaceCol);
 }
 
+fn hskyFastAcos(x: f32) -> f32 {
+  let ax = abs(x);
+  var r = (((-0.0187293 * ax + 0.0742610) * ax - 0.2121144) * ax + 1.5707288) * sqrt(max(1.0 - ax, 0.0));
+  if (x < 0.0) {
+    r = HSKY_PI - r;
+  }
+  return r;
+}
+
 fn hskyEvalStar(
   dir: vec3<f32>,
   tEnd: f32,
@@ -345,11 +354,19 @@ fn hskyEvalStar(
 
   if (kind == 0u) {
     let cosStar = clamp(dot(dir, sky.starAxis.xyz), -1.0, 1.0);
-    let ang = acos(cosStar);
+    var ang: f32;
+    if (cosStar > 0.99) {
+      ang = acos(cosStar);
+    } else {
+      ang = hskyFastAcos(cosStar);
+    }
     let effAlpha = sky.starAux.x;
     let eclipseAmt = sky.starAux.y;
     let localSunVisible = sky.localSun.w;
-    let gCore = select(0.0, exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45, ang < effAlpha * 18.0);
+    var gCore: f32 = 0.0;
+    if (ang < effAlpha * 18.0) {
+      gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45;
+    }
     if (ang < effAlpha * 1.4 && !(hitWall && wallCov > 0.5) && !(hitRing && bandCov > 0.5)) {
       let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
       if (discCov > 0.0) {
@@ -358,12 +375,20 @@ fn hskyEvalStar(
       }
     }
     let dayGlare = (gCore + 0.009 / (ang + 0.012)) * localSunVisible;
-    let corona = select(0.0, exp(-max(ang - effAlpha, 0.0) / (effAlpha * 4.0)), ang < effAlpha * 48.0);
+    var corona: f32 = 0.0;
+    if (ang < effAlpha * 48.0) {
+      corona = exp(-max(ang - effAlpha, 0.0) / (effAlpha * 4.0));
+    }
     glare = starCol * (dayGlare + corona * (0.12 + 0.88 * eclipseAmt) * 0.35);
   } else if (kind == 1u) {
     let sDir = sky.starAxis.xyz;
     let cosStar = clamp(dot(dir, sDir), -1.0, 1.0);
-    let ang = acos(cosStar);
+    var ang: f32;
+    if (cosStar > 0.99) {
+      ang = acos(cosStar);
+    } else {
+      ang = hskyFastAcos(cosStar);
+    }
     let starAlpha = sky.localMeta.w;
     let glareBase = sky.starAux.z;
     let lowWarm = sky.starAux.w;
@@ -377,7 +402,10 @@ fn hskyEvalStar(
         col = mix(col, mix(horizonTint, vec3<f32>(1.0), ld * 0.45) * (36.0 * ld), discCov);
       }
     }
-    let gCore = select(0.0, exp(-(ang * ang) / (starAlpha * starAlpha * 28.0)) * 1.8, ang < starAlpha * 18.0);
+    var gCore: f32 = 0.0;
+    if (ang < starAlpha * 18.0) {
+      gCore = exp(-(ang * ang) / (starAlpha * starAlpha * 28.0)) * 1.8;
+    }
     let gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
     glare = mix(starCol, vec3<f32>(1.0, 0.58, 0.28), lowWarm * 0.55) * gAmt;
   } else {

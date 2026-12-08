@@ -1,0 +1,85 @@
+// 64-bin log2 luminance histogram (star disc excluded) and temporal exposure adaptation.
+// Prepended with FRAME_UNIFORMS_WGSL in exposure.ts for `csHistogram`.
+
+const HISTOGRAM_BINS: u32 = 64u;
+const LUMA_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+struct ExposureParams {
+  // x: minLog2Lum, y: maxLog2Lum, z: invLog2Range, w: keyValue
+  logRange: vec4<f32>,
+  // x: lowPercentile (0.5), y: highPercentile (0.9), z: adaptUpTauS (1.0), w: adaptDownTauS (3.0)
+  percentiles: vec4<f32>,
+  // x: dtS, y: minExposure, z: maxExposure, w: defaultExposure
+  limits: vec4<f32>,
+  // x: width, y: height, z: stride, w: resetFlag (> 0.5 snaps straight to target)
+  sampling: vec4<f32>,
+  // x: cos(starExclusionAngle) (> 1.5 disables), y: starRadianceCutoff, z: invWidth, w: invHeight
+  star: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> params: ExposureParams;
+@group(0) @binding(2) var sceneTex: texture_2d<f32>;
+@group(0) @binding(3) var<storage, read_write> histogram: array<atomic<u32>, 64>;
+
+var<workgroup> localHist: array<atomic<u32>, 64>;
+
+fn viewRayFromPixel(px: vec2<f32>, invSize: vec2<f32>, invViewProj: mat4x4<f32>) -> vec3<f32> {
+  let uv = (px + vec2<f32>(0.5)) * invSize;
+  let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let world = invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let len2 = dot(world.xyz, world.xyz);
+  if (abs(world.w) <= 1e-6 || len2 <= 1e-12) {
+    return vec3<f32>(0.0);
+  }
+  return normalize(world.xyz / world.w);
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn csHistogram(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_index) li: u32,
+) {
+  if (li < HISTOGRAM_BINS) {
+    atomicStore(&localHist[li], 0u);
+  }
+  workgroupBarrier();
+
+  let width = u32(params.sampling.x);
+  let height = u32(params.sampling.y);
+  let stride = max(u32(params.sampling.z), 1u);
+  let px = gid.xy * stride;
+
+  if (px.x < width && px.y < height) {
+    var includePixel = true;
+    if (params.star.x < 1.5 && frame.sunDir.w > 0.0 && frame.sunColor.w > 0.0) {
+      let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+      if (sunLen2 > 0.5) {
+        let ray = viewRayFromPixel(vec2<f32>(px), params.star.zw, frame.invViewProj);
+        if (dot(ray, frame.sunDir.xyz * inverseSqrt(sunLen2)) > params.star.x) {
+          includePixel = false;
+        }
+      }
+    }
+
+    if (includePixel) {
+      let rgb = textureLoad(sceneTex, vec2<i32>(px), 0).rgb;
+      let lum = dot(rgb, LUMA_WEIGHTS);
+      if (lum > 0.0 && lum <= params.star.y) {
+        let clampedLum = min(lum, params.star.y);
+        let t = clamp((log2(clampedLum) - params.logRange.x) * params.logRange.z, 0.0, 1.0);
+        let bin = min(HISTOGRAM_BINS - 1u, u32(floor(t * f32(HISTOGRAM_BINS))));
+        atomicAdd(&localHist[bin], 1u);
+      }
+    }
+  }
+
+  workgroupBarrier();
+
+  if (li < HISTOGRAM_BINS) {
+    let count = atomicLoad(&localHist[li]);
+    if (count > 0u) {
+      atomicAdd(&histogram[li], count);
+    }
+  }
+}
