@@ -306,4 +306,6 @@ b) All engineered. c) Native life the ring grew itself.
 **L5. How much life is in the step 3 prototype.**
 a) None: terrain and sky only. b) Trees and ground cover as scale markers. c) Trees and
 one simple creature.
-Recommended: b. Trees are the scale cue the prototype is testing; creatures come after.
+**Decided by Paul on 2026-12-08: b** (decision `2026-12-08-trees-in-first-prototype`).
+Trees and ground cover go into the first walkable prototype as scale markers;
+creatures come with the ecology grid.
