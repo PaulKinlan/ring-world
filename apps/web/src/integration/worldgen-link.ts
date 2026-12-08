@@ -131,7 +131,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let overviewGen = 0;
   let pending: number[] = [];
   const overviewCache = new Map<RingKey, CachedOverview>();
-  let sky: OverviewTaker | null = null;
+  let overviewTakers: OverviewTaker[] = [];
   let inland: OverviewInlandWater | null = null;
   let inlandComplete = false;
   let inlandSpec: RingSpec | null = null;
@@ -149,6 +149,64 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   /** Bumped on every start and stop, so answers for an older run are dropped. */
   let inlandGen = 0;
   const dirtyWindow: [number, number] = [0, 0];
+  let bootInitMs = 0;
+  let bootOverviewEmitted = false;
+  let bootTerrainEmitted = false;
+
+  const emitBootOverviewReady = (
+    overviewMs: number,
+    width: number,
+    height: number,
+    bandCount: number,
+    cached: boolean,
+  ): void => {
+    if (bootOverviewEmitted) return;
+    bootOverviewEmitted = true;
+    obs.event('boot.overview_ready_ms', {
+      ms: Math.round(performance.now()),
+      overviewMs: Math.round(overviewMs),
+      width,
+      height,
+      bands: bandCount,
+      cached,
+    });
+  };
+
+  const attachBootTerrainHook = (target: GenPool): void => {
+    if (bootTerrainEmitted) return;
+    const hasOwnSubmit = Object.hasOwn(target, 'submit');
+    const origSubmit = target.submit;
+    const restoreSubmit = (): void => {
+      if (hasOwnSubmit) {
+        target.submit = origSubmit;
+      } else {
+        delete (target as Partial<GenPool>).submit;
+      }
+    };
+    target.submit = (job, priority) => {
+      const handle = origSubmit.call(target, job, priority);
+      if (!bootTerrainEmitted && job.kind === 'genTile') {
+        const level = job.key.level;
+        handle.result.then(
+          (res) => {
+            if (bootTerrainEmitted || res.kind !== 'tile') return;
+            bootTerrainEmitted = true;
+            restoreSubmit();
+            const nowMs = performance.now();
+            obs.event('boot.terrain_ready_ms', {
+              ms: Math.round(nowMs),
+              sinceInitMs: Math.round(nowMs - bootInitMs),
+              level,
+            });
+          },
+          () => {
+            // Caller handles tile job rejection; do not report a duplicate unhandled rejection.
+          },
+        );
+      }
+      return handle;
+    };
+  };
 
   const touchCache = (k: RingKey, entry: CachedOverview): void => {
     overviewCache.delete(k);
@@ -167,7 +225,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     inlandDirtyR0 = Number.POSITIVE_INFINITY;
     inlandDirtyR1 = -1;
     for (const b of bands) {
-      if (applyInlandWater(inland, b, dirtyWindow) && upload) sky?.uploadOverview(b);
+      if (applyInlandWater(inland, b, dirtyWindow) && upload) {
+        for (const t of overviewTakers) t.uploadOverview(b);
+      }
     }
   };
 
@@ -327,8 +387,11 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (cached && cached.width === width && cached.height === height) {
       touchCache(k, cached);
       bands = cached.bands.slice();
-      for (const b of bands) sky?.uploadOverview(b);
+      for (const b of bands) {
+        for (const t of overviewTakers) t.uploadOverview(b);
+      }
       startInland(s, k, width, height, cached);
+      emitBootOverviewReady(0, width, height, bands.length, true);
       obs.event('worldgen.overview', {
         ms: 0,
         width,
@@ -360,9 +423,13 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         };
         touchCache(k, entry);
       }
-      if (bands.length > 0) startInland(s, k, width, height, entry);
+      const elapsedMs = performance.now() - t0;
+      if (bands.length > 0) {
+        startInland(s, k, width, height, entry);
+        emitBootOverviewReady(elapsedMs, width, height, bands.length, false);
+      }
       obs.event('worldgen.overview', {
-        ms: Math.round(performance.now() - t0),
+        ms: Math.round(elapsedMs),
         width,
         height,
         bands: bands.length,
@@ -398,7 +465,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         removeId(pending, id);
         bands.push(res.data);
         if (inland) applyInlandWater(inland, res.data);
-        sky?.uploadOverview(res.data);
+        for (const t of overviewTakers) t.uploadOverview(res.data);
         finishBand();
       }, onFailure);
     };
@@ -411,7 +478,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     key = ringKey(s);
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
-    if (sky) requestOverview(s, key);
+    if (overviewTakers.length > 0) requestOverview(s, key);
     else if (requested !== key) {
       // Not wanted yet: drop the old ring's active jobs; cached bands stay available for onPasses.
       cancelOverview();
@@ -438,22 +505,26 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     onInit(init: RenderInit) {
       if (init.worldgen.length === 0) return;
       workers = init.worldgen.length;
+      bootInitMs = performance.now();
       pool = makePool(init.worldgen);
+      attachBootTerrainHook(pool);
       if (spec) setRing(spec);
     },
     onRing(s: RingSpec) {
       setRing(s);
     },
     onPasses(passes: readonly RenderPass[]) {
-      sky = null;
+      overviewTakers = [];
       for (const p of passes) {
         if (takesPool(p)) p.setJobPool(pool);
-        if (takesOverview(p)) sky = p;
+        if (takesOverview(p)) overviewTakers.push(p);
       }
       // A new set of passes (first ring, or after a device recovery) starts with the
-      // stand-in map: give it every band that has already arrived.
-      if (!sky) return;
-      for (const b of bands) sky.uploadOverview(b);
+      // stand-in map: give every overview consumer every band that has already arrived.
+      if (overviewTakers.length === 0) return;
+      for (const b of bands) {
+        for (const t of overviewTakers) t.uploadOverview(b);
+      }
       if (spec && key) requestOverview(spec, key);
     },
   };

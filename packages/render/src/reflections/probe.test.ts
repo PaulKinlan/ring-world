@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest';
+import { skyPresetById } from '../sky/presets.ts';
+import { octDecode, octEncode } from '../wgsl/octahedral.ts';
+import {
+  buildProbeUniformData,
+  DEFAULT_ARCH_BRIGHTNESS,
+  intersectRingArchCpu,
+  octWrapUv,
+  PROBE_MIPS,
+  PROBE_SIZE,
+  type ProbeLightState,
+  probeLightChanged,
+  roughnessToProbeMip,
+} from './probe.ts';
+
+function sampleLight(overrides?: Partial<ProbeLightState>): ProbeLightState {
+  return {
+    ring: skyPresetById('tuned').spec,
+    sunDir: [0.8, 0.2, Math.sqrt(1 - 0.64 - 0.04)],
+    sunColor: [1.0, 0.882, 0.828],
+    skyLight: 1.0,
+    warmth: 0.35,
+    archBrightness: DEFAULT_ARCH_BRIGHTNESS,
+    ...overrides,
+  };
+}
+
+describe('octahedral sky-and-arch reflection probe helpers', () => {
+  it('defines a 256x256 5-mip pre-filtered probe with monotonic roughness-to-mip mapping', () => {
+    expect(PROBE_SIZE).toBe(256);
+    expect(PROBE_MIPS).toBe(5);
+    expect(roughnessToProbeMip(0)).toBe(0);
+    expect(roughnessToProbeMip(-0.5)).toBe(0);
+    expect(roughnessToProbeMip(0.5)).toBeCloseTo(2, 6);
+    expect(roughnessToProbeMip(1)).toBe(4);
+    expect(roughnessToProbeMip(2)).toBe(4);
+  });
+
+  it('round-trips unit directions through octahedral UVs and wraps border taps onto the sphere cleanly', () => {
+    const dirs: readonly (readonly [number, number, number])[] = [
+      [0, 0, 1],
+      [0, 0, -1],
+      [1, 0, 0],
+      [0, 1, 0],
+      [-0.6, 0.5, Math.sqrt(1 - 0.36 - 0.25)],
+      [0.4, -0.7, -Math.sqrt(1 - 0.16 - 0.49)],
+    ];
+    for (const [x, y, z] of dirs) {
+      const [u, v] = octEncode(x, y, z);
+      const [dx, dy, dz] = octDecode(u, v);
+      expect(dx * x + dy * y + dz * z).toBeGreaterThan(0.99999);
+    }
+
+    // Crossing the u > 1 edge reflects back inside [0, 1] and flips v across 0.5.
+    const [wu, wv] = octWrapUv(1.05, 0.2);
+    expect(wu).toBeCloseTo(0.95, 6);
+    expect(wv).toBeCloseTo(0.8, 6);
+    const [iu, iv] = octWrapUv(0.35, 0.72);
+    expect(iu).toBeCloseTo(0.35, 6);
+    expect(iv).toBeCloseTo(0.72, 6);
+  });
+
+  it('marks the probe dirty only when ring, star direction, irradiance, warmth or arch brightness meaningfully changes', () => {
+    const a = sampleLight();
+    expect(probeLightChanged(null, a)).toBe(true);
+    expect(probeLightChanged(a, sampleLight())).toBe(false);
+    // Sub-threshold floating jitter must not trigger a rebuild.
+    expect(probeLightChanged(a, sampleLight({ skyLight: 1.001, warmth: 0.351 }))).toBe(false);
+    // Significant shifts invalidate the probe.
+    expect(probeLightChanged(a, sampleLight({ skyLight: 1.08 }))).toBe(true);
+    expect(probeLightChanged(a, sampleLight({ warmth: 0.45 }))).toBe(true);
+    expect(probeLightChanged(a, sampleLight({ archBrightness: 1.4 }))).toBe(true);
+    expect(probeLightChanged(a, sampleLight({ sunDir: [0, 0, 1] }))).toBe(true);
+    expect(probeLightChanged(a, sampleLight({ ring: skyPresetById('great').spec }))).toBe(true);
+  });
+
+  it('intersects the opposite arch straight overhead without float cancellation from small to great rings', () => {
+    for (const id of ['bishop', 'small', 'tuned', 'orbital', 'great'] as const) {
+      const ring = skyPresetById(id).spec;
+      const hitZenith = intersectRingArchCpu([0, 0, 1], 0, 2, ring);
+      expect(hitZenith.kind, id).toBe('arch');
+      expect(hitZenith.distOverR, id).toBeCloseTo(2.0, 5);
+      // Elevation ~69.5° sideways clears both the arch ribbon and the small ring's 54° rim wall.
+      const hitSpace = intersectRingArchCpu([0, 0.35, Math.sqrt(1 - 0.35 * 0.35)], 0, 2, ring);
+      expect(hitSpace.kind, id).toBe('sky');
+    }
+    // Looking low sideways (18.2° elev) on a bishop ring hits its 200 km rim wall.
+    const bishopWall = intersectRingArchCpu(
+      [0, 0.95, Math.sqrt(1 - 0.95 * 0.95)],
+      0,
+      2,
+      skyPresetById('bishop').spec,
+    );
+    expect(bishopWall.kind).toBe('wall');
+
+    const out = new Float32Array(32);
+    buildProbeUniformData(sampleLight(), 0, 2, out);
+    expect(out[0]).toBeGreaterThan(0); // halfWidthOverR
+    expect(out[28]).toBe(0); // analytic fallback by default
+    expect(out.every((v) => Number.isFinite(v))).toBe(true);
+    buildProbeUniformData(sampleLight(), 0, 2, out, 0, true);
+    expect(out[28]).toBe(1); // Hillaire SkyViewLUT (#154) toggle
+  });
+});

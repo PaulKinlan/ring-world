@@ -1,0 +1,376 @@
+import { describe, expect, it } from 'vitest';
+import {
+  aboveLevel,
+  CLOUD_SHADOW_SAMPLES,
+  type CloudLayer,
+  cloudDensity,
+  cloudShadowMatrix,
+  coverageRemap,
+  type DensityField,
+  heightAboveFloor,
+  heightProfile,
+  henyeyGreenstein,
+  historyValid,
+  marchOpticalDepth,
+  reprojectUv,
+  STAND_IN_LAYER,
+  shadowOpticalDepth,
+  shellConstantM,
+  shellSegment,
+  starLightEnergy,
+  transformPoint,
+} from './model.ts';
+
+/** Radii of a small ring and of the largest great ring the game allows, metres. */
+const SMALL_RING_R = 1.0e6;
+const GREAT_RING_R = 9.6e11;
+
+describe('cloud coverage', () => {
+  it('remap never falls when shape or coverage rises, and spans 0 to 1', () => {
+    const n = 64;
+    for (let i = 0; i <= n; i++) {
+      for (let j = 0; j <= n; j++) {
+        const shape = i / n;
+        const coverage = j / n;
+        const d = coverageRemap(shape, coverage);
+        expect(d).toBeGreaterThanOrEqual(0);
+        expect(d).toBeLessThanOrEqual(1);
+        if (i < n) expect(coverageRemap((i + 1) / n, coverage)).toBeGreaterThanOrEqual(d);
+        if (j < n) expect(coverageRemap(shape, (j + 1) / n)).toBeGreaterThanOrEqual(d);
+      }
+    }
+    expect(coverageRemap(1, 0)).toBe(0);
+    expect(coverageRemap(1, 0.5)).toBe(1);
+    expect(coverageRemap(0.05, 1)).toBe(0);
+    expect(coverageRemap(0.2, 1)).toBeGreaterThan(0);
+  });
+
+  it('puts more cloud in a column when coverage rises, except in the densest cores', () => {
+    // The height profile also reads coverage (heavier cover is flatter on top, as in the
+    // demo), so a monotonic remap does not make the whole column monotonic. Measured: for
+    // shape noise at its very maximum the column peaks near coverage 0.4 and then gives
+    // back about 1.5%; below that it only rises.
+    const column = (shape: number, coverage: number): number => {
+      const layer: CloudLayer = { ...STAND_IN_LAYER, coverage };
+      let sum = 0;
+      const steps = 400;
+      for (let k = 0; k < steps; k++) {
+        const h = layer.baseM + ((k + 0.5) / steps) * (layer.topM - layer.baseM);
+        sum += cloudDensity(layer, h, shape, null);
+      }
+      return sum / steps;
+    };
+    let worstGiveBack = 0;
+    for (const shape of [0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 1]) {
+      let peak = 0;
+      let last = 0;
+      for (let j = 0; j <= 100; j++) {
+        const c = column(shape, j / 100);
+        if (shape <= 0.9)
+          expect(c, `shape ${shape} coverage ${j / 100}`).toBeGreaterThanOrEqual(last);
+        if (peak > 0) worstGiveBack = Math.max(worstGiveBack, (peak - c) / peak);
+        peak = Math.max(peak, c);
+        last = c;
+      }
+      expect(column(shape, 1)).toBeGreaterThan(column(shape, 0.1));
+    }
+    console.log(
+      `[clouds] most column density given back as coverage rises: ${(worstGiveBack * 100).toFixed(2)}%`,
+    );
+    expect(worstGiveBack).toBeLessThan(0.02);
+  });
+
+  it('keeps the height profile inside the layer', () => {
+    expect(heightProfile(0, 0.5)).toBe(0);
+    expect(heightProfile(1, 0.5)).toBe(0);
+    expect(heightProfile(-0.1, 0.5)).toBe(0);
+    expect(heightProfile(0.2, 0.5)).toBeGreaterThan(0.9);
+    expect(cloudDensity(STAND_IN_LAYER, STAND_IN_LAYER.baseM - 1, 1, null)).toBe(0);
+    expect(cloudDensity(STAND_IN_LAYER, STAND_IN_LAYER.topM + 1, 1, null)).toBe(0);
+  });
+});
+
+describe('cloud shell on the ring', () => {
+  it('measures height above the floor exactly, also in 32-bit floats on a great ring', () => {
+    const f = Math.fround;
+    for (const R of [SMALL_RING_R, 4.0e7, GREAT_RING_R]) {
+      for (const h0 of [2, 1700, 9000]) {
+        for (const [px, pz] of [
+          [0, 0],
+          [30_000, 800],
+          [-65_000, 3000],
+          [500, -h0],
+        ] as const) {
+          const got = heightAboveFloor(px, pz, h0, R);
+          // The direct form, in 64 bits: fine on a small ring, coarse on a great one.
+          const direct = R - Math.hypot(px, R - h0 - pz);
+          const directOk = R < 1e9 ? 1e-6 : 1e-3;
+          expect(Math.abs(got - direct)).toBeLessThan(directOk);
+
+          // The same steps rounded to 32 bits, as the shader runs them.
+          const a = f(f(f(R) - f(h0)) - f(pz));
+          const xx = f(f(px) * f(px));
+          const got32 = f(f(f(h0) + f(pz)) - f(xx / f(f(Math.sqrt(f(xx + f(a * a)))) + a)));
+          expect(Math.abs(got32 - got)).toBeLessThan(0.05);
+        }
+      }
+    }
+  });
+
+  it('finds the first stretch of a ray inside the layer', () => {
+    const layer = { baseM: 1500, topM: 4000 };
+    const limit = 70_000;
+    let checked = 0;
+    for (const R of [SMALL_RING_R, 4.0e7, GREAT_RING_R]) {
+      for (const h0 of [2, 1499, 2600, 4001, 9000]) {
+        for (let k = 0; k < 41; k++) {
+          const elevation = ((k - 20) / 20) * (Math.PI / 2) * 0.999;
+          for (const dy of [0, 0.6]) {
+            const horizontal = Math.cos(elevation) * Math.sqrt(1 - dy * dy);
+            const dx = horizontal;
+            const dz = Math.sin(elevation) * Math.sqrt(1 - dy * dy);
+            const seg = shellSegment(dx, dz, layer, h0, R, limit);
+            const height = (t: number): number => heightAboveFloor(dx * t, dz * t, h0, R);
+            const inside = (t: number): boolean => {
+              const h = height(t);
+              return h > layer.baseM && h < layer.topM;
+            };
+            // Brute force: the first run of samples inside the layer.
+            let first = -1;
+            let last = -1;
+            const n = 7000;
+            for (let i = 0; i <= n; i++) {
+              const t = (i / n) * limit;
+              if (inside(t)) {
+                if (first < 0) first = t;
+                last = t;
+              } else if (first >= 0) {
+                break;
+              }
+            }
+            const step = limit / n;
+            if (first < 0) {
+              // Nothing found by sampling: any segment must be thinner than two samples.
+              if (seg) expect(seg[1] - seg[0]).toBeLessThan(2 * step);
+              continue;
+            }
+            expect(seg, `R ${R} h0 ${h0} elevation ${elevation} dy ${dy}`).not.toBeNull();
+            if (!seg) continue;
+            expect(Math.abs(seg[0] - first)).toBeLessThanOrEqual(step * 1.01);
+            expect(Math.abs(seg[1] - last)).toBeLessThanOrEqual(step * 1.01);
+            const mid = (seg[0] + seg[1]) / 2;
+            expect(inside(mid)).toBe(true);
+            checked++;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(400);
+  });
+
+  it('handles the edges: along the axis, never reaching the layer, and the cut-off', () => {
+    const layer = { baseM: 1500, topM: 4000 };
+    // Straight across the ring: height does not change.
+    expect(shellSegment(0, 0, layer, 2000, SMALL_RING_R, 500)).toEqual([0, 500]);
+    expect(shellSegment(0, 0, layer, 10, SMALL_RING_R, 500)).toBeNull();
+    // Level on a small ring, from the ground: the floor comes up to meet the ray first.
+    expect(shellSegment(1, 0, layer, 2, SMALL_RING_R, 70_000)).toBeNull();
+    expect(aboveLevel(1, 0, 1500, 2, SMALL_RING_R)).toBeNull();
+    // Straight up from the ground: in at the base, out at the top.
+    const up = shellSegment(0, 1, layer, 0, SMALL_RING_R, 70_000);
+    expect(up?.[0]).toBeCloseTo(1500, 6);
+    expect(up?.[1]).toBeCloseTo(4000, 6);
+    // The cut-off shortens the segment, and removes it when it comes first.
+    expect(shellSegment(0, 1, layer, 0, SMALL_RING_R, 2000)?.[1]).toBe(2000);
+    expect(shellSegment(0, 1, layer, 0, SMALL_RING_R, 1000)).toBeNull();
+    // The shader's constant: metres, and about twice the height difference.
+    expect(shellConstantM(1500, 500, GREAT_RING_R)).toBeCloseTo(2000, 3);
+  });
+});
+
+/** The shape "noise" of the test volumes: smooth waves 5 to 14 km long. */
+function waves(x: number, y: number, z: number): number {
+  return (
+    0.55 +
+    0.3 * Math.sin(x / 1900 + 0.4) * Math.cos(y / 2300 - 1.1) +
+    0.15 * Math.sin((x + y) / 800 + z / 1200)
+  );
+}
+
+/** A volume with no hard edges: the waves under a smooth bump in height. */
+function smoothVolume(baseZ: number, topZ: number): DensityField {
+  return (x, y, z) => {
+    const hf = (z - baseZ) / (topZ - baseZ);
+    if (hf <= 0 || hf >= 1) return 0;
+    return waves(x, y, z) * Math.sin(Math.PI * hf) ** 2;
+  };
+}
+
+/** The production density over the same waves: cut off at a threshold, as real clouds are. */
+function cloudVolume(baseZ: number, topZ: number, coverage: number): DensityField {
+  const layer: CloudLayer = { baseM: baseZ, topM: topZ, coverage, density: 1 };
+  return (x, y, z) => cloudDensity(layer, z, waves(x, y, z), null);
+}
+
+function sunAt(elevationDeg: number): [number, number, number] {
+  const el = (elevationDeg * Math.PI) / 180;
+  const az = 0.7;
+  return [Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)];
+}
+
+/** Map against a 2,048-step march along the same rays of the star, over a 24 by 24 grid of texels. */
+function compareShadow(
+  field: DensityField,
+  sun: [number, number, number],
+): { worst: number; mean: number; totalMap: number; totalMarch: number; rays: number } {
+  const baseZ = 1500;
+  const topZ = 4000;
+  const refZ = 0;
+  let worst = 0;
+  let sum = 0;
+  let rays = 0;
+  let totalMap = 0;
+  let totalMarch = 0;
+  for (let i = 0; i < 24; i++) {
+    for (let j = 0; j < 24; j++) {
+      const x = (i - 12) * 650;
+      const y = (j - 12) * 650;
+      const map = shadowOpticalDepth(field, x, y, refZ, baseZ, topZ, sun);
+      const march = marchOpticalDepth(
+        field,
+        sun,
+        (baseZ - refZ) / sun[2],
+        (topZ - refZ) / sun[2],
+        2048,
+        0.5,
+        [x, y, refZ],
+      );
+      totalMap += map;
+      totalMarch += march;
+      if (march > 0.5) {
+        const e = Math.abs(map - march) / march;
+        worst = Math.max(worst, e);
+        sum += e;
+        rays++;
+      }
+    }
+  }
+  return { worst, mean: sum / Math.max(1, rays), totalMap, totalMarch, rays };
+}
+
+describe('cloud shadow map', () => {
+  it('agrees with the march on every ray of a smooth volume within 5%', () => {
+    const field = smoothVolume(1500, 4000);
+    for (const elevationDeg of [90, 60, 35, 15, 8]) {
+      const r = compareShadow(field, sunAt(elevationDeg));
+      console.log(
+        `[clouds] smooth volume, star at ${elevationDeg} deg: worst ray ${(r.worst * 100).toFixed(2)}% over ${r.rays} rays`,
+      );
+      expect(r.rays).toBeGreaterThan(500);
+      expect(r.worst, `star at ${elevationDeg} deg`).toBeLessThan(0.05);
+    }
+  });
+
+  it('agrees with the march on a cloud volume within 5% on average, not on every edge ray', () => {
+    // Density is cut off at a threshold, so a ray that grazes a cloud edge can miss a thin
+    // sliver between two of the map's samples. Those single rays are far out at any
+    // affordable sample count; what is held here is the average and the total.
+    const field = cloudVolume(1500, 4000, 0.6);
+    for (const elevationDeg of [90, 60, 35, 15, 8]) {
+      const r = compareShadow(field, sunAt(elevationDeg));
+      console.log(
+        `[clouds] cloud volume, star at ${elevationDeg} deg, ${CLOUD_SHADOW_SAMPLES} samples: mean ${(r.mean * 100).toFixed(2)}%, worst single ray ${(r.worst * 100).toFixed(1)}%, total ${((r.totalMap / r.totalMarch - 1) * 100).toFixed(2)}% over ${r.rays} rays`,
+      );
+      expect(r.rays).toBeGreaterThan(350);
+      expect(r.mean, `star at ${elevationDeg} deg`).toBeLessThan(0.05);
+      expect(Math.abs(r.totalMap / r.totalMarch - 1)).toBeLessThan(0.02);
+    }
+  });
+
+  it('does not use the map when the star is on the horizon', () => {
+    expect(shadowOpticalDepth(() => 1, 0, 0, 0, 1500, 4000, sunAt(2))).toBe(0);
+    expect(shadowOpticalDepth(() => 1, 0, 0, 0, 1500, 4000, sunAt(4))).toBeGreaterThan(0);
+  });
+
+  it('gives one texel to every point along one ray of the star', () => {
+    const sun: [number, number, number] = [0.5, -0.3, Math.sqrt(1 - 0.25 - 0.09)];
+    const m = cloudShadowMatrix(sun, 1500, 200, -100, 16_000);
+    const centre = transformPoint(m, 200, -100, 1500);
+    expect(centre[0]).toBeCloseTo(0.5, 6);
+    expect(centre[1]).toBeCloseTo(0.5, 6);
+    expect(centre[3]).toBe(1);
+    const p: [number, number, number] = [3100, 2200, 40];
+    const a = transformPoint(m, ...p);
+    for (const k of [-900, 700, 5000]) {
+      const b = transformPoint(m, p[0] + sun[0] * k, p[1] + sun[1] * k, p[2] + sun[2] * k);
+      expect(b[0]).toBeCloseTo(a[0], 5);
+      expect(b[1]).toBeCloseTo(a[1], 5);
+    }
+    // One extent across is one unit of uv.
+    const q = transformPoint(m, 200 + 16_000, -100, 1500);
+    expect(q[0] - centre[0]).toBeCloseTo(1, 6);
+  });
+});
+
+describe('cloud reprojection', () => {
+  // clip = (x, y, 1, z): looking along +z, 90 degrees field of view, y up.
+  const lookAlongZ = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0];
+
+  it('finds where a point was on screen last frame', () => {
+    expect(reprojectUv(lookAlongZ, 0, 0, 10)).toEqual([0.5, 0.5]);
+    expect(reprojectUv(lookAlongZ, 5, 0, 10)).toEqual([0.75, 0.5]);
+    // Up on screen is smaller v.
+    expect(reprojectUv(lookAlongZ, 0, 5, 10)).toEqual([0.5, 0.25]);
+    expect(reprojectUv(lookAlongZ, 0, 0, -10)).toBeNull();
+    // Last frame the camera stood 2 m to the left: the point was further right on screen.
+    const movedLeft = [...lookAlongZ];
+    movedLeft[12] = 2;
+    expect(reprojectUv(movedLeft, 0, 0, 10)).toEqual([0.6, 0.5]);
+  });
+
+  it('rejects history for disoccluded, newly hidden and off-screen pixels', () => {
+    const onScreen: [number, number] = [0.4, 0.6];
+    // Nothing changed.
+    expect(historyValid(onScreen, 20_000, 20_000)).toBe(true);
+    expect(historyValid(onScreen, 20_000, 19_000)).toBe(true);
+    // A ridge 500 m away hid this cloud last frame and has moved aside: disoccluded.
+    expect(historyValid(onScreen, 20_000, 500)).toBe(false);
+    // A tree 30 m away now stands in front of cloud that history saw to 20 km.
+    expect(historyValid(onScreen, 30, 20_000)).toBe(false);
+    // Small changes close up are within the slack; larger ones are not.
+    expect(historyValid(onScreen, 120, 160)).toBe(true);
+    expect(historyValid(onScreen, 120, 200)).toBe(false);
+    // Off screen last frame, or behind the camera.
+    expect(historyValid([1.01, 0.5], 20_000, 20_000)).toBe(false);
+    expect(historyValid([0.5, -0.01], 20_000, 20_000)).toBe(false);
+    expect(historyValid(null, 20_000, 20_000)).toBe(false);
+  });
+});
+
+describe('cloud light', () => {
+  it('uses phase functions that integrate to one over the sphere', () => {
+    for (const g of [0.75, -0.2, 0]) {
+      let sum = 0;
+      const n = 200_000;
+      for (let i = 0; i < n; i++) {
+        const mu = -1 + ((i + 0.5) / n) * 2;
+        sum += henyeyGreenstein(mu, g) * 2 * Math.PI * (2 / n);
+      }
+      expect(sum).toBeCloseTo(1, 3);
+    }
+  });
+
+  it('dims with depth into the cloud and brightens towards the star', () => {
+    let last = Number.POSITIVE_INFINITY;
+    for (const od of [0, 5, 20, 80, 300]) {
+      const e = starLightEnergy(od, 0.3);
+      expect(e).toBeLessThan(last);
+      expect(e).toBeGreaterThan(0);
+      last = e;
+    }
+    expect(starLightEnergy(10, 1)).toBeGreaterThan(starLightEnergy(10, 0));
+    // The later octaves keep deep cloud from going black: more light than Beer's law alone.
+    const beerOnly = henyeyGreenstein(0.3, 0.75) * Math.exp(-0.045 * 300);
+    expect(starLightEnergy(300, 0.3)).toBeGreaterThan(beerOnly * 10);
+  });
+});

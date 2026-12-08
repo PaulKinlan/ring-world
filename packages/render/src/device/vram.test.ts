@@ -1,0 +1,341 @@
+// Unit tests for deterministic GPU VRAM estimation, device accounting, and pressure governor (#190).
+import type { ObsRecord } from '@arcward/core';
+import { flushAll, initObs, stopObs } from '@arcward/obs';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  attachVramTracker,
+  classifyVramSubsystem,
+  estimateBufferBytes,
+  estimateTextureBytes,
+  formatBlockLayout,
+  VRAM_CEILING_BYTES,
+  VRAM_METRIC,
+  VramGovernor,
+  vramCeilingForQuality,
+  vramTrackerFor,
+} from './vram.ts';
+
+function makeMockDevice() {
+  let lostResolve!: (info: GPUDeviceLostInfo) => void;
+  const lost = new Promise<GPUDeviceLostInfo>((res) => {
+    lostResolve = res;
+  });
+  let deviceDestroyed = false;
+  const device = {
+    lost,
+    createTexture(desc: GPUTextureDescriptor): GPUTexture {
+      return {
+        label: desc.label ?? '',
+        destroy() {},
+      } as unknown as GPUTexture;
+    },
+    createBuffer(desc: GPUBufferDescriptor): GPUBuffer {
+      return {
+        label: desc.label ?? '',
+        size: desc.size,
+        destroy() {},
+      } as unknown as GPUBuffer;
+    },
+    destroy() {
+      deviceDestroyed = true;
+    },
+  } as unknown as GPUDevice;
+  return {
+    device,
+    lose: () =>
+      lostResolve({ reason: 'unknown', message: 'simulated oom' } as unknown as GPUDeviceLostInfo),
+    isDestroyed: () => deviceDestroyed,
+  };
+}
+
+afterEach(() => {
+  stopObs();
+});
+
+describe('estimateTextureBytes & estimateBufferBytes', () => {
+  it('computes exact byte footprints for uncompressed, mip-mapped, 3D, array, and MSAA textures', () => {
+    // 1920x1080 rgba16float = 8 B/px
+    expect(
+      estimateTextureBytes({
+        size: { width: 1920, height: 1080 },
+        format: 'rgba16float',
+        usage: 0,
+      }),
+    ).toBe(1920 * 1080 * 8);
+
+    // 4x 2048x2048 depth32float CSM array = 4 * 2048 * 2048 * 4 = 64 MiB
+    expect(
+      estimateTextureBytes({
+        size: [2048, 2048, 4],
+        format: 'depth32float',
+        usage: 0,
+      }),
+    ).toBe(64 * 1024 * 1024);
+
+    // 64x64 rgba8unorm with 3 mips: (64^2 + 32^2 + 16^2) * 4 = (4096 + 1024 + 256) * 4
+    expect(
+      estimateTextureBytes({
+        size: { width: 64, height: 64 },
+        format: 'rgba8unorm',
+        mipLevelCount: 3,
+        usage: 0,
+      }),
+    ).toBe((4096 + 1024 + 256) * 4);
+
+    // 3D froxel volume 16x8x8 rgba16float with 2 mips: (16*8*8 + 8*4*4) * 8
+    expect(
+      estimateTextureBytes({
+        dimension: '3d',
+        size: { width: 16, height: 8, depthOrArrayLayers: 8 },
+        format: 'rgba16float',
+        mipLevelCount: 2,
+        usage: 0,
+      }),
+    ).toBe((16 * 8 * 8 + 8 * 4 * 4) * 8);
+
+    // 4x MSAA 256x256 rgba8unorm
+    expect(
+      estimateTextureBytes({
+        size: { width: 256, height: 256 },
+        format: 'rgba8unorm',
+        sampleCount: 4,
+        usage: 0,
+      }),
+    ).toBe(256 * 256 * 4 * 4);
+  });
+
+  it('computes exact compressed BC, ETC2, and ASTC block footprints including non-multiple dimensions', () => {
+    expect(formatBlockLayout('bc1-rgba-unorm')).toEqual({
+      blockWidth: 4,
+      blockHeight: 4,
+      bytesPerBlock: 8,
+    });
+    expect(formatBlockLayout('bc7-rgba-unorm')).toEqual({
+      blockWidth: 4,
+      blockHeight: 4,
+      bytesPerBlock: 16,
+    });
+    expect(formatBlockLayout('astc-6x6-unorm')).toEqual({
+      blockWidth: 6,
+      blockHeight: 6,
+      bytesPerBlock: 16,
+    });
+
+    // 5x5 BC7 -> ceil(5/4) * ceil(5/4) * 16 = 2 * 2 * 16 = 64 B
+    expect(
+      estimateTextureBytes({
+        size: { width: 5, height: 5 },
+        format: 'bc7-rgba-unorm',
+        usage: 0,
+      }),
+    ).toBe(64);
+
+    // 1024x1024 ASTC 8x8 = 128 * 128 * 16 = 262,144 B
+    expect(
+      estimateTextureBytes({
+        size: { width: 1024, height: 1024 },
+        format: 'astc-8x8-unorm-srgb',
+        usage: 0,
+      }),
+    ).toBe(128 * 128 * 16);
+
+    expect(estimateBufferBytes({ size: 1, usage: 0 })).toBe(4);
+    expect(estimateBufferBytes({ size: 16, usage: 0 })).toBe(16);
+    expect(estimateBufferBytes({ size: 0, usage: 0 })).toBe(0);
+    expect(estimateBufferBytes({ size: Number.NaN, usage: 0 })).toBe(0);
+  });
+});
+
+describe('classifyVramSubsystem', () => {
+  it('routes all render resource label conventions into the expected subsystems', () => {
+    expect(classifyVramSubsystem('hifi.sceneCopy')).toBe('targets');
+    expect(classifyVramSubsystem('hifi.waterDepth')).toBe('targets');
+    expect(classifyVramSubsystem('hifi.waterSurface')).toBe('targets');
+    expect(classifyVramSubsystem('resolve.historyA')).toBe('targets');
+    expect(classifyVramSubsystem('shadow.csm.array')).toBe('shadows');
+    expect(classifyVramSubsystem('hfShadow.atlas')).toBe('shadows');
+    expect(classifyVramSubsystem('terrain.heights')).toBe('terrain');
+    expect(classifyVramSubsystem('water.surfaceBed')).toBe('terrain');
+    expect(classifyVramSubsystem('groundcover.instances')).toBe('terrain');
+    expect(classifyVramSubsystem('surfaces.albedo')).toBe('assets');
+    expect(classifyVramSubsystem('trees.impostorAtlas')).toBe('assets');
+    expect(classifyVramSubsystem('clouds.noise3d')).toBe('atmosphere');
+    expect(classifyVramSubsystem('atmo.froxelLut')).toBe('atmosphere');
+    expect(classifyVramSubsystem('gtao.raw')).toBe('atmosphere');
+    expect(classifyVramSubsystem(undefined)).toBe('other');
+    expect(classifyVramSubsystem('debug.grid')).toBe('other');
+  });
+});
+
+describe('VramTracker & attachVramTracker', () => {
+  it('tracks live bytes by subsystem, handles idempotent double destroy, and throttles obs.count', async () => {
+    const records: ObsRecord[] = [];
+    const ch = new MessageChannel();
+    ch.port1.onmessage = (e: MessageEvent<{ records?: ObsRecord[] }>) => {
+      if (e.data.records) records.push(...e.data.records);
+    };
+    initObs({ thread: 'render', port: ch.port2, dev: false });
+
+    let nowMs = 10_000;
+    const { device, isDestroyed } = makeMockDevice();
+    const tracker = attachVramTracker(device, { reportIntervalMs: 1500, now: () => nowMs });
+    expect(attachVramTracker(device)).toBe(tracker);
+    expect(vramTrackerFor(device)).toBe(tracker);
+
+    const t1 = device.createTexture({
+      label: 'hifi.sceneColor',
+      size: { width: 100, height: 100 },
+      format: 'rgba16float',
+      usage: 0,
+    });
+    const b1 = device.createBuffer({ label: 'terrain.tiles', size: 4096, usage: 0 });
+    const t2 = device.createTexture({
+      label: 'shadow.csm',
+      size: { width: 128, height: 128, depthOrArrayLayers: 2 },
+      format: 'depth32float',
+      usage: 0,
+    });
+
+    const expectedT1 = 100 * 100 * 8;
+    const expectedB1 = 4096;
+    const expectedT2 = 128 * 128 * 2 * 4;
+    expect(tracker.totalBytes).toBe(expectedT1 + expectedB1 + expectedT2);
+    expect(tracker.peakBytes).toBe(expectedT1 + expectedB1 + expectedT2);
+    expect(tracker.subsystemBytes('targets')).toBe(expectedT1);
+    expect(tracker.subsystemBytes('terrain')).toBe(expectedB1);
+    expect(tracker.subsystemBytes('shadows')).toBe(expectedT2);
+    expect(tracker.liveTextures).toBe(2);
+    expect(tracker.liveBuffers).toBe(1);
+
+    // Double destroy must subtract strictly once.
+    t1.destroy();
+    t1.destroy();
+    expect(tracker.liveTextures).toBe(1);
+    expect(tracker.subsystemBytes('targets')).toBe(0);
+    expect(tracker.totalBytes).toBe(expectedB1 + expectedT2);
+    expect(tracker.peakBytes).toBe(expectedT1 + expectedB1 + expectedT2);
+
+    // Advance past reportIntervalMs and destroy b1 -> triggers exactly one throttled report.
+    nowMs += 2000;
+    b1.destroy();
+    expect(tracker.liveBuffers).toBe(0);
+    expect(tracker.totalBytes).toBe(expectedT2);
+
+    // Flush obs and verify mem.gpu.est count record was emitted (sum of initial t1 + post-2s b1 destroy).
+    flushAll();
+    await new Promise((r) => setTimeout(r, 15));
+    const memCounts = records.filter((r) => r.k === 'count' && r.n === VRAM_METRIC);
+    expect(memCounts.length).toBeGreaterThanOrEqual(1);
+    const totalReported = memCounts.reduce((acc, r) => acc + (r.k === 'count' ? r.v : 0), 0);
+    expect(totalReported).toBe(expectedT1 + expectedT2);
+
+    // Destroy remaining resources and device -> live zeroes out, peak preserved.
+    t2.destroy();
+    device.destroy();
+    expect(isDestroyed()).toBe(true);
+    expect(tracker.detached).toBe(true);
+    expect(tracker.totalBytes).toBe(0);
+    expect(tracker.liveTextures).toBe(0);
+    expect(tracker.liveBuffers).toBe(0);
+    expect(tracker.peakBytes).toBe(expectedT1 + expectedB1 + expectedT2);
+
+    ch.port1.close();
+    ch.port2.close();
+    expect(VRAM_METRIC).toBe('mem.gpu.est');
+  });
+
+  it('detaches cleanly on device.lost without throwing', async () => {
+    const { device, lose } = makeMockDevice();
+    const tracker = attachVramTracker(device);
+    device.createBuffer({ label: 'terrain.buf', size: 1024, usage: 0 });
+    expect(tracker.totalBytes).toBe(1024);
+    lose();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tracker.detached).toBe(true);
+    expect(tracker.totalBytes).toBe(0);
+    expect(tracker.peakBytes).toBe(1024);
+  });
+});
+
+describe('VramGovernor', () => {
+  it('enforces tier ceilings, escalates immediately, and recovers only after hysteresis + dwell', () => {
+    expect(vramCeilingForQuality('low')).toBe(VRAM_CEILING_BYTES.low);
+    expect(vramCeilingForQuality('laptop')).toBe(VRAM_CEILING_BYTES.low);
+    expect(vramCeilingForQuality('high')).toBe(VRAM_CEILING_BYTES.high);
+    expect(vramCeilingForQuality('hero')).toBe(VRAM_CEILING_BYTES.high);
+
+    let nowMs = 0;
+    const { device } = makeMockDevice();
+    const tracker = attachVramTracker(device, { now: () => nowMs });
+    const transitions: string[] = [];
+    const gov = new VramGovernor({
+      tracker,
+      quality: 'high',
+      ceilingBytes: 1000,
+      dwellMs: 3000,
+      now: () => nowMs,
+      onPressureChange: (g) => transitions.push(`${g.pressure}:${g.internalScaleCap}`),
+    });
+
+    // Nominal (< 70%)
+    const g0 = gov.evaluate(nowMs);
+    expect(g0.pressure).toBe('nominal');
+    expect(g0.internalScaleCap).toBe(1);
+    expect(g0.surfaceTierCap).toBe('2k');
+    expect(g0.csmResolutionScale).toBe(1);
+
+    // Allocate 760 B (76%) -> immediate escalation to elevated
+    const b1 = device.createBuffer({ label: 'terrain.a', size: 760, usage: 0 });
+    const g1 = gov.evaluate(nowMs);
+    expect(g1).toBe(g0); // Zero-allocation reused guidance object.
+    expect(g1.pressure).toBe('elevated');
+    expect(g1.internalScaleCap).toBe(0.85);
+    expect(g1.tilePoolScale).toBe(0.8);
+
+    // Allocate +200 B (96%) -> immediate jump to critical
+    const b2 = device.createBuffer({ label: 'hifi.target', size: 200, usage: 0 });
+    const g2 = gov.evaluate(nowMs);
+    expect(g2.pressure).toBe('critical');
+    expect(g2.internalScaleCap).toBe(0.6);
+    expect(g2.tilePoolScale).toBe(0.5);
+    expect(g2.surfaceTierCap).toBe('1k');
+    expect(g2.csmResolutionScale).toBe(0.5);
+
+    // Wrap FrameHooks -> clamps requested internalScale cleanly.
+    const hooks = gov.wrapFrameHooks({ internalScale: () => 0.9 });
+    expect(hooks.internalScale?.('hero', 16)).toBe(0.6);
+
+    // Free b2 -> ratio drops to 76% (< 85% critical recovery threshold), but dwellMs not yet met!
+    b2.destroy();
+    nowMs = 1000;
+    expect(gov.evaluate(nowMs).pressure).toBe('critical');
+    nowMs = 3999;
+    expect(gov.evaluate(nowMs).pressure).toBe('critical');
+
+    // Once sustained >= 3000 ms (from t=1000 to t=4000), steps down one level (critical -> high).
+    nowMs = 4000;
+    expect(gov.evaluate(nowMs).pressure).toBe('high');
+    expect(gov.evaluate(nowMs).internalScaleCap).toBe(0.72);
+
+    // Free b1 -> 0% usage: requires dwell at each step (high -> elevated -> nominal).
+    b1.destroy();
+    nowMs = 4500;
+    expect(gov.evaluate(nowMs).pressure).toBe('high');
+    nowMs = 7500;
+    expect(gov.evaluate(nowMs).pressure).toBe('elevated');
+    nowMs = 8000;
+    expect(gov.evaluate(nowMs).pressure).toBe('elevated');
+    nowMs = 11000;
+    expect(gov.evaluate(nowMs).pressure).toBe('nominal');
+    expect(gov.evaluate(nowMs).internalScaleCap).toBe(1);
+
+    expect(transitions).toEqual([
+      'elevated:0.85',
+      'critical:0.6',
+      'high:0.72',
+      'elevated:0.85',
+      'nominal:1',
+    ]);
+  });
+});

@@ -333,6 +333,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
   };
 
   const showToast = (message: string, blob?: Blob) => {
+    if (disposed) return;
     clearTimeout(toastTimer);
     revokeThumb();
     toastMsg.textContent = message;
@@ -429,13 +430,16 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
       try {
         if (options.copyText) await options.copyText(caption.fullUrl);
         else await navigator.clipboard.writeText(caption.fullUrl);
+        if (disposed) return null;
         clipboardCopied = true;
         fallbackLink.hidden = true;
       } catch {
+        if (disposed) return null;
         fallbackLink.value = caption.fullUrl;
         fallbackLink.hidden = false;
         setOpen(true);
       }
+      if (disposed) return null;
 
       obs.event('ui.postcard.captured', {
         captioned,

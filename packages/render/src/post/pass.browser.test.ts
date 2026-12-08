@@ -317,6 +317,16 @@ describe('render-post (WebGPU)', () => {
     const sDown = await readF32Buffer(device, stateBuf, EXPOSURE_STATE_BYTES);
     const expectedDown = adaptExposure(expBright, expDark, 1.0, 1.0, 3.0);
     expect(sDown[0]).toBeCloseTo(expectedDown, 4);
+
+    // Night sky radiance (~0.0061 linear) clamps cleanly at pass.exposureRange.maxExposure (#579)
+    // instead of blowing exposure up to ~keyValue / 0.0061 (~79x).
+    const nightTex = uploadHdrTexture(device, w, h, () => [0.0061, 0.0061, 0.0061]);
+    cleanups.push(() => nightTex.destroy());
+    pass.resetExposure();
+    run(nightTex, 0, 5);
+    const sNight = await readF32Buffer(device, stateBuf, EXPOSURE_STATE_BYTES);
+    expect(sNight[0]).toBeCloseTo(pass.exposureRange.maxExposure, 4);
+    expect(sNight[0]).toBeLessThan(3.2);
   });
 
   it('conserves energy on uniform bloom fields, suppresses fireflies, matches demo POST within 2%, and calls flash hook last', async (t) => {
@@ -463,5 +473,76 @@ describe('render-post (WebGPU)', () => {
     expect(peakRaw).toBeGreaterThan(peakKaris * 4);
     expect(peakKaris).toBeGreaterThan(0.95);
     expect(peakKaris).toBeLessThan(3.0);
+  });
+
+  it('shifts shadow/highlight colour temperature across shadow-square penumbra edges on GPU (#252)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+    const { device } = gpu;
+    const w = 32;
+    const h = 32;
+
+    const tex = uploadHdrTexture(device, w, h, (x) =>
+      x < w / 2 ? [0.02, 0.02, 0.02] : [0.65, 0.65, 0.65],
+    );
+    const outDay = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const outPen = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const bufDay = makeFrameUniformBuffer(device, w, h, { sunVisible: 1.0 });
+    const bufPen = makeFrameUniformBuffer(device, w, h, { sunVisible: 0.5 });
+    const pass = createPostPass();
+    await pass.init(device, skyPresetById('tuned').spec);
+    cleanups.push(() => {
+      tex.destroy();
+      outDay.destroy();
+      outPen.destroy();
+      bufDay.destroy();
+      bufPen.destroy();
+      pass.destroy();
+    });
+    pass.setDials({ autoExposure: false, manualExposure: 1.0, grain: 0, bloom: 0 });
+
+    const run = (frameUniforms: GPUBuffer, outputTexture: GPUTexture) => {
+      const enc = device.createCommandEncoder();
+      pass.encodePost({
+        encoder: enc,
+        frameUniforms,
+        sourceView: tex.createView(),
+        sourceWidth: w,
+        sourceHeight: h,
+        outputView: outputTexture.createView(),
+        outputTexture,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex: 0,
+        dtS: 0,
+      });
+      device.queue.submit([enc.finish()]);
+    };
+
+    run(bufDay, outDay);
+    run(bufPen, outPen);
+    const [dayRgba, penRgba] = await Promise.all([
+      readRgba8(device, outDay),
+      readRgba8(device, outPen),
+    ]);
+
+    const sIdx = (16 * w + 8) * 4;
+    const hIdx = (16 * w + 24) * 4;
+    const dayShadowBR = (dayRgba[sIdx + 2] ?? 1) / Math.max(dayRgba[sIdx] ?? 1, 1);
+    const penShadowBR = (penRgba[sIdx + 2] ?? 1) / Math.max(penRgba[sIdx] ?? 1, 1);
+    expect(penShadowBR).toBeGreaterThan(dayShadowBR * 1.08);
+
+    const dayHiRB = (dayRgba[hIdx] ?? 1) / Math.max(dayRgba[hIdx + 2] ?? 1, 1);
+    const penHiRB = (penRgba[hIdx] ?? 1) / Math.max(penRgba[hIdx + 2] ?? 1, 1);
+    expect(penHiRB).toBeGreaterThan(dayHiRB * 1.06);
   });
 });

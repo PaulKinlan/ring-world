@@ -296,12 +296,18 @@ export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
 
   const metadata: Record<string, string> = {};
   if (kvdByteLength > 0) {
+    if (kvdByteOffset < HEADER_BYTES) {
+      throw new Error('parseKtx2: KVD overlaps header');
+    }
     const dec = new TextDecoder();
     let pos = kvdByteOffset;
     const end = kvdByteOffset + kvdByteLength;
     while (pos + 4 <= end) {
       const kvLen = view.getUint32(pos, true);
       pos += 4;
+      if (pos + kvLen > end) {
+        throw new Error(`parseKtx2: KVD entry length ${kvLen} exceeds KVD bounds`);
+      }
       const slice = bytes.subarray(pos, pos + kvLen);
       const nulIdx = slice.indexOf(0);
       if (nulIdx > 0) {
@@ -318,10 +324,19 @@ export function parseKtx2(bytes: Uint8Array): ParsedKtx2 {
   const levels: Ktx2LevelInfo[] = [];
   for (let lvl = 0; lvl < levelCount; lvl++) {
     const entryOff = HEADER_BYTES + lvl * LEVEL_INDEX_ENTRY_BYTES;
-    const byteOffset = Number(view.getBigUint64(entryOff, true));
-    const byteLength = Number(view.getBigUint64(entryOff + 8, true));
-    const uncompressedByteLength = Number(view.getBigUint64(entryOff + 16, true));
-    if (byteOffset + byteLength > bytes.byteLength) {
+    const byteOffsetBig = view.getBigUint64(entryOff, true);
+    const byteLengthBig = view.getBigUint64(entryOff + 8, true);
+    const uncompressedBig = view.getBigUint64(entryOff + 16, true);
+    const byteOffset = Number(byteOffsetBig);
+    const byteLength = Number(byteLengthBig);
+    const uncompressedByteLength = Number(uncompressedBig);
+    if (
+      !Number.isSafeInteger(byteOffset) ||
+      !Number.isSafeInteger(byteLength) ||
+      !Number.isSafeInteger(uncompressedByteLength) ||
+      byteOffset < HEADER_BYTES ||
+      byteOffset + byteLength > bytes.byteLength
+    ) {
       throw new Error(`parseKtx2: level ${lvl} out of bounds`);
     }
     const payload = bytes.subarray(byteOffset, byteOffset + byteLength);

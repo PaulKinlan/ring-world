@@ -878,8 +878,8 @@ export class PlantResidency {
     this.stats.missingTiles = missing;
 
     if (uploadedThisFrame > 0) obs.count(tilesMetric('trees.uploaded'), uploadedThisFrame);
-    obs.count(tilesMetric('trees.resident'), this.#tilePool.size);
-    obs.count(tilesMetric('trees.queued'), this.#inFlight.size);
+    obs.gauge(tilesMetric('trees.resident'), this.#tilePool.size);
+    obs.gauge(tilesMetric('trees.queued'), this.#inFlight.size);
 
     return this.#draws;
   }

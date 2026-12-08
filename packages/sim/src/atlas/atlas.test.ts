@@ -582,4 +582,78 @@ describe('sim-atlas worker message wiring', () => {
     const afterClear = handle.world ? getWorldAtlas(handle.world)?.snapshot() : undefined;
     expect(afterClear?.waypoints.map((w) => w.id)).toEqual([3]);
   });
+
+  it('guards non-finite sectors/timestamps, deduplicates loaded waypoint ids, and hardens snap/stepAtlas (#662)', () => {
+    const ring = makeRing(19n);
+    const key = ringKey(ring);
+    const atlas = new RingAtlas(key);
+
+    // Non-safe-integer sectors are rejected instead of adding "NaN/0".
+    expect(atlas.visitSector(Number.NaN, 0)).toBe(false);
+    expect(atlas.visitSector(0, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(atlas.visitSector(1.5, 0)).toBe(false);
+    expect(atlas.sectorsVisited).toBe(0);
+
+    // Non-finite atMs is normalised to 0.
+    const peak = makeFeature();
+    const rec = atlas.recordDiscovery({ i: 0, j: 0, id: peak.id }, peak, 'surveyed', Number.NaN);
+    expect(rec.entry.atMs).toBe(0);
+
+    // Duplicate waypoint ids in loadSnapshot are deduplicated (latest wins) and non-array fields do not throw.
+    const dupSnap: AtlasSnapshot = {
+      ringKey: key,
+      entries: [],
+      waypoints: [
+        { id: 4, pos: { ts0: 1, s: 0, u: 0, h: 0 }, label: 'Old' },
+        { id: 5, pos: { ts0: 2, s: 0, u: 0, h: 0 }, label: 'Five' },
+        { id: 4, pos: { ts0: 3, s: 0, u: 0, h: 0 }, label: 'Updated' },
+      ],
+      sectorsVisited: 1e300,
+    };
+    expect(atlas.loadSnapshot(dupSnap)).toBe(true);
+    expect(atlas.snapshot().waypoints.map((w) => [w.id, w.label])).toEqual([
+      [5, 'Five'],
+      [4, 'Updated'],
+    ]);
+    expect(atlas.clearWaypoint(4)).toBe(true);
+    expect(atlas.clearWaypoint(4)).toBe(false);
+    expect(Number.isSafeInteger(atlas.sectorsVisited)).toBe(true);
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: null as unknown as AtlasSnapshot['entries'],
+        waypoints: null as unknown as AtlasSnapshot['waypoints'],
+        sectorsVisited: 0,
+      }),
+    ).toBe(true);
+
+    // snapFeatureOnRay rejects Infinity dir, NaN snapRad, and NaN feature score/sizeM.
+    const origin: RingPos = { ts0: 10, s: 0, u: 0, h: 0 };
+    const validAhead = makeFeature({ id: 2, pos: { ts0: 10, s: 50, u: 0, h: 0 }, score: 0.5 });
+    const nanScore = makeFeature({
+      id: 1,
+      pos: { ts0: 10, s: 50, u: 0, h: 0 },
+      score: Number.NaN,
+    });
+    const behind = makeFeature({ id: 3, pos: { ts0: 9, s: 10, u: 0, h: 0 }, score: 1 });
+    expect(
+      snapFeatureOnRay(ring, origin, [Number.POSITIVE_INFINITY, 0, 0], [validAhead]),
+    ).toBeNull();
+    expect(snapFeatureOnRay(ring, origin, [1, 0, 0], [behind], undefined, Number.NaN)).toBeNull();
+    expect(snapFeatureOnRay(ring, origin, [1, 0, 0], [nanScore, validAhead])?.id).toBe(2);
+
+    // stepAtlas and attachSurveyFeature do not call featuresNear or poison sectors on non-finite pos.
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    const fake = fakeSource([validAhead]);
+    setWorldFeatureSource(world, fake.source);
+    setRing(world, ring, origin, [0, 0]);
+    world.view.pos.s = Number.NaN;
+    stepAtlas(world);
+    stepAtlas(world);
+    expect(fake.calls).toBe(0);
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(0);
+    const survey: SurveyResult = { kind: 'ground', distanceM: 50 };
+    expect(attachSurveyFeature(world, ring, survey, origin, 50, world.view)).toBeNull();
+    expect(fake.calls).toBe(0);
+  });
 });

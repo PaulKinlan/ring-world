@@ -12,6 +12,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { obs } from '@arcward/obs';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
@@ -99,12 +100,36 @@ function skyArtSegHealthCpu(
   return cur;
 }
 
+/** Specialized WGSL `SKY_LIGHT_KIND` index (`0 = squares`, `1 = orbital`, `2 = artificial`). */
+export type SkyLightKindIndex = 0 | 1 | 2;
+
+const ALL_SKY_LIGHT_KINDS: readonly SkyLightKindIndex[] = [0, 1, 2];
+
+/** Maps a ring's lighting scheme to its specialized `SkyPass` pipeline variant (#182). */
+export function skyLightKindForRing(ring: RingSpec): SkyLightKindIndex {
+  switch (ring.light.kind) {
+    case 'squares':
+      return 0;
+    case 'orbital':
+      return 1;
+    case 'artificial':
+      return 2;
+  }
+}
+
 export class SkyPass implements RenderPass {
   readonly name = 'sky';
   readonly order = SKY_PASS_ORDER;
 
   #device: GPUDevice | null = null;
-  #pipelines: readonly GPURenderPipeline[] = [];
+  #shaderModule: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  #pipelines: (GPURenderPipeline | null)[] = [null, null, null];
+  #compileGen = 0;
+  #initStartMs = 0;
+  #pipelineReadyMs = 0;
+  #firstFrameEmitted = false;
+  #hasRealOverview = false;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
@@ -138,7 +163,47 @@ export class SkyPass implements RenderPass {
     depthStencilAttachment: this.#depth,
   };
 
+  #pipelineDesc(kind: SkyLightKindIndex): GPURenderPipelineDescriptor {
+    const module = this.#shaderModule as GPUShaderModule;
+    const layout = this.#pipelineLayout as GPUPipelineLayout;
+    return {
+      label: `sky (lightKind=${kind})`,
+      layout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: { SKY_LIGHT_KIND: kind },
+        targets: [{ format: SCENE_COLOR_FORMAT }],
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'equal',
+      },
+      primitive: { topology: 'triangle-list' },
+    };
+  }
+
+  async #prewarmSecondary(device: GPUDevice, kind: SkyLightKindIndex, gen: number): Promise<void> {
+    try {
+      const pipeline = await device.createRenderPipelineAsync(this.#pipelineDesc(kind));
+      if (gen === this.#compileGen && this.#device === device && this.#pipelines[kind] === null) {
+        this.#pipelines[kind] = pipeline;
+      }
+    } catch (err) {
+      if (gen === this.#compileGen && this.#device === device) {
+        obs.error(err, { kind: 'render.pass', phase: 'prewarm', pass: 'sky' });
+      }
+    }
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const gen = ++this.#compileGen;
+    this.#initStartMs = performance.now();
+    this.#firstFrameEmitted = false;
+    this.#hasRealOverview = false;
+    this.#pipelines = [null, null, null];
     this.#device = device;
     this.#layout = device.createBindGroupLayout({
       label: 'sky',
@@ -154,31 +219,8 @@ export class SkyPass implements RenderPass {
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
-    const module = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-    // Runs after the opaque passes (SKY_PASS_ORDER > PASS_ORDER.groundcover) with equal depth at z = 0.0 and
-    // writes no depth, so hardware early-Z skips 100% of foreground-terrain pixels.
-    // Specialize one pipeline per light scheme (0 = squares, 1 = orbital, 2 = artificial) via
-    // WGSL `override SKY_LIGHT_KIND` so each scheme dead-code eliminates the other two.
-    const makePipeline = (kind: number) =>
-      device.createRenderPipelineAsync({
-        label: `sky (lightKind=${kind})`,
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { SKY_LIGHT_KIND: kind },
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
-        primitive: { topology: 'triangle-list' },
-      });
-    this.#pipelines = await Promise.all([makePipeline(0), makePipeline(1), makePipeline(2)]);
+    this.#shaderModule = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
+    this.#pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
     this.#paramsBuffer = device.createBuffer({
       label: 'sky uniforms',
       size: SKY_UNIFORM_BYTES,
@@ -192,14 +234,31 @@ export class SkyPass implements RenderPass {
       minFilter: 'linear',
       mipmapFilter: 'linear',
     });
-    this.uploadOverview(generateStandInOverview(ring));
+    // Upload the procedural stand-in overview immediately so texture transfer overlaps
+    // active-scheme async pipeline compilation (#182).
+    this.#uploadOverviewData(generateStandInOverview(ring));
+
+    // Runs after the opaque passes (SKY_PASS_ORDER > PASS_ORDER.groundcover) with equal depth at z = 0.0 and
+    // writes no depth, so hardware early-Z skips 100% of foreground-terrain pixels.
+    // Compile ONLY the active ring's lighting scheme on the boot critical path, then pre-warm
+    // the remaining two schemes asynchronously in the background (#182).
+    const primaryKind = skyLightKindForRing(ring);
+    const primaryPipeline = await device.createRenderPipelineAsync(this.#pipelineDesc(primaryKind));
+    if (gen !== this.#compileGen || this.#device !== device) return;
+    this.#pipelines[primaryKind] = primaryPipeline;
+    this.#pipelineReadyMs = performance.now();
+
+    for (const kind of ALL_SKY_LIGHT_KINDS) {
+      if (kind !== primaryKind) void this.#prewarmSecondary(device, kind, gen);
+    }
   }
 
   setRing(ring: RingSpec): void {
     if (!this.#device) return;
+    this.#hasRealOverview = false;
     // Generate a ring-seeded procedural stand-in immediately; worldgen-overview replaces it
     // via uploadOverview() once overview jobs finish.
-    this.uploadOverview(generateStandInOverview(ring));
+    this.#uploadOverviewData(generateStandInOverview(ring));
   }
 
   /**
@@ -207,6 +266,11 @@ export class SkyPass implements RenderPass {
    * albedo (`rgba8unorm`, mipmapped) and heights (`r16float`) textures.
    */
   uploadOverview(data: OverviewData): void {
+    this.#hasRealOverview = true;
+    this.#uploadOverviewData(data);
+  }
+
+  #uploadOverviewData(data: OverviewData): void {
     const device = this.#device;
     if (!device) return;
     const maxDim = device.limits.maxTextureDimension2D;
@@ -285,7 +349,6 @@ export class SkyPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const device = this.#device;
-    const pipelines = this.#pipelines;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const sampler = this.#sampler;
@@ -293,7 +356,8 @@ export class SkyPass implements RenderPass {
     const heightsView = this.#heightsView;
     if (
       !device ||
-      pipelines.length < 3 ||
+      !this.#shaderModule ||
+      !this.#pipelineLayout ||
       !layout ||
       !paramsBuffer ||
       !sampler ||
@@ -511,8 +575,14 @@ export class SkyPass implements RenderPass {
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
 
-    const kindIdx = lightKind < 0.5 ? 0 : lightKind < 1.5 ? 1 : 2;
-    const pipeline = pipelines[kindIdx] as GPURenderPipeline;
+    const kindIdx: SkyLightKindIndex = lightKind < 0.5 ? 0 : lightKind < 1.5 ? 1 : 2;
+    let pipeline = this.#pipelines[kindIdx];
+    if (!pipeline) {
+      // Synchronous fallback if a caller switches lighting schemes and renders before the
+      // background async pre-warm finishes (#182).
+      pipeline = device.createRenderPipeline(this.#pipelineDesc(kindIdx));
+      this.#pipelines[kindIdx] = pipeline;
+    }
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
@@ -520,9 +590,22 @@ export class SkyPass implements RenderPass {
     pass.setBindGroup(0, this.#bindGroup);
     pass.draw(3);
     pass.end();
+
+    if (!this.#firstFrameEmitted) {
+      this.#firstFrameEmitted = true;
+      const nowMs = performance.now();
+      obs.event('boot.sky_first_frame_ms', {
+        ms: Math.round(nowMs),
+        initMs: Math.round(nowMs - this.#initStartMs),
+        pipelineMs: Math.round(this.#pipelineReadyMs - this.#initStartMs),
+        lightKind: kindIdx,
+        overviewReady: this.#hasRealOverview,
+      });
+    }
   }
 
   destroy(): void {
+    this.#compileGen++;
     this.#paramsBuffer?.destroy();
     this.#albedoTex?.destroy();
     this.#heightsTex?.destroy();
@@ -532,7 +615,11 @@ export class SkyPass implements RenderPass {
     this.#albedoView = null;
     this.#heightsView = null;
     this.#sampler = null;
-    this.#pipelines = [];
+    this.#shaderModule = null;
+    this.#pipelineLayout = null;
+    this.#pipelines = [null, null, null];
+    this.#firstFrameEmitted = false;
+    this.#hasRealOverview = false;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

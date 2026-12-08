@@ -116,14 +116,19 @@ export function computePostcardSize(
   requestedScale: number = 1,
   maxDimPx: number = MAX_POSTCARD_DIM_PX,
 ): PostcardSize {
-  if (!(sourceWidth > 0 && sourceHeight > 0)) {
+  if (
+    !Number.isFinite(sourceWidth) ||
+    !Number.isFinite(sourceHeight) ||
+    !(sourceWidth > 0 && sourceHeight > 0)
+  ) {
     throw new RangeError(
       `postcard source dimensions must be positive (${sourceWidth}×${sourceHeight})`,
     );
   }
   const safeScale = requestedScale > 0 && Number.isFinite(requestedScale) ? requestedScale : 1;
+  const safeMax = Number.isFinite(maxDimPx) && maxDimPx >= 1 ? maxDimPx : MAX_POSTCARD_DIM_PX;
   const maxSource = Math.max(sourceWidth, sourceHeight);
-  const clampedScale = Math.min(safeScale, maxDimPx / maxSource);
+  const clampedScale = Math.min(safeScale, safeMax / maxSource);
   const width = Math.max(1, Math.round(sourceWidth * clampedScale));
   const height = Math.max(1, Math.round(sourceHeight * clampedScale));
   return { width, height, appliedScale: clampedScale };
@@ -229,26 +234,29 @@ export async function composePostcardBlob(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('2D canvas context unavailable for postcard export');
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D canvas context unavailable for postcard export');
 
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(source, 0, 0, width, height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, width, height);
 
-  if (options.caption) {
-    drawCaptionStamp(ctx, width, height, options.caption);
+    if (options.caption) {
+      drawCaptionStamp(ctx, width, height, options.caption);
+    }
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((out) => {
+        if (out) resolve(out);
+        else reject(new Error('Failed to encode postcard PNG'));
+      }, 'image/png');
+    });
+
+    return { blob, width, height };
+  } finally {
+    // Release backing store eagerly even when drawImage or toBlob fails.
+    canvas.width = 0;
+    canvas.height = 0;
   }
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((out) => {
-      if (out) resolve(out);
-      else reject(new Error('Failed to encode postcard PNG'));
-    }, 'image/png');
-  });
-
-  // Release backing store eagerly on repeated exports.
-  canvas.width = 0;
-  canvas.height = 0;
-  return { blob, width, height };
 }
