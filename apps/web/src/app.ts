@@ -22,9 +22,10 @@ import {
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
-import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
+import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { seedWorkerDetmath } from './integration/detmath-seed.ts';
 import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
@@ -43,17 +44,25 @@ export type WorkerFactory = (kind: WorkerKind, index: number) => Worker;
 
 export const defaultWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
+  let worker: Worker;
   switch (kind) {
     case 'render':
-      return new Worker(new URL('./workers/render.ts', import.meta.url), { type: 'module', name });
-    case 'sim':
-      return new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
-    case 'worldgen':
-      return new Worker(new URL('./workers/worldgen.ts', import.meta.url), {
+      worker = new Worker(new URL('./workers/render.ts', import.meta.url), {
         type: 'module',
         name,
       });
+      break;
+    case 'sim':
+      worker = new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
+      break;
+    case 'worldgen':
+      worker = new Worker(new URL('./workers/worldgen.ts', import.meta.url), {
+        type: 'module',
+        name,
+      });
+      break;
   }
+  return seedWorkerDetmath(worker);
 };
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
@@ -95,6 +104,11 @@ export interface AppOptions {
   quality?: Quality;
   /** Override `devicePixelRatio` before DPR capping, for tests. */
   dpr?: number;
+  /**
+   * Extra input options (task input-touch-and-drag-look). Default: the M1 input, with
+   * drag-to-look and touch off; the `input-touch-and-drag-look` flag turns them on.
+   */
+  inputOptions?: Partial<Omit<InputOptions, 'onPublish'>>;
 }
 
 /** Most recent per-tick view pose read lock-free from the shared `ViewSnapshot`. */
@@ -128,6 +142,10 @@ export interface App {
   adjustSpeed(notches: number): void;
   /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
   readLiveView(): LiveViewPose | null;
+  /** The running input capture, once input has started; undefined before and after stop. */
+  readonly input?: InputHandle;
+  /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
+  exitPointerLock(): void;
   stop(): void;
 }
 
@@ -215,6 +233,7 @@ export function startApp(opts: AppOptions): App {
   let stopped = false;
   let emitSize: (() => void) | undefined;
   let adjustInputSpeed: ((notches: number) => void) | undefined;
+  let exitInputPointerLock: (() => void) | undefined;
   let viewReader: SnapshotViews | undefined;
   const viewScratch = emptyViewState();
 
@@ -228,6 +247,7 @@ export function startApp(opts: AppOptions): App {
     shared: false,
     render: undefined as Channel<RenderToMain, MainToRender> | undefined,
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
+    input: undefined as InputHandle | undefined,
     started: started.promise,
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
@@ -257,6 +277,9 @@ export function startApp(opts: AppOptions): App {
         },
         look: [viewScratch.yaw, viewScratch.pitch],
       };
+    },
+    exitPointerLock() {
+      if (!stopped) exitInputPointerLock?.();
     },
     stop() {
       stopped = true;
@@ -417,11 +440,18 @@ export function startApp(opts: AppOptions): App {
     // A link without a sector starts at an open view along the ring (#284), found in short
     // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
     if (app.address.sector === undefined && place.altM === undefined) {
-      // Lazy-load worldgen/sim/detmath start-view search so module boot never parses or
-      // evaluates five heavy packages synchronously before the first animation frame (#277).
-      ringSent = import('./integration/start-view.ts')
-        .then(({ findStartPlace }) => findStartPlace(spec, place, app.address.look !== undefined))
+      // Run the start-view search lazily in a one-shot worker so module boot neither parses
+      // worldgen/sim nor builds province water networks on the main thread (#277, #370).
+      const startViewAbort = new AbortController();
+      stops.push(() => startViewAbort.abort());
+      ringSent = import('./integration/start-view-client.ts')
+        .then(({ findStartPlace }) =>
+          findStartPlace(spec, place, app.address.look !== undefined, {
+            signal: startViewAbort.signal,
+          }),
+        )
         .then(sendRing, (e) => {
+          if (stopped) return;
           obs.error(e, { kind: 'boot.start-view' });
           sendRing(place);
         });
@@ -448,12 +478,20 @@ export function startApp(opts: AppOptions): App {
       name: 'input',
       ports: [live[0] as Worker, live[1] as Worker],
     });
-    const inputOpts: Parameters<typeof startInput>[2] = { bindings: defaultBindings };
+    const inputOpts: InputOptions = {
+      bindings: defaultBindings,
+      touch: false,
+      ...opts.inputOptions,
+    };
     if (!app.shared) inputOpts.onPublish = () => writer.publish();
     const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
     adjustInputSpeed = input.adjustSpeed;
+    app.input = input;
+    exitInputPointerLock = input.exitPointerLock;
     stops.push(() => {
       adjustInputSpeed = undefined;
+      exitInputPointerLock = undefined;
+      app.input = undefined;
       input.stop();
     });
 

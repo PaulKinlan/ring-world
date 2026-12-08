@@ -1,0 +1,224 @@
+// Wires the mobile quality tier into the real page (task mobile-quality-tier): the start
+// quality, the resolution governor and the unsupported screen. Used by the flag file
+// src/flags/mobile-quality-tier.ts; switched on for coarse-pointer devices, or anywhere with
+// `?flags=mobile-quality-tier`. Desktop pages without the flag never reach this code.
+import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
+import { obs, type Sink } from '@arcward/obs';
+import type { App, AppOptions, WorkerFactory } from '../../app.ts';
+import { defaultWorkers } from '../../app.ts';
+import { effectiveDpr, normaliseDpr, startQuality } from '../../quality.ts';
+import { createResolutionGovernor, type ResolutionGovernor } from './governor.ts';
+import {
+  browserInfo,
+  classifyFatal,
+  showUnsupported,
+  type UnsupportedReason,
+} from './unsupported.ts';
+
+/** How often the render worker summarises `render.interval` (obs HIST_FLUSH_MS), ms. */
+export const INTERVAL_WINDOW_MS = 5000;
+/** Windows with fewer frames than this are a pause (hidden tab, stalled loop), not a measure. */
+export const MIN_WINDOW_FRAMES = 10;
+/** Frames timed on the main thread to learn the display's refresh interval. */
+export const REFRESH_PROBE_FRAMES = 30;
+
+export interface TierEnv {
+  /** `matchMedia('(pointer: coarse)')`. */
+  readonly coarsePointer: boolean;
+  /** `?flags=mobile-quality-tier` in the link: on for any device. */
+  readonly forced: boolean;
+  /** `?scale=fixed`: the governor stays off (benchmarks). */
+  readonly fixedScale: boolean;
+  readonly hasWebGPU: boolean;
+  readonly search: string;
+  /** The link that was opened, shown on the unsupported screen. */
+  readonly href: string;
+  readonly userAgent: string;
+  readonly doc: Document;
+  /** The real `devicePixelRatio`. */
+  dpr(): number;
+  now(): number;
+  /** Runs `fn` after the current task (default queueMicrotask): obs is live by then. */
+  later?(fn: () => void): void;
+}
+
+export interface TierState {
+  readonly env: TierEnv;
+  /** The options object startApp was given; `dpr` on it is the governor's lever. */
+  readonly boot: AppOptions;
+  unsupported?: UnsupportedReason;
+}
+
+/** Reads the environment from the browser. */
+export function browserTierEnv(
+  search: string,
+  flags: ReadonlySet<string>,
+  opts: AppOptions,
+): TierEnv {
+  const scale = new URLSearchParams(search).get('scale');
+  return {
+    coarsePointer: globalThis.matchMedia?.('(pointer: coarse)').matches === true,
+    forced: flags.has('mobile-quality-tier'),
+    fixedScale: scale === 'fixed',
+    hasWebGPU: opts.hasWebGPU ?? 'gpu' in navigator,
+    search,
+    href: globalThis.location?.href ?? '',
+    userAgent: navigator.userAgent,
+    doc: document,
+    dpr: () => normaliseDpr(globalThis.devicePixelRatio),
+    now: () => performance.now(),
+  };
+}
+
+/**
+ * Before boot. Returns undefined (and changes nothing) on a fine-pointer device without the
+ * flag. Otherwise picks the start quality, watches the render worker for a fatal GPU failure,
+ * and shows the unsupported screen when there is no WebGPU at all.
+ */
+export function configureTier(boot: AppOptions, env: TierEnv): TierState | undefined {
+  if (!env.coarsePointer && !env.forced) return undefined;
+  const state: TierState = { env, boot };
+  const start = startQuality(env.search, env, boot.quality);
+  if (start.reason === 'coarse-pointer') boot.quality = start.quality;
+
+  const unsupported = (reason: UnsupportedReason, detail?: string): void => {
+    if (state.unsupported) return;
+    state.unsupported = reason;
+    showUnsupported(env.doc, { reason, href: env.href, browser: browserInfo(env.userAgent) });
+    obs.event('quality.unsupported', detail ? { reason, detail } : { reason });
+  };
+
+  const inner: WorkerFactory = boot.workers ?? defaultWorkers;
+  boot.workers = (kind, index) => {
+    const w = inner(kind, index);
+    if (kind === 'render') {
+      w.addEventListener('message', (ev: MessageEvent) => {
+        const m = ev.data as { type?: unknown; reason?: unknown } | null;
+        if (m?.type !== 'fatal' || typeof m.reason !== 'string') return;
+        const reason = classifyFatal(m.reason);
+        if (reason) unsupported(reason, m.reason);
+      });
+    }
+    return w;
+  };
+
+  // startApp runs synchronously after this and starts the obs hub first; report after it.
+  (env.later ?? queueMicrotask)(() => {
+    obs.event('quality.start', {
+      quality: boot.quality ?? start.quality,
+      reason: start.reason,
+      coarse: env.coarsePointer,
+      dpr: env.dpr(),
+    });
+    if (!env.hasWebGPU) unsupported('no-webgpu');
+  });
+  return state;
+}
+
+/** The median of a list of frame intervals: the display's refresh interval, ms. */
+export function refreshFromIntervals(intervals: readonly number[]): number | undefined {
+  const xs = intervals.filter((x) => x > 2 && x < 100).sort((a, b) => a - b);
+  if (xs.length < 5) return undefined;
+  return xs[Math.floor(xs.length / 2)];
+}
+
+/**
+ * After the workers started: the resolution governor, fed by the render worker's
+ * `render.interval` summaries. Returns a function that switches it off.
+ */
+export function applyTier(app: App, state: TierState): (() => void) | undefined {
+  const { env, boot } = state;
+  if (env.fixedScale || state.unsupported) return undefined;
+  const ceiling = (): number => effectiveDpr(env.dpr(), app.quality);
+  let lastT: number | undefined;
+  let stopped = false;
+
+  const governor: ResolutionGovernor = createResolutionGovernor({
+    maxScale: ceiling(),
+    now: env.now,
+    onScale: (c) => {
+      // startApp reads `dpr` from its options on every resize, so later resizes (rotation,
+      // quality change) keep the governor's scale; this one is sent at once.
+      boot.dpr = c.to;
+      const rect = boot.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const msg: MainToRender = {
+          v: 1,
+          type: 'resize',
+          width: rect.width,
+          height: rect.height,
+          dpr: c.to,
+        };
+        app.render?.send(msg);
+      }
+      obs.event('quality.scale', {
+        from: c.from,
+        to: c.to,
+        reason: c.reason,
+        p95: Math.round(c.p95 * 10) / 10,
+      });
+    },
+  });
+
+  const sink: Sink = {
+    name: 'mobile-quality-tier',
+    write(records: readonly ObsRecord[]) {
+      for (const r of records) {
+        if (r.k !== 'hist' || r.n !== FRAME_INTERVAL_METRIC || r.th !== 'render') continue;
+        // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
+        const max = ceiling();
+        if (max !== governor.maxScale) governor.setMaxScale(max);
+        // The first window after start (or after a pause) holds shader compiles and tile
+        // loads, not the steady frame rate: it only starts the clock.
+        if (lastT === undefined) {
+          lastT = r.t;
+          continue;
+        }
+        const span = r.t - lastT;
+        lastT = r.t;
+        if (r.count < MIN_WINDOW_FRAMES) {
+          governor.reset();
+          continue;
+        }
+        governor.observe(r.p95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
+      }
+    },
+  };
+  app.hub.addSink(sink);
+
+  const onVisibility = (): void => {
+    if (env.doc.visibilityState === 'hidden') {
+      governor.reset();
+      lastT = undefined;
+    }
+  };
+  env.doc.addEventListener('visibilitychange', onVisibility);
+
+  // The display's refresh interval, from main-thread frames: on a 60 Hz screen 16.7 ms is
+  // as fast as frames come, so the governor needs it to tell "on time" from "slow".
+  const raf = globalThis.requestAnimationFrame;
+  if (raf) {
+    const times: number[] = [];
+    const tick = (t: number): void => {
+      if (stopped) return;
+      times.push(t);
+      if (times.length <= REFRESH_PROBE_FRAMES) {
+        raf(tick);
+        return;
+      }
+      const intervals = times.slice(1).map((x, i) => x - (times[i] as number));
+      const refreshMs = refreshFromIntervals(intervals);
+      governor.setRefreshMs(refreshMs);
+      obs.event('quality.refresh', {
+        ms: refreshMs === undefined ? -1 : Math.round(refreshMs * 100) / 100,
+      });
+    };
+    raf(tick);
+  }
+
+  return () => {
+    stopped = true;
+    app.hub.removeSink(sink);
+    env.doc.removeEventListener('visibilitychange', onVisibility);
+  };
+}
