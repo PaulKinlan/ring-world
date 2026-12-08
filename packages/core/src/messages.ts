@@ -90,6 +90,8 @@ export type MainToRender =
   | M<'setArtificialRepairs', { repairedMask: number }>
   /** Request a one-shot HUD-free frame readback without keeping persistent swapchain `COPY_SRC` (#251). */
   | M<'captureFrame', FrameCaptureRequest>
+  /** Forward bounded craft telemetry to the render worker behind `?flags=craft` (#331). */
+  | M<'setCraftState', CraftTelemetry>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -308,6 +310,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   probeShaderDebug: true,
   shaderDebugProbe: true,
   setArtificialRepairs: true,
+  setCraftState: true,
   captureFrame: true,
   capturedFrame: true,
   snapshot: true,
