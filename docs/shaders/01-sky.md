@@ -29,7 +29,7 @@ Full-screen triangle vertex shader (`vs`, `draw(3)`): emits clip-space coordinat
 
 | Binding | Stage | Resource | Format / Size | Purpose |
 | ---: | --- | --- | --- | --- |
-| `0` | `FRAGMENT` | `frame: FrameUniforms` | Uniform, `304 B` | Shared per-frame camera, ring, star, light, viewport |
+| `0` | `FRAGMENT` | `frame: FrameUniforms` | Uniform, `528 B` | Shared per-frame camera, ring, star, light, viewport |
 | `1` | `FRAGMENT` | `sky: SkyUniforms` | Uniform, `144 B` (36 floats) | Float64-precomputed dimensionless ratios + fallback light block |
 | `2` | `FRAGMENT` | `overviewAlbedo` | `texture_2d<f32>`, `rgba8unorm`, full mip chain | Ring overview colour (`rgb` linear albedo, `a` water mask) |
 | `3` | `FRAGMENT` | `overviewHeights` | `texture_2d<f32>`, `r16float`, 1 mip | Filterable overview elevation (m) for arch slope relief |

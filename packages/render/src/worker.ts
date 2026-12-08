@@ -17,6 +17,7 @@ import {
 } from '@arcward/core';
 import { initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
+import { FRAME_INTERVAL_METRIC, FrameIntervalMeter } from './frame/interval.ts';
 import { Renderer } from './frame/renderer.ts';
 import { skyLightFill } from './sky/light-compat.ts';
 
@@ -51,8 +52,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     scope.requestAnimationFrame?.bind(scope) ??
     ((cb: (t: number) => void) => setTimeout(() => cb(performance.now()), 16) as unknown as number);
 
+  // The time between frames: the frame rate itself, which `render.frame` (CPU time) and
+  // the `gpu.*` passes cannot show (#267). Created lazily, after `initObs`.
+  let interval: FrameIntervalMeter | null = null;
+
   const tick = (t: number): void => {
     if (stopped || !renderer) return;
+    interval ??= new FrameIntervalMeter(obs.hist(FRAME_INTERVAL_METRIC));
+    interval.frame(t);
     try {
       renderer.frame(t);
     } catch (e) {

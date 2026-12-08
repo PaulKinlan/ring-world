@@ -59,6 +59,8 @@ export function fakeApi(over: Partial<UiApi> = {}): FakeApi {
     setTimeScale: rec('setTimeScale'),
     setTimeOfDay: rec('setTimeOfDay'),
     setMode: rec('setMode'),
+    setFlySpeedLog10: rec('setFlySpeedLog10'),
+    debugHop: rec('debugHop'),
     navigate: rec('navigate'),
     random: () => {
       r = (r + 0.37) % 1;
