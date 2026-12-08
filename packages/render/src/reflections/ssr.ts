@@ -36,7 +36,7 @@ export const SSR_WGSL = composeWgsl(
   ssrBodyWgsl,
 );
 
-/** 3x3 neighborhood-clamped temporal reflection resolver (runs inside the same compute pass). */
+/** 5-tap cross neighborhood-clamped temporal reflection resolver (runs inside the same compute pass). */
 export const SSR_RESOLVE_WGSL = /* wgsl */ `
 struct ResolveParams {
   width: u32,
@@ -59,19 +59,10 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let px = vec2<i32>(gid.xy);
   let cur = textureLoad(curTex, px, 0);
-  if (rp.alpha <= 0.001) {
+  // Early-out non-water pixels (csWaterSsr writes exact 0.0; probe always has > 0 radiance).
+  if (cur.r + cur.g + cur.b + cur.a <= 0.0 || rp.alpha <= 0.001) {
     textureStore(dstTex, px, cur);
     return;
-  }
-  let maxPx = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
-  var boxMin = cur.rgb;
-  var boxMax = cur.rgb;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let nb = textureLoad(curTex, clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), maxPx), 0).rgb;
-      boxMin = min(boxMin, nb);
-      boxMax = max(boxMax, nb);
-    }
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(rp.width), f32(rp.height));
   let motion = textureSampleLevel(motionTex, linSampler, uv, 0.0).xy;
@@ -80,6 +71,13 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(dstTex, px, cur);
     return;
   }
+  let maxPx = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
+  let nL = textureLoad(curTex, vec2<i32>(max(px.x - 1, 0), px.y), 0).rgb;
+  let nR = textureLoad(curTex, vec2<i32>(min(px.x + 1, maxPx.x), px.y), 0).rgb;
+  let nU = textureLoad(curTex, vec2<i32>(px.x, max(px.y - 1, 0)), 0).rgb;
+  let nD = textureLoad(curTex, vec2<i32>(px.x, min(px.y + 1, maxPx.y)), 0).rgb;
+  let boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
+  let boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
   let prev = textureSampleLevel(prevTex, linSampler, prevUv, 0.0);
   let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
   let blend = clamp(rp.alpha, 0.0, 0.95);
@@ -91,16 +89,25 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 export const OPAQUE_COMPOSITE_WGSL = /* wgsl */ `
 @group(0) @binding(0) var wetTex: texture_2d<f32>;
+@group(0) @binding(1) var wetSampler: sampler;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
 
 @vertex
-fn vsFull(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+fn vsFull(@builtin(vertex_index) vi: u32) -> VOut {
   let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
-  return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+  var o: VOut;
+  o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+  o.uv = vec2<f32>(p.x, 1.0 - p.y);
+  return o;
 }
 
 @fragment
-fn fsAdd(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let c = textureLoad(wetTex, vec2<i32>(pos.xy), 0).rgb;
+fn fsAdd(in: VOut) -> @location(0) vec4<f32> {
+  let c = textureSampleLevel(wetTex, wetSampler, in.uv, 0.0).rgb;
   return vec4<f32>(c, 0.0);
 }
 `;
@@ -429,6 +436,8 @@ export class SsrEngine {
   #sceneH = 0;
   #reflW = 0;
   #reflH = 0;
+  #wetW = 0;
+  #wetH = 0;
   #hizTex: GPUTexture | null = null;
   #hizMipViews: GPUTextureView[] = [];
   #hizUniforms: GPUBuffer[] = [];
@@ -627,6 +636,7 @@ export class SsrEngine {
         label: 'reflections.composite',
         entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         ],
       });
       this.#compositePipeLayout = device.createPipelineLayout({
@@ -759,9 +769,15 @@ export class SsrEngine {
     this.#histTex = [h0, h1];
     this.#histViews = [h0.createView(), h1.createView()];
 
+    // Trace hero wet-opaque reflections at half resolution (4x fewer rays + 4x less VRAM/bandwidth)
+    // and bilinearly upsample in encodeWetComposite (wet rocks have roughness >= 0.08 + normal bump).
+    const wetW = renderTargetExtent(sceneW, 0.5);
+    const wetH = renderTargetExtent(sceneH, 0.5);
+    this.#wetW = wetW;
+    this.#wetH = wetH;
     this.#wetTex = this.#device.createTexture({
       label: 'reflections.wetOpaque',
-      size: { width: sceneW, height: sceneH },
+      size: { width: wetW, height: wetH },
       format: REFLECTION_FORMAT,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
     });
@@ -769,7 +785,10 @@ export class SsrEngine {
     this.#wetCompositeBg = this.#device.createBindGroup({
       label: 'reflections.wetComposite',
       layout: this.#compositeLayout,
-      entries: [{ binding: 0, resource: this.#wetView }],
+      entries: [
+        { binding: 0, resource: this.#wetView },
+        { binding: 1, resource: this.#linSampler },
+      ],
     });
   }
 
@@ -953,11 +972,7 @@ export class SsrEngine {
     if (this.#runWetOpaque) {
       pass.setPipeline(this.#opaquePipe);
       pass.setBindGroup(0, this.#opaqueBg);
-      pass.dispatchWorkgroups(
-        Math.ceil(this.#sceneW / WG_SIZE),
-        Math.ceil(this.#sceneH / WG_SIZE),
-        1,
-      );
+      pass.dispatchWorkgroups(Math.ceil(this.#wetW / WG_SIZE), Math.ceil(this.#wetH / WG_SIZE), 1);
     }
   }
 
@@ -1020,6 +1035,8 @@ export class SsrEngine {
     this.#histViews = null;
     this.#wetTex = null;
     this.#wetView = null;
+    this.#wetW = 0;
+    this.#wetH = 0;
     this.#wetCompositeBg = null;
     this.#waterBg = null;
     this.#opaqueBg = null;

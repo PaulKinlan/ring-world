@@ -95,7 +95,13 @@ describe('ReflectionsPass contract', () => {
       COPY_DST: 2,
     });
 
-    const textures: Array<{ destroyed: boolean; destroy(): void; createView(): object }> = [];
+    const textures: Array<{
+      label?: string;
+      size?: { width?: number; height?: number };
+      destroyed: boolean;
+      destroy(): void;
+      createView(): object;
+    }> = [];
     const buffers: Array<{ destroyed: boolean; destroy(): void }> = [];
     let failOnLabel = '';
     let bindGroupCreates = 0;
@@ -113,8 +119,10 @@ describe('ReflectionsPass contract', () => {
         bindGroupCreates++;
         return {};
       },
-      createTexture: () => {
+      createTexture: (desc?: { label?: string; size?: { width?: number; height?: number } }) => {
         const t = {
+          label: desc?.label,
+          size: desc?.size,
           destroyed: false,
           destroy() {
             this.destroyed = true;
@@ -178,6 +186,8 @@ describe('ReflectionsPass contract', () => {
       enableWetOpaque: false,
     };
     ssr.prepare(baseOpts);
+    const wetTex = textures.find((t) => t.label === 'reflections.wetOpaque');
+    expect(wetTex?.size).toEqual({ width: 32, height: 32 });
     const afterFirst = bindGroupCreates;
     ssr.prepare(baseOpts);
     expect(bindGroupCreates).toBe(afterFirst);
