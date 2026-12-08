@@ -26,6 +26,9 @@ import {
   OVERVIEW_BAND_MAX_RETRIES,
   OVERVIEW_CACHE_MAX_RINGS,
   OVERVIEW_PRIORITY,
+  WATER_CACHE_MIN_SLOTS,
+  WATER_MAX_TILE_LEVEL,
+  WATER_SUPPRESS_FLAT_BEFORE_M,
 } from './worldgen-link.ts';
 
 afterEach(() => {
@@ -659,6 +662,121 @@ describe('linkWorldgen', () => {
     const terrainEvents = events.filter((e) => e.name === 'boot.terrain_ready_ms');
     expect(terrainEvents).toHaveLength(1);
     expect(terrainEvents[0]?.data?.level).toBe(12);
+    expect(f.pool.submit).toBe(origSubmit);
+  });
+
+  it('forwards wet terrain tiles to WaterPass and enables terrain seabed preservation (#735)', async () => {
+    const f = fakePool();
+    const origSubmit = f.pool.submit;
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onRing?.(spec);
+    const rKey = ringKey(spec);
+
+    let terrainPool: GenPool | null = null;
+    let suppressBefore = 0;
+    const upserted: Array<{ level: number; ts: number; tu: number; ringKey: string }> = [];
+    const removed: Array<{ level: number; ts: number; tu: number }> = [];
+    const terrain = {
+      name: 'terrain',
+      setSuppressFlatWaterBeforeM(m: number) {
+        suppressBefore = m;
+      },
+      setJobPool(p: GenPool | null) {
+        terrainPool = p;
+      },
+    } as unknown as RenderPass;
+    const water = {
+      name: 'water',
+      upsertTile(tile: { key: { level: number; ts: number; tu: number }; ringKey: string }) {
+        upserted.push({
+          level: tile.key.level,
+          ts: tile.key.ts,
+          tu: tile.key.tu,
+          ringKey: tile.ringKey,
+        });
+        return true;
+      },
+      removeTile(k: { level: number; ts: number; tu: number }) {
+        removed.push(k);
+        return true;
+      },
+    } as unknown as RenderPass;
+
+    link.onPasses?.([terrain, water], spec);
+    expect(suppressBefore).toBe(WATER_SUPPRESS_FLAT_BEFORE_M);
+    expect(terrainPool).toBe(f.pool);
+
+    const submitTile = (
+      tileKey: { level: number; ts: number; tu: number },
+      ring: string,
+      wet: boolean,
+    ) => {
+      const handle = (terrainPool as unknown as GenPool).submit(
+        { kind: 'genTile', ringKey: ring, key: tileKey },
+        1,
+      );
+      const entry = f.sent[f.sent.length - 1];
+      entry?.resolve({
+        kind: 'tile',
+        data: {
+          key: tileKey,
+          ringKey: ring,
+          ...(wet ? { waterSurface: new Float32Array(4) } : {}),
+        },
+      } as unknown as GenResult);
+      return handle.result;
+    };
+
+    // Dry tile (no waterSurface), coarse tile (> WATER_MAX_TILE_LEVEL), and stale-ring wet tile are skipped;
+    // resident wet parent (level 1, 0, 0) is forwarded, then pruned once all 4 level-0 children arrive.
+    await Promise.all([
+      submitTile({ level: 0, ts: 9, tu: 0 }, rKey, false),
+      submitTile({ level: WATER_MAX_TILE_LEVEL + 1, ts: 0, tu: 0 }, rKey, true),
+      submitTile({ level: 0, ts: 3, tu: 0 }, 'other-ring', true),
+      submitTile({ level: 1, ts: 0, tu: 0 }, rKey, true),
+    ]);
+    await Promise.resolve();
+
+    expect(upserted).toEqual([{ level: 1, ts: 0, tu: 0, ringKey: rKey }]);
+    expect(removed).toEqual([]);
+
+    // Deliver all 4 level-0 children of (1, 0, 0) (2 wet, 2 dry) -> parent is evicted via removeTile.
+    await Promise.all([
+      submitTile({ level: 0, ts: 0, tu: 0 }, rKey, true),
+      submitTile({ level: 0, ts: 1, tu: 0 }, rKey, false),
+      submitTile({ level: 0, ts: 0, tu: 1 }, rKey, true),
+      submitTile({ level: 0, ts: 1, tu: 1 }, rKey, false),
+    ]);
+    await Promise.resolve();
+
+    expect(upserted).toEqual([
+      { level: 1, ts: 0, tu: 0, ringKey: rKey },
+      { level: 0, ts: 0, tu: 0, ringKey: rKey },
+      { level: 0, ts: 0, tu: 1, ringKey: rKey },
+    ]);
+    expect(removed).toEqual([{ level: 1, ts: 0, tu: 0 }]);
+
+    // A late-arriving parent already covered by all 4 fresh children is not re-upserted.
+    await submitTile({ level: 1, ts: 0, tu: 0 }, rKey, true);
+    await Promise.resolve();
+    expect(upserted).toHaveLength(3);
+
+    // After >= WATER_CACHE_MIN_SLOTS newer wet uploads (potentially evicting area A from WaterPass's
+    // GPU LRU cache), revisiting parent (1, 0, 0) must re-upload instead of staying suppressed.
+    for (let i = 0; i < WATER_CACHE_MIN_SLOTS; i++) {
+      await submitTile({ level: 0, ts: 100 + i, tu: 0 }, rKey, true);
+    }
+    await Promise.resolve();
+    const beforeRevisit = upserted.length;
+    await submitTile({ level: 1, ts: 0, tu: 0 }, rKey, true);
+    await Promise.resolve();
+    expect(upserted).toHaveLength(beforeRevisit + 1);
+    expect(upserted[upserted.length - 1]).toEqual({ level: 1, ts: 0, tu: 0, ringKey: rKey });
+
+    // Switching back to a pass list without WaterPass restores pool.submit and resets flat-water suppression.
+    link.onPasses?.([terrain], spec);
+    expect(suppressBefore).toBe(0);
     expect(f.pool.submit).toBe(origSubmit);
   });
 });
