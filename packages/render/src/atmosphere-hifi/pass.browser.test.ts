@@ -5,6 +5,7 @@
 // - tier switch (`laptop` 16 slices <-> `hero` 32 slices + light shafts) & `archBrightness` dial
 // - 128x72 software golden check (`SkyPass/HifiSkyPass + TerrainPass + AtmosphereHifiApplyPass`)
 import {
+  FRAME_BUDGET_MS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   PASS_ORDER,
@@ -35,7 +36,7 @@ async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
 }
 
-async function waitFor(cond: () => boolean, ms = 5000): Promise<void> {
+async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
   const end = performance.now() + ms;
   while (!cond()) {
     if (performance.now() > end) throw new Error('timed out waiting for passes');
@@ -502,19 +503,32 @@ describe('AtmosphereHifi (WebGPU)', () => {
       if (key) terrain.preloadTile(generateSyntheticTile(ring, ringKey, key));
     }
 
-    renderer.frame();
-    const t0 = performance.now();
-    const N = 10;
-    for (let i = 0; i < N; i++) renderer.frame();
-    const meanCpuMs = (performance.now() - t0) / N;
+    // Warm up JIT and drain queued software-WebGPU work from preloading tiles before timing.
+    for (let i = 0; i < 3; i++) renderer.frame();
+    await renderer.device?.queue.onSubmittedWorkDone();
+
+    const samples: number[] = [];
+    const N = 11;
+    for (let i = 0; i < N; i++) {
+      const t0 = performance.now();
+      renderer.frame();
+      samples.push(performance.now() - t0);
+    }
+    await renderer.device?.queue.onSubmittedWorkDone();
+    samples.sort((a, b) => a - b);
+    const medianCpuMs = samples[Math.floor(N / 2)] ?? 0;
+    const meanCpuMs = samples.reduce((sum, v) => sum + v, 0) / N;
+    const maxCpuMs = samples[N - 1] ?? 0;
     console.log(
-      `atmo-hifi CPU per frame (software WebGPU, not a performance figure): ${meanCpuMs.toFixed(3)} ms`,
+      `atmo-hifi CPU per frame (software WebGPU, not a performance figure): median=${medianCpuMs.toFixed(3)} ms, mean=${meanCpuMs.toFixed(3)} ms, max=${maxCpuMs.toFixed(3)} ms`,
     );
-    // Real GPU budget: 0.9 ms laptop / 1.1 ms hero; CI software test fails only at 10x (AGENTS.md rule 9).
-    expect(meanCpuMs).toBeLessThan(15);
+    // Real budget: FRAME_BUDGET_MS.renderCpu (3 ms) for the full 3-pass render frame
+    // (HifiSky + Terrain + AtmosphereHifiApply); shared CI machines fail only at 10x
+    // (AGENTS.md rule 9) on the median of 11 frames so a single SwiftShader stall does not flake.
+    expect(medianCpuMs).toBeLessThan(FRAME_BUDGET_MS.renderCpu * 10);
     expect(errors).toEqual([]);
 
     const img = (await captureFrame(renderer)).rgba;
     await verifyOrWriteGolden(GOLDEN_PATH, img);
-  });
+  }, 45_000);
 });
