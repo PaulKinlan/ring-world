@@ -182,14 +182,14 @@ function build(){
 
 // ---------- drawing (origin at ground centre, y up is negative, box bottom at 0) ----------
 function drawBranch(c,sp,t,s,grow){
- const r=rng(sp.seed),gn=sp.gn,H=sp.height*s,depth=5+(gn[7]*2|0),k=2+(gn[8]>.6),ratio=lerp(.62,.76,gn[9]),spread=lerp(.25,.75,gn[10]),droop=gn[11]*.18*S.g;
+ const gn=sp.gn,H=sp.height*s,depth=5+(gn[7]*2|0),k=2+(gn[8]>.6),ratio=lerp(.62,.76,gn[9]),spread=lerp(.25,.75,gn[10]),droop=gn[11]*.18*S.g;
  const bark=hsl(sp.hue+180,20,22),leaf=hsl(sp.hue,sp.sat,sp.lit),leaf2=hsl(sp.hue+18,sp.sat,sp.lit+14);const lim=depth*grow;
  c.lineCap='round';
- const br=(x,y,a,len,w,d)=>{if(d>lim)return;const f=clamp(lim-d,0,1);a+=Math.sin(t*1.3+d*.8+sp.phase)*.025*d;const ex=x+Math.sin(a)*len*f,ey=y-Math.cos(a)*len*f;
+ const br=(x,y,a,len,w,d,sd)=>{if(d>lim)return;const r=rng(sd);const f=clamp(lim-d,0,1);a+=Math.sin(t*1.3+d*.8+sp.phase)*.025*d;const ex=x+Math.sin(a)*len*f,ey=y-Math.cos(a)*len*f;
   c.strokeStyle=bark;c.lineWidth=Math.max(.6,w);c.beginPath();c.moveTo(x,y);c.lineTo(ex,ey);c.stroke();
   if(d>=depth-1||len*ratio<1.5){const rr=len*(.7+r()*.5)*f;c.fillStyle=r()<.5?leaf:leaf2;c.beginPath();c.ellipse(ex,ey,rr,rr*.75,a,0,7);c.fill();if(gn[13]>.35&&r()<.45){c.fillStyle=hsl(sp.acc,95,66);c.beginPath();c.arc(ex+rr*.3,ey-rr*.2,rr*.32,0,7);c.fill()}if(sp.glow){c.fillStyle=hsl(sp.acc,95,70,.9);c.beginPath();c.arc(ex,ey-rr*.3,Math.max(1,rr*.18),0,7);c.fill()}return}
-  for(let i=0;i<k;i++){const u=k===1?0:i/(k-1)-.5;let na=a+u*spread*2+(r()-.5)*.25;na+=Math.sign(na||1)*droop*d;br(ex,ey,na,len*ratio*(.85+r()*.3),w*.68,d+1)}};
- br(0,0,(gn[12]-.5)*.1,H*(1-ratio)*1.25,Math.max(1.5,H*.045),0)}
+  for(let i=0;i<k;i++){const u=k===1?0:i/(k-1)-.5;let na=a+u*spread*2+(r()-.5)*.25;na+=Math.sign(na||1)*droop*d;br(ex,ey,na,len*ratio*(.85+r()*.3),w*.68,d+1,Math.imul(sd^(i+1)*0x9E3779B1,2654435761)>>>0)}};
+ br(0,0,(gn[12]-.5)*.1,H*(1-ratio)*1.25,Math.max(1.5,H*.045),0,sp.seed)}
 function drawFan(c,sp,t,s,grow){
  const r=rng(sp.seed),gn=sp.gn,H=sp.height*s,n=6+(gn[7]*9|0),curl=lerp(.01,.06,gn[8]),spread=lerp(.6,1.3,gn[9]);
  for(let i=0;i<n;i++){const u=i/(n-1)-.5;let a=u*spread*2+(r()-.5)*.2,x=0,y=0;const L=H*(.75+r()*.35)*grow,seg=14,st=L/seg;const col=hsl(sp.hue+u*40,sp.sat,sp.lit+(r()-.5)*10);
@@ -310,12 +310,12 @@ function side(){
  $('cName').textContent=`${sp.genus} ${sp.epi}`;$('cSub').textContent=`${P.label}, ${sp.hab}`;
  $('sName').textContent=`${sp.genus} ${sp.epi}`;
  const rows=[['Kingdom',KING[sp.kingdom].label],['Body plan',P.label],['Habitat',sp.hab],['Role',sp.role]];
- if(sp.size)rows.push([sp.plan==='flier'?'Wingspan':sp.plan==='floater'?'Height':'Body length',fmt(sp.size)]);else rows.push(['Height',fmt(sp.height)],['Gravity effect',`${gs.toFixed(2)} times the height at 1 g`]);
+ if(sp.size)rows.push([sp.plan==='flier'?'Wingspan':sp.plan==='floater'?'Height':'Body length',fmt(sp.plan==='floater'?sp.height:sp.size)]);else rows.push(['Height',fmt(sp.height)],['Gravity effect',`${gs.toFixed(2)} times the height at 1 g`]);
  if(sp.legs)rows.push(['Legs',String(sp.legs)],['Eyes',String(sp.eyes)]);if(sp.wings)rows.push(['Wings',String(sp.wings)]);
  rows.push(['Colour',`<span class="sw" style="background:${hsl(sp.hue,sp.sat,sp.lit)}"></span><span class="sw" style="background:${hsl(sp.acc,90,62)}"></span>${sp.glow?'glows at night':'no glow'}`]);
  $('genes').innerHTML=rows.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
  $('algo').textContent=P.algo;
- const flora=P.k==='flora';$('act').textContent=flora?'Grow it again':S.skel?'Hide skeleton':'Show skeleton';$('act').setAttribute('aria-pressed',String(!flora&&S.skel));
+ const flora=P.k==='flora';$('act').textContent=flora?'Grow it again':S.skel?'Hide skeleton':'Show skeleton';$('act').setAttribute('aria-pressed',String(!flora&&S.skel));$('act').hidden=sp.plan==='floater';
  document.querySelectorAll('.leaf').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===S.sel)));
  const sb=document.querySelector('.leaf[aria-pressed=true]'),sc2=document.querySelector('.scroll');if(sb){const l=sb.offsetLeft,r2=l+sb.offsetWidth;if(l<sc2.scrollLeft||r2>sc2.scrollLeft+sc2.clientWidth)sc2.scrollLeft=l-sc2.clientWidth/2+sb.offsetWidth/2}
  if(reduce){S.grow=1;requestAnimationFrame(frame)}}
@@ -332,7 +332,7 @@ function tree(){
   b.onclick=()=>{S.sel=+b.dataset.i;S.grow=world.species[S.sel].kingdom==='flora'?0:1;side()}});
  const nk=world.kingdoms.length,nl=world.kingdoms.reduce((a,k)=>a+k.lin.length,0);
  $('treeSum').textContent=`${S.name}: ${nk} kingdoms, ${nl} lineages, ${n} species under a ${STARS[S.star].label.toLowerCase()} star. A real ring would hold thousands; this is the shape of the idea.`}
-function regen(){world=build();S.sel=Math.min(S.sel,world.species.length-1);$('gvo').textContent=S.g.toFixed(2)+' g';$('sto').textContent=Math.round(S.strange*100)+'%';$('ago').textContent=S.age<.34?'young':S.age<.67?'old':'ancient';tree();side()}
+function regen(){const prev=world.species[S.sel]&&world.species[S.sel].seed;world=build();const j=world.species.findIndex(x=>x.seed===prev);S.sel=j>=0?j:Math.min(S.sel,world.species.length-1);$('gvo').textContent=S.g.toFixed(2)+' g';$('sto').textContent=Math.round(S.strange*100)+'%';$('ago').textContent=S.age<.34?'young':S.age<.67?'old':'ancient';tree();side()}
 $('stars').innerHTML=Object.entries(STARS).map(([k,v])=>`<button type="button" data-s="${k}" aria-pressed="${k===S.star}"><span class="sw" style="background:${v.dot}"></span>${v.label}</button>`).join('');
 $('stars').onclick=e=>{const b=e.target.closest('button');if(!b)return;S.star=b.dataset.s;document.querySelectorAll('#stars button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));regen()};
 $('nm').oninput=e=>{S.name=e.target.value.toLowerCase().replace(/\s+/g,'-')||'ring';S.sel=0;regen()};
