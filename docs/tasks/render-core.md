@@ -11,6 +11,7 @@ owns:
   - packages/render/src/worker.ts
   - packages/render/src/index.ts
   - packages/render/workbench/core.html
+  - tools/bench/gpu-checks/render-core.ts
 depends_on: [transport, obs-client]
 critical_path: true
 size: M
@@ -62,6 +63,16 @@ built in parallel as passes.
 
 Workbench runs at 60 fps with under 1 ms of render CPU per frame on a laptop; GPU and
 CPU histograms arrive in the local collector; device loss recovers.
+
+## Needs a real GPU
+
+The agent's own checks are the tests, a low-resolution software-rendered screenshot
+compared with a stored one, and CPU time; numbers from software rendering are never
+reported as performance. The items below run with `pnpm bench --gpu-check render-core` on
+Paul's computer, results committed to the pull request, which carries the
+`needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
+
+Frame time and per-pass GPU time of the debug grid at 1080p; device-loss recovery on a real adapter.
 
 ## Out of scope
 

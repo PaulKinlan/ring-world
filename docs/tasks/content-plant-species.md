@@ -1,7 +1,7 @@
 ---
 id: content-plant-species
 title: "Plant species data for the first prototype"
-milestone: M1
+milestone: M1.5
 wave: 2
 package: packages/content
 owns:

@@ -1,7 +1,7 @@
 ---
 id: worldgen-tree-shapes
 title: "Grow tree meshes from species rules"
-milestone: M1
+milestone: M1.5
 wave: 3
 package: packages/worldgen
 owns:

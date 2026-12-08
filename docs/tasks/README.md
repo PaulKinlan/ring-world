@@ -42,6 +42,17 @@ conflict (an issue, or its pull request), not in this file.
 5. **Definition of done**: checkable items, including tests, benchmarks and budgets.
 6. **Out of scope**: what not to do here, and which task does it.
 
+## Two rules every task's definition of done includes
+
+- **Switched on in the skeleton.** Once `walking-skeleton` has merged, a task is done
+  only when its work runs in the deployed page behind a flag (`?flags=<name>`). The
+  flag is one file, `apps/web/src/flags/<task-id>.ts`, which every task owns for its
+  own id without listing it under `owns` and has been checked on its preview URL.
+  Pure libraries with no visible effect (for example `noise`) say so in their log
+  instead.
+- **Real GPU items are separate.** Render tasks have a "Needs a real GPU" section;
+  see `bench-harness`.
+
 ## Adding or changing a task
 
 Add a new file. Change an existing task only before it is claimed; after that, add a

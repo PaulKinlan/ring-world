@@ -1,12 +1,13 @@
 ---
 id: render-ground-cover
 title: "Ground cover near the player, drawn on the GPU"
-milestone: M1
+milestone: M1.5
 wave: 4
 package: packages/render
 owns:
   - packages/render/src/groundcover/**
   - packages/render/workbench/groundcover.html
+  - tools/bench/gpu-checks/render-ground-cover.ts
 depends_on: [contract-plants, content-plant-species, render-terrain]
 critical_path: false
 size: M
@@ -44,6 +45,16 @@ between the species' two leaf colours. One draw call.
 
 Tests pass; blades do not swim or pop when walking (video in the PR); under 1 ms of
 GPU time at low quality on an integrated GPU; off at flying speeds above 50 m/s.
+
+## Needs a real GPU
+
+The agent's own checks are the tests, a low-resolution software-rendered screenshot
+compared with a stored one, and CPU time; numbers from software rendering are never
+reported as performance. The items below run with `pnpm bench --gpu-check render-ground-cover` on
+Paul's computer, results committed to the pull request, which carries the
+`needs-gpu-check` label until then (decision `2026-12-08-rr4-real-gpu-checks`):
+
+Ground cover GPU time (budget 1 ms, low quality, integrated GPU); a capture of walking 30 s to look for swimming or popping blades.
 
 ## Out of scope
 

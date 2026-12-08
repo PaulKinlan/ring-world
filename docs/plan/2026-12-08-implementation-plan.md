@@ -37,10 +37,6 @@ generation, the URL, telemetry and the Cloudflare deployment.
 6. Copy a link that brings someone else to the same place, time and view.
 7. Point the survey pointer at the ground or at the arch and read what it is (for M1,
    the sector name and kind of terrain) and how far away it is (20, in PR 8).
-8. Walk among trees and ground cover, which are there as scale markers (decision
-   `2026-12-08-trees-in-first-prototype`): the same forest for everyone at the same
-   address, full shapes nearby and cheap stand-ins out to about 3 km.
-
 **What M1 proves (acceptance, checked by Paul)**
 
 - Every item above works in current Chrome on a laptop with an integrated GPU at low
@@ -53,8 +49,8 @@ generation, the URL, telemetry and the Cloudflare deployment.
   production collector.
 - Golden tests pin the generator output for version `gen=1-dev` (no link promise yet, 07).
 
-**Not in M1:** digging (10), creatures and the ecology simulation (12; plants are in,
-item 8), sound beyond a skeleton, multiplayer, fast
+**Not in M1:** digging (10), life (12; trees and ground cover are the first thing in
+M1.5, section 18), sound beyond a skeleton, multiplayer, fast
 travel, HTML-in-canvas (the overlay path only), other browsers.
 
 ## 2. Repository layout
@@ -379,9 +375,12 @@ heights and sweeps, never worldgen directly, so dug volumes (10) can slot in beh
 - **Budgets** (worker, low-end laptop): one tile under 4 ms; overview of 8192 × 64 under
   300 ms split over the pool; `heightAt` under 5 µs.
 
-### Plants in M1
+### Plants (M1.5, straight after M1)
 
-Added by decision `2026-12-08-trees-in-first-prototype`. Contracts are in task
+Paul wants trees and ground cover in the first prototype people walk in (decision
+`2026-12-08-trees-in-first-prototype`); with M1's scope frozen (decision
+`2026-12-08-rr6-m1-scope-and-contracts`) they are scheduled as the first part of
+M1.5. The design is kept here because the tasks are already written. Contracts are in task
 `contract-plants` (`PlantTile`, `TreeMesh`, plant jobs).
 
 - **Species** are a small hand-written set in `content/life/plant-species/`, one file
@@ -418,10 +417,10 @@ and are found by `import.meta.glob('./*/pass.ts')`, so adding a pass edits no li
   frame uniforms. Missing tiles fall back to their parent, so nothing is ever a hole.
 - **Atmosphere (order 300):** aerial perspective over terrain from depth, matched to the
   sky pass haze so terrain fades into the arch with no seam.
-- **Trees (order 220)** (`render-trees`): instanced full meshes to 120 m, simplified
+- **Trees (order 220, M1.5)** (`render-trees`): instanced full meshes to 120 m, simplified
   meshes to 500 m, impostor quads from a per-ring atlas to 3 km, cross-faded by
   dithered alpha; lit like terrain; write depth so the atmosphere hazes them.
-- **Ground cover (order 240)** (`render-ground-cover`): one draw of blade clumps in
+- **Ground cover (order 240, M1.5)** (`render-ground-cover`): one draw of blade clumps in
   world-anchored cells around the camera, placed in the vertex shader from the terrain
   textures. Decoration only.
 - **Uploads:** at most `uploadBytesPerFrame` (quality setting) of tile data per frame.
@@ -540,17 +539,24 @@ one edits no config.
 
 ## 12. Cloudflare setup
 
-Done by tasks, except the account steps that only Paul can do:
+Cloudflare builds and deploys from the repository (Workers Builds). There are no
+Cloudflare secrets in GitHub and no deploy step in GitHub Actions (Paul, 2026-12-08).
 
-1. **Paul:** create or choose the Cloudflare account; create an API token with Workers,
-   D1 and Analytics Engine edit rights; add it and the account id to the GitHub repo as
-   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. (Or connect the repo with
-   Workers Builds; task `deploy-pipeline` documents both, recommends the Actions route
-   because it keeps all CI in one place.)
-2. Task `deploy-pipeline`: create the production and preview D1 databases and the Analytics Engine dataset with
-   Wrangler, record their ids in `apps/collector/wrangler.jsonc`, wire preview and
-   production deploys.
-3. Later (not M1): a custom domain once Paul registers one; R2 for large assets served
+1. **Set-up, through the Cloudflare connector** (task `deploy-pipeline`, wave 2): the
+   two D1 databases (`arcward_obs`, `arcward_obs_preview`), the Worker `arcward`, and
+   the Workers Builds connection to this repository with root directory
+   `apps/collector`. Checked on 2026-12-08: Cloudflare's GitHub app can already read
+   the repository, so Paul has nothing to click unless that connection is refused.
+2. **Production:** a push to `main` runs the build, applies D1 migrations to
+   `arcward_obs`, then `wrangler deploy`.
+3. **Previews:** a push to any other branch applies migrations to
+   `arcward_obs_preview` and runs `wrangler preview` (Worker Previews), which gives
+   the branch its own URL under the same Worker with the preview bindings from the
+   `previews` block of `wrangler.jsonc`. Cloudflare posts the URL on the pull request.
+   Pull requests from forks are not built.
+4. **From wave 2 on** the deployed page is the walking skeleton (task
+   `walking-skeleton`), and every task checks its work on its preview URL.
+5. Later (not M1): a custom domain once Paul registers one; R2 for large assets served
    through the Worker; Durable Objects for regions.
 
 ## 13. Benchmarks and budgets
@@ -562,7 +568,7 @@ quality level, a scripted camera path and a duration. M1 scenes:
 - `great-dusk-climb`: great ring, flying from the ground to 40 km at a shadow edge.
 - `orbital-sunset-pan`: orbital, slow 360° pan at sunset.
 - `small-ring-arch`: small ring, looking up the arch while walking.
-- `great-forest-walk`: great ring, walking 60 s through dense forest (added by
+- `great-forest-walk` (M1.5): great ring, walking 60 s through dense forest (added by
   `render-trees`).
 
 The runner opens `/r/...?bench=<scene>`, the app runs the path, and `obs` histograms are
@@ -591,30 +597,40 @@ Tasks are in `docs/tasks/`, each with `wave` and `depends_on`. Summary:
 ```
 wave 0  repo-scaffold ──▶ core-contracts                     (one agent, back to back)
 wave 1  detmath  rng  address  transport  obs-client  content-ring-classes  collector  input
-wave 2  noise  ringspec  render-core  app-shell  sim-core  ui-overlay  logs-cli  audio-skeleton
-        contract-plants  content-plant-species
-wave 3  worldgen-terrain  light  render-sky  render-terrain  player-controller  bench-harness  deploy-pipeline
-        worldgen-tree-shapes
+wave 2  contract-gen-jobs (first, by the coordinating thread)
+        noise  ringspec  render-core  app-shell  sim-core  ui-overlay  logs-cli  audio-skeleton
+        deploy-pipeline
+wave 3  walking-skeleton (first)
+        worldgen-terrain  light  render-sky  render-terrain  player-controller  bench-harness
 wave 4  worldgen-overview  render-atmosphere  survey-pointer  sourcemaps  light-artificial
-        worldgen-plants  render-ground-cover
-wave 5  render-trees
-wave 6  m1-integration  (then Paul's review)
+wave 5  m1-integration  (then Paul's review)
+
+M1.5    contract-plants  content-plant-species  worldgen-tree-shapes  worldgen-plants
+        render-ground-cover  render-trees   (and the graphics and water tasks, section 18)
 ```
 
-**Critical path.** Two chains of about the same length; a slip on either delays M1:
+**M1's scope is frozen** at these tasks (decision
+`2026-12-08-rr6-m1-scope-and-contracts`). New systems go to M1.5 unless Paul swaps
+something out. Before each wave opens, the coordinating thread re-reads that wave's
+task files against the code that actually merged and fixes names and signatures that
+drifted; breaking changes to `core` happen only in that window, with the whole
+workspace type-checked. Additive contract changes merge at any time.
+
+**Critical path.** Three chains; a slip on any delays M1:
 
 - Rendering: `repo-scaffold → core-contracts → transport → render-core → render-terrain
-  → render-atmosphere → m1-integration`. `render-terrain` is the largest task (L); it
-  starts on synthetic heights, so it does not wait for world generation.
+  → render-atmosphere → m1-integration`, with `render-sky` beside `render-terrain`
+  (also critical: the arch is the point of M1). `render-terrain` is the largest task
+  (L); it starts on synthetic heights, so it does not wait for world generation.
 - Generation: `repo-scaffold → core-contracts → rng → noise → worldgen-terrain →
   worldgen-overview → m1-integration`.
+- Running for real: `collector → deploy-pipeline → walking-skeleton`, which also needs
+  `app-shell`, `render-core` and `sim-core`. From the skeleton on, every task switches
+  its work on in the deployed page behind a flag, so `m1-integration` is only the
+  removal of flags (decision `2026-12-08-rr5-early-skeleton-and-deploy`).
 
-- Plants (added 2026-12-08) make both chains one task longer: `worldgen-terrain →
-  worldgen-plants → render-trees → m1-integration`, and `render-terrain → render-trees`.
-  `render-trees` is large; it starts on a synthetic plant tile in its workbench.
-
-The sky, the player controller and the survey pointer need real terrain only at
-integration; each has a workbench or stand-in so it can be built earlier.
+The sky, the player controller and the survey pointer each have a workbench or
+stand-in so they can be built before real terrain exists, and meet it in the skeleton.
 
 With enough agents, wave 1 is eight tasks running at once, and at no point after wave 0
 do fewer than four tasks wait to be picked up.
@@ -656,6 +672,10 @@ written in parallel. This plan leaves room for them:
   model; worldgen notability score and ranked features per sector, deterministic
   placement of survey upgrades and transit stations; sim atlas component and discovery
   events; atlas and waypoint UI.
+- **M1.5 "It looks right"** (decision `2026-12-08-rr6-m1-scope-and-contracts`), straight
+  after M1, in this order unless Paul reorders it: trees and ground cover (six tasks
+  already written, section 7); the graphics uplift (design 33 and 34, from the
+  graphics thread); water (35); open-ended ring classes in the address and ring spec.
 - **M2 Digging:** editable volume near the player, smooth meshing with materials,
   sparse per-chunk edits, foundation depth (10).
 - **M3 Living world:** generated species from the tree of life in place of M1's
