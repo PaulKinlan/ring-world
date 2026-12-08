@@ -7,7 +7,7 @@
 // one on the ground and one looking up at the arch. Frame time is held to 60 fps.
 import type { GpuCheckSpec } from '../src/types.ts';
 
-const presets = ['great', 'orbital', 'small', 'tuned'] as const;
+const presets = ['great', 'orbital', 'small', 'tuned', 'bishop'] as const;
 
 const gpuCheck: GpuCheckSpec = {
   taskId: 'm1-integration',
@@ -15,7 +15,9 @@ const gpuCheck: GpuCheckSpec = {
   // Per-pass budgets from the render task files; with these the whole frame fits in
   // 16.7 ms (60 fps, plan section 1). There is no whole-frame GPU histogram (gpu-timer.ts).
   budgetsMs: {
-    'render.frame': 2,
+    // The values of FRAME_BUDGET_MS.renderCpu and BUDGETS in packages/core/src/budgets.ts
+    // (tool-bench may not depend on core).
+    'render.frame': 3,
     'gpu.sky': 1.5,
     'gpu.terrain': 4,
     'gpu.atmosphere': 1,
