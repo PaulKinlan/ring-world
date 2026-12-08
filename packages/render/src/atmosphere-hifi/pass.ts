@@ -105,6 +105,7 @@ export class AtmosphereHifiPass implements RenderPass {
   #froxelUpdates = 0;
   #lastEncodeCpuMs = 0;
   #activeTier: QualityLevel = 'hero';
+  #isVacuum = false;
 
   // Keys to avoid redundant static LUT, Sky-View, and SkyLight dispatches on steady frames.
   readonly #lastStaticKey = new Float64Array(11);
@@ -159,6 +160,7 @@ export class AtmosphereHifiPass implements RenderPass {
       froxelSlices: cfg.froxelSlices,
       froxelMaxDistM: cfg.froxelMaxDistM,
       archBrightness: this.#dials.archBrightness,
+      isVacuum: this.#isVacuum,
       skyLight: this.#skyLightSample,
     };
   }
@@ -584,6 +586,7 @@ export class AtmosphereHifiPass implements RenderPass {
     );
 
     const p = packed.params;
+    this.#isVacuum = p.isVacuum || p.airThicknessM <= 0;
     const sk = this.#lastStaticKey;
     const staticChanged =
       this.#lutDirty ||
@@ -745,6 +748,7 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#skyViewView = null;
     this.#froxelView = null;
     this.#froxelSlicesAllocated = 0;
+    this.#isVacuum = false;
     this.#sampler = null;
     this.#transPipe = null;
     this.#transBG = null;
