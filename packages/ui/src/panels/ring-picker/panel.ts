@@ -5,6 +5,13 @@ import { collapsibleHeader, h, setText, uid } from '../../dom.ts';
 import { formatDuration, formatGravity, formatLength } from '../../format.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
+  computeOrreryGeometry,
+  ORRERY_CENTER,
+  ORRERY_PHASE_R,
+  ORRERY_RING_R,
+  ORRERY_SIZE,
+} from './orrery.ts';
+import {
   activeTourTimeId,
   adjacentTourPreset,
   detectTourView,
@@ -118,6 +125,117 @@ const panel: Panel = {
     );
     tourBox.hidden = !tourOpen;
 
+    let orreryOpen = false;
+    const orreryPanelId = uid('orrery');
+    const orreryBtn = h(
+      'button',
+      {
+        type: 'button',
+        'aria-expanded': 'false',
+        'aria-controls': orreryPanelId,
+        style:
+          'padding:0.12em 0.5em;min-height:24px;flex:0 0 auto;text-transform:none;letter-spacing:normal;font-weight:500',
+        title: 'Pocket Orrery ring cross-section & sightline diagram',
+      },
+      'Orrery',
+    );
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const doc = el.ownerDocument;
+    const svgEl = <K extends keyof SVGElementTagNameMap>(
+      tag: K,
+      attrs: Record<string, string>,
+    ): SVGElementTagNameMap[K] => {
+      const node = doc.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      return node;
+    };
+    const orrerySvg = svgEl('svg', {
+      viewBox: `0 0 ${ORRERY_SIZE} ${ORRERY_SIZE}`,
+      width: `${ORRERY_SIZE}`,
+      height: `${ORRERY_SIZE}`,
+      role: 'img',
+      'aria-label': 'Ring cross-section orrery',
+      style: 'flex:none;display:block',
+    });
+    const ringCircle = svgEl('circle', {
+      cx: `${ORRERY_CENTER}`,
+      cy: `${ORRERY_CENTER}`,
+      r: `${ORRERY_RING_R}`,
+      fill: 'none',
+      stroke: 'var(--aw-line)',
+      'stroke-width': '2',
+    });
+    const phaseOrbit = svgEl('circle', {
+      cx: `${ORRERY_CENTER}`,
+      cy: `${ORRERY_CENTER}`,
+      r: `${ORRERY_PHASE_R}`,
+      fill: 'none',
+      stroke: 'var(--aw-line)',
+      'stroke-dasharray': '2 3',
+      'stroke-width': '1',
+    });
+    const starDot = svgEl('circle', {
+      cx: `${ORRERY_CENTER}`,
+      cy: `${ORRERY_CENTER}`,
+      r: '3',
+      fill: 'currentColor',
+      opacity: '0.7',
+    });
+    const sightRay = svgEl('line', {
+      'data-orrery': 'ray',
+      x1: `${ORRERY_CENTER}`,
+      y1: `${ORRERY_CENTER + ORRERY_RING_R}`,
+      x2: `${ORRERY_CENTER}`,
+      y2: `${ORRERY_CENTER + ORRERY_RING_R}`,
+      stroke: 'var(--aw-accent)',
+      'stroke-width': '1.6',
+      'stroke-linecap': 'round',
+    });
+    const targetDot = svgEl('circle', {
+      'data-orrery': 'target',
+      cx: `${ORRERY_CENTER}`,
+      cy: `${ORRERY_CENTER}`,
+      r: '2.8',
+      fill: 'var(--aw-accent)',
+    });
+    const phaseDot = svgEl('circle', {
+      'data-orrery': 'phase',
+      cx: `${ORRERY_CENTER}`,
+      cy: `${ORRERY_CENTER + ORRERY_PHASE_R}`,
+      r: '2.8',
+      fill: 'currentColor',
+    });
+    const observerDot = svgEl('circle', {
+      'data-orrery': 'observer',
+      cx: `${ORRERY_CENTER}`,
+      cy: `${ORRERY_CENTER + ORRERY_RING_R}`,
+      r: '3.2',
+      fill: 'var(--aw-accent)',
+      stroke: 'var(--aw-text)',
+      'stroke-width': '1',
+    });
+    orrerySvg.append(ringCircle, phaseOrbit, starDot, sightRay, targetDot, phaseDot, observerDot);
+    const orrerySummary = h('div', {
+      class: 'aw-grow',
+      'data-orrery': 'summary',
+      style: 'font-size:0.85em;font-variant-numeric:tabular-nums;line-height:1.35',
+    });
+    const orreryBox = h(
+      'div',
+      {
+        id: orreryPanelId,
+        'data-orrery': 'panel',
+        style: 'margin-top:0.55em;padding-top:0.5em;border-top:1px solid var(--aw-line)',
+      },
+      h(
+        'div',
+        { class: 'aw-row', style: 'align-items:center;gap:0.6em' },
+        orrerySvg,
+        orrerySummary,
+      ),
+    );
+    orreryBox.hidden = true;
+
     const facts = {
       radius: h('dd'),
       width: h('dd'),
@@ -149,9 +267,16 @@ const panel: Panel = {
         tourBtn,
       ),
       dl,
+      orreryBox,
       tourBox,
     );
     const header = collapsibleHeader('Ring', body);
+    header.heading.style.alignItems = 'center';
+    header.heading.style.gap = '0.35em';
+    header.button.style.width = 'auto';
+    header.button.style.flex = '1 1 auto';
+    header.button.style.minWidth = '0';
+    header.heading.append(orreryBtn);
     el.append(header.heading, body);
 
     const syncTourUi = () => {
@@ -190,6 +315,36 @@ const panel: Panel = {
     };
     tourBtn.addEventListener('click', () => setTourOpen(!tourOpen));
     exitBtn.addEventListener('click', () => setTourOpen(false));
+
+    const syncOrrery = () => {
+      orreryBtn.setAttribute('aria-expanded', orreryOpen ? 'true' : 'false');
+      orreryBox.hidden = !orreryOpen;
+      if (!orreryOpen) return;
+      const g = computeOrreryGeometry(
+        state.ring,
+        state.dayFraction,
+        state.address.look,
+        formatLength,
+      );
+      sightRay.setAttribute('x1', g.observerX.toFixed(1));
+      sightRay.setAttribute('y1', g.observerY.toFixed(1));
+      sightRay.setAttribute('x2', g.rayEndX.toFixed(1));
+      sightRay.setAttribute('y2', g.rayEndY.toFixed(1));
+      sightRay.setAttribute('stroke-dasharray', g.hitsArch ? 'none' : '3 2');
+      targetDot.setAttribute('cx', g.rayEndX.toFixed(1));
+      targetDot.setAttribute('cy', g.rayEndY.toFixed(1));
+      targetDot.style.display = g.hitsArch ? '' : 'none';
+      phaseDot.setAttribute('cx', g.phaseX.toFixed(1));
+      phaseDot.setAttribute('cy', g.phaseY.toFixed(1));
+      phaseDot.setAttribute('opacity', (0.35 + 0.65 * g.daylight).toFixed(2));
+      orrerySvg.setAttribute('aria-label', `Pocket Orrery: ${g.summary}`);
+      setText(orrerySummary, g.summary);
+    };
+    orreryBtn.addEventListener('click', () => {
+      orreryOpen = !orreryOpen;
+      if (orreryOpen && !header.isExpanded()) header.setExpanded(true);
+      syncOrrery();
+    });
 
     const fillOptions = () => {
       const opts = api.presets.map((p) => h('option', { value: p.id }, p.name));
@@ -237,6 +392,7 @@ const panel: Panel = {
           changed.has('dayFraction')
         ) {
           syncTourUi();
+          syncOrrery();
         }
       },
     };

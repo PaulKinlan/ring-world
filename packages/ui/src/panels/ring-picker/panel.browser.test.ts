@@ -121,4 +121,44 @@ describe('ring-picker', () => {
     expect(tourBar?.hidden).toBe(true);
     expect(sessionStorage.getItem(TOUR_STORAGE_KEY)).toBeNull();
   });
+
+  it('toggles the Pocket Orrery SVG diagram and updates sightline & phase in place (#177)', () => {
+    const { panel, ui } = mountFake();
+    const el = panel('ring-picker');
+    const btn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Orrery');
+    const box = el.querySelector<HTMLElement>('[data-orrery="panel"]');
+    expect(btn?.getAttribute('aria-expanded')).toBe('false');
+    expect(box?.hidden).toBe(true);
+    expect(getComputedStyle(box as HTMLElement).display).toBe('none');
+
+    btn?.click();
+    expect(btn?.getAttribute('aria-expanded')).toBe('true');
+    expect(box?.hidden).toBe(false);
+    expect(getComputedStyle(box as HTMLElement).display).not.toBe('none');
+    const summaryEl = el.querySelector<HTMLElement>('[data-orrery="summary"]');
+    const ray = el.querySelector<SVGLineElement>('[data-orrery="ray"]');
+    const phase = el.querySelector<SVGCircleElement>('[data-orrery="phase"]');
+
+    // Update look upward at +45 deg (phi = 90 deg) and move clock to noon.
+    const base = fakeState();
+    ui.update({
+      address: { ...base.address, look: [0, 45] },
+      dayFraction: 0.5,
+    });
+    ui.flush();
+    expect(summaryEl?.textContent).toContain('Arch +90°');
+    expect(Number(ray?.getAttribute('x2'))).toBeCloseTo(92, 0);
+    expect(Number(ray?.getAttribute('y2'))).toBeCloseTo(52, 0);
+    const noonPhaseY = Number(phase?.getAttribute('cy'));
+
+    ui.update({ dayFraction: 0 });
+    ui.flush();
+    const midnightPhaseY = Number(phase?.getAttribute('cy'));
+    expect(noonPhaseY).not.toBeCloseTo(midnightPhaseY, 1);
+
+    // Collapsing hides cleanly again.
+    btn?.click();
+    expect(btn?.getAttribute('aria-expanded')).toBe('false');
+    expect(box?.hidden).toBe(true);
+  });
 });
