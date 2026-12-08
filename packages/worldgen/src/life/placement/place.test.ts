@@ -205,6 +205,18 @@ describe('placePlants', () => {
     expect(pairsChecked).toBeGreaterThan(1000);
   });
 
+  it('rejects non-integer or non-finite tile coordinates in placePlants (#659)', () => {
+    const { spec } = ringSpecFromName('place-bad-key', presets.small);
+    const ctx = ringContext(spec);
+    expect(() => placePlants(ctx, { level: PLANT_TILE_LEVEL, ts: Number.NaN, tu: 0 })).toThrow(
+      RangeError,
+    );
+    expect(() => placePlants(ctx, { level: PLANT_TILE_LEVEL, ts: 0.5, tu: 0 })).toThrow(RangeError);
+    expect(() =>
+      placePlants(ctx, { level: PLANT_TILE_LEVEL, ts: 0, tu: Number.POSITIVE_INFINITY }),
+    ).toThrow(RangeError);
+  });
+
   it('agrees within 10% between measured placed count and integrated speciesDensity over a 1 km square', () => {
     const allSp = plantSpecies();
     const { spec } = ringSpecFromName('place-integrate', presets.tuned);

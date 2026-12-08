@@ -96,11 +96,9 @@ export function provinceAssemblage(
   const seedLo = Number(BigInt.asUintN(32, provinceSeed));
   const seedHi = Number(BigInt.asUintN(32, provinceSeed >> 32n));
   const seed = deriveSeed(tree.biosphere.seed, 'assemblage', style.id, seedHi, seedLo);
-  const targetRugged = clamp(
-    style.ridgeWeight * 0.7 + clamp(style.heightAmplitudeM / 800, 0, 1) * 0.3,
-    0,
-    1,
-  );
+  const ridgeW = Number.isFinite(style.ridgeWeight) ? style.ridgeWeight : 0;
+  const ampM = Number.isFinite(style.heightAmplitudeM) ? style.heightAmplitudeM : 0;
+  const targetRugged = clamp(ridgeW * 0.7 + clamp(ampM / 800, 0, 1) * 0.3, 0, 1);
   const styleSlug = sanitizeSlug(style.id);
   const scored: { species: Species; fit: number }[] = [];
   for (let i = 0; i < tree.species.length; i++) {
@@ -159,11 +157,13 @@ export function provinceAssemblage(
     total += w;
   }
 
+  const fallback = 1 / chosen.length;
+  const hasValidTotal = Number.isFinite(total) && total > 0;
   const members: AssemblageMember[] = chosen.map((item, r) => ({
     speciesId: item.species.id,
     lineageIndex: item.species.lineageIndex,
     role: item.species.role,
-    abundance: (rawWeights[r] as number) / total,
+    abundance: hasValidTotal ? (rawWeights[r] as number) / total : fallback,
   }));
 
   return { ringKey: tree.biosphere.ringKey, styleId: style.id, seed, members };

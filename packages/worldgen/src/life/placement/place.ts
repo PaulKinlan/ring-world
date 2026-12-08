@@ -244,6 +244,11 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       `placePlants: tile level must be ${PLANT_TILE_LEVEL} (256 m), got ${key.level}`,
     );
   }
+  if (!Number.isSafeInteger(key.ts) || !Number.isSafeInteger(key.tu)) {
+    throw new RangeError(
+      `placePlants: tile coordinates (${key.ts}, ${key.tu}) must be safe integers`,
+    );
+  }
   const tilesAround2 = tilesAround(PLANT_TILE_LEVEL, ctx.spec.circumferenceM);
   const wrappedTs = floorMod(key.ts, tilesAround2);
   const canonicalKey: TileKey = { level: PLANT_TILE_LEVEL, ts: wrappedTs, tu: key.tu };

@@ -457,7 +457,8 @@ function growDecurrentTree(ctx: BuildContext): void {
 
   const isUmbrella = crown === 'umbrella';
   const isWeeping = crown === 'weeping';
-  const isPalmUmbrella = isUmbrella && levels === 2;
+  const safeLevels = Number.isFinite(levels) ? Math.max(2, Math.round(levels)) : 2;
+  const isPalmUmbrella = isUmbrella && safeLevels === 2;
 
   const trunkRatio = isPalmUmbrella
     ? rng.range(0.72, 0.8)
@@ -571,7 +572,7 @@ function growDecurrentTree(ctx: BuildContext): void {
       const childR0 = Math.max(0.02, parent.tipRadius * (1 / dsqrt(count)) * 1.12);
       const childR1 = Math.max(0.014, childR0 * trunkTaper);
       const nextGroupId = level === 1 ? i + 1 : groupId;
-      const isTerminal = level === levels - 1;
+      const isTerminal = level >= safeLevels - 1;
 
       const child = buildCurvedBranch(ctx, {
         groupId: nextGroupId,
@@ -590,7 +591,7 @@ function growDecurrentTree(ctx: BuildContext): void {
         minFloorY: minBranchFloor,
       });
 
-      if (level >= Math.max(1, levels - 2)) {
+      if (level >= Math.max(1, safeLevels - 2)) {
         foliageBranches.push({ branch: child, isTerminal });
       }
       if (!isTerminal) {
@@ -600,7 +601,7 @@ function growDecurrentTree(ctx: BuildContext): void {
   }
 
   // Optional 1 low side-bough on 4-level round crowns so lower canopy isn't empty.
-  if (levels >= 4 && crown === 'round') {
+  if (safeLevels >= 4 && crown === 'round') {
     const lowAttach = sampleAlongBranch(trunk, 0.72);
     const az = rng.nextFloat() * TWO_PI;
     const lowDir = norm3(v3(dcos(az) * 0.85, 0.48, dsin(az) * 0.85));

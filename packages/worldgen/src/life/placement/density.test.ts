@@ -145,4 +145,21 @@ describe('plant cover and species density', () => {
       expect(trees.length).toBeGreaterThanOrEqual(2);
     }
   });
+
+  it('returns 0 cleanly for non-finite coordinates in plantCover and speciesDensity (#659)', () => {
+    const { spec } = ringSpecFromName('density-nan', presets.small);
+    const ctx = ringContext(spec);
+    const treeIdx = plantSpecies().findIndex((s) => s.kind === 'tree');
+    for (const [ts0, s, u] of [
+      [Number.NaN, 0, 0],
+      [0, Number.NaN, 0],
+      [0, 0, Number.NaN],
+      [Number.POSITIVE_INFINITY, 0, 0],
+      [0, Number.NEGATIVE_INFINITY, 0],
+      [0, 0, Number.POSITIVE_INFINITY],
+    ] as const) {
+      expect(plantCover(ctx, ts0, s, u)).toBe(0);
+      expect(speciesDensity(ctx, treeIdx, ts0, s, u)).toBe(0);
+    }
+  });
 });
