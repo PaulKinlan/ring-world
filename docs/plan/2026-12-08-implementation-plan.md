@@ -479,7 +479,7 @@ telemetry.
 | --- | --- | --- |
 | Packages | pnpm workspaces | Lock file changes only in dependency PRs. |
 | Task running | Turborepo | `turbo run check --affected` on PRs; local cache; remote cache later if CI needs it. |
-| Types | TypeScript, strict, project references | `tsc -b` per package; `@webgpu/types`. |
+| Types | TypeScript, strict | `tsc --noEmit` per package (no project references, so no hand-kept list); `@webgpu/types`. |
 | Format and lint | Biome | One config at the root; formatting is enforced. |
 | Unit tests | Vitest | Node environment for pure packages; browser mode with Playwright Chromium for `transport`, `obs`, `render`. |
 | Dev server | Vite + Cloudflare Vite plugin | Native ESM, workers as module workers, collector Worker in the local runtime. |
