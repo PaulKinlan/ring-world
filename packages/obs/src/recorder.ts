@@ -52,6 +52,10 @@ const openT0 = new Float64Array(OPEN_SLOTS);
 const freeSlots = Uint16Array.from({ length: OPEN_SLOTS }, (_, i) => OPEN_SLOTS - 1 - i);
 let freeTop = OPEN_SLOTS;
 const slotBusy = new Uint8Array(OPEN_SLOTS);
+/** Bumped each time a slot is reused, so a stale token cannot end a later span. */
+const slotGen = new Uint32Array(OPEN_SLOTS);
+const SLOT_BITS = 8;
+const GEN_MASK = 0x3fffff; // tokens stay below 2^30, positive small integers
 
 const spanName = new Uint16Array(SPAN_CAPACITY);
 const spanT0 = new Float64Array(SPAN_CAPACITY);
@@ -189,12 +193,18 @@ function deliver(records: ObsRecord[]): void {
     try {
       port.postMessage(msg);
     } catch {
-      // Something in a record's data cannot be cloned (a function, a DOM node): send
-      // the records without their data rather than lose them.
-      const bare = records.map((r) =>
-        r.k === 'event' || r.k === 'error' ? { ...r, d: { uncloneable: true } } : r,
-      );
-      port.postMessage({ v: 1, type: 'obs', records: bare } satisfies ObsPortMessage);
+      // Something in a record's data cannot be cloned (a function, a DOM node): strip
+      // the data of only the records that fail, and keep the rest as they are.
+      const fixed = records.map((r) => {
+        if ((r.k !== 'event' && r.k !== 'error') || r.d === undefined) return r;
+        try {
+          structuredClone(r.d);
+          return r;
+        } catch {
+          return { ...r, d: { uncloneable: true } };
+        }
+      });
+      port.postMessage({ v: 1, type: 'obs', records: fixed } satisfies ObsPortMessage);
     }
   }
 }
@@ -256,16 +266,19 @@ export const obs = {
       return NO_TOKEN;
     }
     const slot = freeSlots[--freeTop] ?? 0;
+    const gen = ((slotGen[slot] ?? 0) + 1) & GEN_MASK;
+    slotGen[slot] = gen;
     slotBusy[slot] = 1;
     openName[slot] = nameId(name);
     openT0[slot] = perf.now();
-    return slot;
+    return (gen << SLOT_BITS) | slot;
   },
 
   /** Closes the span `begin` returned. Allocation-free. */
   end(token: number): void {
-    if (token < 0 || token >= OPEN_SLOTS || slotBusy[token] === 0) return;
-    const slot = token;
+    if (token < 0) return;
+    const slot = token & (OPEN_SLOTS - 1);
+    if (slotBusy[slot] === 0 || slotGen[slot] !== token >>> SLOT_BITS) return;
     slotBusy[slot] = 0;
     freeSlots[freeTop++] = slot;
     if (spanLen >= SPAN_CAPACITY) {

@@ -75,6 +75,11 @@ export function applyTelemetryQuery(search: string = browserEnv().search): strin
   const q = params.get('telemetry');
   if (q !== 'off' && q !== 'on') return search;
   setTelemetry(q === 'on');
+  // Keep the parameter unless the setting really was stored (cookies can be blocked);
+  // otherwise removing it would silently undo an opt-out.
+  const doc = (globalThis as { document?: { cookie: string } }).document;
+  const stored = cookieValue(doc?.cookie ?? '') === 'off';
+  if (stored !== (q === 'off')) return search;
   params.delete('telemetry');
   const rest = params.toString();
   const next = rest ? `?${rest}` : '';

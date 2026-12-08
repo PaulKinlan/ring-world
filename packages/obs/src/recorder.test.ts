@@ -123,6 +123,35 @@ describe('recorder with a listener', () => {
     expect(spans.filter((r) => r.n === 'child')).toHaveLength(1000);
   });
 
+  it('a stale token cannot end a later span in the same slot', () => {
+    initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
+    const got = capture();
+    const a = obs.begin('a');
+    obs.end(a);
+    const b = obs.begin('b');
+    obs.end(a);
+    obs.end(b);
+    flushObs();
+    expect(a).not.toBe(b);
+    expect(got.filter((r) => r.k === 'span').map((r) => r.n)).toEqual(['a', 'b']);
+  });
+
+  it('strips only the uncloneable record data before posting', async () => {
+    const { port1, port2 } = new MessageChannel();
+    initObs({ thread: 'sim', port: port1, dev: false });
+    const msg = new Promise<{ records: Array<{ n: string; d?: unknown }> }>((resolve) => {
+      port2.onmessage = (ev) => resolve(ev.data);
+    });
+    obs.event('good', { seed: 1n });
+    obs.event('bad', { fn: () => 1 });
+    flushObs();
+    const m = await msg;
+    expect(m.records.find((r) => r.n === 'good')?.d).toEqual({ seed: 1n });
+    expect(m.records.find((r) => r.n === 'bad')?.d).toEqual({ uncloneable: true });
+    port1.close();
+    port2.close();
+  });
+
   it('ignores a token ended twice', () => {
     initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
     const got = capture();

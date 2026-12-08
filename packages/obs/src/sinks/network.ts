@@ -25,7 +25,7 @@ interface Group {
 export interface NetworkSink extends Sink {
   /** Bodies that failed or records dropped so far; reported as `obs.net.*` counts. */
   readonly stats: { sent: number; failed: number; dropped: number };
-  /** Resolves when every request sent so far has finished. For tests and shutdown. */
+  /** Resolves when the outbox is drained and no request is in flight. For tests. */
   idle(): Promise<void>;
 }
 
@@ -52,8 +52,13 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     }
   }
 
-  /** Requests go one at a time: the 64 KB keepalive quota is shared by all in flight. */
-  let chain: Promise<void> = Promise.resolve();
+  /**
+   * Requests go one at a time, because the 64 KB keepalive quota is shared by all in
+   * flight. Unsent records stay in `groups` (bounded by `trim`) until their request
+   * starts, so page hide can still beacon them and nothing is sent twice.
+   */
+  let inFlight: Promise<void> | undefined;
+  let draining = false;
 
   function post(body: string): Promise<void> {
     return doFetch(opts.endpoint, {
@@ -72,49 +77,80 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     );
   }
 
-  function take(): Group[] {
-    if (errorTimer !== undefined) clearTimeout(errorTimer);
-    errorTimer = undefined;
-    const out = groups;
-    groups = [];
-    held = 0;
-    return out;
+  /** Takes the next body off the front of the outbox, or undefined when it is empty. */
+  function next(): string | undefined {
+    while (groups.length > 0) {
+      const g = groups[0];
+      if (!g || g.records.length === 0) {
+        groups.shift();
+        continue;
+      }
+      let r: ReturnType<typeof splitBatches>;
+      try {
+        r = splitBatches(g.ctx, g.records, opts.maxBytes);
+      } catch {
+        // One bad group must not block the others.
+        stats.dropped += g.records.length;
+        held -= g.records.length;
+        groups.shift();
+        continue;
+      }
+      const n = r.covers[0] ?? g.records.length;
+      g.records.splice(0, n);
+      held -= n;
+      if (r.bodies.length === 0) {
+        stats.dropped += r.dropped;
+        continue;
+      }
+      return r.bodies[0];
+    }
+    return undefined;
   }
 
-  function bodiesOf(gs: Group[]): string[] {
-    const bodies: string[] = [];
-    for (const g of gs) {
-      if (g.records.length === 0) continue;
-      try {
-        const r = splitBatches(g.ctx, g.records, opts.maxBytes);
-        stats.dropped += r.dropped;
-        bodies.push(...r.bodies);
-      } catch {
-        // One bad group must not lose the others.
-        stats.dropped += g.records.length;
-      }
+  function pump(): void {
+    if (inFlight || !draining) return;
+    const body = next();
+    if (body === undefined) {
+      draining = false;
+      return;
     }
-    return bodies;
+    inFlight = post(body).then(() => {
+      inFlight = undefined;
+      pump();
+    });
   }
 
   function send(final: boolean): void {
-    const gs = take();
+    if (errorTimer !== undefined) clearTimeout(errorTimer);
+    errorTimer = undefined;
     if (!final) {
-      for (const body of bodiesOf(gs)) chain = chain.then(() => post(body));
+      draining = true;
+      pump();
       return;
     }
-    // Page hide: there is no later. Beacons share one quota of about 64 KB, so errors
-    // go first, then the rest while it fits; what does not fit is counted as dropped.
-    const errorsFirst = gs.map((g) => ({
-      ctx: g.ctx,
-      records: g.records.filter((r) => r.k === 'error'),
-    }));
-    const others = gs.map((g) => ({
-      ctx: g.ctx,
-      records: g.records.filter((r) => r.k !== 'error'),
-    }));
+    // Page hide: there is no later. Everything not yet started goes by beacon. Beacons
+    // share one quota of about 64 KB, so errors go first, then the rest while it fits.
+    draining = false;
+    const gs = groups;
+    groups = [];
+    held = 0;
+    const bodiesOf = (pick: (r: ObsRecord) => boolean): string[] => {
+      const out: string[] = [];
+      for (const g of gs) {
+        const recs = g.records.filter(pick);
+        if (recs.length === 0) continue;
+        try {
+          const r = splitBatches(g.ctx, recs, opts.maxBytes);
+          stats.dropped += r.dropped;
+          out.push(...r.bodies);
+        } catch {
+          stats.dropped += recs.length;
+        }
+      }
+      return out;
+    };
     let budget = opts.maxBytes ?? OBS_MAX_BATCH_BYTES;
-    for (const body of [...bodiesOf(errorsFirst), ...bodiesOf(others)]) {
+    for (const body of [...bodiesOf((r) => r.k === 'error'), ...bodiesOf((r) => r.k !== 'error')]) {
       const len = utf8Length(body);
       if (len > budget || !beacon(opts.endpoint, body)) {
         stats.failed++;
@@ -128,7 +164,9 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   return {
     name: 'network',
     stats,
-    idle: () => chain,
+    async idle() {
+      while (inFlight) await inFlight;
+    },
     write(records, ctx) {
       let g = groups[groups.length - 1];
       if (!g || g.ctx !== ctx) {

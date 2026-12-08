@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { seedAddress, telemetryCookie, telemetryEnabled } from './consent.ts';
+import { applyTelemetryQuery, seedAddress, telemetryCookie, telemetryEnabled } from './consent.ts';
 import { scrubStack, scrubText, scrubUrl } from './scrub.ts';
 
 describe('scrubbing (docs/design/32)', () => {
@@ -46,6 +46,40 @@ describe('telemetry switch', () => {
     expect(telemetryCookie(true, false)).toBe(
       'arcward_telemetry=; Max-Age=0; Path=/; SameSite=Lax',
     );
+  });
+});
+
+describe('applyTelemetryQuery', () => {
+  it('keeps ?telemetry=off in the URL when the cookie could not be stored', () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { document: g.document, location: g.location, history: g.history };
+    let replaced = false;
+    g.document = {
+      get cookie() {
+        return '';
+      },
+      set cookie(_v: string) {},
+    };
+    g.location = { search: '?telemetry=off', pathname: '/r/x', hash: '', protocol: 'https:' };
+    g.history = { state: null, replaceState: () => (replaced = true) };
+    try {
+      expect(applyTelemetryQuery('?telemetry=off')).toBe('?telemetry=off');
+      expect(replaced).toBe(false);
+      let jar = '';
+      g.document = {
+        get cookie() {
+          return jar;
+        },
+        set cookie(v: string) {
+          jar = v.split(';')[0] ?? '';
+        },
+      };
+      (g.location as { search: string }).search = '?telemetry=off&a=1';
+      expect(applyTelemetryQuery('?telemetry=off&a=1')).toBe('?a=1');
+      expect(replaced).toBe(true);
+    } finally {
+      Object.assign(g, saved);
+    }
   });
 });
 

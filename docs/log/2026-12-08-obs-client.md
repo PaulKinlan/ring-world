@@ -68,3 +68,13 @@ Not checked in Chrome, where `performance.now()` may take V8's fast path.
   more than 256 open at once are counted as dropped; a double `end` is ignored.
 - Network sends are one at a time (keepalive's 64 KB quota is shared); on page hide,
   beacons send errors first and stop at one quota.
+
+## Second review round (Copilot review on PR 70)
+
+- `?telemetry=off` stays in the URL unless the cookie was really stored, so blocked
+  cookies cannot silently undo an opt-out.
+- Uncloneable data is stripped per record; other records keep theirs.
+- Span tokens carry a per-slot generation, so a stale token cannot end a later span.
+- The network sink keeps one bounded outbox of unsent records; a record leaves it only
+  when its request starts. Page hide beacons everything still queued (errors first),
+  and nothing is sent twice.

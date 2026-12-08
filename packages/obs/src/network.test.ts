@@ -122,4 +122,53 @@ describe('network sink', () => {
     expect(recs[1]).toMatchObject({ d: { seed: '9223372036854775808' } });
     expect(recs[2]).toMatchObject({ d: { truncated: true } });
   });
+
+  it('page hide beacons what is still queued behind a request in flight, once', async () => {
+    const posted: string[] = [];
+    const beacons: string[] = [];
+    let release: () => void = () => {};
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 1000,
+      fetch: (_u, init) => {
+        posted.push(String(init?.body));
+        return new Promise((ok) => {
+          release = () => ok(new Response(null, { status: 204 }));
+        });
+      },
+      beacon: (_u, body) => {
+        beacons.push(body);
+        return true;
+      },
+    });
+    const pad = (n: string): ObsRecord => ({
+      k: 'event',
+      n,
+      th: 'main',
+      t: 1,
+      d: { pad: 'x'.repeat(300) },
+    });
+    sink.write([pad('a'), pad('b'), pad('c')], ctxA);
+    sink.write([{ k: 'error', th: 'sim', t: 2, msg: 'queued error' }], ctxA);
+    sink.flush?.(false);
+    expect(posted).toHaveLength(1);
+    sink.flush?.(true);
+    expect(parseBatch(beacons[0] ?? '').records[0]).toMatchObject({ msg: 'queued error' });
+    release();
+    await sink.idle();
+    // Nothing that went by beacon is posted again.
+    expect(posted).toHaveLength(1);
+  });
+
+  it('keeps the unsent backlog bounded while a request stalls', async () => {
+    const sink = networkSink({ endpoint: '/_/obs', fetch: () => new Promise(() => {}) });
+    for (let i = 0; i < 30; i++) {
+      sink.write(
+        Array.from({ length: 1000 }, (_, j) => ev(`e${i}.${j}`)),
+        ctxA,
+      );
+      sink.flush?.(false);
+    }
+    expect(sink.stats.dropped).toBeGreaterThan(0);
+  });
 });
