@@ -398,6 +398,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let albedo = ov.rgb;
       let waterMask = ov.a;
 
+      // Smoothly transition from near-ground lighting/relief (tRing <= 0.05) to sunlit far arch (>= 0.25).
+      let farArchMix = smoothstep(0.05, 0.25, tRing);
+
       // Skip 4-tap finite-difference relief texture reads once continuous LOD/water fade zeroes out.
       var slopeS: f32 = 0.0;
       var slopeU: f32 = 0.0;
@@ -409,18 +412,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let hR = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(invW, 0.0), 0.0).r;
         let hD = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(0.0, invH), 0.0).r;
         let hU = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(0.0, invH), 0.0).r;
-        slopeS = clamp((hL - hR) * 0.00045, -0.55, 0.55) * reliefScale;
-        slopeU = clamp((hD - hU) * 0.00045, -0.55, 0.55) * reliefScale;
+        let reliefGain = mix(0.00018, 0.00045, farArchMix);
+        let reliefClamp = mix(0.45, 0.55, farArchMix);
+        slopeS = clamp((hL - hR) * reliefGain, -reliefClamp, reliefClamp) * reliefScale;
+        slopeU = clamp((hD - hU) * reliefGain, -reliefClamp, reliefClamp) * reliefScale;
       }
 
       let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, sNorm, uSample);
       let sL = hitLight.sunDirLocal;
       let hitNLocal = normalize(vec3<f32>(slopeS, slopeU, 1.0));
       let ndl = max(dot(hitNLocal, sL), 0.0);
-      let isFarArch = tRing > 0.05;
-      let diffuseTerm = hitLight.sunVisible * select(0.18 + 0.82 * ndl, 0.06 + 0.94 * ndl, isFarArch);
-      let sunScale = select(1.15, 2.55, isFarArch);
-      let skyBounceScale = select(0.16, 0.07, isFarArch);
+      let ambFloor = mix(0.18, 0.06, farArchMix);
+      let diffuseTerm = hitLight.sunVisible * (ambFloor + (1.0 - ambFloor) * ndl);
+      let sunScale = mix(1.15, 2.55, farArchMix);
+      let skyBounceScale = mix(0.16, 0.07, farArchMix);
       let skyBounce = hitLight.skyLight * skyBounceScale * mix(vec3<f32>(0.55, 0.72, 1.0), tintRGB, 0.5);
       let nightFill = vec3<f32>(0.008, 0.011, 0.018);
 

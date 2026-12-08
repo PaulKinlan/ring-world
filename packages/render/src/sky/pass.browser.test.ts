@@ -520,6 +520,31 @@ describe('SkyPass (WebGPU)', () => {
     }
     // At 128x72 great-arch angular width covers ~0.5 px; full-res 1080p reaches ~40 sRGB luma.
     expect(bestContrast).toBeGreaterThan(15);
+
+    // Smooth near-to-far lighting/relief blend across tRing in [0.05, 0.25] has no abrupt step.
+    const bishop = skyPresetById('bishop').spec;
+    r.setRing({ ...bishop, atmosphere: { ...bishop.atmosphere, haze: 0.02 } });
+    getSkyPass()?.uploadOverview(makeSolidOverview(64, 16, [120, 120, 100, 0]));
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 10_000,
+        yaw: 0,
+        pitch: -0.14,
+        fovRad: 0.45,
+        timeS: timeForDayFraction(bishop, 0, 0.5),
+      },
+      true,
+    );
+    const transRgba = (await captureFrame(r)).rgba;
+    let maxStep = 0;
+    for (let y = Math.floor(H * 0.2); y < Math.floor(H * 0.9); y++) {
+      const step = Math.abs(luma(px(transRgba, W / 2, y)) - luma(px(transRgba, W / 2, y - 1)));
+      maxStep = Math.max(maxStep, step);
+    }
+    expect(maxStep).toBeLessThan(8);
   });
 
   it('keeps sky pass CPU encode time small', async (t) => {
