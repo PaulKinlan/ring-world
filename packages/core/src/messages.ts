@@ -5,6 +5,7 @@ import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
+import type { WaterKind } from './water.ts';
 import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
 
 export const PROTOCOL_VERSION = 1;
@@ -83,6 +84,8 @@ export interface SurveyResult {
   sector?: string;
   material?: MaterialId;
   distanceM?: number;
+  /** Set when the ray lands on water: what kind, and how deep it is at that point (35). */
+  water?: { kind: Exclude<WaterKind, 'none'>; depthM: number };
 }
 
 // sim -> main

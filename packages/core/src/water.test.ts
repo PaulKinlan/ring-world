@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { BUDGETS } from './budgets.ts';
-import type { GenJob, GenResult, GenResultOf } from './messages.ts';
+import type { GenJob, GenResult, GenResultOf, SurveyResult } from './messages.ts';
 import {
   dequantiseWaterFlow,
   quantiseWaterFlow,
@@ -90,5 +90,20 @@ describe('water contracts', () => {
 
   it('states the water budgets', () => {
     expect(BUDGETS).toMatchObject({ waterAtUs: 2, waterNetworkMs: 50, waterGpuMs: 0.6 });
+  });
+
+  it('lets a survey result say what water it landed on', () => {
+    const hit: SurveyResult = {
+      kind: 'ground',
+      distanceM: 12,
+      water: { kind: 'river', depthM: 1.5 },
+    };
+    expect(hit.water?.kind).toBe('river');
+    expectTypeOf<NonNullable<SurveyResult['water']>['kind']>().toEqualTypeOf<
+      Exclude<WaterKind, 'none'>
+    >();
+    // Dry hits carry no water field at all.
+    const dry: SurveyResult = { kind: 'ground' };
+    expect(dry.water).toBeUndefined();
   });
 });
