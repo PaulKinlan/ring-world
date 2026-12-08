@@ -556,18 +556,17 @@ describe('SkyPass (WebGPU)', () => {
     await r.start();
 
     const orbital = skyPresetById('orbital').spec;
-    const orbDay = skyDayLengthS(orbital);
     r.setRing(orbital);
     await waitFor(() => r.stats.passes.includes('sky'));
 
-    // Sunset (t = 0.75 * dayS, low warm sun near horizon): looking toward vs away from sun.
-    const sunsetT = orbDay * 0.75;
+    // True local sunset (day fraction 0.75, low warm sun toward +s): looking toward vs away from sun.
+    const sunsetT = timeForDayFraction(orbital, 0, 0.75);
+    view.set({ ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.08, fovRad: 1.2, timeS: sunsetT }, true);
+    const towardSun = (await captureFrame(r)).rgba;
     view.set(
       { ts0: 0, s: 0, u: 0, h: 50, yaw: Math.PI, pitch: 0.08, fovRad: 1.2, timeS: sunsetT },
       true,
     );
-    const towardSun = (await captureFrame(r)).rgba;
-    view.set({ ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.08, fovRad: 1.2, timeS: sunsetT }, true);
     const awaySun = (await captureFrame(r)).rgba;
 
     const towardHor = px(towardSun, W / 2, Math.floor(H * 0.45));

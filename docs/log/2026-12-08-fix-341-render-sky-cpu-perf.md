@@ -25,10 +25,10 @@ Baseline real-GPU `m1-integration` (`6b4c696b7d81`, Apple Metal 3, `1920x1080`, 
    - Computes `pixAng` with 1 `sqrt` instead of 2 (`sqrt(max(dot(ddx, ddx), dot(ddy, ddy)))`).
    - Guards rim-wall `sqrt` + division with exact algebraic bounds `0 <= oneMinusRq2 <= 2 * (wallOverR + wallAA)` (skipping `sqrt` + division on >99% of sky pixels with 0 ULP change on wall pixels).
    - Guards ring-band coverage math on `abs(uN) < 1 + halfFoot` and moves `tReenter = (b + sd) * invA` inside `if (hitInnerOrWall)`.
-   - Compares `hash3u` directly against integer thresholds in `starLayer` (skipping `fract` + float conversion on 99.2% of pixels) and skips washed-out faint star layers / galactic dust (`atan2` + `exp` + `vnoise2`) when atmospheric extinction + daylight reduce visibility below threshold (`starVis <= 0.002 / 0.015 / 0.04`).
-   - Uses degree-3 minimax `fastAcos` (max error `< 6.8e-5 rad`) strictly outside the sun disc/corona cone for the smooth wide-angle glare tail while keeping exact `acos` inside the sun/corona cone and skipping it at night.
+   - Compares `hash3u` directly against integer thresholds in `starLayer` (skipping `fract` + float conversion on 99.2% of pixels) and smoothly fades star layers / galactic dust (`atan2` + `exp` + `vnoise2`) continuously to zero before skipping them (`starVis <= 1.5e-4 / 5e-4 / 0.02`).
+   - Uses an explicit `if (inCone)` branch so exact `acos` runs only inside the sun/corona cone while degree-3 minimax `fastAcos` (max error `< 6.8e-5 rad`) handles the smooth wide-angle glare tail outside the cone (skipped at night).
 4. **Regression test** in `packages/render/src/sky/pass.browser.test.ts`:
-   - Verifies specialized `orbital` sunset (`t = 0.75`) forward/back scatter, warm horizon vs zenith, and zero NaN/regression alongside existing multi-preset and golden checks.
+   - Verifies specialized `orbital` local sunset (`timeForDayFraction(orbital, 0, 0.75)`, sun toward `+s`) forward/back scatter, warm horizon vs zenith, and zero NaN/regression alongside existing multi-preset and golden checks.
 
 ## Real-GPU measurements (Apple Metal 3, `1920x1080`, Chrome `159.0.8154.6`)
 

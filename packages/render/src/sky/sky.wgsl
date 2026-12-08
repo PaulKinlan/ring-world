@@ -147,19 +147,22 @@ fn starLayer(
 fn evalStarfield(dir: vec3<f32>, ca: f32, sa: f32, pixAng: f32, starVis: f32) -> vec3<f32> {
   let dIn = vec3<f32>(ca * dir.x - sa * dir.z, dir.y, sa * dir.x + ca * dir.z);
 
-  var col = starLayer(dIn, 130.0, 4260607558u, 0.992, 125.0, pixAng, 101u);
-  if (starVis > 0.015) {
-    col += starLayer(dIn, 270.0, 4275639944u, 0.9955, 222.22223, pixAng, 313u) * 0.45;
+  var col = starLayer(dIn, 130.0, 4260607558u, 0.992, 125.0, pixAng, 101u) *
+    smoothstep(1.5e-4, 4.0e-4, starVis);
+  if (starVis > 5.0e-4) {
+    let faintFade = smoothstep(5.0e-4, 2.0e-3, starVis);
+    col += starLayer(dIn, 270.0, 4275639944u, 0.9955, 222.22223, pixAng, 313u) * (0.45 * faintFade);
   }
 
-  // Faint galactic plane band tilted in the inertial celestial frame (skip when atmospheric
-  // extinction/daylight washes out the 0.035 max band luminance or off-plane).
-  if (starVis > 0.04) {
+  // Faint galactic plane band tilted in the inertial celestial frame (fades smoothly to zero
+  // before skipping atan2/exp/vnoise2 when extinction/daylight washes out the 0.035 max band).
+  if (starVis > 0.02) {
     let galLat = abs(dot(dIn, SKY_GAL_NORMAL));
     if (galLat < 0.42) {
+      let galFade = smoothstep(0.02, 0.06, starVis);
       let band = exp(-galLat * galLat * 24.0);
       let dust = vnoise2(vec2<f32>(atan2(dIn.z, dIn.x) * 3.5, dIn.y * 5.0));
-      col += vec3<f32>(0.012, 0.015, 0.024) * band * (0.55 + 0.9 * dust);
+      col += vec3<f32>(0.012, 0.015, 0.024) * (band * galFade) * (0.55 + 0.9 * dust);
     }
   }
   return col;
@@ -573,7 +576,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // Only evaluate procedural inertial starfield when pixel is not opaque arch/rim-wall and stars are visible.
   var spaceCol = vec3<f32>(0.0);
-  if (surfaceCov < 0.999 && starVis > 0.002) {
+  if (surfaceCov < 0.999 && starVis > 1.5e-4) {
     spaceCol = evalStarfield(dir, sky.rotInv.x, sky.rotInv.y, pixAng, starVis);
   }
 
@@ -679,7 +682,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     var ang: f32 = 0.0;
     let needAng = inCone || nearPlateCov > 0.0 || localSunVisible > 1e-5;
     if (needAng) {
-      ang = select(fastAcos(cosStar), acos(cosStar), inCone);
+      if (inCone) {
+        ang = acos(cosStar);
+      } else {
+        ang = fastAcos(cosStar);
+      }
     }
     if (inCone && ang < coneEdge + pixAng * 2.0) {
       if (ang < effAlpha + pixAng * 0.9) {
@@ -725,7 +732,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let inCone = cosStar > sky.atmosPre2.w;
 
     if (inCone || glareBase > 1e-5) {
-      let ang = select(fastAcos(cosStar), acos(cosStar), inCone);
+      var ang: f32;
+      if (inCone) {
+        ang = acos(cosStar);
+      } else {
+        ang = fastAcos(cosStar);
+      }
       var gCore: f32 = 0.0;
       if (inCone && ang < coneEdge + pixAng * 2.0) {
         let vis = select(1.0, 0.0, hitWall || (hitRing && bandCov > 0.5));
