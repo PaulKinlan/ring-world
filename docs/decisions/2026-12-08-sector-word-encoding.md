@@ -1,8 +1,8 @@
 # Sector words and canonical link details
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude (Opus 5.5), task `address` (issue #12); for Paul to accept
+- Decided by: Paul, 2026-12-08 (decision card: "Made-up words, re-confirm at release"); proposed by Claude (Opus 5.5), task `address` (issue #12)
 
 ## Context
 07 says what a world link contains but leaves the encoding of sector names, number
@@ -29,6 +29,9 @@ promised to keep working (0008), so they are recorded here.
 - **`/w/`** links (shared worlds, M4) are recognised and reported as not supported yet.
 
 ## Consequences
+- Accepted for building now. Paul re-confirms the scheme before public release, together
+  with the rude-word filter, because that filter may change the syllable table. Only
+  after that is it frozen.
 - Any change to the syllable table, the numbering or the check after release breaks
   links, so these are frozen at release with golden tests.
 - Rude-word filtering is open: `docs/questions/2026-12-08-rude-sector-names.md`.
