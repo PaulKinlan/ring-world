@@ -15,11 +15,10 @@ Planning thread (Claude). Additive `@arcward/core` change from `docs/tasks/contr
 
 ## Found on the way
 
-- Adding a third `GenJob` kind broke one typecheck outside `core`:
-  `packages/transport/src/gen-jobs.browser.test.ts` treated "not genTile" as "genOverview".
-  It now narrows on the kind (one line, outside this task's `owns`, needed for the workspace
-  to typecheck). Any code that does the same at run time must narrow too; the worldgen worker
-  is the place to check when `worldgen-water-network` lands.
+- Adding a third `GenJob` kind would have broken a transport test that treated "not genTile"
+  as "genOverview"; main fixed that test first (PR 315), so this change stays inside `owns`.
+  Any code that does the same at run time must narrow on the kind; the worldgen worker is the
+  place to check when `worldgen-water-network` lands.
 - `provinceId` is a plain `number`: core has no province id type yet.
 - In this cloud session the browser tests could not start (the pinned Playwright wants
   Chromium build 1255, the container has 1243), so browser tests were verified by CI only.
