@@ -44,13 +44,20 @@ describe('parseBenchArgs', () => {
     expect(parsed.headless).toBe(false);
   });
 
-  it('switches --gpu-check to headed mode by default unless --headless is explicit', () => {
-    const headed = parseBenchArgs(['--gpu-check', 'render-sky']);
-    expect(headed.gpuCheck).toBe('render-sky');
-    expect(headed.headless).toBe(false);
+  it('defaults --gpu-check to headless Metal on macOS and headed elsewhere unless overridden', () => {
+    const macDefault = parseBenchArgs(['--gpu-check', 'render-sky'], 'darwin');
+    expect(macDefault.gpuCheck).toBe('render-sky');
+    expect(macDefault.headless).toBe(true);
 
-    const forcedHeadless = parseBenchArgs(['--headless', '--gpu-check', 'render-sky']);
-    expect(forcedHeadless.headless).toBe(true);
+    const macHeaded = parseBenchArgs(['--headed', '--gpu-check', 'render-sky'], 'darwin');
+    expect(macHeaded.headless).toBe(false);
+
+    const linuxHeaded = parseBenchArgs(['--gpu-check', 'render-sky'], 'linux');
+    expect(linuxHeaded.gpuCheck).toBe('render-sky');
+    expect(linuxHeaded.headless).toBe(false);
+
+    const linuxHeadless = parseBenchArgs(['--headless', '--gpu-check', 'render-sky'], 'linux');
+    expect(linuxHeadless.headless).toBe(true);
   });
 
   it('rejects unknown flags and bad numeric arguments', () => {

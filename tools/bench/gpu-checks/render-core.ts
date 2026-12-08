@@ -19,6 +19,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type CDPSession, chromium } from 'playwright';
 import { createServer } from 'vite';
+import { resolveGpuScriptHeadless, standaloneBrowserLaunchOptions } from '../src/runner.ts';
 
 const args = new Map(
   process.argv.slice(2).map((a) => {
@@ -26,7 +27,7 @@ const args = new Map(
     return [k ?? '', v ?? '1'] as const;
   }),
 );
-const headless = args.has('headless');
+const headless = resolveGpuScriptHeadless(args);
 const seconds = Number(args.get('seconds') ?? 12);
 const root = resolve(fileURLToPath(import.meta.url), '../../../../packages/render');
 
@@ -61,17 +62,9 @@ await server.listen();
 const base = server.resolvedUrls?.local[0] ?? 'http://localhost:5173/';
 const url = `${base}workbench/core.html?still=1&telemetry=0`;
 
-const browser = await chromium.launch({
-  headless,
-  ...(args.get('channel') ? { channel: args.get('channel') } : {}),
-  ...(process.env.ARCWARD_CHROMIUM && !args.get('channel')
-    ? { executablePath: process.env.ARCWARD_CHROMIUM }
-    : {}),
-  // ANGLE on Vulkan is needed headless (see testkit). With a real GPU Chrome picks its own.
-  args: headless
-    ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
-    : ['--enable-unsafe-webgpu', '--disable-gpu-vsync', '--disable-frame-rate-limit'],
-});
+const browser = await chromium.launch(
+  standaloneBrowserLaunchOptions(headless, args.get('channel')),
+);
 const out: string[] = [];
 const log = (s: string) => {
   out.push(s);

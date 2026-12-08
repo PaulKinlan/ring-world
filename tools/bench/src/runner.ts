@@ -69,15 +69,56 @@ export function browserLaunchOptions(
   extraArgs: readonly string[] = [],
   executablePath: string | undefined = process.env.ARCWARD_CHROMIUM,
   platform: string = process.platform,
+  channel?: string,
 ): LaunchOptions {
   const opts: LaunchOptions = {
     headless,
     args: [...(headless ? headlessGpuArgs(platform) : HEADED_GPU_ARGS), ...extraArgs],
   };
-  if (executablePath) opts.executablePath = executablePath;
+  if (channel) opts.channel = channel;
+  else if (executablePath) opts.executablePath = executablePath;
   // On macOS without ARCWARD_CHROMIUM, full Chrome for Testing preserves worker WebGPU timestamps (#141).
   else if (headless && platform === 'darwin') opts.channel = 'chromium';
   return opts;
+}
+
+/**
+ * Resolves whether a standalone GPU-check script runs headless:
+ * `--headless` forces headless, `--headed` forces headed, and `darwin` defaults to headless
+ * Chrome for Testing (`channel: 'chromium'`) so real-GPU checks never steal desktop focus.
+ */
+export function resolveGpuScriptHeadless(
+  args: ReadonlyMap<string, string>,
+  platform: string = process.platform,
+): boolean {
+  if (args.has('headless')) return true;
+  if (args.has('headed')) return false;
+  return platform === 'darwin';
+}
+
+/** CLI arguments forwarded from `pnpm bench --gpu-check <task>` to standalone scripts. */
+export function standaloneScriptArgs(
+  file: string,
+  opts: { headless: boolean; durationS?: number },
+): string[] {
+  const args = [file, opts.headless ? '--headless' : '--headed'];
+  if (opts.durationS !== undefined) args.push(`--seconds=${Math.round(opts.durationS)}`);
+  return args;
+}
+
+/** Shared Chromium launch options for standalone `tools/bench/gpu-checks/*.ts` scripts. */
+export function standaloneBrowserLaunchOptions(
+  headless: boolean,
+  channel?: string,
+  extraHeadedArgs: readonly string[] = ['--disable-gpu-vsync', '--disable-frame-rate-limit'],
+): LaunchOptions {
+  return browserLaunchOptions(
+    headless,
+    headless ? [] : extraHeadedArgs,
+    process.env.ARCWARD_CHROMIUM,
+    process.platform,
+    channel,
+  );
 }
 
 function gitInfo(repoRoot: string): { sha: string; branch: string } {
@@ -425,8 +466,7 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       browser = undefined;
       await server?.close();
       server = undefined;
-      const scriptArgs = [loaded.file];
-      if (opts.durationS !== undefined) scriptArgs.push(`--seconds=${Math.round(opts.durationS)}`);
+      const scriptArgs = standaloneScriptArgs(loaded.file, opts);
       log(`running standalone GPU check script ${relative(repoRoot, loaded.file)} ...`);
       const scriptOut = execFileSync(process.execPath, scriptArgs, {
         cwd: repoRoot,
