@@ -82,6 +82,7 @@ export function observePerformance(): Stop {
     };
     const top = [...(l.scripts ?? [])].sort((a, b) => b.duration - a.duration).slice(0, 3);
     obs.event('loaf', {
+      start: Math.round(performance.timeOrigin + e.startTime),
       ms: Math.round(e.duration),
       blockingMs: Math.round(l.blockingDuration ?? 0),
       scripts: top.map((s) => ({

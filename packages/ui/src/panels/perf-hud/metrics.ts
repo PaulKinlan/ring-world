@@ -1,6 +1,6 @@
-// Turns obs records into the HUD's rows by name, with `classifyMetric` from `@arcward/core`
-// (decision 2026-12-08-hud-metric-names): whole-thread frame/tick times, ui.update, GPU
-// passes, render phases, tiles and memory.
+// Turns obs records into the HUD's rows. Which record goes where is decided by its name,
+// with `classifyMetric` from @arcward/core (decision 2026-12-08-hud-metric-names): whole
+// thread frame and tick times, ui.update, GPU passes, render phases, tiles and memory.
 import {
   classifyMetric,
   FRAME_BUDGET_MS,
