@@ -74,13 +74,15 @@ export function computeBloomMips(
 
 /**
  * Computes the active pyramid dimensions for `BloomPyramid`: full-size scenes (`min >= 512px`)
- * skip the expensive half-res level via a single 4×4 box Karis downsample (`levels - 1` mips),
- * while smaller diagnostic targets keep the half-res chain.
+ * skip the expensive half-res level via a single 4×4 box Karis downsample (`levels - 2` mips,
+ * capping barrier/dispatch latency on 4 quarter-res octaves), while smaller diagnostic targets
+ * keep the half-res chain.
  */
 export function computePyramidSizes(
   width: number,
   height: number,
   levels: number = BLOOM_LEVELS,
+  maxQuarterLevels?: number,
 ): { readonly sizes: BloomMipSize[]; readonly quarterMode: boolean } {
   const count = Number.isFinite(levels) ? Math.max(0, Math.floor(levels)) : 0;
   const srcW = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
@@ -90,7 +92,11 @@ export function computePyramidSizes(
   if (!quarterMode) {
     return { sizes: computeBloomMips(srcW, srcH, count), quarterMode: false };
   }
-  const targetLevels = count > 1 ? count - 1 : 1;
+  const defaultTarget = count > 2 ? count - 2 : 1;
+  const targetLevels =
+    maxQuarterLevels !== undefined && Number.isFinite(maxQuarterLevels)
+      ? Math.min(defaultTarget, Math.max(1, Math.floor(maxQuarterLevels)))
+      : defaultTarget;
   let w = Math.max(1, Math.floor(srcW / 4));
   let h = Math.max(1, Math.floor(srcH / 4));
   const out: BloomMipSize[] = [{ width: w, height: h }];
@@ -195,6 +201,7 @@ export class BloomPyramid {
   #sourceWidth = 0;
   #sourceHeight = 0;
   #quarterMode = false;
+  #requestedMaxQuarter = 0;
   #level0DownBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   #level0DownBindGroup: GPUBindGroup | null = null;
   #gateBindGroups = new WeakMap<GPUBuffer, GPUBindGroup>();
@@ -308,18 +315,28 @@ export class BloomPyramid {
     return this.#slots;
   }
 
-  /** Reallocates the pyramid only when the source HDR resolution changes. */
-  ensure(width: number, height: number): boolean {
+  /** Reallocates the pyramid only when the source HDR resolution or mip cap changes. */
+  ensure(width: number, height: number, maxQuarterLevels?: number): boolean {
     if (this.#destroyed) return false;
     const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
     const h = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
-    if (this.#slots.length > 0 && this.#sourceWidth === w && this.#sourceHeight === h) {
+    const reqMax =
+      maxQuarterLevels !== undefined && Number.isFinite(maxQuarterLevels)
+        ? Math.max(1, Math.floor(maxQuarterLevels))
+        : 0;
+    if (
+      this.#slots.length > 0 &&
+      this.#sourceWidth === w &&
+      this.#sourceHeight === h &&
+      this.#requestedMaxQuarter === reqMax
+    ) {
       return false;
     }
     this.#releaseSlots();
 
-    const { sizes, quarterMode } = computePyramidSizes(w, h, this.#levels);
+    const { sizes, quarterMode } = computePyramidSizes(w, h, this.#levels, maxQuarterLevels);
     this.#quarterMode = quarterMode;
+    this.#requestedMaxQuarter = reqMax;
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
     const downTexs: GPUTexture[] = [];
     const downViews: GPUTextureView[] = [];
@@ -499,13 +516,14 @@ export class BloomPyramid {
     fireflyStrength: number = DEFAULT_FIREFLY_STRENGTH,
     radius: number = DEFAULT_BLOOM_RADIUS,
     gateFrameUniforms: GPUBuffer | null = null,
+    maxQuarterLevels?: number,
   ): GPUTextureView {
     if (this.#destroyed) {
       this.#level0DownBindGroup = null;
       this.#activeGateBindGroup = null;
       return sourceView;
     }
-    this.ensure(width, height);
+    this.ensure(width, height, maxQuarterLevels);
     const safeFirefly = Number.isFinite(fireflyStrength)
       ? Math.max(0, fireflyStrength)
       : DEFAULT_FIREFLY_STRENGTH;
@@ -625,6 +643,7 @@ export class BloomPyramid {
     this.#sourceWidth = 0;
     this.#sourceHeight = 0;
     this.#quarterMode = false;
+    this.#requestedMaxQuarter = 0;
     this.#lastFirefly = -1;
     this.#lastRadius = -1;
     this.#level0DownBindGroups = new WeakMap();
