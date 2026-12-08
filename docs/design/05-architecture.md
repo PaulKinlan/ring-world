@@ -39,8 +39,9 @@ app       page shell, input, settings, wiring
 Allowed dependencies point downward only: `app` and `render` may use `sim` output,
 `sim` uses `worldgen`, everything uses `core`. `sim` and `worldgen` never import `render`.
 
-Proposed stack: TypeScript, Vite, a workspace of small packages, web workers for
-generation and simulation, Vitest for tests. World generation gets "golden" tests: a
+Proposed stack: TypeScript, Vite, a workspace of small packages, Vitest for tests.
+Rendering, simulation and generation each run in workers, and sound in an
+`AudioWorklet`; the thread layout and messaging rules are in 14. World generation gets "golden" tests: a
 fixed seed must always hash to the same output.
 
 ## How each future feature lands
@@ -89,7 +90,9 @@ many agents work at once are in 09.
 ## Hosting
 
 The game is hosted on Cloudflare (decision 0006). The client and demos are static files
-served by Workers, with a preview deployment per branch. Large assets go in R2. Later,
+served by Workers, with a preview deployment per branch. The Worker sends the
+cross-origin isolation headers that shared memory needs (14), so everything the page
+loads comes from the game's own origin. Large assets go in R2. Later,
 multiplayer regions and saved world changes run in Durable Objects. Because server code
 runs in the Workers runtime, `core`, `worldgen` and `sim` must use only standard web
 APIs, with nothing specific to Node or to the browser page.
