@@ -9,6 +9,7 @@ owns:
   - packages/ui/src/types.ts                        # additive optional craft state & callbacks
   - packages/ui/src/mount.ts                        # optional G hotkey gated strictly when craft is enabled
   - apps/web/src/craft/**                           # lazy craft bridge & controller
+  - apps/web/src/flags/craft.ts                     # ?flags=craft feature flag entry
   - apps/web/src/flags/ui-onboarding-and-privacy.ts # additive craftUiApi spread + sim 'craft' listener
 depends_on: [contract-craft, sim-craft-bridge, ui-overlay, ui-polish]
 critical_path: false

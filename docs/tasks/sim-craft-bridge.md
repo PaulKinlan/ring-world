@@ -5,7 +5,8 @@ milestone: M2
 wave: 12
 package: packages/sim
 owns:
-  - packages/sim/src/craft/**   # reducedMotion plumbing only
+  - packages/sim/src/craft/**   # reducedMotion plumbing + @arcward/core craft type re-exports
+  - packages/sim/src/index.ts   # additive re-exports for setCraftReducedMotion / getCraftReducedMotion
   - packages/sim/src/worker.ts   # handle setCraftTier, setCraftOptions, and emit throttled 'craft' when ?flags=craft
   - packages/sim/src/worker.test.ts
 depends_on: [contract-craft, sim-flycycle-and-boost]
@@ -34,9 +35,11 @@ telemetry (`CraftTelemetry`) without emitting any traffic or allocating craft st
 
 ## Produces
 
-- `packages/sim/src/craft/state.ts` & `packages/sim/src/craft/system.ts` (and re-exported
-  in `packages/sim/src/index.ts`):
-  - Per-world `reducedMotion` boolean on `CraftRuntime` plus helper
+- `packages/sim/src/craft/{state,system,types}.ts` & `packages/sim/src/index.ts` (re-exported):
+  - `packages/sim/src/craft/types.ts` + `packages/sim/src/index.ts` re-export `CRAFT_FLAG`,
+    `CraftTier`, and `MountedCraftTier` directly from `@arcward/core` (retiring the local
+    mirror once `contract-craft` merges).
+  - Per-world `reducedMotion` boolean on `CraftRuntime` plus helpers
     `setCraftReducedMotion(world: World, reducedMotion: boolean): void` and
     `getCraftReducedMotion(world: World): boolean`.
   - `system.tick` passes `rt.reducedMotion` into `scratchControls.reducedMotion` before
