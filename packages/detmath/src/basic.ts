@@ -12,10 +12,15 @@ export function clamp(x: number, lo: number, hi: number): number {
 
 /**
  * Linear interpolation from a (t = 0) to b (t = 1). Exact at both ends and monotonic in t,
- * so values shared across a tile seam match on both sides.
+ * so values shared across a tile seam match on both sides. If b - a overflows, a weighted
+ * sum is used instead: still exact at both ends, but not guaranteed monotonic.
  */
 export function lerp(a: number, b: number, t: number): number {
-  return t < 0.5 ? a + (b - a) * t : b - (b - a) * (1 - t);
+  const d = b - a;
+  // b - a overflows for huge endpoints of opposite sign (or an input is not finite):
+  // fall back to the weighted sum, still exact at both ends.
+  if (d - d !== 0) return (1 - t) * a + t * b;
+  return t < 0.5 ? a + d * t : b - d * (1 - t);
 }
 
 /** Hermite smoothstep: 0 below edge0, 1 above edge1, 3t^2 - 2t^3 between (as GLSL). */

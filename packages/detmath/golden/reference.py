@@ -190,7 +190,8 @@ def main():
     helper_inputs = {
         'clamp': pair_inputs(lambda: (rng.uniform(-3, 3), -1.0, 1.5), [(math.nan, 0, 1), (-0.0, 0, 1)]),
         'lerp': pair_inputs(lambda: (rand_mag(-10, 10), rand_mag(-10, 10), rng.uniform(-0.5, 1.5)),
-                            [(1e300, -1e300, 0.5), (3.0, 7.0, 0.0), (3.0, 7.0, 1.0), (0.1, 0.7, 0.5)]),
+                            [(1e300, -1e300, 0.5), (3.0, 7.0, 0.0), (3.0, 7.0, 1.0), (0.1, 0.7, 0.5),
+                             (-1e308, 1e308, 0.0), (-1e308, 1e308, 1.0), (-1e308, 1e308, 0.5)]),
         'smoothstep': pair_inputs(lambda: (0.0, 1.0, rng.uniform(-0.5, 1.5)) if rng.random() < 0.5
                                   else (rand_mag(-5, 5), rand_mag(-5, 5), rand_mag(-5, 5)),
                                   [(0.0, 1.0, 0.5), (2.0, 1.0, 1.5), (0.0, 1.0, math.nan)]),

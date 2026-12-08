@@ -139,6 +139,12 @@ describe('lerp', () => {
       prev = v;
     }
   });
+  it('does not overflow between huge endpoints of opposite sign', () => {
+    expect(lerp(-1e308, 1e308, 0)).toBe(-1e308);
+    expect(lerp(-1e308, 1e308, 1)).toBe(1e308);
+    expect(lerp(-1e308, 1e308, 0.5)).toBe(0);
+    expect(lerp(1.7e308, -1.7e308, 0.25)).toBeCloseTo(0.85e308, -293);
+  });
   it('extrapolates outside [0, 1]', () => {
     expect(lerp(0, 10, 2)).toBe(20);
     expect(lerp(0, 10, -1)).toBe(-10);
