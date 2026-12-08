@@ -159,23 +159,33 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     farScatter = farAtmos.inScatter;
   }
 
-  // 2. Near air slab (m1 > 0): analytic T1 + single-sample pre-blended scatter LUT.
+  // 2. Near air slab (m1 > 0): analytic skyNearAtmosphere beyond the 250-airmass LUT ceiling
+  //    so ultra-thin atmospheres keep exact optical-depth scatter, and analytic T1 + single-sample
+  //    pre-blended scatter LUT inside [0, ATMOS_LUT_MAX_M].
   var T1: f32 = 1.0;
   var nearScatter = vec3<f32>(0.0);
   if (m1 > 0.0) {
-    T1 = exp(-m1 * verticalTau);
-    let nightGlow = atmos.localExtra.yzw * (1.0 - T1);
     let skyLight = atmos.localIllum.x;
-
-    if (skyLight > 1e-5) {
+    if (m1 > ATMOS_LUT_MAX_M) {
       let sunDir = vec3<f32>(atmos.localIllum.z, atmos.localIllum.w, atmos.localExtra.x);
       let sunCos = clamp(dot(dir, sunDir), atmos.star.w, 1.0);
-      let lutU = atmosTexelCenterUv(atmosAirmassToLutU(m1), ATMOS_LUT_W);
-      let lutV = atmosTexelCenterUv(atmosSunCosToLutV(sunCos), ATMOS_LUT_H);
-      let scatterRgb = textureSampleLevel(scatterLut, lutSampler, vec2<f32>(lutU, lutV), 0.0).rgb;
-      nearScatter = max(scatterRgb * skyLight + nightGlow, vec3<f32>(0.0));
+      let near = skyNearAtmosphere(m1 * verticalTau, tintRGB, starCol, skyLight, atmos.localIllum.y, sunCos);
+      T1 = near.transmittance;
+      nearScatter = max(near.inScatter, vec3<f32>(0.0));
     } else {
-      nearScatter = max(nightGlow, vec3<f32>(0.0));
+      T1 = exp(-m1 * verticalTau);
+      let nightGlow = atmos.localExtra.yzw * (1.0 - T1);
+
+      if (skyLight > 1e-5) {
+        let sunDir = vec3<f32>(atmos.localIllum.z, atmos.localIllum.w, atmos.localExtra.x);
+        let sunCos = clamp(dot(dir, sunDir), atmos.star.w, 1.0);
+        let lutU = atmosTexelCenterUv(atmosAirmassToLutU(m1), ATMOS_LUT_W);
+        let lutV = atmosTexelCenterUv(atmosSunCosToLutV(sunCos), ATMOS_LUT_H);
+        let scatterRgb = textureSampleLevel(scatterLut, lutSampler, vec2<f32>(lutU, lutV), 0.0).rgb;
+        nearScatter = max(scatterRgb * skyLight + nightGlow, vec3<f32>(0.0));
+      } else {
+        nearScatter = max(nightGlow, vec3<f32>(0.0));
+      }
     }
   }
 
