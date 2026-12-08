@@ -64,6 +64,18 @@ export interface FrameHookPass extends RenderPass {
   prepareShadows?(ctx: FrameContext): void;
   /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
   preparePrepass?(ctx: FrameContext): void;
+  /**
+   * Optional flag populated by `preparePrepass` indicating whether this pass has prepass draws
+   * queued for the current frame. When explicitly `false`, `PrepassPass` skips invoking
+   * `prepass()` (and avoids opening an empty `prepass.waterSurface` render pass on dry frames).
+   */
+  readonly hasPrepassWork?: boolean;
+  /**
+   * Optional hint that this pass's `prepass()` uses `discard` (e.g. alpha-tested impostors or
+   * dithered LOD fades). `PrepassPass` schedules non-discard opaque passes first so Hi-Z / HSR
+   * rejects occluded discard fragments before they fetch textures.
+   */
+  readonly prepassHasDiscard?: boolean;
   /** Resets temporal history buffers after a teleport or ring change. */
   resetHistory?(): void;
 }

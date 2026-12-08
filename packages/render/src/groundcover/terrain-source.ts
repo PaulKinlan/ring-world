@@ -195,9 +195,12 @@ export function fillTileWindowUniforms(
   circumferenceM: number,
   outF32: Float32Array,
   offsetFloats: number,
+  outHeightBounds?: Float32Array,
 ): number {
   const ringKey = source.ringKey;
   let residentCount = 0;
+  let minH = Number.POSITIVE_INFINITY;
+  let maxH = Number.NEGATIVE_INFINITY;
 
   for (let dy = 0; dy < TILE_WINDOW_SIDE; dy++) {
     const tu0 = tableTileTu + dy;
@@ -222,6 +225,8 @@ export function fillTileWindowUniforms(
           uvScale = 1 / (1 << level);
           uvOffS = floorMod(ts0, 1 << level) * uvScale;
           uvOffU = floorMod(tu0, 1 << level) * uvScale;
+          if (slot.minH < minH) minH = slot.minH;
+          if (slot.maxH > maxH) maxH = slot.maxH;
           residentCount++;
           break;
         }
@@ -234,6 +239,10 @@ export function fillTileWindowUniforms(
       outF32[o + 2] = uvScale;
       outF32[o + 3] = foundLayer;
     }
+  }
+  if (outHeightBounds) {
+    outHeightBounds[0] = minH;
+    outHeightBounds[1] = maxH;
   }
   return residentCount;
 }

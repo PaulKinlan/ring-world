@@ -614,6 +614,161 @@ fn evaluateTerrainSurfaceGrad(
   return out;
 }
 
+// Single-scale planar fine tap for the lightweight prepass normalRoughness path.
+fn surfaceSampleFinePlanar(
+  layerId: u32,
+  detailXY: vec2<f32>,
+  dxXY: vec2<f32>,
+  dyXY: vec2<f32>,
+  macroN: vec3<f32>,
+  fineFade: f32,
+  activeWeight: f32,
+) -> SurfaceTap {
+  let clampedId = min(layerId, 15u);
+  let st = surfaceMat.layerStats[clampedId];
+  let invTile = st.x;
+  let meanH = st.y;
+  let meanR = st.z;
+  let resident = st.w;
+
+  if (activeWeight <= 0.002 || resident < 0.5 || fineFade <= 0.005) {
+    var flatTap: SurfaceTap;
+    flatTap.normal = macroN;
+    flatTap.height = meanH;
+    flatTap.roughness = meanR;
+    return flatTap;
+  }
+
+  let lIdx = i32(clampedId);
+  let uv = detailXY * invTile;
+  let duvDx = dxXY * invTile;
+  let duvDy = dyXY * invTile;
+  let nRg = textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
+  let hr = textureSampleGrad(surfaceHrTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
+  let tN = surfaceDecodeNormal(nRg, 0.85 * fineFade);
+  let nZ = vec3<f32>(tN.x + macroN.x, tN.y + macroN.y, abs(tN.z) * macroN.z);
+
+  var out: SurfaceTap;
+  out.normal = surfaceSafeNormalize(nZ, macroN);
+  out.height = mix(meanH, hr.r, fineFade);
+  out.roughness = mix(meanR, hr.g, fineFade);
+  return out;
+}
+
+// Lightweight prepass normalRoughness evaluator (#794): omits discarded albedo/cavity/strata,
+// returns analytical macro normal + slot roughness with zero texture fetches beyond fine detail
+// range (`surfaceMat.distances.y`, past GTAO 220 m and contact-shadow 40 m ranges), and uses
+// at most 2 fine planar layers inside close range.
+fn evaluateTerrainSurfacePrepassGrad(
+  detailPosM: vec3<f32>,
+  posDx: vec3<f32>,
+  posDy: vec3<f32>,
+  macroNormal: vec3<f32>,
+  baseRoughness: f32,
+  moisture: f32,
+  materialId: u32,
+  distM: f32,
+  cylCosSin: vec2<f32>,
+) -> vec4<f32> {
+  let macroN = surfaceSafeNormalize(macroNormal, vec3<f32>(0.0, 0.0, 1.0));
+  let isWater = materialId == 0u;
+  let flagByte = select(1.0 / 255.0, 2.0 / 255.0, isWater);
+  let enabledMix = clamp(surfaceMat.flags.x, 0.0, 1.0);
+  if (enabledMix <= 0.0 || isWater) {
+    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
+    let rClamp = clamp(baseRoughness, 0.04, 1.0);
+    return vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte);
+  }
+
+  let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
+  let d = max(distM, 0.0);
+  let fineFade = 1.0 - surfaceSmooth(surfaceMat.distances.x, surfaceMat.distances.y, d);
+  let snowMask = surfaceSnowFactor(detailPosM.z, slope, materialId, surfaceMat.strata.w);
+  let snowFull = snowMask >= 0.995;
+
+  // Beyond fine detail fade (240 m): zero texture fetches, analytical roughness + macro normal.
+  if (fineFade <= 0.005) {
+    var roughness: f32;
+    if (snowFull) {
+      roughness = clamp(surfaceMat.strataColorA.a, 0.08, 0.96);
+    } else {
+      let baseW = surfaceLayerWeights(slope, detailPosM.z, moisture, materialId, surfaceMat.flags.y);
+      roughness =
+        clamp(surfaceMat.layerTint0.a, 0.06, 0.98) * baseW.x +
+        clamp(surfaceMat.layerTint1.a, 0.06, 0.98) * baseW.y +
+        clamp(surfaceMat.layerTint2.a, 0.06, 0.98) * baseW.z +
+        clamp(surfaceMat.layerTint3.a, 0.06, 0.98) * baseW.w;
+      if (snowMask > 0.005) {
+        roughness = mix(roughness, clamp(surfaceMat.strataColorA.a, 0.08, 0.96), snowMask);
+      }
+    }
+    let finalRough = clamp(mix(baseRoughness, roughness, enabledMix), 0.04, 1.0);
+    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
+    return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+  }
+
+  let prepassMaxLayers = min(surfaceMat.flags.y, 2.0);
+  var roughness = clamp(baseRoughness, 0.04, 1.0);
+  var localN = macroN;
+
+  if (!snowFull) {
+    let baseW = surfaceLayerWeights(slope, detailPosM.z, moisture, materialId, prepassMaxLayers);
+    let sampleW = baseW * (1.0 - snowMask);
+    let s0 = surfaceSampleFinePlanar(surfaceMat.layerIds.x, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.x);
+    let s1 = surfaceSampleFinePlanar(surfaceMat.layerIds.y, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.y);
+    let s2 = surfaceSampleFinePlanar(surfaceMat.layerIds.z, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.z);
+    let s3 = surfaceSampleFinePlanar(surfaceMat.layerIds.w, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.w);
+
+    let rawW = surfaceHeightBlend(
+      baseW,
+      vec4<f32>(s0.height, s1.height, s2.height, s3.height),
+      surfaceMat.strata.z,
+    );
+    let w = mix(baseW, rawW, fineFade);
+    let st0 = surfaceMat.layerStats[min(surfaceMat.layerIds.x, 15u)];
+    let st1 = surfaceMat.layerStats[min(surfaceMat.layerIds.y, 15u)];
+    let st2 = surfaceMat.layerStats[min(surfaceMat.layerIds.z, 15u)];
+    let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 15u)];
+
+    let r0 = clamp(surfaceMat.layerTint0.a + (s0.roughness - st0.z) * fineFade, 0.06, 0.98);
+    let r1 = clamp(surfaceMat.layerTint1.a + (s1.roughness - st1.z) * fineFade, 0.06, 0.98);
+    let r2 = clamp(surfaceMat.layerTint2.a + (s2.roughness - st2.z) * fineFade, 0.06, 0.98);
+    let r3 = clamp(surfaceMat.layerTint3.a + (s3.roughness - st3.z) * fineFade, 0.06, 0.98);
+    roughness = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
+    localN = surfaceSafeNormalize(
+      s0.normal * w.x + s1.normal * w.y + s2.normal * w.z + s3.normal * w.w,
+      macroN,
+    );
+  }
+
+  if (snowMask > 0.005) {
+    let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 15.0));
+    let snowSt = surfaceMat.layerStats[snowId];
+    let sSnow = surfaceSampleFinePlanar(
+      snowId,
+      detailPosM.xy,
+      posDx.xy,
+      posDy.xy,
+      macroN,
+      fineFade,
+      snowMask,
+    );
+    let snowR = clamp(surfaceMat.strataColorA.a + (sSnow.roughness - snowSt.z) * fineFade, 0.08, 0.96);
+    if (snowFull) {
+      roughness = snowR;
+      localN = sSnow.normal;
+    } else {
+      roughness = mix(roughness, snowR, snowMask);
+      localN = surfaceSafeNormalize(mix(localN, sSnow.normal, snowMask), macroN);
+    }
+  }
+
+  let finalRough = clamp(mix(baseRoughness, roughness, enabledMix), 0.04, 1.0);
+  let finalLocalN = surfaceSafeNormalize(mix(macroN, localN, enabledMix), macroN);
+  let worldN = surfaceRotateToWorld(finalLocalN, cylCosSin);
+  return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+}
+
 // Convenience single-call fragment entry point for `terrain.wgsl`.
 // MUST be called from uniform fragment control flow (captures `dpdx`/`dpdy` on `detailPosM`).
 fn evaluateTerrainSurface(

@@ -197,45 +197,42 @@ fn fsPrepass(in: VOut) -> PrepassOut {
   let minUv = vec2<f32>(MAT_UV_MIN);
   let maxUv = vec2<f32>(MAT_UV_MAX);
   let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
-  let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
   let morph = in.cylAndMorph.z;
   let waterClearanceM = in.waterState.x;
+  let surfacesOn = surfaceMat.flags.x > 0.0;
 
   let matSample = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
   var albedo = matSample.rgb;
   var roughness = matSample.a;
   var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
   if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+    let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
     let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
     let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
     let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
     let pIsWater =
       (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
       (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
-    albedo = mix(albedo, mix(pMat.rgb, albedo, pIsWater), morph);
+    if (surfacesOn) {
+      albedo = mix(albedo, mix(pMat.rgb, albedo, pIsWater), morph);
+    }
     roughness = mix(roughness, mix(pMat.a, roughness, pIsWater), morph);
     slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
   }
 
   let waterMask = clamp(in.waterState.y, 0.0, 1.0);
   let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-  albedo = mix(albedo, terrain.waterMaterial.rgb, shoreWater);
+  if (surfacesOn) {
+    albedo = mix(albedo, terrain.waterMaterial.rgb, shoreWater);
+  }
   roughness = mix(roughness, terrain.waterMaterial.a, shoreWater);
   slope = slope * (1.0 - shoreWater);
 
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   let cosTheta = in.cylAndMorph.x;
   let sinTheta = in.cylAndMorph.y;
-  let N = normalize(vec3<f32>(
-    localN.x * cosTheta - localN.z * sinTheta,
-    localN.y,
-    localN.x * sinTheta + localN.z * cosTheta,
-  ));
-  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);
-  let surfDx = dpdx(surfDetailPos);
-  let surfDy = dpdy(surfDetailPos);
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
   let curUv =
@@ -248,25 +245,34 @@ fn fsPrepass(in: VOut) -> PrepassOut {
     motionUv = curUv - prevUv;
   }
 
-  // Flag byte: 1 = opaque terrain land, 2 = flattened M1 water surface.
-  let flags = select(1.0 / 255.0, 2.0 / 255.0, shoreWater > 0.5);
   var out: PrepassOut;
-  if (surfaceMat.flags.x > 0.0) {
+  // surfacesOn depends only on uniform surfaceMat.flags.x, so derivatives remain in uniform control flow.
+  if (surfacesOn) {
+    let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);
+    let surfDx = dpdx(surfDetailPos);
+    let surfDy = dpdy(surfDetailPos);
     let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, localN.z);
     let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);
-    out.normalRoughness = evaluateTerrainSurfaceGrad(
+    out.normalRoughness = evaluateTerrainSurfacePrepassGrad(
       surfDetailPos,
       surfDx,
       surfDy,
       localN,
-      albedo,
       roughness,
       surfMoisture,
       surfMatId,
       length(in.camRelPos),
       vec2<f32>(cosTheta, sinTheta),
-    ).normalRoughness;
+    );
   } else {
+    // Orthogonal cylinder rotation of unit localN preserves unit length (no second normalize needed).
+    let N = vec3<f32>(
+      localN.x * cosTheta - localN.z * sinTheta,
+      localN.y,
+      localN.x * sinTheta + localN.z * cosTheta,
+    );
+    // Flag byte: 1 = opaque terrain land, 2 = flattened M1 water surface.
+    let flags = select(1.0 / 255.0, 2.0 / 255.0, shoreWater > 0.5);
     out.normalRoughness = vec4<f32>(octEncode(N), clamp(roughness, 0.0, 1.0), flags);
   }
   out.motion = motionUv;

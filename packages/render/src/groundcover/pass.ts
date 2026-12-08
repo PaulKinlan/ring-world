@@ -146,14 +146,16 @@ struct PrepassOut {
 
 @fragment
 fn fsPrepass(in: VOut) -> PrepassOut {
-  let V = normalize(-in.camRelPos);
   var N = normalize(in.nrm);
-  let nDotV = dot(N, V);
+  let nDotV = dot(N, -in.camRelPos);
   if (nDotV < 0.0) {
-    N = normalize(N - 1.4 * nDotV * V);
+    let V = normalize(-in.camRelPos);
+    N = N - 1.4 * dot(N, V) * V;
   }
-  N.z = max(N.z, 0.28);
-  N = normalize(N);
+  if (N.z < 0.28 || nDotV < 0.0) {
+    N.z = max(N.z, 0.28);
+    N = normalize(N);
+  }
 
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
@@ -254,6 +256,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   readonly #resetLowArgs = new Uint32Array(5);
   readonly #resetHighArgs = new Uint32Array(5);
   readonly #grid = createGridFrame();
+  readonly #windowHeightBounds = new Float32Array(2);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #windOrigin: Vec2Tuple = [0, 0];
 
@@ -677,6 +680,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     }
   }
 
+  get hasPrepassWork(): boolean {
+    return this.#preparedHasDraw;
+  }
+
   /** Runs compute scatter/cull once before `PrepassPass` opens the opaque render pass. */
   preparePrepass(ctx: FrameContext): void {
     const t0 = performance.now();
@@ -837,9 +844,24 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       ctx.ring.circumferenceM,
       this.#paramsF32,
       PARAMS_OFF_TILES,
+      this.#windowHeightBounds,
     );
     this.#lastResidentTiles = residentTiles;
     if (residentTiles === 0) {
+      this.#lastDrawnCells = 0;
+      this.#preparedCells = 0;
+      return false;
+    }
+
+    // Altitude cull: if every resident tile in the 3x3 window is vertically farther than
+    // maxRangeM (+1 m margin), scatter.wgsl's 3D distance check rejects 100% of cells.
+    const minTileH = this.#windowHeightBounds[0] as number;
+    const maxTileH = this.#windowHeightBounds[1] as number;
+    const altRangeLimit = grid.maxRangeM + 1;
+    if (
+      (Number.isFinite(maxTileH) && cam.h - maxTileH > altRangeLimit) ||
+      (Number.isFinite(minTileH) && minTileH - cam.h > altRangeLimit)
+    ) {
       this.#lastDrawnCells = 0;
       this.#preparedCells = 0;
       return false;
