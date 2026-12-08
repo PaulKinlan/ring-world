@@ -177,15 +177,21 @@ describe('climate fields', () => {
   });
 
   it('builds the grid quickly (budget 20 ms per ring; fails only at 10x)', () => {
+    // Warm up the JIT, then take the best of three fresh builds per preset: CI machines
+    // run many suites at once, so a single cold build measures the machine, not the code.
+    ringClimate(ctxFor('climate-perf-warm'));
     for (const [name, overrides] of Object.entries(presets)) {
-      const ctx = ctxFor(`climate-perf-${name}`, overrides);
-      const t0 = performance.now();
-      ringClimate(ctx);
-      const ms = performance.now() - t0;
-      console.log(
-        `climate grid ${name}: ${ms.toFixed(2)} ms (${ringClimate(ctx).ns} x ${ringClimate(ctx).nu})`,
-      );
-      expect(ms).toBeLessThan(200);
+      let best = Number.POSITIVE_INFINITY;
+      let size = '';
+      for (let k = 0; k < 3; k++) {
+        const ctx = ctxFor(`climate-perf-${name}-${k}`, overrides);
+        const t0 = performance.now();
+        const g = ringClimate(ctx);
+        best = Math.min(best, performance.now() - t0);
+        size = `${g.ns} x ${g.nu}`;
+      }
+      console.log(`climate grid ${name}: ${best.toFixed(2)} ms (${size})`);
+      expect(best).toBeLessThan(200);
     }
     const ctx = ctxFor('climate-perf-sample');
     ringClimate(ctx);
