@@ -59,4 +59,25 @@ describe('sky stand-in overview & texture helpers', () => {
     expect(float32ToFloat16(1e9)).toBe(0x7bff);
     expect(float32ToFloat16(Number.NaN)).toBe(0x0000);
   });
+
+  it('guards non-positive or non-finite dimensions, rows, and maxWidth without looping (#707)', () => {
+    const base = {
+      ringKey: 'bad',
+      width: 16,
+      height: 4,
+      rows: [0, 4] as [number, number],
+      albedo: new Uint8Array(16 * 4 * 4),
+      heights: new Float32Array(16 * 4),
+    };
+    for (const badMax of [0, -1, -64, Number.NaN, Number.NEGATIVE_INFINITY]) {
+      const band = prepareOverviewBand(base, badMax);
+      expect(band.rowCount).toBe(0);
+      expect(band.albedo.length).toBe(0);
+      expect(band.heightsF16.length).toBe(0);
+    }
+    expect(prepareOverviewBand({ ...base, width: 0 }, 64).rowCount).toBe(0);
+    expect(prepareOverviewBand({ ...base, height: Number.NaN }, 64).rowCount).toBe(0);
+    expect(prepareOverviewBand({ ...base, rows: [Number.NaN, 2] }, 64).rowCount).toBe(2);
+    expect(prepareOverviewBand({ ...base, rows: [2, Number.NaN] }, 64).rowCount).toBe(0);
+  });
 });

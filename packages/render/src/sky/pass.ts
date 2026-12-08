@@ -199,6 +199,7 @@ export class SkyPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     const gen = ++this.#compileGen;
     this.#initStartMs = performance.now();
     this.#firstFrameEmitted = false;
@@ -367,6 +368,25 @@ export class SkyPass implements RenderPass {
       return;
     }
 
+    const ring = ctx.ring;
+    const timeS = ctx.timeS ?? ctx.view.timeS;
+    if (
+      !ring ||
+      !(ring.radiusM > 0) ||
+      !Number.isFinite(ring.radiusM) ||
+      !(ring.widthM > 0) ||
+      !Number.isFinite(ring.widthM) ||
+      !(ring.circumferenceM > 0) ||
+      !Number.isFinite(ring.circumferenceM) ||
+      !Number.isFinite(timeS) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
+    ) {
+      return;
+    }
+
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
         label: 'sky',
@@ -383,7 +403,6 @@ export class SkyPass implements RenderPass {
     }
 
     // Precision rule 5: compute all dimensionless camera ratios in float64 on CPU (zero allocations).
-    const ring = ctx.ring;
     const verticalTau = skyVerticalTau(ring);
     const d = this.#uniformData;
     writeSkyCameraUniforms(
@@ -392,7 +411,7 @@ export class SkyPass implements RenderPass {
       ctx.view.s,
       ctx.view.u,
       ctx.view.h,
-      ctx.timeS,
+      timeS,
       verticalTau,
       d,
       0,
@@ -409,13 +428,13 @@ export class SkyPass implements RenderPass {
     d[23] = 1 / Math.max(this.#overviewHeight, 1);
 
     const fb = this.#fallbackLight;
-    packSkyLightBlock(ring, ctx.timeS, fb);
+    packSkyLightBlock(ring, timeS, fb);
 
     // Hoist camera-local illumination, star vectors, warmth, and glare constants onto CPU once per frame.
     const halfW = 0.5 * ring.widthM;
     const camUClamped = clamp(ctx.view.u, -halfW, halfW);
     const localLight = this.#localLight;
-    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, localLight);
+    lightAtInto(ring, absS(ctx.view), camUClamped, timeS, localLight);
 
     const lightKind = fb[0] ?? 0;
     const rawAlpha = fb[1] ?? 0;
@@ -614,12 +633,17 @@ export class SkyPass implements RenderPass {
     this.#heightsTex = null;
     this.#albedoView = null;
     this.#heightsView = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#sampler = null;
     this.#shaderModule = null;
     this.#pipelineLayout = null;
     this.#pipelines = [null, null, null];
     this.#firstFrameEmitted = false;
     this.#hasRealOverview = false;
+    this.#overviewWidth = 0;
+    this.#overviewHeight = 0;
+    this.#overviewMaxMip = 0;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

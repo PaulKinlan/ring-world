@@ -1,0 +1,300 @@
+// Lifecycle, GPU leak, bind-group invalidation, descriptor reuse, and non-finite input tests
+// (#707) covering SkyPass, SkyDelightersPass, and OverviewSkirtPass.
+import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
+import { SkyDelightersPass } from '../sky-delighters/pass.ts';
+import { createSkyPass } from './pass.ts';
+
+interface TrackedResource {
+  readonly label: string;
+  destroyed: boolean;
+}
+
+interface RecordedPass {
+  desc: GPURenderPassDescriptor;
+  draws: number;
+}
+
+interface MockHarness {
+  readonly device: GPUDevice;
+  readonly buffers: TrackedResource[];
+  readonly textures: TrackedResource[];
+  readonly bindGroups: GPUBindGroup[];
+  readonly boundBindGroups: GPUBindGroup[];
+  readonly passes: RecordedPass[];
+  writeBufferCalls: number;
+  flushPipelines(): void;
+}
+
+function makeMockDevice(deferAsyncPipelines = false): MockHarness {
+  const g = globalThis as Record<string, unknown>;
+  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  g.GPUBufferUsage ??= {
+    MAP_READ: 1,
+    MAP_WRITE: 2,
+    COPY_SRC: 4,
+    COPY_DST: 8,
+    INDEX: 16,
+    VERTEX: 32,
+    UNIFORM: 64,
+    STORAGE: 128,
+    INDIRECT: 256,
+    QUERY_RESOLVE: 512,
+  };
+  g.GPUTextureUsage ??= {
+    COPY_SRC: 1,
+    COPY_DST: 2,
+    TEXTURE_BINDING: 4,
+    STORAGE_BINDING: 8,
+    RENDER_ATTACHMENT: 16,
+  };
+
+  const buffers: TrackedResource[] = [];
+  const textures: TrackedResource[] = [];
+  const bindGroups: GPUBindGroup[] = [];
+  const boundBindGroups: GPUBindGroup[] = [];
+  const passes: RecordedPass[] = [];
+  const pending: Array<() => void> = [];
+
+  const harness: MockHarness = {
+    device: null as unknown as GPUDevice,
+    buffers,
+    textures,
+    bindGroups,
+    boundBindGroups,
+    passes,
+    writeBufferCalls: 0,
+    flushPipelines(): void {
+      while (pending.length > 0) {
+        pending.shift()?.();
+      }
+    },
+  };
+
+  const device = {
+    limits: { maxTextureDimension2D: 8192 },
+    createBuffer(desc: GPUBufferDescriptor): GPUBuffer {
+      const rec: TrackedResource = { label: desc.label ?? 'buffer', destroyed: false };
+      buffers.push(rec);
+      return {
+        label: rec.label,
+        destroy() {
+          rec.destroyed = true;
+        },
+      } as unknown as GPUBuffer;
+    },
+    createTexture(desc: GPUTextureDescriptor): GPUTexture {
+      const rec: TrackedResource = { label: desc.label ?? 'texture', destroyed: false };
+      textures.push(rec);
+      return {
+        label: rec.label,
+        createView() {
+          return {} as GPUTextureView;
+        },
+        destroy() {
+          rec.destroyed = true;
+        },
+      } as unknown as GPUTexture;
+    },
+    createSampler: () => ({}) as GPUSampler,
+    createShaderModule: () => ({}) as GPUShaderModule,
+    createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+    createPipelineLayout: () => ({}) as GPUPipelineLayout,
+    createBindGroup: () => {
+      const bg = {} as GPUBindGroup;
+      bindGroups.push(bg);
+      return bg;
+    },
+    createRenderPipeline: () => ({}) as GPURenderPipeline,
+    createRenderPipelineAsync: () => {
+      if (!deferAsyncPipelines) return Promise.resolve({} as GPURenderPipeline);
+      return new Promise<GPURenderPipeline>((resolve) => {
+        pending.push(() => resolve({} as GPURenderPipeline));
+      });
+    },
+    queue: {
+      writeBuffer() {
+        harness.writeBufferCalls++;
+      },
+      writeTexture() {},
+      submit() {},
+    },
+  } as unknown as GPUDevice;
+
+  (harness as { device: GPUDevice }).device = device;
+  return harness;
+}
+
+function makeFrameContext(
+  harness: MockHarness,
+  ring: RingSpec,
+  overrides?: Partial<FrameContext>,
+): FrameContext {
+  const encoder = {
+    beginRenderPass(desc: GPURenderPassDescriptor) {
+      const rec: RecordedPass = { desc, draws: 0 };
+      harness.passes.push(rec);
+      return {
+        setPipeline() {},
+        setBindGroup(_index: number, group: GPUBindGroup) {
+          harness.boundBindGroups.push(group);
+        },
+        draw() {
+          rec.draws++;
+        },
+        end() {},
+      };
+    },
+  } as unknown as GPUCommandEncoder;
+
+  return {
+    device: harness.device,
+    encoder,
+    colorView: {} as GPUTextureView,
+    depthView: {} as GPUTextureView,
+    frameUniforms: {} as GPUBuffer,
+    view: {
+      ...emptyViewState(),
+      h: 1.7,
+      fovRad: 1,
+      timeS: 100,
+    },
+    origin: { absS: 0, u: 0, h: 0 },
+    ring,
+    timeS: 100,
+    quality: 'high',
+    width: 1280,
+    height: 720,
+    ...overrides,
+  };
+}
+
+describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)', () => {
+  it('destroys prior GPU resources on SkyPass re-init, fences async destroy, and rebuilds bind group', async () => {
+    const h = makeMockDevice(true);
+    const ring = debugRing();
+    const pass = createSkyPass();
+
+    // Start init and destroy while pipeline creation is still awaiting.
+    const pendingInit = pass.init(h.device, ring);
+    expect(h.buffers.length).toBeGreaterThan(0);
+    expect(h.textures.length).toBe(2);
+    pass.destroy();
+    expect(h.buffers.every((b) => b.destroyed)).toBe(true);
+    expect(h.textures.every((t) => t.destroyed)).toBe(true);
+    h.flushPipelines();
+    await pendingInit;
+    pass.encode(makeFrameContext(h, ring));
+    expect(h.passes.length).toBe(0);
+
+    // Full init -> encode -> re-init must destroy batch 1 resources and rebuild bind group.
+    const syncH = makeMockDevice(false);
+    await pass.init(syncH.device, ring);
+    const frameUniforms = {} as GPUBuffer;
+    pass.encode(makeFrameContext(syncH, ring, { frameUniforms }));
+    expect(syncH.passes.length).toBe(1);
+    expect(syncH.bindGroups.length).toBe(1);
+    const firstBufCount = syncH.buffers.length;
+    const firstTexCount = syncH.textures.length;
+
+    await pass.init(syncH.device, ring);
+    for (let i = 0; i < firstBufCount; i++) expect(syncH.buffers[i]?.destroyed).toBe(true);
+    for (let i = 0; i < firstTexCount; i++) expect(syncH.textures[i]?.destroyed).toBe(true);
+
+    pass.encode(makeFrameContext(syncH, ring, { frameUniforms }));
+    expect(syncH.passes.length).toBe(2);
+    expect(syncH.bindGroups.length).toBe(2);
+    expect(syncH.boundBindGroups[1]).toBe(syncH.bindGroups[1]);
+
+    // Non-finite inputs must not write uniforms or encode passes.
+    const writesBeforeBad = syncH.writeBufferCalls;
+    pass.encode(makeFrameContext(syncH, ring, { timeS: Number.NaN }));
+    pass.encode(makeFrameContext(syncH, { ...ring, radiusM: 0 }));
+    expect(syncH.writeBufferCalls).toBe(writesBeforeBad);
+    expect(syncH.passes.length).toBe(2);
+
+    pass.destroy();
+    expect(syncH.buffers.every((b) => b.destroyed)).toBe(true);
+    expect(syncH.textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('destroys prior SkyDelightersPass buffer on re-init, reuses descriptor, and ignores post-destroy/NaN encode', async () => {
+    const h = makeMockDevice(false);
+    const ring = debugRing();
+    const pass = new SkyDelightersPass();
+    pass.setDebugOverride({ nightGain: 1 });
+    const frameUniforms = {} as GPUBuffer;
+
+    await pass.init(h.device, ring);
+    pass.encode(makeFrameContext(h, ring, { frameUniforms }));
+    pass.encode(makeFrameContext(h, ring, { frameUniforms }));
+    expect(h.passes.length).toBe(2);
+    expect(h.passes[1]?.desc).toBe(h.passes[0]?.desc);
+    expect(h.passes[1]?.desc.colorAttachments).toBe(h.passes[0]?.desc.colorAttachments);
+    expect(h.bindGroups.length).toBe(1);
+
+    // Re-init must destroy first buffer and invalidate bindGroup.
+    await pass.init(h.device, ring);
+    expect(h.buffers[0]?.destroyed).toBe(true);
+    pass.encode(makeFrameContext(h, ring, { frameUniforms }));
+    expect(h.bindGroups.length).toBe(2);
+    expect(h.boundBindGroups[2]).toBe(h.bindGroups[1]);
+
+    const writesBeforeBad = h.writeBufferCalls;
+    pass.encode(makeFrameContext(h, ring, { timeS: Number.NaN }));
+    expect(h.writeBufferCalls).toBe(writesBeforeBad);
+
+    pass.destroy();
+    expect(h.buffers.every((b) => b.destroyed)).toBe(true);
+    pass.encode(makeFrameContext(h, ring, { frameUniforms }));
+    expect(h.passes.length).toBe(3);
+  });
+
+  it('destroys prior OverviewSkirtPass resources on re-init and guards non-finite inputs', async () => {
+    const h = makeMockDevice(false);
+    const ring = debugRing();
+    const pass = new OverviewSkirtPass();
+    const frameUniforms = {} as GPUBuffer;
+    const overview = {
+      ringKey: 'k1',
+      width: 16,
+      height: 4,
+      rows: [0, 4] as [number, number],
+      albedo: new Uint8Array(16 * 4 * 4).fill(128),
+      heights: new Float32Array(16 * 4).fill(50),
+    };
+
+    await pass.init(h.device, ring);
+    pass.uploadOverview(overview);
+    pass.encode(makeFrameContext(h, ring, { frameUniforms }));
+    expect(h.passes.length).toBe(1);
+    expect(h.bindGroups.length).toBe(1);
+
+    // Re-init must destroy old uniformBuffer & overview textures and not draw until new upload.
+    await pass.init(h.device, ring);
+    expect(h.buffers[0]?.destroyed).toBe(true);
+    expect(h.textures.every((t) => t.destroyed)).toBe(true);
+    pass.encode(makeFrameContext(h, ring, { frameUniforms }));
+    expect(h.passes.length).toBe(1);
+
+    pass.uploadOverview(overview);
+    const writesBeforeBad = h.writeBufferCalls;
+    pass.encode(
+      makeFrameContext(h, ring, {
+        frameUniforms,
+        view: { ...makeFrameContext(h, ring).view, u: Number.NaN },
+      }),
+    );
+    expect(h.writeBufferCalls).toBe(writesBeforeBad);
+
+    pass.encode(makeFrameContext(h, ring, { frameUniforms }));
+    expect(h.passes.length).toBe(2);
+    expect(h.bindGroups.length).toBe(2);
+
+    pass.destroy();
+    expect(h.buffers.every((b) => b.destroyed)).toBe(true);
+    expect(h.textures.every((t) => t.destroyed)).toBe(true);
+  });
+});

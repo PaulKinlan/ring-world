@@ -63,6 +63,7 @@ export class SkyDelightersPass implements RenderPass {
   #ring: RingSpec | null = null;
   #sisters: readonly SisterRingSpec[] = [];
   #override: SkyDelightersDebugOverride | null = null;
+  #destroyed = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
@@ -71,6 +72,20 @@ export class SkyDelightersPass implements RenderPass {
   readonly #meteors = createMeteorPool();
   readonly #storms = createArchStormPool();
   readonly #corona = createCoronaParams();
+  readonly #color: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'sky-delighters',
+    colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depth,
+  };
 
   /** Last frame's encoded draw count (`0` when fast-path skipped in bright daylight). */
   lastDrawCalls = 0;
@@ -81,6 +96,8 @@ export class SkyDelightersPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    this.#destroyed = false;
     this.#device = device;
     this.#ring = ring;
     this.#sisters = computeSisterRings(ring.seed);
@@ -143,12 +160,32 @@ export class SkyDelightersPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) return;
+    const timeS = ctx.timeS ?? ctx.view.timeS;
+    if (
+      this.#destroyed ||
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !(ring.radiusM > 0) ||
+      !Number.isFinite(ring.radiusM) ||
+      !(ring.widthM > 0) ||
+      !Number.isFinite(ring.widthM) ||
+      !(ring.circumferenceM > 0) ||
+      !Number.isFinite(ring.circumferenceM) ||
+      !Number.isFinite(timeS) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
+    ) {
+      return;
+    }
 
     const halfW = 0.5 * ring.widthM;
     const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
     const sample = this.#lightSample;
-    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, sample);
+    lightAtInto(ring, absS(ctx.view), camUClamped, timeS, sample);
     const ov = this.#override;
     if (ov?.sunVisible !== undefined) sample.sunVisible = ov.sunVisible;
 
@@ -163,18 +200,18 @@ export class SkyDelightersPass implements RenderPass {
       ctx.view.s,
       ctx.view.u,
       ctx.view.h,
-      ctx.timeS,
+      timeS,
       0,
       this.#skyCamScratch,
       0,
     );
     const inertialAngle = this.#skyCamScratch[15] ?? 0;
-    const activeMeteors = evaluateMeteorsInto(ring.seed, ctx.timeS, nightGain, this.#meteors);
+    const activeMeteors = evaluateMeteorsInto(ring.seed, timeS, nightGain, this.#meteors);
     const activeStorms = evaluateArchStormsInto(
       ring,
       ctx.view.ts0,
       ctx.view.s,
-      ctx.timeS,
+      timeS,
       nightGain,
       this.#storms,
     );
@@ -295,20 +332,9 @@ export class SkyDelightersPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const pass = ctx.encoder.beginRenderPass({
-      label: 'sky-delighters',
-      colorAttachments: [
-        {
-          view: ctx.colorView,
-          loadOp: 'load',
-          storeOp: 'store',
-        },
-      ],
-      depthStencilAttachment: {
-        view: ctx.depthView,
-        depthReadOnly: true,
-      },
-    });
+    this.#color.view = ctx.colorView;
+    this.#depth.view = ctx.depthView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.draw(3);
@@ -317,12 +343,17 @@ export class SkyDelightersPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#destroyed = true;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
+    this.#ring = null;
+    this.#sisters = [];
     this.#device = null;
   }
 }

@@ -89,6 +89,7 @@ export class OverviewSkirtPass implements RenderPass {
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#destroyed = false;
     this.#device = device;
     this.#layout = device.createBindGroupLayout({
@@ -266,6 +267,7 @@ export class OverviewSkirtPass implements RenderPass {
     const sampler = this.#sampler;
     const albedoView = this.#albedoView;
     const heightsView = this.#heightsView;
+    const ring = ctx.ring;
     if (
       this.#destroyed ||
       !this.#hasCompleteOverview ||
@@ -275,7 +277,16 @@ export class OverviewSkirtPass implements RenderPass {
       !uniformBuffer ||
       !sampler ||
       !albedoView ||
-      !heightsView
+      !heightsView ||
+      !ring ||
+      !(ring.circumferenceM > 0) ||
+      !Number.isFinite(ring.circumferenceM) ||
+      !(ring.widthM > 0) ||
+      !Number.isFinite(ring.widthM) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
     ) {
       return;
     }
@@ -319,6 +330,10 @@ export class OverviewSkirtPass implements RenderPass {
     this.#destroyed = true;
     this.#hasCompleteOverview = false;
     this.#uploadedRows = 0;
+    this.#ringKey = null;
+    this.#overviewWidth = 0;
+    this.#overviewHeight = 0;
+    this.#overviewMaxMip = 0;
     this.#uniformBuffer?.destroy();
     this.#albedoTex?.destroy();
     this.#heightsTex?.destroy();
@@ -327,6 +342,8 @@ export class OverviewSkirtPass implements RenderPass {
     this.#heightsTex = null;
     this.#albedoView = null;
     this.#heightsView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#albedoShadow = null;
     this.#rowReady = null;
     this.#bindGroup = null;
