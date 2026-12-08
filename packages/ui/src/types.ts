@@ -48,12 +48,19 @@ export interface UiState {
   atlas?: AtlasSnapshot | null;
   /** Most recent newly recorded discovery from sim, for the 4-second discovery toast. */
   latestDiscovery?: AtlasEntry | null;
+  /** Current player altitude above the ring floor in metres, from sim's `view` messages (#250). */
+  altitudeM?: number;
+  /** Current player speed in m/s derived from consecutive `view` messages (#250). */
+  speedMps?: number;
+  /** Last explicitly chosen fly speed exponent (`log10` m/s), cleared after manual wheel/key steps (#250). */
+  flySpeedLog10?: number | undefined;
 }
 
 /** Quick debug transport hops offered by the mode panel while flying. */
 export type DebugHopKind =
   | 'ground'
   | 'up-200m'
+  | 'ridge-2km'
   | 'up-5km'
   | 'orbit-50km'
   | 'fwd-10km'
@@ -78,6 +85,8 @@ export interface UiApi {
   setMode(mode: 'walk' | 'fly'): void;
   /** Jump fly speed to `10 ** log10` m/s (0 = 1 m/s .. 6 = 1,000 km/s). */
   setFlySpeedLog10?(log10: number): void;
+  /** Step fly speed down (`-1` = /10) or up (`1` = 10x) relative to sim's current speed (#250). */
+  adjustFlySpeedDecade?(delta: -1 | 1): void;
   /** Trigger a quick debug transport hop (ground landing, altitude jump, or spinward hop). */
   debugHop?(kind: DebugHopKind): void;
   /** Go to a world path such as `/r/name?class=x`. Default: `location.assign`. */
