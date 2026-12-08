@@ -1,0 +1,21 @@
+# Runs on every push to main: the full check. Task deploy-pipeline (issue #29) adds the
+# production deploy here; bench-harness (issue #28) adds benchmarks to nightly.yml.
+name: Main
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check:all

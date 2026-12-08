@@ -1,0 +1,27 @@
+{
+  "name": "@arcward/sim",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The local server: fixed tick, game clock, fly camera, player controller, survey.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 5
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*",
+    "@arcward/transport": "workspace:*",
+    "@arcward/obs": "workspace:*",
+    "@arcward/worldgen": "workspace:*",
+    "@arcward/light": "workspace:*",
+    "@arcward/address": "workspace:*",
+    "@arcward/ringspec": "workspace:*"
+  }
+}

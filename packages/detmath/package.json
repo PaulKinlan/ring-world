@@ -1,0 +1,18 @@
+{
+  "name": "@arcward/detmath",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic maths (sin, cos, exp, log, atan2, pow) built only from exactly specified operations.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 1
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  }
+}

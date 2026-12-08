@@ -1,0 +1,10 @@
+node_modules/
+.turbo/
+dist/
+coverage/
+.logs/
+.wrangler/
+.dev.vars
+*.local
+*.tsbuildinfo
+.DS_Store

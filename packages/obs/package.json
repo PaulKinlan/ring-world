@@ -1,0 +1,21 @@
+{
+  "name": "@arcward/obs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Telemetry: spans, histograms, counters, events, errors, browser reports, and the main-thread hub.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 3
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*"
+  }
+}

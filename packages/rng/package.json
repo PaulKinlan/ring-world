@@ -1,0 +1,21 @@
+{
+  "name": "@arcward/rng",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Seeds for the seed tree, 32-bit lattice hashing, seeded random streams, fingerprints for golden tests.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 1
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*"
+  }
+}

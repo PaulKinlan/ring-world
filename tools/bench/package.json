@@ -1,0 +1,19 @@
+{
+  "name": "@arcward/tool-bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Benchmark scenes and the Playwright runner.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 8
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests",
+    "bench": "node -e \"console.error('pnpm bench is not built yet: task bench-harness, issue #28');process.exit(1)\""
+  }
+}

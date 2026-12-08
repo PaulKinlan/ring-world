@@ -1,0 +1,24 @@
+{
+  "name": "@arcward/render",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 6
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*",
+    "@arcward/transport": "workspace:*",
+    "@arcward/obs": "workspace:*",
+    "@arcward/light": "workspace:*"
+  }
+}

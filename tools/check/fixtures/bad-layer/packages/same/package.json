@@ -1,0 +1,1 @@
+{"name": "@arcward/same", "exports": {".": "./src/index.ts"}, "arcward": {"layer": 1}, "dependencies": {"@arcward/rng": "workspace:*"}}

@@ -1,0 +1,23 @@
+{
+  "name": "@arcward/ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HTML overlay on the main thread: preset picker, time, share, performance HUD, errors, survey readout.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 6
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*",
+    "@arcward/address": "workspace:*",
+    "@arcward/obs": "workspace:*"
+  }
+}

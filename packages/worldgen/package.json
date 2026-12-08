@@ -1,0 +1,27 @@
+{
+  "name": "@arcward/worldgen",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The pure world function: heights, materials, tiles, the overview, ground queries, and the worldgen worker.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 4
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*",
+    "@arcward/rng": "workspace:*",
+    "@arcward/noise": "workspace:*",
+    "@arcward/detmath": "workspace:*",
+    "@arcward/content": "workspace:*",
+    "@arcward/ringspec": "workspace:*",
+    "@arcward/transport": "workspace:*"
+  }
+}

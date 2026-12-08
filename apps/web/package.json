@@ -1,0 +1,34 @@
+{
+  "name": "@arcward/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The game page: boot sequence, worker wiring, URL sync, Vite dev server.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 7
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests",
+    "dev": "node -e \"console.error('pnpm dev is not built yet: task app-shell, issue #20');process.exit(1)\"",
+    "wb": "node -e \"console.error('pnpm wb is not built yet: task app-shell, issue #20');process.exit(1)\""
+  },
+  "dependencies": {
+    "@arcward/core": "workspace:*",
+    "@arcward/transport": "workspace:*",
+    "@arcward/obs": "workspace:*",
+    "@arcward/address": "workspace:*",
+    "@arcward/ringspec": "workspace:*",
+    "@arcward/input": "workspace:*",
+    "@arcward/render": "workspace:*",
+    "@arcward/sim": "workspace:*",
+    "@arcward/worldgen": "workspace:*",
+    "@arcward/ui": "workspace:*",
+    "@arcward/audio": "workspace:*",
+    "@arcward/light": "workspace:*"
+  }
+}
