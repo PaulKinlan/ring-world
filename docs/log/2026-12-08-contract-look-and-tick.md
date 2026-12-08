@@ -12,3 +12,7 @@ Asked for by render-core (#24), affects sim-core (#26). Additive, so made mid-wa
 
 Not changed: `InputSnapshot.timeMs` stays main-thread `performance.now()`. No reader
 compares it across threads today.
+
+Also in this change, reported by sim-core: `normalisePos` returned `s` equal to one whole
+tile (64) for a tiny negative `s` such as -1e-15, because `64 - 1e-15` rounds to 64.
+It now returns `s = 0` in the same tile, so `s` is always in [0, 64). The test also found that a denormal negative `s` came back unchanged (its division underflows to -0); that returns `s = 0` too.
