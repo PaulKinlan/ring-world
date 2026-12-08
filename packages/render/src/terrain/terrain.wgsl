@@ -79,15 +79,15 @@ fn suppressWaterAt(ds: f32, du: f32, suppressBefore: f32) -> f32 {
   if (suppressBefore <= 0.0) {
     return 0.0;
   }
-  let d = length(vec2<f32>(ds, du));
-  if (d <= suppressBefore) {
+  let d2 = ds * ds + du * du;
+  if (d2 <= suppressBefore * suppressBefore) {
     return 1.0;
   }
   let fadeEnd = max(suppressBefore * 1.15, suppressBefore + 1e-4);
-  if (d >= fadeEnd) {
+  if (d2 >= fadeEnd * fadeEnd) {
     return 0.0;
   }
-  return 1.0 - smoothstep(suppressBefore, fadeEnd, d);
+  return 1.0 - smoothstep(suppressBefore, fadeEnd, sqrt(d2));
 }
 
 fn suppressWaterAtCorner(
@@ -118,6 +118,25 @@ fn resolveWaterSample(r: f32, waterLevel: f32, suppressWater: f32) -> vec2<f32> 
   return vec2<f32>(mix(clamped, r, suppressWater), isWater * (1.0 - suppressWater));
 }
 
+// Dry corners (`r >= waterLevel`) ignore suppression completely, so short-circuit before
+// computing tangent distance or `suppressWaterAtCorner` (#794).
+fn resolveWaterCorner(
+  r: f32,
+  waterLevel: f32,
+  originS: f32,
+  originU: f32,
+  stepM: f32,
+  gx: i32,
+  gy: i32,
+  suppressBefore: f32,
+) -> vec2<f32> {
+  if (r >= waterLevel) {
+    return vec2<f32>(r, 0.0);
+  }
+  let sw = suppressWaterAtCorner(originS, originU, stepM, gx, gy, suppressBefore);
+  return resolveWaterSample(r, waterLevel, sw);
+}
+
 // Fast 1-tap lookup at exact grid vertices, branchless 4-tap bilinear during CDLOD morphs.
 // Evaluates suppression at each source grid corner before interpolation so morphed edges match.
 // Returns (surfaceHeightM, waterMask in [0, 1]).
@@ -138,8 +157,7 @@ fn sampleHeight(
   let l = i32(layer);
   if (cx == f32(ix) && cy == f32(iy)) {
     let r = textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r;
-    let sw = suppressWaterAtCorner(originS, originU, stepM, ix - 1, iy - 1, suppressBefore);
-    return resolveWaterSample(r, waterLevel, sw);
+    return resolveWaterCorner(r, waterLevel, originS, originU, stepM, ix - 1, iy - 1, suppressBefore);
   }
   let ix0 = min(ix, 64);
   let iy0 = min(iy, 64);
@@ -147,25 +165,45 @@ fn sampleHeight(
   let by = cy - f32(iy0);
   let gx0 = ix0 - 1;
   let gy0 = iy0 - 1;
-  let s00 = resolveWaterSample(
+  let s00 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix0, iy0), l, 0).r,
     waterLevel,
-    suppressWaterAtCorner(originS, originU, stepM, gx0, gy0, suppressBefore),
+    originS,
+    originU,
+    stepM,
+    gx0,
+    gy0,
+    suppressBefore,
   );
-  let s10 = resolveWaterSample(
+  let s10 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r,
     waterLevel,
-    suppressWaterAtCorner(originS, originU, stepM, gx0 + 1, gy0, suppressBefore),
+    originS,
+    originU,
+    stepM,
+    gx0 + 1,
+    gy0,
+    suppressBefore,
   );
-  let s01 = resolveWaterSample(
+  let s01 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r,
     waterLevel,
-    suppressWaterAtCorner(originS, originU, stepM, gx0, gy0 + 1, suppressBefore),
+    originS,
+    originU,
+    stepM,
+    gx0,
+    gy0 + 1,
+    suppressBefore,
   );
-  let s11 = resolveWaterSample(
+  let s11 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0 + 1), l, 0).r,
     waterLevel,
-    suppressWaterAtCorner(originS, originU, stepM, gx0 + 1, gy0 + 1, suppressBefore),
+    originS,
+    originU,
+    stepM,
+    gx0 + 1,
+    gy0 + 1,
+    suppressBefore,
   );
   return mix(mix(s00, s10, bx), mix(s01, s11, bx), by);
 }
@@ -190,28 +228,48 @@ fn sampleCoarseHeight(
   let ix = cx + 1;
   let iy = cy + 1;
   let l = i32(layer);
-  let s00 = resolveWaterSample(
+  let s00 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r,
     waterLevel,
-    suppressWaterAtCorner(originS, originU, stepM, cx, cy, suppressBefore),
+    originS,
+    originU,
+    stepM,
+    cx,
+    cy,
+    suppressBefore,
   );
-  let s11 = resolveWaterSample(
+  let s11 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r,
     waterLevel,
-    suppressWaterAtCorner(originS, originU, stepM, cx + 2, cy + 2, suppressBefore),
+    originS,
+    originU,
+    stepM,
+    cx + 2,
+    cy + 2,
+    suppressBefore,
   );
   if (u >= v) {
-    let s10 = resolveWaterSample(
+    let s10 = resolveWaterCorner(
       textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r,
       waterLevel,
-      suppressWaterAtCorner(originS, originU, stepM, cx + 2, cy, suppressBefore),
+      originS,
+      originU,
+      stepM,
+      cx + 2,
+      cy,
+      suppressBefore,
     );
     return s00 + u * (s10 - s00) + v * (s11 - s10);
   }
-  let s01 = resolveWaterSample(
+  let s01 = resolveWaterCorner(
     textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r,
     waterLevel,
-    suppressWaterAtCorner(originS, originU, stepM, cx, cy + 2, suppressBefore),
+    originS,
+    originU,
+    stepM,
+    cx,
+    cy + 2,
+    suppressBefore,
   );
   return s00 + v * (s01 - s00) + u * (s11 - s01);
 }

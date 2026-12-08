@@ -471,4 +471,124 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('preparePrepass sets hasPrepassWork for dry vs wet frames, reuses prepared batches, and resets on clearTiles/destroy', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 0x04,
+      COPY_DST: 0x02,
+      RENDER_ATTACHMENT: 0x10,
+    });
+    try {
+      const writeBuffer = vi.fn();
+      const device = {
+        limits: { maxTextureArrayLayers: 256 },
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: {
+          writeBuffer,
+          writeTexture: vi.fn(),
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass();
+      await pass.init(device, ring);
+
+      const prepassDrawCalls: number[] = [];
+      const litDrawCalls: number[] = [];
+      const prepassEncoder = {
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn((_ic: number, instanceCount: number) => {
+          prepassDrawCalls.push(instanceCount);
+        }),
+      } as unknown as GPURenderPassEncoder;
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn((_ic: number, instanceCount: number) => {
+            litDrawCalls.push(instanceCount);
+          }),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const mkCtx = (frameSeq: number) =>
+        ({
+          encoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS: 1,
+          frameSeq,
+          ring,
+          origin: { absS: 0, u: 0, h: 50 },
+          view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+        }) as unknown as WaterFrameContext;
+
+      // 1. Dry frame (no wet tiles): hasPrepassWork stays false and neither prepass nor encode draws.
+      pass.preparePrepass(mkCtx(1));
+      expect(pass.hasPrepassWork).toBe(false);
+      pass.encode(mkCtx(1));
+      expect(litDrawCalls).toHaveLength(0);
+
+      // 2. Wet frame: preparePrepass uploads once; prepass() and encode() reuse the prepared batch.
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      writeBuffer.mockClear();
+      pass.preparePrepass(mkCtx(2));
+      expect(pass.hasPrepassWork).toBe(true);
+      const writesAfterPrepare = writeBuffer.mock.calls.length;
+      expect(writesAfterPrepare).toBeGreaterThan(0);
+
+      pass.prepass(mkCtx(2), prepassEncoder);
+      expect(prepassDrawCalls).toEqual([1]);
+      expect(writeBuffer.mock.calls.length).toBe(writesAfterPrepare);
+
+      pass.encode(mkCtx(2));
+      expect(litDrawCalls).toEqual([1]);
+      expect(writeBuffer.mock.calls.length).toBe(writesAfterPrepare);
+
+      // 3. clearTiles resets hasPrepassWork to false.
+      pass.clearTiles();
+      expect(pass.hasPrepassWork).toBe(false);
+
+      // 4. destroy resets hasPrepassWork to false.
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      pass.preparePrepass(mkCtx(3));
+      expect(pass.hasPrepassWork).toBe(true);
+      pass.destroy();
+      expect(pass.hasPrepassWork).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

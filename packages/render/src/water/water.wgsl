@@ -324,6 +324,38 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   return vec4<f32>(worldN, rSample.x);
 }
 
+// Lightweight normal evaluator for `fsPrepass` (#794): `waterSurface` stores octahedral
+// normals for ReflectionsPass / SSR and does not consume `foamNoise`. Beyond 90 m the
+// interpolated Gerstner macro normal suffices; within 90 m a single-phase ripple gradient
+// matches the animated flow direction without two-phase periodicNoiseW + double ripple fetches.
+fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
+  let cosT = in.cyl.x;
+  let sinT = in.cyl.y;
+  if (distSq >= 8100.0) {
+    let wn = in.waveNormal;
+    return normalize(vec3<f32>(wn.x * cosT - wn.z * sinT, wn.y, wn.x * sinT + wn.z * cosT));
+  }
+  let distFade = 1.0 - smoothstep(24.0, 90.0, sqrt(distSq));
+  let flow = in.flowDepthCov.xy;
+  let speed = length(flow);
+  let timeS = water.emissiveAndTime.w;
+  let waveScale = water.scatterAndWave.w;
+  let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
+  let effFlow = select(windVel, flow, speed > 0.05);
+  let rSample = rippleFieldGrad(in.worldCoord - effFlow * (timeS * 0.28));
+  let detailKindScale = waveKindScaleW(u32(round(in.surfaceInfo.y)));
+  let activity = max(waveScale * (0.35 + 0.65 * detailKindScale), clamp(speed * 0.38, 0.0, 1.0));
+  let bumpAmp = activity * 0.24 * distFade;
+  let lx = in.waveNormal.x - rSample.y * bumpAmp;
+  let ly = in.waveNormal.y - rSample.z * bumpAmp;
+  let lz = max(0.15, in.waveNormal.z);
+  return normalize(vec3<f32>(
+    lx * cosT - lz * sinT,
+    ly,
+    lx * sinT + lz * cosT,
+  ));
+}
+
 struct WaterPrepassOut {
   @location(0) waterDepth: f32,
   @location(1) waterSurface: vec4<f32>,
@@ -338,18 +370,19 @@ fn fsPrepass(in: VOut) -> WaterPrepassOut {
   if (in.flowDepthCov.w <= 0.02 || in.flowDepthCov.z <= 0.0) {
     discard;
   }
-  let distM = length(in.camRelPos);
-  let farDistM = length(in.camRelPos.xy);
-  let farAlpha = 1.0 - smoothstep(water.tuning.x, water.tuning.y, farDistM);
-  if (farAlpha <= 0.01) {
-    discard;
+  let farDistSq = dot(in.camRelPos.xy, in.camRelPos.xy);
+  if (water.tuning.x <= 0.0 || farDistSq > water.tuning.x * water.tuning.x) {
+    let farAlpha = 1.0 - smoothstep(water.tuning.x, water.tuning.y, sqrt(farDistSq));
+    if (farAlpha <= 0.01) {
+      discard;
+    }
   }
-  let detail = evaluateSurfaceDetail(in, distM);
+  let worldN = evaluatePrepassWaterNormal(in, dot(in.camRelPos, in.camRelPos));
   let kindByte = max(1.0, round(in.surfaceInfo.y));
   var out: WaterPrepassOut;
   out.waterDepth = in.pos.z;
   out.waterSurface = vec4<f32>(
-    octEncode(detail.xyz),
+    octEncode(worldN),
     clamp(water.absorptionAndRoughness.w, 0.0, 1.0),
     (kindByte + 0.5) / 16.0,
   );
