@@ -7,6 +7,7 @@ import bloomWgsl from './bloom.wgsl?raw';
 import { luminanceRec709 } from './exposure.ts';
 
 export const BLOOM_LEVELS = 6;
+export const QUARTER_BLOOM_MIN_DIM = 512;
 export const DEFAULT_FIREFLY_STRENGTH = 0.25;
 export const DEFAULT_BLOOM_RADIUS = 1.0;
 export const BLOOM_WGSL = bloomWgsl;
@@ -69,6 +70,36 @@ export function computeBloomMips(
     out.push({ width: w, height: h });
   }
   return out;
+}
+
+/**
+ * Computes the active pyramid dimensions for `BloomPyramid`: full-size scenes (`min >= 512px`)
+ * skip the expensive half-res level via a single 4×4 box Karis downsample (`levels - 1` mips),
+ * while smaller diagnostic targets keep the half-res chain.
+ */
+export function computePyramidSizes(
+  width: number,
+  height: number,
+  levels: number = BLOOM_LEVELS,
+): { readonly sizes: BloomMipSize[]; readonly quarterMode: boolean } {
+  const count = Number.isFinite(levels) ? Math.max(0, Math.floor(levels)) : 0;
+  const srcW = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+  const srcH = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
+  if (count === 0) return { sizes: [], quarterMode: false };
+  const quarterMode = Math.min(srcW, srcH) >= QUARTER_BLOOM_MIN_DIM;
+  if (!quarterMode) {
+    return { sizes: computeBloomMips(srcW, srcH, count), quarterMode: false };
+  }
+  const targetLevels = count > 1 ? count - 1 : 1;
+  let w = Math.max(1, Math.floor(srcW / 4));
+  let h = Math.max(1, Math.floor(srcH / 4));
+  const out: BloomMipSize[] = [{ width: w, height: h }];
+  for (let i = 1; i < targetLevels; i++) {
+    w = Math.max(1, Math.floor(w / 2));
+    h = Math.max(1, Math.floor(h / 2));
+    out.push({ width: w, height: h });
+  }
+  return { sizes: out, quarterMode: true };
 }
 
 /**
@@ -163,6 +194,7 @@ export class BloomPyramid {
   #slots: MipSlot[] = [];
   #sourceWidth = 0;
   #sourceHeight = 0;
+  #quarterMode = false;
   #level0DownBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   #level0DownBindGroup: GPUBindGroup | null = null;
   #gateBindGroups = new WeakMap<GPUBuffer, GPUBindGroup>();
@@ -281,16 +313,13 @@ export class BloomPyramid {
     if (this.#destroyed) return false;
     const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
     const h = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
-    if (
-      this.#slots.length === this.#levels &&
-      this.#sourceWidth === w &&
-      this.#sourceHeight === h
-    ) {
+    if (this.#slots.length > 0 && this.#sourceWidth === w && this.#sourceHeight === h) {
       return false;
     }
     this.#releaseSlots();
 
-    const sizes = computeBloomMips(w, h, this.#levels);
+    const { sizes, quarterMode } = computePyramidSizes(w, h, this.#levels);
+    this.#quarterMode = quarterMode;
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
     const downTexs: GPUTexture[] = [];
     const downViews: GPUTextureView[] = [];
@@ -432,7 +461,7 @@ export class BloomPyramid {
       s[4] = slot.width;
       s[5] = slot.height;
       s[6] = i === 0 ? fireflyStrength : 0;
-      s[7] = 0;
+      s[7] = i === 0 && this.#quarterMode ? 1 : 0;
       this.#device.queue.writeBuffer(
         slot.downUniform,
         0,
@@ -595,6 +624,7 @@ export class BloomPyramid {
     this.#slots = [];
     this.#sourceWidth = 0;
     this.#sourceHeight = 0;
+    this.#quarterMode = false;
     this.#lastFirefly = -1;
     this.#lastRadius = -1;
     this.#level0DownBindGroups = new WeakMap();

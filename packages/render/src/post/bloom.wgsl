@@ -42,8 +42,40 @@ fn csDownFirst(@builtin(global_invocation_id) gid: vec3<u32>) {
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
   let t = params.texelAndInvDst.xy;
   let k = params.dimsAndWeights.z;
+  let isQuarterBox = params.dimsAndWeights.w > 0.5;
   var outCol: vec3<f32>;
-  if (k > 0.0) {
+  if (isQuarterBox) {
+    // 4 disjoint bilinear taps at (+/-1, +/-1) source texels cover all 16 texels of the 4x4 cell
+    // with equal weight, cutting level-0 pixels and srcTex fetches ~4-5x on >=512px inputs.
+    if (k > 0.0) {
+      let s1 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
+      var sumW = karisWeight(s1, 1.0, k);
+      var sumCol = s1 * sumW;
+
+      let s2 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
+      let w2 = karisWeight(s2, 1.0, k);
+      sumCol += s2 * w2;
+      sumW += w2;
+
+      let s3 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
+      let w3 = karisWeight(s3, 1.0, k);
+      sumCol += s3 * w3;
+      sumW += w3;
+
+      let s4 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
+      let w4 = karisWeight(s4, 1.0, k);
+      sumCol += s4 * w4;
+      sumW += w4;
+
+      outCol = sumCol * (1.0 / max(sumW, 1e-6));
+    } else {
+      var acc = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
+      outCol = acc * 0.25;
+    }
+  } else if (k > 0.0) {
     // Accumulate sequentially so only one HDR sample stays live in registers on Apple Metal 3.
     let s0 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);
     var sumW = karisWeight(s0, 4.0, k);
