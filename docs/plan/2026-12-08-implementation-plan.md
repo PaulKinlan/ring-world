@@ -691,10 +691,16 @@ written in parallel. This plan leaves room for them:
   model; worldgen notability score and ranked features per sector, deterministic
   placement of survey upgrades and transit stations; sim atlas component and discovery
   events; atlas and waypoint UI.
+  **Broken into tasks 2026-12-08 as M1.6 "Something to find"** (log
+  `2026-12-08-explore-loop-tasks`): `contract-explore`, `address-feature-names`,
+  `worldgen-notable-features`, `sim-atlas`, `app-atlas-store`, `ui-atlas-and-waypoints`,
+  `app-sector-link-landing`. Survey upgrades and transit stations wait for builders'
+  sites and 13.
 - **M1.5 "It looks right"** (decision `2026-12-08-rr6-m1-scope-and-contracts`), straight
   after M1, in this order unless Paul reorders it: trees and ground cover (six tasks
   already written, section 7); the graphics uplift (design 33 and 34, from the
-  graphics thread); water (35); open-ended ring classes in the address and ring spec.
+  graphics thread); water (35); open-ended ring classes in the address and ring spec (already true
+  as built: see log `2026-12-08-explore-loop-tasks`, no task needed).
 - **M2 Digging:** editable volume near the player, smooth meshing with materials,
   sparse per-chunk edits, foundation depth (10).
 - **M3 Living world:** generated species from the tree of life in place of M1's
