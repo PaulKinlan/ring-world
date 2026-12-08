@@ -38,14 +38,45 @@ struct TonemapParams {
 struct VertexOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
+  // Screen-constant values hoisted from fsTonemap (3 vertices vs millions of fragments).
+  @location(1) @interpolate(flat) expWbBloom: vec4<f32>,
+  @location(2) @interpolate(flat) shadowGradeGrain: vec4<f32>,
+  @location(3) @interpolate(flat) highlightGradeSat: vec4<f32>,
+  @location(4) @interpolate(flat) invGammaFlags: vec4<f32>,
 };
 
 @vertex
 fn vsFull(@builtin(vertex_index) vi: u32) -> VertexOut {
   let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+  let useFrameArt = params.gainPad.w > 0.5;
+  let frameBloomDial = select(1.0, max(frame.artDials.z, 0.0), useFrameArt);
+  let frameGrainDial = select(1.0, max(frame.artDials.w, 0.0), useFrameArt);
+  let bloomMix = clamp(params.exposureBloom.x * frameBloomDial, 0.0, 1.0);
+  let grainAmp = params.liftGrain.w * frameGrainDial;
+
+  let rawFrameExp = select(frame.time.w, frame.exposure.x, frame.exposure.x > 0.0);
+  let frameExp = select(1.0, rawFrameExp, rawFrameExp > 0.0);
+  let frameComp = select(0.0, frame.exposure.z, params.reserved.x > 0.5);
+  let baseExp = select(1.0, exposureState[0].x, params.exposureBloom.w > 0.5 && exposureState[0].x > 0.0);
+  let exposure = baseExp * params.exposureBloom.y * frameExp * exp2(params.exposureBloom.z + frameComp);
+
+  // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST,
+  // deepened subtly across shadow-square penumbra edges (0 < sunVis < 1, #252).
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let penumbra = clamp(4.0 * sunVis * (1.0 - sunVis), 0.0, 1.0) * clamp(params.reserved.y, 0.0, 2.0);
+  let shadowGrade = mix(params.shadowTintPreScale.xyz, vec3<f32>(0.80, 0.88, 1.24), 0.65 * penumbra);
+  let highlightGrade = mix(params.highlightTintSat.xyz, vec3<f32>(1.18, 0.96, 0.78), 0.65 * penumbra);
+
+  let gamma = max(params.gammaSeed.xyz, vec3<f32>(0.05));
+  let hasGamma = any(abs(gamma - vec3<f32>(1.0)) > vec3<f32>(1e-4));
+
   var out: VertexOut;
   out.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
   out.uv = vec2<f32>(p.x, 1.0 - p.y);
+  out.expWbBloom = vec4<f32>(exposure * params.whiteBalanceVignette.xyz, bloomMix);
+  out.shadowGradeGrain = vec4<f32>(shadowGrade, grainAmp);
+  out.highlightGradeSat = vec4<f32>(highlightGrade, params.highlightTintSat.w);
+  out.invGammaFlags = vec4<f32>(vec3<f32>(1.0) / gamma, select(0.0, 1.0, hasGamma));
   return out;
 }
 
@@ -67,67 +98,47 @@ fn acesFitted(x: vec3<f32>) -> vec3<f32> {
   return clamp(m2 * (a / b), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Fast Interleaved Gradient Noise (Jimenez) — zero sin() trig instructions per fragment.
 fn grainHash(p: vec2<f32>) -> f32 {
-  return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-}
-
-fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
-  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  let lo = x * 12.92;
-  let hi = 1.055 * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055;
-  return select(hi, lo, x <= vec3<f32>(0.0031308));
-}
-
-fn srgbToLinear(c: vec3<f32>) -> vec3<f32> {
-  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  let lo = x / 12.92;
-  let hi = pow((x + 0.055) / 1.055, vec3<f32>(2.4));
-  return select(hi, lo, x <= vec3<f32>(0.04045));
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
-  let useFrameArt = params.gainPad.w > 0.5;
-  let frameBloomDial = select(1.0, max(frame.artDials.z, 0.0), useFrameArt);
-  let frameGrainDial = select(1.0, max(frame.artDials.w, 0.0), useFrameArt);
-  let hdr = max(textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
-  let bloomMix = clamp(params.exposureBloom.x * frameBloomDial, 0.0, 1.0);
+  var hdrRaw: vec3<f32>;
+  if (params.reserved.z > 0.5) {
+    hdrRaw = textureLoad(sceneTex, vec2<i32>(in.pos.xy), 0).rgb;
+  } else {
+    hdrRaw = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
+  }
+  let hdr = max(hdrRaw, vec3<f32>(0.0));
+  let bloomMix = in.expWbBloom.w;
   var c = hdr;
   if (bloomMix > 0.0) {
     let bloom = max(textureSampleLevel(bloomTex, linSampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
     c = mix(hdr, bloom, bloomMix);
   }
 
-  let rawFrameExp = select(frame.time.w, frame.exposure.x, frame.exposure.x > 0.0);
-  let frameExp = select(1.0, rawFrameExp, rawFrameExp > 0.0);
-  let frameComp = select(0.0, frame.exposure.z, params.reserved.x > 0.5);
-  let baseExp = select(1.0, exposureState[0].x, params.exposureBloom.w > 0.5 && exposureState[0].x > 0.0);
-  let exposure = baseExp * params.exposureBloom.y * frameExp * exp2(params.exposureBloom.z + frameComp);
-  c = max(c * exposure * params.whiteBalanceVignette.xyz, vec3<f32>(0.0));
+  c = max(c * in.expWbBloom.xyz, vec3<f32>(0.0));
 
-  // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST,
-  // deepened subtly across shadow-square penumbra edges (0 < sunVis < 1, #252).
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let penumbra = clamp(4.0 * sunVis * (1.0 - sunVis), 0.0, 1.0) * clamp(params.reserved.y, 0.0, 2.0);
-  let shadowGrade = mix(params.shadowTintPreScale.xyz, vec3<f32>(0.80, 0.88, 1.24), 0.65 * penumbra);
-  let highlightGrade = mix(params.highlightTintSat.xyz, vec3<f32>(1.18, 0.96, 0.78), 0.65 * penumbra);
   let lumaIn = dot(c, LUMA_WEIGHTS);
   let splitT = smoothstep(0.05, 0.6, lumaIn);
-  c = mix(c * shadowGrade, c * highlightGrade, splitT);
+  c *= mix(in.shadowGradeGrain.xyz, in.highlightGradeSat.xyz, splitT);
 
   // Filmic tone map.
   c = acesFitted(c * params.shadowTintPreScale.w);
 
   // Display-linear lift / gamma / gain grade (exact identity at lift=0, gamma=1, gain=1).
   let lift = params.liftGrain.xyz;
-  let gamma = max(params.gammaSeed.xyz, vec3<f32>(0.05));
   let gain = max(params.gainPad.xyz, vec3<f32>(0.0));
   c = clamp(c * gain + lift * (vec3<f32>(1.0) - c), vec3<f32>(0.0), vec3<f32>(1.0));
-  c = pow(c, vec3<f32>(1.0) / gamma);
+  if (in.invGammaFlags.w > 0.5) {
+    c = pow(c, in.invGammaFlags.xyz);
+  }
 
   // Saturation and vignette (also carries comfort vignette when boosted per design 30).
   let lumaOut = dot(c, LUMA_WEIGHTS);
-  c = max(mix(vec3<f32>(lumaOut), c, params.highlightTintSat.w), vec3<f32>(0.0));
+  c = max(mix(vec3<f32>(lumaOut), c, in.highlightGradeSat.w), vec3<f32>(0.0));
   let q = in.uv - vec2<f32>(0.5);
   c *= clamp(1.0 - dot(q, q) * params.whiteBalanceVignette.w, 0.0, 1.0);
 
@@ -135,14 +146,16 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
     c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   }
 
-  let grainAmp = params.liftGrain.w * frameGrainDial;
+  let grainAmp = in.shadowGradeGrain.w;
   if (grainAmp > 0.0) {
     let n = (grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp;
     if (GAMMA_ENCODE) {
       c = clamp(c + n, vec3<f32>(0.0), vec3<f32>(1.0));
     } else {
-      // Apply dithering grain in sRGB code-value space before hardware sRGB store encoding.
-      c = srgbToLinear(clamp(linearToSrgb(c) + n, vec3<f32>(0.0), vec3<f32>(1.0)));
+      // First-order sRGB->linear derivative d(sRGB^-1)/d(sRGB) ≈ max(1/12.92, 2.2 * sqrt(c)):
+      // avoids 6 pow() calls per pixel on -srgb swapchains while dithering evenly in code-value space.
+      let dLin = max(vec3<f32>(1.0 / 12.92), 2.2 * sqrt(max(c, vec3<f32>(0.0))));
+      c = clamp(c + n * dLin, vec3<f32>(0.0), vec3<f32>(1.0));
     }
   }
 

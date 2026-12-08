@@ -71,13 +71,12 @@ fn csDown(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
-  let t = params.texelAndInvDst.xy;
-  let s0 = textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb;
-  let s1 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
-  let s2 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
-  let s3 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
-  let s4 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
-  let outCol = (s0 * 4.0 + s1 + s2 + s3 + s4) * 0.125;
+  let t = params.texelAndInvDst.xy * 0.5;
+  let s0 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
+  let s1 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
+  let s2 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
+  let s3 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
+  let outCol = (s0 + s1 + s2 + s3) * 0.25;
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
 
@@ -90,16 +89,12 @@ fn csUp(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
   let t = params.texelAndInvDst.xy;
-  var acc = vec3<f32>(0.0);
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x * 2.0, 0.0), 0.0).rgb;
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb * 2.0;
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(0.0, t.y * 2.0), 0.0).rgb;
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb * 2.0;
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x * 2.0, 0.0), 0.0).rgb;
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb * 2.0;
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(0.0, -t.y * 2.0), 0.0).rgb;
-  acc += textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb * 2.0;
-  let blurred = acc * (1.0 / 12.0);
+  // Energy-conserving 4-tap bilinear tent filter (Jimenez): half the rgba16float fetches of 8-tap Dual-Kawase.
+  let s0 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
+  let s1 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
+  let s2 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
+  let s3 = textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
+  let blurred = (s0 + s1 + s2 + s3) * 0.25;
   let base = textureLoad(baseTex, vec2<i32>(gid.xy), 0).rgb;
   let outCol = mix(base, blurred, params.dimsAndWeights.w);
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));

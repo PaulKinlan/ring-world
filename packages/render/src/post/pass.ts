@@ -407,6 +407,12 @@ export class PostPass implements FrameHookPass {
     pack.useFrameArtDials = opts.artDials === undefined;
     pack.useFrameExposureComp = opts.exposureCompensationStops === undefined;
     packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
+    // reserved.z > 0.5 enables direct 1:1 textureLoad in fsTonemap (avoids 4-texel bilinear overhead).
+    this.#tonemapParams[30] =
+      opts.sourceWidth === opts.outputTexture.width &&
+      opts.sourceHeight === opts.outputTexture.height
+        ? 1
+        : 0;
 
     const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
     let bloomView: GPUTextureView;
