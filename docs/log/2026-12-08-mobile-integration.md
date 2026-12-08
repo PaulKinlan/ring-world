@@ -14,7 +14,7 @@ Tool: Claude Code, Opus 5.5 (project thread "Turn on mobile controls by default"
   phone layout needs a coarse pointer and a short side under 500 px. So nothing needed
   gating. One real change: a laptop with a touch screen now gets touch controls when
   touched (it already got the drag-look). Left as is: it is what a touch screen should do.
-- `apps/web/src/mobile/shell.ts`: the full-screen return button moved from the middle of
+- `apps/web/src/mobile/shell.ts`: with the phone layout on, the full-screen return button moved from the middle of
   the right edge (inside the right thumb zone at 844x390) to the top left corner, clear of
   the Menu button at the top right. Outside the task's `owns`, but the task asks for it.
 - `apps/web/src/mobile/integration.browser.test.ts` (new): the real page with no flags.
@@ -56,3 +56,11 @@ Tool: Claude Code, Opus 5.5 (project thread "Turn on mobile controls by default"
 ## Left for later
 
 - A real-phone check by Paul (asked on the pull request).
+
+## After review
+
+- Copilot: without the phone layout (tablets, `?flags=no-ui-mobile-layout`) the Ring panel
+  sits at the top left, so the button now moves there only under `.aw-ui.aw-phone`
+  (`body:has(...)` in the shell's CSS) and keeps the middle of the right edge otherwise.
+- Copilot: the laptop test now probes WebGPU presentation first and requires a first frame
+  where the browser can present (it says so when it cannot).

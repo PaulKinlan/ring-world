@@ -361,6 +361,32 @@ function overlayLayout(): Record<string, string> {
   return out;
 }
 
+/** Whether this browser can present WebGPU frames to a canvas (not on GitHub's runners). */
+async function canPresent(): Promise<boolean> {
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) return false;
+  const device = await adapter.requestDevice();
+  try {
+    const ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
+    ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+    const enc = device.createCommandEncoder();
+    enc
+      .beginRenderPass({
+        colorAttachments: [
+          { view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' },
+        ],
+      })
+      .end();
+    device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    device.destroy();
+  }
+}
+
 async function laptopPage(search: string) {
   const p = boot(search);
   expect(await p.sk.app.started).toBe(true);
@@ -389,11 +415,17 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
   it('has the same overlay and first frame as with the phone flags off', async () => {
     await page.viewport(LAPTOP.width, LAPTOP.height);
     expect(matchMedia('(pointer: coarse)').matches).toBe(false);
+    const present = await canPresent();
     const now = await laptopPage('');
     const main = await laptopPage(`?flags=${BEFORE.join(',')}`);
     expect(now.phone).toBe(false);
     expect(now.startStep).toBe(false);
     expect(now.layout['touch-controls'] ?? 'hidden').toBe('hidden');
+    if (present) {
+      expect(now.drew).toBe(true);
+    } else {
+      console.warn('laptop first frame not checked: this browser cannot present WebGPU frames');
+    }
     expect(now).toEqual(main);
   }, 60_000);
 });
