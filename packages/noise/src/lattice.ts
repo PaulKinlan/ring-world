@@ -42,7 +42,7 @@ const TWO_31 = 2147483648;
 /** Reduce a coordinate into [0, period) on a wrapping axis; leave it alone if period is 0. */
 export function wrap(x: number, period: number): number {
   if (period === 0) return x;
-  if (!Number.isFinite(period) || period < 0) {
+  if (!Number.isInteger(period) || period < 1) {
     throw new RangeError(`wrap: invalid period ${period}`);
   }
   if (x >= 0 && x < period) return x + 0; // the usual case; + 0 turns -0 into +0

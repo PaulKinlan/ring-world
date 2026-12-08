@@ -280,10 +280,17 @@ describe('input guards (#734)', () => {
     expect(fbm2(SEED, 1.5, 2.5, O, 3, 3)).toBe(0);
     expect(ridged2(SEED, 1.5, 2.5, O, 3, 3)).toBe(0);
 
-    // Negative / non-finite wrap periods throw RangeError.
+    // Negative, fractional, sub-1, and non-finite wrap periods throw RangeError.
     expect(() => wrap(1.5, -4)).toThrow(RangeError);
+    expect(() => wrap(1.5, 0.5)).toThrow(RangeError);
+    expect(() => wrap(1.5, 2.5)).toThrow(RangeError);
     expect(() => wrap(1.5, Number.NaN)).toThrow(RangeError);
     expect(() => wrap(1.5, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+
+    expect(() => gradient2(SEED, 2.4, 0, { periodX: 2.5, periodY: 0 })).toThrow(RangeError);
+    expect(() => fbm2(SEED, 1, 2, { ...O, firstPeriodX: 2.5 }, 3, 3)).toThrow(RangeError);
+    expect(() => ridged2(SEED, 1, 2, { ...O, firstPeriodY: 0.5 }, 3, 3)).toThrow(RangeError);
+    expect(() => warp2(SEED, 1, 2, { ...O, firstPeriodX: 0.5 }, 1, out)).toThrow(RangeError);
 
     // Short output buffers throw RangeError.
     expect(() => gradient2d(SEED, 1, 2, P, new Float64Array(2))).toThrow(RangeError);
