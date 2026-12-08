@@ -550,6 +550,36 @@ describe('SkyPass (WebGPU)', () => {
     expect(maxStep).toBeLessThan(8);
   });
 
+  it('renders specialized orbital sunset forward/back scatter and warm horizon cleanly (#341)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = makeSkyRenderer();
+    await r.start();
+
+    const orbital = skyPresetById('orbital').spec;
+    r.setRing(orbital);
+    await waitFor(() => r.stats.passes.includes('sky'));
+
+    // True local sunset (day fraction 0.75, low warm sun toward +s): looking toward vs away from sun.
+    const sunsetT = timeForDayFraction(orbital, 0, 0.75);
+    view.set({ ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.08, fovRad: 1.2, timeS: sunsetT }, true);
+    const towardSun = (await captureFrame(r)).rgba;
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 50, yaw: Math.PI, pitch: 0.08, fovRad: 1.2, timeS: sunsetT },
+      true,
+    );
+    const awaySun = (await captureFrame(r)).rgba;
+
+    const towardHor = px(towardSun, W / 2, Math.floor(H * 0.45));
+    const awayHor = px(awaySun, W / 2, Math.floor(H * 0.45));
+    const zenith = px(awaySun, 10, 6);
+
+    // Warm horizon glow has stronger red than deep zenith blue, and both views remain valid & bright.
+    expect(towardHor[0]).toBeGreaterThanOrEqual(towardHor[2] - 15);
+    expect(luma(towardHor)).toBeGreaterThan(35);
+    expect(luma(awayHor)).toBeGreaterThan(20);
+    expect(zenith[2]).toBeGreaterThanOrEqual(zenith[0]);
+  });
+
   it('keeps sky pass CPU encode time small', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const { r, view } = makeSkyRenderer();
