@@ -16,6 +16,26 @@ colour. Some land can be desert, but desert is one theme among many, not the def
 5. **Quiet themes exist on purpose,** as rest between loud ones, and they are the minority.
 6. **Each theme says what is under it** (16), so the surface hints at the caves below.
 
+## How strange: it varies per ring
+
+Decided by Paul on 2026-12-08 (decision `2026-12-08-province-strangeness-per-ring.md`).
+Each ring has a **strangeness** value set by its seed, part of the `RingSpec`. On a
+familiar ring the themes stay close to places a player could recognise: green growth,
+blue water, grey and brown rock, with one or two surprises. On a fully alien ring
+anything goes. This is the same dial that sets how alien a ring's life is (12), so a
+ring's land and its living things agree with each other.
+
+What strangeness changes in a theme:
+
+- **Palette:** how far growth, water and rock colours may move from familiar ones.
+- **Landform:** how often the unusual operators appear (needles, domes, mirror pans,
+  glowing liquid) compared with hills, plains, coasts and mountains.
+- **Mix:** how many loud themes a ring has next to quiet ones.
+
+Rule 2 above ("nothing is Earth by default") therefore applies in full only at the high
+end. The first set below is drawn near the high end; each theme needs a familiar
+version too, for example Redwold as a deep green and copper forest of very large trees.
+
 ## First set (concept sketch 02)
 
 | Theme | Landform | Colour | Under it |
@@ -43,7 +63,5 @@ blend the parameters, so a Redwold edge thins out into Bloom downs without a lin
 
 ## Open points
 
-- **P1.** How strange to go. The sketch is deliberately loud. Paul to say whether this
-  is the right level, too much, or still not enough.
 - **P2.** Whether every ring draws from one shared theme list or each ring class has
   its own set.
