@@ -1,0 +1,5 @@
+# 2026-12-08: fix #103 collector world links redirect on commas (Antigravity, Gemini 4 Neon High)
+
+- Updated `apps/collector/src/router.ts` so requests with pathnames starting with `/r/` or `/w/` fetch the SPA entry (`new Request(new URL('/', request.url), request)`) directly from `env.ASSETS` instead of forwarding the original world-link URL to static assets, preventing the assets layer from canonicalising commas (`1,2` -> `1%2C2`) with a `307` redirect. Static asset paths (e.g. `/app.js`, `/assets/...`) remain untouched.
+- Added an end-to-end test in `apps/collector/src/worker.test.ts` (which uses `redirect: 'manual'` in `TestWorker.fetch`) verifying `/r/amber-hollow/tavu-mirel/1,2`, `/r/amber-hollow/tavu-mirel/1,2?class=orbital`, and `/w/amber-hollow/1,2` return HTTP `200` with no `Location` header and serve `INDEX_HTML`.
+- Verification: pending GitHub Actions `check` (local `pnpm install` is currently blocked on `airlock-proxy` until PR #112 merges; will update with local test results once #112 lands if still open).
