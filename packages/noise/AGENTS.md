@@ -40,7 +40,7 @@ prints every function; numbers in `docs/log/2026-12-08-noise.md`. See also `@arc
   `hash2` into steps (tested equal to it). Calls in that loop cost 4x; keep it written out.
 - Golden fingerprints: `golden/noise.json`, `pnpm golden:update noise`. A change there
   changes worlds and needs a reason in the PR.
-- Decision: `docs/decisions/2026-12-08-noise-octave-contract.md` (proposed).
+- Decision: `docs/decisions/2026-12-08-noise-octave-contract.md` (accepted by Paul).
 
 ## Do not touch
 

@@ -1,8 +1,8 @@
 # Noise: how octaves wrap, add up and are seeded
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: (proposed by Claude in task `noise`, issue #23; Paul to accept)
+- Decided by: Paul, 2026-12-08 (decision card: "Splittable layers, as built"); proposed by Claude in task noise
 
 ## Context
 `@arcward/noise` feeds every height and material on the ring. Its outputs must wrap exactly
