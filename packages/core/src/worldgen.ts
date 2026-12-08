@@ -20,6 +20,12 @@ export interface TileData {
   material: Uint8Array;
   minH: number;
   maxH: number;
+  /** TILE_MATERIAL_SAMPLES², row-major: water surface in metres above the datum, NaN where dry (35). */
+  waterSurface?: Float32Array;
+  /** Two per material sample (along s, along u): flow in steps of WATER_FLOW_STEP_MPS, clamped to ±127. */
+  waterFlow?: Int8Array;
+  /** TILE_MATERIAL_SAMPLES², row-major: a WATER_KIND_IDS value per sample. */
+  waterKind?: Uint8Array;
 }
 
 /** The whole-ring low-detail map the sky pass reads (or a band of rows of it). */

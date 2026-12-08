@@ -32,6 +32,12 @@ export const BUDGETS = {
   skyGpuMs: 1.5,
   terrainGpuMs: 4,
   atmosphereGpuMs: 1,
+  /** One water query (35). */
+  waterAtUs: 2,
+  /** One province's water network in a worker. */
+  waterNetworkMs: 50,
+  /** Water pass GPU time at 1080p on an integrated GPU. */
+  waterGpuMs: 0.6,
 } as const;
 
 /** The GPU time each group of passes may spend per frame, in milliseconds, for one tier. */
