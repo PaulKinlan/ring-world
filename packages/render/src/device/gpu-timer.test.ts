@@ -1,0 +1,392 @@
+import type { ObsPortMessage, ObsRecord } from '@arcward/core';
+import { flushAll, initObs, stopObs } from '@arcward/obs';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { GpuTimer, MAX_PASS_WRITES, TIME_EVERY } from './gpu-timer.ts';
+
+// Minimal WebGPU constants so the unit suite runs in Node without a browser.
+const g = globalThis as unknown as {
+  GPUBufferUsage?: Record<string, number>;
+  GPUMapMode?: Record<string, number>;
+};
+if (!g.GPUBufferUsage) {
+  g.GPUBufferUsage = {
+    MAP_READ: 0x0001,
+    COPY_SRC: 0x0004,
+    COPY_DST: 0x0008,
+    QUERY_RESOLVE: 0x0200,
+  };
+}
+if (!g.GPUMapMode) {
+  g.GPUMapMode = { READ: 0x0001 };
+}
+
+interface FakePassCall {
+  kind: 'render' | 'compute';
+  timestampWrites?: GPURenderPassTimestampWrites | GPUComputePassTimestampWrites;
+  label?: string;
+}
+
+interface FakeBuffer {
+  size: number;
+  usage: number;
+  label?: string;
+  data: ArrayBuffer;
+  mapped: boolean;
+  destroyed: boolean;
+  pendingResolve: (() => void) | null;
+  pendingReject: ((e: unknown) => void) | null;
+  mapAsync(mode: number, offset?: number, size?: number): Promise<void>;
+  getMappedRange(offset?: number, size?: number): ArrayBuffer;
+  unmap(): void;
+  destroy(): void;
+}
+
+function createFakeGpu(manualMap = false) {
+  const buffers: FakeBuffer[] = [];
+  let querySetCount = 0;
+  let querySetDestroyed = false;
+  const querySet = {
+    type: 'timestamp' as const,
+    get count() {
+      return querySetCount;
+    },
+    destroy() {
+      querySetDestroyed = true;
+    },
+  } as unknown as GPUQuerySet;
+
+  const device = {
+    createQuerySet(desc: GPUQuerySetDescriptor) {
+      querySetCount = desc.count;
+      return querySet;
+    },
+    createBuffer(desc: GPUBufferDescriptor) {
+      const buf: FakeBuffer = {
+        size: desc.size,
+        usage: desc.usage,
+        label: desc.label,
+        data: new ArrayBuffer(desc.size),
+        mapped: false,
+        destroyed: false,
+        pendingResolve: null,
+        pendingReject: null,
+        mapAsync() {
+          if (manualMap) {
+            return new Promise<void>((resolve, reject) => {
+              buf.pendingResolve = () => {
+                buf.mapped = true;
+                resolve();
+              };
+              buf.pendingReject = reject;
+            });
+          }
+          buf.mapped = true;
+          return Promise.resolve();
+        },
+        getMappedRange(offset = 0, size = buf.size - offset) {
+          return buf.data.slice(offset, offset + size);
+        },
+        unmap() {
+          buf.mapped = false;
+        },
+        destroy() {
+          buf.destroyed = true;
+        },
+      };
+      buffers.push(buf);
+      return buf as unknown as GPUBuffer;
+    },
+  } as unknown as GPUDevice;
+
+  /** Timestamps (u64 pairs as [lo0, hi0, lo1, hi1]) injected when resolveQuerySet runs. */
+  let nextWords: number[] = [];
+  const calls: FakePassCall[] = [];
+  const copies: { src: unknown; dst: unknown; size: number }[] = [];
+  const resolves: { firstQuery: number; queryCount: number }[] = [];
+
+  function makeEncoder(): GPUCommandEncoder {
+    const enc = {
+      label: 'enc',
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        calls.push({ kind: 'render', timestampWrites: desc.timestampWrites, label: desc.label });
+        return { end() {} } as unknown as GPURenderPassEncoder;
+      },
+      beginComputePass(desc?: GPUComputePassDescriptor) {
+        calls.push({
+          kind: 'compute',
+          timestampWrites: desc?.timestampWrites,
+          label: desc?.label,
+        });
+        return { end() {} } as unknown as GPUComputePassEncoder;
+      },
+      resolveQuerySet(
+        _qs: GPUQuerySet,
+        firstQuery: number,
+        queryCount: number,
+        destination: GPUBuffer,
+        destinationOffset: number,
+      ) {
+        resolves.push({ firstQuery, queryCount });
+        const dst = destination as unknown as FakeBuffer;
+        const view = new Uint32Array(dst.data, destinationOffset, queryCount * 2);
+        for (let i = 0; i < view.length; i++) view[i] = nextWords[i] ?? 0;
+      },
+      copyBufferToBuffer(
+        src: GPUBuffer,
+        srcOffset: number,
+        dst: GPUBuffer,
+        dstOffset: number,
+        size: number,
+      ) {
+        copies.push({ src, dst, size });
+        const s = src as unknown as FakeBuffer;
+        const d = dst as unknown as FakeBuffer;
+        new Uint8Array(d.data, dstOffset, size).set(new Uint8Array(s.data, srcOffset, size));
+      },
+      finish() {
+        return {} as GPUCommandBuffer;
+      },
+    };
+    return enc as unknown as GPUCommandEncoder;
+  }
+
+  return {
+    device,
+    querySet,
+    buffers,
+    calls,
+    copies,
+    resolves,
+    makeEncoder,
+    setNextWords(words: number[]) {
+      nextWords = words;
+    },
+    isQuerySetDestroyed: () => querySetDestroyed,
+  };
+}
+
+function nsPair(startNs: bigint, endNs: bigint): [number, number, number, number] {
+  const mask = 0xffff_ffffn;
+  return [
+    Number(startNs & mask),
+    Number((startNs >> 32n) & mask),
+    Number(endNs & mask),
+    Number((endNs >> 32n) & mask),
+  ];
+}
+
+describe('GpuTimer', () => {
+  let records: ObsRecord[] = [];
+  let channel: MessageChannel;
+
+  async function drain(): Promise<ObsRecord[]> {
+    flushAll();
+    await new Promise((r) => setTimeout(r, 10));
+    return records;
+  }
+
+  beforeEach(() => {
+    records = [];
+    channel = new MessageChannel();
+    channel.port2.onmessage = (ev: MessageEvent<ObsPortMessage>) => {
+      records.push(...ev.data.records);
+    };
+    initObs({ thread: 'render', port: channel.port1, dev: false });
+  });
+
+  afterEach(() => {
+    stopObs();
+    channel.port1.close();
+    channel.port2.close();
+  });
+
+  it('attaches timestampWrites to real render & compute passes and sums multi-pass segments', async () => {
+    const gpu = createFakeGpu();
+    const timer = new GpuTimer(gpu.device, true);
+    timer.setSegments(['sky', 'terrain', 'tonemap']);
+
+    // Non-timed frames return the exact original encoder without wrapping.
+    for (let f = 1; f < TIME_EVERY; f++) {
+      const raw = gpu.makeEncoder();
+      expect(timer.begin(raw)).toBe(raw);
+      timer.resolve(raw);
+      timer.afterSubmit();
+    }
+
+    // Timed frame: sky (1 render pass), terrain (1 render + 1 compute), tonemap (1 render pass).
+    // 0.5 ms sky, 1.25 ms + 0.25 ms = 1.5 ms terrain, 0.2 ms tonemap.
+    gpu.setNextWords([
+      ...nsPair(1_000_000n, 1_500_000n),
+      ...nsPair(2_000_000n, 3_250_000n),
+      ...nsPair(3_500_000n, 3_750_000n),
+      ...nsPair(4_000_000n, 4_200_000n),
+    ]);
+
+    const raw = gpu.makeEncoder();
+    const wrapped = timer.begin(raw);
+    expect(wrapped).not.toBe(raw);
+
+    const skyDesc = Object.freeze({ colorAttachments: [], label: 'sky' });
+    timer.beginSegment(0);
+    wrapped.beginRenderPass(skyDesc).end();
+
+    timer.beginSegment(1);
+    wrapped.beginRenderPass({ colorAttachments: [], label: 'terrain' }).end();
+    wrapped.beginComputePass({ label: 'depth-probe' }).end();
+
+    timer.beginSegment(2);
+    wrapped.beginRenderPass({ colorAttachments: [], label: 'tonemap' }).end();
+    timer.endSegment();
+    timer.resolve(raw);
+    timer.afterSubmit();
+    await Promise.resolve();
+
+    // No empty compute-pass markers: only the 4 real passes were recorded.
+    expect(gpu.calls).toHaveLength(4);
+    expect(gpu.calls.map((c) => c.timestampWrites)).toEqual([
+      { querySet: gpu.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+      { querySet: gpu.querySet, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 },
+      { querySet: gpu.querySet, beginningOfPassWriteIndex: 4, endOfPassWriteIndex: 5 },
+      { querySet: gpu.querySet, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 },
+    ]);
+    // Caller's frozen descriptor was never mutated.
+    expect((skyDesc as GPURenderPassDescriptor).timestampWrites).toBeUndefined();
+    expect(gpu.resolves).toEqual([{ firstQuery: 0, queryCount: 8 }]);
+
+    await drain();
+    const hists = records.filter((r) => r.k === 'hist');
+    const byName = new Map(hists.map((r) => [r.n, r]));
+    expect(byName.get('gpu.sky')).toMatchObject({ count: 1, max: 0.5 });
+    expect(byName.get('gpu.terrain')).toMatchObject({ count: 1, max: 1.5 });
+    expect(byName.get('gpu.tonemap')).toMatchObject({ count: 1, max: 0.2 });
+
+    timer.destroy();
+    expect(gpu.isQuerySetDestroyed()).toBe(true);
+  });
+
+  it('handles u64 nanosecond carry across 32-bit boundary and counters above 2^53 ns', async () => {
+    const gpu = createFakeGpu();
+    const timer = new GpuTimer(gpu.device, true);
+    timer.setSegments(['sky']);
+
+    // High monotonic counter (> 2^53 ns = ~104 days) crossing a 32-bit low-word rollover.
+    const start = (0x0040_0000n << 32n) | 0xffff_ff00n;
+    const end = start + 1_250_000n; // exactly 1.25 ms
+    gpu.setNextWords(nsPair(start, end));
+
+    for (let f = 0; f < TIME_EVERY; f++) {
+      const raw = gpu.makeEncoder();
+      const enc = timer.begin(raw);
+      timer.beginSegment(0);
+      enc.beginComputePass().end(); // omitted descriptor argument
+      timer.endSegment();
+      timer.resolve(raw);
+      timer.afterSubmit();
+    }
+    await Promise.resolve();
+
+    await drain();
+    const h = records.find((r) => r.k === 'hist' && r.n === 'gpu.sky');
+    expect(h).toMatchObject({ count: 1, max: 1.25 });
+    timer.destroy();
+  });
+
+  it('preserves caller timestampWrites, forwards non-pass methods, and handles skipped segments', async () => {
+    const gpu = createFakeGpu();
+    const timer = new GpuTimer(gpu.device, true);
+    timer.setSegments(['sky', 'empty-pass', 'tonemap']);
+
+    gpu.setNextWords([...nsPair(0n, 300_000n), ...nsPair(500_000n, 700_000n)]);
+    const customWrites: GPURenderPassTimestampWrites = {
+      querySet: gpu.querySet,
+      beginningOfPassWriteIndex: 99,
+    };
+
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    const raw = gpu.makeEncoder();
+    const enc = timer.begin(raw);
+
+    expect(enc.label).toBe('enc');
+    enc.label = 'renamed';
+    expect(raw.label).toBe('renamed');
+
+    timer.beginSegment(0);
+    enc.beginRenderPass({ colorAttachments: [], timestampWrites: customWrites }).end();
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+
+    // Segment 1 records zero GPU passes (still reports 0 ms).
+    timer.beginSegment(1);
+    const dummyBuf = gpu.buffers[0] as unknown as GPUBuffer;
+    enc.copyBufferToBuffer(dummyBuf, 0, dummyBuf, 0, 0);
+
+    timer.beginSegment(2);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.endSegment();
+    timer.resolve(raw);
+    timer.afterSubmit();
+    await Promise.resolve();
+
+    // First render pass kept its own timestampWrites without consuming slot 0.
+    expect(gpu.calls[0]?.timestampWrites).toBe(customWrites);
+    expect(gpu.calls[1]?.timestampWrites).toMatchObject({
+      beginningOfPassWriteIndex: 0,
+      endOfPassWriteIndex: 1,
+    });
+    expect(gpu.calls[2]?.timestampWrites).toMatchObject({
+      beginningOfPassWriteIndex: 2,
+      endOfPassWriteIndex: 3,
+    });
+
+    await drain();
+    const byName = new Map(records.filter((r) => r.k === 'hist').map((r) => [r.n, r]));
+    expect(byName.get('gpu.sky')).toMatchObject({ count: 1, max: 0.3 });
+    expect(byName.get('gpu.empty-pass')).toMatchObject({ count: 1, max: 0 });
+    expect(byName.get('gpu.tonemap')).toMatchObject({ count: 1, max: 0.2 });
+    timer.destroy();
+  });
+
+  it('caps writes at MAX_PASS_WRITES, counts ring exhaustion, and honours abort/disabled', async () => {
+    const gpu = createFakeGpu(true);
+    const disabled = new GpuTimer(gpu.device, false);
+    const raw0 = gpu.makeEncoder();
+    expect(disabled.begin(raw0)).toBe(raw0);
+    disabled.destroy();
+
+    const timer = new GpuTimer(gpu.device, true);
+    timer.setSegments(['many']);
+
+    // Open MAX_PASS_WRITES + 3 passes in one timed frame: extra passes pass through untimed.
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    const raw = gpu.makeEncoder();
+    const enc = timer.begin(raw);
+    timer.beginSegment(0);
+    for (let i = 0; i < MAX_PASS_WRITES + 3; i++) {
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+    }
+    timer.endSegment();
+    timer.resolve(raw);
+    expect(gpu.resolves).toEqual([{ firstQuery: 0, queryCount: MAX_PASS_WRITES * 2 }]);
+    expect(gpu.calls[MAX_PASS_WRITES]?.timestampWrites).toBeUndefined();
+    timer.abort(); // frees the slot before submit
+
+    // Saturate all 3 ring slots (manualMap keeps them mapping) and verify 4th timed frame skips.
+    for (let s = 0; s < 3; s++) {
+      for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+      const r = gpu.makeEncoder();
+      const e = timer.begin(r);
+      timer.beginSegment(0);
+      e.beginRenderPass({ colorAttachments: [] }).end();
+      timer.resolve(r);
+      timer.afterSubmit();
+    }
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    const skippedRaw = gpu.makeEncoder();
+    expect(timer.begin(skippedRaw)).toBe(skippedRaw);
+
+    await drain();
+    expect(records.find((r) => r.k === 'count' && r.n === 'gpu.timer.skipped')).toMatchObject({
+      v: 1,
+    });
+    timer.destroy();
+  });
+});
