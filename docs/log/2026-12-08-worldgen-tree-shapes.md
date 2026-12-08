@@ -193,9 +193,14 @@ These are judgements from the screenshots above, not test failures.
 
 ## Checks
 
-- `pnpm check` passes: repo checks (layers, imports, determinism, task files, wgsl) and
-  `typecheck`, `lint`, `test` for the affected packages. `@arcward/worldgen`: 19 test
-  files, Node and Chromium.
+- `pnpm check` passes on `829d413`, which has `main` `49cf21a` merged in: repo checks
+  (layers, imports, determinism, task files, wgsl) and `typecheck`, `lint`, `test` for
+  the affected packages, 9 of 9 tasks. `@arcward/worldgen`: 23 test files, 67 tests, Node
+  and Chromium.
+- The run before that one failed: Vitest could not connect to its Chromium session, so
+  the 8 browser test files of `@arcward/worldgen` never started (no test failed). This is
+  issue #354, several agents testing on one machine at once. The passing run was made
+  while holding the swarm's machine lock.
 - Golden fingerprints match between Node and Chromium.
 - The shape tests cover, for all 8 species and 4 variants: identical buffers for identical
   inputs, distinct variants, index range, unit normals, height range, triangle limits,
