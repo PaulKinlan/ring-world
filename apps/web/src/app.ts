@@ -1,0 +1,438 @@
+// The boot sequence (task app-shell): obs, checks, address and ring, channels and
+// snapshots, workers, input, then the first frame. Every step is timed with obs.
+import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
+import {
+  GEN_VERSION,
+  INPUT_SNAPSHOT_BYTES,
+  type MainToGen,
+  type MainToRender,
+  type MainToSim,
+  OBS_ENDPOINT,
+  parseFlags,
+  type RenderToMain,
+  type RingSpec,
+  type SimToMain,
+  type SnapshotBuffers,
+  VIEW_SNAPSHOT_BYTES,
+  type WorldAddress,
+} from '@arcward/core';
+import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
+import { applyTelemetryQuery, type Hub, initObs, obs, seedAddress, startHub } from '@arcward/obs';
+import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { type Throttle, throttle } from './url-sync.ts';
+import {
+  addressFromView,
+  buildRing,
+  type Place,
+  placeFromAddress,
+  sectorOf,
+  timeForT,
+} from './world.ts';
+
+export type WorkerKind = 'render' | 'sim' | 'worldgen';
+
+/** Makes one worker. The default starts the entry files in src/workers/. */
+export type WorkerFactory = (kind: WorkerKind, index: number) => Worker;
+
+export const defaultWorkers: WorkerFactory = (kind, index) => {
+  const name = kind === 'worldgen' ? `gen${index}` : kind;
+  switch (kind) {
+    case 'render':
+      return new Worker(new URL('./workers/render.ts', import.meta.url), { type: 'module', name });
+    case 'sim':
+      return new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
+    case 'worldgen':
+      return new Worker(new URL('./workers/worldgen.ts', import.meta.url), {
+        type: 'module',
+        name,
+      });
+  }
+};
+
+/** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
+export function genWorkerCount(cores: number | undefined): number {
+  return Math.min(4, Math.max(1, (cores ?? 4) - 3));
+}
+
+export interface AppOptions {
+  /** The game canvas. Its control goes to the render worker. */
+  canvas: HTMLCanvasElement;
+  /** Where boot problems are shown to the player. */
+  message: HTMLElement;
+  location?: Pick<Location, 'pathname' | 'search' | 'hash'>;
+  history?: Pick<History, 'replaceState' | 'state'>;
+  workers?: WorkerFactory;
+  /** Overrides the `navigator.gpu` check, for tests. */
+  hasWebGPU?: boolean;
+  /** false forces the copy fallback even on an isolated page (the walking skeleton's flag). */
+  sharedMemory?: boolean;
+  genWorkers?: number;
+  /** For the random ring when the address is missing or bad. */
+  random?: () => number;
+  /** Development build: console and User Timing sinks. Default import.meta.env.DEV. */
+  dev?: boolean;
+  /** Override the telemetry switch (default: the player's setting). */
+  telemetry?: boolean;
+  /** Reloads the page after `?telemetry=` changed the stored setting. null: never (tests). */
+  reload?: (() => void) | null;
+  /** Minimum time between address bar updates, ms. Default 5000. */
+  urlSyncMs?: number;
+}
+
+export interface App {
+  readonly hub: Hub;
+  /** The address the page was opened at, corrected; then the latest written one. */
+  readonly address: WorldAddress;
+  readonly spec: RingSpec | undefined;
+  readonly flags: readonly string[];
+  /** True when snapshots are shared memory, false when they are copied over ports. */
+  readonly shared: boolean;
+  readonly render: Channel<RenderToMain, MainToRender> | undefined;
+  readonly sim: Channel<SimToMain, MainToSim> | undefined;
+  /** Resolves when every worker has been started, or false if the game cannot run here. */
+  readonly started: Promise<boolean>;
+  /** Resolves with ms since navigation start when render reports its first frame. */
+  readonly firstFrame: Promise<number>;
+  stop(): void;
+}
+
+/** Shown when the game cannot start at all. */
+export const NO_WEBGPU_MESSAGE =
+  'Arcward needs WebGPU, which this browser does not offer. Try a recent Chrome or Edge on a computer with a supported graphics card.';
+
+function show(el: HTMLElement, text: string, kind: 'error' | 'warning'): void {
+  el.textContent = text;
+  el.dataset.kind = kind;
+  el.hidden = false;
+}
+
+/** Times one boot step as an obs span. */
+function step<T>(name: string, fn: () => T): T {
+  const tok = obs.begin(`boot.${name}`);
+  try {
+    return fn();
+  } finally {
+    obs.end(tok);
+  }
+}
+
+export function startApp(opts: AppOptions): App {
+  const loc = opts.location ?? globalThis.location;
+  const hist = opts.history ?? globalThis.history;
+  const dev = opts.dev ?? import.meta.env.DEV;
+  const workers = opts.workers ?? defaultWorkers;
+  const random = opts.random ?? Math.random;
+  const started = deferred<boolean>();
+  const firstFrame = deferred<number>();
+  const stops: Array<() => void> = [];
+  const live: Worker[] = [];
+
+  // (1) obs: this thread's recorder, then the hub that collects every thread's records.
+  const t0 = performance.now();
+  initObs({ thread: 'main', dev });
+  // ?telemetry=off|on: store it, and reload once if the stored setting changed, because
+  // the browser fixes Reporting-Endpoints per document and the collector set them by the
+  // old cookie (setTelemetry's contract).
+  const cookieBefore = readCookie();
+  const search = applyTelemetryQuery(loc.search);
+  if (search !== loc.search && readCookie() !== cookieBefore && opts.reload !== null) {
+    (opts.reload ?? (() => globalThis.location.reload()))();
+  }
+  // If the setting could not be stored (cookies blocked), the parameter stays in the
+  // link, or the next reload would turn telemetry back on.
+  const keptTelemetry = new URLSearchParams(search).get('telemetry');
+  const link = (a: WorldAddress): string => {
+    const url = formatAddress(a);
+    if (keptTelemetry !== 'off' && keptTelemetry !== 'on') return url + loc.hash;
+    return `${url}${url.includes('?') ? '&' : '?'}telemetry=${keptTelemetry}${loc.hash}`;
+  };
+  const hubOpts: Parameters<typeof startHub>[0] = {
+    endpoint: OBS_ENDPOINT,
+    ctx: {
+      build: import.meta.env.ARCWARD_BUILD ?? 'test',
+      gen: GEN_VERSION,
+      address: 'boot',
+      quality: 'high',
+      gpu: 'unknown',
+      session: crypto.randomUUID(),
+    },
+    ports: [],
+    flushMs: 10_000,
+    dev,
+  };
+  if (opts.telemetry !== undefined) hubOpts.telemetry = opts.telemetry;
+  const hub = startHub(hubOpts);
+  stops.push(() => hub.stop());
+  obs.event('boot.obs', { ms: performance.now() - t0 });
+
+  const app = {
+    hub,
+    address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
+    spec: undefined as RingSpec | undefined,
+    flags: [] as string[],
+    shared: false,
+    render: undefined as Channel<RenderToMain, MainToRender> | undefined,
+    sim: undefined as Channel<SimToMain, MainToSim> | undefined,
+    started: started.promise,
+    firstFrame: firstFrame.promise,
+    stop() {
+      for (const s of stops.splice(0).reverse()) s();
+      for (const w of live.splice(0)) w.terminate();
+    },
+  };
+
+  // (2) checks.
+  const ok = step('checks', () => {
+    const gpu = opts.hasWebGPU ?? 'gpu' in navigator;
+    if (!gpu) {
+      show(opts.message, NO_WEBGPU_MESSAGE, 'error');
+      obs.event('boot.no-webgpu');
+      return false;
+    }
+    const isolated = globalThis.crossOriginIsolated === true;
+    app.shared = isolated && opts.sharedMemory !== false;
+    if (!isolated) obs.event('boot.not-isolated', { fallback: 'copy' });
+    else if (!app.shared) obs.event('boot.shared-memory-off', { fallback: 'copy' });
+    return true;
+  });
+  if (!ok) {
+    started.resolve(false);
+    return app;
+  }
+
+  // (3) address and ring.
+  const place = step('address', (): Place => {
+    const { address, error } = readAddress(loc.pathname, search, random);
+    if (error) {
+      show(
+        opts.message,
+        `That link could not be opened (${error}). Here is a random ring instead.`,
+        'warning',
+      );
+      obs.event('boot.bad-address', { error });
+    }
+    const { spec, corrected } = buildRing(address.ring, address.overrides);
+    let a: WorldAddress = { ...address, overrides: corrected };
+    if (a.gen === spec.gen) delete a.gen;
+    let p = placeFromAddress(spec, a);
+    if (!p) {
+      show(
+        opts.message,
+        `There is no sector ${a.sector} on this ring. Starting at its first sector.`,
+        'warning',
+      );
+      obs.event('boot.bad-sector', { sector: a.sector });
+      a = withoutPlace(a);
+      p = placeFromAddress(spec, a) as Place;
+    }
+    app.spec = spec;
+    app.address = a;
+    app.flags = a.flags.length > 0 ? a.flags : [...parseFlags(search)];
+    hist.replaceState(hist.state, '', link(a));
+    const s = sectorOf(spec, p.pos);
+    hub.setContext({
+      address: seedAddress({ seed: spec.seed, sector: s.sector, x: s.x * 1000, y: s.y * 1000 }),
+    });
+    return p;
+  });
+  const spec = app.spec as RingSpec;
+
+  // (4) snapshots and channels.
+  const genCount = opts.genWorkers ?? genWorkerCount(navigator.hardwareConcurrency);
+  const wiring = step('channels', () => {
+    const buf = (bytes: number) =>
+      app.shared ? createSnapshotBuffer(bytes).buffer : new ArrayBuffer(bytes);
+    const input = buf(INPUT_SNAPSHOT_BYTES);
+    const view = buf(VIEW_SNAPSHOT_BYTES);
+    const snapshots: SnapshotBuffers = {
+      input: app.shared ? (input as SharedArrayBuffer) : null,
+      view: app.shared ? (view as SharedArrayBuffer) : null,
+    };
+    const simRender = new MessageChannel();
+    const gens = Array.from({ length: genCount }, () => new MessageChannel());
+    const obsPorts = Array.from({ length: genCount + 2 }, () => new MessageChannel());
+    for (const c of obsPorts) hub.addPort(c.port1);
+    return { input, snapshots, simRender, gens, obsPorts };
+  });
+
+  // (5) workers.
+  step('workers', () => {
+    const { snapshots, simRender, gens, obsPorts } = wiring;
+    const flags = app.flags as string[];
+    const onWorkerError = (kind: string) => (ev: ErrorEvent) => {
+      obs.error(ev.error ?? ev.message, { worker: kind, kind: 'worker-load' });
+    };
+
+    const renderWorker = workers('render', 0);
+    live.push(renderWorker);
+    renderWorker.addEventListener('error', onWorkerError('render'));
+    const render = new Channel<RenderToMain, MainToRender>(renderWorker);
+    app.render = render;
+    const offscreen = opts.canvas.transferControlToOffscreen();
+    const renderObs = (obsPorts[0] as MessageChannel).port2;
+    const genPorts = gens.map((g) => g.port1);
+    render.send(
+      {
+        v: 1,
+        type: 'init',
+        canvas: offscreen,
+        quality: 'high',
+        flags,
+        dpr: devicePixelRatio,
+        snapshots,
+        worldgen: genPorts,
+        snapshotPort: simRender.port2,
+        obs: renderObs,
+      },
+      [offscreen, ...genPorts, simRender.port2, renderObs],
+    );
+    render.send({ v: 1, type: 'setRing', spec });
+    render.on('firstFrame', () => {
+      const ms = performance.now();
+      obs.event('first-frame', { ms });
+      firstFrame.resolve(ms);
+    });
+    render.on('ready', (m) => {
+      hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
+    });
+    render.on('fatal', (m) => {
+      show(opts.message, `The renderer stopped: ${m.reason}`, 'error');
+      obs.event('render.fatal', { reason: m.reason });
+    });
+
+    const simWorker = workers('sim', 0);
+    live.push(simWorker);
+    simWorker.addEventListener('error', onWorkerError('sim'));
+    const sim = new Channel<SimToMain, MainToSim>(simWorker);
+    app.sim = sim;
+    sim.on('ready', () => obs.event('sim.ready'));
+    // For the UI and the bench, which add their own listeners through app.sim.
+    sim.on('survey', () => {});
+    sim.on('pathDone', () => {});
+    const simObs = (obsPorts[1] as MessageChannel).port2;
+    sim.send({ v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs }, [
+      simRender.port1,
+      simObs,
+    ]);
+    const setRing: MainToSim = { v: 1, type: 'setRing', spec, spawn: place.pos, look: place.look };
+    if (place.altM !== undefined) setRing.altM = place.altM;
+    sim.send(setRing);
+    if (app.address.t !== undefined) {
+      sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, place.pos, app.address.t) });
+    }
+
+    for (let i = 0; i < genCount; i++) {
+      const w = workers('worldgen', i);
+      live.push(w);
+      w.addEventListener('error', onWorkerError(`gen${i}`));
+      const jobs = (gens[i] as MessageChannel).port2;
+      const genObs = (obsPorts[i + 2] as MessageChannel).port2;
+      const init: MainToGen = { v: 1, type: 'init', index: i, flags, jobs, obs: genObs };
+      w.postMessage(init, [jobs, genObs]);
+    }
+  });
+
+  // (6) input, resize and the address bar.
+  step('input', () => {
+    const render = app.render as Channel<RenderToMain, MainToRender>;
+    const sim = app.sim as Channel<SimToMain, MainToSim>;
+    const writer = new SnapshotWriter(wiring.input, {
+      name: 'input',
+      ports: [live[0] as Worker, live[1] as Worker],
+    });
+    const inputOpts: Parameters<typeof startInput>[2] = { bindings: defaultBindings };
+    if (!app.shared) inputOpts.onPublish = () => writer.publish();
+    const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
+    stops.push(() => input.stop());
+
+    stops.push(
+      watchSize(opts.canvas, (width, height, dpr) => {
+        render.send({ v: 1, type: 'resize', width, height, dpr });
+      }),
+    );
+
+    const sync: Throttle<WorldAddress> = throttle((a) => {
+      hist.replaceState(hist.state, '', link(a));
+      app.address = a;
+    }, opts.urlSyncMs ?? 5000);
+    stops.push(() => sync.stop());
+    const onHide = () => sync.flush();
+    addEventListener('pagehide', onHide);
+    stops.push(() => removeEventListener('pagehide', onHide));
+    sim.on('view', (m) => {
+      const a = addressFromView(spec, app.address, m);
+      sync.push(a);
+      hub.setContext({
+        address: seedAddress({
+          seed: spec.seed,
+          sector: a.sector as string,
+          x: (a.x ?? 0) * 1000,
+          y: (a.y ?? 0) * 1000,
+        }),
+      });
+    });
+  });
+
+  obs.event('boot.started', {
+    ms: performance.now() - t0,
+    shared: app.shared,
+    genWorkers: genCount,
+  });
+  started.resolve(true);
+  return app;
+}
+
+/** The address in the URL, or a random ring with the error that made it fall back. */
+export function readAddress(
+  pathname: string,
+  search: string,
+  random: () => number,
+): { address: WorldAddress; error?: string } {
+  const randomRing = (): WorldAddress => {
+    const a = parseAddress(`/r/${randomRingName(random)}${search}`);
+    return 'error' in a ? { ring: randomRingName(random), overrides: {}, flags: [] } : a;
+  };
+  if (pathname === '/' || pathname === '') return { address: randomRing() };
+  const a = parseAddress(pathname + search);
+  if ('error' in a) return { address: randomRing(), error: a.error };
+  return { address: a };
+}
+
+function readCookie(): string {
+  return (globalThis as { document?: { cookie: string } }).document?.cookie ?? '';
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve(v: T): void } {
+  let resolve: (v: T) => void = () => {};
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function withoutPlace(a: WorldAddress): WorldAddress {
+  const { sector: _s, x: _x, y: _y, ...rest } = a;
+  return rest;
+}
+
+/** Calls `fn` with the canvas size in device pixels now and on every change. */
+function watchSize(
+  canvas: HTMLCanvasElement,
+  fn: (width: number, height: number, dpr: number) => void,
+): () => void {
+  const ro = new ResizeObserver((entries) => {
+    const e = entries[entries.length - 1];
+    if (!e) return;
+    const box = e.devicePixelContentBoxSize?.[0];
+    const dpr = devicePixelRatio;
+    const w = box ? box.inlineSize : Math.round(e.contentRect.width * dpr);
+    const h = box ? box.blockSize : Math.round(e.contentRect.height * dpr);
+    fn(w, h, dpr);
+  });
+  try {
+    ro.observe(canvas, { box: 'device-pixel-content-box' });
+  } catch {
+    ro.observe(canvas);
+  }
+  return () => ro.disconnect();
+}

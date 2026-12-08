@@ -20,6 +20,36 @@ pnpm test web
 
 or, from this folder, `pnpm vitest run`.
 
+## Run it
+
+```
+pnpm dev            # http://localhost:5173/  the game, collector Worker in front
+pnpm wb [pkg]       # http://localhost:5173/wb/[pkg]/  package workbenches
+pnpm --filter @arcward/web build   # static files in dist/, served by the collector
+```
+
+`pnpm dev` migrates the collector's local D1 database (`apps/collector/.wrangler/state`),
+then starts Vite over plain HTTP (decision `2026-12-08-local-dev-over-http`: Chrome does not
+deliver `Reporting-Endpoints` reports over HTTP, so check crash and other browser reports
+on a preview deploy; `ReportingObserver` still works locally). The
+Cloudflare Vite plugin runs the collector Worker in front of every request, so the page,
+its modules and its workers get the production headers, and telemetry lands in the local
+D1 database (`/_/dev/recent`, or `pnpm logs`).
+
+Workbenches are found, not listed: any `packages/<pkg>/workbench/<name>.html` is served at
+`/wb/<pkg>/<name>.html`, and its relative imports work.
+
+## How the page starts
+
+`src/app.ts` `startApp` runs the boot steps, each an obs span `boot.<step>`: obs hub;
+WebGPU and isolation checks; address, ring spec and the corrected address written back;
+snapshots and channels; the render, sim and worldgen workers; input, resize and the
+address bar sync. `first-frame` is an obs event. The worker entries in `src/workers/`
+are one line each.
+
+Parts that other wave 2 tasks are still building are stand-ins in `src/stubs/` (see its
+README): swap each for the real package in the one file named there when it merges.
+
 ## Budgets
 
 See `@arcward/core` `budgets.ts` and plan sections 7 to 13. Record measurements in your
