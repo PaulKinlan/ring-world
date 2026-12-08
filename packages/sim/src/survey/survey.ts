@@ -15,6 +15,7 @@ import {
   sampleCoarse,
   type VolumeStore,
 } from '@arcward/worldgen';
+import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
 
@@ -163,7 +164,15 @@ function surfaceWater(
   p: RingPos,
 ): { kind: SurveyWater['kind']; surfaceM: number; depthM: number } | null {
   const w = water.waterAt(p.ts0, p.s, p.u);
-  if (w.kind === 'none' || w.kind === 'groundwater' || !(w.depthM > 0)) return null;
+  if (
+    w.kind === 'none' ||
+    w.kind === 'groundwater' ||
+    !Number.isFinite(w.depthM) ||
+    !(w.depthM > 0) ||
+    !Number.isFinite(w.surfaceM)
+  ) {
+    return null;
+  }
   return { kind: w.kind, surfaceM: w.surfaceM, depthM: w.depthM };
 }
 
@@ -200,7 +209,7 @@ function firstWaterOnRay(
     p.s = from.s + dir[0] * t;
     p.u = from.u + dir[1] * t;
     p.h = from.h + dir[2] * t;
-    normalisePos(p, C);
+    wrapPos(p, C);
     const w = surfaceWater(water, p);
     return w && p.h <= w.surfaceM ? w : null;
   };
