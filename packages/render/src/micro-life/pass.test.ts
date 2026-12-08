@@ -1,6 +1,7 @@
 import type { FrameContext } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { MicroLifePass } from './pass.ts';
 
 function makeMockDevice(opts: { throwOnPipeline?: boolean } = {}) {
@@ -113,6 +114,82 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     const failing = makeMockDevice({ throwOnPipeline: true });
     await expect(pass.init(failing.device, ring)).rejects.toThrow('pipeline failed');
     expect(failing.destroyedBuffers).toEqual(['micro-life-uniforms-1']);
+    pass.destroy();
+  });
+
+  it('coalesces into depthless sharedColorPass (with viewport/scissor reset) and falls back when shared.hasDepth is true', async () => {
+    const ring = debugRing();
+    const pass = new MicroLifePass();
+    pass.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.5 });
+    const mock = makeMockDevice();
+    await pass.init(mock.device, ring);
+
+    let beginRenderPassCount = 0;
+    const sharedCalls: string[] = [];
+    const sharedPass = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`viewport:${x},${y},${w},${h}`);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`scissor:${x},${y},${w},${h}`);
+      },
+      setPipeline() {
+        sharedCalls.push('pipe');
+      },
+      setBindGroup() {
+        sharedCalls.push('bind');
+      },
+      draw(v: number, inst?: number) {
+        sharedCalls.push(`draw:${v}x${inst ?? 1}`);
+      },
+      end() {
+        sharedCalls.push('ERROR_CALLED_END');
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const baseCtx: HifiFrameContext = {
+      device: mock.device,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      ring,
+      origin: { absS: 0, u: 0, h: 10 },
+      quality: 'high',
+      width: 2560,
+      height: 1440,
+      timeS: 10,
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 } as FrameContext['view'],
+      encoder: {
+        beginRenderPass: () => {
+          beginRenderPassCount++;
+          return { setPipeline() {}, setBindGroup() {}, draw() {}, end() {} };
+        },
+      } as unknown as GPUCommandEncoder,
+      sharedColorPass: { encoder: sharedPass, hasDepth: false },
+    };
+
+    // Depthless host pass (e.g. CloudsPass composite): coalesces cleanly with 0 beginRenderPass calls.
+    pass.encode(baseCtx);
+    expect(beginRenderPassCount).toBe(0);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastInstanceCount).toBe(384);
+    expect(sharedCalls).toEqual([
+      'viewport:0,0,2560,1440',
+      'scissor:0,0,2560,1440',
+      'pipe',
+      'bind',
+      'draw:4x384',
+    ]);
+
+    // Depth-attached host pass (hasDepth=true): falls back to its own depthless render pass cleanly.
+    sharedCalls.length = 0;
+    baseCtx.sharedColorPass = { encoder: sharedPass, hasDepth: true };
+    pass.encode(baseCtx);
+    expect(beginRenderPassCount).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastInstanceCount).toBe(384);
+    expect(sharedCalls).toEqual([]);
+
     pass.destroy();
   });
 });
