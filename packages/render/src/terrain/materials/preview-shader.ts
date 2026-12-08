@@ -49,19 +49,20 @@ fn vs(@builtin(vertex_index) vid: u32) -> VsOut {
 // triplanar cliff mapping, and distant average fade simultaneously.
 fn previewHeight(su: vec2<f32>) -> f32 {
   let gentle =
-    sin(su.x * 0.045) * cos(su.y * 0.038) * 1.15 +
-    sin(su.x * 0.19 + su.y * 0.14) * 0.16 +
-    sin(su.x * 0.0085 - su.y * 0.0062) * 16.0;
-  // Escarpment rising ~26 m ahead along +s across [36, 72] m to expose steep cliff strata at 50 m.
-  let bluffT = surfaceSmooth(26.0, 62.0, su.x + sin(su.y * 0.055) * 9.0);
-  let bluff = bluffT * bluffT * 34.0;
-  // Macro mountain terrace ridge visible near 650..1350 m for the 1 km vista shot.
-  let ridgeT = surfaceSmooth(460.0, 1080.0, su.x + sin(su.y * 0.0042) * 140.0);
-  let ridge = ridgeT * 240.0 + sin(su.x * 0.0031 + su.y * 0.0029) * ridgeT * 75.0;
-  let mesaStep = floor((bluff + ridge) / 42.0) * 42.0;
-  let mesaFrac = fract((bluff + ridge) / 42.0);
-  let terraced = mesaStep + surfaceSmooth(0.2, 0.85, mesaFrac) * 42.0;
-  return gentle + mix(bluff + ridge, terraced, 0.42);
+    sin(su.x * 0.045) * cos(su.y * 0.038) * 1.05 +
+    sin(su.x * 0.24 + su.y * 0.17) * 0.14 +
+    sin(su.x * 0.0065 - su.y * 0.0052) * 14.0;
+  // Escarpment rising ~52 m ahead along +s across [18, 58] m to expose steep cliff strata at 50 m.
+  let bluffT = surfaceSmooth(18.0, 58.0, su.x + sin(su.y * 0.048) * 10.0);
+  let bluff = bluffT * bluffT * 52.0;
+  // Broad terraced mountain ridge spanning 260..920 m ahead for the 1 km distance-fade vista.
+  let ridgeT = surfaceSmooth(260.0, 920.0, su.x + sin(su.y * 0.0045) * 160.0);
+  let ridge = ridgeT * 260.0 + sin(su.x * 0.0038 + su.y * 0.0032) * ridgeT * 72.0;
+  let totalRise = bluff + ridge;
+  let mesaStep = floor(totalRise / 38.0) * 38.0;
+  let mesaFrac = fract(totalRise / 38.0);
+  let terraced = mesaStep + surfaceSmooth(0.18, 0.84, mesaFrac) * 38.0;
+  return gentle + mix(totalRise, terraced, 0.45);
 }
 
 fn previewNormal(su: vec2<f32>, eps: f32) -> vec3<f32> {
@@ -91,7 +92,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let cp = cos(pitch);
   let sp = sin(pitch);
   let fwd = vec3<f32>(cy * cp, sy * cp, sp);
-  let right = normalize(vec3<f32>(-sy, cy, 0.0));
+  let right = normalize(vec3<f32>(sy, -cy, 0.0));
   let up = cross(right, fwd);
   let rd = normalize(fwd + right * (ndc.x * tanY) + up * (ndc.y * tanY));
   let ro = preview.camPos.xyz;
@@ -104,12 +105,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let sunCos = max(dot(rd, sunDir), 0.0);
   sky += sunCol * (pow(sunCos, 96.0) * 0.45 + pow(sunCos, 8.0) * 0.10);
 
-  var t = 0.25;
-  var prevT = 0.25;
-  var prevDiff = ro.z + rd.z * t - previewHeight(ro.xy + rd.xy * t);
+  let startT = max(0.25, max(ro.z - previewHeight(ro.xy), 0.0) * 0.25);
+  var t = startT;
+  var prevT = startT;
   var hit = false;
-  for (var i = 0; i < 88; i++) {
-    let stepLen = max(0.08, t * 0.065);
+  for (var i = 0; i < 104; i++) {
+    let stepLen = max(0.08, t * 0.085);
     t += stepLen;
     if (t > maxDist) {
       break;
@@ -133,7 +134,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       break;
     }
     prevT = t;
-    prevDiff = diff;
   }
 
   let hitPos = ro + rd * select(maxDist, t, hit);
@@ -173,12 +173,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let shininess = mix(112.0, 4.0, rough * rough);
   let specWeight = mix(0.36, 0.02, rough);
   let spec = sunCol * (pow(ndoth, shininess) * specWeight * ndotl);
-  let hemi = mix(vec3<f32>(0.08, 0.075, 0.07), vec3<f32>(0.24, 0.34, 0.48), 0.5 + 0.5 * N.z);
-  var col = surf.albedo * (hemi + sunCol * (ndotl * 2.15)) + spec;
+  let hemi = mix(vec3<f32>(0.05, 0.048, 0.045), vec3<f32>(0.18, 0.25, 0.36), 0.5 + 0.5 * N.z);
+  var col = surf.albedo * (hemi + sunCol * (ndotl * 1.05)) + spec;
 
-  // Mild depth-matched aerial haze keeps 1 km horizon cues natural without obscuring surface averages.
-  let fog = 1.0 - exp(-t * 0.00052);
-  col = mix(col, mix(sky, vec3<f32>(0.68, 0.75, 0.84), 0.45), fog * 0.72);
+  // Light depth-matched aerial haze keeps 1 km cues readable without washing out province averages.
+  let fog = 1.0 - exp(-t * 0.00022);
+  col = mix(col, mix(sky, vec3<f32>(0.58, 0.66, 0.76), 0.45), fog * 0.62);
   let ldr = pow(acesPreview(col), vec3<f32>(1.0 / 2.2));
   return vec4<f32>(ldr, 1.0);
 }

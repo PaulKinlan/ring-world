@@ -304,8 +304,8 @@ fn surfaceSamplePlanar(
     let mN = textureSampleGrad(surfaceNormalTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
     let mHr = textureSampleGrad(surfaceHrTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
     if (useFine) {
-      nRg = mix(nRg, mN, macroBlend * 0.52);
-      hr = mix(hr, mHr, macroBlend * 0.48);
+      nRg = mix(nRg, mN, macroBlend * 0.72);
+      hr = mix(hr, mHr, macroBlend * 0.68);
     } else {
       nRg = mN;
       hr = mHr;
