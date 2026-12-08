@@ -1,6 +1,6 @@
 # Deterministic maths from fdlibm algorithms, pinned by golden vectors
 
-- Status: proposed
+- Status: superseded by `2026-12-08-detmath-webassembly.md` (Paul chose WebAssembly on a decision card, 2026-12-08). The TypeScript port stays in use until the WebAssembly build replaces it.
 - Date: 2026-12-08
 - Decided by: (proposed by Claude in task `detmath`, issue #15; Paul to accept)
 

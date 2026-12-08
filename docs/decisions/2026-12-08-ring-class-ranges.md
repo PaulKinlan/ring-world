@@ -1,8 +1,8 @@
 # Ring class ranges, draw weights and rim wall rule
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude (Opus 5.5), task content-ring-classes; for Paul to accept or change
+- Decided by: Paul, 2026-12-08 (decision card: "As proposed: 30% great, rest spread"); proposed by Claude (Opus 5.5), task content-ring-classes
 
 ## Context
 Design section 01 gives one worked size per ring class; 02 says which day and night

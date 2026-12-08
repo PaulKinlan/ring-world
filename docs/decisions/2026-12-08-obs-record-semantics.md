@@ -1,8 +1,8 @@
 # Telemetry record semantics in @arcward/obs
 
-- Status: proposed
+- Status: accepted, with point 5 changed by Paul
 - Date: 2026-12-08
-- Decided by: Claude (obs-client task, issue #17), for Paul to accept
+- Decided by: Paul, 2026-12-08 (decision card: "The exact shareable link"); proposed by Claude (obs-client task, issue #17)
 
 ## Context
 
@@ -19,14 +19,17 @@ collector, the overlay and the logs CLI read them, so the meaning has to be writ
 4. Span sampling is per frame: each thread calls `obs.frame()` once per frame (an
    addition to the task's API); spans are kept for 1 in `sampleEvery` frames. A thread
    that never calls it keeps all spans.
-5. The context address is `seed:<16 hex digits>[/<sector>][/<x>,<y>]`, position rounded
-   to 10 m (`seedAddress`), following P1(a) of design 32. The hub scrubs anything that
-   looks like a `/r/<name>` path.
+5. The context address is the exact shareable world link (07): the ring name as typed,
+   sector, exact position, heading and time, so any report opens in one click. Paul
+   chose this over the proposed seed-and-10 m form (`seedAddress`), accepting that typed
+   ring names are stored. This answers P1 of design 32 the other way. The hub no longer
+   scrubs `/r/<name>` paths.
 6. Browser reports seen by `ReportingObserver` become `event` records named
    `report.<type>` (for example `report.deprecation`), with URLs reduced to paths.
 
 ## Consequences
 
-The collector stores times as given. Reproducing a report needs a debug route that opens
-a ring by seed (design 32). If P1 goes the other way, only `seedAddress` and the hub's
-scrub change.
+The collector stores times as given. Until `obs` is changed (a follow-up task,
+`obs-exact-address`), records still carry the seed form; the change is in `seedAddress`,
+the hub's scrub, their tests and design 32. No debug route that opens a ring by seed is
+needed for reproducing reports.
