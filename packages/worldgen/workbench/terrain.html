@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@arcward/worldgen — Terrain Workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d1015;
+        --panel: #151a22;
+        --border: #273040;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font: 14px/1.45 system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      main {
+        display: grid;
+        grid-template-columns: 300px 1fr;
+        gap: 16px;
+        padding: 16px;
+        min-height: 100vh;
+      }
+      @media (max-width: 820px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--panel);
+        margin: 0;
+        padding: 10px 12px 12px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--muted);
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 4px 8px;
+        margin: 6px 0;
+        font-size: 13px;
+      }
+      input[type='text'],
+      select {
+        background: #0b0e13;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 8px;
+        font: inherit;
+      }
+      label input[type='range'],
+      label input[type='text'],
+      label select {
+        grid-column: 1 / -1;
+        width: 100%;
+      }
+      output {
+        font-variant-numeric: tabular-nums;
+        color: var(--accent);
+      }
+      .btn-row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+      }
+      button {
+        background: #1e293b;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 5px 9px;
+        font: 12px system-ui, sans-serif;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .canvas-wrap {
+        position: relative;
+        background: #07090d;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+        display: inline-flex;
+        flex-direction: column;
+        gap: 8px;
+        align-self: flex-start;
+      }
+      canvas {
+        display: block;
+        image-rendering: pixelated;
+        width: 640px;
+        max-width: 100%;
+        height: auto;
+        border-radius: 4px;
+        cursor: crosshair;
+      }
+      #stats,
+      #hover {
+        white-space: pre-wrap;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: var(--muted);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .swatch {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .swatch i {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring</legend>
+          <label>
+            Preset
+            <select name="preset" aria-label="Ring preset"></select>
+          </label>
+          <label>
+            Name (seed)
+            <input type="text" name="name" value="amber-hollow" aria-label="Ring name" />
+          </label>
+          <label>
+            Ocean fraction <output name="oceanOut"></output>
+            <input type="range" name="ocean" min="0" max="1" step="0.02" value="0.45" />
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Zoom &amp; View</legend>
+          <label>
+            Tile level (LOD) <output name="levelOut"></output>
+            <input type="range" name="level" min="0" max="12" step="1" value="6" />
+          </label>
+          <label>
+            View mode
+            <select name="mode" aria-label="View mode">
+              <option value="shaded">Materials + hillshade (2x2 tiles)</option>
+              <option value="height">Elevation map (2x2 tiles)</option>
+              <option value="province">Province styles (2x2 tiles)</option>
+              <option value="overview">Whole-ring overview (sampleCoarse)</option>
+            </select>
+          </label>
+          <label>
+            <span>Show tile seam lines</span>
+            <input type="checkbox" name="seams" checked />
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Position</legend>
+          <label>
+            Ring fraction (s / C) <output name="sOut"></output>
+            <input type="range" name="sFrac" min="0" max="1" step="0.0005" value="0.5" />
+          </label>
+          <label>
+            Across ring (u / halfW) <output name="uOut"></output>
+            <input type="range" name="uFrac" min="-0.98" max="0.98" step="0.01" value="0.52" />
+          </label>
+          <div class="btn-row">
+            <button type="button" id="jumpWrap">Jump to ts = 0 wrap seam</button>
+            <button type="button" id="jumpRim">Jump to rim mountains</button>
+            <button type="button" id="jumpCenter">Centre line</button>
+          </div>
+        </fieldset>
+
+        <div id="stats"></div>
+      </form>
+
+      <section class="stage">
+        <div class="canvas-wrap">
+          <canvas id="map" width="256" height="256"></canvas>
+          <div class="legend" id="legend"></div>
+        </div>
+        <div id="hover">Hover the map to inspect heightAt, material and province at that point.</div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { materials, provinceStyles } from '@arcward/content';
+      import {
+        TILE_BASE_M,
+        TILE_HEIGHT_SAMPLES,
+        TILE_MATERIAL_SAMPLES,
+        TILE_QUADS,
+        tileEdgeM,
+        tilesAround,
+        wrapTs,
+      } from '@arcward/core';
+      import { presets, ringSpecFromName } from '@arcward/ringspec';
+      import {
+        generateTile,
+        heightAt,
+        octavesForLevel,
+        provinceBlendAt,
+        ringContext,
+        sampleCoarse,
+      } from '../src/index.ts';
+
+      const form = document.getElementById('controls');
+      const presetSelect = form.elements.namedItem('preset');
+      const canvas = document.getElementById('map');
+      const ctx2d = canvas.getContext('2d');
+      const statsEl = document.getElementById('stats');
+      const hoverEl = document.getElementById('hover');
+      const legendEl = document.getElementById('legend');
+
+      for (const id of Object.keys(presets).sort()) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = id;
+        if (id === 'tuned') opt.selected = true;
+        presetSelect.append(opt);
+      }
+
+      const toSrgb = (c) => Math.round(Math.min(1, Math.max(0, c)) ** (1 / 2.2) * 255);
+      const matById = new Map(materials.map((m) => [m.id, m]));
+      const provincePalette = [
+        [214, 114, 72],
+        [98, 178, 92],
+        [92, 148, 224],
+        [52, 184, 168],
+        [188, 72, 76],
+        [208, 198, 176],
+      ];
+
+      function buildLegend(mode) {
+        legendEl.innerHTML = '';
+        if (mode === 'province') {
+          provinceStyles.forEach((p, idx) => {
+            const rgb = provincePalette[idx % provincePalette.length];
+            const el = document.createElement('span');
+            el.className = 'swatch';
+            el.innerHTML = `<i style="background:rgb(${rgb[0]},${rgb[1]},${rgb[2]})"></i>${p.name}`;
+            legendEl.append(el);
+          });
+        } else {
+          for (const m of materials) {
+            const [r, g, b] = m.baseColorRGB.map(toSrgb);
+            const el = document.createElement('span');
+            el.className = 'swatch';
+            el.innerHTML = `<i style="background:rgb(${r},${g},${b})"></i>${m.name}`;
+            legendEl.append(el);
+          }
+        }
+      }
+
+      function elevationColor(h) {
+        if (h <= 0) {
+          const t = Math.max(0, Math.min(1, 1 + h / 900));
+          return [Math.round(8 + 20 * t), Math.round(28 + 68 * t), Math.round(62 + 95 * t)];
+        }
+        if (h < 20) return [210, 192, 142];
+        if (h < 400) {
+          const t = (h - 20) / 380;
+          return [Math.round(52 + 88 * t), Math.round(135 + 22 * t), Math.round(48 + 18 * t)];
+        }
+        if (h < 1100) {
+          const t = (h - 400) / 700;
+          return [Math.round(140 - 18 * t), Math.round(122 - 14 * t), Math.round(98 + 10 * t)];
+        }
+        const t = Math.min(1, (h - 1100) / 1400);
+        return [Math.round(205 + 48 * t), Math.round(212 + 42 * t), Math.round(220 + 35 * t)];
+      }
+
+      let currentCtx = null;
+      let viewMeta = null;
+
+      function getState() {
+        const presetId = presetSelect.value;
+        const name = form.elements.namedItem('name').value.trim() || 'amber-hollow';
+        const ocean = Number(form.elements.namedItem('ocean').value);
+        const level = Number(form.elements.namedItem('level').value);
+        const mode = form.elements.namedItem('mode').value;
+        const seams = form.elements.namedItem('seams').checked;
+        const sFrac = Number(form.elements.namedItem('sFrac').value);
+        const uFrac = Number(form.elements.namedItem('uFrac').value);
+        return { presetId, name, ocean, level, mode, seams, sFrac, uFrac };
+      }
+
+      function render() {
+        const st = getState();
+        const edge = tileEdgeM(st.level);
+        form.elements.namedItem('oceanOut').value = st.ocean.toFixed(2);
+        form.elements.namedItem('levelOut').value =
+          `L${st.level} (${edge >= 1000 ? `${(edge / 1000).toFixed(1)} km` : `${edge} m`}, ${octavesForLevel(st.level)} oct)`;
+        form.elements.namedItem('sOut').value = st.sFrac.toFixed(4);
+        form.elements.namedItem('uOut').value = st.uFrac.toFixed(2);
+        buildLegend(st.mode);
+
+        const { spec } = ringSpecFromName(st.name, {
+          ...presets[st.presetId],
+          oceanFraction: st.ocean,
+        });
+        const ctx = ringContext(spec);
+        currentCtx = ctx;
+
+        if (st.mode === 'overview') {
+          const w = 512;
+          const h = 128;
+          canvas.width = w;
+          canvas.height = h;
+          const img = ctx2d.createImageData(w, h);
+          const t0 = performance.now();
+          let minH = Infinity;
+          let maxH = -Infinity;
+          for (let y = 0; y < h; y++) {
+            const uNorm = 1 - ((y + 0.5) / h) * 2;
+            for (let x = 0; x < w; x++) {
+              const sNorm = (x + 0.5) / w;
+              const sample = sampleCoarse(ctx, sNorm, uNorm);
+              if (sample.heightM < minH) minH = sample.heightM;
+              if (sample.heightM > maxH) maxH = sample.heightM;
+              const p = (y * w + x) * 4;
+              img.data[p] = toSrgb(sample.albedo[0]);
+              img.data[p + 1] = toSrgb(sample.albedo[1]);
+              img.data[p + 2] = toSrgb(sample.albedo[2]);
+              img.data[p + 3] = 255;
+            }
+          }
+          const ms = performance.now() - t0;
+          ctx2d.putImageData(img, 0, 0);
+          viewMeta = { mode: 'overview', w, h };
+          statsEl.textContent =
+            `Ring: ${spec.ringClass} (${spec.condition})\n` +
+            `C = ${(spec.circumferenceM / 1e6).toFixed(2)} Mm, W = ${(spec.widthM / 1e3).toFixed(0)} km\n` +
+            `Overview ${w}x${h}: ${ms.toFixed(2)} ms (${((ms * 1000) / (w * h)).toFixed(2)} us/texel)\n` +
+            `Coarse elevation: [${minH.toFixed(0)}, ${maxH.toFixed(0)}] m`;
+          return;
+        }
+
+        // Render a 2x2 grid of independently generated tiles around (baseTs, baseTu).
+        // When sFrac == 0, left column is ts = countS - 1 and right column is ts = 0 (wrap seam!).
+        const countS = tilesAround(st.level, spec.circumferenceM);
+        const centerTs = Math.floor(st.sFrac * countS) % countS;
+        const tsLeft = wrapTs(centerTs - 1, st.level, spec.circumferenceM);
+        const tsRight = centerTs;
+        // Use the enclosing tile count so narrow rings at L12 (e.g. small: halfW = 160 km < 262 km)
+        // still span rows [-1, 0] and include both negative-u and positive-u halves.
+        const maxTu = Math.max(1, Math.ceil((spec.widthM * 0.5) / edge));
+        const tuBottom = Math.max(-maxTu, Math.min(maxTu - 2, Math.floor((st.uFrac * spec.widthM * 0.5) / edge) - 1));
+        const tuTop = tuBottom + 1;
+
+        const tileSize = TILE_QUADS; // 64 px per tile (excluding shared duplicate edge pixel)
+        const w = tileSize * 2;
+        const h = tileSize * 2;
+        canvas.width = w;
+        canvas.height = h;
+        const img = ctx2d.createImageData(w, h);
+
+        const gridKeys = [
+          { ts: tsLeft, tu: tuTop, ox: 0, oy: 0 },
+          { ts: tsRight, tu: tuTop, ox: tileSize, oy: 0 },
+          { ts: tsLeft, tu: tuBottom, ox: 0, oy: tileSize },
+          { ts: tsRight, tu: tuBottom, ox: tileSize, oy: tileSize },
+        ];
+
+        const t0 = performance.now();
+        const tiles = gridKeys.map((g) => generateTile(ctx, { level: st.level, ts: g.ts, tu: g.tu }));
+        const totalMs = performance.now() - t0;
+
+        let minH = Infinity;
+        let maxH = -Infinity;
+        const step = 1 << st.level;
+
+        for (let ti = 0; ti < tiles.length; ti++) {
+          const tile = tiles[ti];
+          const g = gridKeys[ti];
+          if (tile.minH < minH) minH = tile.minH;
+          if (tile.maxH > maxH) maxH = tile.maxH;
+
+          for (let py = 0; py < tileSize; py++) {
+            // Flip y so +u (north) is up on screen.
+            const vy = tileSize - 1 - py;
+            const hRow = (vy + 1) * TILE_HEIGHT_SAMPLES;
+            const hPrev = vy * TILE_HEIGHT_SAMPLES;
+            const hNext = (vy + 2) * TILE_HEIGHT_SAMPLES;
+            const mRow = vy * TILE_MATERIAL_SAMPLES;
+            const u = (g.tu * TILE_QUADS + vy) * step;
+
+            for (let px = 0; px < tileSize; px++) {
+              const vx = px;
+              const col = vx + 1;
+              const elev = tile.heights[hRow + col];
+              const dhds = (tile.heights[hRow + col + 1] - tile.heights[hRow + col - 1]) / (2 * step);
+              const dhdu = (tile.heights[hNext + col] - tile.heights[hPrev + col]) / (2 * step);
+              // Directional sunlight from upper-left for crisp topographic relief.
+              const invLen = 1 / Math.sqrt(dhds * dhds + dhdu * dhdu + 1);
+              const nx = -dhds * invLen;
+              const ny = -dhdu * invLen;
+              const nz = invLen;
+              const lightDot = -0.6 * nx + 0.55 * ny + 0.58 * nz;
+              const bathy = elev <= 0 ? Math.max(0.45, Math.min(1.05, 1 + elev / 1200)) : 1;
+              const shade = elev <= 0 ? bathy : Math.max(0.32, Math.min(1.3, 0.25 + 1.05 * lightDot));
+
+              let r;
+              let gr;
+              let b;
+              if (st.mode === 'height') {
+                [r, gr, b] = elevationColor(elev);
+                r = Math.min(255, Math.round(r * shade));
+                gr = Math.min(255, Math.round(gr * shade));
+                b = Math.min(255, Math.round(b * shade));
+              } else if (st.mode === 'province') {
+                const offsetM = vx * step;
+                const carry = Math.floor(offsetM / TILE_BASE_M);
+                const ts0 = wrapTs(g.ts * step + carry, 0, spec.circumferenceM);
+                const pb = provinceBlendAt(ctx, ts0, offsetM - carry * TILE_BASE_M, u);
+                const rgb = provincePalette[pb.dominantIndex % provincePalette.length];
+                const waterTint = elev <= 0 ? 0.45 * bathy : shade;
+                r = Math.min(255, Math.round(rgb[0] * waterTint));
+                gr = Math.min(255, Math.round(rgb[1] * waterTint));
+                b = Math.min(255, Math.round(rgb[2] * waterTint));
+              } else {
+                const matId = tile.material[mRow + vx];
+                const mat = matById.get(matId);
+                const base = mat ? mat.baseColorRGB : [0.5, 0.5, 0.5];
+                const offsetM = vx * step;
+                const carry = Math.floor(offsetM / TILE_BASE_M);
+                const ts0 = wrapTs(g.ts * step + carry, 0, spec.circumferenceM);
+                const pb = provinceBlendAt(ctx, ts0, offsetM - carry * TILE_BASE_M, u);
+                let dr = 0;
+                let dg = 0;
+                let db = 0;
+                for (let k = 0; k < pb.count; k++) {
+                  const wK = pb.weights[k];
+                  const stEntry = ctx.provinceStyles[pb.styleIndices[k]];
+                  dr += wK * stEntry.offsetR[matId];
+                  dg += wK * stEntry.offsetG[matId];
+                  db += wK * stEntry.offsetB[matId];
+                }
+                r = Math.min(255, Math.round(toSrgb(base[0] + dr) * shade));
+                gr = Math.min(255, Math.round(toSrgb(base[1] + dg) * shade));
+                b = Math.min(255, Math.round(toSrgb(base[2] + db) * shade));
+              }
+
+              const outIdx = ((g.oy + py) * w + (g.ox + px)) * 4;
+              img.data[outIdx] = r;
+              img.data[outIdx + 1] = gr;
+              img.data[outIdx + 2] = b;
+              img.data[outIdx + 3] = 255;
+            }
+          }
+        }
+
+        ctx2d.putImageData(img, 0, 0);
+        if (st.seams) {
+          ctx2d.strokeStyle = 'rgba(255, 160, 40, 0.65)';
+          ctx2d.setLineDash([4, 4]);
+          ctx2d.beginPath();
+          ctx2d.moveTo(tileSize + 0.5, 0);
+          ctx2d.lineTo(tileSize + 0.5, h);
+          ctx2d.moveTo(0, tileSize + 0.5);
+          ctx2d.lineTo(w, tileSize + 0.5);
+          ctx2d.stroke();
+          ctx2d.setLineDash([]);
+        }
+
+        viewMeta = { mode: 'tiles', level: st.level, step, tsLeft, tsRight, tuBottom, tuTop, tileSize, w, h };
+        statsEl.textContent =
+          `Ring: ${spec.ringClass} (${spec.condition}, ${spec.light.kind})\n` +
+          `C = ${(spec.circumferenceM / 1e6).toFixed(2)} Mm, W = ${(spec.widthM / 1e3).toFixed(0)} km\n` +
+          `4 tiles @ L${st.level}: ${totalMs.toFixed(2)} ms (${(totalMs / 4).toFixed(2)} ms/tile)\n` +
+          `ts = [${tsLeft}, ${tsRight}]${tsRight === 0 ? ' (ts = 0 wrap seam!)' : ''}, tu = [${tuBottom}, ${tuTop}]\n` +
+          `Elevation: [${minH.toFixed(1)}, ${maxH.toFixed(1)}] m`;
+      }
+
+      canvas.addEventListener('pointermove', (ev) => {
+        if (!currentCtx || !viewMeta) return;
+        const rect = canvas.getBoundingClientRect();
+        const px = Math.floor(((ev.clientX - rect.left) / rect.width) * viewMeta.w);
+        const py = Math.floor(((ev.clientY - rect.top) / rect.height) * viewMeta.h);
+        if (px < 0 || py < 0 || px >= viewMeta.w || py >= viewMeta.h) return;
+
+        if (viewMeta.mode === 'overview') {
+          const sNorm = (px + 0.5) / viewMeta.w;
+          const uNorm = 1 - ((py + 0.5) / viewMeta.h) * 2;
+          const sample = sampleCoarse(currentCtx, sNorm, uNorm);
+          const mat = matById.get(sample.material);
+          hoverEl.textContent =
+            `sNorm=${sNorm.toFixed(4)}  uNorm=${uNorm.toFixed(3)}  coarseH=${sample.heightM.toFixed(1)} m  ` +
+            `material=${mat?.name ?? sample.material}  water=${sample.water}`;
+          return;
+        }
+
+        const right = px >= viewMeta.tileSize;
+        const bottom = py >= viewMeta.tileSize;
+        const ts = right ? viewMeta.tsRight : viewMeta.tsLeft;
+        const tu = bottom ? viewMeta.tuBottom : viewMeta.tuTop;
+        const vx = right ? px - viewMeta.tileSize : px;
+        const vy = viewMeta.tileSize - 1 - (bottom ? py - viewMeta.tileSize : py);
+        const offsetM = vx * viewMeta.step;
+        const carry = Math.floor(offsetM / TILE_BASE_M);
+        const ts0 = wrapTs(ts * viewMeta.step + carry, 0, currentCtx.spec.circumferenceM);
+        const s = offsetM - carry * TILE_BASE_M;
+        const u = (tu * TILE_QUADS + vy) * viewMeta.step;
+        const h = heightAt(currentCtx, ts0, s, u);
+        const pb = provinceBlendAt(currentCtx, ts0, s, u);
+        const style = currentCtx.provinceStyles[pb.dominantIndex];
+        hoverEl.textContent =
+          `ts0=${ts0}  s=${s.toFixed(1)} m  u=${u.toFixed(0)} m  heightAt=${h.toFixed(2)} m  ` +
+          `province=${style?.data.name ?? pb.dominantIndex} (amp=${pb.heightAmplitudeM.toFixed(0)} m, ridge=${pb.ridgeWeight.toFixed(2)})`;
+      });
+
+      document.getElementById('jumpWrap').addEventListener('click', () => {
+        form.elements.namedItem('sFrac').value = '0';
+        render();
+      });
+      document.getElementById('jumpRim').addEventListener('click', () => {
+        form.elements.namedItem('uFrac').value = '0.92';
+        render();
+      });
+      document.getElementById('jumpCenter').addEventListener('click', () => {
+        form.elements.namedItem('uFrac').value = '0';
+        render();
+      });
+
+      form.addEventListener('input', render);
+      form.addEventListener('change', render);
+      render();
+    </script>
+  </body>
+</html>

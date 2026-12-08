@@ -1,3 +1,38 @@
 // @arcward/worldgen: The pure world function: heights, materials, tiles, the overview, ground queries, and the worldgen worker.
 // Public entry point. Other packages may import only from here.
-export {};
+export {
+  BUILDER_HEIGHT_SCALE_M,
+  createProvinceBlend,
+  LOCAL_CELL0_M,
+  LOCAL_GAIN,
+  type MaterialIds,
+  PROVINCE_BLEND_WIDTH,
+  PROVINCE_U_CELLS,
+  type ProvinceBlend,
+  type ProvinceStyleEntry,
+  provinceBlendAt,
+  type RingContext,
+  ringContext,
+  SEA_LEVEL_M,
+  sampleProvinceInto,
+  TERRAIN_OCTAVES,
+} from './context/ring-context.ts';
+export { groundFor } from './terrain/ground.ts';
+export {
+  classifyMaterial,
+  heightAt,
+  materialAt,
+  octavesForLevel,
+  omittedOctaveBound,
+  sampleCoarse,
+} from './terrain/layers.ts';
+export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
+export { generateTile } from './terrain/tile.ts';
+export {
+  discoverJobHandlers,
+  type JobModule,
+  registerJobHandlers,
+  startWorldgenWorker,
+  type WorldgenJobHandler,
+  type WorldgenWorkerHandle,
+} from './worker.ts';

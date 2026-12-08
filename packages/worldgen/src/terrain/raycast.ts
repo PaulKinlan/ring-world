@@ -1,0 +1,192 @@
+// Raycast against the full-detail height field from 2 m to 100+ km (plan section 7).
+// Uses analytical max-height sky skipping, conservative Lipschitz sphere-tracing steps,
+// and bisection refinement so narrow ridges are caught without brute-force cost.
+import { floorMod, type MaterialId, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { evalHeightNormalised, materialAt } from './layers.ts';
+
+/** Result of casting a ray against the ring's terrain height field. */
+export interface RaycastHit {
+  hit: boolean;
+  pos: RingPos;
+  distM: number;
+  material: MaterialId;
+}
+
+/**
+ * Conservative upper bound on terrain slope (rise / run) for Lipschitz stepping.
+ * Covers steep ridged mountain crests, terraces and rim spill slopes without tunnelling.
+ */
+const LIPSCHITZ_SLOPE = 12.0;
+const MAX_STEP_M = 500;
+/** Explicit surface-contact tolerance (0.1 mm) for conservative grazing convergence. */
+const HIT_EPS_M = 1e-4;
+const BISECT_ITERS = 28;
+const MAX_MARCH_STEPS = 200_000;
+
+function positionAtT(
+  start: RingPos,
+  ds: number,
+  du: number,
+  dh: number,
+  t: number,
+  tilesAround0: number,
+): RingPos {
+  const sOff = start.s + ds * t;
+  let carry = Math.floor(sOff / TILE_BASE_M);
+  let s = sOff - carry * TILE_BASE_M;
+  if (s >= TILE_BASE_M) {
+    s = 0;
+    carry += 1;
+  } else if (s < 0) {
+    s = 0;
+  }
+  return {
+    ts0: floorMod(start.ts0 + carry, tilesAround0),
+    s,
+    u: start.u + du * t,
+    h: start.h + dh * t,
+  };
+}
+
+function clearanceAtT(
+  ctx: RingContext,
+  start: RingPos,
+  ds: number,
+  du: number,
+  dh: number,
+  t: number,
+): number {
+  const sOff = start.s + ds * t;
+  let carry = Math.floor(sOff / TILE_BASE_M);
+  let s = sOff - carry * TILE_BASE_M;
+  if (s >= TILE_BASE_M) {
+    s = 0;
+    carry += 1;
+  } else if (s < 0) {
+    s = 0;
+  }
+  const ts0 = floorMod(start.ts0 + carry, ctx.tilesAround0);
+  const u = start.u + du * t;
+  const rayH = start.h + dh * t;
+  return rayH - evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES);
+}
+
+/**
+ * Cast a ray in local ring coordinates `(ds, du, dh)` from `from` up to `maxDistM` metres.
+ * `dir` need not be unit length (it is normalised internally). Wraps cleanly across `s = 0`.
+ */
+export function raycastGround(
+  ctx: RingContext,
+  from: RingPos,
+  dir: readonly [number, number, number],
+  maxDistM: number,
+): RaycastHit {
+  const c = ctx.spec.circumferenceM;
+  const start = normalisePos(from, c);
+  const miss = (): RaycastHit => ({
+    hit: false,
+    pos: start,
+    distM: 0,
+    material: ctx.materialIds.water,
+  });
+
+  if (maxDistM <= 0 || !Number.isFinite(maxDistM)) return miss();
+  const len = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (len === 0 || !Number.isFinite(len)) return miss();
+
+  const ds = dir[0] / len;
+  const du = dir[1] / len;
+  const dh = dir[2] / len;
+  const horiz = Math.sqrt(ds * ds + du * du);
+
+  // Starting on or below the surface is an immediate hit at distance 0.
+  const c0 = clearanceAtT(ctx, start, ds, du, dh, 0);
+  if (c0 <= 0) {
+    return {
+      hit: true,
+      pos: start,
+      distM: 0,
+      material: materialAt(ctx, start.ts0, start.s, start.u),
+    };
+  }
+
+  // Analytically skip empty air above the ring's maximum possible terrain elevation.
+  let t = 0;
+  if (start.h > ctx.maxPossibleHeightM) {
+    if (dh >= 0) return miss();
+    t = (ctx.maxPossibleHeightM - start.h) / dh;
+    if (t > maxDistM) return miss();
+  }
+
+  // A ray climbing steeper than the maximum possible terrain slope can never intersect.
+  if (dh > LIPSCHITZ_SLOPE * horiz) return miss();
+
+  // Closing rate denominator for safe Lipschitz stepping: d(clearance)/dt >= dh - L * horiz.
+  const maxClosingRate = Math.max(0.25, LIPSCHITZ_SLOPE * horiz - dh);
+  const invRate = 1 / maxClosingRate;
+
+  let tPrev = t;
+  let cPrev = t === 0 ? c0 : clearanceAtT(ctx, start, ds, du, dh, t);
+  let directHitT: number | null = null;
+  if (cPrev <= 0) {
+    // Entered the bounding envelope already below the surface (should not happen given exact
+    // maxPossibleHeightM, but refine defensively against t = 0).
+    tPrev = 0;
+  } else {
+    let hitBracket = false;
+    for (let iter = 0; iter < MAX_MARCH_STEPS && t < maxDistM; iter++) {
+      const rayH = start.h + dh * t;
+      if (dh > 0 && rayH > ctx.maxPossibleHeightM) return miss();
+
+      // Strictly preserve the conservative Lipschitz bound (never clamp dt above cPrev / rate)
+      // so grazing rays cannot jump across narrow crests. Converge via explicit HIT_EPS_M.
+      let dt = cPrev * invRate;
+      if (dt > MAX_STEP_M) dt = MAX_STEP_M;
+
+      let tNext = t + dt;
+      if (tNext > maxDistM) tNext = maxDistM;
+
+      const cNext = clearanceAtT(ctx, start, ds, du, dh, tNext);
+      if (cNext <= 0) {
+        tPrev = t;
+        t = tNext;
+        hitBracket = true;
+        break;
+      }
+      if (cNext <= HIT_EPS_M && cNext <= cPrev) {
+        directHitT = tNext;
+        hitBracket = true;
+        break;
+      }
+      tPrev = t;
+      t = tNext;
+      cPrev = cNext;
+    }
+
+    if (!hitBracket) return miss();
+  }
+
+  let tHit: number;
+  if (directHitT !== null) {
+    tHit = directHitT;
+  } else {
+    // Refine the first crossing inside [tPrev, t] via bisection.
+    let lo = tPrev;
+    let hi = t;
+    for (let i = 0; i < BISECT_ITERS; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (clearanceAtT(ctx, start, ds, du, dh, mid) > 0) lo = mid;
+      else hi = mid;
+    }
+    tHit = hi;
+  }
+
+  const pos = positionAtT(start, ds, du, dh, tHit, ctx.tilesAround0);
+  return {
+    hit: true,
+    pos,
+    distM: tHit,
+    material: materialAt(ctx, pos.ts0, pos.s, pos.u),
+  };
+}
