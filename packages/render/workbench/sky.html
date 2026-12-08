@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arcward · render-sky workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #05070c;
+        --panel: rgb(12 16 24 / 0.78);
+        --line: rgb(156 184 228 / 0.22);
+        --text: #eef3fb;
+        --dim: #a5b4cb;
+        --accent: #7cb4ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      #sky-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: grab;
+        touch-action: none;
+      }
+      #sky-canvas:active {
+        cursor: grabbing;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        pointer-events: none;
+        text-shadow: 0 1px 2px rgb(0 0 0 / 0.7);
+      }
+      #stats {
+        position: fixed;
+        top: 12px;
+        right: 14px;
+        margin: 0;
+        padding: 8px 11px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        font: 11.5px/1.4 ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #toggle-hud {
+        position: fixed;
+        bottom: 14px;
+        right: 14px;
+        z-index: 5;
+      }
+      #dock {
+        position: fixed;
+        left: 14px;
+        bottom: 14px;
+        max-width: min(860px, calc(100vw - 140px));
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(12px);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        align-items: flex-end;
+      }
+      .group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .label-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11px;
+        color: var(--dim);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .label-row strong {
+        color: var(--text);
+        font-family: ui-monospace, Menlo, monospace;
+        font-weight: 600;
+        text-transform: none;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        align-items: center;
+      }
+      button {
+        font: inherit;
+        font-size: 12px;
+        color: var(--text);
+        background: rgb(22 29 44 / 0.85);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 5px 10px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: rgb(148 192 255 / 0.6);
+      }
+      button[aria-pressed='true'] {
+        background: rgb(36 66 116 / 0.9);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+      input[type='range'] {
+        width: 175px;
+        accent-color: var(--accent);
+      }
+      #err {
+        display: none;
+        position: fixed;
+        inset: 24px;
+        padding: 20px;
+        border-radius: 12px;
+        background: rgb(42 12 16 / 0.92);
+        border: 1px solid rgb(255 120 120 / 0.5);
+        color: #ffd6d6;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="sky-canvas" aria-label="Interactive WebGPU ringworld sky view"></canvas>
+    <div id="hud">starting sky pass…</div>
+    <pre id="stats">waiting for WebGPU…</pre>
+    <button id="toggle-hud" type="button">Hide UI (H)</button>
+    <div id="dock">
+      <div class="bar">
+        <div class="group">
+          <div class="label-row"><span>Ring preset</span></div>
+          <div class="row" id="presets"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>Light scheme</span></div>
+          <div class="row" id="schemes"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>Quick views</span></div>
+          <div class="row" id="views"></div>
+        </div>
+      </div>
+      <div class="bar">
+        <div class="group">
+          <div class="label-row">
+            <label for="time">Time of day</label>
+            <strong id="time-val">0%</strong>
+          </div>
+          <div class="row">
+            <input id="time" type="range" min="0" max="1" step="0.001" value="0" />
+            <button id="play" type="button" aria-pressed="true">Pause</button>
+          </div>
+        </div>
+        <div class="group">
+          <div class="label-row">
+            <label for="alt">Camera height (2 m – 100,000 km)</label>
+            <strong id="alt-val">320 m</strong>
+          </div>
+          <input id="alt" type="range" min="0" max="1" step="0.001" value="0.286" />
+        </div>
+        <div class="group">
+          <div class="label-row">
+            <label for="haze">Air clarity (haze)</label>
+            <strong id="haze-val">0.16</strong>
+          </div>
+          <input id="haze" type="range" min="0.02" max="0.6" step="0.01" value="0.16" />
+        </div>
+      </div>
+    </div>
+    <div id="err"></div>
+    <script type="module">
+      import { mountSkyWorkbench } from '../src/sky/workbench.ts';
+
+      mountSkyWorkbench();
+    </script>
+  </body>
+</html>

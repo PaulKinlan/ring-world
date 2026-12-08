@@ -1,0 +1,444 @@
+// WebGPU browser tests for SkyPass (docs/tasks/render-sky.md):
+// - pass discovery (flag = 'render-sky', order = 100)
+// - renders all 4 presets (great, orbital, tuned, small) at noon, eclipse/dusk, night, rim wall, and 100,000 km
+// - writes no depth (a subsequent depth-tested pass overwrites sky)
+// - s = 0 seam & great-ring precision (s near 0, C/2, and C)
+// - OverviewData upload (full + banded row upload) visibly updates the rendered arch
+// - low-res software golden comparison + render CPU time
+import { type OverviewData, PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { commands } from 'vitest/browser';
+import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import { skyDayLengthS, skyLightFill } from './light-compat.ts';
+import { createSkyPass, type SkyPass, flag as skyFlag } from './pass.ts';
+import { skyPresetById } from './presets.ts';
+
+const W = 128;
+const H = 72;
+const GOLDEN_GREAT = 'src/sky/__golden__/great-night-128x72.json';
+const GOLDEN_TUNED = 'src/sky/__golden__/tuned-night-128x72.json';
+
+const made: Renderer[] = [];
+afterEach(() => {
+  for (const r of made.splice(0)) r.destroy();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+async function waitFor(cond: () => boolean, ms = 5000): Promise<void> {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timed out');
+    await new Promise((res) => setTimeout(res, 10));
+  }
+}
+
+function px(rgba: Uint8Array, x: number, y: number, w = W): [number, number, number] {
+  const i = (y * w + x) * 4;
+  return [rgba[i] ?? 0, rgba[i + 1] ?? 0, rgba[i + 2] ?? 0];
+}
+
+function luma(rgb: readonly [number, number, number]): number {
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
+
+function toBase64(d: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < d.length; i++) s += String.fromCharCode(d[i] ?? 0);
+  return btoa(s);
+}
+
+function fromBase64(b: string): Uint8Array {
+  const s = atob(b);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+function makeSkyRenderer(extraPasses: PassEntry[] = [], width = W, height = H) {
+  let passRef: SkyPass | null = null;
+  const skyEntry: PassEntry = {
+    id: 'sky',
+    module: {
+      flag: skyFlag,
+      default: () => {
+        passRef = createSkyPass();
+        return passRef;
+      },
+    },
+  };
+  const view = new FakeView();
+  const r = new Renderer({
+    size: { width, height },
+    flags: new Set([skyFlag]),
+    quality: 'low',
+    passes: [skyEntry, ...extraPasses],
+    view,
+    input: null,
+  });
+  r.uniforms.lightFill = skyLightFill;
+  made.push(r);
+  return { r, view, getSkyPass: () => passRef };
+}
+
+/** A tiny pass at order 150 that writes bright magenta only where depth > 0 passes (proving sky wrote no depth). */
+function makeDepthProbePass(): PassEntry {
+  const code = /* wgsl */ `
+    @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+      let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+      return vec4<f32>(p, 0.001, 1.0);
+    }
+    @fragment fn fs() -> @location(0) vec4<f32> {
+      return vec4<f32>(8.0, 0.0, 8.0, 1.0);
+    }
+  `;
+  let pipeline: GPURenderPipeline | null = null;
+  const pass: RenderPass = {
+    name: 'depth-probe',
+    order: 150,
+    async init(device) {
+      const module = device.createShaderModule({ label: 'depth-probe', code });
+      pipeline = await device.createRenderPipelineAsync({
+        label: 'depth-probe',
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      });
+    },
+    setRing() {},
+    encode(ctx) {
+      if (!pipeline) return;
+      const p = ctx.encoder.beginRenderPass({
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: {
+          view: ctx.depthView,
+          depthLoadOp: 'load',
+          depthStoreOp: 'store',
+        },
+      });
+      p.setPipeline(pipeline);
+      p.draw(3);
+      p.end();
+    },
+    destroy() {
+      pipeline = null;
+    },
+  };
+  return { id: 'depth-probe', module: { default: () => pass } };
+}
+
+describe('SkyPass (WebGPU)', () => {
+  it('is discovered behind ?flags=render-sky at order 100', () => {
+    const all = discoverPasses();
+    const sky = all.find((e) => e.id === 'sky');
+    expect(sky).toBeDefined();
+    expect(sky?.module.flag).toBe('render-sky');
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'sky')).toBe(false);
+    expect(enabledPasses(all, new Set(['render-sky'])).some((e) => e.id === 'sky')).toBe(true);
+    const instance = sky?.module.default();
+    expect(instance?.name).toBe('sky');
+    expect(instance?.order).toBe(PASS_ORDER.sky);
+  });
+
+  it('writes no depth so later reversed-Z passes draw over it', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = makeSkyRenderer([makeDepthProbePass()]);
+    const great = skyPresetById('great').spec;
+    const dayS = skyDayLengthS(great);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 100, yaw: 0, pitch: 0.4, fovRad: 1.2, timeS: dayS * 0.5 },
+      true,
+    );
+    await r.start();
+    r.setRing(great);
+    await waitFor(() => r.stats.passes.includes('sky') && r.stats.passes.includes('depth-probe'));
+    const { rgba } = await captureFrame(r);
+    const center = px(rgba, W / 2, H / 2);
+    // Bright magenta from depth-probe (depth 0.001 > cleared 0.0).
+    expect(center[0]).toBeGreaterThan(220);
+    expect(center[1]).toBeLessThan(40);
+    expect(center[2]).toBeGreaterThan(220);
+  });
+
+  it('renders great, orbital, tuned, and small presets across day, dusk/eclipse, night, and 100,000 km', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = makeSkyRenderer();
+    await r.start();
+
+    // 1. Great ring: noon vs eclipse/night
+    const great = skyPresetById('great').spec;
+    const greatDay = skyDayLengthS(great);
+    r.setRing(great);
+    await waitFor(() => r.stats.passes.includes('sky'));
+
+    // Noon (timeS = 0.5 * dayS: centre of sunlit gap between shadow plates)
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 300, yaw: 0, pitch: 0.42, fovRad: 1.35, timeS: greatDay * 0.5 },
+      true,
+    );
+    const greatNoon = (await captureFrame(r)).rgba;
+    const noonSky = px(greatNoon, 20, 10);
+    // Daytime blue sky: blue channel significantly brighter than red.
+    expect(noonSky[2]).toBeGreaterThan(noonSky[0] + 25);
+    expect(luma(noonSky)).toBeGreaterThan(80);
+
+    // Night (timeS = 0: centre of shadow plate directly overhead)
+    view.set({ ts0: 0, s: 0, u: 0, h: 300, yaw: 0, pitch: 0.42, fovRad: 1.35, timeS: 0 }, true);
+    const greatNight = (await captureFrame(r)).rgba;
+    const nightSky = px(greatNight, 20, 10);
+    expect(luma(nightSky)).toBeLessThan(luma(noonSky) * 0.4);
+    // Lit arch dashes along the centre column x = W/2 must be brighter than off-arch night sky!
+    let archPeak = 0;
+    for (let y = 4; y < H / 2; y++) {
+      archPeak = Math.max(archPeak, luma(px(greatNight, W / 2, y)));
+    }
+    expect(archPeak).toBeGreaterThan(luma(nightSky) + 25);
+
+    // Golden check for great-ring night arch
+    await verifyOrWriteGolden(GOLDEN_GREAT, greatNight);
+
+    // 2. Orbital: dusk warm sky vs night
+    const orbital = skyPresetById('orbital').spec;
+    const orbDay = skyDayLengthS(orbital);
+    r.setRing(orbital);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 300, yaw: 0, pitch: 0.12, fovRad: 1.35, timeS: orbDay * 0.25 },
+      true,
+    );
+    const orbDusk = (await captureFrame(r)).rgba;
+    const duskHor = px(orbDusk, W / 2, Math.floor(H * 0.48));
+    // Warm sunset horizon: red >= blue.
+    expect(duskHor[0]).toBeGreaterThanOrEqual(duskHor[2] - 10);
+    expect(luma(duskHor)).toBeGreaterThan(40);
+
+    // 3. Tuned ring at night: wide 6-degree sunlit arch overhead
+    const tuned = skyPresetById('tuned').spec;
+    const tunedDay = skyDayLengthS(tuned);
+    r.setRing(tuned);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 20_000, yaw: 0, pitch: 0.45, fovRad: 1.45, timeS: tunedDay * 0.5 },
+      true,
+    );
+    const tunedNight = (await captureFrame(r)).rgba;
+    const tunedSide = px(tunedNight, 10, 10);
+    const tunedArch = px(tunedNight, W / 2, 10);
+    expect(luma(tunedArch)).toBeGreaterThan(luma(tunedSide) + 50);
+    await verifyOrWriteGolden(GOLDEN_TUNED, tunedNight);
+
+    // 4. Small ring: rim wall visible looking across, and valid render at h = 100,000 km
+    const small = skyPresetById('small').spec;
+    const smallDay = skyDayLengthS(small);
+    r.setRing(small);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 300, yaw: Math.PI / 2, pitch: 0.15, fovRad: 1.45, timeS: 0 },
+      true,
+    );
+    const smallRim = (await captureFrame(r)).rgba;
+    expect(luma(px(smallRim, W / 2, H / 2))).toBeGreaterThan(30);
+
+    // 100,000 km height looking straight back toward the ring (pitch = -1.5 rad)
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1e8, yaw: 0, pitch: -1.5, fovRad: 1.2, timeS: smallDay * 0.1 },
+      true,
+    );
+    const fromSpace = (await captureFrame(r)).rgba;
+    // No NaN/corrupt output; deep space edges stay dark while ring centre is visible or valid.
+    expect(fromSpace.length).toBe(W * H * 4);
+    expect(luma(px(fromSpace, 4, 4))).toBeLessThan(40);
+  });
+
+  it('produces identical frames around a great ring (s near 0, C/2, and C) with a uniform overview', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view, getSkyPass } = makeSkyRenderer();
+    const great = skyPresetById('great').spec;
+    const greatDay = skyDayLengthS(great);
+    const tiles = great.circumferenceM / TILE_BASE_M;
+    await r.start();
+    r.setRing(great);
+    await waitFor(() => r.stats.passes.includes('sky'));
+
+    // Upload a spatially uniform overview so arch texture doesn't vary with sNorm;
+    // keep timeS = 0 and test camera at identical plate-phase positions (exact multiple of 1/count round ring).
+    const uniformOv = makeSolidOverview(64, 16, [90, 150, 110, 0]);
+    getSkyPass()?.uploadOverview(uniformOv);
+
+    const pitch = 0.45;
+    // s near 0
+    view.set(
+      { ts0: 0, s: 1.5, u: 0, h: 2, yaw: 0, pitch, fovRad: 1.2, timeS: greatDay * 0.5 },
+      true,
+    );
+    const atZero = (await captureFrame(r)).rgba;
+    // s near C/2 (10 plates away = exact same shadow plate phase since count = 20 is even!)
+    view.set(
+      {
+        ts0: Math.floor(tiles / 2),
+        s: 1.5,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch,
+        fovRad: 1.2,
+        timeS: greatDay * 0.5,
+      },
+      true,
+    );
+    const atHalf = (await captureFrame(r)).rgba;
+    // s just before C (2 m across the seam from s = 0)
+    view.set(
+      {
+        ts0: tiles - 1,
+        s: TILE_BASE_M - 0.5,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch,
+        fovRad: 1.2,
+        timeS: greatDay * 0.5,
+      },
+      true,
+    );
+    const atWrap = (await captureFrame(r)).rgba;
+
+    const diffHalf = diffFraction(atZero, atHalf, 10);
+    const diffWrap = diffFraction(atZero, atWrap, 10);
+    console.log(
+      `great-ring precision diff: 0 vs C/2 = ${(diffHalf * 100).toFixed(2)}%, 0 vs C = ${(diffWrap * 100).toFixed(2)}%`,
+    );
+    // Starfield rotates inertially with camera angle around the ring, so only sparse night stars
+    // (none visible at noon) could differ; daytime arch + sky must match almost pixel-for-pixel.
+    expect(diffHalf).toBeLessThan(0.02);
+    expect(diffWrap).toBeLessThan(0.02);
+  });
+
+  it('updates arch appearance when OverviewData is uploaded (full and banded rows)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view, getSkyPass } = makeSkyRenderer();
+    const tuned = skyPresetById('tuned').spec;
+    const tunedDay = skyDayLengthS(tuned);
+    await r.start();
+    r.setRing(tuned);
+    await waitFor(() => r.stats.passes.includes('sky'));
+
+    // Look straight up at the sunlit opposite arch at midnight on Tuned ring (6-deg wide arch right in centre).
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 20_000, yaw: 0, pitch: 1.45, fovRad: 1.0, timeS: tunedDay * 0.5 },
+      true,
+    );
+    const sky = getSkyPass();
+    expect(sky).not.toBeNull();
+
+    // Upload bright red overview
+    sky?.uploadOverview(makeSolidOverview(128, 32, [240, 30, 30, 0]));
+    const redFrame = (await captureFrame(r)).rgba;
+    const redPx = px(redFrame, W / 2, H / 2);
+    expect(redPx[0]).toBeGreaterThan(redPx[1] + 40);
+
+    // Banded upload: overwrite middle rows [8, 24) with bright green
+    const bandW = 128;
+    const bandRows = 16;
+    const bandAlbedo = new Uint8Array(bandW * bandRows * 4);
+    for (let i = 0; i < bandW * bandRows; i++) {
+      bandAlbedo[i * 4] = 30;
+      bandAlbedo[i * 4 + 1] = 240;
+      bandAlbedo[i * 4 + 2] = 30;
+      bandAlbedo[i * 4 + 3] = 0;
+    }
+    sky?.uploadOverview({
+      ringKey: 'test:green-band',
+      width: bandW,
+      height: 32,
+      rows: [8, 24],
+      albedo: bandAlbedo,
+      heights: new Float32Array(bandW * bandRows),
+    });
+    const greenFrame = (await captureFrame(r)).rgba;
+    const greenPx = px(greenFrame, W / 2, H / 2);
+    expect(greenPx[1]).toBeGreaterThan(greenPx[0] + 40);
+  });
+
+  it('keeps sky pass CPU encode time small', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = makeSkyRenderer();
+    const great = skyPresetById('great').spec;
+    const greatDay = skyDayLengthS(great);
+    await r.start();
+    r.setRing(great);
+    await waitFor(() => r.stats.passes.includes('sky'));
+
+    for (let i = 0; i < 20; i++) r.frame();
+    const n = 200;
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      view.set({ timeS: (i / n) * greatDay, yaw: (i * 0.01) % (2 * Math.PI) });
+      r.frame();
+      total += r.stats.lastCpuMs;
+    }
+    const mean = total / n;
+    console.log(
+      `sky CPU per frame (software WebGPU, not a performance figure): ${mean.toFixed(3)} ms`,
+    );
+    // Real budget: render CPU < 3 ms (target < 1 ms). Shared CI machines: fail only at 10x (10 ms).
+    expect(mean).toBeLessThan(10);
+  });
+});
+
+function makeSolidOverview(
+  width: number,
+  height: number,
+  rgba: readonly [number, number, number, number],
+): OverviewData {
+  const albedo = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    albedo[i * 4] = rgba[0];
+    albedo[i * 4 + 1] = rgba[1];
+    albedo[i * 4 + 2] = rgba[2];
+    albedo[i * 4 + 3] = rgba[3];
+  }
+  return {
+    ringKey: `test:solid:${rgba.join(',')}`,
+    width,
+    height,
+    rows: [0, height],
+    albedo,
+    heights: new Float32Array(width * height),
+  };
+}
+
+function diffFraction(a: Uint8Array, b: Uint8Array, tolerance: number): number {
+  let bad = 0;
+  const total = a.length / 4;
+  for (let i = 0; i < a.length; i += 4) {
+    for (let c = 0; c < 3; c++) {
+      if (Math.abs((a[i + c] ?? 0) - (b[i + c] ?? 0)) > tolerance) {
+        bad++;
+        break;
+      }
+    }
+  }
+  return bad / total;
+}
+
+async function verifyOrWriteGolden(path: string, actual: Uint8Array): Promise<void> {
+  const stored = await commands.readFile(path).catch(() => null);
+  if (stored === null) {
+    await commands.writeFile(path, JSON.stringify({ width: W, height: H, rgba: toBase64(actual) }));
+    console.warn(`wrote ${path}; inspect and check it in`);
+    return;
+  }
+  const want = fromBase64((JSON.parse(stored) as { rgba: string }).rgba);
+  const diff = diffFraction(want, actual, 14);
+  console.log(`golden ${path}: ${(diff * 100).toFixed(2)}% pixels differ`);
+  expect(diff).toBeLessThan(0.015);
+}
