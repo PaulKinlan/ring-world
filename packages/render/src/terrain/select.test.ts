@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import {
   createSelectScratch,
+  MIN_LOD_MULTIPLIER,
   type SelectedTile,
   type SelectParams,
   selectTiles,
@@ -313,5 +314,104 @@ describe('terrain CDLOD selectTiles', () => {
       return tileTs0 > 120 && tileTs0 < 250;
     });
     expect(hasHighAhead).toBe(true);
+  });
+
+  it('caps high-quality horizontal selection to maxTiles while preserving 2:1 balance and morph ranges (#363)', () => {
+    const ring = { ...debugRing(), widthM: 600_000 };
+    const C = ring.circumferenceM;
+    for (const [width, height] of [
+      [1920, 1080],
+      [2560, 1440],
+    ] as const) {
+      const base = makeParams({
+        ring,
+        cam: { ts0: 12, s: 24, u: 32, h: 6 },
+        yaw: 0.28,
+        pitch: 0.04,
+        fovRad: 1.15,
+        aspect: width / height,
+        viewportHeight: height,
+        quality: 'high',
+        refH: 0,
+        frustumCull: true,
+      });
+      const unbounded = selectTiles(base);
+      const bounded = selectTiles({ ...base, maxTiles: 256 });
+      expect(unbounded.length).toBeGreaterThan(256);
+      expect(bounded.length).toBeGreaterThan(0);
+      expect(bounded.length).toBeLessThanOrEqual(256);
+      expect(Math.max(...bounded.map((t) => t.distanceM))).toBe(
+        Math.max(...unbounded.map((t) => t.distanceM)),
+      );
+      expect(Math.min(...bounded.map((t) => t.key.level))).toBe(0);
+      assertNeighbourDeltaAtMostOne(bounded, C);
+      for (const tile of bounded) {
+        const effLodC = tile.morphEnd / tileEdgeM(tile.key.level);
+        expect(effLodC).toBeGreaterThanOrEqual(MIN_LOD_MULTIPLIER - 1e-6);
+        expect(tile.morphEnd).toBeGreaterThan(tile.morphStart);
+      }
+      for (let i = 0; i < bounded.length; i++) {
+        for (let j = i + 1; j < bounded.length; j++) {
+          const t1 = bounded[i] as SelectedTile;
+          const t2 = bounded[j] as SelectedTile;
+          if (Math.abs(t1.key.level - t2.key.level) !== 1) continue;
+          if (!sharesEdge(t1.key, t2.key, C)) continue;
+          const fine = t1.key.level < t2.key.level ? t1 : t2;
+          const coarse = t1.key.level < t2.key.level ? t2 : t1;
+          expect(coarse.distanceM).toBeGreaterThanOrEqual(fine.morphEnd - 1e-6);
+        }
+      }
+    }
+
+    // Tight cache cap falls back to shortening draw distance once lodC hits MIN_LOD_MULTIPLIER.
+    const tight = selectTiles(
+      makeParams({
+        ring,
+        cam: { ts0: 12, s: 24, u: 32, h: 6 },
+        yaw: 0.28,
+        pitch: 0.04,
+        fovRad: 1.15,
+        aspect: 16 / 9,
+        viewportHeight: 1080,
+        quality: 'high',
+        refH: 0,
+        frustumCull: true,
+        maxTiles: 64,
+      }),
+    );
+    expect(tight.length).toBeGreaterThan(0);
+    expect(tight.length).toBeLessThanOrEqual(64);
+    expect(Math.min(...tight.map((t) => t.key.level))).toBe(0);
+    assertNeighbourDeltaAtMostOne(tight, C);
+
+    // Small positive caps with frustum culling disabled still retain the underfoot tile.
+    for (const maxTiles of [1, 16] as const) {
+      const small = selectTiles(
+        makeParams({
+          ring,
+          cam: { ts0: 12, s: 24, u: 32, h: 6 },
+          yaw: 0.28,
+          pitch: 0.04,
+          fovRad: 1.15,
+          aspect: 16 / 9,
+          viewportHeight: 1080,
+          quality: 'high',
+          refH: 0,
+          frustumCull: false,
+          maxTiles,
+        }),
+      );
+      expect(small.length).toBeGreaterThan(0);
+      expect(small.length).toBeLessThanOrEqual(maxTiles);
+      expect(Math.min(...small.map((t) => t.key.level))).toBe(0);
+      assertNeighbourDeltaAtMostOne(small, C);
+    }
+
+    // Zero cap selects nothing; already-fitting views stay bit-for-bit identical.
+    const fitting = makeParams({ quality: 'low', pitch: -0.35, frustumCull: true });
+    expect(selectTiles({ ...fitting, maxTiles: 0 })).toEqual([]);
+    const fittingUnbounded = selectTiles(fitting);
+    expect(fittingUnbounded.length).toBeLessThanOrEqual(256);
+    expect(selectTiles({ ...fitting, maxTiles: 256 })).toEqual(fittingUnbounded);
   });
 });

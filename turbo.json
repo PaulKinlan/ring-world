@@ -1,7 +1,13 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "globalDependencies": ["assets/surfaces/**"],
-  "globalPassThroughEnv": ["ARCWARD_CHROMIUM", "CI", "PLAYWRIGHT_BROWSERS_PATH"],
+  "globalPassThroughEnv": [
+    "ARCWARD_BROWSER_SLOTS",
+    "ARCWARD_BROWSER_SLOT_DIR",
+    "ARCWARD_CHROMIUM",
+    "CI",
+    "PLAYWRIGHT_BROWSERS_PATH"
+  ],
   "tasks": {
     "transit": {
       "dependsOn": ["^transit"]

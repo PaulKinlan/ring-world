@@ -12,17 +12,146 @@ import {
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { evalHeightNormalised, heightAt } from './layers.ts';
 
-const NORMAL_EPS_M = 0.5;
-const INV_TWO_EPS = 1 / (2 * NORMAL_EPS_M);
+const MIN_GRAD_EPS_M = 0.05;
 const CONTACT_EPS_M = 1e-5;
 const EMBED_EPS_M = 1e-4;
 const BISECT_ITERS = 20;
+const WALKABLE_RESOLVE_NH = 0.5;
+const SLOPE_HORIZ_SQ_EPS = 1e-4;
+const CURVATURE_REFINE_M = 0.0003;
+const GOLDEN_PHI = 0.6180339887498949;
+const OUTER_RIM_INSET_M = 1e-4;
+
+export type HeightSampler = (ts0: number, s: number, u: number) => number;
 
 interface SurfaceSample {
   clearance: number;
   ns: number;
   nu: number;
   nh: number;
+  underground: boolean;
+}
+
+function considerHemispherePoint(
+  dx: number,
+  dy: number,
+  z: number,
+  cH: number,
+  radiusM: number,
+  rSq: number,
+  out: SurfaceSample,
+): void {
+  const d2 = dx * dx + dy * dy;
+  if (d2 > rSq + 1e-12) return;
+  if (z >= cH) {
+    if (d2 <= 1e-12) return;
+    const d = Math.sqrt(d2);
+    const clr = d - radiusM;
+    if (clr < out.clearance) {
+      out.clearance = clr;
+      out.ns = -dx / d;
+      out.nu = -dy / d;
+      out.nh = 0;
+    }
+    return;
+  }
+  const dz = cH - z;
+  const dist = Math.sqrt(d2 + dz * dz);
+  const clr = dist - radiusM;
+  if (clr < out.clearance) {
+    out.clearance = clr;
+    const inv = dist > 1e-12 ? 1 / dist : 1;
+    out.ns = -dx * inv;
+    out.nu = -dy * inv;
+    out.nh = dz * inv;
+  }
+}
+
+function evalRadialClearance(
+  sampleWrappedHeight: HeightSampler,
+  ts0: number,
+  s: number,
+  u: number,
+  cH: number,
+  radiusM: number,
+  rSq: number,
+  upS: number,
+  upU: number,
+  d: number,
+  out: SurfaceSample,
+): number {
+  const dx = d * upS;
+  const dy = d * upU;
+  const z = sampleWrappedHeight(ts0, s + dx, u + dy);
+  considerHemispherePoint(dx, dy, z, cH, radiusM, rSq, out);
+  if (z >= cH) return d - radiusM;
+  const dz = cH - z;
+  return Math.sqrt(d * d + dz * dz) - radiusM;
+}
+
+/**
+ * Probes along `(upS, upU)` and refines the closest hemisphere/corner contact using golden-section
+ * search so discontinuous convex lips roll smoothly without dropping between coarse samples.
+ */
+function refineUphillContact(
+  sampleWrappedHeight: HeightSampler,
+  ts0: number,
+  s: number,
+  u: number,
+  h: number,
+  g: number,
+  cH: number,
+  radiusM: number,
+  rSq: number,
+  upS: number,
+  upU: number,
+  dMax: number,
+  out: SurfaceSample,
+): void {
+  const step = dMax * 0.25;
+  let winIdx = 0;
+  let winClr = h - g;
+  for (let i = 1; i <= 4; i++) {
+    const clr = evalRadialClearance(
+      sampleWrappedHeight,
+      ts0,
+      s,
+      u,
+      cH,
+      radiusM,
+      rSq,
+      upS,
+      upU,
+      step * i,
+      out,
+    );
+    if (clr < winClr) {
+      winClr = clr;
+      winIdx = i;
+    }
+  }
+
+  let lo = Math.max(0, winIdx - 1) * step;
+  let hi = Math.min(4, winIdx + 1) * step;
+  let x1 = hi - GOLDEN_PHI * (hi - lo);
+  let x2 = lo + GOLDEN_PHI * (hi - lo);
+  let f1 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x1, out);
+  let f2 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x2, out);
+  for (let it = 0; it < 8; it++) {
+    if (f1 < f2) {
+      hi = x2;
+      x2 = x1;
+      f2 = f1;
+      x1 = hi - GOLDEN_PHI * (hi - lo);
+      f1 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x1, out);
+    } else {
+      lo = x1;
+      x1 = x2;
+      f1 = f2;
+      x2 = lo + GOLDEN_PHI * (hi - lo);
+      f2 = evalRadialClearance(sampleWrappedHeight, ts0, s, u, cH, radiusM, rSq, upS, upU, x2, out);
+    }
+  }
 }
 
 function posAtFraction(
@@ -51,65 +180,193 @@ function posAtFraction(
 }
 
 /**
- * Signed clearance from a capsule's bottom hemisphere (foot at `h`, radius `radiusM`)
- * to the local tangent plane of the height field at `(ts0, s, u)`.
- * On flat ground: `normal = (0, 0, 1)` and `clearance = h - heightAt(...)`.
+ * Signed 3D distance from the terrain height field to a capsule's bottom hemisphere
+ * (foot at `(ts0, s, u, h)`, radius `radiusM`, sphere center at `h + radiusM`) and
+ * cylindrical side wall above `h + radiusM`.
+ *
+ * Unlike a single center tangent plane `(h + r - g) * nh - r`, pointwise hemisphere
+ * distance does not project convex downward bank faces backward over a flat top lip.
  */
 function sampleSurface(
-  ctx: RingContext,
+  sampleNormalisedHeight: HeightSampler,
+  sampleWrappedHeight: HeightSampler,
   ts0: number,
   s: number,
   u: number,
   h: number,
   radiusM: number,
+  fwdS: number,
+  fwdU: number,
   out: SurfaceSample,
 ): void {
-  const g = evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES);
-  const dhds =
-    (heightAt(ctx, ts0, s + NORMAL_EPS_M, u) - heightAt(ctx, ts0, s - NORMAL_EPS_M, u)) *
-    INV_TWO_EPS;
-  const dhdu =
-    (heightAt(ctx, ts0, s, u + NORMAL_EPS_M) - heightAt(ctx, ts0, s, u - NORMAL_EPS_M)) *
-    INV_TWO_EPS;
-  const invLen = 1 / Math.sqrt(dhds * dhds + dhdu * dhdu + 1);
-  const ns = -dhds * invLen;
-  const nu = -dhdu * invLen;
-  const nh = invLen;
-  out.clearance = (h + radiusM - g) * nh - radiusM;
-  out.ns = ns;
-  out.nu = nu;
-  out.nh = nh;
+  const g = sampleNormalisedHeight(ts0, s, u);
+  const rOuter = Math.max(0, radiusM - OUTER_RIM_INSET_M);
+  const gradEps = radiusM > 0 ? Math.max(MIN_GRAD_EPS_M, rOuter) : 0.25;
+  const invTwoEps = 1 / (2 * gradEps);
+
+  const zPS = sampleWrappedHeight(ts0, s + gradEps, u);
+  const zMS = sampleWrappedHeight(ts0, s - gradEps, u);
+  const zPU = sampleWrappedHeight(ts0, s, u + gradEps);
+  const zMU = sampleWrappedHeight(ts0, s, u - gradEps);
+  const dhds = (zPS - zMS) * invTwoEps;
+  const dhdu = (zPU - zMU) * invTwoEps;
+  const gradSq = dhds * dhds + dhdu * dhdu;
+
+  const cH = h + radiusM;
+
+  // Deeply underground (sphere center itself at or below terrain directly underneath):
+  // fall back to center tangent plane so vertical recovery pushes cleanly above ground.
+  if (cH <= g) {
+    const invLen = 1 / Math.sqrt(gradSq + 1);
+    out.clearance = (cH - g) * invLen - radiusM;
+    out.ns = -dhds * invLen;
+    out.nu = -dhdu * invLen;
+    out.nh = invLen;
+    out.underground = true;
+    return;
+  }
+
+  out.underground = false;
+  out.clearance = h - g;
+  out.ns = 0;
+  out.nu = 0;
+  out.nh = 1;
+
+  if (radiusM <= 0) return;
+
+  const rSq = radiusM * radiusM;
+  if (gradEps <= radiusM) {
+    considerHemispherePoint(gradEps, 0, zPS, cH, radiusM, rSq, out);
+    considerHemispherePoint(-gradEps, 0, zMS, cH, radiusM, rSq, out);
+    considerHemispherePoint(0, gradEps, zPU, cH, radiusM, rSq, out);
+    considerHemispherePoint(0, -gradEps, zMU, cH, radiusM, rSq, out);
+  }
+
+  // Probe the outer forward footprint on diagonal sweeps so angled walls at the outer rim cannot
+  // slip between the cardinal probes when center gradients are flat.
+  let diagTriggered = false;
+  if (rOuter > 0 && Math.abs(fwdS) > 1e-4 && Math.abs(fwdU) > 1e-4) {
+    const dx = fwdS * rOuter;
+    const dy = fwdU * rOuter;
+    const zFwd = sampleWrappedHeight(ts0, s + dx, u + dy);
+    const prevClr = out.clearance;
+    considerHemispherePoint(dx, dy, zFwd, cH, radiusM, rSq, out);
+    if (
+      out.clearance < prevClr ||
+      (gradSq <= SLOPE_HORIZ_SQ_EPS && zFwd > g + CURVATURE_REFINE_M)
+    ) {
+      diagTriggered = true;
+    }
+  }
+
+  // On non-flat terrain, evaluate the uphill planar tangent point; run corner refinement only
+  // when local curvature or a steep uphill cardinal suggests a convex lip or concave crease.
+  if (gradSq > SLOPE_HORIZ_SQ_EPS) {
+    const gradLen = Math.sqrt(gradSq);
+    const invLen = 1 / Math.sqrt(gradSq + 1);
+    const upS = dhds / gradLen;
+    const upU = dhdu / gradLen;
+    const dTan = radiusM * gradLen * invLen;
+    const zTan = sampleWrappedHeight(ts0, s + dTan * upS, u + dTan * upU);
+    considerHemispherePoint(dTan * upS, dTan * upU, zTan, cH, radiusM, rSq, out);
+
+    const curvS = Math.abs(zPS + zMS - 2 * g);
+    const curvU = Math.abs(zPU + zMU - 2 * g);
+    const nonPlanarTan = Math.abs(zTan - (g + gradLen * dTan));
+    if (
+      curvS > CURVATURE_REFINE_M ||
+      curvU > CURVATURE_REFINE_M ||
+      nonPlanarTan > CURVATURE_REFINE_M
+    ) {
+      const dMax = Math.min(
+        rOuter > 0 ? rOuter : radiusM * 0.99,
+        Math.max(dTan + 0.08, radiusM * 0.65),
+      );
+      refineUphillContact(
+        sampleWrappedHeight,
+        ts0,
+        s,
+        u,
+        h,
+        g,
+        cH,
+        radiusM,
+        rSq,
+        upS,
+        upU,
+        dMax,
+        out,
+      );
+    }
+  }
+
+  if (diagTriggered) {
+    refineUphillContact(
+      sampleWrappedHeight,
+      ts0,
+      s,
+      u,
+      h,
+      g,
+      cH,
+      radiusM,
+      rSq,
+      fwdS,
+      fwdU,
+      rOuter,
+      out,
+    );
+  }
+}
+
+function resolvePenetration(f: RingPos, sample: SurfaceSample, circumferenceM: number): RingPos {
+  if (sample.underground || sample.nh >= WALKABLE_RESOLVE_NH) {
+    return {
+      ts0: f.ts0,
+      s: f.s,
+      u: f.u,
+      h: f.h - sample.clearance / Math.max(sample.nh, 0.05),
+    };
+  }
+  const push = -sample.clearance;
+  return normalisePos(
+    {
+      ts0: f.ts0,
+      s: f.s + push * sample.ns,
+      u: f.u + push * sample.nu,
+      h: f.h + push * sample.nh,
+    },
+    circumferenceM,
+  );
 }
 
 /**
- * Build a `Ground` service backed by `ctx`'s height field.
- *
- * Conventions (aligned with `player-controller`):
- * - `from.h` and `to.h` are the capsule's **foot (bottom)** height above the datum (m).
- * - `hitNormal` is a unit vector in local `(s, u, h)` order (`[0, 0, 1]` on flat ground,
- *   `[0, ±1, 0]` at the rim walls `u = ±widthM / 2`).
+ * Build a `Ground` service backed by explicit height samplers (used by `groundFor` and unit tests).
  */
-export function groundFor(ctx: RingContext): Ground {
-  const c = ctx.spec.circumferenceM;
-  const tilesAround0 = ctx.tilesAround0;
-  const halfW = ctx.halfWidthM;
-  const sample: SurfaceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
+export function groundFromHeight(
+  circumferenceM: number,
+  halfWidthM: number,
+  sampleWrappedHeight: HeightSampler,
+  sampleNormalisedHeight: HeightSampler = sampleWrappedHeight,
+): Ground {
+  const tilesAround0 = Math.round(circumferenceM / TILE_BASE_M);
+  const sample: SurfaceSample = { clearance: 0, ns: 0, nu: 0, nh: 1, underground: false };
 
   return {
     heightAt(ts0: number, s: number, u: number): number {
-      return heightAt(ctx, ts0, s, u);
+      return sampleWrappedHeight(ts0, s, u);
     },
 
     sweepCapsule(from: RingPos, to: RingPos, radiusM: number, _heightM: number): CapsuleHit {
       const r = Math.max(radiusM, 0);
-      const f = normalisePos(from, c);
-      const tPos = normalisePos(to, c);
-      const ds = deltaPosS(f, tPos, c);
+      const f = normalisePos(from, circumferenceM);
+      const tPos = normalisePos(to, circumferenceM);
+      const ds = deltaPosS(f, tPos, circumferenceM);
       const du = tPos.u - f.u;
       const dh = tPos.h - f.h;
 
       // Check rim wall bounds at u = ±(widthM / 2 - radiusM).
-      const uLimit = Math.max(0, halfW - r);
+      const uLimit = Math.max(0, halfWidthM - r);
       let tMax = 1;
       let rimNormal: readonly [number, number, number] | undefined;
       if (f.u > uLimit && du >= 0) {
@@ -133,14 +390,27 @@ export function groundFor(ctx: RingContext): Ground {
       }
 
       const dist = Math.sqrt(ds * ds + du * du + dh * dh);
-      sampleSurface(ctx, f.ts0, f.s, f.u, f.h, r, sample);
+      const horizLen = Math.sqrt(ds * ds + du * du);
+      const fwdS = horizLen > 1e-6 ? ds / horizLen : 0;
+      const fwdU = horizLen > 1e-6 ? du / horizLen : 0;
+      sampleSurface(
+        sampleNormalisedHeight,
+        sampleWrappedHeight,
+        f.ts0,
+        f.s,
+        f.u,
+        f.h,
+        r,
+        fwdS,
+        fwdU,
+        sample,
+      );
       const dot0 = ds * sample.ns + du * sample.nu + dh * sample.nh;
 
       if (dist === 0) {
         if (sample.clearance < -CONTACT_EPS_M) {
-          const liftedH = f.h - sample.clearance / sample.nh;
           return {
-            pos: { ts0: f.ts0, s: f.s, u: f.u, h: liftedH },
+            pos: resolvePenetration(f, sample, circumferenceM),
             hitNormal: [sample.ns, sample.nu, sample.nh],
           };
         }
@@ -149,11 +419,10 @@ export function groundFor(ctx: RingContext): Ground {
 
       let start = f;
       let target = tPos;
-      // Resolve initial penetration regardless of movement direction before searching for a
-      // new contact, so upward sweeps from underground never stay stuck inside the surface.
+      // Resolve initial penetration before searching for a new contact so underground or
+      // lip-skimming sweeps never stall at t = 0 with a negative initial clearance.
       if (sample.clearance < -EMBED_EPS_M) {
-        const lift = -sample.clearance / sample.nh;
-        const lifted: RingPos = { ts0: f.ts0, s: f.s, u: f.u, h: f.h + lift };
+        const lifted = resolvePenetration(f, sample, circumferenceM);
         if (dot0 <= 0) {
           return {
             pos: lifted,
@@ -163,7 +432,7 @@ export function groundFor(ctx: RingContext): Ground {
         start = lifted;
         target = normalisePos(
           { ts0: lifted.ts0, s: lifted.s + ds, u: lifted.u + du, h: lifted.h + dh },
-          c,
+          circumferenceM,
         );
       } else if (sample.clearance <= CONTACT_EPS_M && dot0 < -1e-6) {
         // Resting on the surface and pushing straight into it: block immediately.
@@ -171,6 +440,14 @@ export function groundFor(ctx: RingContext): Ground {
           pos: f,
           hitNormal: [sample.ns, sample.nu, sample.nh],
         };
+      } else if (sample.clearance < -CONTACT_EPS_M) {
+        // Grazing negative clearance (-EMBED_EPS_M <= clearance < -CONTACT_EPS_M) moving
+        // tangentially/outward: nudge start out to zero clearance so bisection stays well-bracketed.
+        start = resolvePenetration(f, sample, circumferenceM);
+        target = normalisePos(
+          { ts0: start.ts0, s: start.s + ds, u: start.u + du, h: start.h + dh },
+          circumferenceM,
+        );
       }
 
       // Step along [0, tMax] fine enough not to tunnel through slopes or local bumps.
@@ -181,23 +458,54 @@ export function groundFor(ctx: RingContext): Ground {
       for (let i = 1; i <= steps; i++) {
         const ti = (tMax * i) / steps;
         const p = posAtFraction(start, ds, du, dh, ti, tilesAround0);
-        sampleSurface(ctx, p.ts0, p.s, p.u, p.h, r, sample);
+        sampleSurface(
+          sampleNormalisedHeight,
+          sampleWrappedHeight,
+          p.ts0,
+          p.s,
+          p.u,
+          p.h,
+          r,
+          fwdS,
+          fwdU,
+          sample,
+        );
         if (sample.clearance < -CONTACT_EPS_M) {
-          // Refine first contact inside [tPrev, ti] by bisection.
+          // Refine first contact inside [tPrev, ti] by bisection, keeping the normal from the
+          // penetrating (`hi`) side so discontinuous vertical steps report their wall normal.
+          let hitNs = sample.ns;
+          let hitNu = sample.nu;
+          let hitNh = sample.nh;
           let lo = tPrev;
           let hi = ti;
           for (let b = 0; b < BISECT_ITERS; b++) {
             const mid = (lo + hi) * 0.5;
             const pm = posAtFraction(start, ds, du, dh, mid, tilesAround0);
-            sampleSurface(ctx, pm.ts0, pm.s, pm.u, pm.h, r, sample);
-            if (sample.clearance >= 0) lo = mid;
-            else hi = mid;
+            sampleSurface(
+              sampleNormalisedHeight,
+              sampleWrappedHeight,
+              pm.ts0,
+              pm.s,
+              pm.u,
+              pm.h,
+              r,
+              fwdS,
+              fwdU,
+              sample,
+            );
+            if (sample.clearance >= -1e-9) {
+              lo = mid;
+            } else {
+              hi = mid;
+              hitNs = sample.ns;
+              hitNu = sample.nu;
+              hitNh = sample.nh;
+            }
           }
           const hitPos = posAtFraction(start, ds, du, dh, lo, tilesAround0);
-          sampleSurface(ctx, hitPos.ts0, hitPos.s, hitPos.u, hitPos.h, r, sample);
           return {
             pos: hitPos,
-            hitNormal: [sample.ns, sample.nu, sample.nh],
+            hitNormal: [hitNs, hitNu, hitNh],
           };
         }
         tPrev = ti;
@@ -212,4 +520,21 @@ export function groundFor(ctx: RingContext): Ground {
       return { pos: target };
     },
   };
+}
+
+/**
+ * Build a `Ground` service backed by `ctx`'s height field.
+ *
+ * Conventions (aligned with `player-controller`):
+ * - `from.h` and `to.h` are the capsule's **foot (bottom)** height above the datum (m).
+ * - `hitNormal` is a unit vector in local `(s, u, h)` order (`[0, 0, 1]` on flat ground,
+ *   `[0, ±1, 0]` at the rim walls `u = ±widthM / 2`).
+ */
+export function groundFor(ctx: RingContext): Ground {
+  return groundFromHeight(
+    ctx.spec.circumferenceM,
+    ctx.halfWidthM,
+    (ts0, s, u) => heightAt(ctx, ts0, s, u),
+    (ts0, s, u) => evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES),
+  );
 }

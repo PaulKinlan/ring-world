@@ -33,7 +33,6 @@ function start(extra: Partial<InputOptions> = {}): InputHandle {
   handle = startInput(target, buffer, {
     bindings: defaultBindings,
     gamepad: false,
-    tapLatchMs: 0,
     ...extra,
   });
   return handle;
@@ -298,12 +297,12 @@ describe('virtual actions', () => {
   it('press and release buttons without cancelling a held physical key', () => {
     start();
     handle?.setVirtualAction('survey', true);
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.survey, surveyPresses: 1 });
     key('keydown', 'KeyE');
     handle?.setVirtualAction('survey', false);
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.survey, surveyPresses: 1 });
     key('keyup', 'KeyE');
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(0);
+    expect(read()).toMatchObject({ buttons: 0, surveyPresses: 1 });
   });
 
   it('every virtual action sets its bit, and blur releases them', () => {
@@ -317,6 +316,37 @@ describe('virtual actions', () => {
     expect(b & INPUT_BUTTONS.flyToggle).toBeTruthy();
     window.dispatchEvent(new Event('blur'));
     expect(read().buttons).toBe(0);
+  });
+
+  it('releaseAll() drops held touch stick, look thumb, virtual buttons, and key look cleanly', async () => {
+    start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
+    const stickStates: TouchStickState[] = [];
+    handle?.onTouchStick((s) => stickStates.push({ ...s }));
+    ptr('pointerdown', 1, 50, 100);
+    ptr('pointermove', 1, 50, 20);
+    ptr('pointerdown', 2, 300, 100);
+    handle?.setVirtualAction('jump', true);
+    handle?.setVirtualAction('flyToggle', true);
+    key('keydown', 'ArrowRight');
+
+    expect(read().moveY).toBeGreaterThan(0.5);
+    expect(handle?.isLooking()).toBe(true);
+    expect(read().buttons).toBe(INPUT_BUTTONS.jump | INPUT_BUTTONS.flyToggle);
+
+    handle?.releaseAll();
+    expect(read().moveX).toBe(0);
+    expect(read().moveY).toBe(0);
+    expect(read().buttons).toBe(0);
+    expect(handle?.isLooking()).toBe(false);
+    expect(stickStates.at(-1)?.active).toBe(false);
+
+    const lookAtRelease = read().lookAccumX;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(read().lookAccumX).toBe(lookAtRelease);
+
+    // Subsequent touch and virtual inputs still work after releaseAll().
+    handle?.setVirtualAction('survey', true);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
   });
 });
 

@@ -1,0 +1,442 @@
+// GPU frustum + LOD band + rank-thinning compaction compute shader (prepended with
+// FRAME_UNIFORMS_WGSL and CYLINDER_MATH_WGSL). Splits non-fading opaque trees from the narrow
+// 20% cross-fade ramps so the opaque render pipeline has no `discard` (preserving hardware HSR
+// and early-Z rejection on TBDR GPUs such as Apple Metal 3). Keeps firstInstance = 0 in every
+// indirect draw command for WebGPU core spec compatibility.
+
+const MAX_VARIANTS: u32 = 64u;
+// Buckets:
+//   0..63    Band 0 (LOD 0 full) opaque (no discard)
+//   64..127  Band 1 (LOD 1 simple) opaque (no discard)
+//   128..191 Band 0 (LOD 0 full) dither cross-fade
+//   192..255 Band 1 (LOD 1 simple) dither cross-fade
+//   256..319 Band 2 impostor billboards
+const MESH_BUCKET_COUNT: u32 = 256u;
+const BUCKET_COUNT: u32 = 320u;
+const CURSOR_OFFSET: u32 = 320u;
+const BASE_OFFSET: u32 = 640u;
+const IMPOSTOR_ARGS_U32_OFFSET: u32 = 1280u; // 256 * 5 u32s for mesh DrawIndexedIndirectArgs
+const MAX_INSTANCES_PER_TILE: u32 = 4096u;
+const PLANT_TILE_EDGE_M: f32 = 256.0;
+const MAX_PACKED_SCALE: f32 = 16.0;
+const TWO_PI: f32 = 6.283185307179586;
+const INV_65535: f32 = 1.0 / 65535.0;
+const INV_1023: f32 = 1.0 / 1023.0;
+const INV_4096: f32 = 1.0 / 4096.0;
+const IMP_MID_KEEP: f32 = 0.5;
+const IMP_FAR_KEEP: f32 = 0.2;
+const OPAQUE_THRESHOLD: f32 = 0.999;
+
+struct CullConfig {
+  plane0: vec4<f32>,
+  plane1: vec4<f32>,
+  plane2: vec4<f32>,
+  plane3: vec4<f32>,
+  plane4: vec4<f32>,
+  // fullFadeStart, fullEnd, simpleFadeStart, simpleEnd
+  meshBands: vec4<f32>,
+  // denseFadeStart, denseEnd, midFadeStart, midEnd
+  impThinBands: vec4<f32>,
+  // farFadeStart, farEnd, unused, unused
+  impFarBands: vec4<f32>,
+  // x: variantCount, y: chunkCount, z: maxVisibleMesh, w: maxVisibleImpostor
+  countsAndCaps: vec4<u32>,
+  // x: frustumCull (0 or 1), yzw: unused
+  options: vec4<u32>,
+};
+
+struct VariantInfo {
+  // x: species, y: flags (bit 0 = meshReady, bit 1 = impostorReady), z: baseVertex, w: reserved
+  header: vec4<u32>,
+  // x: lod0FirstIndex, y: lod0IndexCount, z: lod1FirstIndex, w: lod1IndexCount
+  lods: vec4<u32>,
+  // x: heightM, y: radiusM, z: boundRadiusM, w: reserved
+  dims: vec4<f32>,
+};
+
+struct VariantTable {
+  entries: array<VariantInfo, 64>,
+};
+
+struct CullTile {
+  // xy: camera-relative tile corner (ds, du) m; zw: periodic 4096 m anchor (s, u) for wind phase
+  originAndAnchor: vec4<f32>,
+  // x: poolSlotIndex, y: activePrefixCount, z: bandMask, w: reserved
+  slotInfo: vec4<u32>,
+};
+
+struct VisibleTree {
+  // x: camera-relative ds (m), y: camera-relative du (m), z: terrain h (m), w: uniform scale
+  posScale: vec4<f32>,
+  // x: yaw (rad), y: tint (0..1), z: signed fadeCode (-1..1), w: deterministic wind phase (rad)
+  yawTintFadePhase: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> cfg: CullConfig;
+@group(0) @binding(2) var<uniform> variants: VariantTable;
+@group(0) @binding(3) var<storage, read> cullTiles: array<CullTile>;
+@group(0) @binding(4) var<storage, read> chunks: array<u32>;
+@group(0) @binding(5) var<storage, read> packedPool: array<vec4<u32>>;
+@group(0) @binding(6) var<storage, read_write> counters: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> indirectArgs: array<u32>;
+@group(0) @binding(8) var<storage, read_write> visibleInstances: array<VisibleTree>;
+
+fn ramp01(edge0: f32, edge1: f32, x: f32) -> f32 {
+  let span = edge1 - edge0;
+  if (span <= 0.0) {
+    return select(0.0, 1.0, x >= edge1);
+  }
+  return clamp((x - edge0) / span, 0.0, 1.0);
+}
+
+fn sphereInsideFrustum(center: vec3<f32>, radius: f32) -> bool {
+  if (cfg.options.x == 0u) {
+    return true;
+  }
+  if (dot(cfg.plane0.xyz, center) + cfg.plane0.w < -radius) { return false; }
+  if (dot(cfg.plane1.xyz, center) + cfg.plane1.w < -radius) { return false; }
+  if (dot(cfg.plane2.xyz, center) + cfg.plane2.w < -radius) { return false; }
+  if (dot(cfg.plane3.xyz, center) + cfg.plane3.w < -radius) { return false; }
+  if (dot(cfg.plane4.xyz, center) + cfg.plane4.w < -radius) { return false; }
+  return true;
+}
+
+struct EvalResult {
+  // bit 0 = full opaque, bit 1 = simple opaque, bit 2 = full fade, bit 3 = simple fade, bit 4 = impostor
+  bucketMask: u32,
+  variantSlot: u32,
+  ds: f32,
+  du: f32,
+  h: f32,
+  scale: f32,
+  yaw: f32,
+  tint: f32,
+  phase: f32,
+  fadeFull: f32,
+  fadeSimple: f32,
+  fadeImpostor: f32,
+  impostorScale: f32,
+};
+
+fn evaluatePacked(tile: CullTile, raw: vec4<u32>) -> EvalResult {
+  var res: EvalResult;
+  res.bucketMask = 0u;
+
+  let vSlot = raw.w & 0xffu;
+  if (vSlot >= cfg.countsAndCaps.x || vSlot >= MAX_VARIANTS) {
+    return res;
+  }
+  let vInfo = variants.entries[vSlot];
+  let readyFlags = vInfo.header.y;
+  if (readyFlags == 0u) {
+    return res;
+  }
+
+  let localDs = f32(raw.x & 0xffffu) * INV_65535 * PLANT_TILE_EDGE_M;
+  let localDu = f32((raw.x >> 16u) & 0xffffu) * INV_65535 * PLANT_TILE_EDGE_M;
+  let h = bitcast<f32>(raw.y);
+  let yaw = f32(raw.z & 0xffffu) * INV_65535 * TWO_PI;
+  let scale = f32((raw.z >> 16u) & 0xffffu) * INV_65535 * MAX_PACKED_SCALE;
+  let tint = f32((raw.w >> 8u) & 0x3ffu) * INV_1023;
+  let rankNorm = f32((raw.w >> 18u) & 0xfffu) * INV_4096;
+
+  let ds = tile.originAndAnchor.x + localDs;
+  let du = tile.originAndAnchor.y + localDu;
+  let heightM = vInfo.dims.x * scale;
+  let boundR = vInfo.dims.z * scale;
+  let camH = frame.cameraRing.z;
+  let R = max(1000.0, frame.ring.x);
+
+  // Evaluate inner-cylinder trig once and reuse for both base distance and bounding-sphere center.
+  let theta = ds / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = sincSafe(theta);
+  let s2 = sincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let twoSinHalfSq = 2.0 * sinHalf * sinHalf;
+  let arcX = ds * s1;
+  let arcZ = ds * (s2 * sinHalf);
+  let baseCamRel = vec3<f32>(
+    arcX - h * sinTheta,
+    du,
+    (h - camH) + arcZ - h * twoSinHalfSq,
+  );
+  let distM = length(baseCamRel);
+
+  let impEnd = cfg.impFarBands.y;
+  if (distM >= impEnd) {
+    return res;
+  }
+
+  let fullFadeStart = cfg.meshBands.x;
+  let fullEnd = cfg.meshBands.y;
+  let simpleFadeStart = cfg.meshBands.z;
+  let simpleEnd = cfg.meshBands.w;
+  let t01 = ramp01(fullFadeStart, fullEnd, distM);
+  let t12 = ramp01(simpleFadeStart, simpleEnd, distM);
+
+  var mask: u32 = 0u;
+  let meshReady = (readyFlags & 1u) != 0u;
+  let impReady = (readyFlags & 2u) != 0u;
+  let tileMask = tile.slotInfo.z;
+
+  if (meshReady && (tileMask & 1u) != 0u && vInfo.lods.y > 0u && distM < fullEnd) {
+    let wFull = 1.0 - t01;
+    if (wFull >= OPAQUE_THRESHOLD) {
+      mask = mask | 1u;
+      res.fadeFull = 1.0;
+    } else if (wFull > 0.001) {
+      mask = mask | 4u;
+      res.fadeFull = wFull;
+    }
+  }
+
+  if (
+    meshReady &&
+    (tileMask & 2u) != 0u &&
+    vInfo.lods.w > 0u &&
+    distM >= fullFadeStart &&
+    distM < simpleEnd
+  ) {
+    if (distM < fullEnd) {
+      if (t01 >= OPAQUE_THRESHOLD) {
+        mask = mask | 2u;
+        res.fadeSimple = 1.0;
+      } else if (t01 > 0.001) {
+        mask = mask | 8u;
+        res.fadeSimple = -t01;
+      }
+    } else {
+      let wOut = 1.0 - t12;
+      if (wOut >= OPAQUE_THRESHOLD) {
+        mask = mask | 2u;
+        res.fadeSimple = 1.0;
+      } else if (wOut > 0.001) {
+        mask = mask | 8u;
+        res.fadeSimple = wOut;
+      }
+    }
+  }
+
+  var impScale = 1.0;
+  if (impReady && (tileMask & 4u) != 0u && distM >= simpleFadeStart && distM < impEnd) {
+    let tDense = ramp01(cfg.impThinBands.x, cfg.impThinBands.y, distM);
+    let tMid = ramp01(cfg.impThinBands.z, cfg.impThinBands.w, distM);
+    let tFar = ramp01(cfg.impFarBands.x, impEnd, distM);
+
+    var keepOut = 0.0;
+    if (rankNorm >= IMP_MID_KEEP) {
+      keepOut = 1.0 - tDense;
+      impScale = 1.0;
+    } else if (rankNorm >= IMP_FAR_KEEP) {
+      keepOut = 1.0 - tMid;
+      impScale = sqrt(1.0 + tDense);
+    } else {
+      keepOut = 1.0 - tFar;
+      impScale = select(
+        sqrt(2.0 + 3.0 * tMid),
+        sqrt(1.0 + tDense),
+        distM < cfg.impThinBands.z,
+      );
+    }
+
+    if (distM < simpleEnd) {
+      if (t12 > 0.001) {
+        mask = mask | 16u;
+        res.fadeImpostor = -t12;
+        res.impostorScale = impScale;
+      }
+    } else if (keepOut > 0.001) {
+      mask = mask | 16u;
+      res.fadeImpostor = keepOut;
+      res.impostorScale = impScale;
+    }
+  }
+
+  if (mask == 0u) {
+    return res;
+  }
+
+  let effectiveMult = select(1.0, impScale, (mask & 16u) != 0u);
+  let centerH = h + 0.5 * heightM * effectiveMult;
+  let centerCamRel = vec3<f32>(
+    arcX - centerH * sinTheta,
+    du,
+    (centerH - camH) + arcZ - centerH * twoSinHalfSq,
+  );
+  let cullR = boundR * effectiveMult * 1.12 + 2.0;
+  if (!sphereInsideFrustum(centerCamRel, cullR)) {
+    return res;
+  }
+
+  let anchorS = tile.originAndAnchor.z + localDs;
+  let anchorU = tile.originAndAnchor.w + localDu;
+  res.bucketMask = mask;
+  res.variantSlot = vSlot;
+  res.ds = ds;
+  res.du = du;
+  res.h = h;
+  res.scale = scale;
+  res.yaw = yaw;
+  res.tint = tint;
+  res.phase = fract(anchorS * 0.0731 + anchorU * 0.1193 + yaw * 0.15915) * TWO_PI;
+  return res;
+}
+
+@compute @workgroup_size(64)
+fn csClear(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i < BUCKET_COUNT) {
+    atomicStore(&counters[i], 0u);
+    atomicStore(&counters[CURSOR_OFFSET + i], 0u);
+    atomicStore(&counters[BASE_OFFSET + i], 0u);
+  }
+}
+
+@compute @workgroup_size(64)
+fn csCount(
+  @builtin(workgroup_id) wgId: vec3<u32>,
+  @builtin(local_invocation_id) localId: vec3<u32>,
+) {
+  if (wgId.x >= cfg.countsAndCaps.y) {
+    return;
+  }
+  let packedChunk = chunks[wgId.x];
+  let tileIdx = packedChunk & 0xffffu;
+  let localIdx = ((packedChunk >> 16u) << 6u) + localId.x;
+  let tile = cullTiles[tileIdx];
+  if (localIdx >= tile.slotInfo.y) {
+    return;
+  }
+  let raw = packedPool[tile.slotInfo.x * MAX_INSTANCES_PER_TILE + localIdx];
+  let ev = evaluatePacked(tile, raw);
+  let m = ev.bucketMask;
+  if (m == 0u) {
+    return;
+  }
+  if ((m & 1u) != 0u) { atomicAdd(&counters[ev.variantSlot], 1u); }
+  if ((m & 2u) != 0u) { atomicAdd(&counters[MAX_VARIANTS + ev.variantSlot], 1u); }
+  if ((m & 4u) != 0u) { atomicAdd(&counters[MAX_VARIANTS * 2u + ev.variantSlot], 1u); }
+  if ((m & 8u) != 0u) { atomicAdd(&counters[MAX_VARIANTS * 3u + ev.variantSlot], 1u); }
+  if ((m & 16u) != 0u) { atomicAdd(&counters[MESH_BUCKET_COUNT + ev.variantSlot], 1u); }
+}
+
+@compute @workgroup_size(1)
+fn csPrefixSum() {
+  let maxMesh = cfg.countsAndCaps.z;
+  let maxImp = cfg.countsAndCaps.w;
+  var meshCursor: u32 = 0u;
+  for (var b: u32 = 0u; b < MESH_BUCKET_COUNT; b = b + 1u) {
+    let requested = atomicLoad(&counters[b]);
+    let avail = maxMesh - meshCursor;
+    let granted = min(requested, avail);
+    atomicStore(&counters[b], granted);
+    atomicStore(&counters[BASE_OFFSET + b], meshCursor);
+    atomicStore(&counters[CURSOR_OFFSET + b], 0u);
+    meshCursor = meshCursor + granted;
+
+    let groupIdx = b / MAX_VARIANTS;
+    let vSlot = b % MAX_VARIANTS;
+    let isLod1 = (groupIdx & 1u) != 0u;
+    let vInfo = variants.entries[vSlot];
+    let argBase = b * 5u;
+    indirectArgs[argBase + 0u] = select(vInfo.lods.y, vInfo.lods.w, isLod1);
+    indirectArgs[argBase + 1u] = granted;
+    indirectArgs[argBase + 2u] = select(vInfo.lods.x, vInfo.lods.z, isLod1);
+    indirectArgs[argBase + 3u] = vInfo.header.z;
+    indirectArgs[argBase + 4u] = 0u;
+  }
+
+  var impCursor: u32 = maxMesh;
+  let impLimit = maxMesh + maxImp;
+  for (var v: u32 = 0u; v < MAX_VARIANTS; v = v + 1u) {
+    let b = MESH_BUCKET_COUNT + v;
+    let requested = atomicLoad(&counters[b]);
+    let avail = impLimit - impCursor;
+    let granted = min(requested, avail);
+    atomicStore(&counters[b], granted);
+    atomicStore(&counters[BASE_OFFSET + b], impCursor);
+    atomicStore(&counters[CURSOR_OFFSET + b], 0u);
+    impCursor = impCursor + granted;
+
+    let argBase = IMPOSTOR_ARGS_U32_OFFSET + v * 4u;
+    indirectArgs[argBase + 0u] = 6u;
+    indirectArgs[argBase + 1u] = granted;
+    indirectArgs[argBase + 2u] = 0u;
+    indirectArgs[argBase + 3u] = 0u;
+  }
+}
+
+fn emitTree(bucket: u32, tree: VisibleTree) {
+  let limit = atomicLoad(&counters[bucket]);
+  let slot = atomicAdd(&counters[CURSOR_OFFSET + bucket], 1u);
+  if (slot < limit) {
+    let base = atomicLoad(&counters[BASE_OFFSET + bucket]);
+    visibleInstances[base + slot] = tree;
+  }
+}
+
+@compute @workgroup_size(64)
+fn csScatter(
+  @builtin(workgroup_id) wgId: vec3<u32>,
+  @builtin(local_invocation_id) localId: vec3<u32>,
+) {
+  if (wgId.x >= cfg.countsAndCaps.y) {
+    return;
+  }
+  let packedChunk = chunks[wgId.x];
+  let tileIdx = packedChunk & 0xffffu;
+  let localIdx = ((packedChunk >> 16u) << 6u) + localId.x;
+  let tile = cullTiles[tileIdx];
+  if (localIdx >= tile.slotInfo.y) {
+    return;
+  }
+  let raw = packedPool[tile.slotInfo.x * MAX_INSTANCES_PER_TILE + localIdx];
+  let ev = evaluatePacked(tile, raw);
+  let m = ev.bucketMask;
+  if (m == 0u) {
+    return;
+  }
+
+  if ((m & 1u) != 0u) {
+    emitTree(
+      ev.variantSlot,
+      VisibleTree(vec4<f32>(ev.ds, ev.du, ev.h, ev.scale), vec4<f32>(ev.yaw, ev.tint, 1.0, ev.phase)),
+    );
+  }
+  if ((m & 2u) != 0u) {
+    emitTree(
+      MAX_VARIANTS + ev.variantSlot,
+      VisibleTree(vec4<f32>(ev.ds, ev.du, ev.h, ev.scale), vec4<f32>(ev.yaw, ev.tint, 1.0, ev.phase)),
+    );
+  }
+  if ((m & 4u) != 0u) {
+    emitTree(
+      MAX_VARIANTS * 2u + ev.variantSlot,
+      VisibleTree(
+        vec4<f32>(ev.ds, ev.du, ev.h, ev.scale),
+        vec4<f32>(ev.yaw, ev.tint, ev.fadeFull, ev.phase),
+      ),
+    );
+  }
+  if ((m & 8u) != 0u) {
+    emitTree(
+      MAX_VARIANTS * 3u + ev.variantSlot,
+      VisibleTree(
+        vec4<f32>(ev.ds, ev.du, ev.h, ev.scale),
+        vec4<f32>(ev.yaw, ev.tint, ev.fadeSimple, ev.phase),
+      ),
+    );
+  }
+  if ((m & 16u) != 0u) {
+    emitTree(
+      MESH_BUCKET_COUNT + ev.variantSlot,
+      VisibleTree(
+        vec4<f32>(ev.ds, ev.du, ev.h, ev.scale * ev.impostorScale),
+        vec4<f32>(ev.yaw, ev.tint, ev.fadeImpostor, ev.phase),
+      ),
+    );
+  }
+}
