@@ -1,0 +1,298 @@
+// Deterministic sparse edit log, exact chunk-restoring undo, replay, and snapshot persistence
+// hooks for player terrain digging (task sim-digging, design 10 & 22).
+import { floorMod, normalisePos } from '@arcward/core';
+import {
+  chunkKeyAt,
+  chunkKeyId,
+  createVolumeStore,
+  type RingContext,
+  VOLUME_BAND_M,
+  VOLUME_CHUNK_VOXELS,
+  VOLUME_VOXEL_M,
+  type VolumeBrushOp,
+  type VolumeChunkKey,
+  type VolumeEditResult,
+  type VolumeStore,
+} from '@arcward/worldgen';
+
+/** Version tag stored in exported digging snapshots. */
+export const DIG_SNAPSHOT_VERSION = 1;
+/** Default bounded undo history depth. */
+export const DEFAULT_MAX_EDIT_HISTORY = 128;
+
+const CHUNK_EXTENT_M = VOLUME_CHUNK_VOXELS * VOLUME_VOXEL_M;
+const CHUNKS_PER_TILE0 = 64 / CHUNK_EXTENT_M;
+
+export interface DigEditEntry {
+  readonly seq: number;
+  readonly tick: number;
+  readonly op: VolumeBrushOp;
+  readonly touched: readonly VolumeChunkKey[];
+  readonly hitFoundation: boolean;
+  readonly clampedVoxels: number;
+}
+
+export interface DigSnapshot {
+  readonly version: typeof DIG_SNAPSHOT_VERSION;
+  readonly chunks: readonly ArrayBuffer[];
+}
+
+export interface DigUndoResult {
+  readonly entry: DigEditEntry;
+  readonly touched: readonly VolumeChunkKey[];
+}
+
+interface StoredEditRecord {
+  readonly entry: DigEditEntry;
+  /** Exact pre-edit packed chunk bytes (null means the chunk did not exist before this edit). */
+  readonly before: ReadonlyMap<
+    string,
+    { readonly key: VolumeChunkKey; readonly bytes: ArrayBuffer | null }
+  >;
+}
+
+function cloneOp(op: VolumeBrushOp): VolumeBrushOp {
+  const centre = {
+    ts0: op.centre.ts0,
+    s: op.centre.s,
+    u: op.centre.u,
+    h: op.centre.h,
+  };
+  switch (op.kind) {
+    case 'dig':
+      return {
+        kind: 'dig',
+        centre,
+        radiusM: op.radiusM,
+        ...(op.strength !== undefined ? { strength: op.strength } : {}),
+      };
+    case 'fill':
+      return {
+        kind: 'fill',
+        centre,
+        radiusM: op.radiusM,
+        material: op.material,
+        ...(op.strength !== undefined ? { strength: op.strength } : {}),
+      };
+    case 'flatten':
+      return {
+        kind: 'flatten',
+        centre,
+        radiusM: op.radiusM,
+        targetHM: op.targetHM,
+        ...(op.strength !== undefined ? { strength: op.strength } : {}),
+      };
+    case 'smooth':
+      return {
+        kind: 'smooth',
+        centre,
+        radiusM: op.radiusM,
+        ...(op.strength !== undefined ? { strength: op.strength } : {}),
+      };
+  }
+}
+
+function captureAffectedBefore(
+  ctx: RingContext,
+  store: VolumeStore,
+  op: VolumeBrushOp,
+): Map<string, { key: VolumeChunkKey; bytes: ArrayBuffer | null }> {
+  const before = new Map<string, { key: VolumeChunkKey; bytes: ArrayBuffer | null }>();
+  if (
+    store.editedChunkCount === 0 ||
+    !Number.isFinite(op.centre.ts0) ||
+    !Number.isFinite(op.centre.s) ||
+    !Number.isFinite(op.centre.u) ||
+    !Number.isFinite(op.centre.h) ||
+    !Number.isFinite(op.radiusM) ||
+    op.radiusM <= 0
+  ) {
+    return before;
+  }
+
+  const normCentre = normalisePos(op.centre, ctx.spec.circumferenceM);
+  const reach = op.radiusM + VOLUME_BAND_M;
+  const cKey = chunkKeyAt(ctx, normCentre.ts0, normCentre.s, normCentre.u, normCentre.h);
+  const span = Math.ceil(reach / CHUNK_EXTENT_M) + 1;
+  const nCs = ctx.tilesAround0 * CHUNKS_PER_TILE0;
+
+  for (let dcs = -span; dcs <= span; dcs++) {
+    const cs = floorMod(cKey.cs + dcs, nCs);
+    for (let dcu = -span; dcu <= span; dcu++) {
+      const cu = cKey.cu + dcu;
+      for (let dch = -span; dch <= span; dch++) {
+        const ch = cKey.ch + dch;
+        const key: VolumeChunkKey = { cs, cu, ch };
+        if (store.hasChunk(key)) {
+          before.set(chunkKeyId(key.cs, key.cu, key.ch), { key, bytes: store.packChunk(key) });
+        }
+      }
+    }
+  }
+  return before;
+}
+
+/**
+ * Bounded deterministic edit log supporting exact chunk-restoring undo and replay.
+ */
+export class DigEditLog {
+  readonly #maxHistory: number;
+  readonly #records: StoredEditRecord[] = [];
+  #nextSeq = 1;
+
+  constructor(maxHistory = DEFAULT_MAX_EDIT_HISTORY) {
+    this.#maxHistory = Math.max(1, Math.floor(maxHistory));
+  }
+
+  get length(): number {
+    return this.#records.length;
+  }
+
+  get maxHistory(): number {
+    return this.#maxHistory;
+  }
+
+  get entries(): readonly DigEditEntry[] {
+    return this.#records.map((r) => r.entry);
+  }
+
+  clear(): void {
+    this.#records.length = 0;
+    this.#nextSeq = 1;
+  }
+
+  /**
+   * Stamps `op` into `store`, capturing exact pre-edit chunk snapshots for every touched chunk
+   * so `undoLastEdit` restores the exact prior field (pruning newly created chunks back to 0 B).
+   */
+  applyEdit(
+    ctx: RingContext,
+    store: VolumeStore,
+    op: VolumeBrushOp,
+    tick: number,
+  ): { readonly entry: DigEditEntry | null; readonly result: VolumeEditResult } {
+    const snappedOp = cloneOp(op);
+    const candidateBefore = captureAffectedBefore(ctx, store, snappedOp);
+    const result = store.applyBrush(snappedOp);
+
+    if (result.touched.length === 0) {
+      return { entry: null, result };
+    }
+
+    const before = new Map<string, { key: VolumeChunkKey; bytes: ArrayBuffer | null }>();
+    const touchedCopy: VolumeChunkKey[] = [];
+    for (let i = 0; i < result.touched.length; i++) {
+      const k = result.touched[i] as VolumeChunkKey;
+      const copy: VolumeChunkKey = { cs: k.cs, cu: k.cu, ch: k.ch };
+      touchedCopy.push(copy);
+      const ks = chunkKeyId(copy.cs, copy.cu, copy.ch);
+      const prev = candidateBefore.get(ks);
+      before.set(ks, prev ?? { key: copy, bytes: null });
+    }
+
+    const entry: DigEditEntry = {
+      seq: this.#nextSeq++,
+      tick,
+      op: snappedOp,
+      touched: touchedCopy,
+      hitFoundation: result.hitFoundation,
+      clampedVoxels: result.clampedVoxels,
+    };
+
+    this.#records.push({ entry, before });
+    while (this.#records.length > this.#maxHistory) {
+      this.#records.shift();
+    }
+
+    return { entry, result };
+  }
+
+  /**
+   * Undoes the most recent edit, restoring prior packed chunk bytes and deleting chunks that
+   * did not exist prior to the edit (so fully reverted excavations return to `byteLength === 0`).
+   */
+  undoLastEdit(store: VolumeStore): DigUndoResult | null {
+    const rec = this.#records.pop();
+    if (!rec) return null;
+
+    const touched: VolumeChunkKey[] = [];
+    for (const { key, bytes } of rec.before.values()) {
+      if (bytes === null) {
+        store.deleteChunk(key);
+      } else {
+        store.unpackChunk(bytes);
+      }
+      touched.push({ cs: key.cs, cu: key.cu, ch: key.ch });
+    }
+    touched.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);
+    return { entry: rec.entry, touched };
+  }
+}
+
+/** Replays a sequence of recorded `DigEditEntry`s deterministically into a fresh `VolumeStore`. */
+export function replayEdits(ctx: RingContext, entries: readonly DigEditEntry[]): VolumeStore {
+  const store = createVolumeStore(ctx);
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i] as DigEditEntry;
+    store.applyBrush(e.op);
+  }
+  return store;
+}
+
+/** Exports all currently edited chunks as a deterministic versioned snapshot of packed buffers. */
+export function exportDigSnapshot(store: VolumeStore): DigSnapshot {
+  const keys = store.listEditedChunks();
+  const chunks: ArrayBuffer[] = new Array(keys.length);
+  for (let i = 0; i < keys.length; i++) {
+    chunks[i] = store.packChunk(keys[i] as VolumeChunkKey);
+  }
+  return { version: DIG_SNAPSHOT_VERSION, chunks };
+}
+
+/**
+ * Validates and atomically imports a `DigSnapshot` into `store`.
+ * Invalid or tampered chunk buffers throw `RangeError` cleanly without mutating `store`.
+ * Returns the sorted list of imported chunk keys (plus any previously edited chunks cleared).
+ */
+export function importDigSnapshot(
+  ctx: RingContext,
+  store: VolumeStore,
+  snapshot: unknown,
+): VolumeChunkKey[] {
+  if (typeof snapshot !== 'object' || snapshot === null) {
+    throw new RangeError('invalid dig snapshot: expected object');
+  }
+  const snap = snapshot as Partial<DigSnapshot>;
+  if (snap.version !== DIG_SNAPSHOT_VERSION) {
+    throw new RangeError(`unsupported dig snapshot version: ${String(snap.version)}`);
+  }
+  if (!Array.isArray(snap.chunks)) {
+    throw new RangeError('invalid dig snapshot: chunks must be an array');
+  }
+
+  // Stage into a fresh VolumeStore first so malformed buffers never corrupt live state.
+  const staging = createVolumeStore(ctx);
+  for (let i = 0; i < snap.chunks.length; i++) {
+    const buf = snap.chunks[i];
+    if (!(buf instanceof ArrayBuffer)) {
+      throw new RangeError(`invalid dig snapshot chunk at index ${i}: expected ArrayBuffer`);
+    }
+    staging.unpackChunk(buf);
+  }
+
+  const dirtyMap = new Map<string, VolumeChunkKey>();
+  for (const prev of store.listEditedChunks()) {
+    dirtyMap.set(chunkKeyId(prev.cs, prev.cu, prev.ch), prev);
+  }
+
+  store.clear();
+  for (const key of staging.listEditedChunks()) {
+    const packed = staging.packChunk(key);
+    store.unpackChunk(packed);
+    dirtyMap.set(chunkKeyId(key.cs, key.cu, key.ch), key);
+  }
+
+  const touched = [...dirtyMap.values()];
+  touched.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);
+  return touched;
+}

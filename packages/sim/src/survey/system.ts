@@ -6,6 +6,7 @@ import { INPUT_BUTTONS } from '@arcward/core';
 import { atlasEnabled, attachSurveyFeature } from '../atlas/state.ts';
 import { discretePressCount } from '../core/input.ts';
 import type { System } from '../core/types.ts';
+import { getActiveDigVolume } from '../digging/state.ts';
 import { activeWater, sharedRingContext, waterEnabled } from '../water/state.ts';
 import { surveyViewWithHit } from './survey.ts';
 
@@ -19,7 +20,8 @@ export const system: System = {
     if (discretePressCount(world.input, INPUT_BUTTONS.survey, 'surveyPresses') === 0) return;
     const ctx = sharedRingContext(world.ring);
     const water = waterEnabled(world) ? activeWater(world) : null;
-    const { result, hitPos, hitDistM } = surveyViewWithHit(ctx, world.view, water);
+    const volume = getActiveDigVolume(world)?.store ?? null;
+    const { result, hitPos, hitDistM } = surveyViewWithHit(ctx, world.view, water, volume);
     const discovery =
       atlasEnabled(world) && hitPos !== undefined && hitDistM !== undefined
         ? attachSurveyFeature(world, world.ring, result, hitPos, hitDistM, world.view)
