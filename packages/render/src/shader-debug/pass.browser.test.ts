@@ -157,4 +157,82 @@ describe('ShaderDebugPass (WebGPU)', () => {
     }
     expect(brightContours).toBeGreaterThan(0);
   }, 30_000);
+
+  it('switches modes via Renderer.setShaderDebug and probes pixel depth/worldPos/normal on demand', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const view = new FakeView();
+
+    // Unflagged renderer must return null from probeShaderDebug without allocating probe GPU state.
+    const plain = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([debugGridFlag]),
+      quality: 'low',
+      passes: [{ id: 'debug', module: { default: debugGridFactory, flag: debugGridFlag } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => plain.destroy());
+    await plain.start();
+    plain.setRing(debugRing());
+    await waitFor(() => plain.stats.passes.includes('debug'));
+    expect(await plain.probeShaderDebug(0.5, 0.5)).toBeNull();
+
+    const dbgPass = new ShaderDebugPass({ mode: 'normals' });
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([debugGridFlag, dbgPass.name]),
+      quality: 'low',
+      passes: [
+        { id: 'debug', module: { default: debugGridFactory, flag: debugGridFlag } },
+        { id: 'shader-debug', module: { default: () => dbgPass, flag: dbgPass.name } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.includes('debug') && r.stats.passes.includes(dbgPass.name));
+
+    view.set({ ts0: 0, s: 0, u: 0, h: 5, yaw: 0, pitch: -0.25, fovRad: 1.2 }, true);
+
+    // Live switch without tearing down passes: depth -> split with shifted divider.
+    r.setShaderDebug('depth');
+    r.frame();
+    const depthImg = await captureFrame(r);
+    const farPx = pixelAt(depthImg.rgba, 20, 60);
+
+    r.setShaderDebug('split', 0.25);
+    r.frame();
+    const splitImg = await captureFrame(r);
+    const dividerPx = pixelAt(splitImg.rgba, Math.round(W * 0.25), 60);
+    expect(dividerPx[0]).toBeGreaterThan(200);
+    const leftDepthPx = pixelAt(splitImg.rgba, 12, 60);
+    expect(Math.abs(leftDepthPx[0] - farPx[0])).toBeLessThan(12);
+
+    // On-demand 1x1 probe: ground pixel reconstructs flat datum (h = 0, ~5 m below eye, normal (0, 0, +1)).
+    const groundPromise = r.probeShaderDebug(0.5, 60 / H);
+    r.frame();
+    const ground = await groundPromise;
+    expect(ground).not.toBeNull();
+    expect(ground?.depth ?? 0).toBeGreaterThan(0);
+    expect(ground?.distanceM ?? 0).toBeGreaterThan(5);
+    expect(ground?.worldPos?.[2] ?? 0).toBeLessThan(-4.5);
+    expect(ground?.normal?.[2] ?? 0).toBeGreaterThan(0.99);
+    expect(Math.abs(ground?.normal?.[0] ?? 1)).toBeLessThan(0.05);
+    expect(Math.abs(ground?.normal?.[1] ?? 1)).toBeLessThan(0.05);
+
+    // Sky pixel returns zero depth, Infinity distance, and null vectors.
+    const skyPromise = r.probeShaderDebug(0.5, 4 / H);
+    r.frame();
+    const sky = await skyPromise;
+    expect(sky).toEqual({
+      normX: 0.5,
+      normY: 4 / H,
+      depth: 0,
+      distanceM: Number.POSITIVE_INFINITY,
+      worldPos: null,
+      normal: null,
+    });
+  }, 30_000);
 });

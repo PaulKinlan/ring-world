@@ -26,6 +26,8 @@ import {
   readInput,
   readView,
   renderPhaseMetric,
+  type ShaderDebugMode,
+  type ShaderDebugProbe,
   SIM_TICK_MS,
   type SnapshotViews,
   type ViewState,
@@ -33,6 +35,7 @@ import {
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
 import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
+import { ShaderDebugPass } from '../shader-debug/pass.ts';
 import {
   type FrameHookPass,
   type FrameHooks,
@@ -189,6 +192,8 @@ export class Renderer {
   #destroyed = false;
   #setupGen = 0;
   #encoding = false;
+  #shaderDebugMode: ShaderDebugMode | null = null;
+  #shaderDebugSplitX: number | undefined;
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
@@ -313,6 +318,30 @@ export class Renderer {
       this.#artDials[i] =
         typeof v === 'number' && Number.isFinite(v) ? v : (ART_DIAL_DEFAULTS[i] as number);
     }
+  }
+
+  /**
+   * Switches active `?flags=shader-debug*` pass mode and split divider position without
+   * rebuilding pipelines or restarting workers (#265).
+   */
+  setShaderDebug(mode: ShaderDebugMode, splitX?: number): void {
+    this.#shaderDebugMode = mode;
+    if (splitX !== undefined && Number.isFinite(splitX)) {
+      this.#shaderDebugSplitX = splitX;
+    }
+    this.#applyShaderDebugState();
+  }
+
+  /** Requests a 1x1 on-demand depth/normal probe from an active `ShaderDebugPass` (#265). */
+  probeShaderDebug(normX: number, normY: number): Promise<ShaderDebugProbe | null> {
+    if (this.#destroyed) return Promise.resolve(null);
+    for (let i = 0; i < this.#passes.length; i++) {
+      const p = this.#passes[i];
+      if (p instanceof ShaderDebugPass) {
+        return p.requestProbe(normX, normY);
+      }
+    }
+    return Promise.resolve(null);
   }
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
@@ -691,6 +720,7 @@ export class Renderer {
     sortPassesInOrder(made);
     // Install first, so a pass that throws in setRing below is removed from the live list.
     this.#passes = made;
+    this.#applyShaderDebugState();
     if (this.#ring !== ring) {
       const now = this.#ring as RingSpec;
       for (const p of made.slice()) this.#guard(p, () => p.setRing(now), 'setRing');
@@ -723,6 +753,18 @@ export class Renderer {
     if (segments.length > MAX_SEGMENTS) obs.event('render.too-many-passes', { n: names.length });
     this.#timer?.setSegments(segments);
     this.#latestGpuTotalMs = -1;
+  }
+
+  #applyShaderDebugState(): void {
+    const mode = this.#shaderDebugMode;
+    const splitX = this.#shaderDebugSplitX;
+    for (let i = 0; i < this.#passes.length; i++) {
+      const p = this.#passes[i];
+      if (p instanceof ShaderDebugPass) {
+        if (mode !== null) p.setMode(mode);
+        if (splitX !== undefined) p.setSplitX(splitX);
+      }
+    }
   }
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
