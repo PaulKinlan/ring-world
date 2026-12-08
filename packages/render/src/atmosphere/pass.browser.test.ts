@@ -560,6 +560,34 @@ describe('AtmospherePass (WebGPU)', () => {
     renderer.setRing(orbital);
     renderer.frame();
     expect(atmos.stats.lutRebuilds).toBe(2);
+    // Twilight warmth updates reuse pre-blended scatter without rebuilding the base LUTs.
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: 0,
+        pitch: 0.1,
+        fovRad: (70 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.258),
+      },
+      true,
+    );
+    renderer.frame();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: 0,
+        pitch: 0.1,
+        fovRad: (70 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.5),
+      },
+      true,
+    );
     renderer.frame();
     expect(atmos.stats.lutRebuilds).toBe(2);
 

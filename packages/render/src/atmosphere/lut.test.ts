@@ -427,7 +427,7 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
     expect(lum(nightRes.inScatter)).toBeLessThan(lum(noonRes.inScatter) * 0.1);
   });
 
-  it('matches analytic evalNearAtmosphere continuously beyond ATMOS_LUT_MAX_M in thin atmospheres', () => {
+  it('matches analytic evalNearAtmosphere accurately at thin-ring extreme airmasses', () => {
     const base = makePresetRing('great');
     const thinRing = {
       ...base,
@@ -436,10 +436,28 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
     const luts = buildAtmosLutsCpu(thinRing);
     const tauPerM = skyVerticalTau(thinRing);
 
-    const edgeLut = sampleAtmosLutsCpu(luts, ATMOS_LUT_MAX_M, 0.5, 1.0, 0.25);
-    const farAnalytic = sampleAtmosLutsCpu(luts, 160, 0.5, 1.0, 0.25);
-    const expectedFar = evalNearAtmosphere(
+    const midFar = sampleAtmosLutsCpu(luts, 160, 0.5, 1.0, 0.25);
+    const expectedMidFar = evalNearAtmosphere(
       160 * tauPerM,
+      thinRing.atmosphere.tintRGB,
+      thinRing.star.colorRGB,
+      1.0,
+      0.25,
+      0.5,
+    );
+    expect(Math.abs(midFar.transmittance - expectedMidFar.transmittance)).toBeLessThan(0.01);
+    const midMag = Math.max(0.01, Math.hypot(...expectedMidFar.inScatter));
+    const midErr = Math.hypot(
+      midFar.inScatter[0] - expectedMidFar.inScatter[0],
+      midFar.inScatter[1] - expectedMidFar.inScatter[1],
+      midFar.inScatter[2] - expectedMidFar.inScatter[2],
+    );
+    expect(midErr / midMag).toBeLessThan(0.01);
+
+    const edgeLut = sampleAtmosLutsCpu(luts, ATMOS_LUT_MAX_M, 0.5, 1.0, 0.25);
+    const farAnalytic = sampleAtmosLutsCpu(luts, 320, 0.5, 1.0, 0.25);
+    const expectedFar = evalNearAtmosphere(
+      320 * tauPerM,
       thinRing.atmosphere.tintRGB,
       thinRing.star.colorRGB,
       1.0,
