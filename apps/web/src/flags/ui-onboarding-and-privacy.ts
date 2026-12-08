@@ -193,7 +193,14 @@ const flag: FeatureFlag = {
             if (kind !== 'ground') ui.update({ mode: 'fly' });
           },
           repairArtificialSegment(segmentIndex) {
-            if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= 24) return;
+            if (
+              stopped ||
+              !Number.isInteger(segmentIndex) ||
+              segmentIndex < 0 ||
+              segmentIndex >= 24
+            ) {
+              return;
+            }
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'repairArtificialSegment', segmentIndex });
           },
           navigate(path) {
@@ -283,6 +290,7 @@ const flag: FeatureFlag = {
           ui.update({ survey: result });
         });
         const offRepairs = app.sim?.on('artificialRepairs', (m) => {
+          if (stopped) return;
           app.render?.send({
             v: PROTOCOL_VERSION,
             type: 'setArtificialRepairs',
