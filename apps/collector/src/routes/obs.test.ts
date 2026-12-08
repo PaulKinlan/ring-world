@@ -72,6 +72,30 @@ describe('planBatch privacy and limits', () => {
     );
     expect(JSON.parse(String(plan.rows[0]?.values.data_json))).toMatchObject({ truncated: true });
   });
+  it('scrubs emails and secret query params inside event data_json (#504)', async () => {
+    const plan = await planBatch(
+      batch([
+        {
+          k: 'event',
+          n: 'user.note',
+          th: 'main',
+          t: 1,
+          d: {
+            note: 'contact alice@example.com at https://arcward.app/r/amber-hollow?t=0.5&token=secret',
+            url: 'https://arcward.app/r/amber-hollow?class=great&token=leak#frag',
+            nested: [{ msg: 'bob@example.org', src: '/assets/app.js?key=hidden' }],
+          },
+        },
+      ]),
+      'dev',
+      1,
+    );
+    const data = JSON.parse(String(plan.rows[0]?.values.data_json)) as Record<string, unknown>;
+    expect(data.note).toBe('contact <email> at https://arcward.app/r/amber-hollow?t=0.5');
+    expect(data.url).toBe('https://arcward.app/r/amber-hollow?class=great');
+    expect(data.nested).toEqual([{ msg: '<email>', src: '/assets/app.js?<query>' }]);
+    expect(JSON.stringify(data)).not.toMatch(/alice@example|bob@example|secret|leak|hidden|frag/);
+  });
   it('sends hist and count past 250 per batch to D1 in prod instead of dropping them', async () => {
     const many = Array.from({ length: 260 }, (_, i) => ({
       k: 'count' as const,
