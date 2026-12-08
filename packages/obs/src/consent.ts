@@ -94,8 +94,10 @@ export function applyTelemetryQuery(search: string = browserEnv().search): strin
 }
 
 /**
- * The privacy-safe world address for telemetry (docs/design/32 P1): the ring seed, never
- * the name a player typed, plus sector and position rounded to 10 m.
+ * Legacy seed-and-10 m address helper from before decision
+ * `2026-12-08-obs-record-semantics` (point 5). Kept only as an unused helper while
+ * callers migrate to canonical `formatAddress` links.
+ * @deprecated Send canonical `formatAddress` world links in `ObsContext.address`.
  */
 export function seedAddress(a: { seed: bigint; sector?: string; x?: number; y?: number }): string {
   let s = `seed:${a.seed.toString(16).padStart(16, '0')}`;

@@ -1,8 +1,8 @@
 # 32. Telemetry privacy
 
-Status: **proposal for Paul to edit.** Choices TP1 to TP3 are open. Builds on the privacy
-rules in 08. This is a design, not legal advice: it needs a proper check before public
-launch, especially for the EU and UK.
+Status: **proposal for Paul to edit.** Choices TP1 and TP3 are decided; TP2 is open. Builds
+on the privacy rules in 08. This is a design, not legal advice: it needs a proper check
+before public launch, especially for the EU and UK.
 
 ## Principles
 
@@ -32,10 +32,11 @@ Ring names are whatever the player typed (07). Someone can name a ring after a p
 a street or a private joke. So the world address, which 08 attaches to every record,
 can carry personal text.
 
-Proposal (TP1): telemetry carries the **ring seed** (the hash of the name, which is
-what generation needs) instead of the name, plus the sector and position. Developers
-reproduce a report with a debug route that opens a ring by seed. Generated names (from
-"New world" and the universe map) are not personal and can be sent as they are.
+**Decided (TP1, decision `2026-12-08-obs-record-semantics`, point 5):** telemetry carries
+the **exact shareable world link** (`formatAddress`: ring name as typed, sector, exact
+position, heading, time, and canonical overrides/flags) so any error or performance report
+opens in one click without needing a seed-only debug route. Emails, URL fragments, and
+non-address query parameters (such as secrets or tokens) are still stripped.
 
 ## Network data
 
@@ -46,10 +47,11 @@ store them, and does not derive more than a country from them, if that (TP2).
 
 - Stack traces are mapped to source in the collector (08), and file paths are
   reduced to repo-relative paths.
-- Error messages are passed through a filter that drops anything shaped like a URL
-  query string, email address or long free text.
-- Browser reports (`ReportingObserver`, `Reporting-Endpoints`) include the page URL,
-  which contains the ring name: the collector replaces it with the seed on arrival.
+- Error messages and stacks are passed through a filter that drops email addresses,
+  non-address query strings and long free text; `/r/<name>` world paths are kept so
+  reports stay reproducible.
+- Browser reports (`ReportingObserver`, `Reporting-Endpoints`) have URLs reduced to
+  origin-relative paths without query strings.
 
 ## Turning it off
 
@@ -81,8 +83,9 @@ account ids.
 
 ## Open choices
 
-**TP1. Ring names in telemetry.** (a) **Send the seed, not the name.** *Recommended.*
-(b) Send the full address and accept the risk.
+**TP1. Ring names in telemetry: decided.** Send the exact shareable world link (ring name
+as typed, sector, exact position, heading and time; decision
+`2026-12-08-obs-record-semantics`, point 5). No seed-only debug route is needed.
 
 **TP2. Country.** (a) **Store nothing about location.** *Recommended* for now.
 (b) Store country only, useful for knowing where to add servers later.

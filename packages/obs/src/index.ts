@@ -21,7 +21,7 @@ export {
   obs,
   stopObs,
 } from './recorder.ts';
-export { scrubStack, scrubText, scrubUrl } from './scrub.ts';
+export { scrubContextAddress, scrubStack, scrubText, scrubUrl } from './scrub.ts';
 export type { Sink } from './sink.ts';
 export { consoleSink } from './sinks/console.ts';
 export { type NetworkSink, type NetworkSinkOptions, networkSink } from './sinks/network.ts';

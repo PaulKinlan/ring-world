@@ -23,7 +23,7 @@ watchDevice(device);
 initObs({ thread: 'main', dev });
 applyTelemetryQuery();                   // ?telemetry=off|on becomes the stored setting
 const hub = startHub({ endpoint: OBS_ENDPOINT, ctx, ports: [renderObs, simObs], flushMs: 10000, dev });
-hub.setContext({ address: seedAddress({ seed, sector, x, y }) });
+hub.setContext({ address: formatAddress(worldAddress) });
 hub.addSink(overlaySink);                // ui-overlay implements Sink
 ```
 
@@ -45,8 +45,11 @@ is cross-origin isolated. It sends `ObsBatch` JSON of at most 64 KB with
 Privacy (design 32): telemetry is on by default and off with `?telemetry=off`, the
 setting (`setTelemetry(false)`, a cookie the collector also reads), or Global Privacy
 Control. Off means no network sink; errors still print to the local console. The
-context address must be `seedAddress(...)`: the hub scrubs any `/r/<name>` it is given.
-Error messages, stacks and report bodies lose query strings, emails and ring names.
+context address carries the exact shareable world link (`formatAddress`, decision
+`2026-12-08-obs-record-semantics` point 5); the hub keeps `/r/<name>` paths and canonical
+world-address query parameters (`t`, `look`, `alt`, `gen`, overrides, `flags`) while
+dropping unknown query secrets, fragments and email addresses. Error messages, stacks and
+report bodies lose query strings and emails, and report URLs are reduced to paths.
 
 Sinks: `consoleSink` (dev: everything, grouped; otherwise errors only), `userTimingSink`
 (dev: spans as measures on an "Arcward" track group per thread in the Performance panel),
