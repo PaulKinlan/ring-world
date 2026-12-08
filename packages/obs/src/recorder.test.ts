@@ -111,10 +111,33 @@ describe('recorder with a listener', () => {
     port2.close();
   });
 
+  it('keeps an outer span intact across many sequential children', () => {
+    initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
+    const got = capture();
+    const outer = obs.begin('outer');
+    for (let i = 0; i < 1000; i++) obs.end(obs.begin('child'));
+    obs.end(outer);
+    flushObs();
+    const spans = got.filter((r) => r.k === 'span');
+    expect(spans.at(-1)).toMatchObject({ n: 'outer' });
+    expect(spans.filter((r) => r.n === 'child')).toHaveLength(1000);
+  });
+
+  it('ignores a token ended twice', () => {
+    initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
+    const got = capture();
+    const a = obs.begin('a');
+    obs.end(a);
+    obs.end(a);
+    flushObs();
+    expect(got.filter((r) => r.k === 'span')).toHaveLength(1);
+  });
+
   it('drops spans past capacity and counts the loss', () => {
     initObs({ thread: 'sim', dev: false, sampleEvery: 1 });
     const got = capture();
     for (let i = 0; i < 5000; i++) obs.end(obs.begin('x'));
+    // 5000 - 4096 completed spans had no room.
     flushObs();
     expect(got.filter((r) => r.k === 'span')).toHaveLength(4096);
     expect(got.find((r) => r.k === 'count' && r.n === 'obs.dropped')).toMatchObject({ v: 904 });

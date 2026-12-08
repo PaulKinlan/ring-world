@@ -29,6 +29,15 @@ function shrink(r: ObsRecord): ObsRecord {
   return r;
 }
 
+/** JSON that never throws: bigints become strings, cycles and other failures give undefined. */
+export function safeJson(v: unknown): string | undefined {
+  try {
+    return JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x));
+  } catch {
+    return undefined;
+  }
+}
+
 export interface SplitResult {
   /** JSON bodies, each an ObsBatch of at most `maxBytes`. */
   bodies: string[];
@@ -42,7 +51,7 @@ export function splitBatches(
   records: readonly ObsRecord[],
   maxBytes: number = OBS_MAX_BATCH_BYTES,
 ): SplitResult {
-  const head = `{"v":1,"ctx":${JSON.stringify(ctx)},"records":[`;
+  const head = `{"v":1,"ctx":${safeJson(ctx) ?? '{}'},"records":[`;
   const tail = ']}';
   const base = utf8Length(head) + utf8Length(tail);
   const bodies: string[] = [];
@@ -50,12 +59,13 @@ export function splitBatches(
   let parts: string[] = [];
   let size = base;
   for (const rec of records) {
-    let json = JSON.stringify(rec);
-    let len = utf8Length(json);
-    if (base + len > maxBytes) {
-      json = JSON.stringify(shrink(rec));
-      len = utf8Length(json);
-      if (base + len > maxBytes) {
+    // A record whose data cannot be serialised (cycles) or is too big loses its data.
+    let json = safeJson(rec);
+    let len = json === undefined ? Number.POSITIVE_INFINITY : utf8Length(json);
+    if (json === undefined || base + len > maxBytes) {
+      json = safeJson(shrink(rec));
+      len = json === undefined ? Number.POSITIVE_INFINITY : utf8Length(json);
+      if (json === undefined || base + len > maxBytes) {
         dropped++;
         continue;
       }
