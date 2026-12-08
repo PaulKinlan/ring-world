@@ -2,6 +2,7 @@
 // snapshots, workers, input, then the first frame. Every step is timed with obs.
 import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
 import {
+  deltaPosS,
   emptyViewState,
   GEN_VERSION,
   INPUT_SNAPSHOT_BYTES,
@@ -277,6 +278,31 @@ export function startApp(opts: AppOptions): App {
   let viewReader: SnapshotViews | undefined;
   let lastView: AppViewSnapshot | null = null;
   let lastLiveSwapTick = -1;
+  const SWAP_SETTLE_DIST_M = 50_000;
+  const SWAP_SETTLE_ALT_M = 500;
+  const SWAP_SETTLE_TIMEOUT_MS = 5_000;
+  let pendingSwapTarget: {
+    readonly spawn: RingPos;
+    readonly circumferenceM: number;
+    readonly expectedAltM: number | undefined;
+    readonly deadlineMs: number;
+  } | null = null;
+  const isSwapSnapshotPending = (pos: RingPos): boolean => {
+    const target = pendingSwapTarget;
+    if (!target) return false;
+    if (performance.now() >= target.deadlineMs) {
+      pendingSwapTarget = null;
+      return false;
+    }
+    const ds = Math.abs(deltaPosS(pos, target.spawn, target.circumferenceM));
+    const du = Math.abs(pos.u - target.spawn.u);
+    const dh = target.expectedAltM !== undefined ? Math.abs(pos.h - target.expectedAltM) : 0;
+    if (ds <= SWAP_SETTLE_DIST_M && du <= SWAP_SETTLE_DIST_M && dh <= SWAP_SETTLE_ALT_M) {
+      pendingSwapTarget = null;
+      return false;
+    }
+    return true;
+  };
   const viewScratch = emptyViewState();
   const qualityListeners = new Set<(info: BackingResolution) => void>();
   const ringListeners = new Set<(next: AppRingUpdate) => void>();
@@ -379,17 +405,20 @@ export function startApp(opts: AppOptions): App {
         viewScratch.tick !== 0 &&
         viewScratch.tick !== lastLiveSwapTick
       ) {
-        return {
-          pos: {
-            ts0: viewScratch.ts0,
-            s: viewScratch.s,
-            u: viewScratch.u,
-            h: viewScratch.h,
-          },
-          look: [viewScratch.yaw, viewScratch.pitch],
-          timeS: viewScratch.timeS,
-          mode: viewScratch.mode === VIEW_MODE.fly ? 'fly' : 'walk',
+        const livePos: RingPos = {
+          ts0: viewScratch.ts0,
+          s: viewScratch.s,
+          u: viewScratch.u,
+          h: viewScratch.h,
         };
+        if (!isSwapSnapshotPending(livePos)) {
+          return {
+            pos: livePos,
+            look: [viewScratch.yaw, viewScratch.pitch],
+            timeS: viewScratch.timeS,
+            mode: viewScratch.mode === VIEW_MODE.fly ? 'fly' : 'walk',
+          };
+        }
       }
       if (!lastView) return null;
       return {
@@ -409,6 +438,12 @@ export function startApp(opts: AppOptions): App {
       if (viewReader && readView(viewReader, viewScratch)) {
         lastLiveSwapTick = viewScratch.tick;
       }
+      pendingSwapTarget = {
+        spawn: { ...next.spawn },
+        circumferenceM: next.spec.circumferenceM,
+        expectedAltM: next.altM,
+        deadlineMs: performance.now() + SWAP_SETTLE_TIMEOUT_MS,
+      };
       lastView = {
         pos: {
           ts0: next.spawn.ts0,
@@ -442,6 +477,7 @@ export function startApp(opts: AppOptions): App {
     stop() {
       if (stopped) return;
       stopped = true;
+      pendingSwapTarget = null;
       emitSize = undefined;
       viewReader = undefined;
       for (const s of stops.splice(0).reverse()) s();
@@ -766,6 +802,7 @@ export function startApp(opts: AppOptions): App {
         if (stopped) return;
         const activeSpec = app.spec;
         if (!activeSpec) return;
+        if (isSwapSnapshotPending(m.pos)) return;
         lastView = {
           pos: { ...m.pos },
           look: [m.look[0], m.look[1]],
