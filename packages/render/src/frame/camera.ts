@@ -137,3 +137,43 @@ export function transform(
   }
   return out;
 }
+
+/**
+ * Applies sub-pixel NDC jitter `(jx, jy)` to a column-major projection matrix so
+ * `clip.xy += jitter.xy * clip.w`. Safe when `out === src`. Allocates nothing.
+ */
+export function applyJitter(src: Mat4, jx: number, jy: number, out: Mat4): Mat4 {
+  for (let c = 0; c < 16; c += 4) {
+    const w = src[c + 3] ?? 0;
+    out[c] = (src[c] ?? 0) + jx * w;
+    out[c + 1] = (src[c + 1] ?? 0) + jy * w;
+    out[c + 2] = src[c + 2] ?? 0;
+    out[c + 3] = w;
+  }
+  return out;
+}
+
+/**
+ * Maps a point relative to this frame's camera into last frame's unjittered clip space by
+ * folding `camDelta = currentCamera - prevCamera` (local metres, float64) into column 3 of
+ * `prevUnjitteredVP`. Safe when `out === prevUnjitteredVP`. Allocates nothing.
+ */
+export function buildPrevViewProj(
+  prevUnjitteredVP: Mat4,
+  dx: number,
+  dy: number,
+  dz: number,
+  out: Mat4,
+): Mat4 {
+  if (out !== prevUnjitteredVP) {
+    for (let i = 0; i < 12; i++) out[i] = prevUnjitteredVP[i] ?? 0;
+  }
+  for (let r = 0; r < 4; r++) {
+    out[12 + r] =
+      (prevUnjitteredVP[r] ?? 0) * dx +
+      (prevUnjitteredVP[4 + r] ?? 0) * dy +
+      (prevUnjitteredVP[8 + r] ?? 0) * dz +
+      (prevUnjitteredVP[12 + r] ?? 0);
+  }
+  return out;
+}

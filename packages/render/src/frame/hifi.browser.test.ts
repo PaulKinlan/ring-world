@@ -1,0 +1,325 @@
+// Browser WebGPU integration tests for render-hifi-integration (#152):
+// - Compiles all 5 neutral WGSL hook stubs and terrain's hooked shader (vs, fs, fsPrepass).
+// - Verifies prepass clears `motion` to MOTION_CLEAR_VALUE = (2, 2) on empty sky pixels and
+//   invokes both `'opaque'` and `'waterSurface'` prepass variants.
+// - Verifies dynamic resolution + jitter hooks + output-sized history ping-pong (no resize).
+// - Verifies final output hand-over to PASS_ORDER.post (850) skips M1 ToneMap and fires
+//   post-tone-map hooks exactly once (whether handled by post or by Renderer).
+// - Verifies TerrainPass with PrepassPass (depth compare 'equal') + SceneCopyPass + neutral
+//   stubs matches M1 TerrainPass capture without prepass pixel-for-pixel.
+import {
+  FRAME_UNIFORMS_WGSL,
+  PASS_ORDER,
+  RENDER_TARGETS,
+  type RenderPass,
+  type RingSpec,
+  TILE_LEVELS,
+} from '@arcward/core';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
+import { debugRing } from '../debug/ring.ts';
+import { createGpu } from '../device/device.ts';
+import { MOTION_CLEAR_VALUE, PrepassPass, flag as prepassFlag } from '../prepass/pass.ts';
+import reflectionAtWgsl from '../reflections/reflection-at.wgsl?raw';
+import { SceneCopyPass, flag as sceneCopyFlag } from '../scene-copy/pass.ts';
+import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
+import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
+import { generateSyntheticTile } from '../terrain/synthetic.ts';
+import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
+import windWgsl from '../vegetation-look/wind.wgsl?raw';
+import { composeWgsl } from '../wgsl/index.ts';
+import { type FrameHookPass, HIFI_FLAG, type HifiFrameContext } from './hifi-hooks.ts';
+import type { PassEntry } from './passes.ts';
+import { Renderer } from './renderer.ts';
+import { captureFrame, FakeView } from './testing.ts';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timed out waiting for renderer condition');
+    await new Promise((res) => setTimeout(res, 10));
+  }
+}
+
+function f16ToF32(h: number): number {
+  const sign = (h & 0x8000) !== 0 ? -1 : 1;
+  const exp = (h >> 10) & 0x1f;
+  const frac = h & 0x03ff;
+  if (exp === 0) return sign * (frac / 1024) * 2 ** -14;
+  if (exp === 0x1f) return frac === 0 ? sign * Infinity : Number.NaN;
+  return sign * (1 + frac / 1024) * 2 ** (exp - 15);
+}
+
+function preloadNearbyTiles(pass: TerrainPass, ring: RingSpec): void {
+  const rk = computeRingKey(ring);
+  for (let level = 0; level < Math.min(4, TILE_LEVELS); level++) {
+    for (let ts = -2; ts <= 3; ts++) {
+      for (let tu = -2; tu <= 2; tu++) {
+        pass.preloadTile(generateSyntheticTile(ring, rk, { level, ts, tu }));
+      }
+    }
+  }
+}
+
+describe('render-hifi-integration (WebGPU)', () => {
+  it('compiles all 5 neutral WGSL stub hooks and the hooked terrain shader module', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+
+    const stubCode = composeWgsl(
+      FRAME_UNIFORMS_WGSL,
+      ambientAtWgsl,
+      shadowAtWgsl,
+      reflectionAtWgsl,
+      foliageWgsl,
+      windWgsl,
+      /* wgsl */ `
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  let off = windOffset(vec3<f32>(f32(i), 0.0, 0.0), 0.5, 0.2, vec4<f32>(1.0, 0.0, 0.3, 2.0));
+  return vec4<f32>(off, 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4<f32> {
+  let n = vec3<f32>(0.0, 0.0, 1.0);
+  let ao = ambientAt(vec2<f32>(0.5, 0.5), 1.0, 10.0);
+  let sh = shadowAt(vec3<f32>(1.0, 2.0, 3.0), n);
+  let rf = reflectionAt(vec2<f32>(0.5, 0.5), n, 0.2) + sampleReflectionProbe(n, 0.5);
+  let lit = shadeFoliage(vec3<f32>(ao * sh) + rf, vec3<f32>(0.2), n, n, n, vec3<f32>(1.0), 0.4, sh);
+  return vec4<f32>(lit, 1.0);
+}
+`,
+    );
+    for (const [label, code] of [
+      ['hifi-stubs', stubCode],
+      ['terrain-hooked', buildTerrainShaderWgsl()],
+    ] as const) {
+      const mod = gpu.device.createShaderModule({ label, code });
+      const info = await mod.getCompilationInfo();
+      const errs = info.messages.filter((m) => m.type === 'error');
+      expect(errs, `${label}: ${errs.map((e) => e.message).join('; ')}`).toEqual([]);
+    }
+    expect(prepassFlag).toBe(HIFI_FLAG);
+    expect(sceneCopyFlag).toBe(HIFI_FLAG);
+  });
+
+  it('wires prepass motion clear (2, 2), waterSurface subpass, resolve hooks, and order-850 output hand-over', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const events: string[] = [];
+    let scale = 0.7;
+    let historyBeforeSwap: GPUTextureView | undefined;
+    let historyWriteSeen: GPUTextureView | undefined;
+    let resolvedFlagAtPost = false;
+    let postHooksHandledSelf = false;
+    let hookCalls = 0;
+
+    const waterMock: RenderPass = {
+      name: 'water-mock',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      init: async () => {},
+      setRing: () => {},
+      prepass: () => {
+        events.push('water.prepass');
+      },
+      encode: (ctx) => {
+        expect((ctx as HifiFrameContext).prepassRan).toBe(true);
+        expect(ctx.targets?.views.sceneCopy).toBeDefined();
+        events.push('water.encode');
+      },
+      destroy: () => {},
+    };
+
+    const resolveMock: FrameHookPass = {
+      name: 'resolve-mock',
+      order: PASS_ORDER.resolve,
+      frameHooks: {
+        internalScale: () => scale,
+        jitter: (idx, _w, _h, _q, out2) => {
+          out2[0] = idx % 2 === 0 ? 0.005 : -0.005;
+          out2[1] = 0.0025;
+        },
+      },
+      init: async () => {},
+      setRing: () => {},
+      encode: (ctx) => {
+        historyBeforeSwap = ctx.targets?.views.history;
+        historyWriteSeen = ctx.targets?.historyWrite;
+        events.push(`resolve:${ctx.width}x${ctx.height}`);
+      },
+      destroy: () => {},
+    };
+
+    const postMock: RenderPass = {
+      name: 'post-mock',
+      order: PASS_ORDER.post,
+      init: async () => {},
+      setRing: () => {},
+      encode: (baseCtx) => {
+        const ctx = baseCtx as HifiFrameContext;
+        resolvedFlagAtPost = !!ctx.resolvedHistory;
+        expect(ctx.outputView).toBeDefined();
+        expect(ctx.outputTexture).toBeDefined();
+        // Paint bright green straight to the output texture to prove M1 ToneMap was skipped.
+        const pass = ctx.encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: ctx.outputView as GPUTextureView,
+              clearValue: { r: 0, g: 1, b: 0, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+        });
+        pass.end();
+        if (postHooksHandledSelf && ctx.postToneMapHooks && ctx.outputView && ctx.outputTexture) {
+          for (const h of ctx.postToneMapHooks) h(ctx.encoder, ctx.outputView, ctx.outputTexture);
+          ctx.postToneMapHooksRan = true;
+        }
+        events.push('post');
+      },
+      destroy: () => {},
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 10, u: 0, h: 10, yaw: 0, pitch: -0.2, fovRad: 1.2 }, true);
+    const passes: PassEntry[] = [
+      { id: 'post-mock', module: { default: () => postMock } },
+      { id: 'resolve-mock', module: { default: () => resolveMock } },
+      { id: 'scene-copy', module: { default: () => new SceneCopyPass() } },
+      { id: 'water-mock', module: { default: () => waterMock } },
+      { id: 'prepass', module: { default: () => new PrepassPass() } },
+    ];
+    const r = new Renderer({
+      size: { width: 100, height: 80 },
+      flags: new Set([HIFI_FLAG]),
+      quality: 'low',
+      passes,
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    r.addPostToneMapHook(() => {
+      hookCalls++;
+    });
+
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.length === 5);
+    expect(r.stats.passes).toEqual([
+      'prepass',
+      'scene-copy',
+      'water-mock',
+      'resolve-mock',
+      'post-mock',
+    ]);
+
+    const shot = await captureFrame(r);
+    expect(events).toEqual(['water.prepass', 'water.encode', 'resolve:70x56', 'post']);
+    expect(resolvedFlagAtPost).toBe(true);
+    expect(hookCalls).toBe(1);
+    expect(r.hifiTargets.frame.views.ambient).toBeUndefined();
+    expect(r.hifiTargets.extentOf('history')).toEqual({ width: 100, height: 80 });
+    expect(r.hifiTargets.frame.views.history).toBe(historyWriteSeen);
+    expect(r.hifiTargets.frame.historyWrite).toBe(historyBeforeSwap);
+    // Output pixel is green (G = 255), confirming M1 ToneMap did not overwrite it with black.
+    expect(shot.rgba[0]).toBe(0);
+    expect(shot.rgba[1]).toBe(255);
+    expect(shot.rgba[2]).toBe(0);
+
+    // Read back pixel (0, 0) of `motion` (rg16float) and confirm clear sentinel (2, 2).
+    const device = r.device as GPUDevice;
+    const motionTex = r.hifiTargets.frame.textures.motion as GPUTexture;
+    expect(motionTex.format).toBe(RENDER_TARGETS.motion.format);
+    const readBuf = device.createBuffer({
+      size: 256,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    cleanups.push(() => readBuf.destroy());
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer(
+      { texture: motionTex },
+      { buffer: readBuf, bytesPerRow: 256 },
+      { width: 1, height: 1 },
+    );
+    device.queue.submit([enc.finish()]);
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const u16 = new Uint16Array(readBuf.getMappedRange(0, 4));
+    expect(f16ToF32(u16[0] ?? 0)).toBeCloseTo(MOTION_CLEAR_VALUE, 4);
+    expect(f16ToF32(u16[1] ?? 0)).toBeCloseTo(MOTION_CLEAR_VALUE, 4);
+    readBuf.unmap();
+
+    // Changing internal resolution keeps the same output history textures and post self-hook fires once.
+    const histTexAfterF0 = r.hifiTargets.frame.textures.history;
+    scale = 0.6;
+    postHooksHandledSelf = true;
+    events.length = 0;
+    r.frame();
+    expect(events).toEqual(['water.prepass', 'water.encode', 'resolve:60x48', 'post']);
+    expect(hookCalls).toBe(2);
+    expect(r.hifiTargets.frame.historyWriteTexture).toBe(histTexAfterF0);
+  });
+
+  it('produces a pixel-identical terrain capture with prepass + neutral stubs vs M1 terrain alone', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const cam = { ts0: 0, s: 32, u: 16, h: 120, yaw: 0.35, pitch: -0.45, fovRad: 1.2 };
+
+    const makeRun = async (withHifi: boolean) => {
+      const terrain = new TerrainPass({ initialQuality: 'low' });
+      const passes: PassEntry[] = [{ id: 'terrain', module: { default: () => terrain } }];
+      if (withHifi) {
+        passes.push({ id: 'prepass', module: { default: () => new PrepassPass() } });
+        passes.push({ id: 'scene-copy', module: { default: () => new SceneCopyPass() } });
+      }
+      const view = new FakeView();
+      view.set(cam, true);
+      const r = new Renderer({
+        size: { width: 128, height: 72 },
+        flags: new Set(withHifi ? [HIFI_FLAG] : []),
+        quality: 'low',
+        passes,
+        view,
+        input: null,
+      });
+      cleanups.push(() => r.destroy());
+      await r.start();
+      r.setRing(ring);
+      await waitFor(() => r.stats.passes.length === passes.length);
+      preloadNearbyTiles(terrain, ring);
+      const shot = await captureFrame(r);
+      expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
+      return shot.rgba;
+    };
+
+    const m1 = await makeRun(false);
+    const hifi = await makeRun(true);
+    let nonBlack = 0;
+    let differ = 0;
+    for (let i = 0; i < m1.length; i += 4) {
+      if ((m1[i] ?? 0) + (m1[i + 1] ?? 0) + (m1[i + 2] ?? 0) > 0) nonBlack++;
+      if (
+        m1[i] !== hifi[i] ||
+        m1[i + 1] !== hifi[i + 1] ||
+        m1[i + 2] !== hifi[i + 2] ||
+        m1[i + 3] !== hifi[i + 3]
+      ) {
+        differ++;
+      }
+    }
+    expect(nonBlack).toBeGreaterThan(1000);
+    expect(differ).toBe(0);
+  });
+});
