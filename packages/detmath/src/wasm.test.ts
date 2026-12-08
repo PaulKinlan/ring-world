@@ -133,4 +133,33 @@ describe('detmath WebAssembly modules (node)', () => {
     expect(() => dpowBatch(pos, new Float64Array(10))).toThrow(RangeError);
     expect(() => datan2Batch(ys, xs, new Float64Array(10))).toThrow(RangeError);
   });
+
+  it('preserves unread inputs for forward-overlapping views across chunk boundaries (> 4096)', () => {
+    const unaryBuf = new Float64Array(5001).fill(2);
+    const unaryOut = unaryBuf.subarray(1);
+    dlogBatch(unaryBuf.subarray(0, 5000), unaryOut);
+    const wantLog2 = dlog(2);
+    expect(sameBits(unaryOut[0] as number, wantLog2)).toBe(true);
+    expect(sameBits(unaryOut[4095] as number, wantLog2)).toBe(true);
+    expect(sameBits(unaryOut[4096] as number, wantLog2)).toBe(true);
+    expect(sameBits(unaryOut[4999] as number, wantLog2)).toBe(true);
+
+    // Binary forward overlap on first operand (bases).
+    const baseBuf = new Float64Array(5001).fill(2);
+    const expConst = new Float64Array(5000).fill(3);
+    const powOutA = baseBuf.subarray(1);
+    dpowBatch(baseBuf.subarray(0, 5000), expConst, powOutA);
+    expect(sameBits(powOutA[0] as number, 8)).toBe(true);
+    expect(sameBits(powOutA[4096] as number, 8)).toBe(true);
+    expect(sameBits(powOutA[4999] as number, 8)).toBe(true);
+
+    // Binary forward overlap on second operand (exponents).
+    const baseConst = new Float64Array(5000).fill(2);
+    const expBuf = new Float64Array(5001).fill(3);
+    const powOutB = expBuf.subarray(1);
+    dpowBatch(baseConst, expBuf.subarray(0, 5000), powOutB);
+    expect(sameBits(powOutB[0] as number, 8)).toBe(true);
+    expect(sameBits(powOutB[4096] as number, 8)).toBe(true);
+    expect(sameBits(powOutB[4999] as number, 8)).toBe(true);
+  });
 });

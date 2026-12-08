@@ -88,6 +88,14 @@ const powF64Out = new Float64Array(powExports.mem.buffer, PTR_OUT, CHUNK);
 const trigF64A = new Float64Array(remExports.mem.buffer, PTR_A, CHUNK);
 const trigF64Out = new Float64Array(remExports.mem.buffer, PTR_OUT, CHUNK);
 
+function overlapsForward(src: Float64Array, dst: Float64Array): boolean {
+  if (src.buffer !== dst.buffer || src.length <= CHUNK) return false;
+  const srcStart = src.byteOffset;
+  const srcEnd = srcStart + src.byteLength;
+  const dstStart = dst.byteOffset;
+  return dstStart > srcStart && dstStart < srcEnd;
+}
+
 function runUnaryBatch(
   src: Float64Array,
   dst: Float64Array,
@@ -98,9 +106,10 @@ function runUnaryBatch(
   if (dst.length < src.length) {
     throw new RangeError(`output buffer length ${dst.length} < input length ${src.length}`);
   }
-  for (let offset = 0; offset < src.length; offset += CHUNK) {
-    const n = Math.min(CHUNK, src.length - offset);
-    bufIn.set(src.subarray(offset, offset + n));
+  const safeSrc = overlapsForward(src, dst) ? new Float64Array(src) : src;
+  for (let offset = 0; offset < safeSrc.length; offset += CHUNK) {
+    const n = Math.min(CHUNK, safeSrc.length - offset);
+    bufIn.set(safeSrc.subarray(offset, offset + n));
     fn(PTR_A, PTR_OUT, n);
     dst.set(bufOut.subarray(0, n), offset);
   }
@@ -122,10 +131,12 @@ function runBinaryBatch(
   if (dst.length < a.length) {
     throw new RangeError(`output buffer length ${dst.length} < input length ${a.length}`);
   }
-  for (let offset = 0; offset < a.length; offset += CHUNK) {
-    const n = Math.min(CHUNK, a.length - offset);
-    bufA.set(a.subarray(offset, offset + n));
-    bufB.set(b.subarray(offset, offset + n));
+  const safeA = overlapsForward(a, dst) ? new Float64Array(a) : a;
+  const safeB = overlapsForward(b, dst) ? new Float64Array(b) : b;
+  for (let offset = 0; offset < safeA.length; offset += CHUNK) {
+    const n = Math.min(CHUNK, safeA.length - offset);
+    bufA.set(safeA.subarray(offset, offset + n));
+    bufB.set(safeB.subarray(offset, offset + n));
     fn(PTR_A, PTR_B, PTR_OUT, n);
     dst.set(bufOut.subarray(0, n), offset);
   }
