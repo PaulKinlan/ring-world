@@ -586,6 +586,11 @@ written in parallel. This plan leaves room for them:
 
 ## 18. After M1 (to be broken into tasks when M1 is reviewed)
 
+- **Explore loop** (decisions `2026-12-08-first-person-camera` and
+  `2026-12-08-explore-reward-survey-and-travel`, PR 8): first person only, so no player
+  model; worldgen notability score and ranked features per sector, deterministic
+  placement of survey upgrades and transit stations; sim atlas component and discovery
+  events; atlas and waypoint UI.
 - **M2 Digging:** editable volume near the player, smooth meshing with materials,
   sparse per-chunk edits, foundation depth (10).
 - **M3 Living world:** plants placement and impostors, ecology grid, first creatures (12).

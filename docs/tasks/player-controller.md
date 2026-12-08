@@ -28,14 +28,17 @@ sweeps against the terrain service, with walk 1.4 m/s, run 5 m/s, jump about 1 m
 
 `player/system.ts` (walk and fly mode switch with the fly system), `player/capsule.ts`
 (sweep and slide), `player/place.ts`:
-`safePlacement(ground: Ground, target: RingPos, opts): RingPos` (not under water, not on
-a slope too steep to stand on).
+`safePlacement(ground: Ground, target: RingPos, opts: { altM?: number }): RingPos`. If the
+link gave `alt=` and the air at that height is clear (above the ground there), the
+player arrives there in flight; otherwise on the ground, not under water and not on a
+slope too steep to stand on (21, PR 8).
 
 ## Steps
 
 1. Tests: golden walk across `s = 0` with no jump in position; slope limit; jump apex
    scales with `1/g` (0.5 g → about 2 m); standing still on a slope does not slide;
-   physics in a local frame rebased like the renderer (21 rule 6).
+   physics in a local frame rebased like the renderer (21 rule 6); arrival with `alt=`
+   above ground keeps the height, below ground falls back to the ground.
 2. Implement against the stand-in ground, then switch to `groundFor` when it exists
    (in this task if it has merged, else in `m1-integration`).
 
