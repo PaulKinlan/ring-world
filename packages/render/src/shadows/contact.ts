@@ -3,7 +3,7 @@
 // under grass, pebbles, and small rocks that fall below shadow-cascade texel resolution.
 //
 // Intended to run after the depth prepass (`PASS_ORDER.prepass`) and before the lit passes
-// (`200/220/240`), binding the resulting `r8unorm` texture into `ShadowResources.setContactShadow(...)`.
+// (`200/220/240`), binding the resulting `rgba8unorm` texture into `ShadowResources.setContactShadow(...)`.
 import { FRAME_UNIFORMS_WGSL, QUALITY_LEVEL_OF, QUALITY_TIERS, type Quality } from '@arcward/core';
 import { DEPTH_RECONSTRUCT_WGSL } from '../wgsl/depth.ts';
 import contactBodyWgsl from './contact.wgsl?raw';

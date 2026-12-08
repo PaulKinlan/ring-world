@@ -3,7 +3,9 @@
 // (`docs/tasks/render-shadows.md`), filling in sub-texel occlusion under cascades.
 import { linearDepthFromReversedZ, unprojectReversedZ } from '../wgsl/depth.ts';
 
-export const CONTACT_SHADOW_FORMAT: GPUTextureFormat = 'r8unorm';
+// Core WebGPU guarantees `rgba8unorm` (unlike `r8unorm`) for write-only storage textures
+// without requiring `texture-formats-tier1`; `.r` holds visibility in `[0, 1]`.
+export const CONTACT_SHADOW_FORMAT: GPUTextureFormat = 'rgba8unorm';
 export const CONTACT_STEPS = 12;
 export const CONTACT_FADE_START_M = 30;
 export const CONTACT_FADE_END_M = 45;

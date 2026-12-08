@@ -51,8 +51,9 @@ describe('ShadowsPass (discovery & composition)', () => {
     const pass = new ShadowsPass();
     const ring = debugRing();
     await pass.init(device, ring);
-    expect(pass.resources).not.toBeNull();
-    const resources = pass.resources!;
+    const resources = pass.resources;
+    expect(resources).not.toBeNull();
+    if (!resources) throw new Error('ShadowsPass.resources missing after init');
 
     // Verify shadowAtWgsl(1) builds a valid GPUPipelineLayout + ComputePipeline with resources.layout.
     const module = device.createShaderModule({

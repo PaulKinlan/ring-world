@@ -2,7 +2,7 @@
 // Prepended with `FRAME_UNIFORMS_WGSL` and `DEPTH_RECONSTRUCT_WGSL`.
 // Reads internal reversed-Z `depth32float` and `normalRoughness` (`rgba8unorm`, octahedral
 // local normal in `.rg`), marches 12 short world-space steps towards `frame.sunDir.xyz`,
-// and writes visibility `[0, 1]` to an `r8unorm` target bound by `ShadowResources`.
+// and writes visibility `[0, 1]` to `.r` of an `rgba8unorm` target bound by `ShadowResources`.
 
 const CONTACT_STEPS: i32 = 12;
 const CONTACT_FADE_START_M: f32 = 30.0;
@@ -14,7 +14,7 @@ const CONTACT_MARCH_DIST_SCALE: f32 = 0.12;
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
 @group(0) @binding(2) var normalRoughnessTex: texture_2d<f32>;
-@group(0) @binding(3) var outContact: texture_storage_2d<r8unorm, write>;
+@group(0) @binding(3) var outContact: texture_storage_2d<rgba8unorm, write>;
 
 // Interleaved gradient noise in [0, 1) keyed by pixel coordinates and frame index.
 fn contactIgn(px: vec2<f32>, frameIdx: f32) -> f32 {

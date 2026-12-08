@@ -219,10 +219,19 @@ ${shadowAtWgsl(1)}
     expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
     expect(contact.texture?.format).toBe(CONTACT_SHADOW_FORMAT);
 
-    const bytesPerRow = Math.ceil(W / 256) * 256;
+    const bytesPerRow = Math.ceil((W * 4) / 256) * 256;
     const readBuf = device.createBuffer({
       size: bytesPerRow * H,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    cleanups.push(() => {
+      contact.destroy();
+      resources.destroy();
+      readBuf.destroy();
+      depthTex.destroy();
+      vBuf.destroy();
+      frameBuf.destroy();
+      device.destroy();
     });
     enc.copyTextureToBuffer(
       { texture: contact.texture as GPUTexture },
@@ -230,14 +239,16 @@ ${shadowAtWgsl(1)}
       { width: W, height: H },
     );
     device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    expect(gpuErrors).toEqual([]);
     await readBuf.mapAsync(GPUMapMode.READ);
     const data = new Uint8Array(readBuf.getMappedRange());
 
     const behind = projectToPixel(vp, W, H, 3.95, 0, -1.7);
-    const ahead = projectToPixel(vp, W, H, 5.2, 0, -1.7);
+    const ahead = projectToPixel(vp, W, H, 6.8, 0, -1.7);
     const flatSide = projectToPixel(vp, W, H, 3.95, 2.5, -1.7);
     const readPx = (p: { px: number; py: number }) =>
-      (data[p.py * bytesPerRow + p.px] ?? 255) / 255;
+      (data[p.py * bytesPerRow + p.px * 4] ?? 255) / 255;
 
     const visBehind = readPx(behind);
     const visAhead = readPx(ahead);
@@ -253,17 +264,7 @@ ${shadowAtWgsl(1)}
     contact.encode(enc2, resources, frameBuf, depthView, W, H, 'low');
     device.queue.submit([enc2.finish()]);
     await device.queue.onSubmittedWorkDone();
+    expect(gpuErrors).toEqual([]);
     expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
-
-    cleanups.push(() => {
-      contact.destroy();
-      resources.destroy();
-      readBuf.destroy();
-      depthTex.destroy();
-      vBuf.destroy();
-      frameBuf.destroy();
-      expect(gpuErrors).toEqual([]);
-      device.destroy();
-    });
   });
 });
