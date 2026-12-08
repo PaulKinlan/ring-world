@@ -1,0 +1,195 @@
+// GPU-driven instanced local micro-life, pollen, fireflies, and drifting debris (?flags=micro-life, #192 PR 2).
+// Runs at order 320 (after clouds = 310, before resolve = 800 / post = 850) with reversed-Z depth test
+// (`depthCompare: 'greater-equal'`, `depthWriteEnabled: false`, `depthReadOnly: true`) and additive HDR blend.
+// Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
+
+const ML_TWO_PI: f32 = 6.283185307179586;
+
+struct MicroLifeUniforms {
+  // xyz: camera torus wrap fractions in [0, 1), w: timeS
+  camWrap: vec4<f32>,
+  // x: boxXY (m), y: boxZ (m), z: normalized ring seed, w: maxPulseHz (WCAG <= 0.6 Hz)
+  box: vec4<f32>,
+  // xyz: camera right unit vector
+  camRight: vec4<f32>,
+  // xyz: camera up unit vector
+  camUp: vec4<f32>,
+  // xyz: camera forward unit vector
+  camFwd: vec4<f32>,
+  // x: pollenGain, y: fireflyGain, z: debrisGain, w: coolTint
+  gains: vec4<f32>,
+  // xyz: star color RGB
+  starTint: vec4<f32>,
+  // xyz: local sun direction
+  sunDir: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> ml: MicroLifeUniforms;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) color: vec3<f32>,
+  @location(2) shape: f32,
+};
+
+fn mlHash(n: u32) -> f32 {
+  var x = n;
+  x = ((x >> 16u) ^ x) * 0x45d9f3bu;
+  x = ((x >> 16u) ^ x) * 0x45d9f3bu;
+  x = (x >> 16u) ^ x;
+  return f32(x & 0x00ffffffu) / 16777216.0;
+}
+
+fn quadCorner(vid: u32) -> vec2<f32> {
+  switch (vid) {
+    case 0u: { return vec2<f32>(-1.0, -1.0); }
+    case 1u: { return vec2<f32>(1.0, -1.0); }
+    case 2u: { return vec2<f32>(1.0, 1.0); }
+    case 3u: { return vec2<f32>(-1.0, -1.0); }
+    case 4u: { return vec2<f32>(1.0, 1.0); }
+    default: { return vec2<f32>(-1.0, 1.0); }
+  }
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.uv = vec2<f32>(0.0);
+  out.color = vec3<f32>(0.0);
+  out.shape = 0.0;
+
+  let seedSalt = u32(ml.box.z * 65535.0) * 977u;
+  let baseId = iid * 7u + seedSalt + 13u;
+  let h0 = mlHash(baseId);
+  let h1 = mlHash(baseId + 1u);
+  let h2 = mlHash(baseId + 2u);
+  let h3 = mlHash(baseId + 3u);
+  let h4 = mlHash(baseId + 4u);
+  let h5 = mlHash(baseId + 5u);
+
+  // Partition instances deterministically: 0..49% pollen, 50..79% fireflies, 80..99% wind debris.
+  let kindSel = mlHash(baseId + 6u);
+  let isPollen = kindSel < 0.50;
+  let isFirefly = kindSel >= 0.50 && kindSel < 0.80;
+
+  var gain: f32 = 0.0;
+  if (isPollen) {
+    gain = ml.gains.x;
+  } else if (isFirefly) {
+    gain = ml.gains.y;
+  } else {
+    gain = ml.gains.z;
+  }
+  if (gain <= 0.002) {
+    return out;
+  }
+
+  let t = ml.camWrap.w;
+  let boxXY = ml.box.x;
+  let boxZ = ml.box.y;
+  let wind = frame.wind.xy;
+  let windSpeed = length(wind);
+
+  // Base drift + organic flutter in torus-normalized coordinates.
+  var driftS = (wind.x * (0.35 + 0.45 * h3) + (h4 - 0.5) * 0.4) * t / boxXY;
+  var driftU = (wind.y * (0.35 + 0.45 * h3) + (h5 - 0.5) * 0.4) * t / boxXY;
+  var driftH = 0.0;
+
+  if (isFirefly) {
+    // Lazy figure-eight hover with minimal wind carry so dusk fireflies linger in glades.
+    driftS = (wind.x * 0.12 * t + sin(t * (0.35 + 0.25 * h3) + h4 * ML_TWO_PI) * 1.4) / boxXY;
+    driftU = (wind.y * 0.12 * t + cos(t * (0.29 + 0.21 * h5) + h3 * ML_TWO_PI) * 1.4) / boxXY;
+    driftH = sin(t * (0.42 + 0.24 * h4) + h5 * ML_TWO_PI) * 0.65 / boxZ;
+  } else if (isPollen) {
+    driftS += sin(t * (0.25 + 0.2 * h4) + h3 * ML_TWO_PI) * 0.45 / boxXY;
+    driftU += cos(t * (0.22 + 0.18 * h5) + h4 * ML_TWO_PI) * 0.45 / boxXY;
+    driftH = (sin(t * (0.3 + 0.2 * h3) + h5 * ML_TWO_PI) * 0.35 - 0.06 * t) / boxZ;
+  } else {
+    // Wind-carried leaves / seed fluff / diamond-dust tumble faster along gusts.
+    let gustMul = 0.75 + 0.9 * frame.wind.z + 0.25 * windSpeed;
+    driftS = (wind.x * gustMul + 0.45 * (h4 - 0.5)) * t / boxXY;
+    driftU = (wind.y * gustMul + 0.45 * (h5 - 0.5)) * t / boxXY;
+    driftH = (-0.24 * (0.5 + h3) * t + sin(t * 0.9 + h4 * ML_TWO_PI) * 0.4) / boxZ;
+  }
+
+  let wrapS = fract(h0 + driftS - ml.camWrap.x) - 0.5;
+  let wrapU = fract(h1 + driftU - ml.camWrap.y) - 0.5;
+  let wrapH = fract(h2 + driftH - ml.camWrap.z) - 0.5;
+  let rel = vec3<f32>(wrapS * boxXY, wrapU * boxXY, wrapH * boxZ);
+
+  // Cull behind near plane or outside soft radial shell before projection.
+  let fwdDist = dot(rel, ml.camFwd.xyz);
+  if (fwdDist < 0.45) {
+    return out;
+  }
+  let dist = length(rel);
+  let nearFade = smoothstep(0.55, 2.4, dist);
+  let farFade = 1.0 - smoothstep(boxXY * 0.30, boxXY * 0.48, dist);
+  let zFade = 1.0 - smoothstep(boxZ * 0.32, boxZ * 0.49, abs(rel.z));
+  let envFade = nearFade * farFade * zFade;
+  if (envFade <= 0.002) {
+    return out;
+  }
+
+  let corner = quadCorner(vid);
+  var sizeM: f32 = 0.045;
+  var col = vec3<f32>(0.0);
+  var shape: f32 = 0.0; // 0 = soft sphere, 1 = elongated wisp/leaf
+
+  if (isFirefly) {
+    // Smooth WCAG-safe sin^2 glow wave strictly <= maxPulseHz (0.55 Hz << 3 Hz).
+    let freq = (0.16 + 0.36 * h3) * min(ml.box.w / 0.55, 1.0);
+    let wave = sin(t * freq * ML_TWO_PI + h4 * ML_TWO_PI);
+    let pulse = 0.14 + 0.86 * (wave * wave * wave * wave);
+    sizeM = 0.055 + 0.045 * h5;
+    let warmFirefly = mix(vec3<f32>(0.78, 1.0, 0.28), vec3<f32>(1.0, 0.78, 0.24), h3);
+    col = warmFirefly * (gain * envFade * pulse * 2.2);
+    shape = 0.0;
+  } else if (isPollen) {
+    sizeM = 0.032 + 0.030 * h5;
+    let viewDir = rel / max(dist, 1e-4);
+    let mie = pow(max(dot(viewDir, ml.sunDir.xyz), 0.0), 4.0);
+    let sparkle = 0.55 + 0.95 * mie;
+    let pollenCol = mix(ml.starTint.xyz, vec3<f32>(1.0, 0.95, 0.78), 0.45);
+    col = pollenCol * (gain * envFade * sparkle * 0.65);
+    shape = 0.0;
+  } else {
+    sizeM = 0.055 + 0.055 * h5;
+    let coolTint = ml.gains.w;
+    let leafCol = mix(vec3<f32>(0.92, 0.82, 0.58), vec3<f32>(0.76, 0.90, 1.0), coolTint);
+    let glint = 0.55 + 0.45 * sin(t * 1.1 + h3 * ML_TWO_PI);
+    col = leafCol * ml.starTint.xyz * (gain * envFade * glint * 0.75);
+    shape = 1.0;
+  }
+
+  let stretch = select(vec2<f32>(1.0, 1.0), vec2<f32>(1.75, 0.58), shape > 0.5);
+  let angle = select(0.0, t * (0.4 + 0.6 * h4) + h5 * ML_TWO_PI, shape > 0.5);
+  let ca = cos(angle);
+  let sa = sin(angle);
+  let localQ = corner * stretch;
+  let rotQ = vec2<f32>(localQ.x * ca - localQ.y * sa, localQ.x * sa + localQ.y * ca);
+
+  let worldOffset = ml.camRight.xyz * (rotQ.x * sizeM) + ml.camUp.xyz * (rotQ.y * sizeM);
+  let clip = frame.viewProj * vec4<f32>(rel + worldOffset, 1.0);
+
+  out.pos = clip;
+  out.uv = corner;
+  out.color = col;
+  out.shape = shape;
+  return out;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.uv, in.uv);
+  if (r2 >= 1.0) {
+    discard;
+  }
+  // Soft radial falloff with bright core for fireflies/pollen, crisper elliptical kernel for wisps.
+  let falloff = exp(-r2 * select(4.2, 3.0, in.shape > 0.5)) * (1.0 - r2);
+  let core = exp(-r2 * 14.0) * select(0.65, 0.25, in.shape > 0.5);
+  return vec4<f32>(in.color * (falloff + core), 0.0);
+}
