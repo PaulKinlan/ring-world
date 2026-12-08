@@ -32,9 +32,9 @@ describe('content files', () => {
     expect(formatIssues(issues)).toBe('');
   });
 
-  it('cover every ring class and star class in core', () => {
-    expect(ringClasses.map((r) => r.id)).toEqual(RING_CLASSES);
-    expect(starClasses.map((s) => s.id)).toEqual(STAR_CLASSES);
+  it('include every shipped ring class and star class (more may be added as files)', () => {
+    expect(ringClasses.map((r) => r.id)).toEqual(expect.arrayContaining(RING_CLASSES));
+    expect(starClasses.map((s) => s.id)).toEqual(expect.arrayContaining(STAR_CLASSES));
     for (const id of RING_CLASSES) expect(ringClass(id).id).toBe(id);
     for (const id of STAR_CLASSES) expect(starClass(id).id).toBe(id);
   });
@@ -169,6 +169,14 @@ describe('loading by folder scan', () => {
     expect(c.ringClasses.map((r) => r.id)).toContain('spindle');
     expect(c.starClasses.map((s) => s.id)).toContain('blue');
     expect(formatIssues(validateContent(c))).toBe('');
+  });
+
+  it('requires starInside on every ring class', () => {
+    const { starInside: _omitted, ...orbital } = ringClass('orbital');
+    const c = loadContent({ ...real, ringClasses: { './ring-classes/orbital.json': orbital } });
+    expect(formatIssues(validateContent(c))).toContain(
+      'orbital.json: /: missing required property "starInside"',
+    );
   });
 
   it('reports a file whose root is not an object by name, instead of throwing', () => {

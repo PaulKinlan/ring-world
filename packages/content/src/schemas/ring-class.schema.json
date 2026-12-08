@@ -8,6 +8,7 @@
     "id",
     "name",
     "summary",
+    "starInside",
     "drawWeight",
     "radiusM",
     "widthM",
