@@ -1,0 +1,465 @@
+// Aerial perspective pass (order 300; docs/tasks/render-atmosphere.md, plan section 8).
+// Discovered automatically by packages/render/src/frame/passes.ts (`src/*/pass.ts`).
+// Behind `?flags=render-atmosphere` until m1-integration removes flags (decision 2026-12-08-rr5).
+//
+// Precomputes Hillaire-style flat-slab transmittance and in-scatter LUTs (rebuilt only on
+// ring or sun/atmosphere change) using the sky pass's shared `SKY_ATMOS_WGSL`, then applies
+// extinction and shadow-plate-dimmed in-scatter to terrain pixels via reversed-Z depth
+// reconstruction and single-pass hardware HDR blending (leaving depth == 0 sky untouched).
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  PASS_ORDER,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { lightUniforms, lightWgsl } from '@arcward/light';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { ringFraction } from '../frame/view.ts';
+import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import { ringAirThicknessM } from '../sky/geometry.ts';
+import atmosphereBodyWgsl from './atmosphere.wgsl?raw';
+import { ATMOS_LUT_HEIGHT, ATMOS_LUT_WGSL, ATMOS_LUT_WIDTH } from './lut.ts';
+import lutBodyWgsl from './lut.wgsl?raw';
+
+/** Feature flag gating this pass until m1-integration turns it on by default. */
+export const flag = 'render-atmosphere';
+
+/** Full composed WGSL source for the LUT builder pass. */
+export const ATMOS_LUT_SHADER_WGSL = `${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${lutBodyWgsl}`;
+
+/** Full composed WGSL source for the aerial perspective screen pass. */
+export const ATMOS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${atmosphereBodyWgsl}`;
+
+const LUT_UNIFORM_FLOATS = 8; // 2 vec4s = 32 bytes
+const LUT_UNIFORM_BYTES = LUT_UNIFORM_FLOATS * 4;
+
+const ATMOS_UNIFORM_FLOATS = 40; // 6 vec4s + 4 vec4s fallbackLight = 160 bytes
+const ATMOS_UNIFORM_BYTES = ATMOS_UNIFORM_FLOATS * 4;
+
+const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
+
+export interface AtmospherePassStats {
+  lutRebuilds: number;
+  lastEncodeCpuMs: number;
+  enabled: boolean;
+}
+
+export class AtmospherePass implements RenderPass {
+  readonly name = 'atmosphere';
+  readonly order = PASS_ORDER.atmosphere;
+
+  #device: GPUDevice | null = null;
+  #lutPipeline: GPURenderPipeline | null = null;
+  #lutLayout: GPUBindGroupLayout | null = null;
+  #lutBindGroup: GPUBindGroup | null = null;
+  #lutParamsBuffer: GPUBuffer | null = null;
+  #transmittanceTex: GPUTexture | null = null;
+  #dayScatterTex: GPUTexture | null = null;
+  #warmDeltaTex: GPUTexture | null = null;
+  #transmittanceView: GPUTextureView | null = null;
+  #dayScatterView: GPUTextureView | null = null;
+  #warmDeltaView: GPUTextureView | null = null;
+
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #sampler: GPUSampler | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+
+  #lutDirty = true;
+  #lutRebuilds = 0;
+  #lastEncodeCpuMs = 0;
+  #enabled = true;
+
+  // Cached LUT key: verticalTau + tintRGB(3) + starColor(3) = 7 floats.
+  readonly #lastLutKey = new Float64Array(7);
+  readonly #lutUniformData = new Float32Array(LUT_UNIFORM_FLOATS);
+  readonly #uniformData = new Float32Array(ATMOS_UNIFORM_FLOATS);
+  readonly #fallbackLight = new Float32Array(16);
+
+  // Reusable render pass descriptors (zero per-frame heap allocation).
+  readonly #lutAttachments: [
+    GPURenderPassColorAttachment,
+    GPURenderPassColorAttachment,
+    GPURenderPassColorAttachment,
+  ] = [
+    {
+      view: undefined as unknown as GPUTextureView,
+      loadOp: 'clear',
+      storeOp: 'store',
+      clearValue: { r: 1, g: 1, b: 1, a: 1 },
+    },
+    {
+      view: undefined as unknown as GPUTextureView,
+      loadOp: 'clear',
+      storeOp: 'store',
+      clearValue: { r: 0, g: 0, b: 0, a: 0 },
+    },
+    {
+      view: undefined as unknown as GPUTextureView,
+      loadOp: 'clear',
+      storeOp: 'store',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+    },
+  ];
+  readonly #lutPassDesc: GPURenderPassDescriptor = {
+    label: 'atmosphere lut',
+    colorAttachments: this.#lutAttachments,
+  };
+
+  readonly #color: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'atmosphere',
+    colorAttachments: [this.#color],
+  };
+
+  get stats(): AtmospherePassStats {
+    return {
+      lutRebuilds: this.#lutRebuilds,
+      lastEncodeCpuMs: this.#lastEncodeCpuMs,
+      enabled: this.#enabled,
+    };
+  }
+
+  /** Enables or bypasses aerial perspective (used by the workbench seam comparison toggle). */
+  setEnabled(enabled: boolean): void {
+    this.#enabled = enabled;
+  }
+
+  /** Forces the precomputed LUTs to rebuild on the next encoded frame. */
+  invalidateLuts(): void {
+    this.#lutDirty = true;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.#device = device;
+    this.#lutDirty = true;
+    this.#lastLutKey.fill(Number.NaN);
+
+    // 1. LUT textures (128x64 rgba16float x 3 = 192 KB VRAM).
+    const lutUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    const lutSize = { width: ATMOS_LUT_WIDTH, height: ATMOS_LUT_HEIGHT };
+    this.#transmittanceTex = device.createTexture({
+      label: 'atmosphere transmittance lut',
+      size: lutSize,
+      format: LUT_FORMAT,
+      usage: lutUsage,
+    });
+    this.#dayScatterTex = device.createTexture({
+      label: 'atmosphere day-scatter lut',
+      size: lutSize,
+      format: LUT_FORMAT,
+      usage: lutUsage,
+    });
+    this.#warmDeltaTex = device.createTexture({
+      label: 'atmosphere warm-delta lut',
+      size: lutSize,
+      format: LUT_FORMAT,
+      usage: lutUsage,
+    });
+    this.#transmittanceView = this.#transmittanceTex.createView();
+    this.#dayScatterView = this.#dayScatterTex.createView();
+    this.#warmDeltaView = this.#warmDeltaTex.createView();
+    this.#lutAttachments[0].view = this.#transmittanceView;
+    this.#lutAttachments[1].view = this.#dayScatterView;
+    this.#lutAttachments[2].view = this.#warmDeltaView;
+
+    this.#lutLayout = device.createBindGroupLayout({
+      label: 'atmosphere lut',
+      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+    });
+    this.#lutParamsBuffer = device.createBuffer({
+      label: 'atmosphere lut uniforms',
+      size: LUT_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#lutBindGroup = device.createBindGroup({
+      label: 'atmosphere lut',
+      layout: this.#lutLayout,
+      entries: [{ binding: 0, resource: { buffer: this.#lutParamsBuffer } }],
+    });
+
+    const lutModule = device.createShaderModule({
+      label: 'atmosphere lut',
+      code: ATMOS_LUT_SHADER_WGSL,
+    });
+    this.#lutPipeline = await device.createRenderPipelineAsync({
+      label: 'atmosphere lut',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#lutLayout] }),
+      vertex: { module: lutModule, entryPoint: 'vs' },
+      fragment: {
+        module: lutModule,
+        entryPoint: 'fs',
+        targets: [{ format: LUT_FORMAT }, { format: LUT_FORMAT }, { format: LUT_FORMAT }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    if (this.#device !== device) return;
+
+    // 2. Full-screen aerial perspective pipeline (order 300, no depthStencil attachment because
+    //    depthView is bound as texture_depth_2d for reading).
+    this.#layout = device.createBindGroupLayout({
+      label: 'atmosphere',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'depth' },
+        },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    this.#paramsBuffer = device.createBuffer({
+      label: 'atmosphere uniforms',
+      size: ATMOS_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#sampler = device.createSampler({
+      label: 'atmosphere lut sampler',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      magFilter: 'linear',
+      minFilter: 'linear',
+    });
+
+    const module = device.createShaderModule({
+      label: 'atmosphere',
+      code: ATMOS_SHADER_WGSL,
+    });
+    this.#pipeline = await device.createRenderPipelineAsync({
+      label: 'atmosphere',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            // Single-pass HDR aerial perspective blend:
+            //   dst.rgb = 1.0 * inScatter + transmittance * dst.rgb
+            //   dst.a   = dst.a
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    if (this.#device !== device) return;
+
+    // Pre-build LUTs immediately for the initial ring so the first frame has valid tables.
+    const encoder = device.createCommandEncoder({ label: 'atmosphere init lut' });
+    this.#rebuildLutsIfNeeded(device, encoder, ring);
+    device.queue.submit([encoder.finish()]);
+  }
+
+  setRing(_ring: RingSpec): void {
+    this.#lutDirty = true;
+  }
+
+  #rebuildLutsIfNeeded(device: GPUDevice, encoder: GPUCommandEncoder, ring: RingSpec): void {
+    const lutPipeline = this.#lutPipeline;
+    const lutBindGroup = this.#lutBindGroup;
+    const lutParamsBuffer = this.#lutParamsBuffer;
+    if (!lutPipeline || !lutBindGroup || !lutParamsBuffer) return;
+
+    const verticalTau = skyVerticalTau(ring);
+    const tint = ring.atmosphere.tintRGB;
+    const star = ring.star.colorRGB;
+    const k = this.#lastLutKey;
+    const changed =
+      this.#lutDirty ||
+      k[0] !== verticalTau ||
+      k[1] !== tint[0] ||
+      k[2] !== tint[1] ||
+      k[3] !== tint[2] ||
+      k[4] !== star[0] ||
+      k[5] !== star[1] ||
+      k[6] !== star[2];
+    if (!changed) return;
+
+    k[0] = verticalTau;
+    k[1] = tint[0];
+    k[2] = tint[1];
+    k[3] = tint[2];
+    k[4] = star[0];
+    k[5] = star[1];
+    k[6] = star[2];
+    this.#lutDirty = false;
+
+    const ld = this.#lutUniformData;
+    ld[0] = verticalTau;
+    ld[1] = tint[0];
+    ld[2] = tint[1];
+    ld[3] = tint[2];
+    ld[4] = star[0];
+    ld[5] = star[1];
+    ld[6] = star[2];
+    ld[7] = 0;
+    device.queue.writeBuffer(lutParamsBuffer, 0, ld.buffer, ld.byteOffset, LUT_UNIFORM_BYTES);
+
+    const pass = encoder.beginRenderPass(this.#lutPassDesc);
+    pass.setPipeline(lutPipeline);
+    pass.setBindGroup(0, lutBindGroup);
+    pass.draw(3);
+    pass.end();
+    this.#lutRebuilds++;
+  }
+
+  encode(ctx: FrameContext): void {
+    const t0 = performance.now();
+    if (!this.#enabled) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const paramsBuffer = this.#paramsBuffer;
+    const sampler = this.#sampler;
+    const tView = this.#transmittanceView;
+    const dView = this.#dayScatterView;
+    const wView = this.#warmDeltaView;
+    if (
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !sampler ||
+      !tView ||
+      !dView ||
+      !wView
+    ) {
+      return;
+    }
+
+    // Rebuild precomputed Hillaire LUTs only when ring atmosphere or star colour changes.
+    this.#rebuildLutsIfNeeded(device, ctx.encoder, ctx.ring);
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'atmosphere',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+          { binding: 3, resource: tView },
+          { binding: 4, resource: dView },
+          { binding: 5, resource: wView },
+          { binding: 6, resource: sampler },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+    }
+
+    // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
+    const ring = ctx.ring;
+    const R = ring.radiusM;
+    const halfW = 0.5 * ring.widthM;
+    const camSNorm = ringFraction(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
+    const eh = ctx.view.h / R;
+    const rc = 1 - eh;
+    const airThicknessM = ringAirThicknessM(ring);
+    const airOverR = airThicknessM / R;
+    const cAir = (airOverR - eh) * (2 - airOverR - eh);
+    const verticalTau = skyVerticalTau(ring);
+    const u0Norm = ctx.view.u / halfW;
+    const u0OverR = ctx.view.u / R;
+
+    const d = this.#uniformData;
+    d[0] = camSNorm;
+    d[1] = eh;
+    d[2] = rc;
+    d[3] = cAir;
+    d[4] = u0Norm;
+    d[5] = u0OverR;
+    d[6] = airOverR;
+    d[7] = verticalTau;
+    d[8] = airThicknessM;
+    d[9] = airThicknessM - ctx.view.h;
+    d[10] = 2 - airOverR - eh;
+    d[11] = 1 / halfW;
+    d[12] = halfW - ctx.view.u;
+    d[13] = halfW + ctx.view.u;
+    d[14] = R;
+    d[15] = 1 / R;
+    d[16] = ring.atmosphere.tintRGB[0];
+    d[17] = ring.atmosphere.tintRGB[1];
+    d[18] = ring.atmosphere.tintRGB[2];
+    d[19] = 0;
+    d[20] = ring.star.colorRGB[0];
+    d[21] = ring.star.colorRGB[1];
+    d[22] = ring.star.colorRGB[2];
+    d[23] = 0;
+
+    lightUniforms(ring, ctx.timeS, this.#fallbackLight);
+    for (let i = 0; i < 16; i++) d[24 + i] = this.#fallbackLight[i] ?? 0;
+
+    device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
+
+    this.#color.view = ctx.colorView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.draw(3);
+    pass.end();
+
+    this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  destroy(): void {
+    this.#lutParamsBuffer?.destroy();
+    this.#paramsBuffer?.destroy();
+    this.#transmittanceTex?.destroy();
+    this.#dayScatterTex?.destroy();
+    this.#warmDeltaTex?.destroy();
+    this.#lutParamsBuffer = null;
+    this.#paramsBuffer = null;
+    this.#transmittanceTex = null;
+    this.#dayScatterTex = null;
+    this.#warmDeltaTex = null;
+    this.#transmittanceView = null;
+    this.#dayScatterView = null;
+    this.#warmDeltaView = null;
+    this.#lutPipeline = null;
+    this.#lutLayout = null;
+    this.#lutBindGroup = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#sampler = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#device = null;
+  }
+}
+
+export function createAtmospherePass(): AtmospherePass {
+  return new AtmospherePass();
+}
+
+const factory: RenderPassFactory = () => createAtmospherePass();
+export default factory;

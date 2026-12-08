@@ -298,15 +298,15 @@ export class Renderer {
     let encoder: GPUCommandEncoder;
     try {
       encoder = device.createCommandEncoder();
-      ctx.encoder = encoder;
-      timer.begin();
+      const passEncoder = timer.begin(encoder);
+      ctx.encoder = passEncoder;
       encoder.beginRenderPass(targets.clear).end();
       if (ring) {
         ctx.ring = ring;
         const passes = this.#passes;
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as RenderPass;
-          timer.mark(encoder);
+          timer.beginSegment(i);
           try {
             p.encode(ctx);
           } catch (e) {
@@ -317,14 +317,16 @@ export class Renderer {
             return;
           }
         }
+        timer.beginSegment(passes.length);
+      } else {
+        timer.beginSegment(0);
       }
-      timer.mark(encoder);
       const canvasTexture = out.current();
       const canvasView = canvasTexture.createView();
-      toneMap.encode(encoder, ctx.colorView, canvasView);
+      toneMap.encode(passEncoder, ctx.colorView, canvasView);
       for (let i = 0; i < this.#hooks.length; i++)
-        (this.#hooks[i] as PostToneMapHook)(encoder, canvasView, canvasTexture);
-      timer.mark(encoder);
+        (this.#hooks[i] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
+      timer.endSegment();
       timer.resolve(encoder);
     } finally {
       this.#encoding = false;

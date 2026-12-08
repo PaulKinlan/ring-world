@@ -1,0 +1,429 @@
+import { createLightSample, lightAtInto, timeForDayFraction } from '@arcward/light';
+import { describe, expect, it } from 'vitest';
+import { evalFarAtmosphere, evalNearAtmosphere, skyVerticalTau } from '../sky/atmosphere.ts';
+import {
+  airPathAirmasses,
+  intersectRing,
+  makeSkyCameraSetup,
+  ringAirThicknessM,
+} from '../sky/geometry.ts';
+import { type SkyPresetId, skyPresetById } from '../sky/presets.ts';
+import {
+  ATMOS_LUT_MAX_M,
+  airmassToLutU,
+  buildAtmosLutsCpu,
+  computeAtmosSunCos,
+  computeAtmosWarmth,
+  evalTerrainAtmosphereCpu,
+  lutUToAirmass,
+  lutVToSunCos,
+  sampleAtmosLutsCpu,
+  sunCosToLutV,
+  terrainAirPathAirmasses,
+  terrainAirPathAirmassesF32,
+} from './lut.ts';
+
+const PRESETS: readonly SkyPresetId[] = ['great', 'orbital', 'tuned', 'small'];
+const makePresetRing = (id: SkyPresetId) => skyPresetById(id).spec;
+
+/**
+ * Exact reference of SkyPass's composed atmospheric extinction and in-scatter
+ * (`skyFarAtmosphere` on hit surface followed by `skyNearAtmosphere` on the local air slab).
+ */
+function evalSkyPassAtmosRef(
+  ring: ReturnType<typeof makePresetRing>,
+  setup: ReturnType<typeof makeSkyCameraSetup>,
+  timeS: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  distM: number,
+): { transmittance: number; inScatter: [number, number, number] } {
+  const skyAir = airPathAirmasses(
+    setup,
+    dx,
+    dy,
+    dz,
+    distM / ring.radiusM,
+    Number.POSITIVE_INFINITY,
+    true,
+  );
+  const verticalTau = skyVerticalTau(ring);
+  const halfW = 0.5 * ring.widthM;
+  const camU = Math.min(halfW, Math.max(-halfW, setup.u0Norm * halfW));
+
+  let T2 = 1;
+  let farScatter: [number, number, number] = [0, 0, 0];
+  if (skyAir.m2 > 0 && verticalTau > 0) {
+    const tHit = distM / ring.radiusM;
+    const phiHit = Math.atan2(tHit * dx, -(tHit * dz - setup.rc));
+    const hitSNorm = (((setup.camSNorm + phiHit / (2 * Math.PI)) % 1) + 1) % 1;
+    const hitUM = Math.min(halfW, Math.max(-halfW, camU + distM * dy));
+    const hitLight = createLightSample();
+    lightAtInto(ring, hitSNorm * ring.circumferenceM, hitUM, timeS, hitLight);
+    const surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * Math.max(hitLight.sunDirLocal[2], 0));
+    const far = evalFarAtmosphere(
+      skyAir.m2 * verticalTau,
+      ring.atmosphere.tintRGB,
+      ring.star.colorRGB,
+      surfaceLit,
+    );
+    T2 = far.transmittance;
+    farScatter = far.inScatter;
+  }
+
+  let T1 = 1;
+  let nearScatter: [number, number, number] = [0, 0, 0];
+  if (skyAir.m1 > 0 && verticalTau > 0) {
+    const localLight = createLightSample();
+    lightAtInto(ring, setup.camSNorm * ring.circumferenceM, camU, timeS, localLight);
+    const warmth = computeAtmosWarmth(
+      ring.light.kind,
+      localLight.sunVisible,
+      localLight.sunDirLocal[2],
+    );
+    const sunCos = computeAtmosSunCos(ring.light.kind, setup, localLight.sunDirLocal, dx, dy, dz);
+    const near = evalNearAtmosphere(
+      skyAir.m1 * verticalTau,
+      ring.atmosphere.tintRGB,
+      ring.star.colorRGB,
+      localLight.skyLight,
+      warmth,
+      sunCos,
+    );
+    T1 = near.transmittance;
+    nearScatter = near.inScatter;
+  }
+
+  return {
+    transmittance: T1 * T2,
+    inScatter: [
+      farScatter[0] * T1 + nearScatter[0],
+      farScatter[1] * T1 + nearScatter[1],
+      farScatter[2] * T1 + nearScatter[2],
+    ],
+  };
+}
+
+describe('render-atmosphere LUT coordinate mapping', () => {
+  it('round-trips airmass <-> u and sunCos <-> v monotonically across full range', () => {
+    let prevU = -1;
+    for (const m of [0, 0.001, 0.05, 0.25, 1, 2, 5, 13.3, 30, 60, ATMOS_LUT_MAX_M]) {
+      const u = airmassToLutU(m);
+      expect(u).toBeGreaterThan(prevU);
+      prevU = u;
+      expect(lutUToAirmass(u)).toBeCloseTo(m, 6);
+    }
+    for (const c of [-1, -0.5, 0, 0.5, 0.95, 1]) {
+      expect(lutVToSunCos(sunCosToLutV(c))).toBeCloseTo(c, 8);
+    }
+  });
+});
+
+describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
+  it('transmittance is strictly monotonic with distance for every preset', () => {
+    const distancesM = [0, 50, 250, 1_000, 5_000, 20_000, 60_000, 150_000, 400_000];
+    for (const preset of PRESETS) {
+      const ring = makePresetRing(preset);
+      const luts = buildAtmosLutsCpu(ring);
+      const noonS = timeForDayFraction(ring, 0, 0.5);
+      const setup = makeSkyCameraSetup(ring, 0, 0, 0, 300, noonS);
+
+      const dir = [Math.cos(-0.002), 0, Math.sin(-0.002)] as const;
+      let prevT = 1.0001;
+      for (const distM of distancesM) {
+        const res = evalTerrainAtmosphereCpu(
+          ring,
+          setup,
+          luts,
+          noonS,
+          dir[0],
+          dir[1],
+          dir[2],
+          distM,
+        );
+        expect(res.transmittance, `${preset} d=${distM}`).toBeLessThanOrEqual(prevT);
+        if (distM > 0) {
+          expect(res.transmittance, `${preset} d=${distM}`).toBeLessThan(prevT);
+        }
+        prevT = res.transmittance;
+      }
+      expect(prevT, `${preset} far`).toBeGreaterThan(0);
+      expect(prevT, `${preset} far`).toBeLessThan(1);
+    }
+  });
+
+  it('matches sky pass haze (evalNearAtmosphere) within 1% across airmasses, solar angles, and warmth', () => {
+    const airmasses = [0.05, 0.5, 1.5, 4.0, 10.0, 15.0, 25.0];
+    const sunCoses = [-0.9, -0.3, 0.0, 0.45, 0.85, 0.99];
+    const states: readonly [number, number][] = [
+      [1.0, 0.0],
+      [0.45, 0.8],
+      [0.02, 0.1],
+    ];
+
+    for (const preset of PRESETS) {
+      const ring = makePresetRing(preset);
+      const luts = buildAtmosLutsCpu(ring);
+      const verticalTau = skyVerticalTau(ring);
+
+      for (const m of airmasses) {
+        const tau = m * verticalTau;
+        for (const sunCos of sunCoses) {
+          for (const [skyLight, warmth] of states) {
+            const lutRes = sampleAtmosLutsCpu(luts, m, sunCos, skyLight, warmth);
+            const skyRes = evalNearAtmosphere(
+              tau,
+              ring.atmosphere.tintRGB,
+              ring.star.colorRGB,
+              skyLight,
+              warmth,
+              sunCos,
+            );
+
+            expect(
+              Math.abs(lutRes.transmittance - skyRes.transmittance),
+              `${preset} T m=${m}`,
+            ).toBeLessThan(0.01);
+
+            const skyMag = Math.max(
+              0.01,
+              Math.hypot(skyRes.inScatter[0], skyRes.inScatter[1], skyRes.inScatter[2]),
+            );
+            const errMag = Math.hypot(
+              lutRes.inScatter[0] - skyRes.inScatter[0],
+              lutRes.inScatter[1] - skyRes.inScatter[1],
+              lutRes.inScatter[2] - skyRes.inScatter[2],
+            );
+            expect(
+              errMag / skyMag,
+              `${preset} inScatter relErr m=${m} cos=${sunCos} sl=${skyLight} w=${warmth}`,
+            ).toBeLessThan(0.01);
+          }
+        }
+      }
+    }
+  });
+
+  it('matches SkyPass through full evalTerrainAtmosphereCpu at noon, dawn, dusk, and eclipse across all presets', () => {
+    const dayFracsByPreset: Record<SkyPresetId, readonly number[]> = {
+      great: [0.5, 0.225, 0.775, 0.0], // noon, eclipse edge, opposite edge, night
+      orbital: [0.5, 0.252, 0.748, 0.0], // noon, dusk, dawn, night
+      tuned: [0.5, 0.252, 0.748, 0.0],
+      small: [0.5, 0.252, 0.748, 0.0],
+      bishop: [0.5, 0.252, 0.748, 0.0],
+    };
+
+    for (const preset of PRESETS) {
+      const ring = makePresetRing(preset);
+      const luts = buildAtmosLutsCpu(ring);
+
+      for (const frac of dayFracsByPreset[preset]) {
+        const timeS = timeForDayFraction(ring, 0, frac);
+        const setup = makeSkyCameraSetup(ring, 0, 0, 0, 320, timeS);
+
+        for (const pitch of [-0.03, -0.008, -0.002, 0.001, 0.015]) {
+          const dx = Math.cos(pitch);
+          const dz = Math.sin(pitch);
+          const hit = intersectRing(setup, dx, 0, dz);
+          if (!hit || hit.distanceM > 1_000_000) continue;
+
+          const skyRef = evalSkyPassAtmosRef(ring, setup, timeS, dx, 0, dz, hit.distanceM);
+          const terrainRes = evalTerrainAtmosphereCpu(
+            ring,
+            setup,
+            luts,
+            timeS,
+            dx,
+            0,
+            dz,
+            hit.distanceM,
+          );
+
+          expect(
+            Math.abs(terrainRes.transmittance - skyRef.transmittance),
+            `${preset} frac=${frac} pitch=${pitch} T`,
+          ).toBeLessThan(0.01);
+
+          const skyMag = Math.max(
+            0.01,
+            Math.hypot(skyRef.inScatter[0], skyRef.inScatter[1], skyRef.inScatter[2]),
+          );
+          const errMag = Math.hypot(
+            terrainRes.inScatter[0] - skyRef.inScatter[0],
+            terrainRes.inScatter[1] - skyRef.inScatter[1],
+            terrainRes.inScatter[2] - skyRef.inScatter[2],
+          );
+          expect(
+            errMag / skyMag,
+            `${preset} frac=${frac} pitch=${pitch} inScatter relErr`,
+          ).toBeLessThan(0.01);
+        }
+      }
+    }
+  });
+
+  it('matches SkyPass colour for above-atmosphere flight (50 km) and small-ring far-shell re-entry', () => {
+    // 1. Above-atmosphere entry (h = 50 km > 30 km air shell): m1 = 0, m2 > 0 shaded via skyFarAtmosphere.
+    for (const preset of PRESETS) {
+      const ring = makePresetRing(preset);
+      const luts = buildAtmosLutsCpu(ring);
+      const noonS = timeForDayFraction(ring, 0, 0.5);
+      const setup = makeSkyCameraSetup(ring, 0, 0, 0, 50_000, noonS);
+
+      for (const pitch of [-1.2, -0.5, -0.25]) {
+        const dx = Math.cos(pitch);
+        const dz = Math.sin(pitch);
+        const hit = intersectRing(setup, dx, 0, dz);
+        expect(hit, `${preset} hit at 50 km pitch=${pitch}`).not.toBeNull();
+        if (!hit) continue;
+
+        const path = terrainAirPathAirmasses(ring, setup, dx, 0, dz, hit.distanceM);
+        expect(path.m1, `${preset} above-atmos m1`).toBe(0);
+        expect(path.m2, `${preset} above-atmos m2`).toBeGreaterThan(0);
+
+        const skyRef = evalSkyPassAtmosRef(ring, setup, noonS, dx, 0, dz, hit.distanceM);
+        const terrainRes = evalTerrainAtmosphereCpu(
+          ring,
+          setup,
+          luts,
+          noonS,
+          dx,
+          0,
+          dz,
+          hit.distanceM,
+        );
+
+        expect(
+          Math.abs(terrainRes.transmittance - skyRef.transmittance),
+          `${preset} 50km T`,
+        ).toBeLessThan(0.005);
+        for (let c = 0; c < 3; c++) {
+          expect(
+            Math.abs((terrainRes.inScatter[c] ?? 0) - (skyRef.inScatter[c] ?? 0)),
+            `${preset} 50km inScatter[${c}]`,
+          ).toBeLessThan(0.005);
+        }
+      }
+    }
+
+    // 2. Small-ring far-shell re-entry (camera inside air slab, upward ray exits air then re-enters).
+    const small = makePresetRing('small');
+    const luts = buildAtmosLutsCpu(small);
+    const noonS = timeForDayFraction(small, 0, 0.5);
+    const setup = makeSkyCameraSetup(small, 0, 0, 0, 320, noonS);
+    const pitch = 0.12; // ~7 deg upward: exits 30 km near slab then hits inner arch ~1,200 km away
+    const dx = Math.cos(pitch);
+    const dz = Math.sin(pitch);
+    const hit = intersectRing(setup, dx, 0, dz);
+    expect(hit).not.toBeNull();
+    if (hit) {
+      const path = terrainAirPathAirmasses(small, setup, dx, 0, dz, hit.distanceM);
+      expect(path.m1).toBeGreaterThan(0);
+      expect(path.m2).toBeGreaterThan(0);
+
+      const skyRef = evalSkyPassAtmosRef(small, setup, noonS, dx, 0, dz, hit.distanceM);
+      const terrainRes = evalTerrainAtmosphereCpu(
+        small,
+        setup,
+        luts,
+        noonS,
+        dx,
+        0,
+        dz,
+        hit.distanceM,
+      );
+      expect(Math.abs(terrainRes.transmittance - skyRef.transmittance)).toBeLessThan(0.01);
+      const skyMag = Math.max(
+        0.01,
+        Math.hypot(skyRef.inScatter[0], skyRef.inScatter[1], skyRef.inScatter[2]),
+      );
+      const errMag = Math.hypot(
+        terrainRes.inScatter[0] - skyRef.inScatter[0],
+        terrainRes.inScatter[1] - skyRef.inScatter[1],
+        terrainRes.inScatter[2] - skyRef.inScatter[2],
+      );
+      expect(errMag / skyMag).toBeLessThan(0.01);
+    }
+  });
+
+  it('produces exact zero attenuation and zero in-scatter on a vacuum ring (haze = 0 or density = 0)', () => {
+    const base = makePresetRing('great');
+    for (const ring of [
+      { ...base, atmosphere: { ...base.atmosphere, density: 0 } },
+      { ...base, atmosphere: { ...base.atmosphere, haze: 0 } },
+    ]) {
+      const luts = buildAtmosLutsCpu(ring);
+      const noonS = timeForDayFraction(ring, 0, 0.5);
+      const setup = makeSkyCameraSetup(ring, 0, 0, 0, 200, noonS);
+      const res = evalTerrainAtmosphereCpu(ring, setup, luts, noonS, 1, 0, 0, 250_000);
+      expect(res.transmittance).toBe(1);
+      expect(res.inScatter).toEqual([0, 0, 0]);
+    }
+  });
+
+  it('maintains float32 cancellation-free airmass accuracy on a great ring at 2 m, 50 km, basin, and rim wall', () => {
+    const great = makePresetRing('great');
+    const airH = ringAirThicknessM(great);
+
+    // Flying at 50 km above the floor looking straight down at terrain (h = 0, dist = 50 km):
+    // ray traverses 20 km vacuum then 30 km air => exact far-shell airmass m2 = 1.0, m1 = 0.
+    const highSetup = makeSkyCameraSetup(great, 0, 0, 0, 50_000, 0);
+    const f64Down = terrainAirPathAirmasses(great, highSetup, 0, 0, -1, 50_000);
+    const f32Down = terrainAirPathAirmassesF32(great, highSetup, 0, 0, -1, 50_000);
+    expect(f64Down.m1).toBe(0);
+    expect(f64Down.m2).toBeCloseTo(1.0, 5);
+    expect(f32Down.m1).toBe(0);
+    expect(Math.abs(f32Down.m2 - 1.0)).toBeLessThan(1e-4);
+
+    // Ground level (h = 2 m) looking at 30 deg up to a mountain peak at 20 km distance:
+    const lowSetup = makeSkyCameraSetup(great, 0, 0, 0, 2, 0);
+    const f64Up = terrainAirPathAirmasses(great, lowSetup, Math.cos(0.5), 0, Math.sin(0.5), 20_000);
+    const f32Up = terrainAirPathAirmassesF32(
+      great,
+      lowSetup,
+      Math.cos(0.5),
+      0,
+      Math.sin(0.5),
+      20_000,
+    );
+    expect(f64Up.m1).toBeCloseTo(20_000 / airH, 4);
+    expect(Math.abs(f32Up.m1 - f64Up.m1)).toBeLessThan(1e-3);
+
+    // Ground level (h = 2 m) looking straight up to a sky-scraping peak at 100 km (> air slab):
+    // clamped at air exit (H_air - 2 m) => m1 ≈ 1.0, m2 = 0.
+    const f32Vert = terrainAirPathAirmassesF32(great, lowSetup, 0, 0, 1, 100_000);
+    expect(Math.abs(f32Vert.m1 - (airH - 2) / airH)).toBeLessThan(1e-4);
+    expect(f32Vert.m2).toBe(0);
+
+    // Dry basin slightly below h = 0 datum (h = -50 m): still inside air slab smoothly.
+    const basinSetup = makeSkyCameraSetup(great, 0, 0, 0, -50, 0);
+    const basinAir = terrainAirPathAirmassesF32(great, basinSetup, 0, 0, 1, 100_000);
+    expect(Math.abs(basinAir.m1 - (airH + 50) / airH)).toBeLessThan(1e-4);
+
+    // Standing right on the +W/2 rim wall looking outward into vacuum: zero air path.
+    const rimSetup = makeSkyCameraSetup(great, 0, 0, 0.5 * great.widthM, 300, 0);
+    expect(terrainAirPathAirmasses(great, rimSetup, 0, 1, 0, 50_000)).toEqual({ m1: 0, m2: 0 });
+    expect(terrainAirPathAirmassesF32(great, rimSetup, 0, 1, 0, 50_000)).toEqual({ m1: 0, m2: 0 });
+  });
+
+  it('dims aerial perspective in-scatter under shadow plates on a great ring', () => {
+    const great = makePresetRing('great');
+    const luts = buildAtmosLutsCpu(great);
+    const setup = makeSkyCameraSetup(great, 0, 0, 0, 300, 0);
+    const noonS = timeForDayFraction(great, 0, 0.5);
+    const edgeS = timeForDayFraction(great, 0, 0.225);
+    const nightS = timeForDayFraction(great, 0, 0.0);
+
+    const noonRes = evalTerrainAtmosphereCpu(great, setup, luts, noonS, 1, 0, 0, 120_000);
+    const edgeRes = evalTerrainAtmosphereCpu(great, setup, luts, edgeS, 1, 0, 0, 120_000);
+    const nightRes = evalTerrainAtmosphereCpu(great, setup, luts, nightS, 1, 0, 0, 120_000);
+
+    const lum = (rgb: readonly [number, number, number]) =>
+      0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+
+    expect(nightRes.transmittance).toBeCloseTo(noonRes.transmittance, 6);
+    expect(lum(edgeRes.inScatter)).toBeLessThan(lum(noonRes.inScatter));
+    expect(lum(nightRes.inScatter)).toBeLessThan(lum(noonRes.inScatter) * 0.1);
+  });
+});

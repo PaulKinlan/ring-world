@@ -2,16 +2,20 @@
 // metric-names.ts). There is no whole-frame GPU histogram: `gpu.frame` is reserved, and
 // the HUD adds the passes up.
 //
-// RenderPass.encode opens its own passes, so the core cannot attach timestampWrites to
-// them. Instead it puts a marker before every pass and one after the last: an empty
-// compute pass that writes one timestamp at its start. Pass i's time is marker[i + 1] -
-// marker[i]. The markers cost a few microseconds of GPU each.
+// On timed frames, GpuTimer wraps the GPUCommandEncoder passed to each RenderPass and
+// ToneMap so every actual beginRenderPass / beginComputePass attaches `timestampWrites`
+// (`beginningOfPassWriteIndex`, `endOfPassWriteIndex`) directly onto the real GPU pass.
+// Attaching timestamps to real passes (rather than standalone empty compute-pass markers)
+// prevents Apple Metal 3's command-buffer optimizer from eliding them (#209), requires no
+// changes to RenderPass / FrameContext, and sums multi-pass segments (e.g. LUT compute +
+// render pass) into one histogram sample per segment.
 //
-// One frame in TIME_EVERY is timed. Readback uses a small ring of mappable buffers. If every buffer is still waiting to be
-// mapped, that frame is not timed (counted as `gpu.timer.skipped`). Results arrive a frame
-// or two late, which does not matter for histograms. Browsers may round timestamps (100 us
-// in Chrome without the WebGPU developer features flag), so single small passes read as 0
-// or 0.1 ms; the histograms are still right on average over many frames.
+// One frame in TIME_EVERY is timed. Readback uses a small ring of mappable buffers. If
+// every buffer is still waiting to be mapped, that frame is not timed (counted as
+// `gpu.timer.skipped`). Results arrive a frame or two late, which does not matter for
+// histograms. Browsers may round timestamps (100 us in Chrome without the WebGPU
+// developer features flag), so single small passes read as 0 or 0.1 ms; the histograms
+// are still right on average over many frames.
 import { gpuPassMetric } from '@arcward/core';
 import { type Hist, obs } from '@arcward/obs';
 
@@ -30,7 +34,9 @@ function passHist(name: string): Hist | undefined {
 
 /** Most timed segments per frame (passes plus tone map). */
 export const MAX_SEGMENTS = 32;
-const SLOTS = MAX_SEGMENTS + 1;
+/** Most WebGPU render/compute passes timed in one frame (2 timestamp slots each). */
+export const MAX_PASS_WRITES = 64;
+const SLOTS = MAX_PASS_WRITES * 2;
 const RING = 3;
 /** Frames between timed frames: 15 samples a second at 60 fps is plenty for 5 s histograms. */
 export const TIME_EVERY = 4;
@@ -39,7 +45,10 @@ interface Readback {
   buffer: GPUBuffer;
   /** 0 free, 1 copied this frame, 2 mapping. */
   state: number;
-  segments: number;
+  writeCount: number;
+  segmentCount: number;
+  segmentIds: Uint8Array;
+  totals: Float64Array;
   hists: (Hist | undefined)[];
   onMapped: () => void;
   onFailed: () => void;
@@ -50,15 +59,76 @@ export class GpuTimer {
   readonly #querySet: GPUQuerySet | null = null;
   readonly #resolve: GPUBuffer | null = null;
   readonly #ring: Readback[] = [];
-  readonly #markers: GPUComputePassDescriptor[] = [];
+  readonly #writes: GPURenderPassTimestampWrites[] = [];
+  readonly #proxy: GPUCommandEncoder;
   #current: Readback | null = null;
-  #marks = 0;
+  #encoder: GPUCommandEncoder | null = null;
+  #activeSegment = -1;
+  #writeCount = 0;
   #frame = 0;
   #names: string[] = [];
   #hists: (Hist | undefined)[] = [];
+  #destroyed = false;
+
+  readonly #beginRenderPass = (descriptor: GPURenderPassDescriptor): GPURenderPassEncoder => {
+    const encoder = this.#encoder;
+    if (!encoder) throw new Error('GpuTimer encoder wrapper used outside a timed frame');
+    const rb = this.#current;
+    const seg = this.#activeSegment;
+    if (
+      rb &&
+      seg >= 0 &&
+      descriptor.timestampWrites == null &&
+      this.#writeCount < MAX_PASS_WRITES
+    ) {
+      const slot = this.#writeCount;
+      const pass = encoder.beginRenderPass({ ...descriptor, timestampWrites: this.#writes[slot] });
+      rb.segmentIds[slot] = seg;
+      this.#writeCount = slot + 1;
+      return pass;
+    }
+    return encoder.beginRenderPass(descriptor);
+  };
+
+  readonly #beginComputePass = (descriptor?: GPUComputePassDescriptor): GPUComputePassEncoder => {
+    const encoder = this.#encoder;
+    if (!encoder) throw new Error('GpuTimer encoder wrapper used outside a timed frame');
+    const rb = this.#current;
+    const seg = this.#activeSegment;
+    if (
+      rb &&
+      seg >= 0 &&
+      descriptor?.timestampWrites == null &&
+      this.#writeCount < MAX_PASS_WRITES
+    ) {
+      const slot = this.#writeCount;
+      const tw = this.#writes[slot];
+      const desc = descriptor ? { ...descriptor, timestampWrites: tw } : { timestampWrites: tw };
+      const pass = encoder.beginComputePass(desc);
+      rb.segmentIds[slot] = seg;
+      this.#writeCount = slot + 1;
+      return pass;
+    }
+    return encoder.beginComputePass(descriptor);
+  };
 
   constructor(device: GPUDevice, timestamps: boolean) {
     this.enabled = timestamps;
+    this.#proxy = new Proxy({} as GPUCommandEncoder, {
+      get: (_target, prop) => {
+        if (prop === 'beginRenderPass') return this.#beginRenderPass;
+        if (prop === 'beginComputePass') return this.#beginComputePass;
+        const encoder = this.#encoder;
+        if (!encoder) throw new Error('GpuTimer encoder wrapper used outside a timed frame');
+        const value: unknown = Reflect.get(encoder, prop, encoder);
+        return typeof value === 'function' ? value.bind(encoder) : value;
+      },
+      set: (_target, prop, value) => {
+        const encoder = this.#encoder;
+        if (!encoder) return false;
+        return Reflect.set(encoder, prop, value, encoder);
+      },
+    });
     if (!timestamps) return;
     this.#querySet = device.createQuerySet({ type: 'timestamp', count: SLOTS, label: 'gpu-timer' });
     this.#resolve = device.createBuffer({
@@ -66,10 +136,11 @@ export class GpuTimer {
       usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
       label: 'gpu-timer resolve',
     });
-    for (let i = 0; i < SLOTS; i++) {
-      this.#markers.push({
-        label: 'gpu-timer marker',
-        timestampWrites: { querySet: this.#querySet, beginningOfPassWriteIndex: i },
+    for (let i = 0; i < MAX_PASS_WRITES; i++) {
+      this.#writes.push({
+        querySet: this.#querySet,
+        beginningOfPassWriteIndex: i * 2,
+        endOfPassWriteIndex: i * 2 + 1,
       });
     }
     for (let i = 0; i < RING; i++) {
@@ -80,7 +151,10 @@ export class GpuTimer {
           label: `gpu-timer readback ${i}`,
         }),
         state: 0,
-        segments: 0,
+        writeCount: 0,
+        segmentCount: 0,
+        segmentIds: new Uint8Array(MAX_PASS_WRITES),
+        totals: new Float64Array(MAX_SEGMENTS),
         hists: [],
         onMapped: () => this.#read(rb),
         onFailed: () => {
@@ -98,41 +172,54 @@ export class GpuTimer {
     this.#hists = this.#names.map(passHist);
   }
 
-  /** Starts a frame. Returns false if this frame is not timed. */
-  begin(): boolean {
+  /**
+   * Starts a frame. Returns a wrapped encoder that attaches timestampWrites to render and
+   * compute passes when this frame is timed, or the original `encoder` otherwise.
+   */
+  begin(encoder: GPUCommandEncoder): GPUCommandEncoder {
     this.#current = null;
-    this.#marks = 0;
-    if (!this.enabled) return false;
+    this.#encoder = null;
+    this.#activeSegment = -1;
+    this.#writeCount = 0;
+    if (!this.enabled || this.#destroyed) return encoder;
     // Readback allocates (a promise and a mapped range), so time 1 frame in TIME_EVERY.
-    if (++this.#frame % TIME_EVERY !== 0) return false;
+    if (++this.#frame % TIME_EVERY !== 0) return encoder;
     for (let i = 0; i < this.#ring.length; i++) {
       const rb = this.#ring[i] as Readback;
       if (rb.state === 0) {
         this.#current = rb;
-        return true;
+        this.#encoder = encoder;
+        return this.#proxy;
       }
     }
     obs.count('gpu.timer.skipped', 1);
-    return false;
+    return encoder;
   }
 
-  /** Writes the next marker. Call before each segment and once after the last. */
-  mark(encoder: GPUCommandEncoder): void {
-    if (!this.#current || this.#marks > this.#names.length) return;
-    encoder.beginComputePass(this.#markers[this.#marks]).end();
-    this.#marks++;
+  /** Routes subsequent render/compute passes on the wrapped encoder to segment `index`. */
+  beginSegment(index: number): void {
+    this.#activeSegment = this.#current && index >= 0 && index < this.#names.length ? index : -1;
   }
 
-  /** Resolves this frame's timestamps. Call after the last mark, before finish(). */
+  /** Stops attaching timestamps until the next `beginSegment` call. */
+  endSegment(): void {
+    this.#activeSegment = -1;
+  }
+
+  /** Resolves this frame's timestamps. Call after the last segment, before finish(). */
   resolve(encoder: GPUCommandEncoder): void {
     const rb = this.#current;
-    if (!rb || !this.#querySet || !this.#resolve || this.#marks < 2) {
+    this.#encoder = null;
+    this.#activeSegment = -1;
+    if (!rb || !this.#querySet || !this.#resolve || this.#writeCount === 0) {
       this.#current = null;
       return;
     }
-    encoder.resolveQuerySet(this.#querySet, 0, this.#marks, this.#resolve, 0);
-    encoder.copyBufferToBuffer(this.#resolve, 0, rb.buffer, 0, this.#marks * 8);
-    rb.segments = this.#marks - 1;
+    const queryCount = this.#writeCount * 2;
+    encoder.resolveQuerySet(this.#querySet, 0, queryCount, this.#resolve, 0);
+    encoder.copyBufferToBuffer(this.#resolve, 0, rb.buffer, 0, queryCount * 8);
+    rb.writeCount = this.#writeCount;
+    rb.segmentCount = this.#names.length;
     rb.hists = this.#hists;
     rb.state = 1;
   }
@@ -141,7 +228,9 @@ export class GpuTimer {
   abort(): void {
     if (this.#current?.state === 1) this.#current.state = 0;
     this.#current = null;
-    this.#marks = 0;
+    this.#encoder = null;
+    this.#activeSegment = -1;
+    this.#writeCount = 0;
   }
 
   /** Starts the readback. Call after queue.submit(). */
@@ -150,24 +239,36 @@ export class GpuTimer {
     this.#current = null;
     if (rb?.state !== 1) return;
     rb.state = 2;
-    rb.buffer.mapAsync(GPUMapMode.READ, 0, (rb.segments + 1) * 8).then(rb.onMapped, rb.onFailed);
+    rb.buffer.mapAsync(GPUMapMode.READ, 0, rb.writeCount * 16).then(rb.onMapped, rb.onFailed);
   }
 
   #read(rb: Readback): void {
-    // Read u64 nanoseconds as two u32 halves: no BigInt, so nothing is allocated per value.
-    const words = new Uint32Array(rb.buffer.getMappedRange(0, (rb.segments + 1) * 8));
-    let prev = (words[1] ?? 0) * 4294967296 + (words[0] ?? 0);
-    for (let i = 0; i < rb.segments; i++) {
-      const t = (words[2 * i + 3] ?? 0) * 4294967296 + (words[2 * i + 2] ?? 0);
-      const ms = Math.max(0, t - prev) / 1e6;
-      rb.hists[i]?.add(ms);
-      prev = t;
+    if (this.#destroyed) return;
+    // Subtract u64 nanosecond pairs via 32-bit halves: no BigInt allocation and exact
+    // even when the monotonic GPU counter exceeds 2^53 ns (~104 days).
+    const words = new Uint32Array(rb.buffer.getMappedRange(0, rb.writeCount * 16));
+    rb.totals.fill(0, 0, rb.segmentCount);
+    for (let k = 0; k < rb.writeCount; k++) {
+      const base = k * 4;
+      const dHi = (words[base + 3] ?? 0) - (words[base + 1] ?? 0);
+      const dLo = (words[base + 2] ?? 0) - (words[base] ?? 0);
+      const ms = Math.max(0, dHi * 4294967296 + dLo) / 1e6;
+      const seg = rb.segmentIds[k] ?? 0;
+      if (seg < rb.segmentCount) rb.totals[seg] = (rb.totals[seg] ?? 0) + ms;
+    }
+    for (let s = 0; s < rb.segmentCount; s++) {
+      rb.hists[s]?.add(rb.totals[s] ?? 0);
     }
     rb.buffer.unmap();
     rb.state = 0;
   }
 
   destroy(): void {
+    this.#destroyed = true;
+    this.#current = null;
+    this.#encoder = null;
+    this.#activeSegment = -1;
+    this.#writeCount = 0;
     this.#querySet?.destroy();
     this.#resolve?.destroy();
     for (const rb of this.#ring) rb.buffer.destroy();
