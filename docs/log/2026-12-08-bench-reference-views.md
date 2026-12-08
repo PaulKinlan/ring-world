@@ -33,3 +33,5 @@
 ## Follow-up note
 
 - `#306` remains open to wire `pnpm bench --visual` in `tools/bench/src/{args,cli,index}.ts` and add `tools/bench/gpu-checks/bench-reference-views.ts` once `#153` merges cleanly.
+- Updated `runVisualSuite` (`skipIfNoWebGpu?: boolean`, default `false` so CLI runs still fail loudly) and `visual.test.ts` to skip the live Chromium capture test via `t.skip()` with a warning when a headless runner exposes no WebGPU adapter (matching `apps/web/src/skeleton/skeleton.browser.test.ts:49` and `packages/render/src/**/*.browser.test.ts`; tracked for GitHub `ubuntu-latest` runners in `#333`), while unconditionally verifying all 8 committed PNG baselines (`320x180` software and `1920x1080` hardware) decode cleanly.
+- Verified with `[antigravity gemini-pro-next]` after switching models.

@@ -5,7 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { parseVisualArgs } from './cli.ts';
 import { compareRgba, decodePng, encodePng, type RgbaImage } from './png.ts';
 import { buildComparisonHtml } from './report.ts';
-import { discoverReferenceScenes, modeSettings, runVisualSuite } from './runner.ts';
+import {
+  defaultBaselinesDir,
+  discoverReferenceScenes,
+  modeSettings,
+  runVisualSuite,
+} from './runner.ts';
 
 function solidImage(width: number, height: number, r: number, g: number, b: number): RgbaImage {
   const data = new Uint8Array(width * height * 4);
@@ -106,17 +111,38 @@ describe('bench visual unit helpers', () => {
       'ref-long-dusk',
     ]);
   });
+
+  it('commits decodable 320x180 software and 1920x1080 hardware baseline PNGs for every reference view', async () => {
+    const scenes = await discoverReferenceScenes();
+    const baseDir = defaultBaselinesDir();
+    for (const scene of scenes) {
+      const sw = decodePng(
+        new Uint8Array(readFileSync(join(baseDir, 'software', `${scene.id}.png`))),
+      );
+      expect([sw.width, sw.height], `software ${scene.id}`).toEqual([320, 180]);
+      const hw = decodePng(
+        new Uint8Array(readFileSync(join(baseDir, 'hardware', `${scene.id}.png`))),
+      );
+      expect([hw.width, hw.height], `hardware ${scene.id}`).toEqual([1920, 1080]);
+    }
+  });
 });
 
 describe('reference view software baseline comparison', () => {
-  it('matches all four low-res software baselines within tolerance and writes comparison HTML', async () => {
+  it('matches all four low-res software baselines within tolerance and writes comparison HTML', async (t) => {
     const outDir = mkdtempSync(join(tmpdir(), 'arcward-visual-'));
     try {
       const res = await runVisualSuite({
         mode: 'software',
         outDir,
+        skipIfNoWebGpu: true,
         log: () => {},
       });
+      if (res.skippedReason) {
+        console.warn(`skipping live reference-view capture: ${res.skippedReason}`);
+        t.skip();
+        return;
+      }
       expect(res.report.views).toHaveLength(4);
       for (const v of res.report.views) {
         expect(v.error, `error in ${v.id}`).toBeUndefined();

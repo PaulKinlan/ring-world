@@ -1,6 +1,6 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { type BrowserContext, chromium } from 'playwright';
 import { formatAdapter, isSoftwareAdapter } from '../src/compare.ts';
 import { discoverScenes, REPO_ROOT } from '../src/discover.ts';
 import { browserLaunchOptions, type ShotReadyResult } from '../src/runner.ts';
@@ -30,6 +30,8 @@ export interface VisualRunOptions {
   settleMs?: number;
   /** Repo root override for server/discovery. */
   repoRoot?: string;
+  /** Return skippedReason instead of failing when headless Chromium lacks a WebGPU adapter. Default: false. */
+  skipIfNoWebGpu?: boolean;
   /** Optional logger callback. */
   log?: (line: string) => void;
 }
@@ -39,6 +41,8 @@ export interface VisualSuiteResult {
   htmlPath: string;
   jsonPath: string;
   allPassed: boolean;
+  /** Populated only when `skipIfNoWebGpu` is true and no WebGPU adapter/device is available. */
+  skippedReason?: string;
 }
 
 const DEFAULT_CHANNEL_THRESHOLD = 16;
@@ -123,6 +127,30 @@ function buildShotUrl(
   return u.toString();
 }
 
+async function canAcquireWebGpuDevice(context: BrowserContext, baseUrl: string): Promise<boolean> {
+  const page = await context.newPage();
+  try {
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    return await page.evaluate(async () => {
+      const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
+      if (!gpu) return false;
+      const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (!adapter) return false;
+      try {
+        const device = await adapter.requestDevice();
+        device.destroy();
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  } finally {
+    await page.close();
+  }
+}
+
 export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
@@ -148,6 +176,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const browser = await chromium.launch(browserLaunchOptions(cfg.headless));
 
   const views: VisualViewReport[] = [];
+  let skippedReason: string | undefined;
 
   try {
     const context = await browser.newContext({
@@ -155,150 +184,159 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
       deviceScaleFactor: 1,
     });
 
-    for (const scene of scenes) {
-      const page = await context.newPage();
-      const pageErrors: string[] = [];
-      page.on('pageerror', (err) => pageErrors.push(err.message));
+    try {
+      if (options.skipIfNoWebGpu && !(await canAcquireWebGpuDevice(context, server.url))) {
+        skippedReason = 'no WebGPU adapter available in headless Chromium on this runner';
+      } else {
+        for (const scene of scenes) {
+          const page = await context.newPage();
+          const pageErrors: string[] = [];
+          page.on('pageerror', (err) => pageErrors.push(err.message));
 
-      const startedAt = performance.now();
-      const currentName = `${scene.id}.current.png`;
-      const baselineName = `${scene.id}.baseline.png`;
-      const diffName = `${scene.id}.diff.png`;
-      const currentOutPath = join(outDir, currentName);
-      const baselineRepoPath = join(baselinesDir, `${scene.id}.png`);
+          const startedAt = performance.now();
+          const currentName = `${scene.id}.current.png`;
+          const baselineName = `${scene.id}.baseline.png`;
+          const diffName = `${scene.id}.diff.png`;
+          const currentOutPath = join(outDir, currentName);
+          const baselineRepoPath = join(baselinesDir, `${scene.id}.png`);
 
-      try {
-        const targetUrl = buildShotUrl(server.url, scene, cfg.quality, settleMs);
-        log(`capturing ${scene.id} (${mode}, ${cfg.viewport.width}x${cfg.viewport.height}) ...`);
-        await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
-        const ready = await page.evaluate(
-          () =>
-            (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> }).__arcwardShotReady,
-        );
+          try {
+            const targetUrl = buildShotUrl(server.url, scene, cfg.quality, settleMs);
+            log(
+              `capturing ${scene.id} (${mode}, ${cfg.viewport.width}x${cfg.viewport.height}) ...`,
+            );
+            await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+            const ready = await page.evaluate(
+              () =>
+                (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> })
+                  .__arcwardShotReady,
+            );
 
-        if (!ready) {
-          throw new Error(`window.__arcwardShotReady was not initialized for ${scene.id}`);
+            if (!ready) {
+              throw new Error(`window.__arcwardShotReady was not initialized for ${scene.id}`);
+            }
+            if (ready.errors.length > 0 || pageErrors.length > 0) {
+              throw new Error([...ready.errors, ...pageErrors].join('; '));
+            }
+            if (ready.firstFrameMs === null) {
+              throw new Error(`renderer timed out waiting for first frame on ${scene.id}`);
+            }
+            if (
+              cfg.requireHardwareGpu &&
+              (ready.isSoftwareAdapter || isSoftwareAdapter(ready.adapter))
+            ) {
+              throw new Error(
+                `hardware visual capture refused software GPU adapter (${formatAdapter(ready.adapter)})`,
+              );
+            }
+
+            const pngBytes = new Uint8Array(await page.screenshot({ type: 'png' }));
+            const captureMs = performance.now() - startedAt;
+            await writeFile(currentOutPath, pngBytes);
+            const actual = decodePng(pngBytes);
+            const adapterLabel = formatAdapter(ready.adapter);
+
+            if (options.updateBaselines) {
+              await mkdir(dirname(baselineRepoPath), { recursive: true });
+              await writeFile(baselineRepoPath, pngBytes);
+              await writeFile(join(outDir, baselineName), pngBytes);
+              log(
+                `  updated baseline ${baselineRepoPath} (${captureMs.toFixed(0)} ms, ${adapterLabel})`,
+              );
+              views.push({
+                id: scene.id,
+                description: scene.description,
+                address: scene.address,
+                quality: cfg.quality,
+                width: actual.width,
+                height: actual.height,
+                adapter: adapterLabel,
+                firstFrameMs: ready.firstFrameMs,
+                captureMs,
+                status: 'updated',
+                diffPixels: 0,
+                totalPixels: actual.width * actual.height,
+                diffRatio: 0,
+                meanAbsDiff: 0,
+                maxChannelDiff: 0,
+                currentPath: currentName,
+                baselinePath: baselineName,
+              });
+              continue;
+            }
+
+            if (!(await fileExists(baselineRepoPath))) {
+              views.push({
+                id: scene.id,
+                description: scene.description,
+                address: scene.address,
+                quality: cfg.quality,
+                width: actual.width,
+                height: actual.height,
+                adapter: adapterLabel,
+                firstFrameMs: ready.firstFrameMs,
+                captureMs,
+                status: 'no-baseline',
+                currentPath: currentName,
+                error: `Baseline missing: ${baselineRepoPath} (run with --update to create it)`,
+              });
+              continue;
+            }
+
+            const expectedBytes = new Uint8Array(await readFile(baselineRepoPath));
+            await writeFile(join(outDir, baselineName), expectedBytes);
+            const expected = decodePng(expectedBytes);
+            const cmp = compareRgba(actual, expected, { channelThreshold, maxDiffRatio });
+            await writeFile(join(outDir, diffName), encodePng(cmp.diffImage));
+
+            log(
+              `  ${cmp.passed ? 'PASS' : 'FAIL'} ${scene.id}: ${(cmp.diffRatio * 100).toFixed(2)}% changed (${cmp.diffPixels}/${cmp.totalPixels} px, mean Δ=${cmp.meanAbsDiff.toFixed(2)}, ${adapterLabel})`,
+            );
+
+            views.push({
+              id: scene.id,
+              description: scene.description,
+              address: scene.address,
+              quality: cfg.quality,
+              width: actual.width,
+              height: actual.height,
+              adapter: adapterLabel,
+              firstFrameMs: ready.firstFrameMs,
+              captureMs,
+              status: cmp.passed ? 'pass' : 'fail',
+              diffPixels: cmp.diffPixels,
+              totalPixels: cmp.totalPixels,
+              diffRatio: cmp.diffRatio,
+              meanAbsDiff: cmp.meanAbsDiff,
+              maxChannelDiff: cmp.maxChannelDiff,
+              currentPath: currentName,
+              baselinePath: baselineName,
+              diffPath: diffName,
+            });
+          } catch (err) {
+            const captureMs = performance.now() - startedAt;
+            views.push({
+              id: scene.id,
+              description: scene.description,
+              address: scene.address,
+              quality: cfg.quality,
+              width: cfg.viewport.width,
+              height: cfg.viewport.height,
+              adapter: 'unknown',
+              firstFrameMs: null,
+              captureMs,
+              status: 'fail',
+              currentPath: currentName,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          } finally {
+            await page.close();
+          }
         }
-        if (ready.errors.length > 0 || pageErrors.length > 0) {
-          throw new Error([...ready.errors, ...pageErrors].join('; '));
-        }
-        if (ready.firstFrameMs === null) {
-          throw new Error(`renderer timed out waiting for first frame on ${scene.id}`);
-        }
-        if (
-          cfg.requireHardwareGpu &&
-          (ready.isSoftwareAdapter || isSoftwareAdapter(ready.adapter))
-        ) {
-          throw new Error(
-            `hardware visual capture refused software GPU adapter (${formatAdapter(ready.adapter)})`,
-          );
-        }
-
-        const pngBytes = new Uint8Array(await page.screenshot({ type: 'png' }));
-        const captureMs = performance.now() - startedAt;
-        await writeFile(currentOutPath, pngBytes);
-        const actual = decodePng(pngBytes);
-        const adapterLabel = formatAdapter(ready.adapter);
-
-        if (options.updateBaselines) {
-          await mkdir(dirname(baselineRepoPath), { recursive: true });
-          await writeFile(baselineRepoPath, pngBytes);
-          await writeFile(join(outDir, baselineName), pngBytes);
-          log(
-            `  updated baseline ${baselineRepoPath} (${captureMs.toFixed(0)} ms, ${adapterLabel})`,
-          );
-          views.push({
-            id: scene.id,
-            description: scene.description,
-            address: scene.address,
-            quality: cfg.quality,
-            width: actual.width,
-            height: actual.height,
-            adapter: adapterLabel,
-            firstFrameMs: ready.firstFrameMs,
-            captureMs,
-            status: 'updated',
-            diffPixels: 0,
-            totalPixels: actual.width * actual.height,
-            diffRatio: 0,
-            meanAbsDiff: 0,
-            maxChannelDiff: 0,
-            currentPath: currentName,
-            baselinePath: baselineName,
-          });
-          continue;
-        }
-
-        if (!(await fileExists(baselineRepoPath))) {
-          views.push({
-            id: scene.id,
-            description: scene.description,
-            address: scene.address,
-            quality: cfg.quality,
-            width: actual.width,
-            height: actual.height,
-            adapter: adapterLabel,
-            firstFrameMs: ready.firstFrameMs,
-            captureMs,
-            status: 'no-baseline',
-            currentPath: currentName,
-            error: `Baseline missing: ${baselineRepoPath} (run with --update to create it)`,
-          });
-          continue;
-        }
-
-        const expectedBytes = new Uint8Array(await readFile(baselineRepoPath));
-        await writeFile(join(outDir, baselineName), expectedBytes);
-        const expected = decodePng(expectedBytes);
-        const cmp = compareRgba(actual, expected, { channelThreshold, maxDiffRatio });
-        await writeFile(join(outDir, diffName), encodePng(cmp.diffImage));
-
-        log(
-          `  ${cmp.passed ? 'PASS' : 'FAIL'} ${scene.id}: ${(cmp.diffRatio * 100).toFixed(2)}% changed (${cmp.diffPixels}/${cmp.totalPixels} px, mean Δ=${cmp.meanAbsDiff.toFixed(2)}, ${adapterLabel})`,
-        );
-
-        views.push({
-          id: scene.id,
-          description: scene.description,
-          address: scene.address,
-          quality: cfg.quality,
-          width: actual.width,
-          height: actual.height,
-          adapter: adapterLabel,
-          firstFrameMs: ready.firstFrameMs,
-          captureMs,
-          status: cmp.passed ? 'pass' : 'fail',
-          diffPixels: cmp.diffPixels,
-          totalPixels: cmp.totalPixels,
-          diffRatio: cmp.diffRatio,
-          meanAbsDiff: cmp.meanAbsDiff,
-          maxChannelDiff: cmp.maxChannelDiff,
-          currentPath: currentName,
-          baselinePath: baselineName,
-          diffPath: diffName,
-        });
-      } catch (err) {
-        const captureMs = performance.now() - startedAt;
-        views.push({
-          id: scene.id,
-          description: scene.description,
-          address: scene.address,
-          quality: cfg.quality,
-          width: cfg.viewport.width,
-          height: cfg.viewport.height,
-          adapter: 'unknown',
-          firstFrameMs: null,
-          captureMs,
-          status: 'fail',
-          currentPath: currentName,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        await page.close();
       }
+    } finally {
+      await context.close();
     }
-
-    await context.close();
   } finally {
     await browser.close();
     await server.close();
@@ -316,6 +354,9 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   await writeFile(htmlPath, buildComparisonHtml(report), 'utf8');
   await writeFile(jsonPath, JSON.stringify(report, null, 2), 'utf8');
 
+  if (skippedReason !== undefined) {
+    return { report, htmlPath, jsonPath, allPassed: false, skippedReason };
+  }
   const allPassed = views.every((v) => v.status === 'pass' || v.status === 'updated');
   return { report, htmlPath, jsonPath, allPassed };
 }
