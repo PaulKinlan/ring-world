@@ -23,6 +23,8 @@ export const ACTIONS = [
   'lookDown',
   'lookLeft',
   'lookRight',
+  'togglePointerLock',
+  'holdReleasePointer',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -51,6 +53,8 @@ export const defaultBindings: Bindings = {
   lookDown: [],
   lookLeft: [],
   lookRight: [],
+  togglePointerLock: ['Tab'],
+  holdReleasePointer: ['AltLeft', 'AltRight'],
 };
 
 /**
@@ -102,6 +106,8 @@ export const ACTION_BUTTON_BITS: Readonly<Record<Action, number>> = {
   lookDown: 0,
   lookLeft: 0,
   lookRight: 0,
+  togglePointerLock: 0,
+  holdReleasePointer: 0,
 };
 
 /** The code for a mouse button, as used in bindings. */

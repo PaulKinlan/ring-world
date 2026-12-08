@@ -135,6 +135,8 @@ export interface App {
   readLiveView(): LiveViewPose | null;
   /** The running input capture, once input has started; undefined before and after stop. */
   readonly input?: InputHandle;
+  /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
+  exitPointerLock(): void;
   stop(): void;
 }
 
@@ -222,6 +224,7 @@ export function startApp(opts: AppOptions): App {
   let stopped = false;
   let emitSize: (() => void) | undefined;
   let adjustInputSpeed: ((notches: number) => void) | undefined;
+  let exitInputPointerLock: (() => void) | undefined;
   let viewReader: SnapshotViews | undefined;
   const viewScratch = emptyViewState();
 
@@ -265,6 +268,9 @@ export function startApp(opts: AppOptions): App {
         },
         look: [viewScratch.yaw, viewScratch.pitch],
       };
+    },
+    exitPointerLock() {
+      if (!stopped) exitInputPointerLock?.();
     },
     stop() {
       stopped = true;
@@ -458,7 +464,6 @@ export function startApp(opts: AppOptions): App {
     });
     const inputOpts: InputOptions = {
       bindings: defaultBindings,
-      dragLook: false,
       touch: false,
       ...opts.inputOptions,
     };
@@ -466,8 +471,10 @@ export function startApp(opts: AppOptions): App {
     const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
     adjustInputSpeed = input.adjustSpeed;
     app.input = input;
+    exitInputPointerLock = input.exitPointerLock;
     stops.push(() => {
       adjustInputSpeed = undefined;
+      exitInputPointerLock = undefined;
       app.input = undefined;
       input.stop();
     });

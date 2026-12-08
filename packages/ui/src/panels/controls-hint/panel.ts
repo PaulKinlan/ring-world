@@ -11,7 +11,10 @@ interface Hint {
 }
 
 const FRESH_HINTS: readonly Hint[] = [
-  { id: 'look-up', text: 'Look up — click to look around and spot the ring arch overhead.' },
+  {
+    id: 'look-up',
+    text: 'Look up — drag or click to look around (Tab frees cursor) and spot the ring arch overhead.',
+  },
   {
     id: 'move',
     text: 'Move with W A S D · press F to fly (Space up, C down · Scroll / [ ] speed · Shift 10x) · H hides UI.',

@@ -6,7 +6,7 @@ import {
   readInput,
   snapshotViews,
 } from '@arcward/core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { defaultBindings, type InputHandle, PAD, SPEED_STEP, startInput } from './index.ts';
 
@@ -240,6 +240,180 @@ describe('startInput', () => {
     base = read().lookAccumX;
     move(4, 0);
     expect(read().lookAccumX - base).toBe(0);
+  });
+
+  it('leaves initial unlocked Tab untouched, releases pointer lock on Tab, and re-locks on the next Tab (#326)', () => {
+    handle.stop();
+    let mockLocked = false;
+    const reqSpy = vi.spyOn(target, 'requestPointerLock').mockImplementation(() => {
+      mockLocked = true;
+      document.dispatchEvent(new Event('pointerlockchange'));
+      return Promise.resolve();
+    });
+    const exitSpy = vi.spyOn(document, 'exitPointerLock').mockImplementation(() => {
+      mockLocked = false;
+      document.dispatchEvent(new Event('pointerlockchange'));
+    });
+    const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'pointerLockElement');
+    Object.defineProperty(document, 'pointerLockElement', {
+      configurable: true,
+      get: () => (mockLocked ? target : null),
+    });
+    try {
+      handle = startInput(target, buffer, { bindings: defaultBindings });
+
+      // First Tab while never locked stays free for browser/keyboard focus order.
+      const initialTab = new KeyboardEvent('keydown', { code: 'Tab', cancelable: true });
+      window.dispatchEvent(initialTab);
+      expect(initialTab.defaultPrevented).toBe(false);
+      expect(reqSpy).not.toHaveBeenCalled();
+
+      // Enter lock, then press Tab -> exits programmatically and arms Tab re-lock.
+      handle.requestPointerLock();
+      expect(mockLocked).toBe(true);
+      const unlockTab = new KeyboardEvent('keydown', { code: 'Tab', cancelable: true });
+      window.dispatchEvent(unlockTab);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Tab', cancelable: true }));
+      expect(unlockTab.defaultPrevented).toBe(true);
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+      expect(mockLocked).toBe(false);
+
+      // Modified Shift+Tab / Alt+Tab are never hijacked.
+      const shiftTab = new KeyboardEvent('keydown', {
+        code: 'Tab',
+        shiftKey: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(shiftTab);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Tab', shiftKey: true }));
+      expect(shiftTab.defaultPrevented).toBe(false);
+      expect(mockLocked).toBe(false);
+
+      // Unmodified Tab immediately re-locks.
+      const relockTab = new KeyboardEvent('keydown', { code: 'Tab', cancelable: true });
+      window.dispatchEvent(relockTab);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Tab', cancelable: true }));
+      expect(relockTab.defaultPrevented).toBe(true);
+      expect(mockLocked).toBe(true);
+
+      // Alt hold temporarily exits pointer lock and requests it again on keyup.
+      const altDown = new KeyboardEvent('keydown', {
+        code: 'AltLeft',
+        altKey: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(altDown);
+      expect(altDown.defaultPrevented).toBe(true);
+      expect(mockLocked).toBe(false);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'AltLeft', cancelable: true }));
+      expect(mockLocked).toBe(true);
+
+      // Blur while holding Alt cancels automatic re-lock (e.g. OS Alt+Tab away).
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'AltLeft', altKey: true }));
+      expect(mockLocked).toBe(false);
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'AltLeft' }));
+      expect(mockLocked).toBe(false);
+
+      // Escape clears canTabRelock after programmatic exitPointerLock().
+      handle.requestPointerLock();
+      handle.exitPointerLock();
+      expect(mockLocked).toBe(false);
+      key('keydown', 'Escape');
+      key('keyup', 'Escape');
+      const tabAfterEsc = new KeyboardEvent('keydown', { code: 'Tab', cancelable: true });
+      window.dispatchEvent(tabAfterEsc);
+      expect(tabAfterEsc.defaultPrevented).toBe(false);
+      expect(mockLocked).toBe(false);
+    } finally {
+      reqSpy.mockRestore();
+      exitSpy.mockRestore();
+      if (desc) Object.defineProperty(document, 'pointerLockElement', desc);
+      else
+        delete (document as unknown as { pointerLockElement?: Element | null }).pointerLockElement;
+    }
+  });
+
+  it('supports unlocked mouse drag-to-look without locking pointer, and stops cleanly on cancel (#326)', () => {
+    handle.stop();
+    const reqSpy = vi
+      .spyOn(target, 'requestPointerLock')
+      .mockImplementation(() => Promise.resolve());
+    try {
+      handle = startInput(target, buffer, {
+        bindings: defaultBindings,
+        lockOnClick: true,
+        lookRequiresLock: true,
+        dragLook: { thresholdPx: 4, sensitivity: 1.5 },
+      });
+      const ptr = (
+        el: EventTarget,
+        type: string,
+        x: number,
+        y: number,
+        extra: PointerEventInit = {},
+      ) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId: 7,
+            pointerType: 'mouse',
+            isPrimary: true,
+            button: 0,
+            clientX: x,
+            clientY: y,
+            bubbles: true,
+            ...extra,
+          }),
+        );
+
+      // Movements below threshold do not emit look.
+      ptr(target, 'pointerdown', 100, 100);
+      ptr(window, 'pointermove', 102, 101);
+      expect(read().lookAccumX).toBe(0);
+
+      // Crossing threshold starts drag-to-look and skips requestPointerLock on pointerup.
+      ptr(window, 'pointermove', 110, 104);
+      ptr(window, 'pointermove', 114, 106);
+      expect(read().lookAccumX).toBeCloseTo(14 * 1.5);
+      expect(read().lookAccumY).toBeCloseTo(6 * 1.5);
+      ptr(target, 'pointerup', 114, 106);
+      expect(reqSpy).not.toHaveBeenCalled();
+
+      // Pointercancel clears drag tracking so subsequent pointermove is ignored.
+      const before = read().lookAccumX;
+      ptr(target, 'pointerdown', 50, 50);
+      ptr(window, 'pointermove', 60, 50);
+      const afterStart = read().lookAccumX;
+      expect(afterStart).toBeGreaterThan(before);
+      ptr(window, 'pointercancel', 60, 50);
+      ptr(window, 'pointermove', 90, 50);
+      expect(read().lookAccumX).toBe(afterStart);
+
+      // Quick click (< threshold) released on target still requests pointer lock.
+      ptr(target, 'pointerdown', 50, 50);
+      ptr(target, 'pointerup', 51, 51);
+      expect(reqSpy).toHaveBeenCalledTimes(1);
+
+      // With lookRequiresLock: false, pending pre-threshold movement must not double-count via onMove.
+      handle.stop();
+      handle = startInput(target, buffer, {
+        bindings: defaultBindings,
+        lockOnClick: false,
+        lookRequiresLock: false,
+        dragLook: { thresholdPx: 4, sensitivity: 1 },
+      });
+      const startX = read().lookAccumX;
+      ptr(target, 'pointerdown', 100, 100);
+      ptr(target, moveEvent, 102, 100, { movementX: 2, movementY: 0 });
+      ptr(window, 'pointermove', 102, 100, { movementX: 2, movementY: 0 });
+      expect(read().lookAccumX - startX).toBe(0);
+      ptr(target, moveEvent, 106, 100, { movementX: 4, movementY: 0 });
+      ptr(window, 'pointermove', 106, 100, { movementX: 4, movementY: 0 });
+      expect(read().lookAccumX - startX).toBe(6);
+      ptr(target, 'pointerup', 106, 100);
+    } finally {
+      reqSpy.mockRestore();
+    }
   });
 
   it('maps mouse buttons as Mouse<n> codes', () => {

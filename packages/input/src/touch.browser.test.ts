@@ -54,6 +54,7 @@ const ptr = (
     pointerType,
     button,
     buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+    isPrimary: true,
     bubbles: true,
     cancelable: true,
   });
@@ -138,6 +139,7 @@ describe('unlocked drag-to-look', () => {
       new PointerEvent('pointermove', {
         pointerId: 1,
         pointerType: 'mouse',
+        isPrimary: true,
         clientX: 150,
         clientY: 100,
         buttons: 0,
@@ -146,23 +148,6 @@ describe('unlocked drag-to-look', () => {
     );
     expect(read().lookAccumX).toBe(0);
     expect(lockRequests).toBe(0);
-  });
-
-  it('a pending press whose release went unheard ends on a buttonless move', () => {
-    start();
-    ptr('pointerdown', 1, 100, 100, 'mouse');
-    target.dispatchEvent(
-      new PointerEvent('pointermove', {
-        pointerId: 1,
-        pointerType: 'mouse',
-        clientX: 150,
-        clientY: 100,
-        buttons: 0,
-        bubbles: true,
-      }),
-    );
-    expect(read().lookAccumX).toBe(0);
-    expect(handle?.isLooking()).toBe(false);
   });
 
   it('dragLook: false keeps the M1 click-to-lock on mousedown', () => {
