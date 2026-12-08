@@ -20,11 +20,16 @@ const hover = document.getElementById('hover') as HTMLDivElement;
 const presetSelect = form.elements.namedItem('preset') as HTMLSelectElement;
 const nameInput = form.elements.namedItem('name') as HTMLInputElement;
 const lightSelect = form.elements.namedItem('light') as HTMLSelectElement;
+const artificialOption = lightSelect.querySelector(
+  'option[value="artificial"]',
+) as HTMLOptionElement;
 const sSlider = form.elements.namedItem('sFrac') as HTMLInputElement;
 const uSlider = form.elements.namedItem('uNorm') as HTMLInputElement;
+const inspectSlider = form.elements.namedItem('inspectFrac') as HTMLInputElement;
 const showMirrorInput = form.elements.namedItem('showMirror') as HTMLInputElement;
 const sOut = form.elements.namedItem('sOut') as HTMLOutputElement;
 const uOut = form.elements.namedItem('uOut') as HTMLOutputElement;
+const inspectOut = form.elements.namedItem('inspectOut') as HTMLOutputElement;
 
 for (const id of Object.keys(presets)) {
   const opt = document.createElement('option');
@@ -62,13 +67,26 @@ function formatClock(frac: number): string {
   return `${hh}:${mm}`;
 }
 
+function syncLightSelector(name: string, id: string): void {
+  const probe = ringSpecFromName(name, { ...(presets[id] ?? {}), light: 'artificial' });
+  const supportsArtificial = probe.spec.light.kind === 'artificial';
+  artificialOption.disabled = !supportsArtificial;
+  artificialOption.textContent = supportsArtificial
+    ? 'artificial (fallback)'
+    : 'artificial (not supported by preset)';
+  if (!supportsArtificial && lightSelect.value === 'artificial') {
+    lightSelect.value = 'preset';
+  }
+}
+
 function buildSpec(): RingSpec {
   const id = presetSelect.value;
+  const name = nameInput.value.trim() || 'amber-hollow';
+  syncLightSelector(name, id);
   const base: RingOverrides = { ...(presets[id] ?? {}) };
   if (lightSelect.value === 'artificial') {
     base.light = 'artificial';
   }
-  const name = nameInput.value.trim() || 'amber-hollow';
   return ringSpecFromName(name, base).spec;
 }
 
@@ -222,9 +240,11 @@ function draw(): void {
     ctx.restore();
   }
 
-  // Hover cursor.
-  if (hoverFrac !== null) {
-    const x = PAD_L + hoverFrac * plotW;
+  // Active time inspector (pointer hover when over chart, otherwise keyboard-operable slider).
+  const activeFrac = hoverFrac ?? Number(inspectSlider.value);
+  inspectOut.value = `${(activeFrac * 100).toFixed(1)}%`;
+  {
+    const x = PAD_L + activeFrac * plotW;
     ctx.strokeStyle = '#e2e8f0';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -232,7 +252,7 @@ function draw(): void {
     ctx.lineTo(x, PLOT_BOTTOM);
     ctx.stroke();
 
-    const t = hoverFrac * dayS;
+    const t = activeFrac * dayS;
     lightAtInto(spec, absS, u, t, cpuOut);
     lightUniforms(spec, t, uniformBuf);
     sampleLightMirror(uniformBuf, sFrac, uNorm, gpuOut);
@@ -284,5 +304,9 @@ canvas.addEventListener('pointerleave', () => {
   if (activeSpec) draw();
 });
 
+form.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  draw();
+});
 form.addEventListener('input', draw);
 draw();
