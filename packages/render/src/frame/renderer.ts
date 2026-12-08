@@ -44,6 +44,8 @@ export interface RendererOptions {
   quality: Quality;
   /** Default: every `src/*\/pass.ts` found in this package, filtered by flags. */
   passes?: readonly PassEntry[];
+  /** Let the canvas texture be copied (screenshots in tests and benches). Default false. */
+  readable?: boolean;
   /** For tests: a GPU object other than navigator.gpu. */
   gpu?: GPU;
   view?: SnapshotSource | null;
@@ -150,6 +152,11 @@ export class Renderer {
   /** Milliseconds from start() to the end of the first submitted frame, or -1. */
   get firstFrameMs(): number {
     return this.#firstFrameMs;
+  }
+
+  /** The canvas format the tone map writes. */
+  get format(): GPUTextureFormat {
+    return this.#format;
   }
 
   get ring(): RingSpec | null {
@@ -286,10 +293,11 @@ export class Renderer {
         }
       }
       timer.mark(encoder);
-      const canvasView = context.getCurrentTexture().createView();
+      const canvasTexture = context.getCurrentTexture();
+      const canvasView = canvasTexture.createView();
       toneMap.encode(encoder, ctx.colorView, canvasView);
       for (let i = 0; i < this.#hooks.length; i++)
-        (this.#hooks[i] as PostToneMapHook)(encoder, canvasView);
+        (this.#hooks[i] as PostToneMapHook)(encoder, canvasView, canvasTexture);
       timer.mark(encoder);
       timer.resolve(encoder);
     } finally {
@@ -334,7 +342,13 @@ export class Renderer {
     if (!context) throw new NoWebGpuError('canvas has no webgpu context');
     const navGpu = this.#opts.gpu ?? globalThis.navigator.gpu;
     this.#format = navGpu.getPreferredCanvasFormat();
-    context.configure({ device, format: this.#format, alphaMode: 'opaque' });
+    context.configure({
+      device,
+      format: this.#format,
+      alphaMode: 'opaque',
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | (this.#opts.readable ? GPUTextureUsage.COPY_SRC : 0),
+    });
     this.#uniformBuffer = device.createBuffer({
       label: 'frame uniforms',
       size: FRAME_UNIFORMS_BYTES,

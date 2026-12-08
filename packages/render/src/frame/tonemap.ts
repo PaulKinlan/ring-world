@@ -38,7 +38,11 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 `;
 
 /** Runs after the tone map, on the canvas texture. */
-export type PostToneMapHook = (encoder: GPUCommandEncoder, canvasView: GPUTextureView) => void;
+export type PostToneMapHook = (
+  encoder: GPUCommandEncoder,
+  canvasView: GPUTextureView,
+  canvasTexture: GPUTexture,
+) => void;
 
 export class ToneMap {
   readonly #device: GPUDevice;
