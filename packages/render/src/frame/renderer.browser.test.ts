@@ -1,0 +1,222 @@
+// The renderer in Chromium with real (or software) WebGPU: one frame of the debug grid
+// read back and compared with a stored image, device-loss recovery, CPU time per frame.
+// Software rendering times are never reported as performance (docs/tasks/render-core.md).
+import { afterEach, describe, expect, it } from 'vitest';
+import { commands } from 'vitest/browser';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
+import { MAX_RECOVERIES, Renderer } from './renderer.ts';
+import { captureFrame, FakeView } from './testing.ts';
+
+const W = 128;
+const H = 72;
+const GOLDEN = 'src/frame/__golden__/debug-grid-128x72.json';
+
+const made: Renderer[] = [];
+afterEach(() => {
+  for (const r of made.splice(0)) r.destroy();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+function setup(flags = ['debug-grid']) {
+  const view = new FakeView();
+  // 10 m above the datum, looking along +s and 20 degrees down, near the seam of the ring.
+  view.set({ ts0: 0, s: 3, u: 2, h: 10, yaw: 0.3, pitch: -0.35, fovRad: 1.2 }, true);
+  let fatal = '';
+  // No canvas: draw into a texture. Headless Chromium on some machines (GitHub's runners)
+  // loses the device when a canvas is presented; worker.browser.test.ts covers the canvas.
+  const r = new Renderer({
+    size: { width: W, height: H },
+    flags: new Set(flags),
+    quality: 'low',
+    passes: enabledPasses(discoverPasses(), new Set(flags)),
+    view,
+    input: null,
+    onFatal: (reason) => {
+      fatal = reason;
+    },
+  });
+  made.push(r);
+  return { view, r, fatal: () => fatal };
+}
+
+async function waitFor(cond: () => boolean, ms = 5000): Promise<void> {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timed out');
+    await new Promise((res) => setTimeout(res, 10));
+  }
+}
+
+async function pixels(r: Renderer): Promise<Uint8Array> {
+  return (await captureFrame(r)).rgba;
+}
+
+function px(d: Uint8Array, x: number, y: number): number[] {
+  const i = (y * W + x) * 4;
+  return [d[i] ?? 0, d[i + 1] ?? 0, d[i + 2] ?? 0];
+}
+
+function toBase64(d: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < d.length; i++) s += String.fromCharCode(d[i] ?? 0);
+  return btoa(s);
+}
+
+function fromBase64(b: string): Uint8Array {
+  const s = atob(b);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+describe('Renderer (WebGPU)', () => {
+  it('renders one frame of the debug grid and matches the stored image', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r } = setup();
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.includes('debug'));
+    const d = await pixels(r);
+    // Above the horizon: nothing drawn (black). Below: the ground, never black.
+    expect(px(d, W / 2, 2)).toEqual([0, 0, 0]);
+    const ground = px(d, W / 2, H - 3);
+    expect(ground.some((c) => c > 0)).toBe(true);
+
+    const stored = await commands.readFile(GOLDEN).catch(() => null);
+    if (stored === null) {
+      await commands.writeFile(GOLDEN, JSON.stringify({ width: W, height: H, rgba: toBase64(d) }));
+      console.warn(`wrote ${GOLDEN}; check it in`);
+      return;
+    }
+    const want = fromBase64((JSON.parse(stored) as { rgba: string }).rgba);
+    // Software rasterisers differ slightly between versions: allow small differences.
+    let bad = 0;
+    for (let i = 0; i < want.length; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        if (Math.abs((want[i + c] ?? 0) - (d[i + c] ?? 0)) > 12) {
+          bad++;
+          break;
+        }
+      }
+    }
+    console.log(`golden: ${bad} of ${W * H} pixels differ`);
+    expect(bad / (W * H)).toBeLessThan(0.01);
+  });
+
+  it('draws the same grid half way round a great ring as next to s = 0 (floating origin)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(9.6e11); // a great ring
+    const tiles = ring.circumferenceM / 64;
+    const a = setup();
+    await a.r.start();
+    a.r.setRing(ring);
+    await waitFor(() => a.r.stats.passes.includes('debug'));
+    // 2 m past the seam, looking on along +s (the green seam line is behind the camera).
+    a.view.set({ ts0: 0, s: 2, u: 2, h: 10, yaw: 0, pitch: -0.35 }, true);
+    const nearSeam = await pixels(a.r);
+    // About 4.8e11 m round, at the same place in the 1,000 m grid: 125 tiles = 8,000 m.
+    const far = 125 * Math.floor(tiles / 2 / 125);
+    a.view.set({ ts0: far, s: 2, u: 2, h: 10, yaw: 0, pitch: -0.35 }, true);
+    const farAway = await pixels(a.r);
+    expect(a.r.stats.rebases).toBe(1);
+    let differ = 0;
+    for (let i = 0; i < nearSeam.length; i += 4) {
+      if (Math.abs((nearSeam[i] ?? 0) - (farAway[i] ?? 0)) > 12) differ++;
+    }
+    console.log(`seam vs far: ${differ} of ${W * H} pixels differ`);
+    expect(differ / (W * H)).toBeLessThan(0.01);
+  });
+
+  it('recovers from device loss, at most MAX_RECOVERIES times', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, fatal } = setup();
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.includes('debug'));
+    for (let i = 1; i <= MAX_RECOVERIES; i++) {
+      const before = r.device;
+      before?.destroy();
+      await waitFor(() => r.device !== null && r.device !== before && r.stats.passes.length > 0);
+      expect(r.stats.recoveries).toBe(i);
+      r.frame();
+      expect(fatal()).toBe('');
+    }
+    r.device?.destroy();
+    await waitFor(() => fatal() !== '');
+    expect(fatal()).toMatch(/lost 4 times/);
+    expect(r.device).toBe(null);
+  });
+
+  it('drops a pass that throws, abandons that frame, and keeps drawing', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    let encodes = 0;
+    const bad: PassEntry = {
+      id: 'bad',
+      module: {
+        default: () => ({
+          name: 'bad',
+          order: 150,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            encodes++;
+            // Throw with a render pass still open, as a buggy pass would.
+            ctx.encoder.beginRenderPass({
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+            });
+            throw new Error('boom');
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 3, h: 10, pitch: -0.35 }, true);
+    const flags = new Set(['debug-grid']);
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags,
+      quality: 'low',
+      passes: [...enabledPasses(discoverPasses(), flags), bad],
+      view,
+    });
+    made.push(r);
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.length === 2);
+    r.frame();
+    expect(encodes).toBe(1);
+    expect(r.stats.passes).toEqual(['debug']);
+    expect(r.stats.frames).toBe(0); // abandoned
+    const d = await pixels(r);
+    expect(r.stats.frames).toBe(1);
+    expect(px(d, W / 2, H - 3).some((c) => c > 0)).toBe(true);
+  });
+
+  it('keeps CPU time per frame small', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = setup();
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.includes('debug'));
+    for (let i = 0; i < 30; i++) r.frame(); // warm up
+    const n = 300;
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      view.set({ s: (i * 0.1) % 64 });
+      r.frame();
+      total += r.stats.lastCpuMs;
+    }
+    const mean = total / n;
+    console.log(
+      `render CPU per frame (software WebGPU, not a performance figure): ${mean.toFixed(3)} ms`,
+    );
+    // Real budget: under 1 ms on a laptop (task) and FRAME_BUDGET_MS.renderCpu = 3 ms.
+    // Shared CI machines: fail only at ten times the 1 ms target.
+    expect(mean).toBeLessThan(10);
+  });
+});

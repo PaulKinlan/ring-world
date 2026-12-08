@@ -1,0 +1,139 @@
+// Camera matrices for the render worker. Everything is camera-relative: the camera sits at
+// the origin of the local frame (x = +s along the spin, y = +u across, z = up toward the
+// axis), so the view matrix is a pure rotation and the GPU only ever sees small numbers
+// (docs/design/21, precision rule 4).
+//
+// Depth is reversed Z with an infinite far plane (docs/design/04): the near plane maps to
+// depth 1, infinity to 0. Clear depth to 0 and compare with 'greater'.
+//
+// All functions write into arrays the caller owns and allocate nothing.
+
+/** Near plane, metres. With reversed Z in float32 this can be small without z-fighting far away. */
+export const NEAR_M = 0.05;
+
+/** Column-major 4x4, index = col * 4 + row (WGSL mat4x4 layout). */
+export type Mat4 = Float64Array;
+
+export function mat4(): Mat4 {
+  return new Float64Array(16);
+}
+
+/**
+ * View-projection for a camera at the origin looking along yaw and pitch.
+ * yaw 0 looks along +s and turns toward +u (to the right) as it grows; pitch up is positive.
+ */
+export function viewProjection(
+  yaw: number,
+  pitch: number,
+  fovY: number,
+  aspect: number,
+  out: Mat4,
+): Mat4 {
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  // Forward, right and up in the local frame. Core's look convention (view-snapshot.ts:
+  // pointer right turns toward +u) puts +u on the right when facing +s, so the frame as
+  // seen is left-handed: right = (-sin yaw, cos yaw, 0), up = forward x right. The view
+  // matrix therefore mirrors, and front faces wind clockwise on screen (decision
+  // 2026-12-08-render-pass-conventions).
+  const fx = cp * cy;
+  const fy = cp * sy;
+  const fz = sp;
+  const rx = -sy;
+  const ry = cy;
+  // rz = 0
+  const ux = -sp * cy;
+  const uy = -sp * sy;
+  const uz = cp;
+  const f = 1 / Math.tan(fovY / 2);
+  const fa = f / aspect;
+  // Rows of P * V, where V has rows (right, up, -forward) and P is the reversed infinite
+  // perspective [[f/a,0,0,0],[0,f,0,0],[0,0,0,n],[0,0,-1,0]]:
+  //   row0 = f/a * right, row1 = f * up, row2 = (0, 0, 0, n), row3 = forward.
+  out[0] = fa * rx;
+  out[1] = f * ux;
+  out[2] = 0;
+  out[3] = fx;
+  out[4] = fa * ry;
+  out[5] = f * uy;
+  out[6] = 0;
+  out[7] = fy;
+  out[8] = 0;
+  out[9] = f * uz;
+  out[10] = 0;
+  out[11] = fz;
+  out[12] = 0;
+  out[13] = 0;
+  out[14] = NEAR_M;
+  out[15] = 0;
+  return out;
+}
+
+/** General 4x4 inverse. Returns false (leaving `out` as it was) if `m` is singular. */
+export function invert(m: Mat4, out: Mat4): boolean {
+  const a00 = m[0] ?? 0;
+  const a01 = m[1] ?? 0;
+  const a02 = m[2] ?? 0;
+  const a03 = m[3] ?? 0;
+  const a10 = m[4] ?? 0;
+  const a11 = m[5] ?? 0;
+  const a12 = m[6] ?? 0;
+  const a13 = m[7] ?? 0;
+  const a20 = m[8] ?? 0;
+  const a21 = m[9] ?? 0;
+  const a22 = m[10] ?? 0;
+  const a23 = m[11] ?? 0;
+  const a30 = m[12] ?? 0;
+  const a31 = m[13] ?? 0;
+  const a32 = m[14] ?? 0;
+  const a33 = m[15] ?? 0;
+  const b00 = a00 * a11 - a01 * a10;
+  const b01 = a00 * a12 - a02 * a10;
+  const b02 = a00 * a13 - a03 * a10;
+  const b03 = a01 * a12 - a02 * a11;
+  const b04 = a01 * a13 - a03 * a11;
+  const b05 = a02 * a13 - a03 * a12;
+  const b06 = a20 * a31 - a21 * a30;
+  const b07 = a20 * a32 - a22 * a30;
+  const b08 = a20 * a33 - a23 * a30;
+  const b09 = a21 * a32 - a22 * a31;
+  const b10 = a21 * a33 - a23 * a31;
+  const b11 = a22 * a33 - a23 * a32;
+  const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (det === 0 || !Number.isFinite(det)) return false;
+  const d = 1 / det;
+  out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * d;
+  out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * d;
+  out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * d;
+  out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * d;
+  out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * d;
+  out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * d;
+  out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * d;
+  out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * d;
+  out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * d;
+  out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * d;
+  out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * d;
+  out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * d;
+  out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * d;
+  out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * d;
+  out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * d;
+  out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * d;
+  return true;
+}
+
+/** out = m * (x, y, z, w). For tests and CPU-side picking. */
+export function transform(
+  m: Mat4,
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+  out: Float64Array,
+): Float64Array {
+  for (let r = 0; r < 4; r++) {
+    out[r] = (m[r] ?? 0) * x + (m[4 + r] ?? 0) * y + (m[8 + r] ?? 0) * z + (m[12 + r] ?? 0) * w;
+  }
+  return out;
+}

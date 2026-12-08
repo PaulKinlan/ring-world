@@ -1,0 +1,190 @@
+// Test pattern (plan section 8): an endless grid on the foundation datum (h = 0) with the
+// ring's axes, behind `?flags=debug-grid`. Every workbench uses it to see that the camera,
+// the floating origin and reversed-Z depth are right before any real pass exists.
+//
+// Lines every 1, 10 and 100 m along s and u. The centre line (u = 0) is red, the s = 0
+// seam is green, so crossing the seam of the ring is visible. The grid is ray-cast per
+// pixel from the inverse view-projection, so it has no vertices to rebase, and it writes
+// depth so later passes can test against it.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  PASS_ORDER,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+
+export const flag = 'debug-grid';
+
+export const DEBUG_GRID_WGSL = /* wgsl */ `
+${FRAME_UNIFORMS_WGSL}
+struct Grid {
+  // x: origin absolute s mod 1000 (m); y: signed distance from the origin to s = 0 (m);
+  // z: origin u (m); w: origin h (m).
+  origin: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> grid: Grid;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VOut {
+  let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  var o: VOut;
+  o.pos = vec4<f32>(p, 0.0, 1.0);
+  o.ndc = p;
+  return o;
+}
+
+fn lines(coord: vec2<f32>, spacing: f32) -> f32 {
+  let c = coord / spacing;
+  let w = fwidth(c);
+  let g = abs(fract(c - 0.5) - 0.5) / max(w, vec2<f32>(1e-6));
+  return 1.0 - min(min(g.x, g.y), 1.0);
+}
+
+fn axis(d: f32) -> f32 {
+  let w = fwidth(d);
+  return 1.0 - min(abs(d) / max(w * 1.5, 1e-6), 1.0);
+}
+
+struct FOut {
+  @location(0) color: vec4<f32>,
+  @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs(in: VOut) -> FOut {
+  // A point on the near plane (depth 1 in reversed Z); the camera is at the origin.
+  let near = frame.invViewProj * vec4<f32>(in.ndc, 1.0, 1.0);
+  let dir = normalize(near.xyz / near.w);
+  // The camera's height above h = 0.
+  let camH = grid.origin.w + frame.originToCamera.z;
+  // Derivatives below need uniform control flow, so a miss is discarded only at the end.
+  let miss = dir.z >= -1e-4 || camH <= 0.0;
+  let t = select(camH / -dir.z, 1.0, miss);
+  let p = dir * t;
+  // Ground coordinates, relative to the origin then to the 1000 m grid cell.
+  let rel = p.xy + frame.originToCamera.xy;
+  let sGrid = rel.x + grid.origin.x;
+  let u = rel.y + grid.origin.z;
+  let fade = exp(-t * 0.0015);
+  var c = vec3<f32>(0.03, 0.035, 0.04);
+  c += vec3<f32>(0.10) * lines(vec2<f32>(sGrid, u), 1.0) * exp(-t * 0.02);
+  c += vec3<f32>(0.35) * lines(vec2<f32>(sGrid, u), 10.0) * exp(-t * 0.004);
+  c += vec3<f32>(1.20) * lines(vec2<f32>(sGrid, u), 100.0) * fade;
+  c = mix(c, vec3<f32>(3.0, 0.2, 0.15), axis(u) * fade);
+  c = mix(c, vec3<f32>(0.2, 3.0, 0.3), axis(rel.x - grid.origin.y) * fade);
+  let clip = frame.viewProj * vec4<f32>(p, 1.0);
+  if (miss) { discard; }
+  var o: FOut;
+  o.color = vec4<f32>(c, 1.0);
+  o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+  return o;
+}
+`;
+
+class DebugGridPass implements RenderPass {
+  readonly name = 'debug';
+  readonly order = PASS_ORDER.debug;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #params: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundTo: GPUBuffer | null = null;
+  readonly #data = new Float32Array(4);
+  readonly #color: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  };
+  readonly #desc: GPURenderPassDescriptor = {
+    label: 'debug grid',
+    colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depth,
+  };
+
+  async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.#device = device;
+    this.#layout = device.createBindGroupLayout({
+      label: 'debug grid',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      ],
+    });
+    const module = device.createShaderModule({ label: 'debug grid', code: DEBUG_GRID_WGSL });
+    this.#pipeline = await device.createRenderPipelineAsync({
+      label: 'debug grid',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+    });
+    this.#params = device.createBuffer({
+      label: 'debug grid params',
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
+
+  setRing(_ring: RingSpec): void {}
+
+  encode(ctx: FrameContext): void {
+    const device = this.#device;
+    if (!device || !this.#pipeline || !this.#layout || !this.#params) return;
+    if (this.#boundTo !== ctx.frameUniforms) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'debug grid',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: this.#params } },
+        ],
+      });
+      this.#boundTo = ctx.frameUniforms;
+    }
+    // In float64 here, so the shader sees only small numbers.
+    const C = ctx.ring.circumferenceM;
+    const absS = ctx.origin.absS;
+    const d = this.#data;
+    d[0] = absS - Math.floor(absS / 1000) * 1000;
+    let toZero = (C - absS) % C;
+    if (toZero > C / 2) toZero -= C;
+    d[1] = toZero;
+    d[2] = ctx.origin.u;
+    d[3] = ctx.origin.h;
+    device.queue.writeBuffer(this.#params, 0, d);
+    this.#color.view = ctx.colorView;
+    this.#depth.view = ctx.depthView;
+    const pass = ctx.encoder.beginRenderPass(this.#desc);
+    pass.setPipeline(this.#pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.draw(3);
+    pass.end();
+  }
+
+  destroy(): void {
+    this.#params?.destroy();
+    this.#params = null;
+    this.#pipeline = null;
+    this.#bindGroup = null;
+    this.#boundTo = null;
+    this.#device = null;
+  }
+}
+
+const factory: RenderPassFactory = () => new DebugGridPass();
+export default factory;

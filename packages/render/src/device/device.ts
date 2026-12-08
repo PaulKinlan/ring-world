@@ -1,0 +1,50 @@
+// Adapter and device set-up (plan section 8): high-performance adapter, timestamp queries
+// when the adapter has them, limits recorded, errors watched through obs.
+import { obs, watchDevice } from '@arcward/obs';
+
+export interface Gpu {
+  adapter: GPUAdapter;
+  device: GPUDevice;
+  /** Adapter facts for the `ready` message and telemetry. Strings only. */
+  info: Record<string, string>;
+  features: string[];
+  timestamps: boolean;
+}
+
+/** Limits worth knowing when a pass misbehaves on someone's machine. */
+const RECORDED_LIMITS = [
+  'maxTextureDimension2D',
+  'maxTextureArrayLayers',
+  'maxBindGroups',
+  'maxUniformBufferBindingSize',
+  'maxStorageBufferBindingSize',
+  'maxBufferSize',
+  'maxComputeWorkgroupStorageSize',
+  'maxComputeInvocationsPerWorkgroup',
+] as const;
+
+export class NoWebGpuError extends Error {
+  override name = 'NoWebGpuError';
+}
+
+/** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
+export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
+  if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
+  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
+  const timestamps = adapter.features.has('timestamp-query');
+  const requiredFeatures: GPUFeatureName[] = timestamps ? ['timestamp-query'] : [];
+  const device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
+  const a = adapter.info;
+  const info: Record<string, string> = {
+    vendor: a.vendor,
+    architecture: a.architecture,
+    device: a.device,
+    description: a.description,
+  };
+  for (const k of RECORDED_LIMITS) info[k] = String(device.limits[k]);
+  const features = [...device.features].map(String).sort();
+  obs.event('gpu', { ...info, features: features.join(','), timestamps });
+  watchDevice(device);
+  return { adapter, device, info, features, timestamps };
+}
