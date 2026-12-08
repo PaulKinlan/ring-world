@@ -1,0 +1,594 @@
+// The height-field terrain shadow on the GPU: long soft shadows from hills and ridges,
+// out to the horizon, for every pass that calls `shadowAt(...)`.
+//
+// A stack of square maps centred near the camera (heightfield-math.ts explains the
+// layout). For one level at a time: copy the resident terrain tiles into a height map,
+// march it towards the star in compute a few rows a frame, then swap the finished map in.
+// A level is redone when the camera has walked off its centre, when the star has moved,
+// and now and then to pick up terrain that has streamed in since.
+import {
+  absS,
+  deltaS,
+  type FrameContext,
+  QUALITY_LEVEL_OF,
+  type QualityLevel,
+  type RingSpec,
+} from '@arcward/core';
+import blitWgsl from './heightfield-blit.wgsl?raw';
+import marchWgsl from './heightfield-march.wgsl?raw';
+import {
+  HF_MAX_BLITS,
+  HF_NO_DATA,
+  HF_ROWS_PER_FRAME,
+  HF_TEXELS,
+  type HfBlit,
+  type HfLayerOf,
+  hfHalfM,
+  hfNeedsRecentre,
+  hfPlanBlits,
+  hfSnapCentre,
+  hfTexelM,
+} from './heightfield-math.ts';
+import { HF_SHADOW_FORMAT, MAX_HF_LEVELS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import type { ShadowPart } from './part.ts';
+import type { ShadowResources } from './resources.ts';
+import { emptyStar, type Star, starAt } from './star.ts';
+
+/**
+ * Where the terrain heights come from. The terrain pass's tile cache fits (its
+ * `heightView`, `generation` and `pool.get`); until it hands that out (issue #309), a
+ * workbench or test passes its own.
+ */
+export interface ShadowTerrainSource {
+  /** r32float '2d-array' view: one terrain tile per layer, 67 x 67 samples, sample (1, 1) on the tile corner. */
+  readonly heightView: GPUTextureView;
+  /** Changes when `heightView` is a different texture. */
+  readonly generation: number;
+  /** The layer holding a tile, or -1 when it is not resident. `ts` is wrapped round the ring. */
+  readonly layerOf: HfLayerOf;
+}
+
+/** Levels per tier: the laptop tier reaches 8 km, the hero tier 33 km. */
+export const HF_LEVELS: Readonly<Record<QualityLevel, number>> = { laptop: 6, hero: 8 };
+
+/** The star must move this far (radians) before a level is marched again: 0.2 degrees. */
+export const HF_STAR_STEP_RAD = 0.0035;
+/** A level is redone at least this often (frames), to pick up newly streamed terrain. */
+export const HF_REFRESH_FRAMES = 600;
+/** After finding no terrain for a level, wait this many frames before trying it again. */
+const RETRY_FRAMES = 30;
+
+const BLIT_FLOATS = 8;
+const PARAM_FLOATS = 8 + MAX_HF_LEVELS * 4;
+
+interface Level {
+  /** Absolute position of the centre along s and across u, metres. */
+  centreS: number;
+  centreU: number;
+  valid: boolean;
+  /** The star's direction when this level was last marched. */
+  sunX: number;
+  sunY: number;
+  sunZ: number;
+  /** Frame of the last finished update, or -1. */
+  updatedFrame: number;
+  /** Do not start an update before this frame. */
+  retryFrame: number;
+}
+
+export interface HeightfieldStats {
+  /** Level updates finished since the start. */
+  updates: number;
+  /** The level being updated, or -1. */
+  activeLevel: number;
+  /** How many levels hold data. */
+  validLevels: number;
+}
+
+export class HeightfieldPart implements ShadowPart {
+  readonly name = 'heightfield';
+  readonly stats: HeightfieldStats = { updates: 0, activeLevel: -1, validLevels: 0 };
+  readonly #levels: Level[] = Array.from({ length: MAX_HF_LEVELS }, () => ({
+    centreS: 0,
+    centreU: 0,
+    valid: false,
+    sunX: 0,
+    sunY: 0,
+    sunZ: 1,
+    updatedFrame: -1,
+    retryFrame: 0,
+  }));
+  readonly #blits: HfBlit[] = Array.from({ length: HF_MAX_BLITS }, () => ({
+    layer: 0,
+    x0: 0,
+    y0: 0,
+    span: 0,
+    srcPerDst: 0,
+  }));
+  readonly #blitData = new Float32Array(HF_MAX_BLITS * BLIT_FLOATS);
+  readonly #params = new Float32Array(PARAM_FLOATS);
+  readonly #star: Star = emptyStar();
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #source: ShadowTerrainSource | null = null;
+  #sourceGeneration = -1;
+  #frame = 0;
+  // The update in progress.
+  #job = -1;
+  #jobRow = 0;
+  #jobCentreS = 0;
+  #jobCentreU = 0;
+  #jobSunX = 0;
+  #jobSunY = 0;
+  #jobSunZ = 1;
+  // GPU objects.
+  #heights: GPUTexture | null = null;
+  #shadows: GPUTexture | null = null;
+  #farShadows: GPUTexture | null = null;
+  #newHeights: GPUTexture | null = null;
+  #newShadow: GPUTexture | null = null;
+  #newFarShadow: GPUTexture | null = null;
+  #shadowsView: GPUTextureView | null = null;
+  #blitPipeline: GPURenderPipeline | null = null;
+  #blitLayout: GPUBindGroupLayout | null = null;
+  #blitBind: GPUBindGroup | null = null;
+  #blitBuffer: GPUBuffer | null = null;
+  #blitPass: GPURenderPassDescriptor | null = null;
+  #marchPipeline: GPUComputePipeline | null = null;
+  #marchBind: GPUBindGroup | null = null;
+  #paramBuffer: GPUBuffer | null = null;
+  readonly #copySrc: GPUTexelCopyTextureInfo = { texture: undefined as unknown as GPUTexture };
+  readonly #copyDst: GPUTexelCopyTextureInfo = {
+    texture: undefined as unknown as GPUTexture,
+    origin: { x: 0, y: 0, z: 0 },
+  };
+  readonly #copySize: GPUExtent3DDict = { width: HF_TEXELS, height: HF_TEXELS };
+  readonly #starAt: (ctx: FrameContext, out: Star) => Star;
+
+  /** `star` replaces where the star's direction comes from: a workbench slider, or a test. */
+  constructor(star: (ctx: FrameContext, out: Star) => Star = starAt) {
+    this.#starAt = star;
+  }
+
+  /** The finished shadow maps, one array layer per level. For tests and debug views. */
+  get shadowTexture(): GPUTexture | null {
+    return this.#shadows;
+  }
+
+  /** The finished height maps, one array layer per level. For tests and debug views. */
+  get heightTexture(): GPUTexture | null {
+    return this.#heights;
+  }
+
+  /** Current terrain height source, or null when unset. */
+  get terrainSource(): ShadowTerrainSource | null {
+    return this.#source;
+  }
+
+  /** Hands in the terrain heights, or null to stop. Call again if the source object changes. */
+  setTerrainSource(source: ShadowTerrainSource | null): void {
+    this.#source = source;
+    this.#sourceGeneration = -1;
+    this.#blitBind = null;
+    this.#job = -1;
+    for (const l of this.#levels) l.valid = false;
+  }
+
+  init(device: GPUDevice, ring: RingSpec, _resources: ShadowResources): void {
+    this.#device = device;
+    this.#ring = ring;
+    const size = { width: HF_TEXELS, height: HF_TEXELS, depthOrArrayLayers: MAX_HF_LEVELS };
+    this.#heights = device.createTexture({
+      label: 'hf heights',
+      size,
+      format: 'r32float',
+      // COPY_SRC so tests and debug views can read a level back.
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+    });
+    this.#shadows = device.createTexture({
+      label: 'hf shadows',
+      size,
+      format: HF_SHADOW_FORMAT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+    });
+    this.#farShadows = device.createTexture({
+      label: 'hf far shadows',
+      size,
+      format: HF_SHADOW_FORMAT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    this.#newHeights = device.createTexture({
+      label: 'hf heights (building)',
+      size: { width: HF_TEXELS, height: HF_TEXELS },
+      format: 'r32float',
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_SRC,
+    });
+    this.#newShadow = device.createTexture({
+      label: 'hf shadow (building)',
+      size: { width: HF_TEXELS, height: HF_TEXELS },
+      format: HF_SHADOW_FORMAT,
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    });
+    this.#newFarShadow = device.createTexture({
+      label: 'hf far shadow (building)',
+      size: { width: HF_TEXELS, height: HF_TEXELS },
+      format: HF_SHADOW_FORMAT,
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    });
+    this.#shadowsView = this.#shadows.createView({ dimension: '2d-array' });
+
+    const blitModule = device.createShaderModule({ label: 'hf blit', code: blitWgsl });
+    this.#blitLayout = device.createBindGroupLayout({
+      label: 'hf blit',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
+        },
+      ],
+    });
+    this.#blitPipeline = device.createRenderPipeline({
+      label: 'hf blit',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blitLayout] }),
+      vertex: {
+        module: blitModule,
+        entryPoint: 'vsBlit',
+        buffers: [
+          {
+            arrayStride: BLIT_FLOATS * 4,
+            stepMode: 'instance',
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x4' },
+              { shaderLocation: 1, offset: 16, format: 'float32x4' },
+            ],
+          },
+        ],
+      },
+      fragment: { module: blitModule, entryPoint: 'fsBlit', targets: [{ format: 'r32float' }] },
+      primitive: { topology: 'triangle-strip' },
+    });
+    this.#blitBuffer = device.createBuffer({
+      label: 'hf blits',
+      size: this.#blitData.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    this.#blitPass = {
+      label: 'hf blit',
+      colorAttachments: [
+        {
+          view: this.#newHeights.createView(),
+          clearValue: { r: HF_NO_DATA, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    };
+
+    const marchModule = device.createShaderModule({ label: 'hf march', code: marchWgsl });
+    const marchLayout = device.createBindGroupLayout({
+      label: 'hf march',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
+        },
+        {
+          binding: 6,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 7,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
+        },
+      ],
+    });
+    this.#marchPipeline = device.createComputePipeline({
+      label: 'hf march',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [marchLayout] }),
+      compute: { module: marchModule, entryPoint: 'march' },
+    });
+    this.#paramBuffer = device.createBuffer({
+      label: 'hf march params',
+      size: PARAM_FLOATS * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#marchBind = device.createBindGroup({
+      label: 'hf march',
+      layout: marchLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.#paramBuffer } },
+        { binding: 1, resource: this.#heights.createView({ dimension: '2d-array' }) },
+        { binding: 2, resource: this.#newHeights.createView() },
+        { binding: 3, resource: this.#shadowsView },
+        {
+          binding: 4,
+          resource: device.createSampler({
+            label: 'hf linear',
+            magFilter: 'linear',
+            minFilter: 'linear',
+          }),
+        },
+        { binding: 5, resource: this.#newShadow.createView() },
+        { binding: 6, resource: this.#farShadows.createView({ dimension: '2d-array' }) },
+        { binding: 7, resource: this.#newFarShadow.createView() },
+      ],
+    });
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+    this.#job = -1;
+    for (const l of this.#levels) l.valid = false;
+  }
+
+  encode(ctx: FrameContext, resources: ShadowResources): void {
+    const device = this.#device;
+    const ring = this.#ring;
+    if (!device || !ring) return;
+    this.#frame++;
+    const count = HF_LEVELS[QUALITY_LEVEL_OF[ctx.quality]];
+    const camS = absS(ctx.view);
+    const camU = ctx.view.u;
+    const circ = ring.circumferenceM;
+    const levels = this.#levels;
+    const source = this.#source;
+
+    if (source) {
+      if (source.generation !== this.#sourceGeneration) {
+        // The terrain's texture was replaced: everything copied from it is stale.
+        this.#sourceGeneration = source.generation;
+        this.#blitBind = device.createBindGroup({
+          label: 'hf blit',
+          layout: this.#blitLayout as GPUBindGroupLayout,
+          entries: [{ binding: 0, resource: source.heightView }],
+        });
+        this.#job = -1;
+        for (const l of levels) l.updatedFrame = -1;
+      }
+      const star = this.#starAt(ctx, this.#star);
+      // A level the camera has left altogether is no use: drop it until it is rebuilt.
+      for (let i = 0; i < MAX_HF_LEVELS; i++) {
+        const l = levels[i] as Level;
+        if (!l.valid) continue;
+        const dS = deltaS(l.centreS, camS, circ);
+        const limit = hfHalfM(i) * 0.9;
+        if (i >= count || Math.abs(dS) > limit || Math.abs(camU - l.centreU) > limit)
+          l.valid = false;
+      }
+      if (this.#job >= count) this.#job = -1;
+      if (this.#job < 0) this.#startJob(device, source, star, count, camS, camU, circ);
+      if (this.#job >= 0) this.#stepJob(ctx, device, count, circ);
+    }
+
+    // The uniforms `shadowAt` reads: where each level sits relative to the camera now.
+    const u = resources.uniformData;
+    const O = SHADOW_UNIFORM_OFFSETS;
+    let valid = 0;
+    for (let i = 0; i < MAX_HF_LEVELS; i++) {
+      const l = levels[i] as Level;
+      const at = O.hfLevel + i * 4;
+      const on = l.valid && i < count;
+      if (on) valid++;
+      u[at] = on ? deltaS(camS, l.centreS, circ) : 0;
+      u[at + 1] = on ? l.centreU - camU : 0;
+      u[at + 2] = hfHalfM(i);
+      u[at + 3] = on ? 1 : 0;
+    }
+    u[O.hfInfo] = source ? count : 0;
+    u[O.hfInfo + 1] = HF_TEXELS;
+    u[O.hfInfo + 2] = ring.radiusM;
+    u[O.hfInfo + 3] = ctx.view.h;
+    resources.markDirty();
+    resources.setHfShadow(source ? this.#shadowsView : null);
+    this.stats.validLevels = valid;
+    this.stats.activeLevel = this.#job;
+  }
+
+  destroy(): void {
+    this.#heights?.destroy();
+    this.#shadows?.destroy();
+    this.#farShadows?.destroy();
+    this.#newHeights?.destroy();
+    this.#newShadow?.destroy();
+    this.#newFarShadow?.destroy();
+    this.#blitBuffer?.destroy();
+    this.#paramBuffer?.destroy();
+    this.#heights = null;
+    this.#shadows = null;
+    this.#farShadows = null;
+    this.#newHeights = null;
+    this.#newShadow = null;
+    this.#newFarShadow = null;
+    this.#shadowsView = null;
+    this.#blitBind = null;
+    this.#marchBind = null;
+    this.#device = null;
+    this.#job = -1;
+    for (const l of this.#levels) l.valid = false;
+  }
+
+  /** Picks the level most in need of an update and copies its terrain in. */
+  #startJob(
+    device: GPUDevice,
+    source: ShadowTerrainSource,
+    star: Star,
+    count: number,
+    camS: number,
+    camU: number,
+    circ: number,
+  ): void {
+    const levels = this.#levels;
+    const frame = this.#frame;
+    // First any level with no data or with the camera off its centre, coarsest first: a
+    // finer level reads the far part of the one above. A level with no terrain resident
+    // is passed over for a while, and the next one is tried.
+    let pick = -1;
+    let n = 0;
+    let centreS = 0;
+    let centreU = 0;
+    for (let i = count - 1; i >= 0 && pick < 0; i--) {
+      const l = levels[i] as Level;
+      if (frame < l.retryFrame) continue;
+      const off =
+        l.valid &&
+        hfNeedsRecentre(l.centreS + deltaS(l.centreS, camS, circ), camU, l.centreS, l.centreU, i);
+      if (l.valid && !off) continue;
+      centreS = hfSnapCentre(camS, i);
+      centreU = hfSnapCentre(camU, i);
+      n = hfPlanBlits(i, centreS, centreU, circ, source.layerOf, this.#blits);
+      if (n === 0) l.retryFrame = frame + RETRY_FRAMES;
+      else pick = i;
+    }
+    // Then the level whose shadow is oldest among those that are out of date: the star
+    // has moved, a level above was redone since, or it is simply due.
+    if (pick < 0 && star.z > 0) {
+      let oldest = Number.POSITIVE_INFINITY;
+      const cosStep = Math.cos(HF_STAR_STEP_RAD);
+      for (let i = count - 1; i >= 0; i--) {
+        const l = levels[i] as Level;
+        if (!l.valid || frame < l.retryFrame) continue;
+        const moved = l.sunX * star.x + l.sunY * star.y + l.sunZ * star.z < cosStep;
+        const above = i + 1 < count ? (levels[i + 1] as Level).updatedFrame : -1;
+        const due = frame - l.updatedFrame >= HF_REFRESH_FRAMES;
+        if ((moved || above > l.updatedFrame || due) && l.updatedFrame < oldest) {
+          oldest = l.updatedFrame;
+          pick = i;
+        }
+      }
+      if (pick >= 0) {
+        const l = levels[pick] as Level;
+        // Marched again where it is: the camera is still near enough to its centre.
+        centreS = l.centreS;
+        centreU = l.centreU;
+        n = hfPlanBlits(pick, centreS, centreU, circ, source.layerOf, this.#blits);
+        if (n === 0) {
+          l.retryFrame = frame + RETRY_FRAMES;
+          pick = -1;
+        }
+      }
+    }
+    if (pick < 0) return;
+    const data = this.#blitData;
+    for (let i = 0; i < n; i++) {
+      const b = this.#blits[i] as HfBlit;
+      const at = i * BLIT_FLOATS;
+      data[at] = b.x0;
+      data[at + 1] = b.y0;
+      data[at + 2] = b.span;
+      data[at + 3] = 0;
+      data[at + 4] = b.layer;
+      data[at + 5] = b.srcPerDst;
+      data[at + 6] = 0;
+      data[at + 7] = 0;
+    }
+    const buffer = this.#blitBuffer as GPUBuffer;
+    device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, n * BLIT_FLOATS * 4);
+    // Submit the terrain height blit immediately on its own command buffer at order 50:
+    // TerrainPass runs streaming/evictions later in the same frame (order 150/200) using
+    // queue.writeTexture, which executes before the main frame's queue.submit. Submitting
+    // here snapshots the selected tile layers into #newHeights before any later writeTexture
+    // can overwrite an evicted layer.
+    const blitEncoder = device.createCommandEncoder({ label: 'hf blit' });
+    const pass = blitEncoder.beginRenderPass(this.#blitPass as GPURenderPassDescriptor);
+    pass.setPipeline(this.#blitPipeline as GPURenderPipeline);
+    pass.setBindGroup(0, this.#blitBind);
+    pass.setVertexBuffer(0, buffer);
+    pass.draw(4, n);
+    pass.end();
+    device.queue.submit([blitEncoder.finish()]);
+
+    this.#job = pick;
+    this.#jobRow = 0;
+    this.#jobCentreS = centreS;
+    this.#jobCentreU = centreU;
+    this.#jobSunX = star.x;
+    this.#jobSunY = star.y;
+    this.#jobSunZ = star.z;
+  }
+
+  /** Marches the next rows of the level being updated, and swaps it in when it is done. */
+  #stepJob(ctx: FrameContext, device: GPUDevice, count: number, circ: number): void {
+    const job = this.#job;
+    const levels = this.#levels;
+    const p = this.#params;
+    p[0] = this.#jobSunX;
+    p[1] = this.#jobSunY;
+    p[2] = this.#jobSunZ;
+    p[3] = this.#star.angularRadius;
+    p[4] = job;
+    p[5] = this.#jobRow;
+    p[6] = HF_ROWS_PER_FRAME;
+    p[7] = count;
+    for (let i = 0; i < MAX_HF_LEVELS; i++) {
+      const l = levels[i] as Level;
+      const at = 8 + i * 4;
+      const live = i !== job && i < count && l.valid;
+      p[at] = live ? deltaS(this.#jobCentreS, l.centreS, circ) : 0;
+      p[at + 1] = live ? l.centreU - this.#jobCentreU : 0;
+      p[at + 2] = hfTexelM(i);
+      p[at + 3] = live ? 1 : 0;
+    }
+    device.queue.writeBuffer(
+      this.#paramBuffer as GPUBuffer,
+      0,
+      p.buffer,
+      p.byteOffset,
+      p.byteLength,
+    );
+    const pass = ctx.encoder.beginComputePass();
+    pass.setPipeline(this.#marchPipeline as GPUComputePipeline);
+    pass.setBindGroup(0, this.#marchBind);
+    pass.dispatchWorkgroups(HF_TEXELS / 8, HF_ROWS_PER_FRAME / 8);
+    pass.end();
+    this.#jobRow += HF_ROWS_PER_FRAME;
+    if (this.#jobRow < HF_TEXELS) return;
+
+    // Done: the finished heights and shadow replace the live ones for this level.
+    const src = this.#copySrc;
+    const dst = this.#copyDst;
+    (dst.origin as GPUOrigin3DDict).z = job;
+    src.texture = this.#newHeights as GPUTexture;
+    dst.texture = this.#heights as GPUTexture;
+    ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+    src.texture = this.#newShadow as GPUTexture;
+    dst.texture = this.#shadows as GPUTexture;
+    ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+    src.texture = this.#newFarShadow as GPUTexture;
+    dst.texture = this.#farShadows as GPUTexture;
+    ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+    const level = levels[job] as Level;
+    level.centreS = this.#jobCentreS;
+    level.centreU = this.#jobCentreU;
+    level.valid = true;
+    level.sunX = this.#jobSunX;
+    level.sunY = this.#jobSunY;
+    level.sunZ = this.#jobSunZ;
+    level.updatedFrame = this.#frame;
+    this.#job = -1;
+    this.stats.updates++;
+  }
+}

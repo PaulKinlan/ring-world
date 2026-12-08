@@ -1,0 +1,170 @@
+// Screen-space contact shadows in compute (hero tier only, `QUALITY_TIERS[level].contactShadows`).
+// Marches a short distance towards the star over reversed-Z depth to darken contact points
+// under grass, pebbles, and small rocks that fall below shadow-cascade texel resolution.
+//
+// Intended to run after the depth prepass (`PASS_ORDER.prepass`) and before the lit passes
+// (`200/220/240`), binding the resulting `rgba8unorm` texture into `ShadowResources.setContactShadow(...)`.
+import { FRAME_UNIFORMS_WGSL, QUALITY_LEVEL_OF, QUALITY_TIERS, type Quality } from '@arcward/core';
+import { DEPTH_RECONSTRUCT_WGSL } from '../wgsl/depth.ts';
+import contactBodyWgsl from './contact.wgsl?raw';
+import { CONTACT_FADE_END_M, CONTACT_FADE_START_M, CONTACT_SHADOW_FORMAT } from './contact-math.ts';
+import type { ShadowResources } from './resources.ts';
+
+const CONTACT_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${DEPTH_RECONSTRUCT_WGSL}\n${contactBodyWgsl}`;
+
+export class ContactShadowPass {
+  readonly #device: GPUDevice;
+  readonly #layout: GPUBindGroupLayout;
+  readonly #pipeline: GPUComputePipeline;
+  readonly #fallbackNr: GPUTexture;
+  readonly #fallbackNrView: GPUTextureView;
+  #tex: GPUTexture | null = null;
+  #view: GPUTextureView | null = null;
+  #width = 0;
+  #height = 0;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrame: GPUBuffer | null = null;
+  #boundDepth: GPUTextureView | null = null;
+  #boundNr: GPUTextureView | null = null;
+
+  constructor(device: GPUDevice) {
+    this.#device = device;
+    this.#layout = device.createBindGroupLayout({
+      label: 'contact shadows',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'depth', viewDimension: '2d' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: {
+            access: 'write-only',
+            format: CONTACT_SHADOW_FORMAT,
+            viewDimension: '2d',
+          },
+        },
+      ],
+    });
+    const module = device.createShaderModule({
+      label: 'contact shadows',
+      code: CONTACT_SHADER_WGSL,
+    });
+    this.#pipeline = device.createComputePipeline({
+      label: 'contact shadows',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      compute: { module, entryPoint: 'csContact' },
+    });
+    // 1x1 fallback when no normalRoughness target is available (shader detects dim <= 1 and uses +Z).
+    this.#fallbackNr = device.createTexture({
+      label: 'contact fallback normalRoughness',
+      size: { width: 1, height: 1 },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+      { texture: this.#fallbackNr },
+      new Uint8Array([128, 128, 255, 0]),
+      { bytesPerRow: 4 },
+      [1, 1],
+    );
+    this.#fallbackNrView = this.#fallbackNr.createView();
+  }
+
+  get texture(): GPUTexture | null {
+    return this.#tex;
+  }
+
+  get view(): GPUTextureView | null {
+    return this.#view;
+  }
+
+  /**
+   * Computes screen-space contact shadows when `QUALITY_TIERS[level].contactShadows` is
+   * enabled (`hero`), or clears the attachment on `ShadowResources` (`laptop`).
+   * Allocates GPU textures only when output size changes; encodes with zero heap allocations.
+   */
+  encode(
+    encoder: GPUCommandEncoder,
+    resources: ShadowResources,
+    frameUniforms: GPUBuffer,
+    depthView: GPUTextureView,
+    width: number,
+    height: number,
+    quality: Quality,
+    normalRoughnessView?: GPUTextureView,
+  ): void {
+    const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[quality]];
+    if (!tier.contactShadows) {
+      resources.setContactShadow(null);
+      resources.flush();
+      return;
+    }
+
+    const w = Math.max(1, width | 0);
+    const h = Math.max(1, height | 0);
+    if (!this.#tex || w !== this.#width || h !== this.#height) {
+      this.#tex?.destroy();
+      this.#width = w;
+      this.#height = h;
+      this.#tex = this.#device.createTexture({
+        label: 'contact shadows',
+        size: { width: w, height: h },
+        format: CONTACT_SHADOW_FORMAT,
+        usage:
+          GPUTextureUsage.STORAGE_BINDING |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC,
+      });
+      this.#view = this.#tex.createView();
+      this.#bindGroup = null;
+    }
+
+    const nr = normalRoughnessView ?? this.#fallbackNrView;
+    if (
+      !this.#bindGroup ||
+      frameUniforms !== this.#boundFrame ||
+      depthView !== this.#boundDepth ||
+      nr !== this.#boundNr
+    ) {
+      this.#boundFrame = frameUniforms;
+      this.#boundDepth = depthView;
+      this.#boundNr = nr;
+      this.#bindGroup = this.#device.createBindGroup({
+        label: 'contact shadows',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          { binding: 1, resource: depthView },
+          { binding: 2, resource: nr },
+          { binding: 3, resource: this.#view as GPUTextureView },
+        ],
+      });
+    }
+
+    const pass = encoder.beginComputePass({ label: 'contact shadows' });
+    pass.setPipeline(this.#pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+    pass.end();
+
+    resources.setContactShadow(this.#view, CONTACT_FADE_START_M, CONTACT_FADE_END_M);
+    resources.flush();
+  }
+
+  destroy(): void {
+    this.#tex?.destroy();
+    this.#tex = null;
+    this.#view = null;
+    this.#bindGroup = null;
+    this.#fallbackNr.destroy();
+  }
+}
