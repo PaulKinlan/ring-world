@@ -286,177 +286,182 @@ export class AtmospherePass implements RenderPass {
     this.#blendedWarmth = Number.NaN;
     this.#lastLutKey.fill(Number.NaN);
 
-    // 1. LUT textures (256x64 rgba16float x 4 = 512 KB VRAM).
-    const lutUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
-    const lutSize = { width: ATMOS_LUT_WIDTH, height: ATMOS_LUT_HEIGHT };
-    this.#transmittanceTex = device.createTexture({
-      label: 'atmosphere transmittance lut',
-      size: lutSize,
-      format: LUT_FORMAT,
-      usage: lutUsage,
-    });
-    this.#dayScatterTex = device.createTexture({
-      label: 'atmosphere day-scatter lut',
-      size: lutSize,
-      format: LUT_FORMAT,
-      usage: lutUsage,
-    });
-    this.#warmDeltaTex = device.createTexture({
-      label: 'atmosphere warm-delta lut',
-      size: lutSize,
-      format: LUT_FORMAT,
-      usage: lutUsage,
-    });
-    this.#blendedScatterTex = device.createTexture({
-      label: 'atmosphere blended-scatter lut',
-      size: lutSize,
-      format: LUT_FORMAT,
-      usage: lutUsage,
-    });
-    this.#transmittanceView = this.#transmittanceTex.createView();
-    this.#dayScatterView = this.#dayScatterTex.createView();
-    this.#warmDeltaView = this.#warmDeltaTex.createView();
-    this.#blendedScatterView = this.#blendedScatterTex.createView();
-    this.#lutAttachments[0].view = this.#transmittanceView;
-    this.#lutAttachments[1].view = this.#dayScatterView;
-    this.#lutAttachments[2].view = this.#warmDeltaView;
-    this.#blendAttachment.view = this.#blendedScatterView;
+    try {
+      // 1. LUT textures (256x64 rgba16float x 4 = 512 KB VRAM).
+      const lutUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+      const lutSize = { width: ATMOS_LUT_WIDTH, height: ATMOS_LUT_HEIGHT };
+      this.#transmittanceTex = device.createTexture({
+        label: 'atmosphere transmittance lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      this.#dayScatterTex = device.createTexture({
+        label: 'atmosphere day-scatter lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      this.#warmDeltaTex = device.createTexture({
+        label: 'atmosphere warm-delta lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      this.#blendedScatterTex = device.createTexture({
+        label: 'atmosphere blended-scatter lut',
+        size: lutSize,
+        format: LUT_FORMAT,
+        usage: lutUsage,
+      });
+      this.#transmittanceView = this.#transmittanceTex.createView();
+      this.#dayScatterView = this.#dayScatterTex.createView();
+      this.#warmDeltaView = this.#warmDeltaTex.createView();
+      this.#blendedScatterView = this.#blendedScatterTex.createView();
+      this.#lutAttachments[0].view = this.#transmittanceView;
+      this.#lutAttachments[1].view = this.#dayScatterView;
+      this.#lutAttachments[2].view = this.#warmDeltaView;
+      this.#blendAttachment.view = this.#blendedScatterView;
 
-    this.#lutLayout = device.createBindGroupLayout({
-      label: 'atmosphere lut',
-      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
-    });
-    this.#lutParamsBuffer = device.createBuffer({
-      label: 'atmosphere lut uniforms',
-      size: LUT_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#lutBindGroup = device.createBindGroup({
-      label: 'atmosphere lut',
-      layout: this.#lutLayout,
-      entries: [{ binding: 0, resource: { buffer: this.#lutParamsBuffer } }],
-    });
+      this.#lutLayout = device.createBindGroupLayout({
+        label: 'atmosphere lut',
+        entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+      });
+      this.#lutParamsBuffer = device.createBuffer({
+        label: 'atmosphere lut uniforms',
+        size: LUT_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#lutBindGroup = device.createBindGroup({
+        label: 'atmosphere lut',
+        layout: this.#lutLayout,
+        entries: [{ binding: 0, resource: { buffer: this.#lutParamsBuffer } }],
+      });
 
-    const lutModule = device.createShaderModule({
-      label: 'atmosphere lut',
-      code: ATMOS_LUT_SHADER_WGSL,
-    });
-    const lutPipeline = await device.createRenderPipelineAsync({
-      label: 'atmosphere lut',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#lutLayout] }),
-      vertex: { module: lutModule, entryPoint: 'vs' },
-      fragment: {
-        module: lutModule,
-        entryPoint: 'fs',
-        targets: [{ format: LUT_FORMAT }, { format: LUT_FORMAT }, { format: LUT_FORMAT }],
-      },
-      primitive: { topology: 'triangle-list' },
-    });
-    if (this.#initToken !== token) return;
-    this.#lutPipeline = lutPipeline;
-
-    // Pre-blend twilight scatter pass (runs only when warmth > 1e-4 and changed by > 5e-4)
-    // so the screen shader always performs a single scatter texture fetch with zero warmth branch.
-    this.#blendLayout = device.createBindGroupLayout({
-      label: 'atmosphere scatter blend',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      ],
-    });
-    this.#blendParamsBuffer = device.createBuffer({
-      label: 'atmosphere scatter blend uniforms',
-      size: BLEND_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#blendBindGroup = device.createBindGroup({
-      label: 'atmosphere scatter blend',
-      layout: this.#blendLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#blendParamsBuffer } },
-        { binding: 1, resource: this.#dayScatterView },
-        { binding: 2, resource: this.#warmDeltaView },
-      ],
-    });
-    const blendModule = device.createShaderModule({
-      label: 'atmosphere scatter blend',
-      code: SCATTER_BLEND_WGSL,
-    });
-    const blendPipeline = await device.createRenderPipelineAsync({
-      label: 'atmosphere scatter blend',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blendLayout] }),
-      vertex: { module: blendModule, entryPoint: 'vs' },
-      fragment: {
-        module: blendModule,
-        entryPoint: 'fs',
-        targets: [{ format: LUT_FORMAT }],
-      },
-      primitive: { topology: 'triangle-list' },
-    });
-    if (this.#initToken !== token) return;
-    this.#blendPipeline = blendPipeline;
-
-    // 2. Full-screen aerial perspective pipeline (order 300). Attaches depthView read-only for
-    //    hardware early-Z rejection of depth == 0 sky while keeping binding 2 readable as texture_depth_2d.
-    this.#layout = device.createBindGroupLayout({
-      label: 'atmosphere',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
+      const lutModule = device.createShaderModule({
+        label: 'atmosphere lut',
+        code: ATMOS_LUT_SHADER_WGSL,
+      });
+      const lutPipeline = await device.createRenderPipelineAsync({
+        label: 'atmosphere lut',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#lutLayout] }),
+        vertex: { module: lutModule, entryPoint: 'vs' },
+        fragment: {
+          module: lutModule,
+          entryPoint: 'fs',
+          targets: [{ format: LUT_FORMAT }, { format: LUT_FORMAT }, { format: LUT_FORMAT }],
         },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'depth' },
+        primitive: { topology: 'triangle-list' },
+      });
+      if (this.#initToken !== token) return;
+      this.#lutPipeline = lutPipeline;
+
+      // Pre-blend twilight scatter pass (runs only when warmth > 1e-4 and changed by > 5e-4)
+      // so the screen shader always performs a single scatter texture fetch with zero warmth branch.
+      this.#blendLayout = device.createBindGroupLayout({
+        label: 'atmosphere scatter blend',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        ],
+      });
+      this.#blendParamsBuffer = device.createBuffer({
+        label: 'atmosphere scatter blend uniforms',
+        size: BLEND_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#blendBindGroup = device.createBindGroup({
+        label: 'atmosphere scatter blend',
+        layout: this.#blendLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#blendParamsBuffer } },
+          { binding: 1, resource: this.#dayScatterView },
+          { binding: 2, resource: this.#warmDeltaView },
+        ],
+      });
+      const blendModule = device.createShaderModule({
+        label: 'atmosphere scatter blend',
+        code: SCATTER_BLEND_WGSL,
+      });
+      const blendPipeline = await device.createRenderPipelineAsync({
+        label: 'atmosphere scatter blend',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blendLayout] }),
+        vertex: { module: blendModule, entryPoint: 'vs' },
+        fragment: {
+          module: blendModule,
+          entryPoint: 'fs',
+          targets: [{ format: LUT_FORMAT }],
         },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-      ],
-    });
-    this.#paramsBuffer = device.createBuffer({
-      label: 'atmosphere uniforms',
-      size: ATMOS_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#sampler = device.createSampler({
-      label: 'atmosphere lut sampler',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-    });
+        primitive: { topology: 'triangle-list' },
+      });
+      if (this.#initToken !== token) return;
+      this.#blendPipeline = blendPipeline;
 
-    const module = device.createShaderModule({
-      label: 'atmosphere',
-      code: ATMOS_SHADER_WGSL,
-    });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-    this.#pipelinesReady = false;
-    this.#pipelines.fill(null);
+      // 2. Full-screen aerial perspective pipeline (order 300). Attaches depthView read-only for
+      //    hardware early-Z rejection of depth == 0 sky while keeping binding 2 readable as texture_depth_2d.
+      this.#layout = device.createBindGroupLayout({
+        label: 'atmosphere',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        ],
+      });
+      this.#paramsBuffer = device.createBuffer({
+        label: 'atmosphere uniforms',
+        size: ATMOS_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#sampler = device.createSampler({
+        label: 'atmosphere lut sampler',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+      });
 
-    // Precompile every reachable specialization concurrently during init so interactive altitude,
-    // day/night, or thin-atmosphere transitions never compile a pipeline synchronously in encode().
-    const compiled = await Promise.all(
-      PRECOMPILED_ATMOS_KEYS.map((key) =>
-        device.createRenderPipelineAsync(this.#pipelineDescriptor(module, pipelineLayout, key)),
-      ),
-    );
-    if (this.#initToken !== token) return;
-    for (let i = 0; i < PRECOMPILED_ATMOS_KEYS.length; i++) {
-      const key = PRECOMPILED_ATMOS_KEYS[i];
-      const pipeline = compiled[i];
-      if (key !== undefined && pipeline) this.#pipelines[key] = pipeline;
+      const module = device.createShaderModule({
+        label: 'atmosphere',
+        code: ATMOS_SHADER_WGSL,
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
+      this.#pipelinesReady = false;
+      this.#pipelines.fill(null);
+
+      // Precompile every reachable specialization concurrently during init so interactive altitude,
+      // day/night, or thin-atmosphere transitions never compile a pipeline synchronously in encode().
+      const compiled = await Promise.all(
+        PRECOMPILED_ATMOS_KEYS.map((key) =>
+          device.createRenderPipelineAsync(this.#pipelineDescriptor(module, pipelineLayout, key)),
+        ),
+      );
+      if (this.#initToken !== token) return;
+      for (let i = 0; i < PRECOMPILED_ATMOS_KEYS.length; i++) {
+        const key = PRECOMPILED_ATMOS_KEYS[i];
+        const pipeline = compiled[i];
+        if (key !== undefined && pipeline) this.#pipelines[key] = pipeline;
+      }
+      this.#pipelinesReady = true;
+
+      // Pre-build LUTs immediately for the initial ring so the first frame has valid tables.
+      const encoder = device.createCommandEncoder({ label: 'atmosphere init lut' });
+      this.#rebuildLutsIfNeeded(device, encoder, ring);
+      device.queue.submit([encoder.finish()]);
+    } catch (err) {
+      if (this.#initToken === token) this.destroy();
+      throw err;
     }
-    this.#pipelinesReady = true;
-
-    // Pre-build LUTs immediately for the initial ring so the first frame has valid tables.
-    const encoder = device.createCommandEncoder({ label: 'atmosphere init lut' });
-    this.#rebuildLutsIfNeeded(device, encoder, ring);
-    device.queue.submit([encoder.finish()]);
   }
 
   #pipelineDescriptor(

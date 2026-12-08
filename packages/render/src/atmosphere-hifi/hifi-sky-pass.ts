@@ -283,39 +283,43 @@ export class HifiSkyPass implements RenderPass {
       this.#overviewW !== width ||
       this.#overviewH !== height
     ) {
-      this.#albedoTex?.destroy();
-      this.#heightsTex?.destroy();
-      this.#albedoTex = null;
-      this.#heightsTex = null;
-      this.#albedoView = null;
-      this.#heightsView = null;
-      const nextAlbedo = device.createTexture({
-        label: 'hifi-sky overview albedo',
-        size: { width, height },
-        mipLevelCount: mipCount,
-        format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      });
-      let nextHeights: GPUTexture;
+      let nextAlbedo: GPUTexture | null = null;
+      let nextHeights: GPUTexture | null = null;
+      let nextAlbedoView: GPUTextureView;
+      let nextHeightsView: GPUTextureView;
+      let nextShadow: Uint8Array;
       try {
+        nextAlbedo = device.createTexture({
+          label: 'hifi-sky overview albedo',
+          size: { width, height },
+          mipLevelCount: mipCount,
+          format: 'rgba8unorm',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
         nextHeights = device.createTexture({
           label: 'hifi-sky overview heights',
           size: { width, height },
           format: 'r16float',
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
         });
+        nextAlbedoView = nextAlbedo.createView();
+        nextHeightsView = nextHeights.createView();
+        nextShadow = new Uint8Array(width * height * 4);
       } catch (err) {
-        nextAlbedo.destroy();
+        nextAlbedo?.destroy();
+        nextHeights?.destroy();
         throw err;
       }
+      this.#albedoTex?.destroy();
+      this.#heightsTex?.destroy();
       this.#albedoTex = nextAlbedo;
       this.#heightsTex = nextHeights;
-      this.#albedoView = nextAlbedo.createView();
-      this.#heightsView = nextHeights.createView();
+      this.#albedoView = nextAlbedoView;
+      this.#heightsView = nextHeightsView;
       this.#overviewW = width;
       this.#overviewH = height;
       this.#overviewMaxMip = Math.max(0, mipCount - 1);
-      this.#albedoShadow = new Uint8Array(width * height * 4);
+      this.#albedoShadow = nextShadow;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#boundSkyView = null;

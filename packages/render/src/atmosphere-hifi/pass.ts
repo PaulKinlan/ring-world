@@ -265,223 +265,237 @@ export class AtmosphereHifiPass implements RenderPass {
     const texUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier];
 
-    this.#paramsBuffer = device.createBuffer({
-      label: 'atmo-hifi uniforms',
-      size: HIFI_ATMOS_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#skyLightBuffer = device.createBuffer({
-      label: 'atmo-hifi skylight',
-      size: SKYLIGHT_BUFFER_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC,
-    });
-    this.#skyLightStaging = device.createBuffer({
-      label: 'atmo-hifi skylight readback',
-      size: SKYLIGHT_BUFFER_BYTES,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    });
-    this.#sampler = device.createSampler({
-      label: 'atmo-hifi lut sampler',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      addressModeW: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-    });
+    try {
+      this.#paramsBuffer = device.createBuffer({
+        label: 'atmo-hifi uniforms',
+        size: HIFI_ATMOS_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#skyLightBuffer = device.createBuffer({
+        label: 'atmo-hifi skylight',
+        size: SKYLIGHT_BUFFER_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC,
+      });
+      this.#skyLightStaging = device.createBuffer({
+        label: 'atmo-hifi skylight readback',
+        size: SKYLIGHT_BUFFER_BYTES,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      this.#sampler = device.createSampler({
+        label: 'atmo-hifi lut sampler',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        addressModeW: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+      });
 
-    this.#transTex = device.createTexture({
-      label: 'atmo-hifi transmittance lut',
-      size: { width: cfg.transmittanceW, height: cfg.transmittanceH },
-      format: LUT_FORMAT,
-      usage: texUsage,
-    });
-    this.#transView = this.#transTex.createView();
+      this.#transTex = device.createTexture({
+        label: 'atmo-hifi transmittance lut',
+        size: { width: cfg.transmittanceW, height: cfg.transmittanceH },
+        format: LUT_FORMAT,
+        usage: texUsage,
+      });
+      this.#transView = this.#transTex.createView();
 
-    this.#msTex = device.createTexture({
-      label: 'atmo-hifi multi-scatter lut',
-      size: { width: cfg.msSize, height: cfg.msSize },
-      format: LUT_FORMAT,
-      usage: texUsage,
-    });
-    this.#msView = this.#msTex.createView();
+      this.#msTex = device.createTexture({
+        label: 'atmo-hifi multi-scatter lut',
+        size: { width: cfg.msSize, height: cfg.msSize },
+        format: LUT_FORMAT,
+        usage: texUsage,
+      });
+      this.#msView = this.#msTex.createView();
 
-    this.#skyViewTex = device.createTexture({
-      label: 'atmo-hifi sky-view lut',
-      size: { width: cfg.skyViewW, height: cfg.skyViewH },
-      format: LUT_FORMAT,
-      usage: texUsage,
-    });
-    this.#skyViewView = this.#skyViewTex.createView();
+      this.#skyViewTex = device.createTexture({
+        label: 'atmo-hifi sky-view lut',
+        size: { width: cfg.skyViewW, height: cfg.skyViewH },
+        format: LUT_FORMAT,
+        usage: texUsage,
+      });
+      this.#skyViewView = this.#skyViewTex.createView();
 
-    this.#ensureFroxelTexture(device, cfg);
+      this.#ensureFroxelTexture(device, cfg);
 
-    // 1. Transmittance compute pipeline
-    const transLayout = device.createBindGroupLayout({
-      label: 'atmo-hifi trans',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: LUT_FORMAT },
-        },
-      ],
-    });
-    const transMod = device.createShaderModule({
-      label: 'atmo-hifi trans',
-      code: HIFI_TRANS_SHADER_WGSL,
-    });
-    const transPipe = await device.createComputePipelineAsync({
-      label: 'atmo-hifi trans',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [transLayout] }),
-      compute: { module: transMod, entryPoint: 'buildTransmittance' },
-    });
-    if (this.#initToken !== token) return;
-    this.#transPipe = transPipe;
-    this.#transBG = device.createBindGroup({
-      label: 'atmo-hifi trans',
-      layout: transLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#paramsBuffer } },
-        { binding: 1, resource: this.#transView },
-      ],
-    });
+      // 1. Transmittance compute pipeline
+      const transLayout = device.createBindGroupLayout({
+        label: 'atmo-hifi trans',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: LUT_FORMAT },
+          },
+        ],
+      });
+      const transMod = device.createShaderModule({
+        label: 'atmo-hifi trans',
+        code: HIFI_TRANS_SHADER_WGSL,
+      });
+      const transPipe = await device.createComputePipelineAsync({
+        label: 'atmo-hifi trans',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [transLayout] }),
+        compute: { module: transMod, entryPoint: 'buildTransmittance' },
+      });
+      if (this.#initToken !== token) return;
+      this.#transPipe = transPipe;
+      this.#transBG = device.createBindGroup({
+        label: 'atmo-hifi trans',
+        layout: transLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramsBuffer } },
+          { binding: 1, resource: this.#transView },
+        ],
+      });
 
-    // 2. Multiple-scattering compute pipeline
-    const msLayout = device.createBindGroupLayout({
-      label: 'atmo-hifi ms',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: LUT_FORMAT },
-        },
-      ],
-    });
-    const msMod = device.createShaderModule({ label: 'atmo-hifi ms', code: HIFI_MS_SHADER_WGSL });
-    const msPipe = await device.createComputePipelineAsync({
-      label: 'atmo-hifi ms',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [msLayout] }),
-      compute: { module: msMod, entryPoint: 'buildMultiScatter' },
-    });
-    if (this.#initToken !== token) return;
-    this.#msPipe = msPipe;
-    this.#msBG = device.createBindGroup({
-      label: 'atmo-hifi ms',
-      layout: msLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#paramsBuffer } },
-        { binding: 1, resource: this.#sampler },
-        { binding: 2, resource: this.#transView },
-        { binding: 3, resource: this.#msView },
-      ],
-    });
+      // 2. Multiple-scattering compute pipeline
+      const msLayout = device.createBindGroupLayout({
+        label: 'atmo-hifi ms',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: LUT_FORMAT },
+          },
+        ],
+      });
+      const msMod = device.createShaderModule({ label: 'atmo-hifi ms', code: HIFI_MS_SHADER_WGSL });
+      const msPipe = await device.createComputePipelineAsync({
+        label: 'atmo-hifi ms',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [msLayout] }),
+        compute: { module: msMod, entryPoint: 'buildMultiScatter' },
+      });
+      if (this.#initToken !== token) return;
+      this.#msPipe = msPipe;
+      this.#msBG = device.createBindGroup({
+        label: 'atmo-hifi ms',
+        layout: msLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramsBuffer } },
+          { binding: 1, resource: this.#sampler },
+          { binding: 2, resource: this.#transView },
+          { binding: 3, resource: this.#msView },
+        ],
+      });
 
-    // 3. Sky-View compute pipeline
-    const svLayout = device.createBindGroupLayout({
-      label: 'atmo-hifi skyview',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: LUT_FORMAT },
-        },
-      ],
-    });
-    const svMod = device.createShaderModule({
-      label: 'atmo-hifi skyview',
-      code: HIFI_SKYVIEW_SHADER_WGSL,
-    });
-    const skyViewPipe = await device.createComputePipelineAsync({
-      label: 'atmo-hifi skyview',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [svLayout] }),
-      compute: { module: svMod, entryPoint: 'buildSkyView' },
-    });
-    if (this.#initToken !== token) return;
-    this.#skyViewPipe = skyViewPipe;
-    this.#skyViewBG = device.createBindGroup({
-      label: 'atmo-hifi skyview',
-      layout: svLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#paramsBuffer } },
-        { binding: 1, resource: this.#sampler },
-        { binding: 2, resource: this.#transView },
-        { binding: 3, resource: this.#msView },
-        { binding: 4, resource: this.#skyViewView },
-      ],
-    });
+      // 3. Sky-View compute pipeline
+      const svLayout = device.createBindGroupLayout({
+        label: 'atmo-hifi skyview',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          {
+            binding: 4,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: LUT_FORMAT },
+          },
+        ],
+      });
+      const svMod = device.createShaderModule({
+        label: 'atmo-hifi skyview',
+        code: HIFI_SKYVIEW_SHADER_WGSL,
+      });
+      const skyViewPipe = await device.createComputePipelineAsync({
+        label: 'atmo-hifi skyview',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [svLayout] }),
+        compute: { module: svMod, entryPoint: 'buildSkyView' },
+      });
+      if (this.#initToken !== token) return;
+      this.#skyViewPipe = skyViewPipe;
+      this.#skyViewBG = device.createBindGroup({
+        label: 'atmo-hifi skyview',
+        layout: svLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramsBuffer } },
+          { binding: 1, resource: this.#sampler },
+          { binding: 2, resource: this.#transView },
+          { binding: 3, resource: this.#msView },
+          { binding: 4, resource: this.#skyViewView },
+        ],
+      });
 
-    // 4. Ambient SkyLight compute pipeline (integrates Sky-View + curved arch)
-    this.#skyLightLayout = device.createBindGroupLayout({
-      label: 'atmo-hifi skylight',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-    const slMod = device.createShaderModule({
-      label: 'atmo-hifi skylight',
-      code: HIFI_SKYLIGHT_SHADER_WGSL,
-    });
-    const skyLightPipe = await device.createComputePipelineAsync({
-      label: 'atmo-hifi skylight',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#skyLightLayout] }),
-      compute: { module: slMod, entryPoint: 'integrateSkyLight' },
-    });
-    if (this.#initToken !== token) return;
-    this.#skyLightPipe = skyLightPipe;
+      // 4. Ambient SkyLight compute pipeline (integrates Sky-View + curved arch)
+      this.#skyLightLayout = device.createBindGroupLayout({
+        label: 'atmo-hifi skylight',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
+      const slMod = device.createShaderModule({
+        label: 'atmo-hifi skylight',
+        code: HIFI_SKYLIGHT_SHADER_WGSL,
+      });
+      const skyLightPipe = await device.createComputePipelineAsync({
+        label: 'atmo-hifi skylight',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#skyLightLayout] }),
+        compute: { module: slMod, entryPoint: 'integrateSkyLight' },
+      });
+      if (this.#initToken !== token) return;
+      this.#skyLightPipe = skyLightPipe;
 
-    // 5. 3D Froxel compute pipeline (512 ray-column threads marching front-to-back)
-    this.#froxelLayout = device.createBindGroupLayout({
-      label: 'atmo-hifi froxel',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: LUT_FORMAT, viewDimension: '3d' },
-        },
-      ],
-    });
-    const froxMod = device.createShaderModule({
-      label: 'atmo-hifi froxel',
-      code: HIFI_FROXEL_SHADER_WGSL,
-    });
-    const froxelPipe = await device.createComputePipelineAsync({
-      label: 'atmo-hifi froxel',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#froxelLayout] }),
-      compute: { module: froxMod, entryPoint: 'buildFroxel' },
-    });
-    if (this.#initToken !== token) return;
-    this.#froxelPipe = froxelPipe;
+      // 5. 3D Froxel compute pipeline (512 ray-column threads marching front-to-back)
+      this.#froxelLayout = device.createBindGroupLayout({
+        label: 'atmo-hifi froxel',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: LUT_FORMAT, viewDimension: '3d' },
+          },
+        ],
+      });
+      const froxMod = device.createShaderModule({
+        label: 'atmo-hifi froxel',
+        code: HIFI_FROXEL_SHADER_WGSL,
+      });
+      const froxelPipe = await device.createComputePipelineAsync({
+        label: 'atmo-hifi froxel',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#froxelLayout] }),
+        compute: { module: froxMod, entryPoint: 'buildFroxel' },
+      });
+      if (this.#initToken !== token) return;
+      this.#froxelPipe = froxelPipe;
+    } catch (err) {
+      if (this.#initToken === token) this.destroy();
+      throw err;
+    }
   }
 
   #ensureFroxelTexture(device: GPUDevice, cfg: HifiAtmosTierSettings): boolean {
     if (this.#froxelTex && this.#froxelSlicesAllocated === cfg.froxelSlices) return false;
+    let nextTex: GPUTexture | null = null;
+    let nextView: GPUTextureView;
+    try {
+      nextTex = device.createTexture({
+        label: 'atmo-hifi froxel 3d',
+        dimension: '3d',
+        size: { width: cfg.froxelW, height: cfg.froxelH, depthOrArrayLayers: cfg.froxelSlices },
+        format: LUT_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      });
+      nextView = nextTex.createView({ dimension: '3d' });
+    } catch (err) {
+      nextTex?.destroy();
+      throw err;
+    }
     this.#froxelTex?.destroy();
-    this.#froxelTex = device.createTexture({
-      label: 'atmo-hifi froxel 3d',
-      dimension: '3d',
-      size: { width: cfg.froxelW, height: cfg.froxelH, depthOrArrayLayers: cfg.froxelSlices },
-      format: LUT_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-    });
-    this.#froxelView = this.#froxelTex.createView({ dimension: '3d' });
+    this.#froxelTex = nextTex;
+    this.#froxelView = nextView;
     this.#froxelSlicesAllocated = cfg.froxelSlices;
     this.#froxelBG = null;
     return true;
