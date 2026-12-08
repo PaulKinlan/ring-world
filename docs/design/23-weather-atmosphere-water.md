@@ -63,22 +63,10 @@ arch). Additions here:
 
 ## Water
 
-- **Seas** sit in basins sculpted into the foundation (10). Their level is fixed per
-  basin by the generator. No tides: there is no moon. Wind waves come from the
-  weather field.
-- **Rivers** are generated from the height field: flow paths downhill to the nearest
-  basin, with width from upstream area. Generated, not simulated, so they are on the
-  arch too. Waterfalls appear wherever the path drops steeply.
-- **The builders' problem:** on a real ring, erosion carries soil into the seas and
-  never back. Something must lift it back: lore hook (28), and a type of builders' site
-  (pumping works, sediment returns). This is a recommendation for the foundation and
-  concepts work, not a decision here.
-- **Dynamic water only near edits.** If digging opens a channel below a sea or river,
-  a local cellular water simulation fills it, near the player only, and the result is
-  stored as an edit (22). Elsewhere water is as generated.
-- **Under water:** fog, colour shift and swimming (21). Rendering of the water surface
-  is a near-field shader with screen-space reflection plus a cheap far-field version
-  for the arch.
+Rivers, lakes, seas, waterfalls, how water moves when players dig, and how it is drawn
+are in **35**. In short: rivers and lakes are generated first and the terrain is carved
+to fit; seas sit in basins in the foundation (10) with no tides; rain from this
+section's weather feeds the rivers; water moves for real only near edits.
 
 ## Performance
 
@@ -92,7 +80,7 @@ have their own GPU budget line in 08 and scale with quality.
 plus local detail (decision `2026-12-08-weather-function-of-time`).
 
 **W2. Can players change water?** (a) No. (b) **Locally, by digging, stored as
-edits.** *Recommended.* (c) Full fluid simulation everywhere.
+edits.** *Recommended.* (c) Full fluid simulation everywhere. Detailed in 35 (WA2, WA3).
 
 **W3. Is weather dangerous in explore mode?** Recommended: no; storms are spectacle,
 and hazards arrive with survival.

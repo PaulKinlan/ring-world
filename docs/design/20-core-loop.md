@@ -1,6 +1,6 @@
 # 20. Core loop: what a player does before survival exists
 
-Status: **proposal for Paul to edit.** C1 is decided; C2 and C3 are open.
+Status: **proposal for Paul to edit.** CL1 is decided; CL2 and CL3 are open.
 
 The first release is a walk (00). A walk on its own is a tech demo, so this section
 says what a player does with it, minute to minute and over a session, without hunger,
@@ -96,18 +96,18 @@ fun at all.
 - **sim** needs an atlas component and discovery events.
 - **ui** needs the survey readout, waypoints, atlas and photo mode.
 - **Multiplayer (22):** "first to discover" and player-given names are moderation
-  questions, see C2.
+  questions, see CL2.
 
 ## Open choices
 
-**C1. Main reward in explore mode: decided.** Survey and travel: the atlas, survey
+**CL1. Main reward in explore mode: decided.** Survey and travel: the atlas, survey
 upgrades and the transit network (decision `2026-12-08-explore-reward-survey-and-travel`).
 
-**C2. Can players name what they discover?**
+**CL2. Can players name what they discover?**
 - (a) No: everything uses generated names.
 - (b) **Private names:** your names show only to you (and in your own saved worlds).
   *Recommended:* the personal touch without any moderation work.
 - (c) Shared names, first finder wins, with moderation (22).
 
-**C3. Photo mode at launch or later?** Recommended at launch: cheap, and it is how
+**CL3. Photo mode at launch or later?** Recommended at launch: cheap, and it is how
 the game spreads, because every picture is a link.
