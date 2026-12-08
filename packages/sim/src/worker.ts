@@ -26,7 +26,7 @@ import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward
 import { setTime, setTimeScale } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
-import { type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
+import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
@@ -67,6 +67,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   });
   let run: Running | null = null;
   const inputState: InputState = emptyInputState();
+  const scratchInput: InputState = emptyInputState();
   const viewState: ViewState = emptyViewState();
   const consumed: LookConsumed = { x: 0, y: 0 };
   const step: LoopStep = { ticks: 0, droppedMs: 0 };
@@ -109,8 +110,9 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
 
   function tickOnce(r: Running): void {
     const { world } = r;
-    // Keep the last good input if the writer kept interrupting (readInput returned false).
-    r.input.read(readInput, inputState);
+    // Read into scratch and keep it only if the read was consistent: a failed read may
+    // leave a partly written (torn) state, and the last good input is better than that.
+    if (r.input.read(readInput, scratchInput)) copyInput(scratchInput, inputState);
     const t0 = performance.now();
     const span = obs.begin('sim.tick');
     stepWorld(world, r.systems, inputState, consumed, TICK_S);

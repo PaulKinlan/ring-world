@@ -47,20 +47,25 @@ export function flyStep(
   const up =
     ((cur.buttons & INPUT_BUTTONS.jump) !== 0 ? 1 : 0) -
     ((cur.buttons & INPUT_BUTTONS.crouch) !== 0 ? 1 : 0);
-  const len = Math.hypot(fwd, side, up);
-  if (len === 0) return;
-  const k = 1 / Math.max(1, len);
+  if (fwd === 0 && side === 0 && up === 0) return;
   const run = (cur.buttons & INPUT_BUTTONS.run) !== 0 ? RUN_FACTOR : 1;
-  const step = flySpeed(fly) * run * dtS * k;
 
   const cy = Math.cos(view.yaw);
   const sy = Math.sin(view.yaw);
   const cp = Math.cos(view.pitch);
   const sp = Math.sin(view.pitch);
-  // Forward (s, u, h) = (cp*cy, cp*sy, sp); strafe toward +u at yaw 0 = (-sy, cy, 0).
-  const dS = (fwd * cp * cy - side * sy) * step;
-  const dU = (fwd * cp * sy + side * cy) * step;
-  const dH = (fwd * sp + up) * step;
+  // Forward (s, u, h) = (cp*cy, cp*sy, sp); strafe toward +u at yaw 0 = (-sy, cy, 0);
+  // up = (0, 0, 1). Forward and up are not orthogonal when pitched, so the composed
+  // vector (not the input axes) is limited to length 1.
+  const vS = fwd * cp * cy - side * sy;
+  const vU = fwd * cp * sy + side * cy;
+  const vH = fwd * sp + up;
+  const len = Math.hypot(vS, vU, vH);
+  if (len === 0) return;
+  const k = (flySpeed(fly) * run * dtS) / Math.max(1, len);
+  const dS = vS * k;
+  const dU = vU * k;
+  const dH = vH * k;
 
   const pos = view.pos;
   pos.s += dS;

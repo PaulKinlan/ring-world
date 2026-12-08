@@ -10,7 +10,7 @@ import { copyPos } from './world.ts';
 export const TICK_HZ = 60;
 export const TICK_S = 1 / TICK_HZ;
 
-function copyInput(from: InputState, to: InputState): void {
+export function copyInput(from: InputState, to: InputState): void {
   to.buttons = from.buttons;
   to.timeMs = from.timeMs;
   to.moveX = from.moveX;

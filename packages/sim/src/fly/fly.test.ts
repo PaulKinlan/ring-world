@@ -56,6 +56,20 @@ describe('fly camera', () => {
     expect(d).toBeCloseTo(10 / 60, 9);
     stepWorld(w, [fly], input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
     expect(deltaPosS(w.view.prev, w.view.pos, C)).toBeCloseTo((10 * RUN_FACTOR) / 60, 9);
+    // Pitched forward plus up is no faster than the set speed either.
+    for (const pitch of [Math.PI / 4, -Math.PI / 4, 1.2]) {
+      w.view.pitch = pitch;
+      for (const b of [INPUT_BUTTONS.jump, INPUT_BUTTONS.crouch]) {
+        stepWorld(w, [fly], input({ moveY: 1, moveX: 1, buttons: b }), consumed);
+        const m = Math.hypot(
+          deltaPosS(w.view.prev, w.view.pos, C),
+          w.view.pos.u - w.view.prev.u,
+          w.view.pos.h - w.view.prev.h,
+        );
+        expect(m).toBeLessThanOrEqual(10 / 60 + 1e-9);
+      }
+    }
+    w.view.pitch = 0;
     const h0 = w.view.pos.h;
     stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.jump }), consumed);
     expect(w.view.pos.h - h0).toBeCloseTo(10 / 60, 9);
