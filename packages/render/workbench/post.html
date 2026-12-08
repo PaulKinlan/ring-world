@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-post workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #05070c;
+        --panel: rgb(12 16 24 / 0.8);
+        --line: rgb(156 184 228 / 0.22);
+        --text: #eef3fb;
+        --dim: #a5b4cb;
+        --accent: #7cb4ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      #post-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: grab;
+        touch-action: none;
+      }
+      #post-canvas:active {
+        cursor: grabbing;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        pointer-events: none;
+      }
+      #right-panel {
+        position: fixed;
+        top: 12px;
+        right: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        pointer-events: none;
+      }
+      #stats {
+        margin: 0;
+        padding: 8px 11px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        font: 11.5px/1.4 ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        white-space: pre;
+      }
+      #hist-canvas {
+        border-radius: 8px;
+        border: 1px solid var(--line);
+      }
+      #toggle-hud {
+        position: fixed;
+        bottom: 14px;
+        right: 14px;
+        z-index: 5;
+      }
+      #dock {
+        position: fixed;
+        left: 14px;
+        bottom: 14px;
+        max-width: min(980px, calc(100vw - 140px));
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(12px);
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        align-items: flex-end;
+      }
+      .group {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .label-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 10.5px;
+        color: var(--dim);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .label-row strong {
+        color: var(--text);
+        font-family: ui-monospace, Menlo, monospace;
+        font-weight: 600;
+        text-transform: none;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+      }
+      button {
+        font: inherit;
+        font-size: 11.5px;
+        color: var(--text);
+        background: rgb(22 29 44 / 0.85);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 4px 9px;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: rgb(148 192 255 / 0.6);
+      }
+      button[aria-pressed='true'] {
+        background: rgb(36 66 116 / 0.9);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      input[type='range'] {
+        width: 128px;
+        accent-color: var(--accent);
+      }
+      #err {
+        display: none;
+        position: fixed;
+        inset: 24px;
+        padding: 20px;
+        border-radius: 12px;
+        background: rgb(42 12 16 / 0.92);
+        border: 1px solid rgb(255 120 120 / 0.5);
+        color: #ffd6d6;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="post-canvas" aria-label="Interactive WebGPU HDR post-processing workbench"></canvas>
+    <div id="hud">starting post pass…</div>
+    <div id="right-panel">
+      <pre id="stats">waiting for WebGPU…</pre>
+      <canvas id="hist-canvas" width="210" height="64" aria-hidden="true"></canvas>
+    </div>
+    <button id="toggle-hud" type="button">Hide UI (H)</button>
+    <div id="dock">
+      <div class="bar">
+        <div class="group">
+          <div class="label-row"><span>HDR scene</span></div>
+          <div class="row" id="scenes"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>Mode</span></div>
+          <div class="row" id="modes"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>Tier</span></div>
+          <div class="row" id="quality"></div>
+        </div>
+      </div>
+      <div class="bar">
+        <div class="group">
+          <div class="label-row"><span>Star class</span></div>
+          <div class="row" id="stars"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>Grade preset</span></div>
+          <div class="row" id="grades"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>Exposure</span></div>
+          <div class="row">
+            <button id="auto-exp" type="button" aria-pressed="true">Auto</button>
+            <button id="reset-exp" type="button">Snap</button>
+          </div>
+        </div>
+      </div>
+      <div class="bar">
+        <div class="group">
+          <div class="label-row"><label for="ev-comp">EV comp</label><strong id="ev-comp-val">+0.00 EV</strong></div>
+          <input id="ev-comp" type="range" min="-3" max="3" step="0.05" value="0" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="bloom">Bloom</label><strong id="bloom-val">1.00×</strong></div>
+          <input id="bloom" type="range" min="0" max="3" step="0.05" value="1" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="firefly">Firefly</label><strong id="firefly-val">0.25</strong></div>
+          <input id="firefly" type="range" min="0" max="1" step="0.02" value="0.25" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="wb">Star WB</label><strong id="wb-val">25%</strong></div>
+          <input id="wb" type="range" min="0" max="1" step="0.05" value="0.25" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="lift">Lift</label><strong id="lift-val">0.000</strong></div>
+          <input id="lift" type="range" min="-0.1" max="0.15" step="0.005" value="0" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="gamma">Gamma</label><strong id="gamma-val">1.00</strong></div>
+          <input id="gamma" type="range" min="0.6" max="1.6" step="0.02" value="1" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="gain">Gain</label><strong id="gain-val">1.00</strong></div>
+          <input id="gain" type="range" min="0.5" max="1.6" step="0.02" value="1" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="sat">Saturation</label><strong id="sat-val">1.08</strong></div>
+          <input id="sat" type="range" min="0" max="1.8" step="0.02" value="1.08" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="vig">Vignette</label><strong id="vig-val">0.45</strong></div>
+          <input id="vig" type="range" min="0" max="1.8" step="0.05" value="0.45" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="grain">Grain</label><strong id="grain-val">1.00×</strong></div>
+          <input id="grain" type="range" min="0" max="3" step="0.1" value="1" />
+        </div>
+      </div>
+    </div>
+    <div id="err"></div>
+    <script type="module">
+      import { mountPostWorkbench } from '../src/post/workbench.ts';
+
+      mountPostWorkbench();
+    </script>
+  </body>
+</html>

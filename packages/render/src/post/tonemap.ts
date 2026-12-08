@@ -1,0 +1,564 @@
+// Filmic ACES tone map, star-class white balance, named grade presets, lift/gamma/gain, vignette
+// and grain (docs/tasks/render-post.md). Defaults match demos/proof-of-look/src/wgsl-passes.js
+// (`POST`, lines 991–1018).
+import { FRAME_UNIFORMS_WGSL, type Rgb } from '@arcward/core';
+import { composeWgsl } from '../wgsl/compose.ts';
+import { luminanceRec709 } from './exposure.ts';
+import tonemapBodyWgsl from './tonemap.wgsl?raw';
+
+/** Baseline bloom mix factor from `demos/proof-of-look/src/main.js` (line 45). */
+export const DEMO_BLOOM_MIX = 0.05;
+/** Baseline grain scale (in 1/255 units) from `demos/proof-of-look/src/wgsl-passes.js` (line 1016). */
+export const DEMO_GRAIN_STRENGTH = 1.5;
+export const DEMO_PRE_EXPOSURE_SCALE = 1.1;
+export const DEMO_SATURATION = 1.08;
+export const DEMO_VIGNETTE = 0.45;
+export const DEMO_SHADOW_TINT: Rgb = [0.96, 0.99, 1.06];
+export const DEMO_HIGHLIGHT_TINT: Rgb = [1.04, 1.0, 0.95];
+/** Solar yellow G-star linear colour (`packages/content/src/star-classes/yellow.json`). */
+export const REFERENCE_STAR_RGB: Rgb = [1.0, 0.882, 0.828];
+
+export const TONEMAP_PARAMS_FLOATS = 32; // 8 vec4<f32>
+export const TONEMAP_PARAMS_BYTES = TONEMAP_PARAMS_FLOATS * 4; // 128
+
+const MAX_FP16 = 65504;
+
+export interface PostArtDials {
+  /** Multiplier on `DEMO_BLOOM_MIX` (1 = designed look, 0 = bloom off). */
+  readonly bloom: number;
+  /** Multiplier on `DEMO_GRAIN_STRENGTH` (1 = designed look, 0 = grain off). */
+  readonly grain: number;
+  /** Exposure offset in EV stops. */
+  readonly exposureCompensation: number;
+  /** Linear exposure multiplier applied directly in manual mode or on top of auto exposure. */
+  readonly manualExposure: number;
+  /** Uses the compute luminance histogram exposure state when true. */
+  readonly autoExposure: boolean;
+  /** Partial chromatic adaptation toward the star's linear RGB relative to `REFERENCE_STAR_RGB`. */
+  readonly whiteBalanceStrength: number;
+  /** Optional explicit linear RGB white-balance multiplier; null derives it from `RingSpec.star`. */
+  readonly whiteBalanceOverride: Rgb | null;
+  /** Cool/warm shadow tint applied before the ACES curve. */
+  readonly shadowTint: Rgb;
+  /** Cool/warm highlight tint applied before the ACES curve. */
+  readonly highlightTint: Rgb;
+  /** Display-linear shadow-weighted lift (0 = identity). */
+  readonly lift: Rgb;
+  /** Display-linear midtone gamma (1 = identity). */
+  readonly gamma: Rgb;
+  /** Display-linear highlight gain (1 = identity). */
+  readonly gain: Rgb;
+  /** Post-tone-map saturation multiplier (1 = unchanged, 1.08 = demo default). */
+  readonly saturation: number;
+  /** Radial vignette factor (0.45 = demo default; raise for comfort vignette per design 30). */
+  readonly vignette: number;
+  /** Scale right before the ACES fit (1.1 = demo default). */
+  readonly preExposureScale: number;
+}
+
+export interface GradePreset {
+  readonly id: GradePresetId;
+  readonly label: string;
+  readonly shadowTint: Rgb;
+  readonly highlightTint: Rgb;
+  readonly lift: Rgb;
+  readonly gamma: Rgb;
+  readonly gain: Rgb;
+  readonly saturation: number;
+  readonly vignette: number;
+}
+
+export type GradePresetId =
+  | 'arcward-default'
+  | 'golden-hour'
+  | 'high-day'
+  | 'long-dusk'
+  | 'neutral';
+
+export const GRADE_PRESETS: Readonly<Record<GradePresetId, GradePreset>> = {
+  'arcward-default': {
+    id: 'arcward-default',
+    label: 'Arcward default',
+    shadowTint: DEMO_SHADOW_TINT,
+    highlightTint: DEMO_HIGHLIGHT_TINT,
+    lift: [0, 0, 0],
+    gamma: [1, 1, 1],
+    gain: [1, 1, 1],
+    saturation: DEMO_SATURATION,
+    vignette: DEMO_VIGNETTE,
+  },
+  'golden-hour': {
+    id: 'golden-hour',
+    label: 'Golden hour',
+    shadowTint: [0.94, 0.98, 1.08],
+    highlightTint: [1.07, 1.0, 0.92],
+    lift: [0.008, 0.004, 0.012],
+    gamma: [1.01, 1.0, 0.98],
+    gain: [1.03, 1.0, 0.96],
+    saturation: 1.1,
+    vignette: 0.48,
+  },
+  'high-day': {
+    id: 'high-day',
+    label: 'High day',
+    shadowTint: [0.97, 0.99, 1.03],
+    highlightTint: [1.01, 1.0, 0.98],
+    lift: [0, 0, 0],
+    gamma: [0.99, 1.0, 1.0],
+    gain: [1, 1, 1],
+    saturation: 1.04,
+    vignette: 0.35,
+  },
+  'long-dusk': {
+    id: 'long-dusk',
+    label: 'Long dusk',
+    shadowTint: [0.9, 0.95, 1.12],
+    highlightTint: [1.08, 0.98, 0.9],
+    lift: [0.004, 0.008, 0.02],
+    gamma: [0.98, 0.99, 1.02],
+    gain: [1.02, 0.99, 0.97],
+    saturation: 1.06,
+    vignette: 0.55,
+  },
+  neutral: {
+    id: 'neutral',
+    label: 'Neutral',
+    shadowTint: [1, 1, 1],
+    highlightTint: [1, 1, 1],
+    lift: [0, 0, 0],
+    gamma: [1, 1, 1],
+    gain: [1, 1, 1],
+    saturation: 1.0,
+    vignette: 0.0,
+  },
+};
+
+export const DEFAULT_POST_DIALS: Readonly<PostArtDials> = {
+  bloom: 1.0,
+  grain: 1.0,
+  exposureCompensation: 0.0,
+  manualExposure: 1.0,
+  autoExposure: true,
+  whiteBalanceStrength: 0.25,
+  whiteBalanceOverride: null,
+  shadowTint: DEMO_SHADOW_TINT,
+  highlightTint: DEMO_HIGHLIGHT_TINT,
+  lift: [0, 0, 0],
+  gamma: [1, 1, 1],
+  gain: [1, 1, 1],
+  saturation: DEMO_SATURATION,
+  vignette: DEMO_VIGNETTE,
+  preExposureScale: DEMO_PRE_EXPOSURE_SCALE,
+};
+
+/** Full composed WGSL source for the final tone map and grade shader. */
+export const POST_TONEMAP_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, tonemapBodyWgsl);
+
+function clamp(x: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, x));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function sanitize(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return Math.min(v, MAX_FP16);
+}
+
+/** Returns a new dial object with the named colour grade preset applied. */
+export function applyGradePreset(dials: PostArtDials, id: GradePresetId): PostArtDials {
+  const p = GRADE_PRESETS[id];
+  return {
+    ...dials,
+    shadowTint: p.shadowTint,
+    highlightTint: p.highlightTint,
+    lift: p.lift,
+    gamma: p.gamma,
+    gain: p.gain,
+    saturation: p.saturation,
+    vignette: p.vignette,
+  };
+}
+
+/**
+ * Computes a luminance-preserving partial white-balance gain from a star's linear `colorRGB`
+ * relative to the solar yellow reference (`REFERENCE_STAR_RGB`). Preserves alien star tints while
+ * keeping extreme red-dwarf or blue-white rings readable (design 33, pillars 1 & 10).
+ */
+export function computeStarWhiteBalance(
+  starColorRgb: Rgb,
+  strength: number = DEFAULT_POST_DIALS.whiteBalanceStrength,
+): [number, number, number] {
+  const s = clamp(strength, 0, 1);
+  if (s <= 0) return [1, 1, 1];
+  const sr = Math.max(starColorRgb[0], 0.05);
+  const sg = Math.max(starColorRgb[1], 0.05);
+  const sb = Math.max(starColorRgb[2], 0.05);
+  const rawR = clamp(REFERENCE_STAR_RGB[0] / sr, 0.5, 2.0);
+  const rawG = clamp(REFERENCE_STAR_RGB[1] / sg, 0.5, 2.0);
+  const rawB = clamp(REFERENCE_STAR_RGB[2] / sb, 0.5, 2.0);
+  const r = 1 + (rawR - 1) * s;
+  const g = 1 + (rawG - 1) * s;
+  const b = 1 + (rawB - 1) * s;
+  const lum = Math.max(luminanceRec709(r, g, b), 1e-6);
+  return [r / lum, g / lum, b / lum];
+}
+
+/** CPU mirror of Stephen Hill's ACES RRT+ODT fitted curve in `tonemap.wgsl`. */
+export function acesFitted(rgb: Rgb): [number, number, number] {
+  const x = sanitize(rgb[0]);
+  const y = sanitize(rgb[1]);
+  const z = sanitize(rgb[2]);
+  const v0 = 0.59719 * x + 0.35458 * y + 0.04823 * z;
+  const v1 = 0.076 * x + 0.90834 * y + 0.01566 * z;
+  const v2 = 0.0284 * x + 0.13383 * y + 0.83777 * z;
+  const r0 = (v0 * (v0 + 0.0245786) - 0.000090537) / (v0 * (0.983729 * v0 + 0.432951) + 0.238081);
+  const r1 = (v1 * (v1 + 0.0245786) - 0.000090537) / (v1 * (0.983729 * v1 + 0.432951) + 0.238081);
+  const r2 = (v2 * (v2 + 0.0245786) - 0.000090537) / (v2 * (0.983729 * v2 + 0.432951) + 0.238081);
+  return [
+    clamp(1.60475 * r0 - 0.53108 * r1 - 0.07367 * r2, 0, 1),
+    clamp(-0.10208 * r0 + 1.10813 * r1 - 0.00605 * r2, 0, 1),
+    clamp(-0.00327 * r0 - 0.07276 * r1 + 1.07602 * r2, 0, 1),
+  ];
+}
+
+function grainHashCpu(x: number, y: number): number {
+  const v = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+function linearToSrgbChannel(c: number): number {
+  const x = clamp(c, 0, 1);
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
+}
+
+function srgbToLinearChannel(c: number): number {
+  const x = clamp(c, 0, 1);
+  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+}
+
+/** Direct transcription of `fsFinal` from `demos/proof-of-look/src/wgsl-passes.js` (lines 1002–1018). */
+export function demoPostReference(opts: {
+  readonly hdr: Rgb;
+  readonly bloom: Rgb;
+  readonly exposure: number;
+  readonly bloomMix: number;
+  readonly uv: readonly [number, number];
+  readonly fragPos?: readonly [number, number];
+  readonly grainSeed?: number;
+  readonly includeGrain?: boolean;
+}): [number, number, number] {
+  const k = opts.bloomMix;
+  let r = (opts.hdr[0] * (1 - k) + opts.bloom[0] * k) * opts.exposure;
+  let g = (opts.hdr[1] * (1 - k) + opts.bloom[1] * k) * opts.exposure;
+  let b = (opts.hdr[2] * (1 - k) + opts.bloom[2] * k) * opts.exposure;
+  const l = luminanceRec709(r, g, b);
+  const t = smoothstep(0.05, 0.6, l);
+  r = r * (0.96 + (1.04 - 0.96) * t);
+  g = g * (0.99 + (1.0 - 0.99) * t);
+  b = b * (1.06 + (0.95 - 1.06) * t);
+  [r, g, b] = acesFitted([r * 1.1, g * 1.1, b * 1.1]);
+  const lo = luminanceRec709(r, g, b);
+  r = lo + (r - lo) * 1.08;
+  g = lo + (g - lo) * 1.08;
+  b = lo + (b - lo) * 1.08;
+  const qx = opts.uv[0] - 0.5;
+  const qy = opts.uv[1] - 0.5;
+  const vig = 1 - (qx * qx + qy * qy) * 0.45;
+  r = Math.max(r * vig, 0) ** (1 / 2.2);
+  g = Math.max(g * vig, 0) ** (1 / 2.2);
+  b = Math.max(b * vig, 0) ** (1 / 2.2);
+  if (opts.includeGrain) {
+    const fx = opts.fragPos?.[0] ?? 0;
+    const fy = opts.fragPos?.[1] ?? 0;
+    const seed = opts.grainSeed ?? 0;
+    const n = ((grainHashCpu(fx + seed, fy + seed) - 0.5) / 255) * 1.5;
+    r += n;
+    g += n;
+    b += n;
+  }
+  return [clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1)];
+}
+
+/** CPU mirror of `fsTonemap` in `tonemap.wgsl`. */
+export function evaluateTonemapCpu(opts: {
+  readonly hdr: Rgb;
+  readonly bloom: Rgb;
+  readonly exposure: number;
+  readonly dials: PostArtDials;
+  readonly whiteBalance?: Rgb;
+  readonly artDialBloom?: number;
+  readonly artDialGrain?: number;
+  readonly exposureCompensationStops?: number;
+  readonly uv: readonly [number, number];
+  readonly fragPos?: readonly [number, number];
+  readonly grainSeed?: number;
+  readonly gammaEncode?: boolean;
+}): [number, number, number] {
+  const d = opts.dials;
+  const wb = opts.whiteBalance ?? d.whiteBalanceOverride ?? [1, 1, 1];
+  const bloomMix = clamp(DEMO_BLOOM_MIX * d.bloom * (opts.artDialBloom ?? 1), 0, 1);
+  const h0 = Math.max(opts.hdr[0], 0);
+  const h1 = Math.max(opts.hdr[1], 0);
+  const h2 = Math.max(opts.hdr[2], 0);
+  const b0 = Math.max(opts.bloom[0], 0);
+  const b1 = Math.max(opts.bloom[1], 0);
+  const b2 = Math.max(opts.bloom[2], 0);
+  const comp = d.exposureCompensation + (opts.exposureCompensationStops ?? 0);
+  const expScale = opts.exposure * d.manualExposure * 2 ** comp;
+
+  let r = Math.max((h0 * (1 - bloomMix) + b0 * bloomMix) * expScale * wb[0], 0);
+  let g = Math.max((h1 * (1 - bloomMix) + b1 * bloomMix) * expScale * wb[1], 0);
+  let b = Math.max((h2 * (1 - bloomMix) + b2 * bloomMix) * expScale * wb[2], 0);
+
+  const lumaIn = luminanceRec709(r, g, b);
+  const splitT = smoothstep(0.05, 0.6, lumaIn);
+  r *= d.shadowTint[0] + (d.highlightTint[0] - d.shadowTint[0]) * splitT;
+  g *= d.shadowTint[1] + (d.highlightTint[1] - d.shadowTint[1]) * splitT;
+  b *= d.shadowTint[2] + (d.highlightTint[2] - d.shadowTint[2]) * splitT;
+
+  [r, g, b] = acesFitted([r * d.preExposureScale, g * d.preExposureScale, b * d.preExposureScale]);
+
+  r =
+    clamp(r * Math.max(d.gain[0], 0) + d.lift[0] * (1 - r), 0, 1) **
+    (1 / Math.max(d.gamma[0], 0.05));
+  g =
+    clamp(g * Math.max(d.gain[1], 0) + d.lift[1] * (1 - g), 0, 1) **
+    (1 / Math.max(d.gamma[1], 0.05));
+  b =
+    clamp(b * Math.max(d.gain[2], 0) + d.lift[2] * (1 - b), 0, 1) **
+    (1 / Math.max(d.gamma[2], 0.05));
+
+  const lumaOut = luminanceRec709(r, g, b);
+  r = Math.max(lumaOut + (r - lumaOut) * d.saturation, 0);
+  g = Math.max(lumaOut + (g - lumaOut) * d.saturation, 0);
+  b = Math.max(lumaOut + (b - lumaOut) * d.saturation, 0);
+
+  const qx = opts.uv[0] - 0.5;
+  const qy = opts.uv[1] - 0.5;
+  const vig = clamp(1 - (qx * qx + qy * qy) * d.vignette, 0, 1);
+  r *= vig;
+  g *= vig;
+  b *= vig;
+
+  if (opts.gammaEncode !== false) {
+    r = Math.max(r, 0) ** (1 / 2.2);
+    g = Math.max(g, 0) ** (1 / 2.2);
+    b = Math.max(b, 0) ** (1 / 2.2);
+  }
+
+  const grainAmp = Math.max(0, DEMO_GRAIN_STRENGTH * d.grain * (opts.artDialGrain ?? 1)) / 255;
+  if (grainAmp > 0) {
+    const fx = opts.fragPos?.[0] ?? 0;
+    const fy = opts.fragPos?.[1] ?? 0;
+    const seed = opts.grainSeed ?? 0;
+    const n = (grainHashCpu(fx + seed, fy + seed) - 0.5) * grainAmp;
+    if (opts.gammaEncode !== false) {
+      r += n;
+      g += n;
+      b += n;
+    } else {
+      r = srgbToLinearChannel(linearToSrgbChannel(r) + n);
+      g = srgbToLinearChannel(linearToSrgbChannel(g) + n);
+      b = srgbToLinearChannel(linearToSrgbChannel(b) + n);
+    }
+  }
+
+  return [clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1)];
+}
+
+export interface PackTonemapInputs {
+  readonly dials: PostArtDials;
+  readonly whiteBalance: Rgb;
+  readonly grainSeed: number;
+  readonly artDialBloom?: number;
+  readonly artDialGrain?: number;
+  readonly exposureCompensationStops?: number;
+  /** Multiply bloom & grain by `frame.artDials.zw` in WGSL when no explicit CPU override is supplied. */
+  readonly useFrameArtDials?: boolean;
+  /** Add `frame.exposure.z` EV stops in WGSL when no explicit CPU override is supplied. */
+  readonly useFrameExposureComp?: boolean;
+}
+
+/** Writes `TonemapParams` (32 floats / 128 bytes) into `out` with zero allocations. */
+export function packTonemapParams(out: Float32Array, input: PackTonemapInputs): void {
+  const d = input.dials;
+  const wb = d.whiteBalanceOverride ?? input.whiteBalance;
+  out[0] = clamp(DEMO_BLOOM_MIX * d.bloom * (input.artDialBloom ?? 1), 0, 1);
+  out[1] = Math.max(0, d.manualExposure);
+  out[2] = d.exposureCompensation + (input.exposureCompensationStops ?? 0);
+  out[3] = d.autoExposure ? 1 : 0;
+
+  out[4] = wb[0];
+  out[5] = wb[1];
+  out[6] = wb[2];
+  out[7] = Math.max(0, d.vignette);
+
+  out[8] = d.shadowTint[0];
+  out[9] = d.shadowTint[1];
+  out[10] = d.shadowTint[2];
+  out[11] = Math.max(0, d.preExposureScale);
+
+  out[12] = d.highlightTint[0];
+  out[13] = d.highlightTint[1];
+  out[14] = d.highlightTint[2];
+  out[15] = Math.max(0, d.saturation);
+
+  out[16] = d.lift[0];
+  out[17] = d.lift[1];
+  out[18] = d.lift[2];
+  out[19] = Math.max(0, DEMO_GRAIN_STRENGTH * d.grain * (input.artDialGrain ?? 1)) / 255;
+
+  out[20] = Math.max(d.gamma[0], 0.05);
+  out[21] = Math.max(d.gamma[1], 0.05);
+  out[22] = Math.max(d.gamma[2], 0.05);
+  out[23] = input.grainSeed;
+
+  out[24] = Math.max(d.gain[0], 0);
+  out[25] = Math.max(d.gain[1], 0);
+  out[26] = Math.max(d.gain[2], 0);
+  out[27] = input.useFrameArtDials ? 1 : 0;
+
+  out[28] = input.useFrameExposureComp ? 1 : 0;
+  out[29] = 0;
+  out[30] = 0;
+  out[31] = 0;
+}
+
+export interface TonemapEncodeOptions {
+  readonly frameUniforms: GPUBuffer;
+  readonly sceneView: GPUTextureView;
+  readonly bloomView: GPUTextureView;
+  readonly exposureStateBuffer: GPUBuffer;
+  readonly outputView: GPUTextureView;
+  readonly outputFormat: GPUTextureFormat;
+  readonly params: Float32Array;
+}
+
+/** GPU render stage applying bloom mix, exposure, ACES tone map, grade, vignette and grain. */
+export class PostToneMapStage {
+  readonly #device: GPUDevice;
+  readonly #module: GPUShaderModule;
+  readonly #layout: GPUBindGroupLayout;
+  readonly #pipelineLayout: GPUPipelineLayout;
+  readonly #sampler: GPUSampler;
+  readonly #paramsBuffer: GPUBuffer;
+  readonly #pipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
+  readonly #attachment: GPURenderPassColorAttachment;
+  readonly #passDesc: GPURenderPassDescriptor;
+  #bindGroups = new WeakMap<
+    GPUTextureView,
+    { frame: GPUBuffer; bloom: GPUTextureView; exposure: GPUBuffer; group: GPUBindGroup }
+  >();
+
+  constructor(device: GPUDevice) {
+    this.#device = device;
+    this.#sampler = device.createSampler({
+      label: 'post.tonemap.linear',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+    this.#paramsBuffer = device.createBuffer({
+      label: 'post.tonemap.params',
+      size: TONEMAP_PARAMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#layout = device.createBindGroupLayout({
+      label: 'post.tonemap',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    this.#pipelineLayout = device.createPipelineLayout({
+      label: 'post.tonemap',
+      bindGroupLayouts: [this.#layout],
+    });
+    this.#module = device.createShaderModule({ label: 'post.tonemap', code: POST_TONEMAP_WGSL });
+    this.#attachment = {
+      view: undefined as unknown as GPUTextureView,
+      loadOp: 'clear',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      storeOp: 'store',
+    };
+    this.#passDesc = { label: 'post.tonemap', colorAttachments: [this.#attachment] };
+  }
+
+  #pipelineFor(format: GPUTextureFormat): GPURenderPipeline {
+    let pipe = this.#pipelines.get(format);
+    if (!pipe) {
+      pipe = this.#device.createRenderPipeline({
+        label: `post.tonemap.${format}`,
+        layout: this.#pipelineLayout,
+        vertex: { module: this.#module, entryPoint: 'vsFull' },
+        fragment: {
+          module: this.#module,
+          entryPoint: 'fsTonemap',
+          targets: [{ format }],
+          constants: { GAMMA_ENCODE: format.endsWith('-srgb') ? 0 : 1 },
+        },
+        primitive: { topology: 'triangle-list' },
+      });
+      this.#pipelines.set(format, pipe);
+    }
+    return pipe;
+  }
+
+  encode(encoder: GPUCommandEncoder, opts: TonemapEncodeOptions): void {
+    this.#device.queue.writeBuffer(
+      this.#paramsBuffer,
+      0,
+      opts.params.buffer,
+      opts.params.byteOffset,
+      TONEMAP_PARAMS_BYTES,
+    );
+    let cached = this.#bindGroups.get(opts.sceneView);
+    if (
+      !cached ||
+      cached.frame !== opts.frameUniforms ||
+      cached.bloom !== opts.bloomView ||
+      cached.exposure !== opts.exposureStateBuffer
+    ) {
+      cached = {
+        frame: opts.frameUniforms,
+        bloom: opts.bloomView,
+        exposure: opts.exposureStateBuffer,
+        group: this.#device.createBindGroup({
+          label: 'post.tonemap',
+          layout: this.#layout,
+          entries: [
+            { binding: 0, resource: { buffer: opts.frameUniforms } },
+            { binding: 1, resource: { buffer: this.#paramsBuffer } },
+            { binding: 2, resource: opts.sceneView },
+            { binding: 3, resource: opts.bloomView },
+            { binding: 4, resource: this.#sampler },
+            { binding: 5, resource: { buffer: opts.exposureStateBuffer } },
+          ],
+        }),
+      };
+      this.#bindGroups.set(opts.sceneView, cached);
+    }
+
+    this.#attachment.view = opts.outputView;
+    const pass = encoder.beginRenderPass(this.#passDesc);
+    pass.setPipeline(this.#pipelineFor(opts.outputFormat));
+    pass.setBindGroup(0, cached.group);
+    pass.draw(3);
+    pass.end();
+  }
+
+  destroy(): void {
+    this.#paramsBuffer.destroy();
+    this.#pipelines.clear();
+    this.#bindGroups = new WeakMap();
+  }
+}

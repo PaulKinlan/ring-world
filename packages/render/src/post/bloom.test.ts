@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BLOOM_LEVELS,
+  bloomUpsampleWeight,
+  computeBloomMips,
+  DEFAULT_FIREFLY_STRENGTH,
+  karisDownsampleCpu,
+  simulateUniformBloomEnergy,
+} from './bloom.ts';
+
+describe('dual-filter bloom mip pyramid', () => {
+  it('builds a 6-level half-resolution mip chain clamped to at least 1x1', () => {
+    expect(BLOOM_LEVELS).toBe(6);
+    expect(computeBloomMips(1920, 1080)).toEqual([
+      { width: 960, height: 540 },
+      { width: 480, height: 270 },
+      { width: 240, height: 135 },
+      { width: 120, height: 67 },
+      { width: 60, height: 33 },
+      { width: 30, height: 16 },
+    ]);
+    const tiny = computeBloomMips(10, 6);
+    expect(tiny).toHaveLength(6);
+    expect(tiny[5]).toEqual({ width: 1, height: 1 });
+  });
+
+  it('uses normalized recursive upsample blend weights so every octave contributes 1/6 and energy is conserved', () => {
+    expect(bloomUpsampleWeight(4, 6)).toBeCloseTo(1 / 2, 8);
+    expect(bloomUpsampleWeight(3, 6)).toBeCloseTo(2 / 3, 8);
+    expect(bloomUpsampleWeight(2, 6)).toBeCloseTo(3 / 4, 8);
+    expect(bloomUpsampleWeight(1, 6)).toBeCloseTo(4 / 5, 8);
+    expect(bloomUpsampleWeight(0, 6)).toBeCloseTo(5 / 6, 8);
+
+    // Threshold-free energy conservation: a uniform HDR field of any radiance leaves the pyramid unchanged.
+    for (const radiance of [0.0, 0.05, 0.5, 1.0, 4.2, 50.0]) {
+      expect(simulateUniformBloomEnergy(Array(BLOOM_LEVELS).fill(radiance))).toBeCloseTo(
+        radiance,
+        6,
+      );
+    }
+
+    // Equal energy weight (1/6) from each mip level.
+    for (let level = 0; level < BLOOM_LEVELS; level++) {
+      const impulse = Array(BLOOM_LEVELS).fill(0);
+      impulse[level] = 1;
+      expect(simulateUniformBloomEnergy(impulse)).toBeCloseTo(1 / BLOOM_LEVELS, 6);
+    }
+  });
+
+  it('applies threshold-free Karis firefly suppression on level 0 without darkening uniform fields', () => {
+    const uniform: [number, number, number] = [3.5, 2.2, 1.1];
+    const outUniform = karisDownsampleCpu(
+      [uniform, uniform, uniform, uniform, uniform],
+      DEFAULT_FIREFLY_STRENGTH,
+    );
+    expect(outUniform[0]).toBeCloseTo(uniform[0], 5);
+    expect(outUniform[1]).toBeCloseTo(uniform[1], 5);
+    expect(outUniform[2]).toBeCloseTo(uniform[2], 5);
+
+    // An isolated single-tap firefly spike of 1000 beside 1.0 neighbors is strongly damped
+    // compared to an unweighted dual-Kawase average ((4 + 1000 + 3) / 8 = 125.875).
+    const base: [number, number, number] = [1, 1, 1];
+    const spike: [number, number, number] = [1000, 1000, 1000];
+    const unweighted = karisDownsampleCpu([base, spike, base, base, base], 0);
+    const suppressed = karisDownsampleCpu(
+      [base, spike, base, base, base],
+      DEFAULT_FIREFLY_STRENGTH,
+    );
+    expect(unweighted[0]).toBeCloseTo(125.875, 4);
+    expect(suppressed[0]).toBeLessThan(3.0);
+    expect(suppressed[0]).toBeGreaterThan(1.0);
+  });
+
+  it('clamps negative and non-finite inputs during level-0 downsample so spikes cannot yield NaN', () => {
+    const out = karisDownsampleCpu(
+      [
+        [1, 1, 1],
+        [Number.NaN, Number.POSITIVE_INFINITY, -5],
+        [1, 1, 1],
+        [1, 1, 1],
+        [1, 1, 1],
+      ],
+      DEFAULT_FIREFLY_STRENGTH,
+    );
+    for (const ch of out) {
+      expect(Number.isFinite(ch)).toBe(true);
+      expect(ch).toBeGreaterThanOrEqual(0);
+    }
+  });
+});
