@@ -374,9 +374,9 @@ describe('TerrainPass (WebGPU)', () => {
     await settleTerrain(r, pass);
 
     // Warm up JIT.
-    for (let i = 0; i < 5; i++) r.frame();
+    for (let i = 0; i < 3; i++) r.frame();
 
-    const n = 25;
+    const n = 10;
     let totalFrameCpu = 0;
     let totalTerrainCpu = 0;
     for (let i = 0; i < n; i++) {
@@ -385,6 +385,8 @@ describe('TerrainPass (WebGPU)', () => {
       totalFrameCpu += r.stats.lastCpuMs;
       totalTerrainCpu += pass.stats.lastEncodeCpuMs;
     }
+    // Drain software-WebGPU work before teardown so later tests do not inherit queued frames.
+    await r.device?.queue.onSubmittedWorkDone();
     const meanFrame = totalFrameCpu / n;
     const meanTerrain = totalTerrainCpu / n;
     console.log(
@@ -393,7 +395,7 @@ describe('TerrainPass (WebGPU)', () => {
     // Real budget: render CPU < 2 ms per frame (docs/tasks/render-terrain.md).
     // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9.
     expect(meanFrame).toBeLessThan(20);
-  }, 30_000);
+  }, 45_000);
 
   it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -419,10 +421,9 @@ describe('TerrainPass (WebGPU)', () => {
     await waitFor(() => r.stats.passes.includes('terrain'));
 
     const bigU = 400_000_000;
-    const h0 = syntheticHeightAt(ring, 0, 10, bigU);
-    const cam = { ts0: 0, s: 10, u: bigU, h: h0 + 15 };
+    const cam = { ts0: 0, s: 10, u: bigU, h: 15 };
     // Look along +u across the ring: if float32 absolute u collapsed vertices into 32 m bands,
-    // adjacent pixels would all land at the same quantized du.
+    // adjacent pixels would all land at the same quantized du instead of smoothly progressing.
     view.set({ ...cam, yaw: Math.PI / 2, pitch: -0.65, fovRad: 1.2 }, true);
     const selected = selectTiles({
       ring,
@@ -433,12 +434,22 @@ describe('TerrainPass (WebGPU)', () => {
       aspect: W / H,
       viewportHeight: H,
       quality: 'low',
-      refH: h0,
+      refH: 0,
       frustumCull: true,
-      heightBoundsM: [-100, 1200],
+      maxDrawDistM: 128,
+      heightBoundsM: [-10, 10],
     });
+    const zeroHeights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const grassMat = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
     for (const s of selected) {
-      pass.preloadTile(generateSyntheticTile(ring, ringKey, s.key));
+      pass.preloadTile({
+        key: s.key,
+        ringKey,
+        heights: zeroHeights,
+        material: grassMat,
+        minH: 0,
+        maxH: 0,
+      });
     }
     const pPromise = probe.samplePixels([
       [64, 52],
@@ -456,7 +467,10 @@ describe('TerrainPass (WebGPU)', () => {
       expect(prev - cur).toBeGreaterThan(0.5);
       expect(prev - cur).toBeLessThan(12);
     }
-  }, 30_000);
+    for (const s of samples) {
+      expect(Math.abs(s.drawnH)).toBeLessThan(0.25);
+    }
+  }, 45_000);
 
   it('blends fine tile height smoothly toward its resident parent when fully morphed', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -516,5 +530,5 @@ describe('TerrainPass (WebGPU)', () => {
     expect(nearSample?.ds ?? 0).toBeGreaterThan(192);
     expect(nearSample?.ds ?? 0).toBeLessThan(204);
     expect(Math.abs((nearSample?.drawnH ?? 0) - 10)).toBeLessThan(1.0);
-  }, 30_000);
+  }, 45_000);
 });

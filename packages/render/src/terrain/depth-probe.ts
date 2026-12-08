@@ -199,60 +199,67 @@ export class DepthProbePass implements RenderPass {
     const C = ctx.ring.circumferenceM;
     const tiles0 = C / TILE_BASE_M;
 
-    // Map after the renderer submits this frame's encoder.
-    void device.queue
-      .onSubmittedWorkDone()
-      .then(() => readBuf.mapAsync(GPUMapMode.READ))
-      .then(() => {
-        const data = new Float32Array(readBuf.getMappedRange());
-        const out: DepthHeightSample[] = [];
-        for (let i = 0; i < n; i++) {
-          const pair = req.coords[i] as readonly [number, number];
-          const x = data[i * 4] ?? 0;
-          const y = data[i * 4 + 1] ?? 0;
-          const z = data[i * 4 + 2] ?? 0;
-          const depth = data[i * 4 + 3] ?? 0;
-          if (depth <= 0) {
+    // Defer until after Renderer.frame() calls device.queue.submit() synchronously in this turn.
+    queueMicrotask(() => {
+      if (this.#device !== device || this.#readBuf !== readBuf) {
+        this.#reading = false;
+        req.reject(new Error('depth probe destroyed'));
+        return;
+      }
+      void device.queue
+        .onSubmittedWorkDone()
+        .then(() => readBuf.mapAsync(GPUMapMode.READ))
+        .then(() => {
+          const data = new Float32Array(readBuf.getMappedRange());
+          const out: DepthHeightSample[] = [];
+          for (let i = 0; i < n; i++) {
+            const pair = req.coords[i] as readonly [number, number];
+            const x = data[i * 4] ?? 0;
+            const y = data[i * 4 + 1] ?? 0;
+            const z = data[i * 4 + 2] ?? 0;
+            const depth = data[i * 4 + 3] ?? 0;
+            if (depth <= 0) {
+              out.push({
+                px: pair[0],
+                py: pair[1],
+                hit: false,
+                depth: 0,
+                ds: 0,
+                du: 0,
+                ts0: camTs0,
+                s: camS,
+                u: camU,
+                drawnH: 0,
+              });
+              continue;
+            }
+            const inv = invertCylinder(x, y, z, camH, radiusM);
+            const sTotal = camS + inv.ds;
+            const carry = Math.floor(sTotal / TILE_BASE_M);
+            const ts0 = (((camTs0 + carry) % tiles0) + tiles0) % tiles0;
+            const s = sTotal - carry * TILE_BASE_M;
             out.push({
               px: pair[0],
               py: pair[1],
-              hit: false,
-              depth: 0,
-              ds: 0,
-              du: 0,
-              ts0: camTs0,
-              s: camS,
-              u: camU,
-              drawnH: 0,
+              hit: true,
+              depth,
+              ds: inv.ds,
+              du: inv.du,
+              ts0,
+              s,
+              u: camU + inv.du,
+              drawnH: inv.h,
             });
-            continue;
           }
-          const inv = invertCylinder(x, y, z, camH, radiusM);
-          const sTotal = camS + inv.ds;
-          const carry = Math.floor(sTotal / TILE_BASE_M);
-          const ts0 = (((camTs0 + carry) % tiles0) + tiles0) % tiles0;
-          const s = sTotal - carry * TILE_BASE_M;
-          out.push({
-            px: pair[0],
-            py: pair[1],
-            hit: true,
-            depth,
-            ds: inv.ds,
-            du: inv.du,
-            ts0,
-            s,
-            u: camU + inv.du,
-            drawnH: inv.h,
-          });
-        }
-        readBuf.unmap();
-        this.#reading = false;
-        req.resolve(out);
-      })
-      .catch((err) => {
-        this.#reading = false;
-        req.reject(err);
-      });
+          readBuf.unmap();
+          this.#reading = false;
+          req.resolve(out);
+        })
+        .catch((err) => {
+          this.#reading = false;
+          req.reject(err);
+        });
+    });
   }
 
   destroy(): void {
