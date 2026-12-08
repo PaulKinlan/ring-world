@@ -14,7 +14,9 @@ import {
   TILE_BASE_M,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
+  TILE_QUADS,
   type TileData,
+  tileEdgeM,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { JobPool, serveJobs } from '@arcward/transport';
@@ -530,5 +532,88 @@ describe('TerrainPass (WebGPU)', () => {
     expect(nearSample?.ds ?? 0).toBeGreaterThan(192);
     expect(nearSample?.ds ?? 0).toBeLessThan(204);
     expect(Math.abs((nearSample?.drawnH ?? 0) - 10)).toBeLessThan(1.0);
+  }, 45_000);
+
+  it('matches nonlinear terrain across the level-2/level-3 fine-to-coarse transition without odd-texel popping', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(2 * Math.PI * 1e10);
+    const ringKey = computeRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'low', frustumCull: false });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    // Along u = 136 m, level-3 even coarse vertices (128 m, 144 m) lie at h = 0 m while
+    // the skipped odd level-3 texel at 136 m peaks at +40 m. Fully morphed level-2 vertices
+    // along s <= 1024 m must target level-3's coarse chord (0 m), never the +40 m odd texel.
+    const curvedTile = (level: number, ts: number, tu: number): TileData => {
+      const edge = tileEdgeM(level);
+      const step = edge / TILE_QUADS;
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+      let minH = Number.POSITIVE_INFINITY;
+      let maxH = Number.NEGATIVE_INFINITY;
+      for (let hy = 0; hy < TILE_HEIGHT_SAMPLES; hy++) {
+        const u = tu * edge + (hy - 1) * step;
+        const h = 40 * Math.sin((u * Math.PI) / 16);
+        if (h < minH) minH = h;
+        if (h > maxH) maxH = h;
+        for (let hx = 0; hx < TILE_HEIGHT_SAMPLES; hx++) {
+          heights[hy * TILE_HEIGHT_SAMPLES + hx] = h;
+        }
+      }
+      return {
+        key: { level, ts, tu },
+        ringKey,
+        heights,
+        material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+        minH,
+        maxH,
+      };
+    };
+
+    const cam = { ts0: 0, s: 0, u: 136, h: 300 };
+    view.set({ ...cam, yaw: 0, pitch: -0.26, fovRad: 1.2 }, true);
+    pass.preloadTile(curvedTile(2, 2, 0));
+    pass.preloadTile(curvedTile(2, 3, 0));
+    pass.preloadTile(curvedTile(3, 1, 0));
+    pass.preloadTile(curvedTile(3, 2, 0));
+    pass.preloadTile(curvedTile(3, 3, 0));
+
+    // Probe column x = 64 strictly inside the morph === 1.0 zone of level 2
+    // (s >= 920..1024 m, py = 37..38) and across the level-3 coarse mesh (s > 1024 m, py = 35..36).
+    // Tolerance 2.0 m accommodates depth32float (NEAR_M = 0.05) subpixel precision at ~1 km while
+    // strictly catching the 40 m odd-texel pop if coarse alignment fails.
+    const pPromise = probe.samplePixels([
+      [64, 35],
+      [64, 36],
+      [64, 37],
+      [64, 38],
+    ]);
+    r.frame();
+    const samples = await pPromise;
+    let sawFine = false;
+    let sawCoarse = false;
+    for (const s of samples) {
+      expect(s.hit).toBe(true);
+      if (s.ds >= 900 && s.ds <= 1024) sawFine = true;
+      if (s.ds > 1024 && s.ds <= 1536) sawCoarse = true;
+      expect(Math.abs(s.drawnH)).toBeLessThan(2.0);
+    }
+    expect(sawFine).toBe(true);
+    expect(sawCoarse).toBe(true);
   }, 45_000);
 });

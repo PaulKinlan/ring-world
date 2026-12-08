@@ -1,6 +1,10 @@
 import { TILE_QUADS } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { buildTerrainGridMesh, GRID_VERTEX_STRIDE_FLOATS } from './mesh.ts';
+import {
+  buildTerrainCoarseIndices,
+  buildTerrainGridMesh,
+  GRID_VERTEX_STRIDE_FLOATS,
+} from './mesh.ts';
 
 describe('terrain 65x65 grid + skirt mesh', () => {
   it('builds valid uint16 indices with outward CW-screen normals on every triangle', () => {
@@ -79,6 +83,18 @@ describe('terrain 65x65 grid + skirt mesh', () => {
         const dot = n[0] * want[0] + n[1] * want[1] + n[2] * want[2];
         expect(dot).toBeGreaterThan(0);
       }
+    }
+  });
+
+  it('builds a valid stride-2 coarse index buffer sharing the 65x65 vertices', () => {
+    const mesh = buildTerrainGridMesh();
+    const coarse = buildTerrainCoarseIndices(TILE_QUADS, 2);
+    const coarseQuads = TILE_QUADS / 2;
+    const surfaceTris = coarseQuads * coarseQuads * 2;
+    const skirtTris = 4 * coarseQuads * 2;
+    expect(coarse.length).toBe((surfaceTris + skirtTris) * 3);
+    for (let i = 0; i < coarse.length; i++) {
+      expect(coarse[i]).toBeLessThan(mesh.vertexCount);
     }
   });
 });

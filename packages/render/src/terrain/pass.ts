@@ -31,15 +31,15 @@ import {
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { deltaAlong } from '../frame/view.ts';
 import { GpuTileCache, qualityTerrainConfig, type TerrainQualityConfig } from './cache.ts';
+import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from './materials.ts';
 import {
-  DEFAULT_TERRAIN_MATERIALS,
-  MAX_TERRAIN_MATERIALS,
-  packTerrainMaterials,
-  type TerrainMaterialColor,
-} from './materials.ts';
-import { buildTerrainGridMesh, GRID_VERTEX_STRIDE_BYTES } from './mesh.ts';
+  buildTerrainCoarseIndices,
+  buildTerrainGridMesh,
+  GRID_VERTEX_STRIDE_BYTES,
+} from './mesh.ts';
 import { createSelectScratch, type SelectParams, selectTilesInto } from './select.ts';
 import {
+  type ResolvedDrawTile,
   type TileJobClient,
   type TileStore,
   TileStreamer,
@@ -54,9 +54,11 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: 256 materials + 1 world vec4 = 4112 bytes. */
-const TERRAIN_PARAMS_FLOATS = (MAX_TERRAIN_MATERIALS + 1) * 4;
+/** TerrainParams uniform buffer size: 1 world vec4 = 16 bytes. */
+const TERRAIN_PARAMS_FLOATS = 4;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
+/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
+const COARSE_MESH_MIN_LEVEL = 3;
 
 export interface TerrainPassOptions {
   /** Worldgen JobPool<GenJob, GenResult> (or compatible TileJobClient). */
@@ -100,6 +102,9 @@ export class TerrainPass implements RenderPass {
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #probeKey: TileKey = { level: 0, ts: 0, tu: 0 };
   readonly #boundsScratch: [number, number] = [0, 0];
+  readonly #sortedDraws: ResolvedDrawTile[] = [];
+  readonly #fineDraws: ResolvedDrawTile[] = [];
+  readonly #coarseDraws: ResolvedDrawTile[] = [];
   readonly #selectParams: SelectParams;
 
   readonly #color: GPURenderPassColorAttachment = {
@@ -126,9 +131,12 @@ export class TerrainPass implements RenderPass {
   #boundCacheGen = -1;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
+  #coarseIndexBuffer: GPUBuffer | null = null;
   #indexCount = 0;
+  #coarseIndexCount = 0;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
+  #sampler: GPUSampler | null = null;
   #cache: GpuTileCache | null = null;
   #ring: RingSpec | null = null;
   #ringKey: RingKey = '';
@@ -145,7 +153,6 @@ export class TerrainPass implements RenderPass {
     this.#quality = opts.initialQuality ?? 'low';
     this.#explicitRingKey = opts.ringKey;
     this.#streamer = new TileStreamer(opts.pool ?? null, { store: opts.store });
-    packTerrainMaterials(opts.materials ?? DEFAULT_TERRAIN_MATERIALS, this.#paramsData, 0);
     this.#selectParams = {
       ring: undefined as unknown as RingSpec,
       cam: this.#camPos,
@@ -206,7 +213,14 @@ export class TerrainPass implements RenderPass {
     this.#startTimeMs = performance.now();
 
     const cfg = this.#resolveCacheConfig(device, this.#quality);
-    this.#cache = new GpuTileCache(device, cfg);
+    this.#cache = new GpuTileCache(device, cfg, this.#opts.materials ?? DEFAULT_TERRAIN_MATERIALS);
+    this.#sampler = device.createSampler({
+      label: 'terrain linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      magFilter: 'linear',
+      minFilter: 'linear',
+    });
 
     // Build shared 65 x 65 grid + skirt buffers once.
     const mesh = buildTerrainGridMesh(TILE_QUADS);
@@ -218,7 +232,7 @@ export class TerrainPass implements RenderPass {
     });
     device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
 
-    // Pad index buffer byte length to a multiple of 4 for WebGPU.
+    // Pad index buffer byte lengths to a multiple of 4 for WebGPU.
     const idxBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
     this.#indexBuffer = device.createBuffer({
       label: 'terrain grid indices',
@@ -226,6 +240,16 @@ export class TerrainPass implements RenderPass {
       usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
     });
     device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
+
+    const coarseIndices = buildTerrainCoarseIndices(TILE_QUADS, 2);
+    this.#coarseIndexCount = coarseIndices.length;
+    const coarseIdxBytes = Math.ceil(coarseIndices.byteLength / 4) * 4;
+    this.#coarseIndexBuffer = device.createBuffer({
+      label: 'terrain coarse grid indices',
+      size: coarseIdxBytes,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#coarseIndexBuffer, 0, coarseIndices);
 
     this.#instanceBuffer = device.createBuffer({
       label: 'terrain tile instances',
@@ -265,8 +289,18 @@ export class TerrainPass implements RenderPass {
         },
         {
           binding: 4,
+          visibility: GPUShaderStage.VERTEX,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 5,
           visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'uint', viewDimension: '2d-array' },
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 6,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
         },
       ],
     });
@@ -391,12 +425,41 @@ export class TerrainPass implements RenderPass {
     // large absolute camera u in float32 (preserves sub-mm precision even at u = 4e8 m).
     if (this.#paramsBuffer) {
       const halfW = ctx.ring.widthM * 0.5;
-      const wo = MAX_TERRAIN_MATERIALS * 4;
-      this.#paramsData[wo] = -halfW - ctx.view.u;
-      this.#paramsData[wo + 1] = halfW - ctx.view.u;
-      this.#paramsData[wo + 2] = ctx.ring.rimWallHeightM;
-      this.#paramsData[wo + 3] = 0;
-      device.queue.writeBuffer(this.#paramsBuffer, wo * 4, this.#paramsData, wo, 4);
+      this.#paramsData[0] = -halfW - ctx.view.u;
+      this.#paramsData[1] = halfW - ctx.view.u;
+      this.#paramsData[2] = ctx.ring.rimWallHeightM;
+      this.#paramsData[3] = 0;
+      device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    }
+
+    // Sort front-to-back by distanceM (allocation-free once warm) and partition into fine
+    // (65x65, level < COARSE_MESH_MIN_LEVEL) and coarse (33x33, level >= COARSE_MESH_MIN_LEVEL).
+    const sorted = this.#sortedDraws;
+    const nDraws = draws.length;
+    for (let i = 0; i < nDraws; i++) {
+      sorted[i] = draws[i] as ResolvedDrawTile;
+    }
+    for (let i = 1; i < nDraws; i++) {
+      const cur = sorted[i] as ResolvedDrawTile;
+      const curDist = cur.selected.distanceM;
+      let j = i - 1;
+      while (j >= 0 && (sorted[j] as ResolvedDrawTile).selected.distanceM > curDist) {
+        sorted[j + 1] = sorted[j] as ResolvedDrawTile;
+        j--;
+      }
+      sorted[j + 1] = cur;
+    }
+    const fineDraws = this.#fineDraws;
+    const coarseDraws = this.#coarseDraws;
+    let fineCount = 0;
+    let coarseCount = 0;
+    for (let i = 0; i < drawCount; i++) {
+      const d = sorted[i] as ResolvedDrawTile;
+      if (d.selected.key.level >= COARSE_MESH_MIN_LEVEL) {
+        coarseDraws[coarseCount++] = d;
+      } else {
+        fineDraws[fineCount++] = d;
+      }
     }
 
     // Compute float64 tile corner offsets from the floating origin (exact wrap via tile center, zero alloc).
@@ -411,7 +474,8 @@ export class TerrainPass implements RenderPass {
     const keepParentWarm = cache.pool.size * 2 < cache.capacity;
 
     for (let i = 0; i < drawCount; i++) {
-      const d = draws[i];
+      const isCoarseBatch = i >= fineCount;
+      const d = isCoarseBatch ? coarseDraws[i - fineCount] : fineDraws[i];
       if (!d) continue;
       const sel = d.selected;
       const k = sel.key;
@@ -426,11 +490,17 @@ export class TerrainPass implements RenderPass {
       const skirtDepthM = Math.max(4, edgeM * 0.04);
       const sampleStepM = tileEdgeM(d.residentLevel) / TILE_QUADS;
 
-      // Opportunistically pass the resident parent layer so morphed vertices blend height and
-      // slope smoothly into the parent's representation (zero height step or popping).
+      // Opportunistically pass the resident parent layer only when the tile reaches the morph zone.
       let parentStepM = 0;
-      let packedParent = 0;
-      if (d.residentLevel === k.level && k.level < TILE_LEVELS - 1) {
+      const isCoarseFlag = isCoarseBatch ? 0x40000000 : 0;
+      const parentIsCoarseFlag = k.level + 1 >= COARSE_MESH_MIN_LEVEL ? 0x20000000 : 0;
+      const residentIsCoarseFlag = d.residentLevel >= COARSE_MESH_MIN_LEVEL ? 0x10000000 : 0;
+      let packedParent = (isCoarseFlag | parentIsCoarseFlag | residentIsCoarseFlag) >>> 0;
+      if (
+        d.residentLevel === k.level &&
+        k.level < TILE_LEVELS - 1 &&
+        sel.distanceM + edgeM * Math.SQRT2 >= sel.morphStart
+      ) {
         probe.level = k.level + 1;
         probe.ts = Math.floor(k.ts / 2);
         probe.tu = Math.floor(k.tu / 2);
@@ -442,7 +512,12 @@ export class TerrainPass implements RenderPass {
           const subS = k.ts & 1;
           const subU = k.tu & 1;
           packedParent =
-            (0x80000000 | ((parentSlot.layer & 0x1fffffff) << 2) | (subU << 1) | subS) >>> 0;
+            (packedParent |
+              0x80000000 |
+              ((parentSlot.layer & 0x03ffffff) << 2) |
+              (subU << 1) |
+              subS) >>>
+            0;
         }
       }
 
@@ -482,8 +557,14 @@ export class TerrainPass implements RenderPass {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
-    pass.setIndexBuffer(indexBuffer, 'uint16');
-    pass.drawIndexed(this.#indexCount, drawCount, 0, 0, 0);
+    if (fineCount > 0) {
+      pass.setIndexBuffer(indexBuffer, 'uint16');
+      pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
+    }
+    if (coarseCount > 0 && this.#coarseIndexBuffer) {
+      pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
+      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
+    }
     pass.end();
 
     this.#lastEncodeCpuMs = performance.now() - t0;
@@ -497,6 +578,8 @@ export class TerrainPass implements RenderPass {
     this.#vertexBuffer = null;
     this.#indexBuffer?.destroy();
     this.#indexBuffer = null;
+    this.#coarseIndexBuffer?.destroy();
+    this.#coarseIndexBuffer = null;
     this.#instanceBuffer?.destroy();
     this.#instanceBuffer = null;
     this.#paramsBuffer?.destroy();
@@ -522,12 +605,11 @@ export class TerrainPass implements RenderPass {
   }
 
   #uploadParams(ring: RingSpec): void {
-    const o = MAX_TERRAIN_MATERIALS * 4;
     const halfW = ring.widthM * 0.5;
-    this.#paramsData[o] = -halfW;
-    this.#paramsData[o + 1] = halfW;
-    this.#paramsData[o + 2] = ring.rimWallHeightM;
-    this.#paramsData[o + 3] = 0;
+    this.#paramsData[0] = -halfW;
+    this.#paramsData[1] = halfW;
+    this.#paramsData[2] = ring.rimWallHeightM;
+    this.#paramsData[3] = 0;
     if (this.#device && this.#paramsBuffer) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
@@ -573,7 +655,9 @@ export class TerrainPass implements RenderPass {
     ) {
       return;
     }
-    if (!this.#bindGroupLayout || !this.#paramsBuffer || !this.#instanceBuffer) return;
+    if (!this.#bindGroupLayout || !this.#paramsBuffer || !this.#instanceBuffer || !this.#sampler) {
+      return;
+    }
     this.#bindGroup = device.createBindGroup({
       label: 'terrain',
       layout: this.#bindGroupLayout,
@@ -582,7 +666,9 @@ export class TerrainPass implements RenderPass {
         { binding: 1, resource: { buffer: this.#paramsBuffer } },
         { binding: 2, resource: { buffer: this.#instanceBuffer } },
         { binding: 3, resource: cache.heightView },
-        { binding: 4, resource: cache.materialView },
+        { binding: 4, resource: cache.slopeView },
+        { binding: 5, resource: cache.materialView },
+        { binding: 6, resource: this.#sampler },
       ],
     });
     this.#boundUniforms = frameUniforms;

@@ -95,6 +95,8 @@ describe('terrain LRU TileLayerPool', () => {
   });
 
   it('enforces uploadBytesPerFrame strictly per frame', () => {
+    // 17,956 height + 16,900 slope + 16,900 rgba8 material = 51,756 bytes uploaded per tile.
+    expect(TILE_UPLOAD_BYTES).toBe(51_756);
     const budget = new UploadBudget(TILE_UPLOAD_BYTES * 3 + 100);
     budget.beginFrame();
     expect(budget.tryConsume(TILE_UPLOAD_BYTES)).toBe(true);

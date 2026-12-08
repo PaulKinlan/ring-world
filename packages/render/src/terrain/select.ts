@@ -102,13 +102,13 @@ export function computeLodMultiplier(
 ): number {
   const safeFov = Math.max(0.2, Math.min(2.8, fovRad));
   const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(safeFov * 0.5));
-  // Target screen-space size per quad: ~10 px on low, ~7 px on high (higher focalPx -> larger C).
-  const targetQuadPx = quality === 'high' ? 7 : 10;
+  // Target screen-space size per quad: ~10 px on low, ~8 px on high (higher focalPx -> larger C).
+  const targetQuadPx = quality === 'high' ? 8 : 10;
   // Since quadSize(L) = edge(L) / TILE_QUADS, range(L) / edge(L) = focalPx / (targetQuadPx * TILE_QUADS) * margin.
   // Multiply by 2.5 so geometric error stays around ~1-2 px for typical slopes.
   const sseC = (focalPx * 2.5) / (targetQuadPx * TILE_QUADS);
   if (quality === 'high') {
-    return Math.max(4.5, Math.min(6.0, sseC));
+    return Math.max(3.85, Math.min(5.2, sseC));
   }
   return Math.max(3.5, Math.min(4.5, sseC));
 }

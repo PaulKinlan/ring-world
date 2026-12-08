@@ -2,8 +2,10 @@ import { materials as contentMaterials } from '@arcward/content';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TERRAIN_MATERIALS,
+  linearToSrgbByte,
   MAX_TERRAIN_MATERIALS,
   packTerrainMaterials,
+  packTerrainMaterialsRgba8Srgb,
 } from './materials.ts';
 
 describe('terrain materials (@arcward/content)', () => {
@@ -41,5 +43,19 @@ describe('terrain materials (@arcward/content)', () => {
     expect(out[o + 3]).toBeCloseTo(0.78, 5);
     // Slot 15 remains the default rock-like fallback rather than aliasing id 255.
     expect(out[15 * 4]).toBeCloseTo(0.22, 5);
+  });
+
+  it('packs sRGB RGBA8 palette bytes accurately for hardware-filtered rgba8unorm-srgb', () => {
+    const out = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
+    packTerrainMaterialsRgba8Srgb(DEFAULT_TERRAIN_MATERIALS, out);
+    for (const m of contentMaterials) {
+      const o = m.id * 4;
+      expect(out[o]).toBe(linearToSrgbByte(m.baseColorRGB[0]));
+      expect(out[o + 1]).toBe(linearToSrgbByte(m.baseColorRGB[1]));
+      expect(out[o + 2]).toBe(linearToSrgbByte(m.baseColorRGB[2]));
+      expect(out[o + 3]).toBe(Math.round(m.roughness * 255));
+    }
+    expect(linearToSrgbByte(0)).toBe(0);
+    expect(linearToSrgbByte(1)).toBe(255);
   });
 });
