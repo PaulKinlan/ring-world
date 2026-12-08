@@ -17,6 +17,11 @@ Production (`main`, deployed by Cloudflare Workers Builds). Every link is the sa
 name, `amber-hollow`, forced into each class, in the morning (`t=0.4`). Sizes vary per ring
 within each class; the ring panel shows this one's.
 
+Or launch the [**Interactive 5-Preset Tour (`?tour=1`)**](https://arcward.app/r/amber-hollow?class=great&t=0.4&look=0,40&tour=1)
+(or click **Tour** inside the top-left Ring panel) to step **Great → Orbital → Tuned → Small → Bishop**,
+toggle **Ground** (`?look=20,-5`) vs **Arch** (`?look=0,40`), and jump between **Morning (`0.4`)**,
+**Noon (`0.5`)**, **Dusk (`0.72`)**, and **Night (`0.0`)** in place.
+
 | Preset | On the ground | Looking up at the arch | What it is |
 | --- | --- | --- | --- |
 | Great | [ground](https://arcward.app/r/amber-hollow?class=great&t=0.4) | [arch](https://arcward.app/r/amber-hollow?class=great&t=0.4&look=0,40) | Niven scale (about 1 AU across), star at the centre, shadow squares |

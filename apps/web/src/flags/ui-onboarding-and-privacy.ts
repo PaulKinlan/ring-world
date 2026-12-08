@@ -22,13 +22,17 @@ let pendingArrival: 'fresh' | 'shared' | undefined;
  */
 export function buildNavigationUrl(path: string, currentSearch: string, origin: string): string {
   const dest = new URL(path, origin);
-  const keptTelemetry = new URLSearchParams(currentSearch).get('telemetry');
+  const params = new URLSearchParams(currentSearch);
+  const keptTelemetry = params.get('telemetry');
   if ((keptTelemetry === 'off' || keptTelemetry === 'on') && !dest.searchParams.has('telemetry')) {
     dest.searchParams.set('telemetry', keptTelemetry);
   }
   const keptQuality = parseQualityParam(currentSearch);
   if (keptQuality !== undefined && !dest.searchParams.has('q')) {
     dest.searchParams.set('q', keptQuality);
+  }
+  if (params.get('tour') === '1' && !dest.searchParams.has('tour')) {
+    dest.searchParams.set('tour', '1');
   }
   return `${dest.pathname}${dest.search}${dest.hash}`;
 }
@@ -81,6 +85,13 @@ const flag: FeatureFlag = {
   configure(opts) {
     const loc = opts.location ?? globalThis.location;
     pendingArrival = detectArrival(loc?.pathname ?? '');
+    if (new URLSearchParams(loc?.search ?? '').get('tour') === '1') {
+      try {
+        sessionStorage.setItem('arcward.ui.tour', '1');
+      } catch {
+        // Ignore blocked storage.
+      }
+    }
   },
   apply(app) {
     const spec = app.spec;
