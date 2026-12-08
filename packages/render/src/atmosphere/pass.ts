@@ -21,7 +21,13 @@ import { ringFraction } from '../frame/view.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import atmosphereBodyWgsl from './atmosphere.wgsl?raw';
-import { ATMOS_LUT_HEIGHT, ATMOS_LUT_WGSL, ATMOS_LUT_WIDTH, computeAtmosWarmth } from './lut.ts';
+import {
+  ATMOS_LUT_HEIGHT,
+  ATMOS_LUT_MAX_M,
+  ATMOS_LUT_WGSL,
+  ATMOS_LUT_WIDTH,
+  computeAtmosWarmth,
+} from './lut.ts';
 import lutBodyWgsl from './lut.wgsl?raw';
 
 /** Feature flag gating this pass until m1-integration turns it on by default. */
@@ -42,6 +48,69 @@ const ATMOS_UNIFORM_FLOATS = 48; // 8 vec4s + 4 vec4s fallbackLight = 192 bytes
 const ATMOS_UNIFORM_BYTES = ATMOS_UNIFORM_FLOATS * 4;
 
 const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
+
+// Slowest exponential in skyNearAtmosphere is exp(-0.75 * tau); at tau >= 20, exp(-15) <= 3.06e-7,
+// matching the analytic horizon asymptote to zero rgba16float ULPs when clamped to ATMOS_LUT_MAX_M.
+const ATMOS_LUT_SATURATION_TAU = 20;
+const ATMOS_INSIDE_FAST_MAX_AIR_OVER_R = Math.fround(0.99);
+const ATMOS_SKY_LIGHT_EPS_F32 = Math.fround(1e-5);
+const ATMOS_VARIANT_SLOTS = 24;
+
+const ATMOS_COLOR_TARGETS: GPUColorTargetState[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    // Single-pass HDR aerial perspective blend:
+    //   dst.rgb = 1.0 * inScatter + transmittance * dst.rgb
+    //   dst.a   = dst.a
+    blend: {
+      color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    },
+  },
+];
+
+const ATMOS_DEPTH_STENCIL: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'less',
+};
+
+export type AtmosSlabMode = 0 | 1 | 2;
+export type AtmosSkyMode = 0 | 1 | 2;
+
+/** Returns true when `m = ATMOS_LUT_MAX_M` already saturates `skyNearAtmosphere` (`tau >= 20`). */
+export function shouldClampAtmosLut(verticalTau: number): boolean {
+  return Math.fround(verticalTau) * ATMOS_LUT_MAX_M >= ATMOS_LUT_SATURATION_TAU;
+}
+
+/** Encodes `(slabMode, skyMode, clampLut)` specialization overrides into a compact cache index. */
+export function atmosPipelineKey(
+  slabMode: AtmosSlabMode,
+  skyMode: AtmosSkyMode,
+  clampLut: boolean,
+): number {
+  return (slabMode << 3) | (skyMode << 1) | (clampLut ? 1 : 0);
+}
+
+/** Encodes the exact pipeline specialization key for the float32 uniform words in `AtmosUniforms`. */
+export function selectAtmosPipelineKey(
+  insideNearSlabF32: number,
+  airOverRF32: number,
+  airMinusHF32: number,
+  rcF32: number,
+  verticalTauF32: number,
+  skyLightF32: number,
+): number {
+  if (insideNearSlabF32 <= 0.5) {
+    // Above/outside the local slab: m1 is identically 0, so collapse near-slab override axes.
+    return atmosPipelineKey(2, 2, true);
+  }
+  const slabMode: AtmosSlabMode =
+    airOverRF32 < ATMOS_INSIDE_FAST_MAX_AIR_OVER_R && airMinusHF32 >= 0 && rcF32 > 0 ? 1 : 0;
+  const clampLut = shouldClampAtmosLut(verticalTauF32);
+  const skyMode: AtmosSkyMode = skyLightF32 > ATMOS_SKY_LIGHT_EPS_F32 ? 1 : 2;
+  return atmosPipelineKey(slabMode, skyMode, clampLut);
+}
 
 const SCATTER_BLEND_WGSL = /* wgsl */ `
 @group(0) @binding(0) var<uniform> blendParams: vec4<f32>;
@@ -91,7 +160,11 @@ export class AtmospherePass implements RenderPass {
   #blendBindGroup: GPUBindGroup | null = null;
   #blendParamsBuffer: GPUBuffer | null = null;
 
-  #pipeline: GPURenderPipeline | null = null;
+  #shaderModule: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  readonly #pipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    ATMOS_VARIANT_SLOTS,
+  ).fill(null);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
@@ -341,39 +414,64 @@ export class AtmospherePass implements RenderPass {
       label: 'atmosphere',
       code: ATMOS_SHADER_WGSL,
     });
-    this.#pipeline = await device.createRenderPipelineAsync({
-      label: 'atmosphere',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            // Single-pass HDR aerial perspective blend:
-            //   dst.rgb = 1.0 * inScatter + transmittance * dst.rgb
-            //   dst.a   = dst.a
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'less',
-      },
-      primitive: { topology: 'triangle-list' },
-    });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
+    this.#shaderModule = module;
+    this.#pipelineLayout = pipelineLayout;
+    this.#pipelines.fill(null);
+
+    const clampLut = shouldClampAtmosLut(skyVerticalTau(ring));
+    const litKey = atmosPipelineKey(1, 1, clampLut);
+    const nightKey = atmosPipelineKey(1, 2, clampLut);
+    const [litPipeline, nightPipeline] = await Promise.all([
+      device.createRenderPipelineAsync(this.#pipelineDescriptor(module, pipelineLayout, litKey)),
+      device.createRenderPipelineAsync(this.#pipelineDescriptor(module, pipelineLayout, nightKey)),
+    ]);
     if (this.#device !== device) return;
+    this.#pipelines[litKey] = litPipeline;
+    this.#pipelines[nightKey] = nightPipeline;
 
     // Pre-build LUTs immediately for the initial ring so the first frame has valid tables.
     const encoder = device.createCommandEncoder({ label: 'atmosphere init lut' });
     this.#rebuildLutsIfNeeded(device, encoder, ring);
     device.queue.submit([encoder.finish()]);
+  }
+
+  #pipelineDescriptor(
+    module: GPUShaderModule,
+    layout: GPUPipelineLayout,
+    key: number,
+  ): GPURenderPipelineDescriptor {
+    const slabMode = (key >> 3) & 3;
+    const skyMode = (key >> 1) & 3;
+    const clampLut = (key & 1) !== 0 ? 1 : 0;
+    return {
+      label: `atmosphere s${slabMode} k${skyMode} c${clampLut}`,
+      layout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: {
+          ATMOS_SLAB_MODE: slabMode,
+          ATMOS_SKY_MODE: skyMode,
+          ATMOS_CLAMP_LUT: clampLut,
+        },
+        targets: ATMOS_COLOR_TARGETS,
+      },
+      depthStencil: ATMOS_DEPTH_STENCIL,
+      primitive: { topology: 'triangle-list' },
+    };
+  }
+
+  #getPipeline(device: GPUDevice, key: number): GPURenderPipeline | null {
+    const cached = this.#pipelines[key];
+    if (cached) return cached;
+    const module = this.#shaderModule;
+    const layout = this.#pipelineLayout;
+    if (!module || !layout) return null;
+    const created = device.createRenderPipeline(this.#pipelineDescriptor(module, layout, key));
+    this.#pipelines[key] = created;
+    return created;
   }
 
   setRing(_ring: RingSpec): void {
@@ -439,7 +537,6 @@ export class AtmospherePass implements RenderPass {
     }
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const sampler = this.#sampler;
@@ -450,7 +547,8 @@ export class AtmospherePass implements RenderPass {
     const blendParamsBuffer = this.#blendParamsBuffer;
     if (
       !device ||
-      !pipeline ||
+      !this.#shaderModule ||
+      !this.#pipelineLayout ||
       !layout ||
       !paramsBuffer ||
       !sampler ||
@@ -469,7 +567,7 @@ export class AtmospherePass implements RenderPass {
     const ring = ctx.ring;
     const verticalTau = skyVerticalTau(ring);
     const airThicknessM = ringAirThicknessM(ring);
-    if (verticalTau <= 0 || airThicknessM <= 0) {
+    if (Math.fround(verticalTau) <= 0 || Math.fround(airThicknessM) <= 0) {
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -597,6 +695,24 @@ export class AtmospherePass implements RenderPass {
     d[30] = tint[1] * 0.011;
     d[31] = tint[2] * 0.016;
 
+    if ((d[7] ?? 0) <= 0 || (d[8] ?? 0) <= 0) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+    const variantKey = selectAtmosPipelineKey(
+      d[19] ?? 0,
+      d[6] ?? 0,
+      d[9] ?? 0,
+      d[2] ?? 0,
+      d[7] ?? 0,
+      d[24] ?? 0,
+    );
+    const pipeline = this.#getPipeline(device, variantKey);
+    if (!pipeline) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
     lightUniforms(ring, ctx.timeS, this.#fallbackLight);
     for (let i = 0; i < 16; i++) d[32 + i] = this.#fallbackLight[i] ?? 0;
 
@@ -638,7 +754,9 @@ export class AtmospherePass implements RenderPass {
     this.#blendPipeline = null;
     this.#blendLayout = null;
     this.#blendBindGroup = null;
-    this.#pipeline = null;
+    this.#shaderModule = null;
+    this.#pipelineLayout = null;
+    this.#pipelines.fill(null);
     this.#layout = null;
     this.#sampler = null;
     this.#bindGroup = null;
