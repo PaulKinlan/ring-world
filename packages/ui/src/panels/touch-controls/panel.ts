@@ -3,7 +3,7 @@
 // both handled by @arcward/input on the canvas; this panel adds the buttons a thumb cannot
 // do by dragging (Survey, Jump / Up / Down, Fly / Walk) and draws the floating stick.
 // It shows only when the page wires `setVirtualAction`, and only on touch screens.
-import { h, setAttr } from '../../dom.ts';
+import { h, RELEASE_GAME_INPUT_EVENT, setAttr } from '../../dom.ts';
 import type { Panel, UiTouchStick, UiVirtualAction } from '../../types.ts';
 
 export const TOUCH_PANEL_ID = 'touch-controls';
@@ -250,11 +250,13 @@ const panel: Panel = {
       knob.style.transform = `translate(${kx}px, ${ky}px)`;
     };
     const offStick = api.subscribeTouchStick?.(drawStick);
-    // Input releases everything on blur; let go of the buttons too, so the next press counts.
+    const host = el.closest<HTMLElement>('.aw-ui');
+    // Release buttons on window blur (tab switch) and when an overlay requests releaseGameInput.
     const releaseAll = () => {
       for (const up of releasers) up();
     };
     win.addEventListener('blur', releaseAll);
+    host?.addEventListener(RELEASE_GAME_INPUT_EVENT, releaseAll);
 
     return {
       render(changed) {
@@ -263,6 +265,7 @@ const panel: Panel = {
       destroy() {
         releaseAll();
         win.removeEventListener('blur', releaseAll);
+        host?.removeEventListener(RELEASE_GAME_INPUT_EVENT, releaseAll);
         offStick?.();
         doc.removeEventListener('pointerdown', onAnyPointer, { capture: true });
         coarse?.removeEventListener?.('change', syncVisible);

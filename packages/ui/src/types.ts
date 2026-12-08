@@ -91,6 +91,11 @@ export interface UiApi {
   isPointerLocked?(): boolean;
   /** Programmatically release pointer lock when a panel hotkey opens UI. Default: `document.exitPointerLock()`. */
   exitPointerLock?(): void;
+  /**
+   * Releases any in-flight game input (held keys, drag/touch look, touch stick, virtual
+   * buttons) before an overlay takes focus, so nothing stays stuck while UI is open.
+   */
+  releaseGameInput?(): void;
   /** Show the auto-fading pointer-lock cursor hint. Default: true except when `?benchShot=1`. */
   showLockHint?: boolean;
   /**

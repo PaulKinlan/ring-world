@@ -215,7 +215,7 @@ describe('mobile layout: the menu', () => {
     expect(sheet.open).toBe(false);
   });
 
-  it('lets go of held touch buttons and the stick when it opens, and keys stay out of the game', async () => {
+  it('lets go of held touch buttons and game input via releaseGameInput without blurring window, and keys stay out of the game', async () => {
     await page.viewport(844, 390);
     const m = mountPhone();
     let blurs = 0;
@@ -224,11 +224,14 @@ describe('mobile layout: the menu', () => {
     const jump = m.root.querySelector<HTMLButtonElement>('[data-action="jump"]') as HTMLElement;
     jump.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, bubbles: true }));
     expect(m.held.get('jump')).toBe(true);
+    expect(jump.dataset.down).toBe('true');
     m.menuButton().click();
     window.removeEventListener('blur', onBlur);
-    // Input releases the stick and the look finger on window blur, as on a tab switch.
-    expect(blurs).toBe(1);
+    // Input and touch buttons release via UiApi.releaseGameInput without faking a window blur.
+    expect(blurs).toBe(0);
+    expect(m.api.callsOf('releaseGameInput').length).toBe(1);
     expect(m.held.get('jump')).toBe(false);
+    expect(jump.dataset.down).toBe('false');
     let reached = 0;
     const onKey = () => reached++;
     window.addEventListener('keydown', onKey);
@@ -238,9 +241,13 @@ describe('mobile layout: the menu', () => {
     window.removeEventListener('keydown', onKey);
     expect(reached).toBe(0);
     m.sheet().close();
-    // Closed: the canvas area is live again (nothing inert, no open modal).
+    // Closed: the canvas area is live again and the released touch button accepts a fresh press.
     expect(m.sheet().open).toBe(false);
     expect(document.querySelector('dialog[open]')).toBeNull();
+    jump.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 8, bubbles: true }));
+    expect(m.held.get('jump')).toBe(true);
+    jump.dispatchEvent(new PointerEvent('pointerup', { pointerId: 8, bubbles: true }));
+    expect(m.held.get('jump')).toBe(false);
   });
 
   it('marks the Menu button while the first-run privacy notice waits inside', async () => {
