@@ -52,6 +52,8 @@ class WindProcessor extends AudioWorkletProcessor {
     switch (m.type) {
       case 'override':
         this.#override = m.strength === null ? -1 : m.strength;
+        // Back to the fixed strength until the next snapshot read (none without shared memory).
+        if (m.strength === null) this.#target = this.#fixed;
         break;
       case 'stats': {
         const out: WindOut = {

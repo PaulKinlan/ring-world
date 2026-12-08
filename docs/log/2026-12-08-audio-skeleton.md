@@ -49,7 +49,7 @@ field in the view snapshot, a `core` change).
 
 ## Checks and numbers
 
-- `pnpm check`: passes. Package tests: 17 (Node: mapping, seqlock read, synth; browser,
+- `pnpm check`: passes. Package tests: 19 (Node: mapping, seqlock read, synth; browser,
   cross-origin isolated: fixed strength without shared memory, louder high and fast
   than still on the ground via `OfflineAudioContext`, and a live `AudioContext` that
   follows a snapshot change to strength 0.985 in 1.5 s with zero failed reads).
@@ -70,6 +70,17 @@ field in the view snapshot, a `core` change).
     reads** of 25,838.
   - So the wind alone does not underrun; heavy CPU contention on the machine can make the
     audio thread miss, which is what the counter is for.
+
+## Review fixes (Copilot, PR 99)
+
+- The "louder high and fast" browser test jumped 1,500 m in one tick, which the teleport
+  rule reads as zero speed; it now flies level.
+- `stats()` requests left unanswered by `stop()` or a failed start now reject, and later
+  calls reject at once.
+- Clearing an override without shared memory now goes back to the fixed strength.
+- Learned: with an `OfflineAudioContext`, port messages can arrive after rendering has
+  run ahead (it renders faster than real time), so message behaviour is tested on a live
+  `AudioContext` instead.
 
 ## Left for later
 

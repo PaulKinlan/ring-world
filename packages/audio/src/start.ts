@@ -67,8 +67,17 @@ export function startAudio(
 
   let node: AudioWorkletNode | null = null;
   let stopped = false;
+  let failed = false;
   let nextId = 1;
-  const waiting = new Map<number, (s: WindStats) => void>();
+  const waiting = new Map<
+    number,
+    { resolve: (s: WindStats) => void; reject: (e: Error) => void }
+  >();
+  /** Fails every outstanding `stats()` request; nothing will answer them now. */
+  const rejectWaiting = (reason: string) => {
+    for (const w of waiting.values()) w.reject(new Error(reason));
+    waiting.clear();
+  };
   const pending: WindIn[] = [];
   const send = (m: WindIn) => {
     if (node) node.port.postMessage(m);
@@ -106,12 +115,16 @@ export function startAudio(
     });
     node.port.onmessage = (ev: MessageEvent<WindOut>) => {
       const m = ev.data;
-      const resolve = waiting.get(m.id);
-      if (!resolve) return;
+      const w = waiting.get(m.id);
+      if (!w) return;
       waiting.delete(m.id);
-      resolve(m);
+      w.resolve(m);
     };
-    node.onprocessorerror = () => obs.error(new Error('wind processor failed'));
+    node.onprocessorerror = () => {
+      failed = true;
+      obs.error(new Error('wind processor failed'));
+      rejectWaiting('wind processor failed');
+    };
     for (const m of pending) node.port.postMessage(m);
     pending.length = 0;
     node.connect(output);
@@ -125,7 +138,11 @@ export function startAudio(
       underrunsMeasured: stats !== null,
     });
   })();
-  ready.catch((err: unknown) => obs.error(err, { where: 'audio.start' }));
+  ready.catch((err: unknown) => {
+    failed = true;
+    obs.error(err, { where: 'audio.start' });
+    rejectWaiting('audio failed to start');
+  });
 
   return {
     ready,
@@ -140,12 +157,15 @@ export function startAudio(
       send({ type: 'override', strength });
     },
     stats() {
-      if (stopped && !node) return Promise.reject(new Error('audio stopped before it started'));
+      if (stopped || failed) return Promise.reject(new Error('audio is not running'));
       const id = nextId++;
-      return new Promise<AudioStats>((resolve) => {
-        waiting.set(id, (s) => {
-          pollUnderruns();
-          resolve({ ...s, underruns });
+      return new Promise<AudioStats>((resolve, reject) => {
+        waiting.set(id, {
+          resolve: (s) => {
+            pollUnderruns();
+            resolve({ ...s, underruns });
+          },
+          reject,
         });
         send({ type: 'stats', id });
       });
@@ -155,6 +175,7 @@ export function startAudio(
       stopped = true;
       if (timer !== undefined) clearInterval(timer);
       pollUnderruns();
+      rejectWaiting('audio stopped');
       send({ type: 'stop' });
       node?.disconnect();
       output.disconnect();
