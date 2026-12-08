@@ -5,6 +5,7 @@ import {
   DEFAULT_WATER_LOOK,
   loadedWaterLooks,
   loadWaterLooks,
+  resolveWaterLook,
   validateWaterLooks,
   WATER_LOOK_SCHEMA,
 } from './index.ts';
@@ -97,6 +98,13 @@ describe('water look validation catches', () => {
     expect(text).toMatch(/file name must be "other.json"/);
     expect(text).toMatch(/must be a "default" water look/);
     expect(text).toMatch(/province-styles\/x.json: waterLook: no water look "nope"/);
+  });
+
+  it('a malformed province style without throwing (its own checks report it)', () => {
+    const refs = { provinceStyles: [null as unknown as { id: string }] };
+    expect(() => validateWaterLooks(loadedWaterLooks, refs)).not.toThrow();
+    expect(validateWaterLooks(loadedWaterLooks, refs)).toEqual([]);
+    expect(resolveWaterLook(loadedWaterLooks, refs, 'x').key).toBe(DEFAULT_WATER_LOOK);
   });
 
   it('a duplicate key', () => {

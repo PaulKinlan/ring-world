@@ -96,6 +96,8 @@ export function validateWaterLooks(loaded: LoadedWaterLooks, refs: WaterLookRefs
   }
 
   for (const ps of refs.provinceStyles) {
+    // A malformed style file (e.g. `null`) is reported by the province-style checks; skip it here.
+    if (typeof ps !== 'object' || ps === null) continue;
     if (ps.waterLook !== undefined && !loaded.byKey.has(ps.waterLook)) {
       add(`province-styles/${ps.id}.json`, `waterLook: no water look "${ps.waterLook}"`);
     }
@@ -112,7 +114,7 @@ export function resolveWaterLook(
   refs: WaterLookRefs,
   provinceStyleKey: string,
 ): WaterLook {
-  const named = refs.provinceStyles.find((p) => p.id === provinceStyleKey)?.waterLook;
+  const named = refs.provinceStyles.find((p) => p?.id === provinceStyleKey)?.waterLook;
   const look =
     (named !== undefined ? loaded.byKey.get(named) : undefined) ??
     loaded.byKey.get(DEFAULT_WATER_LOOK);
