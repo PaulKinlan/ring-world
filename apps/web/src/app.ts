@@ -457,7 +457,14 @@ export function startApp(opts: AppOptions): App {
   return app;
 }
 
-/** The address in the URL, or a random ring with the error that made it fall back. */
+/**
+ * The ring class a new player stands on first (decision 2026-12-08-first-ring-is-small, D1).
+ * Only the home page and broken links use it: a named ring's class comes from its name, and
+ * "New world" draws from every class.
+ */
+export const FIRST_RING_CLASS = 'small';
+
+/** The address in the URL, or a random ring of the first-ring class with the error that made it fall back. */
 export function readAddress(
   pathname: string,
   search: string,
@@ -465,7 +472,14 @@ export function readAddress(
 ): { address: WorldAddress; error?: string } {
   const randomRing = (): WorldAddress => {
     const a = parseAddress(`/r/${randomRingName(random)}${search}`);
-    return 'error' in a ? { ring: randomRingName(random), overrides: {}, flags: [] } : a;
+    if ('error' in a) {
+      return {
+        ring: randomRingName(random),
+        overrides: { ringClass: FIRST_RING_CLASS },
+        flags: [],
+      };
+    }
+    return { ...a, overrides: { ringClass: FIRST_RING_CLASS, ...a.overrides } };
   };
   if (pathname === '/' || pathname === '') return { address: randomRing() };
   const a = parseAddress(pathname + search);

@@ -24,7 +24,14 @@ export interface FrameContext {
 }
 
 /** Well-known pass orders. Passes run in ascending order. */
-export const PASS_ORDER = { sky: 100, terrain: 200, atmosphere: 300, debug: 900 } as const;
+export const PASS_ORDER = {
+  sky: 100,
+  terrain: 200,
+  trees: 220,
+  groundcover: 240,
+  atmosphere: 300,
+  debug: 900,
+} as const;
 
 export interface RenderPass {
   readonly name: string;
