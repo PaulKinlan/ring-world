@@ -36,7 +36,10 @@ type FetchKeys = (url: string) => Promise<Jwk[]>;
 
 const defaultFetchKeys: FetchKeys = async (url) => {
   const res = await fetch(url);
-  if (!res.ok) throw new AccessDenied(`certs: HTTP ${res.status}`);
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new AccessDenied(`certs: HTTP ${res.status}`);
+  }
   const body = (await res.json()) as { keys?: Jwk[] };
   return body.keys ?? [];
 };
