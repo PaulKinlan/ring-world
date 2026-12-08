@@ -104,25 +104,34 @@ export function runSeamSuite(envName: string): void {
   const presetNames = Object.keys(presets).sort();
 
   describe(`terrain seams (${envName})`, () => {
-    it('shares edge and border samples bit for bit across random tiles at every level and across ts = 0', () => {
-      const rng = new Pcg32(seedFromName('worldgen-seam-test'));
-      for (const presetName of presetNames) {
+    for (const presetName of presetNames) {
+      it(`shares edge and border samples bit for bit across all levels and ts = 0 (${presetName})`, () => {
+        const rng = new Pcg32(seedFromName(`worldgen-seam-test-${presetName}`));
         const { spec } = ringSpecFromName(`seam-${presetName}`, presets[presetName]);
         const ctx = ringContext(spec);
+        // Anchor one random wrap latitude and one random interior point per preset so levels
+        // 0..12 reuse warm cached province drainage networks while still asserting every preset,
+        // every level 0..12, the ts = 0 wrap seam, and east-west / south-north neighbor seams.
+        const count0 = tilesAround(0, spec.circumferenceM);
+        const maxU = spec.widthM * 0.45;
+        const wrapU = (rng.nextFloat() * 2 - 1) * maxU;
+        const anchorTs0 = Math.floor(rng.nextFloat() * count0);
+        const anchorU = (rng.nextFloat() * 2 - 1) * maxU;
         for (let level = 0; level < TILE_LEVELS; level++) {
           const countS = tilesAround(level, spec.circumferenceM);
           const edge = tileEdgeM(level);
-          const maxTu = Math.max(0, Math.floor((spec.widthM * 0.45) / edge));
+          const maxTu = Math.max(0, Math.floor(maxU / edge));
+          const clampTu = (raw: number) => Math.max(-maxTu, Math.min(maxTu, raw));
 
           // 1. Wrap seam across ts = 0 (last tile before wrap vs tile 0).
-          const wrapTu = maxTu > 0 ? Math.floor(rng.nextFloat() * (2 * maxTu + 1)) - maxTu : 0;
+          const wrapTu = maxTu > 0 ? clampTu(Math.floor(wrapU / edge)) : 0;
           const wrapWest = generateTile(ctx, { level, ts: countS - 1, tu: wrapTu });
           const wrapEast = generateTile(ctx, { level, ts: 0, tu: wrapTu });
           assertEastWestSeam(wrapWest, wrapEast);
 
           // 2. Random interior east-west and south-north neighbour pairs.
-          const ts = Math.floor(rng.nextFloat() * countS);
-          const tu = maxTu > 0 ? Math.floor(rng.nextFloat() * (2 * maxTu + 1)) - maxTu : 0;
+          const ts = Math.floor(anchorTs0 / (1 << level)) % countS;
+          const tu = maxTu > 0 ? clampTu(Math.floor(anchorU / edge)) : 0;
           const base = generateTile(ctx, { level, ts, tu });
           const east = generateTile(ctx, {
             level,
@@ -146,8 +155,8 @@ export function runSeamSuite(envName: string): void {
           expect(base.minH).toBe(lo);
           expect(base.maxH).toBe(hi);
         }
-      }
-    });
+      });
+    }
 
     it('agrees between coarse tile and its four children within the omitted octaves amplitude', () => {
       const rng = new Pcg32(seedFromName('worldgen-coarse-fine-test'));

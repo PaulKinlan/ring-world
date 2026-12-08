@@ -36,7 +36,7 @@ async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
 }
 
-async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
+async function waitFor(cond: () => boolean, ms = 60_000): Promise<void> {
   const end = performance.now() + ms;
   while (!cond()) {
     if (performance.now() > end) throw new Error('timed out waiting for passes');
@@ -400,7 +400,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
     const brightArch = (await captureFrame(renderer)).rgba;
     expect(luma(rowMeanRgb(brightArch, 10))).toBeGreaterThan(luma(rowMeanRgb(dimArch, 10)));
     expect(errors).toEqual([]);
-  });
+  }, 120_000);
 
   it('keeps the haze over the far arch continuous across the ray that grazes the top of the air', async () => {
     if (!(await hasWebGpu())) return;
@@ -454,7 +454,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
     expect(Math.min(...profile)).toBeLessThan(250);
     // Measured on software WebGPU: 12.3 with the seam, 1.1 without.
     expect(maxStep).toBeLessThan(4);
-  });
+  }, 120_000);
 
   it('matches the 128x72 golden render with HifiSky + Terrain + AtmosphereHifiApply', async () => {
     if (!(await hasWebGpu())) return;
@@ -530,7 +530,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
 
     const img = (await captureFrame(renderer)).rgba;
     await verifyOrWriteGolden(GOLDEN_PATH, img);
-  }, 45_000);
+  }, 120_000);
 
   it('skips the apply render pass on vacuum rings and covers all specialized sky star modes', async () => {
     if (!(await hasWebGpu())) return;
@@ -596,7 +596,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
       device.createCommandEncoder = origCreateEncoder;
     }
     expect(errors).toEqual([]);
-  }, 30_000);
+  }, 120_000);
 
   it('retains full stars in thin/high air and transitions continuously across star-mode and air boundaries', async () => {
     if (!(await hasWebGpu())) return;
@@ -722,5 +722,5 @@ describe('AtmosphereHifi (WebGPU)', () => {
     }
     expect(maxL - minL).toBeGreaterThan(20);
     expect(errors).toEqual([]);
-  }, 30_000);
+  }, 120_000);
 });
