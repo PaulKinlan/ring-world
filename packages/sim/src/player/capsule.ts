@@ -532,7 +532,7 @@ export function createFlatGround(circumferenceM: number, heightM = 0): Ground {
 export type HeightFn = (ts0: number, s: number, u: number) => number;
 
 interface ClearanceSample {
-  minFootH: number;
+  clearance: number;
   ns: number;
   nu: number;
   nh: number;
@@ -549,6 +549,41 @@ const RIM_DIRS: readonly (readonly [number, number])[] = [
   [-Math.SQRT1_2, -Math.SQRT1_2],
 ];
 
+function considerHemispherePoint(
+  dx: number,
+  dy: number,
+  z: number,
+  cH: number,
+  radiusM: number,
+  rSq: number,
+  out: ClearanceSample,
+): void {
+  const d2 = dx * dx + dy * dy;
+  if (d2 > rSq + 1e-12) return;
+  if (z >= cH) {
+    if (d2 <= 1e-12) return;
+    const d = Math.sqrt(d2);
+    const clr = d - radiusM;
+    if (clr < out.clearance) {
+      out.clearance = clr;
+      out.ns = -dx / d;
+      out.nu = -dy / d;
+      out.nh = 0;
+    }
+    return;
+  }
+  const dz = cH - z;
+  const dist = Math.sqrt(d2 + dz * dz);
+  const clr = dist - radiusM;
+  if (clr < out.clearance) {
+    out.clearance = clr;
+    const inv = dist > 1e-12 ? 1 / dist : 1;
+    out.ns = -dx * inv;
+    out.nu = -dy * inv;
+    out.nh = dz * inv;
+  }
+}
+
 /**
  * Analytic height-field `Ground` stand-in implementing `heightAt` and `sweepCapsule`
  * against an arbitrary height function, wrapping cleanly across `s = 0`.
@@ -556,9 +591,11 @@ const RIM_DIRS: readonly (readonly [number, number])[] = [
 export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: number): Ground {
   const tiles = circumferenceM / TILE_BASE_M;
   const samplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-  const clr0: ClearanceSample = { minFootH: 0, ns: 0, nu: 0, nh: 1 };
-  const clr1: ClearanceSample = { minFootH: 0, ns: 0, nu: 0, nh: 1 };
-  const clrMid: ClearanceSample = { minFootH: 0, ns: 0, nu: 0, nh: 1 };
+  const clr0: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
+  const clr1: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
+  const clrMid: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
+  const slopeScratch: ClearanceSample = { clearance: 0, ns: 0, nu: 0, nh: 1 };
+  const resolvedStart: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
   function evalHeight(ts0: number, s: number, u: number): number {
     if (s >= 0 && s < TILE_BASE_M) return heightFn(ts0, s, u);
@@ -581,13 +618,35 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
     u: number,
     out: ClearanceSample,
     eps = 0.05,
-  ): void {
+  ): { dhds: number; dhdu: number } {
     const dhds = (evalHeight(ts0, s + eps, u) - evalHeight(ts0, s - eps, u)) / (2 * eps);
     const dhdu = (evalHeight(ts0, s, u + eps) - evalHeight(ts0, s, u - eps)) / (2 * eps);
     const inv = 1 / Math.hypot(dhds, dhdu, 1);
     out.ns = -dhds * inv;
     out.nu = -dhdu * inv;
     out.nh = inv;
+    return { dhds, dhdu };
+  }
+
+  function evalRadial(
+    ts0: number,
+    s: number,
+    u: number,
+    upS: number,
+    upU: number,
+    cH: number,
+    radiusM: number,
+    rSq: number,
+    d: number,
+    out: ClearanceSample,
+  ): number {
+    const dx = d * upS;
+    const dy = d * upU;
+    const z = evalHeight(ts0, s + dx, u + dy);
+    considerHemispherePoint(dx, dy, z, cH, radiusM, rSq, out);
+    if (z >= cH) return d - radiusM;
+    const dz = cH - z;
+    return Math.sqrt(d * d + dz * dz) - radiusM;
   }
 
   function evalClearance(
@@ -599,53 +658,131 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
     out: ClearanceSample,
   ): void {
     const h0 = evalHeight(ts0, s, u);
-    surfaceNormalAt(ts0, s, u, out);
-    // Exact lower-hemisphere tangent clearance on a local plane of normal `out`.
-    const safeNh = Math.max(out.nh, 0.05);
-    let bestH = h0 + radiusM * (1 / safeNh - 1);
-    let bestNs = out.ns;
-    let bestNu = out.nu;
-    let bestNh = out.nh;
+    const cH = footH + radiusM;
 
-    // Check 8 points on the capsule lower hemisphere rim to catch sharp creases and cliffs early.
-    if (radiusM > 0) {
-      const r = radiusM * 0.7;
-      const rimDrop = radiusM - Math.sqrt(Math.max(0, radiusM * radiusM - r * r));
-      for (let i = 0; i < RIM_DIRS.length; i++) {
-        const dir = RIM_DIRS[i] as readonly [number, number];
-        const ox = dir[0] * r;
-        const oy = dir[1] * r;
-        const hr = evalHeight(ts0, s + ox, u + oy);
-        const reqH = hr - rimDrop;
-        if (reqH > bestH + 1e-6) {
-          bestH = reqH;
-          if (hr > footH + radiusM) {
-            // Contact is on the cylindrical side above the lower hemisphere: vertical wall normal.
-            bestNs = -dir[0];
-            bestNu = -dir[1];
-            bestNh = 0;
-          } else {
-            // Evaluate terrain surface normal at the rim contact point.
-            surfaceNormalAt(ts0, s + ox, u + oy, out);
-            if (hr - h0 > r * 1.001 && out.nh >= MIN_WALKABLE_NORMAL_H) {
-              // Flat top of a sharp step steeper than 45 deg: block as vertical wall.
-              bestNs = -dir[0];
-              bestNu = -dir[1];
-              bestNh = 0;
-            } else {
-              bestNs = out.ns;
-              bestNu = out.nu;
-              bestNh = out.nh;
-            }
-          }
+    if (cH <= h0) {
+      surfaceNormalAt(ts0, s, u, out);
+      out.clearance = (cH - h0) * out.nh - radiusM;
+      return;
+    }
+
+    out.clearance = footH - h0;
+    out.ns = 0;
+    out.nu = 0;
+    out.nh = 1;
+    if (radiusM <= 0) return;
+
+    const rSq = radiusM * radiusM;
+
+    const refineDirection = (upS: number, upU: number, dMax: number): void => {
+      const step = dMax * 0.25;
+      let winIdx = 0;
+      let winClr = footH - h0;
+      for (let i = 1; i <= 4; i++) {
+        const clr = evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, step * i, out);
+        if (clr < winClr) {
+          winClr = clr;
+          winIdx = i;
+        }
+      }
+
+      // Golden-section refine around the best bracket so C0 corners track to sub-millimetre precision.
+      let lo = Math.max(0, winIdx - 1) * step;
+      let hi = Math.min(4, winIdx + 1) * step;
+      const phi = 0.6180339887498949;
+      let x1 = hi - phi * (hi - lo);
+      let x2 = lo + phi * (hi - lo);
+      let f1 = evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, x1, out);
+      let f2 = evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, x2, out);
+      for (let g = 0; g < 8; g++) {
+        if (f1 < f2) {
+          hi = x2;
+          x2 = x1;
+          f2 = f1;
+          x1 = hi - phi * (hi - lo);
+          f1 = evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, x1, out);
+        } else {
+          lo = x1;
+          x1 = x2;
+          f1 = f2;
+          x2 = lo + phi * (hi - lo);
+          f2 = evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, x2, out);
+        }
+      }
+    };
+
+    // Probe along local uphill gradient so tilted planes match exact tangent clearance
+    // and convex corners roll smoothly without raising flat plateaus.
+    const { dhds, dhdu } = surfaceNormalAt(ts0, s, u, slopeScratch);
+    const gradSq = dhds * dhds + dhdu * dhdu;
+    if (gradSq > 1e-4) {
+      const gradLen = Math.sqrt(gradSq);
+      const upS = dhds / gradLen;
+      const upU = dhdu / gradLen;
+      const dTan = radiusM * gradLen * slopeScratch.nh;
+      const dMax = Math.min(radiusM * 0.99, Math.max(dTan + 0.08, radiusM * 0.65));
+      evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, dTan, out);
+      refineDirection(upS, upU, dMax);
+    }
+
+    // Check 8 points on both inner (0.7*r) and outer (r - 1e-4) capsule footprint rims to catch
+    // sharp creases and vertical walls entering from outside the inner probe ring.
+    const r = radiusM * 0.7;
+    const rOuter = Math.max(0, radiusM - 1e-4);
+    let bestUphillOx = 0;
+    let bestUphillOy = 0;
+    let hasUphillRim = false;
+    let outerDirS = 0;
+    let outerDirU = 0;
+    let outerMaxZ = h0;
+    let outerTriggered = false;
+    for (let i = 0; i < RIM_DIRS.length; i++) {
+      const dir = RIM_DIRS[i] as readonly [number, number];
+      const ox = dir[0] * r;
+      const oy = dir[1] * r;
+      const hr = evalHeight(ts0, s + ox, u + oy);
+      const prevClr = out.clearance;
+      considerHemispherePoint(ox, oy, hr, cH, radiusM, rSq, out);
+      if (hr > h0 + 1e-4 && out.clearance <= prevClr) {
+        bestUphillOx = ox;
+        bestUphillOy = oy;
+        hasUphillRim = true;
+      }
+      if (rOuter > r) {
+        const odx = dir[0] * rOuter;
+        const ody = dir[1] * rOuter;
+        const ohr = evalHeight(ts0, s + odx, u + ody);
+        const prevOuter = out.clearance;
+        considerHemispherePoint(odx, ody, ohr, cH, radiusM, rSq, out);
+        if ((out.clearance < prevOuter || (gradSq <= 1e-4 && ohr > h0 + 1e-4)) && ohr > outerMaxZ) {
+          outerMaxZ = ohr;
+          outerDirS = dir[0];
+          outerDirU = dir[1];
+          outerTriggered = true;
         }
       }
     }
-
-    out.minFootH = bestH;
-    out.ns = bestNs;
-    out.nu = bestNu;
-    out.nh = bestNh;
+    if (outerTriggered) {
+      refineDirection(outerDirS, outerDirU, rOuter);
+    }
+    if (hasUphillRim) {
+      // Sample the local uphill slope tangent at an uphill rim contact so concave folds
+      // (such as flat ground meeting a 60-degree ramp) resolve against the steep ramp face.
+      const { dhds: rds, dhdu: rdu } = surfaceNormalAt(
+        ts0,
+        s + bestUphillOx,
+        u + bestUphillOy,
+        slopeScratch,
+      );
+      const rGradSq = rds * rds + rdu * rdu;
+      if (rGradSq > 1e-4) {
+        const rLen = Math.sqrt(rGradSq);
+        const rDTan = radiusM * rLen * slopeScratch.nh;
+        const tx = (rds / rLen) * rDTan;
+        const ty = (rdu / rLen) * rDTan;
+        considerHemispherePoint(tx, ty, evalHeight(ts0, s + tx, u + ty), cH, radiusM, rSq, out);
+      }
+    }
   }
 
   function posAt(from: RingPos, ds: number, du: number, dh: number, t: number, out: RingPos): void {
@@ -671,18 +808,36 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
       }
 
       evalClearance(from.ts0, from.s, from.u, from.h, radiusM, clr0);
-      const gap0 = from.h - clr0.minFootH;
+      const gap0 = clr0.clearance;
       const dot0 = ds * clr0.ns + du * clr0.nu + dh * clr0.nh;
 
       // Already penetrating or touching and moving inward.
       if (gap0 <= 1e-6 && dot0 < -1e-6) {
         // Lift onto the surface only for walkable floor contacts; never lift onto a vertical wall/cliff.
         const resolvedH =
-          clr0.nh >= MIN_WALKABLE_NORMAL_H ? Math.max(from.h, clr0.minFootH) : from.h;
+          clr0.nh >= MIN_WALKABLE_NORMAL_H
+            ? Math.max(from.h, from.h - clr0.clearance / clr0.nh)
+            : from.h;
         return {
           pos: normalisePos({ ts0: from.ts0, s: from.s, u: from.u, h: resolvedH }, circumferenceM),
           hitNormal: [clr0.ns, clr0.nu, clr0.nh],
         };
+      }
+
+      resolvedStart.ts0 = from.ts0;
+      resolvedStart.s = from.s;
+      resolvedStart.u = from.u;
+      resolvedStart.h = from.h;
+      if (gap0 < -1e-6) {
+        if (clr0.nh >= MIN_WALKABLE_NORMAL_H) {
+          resolvedStart.h = from.h - gap0 / clr0.nh;
+        } else {
+          const push = -gap0;
+          resolvedStart.s += push * clr0.ns;
+          resolvedStart.u += push * clr0.nu;
+          resolvedStart.h += push * clr0.nh;
+          wrapPos(resolvedStart, circumferenceM);
+        }
       }
 
       // March along the sweep in steps at most half the capsule radius so fast motion never tunnels.
@@ -692,21 +847,20 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
 
       for (let i = 1; i <= steps; i++) {
         const curT = i / steps;
-        posAt(from, ds, du, dh, curT, samplePos);
+        posAt(resolvedStart, ds, du, dh, curT, samplePos);
         evalClearance(samplePos.ts0, samplePos.s, samplePos.u, samplePos.h, radiusM, clr1);
-        const gap = samplePos.h - clr1.minFootH;
 
-        if (gap < -1e-6) {
+        if (clr1.clearance < -1e-6) {
           // Binary search [prevT, curT] to find the first contact point (~10 um precision).
           let lo = prevT;
           let hi = curT;
           for (let b = 0; b < 14; b++) {
             const mid = 0.5 * (lo + hi);
-            posAt(from, ds, du, dh, mid, samplePos);
+            posAt(resolvedStart, ds, du, dh, mid, samplePos);
             evalClearance(samplePos.ts0, samplePos.s, samplePos.u, samplePos.h, radiusM, clrMid);
-            if (samplePos.h - clrMid.minFootH < 0) {
+            if (clrMid.clearance < 0) {
               hi = mid;
-              clr1.minFootH = clrMid.minFootH;
+              clr1.clearance = clrMid.clearance;
               clr1.ns = clrMid.ns;
               clr1.nu = clrMid.nu;
               clr1.nh = clrMid.nh;
@@ -716,7 +870,7 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
           }
           // `lo` is the furthest non-penetrating point along the swept segment [from, to].
           // Preserve its interpolated height directly so wall/cliff contacts never lift onto the obstacle.
-          posAt(from, ds, du, dh, lo, samplePos);
+          posAt(resolvedStart, ds, du, dh, lo, samplePos);
           return {
             pos: {
               ts0: samplePos.ts0,
@@ -730,6 +884,10 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
         prevT = curT;
       }
 
+      if (gap0 < -1e-6) {
+        posAt(resolvedStart, ds, du, dh, 1, samplePos);
+        return { pos: { ...samplePos } };
+      }
       return { pos: normalisePos({ ...to }, circumferenceM) };
     },
   };

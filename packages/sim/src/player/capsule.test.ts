@@ -193,6 +193,19 @@ describe('kinematic capsule controller', () => {
       (ts0, s) => (signedS(ts0, s, SMALL_C) >= 3 ? 2 : 0),
       SMALL_C,
     );
+    // Direct sweepCapsule check approaching from outside radius (s = 2.6 -> 2.7 toward wall at s = 3).
+    const approach = cliff.sweepCapsule(
+      { ts0: 0, s: 2.6, u: 0, h: 0 },
+      { ts0: 0, s: 2.7, u: 0, h: 0 },
+      CAPSULE_RADIUS_M,
+      CAPSULE_HEIGHT_M,
+    );
+    expect(approach.hitNormal).toBeDefined();
+    expect(approach.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(approach.pos.h).toBeCloseTo(0, 6);
+    expect(approach.pos.s).toBeCloseTo(2.65, 2);
+    expect(approach.pos.s).toBeLessThanOrEqual(2.651);
+
     // Direct sweepCapsule check: horizontal sweep from s=2.7 to 2.8 at h=0 toward the 2 m step at s=3.
     const hit = cliff.sweepCapsule(
       { ts0: 0, s: 2.7, u: 0, h: 0 },
@@ -302,6 +315,36 @@ describe('kinematic capsule controller', () => {
 
     expect(state.rebaseCount).toBeGreaterThanOrEqual(1);
     expect(deltaPosS(start, prev, GREAT_C)).toBeCloseTo(1250, 6);
+  });
+
+  it('walks smoothly across a convex bank lip without rising or stalling', () => {
+    const topH = 4;
+    const lipS = 2;
+    const bankSlope = 0.8;
+    const ground = createHeightFieldGround((ts0, s) => {
+      const x = signedS(ts0, s, SMALL_C);
+      return x <= lipS ? topH : topH - (x - lipS) * bankSlope;
+    }, SMALL_C);
+    const state = createCapsuleState({ ts0: 0, s: 0.5, u: 0, h: topH }, SMALL_C);
+
+    let maxH = -Infinity;
+    let minTickAdvanceM = Infinity;
+    let prev = getFootPos(state, SMALL_C);
+
+    for (let t = 0; t < 180; t++) {
+      stepCapsule(state, ground, SMALL_C, 1, WALK_SPEED_MPS, 0, false, DT);
+      const cur = getFootPos(state, SMALL_C);
+      maxH = Math.max(maxH, cur.h);
+      minTickAdvanceM = Math.min(minTickAdvanceM, deltaPosS(prev, cur, SMALL_C));
+      prev = cur;
+    }
+
+    // Walking off the flat top onto a 0.8 m/m downward bank must stay at topH (no phantom lift)
+    // and maintain forward progress across the lip without stalling.
+    expect(maxH).toBeLessThanOrEqual(topH + 0.005);
+    expect(minTickAdvanceM).toBeGreaterThan(WALK_SPEED_MPS * DT * 0.5);
+    // Horizontal advance on flat top (1.4 m/s) followed by 0.8 m/m bank (1.4 * cos(atan(0.8)) m/s).
+    expect(deltaPosS({ ts0: 0, s: 0.5, u: 0, h: topH }, prev, SMALL_C)).toBeCloseTo(3.645, 1);
   });
 
   it('capsule geometry constants are positive human-scale values', () => {
