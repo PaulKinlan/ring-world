@@ -1,0 +1,258 @@
+// Additive living-artefact sky macro-signals pass (?flags=sky-living-artefact-signals, #180).
+// Runs at order 266 right after SkyDelightersPass (265), before scene-copy (270) and atmosphere
+// apply (300), using depthCompare: 'equal', depthWriteEnabled: false, depthReadOnly: true against
+// cleared reversed-Z 0.0 so terrain, trees, and groundcover skip shading automatically.
+// Draws bounded frustum-culled instanced quads (`draw(6, quadCount)`) only when non-pristine
+// visible signals intersect the camera frustum.
+// Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
+
+const SIGNAL_KIND_THRUSTER: u32 = 0u;
+const SIGNAL_KIND_VENT: u32 = 1u;
+const SIGNAL_KIND_BEACON: u32 = 2u;
+const SIGNAL_KIND_FAULT: u32 = 3u;
+
+struct SignalQuad {
+  // xy: ndcMin, zw: ndcMax
+  rect: vec4<f32>,
+  // xyz: unit center direction, w: angularRadiusRad
+  a: vec4<f32>,
+  // xyz: unit orientation axis, w: cosMax (or spreadRad for vent)
+  b: vec4<f32>,
+  // xyz: linear RGB * intensity, w: auxiliary scalar (cosMax for vent)
+  c: vec4<f32>,
+  // x: kind (0..3), yzw: auxiliary
+  d: vec4<f32>,
+};
+
+struct SignalUniforms {
+  // x: camSNorm, y: eh, z: rc, w: cCyl
+  cam: vec4<f32>,
+  // x: halfWOverR, y: rOverHalfW, z: u0Norm, w: quadCount
+  band: vec4<f32>,
+  // Up to 16 active quads: 4 thrusters + 4 rim vents + 4 arch beacons + 4 artificial faults.
+  quads: array<SignalQuad, 16>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> u: SignalUniforms;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) ray: vec3<f32>,
+  @location(1) @interpolate(flat) quadIdx: u32,
+};
+
+@vertex
+fn vs(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) inst: u32,
+) -> VOut {
+  let quad = u.quads[inst];
+  let corner = vec2<f32>(
+    select(0.0, 1.0, vid == 1u || vid == 4u || vid == 5u),
+    select(0.0, 1.0, vid == 2u || vid == 3u || vid == 5u),
+  );
+  let ndc = mix(quad.rect.xy, quad.rect.zw, corner);
+  let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  var out: VOut;
+  out.pos = vec4<f32>(ndc, 0.0, 1.0);
+  out.ray = nearP.xyz / select(nearP.w, 1.0, abs(nearP.w) <= 1e-12);
+  out.quadIdx = inst;
+  return out;
+}
+
+// Soft coverage in [0, 1] of the local ring's overhead inner arch along `dir`.
+fn archCoverage(dir: vec3<f32>, pixAng: f32) -> f32 {
+  let rc = u.cam.z;
+  let cCyl = u.cam.w;
+  let rOverHalfW = u.band.y;
+  let u0Norm = u.band.z;
+
+  let a = dir.x * dir.x + dir.z * dir.z;
+  if (a <= 1e-12) {
+    return 0.0;
+  }
+  let b = rc * dir.z;
+  let disc = b * b + a * cCyl;
+  if (disc < 0.0) {
+    return 0.0;
+  }
+  let sDisc = sqrt(disc);
+  var tHit = (b + sDisc) / a;
+  if (cCyl < 0.0) {
+    let tNear = (b - sDisc) / a;
+    if (tNear > 1e-6) {
+      tHit = tNear;
+    }
+  }
+  if (tHit <= 1e-5) {
+    return 0.0;
+  }
+  let uNorm = u0Norm + (tHit * dir.y) * rOverHalfW;
+  let edgeDist = 1.0 - abs(uNorm);
+  let aa = max(pixAng * max(tHit, 0.05) * rOverHalfW * 1.5, 0.004);
+  return smoothstep(-aa, aa, edgeDist);
+}
+
+fn basisPerp(center: vec3<f32>, axis: vec3<f32>) -> vec3<f32> {
+  let raw = cross(center, axis);
+  let len2 = dot(raw, raw);
+  if (len2 > 1e-10) {
+    return raw * inverseSqrt(len2);
+  }
+  let fallback = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(center.y) >= 0.9);
+  let c = cross(center, fallback);
+  return c * inverseSqrt(max(dot(c, c), 1e-10));
+}
+
+// Shadow-plate station-keeping thruster pulse: bright nozzle core + collimated exhaust plume.
+fn evalThrusterQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+  let col = q.c.xyz;
+  if (max(col.x, max(col.y, col.z)) <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+  let center = q.a.xyz;
+  let cosA = dot(dir, center);
+  if (cosA < q.b.w) {
+    return vec3<f32>(0.0);
+  }
+
+  let rad = max(q.a.w, pixAng * 1.4);
+  let rel = dir - center * cosA;
+  let axis = q.b.xyz;
+  let perp = basisPerp(center, axis);
+  let uAlong = dot(rel, axis);
+  let vAcross = dot(rel, perp);
+
+  let coreW = max(rad * 0.42, pixAng * 1.25);
+  let r2 = dot(rel, rel);
+  let core = exp(-r2 / (coreW * coreW)) * 1.35;
+
+  // Swept reaction jet plume trailing along +axis (`uAlong >= 0`).
+  let jetProgress = clamp(uAlong / (rad * 2.2), 0.0, 1.0);
+  let jetMask = smoothstep(-coreW * 0.4, coreW * 0.6, uAlong) * (1.0 - jetProgress);
+  let jetW = coreW * (0.45 + 1.35 * jetProgress);
+  let plume = exp(-(vAcross * vAcross) / max(jetW * jetW, 1e-9)) * jetMask * 0.85;
+
+  return col * (core + plume);
+}
+
+// Rim-wall breach atmospheric venting fan plume expanding above rim crest into vacuum.
+fn evalVentQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+  let col = q.c.xyz;
+  if (max(col.x, max(col.y, col.z)) <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+  let center = q.a.xyz;
+  let cosA = dot(dir, center);
+  if (cosA < q.c.w) {
+    return vec3<f32>(0.0);
+  }
+
+  let rad = max(q.a.w, pixAng * 2.0);
+  let rel = dir - center * cosA;
+  let axis = q.b.xyz;
+  let perp = basisPerp(center, axis);
+  let uAlong = dot(rel, axis);
+  let vAcross = dot(rel, perp);
+
+  // Fan originates near -0.55 * rad (breach lip) and widens smoothly upward into space.
+  let hNorm = (uAlong + rad * 0.55) / max(rad * 1.75, 1e-5);
+  if (hNorm <= 0.0 || hNorm >= 1.25) {
+    return vec3<f32>(0.0);
+  }
+  let originFade = smoothstep(0.0, 0.22, hNorm);
+  let tailFade = 1.0 - smoothstep(0.32, 1.18, hNorm);
+  let fanHalfW = max(rad * (0.14 + max(q.b.w, 0.25) * hNorm), pixAng * 1.5);
+  let crossProfile = exp(-(vAcross * vAcross) / (fanHalfW * fanHalfW));
+  let nozzleOff = rel + axis * (rad * 0.45);
+  let nozzleGlow = exp(-dot(nozzleOff, nozzleOff) / max(rad * rad * 0.06, 1e-9)) * 0.45;
+
+  return col * (crossProfile * originFade * tailFade + nozzleGlow);
+}
+
+// Far-arch telemetry & transit beacon clipped cleanly to `archCoverage > 0.05`.
+fn evalBeaconQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+  let col = q.c.xyz;
+  if (max(col.x, max(col.y, col.z)) <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+  let center = q.a.xyz;
+  let cosA = dot(dir, center);
+  if (cosA < q.b.w) {
+    return vec3<f32>(0.0);
+  }
+  let archCov = archCoverage(dir, pixAng);
+  if (archCov <= 0.05) {
+    return vec3<f32>(0.0);
+  }
+
+  let rad = max(q.a.w, pixAng * 1.4);
+  let rel = dir - center * cosA;
+  let axis = q.b.xyz;
+  let perp = basisPerp(center, axis);
+  let uAlong = dot(rel, axis);
+  let vAcross = dot(rel, perp);
+
+  let coreW = max(pixAng * 1.35, rad * 0.24);
+  let r2 = dot(rel, rel);
+  let core = exp(-r2 / (coreW * coreW)) * 1.8;
+
+  // Delicate laser-beacon diffraction wing along arch tangent.
+  let wingLen = max(rad * 1.35, coreW * 3.5);
+  let wingThick = max(pixAng * 0.95, coreW * 0.42);
+  let streak = exp(-(uAlong * uAlong) / (wingLen * wingLen)) * exp(-(vAcross * vAcross) / (wingThick * wingThick)) * 0.52;
+
+  return col * ((core + streak) * archCov);
+}
+
+// Artificial dead/dim-segment fault discharge wisp along inner light rail.
+fn evalFaultQuad(dir: vec3<f32>, q: SignalQuad, pixAng: f32) -> vec3<f32> {
+  let col = q.c.xyz;
+  if (max(col.x, max(col.y, col.z)) <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+  let center = q.a.xyz;
+  let cosA = dot(dir, center);
+  if (cosA < q.b.w) {
+    return vec3<f32>(0.0);
+  }
+
+  let rad = max(q.a.w, pixAng * 1.6);
+  let rel = dir - center * cosA;
+  let axis = q.b.xyz;
+  let perp = basisPerp(center, axis);
+  let uAlong = dot(rel, axis);
+  let vAcross = dot(rel, perp);
+
+  let arcLen = max(rad * 1.45, pixAng * 4.0);
+  let arcThick = max(pixAng * 1.1, rad * 0.22);
+  let arcStreak = exp(-(uAlong * uAlong) / (arcLen * arcLen)) * exp(-(vAcross * vAcross) / (arcThick * arcThick));
+  let nodeW = max(pixAng * 1.4, rad * 0.34);
+  let nodeGlow = exp(-dot(rel, rel) / (nodeW * nodeW)) * 1.25;
+
+  return col * (arcStreak * 0.75 + nodeGlow);
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  let lenRay2 = dot(in.ray, in.ray);
+  let dir = select(vec3<f32>(0.0, 0.0, 1.0), in.ray * inverseSqrt(max(lenRay2, 1e-12)), lenRay2 > 1e-12);
+  // Compute angular footprint in strict uniform control flow before per-quad kind dispatch.
+  let ddx = dpdx(dir);
+  let ddy = dpdy(dir);
+  let pixAng = max(sqrt(max(dot(ddx, ddx), dot(ddy, ddy))), 1e-5);
+
+  let q = u.quads[in.quadIdx];
+  let kind = u32(q.d.x + 0.5);
+  if (kind == SIGNAL_KIND_THRUSTER) {
+    return vec4<f32>(evalThrusterQuad(dir, q, pixAng), 0.0);
+  }
+  if (kind == SIGNAL_KIND_VENT) {
+    return vec4<f32>(evalVentQuad(dir, q, pixAng), 0.0);
+  }
+  if (kind == SIGNAL_KIND_BEACON) {
+    return vec4<f32>(evalBeaconQuad(dir, q, pixAng), 0.0);
+  }
+  return vec4<f32>(evalFaultQuad(dir, q, pixAng), 0.0);
+}
