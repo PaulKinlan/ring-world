@@ -20,3 +20,7 @@
 - `pnpm --filter @arcward/render exec tsc --noEmit`: PASS.
 - `node tools/check/src/cli.ts`: PASS.
 - `pnpm --filter @arcward/render exec vitest run --project node src/device/gpu-timer.test.ts`: PASS.
+
+## Review round 1 fix
+
+- Addressed Copilot thread `PRRT_kwDOWKvz287BO3cA` in `packages/render/src/device/gpu-timer.test.ts`: awaited `Promise.resolve()` before each `drain()` so queued `mapAsync().then(...)` readbacks settle before `flushAll()`, and added an assertion that `gpu.prepass` was actually flushed right beside checking `gpu.frame` is absent.

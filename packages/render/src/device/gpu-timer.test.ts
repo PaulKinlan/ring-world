@@ -418,9 +418,11 @@ describe('GpuTimer', () => {
       ...nsPair(base + 500_000n, base + 1_750_000n),
       ...nsPair(base + 1_800_000n, base + 2_130_000n),
     ]);
+    await Promise.resolve();
     await drain();
     expect(totals).toHaveLength(1);
     expect(totals[0]).toBeCloseTo(2.0, 6);
+    expect(records.find((r) => 'n' in r && r.n === 'gpu.prepass')).toBeDefined();
     expect(records.find((r) => 'n' in r && r.n === 'gpu.frame')).toBeUndefined();
     expect(gpu.buffers.every((b) => !b.mapped)).toBe(true);
 
@@ -432,6 +434,7 @@ describe('GpuTimer', () => {
       ...nsPair(1_000_000n, 1_500_000n),
       ...nsPair(2_000_000n, 2_250_000n),
     ]);
+    await Promise.resolve();
     await drain();
     expect(totals).toHaveLength(1);
     expect(nextTotals).toEqual([1.5]);
@@ -442,6 +445,7 @@ describe('GpuTimer', () => {
       ...nsPair(100_000n, 200_000n),
       ...nsPair(200_000n, 300_000n),
     ]);
+    await Promise.resolve();
     await drain();
     expect(nextTotals).toEqual([1.5]);
     timer.destroy();
