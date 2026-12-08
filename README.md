@@ -16,6 +16,8 @@ the architecture leaves room for them from the start.
 | --- | --- |
 | `docs/design/` | The design doc, split by topic. Start at `docs/design/README.md`. |
 | `docs/decisions/` | One short record per decision, with its status (proposed, accepted, superseded). |
+| `docs/plan/` | Implementation plans: packages, contracts, tooling, milestones. |
+| `docs/tasks/` | One file per implementation task, for agents to pick up in parallel. |
 | `docs/log/` | Dated work log. One file per day, newest facts at the bottom. |
 | `assets/` | Concept art, palettes, and later 3D models, each with its source and prompt or script. |
 | `demos/` | Small self-contained prototypes. Each has its own README saying what it proves. |
