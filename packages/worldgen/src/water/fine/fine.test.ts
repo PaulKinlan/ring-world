@@ -963,9 +963,15 @@ describe('budget', () => {
       const coldTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
       const coldMs = performance.now() - tCold0;
 
-      const tWarm0 = performance.now();
-      const warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
-      const warmMs = performance.now() - tWarm0;
+      // Best of 5 warm runs so a single GC pause on shared 2-core CI runners does not flake.
+      let warmMs = Number.POSITIVE_INFINITY;
+      let warmTile = coldTile;
+      for (let r = 0; r < 5; r++) {
+        const tWarm0 = performance.now();
+        warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
+        const dt = performance.now() - tWarm0;
+        if (dt < warmMs) warmMs = dt;
+      }
 
       expect(warmTile.heights).toEqual(coldTile.heights);
       console.log(

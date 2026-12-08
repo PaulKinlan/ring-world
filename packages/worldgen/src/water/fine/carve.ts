@@ -586,6 +586,8 @@ export interface FineCarveGrid {
   bj0: number;
   cols: number;
   rows: number;
+  hasSegments: boolean;
+  hasLakes: boolean;
   blocks: (ProvinceCarve | null)[];
 }
 
@@ -599,6 +601,8 @@ export function createFineCarveGrid(): FineCarveGrid {
     bj0: 0,
     cols: 0,
     rows: 0,
+    hasSegments: true,
+    hasLakes: true,
     blocks: [],
   };
 }
@@ -622,6 +626,8 @@ export function gatherFineCarves(
   if (gridOut) {
     gridOut.cols = 0;
     gridOut.rows = 0;
+    gridOut.hasSegments = false;
+    gridOut.hasLakes = false;
     gridOut.blocks.length = 0;
   }
   if (!needsFineLattice(ctx)) return;
@@ -656,6 +662,8 @@ export function gatherFineCarves(
   }
 
   let idx = 0;
+  let hasSegments = false;
+  let hasLakes = false;
   for (let bj = bj0; bj <= bj1; bj++) {
     const uSample = clamp((bj + 0.5) * blockM, -half, half);
     for (let bi = bi0; bi <= bi1; bi++) {
@@ -663,8 +671,16 @@ export function gatherFineCarves(
       const sSample = floorMod((wbi + 0.5) * blockM, C);
       const block = fineCarveBlockAt(ctx, sSample, uSample);
       if (gridOut) gridOut.blocks[idx++] = block;
-      if (block) out.push(block);
+      if (block) {
+        out.push(block);
+        if (block.count > 0) hasSegments = true;
+        if (block.lakeLevel.length > 0) hasLakes = true;
+      }
     }
+  }
+  if (gridOut) {
+    gridOut.hasSegments = hasSegments;
+    gridOut.hasLakes = hasLakes;
   }
 }
 
