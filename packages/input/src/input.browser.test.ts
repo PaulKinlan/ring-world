@@ -213,10 +213,53 @@ describe('startInput', () => {
   });
 
   it('maps mouse buttons as Mouse<n> codes', () => {
-    handle.setBindings({ ...defaultBindings, survey: ['Mouse0'], jump: ['Mouse2'] });
+    // Use continuous `crouch` to test immediate mousedown/mouseup mapping (discrete taps are tested below).
+    handle.setBindings({ ...defaultBindings, survey: ['Mouse0'], crouch: ['Mouse2'] });
     target.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true }));
-    expect(read().buttons).toBe(INPUT_BUTTONS.jump);
+    expect(read().buttons).toBe(INPUT_BUTTONS.crouch);
     window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+    expect(read().buttons).toBe(0);
+  });
+
+  it('latches fast discrete key and mouse taps (E, F, Space, Mouse0) across at least one 60 Hz sim tick and clears after', async () => {
+    key('keydown', 'KeyE');
+    key('keyup', 'KeyE');
+    key('keydown', 'KeyF');
+    key('keyup', 'KeyF');
+    key('keydown', 'Space');
+    key('keyup', 'Space');
+    // Immediately after 0 ms taps, all three discrete bits stay latched for sim to observe.
+    expect(read().buttons).toBe(
+      INPUT_BUTTONS.survey | INPUT_BUTTONS.flyToggle | INPUT_BUTTONS.jump,
+    );
+    // Continuous buttons (run) are not latched and clear immediately.
+    key('keydown', 'ShiftLeft');
+    key('keyup', 'ShiftLeft');
+    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
+    // After the latch window (~25 ms) expires, the latched bits clear automatically.
+    await new Promise((r) => setTimeout(r, 60));
+    expect(read().buttons).toBe(0);
+
+    // Mouse-bound discrete action (Mouse0 -> survey) also latches on a fast click.
+    handle.setBindings({ ...defaultBindings, survey: ['Mouse0'] });
+    target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(read().buttons).toBe(0);
+  });
+
+  it('clears pending tap latches immediately on blur and stop()', () => {
+    key('keydown', 'KeyE');
+    key('keyup', 'KeyE');
+    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
+    window.dispatchEvent(new Event('blur'));
+    expect(read().buttons).toBe(0);
+
+    key('keydown', 'KeyF');
+    key('keyup', 'KeyF');
+    expect(read().buttons).toBe(INPUT_BUTTONS.flyToggle);
+    handle.stop();
     expect(read().buttons).toBe(0);
   });
 
