@@ -92,70 +92,75 @@ export class OverviewSkirtPass implements RenderPass {
     this.destroy();
     this.#destroyed = false;
     this.#device = device;
-    this.#layout = device.createBindGroupLayout({
-      label: 'horizon-skirt layout',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
+    try {
+      this.#layout = device.createBindGroupLayout({
+        label: 'horizon-skirt layout',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float' },
+          },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float' },
+          },
+          {
+            binding: 4,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            sampler: { type: 'filtering' },
+          },
+        ],
+      });
+      const module = device.createShaderModule({ label: 'horizon-skirt wgsl', code: SKIRT_WGSL });
+      this.#pipeline = device.createRenderPipeline({
+        label: 'horizon-skirt pipeline',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+        vertex: {
+          module,
+          entryPoint: 'vs',
+          constants: { ANGULAR_SEGS: SKIRT_ANGULAR_SEGS, RADIAL_RINGS: SKIRT_RADIAL_RINGS },
         },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [{ format: SCENE_COLOR_FORMAT }],
         },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'float' },
+        primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
         },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'float' },
-        },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          sampler: { type: 'filtering' },
-        },
-      ],
-    });
-    const module = device.createShaderModule({ label: 'horizon-skirt wgsl', code: SKIRT_WGSL });
-    this.#pipeline = device.createRenderPipeline({
-      label: 'horizon-skirt pipeline',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
-      vertex: {
-        module,
-        entryPoint: 'vs',
-        constants: { ANGULAR_SEGS: SKIRT_ANGULAR_SEGS, RADIAL_RINGS: SKIRT_RADIAL_RINGS },
-      },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [{ format: SCENE_COLOR_FORMAT }],
-      },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: true,
-        depthCompare: 'greater',
-      },
-    });
-    this.#uniformBuffer = device.createBuffer({
-      label: 'horizon-skirt uniforms',
-      size: SKIRT_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#sampler = device.createSampler({
-      label: 'horizon-skirt sampler',
-      addressModeU: 'repeat',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'linear',
-    });
+      });
+      this.#uniformBuffer = device.createBuffer({
+        label: 'horizon-skirt uniforms',
+        size: SKIRT_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#sampler = device.createSampler({
+        label: 'horizon-skirt sampler',
+        addressModeU: 'repeat',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+      });
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   setRing(_ring: RingSpec): void {
@@ -186,24 +191,37 @@ export class OverviewSkirtPass implements RenderPass {
       this.#overviewWidth !== band.width ||
       this.#overviewHeight !== band.height;
     if (resized) {
-      this.#albedoTex?.destroy();
-      this.#heightsTex?.destroy();
       const mipCount = overviewMipCount(band.width, band.height);
-      this.#albedoTex = device.createTexture({
+      const nextAlbedoTex = device.createTexture({
         label: 'horizon-skirt overview albedo',
         size: { width: band.width, height: band.height },
         mipLevelCount: mipCount,
         format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
-      this.#heightsTex = device.createTexture({
-        label: 'horizon-skirt overview heights',
-        size: { width: band.width, height: band.height },
-        format: 'r16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      });
-      this.#albedoView = this.#albedoTex.createView();
-      this.#heightsView = this.#heightsTex.createView();
+      let nextHeightsTex: GPUTexture | undefined;
+      let nextAlbedoView: GPUTextureView;
+      let nextHeightsView: GPUTextureView;
+      try {
+        nextHeightsTex = device.createTexture({
+          label: 'horizon-skirt overview heights',
+          size: { width: band.width, height: band.height },
+          format: 'r16float',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        nextAlbedoView = nextAlbedoTex.createView();
+        nextHeightsView = nextHeightsTex.createView();
+      } catch (err) {
+        nextHeightsTex?.destroy();
+        nextAlbedoTex.destroy();
+        throw err;
+      }
+      const prevAlbedo = this.#albedoTex;
+      const prevHeights = this.#heightsTex;
+      this.#albedoTex = nextAlbedoTex;
+      this.#heightsTex = nextHeightsTex;
+      this.#albedoView = nextAlbedoView;
+      this.#heightsView = nextHeightsView;
       this.#albedoShadow = new Uint8Array(band.width * band.height * 4);
       this.#rowReady = new Uint8Array(band.height);
       this.#uploadedRows = 0;
@@ -213,6 +231,8 @@ export class OverviewSkirtPass implements RenderPass {
       this.#overviewMaxMip = mipCount - 1;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      prevAlbedo?.destroy();
+      prevHeights?.destroy();
     }
 
     const albedoTex = this.#albedoTex;
