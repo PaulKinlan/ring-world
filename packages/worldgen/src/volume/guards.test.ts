@@ -93,6 +93,16 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     const badFrom = g.sweepCapsule({ ts0: 0, s: Number.NaN, u: 0, h: 10 }, validFrom, 0.35, 1.8);
     expect(badFrom.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
 
+    // Huge finite u (> MAX_SAFE_INTEGER * 16) must not infinite-loop via cu++ === cu in heightAt or sweepCapsule.
+    expect(Number.isFinite(g.heightAt(0, 8, 1e20))).toBe(true);
+    const hugeU = g.sweepCapsule(
+      { ts0: 0, s: 8, u: 1e20, h: h0 + 20 },
+      { ts0: 0, s: 8, u: 1e20 - 1, h: h0 + 20 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(hugeU.pos.u)).toBe(true);
+
     // Non-finite raycastVolume start returns miss immediately without NaN coords.
     const miss = raycastVolume(
       ctx,

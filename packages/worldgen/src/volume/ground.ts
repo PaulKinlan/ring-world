@@ -65,6 +65,14 @@ function columnHasEdit(
   const csMax = Math.floor((sAbs + padM) / VOLUME_CHUNK_SPAN_M);
   const cuMin = Math.floor((u - padM) / VOLUME_CHUNK_SPAN_M);
   const cuMax = Math.floor((u + padM) / VOLUME_CHUNK_SPAN_M);
+  if (
+    !Number.isSafeInteger(csMin) ||
+    !Number.isSafeInteger(csMax + 1) ||
+    !Number.isSafeInteger(cuMin) ||
+    !Number.isSafeInteger(cuMax + 1)
+  ) {
+    return null;
+  }
   let minCh = Number.POSITIVE_INFINITY;
   let maxCh = Number.NEGATIVE_INFINITY;
   for (let cu = cuMin; cu <= cuMax; cu++) {
@@ -116,8 +124,15 @@ function aabbTouchesEdits(
   const sSpan = csMax - csMin + 1;
   const uSpan = cuMax - cuMin + 1;
   const sIter = Math.min(sSpan, totalChunks);
-  if (sIter * uSpan > store.editedChunkCount) {
-    const coversAllS = sSpan >= totalChunks;
+  const safeGridBounds =
+    Number.isSafeInteger(csMin) &&
+    Number.isSafeInteger(csMax) &&
+    Number.isSafeInteger(csMin + sIter) &&
+    Number.isSafeInteger(cuMin) &&
+    Number.isSafeInteger(cuMax + 1);
+  if (!safeGridBounds || sIter * uSpan > store.editedChunkCount) {
+    const coversAllS =
+      sSpan >= totalChunks || !Number.isSafeInteger(csMin) || !Number.isSafeInteger(csMax);
     const startCs = coversAllS ? 0 : floorMod(csMin, totalChunks);
     const endCs = coversAllS ? totalChunks - 1 : floorMod(csMax, totalChunks);
     const edited = store.listEditedChunks();
