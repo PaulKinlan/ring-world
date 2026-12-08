@@ -337,6 +337,25 @@ describe('worldgen-tree-of-life', () => {
     expect(roles.has('predator')).toBe(true);
   });
 
+  it('produces finite normalized abundances even if a custom style carries non-finite metrics (#659)', () => {
+    const builtInStyle = provinceStyles[0];
+    if (!builtInStyle) throw new Error('expected at least one built-in provinceStyle');
+    const spec = makeSpec(42n, presets.small, { condition: 'weathered' });
+    const tree = generateTreeOfLife(spec);
+    const badStyle = {
+      ...builtInStyle,
+      ridgeWeight: Number.NaN,
+      heightAmplitudeM: Number.POSITIVE_INFINITY,
+    };
+    const asm = provinceAssemblage(tree, badStyle, 42n);
+    expect(asm.members.length).toBeGreaterThan(0);
+    const sum = asm.members.reduce((acc, m) => acc + m.abundance, 0);
+    expect(sum).toBeCloseTo(1, 12);
+    for (const m of asm.members) {
+      expect(Number.isFinite(m.abundance) && m.abundance > 0).toBe(true);
+    }
+  });
+
   it('matches committed golden fingerprints across reference rings and stays far under budget', () => {
     const fixtures = [
       {
