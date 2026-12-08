@@ -1,12 +1,16 @@
 import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
   classifyMetric,
   emptyInputState,
   emptyViewState,
   INPUT_BUTTONS,
   INPUT_SNAPSHOT_BYTES,
+  type MainToSim,
   type ObsPortMessage,
   type ObsRecord,
   readView,
+  type SimToMain,
   tickMetric,
   VIEW_SNAPSHOT_BYTES,
   type Water,
@@ -20,7 +24,6 @@ import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getCraftReducedMotion, getCraftState, setCraftGround } from './craft/state.ts';
 import { MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './craft/tuning.ts';
-import { CRAFT_FLAG } from './craft/types.ts';
 import { createFlatGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
 import { setPlayerGround } from './player/system.ts';
@@ -639,8 +642,8 @@ describe('sim worker telemetry metrics', () => {
     });
     posted.length = 0;
 
-    deliver({ v: 1, type: 'setCraftTier', tier: 'flycycle' } as never);
-    deliver({ v: 1, type: 'setCraftOptions', reducedMotion: true } as never);
+    deliver({ v: 1, type: 'setCraftTier', tier: 'flycycle' } satisfies MainToSim);
+    deliver({ v: 1, type: 'setCraftOptions', reducedMotion: true } satisfies MainToSim);
     await new Promise((r) => setTimeout(r, 120));
 
     expect(getCraftState(handle.world as NonNullable<typeof handle.world>)).toBeNull();
@@ -706,14 +709,15 @@ describe('sim worker telemetry metrics', () => {
 
       setCraftGround(world, flat);
 
+      const craftMsgs = () =>
+        posted.filter(
+          (m): m is Extract<SimToMain, { type: 'craft' }> =>
+            (m as { type?: string }).type === 'craft',
+        );
+
       // Valid tier lifecycle: none -> suit -> flycycle -> ship -> none.
-      deliver({ v: 1, type: 'setCraftTier', tier: 'suit' } as never);
-      const suitCraft = posted.filter((m) => (m as { type?: string }).type === 'craft') as Array<{
-        tier: string;
-        mounted: boolean;
-        energy: number;
-        reducedMotion: boolean;
-      }>;
+      deliver({ v: 1, type: 'setCraftTier', tier: 'suit' } satisfies MainToSim);
+      const suitCraft = craftMsgs();
       expect(suitCraft).toHaveLength(1);
       expect(suitCraft[0]).toMatchObject({
         tier: 'suit',
@@ -724,20 +728,11 @@ describe('sim worker telemetry metrics', () => {
 
       // Mounting flycycle immediately updates ViewSnapshot, emits synchronous 'view' + 'craft'.
       posted.length = 0;
-      deliver({ v: 1, type: 'setCraftTier', tier: 'flycycle' } as never);
+      deliver({ v: 1, type: 'setCraftTier', tier: 'flycycle' } satisfies MainToSim);
       expect(viewReader.read(readView, snapView)).toBe(true);
       expect(snapView.h).toBeGreaterThan(10 + EYE_HEIGHT_M);
       expect(posted.some((m) => (m as { type?: string }).type === 'view')).toBe(true);
-      const flyMsg = posted.find((m) => (m as { type?: string }).type === 'craft') as
-        | {
-            tier: string;
-            mounted: boolean;
-            speedMps: number;
-            altAglM: number;
-            effectiveG: number;
-            reducedMotion: boolean;
-          }
-        | undefined;
+      const flyMsg: CraftTelemetry | undefined = craftMsgs()[0];
       expect(flyMsg).toMatchObject({
         tier: 'flycycle',
         mounted: true,
@@ -749,14 +744,14 @@ describe('sim worker telemetry metrics', () => {
 
       // Non-boolean setCraftOptions ignores mutation; boolean enables reducedMotion immediately.
       posted.length = 0;
-      deliver({ v: 1, type: 'setCraftOptions' } as never);
+      deliver({ v: 1, type: 'setCraftOptions' } satisfies MainToSim);
       expect(getCraftReducedMotion(world)).toBe(false);
-      expect(posted.filter((m) => (m as { type?: string }).type === 'craft')).toHaveLength(1);
+      expect(craftMsgs()).toHaveLength(1);
 
       posted.length = 0;
-      deliver({ v: 1, type: 'setCraftOptions', reducedMotion: true } as never);
+      deliver({ v: 1, type: 'setCraftOptions', reducedMotion: true } satisfies MainToSim);
       expect(getCraftReducedMotion(world)).toBe(true);
-      expect(posted.filter((m) => (m as { type?: string }).type === 'craft')[0]).toMatchObject({
+      expect(craftMsgs()[0]).toMatchObject({
         tier: 'flycycle',
         reducedMotion: true,
       });
@@ -774,14 +769,7 @@ describe('sim worker telemetry metrics', () => {
       }
       const steadyTicks = world.tick - tickStart;
       expect(steadyTicks).toBeGreaterThanOrEqual(24);
-      const steadyCrafts = posted.filter(
-        (m) => (m as { type?: string }).type === 'craft',
-      ) as Array<{
-        rollRad: number;
-        speedMps: number;
-        boostActive: boolean;
-        reducedMotion: boolean;
-      }>;
+      const steadyCrafts = craftMsgs();
       const expectedMaxSteady = Math.ceil(steadyTicks / CRAFT_TELEMETRY_EVERY) + 1;
       expect(steadyCrafts.length).toBeGreaterThanOrEqual(2);
       expect(steadyCrafts.length).toBeLessThanOrEqual(expectedMaxSteady);
@@ -799,10 +787,7 @@ describe('sim worker telemetry metrics', () => {
       const tickBeforeBoost = world.tick;
       await vi.advanceTimersByTimeAsync(18);
       expect(world.tick - tickBeforeBoost).toBeLessThan(CRAFT_TELEMETRY_EVERY);
-      const boostCrafts = posted.filter((m) => (m as { type?: string }).type === 'craft') as Array<{
-        boostActive: boolean;
-      }>;
-      expect(boostCrafts.some((c) => c.boostActive === true)).toBe(true);
+      expect(craftMsgs().some((c) => c.boostActive === true)).toBe(true);
 
       // Discontinuity (teleport) also triggers immediate telemetry emit.
       inpState.buttons = 0;
@@ -816,44 +801,35 @@ describe('sim worker telemetry metrics', () => {
         look: [0, 0],
       });
       await vi.advanceTimersByTimeAsync(18);
-      expect(
-        posted.filter((m) => (m as { type?: string }).type === 'craft').length,
-      ).toBeGreaterThanOrEqual(1);
+      expect(craftMsgs().length).toBeGreaterThanOrEqual(1);
 
       // Switching to ship updates CraftState, preserves reducedMotion, and emits steady-state telemetry.
       posted.length = 0;
-      deliver({ v: 1, type: 'setCraftTier', tier: 'ship' } as never);
+      deliver({ v: 1, type: 'setCraftTier', tier: 'ship' } satisfies MainToSim);
       expect(getCraftState(world)?.tier).toBe('ship');
-      const shipInitMsg = posted.find((m) => (m as { type?: string }).type === 'craft') as
-        | { tier: string; mounted: boolean; reducedMotion: boolean }
-        | undefined;
-      expect(shipInitMsg).toMatchObject({ tier: 'ship', mounted: true, reducedMotion: true });
+      expect(craftMsgs()[0]).toMatchObject({ tier: 'ship', mounted: true, reducedMotion: true });
 
       posted.length = 0;
       inpState.moveY = 1;
       inpState.buttons = INPUT_BUTTONS.run;
       inWriter.write(writeInput, inpState);
       await vi.advanceTimersByTimeAsync(250);
-      const shipMsgs = posted.filter((m) => (m as { type?: string }).type === 'craft') as Array<{
-        tier: string;
-        speedMps: number;
-        reducedMotion: boolean;
-      }>;
+      const shipMsgs = craftMsgs();
       expect(shipMsgs.length).toBeGreaterThanOrEqual(1);
       expect(shipMsgs.every((m) => m.tier === 'ship' && m.reducedMotion === true)).toBe(true);
       expect(shipMsgs.at(-1)?.speedMps ?? 0).toBeGreaterThan(15);
 
       // Returning to 'none' emits immediate snapshot and stops background telemetry emission cleanly.
       posted.length = 0;
-      deliver({ v: 1, type: 'setCraftTier', tier: 'none' } as never);
-      expect(posted.filter((m) => (m as { type?: string }).type === 'craft')).toHaveLength(1);
-      expect(posted.find((m) => (m as { type?: string }).type === 'craft')).toMatchObject({
+      deliver({ v: 1, type: 'setCraftTier', tier: 'none' } satisfies MainToSim);
+      expect(craftMsgs()).toHaveLength(1);
+      expect(craftMsgs()[0]).toMatchObject({
         tier: 'none',
         mounted: false,
       });
       posted.length = 0;
       await vi.advanceTimersByTimeAsync(250);
-      expect(posted.filter((m) => (m as { type?: string }).type === 'craft')).toEqual([]);
+      expect(craftMsgs()).toEqual([]);
     } finally {
       vi.useRealTimers();
     }

@@ -7,11 +7,15 @@
 //   import { startSimWorker } from '@arcward/sim';
 //   startSimWorker(self as unknown as WorkerScope);
 import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
+  type CraftTier,
   type DebugHop,
   emptyInputState,
   emptyViewState,
   INPUT_SNAPSHOT_BYTES,
   type InputState,
+  isCraftTier,
   type MainToSim,
   readInput,
   type SimInit,
@@ -40,7 +44,6 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import { CRAFT_FLAG, type CraftTier } from './craft/types.ts';
 import { setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -57,43 +60,13 @@ import {
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
-// Temporary local contract-craft mirror matching PR #800 (@arcward/core) until PR #800 merges.
-interface CraftTelemetry {
-  readonly tier: CraftTier;
-  readonly mounted: boolean;
-  readonly speedMps: number;
-  readonly velS: number;
-  readonly velU: number;
-  readonly velH: number;
-  readonly altAglM: number;
-  readonly energy: number;
-  readonly boostActive: boolean;
-  readonly overWater: boolean;
-  readonly grounded: boolean;
-  readonly airDensity: number;
-  readonly effectiveG: number;
-  readonly rollRad: number;
-  readonly reducedMotion: boolean;
-}
-
-type WorkerMainToSim =
-  | MainToSim
-  | { readonly v: 1; readonly type: 'setCraftTier'; readonly tier: CraftTier }
-  | { readonly v: 1; readonly type: 'setCraftOptions'; readonly reducedMotion?: boolean };
-
-type WorkerSimToMain = SimToMain | ({ readonly v: 1; readonly type: 'craft' } & CraftTelemetry);
-
-function isCraftTier(value: unknown): value is CraftTier {
-  return value === 'none' || value === 'suit' || value === 'flycycle' || value === 'ship';
-}
-
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
 export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
 
 /** `craft` telemetry messages to main while active: one every this many ticks (10 Hz at 60 Hz). */
 export const CRAFT_TELEMETRY_EVERY = TICK_HZ / 10;
 
-const IN_TYPES: readonly WorkerMainToSim['type'][] = [
+const IN_TYPES: readonly MainToSim['type'][] = [
   'init',
   'setRing',
   'setTimeScale',
@@ -135,7 +108,7 @@ interface Running {
 }
 
 export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
-  const channel = new Channel<WorkerMainToSim, WorkerSimToMain>(scope as unknown as PortLike, {
+  const channel = new Channel<MainToSim, SimToMain>(scope as unknown as PortLike, {
     types: IN_TYPES,
   });
   let run: Running | null = null;
@@ -202,9 +175,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     r.craftLastBoost = st.boostActive;
     r.craftTicksSinceEmit = 0;
     const rawSpeed = Math.hypot(st.velS, st.velU, st.velH);
-    channel.send({
-      v: 1,
-      type: 'craft',
+    const payload: CraftTelemetry = {
       tier: st.tier,
       mounted: st.mounted,
       speedMps: Number.isFinite(rawSpeed) ? rawSpeed : 0,
@@ -220,7 +191,8 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       effectiveG: Number.isFinite(st.effectiveG) ? st.effectiveG : 1,
       rollRad: Number.isFinite(st.rollRad) ? st.rollRad : 0,
       reducedMotion: rt.reducedMotion,
-    });
+    };
+    channel.send({ v: 1, type: 'craft', ...payload });
   }
 
   function maybeEmitCraftTelemetry(r: Running): void {
@@ -288,7 +260,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     obs.end(span);
     tickHist.add(performance.now() - t0);
     writeViewSnapshot(r);
-    for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as WorkerSimToMain);
+    for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
     world.outbox.length = 0;
     if (world.ring && world.tick % VIEW_MESSAGE_EVERY === 0) sendView(world);
     if (world.flags.has(CRAFT_FLAG)) maybeEmitCraftTelemetry(r);
