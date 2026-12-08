@@ -22,6 +22,7 @@ const CSS = `
 .aw-p-touch-controls .aw-touch-pad {
   display: grid;
   grid-template-columns: repeat(2, auto);
+  grid-template-areas: "fly jump" "down survey";
   gap: 12px;
   justify-content: end;
   align-items: end;
@@ -55,11 +56,16 @@ const CSS = `
   color: #0a0d14;
 }
 .aw-ui .aw-p-touch-controls .aw-touch-btn[hidden] { display: none; }
+.aw-p-touch-controls [data-action="fly"] { grid-area: fly; justify-self: center; }
+.aw-p-touch-controls [data-action="jump"] { grid-area: jump; justify-self: center; }
+.aw-p-touch-controls [data-action="crouch"] { grid-area: down; justify-self: center; }
+.aw-p-touch-controls [data-action="survey"] { grid-area: survey; }
 .aw-p-touch-controls .aw-touch-stick {
   position: fixed;
   left: 0;
   top: 0;
   pointer-events: none;
+  z-index: 1;
   border-radius: 50%;
   border: 2px solid rgb(255 255 255 / 0.5);
   background: rgb(10 13 20 / 0.28);
