@@ -8,6 +8,7 @@ import {
   phoneScene,
   shareOver,
   summariseIntervals,
+  windowsInRun,
 } from './summary.ts';
 
 // Recorded on a desktop run (60 Hz) with one bad stretch while flying.
@@ -111,6 +112,7 @@ describe('the bench.phone event', () => {
       measuredS: 29,
       avgFps: 20,
       timestamps: false,
+      address: '/r/amber-hollow?class=small&t=0.5',
       fullscreen: 'granted',
       orientationLock: 'denied',
       features: ['float32-filterable', 'texture-compression-astc'],
@@ -146,6 +148,26 @@ describe('the bench.phone event', () => {
     expect(JSON.stringify(r).length).toBeLessThan(4096);
   });
 
+  it('scrubs the link as the hub scrubs the telemetry address', () => {
+    const r = buildPhoneReport({
+      run: 'x',
+      scene: phoneScene('/r/a@b.com?class=small&token=secret', 'high'),
+      windows: [],
+      measuredS: 0,
+      firstFrameMs: null,
+      canvas: { width: 1, height: 1, cssWidth: 1, cssHeight: 1, dpr: 1, rawDpr: 1 },
+      adapter: { vendor: '', architecture: '', description: '' },
+      features: [],
+      grants: {
+        fullscreen: 'unsupported',
+        wakeLock: 'unsupported',
+        orientationLock: 'unsupported',
+      },
+      errors: [],
+    });
+    expect(r.address).not.toMatch(/secret|a@b\.com/);
+  });
+
   it('keeps long error lists inside the collector limit', () => {
     const r = buildPhoneReport({
       run: 'x',
@@ -165,6 +187,23 @@ describe('the bench.phone event', () => {
     });
     expect(r.errors).toHaveLength(5);
     expect(JSON.stringify(r).length).toBeLessThan(4096);
+  });
+});
+
+describe('windowsInRun', () => {
+  it('leaves out the window open when the run started, and adds up the time covered', () => {
+    const start = 1_000_000;
+    const r = windowsInRun(
+      [
+        { ...HITCHY, t0: start - 3000, t: start + 2000 },
+        { ...SMOOTH, t0: start + 2000, t: start + 7000 },
+        { ...SMOOTH, t0: start + 7000, t: start + 9500 },
+        { ...SMOOTH },
+      ],
+      start,
+    );
+    expect(r.windows).toHaveLength(2);
+    expect(r.measuredS).toBe(7.5);
   });
 });
 

@@ -29,8 +29,8 @@ const { app } = startSkeleton({
   location: { pathname: target.pathname, search: target.search, hash: '' },
   // The page's own link stays as it is: this is a test page, not a place in the world.
   history: { state: null, replaceState: () => {} },
-  // Opening this page is asking to send the report.
-  telemetry: true,
+  // The player's telemetry setting and Global Privacy Control apply here as everywhere:
+  // with telemetry off the report is shown but stays on the phone.
   reload: null,
   hud: false,
 });
@@ -48,7 +48,7 @@ const start = async (): Promise<void> => {
       durationS,
       grants: { fullscreen, wakeLock, orientationLock },
     });
-    view.showReport(report, again);
+    view.showReport(report, app.hub.telemetry, again);
   } catch (e) {
     view.showError(e instanceof Error ? e.message : String(e), again);
   }

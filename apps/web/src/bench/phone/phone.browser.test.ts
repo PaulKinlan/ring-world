@@ -107,7 +107,8 @@ describe('phone report page', () => {
     expect(sent[0]?.run).toBe('test42');
 
     const view = createPhoneView(document.body);
-    view.showReport(report, () => {});
+    view.showReport(report, false, () => {});
+    expect(view.root.querySelector('[data-phone="sent"]')?.textContent).toMatch(/Not sent/);
     expect(view.root.querySelector('[data-phone="run"]')?.textContent).toBe('test42');
     expect(view.root.querySelector('[data-phone="fps"]')?.textContent).toMatch(/fps/);
     expect(view.root.textContent).toMatch(/no timestamp queries/);

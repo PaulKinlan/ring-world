@@ -25,7 +25,8 @@ const STYLE = `
 export interface PhoneView {
   showStart(onStart: () => void): void;
   showRunning(durationS: number): void;
-  showReport(r: PhoneReport, onAgain: () => void): void;
+  /** `sent`: telemetry is on, so the report went to the collector. */
+  showReport(r: PhoneReport, sent: boolean, onAgain: () => void): void;
   showError(message: string, onAgain: () => void): void;
   readonly root: HTMLElement;
 }
@@ -57,7 +58,11 @@ export function createPhoneView(parent: HTMLElement): PhoneView {
           {},
           'This walks you along the first ring for 30 seconds, looks up at the arch, then flies up and back down. Hold the phone sideways and leave it alone until the result appears.',
         ),
-        el('p', {}, 'The result is shown here and sent to the project, so nobody has to copy it.'),
+        el(
+          'p',
+          {},
+          'The result is shown here and, if telemetry is on, sent to the project so nobody has to copy it.',
+        ),
         go,
       );
     },
@@ -73,7 +78,7 @@ export function createPhoneView(parent: HTMLElement): PhoneView {
       };
       tick();
     },
-    showReport(r, onAgain) {
+    showReport(r, sent, onAgain) {
       const again = el('button', { type: 'button' }, 'Run again');
       again.addEventListener('click', onAgain, { once: true });
       const fps = honestFps(r);
@@ -113,7 +118,13 @@ export function createPhoneView(parent: HTMLElement): PhoneView {
           ['First frame', r.firstFrameMs === null ? 'not seen' : `${r.firstFrameMs} ms`],
           ['Errors', r.errors.length > 0 ? r.errors.join('\n') : 'none'],
         ]),
-        el('p', {}, 'Sent to the project. Quote the run id if you mention it.'),
+        el(
+          'p',
+          { 'data-phone': 'sent' },
+          sent
+            ? 'Sent to the project. Quote the run id if you mention it.'
+            : 'Not sent: telemetry is off in this browser, so this result stays on the phone. Turn telemetry on in the game, or add ?telemetry=on to this link, to send it.',
+        ),
         again,
       );
     },

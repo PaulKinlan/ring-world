@@ -2,6 +2,7 @@
 // Pure functions only: the page (entry.ts) and the run (run.ts) call these, and the tests
 // feed them recorded windows.
 import type { PathKeyframe, Quality } from '@arcward/core';
+import { scrubContextAddress } from '@arcward/obs';
 import type { BenchSceneConfig } from '../types.ts';
 
 /** The obs event the report is sent as; `pnpm logs phone-report` reads it back. */
@@ -49,6 +50,10 @@ export function phoneScene(address: string, quality: Quality, durationS = 30): B
 
 /** One 5 s window of the `render.interval` histogram, as the obs hist record carries it. */
 export interface IntervalWindow {
+  /** When the window was flushed (epoch ms); it covers the time since the previous flush. */
+  t?: number;
+  /** When the window began (epoch ms): the previous flush on the same thread. */
+  t0?: number;
   count: number;
   p50: number;
   p95: number;
@@ -99,6 +104,25 @@ export function shareOver(w: IntervalWindow, ms: number): number {
     }
   }
   return 0;
+}
+
+/**
+ * The windows that lie wholly inside the run (from `startEpoch`), and the time they cover.
+ * The window open when Start was tapped holds frames from before the run (loading, the
+ * tap itself), so it is left out; the run is long enough to lose those few seconds.
+ */
+export function windowsInRun(
+  windows: readonly IntervalWindow[],
+  startEpoch: number,
+): { windows: IntervalWindow[]; measuredS: number } {
+  const kept: IntervalWindow[] = [];
+  let ms = 0;
+  for (const w of windows) {
+    if (w.t === undefined || w.t0 === undefined || w.t0 < startEpoch) continue;
+    kept.push(w);
+    ms += w.t - w.t0;
+  }
+  return { windows: kept, measuredS: ms / 1000 };
 }
 
 /** Merges the run's windows into the numbers the report shows. */
@@ -212,7 +236,8 @@ export function buildPhoneReport(i: PhoneReportInput): PhoneReport {
     v: PHONE_REPORT_VERSION,
     run: i.run,
     scene: i.scene.id,
-    address: i.scene.address,
+    // Event data is stored as sent: scrub the link as the hub scrubs `ctx.address`.
+    address: scrubContextAddress(i.scene.address),
     quality: i.scene.quality,
     durationS: i.scene.durationS,
     frames: s.frames,

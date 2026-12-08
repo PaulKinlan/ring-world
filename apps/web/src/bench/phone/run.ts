@@ -1,7 +1,7 @@
 // One phone run against a live App: the scripted walk (runBench), the `render.interval`
 // windows it produced, and the `bench.phone` event (task bench-phone-report, issue #380).
 import { FRAME_INTERVAL_METRIC, type ObsContext, type ObsRecord } from '@arcward/core';
-import { obs, type Sink } from '@arcward/obs';
+import { nowEpoch, obs, type Sink } from '@arcward/obs';
 import type { App } from '../../app.ts';
 import { scaledCanvasSize } from '../../quality.ts';
 import { type RunBenchOptions, runBench } from '../harness.ts';
@@ -15,6 +15,7 @@ import {
   type PhoneCanvas,
   type PhoneReport,
   phoneScene,
+  windowsInRun,
 } from './summary.ts';
 
 export interface PhoneProbe {
@@ -41,13 +42,27 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
   let features: string[] = [];
   const errors: string[] = [];
   let windows: IntervalWindow[] | null = null;
+  /** The last flush time of `render.interval` per thread: where the next window begins. */
+  const lastFlush = new Map<string, number>();
 
   const sink: Sink = {
     name: 'phone-report',
     write(records: ObsRecord[], _ctx: ObsContext) {
       for (const r of records) {
-        if (r.k === 'hist' && r.n === FRAME_INTERVAL_METRIC && windows) {
-          windows.push({ count: r.count, p50: r.p50, p95: r.p95, p99: r.p99, max: r.max });
+        if (r.k === 'hist' && r.n === FRAME_INTERVAL_METRIC) {
+          const t0 = lastFlush.get(r.th);
+          lastFlush.set(r.th, r.t);
+          if (windows && t0 !== undefined) {
+            windows.push({
+              t: r.t,
+              t0,
+              count: r.count,
+              p50: r.p50,
+              p95: r.p95,
+              p99: r.p99,
+              max: r.max,
+            });
+          }
         } else if (r.k === 'error' && windows) {
           errors.push(`[${r.th}] ${r.msg}`);
         }
@@ -74,10 +89,11 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
     async run(o) {
       errors.length = 0;
       const collected: IntervalWindow[] = [];
-      // Drop the windows from loading: the run starts measuring now.
-      app.hub.flush();
+      // Windows that began before this are left out (windowsInRun). Flushing now starts
+      // a fresh window on this thread; the workers' open windows are dropped.
+      const startEpoch = nowEpoch();
       windows = collected;
-      const t0 = performance.now();
+      app.hub.flush();
       const firstFrameMs = await Promise.race([
         app.firstFrame,
         new Promise<null>((r) => setTimeout(() => r(null), 15_000)),
@@ -89,12 +105,12 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
       } finally {
         windows = null;
       }
-      const measuredS = (performance.now() - t0) / 1000;
+      const inRun = windowsInRun(collected, startEpoch);
       const report = buildPhoneReport({
         run: o.run ?? newRunId(),
         scene,
-        windows: collected,
-        measuredS,
+        windows: inRun.windows,
+        measuredS: inRun.measuredS,
         firstFrameMs,
         canvas: canvasNow(canvas, app),
         adapter,
