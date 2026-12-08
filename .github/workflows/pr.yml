@@ -48,12 +48,58 @@ jobs:
       - name: Verify live software WebGPU tests on ubuntu-latest (temporary, #333)
         run: |
           set +e
-          echo "=== 1. tool-bench visual.test.ts ==="
-          time pnpm --filter @arcward/tool-bench exec vitest run visual/visual.test.ts --reporter=verbose
-          echo "=== 2. render test ==="
-          time pnpm --filter @arcward/render test
-          echo "=== 3. inspect visual report ==="
-          ls -la .logs/bench/visual/software/ 2>&1 || true
+          echo "=== 1. visual CLI direct (no skip) ==="
+          time node tools/bench/visual/cli.ts --software --shots ref-first-light
+          echo "=== 2. diagnose canPresentWebGpu ==="
+          node --input-type=module -e '
+            import { chromium } from "playwright";
+            import { browserLaunchOptions } from "./tools/bench/src/runner.ts";
+            import { startBenchServer } from "./tools/bench/src/server.ts";
+            const opts = browserLaunchOptions(true);
+            console.log("launchOpts:", JSON.stringify(opts));
+            const server = await startBenchServer();
+            const browser = await chromium.launch(opts);
+            const ctx = await browser.newContext({ viewport: { width: 320, height: 180 }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            page.on("console", m => console.log("PAGE:", m.type(), m.text()));
+            page.on("pageerror", e => console.log("PAGEERR:", e.message));
+            await page.goto(server.url, { waitUntil: "domcontentloaded" });
+            const out = await page.evaluate(async () => {
+              const src = `self.onmessage = async () => {
+                try {
+                  const gpu = self.navigator && self.navigator.gpu;
+                  if (!gpu) return self.postMessage({ ok: false, step: "no-gpu" });
+                  const adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
+                  if (!adapter) return self.postMessage({ ok: false, step: "no-adapter" });
+                  const info = { vendor: adapter.info.vendor, arch: adapter.info.architecture, desc: adapter.info.description };
+                  const device = await adapter.requestDevice();
+                  let lost = null;
+                  device.lost.then(l => { lost = l.reason + ":" + l.message; });
+                  try {
+                    const canvas = new OffscreenCanvas(4, 4);
+                    const c = canvas.getContext("webgpu");
+                    c.configure({ device, format: gpu.getPreferredCanvasFormat() });
+                    const enc = device.createCommandEncoder();
+                    enc.beginRenderPass({ colorAttachments: [{ view: c.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store" }] }).end();
+                    device.queue.submit([enc.finish()]);
+                    await device.queue.onSubmittedWorkDone();
+                    self.postMessage({ ok: !lost, info, lost });
+                  } finally { device.destroy(); }
+                } catch (e) { self.postMessage({ ok: false, err: String(e) }); }
+              };`;
+              const u = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+              const w = new Worker(u);
+              return await new Promise(r => {
+                const t = setTimeout(() => r({ ok: false, step: "timeout" }), 10000);
+                w.onmessage = e => { clearTimeout(t); r(e.data); };
+                w.onerror = e => { clearTimeout(t); r({ ok: false, step: "worker-err", msg: e.message }); };
+                w.postMessage(null);
+              });
+            });
+            console.log("canPresentWebGpu result:", JSON.stringify(out));
+            await browser.close();
+            await server.close();
+          '
       - name: Turbo cache
         uses: actions/cache@v4
         with:
