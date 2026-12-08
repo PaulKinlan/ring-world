@@ -27,6 +27,7 @@ import {
   type RenderPass,
   type RingKey,
   type RingSpec,
+  type TileData,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
@@ -61,6 +62,16 @@ export const OVERVIEW_CACHE_MAX_RINGS = 2;
 /** Maximum retries submitted for an individual rejected overview row band (#266). */
 export const OVERVIEW_BAND_MAX_RETRIES = 1;
 
+/** Default distance (m) before which TerrainPass suppresses M1 flat water when WaterPass is active. */
+export const WATER_SUPPRESS_FLAT_BEFORE_M = 4800;
+/**
+ * Maximum terrain LOD level forwarded to WaterPass (`level 4` = 1024 m edge, covering the full
+ * 4800 m water far-fade range without stacking coarse 2 km..524 km ancestor tiles as overdraw).
+ */
+export const WATER_MAX_TILE_LEVEL = 4;
+/** Bounded capacity for quadtree water-coverage tracking during long exploration sessions. */
+export const WATER_COVERED_MAX = 4096;
+
 interface CachedOverview {
   readonly width: number;
   readonly height: number;
@@ -83,11 +94,22 @@ interface JobPoolTaker {
 interface OverviewTaker {
   uploadOverview(data: OverviewData): void;
 }
+interface WaterTileTaker {
+  upsertTile(tile: TileData): boolean;
+  removeTile?(key: { level: number; ts: number; tu: number }): boolean;
+}
+interface FlatWaterSuppressor {
+  setSuppressFlatWaterBeforeM(distanceM: number): void;
+}
 
 const takesPool = (p: RenderPass): p is RenderPass & JobPoolTaker =>
   typeof (p as Partial<JobPoolTaker>).setJobPool === 'function';
 const takesOverview = (p: RenderPass): p is RenderPass & OverviewTaker =>
   typeof (p as Partial<OverviewTaker>).uploadOverview === 'function';
+const takesWaterTiles = (p: RenderPass): p is RenderPass & WaterTileTaker =>
+  typeof (p as Partial<WaterTileTaker>).upsertTile === 'function';
+const suppressesFlatWater = (p: RenderPass): p is RenderPass & FlatWaterSuppressor =>
+  typeof (p as Partial<FlatWaterSuppressor>).setSuppressFlatWaterBeforeM === 'function';
 
 function removeId(ids: number[], id: number): void {
   const idx = ids.indexOf(id);
@@ -132,6 +154,71 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let pending: number[] = [];
   const overviewCache = new Map<RingKey, CachedOverview>();
   let overviewTakers: OverviewTaker[] = [];
+  let waterTakers: WaterTileTaker[] = [];
+  const waterCovered = new Set<string>();
+  const waterResident = new Set<string>();
+  let hookedPool: GenPool | null = null;
+  let restorePoolSubmit: (() => void) | null = null;
+
+  const waterKeyStr = (level: number, ts: number, tu: number): string => `${level}:${ts}:${tu}`;
+
+  const markWaterCovered = (kStr: string): void => {
+    if (waterCovered.has(kStr)) {
+      waterCovered.delete(kStr);
+      waterCovered.add(kStr);
+      return;
+    }
+    if (waterCovered.size >= WATER_COVERED_MAX) {
+      const oldest = waterCovered.values().next().value;
+      if (oldest !== undefined) waterCovered.delete(oldest);
+    }
+    waterCovered.add(kStr);
+  };
+
+  const clearWaterTracking = (): void => {
+    waterCovered.clear();
+    waterResident.clear();
+  };
+
+  const hasAllChildrenCovered = (level: number, ts: number, tu: number): boolean => {
+    if (level <= 0) return false;
+    const cl = level - 1;
+    const cs = ts * 2;
+    const cu = tu * 2;
+    return (
+      waterCovered.has(waterKeyStr(cl, cs, cu)) &&
+      waterCovered.has(waterKeyStr(cl, cs + 1, cu)) &&
+      waterCovered.has(waterKeyStr(cl, cs, cu + 1)) &&
+      waterCovered.has(waterKeyStr(cl, cs + 1, cu + 1))
+    );
+  };
+
+  const pruneCoveredWaterAncestors = (level: number, ts: number, tu: number): void => {
+    let curLevel = level;
+    let curTs = ts;
+    let curTu = tu;
+    while (curLevel < WATER_MAX_TILE_LEVEL) {
+      const pLevel = curLevel + 1;
+      const pTs = Math.floor(curTs / 2);
+      const pTu = Math.floor(curTu / 2);
+      if (!hasAllChildrenCovered(pLevel, pTs, pTu)) break;
+      const pKey = waterKeyStr(pLevel, pTs, pTu);
+      markWaterCovered(pKey);
+      if (waterResident.delete(pKey)) {
+        const parentTileKey = { level: pLevel, ts: pTs, tu: pTu };
+        for (const wt of waterTakers) {
+          try {
+            wt.removeTile?.(parentTileKey);
+          } catch (err) {
+            obs.error(err, { kind: 'render.water.remove' });
+          }
+        }
+      }
+      curLevel = pLevel;
+      curTs = pTs;
+      curTu = pTu;
+    }
+  };
   let inland: OverviewInlandWater | null = null;
   let inlandComplete = false;
   let inlandSpec: RingSpec | null = null;
@@ -172,32 +259,73 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     });
   };
 
-  const attachBootTerrainHook = (target: GenPool): void => {
-    if (bootTerrainEmitted) return;
+  const detachTileHooks = (): void => {
+    restorePoolSubmit?.();
+    restorePoolSubmit = null;
+    hookedPool = null;
+  };
+
+  const syncTileHooks = (): void => {
+    const target = pool;
+    const needed = !bootTerrainEmitted || waterTakers.length > 0;
+    if (!target || !needed) {
+      detachTileHooks();
+      return;
+    }
+    if (hookedPool === target) return;
+    detachTileHooks();
     const hasOwnSubmit = Object.hasOwn(target, 'submit');
     const origSubmit = target.submit;
-    const restoreSubmit = (): void => {
+    const restore = (): void => {
       if (hasOwnSubmit) {
         target.submit = origSubmit;
       } else {
         delete (target as Partial<GenPool>).submit;
       }
     };
+    hookedPool = target;
+    restorePoolSubmit = restore;
     target.submit = (job, priority) => {
       const handle = origSubmit.call(target, job, priority);
-      if (!bootTerrainEmitted && job.kind === 'genTile') {
+      if (job.kind === 'genTile' && (!bootTerrainEmitted || waterTakers.length > 0)) {
         const level = job.key.level;
         handle.result.then(
           (res) => {
-            if (bootTerrainEmitted || res.kind !== 'tile') return;
-            bootTerrainEmitted = true;
-            restoreSubmit();
-            const nowMs = performance.now();
-            obs.event('boot.terrain_ready_ms', {
-              ms: Math.round(nowMs),
-              sinceInitMs: Math.round(nowMs - bootInitMs),
-              level,
-            });
+            if (res.kind !== 'tile') return;
+            if (!bootTerrainEmitted) {
+              bootTerrainEmitted = true;
+              if (waterTakers.length === 0) detachTileHooks();
+              const nowMs = performance.now();
+              obs.event('boot.terrain_ready_ms', {
+                ms: Math.round(nowMs),
+                sinceInitMs: Math.round(nowMs - bootInitMs),
+                level,
+              });
+            }
+            const tile = res.data;
+            if (
+              waterTakers.length > 0 &&
+              tile &&
+              tile.key.level >= 0 &&
+              tile.key.level <= WATER_MAX_TILE_LEVEL &&
+              (key === null || tile.ringKey === key)
+            ) {
+              const { level: tl, ts, tu } = tile.key;
+              const kStr = waterKeyStr(tl, ts, tu);
+              markWaterCovered(kStr);
+              if (tile.waterSurface && !hasAllChildrenCovered(tl, ts, tu)) {
+                let anyUploaded = false;
+                for (const wt of waterTakers) {
+                  try {
+                    if (wt.upsertTile(tile)) anyUploaded = true;
+                  } catch (err) {
+                    obs.error(err, { kind: 'render.water.upsert' });
+                  }
+                }
+                if (anyUploaded) waterResident.add(kStr);
+              }
+              pruneCoveredWaterAncestors(tl, ts, tu);
+            }
           },
           () => {
             // Caller handles tile job rejection; do not report a duplicate unhandled rejection.
@@ -482,6 +610,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const setRing = (s: RingSpec): void => {
     spec = s;
     key = ringKey(s);
+    clearWaterTracking();
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
     if (overviewTakers.length > 0) requestOverview(s, key);
@@ -514,8 +643,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       requested = null;
       workers = init.worldgen.length;
       bootInitMs = performance.now();
+      detachTileHooks();
       pool = makePool(init.worldgen);
-      attachBootTerrainHook(pool);
+      syncTileHooks();
       if (spec) setRing(spec);
     },
     onRing(s: RingSpec) {
@@ -523,9 +653,18 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     },
     onPasses(passes: readonly RenderPass[]) {
       overviewTakers = [];
+      waterTakers = [];
+      clearWaterTracking();
       for (const p of passes) {
-        if (takesPool(p)) p.setJobPool(pool);
+        if (takesWaterTiles(p)) waterTakers.push(p);
         if (takesOverview(p)) overviewTakers.push(p);
+      }
+      syncTileHooks();
+      for (const p of passes) {
+        if (suppressesFlatWater(p)) {
+          p.setSuppressFlatWaterBeforeM(waterTakers.length > 0 ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
+        }
+        if (takesPool(p)) p.setJobPool(pool);
       }
       // A new set of passes (first ring, or after a device recovery) starts with the
       // stand-in map: give every overview consumer every band that has already arrived.
