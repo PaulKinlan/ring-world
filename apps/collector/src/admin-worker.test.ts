@@ -159,6 +159,7 @@ describe('dev', () => {
 
   it('rejects bad input', async () => {
     expect((await get(dev, '/admin/api/errors?since=yesterday')).res.status).toBe(400);
+    expect((await get(dev, '/admin/api/errors?since=1960-01-01')).res.status).toBe(400);
     expect((await get(dev, `/admin/api/errors?since=${'9'.repeat(400)}s`)).res.status).toBe(400);
     expect((await get(dev, '/admin/api/errors?before=1700000000000,')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/sessions/sess-a?offset=1e30')).res.status).toBe(400);
@@ -167,6 +168,22 @@ describe('dev', () => {
     expect((await get(dev, '/admin/api/sessions/%E0%A4%A')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/nope')).res.status).toBe(404);
     expect((await get(dev, '/admin/api/errors', { method: 'POST' })).res.status).toBe(405);
+  });
+
+  it('rejects malformed report user_agent with 400 instead of 500 (#901)', async () => {
+    const res = await dev.fetch('/_/reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/reports+json' },
+      body: JSON.stringify([
+        {
+          type: 'crash',
+          url: 'https://arcward.app/',
+          user_agent: { toString: 1, valueOf: 1 },
+          body: null,
+        },
+      ]),
+    });
+    expect(res.status).toBe(400);
   });
 
   it('honours session detail limit up to 2000 (#504)', async () => {
@@ -451,5 +468,43 @@ describe('Analytics Engine SQL routing (#183)', () => {
     const html = adminPage('local dev', 'dev');
     expect(html).toContain('s.analyticsEngine');
     expect(html).toContain("frames.source === 'analytics-engine'");
+  });
+
+  it('clamps oversized relative since and forwards before to AE /frames without D1 fallback (#901)', async () => {
+    const queries: string[] = [];
+    const fetchMock: typeof fetch = async (_url, init) => {
+      queries.push(String(init?.body ?? ''));
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    };
+    const env: Env = {
+      ASSETS: {} as Fetcher,
+      OBS_DB: fakeDb('prod'),
+      OBS_DB_PREVIEW: fakeDb('preview'),
+      ISOLATION_MODE: 'enforce',
+      ENV: 'prod',
+      CF_ACCOUNT_ID: 'acct-1',
+      AE_API_TOKEN: 'tok-1',
+    };
+
+    const framesRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/frames?since=99999d&before=1700003000000'),
+      env,
+      1_700_003_600_000,
+      fetchMock,
+    );
+    expect(framesRes.status).toBe(200);
+    expect(await framesRes.json()).toMatchObject({ source: 'analytics-engine', rows: [] });
+    expect(queries[0]).not.toContain('timestamp >=');
+    expect(queries[0]).toContain('timestamp < toDateTime(1700003000)');
+
+    const farFutureRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/perf?before=9999-12-31T00:00:00Z'),
+      env,
+      1_700_003_600_000,
+      fetchMock,
+    );
+    expect(farFutureRes.status).toBe(200);
+    expect(await farFutureRes.json()).toMatchObject({ source: 'analytics-engine', rows: [] });
+    expect(queries[1]).not.toContain('toDateTime(');
   });
 });
