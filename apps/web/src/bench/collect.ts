@@ -1,0 +1,281 @@
+import type { ObsContext, ObsRecord, Quality } from '@arcward/core';
+import type { Sink } from '@arcward/obs';
+import type { BenchAdapterInfo, BenchHistSummary, BenchResult } from './types.ts';
+
+const SOFTWARE_ADAPTER_RE =
+  /swiftshader|llvmpipe|lavapipe|microsoft basic render|software|subzero|cpu/i;
+
+/** True when the reported adapter is a software/CPU rasteriser or unknown. */
+export function isSoftwareAdapterInfo(adapter: BenchAdapterInfo): boolean {
+  const text =
+    `${adapter.vendor} ${adapter.architecture} ${adapter.description} ${adapter.device ?? ''}`.trim();
+  if (!text || text === 'unknown') return true;
+  return SOFTWARE_ADAPTER_RE.test(text);
+}
+
+interface HistWindow {
+  count: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  max: number;
+}
+
+interface HistBucket {
+  thread: string;
+  name: string;
+  windows: HistWindow[];
+}
+
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+function percentile(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
+  return sorted[idx] ?? 0;
+}
+
+/**
+ * Count-weighted upper median across per-window p50s.
+ * Because `@arcward/core`'s `ObsHist` carries per-window summaries rather than raw buckets,
+ * using weighted median for p50 and worst-window max for p95/p99/max guarantees a slow
+ * window is never averaged away and monotonicity (`p50 <= p95 <= p99 <= max`) always holds.
+ */
+function weightedMedianP50(windows: readonly HistWindow[]): number {
+  const sorted = [...windows].sort((a, b) => a.p50 - b.p50);
+  const total = sorted.reduce((acc, w) => acc + w.count, 0);
+  if (total <= 0) return 0;
+  // Upper weighted median: half-weight threshold so equal [1, 100] windows do not understate.
+  const threshold = total / 2;
+  let seen = 0;
+  for (const w of sorted) {
+    seen += w.count;
+    if (seen > threshold) return w.p50;
+  }
+  return sorted[sorted.length - 1]?.p50 ?? 0;
+}
+
+function mergeHistWindows(windows: readonly HistWindow[]): BenchHistSummary {
+  let count = 0;
+  let p95 = 0;
+  let p99 = 0;
+  let max = 0;
+  for (const w of windows) {
+    count += w.count;
+    if (w.p95 > p95) p95 = w.p95;
+    if (w.p99 > p99) p99 = w.p99;
+    if (w.max > max) max = w.max;
+  }
+  return {
+    count,
+    p50: round3(weightedMedianP50(windows)),
+    p95: round3(p95),
+    p99: round3(p99),
+    max: round3(max),
+  };
+}
+
+function summaryFromSamples(samples: readonly number[]): BenchHistSummary {
+  const sorted = [...samples].sort((a, b) => a - b);
+  return {
+    count: sorted.length,
+    p50: round3(percentile(sorted, 0.5)),
+    p95: round3(percentile(sorted, 0.95)),
+    p99: round3(percentile(sorted, 0.99)),
+    max: round3(sorted[sorted.length - 1] ?? 0),
+  };
+}
+
+function isThreadMetric(name: string): boolean {
+  return (
+    name.endsWith('.frame') ||
+    name.endsWith('.tick') ||
+    name.endsWith('.tickMs') ||
+    name === 'ui.update' ||
+    name === 'main.loaf' ||
+    name === 'main.longtask'
+  );
+}
+
+function isPassMetric(name: string): boolean {
+  return (
+    (name.startsWith('gpu.') && name.length > 4) ||
+    (name.startsWith('render.') && name !== 'render.frame' && name.length > 7)
+  );
+}
+
+/**
+ * Obs sink that collects histograms, spans, counters, GPU adapter info and errors
+ * during a benchmark run.
+ */
+export class BenchCollector implements Sink {
+  readonly name = 'bench';
+  readonly #hists = new Map<string, HistBucket>();
+  readonly #spans = new Map<string, { thread: string; name: string; values: number[] }>();
+  readonly #counts = new Map<string, number>();
+  readonly #errors: string[] = [];
+  readonly #workerThreads = new Set<string>();
+  readonly #histListeners = new Set<(thread: string) => void>();
+  #adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
+  #timestamps = false;
+  #firstFrameMs: number | null = null;
+
+  /** Worker threads (non-main) that have delivered at least one record so far. */
+  get workerThreads(): ReadonlySet<string> {
+    return this.#workerThreads;
+  }
+
+  /** Subscribes to incoming histogram flushes by thread id; returns unsubscribe fn. */
+  onHistFlush(fn: (thread: string) => void): () => void {
+    this.#histListeners.add(fn);
+    return () => this.#histListeners.delete(fn);
+  }
+
+  recordAdapter(info: Record<string, string>, features: readonly string[] = []): void {
+    this.#adapter = {
+      vendor: info.vendor ?? '',
+      architecture: info.architecture ?? '',
+      description: info.description ?? '',
+      ...(info.device ? { device: info.device } : {}),
+    };
+    if (features.includes('timestamp-query')) this.#timestamps = true;
+  }
+
+  recordFirstFrame(ms: number): void {
+    if (this.#firstFrameMs === null) this.#firstFrameMs = round3(ms);
+  }
+
+  recordError(message: string): void {
+    this.#errors.push(message);
+  }
+
+  write(records: ObsRecord[], _ctx: ObsContext): void {
+    for (const r of records) {
+      if (r.th !== 'main') this.#workerThreads.add(r.th);
+      if (r.k === 'hist') {
+        const key = `${r.th}:${r.n}`;
+        const win: HistWindow = {
+          count: r.count,
+          p50: r.p50,
+          p95: r.p95,
+          p99: r.p99,
+          max: r.max,
+        };
+        const prev = this.#hists.get(key);
+        if (prev) {
+          prev.windows.push(win);
+        } else {
+          this.#hists.set(key, { thread: r.th, name: r.n, windows: [win] });
+        }
+        for (const fn of this.#histListeners) fn(r.th);
+      } else if (r.k === 'span') {
+        const key = `${r.th}:${r.n}`;
+        let bucket = this.#spans.get(key);
+        if (!bucket) {
+          bucket = { thread: r.th, name: r.n, values: [] };
+          this.#spans.set(key, bucket);
+        }
+        bucket.values.push(r.d);
+      } else if (r.k === 'count') {
+        const key = `${r.th}:${r.n}`;
+        this.#counts.set(key, (this.#counts.get(key) ?? 0) + r.v);
+      } else if (r.k === 'error') {
+        this.#errors.push(`[${r.th}] ${r.msg}`);
+      } else if (r.k === 'event') {
+        if (r.n === 'first-frame' && typeof r.d?.ms === 'number') {
+          this.recordFirstFrame(r.d.ms);
+        } else if (r.n === 'gpu' && r.d) {
+          const d = r.d;
+          this.#adapter = {
+            vendor: typeof d.vendor === 'string' ? d.vendor : this.#adapter.vendor,
+            architecture:
+              typeof d.architecture === 'string' ? d.architecture : this.#adapter.architecture,
+            description:
+              typeof d.description === 'string' ? d.description : this.#adapter.description,
+            ...(typeof d.device === 'string' && d.device ? { device: d.device } : {}),
+          };
+          if (d.timestamps === true) this.#timestamps = true;
+        } else if (r.n === 'render.fatal') {
+          this.#errors.push(`[render] fatal: ${String(dField(r.d, 'reason'))}`);
+        }
+      }
+    }
+  }
+
+  summary(meta: {
+    scene: string;
+    address: string;
+    quality: Quality;
+    durationS: number;
+    elapsedMs: number;
+    fallbackGpuLabel?: string;
+  }): BenchResult {
+    const adapter: BenchAdapterInfo = { ...this.#adapter };
+    if (!adapter.description && !adapter.vendor && meta.fallbackGpuLabel) {
+      adapter.description = meta.fallbackGpuLabel;
+    }
+
+    const hists: Record<string, BenchHistSummary> = {};
+    const threads: Record<string, BenchHistSummary> = {};
+    const passes: Record<string, BenchHistSummary> = {};
+
+    const addSummary = (thread: string, name: string, summary: BenchHistSummary): void => {
+      const key = `${thread}:${name}`;
+      hists[key] = summary;
+      if (isPassMetric(name)) {
+        passes[name] = summary;
+      } else if (isThreadMetric(name)) {
+        threads[name] = summary;
+      }
+    };
+
+    for (const b of this.#hists.values()) {
+      const nonEmpty = b.windows.filter((w) => w.count > 0);
+      if (nonEmpty.length === 0) continue;
+      addSummary(b.thread, b.name, mergeHistWindows(nonEmpty));
+    }
+
+    // For short runs that finish before a worker's 5 s histogram flush, fall back to spans.
+    for (const [key, s] of this.#spans.entries()) {
+      if (hists[key] || s.values.length === 0) continue;
+      if (!isThreadMetric(s.name) && !isPassMetric(s.name)) continue;
+      addSummary(s.thread, s.name, summaryFromSamples(s.values));
+    }
+
+    const counts: Record<string, number> = {};
+    for (const [k, v] of [...this.#counts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      counts[k] = round3(v);
+    }
+
+    return {
+      scene: meta.scene,
+      address: meta.address,
+      quality: meta.quality,
+      durationS: meta.durationS,
+      elapsedMs: round3(meta.elapsedMs),
+      firstFrameMs: this.#firstFrameMs,
+      adapter,
+      isSoftwareAdapter: isSoftwareAdapterInfo(adapter),
+      timestamps: this.#timestamps,
+      threads: sortRecord(threads),
+      passes: sortRecord(passes),
+      hists: sortRecord(hists),
+      counts,
+      errors: [...this.#errors],
+    };
+  }
+}
+
+function dField(d: Record<string, unknown> | undefined, key: string): unknown {
+  return d ? d[key] : undefined;
+}
+
+function sortRecord<T>(rec: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const k of Object.keys(rec).sort()) {
+    out[k] = rec[k] as T;
+  }
+  return out;
+}
