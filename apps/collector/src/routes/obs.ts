@@ -143,7 +143,7 @@ export async function planBatch(
           const resolved = await resolveStack(r.stack, mapStore);
           if (resolved.resolvedCount > 0) {
             resolvedStack = await scrubFreeText(resolved.resolved, MAX_STACK);
-            fingerprintStack = resolved.resolved;
+            fingerprintStack = resolved.fingerprintStack;
           }
         }
         rows.push({

@@ -425,6 +425,85 @@ describe('collector obs ingest wiring and deploy map relocation', () => {
     expect(errA?.fingerprint).toBe(errB?.fingerprint);
   });
 
+  it('keeps distinct fingerprints for unnamed mappings at different sites in the same file while matching across builds', async () => {
+    const mapBuild1 = makeTestMap(
+      [
+        { genLine: 0, genCol: 4, sourceIdx: 0, origLine: 41, origCol: 2 },
+        { genLine: 0, genCol: 20, sourceIdx: 0, origLine: 209, origCol: 8 },
+      ],
+      ['../../packages/sim/src/step.ts'],
+    );
+    const mapBuild2 = makeTestMap(
+      [{ genLine: 0, genCol: 10, sourceIdx: 0, origLine: 41, origCol: 2 }],
+      ['../../packages/sim/src/step.ts'],
+    );
+    const assets: Pick<Fetcher, 'fetch'> = {
+      async fetch(input) {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('/__sourcemaps__/assets/sim-aaaa1111.js.map')) {
+          return new Response(mapBuild1, { status: 200 });
+        }
+        if (url.endsWith('/__sourcemaps__/assets/sim-bbbb2222.js.map')) {
+          return new Response(mapBuild2, { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    };
+    const store = createAssetsMapStore(assets, 'https://arcward.app');
+
+    const siteA1 = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 1,
+          msg: 'invalid state',
+          stack: 'Error: invalid state\n    at a (https://arcward.app/assets/sim-aaaa1111.js:1:5)',
+        },
+      ]),
+      'preview',
+      1000,
+      store,
+    );
+    const siteA2 = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 2,
+          msg: 'invalid state',
+          stack: 'Error: invalid state\n    at z (https://arcward.app/assets/sim-bbbb2222.js:1:11)',
+        },
+      ]),
+      'preview',
+      2000,
+      store,
+    );
+    const siteB1 = await planBatch(
+      batch([
+        {
+          k: 'error',
+          th: 'sim',
+          t: 3,
+          msg: 'invalid state',
+          stack: 'Error: invalid state\n    at b (https://arcward.app/assets/sim-aaaa1111.js:1:21)',
+        },
+      ]),
+      'preview',
+      3000,
+      store,
+    );
+
+    const fpA1 = siteA1.rows[0]?.values.fingerprint;
+    const fpA2 = siteA2.rows[0]?.values.fingerprint;
+    const fpB1 = siteB1.rows[0]?.values.fingerprint;
+    expect(fpA1).toBe(fpA2);
+    expect(fpA1).not.toBe(fpB1);
+    expect(siteA1.rows[0]?.values.resolved_stack).toContain('at packages/sim/src/step.ts:42:3');
+    expect(siteB1.rows[0]?.values.resolved_stack).toContain('at packages/sim/src/step.ts:210:9');
+  });
+
   it('preserves existing resolved_stack on conflict when a later occurrence is unresolved', () => {
     let capturedSql = '';
     const fakeDb = {
