@@ -37,16 +37,27 @@ export interface Orientation {
 /** Floor modulo: result in [0, n). Exact for the magnitudes used here. */
 export function floorMod(a: number, n: number): number {
   const r = a % n;
-  return r < 0 ? r + n : r;
+  if (r === 0) return 0;
+  if (r < 0) {
+    const wrapped = r + n;
+    return wrapped >= n ? 0 : wrapped;
+  }
+  return r;
 }
 
 /** Tile edge in metres at a level. */
 export function tileEdgeM(level: number): number {
+  if (!Number.isInteger(level) || level < 0 || level >= TILE_LEVELS) {
+    throw new RangeError(`tile level must be an integer in [0, ${TILE_LEVELS - 1}], got ${level}`);
+  }
   return TILE_BASE_M * (1 << level);
 }
 
 /** How many tiles of a level fit round the ring. Throws if the circumference is not quantised. */
 export function tilesAround(level: number, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    throw new RangeError(`circumference ${circumferenceM} m must be finite and positive`);
+  }
   const n = circumferenceM / tileEdgeM(level);
   if (!Number.isInteger(n)) {
     throw new Error(
@@ -84,9 +95,20 @@ export function fromAbsS(absSM: number, circumferenceM: number, u = 0, h = 0): R
 
 /** Re-normalises a position whose `s` has run outside [0, 64), wrapping round the ring. */
 export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
-  if (pos.s >= 0 && pos.s < TILE_BASE_M) return pos;
-  let carry = Math.floor(pos.s / TILE_BASE_M);
-  let s = pos.s - carry * TILE_BASE_M;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (
+    pos.s >= 0 &&
+    pos.s < TILE_BASE_M &&
+    Number.isInteger(pos.ts0) &&
+    pos.ts0 >= 0 &&
+    pos.ts0 < tiles
+  ) {
+    return pos;
+  }
+  const ts0Floor = Math.floor(pos.ts0);
+  const sTotal = pos.s + (pos.ts0 - ts0Floor) * TILE_BASE_M;
+  let carry = Math.floor(sTotal / TILE_BASE_M);
+  let s = sTotal - carry * TILE_BASE_M;
   // A tiny negative s (say -1e-15) rounds up to exactly one tile; it is the start of the next one.
   if (s >= TILE_BASE_M) {
     s = 0;
@@ -95,10 +117,9 @@ export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
     // A denormal negative s divides to -0, so no carry was taken; it is the start of this tile.
     s = 0;
   }
-  const tiles = circumferenceM / TILE_BASE_M;
   return {
-    ts0: floorMod(pos.ts0 + carry, tiles),
-    s,
+    ts0: floorMod(ts0Floor + carry, tiles),
+    s: s === 0 ? 0 : s,
     u: pos.u,
     h: pos.h,
   };
@@ -112,7 +133,7 @@ export function deltaS(a: number, b: number, circumferenceM: number): number {
   let d = (b - a) % circumferenceM;
   if (d > circumferenceM / 2) d -= circumferenceM;
   else if (d <= -circumferenceM / 2) d += circumferenceM;
-  return d;
+  return d === 0 ? 0 : d;
 }
 
 /** deltaS between two RingPos, computed from tile indices first so it stays exact far from 0. */

@@ -5,6 +5,7 @@ import {
   childKeys,
   deltaPosS,
   deltaS,
+  floorMod,
   fromAbsS,
   normalisePos,
   parentKey,
@@ -125,5 +126,51 @@ describe('positions along the ring', () => {
     const b = fromAbsS(0.5, C);
     expect(deltaPosS(a, b, C)).toBe(0.75);
     expect(deltaPosS(b, a, C)).toBe(-0.75);
+  });
+
+  it('guards floorMod tiny-negative wrap & -0, normalisePos out-of-range/fractional ts0, tileEdgeM/tilesAround, and deltaS -0 (#683)', () => {
+    const C = PRESETS.great;
+    // Tiny negative wraps to exact 0 instead of rounding up to C (which made fromAbsS produce ts0 === tilesAround).
+    expect(floorMod(-1e-5, C)).toBe(0);
+    expect(Object.is(floorMod(-64, 64), 0)).toBe(true);
+    const wrapped = fromAbsS(-1e-5, C);
+    expect(wrapped.ts0).toBe(0);
+    expect(wrapped.s).toBe(0);
+
+    // normalisePos wraps out-of-range and fractional ts0 even when 0 <= s < 64.
+    const smallC = PRESETS.small;
+    const smallTiles = smallC / TILE_BASE_M;
+    expect(normalisePos({ ts0: -1, s: 10, u: 0, h: 0 }, smallC)).toEqual({
+      ts0: smallTiles - 1,
+      s: 10,
+      u: 0,
+      h: 0,
+    });
+    expect(normalisePos({ ts0: smallTiles, s: 10, u: 0, h: 0 }, smallC)).toEqual({
+      ts0: 0,
+      s: 10,
+      u: 0,
+      h: 0,
+    });
+    expect(normalisePos({ ts0: 2.5, s: 10, u: 0, h: 0 }, smallC)).toEqual({
+      ts0: 2,
+      s: 42,
+      u: 0,
+      h: 0,
+    });
+
+    // deltaS / deltaPosS never return -0.
+    expect(Object.is(deltaS(1000, 0, 1000), 0)).toBe(true);
+    expect(
+      Object.is(deltaPosS({ ts0: 1, s: 0, u: 0, h: 0 }, { ts0: 1, s: 0, u: 0, h: 0 }, smallC), 0),
+    ).toBe(true);
+
+    // tileEdgeM & tilesAround reject invalid levels and non-positive / non-finite circumferences.
+    expect(() => tileEdgeM(-1)).toThrow(RangeError);
+    expect(() => tileEdgeM(TILE_LEVELS)).toThrow(RangeError);
+    expect(() => tileEdgeM(1.5)).toThrow(RangeError);
+    expect(() => tilesAround(0, 0)).toThrow(RangeError);
+    expect(() => tilesAround(0, -CIRC_QUANTUM_M)).toThrow(RangeError);
+    expect(() => tilesAround(0, Number.NaN)).toThrow(RangeError);
   });
 });
