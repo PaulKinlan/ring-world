@@ -72,7 +72,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | `normalRoughness` | `rgba8unorm` (octahedral N, roughness, flags) | Internal | 150 Prepass | 160 GTAO, 275 Reflections |
 | `motionVectors` | `rg16float` | Internal | 150 Prepass | 160 GTAO, 310 Clouds, 800 TAA |
-| `waterSurface` | `rgba16float` (view depth, oct N, flags) | Internal | 150 Prepass | 275 Reflections |
+| `waterSurface` | `rgba16float` (view depth, oct N, flags; the depth is coarse, about 0.5 m at 1 km, and not for placing reflection rays: #349) | Internal | 150 Prepass | 275 Reflections |
 | `ambient` | `r8unorm` | Half (hero only) | 160 GTAO | 200/220/240 Opaque (`ambientAt`) |
 | `sceneCopy` | `rgba16float` | Internal | 270 Scene Copy | 275 Reflections, 280 Water |
 | `reflection` | `rgba16float` | Half (laptop) / Full (hero) | 275 Reflections | 280 Water |

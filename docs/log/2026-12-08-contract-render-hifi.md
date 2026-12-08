@@ -5,8 +5,8 @@ Task: `contract-render-hifi` (#151, `docs/tasks/contract-render-hifi.md`), an ad
 
 Branch: `antigravity/contract-render-hifi-151`. It was started on top of the
 `contract-plants` branch (PR #308) while that waited to be merged; `main` at `10a4dcb`,
-which has both the plant contracts and the water contracts (PR #328), is now merged in,
-so the diff against `main` is this task only.
+which has both the plant contracts and the water contracts (PR #328), was merged in, and
+later `main` at `68c4b3f`, so the diff against `main` is this task only.
 
 ## What changed
 
@@ -36,7 +36,7 @@ All in `packages/core/src/`, all additions.
   and `GPU_PASS_BUDGETS_MS` with the twelve lines of design 34 for both tiers.
 - `index.ts`: exports `quality.ts` and `render-targets.ts`.
 - Tests: `render-targets.test.ts` (new, 11 tests), `quality.test.ts` (new, 9 tests),
-  `frame-uniforms.test.ts` (3 more tests, 5 in all).
+  `frame-uniforms.test.ts` (4 more tests, 6 in all).
 
 Outside `core`:
 
@@ -63,27 +63,49 @@ decision record. In short:
    it for laptops only.
 7. The hero water budget is 1.2 ms from design 34, not the 1.5 ms of design 35 (#337).
 
+## Review (second push)
+
+The automated review of the first push raised two points. Both were right.
+
+1. `writeFrameUniforms` filled a missing `prevViewProj` with `viewProj` as it stood. If
+   the writer had set `jitter`, that put jitter into a matrix documented as having none,
+   so a point that had not moved would show motion. The fallback now takes this frame's
+   jitter back out (rows 0 and 1 minus jitter times row 3), and the way jitter is applied
+   is written down: `clip.xy += jitter.xy * clip.w`. New test: a jittered matrix with no
+   previous matrix gives back the plain matrix exactly, and a projected point shows no
+   motion once the jitter is removed.
+2. I had described the depth in `waterSurface` as metres. In a 16-bit float that
+   overflows at 65.5 km and is only good to about 0.5 m at 1 km, which
+   `docs/tasks/render-reflections.md` already warns about. The contract now fixes the
+   format and says what the target is for, states that limit, and leaves the channel
+   layout to the water task. Where reflections get a precise start point is a design
+   question, filed as #349 with three options. Nothing reads or writes the target yet.
+
 ## Checks
 
-Run on this machine (macOS, Apple GPU, Chromium from Playwright), on the merge commit
-`8ca4e14` plus the docs edits.
+Run on this machine (macOS, Apple GPU, Chromium from Playwright). The final state is
+this branch with `main` at `68c4b3f` merged in.
 
-- `pnpm --filter @arcward/core test`: 9 files, 69 tests passed.
+- `pnpm --filter @arcward/core test`: 9 files, 70 tests passed.
 - `pnpm --filter @arcward/core typecheck`: no errors. The type assertions
   (`expectTypeOf`) in the new tests are checked here.
-- `pnpm exec biome check packages/core/src`: no errors after formatting two files.
-- `pnpm check:all` (repo checks, then typecheck, lint and test for the whole workspace):
-  - First run: 74 of 75 tasks passed. `@arcward/ui#test` failed with "Failed to connect
-    to the browser session ... within the timeout": Vitest could not start its Chromium
-    page for the browser tests, and no ui test file failed (4 files, 16 tests ran, all
-    passed; the other 12 files never started). Several other agents were running
-    Chromium on the same machine at the time.
-  - Second run, nothing changed in between except Markdown: 75 of 75 passed. 74 came
-    from the cache and `@arcward/ui#test` ran again: 16 files, 66 tests passed.
-  - In the first run `@arcward/render#test` (27 files, 123 tests, including the WebGPU
-    tests on the real GPU) and `@arcward/web#test` (13 files, 69 tests, and 4 files, 23
-    tests for the copy fallback) passed with the 528-byte block, with no change to
-    either package.
+- `pnpm exec biome check packages/core/src`: no errors.
+- `pnpm check:all` (repo checks, then typecheck, lint and test for the whole workspace)
+  was run four times, two for each push. Both pushes went the same way:
+  - First push, run 1: 74 of 75 tasks passed. `@arcward/ui#test` failed with "Failed to
+    connect to the browser session ... within the timeout": Vitest could not start its
+    Chromium page, and no ui test failed (4 files, 16 tests ran and passed; the other 12
+    files never started). Run 2, with only Markdown changed: 75 of 75, of which 74 came
+    from the cache and `@arcward/ui#test` ran again (16 files, 66 tests passed).
+  - Second push, run 3: 74 of 75. The same error, this time in `@arcward/obs#test` (9
+    files, 57 tests ran and passed; 3 browser files never started). Another agent's full
+    check was running at the same time. Run 4, with only Markdown changed: 75 of 75, 74
+    from the cache, `@arcward/obs#test` ran again (12 files, 66 tests passed).
+  - So every task has passed on the final code, but never all 75 in one uncached run.
+    The failure is not in this change: it is filed as #354.
+  - `@arcward/render#test` (27 files, 123 tests, including the WebGPU tests on the real
+    GPU) and `@arcward/web#test` passed in runs 1 and 3 with the 528-byte block, with no
+    change to either package.
 - Nothing outside `packages/core` and `docs/` changed.
 
 No budget applies: the task has no GPU or timed work.
@@ -94,8 +116,12 @@ No budget applies: the task has no GPU or timed work.
   the water tasks.
 - #338: `SKY_PASS_ORDER` in `packages/render/src/sky/pass.ts` is 240, the same as
   `PASS_ORDER.groundcover` since #80.
+- #349: `waterSurface` cannot hold a depth precise enough to start reflection rays
+  (from the review, above).
+- #354: browser test runs fail at random with "Failed to connect to the browser
+  session" when several agents test at once (the two failed `check:all` runs above).
 - #316 (filed earlier today): `job-pool.browser.test.ts` "skip a sent job" test races
-  locally. It passed in both `check:all` runs here.
+  locally. It passed in every `check:all` run here.
 
 ## Not done, on purpose
 
