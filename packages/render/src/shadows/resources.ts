@@ -32,6 +32,7 @@ export class ShadowResources {
   #cascadeMap: GPUTextureView | null = null;
   #hfShadow: GPUTextureView | null = null;
   #cloudShadow: GPUTextureView | null = null;
+  #contactShadow: GPUTextureView | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #dirty = true;
 
@@ -79,6 +80,11 @@ export class ShadowResources {
         },
         {
           binding: SHADOW_BINDING.cloudShadow,
+          visibility,
+          texture: { sampleType: 'float', viewDimension: '2d' },
+        },
+        {
+          binding: SHADOW_BINDING.contactShadow,
           visibility,
           texture: { sampleType: 'float', viewDimension: '2d' },
         },
@@ -161,6 +167,27 @@ export class ShadowResources {
     this.#bindGroup = null;
   }
 
+  /** Screen-space contact shadow texture (hero tier), or null when disabled. */
+  setContactShadow(view: GPUTextureView | null, fadeStartM = 30, fadeEndM = 45): void {
+    const O = SHADOW_UNIFORM_OFFSETS;
+    const u = this.uniformData;
+    const enabled = view ? 1 : 0;
+    if (
+      u[O.contactInfo] !== enabled ||
+      u[O.contactInfo + 1] !== fadeStartM ||
+      u[O.contactInfo + 2] !== fadeEndM
+    ) {
+      u[O.contactInfo] = enabled;
+      u[O.contactInfo + 1] = fadeStartM;
+      u[O.contactInfo + 2] = fadeEndM;
+      u[O.contactInfo + 3] = 0;
+      this.#dirty = true;
+    }
+    if (view === this.#contactShadow) return;
+    this.#contactShadow = view;
+    this.#bindGroup = null;
+  }
+
   /**
    * The bind group for `layout`. Ask for it each frame instead of keeping it: it is a new
    * object only after one of the textures was replaced.
@@ -177,6 +204,7 @@ export class ShadowResources {
         { binding: SHADOW_BINDING.hfShadow, resource: this.#hfShadow ?? this.#noHfView },
         { binding: SHADOW_BINDING.linearSampler, resource: this.#linearSampler },
         { binding: SHADOW_BINDING.cloudShadow, resource: this.#cloudShadow ?? this.#whiteView },
+        { binding: SHADOW_BINDING.contactShadow, resource: this.#contactShadow ?? this.#whiteView },
       ],
     });
     return this.#bindGroup;
