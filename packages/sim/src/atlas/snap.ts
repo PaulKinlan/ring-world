@@ -1,6 +1,5 @@
 // Angular snapping of a survey ray to the best notable feature within 2 degrees (20).
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
-import type { Feature } from './contract-mirror.ts';
+import { deltaPosS, type Feature, type RingPos, type RingSpec } from '@arcward/core';
 
 /** Angular cone half-angle within which the survey pointer snaps to a feature (degrees). */
 export const SURVEY_SNAP_DEG = 2;

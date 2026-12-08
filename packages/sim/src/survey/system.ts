@@ -26,8 +26,7 @@ export const system: System = {
         : null;
     world.outbox.push({ v: 1, type: 'survey', ...result });
     if (discovery) {
-      // TODO(#456): drop cast once `discovery` joins `@arcward/core`'s `SimToMain`.
-      (world.outbox as unknown[]).push(discovery);
+      world.outbox.push(discovery);
     }
   },
 };

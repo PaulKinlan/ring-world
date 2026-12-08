@@ -1,8 +1,5 @@
 // Pure, deterministic ring atlas state: discoveries, visited sectors, waypoints and sync throttling.
 // No wall-clock time is consulted except via the caller-provided `atMs` timestamp on entries.
-import type { RingKey, RingPos } from '@arcward/core';
-import { obs } from '@arcward/obs';
-import { TICK_HZ } from '../core/sim.ts';
 import {
   type AtlasEntry,
   type AtlasSnapshot,
@@ -11,8 +8,12 @@ import {
   type FeatureKind,
   type FeatureRef,
   featureRefKey,
+  type RingKey,
+  type RingPos,
   type Waypoint,
-} from './contract-mirror.ts';
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { TICK_HZ } from '../core/sim.ts';
 
 /** Feature flag enabling the sim atlas system (`?flags=sim-atlas`). */
 export const SIM_ATLAS_FLAG = 'sim-atlas';

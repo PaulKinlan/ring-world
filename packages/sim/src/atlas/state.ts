@@ -1,13 +1,19 @@
 // Per-world atlas runtime, walking-scale query cache, feature source binding and survey hook.
 import { SECTOR_I_LIMIT, SECTOR_J_LIMIT } from '@arcward/address';
 import {
+  type AtlasSnapshot,
   absS,
   deltaPosS,
+  type Feature,
+  type FeatureRef,
   floorMod,
   type RingKey,
   type RingPos,
   type RingSpec,
+  type SimToMain,
+  type SurveyResult,
   TILE_BASE_M,
+  type Waypoint,
 } from '@arcward/core';
 import { nowEpoch } from '@arcward/obs';
 import { ringKey, sectorSizeM } from '@arcward/ringspec';
@@ -15,16 +21,15 @@ import type { View, World } from '../core/types.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
 import { RingAtlas, SIM_ATLAS_FLAG, type WaypointIdCounter, withinArrivalHeight } from './atlas.ts';
-import type {
-  AtlasSnapshot,
-  ExploreSimToMain,
-  Feature,
-  FeatureRef,
-  FeatureSource,
-  SurveyResultWithFeature,
-  Waypoint,
-} from './contract-mirror.ts';
 import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
+
+/** Query boundary matching `@arcward/worldgen`'s `featuresNear` (injectable for deterministic tests). */
+export interface FeatureSource {
+  featuresNear(spec: RingSpec, pos: RingPos, radiusM: number): readonly Feature[];
+}
+
+/** Outbox message union emitted for newly recorded discoveries. */
+export type DiscoveryMessage = Extract<SimToMain, { type: 'discovery' }>;
 
 /** Query radius cached per 64 m tile cell around the player so a still player makes zero lookups. */
 export const ATLAS_QUERY_RADIUS_M = 512;
@@ -127,9 +132,8 @@ function activeSource(rt: AtlasRuntime): FeatureSource {
   return rt.source ?? EMPTY_SOURCE;
 }
 
-function pushOutbox(world: World, msg: ExploreSimToMain): void {
-  // TODO(#456): drop cast once `discovery` and `atlas` join `@arcward/core`'s `SimToMain`.
-  (world.outbox as unknown as ExploreSimToMain[]).push(msg);
+function pushOutbox(world: World, msg: Extract<SimToMain, { type: 'discovery' | 'atlas' }>): void {
+  world.outbox.push(msg);
 }
 
 /** Attaches a feature source (e.g. a deterministic fake in tests); `null` restores the default. */
@@ -194,11 +198,11 @@ export function handleClearWaypoint(world: World, id: number): boolean {
 export function attachSurveyFeature(
   world: World,
   ring: RingSpec,
-  result: SurveyResultWithFeature,
+  result: SurveyResult,
   hitPos: RingPos,
   hitDistM: number,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
-): ExploreSimToMain | null {
+): DiscoveryMessage | null {
   if (!atlasEnabled(world)) return null;
   const rt = runtime(world);
   const candidates = activeSource(rt).featuresNear(ring, hitPos, surveySnapQueryRadiusM(hitDistM));

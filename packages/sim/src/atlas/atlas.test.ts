@@ -1,4 +1,12 @@
-import { emptyInputState, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  type AtlasSnapshot,
+  emptyInputState,
+  type Feature,
+  type RingPos,
+  type RingSpec,
+  type SimToMain,
+  type SurveyResult,
+} from '@arcward/core';
 import { presets, ringKey, ringSpecFromSeed, sectorSizeM } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { stepWorld, TICK_S } from '../core/sim.ts';
@@ -6,16 +14,10 @@ import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { ATLAS_SYNC_INTERVAL_TICKS, MAX_WAYPOINTS, RingAtlas, SIM_ATLAS_FLAG } from './atlas.ts';
-import type {
-  AtlasSnapshot,
-  ExploreSimToMain,
-  Feature,
-  FeatureSource,
-  SurveyResultWithFeature,
-} from './contract-mirror.ts';
 import { snapFeatureOnRay } from './snap.ts';
 import {
   attachSurveyFeature,
+  type FeatureSource,
   getWorldAtlas,
   handleClearWaypoint,
   handleLoadAtlas,
@@ -25,6 +27,8 @@ import {
   stepAtlas,
 } from './state.ts';
 import { system as atlasSystem } from './system.ts';
+
+type AtlasOutMessage = Extract<SimToMain, { type: 'discovery' | 'atlas' }>;
 
 function makeRing(seed = 7n): RingSpec {
   return ringSpecFromSeed(seed, `atlas-${seed}`, presets.small).spec;
@@ -42,11 +46,10 @@ function makeFeature(over: Partial<Feature> = {}): Feature {
   };
 }
 
-function drainAtlasMessages(world: { outbox: unknown[] }): ExploreSimToMain[] {
-  const out: ExploreSimToMain[] = [];
+function drainAtlasMessages(world: { outbox: SimToMain[] }): AtlasOutMessage[] {
+  const out: AtlasOutMessage[] = [];
   for (const m of world.outbox) {
-    const typed = m as ExploreSimToMain;
-    if (typed.type === 'discovery' || typed.type === 'atlas') out.push(typed);
+    if (m.type === 'discovery' || m.type === 'atlas') out.push(m);
   }
   world.outbox.length = 0;
   return out;
@@ -96,7 +99,7 @@ describe('sim-atlas', () => {
 
     const consumed = { x: 0, y: 0 };
     const input = emptyInputState();
-    const discoveries: ExploreSimToMain[] = [];
+    const discoveries: AtlasOutMessage[] = [];
     for (let i = 0; i < 180; i++) {
       clockMs += 16;
       stepWorld(world, [atlasSystem], input, consumed, TICK_S);
@@ -188,7 +191,7 @@ describe('sim-atlas', () => {
     setWorldFeatureSource(world, fakeSource([lowOnAxis, highWithinCone]).source);
     setRing(world, ring, origin, [0, 0]);
 
-    const firstSurvey: SurveyResultWithFeature = { kind: 'ground', distanceM: 640 };
+    const firstSurvey: SurveyResult = { kind: 'ground', distanceM: 640 };
     const firstMsg = attachSurveyFeature(
       world,
       ring,
@@ -205,7 +208,7 @@ describe('sim-atlas', () => {
     expect(firstMsg).toMatchObject({ type: 'discovery', entry: { how: 'surveyed', atMs: 5_000 } });
 
     // Second survey marks the readout as already discovered and emits no duplicate discovery event.
-    const secondSurvey: SurveyResultWithFeature = { kind: 'ground', distanceM: 640 };
+    const secondSurvey: SurveyResult = { kind: 'ground', distanceM: 640 };
     const secondMsg = attachSurveyFeature(
       world,
       ring,
