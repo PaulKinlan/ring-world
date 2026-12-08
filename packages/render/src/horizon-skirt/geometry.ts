@@ -1,0 +1,94 @@
+// Pure layout, radial-range, and uniform packing helpers for the curved overview horizon skirt
+// (issue #266 PR 2 of 2). Draws behind resident CDLOD terrain (reversed-Z depthCompare: 'greater')
+// using already-streamed OverviewData so teleporting or switching rings avoids raw sky gaps beneath
+// distant terrain edges.
+import type { RingPos, RingSpec } from '@arcward/core';
+import { ringFraction } from '../frame/view.ts';
+
+/** Feature flag gating OverviewSkirtPass during rollout (`?flags=overview-skirt`). */
+export const SKIRT_FLAG = 'overview-skirt';
+/** Draw right after TerrainPass (200) and before SkyPass / AtmospherePass so Early-Z skips covered tiles. */
+export const SKIRT_PASS_ORDER = 210;
+/** Circumferential segments around the camera-centred exponential polar grid. */
+export const SKIRT_ANGULAR_SEGS = 96;
+/** Exponential radial rings from `innerM` out to `outerM` (96 * 24 * 2 = 4,608 triangles). */
+export const SKIRT_RADIAL_RINGS = 24;
+/** Total procedural vertex invocations issued by the single bufferless draw call. */
+export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
+/** Uniform buffer layout size in float32 lanes (5 × vec4<f32> = 80 bytes). */
+export const SKIRT_UNIFORM_FLOATS = 20;
+export const SKIRT_UNIFORM_BYTES = SKIRT_UNIFORM_FLOATS * 4;
+
+/** Default inner radius (metres) around the camera where the fallback skirt starts. */
+export const SKIRT_INNER_MIN_M = 256;
+/** Default outer horizon radius cap (metres), clamped further to one quarter of ring circumference. */
+export const SKIRT_OUTER_MAX_M = 280_000;
+/** Vertical downward bias (metres) + distance slope keeping the skirt strictly beneath settled CDLOD tiles. */
+export const SKIRT_BIAS_BASE_M = 18;
+export const SKIRT_BIAS_SLOPE = 0.008;
+
+export interface SkirtRange {
+  readonly innerM: number;
+  readonly outerM: number;
+  readonly logRatio: number;
+}
+
+/** Computes safe inner/outer radial bounds (metres) scaled to `ring.circumferenceM`. */
+export function computeSkirtRange(ring: RingSpec): SkirtRange {
+  const circ = Math.max(2_000, ring.circumferenceM);
+  const outerM = Math.min(SKIRT_OUTER_MAX_M, circ * 0.25);
+  const innerM = Math.min(SKIRT_INNER_MIN_M, outerM * 0.125);
+  const logRatio = Math.log(Math.max(1.0001, outerM / Math.max(1, innerM)));
+  return { innerM, outerM, logRatio };
+}
+
+/**
+ * Packs float64-reduced camera coordinates, rim bounds, exponential radial spacing, overview
+ * inverse texel sizes, and atmosphere tint into `out` (`length >= SKIRT_UNIFORM_FLOATS`).
+ */
+export function packSkirtUniforms(
+  ring: RingSpec,
+  camPos: RingPos,
+  overviewWidth: number,
+  overviewHeight: number,
+  maxMip: number,
+  out: Float32Array,
+  options?: { readonly biasBaseM?: number; readonly biasSlope?: number },
+): void {
+  const circ = Math.max(1, ring.circumferenceM);
+  const halfW = Math.max(1, 0.5 * ring.widthM);
+  const camSNorm = ringFraction(camPos.ts0, camPos.s, circ);
+  const camU = camPos.u;
+  const camH = camPos.h;
+  const range = computeSkirtRange(ring);
+  const biasBaseM = options?.biasBaseM ?? SKIRT_BIAS_BASE_M;
+  const biasSlope = options?.biasSlope ?? SKIRT_BIAS_SLOPE;
+  const tint = ring.atmosphere.tintRGB;
+  const hasAir = ring.atmosphere.density > 0 ? 1 : 0;
+
+  // cam: x = camSNorm [0,1), y = camH (m), z = uMinRel (m), w = uMaxRel (m)
+  out[0] = camSNorm;
+  out[1] = camH;
+  out[2] = -halfW - camU;
+  out[3] = halfW - camU;
+  // ring: x = 1 / circ, y = 1 / halfW, z = camUNorm, w = waterLevelM (datum = 0)
+  out[4] = 1 / circ;
+  out[5] = 1 / halfW;
+  out[6] = camU / halfW;
+  out[7] = 0;
+  // radial: x = innerM, y = log(outerM / innerM), z = biasBaseM, w = biasSlope
+  out[8] = range.innerM;
+  out[9] = range.logRatio;
+  out[10] = biasBaseM;
+  out[11] = biasSlope;
+  // tex: x = 1 / width, y = 1 / height, z = maxMip, w = hasAir
+  out[12] = 1 / Math.max(1, overviewWidth);
+  out[13] = 1 / Math.max(1, overviewHeight);
+  out[14] = Math.max(0, maxMip);
+  out[15] = hasAir;
+  // tint: xyz = linear atmosphere tint, w = 1 / (outerM) for mip/relief selection
+  out[16] = tint[0];
+  out[17] = tint[1];
+  out[18] = tint[2];
+  out[19] = 1 / range.outerM;
+}
