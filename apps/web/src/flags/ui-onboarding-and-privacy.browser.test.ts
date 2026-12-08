@@ -246,7 +246,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
     expect(message.textContent).toContain('device lost');
   });
 
-  it('still shows SKELETON_HINT and #skeleton-status when no replacing overlay flag is active', async () => {
+  it('still shows SKELETON_HINT and #skeleton-status when the overlay is switched off', async () => {
     const { canvas, message } = mountDom();
     const { workers } = makeFakeWorkers(true);
 
@@ -254,7 +254,11 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
       {
         canvas,
         message,
-        location: { pathname: '/r/amber-hollow', search: '', hash: '' },
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=no-ui-onboarding-and-privacy',
+          hash: '',
+        },
         history: { state: null, replaceState: () => {} },
         workers,
         hasWebGPU: true,

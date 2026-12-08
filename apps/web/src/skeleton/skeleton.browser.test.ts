@@ -143,7 +143,13 @@ const modes: { label: string; flags: string[]; shared: boolean }[] = crossOrigin
  * software WebGPU slow the page's frames enough to time out a canvas screenshot. The
  * defaults themselves are covered under 'defaults'.
  */
-const PLUMBING = ['debug-grid', 'no-render-terrain', 'no-render-atmosphere'];
+const PLUMBING = [
+  'debug-grid',
+  'no-render-terrain',
+  'no-render-atmosphere',
+  // The skeleton's own hint and status line are what these tests read.
+  'no-ui-onboarding-and-privacy',
+];
 
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
   it('starts both workers, moves under keyboard and mouse, and presents a frame', async () => {
@@ -353,6 +359,7 @@ describe('defaults', () => {
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-sky');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-atmosphere');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-terrain');
+    expect(SKELETON_DEFAULT_FLAGS).toContain('ui-onboarding-and-privacy');
   });
 });
 

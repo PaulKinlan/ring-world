@@ -2,9 +2,9 @@
 // Boots the real startApp with the real @arcward/sim and @arcward/render workers,
 // applies the target world address from `?address=...`, and attaches either `?bench=<scene>`
 // or `?benchShot=1` (for --gpu-check screenshots).
-import { parseFlags, type Quality } from '@arcward/core';
-import { startApp, type WorkerFactory } from '../app.ts';
-import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import type { Quality } from '@arcward/core';
+import type { WorkerFactory } from '../app.ts';
+import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import { attachBench } from './harness.ts';
 import type { BenchAdapterInfo } from './types.ts';
@@ -45,6 +45,17 @@ function targetLocation(search: string): { pathname: string; search: string; has
   return { pathname: u.pathname, search: u.search, hash: u.hash };
 }
 
+function withFlag(
+  l: { pathname: string; search: string; hash: string },
+  flag: string,
+): { pathname: string; search: string; hash: string } {
+  const q = new URLSearchParams(l.search);
+  const flags = (q.get('flags') ?? '').split(',').filter(Boolean);
+  if (!flags.includes(flag)) flags.push(flag);
+  q.set('flags', flags.join(','));
+  return { ...l, search: `?${q.toString()}` };
+}
+
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const message = document.getElementById('boot-message') as HTMLElement;
 const runnerSearch = location.search;
@@ -54,20 +65,20 @@ const noopHistory: Pick<History, 'replaceState' | 'state'> = {
   replaceState: () => {},
 };
 
-// The same default features as the game page (skeleton/wire.ts), so benchmarks and GPU
-// checks measure the M1 page as players get it; `?flags=no-<flag>` still turns one off.
-const requestedFlags = parseFlags(loc.search);
-const app = startApp({
+// The game page itself (skeleton/wire.ts): the same default features and page overlay,
+// so benchmarks measure the M1 page as players get it; `?flags=no-<flag>` still turns one
+// off. Screenshots (`benchShot`) leave the overlay out so the reference views are clear.
+const shotOnly = new URLSearchParams(runnerSearch).get('benchShot') === '1';
+const app = startSkeleton({
   canvas,
   message,
-  location: loc,
-  workerFlags: SKELETON_DEFAULT_FLAGS.filter((f) => !requestedFlags.has(`no-${f}`)),
+  location: shotOnly ? withFlag(loc, 'no-ui-onboarding-and-privacy') : loc,
   history: noopHistory,
   workers: benchWorkers,
   telemetry: false,
   dev: false,
   reload: null,
-});
+}).app;
 
 const params = new URLSearchParams(runnerSearch);
 if (params.has('bench')) {
