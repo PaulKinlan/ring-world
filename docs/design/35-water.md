@@ -98,6 +98,17 @@ bishop rings but must coarsen on larger rings to fit the budget (proposed decisi
 `2026-12-08-province-ids-and-water-lattice`, issue #340). Rainfall at each province
 site comes from the shared climate fields (23, "Climate"; issue #339).
 
+**As built (task `worldgen-water-carve`, 2026-12-08).** Each channel cell becomes a segment
+from its centre to the downstream cell's centre (or the border crossing), with a polynomial
+meander; the surface falls linearly along it, so it never rises downstream. The ground around
+it is a parabolic channel below the surface, banks at least 0.3 m above it, then a valley floor
+blending back into the terrain within `6 x width + 40 m` (at most 0.45 of a lattice cell).
+Lakes are a smooth field over their lattice cells with a noisy shoreline; the bed falls 0.15 m
+per metre from the shore. Small gullies follow each cell's flow direction and are dry. The
+network is grown on the uncarved ground. `createWater(ctx)` answers `waterAt`; tiles fill
+`waterSurface`, `waterFlow` and `waterKind`. Details and the open choices: decision
+`2026-12-08-water-carve-choices` (proposed), question `2026-12-08-overview-inland-water`.
+
 ### River size
 
 Discharge comes from the area upstream times rainfall from the climate fields (03).

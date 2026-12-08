@@ -22,6 +22,8 @@ import {
   TERRACE_STRENGTH,
   TERRAIN_OCTAVES,
 } from '../context/ring-context.ts';
+import { GULLY_DEPTH_M } from '../water/carve/streams.ts';
+import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
@@ -47,6 +49,12 @@ const TOTAL_OCTAVE_NORM = (() => {
 // Module-level transient scratch for allocation-free per-sample province blending.
 const scratchBlend = createProvinceBlend();
 
+/**
+ * Tile levels whose octave count is at least this get the small gullies (levels 0 to 2, at
+ * most 4 m between samples); coarser samples would only alias them.
+ */
+export const GULLY_MIN_OCTAVES = TERRAIN_OCTAVES - 2;
+
 /** Number of local terrain octaves evaluated for a tile of `level` (0..12: 12 down to 0). */
 export function octavesForLevel(level: number): number {
   const o = TERRAIN_OCTAVES - Math.floor(level);
@@ -71,7 +79,10 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
     amp *= LOCAL_GAIN;
   }
   const terraceMargin = start === 0 ? ctx.maxTerraceDisplacementM : 0;
-  return ctx.maxProvinceAmplitudeM * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin;
+  // Carving to the water changes the ground with slope at most 1 in the base height, so it
+  // keeps this bound, except the gullies, which only fine levels draw.
+  const gullyMargin = start < GULLY_MIN_OCTAVES && end >= GULLY_MIN_OCTAVES ? GULLY_DEPTH_M : 0;
+  return ctx.maxProvinceAmplitudeM * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin + gullyMargin;
 }
 
 /** Layer 3: rising spill mountains of returned sediment near the rim walls (|uNorm| -> 1). */
@@ -82,15 +93,19 @@ export function evalRimHeight(uAbs: number, builderRaw: number): number {
   return rimT * rimT * (RIM_BASE_HEIGHT_M + RIM_MOD_HEIGHT_M * clamped);
 }
 
-/** Classify M1 surface material from height (m), rise/run slope, and |uNorm| in [0, 1]. */
+/**
+ * Classify M1 surface material from height (m), rise/run slope, and |uNorm| in [0, 1].
+ * `waterSurfaceM` is the local water surface (rivers, lakes), NaN where there is none.
+ */
 export function classifyMaterial(
   ctx: RingContext,
   heightM: number,
   slope: number,
   uAbs: number,
+  waterSurfaceM = Number.NaN,
 ): MaterialId {
   const ids = ctx.materialIds;
-  if (heightM <= ctx.waterLevelM) return ids.water;
+  if (heightM <= ctx.waterLevelM || heightM < waterSurfaceM) return ids.water;
   if (ctx.foundationBandM > 0 && heightM <= ctx.foundationBandM && (slope < 0.05 || slope > 1.4)) {
     return ids.foundation;
   }
@@ -103,11 +118,26 @@ export function classifyMaterial(
 }
 
 /**
- * Evaluate ground elevation in metres at an already-normalised coordinate
- * (`ts0` integer in `[0, tilesAround0)`, `s` in `[0, 64)`), stopping local terrain at
- * `octaveEnd` octaves (`1..TERRAIN_OCTAVES`). Allocates nothing.
+ * Ground elevation in metres at an already-normalised coordinate (`ts0` integer in
+ * `[0, tilesAround0)`, `s` in `[0, 64)`), stopping local terrain at `octaveEnd` octaves
+ * (`0..TERRAIN_OCTAVES`), carved to the rivers and lakes (task worldgen-water-carve).
  */
 export function evalHeightNormalised(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  octaveEnd: number,
+): number {
+  const base = evalBaseHeightNormalised(ctx, ts0, s, u, octaveEnd);
+  return carvePoint(ctx, ts0, s, u, base, octaveEnd >= GULLY_MIN_OCTAVES, null);
+}
+
+/**
+ * As `evalHeightNormalised`, without the carving: the ground the water network is grown on
+ * (rivers first, terrain to fit). Allocates nothing.
+ */
+export function evalBaseHeightNormalised(
   ctx: RingContext,
   ts0: number,
   s: number,
@@ -217,18 +247,52 @@ export function heightAt(ctx: RingContext, ts0: number, s: number, u: number): n
   return evalHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
 }
 
+const scratchInfo: WaterInfo = { kind: 0, surfaceM: Number.NaN, flowS: 0, flowU: 0 };
+
+/**
+ * Full-detail ground height at `(ts0, s, u)` (any s; normalised here), with the water there
+ * written to `info` (kind id, surface, flow), judged against that ground.
+ */
+export function groundAndWaterAt(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  info: WaterInfo,
+): number {
+  let nTs0 = ts0;
+  let nS = s;
+  if (nS < 0 || nS >= TILE_BASE_M) {
+    let carry = Math.floor(nS / TILE_BASE_M);
+    nS -= carry * TILE_BASE_M;
+    if (nS >= TILE_BASE_M) {
+      nS = 0;
+      carry += 1;
+    } else if (nS < 0) {
+      nS = 0;
+    }
+    nTs0 += carry;
+  }
+  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
+    nTs0 = floorMod(nTs0, ctx.tilesAround0);
+  }
+  const base = evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
+  return carvePoint(ctx, nTs0, nS, u, base, true, info);
+}
+
 /**
  * Evaluate full-detail surface material at `(ts0, s, u)` using a 1 m central-difference
  * slope matching level-0 tiles.
  */
 export function materialAt(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
-  const h = heightAt(ctx, ts0, s, u);
+  const h = groundAndWaterAt(ctx, ts0, s, u, scratchInfo);
+  const surface = scratchInfo.surfaceM;
   const uAbs = Math.abs(u * ctx.invHalfWidthM);
-  if (h <= ctx.waterLevelM) return ctx.materialIds.water;
+  if (h <= ctx.waterLevelM || h < surface) return ctx.materialIds.water;
   const dhds = (heightAt(ctx, ts0, s + 1, u) - heightAt(ctx, ts0, s - 1, u)) * 0.5;
   const dhdu = (heightAt(ctx, ts0, s, u + 1) - heightAt(ctx, ts0, s, u - 1)) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
-  return classifyMaterial(ctx, h, slope, uAbs);
+  return classifyMaterial(ctx, h, slope, uAbs, surface);
 }
 
 /**

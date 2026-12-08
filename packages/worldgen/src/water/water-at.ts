@@ -1,0 +1,42 @@
+// The water service (design 35, "The water query"; task worldgen-water-carve): what water
+// is at any place, as generated. Sim, survey, audio and life ask a `Water`, never worldgen.
+import { WATER_KIND_IDS, type Water, type WaterKind, type WaterSample } from '@arcward/core';
+import type { RingContext } from '../context/ring-context.ts';
+import { groundAndWaterAt } from '../terrain/layers.ts';
+import { emptyWaterInfo } from './carve/valley.ts';
+
+const KIND_BY_ID: readonly WaterKind[] = (() => {
+  const out: WaterKind[] = [];
+  for (const [k, id] of Object.entries(WATER_KIND_IDS)) out[id] = k as WaterKind;
+  return out;
+})();
+
+/**
+ * A `Water` for one ring. `waterAt(ts0, s, u)` places as `Ground.heightAt` does. Depth is
+ * measured from the carved ground (`Ground.heightAt` at the same place) to the surface.
+ * For `'none'`, `surfaceM` is not meaningful (NaN).
+ */
+export function createWater(ctx: RingContext): Water {
+  const info = emptyWaterInfo();
+  const dry = (): WaterSample => ({
+    kind: 'none',
+    surfaceM: Number.NaN,
+    depthM: 0,
+    flowS: 0,
+    flowU: 0,
+  });
+  return {
+    waterAt(ts0: number, s: number, u: number): WaterSample {
+      const ground = groundAndWaterAt(ctx, ts0, s, u, info);
+      const kind = KIND_BY_ID[info.kind] ?? 'none';
+      if (kind === 'none') return dry();
+      return {
+        kind,
+        surfaceM: info.surfaceM,
+        depthM: info.surfaceM - ground,
+        flowS: info.flowS,
+        flowU: info.flowU,
+      };
+    },
+  };
+}

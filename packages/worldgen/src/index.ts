@@ -47,6 +47,7 @@ export {
 } from './terrain/layers.ts';
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
+export { createWater } from './water/index.ts';
 export {
   discoverJobHandlers,
   type JobModule,
