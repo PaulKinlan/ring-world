@@ -50,6 +50,9 @@ each sector's grid index is encoded as two made-up pronounceable words, such as
 
 A link that stops at the sector drops you at a good viewpoint in it.
 
+The syllable table, the numbering and the 4-bit typo check are specified in
+`docs/decisions/2026-12-08-sector-word-encoding.md` and implemented in `packages/address`.
+
 ### `<x>,<y>`: position inside the sector
 
 Kilometres from the sector's centre: `x` along the ring in the spin direction, `y`
@@ -79,7 +82,8 @@ Anything not listed still comes from the name.
 
 | Parameter | Values |
 | --- | --- |
-| `class` | `great`, `orbital`, `small`, or `radius` and `width` in km |
+| `class` | `great`, `orbital`, `small`, `bishop`, `tuned` |
+| `radius`, `width` | Ring radius and width in km, instead of or as well as `class` |
 | `light` | `squares`, `orbital`, `artificial` (see 02) |
 | `day` | Day length, such as `6h` or `3d` |
 | `g` | Gravity in g |
