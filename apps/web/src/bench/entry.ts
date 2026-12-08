@@ -100,7 +100,7 @@ if (params.has('bench')) {
 } else if (shotOnly) {
   const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
-  const maxTileSettleMs = 20_000;
+  const maxTileSettleMs = 45_000;
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   const errors: string[] = [];
   let terrainSettled = false;
@@ -117,6 +117,16 @@ if (params.has('bench')) {
       let queued = 0;
       let uploaded = 0;
       for (const r of records) {
+        if (
+          r.k === 'error' &&
+          (r.d?.kind === 'terrain.tile' || r.th === 'render' || r.th.startsWith('gen'))
+        ) {
+          errors.push(`[${r.th}] ${r.msg}`);
+          terrainSettled = false;
+          wakeTileWait?.();
+          wakeTileWait = null;
+          continue;
+        }
         if (r.th !== 'render' || r.k !== 'count') continue;
         if (r.n === residentMetric) {
           sawResident = true;
@@ -131,7 +141,7 @@ if (params.has('bench')) {
       // A full 1 s render obs flush with resident tiles, zero queued tile jobs, and zero GPU
       // uploads means every visible tile has finished streaming and rendered (critical on slow
       // software WebGPU adapters like SwiftShader where fixed wall-clock settleMs is too few frames).
-      if (resident > 0 && queued === 0 && uploaded === 0) {
+      if (errors.length === 0 && resident > 0 && queued === 0 && uploaded === 0) {
         terrainSettled = true;
         wakeTileWait?.();
         wakeTileWait = null;
@@ -152,6 +162,7 @@ if (params.has('bench')) {
   });
   app.render?.on('fatal', (m) => {
     errors.push(m.reason);
+    terrainSettled = false;
     wakeTileWait?.();
     wakeTileWait = null;
   });
@@ -175,6 +186,9 @@ if (params.has('bench')) {
         await new Promise<void>((resolveWait) => {
           const timer = setTimeout(() => {
             wakeTileWait = null;
+            if (!terrainSettled && errors.length === 0) {
+              errors.push(`terrain tiles did not finish streaming within ${maxTileSettleMs} ms`);
+            }
             resolveWait();
           }, maxTileSettleMs);
           wakeTileWait = () => {
