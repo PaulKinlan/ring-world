@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Arcward concept sketch: under the ground</title>
+<meta name="claude:search" content="An animated concept sketch for the ringworld game Arcward showing a cave under the surface of the ring: glowing growth, pools, light shafts from sinkholes, and the ring's metal foundation with a window onto the stars. Pick a cave theme and drag to look around while the camera drifts through the tunnel. A dark page with one large 3D view and a few buttons. Also called a cave mood sketch or underground viewer.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --bg:#0b0d12; --panel:#141821; --line:#262c3a; --text:#e6e9f0; --dim:#98a1b3; --accent:#7fb4ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 20px 24px 8px; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; }
+  h2 { font-size: 17px; margin: 28px 0 8px; }
+  p { margin: 0 0 10px; color: var(--dim); max-width: 75ch; }
+  main { max-width: 1200px; margin: 0 auto; padding: 0 24px 48px; }
+  .stage { position: relative; background:#000; border:1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  canvas { display:block; width:100%; height: min(68vh, 640px); cursor: grab; touch-action: none; }
+  canvas:focus-visible { outline: 2px solid #9ad; outline-offset: -2px; }
+  canvas:active { cursor: grabbing; }
+  .hud { position:absolute; left:12px; top:10px; font-size:12.5px; color:#dfe6f5; text-shadow:0 1px 3px #000; pointer-events:none; max-width: 70%; }
+  .hud b { font-size: 14px; }
+  .controls { display:flex; flex-wrap:wrap; gap: 14px 22px; padding: 14px 0 0; align-items: flex-end; }
+  .group { display:flex; flex-direction:column; gap:6px; min-width: 0; }
+  .group > span { font-size:12px; color:var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; }
+  button { font: inherit; color: var(--text); background: var(--panel); border:1px solid var(--line); border-radius: 7px; padding: 8px 12px; min-height: 40px; cursor:pointer; }
+  button:hover { border-color:#3a4358; }
+  button[aria-pressed="true"] { background:#1d2a44; border-color: var(--accent); color:#fff; }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+  input[type=range] { width: 220px; max-width: 60vw; accent-color: var(--accent); height: 28px; }
+  .note { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-top:16px; }
+  .note p { margin:0 0 6px; color:var(--text); }
+  .note p:last-child { margin:0; }
+  #err { padding: 40px; color:#ffb4a8; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Under the ground</h1>
+  <p>Arcward concept sketch 03. A cave in the soil and rock between the surface and the ring's foundation. Drag to look around and scroll to zoom, or focus the picture and use the arrow keys and plus and minus. The cave is a placeholder made of noise, not world generation.</p>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="c" tabindex="0" role="application" aria-label="Animated view drifting through a cave. With the picture focused, arrow keys look around and plus and minus zoom. Use the buttons below to change the cave theme."></canvas>
+    <div class="hud" id="hud"></div>
+    <div id="err">This sketch needs WebGL 2, which this browser or device did not provide.</div>
+  </div>
+  <div class="controls">
+    <div class="group"><span>Cave</span><div class="row" id="themes"></div></div>
+    <div class="group"><span>Movement</span><div class="row"><button id="walk" aria-pressed="true">Drifting forward</button><button id="turn">Turn around</button><button id="torch" aria-pressed="true">Torch on</button></div></div>
+  </div>
+  <div class="note" id="note"></div>
+  <h2>What is physical and what is art-directed</h2>
+  <p>From the design: caves sit in the diggable layer above the ring's foundation, the foundation is a flat floor nothing digs through, and sinkholes join caves to the surface.</p>
+  <p>Art-directed: everything else. The cave shape, the glowing growth, the colours, and the window in the foundation that looks out at the stars turning below.</p>
+</main>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+out vec4 outColor;
+uniform vec2 uRes; uniform float uYaw, uPitch, uTanH, uT, uZ, uTorch, uPool, uLava, uIce, uGrow, uDeep;
+uniform vec3 cRock, cA, cB, cPool, cFog;
+
+float h31(vec3 p){ p = fract(p*vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y)*p.z); }
+float n3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3.0 - 2.0*f);
+  return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }
+float fbm(vec3 p){ return 0.5*n3(p) + 0.25*n3(p*2.03 + 7.1) + 0.125*n3(p*4.1 + 3.3); }
+
+const float FLOOR = -17.0;        // the ring foundation
+const float SHAFT = 420.0;        // a sinkhole every so often
+const float WELL = 420.0;         // and a window in the foundation, half way between
+vec2 path(float z){ return vec2(sin(z*0.021)*14.0 + sin(z*0.0083)*22.0, sin(z*0.017)*5.0 - 2.0 - uDeep); }
+float rubble(vec3 p){ return path(p.z).y - 5.0 + 3.0*(n3(vec3(p.xz*0.09, 1.0)) - 0.5) + 0.5*n3(vec3(p.xz*0.6, 2.0)); }   // the cave floor
+float shaftZ(float z){ return (floor(z/SHAFT) + 0.5)*SHAFT; }
+float wellZ(float z){ return floor(z/WELL + 0.5)*WELL; }
+
+// distance to rock: positive in open air
+float cave(vec3 p){
+  vec2 c = path(p.z);
+  float r = 15.0 + 5.0*sin(p.z*0.013) + 16.0*smoothstep(0.3, 1.0, sin(p.z*0.0075 + 1.0));
+  float d = r - length((p.xy - c)*vec2(0.8, 1.35));
+  float zs = shaftZ(p.z); vec2 cs = path(zs);
+  float sh = min(6.0 - length(p.xz - vec2(cs.x, zs)), p.y - cs.y);       // the sinkhole, open to the sky
+  d = max(d, sh);
+  d -= 16.0*(fbm(p*vec3(0.075, 0.03, 0.075)) - 0.40) + 1.6*(fbm(p*0.4) - 0.4);   // stretched upward: columns and hanging stone
+  d = min(d, (p.y - rubble(p))*0.8);
+  float zw = wellZ(p.z);
+  d = max(d, min(14.0 - length(p.xz - vec2(path(zw).x, zw)), FLOOR + 12.0 - p.y));   // the builders kept the rock back from their window
+  return min(d, p.y - FLOOR);
+}
+vec3 nrm(vec3 p){ vec2 e = vec2(0.06, 0.0);
+  return normalize(vec3(cave(p + e.xyy) - cave(p - e.xyy), cave(p + e.yxy) - cave(p - e.yxy), cave(p + e.yyx) - cave(p - e.yyx))); }
+float stars(vec3 d){ vec3 p = d*160.0; vec3 i = floor(p); vec3 f = fract(p) - 0.5;
+  float h = h31(i); return step(0.975, h)*(1.0 - smoothstep(0.0, 0.22, length(f)))*(0.5 + 5.0*fract(h*91.7)); }
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy*2.0 - uRes)/uRes.y;
+  vec3 ro = vec3(path(uZ), uZ);
+  ro.y = max(max(rubble(ro), FLOOR), uPool) + 2.4;
+  vec2 a = path(uZ + 6.0) - path(uZ); float pathYaw = atan(a.x, 6.0);
+  float yaw = uYaw + pathYaw;
+  float cp = cos(uPitch), sp = sin(uPitch);
+  vec3 f = vec3(sin(yaw)*cp, sp, cos(yaw)*cp), r = vec3(cos(yaw), 0.0, -sin(yaw)), u = cross(f, r);
+  vec3 d = normalize(f + (r*uv.x + u*uv.y)*uTanH);
+
+  float t = 0.2; bool hit = false;
+  for (int i = 0; i < 170; i++){
+    float dist = cave(ro + d*t);
+    if (dist < 0.002*t + 0.005){ hit = true; break; }
+    t += dist*0.6;
+    if (t > 260.0) break;
+  }
+  vec3 p = ro + d*t;
+  float poolY = uPool;
+  // the pool or the lava surface is a flat sheet above the foundation
+  float tw = (uPool > -50.0 && d.y < 0.0) ? (poolY - ro.y)/d.y : 1e9;
+  bool wet = tw < t && tw > 0.0;
+  if (wet){ t = tw; p = ro + d*t; hit = true; }
+
+  vec3 col = vec3(0.0);
+  vec3 torchCol = vec3(1.0, 0.82, 0.60)*uTorch;
+  float zs = shaftZ(p.z); vec2 cs = path(zs);
+  vec3 sky = mix(vec3(0.55, 0.75, 1.0), vec3(1.0, 0.98, 0.92), 0.4)*3.0;
+  if (!hit || p.y > cs.y + 55.0){ col = sky; }
+  else {
+    vec3 n = wet ? vec3(0.0, 1.0, 0.0) : nrm(p);
+    float fall = 1.0/(1.0 + t*t*0.004);
+    float ndl = max(dot(n, -d), 0.0);
+    float inShaft = (1.0 - smoothstep(4.0, 9.0, length(p.xz - vec2(cs.x, zs))))*max(n.y, 0.0);
+    float grow = fbm(p*0.33 + 17.0);
+    float gmask = smoothstep(0.52, 0.60, grow)*uGrow;
+    vec3 gcol = mix(cA, cB, smoothstep(0.35, 0.65, n3(p*0.07 + 4.0)));
+    float lamp = 0.0;
+    if (wet){
+      float fl = fbm(vec3(p.xz*0.25, uT*0.15));
+      vec3 base = cPool*(0.05 + 0.25*fall*ndl*uTorch);
+      float hot = smoothstep(0.45, 0.7, fl);
+      col = base + cPool*(uLava > 0.5 ? 0.15 + 2.6*hot : 0.35 + 0.5*hot);
+      col += torchCol*pow(ndl, 60.0)*fall*0.8*(1.0 - uLava);
+    } else if (p.y < FLOOR + 0.05){
+      // the foundation: dark metal with seams, and now and then a window
+      vec2 g = abs(fract(p.xz/6.0) - 0.5);
+      float seam = smoothstep(0.47, 0.49, max(g.x, g.y));
+      vec3 alb = mix(vec3(0.10, 0.11, 0.13), vec3(0.03, 0.03, 0.04), seam);
+      float zw = wellZ(p.z); vec2 cw = vec2(path(zw).x, zw);
+      float rw = length(p.xz - cw);
+      col = alb*(torchCol*fall*ndl*1.6 + gcol*0.10) + torchCol*pow(ndl, 40.0)*fall*0.6;
+      col += cA*seam*0.25*(0.5 + 0.5*sin(p.z*0.3 + uT));                            // light running in the seams
+      if (rw < 9.0){
+        vec3 sd = normalize(vec3(d.x, d.y, d.z) + vec3(sin(uT*0.05), 0.0, cos(uT*0.05))*0.0);
+        float ang = uT*0.03; sd.xz = mat2(cos(ang), -sin(ang), sin(ang), cos(ang))*sd.xz;   // the ring turns, so the stars drift
+        vec3 space = vec3(0.001, 0.002, 0.006) + vec3(0.9, 0.95, 1.0)*stars(sd) + vec3(0.25, 0.12, 0.4)*0.03*smoothstep(0.4, 0.7, fbm(sd*3.0));
+        col = mix(space, col, smoothstep(8.0, 9.0, rw));
+        col += cB*smoothstep(8.0, 8.5, rw)*(1.0 - smoothstep(8.6, 9.0, rw))*1.2;
+      }
+    } else {
+      float up = n.y;
+      vec3 alb = mix(cRock*0.55, cRock, fbm(p*1.3));
+      alb = mix(alb, alb*vec3(0.75, 0.9, 1.0), smoothstep(0.2, 0.8, fbm(p*vec3(0.5, 0.08, 0.5))));     // mineral streaks
+      if (uIce > 0.5){ alb = mix(alb, vec3(0.75, 0.93, 1.0), 0.7); }
+      alb = mix(alb, gcol*0.6, gmask*0.7);
+      vec3 amb = gcol*0.035*uGrow + cPool*0.07*step(-50.0, uPool)*(1.0 - smoothstep(0.0, 14.0, p.y - poolY)) + vec3(0.004, 0.005, 0.008);
+      if (uIce > 0.5) amb += vec3(0.10, 0.28, 0.42)*(0.25 + 0.75*fbm(p*0.2));                          // light coming through the ice
+      col = alb*(torchCol*fall*ndl*1.8 + amb + sky*0.5*inShaft);
+      col += gcol*gmask*(0.55 + 0.45*sin(grow*40.0 + uT*0.6))*0.9;                                      // the growth gives its own light
+      vec3 sc = fract(p*4.0) - 0.5;
+      float spark = step(0.975, h31(floor(p*4.0)))*(1.0 - smoothstep(0.1, 0.35, length(sc)))*smoothstep(0.42, 0.55, fbm(p*0.12 + 9.0));
+      col += mix(cB, vec3(1.0), 0.4)*spark*(0.5 + 2.0*fall*uTorch);                                     // crystals catching the light
+    }
+    col = mix(cFog*0.02, col, exp(-t*0.006));
+  }
+  // light falling down the sinkhole, seen through the dusty air
+  float beam = 0.0;
+  for (int i = 0; i < 20; i++){
+    float tt = t*(float(i) + 0.5)/20.0; vec3 q = ro + d*tt;
+    float z2 = shaftZ(q.z); vec2 c2 = path(z2);
+    beam += (1.0 - smoothstep(3.5, 6.5, length(q.xz - vec2(c2.x, z2))))*step(FLOOR, q.y);
+  }
+  col += vec3(1.0, 0.86, 0.55)*beam/20.0*min(t, 120.0)*0.02;
+
+  col = 1.0 - exp(-col*1.6);
+  col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.3), 0.0);
+  outColor = vec4(pow(col, vec3(1.0/2.2)), 1.0);
+}
+</script>
+
+<script>
+(function(){
+  var canvas = document.getElementById('c');
+  var gl = canvas.getContext('webgl2', { antialias:false, preserveDrawingBuffer:true });
+  if (!gl) { canvas.style.display='none'; document.getElementById('err').style.display='block'; return; }
+  function hex(h){ var n = parseInt(h.slice(1), 16); return [((n>>16)&255)/255, ((n>>8)&255)/255, (n&255)/255].map(function(v){ return Math.pow(v, 2.2); }); }
+  // c: rock, growth colour one, growth colour two, pool, air
+  var THEMES = [
+    { id:'roots', name:'Root halls', c:['#5a4a6a','#3dffd0','#b56bff','#1fd6c0','#203a5a'], pool:-7.4, deep:0, lava:0, ice:0, grow:1,
+      note:'Under the Glow fen and the Redwold. The growth that lights the surface at night runs down here too, along the walls and into still pools.' },
+    { id:'tubes', name:'Ember tubes', c:['#2a2226','#ff7a1a','#ffd04a','#ff5a10','#5a1a0a'], pool:-9.2, deep:0, lava:1, ice:0, grow:0.25,
+      note:'Old channels under the Ember breach, some of them still running. The only light is the flow itself.' },
+    { id:'ice', name:'Blue hollows', c:['#7fb8e0','#19e0ff','#9a7bff','#19c8ff','#3a7fc0'], pool:-9.6, deep:0, lava:0, ice:1, grow:0.3,
+      note:'Melt caves under the Blue shelf. Daylight comes through the ice itself, so these are the only caves that are bright.' },
+    { id:'vault', name:'Crystal undercroft', c:['#4a3a4a','#ff4fa3','#ffc23a','#000000','#2a1a3a'], pool:-100, deep:13, lava:0, ice:0, grow:0.8,
+      note:'Deep enough to reach the foundation: flat dark metal that nothing digs through, with light running in its seams. Here and there the builders left a window, and the stars drift past underneath.' }
+  ];
+  var state = { th:THEMES[0], yaw:0, pitch:0.05, fov:85, z:60, walk:true, torch:true };
+  function compile(type, src){ var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(s)); document.title = 'SHADER ERROR ' + gl.getShaderInfoLog(s); throw new Error('shader'); } return s; }
+  var prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }'));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.bindAttribLocation(prog, 0, 'p'); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { console.error(gl.getProgramInfoLog(prog)); return; }
+  gl.useProgram(prog);
+  var buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  var U = {}; ['uRes','uYaw','uPitch','uTanH','uT','uZ','uTorch','uPool','uLava','uIce','uGrow','uDeep','cRock','cA','cB','cPool','cFog'].forEach(function(n){ U[n] = gl.getUniformLocation(prog, n); });
+
+  function renderUI(){
+    var el = document.getElementById('themes'); var had = Array.prototype.indexOf.call(el.children, document.activeElement);
+    el.innerHTML = '';
+    THEMES.forEach(function(th){ var b = document.createElement('button'); b.type = 'button'; b.textContent = th.name;
+      b.setAttribute('aria-pressed', th === state.th ? 'true' : 'false');
+      b.addEventListener('click', function(){ state.th = th; renderUI(); }); el.appendChild(b); });
+    if (had >= 0 && el.children[had]) el.children[had].focus();
+    document.getElementById('note').innerHTML = '<p><b>' + state.th.name + '.</b> ' + state.th.note + '</p>';
+  }
+  var drag = null;
+  canvas.addEventListener('pointerdown', function(e){ drag = { x:e.clientX, y:e.clientY, yaw:state.yaw, pitch:state.pitch }; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', function(e){ if (!drag) return; var k = (state.fov*Math.PI/180)/canvas.clientHeight;
+    state.yaw = drag.yaw - (e.clientX - drag.x)*k; state.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y)*k)); });
+  canvas.addEventListener('pointerup', function(){ drag = null; });
+  canvas.addEventListener('pointercancel', function(){ drag = null; });
+  function zoom(f){ state.fov = Math.max(20, Math.min(110, state.fov*f)); }
+  canvas.addEventListener('wheel', function(e){ e.preventDefault(); zoom(Math.exp(e.deltaY*0.001)); }, { passive:false });
+  canvas.addEventListener('keydown', function(e){
+    var k = state.fov*Math.PI/180*0.06, used = true;
+    if (e.key === 'ArrowLeft') state.yaw -= k; else if (e.key === 'ArrowRight') state.yaw += k;
+    else if (e.key === 'ArrowUp') state.pitch = Math.min(1.5, state.pitch + k); else if (e.key === 'ArrowDown') state.pitch = Math.max(-1.5, state.pitch - k);
+    else if (e.key === '+' || e.key === '=') zoom(1/1.15); else if (e.key === '-' || e.key === '_') zoom(1.15);
+    else used = false;
+    if (used) e.preventDefault();
+  });
+  var walkEl = document.getElementById('walk'), torchEl = document.getElementById('torch');
+  function setWalk(v){ state.walk = v; walkEl.setAttribute('aria-pressed', v ? 'true':'false'); walkEl.textContent = v ? 'Drifting forward' : 'Standing still'; }
+  function setTorch(v){ state.torch = v; torchEl.setAttribute('aria-pressed', v ? 'true':'false'); torchEl.textContent = v ? 'Torch on' : 'Torch off'; }
+  walkEl.addEventListener('click', function(){ setWalk(!state.walk); });
+  torchEl.addEventListener('click', function(){ setTorch(!state.torch); });
+  document.getElementById('turn').addEventListener('click', function(){ state.yaw += Math.PI; });
+
+  var q = new URLSearchParams(location.search);
+  var tv = THEMES.filter(function(t){ return t.id === q.get('theme'); })[0]; if (tv) state.th = tv;
+  ['pitch','yaw','fov','z'].forEach(function(k){ if (q.get(k) !== null) state[k] = parseFloat(q.get(k)); });
+  if (q.get('still') !== null) setWalk(false);
+  if (q.get('torch') === '0') setTorch(false);
+  renderUI();
+
+  var last = performance.now(), T = 0;
+  function frame(now){
+    var dt = Math.min(0.1, (now - last)/1000); last = now; T += dt;
+    if (state.walk) state.z += dt*5;
+    var dpr = 0.7, w = Math.round(canvas.clientWidth*dpr), h = Math.round(canvas.clientHeight*dpr);
+    if (canvas.width !== w || canvas.height !== h){ canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h);
+    var th = state.th;
+    gl.uniform2f(U.uRes, w, h); gl.uniform1f(U.uYaw, state.yaw); gl.uniform1f(U.uPitch, state.pitch);
+    gl.uniform1f(U.uTanH, Math.tan(state.fov*Math.PI/360)); gl.uniform1f(U.uT, T); gl.uniform1f(U.uZ, state.z);
+    gl.uniform1f(U.uTorch, state.torch ? 1 : 0); gl.uniform1f(U.uPool, th.pool); gl.uniform1f(U.uLava, th.lava); gl.uniform1f(U.uIce, th.ice); gl.uniform1f(U.uGrow, th.grow); gl.uniform1f(U.uDeep, th.deep);
+    gl.uniform3fv(U.cRock, hex(th.c[0])); gl.uniform3fv(U.cA, hex(th.c[1])); gl.uniform3fv(U.cB, hex(th.c[2])); gl.uniform3fv(U.cPool, hex(th.c[3])); gl.uniform3fv(U.cFog, hex(th.c[4]));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    document.getElementById('hud').innerHTML = '<b>' + th.name + '</b><br>' + Math.round(state.z) + ' m along the cave';
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

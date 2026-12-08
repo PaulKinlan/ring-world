@@ -56,6 +56,14 @@ shortlist are in 11. A trademark register search is still to do before public la
 Named sectors (`/r/amber-hollow/tavu-mirel/4821.3,-112.8`), and links keep working
 once the game is public (0008). See 07.
 
+## D11. Fast travel across a ring
+
+Options and numbers are in 13. To decide: whether long trips are instant or a short
+compressed ride, and whether the transit network is found and repaired or always available.
+
+**Recommendation:** an under-floor tube network with a compressed ride, discovered by
+exploring and digging, plus unrestricted travel by address in an explore mode.
+
 ## Game systems sections (20 to 32): open choices
 
 Each of these sections ends with its own open choices, each with a recommendation.

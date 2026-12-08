@@ -62,6 +62,8 @@ Deep shafts are tall, thin volumes of edits, which the sparse per-chunk storage
 handles well. Chunks are three dimensional for edits, even though the generated world
 is a height field.
 
+Natural caves and other underground spaces in this layer are designed in 16.
+
 ## Reference: Donkey Kong Bananza
 
 Paul named this game as the feel to aim for: everything can be destroyed, and it stays
