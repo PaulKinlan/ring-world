@@ -354,4 +354,121 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('grows default cache capacity on high quality, aligns 4800..5520 m far-fade, and keeps mixed shoreline tiles fine (#792)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const textures: Array<{ label: string; layers: number; destroyed: boolean }> = [];
+      const writtenParams: Float32Array[] = [];
+      const device = {
+        limits: { maxTextureArrayLayers: 256 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn((desc: { label?: string; size?: { depthOrArrayLayers?: number } }) => {
+          const rec = {
+            label: desc.label ?? '',
+            layers: desc.size?.depthOrArrayLayers ?? 1,
+            destroyed: false,
+          };
+          textures.push(rec);
+          return {
+            createView: () => ({}) as GPUTextureView,
+            destroy: () => {
+              rec.destroyed = true;
+            },
+          } as unknown as GPUTexture;
+        }),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: {
+          writeBuffer: vi.fn(
+            (_buf: GPUBuffer, _off: number, src: ArrayBufferView | ArrayBuffer) => {
+              if (src instanceof Float32Array && src.length === 28) {
+                writtenParams.push(new Float32Array(src));
+              }
+            },
+          ),
+          writeTexture: vi.fn(),
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass();
+      await pass.init(device, ring);
+      expect(pass.stats.capacity).toBe(96);
+
+      // Upload a mixed shoreline level-2 tile (river-bend, wetCount < 4225) and a fully-wet level-2 tile (stormy-sea).
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 2, ts: 1, tu: 0 }, 'river-bend'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 2, ts: 2, tu: 0 }, 'stormy-sea'),
+      );
+
+      const drawCalls: Array<{ indexCount: number; instanceCount: number; firstInstance: number }> =
+        [];
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(
+            (indexCount: number, instanceCount: number, _fi: number, _bv: number, fInst = 0) => {
+              drawCalls.push({ indexCount, instanceCount, firstInstance: fInst });
+            },
+          ),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const ctx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 10 },
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+      } as unknown as WaterFrameContext;
+      pass.encode(ctx);
+
+      // Default quality upgrade resized cache 96 -> 192 and destroyed old 96-layer arrays.
+      expect(pass.stats.capacity).toBe(192);
+      expect(
+        textures
+          .filter((t) => t.layers === 96 && t.label.startsWith('water.'))
+          .every((t) => t.destroyed),
+      ).toBe(true);
+      // Default far-fade matches TerrainPass WATER_SUPPRESS_FLAT_BEFORE_M = 4800..5520 m.
+      const lastParams = writtenParams.at(-1);
+      expect(lastParams?.[16]).toBe(4800);
+      expect(lastParams?.[17]).toBe(5520);
+      // Level-2 mixed shoreline stays fine (batch 0); level-2 fully-wet ocean uses coarse (batch 1).
+      expect(drawCalls).toHaveLength(2);
+      expect(drawCalls[0]).toMatchObject({ instanceCount: 1, firstInstance: 0 });
+      expect(drawCalls[1]).toMatchObject({ instanceCount: 1, firstInstance: 1 });
+      expect(drawCalls[1]?.indexCount).toBeLessThan(drawCalls[0]?.indexCount ?? 0);
+
+      pass.destroy();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

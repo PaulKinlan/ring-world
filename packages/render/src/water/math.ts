@@ -10,6 +10,7 @@ import type { WaterLook } from '@arcward/content';
 import { type QualityLevel, WATER_KIND_IDS } from '@arcward/core';
 
 export const WATER_F0 = 0.02;
+export const WATER_DETAIL_PERIOD_M = 4096;
 export const DEFAULT_FLOW_CYCLE_S = 6.0;
 export const DEFAULT_FLOW_STRENGTH_M = 1.6;
 export const LAPTOP_GERSTNER_COUNT = 2;
@@ -131,57 +132,49 @@ export function waterFresnel(nDotV: number, f0: number = WATER_F0): number {
   return safeF0 + (1 - safeF0) * c2 * c2 * c;
 }
 
-/** Fixed 5-octave directional Gerstner wave spectrum (mirrors `GERSTNER_WAVES` in `water.wgsl`). */
+/**
+ * Fixed 5-octave directional Gerstner wave spectrum (mirrors `GERSTNER_WAVES` in `water.wgsl`).
+ * Each wave vector is quantized to exact integer harmonics `(harmonicS, harmonicU)` over
+ * `WATER_DETAIL_PERIOD_M = 4096 m` so wave elevation, displacement, and normals are bit-continuous
+ * across every `4096 m` `detailOrigin` wrap and the ring seam at `ts0 = 0` (#792).
+ */
 export interface GerstnerWaveSpec {
   readonly dirS: number;
   readonly dirU: number;
+  readonly harmonicS: number;
+  readonly harmonicU: number;
   readonly wavelengthM: number;
   readonly amplitudeM: number;
   readonly steepness: number;
   readonly speedScale: number;
 }
 
+function makePeriodicWave(
+  harmonicS: number,
+  harmonicU: number,
+  amplitudeM: number,
+  steepness: number,
+  speedScale: number,
+): GerstnerWaveSpec {
+  const nLen = Math.hypot(harmonicS, harmonicU);
+  return {
+    dirS: harmonicS / nLen,
+    dirU: harmonicU / nLen,
+    harmonicS,
+    harmonicU,
+    wavelengthM: WATER_DETAIL_PERIOD_M / nLen,
+    amplitudeM,
+    steepness,
+    speedScale,
+  };
+}
+
 export const GERSTNER_WAVES: readonly GerstnerWaveSpec[] = [
-  {
-    dirS: 0.86,
-    dirU: 0.5103,
-    wavelengthM: 28.0,
-    amplitudeM: 0.42,
-    steepness: 0.34,
-    speedScale: 1.0,
-  },
-  {
-    dirS: 0.38,
-    dirU: -0.925,
-    wavelengthM: 17.5,
-    amplitudeM: 0.25,
-    steepness: 0.3,
-    speedScale: 1.05,
-  },
-  {
-    dirS: -0.62,
-    dirU: 0.7846,
-    wavelengthM: 10.8,
-    amplitudeM: 0.14,
-    steepness: 0.26,
-    speedScale: 1.1,
-  },
-  {
-    dirS: 0.94,
-    dirU: -0.3412,
-    wavelengthM: 6.4,
-    amplitudeM: 0.075,
-    steepness: 0.22,
-    speedScale: 1.15,
-  },
-  {
-    dirS: -0.25,
-    dirU: -0.9682,
-    wavelengthM: 3.7,
-    amplitudeM: 0.038,
-    steepness: 0.18,
-    speedScale: 1.2,
-  },
+  makePeriodicWave(126, 75, 0.42, 0.34, 1.0),
+  makePeriodicWave(89, -217, 0.25, 0.3, 1.05),
+  makePeriodicWave(-235, 298, 0.14, 0.26, 1.1),
+  makePeriodicWave(602, -218, 0.075, 0.22, 1.15),
+  makePeriodicWave(-277, -1072, 0.038, 0.18, 1.2),
 ];
 
 export function gerstnerCountForTier(level: QualityLevel): number {
@@ -243,13 +236,15 @@ export function evaluateGerstner(
   let bUx = 0;
   let bUy = 1;
   let bUz = 0;
+  const fracS = fract(s / WATER_DETAIL_PERIOD_M);
+  const fracU = fract(u / WATER_DETAIL_PERIOD_M);
   for (let i = 0; i < n; i++) {
     const w = GERSTNER_WAVES[i] as GerstnerWaveSpec;
     const k = (2 * Math.PI) / w.wavelengthM;
     const omega = Math.sqrt(g * k) * w.speedScale;
     const a = w.amplitudeM * ampScale;
     const q = Math.min(w.steepness, 0.7 / Math.max(1e-4, k * a * n));
-    const phase = k * (w.dirS * s + w.dirU * u) - omega * timeS;
+    const phase = fract(w.harmonicS * fracS + w.harmonicU * fracU) * (2 * Math.PI) - omega * timeS;
     const cp = Math.cos(phase);
     const sp = Math.sin(phase);
     const qa = q * a;

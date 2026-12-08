@@ -190,6 +190,45 @@ describe('packWaterTileData', () => {
         expect(keys).toEqual([0, 2]);
       }
       lru.destroy();
+
+      // resize() grows texture arrays, migrates resident tiles without eviction, destroys old textures,
+      // and leaves existing textures intact on OOM allocation failure (#792).
+      const growDev = makeDevice();
+      const grow = new GpuWaterTileCache(growDev.device, 2);
+      if (t0 && t1 && t2) {
+        const l0 = grow.upsert(t0);
+        const l1 = grow.upsert(t1);
+        expect(grow.resize(2)).toBe(false);
+        expect(grow.resize(Number.NaN)).toBe(false);
+        const oldBed = grow.surfaceBedTex;
+        const oldMeta = grow.metaTex;
+        expect(grow.resize(4)).toBe(true);
+        expect(grow.capacity).toBe(4);
+        expect(grow.surfaceBedTex).not.toBe(oldBed);
+        expect(grow.metaTex).not.toBe(oldMeta);
+        expect(growDev.textures[0]?.destroyed).toBe(true);
+        expect(growDev.textures[1]?.destroyed).toBe(true);
+        expect(growDev.textures[2]?.destroyed).toBe(false);
+        expect(growDev.textures[3]?.destroyed).toBe(false);
+        expect(grow.resident.map((s) => s.layer)).toEqual([l0, l1]);
+        expect(grow.resident[0]?.wetCount).toBe(t0.wetCount);
+        const l2 = grow.upsert(t2);
+        expect(l2).toBe(2);
+        expect(grow.size).toBe(3);
+      }
+      grow.destroy();
+      expect(grow.resize(8)).toBe(false);
+      expect(growDev.textures.every((t) => t.destroyed)).toBe(true);
+
+      const oomGrowDev = makeDevice(4);
+      const oomGrow = new GpuWaterTileCache(oomGrowDev.device, 2);
+      expect(() => oomGrow.resize(4)).toThrow('oom water tex');
+      expect(oomGrow.capacity).toBe(2);
+      expect(oomGrowDev.textures[0]?.destroyed).toBe(false);
+      expect(oomGrowDev.textures[1]?.destroyed).toBe(false);
+      expect(oomGrowDev.textures[2]?.destroyed).toBe(true);
+      oomGrow.destroy();
+      expect(oomGrowDev.textures.every((t) => t.destroyed)).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }

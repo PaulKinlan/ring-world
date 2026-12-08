@@ -30,7 +30,7 @@ struct WaterParams {
 struct WaterTileInstance {
   // xy: tile corner offset from floating origin (ds, du) in m; z: edgeM; w: layer index (as f32)
   originEdgeLayer: vec4<f32>,
-  // xy: periodic 4096 m detail anchor (s, u) in m; z: tile waterKind hint; w: unused
+  // xy: periodic 4096 m detail anchor (s, u) in m; z: tile waterKind hint; w: vertex grid step (m)
   detailOrigin: vec4<f32>,
 };
 
@@ -46,20 +46,27 @@ struct WaterTileInstance {
 @group(0) @binding(7) var reflectionProbe: texture_2d<f32>;
 @group(0) @binding(8) var reflectionSampler: sampler;
 
+// Periodic detail domain matching tile.detailOrigin wrap (64 * TILE_BASE_M = 4096 m, #792).
+const WATER_INV_DETAIL_PERIOD: f32 = 1.0 / 4096.0;
+const WATER_TAU: f32 = 6.28318530718;
+
 struct GerstnerSpec {
   dir: vec2<f32>,
+  harmonics: vec2<f32>,
   wavelengthM: f32,
   amplitudeM: f32,
   steepness: f32,
   speedScale: f32,
 };
 
+// Each wave vector is quantized to exact integer harmonics (nx, ny) over 4096 m so
+// wave phase, displacement, and normals are bit-continuous across ts0 = 0 and every 4096 m wrap.
 const GERSTNER_WAVES = array<GerstnerSpec, 5>(
-  GerstnerSpec(vec2<f32>(0.86, 0.5103), 28.0, 0.42, 0.34, 1.0),
-  GerstnerSpec(vec2<f32>(0.38, -0.925), 17.5, 0.25, 0.30, 1.05),
-  GerstnerSpec(vec2<f32>(-0.62, 0.7846), 10.8, 0.14, 0.26, 1.10),
-  GerstnerSpec(vec2<f32>(0.94, -0.3412), 6.4, 0.075, 0.22, 1.15),
-  GerstnerSpec(vec2<f32>(-0.25, -0.9682), 3.7, 0.038, 0.18, 1.20),
+  GerstnerSpec(vec2<f32>(0.8592929, 0.5114839), vec2<f32>(126.0, 75.0), 27.933838, 0.42, 0.34, 1.0),
+  GerstnerSpec(vec2<f32>(0.3794628, -0.9252070), vec2<f32>(89.0, -217.0), 17.463815, 0.25, 0.30, 1.05),
+  GerstnerSpec(vec2<f32>(-0.6192170, 0.7852199), vec2<f32>(-235.0, 298.0), 10.792821, 0.14, 0.26, 1.10),
+  GerstnerSpec(vec2<f32>(0.9402486, -0.3404887), vec2<f32>(602.0, -218.0), 6.397439, 0.075, 0.22, 1.15),
+  GerstnerSpec(vec2<f32>(-0.2501785, -0.9681997), vec2<f32>(-277.0, -1072.0), 3.699390, 0.038, 0.18, 1.20),
 );
 
 struct VIn {
@@ -97,52 +104,57 @@ fn waveKindScaleW(kindId: u32) -> f32 {
   return 0.0;
 }
 
-fn hash2w(p: vec2<f32>) -> f32 {
-  let q = fract(p * vec2<f32>(0.1031, 0.1030));
-  let r = q + dot(q, q.yx + 33.33);
-  return fract((r.x + r.y) * r.x);
+fn hash4iW(i0: vec2<i32>, i1: vec2<i32>) -> vec4<f32> {
+  let x4 = vec4<u32>(u32(i0.x), u32(i1.x), u32(i0.x), u32(i1.x));
+  let y4 = vec4<u32>(u32(i0.y), u32(i0.y), u32(i1.y), u32(i1.y));
+  var n = x4 * 374761393u + y4 * 668265263u;
+  n = (n ^ (n >> vec4<u32>(13u))) * 1274126177u;
+  n = n ^ (n >> vec4<u32>(16u));
+  return vec4<f32>(n & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
 }
 
-// Scalar quintic value noise in [0, 1] without derivatives (used for two-phase flow jitter).
-fn valueNoiseW(p: vec2<f32>) -> f32 {
-  let i = floor(p);
-  let f = p - i;
-  let a = hash2w(i);
-  let b = hash2w(i + vec2<f32>(1.0, 0.0));
-  let c = hash2w(i + vec2<f32>(0.0, 1.0));
-  let d = hash2w(i + vec2<f32>(1.0, 1.0));
+// Periodic scalar quintic value noise in [0, 1] wrapped cleanly on `periodMask` (power-of-two - 1).
+fn periodicNoiseW(p: vec2<f32>, periodMask: i32) -> f32 {
+  let fl = floor(p);
+  let f = p - fl;
+  let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
+  let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
+  let h = hash4iW(i0, i1);
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
 }
 
-// Smooth periodic-friendly value noise returning (value in [0, 1], d/dx, d/dy).
-fn valueNoiseGradW(p: vec2<f32>) -> vec3<f32> {
-  let i = floor(p);
-  let f = p - i;
-  let a = hash2w(i);
-  let b = hash2w(i + vec2<f32>(1.0, 0.0));
-  let c = hash2w(i + vec2<f32>(0.0, 1.0));
-  let d = hash2w(i + vec2<f32>(1.0, 1.0));
+// Smooth periodic value noise returning (value in [0, 1], d/dx, d/dy) wrapped cleanly on `periodMask`.
+fn periodicNoiseGradW(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
+  let fl = floor(p);
+  let f = p - fl;
+  let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
+  let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
+  let h = hash4iW(i0, i1);
   let f2 = f * f;
+  let fm1 = f - 1.0;
   let u = f2 * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let du = 30.0 * f2 * (f - 1.0) * (f - 1.0);
-  let k1 = b - a;
-  let k2 = c - a;
-  let k3 = a - b - c + d;
+  let du = 30.0 * f2 * fm1 * fm1;
+  let k1 = h.y - h.x;
+  let k2 = h.z - h.x;
+  let k3 = h.x - h.y - h.z + h.w;
   return vec3<f32>(
-    a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+    h.x + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
     (k1 + k3 * u.y) * du.x,
     (k2 + k3 * u.x) * du.y,
   );
 }
 
-// Two-octave capillary ripple gradient at metre coordinate `p`.
+// Two-octave 4096 m-periodic capillary ripple gradient at metre coordinate `p` (#792).
+// Octave 0: 0.5 cyc/m -> period 2048 cells (mask 2047).
+// Octave 1: 3-4-5 rotated lattice (1.0, -0.75; 0.75, 1.0) = 1.25 cyc/m; shifting p by 4096 m
+// shifts rot by integer multiples of 1024 cells (4096 and +-3072) -> exact wrap on mask 1023.
 fn rippleFieldGrad(p: vec2<f32>) -> vec3<f32> {
-  let n0 = valueNoiseGradW(p * 0.42);
-  let rot = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
-  let n1 = valueNoiseGradW(rot * 1.15 + vec2<f32>(17.3, -9.1));
-  let g1 = vec2<f32>(n1.y * 0.8 + n1.z * 0.6, -n1.y * 0.6 + n1.z * 0.8);
-  return vec3<f32>(n0.x * 0.6 + n1.x * 0.4, n0.yz * 0.42 * 0.65 + g1 * 1.15 * 0.35);
+  let n0 = periodicNoiseGradW(p * 0.5, 2047);
+  let rot = vec2<f32>(p.x - 0.75 * p.y, 0.75 * p.x + p.y);
+  let n1 = periodicNoiseGradW(rot + vec2<f32>(17.3, -9.1), 1023);
+  let g1 = vec2<f32>(n1.y + 0.75 * n1.z, -0.75 * n1.y + n1.z);
+  return vec3<f32>(n0.x * 0.6 + n1.x * 0.4, n0.yz * (0.5 * 0.65) + g1 * 0.35);
 }
 
 @vertex
@@ -183,15 +195,24 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   var bU = vec3<f32>(0.0, 1.0, 0.0);
   var crest: f32 = 0.0;
   let invN = 1.0 / f32(waveCount);
-  if (ampScale > 1e-4 && vsDistSq < 3240000.0) {
+  let waveDistFade = 1.0 - smoothstep(110.0, 260.0, sqrt(vsDistSq));
+  let vertexStepM = max(1.0, tile.detailOrigin.w);
+  let effAmpScale = ampScale * waveDistFade;
+  if (effAmpScale > 1e-4 && vsDistSq < 67600.0) {
     let activeWaves = select(waveCount, 2, vsDistSq > 57600.0);
+    let fracCoord = fract(worldCoord * WATER_INV_DETAIL_PERIOD);
     for (var i = 0; i < activeWaves; i++) {
       let w = GERSTNER_WAVES[i];
-      let k = 6.2831853 / w.wavelengthM;
+      // Attenuate wavelengths below 2x vertex spacing to eliminate Nyquist moire on coarse LOD tiles (#792).
+      let nyquist = 1.0 - smoothstep(w.wavelengthM * 0.25, w.wavelengthM * 0.50, vertexStepM);
+      let a = w.amplitudeM * effAmpScale * nyquist;
+      if (a <= 1e-5) {
+        continue;
+      }
+      let k = WATER_TAU / w.wavelengthM;
       let omega = sqrt(g * k) * w.speedScale;
-      let a = w.amplitudeM * ampScale;
       let q = min(w.steepness, 0.7 / max(1e-4, k * a * f32(waveCount)));
-      let ph = k * dot(w.dir, worldCoord) - omega * timeS;
+      let ph = fract(dot(w.harmonics, fracCoord)) * WATER_TAU - omega * timeS;
       let cp = cos(ph);
       let sp = sin(ph);
       let qa = q * a;
@@ -205,7 +226,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
       bU.x -= w.dir.x * w.dir.y * q * wa * sp;
       bU.y -= w.dir.y * w.dir.y * q * wa * sp;
       bU.z += w.dir.y * wa * cp;
-      crest += max(0.0, sp) * invN * clamp(ampScale * 1.6, 0.0, 1.0);
+      crest += max(0.0, sp) * invN * clamp(effAmpScale * nyquist * 1.6, 0.0, 1.0);
     }
   }
   // Prevent steep nearshore Gerstner wave troughs (incl. horizontal orbital shoreward shift) from clipping the bed.
@@ -271,7 +292,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
 
   var rSample: vec3<f32>;
   if (isHero && distM < 75.0) {
-    let jitter = valueNoiseW(in.worldCoord * 0.15) * 0.35;
+    let jitter = periodicNoiseW(in.worldCoord * 0.125, 511) * 0.35;
     let t = timeS / cycleS + jitter;
     let p0 = fract(t);
     let p1 = fract(t + 0.5);
@@ -318,7 +339,8 @@ fn fsPrepass(in: VOut) -> WaterPrepassOut {
     discard;
   }
   let distM = length(in.camRelPos);
-  let farAlpha = 1.0 - smoothstep(water.tuning.x, water.tuning.y, distM);
+  let farDistM = length(in.camRelPos.xy);
+  let farAlpha = 1.0 - smoothstep(water.tuning.x, water.tuning.y, farDistM);
   if (farAlpha <= 0.01) {
     discard;
   }
@@ -342,7 +364,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     discard;
   }
   let distM = length(in.camRelPos);
-  let farFade = 1.0 - smoothstep(water.tuning.x, water.tuning.y, distM);
+  let farDistM = length(in.camRelPos.xy);
+  let farFade = 1.0 - smoothstep(water.tuning.x, water.tuning.y, farDistM);
   if (farFade <= 0.005) {
     discard;
   }
@@ -436,7 +459,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
   let color = mix(surfaceCol, foamLit, foam) + emissive * glowDepth;
 
-  let edgeWidth = select(0.28, 0.08, isHero && hasSceneCopy);
+  let baseEdgeWidth = select(0.28, 0.08, isHero && hasSceneCopy);
+  let edgeWidth = max(baseEdgeWidth, distM * 0.0018);
   let shoreAlpha = smoothstep(0.0, edgeWidth, depthM) * smoothstep(0.01, 0.22, cov);
   let opaqueBlend = select(max(shoreAlpha * (1.0 - transmittance.g * 0.48), max(fresnel, foam)), shoreAlpha, isHero && hasSceneCopy);
   return vec4<f32>(color, clamp(opaqueBlend * farFade, 0.0, 1.0));

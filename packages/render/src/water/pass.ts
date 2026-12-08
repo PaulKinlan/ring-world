@@ -50,6 +50,7 @@ import {
   type PackWaterTileOptions,
   packWaterTileData,
   type ResidentWaterTile,
+  WATER_SAMPLE_COUNT,
   waterCacheCapacity,
 } from './tiles.ts';
 import waterBodyWgsl from './water.wgsl?raw';
@@ -305,11 +306,11 @@ export class WaterPass implements RenderPass {
     this.#farFadeStartM =
       opts.farFadeStartM !== undefined && Number.isFinite(opts.farFadeStartM)
         ? Math.max(10, opts.farFadeStartM)
-        : 3200;
+        : 4800;
     this.#farFadeEndM =
       opts.farFadeEndM !== undefined && Number.isFinite(opts.farFadeEndM)
         ? Math.max(this.#farFadeStartM + 10, opts.farFadeEndM)
-        : Math.max(this.#farFadeStartM + 10, 4800);
+        : Math.max(this.#farFadeStartM + 10, 5520);
     this.#flowCycleS =
       opts.flowCycleS !== undefined && Number.isFinite(opts.flowCycleS)
         ? Math.max(1e-3, opts.flowCycleS)
@@ -804,7 +805,16 @@ export class WaterPass implements RenderPass {
     const paramsBuf = this.#paramsBuffer;
     if (!cache || !instanceBuf || !paramsBuf) return 0;
 
-    this.#quality = ctx.quality;
+    if (this.#quality !== ctx.quality) {
+      this.#quality = ctx.quality;
+      if (this.#capacityOverride === undefined) {
+        const maxLayers = device.limits?.maxTextureArrayLayers ?? 256;
+        const desiredCap = waterCacheCapacity(ctx.quality, maxLayers);
+        if (desiredCap > cache.capacity) {
+          cache.resize(desiredCap);
+        }
+      }
+    }
     const resident = cache.resident;
     if (resident.length === 0) {
       this.#preparedFineCount = 0;
@@ -925,8 +935,12 @@ export class WaterPass implements RenderPass {
       cache.touchSlot(slot);
 
       const dsCenter = hasView ? deltaAlong(origTs0, origS, centerTs0, centerS, C) : camDsCenter;
+      // Keep mixed shoreline tiles on the exact 64x64 mesh so island/bank contours match terrain
+      // 1:1; only fully-wet open-water tiles use the stride-4 16x16 coarse grid (#792).
       const useCoarse =
-        hasCoarseMesh && (k.level >= COARSE_WATER_MIN_LEVEL || nearDistSq >= coarseDistSq);
+        hasCoarseMesh &&
+        slot.wetCount >= WATER_SAMPLE_COUNT &&
+        (k.level >= COARSE_WATER_MIN_LEVEL || nearDistSq >= coarseDistSq);
       const dst = useCoarse ? coarseOut : out;
       const o = (useCoarse ? coarseCount++ : fineCount++) * INSTANCE_FLOATS;
       dst[o] = dsCenter - halfEdge;
@@ -936,7 +950,7 @@ export class WaterPass implements RenderPass {
       dst[o + 4] = floorMod(tileTs0, 64) * TILE_BASE_M;
       dst[o + 5] = floorMod(k.tu * scale0, 64) * TILE_BASE_M;
       dst[o + 6] = slot.dominantKind;
-      dst[o + 7] = 0;
+      dst[o + 7] = edgeM / (useCoarse ? TILE_QUADS / COARSE_WATER_GRID_STEP : TILE_QUADS);
     }
 
     const drawCount = fineCount + coarseCount;

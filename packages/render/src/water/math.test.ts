@@ -19,6 +19,7 @@ import {
   gerstnerCountForTier,
   packWaterLook,
   sampleTwoPhaseFlow,
+  WATER_DETAIL_PERIOD_M,
   WATER_F0,
   waterFresnel,
   waveKindScale,
@@ -94,6 +95,28 @@ describe('Gerstner waves, foam, coarse log depth, and WaterLook packing', () => 
     expect(wavy.normalZ).toBeGreaterThan(0.5);
     expect(waveKindScale(WATER_KIND_IDS.sea)).toBeGreaterThan(waveKindScale(WATER_KIND_IDS.river));
     expect(waveKindScale(WATER_KIND_IDS.none)).toBe(0);
+  });
+
+  it('wraps Gerstner displacement and normals continuously across the 4096 m detailOrigin period (#792)', () => {
+    const P = WATER_DETAIL_PERIOD_M;
+    for (const [s, u, t] of [
+      [0, 17.5, 3.1],
+      [63.25, -412.75, 19.4],
+      [2048.5, 0, 0.75],
+    ] as const) {
+      const a = evaluateGerstner(s, u, t, 1.0, 1.0, gerstnerCountForTier('hero'));
+      const bS = evaluateGerstner(s + P, u, t, 1.0, 1.0, gerstnerCountForTier('hero'));
+      const bU = evaluateGerstner(s, u + P, t, 1.0, 1.0, gerstnerCountForTier('hero'));
+      const bBoth = evaluateGerstner(s - P, u + 2 * P, t, 1.0, 1.0, gerstnerCountForTier('hero'));
+      for (const wrapped of [bS, bU, bBoth]) {
+        expect(wrapped.dispS).toBeCloseTo(a.dispS, 10);
+        expect(wrapped.dispU).toBeCloseTo(a.dispU, 10);
+        expect(wrapped.dispH).toBeCloseTo(a.dispH, 10);
+        expect(wrapped.normalS).toBeCloseTo(a.normalS, 10);
+        expect(wrapped.normalU).toBeCloseTo(a.normalU, 10);
+        expect(wrapped.normalZ).toBeCloseTo(a.normalZ, 10);
+      }
+    }
   });
 
   it('raises foam along shallow shores, fast rapids, and steep drops', () => {
