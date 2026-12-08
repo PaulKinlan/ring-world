@@ -1,0 +1,162 @@
+// The phone report's screens: a start button, a running line, and the result, large
+// enough to read on a phone held at arm's length.
+import { honestFps, type PhoneReport, SLOW_FRAME_MS } from './summary.ts';
+
+const STYLE = `
+.phone-panel { position: fixed; inset: 0; display: grid; place-items: center; z-index: 2147483000;
+  font: 18px/1.4 system-ui, sans-serif; color: #fff; pointer-events: none; }
+.phone-card { pointer-events: auto; background: #101418ee; border-radius: 14px;
+  padding: 1.2rem 1.4rem; max-width: min(34rem, 92vw); max-height: 92vh; overflow: auto; }
+.phone-card h1 { font-size: 1.3rem; margin: 0 0 0.6rem; }
+.phone-card p { margin: 0.4rem 0; }
+.phone-card button { font: inherit; font-size: 1.2rem; padding: 0.8rem 1.6rem; margin-top: 0.8rem;
+  border: 0; border-radius: 10px; background: #f2b33d; color: #111; }
+.phone-card table { border-collapse: collapse; width: 100%; }
+.phone-card th { text-align: left; font-weight: 500; color: #aab; padding: 0.2rem 0.8rem 0.2rem 0;
+  vertical-align: top; white-space: nowrap; }
+.phone-card td { padding: 0.2rem 0; font-variant-numeric: tabular-nums; word-break: break-word; }
+.phone-big { font-size: 2rem; font-weight: 700; }
+.phone-run { font-size: 1.6rem; font-weight: 700; letter-spacing: 0.1em; }
+.phone-status { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 2147483000;
+  background: #101418cc; color: #fff; font: 16px system-ui, sans-serif; padding: 0.5rem 1rem;
+  border-radius: 8px; }
+`;
+
+export interface PhoneView {
+  showStart(onStart: () => void): void;
+  showRunning(durationS: number): void;
+  /** `sent`: telemetry is on, so the report went to the collector. */
+  showReport(r: PhoneReport, sent: boolean, onAgain: () => void): void;
+  showError(message: string, onAgain: () => void): void;
+  readonly root: HTMLElement;
+}
+
+export function createPhoneView(parent: HTMLElement): PhoneView {
+  const style = document.createElement('style');
+  style.textContent = STYLE;
+  const root = document.createElement('div');
+  root.className = 'phone-report';
+  parent.append(style, root);
+
+  const card = (...children: Node[]): void => {
+    const panel = el('div', { class: 'phone-panel' });
+    const c = el('div', { class: 'phone-card' });
+    c.append(...children);
+    panel.append(c);
+    root.replaceChildren(panel);
+  };
+
+  return {
+    root,
+    showStart(onStart) {
+      const go = el('button', { type: 'button', 'data-phone': 'start' }, 'Start the 30 second run');
+      go.addEventListener('click', onStart, { once: true });
+      card(
+        el('h1', {}, 'Phone frame-rate check'),
+        el(
+          'p',
+          {},
+          'This walks you along the first ring for 30 seconds, looks up at the arch, then flies up and back down. Hold the phone sideways and leave it alone until the result appears.',
+        ),
+        el(
+          'p',
+          {},
+          'The result is shown here and, if telemetry is on, sent to the project so nobody has to copy it.',
+        ),
+        go,
+      );
+    },
+    showRunning(durationS) {
+      const status = el('div', { class: 'phone-status', 'data-phone': 'running' });
+      root.replaceChildren(status);
+      const t0 = performance.now();
+      const tick = () => {
+        if (!status.isConnected) return;
+        const left = Math.max(0, Math.ceil(durationS - (performance.now() - t0) / 1000));
+        status.textContent = left > 0 ? `Measuring… ${left} s` : 'Finishing…';
+        setTimeout(tick, 250);
+      };
+      tick();
+    },
+    showReport(r, sent, onAgain) {
+      const again = el('button', { type: 'button' }, 'Run again');
+      again.addEventListener('click', onAgain, { once: true });
+      const fps = honestFps(r);
+      const verdict =
+        r.frames === 0
+          ? 'No frames were measured.'
+          : fps >= 55 && r.over20 < 0.05
+            ? 'Smooth.'
+            : fps >= 28
+              ? 'Playable, with slow frames.'
+              : 'Too slow.';
+      card(
+        el('h1', {}, 'Result'),
+        el('p', { class: 'phone-big', 'data-phone': 'fps' }, `${fps} fps · ${verdict}`),
+        el('p', {}, 'Run id '),
+        el('p', { class: 'phone-run', 'data-phone': 'run' }, r.run),
+        table([
+          ['Frame time', `${r.p50} ms median, ${r.p95} ms p95, ${r.worst} ms worst`],
+          [
+            'Frames',
+            `${r.frames} in ${r.measuredS} s: ${r.avgFps} fps overall, ${r.fps} fps at the median`,
+          ],
+          [`Over ${SLOW_FRAME_MS} ms`, `about ${pct(r.over20)} of ${r.frames} frames`],
+          [
+            'Canvas',
+            `${r.canvas.width}×${r.canvas.height} px (scale ${r.canvas.dpr}, screen ${r.canvas.rawDpr}), quality ${r.quality}`,
+          ],
+          ['GPU', adapterLine(r)],
+          ['Features', r.features.length > 0 ? r.features.join(', ') : 'none reported'],
+          [
+            'GPU pass times',
+            r.timestamps ? 'available' : 'not available on this device (no timestamp queries)',
+          ],
+          ['Fullscreen', r.fullscreen],
+          ['Screen kept on', r.wakeLock],
+          ['Sideways lock', r.orientationLock],
+          ['First frame', r.firstFrameMs === null ? 'not seen' : `${r.firstFrameMs} ms`],
+          ['Errors', r.errors.length > 0 ? r.errors.join('\n') : 'none'],
+        ]),
+        el(
+          'p',
+          { 'data-phone': 'sent' },
+          sent
+            ? 'Sent to the project. Quote the run id if you mention it.'
+            : 'Not sent: telemetry is off in this browser, so this result stays on the phone. Turn telemetry on in the game, or add ?telemetry=on to this link, to send it.',
+        ),
+        again,
+      );
+    },
+    showError(message, onAgain) {
+      const again = el('button', { type: 'button' }, 'Try again');
+      again.addEventListener('click', onAgain, { once: true });
+      card(el('h1', {}, 'The run did not finish'), el('p', {}, message), again);
+    },
+  };
+}
+
+export function adapterLine(r: Pick<PhoneReport, 'adapter'>): string {
+  const a = r.adapter;
+  const parts = [a.vendor, a.architecture, a.device, a.description].filter((s) => !!s);
+  return parts.length > 0 ? [...new Set(parts)].join(' · ') : 'not reported';
+}
+
+const pct = (share: number) => `${Math.round(share * 1000) / 10}%`;
+
+function table(rows: Array<[string, string]>): HTMLTableElement {
+  const t = el('table', {}) as HTMLTableElement;
+  for (const [k, v] of rows) {
+    const tr = el('tr', {});
+    tr.append(el('th', {}, k), el('td', {}, v));
+    t.append(tr);
+  }
+  return t;
+}
+
+function el(tag: string, attrs: Record<string, string>, text?: string): HTMLElement {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
