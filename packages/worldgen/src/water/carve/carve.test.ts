@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
 import { evalBaseHeightNormalised, evalHeightNormalised, heightAt } from '../../terrain/layers.ts';
 import { generateTile } from '../../terrain/tile.ts';
+import { createFineCarveGrid, gatherFineCarves } from '../fine/carve.ts';
 import { provinceIdAt } from '../network/province.ts';
 import { latticeCellM } from '../network/tree.ts';
 import { createWater } from '../water-at.ts';
@@ -18,7 +19,14 @@ import {
   SEG_FADE_IN,
   SEG_FADE_OUT,
 } from './prepare.ts';
-import { createCarveSet, gatherRegion } from './valley.ts';
+import {
+  carveInSet,
+  carvePoint,
+  createCarveSet,
+  emptyWaterInfo,
+  gatherRegion,
+  resetPointCache,
+} from './valley.ts';
 
 function ctxFor(name: string, preset: string): RingContext {
   return ringContext(ringSpecFromName(name, presets[preset]).spec);
@@ -334,6 +342,116 @@ describe('carving to the rivers', () => {
   });
   // waterAt timing is measured in Chromium (perf.browser.test.ts): Node's test runner is
   // 5 to 10 times slower for this code and not what ships.
+
+  it('handles non-finite coordinates and invalid region bounds without hanging or poisoning cache (#645)', () => {
+    const smallCtx = ctxFor('amber-reach', 'small');
+    const orbitalCtx = ctxFor('amber-orbital', 'orbital');
+    const water = createWater(smallCtx);
+
+    for (const [ts0, s, u] of [
+      [Number.NaN, 0, 0],
+      [0, Number.NaN, 0],
+      [0, 0, Number.NaN],
+      [Number.POSITIVE_INFINITY, 0, 0],
+      [0, Number.NEGATIVE_INFINITY, 0],
+      [0, 0, Number.POSITIVE_INFINITY],
+    ] as const) {
+      const sample = water.waterAt(ts0, s, u);
+      expect(sample.kind).toBe('none');
+      expect(Number.isNaN(sample.surfaceM)).toBe(true);
+      expect(sample.depthM).toBe(0);
+      expect(sample.flowS).toBe(0);
+      expect(sample.flowU).toBe(0);
+    }
+
+    // Coarse and fine gatherRegion reject non-finite, negative halfS, inverted u0 > u1, and overflow extents.
+    const set = createCarveSet();
+    for (const ctx of [smallCtx, orbitalCtx]) {
+      for (const [sMid, halfS, u0, u1] of [
+        [Number.NaN, 32, 0, 64],
+        [0, Number.NaN, 0, 64],
+        [0, 32, Number.NaN, 64],
+        [0, 32, 0, Number.NaN],
+        [Number.POSITIVE_INFINITY, 32, 0, 64],
+        [0, Number.POSITIVE_INFINITY, 0, 64],
+        [0, 32, Number.NEGATIVE_INFINITY, 64],
+        [0, -1, 0, 64],
+        [0, 32, 64, 0],
+        [0, 1e308, -1e308, 1e308],
+      ] as const) {
+        gatherRegion(ctx, sMid, halfS, u0, u1, set);
+        expect(set.provinces.length).toBe(0);
+        expect(set.fineGrid).toBeNull();
+      }
+    }
+
+    // Direct gatherFineCarves guards non-finite and inverted bounds cleanly.
+    const fineOut: ProvinceCarve[] = [];
+    const fineGrid = createFineCarveGrid();
+    for (const [sMid, halfS, u0, u1] of [
+      [Number.NaN, 32, 0, 64],
+      [0, Number.POSITIVE_INFINITY, 0, 64],
+      [0, -5, 0, 64],
+      [0, 32, 100, 50],
+      [1e308, 1e308, 0, 64],
+    ] as const) {
+      gatherFineCarves(orbitalCtx, sMid, halfS, u0, u1, fineOut, fineGrid);
+      expect(fineOut.length).toBe(0);
+      expect(fineGrid.cols).toBe(0);
+      expect(fineGrid.rows).toBe(0);
+      expect(fineGrid.blocks.length).toBe(0);
+    }
+
+    // carveInSet guards uninitialised sets and non-finite inputs, resetting stale WaterInfo.
+    const staleInfo = emptyWaterInfo();
+    staleInfo.kind = WATER_KIND_IDS.river;
+    staleInfo.surfaceM = 123;
+    staleInfo.flowS = 2;
+    staleInfo.flowU = -1;
+    expect(carveInSet(createCarveSet(), 0, 0, 42, true, staleInfo)).toBe(42);
+    expect(staleInfo.kind).toBe(WATER_KIND_IDS.none);
+    expect(Number.isNaN(staleInfo.surfaceM)).toBe(true);
+    expect(staleInfo.flowS).toBe(0);
+    expect(staleInfo.flowU).toBe(0);
+
+    // carvePoint rejects non-finite inputs without poisoning pointSet cache for valid queries.
+    resetPointCache();
+    const p = provinceOf(smallCtx);
+    let wetSeg = -1;
+    for (let i = 0; i < p.count; i++) {
+      if (((p.flags[i] as number) & (SEG_DRY | SEG_FADE_IN | SEG_FADE_OUT)) === 0) {
+        wetSeg = i;
+        break;
+      }
+    }
+    expect(wetSeg).toBeGreaterThanOrEqual(0);
+    const [rs, ru] = onSegment(p, wetSeg, 0.5, 0);
+    const at = placeOf(smallCtx, p, rs, ru);
+    const base = evalBaseHeightNormalised(smallCtx, at.ts0, at.s, at.u, 6);
+
+    const beforeInfo = emptyWaterInfo();
+    const beforeH = carvePoint(smallCtx, at.ts0, at.s, at.u, base, true, beforeInfo);
+
+    const badInfo = emptyWaterInfo();
+    badInfo.kind = WATER_KIND_IDS.lake;
+    badInfo.surfaceM = 99;
+    badInfo.flowS = 3;
+    badInfo.flowU = 4;
+    expect(carvePoint(smallCtx, Number.NaN, at.s, at.u, 55, true, badInfo)).toBe(55);
+    expect(badInfo.kind).toBe(WATER_KIND_IDS.none);
+    expect(Number.isNaN(badInfo.surfaceM)).toBe(true);
+    expect(badInfo.flowS).toBe(0);
+    expect(badInfo.flowU).toBe(0);
+    expect(carvePoint(smallCtx, 1e308, 0, at.u, 77, true, badInfo)).toBe(77);
+    expect(Number.isNaN(carvePoint(smallCtx, at.ts0, at.s, at.u, Number.NaN, true, badInfo))).toBe(
+      true,
+    );
+
+    const afterInfo = emptyWaterInfo();
+    const afterH = carvePoint(smallCtx, at.ts0, at.s, at.u, base, true, afterInfo);
+    expect(afterH).toBe(beforeH);
+    expect(afterInfo).toEqual(beforeInfo);
+  });
 });
 
 void TERRAIN_OCTAVES;

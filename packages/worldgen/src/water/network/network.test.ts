@@ -10,7 +10,14 @@ import { crossingBetween, provinceCrossings } from './crossings.ts';
 import { FEATURE_KIND } from './features.ts';
 import { LAKE_CLOSED, LAKE_SALTY } from './lakes.ts';
 import { clearWaterNetworkCache, generateWaterNetwork, packedWaterNetwork } from './network.ts';
-import { packNetwork, unpackNetwork, WATER_NETWORK_VERSION } from './pack.ts';
+import {
+  PACKED_LAKE_BYTES,
+  PACKED_NETWORK_HEADER_BYTES,
+  packedNetworkLayout,
+  packNetwork,
+  unpackNetwork,
+  WATER_NETWORK_VERSION,
+} from './pack.ts';
 import {
   DRY_RAIN_MM,
   outflowPerennialDischarge,
@@ -423,6 +430,56 @@ describe('packing', () => {
     new Uint8Array(bad)[0] = 99;
     expect(() => unpackNetwork(bad)).toThrow(/version/);
     expect(() => unpackNetwork(buf.slice(0, buf.byteLength - 4))).toThrow(/length/);
+  });
+
+  it('computes 4-byte aligned offsets without 32-bit overflow for large n (#645)', () => {
+    const halfMax = 0x4000_0001; // 2 * n exceeds signed int32 max
+    const L1 = packedNetworkLayout(halfMax);
+    expect(L1.down).toBe(PACKED_NETWORK_HEADER_BYTES + halfMax + 3);
+    expect(L1.end).toBe(L1.lakeIndex + 2 * halfMax + 2);
+    expect(L1.end % 4).toBe(0);
+    expect(L1.end).toBeGreaterThan(L1.lakeIndex);
+
+    const maxGrid = 65535 * 65535; // max uint16 * uint16
+    const L2 = packedNetworkLayout(maxGrid);
+    expect(L2.down).toBe(PACKED_NETWORK_HEADER_BYTES + maxGrid + 3);
+    expect(L2.end).toBe(L2.lakeIndex + 2 * maxGrid + 2);
+    expect(L2.end % 4).toBe(0);
+    expect(Number.isSafeInteger(L2.end)).toBe(true);
+
+    expect(() => packedNetworkLayout(-1)).toThrow(RangeError);
+    expect(() => packedNetworkLayout(Number.NaN)).toThrow(RangeError);
+    expect(() => packedNetworkLayout(1.5)).toThrow(RangeError);
+  });
+
+  it('rejects out-of-bounds or odd lake polygon slices before allocating (#645)', () => {
+    const buildHeaderWithOneLake = (polyFloats: number, start: number, count: number) => {
+      const total = PACKED_NETWORK_HEADER_BYTES + PACKED_LAKE_BYTES + polyFloats * 4;
+      const buf = new ArrayBuffer(total);
+      const v = new DataView(buf);
+      v.setUint8(0, WATER_NETWORK_VERSION);
+      v.setUint16(28, 0, true); // nx = 0
+      v.setUint16(30, 0, true); // ny = 0
+      v.setUint32(40, 1, true); // nl = 1
+      v.setUint32(48, polyFloats, true);
+      const lakeAt = PACKED_NETWORK_HEADER_BYTES;
+      v.setUint32(lakeAt + 16, start, true);
+      v.setUint32(lakeAt + 20, count, true);
+      return buf;
+    };
+
+    // Valid empty lake with 4 polygon floats (2 vertices).
+    expect(unpackNetwork(buildHeaderWithOneLake(4, 0, 4)).lakes[0]?.polygon.length).toBe(4);
+    // Odd total polyFloats in header.
+    expect(() => unpackNetwork(buildHeaderWithOneLake(3, 0, 2))).toThrow(RangeError);
+    // Huge count with empty polygon table must throw before Float32Array allocation.
+    expect(() => unpackNetwork(buildHeaderWithOneLake(0, 0, 0xffff_ffff))).toThrow(RangeError);
+    // Out-of-bounds slice (start + count > polyFloats).
+    expect(() => unpackNetwork(buildHeaderWithOneLake(4, 2, 4))).toThrow(RangeError);
+    // Start overflow (start = 0xffffffff, count = 2).
+    expect(() => unpackNetwork(buildHeaderWithOneLake(4, 0xffff_ffff, 2))).toThrow(RangeError);
+    // Odd lake polygon float count (not (s, u) pairs).
+    expect(() => unpackNetwork(buildHeaderWithOneLake(4, 0, 3))).toThrow(RangeError);
   });
 });
 

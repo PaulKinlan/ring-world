@@ -27,6 +27,7 @@ export function createWater(ctx: RingContext): Water {
   });
   return {
     waterAt(ts0: number, s: number, u: number): WaterSample {
+      if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return dry();
       const ground = groundAndWaterAt(ctx, ts0, s, u, info);
       const kind = KIND_BY_ID[info.kind] ?? 'none';
       if (kind === 'none') return dry();

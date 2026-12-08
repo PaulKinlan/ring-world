@@ -122,12 +122,24 @@ export function gatherRegion(
 ): void {
   set.ctx = ctx;
   set.provinces.length = 0;
-  if (needsFineLattice(ctx)) {
-    gatherFineCarves(ctx, sMid, halfS, u0, u1, set.provinces, set.fineGridBuf);
-    set.fineGrid = set.fineGridBuf;
+  set.fineGrid = null;
+  if (
+    !Number.isFinite(sMid) ||
+    !Number.isFinite(halfS) ||
+    !Number.isFinite(u0) ||
+    !Number.isFinite(u1) ||
+    halfS < 0 ||
+    u1 < u0
+  ) {
     return;
   }
-  set.fineGrid = null;
+  if (needsFineLattice(ctx)) {
+    gatherFineCarves(ctx, sMid, halfS, u0, u1, set.provinces, set.fineGridBuf);
+    if (set.fineGridBuf.cols > 0 && set.fineGridBuf.rows > 0) {
+      set.fineGrid = set.fineGridBuf;
+    }
+    return;
+  }
   const C = ctx.spec.circumferenceM;
   const Ls = unitS(ctx);
   const Lu = unitU(ctx);
@@ -135,12 +147,24 @@ export function gatherRegion(
   const halfU = (u1 - u0) * 0.5;
   const uMid = u0 + halfU;
   const rUnits = (Math.sqrt(halfS * halfS + halfU * halfU) + gatherRadiusM(ctx)) / minUnit;
+  if (!Number.isFinite(halfU) || !Number.isFinite(uMid) || !Number.isFinite(rUnits)) {
+    return;
+  }
   const x = floorMod(sMid, C) / Ls;
   const half = ctx.halfWidthM;
   const y = (uMid < -half ? -half : Math.min(uMid, half)) / Lu;
   const k = 1 + Math.ceil(rUnits);
   const ix = Math.floor(x);
   const iy = Math.floor(y);
+  if (
+    !Number.isSafeInteger(k) ||
+    !Number.isSafeInteger(ix - k) ||
+    !Number.isSafeInteger(ix + k) ||
+    !Number.isSafeInteger(iy - k) ||
+    !Number.isSafeInteger(iy + k)
+  ) {
+    return;
+  }
 
   // Every site in the window (one hash each, as `siteX`/`siteY` in province.ts), the
   // nearest of them, then every site whose region comes within the radius: the distance
@@ -549,7 +573,16 @@ export function carveInSet(
   gullies: boolean,
   info: WaterInfo | null,
 ): number {
-  const ctx = set.ctx as RingContext;
+  const ctx = set.ctx;
+  if (ctx === null || !Number.isFinite(sAbs) || !Number.isFinite(u) || !Number.isFinite(base)) {
+    if (info) {
+      info.kind = WATER_KIND_IDS.none;
+      info.surfaceM = Number.NaN;
+      info.flowS = 0;
+      info.flowU = 0;
+    }
+    return base;
+  }
   const C = ctx.spec.circumferenceM;
   const provinces = set.provinces;
   const np = provinces.length;
@@ -878,8 +911,24 @@ export function carvePoint(
   gullies: boolean,
   info: WaterInfo | null,
 ): number {
+  const sAbs = ts0 * BLOCK_M + s;
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(sAbs) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(base)
+  ) {
+    if (info) {
+      info.kind = WATER_KIND_IDS.none;
+      info.surfaceM = Number.NaN;
+      info.flowS = 0;
+      info.flowU = 0;
+    }
+    return base;
+  }
   const set = pointSetFor(ctx, ts0, u);
-  return carveInSet(set, ts0 * BLOCK_M + s, u, base, gullies, info);
+  return carveInSet(set, sAbs, u, base, gullies, info);
 }
 
 /** Forget the cached block (tests). */
