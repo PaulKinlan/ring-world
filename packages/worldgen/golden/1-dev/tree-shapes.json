@@ -1,0 +1,86 @@
+{
+  "gen": "1-dev",
+  "ringSeed": "14704475969815348387",
+  "species": [
+    {
+      "id": "crimson-dome",
+      "speciesIndex": 0,
+      "variant": 0,
+      "lod0Tris": 2717,
+      "lod1Tris": 598,
+      "heightM": 28.430696487426758,
+      "radiusM": 18.747441138109387,
+      "fingerprint": "3095b69bab46dcab"
+    },
+    {
+      "id": "ember-parasol",
+      "speciesIndex": 1,
+      "variant": 0,
+      "lod0Tris": 2352,
+      "lod1Tris": 432,
+      "heightM": 15.487354278564453,
+      "radiusM": 11.175031064558189,
+      "fingerprint": "432d33160221419c"
+    },
+    {
+      "id": "frost-larch",
+      "speciesIndex": 2,
+      "variant": 0,
+      "lod0Tris": 2993,
+      "lod1Tris": 479,
+      "heightM": 7.640277862548828,
+      "radiusM": 4.630598791514778,
+      "fingerprint": "2a08ced0db1b2ffe"
+    },
+    {
+      "id": "glacier-cone",
+      "speciesIndex": 3,
+      "variant": 0,
+      "lod0Tris": 4102,
+      "lod1Tris": 626,
+      "heightM": 11.686779975891113,
+      "radiusM": 6.458233660626327,
+      "fingerprint": "d327deefd779a392"
+    },
+    {
+      "id": "mirror-willow",
+      "speciesIndex": 5,
+      "variant": 0,
+      "lod0Tris": 2650,
+      "lod1Tris": 345,
+      "heightM": 11.13271713256836,
+      "radiusM": 8.260847295079142,
+      "fingerprint": "c0e897625fb2a6e2"
+    },
+    {
+      "id": "orchid-spire",
+      "speciesIndex": 6,
+      "variant": 0,
+      "lod0Tris": 3101,
+      "lod1Tris": 667,
+      "heightM": 21.208093643188477,
+      "radiusM": 2.8158768403521055,
+      "fingerprint": "869e60295b3db729"
+    },
+    {
+      "id": "sunburst-crown",
+      "speciesIndex": 10,
+      "variant": 0,
+      "lod0Tris": 2638,
+      "lod1Tris": 582,
+      "heightM": 16.73013687133789,
+      "radiusM": 8.584257126874414,
+      "fingerprint": "8d976038d21d4463"
+    },
+    {
+      "id": "turquoise-frond",
+      "speciesIndex": 11,
+      "variant": 0,
+      "lod0Tris": 2406,
+      "lod1Tris": 292,
+      "heightM": 14.608026504516602,
+      "radiusM": 9.055546921616045,
+      "fingerprint": "55934d787b28b697"
+    }
+  ]
+}
