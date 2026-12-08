@@ -56,4 +56,21 @@ describe('hub context', () => {
     ]);
     port2.close();
   });
+
+  it('keeps exact shareable world links in context while dropping unknown query secrets', () => {
+    initObs({ thread: 'main', dev: false });
+    const exact = '/r/amber-hollow/tavu-mirel/4821.3,-112.8?t=0.25&look=90,5&class=small';
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx: { ...ctx, address: `${exact}&token=secret#frag` },
+      ports: [],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
+    expect(hub.ctx.address).toBe(exact);
+    const next = '/r/brightwater/kalo/1.5,-2?t=0.75&look=180,-10&flags=hud';
+    hub.setContext({ address: next });
+    expect(hub.ctx.address).toBe(next);
+  });
 });
