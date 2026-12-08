@@ -1,0 +1,80 @@
+// Lazy controller for `?flags=craft` (#331): synchronizes reduced-motion preference,
+// exits debug fly mode automatically when equipping a craft tier, and streams sim
+// `'craft'` telemetry to `@arcward/ui` via `bridge.ts`.
+import { type CraftTier, PROTOCOL_VERSION } from '@arcward/core';
+import type { App } from '../app.ts';
+import { publishCraftTelemetry } from './bridge.ts';
+
+export interface CraftController {
+  setCraftTier(tier: CraftTier): void;
+  setCraftReducedMotion(reducedMotion: boolean): void;
+  stop(): void;
+}
+
+/** Creates and connects the `?flags=craft` runtime controller for `app`. */
+export function createCraftController(app: App): CraftController {
+  let stopped = false;
+  let lastSimMode: 'walk' | 'fly' = 'walk';
+  const stops: Array<() => void> = [];
+
+  const offView = app.sim?.on('view', (m) => {
+    if (!stopped) lastSimMode = m.mode;
+  });
+  if (offView) stops.push(offView);
+
+  const offCraft = app.sim?.on('craft', (m) => {
+    if (stopped) return;
+    const { v: _v, type: _t, ...telemetry } = m;
+    void _v;
+    void _t;
+    publishCraftTelemetry(app, telemetry);
+  });
+  if (offCraft) stops.push(offCraft);
+
+  // Sync system reduced-motion setting on boot and on live OS preference changes.
+  const win = typeof window !== 'undefined' ? window : undefined;
+  const mql =
+    win && typeof win.matchMedia === 'function'
+      ? win.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+  if (mql) {
+    app.sim?.send({
+      v: PROTOCOL_VERSION,
+      type: 'setCraftOptions',
+      reducedMotion: mql.matches,
+    });
+    const onChange = (e: MediaQueryListEvent) => {
+      if (!stopped) {
+        app.sim?.send({
+          v: PROTOCOL_VERSION,
+          type: 'setCraftOptions',
+          reducedMotion: e.matches,
+        });
+      }
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      stops.push(() => mql.removeEventListener('change', onChange));
+    }
+  }
+
+  return {
+    setCraftTier(tier) {
+      if (stopped) return;
+      if (tier !== 'none' && (lastSimMode === 'fly' || app.readCurrentView?.()?.mode === 'fly')) {
+        lastSimMode = 'walk';
+        app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+      }
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier });
+    },
+    setCraftReducedMotion(reducedMotion) {
+      if (stopped) return;
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftOptions', reducedMotion });
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      for (const fn of stops.splice(0)) fn();
+    },
+  };
+}

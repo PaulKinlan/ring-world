@@ -1,0 +1,71 @@
+// Tiny zero-dependency registry linking `?flags=craft` to `ui-onboarding-and-privacy`
+// without pulling craft controller wiring into the initial boot chunk (#331).
+import type { CraftTier } from '@arcward/core';
+import type { UiCraftState } from '@arcward/ui';
+import type { App } from '../app.ts';
+
+export type { CraftTier };
+
+export interface CraftBridgeHandler {
+  setCraftTier(tier: CraftTier): void;
+  setCraftReducedMotion(reducedMotion: boolean): void;
+}
+
+type TelemetryListener = (craft: UiCraftState) => void;
+
+const handlers = new WeakMap<App, CraftBridgeHandler>();
+const listeners = new WeakMap<App, Set<TelemetryListener>>();
+const latestTelemetry = new WeakMap<App, UiCraftState>();
+
+/** Registers synchronous UI callbacks while `?flags=craft` is active; returns a disposer. */
+export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () => void {
+  handlers.set(app, handler);
+  return () => {
+    if (handlers.get(app) === handler) {
+      handlers.delete(app);
+      latestTelemetry.delete(app);
+    }
+  };
+}
+
+/** Publishes the latest sim `craft` telemetry snapshot to any mounted UI listener. */
+export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
+  latestTelemetry.set(app, telemetry);
+  const set = listeners.get(app);
+  if (!set) return;
+  for (const fn of set) fn(telemetry);
+}
+
+/** Subscribes to live `craft` telemetry snapshots for `app`, replaying the latest if present. */
+export function subscribeCraftTelemetry(app: App, listener: TelemetryListener): () => void {
+  let set = listeners.get(app);
+  if (!set) {
+    set = new Set();
+    listeners.set(app, set);
+  }
+  set.add(listener);
+  const latest = latestTelemetry.get(app);
+  if (latest) listener(latest);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) listeners.delete(app);
+  };
+}
+
+/** Returns craft UI callbacks only when `?flags=craft` has registered a bridge for `app`. */
+export function craftUiApi(app: App): {
+  initialCraft?: UiCraftState;
+  setCraftTier?: (tier: CraftTier) => void;
+  setCraftReducedMotion?: (reducedMotion: boolean) => void;
+} {
+  if (!handlers.has(app)) return {};
+  return {
+    ...(latestTelemetry.get(app) ? { initialCraft: latestTelemetry.get(app) } : {}),
+    setCraftTier(tier) {
+      handlers.get(app)?.setCraftTier(tier);
+    },
+    setCraftReducedMotion(reducedMotion) {
+      handlers.get(app)?.setCraftReducedMotion(reducedMotion);
+    },
+  };
+}
