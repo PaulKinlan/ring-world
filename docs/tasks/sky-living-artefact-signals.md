@@ -6,6 +6,7 @@ wave: 12
 package: packages/render
 owns:
   - packages/render/src/sky-living-artefact/**
+  - apps/web/src/flags/sky-living-artefact-signals.ts
   - tools/bench/gpu-checks/sky-living-artefact-signals.ts
 depends_on: [core-contracts, ringspec, light, light-artificial, render-core, render-sky, render-atmosphere-hifi, m1-integration]
 critical_path: false
