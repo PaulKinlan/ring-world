@@ -513,7 +513,8 @@ describe('AmbientPass (WebGPU)', () => {
     const pass = new AmbientPass();
     try {
       await pass.init(gpu.device, TEST_RING);
-      await runFrames(gpu.device, pass, gb, 'high', 12);
+      // 24 frames lets single-slice golden-ratio temporal EMA (alpha = 0.14) settle (~97%).
+      await runFrames(gpu.device, pass, gb, 'high', 24);
       const halfW = width / 2;
       const halfH = height / 2;
       const bytes = await readR8Texture(gpu.device, gb.ambientTex, halfW, halfH);
