@@ -1,0 +1,55 @@
+{
+  "id": "spindle",
+  "name": "Spindle",
+  "summary": "Test fixture: a class added as a file, with no code change.",
+  "starInside": false,
+  "drawWeight": 0.05,
+  "radiusM": [
+    800000000.0,
+    4000000000.0
+  ],
+  "widthM": [
+    2000000.0,
+    12000000.0
+  ],
+  "gravityG": [
+    0.5,
+    1.3
+  ],
+  "rimWallHeightM": [
+    250000.0,
+    1200000.0
+  ],
+  "sectorSizeM": 1048576,
+  "tilePool": {
+    "low": 384,
+    "high": 1024
+  },
+  "light": [
+    {
+      "kind": "orbital",
+      "weight": 0.85,
+      "tiltRad": [
+        0.05,
+        0.5
+      ]
+    },
+    {
+      "kind": "artificial",
+      "weight": 0.15,
+      "artificialKinds": [
+        "axis-line",
+        "track-sun"
+      ],
+      "dayLengthS": [
+        14400,
+        172800
+      ]
+    }
+  ],
+  "reference": {
+    "radiusM": 1860000000.0,
+    "widthM": 6000000.0,
+    "gravityG": 1
+  }
+}

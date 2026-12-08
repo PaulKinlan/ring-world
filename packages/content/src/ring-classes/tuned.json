@@ -3,6 +3,7 @@
   "id": "tuned",
   "name": "Tuned ring",
   "summary": "Sized for the picture: ground flat underfoot, an arch several degrees wide overhead. Orbits its star.",
+  "starInside": false,
   "drawWeight": 0.2,
   "radiusM": [3.0e7, 5.0e8],
   "widthM": [5.0e6, 4.0e7],

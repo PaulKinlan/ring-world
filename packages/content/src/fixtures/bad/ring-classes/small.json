@@ -2,13 +2,46 @@
   "id": "small",
   "name": "Small ring",
   "summary": "Bad on purpose: squares on a small ring, walls too low to hold air.",
+  "starInside": false,
   "drawWeight": 1,
-  "radiusM": [2.0e6, 1.5e7],
-  "widthM": [1.5e5, 6.0e5],
-  "gravityG": [0.5, 1.5],
-  "rimWallHeightM": [5.0e4, 5.0e5],
+  "radiusM": [
+    2000000.0,
+    15000000.0
+  ],
+  "widthM": [
+    150000.0,
+    600000.0
+  ],
+  "gravityG": [
+    0.5,
+    1.5
+  ],
+  "rimWallHeightM": [
+    50000.0,
+    500000.0
+  ],
   "sectorSizeM": 262144,
-  "tilePool": { "low": 512, "high": 1536 },
-  "light": [{ "kind": "squares", "weight": 1, "plateCount": [8, 40], "dayLengthS": [43200, 691200] }],
-  "reference": { "radiusM": 5.0e6, "widthM": 3.2e5, "gravityG": 1 }
+  "tilePool": {
+    "low": 512,
+    "high": 1536
+  },
+  "light": [
+    {
+      "kind": "squares",
+      "weight": 1,
+      "plateCount": [
+        8,
+        40
+      ],
+      "dayLengthS": [
+        43200,
+        691200
+      ]
+    }
+  ],
+  "reference": {
+    "radiusM": 5000000.0,
+    "widthM": 320000.0,
+    "gravityG": 1
+  }
 }

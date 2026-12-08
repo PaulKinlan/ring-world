@@ -21,6 +21,8 @@ export interface RingClassData {
   id: RingClass;
   name: string;
   summary: string;
+  /** The star sits inside the ring, on its axis: night only by shadow squares (02). */
+  starInside: boolean;
   /** Relative chance that a ring generated from a name is this class. */
   drawWeight: number;
   radiusM: Range;

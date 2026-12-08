@@ -8,6 +8,7 @@
     "id",
     "name",
     "summary",
+    "starInside",
     "drawWeight",
     "radiusM",
     "widthM",
@@ -21,9 +22,17 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "id": { "enum": ["great", "orbital", "small", "bishop", "tuned"] },
+    "id": {
+      "description": "Same as the file name. Open set: a new class is a new file.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
     "name": { "type": "string", "minLength": 1 },
     "summary": { "type": "string", "minLength": 1 },
+    "starInside": {
+      "description": "True if the star sits inside the ring, on its axis (02 scheme A). Such a ring has night only through shadow squares, and only such a ring can use them.",
+      "type": "boolean"
+    },
     "drawWeight": {
       "description": "Relative chance that a ring generated from a name is this class.",
       "type": "number",
