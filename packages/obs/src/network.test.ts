@@ -1,7 +1,7 @@
 import type { ObsContext, ObsRecord } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { parseBatch } from './batch.ts';
-import { networkSink } from './sinks/network.ts';
+import { NETWORK_BUFFER_MAX, networkSink } from './sinks/network.ts';
 
 const ctxA: ObsContext = {
   build: 'b',
@@ -269,5 +269,87 @@ describe('network sink', () => {
     expect(sink.stats.dropped).toBe(0);
     // O(N): each record is serialised once, plus at most once more when it triggers a batch cut.
     expect(serialisations).toBeLessThanOrEqual(count + posts.length);
+  });
+
+  it('bounds error-only storms to NETWORK_BUFFER_MAX while keeping the newest errors (#851)', async () => {
+    const posts: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 64 * 1024,
+      fetch: async (_u, init) => {
+        posts.push(String(init?.body));
+        return new Response(null, { status: 204 });
+      },
+    });
+    const total = NETWORK_BUFFER_MAX + 250;
+    const batch = Array.from(
+      { length: total },
+      (_, i): ObsRecord => ({
+        k: 'error',
+        th: 'render',
+        t: i,
+        msg: `err-${i}`,
+      }),
+    );
+    // Write without flushing so the backlog fills past NETWORK_BUFFER_MAX.
+    sink.write(batch, ctxA);
+    expect(sink.stats.dropped).toBe(250);
+
+    // Flushing should deliver only the newest NETWORK_BUFFER_MAX errors.
+    sink.flush?.(false);
+    await sink.idle();
+    const received = posts.flatMap((b) => parseBatch(b).records);
+    expect(received).toHaveLength(NETWORK_BUFFER_MAX);
+    expect(received[0]).toMatchObject({ msg: 'err-250' });
+    expect(received[received.length - 1]).toMatchObject({ msg: `err-${total - 1}` });
+  });
+
+  it('recovers from synchronous fetch and beacon throws without aborting later batches (#851)', async () => {
+    let failSync = true;
+    const posts: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 260,
+      fetch: (_u, init) => {
+        if (failSync) {
+          failSync = false;
+          throw new TypeError('sync fetch boom');
+        }
+        posts.push(String(init?.body));
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+    sink.write([ev('first')], ctxA);
+    expect(() => sink.flush?.(false)).not.toThrow();
+    await sink.idle();
+    expect(sink.stats.failed).toBe(1);
+
+    // Subsequent flushes still drain cleanly.
+    sink.write([ev('second')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.sent).toBe(1);
+    expect(posts).toHaveLength(1);
+
+    // Synchronous beacon throw during pagehide counts failed and still attempts later batches.
+    let beaconCalls = 0;
+    const beaconSent: string[] = [];
+    const beaconSink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 240,
+      beacon: (_u, body) => {
+        beaconCalls++;
+        if (beaconCalls === 1) throw new TypeError('sync beacon boom');
+        beaconSent.push(body);
+        return true;
+      },
+    });
+    beaconSink.write([{ k: 'error', th: 'sim', t: 1, msg: 'e1' }], ctxA);
+    beaconSink.write([ev('ev1')], ctxA);
+    expect(() => beaconSink.flush?.(true)).not.toThrow();
+    expect(beaconCalls).toBe(2);
+    expect(beaconSink.stats.failed).toBe(1);
+    expect(beaconSink.stats.sent).toBe(1);
+    expect(beaconSent).toHaveLength(1);
   });
 });
