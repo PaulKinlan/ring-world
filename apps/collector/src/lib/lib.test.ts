@@ -59,6 +59,17 @@ describe('scrubFreeText and scrubAddress', () => {
     expect(await scrubFreeText('see https://h.test/a.js?token=s for me@x.org', 1000)).toBe(
       'see https://h.test/a.js for <email>',
     );
+    expect(await scrubFreeText('at f (https://h.test/assets/alice@example.com.js:1:2)', 1000)).toBe(
+      'at f (https://h.test/assets/<email>:1:2)',
+    );
+  });
+  it('re-encodes world query parameter values without breaking canonical commas', async () => {
+    expect(
+      await scrubAddress('/r/amber-hollow?flags=debug%26token%3Dsecret&look=180,10&token=drop'),
+    ).toBe('/r/amber-hollow?flags=debug%26token%3Dsecret&look=180,10');
+    expect(
+      await scrubPageUrl('https://x.test/r/amber-hollow?flags=a%26b%3Dc&look=270,15#frag'),
+    ).toBe('https://x.test/r/amber-hollow?flags=a%26b%3Dc&look=270,15');
   });
   it('preserves exact shareable world links and legacy seed addresses, hashing unrecognised strings', async () => {
     expect(await scrubAddress('seed:9f3a/s3/1.5,2')).toBe('seed:9f3a/s3/1.5,2');

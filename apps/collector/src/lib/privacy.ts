@@ -54,22 +54,29 @@ function isWorldPathname(pathname: string): boolean {
   return pathname.startsWith('/r/') || pathname.startsWith('/w/');
 }
 
+function encodeQueryValue(value: string): string {
+  // Re-encode decoded URLSearchParams values so `&`, `=`, `#`, etc. cannot alter query
+  // structure, while retaining literal commas used in canonical addresses (`look=270,15`).
+  return encodeURIComponent(value).replace(/%2C/gi, ',');
+}
+
 /** Keeps only canonical world-address query parameters, scrubbing any emails in values. */
 function filterWorldQuery(params: URLSearchParams): string {
   const kept: string[] = [];
   for (const [k, v] of params.entries()) {
     if (!WORLD_QUERY_KEYS.has(k)) continue;
     const decoded = decodeURIComponentSafe(v);
+    EMAIL_RE.lastIndex = 0;
     const cleanVal = EMAIL_RE.test(decoded)
       ? decoded.replace(EMAIL_RE, '<email>')
       : v.replace(EMAIL_RE, '<email>');
     EMAIL_RE.lastIndex = 0;
-    kept.push(`${k}=${cleanVal}`);
+    kept.push(`${k}=${encodeQueryValue(cleanVal)}`);
   }
   return kept.length > 0 ? `?${kept.join('&')}` : '';
 }
 
-function scrubWorldPathname(pathname: string): string {
+function scrubPathname(pathname: string): string {
   return pathname
     .split('/')
     .map((seg) => {
@@ -97,11 +104,12 @@ export async function scrubPageUrl(raw: unknown): Promise<string | null> {
   } catch {
     return null;
   }
+  const pathname = scrubPathname(url.pathname);
   if (isWorldPathname(url.pathname)) {
     const q = filterWorldQuery(url.searchParams);
-    return `${url.origin}${scrubWorldPathname(url.pathname)}${q}`;
+    return `${url.origin}${pathname}${q}`;
   }
-  return `${url.origin}${url.pathname}`;
+  return `${url.origin}${pathname}`;
 }
 
 /**
@@ -161,10 +169,10 @@ export async function scrubAddress(address: string): Promise<string> {
   if (isWorldPathname(bare)) {
     try {
       const u = new URL(trimmed, 'https://x.invalid');
-      const kept = `${scrubWorldPathname(u.pathname)}${filterWorldQuery(u.searchParams)}`;
+      const kept = `${scrubPathname(u.pathname)}${filterWorldQuery(u.searchParams)}`;
       return kept.slice(0, MAX_ADDRESS_LEN);
     } catch {
-      return scrubWorldPathname(bare).slice(0, MAX_ADDRESS_LEN);
+      return scrubPathname(bare).slice(0, MAX_ADDRESS_LEN);
     }
   }
   return `~${await shortHash(bare)}`;
