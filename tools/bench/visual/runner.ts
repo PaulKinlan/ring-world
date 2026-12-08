@@ -1,0 +1,443 @@
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { type Browser, type BrowserContext, chromium } from 'playwright';
+import { formatAdapter, isSoftwareAdapter } from '../src/compare.ts';
+import { discoverScenes, REPO_ROOT } from '../src/discover.ts';
+import { browserLaunchOptions, type ShotReadyResult } from '../src/runner.ts';
+import { startBenchServer } from '../src/server.ts';
+import type { BenchQuality, BenchScene } from '../src/types.ts';
+import { compareRgba, decodePng, encodePng } from './png.ts';
+import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
+
+export type VisualMode = 'software' | 'hardware';
+
+export interface VisualRunOptions {
+  /** 'software' renders low-res (320x180) headless; 'hardware' renders full-res (1920x1080) on a real GPU (headless Metal on macOS). */
+  mode?: VisualMode;
+  /** Regenerate baseline PNGs instead of failing on diffs. */
+  updateBaselines?: boolean;
+  /** Allow `--software --update` when the host resolves a hardware adapter (e.g. bootstrapping low-res baselines on macOS). Default: false. */
+  allowHardwareForSoftware?: boolean;
+  /** Subset of scene IDs (e.g. ['ref-first-light']) to run; defaults to all discovered ref-* scenes. */
+  shots?: readonly string[];
+  /** Output directory for current screenshots, diff images, report.json and index.html. */
+  outDir?: string;
+  /** Directory containing software/ and hardware/ baseline subdirectories. */
+  baselinesDir?: string;
+  /** Per-channel tolerance (0-255). Default: 16. */
+  channelThreshold?: number;
+  /** Allowed fraction of pixels exceeding channelThreshold. Default: 0.025 (2.5%). */
+  maxDiffRatio?: number;
+  /** Milliseconds to wait after first frame before capturing. */
+  settleMs?: number;
+  /** Repo root override for server/discovery. */
+  repoRoot?: string;
+  /** Return skippedReason instead of failing when headless Chromium lacks a WebGPU adapter. Default: false. */
+  skipIfNoWebGpu?: boolean;
+  /** Optional logger callback. */
+  log?: (line: string) => void;
+}
+
+export interface VisualSuiteResult {
+  report: VisualRunReport;
+  htmlPath: string;
+  jsonPath: string;
+  allPassed: boolean;
+  /** Populated only when `skipIfNoWebGpu` is true and no WebGPU adapter/device is available. */
+  skippedReason?: string;
+}
+
+const DEFAULT_CHANNEL_THRESHOLD = 16;
+const DEFAULT_MAX_DIFF_RATIO = 0.025;
+
+export function defaultBaselinesDir(repoRoot: string = REPO_ROOT): string {
+  return resolve(repoRoot, 'tools/bench/visual/baselines');
+}
+
+export function defaultVisualOutDir(repoRoot: string = REPO_ROOT): string {
+  return resolve(repoRoot, '.logs/bench/visual');
+}
+
+export function modeSettings(
+  mode: VisualMode,
+  platform: string = process.platform,
+): {
+  headless: boolean;
+  quality: BenchQuality;
+  viewport: { width: number; height: number };
+  settleMs: number;
+  requireHardwareGpu: boolean;
+} {
+  if (mode === 'hardware') {
+    return {
+      // On macOS, full Chrome for Testing in --headless=new acquires the real Apple Metal 3 GPU
+      // silently without opening a window or stealing desktop focus.
+      headless: platform === 'darwin',
+      quality: 'high',
+      viewport: { width: 1920, height: 1080 },
+      settleMs: 3000,
+      requireHardwareGpu: true,
+    };
+  }
+  return {
+    headless: true,
+    quality: 'low',
+    viewport: { width: 320, height: 180 },
+    settleMs: 1200,
+    requireHardwareGpu: false,
+  };
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function discoverReferenceScenes(
+  repoRoot: string = REPO_ROOT,
+  shots?: readonly string[],
+): Promise<BenchScene[]> {
+  const scenesDir = resolve(repoRoot, 'tools/bench/scenes');
+  const all = await discoverScenes(scenesDir);
+  const refs = all.filter((s) => s.id.startsWith('ref-'));
+  if (!shots || shots.length === 0) return refs;
+  const wanted = new Set(shots);
+  const selected = refs.filter((s) => wanted.has(s.id));
+  if (selected.length !== wanted.size) {
+    const found = new Set(selected.map((s) => s.id));
+    const missing = [...wanted].filter((id) => !found.has(id));
+    throw new Error(`Unknown reference view(s): ${missing.join(', ')}`);
+  }
+  return selected;
+}
+
+function buildShotUrl(
+  baseUrl: string,
+  scene: BenchScene,
+  quality: BenchQuality,
+  settleMs: number,
+): string {
+  const u = new URL('/src/bench/runner.html', baseUrl);
+  u.searchParams.set('benchShot', '1');
+  u.searchParams.set('address', scene.address);
+  u.searchParams.set('quality', quality);
+  u.searchParams.set('settleMs', String(settleMs));
+  return u.toString();
+}
+
+/**
+ * Probes whether headless Chromium can acquire a WebGPU device inside a worker and present
+ * a cleared OffscreenCanvas frame without losing the device (matching `packages/render`'s
+ * `canPresent()` helper in `src/frame/testing.ts`, since some Linux runners expose an adapter
+ * on the main thread but lose the device on first canvas present).
+ */
+async function canPresentWebGpu(context: BrowserContext, baseUrl: string): Promise<boolean> {
+  const page = await context.newPage();
+  try {
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    return await page.evaluate(async () => {
+      const probeSource = `
+        self.onmessage = async () => {
+          try {
+            const gpu = self.navigator && self.navigator.gpu;
+            if (!gpu) return self.postMessage(false);
+            const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+            if (!adapter) return self.postMessage(false);
+            const device = await adapter.requestDevice();
+            let lost = false;
+            device.lost.then(() => { lost = true; });
+            try {
+              const canvas = new OffscreenCanvas(4, 4);
+              const ctx = canvas.getContext('webgpu');
+              if (!ctx) return self.postMessage(false);
+              ctx.configure({ device, format: gpu.getPreferredCanvasFormat() });
+              const enc = device.createCommandEncoder();
+              enc.beginRenderPass({
+                colorAttachments: [
+                  { view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' },
+                ],
+              }).end();
+              device.queue.submit([enc.finish()]);
+              await device.queue.onSubmittedWorkDone();
+              self.postMessage(!lost);
+            } finally {
+              device.destroy();
+            }
+          } catch {
+            self.postMessage(false);
+          }
+        };
+      `;
+      const url = URL.createObjectURL(new Blob([probeSource], { type: 'text/javascript' }));
+      const worker = new Worker(url);
+      try {
+        return await new Promise<boolean>((resolveProbe) => {
+          const timer = setTimeout(() => resolveProbe(false), 10_000);
+          worker.onmessage = (ev) => {
+            clearTimeout(timer);
+            resolveProbe(ev.data === true);
+          };
+          worker.onerror = () => {
+            clearTimeout(timer);
+            resolveProbe(false);
+          };
+          worker.postMessage(null);
+        });
+      } finally {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+      }
+    });
+  } catch {
+    return false;
+  } finally {
+    await page.close();
+  }
+}
+
+export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const mode: VisualMode = options.mode ?? 'software';
+  const cfg = modeSettings(mode);
+  const settleMs = options.settleMs ?? cfg.settleMs;
+  const channelThreshold = options.channelThreshold ?? DEFAULT_CHANNEL_THRESHOLD;
+  const maxDiffRatio = options.maxDiffRatio ?? DEFAULT_MAX_DIFF_RATIO;
+  const baselinesRootDir = options.baselinesDir ?? defaultBaselinesDir(repoRoot);
+  const baselinesDir = resolve(baselinesRootDir, mode);
+  const outDir = options.outDir ?? resolve(defaultVisualOutDir(repoRoot), mode);
+  const log = options.log ?? ((line: string) => console.log(line));
+
+  const scenes = await discoverReferenceScenes(repoRoot, options.shots);
+  if (scenes.length === 0) {
+    throw new Error('No ref-*.ts reference scenes discovered under tools/bench/scenes');
+  }
+
+  await mkdir(outDir, { recursive: true });
+  if (options.updateBaselines) {
+    await mkdir(baselinesDir, { recursive: true });
+  }
+
+  const server = await startBenchServer(repoRoot);
+  let browser: Browser | undefined;
+
+  const views: VisualViewReport[] = [];
+  let skippedReason: string | undefined;
+  let lastUpdatedIsSoftware = false;
+
+  try {
+    browser = await chromium.launch(browserLaunchOptions(cfg.headless));
+    const context = await browser.newContext({
+      viewport: cfg.viewport,
+      deviceScaleFactor: 1,
+    });
+
+    try {
+      if (options.skipIfNoWebGpu && !(await canPresentWebGpu(context, server.url))) {
+        skippedReason = 'WebGPU worker OffscreenCanvas present unavailable on this runner';
+      } else {
+        for (const scene of scenes) {
+          const page = await context.newPage();
+          const pageErrors: string[] = [];
+          page.on('pageerror', (err) => pageErrors.push(err.message));
+
+          const startedAt = performance.now();
+          const currentName = `${scene.id}.current.png`;
+          const baselineName = `${scene.id}.baseline.png`;
+          const diffName = `${scene.id}.diff.png`;
+          const currentOutPath = join(outDir, currentName);
+          const baselineRepoPath = join(baselinesDir, `${scene.id}.png`);
+
+          try {
+            const targetUrl = buildShotUrl(server.url, scene, cfg.quality, settleMs);
+            log(
+              `capturing ${scene.id} (${mode}, ${cfg.viewport.width}x${cfg.viewport.height}) ...`,
+            );
+            await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+            const ready = await page.evaluate(
+              () =>
+                (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> })
+                  .__arcwardShotReady,
+            );
+
+            if (!ready) {
+              throw new Error(`window.__arcwardShotReady was not initialized for ${scene.id}`);
+            }
+            if (ready.errors.length > 0 || pageErrors.length > 0) {
+              throw new Error([...ready.errors, ...pageErrors].join('; '));
+            }
+            if (ready.firstFrameMs === null) {
+              throw new Error(`renderer timed out waiting for first frame on ${scene.id}`);
+            }
+            const resolvedSoftware = ready.isSoftwareAdapter || isSoftwareAdapter(ready.adapter);
+            if (cfg.requireHardwareGpu && resolvedSoftware) {
+              throw new Error(
+                `hardware visual capture refused software GPU adapter (${formatAdapter(ready.adapter)})`,
+              );
+            }
+            if (
+              options.updateBaselines &&
+              mode === 'software' &&
+              !resolvedSoftware &&
+              !options.allowHardwareForSoftware
+            ) {
+              throw new Error(
+                `refused to overwrite software baselines using hardware adapter (${formatAdapter(ready.adapter)}); run on a software WebGPU renderer or pass --allow-hardware-baseline explicitly`,
+              );
+            }
+
+            const pngBytes = new Uint8Array(await page.screenshot({ type: 'png' }));
+            const captureMs = performance.now() - startedAt;
+            await writeFile(currentOutPath, pngBytes);
+            const actual = decodePng(pngBytes);
+            const adapterLabel = formatAdapter(ready.adapter);
+
+            if (options.updateBaselines) {
+              lastUpdatedIsSoftware = resolvedSoftware;
+              await mkdir(dirname(baselineRepoPath), { recursive: true });
+              await writeFile(baselineRepoPath, pngBytes);
+              await writeFile(join(outDir, baselineName), pngBytes);
+              log(
+                `  updated baseline ${baselineRepoPath} (${captureMs.toFixed(0)} ms, ${adapterLabel})`,
+              );
+              views.push({
+                id: scene.id,
+                description: scene.description,
+                address: scene.address,
+                quality: cfg.quality,
+                width: actual.width,
+                height: actual.height,
+                adapter: adapterLabel,
+                firstFrameMs: ready.firstFrameMs,
+                captureMs,
+                status: 'updated',
+                diffPixels: 0,
+                totalPixels: actual.width * actual.height,
+                diffRatio: 0,
+                meanAbsDiff: 0,
+                maxChannelDiff: 0,
+                currentPath: currentName,
+                baselinePath: baselineName,
+              });
+              continue;
+            }
+
+            if (!(await fileExists(baselineRepoPath))) {
+              views.push({
+                id: scene.id,
+                description: scene.description,
+                address: scene.address,
+                quality: cfg.quality,
+                width: actual.width,
+                height: actual.height,
+                adapter: adapterLabel,
+                firstFrameMs: ready.firstFrameMs,
+                captureMs,
+                status: 'no-baseline',
+                currentPath: currentName,
+                error: `Baseline missing: ${baselineRepoPath} (run with --update to create it)`,
+              });
+              continue;
+            }
+
+            const expectedBytes = new Uint8Array(await readFile(baselineRepoPath));
+            await writeFile(join(outDir, baselineName), expectedBytes);
+            const expected = decodePng(expectedBytes);
+            const cmp = compareRgba(actual, expected, { channelThreshold, maxDiffRatio });
+            await writeFile(join(outDir, diffName), encodePng(cmp.diffImage));
+
+            log(
+              `  ${cmp.passed ? 'PASS' : 'FAIL'} ${scene.id}: ${(cmp.diffRatio * 100).toFixed(2)}% changed (${cmp.diffPixels}/${cmp.totalPixels} px, mean Δ=${cmp.meanAbsDiff.toFixed(2)}, ${adapterLabel})`,
+            );
+
+            views.push({
+              id: scene.id,
+              description: scene.description,
+              address: scene.address,
+              quality: cfg.quality,
+              width: actual.width,
+              height: actual.height,
+              adapter: adapterLabel,
+              firstFrameMs: ready.firstFrameMs,
+              captureMs,
+              status: cmp.passed ? 'pass' : 'fail',
+              diffPixels: cmp.diffPixels,
+              totalPixels: cmp.totalPixels,
+              diffRatio: cmp.diffRatio,
+              meanAbsDiff: cmp.meanAbsDiff,
+              maxChannelDiff: cmp.maxChannelDiff,
+              currentPath: currentName,
+              baselinePath: baselineName,
+              diffPath: diffName,
+            });
+          } catch (err) {
+            const captureMs = performance.now() - startedAt;
+            views.push({
+              id: scene.id,
+              description: scene.description,
+              address: scene.address,
+              quality: cfg.quality,
+              width: cfg.viewport.width,
+              height: cfg.viewport.height,
+              adapter: 'unknown',
+              firstFrameMs: null,
+              captureMs,
+              status: 'fail',
+              currentPath: currentName,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          } finally {
+            await page.close();
+          }
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+
+  const updatedViews = views.filter((v) => v.status === 'updated');
+  if (options.updateBaselines && updatedViews.length > 0) {
+    const manifestPath = resolve(baselinesRootDir, 'manifest.json');
+    let manifest: Record<string, unknown> = {};
+    try {
+      manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      manifest = {};
+    }
+    manifest[mode] = {
+      adapter: updatedViews[0]?.adapter ?? 'unknown',
+      isSoftwareAdapter: lastUpdatedIsSoftware,
+      width: cfg.viewport.width,
+      height: cfg.viewport.height,
+      quality: cfg.quality,
+      platform: `${process.platform}-${process.arch}`,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  }
+
+  const report: VisualRunReport = {
+    generatedAt: new Date().toISOString(),
+    mode,
+    channelThreshold,
+    maxDiffRatio,
+    views,
+  };
+  const htmlPath = join(outDir, 'index.html');
+  const jsonPath = join(outDir, 'report.json');
+  await writeFile(htmlPath, buildComparisonHtml(report), 'utf8');
+  await writeFile(jsonPath, JSON.stringify(report, null, 2), 'utf8');
+
+  if (skippedReason !== undefined) {
+    return { report, htmlPath, jsonPath, allPassed: false, skippedReason };
+  }
+  const allPassed = views.every((v) => v.status === 'pass' || v.status === 'updated');
+  return { report, htmlPath, jsonPath, allPassed };
+}

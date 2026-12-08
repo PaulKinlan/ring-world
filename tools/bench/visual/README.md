@@ -1,0 +1,36 @@
+# Visual reference views (`tools/bench/visual`)
+
+Four fixed reference scenes (`tools/bench/scenes/ref-*.ts`) capture the visual state of the
+ring renderer for before/after comparison across Wave 6 render changes (`docs/design/33-visual-target.md`):
+
+- `ref-first-light` — open edge, star low behind the camera, the arch rising out of the haze ahead.
+- `ref-into-the-star` — the same place turned round, backlit hills, star low ahead.
+- `ref-long-dusk` — the land in dusk shadow while the arch overhead remains lit.
+- `ref-from-the-ridge` — ~1 km up overlooking a valley/lake and distant ridges fading with distance.
+
+## Commands
+
+Run low-resolution (320x180) headless comparison against `baselines/software/`:
+
+```bash
+node tools/bench/visual/cli.ts
+```
+
+Run full-resolution (1920x1080) real-GPU comparison against `baselines/hardware/` (uses silent headless Metal on macOS):
+
+```bash
+node tools/bench/visual/cli.ts --hardware
+```
+
+Output is written to `.logs/bench/visual/<mode>/index.html` (side-by-side **Before**, **After**, and **Pixel Diff** panels) plus `.logs/bench/visual/<mode>/report.json`.
+
+## Updating baselines intentionally
+
+Only regenerate baselines when an intentional visual change lands and you have inspected the rendered images:
+
+```bash
+node tools/bench/visual/cli.ts --update
+node tools/bench/visual/cli.ts --hardware --update
+```
+
+`--update` records capturing adapter provenance in `baselines/manifest.json`. In default `software` mode, `--update` refuses to overwrite `baselines/software/` if the browser resolves a hardware WebGPU adapter (for example Apple Metal 3 on macOS, where Vulkan/SwiftShader breaks worker WebGPU per `#141`). Pass `--allow-hardware-baseline` only when intentionally bootstrapping low-resolution baselines on a host without software WebGPU (the initial `320x180` baselines were bootstrapped on `apple · metal-3` and should be regenerated on Linux software Vulkan once `#333` enables presentable WebGPU on CI runners).
