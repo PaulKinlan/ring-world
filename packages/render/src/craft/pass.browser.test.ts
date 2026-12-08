@@ -1,0 +1,236 @@
+// Browser WebGPU tests for CraftPass (`packages/render/src/craft/pass.ts`, #331).
+// Verifies WGSL compilation, off-flag exclusion, unmounted 0-draw fast path, flycycle & ship
+// pixel output within <= 14% bottom occlusion (0% center sightline occlusion), vacuum Mach fade,
+// sharedColorPass coalescing, and clean init/destroy GPU resource parity.
+import { CRAFT_FLAG, type CraftTelemetry, type RenderPass } from '@arcward/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import createCraftPass, { type CraftPass, flag } from './pass.ts';
+
+function makeTelemetry(overrides: Partial<CraftTelemetry> = {}): CraftTelemetry {
+  return {
+    tier: 'none',
+    mounted: false,
+    speedMps: 0,
+    velS: 0,
+    velU: 0,
+    velH: 0,
+    altAglM: 0,
+    energy: 1,
+    boostActive: false,
+    overWater: false,
+    grounded: true,
+    airDensity: 1,
+    effectiveG: 1,
+    rollRad: 0,
+    reducedMotion: false,
+    ...overrides,
+  };
+}
+
+function diffPixels(a: Uint8Array, b: Uint8Array): number {
+  let changed = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    if (
+      Math.abs((a[i] ?? 0) - (b[i] ?? 0)) +
+        Math.abs((a[i + 1] ?? 0) - (b[i + 1] ?? 0)) +
+        Math.abs((a[i + 2] ?? 0) - (b[i + 2] ?? 0)) >
+      4
+    ) {
+      changed++;
+    }
+  }
+  return changed;
+}
+
+function centerDiffPixels(a: Uint8Array, b: Uint8Array, width: number, height: number): number {
+  let changed = 0;
+  const x0 = Math.floor(width * 0.2);
+  const x1 = Math.ceil(width * 0.8);
+  const y0 = Math.floor(height * 0.15);
+  const y1 = Math.ceil(height * 0.82);
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const i = (y * width + x) * 4;
+      if (
+        Math.abs((a[i] ?? 0) - (b[i] ?? 0)) +
+          Math.abs((a[i + 1] ?? 0) - (b[i + 1] ?? 0)) +
+          Math.abs((a[i + 2] ?? 0) - (b[i + 2] ?? 0)) >
+        4
+      ) {
+        changed++;
+      }
+    }
+  }
+  return changed;
+}
+
+/** Depthless backdrop pass at order 310 that opens a coalesceable colorView render pass. */
+function depthlessBackdropPass(): RenderPass {
+  return {
+    name: 'test-depthless-backdrop',
+    order: 310,
+    async init() {},
+    setRing() {},
+    encode(ctx) {
+      const rp = ctx.encoder.beginRenderPass({
+        label: 'test-backdrop',
+        colorAttachments: [
+          {
+            view: ctx.colorView,
+            clearValue: { r: 0.18, g: 0.32, b: 0.56, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      rp.end();
+    },
+    destroy() {},
+  };
+}
+
+describe('CraftPass (WebGPU, #331)', () => {
+  const renderers: Renderer[] = [];
+
+  afterEach(() => {
+    while (renderers.length > 0) renderers.pop()?.destroy();
+  });
+
+  it('excludes CraftPass when ?flags=craft is off and compiles + draws cleanly across all tiers', async () => {
+    const all = discoverPasses();
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'craft')).toBe(false);
+    expect(enabledPasses(all, new Set([CRAFT_FLAG])).some((e) => e.id === 'craft')).toBe(true);
+
+    const width = 160;
+    const height = 90;
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 100, u: 0, h: 12, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 1.0 }, true);
+
+    const pass = createCraftPass() as CraftPass;
+    const r = new Renderer({
+      size: { width, height },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'backdrop', module: { default: () => depthlessBackdropPass() } },
+        { id: 'craft', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+
+    // 1. Unmounted (tier none): 0 GPU draws, pixel-identical to backdrop.
+    const unmounted = await captureFrame(r);
+    expect(pass.stats.active).toBe(false);
+    expect(pass.stats.drawnFrameVerts).toBe(0);
+    expect(pass.stats.drawnTrails).toBe(0);
+
+    // 2. Mounted flycycle over water: coalesces into sharedColorPass, draws lower-rim cowl + spray,
+    //    leaves central 60%x67% sightline 100% unobstructed and total occlusion <= 14%.
+    pass.setCraftState(
+      makeTelemetry({
+        tier: 'flycycle',
+        mounted: true,
+        speedMps: 45,
+        altAglM: 1.5,
+        overWater: true,
+        energy: 0.85,
+      }),
+    );
+    for (let i = 1; i <= 12; i++) {
+      view.set(
+        { ts0: 0, s: 100 + i, u: 0, h: 2, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 1.0 + i / 60 },
+        true,
+      );
+      r.frame();
+    }
+    const flyWater = await captureFrame(r);
+    expect(pass.stats.active).toBe(true);
+    expect(pass.stats.coalesced).toBe(true);
+    expect(pass.stats.drawnFrameVerts).toBe(6);
+    expect(pass.stats.drawnTrails).toBeGreaterThan(0);
+
+    const flyChanged = diffPixels(unmounted.rgba, flyWater.rgba);
+    const flyCenterChanged = centerDiffPixels(unmounted.rgba, flyWater.rgba, width, height);
+    expect(flyChanged).toBeGreaterThan(80);
+    expect(flyChanged / (width * height)).toBeLessThanOrEqual(0.14);
+    expect(flyCenterChanged).toBe(0);
+
+    // 3. Ship atmospheric Mach climb + boost vs vacuum climb: visible canopy struts + Mach glow fade.
+    pass.setCraftState(
+      makeTelemetry({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 880,
+        airDensity: 1.0,
+        altAglM: 1200,
+        boostActive: true,
+        energy: 0.7,
+      }),
+    );
+    for (let i = 1; i <= 30; i++) {
+      view.set(
+        {
+          ts0: 0,
+          s: 200 + i * 10,
+          u: 0,
+          h: 1200,
+          yaw: 0,
+          pitch: 0.1,
+          fovRad: 1.1,
+          timeS: 2.0 + i / 60,
+        },
+        true,
+      );
+      r.frame();
+    }
+    const shipAtmo = await captureFrame(r);
+    expect(pass.stats.drawnFrameVerts).toBe(24);
+    expect(pass.stats.machGlow).toBeGreaterThan(0.8);
+    expect(diffPixels(unmounted.rgba, shipAtmo.rgba)).toBeGreaterThan(100);
+    expect(centerDiffPixels(unmounted.rgba, shipAtmo.rgba, width, height)).toBe(0);
+
+    // Vacuum climb (airDensity = 0, boost off): Mach glow drops to 0 cleanly.
+    pass.setCraftState(
+      makeTelemetry({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 1200,
+        airDensity: 0.0,
+        altAglM: 90_000,
+        boostActive: false,
+        energy: 0.5,
+      }),
+    );
+    for (let i = 1; i <= 180; i++) {
+      view.set(
+        {
+          ts0: 0,
+          s: 500 + i * 10,
+          u: 0,
+          h: 90_000,
+          yaw: 0,
+          pitch: 0.2,
+          fovRad: 1.1,
+          timeS: 3.0 + i / 60,
+        },
+        true,
+      );
+      r.frame();
+    }
+    const shipVac = await captureFrame(r);
+    expect(pass.stats.machGlow).toBe(0);
+    expect(diffPixels(shipAtmo.rgba, shipVac.rgba)).toBeGreaterThan(20);
+
+    // 4. Clean destroy + re-init parity.
+    r.destroy();
+    expect(pass.stats.active).toBe(false);
+  });
+});

@@ -1,0 +1,467 @@
+// Unit tests for render-craft (`packages/render/src/craft/`, docs/tasks/render-craft.md, #331).
+// Covers pass discovery behind ?flags=craft, pure uniform/particle math, vacuum Mach fade,
+// overWater spray tint, reducedMotion clamping, <= 3 Hz monotonic boost ramp, non-finite guards,
+// CraftPass lifecycle/OOM rollback, and sharedColorPass coalescing.
+import { CRAFT_FLAG, type CraftTelemetry, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import {
+  CRAFT_PASS_ORDER,
+  CRAFT_UNIFORM_FLOATS,
+  computeCraftVisualUniformsInto,
+  createCraftVisualState,
+  MAX_TRAIL_INSTANCES,
+  REDUCED_MOTION_MAX_ROLL_RAD,
+  TRAIL_INSTANCE_FLOATS,
+} from './particles.ts';
+import createCraftPass, { CraftPass, flag } from './pass.ts';
+
+const ring = {
+  radiusM: 1e6,
+  widthM: 50_000,
+  circumferenceM: 64 * 100_000,
+  rimWallHeightM: 1000,
+  gravityG: 1,
+  star: { colorRGB: [1, 0.96, 0.9], angularRadiusRad: 0.005 },
+} as unknown as RingSpec;
+
+function makeTelemetry(overrides: Partial<CraftTelemetry> = {}): CraftTelemetry {
+  return {
+    tier: 'none',
+    mounted: false,
+    speedMps: 0,
+    velS: 0,
+    velU: 0,
+    velH: 0,
+    altAglM: 0,
+    energy: 1,
+    boostActive: false,
+    overWater: false,
+    grounded: true,
+    airDensity: 1,
+    effectiveG: 1,
+    rollRad: 0,
+    reducedMotion: false,
+    ...overrides,
+  };
+}
+
+describe('render-craft discovery and order (#331)', () => {
+  it('auto-discovers CraftPass strictly behind ?flags=craft at CRAFT_PASS_ORDER = 330', () => {
+    expect(flag).toBe(CRAFT_FLAG);
+    expect(CRAFT_PASS_ORDER).toBe(PASS_ORDER.clouds + 20);
+    expect(CRAFT_PASS_ORDER).toBe(330);
+    expect(CRAFT_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
+    expect(CRAFT_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
+
+    const all = discoverPasses();
+    const craftEntry = all.find((e) => e.id === 'craft');
+    expect(craftEntry).toBeDefined();
+    expect(craftEntry?.module.flag).toBe(CRAFT_FLAG);
+
+    const off = enabledPasses(all, new Set());
+    expect(off.some((e) => e.id === 'craft')).toBe(false);
+
+    const on = enabledPasses(all, new Set([CRAFT_FLAG]));
+    expect(on.some((e) => e.id === 'craft')).toBe(true);
+
+    const pass = createCraftPass();
+    expect(pass.name).toBe('craft');
+    expect(pass.order).toBe(330);
+  });
+});
+
+describe('computeCraftVisualUniformsInto pure visual math (#331)', () => {
+  it('emits zero draws when unmounted (tier none) or unboosted on foot (suit)', () => {
+    const state = createCraftVisualState();
+    const uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
+    const instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+
+    const walkRes = computeCraftVisualUniformsInto(
+      state,
+      makeTelemetry({ tier: 'none', speedMps: 6 }),
+      1 / 60,
+      16 / 9,
+      'high',
+      uniforms,
+      instances,
+    );
+    expect(walkRes.shouldDraw).toBe(false);
+    expect(walkRes.trailCount).toBe(0);
+
+    const suitIdle = computeCraftVisualUniformsInto(
+      state,
+      makeTelemetry({ tier: 'suit', boostActive: false, speedMps: 12 }),
+      1 / 60,
+      16 / 9,
+      'high',
+      uniforms,
+      instances,
+    );
+    expect(suitIdle.shouldDraw).toBe(false);
+    expect(suitIdle.trailCount).toBe(0);
+
+    const suitBoost = computeCraftVisualUniformsInto(
+      state,
+      makeTelemetry({ tier: 'suit', boostActive: true, speedMps: 38 }),
+      1 / 60,
+      16 / 9,
+      'high',
+      uniforms,
+      instances,
+    );
+    expect(suitBoost.shouldDraw).toBe(true);
+    expect(suitBoost.trailCount).toBeGreaterThan(0);
+  });
+
+  it('fades ship Mach glow to exact 0 in vacuum (airDensity === 0) and ramps cleanly in atmosphere', () => {
+    const state = createCraftVisualState();
+    const uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
+    const instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+
+    for (let i = 0; i < 60; i++) {
+      computeCraftVisualUniformsInto(
+        state,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 950,
+          airDensity: 1.0,
+          altAglM: 1200,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(uniforms[6]).toBeGreaterThan(0.9); // machGlow
+
+    // Transition to vacuum (airDensity = 0): Mach glow decays cleanly to 0.
+    for (let i = 0; i < 240; i++) {
+      computeCraftVisualUniformsInto(
+        state,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 1400,
+          airDensity: 0.0,
+          altAglM: 80_000,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(uniforms[5]).toBeLessThan(1e-4); // airDensity
+    expect(uniforms[6]).toBe(0); // machGlow === 0 in vacuum
+  });
+
+  it('switches flycycle low-altitude skim wake tint between dusty ochre and aerated cyan-white water spray', () => {
+    const landState = createCraftVisualState();
+    const waterState = createCraftVisualState();
+    const uLand = new Float32Array(CRAFT_UNIFORM_FLOATS);
+    const uWater = new Float32Array(CRAFT_UNIFORM_FLOATS);
+    const iLand = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+    const iWater = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+
+    let landRes = { shouldDraw: false, trailCount: 0 };
+    let waterRes = { shouldDraw: false, trailCount: 0 };
+    for (let i = 0; i < 60; i++) {
+      landRes = computeCraftVisualUniformsInto(
+        landState,
+        makeTelemetry({
+          tier: 'flycycle',
+          mounted: true,
+          speedMps: 45,
+          altAglM: 1.8,
+          overWater: false,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uLand,
+        iLand,
+      );
+      waterRes = computeCraftVisualUniformsInto(
+        waterState,
+        makeTelemetry({
+          tier: 'flycycle',
+          mounted: true,
+          speedMps: 45,
+          altAglM: 1.8,
+          overWater: true,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uWater,
+        iWater,
+      );
+    }
+    expect(landRes.shouldDraw).toBe(true);
+    expect(landRes.trailCount).toBeGreaterThan(0);
+    expect(waterRes.trailCount).toBeGreaterThan(0);
+    // Land dust is warmer (R > B); water spray is cyan-white (B > R).
+    expect(uLand[16]).toBeGreaterThan(uLand[18] ?? 1);
+    expect(uWater[18]).toBeGreaterThan(uWater[16] ?? 1);
+
+    // High altitude (> 6 m AGL) drops flycycle skim wake intensity to 0.
+    for (let i = 0; i < 120; i++) {
+      landRes = computeCraftVisualUniformsInto(
+        landState,
+        makeTelemetry({
+          tier: 'flycycle',
+          mounted: true,
+          speedMps: 45,
+          altAglM: 25,
+          overWater: false,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uLand,
+        iLand,
+      );
+    }
+    expect(uLand[7]).toBeLessThan(1e-3); // skimIntensity
+    expect(landRes.trailCount).toBe(0);
+  });
+
+  it('honors reducedMotion roll clamp, suppresses dash streaks, and enforces monotonic >= 250 ms boost ramp (<= 3 Hz)', () => {
+    const state = createCraftVisualState();
+    const uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
+    const instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+
+    let prevBoost = 0;
+    for (let i = 0; i < 90; i++) {
+      const res = computeCraftVisualUniformsInto(
+        state,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 600,
+          boostActive: true,
+          rollRad: 0.45,
+          reducedMotion: true,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+      const boostRamp = uniforms[2] ?? 0;
+      const roll = uniforms[3] ?? 0;
+      expect(boostRamp).toBeGreaterThanOrEqual(prevBoost);
+      expect(Math.abs(roll)).toBeLessThanOrEqual(REDUCED_MOTION_MAX_ROLL_RAD + 1e-6);
+      expect(res.trailCount).toBe(0); // peripheral radial dash streaks disabled in reducedMotion
+      prevBoost = boostRamp;
+    }
+    // After 10 frames (~167 ms), boost ramp must still be rising smoothly (tau >= 250 ms => < 0.7).
+    const rampCheck = createCraftVisualState();
+    for (let i = 0; i < 10; i++) {
+      computeCraftVisualUniformsInto(
+        rampCheck,
+        makeTelemetry({ tier: 'suit', boostActive: true, speedMps: 30 }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(uniforms[2]).toBeGreaterThan(0.2);
+    expect(uniforms[2]).toBeLessThan(0.65);
+
+    // Monotonic fall on cutoff (zero oscillation / strobe).
+    let prevFall = uniforms[2] ?? 1;
+    for (let i = 0; i < 60; i++) {
+      computeCraftVisualUniformsInto(
+        rampCheck,
+        makeTelemetry({ tier: 'suit', boostActive: false, speedMps: 10 }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+      expect(uniforms[2] ?? 1).toBeLessThanOrEqual(prevFall + 1e-7);
+      prevFall = uniforms[2] ?? 0;
+    }
+  });
+
+  it('sanitizes NaN and Infinity telemetry inputs without leaking non-finite floats', () => {
+    const state = createCraftVisualState();
+    const uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
+    const instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+
+    const res = computeCraftVisualUniformsInto(
+      state,
+      makeTelemetry({
+        tier: 'flycycle',
+        mounted: true,
+        speedMps: Number.NaN,
+        altAglM: Number.NEGATIVE_INFINITY,
+        energy: Number.NaN,
+        airDensity: Number.POSITIVE_INFINITY,
+        rollRad: Number.NaN,
+        boostActive: true,
+      }),
+      Number.NaN,
+      Number.NaN,
+      'high',
+      uniforms,
+      instances,
+    );
+    expect(res.shouldDraw).toBe(true);
+    for (let i = 0; i < uniforms.length; i++) {
+      expect(Number.isFinite(uniforms[i])).toBe(true);
+    }
+    for (let i = 0; i < res.trailCount * TRAIL_INSTANCE_FLOATS; i++) {
+      expect(Number.isFinite(instances[i])).toBe(true);
+    }
+  });
+});
+
+describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)', () => {
+  it('fences mid-init destroy(), cleans partial OOM allocations, coalesces depthless sharedColorPass, and skips draws when unmounted', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 });
+    try {
+      const makeMockDevice = (opts?: { deferPipelines?: boolean; failOnBufferCall?: number }) => {
+        const buffers: Array<{ label: string; destroyed: boolean }> = [];
+        const resolveGates: Array<() => void> = [];
+        let bufCalls = 0;
+        const device = {
+          createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+          createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+          createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+          createRenderPipelineAsync: vi.fn(async () => {
+            if (opts?.deferPipelines) {
+              await new Promise<void>((resolve) => {
+                resolveGates.push(resolve);
+              });
+            }
+            return {} as GPURenderPipeline;
+          }),
+          createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+          createBuffer: vi.fn((desc: { label?: string }) => {
+            bufCalls++;
+            if (opts?.failOnBufferCall && bufCalls === opts.failOnBufferCall) {
+              throw new Error('craft buffer oom');
+            }
+            const rec = { label: desc.label ?? '', destroyed: false };
+            buffers.push(rec);
+            return {
+              destroy: () => {
+                rec.destroyed = true;
+              },
+            } as unknown as GPUBuffer;
+          }),
+          queue: { writeBuffer: vi.fn() },
+        } as unknown as GPUDevice;
+        return { device, buffers, resolveGates };
+      };
+
+      // 1. Mid-init destroy() prevents zombie GPU buffer allocation.
+      const deferred = makeMockDevice({ deferPipelines: true });
+      const pass1 = new CraftPass();
+      const initPromise = pass1.init(deferred.device, ring);
+      expect(deferred.resolveGates).toHaveLength(2);
+      pass1.destroy();
+      for (const r of deferred.resolveGates) r();
+      await initPromise;
+      expect(deferred.buffers).toHaveLength(0);
+
+      // 2. Partial post-await buffer OOM destroys previously created buffers.
+      const failing = makeMockDevice({ failOnBufferCall: 2 });
+      const pass2 = new CraftPass();
+      await expect(pass2.init(failing.device, ring)).rejects.toThrow('craft buffer oom');
+      expect(failing.buffers).toHaveLength(1);
+      expect(failing.buffers[0]?.destroyed).toBe(true);
+
+      // 3. Zero draws when unmounted, coalesces when sharedColorPass hasDepth=false, falls back when hasDepth=true.
+      const ok = makeMockDevice();
+      const pass3 = new CraftPass();
+      await pass3.init(ok.device, ring);
+
+      const sharedDraw = vi.fn();
+      const sharedPass = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        draw: sharedDraw,
+      } as unknown as GPURenderPassEncoder;
+
+      const ownDraw = vi.fn();
+      const ownEnd = vi.fn();
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: ownDraw,
+          end: ownEnd,
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const baseCtx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1920,
+        height: 1080,
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0 },
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+        sharedColorPass: { encoder: sharedPass, hasDepth: false },
+      } as unknown as HifiFrameContext;
+
+      // Unmounted default: 0 GPU draws and 0 render passes.
+      pass3.encode(baseCtx);
+      expect(sharedDraw).not.toHaveBeenCalled();
+      expect(encoder.beginRenderPass).not.toHaveBeenCalled();
+
+      // Mounted flycycle over water: coalesces directly into depthless sharedColorPass.
+      pass3.setCraftState(
+        makeTelemetry({
+          tier: 'flycycle',
+          mounted: true,
+          speedMps: 45,
+          altAglM: 1.5,
+          overWater: true,
+        }),
+      );
+      pass3.encode({ ...baseCtx, timeS: 1.016 } as HifiFrameContext);
+      expect(encoder.beginRenderPass).not.toHaveBeenCalled();
+      expect(sharedDraw).toHaveBeenCalled();
+      expect(pass3.stats.coalesced).toBe(true);
+      expect(pass3.stats.drawnFrameVerts).toBe(6);
+      expect(pass3.stats.drawnTrails).toBeGreaterThan(0);
+
+      // sharedColorPass with hasDepth=true falls back safely to standalone depthless pass.
+      pass3.encode({
+        ...baseCtx,
+        timeS: 1.032,
+        sharedColorPass: { encoder: sharedPass, hasDepth: true },
+      } as HifiFrameContext);
+      expect(encoder.beginRenderPass).toHaveBeenCalledTimes(1);
+      expect(ownDraw).toHaveBeenCalled();
+      expect(ownEnd).toHaveBeenCalledTimes(1);
+      expect(pass3.stats.coalesced).toBe(false);
+
+      pass3.destroy();
+      expect(ok.buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

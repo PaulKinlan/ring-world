@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-craft workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.72);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.78);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Craft scenario">
+        <option value="flycycle-water">Flycycle · Sea Skim</option>
+        <option value="flycycle-land">Flycycle · Terrain Skim</option>
+        <option value="suit-boost">Suit · Boost</option>
+        <option value="ship-mach">Ship · Mach Climb</option>
+        <option value="ship-vacuum">Ship · Vacuum Climb</option>
+        <option value="unmounted">On Foot (0 draws)</option>
+      </select>
+      <select id="sel-tier" title="Quality tier">
+        <option value="high">Hero</option>
+        <option value="low">Laptop</option>
+      </select>
+      <button id="btn-coalesce" type="button">Coalesced: ON</button>
+      <button id="btn-reduced" type="button">Reduced motion: OFF</button>
+    </div>
+    <script type="module" src="./workbench.ts"></script>
+  </body>
+</html>
