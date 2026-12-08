@@ -127,15 +127,21 @@ export function startInput(
   }
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (e.repeat || isEditable(e.target)) return;
-    if (press(e.code, e.timeStamp)) e.preventDefault();
+    if (isEditable(e.target)) return;
+    // Repeats change nothing, but are still cancelled so a held Space or arrow cannot scroll.
+    if (e.repeat ? map.has(e.code) : press(e.code, e.timeStamp)) e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
     // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
     if (release(e.code, e.timeStamp) && !isEditable(e.target)) e.preventDefault();
   };
   const onMouseDown = (e: MouseEvent): void => {
-    if (lockOnClick && !locked) requestLock();
+    if (isEditable(e.target)) return;
+    // The click that takes the lock is only for that: it must not also fire, say, survey.
+    if (lockOnClick && !locked) {
+      requestLock();
+      return;
+    }
     press(mouseCode(e.button), e.timeStamp);
   };
   const onMouseUp = (e: MouseEvent): void => {
@@ -169,11 +175,20 @@ export function startInput(
     if (doc.visibilityState === 'hidden') releaseAll(performance.now());
   };
 
+  let stopped = false;
+  /** A lock request can still be pending at stop(); if it lands afterwards, give it back. */
+  const dropIfStopped = (): void => {
+    if (stopped && doc.pointerLockElement === target) doc.exitPointerLock();
+  };
+
   function requestLock(): void {
     // unadjustedMovement gives raw mouse input (no OS acceleration) where supported (26).
-    // Some platforms reject it; fall back to a plain lock.
+    // Some platforms reject it; fall back to a plain lock, unless stopped meanwhile.
     const p = target.requestPointerLock({ unadjustedMovement: true }) as Promise<void> | undefined;
-    p?.catch(() => target.requestPointerLock()?.catch(() => {}));
+    p?.then(dropIfStopped, () => {
+      if (stopped) return;
+      (target.requestPointerLock() as Promise<void> | undefined)?.then(dropIfStopped, () => {});
+    });
   }
 
   // pointerrawupdate fires for every hardware report, before coalescing into pointermove,
@@ -199,6 +214,7 @@ export function startInput(
       releaseAll(performance.now());
     },
     stop(): void {
+      stopped = true;
       win.removeEventListener('keydown', onKeyDown);
       win.removeEventListener('keyup', onKeyUp);
       target.removeEventListener('mousedown', onMouseDown);

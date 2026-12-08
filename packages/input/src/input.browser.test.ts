@@ -74,6 +74,50 @@ describe('startInput', () => {
     );
   });
 
+  it('cancels repeats of bound keys so a held Space cannot scroll', () => {
+    key('keydown', 'Space');
+    const rep = new KeyboardEvent('keydown', { code: 'Space', repeat: true, cancelable: true });
+    window.dispatchEvent(rep);
+    expect(rep.defaultPrevented).toBe(true);
+    const other = new KeyboardEvent('keydown', { code: 'KeyQ', repeat: true, cancelable: true });
+    window.dispatchEvent(other);
+    expect(other.defaultPrevented).toBe(false);
+  });
+
+  it('ignores mouse buttons pressed in text fields inside the target', () => {
+    handle.setBindings({ ...defaultBindings, survey: ['Mouse0'] });
+    const field = document.createElement('input');
+    target.append(field);
+    field.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+    expect(read().buttons).toBe(0);
+    field.remove();
+  });
+
+  it('does not leave the pointer locked when stop() beats the lock request', async () => {
+    handle.stop();
+    handle = startInput(target, buffer, { bindings: defaultBindings });
+    target.style.cssText = 'width:100px;height:100px';
+    const changes: (Element | null)[] = [];
+    const settled = new Promise<void>((r) => {
+      const on = () => {
+        changes.push(document.pointerLockElement);
+        if (document.pointerLockElement === null) {
+          document.removeEventListener('pointerlockchange', on);
+          r();
+        }
+      };
+      document.addEventListener('pointerlockchange', on);
+    });
+    // Runs right after our mousedown handler has asked for the lock, before it lands.
+    target.addEventListener('mousedown', () => handle.stop(), { once: true });
+    await userEvent.click(target);
+    // Headless Chromium rejects unadjustedMovement, so this exercises the fallback request:
+    // before the fix it locked the pointer after stop() and kept it.
+    await Promise.race([settled, new Promise((r) => setTimeout(r, 500))]);
+    expect(document.pointerLockElement).toBeNull();
+    expect(changes.at(-1) ?? null).toBeNull();
+  });
+
   it('keeps an action held while any of its keys is down, and ignores repeats', () => {
     key('keydown', 'ShiftLeft');
     key('keydown', 'ShiftRight');
@@ -127,7 +171,7 @@ describe('startInput', () => {
 
   it('takes pointer lock on click, sets the locked bit and releases it on Escape', async () => {
     handle.stop();
-    handle = startInput(target, buffer, { bindings: defaultBindings });
+    handle = startInput(target, buffer, { bindings: { ...defaultBindings, survey: ['Mouse0'] } });
     target.style.cssText = 'width:100px;height:100px';
     const locked = new Promise((r) =>
       document.addEventListener('pointerlockchange', r, { once: true }),
@@ -135,7 +179,11 @@ describe('startInput', () => {
     await userEvent.click(target);
     await locked;
     expect(document.pointerLockElement).toBe(target);
-    expect(read().buttons & INPUT_BUTTONS.pointerLocked).toBeTruthy();
+    // The locking click does not fire its bound action; later clicks do.
+    expect(read().buttons).toBe(INPUT_BUTTONS.pointerLocked);
+    target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+    expect(read().buttons).toBe(INPUT_BUTTONS.pointerLocked | INPUT_BUTTONS.survey);
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
     move(4, 0);
     expect(read().lookAccumX).toBe(4);
     const unlocked = new Promise((r) =>

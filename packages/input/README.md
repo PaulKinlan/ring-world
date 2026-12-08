@@ -27,7 +27,7 @@ const input = startInput(canvas, buffer, { bindings: defaultBindings });
 - **Wheel** adds to `wheelAccum` in pixels (lines are 16, pages 800). **Positive means the
   wheel rolled away from the player (up)**, which the sim reads as "fly faster".
 - **Pointer lock** is requested on click with `unadjustedMovement` (raw mouse input), with
-  a plain lock as fallback. The `pointerLocked` button bit mirrors it. Esc (the
+  a plain lock as fallback. The click that takes the lock fires no bound action. The `pointerLocked` button bit mirrors it. Esc (the
   `releasePointer` action) releases it; the browser also does that on its own.
 - **Releases everything** held on window `blur`, when the page is hidden, and on
   `setBindings` (a held key may mean something else afterwards). Look and wheel totals
