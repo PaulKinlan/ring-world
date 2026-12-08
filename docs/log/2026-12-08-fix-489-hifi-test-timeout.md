@@ -15,4 +15,4 @@
 - `pnpm exec biome check packages/render/src/frame/hifi.browser.test.ts` — pass.
 - `pnpm --filter @arcward/render typecheck` — pass.
 - `node tools/check/src/cli.ts` — pass (`layers, imports, determinism, task files, wgsl`).
-- Full WebGPU browser execution verified on Linux CI `check` (no production code changed).
+- Linux CI `check` run [`48105743828`](https://github.com/PaulKinlan/ring-world/actions/runs/48105743828) on `334a512` (no production code changed): **pass** — `src/frame/hifi.browser.test.ts` (3 tests) passed in `21,837 ms` on Chromium/SwiftShader (`produces a pixel-identical terrain capture with prepass + neutral stubs vs M1 terrain alone`: `21,676 ms`).
