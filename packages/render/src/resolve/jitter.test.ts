@@ -18,6 +18,12 @@ describe('halton', () => {
     const want = [1 / 3, 2 / 3, 1 / 9, 4 / 9, 7 / 9, 2 / 9];
     for (let i = 0; i < want.length; i++) expect(base3[i]).toBeCloseTo(want[i] as number, 12);
     expect(halton(0, 2)).toBe(0);
+    expect(halton(-5, 2)).toBe(0);
+    expect(halton(Number.NaN, 2)).toBe(0);
+    expect(halton(Number.POSITIVE_INFINITY, 2)).toBe(0);
+    expect(() => halton(1, 1)).toThrow(RangeError);
+    expect(() => halton(1, 0)).toThrow(RangeError);
+    expect(() => halton(1, 2.5)).toThrow(RangeError);
   });
 });
 
@@ -81,7 +87,14 @@ describe('jitter', () => {
       expect(jitterPx(i - 16, b)).toEqual(a);
     }
     expect(jitterPhase(-1)).toBe(15);
+    expect(Object.is(jitterPhase(-16), 0)).toBe(true);
     expect(jitterPhase(16.7)).toBe(0);
+    expect(jitterPhase(Number.NaN)).toBe(0);
+    expect(jitterPhase(Number.POSITIVE_INFINITY)).toBe(0);
+    const badNdc: [number, number] = [9, 9];
+    jitterNdc(Number.NaN, Number.NaN, 0, badNdc);
+    expect(Number.isFinite(badNdc[0])).toBe(true);
+    expect(Number.isFinite(badNdc[1])).toBe(true);
   });
 
   it('converts pixels to NDC with y up', () => {
@@ -143,12 +156,14 @@ describe('applyJitter', () => {
     for (let i = 0; i < 16; i++) expect(j[i]).toBeCloseTo(vp[i] as number, 14);
   });
 
-  it('leaves depth and w alone', () => {
+  it('leaves depth and w alone and ignores non-finite jitter offsets', () => {
     const vp = viewProjection(0.2, 0.1, 1.0, W / H, mat4());
     const j = applyJitter(vp, 0.001, 0.002, mat4());
     for (let c = 0; c < 16; c += 4) {
       expect(j[c + 2]).toBe(vp[c + 2]);
       expect(j[c + 3]).toBe(vp[c + 3]);
     }
+    const safe = applyJitter(vp, Number.NaN, Number.POSITIVE_INFINITY, mat4());
+    for (let i = 0; i < 16; i++) expect(safe[i]).toBe(vp[i]);
   });
 });
