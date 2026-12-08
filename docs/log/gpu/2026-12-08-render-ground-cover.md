@@ -1,6 +1,6 @@
 # 2026-12-08: real GPU check — `render-ground-cover`
 
-- **Commit:** `6ce84a38f9e5`
+- **Commit:** `227ffa656a3b`
 - **Adapter:** apple metal-3
 - **GPU timestamp queries:** supported
 - **Platform:** `darwin-arm64` · **Chrome:** `159.0.8154.6`
@@ -24,17 +24,17 @@ Ground cover GPU time (budget 1 ms, low quality, integrated GPU); a capture of w
 
 | Metric | Count | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.groundcover (low, 30m @ 1920x1080) | 90 | 1.166 | 1.370 | 1.470 | 1.505 |
-| gpu.groundcover (high, 60m @ 1920x1080) | 75 | 1.698 | 1.853 | 1.935 | 1.959 |
-| gpu.groundcover (low, 30m @ 1280x720) | 75 | 0.652 | 0.688 | 0.688 | 0.688 |
-| gpu.groundcover (high, 60m @ 1280x720) | 90 | 0.935 | 1.021 | 1.035 | 1.035 |
-| gpu.terrain (low, ref @ 1920x1080) | 90 | 1.860 | 2.244 | 2.648 | 2.648 |
-| gpu.sky (low, ref @ 1920x1080) | 90 | 1.075 | 1.314 | 1.770 | 1.795 |
-| gpu.atmosphere (low, ref @ 1920x1080) | 90 | 1.344 | 1.564 | 1.663 | 1.663 |
-| render.frame (CPU, low @ 1920x1080) | 360 | 0.395 | 0.750 | 1.350 | 2.315 |
+| gpu.groundcover (low, 30m @ 1920x1080) | 75 | 1.153 | 1.247 | 1.247 | 1.247 |
+| gpu.groundcover (high, 60m @ 1920x1080) | 90 | 1.702 | 2.606 | 2.729 | 2.729 |
+| gpu.groundcover (low, 30m @ 1280x720) | 75 | 0.649 | 0.691 | 0.814 | 0.814 |
+| gpu.groundcover (high, 60m @ 1280x720) | 90 | 0.964 | 1.042 | 1.042 | 1.042 |
+| gpu.terrain (low, ref @ 1920x1080) | 75 | 1.842 | 2.016 | 2.016 | 2.016 |
+| gpu.sky (low, ref @ 1920x1080) | 75 | 1.057 | 1.137 | 1.150 | 1.150 |
+| gpu.atmosphere (low, ref @ 1920x1080) | 75 | 1.302 | 1.434 | 1.437 | 1.437 |
+| render.frame (CPU, low @ 1920x1080) | 300 | 0.390 | 0.668 | 0.875 | 1.285 |
 
 - **Budget check (1280x720 low quality <= 1.00 ms):** PASS
-- **Native 1920x1080 low quality note:** OVER (1.370 ms — Apple Metal 3 1080p TBDR bandwidth floor #295/#157 alongside sky & atmosphere)
-- **Speed > 50 m/s cutoff:** PASS (speed=75.2 m/s, cells=0)
+- **Native 1920x1080 low quality note:** OVER (1.247 ms — Apple Metal 3 1080p TBDR bandwidth floor #295/#157 alongside sky & atmosphere)
+- **Speed > 50 m/s cutoff:** PASS (speed=75.1 m/s, cells=0)
 - **Walk video (30s @ 1280x720):** docs/log/gpu/2026-12-08-render-ground-cover/groundcover-walk.webm
 - **Errors:** 0
