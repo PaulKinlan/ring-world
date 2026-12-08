@@ -90,4 +90,21 @@ describe('WindVoice', () => {
       expect(Number.isFinite(r[i])).toBe(true);
     }
   });
+
+  it('guards non-finite, non-positive, and oversized frame counts in render (#820)', () => {
+    const v = new WindVoice(RATE, 0.5);
+    const l = new Float32Array(16);
+    const r = new Float32Array(8);
+    for (const badN of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      v.render(l, r, badN, 0.5);
+      expect(v.frames).toBe(0);
+    }
+    v.render(l, r, 128, 0.5);
+    expect(v.frames).toBe(8);
+    for (let i = 0; i < 8; i++) {
+      expect(Number.isFinite(l[i])).toBe(true);
+      expect(Number.isFinite(r[i])).toBe(true);
+    }
+    expect(l[8]).toBe(0);
+  });
 });

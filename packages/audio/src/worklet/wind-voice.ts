@@ -70,11 +70,14 @@ export class WindVoice {
    * toward, in [0, 1].
    */
   render(left: Float32Array, right: Float32Array | null, n: number, target: number): void {
+    if (!Number.isFinite(n) || n <= 0) return;
+    const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
+    if (count <= 0) return;
     // Filter coefficients once per block, from the strength at the block's middle.
     const k = this.#smooth;
     let st = clampStrength(this.strength, 0);
     const safeTarget = clampStrength(target, st);
-    const mid = st + (safeTarget - st) * (1 - (1 - k) ** (n / 2));
+    const mid = st + (safeTarget - st) * (1 - (1 - k) ** (count / 2));
     const fc = Math.min(windCutoffHz(mid), this.sampleRate * 0.45);
     const g = Math.tan((Math.PI * fc) / this.sampleRate);
     const kq = 1 / Q;
@@ -84,7 +87,7 @@ export class WindVoice {
     const gust = this.gust(this.frames / this.sampleRate, mid);
     const L = this.#l;
     const R = this.#r;
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < count; i++) {
       st += (safeTarget - st) * k;
       const amp = windGain(st) * gust;
       // Left
@@ -110,6 +113,6 @@ export class WindVoice {
     R.ic1 = flushDenormal(R.ic1);
     R.ic2 = flushDenormal(R.ic2);
     this.strength = st;
-    this.frames += n;
+    this.frames += count;
   }
 }

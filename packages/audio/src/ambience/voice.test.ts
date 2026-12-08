@@ -187,4 +187,31 @@ describe('AmbienceVoice', () => {
     console.log(`AmbienceVoice.render 128-frame stereo median: ${medianMs.toFixed(5)} ms`);
     expect(medianMs).toBeLessThan(0.15 * 10);
   });
+
+  it('guards non-finite sampleRate and invalid or oversized frame counts (#820)', () => {
+    const p = emptyAmbienceParams();
+    for (const badRate of [Number.POSITIVE_INFINITY, Number.NaN, 0, -48_000]) {
+      const v = new AmbienceVoice(badRate, 0x1234, p);
+      expect(v.sampleRate).toBe(48_000);
+      const { left } = renderBlocks(v, 40, 200, 15, p);
+      expect(rms(left)).toBeGreaterThan(0.001);
+      expect(Number.isFinite(rms(left))).toBe(true);
+    }
+
+    const v = new AmbienceVoice(RATE, 0x1234, p);
+    const l = new Float32Array(16);
+    const r = new Float32Array(8);
+    for (const badN of [0, -16, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      v.render(l, r, badN, 200, 15, p);
+      expect(v.frames).toBe(0);
+    }
+    // Clamps to shortest channel length (8) instead of advancing frames by 128.
+    v.render(l, r, 128, 200, 15, p);
+    expect(v.frames).toBe(8);
+    for (let i = 0; i < 8; i++) {
+      expect(Number.isFinite(l[i])).toBe(true);
+      expect(Number.isFinite(r[i])).toBe(true);
+    }
+    expect(l[8]).toBe(0);
+  });
 });

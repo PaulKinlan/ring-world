@@ -118,4 +118,30 @@ describe('startAmbienceAudio', () => {
     expect(c.output.gain.value).toBe(2);
     c.stop();
   });
+
+  it('sanitizes fixedStrength and setWindOverride without silencing or poisoning output (#820)', async () => {
+    const ctx = await liveContext();
+    const handle = startAmbienceAudio(ctx, null, {
+      fixedStrength: Number.NaN,
+      initialParams: { waterGain: 0 },
+    });
+    await handle.ready;
+    // Negative override clamps to 0 (calm) rather than disabling the override.
+    handle.setWindOverride(-0.5);
+    await sleep(350);
+    const calm = (await handle.stats()).windLevel;
+    // >1 override clamps to 1 (gale) rather than exploding gain.
+    handle.setWindOverride(5);
+    await sleep(450);
+    const gale = (await handle.stats()).windLevel;
+    // NaN resets override cleanly without poisoning DSP state.
+    handle.setWindOverride(Number.NaN);
+    await sleep(250);
+    const recovered = (await handle.stats()).windLevel;
+    handle.stop();
+    await ctx.close();
+    expect(Number.isFinite(calm) && calm >= 0).toBe(true);
+    expect(Number.isFinite(gale) && gale > calm * 2).toBe(true);
+    expect(Number.isFinite(recovered) && recovered > 0).toBe(true);
+  });
 });

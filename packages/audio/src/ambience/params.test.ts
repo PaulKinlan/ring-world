@@ -13,6 +13,7 @@ import {
   ambienceViews,
   createAmbienceBuffer,
   readAmbienceParams,
+  readAmbienceSeq,
   writeAmbienceParams,
 } from './shared.ts';
 
@@ -177,8 +178,15 @@ describe('ambience params', () => {
 
     // Odd sequence number represents an in-flight writer: reader returns false without mutating dst.
     const raw = ambienceViews(new ArrayBuffer(AMBIENCE_SNAPSHOT_BYTES));
+    expect(readAmbienceSeq(raw)).toBe(0);
     raw.i32[0] = 3;
+    expect(readAmbienceSeq(raw)).toBe(3);
     expect(readAmbienceParams(raw, dst, 4)).toBe(false);
     expect(dst.shelter).toBeCloseTo(0.65, 5);
+
+    const sabViews = ambienceViews(new SharedArrayBuffer(AMBIENCE_SNAPSHOT_BYTES));
+    expect(readAmbienceSeq(sabViews)).toBe(0);
+    writeAmbienceParams(sabViews, src);
+    expect(readAmbienceSeq(sabViews)).toBe(2);
   });
 });

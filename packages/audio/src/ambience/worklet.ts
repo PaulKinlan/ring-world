@@ -10,7 +10,12 @@ import {
   type AmbienceOut,
   type AmbienceWorkletOptions,
 } from './protocol.ts';
-import { type AmbienceViews, ambienceViews, readAmbienceParams } from './shared.ts';
+import {
+  type AmbienceViews,
+  ambienceViews,
+  readAmbienceParams,
+  readAmbienceSeq,
+} from './shared.ts';
 import { AmbienceVoice } from './voice.ts';
 
 declare const sampleRate: number;
@@ -47,7 +52,10 @@ class AmbienceProcessor extends AudioWorkletProcessor {
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
     const opts = (options.processorOptions ?? {}) as Partial<AmbienceWorkletOptions>;
-    this.#fixedStrength = opts.fixedStrength ?? FIXED_STRENGTH;
+    const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
+    this.#fixedStrength = Number.isFinite(rawFixed)
+      ? Math.min(1, Math.max(0, rawFixed))
+      : FIXED_STRENGTH;
     if (opts.initialParams) sanitizeAmbienceParams(opts.initialParams, this.#params);
     this.#viewReader = opts.view
       ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
@@ -70,7 +78,10 @@ class AmbienceProcessor extends AudioWorkletProcessor {
         mergeAmbienceParams(this.#params, m.params);
         break;
       case 'windOverride':
-        this.#windOverride = m.strength === null || !Number.isFinite(m.strength) ? -1 : m.strength;
+        this.#windOverride =
+          m.strength === null || !Number.isFinite(m.strength)
+            ? -1
+            : Math.min(1, Math.max(0, m.strength));
         break;
       case 'stats': {
         const out: AmbienceOut = {
@@ -120,7 +131,7 @@ class AmbienceProcessor extends AudioWorkletProcessor {
         this.#paramReads++;
         if (!readAmbienceParams(this.#paramViews, this.#params)) {
           // Sequence 0 before the first writer commit is expected; count only torn/contended reads.
-          if (Atomics.load(this.#paramViews.i32, 0) !== 0) {
+          if (readAmbienceSeq(this.#paramViews) !== 0) {
             this.#failedParamReads++;
           }
         }

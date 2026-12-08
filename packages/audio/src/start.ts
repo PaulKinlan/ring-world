@@ -57,6 +57,11 @@ function sanitizeVolume(v: number | undefined, fallback: number): number {
   return Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0;
 }
 
+function sanitizeStrength(v: number | undefined, fallback: number): number {
+  if (v === undefined || !Number.isFinite(v)) return fallback;
+  return Math.min(1, Math.max(0, v));
+}
+
 /**
  * Starts the wind. `view` is the sim's view snapshot (shared memory), or null when the
  * page is not cross-origin isolated: the wind then plays at a fixed strength.
@@ -71,6 +76,7 @@ export function startAudio(
   output.connect(ctx.destination);
 
   let node: AudioWorkletNode | null = null;
+  let outputConnected = true;
   let stopped = false;
   let failed = false;
   let nextId = 1;
@@ -105,12 +111,33 @@ export function startAudio(
     underruns = total;
   };
 
+  const teardown = (sendStop: boolean) => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    pending.length = 0;
+    if (node) {
+      const current = node;
+      node = null;
+      if (sendStop) current.port.postMessage({ type: 'stop' } satisfies WindIn);
+      current.port.onmessage = null;
+      current.onprocessorerror = null;
+      current.port.close();
+      current.disconnect();
+    }
+    if (outputConnected) {
+      outputConnected = false;
+      output.disconnect();
+    }
+  };
+
   const ready = (async () => {
     await ctx.audioWorklet.addModule(windUrl);
     if (stopped) return;
     const options: WindOptions = {
       view,
-      fixedStrength: opts.fixedStrength ?? FIXED_STRENGTH,
+      fixedStrength: sanitizeStrength(opts.fixedStrength, FIXED_STRENGTH),
     };
     node = new AudioWorkletNode(ctx, WIND_PROCESSOR, {
       numberOfInputs: 0,
@@ -127,11 +154,7 @@ export function startAudio(
     };
     node.onprocessorerror = () => {
       failed = true;
-      if (timer !== undefined) {
-        clearInterval(timer);
-        timer = undefined;
-      }
-      pending.length = 0;
+      teardown(false);
       obs.error(new Error('wind processor failed'));
       rejectWaiting('wind processor failed');
     };
@@ -150,11 +173,7 @@ export function startAudio(
   })();
   ready.catch((err: unknown) => {
     failed = true;
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
-    pending.length = 0;
+    teardown(false);
     obs.error(err, { where: 'audio.start' });
     rejectWaiting('audio failed to start');
   });
@@ -166,7 +185,7 @@ export function startAudio(
       return underruns;
     },
     setVolume(v: number) {
-      if (stopped) return;
+      if (stopped || failed) return;
       output.gain.setTargetAtTime(sanitizeVolume(v, 0), ctx.currentTime, 0.05);
     },
     override(strength: number | null) {
@@ -192,22 +211,9 @@ export function startAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (timer !== undefined) {
-        clearInterval(timer);
-        timer = undefined;
-      }
       pollUnderruns();
       rejectWaiting('audio stopped');
-      if (node) {
-        node.port.postMessage({ type: 'stop' } satisfies WindIn);
-        node.port.onmessage = null;
-        node.onprocessorerror = null;
-        node.port.close();
-        node.disconnect();
-      } else {
-        pending.length = 0;
-      }
-      output.disconnect();
+      teardown(true);
       obs.event('audio.stop', { underruns });
     },
   };
