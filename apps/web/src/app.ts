@@ -431,11 +431,18 @@ export function startApp(opts: AppOptions): App {
     // A link without a sector starts at an open view along the ring (#284), found in short
     // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
     if (app.address.sector === undefined && place.altM === undefined) {
-      // Lazy-load worldgen/sim/detmath start-view search so module boot never parses or
-      // evaluates five heavy packages synchronously before the first animation frame (#277).
-      ringSent = import('./integration/start-view.ts')
-        .then(({ findStartPlace }) => findStartPlace(spec, place, app.address.look !== undefined))
+      // Run the start-view search lazily in a one-shot worker so module boot neither parses
+      // worldgen/sim nor builds province water networks on the main thread (#277, #370).
+      const startViewAbort = new AbortController();
+      stops.push(() => startViewAbort.abort());
+      ringSent = import('./integration/start-view-client.ts')
+        .then(({ findStartPlace }) =>
+          findStartPlace(spec, place, app.address.look !== undefined, {
+            signal: startViewAbort.signal,
+          }),
+        )
         .then(sendRing, (e) => {
+          if (stopped) return;
           obs.error(e, { kind: 'boot.start-view' });
           sendRing(place);
         });
