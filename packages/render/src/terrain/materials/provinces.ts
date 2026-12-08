@@ -1,0 +1,359 @@
+// Province-tinted surface layer mapping and GPU uniform buffer packing for terrain materials (#161).
+// All surface textures are stored colour-free; colours here come from `@arcward/content`'s base
+// material albedos plus each province style's `paletteOffsets`.
+import {
+  materials as contentMaterials,
+  provinceStyles as contentProvinceStyles,
+  type ProvinceStyleData,
+} from '@arcward/content';
+import type { Quality, Rgb } from '@arcward/core';
+import {
+  SURFACE_COUNT,
+  SURFACE_DEFAULTS,
+  SURFACE_IDS,
+  SURFACE_INDEX,
+  SURFACE_META_SLOTS,
+  type SurfaceId,
+  type SurfaceStats,
+  surfaceMaxLayersForQuality,
+} from './manifest.ts';
+
+/** Byte length of `SurfaceMaterialUniforms` in `terrain-material.wgsl` (27 x vec4 = 432 bytes). */
+export const SURFACE_UNIFORMS_BYTES = 27 * 16;
+
+/** Float/uint32 lane count of `SurfaceMaterialUniforms`. */
+export const SURFACE_UNIFORMS_WORDS = 27 * 4;
+
+/** Byte offset of the 16-entry `surfaceMeta` table inside `SurfaceMaterialUniforms`. */
+export const SURFACE_META_BYTE_OFFSET = 11 * 16;
+
+export interface ProvinceSurfaceSet {
+  readonly id: string;
+  /** Four primary surface slots: [flat cover, slope/talus, cliff bedrock, wet/margin]. */
+  readonly layers: readonly [SurfaceId, SurfaceId, SurfaceId, SurfaceId];
+  /** Surface used when blending snow/glacier terrain (`materialId === 4` or above `snowLineM`). */
+  readonly snowLayer: SurfaceId;
+  /** Linear RGB province-tinted albedos matching `layers`. */
+  readonly tints: readonly [Rgb, Rgb, Rgb, Rgb];
+  /** Target linear roughness values guiding each slot's colour-free roughness map modulation. */
+  readonly roughness: readonly [number, number, number, number];
+  readonly snowTint: Rgb;
+  readonly snowRoughness: number;
+  /** Global multiplier applied to each surface's `defaultTileSizeM` in this province. */
+  readonly tileScaleMul: number;
+  /** Macro sedimentary strata vertical repeat spacing in metres (0 disables banding). */
+  readonly strataStepM: number;
+  /** Strata tint modulation strength in [0, 1]. */
+  readonly strataStrength: number;
+  readonly strataColorA: Rgb;
+  readonly strataColorB: Rgb;
+  /** Height-blend transition window (smaller = crisper rock-through-soil ridges). */
+  readonly heightContrast: number;
+  /** Nominal elevation (m) where frost/snow cap influence begins. */
+  readonly snowLineM: number;
+}
+
+const BASE_MAT_BY_KEY = new Map(contentMaterials.map((m) => [m.key, m]));
+const STYLE_BY_ID = new Map(contentProvinceStyles.map((s) => [s.id, s]));
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function tintedMaterialRgb(style: ProvinceStyleData | undefined, key: string, fallback: Rgb): Rgb {
+  const base = BASE_MAT_BY_KEY.get(key)?.baseColorRGB ?? fallback;
+  const off = style?.paletteOffsets[key];
+  if (!off) return [clamp01(base[0]), clamp01(base[1]), clamp01(base[2])];
+  return [clamp01(base[0] + off[0]), clamp01(base[1] + off[1]), clamp01(base[2] + off[2])];
+}
+
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  return [
+    clamp01(a[0] + (b[0] - a[0]) * t),
+    clamp01(a[1] + (b[1] - a[1]) * t),
+    clamp01(a[2] + (b[2] - a[2]) * t),
+  ];
+}
+
+function scaleRgb(c: Rgb, r: number, g: number, b: number): Rgb {
+  return [clamp01(c[0] * r), clamp01(c[1] * g), clamp01(c[2] * b)];
+}
+
+/** Builds a colour-free surface layer assignment tinted directly from a `ProvinceStyleData`. */
+export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfaceSet {
+  const sand = tintedMaterialRgb(style, 'sand', [0.55, 0.45, 0.3]);
+  const grass = tintedMaterialRgb(style, 'grass', [0.1, 0.28, 0.06]);
+  const rock = tintedMaterialRgb(style, 'rock', [0.22, 0.2, 0.19]);
+  const snow = tintedMaterialRgb(style, 'snow', [0.85, 0.88, 0.92]);
+
+  switch (style.id) {
+    case 'banded-reach':
+      return {
+        id: style.id,
+        layers: ['sand', 'scree', 'rock-layered', 'pebbles'],
+        snowLayer: 'salt-crust',
+        tints: [sand, mixRgb(sand, rock, 0.55), rock, scaleRgb(sand, 0.72, 0.68, 0.66)],
+        roughness: [0.92, 0.84, 0.86, 0.62],
+        snowTint: mixRgb(sand, snow, 0.55),
+        snowRoughness: 0.76,
+        tileScaleMul: 1.0,
+        strataStepM: style.terraceStepM > 0 ? style.terraceStepM : 80,
+        strataStrength: 0.44,
+        strataColorA: scaleRgb(sand, 1.18, 1.05, 0.88),
+        strataColorB: scaleRgb(rock, 0.58, 0.42, 0.38),
+        heightContrast: 0.16,
+        snowLineM: 1450,
+      };
+    case 'redwold':
+      return {
+        id: style.id,
+        layers: ['moss', 'dry-soil', 'rock-broken', 'wet-mud'],
+        snowLayer: 'ice',
+        tints: [grass, mixRgb(grass, sand, 0.52), rock, scaleRgb(sand, 0.45, 0.4, 0.36)],
+        roughness: [0.72, 0.91, 0.82, 0.38],
+        snowTint: mixRgb(snow, grass, 0.12),
+        snowRoughness: 0.52,
+        tileScaleMul: 1.0,
+        strataStepM: 0,
+        strataStrength: 0.0,
+        strataColorA: [1, 1, 1],
+        strataColorB: [1, 1, 1],
+        heightContrast: 0.19,
+        snowLineM: 760,
+      };
+    case 'blue-shelf':
+      return {
+        id: style.id,
+        layers: ['ice', 'scree', 'rock-smooth', 'wet-mud'],
+        snowLayer: 'ice',
+        tints: [
+          mixRgb(snow, rock, 0.24),
+          mixRgb(rock, snow, 0.3),
+          rock,
+          scaleRgb(rock, 0.58, 0.72, 0.85),
+        ],
+        roughness: [0.22, 0.76, 0.54, 0.28],
+        snowTint: snow,
+        snowRoughness: 0.32,
+        tileScaleMul: 1.05,
+        strataStepM: 64,
+        strataStrength: 0.18,
+        strataColorA: mixRgb(rock, snow, 0.45),
+        strataColorB: scaleRgb(rock, 0.55, 0.65, 0.82),
+        heightContrast: 0.17,
+        snowLineM: 420,
+      };
+    case 'needle-sea':
+      return {
+        id: style.id,
+        layers: ['sand', 'rock-broken', 'rock-layered', 'pebbles'],
+        snowLayer: 'ice',
+        tints: [
+          mixRgb(sand, grass, 0.38),
+          mixRgb(rock, sand, 0.28),
+          scaleRgb(rock, 0.88, 0.92, 0.96),
+          scaleRgb(sand, 0.76, 0.78, 0.74),
+        ],
+        roughness: [0.88, 0.81, 0.84, 0.58],
+        snowTint: snow,
+        snowRoughness: 0.48,
+        tileScaleMul: 0.95,
+        strataStepM: 48,
+        strataStrength: 0.2,
+        strataColorA: mixRgb(rock, sand, 0.35),
+        strataColorB: scaleRgb(rock, 0.62, 0.64, 0.68),
+        heightContrast: 0.16,
+        snowLineM: 980,
+      };
+    case 'stillwater-pans':
+      return {
+        id: style.id,
+        layers: ['salt-crust', 'sand', 'rock-smooth', 'wet-mud'],
+        snowLayer: 'salt-crust',
+        tints: [
+          sand,
+          mixRgb(sand, grass, 0.35),
+          mixRgb(rock, sand, 0.4),
+          scaleRgb(sand, 0.68, 0.72, 0.76),
+        ],
+        roughness: [0.68, 0.89, 0.58, 0.26],
+        snowTint: mixRgb(sand, snow, 0.6),
+        snowRoughness: 0.6,
+        tileScaleMul: 1.15,
+        strataStepM: 0,
+        strataStrength: 0.0,
+        strataColorA: [1, 1, 1],
+        strataColorB: [1, 1, 1],
+        heightContrast: 0.22,
+        snowLineM: 1800,
+      };
+    default: {
+      // Covers `bloom-downs` and any future province JSON style generically from its offsets.
+      const strataStepM = Math.max(style.terraceStepM, 0);
+      return {
+        id: style.id,
+        layers: ['moss', 'dry-soil', 'rock-broken', 'wet-mud'],
+        snowLayer: 'ice',
+        tints: [grass, mixRgb(grass, sand, 0.45), rock, scaleRgb(sand, 0.48, 0.46, 0.4)],
+        roughness: [0.76, 0.92, 0.84, 0.4],
+        snowTint: snow,
+        snowRoughness: 0.54,
+        tileScaleMul: 1.0,
+        strataStepM,
+        strataStrength: strataStepM > 0 ? 0.32 : 0.0,
+        strataColorA: mixRgb(rock, sand, 0.4),
+        strataColorB: scaleRgb(rock, 0.65, 0.6, 0.56),
+        heightContrast: 0.2,
+        snowLineM: 950,
+      };
+    }
+  }
+}
+
+const DEFAULT_PROVINCE_SET: ProvinceSurfaceSet = buildProvinceSurfaceSet(
+  STYLE_BY_ID.get('bloom-downs') ?? {
+    id: 'bloom-downs',
+    name: 'Bloom downs',
+    concept: '',
+    drawWeight: 1,
+    heightAmplitudeM: 250,
+    ridgeWeight: 0.05,
+    terraceStepM: 0,
+    paletteOffsets: {},
+  },
+);
+
+const PROVINCE_CACHE = new Map<string, ProvinceSurfaceSet>(
+  contentProvinceStyles.map((s) => [s.id, buildProvinceSurfaceSet(s)]),
+);
+
+/** Resolves the tinted `ProvinceSurfaceSet` for a province surface set, style object, or id string. */
+export function resolveProvinceSurfaceSet(
+  styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet,
+): ProvinceSurfaceSet {
+  if (!styleOrId) return DEFAULT_PROVINCE_SET;
+  if (typeof styleOrId === 'string') {
+    return PROVINCE_CACHE.get(styleOrId) ?? DEFAULT_PROVINCE_SET;
+  }
+  if ('layers' in styleOrId) return styleOrId;
+  return buildProvinceSurfaceSet(styleOrId);
+}
+
+/** Returns unique surface ids ordered with the province's active slots first for streaming priority. */
+export function prioritizedSurfaceIds(province: ProvinceSurfaceSet): SurfaceId[] {
+  const seen = new Set<SurfaceId>();
+  const out: SurfaceId[] = [];
+  for (const id of [...province.layers, province.snowLayer, ...SURFACE_IDS]) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export interface PackSurfaceUniformsOptions {
+  readonly enabled: boolean;
+  readonly quality: Quality;
+  readonly province: ProvinceSurfaceSet;
+  readonly stats?: Readonly<Partial<Record<SurfaceId, SurfaceStats>>>;
+  /** Per-layer residency bit (`0` = flat average fallback, `1` = streamed texture resident). */
+  readonly residentMask?: Readonly<Record<number, boolean>> | readonly boolean[];
+  readonly triplanarCosStart?: number;
+  readonly triplanarCosEnd?: number;
+  readonly detailFadeStartM?: number;
+  readonly detailFadeEndM?: number;
+  readonly macroFadeStartM?: number;
+  readonly macroFadeEndM?: number;
+}
+
+/** Packs `SurfaceMaterialUniforms` (432 bytes) into `out` (matching `terrain-material.wgsl`). */
+export function packSurfaceUniforms(
+  opts: PackSurfaceUniformsOptions,
+  out: ArrayBuffer = new ArrayBuffer(SURFACE_UNIFORMS_BYTES),
+): ArrayBuffer {
+  if (out.byteLength < SURFACE_UNIFORMS_BYTES) {
+    throw new RangeError(
+      `packSurfaceUniforms: buffer too small (${out.byteLength} < ${SURFACE_UNIFORMS_BYTES})`,
+    );
+  }
+  const f32 = new Float32Array(out, 0, SURFACE_UNIFORMS_WORDS);
+  const u32 = new Uint32Array(out, 0, SURFACE_UNIFORMS_WORDS);
+  const p = opts.province;
+  const maxLayers = surfaceMaxLayersForQuality(opts.quality);
+  const cosStart = opts.triplanarCosStart ?? 0.78;
+  const cosEnd = opts.triplanarCosEnd ?? 0.56;
+
+  // vec4 0: flags (enabledMix, maxLayers, triplanarCosStart, triplanarCosEnd)
+  f32[0] = opts.enabled ? 1.0 : 0.0;
+  f32[1] = maxLayers;
+  f32[2] = cosStart;
+  f32[3] = cosEnd;
+
+  // vec4 1: distances (detailFadeStartM, detailFadeEndM, macroFadeStartM, macroFadeEndM)
+  f32[4] = opts.detailFadeStartM ?? 28.0;
+  f32[5] = opts.detailFadeEndM ?? 240.0;
+  f32[6] = opts.macroFadeStartM ?? 90.0;
+  f32[7] = opts.macroFadeEndM ?? 900.0;
+
+  // vec4 2: strata (strength, invStepM, heightContrast, snowLineM)
+  f32[8] = p.strataStepM > 0 ? clamp01(p.strataStrength) : 0.0;
+  f32[9] = p.strataStepM > 0 ? 1.0 / p.strataStepM : 0.0;
+  f32[10] = Math.max(0.02, p.heightContrast);
+  f32[11] = p.snowLineM;
+
+  // vec4 3: strataColorA (rgb, snowRoughness)
+  f32[12] = p.strataColorA[0];
+  f32[13] = p.strataColorA[1];
+  f32[14] = p.strataColorA[2];
+  f32[15] = clamp01(p.snowRoughness);
+
+  // vec4 4: strataColorB (rgb, provinceBlend = 0.65)
+  f32[16] = p.strataColorB[0];
+  f32[17] = p.strataColorB[1];
+  f32[18] = p.strataColorB[2];
+  f32[19] = 0.65;
+
+  // vec4 5: snowColor (rgb, snowLayerIndex)
+  f32[20] = p.snowTint[0];
+  f32[21] = p.snowTint[1];
+  f32[22] = p.snowTint[2];
+  f32[23] = SURFACE_INDEX[p.snowLayer];
+
+  // vec4 6: layerIds (u32 flat, slope, cliff, wet)
+  u32[24] = SURFACE_INDEX[p.layers[0]];
+  u32[25] = SURFACE_INDEX[p.layers[1]];
+  u32[26] = SURFACE_INDEX[p.layers[2]];
+  u32[27] = SURFACE_INDEX[p.layers[3]];
+
+  // vec4 7..10: layerTint0..3 (linear rgb, target roughness)
+  for (let i = 0; i < 4; i++) {
+    const base = 28 + i * 4;
+    const tint = p.tints[i] as Rgb;
+    f32[base] = tint[0];
+    f32[base + 1] = tint[1];
+    f32[base + 2] = tint[2];
+    f32[base + 3] = clamp01(p.roughness[i] ?? 0.8);
+  }
+
+  // vec4 11..26: surfaceMeta[16] (invTileSizeM, meanHeight, meanRoughness, resident)
+  const tileMul = Math.max(0.1, p.tileScaleMul);
+  for (let i = 0; i < SURFACE_META_SLOTS; i++) {
+    const base = 44 + i * 4;
+    if (i < SURFACE_COUNT) {
+      const id = SURFACE_IDS[i] as SurfaceId;
+      const st = opts.stats?.[id] ?? SURFACE_DEFAULTS[id];
+      const resident = opts.residentMask?.[i] ? 1.0 : 0.0;
+      f32[base] = 1.0 / Math.max(0.1, st.defaultTileSizeM * tileMul);
+      f32[base + 1] = st.meanHeight;
+      f32[base + 2] = st.meanRoughness;
+      f32[base + 3] = resident;
+    } else {
+      f32[base] = 0.25;
+      f32[base + 1] = 0.5;
+      f32[base + 2] = 0.8;
+      f32[base + 3] = 0.0;
+    }
+  }
+  return out;
+}
