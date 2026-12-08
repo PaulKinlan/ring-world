@@ -170,18 +170,26 @@ export function formatBlockLayout(format: GPUTextureFormat | string): VramFormat
   return BLOCK_1X1_4;
 }
 
+function positiveInt(raw: unknown, fallback = 1): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+}
+
 function readExtent3D(size: GPUExtent3D): [number, number, number] {
   if (Array.isArray(size)) {
-    const w = Math.max(1, Math.floor(Number(size[0]) || 1));
-    const h = Math.max(1, Math.floor(Number(size[1]) || 1));
-    const d = Math.max(1, Math.floor(Number(size[2]) || 1));
-    return [w, h, d];
+    return [positiveInt(size[0]), positiveInt(size[1]), positiveInt(size[2])];
   }
   const dict = size as GPUExtent3DDict;
-  const w = Math.max(1, Math.floor(dict.width || 1));
-  const h = Math.max(1, Math.floor(dict.height ?? 1));
-  const d = Math.max(1, Math.floor(dict.depthOrArrayLayers ?? 1));
-  return [w, h, d];
+  return [
+    positiveInt(dict.width),
+    positiveInt(dict.height ?? 1),
+    positiveInt(dict.depthOrArrayLayers ?? 1),
+  ];
+}
+
+function mipExtent(base: number, level: number): number {
+  if (level >= 32) return 1;
+  return Math.max(1, base >>> level);
 }
 
 /** Estimates exact GPU VRAM bytes for a WebGPU texture descriptor (including mips, arrays, and MSAA). */
@@ -192,20 +200,22 @@ export function estimateTextureBytes(desc: GPUTextureDescriptor): number {
   const is3D = dim === '3d';
   const baseH = is1D ? 1 : rawH;
   const baseD = is1D ? 1 : rawD;
-  const mips = Math.max(1, Math.floor(desc.mipLevelCount ?? 1));
-  const samples = Math.max(1, Math.floor(desc.sampleCount ?? 1));
+  const maxMips = Math.floor(Math.log2(Math.max(rawW, baseH, is3D ? baseD : 1))) + 1;
+  const mips = Math.min(maxMips, positiveInt(desc.mipLevelCount ?? 1));
+  const samples = positiveInt(desc.sampleCount ?? 1);
   const block = formatBlockLayout(desc.format);
 
   let total = 0;
   for (let level = 0; level < mips; level++) {
-    const w = Math.max(1, rawW >>> level);
-    const h = is1D ? 1 : Math.max(1, baseH >>> level);
-    const d = is3D ? Math.max(1, baseD >>> level) : baseD;
+    const w = mipExtent(rawW, level);
+    const h = is1D ? 1 : mipExtent(baseH, level);
+    const d = is3D ? mipExtent(baseD, level) : baseD;
     const bx = Math.ceil(w / block.blockWidth);
     const by = Math.ceil(h / block.blockHeight);
     total += bx * by * block.bytesPerBlock * d;
   }
-  return total * samples;
+  const result = total * samples;
+  return Number.isFinite(result) ? result : 0;
 }
 
 /** Estimates exact GPU VRAM bytes for a WebGPU buffer descriptor (4-byte aligned). */
@@ -342,10 +352,11 @@ export class VramTracker {
 
   constructor(device: GPUDevice, opts: VramTrackerOptions = {}) {
     this.#device = device;
-    this.#reportIntervalMs = Math.max(
-      MIN_REPORT_INTERVAL_MS,
-      opts.reportIntervalMs ?? DEFAULT_REPORT_INTERVAL_MS,
-    );
+    const rawInterval = opts.reportIntervalMs;
+    this.#reportIntervalMs =
+      rawInterval !== undefined && Number.isFinite(rawInterval)
+        ? Math.max(MIN_REPORT_INTERVAL_MS, rawInterval)
+        : DEFAULT_REPORT_INTERVAL_MS;
     this.#now = opts.now ?? (() => performance.now());
 
     this.#origCreateTexture = device.createTexture;
@@ -480,6 +491,7 @@ export class VramTracker {
    * since the previous report (preventing multi-count summing inside `obs`'s 1 s flush window).
    */
   maybeReport(nowMs: number = this.#now()): boolean {
+    if (!Number.isFinite(nowMs)) return false;
     if (nowMs - this.#lastReportMs < this.#reportIntervalMs) return false;
     this.#lastReportMs = nowMs;
     obs.count(VRAM_METRIC, Math.round(this.#totalBytes));
@@ -488,7 +500,9 @@ export class VramTracker {
 
   /** Immediately emits `obs.count('mem.gpu.est', bytes)` and resets the throttle timer. */
   forceReport(nowMs: number = this.#now()): void {
-    this.#lastReportMs = nowMs;
+    if (Number.isFinite(nowMs)) {
+      this.#lastReportMs = nowMs;
+    }
     obs.count(VRAM_METRIC, Math.round(this.#totalBytes));
   }
 
@@ -542,9 +556,10 @@ export class VramTracker {
     isTexture: boolean,
   ): void {
     if (this.#detached) return;
+    const safeBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
     const idx = SUBSYSTEM_INDEX[subsystem];
-    this.#totalBytes += bytes;
-    this.#bySubsystem[idx] = (this.#bySubsystem[idx] ?? 0) + bytes;
+    this.#totalBytes += safeBytes;
+    this.#bySubsystem[idx] = (this.#bySubsystem[idx] ?? 0) + safeBytes;
     if (this.#totalBytes > this.#peakBytes) this.#peakBytes = this.#totalBytes;
     if (isTexture) this.#liveTextures++;
     else this.#liveBuffers++;
@@ -557,7 +572,7 @@ export class VramTracker {
       const wrappedDestroy = function (this: GPUTexture | GPUBuffer): void {
         if (!released) {
           released = true;
-          tracker.#releaseAllocation(bytes, idx, isTexture);
+          tracker.#releaseAllocation(safeBytes, idx, isTexture);
         }
         origDestroy.call(this);
       };
@@ -675,8 +690,14 @@ export class VramGovernor {
   constructor(opts: VramGovernorOptions) {
     this.#tracker = opts.tracker;
     this.#quality = opts.quality ?? 'high';
-    this.#ceilingOverride = opts.ceilingBytes;
-    this.#dwellMs = Math.max(0, opts.dwellMs ?? 3000);
+    this.#ceilingOverride =
+      opts.ceilingBytes !== undefined && Number.isFinite(opts.ceilingBytes) && opts.ceilingBytes > 0
+        ? opts.ceilingBytes
+        : undefined;
+    this.#dwellMs =
+      opts.dwellMs !== undefined && Number.isFinite(opts.dwellMs)
+        ? Math.max(0, opts.dwellMs)
+        : 3000;
     this.#onPressureChange = opts.onPressureChange;
     this.#now = opts.now ?? (() => performance.now());
     this.#guidance.ceilingBytes = this.ceilingBytes;
@@ -720,7 +741,7 @@ export class VramGovernor {
         (prev === 'critical' && ratio < CRITICAL_DOWN) ||
         (prev === 'high' && ratio < HIGH_DOWN) ||
         (prev === 'elevated' && ratio < ELEVATED_DOWN);
-      if (belowRecovery) {
+      if (belowRecovery && Number.isFinite(nowMs)) {
         if (!Number.isFinite(this.#recoverySinceMs)) {
           this.#recoverySinceMs = nowMs;
         }
@@ -728,7 +749,7 @@ export class VramGovernor {
           next = stepDownPressure(prev);
           this.#recoverySinceMs = Number.NEGATIVE_INFINITY;
         }
-      } else {
+      } else if (!belowRecovery) {
         this.#recoverySinceMs = Number.NEGATIVE_INFINITY;
       }
     }
@@ -793,7 +814,9 @@ export class VramGovernor {
         tracker.maybeReport(now);
         const guidance = this.evaluate(now, quality);
         const requested = base?.internalScale ? base.internalScale(quality, rafDeltaMs) : 1;
-        return Math.min(requested, guidance.internalScaleCap);
+        return Number.isFinite(requested)
+          ? Math.min(requested, guidance.internalScaleCap)
+          : guidance.internalScaleCap;
       },
     };
     if (base?.jitter) hooks.jitter = base.jitter;

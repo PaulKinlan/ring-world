@@ -74,7 +74,7 @@ export class MicroLifePass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    this.#device = device;
+    this.destroy();
     this.#ring = ring;
     this.#seedU32 = seedToU32(ring.seed);
 
@@ -89,36 +89,45 @@ export class MicroLifePass implements RenderPass {
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
       ],
     });
-    this.#layout = layout;
-    this.#paramsBuffer = device.createBuffer({
+    const paramsBuffer = device.createBuffer({
       label: 'micro-life-uniforms',
       size: MICRO_LIFE_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this.#pipeline = device.createRenderPipeline({
-      label: 'micro-life',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = device.createRenderPipeline({
+        label: 'micro-life',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+    } catch (err) {
+      paramsBuffer.destroy();
+      throw err;
+    }
+    this.#device = device;
+    this.#layout = layout;
+    this.#paramsBuffer = paramsBuffer;
+    this.#pipeline = pipeline;
   }
 
   setRing(ring: RingSpec): void {
