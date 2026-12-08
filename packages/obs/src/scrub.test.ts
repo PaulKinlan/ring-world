@@ -17,6 +17,10 @@ describe('scrubbing (docs/design/32)', () => {
     const s = 'Error: x\n    at f (https://a.test/assets/m.js?v=1:10:5)';
     expect(scrubStack(s)).toBe('Error: x\n    at f (https://a.test/assets/m.js:10:5)');
   });
+  it('drops the whole query in a stack frame, colons included', () => {
+    const s = 'at f (https://a.test/m.js?token=abc:def:10:5)';
+    expect(scrubStack(s)).toBe('at f (https://a.test/m.js:10:5)');
+  });
   it('caps long free text', () => {
     expect(scrubText('y'.repeat(2000)).length).toBeLessThan(510);
   });

@@ -24,8 +24,8 @@ export const FLUSH_MS = 1000;
 export const HIST_FLUSH_MS = 5000;
 /** Completed spans kept between flushes; more are dropped and counted. */
 export const SPAN_CAPACITY = 4096;
-/** Spans open at the same time (nesting depth across all names). */
-const OPEN_SLOTS = 256;
+/** Spans open at the same time on one thread. More are not recorded, and are counted. */
+export const OPEN_SLOTS = 256;
 /** Events and errors kept between flushes. */
 const RECORD_CAPACITY = 1024;
 
@@ -48,7 +48,10 @@ const names: string[] = [];
 
 const openName = new Uint16Array(OPEN_SLOTS);
 const openT0 = new Float64Array(OPEN_SLOTS);
-let nextToken = 0;
+/** Slots not in use, as a stack: a slot is reused only after its span ends. */
+const freeSlots = Uint16Array.from({ length: OPEN_SLOTS }, (_, i) => OPEN_SLOTS - 1 - i);
+let freeTop = OPEN_SLOTS;
+const slotBusy = new Uint8Array(OPEN_SLOTS);
 
 const spanName = new Uint16Array(SPAN_CAPACITY);
 const spanT0 = new Float64Array(SPAN_CAPACITY);
@@ -118,6 +121,9 @@ export function stopObs(): void {
   active = false;
   spanLen = 0;
   spansDropped = 0;
+  for (let i = 0; i < OPEN_SLOTS; i++) freeSlots[i] = OPEN_SLOTS - 1 - i;
+  freeTop = OPEN_SLOTS;
+  slotBusy.fill(0);
   pending = [];
   hists.clear();
   counts.clear();
@@ -180,7 +186,16 @@ function deliver(records: ObsRecord[]): void {
     local(records);
   } else if (port) {
     const msg: ObsPortMessage = { v: 1, type: 'obs', records };
-    port.postMessage(msg);
+    try {
+      port.postMessage(msg);
+    } catch {
+      // Something in a record's data cannot be cloned (a function, a DOM node): send
+      // the records without their data rather than lose them.
+      const bare = records.map((r) =>
+        r.k === 'event' || r.k === 'error' ? { ...r, d: { uncloneable: true } } : r,
+      );
+      port.postMessage({ v: 1, type: 'obs', records: bare } satisfies ObsPortMessage);
+    }
   }
 }
 
@@ -236,18 +251,23 @@ export const obs = {
   /** Opens a span without a closure. Pair with `end`. Allocation-free. */
   begin(name: string): number {
     if (!active || !sampled) return NO_TOKEN;
-    const tok = nextToken;
-    nextToken = (nextToken + 1) & 0x3fffffff;
-    const slot = tok & (OPEN_SLOTS - 1);
+    if (freeTop === 0) {
+      spansDropped++;
+      return NO_TOKEN;
+    }
+    const slot = freeSlots[--freeTop] ?? 0;
+    slotBusy[slot] = 1;
     openName[slot] = nameId(name);
     openT0[slot] = perf.now();
-    return tok;
+    return slot;
   },
 
   /** Closes the span `begin` returned. Allocation-free. */
   end(token: number): void {
-    if (token < 0) return;
-    const slot = token & (OPEN_SLOTS - 1);
+    if (token < 0 || token >= OPEN_SLOTS || slotBusy[token] === 0) return;
+    const slot = token;
+    slotBusy[slot] = 0;
+    freeSlots[freeTop++] = slot;
     if (spanLen >= SPAN_CAPACITY) {
       spansDropped++;
       return;

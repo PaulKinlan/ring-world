@@ -1,8 +1,8 @@
 // Sends ObsBatch JSON to the collector: fetch(keepalive) on the timer, sendBeacon on
 // page hide (plan section 10). Records are grouped by the context they were made under,
 // so a batch never carries an address from after its records.
-import type { ObsContext, ObsRecord } from '@arcward/core';
-import { splitBatches } from '../batch.ts';
+import { OBS_MAX_BATCH_BYTES, type ObsContext, type ObsRecord } from '@arcward/core';
+import { splitBatches, utf8Length } from '../batch.ts';
 import type { Sink } from '../sink.ts';
 
 /** Records held while the network is slow; beyond this the oldest non-errors go. */
@@ -25,6 +25,8 @@ interface Group {
 export interface NetworkSink extends Sink {
   /** Bodies that failed or records dropped so far; reported as `obs.net.*` counts. */
   readonly stats: { sent: number; failed: number; dropped: number };
+  /** Resolves when every request sent so far has finished. For tests and shutdown. */
+  idle(): Promise<void>;
 }
 
 function defaultBeacon(url: string, body: string): boolean {
@@ -50,43 +52,83 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     }
   }
 
-  function send(final: boolean): void {
+  /** Requests go one at a time: the 64 KB keepalive quota is shared by all in flight. */
+  let chain: Promise<void> = Promise.resolve();
+
+  function post(body: string): Promise<void> {
+    return doFetch(opts.endpoint, {
+      method: 'POST',
+      body,
+      keepalive: true,
+      headers: { 'content-type': 'application/json' },
+    }).then(
+      (res) => {
+        if (res.ok) stats.sent++;
+        else stats.failed++;
+      },
+      () => {
+        stats.failed++;
+      },
+    );
+  }
+
+  function take(): Group[] {
     if (errorTimer !== undefined) clearTimeout(errorTimer);
     errorTimer = undefined;
     const out = groups;
     groups = [];
     held = 0;
-    for (const g of out) {
+    return out;
+  }
+
+  function bodiesOf(gs: Group[]): string[] {
+    const bodies: string[] = [];
+    for (const g of gs) {
       if (g.records.length === 0) continue;
-      const { bodies, dropped } = splitBatches(g.ctx, g.records, opts.maxBytes);
-      stats.dropped += dropped;
-      for (const body of bodies) {
-        if (final) {
-          if (beacon(opts.endpoint, body)) stats.sent++;
-          else stats.failed++;
-        } else {
-          doFetch(opts.endpoint, {
-            method: 'POST',
-            body,
-            keepalive: true,
-            headers: { 'content-type': 'application/json' },
-          }).then(
-            (res) => {
-              if (res.ok) stats.sent++;
-              else stats.failed++;
-            },
-            () => {
-              stats.failed++;
-            },
-          );
-        }
+      try {
+        const r = splitBatches(g.ctx, g.records, opts.maxBytes);
+        stats.dropped += r.dropped;
+        bodies.push(...r.bodies);
+      } catch {
+        // One bad group must not lose the others.
+        stats.dropped += g.records.length;
       }
+    }
+    return bodies;
+  }
+
+  function send(final: boolean): void {
+    const gs = take();
+    if (!final) {
+      for (const body of bodiesOf(gs)) chain = chain.then(() => post(body));
+      return;
+    }
+    // Page hide: there is no later. Beacons share one quota of about 64 KB, so errors
+    // go first, then the rest while it fits; what does not fit is counted as dropped.
+    const errorsFirst = gs.map((g) => ({
+      ctx: g.ctx,
+      records: g.records.filter((r) => r.k === 'error'),
+    }));
+    const others = gs.map((g) => ({
+      ctx: g.ctx,
+      records: g.records.filter((r) => r.k !== 'error'),
+    }));
+    let budget = opts.maxBytes ?? OBS_MAX_BATCH_BYTES;
+    for (const body of [...bodiesOf(errorsFirst), ...bodiesOf(others)]) {
+      const len = utf8Length(body);
+      if (len > budget || !beacon(opts.endpoint, body)) {
+        stats.failed++;
+        continue;
+      }
+      budget -= len;
+      stats.sent++;
     }
   }
 
   return {
     name: 'network',
     stats,
+    idle: () => chain,
     write(records, ctx) {
       let g = groups[groups.length - 1];
       if (!g || g.ctx !== ctx) {
