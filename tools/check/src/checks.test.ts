@@ -1,7 +1,9 @@
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkDeterminism, stripNonCode } from './determinism.ts';
-import { checkImports } from './imports.ts';
+import { checkImports, stripNonImportCode } from './imports.ts';
 import { checkLayers } from './layers.ts';
 import { formatBoard, readTasks } from './tasks.ts';
 import { readWorkspace } from './workspace.ts';
@@ -44,6 +46,46 @@ describe('imports', () => {
       errors.some((e) => e.includes('imports @arcward/core but @arcward/noise does not list it')),
     ).toBe(true);
   });
+
+  it('ignores example imports in comments/strings and catches imports with quotes inside comments (#520)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-imports-'));
+    try {
+      writeFileSync(
+        join(tmp, 'sample.ts'),
+        [
+          "// import { x } from '@arcward/core/deep';",
+          "/*\nimport { y } from '@arcward/core/deep';\n*/",
+          'const doc = `\nimport { z } from "@arcward/core/deep";\n`;',
+          'const str = "import(\'@arcward/core/deep\')";',
+          'const re = /[\'"]/; // regex with quotes must not desync scanner',
+          "import {\n  /* don't break on apostrophes or ; semicolons */\n  foo,\n} from '@arcward/core/internal';",
+          "const dyn = () => import(/* note */ '@arcward/rng/secret');",
+        ].join('\n'),
+      );
+      const pkgs = [
+        {
+          name: '@arcward/sample',
+          dir: '.',
+          layer: 2,
+          deps: ['@arcward/core'],
+          exportsEntry: './src/index.ts',
+          exportKeys: ['.'],
+        },
+      ];
+      const errors = checkImports(tmp, pkgs);
+      expect(errors).toEqual([
+        "sample.ts: deep import '@arcward/core/internal'; import '@arcward/core' instead",
+        "sample.ts: deep import '@arcward/rng/secret'; import '@arcward/rng' instead",
+        'sample.ts: imports @arcward/rng but @arcward/sample does not list it in package.json',
+      ]);
+      // Direct check on stripNonImportCode length/newline preservation.
+      const stripped = stripNonImportCode("const a = 'https://x';\nimport '@arcward/core';");
+      expect(stripped.split('\n')).toHaveLength(2);
+      expect(stripped).toContain("import '@arcward/core'");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('determinism', () => {
@@ -78,6 +120,23 @@ describe('determinism', () => {
     expect(code.match(/\*\*/g)).toHaveLength(1);
     expect(code).toContain('s ** t');
     expect(code.endsWith('\nb')).toBe(true);
+  });
+
+  it('preserves newlines and exact length on unterminated strings, regexes, and escapes (#520)', () => {
+    const cases = [
+      "'unterminated\nMath.sin(x)",
+      'const r = /unterminated\nMath.cos(x)',
+      "'eof-unterminated",
+      'const r = /eof-unterminated',
+      '`eof-backslash\\',
+    ];
+    for (const src of cases) {
+      const code = stripNonCode(src);
+      expect(code).toHaveLength(src.length);
+      expect(code.split('\n')).toHaveLength(src.split('\n').length);
+    }
+    const afterUnterminated = stripNonCode("'unterminated\nMath.sin(x)");
+    expect(afterUnterminated.split('\n')[1]).toBe('Math.sin(x)');
   });
 });
 
