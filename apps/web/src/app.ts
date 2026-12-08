@@ -81,7 +81,7 @@ export interface AppOptions {
   urlSyncMs?: number;
   /**
    * Flags every worker gets on top of the link's `?flags=`, without changing the link
-   * (the walking skeleton's defaults, such as `debug-grid` until there is terrain).
+   * (the defaults in `skeleton/wire.ts`: the M1 render passes).
    */
   workerFlags?: readonly string[];
   /** Minimum time between telemetry address (obs context) updates, ms. Default 10000. */
