@@ -5,7 +5,7 @@
 // - Renders split-screen divider and logarithmic distance contours cleanly.
 import { PASS_ORDER } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
-import debugGridFactory, { flag as debugGridFlag } from '../debug/pass.ts';
+import debugGridFactory, { DEBUG_GRID_ORDER, flag as debugGridFlag } from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -54,10 +54,10 @@ describe('ShaderDebugPass (WebGPU)', () => {
       const instance = entry?.module.default() as ShaderDebugPass;
       expect(instance.mode).toBe(mode);
       expect(instance.name).toBe(f);
-      expect(instance.order).toBeGreaterThan(790);
+      expect(instance.order).toBeGreaterThan(DEBUG_GRID_ORDER);
       expect(instance.order).toBeLessThan(PASS_ORDER.resolve);
     }
-    expect(SHADER_DEBUG_ORDER).toBeGreaterThan(790);
+    expect(SHADER_DEBUG_ORDER).toBeGreaterThan(DEBUG_GRID_ORDER);
     expect(SHADER_DEBUG_ORDER + 3).toBeLessThan(PASS_ORDER.resolve);
   });
 
