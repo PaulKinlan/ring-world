@@ -105,7 +105,9 @@ function captureAffectedBefore(
     !Number.isFinite(op.centre.u) ||
     !Number.isFinite(op.centre.h) ||
     !Number.isFinite(op.radiusM) ||
-    op.radiusM <= 0
+    op.radiusM <= 0 ||
+    (op.strength !== undefined && (!Number.isFinite(op.strength) || op.strength <= 0)) ||
+    (op.kind === 'flatten' && !Number.isFinite(op.targetHM))
   ) {
     return before;
   }
@@ -115,6 +117,32 @@ function captureAffectedBefore(
   const cKey = chunkKeyAt(ctx, normCentre.ts0, normCentre.s, normCentre.u, normCentre.h);
   const span = Math.ceil(reach / CHUNK_EXTENT_M) + 1;
   const nCs = ctx.tilesAround0 * CHUNKS_PER_TILE0;
+  const side = 2 * span + 1;
+  const safeGridBounds =
+    Number.isSafeInteger(span) &&
+    Number.isSafeInteger(cKey.cu - span) &&
+    Number.isSafeInteger(cKey.cu + span) &&
+    Number.isSafeInteger(cKey.ch - span) &&
+    Number.isSafeInteger(cKey.ch + span);
+
+  // When the 3D scan volume exceeds the number of edited chunks (or overflows safe integers),
+  // iterate existing chunks directly so large radii never freeze in an O(span^3) scan (#670).
+  if (!safeGridBounds || side * side * side > store.editedChunkCount) {
+    const edited = store.listEditedChunks();
+    for (let i = 0; i < edited.length; i++) {
+      const key = edited[i] as VolumeChunkKey;
+      const rawDs = Math.abs(key.cs - cKey.cs);
+      const wrapDs = Math.min(rawDs, nCs - rawDs);
+      if (
+        wrapDs <= span &&
+        Math.abs(key.cu - cKey.cu) <= span &&
+        Math.abs(key.ch - cKey.ch) <= span
+      ) {
+        before.set(chunkKeyId(key.cs, key.cu, key.ch), { key, bytes: store.packChunk(key) });
+      }
+    }
+    return before;
+  }
 
   for (let dcs = -span; dcs <= span; dcs++) {
     const cs = floorMod(cKey.cs + dcs, nCs);
@@ -141,7 +169,9 @@ export class DigEditLog {
   #nextSeq = 1;
 
   constructor(maxHistory = DEFAULT_MAX_EDIT_HISTORY) {
-    this.#maxHistory = Math.max(1, Math.floor(maxHistory));
+    this.#maxHistory = Number.isFinite(maxHistory)
+      ? Math.max(1, Math.floor(maxHistory))
+      : DEFAULT_MAX_EDIT_HISTORY;
   }
 
   get length(): number {

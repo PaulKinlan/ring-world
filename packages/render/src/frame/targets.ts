@@ -38,13 +38,15 @@ export class SceneTargets {
 
   /** (Re)creates the targets if the size changed. Returns true if it did. */
   ensure(device: GPUDevice, width: number, height: number): boolean {
-    if (this.color && width === this.width && height === this.height) return false;
+    const w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
+    const h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
+    if (this.color && w === this.width && h === this.height) return false;
     this.destroy();
-    this.width = width;
-    this.height = height;
+    this.width = w;
+    this.height = h;
     this.color = device.createTexture({
       label: 'scene colour',
-      size: { width, height },
+      size: { width: w, height: h },
       format: SCENE_COLOR_FORMAT,
       usage:
         GPUTextureUsage.RENDER_ATTACHMENT |
@@ -53,7 +55,7 @@ export class SceneTargets {
     });
     this.depth = device.createTexture({
       label: 'scene depth',
-      size: { width, height },
+      size: { width: w, height: h },
       format: SCENE_DEPTH_FORMAT,
       usage:
         GPUTextureUsage.RENDER_ATTACHMENT |
@@ -74,5 +76,7 @@ export class SceneTargets {
     this.depth = null;
     this.colorView = null;
     this.depthView = null;
+    this.width = 0;
+    this.height = 0;
   }
 }

@@ -164,6 +164,7 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
 
   // 3. Ring classes.
   const materialKeys = new Set(content.materials.map((m) => m.key));
+  const starClassIds = new Set(content.starClasses.map((s) => s.id));
   for (const { file, data: rc } of content.files.ringClasses) {
     for (const k of ['radiusM', 'widthM', 'gravityG', 'rimWallHeightM'] as const) {
       if (!rangeOk(rc[k])) add(file, `${k} is [min, max] but min > max`);
@@ -219,6 +220,29 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
       if (opt.kind !== 'squares' && opt.plateCount)
         add(file, `${at}: plateCount is for squares only`);
       if (opt.kind !== 'orbital' && opt.tiltRad) add(file, `${at}: tiltRad is for orbital only`);
+    }
+
+    const ap = rc.atmosphereProfile;
+    if (ap) {
+      if (ap.starClass !== undefined && !starClassIds.has(ap.starClass)) {
+        add(file, `atmosphereProfile.starClass "${ap.starClass}" does not match any star class`);
+      }
+      for (const k of ['tintRGB', 'starTint', 'artificialStarTint'] as const) {
+        const rgb = ap[k];
+        if (rgb !== undefined && Math.max(rgb[0], rgb[1], rgb[2]) <= 0) {
+          add(file, `atmosphereProfile.${k} must have at least one channel > 0`);
+        }
+      }
+      if (!rangeOk(ap.density)) {
+        add(file, 'atmosphereProfile.density is [min, max] but min > max');
+      } else if (ap.density !== undefined && ap.density[0] <= 0) {
+        add(file, 'atmosphereProfile.density min must be > 0');
+      }
+      if (!rangeOk(ap.haze)) {
+        add(file, 'atmosphereProfile.haze is [min, max] but min > max');
+      } else if (ap.haze !== undefined && (ap.haze[0] < 0 || ap.haze[1] > 1)) {
+        add(file, 'atmosphereProfile.haze must stay within [0, 1]');
+      }
     }
   }
 
