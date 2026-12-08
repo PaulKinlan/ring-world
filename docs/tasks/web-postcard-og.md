@@ -7,12 +7,15 @@ package: apps/collector
 owns:
   - apps/collector/src/og/**
   - apps/collector/src/router.ts          # /_/og/* preview route + HTML OG meta injection on /r/* and /w/*
-  - apps/collector/src/headers.ts         # Cross-Origin-Resource-Policy: cross-origin strictly on public /_/og/*
+  - apps/collector/src/headers.ts         # Cross-Origin-Resource-Policy: cross-origin & cache-friendly headers strictly on public /_/og/*
+  - apps/collector/src/headers.test.ts
+  - apps/collector/src/worker.test.ts
   - apps/web/src/postcard/png-meta.ts     # pure PNG tEXt chunk writer/reader (Arcward-URL, Source, Description)
   - apps/web/src/postcard/png-meta.test.ts
   - apps/web/src/postcard/compose.ts      # embed canonical world-link PNG tEXt chunks in composePostcardBlob
   - apps/web/src/postcard/compose.test.ts
   - apps/web/src/postcard/overlay.ts      # ignore KeyP when modal dialog[open] is active
+  - apps/web/src/postcard/postcard.browser.test.ts
 depends_on: [address, ringspec, collector, app-shell, app-sector-link-landing]
 critical_path: false
 size: M
@@ -111,11 +114,13 @@ All public preview titles and cards strictly enforce the moderation rule in
   - Adds `GET` / `HEAD` route `/_/og/card.png` returning `Content-Type: image/png` and
     `Cache-Control: public, max-age=86400, immutable` (plus Worker Cache API lookup where
     available; `405` on non-GET/HEAD).
-  - Overrides `Cross-Origin-Resource-Policy: cross-origin` **strictly** on `/_/og/card.png`
-    so external link unfurlers (Discord, Slack, Bluesky, X, iMessage, WhatsApp) and embedded
-    preview cards can fetch `og:image`, while preserving `Cross-Origin-Resource-Policy:
-    same-origin`, `COOP`, and `COEP` on every other route (`/`, `/r/*`, `/w/*`, `/admin`,
-    `/_/obs`, static assets).
+  - Overrides `Cross-Origin-Resource-Policy: cross-origin` and omits `Vary: Cookie, Sec-GPC`
+    (since the card is public, deterministic, and independent of opt-out cookies, keeping
+    shared edge caching effective) **strictly** on `/_/og/card.png` so external link unfurlers
+    (Discord, Slack, Bluesky, X, iMessage, WhatsApp) and embedded preview cards can fetch
+    `og:image`, while preserving `Cross-Origin-Resource-Policy: same-origin`, `Vary: Cookie,
+    Sec-GPC`, `COOP`, and `COEP` on every other route (`/`, `/r/*`, `/w/*`, `/admin`, `/_/obs`,
+    static assets).
   - Applies `injectOgMeta(...)` to `/r/*` and `/w/*` HTML responses (only when `Content-Type`
     is `text/html` and status is `200`). Zero telemetry/PII logged for crawler hits.
 
