@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ui workbench: the M1 overlay with a fake game</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      #game {
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(ellipse 140% 40% at 50% 112%, #2f4a2a 0 40%, transparent 41%),
+          linear-gradient(#0b1a3d 0%, #2f5d9a 45%, #9cc0de 70%, #e8d7b4 82%, #5a6b3c 83%, #34452a 100%);
+      }
+      #game::after {
+        content: '';
+        position: absolute;
+        left: -10%;
+        right: -10%;
+        top: 8%;
+        height: 60%;
+        border-top: 3px solid rgb(220 230 255 / 0.55);
+        border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+    <div id="ui" style="position: absolute; inset: 0"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
