@@ -565,7 +565,7 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
 
   const onKeyDown = (ev: KeyboardEvent) => {
     if (shouldIgnoreToggleEvent(ev)) return;
-    if (doc.querySelector('dialog[open]')) return;
+    if (typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]')) return;
     setEnabled(!enabled);
   };
   win.addEventListener('keydown', onKeyDown);

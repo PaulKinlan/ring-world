@@ -401,7 +401,13 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
       setProbing(false);
       return;
     }
-    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return;
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.querySelector === 'function' &&
+      document.querySelector('dialog[open]')
+    ) {
+      return;
+    }
     if (e.key === '1') applyMode('split');
     else if (e.key === '2') applyMode('depth');
     else if (e.key === '3') applyMode('normals');

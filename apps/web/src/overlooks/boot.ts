@@ -197,7 +197,9 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
     if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
     if (ev.key !== 'g' && ev.key !== 'G') return;
     if (isEditableTarget(ev.target)) return;
-    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return;
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      if (document.querySelector('dialog[open]')) return;
+    }
     ev.preventDefault();
     void hop();
   };

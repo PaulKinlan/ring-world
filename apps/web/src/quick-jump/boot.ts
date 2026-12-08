@@ -243,7 +243,12 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     if (disposed || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (isEditableTarget(ev.target)) return;
     if (!ev.shiftKey && (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T')) {
-      if (!active && typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+      if (
+        !active &&
+        typeof document !== 'undefined' &&
+        typeof document.querySelector === 'function' &&
+        document.querySelector('dialog[open]')
+      ) {
         return;
       }
       ev.preventDefault();
