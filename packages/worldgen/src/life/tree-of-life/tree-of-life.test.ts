@@ -1,0 +1,396 @@
+import { provinceStyles, type TreeSpecies } from '@arcward/content';
+import type { Rgb, RingSpec } from '@arcward/core';
+import { presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { growTree } from '../shapes/grow.ts';
+import {
+  DRIFTER_STRANGENESS_THRESHOLD,
+  deriveLineage,
+  deriveSpecies,
+  generateBiosphere,
+  generateTreeOfLife,
+  gravityHeightScale,
+  MAX_LINEAGES,
+  MIN_LINEAGES,
+  provinceAssemblage,
+} from './index.ts';
+
+const ID_RE = /^[a-z][a-z0-9-]*$/;
+
+function makeSpec(seed = 42n, preset = presets.small, over: Partial<RingSpec> = {}): RingSpec {
+  return {
+    ...ringSpecFromSeed(seed, `life-${seed}`, preset).spec,
+    ...over,
+  };
+}
+
+function rgbDist(a: Rgb, b: Rgb): number {
+  const dr = a[0] - b[0];
+  const dg = a[1] - b[1];
+  const db = a[2] - b[2];
+  return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+function luma(rgb: Rgb): number {
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
+
+function fnv1aHex(text: string): string {
+  let h = 0x811c_9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x0100_0193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+function serializeDeterministic(value: unknown): string {
+  return JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? `${v.toString()}n` : v));
+}
+
+describe('worldgen-tree-of-life', () => {
+  it('is deterministic and supports order-independent lineage and species derivation', () => {
+    for (const preset of [presets.small, presets.orbital, presets.great]) {
+      const spec = makeSpec(101n, preset);
+      const a = generateTreeOfLife(spec);
+      const b = generateTreeOfLife(spec);
+      expect(serializeDeterministic(a)).toBe(serializeDeterministic(b));
+
+      const bio = generateBiosphere(spec);
+      for (let i = a.lineages.length - 1; i >= 0; i--) {
+        expect(deriveLineage(bio, i)).toEqual(a.lineages[i]);
+      }
+      for (const sp of a.species) {
+        const lineage = deriveLineage(bio, sp.lineageIndex);
+        const style = sp.styleId ? provinceStyles.find((s) => s.id === sp.styleId) : undefined;
+        expect(deriveSpecies(bio, lineage, sp.variantIndex, style)).toEqual(sp);
+      }
+    }
+  });
+
+  it('handles open custom ringClass and starClass ids without branching on strings', () => {
+    const base = makeSpec(77n);
+    const custom: RingSpec = {
+      ...base,
+      ringClass: 'custom-halo',
+      star: {
+        ...base.star,
+        starClass: 'custom-k',
+      },
+    };
+    const treeA = generateTreeOfLife(base);
+    const treeB = generateTreeOfLife(custom);
+    expect(treeB.lineages.length).toBe(treeA.lineages.length);
+    expect(treeB.biosphere.primaryLeafRgb).toEqual(treeA.biosphere.primaryLeafRgb);
+  });
+
+  it('scales trunk heights via Euler buckling (g / g0)^(-1/3) and validates gravity', () => {
+    expect(gravityHeightScale(0.3)).toBeCloseTo(1.4938, 3);
+    expect(gravityHeightScale(1.0)).toBe(1);
+    expect(gravityHeightScale(1.5)).toBeCloseTo(0.8736, 3);
+    for (const bad of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => gravityHeightScale(bad)).toThrow(RangeError);
+    }
+
+    const lowG = generateTreeOfLife(makeSpec(9n, presets.small, { gravityG: 0.3 }));
+    const highG = generateTreeOfLife(makeSpec(9n, presets.small, { gravityG: 1.5 }));
+    const meanMaxHeight = (trees: readonly TreeSpecies[]) =>
+      trees.reduce((sum, t) => sum + t.heightM[1], 0) / trees.length;
+    const lowTrees = lowG.flora.filter((p): p is TreeSpecies => p.kind === 'tree');
+    const highTrees = highG.flora.filter((p): p is TreeSpecies => p.kind === 'tree');
+    expect(meanMaxHeight(lowTrees)).toBeGreaterThan(meanMaxHeight(highTrees) * 1.4);
+  });
+
+  it('shifts foliage darker and less green-dominant under dim red stars than yellow stars', () => {
+    const yellowStar: RingSpec['star'] = {
+      starClass: 'yellow',
+      luminositySun: 1.0,
+      colorRGB: [1.0, 0.882, 0.828],
+      angularRadiusRad: 0.00465,
+    };
+    const redStar: RingSpec['star'] = {
+      starClass: 'red',
+      luminositySun: 0.03,
+      colorRGB: [1.0, 0.522, 0.195],
+      angularRadiusRad: 0.012,
+    };
+    let yellowLuma = 0;
+    let redLuma = 0;
+    let yellowGreenShare = 0;
+    let redGreenShare = 0;
+    const seeds = 16;
+    for (let s = 1; s <= seeds; s++) {
+      const yBio = generateBiosphere(makeSpec(BigInt(s), presets.small, { star: yellowStar }), {
+        strangenessOverride: 0.25,
+      });
+      const rBio = generateBiosphere(makeSpec(BigInt(s), presets.small, { star: redStar }), {
+        strangenessOverride: 0.25,
+      });
+      yellowLuma += luma(yBio.primaryLeafRgb);
+      redLuma += luma(rBio.primaryLeafRgb);
+      yellowGreenShare +=
+        yBio.primaryLeafRgb[1] /
+        (yBio.primaryLeafRgb[0] + yBio.primaryLeafRgb[1] + yBio.primaryLeafRgb[2]);
+      redGreenShare +=
+        rBio.primaryLeafRgb[1] /
+        (rBio.primaryLeafRgb[0] + rBio.primaryLeafRgb[1] + rBio.primaryLeafRgb[2]);
+    }
+    expect(redLuma / seeds).toBeLessThan(yellowLuma / seeds);
+    expect(redGreenShare / seeds).toBeLessThan(yellowGreenShare / seeds);
+  });
+
+  it('enforces lineage forest invariants, drifter threshold, and sibling trait clustering', () => {
+    for (let s = 1; s <= 12; s++) {
+      const spec = makeSpec(BigInt(s * 17));
+      const fam = generateTreeOfLife(spec, { strangenessOverride: 0.2 });
+      const alien = generateTreeOfLife(spec, {
+        strangenessOverride: DRIFTER_STRANGENESS_THRESHOLD,
+      });
+      expect(fam.biosphere.kingdoms).not.toContain('drifters');
+      expect(alien.biosphere.kingdoms).toContain('drifters');
+
+      for (const tree of [fam, alien]) {
+        expect(tree.lineages.length).toBeGreaterThanOrEqual(MIN_LINEAGES);
+        expect(tree.lineages.length).toBeLessThanOrEqual(MAX_LINEAGES);
+        for (const lin of tree.lineages) {
+          expect(lin.parentIndex === null || lin.parentIndex < lin.index).toBe(true);
+        }
+      }
+    }
+
+    // Sibling species within one lineage stay closer in linear colour than cross-lineage pairs.
+    const tree = generateTreeOfLife(makeSpec(333n), { strangenessOverride: 0.6 });
+    let intraSum = 0;
+    let intraN = 0;
+    let interSum = 0;
+    let interN = 0;
+    const baseSpecies = tree.species.filter((sp) => sp.styleId === null);
+    for (let i = 0; i < baseSpecies.length; i++) {
+      const a = baseSpecies[i];
+      if (!a) continue;
+      for (let j = i + 1; j < baseSpecies.length; j++) {
+        const b = baseSpecies[j];
+        if (!b) continue;
+        const d = rgbDist(a.baseColour, b.baseColour);
+        if (a.lineageIndex === b.lineageIndex) {
+          intraSum += d;
+          intraN++;
+        } else {
+          interSum += d;
+          interN++;
+        }
+      }
+    }
+    expect(intraSum / intraN).toBeLessThan(interSum / interN);
+
+    // Distinct seeds yield unrelated trees of life.
+    const other = generateTreeOfLife(makeSpec(334n), { strangenessOverride: 0.6 });
+    expect(other.lineages[0]?.nameSeed).not.toBe(tree.lineages[0]?.nameSeed);
+  });
+
+  it('emits valid PlantSpecies covering every province style and feeds cleanly into growTree', () => {
+    const spec = makeSpec(55n, presets.orbital);
+    const tree = generateTreeOfLife(spec);
+    for (const plant of tree.flora) {
+      expect(plant.id).toMatch(ID_RE);
+      expect(plant.provinceStyles.length).toBeGreaterThan(0);
+      expect(plant.materials.length).toBeGreaterThan(0);
+      expect(plant.slopeMaxDeg).toBeGreaterThan(0);
+      expect(plant.slopeMaxDeg).toBeLessThanOrEqual(90);
+      expect(plant.waterAffinity).toBeGreaterThanOrEqual(-1);
+      expect(plant.waterAffinity).toBeLessThanOrEqual(1);
+      expect(plant.densityPerHa).toBeGreaterThan(0);
+      expect(plant.clumping).toBeGreaterThanOrEqual(0);
+      expect(plant.clumping).toBeLessThanOrEqual(1);
+      expect(plant.heightM[0]).toBeGreaterThan(0);
+      expect(plant.heightM[0]).toBeLessThanOrEqual(plant.heightM[1]);
+      for (const rgb of [plant.barkColour, plant.leafColours[0], plant.leafColours[1]]) {
+        for (const ch of rgb) {
+          expect(Number.isFinite(ch)).toBe(true);
+          expect(ch).toBeGreaterThanOrEqual(0);
+          expect(ch).toBeLessThanOrEqual(1);
+        }
+      }
+      if (plant.kind === 'tree') {
+        expect(Number.isInteger(plant.shape.levels)).toBe(true);
+        expect(plant.shape.levels).toBeGreaterThanOrEqual(2);
+        expect(plant.shape.levels).toBeLessThanOrEqual(4);
+        expect(plant.shape.leafDensity).toBeGreaterThan(0);
+        expect(plant.shape.leafDensity).toBeLessThanOrEqual(1);
+      } else {
+        expect('shape' in plant).toBe(false);
+      }
+    }
+
+    for (const style of provinceStyles) {
+      expect(tree.flora.some((p) => p.kind === 'tree' && p.provinceStyles.includes(style.id))).toBe(
+        true,
+      );
+      expect(
+        tree.flora.some((p) => p.kind === 'groundcover' && p.provinceStyles.includes(style.id)),
+      ).toBe(true);
+    }
+
+    const sampleTrees = tree.flora.filter((p): p is TreeSpecies => p.kind === 'tree').slice(0, 4);
+    expect(sampleTrees.length).toBeGreaterThan(0);
+    for (let i = 0; i < sampleTrees.length; i++) {
+      const species = sampleTrees[i];
+      if (!species) continue;
+      const mesh = growTree(species, i, spec.seed, 0);
+      expect(mesh.positions.length).toBeGreaterThan(0);
+      expect(mesh.indices.length).toBeGreaterThan(0);
+      expect(Number.isFinite(mesh.heightM) && mesh.heightM > 0).toBe(true);
+      for (let p = 0; p < mesh.positions.length; p++) {
+        expect(Number.isFinite(mesh.positions[p])).toBe(true);
+      }
+    }
+  });
+
+  it('produces normalized province assemblages with stronger monoculture skew on failing rings', () => {
+    const style = provinceStyles[0];
+    if (!style) throw new Error('expected at least one built-in provinceStyle');
+    let weatheredHhi = 0;
+    let failingHhi = 0;
+    const runs = 16;
+    for (let i = 1; i <= runs; i++) {
+      const seed = BigInt(i * 31);
+      const weathered = provinceAssemblage(
+        generateTreeOfLife(makeSpec(seed, presets.small, { condition: 'weathered' })),
+        style,
+        seed,
+      );
+      const failing = provinceAssemblage(
+        generateTreeOfLife(makeSpec(seed, presets.small, { condition: 'failing' })),
+        style,
+        seed,
+      );
+      for (const a of [weathered, failing]) {
+        expect(a.members.length).toBeGreaterThan(0);
+        expect(a.members.some((m) => m.role === 'producer')).toBe(true);
+        const sum = a.members.reduce((acc, m) => acc + m.abundance, 0);
+        expect(sum).toBeCloseTo(1, 12);
+        for (const m of a.members) expect(m.abundance).toBeGreaterThan(0);
+      }
+      weatheredHhi += weathered.members.reduce((acc, m) => acc + m.abundance * m.abundance, 0);
+      failingHhi += failing.members.reduce((acc, m) => acc + m.abundance * m.abundance, 0);
+    }
+    expect(failingHhi / runs).toBeGreaterThan(weatheredHhi / runs);
+  });
+
+  it('excludes flora incompatible with the requested style and reserves slots for available roles', () => {
+    const builtInStyle = provinceStyles[0];
+    if (!builtInStyle) throw new Error('expected at least one built-in provinceStyle');
+    const customStyle = {
+      ...builtInStyle,
+      id: 'custom-basalt-shelf',
+      name: 'Custom Basalt Shelf',
+    };
+    const spec = makeSpec(88n, presets.orbital, { condition: 'weathered' });
+    const builtInTree = generateTreeOfLife(spec);
+    const builtInById = new Map(builtInTree.species.map((s) => [s.id, s]));
+    const builtInAsm = provinceAssemblage(builtInTree, builtInStyle, 88n);
+    for (const m of builtInAsm.members) {
+      const sp = builtInById.get(m.speciesId);
+      if (sp?.plant) {
+        expect(sp.plant.provinceStyles).toContain(builtInStyle.id);
+      }
+    }
+
+    // Custom province style excludes base flora tagged only with built-in style ids.
+    const customTree = generateTreeOfLife(spec, { provinceStyles: [customStyle] });
+    const customById = new Map(customTree.species.map((s) => [s.id, s]));
+    const customAsm = provinceAssemblage(customTree, customStyle, 88n);
+    expect(customAsm.members.some((m) => customById.get(m.speciesId)?.plant !== undefined)).toBe(
+      true,
+    );
+    for (const m of customAsm.members) {
+      const sp = customById.get(m.speciesId);
+      if (sp?.plant) {
+        expect(sp.plant.provinceStyles).toContain(customStyle.id);
+      }
+    }
+
+    // Even when > 12 high-fit producers match the style, weathered assemblages keep available non-producer roles.
+    const sampleProducer = builtInTree.species.find(
+      (s) => s.role === 'producer' && s.styleId === builtInStyle.id,
+    );
+    const sampleConsumer = builtInTree.species.find((s) => s.role !== 'producer');
+    if (!sampleProducer || !sampleConsumer) {
+      throw new Error('expected both producer and non-producer sample species');
+    }
+    const producerHeavyTree = {
+      ...builtInTree,
+      species: [
+        ...Array.from({ length: 15 }, (_, idx) => ({
+          ...sampleProducer,
+          id: `prod-${idx}`,
+        })),
+        { ...sampleConsumer, id: 'cons-grazer', role: 'grazer' as const, styleId: null },
+        { ...sampleConsumer, id: 'cons-predator', role: 'predator' as const, styleId: null },
+      ],
+    };
+    const diverseAsm = provinceAssemblage(producerHeavyTree, builtInStyle, 99n);
+    expect(diverseAsm.members).toHaveLength(12);
+    const roles = new Set(diverseAsm.members.map((m) => m.role));
+    expect(roles.has('producer')).toBe(true);
+    expect(roles.has('grazer')).toBe(true);
+    expect(roles.has('predator')).toBe(true);
+  });
+
+  it('matches committed golden fingerprints across reference rings and stays far under budget', () => {
+    const fixtures = [
+      {
+        label: 'small-familiar',
+        spec: makeSpec(1n, presets.small, { condition: 'weathered', gravityG: 1 }),
+        s: 0.2,
+      },
+      {
+        label: 'orbital-lowg',
+        spec: makeSpec(2n, presets.orbital, { condition: 'pristine', gravityG: 0.3 }),
+        s: 0.45,
+      },
+      {
+        label: 'great-failing-alien',
+        spec: makeSpec(3n, presets.great, { condition: 'failing', gravityG: 1.5 }),
+        s: 0.85,
+      },
+    ];
+    const hashes = Object.fromEntries(
+      fixtures.map((f) => [
+        f.label,
+        fnv1aHex(serializeDeterministic(generateTreeOfLife(f.spec, { strangenessOverride: f.s }))),
+      ]),
+    );
+    expect(hashes).toEqual({
+      'small-familiar': 'd62accc5',
+      'orbital-lowg': '5e8d4848',
+      'great-failing-alien': '2e8caf4d',
+    });
+
+    // Distinct high 32-bit provinceSeed values yield distinct assemblage seeds.
+    const refTree = generateTreeOfLife(makeSpec(1n, presets.small));
+    const refStyle = provinceStyles[0];
+    if (!refStyle) throw new Error('expected at least one built-in provinceStyle');
+    expect(provinceAssemblage(refTree, refStyle, 1n).seed).not.toBe(
+      provinceAssemblage(refTree, refStyle, (1n << 40n) | 1n).seed,
+    );
+
+    const spec = makeSpec(42n, presets.orbital);
+    for (let i = 0; i < 16; i++) generateTreeOfLife(spec);
+    const times: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      const t0 = performance.now();
+      generateTreeOfLife(spec);
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    const p50 = times[Math.floor(times.length * 0.5)] ?? 0;
+    const p95 = times[Math.floor(times.length * 0.95)] ?? 0;
+    const budgetMs = 2.0;
+    console.log(
+      `worldgen-tree-of-life generateTreeOfLife p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (budget ${budgetMs} ms) hashes=${JSON.stringify(hashes)}`,
+    );
+    // Real budget is 2 ms median; fail only at 10x per AGENTS.md rule 9.
+    expect(p50).toBeLessThan(budgetMs * 10);
+  });
+});
