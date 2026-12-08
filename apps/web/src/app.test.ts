@@ -421,4 +421,137 @@ describe('startApp lifecycle and guards (#693)', () => {
     offRing?.();
     app.stop();
   });
+
+  it('cancels an in-flight bare-ring start-view search when updateRing() hot-swaps rings (#898)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow', search: '?class=great', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+
+    const simW = workers.find((w) => w.kind === 'sim');
+    if (!simW) throw new Error('expected sim worker');
+
+    // Immediately hot-swap before the async bare-ring start-view search finishes.
+    const { spec: bishopSpec, corrected } = buildRing('amber-hollow', { ringClass: 'bishop' });
+    const bishopSpawn = { ts0: 5, s: 12, u: 40, h: 0 };
+    const bishopTimeS = timeForT(bishopSpec, bishopSpawn, 0.3);
+    app.updateRing?.({
+      spec: bishopSpec,
+      address: {
+        ring: 'amber-hollow',
+        overrides: corrected,
+        flags: [],
+        t: 0.3,
+      },
+      spawn: bishopSpawn,
+      look: [0.25, 0.1],
+      timeS: bishopTimeS,
+      mode: 'walk',
+      fromClass: 'great',
+      toClass: 'bishop',
+      keepView: true,
+    });
+
+    const ok = await app.started;
+    expect(ok).toBe(true);
+
+    // Sim must only have received bishopSpec's setRing — never a stale post-swap setRing from greatSpec.
+    const setRings = simW.sent.filter(
+      (m): m is { type: 'setRing'; spec: { ringClass: string }; spawn: { ts0: number } } =>
+        typeof m === 'object' && m !== null && (m as { type?: string }).type === 'setRing',
+    );
+    expect(setRings).toHaveLength(1);
+    expect(setRings[0]?.spec.ringClass).toBe('bishop');
+    expect(setRings[0]?.spawn.ts0).toBe(5);
+    expect(app.readCurrentView?.()?.pos.ts0).toBe(5);
+
+    app.stop();
+  });
+
+  it('tolerates restricted document.cookie access throwing SecurityError during boot (#898)', async () => {
+    cleanupDom = installNodeDomStubs();
+    Object.defineProperty(globalThis.document, 'cookie', {
+      get() {
+        throw new DOMException('Blocked cookie access', 'SecurityError');
+      },
+      configurable: true,
+    });
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    app.stop();
+  });
+
+  it('terminates every live worker in stop() even if an internal cleanup callback throws (#898)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const origRemove = globalThis.removeEventListener;
+    Object.defineProperty(globalThis, 'removeEventListener', {
+      value: () => {
+        throw new Error('simulated teardown error');
+      },
+      configurable: true,
+    });
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+
+    expect(() => app.stop()).not.toThrow();
+    expect(workers.length).toBeGreaterThanOrEqual(3);
+    expect(workers.every((w) => w.terminated)).toBe(true);
+
+    Object.defineProperty(globalThis, 'removeEventListener', {
+      value: origRemove,
+      configurable: true,
+    });
+  });
 });
