@@ -11,7 +11,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Match main.yml: multi-package SwiftShader runs (render + web + bench) can exceed 15m (#886).
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
