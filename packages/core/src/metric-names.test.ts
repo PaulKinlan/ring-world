@@ -70,6 +70,20 @@ describe('shared metric names', () => {
     expect(classifyMetric('hist', 'render.frame', 'main')).toBeNull();
   });
 
+  it('never takes a whole-thread name from the wrong thread for a phase or a pass', () => {
+    expect(classifyMetric('hist', tickMetric('render'), 'main')).toBeNull();
+    expect(classifyMetric('hist', 'render.tick', 'render')?.group).toBe('thread');
+    expect(classifyMetric('hist', 'gpu.frame', 'render')).toBeNull();
+  });
+
+  it('refuses reserved or empty render phase names', () => {
+    expect(() => renderPhaseMetric('frame')).toThrow(RangeError);
+    expect(() => renderPhaseMetric('tick')).toThrow(RangeError);
+    expect(() => renderPhaseMetric('')).toThrow(RangeError);
+    expect(() => gpuPassMetric('frame')).toThrow(RangeError);
+    expect(renderPhaseMetric('frame-setup')).toBe('render.frame-setup');
+  });
+
   it('leaves names outside the table alone', () => {
     expect(classifyMetric('hist', 'sim.tick', 'render')).toBeNull();
     expect(classifyMetric('hist', 'gpu.', 'render')).toBeNull();

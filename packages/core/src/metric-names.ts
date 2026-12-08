@@ -22,8 +22,20 @@ export const UI_UPDATE_METRIC = 'ui.update';
 
 export const frameMetric = (thread: ThreadId): FrameMetricName => `${thread}.frame`;
 export const tickMetric = (thread: ThreadId): TickMetricName => `${thread}.tick`;
-export const gpuPassMetric = (pass: string): GpuPassMetricName => `gpu.${pass}`;
-export const renderPhaseMetric = (phase: string): RenderPhaseMetricName => `render.${phase}`;
+/** `frame` and `tick` are reserved for whole-thread names, so no pass may use them. */
+export function gpuPassMetric(pass: string): GpuPassMetricName {
+  if (pass === 'frame' || pass === 'tick' || pass === '') {
+    throw new RangeError(`GPU pass name is reserved or empty: "${pass}"`);
+  }
+  return `gpu.${pass}`;
+}
+/** `frame` and `tick` are reserved: `render.frame` is the render thread's whole frame. */
+export function renderPhaseMetric(phase: string): RenderPhaseMetricName {
+  if (phase === 'frame' || phase === 'tick' || phase === '') {
+    throw new RangeError(`render phase name is reserved or empty: "${phase}"`);
+  }
+  return `render.${phase}`;
+}
 export const tilesMetric = (what: string): TilesMetricName => `tiles.${what}`;
 export const memMetric = (what: string): MemMetricName => `mem.${what}`;
 
@@ -58,13 +70,17 @@ export function classifyMetric(
     return null;
   }
   if (name === UI_UPDATE_METRIC) return { group: 'thread', budget: 'ui' };
-  if (name === `${thread}.frame` || name === `${thread}.tick`) {
-    return { group: 'thread', budget: threadBudgetKey(thread) };
+  // Whole-thread names belong to the thread in their prefix and to nothing else, so a
+  // `render.tick` or `render.frame` from another thread is never taken for a phase.
+  if (name.endsWith('.frame') || name.endsWith('.tick')) {
+    return name === `${thread}.frame` || name === `${thread}.tick`
+      ? { group: 'thread', budget: threadBudgetKey(thread) }
+      : null;
   }
   if (name.startsWith('gpu.') && name.length > 4) {
     return { group: 'gpuPass', pass: name.slice(4), budget: 'gpu' };
   }
-  if (name.startsWith('render.') && name.length > 7 && name !== 'render.frame') {
+  if (name.startsWith('render.') && name.length > 7) {
     return { group: 'renderPhase', phase: name.slice(7), budget: 'renderCpu' };
   }
   return null;
