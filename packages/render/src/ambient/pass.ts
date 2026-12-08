@@ -31,6 +31,7 @@ import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/in
 import ambientAtWgsl from './ambient-at.wgsl?raw';
 import { DEFAULT_GTAO_CONFIG, type GtaoConfig } from './gtao.ts';
 import gtaoWgsl from './gtao.wgsl?raw';
+import { AmbientResources } from './resources.ts';
 
 export const PASS_ORDER_AMBIENT = PASS_ORDER.ambient;
 export const AMBIENT_TARGET_FORMAT = RENDER_TARGETS.ambient.format;
@@ -92,6 +93,7 @@ export {
   HorizonOcclusionBaker,
   sampleHorizonOcclusionAt,
 } from './horizon.ts';
+export { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from './resources.ts';
 
 /**
  * External G-buffer hook for standalone workbenches and tests until `#152 render-hifi-integration`
@@ -155,6 +157,7 @@ export class AmbientPass implements RenderPass {
   };
 
   #device: GPUDevice | null = null;
+  #resources: AmbientResources | null = null;
   #ringKey = '';
   #computeBgl: GPUBindGroupLayout | null = null;
   #gtaoPipeline: GPUComputePipeline | null = null;
@@ -192,6 +195,8 @@ export class AmbientPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     this.#device = device;
+    this.#resources = AmbientResources.for(device);
+    this.#resources.clear();
     this.#ringKey = ringKey(ring);
 
     const computeBgl = device.createBindGroupLayout({
@@ -354,6 +359,7 @@ export class AmbientPass implements RenderPass {
     ) {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
+      this.#resources?.clear();
       this.stats.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -366,6 +372,7 @@ export class AmbientPass implements RenderPass {
     if (!depthView || !normalRoughView || !motionView) {
       if (this.stats.enabled) this.resetHistory();
       this.stats.enabled = false;
+      this.#resources?.clear();
       this.stats.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -422,6 +429,7 @@ export class AmbientPass implements RenderPass {
     this.#historyIndex = curr === 0 ? 1 : 0;
     this.#historyValid = true;
     this.#frameIndex = (this.#frameIndex + 1) >>> 0;
+    this.#resources?.setPacked(this.#historyViews?.[curr] ?? null, 1);
     this.stats.enabled = true;
     this.stats.internalWidth = internalW;
     this.stats.internalHeight = internalH;
@@ -679,6 +687,8 @@ export class AmbientPass implements RenderPass {
     this.#denoisePipeline = null;
     this.#blitBgl = null;
     this.#blitPipeline = null;
+    this.#resources?.clear();
+    this.#resources = null;
     this.#device = null;
     this.stats.enabled = false;
     this.resetHistory();

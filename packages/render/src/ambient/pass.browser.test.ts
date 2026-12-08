@@ -14,6 +14,7 @@ import {
   AMBIENT_BLIT_WGSL,
   AMBIENT_TARGET_FORMAT,
   AmbientPass,
+  ambientSampleWgsl,
   bakeHorizonOcclusionCpu,
   flag,
   GTAO_SHADER_WGSL,
@@ -345,9 +346,19 @@ describe('AmbientPass (WebGPU)', () => {
         `${AMBIENT_AT_WGSL}
         @group(0) @binding(0) var packedTex: texture_2d<u32>;
         @fragment fn fsTest(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-          let ao = ambientAt(p.xy * 0.01, 0.85, 12.0, 1.0, packedTex);
-          let lit = applyAmbientOcclusion(vec3<f32>(1.0, 0.9, 0.8), vec3<f32>(0.2, 0.3, 0.5), ao);
+          let ao = ambientAtExplicit(p.xy * 0.01, 0.85, 12.0, 1.0, packedTex);
+          let stubAo = ambientAt(p.xy * 0.01, 1.0, 12.0);
+          let lit = applyAmbientOcclusion(vec3<f32>(1.0, 0.9, 0.8), vec3<f32>(0.2, 0.3, 0.5), ao * stubAo);
           return vec4<f32>(lit, 1.0);
+        }`,
+      );
+      await assertShaderCompiles(
+        gpu.device,
+        'ambientSampleWgsl(2)',
+        `${ambientSampleWgsl(2)}
+        @fragment fn fsBound(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+          let ao = ambientAt(p.xy * 0.01, 0.85, 12.0);
+          return vec4<f32>(ao, ao, ao, 1.0);
         }`,
       );
     } finally {

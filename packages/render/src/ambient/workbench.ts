@@ -661,7 +661,7 @@ fn fsShade(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let bakedHorizon = sampleHorizonBilinear(worldPos.xy);
   let gtaoStrength = scene.fieldParams.w;
   let screenAo = select(1.0, upsampleAmbientPacked(uv, linZ, packedAoTex), gtaoStrength > 0.0);
-  let combinedAo = ambientAt(uv, bakedHorizon, linZ, gtaoStrength, packedAoTex);
+  let combinedAo = ambientAtExplicit(uv, bakedHorizon, linZ, gtaoStrength, packedAoTex);
 
   if (mode == 3) {
     let g = pow(combinedAo, 1.0 / 2.2);

@@ -112,9 +112,9 @@ fn upsampleAmbientR8(
   return select(a00, clamp(sumAo / sumW, 0.0, 1.0), sumW > 1e-4);
 }
 
-// Primary lit-pass entry point (replaces the neutral 1.0 stub from render-hifi-integration).
+// Explicit-binding ambient entry point used by standalone callers and wrapped by `ambientSampleWgsl`.
 // Laptop tier passes `gtaoStrength = 0.0`, returning the baked terrain horizon term unchanged.
-fn ambientAt(
+fn ambientAtExplicit(
   uv: vec2<f32>,
   bakedHorizonAo: f32,
   linearDepthM: f32,
@@ -126,4 +126,14 @@ fn ambientAt(
   }
   let screenAo = upsampleAmbientPacked(uv, linearDepthM, packedTex);
   return combineAmbientOcclusion(bakedHorizonAo, screenAo, gtaoStrength);
+}
+
+// @ambient-stub-begin
+// Zero-binding compatibility entry point matching `#152 render-hifi-integration`'s 3-arg stub
+// while lit passes still use group-0-only pipeline layouts. Once lit passes attach
+// `AmbientResources.for(device).layout` at `@group(2)`, they include `ambientSampleWgsl(2)`.
+fn ambientAt(screenUv: vec2<f32>, bakedHorizonAo: f32, linearDepthM: f32) -> f32 {
+  let _uv = screenUv;
+  let _z = linearDepthM;
+  return clamp(bakedHorizonAo, 0.0, 1.0);
 }
