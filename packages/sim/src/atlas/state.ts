@@ -1,0 +1,284 @@
+// Per-world atlas runtime, walking-scale query cache, feature source binding and survey hook.
+import { SECTOR_I_LIMIT, SECTOR_J_LIMIT } from '@arcward/address';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  type RingKey,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { nowEpoch } from '@arcward/obs';
+import { ringKey, sectorSizeM } from '@arcward/ringspec';
+import type { View, World } from '../core/types.ts';
+import { EYE_HEIGHT_M } from '../player/capsule.ts';
+import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
+import { RingAtlas, SIM_ATLAS_FLAG, type WaypointIdCounter, withinArrivalHeight } from './atlas.ts';
+import type {
+  AtlasSnapshot,
+  ExploreSimToMain,
+  Feature,
+  FeatureRef,
+  FeatureSource,
+  SurveyResultWithFeature,
+  Waypoint,
+} from './contract-mirror.ts';
+import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
+
+/** Query radius cached per 64 m tile cell around the player so a still player makes zero lookups. */
+export const ATLAS_QUERY_RADIUS_M = 512;
+
+interface CachedFeatureEntry {
+  feature: Feature;
+  ref: FeatureRef;
+}
+
+interface AtlasRuntime {
+  atlas: RingAtlas | null;
+  lastRing: RingSpec | null;
+  readonly waypointIds: WaypointIdCounter;
+  source: FeatureSource | null;
+  nowMs: () => number;
+  hasCell: boolean;
+  cellS: number;
+  cellU: number;
+  hasWalkSector: boolean;
+  walkSectorI: number;
+  walkSectorJ: number;
+  sectorSize: number;
+  alongCount: number;
+  maxAbsJ: number;
+  cellFeatures: CachedFeatureEntry[];
+}
+
+const EMPTY_FEATURES: readonly Feature[] = [];
+const EMPTY_SOURCE: FeatureSource = {
+  // TODO(#458): delegate to `featuresNear(sharedRingContext(spec), pos, radiusM)` once merged.
+  featuresNear: () => EMPTY_FEATURES,
+};
+
+const runtimes = new WeakMap<World, AtlasRuntime>();
+
+/** True when `?flags=sim-atlas` is active for this world. */
+export function atlasEnabled(world: { flags: ReadonlySet<string> }): boolean {
+  return world.flags.has(SIM_ATLAS_FLAG);
+}
+
+function runtime(world: World): AtlasRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    rt = {
+      atlas: null,
+      lastRing: null,
+      waypointIds: { next: 1 },
+      source: null,
+      nowMs: nowEpoch,
+      hasCell: false,
+      cellS: 0,
+      cellU: 0,
+      hasWalkSector: false,
+      walkSectorI: 0,
+      walkSectorJ: 0,
+      sectorSize: 1,
+      alongCount: 1,
+      maxAbsJ: 0,
+      cellFeatures: [],
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+/** Derives canonical `RingKey` for full specs, falling back deterministically for partial fixtures. */
+export function ringKeyForSpec(spec: RingSpec): RingKey {
+  if (typeof spec.seed === 'bigint' && typeof spec.gen === 'string') {
+    return ringKey(spec);
+  }
+  return `fixture:${spec.name}:${spec.circumferenceM}:${spec.widthM}`;
+}
+
+/** Canonical `(i, j, id)` ref for a notable feature on `spec`. */
+export function featureRefFor(spec: RingSpec, feature: Pick<Feature, 'id' | 'pos'>): FeatureRef {
+  const { i, j } = sectorCoordsAt(spec, absS(feature.pos), feature.pos.u);
+  return { i, j, id: feature.id };
+}
+
+function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
+  const key = ringKeyForSpec(ring);
+  if (!rt.atlas || rt.lastRing !== ring || rt.atlas.ringKey !== key) {
+    const size = sectorSizeM(ring);
+    rt.atlas = new RingAtlas(key, rt.waypointIds);
+    rt.lastRing = ring;
+    rt.sectorSize = size;
+    rt.alongCount = Math.min(Math.ceil(ring.circumferenceM / size), SECTOR_I_LIMIT);
+    rt.maxAbsJ = Math.min(
+      Math.max(0, Math.ceil(ring.widthM / (2 * size) + 0.5) - 1),
+      SECTOR_J_LIMIT - 1,
+    );
+    rt.hasCell = false;
+    rt.hasWalkSector = false;
+    rt.cellFeatures.length = 0;
+  }
+  return rt.atlas;
+}
+
+function activeSource(rt: AtlasRuntime): FeatureSource {
+  return rt.source ?? EMPTY_SOURCE;
+}
+
+function pushOutbox(world: World, msg: ExploreSimToMain): void {
+  // TODO(#456): drop cast once `discovery` and `atlas` join `@arcward/core`'s `SimToMain`.
+  (world.outbox as unknown as ExploreSimToMain[]).push(msg);
+}
+
+/** Attaches a feature source (e.g. a deterministic fake in tests); `null` restores the default. */
+export function setWorldFeatureSource(world: World, source: FeatureSource | null): void {
+  const rt = runtime(world);
+  rt.source = source;
+  rt.hasCell = false;
+  rt.cellFeatures.length = 0;
+}
+
+/** Overrides the wall-clock timestamp function stored on newly recorded `AtlasEntry.atMs`. */
+export function setAtlasClock(world: World, nowMs: (() => number) | null): void {
+  runtime(world).nowMs = nowMs ?? nowEpoch;
+}
+
+/** Returns the active `RingAtlas` for `world`, or `null` until `world.ring` is assigned. */
+export function getWorldAtlas(world: World): RingAtlas | null {
+  if (!world.ring) return null;
+  return activeAtlas(runtime(world), world.ring);
+}
+
+/** Replaces the active ring's atlas from `loadAtlas` and returns the synced snapshot if accepted. */
+export function handleLoadAtlas(
+  world: World,
+  snapshot: AtlasSnapshot | null,
+): AtlasSnapshot | null {
+  if (!atlasEnabled(world) || !world.ring) return null;
+  const rt = runtime(world);
+  const atlas = activeAtlas(rt, world.ring);
+  let standingKey: string | null = null;
+  if (world.view.mode === 'walk') {
+    const { i, j } = sectorCoordsAt(world.ring, absS(world.view.pos), world.view.pos.u);
+    standingKey = `${i}/${j}`;
+  }
+  if (!atlas.loadSnapshot(snapshot, standingKey)) return null;
+  rt.hasWalkSector = false;
+  return atlas.takePendingSnapshot(world.tick);
+}
+
+/** Places a waypoint on the active ring (`setWaypoint`). */
+export function handleSetWaypoint(
+  world: World,
+  pos: RingPos,
+  label: string,
+  feature?: FeatureRef,
+): Waypoint | null {
+  if (!atlasEnabled(world) || !world.ring) return null;
+  return activeAtlas(runtime(world), world.ring).setWaypoint(pos, label, feature);
+}
+
+/** Clears a waypoint by id on the active ring (`clearWaypoint`). */
+export function handleClearWaypoint(world: World, id: number): boolean {
+  if (!atlasEnabled(world) || !world.ring) return false;
+  return activeAtlas(runtime(world), world.ring).clearWaypoint(id);
+}
+
+/**
+ * Snaps a ground survey result to the best notable feature within 2 degrees of the view ray,
+ * fills `result.feature` (`discovered` reflects status prior to this survey so the UI can flag
+ * newly found features), and queues a `discovery` message when newly recorded.
+ */
+export function attachSurveyFeature(
+  world: World,
+  ring: RingSpec,
+  result: SurveyResultWithFeature,
+  hitPos: RingPos,
+  hitDistM: number,
+  view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
+): ExploreSimToMain | null {
+  if (!atlasEnabled(world)) return null;
+  const rt = runtime(world);
+  const candidates = activeSource(rt).featuresNear(ring, hitPos, surveySnapQueryRadiusM(hitDistM));
+  if (candidates.length === 0) return null;
+  const snapped = snapFeatureOnRay(
+    ring,
+    view.pos,
+    viewDirection(view.yaw, view.pitch),
+    candidates,
+    hitDistM,
+  );
+  if (!snapped) return null;
+  const ref = featureRefFor(ring, snapped);
+  const atlas = activeAtlas(rt, ring);
+  const outcome = atlas.recordDiscovery(ref, snapped, 'surveyed', rt.nowMs());
+  result.feature = {
+    ref,
+    kind: snapped.kind,
+    nameSeed: snapped.nameSeed,
+    discovered: !outcome.isNew,
+  };
+  return outcome.isNew ? { v: 1, type: 'discovery', entry: outcome.entry } : null;
+}
+
+/** Advances arrival detection, visited-sector tracking and throttled `atlas` sync by one tick. */
+export function stepAtlas(world: World): void {
+  if (!atlasEnabled(world) || !world.ring) return;
+  const ring = world.ring;
+  const rt = runtime(world);
+  const atlas = activeAtlas(rt, ring);
+  const pos = world.view.pos;
+
+  const tilesAround0 = Math.max(1, Math.round(ring.circumferenceM / TILE_BASE_M));
+  const cellS = floorMod(pos.ts0, tilesAround0);
+  const cellU = Math.floor(pos.u / TILE_BASE_M);
+  const cellChanged = !rt.hasCell || rt.cellS !== cellS || rt.cellU !== cellU;
+
+  if (world.view.mode === 'walk') {
+    const halfW = ring.widthM * 0.5;
+    const along = floorMod(absS(pos), ring.circumferenceM);
+    const u = Math.min(Math.max(pos.u, -halfW), halfW);
+    const i = Math.min(Math.floor(along / rt.sectorSize), rt.alongCount - 1);
+    const j = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
+    if (!rt.hasWalkSector || rt.walkSectorI !== i || rt.walkSectorJ !== j) {
+      atlas.visitSector(i, j);
+      rt.walkSectorI = i;
+      rt.walkSectorJ = j;
+      rt.hasWalkSector = true;
+    }
+  }
+
+  if (cellChanged) {
+    const nearby = activeSource(rt).featuresNear(ring, pos, ATLAS_QUERY_RADIUS_M);
+    rt.cellFeatures.length = 0;
+    for (let k = 0; k < nearby.length; k++) {
+      const feature = nearby[k] as Feature;
+      rt.cellFeatures.push({ feature, ref: featureRefFor(ring, feature) });
+    }
+    rt.cellS = cellS;
+    rt.cellU = cellU;
+    rt.hasCell = true;
+  }
+
+  const footH = pos.h - EYE_HEIGHT_M;
+  const C = ring.circumferenceM;
+  for (let k = 0; k < rt.cellFeatures.length; k++) {
+    const item = rt.cellFeatures[k] as CachedFeatureEntry;
+    const f = item.feature;
+    if (!withinArrivalHeight(footH, f)) continue;
+    const ds = deltaPosS(pos, f.pos, C);
+    const du = f.pos.u - pos.u;
+    if (ds * ds + du * du > f.sizeM * f.sizeM) continue;
+    const outcome = atlas.recordDiscovery(item.ref, f, 'arrived', rt.nowMs());
+    if (outcome.isNew) {
+      pushOutbox(world, { v: 1, type: 'discovery', entry: outcome.entry });
+    }
+  }
+
+  const pending = atlas.takePendingSnapshot(world.tick);
+  if (pending) {
+    pushOutbox(world, { v: 1, type: 'atlas', snapshot: pending });
+  }
+}

@@ -25,6 +25,8 @@ import {
 } from '@arcward/core';
 import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
 import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
+import type { ExploreMainToSim, ExploreSimToMain } from './atlas/contract-mirror.ts';
+import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
 import { setTime, setTimeScale } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
@@ -44,7 +46,11 @@ import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
 export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
 
-const IN_TYPES: readonly MainToSim['type'][] = [
+// TODO(#456): replace with `MainToSim` / `SimToMain` directly once `contract-explore` lands.
+type WorkerIn = MainToSim | ExploreMainToSim;
+type WorkerOut = SimToMain | ExploreSimToMain;
+
+const IN_TYPES: readonly WorkerIn['type'][] = [
   'init',
   'setRing',
   'setTimeScale',
@@ -54,6 +60,9 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setFlySpeed',
   'debugHop',
   'followPath',
+  'loadAtlas',
+  'setWaypoint',
+  'clearWaypoint',
   'snapshot',
 ];
 
@@ -74,7 +83,7 @@ interface Running {
 }
 
 export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
-  const channel = new Channel<MainToSim, SimToMain>(scope as unknown as PortLike, {
+  const channel = new Channel<WorkerIn, WorkerOut>(scope as unknown as PortLike, {
     types: IN_TYPES,
   });
   let run: Running | null = null;
@@ -264,6 +273,17 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   });
   channel.on('followPath', (m) => {
     if (run) startPath(run.world, m.keyframes);
+  });
+  channel.on('loadAtlas', (m) => {
+    if (!run) return;
+    const snapshot = handleLoadAtlas(run.world, m.snapshot);
+    if (snapshot) channel.send({ v: 1, type: 'atlas', snapshot });
+  });
+  channel.on('setWaypoint', (m) => {
+    if (run) handleSetWaypoint(run.world, m.pos, m.label, m.feature);
+  });
+  channel.on('clearWaypoint', (m) => {
+    if (run) handleClearWaypoint(run.world, m.id);
   });
 
   return {
