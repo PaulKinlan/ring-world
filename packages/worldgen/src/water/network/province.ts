@@ -521,12 +521,22 @@ export function outflowDischarge(ctx: RingContext, id: number): number {
 }
 
 /**
+ * Perennial portion of the discharge leaving province `id`, m³/s: runoff from non-arid
+ * provinces (`rainMm >= DRY_RAIN_MM`) plus flowing rim cascades, scaled identically through
+ * discharge saturation so ring-scale and lattice-scale accounting agree on mixed-source flows.
+ */
+export function outflowPerennialDischarge(ctx: RingContext, id: number): number {
+  outflowDischarge(ctx, id);
+  return ringWaterGraph(ctx).outPerennialQ.get(id) ?? 0;
+}
+
+/**
  * Whether the river leaving province `id` is dry most of the time (ephemeral): true when less
  * than half of its ring-scale discharge comes from non-arid provinces or flowing rim cascades.
  */
 export function outflowEphemeral(ctx: RingContext, id: number): boolean {
   const q = outflowDischarge(ctx, id);
-  const perennialQ = ringWaterGraph(ctx).outPerennialQ.get(id) ?? 0;
+  const perennialQ = outflowPerennialDischarge(ctx, id);
   return q > 0 ? perennialQ < 0.5 * q : provinceNode(ctx, id).rainMm < DRY_RAIN_MM;
 }
 

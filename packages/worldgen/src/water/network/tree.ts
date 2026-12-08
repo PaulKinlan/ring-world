@@ -14,6 +14,7 @@ import { type Crossing, provinceCrossings } from './crossings.ts';
 import { finishLakes, type Lake, terminalLakes } from './lakes.ts';
 import {
   DRY_RAIN_MM,
+  outflowPerennialDischarge,
   type ProvinceNode,
   provinceCellOf,
   provinceNode,
@@ -558,9 +559,8 @@ export function buildTree(
     if (c.dir === 0 && c.cell >= 0) {
       b.q[c.cell] = (b.q[c.cell] as number) + c.dischargeM3s;
       b.qExt[c.cell] = (b.qExt[c.cell] as number) + c.dischargeM3s;
-      if (!c.ephemeral) {
-        b.qPerennial[c.cell] = (b.qPerennial[c.cell] as number) + c.dischargeM3s;
-      }
+      b.qPerennial[c.cell] =
+        (b.qPerennial[c.cell] as number) + outflowPerennialDischarge(ctx, c.from);
     }
   }
   if (cascadeCell >= 0 && node.cascadeQ > 0) {
@@ -593,7 +593,7 @@ export function buildTree(
     const raw = b.q[outCell] as number;
     b.q[outCell] = outflow.dischargeM3s;
     b.qExt[outCell] = raw > 0 ? (b.qExt[outCell] as number) * (outflow.dischargeM3s / raw) : 0;
-    b.qPerennial[outCell] = outflow.ephemeral ? 0 : outflow.dischargeM3s;
+    b.qPerennial[outCell] = outflowPerennialDischarge(ctx, provinceId);
     (b as { outflowEphemeral: boolean }).outflowEphemeral = outflow.ephemeral;
   }
 
