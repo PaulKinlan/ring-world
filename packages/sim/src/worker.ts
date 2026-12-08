@@ -39,7 +39,9 @@ import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
 import {
   type CraftRuntime,
+  dismountCraft,
   getOrCreateCraftRuntime,
+  isCraftMounted,
   peekCraftRuntime,
   setCraftReducedMotion,
   setCraftTier,
@@ -364,6 +366,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
     switch (hop.kind) {
       case 'ground':
+        if (isCraftMounted(world)) dismountCraft(world);
         dryWaterState(getWaterState(world));
         placePlayer(
           world,

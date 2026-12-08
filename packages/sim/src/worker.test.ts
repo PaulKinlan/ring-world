@@ -22,7 +22,13 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { SnapshotReader, SnapshotWriter } from '@arcward/transport';
 import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getCraftReducedMotion, getCraftState, setCraftGround } from './craft/state.ts';
+import {
+  getCraftReducedMotion,
+  getCraftState,
+  isCraftMounted,
+  mountCraft,
+  setCraftGround,
+} from './craft/state.ts';
 import { MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './craft/tuning.ts';
 import { createFlatGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
@@ -613,6 +619,51 @@ describe('sim worker telemetry metrics', () => {
     onObs.port2.close();
   });
 
+  it('dismounts active craft when debugHop kind ground runs (#798)', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [CRAFT_FLAG],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const ring = ringSpecFromName('worker-craft-798', presets.small).spec;
+    const flat = createFlatGround(ring.circumferenceM, 12);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 0, s: 20, u: 0, h: 12 + EYE_HEIGHT_M },
+      look: [0, 0],
+    });
+    setPlayerGround(world, flat);
+    setCraftGround(world, flat);
+    mountCraft(world, 'flycycle');
+    expect(isCraftMounted(world)).toBe(true);
+    expect(world.view.pos.h).toBeGreaterThan(12 + EYE_HEIGHT_M);
+
+    posted.length = 0;
+    deliver({ v: 1, type: 'debugHop', kind: 'ground' });
+    expect(isCraftMounted(world)).toBe(false);
+    expect(world.view.mode).toBe('walk');
+    expect(world.view.pos.h).toBeCloseTo(12 + EYE_HEIGHT_M, 3);
+    expect(posted.at(-1)).toMatchObject({ type: 'view', mode: 'walk' });
+  });
+
   it('ignores craft commands and emits zero craft telemetry when ?flags=craft is off (#331)', async () => {
     const { scope, posted, deliver } = fakeScope();
     const obsCh = new MessageChannel();
@@ -819,7 +870,16 @@ describe('sim worker telemetry metrics', () => {
       expect(shipMsgs.every((m) => m.tier === 'ship' && m.reducedMotion === true)).toBe(true);
       expect(shipMsgs.at(-1)?.speedMps ?? 0).toBeGreaterThan(15);
 
-      // Returning to 'none' emits immediate snapshot and stops background telemetry emission cleanly.
+      // Returning to 'none' via debugHop kind ground or setCraftTier emits snapshot and stops background telemetry.
+      posted.length = 0;
+      deliver({ v: 1, type: 'debugHop', kind: 'ground' });
+      expect(isCraftMounted(world)).toBe(false);
+      expect(posted.at(-1)).toMatchObject({ type: 'view', mode: 'walk' });
+      await vi.advanceTimersByTimeAsync(18);
+      expect(craftMsgs()).toHaveLength(1);
+      expect(craftMsgs()[0]).toMatchObject({ tier: 'none', mounted: false });
+
+      deliver({ v: 1, type: 'setCraftTier', tier: 'suit' } satisfies MainToSim);
       posted.length = 0;
       deliver({ v: 1, type: 'setCraftTier', tier: 'none' } satisfies MainToSim);
       expect(craftMsgs()).toHaveLength(1);

@@ -7,7 +7,8 @@ import type { World } from '../core/types.ts';
 import { copyPos } from '../core/world.ts';
 import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerGround } from '../player/system.ts';
-import { activeWater, waterEnabled } from '../water/state.ts';
+import { activeWater, dryWaterState, getWaterState, waterEnabled } from '../water/state.ts';
+import { setCraftControllingView } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import { createCraftState, resetCraftAux, sampleCraftSupport } from './step.ts';
 import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
@@ -147,6 +148,8 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
   rt.prevBoostActive = false;
   rt.lastRing = ring;
   resetCraftAux(rt.state, params.hoverTargetM);
+  dryWaterState(getWaterState(world));
+  setCraftControllingView(world, true);
 
   // Sync camera eye cleanly to the craft eye datum.
   world.view.pos.ts0 = rt.state.pos.ts0;
@@ -196,6 +199,7 @@ export function dismountCraft(world: World): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   resetCraftAux(rt.state);
+  setCraftControllingView(world, false);
 
   world.view.pos.ts0 = rt.state.pos.ts0;
   world.view.pos.s = rt.state.pos.s;
@@ -225,6 +229,7 @@ export function setCraftTier(world: World, tier: CraftTier): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   rt.hasLastEye = false;
+  setCraftControllingView(world, false);
   if (prevTier !== tier) {
     rt.state.discontinuity = true;
     obs.event('craft.tier', { from: prevTier, to: tier });

@@ -197,4 +197,62 @@ describe('ColorPassCoalescer (#736)', () => {
     expect(coalescer.currentSharedPass()).toBeUndefined();
     expect(events).toEqual(['beginRP:unended:1', 'endRP:1', 'beginRP:aborted:2']);
   });
+
+  it('rejects non-slot-0 colorAttachments, maxDrawCount, unbalanced debug groups, and clears sharedSlot on flush/abandon (#802)', () => {
+    const { encoder, events } = makeMockEncoder();
+    const coalescer = new ColorPassCoalescer();
+    const wrapped = coalescer.begin(encoder, colorView, depthView);
+    coalescer.setEligible(true);
+
+    // Sparse colorAttachments with colorView at index 1 must NOT coalesce.
+    const rpSlot1 = wrapped.beginRenderPass({
+      label: 'slot1',
+      colorAttachments: [null, { view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rpSlot1.end();
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+
+    // Tight maxDrawCount must NOT coalesce.
+    const rpMaxDraw = wrapped.beginRenderPass({
+      label: 'max-draw',
+      maxDrawCount: 1,
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rpMaxDraw.end();
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+
+    // Unbalanced pushDebugGroup flushes defensively in currentSharedPass().
+    const rpUnbalanced = wrapped.beginRenderPass({
+      label: 'unbalanced-dg',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rpUnbalanced.pushDebugGroup('leaked');
+    rpUnbalanced.end();
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+
+    // Balanced pushDebugGroup/popDebugGroup shares cleanly, and flush()/abandon() clear sharedSlot.encoder.
+    const rpBalanced = wrapped.beginRenderPass({
+      label: 'balanced-dg',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rpBalanced.pushDebugGroup('ok');
+    rpBalanced.popDebugGroup();
+    rpBalanced.end();
+    const shared = coalescer.currentSharedPass();
+    expect(shared?.encoder).toBeDefined();
+    coalescer.flush();
+    expect(shared?.encoder).toBeUndefined();
+    expect(shared?.hasDepth).toBe(false);
+
+    expect(events).toEqual([
+      'beginRP:slot1:1',
+      'endRP:1',
+      'beginRP:max-draw:2',
+      'endRP:2',
+      'beginRP:unbalanced-dg:3',
+      'endRP:3',
+      'beginRP:balanced-dg:4',
+      'endRP:4',
+    ]);
+  });
 });
