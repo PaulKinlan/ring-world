@@ -8,15 +8,20 @@ import { numberToWord, SYLLABLE_COUNT } from './syllables.ts';
 export function normaliseRingName(input: string): string {
   return (
     input
+      // Lowercase first: some capitals lowercase to a letter plus a mark (İ -> i + U+0307).
+      .toLowerCase()
       .normalize('NFKD')
       // Accents come off Latin letters only: in other scripts marks change the letter (ガ, not カ).
       .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
-      .normalize('NFC')
-      .toLowerCase()
       .replace(/[\s_-]+/gu, '-')
-      .replace(/[^\p{L}\p{N}-]/gu, '')
+      // A mark not attached to a letter or digit (after punctuation, an emoji or '-') is
+      // dropped now, so that removing punctuation can never attach it to a new letter.
+      .replace(/(^|[^\p{L}\p{M}\p{N}])\p{M}+/gu, '$1')
+      // Marks still here belong to other scripts and change the letter (कि is not क): keep them.
+      .replace(/[^\p{L}\p{M}\p{N}-]/gu, '')
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '')
+      .normalize('NFC')
   );
 }
 

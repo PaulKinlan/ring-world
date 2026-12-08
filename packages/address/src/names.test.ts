@@ -15,8 +15,47 @@ describe('normaliseRingName', () => {
     ['Éclair Ñandú', 'eclair-nandu'],
     ['東京 リング', '東京-リング'],
     ['!!!', ''],
+    ['कि', 'कि'],
+    ['क', 'क'],
+    ['a!\u0301', 'a'],
+    ['क!ि', 'क'],
+    ['Ring❤️', 'ring'],
+    ['❤️', ''],
+    ['İstanbul', 'istanbul'],
   ])('%s -> %s', (input, out) => {
     expect(normaliseRingName(input)).toBe(out);
+  });
+
+  it('is idempotent over random mixed-script strings', () => {
+    const pool = [
+      'a',
+      'B',
+      'é',
+      '\u0301',
+      'क',
+      '\u093f',
+      'ガ',
+      '\u3099',
+      '!',
+      ' ',
+      '-',
+      '_',
+      '❤',
+      '\ufe0f',
+      '7',
+      'İ',
+      'ß',
+      'Å',
+    ];
+    const rand = seeded(5);
+    for (let n = 0; n < 20_000; n++) {
+      const len = 1 + Math.floor(rand() * 8);
+      let s = '';
+      for (let k = 0; k < len; k++) s += pool[Math.floor(rand() * pool.length)];
+      const once = normaliseRingName(s);
+      expect(normaliseRingName(once), JSON.stringify(s)).toBe(once);
+      expect(once).not.toMatch(/^\p{M}|-\p{M}/u);
+    }
   });
 
   it('is idempotent', () => {

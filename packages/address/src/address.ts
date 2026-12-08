@@ -23,10 +23,28 @@ function num(v: number, dp: number): string {
   return dp > 0 ? s.replace(/\.?0+$/, '') : s;
 }
 
+/** Largest magnitude accepted: keeps 3 decimals exact and `toFixed` free of exponents. */
+const MAX_ABS = 1e12;
+
 function parseNum(s: string | null | undefined): number | undefined {
   if (s == null || !NUMBER.test(s.trim())) return undefined;
   const v = Number(s);
-  return Number.isFinite(v) ? v : undefined;
+  return Number.isFinite(v) && Math.abs(v) <= MAX_ABS ? v : undefined;
+}
+
+/** A value that is still positive once rounded, so it survives a round trip. */
+function positive(v: number | undefined): number | undefined {
+  return v !== undefined && v > 0 ? v : undefined;
+}
+
+/** Fraction of a day, rounded to 3 decimals and wrapped so 1 is 0. */
+function wrapT(t: number): number {
+  return (Math.round(t * 1000) % 1000) / 1000;
+}
+
+/** Heading in degrees, rounded to 0.1 and wrapped to [0, 360). */
+function wrapHeading(h: number): number {
+  return (((Math.round(h * 10) % 3600) + 3600) % 3600) / 10;
 }
 
 function oneOf<T extends string>(list: readonly T[], s: string | null): T | undefined {
@@ -39,7 +57,7 @@ function parseDay(s: string | null): number | undefined {
   if (!m) return undefined;
   const unit = (m[2] ?? 'h') as keyof typeof UNIT_S;
   const v = Math.round(Number(m[1]) * UNIT_S[unit]);
-  return v > 0 ? v : undefined;
+  return Number.isFinite(v) && v > 0 && v <= MAX_ABS ? v : undefined;
 }
 
 /** The largest unit that divides the day length exactly. */
@@ -77,11 +95,14 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const path = q >= 0 ? input.slice(0, q) : input;
   const query = new URLSearchParams(q >= 0 ? input.slice(q + 1) : '');
 
-  const segs = path.split('/').filter((s) => s !== '');
+  // Only the slashes at either end are optional; an empty segment inside the path is an
+  // error, so `/r//tavu-mirel` does not open the ring `tavu-mirel`.
+  const segs = path.replace(/^\/+|\/+$/g, '').split('/');
   if (segs[0] === 'w') {
     return { error: 'shared world addresses (/w/) are not supported yet' };
   }
   if (segs[0] !== 'r') return { error: 'not a ring address: expected /r/<ring>' };
+  if (segs.includes('')) return { error: 'empty path segment' };
   if (segs.length > 4) return { error: 'too many path segments' };
 
   const rawRing = decodeSegment(segs[1] ?? '');
@@ -107,14 +128,13 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   }
 
   const t = parseNum(query.get('t'));
-  if (t !== undefined && t >= 0 && t <= 1) a.t = round(t, 3) % 1;
+  if (t !== undefined && t >= 0 && t <= 1) a.t = wrapT(t);
   const look = query.get('look')?.split(',');
   if (look?.length === 2) {
     const h = parseNum(look[0]);
     const p = parseNum(look[1]);
     if (h !== undefined && p !== undefined && p >= -90 && p <= 90) {
-      const tenths = ((Math.round(h * 10) % 3600) + 3600) % 3600;
-      a.look = [tenths / 10, round(p, 1)];
+      a.look = [wrapHeading(h), round(p, 1)];
     }
   }
   const alt = parseNum(query.get('alt'));
@@ -126,15 +146,18 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const ringClass = oneOf(RING_CLASSES, query.get('class'));
   if (ringClass) o.ringClass = ringClass;
   const radius = parseNum(query.get('radius'));
-  if (radius !== undefined && radius > 0) o.radiusM = Math.round(radius * 1000);
+  const radiusM = positive(radius === undefined ? undefined : Math.round(radius * 1000));
+  if (radiusM !== undefined) o.radiusM = radiusM;
   const width = parseNum(query.get('width'));
-  if (width !== undefined && width > 0) o.widthM = Math.round(width * 1000);
+  const widthM = positive(width === undefined ? undefined : Math.round(width * 1000));
+  if (widthM !== undefined) o.widthM = widthM;
   const light = oneOf(LIGHT_KINDS, query.get('light'));
   if (light) o.light = light;
   const day = parseDay(query.get('day'));
   if (day !== undefined) o.dayLengthS = day;
   const g = parseNum(query.get('g'));
-  if (g !== undefined && g > 0) o.gravityG = round(g, 3);
+  const gravityG = positive(g === undefined ? undefined : round(g, 3));
+  if (gravityG !== undefined) o.gravityG = gravityG;
   const ocean = parseNum(query.get('ocean'));
   if (ocean !== undefined && ocean >= 0 && ocean <= 1) o.oceanFraction = round(ocean, 3);
   const star = oneOf(STAR_CLASSES, query.get('star'));
@@ -162,8 +185,8 @@ export function formatAddress(a: WorldAddress): string {
   }
 
   const q: string[] = [];
-  if (a.t !== undefined) q.push(`t=${num(a.t, 3)}`);
-  if (a.look) q.push(`look=${num(a.look[0], 1)},${num(a.look[1], 1)}`);
+  if (a.t !== undefined) q.push(`t=${num(wrapT(a.t), 3)}`);
+  if (a.look) q.push(`look=${num(wrapHeading(a.look[0]), 1)},${num(a.look[1], 1)}`);
   if (a.alt !== undefined) q.push(`alt=${num(a.alt, 1)}`);
   if (a.gen !== undefined) q.push(`gen=${encodeURIComponent(a.gen)}`);
   const o = a.overrides;
