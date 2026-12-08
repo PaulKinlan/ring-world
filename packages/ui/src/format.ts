@@ -1,12 +1,88 @@
 // Number formatting for the overlay. Pure, so it is tested in Node.
 
-const group = new Intl.NumberFormat('en', { maximumFractionDigits: 0 });
+let groupLazy: Intl.NumberFormat | undefined;
+let sig3Lazy: Intl.NumberFormat | undefined;
 
-const sig3 = new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
+function addCommas(s: string): string {
+  const dot = s.indexOf('.');
+  const intEnd = dot === -1 ? s.length : dot;
+  const start = s[0] === '-' ? 1 : 0;
+  if (intEnd - start <= 3) return s;
+  let out = s.slice(0, start);
+  const first = (intEnd - start) % 3 || 3;
+  let i = start + first;
+  out += s.slice(start, i);
+  for (; i < intEnd; i += 3) out += `,${s.slice(i, i + 3)}`;
+  return dot === -1 ? out : out + s.slice(dot);
+}
 
-/** Three significant figures, grouped: 1.23, 45.6, 953,000. */
+/** Integer grouped with thousands separators (avoids eager Intl ICU init on startup). */
+function groupInt(v: number): string {
+  if (Number.isFinite(v) && Math.abs(v) < 1e15) {
+    const r = Math.round(v);
+    return addCommas(String(r === 0 ? 0 : r));
+  }
+  groupLazy ??= new Intl.NumberFormat('en', { maximumFractionDigits: 0 });
+  return groupLazy.format(Math.round(v));
+}
+
+/**
+ * Three significant figures, grouped: 1.23, 45.6, 953,000.
+ * Operates on ECMAScript's shortest decimal `String(abs)` with half-away-from-zero rounding
+ * to match `Intl.NumberFormat('en', { maximumSignificantDigits: 3 })` without paying
+ * eager ICU initialization at module load.
+ */
 function sig(v: number): string {
-  return sig3.format(v);
+  if (v === 0) return Object.is(v, -0) ? '-0' : '0';
+  const abs = Math.abs(v);
+  if (!Number.isFinite(v) || abs < 1e-4 || abs >= 1e15) {
+    sig3Lazy ??= new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
+    return sig3Lazy.format(v);
+  }
+  const neg = v < 0 ? '-' : '';
+  const raw = String(abs);
+  const dot = raw.indexOf('.');
+  const intPart = dot === -1 ? raw : raw.slice(0, dot);
+  const fracPart = dot === -1 ? '' : raw.slice(dot + 1);
+  const digits = (intPart === '0' ? '' : intPart) + fracPart;
+  let first = 0;
+  while (first < digits.length && digits[first] === '0') first++;
+  const sigDigits = intPart === '0' ? digits.slice(first) : digits;
+  if (sigDigits.length <= 3) return addCommas(neg + raw);
+
+  const leadCount = intPart === '0' ? -first : intPart.length;
+  let d0 = Number(sigDigits[0]);
+  let d1 = Number(sigDigits[1]);
+  let d2 = Number(sigDigits[2]);
+  let expShift = 0;
+  if (Number(sigDigits[3]) >= 5) {
+    if (++d2 === 10) {
+      d2 = 0;
+      if (++d1 === 10) {
+        d1 = 0;
+        if (++d0 === 10) {
+          d0 = 1;
+          expShift = 1;
+        }
+      }
+    }
+  }
+  const totalIntDigits = leadCount + expShift;
+  let len = 3;
+  if (totalIntDigits < 3 && d2 === 0) {
+    len = 2;
+    if (totalIntDigits < 2 && d1 === 0) len = 1;
+  }
+  const d = [d0, d1, d2];
+  let out: string;
+  if (totalIntDigits >= len) {
+    out = `${d.slice(0, len).join('')}${'0'.repeat(totalIntDigits - len)}`;
+  } else if (totalIntDigits > 0) {
+    out = `${d.slice(0, totalIntDigits).join('')}.${d.slice(totalIntDigits, len).join('')}`;
+  } else {
+    out = `0.${'0'.repeat(-totalIntDigits)}${d.slice(0, len).join('')}`;
+  }
+  return addCommas(neg + out);
 }
 
 /** A length in metres with sensible units: m, km, million km. */
@@ -34,7 +110,7 @@ export function formatGravity(g: number): string {
 /** A time scale: ×1, ×250, ×100,000; 0 is "paused". */
 export function formatScale(x: number): string {
   if (x === 0) return 'paused';
-  return `×${x < 10 ? Number(x.toFixed(1)) : group.format(Math.round(x))}`;
+  return `×${x < 10 ? Number(x.toFixed(1)) : groupInt(x)}`;
 }
 
 /** Fraction of the local day as a 24-hour clock, e.g. 0.5 → "12:00". */

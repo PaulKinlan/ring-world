@@ -175,6 +175,87 @@ describe('mountUi', () => {
     expect(perFrame).toBeLessThan(FRAME_BUDGET_MS.ui * 10);
   });
 
+  it('keeps cold mount flush and active perf-hud graph/bar redraws under budget', async () => {
+    const perfHud = discoverPanels().find((p) => p.id === 'perf-hud') as Panel;
+    const root = document.createElement('div');
+    document.body.append(root);
+    const coldT0 = performance.now();
+    const ui = mountUi(root, fakeApi({ dev: true }));
+    const coldMountMs = performance.now() - coldT0;
+    console.info(`ui cold mount (dev:true): ${coldMountMs.toFixed(3)} ms`);
+    // Target < 10 ms even with all dev panels; CI allows 10x headroom (AGENTS.md rule 9).
+    expect(coldMountMs).toBeLessThan(100);
+
+    // Measure perf-hud actively redrawing 8 bars + graph across 60 flushes (not skipped by changed keys).
+    const hudRoot = document.createElement('div');
+    document.body.append(hudRoot);
+    const hudUi = mountUi(hudRoot, fakeApi({ dev: true }), { panels: [perfHud] });
+    hudUi.toggleHud(true);
+    await new Promise((r) => setTimeout(r, 60));
+    const n = 60;
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) {
+      hudUi.sink.write([
+        {
+          k: 'hist',
+          n: 'gpu.sky',
+          th: 'render',
+          t: Date.now(),
+          count: 60,
+          p50: 0.8,
+          p95: 1 + (i % 5) * 0.2,
+          p99: 1.8,
+          max: 2,
+        },
+        {
+          k: 'hist',
+          n: 'gpu.terrain',
+          th: 'render',
+          t: Date.now(),
+          count: 60,
+          p50: 1.5,
+          p95: 2.2 + (i % 4) * 0.3,
+          p99: 3.1,
+          max: 3.4,
+        },
+        {
+          k: 'hist',
+          n: 'render.frame',
+          th: 'render',
+          t: Date.now(),
+          count: 60,
+          p50: 0.7,
+          p95: 0.9,
+          p99: 1.2,
+          max: 1.5,
+        },
+        {
+          k: 'hist',
+          n: 'sim.tick',
+          th: 'sim',
+          t: Date.now(),
+          count: 60,
+          p50: 0.03,
+          p95: 0.05,
+          p99: 0.08,
+          max: 0.2,
+        },
+      ]);
+      hudUi.flush();
+    }
+    const perPass = (performance.now() - t0) / n;
+    const perFrame = perPass / 15;
+    console.info(
+      `ui active perf-hud: ${perPass.toFixed(3)} ms per pass, ${perFrame.toFixed(4)} ms per frame`,
+    );
+    // Budget: 0.2 ms per panel per frame; CI fails only at 10x (AGENTS.md rule 9).
+    expect(perFrame).toBeLessThan(2);
+    hudUi.destroy();
+    hudRoot.remove();
+    ui.destroy();
+    root.remove();
+  });
+
   it('each panel costs well under 0.2 ms per frame', async () => {
     for (const panel of discoverPanels()) {
       const root = document.createElement('div');

@@ -12,21 +12,44 @@ import {
 } from './format.ts';
 
 describe('formatLength', () => {
-  it('picks m, km and million km', () => {
+  it('picks m, km and million km and preserves decimal half-expand rounding', () => {
     expect(formatLength(250)).toBe('250 m');
     expect(formatLength(1500)).toBe('1.5 km');
     expect(formatLength(1_000_000)).toBe('1,000 km');
     expect(formatLength(9.53e10)).toBe('95.3 million km');
     expect(formatLength(1.496e11)).toBe('150 million km');
+    expect(formatLength(1.005)).toBe('1.01 m');
+    expect(formatLength(999.5)).toBe('1,000 m');
+    expect(formatLength(0)).toBe('0 m');
+    expect(formatLength(-1250)).toBe('-1.25 km');
+    expect(formatLength(-1.005)).toBe('-1.01 m');
   });
 });
 
 describe('formatDuration', () => {
-  it('picks s, min, h, days', () => {
+  it('picks s, min, h, days and matches Intl.NumberFormat boundary rounding', () => {
     expect(formatDuration(45)).toBe('45 s');
     expect(formatDuration(90 * 60)).toBe('90 min');
     expect(formatDuration(30 * 3600)).toBe('30 h');
     expect(formatDuration(7.5 * 86400)).toBe('7.5 days');
+    expect(formatDuration(2.675)).toBe('2.68 s');
+    expect(formatDuration(0.09995)).toBe('0.1 s');
+    expect(formatDuration(0.0001005)).toBe('0.000101 s');
+    expect(formatDuration(0.0000123)).toBe('0.0000123 s');
+  });
+
+  it('matches Intl.NumberFormat(en, maximumSignificantDigits:3) across boundary values', () => {
+    const intl = new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
+    for (const v of [
+      0.0001, 0.0001004, 0.0001005, 0.0009995, 0.009995, 0.09995, 0.9995, 1.005, 1.225, 1.235,
+      1.245, 2.675, 9.995, 99.95, 999.4, 999.5, 1004, 1005, 1234, 1235, 1245, -1.005, -2.675,
+    ]) {
+      if (Math.abs(v) < 1000) {
+        expect(formatLength(v)).toBe(`${intl.format(v)} m`);
+      } else {
+        expect(formatLength(v * 1000)).toBe(`${intl.format(v)} km`);
+      }
+    }
   });
 });
 

@@ -61,10 +61,15 @@ describe('groupMetrics', () => {
 
   it('keeps the latest value and drops stale rows', () => {
     const s = new MetricStore();
-    s.add([hist('render', gpuPassMetric('sky'), 1, 1000)]);
-    s.add([hist('render', gpuPassMetric('sky'), 2, 2000)]);
+    expect(s.add([{ k: 'event', n: 'boot.obs', th: 'main', t: 1000 }])).toBe(false);
+    expect(s.nextPruneTime()).toBe(Number.POSITIVE_INFINITY);
+    expect(s.add([hist('render', gpuPassMetric('sky'), 1, 1000)])).toBe(true);
+    expect(s.nextPruneTime()).toBe(1000 + METRIC_STALE_MS);
+    expect(s.add([hist('render', gpuPassMetric('sky'), 2, 2000)])).toBe(true);
+    expect(s.nextPruneTime()).toBe(2000 + METRIC_STALE_MS);
     expect(groupMetrics(s, 2000).passes[0]?.p95).toBe(2);
     expect(groupMetrics(s, 2000 + METRIC_STALE_MS + 1).passes).toEqual([]);
+    expect(s.nextPruneTime()).toBe(Number.POSITIVE_INFINITY);
   });
 
   it('classifies ok, warn and over budget thresholds', () => {

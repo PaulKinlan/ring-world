@@ -162,7 +162,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     updateHist.add(performance.now() - t0);
   }
 
-  const toggleHud = (show = !hudShown) => {
+  const applyHud = (show: boolean, doSchedule: boolean) => {
     hudShown = show;
     for (const m of mounted) {
       if (!m.panel.toggled) continue;
@@ -170,8 +170,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       m.inst.setVisible?.(show && !cleanView);
       if (show) m.dirty = true;
     }
-    if (show && !cleanView) schedule();
+    if (doSchedule && show && !cleanView) schedule();
   };
+  const toggleHud = (show = !hudShown) => applyHud(show, true);
 
   const toggleCleanView = (clean = !cleanView) => {
     if (clean === cleanView) return;
@@ -223,7 +224,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
   };
   doc.addEventListener('keydown', onKey);
 
-  if (api.dev) toggleHud(true);
+  if (api.dev) applyHud(true, false);
   flush();
 
   return {

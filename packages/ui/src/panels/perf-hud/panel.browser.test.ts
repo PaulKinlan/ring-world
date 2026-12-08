@@ -142,4 +142,42 @@ describe('perf-hud', () => {
     const subs = [...panel('perf-hud').querySelectorAll('.aw-sub')];
     for (const s of subs) expect((s.parentElement as HTMLElement).hidden).toBe(true);
   });
+
+  it('never reads canvas.clientWidth or canvas.clientHeight during flush (no forced layout)', async () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    await new Promise((r) => setTimeout(r, 80));
+    const el = panel('perf-hud');
+    const canvas = el.querySelector('canvas') as HTMLCanvasElement;
+    let layoutReads = 0;
+    const widthDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth');
+    const heightDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+    Object.defineProperty(canvas, 'clientWidth', {
+      configurable: true,
+      get() {
+        layoutReads++;
+        return widthDesc?.get?.call(this) ?? 0;
+      },
+    });
+    Object.defineProperty(canvas, 'clientHeight', {
+      configurable: true,
+      get() {
+        layoutReads++;
+        return heightDesc?.get?.call(this) ?? 0;
+      },
+    });
+    try {
+      ui.update({ dayFraction: 0.75, mode: 'fly' });
+      ui.flush();
+      ui.sink.write([hist('render', gpuPassMetric('sky'), 1.3)]);
+      ui.flush();
+      await new Promise((r) => setTimeout(r, 270));
+      ui.flush();
+      expect(layoutReads).toBe(0);
+      expect(canvas.width).toBeGreaterThan(0);
+    } finally {
+      delete (canvas as { clientWidth?: number }).clientWidth;
+      delete (canvas as { clientHeight?: number }).clientHeight;
+    }
+  });
 });

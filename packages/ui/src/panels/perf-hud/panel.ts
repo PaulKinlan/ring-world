@@ -1,7 +1,7 @@
 // Performance HUD (08): main-thread frame time graph, per-thread and per-pass bars from
 // obs histograms, tile counters and memory. Hidden until the backquote key.
 import { FRAME_BUDGET_MS, type ObsRecord } from '@arcward/core';
-import { h, setAttr, setText } from '../../dom.ts';
+import { h, setText } from '../../dom.ts';
 import { formatBytes, formatMs } from '../../format.ts';
 import type { Panel } from '../../types.ts';
 import { FrameRing } from './frames.ts';
@@ -41,7 +41,12 @@ interface BarRowDom {
   fillPct: string;
   p50Pct: string;
   title: string;
+  valText: string;
+  budgetStr: string;
+  clampedStr: string;
+  valuetext: string;
   status: BudgetStatus | null;
+  stamp: number;
 }
 
 interface BarsSection {
@@ -53,17 +58,25 @@ interface BarsSection {
 interface CounterDom {
   dt: HTMLElement;
   dd: HTMLElement;
+  text: string;
+  stamp: number;
 }
 
-function drawGraph(canvas: HTMLCanvasElement, frames: FrameRing): void {
+function drawGraph(
+  canvas: HTMLCanvasElement,
+  frames: FrameRing,
+  cssWidth: number,
+  cssHeight: number,
+  ctx2d: CanvasRenderingContext2D | null,
+): CanvasRenderingContext2D | null {
   const dpr = globalThis.devicePixelRatio || 1;
-  const w = Math.round(canvas.clientWidth * dpr);
-  const hgt = Math.round(canvas.clientHeight * dpr);
-  if (w === 0 || hgt === 0) return;
+  const w = Math.round(cssWidth * dpr);
+  const hgt = Math.round(cssHeight * dpr);
+  if (w === 0 || hgt === 0) return ctx2d;
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== hgt) canvas.height = hgt;
-  const g = canvas.getContext('2d');
-  if (!g) return;
+  const g = ctx2d ?? canvas.getContext('2d');
+  if (!g) return null;
   g.clearRect(0, 0, w, hgt);
   const y = (ms: number) => hgt - (Math.min(ms, GRAPH_MAX_MS) / GRAPH_MAX_MS) * hgt;
   // Budget lines: 60 fps and 30 fps.
@@ -72,17 +85,24 @@ function drawGraph(canvas: HTMLCanvasElement, frames: FrameRing): void {
   g.fillRect(0, Math.round(y(FRAME_BUDGET_MS.total * 2)), w, Math.max(1, dpr));
   const n = frames.capacity;
   const bw = w / n;
+  const barW = Math.max(1, bw - dpr * 0.5);
+  let lastStyle = '';
   for (let i = 0; i < frames.length; i++) {
     const ms = frames.at(i);
-    g.fillStyle =
+    const style =
       ms > FRAME_BUDGET_MS.total * 2
         ? '#ff8f8f'
         : ms > FRAME_BUDGET_MS.total * 1.1
           ? '#ffb866'
           : '#86e0a2';
+    if (style !== lastStyle) {
+      g.fillStyle = style;
+      lastStyle = style;
+    }
     const top = y(ms);
-    g.fillRect((n - frames.length + i) * bw, top, Math.max(1, bw - dpr * 0.5), hgt - top);
+    g.fillRect((n - frames.length + i) * bw, top, barW, hgt - top);
   }
+  return g;
 }
 
 function barsSection(title: string): BarsSection {
@@ -133,20 +153,20 @@ function createBarRow(key: string, label: string): BarRowDom {
     fillPct: '',
     p50Pct: '',
     title: '',
+    valText: '',
+    budgetStr: '',
+    clampedStr: '',
+    valuetext: '',
     status: null,
+    stamp: 0,
   };
 }
 
+let nextSyncStamp = 0;
+
 function syncBars(section: BarsSection, rows: readonly BarRow[]): void {
   const { grid, rows: cache } = section;
-  const seen = new Set<string>();
-  for (const r of rows) seen.add(r.key);
-  for (const [key, dom] of cache) {
-    if (!seen.has(key)) {
-      dom.row.remove();
-      cache.delete(key);
-    }
-  }
+  const stamp = ++nextSyncStamp;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (!r) continue;
@@ -155,6 +175,7 @@ function syncBars(section: BarsSection, rows: readonly BarRow[]): void {
       dom = createBarRow(r.key, r.label);
       cache.set(r.key, dom);
     }
+    dom.stamp = stamp;
     const status = budgetStatus(r.p95, r.budget);
     const meta = STATUS_META[status];
     if (dom.status !== status) {
@@ -185,13 +206,36 @@ function syncBars(section: BarsSection, rows: readonly BarRow[]): void {
       dom.title = title;
       dom.bar.title = title;
     }
+    const budgetStr = String(r.budget);
+    if (dom.budgetStr !== budgetStr) {
+      dom.budgetStr = budgetStr;
+      dom.bar.setAttribute('aria-valuemax', budgetStr);
+    }
     const clampedNow = r.budget > 0 ? Math.min(r.budget, Math.max(0, r.p95)) : 0;
-    setAttr(dom.bar, 'aria-valuemax', String(r.budget));
-    setAttr(dom.bar, 'aria-valuenow', clampedNow.toFixed(2));
-    setAttr(dom.bar, 'aria-valuetext', `${p95Text} of ${budgetText} (${meta.phrase})`);
-    setText(dom.value, p95Text);
+    const clampedStr = clampedNow.toFixed(2);
+    if (dom.clampedStr !== clampedStr) {
+      dom.clampedStr = clampedStr;
+      dom.bar.setAttribute('aria-valuenow', clampedStr);
+    }
+    const valuetext = `${p95Text} of ${budgetText} (${meta.phrase})`;
+    if (dom.valuetext !== valuetext) {
+      dom.valuetext = valuetext;
+      dom.bar.setAttribute('aria-valuetext', valuetext);
+    }
+    if (dom.valText !== p95Text) {
+      dom.valText = p95Text;
+      dom.value.textContent = p95Text;
+    }
     if (grid.children[i] !== dom.row) {
       grid.insertBefore(dom.row, grid.children[i] ?? null);
+    }
+  }
+  if (cache.size > rows.length) {
+    for (const [key, dom] of cache) {
+      if (dom.stamp !== stamp) {
+        dom.row.remove();
+        cache.delete(key);
+      }
     }
   }
 }
@@ -201,28 +245,33 @@ function syncCounters(
   cache: Map<string, CounterDom>,
   entries: readonly { label: string; text: string }[],
 ): void {
-  const seen = new Set<string>();
-  for (const e of entries) seen.add(e.label);
-  for (const [label, dom] of cache) {
-    if (!seen.has(label)) {
-      dom.dt.remove();
-      dom.dd.remove();
-      cache.delete(label);
-    }
-  }
+  const stamp = ++nextSyncStamp;
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     if (!e) continue;
     let dom = cache.get(e.label);
     if (!dom) {
-      dom = { dt: h('dt', {}, e.label), dd: h('dd') };
+      dom = { dt: h('dt', {}, e.label), dd: h('dd'), text: '', stamp };
       cache.set(e.label, dom);
     }
-    setText(dom.dd, e.text);
+    dom.stamp = stamp;
+    if (dom.text !== e.text) {
+      dom.text = e.text;
+      dom.dd.textContent = e.text;
+    }
     const dtPos = i * 2;
     if (dl.children[dtPos] !== dom.dt) dl.insertBefore(dom.dt, dl.children[dtPos] ?? null);
     const ddPos = dtPos + 1;
     if (dl.children[ddPos] !== dom.dd) dl.insertBefore(dom.dd, dl.children[ddPos] ?? null);
+  }
+  if (cache.size > entries.length) {
+    for (const [label, dom] of cache) {
+      if (dom.stamp !== stamp) {
+        dom.dt.remove();
+        dom.dd.remove();
+        cache.delete(label);
+      }
+    }
   }
 }
 
@@ -256,24 +305,57 @@ const panel: Panel = {
 
     let raf = 0;
     let last = 0;
+    let visible = false;
+    let redraw: ReturnType<typeof setInterval> | undefined;
+    let cssWidth = 0;
+    let cssHeight = 0;
+    let ctx2d: CanvasRenderingContext2D | null = null;
+    let storeDirty = true;
+    let nextPruneAt = Number.POSITIVE_INFINITY;
+    let lastSummaryText = '';
+    let baseCounterEntries: { label: string; text: string }[] = [];
+
+    // Read graph canvas dimensions asynchronously via ResizeObserver so flush() never forces
+    // synchronous style/layout recalculation across newly mounted or mutated panels (#277).
+    const ro =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver((entries) => {
+            const entry = entries[entries.length - 1];
+            if (!entry) return;
+            const w = Math.round(entry.contentRect.width);
+            const hgt = Math.round(entry.contentRect.height);
+            if (w === cssWidth && hgt === cssHeight) return;
+            cssWidth = w;
+            cssHeight = hgt;
+            if (w > 0 && hgt > 0 && visible) invalidate();
+          })
+        : null;
+    ro?.observe(canvas);
+
     const tick = (t: number) => {
       if (last > 0) frames.push(t - last);
       last = t;
       raf = requestAnimationFrame(tick);
     };
     const start = () => {
-      if (raf !== 0) return;
-      last = 0;
-      raf = requestAnimationFrame(tick);
+      visible = true;
+      if (raf === 0) {
+        last = 0;
+        raf = requestAnimationFrame(tick);
+      }
+      if (redraw === undefined) {
+        redraw = setInterval(() => {
+          if (visible) invalidate();
+        }, 250);
+      }
     };
     const stop = () => {
+      visible = false;
       cancelAnimationFrame(raf);
       raf = 0;
+      clearInterval(redraw);
+      redraw = undefined;
     };
-    // The graph needs a redraw every update pass while shown.
-    const redraw = setInterval(() => {
-      if (raf !== 0) invalidate();
-    }, 250);
 
     return {
       setVisible(show) {
@@ -281,40 +363,61 @@ const panel: Panel = {
         else stop();
       },
       records(records: readonly ObsRecord[]) {
-        store.add(records);
-        if (raf !== 0) invalidate();
+        if (!store.add(records)) return;
+        storeDirty = true;
+        if (visible) invalidate();
       },
-      render() {
-        drawGraph(canvas, frames);
+      render(changed) {
+        if (changed.size > 0) return;
+        const w = ro ? cssWidth : canvas.clientWidth;
+        const hgt = ro ? cssHeight : canvas.clientHeight;
+        ctx2d = drawGraph(canvas, frames, w, hgt, ctx2d);
         const s = frames.stats();
-        setText(
-          summary,
+        const summaryText =
           s.count === 0
             ? 'Main thread: measuring'
-            : `Main thread ${formatMs(s.mean)} avg, ${Math.round(1000 / s.mean)} fps, worst ${formatMs(s.max)}`,
-        );
-        const now = Date.now();
-        const g = groupMetrics(store, now);
-        for (const [section, rows] of [
-          [threads, g.threads],
-          [passes, g.passes],
-          [phases, g.phases],
-        ] as const) {
-          section.root.hidden = rows.length === 0;
-          syncBars(section, rows);
+            : `Main thread ${formatMs(s.mean)} avg, ${Math.round(1000 / s.mean)} fps, worst ${formatMs(s.max)}`;
+        if (lastSummaryText !== summaryText) {
+          lastSummaryText = summaryText;
+          summary.textContent = summaryText;
         }
-        const entries: { label: string; text: string }[] = g.counters.map((c) => ({
-          label: c.label,
-          text: c.bytes ? formatBytes(c.value) : String(Math.round(c.value)),
-        }));
+        const now = Date.now();
         const mem = (performance as Performance & { memory?: PerfMemory }).memory;
-        if (mem) entries.push({ label: 'JS heap (main)', text: formatBytes(mem.usedJSHeapSize) });
-        other.hidden = entries.length === 0;
-        syncCounters(other, counterCache, entries);
+        const needStore = storeDirty || now > nextPruneAt;
+        if (needStore) {
+          storeDirty = false;
+          const g = groupMetrics(store, now);
+          nextPruneAt = store.nextPruneTime();
+          for (const [section, rows] of [
+            [threads, g.threads],
+            [passes, g.passes],
+            [phases, g.phases],
+          ] as const) {
+            const empty = rows.length === 0;
+            if (section.root.hidden !== empty) section.root.hidden = empty;
+            syncBars(section, rows);
+          }
+          baseCounterEntries = g.counters.map((c) => ({
+            label: c.label,
+            text: c.bytes ? formatBytes(c.value) : String(Math.round(c.value)),
+          }));
+        }
+        if (mem) {
+          const entries = [
+            ...baseCounterEntries,
+            { label: 'JS heap (main)', text: formatBytes(mem.usedJSHeapSize) },
+          ];
+          if (other.hidden) other.hidden = false;
+          syncCounters(other, counterCache, entries);
+        } else if (needStore) {
+          const empty = baseCounterEntries.length === 0;
+          if (other.hidden !== empty) other.hidden = empty;
+          syncCounters(other, counterCache, baseCounterEntries);
+        }
       },
       destroy() {
         stop();
-        clearInterval(redraw);
+        ro?.disconnect();
       },
     };
   },
