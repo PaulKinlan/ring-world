@@ -19,6 +19,8 @@
     "@arcward/core": "workspace:*",
     "@arcward/transport": "workspace:*",
     "@arcward/obs": "workspace:*",
+    "@arcward/content": "workspace:*",
+    "@arcward/ringspec": "workspace:*",
     "@arcward/light": "workspace:*",
     "@arcward/testkit": "workspace:*"
   }

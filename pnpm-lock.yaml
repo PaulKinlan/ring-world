@@ -188,6 +188,9 @@ importers:
 
   packages/render:
     dependencies:
+      '@arcward/content':
+        specifier: workspace:*
+        version: link:../content
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
@@ -197,6 +200,9 @@ importers:
       '@arcward/obs':
         specifier: workspace:*
         version: link:../obs
+      '@arcward/ringspec':
+        specifier: workspace:*
+        version: link:../ringspec
       '@arcward/testkit':
         specifier: workspace:*
         version: link:../testkit

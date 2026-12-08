@@ -2,7 +2,7 @@
 
 WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).
 
-- **Layer:** 6. May depend only on packages of a lower layer: `@arcward/core`, `@arcward/transport`, `@arcward/obs`, `@arcward/light`.
+- **Layer:** 6. May depend only on packages of a lower layer: `@arcward/core`, `@arcward/transport`, `@arcward/obs`, `@arcward/content`, `@arcward/ringspec`, `@arcward/light`.
 - **Tasks:** `render-core`, `render-sky`, `render-terrain`, `render-atmosphere`, `light-artificial` (see `docs/tasks/`, and the matching GitHub issue).
 - **Plan:** `docs/plan/2026-12-08-implementation-plan.md`.
 
