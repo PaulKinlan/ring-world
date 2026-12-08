@@ -40,7 +40,7 @@ describe('craft panel (#331)', () => {
     });
     const section = panel('craft');
     expect(section.hidden).toBe(false);
-    expect(section.closest('.aw-area')?.classList.contains('aw-bottom-left')).toBe(true);
+    expect(section.closest('.aw-area')?.classList.contains('aw-bottom-right')).toBe(true);
 
     const shipBtn = section.querySelector<HTMLButtonElement>('button[data-craft-tier="ship"]');
     expect(shipBtn).not.toBeNull();
@@ -214,5 +214,40 @@ describe('craft panel (#331)', () => {
       }
     }
     expect(root.querySelector('[data-panel="craft"]')).not.toBeNull();
+  });
+
+  it('keeps top/bottom corner stacks separated on 1280x720 and collapses flight instruments on Foot (#831)', () => {
+    const { root, panel, ui } = mountFake({
+      initial: fakeState({ craft: defaultCraftTelemetry('none', false) }),
+      setCraftTier: () => {},
+      setCraftReducedMotion: () => {},
+    });
+    ui.flush();
+
+    const section = panel('craft');
+    const instruments = section.querySelector<HTMLElement>('.aw-craft-instruments');
+    expect(instruments?.hidden).toBe(true);
+
+    const tl = root.querySelector<HTMLElement>('.aw-top-left')?.getBoundingClientRect();
+    const bl = root.querySelector<HTMLElement>('.aw-bottom-left')?.getBoundingClientRect();
+    const tr = root.querySelector<HTMLElement>('.aw-top-right')?.getBoundingClientRect();
+    const br = root.querySelector<HTMLElement>('.aw-bottom-right')?.getBoundingClientRect();
+    expect(tl && bl && tr && br).toBeTruthy();
+    if (!tl || !bl || !tr || !br) return;
+    expect(tl.bottom).toBeLessThan(bl.top - 12);
+    expect(tr.bottom).toBeLessThan(br.top - 12);
+
+    ui.update({ craft: craftSample({ tier: 'ship', mounted: true }) });
+    ui.flush();
+    expect(instruments?.hidden).toBe(false);
+
+    const tlShip = root.querySelector<HTMLElement>('.aw-top-left')?.getBoundingClientRect();
+    const blShip = root.querySelector<HTMLElement>('.aw-bottom-left')?.getBoundingClientRect();
+    const trShip = root.querySelector<HTMLElement>('.aw-top-right')?.getBoundingClientRect();
+    const brShip = root.querySelector<HTMLElement>('.aw-bottom-right')?.getBoundingClientRect();
+    expect(tlShip && blShip && trShip && brShip).toBeTruthy();
+    if (!tlShip || !blShip || !trShip || !brShip) return;
+    expect(tlShip.bottom).toBeLessThan(blShip.top - 12);
+    expect(trShip.bottom).toBeLessThan(brShip.top - 12);
   });
 });
