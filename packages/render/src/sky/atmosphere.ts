@@ -138,19 +138,27 @@ fn skyNearAtmosphere(
   sunCos: f32,
 ) -> SkyAtmosResult {
   let t = max(tau1, 0.0);
+  if (t <= 0.0) {
+    return SkyAtmosResult(1.0, vec3<f32>(0.0));
+  }
   let T1 = exp(-t);
   let zen = tintRGB * vec3<f32>(0.78, 0.86, 0.94);
   let hor = mix(vec3<f32>(0.72, 0.82, 0.96), tintRGB, 0.25);
   var skyCol = mix(zen, hor, 1.0 - exp(-t * 1.15));
 
-  let sunForward = 0.55 + 0.45 * max(sunCos, 0.0);
-  let wAmt = clamp(warmth, 0.0, 1.0) * (1.0 - exp(-t * 0.75)) * 0.82 * sunForward;
-  skyCol = mix(skyCol, vec3<f32>(1.05, 0.46, 0.20), wAmt);
+  let wClamped = clamp(warmth, 0.0, 1.0);
+  if (wClamped > 1e-5) {
+    let sunForward = 0.55 + 0.45 * max(sunCos, 0.0);
+    let wAmt = wClamped * (1.0 - exp(-t * 0.75)) * 0.82 * sunForward;
+    skyCol = mix(skyCol, vec3<f32>(1.05, 0.46, 0.20), wAmt);
+  }
 
   let rayleigh = 0.78 + 0.22 * sunCos * sunCos;
-  let sc = max(sunCos, 0.0);
-  let sc2 = sc * sc;
-  let mie = 0.16 * (sc2 * sc2 * sc2) * (1.0 - exp(-t * 1.4));
+  var mie: f32 = 0.0;
+  if (sunCos > 0.0) {
+    let sc2 = sunCos * sunCos;
+    mie = 0.16 * (sc2 * sc2 * sc2) * (1.0 - exp(-t * 1.4));
+  }
   let phase = rayleigh + mie;
 
   let nightGlow = tintRGB * vec3<f32>(0.008, 0.011, 0.016);

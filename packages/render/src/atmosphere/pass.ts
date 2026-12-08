@@ -1,12 +1,13 @@
 // Aerial perspective pass (order 300; docs/tasks/render-atmosphere.md, plan section 8).
 // Discovered automatically by packages/render/src/frame/passes.ts (`src/*/pass.ts`).
-// Behind `?flags=render-atmosphere` until m1-integration removes flags (decision 2026-12-08-rr5).
 //
 // Precomputes Hillaire-style flat-slab transmittance and in-scatter LUTs (rebuilt only on
 // ring or sun/atmosphere change) using the sky pass's shared `SKY_ATMOS_WGSL`, then applies
-// extinction and shadow-plate-dimmed in-scatter to terrain pixels via reversed-Z depth
-// reconstruction and single-pass hardware HDR blending (leaving depth == 0 sky untouched).
+// hardware early-Z (`depthCompare: 'less'` at z = 0.0, `depthReadOnly: true`) so open-sky
+// pixels (depth == 0.0) never enter the fragment shader, while terrain pixels receive exact
+// near-slab + far-shell extinction and in-scatter via single-pass hardware HDR blending.
 import {
+  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   PASS_ORDER,
@@ -14,13 +15,13 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { lightUniforms, lightWgsl } from '@arcward/light';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { createLightSample, lightAtInto, lightUniforms, lightWgsl } from '@arcward/light';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ringFraction } from '../frame/view.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import atmosphereBodyWgsl from './atmosphere.wgsl?raw';
-import { ATMOS_LUT_HEIGHT, ATMOS_LUT_WGSL, ATMOS_LUT_WIDTH } from './lut.ts';
+import { ATMOS_LUT_HEIGHT, ATMOS_LUT_WGSL, ATMOS_LUT_WIDTH, computeAtmosWarmth } from './lut.ts';
 import lutBodyWgsl from './lut.wgsl?raw';
 
 /** Feature flag gating this pass until m1-integration turns it on by default. */
@@ -35,7 +36,7 @@ export const ATMOS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_AT
 const LUT_UNIFORM_FLOATS = 8; // 2 vec4s = 32 bytes
 const LUT_UNIFORM_BYTES = LUT_UNIFORM_FLOATS * 4;
 
-const ATMOS_UNIFORM_FLOATS = 40; // 6 vec4s + 4 vec4s fallbackLight = 160 bytes
+const ATMOS_UNIFORM_FLOATS = 48; // 8 vec4s + 4 vec4s fallbackLight = 192 bytes
 const ATMOS_UNIFORM_BYTES = ATMOS_UNIFORM_FLOATS * 4;
 
 const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
@@ -80,6 +81,7 @@ export class AtmospherePass implements RenderPass {
   readonly #lutUniformData = new Float32Array(LUT_UNIFORM_FLOATS);
   readonly #uniformData = new Float32Array(ATMOS_UNIFORM_FLOATS);
   readonly #fallbackLight = new Float32Array(16);
+  readonly #localLight = createLightSample();
 
   // Reusable render pass descriptors (zero per-frame heap allocation).
   readonly #lutAttachments: [
@@ -116,9 +118,14 @@ export class AtmospherePass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'atmosphere',
     colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depth,
   };
 
   get stats(): AtmospherePassStats {
@@ -204,12 +211,16 @@ export class AtmospherePass implements RenderPass {
     });
     if (this.#device !== device) return;
 
-    // 2. Full-screen aerial perspective pipeline (order 300, no depthStencil attachment because
-    //    depthView is bound as texture_depth_2d for reading).
+    // 2. Full-screen aerial perspective pipeline (order 300). Attaches depthView read-only for
+    //    hardware early-Z rejection of depth == 0 sky while keeping binding 2 readable as texture_depth_2d.
     this.#layout = device.createBindGroupLayout({
       label: 'atmosphere',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         {
           binding: 2,
@@ -218,8 +229,7 @@ export class AtmospherePass implements RenderPass {
         },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
     this.#paramsBuffer = device.createBuffer({
@@ -258,6 +268,11 @@ export class AtmospherePass implements RenderPass {
             },
           },
         ],
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'less',
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -334,24 +349,22 @@ export class AtmospherePass implements RenderPass {
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const sampler = this.#sampler;
-    const tView = this.#transmittanceView;
     const dView = this.#dayScatterView;
     const wView = this.#warmDeltaView;
-    if (
-      !device ||
-      !pipeline ||
-      !layout ||
-      !paramsBuffer ||
-      !sampler ||
-      !tView ||
-      !dView ||
-      !wView
-    ) {
+    if (!device || !pipeline || !layout || !paramsBuffer || !sampler || !dView || !wView) {
       return;
     }
 
     // Rebuild precomputed Hillaire LUTs only when ring atmosphere or star colour changes.
     this.#rebuildLutsIfNeeded(device, ctx.encoder, ctx.ring);
+
+    const ring = ctx.ring;
+    const verticalTau = skyVerticalTau(ring);
+    const airThicknessM = ringAirThicknessM(ring);
+    if (verticalTau <= 0 || airThicknessM <= 0) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
 
     if (
       !this.#bindGroup ||
@@ -365,10 +378,9 @@ export class AtmospherePass implements RenderPass {
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
           { binding: 2, resource: ctx.depthView },
-          { binding: 3, resource: tView },
-          { binding: 4, resource: dView },
-          { binding: 5, resource: wView },
-          { binding: 6, resource: sampler },
+          { binding: 3, resource: dView },
+          { binding: 4, resource: wView },
+          { binding: 5, resource: sampler },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
@@ -376,19 +388,47 @@ export class AtmospherePass implements RenderPass {
     }
 
     // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
-    const ring = ctx.ring;
     const R = ring.radiusM;
     const halfW = 0.5 * ring.widthM;
     const camSNorm = ringFraction(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
     const eh = ctx.view.h / R;
     const rc = 1 - eh;
-    const airThicknessM = ringAirThicknessM(ring);
     const airOverR = airThicknessM / R;
     const cAir = (airOverR - eh) * (2 - airOverR - eh);
-    const verticalTau = skyVerticalTau(ring);
     const u0Norm = ctx.view.u / halfW;
     const u0OverR = ctx.view.u / R;
+    const insideNearSlab = eh > -0.1 && eh < airOverR && Math.abs(u0Norm) <= 1 ? 1 : 0;
 
+    // Hoist camera-local illumination, warmth, and solar phase direction onto CPU once per frame.
+    const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
+    const localLight = this.#localLight;
+    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, localLight);
+    const warmth = computeAtmosWarmth(
+      ring.light.kind,
+      localLight.sunVisible,
+      localLight.sunDirLocal[2],
+    );
+    let sunDx = 0;
+    let sunDy = 0;
+    let sunDz = 1;
+    let sunCosFloor = -1;
+    if (ring.light.kind === 'squares') {
+      const sy = -u0OverR;
+      const sz = rc;
+      const invLen = 1 / Math.max(Math.hypot(sy, sz), 1e-5);
+      sunDy = sy * invLen;
+      sunDz = sz * invLen;
+    } else if (ring.light.kind === 'orbital') {
+      const sd = localLight.sunDirLocal;
+      const invLen = 1 / Math.max(Math.hypot(sd[0], sd[1], sd[2]), 1e-5);
+      sunDx = sd[0] * invLen;
+      sunDy = sd[1] * invLen;
+      sunDz = sd[2] * invLen;
+    } else {
+      sunCosFloor = 0;
+    }
+
+    const tint = ring.atmosphere.tintRGB;
     const d = this.#uniformData;
     d[0] = camSNorm;
     d[1] = eh;
@@ -406,21 +446,30 @@ export class AtmospherePass implements RenderPass {
     d[13] = halfW + ctx.view.u;
     d[14] = R;
     d[15] = 1 / R;
-    d[16] = ring.atmosphere.tintRGB[0];
-    d[17] = ring.atmosphere.tintRGB[1];
-    d[18] = ring.atmosphere.tintRGB[2];
-    d[19] = 0;
+    d[16] = tint[0];
+    d[17] = tint[1];
+    d[18] = tint[2];
+    d[19] = insideNearSlab;
     d[20] = ring.star.colorRGB[0];
     d[21] = ring.star.colorRGB[1];
     d[22] = ring.star.colorRGB[2];
-    d[23] = 0;
+    d[23] = sunCosFloor;
+    d[24] = Math.max(0, localLight.skyLight);
+    d[25] = Math.min(1, Math.max(0, warmth));
+    d[26] = sunDx;
+    d[27] = sunDy;
+    d[28] = sunDz;
+    d[29] = tint[0] * 0.008;
+    d[30] = tint[1] * 0.011;
+    d[31] = tint[2] * 0.016;
 
     lightUniforms(ring, ctx.timeS, this.#fallbackLight);
-    for (let i = 0; i < 16; i++) d[24 + i] = this.#fallbackLight[i] ?? 0;
+    for (let i = 0; i < 16; i++) d[32 + i] = this.#fallbackLight[i] ?? 0;
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
 
     this.#color.view = ctx.colorView;
+    this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);

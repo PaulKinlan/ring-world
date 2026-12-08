@@ -1,7 +1,8 @@
-// Sky pass (order 100, writes no depth; docs/tasks/render-sky.md, plan section 8).
+// Sky pass (order 240, after terrain 200 and before atmosphere 300; writes no depth,
+// early-Z depthCompare: 'equal' against clear 0.0 with depthReadOnly: true; #276).
 // Discovered automatically by packages/render/src/frame/passes.ts (`src/*/pass.ts`).
-// Behind `?flags=render-sky` until m1-integration removes flags (decision 2026-12-08-rr5).
 import {
+  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   type OverviewData,
@@ -10,7 +11,8 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
 import { writeSkyCameraUniforms } from './geometry.ts';
@@ -26,11 +28,19 @@ import skyBodyWgsl from './sky.wgsl?raw';
 /** Feature flag gating this pass until m1-integration turns it on by default. */
 export const flag = 'render-sky';
 
+/**
+ * Pass order for `SkyPass` (after opaque `PASS_ORDER.terrain` = 200 and before
+ * `PASS_ORDER.atmosphere` = 300) so hardware early-Z skips 100% of terrain-occluded pixels.
+ * Kept local until `@arcward/core` `PASS_ORDER.sky` is updated in a contract PR.
+ */
+export const SKY_PASS_ORDER = 240;
+
 /** Full composed WGSL source for the sky pass. */
 export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
 
-const SKY_UNIFORM_FLOATS = 36; // 5 vec4s + 4 vec4s fallbackLight = 144 bytes
+const SKY_UNIFORM_FLOATS = 60; // 11 vec4s + 4 vec4s fallbackLight = 240 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
+const TWO_PI = Math.PI * 2;
 
 const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
   pristine: 1,
@@ -39,9 +49,57 @@ const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
   wrecked: 0.2,
 };
 
+function clamp(x: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, x));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function skyArtSegValueCpu(
+  idx: number,
+  deadMask: number,
+  dimMask: number,
+  dimGain: number,
+): number {
+  if (((deadMask >>> idx) & 1) !== 0) return 0;
+  if (((dimMask >>> idx) & 1) !== 0) return dimGain;
+  return 1;
+}
+
+function skyArtSegHealthCpu(
+  sNorm: number,
+  segCountF: number,
+  deadMaskF: number,
+  dimMaskF: number,
+  dimGain: number,
+): number {
+  const segCount = Math.max(Math.round(segCountF), 1);
+  const deadMask = Math.round(Math.max(deadMaskF, 0)) >>> 0;
+  const dimMask = Math.round(Math.max(dimMaskF, 0)) >>> 0;
+  const sWrap = sNorm - Math.floor(sNorm);
+  const scaled = sWrap * segCount;
+  const idx = Math.floor(scaled) % segCount;
+  const local = scaled - Math.floor(scaled);
+  const cur = skyArtSegValueCpu(idx, deadMask, dimMask, dimGain);
+  if (local < 0.1) {
+    const prevIdx = (idx + segCount - 1) % segCount;
+    const prev = skyArtSegValueCpu(prevIdx, deadMask, dimMask, dimGain);
+    return prev + (cur - prev) * smoothstep(0, 1, 0.5 + 0.5 * (local / 0.1));
+  }
+  if (local > 0.9) {
+    const nextIdx = (idx + 1) % segCount;
+    const next = skyArtSegValueCpu(nextIdx, deadMask, dimMask, dimGain);
+    return next + (cur - next) * smoothstep(0, 1, 0.5 + 0.5 * ((1 - local) / 0.1));
+  }
+  return cur;
+}
+
 export class SkyPass implements RenderPass {
   readonly name = 'sky';
-  readonly order = PASS_ORDER.sky;
+  readonly order = SKY_PASS_ORDER;
 
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -62,14 +120,20 @@ export class SkyPass implements RenderPass {
   // Reusable per-frame typed arrays (zero per-frame heap allocation).
   readonly #uniformData = new Float32Array(SKY_UNIFORM_FLOATS);
   readonly #fallbackLight = new Float32Array(16);
+  readonly #localLight = createLightSample();
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'sky',
     colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depth,
   };
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -77,7 +141,11 @@ export class SkyPass implements RenderPass {
     this.#layout = device.createBindGroupLayout({
       label: 'sky',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -85,7 +153,8 @@ export class SkyPass implements RenderPass {
       ],
     });
     const module = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
-    // Note: no depthStencil — sky runs first (order 100) and writes no depth.
+    // Runs after opaque terrain (order 240 > PASS_ORDER.terrain) with equal depth at z = 0.0 and
+    // writes no depth, so hardware early-Z skips 100% of foreground-terrain pixels.
     this.#pipeline = await device.createRenderPipelineAsync({
       label: 'sky',
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
@@ -94,6 +163,11 @@ export class SkyPass implements RenderPass {
         module,
         entryPoint: 'fs',
         targets: [{ format: SCENE_COLOR_FORMAT }],
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'equal',
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -237,10 +311,11 @@ export class SkyPass implements RenderPass {
     }
 
     // Precision rule 5: compute all dimensionless camera ratios in float64 on CPU (zero allocations).
-    const verticalTau = skyVerticalTau(ctx.ring);
+    const ring = ctx.ring;
+    const verticalTau = skyVerticalTau(ring);
     const d = this.#uniformData;
     writeSkyCameraUniforms(
-      ctx.ring,
+      ring,
       ctx.view.ts0,
       ctx.view.s,
       ctx.view.u,
@@ -253,14 +328,147 @@ export class SkyPass implements RenderPass {
     d[16] = this.#overviewWidth;
     d[17] = this.#overviewHeight;
     d[18] = this.#overviewMaxMip;
-    d[19] = CONDITION_SCORE[ctx.ring.condition];
+    d[19] = CONDITION_SCORE[ring.condition];
 
-    packSkyLightBlock(ctx.ring, ctx.timeS, this.#fallbackLight);
-    for (let i = 0; i < 16; i++) d[20 + i] = this.#fallbackLight[i] ?? 0;
+    const inertialAngleRad = d[15] ?? 0;
+    d[20] = Math.cos(inertialAngleRad);
+    d[21] = Math.sin(inertialAngleRad);
+    d[22] = 1 / Math.max(this.#overviewWidth, 1);
+    d[23] = 1 / Math.max(this.#overviewHeight, 1);
+
+    const fb = this.#fallbackLight;
+    packSkyLightBlock(ring, ctx.timeS, fb);
+
+    // Hoist camera-local illumination, star vectors, warmth, and glare constants onto CPU once per frame.
+    const halfW = 0.5 * ring.widthM;
+    const camUClamped = clamp(ctx.view.u, -halfW, halfW);
+    const localLight = this.#localLight;
+    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, localLight);
+
+    const lightKind = fb[0] ?? 0;
+    const rawAlpha = fb[1] ?? 0;
+    const starAlpha = Math.max(rawAlpha > 0 ? rawAlpha : ring.star.angularRadiusRad, 1e-5);
+    const rawCol = ring.star.colorRGB;
+    const colMag2 = rawCol[0] * rawCol[0] + rawCol[1] * rawCol[1] + rawCol[2] * rawCol[2];
+    const starR = colMag2 > 1e-6 ? rawCol[0] : 1.0;
+    const starG = colMag2 > 1e-6 ? rawCol[1] : 0.92;
+    const starB = colMag2 > 1e-6 ? rawCol[2] : 0.85;
+
+    const camSNorm = d[0] ?? 0;
+    const rc = d[2] ?? 1;
+    const u0OverR = d[7] ?? 0;
+
+    let starAxisX = 0;
+    let starAxisY = 0;
+    let starAxisZ = 1;
+    let starDist = 1;
+    let effAlpha = starAlpha;
+    let coneEdge = 0.08;
+    let warmth = 0;
+    let auxY = 0;
+    let auxZ = 0;
+    let auxW = 0;
+
+    if (lightKind < 0.5) {
+      const sy = -u0OverR;
+      const sz = rc;
+      starDist = Math.hypot(sy, sz);
+      const invD = 1 / Math.max(starDist, 1e-5);
+      starAxisY = sy * invD;
+      starAxisZ = sz * invD;
+      effAlpha = clamp(starAlpha / Math.max(starDist, 0.05), 1e-5, 0.45);
+      coneEdge = Math.max(effAlpha * 130, 0.08);
+      const eclipseAmt = 1 - localLight.sunVisible;
+      const penumbra = 4 * localLight.sunVisible * eclipseAmt;
+      auxY = eclipseAmt;
+      auxZ = penumbra;
+      warmth = penumbra * 0.75;
+    } else if (lightKind < 1.5) {
+      const sd = localLight.sunDirLocal;
+      const invD = 1 / Math.max(Math.hypot(sd[0], sd[1], sd[2]), 1e-5);
+      starAxisX = sd[0] * invD;
+      starAxisY = sd[1] * invD;
+      starAxisZ = sd[2] * invD;
+      const sunUp = smoothstep(-0.04, 0.06, starAxisZ);
+      const lowWarm = 1 - smoothstep(0, 0.3, starAxisZ);
+      warmth = lowWarm * smoothstep(-0.18, 0.04, starAxisZ);
+      coneEdge = Math.max(starAlpha * 18, 0.08);
+      auxY = sunUp;
+      auxZ = Math.max(localLight.sunVisible, 0.18 * sunUp);
+      auxW = lowWarm;
+    } else {
+      const artKind = fb[4] ?? 0;
+      const dayPhase = fb[5] ?? 0;
+      const q = Math.max(fb[7] ?? 0, 0);
+      const globalFlicker = fb[8] ?? 1;
+      const segCountF = Math.max(fb[9] ?? 1, 1);
+      const deadMaskF = fb[10] ?? 0;
+      const dimMaskF = fb[11] ?? 0;
+      const dimGain = fb[12] ?? 1;
+      if (artKind < 0.5) {
+        const cycle = smoothstep(-0.35, 0.45, -Math.cos(TWO_PI * dayPhase));
+        const masterBright = clamp(cycle * globalFlicker, 0, 1);
+        const duskFrac = 4 * cycle * (1 - cycle);
+        warmth = duskFrac * 0.55 * smoothstep(0, 0.05, masterBright);
+        auxZ = masterBright;
+        auxW = duskFrac;
+      } else {
+        const rawFrac = dayPhase - camSNorm;
+        const localFrac = rawFrac - Math.floor(rawFrac);
+        const delta = (localFrac - 0.5) * TWO_PI;
+        const tx = q * Math.sin(delta);
+        const ty = -u0OverR;
+        const tz = rc - q * Math.cos(delta);
+        starDist = Math.hypot(tx, ty, tz);
+        const invD = 1 / Math.max(starDist, 1e-5);
+        starAxisX = tx * invD;
+        starAxisY = ty * invD;
+        starAxisZ = tz * invD;
+        const beam = smoothstep(-0.15, 0.65, Math.cos(delta));
+        const sunSNorm = dayPhase + 0.5;
+        const rawRailHealth = skyArtSegHealthCpu(sunSNorm, segCountF, deadMaskF, dimMaskF, dimGain);
+        const railHealth = 0.08 + 0.92 * rawRailHealth;
+        const sunPower = clamp(beam * railHealth * globalFlicker, 0, 1);
+        const lowAngle = 1 - smoothstep(0.15, 0.75, Math.max(starAxisZ, 0));
+        warmth = clamp(
+          (lowAngle * 0.5 + (1 - rawRailHealth) * 0.45) * smoothstep(0, 0.25, sunPower),
+          0,
+          0.85,
+        );
+        effAlpha = clamp((starAlpha * 1.6) / Math.max(starDist, 0.08), 0.0045, 0.11);
+        coneEdge = Math.max(effAlpha * 18, 0.08);
+        auxZ = sunPower;
+        auxW = rawRailHealth;
+      }
+    }
+
+    d[24] = localLight.sunDirLocal[0];
+    d[25] = localLight.sunDirLocal[1];
+    d[26] = localLight.sunDirLocal[2];
+    d[27] = localLight.sunVisible;
+    d[28] = Math.max(0, localLight.skyLight);
+    d[29] = clamp(warmth, 0, 1);
+    d[30] = lightKind;
+    d[31] = starAlpha;
+    d[32] = starAxisX;
+    d[33] = starAxisY;
+    d[34] = starAxisZ;
+    d[35] = starDist;
+    d[36] = starR;
+    d[37] = starG;
+    d[38] = starB;
+    d[39] = coneEdge;
+    d[40] = effAlpha;
+    d[41] = auxY;
+    d[42] = auxZ;
+    d[43] = auxW;
+
+    for (let i = 0; i < 16; i++) d[44 + i] = fb[i] ?? 0;
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
 
     this.#color.view = ctx.colorView;
+    this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
@@ -293,3 +501,6 @@ export function createSkyPass(): SkyPass {
 
 const factory: RenderPassFactory = () => createSkyPass();
 export default factory;
+
+// Re-export PASS_ORDER reference check invariant for callers inspecting default order.
+export { PASS_ORDER };

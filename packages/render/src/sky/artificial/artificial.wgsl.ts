@@ -82,7 +82,6 @@ fn skyArtSurfaceLight(
   sNorm: f32,
   uNorm: f32,
 ) -> vec4<f32> {
-  // Returns (sunDirLocal.x, sunDirLocal.z, sunVisible, skyLight) packed for lightweight arch shading.
   let nightFloor = l0.w;
   let artKind = l1.x;
   let dayPhase = l1.y;
@@ -125,114 +124,102 @@ fn skyArtSurfaceLight(
   return vec4<f32>(dNorm.x, dNorm.z, sunVisible, skyLight);
 }
 
-// Draws the visible artificial light source (glowing segmented spine with dead-segment gaps
-// aligned to circumferential sNorm outages, or moving track sun riding an inner guideway rail)
-// composited over baseCol.
-fn evalArtificialSource(
+fn evalAxisLineCore(
   dir: vec3<f32>,
   rc: f32,
   u0OverR: f32,
-  halfWOverR: f32,
   camSNorm: f32,
   tEnd: f32,
   surfaceCov: f32,
   pixAng: f32,
   starCol: vec3<f32>,
-  starAlpha: f32,
-  l0: vec4<f32>,
-  l1: vec4<f32>,
-  l2: vec4<f32>,
-  l3: vec4<f32>,
+  masterBright: f32,
+  duskFrac: f32,
+  warmth: f32,
+  segCountF: f32,
+  deadMaskF: f32,
+  dimMaskF: f32,
+  dimGain: f32,
   baseCol: vec3<f32>,
 ) -> ArtificialSourceResult {
   var col = baseCol;
   var glare = vec3<f32>(0.0);
-  var warmth: f32 = 0.0;
-  var sunCos: f32 = clamp(dir.z, 0.0, 1.0);
-
-  let artKind = l1.x;
-  let dayPhase = l1.y;
-  let q = max(l1.w, 0.0);
-
-  let globalFlicker = l2.x;
-  let segCountF = max(l2.y, 1.0);
-  let deadMaskF = l2.z;
-  let dimMaskF = l2.w;
-  let dimGain = l3.x;
-
   let a = dir.x * dir.x + dir.z * dir.z;
   let b = rc * dir.z;
-
-  if (artKind < 0.5) {
-    // --- Axis-line: concentric segmented luminous spine at radius SKY_ART_AXIS_RADIUS (Y = 0) ---
-    // Outage segments are indexed by circumferential sNorm, matching artificialLightInto and
-    // skyArtSurfaceLight so visible dead gaps align 1-to-1 with dark regions on ground and arch.
-    let cycle = smoothstep(SKY_ART_AXIS_LO, SKY_ART_AXIS_HI, -cos(SKY_ART_TWO_PI * dayPhase));
-    let masterBright = clamp(cycle * globalFlicker, 0.0, 1.0);
-    // Warm tint shift during dusk/dawn dimming (0 when dead or midnight).
-    let duskFrac = 4.0 * cycle * (1.0 - cycle);
-    warmth = duskFrac * 0.55 * smoothstep(0.0, 0.05, masterBright);
-
-    if (b > 0.0 && a > 1e-12) {
-      let qSpine = SKY_ART_AXIS_RADIUS;
-      let cSpine = rc * rc - qSpine * qSpine;
-      let dSpine = b * b - a * cSpine;
-      if (dSpine > 0.0) {
-        // Near intersection is always the outward-facing (ring-facing) side of the spine.
-        let sd = sqrt(dSpine);
-        let tNear = (b - sd) / a;
-        if (tNear > 0.0 && tNear < tEnd) {
-          let rp = vec3<f32>(tNear * dir.x, u0OverR + tNear * dir.y, tNear * dir.z - rc);
-          let th = atan2(rp.x, -rp.z);
+  if (b > 0.0 && a > 1e-12) {
+    let qSpine = SKY_ART_AXIS_RADIUS;
+    let cSpine = rc * rc - qSpine * qSpine;
+    let dSpine = b * b - a * cSpine;
+    if (dSpine > 0.0) {
+      let sd = sqrt(dSpine);
+      let tNear = (b - sd) / a;
+      if (tNear > 0.0 && tNear < tEnd) {
+        let distTube = abs(u0OverR + tNear * dir.y);
+        // Outside +/-0.85 R the core is empty and halo exp(-0.85 / 0.065) < 2e-6: skip atan2 & hashes.
+        if (distTube < 0.85) {
+          let rpx = tNear * dir.x;
+          let rpz = tNear * dir.z - rc;
+          let th = atan2(rpx, -rpz);
           let sSeg = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
           let segHealth = skyArtSegHealth(sSeg, segCountF, deadMaskF, dimMaskF, dimGain);
 
-          // Smooth limb fade as the outward-facing emitter turns edge-on toward the tangent (sd -> 0),
-          // preventing a hard tip chop or horizontal Mach band across the sky.
           let limbFade = smoothstep(0.0, 0.22, sd / qSpine);
-          let distTube = abs(rp.y);
           let tubeRad = max(0.0045, pixAng * tNear * 1.25);
           let coreCov = (1.0 - smoothstep(tubeRad * 0.55, tubeRad * 1.45, distTube)) * limbFade;
           let segBright = masterBright * segHealth * limbFade;
 
-          // Brownout segments shift warm amber; dead/unlit segments show dark metallic spine housing.
           let brownout = clamp(1.0 - segHealth, 0.0, 1.0);
           let emitTint = mix(starCol, vec3<f32>(1.0, 0.52, 0.18), brownout * 0.72 + duskFrac * 0.35);
-          let housingCol = vec3<f32>(0.014, 0.017, 0.022) * (0.4 + 0.6 * masterBright);
-          let liveCol = mix(emitTint, vec3<f32>(1.0, 0.99, 0.97), 0.45 * segBright) * (35.0 * segBright);
-          let tubeCol = mix(housingCol, liveCol, smoothstep(0.01, 0.12, segBright));
+          if (coreCov > 0.001) {
+            let housingCol = vec3<f32>(0.014, 0.017, 0.022) * (0.4 + 0.6 * masterBright);
+            let liveCol = mix(emitTint, vec3<f32>(1.0, 0.99, 0.97), 0.45 * segBright) * (35.0 * segBright);
+            let tubeCol = mix(housingCol, liveCol, smoothstep(0.01, 0.12, segBright));
+            col = mix(col, tubeCol, coreCov * (1.0 - surfaceCov * 0.18));
+          }
 
-          col = mix(col, tubeCol, coreCov * (1.0 - surfaceCov * 0.18));
-
-          // Soft volumetric spine glow, absent over dead gaps, midnight, or condition = 0.
-          let halo = exp(-distTube / 0.018) * 0.46 + exp(-distTube / 0.065) * 0.08;
-          glare = emitTint * halo * segBright;
+          if (segBright > 1e-5) {
+            let halo = exp(-distTube / 0.018) * 0.46 + exp(-distTube / 0.065) * 0.08;
+            glare = emitTint * halo * segBright;
+          }
         }
       }
     }
-    return ArtificialSourceResult(col, glare, warmth, sunCos);
   }
+  return ArtificialSourceResult(col, glare, warmth, clamp(dir.z, 0.0, 1.0));
+}
 
-  // --- Track-sun: moving radiant orb on inner guideway rail at radius q * R ---
-  let localFrac = fract(dayPhase - camSNorm);
-  let delta = (localFrac - 0.5) * SKY_ART_TWO_PI;
-  let toSun = vec3<f32>(q * sin(delta), -u0OverR, rc - q * cos(delta));
-  let sunDist = length(toSun);
-  let sunDir = toSun / max(sunDist, 1e-5);
+fn evalTrackSunCore(
+  dir: vec3<f32>,
+  rc: f32,
+  u0OverR: f32,
+  camSNorm: f32,
+  tEnd: f32,
+  pixAng: f32,
+  starCol: vec3<f32>,
+  sunDir: vec3<f32>,
+  sunDist: f32,
+  effAlpha: f32,
+  sunPower: f32,
+  rawRailHealth: f32,
+  warmth: f32,
+  discTint: vec3<f32>,
+  coneEdge: f32,
+  q: f32,
+  globalFlicker: f32,
+  segCountF: f32,
+  deadMaskF: f32,
+  dimMaskF: f32,
+  dimGain: f32,
+  baseCol: vec3<f32>,
+) -> ArtificialSourceResult {
+  var col = baseCol;
+  var glare = vec3<f32>(0.0);
   let cosStar = clamp(dot(dir, sunDir), -1.0, 1.0);
-  sunCos = cosStar;
   let ang = acos(cosStar);
 
-  let cosD = cos(delta);
-  let beam = smoothstep(SKY_ART_TRACK_LO, SKY_ART_TRACK_HI, cosD);
-  let sunSNorm = fract(dayPhase + 0.5);
-  let rawRailHealth = skyArtSegHealth(sunSNorm, segCountF, deadMaskF, dimMaskF, dimGain);
-  let railHealth = SKY_ART_DEAD_RAIL_EMBER + (1.0 - SKY_ART_DEAD_RAIL_EMBER) * rawRailHealth;
-  let sunPower = clamp(beam * railHealth * globalFlicker, 0.0, 1.0);
-  let lowAngle = 1.0 - smoothstep(0.15, 0.75, max(sunDir.z, 0.0));
-  warmth = clamp((lowAngle * 0.5 + (1.0 - rawRailHealth) * 0.45) * smoothstep(0.0, 0.25, sunPower), 0.0, 0.85);
-
   // 1. Subtle engineered inner track guideway ring at radius q * R (in front of far arch).
+  let a = dir.x * dir.x + dir.z * dir.z;
+  let b = rc * dir.z;
   if (q > 0.0 && a > 1e-12) {
     let cTrack = rc * rc - q * q;
     let dTrack = b * b - a * cTrack;
@@ -242,16 +229,19 @@ fn evalArtificialSource(
       for (var k = 0; k < 2; k = k + 1) {
         let tRail = select(tHits.y, tHits.x, k == 0);
         if (tRail > 0.0 && tRail < tEnd) {
-          let rp = vec3<f32>(tRail * dir.x, u0OverR + tRail * dir.y, tRail * dir.z - rc);
+          let rpY = abs(u0OverR + tRail * dir.y);
           let railHalfW = max(0.0022, pixAng * tRail * 0.9);
-          let railCov = 1.0 - smoothstep(railHalfW * 0.5, railHalfW * 1.6, abs(rp.y));
-          if (railCov > 0.001) {
-            let th = atan2(rp.x, -rp.z);
-            let sRail = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
-            let rHealth = skyArtSegHealth(sRail, segCountF, deadMaskF, dimMaskF, dimGain);
-            let railDark = vec3<f32>(0.018, 0.022, 0.03);
-            let beacon = starCol * (0.14 * rHealth * globalFlicker);
-            col = mix(col, railDark + beacon, railCov * 0.72);
+          let outerEdge = railHalfW * 1.6;
+          if (rpY < outerEdge) {
+            let railCov = 1.0 - smoothstep(railHalfW * 0.5, outerEdge, rpY);
+            if (railCov > 0.001) {
+              let th = atan2(tRail * dir.x, -(tRail * dir.z - rc));
+              let sRail = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
+              let rHealth = skyArtSegHealth(sRail, segCountF, deadMaskF, dimMaskF, dimGain);
+              let railDark = vec3<f32>(0.018, 0.022, 0.03);
+              let beacon = starCol * (0.14 * rHealth * globalFlicker);
+              col = mix(col, railDark + beacon, railCov * 0.72);
+            }
           }
         }
       }
@@ -260,25 +250,136 @@ fn evalArtificialSource(
 
   // 2. Moving track-sun disc (visible whenever closer than any ring/wall hit).
   if (sunDist < tEnd) {
-    let effAlpha = clamp((starAlpha * 1.6) / max(sunDist, 0.08), 0.0045, 0.11);
-    let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
-    let emberShift = 1.0 - rawRailHealth;
-    let discTint = mix(starCol, vec3<f32>(1.0, 0.36, 0.12), emberShift * 0.8);
-
-    if (discCov > 0.0) {
-      let rNorm = clamp(ang / effAlpha, 0.0, 1.0);
-      let ld = skyArtLimb(rNorm);
-      let shroudCol = vec3<f32>(0.014, 0.017, 0.022);
-      let emitCol = mix(discTint, vec3<f32>(1.0), 0.45 * ld * rawRailHealth) * (36.0 * sunPower * ld);
-      let coreCol = mix(shroudCol, emitCol, smoothstep(0.0, 0.04, sunPower));
-      col = mix(col, coreCol, discCov);
+    var gCore: f32 = 0.0;
+    if (ang < coneEdge) {
+      if (ang < effAlpha + pixAng * 0.9) {
+        let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
+        if (discCov > 0.0) {
+          let rNorm = clamp(ang / effAlpha, 0.0, 1.0);
+          let ld = skyArtLimb(rNorm);
+          let shroudCol = vec3<f32>(0.014, 0.017, 0.022);
+          let emitCol = mix(discTint, vec3<f32>(1.0), 0.45 * ld * rawRailHealth) * (36.0 * sunPower * ld);
+          let coreCol = mix(shroudCol, emitCol, smoothstep(0.0, 0.04, sunPower));
+          col = mix(col, coreCol, discCov);
+        }
+      }
+      gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.9;
     }
-
-    let gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.9;
-    let gTail = 0.014 / (ang + 0.014);
-    glare = discTint * (gCore + gTail * 0.65) * sunPower;
+    if (sunPower > 1e-5) {
+      let gTail = 0.014 / (ang + 0.014);
+      glare = discTint * (gCore + gTail * 0.65) * sunPower;
+    }
   }
 
-  return ArtificialSourceResult(col, glare, warmth, sunCos);
+  return ArtificialSourceResult(col, glare, warmth, cosStar);
+}
+
+// Fast SkyPass entry point accepting CPU-precomputed per-frame lighting & sun constants.
+fn evalArtificialSourcePrecomputed(
+  dir: vec3<f32>,
+  rc: f32,
+  u0OverR: f32,
+  camSNorm: f32,
+  tEnd: f32,
+  surfaceCov: f32,
+  pixAng: f32,
+  starCol: vec3<f32>,
+  sunDir: vec3<f32>,
+  sunDist: f32,
+  effAlpha: f32,
+  coneEdge: f32,
+  warmth: f32,
+  masterBrightOrSunPower: f32,
+  duskFracOrRawRailHealth: f32,
+  l1: vec4<f32>,
+  l2: vec4<f32>,
+  l3: vec4<f32>,
+  baseCol: vec3<f32>,
+) -> ArtificialSourceResult {
+  let artKind = l1.x;
+  let q = max(l1.w, 0.0);
+  let globalFlicker = l2.x;
+  let segCountF = max(l2.y, 1.0);
+  let deadMaskF = l2.z;
+  let dimMaskF = l2.w;
+  let dimGain = l3.x;
+
+  if (artKind < 0.5) {
+    return evalAxisLineCore(
+      dir, rc, u0OverR, camSNorm, tEnd, surfaceCov, pixAng, starCol,
+      masterBrightOrSunPower, duskFracOrRawRailHealth, warmth,
+      segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+    );
+  }
+
+  let emberShift = 1.0 - duskFracOrRawRailHealth;
+  let discTint = mix(starCol, vec3<f32>(1.0, 0.36, 0.12), emberShift * 0.8);
+  return evalTrackSunCore(
+    dir, rc, u0OverR, camSNorm, tEnd, pixAng, starCol,
+    sunDir, sunDist, effAlpha, masterBrightOrSunPower, duskFracOrRawRailHealth,
+    warmth, discTint, coneEdge, q, globalFlicker, segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+  );
+}
+
+// Draws the visible artificial light source (compat wrapper computing frame constants inline).
+fn evalArtificialSource(
+  dir: vec3<f32>,
+  rc: f32,
+  u0OverR: f32,
+  _halfWOverR: f32,
+  camSNorm: f32,
+  tEnd: f32,
+  surfaceCov: f32,
+  pixAng: f32,
+  starCol: vec3<f32>,
+  starAlpha: f32,
+  _l0: vec4<f32>,
+  l1: vec4<f32>,
+  l2: vec4<f32>,
+  l3: vec4<f32>,
+  baseCol: vec3<f32>,
+) -> ArtificialSourceResult {
+  let artKind = l1.x;
+  let dayPhase = l1.y;
+  let q = max(l1.w, 0.0);
+  let globalFlicker = l2.x;
+  let segCountF = max(l2.y, 1.0);
+  let deadMaskF = l2.z;
+  let dimMaskF = l2.w;
+  let dimGain = l3.x;
+
+  if (artKind < 0.5) {
+    let cycle = smoothstep(SKY_ART_AXIS_LO, SKY_ART_AXIS_HI, -cos(SKY_ART_TWO_PI * dayPhase));
+    let masterBright = clamp(cycle * globalFlicker, 0.0, 1.0);
+    let duskFrac = 4.0 * cycle * (1.0 - cycle);
+    let warmth = duskFrac * 0.55 * smoothstep(0.0, 0.05, masterBright);
+    return evalAxisLineCore(
+      dir, rc, u0OverR, camSNorm, tEnd, surfaceCov, pixAng, starCol,
+      masterBright, duskFrac, warmth, segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+    );
+  }
+
+  let localFrac = fract(dayPhase - camSNorm);
+  let delta = (localFrac - 0.5) * SKY_ART_TWO_PI;
+  let toSun = vec3<f32>(q * sin(delta), -u0OverR, rc - q * cos(delta));
+  let sunDist = length(toSun);
+  let sunDir = toSun / max(sunDist, 1e-5);
+  let cosD = cos(delta);
+  let beam = smoothstep(SKY_ART_TRACK_LO, SKY_ART_TRACK_HI, cosD);
+  let sunSNorm = fract(dayPhase + 0.5);
+  let rawRailHealth = skyArtSegHealth(sunSNorm, segCountF, deadMaskF, dimMaskF, dimGain);
+  let railHealth = SKY_ART_DEAD_RAIL_EMBER + (1.0 - SKY_ART_DEAD_RAIL_EMBER) * rawRailHealth;
+  let sunPower = clamp(beam * railHealth * globalFlicker, 0.0, 1.0);
+  let lowAngle = 1.0 - smoothstep(0.15, 0.75, max(sunDir.z, 0.0));
+  let warmth = clamp((lowAngle * 0.5 + (1.0 - rawRailHealth) * 0.45) * smoothstep(0.0, 0.25, sunPower), 0.0, 0.85);
+  let effAlpha = clamp((starAlpha * 1.6) / max(sunDist, 0.08), 0.0045, 0.11);
+  let discTint = mix(starCol, vec3<f32>(1.0, 0.36, 0.12), (1.0 - rawRailHealth) * 0.8);
+  let coneEdge = max(effAlpha * 18.0 + pixAng * 2.0, 0.08);
+
+  return evalTrackSunCore(
+    dir, rc, u0OverR, camSNorm, tEnd, pixAng, starCol,
+    sunDir, sunDist, effAlpha, sunPower, rawRailHealth, warmth, discTint, coneEdge,
+    q, globalFlicker, segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+  );
 }
 `;

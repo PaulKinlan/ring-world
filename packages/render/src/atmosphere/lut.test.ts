@@ -426,4 +426,32 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
     expect(lum(edgeRes.inScatter)).toBeLessThan(lum(noonRes.inScatter));
     expect(lum(nightRes.inScatter)).toBeLessThan(lum(noonRes.inScatter) * 0.1);
   });
+
+  it('matches analytic evalNearAtmosphere continuously beyond ATMOS_LUT_MAX_M in thin atmospheres', () => {
+    const base = makePresetRing('great');
+    const thinRing = {
+      ...base,
+      atmosphere: { ...base.atmosphere, density: 0.02, haze: 0.5 },
+    };
+    const luts = buildAtmosLutsCpu(thinRing);
+    const tauPerM = skyVerticalTau(thinRing);
+
+    const edgeLut = sampleAtmosLutsCpu(luts, ATMOS_LUT_MAX_M, 0.5, 1.0, 0.25);
+    const farAnalytic = sampleAtmosLutsCpu(luts, 160, 0.5, 1.0, 0.25);
+    const expectedFar = evalNearAtmosphere(
+      160 * tauPerM,
+      thinRing.atmosphere.tintRGB,
+      thinRing.star.colorRGB,
+      1.0,
+      0.25,
+      0.5,
+    );
+
+    expect(farAnalytic.transmittance).toBeCloseTo(expectedFar.transmittance, 6);
+    expect(farAnalytic.transmittance).toBeLessThan(edgeLut.transmittance);
+    for (let c = 0; c < 3; c++) {
+      expect(farAnalytic.inScatter[c]).toBeCloseTo(expectedFar.inScatter[c] ?? 0, 6);
+      expect(farAnalytic.inScatter[c]).toBeGreaterThan(edgeLut.inScatter[c] ?? 0);
+    }
+  });
 });

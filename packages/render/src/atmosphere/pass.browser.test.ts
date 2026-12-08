@@ -499,6 +499,38 @@ describe('AtmospherePass (WebGPU)', () => {
     atmos.setEnabled(true);
     const vacOn = (await captureFrame(renderer)).rgba;
     expect(diffFraction(vacOff, vacOn, 0)).toBe(0);
+
+    // Thin atmosphere past 80 airmasses: skyNearAtmosphere fallback avoids LUT clamping step/darkening.
+    const thin: RingSpec = {
+      ...great,
+      atmosphere: { ...great.atmosphere, density: 0.02, haze: 0.5 },
+    };
+    renderer.setRing(thin);
+    ground.maxDistM = 2_850_000;
+    ground.albedo = [0.45, 0.45, 0.45];
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 28_000,
+        yaw: 0,
+        pitch: -0.022,
+        fovRad: (18 * Math.PI) / 180,
+        timeS: timeForDayFraction(thin, 0, 0.5),
+      },
+      true,
+    );
+    const thinImg = (await captureFrame(renderer)).rgba;
+    ground.albedo = [0.0, 0.0, 0.0];
+    const thinScatterOnly = (await captureFrame(renderer)).rgba;
+    // With 0.45 albedo, distant terrain at m1 > 80 must stay at least as bright as pure in-scatter
+    // and show no abrupt brightening/darkening drop across the m1 = 80 boundary row.
+    const checkRow = Math.floor(H * 0.55);
+    expect(luma(rowMeanRgb(thinImg, checkRow))).toBeGreaterThanOrEqual(
+      luma(rowMeanRgb(thinScatterOnly, checkRow)),
+    );
+    expect(luma(rowMeanRgb(thinScatterOnly, checkRow))).toBeGreaterThan(20);
   });
 
   it('rebuilds precomputed LUTs only on init, ring change, or star/atmosphere change', async () => {

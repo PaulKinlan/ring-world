@@ -1,7 +1,7 @@
-// WebGPU browser tests for SkyPass (docs/tasks/render-sky.md):
-// - pass discovery (flag = 'render-sky', order = 100)
+// WebGPU browser tests for SkyPass (docs/tasks/render-sky.md, #276):
+// - pass discovery (flag = 'render-sky', order = 240 after terrain, before atmosphere)
 // - renders all 4 presets (great, orbital, tuned, small) at noon, eclipse/dusk, night, rim wall, and 100,000 km
-// - writes no depth (a subsequent depth-tested pass overwrites sky)
+// - early-Z depthCompare 'equal' preserves prior opaque terrain depth and writes no depth so later passes win
 // - s = 0 seam & great-ring precision (s near 0, C/2, and C)
 // - OverviewData upload (full + banded row upload) visibly updates the rendered arch
 // - low-res software golden comparison + render CPU time
@@ -13,8 +13,8 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { skyDayLengthS, skyLightFill } from './light-compat.ts';
-import { createSkyPass, type SkyPass, flag as skyFlag } from './pass.ts';
-import { skyPresetById } from './presets.ts';
+import { createSkyPass, SKY_PASS_ORDER, type SkyPass, flag as skyFlag } from './pass.ts';
+import { skyPresetById, withLightKind } from './presets.ts';
 
 const W = 128;
 const H = 72;
@@ -86,25 +86,27 @@ function makeSkyRenderer(extraPasses: PassEntry[] = [], width = W, height = H) {
   return { r, view, getSkyPass: () => passRef };
 }
 
-/** A tiny pass at order 150 that writes bright magenta only where depth > 0 passes (proving sky wrote no depth). */
-function makeDepthProbePass(): PassEntry {
+/** Tiny depth-writing pass that writes bright magenta across `[ndcYMin, ndcYMax]` where `depth > 0` passes. */
+function makeDepthProbePass(order = 150, ndcYMin = -1, ndcYMax = 1): PassEntry {
   const code = /* wgsl */ `
-    @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    struct VOut { @builtin(position) pos: vec4<f32>, @location(0) ndcY: f32 };
+    @vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
       let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
-      return vec4<f32>(p, 0.001, 1.0);
+      return VOut(vec4<f32>(p, 0.001, 1.0), p.y);
     }
-    @fragment fn fs() -> @location(0) vec4<f32> {
+    @fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
+      if (in.ndcY < ${ndcYMin.toFixed(2)} || in.ndcY > ${ndcYMax.toFixed(2)}) { discard; }
       return vec4<f32>(8.0, 0.0, 8.0, 1.0);
     }
   `;
   let pipeline: GPURenderPipeline | null = null;
   const pass: RenderPass = {
-    name: 'depth-probe',
-    order: 150,
+    name: `depth-probe-${order}`,
+    order,
     async init(device) {
-      const module = device.createShaderModule({ label: 'depth-probe', code });
+      const module = device.createShaderModule({ label: `depth-probe-${order}`, code });
       pipeline = await device.createRenderPipelineAsync({
-        label: 'depth-probe',
+        label: `depth-probe-${order}`,
         layout: 'auto',
         vertex: { module, entryPoint: 'vs' },
         fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
@@ -135,11 +137,11 @@ function makeDepthProbePass(): PassEntry {
       pipeline = null;
     },
   };
-  return { id: 'depth-probe', module: { default: () => pass } };
+  return { id: `depth-probe-${order}`, module: { default: () => pass } };
 }
 
 describe('SkyPass (WebGPU)', () => {
-  it('is discovered behind ?flags=render-sky at order 100', () => {
+  it('is discovered behind ?flags=render-sky after terrain and before atmosphere', () => {
     const all = discoverPasses();
     const sky = all.find((e) => e.id === 'sky');
     expect(sky).toBeDefined();
@@ -148,24 +150,54 @@ describe('SkyPass (WebGPU)', () => {
     expect(enabledPasses(all, new Set(['render-sky'])).some((e) => e.id === 'sky')).toBe(true);
     const instance = sky?.module.default();
     expect(instance?.name).toBe('sky');
-    expect(instance?.order).toBe(PASS_ORDER.sky);
+    expect(instance?.order).toBe(SKY_PASS_ORDER);
+    expect(instance?.order).toBeGreaterThan(PASS_ORDER.terrain);
+    expect(instance?.order).toBeLessThan(PASS_ORDER.atmosphere);
   });
 
-  it('writes no depth so later reversed-Z passes draw over it', async (t) => {
+  it('skips prior opaque depth via early-Z and writes no depth so later passes draw over it', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const { r, view } = makeSkyRenderer([makeDepthProbePass()]);
+    // 1. Pre-sky opaque pass fills bottom half (ndc.y <= 0, depth 0.001); SkyPass skips it via early-Z
+    //    while still drawing noon sky on the top half (depth == 0.0).
+    const { r: preR, view: preView } = makeSkyRenderer([makeDepthProbePass(150, -1, 0)]);
     const great = skyPresetById('great').spec;
     const dayS = skyDayLengthS(great);
-    view.set(
-      { ts0: 0, s: 0, u: 0, h: 100, yaw: 0, pitch: 0.4, fovRad: 1.2, timeS: dayS * 0.5 },
-      true,
+    const pose = {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 100,
+      yaw: 0,
+      pitch: 0.4,
+      fovRad: 1.2,
+      timeS: dayS * 0.5,
+    };
+    preView.set(pose, true);
+    await preR.start();
+    preR.setRing(great);
+    await waitFor(
+      () => preR.stats.passes.includes('sky') && preR.stats.passes.includes('depth-probe-150'),
     );
-    await r.start();
-    r.setRing(great);
-    await waitFor(() => r.stats.passes.includes('sky') && r.stats.passes.includes('depth-probe'));
-    const { rgba } = await captureFrame(r);
-    const center = px(rgba, W / 2, H / 2);
-    // Bright magenta from depth-probe (depth 0.001 > cleared 0.0).
+    const preRgba = (await captureFrame(preR)).rgba;
+    const bottomPre = px(preRgba, W / 2, Math.floor(H * 0.75));
+    const topPre = px(preRgba, W / 2, Math.floor(H * 0.2));
+    // Bottom half stayed magenta (depth 0.001 rejected sky).
+    expect(bottomPre[0]).toBeGreaterThan(220);
+    expect(bottomPre[1]).toBeLessThan(40);
+    expect(bottomPre[2]).toBeGreaterThan(220);
+    // Top half drew daytime blue sky (depth 0.0 matched z = 0.0).
+    expect(topPre[2]).toBeGreaterThan(topPre[0] + 20);
+
+    // 2. Post-sky reversed-Z pass overwrites sky (proving SkyPass wrote no depth).
+    const { r: postR, view: postView } = makeSkyRenderer([makeDepthProbePass(350, -1, 1)]);
+    postView.set(pose, true);
+    await postR.start();
+    postR.setRing(great);
+    await waitFor(
+      () => postR.stats.passes.includes('sky') && postR.stats.passes.includes('depth-probe-350'),
+    );
+    const postRgba = (await captureFrame(postR)).rgba;
+    const center = px(postRgba, W / 2, H / 2);
     expect(center[0]).toBeGreaterThan(220);
     expect(center[1]).toBeLessThan(40);
     expect(center[2]).toBeGreaterThan(220);
@@ -366,6 +398,73 @@ describe('SkyPass (WebGPU)', () => {
     const greenFrame = (await captureFrame(r)).rgba;
     const greenPx = px(greenFrame, W / 2, H / 2);
     expect(greenPx[1]).toBeGreaterThan(greenPx[0] + 40);
+  });
+
+  it('renders hoisted Scheme C artificial axis-line and track-sun accurately at day and night', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = makeSkyRenderer();
+    await r.start();
+
+    const small = skyPresetById('small').spec;
+    const axisRing = withLightKind(small, 'artificial', { kind: 'axis-line', condition: 1 });
+    const axisDay = skyDayLengthS(axisRing);
+    r.setRing(axisRing);
+    await waitFor(() => r.stats.passes.includes('sky'));
+
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 320, yaw: 0, pitch: 0.85, fovRad: 1.2, timeS: axisDay * 0.5 },
+      true,
+    );
+    const axisNoon = (await captureFrame(r)).rgba;
+    view.set({ timeS: 0 }, true);
+    const axisNight = (await captureFrame(r)).rgba;
+    expect(luma(px(axisNoon, W / 2, H / 2))).toBeGreaterThan(
+      luma(px(axisNight, W / 2, H / 2)) + 80,
+    );
+
+    const trackRing = withLightKind(small, 'artificial', { kind: 'track-sun', condition: 1 });
+    const trackDay = skyDayLengthS(trackRing);
+    r.setRing(trackRing);
+    // At yaw = pi/2 (looking toward +u), +s runs right-to-left across screen X, so advancing
+    // dayPhase around noon sweeps the track-sun peak horizontally across the centre row.
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: Math.PI / 2,
+        pitch: 1.56,
+        fovRad: 1.2,
+        timeS: trackDay * 0.48,
+      },
+      true,
+    );
+    const trackPre = (await captureFrame(r)).rgba;
+    view.set({ timeS: trackDay * 0.52 }, true);
+    const trackPost = (await captureFrame(r)).rgba;
+    let prePeakX = 0;
+    let prePeakL = -1;
+    let postPeakX = 0;
+    let postPeakL = -1;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const lp = luma(px(trackPre, x, y));
+        if (lp > prePeakL) {
+          prePeakL = lp;
+          prePeakX = x;
+        }
+        const lq = luma(px(trackPost, x, y));
+        if (lq > postPeakL) {
+          postPeakL = lq;
+          postPeakX = x;
+        }
+      }
+    }
+    expect(prePeakL).toBeGreaterThan(200);
+    expect(postPeakL).toBeGreaterThan(200);
+    expect(prePeakX).toBeGreaterThan(W / 2 + 4);
+    expect(postPeakX).toBeLessThan(W / 2 - 4);
   });
 
   it('keeps sky pass CPU encode time small', async (t) => {
