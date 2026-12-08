@@ -12,6 +12,12 @@ export {
 export { type InputHandle, type InputOptions, startInput } from './capture.ts';
 export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';
 export {
+  createTapLatch,
+  DISCRETE_BUTTON_MASK,
+  TAP_LATCH_MS,
+  type TapLatch,
+} from './tap-latch.ts';
+export {
   createWheelLimiter,
   WHEEL_MAX_BURST_PX,
   WHEEL_MAX_RATE_PX_PER_MS,

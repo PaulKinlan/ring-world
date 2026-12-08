@@ -18,6 +18,7 @@ import {
   SPEED_STEP,
 } from './bindings.ts';
 import { type GamepadOptions, PAD_CODES, shapeStick } from './gamepad.ts';
+import { createTapLatch, DISCRETE_BUTTON_MASK, TAP_LATCH_MS } from './tap-latch.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface InputOptions {
@@ -33,6 +34,11 @@ export interface InputOptions {
   lookRequiresLock?: boolean;
   /** Gamepad settings, or false for no gamepad. Default: on, with the defaults in GamepadOptions. */
   gamepad?: GamepadOptions | false;
+  /**
+   * Minimum pulse duration (ms) for discrete button taps (`survey`, `flyToggle`, `jump`)
+   * so fast taps (< 16.7 ms) are not missed between 60 Hz sim ticks. Default 25 ms; 0 disables.
+   */
+  tapLatchMs?: number;
 }
 
 export interface InputHandle {
@@ -109,13 +115,56 @@ export function startInput(
   let lastPollMs = -1;
   const stickOut = { x: 0, y: 0 };
   const wheel = createWheelLimiter();
+  const latch = createTapLatch(ACTIONS.length, opts.tapLatchMs ?? TAP_LATCH_MS);
+  let latchTimer = 0;
+  let scheduledExpiry = Number.POSITIVE_INFINITY;
   let stopped = false;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
 
-  function publish(timeMs: number): void {
+  function clearLatchTimer(): void {
+    if (latchTimer !== 0) {
+      win.clearTimeout(latchTimer);
+      latchTimer = 0;
+    }
+    scheduledExpiry = Number.POSITIVE_INFINITY;
+  }
+
+  function onLatchTimer(): void {
+    latchTimer = 0;
+    scheduledExpiry = Number.POSITIVE_INFINITY;
+    if (stopped) return;
+    const now = performance.now();
+    const prevButtons = state.buttons;
     let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
+    buttons = latch.apply(buttons, down, now);
+    if (buttons !== prevButtons) {
+      state.buttons = buttons;
+      state.timeMs = now;
+      writeInput(views, state);
+      onPublish?.();
+    }
+    scheduleLatch(now);
+  }
+
+  function scheduleLatch(nowMs: number): void {
+    if (stopped) return;
+    const earliest = latch.nextExpiry();
+    if (!Number.isFinite(earliest)) {
+      clearLatchTimer();
+      return;
+    }
+    if (latchTimer !== 0 && earliest >= scheduledExpiry) return;
+    clearLatchTimer();
+    scheduledExpiry = earliest;
+    latchTimer = win.setTimeout(onLatchTimer, Math.max(1, Math.ceil(earliest - nowMs)));
+  }
+
+  function publish(timeMs: number, nowMs?: number): void {
+    let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
+    for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
+    if (latch.hasActive()) buttons = latch.apply(buttons, down, nowMs ?? performance.now());
     state.buttons = buttons;
     state.moveX = clamp1((down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX);
     state.moveY = clamp1((down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY);
@@ -124,34 +173,58 @@ export function startInput(
     onPublish?.();
   }
 
-  /** Returns true if the code is bound (so the caller may suppress the browser default). */
-  function press(code: string, timeMs: number, pub = true): boolean {
+  /**
+   * Returns true if the code is bound (so the caller may suppress the browser default).
+   * `clockMs` overrides the processing clock for hold-duration measurement (used by `pollGamepads`).
+   */
+  function press(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
     const actions = map.get(code);
     if (!actions) return false;
     if (held.has(code)) return true;
     held.add(code);
+    let now: number | undefined;
     for (const a of actions) {
-      counts[a] = (counts[a] ?? 0) + 1;
+      const prev = counts[a] ?? 0;
+      counts[a] = prev + 1;
+      const bit = BITS[a] ?? 0;
+      if (prev === 0 && (bit & DISCRETE_BUTTON_MASK) !== 0) {
+        if (now === undefined) now = performance.now();
+        latch.onPress(a, bit, clockMs ?? now, now);
+      }
       if (a === IDX.release && locked) doc.exitPointerLock();
       else if (a === IDX.speedUp) state.wheelAccum += SPEED_STEP;
       else if (a === IDX.speedDown) state.wheelAccum -= SPEED_STEP;
     }
-    if (pub) publish(timeMs);
+    if (latchTimer !== 0) scheduleLatch(now ?? performance.now());
+    if (pub) publish(timeMs, now);
     return true;
   }
 
-  function release(code: string, timeMs: number, pub = true): boolean {
+  function release(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
     const actions = map.get(code);
     if (!actions) return false;
     if (!held.delete(code)) return true;
-    for (const a of actions) counts[a] = (counts[a] ?? 0) - 1;
-    if (pub) publish(timeMs);
+    let latched = false;
+    let now: number | undefined;
+    for (const a of actions) {
+      const next = (counts[a] ?? 0) - 1;
+      counts[a] = next;
+      const bit = BITS[a] ?? 0;
+      if (next === 0 && (bit & DISCRETE_BUTTON_MASK) !== 0) {
+        if (now === undefined) now = performance.now();
+        if (latch.onRelease(a, bit, clockMs ?? now, now)) latched = true;
+      }
+    }
+    if (latched && now !== undefined) scheduleLatch(now);
+    if (pub) publish(timeMs, now);
     return true;
   }
 
   function releaseAll(timeMs: number): void {
     held.clear();
     counts.fill(0);
+    clearLatchTimer();
+    latch.reset();
     // Pad buttons still down are pressed again at the next poll; sticks are re-read there too.
     padMask = 0;
     padMoveX = 0;
@@ -209,8 +282,8 @@ export function startInput(
         const bit = 1 << j;
         if (!(diff & bit)) continue;
         const code = PAD_CODES[j] ?? '';
-        if (mask & bit) press(code, timeMs, false);
-        else release(code, timeMs, false);
+        if (mask & bit) press(code, timeMs, false, timeMs);
+        else release(code, timeMs, false, timeMs);
       }
       padMask = mask;
       changed = true;
