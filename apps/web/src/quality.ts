@@ -43,9 +43,12 @@ export function effectiveDpr(rawDpr: number | undefined, quality: Quality): numb
 }
 
 /**
- * Computes the offscreen WebGPU framebuffer size and effective DPR for a canvas resize.
- * Uses `deviceBox` verbatim when uncapped so 1x/2x displays stay pixel-exact, and scales
- * proportionally when the raw DPR exceeds the quality tier's cap.
+ * Computes CSS-equivalent `{ width, height }` and capped `dpr` for `MainToRender['resize']`
+ * (`Renderer.resize` multiplies `width * dpr` and `height * dpr` to size the drawing buffer).
+ *
+ * When `deviceBox` (`devicePixelContentBoxSize`, physical pixels at `rawDpr`) is supplied,
+ * dividing by `rawDpr` keeps uncapped displays pixel-exact (`Math.round((box / raw) * raw) === box`)
+ * while capped displays scale proportionally (`Math.round((box / raw) * dpr)`).
  */
 export function scaledCanvasSize(
   cssWidth: number,
@@ -57,23 +60,15 @@ export function scaledCanvasSize(
   const raw = normaliseDpr(rawDpr);
   const dpr = effectiveDpr(raw, quality);
   if (deviceBox) {
-    if (dpr === raw) {
-      return {
-        width: Math.round(deviceBox.inlineSize),
-        height: Math.round(deviceBox.blockSize),
-        dpr,
-      };
-    }
-    const scale = dpr / raw;
     return {
-      width: Math.round(deviceBox.inlineSize * scale),
-      height: Math.round(deviceBox.blockSize * scale),
+      width: deviceBox.inlineSize / raw,
+      height: deviceBox.blockSize / raw,
       dpr,
     };
   }
   return {
-    width: Math.round(cssWidth * dpr),
-    height: Math.round(cssHeight * dpr),
+    width: cssWidth,
+    height: cssHeight,
     dpr,
   };
 }

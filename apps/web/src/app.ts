@@ -211,10 +211,10 @@ export function startApp(opts: AppOptions): App {
     setQuality(quality: Quality) {
       if (stopped || quality === app.quality) return;
       app.quality = quality;
+      keptQuality = quality;
       hub.setContext({ quality });
       app.render?.send({ v: 1, type: 'setQuality', quality });
-      if (keptQuality !== undefined && app.address.ring !== '') {
-        keptQuality = quality;
+      if (app.address.ring !== '') {
         hist.replaceState(hist.state, '', link(app.address));
       }
       emitSize?.();

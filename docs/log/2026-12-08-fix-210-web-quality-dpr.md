@@ -31,6 +31,12 @@
 - `pnpm --filter @arcward/web lint` (`biome check .`): PASS (46 files, 0 errors).
 - `node tools/check/src/cli.ts`: `repo checks passed: layers, imports, determinism, task files`.
 
+## Review follow-up
+
+- Fixed pre-existing double-DPR multiplication in `watchSize` -> `Renderer.resize`: `scaledCanvasSize` now returns CSS-equivalent `{ width, height }` (`deviceBox / rawDpr` when `devicePixelContentBoxSize` is present, else `cssWidth / cssHeight`) alongside capped `dpr`, so `Renderer.resize`'s `Math.round(width * dpr)` produces the exact capped framebuffer dimensions (`480×300` on `low`, `640×400` on `high` for a `320×200` CSS canvas at `dpr: 3`), verified directly against a real `Renderer` + `OffscreenCanvas` in `app.browser.test.ts`.
+- Updated `app.setQuality(q)` to record `keptQuality = quality` and update `?q=` via `history.replaceState` even when the page started without an explicit `?q=` param.
+- Routed benchmark callers (`apps/web/src/bench/harness.ts` and `apps/web/src/bench/entry.ts`) through `app.setQuality(...)` instead of raw `app.render.send({ type: 'setQuality' })` so low-tier benchmarks and screenshots also exercise the `1.5` DPR cap (verified in `bench.browser.test.ts`).
+
 ## Notes
 
 - Item 3 of #210 (an interactive Low/High button in `@arcward/ui`) lives outside `apps/web` and now has `app.setQuality(q)` ready to wire in `m1-integration` / UI follow-up.

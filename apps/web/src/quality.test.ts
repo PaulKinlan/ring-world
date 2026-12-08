@@ -43,30 +43,38 @@ describe('quality and DPR capping', () => {
     expect(effectiveDpr(undefined, 'high')).toBe(1);
   });
 
-  it('scales canvas size proportionally when DPR is capped and keeps deviceBox exact when uncapped', () => {
-    // 2x Retina at high quality: uncapped, uses exact devicePixelContentBoxSize.
-    expect(scaledCanvasSize(800, 600, 2, 'high', { inlineSize: 1601, blockSize: 1200 })).toEqual({
-      width: 1601,
-      height: 1200,
-      dpr: 2,
+  it('returns CSS-equivalent resize dimensions so Renderer.resize (width * dpr) hits exact capped pixels', () => {
+    // 2x Retina at high quality: uncapped, Renderer.resize produces exact devicePixelContentBoxSize.
+    const retinaHigh = scaledCanvasSize(800, 600, 2, 'high', {
+      inlineSize: 1601,
+      blockSize: 1200,
     });
+    expect(retinaHigh).toEqual({ width: 800.5, height: 600, dpr: 2 });
+    expect(Math.round(retinaHigh.width * retinaHigh.dpr)).toBe(1601);
+    expect(Math.round(retinaHigh.height * retinaHigh.dpr)).toBe(1200);
 
-    // 3x mobile display at high quality: capped to 2x (scales 2400x1800 -> 1600x1200).
-    expect(scaledCanvasSize(800, 600, 3, 'high', { inlineSize: 2400, blockSize: 1800 })).toEqual({
-      width: 1600,
-      height: 1200,
-      dpr: 2,
+    // 3x mobile display at high quality: capped to 2x (Renderer.resize -> 1600x1200).
+    const mobileHigh = scaledCanvasSize(800, 600, 3, 'high', {
+      inlineSize: 2400,
+      blockSize: 1800,
     });
+    expect(mobileHigh).toEqual({ width: 800, height: 600, dpr: 2 });
+    expect(Math.round(mobileHigh.width * mobileHigh.dpr)).toBe(1600);
+    expect(Math.round(mobileHigh.height * mobileHigh.dpr)).toBe(1200);
 
-    // 2x laptop display at low quality: capped to 1.5x (scales 1600x1200 -> 1200x900).
-    expect(scaledCanvasSize(800, 600, 2, 'low', { inlineSize: 1600, blockSize: 1200 })).toEqual({
-      width: 1200,
-      height: 900,
-      dpr: 1.5,
+    // 2x laptop display at low quality: capped to 1.5x (Renderer.resize -> 1200x900).
+    const laptopLow = scaledCanvasSize(800, 600, 2, 'low', {
+      inlineSize: 1600,
+      blockSize: 1200,
     });
+    expect(laptopLow).toEqual({ width: 800, height: 600, dpr: 1.5 });
+    expect(Math.round(laptopLow.width * laptopLow.dpr)).toBe(1200);
+    expect(Math.round(laptopLow.height * laptopLow.dpr)).toBe(900);
 
     // Fallback when devicePixelContentBoxSize is unavailable.
-    expect(scaledCanvasSize(800, 600, 3, 'low')).toEqual({ width: 1200, height: 900, dpr: 1.5 });
-    expect(scaledCanvasSize(0, 0, 2, 'low')).toEqual({ width: 0, height: 0, dpr: 1.5 });
+    const fallbackLow = scaledCanvasSize(800, 600, 3, 'low');
+    expect(fallbackLow).toEqual({ width: 800, height: 600, dpr: 1.5 });
+    expect(Math.round(fallbackLow.width * fallbackLow.dpr)).toBe(1200);
+    expect(Math.round(fallbackLow.height * fallbackLow.dpr)).toBe(900);
   });
 });

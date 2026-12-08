@@ -43,6 +43,7 @@ describe('browser bench harness', () => {
     message.hidden = true;
     document.body.append(canvas, message);
 
+    const renderMsgs: Array<{ type: string; quality?: string; dpr?: number }> = [];
     const workers: WorkerFactory = (kind, index) => {
       if (kind === 'sim') {
         return new Worker(new URL('./workers/sim.ts', import.meta.url), {
@@ -50,7 +51,15 @@ describe('browser bench harness', () => {
           name: 'sim',
         });
       }
-      if (kind === 'render') return makeLightRenderWorker();
+      if (kind === 'render') {
+        const w = makeLightRenderWorker();
+        const post = w.postMessage.bind(w) as (m: unknown, t?: Transferable[]) => void;
+        w.postMessage = ((m: unknown, t?: Transferable[]) => {
+          renderMsgs.push(m as { type: string; quality?: string; dpr?: number });
+          post(m, t);
+        }) as Worker['postMessage'];
+        return w;
+      }
       return defaultWorkers(kind, index);
     };
 
@@ -61,6 +70,7 @@ describe('browser bench harness', () => {
       history: { state: null, replaceState: () => {} },
       workers,
       genWorkers: 1,
+      dpr: 3,
       telemetry: false,
       dev: false,
       reload: null,
@@ -74,6 +84,9 @@ describe('browser bench harness', () => {
 
     expect(result?.scene).toBe('great-noon-walk');
     expect(result?.quality).toBe('low');
+    expect(app.quality).toBe('low');
+    const lastResize = [...renderMsgs].reverse().find((m) => m.type === 'resize');
+    expect(lastResize?.dpr).toBe(1.5);
     expect(result?.durationS).toBe(0.4);
     expect(result?.firstFrameMs).not.toBeNull();
     expect(result?.adapter.description).toBe('Bench Test GPU');
