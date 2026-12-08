@@ -1,0 +1,695 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Arcward · Worldgen Tree Shapes Workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d1015;
+        --panel: #151a22;
+        --border: #273040;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 310px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label.inline {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      input[type='text'],
+      select {
+        background: #0b0e13;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 7px;
+        font: inherit;
+      }
+      input[type='range'] {
+        width: 100%;
+        accent-color: var(--accent);
+      }
+      output {
+        color: var(--text);
+        font-variant-numeric: tabular-nums;
+      }
+      .btn-row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      button {
+        background: #1e293b;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 5px 9px;
+        font: 12px system-ui, sans-serif;
+        cursor: pointer;
+      }
+      button:hover,
+      button.active {
+        border-color: var(--accent);
+      }
+      button.active {
+        background: #0f2942;
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .canvas-wrap {
+        position: relative;
+        background: #07090d;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 620px;
+        border-radius: 4px;
+        cursor: grab;
+        background: #090d14;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      #stats {
+        white-space: pre-wrap;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: var(--muted);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .hint {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .swatches {
+        display: flex;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--muted);
+        align-items: center;
+      }
+      .swatch {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .swatch i {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Tree Species</legend>
+          <label>
+            Species
+            <select name="species" aria-label="Tree species"></select>
+          </label>
+          <label>
+            Ring Seed Name
+            <input type="text" name="seed" value="amber-hollow-trees" aria-label="Ring seed" />
+          </label>
+          <label for="variant-input">
+            Variant <output for="variant-input" name="variantOut">0</output>
+            <input
+              id="variant-input"
+              type="range"
+              name="variant"
+              aria-label="Variant"
+              min="0"
+              max="3"
+              step="1"
+              value="0"
+            />
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Level of Detail &amp; Wind</legend>
+          <div class="btn-row">
+            <button type="button" data-lod="0" class="active">LOD 0 (Full)</button>
+            <button type="button" data-lod="1">LOD 1 (Merged)</button>
+          </div>
+          <label class="inline">
+            <span>Animate wind sway (attrs.y)</span>
+            <input type="checkbox" name="wind" checked />
+          </label>
+          <label class="inline">
+            <span>Show 2m scale marker &amp; grid</span>
+            <input type="checkbox" name="grid" checked />
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Camera</legend>
+          <div class="btn-row">
+            <button type="button" id="resetCam">Frame Tree</button>
+            <button type="button" id="topView">Top View</button>
+            <button type="button" id="underView">Look Up</button>
+          </div>
+        </fieldset>
+
+        <div id="stats"></div>
+      </form>
+
+      <section class="stage">
+        <div class="canvas-wrap">
+          <canvas id="view" width="1280" height="820"></canvas>
+          <div class="swatches" id="swatches"></div>
+          <div class="hint">
+            Drag to orbit · Scroll to zoom · Double-click to reset view. Amber post on right = 2.0 m reference scale.
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { plantSpecies } from '@arcward/content';
+      import { seedFromName } from '@arcward/rng';
+      import { growTree } from '../src/index.ts';
+
+      const form = document.getElementById('controls');
+      const speciesSelect = form.elements.namedItem('species');
+      const seedInput = form.elements.namedItem('seed');
+      const variantInput = form.elements.namedItem('variant');
+      const variantOut = form.elements.namedItem('variantOut');
+      const windCheck = form.elements.namedItem('wind');
+      const gridCheck = form.elements.namedItem('grid');
+      const statsEl = document.getElementById('stats');
+      const swatchesEl = document.getElementById('swatches');
+      const canvas = document.getElementById('view');
+      const lodButtons = Array.from(document.querySelectorAll('button[data-lod]'));
+
+      const allSpecies = plantSpecies();
+      const trees = allSpecies
+        .map((sp, index) => ({ sp, index }))
+        .filter((e) => e.sp.kind === 'tree');
+
+      for (const { sp } of trees) {
+        const opt = document.createElement('option');
+        opt.value = sp.id;
+        opt.textContent = `${sp.name} (${sp.shape.crown} · ${sp.shape.leaf})`;
+        speciesSelect.append(opt);
+      }
+
+      // Apply optional query params for reproducible views (?species=...&variant=...&lod=...&seed=...&wind=0).
+      const params = new URLSearchParams(location.search);
+      if (params.has('species')) speciesSelect.value = params.get('species');
+      if (params.has('seed')) seedInput.value = params.get('seed');
+      if (params.has('variant')) variantInput.value = params.get('variant');
+      if (params.get('wind') === '0') windCheck.checked = false;
+      let activeLod = params.get('lod') === '1' ? 1 : 0;
+
+      // Orbit camera state.
+      const cam = {
+        yaw: params.has('yaw') ? Number(params.get('yaw')) : 0.65,
+        pitch: params.has('pitch') ? Number(params.get('pitch')) : 0.24,
+        dist: 24,
+        targetY: 8,
+      };
+
+      const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
+      if (!gl) {
+        statsEl.textContent = 'WebGL2 unavailable in this browser.';
+        throw new Error('WebGL2 unavailable');
+      }
+
+      function compile(type, src) {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          throw new Error(gl.getShaderInfoLog(sh) || 'Shader compile failed');
+        }
+        return sh;
+      }
+
+      function linkProgram(vsSrc, fsSrc) {
+        const p = gl.createProgram();
+        gl.attachShader(p, compile(gl.VERTEX_SHADER, vsSrc));
+        gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+          throw new Error(gl.getProgramInfoLog(p) || 'Program link failed');
+        }
+        return p;
+      }
+
+      const treeProgram = linkProgram(
+        `#version 300 es
+        precision highp float;
+        layout(location = 0) in vec3 aPos;
+        layout(location = 1) in vec3 aNorm;
+        layout(location = 2) in vec2 aAttr;
+        uniform mat4 uViewProj;
+        uniform float uTime;
+        uniform float uWindAmp;
+        out vec3 vNorm;
+        out vec3 vWorld;
+        out vec2 vAttr;
+        void main() {
+          vec3 p = aPos;
+          float sway = aAttr.y * uWindAmp;
+          if (sway > 0.0001) {
+            float phase = uTime * 1.45 + p.x * 0.35 + p.z * 0.28 + p.y * 0.14;
+            p.x += sin(phase) * sway * 0.48;
+            p.z += cos(phase * 0.87 + 1.1) * sway * 0.32;
+            p.y -= abs(sin(phase)) * sway * 0.06;
+          }
+          vWorld = p;
+          vNorm = aNorm;
+          vAttr = aAttr;
+          gl_Position = uViewProj * vec4(p, 1.0);
+        }`,
+        `#version 300 es
+        precision highp float;
+        in vec3 vNorm;
+        in vec3 vWorld;
+        in vec2 vAttr;
+        uniform vec3 uCamPos;
+        uniform vec3 uBarkCol;
+        uniform vec3 uLeafCol0;
+        uniform vec3 uLeafCol1;
+        out vec4 fragColor;
+        void main() {
+          vec3 N = normalize(vNorm);
+          vec3 V = normalize(uCamPos - vWorld);
+          vec3 L = normalize(vec3(0.58, 0.74, 0.34));
+          vec3 leafTint = mix(uLeafCol0, uLeafCol1, clamp(0.2 + 0.55 * vAttr.y + 0.3 * N.y, 0.0, 1.0));
+          vec3 baseCol = mix(uBarkCol, leafTint, vAttr.x);
+
+          // Wrap diffuse + sky hemisphere fill + subtle Fresnel rim so canopies read richly.
+          float wrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
+          float hemi = 0.5 + 0.5 * N.y;
+          vec3 skyCol = vec3(0.32, 0.48, 0.72);
+          vec3 groundCol = vec3(0.16, 0.14, 0.12);
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.22 * vAttr.x;
+
+          vec3 col = baseCol * (vec3(1.18, 1.08, 0.96) * wrap + mix(groundCol, skyCol, hemi) * 0.52);
+          col += uLeafCol1 * fresnel;
+          col = col / (col + vec3(0.75));
+          col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+          fragColor = vec4(col, 1.0);
+        }`,
+      );
+
+      const lineProgram = linkProgram(
+        `#version 300 es
+        precision highp float;
+        layout(location = 0) in vec3 aPos;
+        layout(location = 1) in vec3 aCol;
+        uniform mat4 uViewProj;
+        out vec3 vCol;
+        void main() {
+          vCol = aCol;
+          gl_Position = uViewProj * vec4(aPos, 1.0);
+        }`,
+        `#version 300 es
+        precision highp float;
+        in vec3 vCol;
+        out vec4 fragColor;
+        void main() {
+          fragColor = vec4(vCol, 1.0);
+        }`,
+      );
+
+      // Build reference grid + 2.0 m vertical human-scale gauge line buffer.
+      const lineData = [];
+      const pushLine = (x0, y0, z0, x1, y1, z1, r, g, b) => {
+        lineData.push(x0, y0, z0, r, g, b, x1, y1, z1, r, g, b);
+      };
+      for (let i = -20; i <= 20; i += 2) {
+        const major = i % 10 === 0;
+        const c = major ? 0.24 : 0.13;
+        pushLine(i, 0, -20, i, 0, 20, c, c + 0.02, c + 0.05);
+        pushLine(-20, 0, i, 20, 0, i, c, c + 0.02, c + 0.05);
+      }
+      // X (red) and Z (blue) short origin axes + 2m reference post at x=3.2m.
+      pushLine(0, 0.01, 0, 2.5, 0.01, 0, 0.85, 0.25, 0.25);
+      pushLine(0, 0.01, 0, 0, 0.01, 2.5, 0.25, 0.55, 0.95);
+      pushLine(3.2, 0, 0, 3.2, 2.0, 0, 0.98, 0.72, 0.18);
+      pushLine(3.05, 2.0, 0, 3.35, 2.0, 0, 0.98, 0.72, 0.18);
+
+      const lineVao = gl.createVertexArray();
+      const lineVbo = gl.createBuffer();
+      const lineFloats = new Float32Array(lineData);
+      gl.bindVertexArray(lineVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, lineFloats, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      const lineVertCount = lineFloats.length / 6;
+
+      // Tree GPU buffers.
+      const treeVao = gl.createVertexArray();
+      const posBuf = gl.createBuffer();
+      const normBuf = gl.createBuffer();
+      const attrBuf = gl.createBuffer();
+      const idxBuf = gl.createBuffer();
+      gl.bindVertexArray(treeVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, attrBuf);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+
+      let currentMesh = null;
+      let currentEntry = trees[0];
+      let lastGrowMs = 0;
+
+      function cssRgb(rgb) {
+        const s = (c) => Math.round(Math.min(1, Math.max(0, c)) ** (1 / 2.2) * 255);
+        return `rgb(${s(rgb[0])}, ${s(rgb[1])}, ${s(rgb[2])})`;
+      }
+
+      function frameCamera() {
+        if (!currentMesh) return;
+        const h = currentMesh.heightM;
+        const r = currentMesh.radiusM;
+        cam.targetY = h * 0.46;
+        cam.dist = Math.max(h * 1.45, r * 2.55, 10);
+      }
+
+      function rebuildTree(resetCam) {
+        const chosenId = speciesSelect.value;
+        currentEntry = trees.find((e) => e.sp.id === chosenId) || trees[0];
+        const variant = Number(variantInput.value) | 0;
+        variantOut.textContent = String(variant);
+        const seedStr = seedInput.value.trim() || 'amber-hollow-trees';
+        const ringSeed = seedFromName(seedStr);
+
+        const t0 = performance.now();
+        currentMesh = growTree(currentEntry.sp, currentEntry.index, ringSeed, variant);
+        lastGrowMs = performance.now() - t0;
+
+        gl.bindVertexArray(treeVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, currentMesh.positions, gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, currentMesh.normals, gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, attrBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, currentMesh.attrs, gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, currentMesh.indices, gl.STATIC_DRAW);
+
+        if (resetCam) frameCamera();
+
+        const [lod0, lod1] = currentMesh.lods;
+        const { sp } = currentEntry;
+        statsEl.textContent = [
+          `species   : ${sp.id} (#${currentEntry.index})`,
+          `shape     : crown=${sp.shape.crown}, leaf=${sp.shape.leaf}, levels=${sp.shape.levels}`,
+          `variant   : ${variant} (seed="${seedStr}")`,
+          `bounds    : heightM=${currentMesh.heightM.toFixed(2)} m, radiusM=${currentMesh.radiusM.toFixed(2)} m`,
+          `triangles : LOD0=${lod0.count / 3} | LOD1=${lod1.count / 3} (active LOD ${activeLod})`,
+          `vertices  : ${currentMesh.positions.length / 3}`,
+          `growTree  : ${lastGrowMs.toFixed(3)} ms`,
+        ].join('\n');
+
+        swatchesEl.innerHTML = '';
+        for (const [label, col] of [
+          ['Bark', sp.barkColour],
+          ['Leaf 0', sp.leafColours[0]],
+          ['Leaf 1', sp.leafColours[1]],
+        ]) {
+          const el = document.createElement('span');
+          el.className = 'swatch';
+          el.innerHTML = `<i style="background:${cssRgb(col)}"></i>${label}`;
+          swatchesEl.append(el);
+        }
+      }
+
+      function syncLodButtons() {
+        for (const b of lodButtons) {
+          b.classList.toggle('active', Number(b.dataset.lod) === activeLod);
+        }
+      }
+
+      function mulMat4(a, b) {
+        const out = new Float32Array(16);
+        for (let c = 0; c < 4; c++) {
+          for (let r = 0; r < 4; r++) {
+            out[c * 4 + r] =
+              a[r] * b[c * 4] +
+              a[4 + r] * b[c * 4 + 1] +
+              a[8 + r] * b[c * 4 + 2] +
+              a[12 + r] * b[c * 4 + 3];
+          }
+        }
+        return out;
+      }
+
+      function perspective(fovy, aspect, near, far) {
+        const f = 1 / Math.tan(fovy / 2);
+        const nf = 1 / (near - far);
+        const m = new Float32Array(16);
+        m[0] = f / aspect;
+        m[5] = f;
+        m[10] = (far + near) * nf;
+        m[11] = -1;
+        m[14] = 2 * far * near * nf;
+        return m;
+      }
+
+      function lookAt(eye, target) {
+        let zx = eye[0] - target[0];
+        let zy = eye[1] - target[1];
+        let zz = eye[2] - target[2];
+        const zLen = Math.hypot(zx, zy, zz) || 1;
+        zx /= zLen;
+        zy /= zLen;
+        zz /= zLen;
+
+        // Up = (0, 1, 0)
+        let xx = zz;
+        let xy = 0;
+        let xz = -zx;
+        const xLen = Math.hypot(xx, xy, xz);
+        if (xLen < 1e-5) {
+          xx = 1;
+          xy = 0;
+          xz = 0;
+        } else {
+          xx /= xLen;
+          xz /= xLen;
+        }
+        const yx = zy * xz - zz * xy;
+        const yy = zz * xx - zx * xz;
+        const yz = zx * xy - zy * xx;
+
+        const m = new Float32Array(16);
+        m[0] = xx;
+        m[4] = xy;
+        m[8] = xz;
+        m[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+        m[1] = yx;
+        m[5] = yy;
+        m[9] = yz;
+        m[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+        m[2] = zx;
+        m[6] = zy;
+        m[10] = zz;
+        m[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+        m[15] = 1;
+        return m;
+      }
+
+      function resizeCanvas() {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const w = Math.max(320, Math.floor(canvas.clientWidth * dpr));
+        const h = Math.max(240, Math.floor(canvas.clientHeight * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+      }
+
+      function render(nowMs) {
+        resizeCanvas();
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.clearColor(0.045, 0.062, 0.095, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.BACK);
+
+        const cp = Math.cos(cam.pitch);
+        const sp = Math.sin(cam.pitch);
+        const eye = [
+          Math.cos(cam.yaw) * cp * cam.dist,
+          cam.targetY + sp * cam.dist,
+          Math.sin(cam.yaw) * cp * cam.dist,
+        ];
+        const proj = perspective((44 * Math.PI) / 180, canvas.width / canvas.height, 0.1, 400);
+        const view = lookAt(eye, [0, cam.targetY, 0]);
+        const viewProj = mulMat4(proj, view);
+
+        if (gridCheck.checked) {
+          gl.useProgram(lineProgram);
+          gl.uniformMatrix4fv(gl.getUniformLocation(lineProgram, 'uViewProj'), false, viewProj);
+          gl.bindVertexArray(lineVao);
+          gl.drawArrays(gl.LINES, 0, lineVertCount);
+        }
+
+        if (currentMesh) {
+          const slice = currentMesh.lods[activeLod];
+          const { sp: species } = currentEntry;
+          gl.useProgram(treeProgram);
+          gl.uniformMatrix4fv(gl.getUniformLocation(treeProgram, 'uViewProj'), false, viewProj);
+          gl.uniform1f(gl.getUniformLocation(treeProgram, 'uTime'), nowMs * 0.001);
+          gl.uniform1f(
+            gl.getUniformLocation(treeProgram, 'uWindAmp'),
+            windCheck.checked ? 1.0 : 0.0,
+          );
+          gl.uniform3fv(gl.getUniformLocation(treeProgram, 'uCamPos'), eye);
+          gl.uniform3fv(gl.getUniformLocation(treeProgram, 'uBarkCol'), species.barkColour);
+          gl.uniform3fv(gl.getUniformLocation(treeProgram, 'uLeafCol0'), species.leafColours[0]);
+          gl.uniform3fv(gl.getUniformLocation(treeProgram, 'uLeafCol1'), species.leafColours[1]);
+
+          gl.bindVertexArray(treeVao);
+          gl.drawElements(gl.TRIANGLES, slice.count, gl.UNSIGNED_INT, slice.first * 4);
+        }
+
+        requestAnimationFrame(render);
+      }
+
+      // Orbit & zoom interactions.
+      let dragging = false;
+      let lastX = 0;
+      let lastY = 0;
+      canvas.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        canvas.setPointerCapture(e.pointerId);
+      });
+      canvas.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        cam.yaw += dx * 0.008;
+        cam.pitch = Math.max(-0.55, Math.min(1.42, cam.pitch + dy * 0.007));
+      });
+      canvas.addEventListener('pointerup', () => {
+        dragging = false;
+      });
+      canvas.addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault();
+          cam.dist = Math.max(3, Math.min(140, cam.dist * Math.exp(e.deltaY * 0.001)));
+        },
+        { passive: false },
+      );
+      canvas.addEventListener('dblclick', () => frameCamera());
+
+      speciesSelect.addEventListener('change', () => rebuildTree(true));
+      variantInput.addEventListener('input', () => rebuildTree(false));
+      seedInput.addEventListener('input', () => rebuildTree(false));
+      for (const b of lodButtons) {
+        b.addEventListener('click', () => {
+          activeLod = Number(b.dataset.lod);
+          syncLodButtons();
+          rebuildTree(false);
+        });
+      }
+      document.getElementById('resetCam').addEventListener('click', () => {
+        cam.yaw = 0.65;
+        cam.pitch = 0.24;
+        frameCamera();
+      });
+      document.getElementById('topView').addEventListener('click', () => {
+        cam.pitch = 1.38;
+        frameCamera();
+      });
+      document.getElementById('underView').addEventListener('click', () => {
+        cam.pitch = -0.38;
+        cam.targetY = currentMesh ? currentMesh.heightM * 0.55 : 8;
+      });
+
+      syncLodButtons();
+      rebuildTree(true);
+      requestAnimationFrame(render);
+    </script>
+  </body>
+</html>

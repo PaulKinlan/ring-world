@@ -30,6 +30,7 @@ export {
   sampleProvinceInto,
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
+export { growTree } from './life/shapes/grow.ts';
 export {
   generateOverview,
   overviewSize,
