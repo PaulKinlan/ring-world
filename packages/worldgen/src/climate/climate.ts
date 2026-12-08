@@ -85,7 +85,7 @@ export interface RingClimate {
 const climates = new WeakMap<RingContext, RingClimate>();
 
 /** Coarse ground height (builder layout plus rim spill, no local terrain), metres. */
-function coarseHeight(ctx: RingContext, sNorm: number, uNorm: number): number {
+function coarseHeightAt(ctx: RingContext, sNorm: number, uNorm: number, uAbs: number): number {
   const raw = evalBuilderRaw(
     ctx.builderSeed,
     ctx.builderPeriodS,
@@ -96,7 +96,6 @@ function coarseHeight(ctx: RingContext, sNorm: number, uNorm: number): number {
     sNorm,
     uNorm,
   );
-  const uAbs = uNorm < 0 ? -uNorm : uNorm;
   return (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M + evalRimHeight(uAbs, raw);
 }
 
@@ -171,6 +170,73 @@ function stepCell(h: number, hUp: number, qIn: number, waterM: number, k: StepK)
   return F + (qIn - F) * k.landKeep * lift;
 }
 
+/** Reusable scratch for precomputed per-cell orographic lift factors in {@link marchRow}. */
+let liftScratch = new Float64Array(GRID_MAX_S);
+
+/** Internal strided moisture march over `rowLength` cells starting at `rowOffset`. */
+function marchRowAt(
+  heights: Float32Array,
+  windSign: 1 | -1,
+  waterM: number,
+  k: StepK,
+  out: Float64Array | Float32Array,
+  qIn: Float64Array | undefined,
+  rowOffset: number,
+  rowLength: number,
+): void {
+  const ns = rowLength;
+  if (ns <= 0) return;
+  const { landKeep, seaKeep, landMeanK, seaMeanK, perLength } = k;
+  const F = LAND_MOISTURE_FLOOR;
+
+  if (liftScratch.length < ns) liftScratch = new Float64Array(ns);
+  const lift = liftScratch;
+
+  // Precompute sea (-1) vs land orographic lift factor in wind order once before iterating
+  // laps: heights are fixed across laps and q stays >= F starting from 0.5.
+  for (let n = 0; n < ns; n++) {
+    const i = windSign === 1 ? n : ns - 1 - n;
+    const h = heights[rowOffset + i] as number;
+    if (h <= waterM) {
+      lift[n] = -1;
+    } else {
+      const iUp = windSign === 1 ? (n === 0 ? ns - 1 : n - 1) : n === 0 ? 0 : i + 1;
+      const hUp = heights[rowOffset + iUp] as number;
+      const rise = h - Math.max(hUp, waterM);
+      lift[n] = rise > 0 ? dexp(-rise / OROGRAPHIC_HEIGHT_M) : 1;
+    }
+  }
+
+  let q = 0.5;
+  for (let lap = 0; lap < MAX_LAPS; lap++) {
+    let cur = q;
+    for (let n = 0; n < ns; n++) {
+      const l = lift[n] as number;
+      if (l < 0) cur = 1 - (1 - cur) * seaKeep;
+      else cur = F + (cur - F) * landKeep * l;
+    }
+    const d = cur - q;
+    q = cur;
+    if (d < 1e-12 && d > -1e-12) break;
+  }
+
+  let cur = q;
+  for (let n = 0; n < ns; n++) {
+    const i = windSign === 1 ? n : ns - 1 - n;
+    if (qIn) qIn[i] = cur;
+    const l = lift[n] as number;
+    if (l < 0) {
+      out[rowOffset + i] = 0.5 * (1 - (1 - cur) * seaMeanK);
+      cur = 1 - (1 - cur) * seaKeep;
+    } else {
+      const flatMean = F + (cur - F) * landMeanK;
+      const extra = (cur - F) * landKeep * (1 - l) * perLength;
+      out[rowOffset + i] = Math.min(4 * Math.max(cur, F), flatMean + extra);
+      cur = F + (cur - F) * landKeep * l;
+    }
+  }
+}
+
 /**
  * Walk one row of the climate grid downwind round the ring and write each cell's rain
  * factor into `out` (1 = a flat coast in fully moist air), and the moisture entering
@@ -191,27 +257,41 @@ export function marchRow(
   out: Float64Array,
   qIn?: Float64Array,
 ): void {
-  const ns = heights.length;
+  if (heights.length === 0) return;
   const k = stepK(cellM, rainoutM, rechargeM);
-  const lap = (q0: number, record: boolean): number => {
-    let q = q0;
-    for (let n = 0; n < ns; n++) {
-      const i = windSign === 1 ? n : ns - 1 - n;
-      const iUp = floorMod(i - windSign, ns);
-      if (record && qIn) qIn[i] = q;
-      q = stepCell(heights[i] as number, heights[iUp] as number, q, waterM, k);
-      if (record) out[i] = stepRain;
+  marchRowAt(heights, windSign, waterM, k, out, qIn, 0, heights.length);
+}
+
+/**
+ * Walk one column outward from its centre cell in direction `dir` (-1 or +1) over strided
+ * grid storage, writing rain factors (or updating the max weighted rain factor) into `out`.
+ */
+function marchColumnDir(
+  heights: Float32Array,
+  colOffset: number,
+  stride: number,
+  nu: number,
+  dir: 1 | -1,
+  qCentre: number,
+  waterM: number,
+  k: StepK,
+  out: Float64Array | Float32Array,
+  weight: number,
+  keepMax: boolean,
+): void {
+  const c = (nu - 1) >> 1;
+  let q = qCentre;
+  for (let j = c + dir; j >= 0 && j < nu; j += dir) {
+    const idx = colOffset + j * stride;
+    const prevIdx = colOffset + (j - dir) * stride;
+    q = stepCell(heights[idx] as number, heights[prevIdx] as number, q, waterM, k);
+    const v = weight * stepRain;
+    if (keepMax) {
+      if (v > (out[idx] as number)) out[idx] = v;
+    } else {
+      out[idx] = v;
     }
-    return q;
-  };
-  let q = 0.5;
-  for (let n = 0; n < MAX_LAPS; n++) {
-    const next = lap(q, false);
-    const d = next - q;
-    q = next;
-    if (d < 1e-12 && d > -1e-12) break;
   }
-  lap(q, true);
 }
 
 /**
@@ -233,14 +313,22 @@ export function marchAcross(
   const nu = heights.length;
   const c = (nu - 1) >> 1;
   const k = stepK(cellM, rainoutM, rechargeM);
-  for (const dir of [-1, 1]) {
-    let q = qCentre;
-    for (let j = c + dir; j >= 0 && j < nu; j += dir) {
-      q = stepCell(heights[j] as number, heights[j - dir] as number, q, waterM, k);
-      out[j] = stepRain;
+  marchColumnDir(heights, 0, 1, nu, -1, qCentre, waterM, k, out, 1, false);
+  marchColumnDir(heights, 0, 1, nu, 1, qCentre, waterM, k, out, 1, false);
+  out[c] = 0;
+}
+
+/** One pass of a [1, 2, 1] / 4 blur across rows (clamped at the rims). */
+function blurRowsOnce(src: Float32Array, dst: Float32Array, ns: number, nu: number): void {
+  for (let j = 0; j < nu; j++) {
+    const a = (j > 0 ? j - 1 : 0) * ns;
+    const b = j * ns;
+    const c = (j < nu - 1 ? j + 1 : nu - 1) * ns;
+    for (let i = 0; i < ns; i++) {
+      dst[b + i] =
+        ((src[a + i] as number) + 2 * (src[b + i] as number) + (src[c + i] as number)) * 0.25;
     }
   }
-  out[c] = 0;
 }
 
 /** Build (or fetch) the climate grid for a ring. Deterministic; about 2 to 20 ms once. */
@@ -263,7 +351,9 @@ export function ringClimate(ctx: RingContext): RingClimate {
   const heightM = new Float32Array(ns * nu);
   for (let j = 0; j < nu; j++) {
     const uNorm = -1 + (2 * j) / (nu - 1);
-    for (let i = 0; i < ns; i++) heightM[j * ns + i] = coarseHeight(ctx, i / ns, uNorm);
+    const uAbs = uNorm < 0 ? -uNorm : uNorm;
+    const rowOff = j * ns;
+    for (let i = 0; i < ns; i++) heightM[rowOff + i] = coarseHeightAt(ctx, i / ns, uNorm, uAbs);
   }
 
   // Moisture lengths: Earth-like, but on rings whose builder layout is far larger than
@@ -273,46 +363,37 @@ export function ringClimate(ctx: RingContext): RingClimate {
   const builderCellM = ctx.spec.circumferenceM / ctx.builderPeriodS;
   const rainoutM = Math.max(RAINOUT_LENGTH_M, 0.5 * builderCellM, cellM);
   const rechargeM = rainoutM * (RECHARGE_LENGTH_M / RAINOUT_LENGTH_M);
+  const kRow = stepK(cellM, rainoutM, rechargeM);
   const rain = new Float32Array(ns * nu);
-  const raw = new Float64Array(ns);
-  const qRow = new Float64Array(ns);
   const centre = (nu - 1) >> 1;
   const qCentre = new Float64Array(ns);
   for (let j = 0; j < nu; j++) {
-    const row = heightM.subarray(j * ns, (j + 1) * ns);
-    marchRow(row, windSign, ctx.waterLevelM, cellM, rainoutM, rechargeM, raw, qRow);
-    for (let i = 0; i < ns; i++) rain[j * ns + i] = raw[i] as number;
-    if (j === centre) qCentre.set(qRow);
+    marchRowAt(
+      heightM,
+      windSign,
+      ctx.waterLevelM,
+      kRow,
+      rain,
+      j === centre ? qCentre : undefined,
+      j * ns,
+      ns,
+    );
   }
   // Across the ring: each cell keeps the wetter of the two moisture sources.
   const cellUM = ctx.spec.widthM / (nu - 1);
   const rainoutU = Math.max(RAINOUT_LENGTH_M, 0.5 * builderCellM, cellUM);
   const rechargeU = rainoutU * (RECHARGE_LENGTH_M / RAINOUT_LENGTH_M);
-  const col = new Float32Array(nu);
-  const across = new Float64Array(nu);
+  const kU = stepK(cellUM, rainoutU, rechargeU);
   for (let i = 0; i < ns; i++) {
-    for (let j = 0; j < nu; j++) col[j] = heightM[j * ns + i] as number;
-    marchAcross(col, qCentre[i] as number, ctx.waterLevelM, cellUM, rainoutU, rechargeU, across);
-    for (let j = 0; j < nu; j++) {
-      const v = ACROSS_WEIGHT * (across[j] as number);
-      if (v > (rain[j * ns + i] as number)) rain[j * ns + i] = v;
-    }
+    const qC = qCentre[i] as number;
+    marchColumnDir(heightM, i, ns, nu, -1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
+    marchColumnDir(heightM, i, ns, nu, 1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
   }
 
   // Air mixes across the ring's width too: blur rows [1, 2, 1] twice (rows clamp at the rims).
   const tmp = new Float32Array(ns * nu);
-  for (let pass = 0; pass < 2; pass++) {
-    for (let j = 0; j < nu; j++) {
-      const a = (j > 0 ? j - 1 : 0) * ns;
-      const b = j * ns;
-      const c = (j < nu - 1 ? j + 1 : nu - 1) * ns;
-      for (let i = 0; i < ns; i++) {
-        tmp[b + i] =
-          ((rain[a + i] as number) + 2 * (rain[b + i] as number) + (rain[c + i] as number)) * 0.25;
-      }
-    }
-    rain.set(tmp);
-  }
+  blurRowsOnce(rain, tmp, ns, nu);
+  blurRowsOnce(tmp, rain, ns, nu);
 
   const noiseOctaves: Octaves = {
     octaves: 2,

@@ -169,6 +169,27 @@ describe('climate fields', () => {
     expect(fine[oneLength] as number).toBeCloseTo(expected, 2);
   });
 
+  it('marchRow gives mirrored results under reversed windSign on mixed sea and mountains', () => {
+    const n = 128;
+    const fwd = new Float32Array(n);
+    const rev = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const h = i < 40 ? -200 : i === 70 ? 3200 : i < 70 ? 200 + (i - 40) * 60 : 400;
+      fwd[i] = h;
+      rev[n - 1 - i] = h;
+    }
+    const outFwd = new Float64Array(n);
+    const outRev = new Float64Array(n);
+    const qFwd = new Float64Array(n);
+    const qRev = new Float64Array(n);
+    marchRow(fwd, 1, 0, 50_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, outFwd, qFwd);
+    marchRow(rev, -1, 0, 50_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, outRev, qRev);
+    for (let i = 0; i < n; i++) {
+      expect(outRev[n - 1 - i]).toBe(outFwd[i]);
+      expect(qRev[n - 1 - i]).toBe(qFwd[i]);
+    }
+  });
+
   it('climateInto reuses its output object', () => {
     const ctx = ctxFor('climate-into');
     const out = createClimateSample();
@@ -187,19 +208,30 @@ describe('climate fields', () => {
   }
 
   it('builds the grid quickly (budget 20 ms per ring; fails only at 10x)', async () => {
-    // Warm up the JIT, then take the best of five spaced fresh builds per preset: CI runners
-    // share CPU across concurrent packages, so unspaced retries land inside a single burst.
-    ringClimate(ctxFor('climate-perf-warm'));
+    // Warm up the JIT across small, bishop (windSign -1), and great (1024-wide rim path),
+    // then take the best of six spaced fresh builds per preset: CI runners share CPU across
+    // concurrent packages, so unspaced retries land inside a single burst.
+    ringClimate(ctxFor('climate-perf-warm-small', presets.small));
+    ringClimate(ctxFor('climate-perf-warm-bishop', presets.bishop));
+    ringClimate(ctxFor('climate-perf-warm-great', presets.great));
+    const runs = 6;
     for (const [name, overrides] of Object.entries(presets)) {
+      const ctxs = Array.from({ length: runs }, (_, r) =>
+        ctxFor(`climate-perf-${name}-${r}`, overrides),
+      );
       let size = '';
-      const best = await bestOf(5, (r) => {
-        const ctx = ctxFor(`climate-perf-${name}-${r}`, overrides);
-        const t0 = performance.now();
-        const g = ringClimate(ctx);
-        const elapsed = performance.now() - t0;
-        size = `${g.ns} x ${g.nu}`;
-        return elapsed;
-      });
+      const best = await bestOf(
+        runs,
+        (r) => {
+          const ctx = ctxs[r] as ReturnType<typeof ringContext>;
+          const t0 = performance.now();
+          const g = ringClimate(ctx);
+          const elapsed = performance.now() - t0;
+          size = `${g.ns} x ${g.nu}`;
+          return elapsed;
+        },
+        150,
+      );
       console.log(`climate grid ${name}: ${best.toFixed(2)} ms (${size})`);
       expect(best).toBeLessThan(200);
     }
