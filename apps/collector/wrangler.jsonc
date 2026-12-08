@@ -1,0 +1,63 @@
+// The Arcward Worker: serves the built game and collects telemetry (plan section 10).
+// Database and dataset ids are placeholders until the deploy-pipeline task fills them.
+// Never deploy to production by hand: deploys happen from CI (task deploy-pipeline).
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "arcward",
+  "main": "src/worker.ts",
+  // Newest date the pinned local runtime supports; raise it with the wrangler version.
+  "compatibility_date": "2026-08-15",
+  "assets": {
+    // The Vite build of apps/web. For the collector on its own, `pnpm dev:fixture`
+    // serves fixtures/ instead.
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    // The Worker runs first on every request, so every response gets the headers.
+    "run_worker_first": true,
+    // Unknown paths (/r/<address>, /w/<ring>) serve index.html.
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "OBS_DB",
+      "database_name": "arcward_obs",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs" }],
+  "vars": {
+    // enforce | report-only: report-only sends the -Report-Only isolation headers.
+    "ISOLATION_MODE": "enforce",
+    // dev | preview | prod
+    "ENV": "dev"
+  },
+  "observability": { "enabled": true },
+  "env": {
+    // Preview versions (one per pull request) write to their own database.
+    "preview": {
+      "d1_databases": [
+        {
+          "binding": "OBS_DB",
+          "database_name": "arcward_obs_preview",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs_preview" }],
+      "vars": { "ISOLATION_MODE": "enforce", "ENV": "preview" }
+    },
+    "production": {
+      "d1_databases": [
+        {
+          "binding": "OBS_DB",
+          "database_name": "arcward_obs",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs" }],
+      "vars": { "ISOLATION_MODE": "enforce", "ENV": "prod" }
+    }
+  }
+}

@@ -41,6 +41,10 @@ export function readTasks(root: string): { tasks: Task[]; errors: string[] } {
       );
       continue;
     }
+    if (typeof fm !== 'object' || fm === null || Array.isArray(fm)) {
+      errors.push(`${where}: front matter must be a list of key: value fields`);
+      continue;
+    }
     const t = fm as unknown as Task;
     const id = file.slice(0, -3);
     if (t.id !== id) errors.push(`${where}: id '${String(t.id)}' must match the file name '${id}'`);
@@ -52,8 +56,10 @@ export function readTasks(root: string): { tasks: Task[]; errors: string[] } {
     if (typeof t.package !== 'string') errors.push(`${where}: package is required`);
     if (!Array.isArray(t.owns) || t.owns.length === 0)
       errors.push(`${where}: owns must list files or folders`);
-    if (!Array.isArray(t.depends_on))
-      errors.push(`${where}: depends_on must be a list (may be empty)`);
+    if (!Array.isArray(t.depends_on) || t.depends_on.some((d) => typeof d !== 'string')) {
+      errors.push(`${where}: depends_on must be a list of task ids (may be empty)`);
+      t.depends_on = [];
+    }
     if (typeof t.critical_path !== 'boolean')
       errors.push(`${where}: critical_path must be true or false`);
     if (!['S', 'M', 'L'].includes(t.size)) errors.push(`${where}: size must be S, M or L`);

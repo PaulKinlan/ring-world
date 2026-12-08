@@ -13,7 +13,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "db:migrate:local": "wrangler d1 migrations apply OBS_DB --local",
+    "dev:fixture": "wrangler d1 migrations apply OBS_DB --local && wrangler dev --assets fixtures --local-protocol https"
   },
   "dependencies": {
     "@arcward/core": "workspace:*"
