@@ -15,12 +15,13 @@ struct GroundCoverParams {
   gridInfo: vec4<f32>,      // tableOriginDs, tableOriginDu, maxRangeM, fadeStartM
   gridCellInfo: vec4<i32>,  // tableWrapCellS, tableWrapCellU, minRelCellS, minRelCellU
   gridDims: vec4<u32>,      // cols, rows, speciesCount, materialCount
-  worldParams: vec4<f32>,   // waterLevelM, windStrength, detailLevel, animTimeS
-  camFwd: vec4<f32>,        // fwdS, fwdU, maxClumpsAsF32, minHorizDot
+  worldParams: vec4<f32>,   // waterLevelM, windStrength, maxBaseDensityProb, unused
+  camFwd: vec4<f32>,        // fwdS, fwdU, maxClumpsAsF32, cos(view cone half-angle) or -1
   tiles: array<vec4<f32>, 9>,
   materials: array<vec4<f32>, 8>,
-  matMeta: vec4<u32>,       // waterId, grassId, unused, unused
+  matMeta: vec4<u32>,       // waterId, f32 bits of max clump amplitude, f32 bits of min, unused
   species: array<SpeciesGpu, 8>,
+  wind: vec4<f32>,          // gust, wave, flutter phase (see groundcover.wgsl), unused
 };
 
 struct ClumpInstance {
@@ -54,6 +55,8 @@ const CELL_WRAP_COUNT: u32 = 524288u;
 const CELL_WRAP_U_COUNT: u32 = 16777216u;
 const MAT_UV_MIN: f32 = 0.5 / 65.0;
 const MAT_UV_MAX: f32 = 64.5 / 65.0;
+// Lateral slack outside the view cone (m); CONE_MARGIN_M in cell.ts.
+const CONE_MARGIN_M: f32 = 0.75;
 
 fn hashU32(xIn: u32) -> u32 {
   var x = xIn;
@@ -111,6 +114,15 @@ fn regionalPatchNoise(cs: i32, cu: i32, salt: u32) -> f32 {
   return mix(mix(n00, n10, sx), mix(n01, n11, sx), sy);
 }
 
+// Value inside one terrain quad on the triangles the terrain mesh draws: terrain/mesh.ts
+// splits every quad along v00 - v11. Mirrors triangleLerp in cell.ts.
+fn triangleLerp(v00: f32, v10: f32, v01: f32, v11: f32, bx: f32, by: f32) -> f32 {
+  if (bx >= by) {
+    return v00 + (v10 - v00) * bx + (v11 - v10) * by;
+  }
+  return v00 + (v01 - v00) * by + (v11 - v01) * bx;
+}
+
 fn sampleTerrainHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32) -> vec2<f32> {
   let cx = clamp(gx, 1.0, 65.0);
   let cy = clamp(gy, 1.0, 65.0);
@@ -132,8 +144,8 @@ fn sampleTerrainHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32) -> vec2<f3
   let w01 = select(0.0, 1.0, r01 < waterLevel);
   let w11 = select(0.0, 1.0, r11 < waterLevel);
   return vec2<f32>(
-    mix(mix(h00, h10, bx), mix(h01, h11, bx), by),
-    mix(mix(w00, w10, bx), mix(w01, w11, bx), by),
+    triangleLerp(h00, h10, h01, h11, bx, by),
+    triangleLerp(w00, w10, w01, w11, bx, by),
   );
 }
 
@@ -194,9 +206,16 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let horizFwd = dot(toRoot, params.camFwd.xy);
-  if (horizDist > 1.0 && horizFwd < params.camFwd.w * horizDist) {
-    return;
+  // View cone from the pitched frustum (frustumAzimuthHalfAngle in cell.ts): drop clumps more
+  // than CONE_MARGIN_M outside it. coneCos is -1 when every direction is in view.
+  let coneCos = params.camFwd.w;
+  if (coneCos > -1.0) {
+    let horizFwd = dot(toRoot, params.camFwd.xy);
+    let lateral = sqrt(max(0.0, horizDist * horizDist - horizFwd * horizFwd));
+    let coneSin = sqrt(max(0.0, 1.0 - coneCos * coneCos));
+    if (lateral * coneCos - horizFwd * coneSin > CONE_MARGIN_M) {
+      return;
+    }
   }
 
   let tileCoord = vec2<f32>(cellRelS, cellRelU) * (1.0 / 128.0);
@@ -210,11 +229,14 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tileUv = tileCoord - vec2<f32>(f32(tx), f32(ty));
   let atlasUv = entry.xy + tileUv * entry.z;
 
-  // Reject impossible cells via pure-ALU clump density bound BEFORE reading terrain textures.
+  // Reject cells no species can occupy, before reading terrain textures. Above the noise mean
+  // the largest clump amplitude gives the highest density; below it the smallest does
+  // (clumpDensityUpperBound in cell.ts).
   let clump = cellClumpNoise(cs, cu);
   let maxP = params.worldParams.z;
-  let maxClumpAmp = bitcast<f32>(params.matMeta.y);
-  let upperDens = clamp(maxP * (1.0 + maxClumpAmp * (clump * 2.0 - 1.0)), 0.0, 1.0);
+  let clumpSigned = clump * 2.0 - 1.0;
+  let boundAmp = select(bitcast<f32>(params.matMeta.z), bitcast<f32>(params.matMeta.y), clumpSigned > 0.0);
+  let upperDens = clamp(maxP * (1.0 + boundAmp * clumpSigned), 0.0, 1.0);
   if (spawnDraw >= upperDens) {
     return;
   }

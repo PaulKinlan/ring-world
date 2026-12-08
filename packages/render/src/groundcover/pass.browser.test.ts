@@ -8,6 +8,7 @@ import {
   type TileData,
   type TileKey,
 } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
@@ -117,6 +118,15 @@ function diffPixels(a: Uint8Array, b: Uint8Array): number {
   return diff;
 }
 
+/** Fraction of pixels with any channel above 40: guards against comparing night frames. */
+function litFraction(rgba: Uint8Array): number {
+  let lit = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (Math.max(rgba[i] ?? 0, rgba[i + 1] ?? 0, rgba[i + 2] ?? 0) > 40) lit++;
+  }
+  return lit / (rgba.length / 4);
+}
+
 describe('GroundCoverPass (WebGPU)', () => {
   it('discovers behind ?flags=render-ground-cover at order 240 without activating unflagged', () => {
     const all = discoverPasses();
@@ -136,6 +146,9 @@ describe('GroundCoverPass (WebGPU)', () => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
     const ringKey = computeRingKey(ring);
+    // Midday at the camera. A fixed clock time can be night here, when every frame is black
+    // and frame comparisons prove nothing.
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
 
     // 1. Bare TerrainPass baseline on flat grass at h = 25 m
     const bare = createHarness('low', false, 'bloom-downs');
@@ -149,7 +162,11 @@ describe('GroundCoverPass (WebGPU)', () => {
       }
     }
     for (const tile of grassTiles) bare.terrain.preloadTile(tile);
-    bare.view.set({ ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2 }, true);
+    // Same time of day as the covered frame below, so only ground cover can make them differ.
+    bare.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
     const bareShot = (await captureFrame(bare.r)).rgba;
 
     // 2. TerrainPass + GroundCoverPass on the same flat grass tiles
@@ -159,26 +176,29 @@ describe('GroundCoverPass (WebGPU)', () => {
     await waitFor(() => withCover.r.stats.passes.includes('groundcover'));
     preloadNeighborhood(withCover.terrain, withCover.groundCover, grassTiles);
     withCover.view.set(
-      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: 43200 },
+      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
       true,
     );
     const grassShot = (await captureFrame(withCover.r)).rgba;
 
     expect(withCover.groundCover.stats.enabled).toBe(true);
     expect(withCover.groundCover.stats.drawnCells).toBeGreaterThan(100);
-    // Significant grass blades visibly differ from bare soil/grass texture.
+    // `drawnCells` counts candidate cells; this is how many clumps the compute pass kept.
+    expect(await withCover.groundCover.readClumpCount()).toBeGreaterThan(100);
+    // Both frames are daylit, at the same time, so blades are the only difference.
+    expect(litFraction(bareShot)).toBeGreaterThan(0.5);
     expect(diffPixels(bareShot, grassShot)).toBeGreaterThan(200);
 
     // 3. Flying speed > 50 m/s turns ground cover off cleanly (matches bare terrain frame).
     // Two ticks moving 4 m per 50 ms tick (= 80 m/s), spaced by a brief wait so interpolateView advances (alpha > 0).
     withCover.view.set(
-      { ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 },
+      { ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS },
       false,
     );
     await new Promise((res) => setTimeout(res, 15));
     await captureFrame(withCover.r);
     withCover.view.set(
-      { ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 },
+      { ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS },
       false,
     );
     await new Promise((res) => setTimeout(res, 15));
@@ -187,9 +207,9 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(withCover.groundCover.stats.enabled).toBe(false);
     expect(withCover.groundCover.stats.drawnCells).toBe(0);
 
-    // Capture bare at the exact s = 36..40 band & timeS = 43200 for parity when groundcover is off.
-    bare.view.set({ ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 }, false);
-    bare.view.set({ ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: 43200 }, false);
+    // Capture bare at the same s = 36..40 band and time for parity when ground cover is off.
+    bare.view.set({ ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS }, false);
+    bare.view.set({ ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS }, false);
     await new Promise((res) => setTimeout(res, 15));
     const bareFastShot = (await captureFrame(bare.r)).rgba;
     expect(diffPixels(bareFastShot, fastShot)).toBe(0);
@@ -207,16 +227,24 @@ describe('GroundCoverPass (WebGPU)', () => {
       }
     }
     preloadNeighborhood(waterH.terrain, waterH.groundCover, waterTiles);
-    waterH.view.set({ ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2 }, true);
+    waterH.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
     const waterShot = (await captureFrame(waterH.r)).rgba;
+    expect(await waterH.groundCover.readClumpCount()).toBe(0);
 
     const bareWater = createHarness('low', false);
     await bareWater.r.start();
     bareWater.r.setRing(ring);
     await waitFor(() => bareWater.r.stats.passes.includes('terrain'));
     for (const tile of waterTiles) bareWater.terrain.preloadTile(tile);
-    bareWater.view.set({ ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2 }, true);
+    bareWater.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
     const bareWaterShot = (await captureFrame(bareWater.r)).rgba;
+    expect(litFraction(bareWaterShot)).toBeGreaterThan(0.5);
     expect(diffPixels(bareWaterShot, waterShot)).toBe(0);
 
     expect(withCover.fatalErrors).toEqual([]);
@@ -246,12 +274,23 @@ describe('GroundCoverPass (WebGPU)', () => {
 
     const groundH = syntheticHeightAt(ring, ts0, s, u);
     view.set(
-      { ts0, s, u, h: groundH + 1.8, yaw: 0.25, pitch: -0.25, fovRad: 1.2, timeS: 43_200 },
+      {
+        ts0,
+        s,
+        u,
+        h: groundH + 1.8,
+        yaw: 0.25,
+        pitch: -0.25,
+        fovRad: 1.2,
+        timeS: timeForDayFraction(ring, ts0 * 64 + s, 0.5),
+      },
       true,
     );
     const shot = (await captureFrame(r)).rgba;
     expect(fatalErrors).toEqual([]);
     expect(groundCover.stats.drawnCells).toBeGreaterThan(500);
+    expect(await groundCover.readClumpCount()).toBeGreaterThan(100);
+    expect(litFraction(shot)).toBeGreaterThan(0.5);
 
     const stored = await commands.readFile(GOLDEN).catch(() => null);
     let b64 = '';

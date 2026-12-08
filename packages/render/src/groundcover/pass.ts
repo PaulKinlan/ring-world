@@ -6,7 +6,6 @@ import type { GroundcoverSpecies } from '@arcward/content';
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
-  floorMod,
   PASS_ORDER,
   type Quality,
   type RenderPass,
@@ -23,7 +22,9 @@ import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain
 import type { TileJobClient } from '../terrain/stream.ts';
 import {
   CELLS_PER_HA,
+  clumpAmplitude,
   computeGridFrameInto,
+  computeWindPhasesInto,
   createGridFrame,
   MAX_GROUNDCOVER_SPEED_MPS,
 } from './cell.ts';
@@ -49,9 +50,6 @@ import {
 
 export const flag = 'render-ground-cover';
 
-/** Period of integer wind frequencies (1, 2, 4 rad/s) for seamless wrapping. */
-const WIND_PERIOD_S = 200 * Math.PI;
-
 /** Max surviving clump instances compacted per frame (`65,536 * 48 B = 3.0 MB`). */
 const MAX_CLUMP_INSTANCES = 65_536;
 const CLUMP_INSTANCE_BYTES = 48;
@@ -66,8 +64,9 @@ const PARAMS_OFF_TILES = 20;
 const PARAMS_OFF_MATERIALS = 56;
 const PARAMS_OFF_MAT_META = 88;
 const PARAMS_OFF_SPECIES = 92;
-const PARAMS_FLOATS = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 252
-const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1008
+const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 252
+const PARAMS_FLOATS = PARAMS_OFF_WIND + 4; // 256
+const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1024
 
 const WATER_LEVEL_M = 0;
 
@@ -251,6 +250,30 @@ export class GroundCoverPass implements RenderPass {
     return src ? src.preloadTile(data) : false;
   }
 
+  /**
+   * Reads back how many clumps the compute pass kept in the last submitted frame. `drawnCells`
+   * in `stats` only counts candidate cells. Allocates and waits on the GPU: for tests and the
+   * workbench, never the frame loop.
+   */
+  async readClumpCount(): Promise<number> {
+    const device = this.#device;
+    const indirect = this.#indirectBuffer;
+    if (!device || !indirect) return 0;
+    const staging = device.createBuffer({
+      label: 'groundcover clump count readback',
+      size: 4,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(indirect, 4, staging, 0, 4);
+    device.queue.submit([encoder.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const count = new Uint32Array(staging.getMappedRange())[0] ?? 0;
+    staging.unmap();
+    staging.destroy();
+    return count;
+  }
+
   get stats(): GroundCoverPassStats {
     return {
       enabled: this.#enabled && this.#smoothedSpeedMps <= MAX_GROUNDCOVER_SPEED_MPS,
@@ -309,7 +332,11 @@ export class GroundCoverPass implements RenderPass {
     this.#indirectBuffer = device.createBuffer({
       label: 'groundcover indirect args',
       size: INDIRECT_ARGS_BYTES,
-      usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      usage:
+        GPUBufferUsage.INDIRECT |
+        GPUBufferUsage.STORAGE |
+        GPUBufferUsage.COPY_DST |
+        GPUBufferUsage.COPY_SRC,
     });
 
     this.#computeLayout = device.createBindGroupLayout({
@@ -526,18 +553,15 @@ export class GroundCoverPass implements RenderPass {
     f32[PARAMS_OFF_WORLD] = WATER_LEVEL_M;
     f32[PARAMS_OFF_WORLD + 1] = this.#windStrength;
     f32[PARAMS_OFF_WORLD + 2] = this.#maxDensityProb;
-    f32[PARAMS_OFF_WORLD + 3] = floorMod(ctx.timeS, WIND_PERIOD_S);
+    f32[PARAMS_OFF_WORLD + 3] = 0;
+    // Wind phases carry time and the floating origin's world position, so a rebase does not
+    // shift any blade's sway.
+    computeWindPhasesInto(ctx.timeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_WIND);
 
-    const fwdS = Math.cos(ctx.view.yaw);
-    const fwdU = Math.sin(ctx.view.yaw);
-    const tanHalfY = Math.tan(Math.max(0.1, ctx.view.fovRad) * 0.5);
-    const halfH = Math.atan(tanHalfY * aspect) + 0.08;
-    const effHalfH = Math.min(Math.PI, halfH + Math.abs(ctx.view.pitch) * 1.15);
-    const minHorizDot = Math.abs(ctx.view.pitch) > 1.25 ? -1 : Math.cos(effHalfH);
-    f32[PARAMS_OFF_CAM_FWD] = fwdS;
-    f32[PARAMS_OFF_CAM_FWD + 1] = fwdU;
+    f32[PARAMS_OFF_CAM_FWD] = Math.cos(ctx.view.yaw);
+    f32[PARAMS_OFF_CAM_FWD + 1] = Math.sin(ctx.view.yaw);
     f32[PARAMS_OFF_CAM_FWD + 2] = MAX_CLUMP_INSTANCES;
-    f32[PARAMS_OFF_CAM_FWD + 3] = minHorizDot;
+    f32[PARAMS_OFF_CAM_FWD + 3] = grid.coneCos;
 
     device.queue.writeBuffer(paramsBuffer, 0, this.#paramsBuf, 0, PARAMS_BYTES);
     // Queue write executes before command buffer submission, resetting instanceCount = 0 with zero blit pass.
@@ -676,14 +700,17 @@ export class GroundCoverPass implements RenderPass {
 
     let maxP = 0;
     let maxAmp = 0;
+    let minAmp = Number.POSITIVE_INFINITY;
     for (const sp of this.#speciesList) {
       const p = Math.max(0, Math.min(1, sp.densityPerHa / CELLS_PER_HA));
       if (p > maxP) maxP = p;
-      const amp = p > 0 && p < 1 ? sp.clumping * Math.min(0.85, (1 - p) / p) : 0;
+      const amp = clumpAmplitude(sp.densityPerHa, sp.clumping);
       if (amp > maxAmp) maxAmp = amp;
+      if (amp < minAmp) minAmp = amp;
     }
     this.#maxDensityProb = maxP;
     this.#paramsF32[PARAMS_OFF_MAT_META + 1] = maxAmp;
+    this.#paramsF32[PARAMS_OFF_MAT_META + 2] = Number.isFinite(minAmp) ? minAmp : 0;
   }
 
   #resetVelocity(): void {

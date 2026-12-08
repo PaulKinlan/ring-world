@@ -13,12 +13,14 @@ struct GroundCoverParams {
   gridInfo: vec4<f32>,
   gridCellInfo: vec4<i32>,
   gridDims: vec4<u32>,
-  worldParams: vec4<f32>, // waterLevelM, windStrength, detailLevel, animTimeS
+  worldParams: vec4<f32>, // waterLevelM, windStrength, maxBaseDensityProb, unused
   camFwd: vec4<f32>,
   tiles: array<vec4<f32>, 9>,
   materials: array<vec4<f32>, 8>,
   matMeta: vec4<u32>,
   species: array<SpeciesGpu, 8>,
+  // Phase of the gust, wave and flutter terms at the floating origin, time included.
+  wind: vec4<f32>,
 };
 
 struct ClumpInstance {
@@ -45,6 +47,10 @@ struct VOut {
 };
 
 const TAU: f32 = 6.28318530718;
+// Wind wave numbers along s and u (rad/m) for the gust, wave and flutter terms: WIND_TERMS in
+// cell.ts, which cell.test.ts compares with these. The s values are whole cycles per 262,144 m.
+const WIND_KS: vec3<f32> = vec3<f32>(0.1899979, 0.47999218, 1.2500026);
+const WIND_KU: vec3<f32> = vec3<f32>(0.11, 0.31, -0.9);
 
 fn hashU32(xIn: u32) -> u32 {
   var x = xIn;
@@ -109,11 +115,13 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let bladeHeight = cellHeightM * mix(0.68, 1.16, br1);
   let w = baseWidthM * (1.0 - lv * 0.88);
 
-  let timeS = params.worldParams.w;
+  // bladeS / bladeU are relative to the floating origin; params.wind holds the phase of each
+  // term at that origin, so a blade sways the same before and after a rebase.
   let windStr = params.worldParams.y;
-  let gust = sin(timeS * 1.0 + bladeS * 0.19 + bladeU * 0.11);
-  let wave = sin(timeS * 2.0 + bladeS * 0.48 + bladeU * 0.31 + gust * 1.35);
-  let flutter = cos(timeS * 4.0 + bladeS * 1.25 - bladeU * 0.9) * 0.2;
+  let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+  let gust = sin(windArg.x);
+  let wave = sin(windArg.y + gust * 1.35);
+  let flutter = cos(windArg.z) * 0.2;
   let windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv * lv * bladeHeight;
 
   let localS = across.x * side * w + facing.x * windDisp;

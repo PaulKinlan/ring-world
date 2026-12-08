@@ -39,6 +39,27 @@ export const FADE_START_FRACTION = 0.75;
 /** Ground cover disables above this flying speed (metres per second). */
 export const MAX_GROUNDCOVER_SPEED_MPS = 50;
 
+/** Angular slack (radians) added to each half field of view before culling. */
+export const FRUSTUM_MARGIN_RAD = 0.08;
+/**
+ * Lateral slack (metres) outside the view cone inside which clumps are still kept, so a blade
+ * that leans into view from a root just off screen is drawn. Matches `CONE_MARGIN_M` in scatter.wgsl.
+ */
+export const CONE_MARGIN_M = 0.75;
+
+/**
+ * The three wind terms of groundcover.wgsl: `sin/cos(rate * t + kS * s + kU * u)`.
+ * `s` and `u` are world metres, so the shader needs a phase for the floating origin
+ * (`computeWindPhasesInto`). Each `kS` is a whole number of cycles per `CIRC_QUANTUM_M`,
+ * which every circumference is a multiple of, so the pattern has no seam at `s = 0`.
+ * Matches `WIND_KS` / `WIND_KU` in groundcover.wgsl (cell.test.ts compares them).
+ */
+export const WIND_TERMS: readonly { rate: number; kS: number; kU: number }[] = [
+  { rate: 1, kS: (7927 * 2 * Math.PI) / CIRC_QUANTUM_M, kU: 0.11 },
+  { rate: 2, kS: (20026 * 2 * Math.PI) / CIRC_QUANTUM_M, kU: 0.31 },
+  { rate: 4, kS: (52152 * 2 * Math.PI) / CIRC_QUANTUM_M, kU: -0.9 },
+];
+
 export interface GroundCoverCellSample {
   readonly cellS: number;
   readonly cellU: number;
@@ -83,6 +104,11 @@ export interface GridFrame {
   cols: number;
   rows: number;
   instanceCount: number;
+  /**
+   * Cosine of the half-angle, about the camera yaw, of the horizontal directions the pitched
+   * view frustum can see; `-1` when it sees every direction (looking straight down or up).
+   */
+  coneCos: number;
 }
 
 export function createGridFrame(): GridFrame {
@@ -105,6 +131,7 @@ export function createGridFrame(): GridFrame {
     cols: 0,
     rows: 0,
     instanceCount: 0,
+    coneCos: -1,
   };
 }
 
@@ -192,6 +219,108 @@ export function effectiveCellDensity(
   const amp = Math.max(0, Math.min(1, clumping)) * maxAmp;
   const u = clumpNoise01 * 2 - 1; // symmetric in [-1, 1], mean 0
   return Math.max(0, Math.min(1, baseP * (1 + amp * u)));
+}
+
+/** Clumping amplitude of one species, as used by `effectiveCellDensity` and scatter.wgsl. */
+export function clumpAmplitude(densityPerHa: number, clumping: number): number {
+  const baseP = Math.max(0, Math.min(1, densityPerHa / CELLS_PER_HA));
+  if (baseP <= 0 || baseP >= 1) return 0;
+  return Math.max(0, Math.min(1, clumping)) * Math.min(0.85, (1 - baseP) / baseP);
+}
+
+/**
+ * Upper bound on `effectiveCellDensity` over a set of species, given the largest base
+ * probability and the smallest and largest clumping amplitude among them. Where the clump
+ * noise is below its mean, a larger amplitude lowers the density, so the bound there uses
+ * the smallest amplitude. Matches the early rejection in scatter.wgsl.
+ */
+export function clumpDensityUpperBound(
+  maxBaseP: number,
+  minAmp: number,
+  maxAmp: number,
+  clumpNoise01: number,
+): number {
+  const u = clumpNoise01 * 2 - 1;
+  const amp = u > 0 ? maxAmp : minAmp;
+  return Math.max(0, Math.min(1, maxBaseP * (1 + amp * u)));
+}
+
+/**
+ * Height inside one terrain quad at `(bx, by)` in `[0, 1]`, on the same two triangles the
+ * terrain mesh draws (terrain/mesh.ts splits every quad along `v00 - v11`).
+ * Matches `triangleLerp` in scatter.wgsl.
+ */
+export function triangleLerp(
+  v00: number,
+  v10: number,
+  v01: number,
+  v11: number,
+  bx: number,
+  by: number,
+): number {
+  return bx >= by
+    ? v00 + (v10 - v00) * bx + (v11 - v10) * by
+    : v00 + (v01 - v00) * by + (v11 - v01) * bx;
+}
+
+/**
+ * Half-angle (radians, about the camera yaw) of the horizontal directions of every ray in
+ * the pitched view frustum, with `FRUSTUM_MARGIN_RAD` of slack. Below `PI / 2` unless the
+ * frustum contains the vertical direction, when every direction is visible and it is `PI`.
+ *
+ * Along a side edge the forward component is linear in the vertical screen coordinate, so
+ * the widest direction is at a corner: `atan2(tanHalfH, cos(pitch) - tanHalfV * |sin(pitch)|)`.
+ */
+export function frustumAzimuthHalfAngle(pitch: number, fovRad: number, aspect: number): number {
+  const halfFov = Math.max(0.1, fovRad) * 0.5;
+  const halfV = Math.min(Math.PI * 0.49, halfFov + FRUSTUM_MARGIN_RAD);
+  const halfH = Math.min(
+    Math.PI * 0.49,
+    Math.atan(Math.tan(Math.min(Math.PI * 0.49, halfFov)) * Math.max(0.25, aspect)) +
+      FRUSTUM_MARGIN_RAD,
+  );
+  const minFwd = Math.cos(pitch) - Math.tan(halfV) * Math.abs(Math.sin(pitch));
+  if (minFwd <= 0.02) return Math.PI;
+  return Math.atan2(Math.tan(halfH), minFwd);
+}
+
+/**
+ * Whether a point at horizontal offset `(toS, toU)` from the camera is further than
+ * `CONE_MARGIN_M` outside the view cone. Matches the cone test in scatter.wgsl.
+ */
+export function outsideViewCone(
+  toS: number,
+  toU: number,
+  fwdS: number,
+  fwdU: number,
+  coneCos: number,
+): boolean {
+  if (coneCos <= -1) return false;
+  const fwd = toS * fwdS + toU * fwdU;
+  const lat = Math.sqrt(Math.max(0, toS * toS + toU * toU - fwd * fwd));
+  const coneSin = Math.sqrt(Math.max(0, 1 - coneCos * coneCos));
+  return lat * coneCos - fwd * coneSin > CONE_MARGIN_M;
+}
+
+/**
+ * Writes the three wind phases for this frame into `out[offset .. offset + 3)`: the time
+ * term plus the floating origin's own position, so that
+ * `phase + kS * (s - origin.s) + kU * (u - origin.u)` is the same for a blade whichever
+ * origin the frame uses. Computed in doubles, then reduced to `[0, 2 PI)`.
+ */
+export function computeWindPhasesInto(
+  timeS: number,
+  originAbsS: number,
+  originU: number,
+  out: Float32Array | Float64Array,
+  offset = 0,
+): void {
+  const tau = Math.PI * 2;
+  const s = floorMod(originAbsS, CIRC_QUANTUM_M);
+  for (let i = 0; i < WIND_TERMS.length; i++) {
+    const t = WIND_TERMS[i] as { rate: number; kS: number; kU: number };
+    out[offset + i] = floorMod(t.rate * timeS + t.kS * s + t.kU * originU, tau);
+  }
 }
 
 /** Wraps an arbitrary world cell coordinate along `s` into `[0, CELL_WRAP_COUNT)`. */
@@ -331,33 +460,38 @@ export function computeGridFrameInto(
   const camRelCellS = CELLS_PER_TILE_EDGE + localInTileS / CELL_SIZE_M;
   const camRelCellU = (cam.u - tableTileTu * TILE_BASE_M) / CELL_SIZE_M;
 
-  // Compute tight horizontal AABB in metres around the visible frustum wedge inside `maxRangeM`,
-  // falling back to the full circle when looking steeply down/up or with very wide FOV.
-  const tanHalfY = Math.tan(Math.max(0.1, fovRad) * 0.5);
-  const halfHoriz = Math.atan(tanHalfY * Math.max(0.25, aspect)) + 0.08;
-  const padBehind = 1.0;
+  // Horizontal AABB in metres around the sector of ground the pitched frustum can see inside
+  // `maxRangeM`, grown by the cone margin; the whole circle when it can see every direction.
+  const halfAz = frustumAzimuthHalfAngle(pitch, fovRad, aspect);
   let minOffsetS = -maxRangeM;
   let maxOffsetS = maxRangeM;
   let minOffsetU = -maxRangeM;
   let maxOffsetU = maxRangeM;
+  let coneCos = -1;
 
-  if (Math.abs(pitch) < Math.PI * 0.42 && halfHoriz < Math.PI * 0.48) {
-    const aMin = yaw - halfHoriz;
-    const aMax = yaw + halfHoriz;
+  if (halfAz < Math.PI * 0.5) {
+    coneCos = Math.cos(halfAz);
+    const aMin = yaw - halfAz;
+    const aMax = yaw + halfAz;
     const c1 = Math.cos(aMin) * maxRangeM;
     const s1 = Math.sin(aMin) * maxRangeM;
     const c2 = Math.cos(aMax) * maxRangeM;
     const s2 = Math.sin(aMax) * maxRangeM;
 
-    minOffsetS = Math.min(-padBehind, c1, c2);
-    maxOffsetS = Math.max(padBehind, c1, c2);
-    minOffsetU = Math.min(-padBehind, s1, s2);
-    maxOffsetU = Math.max(padBehind, s1, s2);
+    minOffsetS = Math.min(0, c1, c2);
+    maxOffsetS = Math.max(0, c1, c2);
+    minOffsetU = Math.min(0, s1, s2);
+    maxOffsetU = Math.max(0, s1, s2);
 
-    if (Math.abs(normAngleSigned(yaw - 0)) <= halfHoriz) maxOffsetS = maxRangeM;
-    if (Math.abs(normAngleSigned(yaw - Math.PI)) <= halfHoriz) minOffsetS = -maxRangeM;
-    if (Math.abs(normAngleSigned(yaw - Math.PI * 0.5)) <= halfHoriz) maxOffsetU = maxRangeM;
-    if (Math.abs(normAngleSigned(yaw + Math.PI * 0.5)) <= halfHoriz) minOffsetU = -maxRangeM;
+    if (Math.abs(normAngleSigned(yaw - 0)) <= halfAz) maxOffsetS = maxRangeM;
+    if (Math.abs(normAngleSigned(yaw - Math.PI)) <= halfAz) minOffsetS = -maxRangeM;
+    if (Math.abs(normAngleSigned(yaw - Math.PI * 0.5)) <= halfAz) maxOffsetU = maxRangeM;
+    if (Math.abs(normAngleSigned(yaw + Math.PI * 0.5)) <= halfAz) minOffsetU = -maxRangeM;
+
+    minOffsetS = Math.max(-maxRangeM, minOffsetS - CONE_MARGIN_M);
+    maxOffsetS = Math.min(maxRangeM, maxOffsetS + CONE_MARGIN_M);
+    minOffsetU = Math.max(-maxRangeM, minOffsetU - CONE_MARGIN_M);
+    maxOffsetU = Math.min(maxRangeM, maxOffsetU + CONE_MARGIN_M);
   }
 
   // Clamp strictly inside the 3x3 level-0 tile table [0, 384) so lookup is always in bounds.
@@ -386,5 +520,6 @@ export function computeGridFrameInto(
   out.cols = cols;
   out.rows = rows;
   out.instanceCount = cols * rows;
+  out.coneCos = coneCos;
   return out;
 }
