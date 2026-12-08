@@ -28,14 +28,23 @@ export interface LogsArgs {
   /** `--follow` only: how often to read the database (ms). */
   interval: number;
   help: boolean;
+  /** Read production through the admin API instead of a local database. */
+  remote: boolean;
+  /** `--remote` only: read the preview database instead of production. */
+  preview: boolean;
+  /** `--remote` only: the site to ask (default $ARCWARD_ADMIN_URL, else arcward.app). */
+  url: string;
 }
+
+export const DEFAULT_REMOTE_URL = 'https://arcward.app';
 
 export class ArgError extends Error {}
 
 export const USAGE = `usage: pnpm logs <command> [options]
        pnpm logs --follow [command] [options]
 
-Reads the local telemetry database the dev collector writes (.wrangler/state/).
+Reads the local telemetry database the dev collector writes (.wrangler/state/), or
+with --remote the production (or preview) data through the admin API.
 
 commands
   errors           errors, grouped by fingerprint, newest first
@@ -58,6 +67,12 @@ options
   --follow         keep reading; append every new row to .logs/YYYY-MM-DD.jsonl
                    and print errors, reports and events as they arrive
   --interval ms    --follow: read this often (default ${DEFAULT_INTERVAL_MS})
+  --remote         read production through https://arcward.app/admin/api. Needs a
+                   Cloudflare Access service token in ARCWARD_ACCESS_CLIENT_ID and
+                   ARCWARD_ACCESS_CLIENT_SECRET (docs/ops/admin.md)
+  --preview        --remote: read the preview database instead
+  --url u          --remote: ask this site (default $ARCWARD_ADMIN_URL, else
+                   ${DEFAULT_REMOTE_URL})
   -h, --help       this text`;
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -93,6 +108,9 @@ export function parseArgs(
     budget: DEFAULT_BUDGET_MS,
     interval: DEFAULT_INTERVAL_MS,
     help: false,
+    remote: false,
+    preview: false,
+    url: (env.ARCWARD_ADMIN_URL || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
   };
   if (env.ARCWARD_LOGS_DB) args.db = env.ARCWARD_LOGS_DB;
   const rest = [...argv];
@@ -142,6 +160,15 @@ export function parseArgs(
       case '--type':
         args.type = value(a);
         break;
+      case '--remote':
+        args.remote = true;
+        break;
+      case '--preview':
+        args.preview = true;
+        break;
+      case '--url':
+        args.url = value(a).replace(/\/+$/, '');
+        break;
       default:
         if (a.startsWith('-')) throw new ArgError(`unknown option ${a}\n\n${USAGE}`);
         if (args.command) throw new ArgError(`one command at a time, got ${args.command} and ${a}`);
@@ -152,5 +179,11 @@ export function parseArgs(
     }
   }
   if (!args.help && !args.command && !args.follow) throw new ArgError(USAGE);
+  if (args.remote && args.follow) throw new ArgError('--follow works only on the local database');
+  if (args.remote && args.db) {
+    if (argv.includes('--db')) throw new ArgError('--db and --remote do not go together');
+    args.db = undefined;
+  }
+  if (args.preview && !args.remote) throw new ArgError('--preview needs --remote');
   return args;
 }

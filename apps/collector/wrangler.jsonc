@@ -31,6 +31,13 @@
       "database_name": "arcward_obs",
       "database_id": "c9f37928-2241-477e-9956-05b918543eb1",
       "migrations_dir": "migrations"
+    },
+    // Read only, by the admin dashboard (/admin?db=preview). Migrations are applied by
+    // the preview deploy command, never through this binding.
+    {
+      "binding": "OBS_DB_PREVIEW",
+      "database_name": "arcward_obs_preview",
+      "database_id": "f9347cd7-3ad6-4ebb-adb7-461386e479a4"
     }
   ],
   "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs" }],
@@ -38,7 +45,12 @@
     // enforce | report-only: report-only sends the -Report-Only isolation headers.
     "ISOLATION_MODE": "enforce",
     // dev | preview | prod
-    "ENV": "prod"
+    "ENV": "prod",
+    // Cloudflare Access in front of arcward.app/admin (docs/ops/admin.md). Not secrets:
+    // the Worker checks the Access token against these. Previews leave them unset, so
+    // previews serve no admin.
+    "ACCESS_TEAM_DOMAIN": "aifocus-team.cloudflareaccess.com",
+    "ACCESS_AUD": "7b471f83defb3d94c62234b58b32dcbb7e9d26b0ba19e17579e7bb0272379e85"
   },
   "observability": { "enabled": true },
   // Production's public origin. Paul registered arcward.app and attached it on

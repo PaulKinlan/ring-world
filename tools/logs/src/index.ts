@@ -24,4 +24,5 @@ export {
   type SlowReport,
   type SpanRow,
 } from './queries.ts';
+export { RemoteError, remoteUrl, runRemote } from './remote.ts';
 export { followLine, runOnce } from './run.ts';

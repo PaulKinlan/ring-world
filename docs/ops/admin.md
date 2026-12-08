@@ -1,0 +1,99 @@
+# Admin dashboard and agent API
+
+Owner: task `admin-dashboard` (issue #125). Decision:
+`2026-12-08-admin-behind-cloudflare-access`.
+
+**Short version.** `https://arcward.app/admin` is a dashboard of production telemetry:
+errors, browser reports and crashes, events, perf and sessions, with a switch to the
+preview database. `https://arcward.app/admin/api` is the same data as JSON for agents.
+Cloudflare Access guards both. People sign in as Paul; agents send an Access service
+token. Nothing there writes or deletes data.
+
+## For people
+
+Open `https://arcward.app/admin` and sign in when Access asks (a one-time PIN to Paul's
+email, or the Cloudflare login). Tabs: Summary, Errors, Reports and crashes, Events,
+Perf, Sessions, API. The URL keeps the tab and filters, so a link to a view can be
+shared with an agent. A session id opens everything that one browser visit sent.
+
+Local development: `pnpm dev` (or the collector's `dev:fixture`) serves the same page at
+`/admin` with no sign-in, over the local database.
+
+## For agents (Claude threads, Antigravity, any tool)
+
+1. **Get a service token.** Paul makes one per agent in the Cloudflare dashboard:
+   Zero Trust → Access → Service credentials → Service Tokens → Create Service Token
+   (name it after the agent, for example `antigravity`). Copy the Client ID and Client
+   Secret; the secret is shown once. Then Access → Applications → "arcward admin" →
+   Policies → "arcward agents (service tokens)" → add the token to the Include rule.
+   A token `arcward-agents` already exists in that policy; its secret was never shown to
+   anyone, so to use it, open it and choose "Rotate" to get a new secret.
+2. **Keep it out of the repo.** Put the two values in your tool's environment as
+   `ARCWARD_ACCESS_CLIENT_ID` and `ARCWARD_ACCESS_CLIENT_SECRET`. Never commit them,
+   paste them in an issue, or print them in a log.
+3. **Read data**, either way:
+
+   ```
+   pnpm -s logs errors --remote --since 1h --json
+   pnpm logs reports --remote --type crash
+   pnpm logs slow --remote --preview
+   ```
+
+   or straight from the API:
+
+   ```
+   curl -s https://arcward.app/admin/api/errors?since=1h \
+     -H "CF-Access-Client-Id: $ARCWARD_ACCESS_CLIENT_ID" \
+     -H "CF-Access-Client-Secret: $ARCWARD_ACCESS_CLIENT_SECRET"
+   ```
+
+   A redirect to `cloudflareaccess.com` means the token was not accepted.
+
+## The API
+
+`GET /admin/api` returns this list in JSON. Times are epoch milliseconds. Lists are
+newest first; when a page is full, `next.before` is the value to pass as `before` for
+the next page. Rows have the same fields as `pnpm logs --json`.
+
+| Path | What | Parameters besides the common ones |
+| --- | --- | --- |
+| `/admin/api/summary` | totals, report types, top errors, builds (default last 24 h) | |
+| `/admin/api/errors` | errors grouped by fingerprint, by `last_seen` | `thread`, `build`, `q` (text in message or stack) |
+| `/admin/api/reports` | browser reports: crash, deprecation, intervention, coop, coep | `type`, `build`, `q` (text in body) |
+| `/admin/api/events` | obs events | `name` (or `prefix*`), `thread`, `build` |
+| `/admin/api/spans` | sampled spans | `name`, `thread`, `build`, `min_dur` (ms) |
+| `/admin/api/perf` | histogram windows (p50, p95, p99, max) | `name`, `thread`, `build` |
+| `/admin/api/counts` | counters | `name`, `thread`, `build` |
+| `/admin/api/frames` | histograms per thread and name (`pnpm logs frames`) | `budget` (ms) |
+| `/admin/api/slow` | frames and long animation frames over budget, with spans (`pnpm logs slow`) | `budget` (ms) |
+| `/admin/api/sessions` | one row per session with record counts (default last 24 h) | |
+| `/admin/api/sessions/<id>` | everything one session sent, oldest first, up to 2000 rows per table; `truncated` and `next.offset` say when there is more | `limit`, `offset` |
+
+Common parameters: `db` (`prod`, the default, or `preview`), `since` (`30s`, `15m`,
+`24h`, `7d`, epoch ms, ISO time or `all`), `before` (the `next.before` cursor of the previous page), `limit` (default 100, max 1000),
+`session`.
+
+**Perf in production.** Production sends `hist` and `count` records to Analytics
+Engine, not D1 (plan section 10), so `perf`, `counts` and `frames` on `db=prod` show only
+the overflow. Reading Analytics Engine needs a read-only API token held as a Worker
+secret: a follow-up task. Previews and local dev keep everything in D1.
+
+## How it is protected
+
+- Access application "arcward admin" (id `bf2a6077-81c3-4e09-99b4-8baa684e5c58`) covers
+  `arcward.app/admin` and every path under it. Session 24 hours. Policies: "Email admin"
+  (Paul, shared with his other sites) and "arcward agents (service tokens)"
+  (`000bda15-68b3-40fe-bb20-4f97a9176d67`).
+- The Worker checks the `Cf-Access-Jwt-Assertion` header itself
+  (`apps/collector/src/lib/access.ts`): RS256 signature against the team's keys at
+  `https://aifocus-team.cloudflareaccess.com/cdn-cgi/access/certs`, issuer, the
+  application's `aud` tag, expiry. Without a valid token every `/admin` path answers 404,
+  which is what `arcward.kinlan-test.workers.dev/admin` and preview URLs answer, since
+  Access does not cover those hostnames.
+- `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are plain vars in `apps/collector/wrangler.jsonc`
+  (top level only, so previews serve no admin). If the Access application is ever
+  recreated, its new `aud` tag goes there.
+- Responses carry `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
+
+To revoke an agent, delete its service token in Zero Trust. To shut the admin off
+entirely, remove `ACCESS_AUD` from `wrangler.jsonc` (every `/admin` path then answers 404).

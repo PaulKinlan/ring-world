@@ -3,7 +3,7 @@
 `pnpm logs`: read local telemetry from the dev collector database.
 
 - **Layer:** 8. May depend only on packages of a lower layer: none.
-- **Tasks:** `logs-cli` (see `docs/tasks/`, and the matching GitHub issue).
+- **Tasks:** `logs-cli`, `admin-dashboard` (`--remote`) (see `docs/tasks/`, and the matching GitHub issue).
 - **Plan:** `docs/plan/2026-12-08-implementation-plan.md`.
 
 ## Use it
@@ -16,7 +16,14 @@ pnpm logs slow [--budget 16.6]             # frames and long animation frames ov
 pnpm logs frames                           # timing histograms per thread and name
 pnpm logs --follow [command]               # append new rows to .logs/YYYY-MM-DD.jsonl
 pnpm logs --help
+pnpm -s logs errors --remote --since 1h --json   # production, through the admin API
+pnpm logs slow --remote --preview                # preview data, through the admin API
 ```
+
+`--remote` reads `https://arcward.app/admin/api` (or `--url`, or `$ARCWARD_ADMIN_URL`)
+with a Cloudflare Access service token from `ARCWARD_ACCESS_CLIENT_ID` and
+`ARCWARD_ACCESS_CLIENT_SECRET` (`docs/ops/admin.md`). The commands and `--json` output
+are the same as local; `--follow` and `--db` are local only.
 
 Every command takes `--since 30s|10m|2h|1d|<ISO time>`, `--session <id>`, `--limit n`
 (default 50), `--json` and `--db <file>`. Use `pnpm -s` with `--json`: without it pnpm
