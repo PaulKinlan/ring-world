@@ -728,7 +728,8 @@ describe('AtmospherePass (WebGPU)', () => {
       u: 0,
       h: 28_000,
       yaw: 0,
-      pitch: -0.02,
+      // At 128x72 / 18 deg FOV with maxDistM = 8,500 km, pitch = -0.019 puts a full 128-px row at m1 ≈ 267.1 (> 250).
+      pitch: -0.019,
       fovRad: (18 * Math.PI) / 180,
       timeS: timeForDayFraction(great, 0, 0.255),
     };

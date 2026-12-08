@@ -22,7 +22,12 @@ import {
   terrainAirPathAirmasses,
   terrainAirPathAirmassesF32,
 } from './lut.ts';
-import { atmosPipelineKey, selectAtmosPipelineKey, shouldClampAtmosLut } from './pass.ts';
+import {
+  atmosPipelineKey,
+  PRECOMPILED_ATMOS_KEYS,
+  selectAtmosPipelineKey,
+  shouldClampAtmosLut,
+} from './pass.ts';
 
 const PRESETS: readonly SkyPresetId[] = ['great', 'orbital', 'tuned', 'small'];
 const makePresetRing = (id: SkyPresetId) => skyPresetById(id).spec;
@@ -500,10 +505,36 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
     expect(selectAtmosPipelineKey(0, 0.001, -20_000, 0.998, Math.fround(0.01), 1)).toBe(
       atmosPipelineKey(2, 2, true),
     );
-    // Degenerate microscopic ring (airOverR >= 0.99) stays on dynamic slabMode 0.
+    // Degenerate microscopic ring (airOverR >= 0.99) collapses to the precompiled dynamic key.
     expect(selectAtmosPipelineKey(1, 0.995, 100, 0.5, Math.fround(0.16), 1)).toBe(
-      atmosPipelineKey(0, 1, true),
+      atmosPipelineKey(0, 0, false),
     );
+    // Every branch combination emitted by selectAtmosPipelineKey is precompiled asynchronously in init().
+    const precompiled = new Set(PRECOMPILED_ATMOS_KEYS);
+    for (const inside of [0, 1]) {
+      for (const airOverR of [0.001, 0.995]) {
+        for (const airMinusH of [-10, 0, 29_400]) {
+          for (const rc of [0, 0.999]) {
+            for (const tau of [0.01, 0.16]) {
+              for (const skyLight of [0, Math.fround(1e-5), 0.5]) {
+                expect(
+                  precompiled.has(
+                    selectAtmosPipelineKey(
+                      inside,
+                      airOverR,
+                      airMinusH,
+                      rc,
+                      Math.fround(tau),
+                      skyLight,
+                    ),
+                  ),
+                ).toBe(true);
+              }
+            }
+          }
+        }
+      }
+    }
 
     // Saturation error bound across the LUT-clamp threshold (slowest exp is -0.75 * tau).
     const base = makePresetRing('great');
