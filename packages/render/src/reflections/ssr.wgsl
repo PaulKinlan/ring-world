@@ -2,9 +2,11 @@
 // fallback to the pre-filtered octahedral sky-and-arch probe and 3x3-clamped temporal resolve.
 // Composed with FRAME_UNIFORMS_WGSL, OCTAHEDRAL_WGSL, and DEPTH_RECONSTRUCT_WGSL in ssr.ts.
 //
-// Water origin precision (#349): NEVER uses half-precision `waterSurface.r` to place the start
-// of a reflection ray. Uses either an optional full-precision `depth32float` water depth target
-// (`flags.x > 0.5`) or exact Citardauq inner-cylinder / plane intersection (`water.x = relH`).
+// Water origin precision (#349, decision 2026-12-08-water-surface-depth-precision): reads the
+// full-precision `r32float` `waterDepth` target (reversed-Z clip depth `in.pos.z`, `0.0` = no
+// water) when bound (`flags.x > 0.5`), or falls back to exact Citardauq inner-cylinder / plane
+// intersection (`water.x = relH`). `waterSurface` (`rgba8unorm`) packs `.rg` = octahedral
+// normal, `.b` = roughness or foam mask, and `.a` = water kind/flags (`0.0` = no water).
 
 struct SsrParams {
   // xy: reflection texture size, zw: 1 / reflection texture size
@@ -27,7 +29,7 @@ struct SsrParams {
 @group(0) @binding(3) var depthTex: texture_depth_2d;
 @group(0) @binding(4) var hizMip1: texture_2d<f32>;
 @group(0) @binding(5) var waterSurface: texture_2d<f32>;
-@group(0) @binding(6) var waterDepthTex: texture_depth_2d;
+@group(0) @binding(6) var waterDepthTex: texture_2d<f32>;
 @group(0) @binding(7) var normalRoughness: texture_2d<f32>;
 @group(0) @binding(8) var probeTex: texture_2d<f32>;
 @group(0) @binding(9) var linSampler: sampler;
@@ -225,13 +227,13 @@ fn csWaterSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let ndc = pixelToNdc(uv * sp.sceneSize.xy, sp.sceneSize.zw);
+  let ndc = pixelToNdc(vec2<f32>(scenePx) + vec2<f32>(0.5), sp.sceneSize.zw);
   let viewRay = normalize(unprojectReversedZ(ndc, 1.0, frame.invViewProj));
 
   var originPos = vec3<f32>(0.0);
   var originDist = -1.0;
   if (sp.flags.x > 0.5) {
-    let wd = textureLoad(waterDepthTex, scenePx, 0);
+    let wd = textureLoad(waterDepthTex, scenePx, 0).r;
     if (wd > 1e-6) {
       originPos = unprojectReversedZ(ndc, wd, frame.invViewProj);
       originDist = length(originPos);
@@ -243,11 +245,11 @@ fn csWaterSsr(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  let waveN = octDecode(clamp(ws.gb, vec2<f32>(0.0), vec2<f32>(1.0)));
+  let waveN = octDecode(clamp(ws.rg, vec2<f32>(0.0), vec2<f32>(1.0)));
   var reflDir = reflect(viewRay, waveN);
   reflDir.z = max(reflDir.z, 0.004);
   reflDir = normalize(reflDir);
-  let roughness = clamp(sp.trace.w, 0.0, 1.0);
+  let roughness = clamp(max(sp.trace.w, ws.b), 0.0, 1.0);
   let probeCol = sampleProbe(reflDir, roughness);
 
   if (originDist < 0.0) {

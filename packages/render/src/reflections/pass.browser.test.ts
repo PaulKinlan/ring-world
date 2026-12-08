@@ -3,6 +3,7 @@ import {
   FRAME_UNIFORM_FLOATS,
   FRAME_UNIFORMS_BYTES,
   LIGHT_BLOCK_FLOATS,
+  RENDER_TARGETS,
   writeFrameUniforms,
 } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,6 +18,7 @@ import { PROBE_WGSL } from './probe.ts';
 import {
   HIZ_WGSL,
   OPAQUE_COMPOSITE_WGSL,
+  projectCamRel,
   SSR_RESOLVE_WGSL,
   SSR_WGSL,
   traceFlatMirrorScreenPoint,
@@ -192,10 +194,11 @@ describe('render-reflections (WebGPU)', () => {
     // (forward distance wallX -> reversed-Z depth NEAR_M / wallX) and open sky elsewhere.
     const sceneBpr = Math.ceil((w * 8) / 256) * 256;
     const sceneData = new Uint16Array((sceneBpr / 2) * h);
-    const wsData = new Uint16Array((sceneBpr / 2) * h);
+    const wsBpr = Math.ceil((w * 4) / 256) * 256;
+    const wsData = new Uint8Array(wsBpr * h);
     const [nOctX, nOctY] = octEncode(0, 0, 1);
-    const encNx = f32ToF16(nOctX);
-    const encNy = f32ToF16(nOctY);
+    const encNx = Math.round(nOctX * 255);
+    const encNy = Math.round(nOctY * 255);
     const encOne = f32ToF16(1);
     const encEight = f32ToF16(8);
     const encZero = f32ToF16(0);
@@ -204,11 +207,14 @@ describe('render-reflections (WebGPU)', () => {
     const ty = expected.reflectedTargetUv[1] * h;
     const depthBpr = Math.ceil((w * 4) / 256) * 256;
     const depthData = new Float32Array((depthBpr / 4) * h);
+    const wdData = new Float32Array((depthBpr / 4) * h);
     const wallDepth = NEAR_M / wallX;
 
     for (let y = 0; y < h; y++) {
       const row = (y * sceneBpr) / 2;
+      const wsRow = y * wsBpr;
       const dRow = (y * depthBpr) / 4;
+      const ndcY = 1 - ((y + 0.5) / h) * 2;
       for (let x = 0; x < w; x++) {
         const o = row + x * 4;
         // Beacon pillar band from horizon up through `ty` at `x ≈ tx` (width 20 px, leaves flanks as pure sky).
@@ -219,12 +225,28 @@ describe('render-reflections (WebGPU)', () => {
           sceneData[o + 3] = encOne;
           depthData[dRow + x] = wallDepth;
         }
-        // Lower half below horizon is calm horizontal mirror water.
+        // Lower half below horizon is calm horizontal mirror water (#349 split prepass layout:
+        // r32float reversed-Z waterDepth + rgba8unorm waterSurface [octN.x, octN.y, rough, kind]).
         if (y > h * 0.5) {
-          wsData[o] = encZero; // deliberately 0: SSR must NOT read half-precision waterSurface.r (#349)!
-          wsData[o + 1] = encNx;
-          wsData[o + 2] = encNy;
-          wsData[o + 3] = encOne;
+          const wo = wsRow + x * 4;
+          wsData[wo] = encNx;
+          wsData[wo + 1] = encNy;
+          wsData[wo + 2] = 0;
+          wsData[wo + 3] = 255;
+          const ndcX = ((x + 0.5) / w) * 2 - 1;
+          const rx =
+            (invVp[0] ?? 0) * ndcX + (invVp[4] ?? 0) * ndcY + (invVp[8] ?? 0) + (invVp[12] ?? 0);
+          const ry =
+            (invVp[1] ?? 0) * ndcX + (invVp[5] ?? 0) * ndcY + (invVp[9] ?? 0) + (invVp[13] ?? 0);
+          const rz =
+            (invVp[2] ?? 0) * ndcX + (invVp[6] ?? 0) * ndcY + (invVp[10] ?? 0) + (invVp[14] ?? 0);
+          const rw =
+            (invVp[3] ?? 0) * ndcX + (invVp[7] ?? 0) * ndcY + (invVp[11] ?? 0) + (invVp[15] ?? 0);
+          if (rw > 1e-6 && rz / rw < -1e-5) {
+            const tW = waterZ / (rz / rw);
+            const proj = projectCamRel([(rx / rw) * tW, (ry / rw) * tW, waterZ], vp);
+            if (proj.clipW > 0) wdData[dRow + x] = proj.depth;
+          }
         }
       }
     }
@@ -236,7 +258,12 @@ describe('render-reflections (WebGPU)', () => {
     });
     const wsTex = device.createTexture({
       size: { width: w, height: h },
-      format: 'rgba16float',
+      format: RENDER_TARGETS.waterSurface.format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const wdTex = device.createTexture({
+      size: { width: w, height: h },
+      format: RENDER_TARGETS.waterDepth.format,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
     const depthTex = device.createTexture({
@@ -253,7 +280,13 @@ describe('render-reflections (WebGPU)', () => {
     device.queue.writeTexture(
       { texture: wsTex },
       wsData,
-      { bytesPerRow: sceneBpr },
+      { bytesPerRow: wsBpr },
+      { width: w, height: h },
+    );
+    device.queue.writeTexture(
+      { texture: wdTex },
+      wdData,
+      { bytesPerRow: depthBpr },
       { width: w, height: h },
     );
     // depth32float cannot use writeTexture directly in WebGPU; render it via a tiny depth-write pass.
@@ -304,6 +337,7 @@ describe('render-reflections (WebGPU)', () => {
       frameBuf.destroy();
       sceneTex.destroy();
       wsTex.destroy();
+      wdTex.destroy();
       depthTex.destroy();
       depthStage.destroy();
       depthCopyTex.destroy();
@@ -330,12 +364,14 @@ describe('render-reflections (WebGPU)', () => {
       sceneCopyView: sceneTex.createView(),
       depthView: depthCopyTex.createView(),
       waterSurfaceView: wsTex.createView(),
+      waterDepthView: wdTex.createView(),
       sceneWidth: w,
       sceneHeight: h,
       quality: 'high' as const,
       camUM: 0,
       camHM: -waterZ,
-      waterHeightCamRelM: waterZ,
+      // Poisoned height proves csWaterSsr reconstructs the ray origin from r32float waterDepth (#349).
+      waterHeightCamRelM: -9999,
       sunDir,
       skyLight: 1.0,
       warmth: 0.25,
@@ -346,15 +382,29 @@ describe('render-reflections (WebGPU)', () => {
     device.queue.submit([enc.finish()]);
     expect(pass.probeRebuildCount).toBe(1);
 
-    // Second frame with identical lighting must reuse the cached octahedral probe (0 rebuilds).
+    const imgDepth = await readRgba16Tex(device, pass.reflectionTexture as GPUTexture);
+    const [mx, my] = expected.mirrorPx;
+    const hitIdx = (my * w + mx) * 4;
+    expect(imgDepth.data[hitIdx + 3] ?? 0).toBeGreaterThan(0.8);
+    expect(imgDepth.data[hitIdx] ?? 0).toBeGreaterThan(5.0);
+    expect(imgDepth.data[hitIdx + 2] ?? 0).toBeGreaterThan(5.0);
+    expect(imgDepth.data[hitIdx + 1] ?? 0).toBeLessThan(1.0);
+
+    // Second frame with identical lighting must reuse the cached octahedral probe (0 rebuilds),
+    // and with waterDepthView omitted must also hit the beacon via analytic plane intersection.
     const enc2 = device.createCommandEncoder();
-    pass.encodeReflections({ ...encodeOpts, encoder: enc2, frameIndex: 1, resetHistory: false });
+    pass.encodeReflections({
+      ...encodeOpts,
+      encoder: enc2,
+      waterDepthView: null,
+      waterHeightCamRelM: waterZ,
+      frameIndex: 1,
+      resetHistory: false,
+    });
     device.queue.submit([enc2.finish()]);
     expect(pass.probeRebuildCount).toBe(1);
 
     const img = await readRgba16Tex(device, pass.reflectionTexture as GPUTexture);
-    const [mx, my] = expected.mirrorPx;
-    const hitIdx = (my * w + mx) * 4;
     const hitR = img.data[hitIdx] ?? 0;
     const hitG = img.data[hitIdx + 1] ?? 0;
     const hitB = img.data[hitIdx + 2] ?? 0;

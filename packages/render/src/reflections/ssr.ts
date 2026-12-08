@@ -403,11 +403,17 @@ export class SsrEngine {
       addressModeV: 'clamp-to-edge',
     });
     this.#dummyWaterDepth = device.createTexture({
-      label: 'reflections.dummyDepth',
+      label: 'reflections.dummyWaterDepth',
       size: { width: 1, height: 1 },
-      format: 'depth32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
+      format: RENDER_TARGETS.waterDepth.format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
+    device.queue.writeTexture(
+      { texture: this.#dummyWaterDepth },
+      new Float32Array([0]),
+      { bytesPerRow: 4 },
+      { width: 1, height: 1 },
+    );
     this.#dummyWaterDepthView = this.#dummyWaterDepth.createView();
     this.#dummyRgba = device.createTexture({
       label: 'reflections.dummyRgba',
@@ -489,7 +495,11 @@ export class SsrEngine {
           texture: { sampleType: 'unfilterable-float' },
         },
         { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+        {
+          binding: 6,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'unfilterable-float' },
+        },
         { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
         { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
         { binding: 9, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },

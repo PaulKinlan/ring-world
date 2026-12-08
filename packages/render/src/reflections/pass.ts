@@ -33,8 +33,6 @@ const REFLECTION_FORMAT = RENDER_TARGETS.reflection.format;
 /** Extended `FrameTargets` accepted by `ReflectionsPass.encode(ctx)`. */
 export interface ReflectionFrameTargets extends FrameTargets {
   readonly textures?: Readonly<{ reflection?: GPUTexture }>;
-  /** Optional full-precision `depth32float` water depth (issue #349 option 1). */
-  waterDepth?: GPUTextureView;
   /** Optional `COPY_DST` destination handle if supplied directly. */
   reflectionTexture?: GPUTexture;
 }
@@ -302,7 +300,7 @@ export class ReflectionsPass implements FrameHookPass {
     o.sceneCopyView = sceneCopy;
     o.depthView = ctx.depthView;
     o.waterSurfaceView = waterSurface;
-    o.waterDepthView = targets.waterDepth ?? null;
+    o.waterDepthView = targets.views.waterDepth ?? null;
     o.normalRoughnessView = targets.views.normalRoughness ?? null;
     o.motionView = targets.views.motion ?? null;
     o.colorViewForWetAdd = ctx.colorView;

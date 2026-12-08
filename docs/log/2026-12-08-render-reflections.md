@@ -71,3 +71,22 @@ Strictly inside `owns` (`packages/render/src/reflections/**`, `packages/render/w
   - Node Vitest `src/reflections/` — **3/3 files, 12/12 tests PASS (`133 ms`)**.
   - Headless Apple Metal 3 WebGPU Vitest: `src/reflections/pass.browser.test.ts` **3/3 PASS (`1434 ms`)**, `src/frame/hifi.browser.test.ts` **3/3 PASS (`2136 ms`)**.
   - Clean single-tenant headless Apple Metal 3 GPU check (`docs/log/gpu/2026-12-08-render-reflections.md` + 7 visually inspected `1920×1080` JPGs under `docs/log/gpu/2026-12-08-render-reflections/`): laptop `0.843 / 0.874 ms` (`60.0 fps`, `n=45`), hero `3.589 / 5.941 ms` (`60.0 fps`, `n=45`), hero wet-shore `8.900 / 11.140 ms` (`60.3 fps`, `n=45`), `0` probe rebuilds across all windows, `0` errors. Retaining `needs-gpu-check` label.
+
+## Split `waterDepth` (`r32float`) + `waterSurface` (`rgba8unorm`) adaptation (`#349` / `PR #481`, merged `main` `24a04a5`)
+
+- Merged `origin/main` **`24a04a5`** (includes accepted `PR #481` / `Closes #349`, decision `2026-12-08-water-surface-depth-precision.md`).
+- Updated `packages/render/src/reflections/ssr.wgsl`:
+  - Bound `waterDepthTex` (`@binding(6)`) as `texture_2d<f32>` (point-loaded reversed-Z clip depth `in.pos.z`, `.r > 1e-6`), unprojecting from the exact loaded texel center `vec2<f32>(scenePx) + 0.5`.
+  - Switched `waterSurface` (`rgba8unorm`) decoding from `.gb` to `.rg` (octahedral normal), incorporating `.b` roughness/foam mask via `clamp(max(sp.trace.w, ws.b), 0.0, 1.0)` while keeping `.a > 0.001` as the presence mask.
+  - Retained exact Citardauq inner-cylinder / plane fallback when `waterDepthView` is `null`.
+- Updated `packages/render/src/reflections/ssr.ts`: changed binding 6 sample type to `'unfilterable-float'` and dummy 1×1 fallback texture `#dummyWaterDepth` to `RENDER_TARGETS.waterDepth.format` (`'r32float'`, zero-initialized).
+- Updated `packages/render/src/reflections/pass.ts`: read `targets.views.waterDepth ?? null` directly from `@arcward/core`'s `FrameTargets` and removed the obsolete temporary `waterDepth` property on `ReflectionFrameTargets`.
+- Updated `packages/render/src/reflections/workbench.ts`: split the G-buffer water output into `RENDER_TARGETS.waterDepth.format` (`r32float`, reversed-Z `clipW.z / clipW.w`) and `RENDER_TARGETS.waterSurface.format` (`rgba8unorm`, `(octEncode(waveN), 0.0, waterMask)`), updated `PRESENT_WGSL` normal decode `ws.gb` → `ws.rg`, passed `waterDepthView: wdView` into `encodeReflections(...)`, and cleared `presentBgs` on resize.
+- Updated `packages/render/src/reflections/pass.browser.test.ts`: switched `wsTex` to `rgba8unorm`, populated `wdTex` (`r32float`) with exact reversed-Z plane depth, verified the ray origin is reconstructed from `r32float` `waterDepth` even with a poisoned `waterHeightCamRelM: -9999`, and verified the `waterDepthView: null` analytic fallback on frame 2 (with `probeRebuildCount === 1`).
+- Verified (`0` errors, `0` warnings):
+  - `pnpm exec biome check packages/render/src/reflections/ tools/bench/gpu-checks/render-reflections.ts` — PASS (9 files).
+  - `@arcward/render` & `@arcward/tool-bench` `tsc --noEmit` — PASS.
+  - `node tools/check/src/cli.ts` — PASS.
+  - Node Vitest `src/reflections/` — **3/3 files, 12/12 tests PASS (`136 ms`)**.
+  - Headless Apple Metal 3 WebGPU Vitest (single-tenant): `src/reflections/pass.browser.test.ts` **3/3 PASS (`301 ms`)**, `src/frame/hifi.browser.test.ts` **4/4 PASS (`648 ms`)**.
+  - Headless Apple Metal 3 GPU check (`render-reflections.ts --headless --seconds=2`, `2026-12-08T17:34:15.365Z`, `0` errors, 7 refreshed `1920×1080` JPGs visually inspected clean): laptop `0.847 / 0.964 / 0.990 ms` (`59.9 fps`, `n=30`), hero `4.332 / 6.803 / 6.971 ms` (`59.9 fps`, `n=30`), hero wet-shore `14.504 / 17.215 / 17.720 ms` (`60.4 fps`, `n=30`), `0` probe rebuilds. Retaining `needs-gpu-check`.

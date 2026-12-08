@@ -1,9 +1,10 @@
 // Standalone HDR workbench driving ReflectionsPass (`packages/render/workbench/reflections.html`).
 // Renders a calm or wind-rippled ringworld valley lake flanked by banded mountains, crimson
 // shoreline treeline, wet foreground rocks (hero tier), glowing low star halo, and rising arch
-// into sceneCopy / depth32float / waterSurface / normalRoughness / motion, runs ReflectionsPass
-// at PASS_ORDER.reflections (275) measured via GpuTimer, composites the water using the real
-// `REFLECTION_AT_WGSL` include (`reflection-sample.wgsl`), and presents filmic ACES output.
+// into sceneCopy / depth32float / waterDepth (r32float) / waterSurface (rgba8unorm) /
+// normalRoughness / motion, runs ReflectionsPass at PASS_ORDER.reflections (275) measured via
+// GpuTimer, composites the water using the real `REFLECTION_AT_WGSL` include
+// (`reflection-sample.wgsl`), and presents filmic ACES output.
 import {
   emptyViewState,
   FRAME_UNIFORM_FLOATS,
@@ -13,6 +14,7 @@ import {
   LIGHT_BLOCK_FLOATS,
   OBS_ENDPOINT,
   type Quality,
+  RENDER_TARGETS,
   writeFrameUniforms,
 } from '@arcward/core';
 import { Hist, type HistSummary, initObs, obs, startHub } from '@arcward/obs';
@@ -138,9 +140,10 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
 
 struct GOut {
   @location(0) sceneCopy: vec4<f32>,
-  @location(1) waterSurface: vec4<f32>,
-  @location(2) normalRough: vec4<f32>,
-  @location(3) motion: vec2<f32>,
+  @location(1) waterDepth: f32,
+  @location(2) waterSurface: vec4<f32>,
+  @location(3) normalRough: vec4<f32>,
+  @location(4) motion: vec2<f32>,
   @builtin(frag_depth) depth: f32,
 };
 
@@ -207,6 +210,7 @@ fn fs(in: VOut) -> GOut {
   var nrm = vec3<f32>(0.0, 0.0, 1.0);
   var rough = 1.0;
   var wet = 0.0;
+  var waterDepth = 0.0;
   var waterMask = 0.0;
   var waveN = vec3<f32>(0.0, 0.0, 1.0);
 
@@ -231,6 +235,9 @@ fn fs(in: VOut) -> GOut {
       }
     }
     if (ray.z < -0.0005 && depth == 0.0) {
+      let tW = -camH / ray.z;
+      let clipW = frame.viewProj * vec4<f32>(ray * tW, 1.0);
+      waterDepth = select(0.0, clipW.z / clipW.w, clipW.w > 1e-5);
       waterMask = 1.0;
       col = vec3<f32>(0.02, 0.05, 0.08);
     }
@@ -276,6 +283,8 @@ fn fs(in: VOut) -> GOut {
         rough = 0.08;
         wet = 0.92;
       } else {
+        let clipW = frame.viewProj * vec4<f32>(ray * tW, 1.0);
+        waterDepth = select(0.0, clipW.z / clipW.w, clipW.w > 1e-5);
         waterMask = 1.0;
         let t = wp.ctrl.y;
         let distFade = 1.0 - smoothstep(180.0, 900.0, tW);
@@ -291,8 +300,10 @@ fn fs(in: VOut) -> GOut {
   }
 
   o.sceneCopy = vec4<f32>(col, 1.0);
-  // Intentionally leave waterSurface.r as 0 so the workbench enforces #349's contract.
-  o.waterSurface = vec4<f32>(0.0, octEncode(waveN), waterMask);
+  // Matches #349 split prepass layout: r32float reversed-Z waterDepth + rgba8unorm waterSurface
+  // (.rg = octahedral normal, .b = roughness/foam mask, .a = encoded water kind/flags).
+  o.waterDepth = waterDepth;
+  o.waterSurface = vec4<f32>(octEncode(waveN), 0.0, waterMask);
   o.normalRough = vec4<f32>(octEncode(nrm), rough, wet);
   o.motion = vec2<f32>(0.0, 0.0);
   o.depth = depth;
@@ -367,7 +378,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let showRefl = mode == 0 || mode == 1 || (mode == 3 && in.uv.x >= pr.mode.y);
     if (ws.a > 0.01 && showRefl) {
       let ray = viewRayFromFragPos(in.pos.xy, frame.viewport.zw, frame.invViewProj);
-      let nrm = octDecode(ws.gb);
+      let nrm = octDecode(ws.rg);
       var reflDir = reflect(ray, nrm);
       reflDir.z = max(reflDir.z, 0.004);
       reflDir = normalize(reflDir);
@@ -553,10 +564,11 @@ export async function mountReflectionsWorkbench(): Promise<void> {
       module: gbufMod,
       entryPoint: 'fs',
       targets: [
-        { format: 'rgba16float' },
-        { format: 'rgba16float' },
-        { format: 'rgba8unorm' },
-        { format: 'rg16float' },
+        { format: RENDER_TARGETS.sceneCopy.format },
+        { format: RENDER_TARGETS.waterDepth.format },
+        { format: RENDER_TARGETS.waterSurface.format },
+        { format: RENDER_TARGETS.normalRoughness.format },
+        { format: RENDER_TARGETS.motion.format },
       ],
     },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
@@ -587,12 +599,14 @@ export async function mountReflectionsWorkbench(): Promise<void> {
   let height = 0;
   let sceneTex: GPUTexture | null = null;
   let sceneCopyTex: GPUTexture | null = null;
+  let wdTex: GPUTexture | null = null;
   let wsTex: GPUTexture | null = null;
   let nrTex: GPUTexture | null = null;
   let motionTex: GPUTexture | null = null;
   let depthTex: GPUTexture | null = null;
   let sceneView: GPUTextureView | null = null;
   let sceneCopyView: GPUTextureView | null = null;
+  let wdView: GPUTextureView | null = null;
   let wsView: GPUTextureView | null = null;
   let nrView: GPUTextureView | null = null;
   let motionView: GPUTextureView | null = null;
@@ -607,6 +621,7 @@ export async function mountReflectionsWorkbench(): Promise<void> {
     output.resize(w, h);
     sceneTex?.destroy();
     sceneCopyTex?.destroy();
+    wdTex?.destroy();
     wsTex?.destroy();
     nrTex?.destroy();
     motionTex?.destroy();
@@ -617,18 +632,21 @@ export async function mountReflectionsWorkbench(): Promise<void> {
         format,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | extra,
       });
-    sceneTex = mk('rgba16float', GPUTextureUsage.COPY_SRC);
-    sceneCopyTex = mk('rgba16float', GPUTextureUsage.COPY_DST);
-    wsTex = mk('rgba16float');
-    nrTex = mk('rgba8unorm');
-    motionTex = mk('rg16float');
+    sceneTex = mk(RENDER_TARGETS.sceneCopy.format, GPUTextureUsage.COPY_SRC);
+    sceneCopyTex = mk(RENDER_TARGETS.sceneCopy.format, GPUTextureUsage.COPY_DST);
+    wdTex = mk(RENDER_TARGETS.waterDepth.format);
+    wsTex = mk(RENDER_TARGETS.waterSurface.format);
+    nrTex = mk(RENDER_TARGETS.normalRoughness.format);
+    motionTex = mk(RENDER_TARGETS.motion.format);
     depthTex = mk('depth32float');
     sceneView = sceneTex.createView();
     sceneCopyView = sceneCopyTex.createView();
+    wdView = wdTex.createView();
     wsView = wsTex.createView();
     nrView = nrTex.createView();
     motionView = motionTex.createView();
     depthView = depthTex.createView();
+    presentBgs.clear();
   };
 
   const sceneById = (id: ReflectionSceneId): WbScenePreset =>
@@ -816,6 +834,7 @@ export async function mountReflectionsWorkbench(): Promise<void> {
       !sceneCopyTex ||
       !sceneView ||
       !sceneCopyView ||
+      !wdView ||
       !wsView ||
       !nrView ||
       !motionView ||
@@ -899,6 +918,7 @@ export async function mountReflectionsWorkbench(): Promise<void> {
           clearValue: { r: 0, g: 0, b: 0, a: 1 },
           storeOp: 'store',
         },
+        { view: wdView, loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' },
         { view: wsView, loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' },
         { view: nrView, loadOp: 'clear', clearValue: { r: 0, g: 0, b: 1, a: 0 }, storeOp: 'store' },
         {
@@ -932,6 +952,7 @@ export async function mountReflectionsWorkbench(): Promise<void> {
       sceneCopyView,
       depthView,
       waterSurfaceView: wsView,
+      waterDepthView: wdView,
       normalRoughnessView: sc.modeIdx === 2 ? nrView : null,
       motionView,
       colorViewForWetAdd: sc.modeIdx === 2 && state.viewMode !== 'off' ? sceneView : null,
