@@ -29,11 +29,13 @@ import skyBodyWgsl from './sky.wgsl?raw';
 export const flag = 'render-sky';
 
 /**
- * Pass order for `SkyPass` (after opaque `PASS_ORDER.terrain` = 200 and before
- * `PASS_ORDER.atmosphere` = 300) so hardware early-Z skips 100% of terrain-occluded pixels.
+ * Pass order for `SkyPass`: after every opaque pass (terrain 200, trees 220, ground cover 240)
+ * so hardware early-Z skips every pixel they cover, and before the scene copy (270 in design 34),
+ * water (280) and `PASS_ORDER.atmosphere` (300). It must not equal any opaque order, or the
+ * frame loop's tie-break decides whether opaque pixels are shaded twice (#338).
  * Kept local until `@arcward/core` `PASS_ORDER.sky` is updated in a contract PR.
  */
-export const SKY_PASS_ORDER = 240;
+export const SKY_PASS_ORDER = 260;
 
 /** Full composed WGSL source for the sky pass. */
 export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
@@ -153,7 +155,7 @@ export class SkyPass implements RenderPass {
       ],
     });
     const module = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
-    // Runs after opaque terrain (order 240 > PASS_ORDER.terrain) with equal depth at z = 0.0 and
+    // Runs after the opaque passes (SKY_PASS_ORDER > PASS_ORDER.groundcover) with equal depth at z = 0.0 and
     // writes no depth, so hardware early-Z skips 100% of foreground-terrain pixels.
     this.#pipeline = await device.createRenderPipelineAsync({
       label: 'sky',
