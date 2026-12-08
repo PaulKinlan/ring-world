@@ -1,2 +1,3 @@
-Test fixtures for `content.test.ts`: `extra-material/` proves a new file needs no code
-change; `bad/` holds files that must fail validation with clear messages.
+Test fixtures for `content.test.ts`: `discovery/` proves a new file is found with no
+code change; `bad/` and `null-root/` hold files that must fail validation with clear
+messages.

@@ -62,9 +62,18 @@ function unwrap(mod: unknown): unknown {
   return mod;
 }
 
+function idOf(data: unknown): string | number {
+  if (typeof data === 'object' && data !== null && 'id' in data) {
+    const id = (data as { id: unknown }).id;
+    if (typeof id === 'string' || typeof id === 'number') return id;
+  }
+  return '';
+}
+
 function byId<T extends { id: string | number }>(a: Loaded<T>, b: Loaded<T>): number {
-  const x = a.data.id;
-  const y = b.data.id;
+  const x = idOf(a.data);
+  const y = idOf(b.data);
+  if (a.file !== b.file && x === y) return a.file < b.file ? -1 : 1;
   if (typeof x === 'number' && typeof y === 'number') return x - y;
   const sx = String(x);
   const sy = String(y);
@@ -74,7 +83,12 @@ function byId<T extends { id: string | number }>(a: Loaded<T>, b: Loaded<T>): nu
 function loadFolder<T extends { id: string | number }>(modules: JsonModules): Loaded<T>[] {
   return Object.entries(modules)
     .map(([file, mod]) => {
-      const { $schema: _ignored, ...data } = unwrap(mod) as Record<string, unknown>;
+      const raw = unwrap(mod);
+      // Anything that is not an object is kept as is, so validation reports it with its file name.
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        return { file, data: raw as T };
+      }
+      const { $schema: _ignored, ...data } = raw as Record<string, unknown>;
       return { file, data: data as unknown as T };
     })
     .sort(byId);

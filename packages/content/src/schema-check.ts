@@ -64,7 +64,7 @@ export function checkSchema(
 ): string[] {
   if (schema.$ref) {
     const name = schema.$ref.replace(/^#\/\$defs\//, '');
-    const target = root.$defs?.[name];
+    const target = root.$defs && Object.hasOwn(root.$defs, name) ? root.$defs[name] : undefined;
     if (!target) return [`${path || '/'}: schema $ref ${schema.$ref} not found`];
     return checkSchema(value, target, root, path);
   }
@@ -80,10 +80,13 @@ export function checkSchema(
       }
       const obj = value as Record<string, unknown>;
       for (const key of schema.required ?? []) {
-        if (!(key in obj)) errors.push(`${at}: missing required property "${key}"`);
+        if (!Object.hasOwn(obj, key)) errors.push(`${at}: missing required property "${key}"`);
       }
       for (const [key, v] of Object.entries(obj)) {
-        const sub = schema.properties?.[key];
+        const sub =
+          schema.properties && Object.hasOwn(schema.properties, key)
+            ? schema.properties[key]
+            : undefined;
         if (sub) errors.push(...checkSchema(v, sub, root, `${path}/${key}`));
         else if (schema.additionalProperties === false) {
           errors.push(`${at}: unknown property "${key}"`);

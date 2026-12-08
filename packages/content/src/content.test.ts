@@ -45,15 +45,9 @@ describe('content files', () => {
     expect(materials.map((m) => m.id)).toEqual(sorted(materials.map((m) => m.id)));
   });
 
-  it('keep the M1 material ids stable (they are stored in tiles)', () => {
-    expect(Object.fromEntries(materials.map((m) => [m.key, m.id]))).toEqual({
-      water: 0,
-      sand: 1,
-      grass: 2,
-      rock: 3,
-      snow: 4,
-      foundation: 5,
-    });
+  it('keep the M1 material ids stable (they are stored in tiles); new materials may be added', () => {
+    const ids = Object.fromEntries(materials.map((m) => [m.key, m.id]));
+    expect(ids).toMatchObject({ water: 0, sand: 1, grass: 2, rock: 3, snow: 4, foundation: 5 });
   });
 
   it('have four to six M1 province styles, each named after a concept still that exists', () => {
@@ -150,22 +144,27 @@ describe('light schemes follow design section 02', () => {
 describe('loading by folder scan', () => {
   it('picks up a new file with no code change', () => {
     const c = loadContent({
-      ...real,
-      materials: {
-        ...real.materials,
-        ...import.meta.glob('./fixtures/extra-material/materials/*.json', { eager: true }),
-      },
+      ringClasses: {},
+      starClasses: {},
+      materials: import.meta.glob('./fixtures/discovery/materials/*.json', { eager: true }),
+      provinceStyles: {},
     });
-    expect(c.materials.map((m) => m.key)).toEqual([
-      'water',
-      'sand',
-      'grass',
-      'rock',
-      'snow',
-      'foundation',
-      'moss',
-    ]);
+    expect(c.materials.map((m) => m.key)).toEqual(['moss', 'lichen']);
     expect(validateContent(c)).toEqual([]);
+  });
+
+  it('reports a file whose root is not an object by name, instead of throwing', () => {
+    const c = loadContent({
+      ...real,
+      materials: import.meta.glob('./fixtures/null-root/materials/*.json', { eager: true }),
+    });
+    expect(formatIssues(validateContent(c))).toContain('empty.json: /: expected an object');
+  });
+
+  it('ignores inherited names: an undeclared "constructor" key is still unknown', () => {
+    const water = { ...materials[0], constructor: 123 };
+    const c = loadContent({ ...real, materials: { './materials/water.json': water } });
+    expect(formatIssues(validateContent(c))).toContain('unknown property "constructor"');
   });
 
   it('rejects a file that breaks the schema, with the file and the property named', () => {
