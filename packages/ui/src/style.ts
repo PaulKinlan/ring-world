@@ -298,6 +298,30 @@ export const UI_CSS = `
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .aw-toast.aw-show { opacity: 1; transform: translate(-50%, 0); }
+.aw-ui.aw-locked .aw-panel {
+  pointer-events: none;
+  opacity: 0.78;
+}
+.aw-lock-hint {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translate(-50%, -6px);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  font-size: 0.88em;
+  color: var(--aw-dim);
+  background: var(--aw-bg-strong);
+  border: 1px solid var(--aw-line);
+  border-radius: 999px;
+  padding: 0.34em 0.9em;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.38);
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.aw-lock-hint.aw-show { opacity: 1; transform: translate(-50%, 0); }
+.aw-lock-hint[hidden] { display: none; }
 .aw-hud { width: min(26.5em, calc(100dvw - 24px)); font-size: 0.92em; }
 .aw-hud canvas { display: block; width: 100%; height: 54px; }
 .aw-hud-summary { margin-top: 0.28em; color: var(--aw-text); }
@@ -472,6 +496,12 @@ export const UI_CSS = `
     top: max(8px, env(safe-area-inset-top));
     right: max(8px, env(safe-area-inset-right));
   }
+  .aw-lock-hint {
+    top: max(8px, env(safe-area-inset-top));
+    max-width: calc(100dvw - 24px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .aw-ui .aw-hud { width: 100%; }
   .aw-ui .aw-errors { width: 100%; }
 }
@@ -504,6 +534,7 @@ export const UI_CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   .aw-toast,
+  .aw-lock-hint,
   .aw-chev,
   .aw-ui button,
   .aw-ui select {
@@ -544,6 +575,7 @@ export const UI_CSS = `
     backdrop-filter: none;
     border-width: 2px;
   }
+  .aw-ui.aw-locked .aw-panel { opacity: 1; }
   .aw-ui button,
   .aw-ui select,
   .aw-bar,
@@ -575,7 +607,8 @@ export const UI_CSS = `
   }
   .aw-panel,
   .aw-ui .aw-restore,
-  .aw-toast {
+  .aw-toast,
+  .aw-lock-hint {
     background: Canvas;
     color: CanvasText;
     backdrop-filter: none;

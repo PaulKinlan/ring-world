@@ -7,8 +7,21 @@ import type {
   RenderPass,
 } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
-import { type GenPool, linkWorldgen, OVERVIEW_PRIORITY } from './worldgen-link.ts';
+import { discoverJobHandlers, ringContext } from '@arcward/worldgen';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  type GenPool,
+  INLAND_WATER_FLUSH_MS,
+  INLAND_WATER_IN_FLIGHT,
+  INLAND_WATER_PRIORITY,
+  linkWorldgen,
+  OVERVIEW_PRIORITY,
+} from './worldgen-link.ts';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function fakePool() {
   const sent: Array<{ job: GenJob; priority: number; resolve: (r: GenResult) => void }> = [];
@@ -125,8 +138,84 @@ describe('linkWorldgen', () => {
     } as unknown as RenderPass;
     link.onPasses?.([sky2], spec);
     expect(uploads2.length).toBe(2);
-    // ...without asking worldgen again.
-    expect(f.sent.length).toBe(2);
+    // ...without asking worldgen for the overview again.
+    expect(f.sent.filter((s) => s.job.kind === 'genOverview').length).toBe(2);
+  });
+
+  it('stamps the networks that arrive, keeps four asked for, uploads at most every 2 s, and drops late answers', async () => {
+    vi.useFakeTimers();
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const ctx = ringContext(bishop);
+    const water = discoverJobHandlers().get('genWaterNetwork');
+    if (!water) throw new Error('no genWaterNetwork handler');
+    link.onRing?.(bishop);
+    const uploads: OverviewData[] = [];
+    link.onPasses?.([sky(uploads)], bishop);
+    for (const s of f.sent.slice()) s.resolve(band(s.job));
+    const flush = async () => {
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    };
+    await flush();
+    const afterBands = uploads.length;
+    const answered = new Set<number>();
+    // Answer networks until some lake shows (the bishop ring has many).
+    for (let round = 0; round < 80 && uploads.length === afterBands; round++) {
+      const open = f.sent
+        .map((s, id) => ({ s, id }))
+        .filter(({ s, id }) => s.job.kind === 'genWaterNetwork' && !answered.has(id));
+      expect(open.length).toBe(INLAND_WATER_IN_FLIGHT);
+      for (const { s, id } of open) {
+        answered.add(id);
+        const out = water.handle(ctx, s.job);
+        if (out instanceof Promise) throw new Error('expected a sync handler');
+        s.resolve(out.result);
+      }
+      await flush();
+      // Nothing is uploaded again before 2 s have passed.
+      expect(uploads.length).toBe(afterBands);
+      vi.advanceTimersByTime(INLAND_WATER_FLUSH_MS);
+    }
+    expect(uploads.length).toBeGreaterThan(afterBands);
+    const stamped = uploads.slice(afterBands);
+    expect(stamped.some((b) => b.albedo.some((v, i) => i % 4 === 3 && v === 255))).toBe(true);
+    expect(link.inlandWater.added).toBe(answered.size);
+    // A ring change: answers still out are dropped, nothing more is stamped.
+    const open = f.sent.filter((s, id) => s.job.kind === 'genWaterNetwork' && !answered.has(id));
+    link.onRing?.(spec);
+    for (const s of open) {
+      const out = water.handle(ctx, s.job);
+      if (!(out instanceof Promise)) s.resolve(out.result);
+    }
+    await flush();
+    vi.advanceTimersByTime(INLAND_WATER_FLUSH_MS);
+    expect(link.inlandWater.added).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('then asks for every province network below every tile, a few at a time, and stops with the ring', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(2));
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    link.onRing?.(small);
+    const uploads: OverviewData[] = [];
+    link.onPasses?.([sky(uploads)], small);
+    for (const s of f.sent.slice()) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    const nets = f.sent.filter((s) => s.job.kind === 'genWaterNetwork');
+    expect(nets.length).toBe(INLAND_WATER_IN_FLIGHT);
+    for (const n of nets) expect(n.priority).toBeGreaterThanOrEqual(INLAND_WATER_PRIORITY);
+    expect(link.inlandWater.added).toBe(0);
+    expect(link.inlandWater.total).toBeGreaterThan(1000);
+    // A new ring cancels the networks still asked for.
+    const before = f.cancelled.length;
+    link.onRing?.(spec);
+    expect(f.cancelled.length - before).toBe(INLAND_WATER_IN_FLIGHT);
+    expect(link.inlandWater.total).toBe(0);
   });
 
   it('drops bands of a ring that is no longer current and cancels its jobs', async () => {

@@ -20,17 +20,22 @@ import {
   dsin,
   dsinBatch,
   dtan,
-  ELEM_WASM_BYTES,
-  POW_WASM_BYTES,
-  REMPIO2_WASM_BYTES,
-  TRIG_WASM_BYTES,
+  getElemWasmBytes,
+  getPowWasmBytes,
+  getRempio2WasmBytes,
+  getTrigWasmBytes,
 } from './wasm/runtime.ts';
 
 const SETS = vectors as Record<string, GoldenRow[]>;
 
 describe('detmath WebAssembly modules (chromium)', () => {
   it('compile synchronously on the browser main thread within the 4096-byte spec cap', () => {
-    for (const bytes of [ELEM_WASM_BYTES, POW_WASM_BYTES, REMPIO2_WASM_BYTES, TRIG_WASM_BYTES]) {
+    for (const bytes of [
+      getElemWasmBytes(),
+      getPowWasmBytes(),
+      getRempio2WasmBytes(),
+      getTrigWasmBytes(),
+    ]) {
       expect(bytes.byteLength).toBeLessThanOrEqual(4096);
       expect(new WebAssembly.Module(bytes)).toBeInstanceOf(WebAssembly.Module);
     }

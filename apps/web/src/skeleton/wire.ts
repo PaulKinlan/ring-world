@@ -26,6 +26,8 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'render-atmosphere',
   'render-terrain',
   'ui-onboarding-and-privacy',
+  // Phone mode (task mobile-shell, #378): installs only on coarse-pointer devices.
+  'mobile-shell',
 ];
 
 /** Shown once the first frame is drawn, until the player presses something. */

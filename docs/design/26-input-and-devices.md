@@ -58,6 +58,10 @@ menu releases it; closing it asks again.
   costs nothing now.
 - (b) Basic touch controls now (for tablets with good GPUs).
 
+**Decided by Paul, 2026-12-08: (b), as a first mobile slice** (decision
+`2026-12-08-mobile-first-slice`; tasks `input-touch-and-drag-look`, `mobile-shell`,
+`mobile-quality-tier`, `bench-phone-report`, `ui-mobile-layout`).
+
 **I2. Gamepad from the first prototype?** Recommended: keyboard and mouse in the step
 3 prototype, gamepad in the next step. The action layer is in from the start, so
 adding it is small. **Decided by Paul, 2026-12-08: gamepad is in M1** (decision
