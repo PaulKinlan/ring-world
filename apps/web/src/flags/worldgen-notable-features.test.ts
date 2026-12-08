@@ -51,4 +51,22 @@ describe('worldgen-notable-features flag', () => {
     // Narrow viewport clamps badge cleanly to the left margin.
     expect(computeBadgeRect(400, 320, 400)[0]).toBe(8);
   });
+
+  it('keeps label and badge geometry strictly finite on non-finite inputs', () => {
+    const [lx, ly] = clampFeatureLabelPos(
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(Number.isFinite(lx)).toBe(true);
+    expect(Number.isFinite(ly)).toBe(true);
+
+    const [bx, by, bw, bh] = computeBadgeRect(Number.NaN, Number.NaN, Number.NaN);
+    expect(Number.isFinite(bx)).toBe(true);
+    expect(Number.isFinite(by)).toBe(true);
+    expect(Number.isFinite(bw)).toBe(true);
+    expect(Number.isFinite(bh)).toBe(true);
+  });
 });

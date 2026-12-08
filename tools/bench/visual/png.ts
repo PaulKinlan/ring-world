@@ -29,6 +29,8 @@ export interface CompareResult {
 }
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+const MAX_PNG_DIM = 16_384;
+const MAX_PNG_PIXELS = 67_108_864;
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -143,6 +145,7 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
   let height = 0;
   let bitDepth = 0;
   let colorType = -1;
+  let sawIhdr = false;
   const idatChunks: Uint8Array[] = [];
   let offset = PNG_SIGNATURE.length;
 
@@ -163,11 +166,27 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
     offset = dataEnd + 4;
 
     if (type === 'IHDR') {
+      if (sawIhdr || idatChunks.length > 0) {
+        throw new Error('Invalid PNG: duplicate or misplaced IHDR chunk');
+      }
+      if (chunkData.length !== 13) {
+        throw new Error(`Invalid PNG IHDR length ${chunkData.length} (expected 13)`);
+      }
+      sawIhdr = true;
       width = readU32BE(chunkData, 0);
       height = readU32BE(chunkData, 4);
       bitDepth = byteAt(chunkData, 8);
       colorType = byteAt(chunkData, 9);
       const interlace = byteAt(chunkData, 12);
+      if (
+        width <= 0 ||
+        height <= 0 ||
+        width > MAX_PNG_DIM ||
+        height > MAX_PNG_DIM ||
+        width * height > MAX_PNG_PIXELS
+      ) {
+        throw new Error(`Invalid PNG dimensions ${width}x${height}`);
+      }
       if (bitDepth !== 8) {
         throw new Error(`Unsupported PNG bit depth ${bitDepth} (expected 8)`);
       }
@@ -184,7 +203,7 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
     }
   }
 
-  if (width <= 0 || height <= 0 || idatChunks.length === 0) {
+  if (!sawIhdr || width <= 0 || height <= 0 || idatChunks.length === 0) {
     throw new Error('Invalid PNG: missing IHDR dimensions or IDAT chunks');
   }
 
@@ -197,7 +216,8 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
   }
 
   const bpp = colorType === 6 ? 4 : 3;
-  const inflated = new Uint8Array(inflateSync(compressed));
+  const maxOutputLength = height * (width * bpp + 1);
+  const inflated = new Uint8Array(inflateSync(compressed, { maxOutputLength }));
   const pixels = unfilterScanlines(inflated, width, height, bpp);
 
   if (colorType === 6) {
@@ -229,6 +249,17 @@ function makeChunk(type: string, data: Uint8Array): Uint8Array {
 /** Encodes an RGBA image as an 8-bit PNG buffer. */
 export function encodePng(image: RgbaImage): Uint8Array {
   const { width, height, data } = image;
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    width > MAX_PNG_DIM ||
+    height > MAX_PNG_DIM ||
+    width * height > MAX_PNG_PIXELS
+  ) {
+    throw new Error(`Invalid RGBA dimensions ${width}x${height}`);
+  }
   const expected = width * height * 4;
   if (data.length !== expected) {
     throw new Error(`RGBA buffer length mismatch (${data.length} !== ${expected})`);
@@ -274,17 +305,39 @@ export function compareRgba(
   expected: RgbaImage,
   options: CompareOptions = {},
 ): CompareResult {
+  if (
+    !Number.isSafeInteger(actual.width) ||
+    !Number.isSafeInteger(actual.height) ||
+    actual.width <= 0 ||
+    actual.height <= 0
+  ) {
+    throw new Error(`Invalid actual RGBA dimensions ${actual.width}x${actual.height}`);
+  }
   if (actual.width !== expected.width || actual.height !== expected.height) {
     throw new Error(
       `Image size mismatch: actual ${actual.width}x${actual.height} vs baseline ${expected.width}x${expected.height}`,
     );
   }
 
-  const channelThreshold = options.channelThreshold ?? 16;
-  const maxDiffRatio = options.maxDiffRatio ?? 0.02;
+  const channelThreshold =
+    options.channelThreshold !== undefined &&
+    Number.isFinite(options.channelThreshold) &&
+    options.channelThreshold >= 0
+      ? options.channelThreshold
+      : 16;
+  const maxDiffRatio =
+    options.maxDiffRatio !== undefined && Number.isFinite(options.maxDiffRatio)
+      ? Math.max(0, Math.min(1, options.maxDiffRatio))
+      : 0.02;
   const { width, height } = actual;
   const totalPixels = width * height;
-  const diffData = new Uint8Array(totalPixels * 4);
+  const expectedBytes = totalPixels * 4;
+  if (actual.data.length < expectedBytes || expected.data.length < expectedBytes) {
+    throw new Error(
+      `RGBA buffer truncated: actual=${actual.data.length}, expected=${expected.data.length}, needed=${expectedBytes}`,
+    );
+  }
+  const diffData = new Uint8Array(expectedBytes);
 
   let diffPixels = 0;
   let absDiffSum = 0;

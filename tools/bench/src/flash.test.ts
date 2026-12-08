@@ -157,4 +157,40 @@ describe('WCAG 2.2 SC 2.3.1 3 Hz flash-rate gate (#184)', () => {
     expect(redRes.passed).toBe(false);
     expect(redRes.maxFrameRedFlashesPerS).toBeGreaterThan(3);
   });
+
+  it('guards non-finite grid dims, invalid windowMs, and NaN timestamps/options (#727)', () => {
+    expect(srgbByteToRelativeLuminance(Number.NaN, Number.POSITIVE_INFINITY, -5)).toBe(0);
+    expect(srgbByteToRedFlashValue(Number.NaN, 0, 0)).toBe(0);
+
+    const frame = solidRgbaFrame(Number.NaN, 8, 8, 200, 200, 200);
+    const sample = summarizeRgbaFrameGrid(frame, 0, Number.NaN);
+    expect(sample.atMs).toBe(0);
+    expect(sample.cellLuminance.length).toBe(48);
+
+    const fourHz: RgbaFlashFrame[] = Array.from({ length: 10 }, (_, i) =>
+      i % 2 === 0
+        ? solidRgbaFrame(i * 125, 8, 8, 20, 20, 20)
+        : solidRgbaFrame(i * 125, 8, 8, 240, 240, 240),
+    );
+    const badOptsRes = analyzeRgbaFlashFrames(fourHz, {
+      windowMs: 0,
+      maxFlashesPerSecond: Number.NaN,
+      minLuminanceDelta: Number.NaN,
+      darkMaxLuminance: Number.NaN,
+      areaFraction: Number.NaN,
+    });
+    expect(badOptsRes.passed).toBe(false);
+    expect(badOptsRes.maxFrameGeneralFlashesPerS).toBeGreaterThan(3);
+
+    // Frames with non-finite timestamps are dropped cleanly without poisoning sort order.
+    const withNaN: FlashSample[] = [
+      { atMs: Number.NaN, frameLuminance: 0.9, cellLuminance: [0.9] },
+      { atMs: 0, frameLuminance: Number.NaN, cellLuminance: [Number.NaN] },
+      { atMs: 500, frameLuminance: 0.2, cellLuminance: [0.2] },
+    ];
+    const cleanRes = analyzeFlashSequence(withNaN);
+    expect(cleanRes.frameCount).toBe(2);
+    expect(Number.isFinite(cleanRes.durationMs)).toBe(true);
+    expect(Number.isFinite(cleanRes.maxDeltaL)).toBe(true);
+  });
 });

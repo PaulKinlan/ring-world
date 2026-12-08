@@ -42,6 +42,9 @@ const TWO_31 = 2147483648;
 /** Reduce a coordinate into [0, period) on a wrapping axis; leave it alone if period is 0. */
 export function wrap(x: number, period: number): number {
   if (period === 0) return x;
+  if (!Number.isFinite(period) || period < 0) {
+    throw new RangeError(`wrap: invalid period ${period}`);
+  }
   if (x >= 0 && x < period) return x + 0; // the usual case; + 0 turns -0 into +0
   if (x > -TWO_52 && x < TWO_52 && period <= TWO_31) {
     // Exact, and the same bits as floorMod. With |x| < 2^52 and period <= 2^31, k * period is an
@@ -168,6 +171,7 @@ export function gradient2d(
   p: Periodic2,
   out: Float64Array,
 ): void {
+  if (out.length < 3) throw new RangeError('gradient2d: out must have length >= 3');
   const px = p.periodX;
   const py = p.periodY;
   x = wrap(x, px);

@@ -393,6 +393,15 @@ describe('allocation-free out variant and uniform packing', () => {
     expect(buf[0]).toBe(LIGHT_KIND_ARTIFICIAL);
     for (const v of buf) expect(Number.isFinite(v)).toBe(true);
 
+    // Optional repairedMask clears repaired segments in lightAt & lightUniforms without changing others.
+    const deadArt = artificialSpec('axis-line', 0);
+    const deadSegS = (3.5 / 24) * deadArt.circumferenceM;
+    const tNoon = timeForDayFraction(deadArt, deadSegS, 0.5);
+    expect(lightAt(deadArt, deadSegS, 0, tNoon).sunVisible).toBe(0);
+    expect(lightAt(deadArt, deadSegS, 0, tNoon, undefined, 1 << 3).sunVisible).toBeGreaterThan(0.8);
+    lightUniforms(deadArt, tNoon, buf, 1 << 3);
+    expect((buf[10] ?? 0) & (1 << 3)).toBe(0);
+
     expect(() => lightUniforms(great, 0, new Float32Array(LIGHT_BLOCK_FLOATS - 1))).toThrow();
   });
 });
