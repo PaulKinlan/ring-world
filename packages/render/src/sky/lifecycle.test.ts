@@ -28,7 +28,16 @@ interface MockHarness {
   flushPipelines(): void;
 }
 
-function makeMockDevice(deferAsyncPipelines = false): MockHarness {
+interface MockFailOptions {
+  deferAsyncPipelines?: boolean;
+  failTextureOnCall?: number;
+  failAsyncPipeline?: boolean;
+}
+
+function makeMockDevice(optionsOrDefer: boolean | MockFailOptions = false): MockHarness {
+  const opts =
+    typeof optionsOrDefer === 'boolean' ? { deferAsyncPipelines: optionsOrDefer } : optionsOrDefer;
+  const deferAsyncPipelines = opts.deferAsyncPipelines ?? false;
   const g = globalThis as Record<string, unknown>;
   g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
   g.GPUBufferUsage ??= {
@@ -57,6 +66,7 @@ function makeMockDevice(deferAsyncPipelines = false): MockHarness {
   const boundBindGroups: GPUBindGroup[] = [];
   const passes: RecordedPass[] = [];
   const pending: Array<() => void> = [];
+  let texCall = 0;
 
   const harness: MockHarness = {
     device: null as unknown as GPUDevice,
@@ -86,6 +96,10 @@ function makeMockDevice(deferAsyncPipelines = false): MockHarness {
       } as unknown as GPUBuffer;
     },
     createTexture(desc: GPUTextureDescriptor): GPUTexture {
+      texCall++;
+      if (opts.failTextureOnCall === texCall) {
+        throw new Error(`mock OOM createTexture #${texCall}`);
+      }
       const rec: TrackedResource = { label: desc.label ?? 'texture', destroyed: false };
       textures.push(rec);
       return {
@@ -109,6 +123,9 @@ function makeMockDevice(deferAsyncPipelines = false): MockHarness {
     },
     createRenderPipeline: () => ({}) as GPURenderPipeline,
     createRenderPipelineAsync: () => {
+      if (opts.failAsyncPipeline) {
+        return Promise.reject(new Error('mock pipeline compilation failure'));
+      }
       if (!deferAsyncPipelines) return Promise.resolve({} as GPURenderPipeline);
       return new Promise<GPURenderPipeline>((resolve) => {
         pending.push(() => resolve({} as GPURenderPipeline));
@@ -296,5 +313,54 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     pass.destroy();
     expect(h.buffers.every((b) => b.destroyed)).toBe(true);
     expect(h.textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('destroys partial SkyPass GPU resources on init() OOM, pipeline error, and resized uploadOverview OOM (#852)', async () => {
+    const ring = debugRing();
+
+    // 1. OOM creating heights texture during init() destroys #paramsBuffer and albedo texture.
+    {
+      const h = makeMockDevice({ failTextureOnCall: 2 });
+      const pass = createSkyPass();
+      await expect(pass.init(h.device, ring)).rejects.toThrow(/createTexture #2/);
+      expect(h.buffers.every((b) => b.destroyed)).toBe(true);
+      expect(h.textures.every((t) => t.destroyed)).toBe(true);
+    }
+
+    // 2. Async pipeline compilation rejection destroys #paramsBuffer and both stand-in textures.
+    {
+      const h = makeMockDevice({ failAsyncPipeline: true });
+      const pass = createSkyPass();
+      await expect(pass.init(h.device, ring)).rejects.toThrow(/pipeline compilation failure/);
+      expect(h.buffers.every((b) => b.destroyed)).toBe(true);
+      expect(h.textures.every((t) => t.destroyed)).toBe(true);
+    }
+
+    // 3. OOM on resized uploadOverview() heights texture destroys replacement albedo while keeping old textures live.
+    {
+      const h = makeMockDevice({ failTextureOnCall: 4 });
+      const pass = createSkyPass();
+      await pass.init(h.device, ring);
+      expect(h.textures).toHaveLength(2);
+      expect(h.textures.every((t) => !t.destroyed)).toBe(true);
+
+      const resized = {
+        ringKey: 'k-big',
+        width: 128,
+        height: 32,
+        rows: [0, 32] as [number, number],
+        albedo: new Uint8Array(128 * 32 * 4),
+        heights: new Float32Array(128 * 32),
+      };
+      expect(() => pass.uploadOverview(resized)).toThrow(/createTexture #4/);
+      expect(h.textures).toHaveLength(3);
+      expect(h.textures[0]?.destroyed).toBe(false);
+      expect(h.textures[1]?.destroyed).toBe(false);
+      expect(h.textures[2]?.destroyed).toBe(true);
+
+      pass.destroy();
+      expect(h.buffers.every((b) => b.destroyed)).toBe(true);
+      expect(h.textures.every((t) => t.destroyed)).toBe(true);
+    }
   });
 });
