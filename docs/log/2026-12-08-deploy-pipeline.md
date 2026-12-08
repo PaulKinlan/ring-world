@@ -52,6 +52,11 @@ Tool: Claude Code, Claude Opus 5.5. PR #100, branch `claude/deploy-pipeline-2942
   until they merge `main` after this lands, because the build script is not on them.
   Noted in the ops guide.
 
+- Docs-only push (commit after 2fb0037) started no preview build: checked through the
+  connector, the branch's latest build is still 2fb0037.
+- Copilot review: fixed the cleanup query for `errors` and the failed-migration
+  procedure; reworded the local HTTPS paragraph to match Paul's 03:03 UTC decision.
+
 ## Left
-- After merge: production build, the same checks on
-  https://arcward.kinlan-test.workers.dev, and a docs-only push starting no build.
+- After merge: production build and the same checks on
+  https://arcward.kinlan-test.workers.dev.

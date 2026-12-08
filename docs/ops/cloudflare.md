@@ -71,9 +71,13 @@ the URL when it posts one. `GET /_/health` on any deployment answers with its `e
 
 ## Seeing browser reports and errors from a preview
 
-Local development is plain HTTP (decision `2026-12-08-local-dev-over-http`), and Chrome
-delivers endpoint reports (crash, deprecation, intervention, COOP and COEP violations)
-only over HTTPS, so these are tested on a branch preview.
+Chrome delivers endpoint reports (crash, deprecation, intervention, COOP and COEP
+violations) only over HTTPS. Paul decided on 2026-12-08 that local development becomes
+plain HTTP and that these reports are tested on branch previews (decision
+`2026-12-08-local-dev-over-http`, which supersedes `2026-12-08-local-dev-over-https`
+and lands in its own pull request; until it does, `dev:fixture` still serves HTTPS
+with a self-signed certificate). Either way, a preview is the place to check them in a
+real deployment.
 
 1. Open the branch's preview URL in Chrome and do the thing that should produce the
    report. Every response carries
@@ -121,8 +125,17 @@ Each branch keeps one preview, updated on each push. Merged branches leave their
 behind. To delete one: dashboard > `arcward` > Previews > delete, or
 `npx wrangler preview delete --name <branch>` in `apps/collector`, signed in. All
 previews share `arcward_obs_preview`, so deleting a preview leaves its rows; to clear
-them, run `DELETE FROM <table> WHERE received_at < <ms>` against `arcward_obs_preview`
-through the connector (`POST /accounts/{account}/d1/database/{id}/query`).
+them, run these against `arcward_obs_preview` through the connector
+(`POST /accounts/{account}/d1/database/{id}/query`), with `<ms>` a cut-off in
+milliseconds since the epoch:
+
+    DELETE FROM reports WHERE received_at < <ms>;
+    DELETE FROM events  WHERE received_at < <ms>;
+    DELETE FROM errors  WHERE last_seen   < <ms>;
+
+(`errors` groups repeats by fingerprint, so it has `first_seen` and `last_seen`
+instead of `received_at`; check `apps/collector/migrations/` for any table added
+since.)
 
 ## Isolation headers: enforce or report-only
 
@@ -146,9 +159,18 @@ succeeds, so the next build retries the failed file. Do not count on the failed 
 having rolled back: check which of its statements took effect before fixing.
 
 1. Read the build log to see which file failed and why.
-2. Never edit a migration that has applied anywhere. Fix forward: add a new
-   `migrations/YYYY-MM-DD-topic.sql` that repairs the state, in a pull request. Its
-   preview applies it to `arcward_obs_preview` first.
+2. Migrations apply in order and stop at the first failure, so a new repair migration
+   after the failed one never runs: the failed file blocks every deploy until it
+   succeeds. Then:
+   - **The failed file has not applied anywhere** (not in `d1_migrations` of either
+     database): fix the file itself in a pull request. Its preview applies it to
+     `arcward_obs_preview` first.
+   - **It applied somewhere already** (for example on the preview database but not in
+     production, because production data differs): do not edit it. Repair the
+     production state it depends on by hand through the connector (step 3) so the
+     unchanged file succeeds, then re-run the build (`POST
+     /accounts/{account}/builds/workers/{worker tag}/builds`, or Retry in the
+     dashboard). Later changes go in new migration files.
 3. If production data needs a hand fix, run SQL through the connector against
    `arcward_obs`, write down what you ran in the day's log file, and then merge the fix.
 4. A migration that drops or rewrites data needs a decision record first.
