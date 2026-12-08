@@ -58,9 +58,31 @@ export class ShadowsPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     const prev = this.#resources;
     const resources = ShadowResources.acquire(device);
+    this.#resources = null;
+    for (const p of this.#parts) p.destroy();
+    this.#autoTileSource = null;
+    this.#autoAdapter = null;
+    if (prev) {
+      prev.setCascadeMap(null);
+      prev.setHfShadow(null);
+      prev.setContactShadow(null);
+      prev.release();
+      if (!prev.destroyed) prev.flush();
+    }
+    const initialized: ShadowPart[] = [];
+    try {
+      for (const p of this.#parts) {
+        await p.init(device, ring, resources);
+        initialized.push(p);
+      }
+    } catch (err) {
+      for (let i = initialized.length - 1; i >= 0; i--) {
+        (initialized[i] as ShadowPart).destroy();
+      }
+      resources.release();
+      throw err;
+    }
     this.#resources = resources;
-    prev?.release();
-    for (const p of this.#parts) await p.init(device, ring, resources);
   }
 
   setRing(ring: RingSpec): void {

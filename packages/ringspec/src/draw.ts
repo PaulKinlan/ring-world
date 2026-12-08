@@ -43,17 +43,28 @@ export function clampTo(v: number, r: Range): number {
 export function weighted<T>(items: readonly T[], weight: (t: T) => number, u: number): T {
   if (items.length === 0) throw new RangeError('weighted: empty list');
   let total = 0;
-  for (const it of items) total += Math.max(0, weight(it));
-  if (!(total > 0)) return items[0] as T;
-  let x = u * total;
   for (const it of items) {
-    const w = Math.max(0, weight(it));
+    const w = weight(it);
+    if (Number.isFinite(w) && w > 0) total += w;
+  }
+  if (!(total > 0) || !Number.isFinite(total)) {
+    for (const it of items) {
+      if (weight(it) === Number.POSITIVE_INFINITY) return it;
+    }
+    return items[0] as T;
+  }
+  const safeU = Number.isFinite(u) ? Math.min(1, Math.max(0, u)) : 0;
+  let x = safeU * total;
+  for (const it of items) {
+    const raw = weight(it);
+    const w = Number.isFinite(raw) && raw > 0 ? raw : 0;
     if (w > 0 && x < w) return it;
     x -= w;
   }
   // Rounding at the top end: the last item with weight.
   for (let i = items.length - 1; i >= 0; i--) {
-    if (Math.max(0, weight(items[i] as T)) > 0) return items[i] as T;
+    const raw = weight(items[i] as T);
+    if (Number.isFinite(raw) && raw > 0) return items[i] as T;
   }
   return items[0] as T;
 }

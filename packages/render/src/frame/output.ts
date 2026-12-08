@@ -92,14 +92,15 @@ export class TextureOutput implements Output {
     this.height = h;
     const t = this.#texture;
     if (t && t.width === w && t.height === h) return t;
-    t?.destroy();
-    this.#texture = this.#device.createTexture({
+    const next = this.#device.createTexture({
       label: 'output',
       size: { width: w, height: h },
       format: this.format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
     });
-    return this.#texture;
+    t?.destroy();
+    this.#texture = next;
+    return next;
   }
 
   resize(width: number, height: number): void {

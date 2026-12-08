@@ -39,6 +39,7 @@ import {
   cachedSubLattice,
   cellIndexAt,
   fineLeafCellM,
+  interiorRimU,
   MAX_FINE_CELL_M,
   needsFineLattice,
   resolveCoarseCell,
@@ -530,13 +531,15 @@ export function fineBlockEdgeM(ctx: RingContext): number {
  */
 export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): ProvinceCarve | null {
   if (!needsFineLattice(ctx)) return null;
+  if (!Number.isFinite(sAbs) || !Number.isFinite(u)) return null;
   if (u < -ctx.halfWidthM || u > ctx.halfWidthM) return null;
 
   const C = ctx.spec.circumferenceM;
   const sw = floorMod(sAbs, C);
+  const uIn = interiorRimU(u, ctx.halfWidthM);
   const blockM = fineBlockEdgeM(ctx);
   const bi = Math.floor(sw / blockM);
-  const bj = Math.floor(u / blockM);
+  const bj = Math.floor(uIn / blockM);
   const blockKey = bi * BLOCK_J_STRIDE + (bj + BLOCK_J_BIAS);
 
   let cache = fineCarveCache.get(ctx);
@@ -553,12 +556,12 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
     return hit;
   }
 
-  const resolved = resolveCoarseCell(ctx, sw, u);
+  const resolved = resolveCoarseCell(ctx, sw, uIn);
   if (!resolved) return null;
 
   let cur: SubLattice = cachedSubLattice(ctx, resolved.grid, resolved.cell);
   while (cur.cellM > MAX_FINE_CELL_M) {
-    const idx = cellIndexAt(ctx, cur, sw, u);
+    const idx = cellIndexAt(ctx, cur, sw, uIn);
     if (idx < 0 || ((cur.flags[idx] as number) & CELL_IN) === 0) return null;
     cur = cachedSubLattice(ctx, cur, idx);
   }
@@ -656,7 +659,7 @@ export function gatherFineCarves(
   const bi0 = Math.floor(sMin / blockM);
   const bi1 = Math.min(Math.floor(sMax / blockM), bi0 + blocksAround - 1);
   const bj0 = Math.floor(uMin / blockM);
-  const bj1 = Math.floor(uMax / blockM);
+  const bj1 = Math.floor(interiorRimU(uMax, half) / blockM);
   if (
     !Number.isSafeInteger(bi0) ||
     !Number.isSafeInteger(bi1) ||

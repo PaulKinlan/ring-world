@@ -1,0 +1,229 @@
+// Zero-allocation 4-channel Hadamard Feedback Delay Network (FDN) cave reverb.
+// Pre-allocates one contiguous Float32Array delay pool (< 64 KB) with mutually coprime delays
+// <= 80 ms, one-pole high-frequency air/stone damping, and strict denormal flushing.
+import { clamp01, DENORMAL_FLOOR, flushDenormal, safeSampleRate } from './dsp.ts';
+
+export const CAVE_REVERB_MAX_DELAY_S = 0.08;
+export const CAVE_REVERB_MAX_BYTES = 65_536;
+
+const TARGET_DELAYS_S: readonly [number, number, number, number] = [0.0231, 0.0367, 0.0529, 0.0709];
+const MAX_BUFFER_FLOATS = 15_360; // 61,440 bytes (< 64 KB even at 192 kHz)
+const MIN_RT60_S = 0.35;
+const MAX_RT60_S = 2.4;
+
+function gcd(a: number, b: number): number {
+  let x = a;
+  let y = b;
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+function isCoprimeToPrior(candidate: number, list: readonly number[], count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (gcd(candidate, list[i] ?? 1) !== 1) return false;
+  }
+  return true;
+}
+
+export class CaveReverb {
+  readonly sampleRate: number;
+  readonly delaySamples: readonly [number, number, number, number];
+  readonly memoryBytes: number;
+  outL = 0;
+  outR = 0;
+
+  readonly #pool: Float32Array;
+  readonly #offsets: readonly [number, number, number, number];
+  readonly #d0: number;
+  readonly #d1: number;
+  readonly #d2: number;
+  readonly #d3: number;
+  readonly #delaySec: readonly [number, number, number, number];
+  #idx0 = 0;
+  #idx1 = 0;
+  #idx2 = 0;
+  #idx3 = 0;
+  #lp0 = 0;
+  #lp1 = 0;
+  #lp2 = 0;
+  #lp3 = 0;
+  #g0 = 0;
+  #g1 = 0;
+  #g2 = 0;
+  #g3 = 0;
+  #damp = 0.35;
+  #wet = 0;
+  readonly #smoothRate: number;
+
+  constructor(sampleRate: number) {
+    const sr = safeSampleRate(sampleRate);
+    this.sampleRate = sr;
+    this.#smoothRate = 1 - Math.exp(-1 / (0.045 * sr));
+
+    // Scale delays down proportionally only at ultra-high sample rates (> 80 kHz) to stay < 64 KB.
+    const rawCap = Math.floor(CAVE_REVERB_MAX_DELAY_S * sr);
+    const totalTarget =
+      (TARGET_DELAYS_S[0] + TARGET_DELAYS_S[1] + TARGET_DELAYS_S[2] + TARGET_DELAYS_S[3]) * sr;
+    const rateCapScale = totalTarget > MAX_BUFFER_FLOATS ? MAX_BUFFER_FLOATS / totalTarget : 1;
+
+    const chosen = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      let cand = Math.max(
+        17,
+        Math.min(rawCap, Math.round((TARGET_DELAYS_S[i] ?? 0.03) * sr * rateCapScale)),
+      );
+      while (!isCoprimeToPrior(cand, chosen, i)) {
+        cand = cand > 29 ? cand - 1 : cand + 1;
+      }
+      chosen[i] = Math.min(rawCap, cand);
+    }
+
+    const d0 = chosen[0] ?? 17;
+    const d1 = chosen[1] ?? 29;
+    const d2 = chosen[2] ?? 43;
+    const d3 = chosen[3] ?? 61;
+    this.#d0 = d0;
+    this.#d1 = d1;
+    this.#d2 = d2;
+    this.#d3 = d3;
+    this.delaySamples = [d0, d1, d2, d3];
+    this.#offsets = [0, d0, d0 + d1, d0 + d1 + d2];
+    this.#delaySec = [d0 / sr, d1 / sr, d2 / sr, d3 / sr];
+
+    this.#pool = new Float32Array(d0 + d1 + d2 + d3);
+    this.memoryBytes = this.#pool.byteLength;
+    this.#updateDecayTargets(0.5);
+  }
+
+  #updateDecayTargets(caveDepth: number): void {
+    const d = clamp01(caveDepth);
+    const rt60 = MIN_RT60_S + (MAX_RT60_S - MIN_RT60_S) * d;
+    this.#g0 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[0]) / rt60));
+    this.#g1 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[1]) / rt60));
+    this.#g2 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[2]) / rt60));
+    this.#g3 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[3]) / rt60));
+    this.#damp = 0.24 + 0.34 * d;
+  }
+
+  /** Clears all FDN buffers and filter states cleanly without reallocating. */
+  reset(): void {
+    this.#pool.fill(0);
+    this.#idx0 = 0;
+    this.#idx1 = 0;
+    this.#idx2 = 0;
+    this.#idx3 = 0;
+    this.#lp0 = 0;
+    this.#lp1 = 0;
+    this.#lp2 = 0;
+    this.#lp3 = 0;
+    this.outL = 0;
+    this.outR = 0;
+  }
+
+  /** Processes one stereo frame, storing the wet+dry result in `this.outL` and `this.outR`. */
+  processSample(inL: number, inR: number, wetMix: number, caveDepth: number, mono: boolean): void {
+    this.#updateDecayTargets(caveDepth);
+    const targetWet = clamp01(wetMix);
+    this.#stepSample(inL, inR, targetWet, mono);
+  }
+
+  #stepSample(inL: number, inR: number, targetWet: number, mono: boolean): void {
+    this.#wet += (targetWet - this.#wet) * this.#smoothRate;
+    const pool = this.#pool;
+    const o1 = this.#offsets[1];
+    const o2 = this.#offsets[2];
+    const o3 = this.#offsets[3];
+
+    const r0 = pool[this.#idx0] ?? 0;
+    const r1 = pool[o1 + this.#idx1] ?? 0;
+    const r2 = pool[o2 + this.#idx2] ?? 0;
+    const r3 = pool[o3 + this.#idx3] ?? 0;
+
+    // One-pole air/rock absorption filter per delay line.
+    const damp = this.#damp;
+    this.#lp0 = flushDenormal(this.#lp0 + damp * (r0 - this.#lp0));
+    this.#lp1 = flushDenormal(this.#lp1 + damp * (r1 - this.#lp1));
+    this.#lp2 = flushDenormal(this.#lp2 + damp * (r2 - this.#lp2));
+    this.#lp3 = flushDenormal(this.#lp3 + damp * (r3 - this.#lp3));
+
+    const f0 = this.#lp0 * this.#g0;
+    const f1 = this.#lp1 * this.#g1;
+    const f2 = this.#lp2 * this.#g2;
+    const f3 = this.#lp3 * this.#g3;
+
+    // Energy-preserving 4x4 Hadamard orthogonal mixing matrix (0.5 * H4).
+    const h0 = 0.5 * (f0 + f1 + f2 + f3);
+    const h1 = 0.5 * (f0 - f1 + f2 - f3);
+    const h2 = 0.5 * (f0 + f1 - f2 - f3);
+    const h3 = 0.5 * (f0 - f1 - f2 + f3);
+
+    const safeL = Number.isFinite(inL) ? inL : 0;
+    const safeR = Number.isFinite(inR) ? inR : 0;
+    const monoIn = 0.5 * (safeL + safeR);
+
+    pool[this.#idx0] = flushDenormal(h0 + safeL * 0.7 + monoIn * 0.3);
+    pool[o1 + this.#idx1] = flushDenormal(h1 + safeR * 0.7 + monoIn * 0.3);
+    pool[o2 + this.#idx2] = flushDenormal(h2 + safeR * 0.65 + monoIn * 0.35);
+    pool[o3 + this.#idx3] = flushDenormal(h3 + safeL * 0.65 + monoIn * 0.35);
+
+    this.#idx0 = this.#idx0 + 1 >= this.#d0 ? 0 : this.#idx0 + 1;
+    this.#idx1 = this.#idx1 + 1 >= this.#d1 ? 0 : this.#idx1 + 1;
+    this.#idx2 = this.#idx2 + 1 >= this.#d2 ? 0 : this.#idx2 + 1;
+    this.#idx3 = this.#idx3 + 1 >= this.#d3 ? 0 : this.#idx3 + 1;
+
+    const wet = this.#wet;
+    const dryGain = 1 - 0.35 * wet;
+    if (mono) {
+      const wetMono = (r0 + r1 + r2 + r3) * (0.5 * Math.SQRT1_2);
+      const out = flushDenormal(Math.tanh(monoIn * dryGain + wetMono * wet));
+      this.outL = out;
+      this.outR = out;
+    } else {
+      const wetL = (r0 + r2) * 0.5;
+      const wetR = (r1 + r3) * 0.5;
+      this.outL = flushDenormal(Math.tanh(safeL * dryGain + wetL * wet));
+      this.outR = flushDenormal(Math.tanh(safeR * dryGain + wetR * wet));
+    }
+  }
+
+  /** Processes `n` frames in-place into `left` (and `right` when non-null) with zero heap allocations. */
+  processBlock(
+    left: Float32Array,
+    right: Float32Array | null,
+    n: number,
+    wetMix: number,
+    caveDepth: number,
+    mono: boolean,
+  ): void {
+    if (!Number.isFinite(n) || n <= 0) return;
+    const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
+    if (count <= 0) return;
+
+    this.#updateDecayTargets(caveDepth);
+    const targetWet = clamp01(wetMix);
+
+    // Fast bypass when completely dry and delay energy has settled below denormal floor.
+    if (
+      targetWet <= 1e-6 &&
+      this.#wet <= 1e-6 &&
+      Math.abs(this.#lp0) < DENORMAL_FLOOR &&
+      Math.abs(this.#lp1) < DENORMAL_FLOOR &&
+      Math.abs(this.#lp2) < DENORMAL_FLOOR &&
+      Math.abs(this.#lp3) < DENORMAL_FLOOR
+    ) {
+      return;
+    }
+
+    for (let i = 0; i < count; i++) {
+      const inL = left[i] ?? 0;
+      const inR = right ? (right[i] ?? 0) : inL;
+      this.#stepSample(inL, inR, targetWet, mono);
+      left[i] = this.outL;
+      if (right) right[i] = this.outR;
+    }
+  }
+}

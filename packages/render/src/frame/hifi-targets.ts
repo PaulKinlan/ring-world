@@ -110,6 +110,33 @@ export function computeRenderTargetsBytes(
   return out;
 }
 
+function ensureSingleSlot(
+  device: TextureCreator,
+  slot: SingleSlot,
+  label: string,
+  width: number,
+  height: number,
+  format: GPUTextureFormat,
+  usage: GPUTextureUsageFlags,
+): number {
+  if (slot.texture && slot.view && slot.width === width && slot.height === height) return 0;
+  let tex: GPUTexture | null = null;
+  let view: GPUTextureView;
+  try {
+    tex = device.createTexture({ label, size: { width, height }, format, usage });
+    view = tex.createView({ label });
+  } catch (err) {
+    tex?.destroy();
+    throw err;
+  }
+  slot.texture?.destroy();
+  slot.texture = tex;
+  slot.view = view;
+  slot.width = width;
+  slot.height = height;
+  return 1;
+}
+
 /** Minimal device surface needed by `HifiTargets` (allows pure-Node allocation tests). */
 export interface TextureCreator {
   createTexture(descriptor: GPUTextureDescriptor): GPUTexture;
@@ -222,52 +249,71 @@ export class HifiTargets {
       const bh = spec.basis === 'output' ? outputHeight : internalHeight;
       const w = renderTargetExtent(bw, scale);
       const h = renderTargetExtent(bh, scale);
-      ext.width = w;
-      ext.height = h;
 
       if (spec.count === 2) {
         const slot = this.#doubles[name] as DoubleSlot;
-        if (!slot.textures[0] || !slot.textures[1] || slot.width !== w || slot.height !== h) {
+        if (
+          !slot.textures[0] ||
+          !slot.textures[1] ||
+          !slot.views[0] ||
+          !slot.views[1] ||
+          slot.width !== w ||
+          slot.height !== h
+        ) {
+          const usage = targetUsageForSpec(spec);
+          let t0: GPUTexture | null = null;
+          let t1: GPUTexture | null = null;
+          let v0: GPUTextureView;
+          let v1: GPUTextureView;
+          try {
+            t0 = device.createTexture({
+              label: `hifi.${name}.0`,
+              size: { width: w, height: h },
+              format: spec.format,
+              usage,
+            });
+            t1 = device.createTexture({
+              label: `hifi.${name}.1`,
+              size: { width: w, height: h },
+              format: spec.format,
+              usage,
+            });
+            v0 = t0.createView({ label: `hifi.${name}.0` });
+            v1 = t1.createView({ label: `hifi.${name}.1` });
+          } catch (err) {
+            t0?.destroy();
+            t1?.destroy();
+            throw err;
+          }
           slot.textures[0]?.destroy();
           slot.textures[1]?.destroy();
-          const usage = targetUsageForSpec(spec);
-          slot.textures[0] = device.createTexture({
-            label: `hifi.${name}.0`,
-            size: { width: w, height: h },
-            format: spec.format,
-            usage,
-          });
-          slot.textures[1] = device.createTexture({
-            label: `hifi.${name}.1`,
-            size: { width: w, height: h },
-            format: spec.format,
-            usage,
-          });
-          slot.views[0] = slot.textures[0].createView({ label: `hifi.${name}.0` });
-          slot.views[1] = slot.textures[1].createView({ label: `hifi.${name}.1` });
+          slot.textures[0] = t0;
+          slot.textures[1] = t1;
+          slot.views[0] = v0;
+          slot.views[1] = v1;
           slot.width = w;
           slot.height = h;
           slot.readIndex = 0;
           created += 2;
         }
+        ext.width = w;
+        ext.height = h;
         this.#syncDouble(name, slot);
       } else {
         const slot = this.#singles[name] as SingleSlot;
-        if (!slot.texture || slot.width !== w || slot.height !== h) {
-          slot.texture?.destroy();
-          slot.texture = device.createTexture({
-            label: `hifi.${name}`,
-            size: { width: w, height: h },
-            format: spec.format,
-            usage: targetUsageForSpec(spec),
-          });
-          slot.view = slot.texture.createView({ label: `hifi.${name}` });
-          slot.width = w;
-          slot.height = h;
-          created += 1;
-        }
+        created += ensureSingleSlot(
+          device,
+          slot,
+          `hifi.${name}`,
+          w,
+          h,
+          spec.format,
+          targetUsageForSpec(spec),
+        );
+        ext.width = w;
+        ext.height = h;
         views[name] = slot.view as GPUTextureView;
-        textures[name] = slot.texture;
+        textures[name] = slot.texture as GPUTexture;
       }
     }
 
@@ -279,21 +325,17 @@ export class HifiTargets {
 
     if (this.#depthCopyRequested) {
       const ds = this.#depthCopy;
-      if (!ds.texture || ds.width !== iw || ds.height !== ih) {
-        ds.texture?.destroy();
-        ds.texture = device.createTexture({
-          label: 'hifi.depthCopy',
-          size: { width: iw, height: ih },
-          format: SCENE_DEPTH_FORMAT,
-          usage: TEX_TEXTURE_BINDING | TEX_COPY_DST,
-        });
-        ds.view = ds.texture.createView({ label: 'hifi.depthCopy' });
-        ds.width = iw;
-        ds.height = ih;
-        created += 1;
-      }
+      created += ensureSingleSlot(
+        device,
+        ds,
+        'hifi.depthCopy',
+        iw,
+        ih,
+        SCENE_DEPTH_FORMAT,
+        TEX_TEXTURE_BINDING | TEX_COPY_DST,
+      );
       this.frame.depthCopy = ds.view as GPUTextureView;
-      this.frame.depthCopyTexture = ds.texture;
+      this.frame.depthCopyTexture = ds.texture as GPUTexture;
     }
 
     this.frame.internalWidth = iw;

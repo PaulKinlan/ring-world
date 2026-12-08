@@ -3,6 +3,7 @@ import {
   BLOOM_LEVELS,
   bloomUpsampleWeight,
   computeBloomMips,
+  computePyramidSizes,
   DEFAULT_FIREFLY_STRENGTH,
   karisDownsampleCpu,
   simulateUniformBloomEnergy,
@@ -106,5 +107,32 @@ describe('dual-filter bloom mip pyramid', () => {
       Number.NaN,
     );
     expect(nanK[0]).toBeCloseTo(2, 5);
+  });
+
+  it('starts at quarter resolution for full-size scenes and preserves half-res below 512px', () => {
+    const q1440 = computePyramidSizes(2560, 1440);
+    expect(q1440.quarterMode).toBe(true);
+    expect(q1440.sizes).toEqual([
+      { width: 640, height: 360 },
+      { width: 320, height: 180 },
+      { width: 160, height: 90 },
+      { width: 80, height: 45 },
+      { width: 40, height: 22 },
+    ]);
+
+    const q1080 = computePyramidSizes(1920, 1080);
+    expect(q1080.quarterMode).toBe(true);
+    expect(q1080.sizes).toEqual([
+      { width: 480, height: 270 },
+      { width: 240, height: 135 },
+      { width: 120, height: 67 },
+      { width: 60, height: 33 },
+      { width: 30, height: 16 },
+    ]);
+
+    const small = computePyramidSizes(64, 64);
+    expect(small.quarterMode).toBe(false);
+    expect(small.sizes).toHaveLength(BLOOM_LEVELS);
+    expect(small.sizes[0]).toEqual({ width: 32, height: 32 });
   });
 });
