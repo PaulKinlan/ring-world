@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>unclean-exit test child</title>
+  </head>
+  <body>
+    <script type="module">
+      import { initObs, startHub } from '../../index.ts';
+      import { watchUncleanExit } from '../index.ts';
+
+      const params = new URLSearchParams(location.search);
+      const session = params.get('session') ?? 'child-session';
+      const address = params.get('address') ?? 'seed:00000000000000ff/tavu/10,20';
+      const tabId = params.get('tabId') ?? undefined;
+      const mode = params.get('mode') ?? 'normal';
+
+      initObs({ thread: 'main', dev: false });
+      const records = [];
+      const hub = startHub({
+        endpoint: '/_/obs',
+        ctx: {
+          build: 'test',
+          gen: '1-dev',
+          address,
+          quality: 'high',
+          gpu: 'test',
+          session,
+        },
+        ports: [],
+        flushMs: 60_000,
+        telemetry: false,
+        observePage: false,
+      });
+      hub.addSink({
+        name: 'child-capture',
+        write(rs) {
+          records.push(...rs);
+        },
+      });
+
+      // In `crash` mode, attach pagehide to a detached target so removing this iframe
+      // destroys its JS realm, timers, and Web Locks without firing pagehide.
+      const stop = watchUncleanExit(hub, {
+        ...(tabId ? { tabId } : {}),
+        ...(mode === 'crash' ? { target: new EventTarget() } : {}),
+      });
+
+      window.__uncleanChild = {
+        records,
+        flush() {
+          hub.flush();
+          return records.filter((r) => r.k === 'event' && r.n === 'session.unclean-exit');
+        },
+        stop() {
+          stop();
+          hub.stop();
+        },
+      };
+      window.parent.postMessage({ type: 'unclean-child-ready', session, tabId }, '*');
+    </script>
+  </body>
+</html>
