@@ -34,7 +34,7 @@ describe('browserTest', () => {
   });
 
   it('selects full Chrome for Testing on macOS unless ARCWARD_CHROMIUM is set', () => {
-    expect(webgpuLaunchOptions(undefined, 'darwin')).toEqual({
+    expect(webgpuLaunchOptions('', 'darwin')).toEqual({
       channel: 'chromium',
       args: ['--enable-unsafe-webgpu'],
     });
@@ -42,7 +42,7 @@ describe('browserTest', () => {
       executablePath: '/custom/chromium',
       args: ['--enable-unsafe-webgpu'],
     });
-    expect(webgpuLaunchOptions(undefined, 'linux')).toEqual({
+    expect(webgpuLaunchOptions('', 'linux')).toEqual({
       args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'],
     });
   });
