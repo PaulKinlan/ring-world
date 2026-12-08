@@ -40,7 +40,8 @@ export interface DensityChunkView {
   readonly voxelSizeM?: number;
   /**
    * Stride in source samples per meshed cell (`1` = native resolution, `2` = half-resolution
-   * far-LOD extraction straight from a full-resolution chunk; default `1`).
+   * far-LOD extraction; requires `pad >= subsample` for crack-free cross-chunk seams, or pass a
+   * pre-coarsened `pad: 1, voxelSizeM: 2, subsample: 1` field from `fillPaddedChunk`). Default `1`.
    */
   readonly subsample?: 1 | 2;
   /**

@@ -24,8 +24,7 @@
 - `d37e5d0` (initial branch prior to `1eb19b5` merge) also passed full Linux CI (`check: SUCCESS`, `Workers Builds: SUCCESS`).
 - `node tools/check/src/cli.ts` — pass (`layers, imports, determinism, task files, wgsl`).
 
-## Next steps (follow-up commits or PR once `PR #495` & `PR #498` merge)
+## Next steps (tracked under `#516`, PR 2/2)
 
-1. Add `digging.wgsl`, auto-discovered `DiggingPass` (`flag = 'digging'`, implementing `FrameHookPass` with `fsPrepass`, `CYLINDER_MATH_WGSL`, triplanar shading, dark smooth foundation look, and bounded `4` uploads / `0.5 ms` frame drain), and `pass.browser.test.ts`.
-2. Add standalone `packages/render/workbench/digging.html` and `tools/bench/gpu-checks/m2-digging-mesh.ts` with real-GPU screenshots and timings.
-3. Link the approved GitHub tracking issue and add `m2-digging-mesh` integration against `m2-digging-volume`.
+1. Follow-up `PR #530` (`digging.wgsl`, auto-discovered `DiggingPass` `flag = 'digging'`, WebGPU `pass.browser.test.ts`, standalone `packages/render/workbench/digging.html`, and `apps/web/src/flags/digging.ts`).
+2. Timed real-GPU benchmark (`tools/bench/gpu-checks/m2-digging-mesh.ts`) and live streaming integration with `m2-digging-volume` (`#515` / `PR #509`), `sim-digging`, and the cross-LOD `TerrainPass` cutout mask seam.

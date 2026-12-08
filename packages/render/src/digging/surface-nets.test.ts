@@ -307,10 +307,132 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     expect(dv.getInt8(12)).toBe(a.normals[0]);
     expect(dv.getUint8(16)).toBe(a.materials[0]);
 
-    const lod1 = meshDensityChunk({ ...chunk, subsample: 2 });
+    const paddedChunk = fillField(
+      16,
+      (s, u, h) => 8.3 + 2.1 * Math.sin(s * 0.4) + 1.4 * Math.cos(u * 0.35) - h,
+      (_s, _u, h) => (h < 7 ? 3 : 2),
+      { pad: 2, quantise: true },
+    );
+    const lod1 = meshDensityChunk({ ...paddedChunk, subsample: 2 });
     assertValidMesh(lod1);
     expect(lod1.indexCount).toBeGreaterThan(0);
     expect(lod1.indexCount).toBeLessThan(a.indexCount / 2);
+  });
+
+  it('preserves a subsurface cavity next to an untouched face without stretching it to the surface', () => {
+    const surfaceH = 12.4;
+    const chunk = fillField(16, (s, u, h) => {
+      const ground = surfaceH - h;
+      const cavity = Math.hypot(s - 15, u - 8, h - 4.5) - 1.6;
+      return Math.min(ground, cavity);
+    });
+    const mesh = meshDensityChunk({
+      ...chunk,
+      untouchedFaces: UNTOUCHED_FACE.posS,
+      heightAt: () => surfaceH,
+    });
+    assertValidMesh(mesh);
+    let cavityNearWall = 0;
+    let stretched = 0;
+    for (let i = 0; i < mesh.vertexCount; i++) {
+      const s = mesh.positions[i * 3] ?? 0;
+      const u = mesh.positions[i * 3 + 1] ?? 0;
+      const h = mesh.positions[i * 3 + 2] ?? 0;
+      if (s > 14.5 && Math.abs(u - 8) < 2 && h < 8) {
+        cavityNearWall += 1;
+        expect(s).toBeLessThan(16);
+      }
+      if (s === 16 && h > 7 && h < surfaceH - 0.1) stretched += 1;
+    }
+    expect(cavityNearWall).toBeGreaterThan(0);
+    expect(stretched).toBe(0);
+  });
+
+  it('snaps an untouched border on a nonlinear quadratic height field onto the exact piecewise-linear terrain boundary polyline', () => {
+    const heightAt = (_s: number, u: number) => 6.2 + 0.1 * u * u;
+    const chunk = fillField(16, (s, u, h) => heightAt(s, u) - h);
+    const mesh = meshDensityChunk({
+      ...chunk,
+      untouchedFaces: UNTOUCHED_FACE.negS,
+      heightAt,
+    });
+    assertValidMesh(mesh);
+    const seenIntU = new Set<number>();
+    for (let i = 0; i < mesh.vertexCount; i++) {
+      const s = mesh.positions[i * 3] ?? 0;
+      if (s !== 0) continue;
+      const u = mesh.positions[i * 3 + 1] ?? 0;
+      const h = mesh.positions[i * 3 + 2] ?? 0;
+      expect(u).toBeGreaterThanOrEqual(0);
+      expect(u).toBeLessThanOrEqual(16);
+      const u0 = Math.min(15, Math.floor(u));
+      const t = u - u0;
+      const edgeH = heightAt(0, u0) * (1 - t) + heightAt(0, u0 + 1) * t;
+      expect(Math.abs(h - edgeH)).toBeLessThan(1e-5);
+      if (Math.abs(u - Math.round(u)) < 1e-6) seenIntU.add(Math.round(u));
+    }
+    // Every integer terrain vertex inside the chunk vertical extent (h < 16 -> u = 0..9) matches exactly.
+    for (let u = 0; u <= 9; u++) {
+      expect(seenIntU.has(u), `missing snapped terrain boundary vertex u=${u}`).toBe(true);
+    }
+  });
+
+  it('stitches adjacent far-LOD chunks seamlessly for both pad=2 subsample=2 and pre-coarsened voxelSizeM=2', () => {
+    const spanM = 16;
+    const worldFn = (ws: number, _wu: number, wh: number) => 5 + 0.1 * ws - wh;
+    const checkSeam = (left: DigChunkMesh, right: DigChunkMesh) => {
+      assertValidMesh(left);
+      assertValidMesh(right);
+      const keyOf = (s: number, u: number, h: number) =>
+        `${Math.round(s * 1e4)},${Math.round(u * 1e4)},${Math.round(h * 1e4)}`;
+      const leftSeam = new Map<string, [number, number, number]>();
+      for (let i = 0; i < left.vertexCount; i++) {
+        const ws = left.positions[i * 3] ?? 0;
+        if (ws > spanM - 2 && ws <= spanM) {
+          leftSeam.set(keyOf(ws, left.positions[i * 3 + 1] ?? 0, left.positions[i * 3 + 2] ?? 0), [
+            left.normals[i * 4] ?? 0,
+            left.normals[i * 4 + 1] ?? 0,
+            left.normals[i * 4 + 2] ?? 0,
+          ]);
+        }
+      }
+      expect(leftSeam.size).toBeGreaterThanOrEqual(8);
+      let matched = 0;
+      for (let i = 0; i < right.vertexCount; i++) {
+        const localS = right.positions[i * 3] ?? 0;
+        if (localS > -2 && localS <= 0) {
+          const n = leftSeam.get(
+            keyOf(localS + spanM, right.positions[i * 3 + 1] ?? 0, right.positions[i * 3 + 2] ?? 0),
+          );
+          expect(n).toEqual([
+            right.normals[i * 4] ?? 0,
+            right.normals[i * 4 + 1] ?? 0,
+            right.normals[i * 4 + 2] ?? 0,
+          ]);
+          matched += 1;
+        }
+      }
+      expect(matched).toBe(leftSeam.size);
+    };
+
+    checkSeam(
+      meshDensityChunk({
+        ...fillField(16, (s, u, h) => worldFn(s, u, h), undefined, { pad: 2 }),
+        subsample: 2,
+      }),
+      meshDensityChunk({
+        ...fillField(16, (s, u, h) => worldFn(s + spanM, u, h), undefined, { pad: 2 }),
+        subsample: 2,
+      }),
+    );
+    checkSeam(
+      meshDensityChunk(
+        fillField(8, (s, u, h) => worldFn(s, u, h), undefined, { pad: 1, voxelSizeM: 2 }),
+      ),
+      meshDensityChunk(
+        fillField(8, (s, u, h) => worldFn(s + spanM, u, h), undefined, { pad: 1, voxelSizeM: 2 }),
+      ),
+    );
   });
 
   it('validates invalid chunk dimensions cleanly', () => {
@@ -318,12 +440,20 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
     expect(() => meshDensityChunk(small)).toThrow(RangeError);
     const shortBuf = { size: 4, pad: 1, sdf: new Int8Array(8), material: new Uint8Array(64) };
     expect(() => meshDensityChunk(shortBuf)).toThrow(RangeError);
-    const oddSub = {
-      size: 5,
+    const insufficientPad = {
+      size: 6,
       pad: 1,
       subsample: 2 as const,
-      sdf: new Int8Array(125),
-      material: new Uint8Array(125),
+      sdf: new Int8Array(216),
+      material: new Uint8Array(216),
+    };
+    expect(() => meshDensityChunk(insufficientPad)).toThrow(RangeError);
+    const oddSub = {
+      size: 7,
+      pad: 2,
+      subsample: 2 as const,
+      sdf: new Int8Array(343),
+      material: new Uint8Array(343),
     };
     expect(() => meshDensityChunk(oddSub)).toThrow(RangeError);
   });
