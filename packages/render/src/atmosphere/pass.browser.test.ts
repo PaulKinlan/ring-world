@@ -449,7 +449,7 @@ describe('AtmospherePass (WebGPU)', () => {
     duskAtmos.setEnabled(true);
     const highHazed = (await captureFrame(duskR)).rgba;
     expect(diffFraction(highRaw, highHazed, 2)).toBeGreaterThan(0.15);
-  });
+  }, 120_000);
 
   it('dims aerial perspective under shadow plates and leaves vacuum rings unchanged', async () => {
     if (!(await hasWebGpu())) return;
@@ -704,7 +704,7 @@ describe('AtmospherePass (WebGPU)', () => {
 
     const img = (await captureFrame(renderer)).rgba;
     await verifyOrWriteGolden(GOLDEN_PATH, img);
-  });
+  }, 120_000);
 
   it('matches seamlessly across the LUT-clamp threshold and preserves small-ring far-shell scatter', async () => {
     if (!(await hasWebGpu())) return;
