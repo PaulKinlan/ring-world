@@ -1,0 +1,384 @@
+// Browser WebGPU tests for TreePass (render-trees, #85):
+// - Pass discovery at PASS_ORDER.trees (220) gated behind `?flags=render-trees`.
+// - WGSL compilation and pipeline validation across all four shaders (cull, bake, mesh, impostor).
+// - End-to-end JobPool streaming for genPlants + genTreeMesh, amortized impostor atlas bake,
+//   and visible pixel output in Band 0 (full mesh), Band 1 (simplified mesh), and Band 2 (impostor).
+// - Ring change (`setRing`) cleanly drops resident tiles/meshes and rebuilds impostor layers.
+// - Device loss / re-init recovers cleanly without uncaught errors.
+// - Render CPU encode time printed (CI threshold is 10x the 3 ms renderCpu budget per AGENTS.md rule 9).
+import {
+  type GenJob,
+  type GenResult,
+  PASS_ORDER,
+  PLANT_FIELD,
+  PLANT_INSTANCE_FLOATS,
+  PLANT_TILE_LEVEL,
+  type PlantTile,
+  type RingSpec,
+  type TreeMesh,
+} from '@arcward/core';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
+import { JobPool, serveJobs } from '@arcward/transport';
+import { afterEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { createGpu } from '../device/device.ts';
+import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import impostorBakeWgsl from './impostor-bake.wgsl?raw';
+import {
+  TREE_CULL_SHADER_WGSL,
+  TREE_IMPOSTOR_SHADER_WGSL,
+  TREE_MESH_SHADER_WGSL,
+  TreePass,
+  type TreePassOptions,
+  flag as treesFlag,
+} from './pass.ts';
+import { generateSyntheticTreeMesh } from './synthetic.ts';
+
+const W = 128;
+const H = 72;
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+async function assertCompiles(device: GPUDevice, label: string, code: string): Promise<void> {
+  const mod = device.createShaderModule({ label, code });
+  const info = await mod.getCompilationInfo();
+  const errs = info.messages.filter((m) => m.type === 'error');
+  expect(errs, `${label} WGSL errors: ${errs.map((e) => e.message).join('; ')}`).toEqual([]);
+}
+
+function makeFlatRowTile(ringKey: string, ts: number, tu: number, species = 0): PlantTile {
+  const positions: [number, number][] = [];
+  for (let ds = 16; ds < 250; ds += 24) {
+    for (let du = 16; du < 250; du += 24) {
+      positions.push([ds, du]);
+    }
+  }
+  const instances = new Float32Array(positions.length * PLANT_INSTANCE_FLOATS);
+  for (let i = 0; i < positions.length; i++) {
+    const [ds, du] = positions[i] as [number, number];
+    const o = i * PLANT_INSTANCE_FLOATS;
+    instances[o + PLANT_FIELD.ds] = ds;
+    instances[o + PLANT_FIELD.du] = du;
+    instances[o + PLANT_FIELD.h] = 0;
+    instances[o + PLANT_FIELD.yaw] = (i * 0.61) % (Math.PI * 2);
+    instances[o + PLANT_FIELD.scale] = 1.0;
+    instances[o + PLANT_FIELD.species] = species;
+    instances[o + PLANT_FIELD.variant] = 0;
+    instances[o + PLANT_FIELD.tint] = 0.5;
+  }
+  return {
+    key: { level: PLANT_TILE_LEVEL, ts, tu },
+    ringKey,
+    count: positions.length,
+    instances,
+  };
+}
+
+function countNonBlackPixels(rgba: Uint8Array): number {
+  let n = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if ((rgba[i] ?? 0) > 2 || (rgba[i + 1] ?? 0) > 2 || (rgba[i + 2] ?? 0) > 2) n++;
+  }
+  return n;
+}
+
+function createHarness(
+  opts: TreePassOptions = {},
+  quality: 'low' | 'high' = 'low',
+  sunVisRef: { current: number } = { current: 1 },
+) {
+  const pass = new TreePass({ initialQuality: quality, bakeViewsPerFrame: 16, ...opts });
+  const entry: PassEntry = {
+    id: 'trees',
+    module: { default: () => pass, flag: treesFlag },
+  };
+  const view = new FakeView();
+  const r = new Renderer({
+    size: { width: W, height: H },
+    flags: new Set([treesFlag]),
+    quality,
+    passes: [entry],
+    view,
+    input: null,
+  });
+  r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+    const inv = 1 / Math.hypot(0.6, 0.3, 0.74);
+    sunDir[0] = 0.6 * inv;
+    sunDir[1] = 0.3 * inv;
+    sunDir[2] = 0.74 * inv;
+    sunDir[3] = sunVisRef.current;
+    sunColor[0] = 1;
+    sunColor[1] = 0.96;
+    sunColor[2] = 0.9;
+    sunColor[3] = 0.0046;
+    light.fill(0);
+    time[0] = v.timeS;
+    time[1] = 0.35;
+  };
+  cleanups.push(() => r.destroy());
+  return { r, view, pass };
+}
+
+function makePool(ringRef: { current: RingSpec }) {
+  const ch = new MessageChannel();
+  let meshCalls = 0;
+  const stop = serveJobs<GenJob, GenResult>(ch.port2, (job) => {
+    if (job.kind === 'genPlants') {
+      const onlyGrove = job.key.ts >= 0 && job.key.ts <= 4 && job.key.tu === 0;
+      const data: PlantTile = onlyGrove
+        ? makeFlatRowTile(job.ringKey, job.key.ts, job.key.tu, 0)
+        : {
+            key: job.key,
+            ringKey: job.ringKey,
+            count: 0,
+            instances: new Float32Array(0),
+          };
+      return { result: { kind: 'plants', data }, transfer: [data.instances.buffer] };
+    }
+    if (job.kind === 'genTreeMesh') {
+      meshCalls++;
+      const data: TreeMesh = generateSyntheticTreeMesh(
+        ringRef.current.seed,
+        job.species,
+        job.variant,
+      );
+      return {
+        result: { kind: 'treeMesh', data },
+        transfer: [
+          data.positions.buffer,
+          data.normals.buffer,
+          data.attrs.buffer,
+          data.indices.buffer,
+        ],
+      };
+    }
+    throw new Error(`unexpected job ${job.kind}`);
+  });
+  const pool = new JobPool<GenJob, GenResult>([ch.port1], { maxInFlightPerWorker: 4 });
+  const close = () => {
+    pool.close();
+    stop();
+  };
+  cleanups.push(close);
+  return { pool, getMeshCalls: () => meshCalls };
+}
+
+async function waitFor(cond: () => boolean, timeoutMs = 20_000): Promise<void> {
+  const end = performance.now() + timeoutMs;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timed out waiting for tree pass');
+    await new Promise((res) => setTimeout(res, 10));
+  }
+}
+
+describe('TreePass (WebGPU)', () => {
+  it('is discovered behind ?flags=render-trees at PASS_ORDER.trees (220)', () => {
+    const all = discoverPasses();
+    const entry = all.find((e) => e.id === 'trees');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe('render-trees');
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'trees')).toBe(false);
+    expect(enabledPasses(all, new Set(['render-trees'])).some((e) => e.id === 'trees')).toBe(true);
+    const instance = entry?.module.default();
+    expect(instance?.order).toBe(PASS_ORDER.trees);
+    expect(instance?.name).toBe('trees');
+  });
+
+  it('compiles all four WGSL shaders cleanly with zero diagnostics errors', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+    await assertCompiles(gpu.device, 'impostor-bake', impostorBakeWgsl);
+    await assertCompiles(gpu.device, 'trees-cull', TREE_CULL_SHADER_WGSL);
+    await assertCompiles(gpu.device, 'trees-mesh', TREE_MESH_SHADER_WGSL);
+    await assertCompiles(gpu.device, 'trees-impostor', TREE_IMPOSTOR_SHADER_WGSL);
+  }, 30_000);
+
+  it('streams tiles and meshes, draws near/mid meshes and far impostors, and resets on ring change', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ringRef = { current: { ...debugRing(), ringClass: 'orbital' as const, widthM: 100_000 } };
+    const { pool, getMeshCalls } = makePool(ringRef);
+    const { r, view, pass } = createHarness({ pool, frustumCull: true }, 'low');
+    await r.start();
+    r.setRing(ringRef.current);
+    await waitFor(() => r.stats.passes.includes('trees'));
+
+    const settle = async () => {
+      await waitFor(() => {
+        r.frame();
+        const st = pass.stats;
+        return (
+          st.selectedTiles > 0 &&
+          st.stream.missingTiles === 0 &&
+          st.stream.inFlight === 0 &&
+          st.stream.readyQueue === 0 &&
+          st.inFlightMeshes === 0 &&
+          st.loadedVariants > 0 &&
+          st.bakedVariants === st.loadedVariants &&
+          st.pendingBakeViews === 0
+        );
+      });
+    };
+
+    // Band 0 (full mesh, <= 60 m on low quality): stand beside the grove looking across it.
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.05, fovRad: 1.2, timeS: 0 }, true);
+    await settle();
+    const nearImg = await captureFrame(r);
+    expect(countNonBlackPixels(nearImg.rgba)).toBeGreaterThan(250);
+
+    // Band 1 (simplified mesh, 48..250 m on low): single tile at ts = 2 viewed from ~160 m west.
+    const rk = computeRingKey(ringRef.current);
+    pass.setRing(ringRef.current, `${rk}-b1`);
+    const singleMesh = generateSyntheticTreeMesh(ringRef.current.seed, 0, 0);
+    pass.setJobPool(null);
+    pass.preloadMesh(singleMesh);
+    pass.preloadTile(makeFlatRowTile(`${rk}-b1`, 2, 0, 0)); // s in [512, 768)
+    pass.flushImpostorsNextFrame();
+    view.set({ ts0: 5, s: 32, u: 128, h: 18, yaw: 0, pitch: -0.02, fovRad: 1.2, timeS: 1 }, true); // s = 352 -> dist 160..416 m
+    r.frame();
+    r.frame();
+    const midImg = await captureFrame(r);
+    expect(countNonBlackPixels(midImg.rgba)).toBeGreaterThan(80);
+
+    // Band 2 (impostor quads only, > 250 m and < 1500 m on low): view tile [512, 768) from s = -200 m (dist 712..968 m).
+    const farTs0 = ringRef.current.circumferenceM / 64 - 4; // -256 m
+    view.set(
+      { ts0: farTs0, s: 56, u: 128, h: 24, yaw: 0, pitch: -0.02, fovRad: 1.2, timeS: 2 },
+      true,
+    );
+    r.frame();
+    const impImg = await captureFrame(r);
+    expect(countNonBlackPixels(impImg.rgba)).toBeGreaterThan(20);
+    expect(pass.stats.bakedVariants).toBe(1);
+
+    // Measure warm steady-state CPU encode time (real budget <= 3 ms renderCpu; assert <= 30 ms per AGENTS.md rule 9).
+    let maxCpu = 0;
+    for (let i = 0; i < 8; i++) {
+      r.frame();
+      if (pass.stats.lastEncodeCpuMs > maxCpu) maxCpu = pass.stats.lastEncodeCpuMs;
+    }
+    console.info(`[render-trees] warm encode CPU max=${maxCpu.toFixed(3)} ms (budget 3 ms)`);
+    expect(maxCpu).toBeLessThan(30);
+
+    // Changing ring re-requests tree meshes instead of reusing the prior ring's atlas.
+    const beforeCalls = getMeshCalls();
+    ringRef.current = { ...ringRef.current, seed: ringRef.current.seed + 99n };
+    pass.setJobPool(pool, computeRingKey(ringRef.current));
+    r.setRing(ringRef.current);
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.05, fovRad: 1.2, timeS: 0 }, true);
+    await settle();
+    expect(getMeshCalls()).toBeGreaterThan(beforeCalls);
+
+    // Simulated device loss & re-init recovers cleanly.
+    const nextGpu = await createGpu();
+    cleanups.push(() => nextGpu.device.destroy());
+    pass.destroy();
+    await pass.init(nextGpu.device, ringRef.current);
+    expect(pass.stats.residentTiles).toBe(0);
+    expect(pass.stats.loadedVariants).toBe(0);
+  }, 45_000);
+
+  it('responds to shadow-plate dimming (sunDir.w) and vertex wind sway (attrs.y)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
+    const rk = computeRingKey(ring);
+    const sunVisRef = { current: 1 };
+    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low', sunVisRef);
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('trees'));
+
+    pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+    pass.preloadTile(makeFlatRowTile(rk, 0, 0, 0));
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 0 }, true);
+    r.frame();
+    const lit0 = await captureFrame(r);
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 2.1 }, true);
+    r.frame();
+    const litStill = await captureFrame(r);
+    // With windStrength = 0, changing timeS leaves output byte-identical.
+    expect(litStill.rgba).toEqual(lit0.rgba);
+
+    // Enabling wind sway moves foliage vertices over time.
+    pass.setWindStrength(2.5);
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 2.1 }, true);
+    r.frame();
+    const litWind = await captureFrame(r);
+    let movedPixels = 0;
+    for (let i = 0; i < lit0.rgba.length; i += 4) {
+      if (
+        lit0.rgba[i] !== litWind.rgba[i] ||
+        lit0.rgba[i + 1] !== litWind.rgba[i + 1] ||
+        lit0.rgba[i + 2] !== litWind.rgba[i + 2]
+      ) {
+        movedPixels++;
+      }
+    }
+    expect(movedPixels).toBeGreaterThan(20);
+
+    // Plate shadow dimming strictly lowers total frame brightness.
+    pass.setWindStrength(0);
+    sunVisRef.current = 0.15;
+    view.set({ ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0.06, fovRad: 1.2, timeS: 0 }, true);
+    r.frame();
+    const shadowed = await captureFrame(r);
+    const lumaSum = (buf: Uint8Array) => {
+      let sum = 0;
+      for (let i = 0; i < buf.length; i += 4) {
+        sum += (buf[i] ?? 0) + (buf[i + 1] ?? 0) + (buf[i + 2] ?? 0);
+      }
+      return sum;
+    };
+    expect(lumaSum(shadowed.rgba)).toBeLessThan(lumaSum(lit0.rgba) * 0.5);
+    expect(lumaSum(shadowed.rgba)).toBeGreaterThan(0);
+  }, 30_000);
+
+  it('renders consistently at the ts = 0 wrap seam and halfway around a great ring (9.6e11 m)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const great: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_000_000 };
+    const rk = computeRingKey(great);
+    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low');
+    await r.start();
+    r.setRing(great);
+    await waitFor(() => r.stats.passes.includes('trees'));
+
+    const halfTs2 = Math.floor(great.circumferenceM / 256 / 2);
+    const halfTs0 = halfTs2 * 4;
+    pass.preloadMesh(generateSyntheticTreeMesh(great.seed, 0, 0));
+    pass.preloadTile(makeFlatRowTile(rk, 0, 0, 0));
+    pass.preloadTile(makeFlatRowTile(rk, halfTs2, 0, 0));
+
+    // Look eastward across the ts = 0 wrap seam from ts0 = tilesAround0 - 1 (s = 40 -> 24 m west of seam).
+    const wrapTs0 = great.circumferenceM / 64 - 1;
+    view.set(
+      { ts0: wrapTs0, s: 40, u: 128, h: 12, yaw: 0, pitch: 0.04, fovRad: 1.2, timeS: 0 },
+      true,
+    );
+    r.frame();
+    const seamImg = await captureFrame(r);
+    expect(countNonBlackPixels(seamImg.rgba)).toBeGreaterThan(200);
+
+    // Equivalent relative offset halfway around the 9.6e11 m great ring.
+    view.set(
+      { ts0: halfTs0 - 1, s: 40, u: 128, h: 12, yaw: 0, pitch: 0.04, fovRad: 1.2, timeS: 0 },
+      true,
+    );
+    r.frame();
+    const farImg = await captureFrame(r);
+    expect(countNonBlackPixels(farImg.rgba)).toBeGreaterThan(200);
+    // Relative pixel counts stay nearly identical with zero float32 great-ring jitter.
+    const diffRatio =
+      Math.abs(countNonBlackPixels(seamImg.rgba) - countNonBlackPixels(farImg.rgba)) /
+      Math.max(1, countNonBlackPixels(seamImg.rgba));
+    expect(diffRatio).toBeLessThan(0.05);
+  }, 30_000);
+});

@@ -1,0 +1,1303 @@
+// Trees render pass (order 220, behind `?flags=render-trees`): level-2 (256 m) `genPlants`
+// residency within 3 km (1.5 km on low), lazy `genTreeMesh` loading into one shared vertex and
+// uint32 index buffer, amortized 8x2 (128 px) impostor atlas baking, GPU frustum + LOD band +
+// rank-prefix compaction compute pass, and instanced LOD draws (full mesh -> simplified mesh ->
+// impostor billboards) with complementary 20% dithered cross-fades and terrain-matched lighting.
+//
+// Conventions (docs/decisions/2026-12-08-render-pass-conventions.md):
+// - Export `flag = 'render-trees'` so unflagged Renderer tests stay untouched.
+// - Targets are already cleared by render-core: open the scene render pass with `loadOp: 'load'`,
+//   `depthCompare: 'greater'` (reversed Z), `frontFace: 'cw'`, colour `rgba16float`.
+// - Reuses descriptors, bind groups, indirect buffers, and typed arrays across frames so
+//   `encode()` allocates nothing in steady state.
+import type { PlantSpecies } from '@arcward/content';
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  floorMod,
+  memMetric,
+  PASS_ORDER,
+  type PlantTile,
+  type Quality,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingKey,
+  type RingPos,
+  type RingSpec,
+  type TreeMesh,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
+import { NEAR_M } from '../frame/camera.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import type { TileJobClient } from '../terrain/stream.ts';
+import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
+import {
+  BAND_BIT_FULL,
+  BAND_BIT_IMPOSTOR,
+  BAND_BIT_SIMPLE,
+  selectTileBands,
+  treeBandDistances,
+} from './bands.ts';
+import cullWgsl from './cull.wgsl?raw';
+import impostorDrawWgsl from './impostor-draw.wgsl?raw';
+import {
+  DEFAULT_BAKE_VIEWS_PER_FRAME,
+  IMPOSTOR_VIEWS_PER_VARIANT,
+  ImpostorAtlas,
+  impostorBoundingSphere,
+} from './impostors.ts';
+import { TREE_LIGHTING_WGSL } from './lighting.ts';
+import {
+  MAX_TREE_VARIANTS,
+  TREE_VERTEX_STRIDE_BYTES,
+  TreeMeshCache,
+  type TreeVariantAllocation,
+} from './meshes.ts';
+import {
+  defaultPlantSpecies,
+  MAX_TREE_SPECIES,
+  packSpeciesPalette,
+  SPECIES_COLOR_FLOATS,
+  SPECIES_PALETTE_BYTES,
+} from './palette.ts';
+import {
+  createPlantSelectScratch,
+  MAX_INSTANCES_PER_TILE,
+  PACKED_TREE_INSTANCE_BYTES,
+  PACKED_TREE_INSTANCE_U32S,
+  type PackedTileMeta,
+  PLANT_TILE_EDGE_M,
+  PlantResidency,
+  type PlantResidencyStats,
+  packPlantTile,
+  qualityTreeResidencyConfig,
+  type ResidentPlantDraw,
+  type SelectedPlantTile,
+  selectPlantTilesInto,
+  type TreeResidencyConfig,
+} from './residency.ts';
+import treesWgsl from './trees.wgsl?raw';
+
+export const flag = 'render-trees';
+
+const BUCKET_GROUPS = 5; // 0: full opaque, 1: simple opaque, 2: full fade, 3: simple fade, 4: impostor
+const MESH_BUCKET_COUNT = MAX_TREE_VARIANTS * 4;
+const BUCKET_COUNT = MAX_TREE_VARIANTS * BUCKET_GROUPS;
+const COUNTERS_U32S = BUCKET_COUNT * 3; // counts, cursors, bucketBases
+const MESH_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
+const IMPOSTOR_ARG_BASE_BYTES = MESH_BUCKET_COUNT * MESH_ARG_STRIDE_BYTES; // 5120
+const IMPOSTOR_ARG_STRIDE_BYTES = 16; // 4 x u32 DrawIndirectArgs
+const INDIRECT_ARGS_BYTES = IMPOSTOR_ARG_BASE_BYTES + MAX_TREE_VARIANTS * IMPOSTOR_ARG_STRIDE_BYTES; // 6144
+
+const MAX_CULL_TILES = 512;
+const CULL_TILE_STRIDE_FLOATS = 8; // 2 x vec4 = 32 bytes
+const CULL_TILE_STRIDE_BYTES = CULL_TILE_STRIDE_FLOATS * 4;
+const WORKGROUP_SIZE = 64;
+const MAX_CHUNKS = MAX_CULL_TILES * (MAX_INSTANCES_PER_TILE / WORKGROUP_SIZE); // 32,768
+const CULL_CONFIG_BYTES = 160; // 10 x vec4
+const VARIANT_INFO_FLOATS = 12; // 3 x vec4 = 48 bytes
+const VARIANT_TABLE_BYTES = MAX_TREE_VARIANTS * VARIANT_INFO_FLOATS * 4; // 3072
+const DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
+const VISIBLE_TREE_BYTES = 32; // 2 x vec4<f32>
+const MAX_VISIBLE_MESH = 32_768;
+const MAX_VISIBLE_IMPOSTOR = 98_304;
+const TREE_PARAMS_BYTES = 16;
+const WIND_PERIOD_S = 1024;
+const PERIODIC_ANCHOR_M = 4096;
+
+/** Compiled shader source exports so browser smoke tests can inspect them directly. */
+export const TREE_CULL_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, cullWgsl);
+export const TREE_MESH_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  CYLINDER_MATH_WGSL,
+  TREE_LIGHTING_WGSL,
+  treesWgsl,
+);
+export const TREE_IMPOSTOR_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  CYLINDER_MATH_WGSL,
+  TREE_LIGHTING_WGSL,
+  impostorDrawWgsl,
+);
+
+export interface TreePassOptions {
+  /** Worldgen `JobPool<GenJob, GenResult>` (or compatible `TileJobClient`). */
+  pool?: TileJobClient | null;
+  /** Optional explicit ringKey override (defaults to `@arcward/ringspec` `ringKey`). */
+  ringKey?: RingKey;
+  /** Species colour/kind definitions (defaults to `plantSpecies()` from `@arcward/content`). */
+  species?: readonly PlantSpecies[];
+  /** Optional residency pool sizing override. */
+  residencyConfig?: Partial<TreeResidencyConfig>;
+  /** Initial quality tier before the first `encode()` call (default `'low'`). */
+  initialQuality?: Quality;
+  /** Impostor atlas tile views rendered per frame during warmup (default `4`). */
+  bakeViewsPerFrame?: number;
+  /** Enable frustum culling (default `true`). */
+  frustumCull?: boolean;
+  /** Wind sway amplitude multiplier (default `1`, `0` disables sway). */
+  windStrength?: number;
+}
+
+export interface TreePassStats {
+  selectedTiles: number;
+  visibleTiles: number;
+  residentTiles: number;
+  cacheCapacity: number;
+  activeChunks: number;
+  loadedVariants: number;
+  inFlightMeshes: number;
+  bakedVariants: number;
+  pendingBakeViews: number;
+  maxDistM: number;
+  lastEncodeCpuMs: number;
+  stream: PlantResidencyStats;
+}
+
+function writeNormalizedPlane(
+  out: Float32Array,
+  offset: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  d: number,
+): void {
+  const len = Math.hypot(nx, ny, nz);
+  const inv = len > 1e-8 ? 1 / len : 1;
+  out[offset] = nx * inv;
+  out[offset + 1] = ny * inv;
+  out[offset + 2] = nz * inv;
+  out[offset + 3] = d * inv;
+}
+
+export class TreePass implements RenderPass {
+  readonly name = 'trees';
+  readonly order = PASS_ORDER.trees;
+
+  readonly #opts: TreePassOptions;
+  readonly #residency: PlantResidency;
+  readonly #selectScratch = createPlantSelectScratch(MAX_CULL_TILES);
+  readonly #packScratch = new Uint32Array(MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_U32S);
+  readonly #speciesPaletteData = new Float32Array(MAX_TREE_SPECIES * SPECIES_COLOR_FLOATS);
+  readonly #cullConfigBuf = new ArrayBuffer(CULL_CONFIG_BYTES);
+  readonly #cullConfigF32 = new Float32Array(this.#cullConfigBuf);
+  readonly #cullConfigU32 = new Uint32Array(this.#cullConfigBuf);
+  readonly #variantTableBuf = new ArrayBuffer(VARIANT_TABLE_BYTES);
+  readonly #variantTableF32 = new Float32Array(this.#variantTableBuf);
+  readonly #variantTableU32 = new Uint32Array(this.#variantTableBuf);
+  readonly #cullTileBuf = new ArrayBuffer(MAX_CULL_TILES * CULL_TILE_STRIDE_BYTES);
+  readonly #cullTileF32 = new Float32Array(this.#cullTileBuf);
+  readonly #cullTileU32 = new Uint32Array(this.#cullTileBuf);
+  readonly #chunkData = new Uint32Array(MAX_CHUNKS);
+  readonly #treeParamsData = new Float32Array(4);
+  readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #dynOffset: [number] = [0];
+  readonly #color: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'trees',
+    colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depth,
+  };
+  readonly #computeDesc: GPUComputePassDescriptor = { label: 'trees cull' };
+
+  #species: readonly PlantSpecies[];
+  #poolClient: TileJobClient | null;
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #ringKey: RingKey = '';
+  #explicitRingKey: RingKey | undefined;
+  #quality: Quality;
+  readonly #frustumCull: boolean;
+  #windStrength: number;
+  #bakeViewsPerFrame: number;
+  #flushImpostors = false;
+  #poolCapacity = 0;
+  #uploadBytesPerFrame = 0;
+  #poolGen = 0;
+  #bucketStrideBytes = 256;
+  #bucketUniformData = new ArrayBuffer(BUCKET_COUNT * 256);
+  #bucketUniformF32 = new Float32Array(this.#bucketUniformData);
+  #bucketUniformU32 = new Uint32Array(this.#bucketUniformData);
+  #variantsDirty = true;
+  #paletteDirty = true;
+  #frame = 0;
+  #lastSelected = 0;
+  #lastVisible = 0;
+  #lastChunks = 0;
+  #lastEncodeCpuMs = 0;
+
+  #meshes: TreeMeshCache | null = null;
+  #impostors: ImpostorAtlas | null = null;
+  #packedPoolBuffer: GPUBuffer | null = null;
+  #cullConfigBuffer: GPUBuffer | null = null;
+  #variantTableBuffer: GPUBuffer | null = null;
+  #cullTilesBuffer: GPUBuffer | null = null;
+  #chunksBuffer: GPUBuffer | null = null;
+  #countersBuffer: GPUBuffer | null = null;
+  #indirectArgsBuffer: GPUBuffer | null = null;
+  #visibleInstancesBuffer: GPUBuffer | null = null;
+  #speciesPaletteBuffer: GPUBuffer | null = null;
+  #treeParamsBuffer: GPUBuffer | null = null;
+  #bucketUniformBuffer: GPUBuffer | null = null;
+  #sampler: GPUSampler | null = null;
+
+  #cullBgl: GPUBindGroupLayout | null = null;
+  #meshBgl: GPUBindGroupLayout | null = null;
+  #impostorBgl: GPUBindGroupLayout | null = null;
+  #bucketBgl: GPUBindGroupLayout | null = null;
+  #cullBindGroup: GPUBindGroup | null = null;
+  #meshBindGroup: GPUBindGroup | null = null;
+  #impostorBindGroup: GPUBindGroup | null = null;
+  #bucketBindGroup: GPUBindGroup | null = null;
+  #boundUniforms: GPUBuffer | null = null;
+  #boundPoolGen = -1;
+  #boundAtlasGen = -1;
+
+  #clearPipeline: GPUComputePipeline | null = null;
+  #countPipeline: GPUComputePipeline | null = null;
+  #prefixPipeline: GPUComputePipeline | null = null;
+  #scatterPipeline: GPUComputePipeline | null = null;
+  #meshOpaquePipeline: GPURenderPipeline | null = null;
+  #meshFadePipeline: GPURenderPipeline | null = null;
+  #impostorPipeline: GPURenderPipeline | null = null;
+
+  readonly #variantSlotLookup = (species: number, variant: number): number => {
+    const sp = this.#species[species];
+    if (sp?.kind !== 'tree') return -1;
+    const meshes = this.#meshes;
+    if (!meshes) return -1;
+    const prevCount = meshes.atlas.slotCount;
+    const slot = meshes.ensureVariant(species, variant);
+    if (slot >= 0 && meshes.atlas.slotCount !== prevCount) {
+      this.#variantsDirty = true;
+    }
+    return slot;
+  };
+
+  readonly #handleTileUpload = (slotIndex: number, tile: PlantTile): PackedTileMeta => {
+    return this.#packAndUploadTile(slotIndex, tile);
+  };
+
+  readonly #handleMeshReady = (alloc: TreeVariantAllocation): void => {
+    this.#variantsDirty = true;
+    this.#impostors?.queue.enqueue(alloc.slot);
+  };
+
+  readonly #handleImpostorReady = (_slot: number): void => {
+    this.#variantsDirty = true;
+  };
+
+  constructor(opts: TreePassOptions = {}) {
+    this.#opts = opts;
+    this.#species = opts.species ?? defaultPlantSpecies();
+    packSpeciesPalette(this.#species, this.#speciesPaletteData);
+    this.#poolClient = opts.pool ?? null;
+    this.#explicitRingKey = opts.ringKey;
+    this.#quality = opts.initialQuality ?? 'low';
+    this.#frustumCull = opts.frustumCull ?? true;
+    this.#windStrength = opts.windStrength ?? 1;
+    this.#bakeViewsPerFrame = Math.max(
+      1,
+      Math.floor(opts.bakeViewsPerFrame ?? DEFAULT_BAKE_VIEWS_PER_FRAME),
+    );
+    const cfg = this.#resolveResidencyConfig(this.#quality);
+    this.#poolCapacity = cfg.capacity;
+    this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
+    this.#residency = new PlantResidency(this.#poolClient, {
+      capacity: cfg.capacity,
+      maxOutstanding: cfg.maxOutstanding,
+    });
+  }
+
+  /** Attaches or swaps the shared worldgen `JobPool<GenJob, GenResult>` (matching `TerrainPass`). */
+  setJobPool(pool: TileJobClient | null, ringKey?: RingKey): void {
+    this.#poolClient = pool;
+    this.#residency.setJobClient(pool);
+    this.#meshes?.setJobClient(pool);
+    if (ringKey !== undefined) {
+      this.#explicitRingKey = ringKey;
+      if (ringKey !== this.#ringKey) {
+        this.#resetForRing(ringKey);
+      }
+    }
+  }
+
+  /** Replaces the linear bark/leaf colour table (e.g. for custom biome presets in tests). */
+  setSpecies(species: readonly PlantSpecies[]): void {
+    this.#species = species;
+    packSpeciesPalette(species, this.#speciesPaletteData);
+    this.#paletteDirty = true;
+  }
+
+  /** Adjusts the vertex-shader wind sway multiplier (`0` locks trees completely still). */
+  setWindStrength(strength: number): void {
+    this.#windStrength = Math.max(0, strength);
+  }
+
+  /** Requests that all currently queued impostor views finish baking on the next encoded frame(s). */
+  flushImpostorsNextFrame(): void {
+    this.#flushImpostors = true;
+  }
+
+  /** Synchronously inserts a `PlantTile` into the GPU slot pool (deterministic tests/workbenches). */
+  preloadTile(tile: PlantTile): boolean {
+    if (!this.#device || !this.#packedPoolBuffer || !this.#meshes) return false;
+    const meta = packPlantTile(tile, this.#packScratch, this.#variantSlotLookup);
+    const slot = this.#residency.preload(tile, meta, this.#frame);
+    if (!slot) return false;
+    if (meta.count > 0) {
+      const byteOffset = slot.slot * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#packedPoolBuffer,
+        byteOffset,
+        this.#packScratch.buffer,
+        this.#packScratch.byteOffset,
+        meta.count * PACKED_TREE_INSTANCE_BYTES,
+      );
+    }
+    return true;
+  }
+
+  /** Synchronously registers a `TreeMesh` for upload on the next `encode()` call. */
+  preloadMesh(mesh: TreeMesh): boolean {
+    if (!this.#meshes) return false;
+    const slot = this.#meshes.preload(mesh);
+    if (slot >= 0) this.#variantsDirty = true;
+    return slot >= 0;
+  }
+
+  get stats(): TreePassStats {
+    return {
+      selectedTiles: this.#lastSelected,
+      visibleTiles: this.#lastVisible,
+      residentTiles: this.#residency.pool.size,
+      cacheCapacity: this.#poolCapacity,
+      activeChunks: this.#lastChunks,
+      loadedVariants: this.#meshes?.loadedCount ?? 0,
+      inFlightMeshes: this.#meshes?.inFlightCount ?? 0,
+      bakedVariants: this.#impostors?.queue.readyCount ?? 0,
+      pendingBakeViews: this.#impostors?.queue.pendingViews ?? 0,
+      maxDistM: treeBandDistances(this.#quality).impostorEndM,
+      lastEncodeCpuMs: this.#lastEncodeCpuMs,
+      stream: this.#residency.stats,
+    };
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    // Support clean re-initialization after device loss on the same instance.
+    if (this.#device) this.destroy();
+
+    this.#device = device;
+    this.#ring = ring;
+    this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
+    this.#bucketStrideBytes = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
+    if (this.#bucketUniformData.byteLength !== BUCKET_COUNT * this.#bucketStrideBytes) {
+      this.#bucketUniformData = new ArrayBuffer(BUCKET_COUNT * this.#bucketStrideBytes);
+      this.#bucketUniformF32 = new Float32Array(this.#bucketUniformData);
+      this.#bucketUniformU32 = new Uint32Array(this.#bucketUniformData);
+    }
+
+    const cfg = this.#resolveResidencyConfig(this.#quality);
+    this.#poolCapacity = cfg.capacity;
+    this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
+    this.#residency.reconfigure(cfg.capacity, cfg.maxOutstanding);
+    this.#residency.setJobClient(this.#poolClient);
+
+    this.#speciesPaletteBuffer = device.createBuffer({
+      label: 'trees species palette',
+      size: SPECIES_PALETTE_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
+    this.#paletteDirty = false;
+
+    this.#meshes = new TreeMeshCache(device, this.#poolClient, this.#ringKey);
+    this.#impostors = await ImpostorAtlas.create(device, this.#speciesPaletteBuffer);
+    this.#createPackedPoolBuffer(device, cfg.capacity);
+
+    this.#cullConfigBuffer = device.createBuffer({
+      label: 'trees cull config',
+      size: CULL_CONFIG_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#variantTableBuffer = device.createBuffer({
+      label: 'trees variant table',
+      size: VARIANT_TABLE_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#cullTilesBuffer = device.createBuffer({
+      label: 'trees cull tiles',
+      size: MAX_CULL_TILES * CULL_TILE_STRIDE_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.#chunksBuffer = device.createBuffer({
+      label: 'trees cull chunks',
+      size: MAX_CHUNKS * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.#countersBuffer = device.createBuffer({
+      label: 'trees counters',
+      size: COUNTERS_U32S * 4,
+      usage: GPUBufferUsage.STORAGE,
+    });
+    this.#indirectArgsBuffer = device.createBuffer({
+      label: 'trees indirect args',
+      size: INDIRECT_ARGS_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+    });
+    this.#visibleInstancesBuffer = device.createBuffer({
+      label: 'trees visible instances',
+      size: (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES,
+      usage: GPUBufferUsage.STORAGE,
+    });
+    this.#treeParamsBuffer = device.createBuffer({
+      label: 'trees params',
+      size: TREE_PARAMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#bucketUniformBuffer = device.createBuffer({
+      label: 'trees draw buckets',
+      size: BUCKET_COUNT * this.#bucketStrideBytes,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.#sampler = device.createSampler({
+      label: 'trees impostor linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      magFilter: 'linear',
+      minFilter: 'linear',
+    });
+
+    this.#cullBgl = device.createBindGroupLayout({
+      label: 'trees cull',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    this.#bucketBgl = device.createBindGroupLayout({
+      label: 'trees draw bucket',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DRAW_BUCKET_BYTES },
+        },
+      ],
+    });
+    this.#bucketBindGroup = device.createBindGroup({
+      label: 'trees draw buckets',
+      layout: this.#bucketBgl,
+      entries: [
+        {
+          binding: 0,
+          resource: { buffer: this.#bucketUniformBuffer, offset: 0, size: DRAW_BUCKET_BYTES },
+        },
+      ],
+    });
+    this.#meshBgl = device.createBindGroupLayout({
+      label: 'trees mesh',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    this.#impostorBgl = device.createBindGroupLayout({
+      label: 'trees impostor',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+
+    const cullModule = device.createShaderModule({
+      label: 'trees cull',
+      code: TREE_CULL_SHADER_WGSL,
+    });
+    const cullLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullBgl] });
+    const meshModule = device.createShaderModule({
+      label: 'trees mesh',
+      code: TREE_MESH_SHADER_WGSL,
+    });
+    const impostorModule = device.createShaderModule({
+      label: 'trees impostor',
+      code: TREE_IMPOSTOR_SHADER_WGSL,
+    });
+
+    const meshPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.#meshBgl, this.#bucketBgl],
+    });
+    const meshVertex: GPUVertexState = {
+      module: meshModule,
+      entryPoint: 'vs',
+      buffers: [
+        {
+          arrayStride: TREE_VERTEX_STRIDE_BYTES,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+            { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            { shaderLocation: 2, offset: 24, format: 'float32x2' },
+          ],
+        },
+      ],
+    };
+
+    const [clearP, countP, prefixP, scatterP, meshOpaqueP, meshFadeP, impostorP] =
+      await Promise.all([
+        device.createComputePipelineAsync({
+          label: 'trees cull clear',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csClear' },
+        }),
+        device.createComputePipelineAsync({
+          label: 'trees cull count',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csCount' },
+        }),
+        device.createComputePipelineAsync({
+          label: 'trees cull prefix',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csPrefixSum' },
+        }),
+        device.createComputePipelineAsync({
+          label: 'trees cull scatter',
+          layout: cullLayout,
+          compute: { module: cullModule, entryPoint: 'csScatter' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh opaque',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fsOpaque',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'back',
+            frontFace: 'cw',
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees mesh fade',
+          layout: meshPipelineLayout,
+          vertex: meshVertex,
+          fragment: {
+            module: meshModule,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'back',
+            frontFace: 'cw',
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'trees impostor',
+          layout: device.createPipelineLayout({
+            bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl],
+          }),
+          vertex: {
+            module: impostorModule,
+            entryPoint: 'vs',
+          },
+          fragment: {
+            module: impostorModule,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+      ]);
+
+    this.#clearPipeline = clearP;
+    this.#countPipeline = countP;
+    this.#prefixPipeline = prefixP;
+    this.#scatterPipeline = scatterP;
+    this.#meshOpaquePipeline = meshOpaqueP;
+    this.#meshFadePipeline = meshFadeP;
+    this.#impostorPipeline = impostorP;
+    this.#variantsDirty = true;
+    this.#reportMemory();
+  }
+
+  setRing(ring: RingSpec, ringKey?: RingKey): void {
+    this.#ring = ring;
+    if (ringKey !== undefined) this.#explicitRingKey = ringKey;
+    const nextKey = this.#explicitRingKey ?? computeRingKey(ring);
+    if (nextKey !== this.#ringKey) {
+      this.#resetForRing(nextKey);
+    }
+  }
+
+  #resetForRing(nextKey: RingKey): void {
+    this.#ringKey = nextKey;
+    this.#residency.reset();
+    this.#meshes?.reset(nextKey);
+    this.#impostors?.reset();
+    this.#variantsDirty = true;
+  }
+
+  encode(ctx: FrameContext): void {
+    const device = this.#device;
+    const meshes = this.#meshes;
+    const impostors = this.#impostors;
+    if (
+      !device ||
+      !meshes ||
+      !impostors ||
+      !this.#clearPipeline ||
+      !this.#countPipeline ||
+      !this.#prefixPipeline ||
+      !this.#scatterPipeline ||
+      !this.#meshOpaquePipeline ||
+      !this.#meshFadePipeline ||
+      !this.#impostorPipeline ||
+      !this.#bucketBindGroup ||
+      !this.#indirectArgsBuffer ||
+      !this.#cullConfigBuffer ||
+      !this.#cullTilesBuffer ||
+      !this.#chunksBuffer ||
+      !this.#treeParamsBuffer ||
+      !this.#speciesPaletteBuffer
+    ) {
+      return;
+    }
+
+    const t0 = performance.now();
+    this.#frame++;
+
+    if (ctx.quality !== this.#quality) {
+      this.#quality = ctx.quality;
+      const cfg = this.#resolveResidencyConfig(ctx.quality);
+      this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
+      if (this.#residency.reconfigure(cfg.capacity, cfg.maxOutstanding)) {
+        this.#poolCapacity = cfg.capacity;
+        this.#createPackedPoolBuffer(device, cfg.capacity);
+        this.#reportMemory();
+      }
+    }
+
+    if (this.#ring !== ctx.ring) {
+      this.setRing(ctx.ring);
+    }
+
+    if (this.#paletteDirty) {
+      device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
+      this.#paletteDirty = false;
+      // Re-bake existing variant impostors so atlas albedo matches the updated palette.
+      impostors.reset();
+      const slots = meshes.atlas.slots;
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        if (s?.ready) impostors.queue.enqueue(s.slot);
+      }
+      this.#variantsDirty = true;
+    }
+
+    const bands = treeBandDistances(ctx.quality);
+    const cam = this.#camPos;
+    cam.ts0 = ctx.view.ts0;
+    cam.s = ctx.view.s;
+    cam.u = ctx.view.u;
+    cam.h = ctx.view.h;
+
+    const aspect = Math.max(1, ctx.width) / Math.max(1, ctx.height);
+    const selectedCount = selectPlantTilesInto(
+      {
+        ring: ctx.ring,
+        cam,
+        maxDistM: bands.impostorEndM,
+        yaw: ctx.view.yaw,
+        pitch: ctx.view.pitch,
+        fovRad: ctx.view.fovRad,
+        aspect,
+        frustumCull: this.#frustumCull,
+      },
+      this.#selectScratch,
+    );
+    this.#lastSelected = selectedCount;
+
+    const residentDraws = this.#residency.update(
+      this.#selectScratch.tiles,
+      selectedCount,
+      this.#ringKey,
+      this.#frame,
+      t0,
+      this.#uploadBytesPerFrame,
+      this.#handleTileUpload,
+    );
+
+    meshes.retryPending(t0);
+    const prevMeshBytes = meshes.byteLength;
+    meshes.flushUploads(ctx.encoder, this.#handleMeshReady);
+    if (meshes.byteLength !== prevMeshBytes) this.#reportMemory();
+
+    // Amortize impostor atlas view bakes across frames (or drain up to one full variant when flushed).
+    impostors.retireSubmitted(ctx.encoder);
+    if (impostors.queue.pendingViews > 0) {
+      const budget = this.#flushImpostors ? IMPOSTOR_VIEWS_PER_VARIANT : this.#bakeViewsPerFrame;
+      impostors.encodePending(
+        ctx.encoder,
+        meshes.vertexBuffer,
+        meshes.indexBuffer,
+        (slot) => meshes.atlas.getSlot(slot),
+        budget,
+        this.#handleImpostorReady,
+      );
+      if (impostors.queue.pendingViews === 0) {
+        this.#flushImpostors = false;
+      }
+    } else {
+      this.#flushImpostors = false;
+    }
+
+    if (this.#variantsDirty) {
+      this.#syncVariantBuffers(device, meshes, impostors);
+      this.#variantsDirty = false;
+      this.#reportMemory();
+    }
+
+    const variantCount = meshes.atlas.slotCount;
+    if (residentDraws.length === 0 || variantCount === 0 || meshes.loadedCount === 0) {
+      this.#lastVisible = 0;
+      this.#lastChunks = 0;
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    // Build visible tile descriptors and 64-instance compute chunk table (allocation-free).
+    const R = Math.max(1000, ctx.ring.radiusM);
+    const camH = cam.h;
+    const tileF32 = this.#cullTileF32;
+    const tileU32 = this.#cullTileU32;
+    const chunkData = this.#chunkData;
+    let visibleTileCount = 0;
+    let chunkCount = 0;
+    let activeMaskLo = 0;
+    let activeMaskHi = 0;
+    let frameBandMask = 0;
+
+    const maxTiles = Math.min(residentDraws.length, MAX_CULL_TILES);
+    for (let i = 0; i < maxTiles; i++) {
+      const draw = residentDraws[i] as ResidentPlantDraw;
+      const sel: SelectedPlantTile = draw.selected;
+      const slot = draw.slot;
+      const dzMin = camH < slot.minH ? slot.minH - camH : camH > slot.maxH ? camH - slot.maxH : 0;
+      const dzMax = Math.max(Math.abs(camH - slot.minH), Math.abs(camH - slot.maxH));
+      // Conservative ring-curvature sagitta shift over the tile's furthest horizontal corner.
+      const sagitta = (sel.maxDistM * sel.maxDistM) / (2 * R);
+      const minDist3D = Math.max(0, Math.hypot(sel.minDistM, dzMin) - sagitta);
+      const maxDist3D = Math.hypot(sel.maxDistM, dzMax + sagitta);
+      const bandSel = selectTileBands(minDist3D, maxDist3D, slot.count, bands);
+      if (bandSel.bandMask === 0 || bandSel.activePrefix === 0) continue;
+
+      const tileChunks = Math.ceil(bandSel.activePrefix / WORKGROUP_SIZE);
+      if (chunkCount + tileChunks > MAX_CHUNKS) break;
+
+      const tIdx = visibleTileCount++;
+      const o = tIdx * CULL_TILE_STRIDE_FLOATS;
+      tileF32[o] = sel.originCamRelS;
+      tileF32[o + 1] = sel.originCamRelU;
+      tileF32[o + 2] = floorMod(sel.key.ts * PLANT_TILE_EDGE_M, PERIODIC_ANCHOR_M);
+      tileF32[o + 3] = floorMod(sel.key.tu * PLANT_TILE_EDGE_M, PERIODIC_ANCHOR_M);
+      tileU32[o + 4] = slot.slot >>> 0;
+      tileU32[o + 5] = bandSel.activePrefix >>> 0;
+      tileU32[o + 6] = bandSel.bandMask >>> 0;
+      tileU32[o + 7] = 0;
+
+      for (let c = 0; c < tileChunks; c++) {
+        chunkData[chunkCount++] = ((c << 16) | tIdx) >>> 0;
+      }
+      activeMaskLo = (activeMaskLo | slot.variantMaskLo) >>> 0;
+      activeMaskHi = (activeMaskHi | slot.variantMaskHi) >>> 0;
+      frameBandMask |= bandSel.bandMask;
+    }
+
+    this.#lastVisible = visibleTileCount;
+    this.#lastChunks = chunkCount;
+    if (visibleTileCount === 0 || chunkCount === 0) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    this.#ensureBindGroups(device, ctx.frameUniforms, impostors);
+    if (!this.#cullBindGroup || !this.#meshBindGroup || !this.#impostorBindGroup) {
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    // Upload per-frame normalized camera frustum planes, band radii, and wind phase.
+    this.#writeCullConfig(
+      ctx.view.yaw,
+      ctx.view.pitch,
+      ctx.view.fovRad,
+      aspect,
+      variantCount,
+      chunkCount,
+      ctx.quality,
+    );
+    device.queue.writeBuffer(this.#cullConfigBuffer, 0, this.#cullConfigBuf);
+    device.queue.writeBuffer(
+      this.#cullTilesBuffer,
+      0,
+      this.#cullTileBuf,
+      0,
+      visibleTileCount * CULL_TILE_STRIDE_BYTES,
+    );
+    device.queue.writeBuffer(
+      this.#chunksBuffer,
+      0,
+      chunkData.buffer,
+      chunkData.byteOffset,
+      chunkCount * 4,
+    );
+    this.#treeParamsData[0] = floorMod(ctx.timeS, WIND_PERIOD_S);
+    this.#treeParamsData[1] = this.#windStrength;
+    device.queue.writeBuffer(this.#treeParamsBuffer, 0, this.#treeParamsData);
+
+    // 1. GPU frustum + band + rank-prefix compaction.
+    const cpass = ctx.encoder.beginComputePass(this.#computeDesc);
+    cpass.setBindGroup(0, this.#cullBindGroup);
+    cpass.setPipeline(this.#clearPipeline);
+    cpass.dispatchWorkgroups(Math.ceil(BUCKET_COUNT / WORKGROUP_SIZE));
+    cpass.setPipeline(this.#countPipeline);
+    cpass.dispatchWorkgroups(chunkCount);
+    cpass.setPipeline(this.#prefixPipeline);
+    cpass.dispatchWorkgroups(1);
+    cpass.setPipeline(this.#scatterPipeline);
+    cpass.dispatchWorkgroups(chunkCount);
+    cpass.end();
+
+    // 2. Scene render pass: front-to-back by band (full mesh -> simplified mesh -> impostors).
+    this.#color.view = ctx.colorView;
+    this.#depth.view = ctx.depthView;
+    const rpass = ctx.encoder.beginRenderPass(this.#passDesc);
+    const slots = meshes.atlas.slots;
+    const indirect = this.#indirectArgsBuffer;
+    const stride = this.#bucketStrideBytes;
+    const dyn = this.#dynOffset;
+
+    if ((frameBandMask & (BAND_BIT_FULL | BAND_BIT_SIMPLE)) !== 0) {
+      rpass.setBindGroup(0, this.#meshBindGroup);
+      rpass.setVertexBuffer(0, meshes.vertexBuffer);
+      rpass.setIndexBuffer(meshes.indexBuffer, 'uint32');
+
+      // Opaque non-fading meshes first (no `discard` -> hardware HSR + early-Z fill depth buffer).
+      rpass.setPipeline(this.#meshOpaquePipeline);
+      if ((frameBandMask & BAND_BIT_FULL) !== 0) {
+        for (let v = 0; v < variantCount; v++) {
+          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          const alloc = slots[v];
+          if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
+          dyn[0] = v * stride;
+          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+          rpass.drawIndexedIndirect(indirect, v * MESH_ARG_STRIDE_BYTES);
+        }
+      }
+      if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
+        for (let v = 0; v < variantCount; v++) {
+          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          const alloc = slots[v];
+          if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
+          const bucket = MAX_TREE_VARIANTS + v;
+          dyn[0] = bucket * stride;
+          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+          rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+        }
+      }
+
+      // Narrow 20% cross-fade ramps rendered after opaque geometry with complementary IGN dither.
+      rpass.setPipeline(this.#meshFadePipeline);
+      if ((frameBandMask & BAND_BIT_FULL) !== 0) {
+        for (let v = 0; v < variantCount; v++) {
+          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          const alloc = slots[v];
+          if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
+          const bucket = MAX_TREE_VARIANTS * 2 + v;
+          dyn[0] = bucket * stride;
+          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+          rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+        }
+      }
+      if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
+        for (let v = 0; v < variantCount; v++) {
+          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          const alloc = slots[v];
+          if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
+          const bucket = MAX_TREE_VARIANTS * 3 + v;
+          dyn[0] = bucket * stride;
+          rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+          rpass.drawIndexedIndirect(indirect, bucket * MESH_ARG_STRIDE_BYTES);
+        }
+      }
+    }
+
+    if ((frameBandMask & BAND_BIT_IMPOSTOR) !== 0 && impostors.queue.readyCount > 0) {
+      rpass.setPipeline(this.#impostorPipeline);
+      rpass.setBindGroup(0, this.#impostorBindGroup);
+      for (let v = 0; v < variantCount; v++) {
+        if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+        if (!impostors.queue.isReady(v)) continue;
+        const bucket = MESH_BUCKET_COUNT + v;
+        dyn[0] = bucket * stride;
+        rpass.setBindGroup(1, this.#bucketBindGroup, dyn);
+        rpass.drawIndirect(indirect, IMPOSTOR_ARG_BASE_BYTES + v * IMPOSTOR_ARG_STRIDE_BYTES);
+      }
+    }
+
+    rpass.end();
+    this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  destroy(): void {
+    this.#residency.reset();
+    this.#meshes?.destroy();
+    this.#meshes = null;
+    this.#impostors?.destroy();
+    this.#impostors = null;
+    this.#packedPoolBuffer?.destroy();
+    this.#packedPoolBuffer = null;
+    this.#cullConfigBuffer?.destroy();
+    this.#cullConfigBuffer = null;
+    this.#variantTableBuffer?.destroy();
+    this.#variantTableBuffer = null;
+    this.#cullTilesBuffer?.destroy();
+    this.#cullTilesBuffer = null;
+    this.#chunksBuffer?.destroy();
+    this.#chunksBuffer = null;
+    this.#countersBuffer?.destroy();
+    this.#countersBuffer = null;
+    this.#indirectArgsBuffer?.destroy();
+    this.#indirectArgsBuffer = null;
+    this.#visibleInstancesBuffer?.destroy();
+    this.#visibleInstancesBuffer = null;
+    this.#speciesPaletteBuffer?.destroy();
+    this.#speciesPaletteBuffer = null;
+    this.#treeParamsBuffer?.destroy();
+    this.#treeParamsBuffer = null;
+    this.#bucketUniformBuffer?.destroy();
+    this.#bucketUniformBuffer = null;
+    this.#sampler = null;
+    this.#cullBgl = null;
+    this.#meshBgl = null;
+    this.#impostorBgl = null;
+    this.#bucketBgl = null;
+    this.#cullBindGroup = null;
+    this.#meshBindGroup = null;
+    this.#impostorBindGroup = null;
+    this.#bucketBindGroup = null;
+    this.#clearPipeline = null;
+    this.#countPipeline = null;
+    this.#prefixPipeline = null;
+    this.#scatterPipeline = null;
+    this.#meshOpaquePipeline = null;
+    this.#meshFadePipeline = null;
+    this.#impostorPipeline = null;
+    this.#boundUniforms = null;
+    this.#boundPoolGen = -1;
+    this.#boundAtlasGen = -1;
+    this.#device = null;
+    this.#lastSelected = 0;
+    this.#lastVisible = 0;
+    this.#lastChunks = 0;
+  }
+
+  #variantActive(slot: number, maskLo: number, maskHi: number): boolean {
+    if (slot < 32) return (maskLo & (1 << slot)) !== 0;
+    return (maskHi & (1 << (slot - 32))) !== 0;
+  }
+
+  #resolveResidencyConfig(quality: Quality): TreeResidencyConfig {
+    const base = qualityTreeResidencyConfig(quality);
+    const ov = this.#opts.residencyConfig;
+    return {
+      capacity: Math.max(1, Math.min(MAX_CULL_TILES, Math.floor(ov?.capacity ?? base.capacity))),
+      uploadBytesPerFrame: ov?.uploadBytesPerFrame ?? base.uploadBytesPerFrame,
+      maxOutstanding: ov?.maxOutstanding ?? base.maxOutstanding,
+    };
+  }
+
+  #createPackedPoolBuffer(device: GPUDevice, capacity: number): void {
+    this.#packedPoolBuffer?.destroy();
+    this.#packedPoolBuffer = device.createBuffer({
+      label: `trees plant pool (${capacity})`,
+      size: capacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.#poolGen++;
+  }
+
+  #packAndUploadTile(slotIndex: number, tile: PlantTile): PackedTileMeta {
+    const meta = packPlantTile(tile, this.#packScratch, this.#variantSlotLookup);
+    if (meta.count > 0 && this.#device && this.#packedPoolBuffer) {
+      const byteOffset = slotIndex * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#packedPoolBuffer,
+        byteOffset,
+        this.#packScratch.buffer,
+        this.#packScratch.byteOffset,
+        meta.count * PACKED_TREE_INSTANCE_BYTES,
+      );
+    }
+    return meta;
+  }
+
+  #syncVariantBuffers(device: GPUDevice, meshes: TreeMeshCache, impostors: ImpostorAtlas): void {
+    if (!this.#variantTableBuffer || !this.#bucketUniformBuffer) return;
+    const vf = this.#variantTableF32;
+    const vu = this.#variantTableU32;
+    vu.fill(0);
+    const bf = this.#bucketUniformF32;
+    const bu = this.#bucketUniformU32;
+    const strideWords = this.#bucketStrideBytes / 4;
+    const slots = meshes.atlas.slots;
+
+    for (let v = 0; v < slots.length && v < MAX_TREE_VARIANTS; v++) {
+      const s = slots[v] as TreeVariantAllocation;
+      const flags = (s.ready ? 1 : 0) | (impostors.queue.isReady(v) ? 2 : 0);
+      const { halfExtent } = impostorBoundingSphere(s.heightM, s.radiusM);
+      const vo = v * VARIANT_INFO_FLOATS;
+      vu[vo] = s.species >>> 0;
+      vu[vo + 1] = flags >>> 0;
+      vu[vo + 2] = s.baseVertex >>> 0;
+      vu[vo + 3] = 0;
+      vu[vo + 4] = s.lod0FirstIndex >>> 0;
+      vu[vo + 5] = s.lod0IndexCount >>> 0;
+      vu[vo + 6] = s.lod1FirstIndex >>> 0;
+      vu[vo + 7] = s.lod1IndexCount >>> 0;
+      vf[vo + 8] = s.heightM;
+      vf[vo + 9] = s.radiusM;
+      vf[vo + 10] = halfExtent;
+      vf[vo + 11] = 0;
+
+      for (let group = 0; group < BUCKET_GROUPS; group++) {
+        const bucket = group * MAX_TREE_VARIANTS + v;
+        const bo = bucket * strideWords;
+        bu[bo] = bucket >>> 0;
+        bu[bo + 1] = s.species >>> 0;
+        bu[bo + 2] = v >>> 0;
+        bu[bo + 3] = 0;
+        bf[bo + 4] = s.heightM;
+        bf[bo + 5] = s.radiusM;
+        bf[bo + 6] = halfExtent;
+        bf[bo + 7] = 0;
+      }
+    }
+
+    device.queue.writeBuffer(this.#variantTableBuffer, 0, this.#variantTableBuf);
+    device.queue.writeBuffer(this.#bucketUniformBuffer, 0, this.#bucketUniformData);
+  }
+
+  #writeCullConfig(
+    yaw: number,
+    pitch: number,
+    fovRad: number,
+    aspect: number,
+    variantCount: number,
+    chunkCount: number,
+    quality: Quality,
+  ): void {
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    const fx = cp * cy;
+    const fy = cp * sy;
+    const fz = sp;
+    const rx = -sy;
+    const ry = cy;
+    const ux = -sp * cy;
+    const uy = -sp * sy;
+    const uz = cp;
+    const f = 1 / Math.tan(Math.max(0.1, fovRad) * 0.5);
+    const fa = f / Math.max(0.1, aspect);
+
+    const f32 = this.#cullConfigF32;
+    const u32 = this.#cullConfigU32;
+    writeNormalizedPlane(f32, 0, fx, fy, fz, -NEAR_M);
+    writeNormalizedPlane(f32, 4, fx + fa * rx, fy + fa * ry, fz, 0);
+    writeNormalizedPlane(f32, 8, fx - fa * rx, fy - fa * ry, fz, 0);
+    writeNormalizedPlane(f32, 12, fx + f * ux, fy + f * uy, fz + f * uz, 0);
+    writeNormalizedPlane(f32, 16, fx - f * ux, fy - f * uy, fz - f * uz, 0);
+
+    const b = treeBandDistances(quality);
+    f32[20] = b.fullFadeStartM;
+    f32[21] = b.fullEndM;
+    f32[22] = b.simpleFadeStartM;
+    f32[23] = b.simpleEndM;
+    f32[24] = b.impostorDenseFadeStartM;
+    f32[25] = b.impostorDenseEndM;
+    f32[26] = b.impostorMidFadeStartM;
+    f32[27] = b.impostorMidEndM;
+    f32[28] = b.impostorFadeStartM;
+    f32[29] = b.impostorEndM;
+    f32[30] = 0;
+    f32[31] = 0;
+
+    u32[32] = variantCount >>> 0;
+    u32[33] = chunkCount >>> 0;
+    u32[34] = MAX_VISIBLE_MESH >>> 0;
+    u32[35] = MAX_VISIBLE_IMPOSTOR >>> 0;
+    u32[36] = this.#frustumCull ? 1 : 0;
+    u32[37] = 0;
+    u32[38] = 0;
+    u32[39] = 0;
+  }
+
+  #ensureBindGroups(device: GPUDevice, frameUniforms: GPUBuffer, impostors: ImpostorAtlas): void {
+    const uniformsChanged = this.#boundUniforms !== frameUniforms;
+    const poolChanged = this.#boundPoolGen !== this.#poolGen;
+    const atlasChanged = this.#boundAtlasGen !== impostors.generation;
+    if (!uniformsChanged && !poolChanged && !atlasChanged && this.#cullBindGroup) return;
+
+    if (
+      (uniformsChanged || poolChanged || !this.#cullBindGroup) &&
+      this.#cullBgl &&
+      this.#cullConfigBuffer &&
+      this.#variantTableBuffer &&
+      this.#cullTilesBuffer &&
+      this.#chunksBuffer &&
+      this.#packedPoolBuffer &&
+      this.#countersBuffer &&
+      this.#indirectArgsBuffer &&
+      this.#visibleInstancesBuffer
+    ) {
+      this.#cullBindGroup = device.createBindGroup({
+        label: 'trees cull',
+        layout: this.#cullBgl,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          { binding: 1, resource: { buffer: this.#cullConfigBuffer } },
+          { binding: 2, resource: { buffer: this.#variantTableBuffer } },
+          { binding: 3, resource: { buffer: this.#cullTilesBuffer } },
+          { binding: 4, resource: { buffer: this.#chunksBuffer } },
+          { binding: 5, resource: { buffer: this.#packedPoolBuffer } },
+          { binding: 6, resource: { buffer: this.#countersBuffer } },
+          { binding: 7, resource: { buffer: this.#indirectArgsBuffer } },
+          { binding: 8, resource: { buffer: this.#visibleInstancesBuffer } },
+        ],
+      });
+    }
+
+    if (
+      (uniformsChanged || !this.#meshBindGroup) &&
+      this.#meshBgl &&
+      this.#treeParamsBuffer &&
+      this.#speciesPaletteBuffer &&
+      this.#countersBuffer &&
+      this.#visibleInstancesBuffer
+    ) {
+      this.#meshBindGroup = device.createBindGroup({
+        label: 'trees mesh',
+        layout: this.#meshBgl,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          { binding: 1, resource: { buffer: this.#treeParamsBuffer } },
+          { binding: 2, resource: { buffer: this.#speciesPaletteBuffer } },
+          { binding: 3, resource: { buffer: this.#countersBuffer } },
+          { binding: 4, resource: { buffer: this.#visibleInstancesBuffer } },
+        ],
+      });
+    }
+
+    if (
+      (uniformsChanged || atlasChanged || !this.#impostorBindGroup) &&
+      this.#impostorBgl &&
+      this.#treeParamsBuffer &&
+      this.#countersBuffer &&
+      this.#visibleInstancesBuffer &&
+      this.#sampler
+    ) {
+      this.#impostorBindGroup = device.createBindGroup({
+        label: 'trees impostor',
+        layout: this.#impostorBgl,
+        entries: [
+          { binding: 0, resource: { buffer: frameUniforms } },
+          { binding: 1, resource: { buffer: this.#treeParamsBuffer } },
+          { binding: 2, resource: { buffer: this.#countersBuffer } },
+          { binding: 3, resource: { buffer: this.#visibleInstancesBuffer } },
+          { binding: 4, resource: impostors.albedoView },
+          { binding: 5, resource: impostors.normalDepthView },
+          { binding: 6, resource: this.#sampler },
+        ],
+      });
+    }
+
+    this.#boundUniforms = frameUniforms;
+    this.#boundPoolGen = this.#poolGen;
+    this.#boundAtlasGen = impostors.generation;
+  }
+
+  #reportMemory(): void {
+    const poolBytes = this.#poolCapacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES;
+    const meshBytes = this.#meshes?.byteLength ?? 0;
+    const impBytes = this.#impostors?.byteLength ?? 0;
+    const scratchBytes = (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES;
+    obs.count(memMetric('trees'), poolBytes + meshBytes + impBytes + scratchBytes);
+  }
+}
+
+const factory: RenderPassFactory = () => new TreePass();
+export default factory;
