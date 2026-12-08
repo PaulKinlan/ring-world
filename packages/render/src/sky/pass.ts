@@ -16,7 +16,7 @@ import { obs } from '@arcward/obs';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
-import { writeSkyCameraUniforms } from './geometry.ts';
+import { clampSkyBasinHeightM, writeSkyCameraUniforms } from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
 import {
   buildAlbedoMipLevels,
@@ -406,6 +406,9 @@ export class SkyPass implements RenderPass {
     }
 
     // Precision rule 5: compute all dimensionless camera ratios in float64 on CPU (zero allocations).
+    // Clamp below-datum basin cameras (valleys, ocean floors, wading) just above datum so the
+    // analytic cylinder does not treat them as outside the ring's exterior hull (#793).
+    const skyH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
     const verticalTau = skyVerticalTau(ring);
     const d = this.#uniformData;
     writeSkyCameraUniforms(
@@ -413,7 +416,7 @@ export class SkyPass implements RenderPass {
       ctx.view.ts0,
       ctx.view.s,
       ctx.view.u,
-      ctx.view.h,
+      skyH,
       timeS,
       verticalTau,
       d,

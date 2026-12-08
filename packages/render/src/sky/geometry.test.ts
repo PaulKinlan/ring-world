@@ -12,12 +12,15 @@ import {
   archDistanceM,
   archElevationRad,
   centralStarVector,
+  clampSkyBasinHeightM,
   intersectPlateRing,
   intersectRimWalls,
   intersectRing,
   intersectRingF32,
   localToInertial,
   makeSkyCameraSetup,
+  SKY_BASIN_MIN_EH,
+  SKY_BASIN_MIN_H_M,
 } from './geometry.ts';
 import { SKY_PRESETS, skyPresetById } from './presets.ts';
 
@@ -468,5 +471,33 @@ describe('rim walls, high altitude (2 m to 100,000 km), atmosphere paths, plates
       expect(inertial[1]).toBeCloseTo(st, 9);
       expect(inertial[2]).toBeCloseTo(ct, 9);
     }
+  });
+
+  it('clamps below-datum habitable basin heights above datum while preserving deep-space views (#793)', () => {
+    const orbital = skyPresetById('orbital').spec;
+    const halfW = 0.5 * orbital.widthM;
+
+    // Below-datum basin heights inside rim walls clamp to SKY_BASIN_MIN_H_M so cCyl > 0 and
+    // upward rays hit the inner arch instead of the dark exterior hull.
+    for (const h of [0, -0.05, -0.1, -203.4, -5000]) {
+      const clamped = clampSkyBasinHeightM(orbital, 0, h);
+      expect(clamped).toBe(SKY_BASIN_MIN_H_M);
+      const setup = makeSkyCameraSetup(orbital, 0, 0, 0, clamped, 0);
+      expect(setup.eh).toBeGreaterThan(0);
+      expect(setup.cCyl).toBeGreaterThan(0);
+      const upHit = intersectRing(setup, 0, 0, 1);
+      expect(upHit?.side).toBe('inner');
+    }
+
+    // Above-datum heights pass through unchanged.
+    for (const h of [1.7, 22, 40_000, 1e8]) {
+      expect(clampSkyBasinHeightM(orbital, 0, h)).toBe(h);
+    }
+
+    // Cameras outside rim walls or far below the ring hull (<= SKY_BASIN_MIN_EH * R) stay unclamped.
+    expect(clampSkyBasinHeightM(orbital, halfW + 1000, -50)).toBe(-50);
+    const deepBelow = SKY_BASIN_MIN_EH * orbital.radiusM - 1000;
+    expect(clampSkyBasinHeightM(orbital, 0, deepBelow)).toBe(deepBelow);
+    expect(Number.isNaN(clampSkyBasinHeightM(orbital, 0, Number.NaN))).toBe(true);
   });
 });

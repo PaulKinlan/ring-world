@@ -14,6 +14,46 @@ const INV_TWO_PI = 1 / TWO_PI;
 /** Reference uniform air-shell height at 1 g (metres), matching concept sketch 01. */
 export const AIR_THICKNESS_1G_M = 30_000;
 
+/**
+ * Minimum camera height (m) used by analytic sky shaders when the camera sits inside the
+ * habitable ring basin at or below datum (`h = 0`, e.g., ocean basins, canyons, or wading).
+ * Keeps `cCyl > 0` and `eh > 0` in float32 so upward rays never intersect the dark exterior
+ * underside of the ring hull (`hitOuter = true`) or drop near-atmosphere scattering.
+ */
+export const SKY_BASIN_MIN_H_M = 0.05;
+
+/** Lower normalized-height bound (`eh = h / R`) treated as inside the habitable ring basin. */
+export const SKY_BASIN_MIN_EH = -0.1;
+
+/**
+ * Clamps below-datum camera heights inside the habitable ring basin (`-0.1 * R < h <= 0.05`
+ * and `|u| <= W / 2`) to `SKY_BASIN_MIN_H_M` for analytic sky/atmosphere passes, matching the
+ * `eh > -0.1 && abs(u0Norm) <= 1` convention in `atmosphere/pass.ts` and `atmosphere-hifi`.
+ * Above-datum (`h > 0.05`) and exterior deep-space cameras are returned unchanged.
+ */
+export function clampSkyBasinHeightM(
+  ring: Pick<RingSpec, 'radiusM' | 'widthM'>,
+  uMetres: number,
+  hMetres: number,
+): number {
+  if (
+    !Number.isFinite(hMetres) ||
+    !Number.isFinite(uMetres) ||
+    !(ring.radiusM > 0) ||
+    !(ring.widthM > 0)
+  ) {
+    return hMetres;
+  }
+  if (
+    hMetres <= SKY_BASIN_MIN_H_M &&
+    hMetres > SKY_BASIN_MIN_EH * ring.radiusM &&
+    Math.abs(uMetres) <= 0.5 * ring.widthM
+  ) {
+    return SKY_BASIN_MIN_H_M;
+  }
+  return hMetres;
+}
+
 /** Dimensionless sky camera parameters computed in float64 on CPU for one frame. */
 export interface SkyCameraSetup {
   /** Ring radius (m), used on CPU only to convert dimensionless tRadius to distanceM. */

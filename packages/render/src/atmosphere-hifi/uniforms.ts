@@ -3,6 +3,7 @@ import { absS, type RingSpec } from '@arcward/core';
 import { type createLightSample, lightAtInto, lightUniforms } from '@arcward/light';
 import { ringFraction } from '../frame/view.ts';
 import { skyVerticalTau } from '../sky/atmosphere.ts';
+import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { clamp, type HifiAtmosParams, hifiAtmosParams, smoothstep } from './model.ts';
 import { effectiveSkyVis } from './skylight.ts';
 import type { HifiArtDials, HifiAtmosTierSettings } from './tiers.ts';
@@ -41,7 +42,8 @@ export function packHifiAtmosUniforms(
   const R = ring.radiusM;
   const halfW = 0.5 * ring.widthM;
   const camSNorm = ringFraction(ts0, s, ring.circumferenceM);
-  const eh = hMetres / R;
+  const effH = clampSkyBasinHeightM(ring, uMetres, hMetres);
+  const eh = effH / R;
   const rc = 1 - eh;
   const airOverR = params.airThicknessM / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
@@ -49,7 +51,7 @@ export function packHifiAtmosUniforms(
   const u0OverR = uMetres / R;
 
   const camUClamped = clamp(uMetres, -halfW, halfW);
-  const absCamS = absS({ ts0, s, u: uMetres, h: hMetres });
+  const absCamS = absS({ ts0, s, u: uMetres, h: effH });
   lightAtInto(ring, absCamS, camUClamped, timeS, lightScratch);
 
   let sunDx = 0;
@@ -109,7 +111,7 @@ export function packHifiAtmosUniforms(
   out[24] = params.tintRGB[0];
   out[25] = params.tintRGB[1];
   out[26] = params.tintRGB[2];
-  out[27] = hMetres;
+  out[27] = effH;
 
   out[28] = camSNorm;
   out[29] = uMetres;
