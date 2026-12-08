@@ -24,7 +24,7 @@ struct TonemapParams {
   gammaSeed: vec4<f32>,
   // xyz: highlight gain, w: > 0.5 to multiply bloom & grain by frame.artDials.zw
   gainPad: vec4<f32>,
-  // x: > 0.5 to add frame.exposure.z compensation stops; yzw reserved (128 B alignment).
+  // x: > 0.5 to add frame.exposure.z compensation stops; y: eclipse penumbra temperature grade strength (0..2); zw reserved.
   reserved: vec4<f32>,
 };
 
@@ -105,10 +105,15 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let exposure = baseExp * params.exposureBloom.y * frameExp * exp2(params.exposureBloom.z + frameComp);
   c = max(c * exposure * params.whiteBalanceVignette.xyz, vec3<f32>(0.0));
 
-  // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST.
+  // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST,
+  // deepened subtly across shadow-square penumbra edges (0 < sunVis < 1, #252).
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let penumbra = clamp(4.0 * sunVis * (1.0 - sunVis), 0.0, 1.0) * clamp(params.reserved.y, 0.0, 2.0);
+  let shadowGrade = mix(params.shadowTintPreScale.xyz, vec3<f32>(0.80, 0.88, 1.24), 0.65 * penumbra);
+  let highlightGrade = mix(params.highlightTintSat.xyz, vec3<f32>(1.18, 0.96, 0.78), 0.65 * penumbra);
   let lumaIn = dot(c, LUMA_WEIGHTS);
   let splitT = smoothstep(0.05, 0.6, lumaIn);
-  c = mix(c * params.shadowTintPreScale.xyz, c * params.highlightTintSat.xyz, splitT);
+  c = mix(c * shadowGrade, c * highlightGrade, splitT);
 
   // Filmic tone map.
   c = acesFitted(c * params.shadowTintPreScale.w);

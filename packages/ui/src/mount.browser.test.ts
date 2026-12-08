@@ -13,6 +13,7 @@ describe('mountUi', () => {
     expect(ids().sort()).toEqual(
       [
         'atlas',
+        'compass',
         'controls-hint',
         'discovery-toast',
         'errors',

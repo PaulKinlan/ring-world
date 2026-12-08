@@ -123,6 +123,35 @@ describe('configureTier', () => {
     expect(await sk.app.started).toBe(false);
     await Promise.resolve();
     expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe('no-webgpu');
+    // Stopping the skeleton removes the unsupported screen cleanly (#613).
+    sk.stop();
+    sk = undefined;
+    expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
+  });
+
+  it('dispose() cancels pending no-webgpu microtask and detaches worker fatal listener (#613)', () => {
+    const fake = new EventTarget() as Worker;
+    const boot = bootOpts();
+    boot.workers = () => fake;
+    let deferred: (() => void) | undefined;
+    const state = configureTier(
+      boot,
+      env({
+        hasWebGPU: false,
+        later: (fn) => {
+          deferred = fn;
+        },
+      }),
+    );
+    boot.workers?.('render', 0);
+    state?.dispose();
+    deferred?.();
+    fake.dispatchEvent(
+      new MessageEvent('message', {
+        data: { v: 1, type: 'fatal', reason: 'no WebGPU adapter' },
+      }),
+    );
+    expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
   });
 
   it('end to end: a desktop page without the flag is unchanged', async () => {
@@ -219,5 +248,33 @@ describe('applyTier', () => {
     const { app, sinks } = fakeApp();
     expect(applyTier(app, state as NonNullable<typeof state>)).toBeUndefined();
     expect(sinks).toHaveLength(0);
+  });
+
+  it('stops sending resizes once a mid-session fatal marks the session unsupported (#613)', () => {
+    let now = 0;
+    const fake = new EventTarget() as Worker;
+    const boot = bootOpts();
+    boot.workers = () => fake;
+    const state = configureTier(boot, env({ now: () => now })) as NonNullable<
+      ReturnType<typeof configureTier>
+    >;
+    boot.workers?.('render', 0);
+    const { app, sinks, sent } = fakeApp();
+    const off = applyTier(app, state);
+    const sink = sinks[0] as Sink;
+    sink.write([hist(0, 33.3)], {} as never);
+    // Mid-session device loss triggers unsupported; subsequent histograms must not emit resizes.
+    fake.dispatchEvent(
+      new MessageEvent('message', {
+        data: { v: 1, type: 'fatal', reason: 'GPU device lost 3 times' },
+      }),
+    );
+    expect(state.unsupported).toBe('device-lost');
+    now = 5000;
+    sink.write([hist(now, 33.3)], {} as never);
+    expect(sent).toEqual([]);
+    off?.();
+    state.dispose();
+    expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
   });
 });

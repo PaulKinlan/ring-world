@@ -4,7 +4,7 @@
 // copied, @arcward/input. This adds the feature flags around it: each flag in
 // `?flags=` that has a file in src/flags/ changes the boot options first, then switches
 // its work on once the workers have started.
-import { absS, parseFlags } from '@arcward/core';
+import { absS, deltaPosS, parseFlags, type RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, startApp } from '../app.ts';
 import { addressFromView } from '../world.ts';
@@ -76,13 +76,20 @@ export function startSkeleton(
     ...opts,
     workerFlags: [...(opts.workerFlags ?? []), ...defaults],
   };
-  for (const f of on) f.configure?.(boot);
+  const stops: Array<() => void> = [];
+  let stopped = false;
+  for (const f of on) {
+    try {
+      const off = f.configure?.(boot);
+      if (typeof off === 'function') stops.push(off);
+    } catch (e) {
+      obs.error(e, { kind: 'flag.configure', flag: f.name });
+    }
+  }
   const app = startApp(boot);
   if (on.length > 0) obs.event('skeleton.flags', { on: on.map((f) => f.name).join(',') });
 
   const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);
-  const stops: Array<() => void> = [];
-  let stopped = false;
   const applied = app.started.then((ok) => {
     if (!ok || stopped) return false;
     stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
@@ -135,12 +142,14 @@ function statusMessages(app: App, el: HTMLElement, showHint = true): () => void 
     if (el.dataset.kind === 'info') el.hidden = true;
   };
   let drawn = false;
+  let stopped = false;
   const timer = setTimeout(() => {
-    if (drawn) return;
+    if (drawn || stopped) return;
     show(NO_FRAME_MESSAGE, 'warning');
     obs.event('skeleton.no-frame', { ms: NO_FRAME_MS });
   }, NO_FRAME_MS);
   void app.firstFrame.then(() => {
+    if (stopped) return;
     drawn = true;
     clearTimeout(timer);
     if (el.dataset.kind === 'warning' && el.textContent === NO_FRAME_MESSAGE) el.hidden = true;
@@ -148,6 +157,7 @@ function statusMessages(app: App, el: HTMLElement, showHint = true): () => void 
   });
   if (showHint) addEventListener('keydown', hideHint, { once: true });
   return () => {
+    stopped = true;
     clearTimeout(timer);
     if (showHint) removeEventListener('keydown', hideHint);
   };
@@ -168,6 +178,22 @@ export function statusText(
   return `Flying ${speed} · height ${heightM.toFixed(1)} m · ${place} · scroll changes speed, F walks`;
 }
 
+/** Speed (m/s) between two `view` samples, wrapping shortest distance across the `s = 0` seam. */
+export function viewSpeedMps(
+  prev: { readonly pos: RingPos; readonly t: number },
+  next: { readonly pos: RingPos; readonly t: number },
+  circumferenceM?: number,
+): number {
+  const dtMs = next.t - prev.t;
+  if (!(dtMs > 0) || !Number.isFinite(dtMs)) return 0;
+  const ds =
+    circumferenceM !== undefined && circumferenceM > 0 && Number.isFinite(circumferenceM)
+      ? deltaPosS(prev.pos, next.pos, circumferenceM)
+      : absS(next.pos) - absS(prev.pos);
+  const d = Math.hypot(ds, next.pos.u - prev.pos.u, next.pos.h - prev.pos.h);
+  return Number.isFinite(d) ? (d / dtMs) * 1000 : 0;
+}
+
 /**
  * A line at the bottom of the page with the mode, speed and place, from sim's `view`
  * messages (twice a second), so pressing F or scrolling visibly does something even on
@@ -181,16 +207,15 @@ function statusLine(app: App, parent: HTMLElement): () => void {
     'position:fixed;left:0.75rem;bottom:0.75rem;padding:0.35rem 0.6rem;border-radius:5px;' +
     'font:13px/1.3 system-ui,sans-serif;color:#fff;background:#000a;pointer-events:none;z-index:2';
   parent.append(el);
-  let last: { s: number; u: number; h: number; t: number } | undefined;
+  let last: { pos: RingPos; t: number } | undefined;
   let speed = 0;
   const off = app.sim?.on('view', (m) => {
     const t = performance.now();
-    const p = { s: absS(m.pos), u: m.pos.u, h: m.pos.h, t };
+    const cur = { pos: m.pos, t };
     if (last && t > last.t) {
-      const d = Math.hypot(p.s - last.s, p.u - last.u, p.h - last.h);
-      speed = (d / (t - last.t)) * 1000;
+      speed = viewSpeedMps(last, cur, app.spec?.circumferenceM);
     }
-    last = p;
+    last = cur;
     const a = app.spec ? addressFromView(app.spec, app.address, m) : app.address;
     const place = a.sector
       ? `${a.sector} ${(a.x ?? 0).toFixed(3)}, ${(a.y ?? 0).toFixed(3)} km`

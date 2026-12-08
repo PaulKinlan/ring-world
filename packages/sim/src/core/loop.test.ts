@@ -35,4 +35,18 @@ describe('TickLoop', () => {
     expect(loop.advance(50).ticks).toBe(0);
     expect(loop.msUntilNext()).toBeGreaterThan(0);
   });
+
+  it('ignores non-finite timestamps and invalid tickHz without poisoning state (#662)', () => {
+    const badHz = new TickLoop(Number.NaN);
+    expect(badHz.tickMs).toBeCloseTo(1000 / 60, 9);
+
+    const loop = new TickLoop(60);
+    expect(loop.advance(Number.NaN)).toEqual({ ticks: 0, droppedMs: 0 });
+    expect(loop.advance(Number.POSITIVE_INFINITY)).toEqual({ ticks: 0, droppedMs: 0 });
+    loop.advance(100);
+    expect(loop.advance(Number.NaN)).toEqual({ ticks: 0, droppedMs: 0 });
+    expect(loop.advance(100 + 1000 / 60).ticks).toBe(1);
+    expect(Number.isFinite(loop.alpha)).toBe(true);
+    expect(Number.isFinite(loop.msUntilNext())).toBe(true);
+  });
 });

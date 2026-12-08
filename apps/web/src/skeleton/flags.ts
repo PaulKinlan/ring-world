@@ -15,8 +15,12 @@ export interface FeatureFlag {
   readonly turnsOn: string;
   /** True when this flag mounts its own overlay replacing the walking-skeleton hint and status bar. */
   readonly replacesSkeletonHud?: boolean;
-  /** Before boot: change the options the page starts with. Runs synchronously. */
-  configure?(opts: AppOptions): void;
+  /**
+   * Before boot: change the options the page starts with. Runs synchronously.
+   * May return a teardown callback that runs on `skeleton.stop()` even if boot fails
+   * or `stop()` is called before `app.started` resolves.
+   */
+  configure?(opts: AppOptions): (() => void) | undefined;
   /**
    * After the workers have started: switch the work on in the running page. May return
    * a function that switches it off again. Keep heavy code behind a dynamic `import()`

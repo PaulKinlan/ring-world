@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-reflections workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #05070c;
+        --panel: rgb(12 16 24 / 0.8);
+        --line: rgb(156 184 228 / 0.22);
+        --text: #eef3fb;
+        --dim: #a5b4cb;
+        --accent: #7cb4ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      #refl-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: grab;
+        touch-action: none;
+      }
+      #refl-canvas:active {
+        cursor: grabbing;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        pointer-events: none;
+      }
+      #stats {
+        position: fixed;
+        top: 12px;
+        right: 14px;
+        margin: 0;
+        padding: 8px 11px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        font: 11.5px/1.4 ui-monospace, Menlo, monospace;
+        color: #d7e4f8;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #toggle-hud {
+        position: fixed;
+        bottom: 14px;
+        right: 14px;
+        z-index: 5;
+      }
+      #dock {
+        position: fixed;
+        left: 14px;
+        bottom: 14px;
+        max-width: min(920px, calc(100vw - 140px));
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(12px);
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        align-items: flex-end;
+      }
+      .group {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .label-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 10.5px;
+        color: var(--dim);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .label-row strong {
+        color: var(--text);
+        font-family: ui-monospace, Menlo, monospace;
+        font-weight: 600;
+        text-transform: none;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+      }
+      button {
+        font: inherit;
+        font-size: 11.5px;
+        color: var(--text);
+        background: rgb(22 29 44 / 0.85);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 4px 9px;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: rgb(148 192 255 / 0.6);
+      }
+      button[aria-pressed='true'] {
+        background: rgb(36 66 116 / 0.9);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      input[type='range'] {
+        width: 145px;
+        accent-color: var(--accent);
+      }
+      #err {
+        display: none;
+        position: fixed;
+        inset: 24px;
+        padding: 20px;
+        border-radius: 12px;
+        background: rgb(42 12 16 / 0.92);
+        border: 1px solid rgb(255 120 120 / 0.5);
+        color: #ffd6d6;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="refl-canvas" aria-label="Interactive WebGPU ringworld reflections workbench"></canvas>
+    <div id="hud">starting reflections pass…</div>
+    <pre id="stats">waiting for WebGPU…</pre>
+    <button id="toggle-hud" type="button">Hide UI (H)</button>
+    <div id="dock">
+      <div class="bar">
+        <div class="group">
+          <div class="label-row"><span>Scene</span></div>
+          <div class="row" id="scenes"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>View</span></div>
+          <div class="row" id="modes"></div>
+        </div>
+        <div class="group">
+          <div class="label-row"><span>Tier</span></div>
+          <div class="row" id="quality"></div>
+        </div>
+      </div>
+      <div class="bar">
+        <div class="group">
+          <div class="label-row"><label for="wave">Waves</label><strong id="wave-val">0.008</strong></div>
+          <input id="wave" type="range" min="0" max="0.08" step="0.002" value="0.008" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="rough">Roughness</label><strong id="rough-val">0.02</strong></div>
+          <input id="rough" type="range" min="0" max="0.6" step="0.01" value="0.02" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="arch">Arch bright</label><strong id="arch-val">1.15×</strong></div>
+          <input id="arch" type="range" min="0.2" max="2.5" step="0.05" value="1.15" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="split">Split</label><strong id="split-val">50%</strong></div>
+          <input id="split" type="range" min="0.05" max="0.95" step="0.01" value="0.5" />
+        </div>
+        <div class="group">
+          <div class="label-row"><label for="mip">Probe mip</label><strong id="mip-val">0.0</strong></div>
+          <input id="mip" type="range" min="0" max="4" step="0.1" value="0" />
+        </div>
+      </div>
+    </div>
+    <div id="err"></div>
+    <script type="module">
+      import { mountReflectionsWorkbench } from '../src/reflections/workbench.ts';
+
+      mountReflectionsWorkbench();
+    </script>
+  </body>
+</html>

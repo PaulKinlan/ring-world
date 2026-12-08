@@ -62,6 +62,10 @@ export class CanvasOutput implements Output {
   }
 }
 
+function sanitizeExtent(n: number): number {
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
 export class TextureOutput implements Output {
   readonly format: GPUTextureFormat;
   width: number;
@@ -76,18 +80,22 @@ export class TextureOutput implements Output {
     format: GPUTextureFormat = 'rgba8unorm',
   ) {
     this.#device = device;
-    this.width = width;
-    this.height = height;
+    this.width = sanitizeExtent(width);
+    this.height = sanitizeExtent(height);
     this.format = format;
   }
 
   current(): GPUTexture {
+    const w = sanitizeExtent(this.width);
+    const h = sanitizeExtent(this.height);
+    this.width = w;
+    this.height = h;
     const t = this.#texture;
-    if (t && t.width === this.width && t.height === this.height) return t;
+    if (t && t.width === w && t.height === h) return t;
     t?.destroy();
     this.#texture = this.#device.createTexture({
       label: 'output',
-      size: { width: this.width, height: this.height },
+      size: { width: w, height: h },
       format: this.format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
     });
@@ -95,8 +103,8 @@ export class TextureOutput implements Output {
   }
 
   resize(width: number, height: number): void {
-    this.width = width;
-    this.height = height;
+    this.width = sanitizeExtent(width);
+    this.height = sanitizeExtent(height);
   }
 
   destroy(): void {

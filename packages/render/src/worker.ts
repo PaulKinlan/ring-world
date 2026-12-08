@@ -119,6 +119,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
             },
           );
         break;
+      case 'setShaderDebug':
+        r.setShaderDebug(m.mode, m.splitX);
+        break;
+      case 'probeShaderDebug':
+        void r.probeShaderDebug(m.normX, m.normY).then((probe) => {
+          if (!probe || stopped) return;
+          post({ v: PROTOCOL_VERSION, type: 'shaderDebugProbe', ...probe });
+        });
+        break;
       case 'snapshot':
         if (m.name === 'input') input?.receive(m);
         break;

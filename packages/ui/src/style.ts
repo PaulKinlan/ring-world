@@ -337,6 +337,31 @@ export const UI_CSS = `
   min-height: max(24px, 1.8em);
   white-space: nowrap;
 }
+.aw-hud-quality {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+  margin-bottom: 0.4em;
+}
+.aw-hud-res {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.86em;
+  color: var(--aw-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.aw-hud-tier {
+  display: inline-flex;
+  gap: 0.25em;
+  flex-shrink: 0;
+}
+.aw-ui .aw-hud-tier button {
+  font-size: 0.8em;
+  padding: 0.14em 0.52em;
+  min-height: max(24px, 1.75em);
+}
 .aw-hud canvas { display: block; width: 100%; height: 54px; }
 .aw-hud-summary { margin-top: 0.28em; color: var(--aw-text); }
 .aw-hud-inspect { margin-top: 0.2em; color: var(--aw-dim); font-size: 0.86em; }
@@ -403,9 +428,9 @@ export const UI_CSS = `
   white-space: nowrap;
 }
 .aw-badge[data-status="ok"] {
-  color: var(--aw-good);
-  border-color: rgb(134 224 162 / 0.45);
-  background: rgb(134 224 162 / 0.12);
+  color: #c8f5d6;
+  border-color: rgb(134 224 162 / 0.55);
+  background: rgb(20 42 28 / 0.48);
 }
 .aw-badge[data-status="warn"] {
   color: #ffe3ba;
@@ -482,6 +507,21 @@ export const UI_CSS = `
   font-size: 0.86em;
   padding: 0.16em 0.5em;
   min-height: max(24px, 1.75em);
+}
+.aw-mode-readout {
+  font-size: 0.84em;
+  font-variant-numeric: tabular-nums;
+  color: var(--aw-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 18rem;
+  margin-inline-start: 0.25em;
+}
+.aw-mode-readout[hidden] { display: none; }
+@media (max-width: 520px) {
+  .aw-mode-readout[data-mode="walk"] { display: none; }
+  .aw-mode-readout { max-width: 11rem; }
 }
 
 @media (max-width: 820px) {

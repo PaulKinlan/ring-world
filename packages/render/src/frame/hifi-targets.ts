@@ -271,29 +271,35 @@ export class HifiTargets {
       }
     }
 
+    const iw = Number.isFinite(internalWidth) && internalWidth >= 1 ? Math.floor(internalWidth) : 1;
+    const ih =
+      Number.isFinite(internalHeight) && internalHeight >= 1 ? Math.floor(internalHeight) : 1;
+    const ow = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
+    const oh = Number.isFinite(outputHeight) && outputHeight >= 1 ? Math.floor(outputHeight) : 1;
+
     if (this.#depthCopyRequested) {
       const ds = this.#depthCopy;
-      if (!ds.texture || ds.width !== internalWidth || ds.height !== internalHeight) {
+      if (!ds.texture || ds.width !== iw || ds.height !== ih) {
         ds.texture?.destroy();
         ds.texture = device.createTexture({
           label: 'hifi.depthCopy',
-          size: { width: internalWidth, height: internalHeight },
+          size: { width: iw, height: ih },
           format: SCENE_DEPTH_FORMAT,
           usage: TEX_TEXTURE_BINDING | TEX_COPY_DST,
         });
         ds.view = ds.texture.createView({ label: 'hifi.depthCopy' });
-        ds.width = internalWidth;
-        ds.height = internalHeight;
+        ds.width = iw;
+        ds.height = ih;
         created += 1;
       }
       this.frame.depthCopy = ds.view as GPUTextureView;
       this.frame.depthCopyTexture = ds.texture;
     }
 
-    this.frame.internalWidth = internalWidth;
-    this.frame.internalHeight = internalHeight;
-    this.frame.outputWidth = outputWidth;
-    this.frame.outputHeight = outputHeight;
+    this.frame.internalWidth = iw;
+    this.frame.internalHeight = ih;
+    this.frame.outputWidth = ow;
+    this.frame.outputHeight = oh;
     return created;
   }
 

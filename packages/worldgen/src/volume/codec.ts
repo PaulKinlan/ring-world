@@ -18,6 +18,8 @@ export const VOLUME_CHUNK_HEADER_BYTES = 24;
 export const VOLUME_CHUNK_FLAG_MATERIAL = 1;
 const BASE_BYTES = VOLUME_CHUNK_HEADER_BYTES + VOLUME_CHUNK_CELL_COUNT; // 4,120
 const WITH_MAT_BYTES = BASE_BYTES + VOLUME_CHUNK_CELL_COUNT; // 8,216
+const INT32_MIN = -0x8000_0000;
+const INT32_MAX = 0x7fff_ffff;
 
 export interface DecodedVolumeChunk {
   readonly cs: number;
@@ -35,6 +37,15 @@ export function encodeVolumeChunk(
   sdf: Int8Array,
   material: Uint8Array | null,
 ): ArrayBuffer {
+  if (!Number.isSafeInteger(cs)) {
+    throw new RangeError(`volume chunk: invalid chunk s index ${cs}`);
+  }
+  if (!Number.isInteger(cu) || cu < INT32_MIN || cu > INT32_MAX) {
+    throw new RangeError(`volume chunk: invalid chunk u index ${cu}`);
+  }
+  if (!Number.isInteger(ch) || ch < INT32_MIN || ch > INT32_MAX) {
+    throw new RangeError(`volume chunk: invalid chunk h index ${ch}`);
+  }
   if (sdf.length !== VOLUME_CHUNK_CELL_COUNT) {
     throw new RangeError(`volume chunk sdf length ${sdf.length} !== ${VOLUME_CHUNK_CELL_COUNT}`);
   }

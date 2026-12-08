@@ -63,4 +63,37 @@ describe('pnpm dev', () => {
     expect(r.body).toContain('Workbenches');
     expect(r.headers['cross-origin-embedder-policy']).toMatch(/^require-corp/);
   });
+
+  it('serves committed /assets/surfaces/ manifest and KTX2/PNG textures and 404s missing files (#569)', async () => {
+    const manifest = await get('/assets/surfaces/manifest.json');
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers['content-type']).toMatch(/^application\/json/);
+    expect(manifest.headers['cross-origin-resource-policy']).toBe('same-origin');
+    expect(manifest.headers['cross-origin-embedder-policy']).toMatch(/^require-corp/);
+    expect(JSON.parse(manifest.body)).toMatchObject({ version: 1 });
+
+    const ktxRes = await fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`);
+    expect(ktxRes.status).toBe(200);
+    expect(ktxRes.headers.get('content-type')).toBe('image/ktx2');
+    expect(ktxRes.headers.get('cache-control')).toContain('immutable');
+    const ktxBytes = new Uint8Array(await ktxRes.arrayBuffer());
+    // KTX2 identifier starts with 0xAB 'K' 'T' 'X' ' ' '2' '0'
+    expect(Array.from(ktxBytes.slice(0, 7))).toEqual([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30]);
+
+    const pngRes = await fetch(`${base}/assets/surfaces/1k/fallback/rock-layered.normal.png`);
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get('content-type')).toBe('image/png');
+    expect(pngRes.headers.get('cache-control')).toContain('immutable');
+    const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
+    expect(Array.from(pngBytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    const headRes = await fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`, {
+      method: 'HEAD',
+    });
+    expect(headRes.status).toBe(200);
+    expect(Number(headRes.headers.get('content-length'))).toBe(ktxBytes.byteLength);
+
+    expect((await get('/assets/surfaces/README.md')).status).toBe(404);
+    expect((await get('/assets/surfaces/1k/bc/missing.normal.ktx2')).status).toBe(404);
+  });
 });

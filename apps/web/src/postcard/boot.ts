@@ -12,7 +12,6 @@ export function attachPostcardCapture(app: App): () => void {
     document.querySelector('canvas')) as HTMLCanvasElement | null;
   if (!canvas) return () => {};
 
-  const spec = app.spec;
   const workerCapture = app.render ? createWorkerFrameCapture(app.render) : undefined;
   let lastView: { pos: RingPos; look: [number, number]; timeS: number } | undefined;
   const offView = app.sim?.on('view', (m) => {
@@ -31,6 +30,7 @@ export function attachPostcardCapture(app: App): () => void {
     onExitPointerLock: () => app.exitPointerLock(),
     readCaptionInput: () => {
       const origin = location.origin;
+      const spec = app.spec;
       if (!spec) {
         return { address: app.address, origin };
       }
