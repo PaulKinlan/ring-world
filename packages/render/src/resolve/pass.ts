@@ -43,8 +43,8 @@ export const flag = 'taa';
 
 export const RESOLVE_WGSL = `${FRAME_UNIFORMS_WGSL}\n${resolveBodyWgsl}`;
 
-/** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
-const PARAM_FLOATS = 12;
+/** Floats in the ResolveParams uniform block of resolve.wgsl: four vec4. */
+const PARAM_FLOATS = 16;
 
 export interface ResolveOptions {
   /**
@@ -155,6 +155,7 @@ export class ResolvePass implements RenderPass {
   #resolve: GPURenderPipeline | null = null;
   #upscale: GPURenderPipeline | null = null;
   #sampler: GPUSampler | null = null;
+  #depthSampler: GPUSampler | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   /** 1x1, stands in for a missing motion or history target. */
   #blank: GPUTexture | null = null;
@@ -286,12 +287,17 @@ export class ResolvePass implements RenderPass {
           visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'non-filtering' } },
       ],
     });
     const module = device.createShaderModule({ label: 'resolve', code: RESOLVE_WGSL });
@@ -309,39 +315,51 @@ export class ResolvePass implements RenderPass {
       });
     const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
     if (gen !== this.#initGen) return;
-    this.#device = device;
-    this.#layout = layout;
-    this.#resolve = resolve;
-    this.#upscale = upscale;
-    this.#sampler = device.createSampler({
-      label: 'resolve linear clamp',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-    this.#paramsBuffer = device.createBuffer({
-      label: 'resolve params',
-      size: PARAM_FLOATS * 4,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#blank = device.createTexture({
-      label: 'resolve blank',
-      size: { width: 1, height: 1 },
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    // As a motion target it reads "unwritten"; as a history its alpha 0 reads "empty".
-    device.queue.writeTexture(
-      { texture: this.#blank },
-      // float16: 2.0 is 0x4000.
-      new Uint16Array([0x4000, 0x4000, 0, 0]),
-      {},
-      { width: 1, height: 1 },
-    );
-    this.#blankView = this.#blank.createView();
-    this.#written.fill(Number.NaN);
-    this.#reset = true;
+    try {
+      this.#device = device;
+      this.#layout = layout;
+      this.#resolve = resolve;
+      this.#upscale = upscale;
+      this.#sampler = device.createSampler({
+        label: 'resolve linear clamp',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      this.#depthSampler = device.createSampler({
+        label: 'resolve depth gather',
+        magFilter: 'nearest',
+        minFilter: 'nearest',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      this.#paramsBuffer = device.createBuffer({
+        label: 'resolve params',
+        size: PARAM_FLOATS * 4,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#blank = device.createTexture({
+        label: 'resolve blank',
+        size: { width: 1, height: 1 },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      // As a motion target it reads "unwritten"; as a history its alpha 0 reads "empty".
+      device.queue.writeTexture(
+        { texture: this.#blank },
+        // float16: 2.0 is 0x4000.
+        new Uint16Array([0x4000, 0x4000, 0, 0]),
+        {},
+        { width: 1, height: 1 },
+      );
+      this.#blankView = this.#blank.createView();
+      this.#written.fill(Number.NaN);
+      this.#reset = true;
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   setRing(_ring: RingSpec): void {}
@@ -375,10 +393,17 @@ export class ResolvePass implements RenderPass {
     p[7] = Math.min(this.#historyMoving, this.#historyFrames);
     const outW = Number.isFinite(t.outputWidth) && t.outputWidth >= 1 ? t.outputWidth : 1;
     const outH = Number.isFinite(t.outputHeight) && t.outputHeight >= 1 ? t.outputHeight : 1;
+    const inW = Number.isFinite(t.internalWidth) && t.internalWidth >= 1 ? t.internalWidth : outW;
+    const inH =
+      Number.isFinite(t.internalHeight) && t.internalHeight >= 1 ? t.internalHeight : outH;
     p[8] = outW;
     p[9] = outH;
     p[10] = 1 / outW;
     p[11] = 1 / outH;
+    p[12] = inW;
+    p[13] = inH;
+    p[14] = 1 / inW;
+    p[15] = 1 / inH;
     const w = this.#written;
     let dirty = false;
     for (let i = 0; i < PARAM_FLOATS; i++) {
@@ -413,6 +438,7 @@ export class ResolvePass implements RenderPass {
     this.#upscale = null;
     this.#layout = null;
     this.#sampler = null;
+    this.#depthSampler = null;
     this.#device = null;
     this.#reset = true;
     this.#wasTaa = false;
@@ -485,6 +511,7 @@ export class ResolvePass implements RenderPass {
         { binding: 4, resource: m },
         { binding: 5, resource: h },
         { binding: 6, resource: this.#sampler as GPUSampler },
+        { binding: 7, resource: this.#depthSampler as GPUSampler },
       ],
     });
     this.stats.bindGroups++;

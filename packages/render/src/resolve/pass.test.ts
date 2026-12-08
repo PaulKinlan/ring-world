@@ -153,11 +153,53 @@ describe('resolve pass', () => {
       } as unknown as FrameContext);
       expect(uploadedParams).toHaveLength(1);
       const params = uploadedParams[0] as Float32Array;
+      expect(params).toHaveLength(16);
       expect(Array.from(params).every((v) => Number.isFinite(v))).toBe(true);
       expect(params[8]).toBe(1);
       expect(params[9]).toBe(1);
       expect(params[10]).toBe(1);
       expect(params[11]).toBe(1);
+      expect(params[12]).toBe(64);
+      expect(params[13]).toBe(64);
+      expect(params[14]).toBeCloseTo(1 / 64, 6);
+      expect(params[15]).toBeCloseTo(1 / 64, 6);
+
+      // Non-finite internalWidth/internalHeight fall back cleanly to sanitized output sizes.
+      pass.encode({
+        device,
+        encoder: { beginRenderPass: () => fakePass },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        quality: 'hero',
+        targets: {
+          historyWrite: {},
+          views: { history: {} },
+          internalWidth: Number.NaN,
+          internalHeight: 0,
+          outputWidth: 128,
+          outputHeight: 64,
+        },
+      } as unknown as FrameContext);
+      expect(uploadedParams).toHaveLength(2);
+      const fallbackParams = uploadedParams[1] as Float32Array;
+      expect(Array.from(fallbackParams).every((v) => Number.isFinite(v))).toBe(true);
+      expect(fallbackParams[12]).toBe(128);
+      expect(fallbackParams[13]).toBe(64);
+      expect(fallbackParams[14]).toBeCloseTo(1 / 128, 6);
+      expect(fallbackParams[15]).toBeCloseTo(1 / 64, 6);
+
+      // Partial OOM during post-await resource creation destroys already-allocated buffer.
+      const oomDevice = {
+        ...makeDevice(),
+        createTexture: () => {
+          throw new Error('oom');
+        },
+      } as unknown as GPUDevice;
+      await expect(pass.init(oomDevice, ring)).rejects.toThrow('oom');
+      expect(bufId).toBe(3);
+      expect(destroyedBuffers).toEqual([1, 2, 3]);
+      expect(destroyedTextures).toEqual([1, 2]);
 
       // destroy() called while an async init() is still awaiting pipelines must not leak new buffers.
       const deferred = makeDevice(true);
@@ -165,9 +207,9 @@ describe('resolve pass', () => {
       pass.destroy();
       for (const resolve of resolvePipelineGates) resolve();
       await pending;
-      expect(bufId).toBe(2);
+      expect(bufId).toBe(3);
       expect(texId).toBe(2);
-      expect(destroyedBuffers).toEqual([1, 2]);
+      expect(destroyedBuffers).toEqual([1, 2, 3]);
       expect(destroyedTextures).toEqual([1, 2]);
     } finally {
       vi.unstubAllGlobals();
