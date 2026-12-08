@@ -674,16 +674,7 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
 
     const rSq = radiusM * radiusM;
 
-    // Probe along local uphill gradient so tilted planes match exact tangent clearance
-    // and convex corners roll smoothly without raising flat plateaus.
-    const { dhds, dhdu } = surfaceNormalAt(ts0, s, u, slopeScratch);
-    const gradSq = dhds * dhds + dhdu * dhdu;
-    if (gradSq > 1e-4) {
-      const gradLen = Math.sqrt(gradSq);
-      const upS = dhds / gradLen;
-      const upU = dhdu / gradLen;
-      const dTan = radiusM * gradLen * slopeScratch.nh;
-      const dMax = Math.min(radiusM * 0.99, Math.max(dTan + 0.08, radiusM * 0.65));
+    const refineDirection = (upS: number, upU: number, dMax: number): void => {
       const step = dMax * 0.25;
       let winIdx = 0;
       let winClr = footH - h0;
@@ -694,7 +685,6 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
           winIdx = i;
         }
       }
-      evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, dTan, out);
 
       // Golden-section refine around the best bracket so C0 corners track to sub-millimetre precision.
       let lo = Math.max(0, winIdx - 1) * step;
@@ -719,13 +709,33 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
           f2 = evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, x2, out);
         }
       }
+    };
+
+    // Probe along local uphill gradient so tilted planes match exact tangent clearance
+    // and convex corners roll smoothly without raising flat plateaus.
+    const { dhds, dhdu } = surfaceNormalAt(ts0, s, u, slopeScratch);
+    const gradSq = dhds * dhds + dhdu * dhdu;
+    if (gradSq > 1e-4) {
+      const gradLen = Math.sqrt(gradSq);
+      const upS = dhds / gradLen;
+      const upU = dhdu / gradLen;
+      const dTan = radiusM * gradLen * slopeScratch.nh;
+      const dMax = Math.min(radiusM * 0.99, Math.max(dTan + 0.08, radiusM * 0.65));
+      evalRadial(ts0, s, u, upS, upU, cH, radiusM, rSq, dTan, out);
+      refineDirection(upS, upU, dMax);
     }
 
-    // Check 8 points on the capsule lower hemisphere rim to catch sharp creases and cliffs early.
+    // Check 8 points on both inner (0.7*r) and outer (r - 1e-4) capsule footprint rims to catch
+    // sharp creases and vertical walls entering from outside the inner probe ring.
     const r = radiusM * 0.7;
+    const rOuter = Math.max(0, radiusM - 1e-4);
     let bestUphillOx = 0;
     let bestUphillOy = 0;
     let hasUphillRim = false;
+    let outerDirS = 0;
+    let outerDirU = 0;
+    let outerMaxZ = h0;
+    let outerTriggered = false;
     for (let i = 0; i < RIM_DIRS.length; i++) {
       const dir = RIM_DIRS[i] as readonly [number, number];
       const ox = dir[0] * r;
@@ -738,6 +748,22 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
         bestUphillOy = oy;
         hasUphillRim = true;
       }
+      if (rOuter > r) {
+        const odx = dir[0] * rOuter;
+        const ody = dir[1] * rOuter;
+        const ohr = evalHeight(ts0, s + odx, u + ody);
+        const prevOuter = out.clearance;
+        considerHemispherePoint(odx, ody, ohr, cH, radiusM, rSq, out);
+        if ((out.clearance < prevOuter || (gradSq <= 1e-4 && ohr > h0 + 1e-4)) && ohr > outerMaxZ) {
+          outerMaxZ = ohr;
+          outerDirS = dir[0];
+          outerDirU = dir[1];
+          outerTriggered = true;
+        }
+      }
+    }
+    if (outerTriggered) {
+      refineDirection(outerDirS, outerDirU, rOuter);
     }
     if (hasUphillRim) {
       // Sample the local uphill slope tangent at an uphill rim contact so concave folds

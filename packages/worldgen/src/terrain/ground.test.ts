@@ -182,8 +182,21 @@ describe('groundFor', () => {
       expect(hit.hitNormal).toBeUndefined();
     }
 
-    // 3. Vertical cliff wall (2 m step at s >= 3): side impact keeps h = 0 and nh = 0 (no NaN/lift).
+    // 3. Vertical cliff wall (2 m step at s >= 3): approaching from outside the 0.35 m radius
+    // detects contact right at s = 2.65 with zero lift and vertical wall normal (nh = 0).
     const wall = groundFromHeight(C, halfW, (ts0, s) => (ts0 * 64 + s >= 3 ? 2 : 0));
+    const wallApproach = wall.sweepCapsule(
+      { ts0: 0, s: 2.6, u: 0, h: 0 },
+      { ts0: 0, s: 2.7, u: 0, h: 0 },
+      0.35,
+      1.8,
+    );
+    expect(wallApproach.hitNormal).toBeDefined();
+    expect(wallApproach.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(wallApproach.pos.h).toBeCloseTo(0, 6);
+    expect(wallApproach.pos.s).toBeCloseTo(2.65, 2);
+    expect(wallApproach.pos.s).toBeLessThanOrEqual(2.651);
+
     const wallHit = wall.sweepCapsule(
       { ts0: 0, s: 2.7, u: 0, h: 0 },
       { ts0: 0, s: 2.9, u: 0, h: 0 },
@@ -193,6 +206,18 @@ describe('groundFor', () => {
     expect(wallHit.hitNormal).toBeDefined();
     expect(wallHit.hitNormal?.[2]).toBeCloseTo(0, 6);
     expect(wallHit.pos.h).toBeCloseTo(0, 6);
-    expect(wallHit.pos.s).toBeLessThanOrEqual(2.76);
+    expect(wallHit.pos.s).toBeLessThanOrEqual(2.701);
+
+    // 4. Diagonal vertical wall (s + u >= 6 * SQRT1_2): forward outer probe stops outside wall.
+    const diagWall = groundFromHeight(C, halfW, (ts0, s, u) =>
+      (ts0 * 64 + s + u) * Math.SQRT1_2 >= 3 ? 2 : 0,
+    );
+    const diagFrom = { ts0: 0, s: 2.55 * Math.SQRT1_2, u: 2.55 * Math.SQRT1_2, h: 0 };
+    const diagTo = { ts0: 0, s: 2.75 * Math.SQRT1_2, u: 2.75 * Math.SQRT1_2, h: 0 };
+    const diagHit = diagWall.sweepCapsule(diagFrom, diagTo, 0.35, 1.8);
+    expect(diagHit.hitNormal).toBeDefined();
+    expect(diagHit.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(diagHit.pos.h).toBeCloseTo(0, 6);
+    expect((diagHit.pos.s + diagHit.pos.u) * Math.SQRT1_2).toBeLessThanOrEqual(2.651);
   });
 });

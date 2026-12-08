@@ -193,6 +193,19 @@ describe('kinematic capsule controller', () => {
       (ts0, s) => (signedS(ts0, s, SMALL_C) >= 3 ? 2 : 0),
       SMALL_C,
     );
+    // Direct sweepCapsule check approaching from outside radius (s = 2.6 -> 2.7 toward wall at s = 3).
+    const approach = cliff.sweepCapsule(
+      { ts0: 0, s: 2.6, u: 0, h: 0 },
+      { ts0: 0, s: 2.7, u: 0, h: 0 },
+      CAPSULE_RADIUS_M,
+      CAPSULE_HEIGHT_M,
+    );
+    expect(approach.hitNormal).toBeDefined();
+    expect(approach.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(approach.pos.h).toBeCloseTo(0, 6);
+    expect(approach.pos.s).toBeCloseTo(2.65, 2);
+    expect(approach.pos.s).toBeLessThanOrEqual(2.651);
+
     // Direct sweepCapsule check: horizontal sweep from s=2.7 to 2.8 at h=0 toward the 2 m step at s=3.
     const hit = cliff.sweepCapsule(
       { ts0: 0, s: 2.7, u: 0, h: 0 },

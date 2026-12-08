@@ -12,7 +12,6 @@ import {
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { evalHeightNormalised, heightAt } from './layers.ts';
 
-const DEFAULT_GRAD_EPS_M = 0.25;
 const MIN_GRAD_EPS_M = 0.05;
 const CONTACT_EPS_M = 1e-5;
 const EMBED_EPS_M = 1e-4;
@@ -21,6 +20,7 @@ const WALKABLE_RESOLVE_NH = 0.5;
 const SLOPE_HORIZ_SQ_EPS = 1e-4;
 const CURVATURE_REFINE_M = 0.0003;
 const GOLDEN_PHI = 0.6180339887498949;
+const OUTER_RIM_INSET_M = 1e-4;
 
 export type HeightSampler = (ts0: number, s: number, u: number) => number;
 
@@ -195,13 +195,13 @@ function sampleSurface(
   u: number,
   h: number,
   radiusM: number,
+  fwdS: number,
+  fwdU: number,
   out: SurfaceSample,
 ): void {
   const g = sampleNormalisedHeight(ts0, s, u);
-  const gradEps =
-    radiusM > 0
-      ? Math.min(DEFAULT_GRAD_EPS_M, Math.max(MIN_GRAD_EPS_M, radiusM * 0.7))
-      : DEFAULT_GRAD_EPS_M;
+  const rOuter = Math.max(0, radiusM - OUTER_RIM_INSET_M);
+  const gradEps = radiusM > 0 ? Math.max(MIN_GRAD_EPS_M, rOuter) : 0.25;
   const invTwoEps = 1 / (2 * gradEps);
 
   const zPS = sampleWrappedHeight(ts0, s + gradEps, u);
@@ -242,6 +242,23 @@ function sampleSurface(
     considerHemispherePoint(0, -gradEps, zMU, cH, radiusM, rSq, out);
   }
 
+  // Probe the outer forward footprint on diagonal sweeps so angled walls at the outer rim cannot
+  // slip between the cardinal probes when center gradients are flat.
+  let diagTriggered = false;
+  if (rOuter > 0 && Math.abs(fwdS) > 1e-4 && Math.abs(fwdU) > 1e-4) {
+    const dx = fwdS * rOuter;
+    const dy = fwdU * rOuter;
+    const zFwd = sampleWrappedHeight(ts0, s + dx, u + dy);
+    const prevClr = out.clearance;
+    considerHemispherePoint(dx, dy, zFwd, cH, radiusM, rSq, out);
+    if (
+      out.clearance < prevClr ||
+      (gradSq <= SLOPE_HORIZ_SQ_EPS && zFwd > g + CURVATURE_REFINE_M)
+    ) {
+      diagTriggered = true;
+    }
+  }
+
   // On non-flat terrain, evaluate the uphill planar tangent point; run corner refinement only
   // when local curvature or a steep uphill cardinal suggests a convex lip or concave crease.
   if (gradSq > SLOPE_HORIZ_SQ_EPS) {
@@ -261,7 +278,10 @@ function sampleSurface(
       curvU > CURVATURE_REFINE_M ||
       nonPlanarTan > CURVATURE_REFINE_M
     ) {
-      const dMax = Math.min(radiusM * 0.99, Math.max(dTan + 0.08, radiusM * 0.65));
+      const dMax = Math.min(
+        rOuter > 0 ? rOuter : radiusM * 0.99,
+        Math.max(dTan + 0.08, radiusM * 0.65),
+      );
       refineUphillContact(
         sampleWrappedHeight,
         ts0,
@@ -278,6 +298,24 @@ function sampleSurface(
         out,
       );
     }
+  }
+
+  if (diagTriggered) {
+    refineUphillContact(
+      sampleWrappedHeight,
+      ts0,
+      s,
+      u,
+      h,
+      g,
+      cH,
+      radiusM,
+      rSq,
+      fwdS,
+      fwdU,
+      rOuter,
+      out,
+    );
   }
 }
 
@@ -352,7 +390,21 @@ export function groundFromHeight(
       }
 
       const dist = Math.sqrt(ds * ds + du * du + dh * dh);
-      sampleSurface(sampleNormalisedHeight, sampleWrappedHeight, f.ts0, f.s, f.u, f.h, r, sample);
+      const horizLen = Math.sqrt(ds * ds + du * du);
+      const fwdS = horizLen > 1e-6 ? ds / horizLen : 0;
+      const fwdU = horizLen > 1e-6 ? du / horizLen : 0;
+      sampleSurface(
+        sampleNormalisedHeight,
+        sampleWrappedHeight,
+        f.ts0,
+        f.s,
+        f.u,
+        f.h,
+        r,
+        fwdS,
+        fwdU,
+        sample,
+      );
       const dot0 = ds * sample.ns + du * sample.nu + dh * sample.nh;
 
       if (dist === 0) {
@@ -406,7 +458,18 @@ export function groundFromHeight(
       for (let i = 1; i <= steps; i++) {
         const ti = (tMax * i) / steps;
         const p = posAtFraction(start, ds, du, dh, ti, tilesAround0);
-        sampleSurface(sampleNormalisedHeight, sampleWrappedHeight, p.ts0, p.s, p.u, p.h, r, sample);
+        sampleSurface(
+          sampleNormalisedHeight,
+          sampleWrappedHeight,
+          p.ts0,
+          p.s,
+          p.u,
+          p.h,
+          r,
+          fwdS,
+          fwdU,
+          sample,
+        );
         if (sample.clearance < -CONTACT_EPS_M) {
           // Refine first contact inside [tPrev, ti] by bisection, keeping the normal from the
           // penetrating (`hi`) side so discontinuous vertical steps report their wall normal.
@@ -426,6 +489,8 @@ export function groundFromHeight(
               pm.u,
               pm.h,
               r,
+              fwdS,
+              fwdU,
               sample,
             );
             if (sample.clearance >= -1e-9) {
