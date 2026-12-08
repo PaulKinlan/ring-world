@@ -1,0 +1,452 @@
+{
+  "v": 1,
+  "commit": "34da19050a70",
+  "adapter": "apple · metal-3",
+  "isSoftwareAdapter": false,
+  "resolution": "1920x1080",
+  "timestamp": "2026-12-08T19:48:31.844Z",
+  "taskId": "m1-integration",
+  "timestamps": true,
+  "scenes": {
+    "great-noon-walk": {
+      "render.frame": {
+        "group": "thread",
+        "count": 3579,
+        "p50": 0.978,
+        "p95": 1.629,
+        "p99": 2.59,
+        "max": 5.66,
+        "budget": 3
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 3578,
+        "p50": 17.219,
+        "p95": 17.844,
+        "p99": 33.335,
+        "max": 33.335,
+        "budget": 18
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 3659,
+        "p50": 0.028,
+        "p95": 0.24,
+        "p99": 0.604,
+        "max": 27.415,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 131,
+        "p50": 0.077,
+        "p95": 0.65,
+        "p99": 0.65,
+        "max": 0.65,
+        "budget": null
+      },
+      "gpu.atmosphere": {
+        "group": "pass",
+        "count": 893,
+        "p50": 1.338,
+        "p95": 1.61,
+        "p99": 3.265,
+        "max": 3.265,
+        "budget": 1
+      },
+      "gpu.sky": {
+        "group": "pass",
+        "count": 893,
+        "p50": 1.207,
+        "p95": 1.42,
+        "p99": 3.326,
+        "max": 3.326,
+        "budget": 1.5
+      },
+      "gpu.terrain": {
+        "group": "pass",
+        "count": 893,
+        "p50": 1.951,
+        "p95": 2.44,
+        "p99": 3.879,
+        "max": 3.879,
+        "budget": 4
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 894,
+        "p50": 1.444,
+        "p95": 1.798,
+        "p99": 2.851,
+        "max": 2.954,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 3579,
+        "p50": 0.917,
+        "p95": 1.57,
+        "p99": 2.397,
+        "max": 5.61,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 3579,
+        "p50": 0.02,
+        "p95": 0.051,
+        "p99": 0.054,
+        "max": 0.115,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 3579,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.054,
+        "max": 0.065,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 3579,
+        "p50": 0.027,
+        "p95": 0.057,
+        "p99": 0.127,
+        "max": 0.645,
+        "budget": null
+      }
+    },
+    "great-dusk-climb": {
+      "render.frame": {
+        "group": "thread",
+        "count": 2035,
+        "p50": 0.293,
+        "p95": 1.632,
+        "p99": 2.403,
+        "max": 4.91,
+        "budget": 3
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 2034,
+        "p50": 16.67,
+        "p95": 17.834,
+        "p99": 17.89,
+        "max": 33.33,
+        "budget": 18
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 1920,
+        "p50": 0.027,
+        "p95": 0.192,
+        "p99": 0.296,
+        "max": 20.465,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 68,
+        "p50": 0.083,
+        "p95": 0.635,
+        "p99": 0.635,
+        "max": 0.635,
+        "budget": null
+      },
+      "gpu.atmosphere": {
+        "group": "pass",
+        "count": 508,
+        "p50": 2.007,
+        "p95": 2.252,
+        "p99": 3.837,
+        "max": 4.038,
+        "budget": 1
+      },
+      "gpu.sky": {
+        "group": "pass",
+        "count": 508,
+        "p50": 1.819,
+        "p95": 2.036,
+        "p99": 3.829,
+        "max": 3.829,
+        "budget": 1.5
+      },
+      "gpu.terrain": {
+        "group": "pass",
+        "count": 508,
+        "p50": 2.001,
+        "p95": 3,
+        "p99": 3.036,
+        "max": 3.036,
+        "budget": 4
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 508,
+        "p50": 2.128,
+        "p95": 2.352,
+        "p99": 4.138,
+        "max": 4.138,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 2035,
+        "p50": 0.25,
+        "p95": 1.514,
+        "p99": 2.398,
+        "max": 4.86,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 2035,
+        "p50": 0.027,
+        "p95": 0.051,
+        "p99": 0.054,
+        "max": 0.11,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 2035,
+        "p50": 0.027,
+        "p95": 0.052,
+        "p99": 0.055,
+        "max": 0.095,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 2035,
+        "p50": 0.027,
+        "p95": 0.056,
+        "p99": 0.107,
+        "max": 0.59,
+        "budget": null
+      }
+    },
+    "orbital-sunset-pan": {
+      "render.frame": {
+        "group": "thread",
+        "count": 1260,
+        "p50": 0.959,
+        "p95": 1.626,
+        "p99": 2.394,
+        "max": 4.49,
+        "budget": 3
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 1259,
+        "p50": 16.67,
+        "p95": 17.829,
+        "p99": 17.885,
+        "max": 33.335,
+        "budget": 18
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 1260,
+        "p50": 0.027,
+        "p95": 0.13,
+        "p99": 0.254,
+        "max": 1.335,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 42,
+        "p50": 0.081,
+        "p95": 0.64,
+        "p99": 0.64,
+        "max": 0.64,
+        "budget": null
+      },
+      "gpu.atmosphere": {
+        "group": "pass",
+        "count": 313,
+        "p50": 1.938,
+        "p95": 2.44,
+        "p99": 4.478,
+        "max": 4.478,
+        "budget": 1
+      },
+      "gpu.sky": {
+        "group": "pass",
+        "count": 313,
+        "p50": 1.688,
+        "p95": 2.281,
+        "p99": 2.48,
+        "max": 2.48,
+        "budget": 1.5
+      },
+      "gpu.terrain": {
+        "group": "pass",
+        "count": 313,
+        "p50": 2.44,
+        "p95": 2.781,
+        "p99": 3.318,
+        "max": 3.318,
+        "budget": 4
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 314,
+        "p50": 2.05,
+        "p95": 2.543,
+        "p99": 2.701,
+        "max": 2.701,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 1260,
+        "p50": 0.908,
+        "p95": 1.595,
+        "p99": 2.215,
+        "max": 4.41,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 1260,
+        "p50": 0.027,
+        "p95": 0.051,
+        "p99": 0.054,
+        "max": 0.105,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 1260,
+        "p50": 0.027,
+        "p95": 0.051,
+        "p99": 0.054,
+        "max": 0.195,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 1260,
+        "p50": 0.027,
+        "p95": 0.053,
+        "p99": 0.08,
+        "max": 0.465,
+        "budget": null
+      }
+    },
+    "small-ring-arch": {
+      "render.frame": {
+        "group": "thread",
+        "count": 1914,
+        "p50": 0.232,
+        "p95": 2.307,
+        "p99": 4.447,
+        "max": 5.71,
+        "budget": 3
+      },
+      "render.interval": {
+        "group": "thread",
+        "count": 1913,
+        "p50": 16.67,
+        "p95": 17.838,
+        "p99": 33.255,
+        "max": 33.34,
+        "budget": 18
+      },
+      "sim.tick": {
+        "group": "thread",
+        "count": 1980,
+        "p50": 0.027,
+        "p95": 0.289,
+        "p99": 0.618,
+        "max": 35.26,
+        "budget": null
+      },
+      "ui.update": {
+        "group": "thread",
+        "count": 66,
+        "p50": 0.086,
+        "p95": 0.675,
+        "p99": 0.675,
+        "max": 0.675,
+        "budget": null
+      },
+      "gpu.atmosphere": {
+        "group": "pass",
+        "count": 477,
+        "p50": 1.34,
+        "p95": 1.68,
+        "p99": 2.234,
+        "max": 2.243,
+        "budget": 1
+      },
+      "gpu.sky": {
+        "group": "pass",
+        "count": 477,
+        "p50": 1.237,
+        "p95": 1.536,
+        "p99": 2.068,
+        "max": 2.107,
+        "budget": 1.5
+      },
+      "gpu.terrain": {
+        "group": "pass",
+        "count": 477,
+        "p50": 0.111,
+        "p95": 1.954,
+        "p99": 2.091,
+        "max": 2.215,
+        "budget": 4
+      },
+      "gpu.tonemap": {
+        "group": "pass",
+        "count": 478,
+        "p50": 1.456,
+        "p95": 1.789,
+        "p99": 2.234,
+        "max": 2.356,
+        "budget": null
+      },
+      "render.encode": {
+        "group": "pass",
+        "count": 1914,
+        "p50": 0.185,
+        "p95": 2.175,
+        "p99": 4.117,
+        "max": 5.655,
+        "budget": null
+      },
+      "render.read": {
+        "group": "pass",
+        "count": 1914,
+        "p50": 0.027,
+        "p95": 0.051,
+        "p99": 0.054,
+        "max": 0.115,
+        "budget": null
+      },
+      "render.submit": {
+        "group": "pass",
+        "count": 1914,
+        "p50": 0.027,
+        "p95": 0.053,
+        "p99": 0.081,
+        "max": 0.095,
+        "budget": null
+      },
+      "render.uniforms": {
+        "group": "pass",
+        "count": 1914,
+        "p50": 0.029,
+        "p95": 0.063,
+        "p99": 0.108,
+        "max": 0.485,
+        "budget": null
+      }
+    }
+  }
+}
