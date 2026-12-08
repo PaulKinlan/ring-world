@@ -72,6 +72,30 @@ export interface SceneReport {
   errors: string[];
 }
 
+/** Compact per-metric statistics stored inside `BenchJsonSummary` (#286). */
+export interface CompactMetricSummary {
+  group?: 'thread' | 'pass';
+  count?: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  max: number;
+  budget: number | null;
+}
+
+/** Machine-readable JSON summary emitted alongside `docs/log/gpu/YYYY-MM-DD-<task-id>.md` (#286). */
+export interface BenchJsonSummary {
+  v: 1;
+  commit: string;
+  adapter: string;
+  isSoftwareAdapter: boolean;
+  resolution: string;
+  timestamp: string;
+  taskId?: string;
+  timestamps: boolean;
+  scenes: Record<string, Record<string, CompactMetricSummary>>;
+}
+
 /** Complete JSON report written by `pnpm bench`. */
 export interface BenchRunReport {
   v: 1;

@@ -61,11 +61,15 @@ export function compareReports(
       ['pass', cur.passes, base.passes],
     ];
 
+    const seenMetrics = new Set<string>();
     for (const [group, curMap, baseMap] of groups) {
+      const altBaseMap = group === 'thread' ? base.passes : base.threads;
       for (const metric of Object.keys(curMap).sort()) {
+        if (seenMetrics.has(metric)) continue;
         const c = curMap[metric];
-        const b = baseMap[metric];
+        const b = baseMap[metric] ?? altBaseMap[metric];
         if (!c || !b || c.count === 0 || b.count === 0) continue;
+        seenMetrics.add(metric);
         const isGpuMetric = metric.startsWith('gpu.');
         const skippedSoftwareGpu = isGpuMetric && (cur.isSoftwareAdapter || base.isSoftwareAdapter);
         const deltaP50Pct = pctDelta(c.p50, b.p50);
@@ -248,6 +252,8 @@ export function formatGpuCheckMarkdown(opts: {
   scenes: readonly SceneReport[];
   artifacts: readonly GpuCheckArtifact[];
   budgetsMs?: Readonly<Record<string, number>>;
+  summaryFile?: string;
+  comparison?: CompareResult;
 }): string {
   const lines: string[] = [];
   lines.push(`# ${opts.date}: real GPU check — \`${opts.taskId}\``);
@@ -256,19 +262,38 @@ export function formatGpuCheckMarkdown(opts: {
   lines.push(`- **Adapter:** ${formatAdapter(opts.adapter)}`);
   lines.push(`- **GPU timestamp queries:** ${opts.timestamps ? 'supported' : 'not supported'}`);
   lines.push(`- **Platform:** \`${opts.platform}\` · **Chrome:** \`${opts.chromeVersion}\``);
+  if (opts.summaryFile) {
+    lines.push(`- **JSON summary:** \`${opts.summaryFile}\``);
+  }
+  if (opts.comparison) {
+    lines.push(
+      `- **Baseline:** \`${opts.comparison.baselineLabel}\` · **Threshold:** >${opts.comparison.thresholdPct}% · **Regressions:** ${opts.comparison.regressions.length}`,
+    );
+  }
   lines.push('');
   lines.push('## Task checklist ("Needs a real GPU")');
   lines.push('');
   lines.push(opts.needsGpuChecklist);
   lines.push('');
 
+  const deltaByKey = new Map<string, MetricDelta>();
+  if (opts.comparison) {
+    for (const d of opts.comparison.deltas) deltaByKey.set(`${d.scene}:${d.metric}`, d);
+  }
+
   if (opts.scenes.length > 0) {
     lines.push('## Frame-time and per-pass GPU histograms');
     lines.push('');
     lines.push(
-      '| Scene | Group | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Budget |',
+      opts.comparison
+        ? '| Scene | Group | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Budget | Delta (p50 / p95) |'
+        : '| Scene | Group | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Budget |',
     );
-    lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |');
+    lines.push(
+      opts.comparison
+        ? '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |'
+        : '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |',
+    );
     for (const s of opts.scenes) {
       const entries: Array<[string, string, HistSummary]> = [
         ...Object.entries(s.threads).map(([m, h]): [string, string, HistSummary] => [
@@ -280,12 +305,35 @@ export function formatGpuCheckMarkdown(opts: {
       ];
       for (const [group, metric, h] of entries) {
         const budget = opts.budgetsMs?.[metric];
+        const overBudget = budget !== undefined && h.p95 > budget;
         const budgetStr =
-          budget !== undefined ? `${budget} ms (${h.p95 <= budget ? 'PASS' : 'OVER'})` : '—';
-        lines.push(
-          `| \`${s.scene}\` | ${group} | \`${metric}\` | ${h.count} | ${fmtMs(h.p50)} | ${fmtMs(h.p95)} | ${fmtMs(h.p99)} | ${fmtMs(h.max)} | ${budgetStr} |`,
-        );
+          budget !== undefined ? `${budget} ms (${overBudget ? 'OVER' : 'PASS'})` : '—';
+        const baseCols = `| \`${s.scene}\` | ${group} | \`${metric}\` | ${h.count} | ${fmtMs(h.p50)} | ${fmtMs(h.p95)} | ${fmtMs(h.p99)} | ${fmtMs(h.max)} | ${budgetStr} |`;
+        if (opts.comparison) {
+          const d = deltaByKey.get(`${s.scene}:${metric}`);
+          let deltaStr = '—';
+          if (d) {
+            if (d.skippedSoftwareGpu) {
+              deltaStr = 'skipped (software baseline)';
+            } else {
+              const flags: string[] = [];
+              if (overBudget) flags.push('OVER');
+              if (d.regressed) flags.push('**REGRESSION**');
+              else if (!overBudget) flags.push('PASS');
+              deltaStr = `${fmtDelta(d.deltaP50Pct)} / ${fmtDelta(d.deltaP95Pct)} ${flags.join(' ')}`;
+            }
+          }
+          lines.push(`${baseCols} ${deltaStr} |`);
+        } else {
+          lines.push(baseCols);
+        }
       }
+    }
+    if (opts.comparison && opts.comparison.regressions.length > 0) {
+      lines.push('');
+      lines.push(
+        `> Regressions > ${opts.comparison.thresholdPct}% vs \`${opts.comparison.baselineLabel}\` (flagged even when under budget): ${opts.comparison.regressions.map((r) => `\`${r.scene}:${r.metric}\` (${fmtDelta(r.deltaP95Pct)} p95)`).join(', ')}.`,
+      );
     }
     lines.push('');
   }
