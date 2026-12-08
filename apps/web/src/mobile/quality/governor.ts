@@ -1,0 +1,203 @@
+// The resolution governor (task mobile-quality-tier): watches the time between presented
+// frames (`render.interval`, FRAME_INTERVAL_METRIC) and steps the canvas scale so a phone
+// holds its frame rate without the player touching a setting.
+//
+// Pure logic with an injected clock. It is fed windows of frame intervals (the p95 over a
+// span of time) because that is what the main thread sees: the render worker summarises its
+// `render.interval` histogram every HIST_FLUSH_MS (5 s) and the obs hub hands the summary to
+// a sink. A finer feed (1 s windows) works the same way.
+
+/** Defaults from docs/tasks/mobile-quality-tier.md. */
+export const GOVERNOR_DEFAULTS = {
+  /** Never fewer than half a backing pixel per CSS pixel. */
+  minScale: 0.5,
+  step: 0.1,
+  /** Step down when the p95 interval over `downWindowMs` is above this (ms): under 50 fps. */
+  downAboveMs: 20,
+  downWindowMs: 2000,
+  /** Step up when every p95 over `upHoldMs` is under this (ms): comfortably over 60 fps. */
+  upBelowMs: 14,
+  upHoldMs: 5000,
+  /** Never more than one step in this long (ms). */
+  minStepGapMs: 1000,
+  /**
+   * A step up whose next step is back down failed: no step up is tried again for this long
+   * (ms), doubling with each failure up to `maxProbeHoldMs`, so a device on the edge (or
+   * one getting hotter) settles instead of hunting.
+   */
+  failedProbeHoldMs: 30_000,
+  maxProbeHoldMs: 300_000,
+} as const;
+
+export interface ScaleChange {
+  readonly from: number;
+  readonly to: number;
+  /** `slow`: stepped down; `fast`: stepped up; `max`: the ceiling changed (quality or DPR). */
+  readonly reason: 'slow' | 'fast' | 'max';
+  /** The p95 frame interval that made the decision, ms (0 for `max`). */
+  readonly p95: number;
+}
+
+export interface GovernorOptions {
+  /** The highest scale: the capped DPR for the current quality (`effectiveDpr`). */
+  maxScale: number;
+  /** Starting scale. Default `maxScale`. */
+  initialScale?: number;
+  minScale?: number;
+  step?: number;
+  downAboveMs?: number;
+  downWindowMs?: number;
+  upBelowMs?: number;
+  upHoldMs?: number;
+  /**
+   * The display's refresh interval (ms), when known. On a 60 Hz screen frames can never
+   * come faster than 16.7 ms, so "under 14 ms" would never hold and the scale could never
+   * climb back after a dip: the step-up threshold becomes the larger of `upBelowMs` and
+   * 1.1 refresh intervals (every frame on time). Failed probes are held back as usual.
+   */
+  refreshMs?: number;
+  minStepGapMs?: number;
+  failedProbeHoldMs?: number;
+  maxProbeHoldMs?: number;
+  /** Milliseconds, monotonic. */
+  now: () => number;
+  /** Called once per step, after `scale` has changed. */
+  onScale?: (change: ScaleChange) => void;
+}
+
+export interface ResolutionGovernor {
+  /** The current scale: backing pixels per CSS pixel. */
+  readonly scale: number;
+  readonly maxScale: number;
+  /**
+   * One window of frame intervals: their p95 (ms) and how long the window lasted (ms).
+   * Returns the new scale when this window caused a step, otherwise undefined.
+   */
+  observe(p95Ms: number, spanMs: number): number | undefined;
+  /** A new ceiling (quality or DPR changed). Clamps the scale down at once if needed. */
+  setMaxScale(maxScale: number): void;
+  /** The display's refresh interval changed or became known (ms). */
+  setRefreshMs(refreshMs: number | undefined): void;
+  /** Forget what has been measured (after a pause, such as a hidden tab). */
+  reset(): void;
+}
+
+const round1 = (x: number): number => Math.round(x * 10) / 10;
+
+export function createResolutionGovernor(opts: GovernorOptions): ResolutionGovernor {
+  const d = GOVERNOR_DEFAULTS;
+  const minScale = opts.minScale ?? d.minScale;
+  const step = opts.step ?? d.step;
+  const downAboveMs = opts.downAboveMs ?? d.downAboveMs;
+  const downWindowMs = opts.downWindowMs ?? d.downWindowMs;
+  const baseUpBelowMs = opts.upBelowMs ?? d.upBelowMs;
+  const upThreshold = (refresh: number | undefined): number =>
+    // Never at or above the step-down threshold: frames counted slow must not count as headroom
+    // (a 30 Hz screen measures 33 ms, and would otherwise climb and fall forever).
+    Math.min(
+      downAboveMs - 0.5,
+      refresh !== undefined && refresh > 0 ? Math.max(baseUpBelowMs, refresh * 1.1) : baseUpBelowMs,
+    );
+  let upBelowMs = upThreshold(opts.refreshMs);
+  const upHoldMs = opts.upHoldMs ?? d.upHoldMs;
+  const minStepGapMs = opts.minStepGapMs ?? d.minStepGapMs;
+  const failedProbeHoldMs = opts.failedProbeHoldMs ?? d.failedProbeHoldMs;
+  const maxProbeHoldMs = opts.maxProbeHoldMs ?? d.maxProbeHoldMs;
+  const now = opts.now;
+
+  let maxScale = Math.max(minScale, opts.maxScale);
+  let scale = clamp(opts.initialScale ?? maxScale);
+  /** Recent windows, newest last; only as many as cover `downWindowMs`. */
+  let recent: Array<{ p95: number; span: number }> = [];
+  /** How long every window has been under `upBelowMs`, ms. */
+  let goodMs = 0;
+  let lastStepAt = Number.NEGATIVE_INFINITY;
+  /** The last step was up: a step down next means that probe failed. */
+  let probing = false;
+  /** After a failed probe: no step up before `upBlockedUntil`; the hold doubles each time. */
+  let upBlockedUntil = Number.NEGATIVE_INFINITY;
+  let probeHoldMs = 0;
+
+  /** Rounds to a step, then clamps, so a fractional ceiling (1.25) is never exceeded. */
+  function clamp(s: number): number {
+    return Math.min(maxScale, Math.max(minScale, round1(s)));
+  }
+
+  function forget(): void {
+    recent = [];
+    goodMs = 0;
+  }
+
+  function change(to: number, reason: ScaleChange['reason'], p95: number): void {
+    const from = scale;
+    scale = to;
+    opts.onScale?.({ from, to, reason, p95 });
+  }
+
+  return {
+    get scale() {
+      return scale;
+    },
+    get maxScale() {
+      return maxScale;
+    },
+    observe(p95Ms, spanMs) {
+      if (!(spanMs > 0) || !Number.isFinite(p95Ms)) return undefined;
+      const t = now();
+      recent.push({ p95: p95Ms, span: spanMs });
+      // Keep only the newest windows that cover downWindowMs.
+      let covered = 0;
+      let keep = 0;
+      for (let i = recent.length - 1; i >= 0; i--) {
+        covered += (recent[i] as { span: number }).span;
+        keep++;
+        if (covered >= downWindowMs) break;
+      }
+      if (keep < recent.length) recent = recent.slice(recent.length - keep);
+      goodMs = p95Ms < upBelowMs ? goodMs + spanMs : 0;
+
+      if (t - lastStepAt < minStepGapMs) return undefined;
+
+      if (covered >= downWindowMs) {
+        let weighted = 0;
+        for (const w of recent) weighted += w.p95 * w.span;
+        const p95 = weighted / covered;
+        if (p95 > downAboveMs && scale > minScale) {
+          // A step up that did not hold: do not try again for a while.
+          if (probing) {
+            probeHoldMs =
+              probeHoldMs === 0 ? failedProbeHoldMs : Math.min(maxProbeHoldMs, probeHoldMs * 2);
+            upBlockedUntil = t + probeHoldMs;
+          }
+          probing = false;
+          change(clamp(scale - step), 'slow', p95);
+          lastStepAt = t;
+          forget();
+          return scale;
+        }
+      }
+      if (goodMs >= upHoldMs && scale < maxScale) {
+        const to = clamp(scale + step);
+        if (to <= scale || t < upBlockedUntil) return undefined;
+        change(to, 'fast', p95Ms);
+        lastStepAt = t;
+        probing = true;
+        forget();
+        return scale;
+      }
+      return undefined;
+    },
+    setMaxScale(next) {
+      maxScale = Math.max(minScale, next);
+      if (scale > maxScale) {
+        change(maxScale, 'max', 0);
+        lastStepAt = now();
+        forget();
+      }
+    },
+    setRefreshMs(refreshMs) {
+      upBelowMs = upThreshold(refreshMs);
+    },
+    reset: forget,
+  };
+}

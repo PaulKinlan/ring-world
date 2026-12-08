@@ -151,6 +151,8 @@ const PLUMBING = [
   'no-ui-onboarding-and-privacy',
   // A page flag that only acts on touch devices; left out so `sk.flags` is the link's.
   'no-mobile-shell',
+  // Only acts on coarse-pointer devices, but the flag list read below must stay exact.
+  'no-mobile-quality-tier',
 ];
 
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
