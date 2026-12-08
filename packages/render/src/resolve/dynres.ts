@@ -1,0 +1,230 @@
+// Dynamic resolution: moves the internal scale between the quality tier's limits so the
+// GPU stays inside its frame budget and the game holds 60 frames per second (34, "Image
+// stability and the camera"; docs/tasks/render-taa.md).
+//
+// How it decides. GPU times arrive as samples (the frame loop's timestamp queries time
+// one frame in four and report a frame or two late). At most once per `intervalFrames`
+// (30) it looks at the samples gathered at the current scale:
+//   - most of them over the budget (the 40th percentile is over): one step down;
+//   - nearly all of them far enough under it that one step up is *predicted* to still be
+//     under (the 75th percentile, scaled by the pixel count, is below `upAt`): one step up.
+// Two things keep it from oscillating.
+//   - The prediction. GPU time grows at most with the number of pixels, so after a step
+//     up from s to s' the time is at most `time * (s'/s)^2`. A step up needs that to be
+//     below `upAt * budget` (0.8), and a step down needs the measured time above
+//     `downAt * budget` (1.0). For the same load both cannot hold unless the samples are
+//     off by more than the gap between the two, 20%.
+//   - The percentiles. A few very long frames among the samples (a spike is not a load)
+//     cannot cause a step down, because that takes most of the samples; and they hold a
+//     step up back, because that takes nearly all of them.
+//
+// Where there is no `timestamp-query` no GPU time ever arrives. Then it falls back to
+// frame intervals, and only ever steps down: a missed frame can be seen from the
+// interval, but spare GPU time cannot, and probing upwards would oscillate.
+//
+// Nothing here allocates after construction.
+
+export interface DynResOptions {
+  /** Lowest internal scale (core `QualityTierSettings.internalScaleMin`). */
+  min: number;
+  /** Highest internal scale (`internalScaleMax`). */
+  max: number;
+  /** GPU time a frame may spend, ms (core `FRAME_BUDGET_MS.gpu` or `.gpuHero`). */
+  budgetMs: number;
+  /** Size of one step of the scale. Default 0.05. */
+  step?: number;
+  /** Fewest frames between two steps. Default 30. */
+  intervalFrames?: number;
+  /** Step down when the measured time is above this fraction of the budget. Default 1. */
+  downAt?: number;
+  /** Step up when the time predicted after the step is below this fraction of the budget. Default 0.8. */
+  upAt?: number;
+  /** Frames after a step whose samples are thrown away: they were measured at the old scale. Default 6. */
+  settleFrames?: number;
+  /** Fewest samples at the current scale before a decision. Default 6. */
+  minSamples?: number;
+  /** Scale to start at. Default `max`. */
+  initial?: number;
+  /** Frame interval that counts as a missed frame, ms, for the fallback. Default 16.67 * 1.25. */
+  missedFrameMs?: number;
+}
+
+/** Samples kept: the most recent at the current scale. */
+const WINDOW = 32;
+/** A step down needs this percentile over the limit: most of the samples. */
+const DOWN_PERCENTILE = 0.4;
+/** A step up needs this percentile, scaled to the higher resolution, under the limit. */
+const UP_PERCENTILE = 0.75;
+/** A frame interval longer than this is a pause (hidden tab, breakpoint), not a slow frame. */
+const PAUSE_MS = 250;
+
+export class DynamicResolution {
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly intervalFrames: number;
+  budgetMs: number;
+  /** Steps taken since construction: [down, up]. */
+  readonly steps: [number, number] = [0, 0];
+  readonly #downAt: number;
+  readonly #upAt: number;
+  readonly #settle: number;
+  readonly #minSamples: number;
+  readonly #missedMs: number;
+  /** Steps above `min`. The scale is `min + index * step`, capped at `max`. */
+  #index: number;
+  readonly #top: number;
+  #sinceStep: number;
+  readonly #samples = new Float64Array(WINDOW);
+  readonly #sorted = new Float64Array(WINDOW);
+  #count = 0;
+  #next = 0;
+  #gpuSeen = false;
+  #lastStat = 0;
+
+  constructor(o: DynResOptions) {
+    if (!(o.min > 0) || !(o.max >= o.min)) throw new RangeError('dynres: need 0 < min <= max');
+    if (!(o.budgetMs > 0)) throw new RangeError('dynres: budgetMs must be positive');
+    this.min = o.min;
+    this.max = o.max;
+    this.step = o.step ?? 0.05;
+    if (!(this.step > 0)) throw new RangeError('dynres: step must be positive');
+    this.intervalFrames = Math.max(1, Math.round(o.intervalFrames ?? 30));
+    this.budgetMs = o.budgetMs;
+    this.#downAt = o.downAt ?? 1;
+    this.#upAt = o.upAt ?? 0.8;
+    if (!(this.#upAt < this.#downAt)) throw new RangeError('dynres: upAt must be below downAt');
+    this.#settle = Math.max(0, Math.round(o.settleFrames ?? 6));
+    this.#minSamples = Math.min(WINDOW, Math.max(1, Math.round(o.minSamples ?? 6)));
+    this.#missedMs = o.missedFrameMs ?? 16.67 * 1.25;
+    // The small epsilon keeps 0.75 - 0.6 = 0.15000000000000002 at three steps, not four.
+    this.#top = Math.ceil((this.max - this.min) / this.step - 1e-9);
+    this.#index = this.#indexOf(o.initial ?? this.max);
+    // The first decision waits a full interval, like every later one.
+    this.#sinceStep = 0;
+  }
+
+  /** The internal scale to draw at: a fraction of the output size, per axis. */
+  get scale(): number {
+    return this.#scaleAt(this.#index);
+  }
+
+  /** The 75th percentile of GPU time (or frame interval) at the last decision, ms. */
+  get lastStatMs(): number {
+    return this.#lastStat;
+  }
+
+  /** True once a GPU time has arrived: decisions then use GPU time, not frame intervals. */
+  get usesGpuTime(): boolean {
+    return this.#gpuSeen;
+  }
+
+  /**
+   * A measured GPU time for one whole frame, ms. Call whenever one arrives; it need not
+   * be every frame, and it may be a few frames late.
+   */
+  addGpuSample(ms: number): void {
+    if (!(ms >= 0) || !Number.isFinite(ms)) return;
+    if (!this.#gpuSeen) {
+      // Frame intervals gathered so far are a different quantity: start again.
+      this.#gpuSeen = true;
+      this.#clear();
+    }
+    if (this.#sinceStep < this.#settle) return;
+    this.#push(ms);
+  }
+
+  /**
+   * Call once per frame. `intervalMs` is the time since the previous frame (the rAF
+   * delta); it is only used while no GPU time has ever arrived. Returns the scale for
+   * this frame.
+   */
+  frame(intervalMs?: number): number {
+    this.#sinceStep++;
+    if (
+      !this.#gpuSeen &&
+      intervalMs !== undefined &&
+      intervalMs > 0 &&
+      intervalMs < PAUSE_MS &&
+      this.#sinceStep > this.#settle
+    ) {
+      this.#push(intervalMs);
+    }
+    if (this.#sinceStep < this.intervalFrames || this.#count < this.#minSamples) {
+      return this.scale;
+    }
+    this.#sort();
+    const typical = this.#percentile(DOWN_PERCENTILE);
+    const high = this.#percentile(UP_PERCENTILE);
+    this.#lastStat = high;
+    if (this.#gpuSeen) {
+      if (typical > this.budgetMs * this.#downAt) {
+        this.#stepTo(this.#index - 1);
+      } else if (this.#index < this.#top) {
+        const s = this.#scaleAt(this.#index);
+        const up = this.#scaleAt(this.#index + 1);
+        const predicted = high * ((up * up) / (s * s));
+        if (predicted < this.budgetMs * this.#upAt) this.#stepTo(this.#index + 1);
+      }
+    } else if (typical > this.#missedMs) {
+      this.#stepTo(this.#index - 1);
+    }
+    return this.scale;
+  }
+
+  /** Goes to `scale` (default: the top) and starts measuring again: a quality or output size change. */
+  reset(scale: number = this.max): void {
+    this.#index = this.#indexOf(scale);
+    this.#sinceStep = 0;
+    this.#clear();
+  }
+
+  #scaleAt(index: number): number {
+    return Math.min(this.max, this.min + index * this.step);
+  }
+
+  #indexOf(scale: number): number {
+    const i = Math.round((scale - this.min) / this.step);
+    return Math.min(this.#top, Math.max(0, i));
+  }
+
+  #stepTo(index: number): void {
+    if (index < 0 || index > this.#top || index === this.#index) return;
+    this.steps[index < this.#index ? 0 : 1]++;
+    this.#index = index;
+    this.#sinceStep = 0;
+    this.#clear();
+  }
+
+  #clear(): void {
+    this.#count = 0;
+    this.#next = 0;
+  }
+
+  #push(v: number): void {
+    this.#samples[this.#next] = v;
+    this.#next = (this.#next + 1) % WINDOW;
+    if (this.#count < WINDOW) this.#count++;
+  }
+
+  /** Sorts the samples held into the scratch array (insertion sort: at most 32). */
+  #sort(): void {
+    const n = this.#count;
+    const s = this.#sorted;
+    for (let i = 0; i < n; i++) {
+      const v = this.#samples[i] as number;
+      let j = i - 1;
+      while (j >= 0 && (s[j] as number) > v) {
+        s[j + 1] = s[j] as number;
+        j--;
+      }
+      s[j + 1] = v;
+    }
+  }
+
+  /** A percentile (0..1) of the sorted samples. Call `#sort` first. */
+  #percentile(p: number): number {
+    const n = this.#count;
+    return this.#sorted[Math.min(n - 1, Math.floor(p * n))] as number;
+  }
+}
