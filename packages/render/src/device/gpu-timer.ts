@@ -259,27 +259,40 @@ export class GpuTimer {
 
   #read(rb: Readback): void {
     if (this.#destroyed) return;
-    // Subtract u64 nanosecond pairs via 32-bit halves: no BigInt allocation and exact
-    // even when the monotonic GPU counter exceeds 2^53 ns (~104 days).
-    const words = new Uint32Array(rb.buffer.getMappedRange(0, rb.writeCount * 16));
-    rb.totals.fill(0, 0, rb.segmentCount);
-    for (let k = 0; k < rb.writeCount; k++) {
-      const base = k * 4;
-      const dHi = (words[base + 3] ?? 0) - (words[base + 1] ?? 0);
-      const dLo = (words[base + 2] ?? 0) - (words[base] ?? 0);
-      const ms = Math.max(0, dHi * 4294967296 + dLo) / 1e6;
-      const seg = rb.segmentIds[k] ?? 0;
-      if (seg < rb.segmentCount) rb.totals[seg] = (rb.totals[seg] ?? 0) + ms;
-    }
     let frameTotalMs = 0;
-    for (let s = 0; s < rb.segmentCount; s++) {
-      const segMs = rb.totals[s] ?? 0;
-      rb.hists[s]?.add(segMs);
-      frameTotalMs += segMs;
+    let ok = false;
+    try {
+      // Subtract u64 nanosecond pairs via 32-bit halves: no BigInt allocation and exact
+      // even when the monotonic GPU counter exceeds 2^53 ns (~104 days).
+      const words = new Uint32Array(rb.buffer.getMappedRange(0, rb.writeCount * 16));
+      rb.totals.fill(0, 0, rb.segmentCount);
+      for (let k = 0; k < rb.writeCount; k++) {
+        const base = k * 4;
+        const dHi = (words[base + 3] ?? 0) - (words[base + 1] ?? 0);
+        const dLo = (words[base + 2] ?? 0) - (words[base] ?? 0);
+        const ms = Math.max(0, dHi * 4294967296 + dLo) / 1e6;
+        const seg = rb.segmentIds[k] ?? 0;
+        if (seg < rb.segmentCount) rb.totals[seg] = (rb.totals[seg] ?? 0) + ms;
+      }
+      for (let s = 0; s < rb.segmentCount; s++) {
+        const segMs = rb.totals[s] ?? 0;
+        rb.hists[s]?.add(segMs);
+        frameTotalMs += segMs;
+      }
+      ok = true;
+    } catch {
+      // Device loss or unmapped buffer after mapAsync settled: drop this sample and free the slot.
+    } finally {
+      try {
+        rb.buffer.unmap();
+      } catch {
+        // Buffer may already be unmapped or destroyed on device loss.
+      }
+      rb.state = 0;
     }
-    rb.buffer.unmap();
-    rb.state = 0;
-    this.#onFrameTotal?.(frameTotalMs);
+    if (ok && !this.#destroyed) {
+      this.#onFrameTotal?.(frameTotalMs);
+    }
   }
 
   destroy(): void {

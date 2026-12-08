@@ -51,4 +51,30 @@ describe('viewProjection', () => {
     expect(out[2]).toBeCloseTo(7, 9);
     expect(out[3]).toBeCloseTo(1, 9);
   });
+
+  it('guards non-finite and degenerate fovY, aspect, yaw, and pitch inputs', () => {
+    const cases: [number, number, number, number][] = [
+      [Number.NaN, 0, 1.2, 16 / 9],
+      [0, Number.POSITIVE_INFINITY, 1.2, 16 / 9],
+      [0, 0, 0, 16 / 9],
+      [0, 0, Math.PI, 16 / 9],
+      [0, 0, -1, 16 / 9],
+      [0, 0, Number.NaN, 16 / 9],
+      [0, 0, 1.2, 0],
+      [0, 0, 1.2, -2],
+      [0, 0, 1.2, Number.NaN],
+      [0, 0, 1.2, Number.POSITIVE_INFINITY],
+    ];
+    for (const [yaw, pitch, fov, aspect] of cases) {
+      const vp = viewProjection(yaw, pitch, fov, aspect, mat4());
+      for (let i = 0; i < 16; i++) {
+        expect(Number.isFinite(vp[i])).toBe(true);
+      }
+      const inv = mat4();
+      expect(invert(vp, inv)).toBe(true);
+      for (let i = 0; i < 16; i++) {
+        expect(Number.isFinite(inv[i])).toBe(true);
+      }
+    }
+  });
 });

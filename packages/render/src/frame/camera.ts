@@ -29,10 +29,17 @@ export function viewProjection(
   aspect: number,
   out: Mat4,
 ): Mat4 {
-  const cy = Math.cos(yaw);
-  const sy = Math.sin(yaw);
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
+  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+  const safePitch = Number.isFinite(pitch) ? pitch : 0;
+  const safeFov =
+    Number.isFinite(fovY) && fovY > 0 && fovY < Math.PI
+      ? Math.min(Math.PI - 0.01, Math.max(0.01, fovY))
+      : 1.2;
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const cy = Math.cos(safeYaw);
+  const sy = Math.sin(safeYaw);
+  const cp = Math.cos(safePitch);
+  const sp = Math.sin(safePitch);
   // Forward, right and up in the local frame. Core's look convention (view-snapshot.ts:
   // pointer right turns toward +u) puts +u on the right when facing +s, so the frame as
   // seen is left-handed: right = (-sin yaw, cos yaw, 0), up = forward x right. The view
@@ -47,8 +54,8 @@ export function viewProjection(
   const ux = -sp * cy;
   const uy = -sp * sy;
   const uz = cp;
-  const f = 1 / Math.tan(fovY / 2);
-  const fa = f / aspect;
+  const f = 1 / Math.tan(safeFov / 2);
+  const fa = f / safeAspect;
   // Rows of P * V, where V has rows (right, up, -forward) and P is the reversed infinite
   // perspective [[f/a,0,0,0],[0,f,0,0],[0,0,0,n],[0,0,-1,0]]:
   //   row0 = f/a * right, row1 = f * up, row2 = (0, 0, 0, n), row3 = forward.

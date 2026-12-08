@@ -91,24 +91,28 @@ export function cascadeSphere(
   out: Float64Array,
 ): void {
   // The corner rays are the widest: their angle from the view direction has this cosine.
-  const fov = Math.min(3, Math.max(0.01, fovRad));
+  const far = Number.isFinite(farM) && farM > 0 ? farM : 0;
+  const fov = Number.isFinite(fovRad) ? Math.min(3, Math.max(0.01, fovRad)) : 1.2;
   const a = aspect > 0 && Number.isFinite(aspect) ? aspect : 1;
   const th = Math.tan(fov / 2);
   const k = 1 / Math.sqrt(1 + th * th * (1 + a * a));
   if (k * k >= 0.5) {
     // Narrow view: the camera and the far corners are equally far from the centre.
-    out[0] = farM / (2 * k);
+    out[0] = far / (2 * k);
     out[1] = out[0];
   } else {
     // Wide view: the centre sits level with the far corners.
-    out[0] = farM * k;
-    out[1] = farM * Math.sqrt(1 - k * k);
+    out[0] = far * k;
+    out[1] = far * Math.sqrt(1 - k * k);
   }
 }
 
 /** `radiusM` with the edge margin added, rounded up to the next radius step. */
 export function cascadeRadius(radiusM: number, mapSize: number): number {
-  const padded = radiusM / (1 - (2 * CASCADE_MARGIN_TEXELS) / mapSize);
+  const minSize = 2 * CASCADE_MARGIN_TEXELS + 1;
+  const safeSize = Number.isFinite(mapSize) && mapSize >= minSize ? mapSize : minSize;
+  const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 1e-6;
+  const padded = safeR / (1 - (2 * CASCADE_MARGIN_TEXELS) / safeSize);
   // The small bias keeps a radius that is already on a step from being pushed to the next
   // one by rounding in log2.
   const step = Math.ceil(Math.log2(padded) * RADIUS_STEPS_PER_OCTAVE - 1e-9);
@@ -234,12 +238,31 @@ export function computeCascades(
   frame?: CascadeFrame,
 ): number {
   const O = SHADOW_UNIFORM_OFFSETS;
-  const mapSize = Math.max(1, Math.floor(input.mapSize));
+  const mapSize =
+    Number.isFinite(input.mapSize) && input.mapSize >= 1 ? Math.floor(input.mapSize) : 1;
   const distanceM = input.distanceM;
   const len = Math.hypot(input.sunX, input.sunY, input.sunZ);
-  let count = Math.min(MAX_CASCADES, Math.max(0, Math.floor(input.cascades)));
+  let count = Number.isFinite(input.cascades)
+    ? Math.min(MAX_CASCADES, Math.max(0, Math.floor(input.cascades)))
+    : 0;
+  const validPose =
+    Number.isFinite(input.camS) &&
+    Number.isFinite(input.camU) &&
+    Number.isFinite(input.camH) &&
+    Number.isFinite(input.yaw) &&
+    Number.isFinite(input.pitch);
   // `!(a > b)` rather than `a <= b`, so a NaN counts as "no shadow" too.
-  if (!(len > 1e-9) || !(input.sunZ > 0) || !(distanceM > 0) || !Number.isFinite(len)) count = 0;
+  if (
+    !(len > 1e-9) ||
+    !(input.sunZ > 0) ||
+    !(distanceM > 0) ||
+    !Number.isFinite(distanceM) ||
+    !Number.isFinite(len) ||
+    mapSize <= 2 * CASCADE_MARGIN_TEXELS ||
+    !validPose
+  ) {
+    count = 0;
+  }
 
   uniforms[O.cascadeInfo] = count;
   uniforms[O.cascadeInfo + 1] = mapSize;

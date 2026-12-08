@@ -104,13 +104,14 @@ export class ContactShadowPass {
   ): void {
     const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[quality]];
     if (!tier.contactShadows) {
+      this.#releaseTarget();
       resources.setContactShadow(null);
       resources.flush();
       return;
     }
 
-    const w = Math.max(1, width | 0);
-    const h = Math.max(1, height | 0);
+    const w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
+    const h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
     if (!this.#tex || w !== this.#width || h !== this.#height) {
       this.#tex?.destroy();
       this.#width = w;
@@ -161,10 +162,19 @@ export class ContactShadowPass {
   }
 
   destroy(): void {
+    this.#releaseTarget();
+    this.#fallbackNr.destroy();
+  }
+
+  #releaseTarget(): void {
     this.#tex?.destroy();
     this.#tex = null;
     this.#view = null;
+    this.#width = 0;
+    this.#height = 0;
     this.#bindGroup = null;
-    this.#fallbackNr.destroy();
+    this.#boundFrame = null;
+    this.#boundDepth = null;
+    this.#boundNr = null;
   }
 }

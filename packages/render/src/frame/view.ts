@@ -52,6 +52,14 @@ export function deltaAlong(
 
 /** Interpolation factor between the previous and current tick, 0..1. */
 export function tickAlpha(nowMs: number, tickStartMs: number, tickMs = SIM_TICK_MS): number {
+  if (
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(tickStartMs) ||
+    !Number.isFinite(tickMs) ||
+    tickMs <= 0
+  ) {
+    return 0;
+  }
   const a = (nowMs - tickStartMs) / tickMs;
   return Math.min(1, Math.max(0, a));
 }
@@ -68,10 +76,11 @@ export function interpolateView(
   circumferenceM: number,
   out: ViewState,
 ): ViewState {
+  const a = Number.isFinite(alpha) ? Math.min(1, Math.max(0, alpha)) : 0;
   const d = deltaAlong(snap.prevTs0, snap.prevS, snap.ts0, snap.s, circumferenceM);
   // Position: start from the previous tick and move alpha of the way along the ring.
   let ts0 = snap.prevTs0;
-  let s = snap.prevS + d * alpha;
+  let s = snap.prevS + d * a;
   const carry = Math.floor(s / TILE_BASE_M);
   if (carry !== 0) {
     ts0 = floorMod(ts0 + carry, circumferenceM / TILE_BASE_M);
@@ -81,23 +90,26 @@ export function interpolateView(
   out.timeS = snap.timeS;
   out.ts0 = ts0;
   out.s = s;
-  out.u = snap.prevU + (snap.u - snap.prevU) * alpha;
-  out.h = snap.prevH + (snap.h - snap.prevH) * alpha;
+  out.u = snap.prevU + (snap.u - snap.prevU) * a;
+  out.h = snap.prevH + (snap.h - snap.prevH) * a;
   out.prevTs0 = snap.prevTs0;
   out.prevS = snap.prevS;
   out.prevU = snap.prevU;
   out.prevH = snap.prevH;
   out.lookConsumedX = snap.lookConsumedX;
   out.lookConsumedY = snap.lookConsumedY;
-  out.fovRad = snap.fovRad > 0 ? snap.fovRad : 1.2;
+  out.fovRad =
+    Number.isFinite(snap.fovRad) && snap.fovRad > 0 && snap.fovRad < Math.PI ? snap.fovRad : 1.2;
   out.mode = snap.mode;
   out.tickTimeMs = snap.tickTimeMs;
-  let yaw = snap.yaw;
-  let pitch = snap.pitch;
+  let yaw = Number.isFinite(snap.yaw) ? snap.yaw : 0;
+  let pitch = Number.isFinite(snap.pitch) ? snap.pitch : 0;
   if (haveInput) {
     // Only the look the sim has not folded in yet (T3).
-    yaw += (input.lookAccumX - snap.lookConsumedX) * LOOK_RAD_PER_PX;
-    pitch -= (input.lookAccumY - snap.lookConsumedY) * LOOK_RAD_PER_PX;
+    const dx = input.lookAccumX - snap.lookConsumedX;
+    const dy = input.lookAccumY - snap.lookConsumedY;
+    if (Number.isFinite(dx)) yaw += dx * LOOK_RAD_PER_PX;
+    if (Number.isFinite(dy)) pitch -= dy * LOOK_RAD_PER_PX;
   }
   out.yaw = floorMod(yaw, 2 * Math.PI);
   out.pitch = Math.min(LOOK_PITCH_LIMIT_RAD, Math.max(-LOOK_PITCH_LIMIT_RAD, pitch));
@@ -115,6 +127,19 @@ export function updateOrigin(
   circumferenceM: number,
   toCamera: Float64Array,
 ): boolean {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(cam.ts0) ||
+    !Number.isFinite(cam.s) ||
+    !Number.isFinite(cam.u) ||
+    !Number.isFinite(cam.h)
+  ) {
+    toCamera[0] = 0;
+    toCamera[1] = 0;
+    toCamera[2] = 0;
+    return false;
+  }
   let ds = deltaAlong(origin.ts0, origin.s, cam.ts0, cam.s, circumferenceM);
   let du = cam.u - origin.u;
   let dh = cam.h - origin.h;
