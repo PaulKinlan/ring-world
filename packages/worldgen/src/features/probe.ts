@@ -366,8 +366,15 @@ export function snapToStandableNear(
   uMax: number,
   radiusM: number,
 ): StandableProbe | null {
-  const sSafe = clamp(absS, sMin + 0.5, sMax - 0.5);
-  const uSafe = clamp(u, uMin + 0.5, uMax - 0.5);
+  if (sMax < sMin || uMax < uMin) return null;
+  const sPad = Math.min(0.5, (sMax - sMin) * 0.5);
+  const uPad = Math.min(0.5, (uMax - uMin) * 0.5);
+  const sLo = sMin + sPad;
+  const sHi = sMax - sPad;
+  const uLo = uMin + uPad;
+  const uHi = uMax - uPad;
+  const sSafe = clamp(absS, sLo, sHi);
+  const uSafe = clamp(u, uLo, uHi);
   if (isBaseWalkableAbs(ctx, sSafe, uSafe)) {
     const direct = probeStandableAbs(ctx, sSafe, uSafe);
     if (direct) return direct;
@@ -378,8 +385,8 @@ export function snapToStandableNear(
   for (let rIdx = 0; rIdx < radii.length; rIdx++) {
     const r = radii[rIdx] as number;
     for (let dIdx = 0; dIdx < DIR8_COS.length; dIdx++) {
-      const cs = clamp(sSafe + (DIR8_COS[dIdx] as number) * r, sMin + 0.5, sMax - 0.5);
-      const cu = clamp(uSafe + (DIR8_SIN[dIdx] as number) * r, uMin + 0.5, uMax - 0.5);
+      const cs = clamp(sSafe + (DIR8_COS[dIdx] as number) * r, sLo, sHi);
+      const cu = clamp(uSafe + (DIR8_SIN[dIdx] as number) * r, uLo, uHi);
       if (!isBaseWalkableAbs(ctx, cs, cu)) continue;
       const hit = probeStandableAbs(ctx, cs, cu);
       if (hit) return hit;

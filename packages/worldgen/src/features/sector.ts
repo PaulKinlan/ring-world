@@ -66,15 +66,17 @@ export function sectorBoundsFor(spec: RingSpec, i: number, j: number): SectorBou
   if (!Number.isSafeInteger(i) || !Number.isSafeInteger(j) || i < 0 || i >= countS) {
     throw new RangeError(`sectorFeatures: sector (${i}, ${j}) out of range [0..${countS - 1}]`);
   }
-  const sStart = i * S;
-  const sEnd = Math.min((i + 1) * S, spec.circumferenceM);
+  const normI = i === 0 ? 0 : i;
+  const normJ = j === 0 ? 0 : j;
+  const sStart = normI * S;
+  const sEnd = Math.min((normI + 1) * S, spec.circumferenceM);
   const halfW = spec.widthM * 0.5;
-  const uStart = Math.max((j - 0.5) * S, -halfW);
-  const uEnd = Math.min((j + 0.5) * S, halfW);
+  const uStart = Math.max((normJ - 0.5) * S, -halfW);
+  const uEnd = Math.min((normJ + 0.5) * S, halfW);
   if (sEnd <= sStart || uEnd <= uStart) {
-    throw new RangeError(`sectorFeatures: sector (${i}, ${j}) has empty bounds`);
+    throw new RangeError(`sectorFeatures: sector (${normI}, ${normJ}) has empty bounds`);
   }
-  return { i, j, sectorSizeM: S, sStart, sEnd, uStart, uEnd };
+  return { i: normI, j: normJ, sectorSizeM: S, sStart, sEnd, uStart, uEnd };
 }
 
 /** Pick coarse lattice dimensions strictly from `(lenS, lenU)` without reading `ringClass`. */
@@ -142,7 +144,7 @@ function getCache(ctx: RingContext): Map<string, SectorFeatures> {
 export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFeatures {
   const bounds = sectorBoundsFor(ctx.spec, i, j);
   const cache = getCache(ctx);
-  const cacheKey = `${i}/${j}`;
+  const cacheKey = `${bounds.i}/${bounds.j}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
@@ -159,8 +161,9 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
   for (let ix = 0; ix < nx; ix++) {
     xs[ix] = sStart + (ix + 0.5) * stepS;
   }
+  const rimPad = Math.min(4, ctx.halfWidthM * 0.5);
   for (let iy = 0; iy < ny; iy++) {
-    ys[iy] = clamp(uStart + (iy + 0.5) * stepU, -ctx.halfWidthM + 4, ctx.halfWidthM - 4);
+    ys[iy] = clamp(uStart + (iy + 0.5) * stepU, -ctx.halfWidthM + rimPad, ctx.halfWidthM - rimPad);
   }
 
   for (let iy = 0; iy < ny; iy++) {
@@ -289,10 +292,12 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
   const refineSpan = clamp(Math.min(stepS, stepU) * 0.3, 80, 1200);
   const refineOctaves = Math.min(8, coarseOctaves + 3);
   const snapRadius = clamp(Math.min(stepS, stepU) * 0.45, 24, 480);
-  const uSafeMin = Math.max(uStart + 2, -ctx.halfWidthM + 2);
-  const uSafeMax = Math.min(uEnd - 2, ctx.halfWidthM - 2);
-  const sSafeMin = sStart + 2;
-  const sSafeMax = sEnd - 2;
+  const uMargin = Math.min(2, lenU * 0.25);
+  const sMargin = Math.min(2, lenS * 0.25);
+  const uSafeMin = Math.max(uStart + uMargin, -ctx.halfWidthM + 2);
+  const uSafeMax = Math.min(uEnd - uMargin, ctx.halfWidthM - 2);
+  const sSafeMin = sStart + sMargin;
+  const sSafeMax = sEnd - sMargin;
 
   const refined: RefinedCandidate[] = [];
   const dedupSq = 120 * 120;
@@ -468,8 +473,8 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
 
   const out: SectorFeatures = {
     ringKey: ctx.ringKey,
-    i: floorMod(i, Math.ceil(C / bounds.sectorSizeM)),
-    j,
+    i: floorMod(bounds.i, Math.ceil(C / bounds.sectorSizeM)),
+    j: bounds.j,
     features,
   };
 

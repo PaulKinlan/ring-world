@@ -209,4 +209,92 @@ describe('inland water on the overview', () => {
     expect(applyInlandWater(w, b, [0, 1])).toBe(true);
     expect(b.albedo[3]).toBe(255);
   });
+
+  it('guards ringKey mismatch, invalid dimensions, out-of-range indices, and malformed network cells', () => {
+    const cells = Math.floor(texelS / 1024) * Math.floor(texelU / 1024);
+    const w = createOverviewInlandWater(ctx, W, H);
+    addNetworkToOverview(ctx, w, net(Math.ceil(cells * 0.75), 0, 0, -40, 11));
+
+    // Different ringKey with identical width/height must be rejected without poisoning w.stamped.
+    const otherCtx = ringContext(ringSpecFromName('other-ring', presets.small).spec);
+    const foreignBand: OverviewData = { ...land(), ringKey: otherCtx.ringKey };
+    expect(applyInlandWater(w, foreignBand)).toBe(false);
+    expect(foreignBand.albedo[3]).toBe(0);
+    expect(w.stamped[0]).toBe(0);
+
+    // Invalid band rows, undersized buffers, and non-finite dirtyRows are rejected safely.
+    expect(applyInlandWater(w, { ...land(), rows: [-1, H] })).toBe(false);
+    expect(applyInlandWater(w, { ...land(), rows: [0, H + 1] })).toBe(false);
+    expect(applyInlandWater(w, { ...land(), albedo: new Uint8Array(4) })).toBe(false);
+    expect(applyInlandWater(w, land(), [Number.NaN, H])).toBe(false);
+    expect(applyInlandWater(w, land(), [0, Number.POSITIVE_INFINITY])).toBe(false);
+
+    // Applying to the matching ring's band afterwards still stamps cleanly.
+    const realBand = land();
+    expect(applyInlandWater(w, realBand)).toBe(true);
+    expect(realBand.albedo[3]).toBe(255);
+    expect(realBand.heights[0]).toBe(-40);
+
+    // Dimension validation matches generateOverview.
+    const unsafeInt = Number.MAX_SAFE_INTEGER + 1;
+    expect(() => createOverviewInlandWater(ctx, 0, H)).toThrow(RangeError);
+    expect(() => createOverviewInlandWater(ctx, W, 0)).toThrow(RangeError);
+    expect(() => createOverviewInlandWater(ctx, -2, -2)).toThrow(RangeError);
+    expect(() => createOverviewInlandWater(ctx, 1.5, H)).toThrow(RangeError);
+    expect(() => createOverviewInlandWaterForSpec(ctx.spec, Number.NaN, H)).toThrow(RangeError);
+    expect(() => createOverviewInlandWaterForSpec(ctx.spec, unsafeInt, H)).toThrow(RangeError);
+    expect(() => createOverviewInlandWaterForSpec(ctx.spec, 1e9, 1e9)).toThrow(RangeError);
+
+    // Province ordering & indexing guards.
+    expect(() => overviewStartColumn(ctx.spec, Number.NaN)).toThrow(RangeError);
+    expect(() => overviewStartColumn(ctx.spec, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => overviewProvinceOrder(ctx, Number.NaN)).toThrow(RangeError);
+    expect(() => overviewProvinceOrder(ctx, Number.NEGATIVE_INFINITY)).toThrow(RangeError);
+    const total = overviewProvinceCount(ctx.spec);
+    expect(() => overviewProvinceAt(ctx.spec, Number.NaN, 0)).toThrow(RangeError);
+    expect(() => overviewProvinceAt(ctx.spec, 0.5, 0)).toThrow(RangeError);
+    expect(() => overviewProvinceAt(ctx.spec, 0, -1)).toThrow(RangeError);
+    expect(() => overviewProvinceAt(ctx.spec, 0, total)).toThrow(RangeError);
+    expect(() => overviewProvinceAt(ctx.spec, 0, 1.5)).toThrow(RangeError);
+
+    // Malformed network geometry throws without mutating w.added.
+    const badNet = { ...net(1, 10, 0, -50, 99), cellM: 0 };
+    expect(() => addNetworkToOverview(ctx, w, badNet)).toThrow(RangeError);
+    expect(w.added.has(99)).toBe(false);
+    expect(() =>
+      addNetworkToOverview(ctx, w, { ...net(1, 10, Number.POSITIVE_INFINITY, -50, 100) }),
+    ).toThrow(RangeError);
+    expect(w.added.has(100)).toBe(false);
+
+    // Negative / NaN river widths and non-finite levels do not poison coverM2 or levelM.
+    const wClean = createOverviewInlandWater(ctx, W, H);
+    const baseline = net(Math.ceil(cells * 0.6), 0, 0, -30, 21);
+    addNetworkToOverview(ctx, wClean, baseline);
+    const coverBefore = wClean.coverM2[0] as number;
+    const poison = net(0, -500, 0, Number.NEGATIVE_INFINITY, 22);
+    poison.widthM[0] = Number.NaN;
+    addNetworkToOverview(ctx, wClean, poison);
+    expect(wClean.coverM2[0]).toBe(coverBefore);
+    expect(wClean.levelM[0]).toBe(-30);
+
+    // Packed network geometry & river-width guards match addNetworkToOverview.
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const bCtx = ringContext(bishop);
+    const wPacked = createOverviewInlandWaterForSpec(bishop, 64, 8);
+    const sampleBuf = packNetwork(
+      generateWaterNetwork(bCtx, overviewProvinceOrder(bCtx, 0)[0] as number),
+    );
+    const badCellBuf = sampleBuf.slice(0);
+    new DataView(badCellBuf).setFloat32(24, 0, true);
+    expect(() => addPackedNetworkToOverview(bishop, wPacked, badCellBuf)).toThrow(RangeError);
+    expect(wPacked.added.size).toBe(0);
+
+    // Cell hugging +half within 1 ULP never indexes ya === w.height.
+    const wEdge = createOverviewInlandWater(ctx, W, H);
+    const edgeNet = net(cells, 0, 0, -25, 33);
+    const half = ctx.spec.widthM * 0.5;
+    (edgeNet as { originU: number }).originU = half - 1e-13;
+    expect(() => addNetworkToOverview(ctx, wEdge, edgeNet)).not.toThrow();
+    expect(wEdge.coverM2.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
+  });
 });
