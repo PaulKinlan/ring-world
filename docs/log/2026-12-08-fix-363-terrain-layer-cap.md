@@ -40,3 +40,8 @@ When `device.limits.maxTextureArrayLayers` stays at the WebGPU baseline default 
 ## Follow-up
 
 - Once both PR `#344` (`#85` `render-trees`) and this PR are merged to `main`, remove the temporary `terrainLowWrapper` workaround in `packages/render/src/trees/workbench.worker.ts` in a small follow-up PR.
+
+### Round 2 Copilot review fix (`2026-12-08T14:50Z`)
+
+- Addressed `PRRT_kwDOWKvz287BPu6r` (`packages/render/src/terrain/select.ts`): seeded the draw-distance fallback lower bound `lo` at `Math.min(hi, Math.hypot(rimDistU, dz))` (camera-to-reference distance clamped to the requested horizon) and widened `DIST_CAP_SEARCH_STEPS` from `12` to `16` so small positive tile caps (e.g. `maxTiles: 16` or `1` with `frustumCull: false` and `alt = 6 m`) retain the underfoot tile instead of collapsing to `lo = 0`.
+- Added regression coverage for `maxTiles: 1` and `maxTiles: 16` (`frustumCull: false`) in `packages/render/src/terrain/select.test.ts`.

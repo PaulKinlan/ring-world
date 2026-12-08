@@ -27,7 +27,7 @@ export const MAX_TILE_LEVEL = TILE_LEVELS - 1;
 export const MIN_LOD_MULTIPLIER = 3.5;
 
 const LOD_CAP_SEARCH_STEPS = 6;
-const DIST_CAP_SEARCH_STEPS = 12;
+const DIST_CAP_SEARCH_STEPS = 16;
 
 export interface SelectParams {
   ring: RingSpec;
@@ -536,9 +536,12 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
 
   // If even MIN_LOD_MULTIPLIER exceeds cap (e.g. tight cache capacity or wide unculled view),
   // shorten the effective draw distance instead of overflowing and pinning every cache layer.
+  // Seed the lower bound at the camera-to-reference distance (clamped to the requested horizon)
+  // so small positive caps still retain the underfoot tile.
   const floorLod = Math.min(baseLodC, MIN_LOD_MULTIPLIER);
-  let lo = 0;
   let hi = Math.max(0, baseDrawDist);
+  const rimDistU = Math.max(0, Math.abs(cam.u) - halfW);
+  let lo = Math.min(hi, Math.hypot(rimDistU, dz));
   let lastDist = baseDrawDist;
   for (let i = 0; i < DIST_CAP_SEARCH_STEPS; i++) {
     const mid = 0.5 * (lo + hi);

@@ -384,6 +384,29 @@ describe('terrain CDLOD selectTiles', () => {
     expect(Math.min(...tight.map((t) => t.key.level))).toBe(0);
     assertNeighbourDeltaAtMostOne(tight, C);
 
+    // Small positive caps with frustum culling disabled still retain the underfoot tile.
+    for (const maxTiles of [1, 16] as const) {
+      const small = selectTiles(
+        makeParams({
+          ring,
+          cam: { ts0: 12, s: 24, u: 32, h: 6 },
+          yaw: 0.28,
+          pitch: 0.04,
+          fovRad: 1.15,
+          aspect: 16 / 9,
+          viewportHeight: 1080,
+          quality: 'high',
+          refH: 0,
+          frustumCull: false,
+          maxTiles,
+        }),
+      );
+      expect(small.length).toBeGreaterThan(0);
+      expect(small.length).toBeLessThanOrEqual(maxTiles);
+      expect(Math.min(...small.map((t) => t.key.level))).toBe(0);
+      assertNeighbourDeltaAtMostOne(small, C);
+    }
+
     // Zero cap selects nothing; already-fitting views stay bit-for-bit identical.
     const fitting = makeParams({ quality: 'low', pitch: -0.35, frustumCull: true });
     expect(selectTiles({ ...fitting, maxTiles: 0 })).toEqual([]);
