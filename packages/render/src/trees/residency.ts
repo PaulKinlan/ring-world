@@ -61,7 +61,7 @@ function u32BitsToFloat(bits: number): number {
 }
 
 function clampU16(norm: number): number {
-  if (norm <= 0) return 0;
+  if (!Number.isFinite(norm) || norm <= 0) return 0;
   if (norm >= 1) return 65535;
   return Math.round(norm * 65535);
 }
@@ -113,9 +113,21 @@ export function packPlantTile(
     const ds = src[so + PLANT_FIELD.ds] ?? 0;
     const du = src[so + PLANT_FIELD.du] ?? 0;
     const h = src[so + PLANT_FIELD.h] ?? 0;
-    const yaw = floorMod(src[so + PLANT_FIELD.yaw] ?? 0, TWO_PI);
+    const rawYaw = src[so + PLANT_FIELD.yaw] ?? 0;
     const scale = src[so + PLANT_FIELD.scale] ?? 1;
-    const tint = src[so + PLANT_FIELD.tint] ?? 0;
+    const rawTint = src[so + PLANT_FIELD.tint] ?? 0;
+    if (
+      !Number.isFinite(ds) ||
+      !Number.isFinite(du) ||
+      !Number.isFinite(h) ||
+      !Number.isFinite(rawYaw) ||
+      !Number.isFinite(scale) ||
+      scale <= 0
+    ) {
+      continue;
+    }
+    const yaw = floorMod(rawYaw, TWO_PI);
+    const tint = Number.isFinite(rawTint) ? rawTint : 0;
 
     const qDs = clampU16(ds * invEdge);
     const qDu = clampU16(du * invEdge);
@@ -237,7 +249,21 @@ export function selectPlantTilesInto(
 ): number {
   const { ring, cam, maxDistM, yaw, pitch, fovRad, aspect } = params;
   const frustumCull = params.frustumCull ?? true;
-  if (maxDistM <= 0) {
+  if (
+    !Number.isFinite(maxDistM) ||
+    maxDistM <= 0 ||
+    !Number.isFinite(cam.ts0) ||
+    !Number.isFinite(cam.s) ||
+    !Number.isFinite(cam.u) ||
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0 ||
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(pitch) ||
+    !Number.isFinite(fovRad) ||
+    !Number.isFinite(aspect)
+  ) {
     scratch.count = 0;
     return 0;
   }
@@ -426,7 +452,7 @@ export class PlantTilePool {
   #evictions = 0;
 
   constructor(capacity: number) {
-    const cap = Math.max(1, Math.floor(capacity));
+    const cap = Number.isFinite(capacity) ? Math.max(1, Math.floor(capacity)) : 1;
     this.capacity = cap;
     this.#slots = new Array(cap);
     this.#free = new Array(cap);
@@ -667,8 +693,8 @@ export class PlantResidency {
   }
 
   reconfigure(capacity: number, maxOutstanding: number): boolean {
-    this.#maxOutstanding = Math.max(4, maxOutstanding);
-    const nextCap = Math.max(1, Math.floor(capacity));
+    this.#maxOutstanding = Number.isFinite(maxOutstanding) ? Math.max(4, maxOutstanding) : 48;
+    const nextCap = Number.isFinite(capacity) ? Math.max(1, Math.floor(capacity)) : 1;
     if (nextCap === this.#tilePool.capacity) return false;
     this.reset();
     this.#tilePool = new PlantTilePool(nextCap);

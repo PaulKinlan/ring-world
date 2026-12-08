@@ -85,8 +85,8 @@ export function impostorBoundingSphere(
   heightM: number,
   radiusM: number,
 ): { centerZ: number; halfExtent: number } {
-  const h = Math.max(0.1, heightM);
-  const r = Math.max(0.1, radiusM);
+  const h = Number.isFinite(heightM) ? Math.max(0.1, heightM) : 0.1;
+  const r = Number.isFinite(radiusM) ? Math.max(0.1, radiusM) : 0.1;
   return {
     centerZ: h * 0.5,
     halfExtent: Math.hypot(r, h * 0.5) * IMPOSTOR_BOUNDS_PAD,
@@ -149,6 +149,9 @@ export function selectImpostorView(
   localDirY: number,
   localDirZ: number,
 ): { azimuthIdx: number; elevationIdx: number; elevationBlend: number } {
+  if (!Number.isFinite(localDirX) || !Number.isFinite(localDirY) || !Number.isFinite(localDirZ)) {
+    return { azimuthIdx: 0, elevationIdx: 0, elevationBlend: 0 };
+  }
   const len = Math.hypot(localDirX, localDirY, localDirZ);
   const inv = len > 1e-6 ? 1 / len : 1;
   const x = localDirX * inv;
@@ -199,14 +202,19 @@ export class ImpostorBakeQueue {
   }
 
   enqueue(variantSlot: number): void {
+    if (!Number.isInteger(variantSlot) || variantSlot < 0) return;
     if (this.#ready.has(variantSlot) || this.#queued.has(variantSlot)) return;
     this.#queued.add(variantSlot);
     this.#queue.push({ variantSlot, nextView: 0 });
   }
 
+  unmarkReady(variantSlot: number): void {
+    this.#ready.delete(variantSlot);
+  }
+
   take(maxViews: number, out: BakeTask[] = []): BakeTask[] {
     out.length = 0;
-    const limit = Math.max(0, Math.floor(maxViews));
+    const limit = Number.isFinite(maxViews) ? Math.max(0, Math.floor(maxViews)) : 0;
     while (out.length < limit && this.#queue.length > 0) {
       const head = this.#queue[0] as { variantSlot: number; nextView: number };
       const viewIndex = head.nextView++;
@@ -356,39 +364,45 @@ export class ImpostorAtlas {
       ],
     });
     const module = device.createShaderModule({ label: 'impostor bake', code: impostorBakeWgsl });
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'impostor bake',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-      vertex: {
-        module,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: TREE_VERTEX_STRIDE_BYTES,
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x3' },
-              { shaderLocation: 1, offset: 12, format: 'float32x3' },
-              { shaderLocation: 2, offset: 24, format: 'float32x2' },
-            ],
-          },
-        ],
-      },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'back',
-        frontFace: 'ccw',
-      },
-      depthStencil: {
-        format: 'depth32float',
-        depthWriteEnabled: true,
-        depthCompare: 'greater',
-      },
-    });
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await device.createRenderPipelineAsync({
+        label: 'impostor bake',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+        vertex: {
+          module,
+          entryPoint: 'vs',
+          buffers: [
+            {
+              arrayStride: TREE_VERTEX_STRIDE_BYTES,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                { shaderLocation: 1, offset: 12, format: 'float32x3' },
+                { shaderLocation: 2, offset: 24, format: 'float32x2' },
+              ],
+            },
+          ],
+        },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'back',
+          frontFace: 'ccw',
+        },
+        depthStencil: {
+          format: 'depth32float',
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      });
+    } catch (err) {
+      uniformBuffer.destroy();
+      throw err;
+    }
     const depthTex = device.createTexture({
       label: 'impostor bake depth',
       size: [IMPOSTOR_ATLAS_WIDTH, IMPOSTOR_ATLAS_HEIGHT, 1],
@@ -412,6 +426,10 @@ export class ImpostorAtlas {
 
   get capacity(): number {
     return this.#capacity;
+  }
+
+  get maxLayers(): number {
+    return this.#maxLayers;
   }
 
   get albedoView(): GPUTextureView {
@@ -523,6 +541,7 @@ export class ImpostorAtlas {
       const aView = this.#albedoLayerViews[layer];
       const nView = this.#normalDepthLayerViews[layer];
       if (!alloc?.ready || !aView || !nView || layer >= this.#capacity) {
+        this.queue.unmarkReady(layer);
         i = end;
         continue;
       }
@@ -571,6 +590,9 @@ export class ImpostorAtlas {
     this.#normalDepthTex.destroy();
     this.#depthTex.destroy();
     this.#uniformBuffer.destroy();
+    const none = undefined as unknown as GPUTextureView;
+    this.#colorAtt0.view = none;
+    this.#colorAtt1.view = none;
   }
 
   #grow(encoder: GPUCommandEncoder, minLayers: number): void {

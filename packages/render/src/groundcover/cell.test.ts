@@ -227,4 +227,45 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
     expect(grid.enabled).toBe(false);
     expect(grid.instanceCount).toBe(0);
   });
+
+  it('guards non-finite inputs across fade, density, and grid framing', () => {
+    expect(computeFadeFactor(Number.NaN, 30)).toBe(0);
+    expect(computeFadeFactor(10, Number.NaN)).toBe(0);
+    expect(computeFadeFactor(10, 0)).toBe(0);
+    expect(effectiveCellDensity(Number.NaN, 0.5, 0.5)).toBe(0);
+    expect(effectiveCellDensity(20_000, Number.NaN, Number.NaN)).toBeCloseTo(0.5, 6);
+
+    const grid = createGridFrame();
+    const C = debugRing().circumferenceM;
+    computeGridFrameInto(
+      { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      { absS: 0, u: 0 },
+      C,
+      0,
+      0,
+      1.2,
+      16 / 9,
+      'low',
+      0,
+      true,
+      grid,
+    );
+    expect(grid.enabled).toBe(false);
+    expect(grid.instanceCount).toBe(0);
+
+    computeGridFrameInto(
+      { ts0: 5, s: 12, u: 8, h: 10 },
+      { absS: 5 * TILE_BASE_M, u: 0 },
+      C,
+      0,
+      0,
+      1.2,
+      16 / 9,
+      'low',
+      Number.NaN,
+      true,
+      grid,
+    );
+    expect(grid.enabled).toBe(false);
+  });
 });
