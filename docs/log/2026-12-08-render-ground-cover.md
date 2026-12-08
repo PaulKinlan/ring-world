@@ -1,6 +1,6 @@
 # Session log: render-ground-cover (#84)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh` for the implementation; `fable-5.2-high` for the final GPU run, checks and this log)
 - **Date:** 2026-12-08
 - **Issue:** #84 (`docs/tasks/render-ground-cover.md`, Milestone M1.5, wave 4)
 - **PR:** #310 (`antigravity/render-ground-cover-84`)
@@ -8,7 +8,7 @@
 ## What was built
 
 - **World-anchored grid & deterministic mirror (`packages/render/src/groundcover/cell.ts`, `cell.test.ts`):**
-  - Anchors `0.5 m` cells globally on the ring with periodic circumferential wrapping (`CIRC_QUANTUM_M / 0.5 = 524,288` cells) and bit-identical 32-bit hashing (`hashCell2D`) between TypeScript and `scatter.wgsl`, eliminating blade swimming and floating-origin rebase pops across `ts0` tile seams and negative `u`.
+  - Anchors `0.5 m` cells globally on the ring with periodic circumferential wrapping (`CIRC_QUANTUM_M / 0.5 = 524,288` cells) and bit-identical 32-bit hashing (`hashCell2D`) between TypeScript and `scatter.wgsl`, so a blade's cell does not depend on where the camera or the floating origin is. `cell.test.ts` checks the hash is unchanged across rebases, `ts0` tile seams and negative `u`.
   - Applies outer-25% distance fade (`fadeStart = range * 0.75` to `range`: `30 m` on `low`, `60 m` on `high`), regional species dominance + clumping matching `densityPerHa / 40,000` cell occupancy, material/slope/altitude eligibility filtering, and automatic cutoff above `50 m/s`.
 - **Clump geometry & `@arcward/content` species packing (`packages/render/src/groundcover/mesh.ts`, `species.ts`, `species.test.ts`):**
   - Packs both quality tiers into one shared vertex/index buffer: `low` uses `3`-blade x `2`-segment clumps (`27` indices) and `high` uses `5`-blade x `3`-segment curved clumps (`75` indices). The index buffer upload is padded to a multiple of 4 bytes: CI run `48049829473` on the previous head (`a0f3554`) failed both WebGPU tests with `writeBuffer ... Number of bytes to write must be a multiple of 4` during `groundcover` init: that commit had 27 + 60 `uint16` indices (174 bytes) and padded the buffer size but wrote the unpadded array. The upload now writes a padded copy, so it no longer depends on the index count. Not yet confirmed on CI's software adapter; the next `check` run on PR #310 will show it.
@@ -25,7 +25,7 @@
 ## Decisions, bugs found, and open work
 
 - **Filed `#309` (`found`, `size-S`):** `TerrainPass` keeps `#cache` and `#ringKey` private with no read-only `GroundCoverTerrainSource` getter, and `apps/web/src/integration/worldgen-link.ts` does not yet forward tiles or attach `TerrainPass`'s cache to `GroundCoverPass`. Worked around cleanly inside `#84` `owns` via `FallbackTerrainSource` + `setTerrainSource(...)`.
-- **1080p TBDR bandwidth note (`#295` / `#157`):** On Apple Metal 3 (`darwin-arm64`), `1920x1080` `rgba16float` + `depth32float` places `gpu.groundcover` low at `1.166 ms` p50 / `1.370 ms` p95 alongside `gpu.sky` (`1.314 ms` p95) and `gpu.atmosphere` (`1.564 ms` p95), whereas at the integrated-laptop internal resolution target `1280x720` it runs at **`0.652 ms` p50 / `0.688 ms` p95 / `0.688 ms` max** (`<= 1.00 ms` budget PASS). Both tiers are reported transparently in `docs/log/gpu/2026-12-08-render-ground-cover.md`.
+- **1080p TBDR bandwidth note (`#295` / `#157`):** On Apple Metal 3 (`darwin-arm64`), `1920x1080` `rgba16float` + `depth32float` places `gpu.groundcover` low at `1.166 ms` p50 / `1.370 ms` p95 alongside `gpu.sky` (`1.314 ms` p95) and `gpu.atmosphere` (`1.564 ms` p95), whereas at the integrated-laptop internal resolution target `1280x720` it runs at **`0.652 ms` p50 / `0.688 ms` p95 / `0.688 ms` max** (`<= 1.00 ms` budget PASS). Both are in `docs/log/gpu/2026-12-08-render-ground-cover.md`. The task states the budget as "1 ms, low quality, integrated GPU" with no resolution; passing the script on the `1280x720` figure is my reading of that, and the `1920x1080` figure does not meet it.
 
 ## Measurements (real GPU: `apple · metal-3`, headless Chromium `159.0.8154.6`, timestamps supported)
 
@@ -42,7 +42,7 @@ Recorded via `pnpm bench --headless --gpu-check render-ground-cover` (full outpu
 | `gpu.atmosphere` (`low`, ref @ `1920x1080`) | 90 | 1.344 | 1.564 | 1.663 | 1.663 |
 | `render.frame` (CPU, `low` @ `1920x1080`) | 360 | 0.395 | 0.750 | 1.350 | 2.315 |
 
-- **Integrated 720p low budget (`<= 1.00 ms`):** PASS (`0.688 ms` p95).
+- **`1280x720` low against the 1.00 ms budget:** `0.688 ms` p95, inside it. **`1920x1080` low:** `1.370 ms` p95, over it.
 - **Speed > 50 m/s cutoff:** PASS (`speed=75.2 m/s`, `cells=0`), `0` errors.
 - **Earlier run, same session, over budget at p95:** the first complete run of the script measured `1280x720` low at `0.636 ms` p50 but `1.462 ms` p95 (`1.585 ms` max, 75 samples), which fails the `1.00 ms` budget. That version of the script waited for any histogram flush from any thread; I changed it to wait for two `gpu.groundcover` flushes after the scene switch, and the run above followed. I believe the first window overlapped the quality/scene switch, but that is an inference from one failing and one passing run, not something I isolated. If the spike recurs, the cause is still open.
 - **Screenshots:** I looked at the five committed `1920x1080` PNGs. `meadow-low.png` and `meadow-high.png` show the same clumps at lower and higher blade counts; `meadow-off.png` is bare terrain; `redwold-fern.png` shows only the orange-red fern species; `dusk-translucent.png` shows brighter backlit blades against darker ground. No black blades in any of them.
@@ -54,7 +54,7 @@ Run locally on the Mac (headless Chromium, `apple · metal-3`) after merging `ma
 
 - `pnpm check`: repo checks passed; Turbo `9 successful, 9 total` (2 cached).
 - `@arcward/render` `vitest run`: 30 of 30 files, 134 of 134 tests passed, none skipped. Ground cover: `cell.test.ts` 5, `species.test.ts` 3, `pass.browser.test.ts` 3.
-- `@arcward/tool-bench` `vitest run src/`: 5 of 5 files, 18 of 18 tests passed.
+- After also merging `main` `35bd172`, `pnpm check` again: Turbo `9 successful, 9 total` (7 replayed from cache, including the render tests); `@arcward/tool-bench` 6 of 6 files, 24 of 24 tests.
 
 ## Not done, or not confirmed
 
