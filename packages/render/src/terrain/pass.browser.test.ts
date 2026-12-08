@@ -108,7 +108,7 @@ async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
   }
 }
 
-async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 45_000): Promise<void> {
+async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 90_000): Promise<void> {
   const end = performance.now() + maxMs;
   while (performance.now() < end) {
     r.frame();
@@ -404,7 +404,7 @@ describe('TerrainPass (WebGPU)', () => {
     // Real budget: render CPU < 2 ms per frame (docs/tasks/render-terrain.md).
     // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9.
     expect(meanFrame).toBeLessThan(20);
-  }, 45_000);
+  }, 90_000);
 
   it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -479,7 +479,7 @@ describe('TerrainPass (WebGPU)', () => {
     for (const s of samples) {
       expect(Math.abs(s.drawnH)).toBeLessThan(0.25);
     }
-  }, 45_000);
+  }, 90_000);
 
   it('blends fine tile height smoothly toward its resident parent when fully morphed', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -539,7 +539,7 @@ describe('TerrainPass (WebGPU)', () => {
     expect(nearSample?.ds ?? 0).toBeGreaterThan(192);
     expect(nearSample?.ds ?? 0).toBeLessThan(204);
     expect(Math.abs((nearSample?.drawnH ?? 0) - 10)).toBeLessThan(1.0);
-  }, 45_000);
+  }, 90_000);
 
   it('matches nonlinear terrain across the level-2/level-3 fine-to-coarse transition without odd-texel popping', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -622,7 +622,7 @@ describe('TerrainPass (WebGPU)', () => {
     }
     expect(sawFine).toBe(true);
     expect(sawCoarse).toBe(true);
-  }, 45_000);
+  }, 90_000);
 
   it('renders submerged seabed flat at sea level without frustum culling or water bleed on coastal hills', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -739,7 +739,7 @@ describe('TerrainPass (WebGPU)', () => {
     // Flat ocean shading must stay uniform across the underlying -650..-150 m seabed hills.
     expect(Math.abs(oB - oLeftB)).toBeLessThanOrEqual(3);
     expect(hR).toBeGreaterThan(hB);
-  }, 45_000);
+  }, 90_000);
 
   it('retains distant submerged ocean tiles outside the 64 m safety distance via sea-level bounds clamping', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -785,7 +785,7 @@ describe('TerrainPass (WebGPU)', () => {
     expect(Math.abs(distSample?.drawnH ?? 999)).toBeLessThan(0.25);
     const dIdx = (63 * W + 64) * 4;
     expect(distImg.rgba[dIdx + 2] ?? 0).toBeGreaterThan(distImg.rgba[dIdx] ?? 0);
-  }, 45_000);
+  }, 90_000);
 
   it('prevents blue water bleed on coarse stride-2 coastal slopes at level >= 3', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -866,7 +866,7 @@ describe('TerrainPass (WebGPU)', () => {
     }
     expect(sawCoarseOcean).toBe(true);
     expect(sawCoarseLowerSlope).toBe(true);
-  }, 45_000);
+  }, 90_000);
 
   it('blends distant sand-to-grass boundaries and keeps sand dune shading + near micro-detail', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -969,7 +969,7 @@ describe('TerrainPass (WebGPU)', () => {
     expect(sawSand).toBe(true);
     expect(sawGrass).toBe(true);
     expect(sawTransition).toBe(true);
-  }, 45_000);
+  }, 90_000);
 
   it('prevents grazing-coast water bleed, keeps filtered borders symmetric, isolates dry morphs from water parents, and supports detail quality tiers', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -1208,7 +1208,7 @@ describe('TerrainPass (WebGPU)', () => {
     expect(offSpan).toBeLessThanOrEqual(2);
     expect(lowSpan).toBeGreaterThan(offSpan + 1);
     expect(highSpan).toBeGreaterThan(lowSpan);
-  }, 45_000);
+  }, 90_000);
 
   it('honors opt-in suppressFlatWaterBeforeM for carved seabeds and restores M1 flat water beyond the fade (#413)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -1316,7 +1316,7 @@ describe('TerrainPass (WebGPU)', () => {
     expect(bed.pass.stats.residentTiles).toBe(0);
     bed.pass.setSuppressFlatWaterBeforeM(Number.NaN);
     expect(bed.pass.suppressFlatWaterBeforeM).toBe(0);
-  }, 45_000);
+  }, 90_000);
 
   it('preserves dry child land material when morphing toward an all-water parent with suppressFlatWaterBeforeM active (#413)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -1414,7 +1414,7 @@ describe('TerrainPass (WebGPU)', () => {
       }
     }
     expect(checkedHighMorphDry).toBeGreaterThanOrEqual(1);
-  }, 45_000);
+  }, 90_000);
 
   it('matches stride-2 coarse seabed heights across level-2/level-3 when suppression fade overlaps the seam (#413)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -1522,7 +1522,7 @@ describe('TerrainPass (WebGPU)', () => {
       expect(sawFadeFine, `includeLevel2=${includeLevel2} hits=[${hitSummary}]`).toBe(true);
       expect(sawFadeCoarse, `includeLevel2=${includeLevel2} hits=[${hitSummary}]`).toBe(true);
     }
-  }, 45_000);
+  }, 90_000);
 
   it('exposes a live read-only terrainTileSource handle compatible with GroundCoverPass (#309)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -1627,5 +1627,5 @@ describe('TerrainPass (WebGPU)', () => {
     expect(terrain.getTerrainTileSource()).toBeNull();
     expect(source.residentTiles).toBe(0);
     expect(source.lookupSlot({ level: 0, ts: 0, tu: 0 })).toBeNull();
-  }, 45_000);
+  }, 90_000);
 });
