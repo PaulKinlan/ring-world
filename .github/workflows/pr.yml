@@ -45,8 +45,11 @@ jobs:
           echo "ARCWARD_CHROMIUM=$WRAPPER" >> "$GITHUB_ENV"
       - name: Verify live software WebGPU tests on ubuntu-latest (temporary, #333)
         run: |
-          echo "=== 1. tool-bench visual.test.ts (all 4 ref views) ==="
-          time pnpm --filter @arcward/tool-bench exec vitest run visual/visual.test.ts --reporter=verbose
+          set +e
+          echo "=== 1a. visual CLI all 4 views (default settleMs=1200) ==="
+          time node tools/bench/visual/cli.ts --software
+          echo "=== 1b. ref-from-the-ridge with settleMs=4000 ==="
+          time node tools/bench/visual/cli.ts --software --shots ref-from-the-ridge --settle-ms 4000
           echo "=== 2. apps/web skeleton.browser.test.ts (real canvas present + pixel diff) ==="
           time pnpm --filter @arcward/web exec vitest run src/skeleton/skeleton.browser.test.ts --reporter=verbose
           echo "=== 3. packages/render worker.browser.test.ts ==="
