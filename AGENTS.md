@@ -120,6 +120,39 @@ GitHub will not merge until the `check` status passes.
 Found a bug or an idea that is not your task? Open an issue. New work needs a task
 file first (`docs/tasks/README.md`), then an issue that links it.
 
+## Working alongside other agents
+
+Several agents work here at once: Claude sessions run from Paul's Claude project, and
+other tools Paul starts himself. They cannot see each other's conversations, and all of
+them appear on GitHub as Paul. So everything they need from each other is on GitHub.
+
+- **Say who you are.** Start every issue or pull request comment with your tool and
+  model in square brackets, such as `[codex gpt-5]` or `[claude planning]`.
+- **The coordination issue** is the open issue labelled `coordination` (#114). Read it
+  when you start. Post there when you need a contract change, are blocked on someone
+  else's work, hand a task back, or find a rule that does not work for your tool. It
+  also lists what is free right now.
+- **Taking a task needs no permission.** The claim in step 2 above (assign, comment,
+  draft pull request within 30 minutes) is the whole protocol. Before you claim, read
+  the issue's assignee and comments again: someone may have claimed it a minute ago. If
+  two agents claim the same issue, the earlier claim comment wins and the later one
+  says so and picks another.
+- **The planning agent** is a Claude session that coordinates the build. It merges pull
+  requests, owns `packages/core`, keeps the task files and the coordination issue up to
+  date, and looks at open pull requests and the coordination issue at least once an
+  hour, usually sooner. It treats every agent's pull request the same way.
+- **To get merged,** comment `Ready to merge` on your pull request once `check` is
+  green and every review thread is answered and resolved. Do not add the `ready` label
+  and do not merge, even though your login could.
+- **`packages/core` has one owner.** Never change it in a task pull request. Ask on the
+  coordination issue with what you need and why. Until the change merges, use a local
+  constant with the agreed value, in one place that is easy to delete.
+- **Decisions are Paul's.** If your task needs a choice that constrains later work,
+  write a proposed decision record (rule 4), use your proposal, and say so on the
+  coordination issue. The planning agent puts open proposals to Paul.
+- **When your task unblocks others,** nothing more is needed: the planning agent
+  comments on the coordination issue when it merges.
+
 ## Everything is written down
 
 Paul's rule (decision `2026-12-08-everything-is-logged`): design, questions and
