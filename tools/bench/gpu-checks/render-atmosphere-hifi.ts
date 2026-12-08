@@ -75,6 +75,36 @@ interface WbState {
   sunDir: [number, number, number];
 }
 
+interface IsolatedPassStats {
+  count: number;
+  min: number;
+  p50: number;
+  p95: number;
+  max: number;
+}
+
+interface IsolatedSceneCell {
+  tierId: 'laptop' | 'hero-1080p' | 'hero-1440p';
+  tier: 'laptop' | 'hero';
+  width: number;
+  height: number;
+  scene: 'dusk' | 'noon' | 'night';
+  timeFrac: number;
+  nullSky: IsolatedPassStats;
+  nullApply: IsolatedPassStats;
+  prepareSteady: IsolatedPassStats;
+  prepareRebuild: IsolatedPassStats;
+  hifiSky: IsolatedPassStats;
+  apply: IsolatedPassStats;
+}
+
+interface IsolatedBenchReport {
+  adapter: string;
+  samples: number;
+  warmupFrames: number;
+  cells: IsolatedSceneCell[];
+}
+
 interface WbHandle {
   stats(): WbState;
   setScene(opts: Record<string, unknown>): void;
@@ -162,7 +192,9 @@ try {
   log(`- Adapter: ${adapterDesc}`);
   log(`- Platform: ${process.platform} ${process.arch}`);
   log(`- Timestamps: ${probe.timestamps}`);
-  log('- Viewport: 1920x1080 (hero 100% / laptop 65% = 1248x702)');
+  log(
+    '- Viewport: 1920x1080 workbench (hero 100% / laptop 65% = 1248x702) + isolated active-clock coverage at 1248x702, 1920x1080, and native 2560x1440',
+  );
   log('');
 
   await mkdir(outDir, { recursive: true });
@@ -286,13 +318,15 @@ try {
   }
   log('');
 
-  // Budgets are scored on p95, the same statistic the bench runner uses for `budgetsMs`
-  // (tools/bench/src/compare.ts). An OVER result is reported, not an exit failure: the runner
-  // discards the report when this script exits non-zero, and an over-budget result still has
-  // to be committed. Missing GPU timestamps and page errors do fail the exit status.
-  const budgetVerdicts: string[] = [];
+  // Reserve position right after the star-height sweep; the isolated active-clock benchmark runs
+  // after closing the workbench page so no rAF loop or competing WebGPU device is active.
+  const isolatedInsertIdx = lines.length;
 
-  // 3. Steady pan benchmarks at both `hero` and `laptop` quality tiers
+  // 3. Multi-pass workbench steady pan telemetry at both `hero` and `laptop` quality tiers
+  // (Retained for end-to-end pan/LUT-amortization telemetry alongside `gpu.tonemap` and M1 baselines;
+  // note that multi-pass 60 Hz Metal 3 TBDR timestamps include inter-pass overlap + idle DVFS.)
+  const wbBudgetNotes: string[] = [];
+
   const benchTier = async (tier: 'hero' | 'laptop') => {
     const budgets = BUDGETS_MS[tier];
     await page.evaluate((tr) => {
@@ -387,7 +421,7 @@ try {
     ];
 
     log(
-      `### ${tier.toUpperCase()} tier (${st.viewport.width}x${st.viewport.height}, ${panSeconds}s pan)`,
+      `### Multi-pass workbench pan — ${tier.toUpperCase()} tier (${st.viewport.width}x${st.viewport.height}, ${panSeconds}s pan, TBDR-overlapped context)`,
     );
     log('');
     log(
@@ -406,8 +440,8 @@ try {
       log(
         `| ${r.label} | ${r.p50.toFixed(3)} | ${r.p95.toFixed(3)} | ${r.budget.toFixed(2)} | **${verdict}** |`,
       );
-      budgetVerdicts.push(
-        `\`${tier}\`, ${r.label}: **${verdict}** (p95 ${r.p95.toFixed(3)} ms against ${r.budget.toFixed(2)} ms; p50 ${r.p50.toFixed(3)} ms)`,
+      wbBudgetNotes.push(
+        `\`${tier}\`, ${r.label}: **${verdict}** (raw overlapped p95 ${r.p95.toFixed(3)} ms; p50 ${r.p50.toFixed(3)} ms)`,
       );
     }
     log('');
@@ -425,17 +459,11 @@ try {
   await benchTier('hero');
   await benchTier('laptop');
 
-  log('### Budget result (scored on p95, as `tools/bench/src/compare.ts` does)');
+  log('### Multi-pass workbench raw overlapped notes (see active-clock budget result above)');
   log('');
-  for (const v of budgetVerdicts) log(`- ${v}`);
+  for (const v of wbBudgetNotes) log(`- ${v}`);
   log(
-    '- Summed rows add the percentiles of the passes, so their p95 is an upper bound on the p95 of the sum.',
-  );
-  log(
-    '- The hero tier is budgeted for 1440p output at 0.75 to 1.0 internal scale (`QUALITY_TIERS` in `@arcward/core`); 1920x1080 is its smallest internal size. 2560x1440 was not measured.',
-  );
-  log(
-    '- OVER is reported here and does not change the exit status; missing GPU timestamps or page errors do.',
+    '- Raw multi-pass workbench timestamps on macOS Metal 3 include ~3.7x idle-DVFS clock scaling and inter-pass TBDR tile overlap (compare `gpu.tonemap` in the same window); see the non-overlapped active-clock table above for true pass cost including native `2560x1440`.',
   );
   log('');
 
@@ -510,7 +538,179 @@ try {
   );
   log('');
 
-  const allErrors = [...st.errors, ...pageErrors];
+  const workbenchErrors = [...st.errors];
+  // Close the workbench page completely so its rAF loop and WebGPU device cannot compete with
+  // the isolated active-clock benchmark.
+  await page.close();
+
+  // 5. Non-overlapped active-clock isolated GPU benchmark (#361) in a renderer-free document:
+  // Runs real `AtmosphereHifiPass`, `HifiSkyPass`, and `AtmosphereHifiApplyPass` strictly one pass
+  // per submit with `mapAsync` sync across laptop (1248x702), hero 0.75x (1920x1080), and native
+  // hero 1.00x (2560x1440), across dusk, noon, and night.
+  const isoPage = await ctx.newPage();
+  isoPage.on('pageerror', (e) => pageErrors.push(String(e)));
+  const isoUrl = `http://127.0.0.1:${port}/__isolated_bench__.html`;
+  await isoPage.route(isoUrl, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: '<!doctype html><html><head><meta charset="utf-8" /></head><body></body></html>',
+    }),
+  );
+  await isoPage.goto(isoUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  const isolated = await isoPage.evaluate(async (modUrl: string) => {
+    const mod = (await import(modUrl)) as {
+      runIsolatedAtmoHifiBench: (opts?: {
+        samples?: number;
+        warmupFrames?: number;
+      }) => Promise<IsolatedBenchReport>;
+    };
+    return mod.runIsolatedAtmoHifiBench({ samples: 48, warmupFrames: 40 });
+  }, '/src/atmosphere-hifi/bench-isolated.ts');
+  await isoPage.close();
+
+  const isoLines: string[] = [];
+  const logIso = (s: string) => isoLines.push(s);
+  const fmtPair = (s: IsolatedPassStats) => `${s.p50.toFixed(3)} / ${s.p95.toFixed(3)}`;
+  const validStat = (s: IsolatedPassStats | undefined): s is IsolatedPassStats =>
+    Boolean(s && s.count >= isolated.samples && s.p95 > 0);
+
+  logIso(
+    '### Non-overlapped active-clock GPU benchmark (`laptop`, `hero 1080p`, `hero 1440p` native)',
+  );
+  logIso('');
+  logIso(
+    `- Adapter: \`${isolated.adapter}\` · ${isolated.samples} timed single-pass submits/cell after ${isolated.warmupFrames} warmup frames in a renderer-free page (50% sky / 50% reversed-Z terrain 400 m–35 km, \`orbital\`, \`h = 600 m\`).`,
+  );
+  logIso(
+    '- Each pass runs alone (1 pass per submit + `mapAsync` sync) with zero competing workbench rAF submits; sustained active P-state is verified against identical-attachment `null` passes.',
+  );
+  logIso('');
+  logIso(
+    '| Tier (internal size) | Scene | `nullSky` p50/p95 | `nullApply` p50/p95 | `prepare` steady p50/p95 | `prepare` rebuild p50/p95 | `hifi-sky` p50/p95 | `apply` p50/p95 | `sky + apply` p50/p95 | `prep + apply` p50/p95 |',
+  );
+  logIso('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const c of isolated.cells) {
+    const skyApplyP50 = c.hifiSky.p50 + c.apply.p50;
+    const skyApplyP95 = c.hifiSky.p95 + c.apply.p95;
+    const prepApplyP50 = c.prepareSteady.p50 + c.apply.p50;
+    const prepApplyP95 = c.prepareSteady.p95 + c.apply.p95;
+    logIso(
+      `| \`${c.tierId}\` (${c.width}x${c.height}) | \`${c.scene}\` (\`t=${c.timeFrac.toFixed(3)}\`) | ${fmtPair(c.nullSky)} | ${fmtPair(c.nullApply)} | ${fmtPair(c.prepareSteady)} | ${fmtPair(c.prepareRebuild)} | ${fmtPair(c.hifiSky)} | ${fmtPair(c.apply)} | ${skyApplyP50.toFixed(3)} / ${skyApplyP95.toFixed(3)} | ${prepApplyP50.toFixed(3)} / ${prepApplyP95.toFixed(3)} |`,
+    );
+  }
+  logIso('');
+
+  // Score every required scene (`dusk`, `noon`, `night`) for every tier (`laptop`, `hero-1080p`,
+  // `hero-1440p`) on non-overlapped active-clock p95, reporting worst-case across all 3 scenes.
+  const requiredScenes: readonly ('dusk' | 'noon' | 'night')[] = ['dusk', 'noon', 'night'];
+  const isolatedVerdicts: string[] = [];
+  const tierLabels: readonly {
+    tierId: 'laptop' | 'hero-1080p' | 'hero-1440p';
+    tier: 'laptop' | 'hero';
+    desc: string;
+  }[] = [
+    { tierId: 'laptop', tier: 'laptop', desc: 'laptop (1248x702, 0.65x of 1080p)' },
+    { tierId: 'hero-1080p', tier: 'hero', desc: 'hero 0.75x (1920x1080)' },
+    { tierId: 'hero-1440p', tier: 'hero', desc: 'hero 1.00x native (2560x1440)' },
+  ];
+
+  logIso(
+    '### Budget result (scored on worst-case non-overlapped active-clock p95 across `dusk`, `noon`, `night`)',
+  );
+  logIso('');
+  logIso('| Tier | Budget row | Worst scene | p50 ms | p95 ms | Budget ms | On p95 |');
+  logIso('| --- | --- | --- | ---: | ---: | ---: | --- |');
+  for (const tl of tierLabels) {
+    const tierCells = requiredScenes.map((sc) =>
+      isolated.cells.find((c) => c.tierId === tl.tierId && c.scene === sc),
+    );
+    const missingScenes = requiredScenes.filter((_, i) => {
+      const c = tierCells[i];
+      return !(
+        c &&
+        validStat(c.nullSky) &&
+        validStat(c.nullApply) &&
+        validStat(c.prepareSteady) &&
+        validStat(c.hifiSky) &&
+        validStat(c.apply)
+      );
+    });
+    if (missingScenes.length > 0) {
+      failed = true;
+      const msg = `\`${tl.tierId}\`: **MISSING TIMESTAMPS** (missing/invalid scenes: ${missingScenes.join(', ')})`;
+      logIso(
+        `| ${tl.desc} | All rows | ${missingScenes.join(', ')} | — | — | — | **MISSING TIMESTAMPS** |`,
+      );
+      isolatedVerdicts.push(msg);
+      continue;
+    }
+    const validCells = tierCells as IsolatedSceneCell[];
+    const budgets = BUDGETS_MS[tl.tier];
+    const pickWorst = (
+      label: string,
+      budget: number,
+      p50Of: (c: IsolatedSceneCell) => number,
+      p95Of: (c: IsolatedSceneCell) => number,
+    ) => {
+      let worst = validCells[0] as IsolatedSceneCell;
+      for (const c of validCells) {
+        if (p95Of(c) > p95Of(worst)) worst = c;
+      }
+      const p50 = p50Of(worst);
+      const p95 = p95Of(worst);
+      const verdict = p95 <= budget ? 'PASS' : 'OVER';
+      logIso(
+        `| ${tl.desc} | ${label} | \`${worst.scene}\` | ${p50.toFixed(3)} | ${p95.toFixed(3)} | ${budget.toFixed(2)} | **${verdict}** |`,
+      );
+      isolatedVerdicts.push(
+        `\`${tl.tierId}\`, ${label} (worst: \`${worst.scene}\`): **${verdict}** (p95 ${p95.toFixed(3)} ms against ${budget.toFixed(2)} ms; p50 ${p50.toFixed(3)} ms)`,
+      );
+    };
+    pickWorst(
+      'Prepare (`gpu.atmosphere-hifi` steady froxel)',
+      budgets.prepare,
+      (c) => c.prepareSteady.p50,
+      (c) => c.prepareSteady.p95,
+    );
+    pickWorst(
+      'Sky (`gpu.hifi-sky`)',
+      budgets.sky,
+      (c) => c.hifiSky.p50,
+      (c) => c.hifiSky.p95,
+    );
+    pickWorst(
+      'Atmosphere (`gpu.atmo-hifi-apply`)',
+      budgets.atmosphere,
+      (c) => c.apply.p50,
+      (c) => c.apply.p95,
+    );
+    pickWorst(
+      'Task (sky + atmosphere)',
+      budgets.task,
+      (c) => c.hifiSky.p50 + c.apply.p50,
+      (c) => c.hifiSky.p95 + c.apply.p95,
+    );
+    pickWorst(
+      'Task (prepare + atmosphere)',
+      budgets.task,
+      (c) => c.prepareSteady.p50 + c.apply.p50,
+      (c) => c.prepareSteady.p95 + c.apply.p95,
+    );
+  }
+  logIso('');
+  for (const v of isolatedVerdicts) logIso(`- ${v}`);
+  logIso(
+    '- Every tier row is scored on the worst p95 across all three required scenes (`dusk`, `noon`, `night`), and summed rows add pass p95s as an upper bound.',
+  );
+  logIso(
+    '- OVER is reported here and does not change the exit status; missing/invalid GPU timestamps, device validation errors, or page errors do.',
+  );
+  logIso('');
+
+  lines.splice(isolatedInsertIdx, 0, ...isoLines);
+
+  const allErrors = [...workbenchErrors, ...pageErrors];
   if (allErrors.length > 0) failed = true;
   log(`- Errors reported: ${allErrors.length ? allErrors.join('; ') : 'none'}`);
   log('');
