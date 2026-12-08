@@ -3,6 +3,10 @@
 // and Survey / Jump / Fly buttons; mouse and pen can drag to look without pointer lock
 // (a quick click still locks). Add `keyboard-look` to the flags for W A S D plus
 // arrow-key look. The overlay wiring is in `src/integration/touch-api.ts`.
+// On by default (SKELETON_DEFAULT_FLAGS, task mobile-integration #476): touch handling
+// reacts only to touch pointers and the touch panel shows only on a touch screen, and the
+// mouse settings here are the input defaults, so a mouse and keyboard laptop is unchanged.
+// `?flags=no-input-touch-and-drag-look` turns it off.
 import { parseFlags } from '@arcward/core';
 import { defaultBindings, keyboardLookBindings } from '@arcward/input';
 import type { FeatureFlag } from '../skeleton/flags.ts';
