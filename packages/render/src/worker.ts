@@ -42,25 +42,54 @@ export interface RenderWorkerHooks {
 export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
   let renderer: Renderer | null = null;
   let input: SnapshotReader | null = null;
+  let stopViewListen: (() => void) | null = null;
+  let snapshotPort: MessagePort | null = null;
+  let initializing = false;
   let running = false;
   let firstSent = false;
   let stopped = false;
+  let pendingFrameId: number | null = null;
+  let pendingUsedTimeout = false;
   // Messages that arrive while the device is still being created are applied after it.
   const early: MainToRender[] = [];
 
   const post = (m: RenderToMain, transfer?: TransferItem[]): void => {
-    if (transfer) scope.postMessage(m, transfer);
-    else scope.postMessage(m);
+    if (stopped) return;
+    try {
+      if (transfer) scope.postMessage(m, transfer);
+      else scope.postMessage(m);
+    } catch {
+      // Scope may already be closing or detached.
+    }
   };
-  const raf =
-    scope.requestAnimationFrame?.bind(scope) ??
-    ((cb: (t: number) => void) => setTimeout(() => cb(performance.now()), 16) as unknown as number);
+  const scheduleFrame = (cb: (t: number) => void): void => {
+    if (stopped) return;
+    if (typeof scope.requestAnimationFrame === 'function') {
+      pendingUsedTimeout = false;
+      pendingFrameId = scope.requestAnimationFrame(cb);
+    } else {
+      pendingUsedTimeout = true;
+      pendingFrameId = setTimeout(() => cb(performance.now()), 16) as unknown as number;
+    }
+  };
+  const cancelScheduledFrame = (): void => {
+    if (pendingFrameId === null) return;
+    const id = pendingFrameId;
+    pendingFrameId = null;
+    if (pendingUsedTimeout) {
+      clearTimeout(id);
+    } else {
+      const cancellable = scope as WorkerScope & { cancelAnimationFrame?: (h: number) => void };
+      cancellable.cancelAnimationFrame?.(id);
+    }
+  };
 
   // The time between frames: the frame rate itself, which `render.frame` (CPU time) and
   // the `gpu.*` passes cannot show (#267). Created lazily, after `initObs`.
   let interval: FrameIntervalMeter | null = null;
 
   const tick = (t: number): void => {
+    pendingFrameId = null;
     if (stopped || !renderer) return;
     interval ??= new FrameIntervalMeter(obs.hist(FRAME_INTERVAL_METRIC));
     interval.frame(t);
@@ -73,12 +102,12 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       firstSent = true;
       post({ v: PROTOCOL_VERSION, type: 'firstFrame', ms: Math.round(renderer.firstFrameMs) });
     }
-    raf(tick);
+    scheduleFrame(tick);
   };
 
   const apply = (m: MainToRender): void => {
     const r = renderer;
-    if (!r) return;
+    if (stopped || !r) return;
     switch (m.type) {
       case 'resize':
         r.resize(m.width, m.height, m.dpr);
@@ -123,10 +152,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         r.setShaderDebug(m.mode, m.splitX);
         break;
       case 'probeShaderDebug':
-        void r.probeShaderDebug(m.normX, m.normY).then((probe) => {
-          if (!probe || stopped) return;
-          post({ v: PROTOCOL_VERSION, type: 'shaderDebugProbe', ...probe });
-        });
+        void r.probeShaderDebug(m.normX, m.normY).then(
+          (probe) => {
+            if (!probe || stopped) return;
+            post({ v: PROTOCOL_VERSION, type: 'shaderDebugProbe', ...probe });
+          },
+          () => {
+            // Ignore probe readback errors on lost/destroyed devices.
+          },
+        );
         break;
       case 'snapshot':
         if (m.name === 'input') input?.receive(m);
@@ -149,7 +183,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       name: 'view',
       bytes: VIEW_SNAPSHOT_BYTES,
     });
-    view.listen(m.snapshotPort);
+    snapshotPort = m.snapshotPort;
+    stopViewListen = view.listen(m.snapshotPort);
     input = new SnapshotReader(asShared(m.snapshots.input), {
       name: 'input',
       bytes: INPUT_SNAPSHOT_BYTES,
@@ -176,19 +211,24 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       renderer = r;
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
+      if (stopped) {
+        r.destroy();
+        return;
+      }
       const reason = e instanceof Error ? e.message : String(e);
       obs.error(e, { kind: 'render.fatal' });
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;
     }
     for (const e of early.splice(0)) apply(e);
-    if (!running) {
+    if (!stopped && !running) {
       running = true;
-      raf(tick);
+      scheduleFrame(tick);
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
+  const onMessage = (ev: MessageEvent): void => {
+    if (stopped) return;
     const m = ev.data as unknown;
     if (!isMessage(m)) return;
     const msg = m as MainToRender;
@@ -200,12 +240,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       }
     }
     if (msg.type === 'init') {
-      if (renderer || running) return;
+      if (initializing || renderer || running) return;
+      initializing = true;
       void init(msg);
     } else if (renderer) apply(msg);
     else if (msg.type === 'snapshot') input?.receive(msg);
     else early.push(msg);
-  });
+  };
+  scope.addEventListener('message', onMessage);
 
   return {
     get renderer() {
@@ -213,7 +255,24 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     },
     /** Stops drawing and releases the GPU, also if called while the device is being created. */
     stop() {
+      if (stopped) return;
       stopped = true;
+      cancelScheduledFrame();
+      const removable = scope as WorkerScope & {
+        removeEventListener?: WorkerScope['addEventListener'];
+      };
+      removable.removeEventListener?.('message', onMessage);
+      early.length = 0;
+      stopViewListen?.();
+      stopViewListen = null;
+      if (snapshotPort) {
+        try {
+          snapshotPort.close();
+        } catch {
+          // Ignore close errors on stubbed or already-closed ports.
+        }
+        snapshotPort = null;
+      }
       renderer?.destroy();
       renderer = null;
     },
