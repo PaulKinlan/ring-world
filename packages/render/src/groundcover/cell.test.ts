@@ -1,0 +1,230 @@
+import { plantSpecies } from '@arcward/content';
+import { CIRC_QUANTUM_M, floorMod, TILE_BASE_M } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import {
+  CELL_SIZE_M,
+  CELL_WRAP_COUNT,
+  CELL_WRAP_U_COUNT,
+  CELLS_PER_HA,
+  cellClumpNoise,
+  computeFadeFactor,
+  computeGridFrameInto,
+  createGridFrame,
+  effectiveCellDensity,
+  evalCellSample,
+  GROUNDCOVER_RANGE_M,
+  hashCell2D,
+  hashToUnit,
+  MAX_GROUNDCOVER_SPEED_MPS,
+  wrapWorldCellS,
+} from './cell.ts';
+
+describe('groundcover cell hash, invariance, fade, and density', () => {
+  it('produces identical world cell hashes and blade geometry regardless of camera motion or rebase', () => {
+    const greatRing = debugRing(9.6e11);
+    const C = greatRing.circumferenceM;
+
+    // Pick a fixed real-world cell near a great-ring seam & across floating-origin rebases.
+    const targetTs0 = 1_234_567;
+    const targetRelCellInTileS = 100; // 50.0 m into targetTs0 (within 30 m of all test cameras)
+    const targetCellU = -45;
+    const targetWrapS = wrapWorldCellS(targetTs0, targetRelCellInTileS * CELL_SIZE_M);
+
+    const cameras = [
+      // Close behind the target cell, origin = camera tile
+      {
+        cam: { ts0: targetTs0, s: 42.2, u: -20.1, h: 12 },
+        origin: { absS: targetTs0 * TILE_BASE_M, u: 0 },
+      },
+      // Crossed into the next 64 m tile, floating origin rebased +1000 m away
+      {
+        cam: { ts0: targetTs0 + 1, s: 2.9, u: -18.3, h: 12 },
+        origin: { absS: (targetTs0 + 16) * TILE_BASE_M + 12.5, u: 500 },
+      },
+      // Just ahead of the target cell in the same tile
+      {
+        cam: { ts0: targetTs0, s: 58.4, u: -22.8, h: 12 },
+        origin: { absS: (targetTs0 - 20) * TILE_BASE_M, u: -300 },
+      },
+    ];
+
+    const grid = createGridFrame();
+    let baseline: ReturnType<typeof evalCellSample> | null = null;
+
+    for (const view of cameras) {
+      computeGridFrameInto(view.cam, view.origin, C, 0, 0, 1.2, 16 / 9, 'low', 10, true, grid);
+      expect(grid.enabled).toBe(true);
+
+      // Compute relative cell offset from this frame's 3x3 table corner back to our fixed cell.
+      const tableS0Cells = grid.tableTileTs0 * 128;
+      const targetS0Cells = targetTs0 * 128 + targetRelCellInTileS;
+      const relCellS = targetS0Cells - tableS0Cells;
+      const relCellU = targetCellU - grid.tableTileTu * 128;
+
+      expect(relCellS).toBeGreaterThanOrEqual(0);
+      expect(relCellS).toBeLessThan(3 * 128);
+      expect(relCellU).toBeGreaterThanOrEqual(0);
+      expect(relCellU).toBeLessThan(3 * 128);
+
+      const cs = floorMod(grid.tableWrapCellS + relCellS, CELL_WRAP_COUNT);
+      const cu = floorMod(grid.tableWrapCellU + relCellU, CELL_WRAP_U_COUNT);
+      expect(cs).toBe(targetWrapS);
+
+      const sample = evalCellSample({
+        wrapCellS: cs,
+        cellU: cu,
+        relCellS,
+        relCellU,
+        camDs: grid.camDs,
+        camDu: grid.camDu,
+        tableOriginDs: grid.tableOriginDs,
+        tableOriginDu: grid.tableOriginDu,
+        maxRangeM: grid.maxRangeM,
+        densityPerHa: 22_000,
+        clumping: 0.55,
+        slopeTan: 0.1,
+        slopeMaxDeg: 35,
+        heightM: 40,
+        altitudeMinM: 0,
+        altitudeMaxM: 500,
+        materialAllowed: true,
+      });
+
+      if (!baseline) {
+        baseline = sample;
+      } else {
+        expect(sample.cellS).toBe(baseline.cellS);
+        expect(sample.cellU).toBe(baseline.cellU);
+        expect(sample.jitterS).toBe(baseline.jitterS);
+        expect(sample.jitterU).toBe(baseline.jitterU);
+        expect(sample.spawnDraw).toBe(baseline.spawnDraw);
+        expect(sample.effectiveDensity).toBe(baseline.effectiveDensity);
+        expect(sample.angleRad).toBe(baseline.angleRad);
+        expect(sample.heightU).toBe(baseline.heightU);
+        expect(sample.tintU).toBe(baseline.tintU);
+        expect(sample.speciesPickU).toBe(baseline.speciesPickU);
+        expect(sample.visible).toBe(baseline.visible);
+      }
+    }
+  });
+
+  it('wraps cell hashes seamlessly across the s = 0 ring boundary', () => {
+    const orbitalRing = debugRing();
+    const C = orbitalRing.circumferenceM;
+    const totalTiles = C / TILE_BASE_M;
+    const lastTileTs0 = totalTiles - 1;
+
+    // Step across tile (lastTileTs0 -> 0): cells at end of last tile & start of tile 0
+    // wrap seamlessly without discontinuities.
+    expect(wrapWorldCellS(lastTileTs0, 0)).toBe(
+      floorMod(wrapWorldCellS(0, 0) - 128, CELL_WRAP_COUNT),
+    );
+    expect(CIRC_QUANTUM_M / CELL_SIZE_M).toBe(CELL_WRAP_COUNT);
+  });
+
+  it('fades smoothly to zero over the outer 25% of range for both low and high quality', () => {
+    for (const quality of ['low', 'high'] as const) {
+      const range = GROUNDCOVER_RANGE_M[quality];
+      const fadeStart = range * 0.75;
+      expect(computeFadeFactor(0, range)).toBe(1);
+      expect(computeFadeFactor(fadeStart * 0.5, range)).toBe(1);
+      expect(computeFadeFactor(fadeStart, range)).toBe(1);
+      const mid = computeFadeFactor((fadeStart + range) * 0.5, range);
+      expect(mid).toBeCloseTo(0.5, 6);
+      expect(computeFadeFactor(range, range)).toBe(0);
+      expect(computeFadeFactor(range + 5, range)).toBe(0);
+    }
+    expect(GROUNDCOVER_RANGE_M.low).toBe(30);
+    expect(GROUNDCOVER_RANGE_M.high).toBe(60);
+  });
+
+  it('matches each @arcward/content groundcover species density over a large uniform patch', () => {
+    const covers = plantSpecies().filter((s) => s.kind === 'groundcover');
+    expect(covers.length).toBeGreaterThanOrEqual(4);
+
+    // 200 x 200 cells = 40,000 cells = 1 hectare (multiple coarse 16-cell clump periods)
+    const side = 200;
+    for (const sp of covers) {
+      let spawned = 0;
+      let totalEff = 0;
+      const expectedProb = sp.densityPerHa / CELLS_PER_HA;
+      for (let u = 0; u < side; u++) {
+        for (let s = 0; s < side; s++) {
+          const clump = cellClumpNoise(s + 1000, u + 2000);
+          const eff = effectiveCellDensity(sp.densityPerHa, sp.clumping, clump);
+          totalEff += eff;
+          const draw = hashToUnit(hashCell2D(s + 1000, u + 2000, 37));
+          if (draw < eff) spawned++;
+        }
+      }
+      const meanEff = totalEff / (side * side);
+      const observedDensity = spawned / (side * side);
+      expect(meanEff, `${sp.id} expected eff density`).toBeCloseTo(expectedProb, 2);
+      expect(Math.abs(observedDensity - expectedProb), `${sp.id} observed density`).toBeLessThan(
+        0.025,
+      );
+    }
+  });
+
+  it('respects material, slope, and altitude habitat constraints and cuts off above 50 m/s', () => {
+    const base = {
+      wrapCellS: 512,
+      cellU: 128,
+      camDs: 0.25,
+      camDu: 0.25,
+      tableOriginDs: 0,
+      tableOriginDu: 0,
+      maxRangeM: 30,
+      densityPerHa: 40_000, // force spawnDraw check pass when eligible
+      clumping: 0,
+      slopeTan: 0.1,
+      slopeMaxDeg: 30,
+      heightM: 50,
+      altitudeMinM: 1,
+      altitudeMaxM: 600,
+      materialAllowed: true,
+    };
+
+    expect(evalCellSample(base).visible).toBe(true);
+    expect(evalCellSample({ ...base, materialAllowed: false }).visible).toBe(false);
+    expect(evalCellSample({ ...base, slopeTan: 0.9 }).visible).toBe(false);
+    expect(evalCellSample({ ...base, heightM: 0.5 }).visible).toBe(false);
+    expect(evalCellSample({ ...base, heightM: 700 }).visible).toBe(false);
+
+    const grid = createGridFrame();
+    const cam = { ts0: 5, s: 12, u: 8, h: 10 };
+    const origin = { absS: 5 * TILE_BASE_M, u: 0 };
+    computeGridFrameInto(
+      cam,
+      origin,
+      debugRing().circumferenceM,
+      0,
+      0,
+      1.2,
+      16 / 9,
+      'low',
+      MAX_GROUNDCOVER_SPEED_MPS,
+      true,
+      grid,
+    );
+    expect(grid.enabled).toBe(true);
+    expect(grid.instanceCount).toBeGreaterThan(0);
+
+    computeGridFrameInto(
+      cam,
+      origin,
+      debugRing().circumferenceM,
+      0,
+      0,
+      1.2,
+      16 / 9,
+      'low',
+      MAX_GROUNDCOVER_SPEED_MPS + 0.1,
+      true,
+      grid,
+    );
+    expect(grid.enabled).toBe(false);
+    expect(grid.instanceCount).toBe(0);
+  });
+});

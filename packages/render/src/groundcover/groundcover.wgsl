@@ -1,0 +1,224 @@
+// Procedural instanced groundcover draw pass (order 240, prepended with FRAME_UNIFORMS_WGSL).
+// Reads compacted surviving clumps emitted by scatter.wgsl via drawIndexedIndirect.
+
+struct SpeciesGpu {
+  meta0: vec4<f32>,
+  meta1: vec4<f32>,
+  stem: vec4<f32>,
+  leafA: vec4<f32>,
+  leafB: vec4<f32>,
+};
+
+struct GroundCoverParams {
+  gridInfo: vec4<f32>,
+  gridCellInfo: vec4<i32>,
+  gridDims: vec4<u32>,
+  worldParams: vec4<f32>, // waterLevelM, windStrength, maxBaseDensityProb, unused
+  camFwd: vec4<f32>,
+  tiles: array<vec4<f32>, 9>,
+  materials: array<vec4<f32>, 8>,
+  matMeta: vec4<u32>,
+  species: array<SpeciesGpu, 8>,
+  // Phase of the gust, wave and flutter terms at the floating origin, time included.
+  wind: vec4<f32>,
+};
+
+struct ClumpInstance {
+  rootAndHeight: vec4<f32>,
+  slopeFadeWidth: vec4<f32>,
+  packed: vec4<u32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> params: GroundCoverParams;
+@group(0) @binding(2) var<storage, read> clumps: array<ClumpInstance>;
+
+struct VIn {
+  @location(0) bladeVert: vec4<f32>, // bladeIndex, verticalFrac, side, radialScale
+};
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) camRelPos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) col: vec3<f32>,
+  // x: verticalFrac, y: ground ao, z: bloomAccent, w: fade
+  @location(3) shading: vec4<f32>,
+};
+
+const TAU: f32 = 6.28318530718;
+// Wind wave numbers along s and u (rad/m) for the gust, wave and flutter terms: WIND_TERMS in
+// cell.ts, which cell.test.ts compares with these. The s values are whole cycles per 262,144 m.
+const WIND_KS: vec3<f32> = vec3<f32>(0.1899979, 0.47999218, 1.2500026);
+const WIND_KU: vec3<f32> = vec3<f32>(0.11, 0.31, -0.9);
+
+fn hashU32(xIn: u32) -> u32 {
+  var x = xIn;
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return x;
+}
+
+fn hashToUnit(h: u32) -> f32 {
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+fn sincSafe(x: f32) -> f32 {
+  let ax = abs(x);
+  if (ax < 1e-2) {
+    let x2 = x * x;
+    return 1.0 - x2 * (1.0 / 6.0 - x2 / 120.0);
+  }
+  return sin(x) / x;
+}
+
+@vertex
+fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
+  let inst = clumps[instIdx];
+  let rootDs = inst.rootAndHeight.x;
+  let rootDu = inst.rootAndHeight.y;
+  let groundH = inst.rootAndHeight.z;
+  let cellHeightM = inst.rootAndHeight.w;
+
+  let slope = inst.slopeFadeWidth.xy;
+  let fade = inst.slopeFadeWidth.z;
+  let baseWidthM = inst.slopeFadeWidth.w;
+
+  let foliageCol = unpack4x8unorm(inst.packed.x).rgb;
+  let rootCol = unpack4x8unorm(inst.packed.y).rgb;
+  let cellSeed = inst.packed.z;
+  let angleU = f32(inst.packed.w & 0xffffu) * (1.0 / 65535.0);
+  let bloomAccent = f32((inst.packed.w >> 16u) & 0xffu) * (1.0 / 255.0);
+
+  let bladeIdx = in.bladeVert.x;
+  let lv = in.bladeVert.y;
+  let side = in.bladeVert.z;
+  let radialScale = in.bladeVert.w;
+
+  let bHash = hashU32(cellSeed ^ (u32(bladeIdx) * 0x9e3779b1u + 0x85ebca77u));
+  let br0 = hashToUnit(bHash);
+  let br1 = hashToUnit(hashU32(bHash ^ 0xc2b2ae3du));
+
+  // Fan blades smoothly around clump center using golden-angle spacing.
+  let bAngle = angleU * TAU + bladeIdx * 2.3999632 + (br0 - 0.5) * 0.65;
+  let facing = vec2<f32>(cos(bAngle), sin(bAngle));
+  let across = vec2<f32>(-facing.y, facing.x);
+
+  let spreadR = radialScale * (0.04 + 0.09 * br1);
+  let rootOffset = vec2<f32>(cos(bAngle + 0.9), sin(bAngle + 0.9)) * spreadR;
+  let bladeS = rootDs + rootOffset.x;
+  let bladeU = rootDu + rootOffset.y;
+
+  let bladeHeight = cellHeightM * mix(0.68, 1.16, br1);
+  let w = baseWidthM * (1.0 - lv * 0.88);
+
+  // bladeS / bladeU are relative to the floating origin; params.wind holds the phase of each
+  // term at that origin, so a blade sways the same before and after a rebase.
+  let windStr = params.worldParams.y;
+  let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+  let gust = sin(windArg.x);
+  let wave = sin(windArg.y + gust * 1.35);
+  let flutter = cos(windArg.z) * 0.2;
+  let windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv * lv * bladeHeight;
+
+  let localS = across.x * side * w + facing.x * windDisp;
+  let localU = across.y * side * w + facing.y * windDisp;
+  let localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv * lv * (0.55 + 0.55 * br0));
+
+  let slopeLift = dot(slope, rootOffset);
+  let wpS = bladeS + localS;
+  let wpU = bladeU + localU;
+  let wpH = groundH + slopeLift + localH;
+
+  let dsCam = wpS - frame.originToCamera.x;
+  let duCam = wpU - frame.originToCamera.y;
+  let camH = frame.cameraRing.z;
+  let R = max(1000.0, frame.ring.x);
+  let theta = dsCam / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = sincSafe(theta);
+  let s2 = sincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
+
+  let camRelPos = vec3<f32>(
+    dsCam * s1 - wpH * sinTheta,
+    duCam,
+    (wpH - camH) + dsCam * (s2 * sinHalf) - 2.0 * wpH * (sinHalf * sinHalf),
+  );
+
+  let bladeLocalN = normalize(vec3<f32>(
+    -facing.x * 0.35 + across.x * side * 0.25,
+    -facing.y * 0.35 + across.y * side * 0.25,
+    0.88,
+  ));
+  let terrainLocalN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
+  let blendedLocalN = normalize(mix(bladeLocalN, terrainLocalN, 0.55));
+  let worldN = normalize(vec3<f32>(
+    blendedLocalN.x * cosTheta - blendedLocalN.z * sinTheta,
+    blendedLocalN.y,
+    blendedLocalN.x * sinTheta + blendedLocalN.z * cosTheta,
+  ));
+
+  let bladeCol = mix(rootCol, foliageCol * mix(0.86, 1.18, br1), smoothstep(0.0, 0.45, lv));
+  let ao = mix(0.55, 1.12, sqrt(lv)) * mix(1.0, 0.92, 1.0 - fade);
+
+  var out: VOut;
+  out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  out.camRelPos = camRelPos;
+  out.nrm = worldN;
+  out.col = bladeCol;
+  out.shading = vec4<f32>(lv, ao, bloomAccent, fade);
+  return out;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  let V = normalize(-in.camRelPos);
+  var N = normalize(in.nrm);
+  // Two-sided foliage normal orientation without ever flipping N.z underground.
+  let nDotV = dot(N, V);
+  if (nDotV < 0.0) {
+    N = normalize(N - 1.4 * nDotV * V);
+  }
+  N.z = max(N.z, 0.28);
+  N = normalize(N);
+
+  let L = normalize(frame.sunDir.xyz);
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunCol = frame.sunColor.rgb;
+  let lv = in.shading.x;
+  let ao = in.shading.y;
+  let bloomAccent = in.shading.z;
+
+  let ndotl = max(dot(N, L), 0.0);
+  let wrapDiffuse = max(0.0, (dot(N, L) + 0.65) / 1.65);
+
+  let H = normalize(L + V);
+  let ndoth = max(dot(N, H), 0.0);
+  let h2 = ndoth * ndoth;
+  let h4 = h2 * h2;
+  let h16 = h4 * h4 * h4 * h4;
+  let spec = sunCol * (h16 * 0.06 * sunVis * lv);
+
+  let backDot = max(dot(-V, L), 0.0);
+  let backPow = backDot * backDot * backDot;
+  let translucent = in.col * vec3<f32>(1.1, 1.25, 0.55) * sunCol * (backPow * sunVis * 0.55 * lv);
+
+  let rawLuma = dot(in.col, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let brightTrim = mix(1.0, 0.85, smoothstep(0.28, 0.58, rawLuma)) * (1.0 + 0.05 * bloomAccent * lv);
+  let alb = in.col * brightTrim;
+
+  let skyOcc = 0.60 + 0.40 * ndotl;
+  let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
+  let groundFill = vec3<f32>(0.05, 0.055, 0.04) * (0.15 + 0.85 * sunVis);
+  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+
+  let diffuse = alb * sunCol * (wrapDiffuse * sunVis * 2.15);
+  let color = (alb * hemi + diffuse + translucent + spec) * ao;
+  return vec4<f32>(color, 1.0);
+}

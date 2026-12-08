@@ -1,0 +1,389 @@
+import {
+  CIRC_QUANTUM_M,
+  deltaPosS,
+  INPUT_BUTTONS,
+  type InputState,
+  type RingPos,
+  type Water,
+  type WaterSample,
+} from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { heightAt, ringContext } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import { stepWorld } from '../core/sim.ts';
+import { discoverSystems } from '../core/systems.ts';
+import { input, testRing } from '../core/test-fixtures.ts';
+import type { World } from '../core/types.ts';
+import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import {
+  createFlatGround,
+  createHeightFieldGround,
+  EYE_HEIGHT_M,
+  WALK_SPEED_MPS,
+} from '../player/capsule.ts';
+import { getPlayerState, setPlayerGround } from '../player/system.ts';
+import { surveyView } from '../survey/survey.ts';
+import {
+  FLOAT_FEET_DEPTH_M,
+  SWIM_DEPTH_M,
+  SWIM_EXIT_DEPTH_M,
+  SWIM_SPEED_MPS,
+  wadeSpeedFactor,
+} from './controller.ts';
+import { getWaterState, SIM_WATER_FLAG, setWorldWater } from './state.ts';
+
+const C = 16 * CIRC_QUANTUM_M;
+const TS0 = 10;
+
+/** A fake Water: a river over the whole test area with the given surface, bed and flow. */
+function fakeWater(
+  surfaceM: number,
+  bedAt: (s: number, u: number) => number,
+  flow: { s: number; u: number } = { s: 0, u: 0 },
+  kind: WaterSample['kind'] = 'river',
+): Water {
+  return {
+    waterAt(ts0, s, u) {
+      const absS = (ts0 - TS0) * 64 + s;
+      const depthM = surfaceM - bedAt(absS, u);
+      if (depthM <= 0) return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      return { kind, surfaceM, depthM, flowS: flow.s, flowU: flow.u };
+    },
+  };
+}
+
+interface Rig {
+  w: World;
+  run(ticks: number, inp?: Partial<InputState>): void;
+  foot(): RingPos;
+}
+
+function rig(opts: {
+  bedAt: (s: number, u: number) => number;
+  surfaceM: number;
+  flow?: { s: number; u: number };
+  startU?: number;
+  startH?: number;
+  flags?: string[];
+}): Rig {
+  const ring = { ...testRing(C), gravityG: 1 };
+  const w = createWorld(opts.flags ?? [SIM_WATER_FLAG]);
+  const startU = opts.startU ?? 0;
+  const startFoot = opts.startH ?? opts.bedAt(0, startU);
+  setRing(w, ring, { ts0: TS0, s: 0, u: startU, h: startFoot + EYE_HEIGHT_M }, [0, 0]);
+  setPlayerGround(
+    w,
+    createHeightFieldGround((ts0, s, u) => opts.bedAt((ts0 - TS0) * 64 + s, u), C),
+  );
+  setWorldWater(w, fakeWater(opts.surfaceM, opts.bedAt, opts.flow));
+  const systems = discoverSystems();
+  const consumed = { x: 0, y: 0 };
+  return {
+    w,
+    run(ticks, inp = {}) {
+      for (let t = 0; t < ticks; t++) stepWorld(w, systems, input(inp), consumed);
+    },
+    foot() {
+      const p = w.view.pos;
+      return { ts0: p.ts0, s: p.s, u: p.u, h: p.h - EYE_HEIGHT_M };
+    },
+  };
+}
+
+const ORIGIN: RingPos = { ts0: TS0, s: 0, u: 0, h: 0 };
+
+describe('water system', () => {
+  it('runs after the clock and before fly and the player', () => {
+    const names = discoverSystems().map((s) => s.name);
+    expect(names.indexOf('clock')).toBeLessThan(names.indexOf('water'));
+    expect(names.indexOf('water')).toBeLessThan(names.indexOf('fly'));
+    expect(names.indexOf('water')).toBeLessThan(names.indexOf('player'));
+  });
+
+  it('stores the water at the player: kind, depth over the bed, depth at the feet, flow', () => {
+    const r = rig({ bedAt: () => 0, surfaceM: 0.9, flow: { s: 0.5, u: -0.2 } });
+    r.run(2);
+    const st = getWaterState(r.w);
+    expect(st.kind).toBe('river');
+    expect(st.depthM).toBeCloseTo(0.9, 6);
+    expect(st.feetDepthM).toBeCloseTo(0.9, 2);
+    expect(st.flowS).toBe(0.5);
+    expect(st.flowU).toBe(-0.2);
+    expect(st.mode).toBe('wade');
+  });
+});
+
+describe('walking, wading and swimming', () => {
+  it('walks at full speed in water shallower than 0.4 m', () => {
+    const r = rig({ bedAt: () => 0, surfaceM: 0.3 });
+    r.run(1);
+    const before = r.foot();
+    r.run(60, { moveY: 1 });
+    expect(getWaterState(r.w).mode).toBe('walk');
+    expect(deltaPosS(before, r.foot(), C)).toBeCloseTo(WALK_SPEED_MPS, 3);
+  });
+
+  it('wades more slowly the deeper the water', () => {
+    const speeds: number[] = [];
+    for (const depth of [0.6, 0.9, 1.3]) {
+      const r = rig({ bedAt: () => 0, surfaceM: depth });
+      r.run(1);
+      const before = r.foot();
+      r.run(60, { moveY: 1 });
+      expect(getWaterState(r.w).mode).toBe('wade');
+      const v = deltaPosS(before, r.foot(), C);
+      expect(v).toBeCloseTo(WALK_SPEED_MPS * wadeSpeedFactor(depth), 3);
+      speeds.push(v);
+    }
+    expect(speeds[0]).toBeGreaterThan(speeds[1] as number);
+    expect(speeds[1]).toBeGreaterThan(speeds[2] as number);
+    expect(speeds[2]).toBeGreaterThan(0.5);
+  });
+
+  it('starts swimming past 1.4 m on a shelving bed, floats at the surface, and stands up again', () => {
+    // Bed falls 5 cm per metre toward +u; the surface is at 0. Depth 1.4 m at u = 28 m.
+    const bedAt = (_s: number, u: number) => -0.05 * Math.max(0, u);
+    const r = rig({ bedAt, surfaceM: 0, startU: 20 });
+    r.w.view.yaw = Math.PI / 2; // face +u
+    r.run(1);
+    expect(getWaterState(r.w).mode).toBe('wade');
+
+    // Wade out until swimming.
+    let swamAtU = Number.NaN;
+    for (let t = 0; t < 60 * 30 && Number.isNaN(swamAtU); t++) {
+      r.run(1, { moveY: 1 });
+      if (getWaterState(r.w).mode === 'swim') swamAtU = r.foot().u;
+    }
+    expect(swamAtU).toBeGreaterThan(SWIM_DEPTH_M / 0.05 - 0.5);
+    expect(swamAtU).toBeLessThan(SWIM_DEPTH_M / 0.05 + 1);
+
+    // Swim further out and rest: the swimmer floats with the eyes just above the surface.
+    r.run(60 * 4, { moveY: 1 });
+    r.run(60 * 3);
+    expect(getWaterState(r.w).mode).toBe('swim');
+    expect(r.foot().h).toBeCloseTo(-FLOAT_FEET_DEPTH_M, 1);
+    expect(r.w.view.pos.h).toBeGreaterThan(0);
+    expect(getPlayerState(r.w)?.grounded).toBe(false);
+
+    // Swim back toward the shore: stands up below the exit depth and wades again.
+    r.w.view.yaw = -Math.PI / 2;
+    let stoodAtU = Number.NaN;
+    for (let t = 0; t < 60 * 30 && Number.isNaN(stoodAtU); t++) {
+      r.run(1, { moveY: 1 });
+      if (getWaterState(r.w).mode !== 'swim') stoodAtU = r.foot().u;
+    }
+    expect(stoodAtU).toBeLessThan(SWIM_EXIT_DEPTH_M / 0.05 + 0.1);
+    expect(stoodAtU).toBeGreaterThan(SWIM_EXIT_DEPTH_M / 0.05 - 1);
+    r.run(30, { moveY: 1 });
+    expect(getWaterState(r.w).mode).toBe('wade');
+    expect(getPlayerState(r.w)?.grounded).toBe(true);
+    // Feet on the bed, never inside it.
+    const f = r.foot();
+    expect(f.h).toBeGreaterThanOrEqual(bedAt(0, f.u) - 1e-3);
+  });
+
+  it('swims at swim speed in still water', () => {
+    const r = rig({ bedAt: () => -5, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(60);
+    expect(getWaterState(r.w).mode).toBe('swim');
+    const before = r.foot();
+    r.run(60, { moveY: 1 });
+    expect(deltaPosS(before, r.foot(), C)).toBeCloseTo(SWIM_SPEED_MPS, 2);
+  });
+
+  it('is carried downstream at the flow speed', () => {
+    const flow = { s: 1.5, u: 0.4 };
+    const r = rig({ bedAt: () => -5, surfaceM: 0, flow, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(60);
+    const before = r.foot();
+    r.run(60 * 2);
+    const after = r.foot();
+    expect(deltaPosS(before, after, C) / 2).toBeCloseTo(flow.s, 3);
+    expect((after.u - before.u) / 2).toBeCloseTo(flow.u, 3);
+  });
+
+  it('wading is pushed by the current, more the deeper it is', () => {
+    const flow = { s: 1, u: 0 };
+    const shallow = rig({ bedAt: () => 0, surfaceM: 0.6, flow });
+    const deep = rig({ bedAt: () => 0, surfaceM: 1.2, flow });
+    for (const r of [shallow, deep]) r.run(1);
+    const b0 = shallow.foot();
+    const b1 = deep.foot();
+    shallow.run(60);
+    deep.run(60);
+    const v0 = deltaPosS(b0, shallow.foot(), C);
+    const v1 = deltaPosS(b1, deep.foot(), C);
+    expect(v0).toBeCloseTo(0.2, 3);
+    expect(v1).toBeCloseTo(0.8, 3);
+  });
+
+  it('dives with crouch and rises back with jump', () => {
+    const r = rig({ bedAt: () => -10, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(30);
+    r.run(120, { buttons: INPUT_BUTTONS.crouch });
+    const dived = r.foot().h;
+    expect(dived).toBeLessThan(-FLOAT_FEET_DEPTH_M - 1.5);
+    expect(getWaterState(r.w).mode).toBe('swim');
+    r.run(240, { buttons: INPUT_BUTTONS.jump });
+    expect(r.foot().h).toBeGreaterThan(dived + 1.5);
+    expect(r.foot().h).toBeLessThan(0);
+  });
+
+  it('a dive stops at the bed', () => {
+    const r = rig({ bedAt: () => -3, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(60 * 5, { buttons: INPUT_BUTTONS.crouch });
+    expect(r.foot().h).toBeGreaterThanOrEqual(-3 - 1e-3);
+    expect(r.foot().h).toBeLessThan(-2.9);
+  });
+
+  it('swimming forward along the bed while diving keeps its horizontal speed', () => {
+    const r = rig({ bedAt: () => -3, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(60 * 4, { buttons: INPUT_BUTTONS.crouch });
+    expect(r.foot().h).toBeLessThan(-2.9);
+    const before = r.foot();
+    r.run(60, { moveY: 1, buttons: INPUT_BUTTONS.crouch });
+    expect(deltaPosS(before, r.foot(), C)).toBeCloseTo(SWIM_SPEED_MPS, 2);
+    expect(r.foot().h).toBeGreaterThanOrEqual(-3 - 1e-3);
+  });
+
+  it('a swimmer moved above deep water falls under gravity, not water drag', () => {
+    const r = rig({ bedAt: () => -20, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(60);
+    expect(getWaterState(r.w).mode).toBe('swim');
+    teleport(r.w, { ...r.w.view.pos, h: 50 + EYE_HEIGHT_M }, [0, 0]);
+    r.run(30);
+    expect(getWaterState(r.w).mode).not.toBe('swim');
+    // Free fall for 0.5 s at 1 g is about 1.23 m; water drag would allow at most 0.6 m.
+    expect(r.foot().h).toBeLessThan(50 - 1);
+    r.run(60 * 8);
+    expect(getWaterState(r.w).mode).toBe('swim');
+  });
+
+  it('a long fall into deep water ends floating, not on the bed', () => {
+    const r = rig({ bedAt: () => -20, surfaceM: 0, startH: 30 });
+    r.run(60 * 8);
+    expect(getWaterState(r.w).mode).toBe('swim');
+    expect(r.foot().h).toBeCloseTo(-FLOAT_FEET_DEPTH_M, 1);
+  });
+
+  it('fly mode ignores water', () => {
+    const flow = { s: 2, u: 0 };
+    const r = rig({ bedAt: () => -5, surfaceM: 0, flow, startH: -FLOAT_FEET_DEPTH_M });
+    setMode(r.w, 'fly');
+    const before = { ...r.w.view.pos };
+    r.run(60);
+    expect(getWaterState(r.w).kind).toBe('none');
+    expect(getWaterState(r.w).mode).toBe('dry');
+    expect(deltaPosS(before, r.w.view.pos, C)).toBeCloseTo(0, 9);
+    expect(r.w.view.pos.h).toBeCloseTo(before.h, 9);
+  });
+
+  it('does nothing without ?flags=sim-water', () => {
+    const r = rig({ bedAt: () => 0, surfaceM: 1.2, flow: { s: 1, u: 0 }, flags: [] });
+    r.run(1);
+    const before = r.foot();
+    r.run(60, { moveY: 1 });
+    expect(getWaterState(r.w).kind).toBe('none');
+    expect(deltaPosS(before, r.foot(), C)).toBeCloseTo(WALK_SPEED_MPS, 3);
+  });
+
+  it('walks as before on dry ground with the flag on', () => {
+    const ring = { ...testRing(C), gravityG: 1 };
+    const w = createWorld([SIM_WATER_FLAG]);
+    setRing(w, ring, { ...ORIGIN, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, createFlatGround(C, 0));
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+    for (let t = 0; t < 60; t++) stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    expect(deltaPosS(ORIGIN, w.view.pos, C)).toBeCloseTo(WALK_SPEED_MPS, 4);
+    expect(getWaterState(w).mode).toBe('dry');
+  });
+});
+
+describe('survey reads water', () => {
+  const { spec } = ringSpecFromName('survey-water', presets.small);
+  const ctx = ringContext(spec);
+  const pos: RingPos = { ts0: 5, s: 10, u: 0, h: 0 };
+  const groundH = heightAt(ctx, pos.ts0, pos.s, pos.u);
+  pos.h = groundH + 3 + EYE_HEIGHT_M;
+
+  it('reports the water kind and depth where the ray meets the surface', () => {
+    const depth = 2.5;
+    const water: Water = {
+      waterAt(ts0, s, u) {
+        const bed = heightAt(ctx, ts0, s, u);
+        return {
+          kind: 'lake',
+          surfaceM: groundH + depth,
+          depthM: groundH + depth - bed,
+          flowS: 0,
+          flowU: 0,
+        };
+      },
+    };
+    const view = { pos, yaw: 0, pitch: -Math.PI / 4 };
+    const dry = surveyView(ctx, view);
+    const wet = surveyView(ctx, view, water);
+    expect(dry.water).toBeUndefined();
+    expect(wet.kind).toBe('ground');
+    expect(wet.water?.kind).toBe('lake');
+    expect(wet.water?.depthM).toBeGreaterThan(0);
+    expect(wet.distanceM).toBeLessThan(dry.distanceM as number);
+    // Eye is (3 + 1.65 - 2.5) m above the surface; at 45 deg the ray meets it at sqrt(2) times that.
+    expect(wet.distanceM).toBeCloseTo((3 + EYE_HEIGHT_M - depth) * Math.SQRT2, 6);
+  });
+
+  it('sees water in front of a dry far bank', () => {
+    // A lake only in a band 5 to 8 m ahead along s, its surface 1 m above the ground there; the
+    // ray (pitch -10 deg) passes over the band and lands on dry ground far beyond it.
+    const water: Water = {
+      waterAt(ts0, s, u) {
+        const ds = (ts0 - pos.ts0) * 64 + (s - pos.s);
+        if (ds < 5 || ds > 8 || Math.abs(u - pos.u) > 5) {
+          return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+        }
+        const bed = heightAt(ctx, ts0, s, u);
+        return { kind: 'lake', surfaceM: bed + 100, depthM: 100, flowS: 0, flowU: 0 };
+      },
+    };
+    const view = { pos, yaw: 0, pitch: (-10 * Math.PI) / 180 };
+    const dry = surveyView(ctx, view);
+    const wet = surveyView(ctx, view, water);
+    expect(dry.water).toBeUndefined();
+    expect(wet.water?.kind).toBe('lake');
+    expect(wet.distanceM).toBeGreaterThan(4.9);
+    expect(wet.distanceM).toBeLessThan(8.2);
+  });
+
+  it('follows a sloping river surface to where the ray really meets it', () => {
+    // Surface falls 0.05 m per metre along s from 1 m under the eye. Pitched down 0.1 rad, the
+    // ray falls faster and meets it about 20 m out; a flat-plane guess would say about 10 m.
+    const surfaceAt = (ds: number) => pos.h - 1 - 0.05 * ds;
+    const water: Water = {
+      waterAt(ts0, s, u) {
+        const ds = (ts0 - pos.ts0) * 64 + (s - pos.s);
+        const surf = surfaceAt(ds);
+        const bed = heightAt(ctx, ts0, s, u);
+        if (surf <= bed)
+          return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+        return { kind: 'river', surfaceM: surf, depthM: surf - bed, flowS: 1, flowU: 0 };
+      },
+    };
+    const pitch = -0.1;
+    const res = surveyView(ctx, { pos, yaw: 0, pitch }, water);
+    expect(res.water?.kind).toBe('river');
+    // h(t) = pos.h + t sin(p) meets pos.h - 1 - 0.05 t cos(p) at t = -1 / (sin(p) + 0.05 cos(p)).
+    const t = -1 / (Math.sin(pitch) + 0.05 * Math.cos(pitch));
+    expect(t).toBeGreaterThan(19);
+    expect(res.distanceM).toBeCloseTo(t, 3);
+  });
+
+  it('leaves dry ground and groundwater alone', () => {
+    const water: Water = {
+      waterAt: () => ({ kind: 'groundwater', surfaceM: -100, depthM: 3, flowS: 0, flowU: 0 }),
+    };
+    const res = surveyView(ctx, { pos, yaw: 0, pitch: -Math.PI / 4 }, water);
+    expect(res.kind).toBe('ground');
+    expect(res.water).toBeUndefined();
+  });
+});

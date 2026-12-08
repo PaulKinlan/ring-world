@@ -130,6 +130,8 @@ const panel: Panel = {
       }
     };
     doc.addEventListener('pointerlockchange', syncVisibility);
+    // Drag-to-look and touch look aim without pointer lock (#381).
+    const offAiming = api.subscribeAiming?.(() => syncVisibility());
     syncVisibility();
 
     return {
@@ -139,6 +141,7 @@ const panel: Panel = {
       },
       destroy() {
         doc.removeEventListener('pointerlockchange', syncVisibility);
+        offAiming?.();
       },
     };
   },

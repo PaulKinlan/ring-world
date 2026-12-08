@@ -143,6 +143,18 @@ groundwater, edited). The controller (swimming, 21), the survey pointer, life (1
 audio (25) and survival all ask it; nobody reads the river data directly. It runs on
 the CPU (gameplay is never decided on the GPU) and checks edits first, then generation.
 
+**As built (task `sim-water`, 2026-12-08, behind `?flags=sim-water`).** A sim system
+(`packages/sim/src/water/`, order 50) samples `waterAt` under the player each walk tick into a
+`WaterState` (kind, depth over the bed, depth at the feet, flow, mode). The controller then:
+walks as on land below 0.4 m; wades from 0.4 to 1.4 m, at 100% down to 40% of land speed with
+depth, pushed by the current in proportion (0 at 0.4 m, the full flow at 1.4 m); swims above
+1.4 m (stands again below 1.25 m, so the switch does not flicker), floating with the feet
+1.35 m under the surface, at 1 m/s (1.8 running) plus the flow, jump rising and crouch diving
+at 1.2 m/s, the bed and banks still solid. Falling into deep water ends in a float; there is
+no fall damage anywhere yet. Fly mode and camera paths ignore water. The survey reports
+`SurveyResult.water` (kind and depth where the ray meets the surface). Groundwater is not
+surface water: you cannot wade in it. Tuning: proposed decision `2026-12-08-sim-water-tuning`.
+
 ## When players change water (WA2, WA3)
 
 Water is the hardest thing to make both shareable and fun: a full fluid simulation is
