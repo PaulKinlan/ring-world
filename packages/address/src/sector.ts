@@ -1,0 +1,52 @@
+import { numberToWord, wordToNumber } from './syllables.ts';
+
+/** Sector index along the ring: [0, 2^32). */
+export const SECTOR_I_LIMIT = 2 ** 32;
+/** Sector index across the ring: [0, 2^16). */
+export const SECTOR_J_LIMIT = 2 ** 16;
+
+const CHECK_LIMIT = 16;
+// 375^4 > 2^32 and 375^3 > 2^20, counting the shorter words too.
+const MAX_I_SYLLABLES = 4;
+const MAX_J_SYLLABLES = 3;
+
+/**
+ * The 4-bit check folded into the second word. A mixing hash of both indices, so a typo
+ * in either word, or the two words swapped, is caught 15 times in 16. The salt was
+ * chosen so that the example in 07, `tavu-mirel`, is a valid sector.
+ */
+function check(i: number, j: number): number {
+  let h = Math.imul(i ^ 0x2c1b3c7a, 0x9e3779b1);
+  h ^= Math.imul(j ^ (h >>> 15), 0x85ebca77);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae3d);
+  h ^= h >>> 16;
+  return (h >>> 0) % CHECK_LIMIT;
+}
+
+/**
+ * Grid index to a sector name such as `tavu-mirel`. The first word is `i`; the second
+ * carries `j` and the check value. Small indices give short words.
+ */
+export function encodeSector(i: number, j: number): string {
+  if (!Number.isInteger(i) || i < 0 || i >= SECTOR_I_LIMIT) {
+    throw new RangeError(`sector i out of range: ${i}`);
+  }
+  if (!Number.isInteger(j) || j < 0 || j >= SECTOR_J_LIMIT) {
+    throw new RangeError(`sector j out of range: ${j}`);
+  }
+  return `${numberToWord(i)}-${numberToWord(j * CHECK_LIMIT + check(i, j))}`;
+}
+
+/** Sector name to grid index, or null if it is not a valid name (bad syllables, out of range, or a failed check). */
+export function decodeSector(name: string): [number, number] | null {
+  const parts = name.trim().toLowerCase().split('-');
+  if (parts.length !== 2) return null;
+  const i = wordToNumber(parts[0] ?? '', MAX_I_SYLLABLES);
+  const jc = wordToNumber(parts[1] ?? '', MAX_J_SYLLABLES);
+  if (i === null || jc === null || i >= SECTOR_I_LIMIT) return null;
+  const c = jc % CHECK_LIMIT;
+  const j = (jc - c) / CHECK_LIMIT;
+  if (j >= SECTOR_J_LIMIT || check(i, j) !== c) return null;
+  return [i, j];
+}
