@@ -388,7 +388,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
-      if (panelId && focusPanel(panelId)) {
+      if (panelId && !doc.querySelector('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
         e.preventDefault();
         return;
       }
