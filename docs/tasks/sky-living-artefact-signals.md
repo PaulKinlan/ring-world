@@ -59,6 +59,14 @@ Reinforce the **"Built by someone"** (`00-vision.md`) and **"Mysteries that need
 - Pass GPU cost fits inside `<= 0.15 ms` p95 on laptop tier (`1920x1080`) and `<= 0.20 ms` p95 on hero tier (`2560x1440`) on Apple Metal 3 hardware WebGPU (`0` console/page/WebGPU validation errors).
 - Verified behind `?flags=sky-living-artefact-signals` on the Cloudflare preview URL (`great` and `small` failing/wrecked seeds).
 
+## Needs a real GPU
+
+Run `pnpm bench --gpu-check sky-living-artefact-signals` (and `pnpm bench --flash-check`) on Paul's Mac (`apple · metal-3`) and commit measurements to `docs/log/gpu/` before removing `needs-gpu-check`:
+
+- Pass GPU cost `<= 0.15 ms` p95 on laptop tier (`1920x1080`) and `<= 0.20 ms` p95 on hero tier (`2560x1440`) with `0` console, page, and WebGPU validation errors.
+- WCAG 2.2 SC 2.3.1 `--flash-check` (`<= 3 Hz` flash rate) passes across failing and wrecked `great` (squares) and `small` (artificial) seeds.
+- Visual inspection of `great` and `small` failing/wrecked captures confirms station-keeping plate pulses, rim breach plumes, arch beacons, and dead-segment discharge wisps behind `?flags=sky-living-artefact-signals`.
+
 ## Out of scope
 
 - Changing Scheme A shadow-plate angular velocities/positions in `@arcward/light` (`packages/light/src/squares.ts`) so stalled plates alter ground shadows (requires a dedicated `@arcward/light` + `SkyPass` / `HifiSkyPass` PR to preserve CPU/GPU light bit-consistency).
