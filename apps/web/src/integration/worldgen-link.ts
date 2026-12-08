@@ -149,6 +149,64 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   /** Bumped on every start and stop, so answers for an older run are dropped. */
   let inlandGen = 0;
   const dirtyWindow: [number, number] = [0, 0];
+  let bootInitMs = 0;
+  let bootOverviewEmitted = false;
+  let bootTerrainEmitted = false;
+
+  const emitBootOverviewReady = (
+    overviewMs: number,
+    width: number,
+    height: number,
+    bandCount: number,
+    cached: boolean,
+  ): void => {
+    if (bootOverviewEmitted) return;
+    bootOverviewEmitted = true;
+    obs.event('boot.overview_ready_ms', {
+      ms: Math.round(performance.now()),
+      overviewMs: Math.round(overviewMs),
+      width,
+      height,
+      bands: bandCount,
+      cached,
+    });
+  };
+
+  const attachBootTerrainHook = (target: GenPool): void => {
+    if (bootTerrainEmitted) return;
+    const hasOwnSubmit = Object.hasOwn(target, 'submit');
+    const origSubmit = target.submit;
+    const restoreSubmit = (): void => {
+      if (hasOwnSubmit) {
+        target.submit = origSubmit;
+      } else {
+        delete (target as Partial<GenPool>).submit;
+      }
+    };
+    target.submit = (job, priority) => {
+      const handle = origSubmit.call(target, job, priority);
+      if (!bootTerrainEmitted && job.kind === 'genTile') {
+        const level = job.key.level;
+        handle.result.then(
+          (res) => {
+            if (bootTerrainEmitted || res.kind !== 'tile') return;
+            bootTerrainEmitted = true;
+            restoreSubmit();
+            const nowMs = performance.now();
+            obs.event('boot.terrain_ready_ms', {
+              ms: Math.round(nowMs),
+              sinceInitMs: Math.round(nowMs - bootInitMs),
+              level,
+            });
+          },
+          () => {
+            // Caller handles tile job rejection; do not report a duplicate unhandled rejection.
+          },
+        );
+      }
+      return handle;
+    };
+  };
 
   const touchCache = (k: RingKey, entry: CachedOverview): void => {
     overviewCache.delete(k);
@@ -333,6 +391,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         for (const t of overviewTakers) t.uploadOverview(b);
       }
       startInland(s, k, width, height, cached);
+      emitBootOverviewReady(0, width, height, bands.length, true);
       obs.event('worldgen.overview', {
         ms: 0,
         width,
@@ -364,9 +423,13 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         };
         touchCache(k, entry);
       }
-      if (bands.length > 0) startInland(s, k, width, height, entry);
+      const elapsedMs = performance.now() - t0;
+      if (bands.length > 0) {
+        startInland(s, k, width, height, entry);
+        emitBootOverviewReady(elapsedMs, width, height, bands.length, false);
+      }
       obs.event('worldgen.overview', {
-        ms: Math.round(performance.now() - t0),
+        ms: Math.round(elapsedMs),
         width,
         height,
         bands: bands.length,
@@ -442,7 +505,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     onInit(init: RenderInit) {
       if (init.worldgen.length === 0) return;
       workers = init.worldgen.length;
+      bootInitMs = performance.now();
       pool = makePool(init.worldgen);
+      attachBootTerrainHook(pool);
       if (spec) setRing(spec);
     },
     onRing(s: RingSpec) {
