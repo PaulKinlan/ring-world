@@ -2,7 +2,6 @@
   "$schema": "https://turborepo.com/schema.json",
   "tasks": {
     "typecheck": {
-      "dependsOn": ["^typecheck"],
       "inputs": [
         "src/**",
         "workbench/**",
@@ -17,11 +16,15 @@
       "outputs": []
     },
     "test": {
-      "dependsOn": ["^typecheck"],
       "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
       "outputs": []
     },
-    "golden:update": { "cache": false },
-    "dev": { "cache": false, "persistent": true }
+    "golden:update": {
+      "cache": false
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    }
   }
 }
