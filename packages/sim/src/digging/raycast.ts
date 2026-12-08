@@ -74,6 +74,40 @@ export function digRaycastView(
 ): DigRayHit {
   const C = ctx.spec.circumferenceM;
   const halfW = ctx.spec.widthM * 0.5;
+  const validPos =
+    Number.isFinite(view.pos.ts0) &&
+    Number.isFinite(view.pos.s) &&
+    Number.isFinite(view.pos.u) &&
+    Number.isFinite(view.pos.h);
+  if (
+    !validPos ||
+    !Number.isFinite(maxReachM) ||
+    maxReachM <= 0 ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch)
+  ) {
+    const safePos = validPos
+      ? normalisePos(
+          {
+            ts0: view.pos.ts0,
+            s: view.pos.s,
+            u: Math.min(halfW, Math.max(-halfW, view.pos.u)),
+            h: view.pos.h,
+          },
+          C,
+        )
+      : { ts0: 0, s: 0, u: 0, h: 0 };
+    return {
+      hit: false,
+      pos: safePos,
+      distM: 0,
+      material: 0,
+      hitFoundation: false,
+      digAnchor: safePos,
+      placeAnchor: safePos,
+    };
+  }
+
   const dir = viewDirection(view.yaw, view.pitch);
   const miss = (distM: number): DigRayHit => {
     const end = pointAlongRay(view.pos, dir, distM, C, halfW);
@@ -87,19 +121,6 @@ export function digRaycastView(
       placeAnchor: end,
     };
   };
-
-  if (
-    !Number.isFinite(maxReachM) ||
-    maxReachM <= 0 ||
-    !Number.isFinite(view.pos.ts0) ||
-    !Number.isFinite(view.pos.s) ||
-    !Number.isFinite(view.pos.u) ||
-    !Number.isFinite(view.pos.h) ||
-    !Number.isFinite(view.yaw) ||
-    !Number.isFinite(view.pitch)
-  ) {
-    return miss(0);
-  }
 
   const reachM = Math.min(maxReachM, MAX_DIG_REACH_M);
   const span = bandRaySpan(view.pos.u, dir[1], halfW, reachM);

@@ -180,7 +180,11 @@ export function setDigBrush(world: World, patch: DigBrushPatch): DigBrushTool {
         sharedRingContext(world.ring),
         patch.fillMaterial,
       );
-    } else if (Number.isInteger(patch.fillMaterial) && patch.fillMaterial >= 0) {
+    } else if (
+      Number.isInteger(patch.fillMaterial) &&
+      patch.fillMaterial >= 0 &&
+      patch.fillMaterial <= 254
+    ) {
       rt.tool.fillMaterial = patch.fillMaterial;
     }
   }

@@ -301,7 +301,13 @@ export function undoWorldDig(
 /** Exports `world`'s edited chunks as a deterministic snapshot (empty snapshot if untouched). */
 export function exportWorldDigSnapshot(world: World): DigSnapshot {
   const rt = peekDiggingState(world);
-  if (!rt?.store || rt.store.editedChunkCount === 0) {
+  if (
+    !diggingEnabled(world) ||
+    !world.ring ||
+    !rt?.store ||
+    rt.ring !== world.ring ||
+    rt.store.editedChunkCount === 0
+  ) {
     return { version: 1, chunks: [] };
   }
   return exportDigSnapshot(rt.store);

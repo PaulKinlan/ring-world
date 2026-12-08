@@ -1,12 +1,14 @@
 import { emptyInputState, INPUT_BUTTONS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import {
+  createVolumeStore,
   foundationHeightAt,
   groundWithVolume,
   heightAt,
   raycastVolume,
   sampleVolumeInto,
   type VolumeSample,
+  type VolumeStore,
 } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { stepWorld, TICK_S } from '../core/sim.ts';
@@ -16,7 +18,12 @@ import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { defaultGroundForRing, getPlayerGround } from '../player/system.ts';
 import { surveyView } from '../survey/survey.ts';
 import { sharedRingContext } from '../water/state.ts';
-import { exportDigSnapshot, replayEdits } from './edit-log.ts';
+import {
+  DEFAULT_MAX_EDIT_HISTORY,
+  DigEditLog,
+  exportDigSnapshot,
+  replayEdits,
+} from './edit-log.ts';
 import { digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
 import {
   DIGGING_FLAG,
@@ -657,5 +664,120 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
     const csValues = new Set(resResult.touched.map((k) => k.cs));
     expect(csValues.has(0)).toBe(true);
     expect(csValues.has(ctx.tilesAround0 * 4 - 1)).toBe(true);
+  });
+
+  it('guards DigEditLog history bounds and avoids O(span^3) hangs on large radii (#670)', () => {
+    const nanLog = new DigEditLog(Number.NaN);
+    const infLog = new DigEditLog(Number.POSITIVE_INFINITY);
+    const negInfLog = new DigEditLog(Number.NEGATIVE_INFINITY);
+    expect(nanLog.maxHistory).toBe(DEFAULT_MAX_EDIT_HISTORY);
+    expect(infLog.maxHistory).toBe(DEFAULT_MAX_EDIT_HISTORY);
+    expect(negInfLog.maxHistory).toBe(DEFAULT_MAX_EDIT_HISTORY);
+
+    const ring = smallRing();
+    const { ctx, pos } = drySpot(ring);
+    const store = createVolumeStore(ctx);
+    const log = new DigEditLog(4);
+
+    // Seed an edited chunk first so store.editedChunkCount > 0.
+    const seed = log.applyEdit(
+      ctx,
+      store,
+      { kind: 'dig', centre: pos, radiusM: 2, strength: 1 },
+      1,
+    );
+    expect(seed.entry).not.toBeNull();
+    expect(store.editedChunkCount).toBeGreaterThan(0);
+
+    // A huge radius op (1e6 m) with stubbed applyBrush exercises captureAffectedBefore's
+    // sparse listEditedChunks() fallback instead of hanging in an O(span^3) triple loop.
+    const existingKeys = store.listEditedChunks();
+    const guardedStore: VolumeStore = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === 'applyBrush') {
+          return () => ({ touched: existingKeys, hitFoundation: false, clampedVoxels: 0 });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const huge = log.applyEdit(
+      ctx,
+      guardedStore,
+      { kind: 'dig', centre: pos, radiusM: 1e6, strength: 1 },
+      2,
+    );
+    expect(huge.entry).not.toBeNull();
+    expect(huge.result.touched.length).toBe(existingKeys.length);
+
+    // Undo restores the pre-edit snapshot cleanly without error.
+    expect(log.undoLastEdit(store)).not.toBeNull();
+    expect(log.undoLastEdit(store)).not.toBeNull();
+    expect(store.editedChunkCount).toBe(0);
+  });
+
+  it('returns finite miss coordinates from digRaycastView on non-finite view or reach (#670)', () => {
+    const ring = smallRing();
+    const { ctx, pos } = drySpot(ring);
+    const baseView = { pos, yaw: 0, pitch: -0.5 };
+    const cases = [
+      { view: { ...baseView, yaw: Number.NaN }, reach: MAX_DIG_REACH_M },
+      { view: { ...baseView, pitch: Number.POSITIVE_INFINITY }, reach: MAX_DIG_REACH_M },
+      { view: { ...baseView, pos: { ...pos, s: Number.NaN } }, reach: MAX_DIG_REACH_M },
+      {
+        view: { ...baseView, pos: { ...pos, u: Number.POSITIVE_INFINITY } },
+        reach: MAX_DIG_REACH_M,
+      },
+      { view: baseView, reach: Number.NaN },
+      { view: baseView, reach: 0 },
+    ];
+    for (const c of cases) {
+      const hit = digRaycastView(ctx, null, c.view, c.reach);
+      expect(hit.hit).toBe(false);
+      expect(hit.distM).toBe(0);
+      for (const p of [hit.pos, hit.digAnchor, hit.placeAnchor]) {
+        expect(Number.isFinite(p.ts0)).toBe(true);
+        expect(Number.isFinite(p.s)).toBe(true);
+        expect(Number.isFinite(p.u)).toBe(true);
+        expect(Number.isFinite(p.h)).toBe(true);
+      }
+    }
+  });
+
+  it('rejects out-of-range fillMaterial before setRing and avoids stale ring snapshot exports (#670)', () => {
+    const ringA = smallRing();
+    const ringB = ringSpecFromName('dig-test-ring-b', presets.small).spec;
+    const { pos } = drySpot(ringA);
+
+    // Before a ring is attached, setDigBrush must reject fillMaterial > 254 (uint8 limit / inherit).
+    const unattached = createWorld();
+    const initialFill = getDiggingState(unattached).tool.fillMaterial;
+    expect(setDigBrush(unattached, { fillMaterial: 255 }).fillMaterial).toBe(initialFill);
+    expect(setDigBrush(unattached, { fillMaterial: 999 }).fillMaterial).toBe(initialFill);
+    expect(setDigBrush(unattached, { fillMaterial: 3 }).fillMaterial).toBe(3);
+
+    // After digging on ringA, disabling digging or switching rings must immediately stop
+    // exportWorldDigSnapshot from returning ringA's chunks even before diggingSystem.tick runs.
+    const world = makeDigWorld(ringA, true);
+    teleport(world, { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h + EYE_HEIGHT_M }, [
+      0,
+      -Math.PI / 2,
+    ]);
+    const res = applyDigOp(
+      world,
+      { kind: 'dig', centre: pos, radiusM: 2.5, strength: 1 },
+      { ignoreCadence: true },
+    );
+    expect(res.applied).toBe(true);
+    expect(exportWorldDigSnapshot(world).chunks.length).toBeGreaterThan(0);
+
+    // Disabling digging via override immediately returns an empty snapshot even if rt.store still holds chunks.
+    getDiggingState(world).enabledOverride = false;
+    expect(exportWorldDigSnapshot(world).chunks).toEqual([]);
+
+    // Re-enabling on the same ring sees the chunks again; switching to ringB hides ringA chunks immediately.
+    getDiggingState(world).enabledOverride = undefined;
+    expect(exportWorldDigSnapshot(world).chunks.length).toBeGreaterThan(0);
+    setRing(world, ringB, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    expect(exportWorldDigSnapshot(world).chunks).toEqual([]);
   });
 });
