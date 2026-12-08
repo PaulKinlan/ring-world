@@ -57,7 +57,10 @@ function getAux(state: CraftState): StepAux {
 /** Resets internal trim/turn trackers for `state` (called on mount/tier switch/teleport). */
 export function resetCraftAux(state: CraftState, hoverTargetM?: number): void {
   const aux = getAux(state);
-  aux.hoverTrimM = hoverTargetM ?? DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM;
+  aux.hoverTrimM =
+    hoverTargetM !== undefined && Number.isFinite(hoverTargetM) && hoverTargetM >= 0
+      ? hoverTargetM
+      : DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM;
   aux.prevYaw = 0;
   aux.hasPrevYaw = false;
   aux.prevAscend = false;

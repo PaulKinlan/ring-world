@@ -26,6 +26,7 @@ export interface NetworkSinkOptions {
 interface Group {
   ctx: ObsContext;
   records: ObsRecord[];
+  nonErrors: number;
 }
 
 export interface NetworkSink extends Sink {
@@ -55,13 +56,36 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let backoffUntil = 0;
 
   function trim(): void {
-    for (const g of groups) {
-      if (held <= NETWORK_BUFFER_MAX) return;
+    // Pass 1: drop non-errors from the oldest groups first, pruning emptied groups.
+    for (let i = 0; i < groups.length && held > NETWORK_BUFFER_MAX; ) {
+      const g = groups[i] as Group;
+      if (g.nonErrors === 0) {
+        if (g.records.length === 0) groups.splice(i, 1);
+        else i++;
+        continue;
+      }
       const before = g.records.length;
       g.records = g.records.filter((r) => r.k === 'error');
       const removed = before - g.records.length;
+      g.nonErrors = 0;
       held -= removed;
       stats.dropped += removed;
+      if (g.records.length === 0) groups.splice(i, 1);
+      else i++;
+    }
+    // Pass 2: if errors alone still exceed NETWORK_BUFFER_MAX, evict oldest errors first.
+    while (held > NETWORK_BUFFER_MAX && groups.length > 0) {
+      const g = groups[0] as Group;
+      const excess = held - NETWORK_BUFFER_MAX;
+      if (g.records.length <= excess) {
+        held -= g.records.length;
+        stats.dropped += g.records.length;
+        groups.shift();
+      } else {
+        g.records.splice(0, excess);
+        held -= excess;
+        stats.dropped += excess;
+      }
     }
   }
 
@@ -74,12 +98,19 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let draining = false;
 
   function post(body: string): Promise<void> {
-    return doFetch(opts.endpoint, {
-      method: 'POST',
-      body,
-      keepalive: true,
-      headers: { 'content-type': 'application/json' },
-    }).then(
+    let req: Promise<Response>;
+    try {
+      req = doFetch(opts.endpoint, {
+        method: 'POST',
+        body,
+        keepalive: true,
+        headers: { 'content-type': 'application/json' },
+      });
+    } catch {
+      stats.failed++;
+      return Promise.resolve();
+    }
+    return req.then(
       (res) => {
         if (res.ok) {
           stats.sent++;
@@ -116,6 +147,9 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
         held -= g.records.length;
         groups.shift();
         continue;
+      }
+      for (let i = 0; i < r.consumed; i++) {
+        if (g.records[i]?.k !== 'error') g.nonErrors--;
       }
       g.records.splice(0, r.consumed);
       held -= r.consumed;
@@ -176,7 +210,17 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     let budget = opts.maxBytes ?? OBS_MAX_BATCH_BYTES;
     for (const body of [...bodiesOf((r) => r.k === 'error'), ...bodiesOf((r) => r.k !== 'error')]) {
       const len = utf8Length(body);
-      if (len > budget || !beacon(opts.endpoint, body)) {
+      if (len > budget) {
+        stats.failed++;
+        continue;
+      }
+      let ok = false;
+      try {
+        ok = beacon(opts.endpoint, body);
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
         stats.failed++;
         continue;
       }
@@ -194,13 +238,14 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     write(records, ctx) {
       let g = groups[groups.length - 1];
       if (!g || g.ctx !== ctx) {
-        g = { ctx, records: [] };
+        g = { ctx, records: [], nonErrors: 0 };
         groups.push(g);
       }
       let hasError = false;
       for (const r of records) {
         g.records.push(r);
         if (r.k === 'error') hasError = true;
+        else g.nonErrors++;
       }
       held += records.length;
       if (held > NETWORK_BUFFER_MAX) trim();

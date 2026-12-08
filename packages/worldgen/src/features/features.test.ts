@@ -588,5 +588,14 @@ describe('notable features (worldgen)', () => {
       expect(narrowProbe.pos.u).toBeGreaterThanOrEqual(-0.2);
       expect(narrowProbe.pos.u).toBeLessThanOrEqual(0.2);
     }
+
+    // Half-integer widthM / (2 * S) rim boundary never throws empty-bounds in walkingFeatureId,
+    // and queries strictly outside [-halfWidthM, +halfWidthM] return [] immediately (#861).
+    const alignedSpec = { ...spec, widthM: S };
+    const alignedCtx = ringContext(alignedSpec);
+    const rimEdge = featuresNear(alignedCtx, { ts0: 0, s: 16, u: S * 0.5, h: 10 }, 512);
+    expect(Array.isArray(rimEdge)).toBe(true);
+    expect(featuresNear(ctx, { ts0: 0, s: 16, u: ctx.halfWidthM + 5000, h: 10 }, 250)).toEqual([]);
+    expect(featuresNear(ctx, { ts0: 0, s: 16, u: -ctx.halfWidthM - 5000, h: 10 }, 250)).toEqual([]);
   });
 });

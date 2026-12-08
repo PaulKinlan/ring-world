@@ -9,7 +9,16 @@ import {
   type Seed,
 } from '@arcward/core';
 import { clamp, datan2, dcos, dsin, dsqrt, fract, smoothstep } from '@arcward/detmath';
-import { LIGHT_KIND_ARTIFICIAL, MIN_ALPHA_RAD, NIGHT_SKY_FLOOR, TWO_PI } from '../constants.ts';
+import { LIGHT_KIND_ARTIFICIAL, NIGHT_SKY_FLOOR, TWO_PI } from '../constants.ts';
+import {
+  safeAlphaRad,
+  safeDayFrac,
+  safeFinite,
+  safeFract,
+  safeHalfWidthOverR,
+  safeNonNeg,
+  safeRadiusM,
+} from '../sanitize.ts';
 
 /** Number of discrete emitter / power-rail segments around the ring (fits exact in f32 mantissa). */
 export const ARTIFICIAL_SEGMENTS = 24;
@@ -267,7 +276,7 @@ export function artificialSegmentHealth(
 
 /** Day length in seconds for Scheme C. */
 export function artificialDayLengthS(art: ArtificialLight): number {
-  return art.dayLengthS;
+  return safeNonNeg(art.dayLengthS);
 }
 
 /**
@@ -280,8 +289,8 @@ export function artificialDayFractionAt(
   sNorm: number,
   timeS: number,
 ): number {
-  const dayPhase = fract(timeS / art.dayLengthS + art.phase / TWO_PI);
-  return art.kind === 'track-sun' ? fract(dayPhase - sNorm) : dayPhase;
+  const dayPhase = safeDayFrac(timeS, art.dayLengthS, art.phase);
+  return art.kind === 'track-sun' ? safeFract(dayPhase - safeFinite(sNorm, 0)) : dayPhase;
 }
 
 /** Time in [0, dayLengthS) that puts the local clock at `sNorm` to `fraction`. */
@@ -290,23 +299,27 @@ export function artificialTimeForDayFraction(
   sNorm: number,
   fraction: number,
 ): number {
-  const offset = art.kind === 'track-sun' ? sNorm : 0;
-  return fract(fraction + offset - art.phase / TWO_PI) * art.dayLengthS;
+  const dayS = artificialDayLengthS(art);
+  if (dayS <= 0) return 0;
+  const offset = art.kind === 'track-sun' ? safeFinite(sNorm, 0) : 0;
+  return safeFract(safeFinite(fraction, 0) + offset - safeFinite(art.phase, 0) / TWO_PI) * dayS;
 }
 
 function dacos(x: number): number {
-  const c = clamp(x, -1, 1);
+  const c = Number.isFinite(x) ? clamp(x, -1, 1) : 0;
   return datan2(dsqrt(Math.max(0, 1 - c * c)), c);
 }
 
 /** Duration of the dusk transition (bright day plateau down to night) in seconds. */
 export function artificialDuskDurationS(art: ArtificialLight): number {
+  const dayS = artificialDayLengthS(art);
+  if (dayS <= 0) return 0;
   if (art.kind === 'axis-line') {
     const spanRad = dacos(AXIS_CYCLE_LO) - dacos(AXIS_CYCLE_HI);
-    return (spanRad / TWO_PI) * art.dayLengthS;
+    return (spanRad / TWO_PI) * dayS;
   }
   const spanRad = dacos(TRACK_BEAM_LO) - dacos(TRACK_BEAM_HI);
-  return (spanRad / TWO_PI) * art.dayLengthS;
+  return (spanRad / TWO_PI) * dayS;
 }
 
 /** Evaluates Scheme C artificial light into `out` without allocating. */
@@ -319,7 +332,8 @@ export function artificialLightInto(
   out: LightSample,
   repairedMask = 0,
 ): LightSample {
-  const dayPhase = fract(timeS / art.dayLengthS + art.phase / TWO_PI);
+  const safeS = safeFinite(sNorm, 0);
+  const dayPhase = safeDayFrac(timeS, art.dayLengthS, art.phase);
   artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks, repairedMask);
   artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker, repairedMask);
   const deadMask = _scratchMasks.deadMask;
@@ -330,18 +344,18 @@ export function artificialLightInto(
   if (art.kind === 'axis-line') {
     // Dimming luminous line along the central axis: light is always straight overhead.
     const cycle = smoothstep(AXIS_CYCLE_LO, AXIS_CYCLE_HI, -dcos(TWO_PI * dayPhase));
-    const segHealth = artificialSegmentHealth(sNorm, deadMask, dimMask, dimGain);
+    const segHealth = artificialSegmentHealth(safeS, deadMask, dimMask, dimGain);
     const sunVisible = clamp(cycle * segHealth * globalFlicker, 0, 1);
 
     // Slight ambient spill from neighbouring live segments so dead segments still feel twilight-lit during day.
     const neighbourLeft = artificialSegmentHealth(
-      fract(sNorm - 1 / ARTIFICIAL_SEGMENTS),
+      fract(safeS - 1 / ARTIFICIAL_SEGMENTS),
       deadMask,
       dimMask,
       dimGain,
     );
     const neighbourRight = artificialSegmentHealth(
-      fract(sNorm + 1 / ARTIFICIAL_SEGMENTS),
+      fract(safeS + 1 / ARTIFICIAL_SEGMENTS),
       deadMask,
       dimMask,
       dimGain,
@@ -359,14 +373,14 @@ export function artificialLightInto(
   }
 
   // `track-sun`: moving shrouded sun riding an inner track at radius q * R.
-  const localFrac = fract(dayPhase - sNorm);
+  const localFrac = safeFract(dayPhase - safeS);
   const delta = (localFrac - 0.5) * TWO_PI; // 0 at local noon, +-pi at midnight
   const q = TRACK_SUN_RADIUS_OVER_R;
-  const uOverR = u / spec.radiusM;
+  const uOverR = safeFinite(u, 0) / safeRadiusM(spec.radiusM);
   const vx = q * dsin(delta);
   const vy = -uOverR;
   const vz = 1 - q * dcos(delta);
-  const invLen = 1 / dsqrt(vx * vx + vy * vy + vz * vz);
+  const invLen = 1 / dsqrt(Math.max(1e-12, vx * vx + vy * vy + vz * vz));
 
   const beam = smoothstep(TRACK_BEAM_LO, TRACK_BEAM_HI, dcos(delta));
   const sunSNorm = fract(dayPhase + 0.5);
@@ -400,10 +414,11 @@ export function artificialPackUniforms(
   if (out.length < LIGHT_BLOCK_FLOATS) {
     throw new RangeError(`out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out.length}`);
   }
-  const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
-  const dayPhase = fract(timeS / art.dayLengthS + art.phase / TWO_PI);
-  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks, repairedMask);
-  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker, repairedMask);
+  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const dayPhase = safeDayFrac(timeS, art.dayLengthS, art.phase);
+  const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
+  artificialSegmentMasksInto(spec.seed, cond, _scratchMasks, repairedMask);
+  artificialFlickerInto(spec.seed, timeS, cond, _scratchFlicker, repairedMask);
   const deadMask = _scratchMasks.deadMask;
   const dimMask = _scratchMasks.dimMask;
   const globalFlicker = _scratchFlicker.globalFlicker;
@@ -413,13 +428,13 @@ export function artificialPackUniforms(
   // light[0]: common header
   out[0] = LIGHT_KIND_ARTIFICIAL;
   out[1] = alpha;
-  out[2] = (0.5 * spec.widthM) / spec.radiusM;
+  out[2] = safeHalfWidthOverR(spec);
   out[3] = NIGHT_SKY_FLOOR;
 
   // light[1]: primary artificial parameters
   out[4] = art.kind === 'track-sun' ? 1 : 0;
   out[5] = dayPhase;
-  out[6] = clamp(art.condition, 0, 1);
+  out[6] = cond;
   out[7] = art.kind === 'track-sun' ? TRACK_SUN_RADIUS_OVER_R : 0;
 
   // light[2]: deterministic flicker + exact 24-bit segment masks

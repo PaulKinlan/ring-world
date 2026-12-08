@@ -365,7 +365,7 @@ export function addPackedNetworkToOverview(
   w: OverviewInlandWater,
   buf: ArrayBuffer,
 ): [number, number] | null {
-  if (buf.byteLength < PACKED_NETWORK_HEADER_BYTES) {
+  if (!(buf instanceof ArrayBuffer) || buf.byteLength < PACKED_NETWORK_HEADER_BYTES) {
     throw new RangeError('water network: buffer too short');
   }
   const v = new DataView(buf);
@@ -381,6 +381,9 @@ export function addPackedNetworkToOverview(
   const nl = v.getUint32(40, true);
   const nf = v.getUint32(44, true);
   const polyFloats = v.getUint32(48, true);
+  if (polyFloats % 2 !== 0) {
+    throw new RangeError('water network: odd lake polygon float count');
+  }
   const L = packedNetworkLayout(n);
   const lakeAt = L.end + nc * PACKED_CROSSING_BYTES;
   const featAt = lakeAt + nl * PACKED_LAKE_BYTES + polyFloats * 4;

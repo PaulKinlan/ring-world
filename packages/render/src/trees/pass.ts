@@ -356,19 +356,26 @@ fn fsPrepass(in: VOut) -> TreeImpPrepassOut {
   if (albedoSample.a < 0.45) {
     discard;
   }
-  let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
-  let nLocal = ndSample.rgb * 2.0 - 1.0;
-  let cy = in.rotTrig.x;
-  let sy = in.rotTrig.y;
   let sinTheta = in.rotTrig.z;
   let cosTheta = in.rotTrig.w;
-  let nTanX = nLocal.x * cy - nLocal.y * sy;
-  let nTanY = nLocal.x * sy + nLocal.y * cy;
-  let worldN = normalize(vec3<f32>(
-    nTanX * cosTheta - nLocal.z * sinTheta,
-    nTanY,
-    nTanX * sinTheta + nLocal.z * cosTheta,
-  ));
+  var worldN: vec3<f32>;
+  // Beyond 240 m (past GTAO 220 m and contact-shadow 40 m fades; foliage roughness 0.76 never
+  // triggers wet SSR), skip the normalDepthAtlas fetch and write the cylinder-aligned canopy up normal.
+  if (in.hookViewDirDist.w > 240.0) {
+    worldN = vec3<f32>(-sinTheta, 0.0, cosTheta);
+  } else {
+    let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
+    let nLocal = ndSample.rgb * 2.0 - 1.0;
+    let cy = in.rotTrig.x;
+    let sy = in.rotTrig.y;
+    let nTanX = nLocal.x * cy - nLocal.y * sy;
+    let nTanY = nLocal.x * sy + nLocal.y * cy;
+    worldN = normalize(vec3<f32>(
+      nTanX * cosTheta - nLocal.z * sinTheta,
+      nTanY,
+      nTanX * sinTheta + nLocal.z * cosTheta,
+    ));
+  }
   let curJitUv = in.clipPos.xy * frame.internalSize.zw;
   let curUv = curJitUv - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   let prevCamRelPos = in.camRelPos + in.prevWindDelta;
@@ -565,6 +572,7 @@ export class TreePass implements RenderPass {
   readonly name = 'trees';
   readonly order = PASS_ORDER.trees;
   readonly prepassKind: PrepassKind = 'opaque';
+  readonly prepassHasDiscard = true;
 
   readonly #opts: TreePassOptions;
   readonly #residency: PlantResidency;
@@ -1235,6 +1243,10 @@ export class TreePass implements RenderPass {
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
     this.#hasPrevWind = false;
+  }
+
+  get hasPrepassWork(): boolean {
+    return this.#preparedReady;
   }
 
   /** Uploads tree/impostor work and dispatches GPU culling before `PrepassPass` opens its encoder. */
