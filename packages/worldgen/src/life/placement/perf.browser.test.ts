@@ -35,10 +35,12 @@ describe('plant placement performance budgets (Chromium)', () => {
       }
       if (keys.length === 0) keys.push({ level: PLANT_TILE_LEVEL, ts: 0, tu: 0 });
 
-      // Warm up JIT.
+      // Warm up JIT across all 4 tiles so V8 TurboFan stabilizes before measuring.
       let sink = 0;
-      for (let i = 0; i < 4; i++) {
-        sink += placePlants(ctx, keys[i % keys.length] as (typeof keys)[number]).count;
+      for (let w = 0; w < 4; w++) {
+        for (let i = 0; i < 4; i++) {
+          sink += placePlants(ctx, keys[i % keys.length] as (typeof keys)[number]).count;
+        }
       }
 
       const perTileMs = await bestOf(5, () => {

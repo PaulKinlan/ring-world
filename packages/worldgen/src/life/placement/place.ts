@@ -9,6 +9,7 @@ import {
   type PlantTile,
   TILE_BASE_M,
   type TileKey,
+  tilesAround,
 } from '@arcward/core';
 import { hash2, hash3, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
@@ -49,15 +50,9 @@ const INITIAL_SCRATCH_CAP = PLANT_TILE_CAP * 8;
 let scratchCap = INITIAL_SCRATCH_CAP;
 let candDs = new Float32Array(scratchCap);
 let candDu = new Float32Array(scratchCap);
-let candH = new Float32Array(scratchCap);
-let candYaw = new Float32Array(scratchCap);
-let candScale = new Float32Array(scratchCap);
 let candSpecies = new Int32Array(scratchCap);
-let candVariant = new Uint8Array(scratchCap);
-let candTint = new Float32Array(scratchCap);
 let candRank = new Uint32Array(scratchCap);
 let candCell = new Uint16Array(scratchCap);
-let candAlive = new Uint8Array(scratchCap);
 let candNext = new Int32Array(scratchCap);
 let orderIdx = new Int32Array(scratchCap);
 // Pass 1 -> Pass 2 transient state per pre-terrain candidate.
@@ -73,6 +68,7 @@ let preCellHi = new Int32Array(scratchCap);
 
 const CELL_COUNT = PLANT_CELLS_PER_TILE * PLANT_CELLS_PER_TILE; // 4,096
 const cellHead = new Int32Array(CELL_COUNT);
+const outBuf = new Float32Array(PLANT_TILE_CAP * PLANT_INSTANCE_FLOATS);
 const preFactorsScratch = new Float64Array(2);
 let cachedTileBounds: TileProvinceBounds | null = null;
 
@@ -112,22 +108,11 @@ function ensureScratch(needed: number): void {
     dst.set(src);
     return dst;
   };
-  const growU8 = (src: Uint8Array) => {
-    const dst = new Uint8Array(nextCap);
-    dst.set(src);
-    return dst;
-  };
   candDs = growF32(candDs);
   candDu = growF32(candDu);
-  candH = growF32(candH);
-  candYaw = growF32(candYaw);
-  candScale = growF32(candScale);
   candSpecies = growI32(candSpecies);
-  candVariant = growU8(candVariant);
-  candTint = growF32(candTint);
   candRank = growU32(candRank);
   candCell = growU16(candCell);
-  candAlive = growU8(candAlive);
   candNext = growI32(candNext);
   orderIdx = growI32(orderIdx);
   preNTs0 = growF64(preNTs0);
@@ -208,6 +193,47 @@ function sortRange(arr: Int32Array, lo: number, hi: number): void {
   }
 }
 
+function emitInstance(
+  idx: number,
+  sp: CompiledPlantSpecies,
+  h: number,
+  baseCellU: number,
+  acceptedCount: number,
+): void {
+  const cellIdx = candCell[idx] as number;
+  const cellLo = preCellLo[idx] as number;
+  const cellHi = preCellHi[idx] as number;
+  const cellU = baseCellU + (cellIdx >> 6);
+  const attrSeedEff =
+    cellHi === 0 ? sp.attrSeed : (sp.attrSeed ^ Math.imul(cellHi, HI_S_ATTR_MUL)) | 0;
+  const hAttr1 = hash2(attrSeedEff, cellLo, cellU);
+  const hAttr2 = hash2(attrSeedEff ^ ATTR2_SALT, cellLo, cellU);
+
+  candNext[idx] = cellHead[cellIdx] as number;
+  cellHead[cellIdx] = idx;
+
+  const base = acceptedCount * PLANT_INSTANCE_FLOATS;
+  outBuf[base + PLANT_FIELD.ds] = candDs[idx] as number;
+  outBuf[base + PLANT_FIELD.du] = candDu[idx] as number;
+  outBuf[base + PLANT_FIELD.h] = h;
+  outBuf[base + PLANT_FIELD.yaw] = (hAttr1 & 0xffff) * INV_65536 * TWO_PI;
+  outBuf[base + PLANT_FIELD.scale] = 0.75 + (hAttr1 >>> 16) * INV_65536 * 0.5;
+  outBuf[base + PLANT_FIELD.species] = candSpecies[idx] as number;
+  outBuf[base + PLANT_FIELD.variant] = (hAttr2 >>> 30) & 3;
+  outBuf[base + PLANT_FIELD.tint] = (hAttr2 & 0xffff) * INV_65536;
+}
+
+function isBlockedInCell(idx: number, ds: number, du: number): boolean {
+  let existing = cellHead[candCell[idx] as number] as number;
+  while (existing !== -1) {
+    const dds = ds - (candDs[existing] as number);
+    const ddu = du - (candDu[existing] as number);
+    if (dds * dds + ddu * ddu < MIN_SAME_CELL_DIST_SQ) return true;
+    existing = candNext[existing] as number;
+  }
+  return false;
+}
+
 /**
  * Place all trees inside a 256 m × 256 m tile (`level === PLANT_TILE_LEVEL`),
  * sorted by per-plant rank hash and capped at `PLANT_TILE_CAP` (4,096).
@@ -218,7 +244,7 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       `placePlants: tile level must be ${PLANT_TILE_LEVEL} (256 m), got ${key.level}`,
     );
   }
-  const tilesAround2 = ctx.tilesAround0 >>> 2;
+  const tilesAround2 = tilesAround(PLANT_TILE_LEVEL, ctx.spec.circumferenceM);
   const wrappedTs = floorMod(key.ts, tilesAround2);
   const canonicalKey: TileKey = { level: PLANT_TILE_LEVEL, ts: wrappedTs, tu: key.tu };
 
@@ -240,7 +266,8 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   const invHalfW = ctx.invHalfWidthM;
   const halfW = ctx.halfWidthM;
 
-  // Skip species absent from all 5 tile sample province blends and compute tight per-species pMax.
+  // Compute tight per-species probability bounds from center + 4 corners while retaining
+  // unsampled styles via conservative weight slack so border junctions are never missed.
   const bounds = getTileBounds(ctx);
   updateTileProvinceBounds(
     ctx,
@@ -251,7 +278,6 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
     bounds,
   );
   const nProv = ctx.provinceStyles.length;
-  const provMask = bounds.mask;
   const singleHi = baseCellS + PLANT_CELLS_PER_TILE - 1 < 0x1_0000_0000;
 
   ensureScratch(CELL_COUNT * Math.max(1, pctx.treeIndices.length));
@@ -265,14 +291,14 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
     const spIndex = pctx.treeIndices[sIdx] as number;
     const sp = pctx.species[spIndex] as CompiledPlantSpecies;
 
-    let provMatch = false;
+    let hasAnyAllowed = false;
     for (let p = 0; p < nProv; p++) {
-      if (provMask[p] !== 0 && sp.allowedProv[p] !== 0) {
-        provMatch = true;
+      if (sp.allowedProv[p] !== 0) {
+        hasAnyAllowed = true;
         break;
       }
     }
-    if (!provMatch) continue;
+    if (!hasAnyAllowed) continue;
 
     let spMaxProvW = 0;
     for (let sample = 0; sample < bounds.sampleCount; sample++) {
@@ -288,6 +314,11 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
     spMaxProvW = Math.min(1, spMaxProvW + bounds.slack);
     const pMax = sp.maxCellProb * spMaxProvW * bounds.maxProvCover;
     if (pMax <= 0) continue;
+    const pMaxU32 = pMax >= 1 ? 0x1_0000_0000 : pMax * 0x1_0000_0000;
+    const baseCellHi = singleHi ? 0 : Math.floor(baseCellS / 0x1_0000_0000) | 0;
+    const baseSeedEff =
+      baseCellHi === 0 ? sp.cellSeed : (sp.cellSeed ^ Math.imul(baseCellHi, HI_S_CELL_MUL)) | 0;
+    const baseAcceptSeedEff = baseSeedEff ^ ACCEPT_SALT;
 
     for (let cy = 0; cy < PLANT_CELLS_PER_TILE; cy++) {
       const cellU = baseCellU + cy;
@@ -299,13 +330,20 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       for (let cx = 0; cx < PLANT_CELLS_PER_TILE; cx++) {
         const cellS = baseCellS + cx;
         const cellLo = cellS | 0;
-        const cellHi = singleHi ? 0 : Math.floor(cellS / 0x1_0000_0000) | 0;
-        const cellSeedEff =
-          cellHi === 0 ? sp.cellSeed : (sp.cellSeed ^ Math.imul(cellHi, HI_S_CELL_MUL)) | 0;
+        let cellHi = baseCellHi;
+        let cellSeedEff = baseSeedEff;
+        let acceptSeedEff = baseAcceptSeedEff;
+        if (!singleHi) {
+          cellHi = Math.floor(cellS / 0x1_0000_0000) | 0;
+          if (cellHi !== baseCellHi) {
+            cellSeedEff = (sp.cellSeed ^ Math.imul(cellHi, HI_S_CELL_MUL)) | 0;
+            acceptSeedEff = cellSeedEff ^ ACCEPT_SALT;
+          }
+        }
 
-        const hAccept = hash2(cellSeedEff ^ ACCEPT_SALT, cellLo, cellU);
+        const hAccept = hash2(acceptSeedEff, cellLo, cellU) >>> 0;
+        if (hAccept >= pMaxU32) continue;
         const uAccept = toUnit(hAccept);
-        if (uAccept >= pMax) continue;
 
         const hPos = hash2(cellSeedEff, cellLo, cellU);
         const dx = CELL_MARGIN_M + (hPos & 0xffff) * INV_65536 * CELL_JITTER_SPAN_M;
@@ -328,12 +366,17 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
           continue;
         }
 
+        const placeSeedEff =
+          cellHi === 0 ? pctx.placeSeed : (pctx.placeSeed ^ Math.imul(cellHi, HI_S_RANK_MUL)) | 0;
+        const rank = hash3(placeSeedEff, cellLo, cellU, spIndex) >>> 0;
+
         const idx = preCount++;
         candDs[idx] = ds;
         candDu[idx] = du;
         candSpecies[idx] = spIndex;
+        candRank[idx] = rank;
         candCell[idx] = rowBase + cx;
-        candAlive[idx] = 0;
+        orderIdx[idx] = idx;
         preNTs0[idx] = nTs0;
         preNS[idx] = nS;
         preU[idx] = u;
@@ -347,10 +390,17 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
     }
   }
 
-  // Pass 2: batched terrain queries + slope evaluation + same-cell overlap suppression.
-  for (let idx = 0; idx < preCount; idx++) {
-    const spIndex = candSpecies[idx] as number;
-    const sp = pctx.species[spIndex] as CompiledPlantSpecies;
+  // Sort by ascending rank BEFORE terrain evaluation so same-cell suppression never lets a
+  // higher-rank candidate evict an already-accepted lower-rank tree or run heightAt past cap/block.
+  if (preCount > 1) sortOrder(orderIdx, preCount);
+
+  let acceptedCount = 0;
+  for (let k = 0; k < preCount; k++) {
+    if (acceptedCount >= PLANT_TILE_CAP) break;
+    const idx = orderIdx[k] as number;
+    if (isBlockedInCell(idx, candDs[idx] as number, candDu[idx] as number)) continue;
+
+    const sp = pctx.species[candSpecies[idx] as number] as CompiledPlantSpecies;
     const h = evalCellTerrainProb(
       ctx,
       sp,
@@ -363,81 +413,13 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       preCover[idx] as number,
     );
     if (!(h > ctx.waterLevelM)) continue;
-
-    const cellLo = preCellLo[idx] as number;
-    const cellHi = preCellHi[idx] as number;
-    const cellU = baseCellU + ((candCell[idx] as number) >> 6);
-    const attrSeedEff =
-      cellHi === 0 ? sp.attrSeed : (sp.attrSeed ^ Math.imul(cellHi, HI_S_ATTR_MUL)) | 0;
-    const hAttr1 = hash2(attrSeedEff, cellLo, cellU);
-    const hAttr2 = hash2(attrSeedEff ^ ATTR2_SALT, cellLo, cellU);
-    const placeSeedEff =
-      cellHi === 0 ? pctx.placeSeed : (pctx.placeSeed ^ Math.imul(cellHi, HI_S_RANK_MUL)) | 0;
-    const rank = hash3(placeSeedEff, cellLo, cellU, spIndex) >>> 0;
-
-    const ds = candDs[idx] as number;
-    const du = candDu[idx] as number;
-    const cellIdx = candCell[idx] as number;
-
-    // Suppress overlapping trunks (< 0.5 m) inside the same 4 m cell, keeping lower rank.
-    let blocked = false;
-    let existing = cellHead[cellIdx] as number;
-    while (existing !== -1) {
-      if (candAlive[existing] === 1) {
-        const dds = ds - (candDs[existing] as number);
-        const ddu = du - (candDu[existing] as number);
-        if (dds * dds + ddu * ddu < MIN_SAME_CELL_DIST_SQ) {
-          const er = candRank[existing] as number;
-          const es = candSpecies[existing] as number;
-          if (rank < er || (rank === er && spIndex < es)) {
-            candAlive[existing] = 0;
-          } else {
-            blocked = true;
-            break;
-          }
-        }
-      }
-      existing = candNext[existing] as number;
-    }
-    if (blocked) continue;
-
-    candH[idx] = h;
-    candYaw[idx] = (hAttr1 & 0xffff) * INV_65536 * TWO_PI;
-    candScale[idx] = 0.75 + (hAttr1 >>> 16) * INV_65536 * 0.5;
-    candVariant[idx] = (hAttr2 >>> 30) & 3;
-    candTint[idx] = (hAttr2 & 0xffff) * INV_65536;
-    candRank[idx] = rank;
-    candAlive[idx] = 1;
-    candNext[idx] = cellHead[cellIdx] as number;
-    cellHead[cellIdx] = idx;
-  }
-
-  let activeCount = 0;
-  for (let i = 0; i < preCount; i++) {
-    if (candAlive[i] === 1) orderIdx[activeCount++] = i;
-  }
-
-  if (activeCount > 1) sortOrder(orderIdx, activeCount);
-
-  const count = Math.min(activeCount, PLANT_TILE_CAP);
-  const instances = new Float32Array(count * PLANT_INSTANCE_FLOATS);
-  for (let i = 0; i < count; i++) {
-    const c = orderIdx[i] as number;
-    const base = i * PLANT_INSTANCE_FLOATS;
-    instances[base + PLANT_FIELD.ds] = candDs[c] as number;
-    instances[base + PLANT_FIELD.du] = candDu[c] as number;
-    instances[base + PLANT_FIELD.h] = candH[c] as number;
-    instances[base + PLANT_FIELD.yaw] = candYaw[c] as number;
-    instances[base + PLANT_FIELD.scale] = candScale[c] as number;
-    instances[base + PLANT_FIELD.species] = candSpecies[c] as number;
-    instances[base + PLANT_FIELD.variant] = candVariant[c] as number;
-    instances[base + PLANT_FIELD.tint] = candTint[c] as number;
+    emitInstance(idx, sp, h, baseCellU, acceptedCount++);
   }
 
   return {
     key: canonicalKey,
     ringKey: ctx.ringKey,
-    count,
-    instances,
+    count: acceptedCount,
+    instances: outBuf.slice(0, acceptedCount * PLANT_INSTANCE_FLOATS),
   };
 }

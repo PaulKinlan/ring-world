@@ -35,7 +35,8 @@ function posFromInstance(
   ds: number,
   du: number,
 ): { ts0: number; s: number; u: number } {
-  const baseTs0 = floorMod(key.ts, ctx.tilesAround0 >>> 2) * 4;
+  const count2 = tilesAround(PLANT_TILE_LEVEL, ctx.spec.circumferenceM);
+  const baseTs0 = floorMod(key.ts, count2) * 4;
   const sub = Math.floor(ds / TILE_BASE_M);
   return {
     ts0: floorMod(baseTs0 + sub, ctx.tilesAround0),
@@ -321,7 +322,8 @@ describe('placePlants', () => {
     // Boost species density on an isolated RingContext so > 4,096 trees survive in one tile.
     const capCtx = ringContext(spec);
     const capPctx = getPlantContext(capCtx);
-    const baseCellS = floorMod(key.ts, capCtx.tilesAround0 >>> 2) * PLANT_CELLS_PER_TILE;
+    const count2 = tilesAround(PLANT_TILE_LEVEL, capCtx.spec.circumferenceM);
+    const baseCellS = floorMod(key.ts, count2) * PLANT_CELLS_PER_TILE;
     const baseCellU = key.tu * PLANT_CELLS_PER_TILE;
 
     // First saturate only the dominant species (`< 4,096` cells) to record uncapped candidates & ranks.
@@ -398,6 +400,199 @@ describe('placePlants', () => {
       }
     }
     expect(evictedAboveCutoff).toBeGreaterThan(20);
+  });
+
+  it('preserves 64-bit tile indices on great rings (ts > 2^31) without truncation', () => {
+    const { spec } = ringSpecFromName('place-great-hi', presets.great);
+    const ctx = ringContext(spec);
+    const count2 = tilesAround(PLANT_TILE_LEVEL, spec.circumferenceM);
+    expect(count2).toBeGreaterThan(0x8000_0000);
+
+    let highKey: TileKey | null = null;
+    for (let i = 0; i < 400; i++) {
+      const candidate: TileKey = {
+        level: PLANT_TILE_LEVEL,
+        ts: 3_000_000_000 + i * 17,
+        tu: (i % 9) - 4,
+      };
+      if (placePlants(ctx, candidate).count >= 20) {
+        highKey = candidate;
+        break;
+      }
+    }
+    if (!highKey) throw new Error('expected populated high-index tile on great ring');
+
+    const tile = placePlants(ctx, highKey);
+    expect(tile.key.ts).toBe(highKey.ts);
+    expect(tile.key.ts).toBeGreaterThan(0x7fff_ffff);
+    expect(tile.count).toBeGreaterThanOrEqual(20);
+
+    const allSp = plantSpecies();
+    for (let i = 0; i < tile.count; i++) {
+      const base = i * PLANT_INSTANCE_FLOATS;
+      const ds = tile.instances[base + PLANT_FIELD.ds] as number;
+      const du = tile.instances[base + PLANT_FIELD.du] as number;
+      const hInst = tile.instances[base + PLANT_FIELD.h] as number;
+      const spIdx = tile.instances[base + PLANT_FIELD.species] as number;
+      const pos = posFromInstance(ctx, highKey, ds, du);
+      expect(hInst).toBe(Math.fround(heightAt(ctx, pos.ts0, pos.s, pos.u)));
+      const mat = materialAt(ctx, pos.ts0, pos.s, pos.u);
+      expect(allSp[spIdx]?.materials).toContain(ctx.materialsById[mat]?.key ?? '');
+    }
+
+    const wrapped = placePlants(ctx, { ...highKey, ts: highKey.ts + count2 });
+    expect(wrapped.key.ts).toBe(highKey.ts);
+    expect(new Uint8Array(wrapped.instances.buffer)).toEqual(new Uint8Array(tile.instances.buffer));
+  });
+
+  it('prevents a blocked mid-rank candidate from deleting higher-rank trees in the same 4 m cell', () => {
+    const { spec } = ringSpecFromName('place-cell-suppress', presets.small);
+    const baseCtx = ringContext(spec);
+    const count2 = tilesAround(PLANT_TILE_LEVEL, spec.circumferenceM);
+    let key: { level: typeof PLANT_TILE_LEVEL; ts: number; tu: number } | undefined;
+    for (let i = 0; i < 400; i++) {
+      const cand = {
+        level: PLANT_TILE_LEVEL as typeof PLANT_TILE_LEVEL,
+        ts: floorMod(i * 17, count2),
+        tu: (i % 13) - 6,
+      };
+      const t = placePlants(baseCtx, cand);
+      if (t.count >= 1 && t.count <= 40) {
+        key = cand;
+        break;
+      }
+    }
+    if (!key) {
+      throw new Error('Could not find sparse forested tile (1..40 trees) on presets.small');
+    }
+    const allSp = plantSpecies();
+
+    // Saturate all tree species so many 4 m cells receive >= 3 surviving candidates and test
+    // whether an intermediate-rank blocked candidate ever breaks a lower+higher pair (>= 0.5 m).
+    const testCtx = ringContext(spec);
+    const pctx = getPlantContext(testCtx);
+    const baseCellS = floorMod(key.ts, count2) * PLANT_CELLS_PER_TILE;
+    const baseCellU = key.tu * PLANT_CELLS_PER_TILE;
+    const boosted = [...pctx.treeIndices];
+    for (const si of boosted) {
+      const sp = pctx.species[si] as {
+        densityPerM2: number;
+        maxCellProb: number;
+        allowedProv: Uint8Array;
+      };
+      sp.densityPerM2 = 1.0;
+      sp.maxCellProb = 16.0;
+      sp.allowedProv.fill(1);
+    }
+    const multiTile = placePlants(testCtx, key);
+    expect(multiTile.count).toBeLessThan(PLANT_TILE_CAP);
+
+    // Every emitted pair in the same 4 m cell must remain >= 0.5 m apart, and adding a species
+    // whose candidate is blocked by a lower-rank tree cannot remove a 3rd tree >= 0.5 m away.
+    const byCell = new Map<number, Array<{ ds: number; du: number; sp: number; rank: number }>>();
+    for (let i = 0; i < multiTile.count; i++) {
+      const base = i * PLANT_INSTANCE_FLOATS;
+      const ds = multiTile.instances[base + PLANT_FIELD.ds] as number;
+      const du = multiTile.instances[base + PLANT_FIELD.du] as number;
+      const spIdx = multiTile.instances[base + PLANT_FIELD.species] as number;
+      const cx = Math.floor(ds / PLANT_CELL_SIZE_M);
+      const cy = Math.floor(du / PLANT_CELL_SIZE_M);
+      const cellIdx = cy * PLANT_CELLS_PER_TILE + cx;
+      const rank = hash3(pctx.placeSeed, (baseCellS + cx) | 0, baseCellU + cy, spIdx) >>> 0;
+      const list = byCell.get(cellIdx) ?? [];
+      for (const prev of list) {
+        const d2 = (ds - prev.ds) ** 2 + (du - prev.du) ** 2;
+        expect(d2).toBeGreaterThanOrEqual(0.25 - 1e-6);
+        expect(rank).toBeGreaterThanOrEqual(prev.rank);
+      }
+      list.push({ ds, du, sp: spIdx, rank });
+      byCell.set(cellIdx, list);
+    }
+
+    // Also isolate single-species placements to collect all valid candidates per cell, locate
+    // an actual 3-candidate chain `A (low rank) <-[<0.5 m]- C (mid rank) -[<0.5 m]-> B (high rank)`
+    // with `dist(A, B) >= 0.5 m`, and assert BOTH A and B survive together in `multiTile`.
+    const singleSurvivorsByCell = new Map<
+      number,
+      Array<{ ds: number; du: number; sp: number; rank: number }>
+    >();
+    for (const targetSp of boosted) {
+      const isoCtx = ringContext(spec);
+      const isoPctx = getPlantContext(isoCtx);
+      for (const si of isoPctx.treeIndices) {
+        const sp = isoPctx.species[si] as {
+          densityPerM2: number;
+          maxCellProb: number;
+          allowedProv: Uint8Array;
+        };
+        if (si === targetSp) {
+          sp.densityPerM2 = 1.0;
+          sp.maxCellProb = 16.0;
+          sp.allowedProv.fill(1);
+        } else {
+          sp.densityPerM2 = 0;
+          sp.maxCellProb = 0;
+        }
+      }
+      const solo = placePlants(isoCtx, key);
+      for (let i = 0; i < solo.count; i++) {
+        const base = i * PLANT_INSTANCE_FLOATS;
+        const ds = solo.instances[base + PLANT_FIELD.ds] as number;
+        const du = solo.instances[base + PLANT_FIELD.du] as number;
+        const spIdx = solo.instances[base + PLANT_FIELD.species] as number;
+        const cx = Math.floor(ds / PLANT_CELL_SIZE_M);
+        const cy = Math.floor(du / PLANT_CELL_SIZE_M);
+        const cellIdx = cy * PLANT_CELLS_PER_TILE + cx;
+        const rank = hash3(pctx.placeSeed, (baseCellS + cx) | 0, baseCellU + cy, spIdx) >>> 0;
+        const list = singleSurvivorsByCell.get(cellIdx) ?? [];
+        list.push({ ds, du, sp: spIdx, rank });
+        singleSurvivorsByCell.set(cellIdx, list);
+      }
+    }
+
+    const multiSet = new Set<string>();
+    for (let i = 0; i < multiTile.count; i++) {
+      const base = i * PLANT_INSTANCE_FLOATS;
+      multiSet.add(
+        `${multiTile.instances[base + PLANT_FIELD.ds]},${multiTile.instances[base + PLANT_FIELD.du]},${multiTile.instances[base + PLANT_FIELD.species]}`,
+      );
+    }
+
+    let chainCellsVerified = 0;
+    for (const cands of singleSurvivorsByCell.values()) {
+      if (cands.length < 3) continue;
+      cands.sort((x, y) => x.rank - y.rank || x.sp - y.sp);
+      const winners: typeof cands = [];
+      for (const cand of cands) {
+        if (winners.every((w) => (cand.ds - w.ds) ** 2 + (cand.du - w.du) ** 2 >= 0.25)) {
+          winners.push(cand);
+        }
+      }
+      for (let m = 0; m < cands.length; m++) {
+        const mid = cands[m];
+        if (!mid || winners.includes(mid)) continue;
+        const blockedHigh = winners.find(
+          (w) =>
+            w.rank > mid.rank &&
+            w.sp < mid.sp &&
+            (mid.ds - w.ds) ** 2 + (mid.du - w.du) ** 2 < 0.25,
+        );
+        const lowBlocker = winners.find(
+          (w) =>
+            w.rank < mid.rank &&
+            w.sp < mid.sp &&
+            (mid.ds - w.ds) ** 2 + (mid.du - w.du) ** 2 < 0.25,
+        );
+        if (blockedHigh && lowBlocker) {
+          expect(multiSet.has(`${lowBlocker.ds},${lowBlocker.du},${lowBlocker.sp}`)).toBe(true);
+          expect(multiSet.has(`${blockedHigh.ds},${blockedHigh.du},${blockedHigh.sp}`)).toBe(true);
+          expect(multiSet.has(`${mid.ds},${mid.du},${mid.sp}`)).toBe(false);
+          chainCellsVerified++;
+        }
+      }
+    }
+    expect(allSp.length).toBeGreaterThan(0);
+    expect(chainCellsVerified).toBeGreaterThan(0);
   });
 
   it('exposes 4 m cell constant matching the 4,096 per-tile cap', () => {

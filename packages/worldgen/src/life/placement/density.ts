@@ -11,8 +11,9 @@ import {
   type ProvinceStyleEntry,
   type RingContext,
   sampleProvinceInto,
+  TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
-import { classifyMaterial, heightAt } from '../../terrain/layers.ts';
+import { classifyMaterial, evalHeightNormalised, heightAt } from '../../terrain/layers.ts';
 
 /** Edge of a level-2 plant placement tile, metres (256 m). */
 export const PLANT_TILE_EDGE_M = TILE_BASE_M * (1 << PLANT_TILE_LEVEL);
@@ -532,7 +533,7 @@ export function updateTileProvinceBounds(
   const tileHalfDiagS = ((PLANT_TILE_EDGE_M * 0.5) / ctx.spec.circumferenceM) * ctx.provincePeriodS;
   const tileHalfDiagU = PLANT_TILE_EDGE_M * 0.5 * ctx.invHalfWidthM * 2;
   const dr = Math.sqrt(tileHalfDiagS * tileHalfDiagS + tileHalfDiagU * tileHalfDiagU);
-  const slack = dr < 0.01 ? 64 * dr : 1;
+  const slack = dr < 0.01 ? 32 * dr : 1;
   bounds.slack = slack;
 
   let maxSampleCover = 0;
@@ -568,12 +569,11 @@ export function updateTileProvinceBounds(
     }
   }
 
+  // Bound cover across all styles (not only the 5 sampled points) so junction styles cannot under-bound.
   let rawMaxCover = 0;
   for (let p = 0; p < nProv; p++) {
-    if (bounds.mask[p] !== 0) {
-      const c = pctx.provinceCoverFactor[p] as number;
-      if (c > rawMaxCover) rawMaxCover = c;
-    }
+    const c = pctx.provinceCoverFactor[p] as number;
+    if (c > rawMaxCover) rawMaxCover = c;
   }
   bounds.maxProvCover = Math.min(rawMaxCover, maxSampleCover + slack);
 }
@@ -628,15 +628,7 @@ export function evalCellPreTerrain(
   }
   if (provWeight <= 0 || provCover <= 0) return 0;
 
-  const maxClumpGain = 1 + sp.data.clumping;
-  const upperBase =
-    sp.densityPerM2 *
-    provWeight *
-    provCover *
-    sp.maxMatCover *
-    MAX_AFFINITY_GAIN *
-    maxClumpGain *
-    PLANT_CELL_AREA_M2;
+  const upperBase = sp.maxCellProb * provWeight * provCover;
   if (uAccept >= upperBase) return 0;
 
   const coverNoiseFactor = evalCoverNoiseFactor(pctx, tilePosS, u);
@@ -680,24 +672,36 @@ export function evalCellTerrainProb(
   preWeight: number,
   preCover: number,
 ): number {
-  const h = heightAt(ctx, nTs0, nS, u);
+  const interiorS = nS >= 1 && nS < TILE_BASE_M - 1;
+  const h = interiorS
+    ? evalHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES)
+    : heightAt(ctx, nTs0, nS, u);
   if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return -1;
 
-  const coverAltFactor = 1 - smoothstep(1400, 2100, h);
+  const coverAltFactor = h <= 1400 ? 1 : 1 - smoothstep(1400, 2100, h);
   if (coverAltFactor <= 0) return -1;
-  const shoreFactor = 0.55 + 0.45 * smoothstep(0, 6, h);
+  const shoreFactor = h >= 6 ? 1 : 0.55 + 0.45 * smoothstep(0, 6, h);
   let spAltFade = 1;
   if (sp.altEdgeM > 0) {
-    spAltFade =
-      smoothstep(sp.altMinM, sp.altMinM + sp.altEdgeM, h) *
-      (1 - smoothstep(sp.altMaxM - sp.altEdgeM, sp.altMaxM, h));
+    const lowEnd = sp.altMinM + sp.altEdgeM;
+    const highStart = sp.altMaxM - sp.altEdgeM;
+    if (h < lowEnd || h > highStart) {
+      spAltFade =
+        (h < lowEnd ? smoothstep(sp.altMinM, lowEnd, h) : 1) *
+        (h > highStart ? 1 - smoothstep(highStart, sp.altMaxM, h) : 1);
+    }
   }
-  const wetness = (1 - smoothstep(0, 60, h)) * 0.9 - smoothstep(350, 1400, h) * 0.85;
+  const wetness =
+    (h < 60 ? (1 - smoothstep(0, 60, h)) * 0.9 : 0) -
+    (h > 350 ? smoothstep(350, 1400, h) * 0.85 : 0);
   const affDiff = wetness - sp.data.waterAffinity;
   const affMatch = clamp(1 - (affDiff < 0 ? -affDiff : affDiff) * 0.5, 0, 1);
   const affinityFactor = 0.65 + 0.55 * affMatch;
 
-  const snowLineM = 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
+  let snowLineM = 1100;
+  if (h >= 650 && uAbs > 0.75) {
+    snowLineM = 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
+  }
   let bestMatForH = 0;
   const ids = ctx.materialIds;
   if (h >= snowLineM && sp.allowedMat[ids.snow] !== 0) {
@@ -727,13 +731,20 @@ export function evalCellTerrainProb(
 
   // Evaluate dhds first: since slope >= |dhds|, we can reject steep cliffs or low-slope-cover cells
   // before evaluating dhdu.
-  const dhds = (heightAt(ctx, nTs0, nS + 1, u) - heightAt(ctx, nTs0, nS - 1, u)) * 0.5;
+  const dhds = interiorS
+    ? (evalHeightNormalised(ctx, nTs0, nS + 1, u, TERRAIN_OCTAVES) -
+        evalHeightNormalised(ctx, nTs0, nS - 1, u, TERRAIN_OCTAVES)) *
+      0.5
+    : (heightAt(ctx, nTs0, nS + 1, u) - heightAt(ctx, nTs0, nS - 1, u)) * 0.5;
   const absDhds = dhds < 0 ? -dhds : dhds;
   if (absDhds > sp.slopeMaxRise) return -1;
 
   if (absDhds > 0.35 || sp.slopeMaxRise > 0) {
-    const covSlopeUB = 1 - smoothstep(0.45, 1.15, absDhds);
-    const spSlopeUB = 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, absDhds);
+    const covSlopeUB = absDhds <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, absDhds);
+    const spSlopeUB =
+      absDhds <= sp.slopeMaxRise * 0.85
+        ? 1
+        : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, absDhds);
     let matUB = bestMatForH;
     if (absDhds >= 0.55) {
       matUB = 0;
@@ -757,7 +768,11 @@ export function evalCellTerrainProb(
     if (uAccept >= upperAfterDhds) return -1;
   }
 
-  const dhdu = (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
+  const dhdu = interiorS
+    ? (evalHeightNormalised(ctx, nTs0, nS, u + 1, TERRAIN_OCTAVES) -
+        evalHeightNormalised(ctx, nTs0, nS, u - 1, TERRAIN_OCTAVES)) *
+      0.5
+    : (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
   if (slope > sp.slopeMaxRise) return -1;
 
@@ -765,11 +780,14 @@ export function evalCellTerrainProb(
   if (matId === ids.water || matId === ids.foundation || sp.allowedMat[matId] === 0) return -1;
 
   const matFactor = materialCoverFactor(ctx, matId);
-  const coverSlopeFactor = 1 - smoothstep(0.45, 1.15, slope);
+  const coverSlopeFactor = slope <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, slope);
   const cover = clamp(baseCovAfterH * matFactor * coverSlopeFactor, 0, 1);
   if (cover <= 0) return -1;
 
-  const spSlopeFade = 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, slope);
+  const spSlopeFade =
+    slope <= sp.slopeMaxRise * 0.85
+      ? 1
+      : 1 - smoothstep(sp.slopeMaxRise * 0.85, sp.slopeMaxRise, slope);
   const exactP = baseProbAfterH * cover * spSlopeFade;
   if (uAccept >= exactP) return -1;
   return h;
