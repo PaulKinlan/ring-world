@@ -314,9 +314,24 @@ against a local mirror, and the pull request stays draft until they land.
       (initial `00:00` frame still shows distant synthetic terrain tiles streaming in, settled by
       `00:01`).
 
-### Remaining before marking PR #366 ready
-- Wait for `main-red` `#482` to close and upstream `#157` (`render-taa`, PR `#346`) to land on
-  `main`. (`#151`, `#403`, `#154`, `#361`, `#85`, and `#152` are now merged, integrated, and
-  verified cleanly on Apple Metal 3.)
-- Merge green `origin/main` after `#157` lands, verify integrated `ref-first-light` capture if
-  changed, label `needs-gpu-check`, verify CI green, and mark PR `#366` ready for review.
+### Round 5 — Ready for review (`origin/main@3a280e7`, post-`#157` `render-taa`)
+- Merged `origin/main` at `3a280e7` (including `#157` `render-taa` PR `#346`, `#155` `render-post`,
+  `#156` `render-shadows`, `#161` `render-surface-materials`, `#162` `render-vegetation-look`,
+  and `#527` `ShadowResources` hooks) with **zero conflicts** and **zero source edits** relative
+  to the round-4 Metal 3 capture (`aba77d3` / `bf5c6ce`). Strictly `22` files inside `#159` `owns`
+  + `docs/log/**`.
+- Post-merge verification (`apple metal-3`, headless Chromium, `0` errors):
+  - `biome check` (`11` files) — PASS (0 errors, 0 warnings)
+  - `@arcward/render` and `@arcward/tool-bench` `tsc --noEmit` — PASS
+  - `node tools/check/src/cli.ts` — PASS (`layers, imports, determinism, task files, wgsl`)
+  - Vitest Node `src/clouds/` — **2/2 files, 20/20 tests PASS** (`537 ms`)
+  - Vitest `tools/bench/src/` — **5/5 files, 20/20 tests PASS** (`348 ms`)
+  - WebGPU `src/clouds/pass.browser.test.ts` — **2/2 PASS** (`77 ms`, `shadowRelErr = 0.16%`,
+    `encodeMedianMs = 0.010`, `0` errors)
+  - WebGPU `src/frame/hifi.browser.test.ts` — **4/4 PASS** (`387 ms`, pixel-identical prepass +
+    neutral stubs vs M1 terrain)
+- Retaining the `needs-gpu-check` label for dedicated active-clock integrated full-frame `gpu.clouds`
+  profiling (`0.90` / `1.40 ms` laptop/hero caps). Publishing `CloudShadowMap` into
+  `ShadowResources.setCloudShadow` is intentionally left for a separate small frame-wiring follow-up
+  alongside wiring the matching `frame.cloudShadow` matrix (so the default identity UV matrix is not
+  sampled while `CloudsPass` runs at `PASS_ORDER.clouds = 310`).
