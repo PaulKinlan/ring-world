@@ -60,7 +60,10 @@ menu releases it; closing it asks again.
 
 **Decided by Paul, 2026-12-08: (b), as a first mobile slice** (decision
 `2026-12-08-mobile-first-slice`; tasks `input-touch-and-drag-look`, `mobile-shell`,
-`mobile-quality-tier`, `bench-phone-report`, `ui-mobile-layout`).
+`mobile-quality-tier`, `bench-phone-report`, `ui-mobile-layout`). Since task
+`mobile-integration` (#476) all of it is on by default: a phone opening a ring link gets
+the start tap, touch controls and the phone layout with no `?flags=`, and each part
+acts only on a touch screen (coarse pointer), so mouse and keyboard laptops are unchanged.
 
 **I2. Gamepad from the first prototype?** Recommended: keyboard and mouse in the step
 3 prototype, gamepad in the next step. The action layer is in from the start, so

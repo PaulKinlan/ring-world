@@ -109,6 +109,13 @@ html, body {
   border: 1px solid rgb(255 255 255 / 0.28); background: rgb(10 13 20 / 0.6); color: #f3f6fb;
   font: 20px/1 system-ui, sans-serif; touch-action: manipulation;
 }
+/* With the phone layout (@arcward/ui adds .aw-phone) the right edge is a thumb zone and
+   the top left is free; without it (tablets, ?flags=no-ui-mobile-layout) the Ring panel
+   sits at the top left, so the button keeps the middle of the right edge. */
+body:has(.aw-ui.aw-phone) .aw-mobile-full {
+  left: max(0.6rem, env(safe-area-inset-left)); top: max(0.6rem, env(safe-area-inset-top));
+  right: auto; transform: none;
+}
 `;
 
 /**
@@ -219,8 +226,10 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     hint.hidden = !(h > w);
   }
 
-  // Full screen again after the player leaves it (Android's back gesture does). It sits at
-  // the middle of the right edge, clear of the top and bottom corner panels.
+  // Full screen again after the player leaves it (Android's back gesture does). With the
+  // phone layout it sits in the top left corner: out of both thumb zones (the lower 60% of
+  // each side) and clear of the Menu button at the top right (task mobile-integration,
+  // #476). Without it, the middle of the right edge, clear of the corner panels (CSS above).
   const full = doc.createElement('button');
   full.type = 'button';
   full.className = 'aw-mobile-full';

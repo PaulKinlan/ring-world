@@ -159,6 +159,8 @@ fn fs() -> @location(0) vec4<f32> {
       encode: (ctx) => {
         expect((ctx as HifiFrameContext).prepassRan).toBe(true);
         expect(ctx.targets?.views.sceneCopy).toBeDefined();
+        expect(ctx.targets?.views.waterDepth).toBeDefined();
+        expect(ctx.targets?.views.waterSurface).toBeDefined();
         events.push('water.encode');
       },
       destroy: () => {},
@@ -265,6 +267,10 @@ fn fs() -> @location(0) vec4<f32> {
     const device = r.device as GPUDevice;
     const motionTex = r.hifiTargets.frame.textures.motion as GPUTexture;
     expect(motionTex.format).toBe(RENDER_TARGETS.motion.format);
+    expect(r.hifiTargets.frame.textures.waterDepth?.format).toBe(RENDER_TARGETS.waterDepth.format);
+    expect(r.hifiTargets.frame.textures.waterSurface?.format).toBe(
+      RENDER_TARGETS.waterSurface.format,
+    );
     const readBuf = device.createBuffer({
       size: 256,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -317,14 +323,17 @@ fn fs() -> @location(0) vec4<f32> {
         view,
         input: null,
       });
-      cleanups.push(() => r.destroy());
-      await r.start();
-      r.setRing(ring);
-      await waitFor(() => r.stats.passes.length === passes.length);
-      preloadVisibleTiles(terrain, ring, cam, groundH);
-      const shot = await captureFrame(r);
-      expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
-      return shot.rgba;
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.length === passes.length);
+        preloadVisibleTiles(terrain, ring, cam, groundH);
+        const shot = await captureFrame(r);
+        expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
+        return shot.rgba;
+      } finally {
+        r.destroy();
+      }
     };
 
     const m1 = await makeRun(false);
@@ -361,7 +370,9 @@ fn fs() -> @location(0) vec4<f32> {
     expect(dropouts, firstDiff).toBe(0);
     expect(differOver1, firstDiff).toBe(0);
     expect(differ, firstDiff).toBeLessThanOrEqual(4);
-  });
+    // Two sequential full WebGPU Renderer + TerrainPass pipelines (M1 baseline + HiFi prepass)
+    // can exceed Vitest's default 60 s under concurrent Linux SwiftShader CI load (#489).
+  }, 120_000);
 
   it('forwards reused CPU artDials onto HifiFrameContext so bloom-off skips frame-0 allocation (#486)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
