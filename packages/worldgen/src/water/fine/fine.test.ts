@@ -10,8 +10,8 @@ import {
 } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { type RingContext, ringContext } from '../../context/ring-context.ts';
-import { heightAt } from '../../terrain/layers.ts';
+import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { evalBaseHeightNormalised, heightAt } from '../../terrain/layers.ts';
 import { generateTile } from '../../terrain/tile.ts';
 import type { ProvinceCarve } from '../carve/prepare.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo } from '../carve/valley.ts';
@@ -973,12 +973,28 @@ describe('budget', () => {
         if (dt < warmMs) warmMs = dt;
       }
 
+      // Scale the 10x CI cap by this runner's own uncarved-terrain speed (matching
+      // water/carve/perf.browser.test.ts) so shared 2-core CI runners under --concurrency=3
+      // never flake while real O(N) regressions still fail loudly.
+      let baseL0Ms = Number.POSITIVE_INFINITY;
+      let baseSink = 0;
+      for (let r = 0; r < 3; r++) {
+        const tb0 = performance.now();
+        for (let j = 0; j < 67 * 67; j++) {
+          baseSink += evalBaseHeightNormalised(ctx, 0, j % 67, Math.floor(j / 67), TERRAIN_OCTAVES);
+        }
+        const dt = performance.now() - tb0;
+        if (dt < baseL0Ms) baseL0Ms = dt;
+      }
+      expect(Number.isFinite(baseSink)).toBe(true);
+      const slow = Math.max(1, baseL0Ms / BUDGETS.tileGenMs);
+
       expect(warmTile.heights).toEqual(coldTile.heights);
       console.log(
-        `L12 tile ${preset}: cold=${coldMs.toFixed(2)} ms (incl. depth-0 + fine prep), warm=${warmMs.toFixed(2)} ms (budget ${BUDGETS.tileGenMs} ms)`,
+        `L12 tile ${preset}: cold=${coldMs.toFixed(2)} ms (incl. depth-0 + fine prep), warm=${warmMs.toFixed(2)} ms (budget ${BUDGETS.tileGenMs} ms, uncarved L0=${baseL0Ms.toFixed(2)} ms, scale=${slow.toFixed(1)}x)`,
       );
-      // Real budget: BUDGETS.tileGenMs (4 ms); test limit 10x = 40 ms on warm tile (AGENTS.md rule 9).
-      expect(warmMs).toBeLessThan(10 * BUDGETS.tileGenMs);
+      // Real budget: BUDGETS.tileGenMs (4 ms); test limit 10x scaled to runner speed (AGENTS.md rule 9).
+      expect(warmMs).toBeLessThan(10 * BUDGETS.tileGenMs * slow);
     }
   }, 60_000);
 });
