@@ -1,0 +1,266 @@
+// Carving the ground to the water, and waterAt (task worldgen-water-carve, step 1).
+import {
+  BUDGETS,
+  floorMod,
+  TILE_MATERIAL_SAMPLES,
+  TILE_QUADS,
+  WATER_KIND_IDS,
+} from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { Pcg32, seedFromName } from '@arcward/rng';
+import { describe, expect, it } from 'vitest';
+import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { evalBaseHeightNormalised, evalHeightNormalised, heightAt } from '../../terrain/layers.ts';
+import { generateTile } from '../../terrain/tile.ts';
+import { provinceIdAt } from '../network/province.ts';
+import { createWater } from '../water-at.ts';
+import {
+  bankPlateauM,
+  type ProvinceCarve,
+  provinceCarve,
+  SEG_DRY,
+  SEG_FADE_IN,
+  SEG_FADE_OUT,
+} from './prepare.ts';
+
+function ctxFor(name: string, preset: string): RingContext {
+  return ringContext(ringSpecFromName(name, presets[preset]).spec);
+}
+
+interface Place {
+  ts0: number;
+  s: number;
+  u: number;
+}
+
+function placeOf(ctx: RingContext, p: ProvinceCarve, rs: number, ru: number): Place {
+  const sAbs = floorMod(p.originS + rs, ctx.spec.circumferenceM);
+  const ts0 = Math.floor(sAbs / 64);
+  return { ts0, s: sAbs - ts0 * 64, u: p.originU + ru };
+}
+
+/** A point on segment k's meandering centre line at t, pushed `side` metres across it. */
+function onSegment(p: ProvinceCarve, k: number, t: number, side: number): [number, number] {
+  const ax = p.ax[k] as number;
+  const ay = p.ay[k] as number;
+  const dx = (p.bx[k] as number) - ax;
+  const dy = (p.by[k] as number) - ay;
+  const len = Math.sqrt(dx * dx + dy * dy);
+  const nx = -dy / len;
+  const ny = dx / len;
+  const w = t * (1 - t);
+  const mean = (p.m1[k] as number) * 4 * w + (p.m2[k] as number) * 10.392 * w * (1 - 2 * t);
+  return [ax + dx * t + nx * (mean + side), ay + dy * t + ny * (mean + side)];
+}
+
+/** The segment leaving the cell whose centre is (x, y), if any. */
+function segmentsByStart(p: ProvinceCarve): Map<string, number> {
+  const m = new Map<string, number>();
+  for (let k = 0; k < p.count; k++) {
+    if (((p.flags[k] as number) & SEG_FADE_IN) !== 0) continue;
+    m.set(`${p.ax[k]},${p.ay[k]}`, k);
+  }
+  return m;
+}
+
+const CASES: [string, string][] = [
+  ['amber-reach', 'small'],
+  ['tidewater', 'small'],
+  ['lantern-hollow', 'bishop'],
+];
+
+function provinceOf(ctx: RingContext): ProvinceCarve {
+  const id = provinceIdAt(ctx, Math.floor(ctx.tilesAround0 / 3), 0, ctx.halfWidthM * 0.15);
+  return provinceCarve(ctx, id);
+}
+
+describe('carving to the rivers', () => {
+  it('along 1,000 river paths the surface never rises downstream, and the channel is wet', () => {
+    let paths = 0;
+    let wet = 0;
+    let samples = 0;
+    for (const [name, preset] of CASES) {
+      const ctx = ctxFor(name, preset);
+      const p = provinceOf(ctx);
+      const water = createWater(ctx);
+      const byStart = segmentsByStart(p);
+      const rng = new Pcg32(seedFromName(`carve-paths-${name}`));
+      const starts: number[] = [];
+      for (let k = 0; k < p.count; k++)
+        if (((p.flags[k] as number) & SEG_FADE_IN) === 0) starts.push(k);
+      expect(starts.length).toBeGreaterThan(10);
+      for (let n = 0; n < 340 && paths < 1000; n++, paths++) {
+        let k = starts[rng.nextU32() % starts.length] as number;
+        let last = Number.POSITIVE_INFINITY;
+
+        for (let step = 0; step < 40 && k >= 0; step++) {
+          const flags = p.flags[k] as number;
+          for (let i = 0; i < 6; i++) {
+            const t = i / 6;
+            const [rs, ru] = onSegment(p, k, t, 0);
+            const at = placeOf(ctx, p, rs, ru);
+            const w = water.waterAt(at.ts0, at.s, at.u);
+            if (w.kind === 'river' || w.kind === 'stream') {
+              expect(w.surfaceM).toBeLessThanOrEqual(last + 1e-9);
+              last = w.surfaceM;
+              expect(w.depthM).toBeGreaterThan(0);
+            }
+            const fading = (flags & (SEG_FADE_IN | SEG_FADE_OUT)) !== 0;
+            if ((flags & SEG_DRY) === 0 && !fading) {
+              samples++;
+              if (w.kind !== 'none') wet++;
+            }
+          }
+          k = byStart.get(`${p.bx[k]},${p.by[k]}`) ?? -1;
+        }
+      }
+    }
+    console.log(`[water] ${paths} paths, ${samples} centre-line samples, ${wet} wet`);
+    expect(paths).toBe(1000);
+    // A few centre-line samples fall where another valley or lake already claims the ground.
+    expect(wet / samples).toBeGreaterThan(0.9);
+  });
+
+  it('banks beside a channel are dry and stand above its water', () => {
+    let checked = 0;
+    for (const [name, preset] of CASES) {
+      const ctx = ctxFor(name, preset);
+      const p = provinceOf(ctx);
+      const water = createWater(ctx);
+      for (let k = 0; k < p.count; k++) {
+        if (((p.flags[k] as number) & (SEG_FADE_IN | SEG_FADE_OUT | SEG_DRY)) !== 0) continue;
+        const t = 0.5;
+        const hw = ((p.ha[k] as number) + (p.hb[k] as number)) / 2;
+        const S = ((p.sa[k] as number) + (p.sb[k] as number)) / 2;
+        for (const side of [-1, 1]) {
+          const [rs, ru] = onSegment(p, k, t, side * (hw + Math.min(0.5, bankPlateauM(hw))));
+          const at = placeOf(ctx, p, rs, ru);
+          const w = water.waterAt(at.ts0, at.s, at.u);
+          // Another channel or a lake may run here; skip those places.
+          if (w.kind === 'lake' || w.kind === 'sea') continue;
+          if (w.kind !== 'none' && w.surfaceM !== S) continue;
+          expect(w.kind, `bank of segment ${k} in ${name}`).toBe('none');
+          expect(heightAt(ctx, at.ts0, at.s, at.u)).toBeGreaterThan(S);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(200);
+  });
+
+  it('lake floors lie below the lake level, and waterAt says lake there', () => {
+    let lakes = 0;
+    for (const [name, preset] of CASES) {
+      const ctx = ctxFor(name, preset);
+      const p = provinceOf(ctx);
+      const water = createWater(ctx);
+      for (let c = 0; c < p.nx * p.ny; c++) {
+        const li = p.lakeIndex[c] as number;
+        if (li === 0xffff) continue;
+        const rs = ((c % p.nx) + 0.5) * p.cellM;
+        const ru = (Math.floor(c / p.nx) + 0.5) * p.cellM;
+        const at = placeOf(ctx, p, rs, ru);
+        const level = p.lakeLevel[li] as number;
+        expect(heightAt(ctx, at.ts0, at.s, at.u)).toBeLessThan(level);
+        const w = water.waterAt(at.ts0, at.s, at.u);
+        if ((p.lakeDry[li] as number) === 0 && w.kind !== 'river' && w.kind !== 'stream') {
+          expect(w.kind).toBe('lake');
+          expect(w.surfaceM).toBe(level);
+        }
+        lakes++;
+      }
+    }
+    expect(lakes).toBeGreaterThan(10);
+  });
+
+  it('leaves the ground unchanged to the last bit away from water', () => {
+    const ctx = ctxFor('amber-reach', 'small');
+    const p = provinceOf(ctx);
+    const rng = new Pcg32(seedFromName('carve-far'));
+    let same = 0;
+    let n = 0;
+    for (let i = 0; i < 4000; i++) {
+      const rs = (rng.nextU32() / 2 ** 32) * p.nx * p.cellM;
+      const ru = (rng.nextU32() / 2 ** 32) * p.ny * p.cellM;
+      const at = placeOf(ctx, p, rs, ru);
+      if (Math.abs(at.u) > ctx.halfWidthM) continue;
+      if (provinceIdAt(ctx, at.ts0, at.s, at.u) !== p.provinceId) continue;
+      // Far from every segment of every province near here (each bucket is empty)?
+      const ci = Math.floor(rs / p.cellM);
+      const cj = Math.floor(ru / p.cellM);
+      const cell = cj * p.nx + ci;
+      if ((p.bucketStart[cell + 1] as number) !== (p.bucketStart[cell] as number)) continue;
+      if ((p.lakeNear[cell] as number) !== 0) continue;
+      const fx = rs / p.cellM - ci;
+      const fy = ru / p.cellM - cj;
+      // Keep to the middle of the cell, clear of lakes next door and other provinces.
+      if (fx < 0.3 || fx > 0.7 || fy < 0.3 || fy > 0.7) continue;
+      n++;
+      const base = evalBaseHeightNormalised(ctx, at.ts0, at.s, at.u, 6);
+      const carved = evalHeightNormalised(ctx, at.ts0, at.s, at.u, 6);
+      if (Object.is(base, carved)) same++;
+    }
+    expect(n).toBeGreaterThan(100);
+    expect(same).toBe(n);
+  });
+
+  it("fills a tile's water arrays to agree with waterAt at every sample", () => {
+    for (const [name, preset] of CASES) {
+      const ctx = ctxFor(name, preset);
+      const p = provinceOf(ctx);
+      const water = createWater(ctx);
+      // A level-0 tile across a river's centre line.
+      let k = 0;
+      while (k < p.count && ((p.flags[k] as number) & (SEG_DRY | SEG_FADE_IN | SEG_FADE_OUT)) !== 0)
+        k++;
+      const [rs, ru] = onSegment(p, k, 0.5, 0);
+      const at = placeOf(ctx, p, rs, ru);
+      const key = { level: 0, ts: at.ts0, tu: Math.floor(at.u / 64) };
+      const tile = generateTile(ctx, key);
+      expect(tile.waterKind, `${name}: tile has water`).toBeDefined();
+      let wetCount = 0;
+      for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
+        for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
+          const m = vy * TILE_MATERIAL_SAMPLES + vx;
+          const u = key.tu * TILE_QUADS + vy;
+          const w = water.waterAt(key.ts, vx, u);
+          const kind = tile.waterKind?.[m] as number;
+          expect(kind).toBe(WATER_KIND_IDS[w.kind]);
+          if (w.kind === 'none') {
+            expect(Number.isNaN(tile.waterSurface?.[m] as number)).toBe(true);
+          } else {
+            wetCount++;
+            expect(tile.waterSurface?.[m]).toBe(Math.fround(w.surfaceM));
+          }
+          expect(tile.heights[(vy + 1) * (TILE_MATERIAL_SAMPLES + 2) + vx + 1]).toBe(
+            Math.fround(heightAt(ctx, key.ts, vx, u)),
+          );
+        }
+      }
+      expect(wetCount).toBeGreaterThan(0);
+    }
+  });
+
+  it(`answers waterAt in well under ten times the budget (${BUDGETS.waterAtUs} us)`, () => {
+    const ctx = ctxFor('amber-reach', 'small');
+    const p = provinceOf(ctx);
+    const water = createWater(ctx);
+    const [rs, ru] = onSegment(p, 0, 0.5, 0);
+    const at = placeOf(ctx, p, rs, ru);
+    let sink = 0;
+    // A walk along a few metres, as the sim asks while a player wades.
+    const iters = 20_000;
+    for (let i = 0; i < 2000; i++) sink += water.waterAt(at.ts0, (i * 0.01) % 64, at.u).depthM;
+    const t0 = performance.now();
+    for (let i = 0; i < iters; i++) {
+      sink += water.waterAt(at.ts0, (at.s + i * 0.003) % 64, at.u + (i % 7) * 0.1).depthM;
+    }
+    const us = ((performance.now() - t0) * 1000) / iters;
+    console.log(`[water] waterAt = ${us.toFixed(2)} us (budget ${BUDGETS.waterAtUs} us)`);
+    expect(Number.isFinite(sink)).toBe(true);
+    // Real budget: BUDGETS.waterAtUs (2 us); limit 10x (AGENTS.md rule 9).
+    expect(us).toBeLessThan(BUDGETS.waterAtUs * 10);
+  });
+});
+
+void TERRAIN_OCTAVES;
