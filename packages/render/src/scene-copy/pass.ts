@@ -62,9 +62,13 @@ export class SceneCopyPass implements RenderPass {
     if (
       srcDepth &&
       dstDepth &&
+      srcDepth.width > 0 &&
+      srcDepth.height > 0 &&
       srcDepth.width === dstDepth.width &&
       srcDepth.height === dstDepth.height
     ) {
+      this.#extent.width = srcDepth.width;
+      this.#extent.height = srcDepth.height;
       this.#depthSrc.texture = srcDepth;
       this.#depthDst.texture = dstDepth;
       ctx.encoder.copyTextureToTexture(this.#depthSrc, this.#depthDst, this.#extent);

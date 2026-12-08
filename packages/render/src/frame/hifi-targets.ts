@@ -194,12 +194,12 @@ export class HifiTargets {
             slot.views[1] = null;
             slot.width = 0;
             slot.height = 0;
-          }
-          delete views[name];
-          delete textures[name];
-          if (name === 'history') {
-            this.frame.historyWrite = undefined;
-            this.frame.historyWriteTexture = undefined;
+            delete views[name];
+            delete textures[name];
+            if (name === 'history') {
+              this.frame.historyWrite = undefined;
+              this.frame.historyWriteTexture = undefined;
+            }
           }
         } else {
           const slot = this.#singles[name] as SingleSlot;
@@ -209,9 +209,9 @@ export class HifiTargets {
             slot.view = null;
             slot.width = 0;
             slot.height = 0;
+            delete views[name];
+            delete textures[name];
           }
-          delete views[name];
-          delete textures[name];
         }
         ext.width = 0;
         ext.height = 0;

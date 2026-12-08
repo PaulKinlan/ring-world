@@ -129,7 +129,7 @@ fn fsPrepass(in: VOut) -> PrepassOut {
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
-  var motionUv = vec2<f32>(0.0, 0.0);
+  var motionUv = vec2<f32>(2.0, 2.0);
   if (prevClip.w > 1e-6) {
     let prevNdc = prevClip.xy / prevClip.w;
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
