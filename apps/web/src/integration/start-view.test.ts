@@ -104,6 +104,36 @@ describe('openStartForRing', () => {
     expect(v.horizonRad).toBeLessThanOrEqual(OPEN_RAD);
     expect(v.pos.ts0 !== 0 || v.pos.s !== 0 || v.pos.u !== 0).toBe(true);
   });
+
+  it('keeps scanning blocked fallback candidates by nearness when carving opens multiple views', () => {
+    const { spec: baseSpec, ctx, from } = ring('small');
+    // Narrow widthM ensures square k=0 (half = 3000 m, step = 375 m) runs the blocked fallback.
+    const spec = { ...baseSpec, widthM: 2000 };
+    const flatHeight = ctx.waterLevelM + 20;
+    const probeHeight = (ts0: number, s: number, u: number): number => {
+      const abs = ts0 * 64 + s;
+      const distOrigin = Math.min(abs, spec.circumferenceM - abs);
+      const distFar = Math.abs(abs - 375);
+      const absU = Math.abs(u);
+      if (absU <= 12) {
+        if (distOrigin <= 6 || distFar <= 6) return flatHeight;
+        // Origin is blocked by a taller uncarved ridge than s=375, so s=375 is verified first.
+        if (distOrigin >= 8 && distOrigin <= 12) return flatHeight + 20;
+        if (distFar >= 8 && distFar <= 12) return flatHeight + 5;
+      }
+      return ctx.waterLevelM - 10;
+    };
+    // Carving removes both bumps, making both (0, 0) and (375, 0) open; the nearer (0, 0) must win.
+    const ground: Ground = {
+      heightAt: () => flatHeight,
+      sweepCapsule: (a, b) => ({ pos: b.h < flatHeight ? { ...a, h: flatHeight } : b }),
+    };
+    const v = openStart(spec, ground, from, ctx.waterLevelM, probeHeight);
+    expect(v.pos.ts0).toBe(0);
+    expect(v.pos.s).toBe(0);
+    expect(v.pos.u).toBe(0);
+    expect(v.horizonRad).toBeLessThanOrEqual(OPEN_RAD);
+  });
 });
 
 describe('startStartViewWorker', () => {

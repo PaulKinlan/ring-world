@@ -161,13 +161,17 @@ export function* openStartSteps(
 
   function* verifyCandidates(
     candidates: ProbeCandidate[],
+    orderedByNearness: boolean,
     maxAfterHit?: number,
   ): Generator<void, void, void> {
     candidates.sort(compareCandidates);
     let verified = 0;
     for (const cand of candidates) {
-      if (found.best && found.best.horizon <= OPEN_RAD && cand.probeScore >= found.best.score) {
-        break;
+      if (found.best && found.best.horizon <= OPEN_RAD && cand.nearness >= found.best.score) {
+        // For probe-open candidates, probeScore === nearness so ascending order guarantees no
+        // later entry can win; probe-blocked entries are ordered by horizon too, so skip only.
+        if (orderedByNearness) break;
+        continue;
       }
       if (found.best && maxAfterHit !== undefined && verified >= maxAfterHit) break;
       yield;
@@ -245,14 +249,14 @@ export function* openStartSteps(
     }
     if (probeHeight) {
       if (openCandidates.length > 0) {
-        yield* verifyCandidates(openCandidates);
+        yield* verifyCandidates(openCandidates, true);
       }
       if (
         (!found.best || found.best.horizon > OPEN_RAD) &&
         (half > spec.widthM || k === MAX_SQUARES - 1) &&
         blocked.length > 0
       ) {
-        yield* verifyCandidates(blocked, MAX_BLOCKED_VERIFY);
+        yield* verifyCandidates(blocked, false, MAX_BLOCKED_VERIFY);
         blocked.length = 0;
       }
     }

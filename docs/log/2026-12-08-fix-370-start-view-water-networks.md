@@ -38,3 +38,8 @@ Measuring `start-view.test.ts` in Node v25.3.0 before the change showed `openSta
 - `pnpm --filter @arcward/worldgen lint` & `typecheck`: PASS
 - `pnpm --filter @arcward/web lint`, `typecheck`, and `build`: PASS
 - Full cross-package and headless Chromium browser tests verified on GitHub Actions CI `check` (keeping the Mac GPU lock queue free for rendering tasks).
+
+## Round 2 (Copilot feedback + CI browser test stability)
+- Chromium CI (`run 48082258784`) confirmed `boot.start-view` ran off-thread with `slices: 1`, `offThread: true`, and `busyMs: 0.170–0.390 ms` on the main thread (zero start-view errors; all `@arcward/worldgen` checks and `14/15` `@arcward/web` files passed).
+- `apps/web/src/integration/start-view-search.ts`: updated `verifyCandidates` to compare `cand.nearness >= found.best.score`, breaking only when `orderedByNearness` is `true` (`openCandidates`, where `probeScore === nearness`) and using `continue` for `blocked` fallback candidates so a nearer probe-blocked candidate opened by carving is not skipped behind a farther candidate with a lower uncarved horizon (Copilot thread `PRRT_kwDOWKvz287BPRaI`). Added matching regression test in `apps/web/src/integration/start-view.test.ts`.
+- `apps/web/src/app.browser.test.ts`: under cold parallel CI Vite worker transforms (`ms: 2.05–8.77 s` wall time while `busyMs` stayed `0.17–0.39 ms`), headless SwiftShader lost its WebGPU adapter (`The renderer stopped: GPU device could not be recreated: no WebGPU adapter`) before `await a.started` settled in tests 3 and 4. Those tests now assert the synchronous step-3 `e.message` state immediately after `boot(...)` and apply the same `^The renderer stopped:` post-`started` guard already present in tests 1 and 2 (`lines 117-120`).
