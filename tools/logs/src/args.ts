@@ -1,0 +1,156 @@
+// `pnpm logs` arguments.
+
+export const COMMANDS = ['errors', 'reports', 'events', 'slow', 'frames'] as const;
+export type Command = (typeof COMMANDS)[number];
+
+/** One 60 Hz frame (`FRAME_BUDGET_MS.total` in `@arcward/core` budgets.ts). */
+export const DEFAULT_BUDGET_MS = 16.6;
+export const DEFAULT_LIMIT = 50;
+export const DEFAULT_INTERVAL_MS = 1000;
+
+export interface LogsArgs {
+  /** What to print. With `follow` and no command, every table is followed. */
+  command?: Command;
+  follow: boolean;
+  /** Only rows received at or after this time (epoch ms). */
+  since?: number;
+  json: boolean;
+  limit: number;
+  /** A D1 SQLite file to read instead of searching for one. */
+  db?: string;
+  session?: string;
+  /** `events` only: an event name, or a prefix ending in `*`. */
+  name?: string;
+  /** `reports` only: a report type such as `crash`. */
+  type?: string;
+  /** `slow` only: a frame slower than this is over budget (ms). */
+  budget: number;
+  /** `--follow` only: how often to read the database (ms). */
+  interval: number;
+  help: boolean;
+}
+
+export class ArgError extends Error {}
+
+export const USAGE = `usage: pnpm logs <command> [options]
+       pnpm logs --follow [command] [options]
+
+Reads the local telemetry database the dev collector writes (.wrangler/state/).
+
+commands
+  errors           errors, grouped by fingerprint, newest first
+  reports          browser reports (crash, deprecation, intervention, policy)
+  events           obs events (loaf, navigation, ...)
+  slow             frames and long animation frames over budget, with their spans
+  frames           frame and timing histograms, summarised per thread and name
+
+options
+  --since t        only rows since t: 30s, 10m, 2h, 1d, or an ISO time
+  --json           print one JSON array on one line (use \`pnpm -s logs\` to drop
+                   pnpm's banner lines)
+  --limit n        at most n rows (default ${DEFAULT_LIMIT})
+  --session id     only this session (one browser visit)
+  --name n         events: this name, or a prefix ending in * (frame.*)
+  --type t         reports: this type (crash, deprecation, ...)
+  --budget ms      slow: frame budget (default ${DEFAULT_BUDGET_MS})
+  --db file        read this D1 .sqlite file (default: $ARCWARD_LOGS_DB, else the
+                   newest one under apps/*/.wrangler or .wrangler)
+  --follow         keep reading; append every new row to .logs/YYYY-MM-DD.jsonl
+                   and print errors, reports and events as they arrive
+  --interval ms    --follow: read this often (default ${DEFAULT_INTERVAL_MS})
+  -h, --help       this text`;
+
+const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+/** `10m` -> ten minutes before `now`; an ISO time -> that time. Epoch ms. */
+export function parseSince(text: string, now: number): number {
+  const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(text.trim());
+  if (m) return now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
+    const t = Date.parse(text);
+    if (!Number.isNaN(t)) return t;
+  }
+  throw new ArgError(`--since: expected 30s, 10m, 2h, 1d or an ISO time, got "${text}"`);
+}
+
+function positiveNumber(flag: string, text: string | undefined): number {
+  const n = Number(text);
+  if (text === undefined || text === '' || !Number.isFinite(n) || n <= 0) {
+    throw new ArgError(`${flag}: expected a positive number, got "${text ?? ''}"`);
+  }
+  return n;
+}
+
+export function parseArgs(
+  argv: readonly string[],
+  env: Record<string, string | undefined> = {},
+  now = Date.now(),
+): LogsArgs {
+  const args: LogsArgs = {
+    follow: false,
+    json: false,
+    limit: DEFAULT_LIMIT,
+    budget: DEFAULT_BUDGET_MS,
+    interval: DEFAULT_INTERVAL_MS,
+    help: false,
+  };
+  if (env.ARCWARD_LOGS_DB) args.db = env.ARCWARD_LOGS_DB;
+  const rest = [...argv];
+  // pnpm passes a literal `--` through when people type `pnpm logs -- errors`.
+  const value = (flag: string): string => {
+    const v = rest.shift();
+    if (v === undefined || v.startsWith('--')) throw new ArgError(`${flag} needs a value`);
+    return v;
+  };
+  while (rest.length > 0) {
+    const a = rest.shift() as string;
+    switch (a) {
+      case '--':
+        break;
+      case '-h':
+      case '--help':
+        args.help = true;
+        break;
+      case '--json':
+        args.json = true;
+        break;
+      case '--follow':
+      case '-f':
+        args.follow = true;
+        break;
+      case '--since':
+        args.since = parseSince(value(a), now);
+        break;
+      case '--limit':
+        args.limit = Math.floor(positiveNumber(a, value(a)));
+        break;
+      case '--budget':
+        args.budget = positiveNumber(a, value(a));
+        break;
+      case '--interval':
+        args.interval = positiveNumber(a, value(a));
+        break;
+      case '--db':
+        args.db = value(a);
+        break;
+      case '--session':
+        args.session = value(a);
+        break;
+      case '--name':
+        args.name = value(a);
+        break;
+      case '--type':
+        args.type = value(a);
+        break;
+      default:
+        if (a.startsWith('-')) throw new ArgError(`unknown option ${a}\n\n${USAGE}`);
+        if (args.command) throw new ArgError(`one command at a time, got ${args.command} and ${a}`);
+        if (!(COMMANDS as readonly string[]).includes(a)) {
+          throw new ArgError(`unknown command "${a}"\n\n${USAGE}`);
+        }
+        args.command = a as Command;
+    }
+  }
+  if (!args.help && !args.command && !args.follow) throw new ArgError(USAGE);
+  return args;
+}
