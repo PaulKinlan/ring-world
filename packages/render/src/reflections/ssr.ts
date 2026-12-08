@@ -131,12 +131,20 @@ export interface FlatMirrorTraceResult {
   readonly reflectedTargetUv: readonly [number, number];
 }
 
-function clamp(x: number, lo: number, hi: number): number {
+function finiteOr(x: number, fallback: number): number {
+  return Number.isFinite(x) ? x : fallback;
+}
+
+function clamp(x: number, lo: number, hi: number, fallback = lo): number {
+  if (!Number.isFinite(x)) return fallback;
   return Math.min(hi, Math.max(lo, x));
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
+  const span = edge1 - edge0;
+  if (!(span > 0)) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / span, 0, 1);
   return t * t * (3 - 2 * t);
 }
 
@@ -158,9 +166,12 @@ export function computeHiZMips(
   maxMips: number = HIZ_MAX_MIPS,
 ): HiZMipSize[] {
   const out: HiZMipSize[] = [];
-  let w = Math.max(1, sceneWidth | 0);
-  let h = Math.max(1, sceneHeight | 0);
-  for (let i = 0; i < maxMips; i++) {
+  let w = Number.isFinite(sceneWidth) && sceneWidth >= 1 ? Math.floor(sceneWidth) : 1;
+  let h = Number.isFinite(sceneHeight) && sceneHeight >= 1 ? Math.floor(sceneHeight) : 1;
+  const count = Number.isFinite(maxMips)
+    ? Math.max(1, Math.min(16, Math.floor(maxMips)))
+    : HIZ_MAX_MIPS;
+  for (let i = 0; i < count; i++) {
     w = Math.max(1, Math.ceil(w * 0.5));
     h = Math.max(1, Math.ceil(h * 0.5));
     out.push({ width: w, height: h });
@@ -173,6 +184,16 @@ export function reflectDirection(
   incident: readonly [number, number, number],
   normal: readonly [number, number, number],
 ): [number, number, number] {
+  if (
+    !Number.isFinite(incident[0]) ||
+    !Number.isFinite(incident[1]) ||
+    !Number.isFinite(incident[2]) ||
+    !Number.isFinite(normal[0]) ||
+    !Number.isFinite(normal[1]) ||
+    !Number.isFinite(normal[2])
+  ) {
+    return [0, 0, 1];
+  }
   const dot = incident[0] * normal[0] + incident[1] * normal[1] + incident[2] * normal[2];
   const rx = incident[0] - 2 * dot * normal[0];
   const ry = incident[1] - 2 * dot * normal[1];
@@ -186,12 +207,23 @@ export function projectCamRel(
   pos: readonly [number, number, number],
   viewProj: ArrayLike<number>,
 ): ProjectedPoint {
+  if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1]) || !Number.isFinite(pos[2])) {
+    return { uvX: -10, uvY: -10, depth: 0, clipW: 0 };
+  }
   const m = viewProj;
   const x = (m[0] ?? 0) * pos[0] + (m[4] ?? 0) * pos[1] + (m[8] ?? 0) * pos[2] + (m[12] ?? 0);
   const y = (m[1] ?? 0) * pos[0] + (m[5] ?? 0) * pos[1] + (m[9] ?? 0) * pos[2] + (m[13] ?? 0);
   const z = (m[2] ?? 0) * pos[0] + (m[6] ?? 0) * pos[1] + (m[10] ?? 0) * pos[2] + (m[14] ?? 0);
   const w = (m[3] ?? 0) * pos[0] + (m[7] ?? 0) * pos[1] + (m[11] ?? 0) * pos[2] + (m[15] ?? 0);
-  if (w <= 1e-6) return { uvX: -10, uvY: -10, depth: 0, clipW: w };
+  if (
+    !Number.isFinite(w) ||
+    w <= 1e-6 ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z)
+  ) {
+    return { uvX: -10, uvY: -10, depth: 0, clipW: Number.isFinite(w) ? w : 0 };
+  }
   return {
     uvX: (x / w) * 0.5 + 0.5,
     uvY: 0.5 - (y / w) * 0.5,
@@ -206,6 +238,13 @@ export function intersectWaterPlaneCamRel(
   waterHeightCamRelM: number,
   maxDistM: number = 150_000,
 ): number {
+  if (
+    !Number.isFinite(waterHeightCamRelM) ||
+    !Number.isFinite(rayDir[2]) ||
+    !Number.isFinite(maxDistM)
+  ) {
+    return -1;
+  }
   if (Math.abs(waterHeightCamRelM) < 1e-6) return 0;
   const dz = rayDir[2];
   if ((waterHeightCamRelM < 0 && dz >= -1e-6) || (waterHeightCamRelM > 0 && dz <= 1e-6)) {
@@ -226,6 +265,17 @@ export function intersectWaterCylinderCamRel(
   radiusM: number,
   maxDistM: number = 150_000,
 ): number {
+  if (
+    !Number.isFinite(rayDir[0]) ||
+    !Number.isFinite(rayDir[1]) ||
+    !Number.isFinite(rayDir[2]) ||
+    !Number.isFinite(camHeightM) ||
+    !Number.isFinite(waterHeightM) ||
+    !Number.isFinite(radiusM) ||
+    !Number.isFinite(maxDistM)
+  ) {
+    return -1;
+  }
   const relH = waterHeightM - camHeightM;
   const R = Math.max(radiusM, 1000);
   if (Math.abs(relH) < 1e-6) return 0;
@@ -237,7 +287,7 @@ export function intersectWaterCylinderCamRel(
   const b = (1 + relRatio) * dz;
   const c = relH * (2 + relRatio);
   const disc = b * b - (a / R) * c;
-  if (disc < 0) return -1;
+  if (!(disc >= 0)) return -1;
   const root = Math.sqrt(disc);
   let dist = -1;
   if (relH < 0 && b < 0) {
@@ -260,6 +310,16 @@ export function traceFlatMirrorScreenPoint(opts: {
 }): FlatMirrorTraceResult | null {
   const [tx, ty, tz] = opts.targetCamRel;
   const wz = opts.waterHeightCamRelM;
+  if (
+    !Number.isFinite(tx) ||
+    !Number.isFinite(ty) ||
+    !Number.isFinite(tz) ||
+    !Number.isFinite(wz) ||
+    !Number.isFinite(opts.width) ||
+    !Number.isFinite(opts.height)
+  ) {
+    return null;
+  }
   // Virtual mirrored image across z = wz sits at (tx, ty, 2*wz - tz).
   const virtualZ = 2 * wz - tz;
   if (Math.abs(virtualZ) < 1e-6) return null;
@@ -292,8 +352,10 @@ export function screenEdgeFade(
   uvY: number,
   margin: number = DEFAULT_EDGE_MARGIN,
 ): number {
+  if (!Number.isFinite(uvX) || !Number.isFinite(uvY)) return 0;
+  const safeMargin = Number.isFinite(margin) ? Math.max(margin, 1e-4) : DEFAULT_EDGE_MARGIN;
   const edge = Math.max(Math.abs(uvX - 0.5), Math.abs(uvY - 0.5)) * 2;
-  return 1 - smoothstep(1 - Math.max(margin, 1e-4), 1, edge);
+  return 1 - smoothstep(1 - safeMargin, 1, edge);
 }
 
 /** Smoothly fades SSR confidence to 0 as roughness rises toward `maxRoughness`. */
@@ -301,7 +363,11 @@ export function roughnessFade(
   roughness: number,
   maxRoughness: number = DEFAULT_MAX_ROUGHNESS,
 ): number {
-  return 1 - smoothstep(maxRoughness * 0.55, Math.max(maxRoughness, 1e-4), roughness);
+  if (!Number.isFinite(roughness)) return 0;
+  const safeMax = Number.isFinite(maxRoughness)
+    ? Math.max(maxRoughness, 1e-4)
+    : DEFAULT_MAX_ROUGHNESS;
+  return 1 - smoothstep(safeMax * 0.55, safeMax, roughness);
 }
 
 export interface SsrPrepareOptions {
@@ -392,6 +458,7 @@ export class SsrEngine {
   #runResolve = false;
   #runWetOpaque = false;
   #hizMipSizes: HiZMipSize[] = [];
+  #destroyed = false;
 
   constructor(device: GPUDevice) {
     this.#device = device;
@@ -442,138 +509,147 @@ export class SsrEngine {
     });
 
     const hizMod = device.createShaderModule({ label: 'reflections.hiz', code: HIZ_WGSL });
-    this.#hizInitLayout = device.createBindGroupLayout({
-      label: 'reflections.hiz.init',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: 'r32float' },
-        },
-      ],
-    });
-    this.#hizDownLayout = device.createBindGroupLayout({
-      label: 'reflections.hiz.down',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: 'r32float' },
-        },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'unfilterable-float' },
-        },
-      ],
-    });
-    this.#hizInitPipe = device.createComputePipeline({
-      label: 'reflections.hiz.init',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#hizInitLayout] }),
-      compute: { module: hizMod, entryPoint: 'csHiZInit' },
-    });
-    this.#hizDownPipe = device.createComputePipeline({
-      label: 'reflections.hiz.down',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#hizDownLayout] }),
-      compute: { module: hizMod, entryPoint: 'csHiZDown' },
-    });
+    try {
+      this.#hizInitLayout = device.createBindGroupLayout({
+        label: 'reflections.hiz.init',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: 'r32float' },
+          },
+        ],
+      });
+      this.#hizDownLayout = device.createBindGroupLayout({
+        label: 'reflections.hiz.down',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: 'r32float' },
+          },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'unfilterable-float' },
+          },
+        ],
+      });
+      this.#hizInitPipe = device.createComputePipeline({
+        label: 'reflections.hiz.init',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#hizInitLayout] }),
+        compute: { module: hizMod, entryPoint: 'csHiZInit' },
+      });
+      this.#hizDownPipe = device.createComputePipeline({
+        label: 'reflections.hiz.down',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#hizDownLayout] }),
+        compute: { module: hizMod, entryPoint: 'csHiZDown' },
+      });
 
-    const ssrMod = device.createShaderModule({ label: 'reflections.ssr', code: SSR_WGSL });
-    this.#ssrLayout = device.createBindGroupLayout({
-      label: 'reflections.ssr',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'unfilterable-float' },
-        },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        {
-          binding: 6,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'unfilterable-float' },
-        },
-        { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 9, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 10, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        {
-          binding: 11,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
-        },
-      ],
-    });
-    const ssrPipeLayout = device.createPipelineLayout({
-      label: 'reflections.ssr',
-      bindGroupLayouts: [this.#ssrLayout],
-    });
-    this.#waterPipe = device.createComputePipeline({
-      label: 'reflections.water',
-      layout: ssrPipeLayout,
-      compute: { module: ssrMod, entryPoint: 'csWaterSsr' },
-    });
-    this.#opaquePipe = device.createComputePipeline({
-      label: 'reflections.wetOpaque',
-      layout: ssrPipeLayout,
-      compute: { module: ssrMod, entryPoint: 'csWetOpaqueSsr' },
-    });
+      const ssrMod = device.createShaderModule({ label: 'reflections.ssr', code: SSR_WGSL });
+      this.#ssrLayout = device.createBindGroupLayout({
+        label: 'reflections.ssr',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+          {
+            binding: 4,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'unfilterable-float' },
+          },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          {
+            binding: 6,
+            visibility: GPUShaderStage.COMPUTE,
+            texture: { sampleType: 'unfilterable-float' },
+          },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 9, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 10, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          {
+            binding: 11,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
+          },
+        ],
+      });
+      const ssrPipeLayout = device.createPipelineLayout({
+        label: 'reflections.ssr',
+        bindGroupLayouts: [this.#ssrLayout],
+      });
+      this.#waterPipe = device.createComputePipeline({
+        label: 'reflections.water',
+        layout: ssrPipeLayout,
+        compute: { module: ssrMod, entryPoint: 'csWaterSsr' },
+      });
+      this.#opaquePipe = device.createComputePipeline({
+        label: 'reflections.wetOpaque',
+        layout: ssrPipeLayout,
+        compute: { module: ssrMod, entryPoint: 'csWetOpaqueSsr' },
+      });
 
-    const resolveMod = device.createShaderModule({
-      label: 'reflections.resolve',
-      code: SSR_RESOLVE_WGSL,
-    });
-    this.#resolveLayout = device.createBindGroupLayout({
-      label: 'reflections.resolve',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
-        },
-      ],
-    });
-    this.#resolvePipe = device.createComputePipeline({
-      label: 'reflections.resolve',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#resolveLayout] }),
-      compute: { module: resolveMod, entryPoint: 'csResolve' },
-    });
+      const resolveMod = device.createShaderModule({
+        label: 'reflections.resolve',
+        code: SSR_RESOLVE_WGSL,
+      });
+      this.#resolveLayout = device.createBindGroupLayout({
+        label: 'reflections.resolve',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
+          },
+        ],
+      });
+      this.#resolvePipe = device.createComputePipeline({
+        label: 'reflections.resolve',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#resolveLayout] }),
+        compute: { module: resolveMod, entryPoint: 'csResolve' },
+      });
 
-    this.#compositeMod = device.createShaderModule({
-      label: 'reflections.composite',
-      code: OPAQUE_COMPOSITE_WGSL,
-    });
-    this.#compositeLayout = device.createBindGroupLayout({
-      label: 'reflections.composite',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      ],
-    });
-    this.#compositePipeLayout = device.createPipelineLayout({
-      label: 'reflections.composite',
-      bindGroupLayouts: [this.#compositeLayout],
-    });
-    this.#compAttachment = {
-      view: undefined as unknown as GPUTextureView,
-      loadOp: 'load',
-      storeOp: 'store',
-    };
-    this.#compPassDesc = {
-      label: 'reflections.wetComposite',
-      colorAttachments: [this.#compAttachment],
-    };
+      this.#compositeMod = device.createShaderModule({
+        label: 'reflections.composite',
+        code: OPAQUE_COMPOSITE_WGSL,
+      });
+      this.#compositeLayout = device.createBindGroupLayout({
+        label: 'reflections.composite',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        ],
+      });
+      this.#compositePipeLayout = device.createPipelineLayout({
+        label: 'reflections.composite',
+        bindGroupLayouts: [this.#compositeLayout],
+      });
+      this.#compAttachment = {
+        view: undefined as unknown as GPUTextureView,
+        loadOp: 'load',
+        storeOp: 'store',
+      };
+      this.#compPassDesc = {
+        label: 'reflections.wetComposite',
+        colorAttachments: [this.#compAttachment],
+      };
+    } catch (err) {
+      this.#dummyWaterDepth.destroy();
+      this.#dummyRgba.destroy();
+      this.#dummyMotion.destroy();
+      this.#ssrParamsBuf.destroy();
+      this.#resolveParamsBuf.destroy();
+      throw err;
+    }
   }
 
   get reflectionTexture(): GPUTexture | null {
@@ -698,9 +774,12 @@ export class SsrEngine {
   }
 
   prepare(opts: SsrPrepareOptions): void {
+    if (this.#destroyed) return;
     const tier = ssrConfigForQuality(opts.quality);
-    const sceneW = Math.max(1, opts.sceneWidth | 0);
-    const sceneH = Math.max(1, opts.sceneHeight | 0);
+    const sceneW =
+      Number.isFinite(opts.sceneWidth) && opts.sceneWidth >= 1 ? Math.floor(opts.sceneWidth) : 1;
+    const sceneH =
+      Number.isFinite(opts.sceneHeight) && opts.sceneHeight >= 1 ? Math.floor(opts.sceneHeight) : 1;
     const reflW = renderTargetExtent(sceneW, tier.scale);
     const reflH = renderTargetExtent(sceneH, tier.scale);
     this.#ensureTargets(sceneW, sceneH, reflW, reflH);
@@ -713,9 +792,10 @@ export class SsrEngine {
     this.#runHiZ = !opts.probeOnly && Math.min(sceneW, sceneH) >= 32;
     this.#runWetOpaque =
       tier.ssrOpaque && opts.enableWetOpaque && opts.normalRoughnessView !== null;
-    const temporalWanted = opts.motionView !== null && opts.temporalAlpha > 0.001;
+    const safeTemporalAlpha = finiteOr(opts.temporalAlpha, 0);
+    const temporalWanted = opts.motionView !== null && safeTemporalAlpha > 0.001;
     this.#runResolve = temporalWanted;
-    const alpha = this.#historyValid && temporalWanted ? clamp(opts.temporalAlpha, 0, 0.95) : 0;
+    const alpha = this.#historyValid && temporalWanted ? clamp(safeTemporalAlpha, 0, 0.95) : 0;
 
     const p = this.#ssrParamsData;
     p[0] = reflW;
@@ -726,18 +806,18 @@ export class SsrEngine {
     p[5] = sceneH;
     p[6] = 1 / sceneW;
     p[7] = 1 / sceneH;
-    p[8] = opts.waterHeightCamRelM;
-    p[9] = opts.ringRadiusM;
-    p[10] = opts.maxTraceDistM;
+    p[8] = finiteOr(opts.waterHeightCamRelM, 0);
+    p[9] = Math.max(1000, finiteOr(opts.ringRadiusM, 1e8));
+    p[10] = Math.max(1, finiteOr(opts.maxTraceDistM, DEFAULT_MAX_TRACE_DIST_M));
     p[11] = DEFAULT_EDGE_MARGIN;
     p[12] = tier.maxSteps;
     p[13] = tier.binarySteps;
     p[14] = DEFAULT_MAX_ROUGHNESS;
-    p[15] = clamp(opts.waterRoughness, 0, 1);
+    p[15] = clamp(opts.waterRoughness, 0, 1, 0.02);
     p[16] = opts.waterDepthView ? 1 : 0;
     p[17] = opts.probeOnly ? 1 : 0;
     p[18] = alpha;
-    p[19] = opts.frameIndex % 64;
+    p[19] = Number.isFinite(opts.frameIndex) ? Math.floor(opts.frameIndex) & 63 : 0;
     p[20] = hizMip1Size.width;
     p[21] = hizMip1Size.height;
     p[22] = PROBE_MIPS - 1;
@@ -779,7 +859,8 @@ export class SsrEngine {
       refs[3] === opts.waterSurfaceView &&
       refs[4] === wdView &&
       refs[5] === nrView &&
-      refs[6] === opts.probeView;
+      refs[6] === opts.probeView &&
+      refs[7] === opts.probeSampler;
 
     if (!sameBindings) {
       const makeBg = (label: string, dst: GPUTextureView) =>
@@ -814,6 +895,7 @@ export class SsrEngine {
       refs[4] = wdView;
       refs[5] = nrView;
       refs[6] = opts.probeView;
+      refs[7] = opts.probeSampler;
     }
 
     const motionView = opts.motionView ?? this.#dummyMotionView;
@@ -840,6 +922,7 @@ export class SsrEngine {
 
   /** Encodes Hi-Z build, water SSR, temporal resolve and optional hero wet opaque SSR in one pass. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
+    if (this.#destroyed || !this.#waterBg) return;
     if (this.#runHiZ && this.#hizInitBg) {
       const m0 = this.#hizMipSizes[0] as HiZMipSize;
       pass.setPipeline(this.#hizInitPipe);
@@ -884,7 +967,7 @@ export class SsrEngine {
     colorView: GPUTextureView,
     format: GPUTextureFormat = REFLECTION_FORMAT,
   ): void {
-    if (!this.#runWetOpaque || !this.#wetCompositeBg) return;
+    if (this.#destroyed || !this.#runWetOpaque || !this.#wetCompositeBg) return;
     let pipe = this.#compositePipes.get(format);
     if (!pipe) {
       pipe = this.#device.createRenderPipeline({
@@ -946,6 +1029,8 @@ export class SsrEngine {
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
     this.#releaseTargets();
     this.#dummyWaterDepth.destroy();
     this.#dummyRgba.destroy();

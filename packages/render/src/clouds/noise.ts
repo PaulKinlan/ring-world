@@ -347,10 +347,17 @@ export class CloudNoise {
 
   constructor(device: GPUDevice, opts: CloudNoiseOptions = {}) {
     this.#device = device;
-    this.shapeSize = opts.shapeSize ?? CLOUD_SHAPE_SIZE;
-    this.detailSize = opts.detailSize ?? CLOUD_DETAIL_SIZE;
-    this.weatherSize = opts.weatherSize ?? CLOUD_WEATHER_SIZE;
-    this.weatherExtentM = opts.weatherExtentM ?? WEATHER_EXTENT_M;
+    const positiveInt = (v: number | undefined, fallback: number): number =>
+      v !== undefined && Number.isFinite(v) && v >= 1 ? Math.floor(v) : fallback;
+    this.shapeSize = positiveInt(opts.shapeSize, CLOUD_SHAPE_SIZE);
+    this.detailSize = positiveInt(opts.detailSize, CLOUD_DETAIL_SIZE);
+    this.weatherSize = positiveInt(opts.weatherSize, CLOUD_WEATHER_SIZE);
+    this.weatherExtentM =
+      opts.weatherExtentM !== undefined &&
+      Number.isFinite(opts.weatherExtentM) &&
+      opts.weatherExtentM > 0
+        ? opts.weatherExtentM
+        : WEATHER_EXTENT_M;
 
     const volumes = acquireBakedVolumes(device, this.shapeSize, this.detailSize);
     this.shapeTexture = volumes.shape;
@@ -433,23 +440,30 @@ export class CloudNoise {
    * compute pass if inputs moved past threshold. Returns true when a dispatch was encoded.
    */
   updateWeather(encoder: GPUCommandEncoder, input: WeatherUpdateInput): boolean {
+    if (this.#destroyed) return false;
+    const camAbsSM = Number.isFinite(input.camAbsSM) ? input.camAbsSM : 0;
+    const camUM = Number.isFinite(input.camUM) ? input.camUM : 0;
+    const rawWindS = Number.isFinite(input.windOffsetSM) ? input.windOffsetSM : 0;
+    const rawWindU = Number.isFinite(input.windOffsetUM) ? input.windOffsetUM : 0;
+    const coverage = Number.isFinite(input.coverage) ? Math.min(Math.max(input.coverage, 0), 1) : 0;
+
     const texelM = this.weatherExtentM / this.weatherSize;
-    const snapS = Math.round(input.camAbsSM / texelM);
-    const snapU = Math.round(input.camUM / texelM);
+    const snapS = Math.round(camAbsSM / texelM);
+    const snapU = Math.round(camUM / texelM);
     const centreAbsS = snapS * texelM;
     const centreAbsU = snapU * texelM;
-    this.centreRelS = centreAbsS - input.camAbsSM;
-    this.centreRelU = centreAbsU - input.camUM;
+    this.centreRelS = centreAbsS - camAbsSM;
+    this.centreRelU = centreAbsU - camUM;
 
-    const windS = wrapPeriod(input.windOffsetSM, WEATHER_PERIOD_M);
-    const windU = wrapPeriod(input.windOffsetUM, WEATHER_PERIOD_M);
+    const windS = wrapPeriod(rawWindS, WEATHER_PERIOD_M);
+    const windU = wrapPeriod(rawWindU, WEATHER_PERIOD_M);
     const seed = input.seed >>> 0;
 
     const dirty =
       seed !== this.#lastSeed ||
       snapS !== this.#lastSnapS ||
       snapU !== this.#lastSnapU ||
-      Math.abs(input.coverage - this.#lastCov) > WEATHER_COV_EPS ||
+      Math.abs(coverage - this.#lastCov) > WEATHER_COV_EPS ||
       Math.abs(windS - this.#lastWindS) >= WEATHER_WIND_EPS_M ||
       Math.abs(windU - this.#lastWindU) >= WEATHER_WIND_EPS_M;
     if (!dirty) return false;
@@ -458,7 +472,7 @@ export class CloudNoise {
     this.#lastSnapU = snapU;
     this.#lastWindS = windS;
     this.#lastWindU = windU;
-    this.#lastCov = input.coverage;
+    this.#lastCov = coverage;
     this.#lastSeed = seed;
 
     const half = this.weatherExtentM * 0.5;
@@ -475,7 +489,7 @@ export class CloudNoise {
     f32[0] = cornerModS / WEATHER_PERIOD_M;
     f32[1] = cornerModU / WEATHER_PERIOD_M;
     f32[2] = this.weatherExtentM / WEATHER_PERIOD_M;
-    f32[3] = input.coverage;
+    f32[3] = coverage;
     this.#weatherU32[4] = seed;
     f32[5] = 1 / this.weatherSize;
     f32[6] = 0;

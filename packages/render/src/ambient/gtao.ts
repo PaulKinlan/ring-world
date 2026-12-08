@@ -42,6 +42,15 @@ export const DEFAULT_GTAO_CONFIG: Readonly<GtaoConfig> = Object.freeze({
 
 const HALF_PI = Math.PI * 0.5;
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function clamp01(v: number, fallback = 1): number {
+  if (!Number.isFinite(v)) return fallback;
+  return v <= 0 ? 0 : Math.min(v, 1);
+}
+
 function integrateHalfArc(h: number, n: number): number {
   return 0.25 * (-Math.cos(2 * h - n) + Math.cos(n) + 2 * h * Math.sin(n));
 }
@@ -52,6 +61,7 @@ function integrateHalfArc(h: number, n: number): number {
  * across flat planes of arbitrary grazing tilt.
  */
 export function gtaoIntegrateSlice(rawH1: number, rawH2: number, rawN: number): number {
+  if (!Number.isFinite(rawH1) || !Number.isFinite(rawH2) || !Number.isFinite(rawN)) return 1;
   const limit = HALF_PI - 1e-4;
   const n = Math.max(-limit, Math.min(limit, rawN));
   const h1 = Math.min(0, n + Math.max(rawH1 - n, -HALF_PI));
@@ -68,8 +78,11 @@ export function gtaoDistanceFalloff(
   radiusM: number,
   falloffStartRatio = DEFAULT_GTAO_CONFIG.falloffStartRatio,
 ): number {
-  if (radiusM <= 0 || distM >= radiusM) return 0;
-  const start = radiusM * Math.max(0, Math.min(0.95, falloffStartRatio));
+  if (!Number.isFinite(distM) || !Number.isFinite(radiusM) || radiusM <= 0 || distM >= radiusM) {
+    return 0;
+  }
+  const safeRatio = finiteOr(falloffStartRatio, DEFAULT_GTAO_CONFIG.falloffStartRatio);
+  const start = radiusM * Math.max(0, Math.min(0.95, safeRatio));
   if (distM <= start) return 1;
   const t = (distM - start) / (radiusM - start);
   const inv = 1 - t;
@@ -82,10 +95,10 @@ export function combineAmbientOcclusion(
   screenGtao: number,
   gtaoStrength: number,
 ): number {
-  const baked = Math.max(0, Math.min(1, bakedHorizonAo));
-  const s = Math.max(0, Math.min(1, gtaoStrength));
+  const baked = clamp01(bakedHorizonAo, 1);
+  const s = clamp01(gtaoStrength, 0);
   if (s <= 0) return baked;
-  const gtao = 1 - (1 - Math.max(0, Math.min(1, screenGtao))) * s;
+  const gtao = 1 - (1 - clamp01(screenGtao, 1)) * s;
   const prod = baked * gtao;
   const low = Math.min(baked, gtao);
   const combined = 0.5 * (prod + low);
@@ -98,7 +111,7 @@ export function applyAmbientOcclusion(
   ambientRgb: readonly [number, number, number],
   ao: number,
 ): [number, number, number] {
-  const k = Math.max(0, Math.min(1, ao));
+  const k = clamp01(ao, 1);
   return [
     directRgb[0] + ambientRgb[0] * k,
     directRgb[1] + ambientRgb[1] * k,
@@ -112,19 +125,26 @@ export function temporalVarianceClamp(
   neighbourhood: readonly number[],
   gamma = DEFAULT_GTAO_CONFIG.varianceGamma,
 ): number {
+  const safeHist = clamp01(historyAo, 1);
+  const safeGamma =
+    Number.isFinite(gamma) && gamma >= 0 ? gamma : DEFAULT_GTAO_CONFIG.varianceGamma;
   const n = neighbourhood.length;
-  if (n === 0) return Math.max(0, Math.min(1, historyAo));
+  if (n === 0) return safeHist;
   let m1 = 0;
   let m2 = 0;
+  let valid = 0;
   for (let i = 0; i < n; i++) {
-    const v = neighbourhood[i] ?? 1;
-    m1 += v;
-    m2 += v * v;
+    const raw = neighbourhood[i];
+    if (raw === undefined || !Number.isFinite(raw)) continue;
+    m1 += raw;
+    m2 += raw * raw;
+    valid++;
   }
-  const mean = m1 / n;
-  const variance = Math.max(0, m2 / n - mean * mean);
+  if (valid === 0) return safeHist;
+  const mean = m1 / valid;
+  const variance = Math.max(0, m2 / valid - mean * mean);
   const sigma = Math.sqrt(variance);
-  const lo = Math.max(0, mean - gamma * sigma);
-  const hi = Math.min(1, mean + gamma * sigma);
-  return Math.max(lo, Math.min(hi, historyAo));
+  const lo = Math.max(0, mean - safeGamma * sigma);
+  const hi = Math.min(1, mean + safeGamma * sigma);
+  return Math.max(lo, Math.min(hi, safeHist));
 }
