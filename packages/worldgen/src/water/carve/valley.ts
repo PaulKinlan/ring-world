@@ -19,6 +19,8 @@ import { floorMod, WATER_KIND_IDS } from '@arcward/core';
 import { lerp, smoothstep } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createFineCarveGrid, type FineCarveGrid, gatherFineCarves } from '../fine/carve.ts';
+import { needsFineLattice } from '../fine/sublattice.ts';
 import {
   PROVINCE_ROW_MAX,
   PROVINCE_ROW_MIN,
@@ -81,10 +83,14 @@ export function emptyWaterInfo(): WaterInfo {
 export interface CarveSet {
   ctx: RingContext | null;
   provinces: ProvinceCarve[];
+  /** Non-null when gathered from the nested fine lattice; enables O(1) block and cross-block lake lookup. */
+  fineGrid: FineCarveGrid | null;
+  /** Reusable backing buffer for `fineGrid` so warm `gatherRegion` calls allocate nothing. */
+  fineGridBuf: FineCarveGrid;
 }
 
 export function createCarveSet(): CarveSet {
-  return { ctx: null, provinces: [] };
+  return { ctx: null, provinces: [], fineGrid: null, fineGridBuf: createFineCarveGrid() };
 }
 
 /** s relative to a province's lattice origin, on the same wrap as the lattice. */
@@ -116,6 +122,12 @@ export function gatherRegion(
 ): void {
   set.ctx = ctx;
   set.provinces.length = 0;
+  if (needsFineLattice(ctx)) {
+    gatherFineCarves(ctx, sMid, halfS, u0, u1, set.provinces, set.fineGridBuf);
+    set.fineGrid = set.fineGridBuf;
+    return;
+  }
+  set.fineGrid = null;
   const C = ctx.spec.circumferenceM;
   const Ls = unitS(ctx);
   const Lu = unitU(ctx);
@@ -232,6 +244,25 @@ function valueNoise2(seed: number, x: number, y: number): number {
   return top + (bot - top) * sy;
 }
 
+/** Smooth 2-D value noise in [0, 1) periodic in x modulo `periodS` (continuous across block & wrap seams). */
+function valueNoise2Periodic(seed: number, x: number, y: number, periodS: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const wx0 = floorMod(x0, periodS);
+  const wx1 = wx0 + 1 === periodS ? 0 : wx0 + 1;
+  const a = toUnit(hash2(seed, wx0, y0));
+  const b = toUnit(hash2(seed, wx1, y0));
+  const c = toUnit(hash2(seed, wx0, y0 + 1));
+  const d = toUnit(hash2(seed, wx1, y0 + 1));
+  const top = a + (b - a) * sx;
+  const bot = c + (d - c) * sx;
+  return top + (bot - top) * sy;
+}
+
 /** Result slots of `segDistance`. */
 const sd = { d: 0, t: 0, ex: 0, ey: 0 };
 
@@ -293,6 +324,21 @@ function segDistance(p: ProvinceCarve, k: number, rs: number, ru: number): boole
 const la = { lake: -1, x: 0 };
 const lk = [0, 0, 0, 0];
 const wk = [0, 0, 0, 0];
+/** Scratch for the cross-block 2x2 fine lake stencil (zero allocation per sample). */
+const flHas = new Uint8Array(4);
+const flLevel = new Float64Array(4);
+const flDepth = new Float64Array(4);
+const flDry = new Uint8Array(4);
+const flDone = new Uint8Array(4);
+
+/** Look up the leaf block at `(bi, bj)` inside a `FineCarveGrid`, or `null` if outside. */
+function fineGridBlockAt(fg: FineCarveGrid, bi: number, bj: number): ProvinceCarve | null {
+  const row = bj - fg.bj0;
+  if (row < 0 || row >= fg.rows) return null;
+  const col = floorMod(bi - fg.bi0, fg.blocksAround);
+  if (col >= fg.cols) return null;
+  return fg.blocks[row * fg.cols + col] ?? null;
+}
 
 /** The lake whose shore field covers (rs, ru) in province p, into `la`; false if none. */
 function lakeAt(p: ProvinceCarve, rs: number, ru: number): boolean {
@@ -357,47 +403,69 @@ export function carveInSet(
   const C = ctx.spec.circumferenceM;
   const provinces = set.provinces;
   const np = provinces.length;
+  const fg = set.fineGrid;
 
   // Gullies first: they follow the flow direction of the lattice cell the place is in.
   let b = base;
   if (gullies) {
-    for (let pi = 0; pi < np; pi++) {
-      const p = provinces[pi] as ProvinceCarve;
-      const rs = relS(p, sAbs, C);
-      const ru = u - p.originU;
-      const ci = Math.floor(rs / p.cellM);
-      const cj = Math.floor(ru / p.cellM);
-      if (ci < 0 || cj < 0 || ci >= p.nx || cj >= p.ny) continue;
-      const cell = cj * p.nx + ci;
-      const dir = p.gullyDir[cell] as number;
-      if (dir === 255) continue;
-      const g = gullyDepth(p, cell, dir, rs, ru);
-      if (g > 0) b = base - g;
-      break;
+    if (fg && fg.cols > 0 && fg.rows > 0) {
+      const sw = floorMod(sAbs, C);
+      const p = fineGridBlockAt(fg, Math.floor(sw / fg.blockM), Math.floor(u / fg.blockM));
+      if (p) {
+        const rs = relS(p, sw, C);
+        const ru = u - p.originU;
+        const ci = Math.floor(rs / p.cellM);
+        const cj = Math.floor(ru / p.cellM);
+        if (ci >= 0 && cj >= 0 && ci < p.nx && cj < p.ny) {
+          const cell = cj * p.nx + ci;
+          const dir = p.gullyDir[cell] as number;
+          if (dir !== 255) {
+            const g = gullyDepth(p, cell, dir, rs, ru);
+            if (g > 0) b = base - g;
+          }
+        }
+      }
+    } else {
+      for (let pi = 0; pi < np; pi++) {
+        const p = provinces[pi] as ProvinceCarve;
+        const rs = relS(p, sAbs, C);
+        const ru = u - p.originU;
+        const ci = Math.floor(rs / p.cellM);
+        const cj = Math.floor(ru / p.cellM);
+        if (ci < 0 || cj < 0 || ci >= p.nx || cj >= p.ny) continue;
+        const cell = cj * p.nx + ci;
+        const dir = p.gullyDir[cell] as number;
+        if (dir === 255) continue;
+        const g = gullyDepth(p, cell, dir, rs, ru);
+        if (g > 0) b = base - g;
+        break;
+      }
     }
   }
 
   let m = 0;
   let wetSeg = -1;
-  let wetProv = -1;
+  let wetBlock: ProvinceCarve | null = null;
   let wetScore = Number.POSITIVE_INFINITY;
   let wetT = 0;
   let wetDx = 0;
   let wetDy = 0;
   let wetFaded = false;
-  let lakeWet = -1;
-  let lakeWetProv = -1;
+  let lakeWetLevel = Number.NaN;
 
-  for (let pi = 0; pi < np; pi++) {
-    const p = provinces[pi] as ProvinceCarve;
-    const rs = relS(p, sAbs, C);
-    const ru = u - p.originU;
+  const evalSegmentsInBlock = (p: ProvinceCarve, rs: number, ru: number): void => {
+    if (p.count === 0) return;
     const ci = Math.floor(rs / p.cellM);
     const cj = Math.floor(ru / p.cellM);
-    const inLattice = ci >= 0 && cj >= 0 && ci < p.nx && cj < p.ny;
-    const cell = cj * p.nx + ci;
-    const s0 = inLattice ? (p.bucketStart[cell] as number) : 0;
-    const s1 = inLattice ? (p.bucketStart[cell + 1] as number) : 0;
+    const pad = p.bucketPad ?? 0;
+    const bci = ci + pad;
+    const bcj = cj + pad;
+    const bnx = p.nx + 2 * pad;
+    const bny = p.ny + 2 * pad;
+    const inBucket = bci >= 0 && bcj >= 0 && bci < bnx && bcj < bny;
+    const bcell = bcj * bnx + bci;
+    const s0 = inBucket ? (p.bucketStart[bcell] as number) : 0;
+    const s1 = inBucket ? (p.bucketStart[bcell + 1] as number) : 0;
     if (s1 - s0 + m + 2 > cutA.length) ensureScratch(s1 - s0 + m + 2);
     for (let q = s0; q < s1; q++) {
       const k = p.bucketItems[q] as number;
@@ -450,7 +518,7 @@ export function carveInSet(
         if (score < wetScore) {
           wetScore = score;
           wetSeg = k;
-          wetProv = pi;
+          wetBlock = p;
           wetT = t;
           wetFaded = fade >= 0.5;
           wetDx = sd.ex;
@@ -458,35 +526,163 @@ export function carveInSet(
         }
       }
     }
+  };
 
-    // Lakes: bilinear lakeness over the lake cells' centres.
-    if (!lakeAt(p, rs, ru)) continue;
-    if (m + 1 > cutA.length) ensureScratch(m + 1);
-    const lake = la.lake;
-    const level = p.lakeLevel[lake] as number;
-    const x = la.x; // metres outward from the shore (negative under water)
-    let up: number;
-    let lo: number;
-    if (x >= 0) {
-      up = level + SHORE_SLOPE * x;
-      lo = level + Math.min(SHORE_SLOPE * x, BANK_M);
-    } else {
-      const dd = LAKE_BED_SLOPE * -x;
-      const dmax = p.lakeDepth[lake] as number;
-      up = level - Math.min(dd, dmax);
-      lo = level - dd;
+  if (fg) {
+    if (fg.cols > 0 && fg.rows > 0 && (fg.hasSegments || fg.hasLakes)) {
+      const sw = floorMod(sAbs, C);
+      const blockM = fg.blockM;
+      const cellM = fg.cellM;
+      // Only the 1–4 leaf blocks whose 1-cell halo overlaps `(sw, u)` can contribute segments.
+      if (fg.hasSegments) {
+        const biMin = Math.floor((sw - cellM) / blockM);
+        const biMax = Math.floor((sw + cellM) / blockM);
+        const bjMin = Math.floor((u - cellM) / blockM);
+        const bjMax = Math.floor((u + cellM) / blockM);
+        for (let bj = bjMin; bj <= bjMax; bj++) {
+          for (let bi = biMin; bi <= biMax; bi++) {
+            const p = fineGridBlockAt(fg, bi, bj);
+            if (!p || p.count === 0) continue;
+            evalSegmentsInBlock(p, relS(p, sw, C), u - p.originU);
+          }
+        }
+      }
+
+      // Cross-block 2x2 bilinear fine lake stencil: shares lake identity `(level, dry)` across
+      // block edges, 4-block corners and the s = 0 wrap seam so multi-block lakes never get
+      // artificial interior shores.
+      if (fg.hasLakes) {
+        const subDiv = fg.subDiv;
+        const cellsAround = fg.blocksAround * subDiv;
+        const fx = sw / cellM - 0.5;
+        const fy = u / cellM - 0.5;
+        const gi0 = Math.floor(fx);
+        const gj0 = Math.floor(fy);
+        let anyLake = false;
+        for (let c = 0; c < 4; c++) {
+          const gi = floorMod(gi0 + (c & 1), cellsAround);
+          const gj = gj0 + (c >> 1);
+          const bi = Math.floor(gi / subDiv);
+          const bj = Math.floor(gj / subDiv);
+          const p = fineGridBlockAt(fg, bi, bj);
+          if (!p || p.lakeLevel.length === 0) {
+            flHas[c] = 0;
+            continue;
+          }
+          const li = gi - bi * subDiv;
+          const lj = gj - bj * subDiv;
+          const lid = p.lakeIndex[lj * p.nx + li] as number;
+          if (lid === 0xffff) {
+            flHas[c] = 0;
+            continue;
+          }
+          flHas[c] = 1;
+          flLevel[c] = p.lakeLevel[lid] as number;
+          flDepth[c] = p.lakeDepth[lid] as number;
+          flDry[c] = p.lakeDry[lid] as number;
+          anyLake = true;
+        }
+        if (anyLake) {
+          const tx = fx - gi0;
+          const ty = fy - gj0;
+          wk[0] = (1 - tx) * (1 - ty);
+          wk[1] = tx * (1 - ty);
+          wk[2] = (1 - tx) * ty;
+          wk[3] = tx * ty;
+          flDone[0] = 0;
+          flDone[1] = 0;
+          flDone[2] = 0;
+          flDone[3] = 0;
+          const wave = Math.min(SHORE_WAVE_SHARE * cellM, SHORE_WAVE_MAX_M);
+          const periodS = Math.max(1, Math.round(C / wave));
+          const waveS = C / periodS;
+          const n =
+            valueNoise2Periodic(ctx.provinceSeed ^ 0x6c61_6b65, sw / waveS, u / wave, periodS) * 2 -
+            1;
+          const hold = SHORE_HOLD_SHARE * cellM;
+          for (let c = 0; c < 4; c++) {
+            if (flHas[c] === 0 || flDone[c] !== 0) continue;
+            const level = flLevel[c] as number;
+            const dry = flDry[c] as number;
+            let L = 0;
+            let depthWeighted = 0;
+            for (let d = c; d < 4; d++) {
+              if (flHas[d] !== 0 && flDone[d] === 0 && flLevel[d] === level && flDry[d] === dry) {
+                flDone[d] = 1;
+                const w = wk[d] as number;
+                L += w;
+                depthWeighted += w * (flDepth[d] as number);
+              }
+            }
+            if (L <= 0) continue;
+            const dmax = depthWeighted / L;
+            const fadeEdge = L < SHORE_NOISE_FADE_L ? L / SHORE_NOISE_FADE_L : 1;
+            const x = (0.5 - L) * cellM + n * fadeEdge * SHORE_NOISE_SHARE * wave * 2;
+            if (m + 1 > cutA.length) ensureScratch(m + 1);
+            let up: number;
+            let lo: number;
+            if (x >= 0) {
+              up = level + SHORE_SLOPE * x;
+              lo = level + Math.min(SHORE_SLOPE * x, BANK_M);
+            } else {
+              const dd = LAKE_BED_SLOPE * -x;
+              up = level - Math.min(dd, dmax);
+              lo = level - dd;
+            }
+            const clamped = b < lo ? lo : Math.min(b, up);
+            const wBlend = x <= hold ? 0 : smoothstep(hold, 0.5 * cellM, x);
+            const h = wBlend >= 1 ? b : clamped + (b - clamped) * wBlend;
+            cutA[m] = h < b ? b - h : 0;
+            raiseA[m] = h > b ? h - b : 0;
+            dampA[m] = x <= 0 ? 1 : 1 - smoothstep(0, DAMP_MIN_M, x);
+            m++;
+            if (
+              info &&
+              x < 0 &&
+              dry === 0 &&
+              (Number.isNaN(lakeWetLevel) || level > lakeWetLevel)
+            ) {
+              lakeWetLevel = level;
+            }
+          }
+        }
+      }
     }
-    const clamped = b < lo ? lo : Math.min(b, up);
-    const hold = SHORE_HOLD_SHARE * p.cellM;
-    const w = x <= hold ? 0 : smoothstep(hold, 0.5 * p.cellM, x);
-    const h = w >= 1 ? b : clamped + (b - clamped) * w;
-    cutA[m] = h < b ? b - h : 0;
-    raiseA[m] = h > b ? h - b : 0;
-    dampA[m] = x <= 0 ? 1 : 1 - smoothstep(0, DAMP_MIN_M, x);
-    m++;
-    if (info && x < 0 && (p.lakeDry[lake] as number) === 0 && lakeWet < 0) {
-      lakeWet = lake;
-      lakeWetProv = pi;
+  } else {
+    for (let pi = 0; pi < np; pi++) {
+      const p = provinces[pi] as ProvinceCarve;
+      const rs = relS(p, sAbs, C);
+      const ru = u - p.originU;
+      evalSegmentsInBlock(p, rs, ru);
+
+      // Lakes: bilinear lakeness over the lake cells' centres.
+      if (!lakeAt(p, rs, ru)) continue;
+      if (m + 1 > cutA.length) ensureScratch(m + 1);
+      const lake = la.lake;
+      const level = p.lakeLevel[lake] as number;
+      const x = la.x; // metres outward from the shore (negative under water)
+      let up: number;
+      let lo: number;
+      if (x >= 0) {
+        up = level + SHORE_SLOPE * x;
+        lo = level + Math.min(SHORE_SLOPE * x, BANK_M);
+      } else {
+        const dd = LAKE_BED_SLOPE * -x;
+        const dmax = p.lakeDepth[lake] as number;
+        up = level - Math.min(dd, dmax);
+        lo = level - dd;
+      }
+      const clamped = b < lo ? lo : Math.min(b, up);
+      const hold = SHORE_HOLD_SHARE * p.cellM;
+      const w = x <= hold ? 0 : smoothstep(hold, 0.5 * p.cellM, x);
+      const h = w >= 1 ? b : clamped + (b - clamped) * w;
+      cutA[m] = h < b ? b - h : 0;
+      raiseA[m] = h > b ? h - b : 0;
+      dampA[m] = x <= 0 ? 1 : 1 - smoothstep(0, DAMP_MIN_M, x);
+      m++;
+      if (info && x < 0 && (p.lakeDry[lake] as number) === 0 && Number.isNaN(lakeWetLevel)) {
+        lakeWetLevel = level;
+      }
     }
   }
 
@@ -511,18 +707,14 @@ export function carveInSet(
     info.surfaceM = Number.NaN;
     info.flowS = 0;
     info.flowU = 0;
-    const lakeLevel =
-      lakeWet >= 0
-        ? ((provinces[lakeWetProv] as ProvinceCarve).lakeLevel[lakeWet] as number)
-        : Number.NaN;
-    const still = out < lakeLevel || out < ctx.waterLevelM;
-    if (wetSeg >= 0 && !(wetFaded && still)) {
-      const p = provinces[wetProv] as ProvinceCarve;
-      const S = lerp(p.sa[wetSeg] as number, p.sb[wetSeg] as number, wetT);
+    const still = out < lakeWetLevel || out < ctx.waterLevelM;
+    const wb = wetBlock as ProvinceCarve | null;
+    if (wetSeg >= 0 && wb !== null && !(wetFaded && still)) {
+      const S = lerp(wb.sa[wetSeg] as number, wb.sb[wetSeg] as number, wetT);
       if (out < S) {
-        const v = lerp(p.va[wetSeg] as number, p.vb[wetSeg] as number, wetT);
+        const v = lerp(wb.va[wetSeg] as number, wb.vb[wetSeg] as number, wetT);
         info.kind =
-          ((p.flags[wetSeg] as number) & SEG_RIVER) !== 0
+          ((wb.flags[wetSeg] as number) & SEG_RIVER) !== 0
             ? WATER_KIND_IDS.river
             : WATER_KIND_IDS.stream;
         info.surfaceM = S;
@@ -531,9 +723,9 @@ export function carveInSet(
         return out;
       }
     }
-    if (out < lakeLevel) {
+    if (out < lakeWetLevel) {
       info.kind = WATER_KIND_IDS.lake;
-      info.surfaceM = lakeLevel;
+      info.surfaceM = lakeWetLevel;
       return out;
     }
     if (out < ctx.waterLevelM) {
