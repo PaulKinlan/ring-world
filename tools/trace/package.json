@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
-    "trace": "node -e \"console.error('pnpm trace is not built yet: task trace-cli');process.exit(1)\""
+    "trace": "node src/cli.ts"
   },
   "devDependencies": {
     "playwright": "1.65.2"
