@@ -29,6 +29,7 @@ export {
   type GpuCheckRunResult,
   HEADED_GPU_ARGS,
   HEADLESS_GPU_ARGS,
+  headlessGpuArgs,
   parseStandaloneScriptMetadata,
   type RunOptions,
   runBenchmarks,

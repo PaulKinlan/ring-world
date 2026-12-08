@@ -5,7 +5,10 @@ import { describe, expect, it } from 'vitest';
 import { readBaselineBeforeSave } from './cli.ts';
 import {
   assertHealthySceneReport,
+  browserLaunchOptions,
   buildRunnerUrl,
+  HEADED_GPU_ARGS,
+  headlessGpuArgs,
   parseStandaloneScriptMetadata,
   validateShotReady,
 } from './runner.ts';
@@ -141,5 +144,33 @@ describe('runner validation helpers', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('uses Vulkan ANGLE flags on Linux headless and native WebGPU flags on macOS (#259)', () => {
+    expect(headlessGpuArgs('linux')).toEqual([
+      '--enable-unsafe-webgpu',
+      '--enable-features=Vulkan',
+      '--use-angle=vulkan',
+    ]);
+    expect(headlessGpuArgs('darwin')).toEqual(['--enable-unsafe-webgpu']);
+
+    expect(browserLaunchOptions(true, ['--foo'], '', 'linux')).toEqual({
+      headless: true,
+      args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--foo'],
+    });
+    expect(browserLaunchOptions(true, [], '/opt/pw/chrome', 'linux')).toEqual({
+      headless: true,
+      executablePath: '/opt/pw/chrome',
+      args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'],
+    });
+    expect(browserLaunchOptions(true, [], '', 'darwin')).toEqual({
+      headless: true,
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    expect(browserLaunchOptions(false, [], '', 'linux')).toEqual({
+      headless: false,
+      args: HEADED_GPU_ARGS,
+    });
   });
 });
