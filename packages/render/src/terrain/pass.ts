@@ -1456,11 +1456,11 @@ export class TerrainPass implements RenderPass {
     const maxRimTu = Math.ceil(halfW / rootEdge) - 1;
     const spanTuStart = Math.max(minRimTu, camRootTu - 2);
     const spanTuEnd = Math.min(maxRimTu, camRootTu + 2);
-    const spanTs = Math.min(1, Math.floor((nRootAround - 1) * 0.5));
+    const spanTs = Math.min(2, Math.floor((nRootAround - 1) * 0.5));
     for (let dts = -spanTs; dts <= spanTs; dts++) {
       const rts = wrapTs(camRootTs + dts, MAX_TILE_LEVEL, C);
       for (let rtu = spanTuStart; rtu <= spanTuEnd; rtu++) {
-        emit(MAX_TILE_LEVEL, rts, rtu, 1, 1_000, 1);
+        emit(MAX_TILE_LEVEL, rts, rtu, 1 + Math.abs(dts) * 100, 1_000, 1);
       }
     }
 
