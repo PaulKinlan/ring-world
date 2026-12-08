@@ -1,0 +1,72 @@
+import { type AtlasEntry, featureRefKey } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { formatFeatureKind } from './helpers.ts';
+import {
+  filterByKind,
+  formatCount,
+  formatSectorsCounter,
+  sortNewestFirst,
+  visibleRange,
+} from './virtual.ts';
+
+const mkEntry = (id: number, atMs: number, kind: AtlasEntry['kind'] = 'peak'): AtlasEntry => ({
+  ref: { i: 1, j: -2, id },
+  kind,
+  nameSeed: id + 100,
+  pos: { ts0: id, s: 0, u: 0, h: 10 },
+  atMs,
+  how: id % 2 === 0 ? 'arrived' : 'surveyed',
+});
+
+describe('atlas virtual list helpers', () => {
+  it('computes bounded visible slices with overscan for empty, small and 10k lists', () => {
+    expect(visibleRange(0, 0, 300, 50)).toEqual({ start: 0, end: 0, totalHeightPx: 0 });
+    expect(visibleRange(3, 0, 300, 50, 2)).toEqual({ start: 0, end: 3, totalHeightPx: 150 });
+    expect(visibleRange(10_000, 0, 300, 50, 4)).toEqual({
+      start: 0,
+      end: 11,
+      totalHeightPx: 500_000,
+    });
+    expect(visibleRange(10_000, 250_000, 300, 50, 4)).toEqual({
+      start: 4996,
+      end: 5011,
+      totalHeightPx: 500_000,
+    });
+    expect(visibleRange(10_000, 499_900, 300, 50, 4)).toEqual({
+      start: 9994,
+      end: 10_000,
+      totalHeightPx: 500_000,
+    });
+  });
+
+  it('sorts descending, ascending (reversed) and unsorted entries newest-first without mutating input', () => {
+    const desc = [mkEntry(3, 300), mkEntry(2, 200), mkEntry(1, 100)];
+    expect(sortNewestFirst(desc)).toBe(desc);
+
+    const asc = [mkEntry(1, 100), mkEntry(2, 200), mkEntry(3, 200)];
+    expect(sortNewestFirst(asc).map((e) => e.ref.id)).toEqual([3, 2, 1]);
+    expect(asc.map((e) => e.ref.id)).toEqual([1, 2, 3]);
+
+    const mixed = [mkEntry(1, 200), mkEntry(2, 500), mkEntry(3, 200), mkEntry(4, 100)];
+    expect(sortNewestFirst(mixed).map((e) => e.ref.id)).toEqual([2, 3, 1, 4]);
+  });
+
+  it('filters by feature kind without copying for all', () => {
+    const entries = [mkEntry(1, 300, 'peak'), mkEntry(2, 200, 'vista'), mkEntry(3, 100, 'peak')];
+    expect(filterByKind(entries, 'all')).toBe(entries);
+    expect(filterByKind(entries, 'peak').map((e) => e.ref.id)).toEqual([1, 3]);
+    expect(filterByKind(entries, 'canyon')).toEqual([]);
+  });
+
+  it('formats large ring sector counts and feature labels cleanly', () => {
+    expect(formatCount(0)).toBe('0');
+    expect(formatCount(-5)).toBe('0');
+    expect(formatCount(42)).toBe('42');
+    expect(formatCount(12_345_678)).toBe('12,345,678');
+    expect(formatSectorsCounter(4, 120_000)).toBe('4 / 120,000');
+    expect(formatSectorsCounter(4)).toBe('4');
+    expect(featureRefKey({ i: 4, j: -2, id: 9 })).toBe('4/-2/9');
+    expect(formatFeatureKind('waterfall')).toBe('Waterfall');
+    expect(formatFeatureKind('crater')).toBe('Crater');
+  });
+});

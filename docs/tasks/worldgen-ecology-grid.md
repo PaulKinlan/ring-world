@@ -127,7 +127,12 @@ Under `packages/worldgen/src/ecology/` (re-exported additively from
     double-buffered abundance arrays (`current: Uint16Array`, `next: Uint16Array`, indexed as
     `cell * speciesCount + slot` for cache-local species iteration), mutable per-cell
     environmental damage (`damageQ16: Uint16Array`, `0` healthy .. `65_535` devastated,
-    e.g. for future stalled shadow plates or fire), and monotonic integer `stepIndex`.
+    e.g. for future stalled shadow plates or fire), boolean `inStep` (set `true` by the
+    first `stepEcologyCols` call for the pending tick and cleared to `false` by
+    `commitEcologyStep`), immutable 64-bit `configHash: bigint` (or two `uint32` words)
+    fingerprinting `ringKey`, `layout` (`cols`, `rows`, `speciesCount`), `stepGameS`,
+    `season`, and `foodWeb` (ordered species ids, habitats, roles, rates, and links), and
+    monotonic integer `stepIndex`.
   - `EcologyStepConfig`: optional integer rate multipliers (including zeroing biology
     rates for pure migration mass-conservation verification).
   - `createEcologyGrid(ctx: RingContext, tree: TreeOfLife, opts?: CreateEcologyGridOptions): EcologyGrid`:
@@ -155,10 +160,17 @@ Under `packages/worldgen/src/ecology/` (re-exported additively from
     convenience helper executing `stepEcologyCols(grid, 0, grid.layout.cols, config)`
     followed by `commitEcologyStep(grid)`.
   - `applyCellDelta(grid: EcologyGrid, col: number, row: number, speciesSlot: number, deltaQ16: number): number`:
-    wraps `col` modulo `cols`, clamps `row` to `[0, rows - 1]`, applies an integer delta
-    (hunting, felling, repopulation) clamped to `[0, ECOLOGY_Q_MAX]`, and returns the new
-    value. Throws `RangeError` for out-of-range `speciesSlot` or non-finite `deltaQ16`.
-  - `setCellDamage(grid: EcologyGrid, col: number, row: number, damageQ16: number): void`.
+    **step-boundary-only mutation** — throws `Error` without mutating `grid` if called while
+    `grid.inStep === true` (between the first `stepEcologyCols` slice and
+    `commitEcologyStep`) so impulses can never be dropped or race with column-slice order.
+    At step boundaries, wraps `col` modulo `cols`, clamps `row` to `[0, rows - 1]`, applies
+    an integer delta (hunting, felling, repopulation) clamped to `[0, ECOLOGY_Q_MAX]`, and
+    returns the new value. Throws `RangeError` for out-of-range `speciesSlot` or non-finite
+    `deltaQ16`.
+  - `setCellDamage(grid: EcologyGrid, col: number, row: number, damageQ16: number): void`:
+    same step-boundary-only contract — throws `Error` without mutating `grid` when
+    `grid.inStep === true`, otherwise wraps `col` modulo `cols`, clamps `row` to
+    `[0, rows - 1]`, and clamps `damageQ16` to `[0, ECOLOGY_Q_MAX]`.
   - `sampleEcologyInto(grid: EcologyGrid, sNorm: number, uNorm: number, out: Float32Array): Float32Array`:
     allocation-free query normalizing `grid.current` densities to `[0, 1]` at `(sNorm, uNorm)`
     (wrapping `sNorm` via `floorMod`, clamping `uNorm` to `[-1, 1]`, optional nearest or
@@ -166,12 +178,16 @@ Under `packages/worldgen/src/ecology/` (re-exported additively from
   - `totalSpeciesMass(grid: EcologyGrid, speciesSlot: number): bigint` (exact integer sum
     for tests and diagnostics).
 - Deterministic binary persistence codec (`packages/worldgen/src/ecology/codec.ts`):
+  - `computeEcologyConfigHash(grid: Pick<EcologyGrid, 'ringKey' | 'layout' | 'stepGameS' | 'season' | 'foodWeb'>): bigint`:
+    deterministic fingerprint over `ringKey`, `layout` (`cols`, `rows`, `speciesCount`),
+    `stepGameS`, all `SeasonCycle` fields, and `foodWeb` ordered species definitions and
+    links.
   - `encodeEcologyState(grid: EcologyGrid): Uint8Array` and
     `decodeEcologyStateInto(bytes: Uint8Array, target: EcologyGrid): void`: little-endian
     versioned framing validating magic bytes, version, `cols`, `rows`, `speciesCount`, and
-    a 32-bit `ringKey` checksum before copying `stepIndex`, `current`, and `damageQ16`
-    (rejecting truncated or mismatched payloads with an explicit `Error` without mutating
-    `target`).
+    the full immutable `configHash` (and rejecting `target.inStep === true`) before copying
+    `stepIndex`, `current`, and `damageQ16` (rejecting truncated or mismatched payloads with
+    an explicit `Error` without mutating `target`).
 - Unit tests (`packages/worldgen/src/ecology/ecology.test.ts`).
 
 ## Steps
@@ -198,12 +214,19 @@ Under `packages/worldgen/src/ecology/` (re-exported additively from
      for `orbital`, `squares`, and `artificial` light schemes; shifting seasonal forcing
      across a half-cycle alters producer growth balance and moves consumer centroid toward
      higher-suitability neighbour cells; `tree.species` identity/count never mutates.
-   - Impulse feedback & zero-alloc sampling: `applyCellDelta` wraps `col`, clamps to
-     `[0, ECOLOGY_Q_MAX]`, and is reflected immediately in `sampleEcologyInto`.
+   - Impulse feedback, boundary guard & zero-alloc sampling: `applyCellDelta` and
+     `setCellDamage` wrap `col` modulo `cols`, clamp `row` to `[0, rows - 1]`, and clamp
+     the updated density / `damageQ16` to `[0, ECOLOGY_Q_MAX]`. `applyCellDelta` is
+     reflected immediately in `sampleEcologyInto`, whereas `setCellDamage` updates
+     `grid.damageQ16` immediately and affects sampled `grid.current` densities only after
+     stepping. Both throw `Error` without mutating `grid` if invoked mid-step between
+     `stepEcologyCols` and `commitEcologyStep` (`inStep === true`), ensuring
+     boundary-applied mutations stay independent of slice count.
    - Codec round-trip & validation: `encodeEcologyState` -> `decodeEcologyStateInto`
      reproduces `stepIndex`, `current`, and `damageQ16` byte-for-byte; truncated bytes,
-     bad magic/version, wrong dimensions, or mismatched ring checksum throw without
-     mutating `target`.
+     bad magic/version, wrong dimensions, `target.inStep === true`, or mismatched
+     `configHash` (same `ringKey` and dimensions, altered `season` override or species-slot
+     ordering/rates) throw without mutating `target`.
    - Deterministic golden checksum fixture on a compact seeded ring (`stepIndex = 0` and
      `stepIndex = 24`).
    - Performance timing check on a full-size default grid (`ECOLOGY_DEFAULT_MAX_CELLS` on
