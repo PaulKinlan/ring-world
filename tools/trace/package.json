@@ -1,0 +1,22 @@
+{
+  "name": "@arcward/tool-trace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "`pnpm trace`: launch Chrome and record a full trace (DevTools and Perfetto) of a world address or bench scene.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 8
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests",
+    "trace": "node -e \"console.error('pnpm trace is not built yet: task trace-cli');process.exit(1)\""
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

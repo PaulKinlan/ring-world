@@ -1,0 +1,254 @@
+import { CIRC_QUANTUM_M } from '@arcward/core';
+import { AU_M, RIM_WALL_SCALE_HEIGHTS, SCALE_HEIGHT_1G_M, SUN_RADIUS_M } from './physics.ts';
+import { assertSupported, checkSchema, type Schema } from './schema-check.ts';
+import materialSchema from './schemas/material.schema.json' with { type: 'json' };
+import provinceStyleSchema from './schemas/province-style.schema.json' with { type: 'json' };
+import ringClassSchema from './schemas/ring-class.schema.json' with { type: 'json' };
+import starClassSchema from './schemas/star-class.schema.json' with { type: 'json' };
+import type {
+  ContentSet,
+  MaterialData,
+  ProvinceStyleData,
+  Range,
+  RingClassData,
+  StarClassData,
+} from './types.ts';
+
+/** What `import.meta.glob(..., { eager: true })` returns for JSON files. */
+export type JsonModules = Record<string, unknown>;
+
+/** The four folders, as globbed modules, keyed by file path. */
+export interface ContentModules {
+  ringClasses: JsonModules;
+  starClasses: JsonModules;
+  materials: JsonModules;
+  provinceStyles: JsonModules;
+}
+
+/** A content file that failed a check. `file` is the path the glob gave. */
+export interface ContentIssue {
+  file: string;
+  message: string;
+}
+
+export interface Loaded<T> {
+  file: string;
+  data: T;
+}
+
+export interface LoadedContent extends ContentSet {
+  /** Where each record came from, for error messages. */
+  files: {
+    ringClasses: readonly Loaded<RingClassData>[];
+    starClasses: readonly Loaded<StarClassData>[];
+    materials: readonly Loaded<MaterialData>[];
+    provinceStyles: readonly Loaded<ProvinceStyleData>[];
+  };
+}
+
+export const SCHEMAS = {
+  ringClasses: ringClassSchema as Schema,
+  starClasses: starClassSchema as Schema,
+  materials: materialSchema as Schema,
+  provinceStyles: provinceStyleSchema as Schema,
+} as const;
+
+for (const s of Object.values(SCHEMAS)) assertSupported(s);
+
+function unwrap(mod: unknown): unknown {
+  if (typeof mod === 'object' && mod !== null && 'default' in mod) {
+    return (mod as { default: unknown }).default;
+  }
+  return mod;
+}
+
+function idOf(data: unknown): string | number {
+  if (typeof data === 'object' && data !== null && 'id' in data) {
+    const id = (data as { id: unknown }).id;
+    if (typeof id === 'string' || typeof id === 'number') return id;
+  }
+  return '';
+}
+
+function byId<T extends { id: string | number }>(a: Loaded<T>, b: Loaded<T>): number {
+  const x = idOf(a.data);
+  const y = idOf(b.data);
+  if (a.file !== b.file && x === y) return a.file < b.file ? -1 : 1;
+  if (typeof x === 'number' && typeof y === 'number') return x - y;
+  const sx = String(x);
+  const sy = String(y);
+  return sx < sy ? -1 : sx > sy ? 1 : 0;
+}
+
+function loadFolder<T extends { id: string | number }>(modules: JsonModules): Loaded<T>[] {
+  return Object.entries(modules)
+    .map(([file, mod]) => {
+      const raw = unwrap(mod);
+      // Anything that is not an object is kept as is, so validation reports it with its file name.
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        return { file, data: raw as T };
+      }
+      const { $schema: _ignored, ...data } = raw as Record<string, unknown>;
+      return { file, data: data as unknown as T };
+    })
+    .sort(byId);
+}
+
+/** Loads globbed folders into a ContentSet, every list sorted by id (determinism rule 4). Does not validate. */
+export function loadContent(modules: ContentModules): LoadedContent {
+  const ringClasses = loadFolder<RingClassData>(modules.ringClasses);
+  const starClasses = loadFolder<StarClassData>(modules.starClasses);
+  const materials = loadFolder<MaterialData>(modules.materials);
+  const provinceStyles = loadFolder<ProvinceStyleData>(modules.provinceStyles);
+  const data = <T>(l: Loaded<T>[]) => l.map((x) => x.data);
+  return {
+    ringClasses: data(ringClasses),
+    starClasses: data(starClasses),
+    materials: data(materials),
+    provinceStyles: data(provinceStyles),
+    files: { ringClasses, starClasses, materials, provinceStyles },
+  };
+}
+
+function baseName(file: string): string {
+  return (file.split('/').pop() ?? file).replace(/\.json$/, '');
+}
+
+function rel(a: number, b: number): number {
+  return Math.abs(a - b) / Math.abs(b);
+}
+
+function rangeOk(r: Range | undefined): boolean {
+  return r === undefined || r[0] <= r[1];
+}
+
+function inRange(v: number, r: Range): boolean {
+  return v >= r[0] && v <= r[1];
+}
+
+/**
+ * Checks every file against its folder's schema and the cross-file rules: unique ids,
+ * file names that match ids, ranges in order, rim walls tall enough to hold air, the
+ * day and night rules from design section 02, and star figures that follow from their
+ * luminosity. Returns an empty list when all is well.
+ */
+export function validateContent(content: LoadedContent): ContentIssue[] {
+  const issues: ContentIssue[] = [];
+  const add = (file: string, message: string) => issues.push({ file, message });
+
+  // 1. Schemas. Raw records still carry every property, so check those.
+  const folders = ['ringClasses', 'starClasses', 'materials', 'provinceStyles'] as const;
+  for (const folder of folders) {
+    for (const { file, data } of content.files[folder]) {
+      for (const m of checkSchema(data, SCHEMAS[folder])) add(file, m);
+    }
+  }
+  if (issues.length > 0) return issues; // Later rules assume well-formed records.
+
+  // 2. Unique ids, and names that match ids.
+  for (const folder of folders) {
+    const seen = new Map<string | number, string>();
+    for (const { file, data } of content.files[folder]) {
+      const prev = seen.get(data.id);
+      if (prev) add(file, `id ${JSON.stringify(data.id)} is already used by ${prev}`);
+      seen.set(data.id, file);
+      const key = 'key' in data ? data.key : data.id;
+      if (baseName(file) !== String(key)) {
+        add(
+          file,
+          `file name must be "${String(key)}.json" to match its ${'key' in data ? 'key' : 'id'}`,
+        );
+      }
+    }
+  }
+
+  // 3. Ring classes.
+  const materialKeys = new Set(content.materials.map((m) => m.key));
+  for (const { file, data: rc } of content.files.ringClasses) {
+    for (const k of ['radiusM', 'widthM', 'gravityG', 'rimWallHeightM'] as const) {
+      if (!rangeOk(rc[k])) add(file, `${k} is [min, max] but min > max`);
+    }
+    const ref = rc.reference;
+    if (!inRange(ref.radiusM, rc.radiusM)) add(file, 'reference.radiusM is outside radiusM');
+    if (!inRange(ref.widthM, rc.widthM)) add(file, 'reference.widthM is outside widthM');
+    if (!inRange(ref.gravityG, rc.gravityG)) add(file, 'reference.gravityG is outside gravityG');
+    if (rc.sectorSizeM % CIRC_QUANTUM_M !== 0) {
+      add(
+        file,
+        `sectorSizeM ${rc.sectorSizeM} is not a whole multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
+      );
+    }
+    if (rc.tilePool.low > rc.tilePool.high) add(file, 'tilePool.low is larger than tilePool.high');
+    const needWall = (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / rc.gravityG[0];
+    if (rc.rimWallHeightM[0] < needWall) {
+      add(
+        file,
+        `rimWallHeightM min ${rc.rimWallHeightM[0]} m cannot hold air at ${rc.gravityG[0]} g: needs ${Math.ceil(needWall)} m (${RIM_WALL_SCALE_HEIGHTS} scale heights)`,
+      );
+    }
+    if (rc.rimWallHeightM[1] >= rc.radiusM[0]) add(file, 'rim walls taller than the radius');
+
+    const kinds = new Set<string>();
+    for (const [i, opt] of rc.light.entries()) {
+      const at = `light/${i} (${opt.kind})`;
+      if (kinds.has(opt.kind)) add(file, `${at}: scheme listed twice`);
+      kinds.add(opt.kind);
+      for (const k of ['dayLengthS', 'plateCount', 'tiltRad'] as const) {
+        if (!rangeOk(opt[k])) add(file, `${at}: ${k} is [min, max] but min > max`);
+      }
+      // 02: only a ring with its star inside can use shadow squares, and such a ring has no other way to have night.
+      if (opt.kind === 'squares') {
+        if (rc.id !== 'great')
+          add(file, `${at}: shadow squares need the star inside the ring (great rings only, 02)`);
+        if (!opt.plateCount || !opt.dayLengthS)
+          add(file, `${at}: squares need plateCount and dayLengthS`);
+      }
+      if (opt.kind === 'orbital') {
+        if (rc.id === 'great')
+          add(file, `${at}: a great ring's star is inside it, so it cannot orbit one (02)`);
+        if (opt.dayLengthS)
+          add(file, `${at}: orbital day length is the rotation period, do not set dayLengthS`);
+        if (!opt.tiltRad) add(file, `${at}: orbital needs tiltRad`);
+      }
+      if (opt.kind === 'artificial') {
+        if (rc.id === 'great') add(file, `${at}: great rings use shadow squares only (02)`);
+        if (!opt.artificialKinds || !opt.dayLengthS)
+          add(file, `${at}: artificial needs artificialKinds and dayLengthS`);
+      }
+      if (opt.kind !== 'squares' && opt.plateCount)
+        add(file, `${at}: plateCount is for squares only`);
+      if (opt.kind !== 'orbital' && opt.tiltRad) add(file, `${at}: tiltRad is for orbital only`);
+    }
+  }
+
+  // 4. Star classes: distance and disc follow from luminosity and radius.
+  for (const { file, data: sc } of content.files.starClasses) {
+    if (!rangeOk(sc.luminositySun)) add(file, 'luminositySun is [min, max] but min > max');
+    if (!inRange(sc.typicalLuminositySun, sc.luminositySun)) {
+      add(file, 'typicalLuminositySun is outside luminositySun');
+    }
+    const d = Math.sqrt(sc.typicalLuminositySun) * AU_M;
+    if (rel(sc.typicalDistanceM, d) > 0.01) {
+      add(file, `typicalDistanceM should be sqrt(L) AU = ${d.toExponential(4)} m`);
+    }
+    const a = (sc.radiusSun * SUN_RADIUS_M) / sc.typicalDistanceM;
+    if (rel(sc.angularRadiusRad, a) > 0.01) {
+      add(file, `angularRadiusRad should be radius / distance = ${a.toExponential(4)}`);
+    }
+    if (Math.max(...sc.colorRGB) !== 1) add(file, 'colorRGB brightest channel must be 1');
+  }
+
+  // 5. Province styles may only tint materials that exist.
+  for (const { file, data: ps } of content.files.provinceStyles) {
+    for (const k of Object.keys(ps.paletteOffsets)) {
+      if (!materialKeys.has(k)) add(file, `paletteOffsets.${k}: no material with that key`);
+    }
+  }
+
+  return issues;
+}
+
+/** Formats issues as one readable block, for thrown errors and CI logs. */
+export function formatIssues(issues: readonly ContentIssue[]): string {
+  return issues.map((i) => `${i.file}: ${i.message}`).join('\n');
+}

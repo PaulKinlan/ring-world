@@ -34,6 +34,7 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [30-accessibility.md](30-accessibility.md) | Comfort, flashing limits, seeing, hearing, motor and screen readers |
 | [31-onboarding.md](31-onboarding.md) | The first five minutes, fresh start and shared links |
 | [32-telemetry-privacy.md](32-telemetry-privacy.md) | What telemetry collects, what it never does, and how to turn it off |
+| [35-water.md](35-water.md) | Rivers, lakes, seas and waterfalls; where water goes on a ring; water that moves when players dig; how water is drawn |
 
 ## The design in one page
 

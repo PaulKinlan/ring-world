@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "province-style.schema.json",
+  "title": "Province style",
+  "description": "An M1 province style (15, plan section 7): a height style and palette. Named after the concept sketches.",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "concept",
+    "drawWeight",
+    "heightAmplitudeM",
+    "ridgeWeight",
+    "terraceStepM",
+    "paletteOffsets"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "description": "Same as the file name.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "concept": {
+      "description": "The concept still it is named after, relative to the repo root.",
+      "type": "string",
+      "minLength": 1
+    },
+    "drawWeight": { "type": "number", "minimum": 0 },
+    "heightAmplitudeM": {
+      "description": "Peak height of the local terrain above the province datum, metres.",
+      "type": "number",
+      "minimum": 0
+    },
+    "ridgeWeight": {
+      "description": "0 = rounded fbm only, 1 = ridged noise only.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "terraceStepM": {
+      "description": "Height of terrace steps, metres. 0 = no terraces.",
+      "type": "number",
+      "minimum": 0
+    },
+    "paletteOffsets": {
+      "description": "Linear RGB added to a material's base colour in this province, keyed by material key.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "number", "minimum": -1, "maximum": 1 },
+        "minItems": 3,
+        "maxItems": 3
+      }
+    }
+  }
+}

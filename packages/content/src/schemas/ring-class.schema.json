@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ring-class.schema.json",
+  "title": "Ring class",
+  "description": "One ring class (01, 02). Ranges are [min, max], SI units. Read by @arcward/ringspec.",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "summary",
+    "drawWeight",
+    "radiusM",
+    "widthM",
+    "gravityG",
+    "rimWallHeightM",
+    "sectorSizeM",
+    "tilePool",
+    "light",
+    "reference"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "enum": ["great", "orbital", "small", "bishop", "tuned"] },
+    "name": { "type": "string", "minLength": 1 },
+    "summary": { "type": "string", "minLength": 1 },
+    "drawWeight": {
+      "description": "Relative chance that a ring generated from a name is this class.",
+      "type": "number",
+      "minimum": 0
+    },
+    "radiusM": { "$ref": "#/$defs/range", "description": "Radius, metres." },
+    "widthM": { "$ref": "#/$defs/range", "description": "Width between the rim walls, metres." },
+    "gravityG": {
+      "$ref": "#/$defs/range",
+      "description": "Spin gravity at the floor, in g (9.80665 m/s²)."
+    },
+    "rimWallHeightM": {
+      "$ref": "#/$defs/range",
+      "description": "Rim wall height above the floor, metres."
+    },
+    "sectorSizeM": {
+      "description": "Edge of a named sector (07), metres. A whole multiple of CIRC_QUANTUM_M.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "tilePool": {
+      "description": "Hint for the resident terrain tile pool (plan section 8), by quality. To be tuned by measurement.",
+      "type": "object",
+      "required": ["low", "high"],
+      "additionalProperties": false,
+      "properties": {
+        "low": { "type": "integer", "minimum": 1 },
+        "high": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "light": {
+      "description": "Day and night schemes this class may use (02 'Generation rules'), with relative weights.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/lightOption" }
+    },
+    "reference": {
+      "description": "The worked example for this class in 01, used to test the formulas.",
+      "type": "object",
+      "required": ["radiusM", "widthM", "gravityG"],
+      "additionalProperties": false,
+      "properties": {
+        "radiusM": { "type": "number", "exclusiveMinimum": 0 },
+        "widthM": { "type": "number", "exclusiveMinimum": 0 },
+        "gravityG": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    }
+  },
+  "$defs": {
+    "range": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "lightOption": {
+      "type": "object",
+      "required": ["kind", "weight"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["squares", "orbital", "artificial"] },
+        "weight": { "type": "number", "exclusiveMinimum": 0 },
+        "dayLengthS": {
+          "$ref": "#/$defs/range",
+          "description": "Day length range, seconds. Not for orbital: there one rotation is one day."
+        },
+        "plateCount": {
+          "$ref": "#/$defs/range",
+          "description": "Squares only: number of shadow plates."
+        },
+        "tiltRad": { "$ref": "#/$defs/range", "description": "Orbital only: axis tilt, radians." },
+        "artificialKinds": {
+          "description": "Artificial only: kinds of built light allowed.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["axis-line", "track-sun"] }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "../schemas/star-class.schema.json",
+  "id": "white",
+  "name": "White star",
+  "spectralType": "F/A",
+  "drawWeight": 0.1,
+  "temperatureK": 7500,
+  "luminositySun": [2, 25],
+  "typicalLuminositySun": 6,
+  "radiusSun": 1.6,
+  "colorRGB": [0.829, 0.842, 1.0],
+  "typicalDistanceM": 366440000000.0,
+  "angularRadiusRad": 0.0030377
+}

@@ -1,0 +1,149 @@
+// Snapshots: state one thread writes and others read every frame (docs/design/14).
+//
+// When the page is cross-origin isolated the buffer is a SharedArrayBuffer and readers see
+// writes directly, guarded by the seqlock in core's layouts. Otherwise the writer posts a
+// copy over a port after each write and the reader keeps the latest copy. Game code uses
+// the same calls either way:
+//
+//   const { buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
+//   const w = new SnapshotWriter(buffer, { name: 'view', ports: [toRender] });
+//   w.write(writeView, state);
+//
+//   const r = new SnapshotReader(sharedOrNull, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES });
+//   r.listen(snapshotPort);               // only does anything in copy mode
+//   r.read(readView, out);
+//
+// ONE WRITER: every snapshot buffer has exactly one writer thread. Two writers would break
+// the seqlock and readers would see torn values.
+import {
+  PROTOCOL_VERSION,
+  type SnapshotCopy,
+  type SnapshotViews,
+  sequence,
+  snapshotViews,
+} from '@arcward/core';
+import { listen, type PortLike } from './port.ts';
+
+export type SnapshotName = SnapshotCopy['name'];
+
+function sharedMemoryAvailable(): boolean {
+  return globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function';
+}
+
+export function isShared(buffer: ArrayBufferLike): buffer is SharedArrayBuffer {
+  return typeof SharedArrayBuffer === 'function' && buffer instanceof SharedArrayBuffer;
+}
+
+/** A SharedArrayBuffer when this context is cross-origin isolated, otherwise a plain ArrayBuffer. */
+export function createSnapshotBuffer(bytes: number): {
+  shared: boolean;
+  buffer: SharedArrayBuffer | ArrayBuffer;
+} {
+  return sharedMemoryAvailable()
+    ? { shared: true, buffer: new SharedArrayBuffer(bytes) }
+    : { shared: false, buffer: new ArrayBuffer(bytes) };
+}
+
+export interface SnapshotWriterOptions {
+  name: SnapshotName;
+  /** Where copies go when the buffer is not shared. Ignored for shared buffers. */
+  ports?: PortLike[];
+}
+
+export class SnapshotWriter {
+  readonly views: SnapshotViews;
+  readonly shared: boolean;
+  readonly #name: SnapshotName;
+  readonly #ports: readonly PortLike[];
+  readonly #buffer: SharedArrayBuffer | ArrayBuffer;
+
+  constructor(buffer: SharedArrayBuffer | ArrayBuffer, opts: SnapshotWriterOptions) {
+    this.#buffer = buffer;
+    this.views = snapshotViews(buffer);
+    this.shared = isShared(buffer);
+    this.#name = opts.name;
+    this.#ports = opts.ports ?? [];
+  }
+
+  /**
+   * Runs a layout's write function (for example core's `writeView`, which takes the
+   * seqlock itself), then publishes. No closure is needed, so nothing is allocated in
+   * shared mode.
+   */
+  write<S>(fn: (v: SnapshotViews, s: S) => void, state: S): void {
+    fn(this.views, state);
+    if (!this.shared) this.publish();
+  }
+
+  /** Copy mode: posts the current bytes to every port. Shared mode: does nothing. */
+  publish(): void {
+    if (this.shared) return;
+    for (let i = 0; i < this.#ports.length; i++) {
+      const copy = (this.#buffer as ArrayBuffer).slice(0);
+      const msg: SnapshotCopy = {
+        v: PROTOCOL_VERSION,
+        type: 'snapshot',
+        name: this.#name,
+        buffer: copy,
+      };
+      (this.#ports[i] as PortLike).postMessage(msg, [copy]);
+    }
+  }
+}
+
+export interface SnapshotReaderOptions {
+  name: SnapshotName;
+  bytes: number;
+}
+
+export class SnapshotReader {
+  readonly views: SnapshotViews;
+  readonly shared: boolean;
+  readonly #name: SnapshotName;
+  readonly #bytes: Uint8Array;
+  #received = 0;
+
+  /** Pass the shared buffer, or null to read copies that arrive by `receive` or `listen`. */
+  constructor(source: SharedArrayBuffer | null, opts: SnapshotReaderOptions) {
+    this.#name = opts.name;
+    this.shared = source !== null;
+    const buffer = source ?? new ArrayBuffer(opts.bytes);
+    this.#bytes = new Uint8Array(buffer);
+    this.views = snapshotViews(buffer);
+  }
+
+  /** Runs a layout's read function (for example core's `readView`). False if no consistent read. */
+  read<S>(fn: (v: SnapshotViews, out: S) => boolean, out: S): boolean {
+    return fn(this.views, out);
+  }
+
+  /** The seqlock counter: changes on every write. */
+  sequence(): number {
+    return sequence(this.views);
+  }
+
+  /** Copies received so far (copy mode). */
+  get received(): number {
+    return this.#received;
+  }
+
+  /** Takes a copy message meant for this snapshot. Returns false if it was for another one. */
+  receive(msg: SnapshotCopy): boolean {
+    if (msg.name !== this.#name) return false;
+    const n = Math.min(msg.buffer.byteLength, this.#bytes.byteLength);
+    this.#bytes.set(new Uint8Array(msg.buffer, 0, n));
+    this.#received++;
+    return true;
+  }
+
+  /**
+   * Listens on a port that carries only snapshot copies (core's `snapshotPort`). On a port
+   * that a Channel also uses, call `channel.on('snapshot', (m) => reader.receive(m))` instead.
+   */
+  listen(port: PortLike): () => void {
+    return listen(port, (ev) => {
+      const m = ev.data as SnapshotCopy | null;
+      if (m && m.type === 'snapshot') this.receive(m);
+    });
+  }
+}

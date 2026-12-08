@@ -1,0 +1,151 @@
+// A small JSON Schema checker for the subset our schemas use: type, enum, required,
+// properties, additionalProperties, items, minItems, maxItems, minimum, maximum,
+// exclusiveMinimum, minLength, pattern, $ref to #/$defs/*. No dependency needed.
+
+export interface Schema {
+  type?: 'object' | 'array' | 'number' | 'integer' | 'string' | 'boolean';
+  enum?: readonly unknown[];
+  required?: readonly string[];
+  properties?: Record<string, Schema>;
+  additionalProperties?: boolean | Schema;
+  items?: Schema;
+  minItems?: number;
+  maxItems?: number;
+  minimum?: number;
+  maximum?: number;
+  exclusiveMinimum?: number;
+  minLength?: number;
+  pattern?: string;
+  $ref?: string;
+  $defs?: Record<string, Schema>;
+}
+
+const KNOWN = new Set([
+  'type',
+  'enum',
+  'required',
+  'properties',
+  'additionalProperties',
+  'items',
+  'minItems',
+  'maxItems',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'minLength',
+  'pattern',
+  '$ref',
+  '$defs',
+  '$schema',
+  '$id',
+  'title',
+  'description',
+]);
+
+/** Throws if a schema uses a keyword this checker does not implement, so it can never silently pass. */
+export function assertSupported(schema: unknown, path = '#'): void {
+  if (typeof schema !== 'object' || schema === null) return;
+  for (const [k, v] of Object.entries(schema)) {
+    if (!KNOWN.has(k)) throw new Error(`schema keyword "${k}" at ${path} is not supported`);
+    if (k === 'properties' || k === '$defs') {
+      for (const [pk, pv] of Object.entries(v as object)) assertSupported(pv, `${path}/${k}/${pk}`);
+    } else if (k === 'items' || k === 'additionalProperties') {
+      assertSupported(v, `${path}/${k}`);
+    }
+  }
+}
+
+/** Returns one message per problem, each starting with the JSON path of the bad value. */
+export function checkSchema(
+  value: unknown,
+  schema: Schema,
+  root: Schema = schema,
+  path = '',
+): string[] {
+  if (schema.$ref) {
+    const name = schema.$ref.replace(/^#\/\$defs\//, '');
+    const target = root.$defs && Object.hasOwn(root.$defs, name) ? root.$defs[name] : undefined;
+    if (!target) return [`${path || '/'}: schema $ref ${schema.$ref} not found`];
+    return checkSchema(value, target, root, path);
+  }
+  const at = path || '/';
+  const errors: string[] = [];
+  if (schema.enum && !schema.enum.includes(value)) {
+    errors.push(`${at}: ${JSON.stringify(value)} is not one of ${JSON.stringify(schema.enum)}`);
+  }
+  switch (schema.type) {
+    case 'object': {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return [...errors, `${at}: expected an object`];
+      }
+      const obj = value as Record<string, unknown>;
+      for (const key of schema.required ?? []) {
+        if (!Object.hasOwn(obj, key)) errors.push(`${at}: missing required property "${key}"`);
+      }
+      for (const [key, v] of Object.entries(obj)) {
+        const sub =
+          schema.properties && Object.hasOwn(schema.properties, key)
+            ? schema.properties[key]
+            : undefined;
+        if (sub) errors.push(...checkSchema(v, sub, root, `${path}/${key}`));
+        else if (schema.additionalProperties === false) {
+          errors.push(`${at}: unknown property "${key}"`);
+        } else if (typeof schema.additionalProperties === 'object') {
+          errors.push(...checkSchema(v, schema.additionalProperties, root, `${path}/${key}`));
+        }
+      }
+      break;
+    }
+    case 'array': {
+      if (!Array.isArray(value)) return [...errors, `${at}: expected an array`];
+      if (schema.minItems !== undefined && value.length < schema.minItems) {
+        errors.push(`${at}: expected at least ${schema.minItems} items, got ${value.length}`);
+      }
+      if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+        errors.push(`${at}: expected at most ${schema.maxItems} items, got ${value.length}`);
+      }
+      if (schema.items) {
+        const items = schema.items;
+        value.forEach((v, i) => {
+          errors.push(...checkSchema(v, items, root, `${path}/${i}`));
+        });
+      }
+      break;
+    }
+    case 'number':
+    case 'integer': {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return [...errors, `${at}: expected a finite number`];
+      }
+      if (schema.type === 'integer' && !Number.isInteger(value)) {
+        errors.push(`${at}: expected an integer, got ${value}`);
+      }
+      if (schema.minimum !== undefined && value < schema.minimum) {
+        errors.push(`${at}: ${value} is below the minimum ${schema.minimum}`);
+      }
+      if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) {
+        errors.push(`${at}: ${value} must be greater than ${schema.exclusiveMinimum}`);
+      }
+      if (schema.maximum !== undefined && value > schema.maximum) {
+        errors.push(`${at}: ${value} is above the maximum ${schema.maximum}`);
+      }
+      break;
+    }
+    case 'string': {
+      if (typeof value !== 'string') return [...errors, `${at}: expected a string`];
+      if (schema.minLength !== undefined && value.length < schema.minLength) {
+        errors.push(`${at}: expected at least ${schema.minLength} characters`);
+      }
+      if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
+        errors.push(`${at}: "${value}" does not match ${schema.pattern}`);
+      }
+      break;
+    }
+    case 'boolean':
+      if (typeof value !== 'boolean') errors.push(`${at}: expected true or false`);
+      break;
+    default:
+      break;
+  }
+  return errors;
+}

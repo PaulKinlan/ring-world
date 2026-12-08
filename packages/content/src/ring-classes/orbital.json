@@ -1,0 +1,23 @@
+{
+  "$schema": "../schemas/ring-class.schema.json",
+  "id": "orbital",
+  "name": "Orbital",
+  "summary": "Banks scale. The ring orbits its star; real sunrise and sunset, and the far side shines at night.",
+  "drawWeight": 0.25,
+  "radiusM": [8.0e8, 4.0e9],
+  "widthM": [2.0e6, 1.2e7],
+  "gravityG": [0.5, 1.3],
+  "rimWallHeightM": [2.5e5, 1.2e6],
+  "sectorSizeM": 1048576,
+  "tilePool": { "low": 384, "high": 1024 },
+  "light": [
+    { "kind": "orbital", "weight": 0.85, "tiltRad": [0.05, 0.5] },
+    {
+      "kind": "artificial",
+      "weight": 0.15,
+      "artificialKinds": ["axis-line", "track-sun"],
+      "dayLengthS": [14400, 172800]
+    }
+  ],
+  "reference": { "radiusM": 1.86e9, "widthM": 6.0e6, "gravityG": 1 }
+}

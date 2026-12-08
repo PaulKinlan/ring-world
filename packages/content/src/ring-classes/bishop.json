@@ -1,0 +1,23 @@
+{
+  "$schema": "../schemas/ring-class.schema.json",
+  "id": "bishop",
+  "name": "Bishop ring",
+  "summary": "The smallest class: wide for its radius, the arch a broad band across the sky. Orbits its star or is lit by its builders.",
+  "drawWeight": 0.1,
+  "radiusM": [5.0e5, 2.0e6],
+  "widthM": [2.0e5, 8.0e5],
+  "gravityG": [0.7, 1.2],
+  "rimWallHeightM": [1.5e5, 3.0e5],
+  "sectorSizeM": 262144,
+  "tilePool": { "low": 576, "high": 1536 },
+  "light": [
+    { "kind": "orbital", "weight": 0.5, "tiltRad": [0.05, 0.6] },
+    {
+      "kind": "artificial",
+      "weight": 0.5,
+      "artificialKinds": ["axis-line", "track-sun"],
+      "dayLengthS": [14400, 172800]
+    }
+  ],
+  "reference": { "radiusM": 1.0e6, "widthM": 5.0e5, "gravityG": 1 }
+}

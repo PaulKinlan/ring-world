@@ -140,8 +140,21 @@ not only near players. Proposed shape, so that it stays affordable and reproduci
   to neighbouring cells, driven by each cell's climate, day and night, and damage.
   Classic predator and prey equations with migration, in fixed-point integer maths so
   every machine gets the same numbers (0013).
-- **Clock.** The grid steps on game time at a coarse rate (about once per game hour to
-  start). Steps are spread over frames in a worker, and never block a frame.
+- **What players notice: seasons and migrations** (decided by Paul on 2026-12-08,
+  decision `2026-12-08-seasons-and-migrations`). Herds move between provinces and
+  plants spread or retreat over hours of play, and the ring has seasons that drive
+  them. Species change only in numbers and range: there is no evolution, so a ring's
+  tree of life is fixed by its seed.
+- **Seasons per ring.** Each ring's spec gets a season cycle, generated like its day
+  scheme: orbital rings from axis tilt and orbit; shadow-square rings from a slow
+  pattern in the plates (nights that lengthen and shorten over the season), which the
+  builders may have designed; artificial-light rings from whatever the lights do. A season is a
+  few hours to a few days of game time, so a player sees at least one change in a long
+  session.
+- **Clock.** The grid steps on game time often enough that migrations and spread are
+  visible within an hour of play (about once per game minute to start, tuned so a herd
+  crosses a province in a season). Steps are spread over frames in a worker, and never
+  block a frame.
 - **Starting state.** A new ring starts from the generated assemblages, pre-run to a
   rough balance. That state is what an `/r/` link always opens to, so links still show
   the same world (0008). As time passes the ecology moves away from it.
@@ -150,7 +163,8 @@ not only near players. Proposed shape, so that it stays affordable and reproduci
 - **Multiplayer.** One authority steps the grid for a shared world (a Durable Object, or
   a small set by sector band), and publishes cell numbers to region servers. Clients
   only need the cells near them.
-- **What becomes possible.** Herds migrating across provinces, a predator boom and bust
+- **What becomes possible.** Seasonal herds migrating across provinces, flowering and
+  die-back that sweeps across the land, a predator boom and bust
   you can witness, an invasive plant visibly spreading as a colour change on the arch,
   die-off where shadow plates have stalled, and player hunting or burning having effects
   far beyond where they stood.
@@ -267,9 +281,10 @@ These are Paul's. Each has a recommendation.
 **L1. How alien is life?**
 a) Earth-like everywhere with alien touches. b) Strangeness generated per ring, from
 familiar to very alien. c) Always alien.
-Recommended: b, matching tone and condition varying per ring (decision
-`2026-12-07-tone-varies-per-ring`), with the first ring fairly familiar so its
-strangeness comes from the sky and the ruins.
+**Decided by Paul on 2026-12-08: b** (decision `2026-12-08-life-strangeness-per-ring`).
+Each ring's seed sets how alien its life is, using the same strangeness value as its
+provinces (decision `2026-12-08-province-strangeness-per-ring`). The first ring is
+fairly familiar, so its strangeness comes from the sky and the ruins.
 
 **L2. How creatures get their shape.**
 a) Fully procedural bodies and animation. b) An authored kit of parts assembled by the
@@ -291,4 +306,6 @@ b) All engineered. c) Native life the ring grew itself.
 **L5. How much life is in the step 3 prototype.**
 a) None: terrain and sky only. b) Trees and ground cover as scale markers. c) Trees and
 one simple creature.
-Recommended: b. Trees are the scale cue the prototype is testing; creatures come after.
+**Decided by Paul on 2026-12-08: b** (decision `2026-12-08-trees-in-first-prototype`).
+Trees and ground cover go into the first walkable prototype as scale markers;
+creatures come with the ecology grid.

@@ -1,0 +1,15 @@
+{
+  "$schema": "../schemas/star-class.schema.json",
+  "id": "red",
+  "name": "Red dwarf",
+  "spectralType": "M",
+  "drawWeight": 0.15,
+  "temperatureK": 3200,
+  "luminositySun": [0.005, 0.08],
+  "typicalLuminositySun": 0.03,
+  "radiusSun": 0.3,
+  "colorRGB": [1.0, 0.522, 0.195],
+  "typicalDistanceM": 25911000000.0,
+  "angularRadiusRad": 0.0080548,
+  "notes": "A dim star needs a small great ring for the same warmth (03): redder light, slower spin."
+}

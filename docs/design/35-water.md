@@ -1,0 +1,247 @@
+# 35. Water: rivers, lakes, seas and water that moves
+
+Status: **proposal for Paul to edit.** WA1 to WA4 are decided; WA5 is open. This section expands
+the water part of 23. Weather (rain, evaporation) stays in 23. How water is drawn is
+coordinated with the rendering sections from the graphics work (33 and 34).
+
+Paul's question (2026-12-08): how do we deal with things like flowing water?
+
+## The short answer
+
+- **Rivers and lakes are generated, not simulated.** They are laid out first, at ring
+  scale, and the terrain is shaped around them, so water always runs downhill, every
+  river reaches somewhere, and the result is the same for everyone and seamless across
+  tiles. The flow (direction, speed, level) is a function of position, like height.
+- **Water moves for real only where someone changes the ground.** Digging next to a
+  river or a lake starts a local, deterministic fill that is saved and shared like any
+  other edit. Its spray and splashing are drawn but not simulated for gameplay.
+- **Drawn to the high-fidelity bar:** flow-mapped rivers, foam, refraction, reflections of
+  the arch, waterfalls with spray and mist.
+
+## Where water goes on a ring
+
+Gravity on a ring is the same strength everywhere and points down into the floor. So
+"downhill" is simply toward lower ground, as on a planet. A sea's surface is not flat:
+it follows the ring's curve (it sits at a constant distance from the axis), but over a
+few km it looks flat.
+
+**The water cycle closes by itself.** Sunlight evaporates water from seas, wind and the
+day and night bands carry it (23), rain falls on high ground, rivers carry it back to
+the seas. That works on a ring exactly as on a planet.
+
+**What does not close is the ground.** On a planet, plate tectonics and volcanoes raise
+new land. A ring has none of that, so every river slowly carries soil into the seas and
+nothing brings it back. Over the ring's age the uplands would wear down and the seas
+silt up. The builders must have solved this, which gives the ring its most visible
+machinery:
+
+- **Return works.** Pumps under the seabed draw silt and water through the builders'
+  layer (10, 16) to the rim walls and to inland highlands.
+- **Rim cascades.** The returned water pours out of the rim wall a few km up its face, as
+  falls kilometres tall that turn to mist before they land, feeding the rivers that run
+  back toward the middle. Visible from hundreds of km away, and on small rings from the
+  other side of the arch.
+- **Failure as content** (02, 03). On a failing ring, some works have stopped: a dry
+  cascade, a silted sea turned to marsh, an upland worn flat. Where a breach (03) has
+  opened, a river may fall into it and leave the ring as a plume of ice crystals into
+  space: a landmark you can see from a long way off.
+
+This is WA4. It also gives the "rim spill mountains" in 03 and the plan their reason
+to exist: they are the returned sediment.
+
+Small effects that are real but ignored: rivers flowing spinward weigh a tiny bit more
+than those flowing anti-spinward (21's Coriolis rule), far too little to see. No tides:
+there is no moon.
+
+## Generating rivers and lakes
+
+Generation follows the seamless-ring rules in 03 and the determinism rules in plan
+section 3 (exact arithmetic, integer lattices, `detmath`, versioned output).
+
+### Rivers first, terrain to fit (WA1)
+
+If rivers are found by tracing water down noise terrain, they get stuck in pits,
+pool in odd places, and need neighbouring tiles to agree on a path, which breaks the
+"chunks are windows" rule. So the order is reversed:
+
+1. **Ring scale (builder layout).** Seas and basins come from the builder layout (03
+   layer 1). The great rivers are designed features of that layout: long courses from
+   the rim cascades and highlands to the seas, with deliberate shapes (03 says the
+   ring shows intent). Each is a polyline owned by its layout cell.
+2. **Province scale: the drainage network.** For each province, a coarse lattice
+   (cells about 1 to 4 km, by ring class) is turned into a drainage tree that grows
+   upstream from the outlets (seas, lakes, great rivers): every cell gets exactly one
+   downstream neighbour, and the bed height falls monotonically downstream. It runs
+   once per province and is cached. It is deterministic, so every machine grows the
+   same tree.
+   **Province borders are fixed first, never blended.** Blending two networks could
+   make a river run uphill or break apart, so networks are not blended. Instead the
+   ring-scale layout decides, for every province border, where rivers cross it and
+   the bed height at each crossing, and makes the provinces themselves a downhill
+   graph (every province drains toward a sea through crossings that fall in height).
+   Each province grows its tree inside its own border, with its inflow crossings as
+   fixed sources and its outflow crossings as fixed outlets. A river leaving one
+   province therefore enters the next at the same point and height, and keeps falling.
+   Only the terrain away from river corridors is blended across borders (03 rule 7).
+3. **Terrain is carved to agree.** The height function blends its noise terrain toward
+   a valley profile around each river (width and depth from the river's size), so banks
+   are always above the bed, valleys look eroded, and no stream ever runs uphill.
+4. **Local scale.** Inside a lattice cell, small streams and gullies follow the cell's
+   flow direction with a meander from noise, feeding the cell's river. These are a
+   direct formula: no neighbour lookups.
+
+### River size
+
+Discharge comes from the area upstream times rainfall from the climate fields (03).
+From discharge follow width, depth and speed. Arid provinces get rivers that are dry
+most of the time (beds you can walk along); wet ones get braided channels and deltas.
+
+### Lakes
+
+Lakes are nodes in the drainage tree: flat surfaces at the height of their outlet
+(the lowest point on their rim). Lakes with no outlet in dry provinces sit lower and
+are salty (the Stillwater pans theme in 15 is one). Lakes are polygons with a level,
+owned by their province.
+
+### Waterfalls and rapids
+
+Where the bed profile drops steeply (cliffs, mesa steps in the Banded reach theme,
+the edges of plateaus, rim cascades), the river becomes rapids or a waterfall. The
+generator marks these as features, so they are notable places for the core loop (20)
+and get their own sound (25).
+
+### Groundwater and caves
+
+Below rivers and lakes there is a water table, a smooth function of the nearby water
+levels. Caves below it are flooded (16, C4: fixed level first). Digging below it makes a
+pit that slowly seeps full to that level.
+
+### The water query
+
+Next to the terrain service (`Ground`) sits a **water service**: `waterAt(position)`
+returns the surface height, flow velocity, depth and kind (sea, lake, river, stream,
+groundwater, edited). The controller (swimming, 21), the survey pointer, life (12),
+audio (25) and survival all ask it; nobody reads the river data directly. It runs on
+the CPU (gameplay is never decided on the GPU) and checks edits first, then generation.
+
+## When players change water (WA2, WA3)
+
+Water is the hardest thing to make both shareable and fun: a full fluid simulation is
+too slow at this scale and gives different answers on different machines. The split
+that solves it:
+
+**Where water ends up is gameplay: deterministic, on the CPU, saved and shared.
+How it splashes on the way is cosmetic: drawn on the GPU, near the player only.**
+
+### The fill resolver
+
+When an edit (a dig, a filled hole, a placed wall) changes a space next to water:
+
+1. The sim finds the connected empty space next to the water, using the edit
+   volume's cells (10), in a fixed order, and lists every water body it touches.
+2. It decides the end state. Water bodies are of two kinds:
+   - **Unlimited:** seas, rivers and large lakes. Their level never changes.
+   - **Finite:** a small lake, a pond a player made, a flooded pit. They hold a fixed
+     volume.
+
+   The rules:
+   - **One body touched, unlimited:** the space fills to that body's level.
+   - **One body touched, finite:** a volume-conserving solve. The shared end level is
+     the one at which the volume lost from the body equals the volume gained by the
+     space. A small pond poured into a large pit ends low in both.
+   - **Several bodies at different levels:** the space ends at the **lowest** level
+     among the bodies and outlets it touches, because water leaves through the lowest
+     way out. A higher unlimited body pours in as a steady stream, which is drawn but
+     not modelled further, and keeps its level. A higher finite body drains, by the
+     same volume-conserving solve, until it reaches that level or is empty.
+   - **First version:** a channel dug between two points of the same river, at
+     different heights, is still water at the lower level with a cascade at the upper
+     end. Sloping, flowing channels come with WA3 (b).
+3. It decides how fast: a fill rate from the size of the opening and the height
+   difference, so a narrow trench fills slowly and a broken dam fast. Each level at any
+   moment is a formula of the time since the edit.
+4. It records a **water op** on the chunks it covers, exactly like a dig op (22): the
+   filled region with its end level and fill curve, and for every finite body it
+   changed, that body's new level and drain curve. Finite bodies' levels are saved
+   state from then on; unlimited bodies never need saving.
+
+Every client and the region server compute the same op, and the level at any moment
+is the same formula of world time, so a late joiner sees a half-filled pit at the
+same height as everyone else. Work per op is capped; a very large flood is resolved
+region by region over several ticks.
+
+### Cosmetic flow
+
+Near the player, the renderer runs a small shallow-water simulation (a height grid a
+few hundred metres across, on the GPU) seeded from the op: water pouring through the
+breach, spreading over the floor, ripples, a splash when you jump in. It never feeds
+back into gameplay, so it may differ between machines without harm.
+
+### Rivers you change
+
+What happens when someone digs a channel from a river, or builds a dam across one, is
+WA3. The recommended start: the river keeps its generated course and level, and
+anything dug off it fills to its level (a canal, a moat). Dams and diversions that change
+the river downstream come later, limited to a region, because a change that rippled
+down a 10,000 km river would touch every region it passes through.
+
+### Limits
+
+- The foundation cannot be dug (10), so players cannot open a new drain into space.
+- Seas cannot be drained.
+- Water ops count toward the edit rate limits in 22, so nobody can flood a shared world
+  in a minute.
+
+## Rendering to the high-fidelity bar
+
+Paul has set a high bar for graphics. These are the water effects that bar needs, at the
+top quality tier, with cheaper versions on integrated GPUs (minimum hardware decision).
+Pass order, a scene colour copy and any new targets are a render contract change, to
+be agreed with the rendering pipeline (34) and its `render-water` task.
+
+| Effect | How | Lower tiers |
+| --- | --- | --- |
+| Sea waves | Spectrum-based (FFT) displacement, wind from the weather field (23) | Fewer cascades, normal maps only far away |
+| River flow | Flow maps from `waterAt` velocity, two-phase scrolling normals so detail moves downstream without stretching | Single-phase |
+| Foam | From shore distance, rapids, obstacles, the base of falls and flow speed | Texture-only foam |
+| Refraction and colour | Scene colour behind the surface, depth-based absorption per province water colour (teal, turquoise, green-white glow, 15) | No refraction, tinted depth fade |
+| Reflections | Screen-space reflections, falling back to a sky and arch probe so the arch is reflected (the mirror water in 15). Planar reflection for still lakes | Probe only |
+| Caustics | Projected on beds in shallow water | Off |
+| Waterfalls | Flowing mesh ribbons, spray particles, mist volumes; rim cascades as huge mist columns | Ribbons and a mist sprite |
+| Under water | Fog, colour, light shafts | Fog |
+| Interaction | Ripples, wakes and splashes from the cosmetic simulation | Decals |
+| Far away | Water as a surface material with sun glint; seas glint on the arch | Same |
+| Glowing water | Emissive term per province theme | Same |
+
+Water gets its own GPU budget line within the 8 ms in 08 (proposed up to 1.5 ms at the
+top tier, 0.6 ms on integrated GPUs) and its own benchmark scenes: a river at noon, a
+waterfall, a stormy sea, a flooding pit.
+
+## Performance budgets (proposed)
+
+- `waterAt` under 2 µs.
+- River network for one province: under 50 ms in a worldgen worker, cached in memory and
+  on disk with the tiles (24).
+- Fill resolver: under 2 ms of sim time per tick, spreading larger floods over ticks.
+
+## Where the code goes (09)
+
+- `worldgen/water/`: drainage network, lakes, groundwater, valley carving, `waterAt`.
+- `sim/water/`: the fill resolver and water ops.
+- `render/water/`: water surface, flow, foam, falls, the cosmetic simulation.
+- `content/water/`: water looks per province theme (colour, clarity, glow).
+
+None of this is in M1, which only has a sea level. Tasks come after M1 is reviewed.
+
+## Open choices
+
+**WA1: decided.** Rivers first, terrain carved to fit (decision `2026-12-08-rivers-first`).
+
+**WA2: decided.** Deterministic shared fill, cosmetic local splash (decision `2026-12-08-water-shared-fill-local-splash`).
+
+**WA3: decided.** Not at first; regional dams later (decision `2026-12-08-no-river-damming-yet`).
+
+**WA4: decided.** Yes, visible rim cascades (decision `2026-12-08-rim-cascades`).
+
+**WA5. Do river levels change with the weather?** Recommended: not at first (steady
+rivers); later, levels rise after storms as a function of time like weather (W1).

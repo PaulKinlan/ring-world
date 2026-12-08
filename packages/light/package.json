@@ -19,5 +19,8 @@
     "@arcward/core": "workspace:*",
     "@arcward/detmath": "workspace:*",
     "@arcward/ringspec": "workspace:*"
+  },
+  "devDependencies": {
+    "@arcward/testkit": "workspace:*"
   }
 }

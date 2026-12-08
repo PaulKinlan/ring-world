@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "star-class.schema.json",
+  "title": "Star class",
+  "description": "One star class (03). Read by @arcward/ringspec and the sky.",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "spectralType",
+    "drawWeight",
+    "temperatureK",
+    "luminositySun",
+    "typicalLuminositySun",
+    "radiusSun",
+    "colorRGB",
+    "typicalDistanceM",
+    "angularRadiusRad"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "enum": ["yellow", "orange", "red", "white", "binary"] },
+    "name": { "type": "string", "minLength": 1 },
+    "spectralType": { "type": "string", "minLength": 1 },
+    "drawWeight": { "type": "number", "minimum": 0 },
+    "temperatureK": { "type": "number", "minimum": 1000, "maximum": 50000 },
+    "luminositySun": {
+      "$ref": "#/$defs/range",
+      "description": "Total luminosity range, in units of the Sun's."
+    },
+    "typicalLuminositySun": { "type": "number", "exclusiveMinimum": 0 },
+    "radiusSun": {
+      "description": "Radius of the visible disc, in solar radii.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "colorRGB": {
+      "description": "Linear RGB (not gamma encoded) of a black body at temperatureK, brightest channel 1.",
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 1 },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "typicalDistanceM": {
+      "description": "Where a ring gets Earth's sunlight at typicalLuminositySun: sqrt(L) AU, metres.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "angularRadiusRad": {
+      "description": "Angular radius of the disc at typicalDistanceM, radians.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "range": {
+      "type": "array",
+      "items": { "type": "number", "exclusiveMinimum": 0 },
+      "minItems": 2,
+      "maxItems": 2
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "../schemas/province-style.schema.json",
+  "id": "bloom-downs",
+  "name": "Bloom downs",
+  "concept": "assets/concepts/world-from-the-ground/stills/bloom-downs.jpg",
+  "drawWeight": 0.15,
+  "heightAmplitudeM": 250,
+  "ridgeWeight": 0.05,
+  "terraceStepM": 0,
+  "paletteOffsets": {
+    "grass": [0.05, 0.12, 0.0],
+    "sand": [0.1, 0.1, 0.0]
+  }
+}

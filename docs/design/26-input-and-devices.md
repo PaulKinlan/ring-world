@@ -1,6 +1,6 @@
 # 26. Input and devices
 
-Status: **proposal for Paul to edit.** Choices I1 and I2 are open. Decided so far:
+Status: **proposal for Paul to edit.** Choice I1 is open; I2 is decided (gamepad in M1, decision `2026-12-08-gamepad-in-m1`). Decided so far:
 laptops with integrated graphics and up, mobile later (decision
 `2026-12-07-minimum-hardware`); Chrome first (decision `2026-12-08-workers-and-threads`).
 
@@ -60,4 +60,8 @@ menu releases it; closing it asks again.
 
 **I2. Gamepad from the first prototype?** Recommended: keyboard and mouse in the step
 3 prototype, gamepad in the next step. The action layer is in from the start, so
-adding it is small.
+adding it is small. **Decided by Paul, 2026-12-08: gamepad is in M1** (decision
+`2026-12-08-gamepad-in-m1`). As built in `packages/input`: standard mapping only,
+left stick move, right stick look (1,200 px/s at full tilt, squared curve), 0.15
+radial dead zone, buttons bound as `Pad<n>`, d-pad up/down step fly speed; polled on
+animation frames only while a pad is connected.

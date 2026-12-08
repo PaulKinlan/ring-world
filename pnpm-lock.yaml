@@ -104,6 +104,10 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/audio:
     dependencies:
@@ -125,6 +129,10 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/core: {}
 
@@ -154,6 +162,10 @@ importers:
       '@arcward/ringspec':
         specifier: workspace:*
         version: link:../ringspec
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/noise:
     dependencies:
@@ -163,6 +175,10 @@ importers:
       '@arcward/rng':
         specifier: workspace:*
         version: link:../rng
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/obs:
     dependencies:
@@ -205,12 +221,20 @@ importers:
       '@arcward/rng':
         specifier: workspace:*
         version: link:../rng
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/rng:
     dependencies:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/sim:
     dependencies:
@@ -303,6 +327,12 @@ importers:
   tools/logs: {}
 
   tools/new-package: {}
+
+  tools/trace:
+    devDependencies:
+      playwright:
+        specifier: 1.65.2
+        version: 1.65.2
 
 packages:
 

@@ -1,0 +1,43 @@
+// WebGPU error reporting (08): validation and out-of-memory errors inside a scope,
+// uncaptured errors, and device loss with its reason.
+import { obs } from './recorder.ts';
+
+/**
+ * Runs `fn` inside validation and out-of-memory error scopes. Errors are reported
+ * asynchronously, when the GPU process answers; `fn`'s result is returned at once.
+ */
+export function gpuErrorScope<T>(device: GPUDevice, label: string, fn: () => T): T {
+  device.pushErrorScope('out-of-memory');
+  device.pushErrorScope('validation');
+  let result: T;
+  try {
+    result = fn();
+  } finally {
+    device.popErrorScope().then(
+      (e) => report(e, label, 'validation'),
+      (e) => obs.error(e, { label, kind: 'gpu.scope' }),
+    );
+    device.popErrorScope().then(
+      (e) => report(e, label, 'out-of-memory'),
+      (e) => obs.error(e, { label, kind: 'gpu.scope' }),
+    );
+  }
+  return result;
+}
+
+function report(e: GPUError | null, label: string, scope: string): void {
+  if (e) obs.error(`GPU ${scope}: ${e.message}`, { label, kind: `gpu.${scope}` });
+}
+
+/** Reports every uncaptured error and the device's loss. Call once per device. */
+export function watchDevice(device: GPUDevice): void {
+  device.addEventListener('uncapturederror', (ev) => {
+    const e = (ev as GPUUncapturedErrorEvent).error;
+    obs.error(`GPU uncaptured: ${e.message}`, { kind: 'gpu.uncaptured', type: e.constructor.name });
+  });
+  device.lost.then((info) => {
+    // `destroyed` is our own doing; anything else is a crash worth knowing about.
+    if (info.reason === 'destroyed') obs.event('gpu.destroyed');
+    else obs.error(`GPU device lost: ${info.message}`, { kind: 'gpu.lost', reason: info.reason });
+  });
+}
