@@ -44,7 +44,8 @@ export function pickNextOverlookIndex(
   const n = overlooks.length;
   if (n === 0) return -1;
   if (n === 1) return 0;
-  const start = currentIndex >= 0 ? (currentIndex + 1) % n : 0;
+  const start =
+    Number.isFinite(currentIndex) && currentIndex >= 0 ? (Math.floor(currentIndex) + 1) % n : 0;
   if (!currentPos || !(minHopM > 0)) return start;
   const minHopSq = minHopM * minHopM;
   for (let offset = 0; offset < n; offset++) {

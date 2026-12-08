@@ -5,7 +5,8 @@ import { runVisualCli } from '../visual/cli.ts';
 import { parseBenchArgs, USAGE } from './args.ts';
 import { compareReports, formatMarkdownSummary, formatTable } from './compare.ts';
 import { discoverGpuCheckFiles, discoverScenes, REPO_ROOT } from './discover.ts';
-import { runBenchmarks, runGpuCheck } from './runner.ts';
+import { formatFlashCheckTable } from './flash.ts';
+import { runBenchmarks, runFlashCheck, runGpuCheck } from './runner.ts';
 import { buildBenchSummary, formatDeltaHighlights, normalizeBaselineReport } from './summary.ts';
 import type { BenchRunReport, CompareResult } from './types.ts';
 
@@ -152,7 +153,34 @@ async function main(): Promise<void> {
           }
           return found;
         })
-      : allScenes;
+      : args.flashCheck
+        ? allScenes.filter((s) => s.id === 'flash-eclipse-pan' || !s.id.startsWith('ref-'))
+        : allScenes;
+
+  if (args.flashCheck) {
+    const flashReport = await runFlashCheck(selected, {
+      headless: args.headless,
+      direct: args.direct,
+      chromeArgs: args.chromeArgs,
+      ...(args.url ? { url: args.url } : {}),
+      ...(args.durationS !== undefined ? { durationS: args.durationS } : {}),
+      log: (line) => {
+        if (!args.json) console.error(`[flash-check] ${line}`);
+      },
+    });
+    if (args.out) {
+      const target = resolve(args.out);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, `${JSON.stringify(flashReport, null, 2)}\n`, 'utf8');
+    }
+    if (args.json) {
+      console.log(JSON.stringify(flashReport, null, 2));
+    } else {
+      console.log(formatFlashCheckTable(flashReport));
+    }
+    if (!flashReport.passed) process.exitCode = 2;
+    return;
+  }
 
   // Read any existing baseline BEFORE running/saving so `--compare main --save main`
   // or `--compare latest` never overwrites the baseline before comparing against it.

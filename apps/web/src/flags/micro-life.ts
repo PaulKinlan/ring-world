@@ -1,0 +1,16 @@
+// ?flags=micro-life (issue #192 PR 2): enables the GPU-driven instanced local micro-life pass
+// (sunlit pollen & dust motes, bioluminescent twilight/night fireflies, and wind-carried debris /
+// diamond-dust wisps) in the render worker.
+import type { FeatureFlag } from '../skeleton/flags.ts';
+
+const flag: FeatureFlag = {
+  name: 'micro-life',
+  task: 'micro-life',
+  turnsOn:
+    'GPU-driven instanced sunlit pollen, twilight bioluminescent fireflies, and wind-carried debris',
+  apply() {
+    // Render pass is auto-discovered and gated inside @arcward/render via ?flags=micro-life.
+  },
+};
+
+export default flag;

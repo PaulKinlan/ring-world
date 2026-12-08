@@ -89,5 +89,17 @@ describe('postcard formatting helpers', () => {
     expect(capped.width).toBe(MAX_POSTCARD_DIM_PX);
     expect(capped.height).toBe(2304);
     expect(() => computePostcardSize(0, 720, 1)).toThrow(RangeError);
+    expect(() => computePostcardSize(Number.POSITIVE_INFINITY, 720, 1)).toThrow(RangeError);
+    expect(() => computePostcardSize(1280, Number.NaN, 1)).toThrow(RangeError);
+    expect(computePostcardSize(1280, 720, 1, Number.NaN)).toEqual({
+      width: 1280,
+      height: 720,
+      appliedScale: 1,
+    });
+    expect(computePostcardSize(1280, 720, 1, 0)).toEqual({
+      width: 1280,
+      height: 720,
+      appliedScale: 1,
+    });
   });
 });

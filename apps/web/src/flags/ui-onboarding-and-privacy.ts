@@ -1,7 +1,7 @@
 // ?flags=ui-onboarding-and-privacy: mounts @arcward/ui (including first-run telemetry
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
 import { absS, type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
-import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
+import { dayFractionAt, dayLengthS, ringSpectacles, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
@@ -146,6 +146,7 @@ const flag: FeatureFlag = {
               widthM: spec.widthM,
               dayLengthS: dayLen,
               gravityG: spec.gravityG,
+              spectacles: ringSpectacles(spec),
               ...explore.ring,
             },
             address: app.address,

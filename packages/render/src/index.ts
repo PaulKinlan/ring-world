@@ -1,6 +1,27 @@
 // @arcward/render: WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).
 // Public entry point. Other packages may import only from here.
 export { createGpu, type Gpu, NoWebGpuError } from './device/device.ts';
+export {
+  attachVramTracker,
+  classifyVramSubsystem,
+  estimateBufferBytes,
+  estimateTextureBytes,
+  formatBlockLayout,
+  VRAM_CEILING_BYTES,
+  VRAM_METRIC,
+  VRAM_SUBSYSTEMS,
+  type VramFormatBlock,
+  VramGovernor,
+  type VramGovernorOptions,
+  type VramGuidance,
+  type VramPressure,
+  type VramSnapshot,
+  type VramSubsystem,
+  VramTracker,
+  type VramTrackerOptions,
+  vramCeilingForQuality,
+  vramTrackerFor,
+} from './device/vram.ts';
 export { NEAR_M } from './frame/camera.ts';
 export { discoverPasses, type PassEntry, type PassModule } from './frame/passes.ts';
 export {

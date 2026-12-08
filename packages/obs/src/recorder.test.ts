@@ -174,4 +174,33 @@ describe('recorder with a listener', () => {
     expect(got.filter((r) => r.k === 'span')).toHaveLength(4096);
     expect(got.find((r) => r.k === 'count' && r.n === 'obs.dropped')).toMatchObject({ v: 904 });
   });
+
+  it('overwrites gauges per flush while keeping summed counts (#575)', () => {
+    initObs({ thread: 'render', dev: false });
+    const got = capture();
+    obs.count('tiles.uploaded', 4);
+    obs.count('tiles.uploaded', 2);
+    obs.gauge('tiles.resident', 218);
+    obs.gauge('tiles.resident', 220);
+    obs.gauge('mem.trees', 1_048_576);
+    obs.gauge('mem.trees', 2_097_152);
+    flushObs();
+
+    const byName = new Map(got.filter((r) => r.k === 'count').map((r) => [r.n, r.v]));
+    expect(byName.get('tiles.uploaded')).toBe(6);
+    expect(byName.get('tiles.resident')).toBe(220);
+    expect(byName.get('mem.trees')).toBe(2_097_152);
+
+    // Flushed gauges clear between windows and reset on stopObs().
+    got.length = 0;
+    flushObs();
+    expect(got).toHaveLength(0);
+
+    obs.gauge('tiles.queued', 9);
+    stopObs();
+    initObs({ thread: 'render', dev: false });
+    const afterStop = capture();
+    flushObs();
+    expect(afterStop).toHaveLength(0);
+  });
 });

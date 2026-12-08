@@ -470,4 +470,47 @@ describe('GpuTimer', () => {
     expect(nextTotals).toEqual([1.5]);
     timer.destroy();
   });
+
+  it('recovers readback slots and skips onFrameTotal when getMappedRange throws', async () => {
+    const gpu = createFakeGpu();
+    const totals: number[] = [];
+    const timer = new GpuTimer(gpu.device, true, (ms) => totals.push(ms));
+    timer.setSegments(['prepass']);
+
+    const readbacks = gpu.buffers.filter((b) => (b.usage & 0x0001) !== 0);
+    expect(readbacks.length).toBeGreaterThanOrEqual(3);
+    const first = readbacks[0] as FakeBuffer;
+    const origGetMapped = first.getMappedRange;
+    first.getMappedRange = () => {
+      throw new Error('device lost during readback');
+    };
+
+    const runOne = (words: number[]) => {
+      gpu.setNextWords(words);
+      for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+      const raw = gpu.makeEncoder();
+      const enc = timer.begin(raw);
+      timer.beginSegment(0);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      timer.endSegment();
+      timer.resolve(raw);
+      timer.afterSubmit();
+    };
+
+    // Trigger 5 timed frames (exceeding the 3-slot ring): slot 0 throws every time it is
+    // reused, yet must unmap & return to state 0 so subsequent frames never emit skipped.
+    for (let i = 0; i < 5; i++) {
+      runOne(nsPair(0n, 500_000n));
+      await Promise.resolve();
+    }
+    first.getMappedRange = origGetMapped;
+    runOne(nsPair(0n, 750_000n));
+    await Promise.resolve();
+    await drain();
+
+    expect(records.find((r) => 'n' in r && r.n === 'gpu.timer.skipped')).toBeUndefined();
+    expect(readbacks.every((b) => !b.mapped)).toBe(true);
+    expect(totals).toEqual([0.75]);
+    timer.destroy();
+  });
 });

@@ -290,6 +290,40 @@ describe('growTree (worldgen-tree-shapes)', () => {
     expect(merged[0]?.pos.y).toBeCloseTo(3, 6);
   });
 
+  it('guards degenerate levels <= 1 in growTree and batchSize <= 0 / NaN in mergeLeafSitesForLod1 (#659)', () => {
+    const roundTree = treeEntries.find(
+      (e) => e.species.kind === 'tree' && e.species.shape.crown === 'round',
+    );
+    if (roundTree?.species.kind !== 'tree') {
+      throw new Error('missing round tree fixture');
+    }
+    const baseTree = roundTree.species;
+    for (const badLevels of [0, 1, Number.NaN]) {
+      const custom = {
+        ...baseTree,
+        shape: { ...baseTree.shape, levels: badLevels },
+      };
+      const mesh = growTree(custom, roundTree.index, ringSeed, 0);
+      expect(mesh.positions.length).toBeGreaterThan(0);
+      expect(Number.isFinite(mesh.heightM) && mesh.heightM > 0).toBe(true);
+    }
+
+    const sites = Array.from({ length: 3 }, (_, idx) => ({
+      pos: v3(idx, idx + 1, 0),
+      dir: v3(0, 1, 0),
+      upHint: v3(0, 1, 0),
+      radius: 1,
+      sway: 0.5,
+      groupId: 1,
+      archDrop: 0.2,
+      flattenY: 1,
+      widthScale: 1,
+    }));
+    expect(mergeLeafSitesForLod1(sites, 0, 'card').length).toBeGreaterThan(0);
+    expect(mergeLeafSitesForLod1(sites, -3, 'card').length).toBeGreaterThan(0);
+    expect(mergeLeafSitesForLod1(sites, Number.NaN, 'card').length).toBeGreaterThan(0);
+  });
+
   it('winds every foliage hull and every bark triangle outward at both LODs', () => {
     // Leaf vertex normals are derived from the faces, so they cannot check the winding.
     // A closed hull wound counter-clockwise seen from outside has positive signed volume;
