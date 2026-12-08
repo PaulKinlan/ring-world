@@ -21,18 +21,27 @@ async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
 }
 
+function debugPasses(flags: ReadonlySet<string>): PassEntry[] {
+  // Isolate render-core tests to the debug pass so unflagged real passes added in later
+  // tasks (sky, terrain, atmosphere) do not perturb the debug-grid golden or pass counts.
+  const entries = discoverPasses().filter((e) => e.id === 'debug');
+  if (entries.length !== 1) throw new Error(`expected 1 debug pass entry, found ${entries.length}`);
+  return enabledPasses(entries, flags);
+}
+
 function setup(flags = ['debug-grid']) {
   const view = new FakeView();
   // 10 m above the datum, looking along +s and 20 degrees down, near the seam of the ring.
   view.set({ ts0: 0, s: 3, u: 2, h: 10, yaw: 0.3, pitch: -0.35, fovRad: 1.2 }, true);
   let fatal = '';
+  const flagSet = new Set(flags);
   // No canvas: draw into a texture. Headless Chromium on some machines (GitHub's runners)
   // loses the device when a canvas is presented; worker.browser.test.ts covers the canvas.
   const r = new Renderer({
     size: { width: W, height: H },
-    flags: new Set(flags),
+    flags: flagSet,
     quality: 'low',
-    passes: enabledPasses(discoverPasses(), new Set(flags)),
+    passes: debugPasses(flagSet),
     view,
     input: null,
     onFatal: (reason) => {
@@ -181,7 +190,7 @@ describe('Renderer (WebGPU)', () => {
       size: { width: W, height: H },
       flags,
       quality: 'low',
-      passes: [...enabledPasses(discoverPasses(), flags), bad],
+      passes: [...debugPasses(flags), bad],
       view,
     });
     made.push(r);

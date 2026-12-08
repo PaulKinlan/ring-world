@@ -4,8 +4,11 @@ import { mountFake, slide } from '../../test-mount.ts';
 function parts(el: HTMLElement) {
   const [speed, day] = [...el.querySelectorAll<HTMLInputElement>('input[type="range"]')];
   const outs = [...el.querySelectorAll('output')];
-  return { pause: el.querySelector('button') as HTMLButtonElement, speed, day, outs } as {
+  const pause = el.querySelector<HTMLButtonElement>('button[data-action="pause"]');
+  const toggle = el.querySelector<HTMLButtonElement>('button.aw-collapse');
+  return { pause, toggle, speed, day, outs } as {
     pause: HTMLButtonElement;
+    toggle: HTMLButtonElement;
     speed: HTMLInputElement;
     day: HTMLInputElement;
     outs: HTMLOutputElement[];
@@ -54,5 +57,60 @@ describe('time', () => {
     pause.click();
     pause.click();
     expect(api.callsOf('setTimeScale')).toEqual([[0], [1000]]);
+  });
+
+  it('never freezes slider updates when pointer is released outside the input, cancelled, or blurred', () => {
+    const { panel, ui } = mountFake();
+    const { day, speed } = parts(panel('time'));
+
+    // While dragging, game updates must not jump the slider under the pointer.
+    day.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }));
+    ui.update({ dayFraction: 0.6 });
+    ui.flush();
+    expect(day.value).toBe('0.25');
+
+    // Releasing the pointer outside the input (on document.body / window) must clear drag-lock.
+    document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+    ui.flush();
+    expect(day.value).toBe('0.6');
+    ui.update({ dayFraction: 0.8 });
+    ui.flush();
+    expect(day.value).toBe('0.8');
+
+    // lostpointercapture also clears drag-lock.
+    day.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2 }));
+    day.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 2 }));
+    ui.update({ dayFraction: 0.9 });
+    ui.flush();
+    expect(day.value).toBe('0.9');
+
+    // pointercancel and blur also clear drag-lock on speed slider.
+    speed.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 3 }));
+    speed.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 3 }));
+    ui.update({ timeScale: 100 });
+    ui.flush();
+    expect(Number(speed.value)).toBeCloseTo(2, 2);
+
+    speed.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 4 }));
+    speed.dispatchEvent(new FocusEvent('blur'));
+    ui.update({ timeScale: 1000 });
+    ui.flush();
+    expect(Number(speed.value)).toBeCloseTo(3, 2);
+  });
+
+  it('collapses and expands its controls from the header button', () => {
+    const { panel } = mountFake();
+    const el = panel('time');
+    const { toggle } = parts(el);
+    const body = el.querySelector<HTMLElement>('.aw-body');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(body?.hidden).toBe(false);
+    toggle.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(body?.hidden).toBe(true);
+    expect(el.querySelector('.aw-head-summary')?.textContent).toBe('06:00 · ×1');
+    toggle.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(body?.hidden).toBe(false);
   });
 });

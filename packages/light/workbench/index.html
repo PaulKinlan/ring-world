@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@arcward/light workbench</title>
+    <style>
+      body { margin: 0; font: 14px system-ui, sans-serif; background: #0e1116; color: #e2e8f0; }
+      main { display: grid; grid-template-columns: 280px 1fr; gap: 16px; padding: 16px; }
+      fieldset { border: 1px solid #2b3442; border-radius: 6px; margin: 0 0 12px; padding: 10px 12px; }
+      legend { color: #94a3b8; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+      label { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; margin: 8px 0; }
+      label.check { display: flex; align-items: center; gap: 8px; }
+      input[type='text'], select {
+        background: #161b22;
+        color: #e2e8f0;
+        border: 1px solid #30363d;
+        border-radius: 4px;
+        padding: 4px 6px;
+        font: inherit;
+      }
+      label input[type='range'], label select, label input[type='text'] {
+        grid-column: 1 / -1;
+        width: 100%;
+        box-sizing: border-box;
+      }
+      output { font-variant-numeric: tabular-nums; color: #7dd3fc; }
+      canvas {
+        width: 100%;
+        max-width: 960px;
+        height: auto;
+        display: block;
+        border: 1px solid #2b3442;
+        border-radius: 6px;
+        background: #0a0d12;
+      }
+      .legend-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        margin: 10px 0;
+        font-size: 12px;
+        color: #cbd5e1;
+      }
+      .swatch {
+        display: inline-block;
+        width: 12px;
+        height: 3px;
+        vertical-align: middle;
+        margin-right: 6px;
+      }
+      #stats, #hover {
+        white-space: pre;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        color: #cbd5e1;
+        background: #141922;
+        border: 1px solid #2b3442;
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin-top: 10px;
+        max-width: 936px;
+      }
+      p { max-width: 75ch; color: #94a3b8; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring preset</legend>
+          <label>
+            preset
+            <select name="preset" aria-label="Ring preset"></select>
+          </label>
+          <label>
+            ring name (seed)
+            <input type="text" name="name" value="amber-hollow" />
+          </label>
+          <label>
+            light scheme
+            <select name="light" aria-label="Light scheme">
+              <option value="preset">preset default</option>
+              <option value="artificial">artificial (fallback)</option>
+            </select>
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>Position on ring</legend>
+          <label>
+            s / circumference <output name="sOut"></output>
+            <input type="range" name="sFrac" min="0" max="1" step="0.005" value="0" />
+          </label>
+          <label>
+            u / (width / 2) <output name="uOut"></output>
+            <input type="range" name="uNorm" min="-1" max="1" step="0.05" value="0" />
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>Time inspector</legend>
+          <label>
+            inspect time <output name="inspectOut"></output>
+            <input type="range" name="inspectFrac" min="0" max="1" step="0.002" value="0.5" />
+          </label>
+          <label class="check">
+            <input type="checkbox" name="showMirror" checked />
+            overlay WGSL mirror
+          </label>
+        </fieldset>
+      </form>
+      <section>
+        <canvas id="strip" width="960" height="340"></canvas>
+        <div class="legend-row">
+          <span><span class="swatch" style="background:#facc15"></span>sunVisible (0..1)</span>
+          <span><span class="swatch" style="background:#38bdf8"></span>skyLight (0..1)</span>
+          <span><span class="swatch" style="background:#f97316"></span>star elevation (-90°..+90°)</span>
+          <span><span class="swatch" style="background:#a78bfa"></span>WGSL mirror (dashed)</span>
+        </div>
+        <div id="hover" aria-live="polite"></div>
+        <div id="stats"></div>
+        <p>
+          One local day at the chosen <code>s</code> along the ring (time <code>0</code> to
+          <code>dayLengthS</code>). Top band renders the daylight/twilight/night strip; curves show
+          <code>sunVisible</code>, <code>skyLight</code>, and star elevation. Hover to inspect
+          exact CPU and WGSL-mirror values.
+        </p>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

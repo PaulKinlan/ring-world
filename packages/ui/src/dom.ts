@@ -22,9 +22,68 @@ export function setText(el: Node, text: string): void {
   if (el.textContent !== text) el.textContent = text;
 }
 
+/** Sets an attribute only when it changed, avoiding needless DOM / tooltip churn. */
+export function setAttr(el: Element, name: string, value: string): void {
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
 let ids = 0;
 /** A unique id for label/input pairs. */
 export function uid(prefix: string): string {
   ids++;
   return `aw-${prefix}-${ids}`;
+}
+
+export interface CollapsibleHeader {
+  heading: HTMLHeadingElement;
+  button: HTMLButtonElement;
+  summary: HTMLSpanElement;
+  setExpanded(open: boolean): void;
+  isExpanded(): boolean;
+}
+
+/**
+ * Accessible disclosure heading: `<h2>` wrapping a native `<button>` with `aria-expanded`
+ * and `aria-controls`. Screen readers read only the heading label (via `aria-labelledby`),
+ * while sighted users also see a compact summary inline when collapsed.
+ */
+export function collapsibleHeader(
+  title: string,
+  body: HTMLElement,
+  initialExpanded = true,
+): CollapsibleHeader {
+  if (!body.id) body.id = uid('body');
+  const labelId = uid('head');
+  const label = h('span', { id: labelId, class: 'aw-head-label' }, title);
+  const summary = h('span', { class: 'aw-head-summary', 'aria-hidden': 'true' });
+  const chev = h('span', { class: 'aw-chev', 'aria-hidden': 'true' });
+  const button = h(
+    'button',
+    {
+      type: 'button',
+      class: 'aw-collapse',
+      'aria-expanded': String(initialExpanded),
+      'aria-controls': body.id,
+      'aria-labelledby': labelId,
+    },
+    label,
+    summary,
+    chev,
+  );
+  const heading = h('h2', { class: 'aw-head' }, button);
+  let expanded = initialExpanded;
+  const setExpanded = (open: boolean) => {
+    expanded = open;
+    button.setAttribute('aria-expanded', String(open));
+    body.hidden = !open;
+  };
+  setExpanded(initialExpanded);
+  button.addEventListener('click', () => setExpanded(!expanded));
+  return {
+    heading,
+    button,
+    summary,
+    setExpanded,
+    isExpanded: () => expanded,
+  };
 }
