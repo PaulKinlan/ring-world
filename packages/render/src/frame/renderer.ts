@@ -11,12 +11,14 @@ import {
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
   type FrameContext,
+  frameMetric,
   type InputState,
   type Quality,
   type RenderPass,
   type RingSpec,
   readInput,
   readView,
+  renderPhaseMetric,
   SIM_TICK_MS,
   type SnapshotViews,
   type ViewState,
@@ -138,11 +140,11 @@ export class Renderer {
     this.#height = opts.canvas ? 0 : (opts.size?.height ?? 360);
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hist = {
-      read: obs.hist('render.read'),
-      uniforms: obs.hist('render.uniforms'),
-      encode: obs.hist('render.encode'),
-      submit: obs.hist('render.submit'),
-      frame: obs.hist('render.frame'),
+      read: obs.hist(renderPhaseMetric('read')),
+      uniforms: obs.hist(renderPhaseMetric('uniforms')),
+      encode: obs.hist(renderPhaseMetric('encode')),
+      submit: obs.hist(renderPhaseMetric('submit')),
+      frame: obs.hist(frameMetric('render')),
     };
     this.#ctx = {
       device: undefined as unknown as GPUDevice,
