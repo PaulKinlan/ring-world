@@ -43,16 +43,20 @@ export async function startBenchServer(repoRoot = REPO_ROOT): Promise<BenchServe
     },
     plugins: [isolationAndSpaPlugin()],
   });
-  await server.listen();
-  const addr = server.httpServer?.address();
-  if (!addr || typeof addr === 'string') {
+  try {
+    await server.listen();
+    const addr = server.httpServer?.address();
+    if (!addr || typeof addr === 'string') {
+      throw new Error('failed to bind ephemeral bench Vite server');
+    }
+    return {
+      url: `http://127.0.0.1:${addr.port}`,
+      async close() {
+        await server.close();
+      },
+    };
+  } catch (err) {
     await server.close();
-    throw new Error('failed to bind ephemeral bench Vite server');
+    throw err;
   }
-  return {
-    url: `http://127.0.0.1:${addr.port}`,
-    async close() {
-      await server.close();
-    },
-  };
 }

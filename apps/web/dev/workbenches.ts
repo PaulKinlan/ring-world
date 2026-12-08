@@ -1,8 +1,8 @@
 // Workbench discovery (plan: "found by the dev server from packages/*/workbench/*.html,
 // so adding one edits no config"). /wb/ lists them; /wb/<pkg>/<file> serves
 // packages/<pkg>/workbench/<file> through Vite, so its TypeScript is compiled as usual.
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
 
 export interface Workbench {
@@ -16,12 +16,18 @@ const PATH = /^\/wb\/([a-z0-9][a-z0-9-]*)\/([^?#]*)([?#].*)?$/;
 /** Every packages/<pkg>/workbench/<name>.html, sorted. */
 export function findWorkbenches(repo: string): Workbench[] {
   const pkgs = join(repo, 'packages');
+  if (!existsSync(pkgs)) return [];
   const out: Workbench[] = [];
   for (const pkg of readdirSync(pkgs).sort()) {
     const dir = join(pkgs, pkg, 'workbench');
     if (!NAME.test(pkg) || !existsSync(dir)) continue;
-    for (const file of readdirSync(dir).sort()) {
-      if (file.endsWith('.html')) out.push({ pkg, file });
+    try {
+      if (!statSync(dir).isDirectory()) continue;
+      for (const file of readdirSync(dir).sort()) {
+        if (file.endsWith('.html')) out.push({ pkg, file });
+      }
+    } catch {
+      // Ignore unreadable or non-directory workbench paths.
     }
   }
   return out;
@@ -32,8 +38,22 @@ export function workbenchTarget(repo: string, url: string): string | undefined {
   const m = PATH.exec(url);
   if (!m) return undefined;
   const [, pkg = '', rest = '', query = ''] = m;
-  if (rest === '' || rest.split('/').some((p) => p === '..' || p === '.')) return undefined;
-  return `/@fs${join(repo, 'packages', pkg, 'workbench', rest)}${query}`;
+  let decoded = rest;
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    }
+  } catch {
+    return undefined;
+  }
+  if (decoded === '' || decoded.includes('\\') || decoded.includes('\0')) return undefined;
+  if (decoded.split('/').some((p) => p === '' || p === '..' || p === '.')) return undefined;
+  const wbRoot = resolve(repo, 'packages', pkg, 'workbench');
+  const filePath = resolve(wbRoot, decoded);
+  if (!filePath.startsWith(`${wbRoot}${sep}`)) return undefined;
+  return `/@fs${filePath}${query}`;
 }
 
 function escapeHtml(s: string): string {

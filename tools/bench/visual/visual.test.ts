@@ -254,6 +254,36 @@ describe('bench visual unit helpers', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('rejects invalid PNG dimensions/truncated buffers and guards NaN compare options (#727)', () => {
+    expect(() => encodePng({ width: 0, height: 0, data: new Uint8Array(0) })).toThrow(
+      /Invalid RGBA dimensions/,
+    );
+    expect(() => encodePng({ width: -2, height: -2, data: new Uint8Array(16) })).toThrow(
+      /Invalid RGBA dimensions/,
+    );
+
+    // Truncated IHDR (< 13 bytes) is rejected.
+    const truncIhdr = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 8, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+      0,
+    ]);
+    expect(() => decodePng(truncIhdr)).toThrow(/IHDR length/);
+
+    const black = solidImage(4, 4, 0, 0, 0);
+    const white = solidImage(4, 4, 255, 255, 255);
+    expect(() => compareRgba({ width: 4, height: 4, data: new Uint8Array(4) }, black)).toThrow(
+      /truncated/,
+    );
+
+    // NaN channelThreshold / maxDiffRatio fall back to defaults instead of passing inverted images.
+    const nanCmp = compareRgba(black, white, {
+      channelThreshold: Number.NaN,
+      maxDiffRatio: Number.NaN,
+    });
+    expect(nanCmp.diffPixels).toBe(16);
+    expect(nanCmp.passed).toBe(false);
+  });
 });
 
 describe('reference view software baseline comparison', () => {
