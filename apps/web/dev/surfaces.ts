@@ -1,0 +1,185 @@
+// Serves the committed terrain surface texture library (`assets/surfaces/`) at
+// `/assets/surfaces/` during `pnpm dev` / `pnpm wb` / `pnpm bench`, and copies its
+// runtime files (`manifest.json`, `1k/`, `2k/`) into `dist/assets/surfaces/` during
+// `vite build` for Cloudflare Workers Static Assets deployment (#569).
+import { cpSync, createReadStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import type { Plugin } from 'vite';
+
+export const SURFACES_URL_PREFIX = '/assets/surfaces/';
+export const SURFACES_MANIFEST_CACHE = 'public, max-age=300';
+export const SURFACES_TEXTURE_CACHE = 'public, max-age=31536000, immutable';
+
+const TEXTURE_REL_RE = /^(?:1k|2k)\/(?:bc|fallback)\/[a-zA-Z0-9._-]+\.(ktx2|png)$/;
+
+export interface ResolvedSurfaceAsset {
+  filePath: string;
+  relPath: string;
+  contentType: string;
+  cacheControl: string;
+}
+
+/**
+ * Resolves a `/assets/surfaces/<rel>` URL to an allowlisted file under `surfacesRoot`,
+ * or returns `null` when the path is outside the prefix, invalid, or disallowed (e.g. README.md
+ * or `..` traversal).
+ */
+export function resolveSurfaceAsset(
+  surfacesRoot: string,
+  url: string,
+): ResolvedSurfaceAsset | null {
+  const pathEnd = url.search(/[?#]/);
+  const rawPath = pathEnd >= 0 ? url.slice(0, pathEnd) : url;
+  if (!rawPath.startsWith(SURFACES_URL_PREFIX)) return null;
+
+  let relPath: string;
+  try {
+    relPath = decodeURIComponent(rawPath.slice(SURFACES_URL_PREFIX.length));
+  } catch {
+    return null;
+  }
+  if (relPath === '' || relPath.includes('\\') || relPath.includes('\0')) return null;
+  const segments = relPath.split('/');
+  if (segments.some((s) => s === '' || s === '.' || s === '..')) return null;
+
+  let contentType: string;
+  let cacheControl: string;
+  if (relPath === 'manifest.json') {
+    contentType = 'application/json; charset=utf-8';
+    cacheControl = SURFACES_MANIFEST_CACHE;
+  } else {
+    const m = TEXTURE_REL_RE.exec(relPath);
+    if (!m) return null;
+    contentType = m[1] === 'ktx2' ? 'image/ktx2' : 'image/png';
+    cacheControl = SURFACES_TEXTURE_CACHE;
+  }
+
+  const rootAbs = resolve(surfacesRoot);
+  const filePath = resolve(rootAbs, relPath);
+  if (!filePath.startsWith(`${rootAbs}${sep}`)) return null;
+  return { filePath, relPath, contentType, cacheControl };
+}
+
+/**
+ * Copies the runtime surface library (`manifest.json`, `1k/`, `2k/`, excluding docs like
+ * `README.md`) from `surfacesRoot` into `<outDir>/assets/surfaces/`. Returns the number of
+ * files copied.
+ */
+export function copySurfaceAssets(surfacesRoot: string, outDir: string): number {
+  if (!existsSync(surfacesRoot)) return 0;
+  const destRoot = join(outDir, 'assets', 'surfaces');
+  mkdirSync(destRoot, { recursive: true });
+  let copied = 0;
+
+  const manifestSrc = join(surfacesRoot, 'manifest.json');
+  if (existsSync(manifestSrc)) {
+    cpSync(manifestSrc, join(destRoot, 'manifest.json'));
+    copied++;
+  }
+
+  for (const tier of ['1k', '2k'] as const) {
+    const tierSrc = join(surfacesRoot, tier);
+    if (!existsSync(tierSrc)) continue;
+    const tierDest = join(destRoot, tier);
+    cpSync(tierSrc, tierDest, { recursive: true });
+    copied += countFiles(tierDest);
+  }
+  return copied;
+}
+
+function countFiles(dir: string): number {
+  let n = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) n += countFiles(full);
+    else if (entry.isFile()) n++;
+  }
+  return n;
+}
+
+/**
+ * Vite plugin mounting `<repo>/assets/surfaces/` at `/assets/surfaces/` in dev and copying
+ * its runtime files into `<outDir>/assets/surfaces/` during `vite build`.
+ */
+export function surfaces(repo: string): Plugin {
+  const surfacesRoot = resolve(repo, 'assets', 'surfaces');
+  let outDir = '';
+  let isBuild = false;
+
+  return {
+    name: 'arcward-surfaces',
+    configResolved(cfg) {
+      isBuild = cfg.command === 'build';
+      outDir = resolve(cfg.root, cfg.build.outDir);
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? '';
+        const pathEnd = url.search(/[?#]/);
+        const rawPath = pathEnd >= 0 ? url.slice(0, pathEnd) : url;
+        if (!rawPath.startsWith(SURFACES_URL_PREFIX)) {
+          next();
+          return;
+        }
+
+        const method = (req.method ?? 'GET').toUpperCase();
+        // Match the collector Worker's isolation headers so COEP-isolated workers can fetch
+        // textures cleanly in local dev without CORP blocks.
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+        res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+
+        if (method !== 'GET' && method !== 'HEAD') {
+          res.statusCode = 405;
+          res.setHeader('Allow', 'GET, HEAD');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end('{"error":"method not allowed"}');
+          return;
+        }
+
+        const asset = resolveSurfaceAsset(surfacesRoot, url);
+        if (!asset) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end('{"error":"not found"}');
+          return;
+        }
+
+        let size: number;
+        try {
+          const st = statSync(asset.filePath);
+          if (!st.isFile()) throw new Error('not a file');
+          size = st.size;
+        } catch {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end('{"error":"not found"}');
+          return;
+        }
+
+        res.statusCode = 200;
+        res.setHeader('Content-Type', asset.contentType);
+        res.setHeader('Content-Length', String(size));
+        res.setHeader('Cache-Control', asset.cacheControl);
+        if (method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = createReadStream(asset.filePath);
+        stream.on('error', () => {
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.end();
+          } else {
+            res.destroy();
+          }
+        });
+        stream.pipe(res);
+      });
+    },
+    closeBundle() {
+      if (!isBuild || !outDir) return;
+      copySurfaceAssets(surfacesRoot, outDir);
+    },
+  };
+}

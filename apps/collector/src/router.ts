@@ -11,6 +11,46 @@ import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
+const SURFACES_PREFIX = '/assets/surfaces/';
+
+async function handleSurfaceAsset(request: Request, pathname: string, env: Env): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response(JSON.stringify({ error: 'method not allowed' }), {
+      status: 405,
+      headers: { Allow: 'GET, HEAD', 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    const out = new Response(null, res);
+    if (pathname.endsWith('.ktx2') || pathname.endsWith('.png')) {
+      out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (pathname.endsWith('.json')) {
+      out.headers.set('Cache-Control', 'public, max-age=300');
+    }
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Wrangler's single-page-application fallback serves index.html (text/html) for missing
+  // files; turn that (and any 3xx/4xx/5xx non-304) back into 404 so missing textures never
+  // return HTML (#569).
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel();
+    return json({ error: 'not found' }, 404);
+  }
+  const out = new Response(res.body, res);
+  if (pathname.endsWith('.ktx2')) {
+    out.headers.set('Content-Type', 'image/ktx2');
+    out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (pathname.endsWith('.png')) {
+    out.headers.set('Content-Type', 'image/png');
+    out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (pathname.endsWith('.json')) {
+    out.headers.set('Content-Type', 'application/json; charset=utf-8');
+    out.headers.set('Cache-Control', 'public, max-age=300');
+  }
+  return out;
+}
 
 /** Routes a request; the caller adds the headers. */
 export async function route(request: Request, env: Env): Promise<Response> {
@@ -35,6 +75,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
   }
   // The admin dashboard and its JSON API (task admin-dashboard, docs/ops/admin.md).
   if (isAdminPath(pathname)) return handleAdmin(request, env);
+  // Static terrain surface library (manifest.json, 1k/ & 2k/ KTX2/PNG textures, #569).
+  if (pathname.startsWith(SURFACES_PREFIX)) return handleSurfaceAsset(request, pathname, env);
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {

@@ -35,6 +35,12 @@ export async function startTestWorker(
   mkdirSync(assets);
   writeFileSync(join(assets, 'index.html'), INDEX_HTML);
   writeFileSync(join(assets, 'app.js'), 'console.log("app");');
+  mkdirSync(join(assets, 'assets', 'surfaces', '1k', 'bc'), { recursive: true });
+  writeFileSync(join(assets, 'assets', 'surfaces', 'manifest.json'), '{"version":1}');
+  writeFileSync(
+    join(assets, 'assets', 'surfaces', '1k', 'bc', 'rock-layered.normal.ktx2'),
+    new Uint8Array([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb]),
+  );
 
   await run(
     wranglerBin,
