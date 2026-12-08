@@ -30,7 +30,6 @@ export {
   sampleProvinceInto,
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
-export { growTree } from './life/shapes/grow.ts';
 export {
   PLANT_CELL_AREA_M2,
   PLANT_CELL_SIZE_M,
@@ -41,6 +40,7 @@ export {
   speciesDensity,
 } from './life/placement/density.ts';
 export { placePlants } from './life/placement/place.ts';
+export { growTree } from './life/shapes/grow.ts';
 export {
   addNetworkToOverview,
   applyInlandWater,
