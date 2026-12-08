@@ -138,7 +138,7 @@ export function startInput(
     const prevButtons = state.buttons;
     let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
-    buttons |= latch.activeMask(now);
+    buttons = latch.apply(buttons, down, now);
     if (buttons !== prevButtons) {
       state.buttons = buttons;
       state.timeMs = now;
@@ -164,7 +164,7 @@ export function startInput(
   function publish(timeMs: number, nowMs?: number): void {
     let buttons = locked ? INPUT_BUTTONS.pointerLocked : 0;
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
-    if (latch.hasActive()) buttons |= latch.activeMask(nowMs ?? performance.now());
+    if (latch.hasActive()) buttons = latch.apply(buttons, down, nowMs ?? performance.now());
     state.buttons = buttons;
     state.moveX = clamp1((down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX);
     state.moveY = clamp1((down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY);
@@ -173,26 +173,34 @@ export function startInput(
     onPublish?.();
   }
 
-  /** Returns true if the code is bound (so the caller may suppress the browser default). */
-  function press(code: string, timeMs: number, pub = true): boolean {
+  /**
+   * Returns true if the code is bound (so the caller may suppress the browser default).
+   * `clockMs` overrides the processing clock for hold-duration measurement (used by `pollGamepads`).
+   */
+  function press(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
     const actions = map.get(code);
     if (!actions) return false;
     if (held.has(code)) return true;
     held.add(code);
+    let now: number | undefined;
     for (const a of actions) {
       const prev = counts[a] ?? 0;
       counts[a] = prev + 1;
-      if (prev === 0) latch.onPress(a, BITS[a] ?? 0, timeMs);
+      const bit = BITS[a] ?? 0;
+      if (prev === 0 && (bit & DISCRETE_BUTTON_MASK) !== 0) {
+        if (now === undefined) now = performance.now();
+        latch.onPress(a, bit, clockMs ?? now, now);
+      }
       if (a === IDX.release && locked) doc.exitPointerLock();
       else if (a === IDX.speedUp) state.wheelAccum += SPEED_STEP;
       else if (a === IDX.speedDown) state.wheelAccum -= SPEED_STEP;
     }
-    if (latchTimer !== 0) scheduleLatch(performance.now());
-    if (pub) publish(timeMs);
+    if (latchTimer !== 0) scheduleLatch(now ?? performance.now());
+    if (pub) publish(timeMs, now);
     return true;
   }
 
-  function release(code: string, timeMs: number, pub = true): boolean {
+  function release(code: string, timeMs: number, pub = true, clockMs?: number): boolean {
     const actions = map.get(code);
     if (!actions) return false;
     if (!held.delete(code)) return true;
@@ -204,7 +212,7 @@ export function startInput(
       const bit = BITS[a] ?? 0;
       if (next === 0 && (bit & DISCRETE_BUTTON_MASK) !== 0) {
         if (now === undefined) now = performance.now();
-        if (latch.onRelease(a, bit, timeMs, now)) latched = true;
+        if (latch.onRelease(a, bit, clockMs ?? now, now)) latched = true;
       }
     }
     if (latched && now !== undefined) scheduleLatch(now);
@@ -274,8 +282,8 @@ export function startInput(
         const bit = 1 << j;
         if (!(diff & bit)) continue;
         const code = PAD_CODES[j] ?? '';
-        if (mask & bit) press(code, timeMs, false);
-        else release(code, timeMs, false);
+        if (mask & bit) press(code, timeMs, false, timeMs);
+        else release(code, timeMs, false, timeMs);
       }
       padMask = mask;
       changed = true;

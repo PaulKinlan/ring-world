@@ -263,6 +263,49 @@ describe('startInput', () => {
     expect(read().buttons).toBe(0);
   });
 
+  it('latches queued events with spaced event timestamps when delivered back-to-back', async () => {
+    // Construct keydown 35 ms before keyup so evUp.timeStamp - evDown.timeStamp > 25 ms,
+    // then deliver both back-to-back as happens after a main-thread stall.
+    const evDown = new KeyboardEvent('keydown', { code: 'KeyE', bubbles: true, cancelable: true });
+    await new Promise((r) => setTimeout(r, 35));
+    const evUp = new KeyboardEvent('keyup', { code: 'KeyE', bubbles: true, cancelable: true });
+    expect(evUp.timeStamp - evDown.timeStamp).toBeGreaterThan(25);
+
+    window.dispatchEvent(evDown);
+    window.dispatchEvent(evUp);
+    // Must still remain latched on the processing clock so sim observes the tap.
+    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(read().buttons).toBe(0);
+  });
+
+  it('preserves a sim-observable low interval when a discrete key is re-pressed before latch expiry', async () => {
+    const observed: number[] = [];
+    handle.stop();
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      lookRequiresLock: false,
+      gamepad: false,
+      onPublish: () => observed.push(read().buttons & INPUT_BUTTONS.flyToggle),
+    });
+    observed.length = 0;
+
+    // Fast tap, then re-press and hold before the 25 ms latch expires.
+    key('keydown', 'KeyF');
+    key('keyup', 'KeyF');
+    await new Promise((r) => setTimeout(r, 10));
+    key('keydown', 'KeyF');
+    // Wait for tap 1 latch (~15 ms left) + low gap (25 ms) + margin.
+    await new Promise((r) => setTimeout(r, 85));
+
+    // Must observe HIGH -> LOW -> HIGH so sim sees two distinct rising edges.
+    const lowIdx = observed.indexOf(0);
+    expect(lowIdx).toBeGreaterThan(0);
+    expect(observed.slice(lowIdx + 1)).toContain(INPUT_BUTTONS.flyToggle);
+    expect(read().buttons & INPUT_BUTTONS.flyToggle).toBe(INPUT_BUTTONS.flyToggle);
+  });
+
   it('releases everything on blur', () => {
     key('keydown', 'KeyW');
     key('keydown', 'Space');
