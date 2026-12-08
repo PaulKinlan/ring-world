@@ -448,6 +448,7 @@ describe('CPU vs WGSL mirror agreement (1,000+ sample points)', () => {
 
   it('exports well-formed WGSL containing the light sample entry point', () => {
     expect(lightWgsl).toContain('struct LightSampleWgsl');
+    expect(lightWgsl).toContain('fn lightSampleAtVec4(');
     expect(lightWgsl).toContain('fn lightSampleAt(');
     expect(lightWgsl).toContain('fn lightPlateEdgeAngle(');
     // Balanced braces and parentheses in WGSL code (ignoring // line comments).

@@ -27,11 +27,19 @@ fn lightPlateEdgeAngle(phi: f32, pOverR: f32) -> f32 {
 }
 
 // Evaluates lighting at any ring point (sNorm in [0, 1), uNorm in [-1, 1]) from the
-// 16-float FrameUniforms.light block packed by @arcward/light lightUniforms().
-fn lightSampleAt(light: array<vec4<f32>, 4>, sNorm: f32, uNorm: f32) -> LightSampleWgsl {
-  let header = light[0];
-  let p1 = light[1];
-  let p2 = light[2];
+// individual vec4 rows of FrameUniforms.light packed by @arcward/light lightUniforms().
+// Prefer this over passing array<vec4<f32>, 4> by value in fragment shaders that call it
+// multiple times (avoids an Apple Metal 3 MTLCompiler internal error on array-by-value args).
+fn lightSampleAtVec4(
+  l0: vec4<f32>,
+  l1: vec4<f32>,
+  l2: vec4<f32>,
+  sNorm: f32,
+  uNorm: f32,
+) -> LightSampleWgsl {
+  let header = l0;
+  let p1 = l1;
+  let p2 = l2;
   let kind = header.x;
   let alpha = header.y;
   let halfWidthOverR = header.z;
@@ -88,5 +96,11 @@ fn lightSampleAt(light: array<vec4<f32>, 4>, sNorm: f32, uNorm: f32) -> LightSam
 
   // Scheme C: artificial fallback (kind == 2, replaced by task light-artificial)
   return LightSampleWgsl(vec3<f32>(0.0, 0.0, 1.0), 1.0, 1.0);
+}
+
+// Convenience wrapper taking the full FrameUniforms.light array. For multi-call fragment
+// shaders on Apple Metal 3, call lightSampleAtVec4(u.light[0], u.light[1], u.light[2], ...) instead.
+fn lightSampleAt(light: array<vec4<f32>, 4>, sNorm: f32, uNorm: f32) -> LightSampleWgsl {
+  return lightSampleAtVec4(light[0], light[1], light[2], sNorm, uNorm);
 }
 `;
