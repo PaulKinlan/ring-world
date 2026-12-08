@@ -1,6 +1,10 @@
-import { INPUT_BUTTONS, type InputState } from '@arcward/core';
+import {
+  INPUT_BUTTONS,
+  type InputState,
+  LOOK_PITCH_LIMIT_RAD,
+  LOOK_RAD_PER_PX,
+} from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { LOOK_RAD_PER_PX, PITCH_LIMIT_RAD } from './look.ts';
 import { stepWorld } from './sim.ts';
 import { discoverSystems, orderSystems } from './systems.ts';
 import { input, testRing } from './test-fixtures.ts';
@@ -52,7 +56,7 @@ describe('stepWorld', () => {
     expect(w.view.pitch).toBeCloseTo(-40 * LOOK_RAD_PER_PX, 12);
     expect(consumed).toEqual({ x: 100, y: 40 });
     stepWorld(w, [], input({ lookAccumX: 100, lookAccumY: -1e6 }), consumed);
-    expect(w.view.pitch).toBe(PITCH_LIMIT_RAD);
+    expect(w.view.pitch).toBe(LOOK_PITCH_LIMIT_RAD);
   });
 
   it('does not read input totals from before the first tick as movement', () => {

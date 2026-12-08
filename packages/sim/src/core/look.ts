@@ -1,12 +1,7 @@
 // Mouse look: input pixels to radians. Render applies the same rule to the look input sim
 // has not consumed yet (lookAccum - lookConsumed), so the two must agree exactly.
-// TODO(core): contract PR 101 adds LOOK_RAD_PER_PX and LOOK_PITCH_LIMIT_RAD to
-// @arcward/core with these values; import them from there once it merges.
-
-/** Radians of turn per pixel of pointer movement, before any sensitivity setting (30). */
-export const LOOK_RAD_PER_PX = 0.0025;
-/** Pitch stops just short of straight up and down, so yaw stays defined. */
-export const PITCH_LIMIT_RAD = Math.PI / 2 - 0.01;
+// The constants come from @arcward/core, which render imports too.
+import { LOOK_PITCH_LIMIT_RAD, LOOK_RAD_PER_PX } from '@arcward/core';
 
 const TWO_PI = Math.PI * 2;
 
@@ -18,7 +13,7 @@ export function wrapAngle(a: number): number {
 }
 
 export function clampPitch(p: number): number {
-  return Math.min(PITCH_LIMIT_RAD, Math.max(-PITCH_LIMIT_RAD, p));
+  return Math.min(LOOK_PITCH_LIMIT_RAD, Math.max(-LOOK_PITCH_LIMIT_RAD, p));
 }
 
 /**

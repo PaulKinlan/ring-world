@@ -1,7 +1,7 @@
 // @arcward/sim: The local server: fixed tick, game clock, fly camera, player controller, survey.
 // Public entry point. Other packages may import only from here.
 export { advanceClock, MAX_TIME_SCALE, setTime, setTimeScale } from './clock/clock.ts';
-export { applyLook, clampPitch, LOOK_RAD_PER_PX, PITCH_LIMIT_RAD, wrapAngle } from './core/look.ts';
+export { applyLook, clampPitch, wrapAngle } from './core/look.ts';
 export { type LoopStep, MAX_CATCH_UP, TickLoop } from './core/loop.ts';
 export { startPath, stepPath } from './core/path.ts';
 export { type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';

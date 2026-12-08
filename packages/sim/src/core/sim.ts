@@ -1,13 +1,13 @@
 // One fixed step of the simulation, with no timers and no ports: the worker drives it,
 // and tests drive it directly. Same inputs, same ticks, same world.
-import type { InputState } from '@arcward/core';
+import { type InputState, SIM_TICK_HZ } from '@arcward/core';
 import { applyLook } from './look.ts';
 import { stepPath } from './path.ts';
 import type { System, World } from './types.ts';
 import { copyPos } from './world.ts';
 
-/** The fixed tick: 60 Hz. TODO(core): SIM_TICK_HZ from @arcward/core after PR 101. */
-export const TICK_HZ = 60;
+/** The fixed tick, from core (60 Hz). */
+export const TICK_HZ = SIM_TICK_HZ;
 export const TICK_S = 1 / TICK_HZ;
 
 export function copyInput(from: InputState, to: InputState): void {
