@@ -27,6 +27,7 @@ export function throttle<T>(
   minIntervalMs: number,
   clock: Clock = realClock,
 ): Throttle<T> {
+  const interval = Number.isFinite(minIntervalMs) ? Math.max(0, minIntervalMs) : 0;
   let last = Number.NEGATIVE_INFINITY;
   let pending: { value: T } | undefined;
   let timer: unknown;
@@ -44,7 +45,7 @@ export function throttle<T>(
     push(value) {
       pending = { value };
       if (timer !== undefined) return;
-      const wait = last + minIntervalMs - clock.now();
+      const wait = last + interval - clock.now();
       if (wait <= 0) fire();
       else timer = clock.setTimeout(fire, wait);
     },

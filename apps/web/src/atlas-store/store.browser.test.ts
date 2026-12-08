@@ -466,4 +466,108 @@ describe('createAtlasStore (IndexedDB)', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     if (beaconSpy) expect(beaconSpy).not.toHaveBeenCalled();
   });
+
+  it('recovers and reopens IndexedDB after an unexpected db.onclose event and guards NaN debounceMs', async () => {
+    const key = '1:5555555555555555:reopen';
+    const snap = sampleSnapshot(key, 1, 'After close');
+    let opens = 0;
+    interface FakeDbHandle {
+      onversionchange: (() => void) | null;
+      onclose: (() => void) | null;
+      closed: boolean;
+    }
+    const openedDbs: FakeDbHandle[] = [];
+    const rows = new Map<string, unknown>();
+
+    const fakeIdb = {
+      open() {
+        opens += 1;
+        const req: {
+          result?: unknown;
+          onupgradeneeded: (() => void) | null;
+          onsuccess: (() => void) | null;
+          onerror: (() => void) | null;
+          onblocked: (() => void) | null;
+        } = {
+          onupgradeneeded: null,
+          onsuccess: null,
+          onerror: null,
+          onblocked: null,
+        };
+        const db = {
+          onversionchange: null as (() => void) | null,
+          onclose: null as (() => void) | null,
+          closed: false,
+          close() {
+            db.closed = true;
+          },
+          transaction(_storeName: string, _mode: string) {
+            if (db.closed) throw new DOMException('Connection closed', 'InvalidStateError');
+            const tx: {
+              oncomplete: (() => void) | null;
+              onerror: (() => void) | null;
+              onabort: (() => void) | null;
+              objectStore(): {
+                put(rec: { ringKey: string }): void;
+                get(k: string): {
+                  result?: unknown;
+                  onsuccess: (() => void) | null;
+                  onerror: (() => void) | null;
+                };
+              };
+            } = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  put(rec) {
+                    rows.set(rec.ringKey, rec);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  },
+                  get(k) {
+                    const getReq: {
+                      result?: unknown;
+                      onsuccess: (() => void) | null;
+                      onerror: (() => void) | null;
+                    } = {
+                      result: rows.get(k),
+                      onsuccess: null,
+                      onerror: null,
+                    };
+                    queueMicrotask(() => getReq.onsuccess?.());
+                    return getReq;
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        openedDbs.push(db);
+        req.result = db;
+        queueMicrotask(() => req.onsuccess?.());
+        return req as unknown as IDBOpenDBRequest;
+      },
+    } as unknown as IDBFactory;
+
+    const store = track(
+      createAtlasStore({ indexedDB: fakeIdb, debounceMs: Number.NaN, eventTarget: null }),
+    );
+    store.save(snap);
+    await store.flush();
+    expect(opens).toBe(1);
+
+    // Simulate browser forcibly closing the IDB connection (eviction / clear site data).
+    const firstDb = openedDbs[0];
+    expect(firstDb).toBeDefined();
+    if (firstDb) {
+      firstDb.closed = true;
+      firstDb.onclose?.();
+    }
+
+    const loaded = await store.load(key);
+    expect(opens).toBe(2);
+    expect(loaded).toEqual(snap);
+  });
 });

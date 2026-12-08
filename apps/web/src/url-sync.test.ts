@@ -60,4 +60,16 @@ describe('throttle (address bar sync)', () => {
     clock.advance(20_000);
     expect(written).toEqual([1, 2]);
   });
+
+  it('treats NaN and negative minIntervalMs as 0 (leading-edge immediate write)', () => {
+    for (const bad of [Number.NaN, -100, Number.NEGATIVE_INFINITY]) {
+      const clock = fakeClock();
+      const written: number[] = [];
+      const t = throttle<number>((v) => written.push(v), bad, clock);
+      t.push(1);
+      t.push(2);
+      expect(written).toEqual([1, 2]);
+      t.stop();
+    }
+  });
 });

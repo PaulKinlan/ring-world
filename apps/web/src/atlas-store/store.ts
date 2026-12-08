@@ -78,7 +78,10 @@ function reportRejected(
  */
 export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
   const dbName = opts.dbName ?? ATLAS_DB_NAME;
-  const debounceMs = Math.max(0, opts.debounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS);
+  const debounceMs =
+    opts.debounceMs !== undefined && Number.isFinite(opts.debounceMs)
+      ? Math.max(0, opts.debounceMs)
+      : DEFAULT_SAVE_DEBOUNCE_MS;
   const idb = opts.indexedDB === undefined ? defaultIndexedDb() : opts.indexedDB;
   const eventTarget = opts.eventTarget === undefined ? defaultEventTarget() : opts.eventTarget;
   const now = opts.now ?? (() => Date.now());
@@ -133,6 +136,10 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
         }
         db.onversionchange = () => {
           db.close();
+          if (openDb === db) openDb = null;
+          openPromise = null;
+        };
+        db.onclose = () => {
           if (openDb === db) openDb = null;
           openPromise = null;
         };

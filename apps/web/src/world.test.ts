@@ -152,4 +152,38 @@ describe('places from addresses and back', () => {
     expect(a.overrides.ringClass).toBe('small');
     expect(a.flags).toEqual(['debug-grid']);
   });
+
+  it('guards non-finite coordinates, offsets, alt, and look angles', () => {
+    const s = sectorOf(spec, { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN, h: 0 });
+    expect(s.i).toBe(0);
+    expect(s.j).toBe(0);
+    expect(Number.isFinite(s.x)).toBe(true);
+    expect(Number.isFinite(s.y)).toBe(true);
+    expect(decodeSector(s.sector)).toEqual([0, 0]);
+
+    const base = addr('/r/amber-hollow');
+    const p = placeFromAddress(spec, {
+      ...base,
+      sector: s.sector,
+      x: Number.NaN,
+      y: Number.POSITIVE_INFINITY,
+      alt: Number.NaN,
+      look: [Number.NaN, Number.POSITIVE_INFINITY],
+    });
+    expect(p).not.toBeNull();
+    expect(Number.isFinite(p?.pos.ts0)).toBe(true);
+    expect(Number.isFinite(p?.pos.s)).toBe(true);
+    expect(Number.isFinite(p?.pos.u)).toBe(true);
+    expect(p?.look).toEqual([0, 0]);
+    expect(p?.altM).toBeUndefined();
+
+    const a = addressFromView(spec, base, {
+      pos: { ts0: Number.NaN, s: 0, u: Number.NaN, h: 0 },
+      look: [Number.NaN, Number.POSITIVE_INFINITY],
+      timeS: 0,
+    });
+    expect(a.look).toEqual([0, 0]);
+    expect(Number.isFinite(a.x)).toBe(true);
+    expect(Number.isFinite(a.y)).toBe(true);
+  });
 });

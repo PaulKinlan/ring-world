@@ -1,5 +1,8 @@
 import type { WorldAddress } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { buildRing } from '../world.ts';
+import { attachPostcardCapture } from './boot.ts';
 import { mountPostcardOverlay, type PostcardOverlayHandle } from './overlay.ts';
 
 const ADDRESS: WorldAddress = {
@@ -180,5 +183,82 @@ describe('postcard overlay (#251)', () => {
     uiInner.classList.remove('aw-clean');
     await Promise.resolve();
     expect(handle.element.hidden).toBe(false);
+  });
+
+  it('does not leak toast object URLs or reopen UI when disposed while clipboard copy is pending', async () => {
+    const source = makePaintedCanvas(160, 90, '#336699');
+    let resolveCopy!: () => void;
+    const copyPending = new Promise<void>((resolve) => {
+      resolveCopy = resolve;
+    });
+    const downloads: Blob[] = [];
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+      provider: async () => {
+        const bitmap = await createImageBitmap(source);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          via: 'provider',
+          release: () => bitmap.close(),
+        };
+      },
+      downloadBlob: (blob) => downloads.push(blob),
+      copyText: () => copyPending,
+    });
+    handles.push(handle);
+
+    const capturePromise = handle.capture();
+    // Wait until download ran and capture is parked awaiting copyText.
+    while (downloads.length === 0) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const toast = handle.element.querySelector('.aw-postcard-toast') as HTMLElement;
+    const thumb = handle.element.querySelector('.aw-postcard-thumb') as HTMLImageElement;
+    handle.dispose();
+    resolveCopy();
+    const res = await capturePromise;
+
+    expect(res).toBeNull();
+    expect(toast.hidden).toBe(true);
+    expect(thumb.getAttribute('src')).toBeNull();
+  });
+
+  it('reads app.spec dynamically in attachPostcardCapture after a ring switch', () => {
+    const canvas = makePaintedCanvas(160, 90, '#224466');
+    canvas.id = 'game';
+    document.body.append(canvas);
+    elements.push(canvas);
+
+    const first = buildRing('amber-hollow', { ringClass: 'great' }).spec;
+    const second = buildRing('bishop-vista', { ringClass: 'bishop' }).spec;
+    const fakeApp = {
+      spec: first,
+      address: { ...ADDRESS, ring: 'amber-hollow' },
+      sim: undefined,
+      exitPointerLock() {},
+      readLiveView: () => null,
+    } as unknown as App;
+
+    const detach = attachPostcardCapture(fakeApp);
+    try {
+      const host = document.querySelector('[data-aw-postcard="true"]') as HTMLElement;
+      const pill = host.querySelector('.aw-postcard-pill') as HTMLButtonElement;
+      const preview = host.querySelector('.aw-postcard-preview-line') as HTMLElement;
+      pill.click();
+      expect(preview.textContent).toContain('Great Ring');
+
+      // Switch active ring on app and re-open popover: caption must reflect the new spec.
+      pill.click();
+      (fakeApp as { spec: typeof second }).spec = second;
+      (fakeApp as { address: WorldAddress }).address = { ...ADDRESS, ring: 'bishop-vista' };
+      pill.click();
+      expect(preview.textContent).toContain('Bishop Ring');
+      expect(preview.textContent).toContain('bishop-vista');
+    } finally {
+      detach();
+    }
   });
 });

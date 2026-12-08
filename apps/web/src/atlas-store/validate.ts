@@ -148,8 +148,16 @@ export async function validateAtlasRecord(
     return reject('invalid-snapshot');
   }
 
-  const sliceBudgetMs = opts.sliceBudgetMs ?? DEFAULT_SLICE_BUDGET_MS;
-  const chunkSize = Math.max(1, opts.chunkSize ?? DEFAULT_CHUNK_SIZE);
+  const sliceBudgetMs =
+    opts.sliceBudgetMs !== undefined &&
+    Number.isFinite(opts.sliceBudgetMs) &&
+    opts.sliceBudgetMs >= 0
+      ? opts.sliceBudgetMs
+      : DEFAULT_SLICE_BUDGET_MS;
+  const chunkSize =
+    opts.chunkSize !== undefined && Number.isFinite(opts.chunkSize)
+      ? Math.max(1, Math.floor(opts.chunkSize))
+      : DEFAULT_CHUNK_SIZE;
   const now = opts.now ?? (() => performance.now());
   let sliceStart = now();
 
