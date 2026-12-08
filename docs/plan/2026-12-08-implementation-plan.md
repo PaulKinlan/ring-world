@@ -252,12 +252,29 @@ export interface FrameContext {
   view: ViewSnapshot; ring: RingSpec; timeS: number; quality: Quality;
 }
 export interface RenderPass {
-  readonly name: string; readonly order: number;   // sky 100, terrain 200, atmosphere 300, debug 900
+  readonly name: string; readonly order: number;   // sky 100, terrain 200, trees 220, groundcover 240, atmosphere 300, debug 900
   init(device: GPUDevice, ring: RingSpec): Promise<void>;
   encode(ctx: FrameContext): void;
   setRing(ring: RingSpec): void;
   destroy(): void;
 }
+
+// plants.ts
+export const PLANT_TILE_LEVEL = 2, PLANT_INSTANCE_FLOATS = 8, TREE_VARIANTS = 4;
+export const PLANT_FIELD = { ds: 0, du: 1, h: 2, yaw: 3, scale: 4, species: 5, variant: 6, tint: 7 } as const;
+export interface PlantTile { key: TileKey; ringKey: RingKey; count: number; instances: Float32Array; }
+export interface TreeMesh {
+  species: number; variant: number;
+  positions: Float32Array; normals: Float32Array; attrs: Float32Array; indices: Uint32Array;
+  lods: readonly [{ first: number; count: number }, { first: number; count: number }];
+  heightM: number; radiusM: number;
+}
+export type PlantJob =
+  | { kind: 'genPlants'; ringKey: RingKey; key: TileKey }
+  | { kind: 'genTreeMesh'; ringKey: RingKey; species: number; variant: number };
+export type PlantJobResult =
+  | { kind: 'plants'; data: PlantTile }
+  | { kind: 'treeMesh'; data: TreeMesh };
 ```
 
 Also in `core`, each in its own file:

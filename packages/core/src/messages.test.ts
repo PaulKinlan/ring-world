@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseFlags } from './flags.ts';
-import { isEnvelope, isMessage, type SimToMain } from './messages.ts';
+import { type AnyMessage, isEnvelope, isMessage, type SimToMain } from './messages.ts';
 
 describe('messages', () => {
   it('recognises current-version messages only', () => {
@@ -15,7 +15,33 @@ describe('messages', () => {
     expect(isMessage({ v: 1, type: 'toString' })).toBe(false);
     // Worldgen jobs are payloads inside transport's job envelope, not messages of their own.
     expect(isMessage({ v: 1, type: 'genTile' })).toBe(false);
+    expect(isMessage({ v: 1, type: 'genPlants' })).toBe(false);
+    expect(isMessage({ v: 1, type: 'genTreeMesh' })).toBe(false);
     expect(isMessage({ v: 1, type: 'setRing', spec: {} })).toBe(true);
+
+    // Every AnyMessage type passes isMessage.
+    const allTypes: readonly AnyMessage['type'][] = [
+      'init',
+      'resize',
+      'setRing',
+      'setQuality',
+      'snapshot',
+      'ready',
+      'firstFrame',
+      'fatal',
+      'setTimeScale',
+      'setTime',
+      'teleport',
+      'setMode',
+      'followPath',
+      'view',
+      'survey',
+      'pathDone',
+      'obs',
+    ];
+    for (const type of allTypes) {
+      expect(isMessage({ v: 1, type }), `type ${type}`).toBe(true);
+    }
   });
 });
 

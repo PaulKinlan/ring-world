@@ -3,6 +3,7 @@
 import type { RingPos, TileKey } from './coords.ts';
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
+import type { PlantJob, PlantJobResult } from './plants.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
 import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
 
@@ -121,15 +122,25 @@ export type GenJob =
       height: number;
       /** The rows to make, [start, end), so the pool can split one overview over workers. */
       rows: [number, number];
-    };
+    }
+  | PlantJob;
 
 /** What a job resolves to. Typed arrays inside `data` travel in the transfer list. */
-export type GenResult = { kind: 'tile'; data: TileData } | { kind: 'overview'; data: OverviewData };
+export type GenResult =
+  | { kind: 'tile'; data: TileData }
+  | { kind: 'overview'; data: OverviewData }
+  | PlantJobResult;
 
 /** The result type for a given job, for typing a pool: `JobPool<GenJob, GenResult>`. */
 export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
   ? Extract<GenResult, { kind: 'tile' }>
-  : Extract<GenResult, { kind: 'overview' }>;
+  : J extends { kind: 'genOverview' }
+    ? Extract<GenResult, { kind: 'overview' }>
+    : J extends { kind: 'genPlants' }
+      ? Extract<GenResult, { kind: 'plants' }>
+      : J extends { kind: 'genTreeMesh' }
+        ? Extract<GenResult, { kind: 'treeMesh' }>
+        : never;
 
 // copy fallback for snapshots when shared memory is unavailable
 export type SnapshotCopy = M<'snapshot', { name: 'input' | 'view'; buffer: ArrayBuffer }>;
