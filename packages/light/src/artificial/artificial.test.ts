@@ -428,4 +428,61 @@ describe('CPU vs WGSL mirror agreement (dead segments + 1,000+ sample points)', 
     // Real target < 10 us/call; 10x CI threshold = 100 us/call (AGENTS.md rule 9).
     expect(usPerCall).toBeLessThan(100);
   });
+
+  it('guards non-finite inputs and degenerate radii/day lengths in artificial lighting (#826)', () => {
+    const base = makeArtificialSpec('track-sun', 0.5);
+    const axis = makeArtificialSpec('axis-line', 0.5);
+    const badCases = [
+      {
+        spec: {
+          ...base.spec,
+          radiusM: 0,
+          widthM: Number.NaN,
+          star: { ...base.spec.star, angularRadiusRad: Number.NaN },
+        },
+        art: {
+          ...base.art,
+          dayLengthS: 0,
+          condition: Number.NaN,
+          phase: Number.POSITIVE_INFINITY,
+        },
+      },
+      {
+        spec: {
+          ...axis.spec,
+          radiusM: -100,
+          widthM: Number.POSITIVE_INFINITY,
+          star: { ...axis.spec.star, angularRadiusRad: -0.2 },
+        },
+        art: {
+          ...axis.art,
+          dayLengthS: -1,
+          condition: Number.POSITIVE_INFINITY,
+          phase: Number.NaN,
+        },
+      },
+    ];
+
+    const out = createLightSample();
+    const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    for (const { spec, art } of badCases) {
+      expect(artificialDayLengthS(art)).toBe(0);
+      expect(artificialDuskDurationS(art)).toBe(0);
+      expect(artificialTimeForDayFraction(art, Number.NaN, Number.NaN)).toBe(0);
+      expect(Number.isFinite(artificialDayFractionAt(art, Number.NaN, Number.NaN))).toBe(true);
+
+      artificialLightInto(spec, art, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, out);
+      expect(out.sunDirLocal.every(Number.isFinite)).toBe(true);
+      expect(Math.hypot(out.sunDirLocal[0], out.sunDirLocal[1], out.sunDirLocal[2])).toBeCloseTo(
+        1,
+        9,
+      );
+      expect(Number.isFinite(out.sunVisible)).toBe(true);
+      expect(Number.isFinite(out.skyLight)).toBe(true);
+
+      artificialPackUniforms(spec, art, Number.NaN, buf);
+      expect(Array.from(buf).every(Number.isFinite)).toBe(true);
+      expect(buf[6]).toBe(0);
+    }
+  });
 });
