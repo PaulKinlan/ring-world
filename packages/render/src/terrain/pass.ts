@@ -29,6 +29,7 @@ import {
   type TileData,
   type TileKey,
   tileEdgeM,
+  tilesAround,
   wrapTs,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
@@ -64,7 +65,13 @@ import {
   buildTerrainGridMesh,
   GRID_VERTEX_STRIDE_BYTES,
 } from './mesh.ts';
-import { createSelectScratch, type SelectParams, selectTilesInto } from './select.ts';
+import {
+  createSelectScratch,
+  MAX_TILE_LEVEL,
+  type SelectedTile,
+  type SelectParams,
+  selectTilesInto,
+} from './select.ts';
 import {
   type ResolvedDrawTile,
   type TileJobClient,
@@ -89,8 +96,8 @@ const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 const COARSE_MESH_MIN_LEVEL = 3;
 /** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
 const LOOKAHEAD_MIN_SPEED_MPS = 50;
-const LOOKAHEAD_HORIZON_S = 3.0;
-const LOOKAHEAD_MAX_TILES = 32;
+const LOOKAHEAD_HORIZON_S = 3.5;
+const LOOKAHEAD_MAX_PARENTS = 6;
 const TELEPORT_JUMP_M = 50_000;
 const TELEPORT_SPEED_MPS = 250_000;
 
@@ -386,9 +393,9 @@ export class TerrainPass implements RenderPass {
   readonly #paramsData = new Float32Array(TERRAIN_PARAMS_FLOATS);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #prevCamPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-  readonly #lookAheadCam: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-  readonly #lookAheadScratch = createSelectScratch(128);
-  readonly #lookAheadSelectParams: SelectParams;
+  readonly #lookAheadScratch = createSelectScratch(64);
+  readonly #imminentParents: (SelectedTile | null)[] = new Array(LOOKAHEAD_MAX_PARENTS).fill(null);
+  readonly #imminentDists = new Float64Array(LOOKAHEAD_MAX_PARENTS);
   readonly #probeKey: TileKey = { level: 0, ts: 0, tu: 0 };
   readonly #boundsScratch: [number, number] = [0, 0];
   readonly #sortedDraws: ResolvedDrawTile[] = [];
@@ -503,20 +510,6 @@ export class TerrainPass implements RenderPass {
       quality: this.#quality,
       refH: 0,
       frustumCull: opts.frustumCull ?? true,
-      tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
-    };
-    this.#lookAheadSelectParams = {
-      ring: undefined as unknown as RingSpec,
-      cam: this.#lookAheadCam,
-      yaw: 0,
-      pitch: -0.2,
-      fovRad: 1.2,
-      aspect: 16 / 9,
-      viewportHeight: 1080,
-      quality: this.#quality,
-      refH: 0,
-      frustumCull: opts.frustumCull ?? true,
-      maxTiles: LOOKAHEAD_MAX_TILES,
       tileHeightBounds: (level, ts, tu) => this.#lookupTileHeightBounds(level, ts, tu),
     };
   }
@@ -1006,7 +999,7 @@ export class TerrainPass implements RenderPass {
     const selectedCount = selectTilesInto(sp, this.#scratch);
     this.#lastSelected = selectedCount;
 
-    const prefetchCount = this.#updateLookAhead(ctx, cam, cache);
+    const prefetchCount = this.#updateLookAhead(ctx, cam, cache, selectedCount);
 
     const draws = this.#streamer.update(
       this.#scratch.tiles,
@@ -1329,9 +1322,16 @@ export class TerrainPass implements RenderPass {
 
   /**
    * Tracks floating-origin camera velocity in float64 across frames (rejecting teleports)
-   * and returns look-ahead prefetch tiles 3 s ahead along normalized velocity when > 50 m/s.
+   * and populates zero-alloc look-ahead prefetch tiles when `speed > 50 m/s`:
+   * 1) surrounding MAX_TILE_LEVEL horizon roots so rapid camera whips never uncover missing roots,
+   * 2) children (`level - 1`) of the closest forward-corridor tiles expected to split within 2-4 s.
    */
-  #updateLookAhead(ctx: FrameContext, cam: RingPos, cache: GpuTileCache): number {
+  #updateLookAhead(
+    ctx: FrameContext,
+    cam: RingPos,
+    cache: GpuTileCache,
+    selectedCount: number,
+  ): number {
     const prev = this.#prevCamPos;
     if (!this.#hasPrevCam) {
       prev.ts0 = cam.ts0;
@@ -1416,35 +1416,120 @@ export class TerrainPass implements RenderPass {
     if (speed <= LOOKAHEAD_MIN_SPEED_MPS || this.#coherentVelFrames < 2) {
       return 0;
     }
+    if (cache.capacity <= selectedCount) {
+      return 0;
+    }
 
-    const invSpeed = 1 / speed;
-    const dirS = this.#velS * invSpeed;
-    const dirU = this.#velU * invSpeed;
-    const dirH = this.#velH * invSpeed;
-    const aheadDist = speed * LOOKAHEAD_HORIZON_S;
-    const totalS = cam.s + dirS * aheadDist;
-    const carryTs0 = Math.floor(totalS / TILE_BASE_M);
+    const out = this.#lookAheadScratch.tiles;
+    let outCount = 0;
+    const emit = (
+      level: number,
+      ts: number,
+      tu: number,
+      distanceM: number,
+      screenPx: number,
+      viewDot: number,
+    ): void => {
+      if (outCount >= out.length) return;
+      const slot = out[outCount] as SelectedTile;
+      slot.key.level = level;
+      slot.key.ts = ts;
+      slot.key.tu = tu;
+      slot.distanceM = distanceM;
+      slot.screenPx = screenPx;
+      slot.viewDot = viewDot;
+      outCount++;
+    };
+
+    // 1. Pre-seed surrounding MAX_TILE_LEVEL roots so rapid 90/180-deg whips never show holes.
+    const C = ctx.ring.circumferenceM;
     const halfW = ctx.ring.widthM * 0.5;
+    const rootEdge = tileEdgeM(MAX_TILE_LEVEL);
+    const nRootAround = tilesAround(MAX_TILE_LEVEL, C);
+    const camRootTs = wrapTs(
+      Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << MAX_TILE_LEVEL)),
+      MAX_TILE_LEVEL,
+      C,
+    );
+    const camRootTu = Math.floor(cam.u / rootEdge);
+    const minRimTu = Math.floor(-halfW / rootEdge);
+    const maxRimTu = Math.ceil(halfW / rootEdge) - 1;
+    const spanTuStart = Math.max(minRimTu, camRootTu - 2);
+    const spanTuEnd = Math.min(maxRimTu, camRootTu + 2);
+    const spanTs = Math.min(1, Math.floor((nRootAround - 1) * 0.5));
+    for (let dts = -spanTs; dts <= spanTs; dts++) {
+      const rts = wrapTs(camRootTs + dts, MAX_TILE_LEVEL, C);
+      for (let rtu = spanTuStart; rtu <= spanTuEnd; rtu++) {
+        emit(MAX_TILE_LEVEL, rts, rtu, 1, 1_000, 1);
+      }
+    }
 
-    const laCam = this.#lookAheadCam;
-    laCam.ts0 = wrapTs(cam.ts0 + carryTs0, 0, ctx.ring.circumferenceM);
-    laCam.s = totalS - carryTs0 * TILE_BASE_M;
-    laCam.u = Math.max(-halfW, Math.min(halfW, cam.u + dirU * aheadDist));
-    const laRefH = this.#sampleReferenceHeight(laCam, ctx.ring.circumferenceM, cache);
-    laCam.h = Math.max(laRefH + 2, cam.h + dirH * aheadDist);
+    // 2. Pick the closest forward-corridor parent tiles expected to split within 2-4 s.
+    const horizSpeed = Math.hypot(this.#velS, this.#velU);
+    if (horizSpeed <= 1e-3) {
+      return outCount;
+    }
+    const hDirS = this.#velS / horizSpeed;
+    const hDirU = this.#velU / horizSpeed;
+    const aheadHorizonM = speed * LOOKAHEAD_HORIZON_S;
+    const parents = this.#imminentParents;
+    const parentDists = this.#imminentDists;
+    let pCount = 0;
+    for (let i = 0; i < LOOKAHEAD_MAX_PARENTS; i++) {
+      parents[i] = null;
+      parentDists[i] = Number.POSITIVE_INFINITY;
+    }
 
-    const sp = this.#lookAheadSelectParams;
-    sp.ring = ctx.ring;
-    sp.yaw = Math.hypot(dirS, dirU) > 1e-4 ? Math.atan2(dirU, dirS) : ctx.view.yaw;
-    sp.pitch = Math.max(-0.85, Math.min(0.25, Math.asin(Math.max(-1, Math.min(1, dirH))) - 0.2));
-    sp.fovRad = ctx.view.fovRad;
-    sp.aspect = Math.max(1, ctx.width) / Math.max(1, ctx.height);
-    sp.viewportHeight = Math.max(1, ctx.height);
-    sp.quality = ctx.quality;
-    sp.refH = laRefH;
-    sp.maxTiles = Math.max(4, Math.min(LOOKAHEAD_MAX_TILES, cache.capacity >> 2));
-    sp.maxDrawDistM = Math.max(1_000, Math.min(speed * 4, ctx.ring.circumferenceM * 0.5));
-    return selectTilesInto(sp, this.#lookAheadScratch);
+    const selTiles = this.#scratch.tiles;
+    for (let i = 0; i < selectedCount; i++) {
+      const sel = selTiles[i] as SelectedTile;
+      const lvl = sel.key.level;
+      if (lvl <= 0 || sel.distanceM > aheadHorizonM + tileEdgeM(lvl)) continue;
+      if (Math.max(1, sel.distanceM - aheadHorizonM) > sel.morphEnd * 0.5) continue;
+
+      const edgeM = tileEdgeM(lvl);
+      const scale0 = 1 << lvl;
+      const centerTs0 = sel.key.ts * scale0 + (scale0 >> 1);
+      const dsCenter = deltaAlong(cam.ts0, cam.s, centerTs0, 0, C);
+      const duCenter = (sel.key.tu + 0.5) * edgeM - cam.u;
+      const fwdDist = dsCenter * hDirS + duCenter * hDirU;
+      if (fwdDist <= -edgeM * 0.5 || fwdDist > aheadHorizonM + edgeM) continue;
+      const latDist = Math.abs(-dsCenter * hDirU + duCenter * hDirS);
+      if (latDist > Math.max(edgeM, speed * 1.5)) continue;
+
+      const scoreDist = Math.max(1, sel.distanceM);
+      if (pCount < LOOKAHEAD_MAX_PARENTS || scoreDist < (parentDists[pCount - 1] ?? 0)) {
+        let pos = pCount < LOOKAHEAD_MAX_PARENTS ? pCount++ : LOOKAHEAD_MAX_PARENTS - 1;
+        while (pos > 0 && scoreDist < (parentDists[pos - 1] as number)) {
+          parents[pos] = parents[pos - 1] ?? null;
+          parentDists[pos] = parentDists[pos - 1] as number;
+          pos--;
+        }
+        parents[pos] = sel;
+        parentDists[pos] = scoreDist;
+      }
+    }
+
+    const childCountLimit = Math.max(0, cache.capacity - selectedCount - outCount);
+    let childrenEmitted = 0;
+    for (let i = 0; i < pCount && childrenEmitted + 4 <= childCountLimit; i++) {
+      const p = parents[i];
+      if (!p) continue;
+      const childLevel = p.key.level - 1;
+      const nAroundChild = tilesAround(childLevel, C);
+      const ctsBase = p.key.ts * 2;
+      const ctuBase = p.key.tu * 2;
+      const childDist = Math.max(10, p.distanceM - speed * 2.5);
+      for (let dts = 0; dts <= 1; dts++) {
+        const cts = floorMod(ctsBase + dts, nAroundChild);
+        for (let dtu = 0; dtu <= 1; dtu++) {
+          emit(childLevel, cts, ctuBase + dtu, childDist, p.screenPx, p.viewDot ?? 1);
+          childrenEmitted++;
+        }
+      }
+    }
+
+    return outCount;
   }
 
   #sampleReferenceHeight(cam: RingPos, circumferenceM: number, cache: GpuTileCache): number {
