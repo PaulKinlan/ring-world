@@ -21,3 +21,17 @@ Tool: Antigravity (Gemini 4 Neon). Branch `antigravity/ui-theodolite-spec-1`.
   determinism rules).
 - `pnpm tasks`: verified `ui-theodolite-and-controls` renders cleanly under wave 6 waiting
   on `m1-integration` (`survey-pointer` and `ui-onboarding-and-privacy` already merged).
+
+## Review round 1
+
+Addressed all 3 Copilot spec threads on PR #218:
+- `PRRT_kwDOWKvz287BBIhI`: Explicitly labelled `state.address.look` output as an
+  approximate live camera compass rather than the exact surveyed target ray, and moved
+  atomic survey-time `SurveyResult.look` to `Out of scope` (`contract` PR prerequisite).
+- `PRRT_kwDOWKvz287BBIhr`: Replaced the `0.60` scrim minimum (which drops `--aw-dim` to
+  `3.17:1` on white) with a contrast-derived floor (`0.74`–`0.88` or accompanying palette
+  adjustment) verified >= 4.5:1 against both `#ffffff` and `#000000` backdrops at both
+  `sceneLuminance: 0` and `sceneLuminance: 1`.
+- `PRRT_kwDOWKvz287BBIh4`: Replaced solar elevation with `@arcward/light` `lightAt(...)`'s
+  `sunVisible` and `skyLight` values so interim luminance works across shadow-square,
+  orbital, and artificial lighting schemes.
