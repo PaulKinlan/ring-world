@@ -1,4 +1,4 @@
-import { decodeSector, formatAddress, parseAddress } from '@arcward/address';
+import { decodeSector, encodeSector, formatAddress, parseAddress } from '@arcward/address';
 import { absS, deltaPosS, type WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
@@ -10,8 +10,6 @@ import {
   sectorSizeM,
   tAt,
   timeForT,
-  unzigzagJ,
-  zigzagJ,
 } from './world.ts';
 
 const addr = (s: string): WorldAddress => {
@@ -53,7 +51,7 @@ describe('places from addresses and back', () => {
       const a = addressFromView(spec, addr('/r/amber-hollow'), view);
       const ij = decodeSector(a.sector as string);
       expect(ij?.[0]).toBeLessThan(counts.along);
-      expect(Math.abs(unzigzagJ(ij?.[1] ?? 0))).toBeLessThanOrEqual(counts.maxAbsJ);
+      expect(Math.abs(ij?.[1] ?? 0)).toBeLessThanOrEqual(counts.maxAbsJ);
       // Through the canonical link text, as a reload would see it.
       const back = placeFromAddress(spec, addr(formatAddress(a)));
       expect(back).not.toBeNull();
@@ -78,7 +76,7 @@ describe('places from addresses and back', () => {
     const ij = decodeSector('tavu-mirel');
     expect(ij).not.toBeNull();
     const narrow = narrowRing();
-    expect(Math.abs(unzigzagJ(ij?.[1] ?? 0))).toBeGreaterThan(sectorCounts(narrow).maxAbsJ);
+    expect(Math.abs(ij?.[1] ?? 0)).toBeGreaterThan(sectorCounts(narrow).maxAbsJ);
     expect(placeFromAddress(narrow, addr('/r/thin/tavu-mirel'))).toBeNull();
   });
 
@@ -97,9 +95,17 @@ describe('places from addresses and back', () => {
     expect(at(-spec.widthM / 2).j).toBe(-sectorCounts(spec).maxAbsJ);
   });
 
-  it('zigzags signed j into the sector word and back', () => {
-    for (const j of [0, -1, 1, -2, 2, 37, -38]) expect(unzigzagJ(zigzagJ(j))).toBe(j);
-    expect([0, -1, 1, -2].map(zigzagJ)).toEqual([0, 1, 2, 3]);
+  it('names a sector with signed j exactly as the address package does, and back', () => {
+    // Catches j being zigzagged twice (once here, once in encodeSector).
+    const size = sectorSizeM(spec);
+    for (const j of [-2, -1, 0, 1, 2]) {
+      const s = sectorOf(spec, { ts0: 0, s: 0, u: j * size, h: 0 });
+      expect(s.j).toBe(j);
+      expect(s.sector).toBe(encodeSector(0, j));
+      expect(decodeSector(s.sector)).toEqual([0, j]);
+      const back = placeFromAddress(spec, addr(`/r/amber-hollow/${s.sector}/0,0`));
+      expect(back?.pos.u).toBeCloseTo(j * size, 6);
+    }
   });
 
   it('turns ?t= into game time and back', () => {

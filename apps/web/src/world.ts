@@ -48,23 +48,12 @@ function maxAbsJ(size: number, width: number): number {
   return Math.max(0, Math.ceil(width / (2 * size) + 0.5) - 1);
 }
 
-/**
- * Signed j in the sector word, by zigzag (0, -1, 1, -2, ... as 0, 1, 2, 3, ...). The
- * address package will carry signed j itself; then delete these two and pass j through.
- */
-export function zigzagJ(j: number): number {
-  return j >= 0 ? 2 * j : -2 * j - 1;
-}
-export function unzigzagJ(n: number): number {
-  return n % 2 === 0 ? n / 2 : -(n + 1) / 2;
-}
-
 /** Sectors along, and the largest |j| across. Capped by the sector word range. */
 export function sectorCounts(spec: RingSpec): { along: number; maxAbsJ: number } {
   const size = sectorSizeM(spec);
   return {
     along: Math.min(Math.ceil(spec.circumferenceM / size), SECTOR_I_LIMIT),
-    maxAbsJ: Math.min(maxAbsJ(size, spec.widthM), Math.floor((SECTOR_J_LIMIT - 1) / 2)),
+    maxAbsJ: Math.min(maxAbsJ(size, spec.widthM), SECTOR_J_LIMIT - 1),
   };
 }
 
@@ -92,7 +81,7 @@ export function placeFromAddress(spec: RingSpec, a: WorldAddress): Place | null 
     const ij = decodeSector(a.sector);
     if (!ij) return null;
     const counts = sectorCounts(spec);
-    const j = unzigzagJ(ij[1]);
+    const j = ij[1];
     if (ij[0] >= counts.along || Math.abs(j) > counts.maxAbsJ) return null;
     along = alongCentre(ij[0], size, spec.circumferenceM) + (a.x ?? 0) * 1000;
     u = acrossCentre(j, size, W) + (a.y ?? 0) * 1000;
@@ -118,7 +107,7 @@ export function sectorOf(
   const j = Math.min(Math.max(Math.floor(u / size + 0.5), -counts.maxAbsJ), counts.maxAbsJ);
   const x = (along - alongCentre(i, size, spec.circumferenceM)) / 1000;
   const y = (u - acrossCentre(j, size, spec.widthM)) / 1000;
-  return { sector: encodeSector(i, zigzagJ(j)), i, j, x, y };
+  return { sector: encodeSector(i, j), i, j, x, y };
 }
 
 /** Game time for `?t=` at a place. */

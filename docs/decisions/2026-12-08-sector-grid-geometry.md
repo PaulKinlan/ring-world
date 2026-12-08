@@ -27,8 +27,8 @@ the ring's width.
 - A sector's centre is the middle of the part of it that is on the ring. A ring narrower
   than one sector has only `j = 0`, centred on the centre line.
 - In link text, signed `j` is carried by zigzag (`n = j >= 0 ? 2j : -2j - 1`) inside the
-  existing second sector word (the `address` package; until it supports signed `j`, the
-  app shell maps it with `zigzagJ` / `unzigzagJ` in `apps/web/src/world.ts`).
+  existing second sector word; the `address` package does this (`encodeSector(i, j)` takes
+  and `decodeSector` returns signed `j`).
 - `x` is kilometres along from the sector's centre in the spin direction, `y` kilometres
   toward `+u`.
 - A sector past the ring's last one (along, or `|j|` past the rim) is an error, and the
