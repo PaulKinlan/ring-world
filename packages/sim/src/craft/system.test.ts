@@ -120,8 +120,14 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
       preDashVelH + DEFAULT_CRAFT_TUNING.suit.suitDashUpMps - 1,
     );
 
-    // Verify recharge delay holds energy flat immediately after dash ignition.
+    // Verify recharge delay holds energy flat immediately after dash ignition,
+    // and survives non-finite or negative dtS without poisoning rechargeDelayS.
     const energyAtDash = afterDash?.energy ?? 1;
+    const delayAtDash = afterDash?.rechargeDelayS ?? 0;
+    expect(delayAtDash).toBeGreaterThan(0);
+    stepWorld(suited, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), cSuit, Number.NaN);
+    stepWorld(suited, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), cSuit, -1);
+    expect(getCraftState(suited)?.rechargeDelayS).toBe(delayAtDash);
     stepWorld(suited, systems, input({ moveY: 1, buttons: 0, jumpPresses: 2 }), cSuit);
     expect(getCraftState(suited)?.energy).toBe(energyAtDash);
 
@@ -230,13 +236,42 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
       expect(getCraftState(w)?.discontinuity).toBe(true);
       expect(w.view.pos.ts0).toBe(20);
 
-      // Ring switch flags discontinuity.
+      // Ring switch at identical (ts0, s, u) with higher ground must not restore old ring's height.
+      const prevPos = { ...w.view.pos };
       setPlayerGround(w, groundB);
       setCraftGround(w, groundB);
-      setRing(w, specB, { ts0: 3, s: 8, u: 0, h: 20 }, [0, 0]);
+      setRing(
+        w,
+        specB,
+        { ts0: prevPos.ts0, s: prevPos.s, u: prevPos.u, h: 10 + EYE_HEIGHT_M },
+        [0, 0],
+      );
       stepWorld(w, systems, input(), consumed);
       expect(getCraftState(w)?.discontinuity).toBe(true);
-      expect(w.view.pos.ts0).toBe(3);
+      expect(w.view.pos.ts0).toBe(prevPos.ts0);
+      expect(w.view.pos.h).toBeGreaterThanOrEqual(
+        10 +
+          DEFAULT_CRAFT_TUNING.flycycle.minClearanceM +
+          DEFAULT_CRAFT_TUNING.flycycle.eyeOffsetM -
+          1e-4,
+      );
+
+      // Suit tier with active rechargeDelayS survives dtS = NaN and dtS = -1 without poisoning.
+      setCraftTier(w, 'suit');
+      const suitSt = getCraftState(w);
+      expect(suitSt?.tier).toBe('suit');
+      stepWorld(w, systems, input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }), consumed);
+      stepWorld(w, systems, input({ jumpPresses: 1 }), consumed);
+      stepWorld(w, systems, input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }), consumed);
+      // Land quickly or force grounded on flat groundB, then verify rechargeDelayS resists NaN/-1.
+      teleport(w, { ts0: 3, s: 8, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed);
+      const delayBefore = getCraftState(w)?.rechargeDelayS ?? 0;
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed, Number.NaN);
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed, -1);
+      expect(getCraftState(w)?.rechargeDelayS).toBe(delayBefore);
+      mountCraft(w, 'flycycle');
+      stepWorld(w, systems, input({ jumpPresses: 2 }), consumed);
 
       // Survives NaN/Infinity inputs and dtS <= 0 without corrupting state.
       stepWorld(

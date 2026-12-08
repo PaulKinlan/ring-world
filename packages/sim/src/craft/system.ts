@@ -104,8 +104,15 @@ export const system: System = {
       const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
 
       if (rt.suitDashActive) {
-        const gH = ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u);
-        const teleported = !rt.hasLastEye || posChangedExternally(view.prev, rt.lastEyePos, C, gH);
+        const teleported =
+          !ringChanged &&
+          (!rt.hasLastEye ||
+            posChangedExternally(
+              view.prev,
+              rt.lastEyePos,
+              C,
+              ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u),
+            ));
         if (ringChanged || teleported) {
           rt.suitDashActive = false;
           rt.wasAirborne = false;
@@ -158,17 +165,21 @@ export const system: System = {
       }
 
       const grounded = playerState ? playerState.grounded : true;
+      const validDt = Number.isFinite(dtS) && dtS > 0;
       // Recharge capacitor during ordinary walking / falling.
-      if (state.rechargeDelayS > 0) {
-        state.rechargeDelayS = Math.max(0, state.rechargeDelayS - dtS);
-      } else if (state.energy < 1 && Number.isFinite(dtS) && dtS > 0) {
-        const rate = grounded
-          ? suitParams.rechargeRateGroundedPerS
-          : suitParams.rechargeRateAirbornePerS;
-        state.energy = Math.min(1, state.energy + rate * dtS);
+      if (validDt) {
+        if (state.rechargeDelayS > 0) {
+          state.rechargeDelayS = Math.max(0, state.rechargeDelayS - dtS);
+        } else if (state.energy < 1) {
+          const rate = grounded
+            ? suitParams.rechargeRateGroundedPerS
+            : suitParams.rechargeRateAirbornePerS;
+          state.energy = Math.min(1, state.energy + rate * dtS);
+        }
       }
 
       if (
+        validDt &&
         !ringChanged &&
         rt.wasAirborne &&
         jumpPressed &&
@@ -253,8 +264,15 @@ export const system: System = {
     // --- Mounted craft tiers: 'flycycle' and 'ship' ---
     const params = DEFAULT_CRAFT_TUNING[state.tier];
     const ringChanged = rt.lastRing !== ring;
-    const gHPrev = ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u);
-    const teleported = !rt.hasLastEye || posChangedExternally(view.prev, rt.lastEyePos, C, gHPrev);
+    const teleported =
+      !ringChanged &&
+      (!rt.hasLastEye ||
+        posChangedExternally(
+          view.prev,
+          rt.lastEyePos,
+          C,
+          ground.heightAt(view.prev.ts0, view.prev.s, view.prev.u),
+        ));
     let forcedDiscontinuity = false;
 
     if (ringChanged || teleported) {
