@@ -32,8 +32,8 @@ Two separate gaps caused `?flags=atmo-hifi` in the real game and `12`-flag `ref-
   - `node tools/check/src/cli.ts` — `repo checks passed: layers, imports, determinism, task files, wgsl`.
   - `pnpm --filter @arcward/web build` — PASS (`362 modules`, `331 ms`).
 - **Unit tests (Node):**
-  - `pnpm --filter @arcward/render exec vitest run --project node` — `76/76` files, `467/467` PASS (`3.27 s`).
-  - `pnpm --filter @arcward/web exec vitest run --project node` — `32/32` files, `192/192` PASS (`5.83 s`).
+  - `pnpm --filter @arcward/render exec vitest run --project node` — `78/78` files, `472/472` PASS (`4.65 s`, post-merge `main@b6cbea0`).
+  - `pnpm --filter @arcward/web exec vitest run --project node` — `32/32` files, `195/195` PASS (`5.31 s`, post-merge `main@b6cbea0`).
 - **Browser WebGPU tests (`chromium-isolated`, headless Chromium):**
   - `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/atmosphere-hifi/pass.browser.test.ts src/atmosphere/pass.browser.test.ts src/sky/pass.browser.test.ts` — `3/3` files, `24/24` PASS (`1.91 s`; `atmo-hifi-seam-128x72.json` `0.02%`, `atmos-seam-128x72.json` `0.00%`).
   - `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/skeleton/skeleton.browser.test.ts` — `1/1` file, `13/13` PASS (`19.42 s`).
