@@ -1,10 +1,5 @@
+import { GPU_PASS_BUDGETS_MS, PASS_ORDER, RENDER_TARGETS, renderTargetExtent } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import {
-  PASS_ORDER_REFLECTIONS,
-  REFLECTION_FORMAT,
-  REFLECTIONS_GPU_BUDGET_MS,
-  renderTargetExtent,
-} from './contract-mirror.ts';
 import createReflectionsPass, { flag, REFLECTION_AT_WGSL, ReflectionsPass } from './pass.ts';
 
 describe('ReflectionsPass contract', () => {
@@ -14,9 +9,10 @@ describe('ReflectionsPass contract', () => {
     expect(pass).toBeInstanceOf(ReflectionsPass);
     expect(pass.name).toBe('reflections');
     expect(pass.order).toBe(275);
-    expect(pass.order).toBe(PASS_ORDER_REFLECTIONS);
-    expect(REFLECTION_FORMAT).toBe('rgba16float');
-    expect(REFLECTIONS_GPU_BUDGET_MS).toEqual({ laptop: 0.2, hero: 0.5 });
+    expect(pass.order).toBe(PASS_ORDER.reflections);
+    expect(RENDER_TARGETS.reflection.format).toBe('rgba16float');
+    expect(GPU_PASS_BUDGETS_MS.laptop.sceneCopyAndReflections).toBeGreaterThanOrEqual(0.2);
+    expect(GPU_PASS_BUDGETS_MS.hero.sceneCopyAndReflections).toBeGreaterThanOrEqual(0.5);
     expect(renderTargetExtent(1920, 0.5)).toBe(960);
     expect(renderTargetExtent(1081, 0.5)).toBe(541);
     pass.destroy();

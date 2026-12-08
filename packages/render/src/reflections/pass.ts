@@ -3,13 +3,41 @@
 // All compute stages (dirty-checked probe bake + roughness pre-filter, reversed-Z Hi-Z init/down,
 // water SSR, 3x3-clamped temporal resolve, and optional hero wet-opaque SSR) share a single
 // `GPUComputePassEncoder` to stay lean on tile-based GPUs (Apple Metal 3).
-import type { Quality, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import {
-  PASS_ORDER_REFLECTIONS,
-  REFLECTION_FORMAT,
-  type ReflectionFrameContext,
-} from './contract-mirror.ts';
+  type FrameContext,
+  type FrameTargets,
+  PASS_ORDER,
+  type Quality,
+  RENDER_TARGETS,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
 import { DEFAULT_ARCH_BRIGHTNESS, type ProbeLightState, ReflectionProbe } from './probe.ts';
+
+const REFLECTION_FORMAT = RENDER_TARGETS.reflection.format;
+
+/** Extended `FrameTargets` accepted by `ReflectionsPass.encode(ctx)`. */
+export interface ReflectionFrameTargets extends FrameTargets {
+  readonly textures?: Readonly<{ reflection?: GPUTexture }>;
+  /** Optional full-precision `depth32float` water depth (issue #349 option 1). */
+  waterDepth?: GPUTextureView;
+  /** Optional `COPY_DST` destination handle if supplied directly. */
+  reflectionTexture?: GPUTexture;
+}
+
+/** Extended `FrameContext` accepted by `ReflectionsPass.encode(ctx)`. */
+export interface ReflectionFrameContext extends FrameContext {
+  targets?: ReflectionFrameTargets;
+  /** Camera-relative water level in metres (`waterLevelM - camH`), computed in float64 (#349). */
+  waterHeightCamRelM?: number;
+  sunDir?: readonly [number, number, number];
+  skyLight?: number;
+  warmth?: number;
+  archBrightness?: number;
+  resetHistory?: boolean;
+}
+
 import reflectionAtWgsl from './reflection-at.wgsl?raw';
 import {
   DEFAULT_MAX_TRACE_DIST_M,
@@ -62,7 +90,7 @@ const DEFAULT_SUN: readonly [number, number, number] = [0.7, 0.2, 0.685565];
 
 export class ReflectionsPass implements RenderPass {
   readonly name = 'reflections';
-  readonly order = PASS_ORDER_REFLECTIONS;
+  readonly order = PASS_ORDER.reflections;
 
   #probe: ReflectionProbe | null = null;
   #ssr: SsrEngine | null = null;
@@ -254,7 +282,7 @@ export class ReflectionsPass implements RenderPass {
     o.motionView = targets.views.motion ?? null;
     o.colorViewForWetAdd = ctx.colorView;
     o.colorFormat = REFLECTION_FORMAT;
-    o.copyToReflectionTexture = targets.reflectionTexture ?? null;
+    o.copyToReflectionTexture = targets.textures?.reflection ?? targets.reflectionTexture ?? null;
     o.sceneWidth = targets.internalWidth;
     o.sceneHeight = targets.internalHeight;
     o.quality = ctx.quality;

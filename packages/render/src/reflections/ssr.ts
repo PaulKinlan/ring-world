@@ -1,19 +1,21 @@
 // Hierarchical-depth screen-space reflection engine, reversed-Z max Hi-Z pyramid, temporal
 // 3x3-clamped reprojection resolve, and pure CPU geometry helpers (docs/tasks/render-reflections.md).
-import { FRAME_UNIFORMS_WGSL, type Quality } from '@arcward/core';
+import {
+  FRAME_UNIFORMS_WGSL,
+  QUALITY_LEVEL_OF,
+  QUALITY_TIERS,
+  type Quality,
+  RENDER_TARGETS,
+  renderTargetExtent,
+} from '@arcward/core';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { DEPTH_RECONSTRUCT_WGSL } from '../wgsl/depth.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
-import {
-  QUALITY_LEVEL_OF,
-  REFLECTION_FORMAT,
-  REFLECTION_SCALE,
-  REFLECTION_SSR_OPAQUE,
-  renderTargetExtent,
-} from './contract-mirror.ts';
 import hizWgsl from './hiz.wgsl?raw';
 import { PROBE_MIPS } from './probe.ts';
 import ssrBodyWgsl from './ssr.wgsl?raw';
+
+const REFLECTION_FORMAT = RENDER_TARGETS.reflection.format;
 
 export const HIZ_MAX_MIPS = 6;
 export const DEFAULT_EDGE_MARGIN = 0.16;
@@ -142,10 +144,10 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 export function ssrConfigForQuality(quality: Quality): SsrTierConfig {
   const level = QUALITY_LEVEL_OF[quality];
   return {
-    scale: REFLECTION_SCALE[level],
+    scale: QUALITY_TIERS[level].reflectionScale,
     maxSteps: level === 'laptop' ? 20 : 32,
     binarySteps: level === 'laptop' ? 4 : 5,
-    ssrOpaque: REFLECTION_SSR_OPAQUE[level],
+    ssrOpaque: QUALITY_TIERS[level].ssrOpaque,
   };
 }
 
