@@ -7,3 +7,17 @@ stand-ins, wire the worldgen overview into the sky, run the GPU benchmarks, writ
 ## Log
 
 - 06:30 UTC: claimed #40, started this log.
+- 06:35 UTC: found the deployed page drew no terrain at all: the render worker never made a
+  job pool of `RenderInit.worldgen` (issue #148, open since wave 3), so `TerrainPass` had
+  no pool and drew 0 tiles, and the sky only ever had its stand-in overview.
+- PR 1 (this branch, fixes #148): `@arcward/render` gains two small, generic hooks
+  (`RendererOptions.onPasses`, `startRenderWorker(scope, hooks)`), no `core` change.
+  The wiring itself is in `apps/web/src/integration/worldgen-link.ts`, used by the render
+  worker entry: one `JobPool<GenJob, GenResult>` over the worldgen ports, `setRing`
+  broadcast before any job, the pool handed to every pass with `setJobPool` (terrain), and
+  the real overview (`genOverview`, split into row bands, one per worker, priority ahead
+  of tiles) uploaded to the sky pass, cached per ring and re-uploaded after device recovery.
+- Checked headless (software WebGPU, ANGLE Vulkan) on all four presets: terrain draws;
+  overview arrives in 369 ms on a great ring (16384 x 32) and 136 ms on a small ring
+  (4096 x 32). Budget `overviewMs` 300 ms is for real hardware; the great ring is to be
+  checked on Paul's Mac.

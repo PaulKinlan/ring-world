@@ -9,7 +9,9 @@ import {
   type MainToRender,
   PROTOCOL_VERSION,
   type RenderInit,
+  type RenderPass,
   type RenderToMain,
+  type RingSpec,
   VIEW_SNAPSHOT_BYTES,
   type WorkerScope,
 } from '@arcward/core';
@@ -23,8 +25,18 @@ export interface RenderWorker {
   stop(): void;
 }
 
+/** Hooks for the page's render worker entry, to wire in what the render package may not import. */
+export interface RenderWorkerHooks {
+  /** Called with `init` before the renderer is created, e.g. to make a job pool of `worldgen`. */
+  onInit?: (init: RenderInit) => void;
+  /** Called on every `setRing` from main, before the renderer sees it. */
+  onRing?: (spec: RingSpec) => void;
+  /** See `RendererOptions.onPasses`. */
+  onPasses?: (passes: readonly RenderPass[], ring: RingSpec) => void;
+}
+
 /** Wires a worker scope to a Renderer. Call once, in the render worker's entry file. */
-export function startRenderWorker(scope: WorkerScope): RenderWorker {
+export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
   let renderer: Renderer | null = null;
   let input: SnapshotReader | null = null;
   let running = false;
@@ -76,6 +88,11 @@ export function startRenderWorker(scope: WorkerScope): RenderWorker {
   const init = async (m: RenderInit): Promise<void> => {
     initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
     installWorkerErrorHooks(scope);
+    try {
+      hooks.onInit?.(m);
+    } catch (e) {
+      obs.error(e, { kind: 'render.onInit' });
+    }
     const flags = new Set(m.flags);
     const view = new SnapshotReader(asShared(m.snapshots.view), {
       name: 'view',
@@ -93,6 +110,7 @@ export function startRenderWorker(scope: WorkerScope): RenderWorker {
       view,
       input,
       onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
+      ...(hooks.onPasses ? { onPasses: hooks.onPasses } : {}),
     });
     try {
       const gpu = await r.start();
@@ -119,6 +137,13 @@ export function startRenderWorker(scope: WorkerScope): RenderWorker {
     const m = ev.data as unknown;
     if (!isMessage(m)) return;
     const msg = m as MainToRender;
+    if (msg.type === 'setRing') {
+      try {
+        hooks.onRing?.(msg.spec);
+      } catch (e) {
+        obs.error(e, { kind: 'render.onRing' });
+      }
+    }
     if (msg.type === 'init') {
       if (renderer || running) return;
       void init(msg);

@@ -14,4 +14,4 @@ export { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from './frame/targets.ts';
 export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
-export { type RenderWorker, startRenderWorker } from './worker.ts';
+export { type RenderWorker, type RenderWorkerHooks, startRenderWorker } from './worker.ts';
