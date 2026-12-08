@@ -1,0 +1,245 @@
+import type { Rgb } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { luminanceRec709 } from './exposure.ts';
+import {
+  acesFitted,
+  applyGradePreset,
+  computeStarWhiteBalance,
+  DEFAULT_POST_DIALS,
+  DEMO_BLOOM_MIX,
+  demoPostReference,
+  evaluateTonemapCpu,
+  GRADE_PRESETS,
+  packTonemapParams,
+  REFERENCE_STAR_RGB,
+  TONEMAP_PARAMS_FLOATS,
+} from './tonemap.ts';
+
+describe('ACES-fitted filmic tone map', () => {
+  it('is monotonically non-decreasing across the full HDR luminance range for greyscale and colour ramps', () => {
+    const hues: readonly Rgb[] = [
+      [1, 1, 1],
+      [1.0, 0.65, 0.3], // golden sunlight
+      [0.25, 0.55, 1.0], // sky scatter
+      [0.62, 0.11, 0.05], // crimson foliage
+      [0.25, 0.45, 0.12], // grass downs
+    ];
+    for (const hue of hues) {
+      let prevL = -1;
+      for (let i = 0; i <= 160; i++) {
+        const scale = i === 0 ? 0 : 0.001 * 1.1 ** i;
+        const mapped = acesFitted([hue[0] * scale, hue[1] * scale, hue[2] * scale]);
+        for (const ch of mapped) {
+          expect(Number.isFinite(ch)).toBe(true);
+          expect(ch).toBeGreaterThanOrEqual(0);
+          expect(ch).toBeLessThanOrEqual(1);
+        }
+        const lum = luminanceRec709(mapped[0], mapped[1], mapped[2]);
+        expect(lum).toBeGreaterThanOrEqual(prevL - 1e-6);
+        prevL = lum;
+      }
+    }
+
+    // Strict increase for midtone neutrals.
+    const lo = acesFitted([0.05, 0.05, 0.05])[0];
+    const mid = acesFitted([0.5, 0.5, 0.5])[0];
+    const hi = acesFitted([5.0, 5.0, 5.0])[0];
+    expect(lo).toBeGreaterThan(0);
+    expect(mid).toBeGreaterThan(lo);
+    expect(hi).toBeGreaterThan(mid);
+    expect(hi).toBeLessThanOrEqual(1);
+  });
+
+  it('matches demos/proof-of-look POST defaults within 2% across radiance, bloom and UV positions', () => {
+    const hdrSamples: readonly Rgb[] = [
+      [0, 0, 0],
+      [0.01, 0.012, 0.018],
+      [0.08, 0.06, 0.04],
+      [0.22, 0.25, 0.14],
+      [0.5, 0.5, 0.5],
+      [1.2, 0.78, 0.42],
+      [2.8, 2.2, 1.6],
+      [8.0, 5.5, 3.0],
+      [40.0, 36.0, 28.0],
+    ];
+    const bloom: Rgb = [0.6, 0.45, 0.3];
+    const uvs: readonly (readonly [number, number])[] = [
+      [0.5, 0.5],
+      [0.2, 0.35],
+      [0.05, 0.95],
+    ];
+    let maxDiff = 0;
+    for (const hdr of hdrSamples) {
+      for (const uv of uvs) {
+        const fragPos: readonly [number, number] = [uv[0] * 1280, uv[1] * 720];
+        const expected = demoPostReference({
+          hdr,
+          bloom,
+          exposure: 1.0,
+          bloomMix: DEMO_BLOOM_MIX,
+          uv,
+          fragPos,
+          grainSeed: 17,
+          includeGrain: true,
+        });
+        const actual = evaluateTonemapCpu({
+          hdr,
+          bloom,
+          exposure: 1.0,
+          dials: DEFAULT_POST_DIALS,
+          uv,
+          fragPos,
+          grainSeed: 17,
+          gammaEncode: true,
+        });
+        for (let c = 0; c < 3; c++) {
+          maxDiff = Math.max(maxDiff, Math.abs((actual[c] ?? 0) - (expected[c] ?? 0)));
+        }
+      }
+    }
+    expect(maxDiff).toBeLessThan(0.02);
+  });
+
+  it('keeps the full default tonemap curve monotonic in exposure-scaled luminance', () => {
+    let prevL = -1;
+    const noGrain = { ...DEFAULT_POST_DIALS, grain: 0 };
+    for (let i = 0; i <= 120; i++) {
+      const v = i === 0 ? 0 : 0.002 * 1.1 ** i;
+      const out = evaluateTonemapCpu({
+        hdr: [v, v, v],
+        bloom: [v, v, v],
+        exposure: 1.0,
+        dials: noGrain,
+        uv: [0.5, 0.5],
+        gammaEncode: true,
+      });
+      const lum = luminanceRec709(out[0], out[1], out[2]);
+      expect(lum).toBeGreaterThanOrEqual(prevL - 1e-6);
+      prevL = lum;
+    }
+  });
+});
+
+describe('star-class white balance and art dials', () => {
+  it('returns neutral [1, 1, 1] for the solar yellow reference star and luminance-normalizes shifts', () => {
+    const yellow = computeStarWhiteBalance(REFERENCE_STAR_RGB, 0.25);
+    expect(yellow[0]).toBeCloseTo(1, 5);
+    expect(yellow[1]).toBeCloseTo(1, 5);
+    expect(yellow[2]).toBeCloseTo(1, 5);
+
+    // Zero strength always disables white-balance correction.
+    expect(computeStarWhiteBalance([1.0, 0.522, 0.195], 0)).toEqual([1, 1, 1]);
+
+    // Red dwarf boosts cool blue relative to red while keeping luminance gain = 1.
+    const red = computeStarWhiteBalance([1.0, 0.522, 0.195], 0.25);
+    expect(red[2]).toBeGreaterThan(red[0]);
+    expect(luminanceRec709(red[0], red[1], red[2])).toBeCloseTo(1, 5);
+
+    // White F/A star shifts warmer (more red relative to blue) while keeping luminance gain = 1.
+    const white = computeStarWhiteBalance([0.829, 0.842, 1.0], 0.25);
+    expect(white[0]).toBeGreaterThan(white[2]);
+    expect(luminanceRec709(white[0], white[1], white[2])).toBeCloseTo(1, 5);
+  });
+
+  it('responds cleanly to lift, gamma, gain, vignette, bloom and grain dials', () => {
+    const base = evaluateTonemapCpu({
+      hdr: [0.3, 0.3, 0.3],
+      bloom: [2.0, 2.0, 2.0],
+      exposure: 1.0,
+      dials: { ...DEFAULT_POST_DIALS, grain: 0 },
+      uv: [0.1, 0.1],
+    });
+    const noBloom = evaluateTonemapCpu({
+      hdr: [0.3, 0.3, 0.3],
+      bloom: [2.0, 2.0, 2.0],
+      exposure: 1.0,
+      dials: { ...DEFAULT_POST_DIALS, grain: 0 },
+      artDialBloom: 0,
+      uv: [0.1, 0.1],
+    });
+    const lifted = evaluateTonemapCpu({
+      hdr: [0.0, 0.0, 0.0],
+      bloom: [0.0, 0.0, 0.0],
+      exposure: 1.0,
+      dials: { ...DEFAULT_POST_DIALS, grain: 0, lift: [0.1, 0.05, 0.0] },
+      uv: [0.5, 0.5],
+    });
+    const brighterGamma = evaluateTonemapCpu({
+      hdr: [0.3, 0.3, 0.3],
+      bloom: [2.0, 2.0, 2.0],
+      exposure: 1.0,
+      dials: { ...DEFAULT_POST_DIALS, grain: 0, gamma: [1.3, 1.3, 1.3] },
+      uv: [0.1, 0.1],
+    });
+    const higherGain = evaluateTonemapCpu({
+      hdr: [0.3, 0.3, 0.3],
+      bloom: [2.0, 2.0, 2.0],
+      exposure: 1.0,
+      dials: { ...DEFAULT_POST_DIALS, grain: 0, gain: [1.25, 1.25, 1.25] },
+      uv: [0.1, 0.1],
+    });
+    const noVignette = evaluateTonemapCpu({
+      hdr: [0.3, 0.3, 0.3],
+      bloom: [2.0, 2.0, 2.0],
+      exposure: 1.0,
+      dials: { ...DEFAULT_POST_DIALS, grain: 0, vignette: 0 },
+      uv: [0.1, 0.1],
+    });
+
+    expect(noBloom[0]).toBeLessThan(base[0]);
+    expect(lifted[0]).toBeGreaterThan(lifted[1]);
+    expect(lifted[1]).toBeGreaterThan(lifted[2]);
+    expect(brighterGamma[0]).toBeGreaterThan(base[0]);
+    expect(higherGain[0]).toBeGreaterThan(base[0]);
+    expect(noVignette[0]).toBeGreaterThan(base[0]);
+  });
+
+  it('applies dithering grain in sRGB display space on -srgb targets (gammaEncode=false)', () => {
+    let maxSrgbCode = 0;
+    for (let x = 0; x < 64; x++) {
+      const lin = evaluateTonemapCpu({
+        hdr: [0, 0, 0],
+        bloom: [0, 0, 0],
+        exposure: 1,
+        dials: DEFAULT_POST_DIALS,
+        uv: [0.5, 0.5],
+        fragPos: [x + 0.5, x * 3 + 0.5],
+        gammaEncode: false,
+      })[0];
+      const enc = lin <= 0.0031308 ? lin * 12.92 : 1.055 * lin ** (1 / 2.4) - 0.055;
+      if (enc * 255 > maxSrgbCode) maxSrgbCode = enc * 255;
+    }
+    // Default grain is 1.5 / 255 centered around 0 -> peak +0.75 code values even at black.
+    expect(maxSrgbCode).toBeGreaterThan(0.5);
+    expect(maxSrgbCode).toBeLessThanOrEqual(0.7501);
+  });
+
+  it('packs TonemapParams into 32 aligned floats and provides named grade presets', () => {
+    expect(Object.keys(GRADE_PRESETS)).toEqual(
+      expect.arrayContaining([
+        'arcward-default',
+        'golden-hour',
+        'high-day',
+        'long-dusk',
+        'neutral',
+      ]),
+    );
+    const dusk = applyGradePreset(DEFAULT_POST_DIALS, 'long-dusk');
+    expect(dusk.shadowTint[2]).toBeGreaterThan(dusk.shadowTint[0]);
+
+    const buf = new Float32Array(TONEMAP_PARAMS_FLOATS);
+    packTonemapParams(buf, {
+      dials: DEFAULT_POST_DIALS,
+      whiteBalance: [1.02, 1.0, 0.96],
+      grainSeed: 42,
+      artDialBloom: 0.5,
+      artDialGrain: 0,
+      exposureCompensationStops: 1.5,
+    });
+    expect(buf[0]).toBeCloseTo(DEMO_BLOOM_MIX * 0.5, 6);
+    expect(buf[2]).toBeCloseTo(1.5, 6);
+    expect(buf[4]).toBeCloseTo(1.02, 6);
+    expect(buf[19]).toBe(0); // grain disabled when artDialGrain = 0
+    expect(buf[23]).toBe(42);
+  });
+});
