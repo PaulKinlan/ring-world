@@ -125,9 +125,10 @@ describe('light schemes follow design section 02', () => {
     return (opts.find((o) => o.kind === kind)?.weight ?? 0) / total;
   };
 
-  it('great rings use shadow squares only; no other class can', () => {
+  it('rings with their star inside use shadow squares only; no other ring can', () => {
+    expect(ringClass('great').starInside).toBe(true);
     expect(ringClass('great').light.map((l) => l.kind)).toEqual(['squares']);
-    for (const rc of ringClasses.filter((r) => r.id !== 'great')) {
+    for (const rc of ringClasses.filter((r) => !r.starInside)) {
       expect(rc.light.some((l) => l.kind === 'squares')).toBe(false);
       expect(rc.light.some((l) => l.kind === 'orbital')).toBe(true);
     }
@@ -153,6 +154,23 @@ describe('loading by folder scan', () => {
     expect(validateContent(c)).toEqual([]);
   });
 
+  it('picks up a new ring class and star class with no code change (the sets are open)', () => {
+    const c = loadContent({
+      ...real,
+      ringClasses: {
+        ...real.ringClasses,
+        ...import.meta.glob('./fixtures/discovery/ring-classes/*.json', { eager: true }),
+      },
+      starClasses: {
+        ...real.starClasses,
+        ...import.meta.glob('./fixtures/discovery/star-classes/*.json', { eager: true }),
+      },
+    });
+    expect(c.ringClasses.map((r) => r.id)).toContain('spindle');
+    expect(c.starClasses.map((s) => s.id)).toContain('blue');
+    expect(formatIssues(validateContent(c))).toBe('');
+  });
+
   it('reports a file whose root is not an object by name, instead of throwing', () => {
     const c = loadContent({
       ...real,
@@ -173,7 +191,7 @@ describe('loading by folder scan', () => {
       ringClasses: import.meta.glob('./fixtures/bad/ring-classes/huge.json', { eager: true }),
     });
     const text = formatIssues(validateContent(c));
-    expect(text).toContain('huge.json: /id: "huge" is not one of');
+    expect(text).toContain('huge.json: /id: "Huge!" does not match');
     expect(text).toContain('huge.json: /: unknown property "colour"');
     expect(text).toContain('huge.json: /: missing required property "gravityG"');
     expect(text).toContain('huge.json: /radiusM/0: -1 is below the minimum 0');

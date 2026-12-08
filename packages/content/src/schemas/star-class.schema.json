@@ -20,7 +20,11 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "id": { "enum": ["yellow", "orange", "red", "white", "binary"] },
+    "id": {
+      "description": "Same as the file name. Open set: a new class is a new file.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
     "name": { "type": "string", "minLength": 1 },
     "spectralType": { "type": "string", "minLength": 1 },
     "drawWeight": { "type": "number", "minimum": 0 },

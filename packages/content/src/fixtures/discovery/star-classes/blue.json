@@ -1,0 +1,20 @@
+{
+  "id": "blue",
+  "name": "Blue giant (test)",
+  "spectralType": "B",
+  "drawWeight": 0.01,
+  "temperatureK": 5800,
+  "luminositySun": [
+    0.6,
+    1.5
+  ],
+  "typicalLuminositySun": 1.0,
+  "radiusSun": 1.0,
+  "colorRGB": [
+    1.0,
+    0.882,
+    0.828
+  ],
+  "typicalDistanceM": 149600000000.0,
+  "angularRadiusRad": 0.0046505
+}

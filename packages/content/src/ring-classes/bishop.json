@@ -3,6 +3,7 @@
   "id": "bishop",
   "name": "Bishop ring",
   "summary": "The smallest class: wide for its radius, the arch a broad band across the sky. Orbits its star or is lit by its builders.",
+  "starInside": false,
   "drawWeight": 0.1,
   "radiusM": [5.0e5, 2.0e6],
   "widthM": [2.0e5, 8.0e5],

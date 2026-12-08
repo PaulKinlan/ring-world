@@ -198,26 +198,34 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
       }
       // 02: only a ring with its star inside can use shadow squares, and such a ring has no other way to have night.
       if (opt.kind === 'squares') {
-        if (rc.id !== 'great')
-          add(file, `${at}: shadow squares need the star inside the ring (great rings only, 02)`);
+        if (!rc.starInside)
+          add(file, `${at}: shadow squares need the star inside the ring (starInside, 02)`);
         if (!opt.plateCount || !opt.dayLengthS)
           add(file, `${at}: squares need plateCount and dayLengthS`);
       }
       if (opt.kind === 'orbital') {
-        if (rc.id === 'great')
-          add(file, `${at}: a great ring's star is inside it, so it cannot orbit one (02)`);
+        if (rc.starInside)
+          add(file, `${at}: the star is inside this ring, so it cannot orbit one (02)`);
         if (opt.dayLengthS)
           add(file, `${at}: orbital day length is the rotation period, do not set dayLengthS`);
         if (!opt.tiltRad) add(file, `${at}: orbital needs tiltRad`);
       }
       if (opt.kind === 'artificial') {
-        if (rc.id === 'great') add(file, `${at}: great rings use shadow squares only (02)`);
+        if (rc.starInside)
+          add(file, `${at}: a ring with its star inside uses shadow squares only (02)`);
         if (!opt.artificialKinds || !opt.dayLengthS)
           add(file, `${at}: artificial needs artificialKinds and dayLengthS`);
       }
       if (opt.kind !== 'squares' && opt.plateCount)
         add(file, `${at}: plateCount is for squares only`);
       if (opt.kind !== 'orbital' && opt.tiltRad) add(file, `${at}: tiltRad is for orbital only`);
+    }
+  }
+
+  // A ring with its star inside has no other way to have night (02).
+  for (const { file, data: rc } of content.files.ringClasses) {
+    if (rc.starInside && !rc.light.some((l) => l.kind === 'squares')) {
+      add(file, 'starInside rings need a squares light option (02)');
     }
   }
 

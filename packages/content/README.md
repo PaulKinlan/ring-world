@@ -10,6 +10,11 @@ it to the game, with no list to edit.
 | `src/materials/` | `src/schemas/material.schema.json` | terrain material; `id` is stored in tiles, never change it |
 | `src/province-styles/` | `src/schemas/province-style.schema.json` | M1 province style (15) |
 
+The sets are open (decision `2026-12-08-open-ring-classes`): a new ring class, star
+class, material or province style is a new file, with no code change anywhere. Code
+must not switch on class names; what a class does comes from its data (for example
+`starInside` decides which day and night schemes a ring class may use).
+
 Each file names its schema in `$schema`, so editors check it as you type. The file name
 must match the record's `id` (materials: `key`).
 

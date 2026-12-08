@@ -3,6 +3,7 @@
   "id": "small",
   "name": "Small ring",
   "summary": "Halo scale. The ground curls upward within tens of kilometres; rivers and coasts visible on the arch overhead.",
+  "starInside": false,
   "drawWeight": 0.15,
   "radiusM": [2.0e6, 1.5e7],
   "widthM": [1.5e5, 6.0e5],

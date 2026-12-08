@@ -3,6 +3,7 @@
   "id": "orbital",
   "name": "Orbital",
   "summary": "Banks scale. The ring orbits its star; real sunrise and sunset, and the far side shines at night.",
+  "starInside": false,
   "drawWeight": 0.25,
   "radiusM": [8.0e8, 4.0e9],
   "widthM": [2.0e6, 1.2e7],
