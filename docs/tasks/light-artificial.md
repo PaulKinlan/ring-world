@@ -6,7 +6,18 @@ wave: 4
 package: packages/light
 owns:
   - packages/light/src/artificial/**
+  - packages/light/src/light.ts
+  - packages/light/src/light.test.ts
+  - packages/light/src/shader/light-wgsl.ts
+  - packages/light/src/shader/light-mirror.ts
+  - packages/light/src/index.ts
+  - packages/light/workbench/**
   - packages/render/src/sky/artificial/**
+  - packages/render/src/sky/pass.ts
+  - packages/render/src/sky/sky.wgsl
+  - packages/render/src/sky/presets.ts
+  - packages/render/src/sky/workbench.ts
+  - packages/render/workbench/sky.html
   - tools/bench/gpu-checks/light-artificial.ts
 depends_on: [light, render-sky]
 critical_path: false

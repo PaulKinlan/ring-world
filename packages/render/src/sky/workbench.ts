@@ -24,6 +24,8 @@ const DEG = Math.PI / 180;
 export interface SkySceneOptions {
   preset?: SkyPresetId;
   light?: 'squares' | 'orbital' | 'artificial';
+  artificialKind?: 'axis-line' | 'track-sun';
+  condition?: number;
   timeFrac?: number;
   heightM?: number;
   yaw?: number;
@@ -57,9 +59,9 @@ function formatDistance(m: number): string {
  */
 export function timeSForFraction(spec: RingSpec, frac: number): number {
   const dayS = skyDayLengthS(spec);
-  if (spec.light.kind === 'squares') {
-    // For squares with phase = 0, plate 0 centres at s = 0 at timeS = 0 (midnight)
-    // and sunlit gap centres at timeS = 0.5 * dayS (noon). Shift by +0.5 so frac = 0 is noon!
+  if (spec.light.kind === 'squares' || spec.light.kind === 'artificial') {
+    // For squares and artificial (phase = 0), dayFraction = 0 is midnight and 0.5 is noon.
+    // Shift by +0.5 so workbench frac = 0 is local noon, 0.25 dusk, 0.5 midnight, 0.75 dawn.
     return ((frac + 0.5) % 1) * dayS;
   }
   return (frac % 1) * dayS;
@@ -87,6 +89,10 @@ export async function mountSkyWorkbench(): Promise<void> {
   const altVal = document.getElementById('alt-val') as HTMLElement;
   const hazeInput = document.getElementById('haze') as HTMLInputElement;
   const hazeVal = document.getElementById('haze-val') as HTMLElement;
+  const artControlsEl = document.getElementById('art-controls') as HTMLElement | null;
+  const artKindsEl = document.getElementById('art-kinds') as HTMLElement | null;
+  const artCondInput = document.getElementById('art-cond') as HTMLInputElement | null;
+  const artCondVal = document.getElementById('art-cond-val') as HTMLElement | null;
   const toggleBtn = document.getElementById('toggle-hud') as HTMLButtonElement;
 
   const initialPresetId = (q.get('preset') as SkyPresetId | null) ?? 'great';
@@ -103,6 +109,10 @@ export async function mountSkyWorkbench(): Promise<void> {
     timeFrac: num('t', 0),
     heightM: num('h', 320),
     haze: num('haze', startPreset.spec.atmosphere.haze),
+    artificialKind: (q.get('art') === 'track-sun' ? 'track-sun' : 'axis-line') as
+      | 'axis-line'
+      | 'track-sun',
+    artificialCond: Math.min(1, Math.max(0, num('cond', 1))),
     playing: q.get('still') !== '1' && !q.has('t'),
     panRadPerSec: 0,
     hudVisible: q.get('hud') !== '0',
@@ -233,10 +243,50 @@ export async function mountSkyWorkbench(): Promise<void> {
       btn.disabled = disabled;
       btn.setAttribute('aria-pressed', state.spec.light.kind === s.kind ? 'true' : 'false');
       btn.addEventListener('click', () => {
-        applySpec(withLightKind(state.spec, s.kind));
+        applySpec(
+          withLightKind(
+            state.spec,
+            s.kind,
+            s.kind === 'artificial'
+              ? { kind: state.artificialKind, condition: state.artificialCond }
+              : undefined,
+          ),
+        );
         renderControls();
       });
       schemesEl.appendChild(btn);
+    }
+
+    if (artControlsEl && artKindsEl) {
+      const light = state.spec.light;
+      const isArt = light.kind === 'artificial';
+      artControlsEl.hidden = !isArt;
+      if (artCondInput) artCondInput.disabled = !isArt;
+      artKindsEl.replaceChildren();
+      if (light.kind === 'artificial') {
+        const curArt = light.artificial;
+        const artDefs: readonly { kind: 'axis-line' | 'track-sun'; label: string }[] = [
+          { kind: 'axis-line', label: 'Axis line' },
+          { kind: 'track-sun', label: 'Track sun' },
+        ];
+        for (const ad of artDefs) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = ad.label;
+          btn.setAttribute('aria-pressed', curArt.kind === ad.kind ? 'true' : 'false');
+          btn.addEventListener('click', () => {
+            state.artificialKind = ad.kind;
+            applySpec(
+              withLightKind(state.spec, 'artificial', {
+                kind: state.artificialKind,
+                condition: state.artificialCond,
+              }),
+            );
+            renderControls();
+          });
+          artKindsEl.appendChild(btn);
+        }
+      }
     }
 
     const quickViews: readonly { label: string; apply: () => void }[] = [
@@ -311,6 +361,10 @@ export async function mountSkyWorkbench(): Promise<void> {
     altVal.textContent = formatDistance(state.heightM);
     hazeInput.value = state.haze.toFixed(2);
     hazeVal.textContent = state.haze.toFixed(2);
+    if (artCondInput && artCondVal) {
+      artCondInput.value = state.artificialCond.toFixed(2);
+      artCondVal.textContent = `${Math.round(state.artificialCond * 100)}%`;
+    }
   };
 
   // --- Pointer drag & zoom ---
@@ -358,6 +412,18 @@ export async function mountSkyWorkbench(): Promise<void> {
     hazeVal.textContent = state.haze.toFixed(2);
     applySpec(state.spec);
   });
+  artCondInput?.addEventListener('input', () => {
+    state.artificialCond = Math.min(1, Math.max(0, Number(artCondInput.value)));
+    if (artCondVal) artCondVal.textContent = `${Math.round(state.artificialCond * 100)}%`;
+    if (state.spec.light.kind === 'artificial') {
+      applySpec(
+        withLightKind(state.spec, 'artificial', {
+          kind: state.artificialKind,
+          condition: state.artificialCond,
+        }),
+      );
+    }
+  });
   toggleBtn.addEventListener('click', () => {
     state.hudVisible = !state.hudVisible;
     applyHudVisibility();
@@ -391,8 +457,12 @@ export async function mountSkyWorkbench(): Promise<void> {
           : state.timeFrac < 0.68
             ? 'night'
             : 'dawn';
+    const lightLabel =
+      state.spec.light.kind === 'artificial'
+        ? `artificial · ${state.spec.light.artificial.kind} (${Math.round(state.spec.light.artificial.condition * 100)}%)`
+        : state.spec.light.kind;
     hudEl.innerHTML =
-      `<strong>${p.label}</strong> · ${state.spec.light.kind} · ${phase}<br>` +
+      `<strong>${p.label}</strong> · ${lightLabel} · ${phase}<br>` +
       `alt ${formatDistance(state.heightM)} · arch ${archDeg < 1 ? archDeg.toFixed(2) : archDeg.toFixed(1)}° overhead · pitch ${(state.pitch / DEG).toFixed(0)}° · fov ${state.fovDeg.toFixed(0)}°`;
 
     const gpuSky = latestHists.get(gpuPassMetric('sky'));
@@ -424,13 +494,33 @@ export async function mountSkyWorkbench(): Promise<void> {
         hists: Object.fromEntries(latestHists),
       }),
       setScene: (opts: SkySceneOptions) => {
+        if (opts.artificialKind !== undefined) state.artificialKind = opts.artificialKind;
+        if (opts.condition !== undefined) {
+          state.artificialCond = Math.min(1, Math.max(0, opts.condition));
+        }
+        const artOpts = { kind: state.artificialKind, condition: state.artificialCond };
         if (opts.preset !== undefined) {
           const p = skyPresetById(opts.preset);
           state.presetId = p.id;
           state.haze = opts.haze ?? p.spec.atmosphere.haze;
-          applySpec(opts.light ? withLightKind(p.spec, opts.light) : p.spec);
+          applySpec(
+            opts.light
+              ? withLightKind(p.spec, opts.light, opts.light === 'artificial' ? artOpts : undefined)
+              : p.spec,
+          );
         } else if (opts.light !== undefined) {
-          applySpec(withLightKind(state.spec, opts.light));
+          applySpec(
+            withLightKind(
+              state.spec,
+              opts.light,
+              opts.light === 'artificial' ? artOpts : undefined,
+            ),
+          );
+        } else if (
+          (opts.artificialKind !== undefined || opts.condition !== undefined) &&
+          state.spec.light.kind === 'artificial'
+        ) {
+          applySpec(withLightKind(state.spec, 'artificial', artOpts));
         }
         if (opts.haze !== undefined) {
           state.haze = opts.haze;
@@ -470,7 +560,16 @@ export async function mountSkyWorkbench(): Promise<void> {
       q.get('light') === 'artificial' ||
       q.get('light') === 'squares'
     ) {
-      applySpec(withLightKind(state.spec, q.get('light') as 'squares' | 'orbital' | 'artificial'));
+      const l = q.get('light') as 'squares' | 'orbital' | 'artificial';
+      applySpec(
+        withLightKind(
+          state.spec,
+          l,
+          l === 'artificial'
+            ? { kind: state.artificialKind, condition: state.artificialCond }
+            : undefined,
+        ),
+      );
       renderControls();
     }
     syncView();

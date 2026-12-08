@@ -139,6 +139,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let light0 = select(sky.fallbackLight[0], frame.light[0], useFrameLight);
   let light1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
   let light2 = select(sky.fallbackLight[2], frame.light[2], useFrameLight);
+  let light3 = select(sky.fallbackLight[3], frame.light[3], useFrameLight);
   let lightKind = light0.x;
   let starAlpha = max(select(frame.sunColor.w, light0.y, light0.y > 0.0), 1e-5);
   let starCol = select(vec3<f32>(1.0, 0.92, 0.85), frame.sunColor.rgb, dot(frame.sunColor.rgb, frame.sunColor.rgb) > 1e-6);
@@ -307,7 +308,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let tau2 = max(m2, 0.0) * verticalTau;
 
   // --- 4. Local camera light & background starfield ---
-  let localLight = lightSampleAtVec4(light0, light1, light2, camSNorm, clamp(u0Norm, -1.0, 1.0));
+  let localLight = lightSampleAtVec4x4(light0, light1, light2, light3, camSNorm, clamp(u0Norm, -1.0, 1.0));
   let spaceCol = evalStarfield(dir, inertialAngle, pixAng);
 
   // --- 5. Shade surface hit (rim wall, inner ring arch, or outer ring hull) ---
@@ -317,7 +318,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
   if (hitWall) {
     let wallSNorm = fract(camSNorm + wallPhi * SKY_INV_TWO_PI);
-    let wallLight = lightSampleAtVec4(light0, light1, light2, wallSNorm, wallSideSign);
+    let wallLight = lightSampleAtVec4x4(light0, light1, light2, light3, wallSNorm, wallSideSign);
     surfaceLit = wallLight.sunVisible;
     // Stratified cliff & megastructure buttresses rising out of the air layer into vacuum.
     let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
@@ -378,7 +379,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       let slopeS = clamp((hL - hR) * 0.00018, -0.45, 0.45) * reliefScale;
       let slopeU = clamp((hD - hU) * 0.00018, -0.45, 0.45) * reliefScale;
 
-      let hitLight = lightSampleAtVec4(light0, light1, light2, sNorm, uSample);
+      let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, sNorm, uSample);
       let sL = hitLight.sunDirLocal;
       let hitNLocal = normalize(vec3<f32>(slopeS, slopeU, 1.0));
       let ndl = max(dot(hitNLocal, sL), 0.0);
@@ -566,27 +567,28 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     glare = gTint * gAmt;
     warmth = lowWarm * smoothstep(-0.18, 0.04, sDir.z);
   } else {
-    // Scheme C: Artificial light fallback (axis-line or track-sun until #35 light-artificial lands).
-    let artKind = light1.x;
-    let bright = localLight.sunVisible;
-    sunCos = clamp(dir.z, 0.0, 1.0);
-    if (artKind < 0.5) {
-      // Luminous line along the ring axis (X = 0, Z = rc, any Y).
-      if (b > 0.0 && a > 1e-9) {
-        let distLine = abs(rc * dir.x) / sqrt(a);
-        let dl = distLine / 0.0055;
-        let core = exp(-(dl * dl));
-        let lineCol = starCol * (3.5 + 28.0 * bright);
-        col = mix(col, lineCol, core * (0.12 + 0.88 * bright) * (1.0 - surfaceCov * 0.35));
-        glare = starCol * (exp(-distLine / 0.045) * 0.48 * bright);
-      }
-    } else {
-      let ang = acos(clamp(dir.z, -1.0, 1.0));
-      let rad = max(starAlpha * 1.4, 0.006);
-      let disc = 1.0 - smoothstep(rad - pixAng, rad + pixAng, ang);
-      col = mix(col, starCol * (3.0 + 30.0 * bright), disc * (0.15 + 0.85 * bright));
-      glare = starCol * (0.012 / (ang + 0.012) * bright);
-    }
+    // Scheme C: Artificial light (axis-line luminous spine with dead gaps, or moving track-sun).
+    let artRes = evalArtificialSource(
+      dir,
+      rc,
+      u0OverR,
+      halfWOverR,
+      camSNorm,
+      tEnd,
+      surfaceCov,
+      pixAng,
+      starCol,
+      starAlpha,
+      light0,
+      light1,
+      light2,
+      light3,
+      col,
+    );
+    col = artRes.col;
+    glare = artRes.glare;
+    warmth = artRes.warmth;
+    sunCos = artRes.sunCos;
   }
 
   // --- 7. Near flat-slab atmosphere (extinction + in-scatter matching render-atmosphere) ---

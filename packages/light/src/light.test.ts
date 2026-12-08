@@ -26,12 +26,12 @@ function presetSpec(id: string, name = 'amber-hollow'): RingSpec {
   return ringSpecFromName(name, overrides).spec;
 }
 
-function artificialSpec(kind: 'axis-line' | 'track-sun' = 'axis-line'): RingSpec {
+function artificialSpec(kind: 'axis-line' | 'track-sun' = 'axis-line', condition = 1): RingSpec {
   const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'small', light: 'artificial' });
   if (spec.light.kind !== 'artificial') throw new Error('expected artificial light');
   return {
     ...spec,
-    light: { kind: 'artificial', artificial: { ...spec.light.artificial, kind } },
+    light: { kind: 'artificial', artificial: { ...spec.light.artificial, kind, condition } },
   };
 }
 
@@ -310,20 +310,27 @@ describe('orbital light', () => {
   });
 });
 
-describe('artificial fallback', () => {
-  it('returns constant overhead daylight and preserves dayLengthS', () => {
-    const spec = artificialSpec('axis-line');
-    if (spec.light.kind !== 'artificial') throw new Error('expected artificial');
-    expect(dayLengthS(spec)).toBe(spec.light.artificial.dayLengthS);
-    expect(duskDurationS(spec)).toBe(0);
+describe('artificial light dispatch (Scheme C)', () => {
+  it('dispatches axis-line and track-sun through lightAt, duskDurationS, and dayLengthS', () => {
+    const axis = artificialSpec('axis-line', 1);
+    if (axis.light.kind !== 'artificial') throw new Error('expected artificial');
+    expect(dayLengthS(axis)).toBe(axis.light.artificial.dayLengthS);
+    expect(duskDurationS(axis)).toBeGreaterThan(0);
 
-    for (const f of [0, 0.25, 0.5, 0.75]) {
-      const t = timeForDayFraction(spec, 12345, f);
-      const s = lightAt(spec, 12345, 0, t);
-      expect(s.sunDirLocal).toEqual([0, 0, 1]);
-      expect(s.sunVisible).toBe(1);
-      expect(s.skyLight).toBe(1);
-    }
+    const axisNoon = lightAt(axis, 12345, 0, timeForDayFraction(axis, 12345, 0.5));
+    const axisNight = lightAt(axis, 12345, 0, timeForDayFraction(axis, 12345, 0));
+    expect(axisNoon.sunDirLocal).toEqual([0, 0, 1]);
+    expect(axisNoon.sunVisible).toBe(1);
+    expect(axisNight.sunVisible).toBe(0);
+
+    const track = artificialSpec('track-sun', 1);
+    expect(duskDurationS(track)).toBeGreaterThan(0);
+    const trackNoon = lightAt(track, 12345, 0, timeForDayFraction(track, 12345, 0.5));
+    const trackPre = lightAt(track, 12345, 0, timeForDayFraction(track, 12345, 0.4));
+    const trackNight = lightAt(track, 12345, 0, timeForDayFraction(track, 12345, 0));
+    expect(trackNoon.sunVisible).toBe(1);
+    expect(trackPre.sunDirLocal[0]).toBeLessThan(-0.4);
+    expect(trackNight.sunVisible).toBe(0);
   });
 });
 
@@ -398,7 +405,8 @@ describe('CPU vs WGSL mirror agreement (1,000+ sample points)', () => {
       { label: 'small', spec: presetSpec('small') },
       { label: 'bishop', spec: presetSpec('bishop') },
       { label: 'tuned', spec: presetSpec('tuned') },
-      { label: 'artificial', spec: artificialSpec('axis-line') },
+      { label: 'artificial-axis', spec: artificialSpec('axis-line', 0.6) },
+      { label: 'artificial-track', spec: artificialSpec('track-sun', 0.5) },
     ];
 
     const rng = makeRng(0x5eed1234);
@@ -448,8 +456,10 @@ describe('CPU vs WGSL mirror agreement (1,000+ sample points)', () => {
 
   it('exports well-formed WGSL containing the light sample entry point', () => {
     expect(lightWgsl).toContain('struct LightSampleWgsl');
+    expect(lightWgsl).toContain('fn lightSampleAtVec4x4(');
     expect(lightWgsl).toContain('fn lightSampleAtVec4(');
     expect(lightWgsl).toContain('fn lightSampleAt(');
+    expect(lightWgsl).toContain('fn artificialLightSampleAtVec4(');
     expect(lightWgsl).toContain('fn lightPlateEdgeAngle(');
     // Balanced braces and parentheses in WGSL code (ignoring // line comments).
     const code = lightWgsl.replace(/\/\/[^\n]*/g, '');

@@ -179,17 +179,21 @@ fn evalArtificialSource(
       let dSpine = b * b - a * cSpine;
       if (dSpine > 0.0) {
         // Near intersection is always the outward-facing (ring-facing) side of the spine.
-        let tNear = (b - sqrt(dSpine)) / a;
+        let sd = sqrt(dSpine);
+        let tNear = (b - sd) / a;
         if (tNear > 0.0 && tNear < tEnd) {
           let rp = vec3<f32>(tNear * dir.x, u0OverR + tNear * dir.y, tNear * dir.z - rc);
           let th = atan2(rp.x, -rp.z);
           let sSeg = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
           let segHealth = skyArtSegHealth(sSeg, segCountF, deadMaskF, dimMaskF, dimGain);
 
+          // Smooth limb fade as the outward-facing emitter turns edge-on toward the tangent (sd -> 0),
+          // preventing a hard tip chop or horizontal Mach band across the sky.
+          let limbFade = smoothstep(0.0, 0.22, sd / qSpine);
           let distTube = abs(rp.y);
           let tubeRad = max(0.0045, pixAng * tNear * 1.25);
-          let coreCov = 1.0 - smoothstep(tubeRad * 0.55, tubeRad * 1.45, distTube);
-          let segBright = masterBright * segHealth;
+          let coreCov = (1.0 - smoothstep(tubeRad * 0.55, tubeRad * 1.45, distTube)) * limbFade;
+          let segBright = masterBright * segHealth * limbFade;
 
           // Brownout segments shift warm amber; dead/unlit segments show dark metallic spine housing.
           let brownout = clamp(1.0 - segHealth, 0.0, 1.0);
@@ -201,25 +205,7 @@ fn evalArtificialSource(
           col = mix(col, tubeCol, coreCov * (1.0 - surfaceCov * 0.18));
 
           // Soft volumetric spine glow, absent over dead gaps, midnight, or condition = 0.
-          let halo = exp(-distTube / 0.024) * 0.44 + exp(-distTube / 0.095) * 0.08;
-          glare = emitTint * halo * segBright;
-        }
-      } else {
-        // Continuous outer halo just past the tangent limb of the spine.
-        let tTang = b / a;
-        if (tTang > 0.0 && tTang < tEnd) {
-          let rClosest = sqrt(max(rc * rc - (b * b) / a, 0.0));
-          let distR = max(rClosest - qSpine, 0.0);
-          let distY = abs(u0OverR + tTang * dir.y);
-          let distLimb = length(vec2<f32>(distR, distY));
-          let rp = vec3<f32>(tTang * dir.x, 0.0, tTang * dir.z - rc);
-          let th = atan2(rp.x, -rp.z);
-          let sSeg = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
-          let segHealth = skyArtSegHealth(sSeg, segCountF, deadMaskF, dimMaskF, dimGain);
-          let segBright = masterBright * segHealth;
-          let brownout = clamp(1.0 - segHealth, 0.0, 1.0);
-          let emitTint = mix(starCol, vec3<f32>(1.0, 0.52, 0.18), brownout * 0.72 + duskFrac * 0.35);
-          let halo = exp(-distLimb / 0.024) * 0.44 + exp(-distLimb / 0.095) * 0.08;
+          let halo = exp(-distTube / 0.018) * 0.46 + exp(-distTube / 0.065) * 0.08;
           glare = emitTint * halo * segBright;
         }
       }

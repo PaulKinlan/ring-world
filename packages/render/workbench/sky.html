@@ -94,6 +94,9 @@
         flex-direction: column;
         gap: 4px;
       }
+      .group[hidden] {
+        display: none;
+      }
       .label-row {
         display: flex;
         justify-content: space-between;
@@ -198,6 +201,16 @@
             <strong id="haze-val">0.16</strong>
           </div>
           <input id="haze" type="range" min="0.02" max="0.6" step="0.01" value="0.16" />
+        </div>
+        <div class="group" id="art-controls" hidden>
+          <div class="label-row">
+            <label for="art-cond">Artificial source &amp; repair</label>
+            <strong id="art-cond-val">100%</strong>
+          </div>
+          <div class="row">
+            <span class="row" id="art-kinds"></span>
+            <input id="art-cond" type="range" min="0" max="1" step="0.05" value="1" />
+          </div>
         </div>
       </div>
     </div>

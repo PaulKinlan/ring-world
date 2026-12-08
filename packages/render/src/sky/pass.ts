@@ -11,6 +11,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
 import { writeSkyCameraUniforms } from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
@@ -26,7 +27,7 @@ import skyBodyWgsl from './sky.wgsl?raw';
 export const flag = 'render-sky';
 
 /** Full composed WGSL source for the sky pass. */
-export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${skyBodyWgsl}`;
+export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
 
 const SKY_UNIFORM_FLOATS = 36; // 5 vec4s + 4 vec4s fallbackLight = 144 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;

@@ -3,6 +3,7 @@
 
 import { LIGHT_BLOCK_FLOATS, type LightSample } from '@arcward/core';
 import { clamp, datan2, dcos, dsin, dsqrt } from '@arcward/detmath';
+import { sampleArtificialLightMirror } from '../artificial/artificial-mirror.ts';
 
 const f32 = Math.fround;
 const LIGHT_TWO_PI = f32(6.283185307179586);
@@ -113,11 +114,6 @@ export function sampleLightMirror(
     return out;
   }
 
-  // Scheme C: artificial fallback (kind == 2)
-  out.sunDirLocal[0] = 0;
-  out.sunDirLocal[1] = 0;
-  out.sunDirLocal[2] = 1;
-  out.sunVisible = 1;
-  out.skyLight = 1;
-  return out;
+  // Scheme C: artificial light (kind == 2, axis-line and track-sun)
+  return sampleArtificialLightMirror(light, sNorm, uNorm, out);
 }

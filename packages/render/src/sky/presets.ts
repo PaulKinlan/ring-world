@@ -192,12 +192,18 @@ export function skyPresetById(id: SkyPresetId): SkyPresetInfo {
   return found;
 }
 
+export interface ArtificialLightOptions {
+  readonly kind?: 'axis-line' | 'track-sun';
+  readonly condition?: number;
+}
+
 /** Returns a clone of a preset spec using an alternative light scheme (for workbench switching). */
 export function withLightKind(
   spec: RingSpec,
   kind: 'squares' | 'orbital' | 'artificial',
+  artificialOpts?: ArtificialLightOptions,
 ): RingSpec {
-  if (spec.light.kind === kind) return spec;
+  if (spec.light.kind === kind && (kind !== 'artificial' || !artificialOpts)) return spec;
   if (kind === 'squares') {
     const count = 20;
     const dayLengthS = 108_000;
@@ -224,15 +230,19 @@ export function withLightKind(
       },
     };
   }
+  const prev = spec.light.kind === 'artificial' ? spec.light.artificial : null;
+  const artKind = artificialOpts?.kind ?? prev?.kind ?? 'axis-line';
+  const condRaw = artificialOpts?.condition ?? prev?.condition ?? 1;
+  const condition = Math.min(1, Math.max(0, condRaw));
   return {
     ...spec,
     light: {
       kind: 'artificial',
       artificial: {
-        kind: 'axis-line',
-        dayLengthS: 86_400,
-        phase: 0,
-        condition: 1,
+        kind: artKind,
+        dayLengthS: prev?.dayLengthS ?? 86_400,
+        phase: prev?.phase ?? 0,
+        condition,
       },
     },
   };

@@ -3,6 +3,8 @@
 import { LIGHT_BLOCK_FLOATS, type RingOverrides, type RingSpec } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import {
+  ARTIFICIAL_SEGMENTS,
+  artificialSegmentMasks,
   createLightSample,
   dayFractionAt,
   dayLengthS,
@@ -16,13 +18,18 @@ const form = document.getElementById('controls') as HTMLFormElement;
 const canvas = document.getElementById('strip') as HTMLCanvasElement;
 const stats = document.getElementById('stats') as HTMLDivElement;
 const hover = document.getElementById('hover') as HTMLDivElement;
+const artCondRow = document.getElementById('art-cond-row') as HTMLLabelElement;
 
 const presetSelect = form.elements.namedItem('preset') as HTMLSelectElement;
 const nameInput = form.elements.namedItem('name') as HTMLInputElement;
 const lightSelect = form.elements.namedItem('light') as HTMLSelectElement;
-const artificialOption = lightSelect.querySelector(
-  'option[value="artificial"]',
-) as HTMLOptionElement;
+const artificialOptions = [
+  lightSelect.querySelector('option[value="artificial"]') as HTMLOptionElement,
+  lightSelect.querySelector('option[value="axis-line"]') as HTMLOptionElement,
+  lightSelect.querySelector('option[value="track-sun"]') as HTMLOptionElement,
+];
+const artCondSlider = form.elements.namedItem('artCond') as HTMLInputElement;
+const condOut = form.elements.namedItem('condOut') as HTMLOutputElement;
 const sSlider = form.elements.namedItem('sFrac') as HTMLInputElement;
 const uSlider = form.elements.namedItem('uNorm') as HTMLInputElement;
 const inspectSlider = form.elements.namedItem('inspectFrac') as HTMLInputElement;
@@ -67,14 +74,31 @@ function formatClock(frac: number): string {
   return `${hh}:${mm}`;
 }
 
+function popcount24(mask: number): number {
+  let n = mask & 0xff_ffff;
+  let c = 0;
+  while (n !== 0) {
+    c += n & 1;
+    n >>>= 1;
+  }
+  return c;
+}
+
 function syncLightSelector(name: string, id: string): void {
   const probe = ringSpecFromName(name, { ...(presets[id] ?? {}), light: 'artificial' });
   const supportsArtificial = probe.spec.light.kind === 'artificial';
-  artificialOption.disabled = !supportsArtificial;
-  artificialOption.textContent = supportsArtificial
-    ? 'artificial (fallback)'
-    : 'artificial (not supported by preset)';
-  if (!supportsArtificial && lightSelect.value === 'artificial') {
+  const labels = [
+    supportsArtificial ? 'artificial (ring seed)' : 'artificial (not supported by preset)',
+    supportsArtificial ? 'artificial: axis-line' : 'artificial: axis-line (not supported)',
+    supportsArtificial ? 'artificial: track-sun' : 'artificial: track-sun (not supported)',
+  ];
+  for (let i = 0; i < artificialOptions.length; i++) {
+    const opt = artificialOptions[i];
+    if (!opt) continue;
+    opt.disabled = !supportsArtificial;
+    opt.textContent = labels[i] ?? opt.textContent;
+  }
+  if (!supportsArtificial && lightSelect.value !== 'preset') {
     lightSelect.value = 'preset';
   }
 }
@@ -84,10 +108,28 @@ function buildSpec(): RingSpec {
   const name = nameInput.value.trim() || 'amber-hollow';
   syncLightSelector(name, id);
   const base: RingOverrides = { ...(presets[id] ?? {}) };
-  if (lightSelect.value === 'artificial') {
+  const choice = lightSelect.value;
+  if (choice !== 'preset') {
     base.light = 'artificial';
   }
-  return ringSpecFromName(name, base).spec;
+  let spec = ringSpecFromName(name, base).spec;
+  if (spec.light.kind === 'artificial') {
+    const cond = Number(artCondSlider.value);
+    const kind =
+      choice === 'axis-line' || choice === 'track-sun' ? choice : spec.light.artificial.kind;
+    spec = {
+      ...spec,
+      light: {
+        kind: 'artificial',
+        artificial: { ...spec.light.artificial, kind, condition: cond },
+      },
+    };
+  }
+  const isArtificial = spec.light.kind === 'artificial';
+  artCondRow.hidden = !isArtificial;
+  artCondSlider.disabled = !isArtificial;
+  condOut.value = `${Math.round(Number(artCondSlider.value) * 100)}%`;
+  return spec;
 }
 
 function draw(): void {
@@ -285,6 +327,13 @@ function draw(): void {
     lines.push(
       `orbital tilt: ${((o.tiltRad * 180) / Math.PI).toFixed(2)}°  ` +
         `noon elevation: ${(((Math.PI / 2 - o.tiltRad) * 180) / Math.PI).toFixed(2)}°`,
+    );
+  } else if (spec.light.kind === 'artificial') {
+    const a = spec.light.artificial;
+    const { deadMask, dimMask } = artificialSegmentMasks(spec.seed, a.condition);
+    lines.push(
+      `artificial: ${a.kind}  condition: ${(a.condition * 100).toFixed(0)}%  ` +
+        `dead segments: ${popcount24(deadMask)}/${ARTIFICIAL_SEGMENTS}  brownout: ${popcount24(dimMask)}/${ARTIFICIAL_SEGMENTS}`,
     );
   }
   stats.textContent = lines.join('\n');
