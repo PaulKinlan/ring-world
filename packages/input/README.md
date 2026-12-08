@@ -31,7 +31,8 @@ const input = startInput(canvas, buffer, { bindings: defaultBindings });
   `releasePointer` action) releases it; the browser also does that on its own.
 - **Releases everything** held on window `blur`, when the page is hidden, on
   `setBindings` (a held key may mean something else afterwards), and via
-  `input.releaseAll()` (for overlay sheets taking focus). Look and wheel totals
+  `input.releaseAll()` (for overlay sheets taking focus). Monotonic look, wheel, and
+  discrete press-counter totals (`jumpPresses`, `flyTogglePresses`, `surveyPresses`)
   are kept.
 - `moveX`/`moveY` are -1, 0 or 1 per axis; diagonals are not normalised here (the sim
   limits the move vector's length, and a gamepad stick will feed the same fields later).
@@ -52,8 +53,9 @@ const input = startInput(canvas, buffer, { bindings: defaultBindings });
 `moveLeft`, `moveRight`, `run`, `jump`, `flyToggle`, `survey`, `crouch`,
 `releasePointer`, `speedUp`, `speedDown`. Defaults: WASD or arrows move, Shift run, Space jump, F fly toggle,
 E survey, Ctrl or C crouch, Esc release. Pad: A jump, left stick click run, B crouch,
-X survey, Y fly toggle, d-pad up/down fly speed. `flyToggle` is a held bit; the sim acts on its
-rising edge.
+X survey, Y fly toggle, d-pad up/down fly speed. `buttons` always reflects the current
+held state with no tap latch; `jump`, `flyToggle`, and `survey` also increment wrapping
+`uint32` press counters on each unheld-to-held transition so the sim never misses fast taps.
 
 ## Not here yet
 

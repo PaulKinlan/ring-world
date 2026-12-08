@@ -4,7 +4,8 @@
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
-import type { System, TickInput, ViewMode, World } from '../core/types.ts';
+import { discretePressCount } from '../core/input.ts';
+import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, setMode, teleport } from '../core/world.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
 import { sharedRingContext } from '../water/state.ts';
@@ -54,10 +55,6 @@ export function defaultGroundForRing(ring: RingSpec): Ground {
     worldgenGroundCache.set(ring, g);
   }
   return g;
-}
-
-function isPressed(input: TickInput, bit: number): boolean {
-  return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0;
 }
 
 function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
@@ -272,7 +269,7 @@ export const system: System = {
       moveU = dirU * scale * speed;
     }
 
-    const jumpPressed = isPressed(input, INPUT_BUTTONS.jump);
+    const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
     const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
 
     // Water (`?flags=sim-water`): wading slows and pushes; swimming moves the capsule itself.

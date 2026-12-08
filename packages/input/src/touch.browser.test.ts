@@ -33,7 +33,6 @@ function start(extra: Partial<InputOptions> = {}): InputHandle {
   handle = startInput(target, buffer, {
     bindings: defaultBindings,
     gamepad: false,
-    tapLatchMs: 0,
     ...extra,
   });
   return handle;
@@ -298,12 +297,12 @@ describe('virtual actions', () => {
   it('press and release buttons without cancelling a held physical key', () => {
     start();
     handle?.setVirtualAction('survey', true);
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.survey, surveyPresses: 1 });
     key('keydown', 'KeyE');
     handle?.setVirtualAction('survey', false);
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.survey, surveyPresses: 1 });
     key('keyup', 'KeyE');
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(0);
+    expect(read()).toMatchObject({ buttons: 0, surveyPresses: 1 });
   });
 
   it('every virtual action sets its bit, and blur releases them', () => {

@@ -18,6 +18,9 @@ export function copyInput(from: InputState, to: InputState): void {
   to.lookAccumX = from.lookAccumX;
   to.lookAccumY = from.lookAccumY;
   to.wheelAccum = from.wheelAccum;
+  to.jumpPresses = from.jumpPresses;
+  to.flyTogglePresses = from.flyTogglePresses;
+  to.surveyPresses = from.surveyPresses;
 }
 
 /** Look totals already folded into yaw and pitch (written to the view snapshot). */

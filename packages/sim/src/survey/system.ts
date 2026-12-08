@@ -3,13 +3,10 @@
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { INPUT_BUTTONS } from '@arcward/core';
-import type { System, TickInput } from '../core/types.ts';
+import { discretePressCount } from '../core/input.ts';
+import type { System } from '../core/types.ts';
 import { activeWater, sharedRingContext, waterEnabled } from '../water/state.ts';
 import { surveyView } from './survey.ts';
-
-function isPressed(input: TickInput, bit: number): boolean {
-  return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0;
-}
 
 /** Survey pointer system (order 200, runs after movement systems so it surveys the new view). */
 export const system: System = {
@@ -17,7 +14,8 @@ export const system: System = {
   order: 200,
   tick(world) {
     if (!world.ring || world.path) return;
-    if (!isPressed(world.input, INPUT_BUTTONS.survey)) return;
+    // Cap at one raycast per tick since `world.view` is fixed for the entire tick.
+    if (discretePressCount(world.input, INPUT_BUTTONS.survey, 'surveyPresses') === 0) return;
     const ctx = sharedRingContext(world.ring);
     const water = waterEnabled(world) ? activeWater(world) : null;
     const result = surveyView(ctx, world.view, water);

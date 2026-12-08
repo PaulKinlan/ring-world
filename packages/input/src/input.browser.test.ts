@@ -417,7 +417,6 @@ describe('startInput', () => {
   });
 
   it('maps mouse buttons as Mouse<n> codes', () => {
-    // Use continuous `crouch` to test immediate mousedown/mouseup mapping (discrete taps are tested below).
     handle.setBindings({ ...defaultBindings, survey: ['Mouse0'], crouch: ['Mouse2'] });
     target.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true }));
     expect(read().buttons).toBe(INPUT_BUTTONS.crouch);
@@ -425,49 +424,71 @@ describe('startInput', () => {
     expect(read().buttons).toBe(0);
   });
 
-  it('latches fast discrete key and mouse taps (E, F, Space, Mouse0) across at least one 60 Hz sim tick and clears after', async () => {
+  it('increments monotonic press counters on discrete key and mouse taps while releasing button bits immediately', () => {
     key('keydown', 'KeyE');
+    expect(read()).toMatchObject({
+      buttons: INPUT_BUTTONS.survey,
+      surveyPresses: 1,
+      flyTogglePresses: 0,
+      jumpPresses: 0,
+    });
     key('keyup', 'KeyE');
     key('keydown', 'KeyF');
     key('keyup', 'KeyF');
     key('keydown', 'Space');
     key('keyup', 'Space');
-    // Immediately after 0 ms taps, all three discrete bits stay latched for sim to observe.
-    expect(read().buttons).toBe(
-      INPUT_BUTTONS.survey | INPUT_BUTTONS.flyToggle | INPUT_BUTTONS.jump,
-    );
-    // Continuous buttons (run) are not latched and clear immediately.
-    key('keydown', 'ShiftLeft');
-    key('keyup', 'ShiftLeft');
-    expect(read().buttons & INPUT_BUTTONS.run).toBe(0);
-    // After the latch window (~25 ms) expires, the latched bits clear automatically.
-    await new Promise((r) => setTimeout(r, 60));
-    expect(read().buttons).toBe(0);
+    // Immediately after 0 ms taps, level bits are cleared (no tap latch extending fly-up)
+    // while every discrete press is retained in its wrapping uint32 counter.
+    expect(read()).toMatchObject({
+      buttons: 0,
+      surveyPresses: 1,
+      flyTogglePresses: 1,
+      jumpPresses: 1,
+    });
 
-    // Mouse-bound discrete action (Mouse0 -> survey) also latches on a fast click.
+    // Mouse-bound discrete action (Mouse0 -> survey) also counts without latching `buttons`.
     handle.setBindings({ ...defaultBindings, survey: ['Mouse0'] });
     target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
     window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
-    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
-    await new Promise((r) => setTimeout(r, 60));
-    expect(read().buttons).toBe(0);
+    expect(read()).toMatchObject({
+      buttons: 0,
+      surveyPresses: 2,
+      flyTogglePresses: 1,
+      jumpPresses: 1,
+    });
   });
 
-  it('clears pending tap latches immediately on blur and stop()', () => {
+  it('does not double-count key repeats or a second simultaneously bound key', () => {
+    handle.setBindings({ ...defaultBindings, jump: ['Space', 'KeyJ'] });
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Space', repeat: true, bubbles: true }),
+    );
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyJ', bubbles: true }));
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 });
+    key('keyup', 'Space');
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 });
+    key('keydown', 'Space');
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 });
+    key('keyup', 'Space');
+    key('keyup', 'KeyJ');
+    expect(read()).toMatchObject({ buttons: 0, jumpPresses: 1 });
+    key('keydown', 'KeyJ');
+    key('keyup', 'KeyJ');
+    expect(read()).toMatchObject({ buttons: 0, jumpPresses: 2 });
+  });
+
+  it('clears held discrete bits on blur and stop() while preserving monotonic press counters', () => {
     key('keydown', 'KeyE');
-    key('keyup', 'KeyE');
-    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
     window.dispatchEvent(new Event('blur'));
-    expect(read().buttons).toBe(0);
+    expect(read()).toMatchObject({ buttons: 0, surveyPresses: 1 });
 
     key('keydown', 'KeyF');
-    key('keyup', 'KeyF');
-    expect(read().buttons).toBe(INPUT_BUTTONS.flyToggle);
     handle.stop();
-    expect(read().buttons).toBe(0);
+    expect(read()).toMatchObject({ buttons: 0, surveyPresses: 1, flyTogglePresses: 1 });
   });
 
-  it('releases keys, tap latches, and unlocked drag-look via releaseAll() without fake blur or stop', () => {
+  it('releases keys and unlocked drag-look via releaseAll() without resetting monotonic counters', () => {
     let publishes = 0;
     handle.stop();
     handle = startInput(target, buffer, {
@@ -493,7 +514,8 @@ describe('startInput', () => {
     try {
       key('keydown', 'KeyW');
       key('keydown', 'KeyE');
-      key('keyup', 'KeyE');
+      key('keydown', 'Space');
+      key('keyup', 'Space');
       ptr(target, 'pointerdown', 50, 50);
       ptr(window, 'pointermove', 62, 50);
       handle.adjustSpeed(2);
@@ -501,7 +523,7 @@ describe('startInput', () => {
       const wheelBefore = read().wheelAccum;
       expect(lookBefore).toBeGreaterThan(0);
       expect(read().moveY).toBe(1);
-      expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+      expect(read().buttons).toBe(INPUT_BUTTONS.survey);
       expect(handle.isLooking()).toBe(true);
 
       handle.releaseAll();
@@ -512,6 +534,9 @@ describe('startInput', () => {
         buttons: 0,
         lookAccumX: lookBefore,
         wheelAccum: wheelBefore,
+        surveyPresses: 1,
+        jumpPresses: 1,
+        flyTogglePresses: 0,
       });
       expect(handle.isLooking()).toBe(false);
 
@@ -527,9 +552,7 @@ describe('startInput', () => {
     }
   });
 
-  it('latches queued events with spaced event timestamps when delivered back-to-back', async () => {
-    // Construct keydown 35 ms before keyup so evUp.timeStamp - evDown.timeStamp > 25 ms,
-    // then deliver both back-to-back as happens after a main-thread stall.
+  it('counts back-to-back queued events with spaced timestamps and rapid double-taps without delay', async () => {
     const evDown = new KeyboardEvent('keydown', { code: 'KeyE', bubbles: true, cancelable: true });
     await new Promise((r) => setTimeout(r, 35));
     const evUp = new KeyboardEvent('keyup', { code: 'KeyE', bubbles: true, cancelable: true });
@@ -537,37 +560,16 @@ describe('startInput', () => {
 
     window.dispatchEvent(evDown);
     window.dispatchEvent(evUp);
-    // Must still remain latched on the processing clock so sim observes the tap.
-    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
-    await new Promise((r) => setTimeout(r, 60));
-    expect(read().buttons).toBe(0);
-  });
+    expect(read()).toMatchObject({ buttons: 0, surveyPresses: 1 });
 
-  it('preserves a sim-observable low interval when a discrete key is re-pressed before latch expiry', async () => {
-    const observed: number[] = [];
-    handle.stop();
-    handle = startInput(target, buffer, {
-      bindings: defaultBindings,
-      lockOnClick: false,
-      lookRequiresLock: false,
-      gamepad: false,
-      onPublish: () => observed.push(read().buttons & INPUT_BUTTONS.flyToggle),
-    });
-    observed.length = 0;
-
-    // Fast tap, then re-press and hold before the 25 ms latch expires.
+    // Back-to-back double-tap plus immediate hold increments flyTogglePresses twice synchronously.
     key('keydown', 'KeyF');
     key('keyup', 'KeyF');
-    await new Promise((r) => setTimeout(r, 10));
     key('keydown', 'KeyF');
-    // Wait for tap 1 latch (~15 ms left) + low gap (25 ms) + margin.
-    await new Promise((r) => setTimeout(r, 85));
-
-    // Must observe HIGH -> LOW -> HIGH so sim sees two distinct rising edges.
-    const lowIdx = observed.indexOf(0);
-    expect(lowIdx).toBeGreaterThan(0);
-    expect(observed.slice(lowIdx + 1)).toContain(INPUT_BUTTONS.flyToggle);
-    expect(read().buttons & INPUT_BUTTONS.flyToggle).toBe(INPUT_BUTTONS.flyToggle);
+    expect(read()).toMatchObject({
+      buttons: INPUT_BUTTONS.flyToggle,
+      flyTogglePresses: 2,
+    });
   });
 
   it('releases everything on blur', () => {
@@ -738,12 +740,21 @@ describe('gamepad', () => {
     expect(afterStart).toBeGreaterThan(before);
     handle.pollGamepads(0);
     expect(publishes).toBe(afterStart + 1);
-    expect(read().buttons).toBe(INPUT_BUTTONS.jump | INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({
+      buttons: INPUT_BUTTONS.jump | INPUT_BUTTONS.survey,
+      jumpPresses: 1,
+      surveyPresses: 1,
+      flyTogglePresses: 0,
+    });
     handle.pollGamepads(16); // nothing changed: no publish
     expect(publishes).toBe(afterStart + 1);
     setButton(pad, PAD.a, false);
     handle.pollGamepads(32);
-    expect(read().buttons).toBe(INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({
+      buttons: INPUT_BUTTONS.survey,
+      jumpPresses: 1,
+      surveyPresses: 1,
+    });
   });
 
   it('steps fly speed with the d-pad, once per press', () => {

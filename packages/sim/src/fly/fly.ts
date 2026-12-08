@@ -29,11 +29,6 @@ export function applyWheel(fly: FlyState, wheelDeltaPx: number): void {
   setFlySpeed(fly, fly.speedLog10 + wheelDeltaPx / WHEEL_PX_PER_NOTCH / NOTCHES_PER_DECADE);
 }
 
-/** True on the tick a held button goes down. */
-export function pressed(input: TickInput, bit: number): boolean {
-  return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0;
-}
-
 /**
  * Moves the view one tick. Forward follows the look direction, pitch included; strafe
  * is level; jump and crouch move straight up and down (along h). The move vector is
