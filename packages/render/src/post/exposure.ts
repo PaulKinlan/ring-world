@@ -164,6 +164,10 @@ function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
 }
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
 /** Rec.709 linear luminance. */
 export function luminanceRec709(r: number, g: number, b: number): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -188,6 +192,8 @@ export function exposureRangeForRing(
   ring: RingSpec,
   keyValue: number = DEFAULT_EXPOSURE_CONFIG.keyValue,
 ): ExposureRange {
+  const safeKey =
+    Number.isFinite(keyValue) && keyValue > 0 ? keyValue : DEFAULT_EXPOSURE_CONFIG.keyValue;
   let minLog2 = -8.0;
   let maxLog2 = 8.0;
   let artificialFloorShift = 0.0;
@@ -196,13 +202,16 @@ export function exposureRangeForRing(
     minLog2 = -9.0;
     maxLog2 = 9.0;
   } else if (ring.light.kind === 'artificial') {
-    const cond = clamp(ring.light.artificial.condition, 0.125, 1.0);
+    const rawCond = ring.light.artificial.condition;
+    const cond = Number.isFinite(rawCond) ? clamp(rawCond, 0.125, 1.0) : 1.0;
     const condShift = Math.log2(cond);
     minLog2 = -10.0 + condShift;
     maxLog2 = 6.0 + 0.5 * condShift;
     artificialFloorShift = clamp(condShift * 0.25, MIN_ARTIFICIAL_EXPOSURE_SHIFT_LOG2, 0.0);
   }
-  const lumShift = clamp(Math.log2(Math.max(ring.star.luminositySun, 0.005)) * 0.25, -2.0, 2.0);
+  const rawLum = ring.star.luminositySun;
+  const safeLum = Number.isFinite(rawLum) ? Math.max(rawLum, 0.005) : 1.0;
+  const lumShift = clamp(Math.log2(safeLum) * 0.25, -2.0, 2.0);
   const minLog2Lum = minLog2 + lumShift;
   const maxLog2Lum = maxLog2 + lumShift;
   const minExposureLog2 = clamp(
@@ -210,14 +219,15 @@ export function exposureRangeForRing(
     minLog2Lum,
     maxLog2Lum,
   );
-  const minExposure = keyValue / 2 ** maxLog2Lum;
-  const maxExposure = keyValue / 2 ** minExposureLog2;
+  const minExposure = safeKey / 2 ** maxLog2Lum;
+  const maxExposure = safeKey / 2 ** minExposureLog2;
   return { minLog2Lum, maxLog2Lum, minExposure, maxExposure };
 }
 
 /** Pixel sampling stride for the compute histogram; keeps full accuracy on small test textures. */
 export function histogramStrideForQuality(quality: Quality, width: number, height: number): number {
-  if (Math.min(width, height) < 256) return 1;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || Math.min(width, height) < 256)
+    return 1;
   return QUALITY_LEVEL_OF[quality] === 'laptop' ? 4 : 2;
 }
 
@@ -228,7 +238,9 @@ export function luminanceToBin(
   maxLog2Lum: number,
   starRadianceCutoff: number = Number.POSITIVE_INFINITY,
 ): number {
-  if (!Number.isFinite(lum) || lum <= 0 || lum > starRadianceCutoff) return -1;
+  if (!Number.isFinite(minLog2Lum) || !Number.isFinite(maxLog2Lum)) return -1;
+  const cutoff = Number.isNaN(starRadianceCutoff) ? Number.POSITIVE_INFINITY : starRadianceCutoff;
+  if (!Number.isFinite(lum) || lum <= 0 || lum > cutoff) return -1;
   const invRange = 1 / Math.max(maxLog2Lum - minLog2Lum, 1e-6);
   const t = clamp((Math.log2(lum) - minLog2Lum) * invRange, 0, 1);
   return Math.min(HISTOGRAM_BINS - 1, Math.floor(t * HISTOGRAM_BINS));
@@ -248,13 +260,25 @@ export function isInsideStarDisc(
   angularRadiusRad: number,
   exclusionScale: number = DEFAULT_EXPOSURE_CONFIG.starExclusionScale,
 ): boolean {
-  if (sunVisible <= 0 || angularRadiusRad <= 0) return false;
+  if (
+    !Number.isFinite(sunVisible) ||
+    sunVisible <= 0 ||
+    !Number.isFinite(angularRadiusRad) ||
+    angularRadiusRad <= 0
+  ) {
+    return false;
+  }
   const rLen = Math.hypot(rayDir[0], rayDir[1], rayDir[2]);
   const sLen = Math.hypot(sunDir[0], sunDir[1], sunDir[2]);
-  if (rLen <= 1e-6 || sLen <= 1e-6) return false;
+  if (!Number.isFinite(rLen) || !Number.isFinite(sLen) || rLen <= 1e-6 || sLen <= 1e-6) {
+    return false;
+  }
   const cosAngle =
     (rayDir[0] * sunDir[0] + rayDir[1] * sunDir[1] + rayDir[2] * sunDir[2]) / (rLen * sLen);
-  const cutoffAngle = Math.min(Math.PI, angularRadiusRad * Math.max(exclusionScale, 1));
+  const safeScale = Number.isFinite(exclusionScale)
+    ? Math.max(exclusionScale, 1)
+    : DEFAULT_EXPOSURE_CONFIG.starExclusionScale;
+  const cutoffAngle = Math.min(Math.PI, angularRadiusRad * safeScale);
   return cosAngle > Math.cos(cutoffAngle);
 }
 
@@ -297,13 +321,41 @@ export function computeHistogramTarget(
   bins: ArrayLike<number>,
   config: ExposureEvalConfig,
 ): HistogramTargetResult {
+  const minLog = finiteOr(config.minLog2Lum, -8);
+  const maxLog = Math.max(finiteOr(config.maxLog2Lum, 8), minLog + 1e-6);
+  const keyValue =
+    Number.isFinite(config.keyValue) && config.keyValue > 0
+      ? config.keyValue
+      : DEFAULT_EXPOSURE_CONFIG.keyValue;
+  const rawMinExp =
+    Number.isFinite(config.minExposure) && config.minExposure > 0
+      ? config.minExposure
+      : keyValue / 2 ** maxLog;
+  const rawMaxExp =
+    Number.isFinite(config.maxExposure) && config.maxExposure > 0
+      ? config.maxExposure
+      : keyValue / 2 ** minLog;
+  const minExp = Math.min(rawMinExp, rawMaxExp);
+  const maxExp = Math.max(rawMinExp, rawMaxExp);
+  const defaultExp =
+    Number.isFinite(config.defaultExposure) && config.defaultExposure > 0
+      ? config.defaultExposure
+      : DEFAULT_EXPOSURE_CONFIG.defaultExposure;
+  const lowPct = clamp(finiteOr(config.lowPercentile, DEFAULT_EXPOSURE_CONFIG.lowPercentile), 0, 1);
+  const highPct = clamp(
+    Math.max(finiteOr(config.highPercentile, DEFAULT_EXPOSURE_CONFIG.highPercentile), lowPct),
+    0,
+    1,
+  );
+
   let totalCount = 0;
   for (let i = 0; i < HISTOGRAM_BINS; i++) {
-    totalCount += Math.max(0, bins[i] ?? 0);
+    const raw = bins[i] ?? 0;
+    if (Number.isFinite(raw) && raw > 0) totalCount += raw;
   }
   if (totalCount <= 0) {
-    const targetExposure = clamp(config.defaultExposure, config.minExposure, config.maxExposure);
-    const avgLuminance = config.keyValue / Math.max(targetExposure, 1e-6);
+    const targetExposure = clamp(defaultExp, minExp, maxExp);
+    const avgLuminance = keyValue / Math.max(targetExposure, 1e-6);
     return {
       targetExposure,
       avgLuminance,
@@ -313,24 +365,25 @@ export function computeHistogramTarget(
     };
   }
 
-  const loCount = totalCount * clamp(config.lowPercentile, 0, 1);
-  const hiCount = totalCount * clamp(Math.max(config.highPercentile, config.lowPercentile), 0, 1);
+  const loCount = totalCount * lowPct;
+  const hiCount = totalCount * highPct;
   let accum = 0;
   let weightedLog2 = 0;
   let usedCount = 0;
   for (let i = 0; i < HISTOGRAM_BINS; i++) {
-    const c = Math.max(0, bins[i] ?? 0);
+    const raw = bins[i] ?? 0;
+    const c = Number.isFinite(raw) && raw > 0 ? raw : 0;
     const next = accum + c;
     const overlap = Math.max(0, Math.min(next, hiCount) - Math.max(accum, loCount));
     if (overlap > 0) {
-      weightedLog2 += binCenterLog2(i, config.minLog2Lum, config.maxLog2Lum) * overlap;
+      weightedLog2 += binCenterLog2(i, minLog, maxLog) * overlap;
       usedCount += overlap;
     }
     accum = next;
   }
   if (usedCount <= 0) {
-    const targetExposure = clamp(config.defaultExposure, config.minExposure, config.maxExposure);
-    const avgLuminance = config.keyValue / Math.max(targetExposure, 1e-6);
+    const targetExposure = clamp(defaultExp, minExp, maxExp);
+    const avgLuminance = keyValue / Math.max(targetExposure, 1e-6);
     return {
       targetExposure,
       avgLuminance,
@@ -341,11 +394,7 @@ export function computeHistogramTarget(
   }
   const avgLog2Lum = weightedLog2 / usedCount;
   const avgLuminance = 2 ** avgLog2Lum;
-  const targetExposure = clamp(
-    config.keyValue / Math.max(avgLuminance, 1e-6),
-    config.minExposure,
-    config.maxExposure,
-  );
+  const targetExposure = clamp(keyValue / Math.max(avgLuminance, 1e-6), minExp, maxExp);
   return { targetExposure, avgLuminance, avgLog2Lum, totalCount, usedCount };
 }
 
@@ -403,89 +452,106 @@ export class ExposureStage {
   #wgX = 1;
   #wgY = 1;
   #needsReset = true;
+  #destroyed = false;
 
   constructor(device: GPUDevice) {
     this.#device = device;
-    this.#paramsBuffer = device.createBuffer({
-      label: 'post.exposure.params',
-      size: EXPOSURE_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.histogramBuffer = device.createBuffer({
-      label: 'post.exposure.histogram',
-      size: HISTOGRAM_BUFFER_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-    });
-    this.histogramSnapshotBuffer = device.createBuffer({
-      label: 'post.exposure.histogram.snapshot',
-      size: HISTOGRAM_BUFFER_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-    });
-    this.stateBuffer = device.createBuffer({
-      label: 'post.exposure.state',
-      size: EXPOSURE_STATE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-    });
-    const initLog2 = Math.log2(DEFAULT_EXPOSURE_CONFIG.keyValue);
-    device.queue.writeBuffer(
-      this.stateBuffer,
-      0,
-      new Float32Array([
-        DEFAULT_EXPOSURE_CONFIG.defaultExposure,
-        DEFAULT_EXPOSURE_CONFIG.defaultExposure,
-        DEFAULT_EXPOSURE_CONFIG.defaultExposure,
-        initLog2,
-      ]),
-    );
+    let paramsBuffer: GPUBuffer | null = null;
+    let histogramBuffer: GPUBuffer | null = null;
+    let histogramSnapshotBuffer: GPUBuffer | null = null;
+    let stateBuffer: GPUBuffer | null = null;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'post.exposure.params',
+        size: EXPOSURE_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      histogramBuffer = device.createBuffer({
+        label: 'post.exposure.histogram',
+        size: HISTOGRAM_BUFFER_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+      });
+      histogramSnapshotBuffer = device.createBuffer({
+        label: 'post.exposure.histogram.snapshot',
+        size: HISTOGRAM_BUFFER_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      });
+      stateBuffer = device.createBuffer({
+        label: 'post.exposure.state',
+        size: EXPOSURE_STATE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+      });
+      this.#paramsBuffer = paramsBuffer;
+      this.histogramBuffer = histogramBuffer;
+      this.histogramSnapshotBuffer = histogramSnapshotBuffer;
+      this.stateBuffer = stateBuffer;
+      const initLog2 = Math.log2(DEFAULT_EXPOSURE_CONFIG.keyValue);
+      device.queue.writeBuffer(
+        this.stateBuffer,
+        0,
+        new Float32Array([
+          DEFAULT_EXPOSURE_CONFIG.defaultExposure,
+          DEFAULT_EXPOSURE_CONFIG.defaultExposure,
+          DEFAULT_EXPOSURE_CONFIG.defaultExposure,
+          initLog2,
+        ]),
+      );
 
-    this.#histLayout = device.createBindGroupLayout({
-      label: 'post.exposure.histogram',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-    const reduceLayout = device.createBindGroupLayout({
-      label: 'post.exposure.reduce',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
+      this.#histLayout = device.createBindGroupLayout({
+        label: 'post.exposure.histogram',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
+      const reduceLayout = device.createBindGroupLayout({
+        label: 'post.exposure.reduce',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
 
-    const histModule = device.createShaderModule({
-      label: 'post.exposure.histogram',
-      code: EXPOSURE_HISTOGRAM_WGSL,
-    });
-    const reduceModule = device.createShaderModule({
-      label: 'post.exposure.reduce',
-      code: EXPOSURE_REDUCE_WGSL,
-    });
+      const histModule = device.createShaderModule({
+        label: 'post.exposure.histogram',
+        code: EXPOSURE_HISTOGRAM_WGSL,
+      });
+      const reduceModule = device.createShaderModule({
+        label: 'post.exposure.reduce',
+        code: EXPOSURE_REDUCE_WGSL,
+      });
 
-    this.#histPipeline = device.createComputePipeline({
-      label: 'post.exposure.histogram',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#histLayout] }),
-      compute: { module: histModule, entryPoint: 'csHistogram' },
-    });
-    this.#reducePipeline = device.createComputePipeline({
-      label: 'post.exposure.reduce',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [reduceLayout] }),
-      compute: { module: reduceModule, entryPoint: 'csReduce' },
-    });
-    this.#reduceBindGroup = device.createBindGroup({
-      label: 'post.exposure.reduce',
-      layout: reduceLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#paramsBuffer } },
-        { binding: 1, resource: { buffer: this.histogramBuffer } },
-        { binding: 2, resource: { buffer: this.stateBuffer } },
-        { binding: 3, resource: { buffer: this.histogramSnapshotBuffer } },
-      ],
-    });
+      this.#histPipeline = device.createComputePipeline({
+        label: 'post.exposure.histogram',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#histLayout] }),
+        compute: { module: histModule, entryPoint: 'csHistogram' },
+      });
+      this.#reducePipeline = device.createComputePipeline({
+        label: 'post.exposure.reduce',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [reduceLayout] }),
+        compute: { module: reduceModule, entryPoint: 'csReduce' },
+      });
+      this.#reduceBindGroup = device.createBindGroup({
+        label: 'post.exposure.reduce',
+        layout: reduceLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramsBuffer } },
+          { binding: 1, resource: { buffer: this.histogramBuffer } },
+          { binding: 2, resource: { buffer: this.stateBuffer } },
+          { binding: 3, resource: { buffer: this.histogramSnapshotBuffer } },
+        ],
+      });
+    } catch (err) {
+      paramsBuffer?.destroy();
+      histogramBuffer?.destroy();
+      histogramSnapshotBuffer?.destroy();
+      stateBuffer?.destroy();
+      throw err;
+    }
   }
 
   /** Requests the next reduction step to snap straight to the metered target exposure. */
@@ -495,31 +561,69 @@ export class ExposureStage {
 
   /** Uploads uniforms and refreshes cached bind groups prior to `encodeIntoPass()`. */
   prepare(opts: ExposureEncodeOptions): void {
+    if (this.#destroyed) return;
     const cfg = opts.config ?? DEFAULT_EXPOSURE_CONFIG;
-    const width = Math.max(1, opts.width | 0);
-    const height = Math.max(1, opts.height | 0);
-    const stride = Math.max(1, opts.stride | 0);
-    const invRange = 1 / Math.max(opts.range.maxLog2Lum - opts.range.minLog2Lum, 1e-6);
-    const cutoffAngle =
-      opts.starAngularRadiusRad > 0
-        ? Math.min(Math.PI, opts.starAngularRadiusRad * Math.max(cfg.starExclusionScale, 1))
+    const width = Number.isFinite(opts.width) ? Math.max(1, Math.floor(opts.width)) : 1;
+    const height = Number.isFinite(opts.height) ? Math.max(1, Math.floor(opts.height)) : 1;
+    const stride = Number.isFinite(opts.stride) ? Math.max(1, Math.floor(opts.stride)) : 1;
+    const minLog2Lum = finiteOr(opts.range.minLog2Lum, -8);
+    const maxLog2Lum = Math.max(finiteOr(opts.range.maxLog2Lum, 8), minLog2Lum + 1e-6);
+    const invRange = 1 / Math.max(maxLog2Lum - minLog2Lum, 1e-6);
+    const keyValue =
+      Number.isFinite(cfg.keyValue) && cfg.keyValue > 0
+        ? cfg.keyValue
+        : DEFAULT_EXPOSURE_CONFIG.keyValue;
+    const lowPct = clamp(finiteOr(cfg.lowPercentile, DEFAULT_EXPOSURE_CONFIG.lowPercentile), 0, 1);
+    const highPct = clamp(
+      Math.max(finiteOr(cfg.highPercentile, DEFAULT_EXPOSURE_CONFIG.highPercentile), lowPct),
+      0,
+      1,
+    );
+    const adaptUpTauS = Math.max(0, finiteOr(cfg.adaptUpTauS, DEFAULT_EXPOSURE_CONFIG.adaptUpTauS));
+    const adaptDownTauS = Math.max(
+      0,
+      finiteOr(cfg.adaptDownTauS, DEFAULT_EXPOSURE_CONFIG.adaptDownTauS),
+    );
+    const dtS = Number.isFinite(opts.dtS) ? Math.max(0, opts.dtS) : 0;
+    const rawMinExp =
+      Number.isFinite(opts.range.minExposure) && opts.range.minExposure > 0
+        ? opts.range.minExposure
+        : keyValue / 2 ** maxLog2Lum;
+    const rawMaxExp =
+      Number.isFinite(opts.range.maxExposure) && opts.range.maxExposure > 0
+        ? opts.range.maxExposure
+        : keyValue / 2 ** minLog2Lum;
+    const minExposure = Math.min(rawMinExp, rawMaxExp);
+    const maxExposure = Math.max(rawMinExp, rawMaxExp);
+    const defaultExposure =
+      Number.isFinite(cfg.defaultExposure) && cfg.defaultExposure > 0
+        ? cfg.defaultExposure
+        : DEFAULT_EXPOSURE_CONFIG.defaultExposure;
+    const starAngularRadiusRad =
+      Number.isFinite(opts.starAngularRadiusRad) && opts.starAngularRadiusRad > 0
+        ? opts.starAngularRadiusRad
         : 0;
+    const starExclusionScale = Number.isFinite(cfg.starExclusionScale)
+      ? Math.max(cfg.starExclusionScale, 1)
+      : DEFAULT_EXPOSURE_CONFIG.starExclusionScale;
+    const cutoffAngle =
+      starAngularRadiusRad > 0 ? Math.min(Math.PI, starAngularRadiusRad * starExclusionScale) : 0;
     const starExclusionCos = cutoffAngle > 0 ? Math.cos(cutoffAngle) : 2.0;
-    const starRadianceCutoff = 2 ** (opts.range.maxLog2Lum + 4);
+    const starRadianceCutoff = Math.min(2 ** (maxLog2Lum + 4), 1e30);
 
     const p = this.#paramsData;
-    p[0] = opts.range.minLog2Lum;
-    p[1] = opts.range.maxLog2Lum;
+    p[0] = minLog2Lum;
+    p[1] = maxLog2Lum;
     p[2] = invRange;
-    p[3] = cfg.keyValue;
-    p[4] = cfg.lowPercentile;
-    p[5] = cfg.highPercentile;
-    p[6] = cfg.adaptUpTauS;
-    p[7] = cfg.adaptDownTauS;
-    p[8] = opts.dtS;
-    p[9] = opts.range.minExposure;
-    p[10] = opts.range.maxExposure;
-    p[11] = cfg.defaultExposure;
+    p[3] = keyValue;
+    p[4] = lowPct;
+    p[5] = highPct;
+    p[6] = adaptUpTauS;
+    p[7] = adaptDownTauS;
+    p[8] = dtS;
+    p[9] = minExposure;
+    p[10] = maxExposure;
+    p[11] = defaultExposure;
     p[12] = width;
     p[13] = height;
     p[14] = stride;
@@ -565,7 +669,7 @@ export class ExposureStage {
 
   /** Dispatches histogram accumulation + reduction inside an open `GPUComputePassEncoder`. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
-    if (!this.#histBindGroup) return;
+    if (this.#destroyed || !this.#histBindGroup) return;
     pass.setPipeline(this.#histPipeline);
     pass.setBindGroup(0, this.#histBindGroup);
     pass.dispatchWorkgroups(this.#wgX, this.#wgY, 1);
@@ -577,6 +681,7 @@ export class ExposureStage {
 
   /** Encodes histogram build + reduction into one compute pass. Allocates nothing after warm-up. */
   encode(encoder: GPUCommandEncoder, opts: ExposureEncodeOptions): void {
+    if (this.#destroyed) return;
     this.prepare(opts);
     const pass = encoder.beginComputePass(this.#histPassDesc);
     this.encodeIntoPass(pass);
@@ -584,6 +689,8 @@ export class ExposureStage {
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
     this.#paramsBuffer.destroy();
     this.histogramBuffer.destroy();
     this.histogramSnapshotBuffer.destroy();

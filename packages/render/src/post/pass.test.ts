@@ -2,6 +2,7 @@ import { GPU_PASS_BUDGETS_MS, PASS_ORDER } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { skyPresetById } from '../sky/presets.ts';
+import { BloomPyramid } from './bloom.ts';
 import {
   createPostPass,
   flag,
@@ -102,5 +103,209 @@ describe('PostPass contract and hook ordering', () => {
     });
     expect(buf[27]).toBe(0);
     expect(buf[28]).toBe(0);
+  });
+
+  it('reclaims bloom pyramid VRAM when bloom turns off, cleans partial init/resize failures, and blocks NaN GPU uploads', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    try {
+      const makeMockDevice = (opts?: {
+        failOnTextureCall?: number;
+        failOnPipelineCall?: number;
+      }) => {
+        const textures: Array<{ label: string; destroyed: boolean }> = [];
+        const buffers: Array<{ label: string; destroyed: boolean }> = [];
+        const writtenFloats: Array<{ label: string; data: Float32Array }> = [];
+        let texCalls = 0;
+        let pipeCalls = 0;
+
+        const device = {
+          createSampler: vi.fn(() => ({}) as GPUSampler),
+          createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+          createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+          createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+          createComputePipeline: vi.fn(() => {
+            pipeCalls++;
+            if (opts?.failOnPipelineCall && pipeCalls === opts.failOnPipelineCall) {
+              throw new Error('pipeline boom');
+            }
+            return {} as GPUComputePipeline;
+          }),
+          createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+          createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+          createTexture: vi.fn((desc: { label?: string }) => {
+            texCalls++;
+            if (opts?.failOnTextureCall && texCalls === opts.failOnTextureCall) {
+              throw new Error('oom texture');
+            }
+            const rec = { label: desc.label ?? '', destroyed: false };
+            textures.push(rec);
+            return {
+              createView: () => ({}) as GPUTextureView,
+              destroy: () => {
+                rec.destroyed = true;
+              },
+            } as unknown as GPUTexture;
+          }),
+          createBuffer: vi.fn((desc: { label?: string }) => {
+            const rec = { label: desc.label ?? '', destroyed: false };
+            buffers.push(rec);
+            return {
+              label: rec.label,
+              destroy: () => {
+                rec.destroyed = true;
+              },
+            } as unknown as GPUBuffer;
+          }),
+          queue: {
+            writeBuffer: vi.fn(
+              (
+                buf: { label?: string },
+                _off: number,
+                src: ArrayBufferView | ArrayBuffer,
+                byteOff = 0,
+                size?: number,
+              ) => {
+                if (src instanceof ArrayBuffer) {
+                  writtenFloats.push({
+                    label: buf.label ?? '',
+                    data: new Float32Array(
+                      src.slice(byteOff, size !== undefined ? byteOff + size : undefined),
+                    ),
+                  });
+                } else if (src instanceof Float32Array) {
+                  writtenFloats.push({ label: buf.label ?? '', data: new Float32Array(src) });
+                }
+              },
+            ),
+          },
+        } as unknown as GPUDevice;
+        return { device, textures, buffers, writtenFloats };
+      };
+
+      const makeEncoder = () =>
+        ({
+          beginComputePass: vi.fn(() => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            dispatchWorkgroups: vi.fn(),
+            dispatchWorkgroupsIndirect: vi.fn(),
+            end: vi.fn(),
+          })),
+          beginRenderPass: vi.fn(() => ({
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(),
+            end: vi.fn(),
+          })),
+        }) as unknown as GPUCommandEncoder;
+
+      // 1. Idle bloom transition releases all 11 pyramid textures + 11 uniform buffers and reallocates on re-enable.
+      const mock = makeMockDevice();
+      const pass = createPostPass();
+      await pass.init(mock.device, skyPresetById('tuned').spec);
+      const frameUniforms = {} as GPUBuffer;
+      const sourceView = {} as GPUTextureView;
+      const outputView = {} as GPUTextureView;
+      const outputTexture = {} as GPUTexture;
+
+      // Rejects invalid dimensions cleanly.
+      expect(
+        pass.encodePost({
+          encoder: makeEncoder(),
+          frameUniforms,
+          sourceView,
+          sourceWidth: Number.NaN,
+          sourceHeight: 64,
+          outputView,
+          outputTexture,
+          outputFormat: 'rgba8unorm',
+          quality: 'high',
+          frameIndex: 0,
+        }),
+      ).toBe(false);
+
+      // Active bloom allocates 11 textures (6 down + 5 up).
+      expect(
+        pass.encodePost({
+          encoder: makeEncoder(),
+          frameUniforms,
+          sourceView,
+          sourceWidth: 128,
+          sourceHeight: 64,
+          outputView,
+          outputTexture,
+          outputFormat: 'rgba8unorm',
+          quality: 'high',
+          frameIndex: Number.NaN,
+          dtS: Number.NaN,
+        }),
+      ).toBe(true);
+      expect(mock.textures.length).toBe(11);
+      expect(mock.textures.every((t) => !t.destroyed)).toBe(true);
+      // Every float uploaded to exposure/tonemap/bloom uniforms is finite despite NaN dtS & frameIndex.
+      for (const write of mock.writtenFloats) {
+        for (let i = 0; i < write.data.length; i++) {
+          expect(Number.isFinite(write.data[i])).toBe(true);
+        }
+      }
+
+      // Turning bloom off reclaims all 11 textures immediately.
+      pass.setDials({ bloom: 0 });
+      pass.encodePost({
+        encoder: makeEncoder(),
+        frameUniforms,
+        sourceView,
+        sourceWidth: 128,
+        sourceHeight: 64,
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex: 1,
+      });
+      expect(mock.textures.every((t) => t.destroyed)).toBe(true);
+      pass.destroy();
+      expect(mock.buffers.every((b) => b.destroyed)).toBe(true);
+
+      // 2. Partial PostPass.init() failure destroys earlier ExposureStage buffers.
+      const failInit = makeMockDevice({ failOnPipelineCall: 3 });
+      const pass2 = createPostPass();
+      await expect(pass2.init(failInit.device, skyPresetById('tuned').spec)).rejects.toThrow(
+        'pipeline boom',
+      );
+      expect(failInit.buffers.length).toBeGreaterThan(0);
+      expect(failInit.buffers.every((b) => b.destroyed)).toBe(true);
+
+      // 3. BloomPyramid fractional/NaN levels and partial ensure() OOM cleanup.
+      const fracMock = makeMockDevice();
+      const fracBloom = new BloomPyramid(fracMock.device, 3.5);
+      expect(fracBloom.ensure(128, 64)).toBe(true);
+      expect(fracBloom.mipSizes).toHaveLength(3);
+      expect(fracBloom.ensure(128, 64)).toBe(false); // no per-frame reallocation
+      fracBloom.destroy();
+
+      const nanBloom = new BloomPyramid(fracMock.device, Number.NaN);
+      expect(nanBloom.ensure(128, 64)).toBe(true);
+      expect(nanBloom.mipSizes).toHaveLength(6);
+      nanBloom.destroy();
+      expect(nanBloom.ensure(64, 64)).toBe(false); // post-destroy no-op
+
+      const oomMock = makeMockDevice({ failOnTextureCall: 5 });
+      const oomBloom = new BloomPyramid(oomMock.device, 6);
+      expect(() => oomBloom.ensure(128, 64)).toThrow('oom texture');
+      expect(oomMock.textures.length).toBe(4);
+      expect(oomMock.textures.every((t) => t.destroyed)).toBe(true);
+      oomBloom.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

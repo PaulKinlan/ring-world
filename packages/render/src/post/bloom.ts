@@ -60,11 +60,12 @@ export function computeBloomMips(
   levels: number = BLOOM_LEVELS,
 ): BloomMipSize[] {
   const out: BloomMipSize[] = [];
-  let w = Math.max(1, width | 0);
-  let h = Math.max(1, height | 0);
-  for (let i = 0; i < levels; i++) {
-    w = Math.max(1, w >> 1);
-    h = Math.max(1, h >> 1);
+  const count = Number.isFinite(levels) ? Math.max(0, Math.floor(levels)) : 0;
+  let w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+  let h = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
+  for (let i = 0; i < count; i++) {
+    w = Math.max(1, Math.floor(w / 2));
+    h = Math.max(1, Math.floor(h / 2));
     out.push({ width: w, height: h });
   }
   return out;
@@ -75,6 +76,7 @@ export function computeBloomMips(
  * (`dst = mix(base, blurredCoarse, w)`). Yields an exact uniform `1 / levels` weight per octave.
  */
 export function bloomUpsampleWeight(levelIndex: number, levels: number = BLOOM_LEVELS): number {
+  if (!Number.isFinite(levelIndex) || !Number.isFinite(levels)) return 0;
   const combinedCount = levels - 1 - levelIndex;
   if (combinedCount <= 0) return 0;
   return combinedCount / (combinedCount + 1);
@@ -106,7 +108,9 @@ export function karisDownsampleCpu(
   let g = 0;
   let b = 0;
   let wSum = 0;
-  const k = Math.max(0, fireflyStrength);
+  const k = Number.isFinite(fireflyStrength)
+    ? Math.max(0, fireflyStrength)
+    : DEFAULT_FIREFLY_STRENGTH;
   for (let i = 0; i < 5; i++) {
     const tap = taps[i] as RgbTuple;
     const sr = sanitizeChannel(tap[0]);
@@ -165,89 +169,102 @@ export class BloomPyramid {
   #activeGateBindGroup: GPUBindGroup | null = null;
   #lastFirefly = -1;
   #lastRadius = -1;
+  #destroyed = false;
 
   constructor(device: GPUDevice, levels: number = BLOOM_LEVELS) {
     this.#device = device;
-    this.#levels = Math.min(Math.max(1, levels), BLOOM_LEVELS);
-    this.#sampler = device.createSampler({
-      label: 'post.bloom.linear',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-    const sharedEntries: GPUBindGroupLayoutEntry[] = [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-      {
-        binding: 2,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: 'write-only', format: BLOOM_FORMAT },
-      },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-    ];
-    this.#downLayout = device.createBindGroupLayout({
-      label: 'post.bloom.down',
-      entries: sharedEntries,
-    });
-    this.#upLayout = device.createBindGroupLayout({
-      label: 'post.bloom.up',
-      entries: [
-        ...sharedEntries,
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      ],
-    });
-    const downPipeLayout = device.createPipelineLayout({
-      label: 'post.bloom.down',
-      bindGroupLayouts: [this.#downLayout],
-    });
-    const upPipeLayout = device.createPipelineLayout({
-      label: 'post.bloom.up',
-      bindGroupLayouts: [this.#upLayout],
-    });
-    const module = device.createShaderModule({ label: 'post.bloom', code: BLOOM_WGSL });
-    this.#downFirstPipeline = device.createComputePipeline({
-      label: 'post.bloom.downFirst',
-      layout: downPipeLayout,
-      compute: { module, entryPoint: 'csDownFirst' },
-    });
-    this.#downPipeline = device.createComputePipeline({
-      label: 'post.bloom.down',
-      layout: downPipeLayout,
-      compute: { module, entryPoint: 'csDown' },
-    });
-    this.#upPipeline = device.createComputePipeline({
-      label: 'post.bloom.up',
-      layout: upPipeLayout,
-      compute: { module, entryPoint: 'csUp' },
-    });
-    this.#gateBaseBuf = device.createBuffer({
-      label: 'post.bloom.gate.base',
-      size: GATE_BASE_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#indirectBuf = device.createBuffer({
-      label: 'post.bloom.gate.indirect',
-      size: GATE_INDIRECT_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
-    });
-    this.#gateLayout = device.createBindGroupLayout({
-      label: 'post.bloom.gate',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-    const gateModule = device.createShaderModule({
-      label: 'post.bloom.gate',
-      code: BLOOM_GATE_WGSL,
-    });
-    this.#gatePipeline = device.createComputePipeline({
-      label: 'post.bloom.gate',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#gateLayout] }),
-      compute: { module: gateModule, entryPoint: 'csGateBloom' },
-    });
+    this.#levels = Number.isFinite(levels)
+      ? Math.min(Math.max(1, Math.floor(levels)), BLOOM_LEVELS)
+      : BLOOM_LEVELS;
+    let gateBaseBuf: GPUBuffer | null = null;
+    let indirectBuf: GPUBuffer | null = null;
+    try {
+      this.#sampler = device.createSampler({
+        label: 'post.bloom.linear',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      const sharedEntries: GPUBindGroupLayoutEntry[] = [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: BLOOM_FORMAT },
+        },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      ];
+      this.#downLayout = device.createBindGroupLayout({
+        label: 'post.bloom.down',
+        entries: sharedEntries,
+      });
+      this.#upLayout = device.createBindGroupLayout({
+        label: 'post.bloom.up',
+        entries: [
+          ...sharedEntries,
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        ],
+      });
+      const downPipeLayout = device.createPipelineLayout({
+        label: 'post.bloom.down',
+        bindGroupLayouts: [this.#downLayout],
+      });
+      const upPipeLayout = device.createPipelineLayout({
+        label: 'post.bloom.up',
+        bindGroupLayouts: [this.#upLayout],
+      });
+      const module = device.createShaderModule({ label: 'post.bloom', code: BLOOM_WGSL });
+      this.#downFirstPipeline = device.createComputePipeline({
+        label: 'post.bloom.downFirst',
+        layout: downPipeLayout,
+        compute: { module, entryPoint: 'csDownFirst' },
+      });
+      this.#downPipeline = device.createComputePipeline({
+        label: 'post.bloom.down',
+        layout: downPipeLayout,
+        compute: { module, entryPoint: 'csDown' },
+      });
+      this.#upPipeline = device.createComputePipeline({
+        label: 'post.bloom.up',
+        layout: upPipeLayout,
+        compute: { module, entryPoint: 'csUp' },
+      });
+      gateBaseBuf = device.createBuffer({
+        label: 'post.bloom.gate.base',
+        size: GATE_BASE_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      indirectBuf = device.createBuffer({
+        label: 'post.bloom.gate.indirect',
+        size: GATE_INDIRECT_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+      });
+      this.#gateBaseBuf = gateBaseBuf;
+      this.#indirectBuf = indirectBuf;
+      this.#gateLayout = device.createBindGroupLayout({
+        label: 'post.bloom.gate',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
+      const gateModule = device.createShaderModule({
+        label: 'post.bloom.gate',
+        code: BLOOM_GATE_WGSL,
+      });
+      this.#gatePipeline = device.createComputePipeline({
+        label: 'post.bloom.gate',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#gateLayout] }),
+        compute: { module: gateModule, entryPoint: 'csGateBloom' },
+      });
+    } catch (err) {
+      gateBaseBuf?.destroy();
+      indirectBuf?.destroy();
+      throw err;
+    }
   }
 
   get outputView(): GPUTextureView | null {
@@ -261,8 +278,9 @@ export class BloomPyramid {
 
   /** Reallocates the pyramid only when the source HDR resolution changes. */
   ensure(width: number, height: number): boolean {
-    const w = Math.max(1, width | 0);
-    const h = Math.max(1, height | 0);
+    if (this.#destroyed) return false;
+    const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+    const h = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
     if (
       this.#slots.length === this.#levels &&
       this.#sourceWidth === w &&
@@ -271,8 +289,6 @@ export class BloomPyramid {
       return false;
     }
     this.#releaseSlots();
-    this.#sourceWidth = w;
-    this.#sourceHeight = h;
 
     const sizes = computeBloomMips(w, h, this.#levels);
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
@@ -280,109 +296,124 @@ export class BloomPyramid {
     const downViews: GPUTextureView[] = [];
     const upTexs: (GPUTexture | null)[] = [];
     const upViews: (GPUTextureView | null)[] = [];
+    const createdUniforms: GPUBuffer[] = [];
 
-    for (let i = 0; i < sizes.length; i++) {
-      const sz = sizes[i] as BloomMipSize;
-      const dt = this.#device.createTexture({
-        label: `post.bloom.down${i}`,
-        size: { width: sz.width, height: sz.height },
-        format: BLOOM_FORMAT,
-        usage,
-      });
-      downTexs.push(dt);
-      downViews.push(dt.createView());
-      if (i < sizes.length - 1) {
-        const ut = this.#device.createTexture({
-          label: `post.bloom.up${i}`,
+    try {
+      for (let i = 0; i < sizes.length; i++) {
+        const sz = sizes[i] as BloomMipSize;
+        const dt = this.#device.createTexture({
+          label: `post.bloom.down${i}`,
           size: { width: sz.width, height: sz.height },
           format: BLOOM_FORMAT,
           usage,
         });
-        upTexs.push(ut);
-        upViews.push(ut.createView());
-      } else {
-        upTexs.push(null);
-        upViews.push(null);
+        downTexs.push(dt);
+        downViews.push(dt.createView());
+        if (i < sizes.length - 1) {
+          const ut = this.#device.createTexture({
+            label: `post.bloom.up${i}`,
+            size: { width: sz.width, height: sz.height },
+            format: BLOOM_FORMAT,
+            usage,
+          });
+          upTexs.push(ut);
+          upViews.push(ut.createView());
+        } else {
+          upTexs.push(null);
+          upViews.push(null);
+        }
       }
-    }
 
-    const slots: MipSlot[] = [];
-    for (let i = 0; i < sizes.length; i++) {
-      const sz = sizes[i] as BloomMipSize;
-      const downView = downViews[i] as GPUTextureView;
-      const upView = upViews[i] ?? null;
-      const downUniform = this.#device.createBuffer({
-        label: `post.bloom.down.u${i}`,
-        size: BLOOM_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      const downBindGroup =
-        i === 0
-          ? null
-          : this.#device.createBindGroup({
-              label: `post.bloom.down.bg${i}`,
-              layout: this.#downLayout,
-              entries: [
-                { binding: 0, resource: downViews[i - 1] as GPUTextureView },
-                { binding: 1, resource: this.#sampler },
-                { binding: 2, resource: downView },
-                { binding: 3, resource: { buffer: downUniform } },
-              ],
-            });
+      const slots: MipSlot[] = [];
+      for (let i = 0; i < sizes.length; i++) {
+        const sz = sizes[i] as BloomMipSize;
+        const downView = downViews[i] as GPUTextureView;
+        const upView = upViews[i] ?? null;
+        const downUniform = this.#device.createBuffer({
+          label: `post.bloom.down.u${i}`,
+          size: BLOOM_PARAMS_BYTES,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        createdUniforms.push(downUniform);
+        const downBindGroup =
+          i === 0
+            ? null
+            : this.#device.createBindGroup({
+                label: `post.bloom.down.bg${i}`,
+                layout: this.#downLayout,
+                entries: [
+                  { binding: 0, resource: downViews[i - 1] as GPUTextureView },
+                  { binding: 1, resource: this.#sampler },
+                  { binding: 2, resource: downView },
+                  { binding: 3, resource: { buffer: downUniform } },
+                ],
+              });
 
-      const hasUp = upView !== null;
-      const upUniform = hasUp
-        ? this.#device.createBuffer({
-            label: `post.bloom.up.u${i}`,
-            size: BLOOM_PARAMS_BYTES,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-          })
-        : null;
-      const coarseView = hasUp ? (upViews[i + 1] ?? (downViews[i + 1] as GPUTextureView)) : null;
-      const upBindGroup =
-        hasUp && upUniform && coarseView
-          ? this.#device.createBindGroup({
-              label: `post.bloom.up.bg${i}`,
-              layout: this.#upLayout,
-              entries: [
-                { binding: 0, resource: coarseView },
-                { binding: 1, resource: this.#sampler },
-                { binding: 2, resource: upView },
-                { binding: 3, resource: { buffer: upUniform } },
-                { binding: 4, resource: downView },
-              ],
+        const hasUp = upView !== null;
+        const upUniform = hasUp
+          ? this.#device.createBuffer({
+              label: `post.bloom.up.u${i}`,
+              size: BLOOM_PARAMS_BYTES,
+              usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
             })
           : null;
+        if (upUniform) createdUniforms.push(upUniform);
+        const coarseView = hasUp ? (upViews[i + 1] ?? (downViews[i + 1] as GPUTextureView)) : null;
+        const upBindGroup =
+          hasUp && upUniform && coarseView
+            ? this.#device.createBindGroup({
+                label: `post.bloom.up.bg${i}`,
+                layout: this.#upLayout,
+                entries: [
+                  { binding: 0, resource: coarseView },
+                  { binding: 1, resource: this.#sampler },
+                  { binding: 2, resource: upView },
+                  { binding: 3, resource: { buffer: upUniform } },
+                  { binding: 4, resource: downView },
+                ],
+              })
+            : null;
 
-      slots.push({
-        width: sz.width,
-        height: sz.height,
-        wgX: Math.ceil(sz.width / BLOOM_WG_SIZE),
-        wgY: Math.ceil(sz.height / BLOOM_WG_SIZE),
-        downTexture: downTexs[i] as GPUTexture,
-        downView,
-        downUniform,
-        downBindGroup,
-        upTexture: upTexs[i] ?? null,
-        upView,
-        upUniform,
-        upBindGroup,
-        upWeight: bloomUpsampleWeight(i, sizes.length),
-      });
+        slots.push({
+          width: sz.width,
+          height: sz.height,
+          wgX: Math.ceil(sz.width / BLOOM_WG_SIZE),
+          wgY: Math.ceil(sz.height / BLOOM_WG_SIZE),
+          downTexture: downTexs[i] as GPUTexture,
+          downView,
+          downUniform,
+          downBindGroup,
+          upTexture: upTexs[i] ?? null,
+          upView,
+          upUniform,
+          upBindGroup,
+          upWeight: bloomUpsampleWeight(i, sizes.length),
+        });
+      }
+      this.#slots = slots;
+      this.#sourceWidth = w;
+      this.#sourceHeight = h;
+      this.#gateBaseScratch.fill(0);
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i] as MipSlot;
+        const o = i * 4;
+        this.#gateBaseScratch[o] = slot.wgX;
+        this.#gateBaseScratch[o + 1] = slot.wgY;
+        this.#gateBaseScratch[o + 2] = 1;
+      }
+      this.#device.queue.writeBuffer(this.#gateBaseBuf, 0, this.#gateBaseScratch);
+      this.#lastFirefly = -1;
+      this.#lastRadius = -1;
+      return true;
+    } catch (err) {
+      for (const dt of downTexs) dt.destroy();
+      for (const ut of upTexs) ut?.destroy();
+      for (const buf of createdUniforms) buf.destroy();
+      this.#slots = [];
+      this.#sourceWidth = 0;
+      this.#sourceHeight = 0;
+      throw err;
     }
-    this.#slots = slots;
-    this.#gateBaseScratch.fill(0);
-    for (let i = 0; i < slots.length; i++) {
-      const slot = slots[i] as MipSlot;
-      const o = i * 4;
-      this.#gateBaseScratch[o] = slot.wgX;
-      this.#gateBaseScratch[o + 1] = slot.wgY;
-      this.#gateBaseScratch[o + 2] = 1;
-    }
-    this.#device.queue.writeBuffer(this.#gateBaseBuf, 0, this.#gateBaseScratch);
-    this.#lastFirefly = -1;
-    this.#lastRadius = -1;
-    return true;
   }
 
   #uploadStepUniforms(fireflyStrength: number, radius: number): void {
@@ -440,8 +471,17 @@ export class BloomPyramid {
     radius: number = DEFAULT_BLOOM_RADIUS,
     gateFrameUniforms: GPUBuffer | null = null,
   ): GPUTextureView {
+    if (this.#destroyed) {
+      this.#level0DownBindGroup = null;
+      this.#activeGateBindGroup = null;
+      return sourceView;
+    }
     this.ensure(width, height);
-    this.#uploadStepUniforms(Math.max(0, fireflyStrength), Math.max(0.25, radius));
+    const safeFirefly = Number.isFinite(fireflyStrength)
+      ? Math.max(0, fireflyStrength)
+      : DEFAULT_FIREFLY_STRENGTH;
+    const safeRadius = Number.isFinite(radius) ? Math.max(0.25, radius) : DEFAULT_BLOOM_RADIUS;
+    this.#uploadStepUniforms(safeFirefly, safeRadius);
     const level0 = this.#slots[0] as MipSlot;
     let bg = this.#level0DownBindGroups.get(sourceView);
     if (!bg) {
@@ -481,6 +521,7 @@ export class BloomPyramid {
 
   /** Dispatches all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
+    if (this.#destroyed) return;
     const level0 = this.#slots[0];
     if (!level0 || !this.#level0DownBindGroup) return;
     const gateBg = this.#activeGateBindGroup;
@@ -538,6 +579,12 @@ export class BloomPyramid {
     return outView;
   }
 
+  /** Releases mip textures and per-level uniform buffers while bloom is idle. */
+  releaseTargets(): void {
+    if (this.#slots.length === 0) return;
+    this.#releaseSlots();
+  }
+
   #releaseSlots(): void {
     for (const slot of this.#slots) {
       slot.downTexture.destroy();
@@ -546,11 +593,17 @@ export class BloomPyramid {
       slot.upUniform?.destroy();
     }
     this.#slots = [];
+    this.#sourceWidth = 0;
+    this.#sourceHeight = 0;
+    this.#lastFirefly = -1;
+    this.#lastRadius = -1;
     this.#level0DownBindGroups = new WeakMap();
     this.#level0DownBindGroup = null;
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
     this.#releaseSlots();
     this.#gateBaseBuf.destroy();
     this.#indirectBuf.destroy();

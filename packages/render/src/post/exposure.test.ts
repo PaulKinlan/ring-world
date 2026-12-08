@@ -257,4 +257,36 @@ describe('exposure adaptation speed (1 s up / 3 s down)', () => {
     expect(adaptExposure(0, 0.8, 1 / 60)).toBe(0.8);
     expect(adaptExposure(Number.NaN, 0.8, 1 / 60)).toBe(0.8);
   });
+
+  it('guards non-finite inputs across exposureRangeForRing, luminanceToBin, isInsideStarDisc, and computeHistogramTarget', () => {
+    const base = makeRing('orbital');
+    const badRange = exposureRangeForRing(
+      { ...base, star: { ...base.star, luminositySun: Number.NaN } },
+      Number.NaN,
+    );
+    expect(Number.isFinite(badRange.minLog2Lum)).toBe(true);
+    expect(Number.isFinite(badRange.maxLog2Lum)).toBe(true);
+    expect(badRange.minExposure).toBeGreaterThan(0);
+    expect(badRange.maxExposure).toBeGreaterThanOrEqual(badRange.minExposure);
+
+    expect(histogramStrideForQuality('low', Number.NaN, 1080)).toBe(1);
+    expect(luminanceToBin(1, Number.NaN, 8)).toBe(-1);
+    expect(luminanceToBin(1, -8, Number.POSITIVE_INFINITY)).toBe(-1);
+    expect(luminanceToBin(1, -8, 8, Number.NaN)).toBeGreaterThanOrEqual(0);
+    expect(isInsideStarDisc([0, 0, 1], [0, 0, 1], 1, 0.05, Number.NaN)).toBe(true);
+
+    const bins = new Float64Array(HISTOGRAM_BINS);
+    bins[20] = 100;
+    bins[21] = Number.NaN;
+    const res = computeHistogramTarget(bins, {
+      ...DEFAULT_EXPOSURE_CONFIG,
+      ...badRange,
+      minExposure: 4,
+      maxExposure: 0.5, // inverted limits must not yield NaN
+      lowPercentile: Number.NaN,
+    });
+    expect(Number.isFinite(res.targetExposure)).toBe(true);
+    expect(res.targetExposure).toBeGreaterThanOrEqual(0.5);
+    expect(res.targetExposure).toBeLessThanOrEqual(4);
+  });
 });
