@@ -1,0 +1,358 @@
+// Compute scatter & cull pass for ground cover (prepended with FRAME_UNIFORMS_WGSL).
+// Evaluates every world-anchored 0.5 m cell once (instead of per-vertex), samples terrain height,
+// slope, and material textures, selects species, checks habitat/clumping/fade, and compacts
+// surviving clumps via atomicAdd into an indirect draw buffer.
+
+struct SpeciesGpu {
+  meta0: vec4<f32>, // densityProb, clumping, heightMinM, heightMaxM
+  meta1: vec4<f32>, // slopeMaxTan, altMinM, altMaxM, bitcast<u32> materialBitmask
+  stem: vec4<f32>,  // barkColour.rgb, waterAffinity
+  leafA: vec4<f32>, // leafColours[0].rgb, widthScale
+  leafB: vec4<f32>, // leafColours[1].rgb, bloomAccent
+};
+
+struct GroundCoverParams {
+  gridInfo: vec4<f32>,      // tableOriginDs, tableOriginDu, maxRangeM, fadeStartM
+  gridCellInfo: vec4<i32>,  // tableWrapCellS, tableWrapCellU, minRelCellS, minRelCellU
+  gridDims: vec4<u32>,      // cols, rows, speciesCount, materialCount
+  worldParams: vec4<f32>,   // waterLevelM, windStrength, maxBaseDensityProb, unused
+  camFwd: vec4<f32>,        // fwdS, fwdU, maxClumpsAsF32, cos(view cone half-angle) or -1
+  tiles: array<vec4<f32>, 9>,
+  materials: array<vec4<f32>, 8>,
+  matMeta: vec4<u32>,       // waterId, f32 bits of max clump amplitude, f32 bits of min, unused
+  species: array<SpeciesGpu, 8>,
+  wind: vec4<f32>,          // gust, wave, flutter phase (see groundcover.wgsl), unused
+};
+
+struct ClumpInstance {
+  // xyz: rootDs, rootDu, groundH (origin-relative metres), w: cellHeightM
+  rootAndHeight: vec4<f32>,
+  // x: slope.x, y: slope.y, z: fade (0..1), w: bladeWidthM
+  slopeFadeWidth: vec4<f32>,
+  // x: packed foliageCol RGBA8, y: packed baseSoilCol RGBA8, z: cellHash32, w: angleU16 | bloomU8
+  packed: vec4<u32>,
+};
+
+struct DrawIndexedIndirectArgs {
+  indexCount: u32,
+  instanceCount: atomic<u32>,
+  firstIndex: u32,
+  baseVertex: i32,
+  firstInstance: u32,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> params: GroundCoverParams;
+@group(0) @binding(2) var heightTex: texture_2d_array<f32>;
+@group(0) @binding(3) var slopeTex: texture_2d_array<f32>;
+@group(0) @binding(4) var materialTex: texture_2d_array<f32>;
+@group(0) @binding(5) var linearSampler: sampler;
+@group(0) @binding(6) var<storage, read_write> outClumps: array<ClumpInstance>;
+@group(0) @binding(7) var<storage, read_write> indirect: DrawIndexedIndirectArgs;
+
+const CELL_SIZE_M: f32 = 0.5;
+const CELL_WRAP_COUNT: u32 = 524288u;
+const CELL_WRAP_U_COUNT: u32 = 16777216u;
+const MAT_UV_MIN: f32 = 0.5 / 65.0;
+const MAT_UV_MAX: f32 = 64.5 / 65.0;
+// Lateral slack outside the view cone (m); CONE_MARGIN_M in cell.ts.
+const CONE_MARGIN_M: f32 = 0.75;
+
+fn hashU32(xIn: u32) -> u32 {
+  var x = xIn;
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return x;
+}
+
+fn hashCell2D(cs: i32, cu: i32, salt: u32) -> u32 {
+  let hs = u32(cs) * 0x9e3779b1u;
+  let hu = u32(cu) * 0x85ebca77u;
+  return hashU32(hs ^ hu ^ (salt * 0xc2b2ae3du));
+}
+
+fn hashToUnit(h: u32) -> f32 {
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+fn cellClumpNoise(cs: i32, cu: i32) -> f32 {
+  let ls = cs >> 4u;
+  let lu = cu >> 4u;
+  let fx = f32(cs & 15) * (1.0 / 16.0);
+  let fy = f32(cu & 15) * (1.0 / 16.0);
+  let sx = fx * fx * (3.0 - 2.0 * fx);
+  let sy = fy * fy * (3.0 - 2.0 * fy);
+  let ws0 = i32(u32(ls) % (CELL_WRAP_COUNT >> 4u));
+  let ws1 = i32(u32(ls + 1) % (CELL_WRAP_COUNT >> 4u));
+  let wu0 = i32(u32(lu) % (CELL_WRAP_U_COUNT >> 4u));
+  let wu1 = i32(u32(lu + 1) % (CELL_WRAP_U_COUNT >> 4u));
+  let n00 = hashToUnit(hashCell2D(ws0, wu0, 71u));
+  let n10 = hashToUnit(hashCell2D(ws1, wu0, 71u));
+  let n01 = hashToUnit(hashCell2D(ws0, wu1, 71u));
+  let n11 = hashToUnit(hashCell2D(ws1, wu1, 71u));
+  return mix(mix(n00, n10, sx), mix(n01, n11, sx), sy);
+}
+
+fn regionalPatchNoise(cs: i32, cu: i32, salt: u32) -> f32 {
+  let ls = cs >> 7u;
+  let lu = cu >> 7u;
+  let fx = f32(cs & 127) * (1.0 / 128.0);
+  let fy = f32(cu & 127) * (1.0 / 128.0);
+  let sx = fx * fx * (3.0 - 2.0 * fx);
+  let sy = fy * fy * (3.0 - 2.0 * fy);
+  let ws0 = i32(u32(ls) % (CELL_WRAP_COUNT >> 7u));
+  let ws1 = i32(u32(ls + 1) % (CELL_WRAP_COUNT >> 7u));
+  let wu0 = i32(u32(lu) % (CELL_WRAP_U_COUNT >> 7u));
+  let wu1 = i32(u32(lu + 1) % (CELL_WRAP_U_COUNT >> 7u));
+  let n00 = hashToUnit(hashCell2D(ws0, wu0, salt));
+  let n10 = hashToUnit(hashCell2D(ws1, wu0, salt));
+  let n01 = hashToUnit(hashCell2D(ws0, wu1, salt));
+  let n11 = hashToUnit(hashCell2D(ws1, wu1, salt));
+  return mix(mix(n00, n10, sx), mix(n01, n11, sx), sy);
+}
+
+// Value inside one terrain quad on the triangles the terrain mesh draws: terrain/mesh.ts
+// splits every quad along v00 - v11. Mirrors triangleLerp in cell.ts.
+fn triangleLerp(v00: f32, v10: f32, v01: f32, v11: f32, bx: f32, by: f32) -> f32 {
+  if (bx >= by) {
+    return v00 + (v10 - v00) * bx + (v11 - v10) * by;
+  }
+  return v00 + (v01 - v00) * by + (v11 - v01) * bx;
+}
+
+fn sampleTerrainHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32) -> vec2<f32> {
+  let cx = clamp(gx, 1.0, 65.0);
+  let cy = clamp(gy, 1.0, 65.0);
+  let ix0 = min(i32(floor(cx)), 64);
+  let iy0 = min(i32(floor(cy)), 64);
+  let bx = cx - f32(ix0);
+  let by = cy - f32(iy0);
+  let l = i32(layer);
+  let r00 = textureLoad(heightTex, vec2<i32>(ix0, iy0), l, 0).r;
+  let r10 = textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r;
+  let r01 = textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r;
+  let r11 = textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0 + 1), l, 0).r;
+  let h00 = max(r00, waterLevel);
+  let h10 = max(r10, waterLevel);
+  let h01 = max(r01, waterLevel);
+  let h11 = max(r11, waterLevel);
+  let w00 = select(0.0, 1.0, r00 < waterLevel);
+  let w10 = select(0.0, 1.0, r10 < waterLevel);
+  let w01 = select(0.0, 1.0, r01 < waterLevel);
+  let w11 = select(0.0, 1.0, r11 < waterLevel);
+  return vec2<f32>(
+    triangleLerp(h00, h10, h01, h11, bx, by),
+    triangleLerp(w00, w10, w01, w11, bx, by),
+  );
+}
+
+fn classifyMaterial(matSample: vec4<f32>) -> u32 {
+  let count = min(params.gridDims.w, 8u);
+  let waterId = params.matMeta.x;
+  var bestId = waterId;
+  var bestDist = 1e9;
+  for (var i = 0u; i < count; i++) {
+    if (i == waterId) {
+      continue;
+    }
+    let refMat = params.materials[i];
+    if (refMat.a <= 0.0) {
+      continue;
+    }
+    let drgb = (matSample.rgb - refMat.rgb) * 2.0;
+    let da = (matSample.a - refMat.a) * 0.45;
+    let d2 = dot(drgb, drgb) + da * da;
+    if (d2 < bestDist) {
+      bestDist = d2;
+      bestId = i;
+    }
+  }
+  return bestId;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let cols = params.gridDims.x;
+  let rows = params.gridDims.y;
+  if (gid.x >= cols || gid.y >= rows) {
+    return;
+  }
+
+  let relS = params.gridCellInfo.z + i32(gid.x);
+  let relU = params.gridCellInfo.w + i32(gid.y);
+  let cs = i32((u32(params.gridCellInfo.x) + u32(relS)) % CELL_WRAP_COUNT);
+  let cu = i32((u32(params.gridCellInfo.y) + u32(relU)) % CELL_WRAP_U_COUNT);
+
+  let jx = hashToUnit(hashCell2D(cs, cu, 11u));
+  let jy = hashToUnit(hashCell2D(cs, cu, 23u));
+  let spawnDraw = hashToUnit(hashCell2D(cs, cu, 37u));
+  let heightU = hashToUnit(hashCell2D(cs, cu, 53u));
+  let angleU = hashToUnit(hashCell2D(cs, cu, 67u));
+  let tintU = hashToUnit(hashCell2D(cs, cu, 83u));
+  let speciesPickU = hashToUnit(hashCell2D(cs, cu, 97u));
+
+  let cellRelS = f32(relS) + jx;
+  let cellRelU = f32(relU) + jy;
+  let rootDs = params.gridInfo.x + cellRelS * CELL_SIZE_M;
+  let rootDu = params.gridInfo.y + cellRelU * CELL_SIZE_M;
+
+  let toRoot = vec2<f32>(rootDs - frame.originToCamera.x, rootDu - frame.originToCamera.y);
+  let horizDist = length(toRoot);
+  let maxRangeM = params.gridInfo.z;
+  if (horizDist > maxRangeM) {
+    return;
+  }
+
+  // View cone from the pitched frustum (frustumAzimuthHalfAngle in cell.ts): drop clumps more
+  // than CONE_MARGIN_M outside it. coneCos is -1 when every direction is in view.
+  let coneCos = params.camFwd.w;
+  if (coneCos > -1.0) {
+    let horizFwd = dot(toRoot, params.camFwd.xy);
+    let lateral = sqrt(max(0.0, horizDist * horizDist - horizFwd * horizFwd));
+    let coneSin = sqrt(max(0.0, 1.0 - coneCos * coneCos));
+    if (lateral * coneCos - horizFwd * coneSin > CONE_MARGIN_M) {
+      return;
+    }
+  }
+
+  let tileCoord = vec2<f32>(cellRelS, cellRelU) * (1.0 / 128.0);
+  let tx = clamp(i32(floor(tileCoord.x)), 0, 2);
+  let ty = clamp(i32(floor(tileCoord.y)), 0, 2);
+  let entry = params.tiles[ty * 3 + tx];
+  if (entry.w < 0.0) {
+    return;
+  }
+  let layer = u32(entry.w);
+  let tileUv = tileCoord - vec2<f32>(f32(tx), f32(ty));
+  let atlasUv = entry.xy + tileUv * entry.z;
+
+  // Reject cells no species can occupy, before reading terrain textures. Above the noise mean
+  // the largest clump amplitude gives the highest density; below it the smallest does
+  // (clumpDensityUpperBound in cell.ts).
+  let clump = cellClumpNoise(cs, cu);
+  let maxP = params.worldParams.z;
+  let clumpSigned = clump * 2.0 - 1.0;
+  let boundAmp = select(bitcast<f32>(params.matMeta.z), bitcast<f32>(params.matMeta.y), clumpSigned > 0.0);
+  let upperDens = clamp(maxP * (1.0 + boundAmp * clumpSigned), 0.0, 1.0);
+  if (spawnDraw >= upperDens) {
+    return;
+  }
+
+  let waterLevel = params.worldParams.x;
+  let surface = sampleTerrainHeight(atlasUv.x * 64.0 + 1.0, atlasUv.y * 64.0 + 1.0, layer, waterLevel);
+  let groundH = surface.x;
+  if (surface.y > 0.08 || groundH <= waterLevel + 0.02) {
+    return;
+  }
+
+  let camH = frame.cameraRing.z;
+  let dist3d = length(vec3<f32>(toRoot.x, toRoot.y, groundH - camH));
+  if (dist3d >= maxRangeM) {
+    return;
+  }
+  let fade = 1.0 - smoothstep(params.gridInfo.w, maxRangeM, dist3d);
+  if (fade <= 0.01) {
+    return;
+  }
+
+  let matUv = clamp((atlasUv * 64.0 + 0.5) * (1.0 / 65.0), vec2<f32>(MAT_UV_MIN), vec2<f32>(MAT_UV_MAX));
+  let slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
+  let matSample = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
+  let slopeTan = length(slope);
+  let matId = classifyMaterial(matSample);
+  if (matId == params.matMeta.x) {
+    return;
+  }
+
+  let spCount = min(params.gridDims.z, 8u);
+  let matBit = 1u << matId;
+  var weights: array<f32, 8>;
+  var totalW = 0.0;
+  let shoreBias = 1.0 - smoothstep(0.5, 22.0, groundH - waterLevel);
+  let dryBias = smoothstep(35.0, 220.0, groundH - waterLevel);
+  let drift = regionalPatchNoise(cs, cu, 509u);
+
+  for (var i = 0u; i < spCount; i++) {
+    let sp = params.species[i];
+    let mask = bitcast<u32>(sp.meta1.w);
+    var w = 0.0;
+    if ((mask & matBit) != 0u && slopeTan <= sp.meta1.x && groundH >= sp.meta1.y && groundH <= sp.meta1.z) {
+      let aff = sp.stem.w;
+      let moisturePref = mix(1.0, 0.25 + 1.65 * shoreBias, max(0.0, aff)) *
+        mix(1.0, 0.35 + 1.45 * dryBias, max(0.0, -aff));
+      let altNorm = clamp((groundH - sp.meta1.y) / max(1.0, sp.meta1.z - sp.meta1.y), 0.0, 1.0);
+      let altAffinity = 0.55 + 0.65 * (1.0 - abs(altNorm * 2.0 - 0.6));
+      let colony = 0.5 + 0.5 * cos((drift + f32(i) * 0.29) * 6.2831853);
+      w = sp.meta0.x * moisturePref * altAffinity * (0.28 + 1.15 * colony);
+    }
+    weights[i] = w;
+    totalW += w;
+  }
+  if (totalW <= 1e-6) {
+    return;
+  }
+
+  // Pick dominant regional colony species cleanly (~64 m ecological drifts) with soft mixing at edges.
+  var chosenIdx = 0u;
+  var bestScore = -1.0;
+  for (var i = 0u; i < spCount; i++) {
+    if (weights[i] <= 0.0) {
+      continue;
+    }
+    let score = weights[i] * (0.72 + 0.28 * hashToUnit(hashU32(u32(speciesPickU * 65535.0) ^ (i * 0x9e3779b1u))));
+    if (score > bestScore) {
+      bestScore = score;
+      chosenIdx = i;
+    }
+  }
+  let sp = params.species[chosenIdx];
+
+  let baseP = sp.meta0.x;
+  let maxAmp = min(0.85, (1.0 - baseP) / max(baseP, 1e-5));
+  let amp = sp.meta0.y * maxAmp;
+  let effDensity = clamp(baseP * (1.0 + amp * (clump * 2.0 - 1.0)), 0.0, 1.0);
+  if (spawnDraw >= effDensity) {
+    return;
+  }
+
+  let shoreThin = smoothstep(0.25, 1.2, groundH - waterLevel);
+  let clumpScale = 0.72 + 0.40 * clump;
+  let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * fade * shoreThin;
+  if (cellHeightM < 0.015) {
+    return;
+  }
+
+  // Keep ~80% lush primary leaf tones with distinct localized wildflower/accent drifts.
+  let rawTint = clamp(mix(tintU, drift, 0.62), 0.0, 1.0);
+  let cosPair = dot(normalize(sp.leafA.rgb + vec3<f32>(1e-4)), normalize(sp.leafB.rgb + vec3<f32>(1e-4)));
+  let tint = select(smoothstep(0.74, 0.96, rawTint), rawTint, cosPair > 0.72);
+  let rawLeaf = mix(sp.leafA.rgb, sp.leafB.rgb, tint) * 0.44;
+
+  let foliageCol = mix(matSample.rgb * 1.04, rawLeaf, 0.35 + 0.65 * fade);
+  let rootCol = mix(matSample.rgb * 0.90, rawLeaf * 0.85, 0.35);
+
+  let widthM = (0.020 + 0.012 * hashToUnit(hashCell2D(cs, cu, 149u))) * sp.leafA.w * (0.45 + 0.55 * fade);
+
+  let maxClumps = u32(params.camFwd.z);
+  let outIdx = atomicAdd(&indirect.instanceCount, 1u);
+  if (outIdx >= maxClumps) {
+    return;
+  }
+
+  let angleBits = u32(round(angleU * 65535.0)) & 0xffffu;
+  let bloomBits = (u32(round(clamp(tint * sp.leafB.w, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
+
+  var inst: ClumpInstance;
+  inst.rootAndHeight = vec4<f32>(rootDs, rootDu, groundH, cellHeightM);
+  inst.slopeFadeWidth = vec4<f32>(slope.x, slope.y, fade, widthM);
+  inst.packed = vec4<u32>(
+    pack4x8unorm(vec4<f32>(foliageCol, 1.0)),
+    pack4x8unorm(vec4<f32>(rootCol, 1.0)),
+    hashCell2D(cs, cu, 131u),
+    angleBits | bloomBits,
+  );
+  outClumps[outIdx] = inst;
+}

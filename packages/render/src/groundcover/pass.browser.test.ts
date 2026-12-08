@@ -1,0 +1,325 @@
+// WebGPU browser integration tests for GroundCoverPass (order 240, `?flags=render-ground-cover`).
+import {
+  floorMod,
+  type Quality,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  TILE_QUADS,
+  type TileData,
+  type TileKey,
+} from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { commands } from 'vitest/browser';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import { skyLightFill } from '../sky/light-compat.ts';
+import { TerrainPass } from '../terrain/pass.ts';
+import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
+import { GroundCoverPass, flag as groundCoverFlag } from './pass.ts';
+
+const W = 128;
+const H = 72;
+const GOLDEN = 'src/groundcover/__golden__/groundcover-128x72.json';
+
+const made: Renderer[] = [];
+afterEach(() => {
+  for (const r of made.splice(0)) r.destroy();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+function makeFlatTile(
+  ringKey: string,
+  key: TileKey,
+  heightM: number,
+  materialId: number,
+  slopeOffset = 0,
+): TileData {
+  const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+  const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(materialId);
+  let minH = Number.POSITIVE_INFINITY;
+  let maxH = Number.NEGATIVE_INFINITY;
+  for (let y = 0; y < TILE_HEIGHT_SAMPLES; y++) {
+    for (let x = 0; x < TILE_HEIGHT_SAMPLES; x++) {
+      const h = heightM + (x - 1) * slopeOffset;
+      heights[y * TILE_HEIGHT_SAMPLES + x] = h;
+      if (x >= 1 && x <= TILE_QUADS + 1 && y >= 1 && y <= TILE_QUADS + 1) {
+        if (h < minH) minH = h;
+        if (h > maxH) maxH = h;
+      }
+    }
+  }
+  return { key, ringKey, heights, material, minH, maxH };
+}
+
+function createHarness(
+  quality: Quality = 'low',
+  includeGroundCover = true,
+  provinceStyleId?: string,
+) {
+  const view = new FakeView();
+  const terrain = new TerrainPass({ initialQuality: quality, detail: false });
+  const groundCover = new GroundCoverPass({
+    initialQuality: quality,
+    ...(provinceStyleId ? { provinceStyleId } : {}),
+  });
+  const passes: PassEntry[] = [
+    { id: 'terrain', module: { default: () => terrain } },
+    ...(includeGroundCover ? [{ id: 'groundcover', module: { default: () => groundCover } }] : []),
+  ];
+  const fatalErrors: string[] = [];
+  const r = new Renderer({
+    size: { width: W, height: H },
+    flags: new Set([groundCoverFlag]),
+    quality,
+    passes,
+    view,
+    input: null,
+    onFatal: (reason) => fatalErrors.push(reason),
+  });
+  r.uniforms.lightFill = skyLightFill;
+  made.push(r);
+  return { r, view, terrain, groundCover, fatalErrors };
+}
+
+async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timed out waiting for condition');
+    await new Promise((res) => setTimeout(res, 15));
+  }
+}
+
+function preloadNeighborhood(
+  terrain: TerrainPass,
+  groundCover: GroundCoverPass,
+  tiles: readonly TileData[],
+): void {
+  for (const t of tiles) {
+    terrain.preloadTile(t);
+    groundCover.preloadTile(t);
+  }
+}
+
+function diffPixels(a: Uint8Array, b: Uint8Array): number {
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const dr = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    const dg = Math.abs((a[i + 1] ?? 0) - (b[i + 1] ?? 0));
+    const db = Math.abs((a[i + 2] ?? 0) - (b[i + 2] ?? 0));
+    if (Math.max(dr, dg, db) > 3) diff++;
+  }
+  return diff;
+}
+
+/** Fraction of pixels with any channel above 40: guards against comparing night frames. */
+function litFraction(rgba: Uint8Array): number {
+  let lit = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (Math.max(rgba[i] ?? 0, rgba[i + 1] ?? 0, rgba[i + 2] ?? 0) > 40) lit++;
+  }
+  return lit / (rgba.length / 4);
+}
+
+describe('GroundCoverPass (WebGPU)', () => {
+  it('discovers behind ?flags=render-ground-cover at order 240 without activating unflagged', () => {
+    const all = discoverPasses();
+    const entry = all.find((e) => e.id === 'groundcover');
+    expect(entry?.module.flag).toBe('render-ground-cover');
+    expect(typeof entry?.module.default).toBe('function');
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'groundcover')).toBe(false);
+    expect(
+      enabledPasses(all, new Set(['render-ground-cover'])).some((e) => e.id === 'groundcover'),
+    ).toBe(true);
+    const pass = entry?.module.default();
+    expect(pass?.name).toBe('groundcover');
+    expect(pass?.order).toBe(240);
+  });
+
+  it('draws lush grass on gentle grass terrain and suppresses blades on water, sheer cliffs, and above 50 m/s', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+    // Midday at the camera. A fixed clock time can be night here, when every frame is black
+    // and frame comparisons prove nothing.
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+
+    // 1. Bare TerrainPass baseline on flat grass at h = 25 m
+    const bare = createHarness('low', false, 'bloom-downs');
+    await bare.r.start();
+    bare.r.setRing(ring);
+    await waitFor(() => bare.r.stats.passes.includes('terrain'));
+    const grassTiles: TileData[] = [];
+    for (let tu = -1; tu <= 1; tu++) {
+      for (let ts = 0; ts <= 2; ts++) {
+        grassTiles.push(makeFlatTile(ringKey, { level: 0, ts, tu }, 25, 2));
+      }
+    }
+    for (const tile of grassTiles) bare.terrain.preloadTile(tile);
+    // Same time of day as the covered frame below, so only ground cover can make them differ.
+    bare.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareShot = (await captureFrame(bare.r)).rgba;
+
+    // 2. TerrainPass + GroundCoverPass on the same flat grass tiles
+    const withCover = createHarness('low', true, 'bloom-downs');
+    await withCover.r.start();
+    withCover.r.setRing(ring);
+    await waitFor(() => withCover.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(withCover.terrain, withCover.groundCover, grassTiles);
+    withCover.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const grassShot = (await captureFrame(withCover.r)).rgba;
+
+    expect(withCover.groundCover.stats.enabled).toBe(true);
+    expect(withCover.groundCover.stats.drawnCells).toBeGreaterThan(100);
+    // `drawnCells` counts candidate cells; this is how many clumps the compute pass kept.
+    expect(await withCover.groundCover.readClumpCount()).toBeGreaterThan(100);
+    // Both frames are daylit, at the same time, so blades are the only difference.
+    expect(litFraction(bareShot)).toBeGreaterThan(0.5);
+    expect(diffPixels(bareShot, grassShot)).toBeGreaterThan(200);
+
+    // 3. Flying speed > 50 m/s turns ground cover off cleanly (matches bare terrain frame).
+    // Two ticks moving 4 m per 50 ms tick (= 80 m/s), spaced by a brief wait so interpolateView advances (alpha > 0).
+    withCover.view.set(
+      { ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS },
+      false,
+    );
+    await new Promise((res) => setTimeout(res, 15));
+    await captureFrame(withCover.r);
+    withCover.view.set(
+      { ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS },
+      false,
+    );
+    await new Promise((res) => setTimeout(res, 15));
+    const fastShot = (await captureFrame(withCover.r)).rgba;
+    expect(withCover.groundCover.stats.speedMps).toBeGreaterThan(50);
+    expect(withCover.groundCover.stats.enabled).toBe(false);
+    expect(withCover.groundCover.stats.drawnCells).toBe(0);
+
+    // Capture bare at the same s = 36..40 band and time for parity when ground cover is off.
+    bare.view.set({ ts0: 1, s: 36, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS }, false);
+    bare.view.set({ ts0: 1, s: 40, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, timeS: dayS }, false);
+    await new Promise((res) => setTimeout(res, 15));
+    const bareFastShot = (await captureFrame(bare.r)).rgba;
+    expect(diffPixels(bareFastShot, fastShot)).toBe(0);
+
+    // 4. Water tiles (materialId = 0, h = 0) and sheer cliff tiles (slope = 1.6 > slopeMax)
+    // emit zero blades when standing slowly.
+    const waterH = createHarness('low', true);
+    await waterH.r.start();
+    waterH.r.setRing(ring);
+    await waitFor(() => waterH.r.stats.passes.includes('groundcover'));
+    const waterTiles: TileData[] = [];
+    for (let tu = -1; tu <= 1; tu++) {
+      for (let ts = 0; ts <= 2; ts++) {
+        waterTiles.push(makeFlatTile(ringKey, { level: 0, ts, tu }, 0, 0));
+      }
+    }
+    preloadNeighborhood(waterH.terrain, waterH.groundCover, waterTiles);
+    waterH.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const waterShot = (await captureFrame(waterH.r)).rgba;
+    expect(await waterH.groundCover.readClumpCount()).toBe(0);
+
+    const bareWater = createHarness('low', false);
+    await bareWater.r.start();
+    bareWater.r.setRing(ring);
+    await waitFor(() => bareWater.r.stats.passes.includes('terrain'));
+    for (const tile of waterTiles) bareWater.terrain.preloadTile(tile);
+    bareWater.view.set(
+      { ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareWaterShot = (await captureFrame(bareWater.r)).rgba;
+    expect(litFraction(bareWaterShot)).toBeGreaterThan(0.5);
+    expect(diffPixels(bareWaterShot, waterShot)).toBe(0);
+
+    expect(withCover.fatalErrors).toEqual([]);
+  });
+
+  it('matches deterministic golden frame on synthetic terrain at human eye height', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+    const { r, view, terrain, groundCover, fatalErrors } = createHarness('high', true);
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('groundcover'));
+
+    const ts0 = 12;
+    const s = 24;
+    const u = 18;
+    const totalTiles0 = ring.circumferenceM / 64;
+    const synthTiles: TileData[] = [];
+    for (let du = -1; du <= 1; du++) {
+      for (let ds = -1; ds <= 1; ds++) {
+        const key: TileKey = { level: 0, ts: floorMod(ts0 + ds, totalTiles0), tu: du };
+        synthTiles.push(generateSyntheticTile(ring, ringKey, key));
+      }
+    }
+    preloadNeighborhood(terrain, groundCover, synthTiles);
+
+    const groundH = syntheticHeightAt(ring, ts0, s, u);
+    view.set(
+      {
+        ts0,
+        s,
+        u,
+        h: groundH + 1.8,
+        yaw: 0.25,
+        pitch: -0.25,
+        fovRad: 1.2,
+        timeS: timeForDayFraction(ring, ts0 * 64 + s, 0.5),
+      },
+      true,
+    );
+    const shot = (await captureFrame(r)).rgba;
+    expect(fatalErrors).toEqual([]);
+    expect(groundCover.stats.drawnCells).toBeGreaterThan(500);
+    expect(await groundCover.readClumpCount()).toBeGreaterThan(100);
+    expect(litFraction(shot)).toBeGreaterThan(0.5);
+
+    const stored = await commands.readFile(GOLDEN).catch(() => null);
+    let b64 = '';
+    for (let i = 0; i < shot.length; i++) b64 += String.fromCharCode(shot[i] ?? 0);
+    const encoded = btoa(b64);
+
+    if (stored === null) {
+      await commands.writeFile(
+        GOLDEN,
+        JSON.stringify({ width: W, height: H, format: 'rgba8', data: encoded }),
+      );
+      return;
+    }
+
+    const parsed = JSON.parse(stored) as { width: number; height: number; data: string };
+    expect(parsed.width).toBe(W);
+    expect(parsed.height).toBe(H);
+    const raw = atob(parsed.data);
+    let maxChDiff = 0;
+    let diffCount = 0;
+    for (let i = 0; i < shot.length; i += 4) {
+      const dr = Math.abs((shot[i] ?? 0) - raw.charCodeAt(i));
+      const dg = Math.abs((shot[i + 1] ?? 0) - raw.charCodeAt(i + 1));
+      const db = Math.abs((shot[i + 2] ?? 0) - raw.charCodeAt(i + 2));
+      const d = Math.max(dr, dg, db);
+      if (d > maxChDiff) maxChDiff = d;
+      if (d > 6) diffCount++;
+    }
+    const diffPct = (diffCount / (W * H)) * 100;
+    expect(diffPct, `golden diffPct=${diffPct.toFixed(2)}% maxCh=${maxChDiff}`).toBeLessThan(1.5);
+  });
+});

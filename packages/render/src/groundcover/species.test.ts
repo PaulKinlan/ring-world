@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_TERRAIN_MATERIALS } from '../terrain/materials.ts';
+import { BLADE_VERTEX_FLOATS, buildClumpMesh, clumpSliceForQuality } from './mesh.ts';
+import {
+  MATERIAL_BLOCK_FLOATS,
+  MAX_GROUNDCOVER_SPECIES,
+  materialMaskForSpecies,
+  packMaterialClassifiers,
+  packSpeciesUniforms,
+  resolveGroundCoverSpecies,
+  SPECIES_BLOCK_FLOATS,
+  SPECIES_GPU_FLOATS,
+} from './species.ts';
+
+describe('groundcover species packing & clump mesh', () => {
+  it('builds consistent low (3x2) and high (5x3) clump blade geometry in one shared buffer', () => {
+    const mesh = buildClumpMesh();
+    expect(mesh.vertices.length % BLADE_VERTEX_FLOATS).toBe(0);
+    const totalVerts = mesh.vertices.length / BLADE_VERTEX_FLOATS;
+    expect(mesh.low.indexCount).toBe(27); // 3 blades * 3 tris * 3 indices
+    expect(mesh.high.indexCount).toBe(75); // 5 blades * 5 tris * 3 indices
+    expect(mesh.indices.length).toBe(mesh.low.indexCount + mesh.high.indexCount);
+    for (const idx of mesh.indices) {
+      expect(idx).toBeGreaterThanOrEqual(0);
+      expect(idx).toBeLessThan(totalVerts);
+    }
+    expect(clumpSliceForQuality(mesh, 'low')).toBe(mesh.low);
+    expect(clumpSliceForQuality(mesh, 'high')).toBe(mesh.high);
+  });
+
+  it('resolves all shipped groundcover species and scopes cleanly by province style', () => {
+    const all = resolveGroundCoverSpecies();
+    expect(all.length).toBeGreaterThanOrEqual(4);
+    expect(all.length).toBeLessThanOrEqual(MAX_GROUNDCOVER_SPECIES);
+
+    const redwold = resolveGroundCoverSpecies('redwold');
+    expect(redwold.some((s) => s.id === 'scarlet-fern')).toBe(true);
+
+    const bloom = resolveGroundCoverSpecies('bloom-downs');
+    expect(bloom.some((s) => s.id === 'meadow-bloom')).toBe(true);
+  });
+
+  it('packs material centroids and groundcover species into aligned GPU uniform slices', () => {
+    const matBuf = new Float32Array(MATERIAL_BLOCK_FLOATS);
+    const matSpec = packMaterialClassifiers(DEFAULT_TERRAIN_MATERIALS, matBuf);
+    expect(matSpec.waterId).toBe(0);
+    expect(matSpec.materialCount).toBeGreaterThanOrEqual(6);
+    // grass id = 2 should have non-zero green channel and roughness = 0.8
+    expect(matBuf[2 * 4 + 1]).toBeGreaterThan(matBuf[2 * 4] ?? 0);
+    expect(matBuf[2 * 4 + 3]).toBeCloseTo(0.8, 5);
+
+    const species = resolveGroundCoverSpecies();
+    const raw = new ArrayBuffer(SPECIES_BLOCK_FLOATS * 4);
+    const f32 = new Float32Array(raw);
+    const u32 = new Uint32Array(raw);
+    const packedCount = packSpeciesUniforms(species, DEFAULT_TERRAIN_MATERIALS, f32, u32);
+    expect(packedCount).toBe(species.length);
+
+    for (let i = 0; i < packedCount; i++) {
+      const sp = species[i];
+      if (!sp) throw new Error('missing species');
+      const o = i * SPECIES_GPU_FLOATS;
+      expect(f32[o]).toBeGreaterThan(0);
+      expect(f32[o]).toBeLessThan(1);
+      expect(f32[o + 2]).toBeCloseTo(sp.heightM[0], 5);
+      expect(f32[o + 3]).toBeCloseTo(sp.heightM[1], 5);
+      expect(u32[o + 7]).toBe(materialMaskForSpecies(sp, DEFAULT_TERRAIN_MATERIALS));
+      // Water material bit 0 must never be enabled for prototype groundcover species.
+      expect(((u32[o + 7] ?? 0) & (1 << matSpec.waterId)) === 0).toBe(true);
+    }
+  });
+});
