@@ -20,7 +20,6 @@ import {
 import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
-import { findStartPlace } from './integration/start-view.ts';
 import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
@@ -95,6 +94,8 @@ export interface AppOptions {
 
 export interface App {
   readonly hub: Hub;
+  /** Whether development telemetry/HUD defaults were requested for this app. */
+  readonly dev: boolean;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
   readonly spec: RingSpec | undefined;
@@ -200,6 +201,7 @@ export function startApp(opts: AppOptions): App {
 
   const app = {
     hub,
+    dev,
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
@@ -377,10 +379,14 @@ export function startApp(opts: AppOptions): App {
     // A link without a sector starts at an open view along the ring (#284), found in short
     // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
     if (app.address.sector === undefined && place.altM === undefined) {
-      ringSent = findStartPlace(spec, place, app.address.look !== undefined).then(sendRing, (e) => {
-        obs.error(e, { kind: 'boot.start-view' });
-        sendRing(place);
-      });
+      // Lazy-load worldgen/sim/detmath start-view search so module boot never parses or
+      // evaluates five heavy packages synchronously before the first animation frame (#277).
+      ringSent = import('./integration/start-view.ts')
+        .then(({ findStartPlace }) => findStartPlace(spec, place, app.address.look !== undefined))
+        .then(sendRing, (e) => {
+          obs.error(e, { kind: 'boot.start-view' });
+          sendRing(place);
+        });
     } else {
       sendRing(place);
     }
