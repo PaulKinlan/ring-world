@@ -77,4 +77,56 @@ describe('quality and DPR capping', () => {
     expect(Math.round(fallbackLow.width * fallbackLow.dpr)).toBe(1200);
     expect(Math.round(fallbackLow.height * fallbackLow.dpr)).toBe(900);
   });
+
+  it('ignores mismatched 1x devicePixelContentBoxSize under CDP/DevTools DPR emulation (#243)', () => {
+    // 1280x800 at emulated rawDpr = 3 with host 1x deviceBox (1280x800).
+    const desktopHigh = scaledCanvasSize(1280, 800, 3, 'high', {
+      inlineSize: 1280,
+      blockSize: 800,
+    });
+    expect(desktopHigh).toEqual({ width: 1280, height: 800, dpr: 2 });
+    expect(Math.round(desktopHigh.width * desktopHigh.dpr)).toBe(2560);
+    expect(Math.round(desktopHigh.height * desktopHigh.dpr)).toBe(1600);
+
+    const desktopLow = scaledCanvasSize(1280, 800, 3, 'low', {
+      inlineSize: 1280,
+      blockSize: 800,
+    });
+    expect(desktopLow).toEqual({ width: 1280, height: 800, dpr: 1.5 });
+    expect(Math.round(desktopLow.width * desktopLow.dpr)).toBe(1920);
+    expect(Math.round(desktopLow.height * desktopLow.dpr)).toBe(1200);
+
+    // 1280x800 at emulated rawDpr = 2 with host 1x deviceBox (1280x800).
+    const desktop2x = scaledCanvasSize(1280, 800, 2, 'high', {
+      inlineSize: 1280,
+      blockSize: 800,
+    });
+    expect(desktop2x).toEqual({ width: 1280, height: 800, dpr: 2 });
+    expect(Math.round(desktop2x.width * desktop2x.dpr)).toBe(2560);
+    expect(Math.round(desktop2x.height * desktop2x.dpr)).toBe(1600);
+
+    // 390x844 mobile viewport at emulated rawDpr = 3 with host 1x deviceBox (390x844).
+    const mobileHigh = scaledCanvasSize(390, 844, 3, 'high', {
+      inlineSize: 390,
+      blockSize: 844,
+    });
+    expect(mobileHigh).toEqual({ width: 390, height: 844, dpr: 2 });
+    expect(Math.round(mobileHigh.width * mobileHigh.dpr)).toBe(780);
+    expect(Math.round(mobileHigh.height * mobileHigh.dpr)).toBe(1688);
+
+    const mobileLow = scaledCanvasSize(390, 844, 3, 'low', {
+      inlineSize: 390,
+      blockSize: 844,
+    });
+    expect(mobileLow).toEqual({ width: 390, height: 844, dpr: 1.5 });
+    expect(Math.round(mobileLow.width * mobileLow.dpr)).toBe(585);
+    expect(Math.round(mobileLow.height * mobileLow.dpr)).toBe(1266);
+
+    // Sub-pixel snapping within 2 px still uses the exact physical pixel box.
+    const snapped = scaledCanvasSize(390, 844, 3, 'high', {
+      inlineSize: 1172,
+      blockSize: 2530,
+    });
+    expect(snapped).toEqual({ width: 1172 / 3, height: 2530 / 3, dpr: 2 });
+  });
 });
