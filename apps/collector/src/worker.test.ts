@@ -110,7 +110,7 @@ describe('POST /_/reports', () => {
     ]);
     for (const r of rows) expect(r.user_agent_class).toBe('Chrome 143');
     const dep = rows.find((r) => r.type === 'deprecation');
-    expect(dep?.url).toMatch(/\/r\/~[0-9a-f]{16}\/s3$/);
+    expect(dep?.url).toBe('https://arcward.test/r/Pauls%20Ring/s3');
     expect(JSON.parse(dep?.body_json ?? '{}').sourceFile).toBe(
       'https://arcward.test/assets/main-3f9a1c2b.js',
     );
@@ -129,7 +129,7 @@ describe('POST /_/reports', () => {
           sourceFile: '/assets/app.js?token=secret',
           detail: {
             message: 'mail me@example.com',
-            frames: ['at f (https://h/r/PrivateRing:1:2)'],
+            frames: ['at f (https://h/r/amber-hollow?t=0.5&token=secret:1:2)'],
           },
         },
       },
@@ -138,7 +138,8 @@ describe('POST /_/reports', () => {
     const [row] = w.query<{ body_json: string }>(
       "SELECT body_json FROM reports WHERE type = 'nested-test'",
     );
-    expect(row?.body_json).not.toMatch(/secret|me@example\.com|PrivateRing/);
+    expect(row?.body_json).not.toMatch(/secret|me@example\.com/);
+    expect(row?.body_json).toContain('https://h/r/amber-hollow?t=0.5:1:2');
   });
 
   it('rejects malformed, wrongly typed and oversized deliveries', async () => {
