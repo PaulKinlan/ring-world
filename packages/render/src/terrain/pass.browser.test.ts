@@ -733,4 +733,131 @@ describe('TerrainPass (WebGPU)', () => {
     expect(Math.abs(oB - oLeftB)).toBeLessThanOrEqual(3);
     expect(hR).toBeGreaterThan(hB);
   }, 45_000);
+
+  it('retains distant submerged ocean tiles outside the 64 m safety distance via sea-level bounds clamping', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(2 * Math.PI * 1e10);
+    const ringKey = computeRingKey(ring);
+    const pass = new TerrainPass({ initialQuality: 'low', frustumCull: true });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    // Level-2 tile (ts=1, tu=0, s=256..512 m) sits well outside select.ts's 64 m safety margin.
+    // Raw seabed z <= -450 m sits below the camera's bottom frustum plane (-103.8 m at ds=512 m)
+    // and would be rejected if bounds were not clamped up to sea level (0 m).
+    const deepTileH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-420);
+    pass.preloadTile({
+      key: { level: 2, ts: 1, tu: 0 },
+      ringKey,
+      heights: deepTileH,
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0),
+      minH: -450,
+      maxH: -400,
+    });
+    view.set({ ts0: 0, s: 0, u: 32, h: 50, yaw: 0, pitch: 0.1, fovRad: 0.6 }, true);
+    const distPromise = probe.samplePixels([[64, 63]]);
+    const distImg = await captureFrame(r);
+    const [distSample] = await distPromise;
+    expect(pass.stats.drawnTiles).toBeGreaterThanOrEqual(1);
+    expect(distSample?.hit).toBe(true);
+    expect(Math.abs(distSample?.drawnH ?? 999)).toBeLessThan(0.25);
+    const dIdx = (63 * W + 64) * 4;
+    expect(distImg.rgba[dIdx + 2] ?? 0).toBeGreaterThan(distImg.rgba[dIdx] ?? 0);
+  }, 45_000);
+
+  it('prevents blue water bleed on coarse stride-2 coastal slopes at level >= 3', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing(2 * Math.PI * 1e10);
+    const ringKey = computeRingKey(ring);
+    const pass = new TerrainPass({
+      initialQuality: 'low',
+      frustumCull: true,
+      materials: [
+        { id: 0, key: 'water', baseColorRGB: [0.02, 0.08, 0.35], roughness: 0.05 },
+        { id: 1, key: 'sand', baseColorRGB: [0.55, 0.45, 0.3], roughness: 0.9 },
+        { id: 2, key: 'grass', baseColorRGB: [0.1, 0.28, 0.06], roughness: 0.8 },
+        { id: 3, key: 'rock', baseColorRGB: [0.45, 0.14, 0.1], roughness: 0.85 },
+      ],
+    });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('terrain'));
+
+    // Level-3 tile (s=1024..1536 m, step=8 m, stride-2 coarse mesh): water on col 0..31 (-200 m)
+    // and rock rising +20..+200 m from col 32..64. Stride-2 connects col 30 (0 m) directly to
+    // col 32 (+20 m); fragments above 1.5 m inside [col 30..32] must draw rock (r > b), not water.
+    const coarseH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const coarseM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+    for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+      for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+        coarseH[gy * TILE_HEIGHT_SAMPLES + gx] = gx <= 32 ? -200 : Math.min(200, (gx - 32) * 20);
+      }
+    }
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        coarseM[iy * TILE_MATERIAL_SAMPLES + ix] = ix <= 31 ? 0 : 3;
+      }
+    }
+    pass.preloadTile({
+      key: { level: 3, ts: 2, tu: 0 },
+      ringKey,
+      heights: coarseH,
+      material: coarseM,
+      minH: -200,
+      maxH: 200,
+    });
+    view.set({ ts0: 0, s: 200, u: 256, h: 450, yaw: 0, pitch: -0.37, fovRad: 0.6 }, true);
+    const ys = [36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46];
+    const coarsePromise = probe.samplePixels(ys.map((y) => [64, y] as readonly [number, number]));
+    const coarseImg = await captureFrame(r);
+    const coarseSamples = await coarsePromise;
+    let sawCoarseOcean = false;
+    let sawCoarseLowerSlope = false;
+    for (let i = 0; i < ys.length; i++) {
+      const s = coarseSamples[i];
+      const y = ys[i] as number;
+      if (!s?.hit) continue;
+      const pIdx = (y * W + 64) * 4;
+      const pR = coarseImg.rgba[pIdx] ?? 0;
+      const pB = coarseImg.rgba[pIdx + 2] ?? 0;
+      if (Math.abs(s.drawnH) < 0.25) {
+        sawCoarseOcean = true;
+        expect(pB).toBeGreaterThan(pR);
+      } else if (s.drawnH >= 1.5 && s.drawnH <= 18) {
+        sawCoarseLowerSlope = true;
+        expect(pR).toBeGreaterThan(pB);
+      }
+    }
+    expect(sawCoarseOcean).toBe(true);
+    expect(sawCoarseLowerSlope).toBe(true);
+  }, 45_000);
 });

@@ -212,14 +212,79 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     expect(bufs.slopeScratch[(32 * TILE_MATERIAL_SAMPLES + 0) * 2 + 1]).toBe(0);
     expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + 0) * 4]).toBe(paletteBytes[0]);
 
-    // Shore-adjacent water texel (31, 32): zero slope, sentinel height < 0, and coastal rock color
-    // so bilinear filtering up the (+0..+120 m) cliff never mixes blue water onto dry land.
+    // Shore-adjacent water texels across a 3-texel coarse radius (columns 29, 30, 31) all get
+    // rock color so both stride-1 and stride-2 (level >= 3) bilinear footprints shed water blue
+    // above sea level, while deep interior water (col 0..28) keeps pure water color.
     expect(outH[33 * TILE_HEIGHT_SAMPLES + 32]).toBeLessThan(WATER_LEVEL_M);
     expect(bufs.slopeScratch[(32 * TILE_MATERIAL_SAMPLES + 31) * 2]).toBe(0);
     const rockR = linearToSrgbByte(linearPalette[3 * 4] ?? 0);
     const rockB = linearToSrgbByte(linearPalette[3 * 4 + 2] ?? 0);
-    expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + 31) * 4]).toBe(rockR);
-    expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + 31) * 4 + 2]).toBe(rockB);
+    for (const col of [29, 30, 31]) {
+      expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + col) * 4]).toBe(rockR);
+      expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + col) * 4 + 2]).toBe(rockB);
+    }
+    expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + 28) * 4]).toBe(paletteBytes[0]);
+
+    // Adjacent coastal tiles share bit-for-bit identical edge colors & roughness even when one tile
+    // has sand inward (westTile col 63) and rock along the shared edge (col 64 == eastTile col 0).
+    const westH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-50);
+    const eastH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-50);
+    const westM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
+    const eastM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
+    // Shared edge (west col 64 === east col 0): row 10 is water, row 11 is rock (+20 m).
+    westM[11 * TILE_MATERIAL_SAMPLES + 64] = 3;
+    eastM[11 * TILE_MATERIAL_SAMPLES + 0] = 3;
+    westH[12 * TILE_HEIGHT_SAMPLES + 65] = 20;
+    eastH[12 * TILE_HEIGHT_SAMPLES + 1] = 20;
+    // Tile-private inward neighbor ONLY in westTile (sand at col 63, row 10).
+    westM[10 * TILE_MATERIAL_SAMPLES + 63] = 1;
+    westH[11 * TILE_HEIGHT_SAMPLES + 64] = 5;
+
+    const westBufs = makeBuffers();
+    const eastBufs = makeBuffers();
+    bakeTerrainLayer(
+      {
+        key: { level: 3, ts: 0, tu: 0 },
+        ringKey: 'r',
+        heights: westH,
+        material: westM,
+        minH: -50,
+        maxH: 20,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      westBufs.heightScratch,
+      westBufs.slopeScratch,
+      westBufs.materialScratch,
+      westBufs.materialScratchU32,
+    );
+    bakeTerrainLayer(
+      {
+        key: { level: 3, ts: 1, tu: 0 },
+        ringKey: 'r',
+        heights: eastH,
+        material: eastM,
+        minH: -50,
+        maxH: 20,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      eastBufs.heightScratch,
+      eastBufs.slopeScratch,
+      eastBufs.materialScratch,
+      eastBufs.materialScratchU32,
+    );
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      const wOff = (iy * TILE_MATERIAL_SAMPLES + 64) * 4;
+      const eOff = (iy * TILE_MATERIAL_SAMPLES + 0) * 4;
+      for (let c = 0; c < 4; c++) {
+        expect(westBufs.materialScratch[wOff + c]).toBe(eastBufs.materialScratch[eOff + c]);
+      }
+    }
 
     // Dry tile at h = 0 with grass (2) remains untouched (not flagged as water).
     const dryH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(0);
