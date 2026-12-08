@@ -153,6 +153,16 @@ describe('vegetation-look (WebGPU)', () => {
         sunDir: [0.82, 0.15, 0.55, 130.0],
         sunCol: [1.7, 1.45, 1.2, 0.5],
       },
+      // Non-finite world coords / wind time regression (#828): WGSL wrap helpers must return finite 0.0, never NaN.
+      {
+        worldPos: [Number.NaN, Number.POSITIVE_INFINITY, 6.4, 0.8],
+        wind: [5.5, 2.1, 0.75, Number.POSITIVE_INFINITY],
+        albedo: [0.48, 0.07, 0.06, 0.16],
+        normal: [-0.82, 0.14, 0.55, 1.0],
+        viewDir: [-0.98, 0.04, -0.19, 0.15],
+        sunDir: [0.985, 0.0, 0.174, 18.0],
+        sunCol: [1.8, 1.25, 0.72, 0.85],
+      },
     ];
 
     const floatsPerIn = 28;
@@ -270,6 +280,13 @@ describe('vegetation-look (WebGPU)', () => {
         [r.viewDir[0], r.viewDir[1], r.viewDir[2]],
       );
       for (let k = 0; k < 3; k++) {
+        expect(Number.isFinite(got[b + k])).toBe(true);
+        expect(Number.isFinite(got[b + 4 + k])).toBe(true);
+        expect(Number.isFinite(got[b + 8 + k])).toBe(true);
+        expect(Number.isFinite(got[b + 12 + k])).toBe(true);
+        expect(Number.isFinite(got[b + 16 + k])).toBe(true);
+        expect(Number.isFinite(got[b + 20 + k])).toBe(true);
+        expect(Number.isFinite(got[b + 24 + k])).toBe(true);
         expect(got[b + k]).toBeCloseTo(expWind[k] as number, 2);
         expect(got[b + 4 + k]).toBeCloseTo(expOff[k] as number, 3);
         expect(got[b + 8 + k]).toBeCloseTo(expTree[k] as number, 3);
@@ -278,6 +295,7 @@ describe('vegetation-look (WebGPU)', () => {
         expect(got[b + 20 + k]).toBeCloseTo(expShaded[k] as number, 3);
         expect(got[b + 24 + k]).toBeCloseTo(expFar[k] as number, 3);
       }
+      expect(Number.isFinite(got[b + 19])).toBe(true);
       expect(got[b + 19]).toBeCloseTo(expClump.thickness, 3);
     }
   });

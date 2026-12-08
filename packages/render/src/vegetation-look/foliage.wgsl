@@ -35,7 +35,7 @@ fn foliageHash3(ix: u32, iy: u32, iz: u32) -> f32 {
 
 fn foliageWrapCoord(v: f32) -> f32 {
   let w = v - floor(v * FOLIAGE_INV_CLUMP_PERIOD) * FOLIAGE_CLUMP_PERIOD;
-  return select(w, 0.0, w >= FOLIAGE_CLUMP_PERIOD || w < 0.0);
+  return select(0.0, w, w >= 0.0 && w < FOLIAGE_CLUMP_PERIOD);
 }
 
 // Smooth C2 periodic 3D value noise (period 64) with zero derivatives so calls stay uniform-safe.

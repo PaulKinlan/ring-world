@@ -13,7 +13,7 @@ const WIND_TAU: f32 = 6.283185307179586;
 
 fn windWrapPeriod(v: f32, period: f32, invPeriod: f32) -> f32 {
   let w = v - floor(v * invPeriod) * period;
-  return select(w, 0.0, w >= period || w < 0.0);
+  return select(0.0, w, w >= 0.0 && w < period);
 }
 
 fn windHash2(ix: u32, iy: u32, salt: u32) -> f32 {
@@ -96,12 +96,13 @@ fn windAt(worldSU: vec2<f32>, wind: vec4<f32>) -> vec3<f32> {
 // - `stiffness`: 1.0 = rigidly pinned root (`vec3(0.0)`), 0.0 = full wind flex.
 // - `phase`: per-instance phase offset (radians) to break mechanical synchrony.
 // - `wind`: `frame.wind` (`velS, velU, gustStrength, windTimeS`).
-fn windOffset(worldPos: vec3<f32>, stiffness: f32, phase: f32, wind: vec4<f32>) -> vec3<f32> {
-  let flex = 1.0 - clamp(stiffness, 0.0, 1.0);
-  if (flex <= 0.0) {
-    return vec3<f32>(0.0);
-  }
-  let sample = windAt(worldPos.xy, wind);
+fn windOffsetFromSample(
+  worldPos: vec3<f32>,
+  flex: f32,
+  phase: f32,
+  wind: vec4<f32>,
+  sample: vec3<f32>,
+) -> vec3<f32> {
   let vel = sample.xy;
   let gust = sample.z;
   let velMag2 = dot(vel, vel);
@@ -135,6 +136,14 @@ fn windOffset(worldPos: vec3<f32>, stiffness: f32, phase: f32, wind: vec4<f32>) 
   return vec3<f32>(horiz.x, horiz.y, hDrop);
 }
 
+fn windOffset(worldPos: vec3<f32>, stiffness: f32, phase: f32, wind: vec4<f32>) -> vec3<f32> {
+  let flex = 1.0 - clamp(stiffness, 0.0, 1.0);
+  if (flex <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  return windOffsetFromSample(worldPos, flex, phase, wind, windAt(worldPos.xy, wind));
+}
+
 // Specialized helper for tree mesh vertices (trunk sway + high-frequency leaf flutter).
 // Keeps `swayWeight <= 0.0` strictly pinned at `(0.0, 0.0, 0.0)`.
 fn windTreeDisplacement(
@@ -150,12 +159,12 @@ fn windTreeDisplacement(
     return vec3<f32>(0.0);
   }
   let bend = sway * sqrt(sway);
-  let baseDisp = windOffset(vec3<f32>(worldSU.x, worldSU.y, localPos.z), 1.0 - bend, phase, wind);
+  let wSample = windAt(worldSU, wind);
+  let baseDisp = windOffsetFromSample(vec3<f32>(worldSU.x, worldSU.y, localPos.z), bend, phase, wind, wSample);
   let leafMask = clamp(isLeaf, 0.0, 1.0);
   if (leafMask <= 0.0) {
     return baseDisp;
   }
-  let wSample = windAt(worldSU, wind);
   let speed = length(wSample.xy);
   if (speed < 1e-4 && wSample.z <= 0.0) {
     return baseDisp;

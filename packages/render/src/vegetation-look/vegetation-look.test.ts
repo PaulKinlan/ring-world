@@ -356,13 +356,26 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
     expect(VEGETATION_LOOK_WGSL).toContain('fn shadeFoliage');
   });
 
-  it('guards non-finite coordinates in wrapWindOriginSU, windAt, and foliageClumpDetail (#668)', () => {
+  it('guards non-finite coordinates in wrapWindOriginSU, windAt, foliageClumpDetail, and WGSL wrap helpers (#668, #828)', () => {
     const wrapped: [number, number] = [1, 1];
     wrapWindOriginSU(Number.NaN, Number.POSITIVE_INFINITY, wrapped);
     expect(wrapped).toEqual([0, 0]);
 
     const w = windAt(Number.NaN, Number.NEGATIVE_INFINITY, DEFAULT_WIND);
     expect(w.every((v) => Number.isFinite(v))).toBe(true);
+
+    const treeDisp = windTreeDisplacement(
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      1.1,
+      -0.6,
+      6.4,
+      0.85,
+      1,
+      0.8,
+      DEFAULT_WIND,
+    );
+    expect(treeDisp.every((v) => Number.isFinite(v))).toBe(true);
 
     const clump = foliageClumpDetail(
       [0.2, 0.5, 0.15],
@@ -375,5 +388,10 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
     expect(Number.isFinite(clump.clump)).toBe(true);
     expect(clump.albedo.every((v) => Number.isFinite(v))).toBe(true);
     expect(clump.normal.every((v) => Number.isFinite(v))).toBe(true);
+
+    // WGSL select() must invert condition to `w >= 0.0 && w < period` so IEEE-754 NaN falls back to 0.0.
+    expect(WIND_WGSL).toContain('return select(0.0, w, w >= 0.0 && w < period);');
+    expect(WIND_WGSL).toContain('fn windOffsetFromSample(');
+    expect(FOLIAGE_WGSL).toContain('return select(0.0, w, w >= 0.0 && w < FOLIAGE_CLUMP_PERIOD);');
   });
 });
