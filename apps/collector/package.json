@@ -18,6 +18,7 @@
     "dev:fixture": "wrangler d1 migrations apply OBS_DB --local && wrangler dev --assets fixtures --local-protocol https --var ENV:dev"
   },
   "dependencies": {
+    "@arcward/address": "workspace:*",
     "@arcward/core": "workspace:*"
   }
 }
