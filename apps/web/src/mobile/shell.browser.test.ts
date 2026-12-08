@@ -271,6 +271,96 @@ describe('mobile shell', () => {
     expect(canvas.style.width).toBe('100vw');
     expect(getComputedStyle(canvas).touchAction).toBe('auto');
   });
+
+  it('ignores non-finite viewport dimensions and sanitises non-finite offsets (#613)', () => {
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    expect(canvas.style.width).toBe('844px');
+    expect(canvas.style.height).toBe('390px');
+    phone.vv.set(Number.NaN, Number.POSITIVE_INFINITY);
+    expect(canvas.style.width).toBe('844px');
+    expect(canvas.style.height).toBe('390px');
+    phone.vv.offsetLeft = Number.NaN;
+    phone.vv.offsetTop = Number.POSITIVE_INFINITY;
+    phone.vv.set(700, 350);
+    expect(canvas.style.left).toBe('0px');
+    expect(canvas.style.top).toBe('0px');
+    expect(canvas.style.width).toBe('700px');
+    expect(canvas.style.height).toBe('350px');
+  });
+
+  it('awaits async startAudio rejections and reports consistent audio status (#613)', async () => {
+    const phone = fakePhone();
+    const startAudio = vi.fn(() => Promise.reject(new Error('audio blocked')));
+    shell = installMobileShell(document, { canvas, win: phone.win, report, startAudio });
+    const r = await shell.start();
+    expect(r.audio).toBe('refused');
+    expect(events.filter(([n]) => n === 'mobile.refused')).toEqual([
+      ['mobile.refused', { feature: 'audio', result: 'refused' }],
+    ]);
+    expect(events.find(([n]) => n === 'mobile.started')?.[1]).toMatchObject({ audio: 'refused' });
+  });
+
+  it('guards start() and visibilitychange re-acquire against dispose() races (#613)', async () => {
+    // Calling start() after dispose() does nothing and emits no events.
+    const phone1 = fakePhone();
+    const startAudio = vi.fn();
+    const afterDispose = installMobileShell(document, {
+      canvas,
+      win: phone1.win,
+      report,
+      startAudio,
+    });
+    afterDispose.dispose();
+    events = [];
+    const skipped = await afterDispose.start();
+    expect(skipped).toEqual({
+      fullscreen: 'skipped',
+      orientation: 'skipped',
+      wakeLock: 'skipped',
+      audio: 'skipped',
+    });
+    expect(startAudio).not.toHaveBeenCalled();
+    expect(phone1.orientation.lock).not.toHaveBeenCalled();
+    expect(phone1.wakeRequest).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+
+    // Disposing while requestFullscreen is in flight skips orientation.lock and telemetry.
+    let resolveFs: () => void = () => {};
+    document.documentElement.requestFullscreen = vi.fn(
+      () => new Promise<void>((r) => (resolveFs = r)),
+    );
+    const phone2 = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone2.win, report });
+    events = [];
+    const inflight = shell.start();
+    shell.dispose();
+    shell = undefined;
+    resolveFs();
+    const midResult = await inflight;
+    expect(midResult.orientation).toBe('skipped');
+    expect(phone2.orientation.lock).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+
+    // Disposing while visibilitychange wakeLock re-acquire is in flight suppresses mobile.refused.
+    fullscreen('ok');
+    let resolveReacquire: (s: FakeSentinel) => void = () => {};
+    const phone3 = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone3.win, report });
+    await shell.start();
+    (phone3.sentinels[0] as FakeSentinel).released = true;
+    const lateSentinel = new FakeSentinel();
+    phone3.wakeRequest.mockImplementationOnce(() => new Promise((r) => (resolveReacquire = r)));
+    events = [];
+    document.dispatchEvent(new Event('visibilitychange'));
+    shell.dispose();
+    shell = undefined;
+    resolveReacquire(lateSentinel);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lateSentinel.released).toBe(true);
+    expect(events).toEqual([]);
+  });
 });
 
 describe('mobile-shell flag', () => {
@@ -296,6 +386,31 @@ describe('mobile-shell flag', () => {
     expect(document.getElementById('aw-mobile-shell')).toBeNull();
     expect(startButton()).toBeNull();
     expect(canvas.style.width).toBe('100vw');
+  });
+
+  it('skips install when WebGPU is unavailable and returns configure cleanup (#613)', () => {
+    const message = document.createElement('div');
+    const noGpuOff = mobileFlag.configure?.({
+      canvas,
+      message,
+      hasWebGPU: false,
+      location: { pathname: '/r/test', search: '?flags=mobile-shell', hash: '' },
+    });
+    expect(noGpuOff).toBeUndefined();
+    expect(document.getElementById('aw-mobile-shell')).toBeNull();
+    expect(startButton()).toBeNull();
+
+    const off = mobileFlag.configure?.({
+      canvas,
+      message,
+      hasWebGPU: true,
+      location: { pathname: '/r/test', search: '?flags=mobile-shell', hash: '' },
+    });
+    expect(typeof off).toBe('function');
+    expect(document.getElementById('aw-mobile-shell')).not.toBeNull();
+    off?.();
+    expect(document.getElementById('aw-mobile-shell')).toBeNull();
+    expect(startButton()).toBeNull();
   });
 
   it('?flags=mobile-shell forces it on a desktop', () => {
