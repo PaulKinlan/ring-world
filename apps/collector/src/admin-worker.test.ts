@@ -156,6 +156,9 @@ describe('dev', () => {
 
   it('rejects bad input', async () => {
     expect((await get(dev, '/admin/api/errors?since=yesterday')).res.status).toBe(400);
+    expect((await get(dev, `/admin/api/errors?since=${'9'.repeat(400)}s`)).res.status).toBe(400);
+    expect((await get(dev, '/admin/api/errors?before=1700000000000,')).res.status).toBe(400);
+    expect((await get(dev, '/admin/api/sessions/sess-a?offset=1e30')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/errors?db=other')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/errors?db=preview')).res.status).toBe(400);
     expect((await get(dev, '/admin/api/sessions/%E0%A4%A')).res.status).toBe(400);

@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mountUi } from '../../mount.ts';
 import { mountFake } from '../../test-mount.ts';
 import { fakeApi } from '../../testing.ts';
-import { TELEMETRY_DISMISSED_KEY } from './panel.ts';
+import telemetryNoticePanel, { TELEMETRY_DISMISSED_KEY } from './panel.ts';
 
 function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> & { map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -170,6 +170,85 @@ describe('telemetry-notice', () => {
       history.replaceState(history.state, '', prevHref);
       if (cookieDesc) Object.defineProperty(document, 'cookie', cookieDesc);
       else delete (document as { cookie?: string }).cookie;
+    }
+  });
+
+  it('survives throwing custom storage and replaceState errors and removes keydown listener on destroy', () => {
+    const throwingStorage: Pick<Storage, 'getItem' | 'setItem'> = {
+      getItem: () => {
+        throw new Error('storage blocked');
+      },
+      setItem: () => {
+        throw new Error('quota exceeded');
+      },
+    };
+    const reload = vi.fn();
+    const prevHref = `${location.pathname}${location.search}${location.hash}`;
+    const cookieDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+    const replaceSpy = vi.spyOn(history, 'replaceState').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => {},
+    });
+    try {
+      const { panel } = mountFake({
+        telemetry: true,
+        gpc: false,
+        storage: throwingStorage,
+        reload,
+      });
+      const el = panel('telemetry-notice');
+      expect(el.querySelector<HTMLElement>('.aw-privacy-card')?.hidden).toBe(false);
+      // Clicking Turn off still calls api.reload() even when both storage.setItem and history.replaceState throw.
+      el.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      replaceSpy.mockRestore();
+      history.replaceState(history.state, '', prevHref);
+      if (cookieDesc) Object.defineProperty(document, 'cookie', cookieDesc);
+      else delete (document as { cookie?: string }).cookie;
+    }
+
+    // destroy() removes the el keydown listener so Escape no longer mutates the panel.
+    const host = document.createElement('div');
+    document.body.append(host);
+    try {
+      const inst = telemetryNoticePanel.mount({
+        el: host,
+        api: fakeApi({
+          telemetry: true,
+          gpc: false,
+          storage: memoryStorage(),
+        }),
+        state: {
+          ring: {
+            name: 'r',
+            ringClass: 'c',
+            radiusM: 1e6,
+            widthM: 1e4,
+            dayLengthS: 86_400,
+            gravityG: 1,
+          },
+          address: { ring: 'r', overrides: {}, flags: [] },
+          dayFraction: 0.25,
+          timeScale: 1,
+          mode: 'walk',
+          survey: null,
+        },
+        toast() {},
+        invalidate() {},
+        set() {},
+      });
+      const card = host.querySelector<HTMLElement>('.aw-privacy-card');
+      expect(card?.hidden).toBe(false);
+      inst.destroy?.();
+      host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(card?.hidden).toBe(false);
+    } finally {
+      host.remove();
     }
   });
 });

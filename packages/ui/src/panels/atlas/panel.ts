@@ -4,7 +4,7 @@
 // features-found counters, active waypoints (up to 16), and a virtualised row window so
 // `ui.update` stays under its 1 ms budget even with 10,000 entries.
 import { featureName } from '@arcward/address';
-import { type AtlasEntry, type AtlasSnapshot, featureRefKey, type Waypoint } from '@arcward/core';
+import type { AtlasEntry, AtlasSnapshot, Waypoint } from '@arcward/core';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import { MAX_WAYPOINTS } from '../waypoints/project.ts';
@@ -13,6 +13,7 @@ import {
   formatFeatureKind,
   isEditableTarget,
   isExploreEnabled,
+  safeFeatureRefKey,
   watchGamepadButton,
 } from './helpers.ts';
 import {
@@ -418,6 +419,7 @@ const panel: Panel = {
 
     let mountedDom = false;
     let open = false;
+    let destroyed = false;
     let lastAtlas: AtlasSnapshot | null | undefined;
     let lastTotalSectors: number | undefined;
     let lastEntriesRef: readonly AtlasEntry[] | undefined;
@@ -546,7 +548,7 @@ const panel: Panel = {
         slot.item.hidden = false;
         slot.item.style.height = `${rowHeightPx}px`;
         slot.item.style.transform = `translateY(${idx * rowHeightPx}px)`;
-        slot.btn.dataset.featureKey = featureRefKey(entry.ref);
+        slot.btn.dataset.featureKey = safeFeatureRefKey(entry.ref);
         slot.btn.disabled = !api.setWaypoint;
         setAttr(
           slot.btn,
@@ -582,7 +584,7 @@ const panel: Panel = {
     viewport.addEventListener('scroll', () => renderWindow(false), { passive: true });
 
     const setOpen = (next: boolean, moveFocus = false) => {
-      if (open === next) return;
+      if (destroyed || open === next) return;
       open = next;
       sheet.hidden = !open;
       closeBtn.hidden = !open;
@@ -603,18 +605,37 @@ const panel: Panel = {
     toggleBtn.addEventListener('click', () => setOpen(!open));
     closeBtn.addEventListener('click', () => setOpen(false, true));
 
-    el.addEventListener('keydown', (e) => {
+    const onElKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape' && open) {
         e.preventDefault();
         setOpen(false, true);
       }
-    });
+    };
+    el.addEventListener('keydown', onElKeyDown);
+
+    const onWinResize = () => {
+      if (destroyed) return;
+      cachedVpHeight = 0;
+      if (open) renderWindow(true);
+    };
+    win?.addEventListener('resize', onWinResize, { passive: true });
 
     const onDocKeyDown = (e: KeyboardEvent) => {
-      if (!mountedDom || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (
+        destroyed ||
+        !mountedDom ||
+        e.repeat ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey
+      ) {
+        return;
+      }
       if (!isExploreEnabled(api.explore, state.address.flags)) return;
       if (e.code === 'Tab') {
         if (isEditableTarget(e.target)) return;
+        if (doc.querySelector('dialog[open]')) return;
         // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay.
         const host = el.closest('.aw-ui');
         if (host && e.target instanceof Node && host.contains(e.target)) return;
@@ -631,7 +652,7 @@ const panel: Panel = {
       ? watchGamepadButton(
           win,
           PAD_VIEW_BUTTON,
-          () => isExploreEnabled(api.explore, state.address.flags),
+          () => !destroyed && isExploreEnabled(api.explore, state.address.flags),
           () => setOpen(!open, true),
         )
       : null;
@@ -644,6 +665,7 @@ const panel: Panel = {
 
     return {
       render(changed) {
+        if (destroyed) return;
         if (
           changed.size > 0 &&
           !changed.has('atlas') &&
@@ -685,7 +707,10 @@ const panel: Panel = {
         }
       },
       destroy() {
+        destroyed = true;
         doc.removeEventListener('keydown', onDocKeyDown);
+        el.removeEventListener('keydown', onElKeyDown);
+        win?.removeEventListener('resize', onWinResize);
         padWatch?.destroy();
       },
     };

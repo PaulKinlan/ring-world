@@ -570,4 +570,65 @@ describe('createAtlasStore (IndexedDB)', () => {
     expect(opens).toBe(2);
     expect(loaded).toEqual(snap);
   });
+
+  it('round-trips visitedSectors, accepts legacy records without it, and rejects corrupt visitedSectors (#681)', async () => {
+    const events: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    const eventSpy = vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      if (name === 'atlas.store.rejected') events.push({ name, data });
+    });
+    try {
+      const dbName = freshDbName('visited-sectors');
+      const okKey = '1:5555555555555555:visited-ok';
+      const legacyKey = '1:6666666666666666:visited-legacy';
+      const badTypeKey = '1:7777777777777777:visited-bad-type';
+      const badKeyFormat = '1:8888888888888888:visited-bad-key';
+
+      const withVisited: AtlasSnapshot = {
+        ...sampleSnapshot(okKey, 2, 'Visited camp'),
+        sectorsVisited: 3,
+        visitedSectors: ['0/0', '1/0', '-2/3'],
+      };
+      const legacySnap = sampleSnapshot(legacyKey, 1, 'Legacy camp');
+      expect(legacySnap.visitedSectors).toBeUndefined();
+
+      const store = track(createAtlasStore({ dbName, debounceMs: 5_000, eventTarget: null }));
+      store.save(withVisited);
+      await store.flush();
+      store.save(legacySnap);
+      await store.flush();
+
+      const badTypeRecord = {
+        version: ATLAS_VERSION,
+        ringKey: badTypeKey,
+        savedAtMs: 50_000,
+        snapshot: { ...sampleSnapshot(badTypeKey, 1), visitedSectors: '0/0' },
+      };
+      const badKeyRecord = {
+        version: ATLAS_VERSION,
+        ringKey: badKeyFormat,
+        savedAtMs: 51_000,
+        snapshot: { ...sampleSnapshot(badKeyFormat, 1), visitedSectors: ['0/0', '01/2'] },
+      };
+      await putRawRecord(dbName, badTypeRecord);
+      await putRawRecord(dbName, badKeyRecord);
+
+      const reader = track(createAtlasStore({ dbName, eventTarget: null }));
+      expect(await reader.load(okKey)).toEqual(withVisited);
+      expect(await reader.load(legacyKey)).toEqual(legacySnap);
+      expect(await reader.load(badTypeKey)).toBeNull();
+      expect(await reader.load(badKeyFormat)).toBeNull();
+
+      // Corrupt records remain untouched in IndexedDB and are omitted from rings() where header fails.
+      expect(await getRawRecord(dbName, badTypeKey)).toEqual(badTypeRecord);
+      expect(await getRawRecord(dbName, badKeyFormat)).toEqual(badKeyRecord);
+
+      expect(events.map((e) => e.data?.reason)).toEqual(['invalid-snapshot', 'invalid-snapshot']);
+      const serialized = JSON.stringify(events);
+      expect(serialized).not.toContain('01/2');
+      expect(serialized).not.toContain(badTypeKey);
+      expect(serialized).not.toContain(badKeyFormat);
+    } finally {
+      eventSpy.mockRestore();
+    }
+  });
 });
