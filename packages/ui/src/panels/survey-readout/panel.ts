@@ -106,9 +106,14 @@ const CSS = `
   margin-top: 0.45em;
 }
 .aw-p-survey-readout .aw-survey-actions[hidden] { display: none; }
-.aw-p-survey-readout .aw-copy-point-btn {
+.aw-p-survey-readout .aw-copy-point-btn,
+.aw-p-survey-readout .aw-repair-btn {
   align-self: flex-start;
   min-height: max(26px, 2em);
+}
+.aw-p-survey-readout .aw-copy-point-btn[hidden],
+.aw-p-survey-readout .aw-repair-btn[hidden] {
+  display: none;
 }
 .aw-p-survey-readout .aw-survey-link { width: 100%; }
 .aw-p-survey-readout .aw-survey-link[hidden] { display: none; }
@@ -257,6 +262,16 @@ const panel: Panel = {
       distLabel,
       distVal,
     );
+    const repairBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-repair-btn',
+        title: 'Restore this artificial-light relay segment',
+        hidden: true,
+      },
+      'Repair segment',
+    );
     const copyBtn = h(
       'button',
       {
@@ -282,7 +297,13 @@ const panel: Panel = {
       copyField.hidden = true;
       copyBtn.focus();
     });
-    const actionsRow = h('div', { class: 'aw-survey-actions', hidden: true }, copyBtn, copyField);
+    const actionsRow = h(
+      'div',
+      { class: 'aw-survey-actions', hidden: true },
+      repairBtn,
+      copyBtn,
+      copyField,
+    );
 
     const deltaLine = h('div', { class: 'aw-survey-delta', hidden: true });
     const pinList = h('ol', { class: 'aw-survey-pins', 'aria-label': 'Recent survey pins' });
@@ -432,6 +453,26 @@ const panel: Panel = {
       const label = currentLabel || survey.sector || survey.kind;
       return survey.feature ? { pos, label, feature: survey.feature.ref } : { pos, label };
     };
+
+    repairBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      const survey = state.survey;
+      const art = survey?.artificial;
+      if (!survey || !art || !api.repairArtificialSegment || art.repaired) return;
+      api.repairArtificialSegment(art.segmentIndex);
+      toast(`Restored Relay Segment #${art.segmentNumber}`);
+      set({
+        survey: {
+          ...survey,
+          artificial: {
+            ...art,
+            fault: 'nominal',
+            health: 1,
+            repaired: true,
+          },
+        },
+      });
+    });
 
     copyBtn.addEventListener('click', async () => {
       const url = currentPointUrl;
@@ -643,6 +684,7 @@ const panel: Panel = {
         if (orientation !== null) setText(bearingVal, orientation);
 
         const hasMat = f.material !== null;
+        setText(matLabel, survey.artificial ? 'Status' : 'Surface');
         matLabel.hidden = !hasMat;
         matVal.hidden = !hasMat;
         if (f.material !== null) setText(matVal, f.material);
@@ -660,7 +702,15 @@ const panel: Panel = {
         scaleHint.hidden = hint === null;
         if (hint !== null) setText(scaleHint, hint);
 
-        actionsRow.hidden = currentPointUrl === null;
+        const canRepair = Boolean(
+          api.repairArtificialSegment &&
+            survey.artificial &&
+            survey.artificial.fault !== 'nominal' &&
+            !survey.artificial.repaired,
+        );
+        repairBtn.hidden = !canRepair;
+        copyBtn.hidden = currentPointUrl === null;
+        actionsRow.hidden = currentPointUrl === null && !canRepair;
 
         if (survey.kind !== 'sky') {
           if (surveyChanged || pins[0]?.survey !== survey) {

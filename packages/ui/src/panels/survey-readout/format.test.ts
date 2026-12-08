@@ -137,4 +137,44 @@ describe('survey readout formatting', () => {
     expect(known.feature?.isNew).toBe(false);
     expect(known.announcement).not.toContain(', new');
   });
+
+  it('formats artificial light spine segment hits across faulted and repaired states', () => {
+    const faulted = formatSurveyReadout({
+      kind: 'sky',
+      distanceM: 120_000_000,
+      artificial: {
+        segmentIndex: 6,
+        segmentNumber: 7,
+        fault: 'dead',
+        health: 0.12,
+        conditionPct: 25,
+        offAxisM: 120,
+        repaired: false,
+      },
+    });
+    expect(faulted).toEqual({
+      title: 'Relay Segment 7/24',
+      kindLabel: 'Light Spine',
+      material: 'Dead Segment · 25% ring',
+      depth: null,
+      distance: '120,000 km',
+      announcement: 'Survey (Light Spine): Relay Segment 7/24, Dead Segment, 25% ring, 120,000 km',
+    });
+
+    const repaired = formatSurveyReadout({
+      kind: 'sky',
+      distanceM: 120_000_000,
+      artificial: {
+        segmentIndex: 6,
+        segmentNumber: 7,
+        fault: 'nominal',
+        health: 1,
+        conditionPct: 25,
+        offAxisM: 120,
+        repaired: true,
+      },
+    });
+    expect(repaired.material).toBe('Nominal (Repaired) · 25% ring');
+    expect(repaired.announcement).toContain('Nominal (Repaired)');
+  });
 });

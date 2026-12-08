@@ -113,7 +113,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         r.resize(m.width, m.height, m.dpr);
         break;
       case 'setRing':
+        r.uniforms.artificialRepairs = 0;
         r.setRing(m.spec);
+        break;
+      case 'setArtificialRepairs':
+        r.uniforms.artificialRepairs = m.repairedMask >>> 0;
         break;
       case 'setQuality':
         r.setQuality(m.quality);

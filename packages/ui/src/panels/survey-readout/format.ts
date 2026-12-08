@@ -1,8 +1,15 @@
 // Pure formatting for the survey readout panel (20, tasks `survey-pointer` and `ui-atlas-and-waypoints`).
 import { featureName } from '@arcward/address';
-import type { MaterialId, SurveyResult } from '@arcward/core';
+import type { ArtificialSegmentFault, MaterialId, SurveyResult } from '@arcward/core';
 import { formatLength } from '../../format.ts';
 import { formatFeatureKind } from '../atlas/helpers.ts';
+
+const ARTIFICIAL_FAULT_NAMES: Readonly<Record<ArtificialSegmentFault, string>> = {
+  nominal: 'Nominal',
+  brownout: 'Brownout',
+  flicker: 'Flicker',
+  dead: 'Dead Segment',
+};
 
 /** M1 material labels matching `@arcward/content` `materials/*.json` ids 0..5. */
 const MATERIAL_NAMES: Readonly<Record<number, string>> = {
@@ -65,6 +72,24 @@ export interface FormattedSurvey {
 /** Turns a `SurveyResult` from sim into display strings for the survey readout panel. */
 export function formatSurveyReadout(result: SurveyResult): FormattedSurvey {
   if (result.kind === 'sky') {
+    const art = result.artificial;
+    if (art) {
+      const distance = formatSurveyDistance(result.distanceM);
+      const baseFault = ARTIFICIAL_FAULT_NAMES[art.fault] ?? art.fault;
+      const faultLabel = art.repaired ? `${baseFault} (Repaired)` : baseFault;
+      const title = `Relay Segment ${art.segmentNumber}/24`;
+      const material = `${faultLabel} · ${art.conditionPct}% ring`;
+      const parts = [`Survey (Light Spine): ${title}`, faultLabel, `${art.conditionPct}% ring`];
+      if (distance) parts.push(distance);
+      return {
+        title,
+        kindLabel: 'Light Spine',
+        material,
+        depth: null,
+        distance,
+        announcement: parts.join(', '),
+      };
+    }
     return {
       title: 'Open sky',
       kindLabel: 'Sky',

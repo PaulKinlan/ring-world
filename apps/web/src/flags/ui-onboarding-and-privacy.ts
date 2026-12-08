@@ -192,6 +192,17 @@ const flag: FeatureFlag = {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'debugHop', ...hop });
             if (kind !== 'ground') ui.update({ mode: 'fly' });
           },
+          repairArtificialSegment(segmentIndex) {
+            if (
+              stopped ||
+              !Number.isInteger(segmentIndex) ||
+              segmentIndex < 0 ||
+              segmentIndex >= 24
+            ) {
+              return;
+            }
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'repairArtificialSegment', segmentIndex });
+          },
           navigate(path) {
             const target = buildNavigationUrl(path, location.search, location.origin);
             const dest = new URL(target, location.origin);
@@ -278,8 +289,17 @@ const flag: FeatureFlag = {
           const { v: _v, type: _t, ...result } = m;
           ui.update({ survey: result });
         });
+        const offRepairs = app.sim?.on('artificialRepairs', (m) => {
+          if (stopped) return;
+          app.render?.send({
+            v: PROTOCOL_VERSION,
+            type: 'setArtificialRepairs',
+            repairedMask: m.repairedMask,
+          });
+        });
 
         teardown = () => {
+          offRepairs?.();
           offSurvey?.();
           offView?.();
           app.hub.removeSink(ui.sink);

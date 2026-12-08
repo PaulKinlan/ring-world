@@ -478,4 +478,77 @@ describe('fly speed presets and debug transport hops (#327)', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('forwards repairArtificialSegment clicks to sim and artificialRepairs masks to render (#264)', async () => {
+    const { canvas, message } = mountDom();
+    const { workers, getSim, getRender } = makeFakeWorkers(true);
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    await waitForModePanel();
+
+    getSim().emit({
+      v: PROTOCOL_VERSION,
+      type: 'survey',
+      kind: 'sky',
+      distanceM: 120_000_000,
+      artificial: {
+        segmentIndex: 6,
+        segmentNumber: 7,
+        fault: 'dead',
+        health: 0.1,
+        conditionPct: 25,
+        offAxisM: 120,
+        repaired: false,
+      },
+    });
+
+    const repairBtn = await vi.waitFor(
+      () => {
+        const btn = document.querySelector<HTMLButtonElement>('.aw-repair-btn');
+        if (!btn || btn.hidden) throw new Error('waiting for Repair segment button');
+        return btn;
+      },
+      { timeout: 2_000 },
+    );
+    repairBtn.click();
+    await flushMicrotasks();
+
+    expect(getSim().messages).toContainEqual({
+      v: PROTOCOL_VERSION,
+      type: 'repairArtificialSegment',
+      segmentIndex: 6,
+    });
+
+    getSim().emit({
+      v: PROTOCOL_VERSION,
+      type: 'artificialRepairs',
+      repairedMask: 1 << 6,
+    });
+    await flushMicrotasks();
+
+    expect(getRender().messages).toContainEqual({
+      v: PROTOCOL_VERSION,
+      type: 'setArtificialRepairs',
+      repairedMask: 1 << 6,
+    });
+  });
 });

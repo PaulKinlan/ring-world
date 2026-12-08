@@ -305,6 +305,26 @@ describe('condition: deterministic flicker, dead segments, and regional outages'
         expect(mirrorOut.sunVisible).toBe(0);
         expect(mirrorOut.skyLight).toBeCloseTo(NIGHT_SKY_FLOOR, 6);
       }
+
+      // Repairing one segment brings only that segment back online while keeping all others dead.
+      const repairedIdx = 5;
+      const repairedMask = 1 << repairedIdx;
+      const repairedS = (repairedIdx + 0.5) / ARTIFICIAL_SEGMENTS;
+      const otherS = (repairedIdx + 6 + 0.5) / ARTIFICIAL_SEGMENTS;
+      const masksAfter = artificialSegmentMasks(spec.seed, 0, repairedMask);
+      expect(masksAfter.deadMask).toBe(((1 << ARTIFICIAL_SEGMENTS) - 1) & ~repairedMask);
+      const tRepaired = artificialTimeForDayFraction(art, repairedS, 0.5);
+      artificialLightInto(spec, art, repairedS, 0, tRepaired, out, repairedMask);
+      expect(out.sunVisible).toBeGreaterThan(0.5);
+      artificialPackUniforms(spec, art, tRepaired, buf, repairedMask);
+      expect(buf[8]).toBe(1);
+      expect(buf[10]).toBe(masksAfter.deadMask);
+      sampleArtificialLightMirror(buf, repairedS, 0, mirrorOut);
+      expect(mirrorOut.sunVisible).toBeCloseTo(out.sunVisible, 4);
+
+      const tOther = artificialTimeForDayFraction(art, otherS, 0.5);
+      artificialLightInto(spec, art, otherS, 0, tOther, out, repairedMask);
+      expect(out.sunVisible).toBeLessThan(0.1);
     }
   });
 });

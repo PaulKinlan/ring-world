@@ -103,6 +103,7 @@ export function lightAtInto(
   u: number,
   timeS: number,
   out: LightSample,
+  repairedMask = 0,
 ): LightSample {
   const sNorm = normS(absS, spec.circumferenceM);
   switch (spec.light.kind) {
@@ -111,7 +112,7 @@ export function lightAtInto(
     case 'orbital':
       return orbitalLightInto(spec, spec.light.orbit, sNorm, timeS, out);
     case 'artificial':
-      return artificialLightInto(spec, spec.light.artificial, sNorm, u, timeS, out);
+      return artificialLightInto(spec, spec.light.artificial, sNorm, u, timeS, out, repairedMask);
   }
 }
 
@@ -125,15 +126,21 @@ export function lightAt(
   u: number,
   timeS: number,
   out?: LightSample,
+  repairedMask = 0,
 ): LightSample {
-  return lightAtInto(spec, absS, u, timeS, out ?? createLightSample());
+  return lightAtInto(spec, absS, u, timeS, out ?? createLightSample(), repairedMask);
 }
 
 /**
  * Packs the scheme-specific 16-float (`LIGHT_BLOCK_FLOATS`) light block of `FrameUniforms`
  * into `out`. Allocates nothing.
  */
-export function lightUniforms(spec: RingSpec, timeS: number, out: Float32Array): void {
+export function lightUniforms(
+  spec: RingSpec,
+  timeS: number,
+  out: Float32Array,
+  repairedMask = 0,
+): void {
   if (out.length < LIGHT_BLOCK_FLOATS) {
     throw new RangeError(`out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out.length}`);
   }
@@ -145,7 +152,7 @@ export function lightUniforms(spec: RingSpec, timeS: number, out: Float32Array):
       orbitalPackUniforms(spec, spec.light.orbit, timeS, out);
       return;
     case 'artificial':
-      artificialPackUniforms(spec, spec.light.artificial, timeS, out);
+      artificialPackUniforms(spec, spec.light.artificial, timeS, out, repairedMask);
       return;
   }
 }
