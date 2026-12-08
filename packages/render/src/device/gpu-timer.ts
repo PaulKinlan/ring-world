@@ -1,4 +1,6 @@
-// GPU time per pass from timestamp queries, into obs.hist('gpu.<pass>').
+// GPU time per pass from timestamp queries, into obs.hist(gpuPassMetric(pass)) (core
+// metric-names.ts). There is no whole-frame GPU histogram: `gpu.frame` is reserved, and
+// the HUD adds the passes up.
 //
 // RenderPass.encode opens its own passes, so the core cannot attach timestampWrites to
 // them. Instead it puts a marker before every pass and one after the last: an empty
@@ -10,7 +12,17 @@
 // or two late, which does not matter for histograms. Browsers may round timestamps (100 us
 // in Chrome without the WebGPU developer features flag), so single small passes read as 0
 // or 0.1 ms; the histograms are still right on average over many frames.
+import { gpuPassMetric } from '@arcward/core';
 import { type Hist, obs } from '@arcward/obs';
+
+/** A pass named like a reserved metric (`frame`, `tick`) is reported as `gpu.pass-<name>`. */
+function passMetric(name: string): string {
+  try {
+    return gpuPassMetric(name);
+  } catch {
+    return gpuPassMetric(`pass-${name}`);
+  }
+}
 
 /** Most timed segments per frame (passes plus tone map). */
 export const MAX_SEGMENTS = 32;
@@ -35,7 +47,6 @@ export class GpuTimer {
   readonly #resolve: GPUBuffer | null = null;
   readonly #ring: Readback[] = [];
   readonly #markers: GPUComputePassDescriptor[] = [];
-  readonly #frameHist: Hist;
   #current: Readback | null = null;
   #marks = 0;
   #frame = 0;
@@ -44,7 +55,6 @@ export class GpuTimer {
 
   constructor(device: GPUDevice, timestamps: boolean) {
     this.enabled = timestamps;
-    this.#frameHist = obs.hist('gpu.frame');
     if (!timestamps) return;
     this.#querySet = device.createQuerySet({ type: 'timestamp', count: SLOTS, label: 'gpu-timer' });
     this.#resolve = device.createBuffer({
@@ -81,7 +91,7 @@ export class GpuTimer {
   setSegments(names: readonly string[]): void {
     const n = Math.min(names.length, MAX_SEGMENTS);
     this.#names = names.slice(0, n);
-    this.#hists = this.#names.map((name) => obs.hist(`gpu.${name}`));
+    this.#hists = this.#names.map((name) => obs.hist(passMetric(name)));
   }
 
   /** Starts a frame. Returns false if this frame is not timed. */
@@ -142,17 +152,13 @@ export class GpuTimer {
   #read(rb: Readback): void {
     // Read u64 nanoseconds as two u32 halves: no BigInt, so nothing is allocated per value.
     const words = new Uint32Array(rb.buffer.getMappedRange(0, (rb.segments + 1) * 8));
-    let total = 0;
     let prev = (words[1] ?? 0) * 4294967296 + (words[0] ?? 0);
-    const first = prev;
     for (let i = 0; i < rb.segments; i++) {
       const t = (words[2 * i + 3] ?? 0) * 4294967296 + (words[2 * i + 2] ?? 0);
       const ms = Math.max(0, t - prev) / 1e6;
       rb.hists[i]?.add(ms);
       prev = t;
     }
-    total = Math.max(0, prev - first) / 1e6;
-    if (rb.segments > 0) this.#frameHist.add(total);
     rb.buffer.unmap();
     rb.state = 0;
   }
