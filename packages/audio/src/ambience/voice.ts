@@ -111,7 +111,7 @@ export class AmbienceVoice {
     initialSpeedMps = 0,
     initialWindOverride = -1,
   ) {
-    this.sampleRate = sampleRate > 0 ? sampleRate : 48_000;
+    this.sampleRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48_000;
     const s = ringSeedToAudioSeed(seed);
     this.seed = s;
     const cfg = new NoiseGen(s ^ 0xa5a5_5a5a);
@@ -169,11 +169,15 @@ export class AmbienceVoice {
     params: Readonly<AmbienceParams>,
     windStrengthOverride = -1,
   ): void {
+    if (!Number.isFinite(n) || n <= 0) return;
+    const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
+    if (count <= 0) return;
+
     const t = this.#targets;
     computeAmbienceTargets(heightM, speedMps, params, t, windStrengthOverride);
 
     const k = this.#sampleSmooth;
-    const blockAlpha = 1 - (1 - k) ** n;
+    const blockAlpha = 1 - (1 - k) ** count;
 
     // Slew filter frequencies once per quantum at the block rate to avoid per-sample tan().
     this.#windBodyHz += (t.windBodyCutoffHz - this.#windBodyHz) * blockAlpha;
@@ -269,7 +273,7 @@ export class AmbienceVoice {
       tWaGR > 1e-6;
 
     if (!active) {
-      for (let i = 0; i < n; i++) {
+      for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
       }
@@ -293,11 +297,11 @@ export class AmbienceVoice {
       this.#windWhistleGain = 0;
       this.#waterGainL = 0;
       this.#waterGainR = 0;
-      this.frames += n;
+      this.frames += count;
       return;
     }
 
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < count; i++) {
       wbG += (tWbG - wbG) * k;
       wwG += (tWwG - wwG) * k;
       waGL += (tWaGL - waGL) * k;
@@ -409,6 +413,6 @@ export class AmbienceVoice {
     this.#windWhistleGain = wwG;
     this.#waterGainL = waGL;
     this.#waterGainR = waGR;
-    this.frames += n;
+    this.frames += count;
   }
 }

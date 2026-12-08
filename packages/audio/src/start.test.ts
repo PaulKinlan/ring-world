@@ -1,0 +1,179 @@
+// Lifecycle teardown and sanitization unit tests for `startAudio` and `startAmbienceAudio` (#820).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startAmbienceAudio } from './ambience/start.ts';
+import { startAudio } from './start.ts';
+import { FIXED_STRENGTH } from './wind-params.ts';
+
+interface MockPort {
+  onmessage: ((ev: MessageEvent) => void) | null;
+  postMessage: ReturnType<typeof vi.fn>;
+  close: ReturnType<typeof vi.fn>;
+}
+
+interface MockWorkletNode {
+  readonly name: string;
+  readonly options: AudioWorkletNodeOptions | undefined;
+  readonly port: MockPort;
+  onprocessorerror: ((ev: Event) => void) | null;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
+function makeMockCtx(opts: { rejectAddModule?: Error } = {}) {
+  const output = {
+    gain: {
+      value: 1,
+      setTargetAtTime: vi.fn(),
+    },
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  };
+  const ctx = {
+    sampleRate: 48_000,
+    currentTime: 0,
+    destination: {},
+    createGain: () => output,
+    audioWorklet: {
+      addModule: vi.fn(() =>
+        opts.rejectAddModule ? Promise.reject(opts.rejectAddModule) : Promise.resolve(),
+      ),
+    },
+  } as unknown as BaseAudioContext;
+  return { ctx, output };
+}
+
+function installMockWorkletNode(opts: { throwOnConnect?: Error } = {}) {
+  const created: MockWorkletNode[] = [];
+  const original = globalThis.AudioWorkletNode;
+  class FakeAudioWorkletNode implements MockWorkletNode {
+    readonly name: string;
+    readonly options: AudioWorkletNodeOptions | undefined;
+    readonly port: MockPort = {
+      onmessage: null,
+      postMessage: vi.fn(),
+      close: vi.fn(),
+    };
+    onprocessorerror: ((ev: Event) => void) | null = null;
+    connect = vi.fn(() => {
+      if (opts.throwOnConnect) throw opts.throwOnConnect;
+    });
+    disconnect = vi.fn();
+    constructor(_ctx: BaseAudioContext, name: string, nodeOpts?: AudioWorkletNodeOptions) {
+      this.name = name;
+      this.options = nodeOpts;
+      created.push(this);
+    }
+  }
+  (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeAudioWorkletNode;
+  return {
+    created,
+    restore() {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    },
+  };
+}
+
+let restoreWorklet: (() => void) | null = null;
+afterEach(() => {
+  restoreWorklet?.();
+  restoreWorklet = null;
+});
+
+describe('audio loader lifecycle teardown & sanitization (#820)', () => {
+  it('tears down node, port, and output on processorerror for both startAudio and startAmbienceAudio', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+
+    for (const kind of ['wind', 'ambience'] as const) {
+      const { ctx, output } = makeMockCtx();
+      const handle =
+        kind === 'wind'
+          ? startAudio(ctx, null, { fixedStrength: Number.NaN })
+          : startAmbienceAudio(ctx, null, { fixedStrength: -2, forceCopyParams: true });
+      await handle.ready;
+
+      const node = mock.created.at(-1);
+      expect(node).toBeDefined();
+      const procOpts = node?.options?.processorOptions as { fixedStrength: number };
+      expect(procOpts.fixedStrength).toBe(kind === 'wind' ? FIXED_STRENGTH : 0);
+
+      const pendingStats = handle.stats();
+      node?.onprocessorerror?.(new Event('processorerror'));
+      await expect(pendingStats).rejects.toThrow('processor failed');
+
+      expect(node?.port.onmessage).toBeNull();
+      expect(node?.onprocessorerror).toBeNull();
+      expect(node?.port.close).toHaveBeenCalledTimes(1);
+      expect(node?.disconnect).toHaveBeenCalledTimes(1);
+      expect(output.disconnect).toHaveBeenCalledTimes(1);
+
+      const postsBeforeStop = node?.port.postMessage.mock.calls.length ?? 0;
+      handle.setVolume(0.4);
+      expect(output.gain.setTargetAtTime).not.toHaveBeenCalled();
+      handle.stop();
+      // Subsequent stop() must not post to a closed port or disconnect twice.
+      expect(node?.port.postMessage.mock.calls.length).toBe(postsBeforeStop);
+      expect(output.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('tears down created node and output if node.connect throws during ready', async () => {
+    const mock = installMockWorkletNode({ throwOnConnect: new Error('connect boom') });
+    restoreWorklet = mock.restore;
+
+    for (const kind of ['wind', 'ambience'] as const) {
+      const { ctx, output } = makeMockCtx();
+      const handle = kind === 'wind' ? startAudio(ctx, null) : startAmbienceAudio(ctx, null);
+      const pendingStats = handle.stats();
+      await expect(handle.ready).rejects.toThrow('connect boom');
+      await expect(pendingStats).rejects.toThrow('failed to start');
+
+      const node = mock.created.at(-1);
+      expect(node?.port.onmessage).toBeNull();
+      expect(node?.onprocessorerror).toBeNull();
+      expect(node?.port.close).toHaveBeenCalledTimes(1);
+      expect(node?.disconnect).toHaveBeenCalledTimes(1);
+      expect(output.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('disconnects output when addModule rejects and sanitizes ambience setWindOverride', async () => {
+    const { ctx: badCtx, output: badOut } = makeMockCtx({
+      rejectAddModule: new Error('module failed'),
+    });
+    const failedHandle = startAmbienceAudio(badCtx, null);
+    await expect(failedHandle.ready).rejects.toThrow('module failed');
+    expect(badOut.disconnect).toHaveBeenCalledTimes(1);
+
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx } = makeMockCtx();
+    const handle = startAmbienceAudio(ctx, null, { fixedStrength: 3, forceCopyParams: true });
+    await handle.ready;
+    const node = mock.created.at(-1);
+    const procOpts = node?.options?.processorOptions as { fixedStrength: number } | undefined;
+    expect(procOpts?.fixedStrength).toBe(1);
+
+    handle.setWindOverride(-0.5);
+    handle.setWindOverride(2.5);
+    handle.setWindOverride(Number.NaN);
+    handle.setWindOverride(null);
+    expect(node?.port.postMessage).toHaveBeenNthCalledWith(1, {
+      type: 'windOverride',
+      strength: 0,
+    });
+    expect(node?.port.postMessage).toHaveBeenNthCalledWith(2, {
+      type: 'windOverride',
+      strength: 1,
+    });
+    expect(node?.port.postMessage).toHaveBeenNthCalledWith(3, {
+      type: 'windOverride',
+      strength: null,
+    });
+    expect(node?.port.postMessage).toHaveBeenNthCalledWith(4, {
+      type: 'windOverride',
+      strength: null,
+    });
+    handle.stop();
+  });
+});

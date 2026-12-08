@@ -60,6 +60,11 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   return s && typeof s.underrunEvents === 'number' ? s : null;
 }
 
+function sanitizeStrength(v: number | undefined, fallback: number): number {
+  if (v === undefined || !Number.isFinite(v)) return fallback;
+  return Math.min(1, Math.max(0, v));
+}
+
 /**
  * Starts the procedural ambience AudioWorklet on `ctx`. Reads listener height and speed from
  * `view` when cross-origin isolated, and streams `AmbienceParams` through a lock-free seqlock
@@ -89,6 +94,7 @@ export function startAmbienceAudio(
   const seed = ringSeedToAudioSeed(opts.seed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
+  let outputConnected = true;
   let stopped = false;
   let failed = false;
   let nextId = 1;
@@ -121,6 +127,27 @@ export function startAmbienceAudio(
     underruns = total;
   };
 
+  const teardown = (sendStop: boolean) => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    pending.length = 0;
+    if (node) {
+      const current = node;
+      node = null;
+      if (sendStop) current.port.postMessage({ type: 'stop' } satisfies AmbienceIn);
+      current.port.onmessage = null;
+      current.onprocessorerror = null;
+      current.port.close();
+      current.disconnect();
+    }
+    if (outputConnected) {
+      outputConnected = false;
+      output.disconnect();
+    }
+  };
+
   const ready = (async () => {
     await ctx.audioWorklet.addModule(ambienceUrl);
     if (stopped) return;
@@ -129,7 +156,7 @@ export function startAmbienceAudio(
       paramsBuffer: sharedParamsBuf,
       initialParams: { ...currentParams },
       seed,
-      fixedStrength: opts.fixedStrength ?? FIXED_STRENGTH,
+      fixedStrength: sanitizeStrength(opts.fixedStrength, FIXED_STRENGTH),
     };
     node = new AudioWorkletNode(ctx, AMBIENCE_PROCESSOR, {
       numberOfInputs: 0,
@@ -146,11 +173,7 @@ export function startAmbienceAudio(
     };
     node.onprocessorerror = () => {
       failed = true;
-      if (timer !== undefined) {
-        clearInterval(timer);
-        timer = undefined;
-      }
-      pending.length = 0;
+      teardown(false);
       obs.error(new Error('ambience processor failed'));
       rejectWaiting('ambience processor failed');
     };
@@ -170,11 +193,7 @@ export function startAmbienceAudio(
   })();
   ready.catch((err: unknown) => {
     failed = true;
-    if (timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
-    pending.length = 0;
+    teardown(false);
     obs.error(err, { where: 'audio.ambience.start' });
     rejectWaiting('ambience audio failed to start');
   });
@@ -186,7 +205,7 @@ export function startAmbienceAudio(
       return underruns;
     },
     setVolume(v: number) {
-      if (stopped) return;
+      if (stopped || failed) return;
       const safe = Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0;
       output.gain.setTargetAtTime(safe, ctx.currentTime, 0.05);
     },
@@ -201,7 +220,9 @@ export function startAmbienceAudio(
     },
     setWindOverride(strength: number | null) {
       if (stopped || failed) return;
-      send({ type: 'windOverride', strength });
+      const safe =
+        strength === null || !Number.isFinite(strength) ? null : Math.min(1, Math.max(0, strength));
+      send({ type: 'windOverride', strength: safe });
     },
     stats() {
       if (stopped || failed) return Promise.reject(new Error('audio is not running'));
@@ -220,22 +241,9 @@ export function startAmbienceAudio(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (timer !== undefined) {
-        clearInterval(timer);
-        timer = undefined;
-      }
       pollUnderruns();
       rejectWaiting('audio stopped');
-      if (node) {
-        node.port.postMessage({ type: 'stop' } satisfies AmbienceIn);
-        node.port.onmessage = null;
-        node.onprocessorerror = null;
-        node.port.close();
-        node.disconnect();
-      } else {
-        pending.length = 0;
-      }
-      output.disconnect();
+      teardown(true);
       obs.event('audio.ambience.stop', { underruns });
     },
   };

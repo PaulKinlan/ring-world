@@ -20,8 +20,8 @@ export const CLOUD_SHADOW_EXTENT_M = 40_000;
 /** Smooth fade band width at the outer border of the shadow map (fraction of UV range). */
 export const CLOUD_SHADOW_EDGE_FADE = 0.08;
 
-/** Minimum cloud-shape drift (metres) before re-dispatching the top-down shadow map (~0.1 hero texel). */
-const CLOUD_SHADOW_DRIFT_EPS_M = 16;
+/** Minimum cloud-shape drift (metres) before re-dispatching the top-down shadow map (~0.4 hero texel). */
+const CLOUD_SHADOW_DRIFT_EPS_M = 64;
 const CLOUD_SHADOW_SUN_EPS = 5e-4;
 const CLOUD_SHADOW_ALT_EPS_M = 2;
 const SHADOW_COMPUTE_UNIFORM_BYTES = 80; // 5 * vec4

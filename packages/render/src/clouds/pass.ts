@@ -229,6 +229,35 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= qW || gid.y >= qH) {
     return;
   }
+  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * cu.invSizes.zw;
+  let nearRay = unjitteredNearRay(uv);
+  let nearLen = length(nearRay);
+  let dir = nearRay / max(nearLen, 1e-12);
+  let h0 = cu.shell0.x;
+  let R = cu.shell0.y;
+  let invTwoR = cu.atmosTint.w;
+  let farKm = CLOUD_MAX_DISTANCE_M * 0.001;
+
+  // Test the shell intersection before loading full-res depthTex so below-horizon and shell-miss
+  // rays skip all 4 depth32float loads cleanly (~35% fewer depth fetches).
+  let segFull = cloudShellSegment(
+    dir.x,
+    dir.z,
+    h0,
+    cu.layer.x,
+    cu.layer.y,
+    cu.shell0.w,
+    cu.shell1.x,
+    cu.shell0.z,
+    R,
+    CLOUD_MAX_DISTANCE_M,
+  );
+  if (segFull.y <= segFull.x || cu.layer.z <= 0.0 || cu.layer.w <= 0.0) {
+    textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(farKm, farKm, 0.0, farKm));
+    return;
+  }
+
   let fullW = i32(cu.sizes.x);
   let fullH = i32(cu.sizes.y);
   let x0 = min((i32(gid.x) * fullW) / i32(qW), fullW - 1);
@@ -244,33 +273,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let d11 = textureLoad(depthTex, vec2<i32>(x1, y1), 0);
   let minDepth = min(min(d00, d10), min(d01, d11));
 
-  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * cu.invSizes.zw;
-  let nearRay = unjitteredNearRay(uv);
-  let nearLen = length(nearRay);
-  let dir = nearRay / max(nearLen, 1e-12);
   let tLimit = select(
     CLOUD_MAX_DISTANCE_M,
     min(nearLen / max(minDepth, 1e-30), CLOUD_MAX_DISTANCE_M),
     minDepth > 0.0,
   );
   let limKm = tLimit * 0.001;
-
-  let h0 = cu.shell0.x;
-  let R = cu.shell0.y;
-  let invTwoR = cu.atmosTint.w;
-  let seg = cloudShellSegment(
-    dir.x,
-    dir.z,
-    h0,
-    cu.layer.x,
-    cu.layer.y,
-    cu.shell0.w,
-    cu.shell1.x,
-    cu.shell0.z,
-    R,
-    tLimit,
-  );
-  if (seg.y <= seg.x || cu.layer.z <= 0.0 || cu.layer.w <= 0.0) {
+  let seg = vec2<f32>(segFull.x, min(segFull.y, tLimit));
+  if (seg.y <= seg.x) {
     textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
     textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(limKm, limKm, 0.0, limKm));
     return;
@@ -284,8 +294,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let segLen = t1 - t0;
   // Scale base step with distance so overhead rays do not oversample 68.75 m shape voxels and
   // distant horizon rays (>20 km, heavily hazed & temporally accumulated 16x) avoid 96-step stalls.
-  let baseStepM = max(200.0, t0 * 0.055);
-  let minSteps = min(CLOUD_STEPS, 24);
+  let baseStepM = max(250.0, t0 * 0.068);
+  let minSteps = min(CLOUD_STEPS, 20);
   let effectiveSteps = clamp(i32(ceil(segLen / baseStepM)), minSteps, CLOUD_STEPS);
   let dt = segLen / f32(effectiveSteps);
   let jit = select(0.5, cloudStepJitter(gid.xy, cu.temporal.w), cu.controls.z > 0.5);
@@ -452,8 +462,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (dens > 0.002) {
         var od: f32 = 0.0;
         if (activeSunDay > 1e-4) {
-          let farOrDeep = t > 12000.0 || T < 0.30;
-          let midRange = t > 6000.0 || T < 0.55;
+          let farOrDeep = t > 9000.0 || T < 0.35;
+          let midRange = t > 3500.0 || T < 0.65;
           var lightSteps = CLOUD_LIGHT_STEPS;
           var growth = CLOUD_LIGHT_STEP_GROWTH;
           if (farOrDeep && CLOUD_LIGHT_STEPS > 3) {
@@ -483,23 +493,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 densityScale,
                 detailInLight && k == 0 && CLOUD_DETAIL_LIGHT_STEPS > 0,
               ) * ls;
-              if (od > 650.0) {
+              if (od > 360.0) {
                 break;
               }
             }
             ls = ls * growth;
           }
         }
-        let sOd = CLOUD_SIGMA_PER_M * od;
-        let ms = ph0 * exp(-sOd) + ph1 * exp(-sOd * msExt1) + ph2 * exp(-sOd * msExt2);
-        let powder = 1.0 - exp(-dens * CLOUD_SIGMA_PER_M * CLOUD_POWDER_M);
+        let sOdL2 = -(CLOUD_SIGMA_PER_M * 1.44269504) * od;
+        let ms = ph0 * exp2(sOdL2) + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2);
+        let powder = 1.0 - exp2(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504));
         let powderTerm = mix(mix(1.0, powder, 0.55), 1.0, powderTermBase);
         let heightAo = 0.50 + 0.50 * hf;
         let amb = mix(groundBounce, skyTop, 0.25 + 0.75 * hf) * heightAo + nightFill;
         let sunRad = mix(sunRadBase, sunRadTop, hf);
         let Ls = sunRad * (ms * powderTerm) + amb;
 
-        let segT = exp(-dens * CLOUD_SIGMA_PER_M * dt);
+        let segT = exp2(-dens * (CLOUD_SIGMA_PER_M * 1.44269504) * dt);
         let w = T * (1.0 - segT);
         L = L + Ls * w;
         dAcc = dAcc + t * w;
@@ -516,9 +526,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       var stride: i32 = 1;
       if (fastSkip) {
         stride = CLOUD_MAX_EMPTY_STRIDE;
-      } else if (emptyRun >= 5) {
-        stride = min(CLOUD_MAX_EMPTY_STRIDE, 3);
-      } else if (emptyRun >= 2) {
+      } else if (emptyRun >= 3) {
+        stride = CLOUD_MAX_EMPTY_STRIDE;
+      } else if (emptyRun >= 1) {
         stride = min(CLOUD_MAX_EMPTY_STRIDE, 2);
       }
       prevStride = stride;
@@ -564,32 +574,30 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 @group(0) @binding(6) var clampSampler: sampler;
 @group(0) @binding(7) var outColor: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var outDepth: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(9) var<storage, read_write> drawArgs: array<atomic<u32>>;
+@group(0) @binding(10) var<storage, read_write> tileFlags: array<atomic<u32>>;
+@group(0) @binding(11) var<storage, read_write> tileCoords: array<u32>;
 
-@compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let qW = i32(cu.sizes.z);
-  let qH = i32(cu.sizes.w);
-  let coord = vec2<i32>(gid.xy);
-  if (coord.x >= qW || coord.y >= qH) {
-    return;
-  }
+var<workgroup> wgTiles: array<atomic<u32>, 16>;
 
+fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32) -> vec4<f32> {
   let rawC = textureLoad(rawColorTex, coord, 0);
   let rawD = textureLoad(rawDepthTex, coord, 0);
   if (rawD.z < 0.5) {
-    textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    textureStore(outColor, coord, c);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 0.0, 0.0));
-    return;
+    return c;
   }
 
   let maxFrames = max(cu.temporal.x, 1.0);
   if (cu.temporal.y > 0.5 || maxFrames <= 1.0) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return;
+    return rawC;
   }
 
-  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * cu.invSizes.zw;
+  let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) * cu.invSizes.zw;
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
   let clip1 = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let dir = normalize(clip1.xyz / clip1.w);
@@ -604,7 +612,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (prevClip.w <= 0.0) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return;
+    return rawC;
   }
   let prevUv = vec2<f32>(
     (prevClip.x / prevClip.w) * 0.5 + 0.5,
@@ -613,7 +621,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return;
+    return rawC;
   }
 
   // Depth-validated 2x2 fetch from history prevents occluded pixels bleeding across edges.
@@ -667,15 +675,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (!hasHist) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return;
+    return rawC;
   }
 
   let accum = min(prevAccum + 1.0, maxFrames);
-  // Skip the 3x3 neighborhood clamp on completely empty sky pixels.
+  // Skip the neighborhood clamp on completely empty sky pixels.
   if (rawC.a >= 0.9995 && histC.a >= 0.9995) {
-    textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    textureStore(outColor, coord, c);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
-    return;
+    return c;
   }
 
   // Depth-aware 5-tap cross variance clamp (reusing rawC at center) removes drifting-weather trails
@@ -704,8 +713,80 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let alpha = 1.0 / accum;
   let blended = mix(histC, rawC, alpha);
-  textureStore(outColor, coord, vec4<f32>(max(blended.rgb, vec3<f32>(0.0)), clamp(blended.a, 0.0, 1.0)));
+  let outC = vec4<f32>(max(blended.rgb, vec3<f32>(0.0)), clamp(blended.a, 0.0, 1.0));
+  textureStore(outColor, coord, outC);
   textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
+  return outC;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+  @builtin(workgroup_id) wgid: vec3<u32>,
+) {
+  if (lidx < 16u) {
+    atomicStore(&wgTiles[lidx], 0u);
+  }
+  workgroupBarrier();
+
+  let fullW = i32(cu.sizes.x);
+  let fullH = i32(cu.sizes.y);
+  let qW = i32(cu.sizes.z);
+  let qH = i32(cu.sizes.w);
+  let coord = vec2<i32>(gid.xy);
+  let scaleX = f32(fullW) / f32(max(qW, 1));
+  let scaleY = f32(fullH) / f32(max(qH, 1));
+  let wgPx0 = max(0, i32(floor((f32(i32(wgid.x) * 8) - 0.5) * scaleX)));
+  let wgPy0 = max(0, i32(floor((f32(i32(wgid.y) * 8) - 0.5) * scaleY)));
+  let wgTx0 = wgPx0 >> 5;
+  let wgTy0 = wgPy0 >> 5;
+
+  let sparseEnabled = cu.hifi.w > 0.5;
+  let scissorTilesY = (max(0, i32(ceil(cu.hifi.z))) + 31) >> 5;
+  let tilesX = (fullW + 31) >> 5;
+  let tilesY = (fullH + 31) >> 5;
+  let maxTileY = min(tilesY, scissorTilesY) - 1;
+
+  if (coord.x < qW && coord.y < qH) {
+    let outC = reprojPixel(coord, qW, qH);
+    if (sparseEnabled && (outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005)) {
+      let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
+      let px1 = min(fullW - 1, i32(floor((f32(coord.x) + 1.55) * scaleX)));
+      let py0 = max(0, i32(floor((f32(coord.y) - 0.55) * scaleY)));
+      let py1 = min(fullH - 1, i32(floor((f32(coord.y) + 1.55) * scaleY)));
+      let tx0 = px0 >> 5;
+      let tx1 = px1 >> 5;
+      let ty0 = py0 >> 5;
+      let ty1 = py1 >> 5;
+      for (var ty = ty0; ty <= ty1; ty = ty + 1) {
+        let dy = ty - wgTy0;
+        if (ty >= 0 && ty <= maxTileY && dy >= 0 && dy < 4) {
+          for (var tx = tx0; tx <= tx1; tx = tx + 1) {
+            let dx = tx - wgTx0;
+            if (tx >= 0 && tx < tilesX && dx >= 0 && dx < 4) {
+              atomicStore(&wgTiles[dy * 4 + dx], 1u);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  workgroupBarrier();
+  if (sparseEnabled && lidx < 16u && atomicLoad(&wgTiles[lidx]) != 0u) {
+    let dx = i32(lidx & 3u);
+    let dy = i32(lidx >> 2u);
+    let tx = wgTx0 + dx;
+    let ty = wgTy0 + dy;
+    if (tx >= 0 && tx < tilesX && ty >= 0 && ty <= maxTileY) {
+      let tIdx = u32(ty * tilesX + tx);
+      if (atomicExchange(&tileFlags[tIdx], 1u) == 0u) {
+        let slot = atomicAdd(&drawArgs[1], 1u);
+        tileCoords[slot] = (u32(tx) & 0xFFFFu) | ((u32(ty) & 0xFFFFu) << 16u);
+      }
+    }
+  }
 }
 `;
 
@@ -724,19 +805,33 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ray: vec3<f32>,
+  @location(0) clip1: vec4<f32>,
 };
 
 @vertex
-fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  // Quad strip clipped at cu.hifi.y (horizon NDC Y when camera is below cloud base) so TBDR
-  // does not rasterize or bin below-horizon tiles.
-  let x = select(-1.0, 1.0, (vid & 1u) != 0u);
-  let y = select(1.0, cu.hifi.y, (vid & 2u) != 0u);
-  let clip1 = frame.invViewProj * vec4<f32>(x + frame.jitter.x, y + frame.jitter.y, 1.0, 1.0);
+fn vs(@builtin(vertex_index) vid: u32, @location(0) tilePacked: u32) -> VOut {
+  // Either draw a single 32x32 non-empty cloud tile (tilePacked != 0xFFFFFFFF) or the
+  // horizon-clipped strip fallback when shadowOverlay or custom cloudScale disables tile culling.
+  var x: f32;
+  var y: f32;
+  if (tilePacked == 0xFFFFFFFFu) {
+    x = select(-1.0, 1.0, (vid & 1u) != 0u);
+    y = select(1.0, cu.hifi.y, (vid & 2u) != 0u);
+  } else {
+    let tx = f32(tilePacked & 0xFFFFu);
+    let ty = f32(tilePacked >> 16u);
+    let px0 = tx * 32.0;
+    let px1 = min((tx + 1.0) * 32.0, cu.sizes.x);
+    let py0 = ty * 32.0;
+    let py1 = min((ty + 1.0) * 32.0, cu.sizes.y);
+    let px = select(px0, px1, (vid & 1u) != 0u);
+    let py = select(py0, py1, (vid & 2u) != 0u);
+    x = px * cu.invSizes.x * 2.0 - 1.0;
+    y = 1.0 - py * cu.invSizes.y * 2.0;
+  }
   var out: VOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.ray = clip1.xyz / clip1.w;
+  out.clip1 = frame.invViewProj * vec4<f32>(x + frame.jitter.x, y + frame.jitter.y, 1.0, 1.0);
   return out;
 }
 
@@ -764,11 +859,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Sample the L2-resident quarter-res cloud color FIRST: if all 4 bilinear neighbors are clear
-  // (a >= 0.9995 and zero radiance), discard immediately without touching full-res depthTex.
+  // (a >= 0.9995 and zero radiance), return identity blend without touching full-res depthTex.
+  // Returning vec4(0,0,0,1) instead of discard preserves Apple Metal 3 AFBC compression and FPK
+  // under (one, src-alpha) blending.
   let uv = in.pos.xy * cu.invSizes.xy;
   let lin = textureSampleLevel(cloudColorTex, clampSampler, uv, 0.0);
   if (lin.a >= 0.9995 && lin.r + lin.g + lin.b <= 0.0005) {
-    discard;
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
   let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
@@ -776,7 +873,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // Single hardware bilinear depth check reuses lin already in register on interior sky (~98%).
     let bd = textureSampleLevel(cloudDepthTex, clampSampler, uv, 0.0);
     if (bd.z <= 0.001) {
-      discard;
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     if (bd.z >= 0.999 && bd.y >= CLOUD_MAX_DISTANCE_M * 0.001 - 0.1) {
       return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
@@ -785,14 +882,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   var tLimit = CLOUD_MAX_DISTANCE_M;
   if (depth > 0.0) {
-    let nearLen = length(in.ray);
-    if (cu.controls.w > 0.0 && (nearLen < cu.controls.w * depth || in.ray.z <= 0.0)) {
-      discard;
+    let ray = in.clip1.xyz / in.clip1.w;
+    if (cu.controls.w > 0.0 && ray.z <= 0.0) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let nearLen = length(ray);
+    if (cu.controls.w > 0.0 && nearLen < cu.controls.w * depth) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     tLimit = min(nearLen / max(depth, 1e-30), CLOUD_MAX_DISTANCE_M);
     let invNear = 1.0 / max(nearLen, 1e-12);
-    let dx = in.ray.x * invNear;
-    let dz = in.ray.z * invNear;
+    let dx = ray.x * invNear;
+    let dz = ray.z * invNear;
     let h0 = cu.shell0.x;
     let invTwoR = cu.atmosTint.w;
     if (h0 < cu.layer.x) {
@@ -800,12 +901,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let tPeak = select(tLimit, min(tLimit, dz / denom), denom > 1e-12);
       let hMax = h0 + dz * tPeak - (dx * tPeak) * (dx * tPeak) * invTwoR;
       if (hMax <= cu.layer.x) {
-        discard;
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
       }
     } else if (h0 > cu.layer.y) {
       let hEnd = h0 + dz * tLimit - (dx * tLimit) * (dx * tLimit) * invTwoR;
       if (hEnd >= cu.layer.y) {
-        discard;
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
       }
     }
   }
@@ -846,7 +947,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (wSum > 1e-5) {
     result = acc / wSum;
   } else if (bestErr >= 1e29) {
-    discard;
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
   return vec4<f32>(max(result.rgb, vec3<f32>(0.0)), clamp(result.a, 0.0, 1.0));
 }
@@ -955,6 +1056,11 @@ export class CloudsPass implements FrameHookPass {
   #histDepth: [GPUTexture, GPUTexture] | null = null;
   #histColorViews: [GPUTextureView, GPUTextureView] | null = null;
   #histDepthViews: [GPUTextureView, GPUTextureView] | null = null;
+  #tileFlagsBuf: GPUBuffer | null = null;
+  #tileCoordsBuf: GPUBuffer | null = null;
+  #tileFlagsBytes = 0;
+  #indirectArgsBuf: GPUBuffer | null = null;
+  #fullQuadInstanceBuf: GPUBuffer | null = null;
   #marchBg: GPUBindGroup | null = null;
   #reprojBgs: [GPUBindGroup, GPUBindGroup] | null = null;
   #compBgs: [GPUBindGroup, GPUBindGroup] | null = null;
@@ -1103,6 +1209,9 @@ export class CloudsPass implements FrameHookPass {
           visibility: GPUShaderStage.COMPUTE,
           storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
         },
+        { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 11, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       ],
     });
     const compLayout = device.createBindGroupLayout({
@@ -1190,7 +1299,17 @@ export class CloudsPass implements FrameHookPass {
       device.createRenderPipelineAsync({
         label: 'clouds composite',
         layout: device.createPipelineLayout({ bindGroupLayouts: [compLayout] }),
-        vertex: { module: compMod, entryPoint: 'vs' },
+        vertex: {
+          module: compMod,
+          entryPoint: 'vs',
+          buffers: [
+            {
+              arrayStride: 4,
+              stepMode: 'instance',
+              attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }],
+            },
+          ],
+        },
         fragment: {
           module: compMod,
           entryPoint: 'fs',
@@ -1213,6 +1332,8 @@ export class CloudsPass implements FrameHookPass {
     let shadows: ShadowResources | null = null;
     let shadow: CloudShadowMap | null = null;
     let uniformBuffer: GPUBuffer | null = null;
+    let indirectArgsBuf: GPUBuffer | null = null;
+    let fullQuadInstanceBuf: GPUBuffer | null = null;
     let fallbackAtmoParams: GPUBuffer | null = null;
     let fallbackSkyLight: GPUBuffer | null = null;
     let fallbackTex2d: GPUTexture | null = null;
@@ -1229,6 +1350,18 @@ export class CloudsPass implements FrameHookPass {
         size: PASS_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
+      indirectArgsBuf = device.createBuffer({
+        label: 'clouds composite indirect args',
+        size: 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(indirectArgsBuf, 0, new Uint32Array([4, 0, 0, 0]));
+      fullQuadInstanceBuf = device.createBuffer({
+        label: 'clouds full quad instance',
+        size: 4,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(fullQuadInstanceBuf, 0, new Uint32Array([0xffff_ffff]));
       fallbackAtmoParams = device.createBuffer({
         label: 'clouds hifi atmos fallback params',
         size: HIFI_ATMOS_UNIFORM_BYTES,
@@ -1270,6 +1403,8 @@ export class CloudsPass implements FrameHookPass {
       fallbackTex2d?.destroy();
       fallbackSkyLight?.destroy();
       fallbackAtmoParams?.destroy();
+      fullQuadInstanceBuf?.destroy();
+      indirectArgsBuf?.destroy();
       uniformBuffer?.destroy();
       shadow?.destroy();
       shadows?.release();
@@ -1283,6 +1418,8 @@ export class CloudsPass implements FrameHookPass {
     this.#noise = noise;
     this.#shadow = shadow;
     this.#uniformBuffer = uniformBuffer;
+    this.#indirectArgsBuf = indirectArgsBuf;
+    this.#fullQuadInstanceBuf = fullQuadInstanceBuf;
     this.#marchLayout = marchLayout;
     this.#reprojLayout = reprojLayout;
     this.#compLayout = compLayout;
@@ -1317,6 +1454,8 @@ export class CloudsPass implements FrameHookPass {
     this.#histColor?.[1].destroy();
     this.#histDepth?.[0].destroy();
     this.#histDepth?.[1].destroy();
+    this.#tileFlagsBuf?.destroy();
+    this.#tileCoordsBuf?.destroy();
     this.#rawColor = null;
     this.#rawDepth = null;
     this.#rawColorView = null;
@@ -1325,6 +1464,9 @@ export class CloudsPass implements FrameHookPass {
     this.#histDepth = null;
     this.#histColorViews = null;
     this.#histDepthViews = null;
+    this.#tileFlagsBuf = null;
+    this.#tileCoordsBuf = null;
+    this.#tileFlagsBytes = 0;
     this.#marchBg = null;
     this.#reprojBgs = null;
     this.#compBgs = null;
@@ -1370,6 +1512,20 @@ export class CloudsPass implements FrameHookPass {
     this.#histDepth = [hd0, hd1];
     this.#histColorViews = [hc0.createView(), hc1.createView()];
     this.#histDepthViews = [hd0.createView(), hd1.createView()];
+    const tilesX = Math.max(1, Math.ceil(width / 32));
+    const tilesY = Math.max(1, Math.ceil(height / 32));
+    const tileBufBytes = tilesX * tilesY * 4;
+    this.#tileFlagsBytes = tileBufBytes;
+    this.#tileFlagsBuf = device.createBuffer({
+      label: 'clouds tile flags',
+      size: tileBufBytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.#tileCoordsBuf = device.createBuffer({
+      label: 'clouds tile coords',
+      size: tileBufBytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
+    });
     this.#histRead = 0;
     this.#resetNext = true;
     this.#boundDepthView = null;
@@ -1399,6 +1555,9 @@ export class CloudsPass implements FrameHookPass {
     const rawD = this.#rawDepthView as GPUTextureView;
     const hc = this.#histColorViews as [GPUTextureView, GPUTextureView];
     const hd = this.#histDepthViews as [GPUTextureView, GPUTextureView];
+    const indirectArgsBuf = this.#indirectArgsBuf as GPUBuffer;
+    const tileFlagsBuf = this.#tileFlagsBuf as GPUBuffer;
+    const tileCoordsBuf = this.#tileCoordsBuf as GPUBuffer;
 
     this.#marchBg = device.createBindGroup({
       label: 'clouds march bg',
@@ -1431,6 +1590,9 @@ export class CloudsPass implements FrameHookPass {
           { binding: 6, resource: noise.clampSampler },
           { binding: 7, resource: hc[writeIdx] },
           { binding: 8, resource: hd[writeIdx] },
+          { binding: 9, resource: { buffer: indirectArgsBuf } },
+          { binding: 10, resource: { buffer: tileFlagsBuf } },
+          { binding: 11, resource: { buffer: tileCoordsBuf } },
         ],
       });
     };
@@ -1905,10 +2067,18 @@ export class CloudsPass implements FrameHookPass {
       }
     }
     const bottomClipY = Math.max(-1, Math.min(1, 1 - (2 * scissorH) / Math.max(1, this.#fullH)));
+    const useSparse =
+      !this.shadowOverlay &&
+      this.#fullW <= this.#qW * 6 &&
+      this.#fullH <= this.#qH * 6 &&
+      this.#fullW <= 65535 * 32 &&
+      this.#fullH <= 65535 * 32
+        ? 1
+        : 0;
     u[56] = usingHifi ? 1 : 0;
     u[57] = bottomClipY;
-    u[58] = 0;
-    u[59] = 0;
+    u[58] = scissorH;
+    u[59] = useSparse;
     this.#frameSlot = (this.#frameSlot + 1) & 63;
 
     device.queue.writeBuffer(uBuf, 0, u.buffer, u.byteOffset, PASS_UNIFORM_BYTES);
@@ -1924,9 +2094,13 @@ export class CloudsPass implements FrameHookPass {
     marchPass.dispatchWorkgroups(wgX, wgY, 1);
     marchPass.end();
 
-    // 5. Quarter-resolution temporal reprojection and variance-clamped accumulation.
+    // 5. Quarter-resolution temporal reprojection and sparse 32x32 cloudy-tile classification.
     const readIdx = this.#histRead as 0 | 1;
     const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0;
+    if (useSparse === 1) {
+      ctx.encoder.clearBuffer(this.#tileFlagsBuf as GPUBuffer, 0, this.#tileFlagsBytes);
+      ctx.encoder.clearBuffer(this.#indirectArgsBuf as GPUBuffer, 4, 4);
+    }
     const reprojPass = ctx.encoder.beginComputePass({ label: 'clouds reproject' });
     reprojPass.setPipeline(reprojPipe);
     reprojPass.setBindGroup(0, (this.#reprojBgs as [GPUBindGroup, GPUBindGroup])[readIdx]);
@@ -1938,9 +2112,16 @@ export class CloudsPass implements FrameHookPass {
     if (scissorH > 0) {
       this.#colorAttachment.view = ctx.colorView;
       const compPass = ctx.encoder.beginRenderPass(this.#compPassDesc);
+      compPass.setScissorRect(0, 0, this.#fullW, scissorH);
       compPass.setPipeline(compPipe);
       compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
-      compPass.draw(4);
+      if (useSparse === 1) {
+        compPass.setVertexBuffer(0, this.#tileCoordsBuf as GPUBuffer);
+        compPass.drawIndirect(this.#indirectArgsBuf as GPUBuffer, 0);
+      } else {
+        compPass.setVertexBuffer(0, this.#fullQuadInstanceBuf as GPUBuffer);
+        compPass.draw(4, 1);
+      }
       compPass.end();
     }
 
@@ -1962,6 +2143,8 @@ export class CloudsPass implements FrameHookPass {
     this.#shadow?.destroy();
     this.#noise?.destroy();
     this.#uniformBuffer?.destroy();
+    this.#indirectArgsBuf?.destroy();
+    this.#fullQuadInstanceBuf?.destroy();
     this.#fallbackAtmoParams?.destroy();
     this.#fallbackSkyLight?.destroy();
     this.#fallbackTex2d?.destroy();
@@ -1969,6 +2152,8 @@ export class CloudsPass implements FrameHookPass {
     this.#shadow = null;
     this.#noise = null;
     this.#uniformBuffer = null;
+    this.#indirectArgsBuf = null;
+    this.#fullQuadInstanceBuf = null;
     this.#fallbackAtmoParams = null;
     this.#fallbackSkyLight = null;
     this.#fallbackTex2d = null;
