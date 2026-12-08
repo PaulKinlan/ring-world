@@ -1,0 +1,211 @@
+import { OBS_MAX_BATCH_BYTES, type ObsBatch } from '@arcward/core';
+import type { Env } from '../env.ts';
+import { hasOptedOut } from '../headers.ts';
+import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
+import { fingerprint } from '../lib/fingerprint.ts';
+import { scrubText } from '../lib/privacy.ts';
+import { RateLimiter } from '../lib/rate-limit.ts';
+import { checkBatch } from '../lib/validate.ts';
+
+/** The hub flushes every 10 s plus a beacon on pagehide: 20 at once, then one per 5 s. */
+const limiter = new RateLimiter(20, 0.2);
+
+const MAX_MESSAGE = 1024;
+const MAX_STACK = 8192;
+const MAX_DATA = 4096;
+
+type Value = string | number | null;
+export interface Row {
+  table: 'errors' | 'events' | 'spans' | 'hists' | 'counts';
+  values: Record<string, Value>;
+}
+export interface AnalyticsPoint {
+  blobs: string[];
+  doubles: number[];
+  indexes: string[];
+}
+export interface BatchPlan {
+  rows: Row[];
+  analytics: AnalyticsPoint[];
+}
+
+/**
+ * Decides where each record of a batch goes. In `prod`, `hist` and `count` go to
+ * Analytics Engine (blobs: kind, name, thread, build, gpu class, ring class); everything
+ * else, and everything in dev and preview, goes to D1.
+ */
+export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): Promise<BatchPlan> {
+  const { ctx } = batch;
+  const base = { session: ctx.session, build: ctx.build, address: ctx.address };
+  const rows: Row[] = [];
+  const analytics: AnalyticsPoint[] = [];
+  const toAnalytics = env === 'prod';
+  for (const r of batch.records) {
+    const id = crypto.randomUUID();
+    switch (r.k) {
+      case 'span':
+        rows.push({
+          table: 'spans',
+          values: { id, received_at: now, ...base, thread: r.th, name: r.n, t0: r.t0, dur: r.d },
+        });
+        break;
+      case 'hist':
+        if (toAnalytics) {
+          analytics.push({
+            blobs: ['hist', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ringClass(ctx.address)],
+            doubles: [r.p50, r.p95, r.p99, r.max, r.count],
+            indexes: [r.n],
+          });
+        } else {
+          rows.push({
+            table: 'hists',
+            values: {
+              id,
+              received_at: now,
+              ...base,
+              gpu: ctx.gpu,
+              thread: r.th,
+              name: r.n,
+              t: r.t,
+              count: r.count,
+              p50: r.p50,
+              p95: r.p95,
+              p99: r.p99,
+              max: r.max,
+            },
+          });
+        }
+        break;
+      case 'count':
+        if (toAnalytics) {
+          analytics.push({
+            blobs: ['count', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ringClass(ctx.address)],
+            doubles: [r.v],
+            indexes: [r.n],
+          });
+        } else {
+          rows.push({
+            table: 'counts',
+            values: { id, received_at: now, ...base, thread: r.th, name: r.n, t: r.t, value: r.v },
+          });
+        }
+        break;
+      case 'event':
+        rows.push({
+          table: 'events',
+          values: {
+            id,
+            received_at: now,
+            ...base,
+            thread: r.th,
+            name: r.n,
+            t: r.t,
+            data_json: r.d === undefined ? null : clip(JSON.stringify(r.d), MAX_DATA),
+          },
+        });
+        break;
+      case 'error': {
+        const message = scrubText(r.msg, MAX_MESSAGE);
+        const stack = r.stack === undefined ? null : scrubText(r.stack, MAX_STACK);
+        rows.push({
+          table: 'errors',
+          values: {
+            id,
+            fingerprint: await fingerprint(r.msg, r.stack),
+            first_seen: now,
+            last_seen: now,
+            count: 1,
+            message,
+            stack,
+            build: ctx.build,
+            gen: ctx.gen,
+            address: ctx.address,
+            gpu: ctx.gpu,
+            thread: r.th,
+            session: ctx.session,
+          },
+        });
+        break;
+      }
+    }
+  }
+  return { rows, analytics };
+}
+
+function clip(s: string, max: number): string {
+  return s.length > max ? s.slice(0, max) : s;
+}
+
+/** GPU description reduced to vendor-level class for Analytics Engine blobs. */
+export function gpuClass(gpu: string): string {
+  return (
+    gpu
+      .split(/[\s/:]/)[0]
+      ?.toLowerCase()
+      .slice(0, 32) || 'unknown'
+  );
+}
+
+/**
+ * Ring class for Analytics Engine. The obs context does not carry it yet (core
+ * `ObsContext` has no ring class), so this reads a `class=` parameter from the address
+ * if present and is otherwise empty.
+ */
+export function ringClass(address: string): string {
+  const m = /[?&;]class=([a-z0-9-]{1,32})/i.exec(address);
+  return m?.[1] ?? '';
+}
+
+export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
+  const cols = Object.keys(row.values);
+  const marks = cols.map(() => '?').join(', ');
+  let sql = `INSERT INTO ${row.table} (${cols.join(', ')}) VALUES (${marks})`;
+  if (row.table === 'errors') {
+    sql +=
+      ' ON CONFLICT(fingerprint) DO UPDATE SET last_seen = excluded.last_seen,' +
+      ' count = errors.count + 1, build = excluded.build, gen = excluded.gen,' +
+      ' address = excluded.address, gpu = excluded.gpu, stack = excluded.stack,' +
+      ' session = excluded.session, thread = excluded.thread';
+  }
+  return db.prepare(sql).bind(...cols.map((c) => row.values[c] ?? null));
+}
+
+/** Rows that agents watch in `wrangler dev` output, printed as one JSON line each. */
+export function devLog(rows: Row[]): void {
+  for (const row of rows) {
+    if (row.table === 'errors' || row.table === 'events') {
+      console.log(JSON.stringify({ arcward: row.table, ...row.values }));
+    }
+  }
+}
+
+export async function handleObs(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  if (hasOptedOut(request)) return noContent();
+  let text: string;
+  try {
+    text = await readLimited(request, OBS_MAX_BATCH_BYTES);
+  } catch (e) {
+    if (e instanceof TooLarge) return json({ error: 'batch over 64 KB' }, 413);
+    throw e;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return json({ error: 'body is not JSON' }, 400);
+  }
+  const check = checkBatch(data);
+  if (!check.ok) return json({ error: check.error }, 400);
+  const batch = check.value;
+  const now = Date.now();
+  if (!limiter.take(batch.ctx.session, now)) return json({ error: 'rate limited' }, 429);
+
+  const plan = await planBatch(batch, env.ENV, now);
+  if (plan.rows.length > 0) {
+    await env.OBS_DB.batch(plan.rows.map((row) => insertStatement(env.OBS_DB, row)));
+  }
+  for (const point of plan.analytics) env.OBS_AE?.writeDataPoint(point);
+  if (env.ENV === 'dev') devLog(plan.rows);
+  return noContent();
+}

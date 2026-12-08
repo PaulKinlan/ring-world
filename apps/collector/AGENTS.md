@@ -20,6 +20,24 @@ pnpm test collector
 
 or, from this folder, `pnpm vitest run`.
 
+## Run it locally
+
+```
+pnpm --filter @arcward/collector dev:fixture   # https://localhost:8787, serves fixtures/
+```
+
+This migrates the local D1 database (`.wrangler/state/v3/d1/`) and runs the Worker over
+HTTPS (Chrome delivers `Reporting-Endpoints` reports only over HTTPS, see decision
+`2026-12-08-local-dev-over-https`). Open `/_/dev/recent` to see what was stored. Stored
+errors, events and reports are also printed as one JSON line each in the output.
+
+- `src/worker.ts` is the Worker entry (`wrangler.jsonc` `main`); `src/index.ts` is the
+  package API.
+- Schema changes are new files in `migrations/`, named `YYYY-MM-DD-topic.sql`. Never edit
+  an applied migration.
+- End-to-end tests (`src/worker*.test.ts`) run the real Worker in the local runtime with
+  `src/test/worker.ts`; they read the D1 file with `node:sqlite`.
+
 ## Budgets
 
 See `@arcward/core` `budgets.ts` and plan sections 7 to 13. Record measurements in your

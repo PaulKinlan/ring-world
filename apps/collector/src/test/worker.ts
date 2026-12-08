@@ -1,0 +1,80 @@
+// Test harness: runs the real Worker in the local Workers runtime (wrangler's
+// unstable_startWorker), with the real wrangler.jsonc, a temporary assets folder and a
+// fresh local D1 database migrated with `wrangler d1 migrations apply --local`.
+// Tests read the database the way `pnpm logs` will: straight from the SQLite file.
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { unstable_startWorker } from 'wrangler';
+
+const run = promisify(execFile);
+const here = dirname(fileURLToPath(import.meta.url));
+export const packageDir = join(here, '..', '..');
+const config = join(packageDir, 'wrangler.jsonc');
+const wranglerBin = join(packageDir, '..', '..', 'node_modules', '.bin', 'wrangler');
+
+export const INDEX_HTML = '<!doctype html><title>arcward test index</title>';
+
+export interface TestWorker {
+  fetch(path: string, init?: RequestInit): Promise<Response>;
+  /** Runs a read-only query against the local D1 file. */
+  query<T = Record<string, unknown>>(sql: string, ...params: (string | number)[]): T[];
+  dispose(): Promise<void>;
+}
+
+export async function startTestWorker(
+  vars: { ENV?: string; ISOLATION_MODE?: string } = {},
+): Promise<TestWorker> {
+  const root = mkdtempSync(join(tmpdir(), 'arcward-collector-'));
+  const assets = join(root, 'dist');
+  const state = join(root, 'state');
+  mkdirSync(assets);
+  writeFileSync(join(assets, 'index.html'), INDEX_HTML);
+  writeFileSync(join(assets, 'app.js'), 'console.log("app");');
+
+  await run(
+    wranglerBin,
+    ['d1', 'migrations', 'apply', 'OBS_DB', '--local', '--persist-to', state],
+    {
+      cwd: packageDir,
+      env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' },
+    },
+  );
+
+  const bindings: Record<string, { type: 'plain_text'; value: string }> = {};
+  for (const [k, v] of Object.entries(vars)) bindings[k] = { type: 'plain_text', value: v };
+  const worker = await unstable_startWorker({
+    config,
+    assets,
+    bindings,
+    dev: {
+      persist: state,
+      server: { hostname: '127.0.0.1', port: 0 },
+      inspector: false,
+      logLevel: 'error',
+      watch: false,
+    },
+  });
+  await worker.ready;
+  const base = await worker.url;
+
+  const dbDir = join(state, 'v3', 'd1', 'miniflare-D1DatabaseObject');
+  const file = readdirSync(dbDir).find((f) => f.endsWith('.sqlite') && f !== 'metadata.sqlite');
+  if (!file) throw new Error(`no D1 file in ${dbDir}`);
+  const db = new DatabaseSync(join(dbDir, file), { readOnly: true });
+
+  return {
+    fetch: (path, init) => fetch(new URL(path, base), { redirect: 'manual', ...init }),
+    query: <T>(sql: string, ...params: (string | number)[]) =>
+      db.prepare(sql).all(...params) as T[],
+    async dispose() {
+      db.close();
+      await worker.dispose();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}

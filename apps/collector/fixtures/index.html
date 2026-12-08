@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Collector fixture: isolation and reporting</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 46rem; }
+  code, pre { background: #f3f3f3; padding: 1px 4px; }
+  pre { padding: 8px; white-space: pre-wrap; }
+  button { margin: 0 6px 6px 0; }
+</style>
+<h1>Collector fixture</h1>
+<p>Served by the collector Worker (<code>pnpm --filter @arcward/collector dev:fixture</code>) to
+check the headers of plan section 10 without the game.</p>
+<pre id="status">checking…</pre>
+<p>
+  <button id="deprecation">Trigger a deprecation report</button>
+  <button id="obs">Send an obs batch (error + event)</button>
+  <button id="optout">Opt out (cookie) and reload</button>
+  <button id="optin">Opt in and reload</button>
+</p>
+<p>Then open <a href="/_/dev/recent">/_/dev/recent</a>. Chrome delivers browser reports to the
+<code>Reporting-Endpoints</code> endpoint in batches, usually within a minute.</p>
+<script type="module">
+  const status = document.getElementById('status');
+  const optedOut = document.cookie.split('; ').includes('arcward_telemetry=off');
+  const seen = [];
+  const show = () => {
+    status.textContent = [
+      `crossOriginIsolated: ${self.crossOriginIsolated}`,
+      `SharedArrayBuffer: ${typeof SharedArrayBuffer !== 'undefined'}`,
+      `telemetry: ${optedOut ? 'off (cookie)' : 'on'}`,
+      `ReportingObserver saw: ${seen.join(', ') || 'nothing yet'}`,
+    ].join('\n');
+  };
+  new ReportingObserver((reports) => {
+    for (const r of reports) seen.push(`${r.type}${r.body?.id ? ` (${r.body.id})` : ''}`);
+    show();
+  }, { buffered: true }).observe();
+  show();
+
+  document.getElementById('deprecation').onclick = () => {
+    // A synchronous XMLHttpRequest on the main thread is deprecated in every Chrome.
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', '/_/health', false);
+    xhr.send();
+    // Unload handlers are deprecated too.
+    addEventListener('unload', () => {});
+  };
+  document.getElementById('obs').onclick = async () => {
+    const batch = {
+      v: 1,
+      ctx: { build: 'fixture', gen: '1-dev', address: 'seed:0/fixture', quality: 'high', gpu: 'fixture', session: crypto.randomUUID() },
+      records: [
+        { k: 'event', n: 'fixture-click', th: 'main', t: Date.now() },
+        { k: 'error', th: 'main', t: Date.now(), msg: 'fixture error', stack: new Error('fixture error').stack },
+      ],
+    };
+    const res = await fetch('/_/obs', { method: 'POST', body: JSON.stringify(batch), keepalive: true });
+    seen.push(`obs POST ${res.status}`);
+    show();
+  };
+  document.getElementById('optout').onclick = () => {
+    document.cookie = 'arcward_telemetry=off; path=/; max-age=31536000; samesite=lax';
+    location.reload();
+  };
+  document.getElementById('optin').onclick = () => {
+    document.cookie = 'arcward_telemetry=; path=/; max-age=0';
+    location.reload();
+  };
+</script>
+</html>

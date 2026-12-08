@@ -1,0 +1,209 @@
+// End-to-end: the real Worker in the local Workers runtime with a local D1 database.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  batch,
+  coepViolation,
+  coopViolation,
+  crash,
+  deprecation,
+  intervention,
+} from './test/samples.ts';
+import { INDEX_HTML, startTestWorker, type TestWorker } from './test/worker.ts';
+
+const REQUIRED = [
+  'cross-origin-opener-policy',
+  'cross-origin-embedder-policy',
+  'cross-origin-resource-policy',
+  'reporting-endpoints',
+  'document-policy',
+];
+
+let w: TestWorker;
+beforeAll(async () => {
+  w = await startTestWorker();
+});
+afterAll(async () => {
+  await w?.dispose();
+});
+
+const reportsPost = (body: unknown, headers: Record<string, string> = {}) =>
+  w.fetch('/_/reports', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/reports+json', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+const obsPost = (body: unknown, headers: Record<string, string> = {}) =>
+  w.fetch('/_/obs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+
+describe('headers on every response', () => {
+  it.each([
+    ['/', 200],
+    ['/app.js', 200],
+    ['/r/anything/deep', 200],
+    ['/w/kestrel', 200],
+    ['/_/health', 200],
+    ['/_/nope', 404],
+  ])('%s', async (path, status) => {
+    const res = await w.fetch(path);
+    await res.arrayBuffer();
+    expect(res.status).toBe(status);
+    for (const h of REQUIRED) expect(res.headers.get(h), h).toBeTruthy();
+    expect(res.headers.get('reporting-endpoints')).toMatch(
+      /^default="http:\/\/127\.0\.0\.1:\d+\/_\/reports"$/,
+    );
+  });
+
+  it('serves index.html for /r/ addresses', async () => {
+    expect(await (await w.fetch('/r/anything/deep')).text()).toBe(INDEX_HTML);
+    expect(await (await w.fetch('/')).text()).toBe(INDEX_HTML);
+  });
+
+  it('leaves out reporting headers for the opt-out cookie and for GPC', async () => {
+    const optOuts: Record<string, string>[] = [
+      { Cookie: 'arcward_telemetry=off' },
+      { 'Sec-GPC': '1' },
+    ];
+    for (const headers of optOuts) {
+      const res = await w.fetch('/', { headers });
+      await res.arrayBuffer();
+      expect(res.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+      expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(res.headers.get('reporting-endpoints')).toBeNull();
+      expect(res.headers.get('document-policy')).toBeNull();
+    }
+  });
+});
+
+describe('POST /_/reports', () => {
+  it('stores crash, deprecation, intervention, COEP and COOP reports', async () => {
+    const res = await reportsPost([deprecation, intervention, crash, coepViolation, coopViolation]);
+    expect(res.status).toBe(204);
+    const rows = w.query<{
+      type: string;
+      url: string;
+      user_agent_class: string;
+      body_json: string;
+    }>('SELECT type, url, user_agent_class, body_json FROM reports ORDER BY type');
+    expect(rows.map((r) => r.type)).toEqual([
+      'coep',
+      'coop',
+      'crash',
+      'deprecation',
+      'intervention',
+    ]);
+    for (const r of rows) expect(r.user_agent_class).toBe('Chrome 143');
+    const dep = rows.find((r) => r.type === 'deprecation');
+    expect(dep?.url).toMatch(/\/r\/~[0-9a-f]{16}\/s3$/);
+    expect(JSON.parse(dep?.body_json ?? '{}').sourceFile).toBe(
+      'https://arcward.test/assets/main-3f9a1c2b.js',
+    );
+    const coep = rows.find((r) => r.type === 'coep');
+    expect(coep?.body_json).not.toContain('secret');
+  });
+
+  it('rejects malformed, wrongly typed and oversized deliveries', async () => {
+    expect((await reportsPost('{not json')).status).toBe(400);
+    expect((await reportsPost({ type: 'crash' })).status).toBe(400);
+    expect((await reportsPost([deprecation], { 'Content-Type': 'text/plain' })).status).toBe(415);
+    const big = [{ ...deprecation, body: { message: 'x'.repeat(70_000) } }];
+    expect((await reportsPost(big)).status).toBe(413);
+  });
+
+  it('drops reports that carry the opt-out cookie', async () => {
+    const before = w.query<{ n: number }>('SELECT count(*) AS n FROM reports')[0]?.n;
+    const res = await reportsPost([crash], { Cookie: 'arcward_telemetry=off' });
+    expect(res.status).toBe(204);
+    expect(w.query<{ n: number }>('SELECT count(*) AS n FROM reports')[0]?.n).toBe(before);
+  });
+});
+
+describe('POST /_/obs', () => {
+  it('stores every record kind in dev', async () => {
+    const res = await obsPost(
+      batch([
+        { k: 'span', n: 'frame', th: 'render', t0: 10, d: 4 },
+        {
+          k: 'hist',
+          n: 'frame',
+          th: 'render',
+          t: 5000,
+          count: 300,
+          p50: 8,
+          p95: 12,
+          p99: 20,
+          max: 31,
+        },
+        { k: 'count', n: 'chunks', th: 'gen0', t: 5000, v: 12 },
+        { k: 'event', n: 'first-frame', th: 'main', t: 900, d: { ms: 900 } },
+      ]),
+    );
+    expect(res.status).toBe(204);
+    expect(w.query('SELECT name, dur FROM spans')).toEqual([{ name: 'frame', dur: 4 }]);
+    expect(w.query('SELECT name, p95 FROM hists')).toEqual([{ name: 'frame', p95: 12 }]);
+    expect(w.query('SELECT name, value FROM counts')).toEqual([{ name: 'chunks', value: 12 }]);
+    expect(w.query('SELECT name, data_json FROM events')).toEqual([
+      { name: 'first-frame', data_json: '{"ms":900}' },
+    ]);
+  });
+
+  it('groups the same error by fingerprint', async () => {
+    const err = (msg: string, file: string) => ({
+      k: 'error' as const,
+      th: 'sim' as const,
+      t: 1,
+      msg,
+      stack: `TypeError: ${msg}\n    at step (http://x/assets/${file}:10:5)`,
+    });
+    await obsPost(batch([err('x is undefined (12)', 'sim-11aa22bb.js')], 'sess-a'));
+    await obsPost(batch([err('x is undefined (40)', 'sim-99ff88ee.js')], 'sess-b'));
+    await obsPost(batch([err('something else', 'sim-11aa22bb.js')], 'sess-c'));
+    const rows = w.query<{ count: number; message: string }>(
+      'SELECT count, message FROM errors ORDER BY count DESC',
+    );
+    expect(rows.map((r) => r.count)).toEqual([2, 1]);
+  });
+
+  it('rejects malformed and oversized batches', async () => {
+    expect((await obsPost('nope')).status).toBe(400);
+    expect((await obsPost({ v: 1 })).status).toBe(400);
+    const big = batch([{ k: 'event', n: 'x', th: 'main', t: 1, d: { pad: 'x'.repeat(70_000) } }]);
+    expect((await obsPost(big)).status).toBe(413);
+    expect((await w.fetch('/_/obs')).status).toBe(405);
+  });
+
+  it('rate-limits one session', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 25; i++) statuses.push((await obsPost(batch([], 'flood'))).status);
+    expect(statuses.slice(0, 20).every((s) => s === 204)).toBe(true);
+    expect(statuses.at(-1)).toBe(429);
+  });
+
+  it('drops batches that carry the opt-out cookie', async () => {
+    const res = await obsPost(
+      batch([{ k: 'event', n: 'opted-out', th: 'main', t: 1 }], 'sess-off'),
+      {
+        Cookie: 'arcward_telemetry=off',
+      },
+    );
+    expect(res.status).toBe(204);
+    expect(w.query("SELECT * FROM events WHERE name = 'opted-out'")).toEqual([]);
+  });
+});
+
+describe('dev routes', () => {
+  it('lists recent errors and reports', async () => {
+    const res = await w.fetch('/_/dev/recent');
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Recent telemetry');
+    expect(html).toContain('x is undefined');
+    expect(html).toContain('unresponsive');
+  });
+  it('health checks the database', async () => {
+    expect(await (await w.fetch('/_/health?db=1')).json()).toMatchObject({ ok: true, db: 'ok' });
+  });
+});

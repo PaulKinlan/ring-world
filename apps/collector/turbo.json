@@ -1,0 +1,16 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "src/**",
+        "fixtures/**",
+        "migrations/**",
+        "wrangler.jsonc",
+        "*.config.ts",
+        "package.json"
+      ]
+    }
+  }
+}

@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import { batch } from '../test/samples.ts';
+import { fingerprint, topFrames } from './fingerprint.ts';
+import { scrubPageUrl, scrubText, userAgentClass } from './privacy.ts';
+import { RateLimiter } from './rate-limit.ts';
+import { checkBatch, checkReports } from './validate.ts';
+
+describe('userAgentClass', () => {
+  it('keeps browser and major version only', () => {
+    expect(
+      userAgentClass(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.7000.1 Safari/537.36',
+      ),
+    ).toBe('Chrome 143');
+    expect(userAgentClass('Mozilla/5.0 (X11; Linux) Gecko/20100101 Firefox/146.0')).toBe(
+      'Firefox 146',
+    );
+    expect(
+      userAgentClass(
+        'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15',
+      ),
+    ).toBe('Safari 26');
+    expect(userAgentClass('Mozilla/5.0 Chrome/143.0 Safari/537.36 Edg/143.0')).toBe('Edge 143');
+    expect(
+      userAgentClass('Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/143.0.0.0 Safari/537.36'),
+    ).toBe('Chrome 143');
+    expect(userAgentClass(null)).toBe('unknown');
+  });
+});
+
+describe('scrubbing', () => {
+  it('drops query and fragment and hashes the ring name', async () => {
+    const a = await scrubPageUrl('https://x.test/r/Pauls%20Ring/s3?x=1#f');
+    const b = await scrubPageUrl('https://x.test/r/pauls ring/s3');
+    expect(a).toMatch(/^https:\/\/x\.test\/r\/~[0-9a-f]{16}\/s3$/);
+    expect(a).toBe(b);
+    expect(await scrubPageUrl('https://x.test/assets/a.js?v=1')).toBe('https://x.test/assets/a.js');
+    expect(await scrubPageUrl('not a url')).toBeNull();
+  });
+  it('removes emails and query strings from text', () => {
+    expect(scrubText('mail me@example.com at https://a/b?token=1', 100)).toBe(
+      'mail <email> at https://a/b?<query>',
+    );
+    expect(scrubText('abcdef', 3)).toBe('abc…');
+  });
+});
+
+describe('fingerprint', () => {
+  const stackA =
+    'TypeError: x is undefined\n    at step (https://a.test/assets/sim-11aa22bb.js:10:5)\n    at tick (https://a.test/assets/sim-11aa22bb.js:20:1)';
+  const stackB =
+    'TypeError: x is undefined\n    at step (https://a.test/assets/sim-99ff88ee.js:11:9)\n    at tick (https://a.test/assets/sim-99ff88ee.js:21:3)';
+  it('groups the same error across builds and line numbers', async () => {
+    expect(await fingerprint('x is undefined at 12', stackA)).toBe(
+      await fingerprint('x is undefined at 99', stackB),
+    );
+  });
+  it('separates different errors', async () => {
+    expect(await fingerprint('x is undefined', stackA)).not.toBe(
+      await fingerprint('y is null', stackA),
+    );
+    expect(await fingerprint('x', 'at a (f.js:1:1)')).not.toBe(
+      await fingerprint('x', 'at b (f.js:1:1)'),
+    );
+  });
+  it('parses V8 and Firefox frames', () => {
+    expect(topFrames('Error\n at f (https://a/x.js:1:2)\n g@https://a/y.js:3:4', 3)).toEqual([
+      'f@/x.js',
+      'g@/y.js',
+    ]);
+  });
+});
+
+describe('checkBatch', () => {
+  it('accepts every record kind', () => {
+    const r = checkBatch(
+      batch([
+        { k: 'span', n: 'frame', th: 'render', t0: 1, d: 2 },
+        { k: 'hist', n: 'frame', th: 'render', t: 1, count: 3, p50: 1, p95: 2, p99: 3, max: 4 },
+        { k: 'count', n: 'chunks', th: 'gen2', t: 1, v: 5 },
+        { k: 'event', n: 'boot', th: 'main', t: 1, d: { a: 1 } },
+        { k: 'error', th: 'sim', t: 1, msg: 'boom', stack: 'at f (x.js:1:1)' },
+      ]),
+    );
+    expect(r.ok).toBe(true);
+  });
+  it.each([
+    ['not an object', 'x'],
+    ['wrong version', { ...batch([]), v: 2 }],
+    ['no session', { ...batch([]), ctx: { ...batch([]).ctx, session: '' } }],
+    ['bad thread', batch([{ k: 'span', n: 'a', th: 'gpu' as 'main', t0: 1, d: 1 }])],
+    ['bad kind', batch([{ k: 'nope', th: 'main' } as never])],
+    ['NaN number', batch([{ k: 'count', n: 'a', th: 'main', t: 1, v: Number.NaN }])],
+  ])('rejects %s', (_name, data) => {
+    expect(checkBatch(JSON.parse(JSON.stringify(data) ?? 'null')).ok).toBe(false);
+  });
+  it('rejects a report delivery that is not an array of reports', () => {
+    expect(checkReports({}).ok).toBe(false);
+    expect(checkReports([{ type: '', url: 'x' }]).ok).toBe(false);
+    expect(checkReports([{ type: 'crash', url: 'x', body: {} }]).ok).toBe(true);
+  });
+});
+
+describe('RateLimiter', () => {
+  it('allows a burst then refills', () => {
+    const rl = new RateLimiter(3, 1);
+    expect([1, 2, 3, 4].map(() => rl.take('s', 0))).toEqual([true, true, true, false]);
+    expect(rl.take('other', 0)).toBe(true);
+    expect(rl.take('s', 1000)).toBe(true);
+    expect(rl.take('s', 1000)).toBe(false);
+  });
+});
