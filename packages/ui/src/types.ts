@@ -1,6 +1,8 @@
 import type {
   AtlasEntry,
   AtlasSnapshot,
+  CraftTelemetry,
+  CraftTier,
   ObsRecord,
   Quality,
   RingClass,
@@ -10,6 +12,8 @@ import type {
   WorldAddress,
 } from '@arcward/core';
 import type { SetWaypointInput } from './panels/atlas/helpers.ts';
+
+export type { CraftTelemetry as UiCraftState, CraftTier };
 
 /** A ring class the picker offers: `id` is the class id, `name` how it is shown. */
 export interface UiPreset {
@@ -69,6 +73,8 @@ export interface UiState {
   flySpeedLog10?: number | undefined;
   /** Normalized scene luminance in 0..1 for adaptive panel scrim opacity (#166). */
   sceneLuminance?: number;
+  /** Personal craft tier & flight telemetry when `?flags=craft` is active (#331). */
+  craft?: CraftTelemetry | null;
 }
 
 /** Quick debug transport hops offered by the mode panel while flying. */
@@ -179,6 +185,10 @@ export interface UiApi {
   setQuality?(quality: Quality): void;
   /** Sends a remote relay repair command for Scheme C artificial-light segment `0..23` (#264). */
   repairArtificialSegment?(segmentIndex: number): void;
+  /** Switches active personal craft tier (`none`, `suit`, `flycycle`, `ship`) behind `?flags=craft` (#331). */
+  setCraftTier?(tier: CraftTier): void;
+  /** Updates craft motion-comfort roll attenuation behind `?flags=craft` (#331). */
+  setCraftReducedMotion?(reducedMotion: boolean): void;
 }
 
 /** Active offscreen render quality tier and backing pixel dimensions for `perf-hud` (#300). */

@@ -22,6 +22,7 @@ describe('mountUi', () => {
         'atlas',
         'compass',
         'controls-hint',
+        'craft',
         'discovery-toast',
         'errors',
         'mobile-menu',
