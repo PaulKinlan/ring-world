@@ -36,19 +36,22 @@ describe('worldgen jobs over the job pool', () => {
             transfer: [data.heights.buffer, data.material.buffer],
           };
         }
-        const [r0, r1] = job.rows;
-        const data: OverviewData = {
-          ringKey: job.ringKey,
-          width: job.width,
-          height: job.height,
-          rows: [r0, r1],
-          albedo: new Uint8Array(job.width * (r1 - r0) * 4),
-          heights: new Float32Array(job.width * (r1 - r0)),
-        };
-        return {
-          result: { kind: 'overview', data },
-          transfer: [data.albedo.buffer, data.heights.buffer],
-        };
+        if (job.kind === 'genOverview') {
+          const [r0, r1] = job.rows;
+          const data: OverviewData = {
+            ringKey: job.ringKey,
+            width: job.width,
+            height: job.height,
+            rows: [r0, r1],
+            albedo: new Uint8Array(job.width * (r1 - r0) * 4),
+            heights: new Float32Array(job.width * (r1 - r0)),
+          };
+          return {
+            result: { kind: 'overview', data },
+            transfer: [data.albedo.buffer, data.heights.buffer],
+          };
+        }
+        throw new Error(`unexpected job kind: ${(job as { kind: string }).kind}`);
       },
       {
         onMessage(msg) {
