@@ -227,6 +227,7 @@ export function bakeTerrainLayer(
   materialScratchU32: Uint32Array,
   waterLevelM = WATER_LEVEL_M,
   coastalFallbackId = 1,
+  preserveSeabed = false,
 ): Float32Array {
   const matIds = data.material;
   const heights = data.heights;
@@ -251,7 +252,43 @@ export function bakeTerrainLayer(
   let uploadHeights: Float32Array;
   const invTwoStep = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
 
-  if (hasWater && !hasLand) {
+  if (preserveSeabed) {
+    if (!hasWater && data.minH >= waterLevelM) {
+      uploadHeights = heights;
+    } else {
+      heightScratch.set(heights);
+      if (hasWater) {
+        // Keep deep carved seabeds intact while ensuring exact water-level sea texels stay
+        // strictly below waterLevelM so far M1 flat-water restoration still detects them.
+        for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+          const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+          const mRow = iy * TILE_MATERIAL_SAMPLES;
+          for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+            if ((matIds[mRow + ix] ?? 0) === waterId) {
+              const rawH = heightScratch[hRow + ix] ?? sentinelM;
+              if (rawH <= waterLevelM && rawH > sentinelM) {
+                heightScratch[hRow + ix] = sentinelM;
+              }
+            }
+          }
+        }
+      }
+      uploadHeights = heightScratch;
+    }
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+      const outBase = iy * TILE_MATERIAL_SAMPLES * 2;
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        const idx = hRow + ix;
+        const dhds = ((heights[idx + 1] ?? 0) - (heights[idx - 1] ?? 0)) * invTwoStep;
+        const dhdu =
+          ((heights[idx + TILE_HEIGHT_SAMPLES] ?? 0) - (heights[idx - TILE_HEIGHT_SAMPLES] ?? 0)) *
+          invTwoStep;
+        slopeScratch[outBase + ix * 2] = floatToHalf(dhds);
+        slopeScratch[outBase + ix * 2 + 1] = floatToHalf(dhdu);
+      }
+    }
+  } else if (hasWater && !hasLand) {
     heightScratch.fill(sentinelM);
     slopeScratch.fill(0);
     uploadHeights = heightScratch;
@@ -304,13 +341,16 @@ export function bakeTerrainLayer(
   }
 
   if ((!hasWater || !hasLand) && !hasMixedDry) {
+    const remapWater = preserveSeabed && hasWater && !hasLand;
     if (IS_LITTLE_ENDIAN) {
       for (let i = 0; i < texelCount; i++) {
-        materialScratchU32[i] = paletteU32[matIds[i] ?? 0] ?? 0;
+        const id = remapWater ? coastalFallbackId : (matIds[i] ?? 0);
+        materialScratchU32[i] = paletteU32[id] ?? 0;
       }
     } else {
       for (let i = 0; i < texelCount; i++) {
-        const so = (matIds[i] ?? 0) * 4;
+        const id = remapWater ? coastalFallbackId : (matIds[i] ?? 0);
+        const so = id * 4;
         const do_ = i * 4;
         materialScratch[do_] = paletteBytes[so] ?? 0;
         materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
@@ -452,7 +492,7 @@ export function bakeTerrainLayer(
         Math.min(255, Math.round(Math.max(0, Math.min(1, _workA[i] ?? 0)) * 255)),
       );
     } else {
-      const so = waterId * 4;
+      const so = (preserveSeabed ? coastalFallbackId : waterId) * 4;
       materialScratch[do_] = paletteBytes[so] ?? 0;
       materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
       materialScratch[do_ + 2] = paletteBytes[so + 2] ?? 0;
@@ -757,13 +797,16 @@ export class GpuTileCache {
   readonly #materialScratchU32 = new Uint32Array(this.#materialScratch.buffer);
   #waterMatId = 0;
   #coastalFallbackId = 1;
+  #preserveSeabed: boolean;
 
   constructor(
     device: GPUDevice,
     config: TerrainQualityConfig,
     materials: readonly TerrainMaterialColor[] = DEFAULT_TERRAIN_MATERIALS,
+    preserveSeabed = false,
   ) {
     this.#device = device;
+    this.#preserveSeabed = preserveSeabed;
     this.setMaterialPalette(materials);
     const maxLayers = device.limits.maxTextureArrayLayers;
     const capacity = Math.max(1, Math.min(config.capacity, maxLayers));
@@ -836,7 +879,14 @@ export class GpuTileCache {
     obs.count(memMetric('terrain'), cap * TILE_UPLOAD_BYTES);
   }
 
-  /** Uploads a single TileData (clamped water heights, baked slopes, baked sRGB material) into `layer`. */
+  /** Enables or disables uploading raw submerged seabed heights/slopes instead of M1 flat clamping. */
+  setPreserveSeabed(enabled: boolean): boolean {
+    if (this.#preserveSeabed === enabled) return false;
+    this.#preserveSeabed = enabled;
+    return true;
+  }
+
+  /** Uploads a single TileData (clamped or seabed-preserving heights, baked slopes, baked sRGB material) into `layer`. */
   uploadLayer(layer: number, data: TileData): void {
     const queue = this.#device.queue;
     const uploadHeights = bakeTerrainLayer(
@@ -851,6 +901,7 @@ export class GpuTileCache {
       this.#materialScratchU32,
       WATER_LEVEL_M,
       this.#coastalFallbackId,
+      this.#preserveSeabed,
     );
     queue.writeTexture(
       { texture: this.#heightTex, origin: { x: 0, y: 0, z: layer } },

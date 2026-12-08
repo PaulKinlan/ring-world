@@ -1202,4 +1202,112 @@ describe('TerrainPass (WebGPU)', () => {
     expect(lowSpan).toBeGreaterThan(offSpan + 1);
     expect(highSpan).toBeGreaterThan(lowSpan);
   }, 45_000);
+
+  it('honors opt-in suppressFlatWaterBeforeM for carved seabeds and restores M1 flat water beyond the fade (#413)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = computeRingKey(ring);
+    const seabedHeights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-12);
+    const seabedMat = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
+
+    const probeCase = async (
+      suppressFlatWaterBeforeM: number | undefined,
+      camS: number,
+      camH: number,
+      pitch: number,
+    ) => {
+      const pass = new TerrainPass({
+        initialQuality: 'low',
+        detail: false,
+        frustumCull: false,
+        suppressFlatWaterBeforeM,
+      });
+      const probe = new DepthProbePass();
+      const view = new FakeView();
+      const r = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set([terrainFlag]),
+        quality: 'low',
+        passes: [
+          { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+          { id: 'depth-probe', module: { default: () => probe } },
+        ],
+        view,
+        input: null,
+      });
+      cleanups.push(() => r.destroy());
+      await r.start();
+      r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+        sunDir[0] = 0.0;
+        sunDir[1] = 0.0;
+        sunDir[2] = 1.0;
+        sunDir[3] = 1.0;
+        sunColor[0] = 1.0;
+        sunColor[1] = 1.0;
+        sunColor[2] = 1.0;
+        sunColor[3] = 0.01;
+        time[0] = 0;
+        time[1] = 0.5;
+      };
+      r.setRing(ring);
+      await waitFor(
+        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
+      );
+      for (let ts = 0; ts < 3; ts++) {
+        pass.preloadTile({
+          key: { level: 0, ts, tu: 0 },
+          ringKey,
+          heights: seabedHeights,
+          material: seabedMat,
+          minH: -12,
+          maxH: -12,
+        });
+      }
+      view.set({ ts0: 0, s: camS, u: 32, h: camH, yaw: 0, pitch, fovRad: 1.0 }, true);
+      const pPromise = probe.samplePixels([[Math.floor(W / 2), Math.floor(H * 0.65)]]);
+      const img = await captureFrame(r);
+      const [sample] = await pPromise;
+      const idx = (Math.floor(H * 0.65) * W + Math.floor(W / 2)) * 4;
+      return {
+        pass,
+        sample,
+        rgb: [img.rgba[idx] ?? 0, img.rgba[idx + 1] ?? 0, img.rgba[idx + 2] ?? 0] as const,
+      };
+    };
+
+    // Default (suppressFlatWaterBeforeM unset -> 0): flat M1 water plane at h = 0 m, blue-green water colour.
+    const clamped = await probeCase(undefined, 16, 10, -0.75);
+    expect(clamped.pass.suppressFlatWaterBeforeM).toBe(0);
+    expect(clamped.sample?.hit).toBe(true);
+    expect(clamped.sample?.drawnH).toBeCloseTo(0, 1);
+    expect(clamped.rgb[2]).toBeGreaterThanOrEqual(clamped.rgb[0]);
+
+    // Opt-in inside radius: unclamped carved seabed at h = -12 m (wave troughs below 0 m stay unclipped)
+    // and coastal sand fallback material instead of M1 flat water blue-green.
+    const bed = await probeCase(500, 16, 10, -0.75);
+    expect(bed.pass.suppressFlatWaterBeforeM).toBe(500);
+    expect(bed.sample?.hit).toBe(true);
+    expect(bed.sample?.drawnH).toBeCloseTo(-12, 0);
+    expect(bed.rgb[0]).toBeGreaterThan(bed.rgb[2] + 5);
+
+    // Beyond suppressFlatWaterBeforeM * 1.15 (horizDist ~ 40 m >> 11.5 m): restores flat M1 water at 0 m.
+    const far = await probeCase(10, 16, 16, -0.35);
+    expect(far.sample?.hit).toBe(true);
+    expect(far.sample?.drawnH).toBeCloseTo(0, 1);
+    expect(far.rgb[2]).toBeGreaterThanOrEqual(far.rgb[0]);
+
+    // Setter keeps resident tiles when staying > 0, clears cache when toggling to 0, and sanitizes edge inputs.
+    expect(bed.pass.stats.residentTiles).toBe(3);
+    bed.pass.setSuppressFlatWaterBeforeM(800);
+    expect(bed.pass.suppressFlatWaterBeforeM).toBe(800);
+    expect(bed.pass.stats.residentTiles).toBe(3);
+    bed.pass.setSuppressFlatWaterBeforeM(Number.POSITIVE_INFINITY);
+    expect(bed.pass.suppressFlatWaterBeforeM).toBe(1e20);
+    expect(bed.pass.stats.residentTiles).toBe(3);
+    bed.pass.setSuppressFlatWaterBeforeM(-5);
+    expect(bed.pass.suppressFlatWaterBeforeM).toBe(0);
+    expect(bed.pass.stats.residentTiles).toBe(0);
+    bed.pass.setSuppressFlatWaterBeforeM(Number.NaN);
+    expect(bed.pass.suppressFlatWaterBeforeM).toBe(0);
+  }, 45_000);
 });
