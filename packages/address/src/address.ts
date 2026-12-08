@@ -185,22 +185,51 @@ export function formatAddress(a: WorldAddress): string {
   let path = `/r/${encodeURIComponent(normaliseRingName(a.ring))}`;
   if (a.sector !== undefined) {
     path += `/${a.sector}`;
-    if (a.x !== undefined && a.y !== undefined) path += `/${num(a.x, 3)},${num(a.y, 3)}`;
+    if (
+      a.x !== undefined &&
+      a.y !== undefined &&
+      Number.isFinite(a.x) &&
+      Number.isFinite(a.y) &&
+      Math.abs(a.x) <= MAX_ABS &&
+      Math.abs(a.y) <= MAX_ABS
+    ) {
+      path += `/${num(a.x, 3)},${num(a.y, 3)}`;
+    }
   }
 
   const q: string[] = [];
-  if (a.t !== undefined) q.push(`t=${num(wrapT(a.t), 3)}`);
-  if (a.look) q.push(`look=${num(wrapHeading(a.look[0]), 1)},${num(a.look[1], 1)}`);
-  if (a.alt !== undefined) q.push(`alt=${num(a.alt, 1)}`);
+  if (a.t !== undefined && Number.isFinite(a.t)) q.push(`t=${num(wrapT(a.t), 3)}`);
+  if (a.look && Number.isFinite(a.look[0]) && Number.isFinite(a.look[1])) {
+    const pitch = Math.min(90, Math.max(-90, a.look[1]));
+    q.push(`look=${num(wrapHeading(a.look[0]), 1)},${num(pitch, 1)}`);
+  }
+  if (a.alt !== undefined && Number.isFinite(a.alt) && a.alt >= 0 && a.alt <= MAX_ABS) {
+    q.push(`alt=${num(a.alt, 1)}`);
+  }
   if (a.gen !== undefined) q.push(`gen=${encodeURIComponent(a.gen)}`);
   const o = a.overrides;
   if (o.ringClass) q.push(`class=${o.ringClass}`);
-  if (o.radiusM !== undefined) q.push(`radius=${num(o.radiusM / 1000, 3)}`);
-  if (o.widthM !== undefined) q.push(`width=${num(o.widthM / 1000, 3)}`);
+  if (o.radiusM !== undefined && Number.isFinite(o.radiusM) && o.radiusM > 0) {
+    q.push(`radius=${num(o.radiusM / 1000, 3)}`);
+  }
+  if (o.widthM !== undefined && Number.isFinite(o.widthM) && o.widthM > 0) {
+    q.push(`width=${num(o.widthM / 1000, 3)}`);
+  }
   if (o.light) q.push(`light=${o.light}`);
-  if (o.dayLengthS !== undefined) q.push(`day=${formatDay(o.dayLengthS)}`);
-  if (o.gravityG !== undefined) q.push(`g=${num(o.gravityG, 3)}`);
-  if (o.oceanFraction !== undefined) q.push(`ocean=${num(o.oceanFraction, 3)}`);
+  if (o.dayLengthS !== undefined && Number.isFinite(o.dayLengthS) && o.dayLengthS > 0) {
+    q.push(`day=${formatDay(o.dayLengthS)}`);
+  }
+  if (o.gravityG !== undefined && Number.isFinite(o.gravityG) && o.gravityG > 0) {
+    q.push(`g=${num(o.gravityG, 3)}`);
+  }
+  if (
+    o.oceanFraction !== undefined &&
+    Number.isFinite(o.oceanFraction) &&
+    o.oceanFraction >= 0 &&
+    o.oceanFraction <= 1
+  ) {
+    q.push(`ocean=${num(o.oceanFraction, 3)}`);
+  }
   if (o.starClass) q.push(`star=${o.starClass}`);
   const flags = [...new Set(a.flags)].sort();
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);

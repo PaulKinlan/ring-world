@@ -156,9 +156,14 @@ export function startHub(opts: HubOptions): Hub {
     });
   }
 
-  const timer = setInterval(() => flush(false), opts.flushMs);
+  const safeFlushMs =
+    Number.isFinite(opts.flushMs) && opts.flushMs > 0
+      ? Math.min(opts.flushMs, 2_147_483_647)
+      : 10_000;
+  const timer = setInterval(() => flush(false), safeFlushMs);
   stops.push(() => clearInterval(timer));
   obs.event('obs.start', { telemetry, dev });
+  let stopped = false;
 
   return {
     telemetry,
@@ -181,6 +186,8 @@ export function startHub(opts: HubOptions): Hub {
     addPort,
     flush,
     stop() {
+      if (stopped) return;
+      stopped = true;
       for (const s of stops) s();
       flush(true);
       for (const s of sinks) s.close?.();

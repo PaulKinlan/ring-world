@@ -37,6 +37,7 @@ export class Hist {
 
   /** Records one value in milliseconds. Allocation-free. */
   add(ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0) return;
     let i = ms > HIST_MIN_MS ? ((Math.log(ms) - LOG_MIN) * SCALE) | 0 : 0;
     if (i >= HIST_BUCKETS) i = HIST_BUCKETS - 1;
     this.buckets[i] = (this.buckets[i] ?? 0) + 1;
@@ -50,8 +51,9 @@ export class Hist {
    * exceeds the largest sample.
    */
   percentile(q: number): number {
-    if (this.count === 0) return 0;
-    const rank = q * this.count;
+    if (this.count === 0 || !Number.isFinite(q)) return 0;
+    const clampedQ = Math.min(1, Math.max(0, q));
+    const rank = clampedQ * this.count;
     let seen = 0;
     for (let i = 0; i < HIST_BUCKETS; i++) {
       const c = this.buckets[i] ?? 0;

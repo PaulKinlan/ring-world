@@ -95,7 +95,8 @@ export function initObs(opts: ObsInitOptions): void {
   thread = opts.thread;
   port = opts.port;
   dev = opts.dev;
-  sampleEvery = Math.max(1, Math.floor(opts.sampleEvery ?? 60));
+  const rawSampleEvery = opts.sampleEvery ?? 60;
+  sampleEvery = Number.isFinite(rawSampleEvery) ? Math.max(1, Math.floor(rawSampleEvery)) : 60;
   frameNo = 0;
   sampled = true;
   lastHistFlush = perf.now();
@@ -280,7 +281,7 @@ export const obs = {
 
   /** Closes the span `begin` returned. Allocation-free. */
   end(token: number): void {
-    if (token < 0) return;
+    if (!Number.isInteger(token) || token < 0) return;
     const slot = token & (OPEN_SLOTS - 1);
     if (slotBusy[slot] === 0 || slotGen[slot] !== token >>> SLOT_BITS) return;
     slotBusy[slot] = 0;
@@ -308,14 +309,14 @@ export const obs = {
 
   /** Adds `v` to a counter; the sum over each flush interval is sent. */
   count(name: string, v: number): void {
-    if (!active) return;
+    if (!active || !Number.isFinite(v)) return;
     if (gauges.size > 0) gauges.delete(name);
     counts.set(name, (counts.get(name) ?? 0) + v);
   },
 
   /** Sets an instantaneous gauge; only the latest value per flush interval is sent. */
   gauge(name: string, v: number): void {
-    if (!active) return;
+    if (!active || !Number.isFinite(v)) return;
     if (counts.size > 0) counts.delete(name);
     gauges.set(name, v);
   },

@@ -60,4 +60,21 @@ describe('Hist', () => {
     h.reset();
     expect(h.summary()).toEqual({ count: 0, p50: 0, p95: 0, p99: 0, max: 0 });
   });
+
+  it('ignores non-finite or negative samples and guards percentile q (#730)', () => {
+    const h = new Hist('t');
+    h.add(Number.NaN);
+    h.add(Number.POSITIVE_INFINITY);
+    h.add(Number.NEGATIVE_INFINITY);
+    h.add(-1);
+    expect(h.summary()).toEqual({ count: 0, p50: 0, p95: 0, p99: 0, max: 0 });
+
+    h.add(4);
+    h.add(Number.POSITIVE_INFINITY);
+    expect(h.count).toBe(1);
+    expect(h.max).toBe(4);
+    expect(h.percentile(Number.NaN)).toBe(0);
+    expect(h.percentile(-0.5)).toBe(h.percentile(0));
+    expect(h.percentile(1.5)).toBe(4);
+  });
 });

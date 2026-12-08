@@ -203,4 +203,26 @@ describe('recorder with a listener', () => {
     flushObs();
     expect(afterStop).toHaveLength(0);
   });
+
+  it('ignores non-finite count/gauge/token values and invalid sampleEvery (#730)', () => {
+    initObs({ thread: 'render', dev: false, sampleEvery: Number.NaN });
+    const got = capture();
+    obs.count('draws', 5);
+    obs.count('draws', Number.NaN);
+    obs.count('draws', Number.POSITIVE_INFINITY);
+    obs.gauge('mem.tiles', 1024);
+    obs.gauge('mem.tiles', Number.NaN);
+    obs.gauge('mem.tiles', Number.NEGATIVE_INFINITY);
+    obs.end(Number.NaN);
+    obs.end(1.5);
+    // Sampling still works (defaulted to 60 instead of NaN disabling forever).
+    const tok = obs.begin('frame');
+    obs.end(tok);
+    flushObs();
+
+    const byName = new Map(got.filter((r) => r.k === 'count').map((r) => [r.n, r.v]));
+    expect(byName.get('draws')).toBe(5);
+    expect(byName.get('mem.tiles')).toBe(1024);
+    expect(got.filter((r) => r.k === 'span')).toHaveLength(1);
+  });
 });

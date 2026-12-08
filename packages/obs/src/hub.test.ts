@@ -73,4 +73,27 @@ describe('hub context', () => {
     hub.setContext({ address: next });
     expect(hub.ctx.address).toBe(next);
   });
+
+  it('sanitizes invalid flushMs and makes stop() idempotent (#730)', () => {
+    initObs({ thread: 'main', dev: false });
+    let closes = 0;
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [],
+      flushMs: Number.NaN,
+      telemetry: false,
+      observePage: false,
+    });
+    hub.addSink({
+      name: 'counter',
+      write() {},
+      close() {
+        closes++;
+      },
+    });
+    hub.stop();
+    hub.stop();
+    expect(closes).toBe(1);
+  });
 });
