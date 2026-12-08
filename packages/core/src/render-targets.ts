@@ -12,6 +12,7 @@ export type RenderTargetName =
   | 'normalRoughness'
   | 'motion'
   | 'ambient'
+  | 'waterDepth'
   | 'waterSurface'
   | 'sceneCopy'
   | 'reflection'
@@ -72,19 +73,29 @@ export const RENDER_TARGETS: Readonly<Record<RenderTargetName, RenderTargetSpec>
     lifetime: 'frame',
   },
   /**
-   * The visible water surface, written before the water pass shades it so that
-   * reflections can start from it: view depth, octahedral normal and flags (34), with
-   * flags 0 where there is no water. The exact layout of the channels belongs to the
-   * water task (35).
-   *
-   * A 16-bit float holds about 1 part in 2,000 and overflows above 65,504, so the depth
-   * here is coarse: half a metre at a kilometre, and it must be stored in a unit that
-   * cannot overflow at ring scale. It is good enough to tell where water is and roughly
-   * how far. It is not good enough to place the start of a reflection ray; that point
-   * has to come from a full-precision source (issue #349).
+   * Reversed-Z clip depth (`in.pos.z`, 0.0 where there is no water) of the visible water
+   * surface, written in the `waterSurface` prepass subpass while read-only depth-testing
+   * against the opaque seabed depth buffer (decision 2026-12-08-water-surface-depth-precision,
+   * #349). Point-sampled via `textureLoad` (`sampleType: 'unfilterable-float'`) so screen-space
+   * reflections start rays at full 32-bit float precision across ring scale with zero extra
+   * VRAM compared to the old `rgba16float` `waterSurface` target (4 + 4 = 8 B/px).
+   */
+  waterDepth: {
+    format: 'r32float',
+    basis: 'internal',
+    scale: { laptop: 1, hero: 1 },
+    count: 1,
+    writtenAt: PASS_ORDER.prepass,
+    lifetime: 'frame',
+  },
+  /**
+   * Visible water surface attributes written alongside `waterDepth` in the `waterSurface`
+   * prepass subpass (decision 2026-12-08-water-surface-depth-precision, #349):
+   * rg: octahedral normal in the local frame; b: roughness or foam mask; a: encoded water
+   * kind and flags (0 where there is no water).
    */
   waterSurface: {
-    format: 'rgba16float',
+    format: 'rgba8unorm',
     basis: 'internal',
     scale: { laptop: 1, hero: 1 },
     count: 1,
