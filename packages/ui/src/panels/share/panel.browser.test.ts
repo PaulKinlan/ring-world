@@ -46,4 +46,47 @@ describe('share', () => {
     expect(field.hidden).toBe(true);
     expect(document.activeElement).toBe(button);
   });
+
+  it('saves vista bookmarks via B or drawer, navigates on click, exports Markdown, and removes entries (#301)', async () => {
+    const storeMap = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => void storeMap.set(k, v),
+    };
+    const { panel, api, root } = mountFake({ storage });
+    const shareEl = panel('share');
+    const toggle = shareEl.querySelector<HTMLButtonElement>('.aw-bm-toggle');
+    expect(toggle?.textContent).toBe('Saved');
+
+    // Pressing B outside editable controls saves the current vista immediately.
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', bubbles: true }));
+    expect(toggle?.textContent).toBe('Saved (1)');
+    expect(root.querySelector('.aw-toast')?.textContent).toContain('Saved brightwater');
+
+    // Opening drawer reveals saved list, custom label save, and Markdown export.
+    toggle?.click();
+    const drawer = shareEl.querySelector<HTMLElement>('.aw-bm-drawer');
+    expect(drawer?.hidden).toBe(false);
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+
+    const jumpBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-jump');
+    expect(jumpBtn?.textContent).toBe('brightwater · kalo');
+    jumpBtn?.click();
+    expect(api.callsOf('navigate')).toEqual([
+      ['/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud'],
+    ]);
+
+    shareEl.querySelector<HTMLButtonElement>('.aw-bm-md')?.click();
+    await tick();
+    expect(api.callsOf('copyText')).toEqual([
+      [
+        '- [brightwater · kalo](https://arcward.test/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud)',
+      ],
+    ]);
+
+    // Deleting removes the bookmark and resets toggle text.
+    shareEl.querySelector<HTMLButtonElement>('.aw-bm-del')?.click();
+    expect(toggle?.textContent).toBe('Saved');
+    expect(shareEl.querySelector('.aw-bm-jump')).toBeNull();
+  });
 });

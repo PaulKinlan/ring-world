@@ -133,4 +133,24 @@ describe('compareReports and formatting', () => {
     expect(md).toContain('![great-noon](2026-12-08-render-sky/great-noon.png)');
     expect(md).toContain('[pan-10s](2026-12-08-render-sky/pan-10s.webm)');
   });
+
+  it('skips non-finite or non-positive baseline/current metrics in compareReports (#625)', () => {
+    const base = makeReport(
+      makeScene({
+        threads: {
+          'render.frame': { count: 3600, p50: Number.NaN, p95: 2.0, p99: 2.5, max: 3.1 },
+          'sim.tickMs': { count: -1, p50: 0.2, p95: 0.4, p99: 0.6, max: 1.0 },
+        },
+        passes: {
+          'gpu.sky': { count: 3600, p50: 0.6, p95: Number.POSITIVE_INFINITY, p99: 1.1, max: 1.4 },
+          'render.encode': { count: 3600, p50: 0.5, p95: 0.8, p99: 1.0, max: 1.2 },
+        },
+      }),
+    );
+    const cur = makeReport(makeScene());
+    const cmp = compareReports(cur, base, 'corrupt-base', 10);
+    expect(cmp.deltas.map((d) => d.metric)).toEqual(['render.encode']);
+    expect(cmp.regressions).toEqual([]);
+    expect(formatTable(cur, cmp)).not.toContain('NaN');
+  });
 });
