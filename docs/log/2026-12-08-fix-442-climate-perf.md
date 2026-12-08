@@ -9,8 +9,8 @@
 In `Main` run `48086433025`, `packages/worldgen/src/climate/climate.test.ts:204` failed with `climate grid great: 206.70 ms (1024 x 25)` against the 10x limit (`200 ms` for a `20 ms` ring-climate build budget), and passing CI run `48090663466` measured `orbital` at `108.69 ms`.
 
 Profiling `ringClimate` locally (`vitest --project node`) showed:
-- `marchRow` re-evaluated `floorMod`, `stepK` (`dexp`), and `dexp(-rise / OROGRAPHIC_HEIGHT_M)` on every mountain cell across every cyclic lap, allocated a per-row `lap` closure, and copied rows through a temporary `Float64Array` (`raw`) and `qRow`.
-- `ringClimate`'s cross-ring loop called `marchAcross` `ns` (`1024`) times, allocating `stepK` (`1024` objects + `2,048` `dexp` calls on identical constants), `[-1, 1]` arrays, and temporary column buffers (`col`, `across`) on every column.
+- `marchRow` computed `stepK` once per row (`25` times per `ringClimate` call), allocated a `lap` closure per row, and inside its cyclic lap loop re-evaluated `floorMod` on every cell and `dexp(-rise / OROGRAPHIC_HEIGHT_M)` on every rising land cell across every lap; `ringClimate` also allocated row buffers (`raw`, `qRow`) once outside the row loop and copied every row's results out of them.
+- `ringClimate`'s cross-ring loop allocated temporary column buffers (`col`, `across`) once outside the `i` loop, copied each column from `heightM` and back out of `across`, and called `marchAcross` `ns` (`1024`) times — recomputing `stepK` (`2` `dexp` calls + a `StepK` object allocation on identical constants) and allocating `[-1, 1]` on each column.
 - The 2-pass `[1, 2, 1]` row blur called `rain.set(tmp)` twice instead of ping-ponging `rain -> tmp -> rain`.
 - The coarse height grid's `fbm2` calls run ~10x slower under Vitest's Vite SSR module transforms (`7.76 ms` in Vite SSR vs `0.724 ms` in raw Node V8 for `25,600` 3-octave calls), leaving tight headroom when `climate.test.ts` warmed up only once on `presets.small` and spaced 5 runs across `400 ms` during 3-way parallel CI load.
 
