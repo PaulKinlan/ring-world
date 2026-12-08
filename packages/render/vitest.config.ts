@@ -13,7 +13,13 @@ for (const p of config.test?.projects ?? []) {
     browser.provider = playwright({
       launchOptions: {
         ...(executablePath ? { executablePath } : {}),
-        args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'],
+        args: [
+          '--enable-unsafe-webgpu',
+          '--enable-features=Vulkan',
+          '--use-angle=vulkan',
+          '--use-vulkan=swiftshader',
+          '--use-webgpu-adapter=swiftshader',
+        ],
       },
     });
   }
