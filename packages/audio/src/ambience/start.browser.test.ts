@@ -105,4 +105,17 @@ describe('startAmbienceAudio', () => {
     handle.stop();
     await expect(pending).rejects.toThrow('audio stopped');
   });
+
+  it('sanitizes non-finite or negative initial volume without throwing (#616)', () => {
+    const ctx = new OfflineAudioContext(2, RATE, RATE);
+    const a = startAmbienceAudio(ctx, null, { volume: Number.NaN });
+    expect(a.output.gain.value).toBe(0);
+    a.stop();
+    const b = startAmbienceAudio(ctx, null, { volume: -2 });
+    expect(b.output.gain.value).toBe(0);
+    b.stop();
+    const c = startAmbienceAudio(ctx, null, { volume: 10 });
+    expect(c.output.gain.value).toBe(2);
+    c.stop();
+  });
 });
