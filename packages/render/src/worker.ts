@@ -155,6 +155,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       case 'setShaderDebug':
         r.setShaderDebug(m.mode, m.splitX);
         break;
+      case 'setCraftState':
+        r.setCraftState(m);
+        break;
       case 'probeShaderDebug':
         void r.probeShaderDebug(m.normX, m.normY).then(
           (probe) => {
@@ -249,7 +252,13 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       void init(msg);
     } else if (renderer) apply(msg);
     else if (msg.type === 'snapshot') input?.receive(msg);
-    else early.push(msg);
+    else {
+      if (msg.type === 'setCraftState') {
+        const prev = early.findIndex((e) => e.type === 'setCraftState');
+        if (prev >= 0) early.splice(prev, 1);
+      }
+      early.push(msg);
+    }
   };
   scope.addEventListener('message', onMessage);
 
