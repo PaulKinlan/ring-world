@@ -75,7 +75,8 @@ export const defaultWorkers: WorkerFactory = (kind, index) => {
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
 export function genWorkerCount(cores: number | undefined): number {
-  return Math.min(4, Math.max(1, (cores ?? 4) - 3));
+  const safe = cores !== undefined && Number.isFinite(cores) ? Math.floor(cores) : 4;
+  return Math.min(4, Math.max(1, safe - 3));
 }
 
 export interface AppOptions {
@@ -343,10 +344,13 @@ export function startApp(opts: AppOptions): App {
       if (!stopped) exitInputPointerLock?.();
     },
     stop() {
+      if (stopped) return;
       stopped = true;
+      emitSize = undefined;
       viewReader = undefined;
       for (const s of stops.splice(0).reverse()) s();
       for (const w of live.splice(0)) w.terminate();
+      started.resolve(false);
     },
   };
 
@@ -417,190 +421,249 @@ export function startApp(opts: AppOptions): App {
   let ringSent: Promise<void> = Promise.resolve();
 
   // (4) snapshots and channels.
-  const genCount = opts.genWorkers ?? genWorkerCount(navigator.hardwareConcurrency);
-  const wiring = step('channels', () => {
-    const buf = (bytes: number) =>
-      app.shared ? createSnapshotBuffer(bytes).buffer : new ArrayBuffer(bytes);
-    const input = buf(INPUT_SNAPSHOT_BYTES);
-    const view = buf(VIEW_SNAPSHOT_BYTES);
-    const snapshots: SnapshotBuffers = {
-      input: app.shared ? (input as SharedArrayBuffer) : null,
-      view: app.shared ? (view as SharedArrayBuffer) : null,
-    };
-    if (snapshots.view) viewReader = snapshotViews(snapshots.view);
-    const simRender = new MessageChannel();
-    const gens = Array.from({ length: genCount }, () => new MessageChannel());
-    const obsPorts = Array.from({ length: genCount + 2 }, () => new MessageChannel());
-    for (const c of obsPorts) hub.addPort(c.port1);
-    return { input, snapshots, simRender, gens, obsPorts };
-  });
-
-  // (5) workers.
-  step('workers', () => {
-    const { snapshots, simRender, gens, obsPorts } = wiring;
-    const flags = app.flags as string[];
-    const onWorkerError = (kind: string) => (ev: ErrorEvent) => {
-      obs.error(ev.error ?? ev.message, { worker: kind, kind: 'worker-load' });
-    };
-
-    const renderWorker = workers('render', 0);
-    live.push(renderWorker);
-    renderWorker.addEventListener('error', onWorkerError('render'));
-    const render = new Channel<RenderToMain, MainToRender>(renderWorker);
-    app.render = render;
-    const offscreen = opts.canvas.transferControlToOffscreen();
-    const renderObs = (obsPorts[0] as MessageChannel).port2;
-    const genPorts = gens.map((g) => g.port1);
-    render.send(
-      {
-        v: 1,
-        type: 'init',
-        canvas: offscreen,
-        quality: app.quality,
-        flags,
-        dpr: effectiveDpr(readDpr(), app.quality),
-        snapshots,
-        worldgen: genPorts,
-        snapshotPort: simRender.port2,
-        obs: renderObs,
-      },
-      [offscreen, ...genPorts, simRender.port2, renderObs],
-    );
-    render.send({ v: 1, type: 'setRing', spec });
-    render.on('firstFrame', () => {
-      const ms = performance.now();
-      obs.event('first-frame', { ms });
-      firstFrame.resolve(ms);
-    });
-    render.on('ready', (m) => {
-      hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
-    });
-    render.on('fatal', (m) => {
-      show(opts.message, `The renderer stopped: ${m.reason}`, 'error');
-      obs.event('render.fatal', { reason: m.reason });
-    });
-
-    const simWorker = workers('sim', 0);
-    live.push(simWorker);
-    simWorker.addEventListener('error', onWorkerError('sim'));
-    const sim = new Channel<SimToMain, MainToSim>(simWorker);
-    app.sim = sim;
-    sim.on('ready', () => obs.event('sim.ready'));
-    // For the UI and the bench, which add their own listeners through app.sim.
-    sim.on('survey', () => {});
-    sim.on('pathDone', () => {});
-    const simObs = (obsPorts[1] as MessageChannel).port2;
-    sim.send({ v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs }, [
-      simRender.port1,
-      simObs,
-    ]);
-    const sendRing = (p: Place) => {
-      if (stopped) return;
-      const setRing: MainToSim = { v: 1, type: 'setRing', spec, spawn: p.pos, look: p.look };
-      // sim's player controller places the eye on the ground when the link has no altitude.
-      if (p.altM !== undefined) setRing.altM = p.altM;
-      sim.send(setRing);
-      if (app.address.t !== undefined) {
-        sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, p.pos, app.address.t) });
+  const genCount =
+    typeof opts.genWorkers === 'number' && Number.isFinite(opts.genWorkers)
+      ? Math.max(1, Math.floor(opts.genWorkers))
+      : genWorkerCount(navigator.hardwareConcurrency);
+  let wiring:
+    | {
+        input: ArrayBuffer | SharedArrayBuffer;
+        snapshots: SnapshotBuffers;
+        simRender: MessageChannel;
+        gens: MessageChannel[];
+        obsPorts: MessageChannel[];
       }
-    };
-    // A link without a sector starts at an open view along the ring (#284), found in short
-    // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
-    if (app.address.sector === undefined && place.altM === undefined) {
-      // Run the start-view search lazily in a one-shot worker so module boot neither parses
-      // worldgen/sim nor builds province water networks on the main thread (#277, #370).
-      const startViewAbort = new AbortController();
-      stops.push(() => startViewAbort.abort());
-      ringSent = import('./integration/start-view-client.ts')
-        .then(({ findStartPlace }) =>
-          findStartPlace(spec, place, app.address.look !== undefined, {
-            signal: startViewAbort.signal,
-          }),
-        )
-        .then(sendRing, (e) => {
+    | undefined;
+  try {
+    wiring = step('channels', () => {
+      const buf = (bytes: number) =>
+        app.shared ? createSnapshotBuffer(bytes).buffer : new ArrayBuffer(bytes);
+      const input = buf(INPUT_SNAPSHOT_BYTES);
+      const view = buf(VIEW_SNAPSHOT_BYTES);
+      const snapshots: SnapshotBuffers = {
+        input: app.shared ? (input as SharedArrayBuffer) : null,
+        view: app.shared ? (view as SharedArrayBuffer) : null,
+      };
+      if (snapshots.view) viewReader = snapshotViews(snapshots.view);
+      const simRender = new MessageChannel();
+      const gens = Array.from({ length: genCount }, () => new MessageChannel());
+      const obsPorts = Array.from({ length: genCount + 2 }, () => new MessageChannel());
+      for (const c of obsPorts) hub.addPort(c.port1);
+      return { input, snapshots, simRender, gens, obsPorts };
+    });
+
+    // (5) workers.
+    step('workers', () => {
+      const { snapshots, simRender, gens, obsPorts } = wiring as NonNullable<typeof wiring>;
+      const flags = app.flags as string[];
+      const onWorkerError = (kind: string) => (ev: ErrorEvent) => {
+        obs.error(ev.error ?? ev.message, { worker: kind, kind: 'worker-load' });
+      };
+
+      const renderWorker = workers('render', 0);
+      live.push(renderWorker);
+      const onRenderError = onWorkerError('render');
+      renderWorker.addEventListener('error', onRenderError);
+      stops.push(() => renderWorker.removeEventListener('error', onRenderError));
+      const render = new Channel<RenderToMain, MainToRender>(renderWorker);
+      stops.push(() => render.close());
+      app.render = render;
+      const offscreen = opts.canvas.transferControlToOffscreen();
+      const renderObs = (obsPorts[0] as MessageChannel).port2;
+      const genPorts = gens.map((g) => g.port1);
+      render.send(
+        {
+          v: 1,
+          type: 'init',
+          canvas: offscreen,
+          quality: app.quality,
+          flags,
+          dpr: effectiveDpr(readDpr(), app.quality),
+          snapshots,
+          worldgen: genPorts,
+          snapshotPort: simRender.port2,
+          obs: renderObs,
+        },
+        [offscreen, ...genPorts, simRender.port2, renderObs],
+      );
+      render.send({ v: 1, type: 'setRing', spec });
+      render.on('firstFrame', () => {
+        if (stopped) return;
+        const ms = performance.now();
+        obs.event('first-frame', { ms });
+        firstFrame.resolve(ms);
+      });
+      render.on('ready', (m) => {
+        if (stopped) return;
+        hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
+      });
+      render.on('fatal', (m) => {
+        if (stopped) return;
+        show(opts.message, `The renderer stopped: ${m.reason}`, 'error');
+        obs.event('render.fatal', { reason: m.reason });
+      });
+
+      const simWorker = workers('sim', 0);
+      live.push(simWorker);
+      const onSimError = onWorkerError('sim');
+      simWorker.addEventListener('error', onSimError);
+      stops.push(() => simWorker.removeEventListener('error', onSimError));
+      const sim = new Channel<SimToMain, MainToSim>(simWorker);
+      stops.push(() => sim.close());
+      app.sim = sim;
+      sim.on('ready', () => {
+        if (stopped) return;
+        obs.event('sim.ready');
+      });
+      // For the UI and the bench, which add their own listeners through app.sim.
+      sim.on('survey', () => {});
+      sim.on('pathDone', () => {});
+      const simObs = (obsPorts[1] as MessageChannel).port2;
+      sim.send(
+        { v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs },
+        [simRender.port1, simObs],
+      );
+      const sendRing = (p: Place) => {
+        if (stopped) return;
+        const setRing: MainToSim = { v: 1, type: 'setRing', spec, spawn: p.pos, look: p.look };
+        // sim's player controller places the eye on the ground when the link has no altitude.
+        if (p.altM !== undefined) setRing.altM = p.altM;
+        sim.send(setRing);
+        if (app.address.t !== undefined) {
+          sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, p.pos, app.address.t) });
+        }
+      };
+      // A link without a sector starts at an open view along the ring (#284), found in short
+      // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
+      if (app.address.sector === undefined && place.altM === undefined) {
+        // Run the start-view search lazily in a one-shot worker so module boot neither parses
+        // worldgen/sim nor builds province water networks on the main thread (#277, #370).
+        const startViewAbort = new AbortController();
+        stops.push(() => startViewAbort.abort());
+        ringSent = import('./integration/start-view-client.ts')
+          .then(({ findStartPlace }) =>
+            findStartPlace(spec, place, app.address.look !== undefined, {
+              signal: startViewAbort.signal,
+            }),
+          )
+          .then(sendRing, (e) => {
+            if (stopped) return;
+            obs.error(e, { kind: 'boot.start-view' });
+            sendRing(place);
+          });
+      } else {
+        sendRing(place);
+      }
+
+      for (let i = 0; i < genCount; i++) {
+        const w = workers('worldgen', i);
+        live.push(w);
+        const onGenError = onWorkerError(`gen${i}`);
+        w.addEventListener('error', onGenError);
+        stops.push(() => w.removeEventListener('error', onGenError));
+        const jobs = (gens[i] as MessageChannel).port2;
+        const genObs = (obsPorts[i + 2] as MessageChannel).port2;
+        const init: MainToGen = { v: 1, type: 'init', index: i, flags, jobs, obs: genObs };
+        w.postMessage(init, [jobs, genObs]);
+      }
+    });
+
+    // (6) input, resize and the address bar.
+    step('input', () => {
+      const render = app.render as Channel<RenderToMain, MainToRender>;
+      const sim = app.sim as Channel<SimToMain, MainToSim>;
+      const activeWiring = wiring as NonNullable<typeof wiring>;
+      const writer = new SnapshotWriter(activeWiring.input, {
+        name: 'input',
+        ports: [live[0] as Worker, live[1] as Worker],
+      });
+      const inputOpts: InputOptions = {
+        bindings: defaultBindings,
+        touch: false,
+        ...opts.inputOptions,
+      };
+      if (!app.shared) inputOpts.onPublish = () => writer.publish();
+      const input: InputHandle = startInput(opts.canvas, activeWiring.input, inputOpts);
+      adjustInputSpeed = input.adjustSpeed;
+      app.input = input;
+      exitInputPointerLock = input.exitPointerLock;
+      stops.push(() => {
+        adjustInputSpeed = undefined;
+        exitInputPointerLock = undefined;
+        app.input = undefined;
+        input.stop();
+      });
+
+      const sizeWatcher = watchSize(
+        opts.canvas,
+        readDpr,
+        opts.dpr === undefined,
+        () => app.quality,
+        (width, height, dpr) => {
           if (stopped) return;
-          obs.error(e, { kind: 'boot.start-view' });
-          sendRing(place);
+          updateBackingSize(backingCanvasSize(width, height, dpr, app.quality));
+          render.send({ v: 1, type: 'resize', width, height, dpr });
+        },
+      );
+      emitSize = sizeWatcher.emit;
+      stops.push(sizeWatcher.stop);
+
+      const sync: Throttle<WorldAddress> = throttle((a) => {
+        hist.replaceState(hist.state, '', link(a));
+        app.address = a;
+      }, opts.urlSyncMs ?? 5000);
+      stops.push(() => sync.stop());
+      const onHide = () => sync.flush();
+      addEventListener('pagehide', onHide);
+      stops.push(() => removeEventListener('pagehide', onHide));
+      // Every context change starts a new telemetry batch, so the address in it is updated
+      // at most once per flush, not on every view message (issue #145).
+      const obsAddressMs =
+        typeof opts.obsAddressMs === 'number' &&
+        Number.isFinite(opts.obsAddressMs) &&
+        opts.obsAddressMs >= 0
+          ? opts.obsAddressMs
+          : 10_000;
+      let lastObsAddress = Number.NEGATIVE_INFINITY;
+      sim.on('view', (m) => {
+        if (stopped) return;
+        const a = addressFromView(spec, app.address, m);
+        sync.push(a);
+        const now = performance.now();
+        if (now - lastObsAddress < obsAddressMs) return;
+        lastObsAddress = now;
+        hub.setContext({
+          address: formatAddress(a),
         });
-    } else {
-      sendRing(place);
-    }
-
-    for (let i = 0; i < genCount; i++) {
-      const w = workers('worldgen', i);
-      live.push(w);
-      w.addEventListener('error', onWorkerError(`gen${i}`));
-      const jobs = (gens[i] as MessageChannel).port2;
-      const genObs = (obsPorts[i + 2] as MessageChannel).port2;
-      const init: MainToGen = { v: 1, type: 'init', index: i, flags, jobs, obs: genObs };
-      w.postMessage(init, [jobs, genObs]);
-    }
-  });
-
-  // (6) input, resize and the address bar.
-  step('input', () => {
-    const render = app.render as Channel<RenderToMain, MainToRender>;
-    const sim = app.sim as Channel<SimToMain, MainToSim>;
-    const writer = new SnapshotWriter(wiring.input, {
-      name: 'input',
-      ports: [live[0] as Worker, live[1] as Worker],
-    });
-    const inputOpts: InputOptions = {
-      bindings: defaultBindings,
-      touch: false,
-      ...opts.inputOptions,
-    };
-    if (!app.shared) inputOpts.onPublish = () => writer.publish();
-    const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
-    adjustInputSpeed = input.adjustSpeed;
-    app.input = input;
-    exitInputPointerLock = input.exitPointerLock;
-    stops.push(() => {
-      adjustInputSpeed = undefined;
-      exitInputPointerLock = undefined;
-      app.input = undefined;
-      input.stop();
-    });
-
-    const sizeWatcher = watchSize(
-      opts.canvas,
-      readDpr,
-      opts.dpr === undefined,
-      () => app.quality,
-      (width, height, dpr) => {
-        updateBackingSize(backingCanvasSize(width, height, dpr, app.quality));
-        render.send({ v: 1, type: 'resize', width, height, dpr });
-      },
-    );
-    emitSize = sizeWatcher.emit;
-    stops.push(sizeWatcher.stop);
-
-    const sync: Throttle<WorldAddress> = throttle((a) => {
-      hist.replaceState(hist.state, '', link(a));
-      app.address = a;
-    }, opts.urlSyncMs ?? 5000);
-    stops.push(() => sync.stop());
-    const onHide = () => sync.flush();
-    addEventListener('pagehide', onHide);
-    stops.push(() => removeEventListener('pagehide', onHide));
-    // Every context change starts a new telemetry batch, so the address in it is updated
-    // at most once per flush, not on every view message (issue #145).
-    const obsAddressMs = opts.obsAddressMs ?? 10_000;
-    let lastObsAddress = Number.NEGATIVE_INFINITY;
-    sim.on('view', (m) => {
-      const a = addressFromView(spec, app.address, m);
-      sync.push(a);
-      const now = performance.now();
-      if (now - lastObsAddress < obsAddressMs) return;
-      lastObsAddress = now;
-      hub.setContext({
-        address: formatAddress(a),
       });
     });
-  });
+  } catch (err) {
+    if (wiring) {
+      const closePort = (p: MessagePort) => {
+        try {
+          p.close();
+        } catch {
+          // Ignore close errors on already-transferred or closed ports.
+        }
+      };
+      closePort(wiring.simRender.port1);
+      closePort(wiring.simRender.port2);
+      for (const g of wiring.gens) {
+        closePort(g.port1);
+        closePort(g.port2);
+      }
+      for (const c of wiring.obsPorts) {
+        closePort(c.port1);
+        closePort(c.port2);
+      }
+    }
+    app.stop();
+    throw err;
+  }
 
   // Started once sim has its ring, so callers (bench paths, tests) act on the real place.
   void ringSent.then(() => {
+    if (stopped) return;
     obs.event('boot.started', {
       ms: performance.now() - t0,
       shared: app.shared,
@@ -684,6 +747,7 @@ function watchSize(
       fn(width, height, dpr);
       return;
     }
+    if (lastCssWidth <= 0 || lastCssHeight <= 0) return;
     const { width, height, dpr } = scaledCanvasSize(
       lastCssWidth,
       lastCssHeight,
