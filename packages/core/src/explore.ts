@@ -80,6 +80,30 @@ export function parseFeatureRefKey(key: string): FeatureRef | null {
   return { i, j, id };
 }
 
+const SECTOR_KEY_RE = /^(0|-?[1-9]\d*)\/(0|-?[1-9]\d*)$/;
+
+/**
+ * Canonical text form of a sector index pair (`i/j`, matching `featureRefKey`), used as the
+ * storage and set key for `AtlasSnapshot.visitedSectors`. Requires safe integers (including
+ * negative `j`) so every formatted key round-trips losslessly through `parseSectorKey`.
+ */
+export function sectorKey(i: number, j: number): string {
+  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(j)) {
+    throw new RangeError(`Sector indices must be safe integers, got (${i}, ${j})`);
+  }
+  return `${i + 0}/${j + 0}`;
+}
+
+/** Inverse of `sectorKey`. Returns `null` for malformed, non-canonical or out-of-range keys. */
+export function parseSectorKey(key: string): { i: number; j: number } | null {
+  const match = SECTOR_KEY_RE.exec(key);
+  if (!match) return null;
+  const i = Number(match[1]);
+  const j = Number(match[2]);
+  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(j)) return null;
+  return { i, j };
+}
+
 /** A player-placed waypoint on a ring position or notable feature. */
 export interface Waypoint {
   id: number;
@@ -105,6 +129,11 @@ export interface AtlasSnapshot {
   entries: AtlasEntry[];
   waypoints: Waypoint[];
   sectorsVisited: number;
+  /**
+   * Canonical `"i/j"` keys (formatted by `sectorKey`) for every sector the player has visited.
+   * Optional so legacy `ATLAS_VERSION = 1` snapshots written without this field remain valid.
+   */
+  visitedSectors?: string[];
 }
 
 /** Format version stored alongside every saved atlas. */

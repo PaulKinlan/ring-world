@@ -1347,7 +1347,7 @@ export class GpuTileCache {
     this.#heightView = created.heightView;
     this.#slopeView = created.slopeView;
     this.#materialView = created.materialView;
-    obs.count(memMetric('terrain'), capacity * TILE_UPLOAD_BYTES);
+    obs.gauge(memMetric('terrain'), capacity * TILE_UPLOAD_BYTES);
   }
 
   /** Updates the pre-baked RGBA8 sRGB lookup table used when uploading tile material IDs. */
@@ -1404,7 +1404,7 @@ export class GpuTileCache {
     this.#slopeView = created.slopeView;
     this.#materialView = created.materialView;
     this.#generation++;
-    obs.count(memMetric('terrain'), cap * TILE_UPLOAD_BYTES);
+    obs.gauge(memMetric('terrain'), cap * TILE_UPLOAD_BYTES);
   }
 
   /** Enables or disables uploading raw submerged seabed heights/slopes instead of M1 flat clamping. */

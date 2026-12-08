@@ -32,30 +32,37 @@ const INV_TWO_PI = 1 / TWO_PI;
 
 /** Maps normalized LUT coordinate `u in [0, 1]` to airmass `m in [0, ATMOS_LUT_MAX_M]`. */
 export function lutUToAirmass(u: number): number {
-  const uc = Math.min(1, Math.max(0, u));
+  const uc = Number.isFinite(u) ? Math.min(1, Math.max(0, u)) : u > 0 ? 1 : 0;
   const u2 = uc * uc;
   return (ATMOS_LUT_M_HALF * u2) / Math.max(1 - ATMOS_LUT_WARP_K * u2, 1e-6);
 }
 
 /** Exact monotonic inverse of `lutUToAirmass`: maps airmass `m >= 0` to `u in [0, 1]`. */
 export function airmassToLutU(airmass: number): number {
-  const m = Math.min(ATMOS_LUT_MAX_M, Math.max(0, airmass));
+  const m = Number.isFinite(airmass)
+    ? Math.min(ATMOS_LUT_MAX_M, Math.max(0, airmass))
+    : airmass > 0
+      ? ATMOS_LUT_MAX_M
+      : 0;
   return Math.sqrt(m / (ATMOS_LUT_M_HALF + ATMOS_LUT_WARP_K * m));
 }
 
 /** Maps normalized LUT coordinate `v in [0, 1]` to solar phase cosine `sunCos in [-1, 1]`. */
 export function lutVToSunCos(v: number): number {
-  return Math.min(1, Math.max(-1, Math.min(1, Math.max(0, v)) * 2 - 1));
+  const vc = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : v > 0 ? 1 : 0;
+  return Math.min(1, Math.max(-1, vc * 2 - 1));
 }
 
 /** Exact inverse of `lutVToSunCos`: maps `sunCos in [-1, 1]` to `v in [0, 1]`. */
 export function sunCosToLutV(sunCos: number): number {
+  if (!Number.isFinite(sunCos)) return sunCos > 0 ? 1 : sunCos < 0 ? 0 : 0.5;
   return Math.min(1, Math.max(0, sunCos * 0.5 + 0.5));
 }
 
 /** Converts a parameter `p in [0, 1]` to texel-center UV for a texture of size `size`. */
 export function texelCenterUv(p: number, size: number): number {
-  const pc = Math.min(1, Math.max(0, p));
+  if (!Number.isFinite(size) || size <= 0) return 0.5;
+  const pc = Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : p > 0 ? 1 : 0;
   return (0.5 + pc * (size - 1)) / size;
 }
 

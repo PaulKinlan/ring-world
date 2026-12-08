@@ -103,6 +103,7 @@ class DebugGridPass implements RenderPass {
   readonly name = 'debug';
   readonly order = DEBUG_GRID_ORDER;
   #device: GPUDevice | null = null;
+  #initToken = 0;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #params: GPUBuffer | null = null;
@@ -126,23 +127,28 @@ class DebugGridPass implements RenderPass {
   };
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
     this.#device = device;
-    this.#layout = device.createBindGroupLayout({
+    const layout = device.createBindGroupLayout({
       label: 'debug grid',
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
+    this.#layout = layout;
     const module = device.createShaderModule({ label: 'debug grid', code: DEBUG_GRID_WGSL });
-    this.#pipeline = await device.createRenderPipelineAsync({
+    const pipeline = await device.createRenderPipelineAsync({
       label: 'debug grid',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
     });
+    if (this.#initToken !== token) return;
+    this.#pipeline = pipeline;
     this.#params = device.createBuffer({
       label: 'debug grid params',
       size: 16,
@@ -187,11 +193,15 @@ class DebugGridPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#params?.destroy();
     this.#params = null;
     this.#pipeline = null;
+    this.#layout = null;
     this.#bindGroup = null;
     this.#boundTo = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }
 }

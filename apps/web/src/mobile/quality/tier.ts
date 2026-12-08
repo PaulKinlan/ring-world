@@ -47,6 +47,8 @@ export interface TierState {
   /** The options object startApp was given; `dpr` on it is the governor's lever. */
   readonly boot: AppOptions;
   unsupported?: UnsupportedReason;
+  /** Tears down worker listeners, cancels pending no-WebGPU reporting, and removes any unsupported overlay. */
+  dispose(): void;
 }
 
 /** Reads the environment from the browser. */
@@ -77,33 +79,53 @@ export function browserTierEnv(
  */
 export function configureTier(boot: AppOptions, env: TierEnv): TierState | undefined {
   if (!env.coarsePointer && !env.forced) return undefined;
-  const state: TierState = { env, boot };
+  let disposed = false;
+  let removeUnsupported: (() => void) | undefined;
+  const workerOff: Array<() => void> = [];
+  const state: TierState = {
+    env,
+    boot,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const off of workerOff.splice(0)) off();
+      removeUnsupported?.();
+      removeUnsupported = undefined;
+    },
+  };
   const start = startQuality(env.search, env, boot.quality);
   if (start.reason === 'coarse-pointer') boot.quality = start.quality;
 
   const unsupported = (reason: UnsupportedReason, detail?: string): void => {
-    if (state.unsupported) return;
+    if (disposed || state.unsupported) return;
     state.unsupported = reason;
-    showUnsupported(env.doc, { reason, href: env.href, browser: browserInfo(env.userAgent) });
+    removeUnsupported = showUnsupported(env.doc, {
+      reason,
+      href: env.href,
+      browser: browserInfo(env.userAgent),
+    });
     obs.event('quality.unsupported', detail ? { reason, detail } : { reason });
   };
 
   const inner: WorkerFactory = boot.workers ?? defaultWorkers;
   boot.workers = (kind, index) => {
     const w = inner(kind, index);
-    if (kind === 'render') {
-      w.addEventListener('message', (ev: MessageEvent) => {
+    if (kind === 'render' && !disposed) {
+      const onMessage = (ev: MessageEvent) => {
         const m = ev.data as { type?: unknown; reason?: unknown } | null;
         if (m?.type !== 'fatal' || typeof m.reason !== 'string') return;
         const reason = classifyFatal(m.reason);
         if (reason) unsupported(reason, m.reason);
-      });
+      };
+      w.addEventListener('message', onMessage);
+      workerOff.push(() => w.removeEventListener('message', onMessage));
     }
     return w;
   };
 
   // startApp runs synchronously after this and starts the obs hub first; report after it.
   (env.later ?? queueMicrotask)(() => {
+    if (disposed) return;
     obs.event('quality.start', {
       quality: boot.quality ?? start.quality,
       reason: start.reason,
@@ -163,6 +185,7 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
   const sink: Sink = {
     name: 'mobile-quality-tier',
     write(records: readonly ObsRecord[]) {
+      if (stopped || state.unsupported) return;
       for (const r of records) {
         if (r.k !== 'hist' || r.n !== FRAME_INTERVAL_METRIC || r.th !== 'render') continue;
         // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
@@ -197,13 +220,15 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
   // The display's refresh interval, from main-thread frames: on a 60 Hz screen 16.7 ms is
   // as fast as frames come, so the governor needs it to tell "on time" from "slow".
   const raf = globalThis.requestAnimationFrame;
+  let rafId: number | undefined;
   if (raf) {
     const times: number[] = [];
     const tick = (t: number): void => {
-      if (stopped) return;
+      rafId = undefined;
+      if (stopped || state.unsupported) return;
       times.push(t);
       if (times.length <= REFRESH_PROBE_FRAMES) {
-        raf(tick);
+        rafId = raf(tick);
         return;
       }
       const intervals = times.slice(1).map((x, i) => x - (times[i] as number));
@@ -213,11 +238,15 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
         ms: refreshMs === undefined ? -1 : Math.round(refreshMs * 100) / 100,
       });
     };
-    raf(tick);
+    rafId = raf(tick);
   }
 
   return () => {
     stopped = true;
+    if (rafId !== undefined) {
+      globalThis.cancelAnimationFrame?.(rafId);
+      rafId = undefined;
+    }
     app.hub.removeSink(sink);
     env.doc.removeEventListener('visibilitychange', onVisibility);
   };

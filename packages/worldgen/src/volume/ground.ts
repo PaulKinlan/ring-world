@@ -33,6 +33,15 @@ const sScratch: VolumeSample = { densityM: 0, material: 0 };
 const sTmp: VolumeSample = { densityM: 0, material: 0 };
 const nScratch: [number, number, number] = [0, 0, 1];
 
+function isFinitePos(pos: RingPos): boolean {
+  return (
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 function columnHasEdit(
   ctx: RingContext,
   store: VolumeStore,
@@ -41,6 +50,14 @@ function columnHasEdit(
   u: number,
   padM: number,
 ): { minH: number; maxH: number } | null {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(padM)
+  ) {
+    return null;
+  }
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const totalChunks = chunksAround0(ctx);
   const sAbs = norm.ts0 * 64 + norm.s;
@@ -48,6 +65,14 @@ function columnHasEdit(
   const csMax = Math.floor((sAbs + padM) / VOLUME_CHUNK_SPAN_M);
   const cuMin = Math.floor((u - padM) / VOLUME_CHUNK_SPAN_M);
   const cuMax = Math.floor((u + padM) / VOLUME_CHUNK_SPAN_M);
+  if (
+    !Number.isSafeInteger(csMin) ||
+    !Number.isSafeInteger(csMax + 1) ||
+    !Number.isSafeInteger(cuMin) ||
+    !Number.isSafeInteger(cuMax + 1)
+  ) {
+    return null;
+  }
   let minCh = Number.POSITIVE_INFINITY;
   let maxCh = Number.NEGATIVE_INFINITY;
   for (let cu = cuMin; cu <= cuMax; cu++) {
@@ -86,8 +111,47 @@ function aabbTouchesEdits(
   const cuMax = Math.floor((Math.max(from.u, toU) + padM) / VOLUME_CHUNK_SPAN_M);
   const chMin = Math.floor((minH - padM) / VOLUME_CHUNK_SPAN_M);
   const chMax = Math.floor((maxH + padM) / VOLUME_CHUNK_SPAN_M);
+  if (
+    !Number.isFinite(csMin) ||
+    !Number.isFinite(csMax) ||
+    !Number.isFinite(cuMin) ||
+    !Number.isFinite(cuMax) ||
+    !Number.isFinite(chMin) ||
+    !Number.isFinite(chMax)
+  ) {
+    return false;
+  }
+  const sSpan = csMax - csMin + 1;
+  const uSpan = cuMax - cuMin + 1;
+  const sIter = Math.min(sSpan, totalChunks);
+  const safeGridBounds =
+    Number.isSafeInteger(csMin) &&
+    Number.isSafeInteger(csMax) &&
+    Number.isSafeInteger(csMin + sIter) &&
+    Number.isSafeInteger(cuMin) &&
+    Number.isSafeInteger(cuMax + 1);
+  if (!safeGridBounds || sIter * uSpan > store.editedChunkCount) {
+    const coversAllS =
+      sSpan >= totalChunks || !Number.isSafeInteger(csMin) || !Number.isSafeInteger(csMax);
+    const startCs = coversAllS ? 0 : floorMod(csMin, totalChunks);
+    const endCs = coversAllS ? totalChunks - 1 : floorMod(csMax, totalChunks);
+    const edited = store.listEditedChunks();
+    for (let i = 0; i < edited.length; i++) {
+      const k = edited[i];
+      if (k === undefined) continue;
+      if (k.cu < cuMin || k.cu > cuMax || k.ch < chMin || k.ch > chMax) continue;
+      if (
+        coversAllS ||
+        (startCs <= endCs ? k.cs >= startCs && k.cs <= endCs : k.cs >= startCs || k.cs <= endCs)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const csEnd = csMin + sIter - 1;
   for (let cu = cuMin; cu <= cuMax; cu++) {
-    for (let csRaw = csMin; csRaw <= csMax; csRaw++) {
+    for (let csRaw = csMin; csRaw <= csEnd; csRaw++) {
       const span = store.getColumnSpan(floorMod(csRaw, totalChunks), cu);
       if (span && span.maxCh >= chMin && span.minCh <= chMax) return true;
     }
@@ -233,10 +297,20 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
     },
 
     sweepCapsule(from: RingPos, to: RingPos, radiusM: number, heightM: number): CapsuleHit {
+      const circ = ctx.spec.circumferenceM;
+      if (
+        !isFinitePos(from) ||
+        !isFinitePos(to) ||
+        !Number.isFinite(radiusM) ||
+        !Number.isFinite(heightM)
+      ) {
+        return {
+          pos: isFinitePos(from) ? normalisePos(from, circ) : { ts0: 0, s: 0, u: 0, h: 0 },
+        };
+      }
       if (store.editedChunkCount === 0) {
         return fallback.sweepCapsule(from, to, radiusM, heightM);
       }
-      const circ = ctx.spec.circumferenceM;
       const nFrom = normalisePos(from, circ);
       const nTo = normalisePos(to, circ);
       const dsTotal = deltaPosS(nFrom, nTo, circ);

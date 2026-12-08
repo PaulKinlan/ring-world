@@ -1,0 +1,79 @@
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { ARTIFICIAL_SEGMENTS, artificialSegmentMasks } from './artificial.ts';
+import {
+  ARTIFICIAL_FAULT_LABELS,
+  applyRepairedSegmentsMask,
+  artificialSegmentDiagnostic,
+  inspectArtificialAxisRay,
+} from './inspect.ts';
+
+describe('artificial segment inspection (#264)', () => {
+  it('classifies pristine, brownout, flickering, and dead segments deterministically and honors repair masks', () => {
+    const { spec } = ringSpecFromName('ash-relay-1', presets.small);
+    const pristineArt = { kind: 'axis-line' as const, dayLengthS: 3600, phase: 0, condition: 1 };
+    expect(artificialSegmentDiagnostic(spec, pristineArt, 100, 0.25)).toMatchObject({
+      segmentIndex: 6,
+      segmentNumber: 7,
+      fault: 'nominal',
+      label: ARTIFICIAL_FAULT_LABELS.nominal,
+      conditionPct: 100,
+      repaired: false,
+    });
+
+    const damagedArt = { kind: 'axis-line' as const, dayLengthS: 3600, phase: 0, condition: 0.45 };
+    const masks = artificialSegmentMasks(spec.seed, damagedArt.condition);
+    expect(masks.deadMask).not.toBe(0);
+    expect(masks.dimMask).not.toBe(0);
+
+    let sawDead = -1;
+    let sawFlicker = -1;
+    let sawBrownout = -1;
+    for (let i = 0; i < ARTIFICIAL_SEGMENTS; i++) {
+      const sNorm = (i + 0.5) / ARTIFICIAL_SEGMENTS;
+      const d = artificialSegmentDiagnostic(spec, damagedArt, 100, sNorm);
+      expect(d.segmentIndex).toBe(i);
+      expect(d.segmentNumber).toBe(i + 1);
+      expect(d.conditionPct).toBe(45);
+      if (d.fault === 'dead' && sawDead < 0) sawDead = i;
+      if (d.fault === 'flicker' && sawFlicker < 0) sawFlicker = i;
+      if (d.fault === 'brownout' && sawBrownout < 0) sawBrownout = i;
+    }
+    expect(sawDead).toBeGreaterThanOrEqual(0);
+    expect(sawFlicker).toBeGreaterThanOrEqual(0);
+    expect(sawBrownout).toBeGreaterThanOrEqual(0);
+
+    // Marking the dead segment repaired clears its outage cleanly.
+    const repaired = artificialSegmentDiagnostic(
+      spec,
+      damagedArt,
+      100,
+      (sawDead + 0.5) / ARTIFICIAL_SEGMENTS,
+      1 << sawDead,
+    );
+    expect(repaired.fault).toBe('nominal');
+    expect(repaired.repaired).toBe(true);
+    expect(repaired.health).toBeGreaterThan(0.5);
+
+    const copy = { ...masks };
+    applyRepairedSegmentsMask(copy, 1 << sawDead);
+    expect((copy.deadMask >>> sawDead) & 1).toBe(0);
+  });
+
+  it('intersects an overhead view ray with the artificial axis spine and maps to segment coordinates', () => {
+    const { spec } = ringSpecFromName('ash-relay-2', presets.small);
+    const art = { kind: 'axis-line' as const, dayLengthS: 3600, phase: 0, condition: 0.5 };
+    const origin = { sNorm: 0.25, uM: 0, hM: 2 };
+
+    // Straight upward (+z) intercepts the axis spine at R * (1 - 0.72) directly above sNorm = 0.25.
+    const hit = inspectArtificialAxisRay(spec, art, 0, origin, [0, 0, 1]);
+    expect(hit).not.toBeNull();
+    expect(hit?.segmentIndex).toBe(6);
+    expect(hit?.distanceM ?? 0).toBeCloseTo(spec.radiusM * (1 - 0.72) - 2, -2);
+    expect(hit?.offAxisM ?? 1).toBeLessThan(1e-3);
+
+    // Looking downward or far off-axis misses the spine.
+    expect(inspectArtificialAxisRay(spec, art, 0, origin, [0, 0, -1])).toBeNull();
+    expect(inspectArtificialAxisRay(spec, art, 0, origin, [0, 0.5, Math.sqrt(0.75)])).toBeNull();
+  });
+});

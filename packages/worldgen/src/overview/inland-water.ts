@@ -93,6 +93,9 @@ export function overviewStartColumn(
   spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
   sM: number,
 ): number {
+  if (!Number.isFinite(sM)) {
+    throw new RangeError(`overviewStartColumn: sM (${sM}) must be finite`);
+  }
   const periodS = provincePeriodSOf(spec);
   return Math.floor(floorMod(sM / spec.circumferenceM, 1) * periodS);
 }
@@ -106,7 +109,15 @@ export function overviewProvinceAt(
   startCol: number,
   index: number,
 ): number {
-  return provinceIdAtIndex(provincePeriodSOf(spec), startCol, index);
+  const periodS = provincePeriodSOf(spec);
+  const total = periodS * PROVINCE_ROW_COUNT;
+  if (!Number.isSafeInteger(startCol)) {
+    throw new RangeError(`overviewProvinceAt: startCol (${startCol}) must be a safe integer`);
+  }
+  if (!Number.isSafeInteger(index) || index < 0 || index >= total) {
+    throw new RangeError(`overviewProvinceAt: index (${index}) out of range [0, ${total})`);
+  }
+  return provinceIdAtIndex(periodS, startCol, index);
 }
 
 /**
@@ -114,6 +125,9 @@ export function overviewProvinceAt(
  * arch fills in from where the player stands.
  */
 export function overviewProvinceOrder(ctx: RingContext, sM: number): number[] {
+  if (!Number.isFinite(sM)) {
+    throw new RangeError(`overviewProvinceOrder: sM (${sM}) must be finite`);
+  }
   const periodS = ctx.provincePeriodS;
   const startCol = Math.floor(floorMod(sM / ctx.spec.circumferenceM, 1) * periodS);
   const total = periodS * PROVINCE_ROW_COUNT;
@@ -132,7 +146,18 @@ function makeOverviewInlandWater(
   height: number,
   rgb: readonly [number, number, number],
 ): OverviewInlandWater {
+  if (!Number.isSafeInteger(width) || width < 1) {
+    throw new RangeError(`overviewInlandWater: width (${width}) must be a positive safe integer`);
+  }
+  if (!Number.isSafeInteger(height) || height < 1) {
+    throw new RangeError(`overviewInlandWater: height (${height}) must be a positive safe integer`);
+  }
   const n = width * height;
+  if (!Number.isSafeInteger(n)) {
+    throw new RangeError(
+      `overviewInlandWater: texel buffer size (${width}x${height}) exceeds safe integer range`,
+    );
+  }
   return {
     ringKey: key,
     width,
@@ -222,7 +247,7 @@ function accumulateCellOverlap(
     const x = xa >= 0 && xa < width ? xa : floorMod(xa, width);
     const t = ya * width + x;
     coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
-    if (level < (levelM[t] as number)) levelM[t] = level;
+    if (Number.isFinite(level) && level < (levelM[t] as number)) levelM[t] = level;
     cellRowBounds[0] = ya;
     cellRowBounds[1] = ya + 1;
     return true;
@@ -241,7 +266,7 @@ function accumulateCellOverlap(
       const x = xu >= 0 && xu < width ? xu : floorMod(xu, width);
       const t = rowBase + x;
       coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
-      if (level < (levelM[t] as number)) levelM[t] = level;
+      if (Number.isFinite(level) && level < (levelM[t] as number)) levelM[t] = level;
       if (y < r0) r0 = y;
       if (y + 1 > r1) r1 = y + 1;
     }
@@ -261,12 +286,22 @@ export function addNetworkToOverview(
   w: OverviewInlandWater,
   net: WaterNetwork,
 ): [number, number] | null {
+  const cellM = net.cellM;
+  if (
+    !Number.isFinite(net.originS) ||
+    !Number.isFinite(net.originU) ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0
+  ) {
+    throw new RangeError(
+      `addNetworkToOverview: invalid network geometry (originS=${net.originS}, originU=${net.originU}, cellM=${cellM})`,
+    );
+  }
   if (w.added.has(net.provinceId)) return null;
   w.added.add(net.provinceId);
   const W = ctx.spec.widthM;
   const half = W * 0.5;
   const invTexelS = 1 / w.texelS;
-  const cellM = net.cellM;
   const cellA = cellM * cellM;
   let r0 = w.height;
   let r1 = -1;
@@ -275,8 +310,9 @@ export function addNetworkToOverview(
     const ua = Math.max(net.originU + j * cellM, -half);
     const ub = Math.min(net.originU + (j + 1) * cellM, half);
     if (ub <= ua) continue;
-    const ya = Math.floor(((ua + half) / W) * w.height);
+    const ya = Math.max(0, Math.min(w.height - 1, Math.floor(((ua + half) / W) * w.height)));
     const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
+    if (yb < ya) continue;
     const rowOff = j * net.nx;
     for (let i = 0; i < net.nx; i++) {
       const idx = rowOff + i;
@@ -288,7 +324,9 @@ export function addNetworkToOverview(
         if (!lake || (lake.flags & LAKE_EPHEMERAL) !== 0) continue;
         areaM2 = cellA;
       } else if ((f & CELL_RIVER) !== 0 && (f & CELL_EPHEMERAL) === 0) {
-        areaM2 = Math.min(net.widthM[idx] as number, cellM) * cellM;
+        const riverW = net.widthM[idx] as number;
+        if (!Number.isFinite(riverW) || riverW <= 0) continue;
+        areaM2 = Math.min(riverW, cellM) * cellM;
       } else {
         continue;
       }
@@ -349,12 +387,22 @@ export function addPackedNetworkToOverview(
   if (buf.byteLength !== featAt + nf * PACKED_FEATURE_BYTES) {
     throw new RangeError('water network: byte length does not match its header');
   }
-  if (w.added.has(provinceId)) return null;
-  w.added.add(provinceId);
-
   const originS = v.getFloat64(8, true);
   const originU = v.getFloat64(16, true);
   const cellM = v.getFloat32(24, true);
+  if (
+    !Number.isFinite(originS) ||
+    !Number.isFinite(originU) ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0
+  ) {
+    throw new RangeError(
+      `water network: invalid geometry (originS=${originS}, originU=${originU}, cellM=${cellM})`,
+    );
+  }
+  if (w.added.has(provinceId)) return null;
+  w.added.add(provinceId);
+
   const cellA = cellM * cellM;
   const W = spec.widthM;
   const half = W * 0.5;
@@ -370,8 +418,9 @@ export function addPackedNetworkToOverview(
     const ua = Math.max(originU + j * cellM, -half);
     const ub = Math.min(originU + (j + 1) * cellM, half);
     if (ub <= ua) continue;
-    const ya = Math.floor(((ua + half) / W) * w.height);
+    const ya = Math.max(0, Math.min(w.height - 1, Math.floor(((ua + half) / W) * w.height)));
     const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
+    if (yb < ya) continue;
     const rowOff = j * nx;
     for (let i = 0; i < nx; i++) {
       const idx = rowOff + i;
@@ -387,7 +436,9 @@ export function addPackedNetworkToOverview(
         if ((lakeFlags & LAKE_EPHEMERAL) !== 0) continue;
         areaM2 = cellA;
       } else if ((f & CELL_RIVER) !== 0 && (f & CELL_EPHEMERAL) === 0) {
-        areaM2 = Math.min(v.getFloat32(widthOff + 4 * idx, true), cellM) * cellM;
+        const riverW = v.getFloat32(widthOff + 4 * idx, true);
+        if (!Number.isFinite(riverW) || riverW <= 0) continue;
+        areaM2 = Math.min(riverW, cellM) * cellM;
       } else {
         continue;
       }
@@ -426,10 +477,31 @@ export function applyInlandWater(
   band: OverviewData,
   dirtyRows?: readonly [number, number],
 ): boolean {
-  if (band.width !== w.width || band.height !== w.height) return false;
+  if (band.ringKey !== w.ringKey || band.width !== w.width || band.height !== w.height) {
+    return false;
+  }
   const [r0, r1] = band.rows;
-  const yStart = dirtyRows ? Math.max(r0, dirtyRows[0]) : r0;
-  const yEnd = dirtyRows ? Math.min(r1, dirtyRows[1]) : r1;
+  if (
+    !Number.isSafeInteger(r0) ||
+    !Number.isSafeInteger(r1) ||
+    r0 < 0 ||
+    r1 <= r0 ||
+    r1 > w.height
+  ) {
+    return false;
+  }
+  const bandTexels = (r1 - r0) * w.width;
+  if (band.albedo.length < bandTexels * 4 || band.heights.length < bandTexels) {
+    return false;
+  }
+  let yStart = r0;
+  let yEnd = r1;
+  if (dirtyRows) {
+    const [d0, d1] = dirtyRows;
+    if (!Number.isFinite(d0) || !Number.isFinite(d1)) return false;
+    yStart = Math.max(r0, Math.floor(d0));
+    yEnd = Math.min(r1, Math.ceil(d1));
+  }
   if (yEnd <= yStart) return false;
   const need = OVERVIEW_WATER_COVER * w.texelS * w.texelU;
   let changed = false;

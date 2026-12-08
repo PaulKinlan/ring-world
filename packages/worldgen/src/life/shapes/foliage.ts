@@ -317,6 +317,7 @@ export function mergeLeafSitesForLod1(
   leafKind: PlantLeaf = 'card',
 ): LeafSite[] {
   if (sites.length === 0) return [];
+  const step = Number.isFinite(batchSize) && batchSize >= 1 ? Math.floor(batchSize) : 1;
   const merged: LeafSite[] = [];
   let gStart = 0;
 
@@ -328,8 +329,8 @@ export function mergeLeafSitesForLod1(
     }
 
     const ranges: [number, number][] = [];
-    for (let s = gStart; s < gEnd; s += batchSize) {
-      ranges.push([s, Math.min(gEnd, s + batchSize)]);
+    for (let s = gStart; s < gEnd; s += step) {
+      ranges.push([s, Math.min(gEnd, s + step)]);
     }
     // Fold an isolated 1-site remainder into the previous batch of the same branch.
     if (ranges.length >= 2) {

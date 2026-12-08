@@ -79,14 +79,46 @@ describe('interpolateView', () => {
     expect(interpolateView(s, input, false, 0.5, GREAT, out)).toBe(out);
     expect(out.s).toBe(2);
   });
+
+  it('guards non-finite alpha, fovRad, yaw, pitch, and look deltas', () => {
+    const s = snap({
+      prevTs0: 5,
+      prevS: 1,
+      ts0: 5,
+      s: 3,
+      fovRad: Number.POSITIVE_INFINITY,
+      yaw: Number.NaN,
+      pitch: Number.NaN,
+    });
+    const badInput = {
+      ...emptyInputState(),
+      lookAccumX: Number.NaN,
+      lookAccumY: Number.POSITIVE_INFINITY,
+    };
+    const out = emptyViewState();
+    interpolateView(s, badInput, true, Number.NaN, GREAT, out);
+    expect(out.s).toBe(1);
+    expect(out.fovRad).toBe(1.2);
+    expect(out.yaw).toBe(0);
+    expect(out.pitch).toBe(0);
+
+    const wide = snap({ fovRad: Math.PI });
+    interpolateView(wide, input, false, 1, GREAT, out);
+    expect(out.fovRad).toBe(1.2);
+  });
 });
 
 describe('tickAlpha', () => {
-  it('clamps to 0..1', () => {
+  it('clamps to 0..1 and returns 0 for non-finite inputs or non-positive tickMs', () => {
     expect(tickAlpha(100, 100)).toBe(0);
     expect(tickAlpha(100 + 1000 / 120, 100)).toBeCloseTo(0.5, 9);
     expect(tickAlpha(1e9, 100)).toBe(1);
     expect(tickAlpha(0, 100)).toBe(0);
+    expect(tickAlpha(Number.NaN, 100)).toBe(0);
+    expect(tickAlpha(100, Number.NaN)).toBe(0);
+    expect(tickAlpha(100, 90, 0)).toBe(0);
+    expect(tickAlpha(100, 90, -16)).toBe(0);
+    expect(tickAlpha(100, 90, Number.NaN)).toBe(0);
   });
 });
 
@@ -106,6 +138,19 @@ describe('updateOrigin', () => {
     expect(updateOrigin(o, cam, GREAT, to)).toBe(true);
     expect([o.ts0, o.s, o.u, o.h, o.epoch]).toEqual([15, 0, 10, 2, 1]);
     expect([...to]).toEqual([0, 0, 0]);
+  });
+
+  it('ignores non-finite camera positions or non-positive circumference without corrupting origin', () => {
+    const o = emptyOrigin();
+    o.ts0 = 7;
+    o.s = 12;
+    const to = new Float64Array([9, 9, 9]);
+    expect(updateOrigin(o, snap({ ts0: Number.NaN, s: 0, u: 0, h: 0 }), GREAT, to)).toBe(false);
+    expect([...to]).toEqual([0, 0, 0]);
+    expect([o.ts0, o.s, o.epoch]).toEqual([7, 12, 0]);
+    expect(updateOrigin(o, snap({ ts0: 100, s: 0, u: 0, h: 0 }), 0, to)).toBe(false);
+    expect([...to]).toEqual([0, 0, 0]);
+    expect([o.ts0, o.s, o.epoch]).toEqual([7, 12, 0]);
   });
 });
 

@@ -132,6 +132,22 @@ describe('quality and DPR capping', () => {
     });
     expect(snapped).toEqual({ width: 1172 / 3, height: 2530 / 3, dpr: 2 });
   });
+
+  it('sanitises non-finite or negative CSS and deviceBox sizes (#613)', () => {
+    expect(scaledCanvasSize(Number.NaN, 600, 2, 'high')).toEqual({ width: 0, height: 600, dpr: 2 });
+    expect(scaledCanvasSize(800, Number.POSITIVE_INFINITY, 2, 'low')).toEqual({
+      width: 800,
+      height: 0,
+      dpr: 1.5,
+    });
+    expect(scaledCanvasSize(-10, -20, 2, 'high')).toEqual({ width: 0, height: 0, dpr: 2 });
+    expect(
+      scaledCanvasSize(800, 600, 2, 'high', {
+        inlineSize: Number.NaN,
+        blockSize: 1200,
+      }),
+    ).toEqual({ width: 800, height: 600, dpr: 2 });
+  });
 });
 
 describe('startQuality (mobile-quality-tier)', () => {

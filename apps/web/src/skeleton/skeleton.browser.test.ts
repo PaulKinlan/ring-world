@@ -14,6 +14,7 @@ import {
   type Skeleton,
   startSkeleton,
   statusText,
+  viewSpeedMps,
 } from './wire.ts';
 
 type View = Extract<SimToMain, { type: 'view' }>;
@@ -310,6 +311,97 @@ describe('status line', () => {
     );
     expect(statusText('fly', 1500, 2, 'x')).toContain('1.5 km/s');
     expect(statusText('fly', 250_000, 2, 'x')).toContain('250 km/s');
+  });
+
+  it('wraps viewSpeedMps across the s = 0 ring seam and guards invalid dt (#613)', () => {
+    const circumferenceM = 60_000_000;
+    // Moving 10 m across the s = 0 seam in 500 ms -> 20 m/s (not 120,000 km/s).
+    const speed = viewSpeedMps(
+      { pos: { ts0: 0, s: circumferenceM - 5, u: 0, h: 10 }, t: 1000 },
+      { pos: { ts0: 0, s: 5, u: 0, h: 10 }, t: 1500 },
+      circumferenceM,
+    );
+    expect(speed).toBeCloseTo(20, 6);
+    expect(
+      viewSpeedMps(
+        { pos: { ts0: 0, s: 0, u: 0, h: 0 }, t: 1000 },
+        { pos: { ts0: 0, s: 10, u: 0, h: 0 }, t: 1000 },
+        circumferenceM,
+      ),
+    ).toBe(0);
+  });
+
+  it('runs configure() cleanups on early stop and on no-WebGPU boot failure (#613)', async () => {
+    let cleaned = 0;
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    document.body.append(canvas, message);
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        hasWebGPU: false,
+        location: { pathname: `/r/${RING}`, search: '?flags=test-configure-cleanup', hash: '' },
+        history: { state: null, replaceState: () => {} },
+        telemetry: false,
+        reload: null,
+      },
+      [
+        {
+          name: 'test-configure-cleanup',
+          task: 'test',
+          turnsOn: 'test configure cleanup',
+          configure() {
+            return () => {
+              cleaned++;
+            };
+          },
+        },
+      ],
+    );
+    expect(await sk.app.started).toBe(false);
+    expect(await sk.applied).toBe(false);
+    sk.stop();
+    sk = undefined;
+    expect(cleaned).toBe(1);
+  });
+
+  it('does not show SKELETON_HINT if firstFrame arrives after skeleton.stop() (#613)', async () => {
+    const canvas = document.createElement('canvas');
+    const message = document.createElement('div');
+    message.hidden = true;
+    document.body.append(canvas, message);
+    let renderWorker: EventTarget | undefined;
+    const makeFakeWorker = (kind: string) => {
+      const target = new EventTarget();
+      const w = Object.assign(target, {
+        postMessage: () => {},
+        terminate: () => {},
+      }) as unknown as Worker;
+      if (kind === 'render') renderWorker = target;
+      return w;
+    };
+    sk = startSkeleton({
+      canvas,
+      message,
+      hasWebGPU: true,
+      workers: makeFakeWorker,
+      location: { pathname: `/r/${RING}/ba-bil`, search: `?flags=${PLUMBING.join(',')}`, hash: '' },
+      history: { state: null, replaceState: () => {} },
+      telemetry: false,
+      reload: null,
+    });
+    expect(await sk.applied).toBe(true);
+    sk.stop();
+    sk = undefined;
+    // Simulate a late firstFrame message arriving right after stop().
+    renderWorker?.dispatchEvent(
+      new MessageEvent('message', { data: { v: 1, type: 'firstFrame' } }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(message.hidden).toBe(true);
+    expect(message.textContent).toBe('');
   });
 });
 
