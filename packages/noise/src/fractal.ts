@@ -1,0 +1,249 @@
+// Fractal sums of gradient noise over octaves whose periods double, so the ring wraps
+// exactly at every octave (lacunarity is exactly 2, and scaling by 2 is exact).
+//
+// Octave ranges: every sum is normalised by the amplitude of ALL `o.octaves` octaves, and
+// each octave adds its own term, so a sum over [0, n) equals the sum over [0, k) plus the
+// sum over [k, n) (to rounding). A coarse tile can stop at the octaves it can show and a
+// finer one add the rest on top (03 rule 3). For the same reason ridged2 does not weight
+// an octave by the one before it (the Musgrave multifractal would make octaves depend on
+// each other).
+
+import { hashLane, hashSeed, hashY } from './hash.ts';
+import { clampUnit, GX, GY, wrap } from './lattice.ts';
+
+/**
+ * Fractal parameters. Coordinates are in lattice cells of the first octave; octave i has
+ * 2^i cells per first-octave cell and periods firstPeriodX * 2^i, firstPeriodY * 2^i.
+ * A period of 0 does not wrap. firstPeriod * 2^(octaves - 1) should stay at or below 2^31,
+ * the hash's lattice range; above it the lattice repeats every 2^32 cells.
+ */
+export interface Octaves {
+  octaves: number;
+  lacunarity: 2;
+  /** Amplitude ratio from one octave to the next, usually 0.5. */
+  gain: number;
+  firstPeriodX: number;
+  firstPeriodY: number;
+}
+
+/** Tag mixed into the seed of each octave, so octaves are independent ("octv"). */
+const OCTAVE_TAG = 0x6f63_7476;
+/** Tags for the two displacement fields of warp2 ("wrpx", "wrpy"). */
+const WARP_X_TAG = 0x7772_7078;
+const WARP_Y_TAG = 0x7772_7079;
+
+/** The seed of octave i under seed32. */
+function octaveSeed(seed32: number, i: number): number {
+  return hashY(hashLane(hashSeed(seed32), i), OCTAVE_TAG) | 0;
+}
+
+// Octave hash start states for the last few seeds used, so a sum does not hash its seed
+// once per octave (callers sample millions of points under one seed). A pure cache: the
+// result never depends on what it holds. One per worker, as every module is.
+const CACHE_SEEDS = 4;
+const CACHE_OCTAVES = 32;
+/** Octave 32 would need a lattice of 2^32 cells or more, past the hash's range. */
+export const MAX_OCTAVES = CACHE_OCTAVES;
+const cacheKey = new Int32Array(CACHE_SEEDS);
+const cacheFull = new Uint8Array(CACHE_SEEDS);
+const cacheStart = new Int32Array(CACHE_SEEDS * CACHE_OCTAVES);
+let cacheNext = 0;
+
+/** Index into cacheStart of the first octave's hash start state for seed32. */
+function octaveStarts(seed32: number): number {
+  for (let k = 0; k < CACHE_SEEDS; k++) {
+    if (cacheKey[k] === seed32 && cacheFull[k] === 1) return k * CACHE_OCTAVES;
+  }
+  const k = cacheNext;
+  cacheNext = (k + 1) % CACHE_SEEDS;
+  for (let i = 0; i < CACHE_OCTAVES; i++) {
+    cacheStart[k * CACHE_OCTAVES + i] = hashSeed(octaveSeed(seed32, i));
+  }
+  cacheKey[k] = seed32;
+  cacheFull[k] = 1;
+  return k * CACHE_OCTAVES;
+}
+
+/**
+ * Fractal Brownian motion: the sum of gradient noise octaves [octaveStart, octaveEnd),
+ * octave i weighted gain^i, divided by the total weight of all `o.octaves` octaves. The full
+ * range is in [-1, 1]; a partial range is that range's share of it.
+ */
+export function fbm2(
+  seed32: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  octaveStart = 0,
+  octaveEnd = o.octaves,
+): number {
+  const start = octaveStart;
+  const end = octaveEnd;
+  if (end > MAX_OCTAVES) throw new RangeError(`at most ${MAX_OCTAVES} octaves`);
+  let px = o.firstPeriodX;
+  let py = o.firstPeriodY;
+  x = wrap(x, px);
+  y = wrap(y, py);
+  const gain = o.gain;
+  // norm: the total amplitude of all o.octaves octaves, summed as the loops go (a separate
+  // loop is a chain of dependent multiplies, measurably slower).
+  let norm = 0;
+  let amp = 1;
+  for (let i = 0; i < start; i++) {
+    norm += amp;
+    amp *= gain;
+    x *= 2;
+    y *= 2;
+    px *= 2;
+    py *= 2;
+  }
+  const base = octaveStarts(seed32 | 0);
+  let s = 0;
+  for (let i = start; i < end; i++) {
+    // gradientKernel(octaveSeed(seed32, i), x, y, px, py), written out, and the loop is
+    // repeated in ridged2 instead of shared: V8 inlines neither a kernel call nor a shared
+    // loop here, and a call returning a double allocates. Measured in Node: about 700 ns
+    // per 8-octave call through calls, about 160 ns written out (see the task log).
+    const fx = Math.floor(x);
+    const fy = Math.floor(y);
+    const tx = x - fx;
+    const ty = y - fy;
+    let x1 = fx + 1;
+    let y1 = fy + 1;
+    if (x1 === px) x1 = 0;
+    if (y1 === py) y1 = 0;
+    const h0 = cacheStart[base + i] as number;
+    const hx0 = hashLane(h0, fx | 0);
+    const hx1 = hashLane(h0, x1 | 0);
+    const i00 = hashY(hx0, fy | 0) >>> 24;
+    const i10 = hashY(hx1, fy | 0) >>> 24;
+    const i01 = hashY(hx0, y1 | 0) >>> 24;
+    const i11 = hashY(hx1, y1 | 0) >>> 24;
+    const sx = tx - 1;
+    const sy = ty - 1;
+    const d00 = (GX[i00] as number) * tx + (GY[i00] as number) * ty;
+    const d10 = (GX[i10] as number) * sx + (GY[i10] as number) * ty;
+    const d01 = (GX[i01] as number) * tx + (GY[i01] as number) * sy;
+    const d11 = (GX[i11] as number) * sx + (GY[i11] as number) * sy;
+    const u = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+    const v = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+    const a = d00 + u * (d10 - d00);
+    const b = d01 + u * (d11 - d01);
+    // Not clamped per octave: the clamp only removes rounding, so it is done once at the end.
+    const n = a + v * (b - a);
+    s += amp * n;
+    norm += amp;
+    amp *= gain;
+    x *= 2;
+    y *= 2;
+    px *= 2;
+    py *= 2;
+  }
+  for (let i = end; i < o.octaves; i++) {
+    norm += amp;
+    amp *= gain;
+  }
+  return clampUnit(s / norm);
+}
+
+/**
+ * Ridged noise: each octave is 2 (1 - |n|)^2 - 1, sharp crests where the noise crosses
+ * zero, weighted and normalised as fbm2. Full range in [-1, 1].
+ */
+export function ridged2(
+  seed32: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  octaveStart = 0,
+  octaveEnd = o.octaves,
+): number {
+  const start = octaveStart;
+  const end = octaveEnd;
+  if (end > MAX_OCTAVES) throw new RangeError(`at most ${MAX_OCTAVES} octaves`);
+  let px = o.firstPeriodX;
+  let py = o.firstPeriodY;
+  x = wrap(x, px);
+  y = wrap(y, py);
+  const gain = o.gain;
+  // norm: the total amplitude of all o.octaves octaves, summed as the loops go (a separate
+  // loop is a chain of dependent multiplies, measurably slower).
+  let norm = 0;
+  let amp = 1;
+  for (let i = 0; i < start; i++) {
+    norm += amp;
+    amp *= gain;
+    x *= 2;
+    y *= 2;
+    px *= 2;
+    py *= 2;
+  }
+  const base = octaveStarts(seed32 | 0);
+  let s = 0;
+  for (let i = start; i < end; i++) {
+    // The same octave as fbm2 (see there).
+    const fx = Math.floor(x);
+    const fy = Math.floor(y);
+    const tx = x - fx;
+    const ty = y - fy;
+    let x1 = fx + 1;
+    let y1 = fy + 1;
+    if (x1 === px) x1 = 0;
+    if (y1 === py) y1 = 0;
+    const h0 = cacheStart[base + i] as number;
+    const hx0 = hashLane(h0, fx | 0);
+    const hx1 = hashLane(h0, x1 | 0);
+    const i00 = hashY(hx0, fy | 0) >>> 24;
+    const i10 = hashY(hx1, fy | 0) >>> 24;
+    const i01 = hashY(hx0, y1 | 0) >>> 24;
+    const i11 = hashY(hx1, y1 | 0) >>> 24;
+    const sx = tx - 1;
+    const sy = ty - 1;
+    const d00 = (GX[i00] as number) * tx + (GY[i00] as number) * ty;
+    const d10 = (GX[i10] as number) * sx + (GY[i10] as number) * ty;
+    const d01 = (GX[i01] as number) * tx + (GY[i01] as number) * sy;
+    const d11 = (GX[i11] as number) * sx + (GY[i11] as number) * sy;
+    const u = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+    const v = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+    const a = d00 + u * (d10 - d00);
+    const b = d01 + u * (d11 - d01);
+    // Not clamped per octave: the clamp only removes rounding, so it is done once at the end.
+    const n = a + v * (b - a);
+    const r = 1 - (n < 0 ? -n : n);
+    s += amp * (2 * r * r - 1);
+    norm += amp;
+    amp *= gain;
+    x *= 2;
+    y *= 2;
+    px *= 2;
+    py *= 2;
+  }
+  for (let i = end; i < o.octaves; i++) {
+    norm += amp;
+    amp *= gain;
+  }
+  return clampUnit(s / norm);
+}
+
+/**
+ * Domain-warped fbm. Two independent fbm fields displace the point by up to `strength`
+ * first-octave cells, and fbm is read there. Writes out[0] = the warped value in [-1, 1],
+ * out[1], out[2] = the warped point (x and y reduced to the first period on wrapping axes,
+ * then displaced), for reading other layers at the same warped place. `out` needs length 3.
+ */
+export function warp2(
+  seed32: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  strength: number,
+  out: Float64Array,
+): void {
+  x = wrap(x, o.firstPeriodX);
+  y = wrap(y, o.firstPeriodY);
+  const wx = x + strength * fbm2(octaveSeed(seed32, WARP_X_TAG), x, y, o);
+  const wy = y + strength * fbm2(octaveSeed(seed32, WARP_Y_TAG), x, y, o);
+  out[0] = fbm2(seed32, wx, wy, o);
+  out[1] = wx;
+  out[2] = wy;
+}
