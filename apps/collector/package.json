@@ -19,7 +19,6 @@
   },
   "dependencies": {
     "@arcward/address": "workspace:*",
-    "@arcward/core": "workspace:*",
-    "@arcward/ringspec": "workspace:*"
+    "@arcward/core": "workspace:*"
   }
 }

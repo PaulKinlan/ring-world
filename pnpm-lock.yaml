@@ -56,9 +56,6 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@arcward/ringspec':
-        specifier: workspace:*
-        version: link:../../packages/ringspec
 
   apps/web:
     dependencies:
