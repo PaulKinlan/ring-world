@@ -13,15 +13,18 @@ import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../../context/ri
 import { evalBaseHeightNormalised, evalHeightNormalised, heightAt } from '../../terrain/layers.ts';
 import { generateTile } from '../../terrain/tile.ts';
 import { provinceIdAt } from '../network/province.ts';
+import { latticeCellM } from '../network/tree.ts';
 import { createWater } from '../water-at.ts';
 import {
   bankPlateauM,
+  clearProvinceCarveCache,
   type ProvinceCarve,
   provinceCarve,
   SEG_DRY,
   SEG_FADE_IN,
   SEG_FADE_OUT,
 } from './prepare.ts';
+import { createCarveSet, gatherRegion } from './valley.ts';
 
 function ctxFor(name: string, preset: string): RingContext {
   return ringContext(ringSpecFromName(name, presets[preset]).spec);
@@ -202,6 +205,46 @@ describe('carving to the rivers', () => {
     }
     expect(n).toBeGreaterThan(100);
     expect(same).toBe(n);
+  });
+
+  it('gathers the province a place is in, and every neighbour whose water can reach it', () => {
+    for (const [name, preset] of CASES) {
+      const ctx = ctxFor(name, preset);
+      const rng = new Pcg32(seedFromName(`carve-gather-${name}`));
+      const set = createCarveSet();
+      const G = latticeCellM(ctx);
+      // Few places: each new one builds the networks of the provinces around it.
+      for (let i = 0; i < 12; i++) {
+        const ts0 = rng.nextU32() % ctx.tilesAround0;
+        const s = (rng.nextU32() / 2 ** 32) * 64;
+        const u = ((rng.nextU32() / 2 ** 32) * 2 - 1) * ctx.halfWidthM;
+        gatherRegion(
+          ctx,
+          ts0 * 64 + 32,
+          32,
+          Math.floor(u / 64) * 64,
+          Math.floor(u / 64) * 64 + 64,
+          set,
+        );
+        const ids = set.provinces.map((p) => p.provinceId);
+        expect(ids).toContain(provinceIdAt(ctx, ts0, s, u));
+        // Places up to the gather radius away (in the region's own block or outside it).
+        for (const [ds, du] of [
+          [G * 0.9, 0],
+          [-G * 0.9, 0],
+          [0, G * 0.9],
+          [0, -G * 0.9],
+        ] as const) {
+          const uu = Math.max(-ctx.halfWidthM, Math.min(ctx.halfWidthM, u + du));
+          const owner = provinceIdAt(ctx, ts0, s + ds, uu);
+          if (owner !== provinceIdAt(ctx, ts0, s, u)) {
+            // Its region is within G of the block, so its water may reach here.
+            expect(ids, `${name} ${ts0}/${s}/${u}`).toContain(owner);
+          }
+        }
+      }
+      clearProvinceCarveCache(ctx);
+    }
   });
 
   it("fills a tile's water arrays to agree with waterAt at every sample", () => {

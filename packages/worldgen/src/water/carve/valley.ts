@@ -17,15 +17,12 @@
 // last 64 m block) and a region (`gatherRegion` + `carveInSet`) for tiles.
 import { floorMod, WATER_KIND_IDS } from '@arcward/core';
 import { lerp, smoothstep } from '@arcward/detmath';
+import { hash2 } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import {
-  nearest,
-  nearestCell,
   PROVINCE_ROW_MAX,
   PROVINCE_ROW_MIN,
   provinceIdOf,
-  siteX,
-  siteY,
   unitS,
   unitU,
 } from '../network/province.ts';
@@ -94,6 +91,11 @@ function relS(p: ProvinceCarve, sAbs: number, C: number): number {
 }
 
 const candIds: number[] = [];
+const siteXs: number[] = [];
+const siteYs: number[] = [];
+const siteIds: number[] = [];
+/** As province.ts / ring-context.ts: site jitter per 10-bit hash step. */
+const JITTER_SCALE = 0.5 / 1024;
 
 /**
  * Collect the provinces whose water can change the ground anywhere in the region
@@ -123,32 +125,49 @@ export function gatherRegion(
   const ix = Math.floor(x);
   const iy = Math.floor(y);
 
-  // The nearest site, then every site whose region comes within the radius: the distance
+  // Every site in the window (one hash each, as `siteX`/`siteY` in province.ts), the
+  // nearest of them, then every site whose region comes within the radius: the distance
   // from the centre to the bisector with the nearest site bounds the distance to the region.
-  nearestCell(ctx, x, y);
-  const acx = nearest.cx;
-  const acy = nearest.cy;
-  const d2A = nearest.d2;
-  const ax = siteX(ctx, acx, acy);
-  const ay = siteY(ctx, acx, acy);
-  candIds.length = 0;
+  let ns = 0;
+  let best = Number.POSITIVE_INFINITY;
+  let ai = -1;
   for (let cy = iy - k; cy <= iy + k; cy++) {
     if (cy < PROVINCE_ROW_MIN || cy > PROVINCE_ROW_MAX) continue;
     for (let cx = ix - k; cx <= ix + k; cx++) {
-      if (cx !== acx || cy !== acy) {
-        const bx = siteX(ctx, cx, cy);
-        const by = siteY(ctx, cx, cy);
-        const dx = x - bx;
-        const dy = y - by;
-        const abx = bx - ax;
-        const aby = by - ay;
-        const ab = Math.sqrt(abx * abx + aby * aby);
-        if (ab === 0) continue;
-        if ((dx * dx + dy * dy - d2A) / (2 * ab) >= rUnits) continue;
+      const wx = floorMod(cx, ctx.provincePeriodS);
+      const h = hash2(ctx.provinceSeed, wx, cy);
+      const sx = cx + 0.25 + (h & 0x3ff) * JITTER_SCALE;
+      const sy = cy + 0.25 + ((h >>> 10) & 0x3ff) * JITTER_SCALE;
+      siteXs[ns] = sx;
+      siteYs[ns] = sy;
+      siteIds[ns] = provinceIdOf(wx, cy);
+      const dx = x - sx;
+      const dy = y - sy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < best) {
+        best = d2;
+        ai = ns;
       }
-      const id = provinceIdOf(floorMod(cx, ctx.provincePeriodS), cy);
-      if (!candIds.includes(id)) candIds.push(id);
+      ns++;
     }
+  }
+  const ax = siteXs[ai] as number;
+  const ay = siteYs[ai] as number;
+  candIds.length = 0;
+  for (let i = 0; i < ns; i++) {
+    if (i !== ai) {
+      const bx = siteXs[i] as number;
+      const by = siteYs[i] as number;
+      const dx = x - bx;
+      const dy = y - by;
+      const abx = bx - ax;
+      const aby = by - ay;
+      const ab = Math.sqrt(abx * abx + aby * aby);
+      if (ab === 0) continue;
+      if ((dx * dx + dy * dy - best) / (2 * ab) >= rUnits) continue;
+    }
+    const id = siteIds[i] as number;
+    if (!candIds.includes(id)) candIds.push(id);
   }
   candIds.sort((a, b) => a - b);
   for (const id of candIds) {
