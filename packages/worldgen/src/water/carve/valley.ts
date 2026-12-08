@@ -19,6 +19,8 @@ import { floorMod, WATER_KIND_IDS } from '@arcward/core';
 import { lerp, smoothstep } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
+import { gatherFineCarves } from '../fine/carve.ts';
+import { needsFineLattice } from '../fine/sublattice.ts';
 import {
   PROVINCE_ROW_MAX,
   PROVINCE_ROW_MIN,
@@ -116,6 +118,10 @@ export function gatherRegion(
 ): void {
   set.ctx = ctx;
   set.provinces.length = 0;
+  if (needsFineLattice(ctx)) {
+    gatherFineCarves(ctx, sMid, halfS, u0, u1, set.provinces);
+    return;
+  }
   const C = ctx.spec.circumferenceM;
   const Ls = unitS(ctx);
   const Lu = unitU(ctx);

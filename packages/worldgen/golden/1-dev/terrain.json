@@ -86,15 +86,15 @@
     "great": [
       {
         "key": "0/0/0",
-        "fingerprint": "93158e98b1cbaf05"
+        "fingerprint": "00f79509fc130f69"
       },
       {
         "key": "1/7510370303/-5585662",
-        "fingerprint": "6860d179f188ac3b"
+        "fingerprint": "4b80d3fe8198d26a"
       },
       {
         "key": "2/3547585068/3000000",
-        "fingerprint": "ca0da8761097b4c7"
+        "fingerprint": "146ea51c81280a82"
       },
       {
         "key": "3/195801378/-1500000",
@@ -106,31 +106,31 @@
       },
       {
         "key": "5/11326557/266071",
-        "fingerprint": "5f35b6ab88c61406"
+        "fingerprint": "570736270daa0884"
       },
       {
         "key": "6/6412518/19322",
-        "fingerprint": "dcc1a5b9c064c959"
+        "fingerprint": "43895ef3823617c6"
       },
       {
         "key": "7/83287753/-51764",
-        "fingerprint": "431e83d843e712ed"
+        "fingerprint": "e183aff2794051d6"
       },
       {
         "key": "8/49167057/-22003",
-        "fingerprint": "62f9f5ee6c3dee14"
+        "fingerprint": "72724c040798f6bb"
       },
       {
         "key": "9/7389430/-11900",
-        "fingerprint": "bd7510a19ec6751c"
+        "fingerprint": "f632fd8b4e186092"
       },
       {
         "key": "10/12689760/-1209",
-        "fingerprint": "0eb2bf209edc07e7"
+        "fingerprint": "6fb9dce66771701d"
       },
       {
         "key": "11/3566523/-3902",
-        "fingerprint": "09c215aec187a65c"
+        "fingerprint": "8edb9e20cfe5d7bb"
       },
       {
         "key": "12/3159931/655",
@@ -138,7 +138,7 @@
       },
       {
         "key": "0/15020740607/-10945687",
-        "fingerprint": "06fcf73c484b110c"
+        "fingerprint": "d5f2bf5898e17cbf"
       },
       {
         "key": "0/7510370304/1509399",
@@ -146,7 +146,7 @@
       },
       {
         "key": "2/2671221882/-2172476",
-        "fingerprint": "4abe65b25afaa753"
+        "fingerprint": "fa29a7638cf1c230"
       },
       {
         "key": "4/84535864/672346",
@@ -158,11 +158,11 @@
       },
       {
         "key": "8/30356664/-38939",
-        "fingerprint": "37e052f8517a22aa"
+        "fingerprint": "bcdf7cfd4619e317"
       },
       {
         "key": "12/3285794/2929",
-        "fingerprint": "9ceda12465ad93fe"
+        "fingerprint": "75a5edbff2be0498"
       }
     ],
     "orbital": [
@@ -176,7 +176,7 @@
       },
       {
         "key": "2/8296676/11250",
-        "fingerprint": "0038cfbacea1e696"
+        "fingerprint": "675152373406617f"
       },
       {
         "key": "3/4163623/-5625",
@@ -192,19 +192,19 @@
       },
       {
         "key": "6/1356136/-535",
-        "fingerprint": "347ff8dc047caf31"
+        "fingerprint": "8cdebaacb707f166"
       },
       {
         "key": "7/702009/61",
-        "fingerprint": "72e78f4c9f3f0deb"
+        "fingerprint": "fcd4cc924afa5165"
       },
       {
         "key": "8/463783/-174",
-        "fingerprint": "484c71eecbf14a1c"
+        "fingerprint": "a94afe73207401d0"
       },
       {
         "key": "9/115951/55",
-        "fingerprint": "3750783f82ee5585"
+        "fingerprint": "3e1f8c21cb4438a1"
       },
       {
         "key": "10/128849/12",
@@ -216,19 +216,19 @@
       },
       {
         "key": "12/1502/4",
-        "fingerprint": "1474a3aa106ddca3"
+        "fingerprint": "296b80b4547c7885"
       },
       {
         "key": "0/182603775/27580",
-        "fingerprint": "2b5df709676ee858"
+        "fingerprint": "6d97eeef31f03e73"
       },
       {
         "key": "0/91301888/-29815",
-        "fingerprint": "a94f08955e76f742"
+        "fingerprint": "1450ec82188d32a0"
       },
       {
         "key": "2/24956526/-6228",
-        "fingerprint": "c812fb7ad333c39a"
+        "fingerprint": "3ed97004543bf0b5"
       },
       {
         "key": "4/9768889/-727",
@@ -240,11 +240,11 @@
       },
       {
         "key": "8/624890/6",
-        "fingerprint": "56cd8502d7124d14"
+        "fingerprint": "9817c424b333493d"
       },
       {
         "key": "12/3434/10",
-        "fingerprint": "d6dfa30a910ece93"
+        "fingerprint": "729070fb8884208a"
       }
     ],
     "small": [
@@ -340,7 +340,7 @@
       },
       {
         "key": "2/1744285/37500",
-        "fingerprint": "1685208e02f6e1a9"
+        "fingerprint": "f97f96f7713f9110"
       },
       {
         "key": "3/144904/-18750",
@@ -372,11 +372,11 @@
       },
       {
         "key": "10/6364/-23",
-        "fingerprint": "df54295f0e97351b"
+        "fingerprint": "cc37e0f481599943"
       },
       {
         "key": "11/1458/45",
-        "fingerprint": "c7c5bbfe4ca814f8"
+        "fingerprint": "899d37d0c37e4c67"
       },
       {
         "key": "12/368/1",
@@ -392,7 +392,7 @@
       },
       {
         "key": "2/725893/-21978",
-        "fingerprint": "3c99e27185aff901"
+        "fingerprint": "a0c2e9df90da684f"
       },
       {
         "key": "4/494773/-3284",
@@ -408,7 +408,7 @@
       },
       {
         "key": "12/451/36",
-        "fingerprint": "28b09b98490704ff"
+        "fingerprint": "3d18ac5ad727389b"
       }
     ]
   }

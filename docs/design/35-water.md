@@ -109,6 +109,16 @@ network is grown on the uncarved ground. `createWater(ctx)` answers `waterAt`; t
 `waterSurface`, `waterFlow` and `waterKind`. Details and the open choices: decision
 `2026-12-08-water-carve-choices` (proposed), question `2026-12-08-overview-inland-water`.
 
+**As built (nested fine lattice, issue #340, 2026-12-08).** When a ring's province lattice is
+coarser than 4 km (orbital at 32 km, tuned at 64 km, great at 8,388 km), each coarse cell is
+refined recursively on demand in `packages/worldgen/src/water/fine/` into `16x16`
+sub-lattices down to 2–4 km leaf cells (1 level on orbital -> 2,048 m and tuned -> 4,096 m,
+3 levels on great -> 2,048 m). Adjacent cells agree bit for bit on shared boundary crossings
+(edge midpoint for cardinal neighbours, shared corner for diagonal neighbours, float32
+midpoint level, discharge, and ephemeral flag), and province border crossings are preserved
+down to the leaf cells. `valley.ts` uses cached leaf `ProvinceCarve` blocks on those rings,
+leaving small and bishop untouched.
+
 ### River size
 
 Discharge comes from the area upstream times rainfall from the climate fields (03).
