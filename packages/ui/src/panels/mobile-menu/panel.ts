@@ -213,6 +213,7 @@ const panel: Panel = {
       if (!active || sheet.open || !SHEET_HOTKEYS.has(e.code)) return;
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isTypingTarget(e.target)) return;
+      if (doc.querySelector('dialog[open]') || host.classList.contains('aw-clean')) return;
       openSheet();
     };
     doc.addEventListener('keydown', onHotkey, { capture: true });

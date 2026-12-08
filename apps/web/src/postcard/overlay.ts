@@ -511,7 +511,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     }
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.code !== 'KeyP') return;
-    if (isEditableTarget(e.target)) return;
+    if (isEditableTarget(e.target) || doc.querySelector('dialog[open]')) return;
     e.preventDefault();
     void capture();
   };

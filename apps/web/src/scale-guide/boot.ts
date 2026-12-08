@@ -35,8 +35,8 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   let unsubscribeView: (() => void) | undefined;
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (!overlay || e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
-    if (isEditableTarget(e.target)) return;
+    if (!overlay || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
+    if (isEditableTarget(e.target) || doc.querySelector('dialog[open]')) return;
     if (e.code === 'KeyV') {
       e.preventDefault();
       overlay.toggle();

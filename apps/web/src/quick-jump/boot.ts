@@ -242,7 +242,10 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   const onKeyDown = (ev: KeyboardEvent) => {
     if (disposed || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (isEditableTarget(ev.target)) return;
-    if (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T') {
+    if (!ev.shiftKey && (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T')) {
+      if (!active && typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+        return;
+      }
       ev.preventDefault();
       ev.stopImmediatePropagation();
       setActive(!active);

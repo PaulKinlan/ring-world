@@ -207,4 +207,38 @@ describe('quick-jump interactive overlay (#169)', () => {
     detach();
     expect(unsubCount()).toBe(1);
   });
+
+  it('ignores KeyT and Shift+T while a modal dialog is open (#836)', async () => {
+    const { app } = mockApp(true);
+    const detach = attachQuickJump(app, { hoverThrottleMs: 0, fadeMs: 0 });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const overlay = document.querySelector<HTMLDivElement>('div[data-flag="quick-jump-overlay"]');
+    expect(overlay?.hidden).toBe(true);
+
+    // Shift+T must not activate targeting.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'T', code: 'KeyT', shiftKey: true, bubbles: true }),
+    );
+    expect(overlay?.hidden).toBe(true);
+
+    // KeyT while a modal <dialog open> is active must neither activate targeting nor swallow the key.
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    let sawKeyInDialog = false;
+    dialog.addEventListener('keydown', () => {
+      sawKeyInDialog = true;
+    });
+    dialog.showModal();
+    try {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }));
+      expect(overlay?.hidden).toBe(true);
+      expect(sawKeyInDialog).toBe(true);
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+  });
 });
