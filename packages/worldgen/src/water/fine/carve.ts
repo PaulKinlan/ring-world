@@ -51,11 +51,55 @@ const VALLEY_PER_WIDTH = 6;
 const VALLEY_MAX_CELL_SHARE = 0.45;
 const LAKE_MAX_CARVE_M = 150;
 const LAKE_MIN_CARVE_M = 3;
+/** Halo padding (cells) around each leaf block's CSR bucket grid so edge/diagonal segments are never clipped. */
+const FINE_BUCKET_PAD = 1;
+/** Maximum overhang (share of a fine cell) for exterior province-border crossing endpoints so reach stays inside the 1-cell halo. */
+const BORDER_OVERHANG_SHARE = 0.25;
+
+const EMPTY_F64 = new Float64Array(0);
+const EMPTY_U8 = new Uint8Array(0);
+const EMPTY_I32 = new Int32Array(0);
 
 function valleyRadius(halfW: number, cellM: number): number {
   const r = halfW + VALLEY_BASE_M + VALLEY_PER_WIDTH * 2 * halfW;
   const cap = VALLEY_MAX_CELL_SHARE * cellM;
   return Math.min(r, cap);
+}
+
+/**
+ * Ray-clamp an exterior crossing endpoint `(qx, qy)` from interior cell centre `(px, py)`
+ * onto `[-margin, spanS + margin] x [-margin, spanU + margin]` so coarse Voronoi offsets
+ * never create multi-cell overhangs or meanders outside the 1-cell bucket halo.
+ */
+function clampCrossingEndpoint(
+  px: number,
+  py: number,
+  qx: number,
+  qy: number,
+  spanS: number,
+  spanU: number,
+  margin: number,
+  out: [number, number],
+): void {
+  const minX = -margin;
+  const maxX = spanS + margin;
+  const minY = -margin;
+  const maxY = spanU + margin;
+  if (qx >= minX && qx <= maxX && qy >= minY && qy <= maxY) {
+    out[0] = qx;
+    out[1] = qy;
+    return;
+  }
+  const dx = qx - px;
+  const dy = qy - py;
+  let t = 1;
+  if (dx < 0 && qx < minX) t = Math.min(t, (minX - px) / dx);
+  else if (dx > 0 && qx > maxX) t = Math.min(t, (maxX - px) / dx);
+  if (dy < 0 && qy < minY) t = Math.min(t, (minY - py) / dy);
+  else if (dy > 0 && qy > maxY) t = Math.min(t, (maxY - py) / dy);
+  t = clamp(t, 0, 1);
+  out[0] = px + dx * t;
+  out[1] = py + dy * t;
 }
 
 /** Build a `ProvinceCarve` block from one leaf `SubLattice`. Pure and deterministic. */
@@ -114,6 +158,10 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
   const segs: number[][] = [];
   const pa: [number, number] = [0, 0];
   const pb: [number, number] = [0, 0];
+  const pc: [number, number] = [0, 0];
+  const spanS = nx * cellM;
+  const spanU = ny * cellM;
+  const borderMargin = BORDER_OVERHANG_SHARE * cellM;
   const isChannel = (f: number) => (f & (CELL_RIVER | CELL_STREAM)) !== 0;
   const kindOf = (f: number) =>
     ((f & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) | ((f & CELL_EPHEMERAL) !== 0 ? SEG_DRY : 0);
@@ -181,12 +229,22 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
         if (!out) continue;
         let bx = out.sM - sub.originS;
         bx -= Math.round((bx - pa[0]) / C) * C;
-        const shape = channelShape(out.dischargeM3s);
-        push(
+        clampCrossingEndpoint(
           pa[0],
           pa[1],
           bx,
           out.uM - sub.originU,
+          spanS,
+          spanU,
+          borderMargin,
+          pc,
+        );
+        const shape = channelShape(out.dischargeM3s);
+        push(
+          pa[0],
+          pa[1],
+          pc[0],
+          pc[1],
           lv,
           Math.fround(out.heightM),
           w,
@@ -262,12 +320,13 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
     centre(x.cell, pb);
     let ax = x.sM - sub.originS;
     ax -= Math.round((ax - pb[0]) / C) * C;
+    clampCrossingEndpoint(pb[0], pb[1], ax, x.uM - sub.originU, spanS, spanU, borderMargin, pc);
     const shape = channelShape(x.dischargeM3s);
     const segFlags =
       ((fc & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) | (x.ephemeral ? SEG_DRY : 0);
     push(
-      ax,
-      x.uM - sub.originU,
+      pc[0],
+      pc[1],
       pb[0],
       pb[1],
       Math.fround(x.heightM),
@@ -285,6 +344,7 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
 
   const count = segs.length;
   const field = (k: number) => {
+    if (count === 0) return EMPTY_F64;
     const a = new Float64Array(count);
     for (let i = 0; i < count; i++) a[i] = (segs[i] as number[])[k] as number;
     return a;
@@ -294,43 +354,54 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
   const bx = field(2);
   const by = field(3);
   const reach = field(15);
-  const flags = new Uint8Array(count);
+  const flags = count === 0 ? EMPTY_U8 : new Uint8Array(count);
   for (let i = 0; i < count; i++) flags[i] = (segs[i] as number[])[16] as number;
 
-  // CSR bucket grid per sub-cell.
-  const counts = new Int32Array(n + 1);
-  const rg = [0, 0, 0, 0];
-  const cellRange = (i: number): void => {
-    const r = reach[i] as number;
-    const x0 = Math.min(ax[i] as number, bx[i] as number) - r;
-    const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
-    const y0 = Math.min(ay[i] as number, by[i] as number) - r;
-    const y1 = Math.max(ay[i] as number, by[i] as number) + r;
-    rg[0] = Math.max(0, Math.floor(x0 / cellM));
-    rg[1] = Math.min(nx - 1, Math.floor(x1 / cellM));
-    rg[2] = Math.max(0, Math.floor(y0 / cellM));
-    rg[3] = Math.min(ny - 1, Math.floor(y1 / cellM));
-  };
-  for (let i = 0; i < count; i++) {
-    cellRange(i);
-    for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
-      for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-        const at = j * nx + k + 1;
-        counts[at] = (counts[at] as number) + 1;
+  // CSR bucket grid with a 1-cell halo (`[-1..nx] x [-1..ny]`) so channel segments crossing
+  // leaf edges, diagonal corners or province borders remain queryable in adjacent blocks.
+  const bnx = nx + 2 * FINE_BUCKET_PAD;
+  const bny = ny + 2 * FINE_BUCKET_PAD;
+  const bn = bnx * bny;
+  let bucketStart: Int32Array;
+  let bucketItems: Int32Array;
+  if (count === 0) {
+    bucketStart = new Int32Array(bn + 1);
+    bucketItems = EMPTY_I32;
+  } else {
+    const counts = new Int32Array(bn + 1);
+    const rg = [0, 0, 0, 0];
+    const cellRange = (i: number): void => {
+      const r = reach[i] as number;
+      const x0 = Math.min(ax[i] as number, bx[i] as number) - r;
+      const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
+      const y0 = Math.min(ay[i] as number, by[i] as number) - r;
+      const y1 = Math.max(ay[i] as number, by[i] as number) + r;
+      rg[0] = Math.max(-FINE_BUCKET_PAD, Math.floor(x0 / cellM));
+      rg[1] = Math.min(nx - 1 + FINE_BUCKET_PAD, Math.floor(x1 / cellM));
+      rg[2] = Math.max(-FINE_BUCKET_PAD, Math.floor(y0 / cellM));
+      rg[3] = Math.min(ny - 1 + FINE_BUCKET_PAD, Math.floor(y1 / cellM));
+    };
+    for (let i = 0; i < count; i++) {
+      cellRange(i);
+      for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
+        for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
+          const at = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD) + 1;
+          counts[at] = (counts[at] as number) + 1;
+        }
       }
     }
-  }
-  for (let k = 0; k < n; k++) counts[k + 1] = (counts[k + 1] as number) + (counts[k] as number);
-  const bucketStart = counts.slice();
-  const fill = counts.slice();
-  const bucketItems = new Int32Array(counts[n] as number);
-  for (let i = 0; i < count; i++) {
-    cellRange(i);
-    for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
-      for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-        const cell = j * nx + k;
-        bucketItems[fill[cell] as number] = i;
-        fill[cell] = (fill[cell] as number) + 1;
+    for (let k = 0; k < bn; k++) counts[k + 1] = (counts[k + 1] as number) + (counts[k] as number);
+    bucketStart = counts.slice();
+    const fill = counts.slice();
+    bucketItems = new Int32Array(counts[bn] as number);
+    for (let i = 0; i < count; i++) {
+      cellRange(i);
+      for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
+        for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
+          const cell = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD);
+          bucketItems[fill[cell] as number] = i;
+          fill[cell] = (fill[cell] as number) + 1;
+        }
       }
     }
   }
@@ -425,6 +496,7 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
     flags,
     bucketStart,
     bucketItems,
+    bucketPad: FINE_BUCKET_PAD,
     lakeIndex,
     lakeLevel,
     lakeDepth,
@@ -474,6 +546,10 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
   }
   const hit = cache.get(blockKey);
   if (hit) {
+    if (cache.size > MAX_FINE_CARVE_BLOCKS >> 1) {
+      cache.delete(blockKey);
+      cache.set(blockKey, hit);
+    }
     return hit;
   }
 
@@ -497,8 +573,40 @@ export function fineCarveBlockAt(ctx: RingContext, sAbs: number, u: number): Pro
 }
 
 /**
+ * Regular 2-D grid view of the leaf `ProvinceCarve` blocks gathered for a region so
+ * `carveInSet` indexes the 1–4 blocks around each vertex (and the 2x2 cross-block lake
+ * stencil) in O(1) time even on coarse L12 tiles spanning up to 100 leaf blocks.
+ */
+export interface FineCarveGrid {
+  blockM: number;
+  cellM: number;
+  subDiv: number;
+  blocksAround: number;
+  bi0: number;
+  bj0: number;
+  cols: number;
+  rows: number;
+  blocks: (ProvinceCarve | null)[];
+}
+
+export function createFineCarveGrid(): FineCarveGrid {
+  return {
+    blockM: 0,
+    cellM: 0,
+    subDiv: 0,
+    blocksAround: 1,
+    bi0: 0,
+    bj0: 0,
+    cols: 0,
+    rows: 0,
+    blocks: [],
+  };
+}
+
+/**
  * Collect every prepared leaf `ProvinceCarve` block whose fine-cell reach overlaps
  * `[sMid - halfS, sMid + halfS] x [u0, u1]` in canonical block-coordinate order.
+ * When `gridOut` is provided, also populates the O(1) block lookup grid (reusing `gridOut.blocks`).
  * Allocates nothing on the warm cache path.
  */
 export function gatherFineCarves(
@@ -508,8 +616,14 @@ export function gatherFineCarves(
   u0: number,
   u1: number,
   out: ProvinceCarve[],
+  gridOut?: FineCarveGrid,
 ): void {
   out.length = 0;
+  if (gridOut) {
+    gridOut.cols = 0;
+    gridOut.rows = 0;
+    gridOut.blocks.length = 0;
+  }
   if (!needsFineLattice(ctx)) return;
   const C = ctx.spec.circumferenceM;
   const blockM = fineBlockEdgeM(ctx);
@@ -526,13 +640,29 @@ export function gatherFineCarves(
   const bi1 = Math.min(Math.floor(sMax / blockM), bi0 + blocksAround - 1);
   const bj0 = Math.floor(uMin / blockM);
   const bj1 = Math.floor(uMax / blockM);
+  const cols = bi1 - bi0 + 1;
+  const rows = bj1 - bj0 + 1;
 
+  if (gridOut) {
+    gridOut.blockM = blockM;
+    gridOut.cellM = pad;
+    gridOut.subDiv = Math.round(blockM / pad);
+    gridOut.blocksAround = blocksAround;
+    gridOut.bi0 = bi0;
+    gridOut.bj0 = bj0;
+    gridOut.cols = cols;
+    gridOut.rows = rows;
+    gridOut.blocks.length = cols * rows;
+  }
+
+  let idx = 0;
   for (let bj = bj0; bj <= bj1; bj++) {
     const uSample = clamp((bj + 0.5) * blockM, -half, half);
     for (let bi = bi0; bi <= bi1; bi++) {
       const wbi = floorMod(bi, blocksAround);
       const sSample = floorMod((wbi + 0.5) * blockM, C);
       const block = fineCarveBlockAt(ctx, sSample, uSample);
+      if (gridOut) gridOut.blocks[idx++] = block;
       if (block) out.push(block);
     }
   }

@@ -14,7 +14,9 @@ import { type RingContext, ringContext } from '../../context/ring-context.ts';
 import { heightAt } from '../../terrain/layers.ts';
 import { generateTile } from '../../terrain/tile.ts';
 import type { ProvinceCarve } from '../carve/prepare.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo } from '../carve/valley.ts';
 import { provinceCrossings } from '../network/crossings.ts';
+import { LAKE_CLOSED, LAKE_EPHEMERAL, LAKE_SALTY } from '../network/lakes.ts';
 import { generateWaterNetwork } from '../network/network.ts';
 import { provinceIdAt } from '../network/province.ts';
 import {
@@ -33,6 +35,7 @@ import {
 import { createWater } from '../water-at.ts';
 import {
   clearFineCarveCache,
+  createFineCarveGrid,
   fineBlockEdgeM,
   fineCarveBlockAt,
   gatherFineCarves,
@@ -170,7 +173,7 @@ describe('nested fine lattice geometry & scale selection (#340)', () => {
     expect(subDivForCellM(4096)).toBe(1);
     expect(subDivForCellM(8192)).toBe(8);
     expect(subDivForCellM(16384)).toBe(8);
-    expect(subDivForCellM(32768)).toBe(16);
+    expect(subDivForCellM(32768)).toBe(8);
     expect(subDivForCellM(65536)).toBe(16);
     expect(subDivForCellM(131072)).toBe(8);
     expect(subDivForCellM(8388608)).toBe(16);
@@ -389,6 +392,7 @@ describe('boundary crossing agreement (cardinal, diagonal, wrap & province borde
           uM: uIn,
           heightM: Math.fround(baseH + 5),
           dischargeM3s: 5000,
+          perennialM3s: 0,
           ephemeral: true,
           dir: 0,
           cell: cellIdx,
@@ -400,6 +404,7 @@ describe('boundary crossing agreement (cardinal, diagonal, wrap & province borde
           uM: uOut,
           heightM: Math.fround(baseH - 5),
           dischargeM3s: 5000,
+          perennialM3s: 0,
           ephemeral: true,
           dir: 1,
           cell: cellIdx,
@@ -430,6 +435,373 @@ describe('boundary crossing agreement (cardinal, diagonal, wrap & province borde
       at = downIndex(sub, at);
     }
     expect(checked).toBeGreaterThan(0);
+  });
+
+  it('preserves fractional perennial discharge across mixed inflows and recursive levels', () => {
+    const ctx = getCtx('great');
+    const provId = provinceIdAt(ctx, Math.floor(ctx.tilesAround0 / 3), 0, ctx.halfWidthM * 0.15);
+    const root = networkAsGrid(generateWaterNetwork(ctx, provId), ctx);
+    let cellIdx = -1;
+    for (let c = 0; c < root.flags.length; c++) {
+      const f = root.flags[c] as number;
+      if (
+        (f & CELL_IN) !== 0 &&
+        (f & (CELL_SEA | CELL_LAKE)) === 0 &&
+        (root.levelM[c] as number) > 100
+      ) {
+        cellIdx = c;
+        break;
+      }
+    }
+    expect(cellIdx).toBeGreaterThanOrEqual(0);
+
+    // Mixed-source regression (matching network.test.ts:291): 100 m³/s with 51 perennial
+    // (ephemeral=false) + 50 m³/s with 0 perennial (ephemeral=true) entering the same sub-cell
+    // of an arid parent -> 51 / 150 = 0.34 < 0.5 -> must remain CELL_EPHEMERAL and preserve the
+    // fractional perennial share through a further recursive refinement step.
+    const ci = cellIdx % root.nx;
+    const cj = Math.floor(cellIdx / root.nx);
+    const sIn = floorMod(root.originS + (ci + 0.25) * root.cellM, ctx.spec.circumferenceM);
+    const uIn = root.originU + (cj + 0.25) * root.cellM;
+    const sOut = floorMod(root.originS + (ci + 0.75) * root.cellM, ctx.spec.circumferenceM);
+    const uOut = root.originU + (cj + 0.75) * root.cellM;
+    const baseH = root.levelM[cellIdx] as number;
+    const cleanDown = new Uint8Array(root.down).fill(DOWN_NONE);
+    cleanDown[cellIdx] = DOWN_OUTFLOW;
+    const syntheticParent: LatticeGrid = {
+      ...root,
+      dry: true,
+      rainMm: 10,
+      down: cleanDown,
+      crossings: [
+        {
+          sM: sIn,
+          uM: uIn,
+          heightM: Math.fround(baseH + 10),
+          dischargeM3s: 100,
+          perennialM3s: 51,
+          ephemeral: false,
+          dir: 0,
+          cell: cellIdx,
+          provinceBorder: true,
+          tag: 'mixed:a',
+        },
+        {
+          sM: sIn,
+          uM: uIn,
+          heightM: Math.fround(baseH + 10),
+          dischargeM3s: 50,
+          perennialM3s: 0,
+          ephemeral: true,
+          dir: 0,
+          cell: cellIdx,
+          provinceBorder: true,
+          tag: 'mixed:b',
+        },
+        {
+          sM: sOut,
+          uM: uOut,
+          heightM: Math.fround(baseH - 10),
+          dischargeM3s: 150,
+          perennialM3s: 51,
+          ephemeral: true,
+          dir: 1,
+          cell: cellIdx,
+          provinceBorder: true,
+          tag: 'mixed:out',
+        },
+      ],
+    };
+
+    const sub = buildSubLattice(ctx, syntheticParent, cellIdx);
+    const inA = sub.crossings.find((x) => x.tag === 'mixed:a');
+    expect(inA).toBeDefined();
+    if (!inA || inA.cell < 0) throw new Error('unreachable');
+    const c = inA.cell;
+    // Total discharge at c is ~150 (+ tiny arid runoff), perennial is ~51 -> < 50% -> ephemeral.
+    expect(((sub.flags[c] as number) & CELL_EPHEMERAL) !== 0).toBe(true);
+    const q = sub.dischargeM3s[c] as number;
+    const qp = sub.perennialM3s[c] as number;
+    expect(qp).toBeGreaterThan(40);
+    expect(qp).toBeLessThan(0.5 * q);
+
+    // Downstream internal crossing from `c` carries the fractional perennialM3s to the next depth.
+    const next = downIndex(sub, c);
+    if (next >= 0) {
+      const ix = internalCrossing(ctx, sub, c, next, 0);
+      expect(ix.perennialM3s).toBeCloseTo(qp, 2);
+      expect(ix.ephemeral).toBe(true);
+    }
+  });
+
+  it('inherits closed salty lake flags during refinement so waterAt keeps standing water', () => {
+    const ctx = getCtx('orbital');
+    const provId = provinceIdAt(ctx, Math.floor(ctx.tilesAround0 / 3), 0, ctx.halfWidthM * 0.15);
+    const root = networkAsGrid(generateWaterNetwork(ctx, provId), ctx);
+    let cellIdx = -1;
+    for (let c = 0; c < root.flags.length; c++) {
+      const f = root.flags[c] as number;
+      const uCell = root.originU + (Math.floor(c / root.nx) + 0.5) * root.cellM;
+      if (
+        Math.abs(uCell) < ctx.halfWidthM * 0.5 &&
+        (f & CELL_IN) !== 0 &&
+        (f & (CELL_SEA | CELL_LAKE)) === 0 &&
+        (root.levelM[c] as number) > 50
+      ) {
+        cellIdx = c;
+        break;
+      }
+    }
+    expect(cellIdx).toBeGreaterThanOrEqual(0);
+
+    // Mark cellIdx as a closed salty arid lake sitting above every sub-cell's ground.
+    const lakeH = Math.fround(5000);
+    const flags = new Uint8Array(root.flags);
+    flags[cellIdx] = CELL_IN | CELL_LAKE | CELL_OUTLET;
+    const levelM = new Float32Array(root.levelM);
+    levelM[cellIdx] = lakeH;
+    const down = new Uint8Array(root.down).fill(DOWN_NONE);
+    const lakeIndex = new Uint16Array(root.lakeIndex).fill(0xffff);
+    lakeIndex[cellIdx] = 0;
+    const syntheticParent: LatticeGrid = {
+      ...root,
+      dry: true,
+      rainMm: 50,
+      flags,
+      levelM,
+      down,
+      lakeIndex,
+      lakes: [
+        {
+          levelM: lakeH,
+          areaM2: root.cellM * root.cellM,
+          maxDepthM: 40,
+          outletCell: -1,
+          cellCount: 1,
+          flags: LAKE_CLOSED | LAKE_SALTY,
+          polygon: new Float32Array(0),
+        },
+      ],
+      crossings: [],
+    };
+
+    const sub = buildSubLattice(ctx, syntheticParent, cellIdx);
+    expect(sub.lakes.length).toBeGreaterThan(0);
+    const refinedLake = sub.lakes[0];
+    expect(refinedLake).toBeDefined();
+    expect(((refinedLake?.flags ?? 0) & LAKE_CLOSED) !== 0).toBe(true);
+    expect(((refinedLake?.flags ?? 0) & LAKE_SALTY) !== 0).toBe(true);
+    expect(((refinedLake?.flags ?? 0) & LAKE_EPHEMERAL) !== 0).toBe(false);
+
+    const carved = prepareSubLattice(ctx, sub);
+    expect(carved.lakeDry[0]).toBe(0);
+
+    // Query via CarveSet fineGrid right in the middle of the refined closed lake -> kind === lake.
+    const blockM = sub.nx * sub.cellM;
+    const fg = createFineCarveGrid();
+    fg.blockM = blockM;
+    fg.cellM = sub.cellM;
+    fg.subDiv = sub.nx;
+    fg.blocksAround = Math.round(ctx.spec.circumferenceM / blockM);
+    fg.bi0 = Math.floor(floorMod(sub.originS, ctx.spec.circumferenceM) / blockM);
+    fg.bj0 = Math.floor(sub.originU / blockM);
+    fg.cols = 1;
+    fg.rows = 1;
+    fg.blocks = [carved];
+    const set = createCarveSet();
+    set.ctx = ctx;
+    set.provinces = [carved];
+    set.fineGrid = fg;
+    const info = emptyWaterInfo();
+    const sMid = floorMod(sub.originS + 0.5 * blockM, ctx.spec.circumferenceM);
+    const uMid = sub.originU + 0.5 * blockM;
+    const h = carveInSet(set, sMid, uMid, lakeH - 5, false, info);
+    expect(h).toBeLessThan(lakeH);
+    expect(info.kind).toBe(WATER_KIND_IDS.lake);
+    expect(info.surfaceM).toBe(lakeH);
+  });
+
+  it('keeps multi-block lakes wet across 2-block edges and 4-block corners without artificial shores', () => {
+    const ctx = getCtx('orbital');
+    const cellM = fineLeafCellM(ctx);
+    const blockM = fineBlockEdgeM(ctx);
+    const subDiv = Math.round(blockM / cellM);
+    const n = subDiv * subDiv;
+    const lakeH = Math.fround(500);
+
+    // Build a 2x2 grid of 4 identical fully-flooded leaf blocks sharing `lakeH`.
+    const makeLakeBlock = (bi: number, bj: number): ProvinceCarve => ({
+      provinceId: bi * 10 + bj,
+      originS: bi * blockM,
+      originU: bj * blockM,
+      cellM,
+      nx: subDiv,
+      ny: subDiv,
+      spanS: blockM,
+      count: 0,
+      ax: new Float64Array(0),
+      ay: new Float64Array(0),
+      bx: new Float64Array(0),
+      by: new Float64Array(0),
+      sa: new Float64Array(0),
+      sb: new Float64Array(0),
+      ha: new Float64Array(0),
+      hb: new Float64Array(0),
+      da: new Float64Array(0),
+      db: new Float64Array(0),
+      va: new Float64Array(0),
+      vb: new Float64Array(0),
+      valley: new Float64Array(0),
+      m1: new Float64Array(0),
+      m2: new Float64Array(0),
+      reach: new Float64Array(0),
+      flags: new Uint8Array(0),
+      bucketStart: new Int32Array((subDiv + 2) * (subDiv + 2) + 1),
+      bucketItems: new Int32Array(0),
+      bucketPad: 1,
+      lakeIndex: new Uint16Array(n).fill(0),
+      lakeLevel: Float64Array.from([lakeH]),
+      lakeDepth: Float64Array.from([30]),
+      lakeDry: Uint8Array.from([0]),
+      lakeNear: new Uint8Array(n).fill(1),
+      gullyDir: new Uint8Array(n).fill(255),
+    });
+
+    const b00 = makeLakeBlock(2, 0);
+    const b10 = makeLakeBlock(3, 0);
+    const b01 = makeLakeBlock(2, 1);
+    const b11 = makeLakeBlock(3, 1);
+    const fg = createFineCarveGrid();
+    fg.blockM = blockM;
+    fg.cellM = cellM;
+    fg.subDiv = subDiv;
+    fg.blocksAround = Math.round(ctx.spec.circumferenceM / blockM);
+    fg.bi0 = 2;
+    fg.bj0 = 0;
+    fg.cols = 2;
+    fg.rows = 2;
+    fg.blocks = [b00, b10, b01, b11];
+    const set = createCarveSet();
+    set.ctx = ctx;
+    set.provinces = [b00, b10, b01, b11];
+    set.fineGrid = fg;
+
+    // 2-block vertical edge, 2-block horizontal edge, and exact 4-block corner must all stay wet.
+    const probes: [number, number][] = [
+      [3 * blockM, 0.5 * blockM],
+      [2.5 * blockM, 1 * blockM],
+      [3 * blockM, 1 * blockM],
+      [3 * blockM - 1, 1 * blockM + 1],
+    ];
+    const info = emptyWaterInfo();
+    for (const [s, u] of probes) {
+      const carved = carveInSet(set, s, u, lakeH + 5, false, info);
+      expect(carved).toBeLessThan(lakeH);
+      expect(info.kind).toBe(WATER_KIND_IDS.lake);
+      expect(info.surfaceM).toBe(lakeH);
+    }
+  });
+
+  it('preserves river reach across leaf-block boundaries and diagonal crossing quadrants via 1-cell halos', () => {
+    const ctx = getCtx('orbital');
+    const provId = provinceIdAt(ctx, Math.floor(ctx.tilesAround0 / 3), 0, ctx.halfWidthM * 0.15);
+    const root = networkAsGrid(generateWaterNetwork(ctx, provId), ctx);
+    let cellIdx = -1;
+    for (let c = 0; c < root.flags.length; c++) {
+      const f = root.flags[c] as number;
+      if (
+        (f & CELL_IN) !== 0 &&
+        (f & (CELL_SEA | CELL_LAKE)) === 0 &&
+        (root.levelM[c] as number) > 100
+      ) {
+        cellIdx = c;
+        break;
+      }
+    }
+    expect(cellIdx).toBeGreaterThanOrEqual(0);
+
+    // Place a large wet river entering at the exact bottom-left corner (0, 0) of `cellIdx`
+    // (as in a diagonal crossing from the SW neighbour). Its inflow segment starts at (0, 0),
+    // so points in the NW (-dx, +dy) and SE (+dx, -dy) quadrants outside the leaf block must
+    // still query that segment through the 1-cell CSR bucket halo.
+    const ci = cellIdx % root.nx;
+    const cj = Math.floor(cellIdx / root.nx);
+    const originS = root.originS + ci * root.cellM;
+    const originU = root.originU + cj * root.cellM;
+    const baseH = root.levelM[cellIdx] as number;
+    const cleanDown = new Uint8Array(root.down).fill(DOWN_NONE);
+    cleanDown[cellIdx] = DOWN_OUTFLOW;
+    const syntheticParent: LatticeGrid = {
+      ...root,
+      dry: false,
+      rainMm: 800,
+      down: cleanDown,
+      crossings: [
+        {
+          sM: floorMod(originS, ctx.spec.circumferenceM),
+          uM: originU,
+          heightM: Math.fround(baseH),
+          dischargeM3s: 12_000,
+          perennialM3s: 12_000,
+          ephemeral: false,
+          dir: 0,
+          cell: cellIdx,
+          provinceBorder: false,
+          tag: 'diag:corner-in',
+        },
+        {
+          sM: floorMod(originS + root.cellM, ctx.spec.circumferenceM),
+          uM: originU + root.cellM,
+          heightM: Math.fround(baseH - 20),
+          dischargeM3s: 12_000,
+          perennialM3s: 12_000,
+          ephemeral: false,
+          dir: 1,
+          cell: cellIdx,
+          provinceBorder: false,
+          tag: 'diag:corner-out',
+        },
+      ],
+    };
+
+    const sub = buildSubLattice(ctx, syntheticParent, cellIdx);
+    const carved = prepareSubLattice(ctx, sub);
+    expect(carved.bucketPad).toBe(1);
+
+    const blockM = sub.nx * sub.cellM;
+    const biSelf = Math.floor(floorMod(sub.originS, ctx.spec.circumferenceM) / blockM);
+    const bjSelf = Math.floor(sub.originU / blockM);
+    const fg = createFineCarveGrid();
+    fg.blockM = blockM;
+    fg.cellM = sub.cellM;
+    fg.subDiv = sub.nx;
+    fg.blocksAround = Math.round(ctx.spec.circumferenceM / blockM);
+    fg.bi0 = biSelf - 1;
+    fg.bj0 = bjSelf - 1;
+    fg.cols = 2;
+    fg.rows = 2;
+    fg.blocks = [null, null, null, carved];
+    const set = createCarveSet();
+    set.ctx = ctx;
+    set.provinces = [carved];
+    set.fineGrid = fg;
+
+    // Query in the NW (-5 m, +5 m) and SE (+5 m, -5 m) quadrants just outside corner (0, 0):
+    // both lie inside the 1-cell halo of `carved` and within the river's channel half-width.
+    const info = emptyWaterInfo();
+    const cornerS = floorMod(sub.originS, ctx.spec.circumferenceM);
+    const cornerU = sub.originU;
+    for (const [ds, du] of [
+      [-5, 5],
+      [5, -5],
+      [-5, -5],
+    ] as const) {
+      const qS = floorMod(cornerS + ds, ctx.spec.circumferenceM);
+      const qU = cornerU + du;
+      const h = carveInSet(set, qS, qU, baseH + 20, false, info);
+      expect(h).toBeLessThan(baseH);
+      expect(info.kind).toBe(WATER_KIND_IDS.river);
+    }
   });
 });
 
@@ -571,6 +943,36 @@ describe('budget', () => {
           `cached lookup ${lookupUs.toFixed(3)} us`,
       );
       expect(perLeafMs).toBeLessThan(10 * BUDGETS.waterNetworkMs);
+    }
+  }, 60_000);
+
+  // Measure cold and warm L12 tile generation on orbital, tuned and great (issue #340 / PR #452).
+  it('bounds cold and warm L12 tile generation with O(1) fine-grid lookup', () => {
+    for (const preset of LARGE_PRESETS) {
+      const ctx = getCtx(preset);
+      // Warm depth-0 province network (budgeted separately under waterNetworkMs) then clear fine caches.
+      generateTile(ctx, { level: 12, ts: 0, tu: 0 });
+      clearFineCarveCache(ctx);
+      clearFineLatticeCache(ctx);
+      // Re-warm just the depth-0 root grid for the L12 tile centre so we measure leaf prep + tile gen.
+      const centerS = floorMod(131_072, ctx.spec.circumferenceM);
+      const prov = provinceIdAt(ctx, Math.floor(centerS / TILE_BASE_M), 0, 0);
+      expect(prov).toBeGreaterThanOrEqual(0);
+
+      const tCold0 = performance.now();
+      const coldTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
+      const coldMs = performance.now() - tCold0;
+
+      const tWarm0 = performance.now();
+      const warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
+      const warmMs = performance.now() - tWarm0;
+
+      expect(warmTile.heights).toEqual(coldTile.heights);
+      console.log(
+        `L12 tile ${preset}: cold=${coldMs.toFixed(2)} ms (incl. depth-0 + fine prep), warm=${warmMs.toFixed(2)} ms (budget ${BUDGETS.tileGenMs} ms)`,
+      );
+      // Real budget: BUDGETS.tileGenMs (4 ms); test limit 10x = 40 ms on warm tile (AGENTS.md rule 9).
+      expect(warmMs).toBeLessThan(10 * BUDGETS.tileGenMs);
     }
   }, 60_000);
 });

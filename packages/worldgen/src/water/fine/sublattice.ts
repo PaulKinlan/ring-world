@@ -24,8 +24,9 @@ import {
   type Lake,
   MAX_LAKE_SHARE,
 } from '../network/lakes.ts';
-import { generateWaterNetwork } from '../network/network.ts';
 import {
+  DRY_RAIN_MM,
+  outflowPerennialDischarge,
   provinceIdAt,
   RUNOFF_FRACTION,
   ringWaterGraph,
@@ -33,6 +34,7 @@ import {
   saturateDischarge,
 } from '../network/province.ts';
 import {
+  buildTree,
   CELL_BRAIDED,
   CELL_EPHEMERAL,
   CELL_IN,
@@ -48,6 +50,7 @@ import {
   DOWN_NONE,
   DOWN_OUTFLOW,
   downIndex,
+  finishTree,
   latticeCellM,
   RIVER_Q,
   STREAM_Q,
@@ -73,6 +76,8 @@ export interface SubCrossing {
   readonly heightM: number;
   /** Discharge through the crossing, m³/s. */
   readonly dischargeM3s: number;
+  /** Perennial portion of `dischargeM3s`, m³/s (exact fractional accounting across nesting depths). */
+  readonly perennialM3s: number;
   /** True when the river arriving/leaving is dry most of the time. */
   readonly ephemeral: boolean;
   /** 0 = flows into this lattice, 1 = flows out. */
@@ -109,6 +114,7 @@ export interface LatticeGrid {
   readonly groundM: Float32Array;
   readonly levelM: Float32Array;
   readonly dischargeM3s: Float32Array;
+  readonly perennialM3s: Float32Array;
   readonly widthM: Float32Array;
   readonly depthM: Float32Array;
   readonly speedMps: Float32Array;
@@ -136,18 +142,17 @@ export function needsFineLattice(ctx: RingContext): boolean {
 
 /**
  * Power-of-two subdivision factor for one refinement step from `parentCellM`:
- * - `<= 4,096 m`: `1` (already fine).
+ * - `<= 4,096 m`: `1` (already fine: small 1,024 m, bishop 2,048 m).
  * - `8,192 m`: `8` -> `1,024 m` (8x8 = 64 cells so local tributaries form).
  * - `16,384 m`: `8` -> `2,048 m`.
- * - `32,768 m` (orbital): `16` -> `2,048 m` (16x16 = 256 cells).
+ * - `32,768 m` (orbital, and great depth 2->3): `8` -> `4,096 m` (8x8 = 64 cells, inside Design 35's 1–4 km).
  * - `65,536 m` (tuned): `16` -> `4,096 m` (16x16 = 256 cells, inside Design 35's 1–4 km).
  * - `131,072 m`: `8` -> `16,384 m` -> `8` -> `2,048 m`.
- * - `>= 262,144 m` (incl. great `8,388,608 m`): `16` per step -> `2,048 m` in 3 steps on great.
+ * - `>= 262,144 m` (incl. great `8,388,608 m`): `16` per step -> `32,768 m` -> `8` -> `4,096 m` in 3 steps on great.
  */
 export function subDivForCellM(parentCellM: number): number {
   if (parentCellM <= MAX_FINE_CELL_M) return 1;
-  if (parentCellM === MAX_FINE_CELL_M * 2) return 8;
-  if (parentCellM === MAX_FINE_CELL_M * 4) return 8;
+  if (parentCellM <= MAX_FINE_CELL_M * 8) return 8;
   if (parentCellM === MAX_FINE_CELL_M * 32) return 8;
   return MAX_SUB_DIV;
 }
@@ -173,18 +178,44 @@ export function fineNestingDepth(ctx: RingContext): number {
 }
 
 /** Adapt a depth-0 province `WaterNetwork` into a `LatticeGrid` without copying arrays. */
-export function networkAsGrid(net: WaterNetwork): LatticeGrid {
-  const crossings: SubCrossing[] = net.crossings.map((x) => ({
-    sM: x.sM,
-    uM: x.uM,
-    heightM: Math.fround(x.heightM),
-    dischargeM3s: Math.fround(x.dischargeM3s),
-    ephemeral: x.ephemeral,
-    dir: x.dir,
-    cell: x.cell,
-    provinceBorder: true,
-    tag: `prov:${x.from}->${x.to}`,
-  }));
+export function networkAsGrid(
+  net: WaterNetwork,
+  ctx?: RingContext,
+  qPerennial?: Float64Array,
+): LatticeGrid {
+  const crossings: SubCrossing[] = net.crossings.map((x) => {
+    const qM3s = Math.fround(x.dischargeM3s);
+    const perennialM3s = ctx
+      ? Math.fround(clamp(outflowPerennialDischarge(ctx, x.from), 0, qM3s))
+      : x.ephemeral
+        ? 0
+        : qM3s;
+    return {
+      sM: x.sM,
+      uM: x.uM,
+      heightM: Math.fround(x.heightM),
+      dischargeM3s: qM3s,
+      perennialM3s,
+      ephemeral: x.ephemeral,
+      dir: x.dir,
+      cell: x.cell,
+      provinceBorder: true,
+      tag: `prov:${x.from}->${x.to}`,
+    };
+  });
+  let perennialM3s: Float32Array;
+  if (qPerennial) {
+    perennialM3s = Float32Array.from(qPerennial);
+  } else {
+    const n = net.nx * net.ny;
+    perennialM3s = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const f = net.flags[i] as number;
+      const isChan = (f & (CELL_RIVER | CELL_STREAM)) !== 0;
+      const isDry = (f & CELL_EPHEMERAL) !== 0 || (!isChan && net.dry);
+      perennialM3s[i] = isDry ? 0 : (net.dischargeM3s[i] as number);
+    }
+  }
   return {
     provinceId: net.provinceId,
     depth: 0,
@@ -201,6 +232,7 @@ export function networkAsGrid(net: WaterNetwork): LatticeGrid {
     groundM: net.groundM,
     levelM: net.levelM,
     dischargeM3s: net.dischargeM3s,
+    perennialM3s,
     widthM: net.widthM,
     depthM: net.depthM,
     speedMps: net.speedMps,
@@ -240,15 +272,20 @@ export function internalCrossing(
   const heightM =
     (fromFlag & CELL_LAKE) !== 0 ? Math.fround(lFrom) : Math.fround(0.5 * (lFrom + lTo));
   const dischargeM3s = Math.fround(parent.dischargeM3s[fromIdx] as number);
+  const perennialM3s = Math.fround(clamp(parent.perennialM3s[fromIdx] as number, 0, dischargeM3s));
   const isChan = (fromFlag & (CELL_RIVER | CELL_STREAM)) !== 0;
   const ephemeral =
-    (fromFlag & CELL_EPHEMERAL) !== 0 || (!isChan && (fromFlag & CELL_LAKE) === 0 && parent.dry);
+    (fromFlag & CELL_EPHEMERAL) !== 0 ||
+    (!isChan &&
+      (fromFlag & CELL_LAKE) === 0 &&
+      (dischargeM3s > 0 ? perennialM3s < 0.5 * dischargeM3s : parent.dry));
 
   return {
     sM,
     uM,
     heightM,
     dischargeM3s,
+    perennialM3s,
     ephemeral,
     dir,
     cell: -1,
@@ -572,6 +609,7 @@ export function buildSubLattice(
   const parentIsLake = (parentFlag & CELL_LAKE) !== 0;
   const parentLakeH = parentIsLake ? (parent.levelM[cellIdx] as number) : Number.NEGATIVE_INFINITY;
   let inCount = 0;
+  let seaCount = 0;
   for (let j = 0; j < ny; j++) {
     const uC = originU + (j + 0.5) * cellM;
     if (uC < -half || uC > half) continue;
@@ -582,12 +620,63 @@ export function buildSubLattice(
       flags[idx] = CELL_IN;
       ground[idx] = h;
       inCount++;
-      if (h <= SEA_LEVEL_M) flags[idx] = CELL_IN | CELL_SEA;
+      if (h <= SEA_LEVEL_M) {
+        flags[idx] = CELL_IN | CELL_SEA;
+        seaCount++;
+      }
     }
   }
 
   // 2. Fixed crossings from parent cell boundaries (plus inherited province crossings).
   const { inflows: rawIn, outflow: rawOut } = cellCrossings(ctx, parent, cellIdx);
+
+  // Fast path: every in-cell is open sea and there are no crossings, so skip flood/lakes/channels.
+  if (!parentIsLake && seaCount === inCount && rawIn.length === 0 && !rawOut) {
+    const level32 = new Float32Array(n);
+    const discharge32 = new Float32Array(n);
+    const perennial32 = new Float32Array(n);
+    const depthM = new Float32Array(n);
+    const runoff = (parent.rainMm * 0.001 * cellM * cellM * RUNOFF_FRACTION) / SECONDS_PER_YEAR;
+    const satRunoff = runoff > 0 ? Math.fround(saturateDischarge(runoff)) : 0;
+    const perRunoff = parent.dry ? 0 : satRunoff;
+    for (let idx = 0; idx < n; idx++) {
+      if (((flags[idx] as number) & CELL_IN) === 0) continue;
+      flags[idx] = (flags[idx] as number) | CELL_OUTLET;
+      level32[idx] = SEA_LEVEL_M;
+      discharge32[idx] = satRunoff;
+      perennial32[idx] = perRunoff;
+      depthM[idx] = Math.max(SEA_LEVEL_M - (ground[idx] as number), 0);
+    }
+    return {
+      provinceId: parent.provinceId,
+      depth,
+      pathKey,
+      parentCell: cellIdx,
+      parentCellM: parent.cellM,
+      subDiv,
+      terminal: inCount === 0,
+      originS,
+      originU,
+      cellM,
+      nx,
+      ny,
+      rainMm: parent.rainMm,
+      dry: parent.dry,
+      flags,
+      down,
+      groundM: Float32Array.from(ground),
+      levelM: level32,
+      dischargeM3s: discharge32,
+      perennialM3s: perennial32,
+      widthM: new Float32Array(n),
+      depthM,
+      speedMps: new Float32Array(n),
+      lakeIndex: new Uint16Array(n).fill(0xffff),
+      lakes: [],
+      crossings: [],
+    };
+  }
+
   const crossings: SubCrossing[] = [];
   let minInflowM = Number.POSITIVE_INFINITY;
   for (const x of rawIn) {
@@ -627,18 +716,9 @@ export function buildSubLattice(
     heap.push(outCrossing.heightM, outCell);
   }
 
-  let hasSea = false;
-  for (let idx = 0; idx < n; idx++) {
-    if (idx === outCell || ((flags[idx] as number) & CELL_SEA) === 0) continue;
-    hasSea = true;
-    level[idx] = SEA_LEVEL_M;
-    flags[idx] = (flags[idx] as number) | CELL_OUTLET;
-    visited[idx] = 1;
-    heap.push(SEA_LEVEL_M, idx);
-  }
-
-  // Coarse lake cells preserve a flat lake surface at `parentLakeH` across adjacent lake cells,
-  // while islands and shores rising above `parentLakeH` grow fine tributaries into the lake.
+  // Coarse lake cells preserve a flat lake surface at `parentLakeH` across adjacent lake cells
+  // (including deep lake-bed sub-cells whose ground dips below sea level), while islands and
+  // shores rising above `parentLakeH` grow fine tributaries into the lake.
   let hasParentLake = false;
   if (parentIsLake && parentLakeH > SEA_LEVEL_M) {
     const plId = lakeOutlet.length;
@@ -654,11 +734,21 @@ export function buildSubLattice(
         hasParentLake = true;
         visited[idx] = 1;
         level[idx] = parentLakeH;
-        flags[idx] = (flags[idx] as number) | CELL_LAKE | CELL_OUTLET;
+        flags[idx] = ((flags[idx] as number) & ~CELL_SEA) | CELL_LAKE | CELL_OUTLET;
         lakeRaw[idx] = plId;
         heap.push(parentLakeH, idx);
       }
     }
+  }
+
+  let hasSea = false;
+  for (let idx = 0; idx < n; idx++) {
+    if (visited[idx] || idx === outCell || ((flags[idx] as number) & CELL_SEA) === 0) continue;
+    hasSea = true;
+    level[idx] = SEA_LEVEL_M;
+    flags[idx] = (flags[idx] as number) | CELL_OUTLET;
+    visited[idx] = 1;
+    heap.push(SEA_LEVEL_M, idx);
   }
 
   const flood = (): void => {
@@ -773,7 +863,7 @@ export function buildSubLattice(
     if (x.dir === 0 && x.cell >= 0) {
       q[x.cell] = (q[x.cell] as number) + x.dischargeM3s;
       qExt[x.cell] = (qExt[x.cell] as number) + x.dischargeM3s;
-      if (!x.ephemeral) qPerennial[x.cell] = (qPerennial[x.cell] as number) + x.dischargeM3s;
+      qPerennial[x.cell] = (qPerennial[x.cell] as number) + x.perennialM3s;
     }
   }
   for (let k = orderLength - 1; k >= 0; k--) {
@@ -799,7 +889,7 @@ export function buildSubLattice(
     q[outCell] = outCrossing.dischargeM3s;
     const scale = raw > 0 ? outCrossing.dischargeM3s / raw : 0;
     qExt[outCell] = (qExt[outCell] as number) * scale;
-    qPerennial[outCell] = outCrossing.ephemeral ? 0 : outCrossing.dischargeM3s;
+    qPerennial[outCell] = clamp(outCrossing.perennialM3s, 0, outCrossing.dischargeM3s);
   }
 
   // 6. Closed-basin terminal lakes (when no outflow / sea / parent lake exists).
@@ -902,6 +992,9 @@ export function buildSubLattice(
       polygon: new Float32Array(0),
     });
   };
+  const parentLakeIdx = parentIsLake ? (parent.lakeIndex[cellIdx] as number) : 0xffff;
+  const parentLake = parentLakeIdx !== 0xffff ? parent.lakes[parentLakeIdx] : undefined;
+  const parentLakeFlags = parentLake ? parentLake.flags : parent.dry ? LAKE_EPHEMERAL : 0;
   for (let raw = 0; raw < groups.length; raw++) {
     const cells = groups[raw];
     if (!cells || cells.length === 0) continue;
@@ -911,7 +1004,7 @@ export function buildSubLattice(
         const d = (level[c] as number) - (ground[c] as number);
         if (d > maxD) maxD = d;
       }
-      pushLake(cells, parentLakeH, maxD, -1, parent.dry ? LAKE_EPHEMERAL : 0);
+      pushLake(cells, parentLakeH, maxD, -1, parentLakeFlags);
       continue;
     }
     const closed = closedLakes.has(raw);
@@ -1018,6 +1111,7 @@ export function buildSubLattice(
     groundM: Float32Array.from(ground),
     levelM: level32,
     dischargeM3s: Float32Array.from(q),
+    perennialM3s: Float32Array.from(qPerennial),
     widthM,
     depthM,
     speedMps,
@@ -1047,7 +1141,35 @@ export function cachedRootGrid(ctx: RingContext, provinceId: number): LatticeGri
     m.set(provinceId, hit);
     return hit;
   }
-  const grid = networkAsGrid(generateWaterNetwork(ctx, provinceId));
+  const { build: b, crossings, terminal } = buildTree(ctx, provinceId);
+  const finished = finishTree(b);
+  const grid = networkAsGrid(
+    {
+      provinceId,
+      originS: b.originS,
+      originU: b.originU,
+      cellM: b.cellM,
+      nx: b.nx,
+      ny: b.ny,
+      rainMm: Math.fround(b.node.rainMm),
+      dry: b.node.rainMm < DRY_RAIN_MM,
+      terminal,
+      flags: b.flags,
+      down: b.down,
+      groundM: Float32Array.from(b.ground),
+      levelM: Float32Array.from(b.level),
+      dischargeM3s: Float32Array.from(b.q),
+      widthM: finished.widthM,
+      depthM: finished.depthM,
+      speedMps: finished.speedMps,
+      lakeIndex: finished.lakeIndex,
+      crossings,
+      lakes: finished.lakes,
+      features: [],
+    },
+    ctx,
+    b.qPerennial,
+  );
   m.set(provinceId, grid);
   while (m.size > MAX_ROOT_GRIDS) {
     const oldest = m.keys().next().value as number;

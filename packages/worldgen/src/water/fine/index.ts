@@ -1,6 +1,8 @@
 // Nested 1–4 km fine drainage lattice for large rings (orbital, tuned, great; issue #340).
 export {
   clearFineCarveCache,
+  createFineCarveGrid,
+  type FineCarveGrid,
   fineBlockEdgeM,
   fineCarveBlockAt,
   gatherFineCarves,
