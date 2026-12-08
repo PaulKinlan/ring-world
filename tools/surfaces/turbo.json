@@ -1,0 +1,21 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "typecheck": {
+      "inputs": [
+        "*.ts",
+        "src/**",
+        "tsconfig.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ]
+    },
+    "lint": {
+      "inputs": ["*.ts", "src/**", "*.json", "$TURBO_ROOT$/biome.json"]
+    },
+    "test": {
+      "inputs": ["*.ts", "src/**", "package.json", "$TURBO_ROOT$/assets/surfaces/**"]
+    }
+  }
+}
