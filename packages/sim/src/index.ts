@@ -127,7 +127,14 @@ export {
   placePlayer,
   setPlayerGround,
 } from './player/system.ts';
-export type { SurveyWater } from './survey/survey.ts';
+export {
+  findRepairableRelayNear,
+  getArtificialRepairedMask,
+  RELAY_SUBSTATION_RADIUS_M,
+  relaySubstationPosForSegment,
+  repairArtificialSegment,
+} from './survey/artificial-state.ts';
+export type { SurveyArtificialOptions, SurveyWater } from './survey/survey.ts';
 export {
   FLOAT_FEET_DEPTH_M,
   SIM_WATER_METRIC,

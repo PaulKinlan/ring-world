@@ -338,4 +338,73 @@ describe('VramGovernor', () => {
       'nominal:1',
     ]);
   });
+
+  it('guards NaN/non-finite texture descriptors, mip shift wrap, rate limits, and governor knobs (#709)', () => {
+    // Non-finite texture dims/mips/samples must never yield NaN; mipLevelCount > 32 must not wrap.
+    const nanTexBytes = estimateTextureBytes({
+      size: { width: 16, height: Number.NaN, depthOrArrayLayers: Number.POSITIVE_INFINITY },
+      format: 'rgba8unorm',
+      mipLevelCount: Number.NaN,
+      sampleCount: Number.NaN,
+      usage: 0,
+    });
+    expect(Number.isFinite(nanTexBytes)).toBe(true);
+    expect(nanTexBytes).toBe(16 * 1 * 4);
+
+    const normalMips = estimateTextureBytes({
+      size: [16, 16, 1],
+      format: 'rgba8unorm',
+      mipLevelCount: 5,
+      usage: 0,
+    });
+    const excessiveMips = estimateTextureBytes({
+      size: [16, 16, 1],
+      format: 'rgba8unorm',
+      mipLevelCount: 40,
+      usage: 0,
+    });
+    expect(excessiveMips).toBe(normalMips);
+
+    // VramTracker sanitizes NaN reportIntervalMs and ignores non-finite maybeReport/forceReport clocks.
+    const nowMs = 2000;
+    const { device } = makeMockDevice();
+    const tracker = attachVramTracker(device, {
+      reportIntervalMs: Number.NaN,
+      now: () => nowMs,
+    });
+    expect(tracker.maybeReport(Number.NaN)).toBe(false);
+    expect(tracker.maybeReport(2000)).toBe(true);
+    expect(tracker.maybeReport(2500)).toBe(false); // default 1500 ms interval still enforced
+    tracker.forceReport(Number.NaN);
+    expect(tracker.maybeReport(2600)).toBe(false);
+
+    // VramGovernor sanitizes NaN dwellMs, Infinity ceilingBytes, NaN nowMs, and NaN base internalScale.
+    const gov = new VramGovernor({
+      tracker,
+      quality: 'high',
+      ceilingBytes: Number.POSITIVE_INFINITY,
+      dwellMs: Number.NaN,
+      now: () => nowMs,
+    });
+    expect(gov.ceilingBytes).toBe(VRAM_CEILING_BYTES.high);
+
+    const govFinite = new VramGovernor({
+      tracker,
+      quality: 'high',
+      ceilingBytes: 1000,
+      dwellMs: Number.NaN,
+      now: () => nowMs,
+    });
+    const buf = device.createBuffer({ label: 'terrain.a', size: 960, usage: 0 });
+    expect(govFinite.evaluate(1000).pressure).toBe('critical');
+    buf.destroy();
+    // NaN nowMs must not lock recovery; valid timestamps still step down after default 3000 ms dwell.
+    expect(govFinite.evaluate(Number.NaN).pressure).toBe('critical');
+    expect(govFinite.evaluate(2000).pressure).toBe('critical');
+    expect(govFinite.evaluate(5000).pressure).toBe('high');
+
+    const hooks = govFinite.wrapFrameHooks({ internalScale: () => Number.NaN });
+    expect(hooks.internalScale?.('hero', 16)).toBe(0.72);
+    tracker.detach();
+  });
 });

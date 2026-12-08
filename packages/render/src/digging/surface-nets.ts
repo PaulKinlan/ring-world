@@ -102,6 +102,7 @@ export class DigMesherScratch {
 }
 
 function encodeSnorm8(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   const clamped = Math.max(-1, Math.min(1, v));
   const q = Math.round(clamped * 127);
   return q === 0 ? 0 : q;
@@ -192,7 +193,7 @@ function writeTrilinearNormal(
   const ny = -gy;
   const nz = -gz;
   const len = Math.hypot(nx, ny, nz);
-  if (len > 1e-12) {
+  if (Number.isFinite(len) && len > 1e-12) {
     const inv = 1 / len;
     out[0] = nx * inv;
     out[1] = ny * inv;
@@ -229,13 +230,15 @@ function snapBoundaryToHeightField(
   heightAt: (localS: number, localU: number) => number,
   outPos: [number, number, number],
 ): boolean {
+  if (!Number.isFinite(originH)) return false;
   const snapX = snapNegS ? 0 : snapPosS ? spanWorldM : cs * cellWorldM;
   const snapY = snapNegU ? 0 : snapPosU ? spanWorldM : cu * cellWorldM;
   const cornerH = heightAt(snapX, snapY) - originH;
   const inCell =
-    ch === cellDim - 1
+    Number.isFinite(cornerH) &&
+    (ch === cellDim - 1
       ? cornerH >= cellH0 && cornerH <= cellH1
-      : cornerH >= cellH0 && cornerH < cellH1;
+      : cornerH >= cellH0 && cornerH < cellH1);
   if (inCell && v3 >= 0 && v7 <= 0) {
     outPos[0] = snapX;
     outPos[1] = snapY;
@@ -252,17 +255,19 @@ function snapBoundaryToHeightField(
     const u1 = cu * cellWorldM;
     const h0 = heightAt(snapX, u0) - originH;
     const h1 = heightAt(snapX, u1) - originH;
-    const lo = Math.min(h0, h1);
-    const hi = Math.max(h0, h1);
-    // Boundary plane `snapX` sits at `gs1` (`ds = 1`): corners v1 (1,0,0), v3 (1,1,0), v5 (1,0,1), v7 (1,1,1).
-    const faceHasSurface = (v1 >= 0 || v3 >= 0) && (v5 <= 0 || v7 <= 0);
-    if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
-      const clampedU = Math.max(u0, Math.min(u1, py));
-      const t = (clampedU - u0) / cellWorldM;
-      outPos[0] = snapX;
-      outPos[1] = clampedU;
-      outPos[2] = h0 + (h1 - h0) * t;
-      return true;
+    if (Number.isFinite(h0) && Number.isFinite(h1)) {
+      const lo = Math.min(h0, h1);
+      const hi = Math.max(h0, h1);
+      // Boundary plane `snapX` sits at `gs1` (`ds = 1`): corners v1 (1,0,0), v3 (1,1,0), v5 (1,0,1), v7 (1,1,1).
+      const faceHasSurface = (v1 >= 0 || v3 >= 0) && (v5 <= 0 || v7 <= 0);
+      if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
+        const clampedU = Math.max(u0, Math.min(u1, py));
+        const t = (clampedU - u0) / cellWorldM;
+        outPos[0] = snapX;
+        outPos[1] = clampedU;
+        outPos[2] = h0 + (h1 - h0) * t;
+        return true;
+      }
     }
   }
   if (onUFace && !onSFace && cs > 0) {
@@ -270,17 +275,19 @@ function snapBoundaryToHeightField(
     const s1 = cs * cellWorldM;
     const h0 = heightAt(s0, snapY) - originH;
     const h1 = heightAt(s1, snapY) - originH;
-    const lo = Math.min(h0, h1);
-    const hi = Math.max(h0, h1);
-    // Boundary plane `snapY` sits at `gu1` (`du = 1`): corners v2 (0,1,0), v3 (1,1,0), v6 (0,1,1), v7 (1,1,1).
-    const faceHasSurface = (v2 >= 0 || v3 >= 0) && (v6 <= 0 || v7 <= 0);
-    if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
-      const clampedS = Math.max(s0, Math.min(s1, px));
-      const t = (clampedS - s0) / cellWorldM;
-      outPos[0] = clampedS;
-      outPos[1] = snapY;
-      outPos[2] = h0 + (h1 - h0) * t;
-      return true;
+    if (Number.isFinite(h0) && Number.isFinite(h1)) {
+      const lo = Math.min(h0, h1);
+      const hi = Math.max(h0, h1);
+      // Boundary plane `snapY` sits at `gu1` (`du = 1`): corners v2 (0,1,0), v3 (1,1,0), v6 (0,1,1), v7 (1,1,1).
+      const faceHasSurface = (v2 >= 0 || v3 >= 0) && (v6 <= 0 || v7 <= 0);
+      if (faceHasSurface && hi >= cellH0 && lo <= cellH1) {
+        const clampedS = Math.max(s0, Math.min(s1, px));
+        const t = (clampedS - s0) / cellWorldM;
+        outPos[0] = clampedS;
+        outPos[1] = snapY;
+        outPos[2] = h0 + (h1 - h0) * t;
+        return true;
+      }
     }
   }
   return false;
@@ -335,7 +342,8 @@ function emitQuad(
     const crx = e1y * e2z - e1z * e2y;
     const cry = e1z * e2x - e1x * e2z;
     const crz = e1x * e2y - e1y * e2x;
-    if (crx * crx + cry * cry + crz * crz <= 1e-18) return;
+    const areaSq = crx * crx + cry * cry + crz * crz;
+    if (!Number.isFinite(areaSq) || areaSq <= 1e-18) return;
     idx[out++] = i0;
     idx[out++] = i1;
     idx[out++] = i2;
@@ -568,7 +576,7 @@ export function meshDensityChunk(
         if (snapped && normalAt) {
           normalAt(px, py, normalScratch);
           const nLen = Math.hypot(normalScratch[0], normalScratch[1], normalScratch[2]);
-          if (nLen > 1e-12) {
+          if (Number.isFinite(nLen) && nLen > 1e-12) {
             normalScratch[0] /= nLen;
             normalScratch[1] /= nLen;
             normalScratch[2] /= nLen;

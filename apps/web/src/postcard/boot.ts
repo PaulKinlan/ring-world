@@ -4,6 +4,7 @@ import { dayFractionAt } from '@arcward/light';
 import type { App } from '../app.ts';
 import { addressFromView } from '../world.ts';
 import { mountPostcardOverlay } from './overlay.ts';
+import { createWorkerFrameCapture } from './worker-capture.ts';
 
 /** Attaches the floating Postcard capture control to the active `#game` canvas. */
 export function attachPostcardCapture(app: App): () => void {
@@ -11,6 +12,7 @@ export function attachPostcardCapture(app: App): () => void {
     document.querySelector('canvas')) as HTMLCanvasElement | null;
   if (!canvas) return () => {};
 
+  const workerCapture = app.render ? createWorkerFrameCapture(app.render) : undefined;
   let lastView: { pos: RingPos; look: [number, number]; timeS: number } | undefined;
   const offView = app.sim?.on('view', (m) => {
     lastView = { pos: m.pos, look: m.look, timeS: m.timeS };
@@ -18,6 +20,13 @@ export function attachPostcardCapture(app: App): () => void {
 
   const handle = mountPostcardOverlay({
     canvas,
+    ...(workerCapture
+      ? {
+          provider: workerCapture.provider,
+          nativeScaleCapture: true,
+          fallbackOnProviderError: true,
+        }
+      : {}),
     onExitPointerLock: () => app.exitPointerLock(),
     readCaptionInput: () => {
       const origin = location.origin;
@@ -58,6 +67,7 @@ export function attachPostcardCapture(app: App): () => void {
 
   return () => {
     offView?.();
+    workerCapture?.dispose();
     handle.dispose();
   };
 }

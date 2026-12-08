@@ -221,12 +221,44 @@ export function prepareOverviewBand(
   albedo: Uint8Array;
   heightsF16: Uint16Array;
 } {
-  const rowStart = Math.max(0, Math.min(data.height, data.rows[0]));
-  const rowEnd = Math.max(rowStart, Math.min(data.height, data.rows[1]));
+  if (
+    !Number.isFinite(data.width) ||
+    data.width <= 0 ||
+    !Number.isFinite(data.height) ||
+    data.height <= 0 ||
+    !Number.isFinite(maxWidth) ||
+    maxWidth <= 0
+  ) {
+    return {
+      width: 1,
+      height: 1,
+      rowStart: 0,
+      rowCount: 0,
+      albedo: new Uint8Array(0),
+      heightsF16: new Uint16Array(0),
+    };
+  }
+  const inW = Math.floor(data.width);
+  const inH = Math.floor(data.height);
+  const maxW = Math.max(1, Math.floor(maxWidth));
+  if (inW <= 0 || inH <= 0) {
+    return {
+      width: 1,
+      height: 1,
+      rowStart: 0,
+      rowCount: 0,
+      albedo: new Uint8Array(0),
+      heightsF16: new Uint16Array(0),
+    };
+  }
+  const rawStart = Number.isFinite(data.rows[0]) ? Math.floor(data.rows[0]) : 0;
+  const rawEnd = Number.isFinite(data.rows[1]) ? Math.floor(data.rows[1]) : 0;
+  const rowStart = Math.max(0, Math.min(inH, rawStart));
+  const rowEnd = Math.max(rowStart, Math.min(inH, rawEnd));
   const rowCount = rowEnd - rowStart;
   let factor = 1;
-  while (Math.ceil(data.width / factor) > maxWidth) factor *= 2;
-  const outW = Math.max(1, Math.floor(data.width / factor));
+  while (Math.ceil(inW / factor) > maxW) factor *= 2;
+  const outW = Math.max(1, Math.floor(inW / factor));
   const albedo = new Uint8Array(outW * rowCount * 4);
   const heightsF16 = new Uint16Array(outW * rowCount);
 
@@ -236,11 +268,11 @@ export function prepareOverviewBand(
     for (let i = 0; i < pxCount; i++) {
       heightsF16[i] = float32ToFloat16(data.heights[i] ?? 0);
     }
-    return { width: outW, height: data.height, rowStart, rowCount, albedo, heightsF16 };
+    return { width: outW, height: inH, rowStart, rowCount, albedo, heightsF16 };
   }
 
   for (let r = 0; r < rowCount; r++) {
-    const srcRow = r * data.width;
+    const srcRow = r * inW;
     const dstRow = r * outW;
     for (let c = 0; c < outW; c++) {
       let sr = 0;
@@ -267,7 +299,7 @@ export function prepareOverviewBand(
       heightsF16[di] = float32ToFloat16(sh / factor);
     }
   }
-  return { width: outW, height: data.height, rowStart, rowCount, albedo, heightsF16 };
+  return { width: outW, height: inH, rowStart, rowCount, albedo, heightsF16 };
 }
 
 /** Number of mip levels for a 2D texture of size `width x height`. */

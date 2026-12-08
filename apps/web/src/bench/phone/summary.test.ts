@@ -205,12 +205,41 @@ describe('windowsInRun', () => {
     expect(r.windows).toHaveLength(2);
     expect(r.measuredS).toBe(7.5);
   });
+
+  it('drops non-finite or backward-clock windows and guards non-finite phoneScene/summariseIntervals', () => {
+    const start = 1_000_000;
+    const filtered = windowsInRun(
+      [
+        { ...SMOOTH, t0: Number.NaN, t: start + 2000 },
+        { ...SMOOTH, t0: start + 5000, t: start + 1000 },
+        { ...SMOOTH, t0: start + 1000, t: start + 6000 },
+      ],
+      start,
+    );
+    expect(filtered.windows).toHaveLength(1);
+    expect(filtered.measuredS).toBe(5);
+    expect(windowsInRun([{ ...SMOOTH, t0: start, t: start + 5000 }], Number.NaN).measuredS).toBe(0);
+
+    expect(shareOver({ count: 10, p50: Number.NaN, p95: 20, p99: 25, max: 30 }, 20)).toBe(0);
+    expect(
+      summariseIntervals([
+        { count: Number.POSITIVE_INFINITY, p50: Number.NaN, p95: 20, p99: 25, max: 30 },
+        SMOOTH,
+      ]),
+    ).toEqual(summariseIntervals([SMOOTH]));
+
+    const badScene = phoneScene('/r/x', 'high', Number.NaN);
+    expect(badScene.durationS).toBe(30);
+    expect(badScene.keyframes.every((k) => Number.isFinite(k.atS))).toBe(true);
+  });
 });
 
 describe('honestFps', () => {
-  it('does not let a few quick frames hide a slow run', () => {
+  it('does not let a few quick frames hide a slow run, and guards non-finite values', () => {
     expect(honestFps({ fps: 60, avgFps: 0.2 })).toBe(0.2);
     expect(honestFps({ fps: 59.9, avgFps: 60.1 })).toBe(59.9);
+    expect(honestFps({ fps: Number.NaN, avgFps: 60 })).toBe(0);
+    expect(honestFps({ fps: 60, avgFps: Number.NEGATIVE_INFINITY })).toBe(0);
   });
 });
 

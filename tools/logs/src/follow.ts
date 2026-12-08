@@ -63,6 +63,9 @@ export class Follower {
   private readonly db: DatabaseSync;
 
   constructor(db: DatabaseSync, tables: readonly Table[], from: number, session?: string) {
+    if (!Number.isFinite(from)) {
+      throw new RangeError(`Follower: from must be a finite epoch ms, got ${String(from)}`);
+    }
     this.db = db;
     this.tables = tables;
     this.session = session;

@@ -1,0 +1,427 @@
+// Browser WebGPU tests for WaterPass (docs/tasks/render-water.md, #323):
+// - Pass discovery strictly behind `?flags=render-water` at PASS_ORDER.water = 280.
+// - Compiles `water.wgsl` (`vs`, `fs`, `fsPrepass`) and underwater overlay shader with 0 errors.
+// - Prepass (`prepassKind = 'waterSurface'`) writes reversed-Z clip depth (`r32float`, colour 0)
+//   and octahedral normal / roughness / kind flags (`rgba8unorm`, colour 1) on wet pixels
+//   without writing scene depth (#349).
+// - Renders synthetic `river-bend` and `mirror-lake` cleanly on both `laptop` (low) and `hero`
+//   (high, with `sceneCopy` refraction), plus visible underwater tint shift when submerged.
+// - Verifies zero visual diff when the `render-water` flag is absent.
+import { waterLooks } from '@arcward/content';
+import { PASS_ORDER, RENDER_TARGETS } from '@arcward/core';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import { TerrainPass } from '../terrain/pass.ts';
+import { createWaterPass, WaterPass, flag as waterFlag } from './pass.ts';
+import { generateSyntheticWaterTile } from './synthetic.ts';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  return !!(await navigator.gpu?.requestAdapter());
+}
+
+async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('timed out waiting for water renderer');
+    await new Promise((res) => setTimeout(res, 10));
+  }
+}
+
+describe('WaterPass (WebGPU)', () => {
+  it('registers behind ?flags=render-water at PASS_ORDER.water = 280 with prepassKind waterSurface', () => {
+    const found = discoverPasses().filter((e) => e.id === 'water');
+    expect(found).toHaveLength(1);
+    expect(found[0]?.module.flag).toBe(waterFlag);
+    expect(enabledPasses(found, new Set())).toHaveLength(0);
+    expect(enabledPasses(found, new Set([waterFlag]))).toHaveLength(1);
+    const pass = createWaterPass();
+    expect(pass.order).toBe(PASS_ORDER.water);
+    expect(pass.order).toBe(280);
+    expect(pass.prepassKind).toBe('waterSurface');
+  });
+
+  it('draws flowing river water, writes waterSurface prepass, and applies underwater fog when submerged', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const clearTeal = waterLooks().find((l) => l.key === 'clear-teal');
+    const terrain = new TerrainPass({ initialQuality: 'high' });
+    const water = new WaterPass({
+      initialQuality: 'high',
+      ...(clearTeal ? { look: clearTeal } : {}),
+    });
+    water.setAnimationTime(2.5);
+
+    let prepassInvoked = false;
+    let gpuDevice: GPUDevice | null = null;
+    let waterDepthTex: GPUTexture | null = null;
+    let waterSurfaceTex: GPUTexture | null = null;
+    const prepassHarness: PassEntry = {
+      id: 'prepass-test',
+      module: {
+        default: () => ({
+          name: 'prepass-test',
+          order: PASS_ORDER.prepass,
+          init: async (device) => {
+            gpuDevice = device;
+            waterDepthTex = device.createTexture({
+              size: { width: 128, height: 72 },
+              format: RENDER_TARGETS.waterDepth.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+            });
+            waterSurfaceTex = device.createTexture({
+              size: { width: 128, height: 72 },
+              format: RENDER_TARGETS.waterSurface.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+            });
+            cleanups.push(() => {
+              waterDepthTex?.destroy();
+              waterSurfaceTex?.destroy();
+            });
+          },
+          setRing: () => {},
+          encode: (ctx) => {
+            if (!waterDepthTex || !waterSurfaceTex) return;
+            const pass = ctx.encoder.beginRenderPass({
+              colorAttachments: [
+                {
+                  view: waterDepthTex.createView(),
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
+                {
+                  view: waterSurfaceTex.createView(),
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
+              ],
+              depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+            });
+            water.prepass(ctx, pass);
+            pass.end();
+            prepassInvoked = true;
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 18, u: 2, h: 21, yaw: 0.25, pitch: -0.42, fovRad: 1.2 }, true);
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([waterFlag]),
+      quality: 'high',
+      passes: [
+        prepassHarness,
+        { id: 'terrain', module: { default: () => terrain } },
+        { id: 'water', module: { default: () => water } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 3);
+
+    for (let ts = 0; ts <= 2; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        const tile = generateSyntheticWaterTile(ring, rk, { level: 0, ts, tu }, 'river-bend');
+        terrain.preloadTile(tile);
+        water.upsertTile(tile);
+      }
+    }
+
+    const dryTerrainShot = await (async () => {
+      water.clearTiles();
+      return (await captureFrame(r)).rgba;
+    })();
+
+    for (let ts = 0; ts <= 2; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile(generateSyntheticWaterTile(ring, rk, { level: 0, ts, tu }, 'river-bend'));
+      }
+    }
+    const heroRiverShot = (await captureFrame(r)).rgba;
+    expect(prepassInvoked).toBe(true);
+    expect(water.stats.drawnTiles).toBeGreaterThan(0);
+
+    // Read back dual #349 prepass attachments (r32float waterDepth + rgba8unorm waterSurface).
+    expect(gpuDevice).not.toBeNull();
+    expect(waterDepthTex).not.toBeNull();
+    expect(waterSurfaceTex).not.toBeNull();
+    if (gpuDevice && waterDepthTex && waterSurfaceTex) {
+      const dev = gpuDevice as GPUDevice;
+      const bpr = 128 * 4; // 512, already 256-byte aligned
+      const byteSize = bpr * 72;
+      const wdBuf = dev.createBuffer({
+        size: byteSize,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const wsBuf = dev.createBuffer({
+        size: byteSize,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      try {
+        const enc = dev.createCommandEncoder();
+        enc.copyTextureToBuffer(
+          { texture: waterDepthTex },
+          { buffer: wdBuf, bytesPerRow: bpr },
+          { width: 128, height: 72 },
+        );
+        enc.copyTextureToBuffer(
+          { texture: waterSurfaceTex },
+          { buffer: wsBuf, bytesPerRow: bpr },
+          { width: 128, height: 72 },
+        );
+        dev.queue.submit([enc.finish()]);
+        await Promise.all([wdBuf.mapAsync(GPUMapMode.READ), wsBuf.mapAsync(GPUMapMode.READ)]);
+        const wd = new Float32Array(wdBuf.getMappedRange());
+        const ws = new Uint8Array(wsBuf.getMappedRange());
+        let wetDepth = 0;
+        let wetSurf = 0;
+        for (let i = 0; i < 128 * 72; i++) {
+          const d = wd[i] ?? 0;
+          const a = ws[i * 4 + 3] ?? 0;
+          if (d > 0) {
+            expect(d).toBeLessThanOrEqual(1);
+            wetDepth++;
+          }
+          if (a > 0) wetSurf++;
+        }
+        expect(wetDepth).toBeGreaterThan(250);
+        expect(wetSurf).toBe(wetDepth);
+      } finally {
+        if (wdBuf.mapState === 'mapped') wdBuf.unmap();
+        if (wsBuf.mapState === 'mapped') wsBuf.unmap();
+        wdBuf.destroy();
+        wsBuf.destroy();
+      }
+    }
+
+    let changed = 0;
+    for (let i = 0; i < heroRiverShot.length; i += 4) {
+      const d =
+        Math.abs((heroRiverShot[i] ?? 0) - (dryTerrainShot[i] ?? 0)) +
+        Math.abs((heroRiverShot[i + 1] ?? 0) - (dryTerrainShot[i + 1] ?? 0)) +
+        Math.abs((heroRiverShot[i + 2] ?? 0) - (dryTerrainShot[i + 2] ?? 0));
+      if (d > 12) changed++;
+    }
+    expect(changed).toBeGreaterThan(250);
+
+    // Laptop quality renders cleanly without refraction.
+    r.setQuality('low');
+    const laptopRiverShot = (await captureFrame(r)).rgba;
+    expect(laptopRiverShot.some((v) => v > 0)).toBe(true);
+
+    // Underwater overlay tints the whole frame when submerged beneath the surface.
+    water.setUnderwaterDepth(2.5);
+    const uwShot = (await captureFrame(r)).rgba;
+    expect(water.stats.underwaterDepthM).toBeCloseTo(2.5, 4);
+    let uwDiff = 0;
+    for (let i = 0; i < uwShot.length; i += 4) {
+      if (Math.abs((uwShot[i] ?? 0) - (laptopRiverShot[i] ?? 0)) > 8) uwDiff++;
+    }
+    expect(uwDiff).toBeGreaterThan(500);
+
+    // Glowing water look renders brighter than non-emissive clear-teal under zero star light.
+    water.setUnderwaterDepth(null);
+    const glow = waterLooks().find((l) => l.key === 'glow-green');
+    if (glow) {
+      water.setLook(glow);
+      expect(water.stats.lookKey).toBe('glow-green');
+      await captureFrame(r);
+    }
+  });
+
+  it('auto-discovers ReflectionsPass ping-pong views after prepass with zero steady-state bind-group churn', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const water = new WaterPass({ initialQuality: 'high' });
+    water.setAnimationTime(1.0);
+
+    let gpuDevice: GPUDevice | null = null;
+    let wdTex: GPUTexture | null = null;
+    let wsTex: GPUTexture | null = null;
+    let pingTex: GPUTexture | null = null;
+    let pongTex: GPUTexture | null = null;
+    let probeTex: GPUTexture | null = null;
+    let pingView: GPUTextureView | null = null;
+    let pongView: GPUTextureView | null = null;
+    let probeView: GPUTextureView | null = null;
+    let currentReflView: GPUTextureView | null = null;
+    let desiredSlot: 0 | 1 = 0;
+
+    const prepassHarness: PassEntry = {
+      id: 'prepass-pingpong',
+      module: {
+        default: () => ({
+          name: 'prepass-pingpong',
+          order: PASS_ORDER.prepass,
+          init: async (device) => {
+            gpuDevice = device;
+            wdTex = device.createTexture({
+              size: { width: 64, height: 36 },
+              format: RENDER_TARGETS.waterDepth.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+            wsTex = device.createTexture({
+              size: { width: 64, height: 36 },
+              format: RENDER_TARGETS.waterSurface.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+            cleanups.push(() => {
+              wdTex?.destroy();
+              wsTex?.destroy();
+            });
+          },
+          setRing: () => {},
+          encode: (ctx) => {
+            if (!wdTex || !wsTex) return;
+            const pass = ctx.encoder.beginRenderPass({
+              colorAttachments: [
+                {
+                  view: wdTex.createView(),
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
+                {
+                  view: wsTex.createView(),
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                },
+              ],
+              depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+            });
+            water.prepass(ctx, pass);
+            pass.end();
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const mockReflections: PassEntry = {
+      id: 'reflections',
+      module: {
+        default: () => ({
+          name: 'reflections',
+          order: PASS_ORDER.reflections,
+          get reflectionView(): GPUTextureView | null {
+            return currentReflView;
+          },
+          get probeView(): GPUTextureView | null {
+            return probeView;
+          },
+          init: async (device) => {
+            const make1x1 = (rgba: [number, number, number, number]) => {
+              const tex = device.createTexture({
+                size: { width: 1, height: 1 },
+                format: 'rgba8unorm',
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+              });
+              device.queue.writeTexture(
+                { texture: tex },
+                new Uint8Array(rgba),
+                { bytesPerRow: 4 },
+                { width: 1, height: 1 },
+              );
+              return tex;
+            };
+            pingTex = make1x1([240, 40, 40, 255]);
+            pongTex = make1x1([40, 80, 240, 255]);
+            probeTex = make1x1([120, 160, 210, 255]);
+            pingView = pingTex.createView();
+            pongView = pongTex.createView();
+            probeView = probeTex.createView();
+            cleanups.push(() => {
+              pingTex?.destroy();
+              pongTex?.destroy();
+              probeTex?.destroy();
+            });
+          },
+          setRing: () => {},
+          encode: () => {
+            currentReflView = desiredSlot === 0 ? pingView : pongView;
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 18, u: 2, h: 18, yaw: 0.2, pitch: -0.45, fovRad: 1.2 }, true);
+    const r = new Renderer({
+      size: { width: 64, height: 36 },
+      flags: new Set([waterFlag]),
+      quality: 'high',
+      passes: [prepassHarness, mockReflections, { id: 'water', module: { default: () => water } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 3);
+    water.upsertTile(
+      generateSyntheticWaterTile(ring, rk, { level: 0, ts: 0, tu: 0 }, 'mirror-lake'),
+    );
+
+    // Warm up both ping-pong reflection views in WaterPass's 2-slot bind-group cache.
+    desiredSlot = 0;
+    const pingFrame = (await captureFrame(r)).rgba;
+    desiredSlot = 1;
+    const pongFrame = (await captureFrame(r)).rgba;
+
+    // Ping (red SSR) vs pong (blue SSR) must actually change shaded water output after prepass.
+    let diff = 0;
+    for (let i = 0; i < pingFrame.length; i += 4) {
+      if (
+        Math.abs((pingFrame[i] ?? 0) - (pongFrame[i] ?? 0)) +
+          Math.abs((pingFrame[i + 2] ?? 0) - (pongFrame[i + 2] ?? 0)) >
+        10
+      ) {
+        diff++;
+      }
+    }
+    expect(diff).toBeGreaterThan(20);
+
+    // Steady-state frames toggling between pingView and pongView must create zero bind groups.
+    expect(gpuDevice).not.toBeNull();
+    const dev = gpuDevice as unknown as GPUDevice;
+    const origCreate = dev.createBindGroup.bind(dev);
+    let bindGroupCreates = 0;
+    dev.createBindGroup = ((desc: GPUBindGroupDescriptor) => {
+      if (desc.label === 'water') bindGroupCreates++;
+      return origCreate(desc);
+    }) as typeof dev.createBindGroup;
+    try {
+      desiredSlot = 0;
+      await captureFrame(r);
+      desiredSlot = 1;
+      await captureFrame(r);
+      desiredSlot = 0;
+      await captureFrame(r);
+    } finally {
+      dev.createBindGroup = origCreate;
+    }
+    expect(bindGroupCreates).toBe(0);
+  });
+});

@@ -171,4 +171,28 @@ describe('impostor atlas layout math', () => {
     expect(q.pendingViews).toBe(0);
     expect(q.isReady(3)).toBe(false);
   });
+
+  it('guards non-finite math inputs and invalid/skipped bake queue slots', () => {
+    const sphere = impostorBoundingSphere(Number.NaN, Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(sphere.centerZ)).toBe(true);
+    expect(Number.isFinite(sphere.halfExtent)).toBe(true);
+    expect(sphere.halfExtent).toBeGreaterThan(0);
+
+    const view = selectImpostorView(Number.NaN, 0, Number.POSITIVE_INFINITY);
+    expect(view).toEqual({ azimuthIdx: 0, elevationIdx: 0, elevationBlend: 0 });
+
+    const q = new ImpostorBakeQueue();
+    q.enqueue(-1);
+    q.enqueue(1.5);
+    q.enqueue(Number.NaN);
+    expect(q.pendingViews).toBe(0);
+
+    q.enqueue(2);
+    expect(q.take(Number.NaN)).toEqual([]);
+    expect(q.pendingViews).toBe(IMPOSTOR_VIEWS_PER_VARIANT);
+    q.take(IMPOSTOR_VIEWS_PER_VARIANT);
+    expect(q.isReady(2)).toBe(true);
+    q.unmarkReady(2);
+    expect(q.isReady(2)).toBe(false);
+  });
 });

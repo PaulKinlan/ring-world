@@ -406,4 +406,73 @@ describe('terrain TileStreamer', () => {
       channel.port2.close();
     }
   });
+
+  it('guards NaN maxOutstanding/nowMs, synchronous pool.submit throws, and failing store.put (#710)', async () => {
+    const ring = debugRing();
+    const cache = new TileLayerPool(16);
+
+    // 1. Synchronous throw in pool.submit must not leak #inFlight slots and must record failure.
+    let failSubmit = true;
+    const innerPool = new MockJobPool();
+    const flakyPool: TileJobClient = {
+      submit(job, priority) {
+        if (failSubmit) throw new Error('pool closed');
+        return innerPool.submit(job, priority);
+      },
+      reprioritise(id, priority) {
+        innerPool.reprioritise(id, priority);
+      },
+      cancel(id) {
+        innerPool.cancel(id);
+      },
+    };
+
+    // 2. Optional store.put throwing synchronously must not drop completed tiles.
+    const throwingStore: TileStore = {
+      get: async () => null,
+      put() {
+        throw new Error('OPFS quota exceeded');
+      },
+    };
+
+    const streamer = new TileStreamer(flakyPool, {
+      store: throwingStore,
+      maxOutstanding: Number.NaN,
+    });
+    const k0: TileKey = { level: 0, ts: 0, tu: 0 };
+    const selected = [sel(k0, 20, 300)];
+
+    streamer.update(selected, cache, ring, 'ring-guard', 1, Number.NaN, TILE_UPLOAD_BYTES * 4);
+    await flushMicrotasks();
+    expect(streamer.stats.inFlight).toBe(0);
+    // Both leaf 0/0/0 and fallback root 12/0/0 threw synchronously on submit without leaking #inFlight.
+    expect(streamer.stats.failed).toBe(2);
+
+    // After backoff expires, allow submit to succeed; throwing store.put must not prevent upload.
+    failSubmit = false;
+    const futureMs = performance.now() + 5_000;
+    streamer.update(selected, cache, ring, 'ring-guard', 2, futureMs, TILE_UPLOAD_BYTES * 4);
+    await flushMicrotasks();
+    const job = innerPool.submitted.find(
+      (e) => e.job.kind === 'genTile' && tileKeyString(e.job.key) === '0/0/0',
+    );
+    expect(job).toBeDefined();
+    innerPool.completeTile(job?.id as number, 12);
+    await flushMicrotasks();
+
+    // Non-finite nowMs on upload frame must not poison latency stats with NaN.
+    const draws = streamer.update(
+      selected,
+      cache,
+      ring,
+      'ring-guard',
+      3,
+      Number.NaN,
+      TILE_UPLOAD_BYTES * 4,
+    );
+    expect(draws.length).toBe(1);
+    expect(streamer.stats.uploaded).toBe(1);
+    expect(Number.isFinite(streamer.stats.totalRequestToVisibleMs)).toBe(true);
+    expect(Number.isFinite(streamer.stats.requestToVisibleP95Ms)).toBe(true);
+  });
 });

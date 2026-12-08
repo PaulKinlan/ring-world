@@ -1025,10 +1025,8 @@ export async function mountPostWorkbench(): Promise<void> {
             target: ef[2] ?? 1,
             log2Lum: ef[3] ?? 0,
           };
-          expReadBuf.unmap();
           const hb = new Uint32Array(histReadBuf.getMappedRange());
           lastBins.set(hb);
-          histReadBuf.unmap();
           expHistory.push(state.exposure.adapted);
           if (expHistory.length > 120) expHistory.shift();
           if (recording) {
@@ -1039,9 +1037,11 @@ export async function mountPostWorkbench(): Promise<void> {
               target: state.exposure.target,
             });
           }
-          readbackPending = false;
         })
-        .catch(() => {
+        .catch(() => {})
+        .finally(() => {
+          if (expReadBuf.mapState === 'mapped') expReadBuf.unmap();
+          if (histReadBuf.mapState === 'mapped') histReadBuf.unmap();
           readbackPending = false;
         });
     }

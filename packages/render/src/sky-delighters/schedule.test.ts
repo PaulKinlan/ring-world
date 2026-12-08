@@ -155,4 +155,30 @@ describe('sky delighters deterministic scheduling (#192)', () => {
     const vacuum = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     expect(evaluateArchStormsInto(vacuum, 0, 0, 5.0, 1.0, storms)).toBe(0);
   });
+
+  it('guards non-finite skyLight, sunDirLocal, timeS, and coordinates (#707)', () => {
+    expect(computeNightGain(Number.NaN)).toBe(0);
+    expect(computeNightGain(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(computeNightGain(Number.NEGATIVE_INFINITY)).toBe(1);
+
+    const meteors = createMeteorPool();
+    expect(evaluateMeteorsInto(42, Number.NaN, Number.NaN, meteors)).toBe(0);
+
+    const ring = squaresRing();
+    const corona = createCoronaParams();
+    expect(evaluateCoronaInto(ring, makeLightSample(Number.NaN, 0.2), corona)).toBe(0);
+    const infSun = evaluateCoronaInto(
+      ring,
+      { sunDirLocal: [Number.POSITIVE_INFINITY, 0, 1], sunVisible: 0.2, skyLight: 0.2 },
+      corona,
+    );
+    expect(infSun).toBeGreaterThan(0);
+    expect(Number.isFinite(corona.diamondX)).toBe(true);
+    expect(Number.isFinite(corona.diamondY)).toBe(true);
+    expect(Number.isFinite(corona.diamondZ)).toBe(true);
+
+    const storms = createArchStormPool();
+    expect(evaluateArchStormsInto(ring, Number.NaN, 0, 5, 1, storms)).toBe(0);
+    expect(evaluateArchStormsInto(ring, 0, Number.POSITIVE_INFINITY, 5, 1, storms)).toBe(0);
+  });
 });
