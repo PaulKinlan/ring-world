@@ -1,0 +1,352 @@
+import { describe, expect, it } from 'vitest';
+import { fingerprint } from '../lib/fingerprint.ts';
+import {
+  createAssetsMapStore,
+  decodeMappings,
+  decodeVlqValue,
+  isBlockedSourceMapPath,
+  lookupPosition,
+  normaliseSourcePath,
+  parseSourceMap,
+  privateMapPath,
+  resolveStack,
+  type SourceMapStore,
+} from './index.ts';
+
+/** Encodes one signed integer to Base64 VLQ (test helper). */
+function encodeVlq(value: number): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let v = value < 0 ? (-value << 1) | 1 : value << 1;
+  let out = '';
+  do {
+    let digit = v & 31;
+    v >>>= 5;
+    if (v > 0) digit |= 32;
+    out += alphabet[digit];
+  } while (v > 0);
+  return out;
+}
+
+function makeTestMap(
+  entries: Array<{
+    genLine: number;
+    genCol: number;
+    sourceIdx: number;
+    origLine: number;
+    origCol: number;
+    nameIdx?: number;
+  }>,
+  sources: string[],
+  names: string[] = [],
+  sourceRoot?: string,
+): string {
+  const maxLine = entries.reduce((m, e) => Math.max(m, e.genLine), 0);
+  let prevSource = 0;
+  let prevOrigLine = 0;
+  let prevOrigCol = 0;
+  let prevName = 0;
+  const lines: string[] = [];
+
+  for (let line = 0; line <= maxLine; line++) {
+    let prevGenCol = 0;
+    const segs = entries
+      .filter((e) => e.genLine === line)
+      .sort((a, b) => a.genCol - b.genCol)
+      .map((e) => {
+        let s =
+          encodeVlq(e.genCol - prevGenCol) +
+          encodeVlq(e.sourceIdx - prevSource) +
+          encodeVlq(e.origLine - prevOrigLine) +
+          encodeVlq(e.origCol - prevOrigCol);
+        prevGenCol = e.genCol;
+        prevSource = e.sourceIdx;
+        prevOrigLine = e.origLine;
+        prevOrigCol = e.origCol;
+        if (e.nameIdx !== undefined) {
+          s += encodeVlq(e.nameIdx - prevName);
+          prevName = e.nameIdx;
+        }
+        return s;
+      });
+    lines.push(segs.join(','));
+  }
+
+  return JSON.stringify({
+    version: 3,
+    ...(sourceRoot ? { sourceRoot } : {}),
+    sources,
+    names,
+    mappings: lines.join(';'),
+  });
+}
+
+describe('VLQ decoding', () => {
+  it('round-trips zero, small, negative and multi-byte values', () => {
+    for (const v of [0, 1, -1, 15, -15, 16, -16, 1234, -4096, 100_000]) {
+      const encoded = encodeVlq(v);
+      const decoded = decodeVlqValue(encoded, 0);
+      expect(decoded).toEqual({ value: v, next: encoded.length });
+    }
+  });
+
+  it('returns null on invalid characters or truncated continuation bytes', () => {
+    expect(decodeVlqValue('!', 0)).toBeNull();
+    // 'g' is index 32 -> continuation bit set with no following digit.
+    expect(decodeVlqValue('g', 0)).toBeNull();
+    expect(decodeMappings('AAAA,!bad,CACA;AAAA')).toHaveLength(2);
+  });
+});
+
+describe('Source Map v3 lookup', () => {
+  it('resolves exact and greatest-lower-bound columns with names and sourceRoot', () => {
+    const mapJson = makeTestMap(
+      [
+        { genLine: 0, genCol: 0, sourceIdx: 0, origLine: 10, origCol: 2, nameIdx: 0 },
+        { genLine: 0, genCol: 20, sourceIdx: 0, origLine: 14, origCol: 4, nameIdx: 1 },
+        { genLine: 2, genCol: 8, sourceIdx: 1, origLine: 41, origCol: 6, nameIdx: 2 },
+      ],
+      ['../../packages/sim/src/core/path.ts', '../../apps/web/src/app.ts'],
+      ['startPath', 'stepPath', 'startApp'],
+    );
+    const map = parseSourceMap(mapJson);
+    expect(map).not.toBeNull();
+    if (!map) return;
+
+    // Exact match on line 1, col 1 (0-based 0, 0)
+    expect(lookupPosition(map, 1, 1)).toEqual({
+      source: 'packages/sim/src/core/path.ts',
+      line: 11,
+      column: 3,
+      name: 'startPath',
+    });
+    // Greatest lower bound: col 25 (0-based 24) falls into segment at genCol 20
+    expect(lookupPosition(map, 1, 25)).toEqual({
+      source: 'packages/sim/src/core/path.ts',
+      line: 15,
+      column: 5,
+      name: 'stepPath',
+    });
+    // Line 3, col 12 (0-based 2, 11) -> genCol 8
+    expect(lookupPosition(map, 3, 12)).toEqual({
+      source: 'apps/web/src/app.ts',
+      line: 42,
+      column: 7,
+      name: 'startApp',
+    });
+    // Empty line 2 -> null; column before first segment on line 3 -> null
+    expect(lookupPosition(map, 2, 1)).toBeNull();
+    expect(lookupPosition(map, 3, 5)).toBeNull();
+  });
+
+  it('normalises source paths cleanly', () => {
+    expect(normaliseSourcePath('../../packages/render/src/sky/pass.ts?v=1')).toBe(
+      'packages/render/src/sky/pass.ts',
+    );
+    expect(normaliseSourcePath('src/app.ts', 'apps/web/')).toBe('apps/web/src/app.ts');
+  });
+
+  it('rejects malformed or non-v3 source maps', () => {
+    expect(parseSourceMap('{bad')).toBeNull();
+    expect(parseSourceMap(JSON.stringify({ version: 2, sources: [], mappings: '' }))).toBeNull();
+  });
+});
+
+describe('stack resolution and fingerprinting', () => {
+  it('resolves V8 and SpiderMonkey stacks and produces identical fingerprints across builds', async () => {
+    const mapBuildA = makeTestMap(
+      [
+        { genLine: 0, genCol: 40, sourceIdx: 0, origLine: 51, origCol: 4, nameIdx: 0 },
+        { genLine: 0, genCol: 90, sourceIdx: 1, origLine: 118, origCol: 2, nameIdx: 1 },
+      ],
+      ['../../packages/sim/src/core/path.ts', '../../apps/web/src/app.ts'],
+      ['stepPath', 'startApp'],
+    );
+    // Second build with completely different minified line/column and chunk hash.
+    const mapBuildB = makeTestMap(
+      [
+        { genLine: 4, genCol: 12, sourceIdx: 0, origLine: 51, origCol: 4, nameIdx: 0 },
+        { genLine: 9, genCol: 3, sourceIdx: 1, origLine: 118, origCol: 2, nameIdx: 1 },
+      ],
+      ['../../packages/sim/src/core/path.ts', '../../apps/web/src/app.ts'],
+      ['stepPath', 'startApp'],
+    );
+
+    const parsedA = parseSourceMap(mapBuildA);
+    const parsedB = parseSourceMap(mapBuildB);
+    const store: SourceMapStore = {
+      async get(path) {
+        if (path === '/assets/main-1111aaaa.js') return parsedA;
+        if (path === '/assets/chunk-9999zzzz.js') return parsedB;
+        return null;
+      },
+    };
+
+    const stackA = [
+      'TypeError: Cannot read properties of undefined',
+      '    at r (https://arcward.app/assets/main-1111aaaa.js:1:45)',
+      '    at t (https://arcward.app/assets/main-1111aaaa.js:1:95)',
+      '    at unmapped (https://arcward.app/assets/vendor-12345678.js:2:10)',
+    ].join('\n');
+
+    const stackB = [
+      'r@https://arcward.app/assets/chunk-9999zzzz.js:5:13',
+      't@https://arcward.app/assets/chunk-9999zzzz.js:10:4',
+    ].join('\n');
+
+    const resA = await resolveStack(stackA, store);
+    const resB = await resolveStack(stackB, store);
+
+    expect(resA.resolvedCount).toBe(2);
+    expect(resA.resolved).toContain('at stepPath (packages/sim/src/core/path.ts:52:5)');
+    expect(resA.resolved).toContain('at startApp (apps/web/src/app.ts:119:3)');
+    // Unmapped frame is preserved intact.
+    expect(resA.resolved).toContain('vendor-12345678.js:2:10');
+
+    expect(resB.resolvedCount).toBe(2);
+    expect(resB.resolved).toContain('at stepPath (packages/sim/src/core/path.ts:52:5)');
+
+    // Fingerprints of resolved stacks match across different chunk names and hashes!
+    const fpA = await fingerprint(
+      'TypeError: bad value 42',
+      resA.resolved.split('\n').slice(0, 3).join('\n'),
+    );
+    const fpB = await fingerprint('TypeError: bad value 99', resB.resolved);
+    expect(fpA).toBe(fpB);
+  });
+
+  it('resolves anonymous async V8 frames and keeps unnamed-mapping fingerprints stable across builds', async () => {
+    const mapA = parseSourceMap(
+      makeTestMap(
+        [{ genLine: 0, genCol: 10, sourceIdx: 0, origLine: 20, origCol: 2 }],
+        ['../../apps/web/src/app.ts'],
+      ),
+    );
+    const mapB = parseSourceMap(
+      makeTestMap(
+        [{ genLine: 2, genCol: 4, sourceIdx: 0, origLine: 20, origCol: 2 }],
+        ['../../apps/web/src/app.ts'],
+      ),
+    );
+    const store: SourceMapStore = {
+      async get(p) {
+        if (p === '/assets/a-1111aaaa.js') return mapA;
+        if (p === '/assets/b-2222bbbb.js') return mapB;
+        return null;
+      },
+    };
+
+    const stackA = [
+      'Error: boom',
+      '    at async https://arcward.app/assets/a-1111aaaa.js:1:12',
+      '    at minifiedA (https://arcward.app/assets/a-1111aaaa.js:1:12)',
+    ].join('\n');
+    const stackB = [
+      'Error: boom',
+      '    at async https://arcward.app/assets/b-2222bbbb.js:3:5',
+      '    at minifiedB (https://arcward.app/assets/b-2222bbbb.js:3:5)',
+    ].join('\n');
+
+    const resA = await resolveStack(stackA, store);
+    const resB = await resolveStack(stackB, store);
+    expect(resA.resolvedCount).toBe(2);
+    expect(resB.resolvedCount).toBe(2);
+    expect(resA.resolved).not.toContain('minifiedA');
+    expect(resB.resolved).not.toContain('minifiedB');
+    expect(resA.frames[1]?.generated.fn).toBe('minifiedA');
+    expect(resA.resolved).toContain('at apps/web/src/app.ts:21:3');
+    expect(await fingerprint('Error: boom', resA.resolved)).toBe(
+      await fingerprint('Error: boom', resB.resolved),
+    );
+  });
+});
+
+describe('private source map store and public path guard', () => {
+  it('blocks public access to .map files and /__sourcemaps__/*', () => {
+    expect(isBlockedSourceMapPath('/assets/main-3f9a1c2b.js.map')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/main.JS.MAP')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/main.js%2emap')).toBe(true);
+    expect(isBlockedSourceMapPath('/__sourcemaps__')).toBe(true);
+    expect(isBlockedSourceMapPath('/__sourcemaps__/assets/main.js.map')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/main-3f9a1c2b.js')).toBe(false);
+    expect(isBlockedSourceMapPath('/r/amber-hollow')).toBe(false);
+  });
+
+  it('rejects traversal, URL-encodes double-encoded segments, and enforces streaming byte limits', async () => {
+    expect(privateMapPath('/assets/main-3f9a1c2b.js')).toBe(
+      '/__sourcemaps__/assets/main-3f9a1c2b.js.map',
+    );
+    expect(privateMapPath('/assets/../secret.js')).toBeNull();
+    expect(privateMapPath('/assets/image.png')).toBeNull();
+
+    // Double-encoded traversal stays URL-encoded inside /__sourcemaps__/ rather than escaping.
+    const doubleEncoded = privateMapPath('/assets/%252e%252e/%252e%252e/secret.js');
+    expect(doubleEncoded).not.toBeNull();
+    const resolvedUrl = new URL(doubleEncoded as string, 'https://arcward.app');
+    expect(resolvedUrl.pathname.startsWith('/__sourcemaps__/')).toBe(true);
+
+    // `#` and `?` inside filenames are percent-encoded instead of becoming URL delimiters.
+    const special = privateMapPath('/assets/chunk%231.js');
+    expect(special).toBe('/__sourcemaps__/assets/chunk%231.js.map');
+    expect(new URL(special as string, 'https://arcward.app').hash).toBe('');
+
+    // Streaming byte limit cancels oversized bodies without buffering the whole payload.
+    let cancelled = false;
+    let chunksPulled = 0;
+    const bigStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled++;
+        controller.enqueue(new Uint8Array(64).fill(65));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const bigAssets: Pick<Fetcher, 'fetch'> = {
+      async fetch() {
+        return new Response(bigStream, { status: 200 });
+      },
+    };
+    const boundedStore = createAssetsMapStore(bigAssets, 'https://arcward.app', {
+      maxMapBytes: 100,
+    });
+    expect(await boundedStore.get('/assets/huge.js')).toBeNull();
+    expect(cancelled).toBe(true);
+    // ReadableStream's default highWaterMark pre-pulls at most one extra chunk before cancel().
+    expect(chunksPulled).toBeLessThanOrEqual(3);
+
+    const mapJson = makeTestMap(
+      [{ genLine: 0, genCol: 0, sourceIdx: 0, origLine: 0, origCol: 0 }],
+      ['src/a.ts'],
+    );
+    let fetches = 0;
+    const assets: Pick<Fetcher, 'fetch'> = {
+      async fetch(input) {
+        fetches++;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (
+          url.endsWith('/__sourcemaps__/assets/a.js.map') ||
+          url.endsWith('/__sourcemaps__/assets/b.js.map')
+        ) {
+          return new Response(mapJson, { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    };
+
+    const store = createAssetsMapStore(assets, 'https://arcward.app', { maxEntries: 2 });
+    expect(await store.get('/assets/a.js')).not.toBeNull();
+    expect(await store.get('/assets/a.js')).not.toBeNull();
+    expect(fetches).toBe(1); // cached hit
+
+    expect(await store.get('/assets/missing.js')).toBeNull();
+    expect(await store.get('/assets/missing.js')).toBeNull();
+    expect(fetches).toBe(2); // cached miss
+
+    // Adding a 3rd entry evicts the least-recently-used (`/assets/a.js`).
+    expect(await store.get('/assets/b.js')).not.toBeNull();
+    expect(fetches).toBe(3);
+    expect(await store.get('/assets/a.js')).not.toBeNull();
+    expect(fetches).toBe(4);
+  });
+});
