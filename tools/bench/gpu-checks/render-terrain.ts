@@ -47,10 +47,15 @@ interface WbHist {
 
 interface TerrainStreamStats {
   uploaded: number;
+  cancelled?: number;
+  staleDropped?: number;
+  prefetchRequested?: number;
+  prefetchHits?: number;
   fallbackDraws: number;
   missingDraws: number;
   inFlight: number;
   readyQueue: number;
+  requestToVisibleP95Ms?: number;
 }
 
 interface TerrainPassStats {
@@ -98,7 +103,9 @@ interface WbApi {
     altAboveGround?: number;
     yaw?: number;
     pitch?: number;
+    jump?: boolean;
   }): number;
+  setMotion?(m: { vs?: number; vu?: number; vh?: number; yawRate?: number } | null): void;
   setAutoFly(on: boolean): void;
   probeDepth(coords: [number, number][]): Promise<DepthSample[]>;
 }
@@ -289,6 +296,102 @@ try {
         `${Number.isFinite(maxErr) ? maxErr.toFixed(3) : 'no hit'} | ${shotLabel} |`,
     );
   }
+
+  // 3. Fast 1,000 m/s flight + camera whip check (#212).
+  const whipRev = await page.evaluate(() =>
+    (globalThis as unknown as { __wb: WbApi }).__wb.setCamera({
+      ts0: 12,
+      s: 16,
+      u: 0,
+      altAboveGround: 200,
+      yaw: 0,
+      pitch: -0.35,
+    }),
+  );
+  await page.waitForFunction(
+    (targetRev) => {
+      const st = (globalThis as unknown as { __wb: WbApi }).__wb.stats().stats;
+      const t = st?.terrain;
+      return (
+        !!st &&
+        st.ackedCameraRev >= targetRev &&
+        !!t &&
+        t.selectedTiles > 0 &&
+        t.stream.missingDraws === 0 &&
+        t.stream.fallbackDraws === 0 &&
+        t.stream.inFlight === 0 &&
+        t.stream.readyQueue === 0
+      );
+    },
+    whipRev,
+    { timeout: 15_000 },
+  );
+
+  const whipBase = await state();
+  const baseStream = whipBase.stats?.terrain?.stream;
+  const cancelled0 = baseStream?.cancelled ?? 0;
+  const uploaded0 = baseStream?.uploaded ?? 0;
+  const dropped0 = baseStream?.staleDropped ?? 0;
+  const prefetchReq0 = baseStream?.prefetchRequested ?? 0;
+  const prefetchHits0 = baseStream?.prefetchHits ?? 0;
+
+  let maxWhipMissing = 0;
+  let maxWhipFallback = 0;
+  let whipSamples = 0;
+
+  await page.evaluate(() => {
+    (globalThis as unknown as { __wb: WbApi }).__wb.setMotion?.({ vs: 1000 });
+  });
+
+  const samplePhase = async (durationMs: number, nextYaw?: number): Promise<void> => {
+    if (nextYaw !== undefined) {
+      await page.evaluate((y) => {
+        (globalThis as unknown as { __wb: WbApi }).__wb.setCamera({ yaw: y, jump: false });
+      }, nextYaw);
+    }
+    const steps = Math.max(1, Math.round(durationMs / 75));
+    for (let i = 0; i < steps; i++) {
+      await page.waitForTimeout(75);
+      const cur = await state();
+      const ct = cur.stats?.terrain;
+      if (ct) {
+        whipSamples++;
+        if (ct.stream.missingDraws > maxWhipMissing) maxWhipMissing = ct.stream.missingDraws;
+        if (ct.stream.fallbackDraws > maxWhipFallback) maxWhipFallback = ct.stream.fallbackDraws;
+      }
+    }
+  };
+
+  await samplePhase(1500);
+  await samplePhase(600, 1.57);
+  await samplePhase(600, -1.57);
+  await samplePhase(800, 0);
+  await page.evaluate(() => {
+    (globalThis as unknown as { __wb: WbApi }).__wb.setMotion?.(null);
+  });
+  await page.waitForTimeout(400);
+
+  const whipEnd = await state();
+  const endTerrain = whipEnd.stats?.terrain;
+  const endStream = endTerrain?.stream;
+  log('');
+  log('### Fast 1,000 m/s flight and camera whip check (#212)');
+  log('');
+  log(
+    `- Path: 1,000 m/s along +s at 200 m altitude with yaw whips (0 -> +1.57 -> -1.57 -> 0 rad, ${whipSamples} samples)`,
+  );
+  log(`- Max missing draws (holes): ${maxWhipMissing} (max fallback draws: ${maxWhipFallback})`);
+  log(
+    `- Foreground request-to-visible latency: p95 ${(endStream?.requestToVisibleP95Ms ?? 0).toFixed(1)} ms ` +
+      `(mean ${(endTerrain?.meanRequestToVisibleMs ?? 0).toFixed(1)} ms)`,
+  );
+  log(
+    `- Queue activity: uploaded +${(endStream?.uploaded ?? 0) - uploaded0}, ` +
+      `cancelled +${(endStream?.cancelled ?? 0) - cancelled0}, ` +
+      `stale dropped +${(endStream?.staleDropped ?? 0) - dropped0}, ` +
+      `prefetch req +${(endStream?.prefetchRequested ?? 0) - prefetchReq0}, ` +
+      `prefetch hits +${(endStream?.prefetchHits ?? 0) - prefetchHits0}`,
+  );
 
   s = await state();
   log('');

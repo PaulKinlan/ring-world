@@ -175,6 +175,7 @@ let flyClock = 0;
 const keys = new Set<string>();
 let flySpeed = 40;
 let manualCameraOverride = false;
+let motionState: { vs: number; vu: number; vh: number; yawRate: number } | null = null;
 let cameraRevision = 0;
 
 function currentGroundH(): number {
@@ -224,7 +225,12 @@ setInterval(() => {
   pitch -= (input.lookAccumY - view.state.lookConsumedY) * LOOK_RAD_PER_PX;
   pitch = Math.max(-LOOK_PITCH_LIMIT_RAD, Math.min(LOOK_PITCH_LIMIT_RAD, pitch));
 
-  if (!manualCameraOverride && !still) {
+  if (motionState) {
+    sOffset += motionState.vs * dt;
+    camU += motionState.vu * dt;
+    altAboveGround = Math.max(1.5, altAboveGround + motionState.vh * dt);
+    yaw += motionState.yawRate * dt;
+  } else if (!manualCameraOverride && !still) {
     if (autoFly) {
       flyClock += dt;
       altAboveGround = evalFlyAltitude(flyClock);
@@ -393,6 +399,7 @@ Object.assign(globalThis, {
       altAboveGround?: number;
       yaw?: number;
       pitch?: number;
+      jump?: boolean;
     }): number => {
       manualCameraOverride = true;
       autoFly = false;
@@ -402,15 +409,31 @@ Object.assign(globalThis, {
       if (p.altAboveGround !== undefined) altAboveGround = p.altAboveGround;
       if (p.yaw !== undefined) yaw = p.yaw;
       if (p.pitch !== undefined) pitch = p.pitch;
-      publishView(true);
+      publishView(p.jump ?? true);
       const rev = ++cameraRevision;
       worker.postMessage({ type: 'wb:syncCamera', rev, viewTick: view.state.tick });
       syncButtons();
       renderPanel();
       return rev;
     },
+    setMotion: (m: { vs?: number; vu?: number; vh?: number; yawRate?: number } | null) => {
+      motionState = m
+        ? {
+            vs: m.vs ?? 0,
+            vu: m.vu ?? 0,
+            vh: m.vh ?? 0,
+            yawRate: m.yawRate ?? 0,
+          }
+        : null;
+      if (motionState) {
+        manualCameraOverride = true;
+        autoFly = false;
+        syncButtons();
+      }
+    },
     setAutoFly: (on: boolean) => {
       manualCameraOverride = false;
+      motionState = null;
       autoFly = on;
       flyClock = 0;
       syncButtons();
