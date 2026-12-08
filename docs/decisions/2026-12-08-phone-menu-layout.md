@@ -1,8 +1,8 @@
 # Phone layout: what sits where, and the privacy notice behind the Menu
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude Code (Opus 5.5), task ui-mobile-layout (#382); awaiting Paul
+- Decided by: Paul (decision card, 2026-12-08 16:27 UTC: "Behind Menu with a dot"); proposed by Claude Code (Opus 5.5), task ui-mobile-layout (#382)
 
 ## Context
 
