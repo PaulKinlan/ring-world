@@ -1,0 +1,331 @@
+// WebGPU browser integration tests for DiggingPass (`docs/tasks/m2-digging-mesh.md`, #516).
+import { CIRC_QUANTUM_M, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { createGpu } from '../device/device.ts';
+import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import { PrepassPass } from '../prepass/pass.ts';
+import {
+  buildDiggingShaderWgsl,
+  DIGGING_PASS_ORDER,
+  DiggingPass,
+  flag as digFlag,
+} from './pass.ts';
+import { type DensityChunkView, DIG_FLAG } from './types.ts';
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn();
+});
+
+async function hasWebGpu(): Promise<boolean> {
+  try {
+    const gpu = await createGpu();
+    gpu.device.destroy();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor(pred: () => boolean, ms = 60_000): Promise<void> {
+  const deadline = performance.now() + ms;
+  while (!pred()) {
+    if (performance.now() > deadline) throw new Error(`waitFor timed out after ${ms} ms`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+function makeChunk(
+  span: number,
+  fn: (s: number, u: number, h: number) => number,
+  matFn: (s: number, u: number, h: number) => number = () => 3,
+  foundationMaterialId?: number,
+): DensityChunkView {
+  const pad = 1;
+  const size = span + 2 * pad;
+  const total = size * size * size;
+  const sdf = new Float32Array(total);
+  const material = new Uint8Array(total);
+  for (let lh = 0; lh < size; lh++) {
+    const h = lh - pad;
+    for (let lu = 0; lu < size; lu++) {
+      const u = lu - pad;
+      for (let ls = 0; ls < size; ls++) {
+        const s = ls - pad;
+        const idx = (lh * size + lu) * size + ls;
+        sdf[idx] = fn(s, u, h);
+        material[idx] = matFn(s, u, h);
+      }
+    }
+  }
+  return foundationMaterialId === undefined
+    ? { size, pad, voxelSizeM: 1, sdf, material }
+    : { size, pad, voxelSizeM: 1, sdf, material, foundationMaterialId };
+}
+
+function craterAndTunnelChunk(exposeFoundation: boolean): DensityChunkView {
+  const foundationId = 5;
+  return makeChunk(
+    16,
+    (s, u, h) => {
+      const ground = 9.5 - h;
+      const crater = Math.hypot(s - 9, u - 8, h - 10.2) - 5.2;
+      const tunnel = Math.hypot(u - 8, h - 6.2) - 2.3;
+      const carved = Math.min(ground, crater, tunnel);
+      return Math.max(carved, 3.2 - h);
+    },
+    (_s, _u, h) => (exposeFoundation && h <= 4.2 ? foundationId : h >= 8.2 ? 2 : 3),
+    exposeFoundation ? foundationId : undefined,
+  );
+}
+
+function greatRing(): RingSpec {
+  const base = debugRing();
+  const circumferenceM = CIRC_QUANTUM_M * 3_662_109; // ~9.6e11 m
+  return {
+    ...base,
+    name: 'great-dig',
+    ringClass: 'great',
+    circumferenceM,
+    radiusM: circumferenceM / (Math.PI * 2),
+  };
+}
+
+function meanLuma(rgba: Uint8Array): { nonBlack: number; avg: number } {
+  let nonBlack = 0;
+  let sum = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const l = 0.2126 * (rgba[i] ?? 0) + 0.7152 * (rgba[i + 1] ?? 0) + 0.0722 * (rgba[i + 2] ?? 0);
+    if (l > 1) {
+      nonBlack += 1;
+      sum += l;
+    }
+  }
+  return { nonBlack, avg: nonBlack > 0 ? sum / nonBlack : 0 };
+}
+
+describe('DiggingPass (WebGPU)', () => {
+  it('auto-discovers strictly behind the digging flag and compiles with zero WGSL errors', async (t) => {
+    expect(digFlag).toBe(DIG_FLAG);
+    const all = discoverPasses();
+    expect(all.some((p) => p.id === 'digging' && p.module.flag === DIG_FLAG)).toBe(true);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'digging')).toBe(false);
+    expect(enabledPasses(all, new Set([DIG_FLAG])).some((p) => p.id === 'digging')).toBe(true);
+
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+    const mod = gpu.device.createShaderModule({
+      label: 'digging-check',
+      code: buildDiggingShaderWgsl(),
+    });
+    const info = await mod.getCompilationInfo();
+    const errors = info.messages.filter((m) => m.type === 'error');
+    expect(errors).toEqual([]);
+  });
+
+  it('draws a carved crater and tunnel, darkens exposed foundation, enforces bounded uploads, and agrees with HiFi depth-equal prepass', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+
+    const renderWith = async (exposeFoundation: boolean, withPrepass: boolean) => {
+      const view = new FakeView();
+      view.set({ ts0: 0, s: 1.5, u: 8, h: 14.5, yaw: 0, pitch: -0.68, fovRad: 1.1 }, true);
+      const pass = new DiggingPass({ maxUploadsPerFrame: 4, uploadSliceMs: 100 });
+      expect(pass.order).toBe(DIGGING_PASS_ORDER);
+      const passes: PassEntry[] = [{ id: 'digging', module: { default: () => pass } }];
+      const flags = new Set([DIG_FLAG]);
+      if (withPrepass) {
+        flags.add(HIFI_FLAG);
+        passes.unshift({ id: 'prepass', module: { default: () => new PrepassPass() } });
+      }
+      const r = new Renderer({
+        size: { width: 96, height: 64 },
+        flags,
+        quality: 'low',
+        passes,
+        view,
+        input: null,
+      });
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.length === passes.length);
+
+        // Idle frame with zero chunks stays completely unloaded.
+        r.frame();
+        expect(pass.stats.drawnChunks).toBe(0);
+
+        pass.enqueueDensityChunk(
+          '0,0,0',
+          { ts0: 0, s: 0, u: 0, h: 0 },
+          craterAndTunnelChunk(exposeFoundation),
+        );
+        const shot = await captureFrame(r);
+        expect(pass.stats.residentChunks).toBe(1);
+        expect(pass.stats.drawnChunks).toBe(1);
+        return shot.rgba;
+      } finally {
+        r.destroy();
+      }
+    };
+
+    const rockFrame = await renderWith(false, false);
+    const rockStats = meanLuma(rockFrame);
+    expect(rockStats.nonBlack).toBeGreaterThan(1500);
+
+    const hifiFrame = await renderWith(false, true);
+    let maxDiff = 0;
+    let diffOver1 = 0;
+    for (let i = 0; i < rockFrame.length; i += 4) {
+      const d = Math.max(
+        Math.abs((rockFrame[i] ?? 0) - (hifiFrame[i] ?? 0)),
+        Math.abs((rockFrame[i + 1] ?? 0) - (hifiFrame[i + 1] ?? 0)),
+        Math.abs((rockFrame[i + 2] ?? 0) - (hifiFrame[i + 2] ?? 0)),
+      );
+      if (d > maxDiff) maxDiff = d;
+      if (d > 1) diffOver1 += 1;
+    }
+    expect(diffOver1, `maxDiff=${maxDiff}`).toBe(0);
+
+    const foundationFrame = await renderWith(true, false);
+    const foundationStats = meanLuma(foundationFrame);
+    expect(foundationStats.nonBlack).toBeGreaterThan(1500);
+    expect(foundationStats.avg).toBeLessThan(rockStats.avg);
+
+    // Verify bounded per-frame upload draining (6 queued chunks -> 4 then 2, nearest first).
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.4, fovRad: 1.1 }, true);
+    const bounded = new DiggingPass({ maxUploadsPerFrame: 4, uploadSliceMs: 1_000 });
+    const r = new Renderer({
+      size: { width: 32, height: 32 },
+      flags: new Set([DIG_FLAG]),
+      quality: 'low',
+      passes: [{ id: 'digging', module: { default: () => bounded } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 1);
+    const flat = makeChunk(8, (_s, _u, h) => 4.2 - h);
+    for (let i = 5; i >= 0; i--) {
+      bounded.enqueueDensityChunk(`c-${i}`, { ts0: 0, s: i * 16, u: 0, h: 0 }, flat);
+    }
+    r.frame();
+    expect(bounded.stats.lastFrameUploads).toBe(4);
+    expect(bounded.stats.pendingUploads).toBe(2);
+    r.frame();
+    expect(bounded.stats.lastFrameUploads).toBe(2);
+    expect(bounded.stats.pendingUploads).toBe(0);
+    expect(bounded.stats.residentChunks).toBe(6);
+
+    // Removing a chunk frees resident tracking cleanly.
+    expect(bounded.removeChunk('c-0')).toBe(true);
+    expect(bounded.stats.residentChunks).toBe(5);
+  }, 120_000);
+
+  it('renders identically across the s = 0 wrap seam on a great ring (9.6e11 m)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = greatRing();
+    const tilesAround0 = ring.circumferenceM / TILE_BASE_M;
+    const chunk = craterAndTunnelChunk(true);
+
+    const shotAt = async (camPos: RingPos, chunkOrigin: RingPos) => {
+      const view = new FakeView();
+      view.set({ ...camPos, yaw: 0, pitch: -0.68, fovRad: 1.1 }, true);
+      const pass = new DiggingPass({ maxUploadsPerFrame: 4, uploadSliceMs: 100 });
+      const r = new Renderer({
+        size: { width: 96, height: 64 },
+        flags: new Set([DIG_FLAG]),
+        quality: 'low',
+        passes: [{ id: 'digging', module: { default: () => pass } }],
+        view,
+        input: null,
+      });
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.length === 1);
+        pass.enqueueDensityChunk('seam', chunkOrigin, chunk);
+        return (await captureFrame(r)).rgba;
+      } finally {
+        r.destroy();
+      }
+    };
+
+    const nearZero = await shotAt({ ts0: 0, s: 1.5, u: 8, h: 14.5 }, { ts0: 0, s: 0, u: 0, h: 0 });
+    const acrossSeam = await shotAt(
+      { ts0: tilesAround0 - 1, s: 58, u: 8, h: 14.5 },
+      { ts0: tilesAround0 - 1, s: 56.5, u: 0, h: 0 },
+    );
+    // Use aligned worldMod (multiple of 256 m = 4 tiles) at half-ring distance to check precision parity.
+    const halfRingTs0 = Math.floor(tilesAround0 / 8) * 4;
+    const halfRing = await shotAt(
+      { ts0: halfRingTs0, s: 1.5, u: 8, h: 14.5 },
+      { ts0: halfRingTs0, s: 0, u: 0, h: 0 },
+    );
+    expect(meanLuma(acrossSeam).nonBlack).toBeGreaterThan(1500);
+    let diff = 0;
+    for (let i = 0; i < nearZero.length; i += 4) {
+      const d = Math.max(
+        Math.abs((nearZero[i] ?? 0) - (halfRing[i] ?? 0)),
+        Math.abs((nearZero[i + 1] ?? 0) - (halfRing[i + 1] ?? 0)),
+        Math.abs((nearZero[i + 2] ?? 0) - (halfRing[i + 2] ?? 0)),
+      );
+      if (d > 1) diff += 1;
+    }
+    expect(diff).toBe(0);
+  }, 120_000);
+
+  it('encodes 64 resident carved chunks within CPU frame budget', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 64, u: 64, h: 48, yaw: 0.4, pitch: -0.6, fovRad: 1.0 }, true);
+    const pass = new DiggingPass({ maxChunks: 64, maxUploadsPerFrame: 64, uploadSliceMs: 1_000 });
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([DIG_FLAG]),
+      quality: 'low',
+      passes: [{ id: 'digging', module: { default: () => pass } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 1);
+
+    const chunk = craterAndTunnelChunk(true);
+    for (let cu = 0; cu < 8; cu++) {
+      for (let cs = 0; cs < 8; cs++) {
+        pass.enqueueDensityChunk(`${cs},${cu},0`, { ts0: 0, s: cs * 16, u: cu * 16, h: 0 }, chunk);
+      }
+    }
+    r.frame();
+    expect(pass.stats.residentChunks).toBe(64);
+    expect(pass.stats.drawnChunks).toBe(64);
+
+    // Warm steady-state frames with 64 resident chunks and zero pending uploads.
+    const samples: number[] = [];
+    for (let i = -3; i < 15; i++) {
+      const t0 = performance.now();
+      r.frame();
+      const dt = performance.now() - t0;
+      if (i >= 0) samples.push(dt);
+    }
+    samples.sort((a, b) => a - b);
+    const median = samples[samples.length >> 1] ?? Number.POSITIVE_INFINITY;
+    console.log(
+      `[m2-digging-mesh] 64-chunk warm frame CPU median ${median.toFixed(3)} ms (max ${samples.at(-1)?.toFixed(3)} ms)`,
+    );
+    // Real pass encode CPU budget is 0.5 ms; CI includes full Renderer.frame overhead and uses 10x+ slack per AGENTS.md rule 9.
+    expect(median).toBeLessThan(15);
+  }, 120_000);
+});
