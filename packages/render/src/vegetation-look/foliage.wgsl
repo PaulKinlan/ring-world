@@ -1,8 +1,165 @@
-// Neutral foliage-shading stub provided by render-hifi-integration (#152).
-// Replaced by render-vegetation-look (#162), keeping this signature stable so the tree and
-// ground-cover passes do not change.
-// `thickness` is in [0, 1] (`>= 1.0` opaque, returns `baseLit`); adds direct wrap/backlit light
-// only and never rescales ambient/AO. Stub returns `baseLit` unchanged (pixel-identical to M1).
+// Translucent foliage shading, procedural leaf-clump detail, and far-forest terrain colour (#162).
+// Replaces the neutral stub introduced by `render-hifi-integration` (#152), keeping `shadeFoliage`'s
+// exact signature. Calibrated to linear HDR radiance and the ring's Z-up camera-relative frame
+// (docs/design/33-visual-target.md pillar 5, demos/proof-of-look foliage look).
+//
+// Ambient occlusion discipline: `shadeFoliage` adds ONLY direct star-driven scatter (wrap lift,
+// backlit subsurface transmission, and grazing cuticle sheen) gated by `shadow`. It never rescales
+// the caller's ambient term in `baseLit`, so `ambientAt(...)` affects ambient fill exclusively.
+
+const FOLIAGE_INV_PI: f32 = 0.3183098861837907;
+const FOLIAGE_CLUMP_PERIOD: f32 = 64.0;
+const FOLIAGE_INV_CLUMP_PERIOD: f32 = 1.0 / 64.0;
+
+struct FoliageClumpSample {
+  albedo: vec3<f32>,
+  normal: vec3<f32>,
+  clump: f32,
+  thickness: f32,
+};
+
+fn foliageSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(len2), len2 > 1e-10);
+}
+
+fn foliageHash3(ix: u32, iy: u32, iz: u32) -> f32 {
+  var h = (ix * 0x27d4eb2du) ^ (iy * 0x165667b1u) ^ (iz * 0x9e3779b9u);
+  h ^= h >> 15u;
+  h *= 0x85ebca6bu;
+  h ^= h >> 13u;
+  h *= 0xc2b2ae35u;
+  h ^= h >> 16u;
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+fn foliageWrapCoord(v: f32) -> f32 {
+  let w = v - floor(v * FOLIAGE_INV_CLUMP_PERIOD) * FOLIAGE_CLUMP_PERIOD;
+  return select(w, 0.0, w >= FOLIAGE_CLUMP_PERIOD || w < 0.0);
+}
+
+// Smooth C2 periodic 3D value noise (period 64) with zero derivatives so calls stay uniform-safe.
+fn foliageNoise3(p: vec3<f32>) -> f32 {
+  let wx = foliageWrapCoord(p.x);
+  let wy = foliageWrapCoord(p.y);
+  let wz = foliageWrapCoord(p.z);
+  let fx = floor(wx);
+  let fy = floor(wy);
+  let fz = floor(wz);
+  let tx = wx - fx;
+  let ty = wy - fy;
+  let tz = wz - fz;
+  let ux = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
+  let uy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
+  let uz = tz * tz * tz * (tz * (tz * 6.0 - 15.0) + 10.0);
+  let x0 = u32(fx) & 63u;
+  let y0 = u32(fy) & 63u;
+  let z0 = u32(fz) & 63u;
+  let x1 = (x0 + 1u) & 63u;
+  let y1 = (y0 + 1u) & 63u;
+  let z1 = (z0 + 1u) & 63u;
+
+  let c000 = foliageHash3(x0, y0, z0);
+  let c100 = foliageHash3(x1, y0, z0);
+  let c010 = foliageHash3(x0, y1, z0);
+  let c110 = foliageHash3(x1, y1, z0);
+  let c001 = foliageHash3(x0, y0, z1);
+  let c101 = foliageHash3(x1, y0, z1);
+  let c011 = foliageHash3(x0, y1, z1);
+  let c111 = foliageHash3(x1, y1, z1);
+
+  let x00 = c000 + ux * (c100 - c000);
+  let x10 = c010 + ux * (c110 - c010);
+  let x01 = c001 + ux * (c101 - c001);
+  let x11 = c011 + ux * (c111 - c011);
+  let y0v = x00 + uy * (x10 - x00);
+  let y1v = x01 + uy * (x11 - x01);
+  return y0v + uz * (y1v - y0v);
+}
+
+fn foliageClumpField(q: vec3<f32>) -> f32 {
+  let n0 = foliageNoise3(q);
+  let n1 = foliageNoise3(q * 2.0 + vec3<f32>(13.7, 29.1, 7.3));
+  return n0 * 0.67 + n1 * 0.33;
+}
+
+// Two-scale procedural leaf-clump breakup faded out over 45..220 m to avoid distant shimmer.
+// - `detailPos`: stable local-space or wrapped world-space metre coordinates inside the canopy.
+// - `tint`: per-instance variation in [0, 1].
+// - `baseThickness`: authored mesh thickness in [0, 1] (0 = thin rim leaf, 1 = dense core/bark).
+fn foliageClumpDetail(
+  baseAlbedo: vec3<f32>,
+  worldNormal: vec3<f32>,
+  detailPos: vec3<f32>,
+  tint: f32,
+  baseThickness: f32,
+  distM: f32,
+) -> FoliageClumpSample {
+  let nBase = foliageSafeNormalize(worldNormal, vec3<f32>(0.0, 0.0, 1.0));
+  let safeAlb = max(baseAlbedo, vec3<f32>(0.0));
+  let clampedThick = clamp(baseThickness, 0.0, 1.0);
+  let detailFade = 1.0 - smoothstep(45.0, 220.0, max(distM, 0.0));
+  let microFade = 1.0 - smoothstep(14.0, 75.0, max(distM, 0.0));
+
+  if (detailFade <= 0.001) {
+    var farOut: FoliageClumpSample;
+    farOut.albedo = safeAlb;
+    farOut.normal = nBase;
+    farOut.clump = 0.5;
+    farOut.thickness = clampedThick;
+    return farOut;
+  }
+
+  let q = detailPos * 0.85;
+  let clump = foliageClumpField(q);
+  let micro = foliageNoise3(detailPos * 3.4 + vec3<f32>(3.1, 17.9, 23.3));
+
+  let eps = 0.25;
+  let gx = foliageClumpField(q + vec3<f32>(eps, 0.0, 0.0)) - clump;
+  let gy = foliageClumpField(q + vec3<f32>(0.0, eps, 0.0)) - clump;
+  let gz = foliageClumpField(q + vec3<f32>(0.0, 0.0, eps)) - clump;
+  let perturbedN = foliageSafeNormalize(nBase - vec3<f32>(gx, gy, gz) * (0.48 * detailFade / eps), nBase);
+
+  let macroGain = mix(1.0, 0.64 + 0.72 * clump, detailFade);
+  let microGain = mix(1.0, 0.86 + 0.28 * micro, microFade);
+  // Brighten protruding outer lobe tips slightly with a saturated warm-lifted hue shift.
+  let tipMask = smoothstep(0.60, 0.84, clump) * detailFade * (0.24 + 0.14 * clamp(tint, 0.0, 1.0));
+  let tipTint = max(safeAlb * vec3<f32>(1.32, 1.24, 1.08) + vec3<f32>(0.03, 0.02, 0.005), safeAlb);
+  let outAlbedo = mix(safeAlb * (macroGain * microGain), tipTint, tipMask);
+
+  // Recessed clump crevices read thicker; exposed tips thin out to catch back-light.
+  let thickDelta = (0.5 - clump) * 0.42 * detailFade;
+  var out: FoliageClumpSample;
+  out.albedo = outAlbedo;
+  out.normal = perturbedN;
+  out.clump = clump;
+  out.thickness = clamp(clampedThick + thickDelta, 0.0, 1.0);
+  return out;
+}
+
+// Computes a rich, hue-preserving transmission colour for backlit scattering so both warm terrestrial
+// canopies (crimson -> amber-rose, green -> sunlit chartreuse) and alien palettes (turquoise, violet)
+// glow naturally without crushing any dominant channel.
+fn foliageTransmissionTint(albedo: vec3<f32>) -> vec3<f32> {
+  let safeAlb = max(albedo, vec3<f32>(0.0));
+  let luma = max(dot(safeAlb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+  // Mild chroma enrichment mimics Beer-Lambert double-pass filtering inside thin leaves.
+  let enriched = safeAlb * (safeAlb / luma);
+  let filtered = mix(safeAlb, min(enriched, safeAlb * 2.1), 0.42);
+  let warmth = clamp((safeAlb.r + safeAlb.g * 0.8 - safeAlb.b * 1.4) / max(safeAlb.r + safeAlb.g + safeAlb.b, 1e-4), 0.0, 1.0);
+  let shift = mix(vec3<f32>(0.96, 1.06, 1.02), vec3<f32>(1.14, 0.92, 0.56), warmth);
+  return filtered * shift;
+}
+
+// Primary hook contract shared with `render-hifi-integration` (#152).
+// - `baseLit`: caller's lit linear HDR radiance (direct diffuse + AO-modulated sky/ground fill).
+// - `albedo`: linear foliage reflectance (optionally modulated by `foliageClumpDetail`).
+// - `normal`: unit surface normal in camera-relative local frame (+z up).
+// - `viewDir`: unit vector from surface point toward camera.
+// - `sunDir`: unit vector from surface point toward the star.
+// - `sunColor`: effective linear direct star radiance (already includes star visibility `sunDir.w`).
+// - `thickness`: optical leaf thickness in [0, 1] (`0` = thin sunlit fringe, `1` = opaque core/bark).
+// - `shadow`: direct shadow visibility in [0, 1] (`shadowAt * cloudShadow`).
 fn shadeFoliage(
   baseLit: vec3<f32>,
   albedo: vec3<f32>,
@@ -13,12 +170,88 @@ fn shadeFoliage(
   thickness: f32,
   shadow: f32,
 ) -> vec3<f32> {
-  _ = albedo;
-  _ = normal;
-  _ = viewDir;
-  _ = sunDir;
-  _ = sunColor;
-  _ = thickness;
-  _ = shadow;
-  return baseLit;
+  let safeBase = max(baseLit, vec3<f32>(0.0));
+  let trans = 1.0 - clamp(thickness, 0.0, 1.0);
+  let vis = clamp(shadow, 0.0, 1.0);
+  let safeSun = max(sunColor, vec3<f32>(0.0));
+  if (trans <= 0.0 || vis <= 0.0 || dot(safeSun, safeSun) <= 1e-12) {
+    return safeBase;
+  }
+
+  let V = foliageSafeNormalize(viewDir, vec3<f32>(1.0, 0.0, 0.0));
+  let L = foliageSafeNormalize(sunDir, vec3<f32>(0.0, 0.0, 1.0));
+  var N = foliageSafeNormalize(normal, vec3<f32>(0.0, 0.0, 1.0));
+  let ndotv = dot(N, V);
+  if (ndotv < 0.0) {
+    N = foliageSafeNormalize(N - 1.4 * ndotv * V, -N);
+  }
+
+  let safeAlb = max(albedo, vec3<f32>(0.0));
+  let ndotl = dot(N, L);
+  let clampNdotl = max(ndotl, 0.0);
+
+  // Soft wrap diffuse contribution around the foliage terminator beyond clamped Lambertian.
+  let wrapDiffuse = max(ndotl + 0.48, 0.0) / 1.48;
+  let wrapLift = max(wrapDiffuse - clampNdotl, 0.0) * (0.58 * trans);
+
+  // Normal-distorted forward subsurface peak (into-the-star glow) + broad reverse-side transmission.
+  let backVec = foliageSafeNormalize(L + N * 0.35, L);
+  let vDotBack = clamp(dot(V, -backVec), 0.0, 1.0);
+  let backPeak = vDotBack * vDotBack * vDotBack;
+  let backHalo = vDotBack * sqrt(vDotBack) * 0.22;
+  let revWrap = max(dot(-N, L) + 0.40, 0.0) / 1.40;
+  let transColor = foliageTransmissionTint(safeAlb);
+  // Thin backlit fringes pick up the brightest glow; dense canopies keep grounded shadow masses.
+  let transAmount = trans * (0.45 + 0.55 * trans);
+  let scatter = transColor * ((backPeak * 1.45 + backHalo + revWrap * 0.34) * transAmount);
+
+  // Subtle grazing waxy cuticle highlight on lit foliage faces.
+  let halfVec = foliageSafeNormalize(L + V, N);
+  let ndoth = clamp(dot(N, halfVec), 0.0, 1.0);
+  let h2 = ndoth * ndoth;
+  let h4 = h2 * h2;
+  let h16 = h4 * h4 * h4 * h4;
+  let fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
+  let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);
+  let sheen = vec3<f32>(h16 * 0.08 * trans * sheenMask);
+
+  let added = (safeAlb * wrapLift + scatter + sheen) * (safeSun * vis * (2.2 * FOLIAGE_INV_PI));
+  return safeBase + added;
+}
+
+// Blends distant terrain albedo into the forest canopy's ambient-trapped, chroma-calmed colour
+// beyond the impostor band `[impostorFadeStartM, impostorFadeEndM]` so forest mass continues cleanly
+// across distant hills and ridges (docs/design/33-visual-target.md pillar 5).
+fn farForestTerrainColor(
+  terrainAlbedo: vec3<f32>,
+  canopyAlbedo: vec3<f32>,
+  canopyCover: f32,
+  distM: f32,
+  impostorFadeStartM: f32,
+  impostorFadeEndM: f32,
+  worldNormal: vec3<f32>,
+  viewDir: vec3<f32>,
+) -> vec3<f32> {
+  let safeTerrain = max(terrainAlbedo, vec3<f32>(0.0));
+  let cover = clamp(canopyCover, 0.0, 1.0);
+  let span = max(impostorFadeEndM - impostorFadeStartM, 1e-3);
+  let fade = smoothstep(impostorFadeStartM, impostorFadeStartM + span, distM);
+  if (cover <= 0.0 || fade <= 0.0) {
+    return safeTerrain;
+  }
+
+  let N = foliageSafeNormalize(worldNormal, vec3<f32>(0.0, 0.0, 1.0));
+  let V = foliageSafeNormalize(viewDir, vec3<f32>(0.0, 0.0, 1.0));
+  // Looking across a forested slope exposes side silhouettes of crowns, closing vertical ground gaps.
+  let grazing = 1.0 - clamp(dot(N, V), 0.0, 1.0);
+  let apparentCover = clamp(cover * (0.86 + 0.28 * grazing), 0.0, 0.94);
+
+  let safeCanopy = max(canopyAlbedo, vec3<f32>(0.0));
+  let luma = dot(safeCanopy, vec3<f32>(0.2126, 0.7152, 0.0722));
+  // Match trees/lighting.ts chroma calming (> 500 m) and darken gently for trapped inter-crown cavities.
+  let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.28);
+  let calmed = mix(safeCanopy, vec3<f32>(luma), distCalm);
+  let cavityTrap = mix(0.92, 0.76, apparentCover);
+  let macroCanopy = calmed * cavityTrap;
+  return mix(safeTerrain, macroCanopy, apparentCover * fade);
 }

@@ -30,6 +30,11 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'mobile-shell',
   // Checks the pointer itself: only phones and tablets (or ?flags=mobile-quality-tier) change.
   'mobile-quality-tier',
+  // Phones get around with no flag (task mobile-integration, #476). Touch controls act only
+  // on touch input and show only on touch screens; the phone layout only on a coarse
+  // pointer with a short side under 500 px. Mouse and keyboard laptops are unchanged.
+  'input-touch-and-drag-look',
+  'ui-mobile-layout',
 ];
 
 /** Shown once the first frame is drawn, until the player presses something. */

@@ -12,7 +12,13 @@ import {
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { FrameRing } from './frames.ts';
-import { budgetStatus, groupMetrics, METRIC_STALE_MS, MetricStore } from './metrics.ts';
+import {
+  budgetStatus,
+  buildPerfSnapshot,
+  groupMetrics,
+  METRIC_STALE_MS,
+  MetricStore,
+} from './metrics.ts';
 
 const hist = (th: ObsRecord['th'], n: string, p95: number, t = 1000): ObsRecord => ({
   k: 'hist',
@@ -116,5 +122,64 @@ describe('shared names', () => {
       ['mem.ua.bytes', true],
       ['tiles.queue (render)', false],
     ]);
+  });
+
+  it('captures adapter + quality metadata and builds perf snapshots (#288)', () => {
+    const s = new MetricStore();
+    const frames = new FrameRing(4);
+    frames.push(16.5);
+    frames.push(16.7);
+    expect(
+      s.add([
+        {
+          k: 'event',
+          n: 'gpu',
+          th: 'render',
+          t: 1000,
+          d: { vendor: 'apple', architecture: 'metal-3' },
+        },
+        { k: 'event', n: 'quality.start', th: 'main', t: 1000, d: { quality: 'low' } },
+      ]),
+    ).toBe(false);
+    expect(
+      s.add([
+        hist('render', gpuPassMetric('atmosphere'), 1.4, 2000),
+        hist('main', frameMetric('main'), 1.2, 2000),
+        hist('render', frameMetric('render'), 2.5, 2000),
+        { k: 'count', n: tilesMetric('queue'), th: 'render', t: 2000, v: 9 },
+      ]),
+    ).toBe(true);
+
+    const snap = buildPerfSnapshot(
+      s,
+      {
+        address: {
+          ring: 'test-ring',
+          sector: 'moss',
+          x: 0,
+          y: 0,
+          t: 0.5,
+          look: [0, 0],
+          overrides: {},
+          flags: [],
+        },
+      },
+      { origin: 'https://arcward.example' },
+      frames,
+      2000,
+      4096,
+    );
+    expect(snap.url).toContain('https://arcward.example/r/test-ring');
+    expect(snap.adapter).toEqual({ vendor: 'apple', architecture: 'metal-3' });
+    expect(snap.quality).toBe('low');
+    expect(snap.mainThread.count).toBe(2);
+    expect(snap.histograms['gpu.atmosphere']?.p95).toBe(1.4);
+    expect(snap.histograms['gpu.atmosphere']?.budgetMs).toBe(FRAME_BUDGET_MS.gpu);
+    expect(snap.counters['tiles.queue (render)']?.value).toBe(9);
+    expect(snap.counters['mem.jsHeap.main']?.value).toBe(4096);
+
+    frames.clear();
+    expect(frames.length).toBe(0);
+    expect(frames.stats()).toEqual({ count: 0, mean: 0, max: 0 });
   });
 });
