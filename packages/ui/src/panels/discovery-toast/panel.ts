@@ -3,10 +3,10 @@
 // announced once through a polite live region. Strictly driven by `state.latestDiscovery`
 // so hydrating historical entries via `state.atlas` on boot never triggers announcements.
 import { featureName } from '@arcward/address';
-import { type AtlasEntry, featureRefKey } from '@arcward/core';
+import type { AtlasEntry } from '@arcward/core';
 import { h, setText } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
-import { formatFeatureKind, isExploreEnabled } from '../atlas/helpers.ts';
+import { formatFeatureKind, isExploreEnabled, safeFeatureRefKey } from '../atlas/helpers.ts';
 
 /** How long a discovery toast stays visible, in milliseconds (task `ui-atlas-and-waypoints`). */
 export const DISCOVERY_TOAST_MS = 4000;
@@ -80,7 +80,7 @@ const CSS = `
 `;
 
 function discoveryKey(entry: AtlasEntry): string {
-  return `${featureRefKey(entry.ref)}:${entry.how}:${entry.atMs}`;
+  return `${safeFeatureRefKey(entry.ref)}:${entry.how}:${entry.atMs}`;
 }
 
 const panel: Panel = {
@@ -105,6 +105,7 @@ const panel: Panel = {
     });
 
     let mountedDom = false;
+    let destroyed = false;
     let lastEntry: AtlasEntry | null | undefined;
     let lastAnnouncedKey: string | null = null;
     let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -130,6 +131,7 @@ const panel: Panel = {
 
     return {
       render(changed) {
+        if (destroyed) return;
         if (changed.size > 0 && !changed.has('latestDiscovery') && !changed.has('address')) return;
         if (!isExploreEnabled(api.explore, state.address.flags)) {
           if (mountedDom) {
@@ -161,11 +163,13 @@ const panel: Panel = {
         clearHide();
         hideTimer = setTimeout(() => {
           hideTimer = undefined;
+          if (destroyed) return;
           card.classList.remove('aw-disc-visible');
           card.hidden = true;
         }, DISCOVERY_TOAST_MS);
       },
       destroy() {
+        destroyed = true;
         clearHide();
       },
     };

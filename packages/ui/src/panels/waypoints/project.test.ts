@@ -1,6 +1,11 @@
 import { CIRC_QUANTUM_M, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { estimateSurveyHitPos, projectRingPos, type ViewPose } from './project.ts';
+import {
+  estimateSurveyHitPos,
+  projectRingPos,
+  ringCircumferenceM,
+  type ViewPose,
+} from './project.ts';
 
 // Quantised small ring (~1,048 km circumference, exact multiple of 262,144 m).
 const SMALL_C = CIRC_QUANTUM_M * 4;
@@ -190,5 +195,70 @@ describe('waypoint cylindrical ring projection', () => {
     expect(archHit).not.toBeNull();
     expect(archHit?.ts0).toBeCloseTo(SMALL_TILES / 4, -1);
     expect(estimateSurveyHitPos(pose(), -1, SMALL_R, SMALL_C)).toBeNull();
+  });
+
+  it('guards non-finite and non-positive inputs across ringCircumferenceM, projectRingPos, and estimateSurveyHitPos', () => {
+    expect(ringCircumferenceM(Number.NaN)).toBe(0);
+    expect(ringCircumferenceM(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(ringCircumferenceM(-10)).toBe(0);
+
+    const invalidTarget = projectRingPos(
+      pose(),
+      { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      SMALL_R,
+      W,
+      H,
+      SMALL_C,
+    );
+    expect(Number.isNaN(invalidTarget.distanceM)).toBe(true);
+    expect(invalidTarget.offScreen).toBe(true);
+    expect(invalidTarget.behind).toBe(true);
+    expect(Number.isFinite(invalidTarget.x)).toBe(true);
+    expect(Number.isFinite(invalidTarget.y)).toBe(true);
+
+    const invalidPose = projectRingPos(
+      pose({ yaw: Number.NaN }),
+      { ts0: 1, s: 0, u: 0, h: 0 },
+      SMALL_R,
+      W,
+      H,
+      SMALL_C,
+    );
+    expect(Number.isNaN(invalidPose.distanceM)).toBe(true);
+
+    const invalidRing = projectRingPos(pose(), { ts0: 1, s: 0, u: 0, h: 0 }, Number.NaN, W, H);
+    expect(Number.isNaN(invalidRing.distanceM)).toBe(true);
+
+    // Non-finite fovRad/marginPx/viewport dimensions still fall back cleanly for valid geometry.
+    const fallbackViewport = projectRingPos(
+      pose({ fovRad: Number.NaN }),
+      { ts0: 1, s: 36, u: 0, h: 0 },
+      SMALL_R,
+      Number.NaN,
+      Number.NaN,
+      SMALL_C,
+      Number.NaN,
+    );
+    expect(Number.isFinite(fallbackViewport.distanceM)).toBe(true);
+    expect(Number.isFinite(fallbackViewport.x)).toBe(true);
+    expect(Number.isFinite(fallbackViewport.y)).toBe(true);
+
+    expect(
+      estimateSurveyHitPos(
+        { pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 }, yaw: 0, pitch: 0 },
+        100,
+        SMALL_R,
+        SMALL_C,
+      ),
+    ).toBeNull();
+    expect(
+      estimateSurveyHitPos(
+        { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: Number.NaN, pitch: 0 },
+        100,
+        SMALL_R,
+        SMALL_C,
+      ),
+    ).toBeNull();
+    expect(estimateSurveyHitPos(pose(), 100, Number.NaN)).toBeNull();
   });
 });

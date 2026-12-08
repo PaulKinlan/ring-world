@@ -42,7 +42,16 @@ export function ringCircumferenceM(radiusM: number, circumferenceM?: number): nu
   if (circumferenceM !== undefined && Number.isFinite(circumferenceM) && circumferenceM > 0) {
     return circumferenceM;
   }
-  return TWO_PI * radiusM;
+  return Number.isFinite(radiusM) && radiusM > 0 ? TWO_PI * radiusM : 0;
+}
+
+function isFiniteRingPos(pos: RingPos): boolean {
+  return (
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
 }
 
 /**
@@ -63,9 +72,28 @@ export function projectRingPosInto(
   out: ProjectedMarker,
   marginPx = DEFAULT_MARKER_MARGIN_PX,
 ): ProjectedMarker {
+  const safeW = Number.isFinite(width) && width > 1 ? width : 1;
+  const safeH = Number.isFinite(height) && height > 1 ? height : 1;
+  const cx = safeW * 0.5;
+  const cyPx = safeH * 0.5;
   const C = ringCircumferenceM(radiusM, circumferenceM);
+  if (
+    !(C > 0) ||
+    !isFiniteRingPos(view.pos) ||
+    !isFiniteRingPos(target) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch)
+  ) {
+    out.x = cx;
+    out.y = cyPx;
+    out.distanceM = Number.NaN;
+    out.offScreen = true;
+    out.behind = true;
+    out.arrowDeg = 0;
+    return out;
+  }
   const rEff = C / TWO_PI;
-  const ds = C > 0 ? deltaPosS(view.pos, target, C) : 0;
+  const ds = deltaPosS(view.pos, target, C);
   const theta = rEff > 0 ? ds / rEff : 0;
   const sinT = Math.sin(theta);
   const sinHalf = Math.sin(theta * 0.5);
@@ -76,6 +104,15 @@ export function projectRingPosInto(
   const y = target.u - view.pos.u;
   const z = target.h - view.pos.h + 2 * rTarget * sinHalf * sinHalf;
   out.distanceM = Math.hypot(x, y, z);
+  if (!Number.isFinite(out.distanceM)) {
+    out.x = cx;
+    out.y = cyPx;
+    out.distanceM = Number.NaN;
+    out.offScreen = true;
+    out.behind = true;
+    out.arrowDeg = 0;
+    return out;
+  }
 
   // Camera orthonormal basis matching `packages/render/src/frame/camera.ts`.
   const cy = Math.cos(view.yaw);
@@ -86,15 +123,13 @@ export function projectRingPosInto(
   const camR = x * -sy + y * cy;
   const camU = x * (-sp * cy) + y * (-sp * sy) + z * cp;
 
-  const safeW = Math.max(1, width);
-  const safeH = Math.max(1, height);
   const aspect = safeW / safeH;
-  const clampedFov = Math.min(Math.PI - 0.05, Math.max(0.05, view.fovRad));
+  const rawFov = Number.isFinite(view.fovRad) ? view.fovRad : 1.2;
+  const clampedFov = Math.min(Math.PI - 0.05, Math.max(0.05, rawFov));
   const f = 1 / Math.tan(clampedFov * 0.5);
   const fa = f / aspect;
-  const cx = safeW * 0.5;
-  const cyPx = safeH * 0.5;
-  const margin = Math.max(0, Math.min(marginPx, cx, cyPx));
+  const safeMarginPx = Number.isFinite(marginPx) ? marginPx : DEFAULT_MARKER_MARGIN_PX;
+  const margin = Math.max(0, Math.min(safeMarginPx, cx, cyPx));
   const halfW = Math.max(0, cx - margin);
   const halfH = Math.max(0, cyPx - margin);
 
@@ -163,7 +198,15 @@ export function estimateSurveyHitPos(
   radiusM: number,
   circumferenceM?: number,
 ): RingPos | null {
-  if (!Number.isFinite(distanceM) || distanceM < 0) return null;
+  if (
+    !Number.isFinite(distanceM) ||
+    distanceM < 0 ||
+    !isFiniteRingPos(view.pos) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch)
+  ) {
+    return null;
+  }
   const C = ringCircumferenceM(radiusM, circumferenceM);
   if (!(C > 0)) return null;
   const rEff = C / TWO_PI;
@@ -192,15 +235,23 @@ export function estimateSurveyHitPos(
   const zFromAxis = rc - distanceM * dz;
   const phi = Math.atan2(xHit, zFromAxis);
   const rHit = Math.hypot(xHit, zFromAxis);
+  if (!Number.isFinite(phi) || !Number.isFinite(rHit)) return null;
   const tiles = C / TILE_BASE_M;
   const totalTiles = floorMod(
     view.pos.ts0 + view.pos.s / TILE_BASE_M + (phi / TWO_PI) * tiles,
     tiles,
   );
-  const ts0 = Math.floor(totalTiles);
+  if (!Number.isFinite(totalTiles)) return null;
+  let ts0 = Math.floor(totalTiles);
+  let s = (totalTiles - ts0) * TILE_BASE_M;
+  // Guard against float64 rounding where floorMod(-eps, tiles) === tiles (#683).
+  if (!(ts0 >= 0 && ts0 < tiles)) {
+    ts0 = 0;
+    s = 0;
+  }
   return {
     ts0,
-    s: (totalTiles - ts0) * TILE_BASE_M,
+    s,
     u: view.pos.u + dy * distanceM,
     h: rEff - rHit,
   };

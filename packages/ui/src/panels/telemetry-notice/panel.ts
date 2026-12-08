@@ -72,20 +72,19 @@ const CSS = `
 function safeStorage(
   custom?: Pick<Storage, 'getItem' | 'setItem'>,
 ): Pick<Storage, 'getItem' | 'setItem'> {
-  if (custom) return custom;
   return {
     getItem(k: string): string | null {
       try {
-        return globalThis.localStorage?.getItem(k) ?? null;
+        return (custom ?? globalThis.localStorage)?.getItem(k) ?? null;
       } catch {
         return null;
       }
     },
     setItem(k: string, v: string): void {
       try {
-        globalThis.localStorage?.setItem(k, v);
+        (custom ?? globalThis.localStorage)?.setItem(k, v);
       } catch {
-        // Ignore blocked storage (private browsing / sandboxed iframe).
+        // Ignore blocked or throwing storage (private browsing / sandboxed iframe).
       }
     },
   };
@@ -97,8 +96,13 @@ function browserGpc(): boolean {
 }
 
 function syncTelemetryUrl(next: boolean, doc: Document, loc: Location): string | null {
+  let url: URL;
+  try {
+    url = new URL(loc.href);
+  } catch {
+    return null;
+  }
   const stored = telemetryEnabled({ search: '', cookie: doc.cookie, gpc: false }) === next;
-  const url = new URL(loc.href);
   const existing = url.searchParams.get('telemetry');
   if (!stored) {
     url.searchParams.set('telemetry', next ? 'on' : 'off');
@@ -186,20 +190,25 @@ const panel: Panel = {
       setText(dismissBtn, dismissed ? 'Close' : 'Got it');
     };
 
+    let destroyed = false;
+
     trigger.addEventListener('click', () => {
+      if (destroyed) return;
       open = !open;
       sync();
     });
 
-    el.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || !open) return;
+    const onElKeyDown = (e: KeyboardEvent) => {
+      if (destroyed || e.key !== 'Escape' || !open) return;
       e.preventDefault();
       open = false;
       sync();
       trigger.focus();
-    });
+    };
+    el.addEventListener('keydown', onElKeyDown);
 
     dismissBtn.addEventListener('click', () => {
+      if (destroyed) return;
       dismissed = true;
       store.setItem(TELEMETRY_DISMISSED_KEY, '1');
       open = false;
@@ -208,6 +217,7 @@ const panel: Panel = {
     });
 
     toggleBtn?.addEventListener('click', () => {
+      if (destroyed) return;
       const next = !enabled;
       enabled = next;
       dismissed = true;
@@ -218,20 +228,34 @@ const panel: Panel = {
         api.setTelemetryConsent(next);
       } else {
         setTelemetry(next);
-        const nextPath = syncTelemetryUrl(next, el.ownerDocument, location);
+        const win = el.ownerDocument.defaultView;
+        const loc = win?.location ?? location;
+        const hist = win?.history ?? history;
+        const nextPath = syncTelemetryUrl(next, el.ownerDocument, loc);
         if (api.reload) {
-          if (nextPath !== null) history.replaceState(history.state, '', nextPath);
+          if (nextPath !== null) {
+            try {
+              hist.replaceState(hist.state, '', nextPath);
+            } catch {
+              // Ignore opaque/sandboxed origins that block replaceState.
+            }
+          }
           api.reload();
         } else if (nextPath !== null) {
-          location.assign(nextPath);
+          loc.assign(nextPath);
         } else {
-          location.reload();
+          loc.reload();
         }
       }
     });
 
     sync();
-    return {};
+    return {
+      destroy() {
+        destroyed = true;
+        el.removeEventListener('keydown', onElKeyDown);
+      },
+    };
   },
 };
 

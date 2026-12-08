@@ -70,4 +70,20 @@ describe('controls-hint', () => {
     el.querySelector<HTMLButtonElement>('button[data-action="dismiss-all"]')?.click();
     expect(el.childElementCount).toBe(0);
   });
+
+  it('survives a throwing custom storage backend without crashing mount or dismissal', () => {
+    const throwingStorage: Pick<Storage, 'getItem' | 'setItem'> = {
+      getItem: () => {
+        throw new Error('storage blocked');
+      },
+      setItem: () => {
+        throw new Error('quota exceeded');
+      },
+    };
+    const { panel } = mountFake({ arrival: 'fresh', storage: throwingStorage });
+    const el = panel('controls-hint');
+    expect(el.textContent).toContain('Look up');
+    el.querySelector<HTMLButtonElement>('button[data-action="dismiss"]')?.click();
+    expect(el.textContent).toContain('W A S D');
+  });
 });

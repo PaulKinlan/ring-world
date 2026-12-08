@@ -1,6 +1,6 @@
 import { type AtlasEntry, featureRefKey } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { formatFeatureKind } from './helpers.ts';
+import { formatFeatureKind, safeFeatureRefKey } from './helpers.ts';
 import {
   filterByKind,
   formatCount,
@@ -68,5 +68,34 @@ describe('atlas virtual list helpers', () => {
     expect(featureRefKey({ i: 4, j: -2, id: 9 })).toBe('4/-2/9');
     expect(formatFeatureKind('waterfall')).toBe('Waterfall');
     expect(formatFeatureKind('crater')).toBe('Crater');
+  });
+
+  it('guards non-finite inputs in visibleRange, sortNewestFirst, formatCount, and safeFeatureRefKey', () => {
+    expect(visibleRange(Number.NaN, 0, 300, 50)).toEqual({ start: 0, end: 0, totalHeightPx: 0 });
+    expect(visibleRange(Number.POSITIVE_INFINITY, 0, 300, 50)).toEqual({
+      start: 0,
+      end: 0,
+      totalHeightPx: 0,
+    });
+    expect(visibleRange(10, 0, 300, Number.NaN)).toEqual({ start: 0, end: 0, totalHeightPx: 0 });
+    expect(visibleRange(10, Number.NaN, Number.NaN, 50, Number.NaN)).toEqual({
+      start: 0,
+      end: 6,
+      totalHeightPx: 500,
+    });
+
+    // Non-finite atMs must not fool the monotonic fast-path or produce unstable sort order.
+    const withNaN = [mkEntry(1, 100), mkEntry(2, Number.NaN), mkEntry(3, 500)];
+    expect(sortNewestFirst(withNaN).map((e) => e.ref.id)).toEqual([3, 1, 2]);
+    const twoNaNs = [mkEntry(1, Number.NaN), mkEntry(2, 200), mkEntry(3, Number.NaN)];
+    expect(sortNewestFirst(twoNaNs).map((e) => e.ref.id)).toEqual([2, 3, 1]);
+
+    // Scientific-notation counts (>= 1e21) must not have commas injected into the exponent.
+    expect(formatCount(1e21)).toBe('1e+21');
+    expect(formatCount(Number.POSITIVE_INFINITY)).toBe('0');
+
+    // Malformed feature refs degrade safely without throwing RangeError.
+    expect(safeFeatureRefKey({ i: 4, j: -2, id: 9 })).toBe('4/-2/9');
+    expect(safeFeatureRefKey({ i: Number.NaN, j: 1.5, id: 9 })).toBe('NaN/1.5/9');
   });
 });

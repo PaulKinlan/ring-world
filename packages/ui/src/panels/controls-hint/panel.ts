@@ -73,20 +73,19 @@ const CSS = `
 function safeStorage(
   custom?: Pick<Storage, 'getItem' | 'setItem'>,
 ): Pick<Storage, 'getItem' | 'setItem'> {
-  if (custom) return custom;
   return {
     getItem(k: string): string | null {
       try {
-        return globalThis.localStorage?.getItem(k) ?? null;
+        return (custom ?? globalThis.localStorage)?.getItem(k) ?? null;
       } catch {
         return null;
       }
     },
     setItem(k: string, v: string): void {
       try {
-        globalThis.localStorage?.setItem(k, v);
+        (custom ?? globalThis.localStorage)?.setItem(k, v);
       } catch {
-        // Ignore blocked storage.
+        // Ignore blocked or throwing storage.
       }
     },
   };
@@ -146,7 +145,10 @@ const panel: Panel = {
       if (!textEl.isConnected) el.replaceChildren(style, textEl, row);
     };
 
+    let destroyed = false;
+
     dismissBtn.addEventListener('click', () => {
+      if (destroyed) return;
       const current = remaining()[0];
       if (!current) return;
       dismissed.add(current.id);
@@ -155,15 +157,23 @@ const panel: Panel = {
     });
 
     hideAllBtn.addEventListener('click', () => {
+      if (destroyed) return;
       for (const hint of list) dismissed.add(hint.id);
       saveDismissed(store, dismissed);
       draw();
     });
 
     draw();
-    if (!api.mobileLayout || win === null) return {};
+    if (!api.mobileLayout || win === null) {
+      return {
+        destroy() {
+          destroyed = true;
+        },
+      };
+    }
     const coarse = win.matchMedia?.('(pointer: coarse)');
     const onLayout = () => {
+      if (destroyed) return;
       const next = currentList();
       if (next === list) return;
       list = next;
@@ -173,6 +183,7 @@ const panel: Panel = {
     coarse?.addEventListener?.('change', onLayout);
     return {
       destroy() {
+        destroyed = true;
         win.removeEventListener('resize', onLayout);
         coarse?.removeEventListener?.('change', onLayout);
       },

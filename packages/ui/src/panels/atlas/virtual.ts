@@ -26,16 +26,27 @@ export function visibleRange(
   rowHeight: number,
   overscan = ATLAS_OVERSCAN_ROWS,
 ): VisibleRange {
-  if (total <= 0 || !(rowHeight > 0)) {
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(rowHeight) || rowHeight <= 0) {
+    return { start: 0, end: 0, totalHeightPx: 0 };
+  }
+  const safeTotal = Math.floor(total);
+  if (safeTotal <= 0) {
     return { start: 0, end: 0, totalHeightPx: 0 };
   }
   const safeScroll = Math.max(0, Number.isFinite(scrollTop) ? scrollTop : 0);
   const safeViewport = Math.max(rowHeight, Number.isFinite(viewportHeight) ? viewportHeight : 0);
+  const safeOverscan =
+    Number.isFinite(overscan) && overscan >= 0 ? Math.floor(overscan) : ATLAS_OVERSCAN_ROWS;
   const firstVisible = Math.floor(safeScroll / rowHeight);
   const visibleCount = Math.ceil(safeViewport / rowHeight) + 1;
-  const start = Math.max(0, Math.min(total, firstVisible - overscan));
-  const end = Math.max(start, Math.min(total, firstVisible + visibleCount + overscan));
-  return { start, end, totalHeightPx: total * rowHeight };
+  const start = Math.max(0, Math.min(safeTotal, firstVisible - safeOverscan));
+  const end = Math.max(start, Math.min(safeTotal, firstVisible + visibleCount + safeOverscan));
+  return { start, end, totalHeightPx: safeTotal * rowHeight };
+}
+
+function finiteAtMs(entry: AtlasEntry | undefined): number {
+  const v = entry?.atMs;
+  return v !== undefined && Number.isFinite(v) ? v : Number.NEGATIVE_INFINITY;
 }
 
 /**
@@ -49,11 +60,12 @@ export function sortNewestFirst(entries: readonly AtlasEntry[]): readonly AtlasE
   if (n <= 1) return entries;
   let nonIncreasing = true;
   let nonDecreasing = true;
+  let prev = finiteAtMs(entries[0]);
   for (let i = 1; i < n; i++) {
-    const prev = entries[i - 1]?.atMs ?? 0;
-    const cur = entries[i]?.atMs ?? 0;
+    const cur = finiteAtMs(entries[i]);
     if (cur > prev) nonIncreasing = false;
     else if (cur < prev) nonDecreasing = false;
+    prev = cur;
     if (!nonIncreasing && !nonDecreasing) break;
   }
   if (nonIncreasing) return entries;
@@ -63,8 +75,10 @@ export function sortNewestFirst(entries: readonly AtlasEntry[]): readonly AtlasE
   const indexed = new Array<number>(n);
   for (let i = 0; i < n; i++) indexed[i] = i;
   indexed.sort((a, b) => {
-    const dt = (entries[b]?.atMs ?? 0) - (entries[a]?.atMs ?? 0);
-    return dt !== 0 ? dt : b - a;
+    const ta = finiteAtMs(entries[a]);
+    const tb = finiteAtMs(entries[b]);
+    if (tb !== ta) return tb > ta ? 1 : -1;
+    return b - a;
   });
   const out: AtlasEntry[] = [];
   for (let i = 0; i < n; i++) {
@@ -92,7 +106,7 @@ export function filterByKind(
 export function formatCount(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0';
   const s = String(Math.floor(value));
-  if (s.length <= 3) return s;
+  if (s.length <= 3 || s.includes('e') || s.includes('E')) return s;
   const first = s.length % 3 || 3;
   let out = s.slice(0, first);
   for (let i = first; i < s.length; i += 3) out += `,${s.slice(i, i + 3)}`;
