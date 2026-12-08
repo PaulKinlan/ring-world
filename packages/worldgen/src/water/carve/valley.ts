@@ -17,7 +17,7 @@
 // last 64 m block) and a region (`gatherRegion` + `carveInSet`) for tiles.
 import { floorMod, WATER_KIND_IDS } from '@arcward/core';
 import { lerp, smoothstep } from '@arcward/detmath';
-import { hash2 } from '@arcward/rng';
+import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import {
   PROVINCE_ROW_MAX,
@@ -204,6 +204,29 @@ function ensureScratch(n: number): void {
   dampA = grow(dampA);
 }
 
+/** Shoreline wobble: noise wavelength (share of a cell, capped), amplitude, fade near L = 0. */
+const SHORE_WAVE_SHARE = 0.3;
+const SHORE_WAVE_MAX_M = 400;
+const SHORE_NOISE_SHARE = 0.35;
+const SHORE_NOISE_FADE_L = 0.2;
+
+/** Smooth 2-D value noise in [0, 1). */
+function valueNoise2(seed: number, x: number, y: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = toUnit(hash2(seed, x0, y0));
+  const b = toUnit(hash2(seed, x0 + 1, y0));
+  const c = toUnit(hash2(seed, x0, y0 + 1));
+  const d = toUnit(hash2(seed, x0 + 1, y0 + 1));
+  const top = a + (b - a) * sx;
+  const bot = c + (d - c) * sx;
+  return top + (bot - top) * sy;
+}
+
 /** Result slots of `segDistance`. */
 const sd = { d: 0, t: 0, ex: 0, ey: 0 };
 
@@ -293,7 +316,13 @@ function lakeAt(p: ProvinceCarve, rs: number, ru: number): boolean {
   for (let c = 0; c < 4; c++) if (lk[c] === lake) L += wk[c] as number;
   if (L <= 0) return false;
   la.lake = lake;
-  la.x = (0.5 - L) * p.cellM;
+  // The lattice field alone gives straight shores along cell edges: wobble the shoreline with
+  // value noise, fading to nothing where the field ends (L -> 0) so the edge stays smooth.
+  const wave =
+    SHORE_WAVE_SHARE * p.cellM < SHORE_WAVE_MAX_M ? SHORE_WAVE_SHARE * p.cellM : SHORE_WAVE_MAX_M;
+  const n = valueNoise2(p.provinceId ^ 0x6c61_6b65, rs / wave, ru / wave) * 2 - 1;
+  const fadeEdge = L < SHORE_NOISE_FADE_L ? L / SHORE_NOISE_FADE_L : 1;
+  la.x = (0.5 - L) * p.cellM + n * fadeEdge * SHORE_NOISE_SHARE * wave * 2;
   return true;
 }
 
@@ -399,7 +428,8 @@ export function carveInSet(
       dampA[m] = d < hw ? 1 : 1 - smoothstep(hw, hw + bw, d);
       m++;
 
-      if (info && d < hw && (flags & SEG_DRY) === 0) {
+      // A reach running into a sea or lake gives way to it where it stops being a channel.
+      if (info && d < hw && (flags & SEG_DRY) === 0 && fade < 0.5) {
         const score = d / hw;
         if (score < wetScore) {
           wetScore = score;
