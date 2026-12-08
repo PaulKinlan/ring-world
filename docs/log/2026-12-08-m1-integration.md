@@ -21,3 +21,10 @@ stand-ins, wire the worldgen overview into the sky, run the GPU benchmarks, writ
   overview arrives in 369 ms on a great ring (16384 x 32) and 136 ms on a small ring
   (4096 x 32). Budget `overviewMs` 300 ms is for real hardware; the great ring is to be
   checked on Paul's Mac.
+- 06:50 UTC: PR 258 merged (review: overview now asked for only once a sky pass exists;
+  the bench render worker links worldgen too).
+- Decision for the flag steps (proposed, mine): "on by default" means the flag joins
+  `SKELETON_DEFAULT_FLAGS` in `apps/web/src/skeleton/wire.ts`; `?flags=no-<flag>` stays as
+  the off switch that rule 11 asks every visual feature to have, and is never written into
+  the link. The pass files keep their `flag` export for the workbenches and tests.
+- PR 2: `render-sky` on by default.
