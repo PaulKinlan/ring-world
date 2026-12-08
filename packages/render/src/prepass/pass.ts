@@ -1,0 +1,162 @@
+// Shared geometry prepass (PASS_ORDER.prepass = 150, gated behind `?flags=render-hifi`).
+// Opens one shared `'opaque'` render pass writing reversed-Z depth, `normalRoughness`, and
+// unjittered screen-space `motion` (cleared to MOTION_CLEAR_VALUE = (2, 2) so temporal resolve
+// distinguishes untouched sky pixels from stationary geometry with motion (0, 0)), then — only
+// when at least one active pass declares `prepassKind === 'waterSurface'` (or once after the last
+// one disappears to clear stale flags) — opens a second read-only depth pass for `waterSurface`.
+// Reuses every descriptor across frames so `encode()` allocates nothing.
+import {
+  type FrameContext,
+  PASS_ORDER,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { type FrameHookPass, HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+
+export const flag = HIFI_FLAG;
+
+/**
+ * Sentinel written into both channels of the `motion` (`rg16float`) target for pixels with no
+ * prepass geometry (sky). Matches `render-taa`'s contract (`|x| >= 1.5` reprojects from depth).
+ */
+export const MOTION_CLEAR_VALUE = 2;
+
+export class PrepassPass implements RenderPass {
+  readonly name = 'prepass';
+  readonly order = PASS_ORDER.prepass;
+
+  readonly #normalAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    // Octahedral +Z = (0.5, 0.5), roughness = 1, material flags = 0 (empty / sky).
+    clearValue: { r: 0.5, g: 0.5, b: 1, a: 0 },
+    loadOp: 'clear',
+    storeOp: 'store',
+  };
+  readonly #motionAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    clearValue: { r: MOTION_CLEAR_VALUE, g: MOTION_CLEAR_VALUE, b: 0, a: 0 },
+    loadOp: 'clear',
+    storeOp: 'store',
+  };
+  readonly #opaqueDepth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthClearValue: 0,
+    depthLoadOp: 'clear',
+    depthStoreOp: 'store',
+  };
+  readonly #opaqueDesc: GPURenderPassDescriptor = {
+    label: 'prepass.opaque',
+    colorAttachments: [this.#normalAttachment, this.#motionAttachment],
+    depthStencilAttachment: this.#opaqueDepth,
+  };
+
+  readonly #waterAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    clearValue: { r: 0, g: 0, b: 0, a: 0 },
+    loadOp: 'clear',
+    storeOp: 'store',
+  };
+  readonly #waterDepth: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #waterDesc: GPURenderPassDescriptor = {
+    label: 'prepass.waterSurface',
+    colorAttachments: [this.#waterAttachment],
+    depthStencilAttachment: this.#waterDepth,
+  };
+
+  #waterSurfaceDirty = false;
+  #lastOpaqueDrawers = 0;
+  #lastWaterDrawers = 0;
+
+  get stats(): { opaqueDrawers: number; waterDrawers: number } {
+    return {
+      opaqueDrawers: this.#lastOpaqueDrawers,
+      waterDrawers: this.#lastWaterDrawers,
+    };
+  }
+
+  async init(_device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.#waterSurfaceDirty = false;
+  }
+
+  setRing(_ring: RingSpec): void {}
+
+  encode(baseCtx: FrameContext): void {
+    const ctx = baseCtx as HifiFrameContext;
+    const views = ctx.targets?.views;
+    const normalView = views?.normalRoughness;
+    const motionView = views?.motion;
+    if (!normalView || !motionView) return;
+
+    const passes = ctx.passes;
+    const count = passes ? passes.length : 0;
+
+    // 0. Allow compute-driven passes (e.g. groundcover scatter/cull) to prepare indirect args
+    // before the shared opaque GPURenderPassEncoder locks ctx.encoder.
+    for (let i = 0; i < count; i++) {
+      const p = passes?.[i] as FrameHookPass | undefined;
+      if (p && p !== this && p.preparePrepass) {
+        p.preparePrepass(ctx);
+      }
+    }
+
+    // 1. Shared opaque prepass: depth (reversed Z, write 'greater'), normalRoughness, motion.
+    this.#normalAttachment.view = normalView;
+    this.#motionAttachment.view = motionView;
+    this.#opaqueDepth.view = ctx.depthView;
+    let opaqueDrawers = 0;
+    let waterDrawers = 0;
+    const opaquePass = ctx.encoder.beginRenderPass(this.#opaqueDesc);
+    try {
+      for (let i = 0; i < count; i++) {
+        const p = passes?.[i];
+        if (!p || p === this || !p.prepass) continue;
+        if ((p.prepassKind ?? 'opaque') === 'waterSurface') {
+          waterDrawers++;
+          continue;
+        }
+        p.prepass(ctx, opaquePass);
+        opaqueDrawers++;
+      }
+    } finally {
+      opaquePass.end();
+    }
+    ctx.prepassRan = true;
+
+    // 2. Shared waterSurface prepass: depth-tested read-only against opaque depth.
+    // Skipped completely when no pass draws water surface (and cleared once if removed).
+    const waterView = views.waterSurface;
+    if (waterView && (waterDrawers > 0 || this.#waterSurfaceDirty)) {
+      this.#waterAttachment.view = waterView;
+      this.#waterDepth.view = ctx.depthView;
+      const waterPass = ctx.encoder.beginRenderPass(this.#waterDesc);
+      try {
+        if (waterDrawers > 0) {
+          for (let i = 0; i < count; i++) {
+            const p = passes?.[i];
+            if (!p || p === this || !p.prepass || p.prepassKind !== 'waterSurface') continue;
+            p.prepass(ctx, waterPass);
+          }
+        }
+      } finally {
+        waterPass.end();
+      }
+      this.#waterSurfaceDirty = waterDrawers > 0;
+    }
+
+    this.#lastOpaqueDrawers = opaqueDrawers;
+    this.#lastWaterDrawers = waterDrawers;
+  }
+
+  destroy(): void {
+    this.#waterSurfaceDirty = false;
+    this.#lastOpaqueDrawers = 0;
+    this.#lastWaterDrawers = 0;
+  }
+}
+
+const factory: RenderPassFactory = () => new PrepassPass();
+export default factory;
