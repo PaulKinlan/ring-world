@@ -7,6 +7,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   bakeTerrainLayer,
+  GpuTileCache,
   qualityTerrainConfig,
   TILE_UPLOAD_BYTES,
   TileLayerPool,
@@ -824,5 +825,126 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       `[cache.test] mixed coastal tile bake: best=${bestMs.toFixed(3)} ms, median=${medianMs.toFixed(3)} ms (real budget 1.0 ms)`,
     );
     expect(bestMs).toBeLessThan(10);
+  });
+
+  it('guards UploadBudget, TileLayerPool, GpuTileCache, and slope baking against non-finite inputs (#691)', () => {
+    // UploadBudget rejects NaN/negative bytes and non-finite limits without disabling the cap.
+    const budget = new UploadBudget(Number.NaN);
+    expect(budget.limitBytes).toBe(0);
+    budget.setLimit(1024);
+    expect(budget.canConsume(Number.NaN)).toBe(false);
+    expect(budget.tryConsume(Number.NaN)).toBe(false);
+    expect(budget.tryConsume(-500)).toBe(false);
+    expect(budget.usedBytes).toBe(0);
+    expect(budget.tryConsume(512)).toBe(true);
+    expect(budget.tryConsume(600)).toBe(false);
+    expect(budget.usedBytes).toBe(512);
+
+    // qualityTerrainConfig & TileLayerPool sanitize non-finite capacity and frames.
+    expect(qualityTerrainConfig('high', Number.NaN).capacity).toBe(256);
+    const pool = new TileLayerPool(Number.NaN);
+    expect(pool.capacity).toBe(1);
+    const t0 = fakeTile({ level: 0, ts: 0, tu: 0 });
+    expect(pool.allocate(t0, Number.NaN)).toBeNull();
+    const s0 = pool.allocate(t0, 1);
+    expect(s0).not.toBeNull();
+    // Touching with NaN must not permanently pin the slot.
+    pool.touch(t0.key, t0.ringKey, Number.NaN);
+    expect(s0?.lastUsedFrame).toBe(1);
+    const s1 = pool.allocate(fakeTile({ level: 0, ts: 1, tu: 0 }), 2);
+    expect(s1).not.toBeNull();
+    // Non-finite minH/maxH must not poison known bounds cache.
+    const badH = fakeTile({ level: 0, ts: 2, tu: 0 });
+    badH.minH = Number.NaN;
+    badH.maxH = Number.POSITIVE_INFINITY;
+    const s2 = pool.allocate(badH, 3);
+    expect(s2?.minH).toBe(0);
+    expect(s2?.maxH).toBe(0);
+    const outBounds: [number, number] = [0, 0];
+    expect(pool.getKnownHeightBounds(badH.key, badH.ringKey, outBounds)).toBe(false);
+
+    // GpuTileCache destroys already-created textures on partial creation failure & validates layer.
+    const origTexUsage = (
+      globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage;
+    (
+      globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+    ).GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
+    try {
+      const destroyed: string[] = [];
+      let failOnThird = true;
+      let createCalls = 0;
+      const mockDevice = {
+        limits: { maxTextureArrayLayers: 64 },
+        queue: { writeTexture: () => {} },
+        createTexture(desc: { label?: string }) {
+          createCalls++;
+          if (failOnThird && createCalls === 3) {
+            throw new Error('simulated OOM');
+          }
+          const label = desc.label ?? `tex-${createCalls}`;
+          return {
+            createView: () => ({}),
+            destroy: () => destroyed.push(label),
+          };
+        },
+      } as unknown as GPUDevice;
+
+      expect(
+        () =>
+          new GpuTileCache(mockDevice, {
+            capacity: 4,
+            uploadBytesPerFrame: 1024,
+          }),
+      ).toThrow('simulated OOM');
+      expect(destroyed).toEqual(['terrain heights', 'terrain slopes']);
+
+      failOnThird = false;
+      const cache = new GpuTileCache(mockDevice, {
+        capacity: 4.9,
+        uploadBytesPerFrame: 1024,
+      });
+      expect(cache.capacity).toBe(4);
+      expect(() => cache.uploadLayer(-1, t0)).toThrow(RangeError);
+      expect(() => cache.uploadLayer(4, t0)).toThrow(RangeError);
+      expect(() => cache.uploadLayer(1.5, t0)).toThrow(RangeError);
+      cache.destroy();
+    } finally {
+      (
+        globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } }
+      ).GPUTextureUsage = origTexUsage;
+    }
+
+    // NaN heights clamp to finite zero slopes instead of encoding half-NaN.
+    const nanTile = fakeTile({ level: 0, ts: 0, tu: 0 }, 'r', 10);
+    nanTile.heights[TILE_HEIGHT_SAMPLES + 1] = Number.NaN;
+    const linearPalette = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteBytes = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteU32 = new Uint32Array(paletteBytes.buffer);
+    packTerrainMaterials(DEFAULT_TERRAIN_MATERIALS, linearPalette);
+    packTerrainMaterialsRgba8Srgb(DEFAULT_TERRAIN_MATERIALS, paletteBytes);
+    const heightScratch = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
+    const materialScratch = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4);
+    const materialScratchU32 = new Uint32Array(materialScratch.buffer);
+    bakeTerrainLayer(
+      nanTile,
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      heightScratch,
+      slopeScratch,
+      materialScratch,
+      materialScratchU32,
+      WATER_LEVEL_M,
+      1,
+      true,
+    );
+    // IEEE-754 fp16 NaN has exponent 0x7c00 and non-zero mantissa.
+    for (let i = 0; i < slopeScratch.length; i++) {
+      const bits = slopeScratch[i] as number;
+      expect((bits & 0x7c00) === 0x7c00 && (bits & 0x03ff) !== 0).toBe(false);
+    }
   });
 });

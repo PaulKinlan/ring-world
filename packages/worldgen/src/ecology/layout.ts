@@ -65,7 +65,7 @@ export function computeEcologyLayout(
     throw new RangeError(`computeEcologyLayout: invalid speciesCount ${speciesCount}`);
   }
   const maxCells = opts.maxCells ?? ECOLOGY_DEFAULT_MAX_CELLS;
-  if (!Number.isInteger(maxCells) || maxCells < ECOLOGY_MIN_COLS * ECOLOGY_MIN_ROWS) {
+  if (!Number.isSafeInteger(maxCells) || maxCells < ECOLOGY_MIN_COLS * ECOLOGY_MIN_ROWS) {
     throw new RangeError(`computeEcologyLayout: invalid maxCells ${maxCells}`);
   }
 
@@ -78,21 +78,31 @@ export function computeEcologyLayout(
 
   const maxRowsAllowed = Math.floor(maxCells / ECOLOGY_MIN_COLS);
   const aspect = circumferenceM / widthM;
+  const prod = maxCells * widthM;
+  const ratio = Number.isFinite(prod)
+    ? prod / circumferenceM
+    : maxCells * (widthM / circumferenceM);
+  const maxSquareRows = Number.isFinite(ratio) ? Math.floor(dsqrt(ratio)) : maxRowsAllowed;
 
   let rows: number;
   if (targetCellSizeM !== undefined) {
-    const requestedRows = Math.round(widthM / targetCellSizeM);
-    const maxSquareRows = Math.floor(dsqrt((maxCells * widthM) / circumferenceM));
+    const rawRequested = widthM / targetCellSizeM;
+    const requestedRows = Number.isFinite(rawRequested) ? Math.round(rawRequested) : maxRowsAllowed;
     rows = Math.min(requestedRows, Math.max(ECOLOGY_MIN_ROWS, maxSquareRows));
   } else {
-    rows = Math.floor(dsqrt((maxCells * widthM) / circumferenceM));
+    rows = maxSquareRows;
   }
   rows = Math.max(ECOLOGY_MIN_ROWS, Math.min(maxRowsAllowed, rows));
 
   const maxColsForRows = Math.floor(maxCells / rows);
-  let cols = Math.round(rows * aspect);
+  const rawCols = rows * aspect;
+  let cols = Number.isFinite(rawCols) ? Math.round(rawCols) : maxColsForRows;
   if (targetCellSizeM !== undefined) {
-    cols = Math.min(cols, Math.max(ECOLOGY_MIN_COLS, Math.round(circumferenceM / targetCellSizeM)));
+    const rawTargetCols = circumferenceM / targetCellSizeM;
+    const targetCols = Number.isFinite(rawTargetCols)
+      ? Math.max(ECOLOGY_MIN_COLS, Math.round(rawTargetCols))
+      : maxColsForRows;
+    cols = Math.min(cols, targetCols);
   }
   cols = Math.max(ECOLOGY_MIN_COLS, Math.min(maxColsForRows, cols));
 

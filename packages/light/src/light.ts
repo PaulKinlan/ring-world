@@ -33,7 +33,11 @@ export function createLightSample(): LightSample {
 }
 
 function normS(absS: number, circumferenceM: number): number {
-  return floorMod(absS, circumferenceM) / circumferenceM;
+  if (!Number.isFinite(absS) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
+    return 0;
+  }
+  const f = floorMod(absS, circumferenceM) / circumferenceM;
+  return f >= 1 || f < 0 ? 0 : f;
 }
 
 /** Length of one local day in seconds for any light scheme. */
