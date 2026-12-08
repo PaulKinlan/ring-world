@@ -157,9 +157,11 @@ const flag: FeatureFlag = {
             ...explore.initialState(),
           },
           setTimeScale(x) {
+            if (!Number.isFinite(x)) return;
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTimeScale', x });
           },
           setTimeOfDay(fraction) {
+            if (!Number.isFinite(fraction)) return;
             const timeS = timeForDayFraction(spec, absS(lastPos), fraction);
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
           },
@@ -179,6 +181,7 @@ const flag: FeatureFlag = {
             ui.update({ flySpeedLog10: clamped });
           },
           adjustFlySpeedDecade(delta) {
+            if (!Number.isFinite(delta)) return;
             app.adjustSpeed(delta * NOTCHES_PER_DECADE);
           },
           debugHop(kind) {
@@ -203,7 +206,13 @@ const flag: FeatureFlag = {
             setTelemetry(on);
             const stored =
               telemetryEnabled({ search: '', cookie: document.cookie, gpc: false }) === on;
-            const url = new URL(location.href);
+            let url: URL;
+            try {
+              url = new URL(location.href);
+            } catch {
+              location.reload();
+              return;
+            }
             const existing = url.searchParams.get('telemetry');
             if (!stored) {
               url.searchParams.set('telemetry', on ? 'on' : 'off');
@@ -226,6 +235,16 @@ const flag: FeatureFlag = {
         explore.attach(ui);
         app.hub.addSink(ui.sink);
         const offView = app.sim?.on('view', (m) => {
+          if (
+            stopped ||
+            !Number.isFinite(m.pos.ts0) ||
+            !Number.isFinite(m.pos.s) ||
+            !Number.isFinite(m.pos.u) ||
+            !Number.isFinite(m.pos.h) ||
+            !Number.isFinite(m.timeS)
+          ) {
+            return;
+          }
           const nowMs = performance.now();
           let speedMps: number | undefined;
           if (nowMs < suppressSpeedUntilMs) {
@@ -255,6 +274,7 @@ const flag: FeatureFlag = {
           });
         });
         const offSurvey = app.sim?.on('survey', (m) => {
+          if (stopped) return;
           const { v: _v, type: _t, ...result } = m;
           ui.update({ survey: result });
         });
@@ -274,7 +294,9 @@ const flag: FeatureFlag = {
 
     return () => {
       stopped = true;
-      teardown?.();
+      const run = teardown;
+      teardown = undefined;
+      run?.();
       explore.dispose();
     };
   },

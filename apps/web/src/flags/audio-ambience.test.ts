@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 
 const startAmbienceMock = vi.fn();
+const windStrengthMock = vi.fn((_h: number, _speedMps: number) => 0.5);
 
 vi.mock('@arcward/audio', () => ({
   DEFAULT_AIR_THICKNESS_M: 30_000,
-  windStrength: () => 0.5,
+  windStrength: (h: number, speedMps: number) => windStrengthMock(h, speedMps),
   airDensityScale: (density: number, h: number, airM: number) => {
     if (density <= 0 || airM <= 0 || h >= airM) return 0;
     const f = Math.max(0, h / airM);
@@ -67,6 +68,7 @@ describe('audio-ambience flag', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     startAmbienceMock.mockReset();
+    windStrengthMock.mockClear();
   });
 
   it('derives slab thickness from gravity and rim-wall height matching sky/geometry', () => {
@@ -164,5 +166,65 @@ describe('audio-ambience flag', () => {
     vi.advanceTimersByTime(500);
     expect(setParams).not.toHaveBeenCalled();
     expect(setWindOverride).not.toHaveBeenCalled();
+  });
+
+  it('guards non-finite slab thickness / pose values and preserves speed across the s = 0 wrap seam', async () => {
+    expect(
+      computeSlabThicknessM(
+        {
+          gravityG: Number.NaN,
+          rimWallHeightM: Number.NaN,
+          atmosphere: { density: 1, tintRGB: [0, 0, 0], haze: 0.1 },
+        },
+        30_000,
+      ),
+    ).toBe(30_000);
+    expect(
+      computeSlabThicknessM(
+        {
+          gravityG: 1,
+          rimWallHeightM: 200_000,
+          atmosphere: { density: Number.NaN, tintRGB: [0, 0, 0], haze: 0 },
+        },
+        30_000,
+      ),
+    ).toBe(0);
+    expect(computeSlabThicknessM(undefined, Number.NaN)).toBe(0);
+
+    vi.useFakeTimers();
+    const { win } = fakeEnv();
+    const C = 262_144; // 4096 tiles * 64 m
+    const tiles = C / 64;
+    let pose: LiveViewPose = {
+      tick: 1,
+      pos: { ts0: tiles - 1, s: 60, u: 0, h: 10 },
+      look: [0, 0],
+    };
+    const setParams = vi.fn();
+    const setWindOverride = vi.fn();
+    startAmbienceMock.mockReturnValue({
+      ready: Promise.resolve(),
+      setParams,
+      setWindOverride,
+      stop: vi.fn(),
+    });
+
+    const dispose = flag.apply?.(fakeApp({ circumferenceM: C }, () => pose));
+    win.dispatch('pointerdown');
+    await vi.waitFor(() => expect(setParams).toHaveBeenCalledTimes(1));
+
+    // Step 10 m across the s = 0 seam in 100 ms -> speed should be ~100 m/s, not dropped to 0.
+    pose = { tick: 2, pos: { ts0: 0, s: 6, u: 0, h: 10 }, look: [0, 0] };
+    vi.advanceTimersByTime(100);
+    expect(setParams).toHaveBeenCalledTimes(2);
+    const lastSpeed = windStrengthMock.mock.calls.at(-1)?.[1] ?? 0;
+    expect(lastSpeed).toBeGreaterThan(50);
+
+    // Non-finite pose must be ignored rather than pushing NaN into AudioParams.
+    pose = { tick: 3, pos: { ts0: 0, s: 6, u: 0, h: Number.NaN }, look: [0, 0] };
+    vi.advanceTimersByTime(100);
+    expect(setParams).toHaveBeenCalledTimes(2);
+
+    dispose?.();
   });
 });

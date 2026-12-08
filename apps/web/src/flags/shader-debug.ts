@@ -15,6 +15,8 @@ const flag: FeatureFlag = {
     hostCanvas = opts.canvas;
   },
   apply(app) {
+    const preferredCanvas = hostCanvas;
+    hostCanvas = undefined;
     let stopped = false;
     let teardown: (() => void) | undefined;
 
@@ -23,7 +25,7 @@ const flag: FeatureFlag = {
         if (stopped) return;
         teardown = mountShaderDebugOverlay({
           app,
-          canvas: hostCanvas ?? document.querySelector('canvas') ?? undefined,
+          canvas: preferredCanvas ?? document.querySelector('canvas') ?? undefined,
         });
       })
       .catch((err) => {
@@ -32,7 +34,9 @@ const flag: FeatureFlag = {
 
     return () => {
       stopped = true;
-      teardown?.();
+      const run = teardown;
+      teardown = undefined;
+      run?.();
     };
   },
 };

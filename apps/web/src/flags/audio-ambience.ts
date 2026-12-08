@@ -3,7 +3,7 @@
 // `?flags=audio-ambience`. Starts strictly on the first user gesture (docs/design/31-onboarding.md)
 // and leaves default page audio unchanged when the flag is absent.
 import type { AmbienceAudioHandle } from '@arcward/audio';
-import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { deltaPosS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -26,11 +26,15 @@ export function computeSlabThicknessM(
   spec: Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'> | undefined,
   airThickness1GM: number,
 ): number {
-  if (!spec) return airThickness1GM;
-  if (!(spec.atmosphere.density > 0)) return 0;
-  const g = Math.max(0.1, spec.gravityG);
-  const ideal = airThickness1GM / g;
-  return Math.min(ideal, Math.max(100, spec.rimWallHeightM * 0.95));
+  const baseAir = Number.isFinite(airThickness1GM) && airThickness1GM > 0 ? airThickness1GM : 0;
+  if (!spec) return baseAir;
+  if (!Number.isFinite(spec.atmosphere.density) || !(spec.atmosphere.density > 0)) return 0;
+  const g = Number.isFinite(spec.gravityG) ? Math.max(0.1, spec.gravityG) : 1;
+  const ideal = baseAir / g;
+  const rimCap = Number.isFinite(spec.rimWallHeightM)
+    ? Math.max(100, spec.rimWallHeightM * 0.95)
+    : ideal;
+  return Math.min(ideal, rimCap);
 }
 
 const flag: FeatureFlag = {
@@ -77,21 +81,35 @@ const flag: FeatureFlag = {
       // Retain the last valid parameters on contended/unavailable seqlock reads instead of
       // overwriting altitude-attenuated density with surface density.
       const live = app.readLiveView();
-      if (!live) return;
+      if (
+        !live ||
+        !Number.isFinite(live.pos.ts0) ||
+        !Number.isFinite(live.pos.s) ||
+        !Number.isFinite(live.pos.u) ||
+        !Number.isFinite(live.pos.h)
+      ) {
+        return;
+      }
 
       const spec = app.spec;
-      const density = spec ? Math.max(0, spec.atmosphere.density) : 1;
+      const density = spec
+        ? Number.isFinite(spec.atmosphere.density)
+          ? Math.max(0, spec.atmosphere.density)
+          : 0
+        : 1;
       const airThicknessM = computeSlabThicknessM(spec, defaultAirThicknessM);
       const now = performance.now();
       let speedMps = 0;
       if (hasPrev && now > prevTimeMs) {
         const dtS = (now - prevTimeMs) / 1000;
-        const dTs = (live.pos.ts0 - prevPos.ts0) * TILE_BASE_M;
-        const dS = dTs + (live.pos.s - prevPos.s);
+        const dS =
+          spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+            ? deltaPosS(prevPos, live.pos, spec.circumferenceM)
+            : (live.pos.ts0 - prevPos.ts0) * TILE_BASE_M + (live.pos.s - prevPos.s);
         const dU = live.pos.u - prevPos.u;
         const dH = live.pos.h - prevPos.h;
         const dist = Math.hypot(dS, dU, dH);
-        if (dist < 1000 && dtS > 0.005) speedMps = dist / dtS;
+        if (Number.isFinite(dist) && dist < 1000 && dtS > 0.005) speedMps = dist / dtS;
       }
       prevPos.ts0 = live.pos.ts0;
       prevPos.s = live.pos.s;
@@ -107,8 +125,10 @@ const flag: FeatureFlag = {
       const waterProximity = Math.max(submerged, shore);
       // With view = null the worklet evaluates airDensityScale at heightM = 0 (sqrt(airDensity)),
       // so squaring reproduces the exact altitude density envelope without exposing the view buffer.
-      const effectiveScale = airDensityScaleFn(density, h, airThicknessM);
-      handle.setWindOverride(windStrengthFn(h, speedMps));
+      const rawScale = airDensityScaleFn(density, h, airThicknessM);
+      const effectiveScale = Number.isFinite(rawScale) ? Math.max(0, rawScale) : 0;
+      const rawWind = windStrengthFn(h, speedMps);
+      handle.setWindOverride(Number.isFinite(rawWind) ? clamp01(rawWind) : 0);
       handle.setParams({
         airDensity: effectiveScale * effectiveScale,
         airThicknessM,
@@ -144,12 +164,18 @@ const flag: FeatureFlag = {
               return;
             }
             const spec = app.spec;
-            const density = spec ? Math.max(0, spec.atmosphere.density) : 1;
+            const density = spec
+              ? Number.isFinite(spec.atmosphere.density)
+                ? Math.max(0, spec.atmosphere.density)
+                : 0
+              : 1;
             const airThicknessM = computeSlabThicknessM(spec, DEFAULT_AIR_THICKNESS_M);
             const live = app.readLiveView();
-            const initialScale = live
-              ? airDensityScale(density, live.pos.h, airThicknessM)
-              : airDensityScale(density, 0, airThicknessM);
+            const initialH = live && Number.isFinite(live.pos.h) ? live.pos.h : 0;
+            const rawInitialScale = airDensityScale(density, initialH, airThicknessM);
+            const initialScale = Number.isFinite(rawInitialScale)
+              ? Math.max(0, rawInitialScale)
+              : 0;
             // App does not expose the raw ViewSnapshot SAB, so pose is polled gently at 10 Hz.
             const active = startAmbienceAudio(audioCtx, null, {
               seed: spec?.seed ?? 0x9e37_79b9,
