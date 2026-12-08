@@ -45,8 +45,6 @@ changes to clustering, projection, or UI.
 - `@arcward/core` (read-only, no contract edits):
   - `RingPos`, `RingSpec`, `RingKey`, `deltaPosS`, `floorMod`, `normalisePos`,
     `TILE_BASE_M`.
-- `@arcward/rng`:
-  - `deriveSeed`, `Pcg32` (for deterministic seeded local preview constellations in v1).
 - `@arcward/address`:
   - `encodeSector`, `formatAddress` (`packages/address/src/index.ts`) for human-readable
     sector names (`tavu-mirel`) and Explore-mode jump addresses.
@@ -120,14 +118,18 @@ Additive exports from `packages/sim/src/index.ts` backed by `packages/sim/src/pr
 - Deterministic offline preview feed (`packages/sim/src/presence/demo-feed.ts`):
   - `createDemoPresenceFeed(spec, ringKey)`: produces a deterministic, sparse constellation
     of `8–16` explorers (including 1 multi-explorer sector cluster and 1 far-arch cluster
-    `~90°–180°` overhead) using `deriveSeed(spec.seed, 'presence-demo')` so `?flags=sky-arch-beacons`
-    can be inspected and tested deterministically without a live server.
+    `~90°–180°` overhead) using a small self-contained deterministic PRNG (FNV-1a +
+    splitmix32 seeded from `spec.seed` and `ringKey`, keeping `@arcward/sim` free of extra
+    package dependencies) so `?flags=sky-arch-beacons` can be inspected and tested
+    deterministically without a live server.
 
 ### PR 2/2 — Accessible sky-arch overlay, privacy toggle, Survey jump, and `?flags=sky-arch-beacons` (`packages/ui`, `apps/web`)
 
 - `packages/ui/src/panels/presence/` (`panel.ts`, `presence.test.ts`, `presence.browser.test.ts`) +
   additive `SKY_ARCH_BEACONS_EVENT` constant in `packages/ui/src/index.ts` (zero edits to
-  `mount.ts` or `types.ts`):
+  `mount.ts` or `types.ts`, and zero `@arcward/sim` imports inside `packages/ui` — clustered
+  beacons and controls are delivered structurally via `SKY_ARCH_BEACONS_EVENT` bridged by
+  `apps/web/src/presence/boot.ts`):
   - Auto-discovered via `discoverPanels()`, staying completely dormant (`hidden`, zero DOM
     or rAF work) unless `?flags=sky-arch-beacons` activates it via `SKY_ARCH_BEACONS_EVENT`.
   - Renders:
