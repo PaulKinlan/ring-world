@@ -389,6 +389,39 @@ export const UI_CSS = `
 }
 .aw-errors li small { color: var(--aw-dim); margin-inline-end: 0.45em; }
 .aw-errors .aw-row { margin-top: 0.45em; }
+.aw-fly-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4em;
+  margin-top: 0.55em;
+  padding-top: 0.5em;
+  border-top: 1px solid var(--aw-line);
+}
+.aw-fly-tools[hidden] { display: none; }
+.aw-fly-group {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+}
+.aw-fly-label {
+  flex: 0 0 3.3em;
+  font-size: 0.8em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--aw-dim);
+}
+.aw-fly-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3em;
+  min-width: 0;
+}
+.aw-ui .aw-fly-chips button {
+  font-size: 0.86em;
+  padding: 0.16em 0.5em;
+  min-height: max(24px, 1.75em);
+}
 
 @media (max-width: 820px) {
   .aw-top-left { top: 8px; left: 8px; }
@@ -463,7 +496,7 @@ export const UI_CSS = `
 }
 
 @media (pointer: coarse) {
-  .aw-ui button, .aw-ui select { min-height: 36px; }
+  .aw-ui button, .aw-ui .aw-fly-chips button, .aw-ui select { min-height: 36px; }
   .aw-ui input[type="range"] { min-height: 36px; }
   .aw-ui input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
   .aw-ui input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; }
