@@ -1,7 +1,7 @@
 ---
 id: ui-polish
 title: "Overlay polish: interaction fixes, clean view, WCAG 2.2 AA contrast and responsive layout"
-milestone: M1
+milestone: M1.5
 wave: 3
 package: packages/ui
 owns:
@@ -92,7 +92,10 @@ unchanged for callers; additive optional hooks only if needed):
 All Node and Chromium tests pass (`pnpm test ui`, `pnpm check`); no ring class names in
 `packages/ui`; `packages/ui/src/panels/survey-readout/**` untouched; `UiApi`/`UiHandle`
 100% backwards-compatible; measured frame cost under 1 ms/frame total and under 0.2 ms
-per panel per frame; refreshed screenshots committed and visually inspected.
+per panel per frame; refreshed screenshots committed and visually inspected. Once
+`walking-skeleton` has merged (`docs/tasks/README.md`), also switched on in the deployed
+page behind `?flags=ui-polish` (`apps/web/src/flags/ui-polish.ts`) and checked on the
+Cloudflare preview URL before marking the task complete.
 
 ## Out of scope
 
