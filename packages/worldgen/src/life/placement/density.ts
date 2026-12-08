@@ -13,7 +13,19 @@ import {
   sampleProvinceInto,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
-import { classifyMaterial, evalHeightNormalised, heightAt } from '../../terrain/layers.ts';
+import {
+  classifyMaterial,
+  evalHeightNormalised,
+  groundAndWaterAt,
+  heightAt,
+} from '../../terrain/layers.ts';
+import { emptyWaterInfo } from '../../water/carve/valley.ts';
+
+/**
+ * Ground height and the local water surface (rivers, lakes; NaN where none) at the centre of a
+ * plant sample: plants never grow under a river or lake, as `materialAt` says water there.
+ */
+const plantWater = emptyWaterInfo();
 
 /** Edge of a level-2 plant placement tile, metres (256 m). */
 export const PLANT_TILE_EDGE_M = TILE_BASE_M * (1 << PLANT_TILE_LEVEL);
@@ -282,14 +294,15 @@ function evalTerrainFactors(
   tilePosS: number,
   blend: ProvinceBlend,
 ): number {
-  const h = heightAt(ctx, nTs0, nS, u);
+  const h = groundAndWaterAt(ctx, nTs0, nS, u, plantWater);
   if (h <= ctx.waterLevelM) return 0;
+  const surfaceM = plantWater.surfaceM;
 
   const dhds = (heightAt(ctx, nTs0, nS + 1, u) - heightAt(ctx, nTs0, nS - 1, u)) * 0.5;
   const dhdu = (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
 
-  const matId = classifyMaterial(ctx, h, slope, uAbs);
+  const matId = classifyMaterial(ctx, h, slope, uAbs, surfaceM);
   const matFactor = materialCoverFactor(ctx, matId);
   if (matFactor <= 0) return 0;
 
@@ -343,11 +356,12 @@ function evalSpeciesCore(
   h: number,
   slope: number,
   coverNoiseFactor: number,
+  surfaceM: number,
 ): number {
   if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return 0;
   if (slope > sp.slopeMaxRise) return 0;
 
-  const matId = classifyMaterial(ctx, h, slope, uAbs);
+  const matId = classifyMaterial(ctx, h, slope, uAbs, surfaceM);
   if (matId === ctx.materialIds.water || matId === ctx.materialIds.foundation) return 0;
   if (sp.allowedMat[matId] === 0) return 0;
 
@@ -435,8 +449,9 @@ export function speciesDensity(
   normaliseTS(ctx, ts0, s, normBuf);
   const nTs0 = normBuf[0];
   const nS = normBuf[1];
-  const h = heightAt(ctx, nTs0, nS, u);
+  const h = groundAndWaterAt(ctx, nTs0, nS, u, plantWater);
   if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return 0;
+  const surfaceM = plantWater.surfaceM;
 
   const dhds = (heightAt(ctx, nTs0, nS + 1, u) - heightAt(ctx, nTs0, nS - 1, u)) * 0.5;
   const dhdu = (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
@@ -462,6 +477,7 @@ export function speciesDensity(
     h,
     slope,
     coverNoiseFactor,
+    surfaceM,
   );
 }
 
@@ -673,10 +689,9 @@ export function evalCellTerrainProb(
   preCover: number,
 ): number {
   const interiorS = nS >= 1 && nS < TILE_BASE_M - 1;
-  const h = interiorS
-    ? evalHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES)
-    : heightAt(ctx, nTs0, nS, u);
+  const h = groundAndWaterAt(ctx, nTs0, nS, u, plantWater);
   if (h <= ctx.waterLevelM || h < sp.altMinM || h > sp.altMaxM) return -1;
+  const surfaceM = plantWater.surfaceM;
 
   const coverAltFactor = h <= 1400 ? 1 : 1 - smoothstep(1400, 2100, h);
   if (coverAltFactor <= 0) return -1;
@@ -776,7 +791,7 @@ export function evalCellTerrainProb(
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
   if (slope > sp.slopeMaxRise) return -1;
 
-  const matId = classifyMaterial(ctx, h, slope, uAbs);
+  const matId = classifyMaterial(ctx, h, slope, uAbs, surfaceM);
   if (matId === ids.water || matId === ids.foundation || sp.allowedMat[matId] === 0) return -1;
 
   const matFactor = materialCoverFactor(ctx, matId);

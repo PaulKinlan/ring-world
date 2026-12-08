@@ -154,8 +154,9 @@ describe('carving to the rivers', () => {
     expect(wet / samples).toBeGreaterThan(0.97);
   });
 
-  it('banks beside a channel are dry and stand above its water', () => {
+  it('banks beside a channel are dry, stand above its water, and can be climbed', () => {
     let checked = 0;
+    let steepest = 0;
     for (const [name, preset] of CASES) {
       const ctx = ctxFor(name, preset);
       const p = provinceOf(ctx);
@@ -174,11 +175,22 @@ describe('carving to the rivers', () => {
           if (w.kind !== 'none' && w.surfaceM !== S) continue;
           expect(w.kind, `bank of segment ${k} in ${name}`).toBe('none');
           expect(heightAt(ctx, at.ts0, at.s, at.u)).toBeGreaterThan(S);
+          // ...and walkable from the water: no step up the inner face steeper than 45 degrees.
+          let prev = Number.NaN;
+          for (let x = -0.2; x <= 0.6; x += 0.1) {
+            const [bs, bu] = onSegment(p, k, t, side * (hw + x));
+            const b = placeOf(ctx, p, bs, bu);
+            const h = heightAt(ctx, b.ts0, b.s, b.u);
+            if (!Number.isNaN(prev)) steepest = Math.max(steepest, (h - prev) / 0.1);
+            prev = h;
+          }
           checked++;
         }
       }
     }
     expect(checked).toBeGreaterThan(200);
+    console.log(`[water] steepest inner bank: ${steepest.toFixed(3)} m per m`);
+    expect(steepest).toBeLessThan(1);
   });
 
   it('lake floors lie below the lake level, and waterAt says lake there', () => {

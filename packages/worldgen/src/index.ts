@@ -30,7 +30,6 @@ export {
   sampleProvinceInto,
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
-export { growTree } from './life/shapes/grow.ts';
 export {
   PLANT_CELL_AREA_M2,
   PLANT_CELL_SIZE_M,
@@ -41,6 +40,15 @@ export {
   speciesDensity,
 } from './life/placement/density.ts';
 export { placePlants } from './life/placement/place.ts';
+export { growTree } from './life/shapes/grow.ts';
+export {
+  addNetworkToOverview,
+  applyInlandWater,
+  createOverviewInlandWater,
+  OVERVIEW_WATER_COVER,
+  type OverviewInlandWater,
+  overviewProvinceOrder,
+} from './overview/inland-water.ts';
 export {
   generateOverview,
   overviewSize,
@@ -59,6 +67,7 @@ export {
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
 export { createWater } from './water/index.ts';
+export { unpackNetwork } from './water/network/pack.ts';
 export {
   discoverJobHandlers,
   type JobModule,

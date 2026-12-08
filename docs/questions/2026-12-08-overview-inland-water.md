@@ -1,6 +1,6 @@
 # Should the arch overview show lakes and great rivers now, at the cost of building every province's water network?
 
-- Status: open
+- Status: answered 2026-12-08 13:25 UTC: b) build every network (decision `2026-12-08-overview-inland-water`)
 - Asked: 2026-12-08 by Claude Code (Opus 5.5), for task worldgen-water-carve (#322)
 - Blocks: nothing yet (the overview keeps its sea-only water mask meanwhile)
 

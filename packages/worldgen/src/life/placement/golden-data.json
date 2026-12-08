@@ -13,8 +13,8 @@
       "kind": "forest",
       "ts": 703,
       "tu": -7,
-      "count": 773,
-      "hash": "7ee0d1a2b57ed1fd"
+      "count": 772,
+      "hash": "f730bb535e9a0fc3"
     },
     {
       "preset": "bishop",
@@ -22,31 +22,31 @@
       "ts": 779,
       "tu": -20,
       "count": 48,
-      "hash": "2bb3cee7ec2935ec"
+      "hash": "06faa114391ed9e7"
     },
     {
       "preset": "great",
       "kind": "wrap",
       "ts": 0,
-      "tu": -6,
-      "count": 59,
-      "hash": "d1d80ef7ce8af145"
+      "tu": 312500,
+      "count": 249,
+      "hash": "ffa78ef7af1c85c6"
     },
     {
       "preset": "great",
       "kind": "forest",
-      "ts": 152,
-      "tu": -5,
-      "count": 80,
-      "hash": "492fe4d9efd91c70"
+      "ts": 1502074061,
+      "tu": 156250,
+      "count": 1154,
+      "hash": "58dd43488f018a4c"
     },
     {
       "preset": "great",
       "kind": "edge",
-      "ts": 190,
-      "tu": 9,
-      "count": 10,
-      "hash": "ce1362231aadca9d"
+      "ts": 375518515,
+      "tu": -312500,
+      "count": 99,
+      "hash": "06e54c5c9b4f038b"
     },
     {
       "preset": "orbital",
@@ -85,8 +85,8 @@
       "kind": "forest",
       "ts": 266,
       "tu": -23,
-      "count": 378,
-      "hash": "5645dbdb30597361"
+      "count": 376,
+      "hash": "784ad7310fb8e961"
     },
     {
       "preset": "small",
