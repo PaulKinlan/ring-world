@@ -3,6 +3,7 @@ import { resolvePlacement } from '@arcward/sim';
 import { baseHeightAt, groundFor, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { buildRing } from '../world.ts';
+import { isDetmathSeedMessage } from './detmath-seed.ts';
 import {
   findStartPlace,
   OPEN_RAD,
@@ -190,6 +191,8 @@ describe('findStartPlace', () => {
     const { spec, from } = ring('small');
     const expected = openStartForRing(spec, from);
     let terminated = 0;
+    let seededBeforeRequest = 0;
+    let seenRequest = false;
     class FakeWorker {
       private listeners = new Map<string, Array<(ev: unknown) => void>>();
       addEventListener(type: string, fn: (ev: unknown) => void) {
@@ -203,7 +206,12 @@ describe('findStartPlace', () => {
         const idx = list.indexOf(fn);
         if (idx !== -1) list.splice(idx, 1);
       }
-      postMessage(_msg: StartViewRequest) {
+      postMessage(msg: StartViewRequest | unknown) {
+        if (isDetmathSeedMessage(msg)) {
+          if (!seenRequest) seededBeforeRequest++;
+          return;
+        }
+        seenRequest = true;
         queueMicrotask(() => {
           for (const fn of [...(this.listeners.get('message') ?? [])]) {
             fn({ data: { ok: true, view: expected } satisfies StartViewResponse });
@@ -220,6 +228,7 @@ describe('findStartPlace', () => {
       const p = await findStartPlace(spec, { pos: from, look: [0, 0] }, false);
       expect(p.pos).toEqual({ ...expected.pos, h: 0 });
       expect(p.look).toEqual(expected.look);
+      expect(seededBeforeRequest).toBe(1);
       expect(terminated).toBe(1);
     } finally {
       globalThis.Worker = origWorker;
@@ -238,7 +247,8 @@ describe('findStartPlace', () => {
         this.listeners.set(type, list);
       }
       removeEventListener() {}
-      postMessage() {
+      postMessage(msg: unknown) {
+        if (isDetmathSeedMessage(msg)) return;
         queueMicrotask(() => {
           for (const fn of [...(this.listeners.get('error') ?? [])]) {
             fn({ preventDefault() {} });

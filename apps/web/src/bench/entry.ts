@@ -4,6 +4,7 @@
 // or `?benchShot=1` (for --gpu-check screenshots).
 import type { Quality } from '@arcward/core';
 import type { WorkerFactory } from '../app.ts';
+import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import { attachBench } from './harness.ts';
@@ -11,17 +12,25 @@ import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
+  let worker: Worker;
   switch (kind) {
     case 'render':
-      return new Worker(new URL('./workers/render.ts', import.meta.url), { type: 'module', name });
-    case 'sim':
-      return new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
-    case 'worldgen':
-      return new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
+      worker = new Worker(new URL('./workers/render.ts', import.meta.url), {
         type: 'module',
         name,
       });
+      break;
+    case 'sim':
+      worker = new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
+      break;
+    case 'worldgen':
+      worker = new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
+        type: 'module',
+        name,
+      });
+      break;
   }
+  return seedWorkerDetmath(worker);
 };
 
 function targetLocation(search: string): { pathname: string; search: string; hash: string } {

@@ -1,3 +1,6 @@
-import { startStartViewWorker } from '../integration/start-view-worker.ts';
+import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
 
-startStartViewWorker();
+bootstrapSeededWorker(async () => {
+  const { startStartViewWorker } = await import('../integration/start-view-worker.ts');
+  startStartViewWorker();
+});

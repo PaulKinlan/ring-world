@@ -1,4 +1,7 @@
 import type { WorkerScope } from '@arcward/core';
-import { startSimWorker } from '@arcward/sim';
+import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
 
-startSimWorker(self as unknown as WorkerScope);
+bootstrapSeededWorker(async () => {
+  const { startSimWorker } = await import('@arcward/sim');
+  startSimWorker(self as unknown as WorkerScope);
+});

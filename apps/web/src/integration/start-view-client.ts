@@ -5,6 +5,7 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { Place } from '../world.ts';
+import { seedWorkerDetmath } from './detmath-seed.ts';
 import type { StartView } from './start-view-search.ts';
 import type { StartViewRequest, StartViewResponse } from './start-view-worker.ts';
 
@@ -74,6 +75,7 @@ function runInWorker(spec: RingSpec, from: RingPos, signal?: AbortSignal): Promi
     worker.addEventListener('messageerror', onError);
     signal?.addEventListener('abort', onAbort, { once: true });
     const req: StartViewRequest = { spec, from };
+    seedWorkerDetmath(worker);
     try {
       worker.postMessage(req);
     } catch {
