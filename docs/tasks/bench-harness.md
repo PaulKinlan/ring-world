@@ -1,6 +1,6 @@
 ---
 id: bench-harness
-title: Benchmark scenes and runner
+title: "Benchmark scenes and runner"
 milestone: M1
 wave: 3
 package: tools/bench

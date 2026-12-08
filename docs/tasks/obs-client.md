@@ -1,6 +1,6 @@
 ---
 id: obs-client
-title: Telemetry client (obs)
+title: "Telemetry client (obs)"
 milestone: M1
 wave: 1
 package: packages/obs

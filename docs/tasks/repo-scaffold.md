@@ -1,6 +1,6 @@
 ---
 id: repo-scaffold
-title: Workspace, tooling, package stubs, checks and CI
+title: "Workspace, tooling, package stubs, checks and CI"
 milestone: M1
 wave: 0
 package: (root)

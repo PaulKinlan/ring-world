@@ -1,6 +1,6 @@
 ---
 id: noise
-title: Periodic lattice noise and fractals
+title: "Periodic lattice noise and fractals"
 milestone: M1
 wave: 2
 package: packages/noise

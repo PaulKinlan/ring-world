@@ -1,6 +1,6 @@
 ---
 id: render-terrain
-title: Terrain pass: quadtree LOD, tile streaming and cylinder placement
+title: "Terrain pass: quadtree LOD, tile streaming and cylinder placement"
 milestone: M1
 wave: 3
 package: packages/render

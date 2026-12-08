@@ -1,6 +1,6 @@
 ---
 id: player-controller
-title: Walk, run and jump with a kinematic capsule
+title: "Walk, run and jump with a kinematic capsule"
 milestone: M1
 wave: 3
 package: packages/sim

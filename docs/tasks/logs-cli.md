@@ -1,6 +1,6 @@
 ---
 id: logs-cli
-title: pnpm logs: read local telemetry
+title: "pnpm logs: read local telemetry"
 milestone: M1
 wave: 2
 package: tools/logs

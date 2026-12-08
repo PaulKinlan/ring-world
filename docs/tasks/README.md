@@ -17,7 +17,7 @@ number, so two people adding tasks at once cannot collide.
 ```yaml
 ---
 id: worldgen-terrain              # same as the file name
-title: Terrain height function and tiles
+title: "Terrain height function and tiles"
 milestone: M1
 wave: 3                           # earliest wave it can start in
 package: packages/worldgen        # the package or app it works in

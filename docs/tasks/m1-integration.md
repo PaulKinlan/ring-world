@@ -1,6 +1,6 @@
 ---
 id: m1-integration
-title: Put M1 together and hand it to Paul
+title: "Put M1 together and hand it to Paul"
 milestone: M1
 wave: 5
 package: apps/web (and small follow-ups in owning packages)

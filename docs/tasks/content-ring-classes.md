@@ -1,6 +1,6 @@
 ---
 id: content-ring-classes
-title: Ring class, star class and material data
+title: "Ring class, star class and material data"
 milestone: M1
 wave: 1
 package: packages/content

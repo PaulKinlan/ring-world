@@ -1,6 +1,6 @@
 ---
 id: render-sky
-title: Sky pass: arch, star, shadow plates, rim walls, stars
+title: "Sky pass: arch, star, shadow plates, rim walls, stars"
 milestone: M1
 wave: 3
 package: packages/render

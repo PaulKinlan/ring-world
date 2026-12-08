@@ -1,6 +1,6 @@
 ---
 id: detmath
-title: Deterministic maths functions
+title: "Deterministic maths functions"
 milestone: M1
 wave: 1
 package: packages/detmath
@@ -36,8 +36,10 @@ for `dsin`/`dcos` must stay exact enough for arguments up to `2^20 * PI`.
    are stored, not computed at test time.
 2. Error tests: max error against `Math.*` under 2 ulp over a dense sweep (this compares
    accuracy only; the golden vectors are what pin determinism).
-3. Implement with fixed polynomial or rational approximations (minimax), with the
-   coefficients written as exact hex float literals.
+3. Implement with fixed polynomial or rational approximations (minimax). JavaScript has
+   no hexadecimal float literals, so write each coefficient as a decimal literal that
+   round-trips exactly, with its IEEE 754 bit pattern in hex beside it in a comment, and
+   a test that checks every coefficient's bits.
 4. Benchmark (Vitest bench): each function within 3× of `Math.*`.
 
 ## Definition of done

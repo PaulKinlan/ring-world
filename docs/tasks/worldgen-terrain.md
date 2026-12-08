@@ -1,6 +1,6 @@
 ---
 id: worldgen-terrain
-title: The world function: height, materials, tiles and ray queries
+title: "The world function: height, materials, tiles and ray queries"
 milestone: M1
 wave: 3
 package: packages/worldgen
@@ -45,7 +45,8 @@ level; materials from height, slope and water level; `minH`/`maxH` per tile.
 1. Seam tests first: independently generated neighbour tiles share edge samples bit for
    bit (random tiles at every level, and the pair either side of `ts = 0`); a coarse tile
    agrees with the average of its four children within the omitted octaves' amplitude;
-   `heightAt` equals the tile sample at the same point.
+   `Math.fround(heightAt(...))` equals the level-0 tile sample at the same point (coarser
+   levels are checked against the omitted-octave bound instead).
 2. Golden fingerprints (`fingerprint64` from `rng`) for 20 tiles per preset, stored in
    `golden/1-dev/`; `pnpm golden:update worldgen` rewrites them and the PR must say why.
 3. Implement. Allocation per tile limited to the result arrays.

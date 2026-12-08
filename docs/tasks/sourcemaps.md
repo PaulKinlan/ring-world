@@ -1,8 +1,8 @@
 ---
 id: sourcemaps
-title: Resolve stack traces in the collector
+title: "Resolve stack traces in the collector"
 milestone: M1
-wave: 3
+wave: 4
 package: apps/collector
 owns:
   - apps/collector/src/sourcemaps/**

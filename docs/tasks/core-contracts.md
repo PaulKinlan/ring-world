@@ -1,6 +1,6 @@
 ---
 id: core-contracts
-title: Shared contracts in @arcward/core
+title: "Shared contracts in @arcward/core"
 milestone: M1
 wave: 0
 package: packages/core

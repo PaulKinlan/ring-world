@@ -1,6 +1,6 @@
 ---
 id: worldgen-overview
-title: Whole-ring overview map for the sky
+title: "Whole-ring overview map for the sky"
 milestone: M1
 wave: 4
 package: packages/worldgen

@@ -1,6 +1,6 @@
 ---
 id: address
-title: World URLs and sector words
+title: "World URLs and sector words"
 milestone: M1
 wave: 1
 package: packages/address

@@ -1,6 +1,6 @@
 ---
 id: transport
-title: Typed ports, job pool and shared snapshots
+title: "Typed ports, job pool and shared snapshots"
 milestone: M1
 wave: 1
 package: packages/transport

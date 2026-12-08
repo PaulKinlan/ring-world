@@ -1,6 +1,6 @@
 ---
 id: light
-title: Day and night: shadow squares and orbital light
+title: "Day and night: shadow squares and orbital light"
 milestone: M1
 wave: 3
 package: packages/light

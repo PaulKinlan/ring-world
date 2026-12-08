@@ -1,6 +1,6 @@
 ---
 id: input
-title: Main-thread input capture
+title: "Main-thread input capture"
 milestone: M1
 wave: 1
 package: packages/input
@@ -30,8 +30,8 @@ InputHandle.setBindings(b: Bindings): void; InputHandle.stop(): void
 defaultBindings: Bindings   // WASD/arrows move, Shift run, Space jump, F fly toggle, mouse wheel = fly speed, E survey, Esc release
 ```
 
-Uses `pointerrawupdate` where available for low latency, accumulates look deltas into the
-ever-increasing `lookAccum` fields (never reset), uses `KeyboardEvent.code` so layouts do
+Uses `pointerrawupdate` where available for low latency, accumulates look and wheel deltas into the
+ever-increasing `lookAccum` and `wheelAccum` fields (never reset), uses `KeyboardEvent.code` so layouts do
 not matter, and releases all buttons on `blur` and `visibilitychange`.
 
 ## Steps

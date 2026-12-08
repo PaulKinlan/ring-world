@@ -1,6 +1,6 @@
 ---
 id: app-shell
-title: Game page, boot sequence and worker wiring
+title: "Game page, boot sequence and worker wiring"
 milestone: M1
 wave: 2
 package: apps/web

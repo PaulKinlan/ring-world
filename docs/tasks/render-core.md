@@ -1,6 +1,6 @@
 ---
 id: render-core
-title: Render worker, WebGPU device, frame loop and pass framework
+title: "Render worker, WebGPU device, frame loop and pass framework"
 milestone: M1
 wave: 2
 package: packages/render

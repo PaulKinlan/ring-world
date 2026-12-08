@@ -1,6 +1,6 @@
 ---
 id: rng
-title: Seeds, hashing and random streams
+title: "Seeds, hashing and random streams"
 milestone: M1
 wave: 1
 package: packages/rng

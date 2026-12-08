@@ -1,6 +1,6 @@
 ---
 id: survey-pointer
-title: Survey pointer: what is that and how far
+title: "Survey pointer: what is that and how far"
 milestone: M1
 wave: 4
 package: packages/sim

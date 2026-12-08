@@ -1,6 +1,6 @@
 ---
 id: ringspec
-title: Ring spec generation with physics coupling
+title: "Ring spec generation with physics coupling"
 milestone: M1
 wave: 2
 package: packages/ringspec

@@ -292,15 +292,19 @@ Contract changes after `core-contracts` merges go in their own small PR labelled
   plain `ArrayBuffer` posted each tick, behind the same reader API):
   - `InputSnapshot`: one writer (main), read by sim. Fields: `seq` (Int32, seqlock),
     `timeMs` (f64), `buttons` (u32 bit mask, bits named in the layout file), `moveX`,
-    `moveY` (f32, -1..1), `lookAccumX`, `lookAccumY` (f64, ever-increasing pointer
-    totals, so the reader takes differences and nothing is reset across threads).
+    `moveY` (f32, -1..1), `lookAccumX`, `lookAccumY`, `wheelAccum` (f64, ever-increasing
+    pointer and wheel totals, so the reader takes differences and nothing is reset
+    across threads; the wheel sets fly speed).
   - `ViewSnapshot`: one writer (sim), read by render (and main for the URL). Fields:
     `seq`, `tick` (u32), `timeS` (f64), position `ts0, s, u, h` (f64, never f32: 21
     precision rule 1), previous tick's position (for interpolation), orientation
-    `yaw, pitch` (f32), `fovRad` (f32), `mode` (u32: walk or fly).
+    `yaw, pitch` (f32), `lookConsumedX`, `lookConsumedY` (f64: the input look totals
+    already folded into `yaw` and `pitch`, written in the same seqlock update),
+    `fovRad` (f32), `mode` (u32: walk or fly).
   - Camera look is applied in the render worker straight from `InputSnapshot`, so the
-    view turns with no tick of delay (T3 in 14; 21). Sim still owns the authoritative
-    heading for movement.
+    view turns with no tick of delay (T3 in 14; 21): render applies only
+    `lookAccum - lookConsumed` on top of the sim's `yaw` and `pitch`. Sim still owns
+    the authoritative heading for movement.
   - Seqlock: the writer sets `seq` odd, writes, sets it even (with `Atomics.store`);
     the reader retries if `seq` was odd or changed. Nobody ever blocks on the main thread.
 - **Messages** (`core/messages.ts`), by channel:
@@ -308,9 +312,12 @@ Contract changes after `core-contracts` merges go in their own small PR labelled
     `setRing { spec }`, `setQuality`.
   - main → sim: `init { flags, ports }`, `setRing { spec, spawn: RingPos }`,
     `setTimeScale { x }`, `setTime { timeS }`, `teleport { pos, look }`, `setMode`.
-  - sim → main: `view { pos, look, timeS }` at most twice a second, for the URL and HUD.
+  - sim → main: `view { pos, look, timeS }` at most twice a second, for the URL and HUD;
+    `survey { kind: 'ground' | 'arch' | 'sky', sector?, material?, distanceM? }` in
+    answer to the survey input.
   - render → worldgen (via job pool): `genTile { job, ringKey, key, priority }`,
-    `genOverview { job, ringKey, width, height }`, `cancel { job }`, plus
+    `genOverview { job, ringKey, width, height, rows: [start, end] }` (the pool splits
+    the overview by rows), `cancel { job }`, plus
     `setRing { spec }` broadcast once. Replies `tileDone { job, data: TileData }` and
     `overviewDone`, with typed arrays in the transfer list (no copies).
   - every thread → main: `obs { batch }` on its obs port.
@@ -436,15 +443,22 @@ telemetry.
 
   During roll-out the two isolation headers can be sent in their `-Report-Only` forms
   behind a variable in `wrangler.jsonc`.
+- **Telemetry opt-out reaches the browser's own reports too.** Turning telemetry off
+  (setting or `?telemetry=off`) sets a first-party cookie `arcward_telemetry=off`. When
+  the Worker sees it, it leaves out `Reporting-Endpoints`, `Document-Policy` and the
+  `report-to` parameters, so the browser sends no crash or policy reports for that
+  document. Reporting configuration is fixed per document, so changing the setting
+  reloads the page. The collector also drops any report that arrives with the cookie.
 - `/r/*` and `/` serve `index.html` (the game reads the address itself).
 - `POST /_/reports`: Reporting API deliveries (`application/reports+json`): crashes,
   deprecations, interventions, COOP/COEP violations.
 - `POST /_/obs`: `ObsBatch` JSON, at most 64 KB, validated, rate-limited per session.
 - `GET /_/health`.
-- Storage: D1 database `arcward_obs` with tables `reports` (browser reports),
-  `errors` (fingerprinted: hash of message plus top frames), `events`, and in dev also
-  `hists`; in production numeric `hist` and `count` records go to Workers Analytics
-  Engine instead. Schema lives in `apps/collector/migrations/`, one file per migration,
+- Storage: D1 database `arcward_obs` (and a separate `arcward_obs_preview` for preview
+  deployments) with tables `reports` (browser reports), `errors` (fingerprinted: hash of
+  message plus top frames), `events`, and in dev also `spans`, `hists` and `counts`; in
+  production numeric `hist` and `count` records go to Workers Analytics Engine instead,
+  tagged by kind. Schema lives in `apps/collector/migrations/`, one file per migration,
   named by date.
 - Source maps uploaded at deploy, never served; stacks resolved in the collector
   (can follow M1; listed as a task).
@@ -494,7 +508,7 @@ Done by tasks, except the account steps that only Paul can do:
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. (Or connect the repo with
    Workers Builds; task `deploy-pipeline` documents both, recommends the Actions route
    because it keeps all CI in one place.)
-2. Task `deploy-pipeline`: create the D1 database and Analytics Engine dataset with
+2. Task `deploy-pipeline`: create the production and preview D1 databases and the Analytics Engine dataset with
    Wrangler, record their ids in `apps/collector/wrangler.jsonc`, wire preview and
    production deploys.
 3. Later (not M1): a custom domain once Paul registers one; R2 for large assets served
@@ -536,9 +550,9 @@ Tasks are in `docs/tasks/`, each with `wave` and `depends_on`. Summary:
 ```
 wave 0  repo-scaffold ──▶ core-contracts                     (one agent, back to back)
 wave 1  detmath  rng  address  transport  obs-client  content-ring-classes  collector  input
-wave 2  noise  ringspec  render-core  app-shell  sim-core  ui-overlay  logs-cli  deploy-pipeline  audio-skeleton
-wave 3  worldgen-terrain  light  render-sky  render-terrain  player-controller  bench-harness  sourcemaps
-wave 4  worldgen-overview  render-atmosphere  survey-pointer
+wave 2  noise  ringspec  render-core  app-shell  sim-core  ui-overlay  logs-cli  audio-skeleton
+wave 3  worldgen-terrain  light  render-sky  render-terrain  player-controller  bench-harness  deploy-pipeline
+wave 4  worldgen-overview  render-atmosphere  survey-pointer  sourcemaps
 wave 5  m1-integration  (then Paul's review)
 ```
 

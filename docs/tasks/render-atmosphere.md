@@ -1,6 +1,6 @@
 ---
 id: render-atmosphere
-title: Aerial perspective that joins terrain to the sky
+title: "Aerial perspective that joins terrain to the sky"
 milestone: M1
 wave: 4
 package: packages/render

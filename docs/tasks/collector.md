@@ -1,6 +1,6 @@
 ---
 id: collector
-title: Cloudflare Worker that serves the game and collects telemetry
+title: "Cloudflare Worker that serves the game and collects telemetry"
 milestone: M1
 wave: 1
 package: apps/collector
@@ -36,12 +36,18 @@ runs locally (D1 as local SQLite) and on Cloudflare.
 - `migrations/2026-12-xx-initial.sql`: tables `reports(id, received_at, type, url,
   user_agent_class, body_json, build, session)`, `errors(id, fingerprint, first_seen,
   last_seen, count, message, stack, build, gen, address, gpu)`, `events(...)`,
-  `hists(...)` (dev only). Indexes on `received_at`, `fingerprint`.
+  `spans(id, session, thread, name, t0, dur, build, address)`, `hists(...)` and
+  `counts(...)` (these three dev and preview only; production sends `hist` and `count`
+  to Analytics Engine). Indexes on `received_at`, `fingerprint`, `(session, t0)`.
 - Validation and limits: 64 KB per request, schema check on `ObsBatch`, per-session rate
   limit, no IP addresses stored, user agent reduced to browser and major version.
-- In `prod`, `hist` and `count` records go to Analytics Engine (`blobs`: name, thread,
-  build, gpu class, ring class; `doubles`: p50, p95, p99, max, count); errors,
-  events and reports to D1.
+- In `prod`, `hist` and `count` records go to Analytics Engine, with the record kind as
+  the first blob (`blobs`: kind, name, thread, build, gpu class, ring class). `hist`
+  doubles: p50, p95, p99, max, count. `count` doubles: value. Errors, events, reports and
+  sampled spans go to D1.
+- Telemetry opt-out (plan section 10): with cookie `arcward_telemetry=off`, omit
+  `Reporting-Endpoints`, `Document-Policy` and every `report-to` parameter, and drop
+  incoming reports and batches that carry the cookie.
 
 ## Steps
 
@@ -52,13 +58,15 @@ runs locally (D1 as local SQLite) and on Cloudflare.
    shapes from the Reporting API spec) are stored; malformed and oversized bodies are
    rejected; fingerprints group the same error.
 2. Implement.
-3. Manual check, written in the log: run locally, open the page in Chrome, trigger a
-   deprecation and see it in the local D1.
+3. Manual check with the fixture page, written in the log: run locally, open it in
+   Chrome, trigger a deprecation and see it in the local D1. Test the opt-out cookie.
 
 ## Definition of done
 
-Tests pass; local run works with the Vite plugin; headers verified with `curl -I`;
-Chrome reports `crossOriginIsolated === true` on the served page.
+Tests pass; headers verified with `curl -I`; using a standalone fixture page in
+`apps/collector/fixtures/` (served by the Worker in local dev), Chrome reports
+`crossOriginIsolated === true` and a deprecation report lands in local D1. Running the
+real game through it is `app-shell`'s job.
 
 ## Out of scope
 

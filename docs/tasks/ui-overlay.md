@@ -1,6 +1,6 @@
 ---
 id: ui-overlay
-title: HTML overlay: preset picker, time, share, performance HUD, errors
+title: "HTML overlay: preset picker, time, share, performance HUD, errors"
 milestone: M1
 wave: 2
 package: packages/ui

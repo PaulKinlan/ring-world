@@ -1,6 +1,6 @@
 ---
 id: audio-skeleton
-title: AudioWorklet skeleton with wind
+title: "AudioWorklet skeleton with wind"
 milestone: M1
 wave: 2
 package: packages/audio

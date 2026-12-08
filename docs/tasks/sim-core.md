@@ -1,6 +1,6 @@
 ---
 id: sim-core
-title: Sim worker, fixed tick, game clock and debug fly camera
+title: "Sim worker, fixed tick, game clock and debug fly camera"
 milestone: M1
 wave: 2
 package: packages/sim
@@ -35,10 +35,12 @@ the prototype gets, and the tool every agent uses to check terrain and the arch)
   `import.meta.glob('../*/system.ts')`.
 - Clock: game time in float64 seconds; `setTimeScale` (0 to 100,000×), `setTime`; `?t=`
   handled by `app-shell` through `light.timeForDayFraction`.
-- Fly camera system: speed on a log scale 1 m/s to 1,000 km/s (mouse wheel), moves in
+- Fly camera system: speed on a log scale 1 m/s to 1,000 km/s (mouse wheel, read as the change in
+  `wheelAccum`), moves in
   ring coordinates with `deltaS`-safe wrapping, no collision.
 - Writes `ViewSnapshot` every tick (current and previous position for interpolation);
-  sends `view` to main at most twice a second.
+  sends `view` to main at most twice a second. Writes `lookConsumedX/Y` with
+  `yaw` and `pitch` so render predicts only new look input.
 
 ## Steps
 
