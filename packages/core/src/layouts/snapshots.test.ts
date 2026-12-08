@@ -105,3 +105,18 @@ describe('seqlock', () => {
     expect(attempt).toBe(2);
   });
 });
+
+describe('look and tick constants', () => {
+  it('keeps the tick length and the tick rate in step', async () => {
+    const m = await import('./view-snapshot.ts');
+    expect(m.SIM_TICK_MS * m.SIM_TICK_HZ).toBeCloseTo(1000, 9);
+  });
+
+  it('stops pitch short of straight up, so the view basis never degenerates', async () => {
+    const m = await import('./view-snapshot.ts');
+    expect(m.LOOK_PITCH_LIMIT_RAD).toBeLessThan(Math.PI / 2);
+    expect(m.LOOK_PITCH_LIMIT_RAD).toBeGreaterThan(1.5);
+    // One pixel is a small, exactly shared step: a full turn is about 2,513 pixels.
+    expect(Math.round((2 * Math.PI) / m.LOOK_RAD_PER_PX)).toBe(2513);
+  });
+});
