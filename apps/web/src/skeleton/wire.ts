@@ -28,6 +28,8 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'ui-onboarding-and-privacy',
   // Phone mode (task mobile-shell, #378): installs only on coarse-pointer devices.
   'mobile-shell',
+  // Checks the pointer itself: only phones and tablets (or ?flags=mobile-quality-tier) change.
+  'mobile-quality-tier',
 ];
 
 /** Shown once the first frame is drawn, until the player presses something. */

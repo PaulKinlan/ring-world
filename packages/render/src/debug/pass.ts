@@ -17,6 +17,16 @@ import {
 
 export const flag = 'debug-grid';
 
+/**
+ * Pass order for `DebugGridPass`: after every scene pass (`PASS_ORDER.clouds = 310`) so
+ * opaque geometry, water, atmosphere and clouds depth-test cleanly against the `h = 0`
+ * datum grid, and strictly before `PASS_ORDER.resolve` (800) and `PASS_ORDER.post` (850)
+ * so M1.5 TAA resolve and post-processing capture and tone-map its HDR (`rgba16float`)
+ * output in `ctx.colorView` instead of presenting an earlier snapshot (#455).
+ * `PASS_ORDER.debug` (900) stays reserved for post-presentation overlay debug passes.
+ */
+export const DEBUG_GRID_ORDER = PASS_ORDER.resolve - 10;
+
 export const DEBUG_GRID_WGSL = /* wgsl */ `
 ${FRAME_UNIFORMS_WGSL}
 struct Grid {
@@ -91,7 +101,7 @@ fn fs(in: VOut) -> FOut {
 
 class DebugGridPass implements RenderPass {
   readonly name = 'debug';
-  readonly order = PASS_ORDER.debug;
+  readonly order = DEBUG_GRID_ORDER;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
