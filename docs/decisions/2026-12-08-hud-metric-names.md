@@ -1,8 +1,8 @@
 # Performance HUD reads metrics by name
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: Claude (ui-overlay task, issue #27), for Paul to accept
+- Decided by: Paul, 2026-12-08 (decision card: "As proposed, names in shared contract"); proposed by Claude (ui-overlay task)
 
 ## Context
 
@@ -30,6 +30,10 @@ p50; amber above 80 %, red above the budget.
 
 ## Consequences
 
+The name patterns will be defined as constants in `@arcward/core` (a contract pull
+request from the planning thread), so emitters and the HUD share one source. Until it
+merges, `packages/ui/src/panels/perf-hud/metrics.ts` keeps its own copy and then switches
+to the core constants.
+
 A new thread or pass shows up in the HUD without changing the overlay. Names outside the
-table are still recorded and sent, just not drawn. Changing the table is a change to
-`packages/ui/src/panels/perf-hud/metrics.ts` and this record.
+table are still recorded and sent, just not drawn. Changing the table is a change to the core constants, the HUD, and a new record.

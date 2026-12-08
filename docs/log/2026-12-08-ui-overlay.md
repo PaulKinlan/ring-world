@@ -20,7 +20,7 @@ Tool: Claude Code (Claude Opus 5.5). Task `ui-overlay`, issue #27, PR #97.
   recorded as `obs.hist('ui.update')` so the HUD shows the overlay's own cost.
 - Workbench `packages/ui/workbench/` with a fake game and fake telemetry; screenshots in
   `packages/ui/workbench/screenshots/`.
-- Proposed decisions: `2026-12-08-ui-api.md` (the API shape, `setTimeOfDay` as a day
+- Decisions (accepted by Paul 2026-12-08, card "As proposed, names in shared contract"): `2026-12-08-ui-api.md` (the API shape, `setTimeOfDay` as a day
   fraction that `app-shell` converts with `light.timeForDayFraction`) and
   `2026-12-08-hud-metric-names.md` (which metric names the HUD draws where;
   render should emit `render.frame`, sim `sim.tick`).
