@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  backingCanvasSize,
   effectiveDpr,
   MAX_DPR_HIGH,
   MAX_DPR_LOW,
+  nextQualityUrlParam,
   parseQualityParam,
   resolveQuality,
   scaledCanvasSize,
+  startQuality,
 } from './quality.ts';
 
 describe('quality and DPR capping', () => {
@@ -128,5 +131,85 @@ describe('quality and DPR capping', () => {
       blockSize: 2530,
     });
     expect(snapped).toEqual({ width: 1172 / 3, height: 2530 / 3, dpr: 2 });
+  });
+
+  it('sanitises non-finite or negative CSS and deviceBox sizes (#613)', () => {
+    expect(scaledCanvasSize(Number.NaN, 600, 2, 'high')).toEqual({ width: 0, height: 600, dpr: 2 });
+    expect(scaledCanvasSize(800, Number.POSITIVE_INFINITY, 2, 'low')).toEqual({
+      width: 800,
+      height: 0,
+      dpr: 1.5,
+    });
+    expect(scaledCanvasSize(-10, -20, 2, 'high')).toEqual({ width: 0, height: 0, dpr: 2 });
+    expect(
+      scaledCanvasSize(800, 600, 2, 'high', {
+        inlineSize: Number.NaN,
+        blockSize: 1200,
+      }),
+    ).toEqual({ width: 800, height: 600, dpr: 2 });
+  });
+});
+
+describe('startQuality (mobile-quality-tier)', () => {
+  const fine = { coarsePointer: false };
+  const coarse = { coarsePointer: true };
+  it.each([
+    ['', fine, undefined, 'high', 'default'],
+    ['', coarse, undefined, 'low', 'coarse-pointer'],
+    ['?q=high', coarse, undefined, 'high', 'url'],
+    ['?q=low', fine, undefined, 'low', 'url'],
+    ['?q=bogus', coarse, undefined, 'low', 'coarse-pointer'],
+    ['?q=low', coarse, 'high', 'high', 'override'],
+    ['', fine, 'low', 'low', 'override'],
+  ] as const)('%s coarse=%o override=%s -> %s (%s)', (search, env, override, quality, reason) => {
+    expect(startQuality(search, env, override)).toEqual({ quality, reason });
+  });
+
+  it('leaves desktop (fine pointer, no ?q=) at the old default', () => {
+    expect(startQuality('', fine).quality).toBe(resolveQuality('').quality);
+  });
+});
+
+describe('backingCanvasSize and nextQualityUrlParam (#300)', () => {
+  it('computes rounded clamped backing pixels matching Renderer.resize', () => {
+    expect(backingCanvasSize(960, 540, 2, 'high')).toEqual({
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      dpr: 2,
+    });
+    expect(backingCanvasSize(800.5, 600, 2, 'high')).toEqual({
+      quality: 'high',
+      width: 1601,
+      height: 1200,
+      dpr: 2,
+    });
+    expect(backingCanvasSize(6000, 5000, 2, 'high', 8192)).toEqual({
+      quality: 'high',
+      width: 8192,
+      height: 8192,
+      dpr: 2,
+    });
+    expect(backingCanvasSize(0.1, 0.1, 1, 'low')).toEqual({
+      quality: 'low',
+      width: 1,
+      height: 1,
+      dpr: 1,
+    });
+    expect(backingCanvasSize(0, 600, 1.5, 'low')).toEqual({
+      quality: 'low',
+      width: 0,
+      height: 0,
+      dpr: 1.5,
+    });
+  });
+
+  it('omits ?q= when returning to the clean default, and preserves explicit ?q= links', () => {
+    expect(nextQualityUrlParam('low', undefined, 'high')).toBe('low');
+    expect(nextQualityUrlParam('high', undefined, 'high')).toBeUndefined();
+    expect(nextQualityUrlParam('high', undefined, 'low')).toBe('high');
+    expect(nextQualityUrlParam('low', undefined, 'low')).toBeUndefined();
+    expect(nextQualityUrlParam('high', 'low', 'low')).toBe('high');
+    expect(nextQualityUrlParam('low', 'high', 'high')).toBe('low');
   });
 });

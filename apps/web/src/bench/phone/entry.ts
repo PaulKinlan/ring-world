@@ -4,9 +4,9 @@
 //   ?address=/r/...  another place to start (a ring link with ?phone-report=1 lands here)
 //   ?benchDuration=s a shorter run, for tests and quick looks
 import { startSkeleton } from '../../skeleton/wire.ts';
+import { acquirePhoneLocks } from './locks.ts';
 import { attachPhoneProbe } from './run.ts';
-import type { Grant } from './summary.ts';
-import { PHONE_DEFAULT_ADDRESS } from './summary.ts';
+import { PHONE_DEFAULT_ADDRESS, type PhoneReport } from './summary.ts';
 import { createPhoneView } from './view.ts';
 
 const params = new URLSearchParams(location.search);
@@ -17,8 +17,13 @@ const target = new URL(address, location.origin);
 // The game's panels (ring, time, performance, privacy) cover a phone screen until the
 // mobile layout lands (#382), and they would sit on top of the Start button: leave them
 // out, as the bench screenshots do. The render and sim work measured is the same.
+// The mobile shell (#378) is off too: this page asks for full screen and the locks on its
+// own Start tap, and the shell's own "Tap to start" would otherwise appear under the Start
+// card and stay over the screen during the run, which looked like Start did nothing.
 const flags = (target.searchParams.get('flags') ?? '').split(',').filter(Boolean);
-if (!flags.includes('no-ui-onboarding-and-privacy')) flags.push('no-ui-onboarding-and-privacy');
+for (const f of ['no-ui-onboarding-and-privacy', 'no-mobile-shell']) {
+  if (!flags.includes(f)) flags.push(f);
+}
 target.searchParams.set('flags', flags.join(','));
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -38,23 +43,28 @@ const probe = attachPhoneProbe(app, canvas);
 const view = createPhoneView(document.body);
 
 const start = async (): Promise<void> => {
-  // All three need the tap that started the run.
-  const fullscreen = await requestFullscreen();
-  const [wakeLock, orientationLock] = await Promise.all([requestWakeLock(), lockSideways()]);
+  // Answer the tap at once, before the browser settles full screen and the locks.
+  view.showStarting();
+  const locks = await acquirePhoneLocks();
   view.showRunning(durationS);
+  let outcome: { ok: true; report: PhoneReport } | { ok: false; message: string };
   try {
     const report = await probe.run({
       address,
       durationS,
-      grants: { fullscreen, wakeLock, orientationLock },
+      grants: locks.grants,
     });
-    view.showReport(report, app.hub.telemetry, again);
+    outcome = { ok: true, report };
   } catch (e) {
-    view.showError(e instanceof Error ? e.message : String(e), again);
+    outcome = { ok: false, message: e instanceof Error ? e.message : String(e) };
+  } finally {
+    await locks.release();
   }
+  if (outcome.ok) view.showReport(outcome.report, app.hub.telemetry, again);
+  else view.showError(outcome.message, again);
 };
-const again = () => view.showStart(() => void start());
-view.showStart(() => void start());
+const again = () => view.showStart(durationS, () => void start());
+view.showStart(durationS, () => void start());
 
 /** Only a world link on this site; anything else falls back to the first ring. */
 function phoneAddress(raw: string | null): string {
@@ -62,40 +72,4 @@ function phoneAddress(raw: string | null): string {
   const u = new URL(raw, location.origin);
   u.searchParams.delete('phone-report');
   return `${u.pathname}${u.search}`;
-}
-
-async function requestFullscreen(): Promise<Grant> {
-  const el = document.documentElement;
-  if (!el.requestFullscreen) return 'unsupported';
-  try {
-    await el.requestFullscreen({ navigationUI: 'hide' });
-    return 'granted';
-  } catch {
-    return 'denied';
-  }
-}
-
-let wakeLockSentinel: unknown;
-async function requestWakeLock(): Promise<Grant> {
-  const wl = (navigator as { wakeLock?: { request(type: 'screen'): Promise<unknown> } }).wakeLock;
-  if (!wl) return 'unsupported';
-  try {
-    wakeLockSentinel = await wl.request('screen');
-    return wakeLockSentinel ? 'granted' : 'denied';
-  } catch {
-    return 'denied';
-  }
-}
-
-async function lockSideways(): Promise<Grant> {
-  const o = screen.orientation as ScreenOrientation & {
-    lock?: (o: 'landscape') => Promise<void>;
-  };
-  if (!o?.lock) return 'unsupported';
-  try {
-    await o.lock('landscape');
-    return 'granted';
-  } catch {
-    return 'denied';
-  }
 }

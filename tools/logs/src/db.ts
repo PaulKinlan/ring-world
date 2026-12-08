@@ -27,10 +27,20 @@ export function candidateFiles(root = REPO_ROOT): string[] {
   for (const dir of stateDirs(root)) {
     const d1 = join(dir, D1_DIR);
     if (!existsSync(d1)) continue;
-    for (const f of readdirSync(d1)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(d1);
+    } catch {
+      continue;
+    }
+    for (const f of entries) {
       if (!f.endsWith('.sqlite') || f === 'metadata.sqlite') continue;
       const file = join(d1, f);
-      found.push({ file, mtime: statSync(file).mtimeMs });
+      try {
+        found.push({ file, mtime: statSync(file).mtimeMs });
+      } catch {
+        // Wrangler may unlink a transient .sqlite file between readdirSync and statSync.
+      }
     }
   }
   return found.sort((a, b) => b.mtime - a.mtime).map((c) => c.file);
@@ -44,21 +54,31 @@ export function isTelemetryDb(db: DatabaseSync): boolean {
   return row?.n === 3;
 }
 
+function tryOpenTelemetry(file: string): { db?: DatabaseSync; reason?: string } {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    if (isTelemetryDb(db)) return { db };
+    db.close();
+    return { reason: `${file} has no telemetry tables (errors, events, reports)` };
+  } catch (err) {
+    db?.close();
+    const msg = err instanceof Error ? err.message : String(err);
+    return { reason: `cannot open database at ${file}: ${msg}` };
+  }
+}
+
 /** Opens `file` read-only, or the newest telemetry database under the repo. */
 export function openDatabase(file?: string, root = REPO_ROOT): { db: DatabaseSync; file: string } {
   if (file) {
     if (!existsSync(file)) throw new NoDatabase(`no database at ${file}`);
-    const db = new DatabaseSync(file, { readOnly: true });
-    if (!isTelemetryDb(db)) {
-      db.close();
-      throw new NoDatabase(`${file} has no telemetry tables (errors, events, reports)`);
-    }
-    return { db, file };
+    const opened = tryOpenTelemetry(file);
+    if (!opened.db) throw new NoDatabase(opened.reason ?? `no database at ${file}`);
+    return { db: opened.db, file };
   }
   for (const f of candidateFiles(root)) {
-    const db = new DatabaseSync(f, { readOnly: true });
-    if (isTelemetryDb(db)) return { db, file: f };
-    db.close();
+    const opened = tryOpenTelemetry(f);
+    if (opened.db) return { db: opened.db, file: f };
   }
   throw new NoDatabase(
     [

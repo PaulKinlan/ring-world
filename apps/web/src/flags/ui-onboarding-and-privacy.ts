@@ -1,37 +1,20 @@
 // ?flags=ui-onboarding-and-privacy: mounts @arcward/ui (including first-run telemetry
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
-import { absS, fromAbsS, PROTOCOL_VERSION, type RingPos } from '@arcward/core';
+import { absS, type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
 import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
+import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
 import type { DebugHopKind } from '@arcward/ui';
+import { createExploreBinding } from '../integration/explore-api.ts';
+import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
+import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { addressFromView, placeFromAddress } from '../world.ts';
 
 const FRESH_NAV_KEY = 'arcward.ui.freshNav';
-// Mirrors packages/sim/src/fly/fly.ts so presets avoid statically loading @arcward/sim on boot.
-const FLY_MIN_LOG10 = 0;
-const FLY_MAX_LOG10 = 6;
-const FLY_NOTCHES_PER_DECADE = 4;
-const FLY_FULL_SPAN_NOTCHES = (FLY_MAX_LOG10 - FLY_MIN_LOG10) * FLY_NOTCHES_PER_DECADE;
-/** Poll cadence (ms) while waiting for the shared 60 Hz ViewSnapshot to confirm a speed reset. */
-const SPEED_POLL_MS = 16;
-/** Two tick writes guarantee at least one full sim tick read input strictly after our write. */
-const MIN_CONFIRMED_TICKS = 2;
-/** Two FIFO `view` messages confirm input consumption when shared ViewSnapshot is unavailable. */
-const MIN_CONFIRMED_VIEWS = 2;
-
-interface PendingSpeed {
-  baseTick: number | null;
-  baseViewSeq: number;
-  upNotches: number;
-}
-
-function ticksElapsed(nowTick: number, baseTick: number): number {
-  return (nowTick - baseTick) >>> 0;
-}
 
 let pendingArrival: 'fresh' | 'shared' | undefined;
 
@@ -41,13 +24,17 @@ let pendingArrival: 'fresh' | 'shared' | undefined;
  */
 export function buildNavigationUrl(path: string, currentSearch: string, origin: string): string {
   const dest = new URL(path, origin);
-  const keptTelemetry = new URLSearchParams(currentSearch).get('telemetry');
+  const params = new URLSearchParams(currentSearch);
+  const keptTelemetry = params.get('telemetry');
   if ((keptTelemetry === 'off' || keptTelemetry === 'on') && !dest.searchParams.has('telemetry')) {
     dest.searchParams.set('telemetry', keptTelemetry);
   }
   const keptQuality = parseQualityParam(currentSearch);
   if (keptQuality !== undefined && !dest.searchParams.has('q')) {
     dest.searchParams.set('q', keptQuality);
+  }
+  if (params.get('tour') === '1' && !dest.searchParams.has('tour')) {
+    dest.searchParams.set('tour', '1');
   }
   return `${dest.pathname}${dest.search}${dest.hash}`;
 }
@@ -75,22 +62,22 @@ function detectArrival(pathname: string): 'fresh' | 'shared' {
   return 'shared';
 }
 
-function computeFlyHopPos(
-  kind: Exclude<DebugHopKind, 'ground'>,
-  pos: RingPos,
-  circumferenceM: number,
-): RingPos {
+function toDebugHop(kind: DebugHopKind): DebugHop {
   switch (kind) {
+    case 'ground':
+      return { kind: 'ground' };
     case 'up-200m':
-      return { ...pos, h: pos.h + 200 };
+      return { kind: 'offset', dh: 200 };
+    case 'ridge-2km':
+      return { kind: 'altitude', altM: 2_000 };
     case 'up-5km':
-      return { ...pos, h: pos.h + 5_000 };
+      return { kind: 'offset', dh: 5_000 };
     case 'orbit-50km':
-      return { ...pos, h: 50_000 };
+      return { kind: 'altitude', altM: 50_000 };
     case 'fwd-10km':
-      return fromAbsS(absS(pos) + 10_000, circumferenceM, pos.u, pos.h);
+      return { kind: 'offset', ds: 10_000 };
     case 'fwd-500km':
-      return fromAbsS(absS(pos) + 500_000, circumferenceM, pos.u, pos.h);
+      return { kind: 'offset', ds: 500_000 };
   }
 }
 
@@ -102,6 +89,13 @@ const flag: FeatureFlag = {
   configure(opts) {
     const loc = opts.location ?? globalThis.location;
     pendingArrival = detectArrival(loc?.pathname ?? '');
+    if (new URLSearchParams(loc?.search ?? '').get('tour') === '1') {
+      try {
+        sessionStorage.setItem('arcward.ui.tour', '1');
+      } catch {
+        // Ignore blocked storage.
+      }
+    }
   },
   apply(app) {
     const spec = app.spec;
@@ -110,6 +104,7 @@ const flag: FeatureFlag = {
     pendingArrival = undefined;
     let stopped = false;
     let teardown: (() => void) | undefined;
+    const explore = createExploreBinding(app, spec);
 
     void import('@arcward/ui')
       .then((uiPkg) => {
@@ -121,84 +116,9 @@ const flag: FeatureFlag = {
 
         const initialPlace = placeFromAddress(spec, app.address);
         let lastPos = initialPlace?.pos ?? fromAbsS(0, spec.circumferenceM, 0, 0);
-        let lastLook: [number, number] = initialPlace
-          ? [initialPlace.look[0], initialPlace.look[1]]
-          : [0, 0];
-        let viewSeq = 0;
-        let pendingSpeed: PendingSpeed | null = null;
-        let lastCommittedUp = 0;
-        let speedPollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-        let pendingTeleport: { baseTick: number; pos: RingPos; look: [number, number] } | null =
-          null;
-        let hopSeq = 0;
-        const clearSpeedPoll = (): void => {
-          if (speedPollTimer !== undefined) {
-            globalThis.clearTimeout(speedPollTimer);
-            speedPollTimer = undefined;
-          }
-        };
-        const scheduleSpeedPoll = (): void => {
-          if (
-            !stopped &&
-            pendingSpeed !== null &&
-            (app.shared || pendingSpeed.baseTick !== null) &&
-            speedPollTimer === undefined
-          ) {
-            speedPollTimer = globalThis.setTimeout(() => {
-              speedPollTimer = undefined;
-              tryCommitPendingSpeed();
-            }, SPEED_POLL_MS);
-          }
-        };
-        const tryCommitPendingSpeed = (): void => {
-          if (stopped || pendingSpeed === null) {
-            clearSpeedPoll();
-            return;
-          }
-          const live = app.readLiveView();
-          let consumed = false;
-          if (live !== null) {
-            if (pendingSpeed.baseTick === null) {
-              // Anchor once the first live snapshot arrives, then wait MIN_CONFIRMED_TICKS.
-              pendingSpeed.baseTick = live.tick;
-            } else {
-              consumed = ticksElapsed(live.tick, pendingSpeed.baseTick) >= MIN_CONFIRMED_TICKS;
-            }
-          } else {
-            consumed = viewSeq - pendingSpeed.baseViewSeq >= MIN_CONFIRMED_VIEWS;
-          }
-          if (!consumed) {
-            scheduleSpeedPoll();
-            return;
-          }
-          const { upNotches } = pendingSpeed;
-          pendingSpeed = null;
-          clearSpeedPoll();
-          lastCommittedUp = upNotches;
-          if (upNotches > 0) app.adjustSpeed(upNotches);
-        };
-        const currentPose = (): { tick: number | null; pos: RingPos; look: [number, number] } => {
-          const live = app.readLiveView();
-          if (live !== null) {
-            if (
-              pendingTeleport !== null &&
-              ticksElapsed(live.tick, pendingTeleport.baseTick) < MIN_CONFIRMED_TICKS
-            ) {
-              return {
-                tick: live.tick,
-                pos: { ...pendingTeleport.pos },
-                look: [pendingTeleport.look[0], pendingTeleport.look[1]],
-              };
-            }
-            pendingTeleport = null;
-            return {
-              tick: live.tick,
-              pos: { ...live.pos },
-              look: [live.look[0], live.look[1]],
-            };
-          }
-          return { tick: null, pos: { ...lastPos }, look: [lastLook[0], lastLook[1]] };
-        };
+        let lastViewPos = lastPos;
+        let lastViewMs = -1;
+        let suppressSpeedUntilMs = 0;
         const dayLen = dayLengthS(spec);
         const presets = Object.keys(ringPresets).map((id) => ({
           id,
@@ -208,6 +128,12 @@ const flag: FeatureFlag = {
         const ui = uiPkg.mountUi(root, {
           // Touch controls and drag-look reticle, when ?flags=input-touch-and-drag-look (#381).
           ...touchUiApi(app),
+          // Phone layout (one Menu button, thumb zones clear) with ?flags=ui-mobile-layout (#382).
+          ...mobileLayoutUiApi(app),
+          // Runtime quality tier switcher (?q=low|high) and backing resolution readout (#300).
+          ...qualityUiApi(app),
+          // Explore HUD (named survey + Mark, waypoints, discovery toast, atlas) with ?flags=ui-atlas-and-waypoints (#473).
+          ...explore.api,
           presets,
           dev: app.dev ?? import.meta.env.DEV,
           telemetry: app.hub.telemetry,
@@ -220,12 +146,14 @@ const flag: FeatureFlag = {
               widthM: spec.widthM,
               dayLengthS: dayLen,
               gravityG: spec.gravityG,
+              ...explore.ring,
             },
             address: app.address,
             dayFraction: app.address.t ?? dayFractionAt(spec, absS(lastPos), 0),
             timeScale: 1,
             mode: 'walk',
             survey: null,
+            ...explore.initialState(),
           },
           setTimeScale(x) {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTimeScale', x });
@@ -235,91 +163,30 @@ const flag: FeatureFlag = {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setTime', timeS });
           },
           setMode(mode) {
-            hopSeq += 1;
-            pendingTeleport = null;
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode });
           },
           exitPointerLock() {
             app.exitPointerLock();
           },
+          releaseGameInput() {
+            app.input?.releaseAll();
+          },
           setFlySpeedLog10(log10) {
             if (!Number.isFinite(log10)) return;
-            const clamped = Math.min(FLY_MAX_LOG10, Math.max(FLY_MIN_LOG10, log10));
-            const upNotches = (clamped - FLY_MIN_LOG10) * FLY_NOTCHES_PER_DECADE;
-            // Reuse an in-flight reset-to-min so rapid preset changes (including 1,000 km/s)
-            // never cancel the unconsumed reset delta before sim clamps speedLog10 to 0.
-            if (pendingSpeed !== null) {
-              pendingSpeed.upNotches = upNotches;
-              tryCommitPendingSpeed();
-              return;
-            }
-            const live = app.readLiveView();
-            pendingSpeed = {
-              baseTick: live ? live.tick : null,
-              baseViewSeq: viewSeq,
-              upNotches,
-            };
-            // Include any previously emitted upward preset step in case sim has not drained it yet.
-            const resetNotches = FLY_FULL_SPAN_NOTCHES + lastCommittedUp;
-            lastCommittedUp = 0;
-            app.adjustSpeed(-resetNotches);
-            scheduleSpeedPoll();
+            const clamped = Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, log10));
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'setFlySpeed', speedLog10: clamped });
+            ui.update({ flySpeedLog10: clamped });
+          },
+          adjustFlySpeedDecade(delta) {
+            app.adjustSpeed(delta * NOTCHES_PER_DECADE);
           },
           debugHop(kind) {
-            hopSeq += 1;
-            const seq = hopSeq;
-            if (kind === 'ground') {
-              void import('@arcward/sim')
-                .then(({ defaultGroundForRing, EYE_HEIGHT_M, resolvePlacement }) => {
-                  if (stopped || seq !== hopSeq) return;
-                  const { tick, pos: originPos, look: originLook } = currentPose();
-                  const ground = defaultGroundForRing(spec);
-                  const placed = resolvePlacement(ground, originPos, {
-                    circumferenceM: spec.circumferenceM,
-                    widthM: spec.widthM,
-                  });
-                  const eyePos: RingPos =
-                    placed.mode === 'walk'
-                      ? { ...placed.pos, h: placed.pos.h + EYE_HEIGHT_M }
-                      : { ...placed.pos };
-                  lastPos = eyePos;
-                  lastLook = originLook;
-                  pendingTeleport =
-                    tick !== null ? { baseTick: tick, pos: eyePos, look: originLook } : null;
-                  if (placed.mode === 'walk') {
-                    // Teleport before leaving fly mode so gravity never runs for a tick at altitude.
-                    app.sim?.send({
-                      v: PROTOCOL_VERSION,
-                      type: 'teleport',
-                      pos: eyePos,
-                      look: originLook,
-                    });
-                    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
-                  } else {
-                    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: placed.mode });
-                    app.sim?.send({
-                      v: PROTOCOL_VERSION,
-                      type: 'teleport',
-                      pos: eyePos,
-                      look: originLook,
-                    });
-                  }
-                  ui.update({ mode: placed.mode });
-                })
-                .catch((e) => {
-                  obs.error(e, { kind: 'ui.debug-hop', hop: kind });
-                });
-              return;
-            }
-            const { tick, pos: originPos, look: nextLook } = currentPose();
-            const nextPos = computeFlyHopPos(kind, originPos, spec.circumferenceM);
-            lastPos = nextPos;
-            lastLook = nextLook;
-            pendingTeleport =
-              tick !== null ? { baseTick: tick, pos: nextPos, look: nextLook } : null;
-            app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
-            app.sim?.send({ v: PROTOCOL_VERSION, type: 'teleport', pos: nextPos, look: nextLook });
-            ui.update({ mode: 'fly' });
+            const hop = toDebugHop(kind);
+            // Ignore consecutive-view velocity deltas briefly so async hop teleports never spike the readout.
+            lastViewMs = -1;
+            suppressSpeedUntilMs = performance.now() + 250;
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'debugHop', ...hop });
+            if (kind !== 'ground') ui.update({ mode: 'fly' });
           },
           navigate(path) {
             const target = buildNavigationUrl(path, location.search, location.origin);
@@ -355,17 +222,35 @@ const flag: FeatureFlag = {
           },
         });
 
+        explore.attach(ui);
         app.hub.addSink(ui.sink);
         const offView = app.sim?.on('view', (m) => {
-          viewSeq += 1;
+          const nowMs = performance.now();
+          let speedMps: number | undefined;
+          if (nowMs < suppressSpeedUntilMs) {
+            lastViewMs = -1;
+          } else {
+            if (lastViewMs >= 0 && nowMs > lastViewMs) {
+              const dtS = (nowMs - lastViewMs) / 1_000;
+              if (dtS <= 5) {
+                const ds = deltaPosS(lastViewPos, m.pos, spec.circumferenceM);
+                const du = m.pos.u - lastViewPos.u;
+                const dh = m.pos.h - lastViewPos.h;
+                const speed = Math.hypot(ds, du, dh) / dtS;
+                if (Number.isFinite(speed)) speedMps = speed;
+              }
+            }
+            lastViewMs = nowMs;
+          }
+          lastViewPos = m.pos;
           lastPos = m.pos;
-          lastLook = [m.look[0], m.look[1]];
-          tryCommitPendingSpeed();
           const address = addressFromView(spec, app.address, m);
           ui.update({
             address,
             dayFraction: dayFractionAt(spec, absS(m.pos), m.timeS),
             mode: m.mode,
+            altitudeM: m.pos.h,
+            ...(speedMps !== undefined ? { speedMps } : {}),
           });
         });
         const offSurvey = app.sim?.on('survey', (m) => {
@@ -374,10 +259,6 @@ const flag: FeatureFlag = {
         });
 
         teardown = () => {
-          pendingSpeed = null;
-          pendingTeleport = null;
-          clearSpeedPoll();
-          hopSeq += 1;
           offSurvey?.();
           offView?.();
           app.hub.removeSink(ui.sink);
@@ -386,12 +267,14 @@ const flag: FeatureFlag = {
         };
       })
       .catch((e) => {
+        explore.dispose();
         obs.error(e, { kind: 'flag.apply', flag: 'ui-onboarding-and-privacy' });
       });
 
     return () => {
       stopped = true;
       teardown?.();
+      explore.dispose();
     };
   },
 };

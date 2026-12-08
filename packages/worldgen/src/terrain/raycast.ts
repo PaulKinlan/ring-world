@@ -82,6 +82,19 @@ export function raycastGround(
   dir: readonly [number, number, number],
   maxDistM: number,
 ): RaycastHit {
+  if (
+    !Number.isFinite(from.ts0) ||
+    !Number.isFinite(from.s) ||
+    !Number.isFinite(from.u) ||
+    !Number.isFinite(from.h)
+  ) {
+    return {
+      hit: false,
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      distM: 0,
+      material: ctx.materialIds.water,
+    };
+  }
   const c = ctx.spec.circumferenceM;
   const start = normalisePos(from, c);
   const miss = (): RaycastHit => ({
@@ -145,9 +158,21 @@ export function raycastGround(
       if (dt > MAX_STEP_M) dt = MAX_STEP_M;
 
       let tNext = t + dt;
+      if (tNext <= t) {
+        if (cPrev <= HIT_EPS_M) {
+          directHitT = t;
+          hitBracket = true;
+          break;
+        }
+        // Prevent IEEE-754 ULP stagnation when `t` is large and `dt < ulp(t) / 2` (#641).
+        const minStep = Math.max(t * 1e-12, 1e-9);
+        tNext = t + minStep;
+        if (tNext <= t) break;
+      }
       if (tNext > maxDistM) tNext = maxDistM;
 
       const cNext = clearanceAtT(ctx, start, ds, du, dh, tNext);
+      if (!Number.isFinite(cNext)) return miss();
       if (cNext <= 0) {
         tPrev = t;
         t = tNext;

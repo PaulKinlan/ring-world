@@ -25,7 +25,15 @@ import {
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
-import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
+import { seedWorkerDetmath } from './integration/detmath-seed.ts';
+import {
+  type BackingResolution,
+  backingCanvasSize,
+  effectiveDpr,
+  nextQualityUrlParam,
+  resolveQuality,
+  scaledCanvasSize,
+} from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
@@ -43,17 +51,25 @@ export type WorkerFactory = (kind: WorkerKind, index: number) => Worker;
 
 export const defaultWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
+  let worker: Worker;
   switch (kind) {
     case 'render':
-      return new Worker(new URL('./workers/render.ts', import.meta.url), { type: 'module', name });
-    case 'sim':
-      return new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
-    case 'worldgen':
-      return new Worker(new URL('./workers/worldgen.ts', import.meta.url), {
+      worker = new Worker(new URL('./workers/render.ts', import.meta.url), {
         type: 'module',
         name,
       });
+      break;
+    case 'sim':
+      worker = new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
+      break;
+    case 'worldgen':
+      worker = new Worker(new URL('./workers/worldgen.ts', import.meta.url), {
+        type: 'module',
+        name,
+      });
+      break;
   }
+  return seedWorkerDetmath(worker);
 };
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
@@ -119,6 +135,8 @@ export interface App {
   readonly flags: readonly string[];
   /** Active render quality tier (`'low'` or `'high'`). */
   readonly quality: Quality;
+  /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
+  readonly backingSize: BackingResolution;
   /** True when snapshots are shared memory, false when they are copied over ports. */
   readonly shared: boolean;
   readonly render: Channel<RenderToMain, MainToRender> | undefined;
@@ -129,6 +147,8 @@ export interface App {
   readonly firstFrame: Promise<number>;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
   setQuality(quality: Quality): void;
+  /** Subscribes to quality tier and backing-resolution updates (#300). Returns its remover. */
+  onQualityChange(listener: (info: BackingResolution) => void): () => void;
   /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
   adjustSpeed(notches: number): void;
   /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
@@ -227,6 +247,37 @@ export function startApp(opts: AppOptions): App {
   let exitInputPointerLock: (() => void) | undefined;
   let viewReader: SnapshotViews | undefined;
   const viewScratch = emptyViewState();
+  const qualityListeners = new Set<(info: BackingResolution) => void>();
+  stops.push(() => qualityListeners.clear());
+
+  const initialRect =
+    typeof opts.canvas.getBoundingClientRect === 'function'
+      ? opts.canvas.getBoundingClientRect()
+      : { width: 0, height: 0 };
+  const initialScaled = scaledCanvasSize(
+    initialRect.width,
+    initialRect.height,
+    readDpr(),
+    initialQuality.quality,
+  );
+  let backingSize: BackingResolution = backingCanvasSize(
+    initialScaled.width,
+    initialScaled.height,
+    initialScaled.dpr,
+    initialQuality.quality,
+  );
+  const updateBackingSize = (next: BackingResolution): void => {
+    if (
+      backingSize.quality === next.quality &&
+      backingSize.width === next.width &&
+      backingSize.height === next.height &&
+      backingSize.dpr === next.dpr
+    ) {
+      return;
+    }
+    backingSize = next;
+    for (const listener of qualityListeners) listener(next);
+  };
 
   const app = {
     hub,
@@ -235,6 +286,9 @@ export function startApp(opts: AppOptions): App {
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
+    get backingSize(): BackingResolution {
+      return backingSize;
+    },
     shared: false,
     render: undefined as Channel<RenderToMain, MainToRender> | undefined,
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
@@ -244,13 +298,28 @@ export function startApp(opts: AppOptions): App {
     setQuality(quality: Quality) {
       if (stopped || quality === app.quality) return;
       app.quality = quality;
-      keptQuality = quality;
+      keptQuality = nextQualityUrlParam(quality, initialQuality.urlParam, initialQuality.quality);
       hub.setContext({ quality });
       app.render?.send({ v: 1, type: 'setQuality', quality });
       if (app.address.ring !== '') {
         hist.replaceState(hist.state, '', link(app.address));
       }
       emitSize?.();
+      if (backingSize.quality !== quality) {
+        updateBackingSize({
+          quality,
+          width: backingSize.width,
+          height: backingSize.height,
+          dpr: effectiveDpr(readDpr(), quality),
+        });
+      }
+    },
+    onQualityChange(listener: (info: BackingResolution) => void): () => void {
+      if (stopped) return () => {};
+      qualityListeners.add(listener);
+      return () => {
+        qualityListeners.delete(listener);
+      };
     },
     adjustSpeed(notches: number) {
       if (!stopped) adjustInputSpeed?.(notches);
@@ -431,11 +500,18 @@ export function startApp(opts: AppOptions): App {
     // A link without a sector starts at an open view along the ring (#284), found in short
     // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
     if (app.address.sector === undefined && place.altM === undefined) {
-      // Lazy-load worldgen/sim/detmath start-view search so module boot never parses or
-      // evaluates five heavy packages synchronously before the first animation frame (#277).
-      ringSent = import('./integration/start-view.ts')
-        .then(({ findStartPlace }) => findStartPlace(spec, place, app.address.look !== undefined))
+      // Run the start-view search lazily in a one-shot worker so module boot neither parses
+      // worldgen/sim nor builds province water networks on the main thread (#277, #370).
+      const startViewAbort = new AbortController();
+      stops.push(() => startViewAbort.abort());
+      ringSent = import('./integration/start-view-client.ts')
+        .then(({ findStartPlace }) =>
+          findStartPlace(spec, place, app.address.look !== undefined, {
+            signal: startViewAbort.signal,
+          }),
+        )
         .then(sendRing, (e) => {
+          if (stopped) return;
           obs.error(e, { kind: 'boot.start-view' });
           sendRing(place);
         });
@@ -485,6 +561,7 @@ export function startApp(opts: AppOptions): App {
       opts.dpr === undefined,
       () => app.quality,
       (width, height, dpr) => {
+        updateBackingSize(backingCanvasSize(width, height, dpr, app.quality));
         render.send({ v: 1, type: 'resize', width, height, dpr });
       },
     );

@@ -2,7 +2,7 @@
 // vitest.config.ts runs this cross-origin isolated; vitest.copy.config.ts runs it again
 // without isolation.
 import { setTelemetry } from '@arcward/obs';
-import { Renderer } from '@arcward/render';
+import { NoWebGpuError, Renderer } from '@arcward/render';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type App,
@@ -138,10 +138,15 @@ describe('startApp', () => {
     const e = env();
     let n = 0;
     const a = boot(e, '/r/amber-hollow/not-a-sector', '', { random: () => (n++ * 0.37) % 1 });
-    expect(await a.started).toBe(true);
     expect(e.message.hidden).toBe(false);
     expect(e.message.dataset.kind).toBe('warning');
     expect(e.message.textContent).toContain('unknown sector');
+    expect(await a.started).toBe(true);
+    // Match the shared CI SwiftShader GPU-loss guard in lines 117-120 above: only a fatal
+    // renderer drop may replace the synchronous step-3 address warning while awaiting startup.
+    if (e.message.dataset.kind !== 'warning') {
+      expect(e.message.textContent).toMatch(/^The renderer stopped:/);
+    }
     expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small$/);
     expect(e.urls[0]).not.toBe('/r/amber-hollow');
     expect(a.spec?.name).toBe(a.address.ring);
@@ -150,8 +155,9 @@ describe('startApp', () => {
   it('opens / on a random small ring without an error', async () => {
     const e = env();
     const a = boot(e, '/', '');
-    expect(await a.started).toBe(true);
     expect(e.message.hidden).toBe(true);
+    expect(await a.started).toBe(true);
+    if (!e.message.hidden) expect(e.message.textContent).toMatch(/^The renderer stopped:/);
     expect(e.urls[0]).toMatch(/^\/r\/[a-z-]+\?class=small$/);
   });
 
@@ -159,11 +165,14 @@ describe('startApp', () => {
     const e = env();
     let reloads = 0;
     try {
+      // Sibling browser tests share the localhost cookie jar and call setTelemetry(false);
+      // reset explicitly right before boot so the transition to ?telemetry=off is deterministic (#629).
+      setTelemetry(true);
       const a = boot(e, '/r/amber-hollow', '?telemetry=off', { reload: () => reloads++ });
-      expect(await a.started).toBe(true);
       expect(reloads).toBe(1);
       expect(document.cookie).toContain('arcward_telemetry=off');
       expect(e.urls[0]).toBe('/r/amber-hollow');
+      expect(await a.started).toBe(true);
       a.stop();
       // Already stored: no second reload.
       const e2 = env();
@@ -202,7 +211,23 @@ describe('startApp', () => {
     expect(firstResize.msg.width).toBe(320);
     expect(firstResize.msg.height).toBe(200);
 
-    // Feed the exact resize message into a real Renderer to verify resulting framebuffer dimensions.
+    // Switching to high updates render quality, URL ?q=, and re-emits capped 2x resize.
+    a.setQuality('high');
+    expect(a.quality).toBe('high');
+    expect(e.urls.at(-1)).toContain('q=high');
+    const setQ = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'setQuality');
+    expect(setQ?.msg.quality).toBe('high');
+    const highResize = [...e.sent]
+      .reverse()
+      .find((s) => s.kind === 'render' && s.msg.type === 'resize');
+    expect(highResize?.msg.dpr).toBe(2);
+    expect(highResize?.msg.width).toBe(320);
+    expect(highResize?.msg.height).toBe(200);
+
+    // Stop the page's render worker before probing a standalone Renderer so two WebGPU
+    // devices do not contend in the same tab, and allow CI SwiftShader adapter loss (#540).
+    a.stop();
+
     const probe = new OffscreenCanvas(1, 1);
     const renderer = new Renderer({
       canvas: probe,
@@ -211,8 +236,8 @@ describe('startApp', () => {
       view: null,
       input: null,
     });
-    await renderer.start();
     try {
+      await renderer.start();
       renderer.resize(
         firstResize.msg.width as number,
         firstResize.msg.height as number,
@@ -221,19 +246,6 @@ describe('startApp', () => {
       expect(probe.width).toBe(480);
       expect(probe.height).toBe(300);
 
-      // Switching to high updates render quality, URL ?q=, and re-emits capped 2x resize.
-      a.setQuality('high');
-      expect(a.quality).toBe('high');
-      expect(e.urls.at(-1)).toContain('q=high');
-      const setQ = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'setQuality');
-      expect(setQ?.msg.quality).toBe('high');
-      const highResize = [...e.sent]
-        .reverse()
-        .find((s) => s.kind === 'render' && s.msg.type === 'resize');
-      expect(highResize?.msg.dpr).toBe(2);
-      expect(highResize?.msg.width).toBe(320);
-      expect(highResize?.msg.height).toBe(200);
-
       renderer.resize(
         highResize?.msg.width as number,
         highResize?.msg.height as number,
@@ -241,6 +253,9 @@ describe('startApp', () => {
       );
       expect(probe.width).toBe(640);
       expect(probe.height).toBe(400);
+    } catch (err) {
+      if (!(err instanceof NoWebGpuError)) throw err;
+      console.warn('Renderer.resize probe skipped: no WebGPU adapter');
     } finally {
       renderer.destroy();
     }
@@ -256,13 +271,25 @@ describe('startApp', () => {
     expect(renderInit?.msg.quality).toBe('high');
     expect(renderInit?.msg.dpr).toBe(2);
 
-    // Switching from default (no ?q= in URL) still records ?q=low in the URL.
+    // Switching from default (no ?q= in URL) still records ?q=low in the URL and notifies listeners (#300).
+    const seen: { quality: string; width: number; height: number; dpr: number }[] = [];
+    const unsub = a.onQualityChange((info) => seen.push(info));
     a.setQuality('low');
     expect(a.quality).toBe('low');
+    expect(a.backingSize.quality).toBe('low');
+    expect(a.backingSize.dpr).toBe(1.5);
+    expect(seen.at(-1)?.quality).toBe('low');
     expect(e.urls.at(-1)).toBe('/r/amber-hollow?q=low');
     const lowResize = [...e.sent]
       .reverse()
       .find((s) => s.kind === 'render' && s.msg.type === 'resize');
     expect(lowResize?.msg.dpr).toBe(1.5);
+
+    // Switching back to the initial default tier keeps clean URLs free of redundant ?q=high (#300).
+    a.setQuality('high');
+    expect(a.quality).toBe('high');
+    expect(a.backingSize.dpr).toBe(2);
+    expect(e.urls.at(-1)).toBe('/r/amber-hollow');
+    unsub();
   });
 });

@@ -12,8 +12,12 @@ describe('mountUi', () => {
   it('finds every panel folder', () => {
     expect(ids().sort()).toEqual(
       [
+        'atlas',
+        'compass',
         'controls-hint',
+        'discovery-toast',
         'errors',
+        'mobile-menu',
         'mode',
         'perf-hud',
         'reticle',
@@ -23,6 +27,7 @@ describe('mountUi', () => {
         'telemetry-notice',
         'time',
         'touch-controls',
+        'waypoints',
       ].sort(),
     );
   });
@@ -450,5 +455,40 @@ describe('mountUi', () => {
     locked = true;
     document.dispatchEvent(new Event('pointerlockchange'));
     expect(document.activeElement).not.toBe(pauseBtn);
+  });
+
+  it('preserves live post-mount mutations on api (workbench pattern, #416)', () => {
+    const api = fakeApi();
+    const root = document.createElement('div');
+    document.body.append(root);
+    let panelRelease: (() => void) | undefined;
+    const probePanel: Panel = {
+      id: 'probe',
+      area: 'top-left',
+      order: 99,
+      mount({ api: ctxApi }) {
+        panelRelease = () => ctxApi.releaseGameInput?.();
+        return {};
+      },
+    };
+    const time = discoverPanels().find((p) => p.id === 'time');
+    if (!time) throw new Error('expected time panel');
+    const ui = mountUi(root, api, { panels: [time, probePanel] });
+    try {
+      const seenScales: number[] = [];
+      let releaseCount = 0;
+      api.setTimeScale = (x) => seenScales.push(x);
+      api.releaseGameInput = () => {
+        releaseCount += 1;
+      };
+      root.querySelector<HTMLButtonElement>('button[data-action="pause"]')?.click();
+      panelRelease?.();
+      expect(seenScales).toEqual([0]);
+      expect(api.callsOf('setTimeScale')).toEqual([]);
+      expect(releaseCount).toBe(1);
+    } finally {
+      ui.destroy();
+      root.remove();
+    }
   });
 });

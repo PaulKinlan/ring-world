@@ -21,7 +21,7 @@
 //   u8[n] flags, u8[n] down, f32[n] groundM, f32[n] levelM, f32[n] dischargeM3s,
 //   f32[n] widthM, f32[n] depthM, f32[n] speedMps, u16[n] lakeIndex
 // Crossings, 48 bytes each:
-//   u8 dir, u8 0, u16 0, u32 other province, i32 cell, u32 0,
+//   u8 dir, u8 flags (1 ephemeral), u16 0, u32 other province, i32 cell, u32 0,
 //   f64 sM (wrapped), f64 uM, f64 heightM, f64 dischargeM3s
 // Lakes, 32 bytes each:
 //   f32 levelM, f32 areaM2, f32 maxDepthM, i32 outletCell, u32 polygon start (floats),
@@ -33,14 +33,24 @@ import type { Lake } from './lakes.ts';
 import type { Feature, NetworkCrossing, WaterNetwork } from './tree.ts';
 
 export const WATER_NETWORK_VERSION = 1;
-const HEADER_BYTES = 64;
-const CROSSING_BYTES = 48;
-const LAKE_BYTES = 32;
-const FEATURE_BYTES = 24;
+export const PACKED_NETWORK_HEADER_BYTES = 64;
+export const PACKED_CROSSING_BYTES = 48;
+export const PACKED_LAKE_BYTES = 32;
+export const PACKED_LAKE_FLAGS_OFFSET = 28;
+export const PACKED_FEATURE_BYTES = 24;
 
-const pad4 = (x: number) => (x + 3) & ~3;
+const HEADER_BYTES = PACKED_NETWORK_HEADER_BYTES;
+const CROSSING_BYTES = PACKED_CROSSING_BYTES;
+const LAKE_BYTES = PACKED_LAKE_BYTES;
+const FEATURE_BYTES = PACKED_FEATURE_BYTES;
 
-function layout(n: number) {
+const pad4 = (x: number) => x + ((4 - (x % 4)) % 4);
+
+/** Byte offsets of the packed per-cell sections inside a `packNetwork` buffer for `n = nx * ny`. */
+export function packedNetworkLayout(n: number) {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new RangeError('water network: invalid cell count');
+  }
   const flags = HEADER_BYTES;
   const down = flags + pad4(n);
   const ground = down + pad4(n);
@@ -53,6 +63,8 @@ function layout(n: number) {
   const end = lakeIndex + pad4(2 * n);
   return { flags, down, ground, level, discharge, width, depth, speed, lakeIndex, end };
 }
+
+const layout = packedNetworkLayout;
 
 export function packNetwork(net: WaterNetwork): ArrayBuffer {
   const n = net.nx * net.ny;
@@ -100,6 +112,7 @@ export function packNetwork(net: WaterNetwork): ArrayBuffer {
   let o = crossAt;
   for (const c of net.crossings) {
     v.setUint8(o, c.dir);
+    v.setUint8(o + 1, c.ephemeral ? 1 : 0);
     v.setUint32(o + 4, c.dir === 0 ? c.from : c.to, true);
     v.setInt32(o + 8, c.cell, true);
     v.setFloat64(o + 16, c.sM, true);
@@ -155,6 +168,9 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
   const nl = v.getUint32(40, true);
   const nf = v.getUint32(44, true);
   const polyFloats = v.getUint32(48, true);
+  if (polyFloats % 2 !== 0) {
+    throw new RangeError('water network: odd lake polygon float count');
+  }
   const L = layout(n);
   const crossAt = L.end;
   const lakeAt = crossAt + nc * CROSSING_BYTES;
@@ -175,6 +191,7 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
   for (let k = 0; k < nc; k++) {
     const o = crossAt + k * CROSSING_BYTES;
     const dir = v.getUint8(o) === 0 ? 0 : 1;
+    const ephemeral = (v.getUint8(o + 1) & 1) !== 0;
     const other = v.getUint32(o + 4, true);
     crossings.push({
       dir,
@@ -185,6 +202,7 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
       uM: v.getFloat64(o + 24, true),
       heightM: v.getFloat64(o + 32, true),
       dischargeM3s: v.getFloat64(o + 40, true),
+      ephemeral,
     });
   }
   const lakes: Lake[] = [];
@@ -192,6 +210,9 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
     const o = lakeAt + k * LAKE_BYTES;
     const start = v.getUint32(o + 16, true);
     const count = v.getUint32(o + 20, true);
+    if (count % 2 !== 0 || start > polyFloats || count > polyFloats - start) {
+      throw new RangeError('water network: lake polygon out of bounds');
+    }
     const polygon = new Float32Array(count);
     for (let i = 0; i < count; i++) polygon[i] = v.getFloat32(polyAt + 4 * (start + i), true);
     lakes.push({

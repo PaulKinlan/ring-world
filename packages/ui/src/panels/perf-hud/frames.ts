@@ -12,6 +12,7 @@ export class FrameRing {
   }
 
   push(ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0) return;
     if (this.length < this.capacity) {
       this.buf[(this.start + this.length) % this.capacity] = ms;
       this.length++;
@@ -19,6 +20,12 @@ export class FrameRing {
       this.buf[this.start] = ms;
       this.start = (this.start + 1) % this.capacity;
     }
+  }
+
+  /** Resets all stored samples without reallocating the backing buffer. */
+  clear(): void {
+    this.start = 0;
+    this.length = 0;
   }
 
   /** The i-th oldest frame time. */

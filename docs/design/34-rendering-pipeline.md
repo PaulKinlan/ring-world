@@ -38,11 +38,11 @@ Passes in order. Orders marked new need the contract change in task `contract-re
 | 20 (new) | Prepare | Compute: atmosphere look-up tables when the star or ring changes; vegetation and prop scatter, culling and indirect arguments; terrain and cloud shadow maps | `render-atmosphere-hifi`, `render-trees`, `render-shadows`, `render-clouds` |
 | 50 (new) | Shadows | Cascaded shadow maps for trees, props and player-built things | `render-shadows` |
 | 100 | Sky | As M1, plus the multiple-scattering look-up table, rim walls and arch with its own air | `render-sky` (M1), `render-atmosphere-hifi` |
-| 150 (new) | Prepass | Depth, `normalRoughness` and motion vectors for terrain, trees and ground cover (their depth-only variants), plus the water surface into `waterSurface`; nothing is lit yet | `render-hifi-integration` (draws), the opaque and water tasks (their variants) |
+| 150 (new) | Prepass | Depth, `normalRoughness` and motion vectors for terrain, trees and ground cover (their depth-only variants), plus the water surface into `waterDepth` and `waterSurface`; nothing is lit yet | `render-hifi-integration` (draws), the opaque and water tasks (their variants) |
 | 160 (new) | Ambient occlusion | Ground-truth ambient occlusion at half resolution from the prepass depth and normals, resolved temporally, into the `ambient` target (hero); laptops skip it and use the baked horizon term | `render-ambient` |
 | 200, 220, 240 | Terrain, trees, ground cover | Opaque geometry, forward shaded with depth test `equal` against the prepass; reads this frame's `ambientAt(...)` and `shadowAt(...)`; writes HDR colour | M1 and plant tasks; hooks from `render-hifi-integration`; materials from `render-surface-materials` |
 | 270 (new) | Scene copy | Copies scene colour (and depth) after opaque into `sceneCopy` | `render-hifi-integration` |
-| 275 (new) | Reflections | Screen-space reflections with a sky-and-arch probe fallback, traced from wet opaque surfaces and from the water surface in `waterSurface`, against `sceneCopy`, into the `reflection` target | `render-reflections` |
+| 275 (new) | Reflections | Screen-space reflections with a sky-and-arch probe fallback, traced from wet opaque surfaces and from the water surface in `waterDepth` / `waterSurface`, against `sceneCopy`, into the `reflection` target | `render-reflections` |
 | 280 (new) | Water | After opaque; reads `sceneCopy` for refraction and this frame's `reflectionAt(...)` (35), offset by the wave normal | `render-water` (from 35) |
 | 300 | Atmosphere | Aerial perspective from a froxel volume, matched to the sky | `render-atmosphere` (M1), `render-atmosphere-hifi` |
 | 310 (new) | Clouds | Volumetric clouds, quarter resolution with temporal reprojection, composited against depth | `render-clouds` |
@@ -56,6 +56,12 @@ at 150 (passes run in ascending order), when no depth exists yet, so returning t
 that saving. Keep the sky after depth exists (after 150) when the prepass lands, and update
 `PASS_ORDER.sky` in `packages/core` to match then.
 
+Similarly, the scene-space `DebugGridPass` (`?flags=debug-grid`) draws depth-tested HDR lines
+into `ctx.colorView` at local order `790` (`PASS_ORDER.resolve - 10`, after `clouds` at 310 and
+strictly before `resolve` at 800 and `post` at 850) so TAA resolve and post-processing capture
+and tone-map its output instead of presenting an earlier snapshot (#455). `PASS_ORDER.debug`
+(900) remains reserved for post-presentation overlay debug passes.
+
 ### Targets
 
 | Target | Format | Why |
@@ -66,7 +72,8 @@ that saving. Keep the sky after depth exists (after 150) when the prepass lands,
 | Motion vectors | `rg16float` | Temporal resolve and reprojection of clouds and occlusion |
 | Scene colour copy | `rgba16float`, made at order 270 | Water refraction (35), reflections |
 | Ambient | `r8unorm`, half resolution (hero only) | Written at 160, read by the lit passes through `ambientAt(...)`; it scales only the ambient (sky and bounce) term, never direct light |
-| Water surface | `rgba16float` (view depth, octahedral normal, flags) | Written in the prepass, so reflections can trace from water before the water pass shades it |
+| Water depth | `r32float` (reversed-Z clip depth `in.pos.z`; `0.0` = no water, point-sampled via `textureLoad`) | Written in the prepass alongside `waterSurface` while read-only testing opaque depth, so reflections start rays at full 32-bit precision with zero VRAM increase (`4 + 4 = 8 B/px`; decision `2026-12-08-water-surface-depth-precision`, #349) |
+| Water surface | `rgba8unorm` (octahedral normal `.rg`, roughness/foam `.b`, water kind/flags `.a`) | Written in the prepass alongside `waterDepth`, so reflections can trace from water before the water pass shades it |
 | Reflection | `rgba16float`, half resolution on laptops | Written at 275, read by water at 280 (wet opaque surfaces get theirs added at 275 directly) |
 | History | `rgba16float` x2 | Temporal resolve |
 

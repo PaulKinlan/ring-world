@@ -4,10 +4,11 @@
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
-import type { System, TickInput, ViewMode, World } from '../core/types.ts';
+import { discretePressCount } from '../core/input.ts';
+import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, setMode, teleport } from '../core/world.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
-import { sharedRingContext } from '../water/state.ts';
+import { dryWaterState, getWaterState, sharedRingContext } from '../water/state.ts';
 import {
   type CapsuleState,
   createCapsuleState,
@@ -56,10 +57,6 @@ export function defaultGroundForRing(ring: RingSpec): Ground {
   return g;
 }
 
-function isPressed(input: TickInput, bit: number): boolean {
-  return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0;
-}
-
 function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
@@ -97,6 +94,12 @@ function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): b
     Math.abs(a.u - b.u) > 1e-6 ||
     Math.abs(a.h - b.h) > 1e-6
   );
+}
+
+/** Returns the attached custom `Ground` for `world`, or the ring's cached default ground. */
+export function getPlayerGround(world: World, ring: RingSpec): Ground {
+  const rt = runtimes.get(world);
+  return rt ? activeGround(rt, ring) : defaultGroundForRing(ring);
 }
 
 /** Attaches a `Ground` implementation (such as worldgen's `groundFor(ctx)`) to `world`. */
@@ -166,6 +169,7 @@ export function placePlayer(
       ? { ts0: placed.pos.ts0, s: placed.pos.s, u: placed.pos.u, h: placed.pos.h + EYE_HEIGHT_M }
       : { ...placed.pos };
   teleport(world, eyePos, look);
+  dryWaterState(getWaterState(world));
 
   if (ring) {
     const rt = getOrCreateRuntime(world, ring);
@@ -230,11 +234,16 @@ export const system: System = {
     if (ringChanged || modeEntered || teleported) {
       rt.lastRing = ring;
       rt.lastMode = 'walk';
+      // Clear stale swim hysteresis from the previous ring/position while keeping this tick's
+      // fresh water sample (written by water/system at order 50).
+      const ws = getWaterState(world);
+      if (ws.mode === 'swim') ws.mode = 'dry';
       const groundH = ground.heightAt(view.pos.ts0, view.pos.s, view.pos.u);
       const rawFootH = view.pos.h - EYE_HEIGHT_M;
-      const liftedOutOfGround = rawFootH < groundH;
+      const finiteGround = Number.isFinite(groundH);
+      const liftedOutOfGround = finiteGround && rawFootH < groundH;
       const footH = liftedOutOfGround ? groundH : rawFootH;
-      const onSurface = Math.abs(footH - groundH) <= 0.05;
+      const onSurface = finiteGround && Math.abs(footH - groundH) <= 0.05;
       resetCapsule(
         rt.capsule,
         { ts0: view.pos.ts0, s: view.pos.s, u: view.pos.u, h: footH },
@@ -249,12 +258,12 @@ export const system: System = {
 
     // Horizontal wish direction in local (s, u) frame (same yaw convention as fly.ts).
     const cur = input.cur;
-    const fwd = cur.moveY;
-    const side = cur.moveX;
+    const fwd = Number.isFinite(cur.moveY) ? cur.moveY : 0;
+    const side = Number.isFinite(cur.moveX) ? cur.moveX : 0;
     const run = (cur.buttons & INPUT_BUTTONS.run) !== 0;
     let moveS = 0;
     let moveU = 0;
-    if (fwd !== 0 || side !== 0) {
+    if ((fwd !== 0 || side !== 0) && Number.isFinite(view.yaw)) {
       const cy = Math.cos(view.yaw);
       const sy = Math.sin(view.yaw);
       const dirS = fwd * cy - side * sy;
@@ -266,7 +275,7 @@ export const system: System = {
       moveU = dirU * scale * speed;
     }
 
-    const jumpPressed = isPressed(input, INPUT_BUTTONS.jump);
+    const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
     const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
 
     // Water (`?flags=sim-water`): wading slows and pushes; swimming moves the capsule itself.

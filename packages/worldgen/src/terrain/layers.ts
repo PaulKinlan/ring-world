@@ -57,6 +57,7 @@ export const GULLY_MIN_OCTAVES = TERRAIN_OCTAVES - 2;
 
 /** Number of local terrain octaves evaluated for a tile of `level` (0..12: 12 down to 0). */
 export function octavesForLevel(level: number): number {
+  if (Number.isNaN(level)) return 0;
   const o = TERRAIN_OCTAVES - Math.floor(level);
   if (o < 0) return 0;
   if (o > TERRAIN_OCTAVES) return TERRAIN_OCTAVES;
@@ -85,12 +86,43 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
   return ctx.maxProvinceAmplitudeM * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin + gullyMargin;
 }
 
-/** Layer 3: rising spill mountains of returned sediment near the rim walls (|uNorm| -> 1). */
-export function evalRimHeight(uAbs: number, builderRaw: number): number {
+/** Row-invariant quadratic rim blend weight for `|uNorm|`. */
+export function evalRimScale(uAbs: number): number {
   if (uAbs <= RIM_START) return 0;
   const rimT = smoothstep(RIM_START, 1.0, uAbs);
+  return rimT * rimT;
+}
+
+/** Layer 3: rising spill mountains of returned sediment near the rim walls (|uNorm| -> 1). */
+export function evalRimHeight(uAbs: number, builderRaw: number): number {
+  const scale = evalRimScale(uAbs);
+  if (scale === 0) return 0;
   const clamped = clamp(builderRaw, -1, 1);
-  return rimT * rimT * (RIM_BASE_HEIGHT_M + RIM_MOD_HEIGHT_M * clamped);
+  return scale * (RIM_BASE_HEIGHT_M + RIM_MOD_HEIGHT_M * clamped);
+}
+
+/** Snowline elevation in metres for a given normalised across-ring distance `|uNorm|` in [0, 1]. */
+export function snowLineForUAbs(uAbs: number): number {
+  return 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
+}
+
+/** Classify M1 surface material using a precomputed row snowline elevation. */
+export function classifyMaterialAtSnowLine(
+  ctx: RingContext,
+  heightM: number,
+  slope: number,
+  snowLineM: number,
+  waterSurfaceM = Number.NaN,
+): MaterialId {
+  const ids = ctx.materialIds;
+  if (heightM <= ctx.waterLevelM || heightM < waterSurfaceM) return ids.water;
+  if (ctx.foundationBandM > 0 && heightM <= ctx.foundationBandM && (slope < 0.05 || slope > 1.4)) {
+    return ids.foundation;
+  }
+  if (heightM >= snowLineM && slope < 1.15) return ids.snow;
+  if (slope >= 0.55 || heightM >= 700) return ids.rock;
+  if (heightM <= 18 && slope < 0.35) return ids.sand;
+  return ids.grass;
 }
 
 /**
@@ -104,17 +136,25 @@ export function classifyMaterial(
   uAbs: number,
   waterSurfaceM = Number.NaN,
 ): MaterialId {
-  const ids = ctx.materialIds;
-  if (heightM <= ctx.waterLevelM || heightM < waterSurfaceM) return ids.water;
-  if (ctx.foundationBandM > 0 && heightM <= ctx.foundationBandM && (slope < 0.05 || slope > 1.4)) {
-    return ids.foundation;
-  }
-  // Colder near the rim walls (design 03): snowline descends toward ±W/2.
-  const snowLineM = 1100 - 450 * smoothstep(0.75, 1.0, uAbs);
-  if (heightM >= snowLineM && slope < 1.15) return ids.snow;
-  if (slope >= 0.55 || heightM >= 700) return ids.rock;
-  if (heightM <= 18 && slope < 0.35) return ids.sand;
-  return ids.grass;
+  return classifyMaterialAtSnowLine(ctx, heightM, slope, snowLineForUAbs(uAbs), waterSurfaceM);
+}
+
+/**
+ * Fast-path base height for coarse (`octaveEnd <= 0`) rows using hoisted column `xB`
+ * and row `yB` / `bands` / `rimScale` terms; bit-exact with `evalBaseHeightNormalised`.
+ */
+export function evalCoarseBaseAtHoisted(
+  ctx: RingContext,
+  xB: number,
+  yB: number,
+  bands: number,
+  rimScale: number,
+): number {
+  const builderRaw = fbm2(ctx.builderSeed, xB, yB, ctx.builderOctaves) + bands;
+  const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
+  if (rimScale === 0) return macroH;
+  const clamped = clamp(builderRaw, -1, 1);
+  return macroH + rimScale * (RIM_BASE_HEIGHT_M + RIM_MOD_HEIGHT_M * clamped);
 }
 
 /**
@@ -221,6 +261,31 @@ export function evalBaseHeightNormalised(
   const ridgedRest =
     ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 1, octaveEnd) : 0;
   return baseH + terraceDelta + amp * ((1 - ridgeW) * fbmRest + ridgeW * ridgedRest);
+}
+
+/**
+ * Full-detail ground height in metres above sea level (datum = 0 m), without river/lake
+ * carving. Allocates nothing and never builds province water networks; equals `heightAt`
+ * away from carved water features.
+ */
+export function baseHeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
+  let nTs0 = ts0;
+  let nS = s;
+  if (nS < 0 || nS >= TILE_BASE_M) {
+    let carry = Math.floor(nS / TILE_BASE_M);
+    nS -= carry * TILE_BASE_M;
+    if (nS >= TILE_BASE_M) {
+      nS = 0;
+      carry += 1;
+    } else if (nS < 0) {
+      nS = 0;
+    }
+    nTs0 += carry;
+  }
+  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
+    nTs0 = floorMod(nTs0, ctx.tilesAround0);
+  }
+  return evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
 }
 
 /**

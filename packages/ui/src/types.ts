@@ -1,4 +1,15 @@
-import type { ObsRecord, RingClass, SurveyResult, WorldAddress } from '@arcward/core';
+import type {
+  AtlasEntry,
+  AtlasSnapshot,
+  ObsRecord,
+  Quality,
+  RingClass,
+  RingPos,
+  SurveyResult,
+  ViewState,
+  WorldAddress,
+} from '@arcward/core';
+import type { SetWaypointInput } from './panels/atlas/helpers.ts';
 
 /** A ring class the picker offers: `id` is the class id, `name` how it is shown. */
 export interface UiPreset {
@@ -16,6 +27,10 @@ export interface UiRing {
   /** Local day length in seconds (from `light`, so it holds for every light scheme). */
   dayLengthS: number;
   gravityG: number;
+  /** Quantised circumference in metres, when available (for exact `s = 0` waypoint wrap). */
+  circumferenceM?: number;
+  /** Total addressable sectors on the ring, for the atlas counter (design 20). */
+  totalSectors?: number;
 }
 
 /** What the overlay shows. `app-shell` sends changes with `UiHandle.update`. */
@@ -30,12 +45,23 @@ export interface UiState {
   mode: 'walk' | 'fly';
   /** The last survey answer from sim, for the `survey-readout` panel; null before any. */
   survey: SurveyResult | null;
+  /** Latest synced atlas snapshot for the active ring (`?flags=ui-atlas-and-waypoints`). */
+  atlas?: AtlasSnapshot | null;
+  /** Most recent newly recorded discovery from sim, for the 4-second discovery toast. */
+  latestDiscovery?: AtlasEntry | null;
+  /** Current player altitude above the ring floor in metres, from sim's `view` messages (#250). */
+  altitudeM?: number;
+  /** Current player speed in m/s derived from consecutive `view` messages (#250). */
+  speedMps?: number;
+  /** Last explicitly chosen fly speed exponent (`log10` m/s), cleared after manual wheel/key steps (#250). */
+  flySpeedLog10?: number | undefined;
 }
 
 /** Quick debug transport hops offered by the mode panel while flying. */
 export type DebugHopKind =
   | 'ground'
   | 'up-200m'
+  | 'ridge-2km'
   | 'up-5km'
   | 'orbit-50km'
   | 'fwd-10km'
@@ -60,6 +86,8 @@ export interface UiApi {
   setMode(mode: 'walk' | 'fly'): void;
   /** Jump fly speed to `10 ** log10` m/s (0 = 1 m/s .. 6 = 1,000 km/s). */
   setFlySpeedLog10?(log10: number): void;
+  /** Step fly speed down (`-1` = /10) or up (`1` = 10x) relative to sim's current speed (#250). */
+  adjustFlySpeedDecade?(delta: -1 | 1): void;
   /** Trigger a quick debug transport hop (ground landing, altitude jump, or spinward hop). */
   debugHop?(kind: DebugHopKind): void;
   /** Go to a world path such as `/r/name?class=x`. Default: `location.assign`. */
@@ -91,6 +119,11 @@ export interface UiApi {
   isPointerLocked?(): boolean;
   /** Programmatically release pointer lock when a panel hotkey opens UI. Default: `document.exitPointerLock()`. */
   exitPointerLock?(): void;
+  /**
+   * Releases any in-flight game input (held keys, drag/touch look, touch stick, virtual
+   * buttons) before an overlay takes focus, so nothing stays stuck while UI is open.
+   */
+  releaseGameInput?(): void;
   /** Show the auto-fading pointer-lock cursor hint. Default: true except when `?benchShot=1`. */
   showLockHint?: boolean;
   /**
@@ -102,6 +135,40 @@ export interface UiApi {
   subscribeAiming?(listener: (aiming: boolean) => void): () => void;
   /** Where the floating move stick is, so the touch-controls panel can draw it. */
   subscribeTouchStick?(listener: (stick: UiTouchStick) => void): () => void;
+  /**
+   * Allow the phone layout (task `ui-mobile-layout`): on a coarse pointer with a short side
+   * under 500 CSS px, panels fold behind one Menu button and the thumb zones stay clear.
+   * Default false, which leaves the laptop layout exactly as it is.
+   */
+  mobileLayout?: boolean;
+  /**
+   * Enable the explore-loop panels (task `ui-atlas-and-waypoints`, #473): named survey
+   * readout + Mark action, projected waypoint markers, discovery toast and virtualised atlas.
+   * Defaults to true only when `state.address.flags` includes `'ui-atlas-and-waypoints'`.
+   */
+  explore?: boolean;
+  /** Sim `setWaypoint`: mark a notable feature or bare ring position. */
+  setWaypoint?(waypoint: SetWaypointInput): void;
+  /** Sim `clearWaypoint`: remove an active waypoint by id. */
+  clearWaypoint?(id: number): void;
+  /** Reads the latest sim view snapshot into `out` (returns false when unavailable). */
+  readViewSnapshot?(out: ViewState): boolean;
+  /** Optional exact hit position override for marking the active survey result. */
+  getSurveyHitPos?(survey: SurveyResult): RingPos | null;
+  /** Reads the active offscreen render quality tier and backing resolution (#300). */
+  getQualityInfo?(): UiQualityInfo;
+  /** Subscribes to runtime quality tier and backing-resolution updates (#300). */
+  subscribeQuality?(listener: (info: UiQualityInfo) => void): () => void;
+  /** Switches the active render quality tier (`'low'` or `'high'`) without reloading (#300). */
+  setQuality?(quality: Quality): void;
+}
+
+/** Active offscreen render quality tier and backing pixel dimensions for `perf-hud` (#300). */
+export interface UiQualityInfo {
+  readonly quality: Quality;
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
 }
 
 /** Buttons the on-screen touch controls press (the same names as `@arcward/input`'s). */

@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { parseFlags } from './flags.ts';
-import { type AnyMessage, isEnvelope, isMessage, type SimToMain } from './messages.ts';
+import {
+  type AnyMessage,
+  type DebugHop,
+  isEnvelope,
+  isMessage,
+  type MainToRender,
+  type MainToSim,
+  PROTOCOL_VERSION,
+  type RenderToMain,
+  type ShaderDebugMode,
+  type SimToMain,
+} from './messages.ts';
 
 describe('messages', () => {
   it('recognises current-version messages only', () => {
@@ -25,6 +36,9 @@ describe('messages', () => {
       'resize',
       'setRing',
       'setQuality',
+      'setShaderDebug',
+      'probeShaderDebug',
+      'shaderDebugProbe',
       'snapshot',
       'ready',
       'firstFrame',
@@ -33,6 +47,8 @@ describe('messages', () => {
       'setTime',
       'teleport',
       'setMode',
+      'setFlySpeed',
+      'debugHop',
       'followPath',
       'view',
       'survey',
@@ -42,6 +58,65 @@ describe('messages', () => {
     for (const type of allTypes) {
       expect(isMessage({ v: 1, type }), `type ${type}`).toBe(true);
     }
+  });
+
+  it('recognises setFlySpeed and all sim-relative debugHop variants', () => {
+    const speedMsg: MainToSim = { v: PROTOCOL_VERSION, type: 'setFlySpeed', speedLog10: 3 };
+    expect(isMessage(speedMsg)).toBe(true);
+
+    const hops: readonly DebugHop[] = [
+      { kind: 'ground' },
+      { kind: 'offset', dh: 200 },
+      { kind: 'offset', ds: 10_000, du: -50, dh: 5_000 },
+      { kind: 'altitude', altM: 50_000 },
+    ];
+    for (const hop of hops) {
+      const msg: Extract<MainToSim, { type: 'debugHop' }> = {
+        v: PROTOCOL_VERSION,
+        type: 'debugHop',
+        ...hop,
+      };
+      expect(isMessage(msg), `debugHop ${hop.kind}`).toBe(true);
+
+      // Verify discriminated narrowing works on extracted MainToSim<'debugHop'> (Channel.on shape).
+      const label = (() => {
+        switch (msg.kind) {
+          case 'ground':
+            return 'ground';
+          case 'offset':
+            return `offset:${msg.ds ?? 0},${msg.du ?? 0},${msg.dh ?? 0}`;
+          case 'altitude':
+            return `altitude:${msg.altM}`;
+        }
+      })();
+      expect(label.startsWith(hop.kind)).toBe(true);
+    }
+  });
+
+  it('recognises shader-debug mode and pixel-probe messages (#265)', () => {
+    const modes: readonly ShaderDebugMode[] = ['split', 'depth', 'normals', 'distance'];
+    for (const mode of modes) {
+      const m: MainToRender = { v: PROTOCOL_VERSION, type: 'setShaderDebug', mode, splitX: 0.5 };
+      expect(isMessage(m)).toBe(true);
+    }
+    const req: MainToRender = {
+      v: PROTOCOL_VERSION,
+      type: 'probeShaderDebug',
+      normX: 0.5,
+      normY: 0.5,
+    };
+    expect(isMessage(req)).toBe(true);
+    const res: RenderToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'shaderDebugProbe',
+      normX: 0.5,
+      normY: 0.5,
+      depth: 0.25,
+      distanceM: 0.2,
+      worldPos: [0, 0, -0.2],
+      normal: [0, 0, 1],
+    };
+    expect(isMessage(res)).toBe(true);
   });
 });
 

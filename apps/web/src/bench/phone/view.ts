@@ -16,14 +16,24 @@ const STYLE = `
   vertical-align: top; white-space: nowrap; }
 .phone-card td { padding: 0.2rem 0; font-variant-numeric: tabular-nums; word-break: break-word; }
 .phone-big { font-size: 2rem; font-weight: 700; }
-.phone-run { font-size: 1.6rem; font-weight: 700; letter-spacing: 0.1em; }
+.phone-run-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin: 0.25rem 0 0.6rem; }
+.phone-run { font-size: 1.6rem; font-weight: 700; letter-spacing: 0.1em; margin: 0; }
+.phone-card button.phone-copy { margin-top: 0; font-size: 1rem; padding: 0.45rem 0.9rem;
+  background: #27313d; color: #fff; border: 1px solid #4c5d73; cursor: pointer; }
 .phone-status { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 2147483000;
   background: #101418cc; color: #fff; font: 16px system-ui, sans-serif; padding: 0.5rem 1rem;
   border-radius: 8px; }
 `;
 
+export interface PhoneViewOptions {
+  /** Override clipboard write for tests. Default: `navigator.clipboard.writeText`. */
+  copyText?: (text: string) => Promise<void>;
+}
+
 export interface PhoneView {
-  showStart(onStart: () => void): void;
+  showStart(durationS: number, onStart: () => void): void;
+  /** Shown the moment Start is tapped, until the run begins. */
+  showStarting(): void;
   showRunning(durationS: number): void;
   /** `sent`: telemetry is on, so the report went to the collector. */
   showReport(r: PhoneReport, sent: boolean, onAgain: () => void): void;
@@ -31,7 +41,19 @@ export interface PhoneView {
   readonly root: HTMLElement;
 }
 
-export function createPhoneView(parent: HTMLElement): PhoneView {
+const COPY_FEEDBACK_MS = 2000;
+
+function formatDurationSeconds(durationS: number): { value: string; plural: string } {
+  return { value: String(durationS), plural: durationS === 1 ? 'second' : 'seconds' };
+}
+
+export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}): PhoneView {
+  const writeClipboard =
+    opts.copyText ??
+    (async (text: string) => {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+    });
   const style = document.createElement('style');
   style.textContent = STYLE;
   const root = document.createElement('div');
@@ -48,15 +70,20 @@ export function createPhoneView(parent: HTMLElement): PhoneView {
 
   return {
     root,
-    showStart(onStart) {
-      const go = el('button', { type: 'button', 'data-phone': 'start' }, 'Start the 30 second run');
+    showStart(durationS, onStart) {
+      const { value, plural } = formatDurationSeconds(durationS);
+      const go = el(
+        'button',
+        { type: 'button', 'data-phone': 'start' },
+        `Start the ${value} second run`,
+      );
       go.addEventListener('click', onStart, { once: true });
       card(
         el('h1', {}, 'Phone frame-rate check'),
         el(
           'p',
           {},
-          'This walks you along the first ring for 30 seconds, looks up at the arch, then flies up and back down. Hold the phone sideways and leave it alone until the result appears.',
+          `This walks you along the first ring for ${value} ${plural}, looks up at the arch, then flies up and back down. Hold the phone sideways and leave it alone until the result appears.`,
         ),
         el(
           'p',
@@ -66,6 +93,15 @@ export function createPhoneView(parent: HTMLElement): PhoneView {
         go,
       );
     },
+    showStarting() {
+      root.replaceChildren(
+        el(
+          'div',
+          { class: 'phone-status', 'data-phone': 'starting' },
+          'Starting… keep the phone sideways',
+        ),
+      );
+    },
     showRunning(durationS) {
       const status = el('div', { class: 'phone-status', 'data-phone': 'running' });
       root.replaceChildren(status);
@@ -73,7 +109,8 @@ export function createPhoneView(parent: HTMLElement): PhoneView {
       const tick = () => {
         if (!status.isConnected) return;
         const left = Math.max(0, Math.ceil(durationS - (performance.now() - t0) / 1000));
-        status.textContent = left > 0 ? `Measuring… ${left} s` : 'Finishing…';
+        status.textContent =
+          left > 0 ? `Measuring… ${left} s left, don't touch the screen` : 'Finishing…';
         setTimeout(tick, 250);
       };
       tick();
@@ -90,11 +127,43 @@ export function createPhoneView(parent: HTMLElement): PhoneView {
             : fps >= 28
               ? 'Playable, with slow frames.'
               : 'Too slow.';
+      const runEl = el('p', { class: 'phone-run', 'data-phone': 'run' }, r.run);
+      const copyBtn = el(
+        'button',
+        { type: 'button', class: 'phone-copy', 'data-phone': 'copy-run' },
+        'Copy run id',
+      );
+      let copySeq = 0;
+      let copyTimer: ReturnType<typeof setTimeout> | undefined;
+      copyBtn.addEventListener('click', () => {
+        copySeq += 1;
+        const seq = copySeq;
+        clearTimeout(copyTimer);
+        void writeClipboard(r.run).then(
+          () => {
+            if (seq !== copySeq || !copyBtn.isConnected) return;
+            copyBtn.textContent = 'Copied';
+            copyTimer = setTimeout(() => {
+              if (seq === copySeq && copyBtn.isConnected) copyBtn.textContent = 'Copy run id';
+            }, COPY_FEEDBACK_MS);
+          },
+          () => {
+            if (seq !== copySeq || !copyBtn.isConnected) return;
+            selectElementText(runEl);
+            copyBtn.textContent = 'Copy failed';
+            copyTimer = setTimeout(() => {
+              if (seq === copySeq && copyBtn.isConnected) copyBtn.textContent = 'Copy run id';
+            }, COPY_FEEDBACK_MS);
+          },
+        );
+      });
+      const runRow = el('div', { class: 'phone-run-row' });
+      runRow.append(runEl, copyBtn);
       card(
         el('h1', {}, 'Result'),
         el('p', { class: 'phone-big', 'data-phone': 'fps' }, `${fps} fps · ${verdict}`),
         el('p', {}, 'Run id '),
-        el('p', { class: 'phone-run', 'data-phone': 'run' }, r.run),
+        runRow,
         table([
           ['Frame time', `${r.p50} ms median, ${r.p95} ms p95, ${r.worst} ms worst`],
           [
@@ -152,6 +221,16 @@ function table(rows: Array<[string, string]>): HTMLTableElement {
     t.append(tr);
   }
   return t;
+}
+
+function selectElementText(node: HTMLElement): void {
+  const doc = node.ownerDocument;
+  const sel = doc.defaultView?.getSelection?.();
+  if (!sel || typeof doc.createRange !== 'function') return;
+  const range = doc.createRange();
+  range.selectNodeContents(node);
+  sel.removeAllRanges();
+  sel.addRange(range);
 }
 
 function el(tag: string, attrs: Record<string, string>, text?: string): HTMLElement {

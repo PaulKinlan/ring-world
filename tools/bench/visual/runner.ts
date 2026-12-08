@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { type Browser, type BrowserContext, chromium } from 'playwright';
@@ -49,6 +50,15 @@ export interface VisualSuiteResult {
 
 const DEFAULT_CHANNEL_THRESHOLD = 16;
 const DEFAULT_MAX_DIFF_RATIO = 0.025;
+/** Generous navigation timeout covering Vite/SwiftShader warmup under concurrent CI. */
+export const VISUAL_GOTO_TIMEOUT_MS = 90_000;
+/** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
+export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
+/** Playwright screenshot options shared by every visual scene capture (#594). */
+export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
+  type: 'png',
+  timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
+};
 
 export function defaultBaselinesDir(repoRoot: string = REPO_ROOT): string {
   return resolve(repoRoot, 'tools/bench/visual/baselines');
@@ -115,45 +125,153 @@ export async function discoverReferenceScenes(
   return selected;
 }
 
-function buildShotUrl(
+/** Core M1 reference views guaranteed to carry committed software + hardware baselines. */
+export const CORE_REFERENCE_VIEW_IDS = [
+  'ref-first-light',
+  'ref-from-the-ridge',
+  'ref-into-the-star',
+  'ref-long-dusk',
+] as const;
+
+const CORE_REFERENCE_VIEW_SET = new Set<string>(CORE_REFERENCE_VIEW_IDS);
+
+export function filterRunnableReferenceScenes(
+  scenes: readonly BenchScene[],
+  opts: {
+    updateBaselines: boolean;
+    shots?: readonly string[] | undefined;
+    baselinesDir: string;
+    log?: ((line: string) => void) | undefined;
+  },
+): BenchScene[] {
+  if (opts.shots && opts.shots.length > 0) {
+    const wanted = new Set(opts.shots);
+    return scenes.filter((s) => wanted.has(s.id));
+  }
+  if (opts.updateBaselines) {
+    return [...scenes];
+  }
+  const runnable: BenchScene[] = [];
+  for (const scene of scenes) {
+    if (
+      CORE_REFERENCE_VIEW_SET.has(scene.id) ||
+      existsSync(join(opts.baselinesDir, `${scene.id}.png`))
+    ) {
+      runnable.push(scene);
+    } else {
+      opts.log?.(`skipping ${scene.id} (no committed baseline yet)`);
+    }
+  }
+  return runnable;
+}
+
+export function buildShotUrl(
   baseUrl: string,
   scene: BenchScene,
   quality: BenchQuality,
   settleMs: number,
+  fullSettle = false,
 ): string {
   const u = new URL('/src/bench/runner.html', baseUrl);
   u.searchParams.set('benchShot', '1');
   u.searchParams.set('address', scene.address);
   u.searchParams.set('quality', quality);
   u.searchParams.set('settleMs', String(settleMs));
+  if (fullSettle) {
+    u.searchParams.set('fullSettle', '1');
+  }
+  if (scene.flags && scene.flags.length > 0) {
+    u.searchParams.set('flags', [...new Set(scene.flags)].filter(Boolean).join(','));
+  }
   return u.toString();
+}
+
+export interface WebGpuProbeResult {
+  canPresent: boolean;
+  isSoftware: boolean;
+  adapterLabel: string;
+}
+
+/**
+ * Decides whether a Vitest (`skipIfNoWebGpu: true`) visual comparison run should skip on the
+ * current host: either headless worker OffscreenCanvas presentation is unavailable, or a
+ * `software` mode run resolved a hardware GPU adapter (e.g. Apple Metal 3 on macOS, #141)
+ * against baselines captured on a real software WebGPU renderer (e.g. Linux SwiftShader, #333).
+ */
+export function softwareBaselineSkipReason(
+  probe: WebGpuProbeResult,
+  opts: {
+    mode: VisualMode;
+    updateBaselines: boolean;
+    baselineIsSoftware: boolean | undefined;
+  },
+): string | undefined {
+  if (!probe.canPresent) {
+    return 'WebGPU worker OffscreenCanvas present unavailable on this runner';
+  }
+  if (
+    opts.mode === 'software' &&
+    !opts.updateBaselines &&
+    opts.baselineIsSoftware === true &&
+    !probe.isSoftware
+  ) {
+    return `software baselines target a software WebGPU renderer, but this host resolved hardware adapter (${probe.adapterLabel}); verify software baselines on Linux CI or run --hardware locally`;
+  }
+  return undefined;
+}
+
+async function readManifestIsSoftware(
+  baselinesRootDir: string,
+  mode: VisualMode,
+): Promise<boolean | undefined> {
+  try {
+    const raw = await readFile(resolve(baselinesRootDir, 'manifest.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, { isSoftwareAdapter?: unknown } | undefined>;
+    const val = parsed[mode]?.isSoftwareAdapter;
+    return typeof val === 'boolean' ? val : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
  * Probes whether headless Chromium can acquire a WebGPU device inside a worker and present
  * a cleared OffscreenCanvas frame without losing the device (matching `packages/render`'s
  * `canPresent()` helper in `src/frame/testing.ts`, since some Linux runners expose an adapter
- * on the main thread but lose the device on first canvas present).
+ * on the main thread but lose the device on first canvas present), and reports the adapter.
  */
-async function canPresentWebGpu(context: BrowserContext, baseUrl: string): Promise<boolean> {
+async function probeWorkerWebGpu(
+  context: BrowserContext,
+  baseUrl: string,
+): Promise<WebGpuProbeResult> {
   const page = await context.newPage();
+  const probeUrl = new URL('/__webgpu_probe__', baseUrl).toString();
   try {
-    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    return await page.evaluate(async () => {
+    await page.route(probeUrl, (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }),
+    );
+    await page.goto(probeUrl, { waitUntil: 'domcontentloaded', timeout: VISUAL_GOTO_TIMEOUT_MS });
+    const res = await page.evaluate(async () => {
       const probeSource = `
         self.onmessage = async () => {
           try {
             const gpu = self.navigator && self.navigator.gpu;
-            if (!gpu) return self.postMessage(false);
+            if (!gpu) return self.postMessage({ ok: false });
             const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
-            if (!adapter) return self.postMessage(false);
+            if (!adapter) return self.postMessage({ ok: false });
+            const info = {
+              vendor: adapter.info.vendor || '',
+              architecture: adapter.info.architecture || '',
+              description: adapter.info.description || '',
+              device: adapter.info.device || '',
+            };
             const device = await adapter.requestDevice();
             let lost = false;
             device.lost.then(() => { lost = true; });
             try {
               const canvas = new OffscreenCanvas(4, 4);
               const ctx = canvas.getContext('webgpu');
-              if (!ctx) return self.postMessage(false);
+              if (!ctx) return self.postMessage({ ok: false, info });
               ctx.configure({ device, format: gpu.getPreferredCanvasFormat() });
               const enc = device.createCommandEncoder();
               enc.beginRenderPass({
@@ -163,27 +281,34 @@ async function canPresentWebGpu(context: BrowserContext, baseUrl: string): Promi
               }).end();
               device.queue.submit([enc.finish()]);
               await device.queue.onSubmittedWorkDone();
-              self.postMessage(!lost);
+              self.postMessage({ ok: !lost, info });
             } finally {
               device.destroy();
             }
           } catch {
-            self.postMessage(false);
+            self.postMessage({ ok: false });
           }
         };
       `;
       const url = URL.createObjectURL(new Blob([probeSource], { type: 'text/javascript' }));
       const worker = new Worker(url);
       try {
-        return await new Promise<boolean>((resolveProbe) => {
-          const timer = setTimeout(() => resolveProbe(false), 10_000);
+        return await new Promise<{
+          ok: boolean;
+          info?: { vendor: string; architecture: string; description: string; device: string };
+        }>((resolveProbe) => {
+          const timer = setTimeout(() => resolveProbe({ ok: false }), 10_000);
           worker.onmessage = (ev) => {
             clearTimeout(timer);
-            resolveProbe(ev.data === true);
+            const data = ev.data as {
+              ok?: boolean;
+              info?: { vendor: string; architecture: string; description: string; device: string };
+            };
+            resolveProbe({ ok: data?.ok === true, ...(data?.info ? { info: data.info } : {}) });
           };
           worker.onerror = () => {
             clearTimeout(timer);
-            resolveProbe(false);
+            resolveProbe({ ok: false });
           };
           worker.postMessage(null);
         });
@@ -192,11 +317,21 @@ async function canPresentWebGpu(context: BrowserContext, baseUrl: string): Promi
         URL.revokeObjectURL(url);
       }
     });
+    const info = res.info ?? { vendor: '', architecture: '', description: '' };
+    return {
+      canPresent: res.ok,
+      isSoftware: isSoftwareAdapter(info),
+      adapterLabel: formatAdapter(info),
+    };
   } catch {
-    return false;
+    return { canPresent: false, isSoftware: false, adapterLabel: 'unknown' };
   } finally {
     await page.close();
   }
+}
+
+export function formatSceneErrorLog(sceneId: string, error: string, captureMs: number): string {
+  return `  FAIL ${sceneId}: ${error} (${captureMs.toFixed(0)} ms)`;
 }
 
 export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
@@ -211,10 +346,16 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const outDir = options.outDir ?? resolve(defaultVisualOutDir(repoRoot), mode);
   const log = options.log ?? ((line: string) => console.log(line));
 
-  const scenes = await discoverReferenceScenes(repoRoot, options.shots);
-  if (scenes.length === 0) {
+  const discovered = await discoverReferenceScenes(repoRoot, options.shots);
+  if (discovered.length === 0) {
     throw new Error('No ref-*.ts reference scenes discovered under tools/bench/scenes');
   }
+  const scenes = filterRunnableReferenceScenes(discovered, {
+    updateBaselines: Boolean(options.updateBaselines),
+    shots: options.shots,
+    baselinesDir,
+    log,
+  });
 
   await mkdir(outDir, { recursive: true });
   if (options.updateBaselines) {
@@ -236,9 +377,16 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
     });
 
     try {
-      if (options.skipIfNoWebGpu && !(await canPresentWebGpu(context, server.url))) {
-        skippedReason = 'WebGPU worker OffscreenCanvas present unavailable on this runner';
-      } else {
+      if (options.skipIfNoWebGpu) {
+        const probe = await probeWorkerWebGpu(context, server.url);
+        const baselineIsSoftware = await readManifestIsSoftware(baselinesRootDir, mode);
+        skippedReason = softwareBaselineSkipReason(probe, {
+          mode,
+          updateBaselines: Boolean(options.updateBaselines),
+          baselineIsSoftware,
+        });
+      }
+      if (skippedReason === undefined) {
         for (const scene of scenes) {
           const page = await context.newPage();
           const pageErrors: string[] = [];
@@ -252,11 +400,20 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
           const baselineRepoPath = join(baselinesDir, `${scene.id}.png`);
 
           try {
-            const targetUrl = buildShotUrl(server.url, scene, cfg.quality, settleMs);
+            const targetUrl = buildShotUrl(
+              server.url,
+              scene,
+              cfg.quality,
+              settleMs,
+              Boolean(options.updateBaselines),
+            );
             log(
               `capturing ${scene.id} (${mode}, ${cfg.viewport.width}x${cfg.viewport.height}) ...`,
             );
-            await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+            await page.goto(targetUrl, {
+              waitUntil: 'domcontentloaded',
+              timeout: VISUAL_GOTO_TIMEOUT_MS,
+            });
             const ready = await page.evaluate(
               () =>
                 (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> })
@@ -289,7 +446,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               );
             }
 
-            const pngBytes = new Uint8Array(await page.screenshot({ type: 'png' }));
+            const pngBytes = new Uint8Array(await page.screenshot(VISUAL_SCREENSHOT_OPTIONS));
             const captureMs = performance.now() - startedAt;
             await writeFile(currentOutPath, pngBytes);
             const actual = decodePng(pngBytes);
@@ -375,6 +532,8 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
             });
           } catch (err) {
             const captureMs = performance.now() - startedAt;
+            const message = err instanceof Error ? err.message : String(err);
+            log(formatSceneErrorLog(scene.id, message, captureMs));
             views.push({
               id: scene.id,
               description: scene.description,
@@ -387,7 +546,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               captureMs,
               status: 'fail',
               currentPath: currentName,
-              error: err instanceof Error ? err.message : String(err),
+              error: message,
             });
           } finally {
             await page.close();

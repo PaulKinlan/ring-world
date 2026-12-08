@@ -83,14 +83,18 @@ export function placeFromAddress(spec: RingSpec, a: WorldAddress): Place | null 
     const counts = sectorCounts(spec);
     const j = ij[1];
     if (ij[0] >= counts.along || Math.abs(j) > counts.maxAbsJ) return null;
-    along = alongCentre(ij[0], size, spec.circumferenceM) + (a.x ?? 0) * 1000;
-    u = acrossCentre(j, size, W) + (a.y ?? 0) * 1000;
+    const ax = a.x !== undefined && Number.isFinite(a.x) ? a.x : 0;
+    const ay = a.y !== undefined && Number.isFinite(a.y) ? a.y : 0;
+    along = alongCentre(ij[0], size, spec.circumferenceM) + ax * 1000;
+    u = acrossCentre(j, size, W) + ay * 1000;
   }
+  const yawDeg = a.look && Number.isFinite(a.look[0]) ? a.look[0] : 0;
+  const pitchDeg = a.look && Number.isFinite(a.look[1]) ? a.look[1] : 0;
   const place: Place = {
     pos: fromAbsS(along, spec.circumferenceM, Math.min(Math.max(u, -W / 2), W / 2), 0),
-    look: a.look ? [a.look[0] * DEG, a.look[1] * DEG] : [0, 0],
+    look: [yawDeg * DEG, pitchDeg * DEG],
   };
-  if (a.alt !== undefined) place.altM = a.alt;
+  if (a.alt !== undefined && Number.isFinite(a.alt)) place.altM = a.alt;
   return place;
 }
 
@@ -101,8 +105,10 @@ export function sectorOf(
 ): { sector: string; i: number; j: number; x: number; y: number } {
   const size = sectorSizeM(spec);
   const counts = sectorCounts(spec);
-  const along = floorMod(absS(pos), spec.circumferenceM);
-  const u = Math.min(Math.max(pos.u, -spec.widthM / 2), spec.widthM / 2);
+  const rawAlong = absS(pos);
+  const along = Number.isFinite(rawAlong) ? floorMod(rawAlong, spec.circumferenceM) : 0;
+  const rawU = Number.isFinite(pos.u) ? pos.u : 0;
+  const u = Math.min(Math.max(rawU, -spec.widthM / 2), spec.widthM / 2);
   const i = Math.min(Math.floor(along / size), counts.along - 1);
   const j = Math.min(Math.max(Math.floor(u / size + 0.5), -counts.maxAbsJ), counts.maxAbsJ);
   const x = (along - alongCentre(i, size, spec.circumferenceM)) / 1000;
@@ -130,13 +136,15 @@ export function addressFromView(
   view: { pos: RingPos; look: [number, number]; timeS: number },
 ): WorldAddress {
   const s = sectorOf(spec, view.pos);
+  const rawYaw = Number.isFinite(view.look[0]) ? view.look[0] : 0;
+  const rawPitch = Number.isFinite(view.look[1]) ? view.look[1] : 0;
   const a: WorldAddress = {
     ring: base.ring,
     sector: s.sector,
     x: s.x,
     y: s.y,
     t: tAt(spec, view.pos, view.timeS),
-    look: [floorMod(view.look[0] / DEG, 360), Math.min(90, Math.max(-90, view.look[1] / DEG))],
+    look: [floorMod(rawYaw / DEG, 360), Math.min(90, Math.max(-90, rawPitch / DEG))],
     overrides: base.overrides,
     flags: base.flags,
   };

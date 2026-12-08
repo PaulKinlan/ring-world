@@ -9,6 +9,8 @@ export interface BenchCliArgs {
   saveBaseline?: string;
   /** Output JSON path (default `.logs/bench/latest.json`). */
   out?: string;
+  /** Optional compact `{ commit, adapter, resolution, scenes }` JSON summary path (#286). */
+  summaryJson?: string;
   /** Optional markdown summary file path (for nightly CI issues). */
   summaryMd?: string;
   /** Already-running base URL (if omitted, starts an ephemeral Vite server for apps/web). */
@@ -25,6 +27,12 @@ export interface BenchCliArgs {
   chromeArgs: string[];
   /** Real GPU check task id (`pnpm bench --gpu-check <task-id>`). */
   gpuCheck?: string;
+  /** Run WCAG 2.2 SC 2.3.1 3 Hz photosensitive flash-rate gate (`pnpm bench --flash-check`, #184). */
+  flashCheck: boolean;
+  /** Run visual reference-view suite (`pnpm bench --visual [visual-options]`). */
+  visual: boolean;
+  /** Arguments forwarded verbatim to `tools/bench/visual/cli.ts` when `visual` is true. */
+  visualArgs: string[];
   /** List available scenes and GPU check specs and exit. */
   list: boolean;
   /** Print raw JSON report to stdout instead of the formatted table. */
@@ -36,12 +44,15 @@ export interface BenchCliArgs {
 export const USAGE = `Usage:
   pnpm bench [scene...] [options]
   pnpm bench --gpu-check <task-id> [options]
+  pnpm bench --flash-check [scene...] [options]
+  pnpm bench --visual [visual-options]
 
 Options:
   --compare <name|file>          Compare against .logs/bench/<name>.json or a JSON file
   --fail-on-regression <pct>     Exit non-zero if any non-software metric regresses > <pct>%
   --save <name>                  Save this run as .logs/bench/<name>.json
   --out <file>                   Write JSON report to <file> (default .logs/bench/latest.json)
+  --summary-json <file>          Write compact { commit, adapter, resolution, scenes } JSON summary
   --summary-md <file>            Write markdown comparison summary to <file>
   --url <base-url>               Use an already-running server instead of starting Vite
   --direct                       With --url, open /r/...?bench=<scene> directly instead of /src/bench/runner.html
@@ -50,6 +61,8 @@ Options:
   --headless                     Launch headless Chromium (Metal GPU on macOS, SwiftShader in CI)
   --chrome-arg <flag>            Pass an extra flag to Chromium (repeatable)
   --gpu-check <task-id>          Run real-GPU check for docs/tasks/<task-id>.md (headless Metal on macOS, refuses software GPU)
+  --flash-check                  Verify WCAG 2.2 SC 2.3.1 <= 3 Hz flash threshold across selected scenes (#184)
+  --visual                       Run reference-view visual comparison (forwards remaining flags to visual/cli.ts; --visual --help)
   --list                         List discovered benchmark scenes and gpu-check specs
   --json                         Print JSON report to stdout
   -h, --help                     Show this help
@@ -65,6 +78,9 @@ export function parseBenchArgs(
     headless: true,
     headlessExplicit: false,
     chromeArgs: [],
+    flashCheck: false,
+    visual: false,
+    visualArgs: [],
     list: false,
     json: false,
     help: false,
@@ -73,6 +89,37 @@ export function parseBenchArgs(
   let i = 0;
   // pnpm forwards a leading `--` when invoked as `pnpm bench -- --flag`.
   if (argv[0] === '--') i = 1;
+
+  // When `--visual` is present (and not a value to `--chrome-arg`), forward all remaining flags
+  // directly to `tools/bench/visual/cli.ts` so visual options like `--hardware`, `--update`,
+  // `--shots`, `--threshold`, `--max-diff`, `--settle-ms`, and `--help` work through `pnpm bench`.
+  let visualIndex = -1;
+  for (let j = i; j < argv.length; j++) {
+    const tok = argv[j];
+    if (tok === '--chrome-arg') {
+      j++;
+      continue;
+    }
+    if (tok === '--visual') {
+      visualIndex = j;
+      break;
+    }
+  }
+  if (visualIndex >= 0) {
+    args.visual = true;
+    for (let j = i; j < argv.length; j++) {
+      const tok = argv[j] as string;
+      if (tok === '--' || tok === '--visual') continue;
+      if (tok === '--gpu-check') {
+        throw new Error('--visual cannot be combined with --gpu-check');
+      }
+      if (tok === '--flash-check') {
+        throw new Error('--visual cannot be combined with --flash-check');
+      }
+      args.visualArgs.push(tok);
+    }
+    return args;
+  }
 
   const takeValue = (flag: string, allowDash = false): string => {
     const v = argv[++i];
@@ -122,6 +169,9 @@ export function parseBenchArgs(
       case '--out':
         args.out = takeValue('--out');
         break;
+      case '--summary-json':
+        args.summaryJson = takeValue('--summary-json');
+        break;
       case '--summary-md':
         args.summaryMd = takeValue('--summary-md');
         break;
@@ -149,6 +199,9 @@ export function parseBenchArgs(
         // without opening a foreground window or stealing desktop focus.
         if (!args.headlessExplicit && platform !== 'darwin') args.headless = false;
         break;
+      case '--flash-check':
+        args.flashCheck = true;
+        break;
       default:
         if (tok.startsWith('-')) {
           throw new Error(`unknown option: ${tok}`);
@@ -156,6 +209,10 @@ export function parseBenchArgs(
         args.scenes.push(tok);
         break;
     }
+  }
+
+  if (args.flashCheck && args.gpuCheck) {
+    throw new Error('--flash-check cannot be combined with --gpu-check');
   }
 
   return args;

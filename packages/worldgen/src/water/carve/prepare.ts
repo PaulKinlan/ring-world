@@ -88,6 +88,8 @@ export interface ProvinceCarve {
   /** Bucket grid (CSR): segments that can reach lattice cell k are `items[start[k] .. start[k+1])`. */
   readonly bucketStart: Int32Array;
   readonly bucketItems: Int32Array;
+  /** Optional halo padding in cells around `[0..nx-1] x [0..ny-1]` in the CSR bucket grid (0 or omitted for provinces, 1 for fine blocks). */
+  readonly bucketPad?: number;
   /** Lake index per cell (0xffff none), lake cells only. */
   readonly lakeIndex: Uint16Array;
   readonly lakeLevel: Float64Array;
@@ -315,6 +317,8 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
     let ax = x.sM - net.originS;
     ax -= Math.round((ax - pb[0]) / C) * C;
     const shape = channelShape(x.dischargeM3s);
+    const inFlags =
+      ((fc & CELL_RIVER) !== 0 ? SEG_RIVER : SEG_STREAM) | (x.ephemeral ? SEG_DRY : 0);
     push(
       ax,
       x.uM - net.originU,
@@ -328,7 +332,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
       net.depthM[x.cell] as number,
       shape.speedMps,
       net.speedMps[x.cell] as number,
-      kindOf(fc),
+      inFlags,
       n + x.cell,
     );
   }
@@ -485,7 +489,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
 
 // ---- cache -------------------------------------------------------------------------------
 
-const MAX_PREPARED = 48;
+const MAX_PREPARED = 192;
 const prepared = new WeakMap<RingContext, Map<number, ProvinceCarve>>();
 
 /**

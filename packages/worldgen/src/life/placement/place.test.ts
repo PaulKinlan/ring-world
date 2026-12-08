@@ -205,6 +205,18 @@ describe('placePlants', () => {
     expect(pairsChecked).toBeGreaterThan(1000);
   });
 
+  it('rejects non-integer or non-finite tile coordinates in placePlants (#659)', () => {
+    const { spec } = ringSpecFromName('place-bad-key', presets.small);
+    const ctx = ringContext(spec);
+    expect(() => placePlants(ctx, { level: PLANT_TILE_LEVEL, ts: Number.NaN, tu: 0 })).toThrow(
+      RangeError,
+    );
+    expect(() => placePlants(ctx, { level: PLANT_TILE_LEVEL, ts: 0.5, tu: 0 })).toThrow(RangeError);
+    expect(() =>
+      placePlants(ctx, { level: PLANT_TILE_LEVEL, ts: 0, tu: Number.POSITIVE_INFINITY }),
+    ).toThrow(RangeError);
+  });
+
   it('agrees within 10% between measured placed count and integrated speciesDensity over a 1 km square', () => {
     const allSp = plantSpecies();
     const { spec } = ringSpecFromName('place-integrate', presets.tuned);
@@ -263,16 +275,26 @@ describe('placePlants', () => {
 
     let totalMeasured = 0;
     let totalExpected = 0;
+    let checkedSpecies = 0;
     for (let spIdx = 0; spIdx < allSp.length; spIdx++) {
       const m = countsBySpecies[spIdx] ?? 0;
       const e = expectedBySpecies[spIdx] ?? 0;
       totalMeasured += m;
       totalExpected += e;
       if (e >= 250) {
-        const relErr = Math.abs(m - e) / e;
-        expect(relErr).toBeLessThan(0.1);
+        // Per-cell acceptance is Bernoulli with variance <= e (Poisson upper bound sigma = sqrt(e)).
+        // At e = 250, 10% is only 1.58 sigma (~11.4% false-fail rate when terrain/water shifts the
+        // sampled square; #449). Floor the tolerance at 3.5 sigma (< 0.05% false-fail rate) while
+        // enforcing strict 10% once e >= 1,225 and on the combined total below.
+        const maxDiff = Math.max(0.1 * e, 3.5 * Math.sqrt(e));
+        expect(
+          Math.abs(m - e),
+          `species ${spIdx} (measured=${m}, expected=${e.toFixed(1)})`,
+        ).toBeLessThan(maxDiff);
+        checkedSpecies++;
       }
     }
+    expect(checkedSpecies).toBeGreaterThan(0);
     expect(totalExpected).toBeGreaterThan(500);
     expect(Math.abs(totalMeasured - totalExpected) / totalExpected).toBeLessThan(0.1);
   });

@@ -3,10 +3,11 @@ import {
   deltaPosS,
   INPUT_BUTTONS,
   type InputState,
+  normalisePos,
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { groundFor, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { startPath } from '../core/path.ts';
@@ -332,5 +333,57 @@ describe('player system', () => {
     const settledHA = groundA.heightAt(w.view.pos.ts0, w.view.pos.s, w.view.pos.u);
     expect(getPlayerState(w)?.grounded).toBe(true);
     expect(Math.abs(w.view.pos.h - (settledHA + EYE_HEIGHT_M))).toBeLessThan(0.1);
+  });
+
+  it('walks smoothly across amber-reach convex bank lip without rising or stalling (issue #399)', () => {
+    const spec = ringSpecFromName('amber-reach', presets.small).spec;
+    const ground = groundFor(ringContext(spec));
+    const C = spec.circumferenceM;
+    const startP = normalisePos({ ts0: 0, s: 10476000 + 33.5, u: 7875, h: 0 }, C);
+    const startGroundH = ground.heightAt(startP.ts0, startP.s, startP.u);
+
+    const w = createWorld();
+    setRing(w, spec, { ...startP, h: startGroundH + EYE_HEIGHT_M }, [Math.PI, 0]);
+    const systems = [playerSystem];
+    const consumed = { x: 0, y: 0 };
+
+    let prev = { ...w.view.pos };
+    let minPerSec = Infinity;
+    let maxRiseOverStartM = 0;
+    const startEyeH = w.view.pos.h;
+
+    for (let sec = 0; sec < 7; sec++) {
+      for (let t = 0; t < 60; t++) {
+        stepWorld(w, systems, input({ moveY: 1 }), consumed);
+        maxRiseOverStartM = Math.max(maxRiseOverStartM, w.view.pos.h - startEyeH);
+      }
+      const cur = w.view.pos;
+      minPerSec = Math.min(minPerSec, Math.hypot(deltaPosS(prev, cur, C), cur.u - prev.u));
+      prev = { ...cur };
+    }
+
+    expect(maxRiseOverStartM).toBeLessThan(0.01);
+    expect(minPerSec).toBeGreaterThan(0.95);
+  });
+
+  it('ignores non-finite movement inputs without poisoning capsule or view.pos (#581)', () => {
+    const spec = ringSpecFromName('player-nan', presets.small).spec;
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const w = createWorld();
+    setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, ground);
+    const systems = [playerSystem];
+    const consumed = { x: 0, y: 0 };
+
+    stepWorld(w, systems, input({ moveX: Number.NaN, moveY: Number.POSITIVE_INFINITY }), consumed);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+
+    const before = { ...w.view.pos };
+    for (let t = 0; t < 30; t++) {
+      stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    }
+    expect(deltaPosS(before, w.view.pos, spec.circumferenceM)).toBeGreaterThan(0.5);
   });
 });

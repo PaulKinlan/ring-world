@@ -51,6 +51,14 @@ export function intersectRingArch(
   const W = spec.widthM;
   const C = spec.circumferenceM;
   if (!(R > 0) || !(W > 0) || !(C > 0)) return null;
+  if (
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h)
+  ) {
+    return null;
+  }
 
   const len = Math.hypot(dir[0], dir[1], dir[2]);
   if (!Number.isFinite(len) || len === 0) return null;
@@ -93,12 +101,13 @@ export function intersectRingArch(
   const tryRoot = (t: number): ArchHit | null => {
     if (!Number.isFinite(t) || t <= minDistM) return null;
     const uM = pos.u + t * dy;
-    if (Math.abs(uM) > halfW) return null;
+    if (!Number.isFinite(uM) || Math.abs(uM) > halfW) return null;
     const xHit = t * dx;
     const zFromAxis = rc - t * dz;
     const phiRad = Math.atan2(xHit, zFromAxis);
     const rawSNorm = floorMod(sNorm0 + phiRad / TWO_PI, 1);
     const sNorm = rawSNorm >= 1 ? 0 : rawSNorm;
+    if (!Number.isFinite(sNorm)) return null;
     return {
       distanceM: t,
       sNorm,
@@ -113,10 +122,14 @@ export function intersectRingArch(
 }
 
 /**
- * Encodes the sector name at `(absSM, uM)` using the accepted sector grid geometry
- * (`docs/decisions/2026-12-08-sector-grid-geometry.md`, matching `apps/web/src/world.ts`).
+ * Computes the sector grid coordinates `(i, j)` at `(absSM, uM)` using the accepted sector grid
+ * geometry (`docs/decisions/2026-12-08-sector-grid-geometry.md`, matching `apps/web/src/world.ts`).
  */
-export function sectorNameAt(spec: RingSpec, absSM: number, uM: number): string {
+export function sectorCoordsAt(
+  spec: RingSpec,
+  absSM: number,
+  uM: number,
+): { i: number; j: number } {
   const size = sectorSizeM(spec);
   const alongCount = Math.min(Math.ceil(spec.circumferenceM / size), SECTOR_I_LIMIT);
   const maxAbsJ = Math.min(
@@ -127,5 +140,14 @@ export function sectorNameAt(spec: RingSpec, absSM: number, uM: number): string 
   const u = Math.min(Math.max(uM, -spec.widthM * 0.5), spec.widthM * 0.5);
   const i = Math.min(Math.floor(along / size), alongCount - 1);
   const j = Math.min(Math.max(Math.floor(u / size + 0.5), -maxAbsJ), maxAbsJ);
+  return { i, j };
+}
+
+/**
+ * Encodes the sector name at `(absSM, uM)` using the accepted sector grid geometry
+ * (`docs/decisions/2026-12-08-sector-grid-geometry.md`, matching `apps/web/src/world.ts`).
+ */
+export function sectorNameAt(spec: RingSpec, absSM: number, uM: number): string {
+  const { i, j } = sectorCoordsAt(spec, absSM, uM);
   return encodeSector(i, j);
 }

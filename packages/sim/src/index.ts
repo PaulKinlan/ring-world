@@ -19,6 +19,89 @@ export type {
 } from './core/types.ts';
 export { createWorld, DEFAULT_FOV_RAD, setMode, setRing, teleport } from './core/world.ts';
 export {
+  airDensityAt,
+  craftAirThicknessM,
+  ringGravityMps2,
+  ringOmegaRadS,
+  rotatingFrameAccel,
+} from './craft/physics.ts';
+export {
+  dismountCraft,
+  getCraftState,
+  isCraftMounted,
+  mountCraft,
+  setCraftGround,
+  setCraftTier,
+} from './craft/state.ts';
+export { createCraftState, stepCraft } from './craft/step.ts';
+export {
+  AIR_THICKNESS_1G_M,
+  ATMOSPHERE_FADE_FRACTION,
+  DEFAULT_CRAFT_TUNING,
+  DISCONTINUITY_DELTA_SPEED_MPS,
+  EARTH_SCALE_HEIGHT_M,
+  MAX_COMFORT_ROLL_RAD,
+  MIN_AXIS_CLEARANCE_M,
+  REDUCED_MOTION_ROLL_SCALE,
+  RIM_MARGIN_M,
+  SUIT_DASH_UP_MPS,
+} from './craft/tuning.ts';
+export {
+  CRAFT_FLAG,
+  type CraftAccel,
+  type CraftControls,
+  type CraftState,
+  type CraftTier,
+  type CraftTierParams,
+  type MountedCraftTier,
+} from './craft/types.ts';
+export {
+  DEFAULT_MAX_EDIT_HISTORY,
+  DIG_SNAPSHOT_VERSION,
+  type DigEditEntry,
+  DigEditLog,
+  type DigSnapshot,
+  type DigUndoResult,
+  exportDigSnapshot,
+  importDigSnapshot,
+  replayEdits,
+} from './digging/edit-log.ts';
+export {
+  DIG_ANCHOR_OFFSET_M,
+  type DigRayHit,
+  digRaycastView,
+  MAX_DIG_REACH_M,
+} from './digging/raycast.ts';
+export {
+  DEFAULT_DIG_RADIUS_M,
+  DEFAULT_DIG_STRENGTH,
+  DIGGING_FLAG,
+  type DigBrushKind,
+  type DigBrushPatch,
+  type DigBrushTool,
+  type DiggingState,
+  diggingEnabled,
+  drainDirtyChunks,
+  getActiveDigVolume,
+  getDiggingState,
+  MAX_DIG_RADIUS_M,
+  MAX_DIG_STRENGTH,
+  MIN_DIG_CADENCE_TICKS,
+  MIN_DIG_RADIUS_M,
+  MIN_DIG_STRENGTH,
+  setDigBrush,
+  setWorldDigging,
+} from './digging/state.ts';
+export {
+  type ApplyDigOptions,
+  type ApplyDigOutcome,
+  applyDigAtView,
+  applyDigOp,
+  exportWorldDigSnapshot,
+  importWorldDigSnapshot,
+  undoWorldDig,
+} from './digging/system.ts';
+export {
   flySpeed,
   MAX_SPEED_LOG10,
   MIN_SPEED_LOG10,
@@ -54,9 +137,11 @@ export {
 } from './water/controller.ts';
 export {
   getWaterState,
+  NO_SIM_WATER_FLAG,
   SIM_WATER_FLAG,
   setWorldWater,
   type WaterMode,
   type WaterState,
+  waterEnabled,
 } from './water/state.ts';
 export { type SimWorkerHandle, startSimWorker, VIEW_MESSAGE_EVERY } from './worker.ts';

@@ -33,7 +33,6 @@ function start(extra: Partial<InputOptions> = {}): InputHandle {
   handle = startInput(target, buffer, {
     bindings: defaultBindings,
     gamepad: false,
-    tapLatchMs: 0,
     ...extra,
   });
   return handle;
@@ -262,6 +261,154 @@ describe('dual-zone touch', () => {
     ptr('pointermove', 1, 50, 20);
     expect(read().moveY).toBe(0);
   });
+
+  it('releases left stick and right touch-look when pointerup or pointercancel lands on window outside target (#524)', () => {
+    start({ touch: { stickRadiusPx: 50, deadZone: 0.1, lookScale: 1 } });
+    const stickStates: TouchStickState[] = [];
+    handle?.onTouchStick((s) => stickStates.push({ ...s }));
+
+    // Left stick starts on target, slides outside target, and releases on window.
+    ptr('pointerdown', 11, 80, 150);
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 11,
+        pointerType: 'touch',
+        clientX: 80,
+        clientY: 80,
+      }),
+    );
+    expect(read().moveY).toBeCloseTo(1, 5);
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 11,
+        pointerType: 'touch',
+        clientX: 80,
+        clientY: 80,
+      }),
+    );
+    expect(read().moveX).toBe(0);
+    expect(read().moveY).toBe(0);
+    expect(stickStates.at(-1)?.active).toBe(false);
+
+    // Right touch-look starts on target and cancels on window outside target.
+    ptr('pointerdown', 12, 300, 100);
+    expect(handle?.isLooking()).toBe(true);
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: 315,
+        clientY: 100,
+      }),
+    );
+    expect(read().lookAccumX).toBe(15);
+    window.dispatchEvent(
+      new PointerEvent('pointercancel', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: 315,
+        clientY: 100,
+      }),
+    );
+    expect(handle?.isLooking()).toBe(false);
+    // Further moves after cancel do not affect look.
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 12,
+        pointerType: 'touch',
+        clientX: 350,
+        clientY: 100,
+      }),
+    );
+    expect(read().lookAccumX).toBe(15);
+  });
+
+  it('does not leak touch pointermove/pointerrawupdate into onMove when lookRequiresLock is false (#524)', () => {
+    start({
+      lookRequiresLock: false,
+      touch: { stickRadiusPx: 50, deadZone: 0.1, lookScale: 2 },
+    });
+    const moveEv = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
+
+    // Left stick drag must move only, never rotate look even when movementX/Y are populated.
+    ptr('pointerdown', 21, 80, 150);
+    target.dispatchEvent(
+      new PointerEvent(moveEv, {
+        pointerId: 21,
+        pointerType: 'touch',
+        clientX: 110,
+        clientY: 150,
+        movementX: 30,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    target.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 21,
+        pointerType: 'touch',
+        clientX: 110,
+        clientY: 150,
+        movementX: 30,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    expect(read().moveX).toBeGreaterThan(0);
+    expect(read().lookAccumX).toBe(0);
+    ptr('pointerup', 21, 110, 150);
+
+    // Right look thumb applies touchLookScale exactly once (not + movementX from onMove).
+    ptr('pointerdown', 22, 300, 100);
+    target.dispatchEvent(
+      new PointerEvent(moveEv, {
+        pointerId: 22,
+        pointerType: 'touch',
+        clientX: 310,
+        clientY: 100,
+        movementX: 10,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    target.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 22,
+        pointerType: 'touch',
+        clientX: 310,
+        clientY: 100,
+        movementX: 10,
+        movementY: 0,
+        bubbles: true,
+      }),
+    );
+    expect(read().lookAccumX).toBe(20);
+    ptr('pointerup', 22, 310, 100);
+  });
+
+  it('clamps non-positive stickRadiusPx and ignores non-finite touch coordinates (#524)', () => {
+    start({ touch: { stickRadiusPx: 0, deadZone: 0.1, lookScale: 1 } });
+    ptr('pointerdown', 31, 80, 150);
+    ptr('pointermove', 31, 80, 140);
+    const s = read();
+    expect(Number.isFinite(s.moveX)).toBe(true);
+    expect(Number.isFinite(s.moveY)).toBe(true);
+    expect(s.moveY).toBeCloseTo(1, 5);
+    ptr('pointerup', 31, 80, 140);
+
+    // Non-finite clientX/clientY on touch look must not poison lookAccum.
+    ptr('pointerdown', 32, 300, 100);
+    const badMove = new PointerEvent('pointermove', {
+      pointerId: 32,
+      pointerType: 'touch',
+      bubbles: true,
+    });
+    Object.defineProperty(badMove, 'clientX', { value: Number.NaN });
+    window.dispatchEvent(badMove);
+    ptr('pointermove', 32, 312, 100);
+    expect(read().lookAccumX).toBe(12);
+    ptr('pointerup', 32, 312, 100);
+  });
 });
 
 describe('keyboard look', () => {
@@ -273,24 +420,41 @@ describe('keyboard look', () => {
   });
 
   it('keyboard-look preset turns the view while an arrow is held, then stops', async () => {
+    const rawRaf = window.requestAnimationFrame.bind(window);
+    const nextFrames = (count = 2): Promise<void> =>
+      new Promise((resolve) => {
+        let left = count;
+        const step = (): void => {
+          if (--left <= 0) resolve();
+          else rawRaf(step);
+        };
+        rawRaf(step);
+      });
+
     start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
     const raf = vi.spyOn(window, 'requestAnimationFrame');
-    key('keydown', 'KeyW');
-    expect(read().moveY).toBe(1);
-    expect(raf).not.toHaveBeenCalled(); // no idle frames for movement keys
-    key('keydown', 'ArrowRight');
-    await new Promise((r) => setTimeout(r, 120));
-    const s = read();
-    expect(s.lookAccumX).toBeGreaterThan(0);
-    expect(s.lookAccumY).toBe(0);
-    key('keyup', 'ArrowRight');
-    await new Promise((r) => setTimeout(r, 40));
-    const calls = raf.mock.calls.length;
-    const x = read().lookAccumX;
-    await new Promise((r) => setTimeout(r, 60));
-    expect(raf.mock.calls.length).toBe(calls); // the loop has stopped
-    expect(read().lookAccumX).toBe(x);
-    raf.mockRestore();
+    try {
+      key('keydown', 'KeyW');
+      expect(read().moveY).toBe(1);
+      expect(raf).not.toHaveBeenCalled(); // no idle frames for movement keys
+      key('keydown', 'ArrowRight');
+      // keyLookFrame skips dt=0 on rAF #1 and advances starting on rAF #2; poll instead of a fixed sleep.
+      await vi.waitFor(() => expect(read().lookAccumX).toBeGreaterThan(0), {
+        timeout: 5_000,
+        interval: 16,
+      });
+      expect(read().lookAccumY).toBe(0);
+      key('keyup', 'ArrowRight');
+      // Let any already-queued rAF tick see the released key before asserting the loop stopped.
+      await nextFrames(2);
+      const calls = raf.mock.calls.length;
+      const x = read().lookAccumX;
+      await nextFrames(2);
+      expect(raf.mock.calls.length).toBe(calls); // the loop has stopped
+      expect(read().lookAccumX).toBe(x);
+    } finally {
+      raf.mockRestore();
+    }
   });
 });
 
@@ -298,12 +462,12 @@ describe('virtual actions', () => {
   it('press and release buttons without cancelling a held physical key', () => {
     start();
     handle?.setVirtualAction('survey', true);
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.survey, surveyPresses: 1 });
     key('keydown', 'KeyE');
     handle?.setVirtualAction('survey', false);
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    expect(read()).toMatchObject({ buttons: INPUT_BUTTONS.survey, surveyPresses: 1 });
     key('keyup', 'KeyE');
-    expect(read().buttons & INPUT_BUTTONS.survey).toBe(0);
+    expect(read()).toMatchObject({ buttons: 0, surveyPresses: 1 });
   });
 
   it('every virtual action sets its bit, and blur releases them', () => {
@@ -318,10 +482,41 @@ describe('virtual actions', () => {
     window.dispatchEvent(new Event('blur'));
     expect(read().buttons).toBe(0);
   });
+
+  it('releaseAll() drops held touch stick, look thumb, virtual buttons, and key look cleanly', async () => {
+    start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
+    const stickStates: TouchStickState[] = [];
+    handle?.onTouchStick((s) => stickStates.push({ ...s }));
+    ptr('pointerdown', 1, 50, 100);
+    ptr('pointermove', 1, 50, 20);
+    ptr('pointerdown', 2, 300, 100);
+    handle?.setVirtualAction('jump', true);
+    handle?.setVirtualAction('flyToggle', true);
+    key('keydown', 'ArrowRight');
+
+    expect(read().moveY).toBeGreaterThan(0.5);
+    expect(handle?.isLooking()).toBe(true);
+    expect(read().buttons).toBe(INPUT_BUTTONS.jump | INPUT_BUTTONS.flyToggle);
+
+    handle?.releaseAll();
+    expect(read().moveX).toBe(0);
+    expect(read().moveY).toBe(0);
+    expect(read().buttons).toBe(0);
+    expect(handle?.isLooking()).toBe(false);
+    expect(stickStates.at(-1)?.active).toBe(false);
+
+    const lookAtRelease = read().lookAccumX;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(read().lookAccumX).toBe(lookAtRelease);
+
+    // Subsequent touch and virtual inputs still work after releaseAll().
+    handle?.setVirtualAction('survey', true);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+  });
 });
 
 describe('budget', () => {
-  it('1,000 touch events stay well inside the main-thread budget', () => {
+  it('1,000 touch events stay well inside the main-thread budget', async () => {
     start();
     ptr('pointerdown', 1, 100, 100);
     ptr('pointerdown', 2, 300, 100);
@@ -334,14 +529,26 @@ describe('budget', () => {
           pointerType: 'touch',
           clientX: (id === 1 ? 100 : 300) + (i % 40),
           clientY: 100 - (i % 30),
+          bubbles: true,
         }),
       );
     }
-    const t0 = performance.now();
-    for (const e of events) target.dispatchEvent(e);
-    const ms = performance.now() - t0;
-    console.log(`1,000 touch pointermove events: ${ms.toFixed(2)} ms`);
+    const runs: number[] = [];
+    for (let r = -5; r < 20; r++) {
+      // Short yield between timed rounds prevents one CI preemption burst from
+      // skewing every sample back-to-back (matching input.browser.test.ts).
+      if (r >= 0) await new Promise((resolve) => setTimeout(resolve, 15));
+      const t0 = performance.now();
+      for (const e of events) target.dispatchEvent(e);
+      if (r >= 0) runs.push(performance.now() - t0); // the first 5 runs warm the JIT
+    }
+    runs.sort((a, b) => a - b);
+    const median = runs[runs.length >> 1] ?? Infinity;
+    const min = runs[0] ?? Infinity;
+    console.log(
+      `[touch budget] 1,000 touch pointermove events, median ${median.toFixed(3)} ms, min ${min.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
+    );
     // Real budget 2 ms (AGENTS.md rule 9: CI guard at ten times).
-    expect(ms).toBeLessThan(20);
+    expect(median).toBeLessThan(20);
   });
 });

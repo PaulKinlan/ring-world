@@ -2,7 +2,7 @@ import { type RingPos, tilesAround } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
-import { groundFor } from './ground.ts';
+import { groundFor, groundFromHeight } from './ground.ts';
 import { heightAt } from './layers.ts';
 
 describe('groundFor', () => {
@@ -26,9 +26,10 @@ describe('groundFor', () => {
     const [ns, nu, nh] = hit.hitNormal;
     expect(Math.hypot(ns, nu, nh)).toBeCloseTo(1, 10);
     expect(nh).toBeGreaterThan(0);
-    // Capsule foot rests on or slightly above g (by r*(1/nh - 1) on a slope).
-    const expectedFoot = g + 0.35 * (1 / nh - 1);
-    expect(hit.pos.h).toBeCloseTo(expectedFoot, 3);
+    // Capsule foot rests at or above g and satisfies exact 3D hemisphere contact z + r * (nh - 1).
+    const zContact = ground.heightAt(ts0, s - 0.35 * ns, u - 0.35 * nu);
+    expect(hit.pos.h).toBeGreaterThanOrEqual(g - 1e-4);
+    expect(hit.pos.h).toBeCloseTo(zContact + 0.35 * (nh - 1), 3);
   });
 
   it('allows jumping upward from ground contact and unobstructed sweeps in air', () => {
@@ -141,5 +142,149 @@ describe('groundFor', () => {
       1.8,
     );
     expect(upward.pos.h).toBeGreaterThanOrEqual(g + 0.05);
+  });
+
+  it('matches analytic tangent clearance on planar slopes, rolls convex bank lips without lift, and stops cleanly on vertical walls', () => {
+    const C = 16 * 64;
+    const halfW = 1000;
+    const flatHeight = 4;
+
+    // 1. Uniform planar tilted slope (0.6 m/m along +s): exact foot = g + r * (1 / nh - 1).
+    const planar = groundFromHeight(C, halfW, (ts0, s) => (ts0 * 64 + s) * 0.6);
+    const gPlanar = planar.heightAt(0, 10, 0);
+    const planarHit = planar.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: gPlanar + 5 },
+      { ts0: 0, s: 10, u: 0, h: gPlanar - 2 },
+      0.35,
+      1.8,
+    );
+    expect(planarHit.hitNormal).toBeDefined();
+    if (!planarHit.hitNormal) throw new Error('unreachable');
+    const planarNh = planarHit.hitNormal[2];
+    expect(planarNh).toBeCloseTo(1 / Math.hypot(0.6, 1), 4);
+    expect(planarHit.pos.h).toBeCloseTo(gPlanar + 0.35 * (1 / planarNh - 1), 3);
+
+    // 2. Convex bank lip (flat top at 4 m -> -0.8 m/m downward slope for s > 20):
+    // horizontal sweeps approaching and crossing s = 20 must never lift above 4 m or block.
+    const lip = groundFromHeight(C, halfW, (ts0, s) => {
+      const x = ts0 * 64 + s;
+      return x <= 20 ? flatHeight : flatHeight - (x - 20) * 0.8;
+    });
+    for (let x = 19.4; x <= 20.02; x += 0.02) {
+      const hit = lip.sweepCapsule(
+        { ts0: 0, s: x, u: 0, h: flatHeight },
+        { ts0: 0, s: x + 0.025, u: 0, h: flatHeight },
+        0.35,
+        1.8,
+      );
+      expect(hit.pos.h).toBeLessThanOrEqual(flatHeight + 1e-4);
+      expect(hit.pos.s - x).toBeGreaterThan(0.024);
+      expect(hit.hitNormal).toBeUndefined();
+    }
+
+    // 3. Vertical cliff wall (2 m step at s >= 3): approaching from outside the 0.35 m radius
+    // detects contact right at s = 2.65 with zero lift and vertical wall normal (nh = 0).
+    const wall = groundFromHeight(C, halfW, (ts0, s) => (ts0 * 64 + s >= 3 ? 2 : 0));
+    const wallApproach = wall.sweepCapsule(
+      { ts0: 0, s: 2.6, u: 0, h: 0 },
+      { ts0: 0, s: 2.7, u: 0, h: 0 },
+      0.35,
+      1.8,
+    );
+    expect(wallApproach.hitNormal).toBeDefined();
+    expect(wallApproach.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(wallApproach.pos.h).toBeCloseTo(0, 6);
+    expect(wallApproach.pos.s).toBeCloseTo(2.65, 2);
+    expect(wallApproach.pos.s).toBeLessThanOrEqual(2.651);
+
+    const wallHit = wall.sweepCapsule(
+      { ts0: 0, s: 2.7, u: 0, h: 0 },
+      { ts0: 0, s: 2.9, u: 0, h: 0 },
+      0.35,
+      1.8,
+    );
+    expect(wallHit.hitNormal).toBeDefined();
+    expect(wallHit.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(wallHit.pos.h).toBeCloseTo(0, 6);
+    expect(wallHit.pos.s).toBeLessThanOrEqual(2.701);
+
+    // 4. Diagonal vertical wall (s + u >= 6 * SQRT1_2): forward outer probe stops outside wall.
+    const diagWall = groundFromHeight(C, halfW, (ts0, s, u) =>
+      (ts0 * 64 + s + u) * Math.SQRT1_2 >= 3 ? 2 : 0,
+    );
+    const diagFrom = { ts0: 0, s: 2.55 * Math.SQRT1_2, u: 2.55 * Math.SQRT1_2, h: 0 };
+    const diagTo = { ts0: 0, s: 2.75 * Math.SQRT1_2, u: 2.75 * Math.SQRT1_2, h: 0 };
+    const diagHit = diagWall.sweepCapsule(diagFrom, diagTo, 0.35, 1.8);
+    expect(diagHit.hitNormal).toBeDefined();
+    expect(diagHit.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(diagHit.pos.h).toBeCloseTo(0, 6);
+    expect((diagHit.pos.s + diagHit.pos.u) * Math.SQRT1_2).toBeLessThanOrEqual(2.651);
+  });
+
+  it('never escapes rim walls during penetration recovery and guards non-finite inputs (#641)', () => {
+    const C = 16 * 64;
+    const halfW = 1000;
+    const r = 0.4;
+    const uLimit = halfW - r;
+    // Vertical cliff facing +u at u <= 999.25 right beside the north rim wall (uLimit = 999.6).
+    const cliffNearRim = groundFromHeight(C, halfW, (_ts0, _s, u) => (u <= 999.25 ? 2 : 0));
+
+    // Embedded in the cliff while sweeping outward toward the rim (target within uLimit):
+    // lateral penetration push + sweep must clamp cleanly to uLimit instead of escaping past it.
+    const pushedWithin = cliffNearRim.sweepCapsule(
+      { ts0: 0, s: 10, u: 999.4, h: 0 },
+      { ts0: 0, s: 10, u: 999.55, h: 0 },
+      r,
+      1.8,
+    );
+    expect(pushedWithin.pos.u).toBeLessThanOrEqual(uLimit + 1e-9);
+    expect(pushedWithin.hitNormal).toEqual([0, -1, 0]);
+
+    // Embedded in the cliff while sweeping beyond uLimit: recomputed tMax must clamp to uLimit.
+    const pushedPast = cliffNearRim.sweepCapsule(
+      { ts0: 0, s: 10, u: 999.45, h: 0 },
+      { ts0: 0, s: 10, u: 999.9, h: 0 },
+      r,
+      1.8,
+    );
+    expect(pushedPast.pos.u).toBeLessThanOrEqual(uLimit + 1e-9);
+    expect(pushedPast.hitNormal).toEqual([0, -1, 0]);
+
+    // Stationary recovery near the rim wall also stays within [-uLimit, uLimit].
+    const cliffAtRim = groundFromHeight(C, halfW, (_ts0, _s, u) => (u <= 999.4 ? 2 : 0));
+    const stationary = cliffAtRim.sweepCapsule(
+      { ts0: 0, s: 10, u: 999.5, h: 0 },
+      { ts0: 0, s: 10, u: 999.5, h: 0 },
+      r,
+      1.8,
+    );
+    expect(stationary.pos.u).toBeLessThanOrEqual(uLimit + 1e-9);
+
+    // Non-finite `to`, `from`, or `radiusM` never teleport to NaN/Infinity.
+    const flat = groundFromHeight(C, halfW, () => 5);
+    const badTo = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 10 },
+      { ts0: 0, s: Number.NaN, u: 0, h: 10 },
+      0.35,
+      1.8,
+    );
+    expect(badTo.pos).toEqual({ ts0: 0, s: 10, u: 0, h: 10 });
+
+    const badFrom = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: Number.POSITIVE_INFINITY, h: 10 },
+      { ts0: 0, s: 12, u: 0, h: 10 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(badFrom.pos.u)).toBe(true);
+    expect(Number.isFinite(badFrom.pos.h)).toBe(true);
+
+    const badRadius = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 10 },
+      { ts0: 0, s: 12, u: 0, h: 10 },
+      Number.NaN,
+      1.8,
+    );
+    expect(badRadius.pos).toEqual({ ts0: 0, s: 12, u: 0, h: 10 });
   });
 });
