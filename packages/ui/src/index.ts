@@ -12,12 +12,14 @@ export {
   scrimAlphaForLuminance,
 } from './scrim.ts';
 export type {
+  CraftTier,
   DebugHopKind,
   Panel,
   PanelArea,
   PanelContext,
   PanelInstance,
   UiApi,
+  UiCraftState,
   UiHandle,
   UiPreset,
   UiQualityInfo,
