@@ -14,8 +14,11 @@ export interface ParsedFrame {
   readonly column: number;
 }
 
-const V8_FRAME = /^\s*at\s+(?:async\s+)?(?:(.*?)\s+\()?(.*?):(\d+):(\d+)\)?\s*$/;
-const SM_FRAME = /^\s*(.*?)@(.*?):(\d+):(\d+)\s*$/;
+/** Upper bound on a single stack trace line length to prevent pathological input scanning. */
+const MAX_FRAME_LINE_LENGTH = 4096;
+const DIGITS_ONLY = /^\d+$/;
+const V8_AT_PREFIX = /^at\s+/;
+const V8_ASYNC_PREFIX = /^async\s+/;
 
 /** Extracts the asset pathname from a frame file string, or `null` if unusable. */
 export function framePathname(file: string): string | null {
@@ -33,25 +36,73 @@ export function framePathname(file: string): string | null {
   }
 }
 
-/** Parses one stack trace line into a generated frame, or `null` for header/non-frame lines. */
-export function parseStackFrame(rawLine: string): ParsedFrame | null {
-  let m = V8_FRAME.exec(rawLine);
-  if (!m) m = SM_FRAME.exec(rawLine);
-  if (!m) return null;
-  const fn = (m[1] ?? '').trim();
-  const file = (m[2] ?? '').trim();
-  const line = Number(m[3]);
-  const column = Number(m[4]);
-  if (!file || !Number.isInteger(line) || !Number.isInteger(column) || line < 1 || column < 1) {
+function splitLocation(loc: string): { file: string; line: number; column: number } | null {
+  const colColon = loc.lastIndexOf(':');
+  if (colColon <= 0) return null;
+  const lineColon = loc.lastIndexOf(':', colColon - 1);
+  if (lineColon <= 0) return null;
+  const lineStr = loc.slice(lineColon + 1, colColon);
+  const colStr = loc.slice(colColon + 1);
+  if (!DIGITS_ONLY.test(lineStr) || !DIGITS_ONLY.test(colStr)) return null;
+  const line = Number(lineStr);
+  const column = Number(colStr);
+  if (!Number.isSafeInteger(line) || !Number.isSafeInteger(column) || line < 1 || column < 1) {
     return null;
   }
+  const file = loc.slice(0, lineColon).trim();
+  if (!file) return null;
+  return { file, line, column };
+}
+
+function parseV8Frame(
+  trimmed: string,
+): { fn: string; file: string; line: number; column: number } | null {
+  const atMatch = V8_AT_PREFIX.exec(trimmed);
+  if (!atMatch) return null;
+  let rest = trimmed.slice(atMatch[0].length);
+  const asyncMatch = V8_ASYNC_PREFIX.exec(rest);
+  if (asyncMatch) rest = rest.slice(asyncMatch[0].length);
+
+  let fn = '';
+  let loc = rest;
+  if (rest.endsWith(')')) {
+    const openParen = rest.lastIndexOf('(');
+    if (openParen > 0 && /\s/.test(rest[openParen - 1] ?? '')) {
+      fn = rest.slice(0, openParen).trim();
+      loc = rest.slice(openParen + 1, -1);
+    } else {
+      loc = rest.slice(0, -1);
+    }
+  }
+  const parsed = splitLocation(loc);
+  if (!parsed) return null;
+  return { fn, ...parsed };
+}
+
+function parseSpiderMonkeyFrame(
+  trimmed: string,
+): { fn: string; file: string; line: number; column: number } | null {
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx < 0) return null;
+  const fn = trimmed.slice(0, atIdx).trim();
+  const parsed = splitLocation(trimmed.slice(atIdx + 1));
+  if (!parsed) return null;
+  return { fn, ...parsed };
+}
+
+/** Parses one stack trace line into a generated frame, or `null` for header/non-frame lines. */
+export function parseStackFrame(rawLine: string): ParsedFrame | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed || trimmed.length > MAX_FRAME_LINE_LENGTH) return null;
+  const parsed = parseV8Frame(trimmed) ?? parseSpiderMonkeyFrame(trimmed);
+  if (!parsed) return null;
   return {
     raw: rawLine,
-    fn,
-    file,
-    pathname: framePathname(file),
-    line,
-    column,
+    fn: parsed.fn,
+    file: parsed.file,
+    pathname: framePathname(parsed.file),
+    line: parsed.line,
+    column: parsed.column,
   };
 }
 

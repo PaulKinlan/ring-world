@@ -84,11 +84,17 @@ function stackCell(r: Record<string, unknown>): string {
   return best ? `<pre>${esc(best)}</pre>` : '';
 }
 
+function formatUtc(ms: number): string {
+  if (!Number.isFinite(ms)) return String(ms);
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? String(ms) : d.toISOString().replace('T', ' ').slice(0, 19);
+}
+
 function cell(col: string, v: unknown, row: Record<string, unknown>): string {
   if (col === 'stack') return stackCell(row);
   if (v === null || v === undefined) return '';
   if ((col === 'received_at' || col === 'last_seen') && typeof v === 'number') {
-    return esc(new Date(v).toISOString().replace('T', ' ').slice(0, 19));
+    return esc(formatUtc(v));
   }
   const s = String(v);
   return col === 'body_json' ? `<pre>${esc(s)}</pre>` : esc(s);

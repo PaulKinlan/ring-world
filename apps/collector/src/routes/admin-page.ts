@@ -98,8 +98,11 @@ async function api(path, params = {}) {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries({ db: $('db').value, ...params })) if (v !== '' && v != null) p.set(k, v);
   const res = await fetch(API + path + '?' + p, { credentials: 'same-origin' });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error || res.statusText);
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch {}
+  if (!res.ok) throw new Error((body && body.error) || ('HTTP ' + res.status + (res.statusText ? ' ' + res.statusText : '')));
+  if (body == null) throw new Error('Unexpected non-JSON response (HTTP ' + res.status + ')');
   return body;
 }
 

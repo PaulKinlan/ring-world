@@ -50,13 +50,27 @@ const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_
 
 /** `15m`, `24h`, `7d`, epoch ms, or an ISO time, to epoch ms. */
 export function parseTime(text: string, now: number): number {
-  const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(text.trim());
-  if (m) return now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
-  if (text === 'all') return 0;
-  if (/^\d{10,}$/.test(text)) return Number(text);
-  if (/^\d{4}-\d{2}-\d{2}/.test(text)) {
-    const t = Date.parse(text);
-    if (!Number.isNaN(t)) return t;
+  const trimmed = text.trim();
+  const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(trimmed);
+  if (m) {
+    const delta = Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+    const t = now - delta;
+    if (!Number.isFinite(delta) || !Number.isFinite(t)) {
+      throw new BadRequest(`time out of range: "${text}"`);
+    }
+    return t;
+  }
+  if (trimmed === 'all') return 0;
+  if (/^\d{10,}$/.test(trimmed)) {
+    const t = Number(trimmed);
+    if (!Number.isSafeInteger(t)) {
+      throw new BadRequest(`time out of range: "${text}"`);
+    }
+    return t;
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    const t = Date.parse(trimmed);
+    if (Number.isFinite(t)) return t;
   }
   throw new BadRequest(`expected 30s, 10m, 2h, 1d, epoch ms or an ISO time, got "${text}"`);
 }
@@ -65,7 +79,9 @@ export function parseTime(text: string, now: number): number {
 function parseCursor(text: string, now: number): { t: number; key?: string } {
   const comma = text.indexOf(',');
   if (comma < 0) return { t: parseTime(text, now) };
-  return { t: parseTime(text.slice(0, comma), now), key: text.slice(comma + 1) };
+  const key = text.slice(comma + 1);
+  if (!key) throw new BadRequest(`before: empty cursor key in "${text}"`);
+  return { t: parseTime(text.slice(0, comma), now), key };
 }
 
 function num(name: string, text: string | null): number | undefined {
@@ -82,11 +98,15 @@ export function parseQuery(params: URLSearchParams, now: number): Query {
   const since = str('since');
   const before = str('before');
   const limit = Math.floor(num('limit', params.get('limit')) ?? DEFAULT_LIMIT);
+  const rawOffset = Math.floor(num('offset', params.get('offset')) ?? 0);
+  if (!Number.isSafeInteger(rawOffset)) {
+    throw new BadRequest('offset: out of range');
+  }
   return {
     db,
     since: since === undefined ? undefined : parseTime(since, now),
     before: before === undefined ? undefined : parseCursor(before, now),
-    offset: Math.floor(num('offset', params.get('offset')) ?? 0),
+    offset: rawOffset,
     limit: Math.max(1, Math.min(MAX_LIMIT, limit)),
     session: str('session'),
     name: str('name'),

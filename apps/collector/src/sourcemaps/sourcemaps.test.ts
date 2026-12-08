@@ -13,6 +13,7 @@ import {
   lookupPosition,
   normaliseSourcePath,
   parseSourceMap,
+  parseStackFrame,
   privateMapPath,
   resolveStack,
   type SourceMapStore,
@@ -270,10 +271,97 @@ describe('private source map store and public path guard', () => {
     expect(isBlockedSourceMapPath('/assets/main-3f9a1c2b.js.map')).toBe(true);
     expect(isBlockedSourceMapPath('/assets/main.JS.MAP')).toBe(true);
     expect(isBlockedSourceMapPath('/assets/main.js%2emap')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/main.js%252emap')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/main.js.map/.')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/main.js.map/foo/..')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/main.js.map%00')).toBe(true);
     expect(isBlockedSourceMapPath('/__sourcemaps__')).toBe(true);
     expect(isBlockedSourceMapPath('/__sourcemaps__/assets/main.js.map')).toBe(true);
+    expect(isBlockedSourceMapPath('//__sourcemaps__/assets/main.js')).toBe(true);
+    expect(isBlockedSourceMapPath('/./__sourcemaps__/assets/main.js')).toBe(true);
+    expect(isBlockedSourceMapPath('/assets/../__sourcemaps__/assets/main.js')).toBe(true);
+    expect(isBlockedSourceMapPath('/__sourcemaps__/../index.html')).toBe(true);
+    expect(isBlockedSourceMapPath('/%255f%255fsourcemaps%255f%255f/assets/main.js')).toBe(true);
+    expect(isBlockedSourceMapPath('/%E0%A4%A/%5f%5fsourcemaps%5f%5f/assets/main.js')).toBe(true);
+    expect(isBlockedSourceMapPath('/\\__sourcemaps__\\assets\\main.js')).toBe(true);
     expect(isBlockedSourceMapPath('/assets/main-3f9a1c2b.js')).toBe(false);
+    expect(isBlockedSourceMapPath('/assets/sitemap.xml')).toBe(false);
     expect(isBlockedSourceMapPath('/r/amber-hollow')).toBe(false);
+  });
+
+  it('guards NaN/non-finite store limits and cancels non-OK asset bodies (#680)', async () => {
+    let errorBodyCancelled = false;
+    const errorStream = new ReadableStream<Uint8Array>({
+      cancel() {
+        errorBodyCancelled = true;
+      },
+    });
+    const mapJson = makeTestMap(
+      [{ genLine: 0, genCol: 0, sourceIdx: 0, origLine: 0, origCol: 0 }],
+      ['src/a.ts'],
+    );
+    let fetches = 0;
+    const assets: Pick<Fetcher, 'fetch'> = {
+      async fetch(input) {
+        fetches++;
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('/missing.js.map')) {
+          return new Response(errorStream, { status: 404 });
+        }
+        return new Response(mapJson, { status: 200 });
+      },
+    };
+
+    const store = createAssetsMapStore(assets, 'https://arcward.app', {
+      maxEntries: Number.NaN,
+      maxMapBytes: Number.NaN,
+    });
+    expect(await store.get('/assets/missing.js')).toBeNull();
+    expect(errorBodyCancelled).toBe(true);
+
+    // LRU cap still falls back to DEFAULT_MAX_CACHED_MAPS (32) rather than disabling eviction.
+    for (let i = 0; i < 34; i++) {
+      expect(await store.get(`/assets/chunk-${i}.js`)).not.toBeNull();
+    }
+    const fetchesBeforeRecheck = fetches;
+    expect(await store.get('/assets/chunk-0.js')).not.toBeNull();
+    expect(fetches).toBe(fetchesBeforeRecheck + 1);
+  });
+
+  it('parses V8/SM frames in linear time without regex ReDoS (#680)', () => {
+    expect(
+      parseStackFrame('    at Object.fn (alias) (https://arcward.app/assets/a.js:12:34)'),
+    ).toEqual({
+      raw: '    at Object.fn (alias) (https://arcward.app/assets/a.js:12:34)',
+      fn: 'Object.fn (alias)',
+      file: 'https://arcward.app/assets/a.js',
+      pathname: '/assets/a.js',
+      line: 12,
+      column: 34,
+    });
+    expect(parseStackFrame('@https://arcward.app/assets/anon.js:3:4')).toEqual({
+      raw: '@https://arcward.app/assets/anon.js:3:4',
+      fn: '',
+      file: 'https://arcward.app/assets/anon.js',
+      pathname: '/assets/anon.js',
+      line: 3,
+      column: 4,
+    });
+    expect(
+      parseStackFrame('fn@https://arcward.app/assets/a.js:999999999999999999999:1'),
+    ).toBeNull();
+
+    // Adversarial backtracking shapes must complete in linear time (budget: < 5 ms; test allows 10x+).
+    const adversarialV8 = `    at ${'a ('.repeat(1200)}https://arcward.app/assets/a.js:1`;
+    const adversarialSm = `${'a@'.repeat(1200)}https://arcward.app/assets/a.js:1`;
+    const oversized = `    at f (https://arcward.app/assets/${'x'.repeat(5000)}.js:1:1)`;
+    const t0 = performance.now();
+    expect(parseStackFrame(adversarialV8)).toBeNull();
+    expect(parseStackFrame(adversarialSm)).toBeNull();
+    expect(parseStackFrame(oversized)).toBeNull();
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(500);
   });
 
   it('rejects traversal, URL-encodes double-encoded segments, and enforces streaming byte limits', async () => {

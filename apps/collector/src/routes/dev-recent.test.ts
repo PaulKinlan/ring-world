@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
-import { handleAdminApi } from './admin-api.ts';
+import { BadRequest, handleAdminApi, parseQuery, parseTime } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
 import { handleDevRecent } from './dev-recent.ts';
 
@@ -102,6 +102,33 @@ describe('resolved_stack display in dev-recent and admin (#249)', () => {
     const pageHtml = adminPage('paul@example.com', 'dev');
     expect(pageHtml).toContain('r.resolved_stack');
     expect(pageHtml).toContain('raw stack');
+    expect(pageHtml).toContain('Unexpected non-JSON response');
     db.close();
+  });
+
+  it('does not crash /_/dev/recent on out-of-range numeric timestamps (#680)', async () => {
+    const { db, d1 } = makeD1();
+    db.prepare(
+      `INSERT INTO errors
+        (id, fingerprint, first_seen, last_seen, count, message, stack, resolved_stack, build, thread, session)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run('e-bad', 'fp-bad', 1e20, 1e20, 1, 'corrupt timestamp', null, null, 'b1', 'main', 's1');
+    const env = { OBS_DB: d1, ENV: 'dev' } as unknown as Env;
+    const res = await handleDevRecent(env);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('corrupt timestamp');
+    db.close();
+  });
+
+  it('rejects overflowing time/offset values and empty cursor keys (#680)', () => {
+    expect(() => parseTime(`${'9'.repeat(400)}s`, 1_700_000_000_000)).toThrow(BadRequest);
+    expect(() => parseTime('9'.repeat(20), 1_700_000_000_000)).toThrow(BadRequest);
+    expect(() =>
+      parseQuery(new URLSearchParams('before=1700000000000,'), 1_700_000_000_000),
+    ).toThrow(BadRequest);
+    expect(() => parseQuery(new URLSearchParams('offset=1e30'), 1_700_000_000_000)).toThrow(
+      BadRequest,
+    );
   });
 });
