@@ -13,7 +13,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "golden:update": "node golden/pin.ts",
+    "bench": "vitest bench --run",
+    "bench:node": "node bench/node-plain.ts"
   },
   "devDependencies": {
     "@arcward/testkit": "workspace:*"
