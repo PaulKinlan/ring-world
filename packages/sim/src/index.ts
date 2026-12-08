@@ -44,7 +44,7 @@ export {
   placePlayer,
   setPlayerGround,
 } from './player/system.ts';
-export type { SurveyResultWithWater, SurveyWater } from './survey/survey.ts';
+export type { SurveyWater } from './survey/survey.ts';
 export {
   FLOAT_FEET_DEPTH_M,
   SIM_WATER_METRIC,

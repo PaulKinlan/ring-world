@@ -33,9 +33,9 @@ export const SWIM_DEPTH_M = 1.4;
 export const SWIM_EXIT_DEPTH_M = 1.25;
 /** Land speed is multiplied by this at swimming depth when wading (1 at 0.4 m). */
 export const WADE_SLOWEST_FACTOR = 0.4;
-/** Swim speeds through still water (run held: faster). */
-export const SWIM_SPEED_MPS = 1.2;
-export const SWIM_RUN_SPEED_MPS = 2.0;
+/** Swim speeds through still water (21: 1 m/s; run held: faster). */
+export const SWIM_SPEED_MPS = 1.0;
+export const SWIM_RUN_SPEED_MPS = 1.8;
 /** Speed of rising (jump held) and diving (crouch held). */
 export const SWIM_VERTICAL_MPS = 1.2;
 /** Where a resting swimmer floats: feet this far under the surface (eyes 0.3 m above it). */

@@ -7,24 +7,13 @@ import {
   type RingSpec,
   type SurveyResult,
   type Water,
-  type WaterKind,
 } from '@arcward/core';
 import { type RingContext, raycastGround, sampleCoarse } from '@arcward/worldgen';
 import type { View } from '../core/types.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
 
-/**
- * The water a survey ray lands on. Local mirror of the optional `SurveyResult.water` field
- * asked of the planning agent for `@arcward/core`; swap to the core type once it lands.
- */
-export interface SurveyWater {
-  kind: Exclude<WaterKind, 'none' | 'groundwater'>;
-  /** Depth over the bed where the ray meets the surface, metres. */
-  depthM: number;
-}
-
-/** A survey result that may carry the water the ray met (`?flags=sim-water`). */
-export type SurveyResultWithWater = SurveyResult & { water?: SurveyWater };
+/** The water a survey ray lands on (`SurveyResult.water`, 35). */
+export type SurveyWater = NonNullable<SurveyResult['water']>;
 
 /** Upper bound for local flat-frame ground raycasts (50 km). */
 export const GROUND_SURVEY_MAX_M = 50_000;
@@ -73,7 +62,7 @@ export function surveyView(
   ctx: RingContext,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
-): SurveyResultWithWater {
+): SurveyResult {
   const dir = viewDirection(view.yaw, view.pitch);
   const halfW = ctx.spec.widthM * 0.5;
   const span = bandRaySpan(view.pos.u, dir[1], halfW, groundSurveyRangeM(ctx.spec));
@@ -94,7 +83,7 @@ export function surveyView(
     const groundHit = raycastGround(ctx, startPos, dir, tEnd - tStart);
     if (groundHit.hit && Math.abs(groundHit.pos.u) <= halfW + 1e-6) {
       const distanceM = tStart + groundHit.distM;
-      const result: SurveyResultWithWater = {
+      const result: SurveyResult = {
         kind: 'ground',
         sector: sectorNameAt(ctx.spec, absS(groundHit.pos), groundHit.pos.u),
         material: groundHit.material,
@@ -140,7 +129,7 @@ function waterOnRay(
   hitPos: RingPos,
   hitDistM: number,
   water: Water,
-  out: SurveyResultWithWater,
+  out: SurveyResult,
 ): void {
   const atHit = surfaceWater(water, hitPos);
   if (!atHit) return;
