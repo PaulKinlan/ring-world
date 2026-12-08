@@ -19,6 +19,6 @@
    - `packages/obs/src/network.test.ts`
 
 ## Verification
-- `pnpm --filter @arcward/obs exec vitest run --project node`: `9 passed (9)` files, `74 passed (74)` tests (`432 ms`).
+- `pnpm --filter @arcward/obs test` (`Node` + `chromium-isolated`): `12 passed (12)` files, `83 passed (83)` tests (`2.14 s`), including `hub.browser.test.ts` (`4/4`, `76 ms`), `unclean-exit/watch.browser.test.ts` (`4/4`, `352 ms`), and `gpu.browser.test.ts` (`1/1`, `560 ms`).
 - `node tools/check/src/cli.ts`: passed (`layers, imports, determinism, task files, wgsl`).
 - `pnpm turbo run typecheck lint --force`: `50/50` tasks successful (`4.64 s`).
