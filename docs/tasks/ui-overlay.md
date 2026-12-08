@@ -19,8 +19,9 @@ overlay path that must always work; HTML-in-canvas comes later).
 
 ## Consumes
 
-`formatAddress` from `address`; an `obs` sink for the HUD; ring presets (names only:
-`great`, `orbital`, `small`, `tuned`); messages to sim (`setTimeScale`, `setTime`,
+`formatAddress` from `address`; an `obs` sink for the HUD; ring presets as a list of
+`{ id, name }` given by `app-shell` (from `ringClasses` in `content`; the list is open,
+so no class name is written in this package); messages to sim (`setTimeScale`, `setTime`,
 `setMode`) through callbacks given by `app-shell`.
 
 ## Produces
