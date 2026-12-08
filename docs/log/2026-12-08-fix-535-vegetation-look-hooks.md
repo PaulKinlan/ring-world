@@ -28,4 +28,4 @@
 
 ## Left unfinished
 
-Draft PR opened while sibling PR `#527` (live `ShadowResources` hook wiring in `terrain/pass.ts`, `groundcover/pass.ts`, and `trees/pass.ts`) is still open; will merge `origin/main` cleanly once `#527` lands (or mark ready once `#527` and `main-red` `#549` clear).
+None. Merged latest `origin/main` (including sibling PR `#527`) cleanly with zero conflicts and verified `pnpm check` before marking PR `#561` ready for review.
