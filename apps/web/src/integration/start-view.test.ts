@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildRing } from '../world.ts';
 import { openStart, START_PITCH_RAD } from './start-view.ts';
 
-const PRESETS = ['great', 'orbital', 'small', 'tuned', 'bishop'] as const;
+const PRESETS = ['orbital', 'small', 'tuned', 'bishop', 'great'] as const;
 
 describe('openStart', () => {
   for (const cls of PRESETS) {

@@ -27,6 +27,8 @@ const OPEN_RAD = 2 * DEG;
 const EYE_M = 1.7;
 /** Distances along the view at which the ground is sampled, metres. */
 const VIEW_SAMPLES_M = [10, 20, 40, 70, 110, 160, 230, 320, 450, 640, 900, 1300, 1900, 2800, 4000];
+/** Directions either side of straight along the ring that must be open too: the view is wide. */
+const VIEW_SPREAD_RAD = [-40 * DEG, -20 * DEG, 0, 20 * DEG, 40 * DEG];
 /** Pitch above the horizon line, so the arch shows above the ground. */
 export const START_PITCH_RAD = 8 * DEG;
 /** Steepest ground (rise over run, 5 m around) a start may stand on. */
@@ -80,14 +82,24 @@ export function openStart(
         const grad = Math.max(Math.abs(at(s + 5, u) - h), Math.abs(at(s, u + 5) - h)) / 5;
         if (grad > MAX_GRADIENT) continue;
         const eye = h + EYE_M;
+        // Prefer an open view; among open ones, prefer staying near the start.
+        const bonus = (Math.hypot(i, j) / CELLS) * DEG;
         for (const dir of [1, -1]) {
+          // A candidate stops being sampled once it cannot beat the best so far.
+          const limit = found.best ? found.best.score - bonus : Number.POSITIVE_INFINITY;
           let horizon = -Math.PI / 2;
-          for (const d of VIEW_SAMPLES_M) {
-            const a = Math.atan2(at(s + dir * d, u) - eye, d);
-            if (a > horizon) horizon = a;
+          scan: for (const off of VIEW_SPREAD_RAD) {
+            const ds = dir * Math.cos(off);
+            const du = Math.sin(off);
+            for (const d of VIEW_SAMPLES_M) {
+              const a = Math.atan2(at(s + ds * d, u + du * d) - eye, d);
+              if (a > horizon) {
+                horizon = a;
+                if (Math.max(horizon, -OPEN_RAD) >= limit) break scan;
+              }
+            }
           }
-          // Prefer an open view; among open ones, prefer staying near the start.
-          const score = Math.max(horizon, -OPEN_RAD) + (Math.hypot(i, j) / CELLS) * DEG;
+          const score = Math.max(horizon, -OPEN_RAD) + bonus;
           if (!found.best || score < found.best.score) {
             found.best = { s, u, h, yaw: dir > 0 ? 0 : Math.PI, horizon, score };
           }
