@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Arcward · Notable Features Workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d1015;
+        --panel: #151a22;
+        --border: #273040;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 320px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label.row {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      input[type='text'],
+      input[type='number'] {
+        background: #0b0e13;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 7px;
+        font: inherit;
+      }
+      input[type='range'] {
+        width: 100%;
+      }
+      output {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--accent);
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+      .canvas-wrap {
+        background: #07090d;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 4px;
+        cursor: crosshair;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .swatch {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .swatch i {
+        display: inline-block;
+        width: 11px;
+        height: 11px;
+        border-radius: 99px;
+      }
+      #stats,
+      #hover {
+        white-space: pre-wrap;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: var(--muted);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .table-wrap {
+        max-height: 260px;
+        overflow: auto;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11.5px;
+      }
+      th,
+      td {
+        padding: 5px 8px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+      }
+      th {
+        color: var(--accent);
+        position: sticky;
+        top: 0;
+        background: var(--panel);
+      }
+      tr:hover {
+        background: rgba(56, 189, 248, 0.08);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring &amp; Seed</legend>
+          <label>
+            Ring class <output name="classOut"></output>
+            <input type="range" name="classIdx" min="0" max="4" step="1" value="0" />
+          </label>
+          <label>
+            Seed index <output name="seedOut"></output>
+            <input type="range" name="seedIdx" min="1" max="100" step="1" value="1" />
+          </label>
+          <label>
+            Ring name (override)
+            <input type="text" name="name" value="" placeholder="auto from seed" />
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Sector</legend>
+          <label>
+            Sector i (along s) <output name="secIOut"></output>
+            <input type="range" name="secI" min="0" max="64" step="1" value="0" />
+          </label>
+          <label>
+            Sector j (across u) <output name="secJOut"></output>
+            <input type="range" name="secJ" min="0" max="0" step="1" value="0" />
+          </label>
+          <label>
+            Min score floor <output name="minScoreOut"></output>
+            <input type="range" name="minScore" min="0" max="0.9" step="0.05" value="0" />
+          </label>
+          <label class="row">
+            <span>Show walking sample near click</span>
+            <input type="checkbox" name="showWalking" checked />
+          </label>
+          <button type="button" id="findDry" style="background:#1e293b;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:5px 9px;font:12px system-ui,sans-serif;cursor:pointer;">Find scenic dry sector</button>
+        </fieldset>
+
+        <div id="stats"></div>
+      </form>
+
+      <section class="stage">
+        <div class="canvas-wrap">
+          <canvas id="map" width="960" height="440"></canvas>
+          <div class="legend" id="legend"></div>
+        </div>
+        <div id="hover">Move or click on the sector map to inspect features and 250 m walking landmarks.</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>ID</th>
+                <th>Kind</th>
+                <th>Score</th>
+                <th>Elev (m)</th>
+                <th>Radius (m)</th>
+                <th>s (km)</th>
+                <th>u (km)</th>
+                <th>nameSeed</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { TILE_BASE_M } from '@arcward/core';
+      import { presets, ringSpecFromName, sectorSizeM } from '@arcward/ringspec';
+      import {
+        baseHeightAt,
+        featuresNear,
+        heightAt,
+        ringContext,
+        sampleCoarse,
+        sectorBoundsFor,
+        sectorFeatures,
+      } from '../src/index.ts';
+
+      const RING_CLASSES = ['small', 'tuned', 'orbital', 'bishop', 'great'];
+      const KIND_COLORS = {
+        peak: '#f59e0b',
+        ridge: '#38bdf8',
+        canyon: '#fb7185',
+        basin: '#818cf8',
+        vista: '#34d399',
+        shore: '#fde047',
+        waterfall: '#22d3ee',
+      };
+
+      const form = document.getElementById('controls');
+      const canvas = document.getElementById('map');
+      const g = canvas.getContext('2d');
+      const statsEl = document.getElementById('stats');
+      const hoverEl = document.getElementById('hover');
+      const legendEl = document.getElementById('legend');
+      const rowsEl = document.getElementById('rows');
+
+      for (const [kind, color] of Object.entries(KIND_COLORS)) {
+        if (kind === 'shore' || kind === 'waterfall') continue;
+        const span = document.createElement('span');
+        span.className = 'swatch';
+        const dot = document.createElement('i');
+        dot.style.background = color;
+        span.append(dot, document.createTextNode(kind));
+        legendEl.append(span);
+      }
+
+      const params = new URLSearchParams(location.search);
+      if (params.has('class')) {
+        const idx = RING_CLASSES.indexOf(params.get('class'));
+        if (idx >= 0) form.elements.classIdx.value = String(idx);
+      }
+      if (params.has('seed')) {
+        form.elements.seedIdx.value = params.get('seed');
+      }
+      let pendingUrlI = params.has('i') ? Number(params.get('i')) : null;
+      let pendingUrlJ = params.has('j') ? Number(params.get('j')) : null;
+
+      let currentState = null;
+      let probeClick = null;
+
+      function hypsometricRgb(h, slopeShade) {
+        if (h <= 0) {
+          const depth = Math.min(1, -h / 500);
+          return [14 + (1 - depth) * 18, 42 + (1 - depth) * 46, 86 + (1 - depth) * 62];
+        }
+        let r = 56, gr = 104, b = 58;
+        if (h < 18) {
+          r = 166; gr = 148; b = 104;
+        } else if (h < 320) {
+          const t = h / 320;
+          r = 58 + t * 56; gr = 114 + t * 18; b = 56 + t * 18;
+        } else if (h < 1200) {
+          const t = (h - 320) / 880;
+          r = 114 + t * 52; gr = 118 + t * 24; b = 98 + t * 34;
+        } else {
+          const t = Math.min(1, (h - 1200) / 1400);
+          r = 166 + t * 78; gr = 158 + t * 84; b = 154 + t * 92;
+        }
+        return [
+          Math.max(0, Math.min(255, Math.round(r * slopeShade))),
+          Math.max(0, Math.min(255, Math.round(gr * slopeShade))),
+          Math.max(0, Math.min(255, Math.round(b * slopeShade))),
+        ];
+      }
+
+      function render() {
+        const classIdx = Number(form.elements.classIdx.value);
+        const className = RING_CLASSES[classIdx] ?? 'small';
+        const seedIdx = Number(form.elements.seedIdx.value);
+        const customName = form.elements.name.value.trim();
+        const ringName = customName || `workbench-${className}-s${seedIdx}`;
+
+        form.elements.classOut.value = className;
+        form.elements.seedOut.value = ringName;
+
+        const { spec } = ringSpecFromName(ringName, presets[className]);
+        const S = sectorSizeM(spec);
+        const maxI = Math.max(0, Math.ceil(spec.circumferenceM / S) - 1);
+        const maxJ = Math.max(0, Math.ceil(spec.widthM / (2 * S) + 0.5) - 1);
+
+        form.elements.secI.max = String(maxI);
+        form.elements.secJ.min = String(-maxJ);
+        form.elements.secJ.max = String(maxJ);
+
+        if (pendingUrlI !== null && Number.isFinite(pendingUrlI)) {
+          form.elements.secI.value = String(Math.max(0, Math.min(maxI, Math.round(pendingUrlI))));
+          pendingUrlI = null;
+        }
+        if (pendingUrlJ !== null && Number.isFinite(pendingUrlJ)) {
+          form.elements.secJ.value = String(Math.max(-maxJ, Math.min(maxJ, Math.round(pendingUrlJ))));
+          pendingUrlJ = null;
+        }
+
+        const secI = Math.max(0, Math.min(maxI, Number(form.elements.secI.value)));
+        const secJ = Math.max(-maxJ, Math.min(maxJ, Number(form.elements.secJ.value)));
+        form.elements.secI.value = String(secI);
+        form.elements.secJ.value = String(secJ);
+        form.elements.secIOut.value = `${secI} / ${maxI}`;
+        form.elements.secJOut.value = String(secJ);
+
+        const minScore = Number(form.elements.minScore.value);
+        form.elements.minScoreOut.value = minScore.toFixed(2);
+
+        const ctx = ringContext(spec);
+        const bounds = sectorBoundsFor(spec, secI, secJ);
+
+        const t0 = performance.now();
+        const result = sectorFeatures(ctx, secI, secJ);
+        const genMs = performance.now() - t0;
+
+        const lenS = bounds.sEnd - bounds.sStart;
+        const lenU = bounds.uEnd - bounds.uStart;
+        const maxW = 920;
+        const maxH = 440;
+        const rawAspect = lenS / Math.max(1, lenU);
+        const drawAspect = Math.max(1.3, Math.min(3.4, rawAspect));
+        const mapW = maxW;
+        const mapH = Math.max(220, Math.min(maxH, Math.round(mapW / drawAspect)));
+        canvas.width = mapW;
+        canvas.height = mapH;
+
+        // Rasterize top-down elevation map of sector (i, j)
+        const gw = 220;
+        const gh = Math.max(64, Math.round((gw * mapH) / mapW));
+        const off = document.createElement('canvas');
+        off.width = gw;
+        off.height = gh;
+        const og = off.getContext('2d');
+        const img = og.createImageData(gw, gh);
+        const elev = new Float64Array(gw * gh);
+        const invTile = 1 / TILE_BASE_M;
+        const pixelSpanM = lenS / gw;
+        const useMacro = pixelSpanM > 6000;
+
+        for (let py = 0; py < gh; py++) {
+          const u = bounds.uEnd - ((py + 0.5) / gh) * lenU;
+          const uNorm = u / ctx.halfWidthM;
+          for (let px = 0; px < gw; px++) {
+            const absS = bounds.sStart + ((px + 0.5) / gw) * lenS;
+            if (useMacro) {
+              const macro = sampleCoarse(ctx, absS / spec.circumferenceM, uNorm).heightM;
+              const ts0 = Math.floor(absS * invTile);
+              const fine = baseHeightAt(ctx, ts0, absS - ts0 * TILE_BASE_M, u);
+              elev[py * gw + px] = macro * 0.72 + fine * 0.28;
+            } else {
+              const ts0 = Math.floor(absS * invTile);
+              elev[py * gw + px] = baseHeightAt(ctx, ts0, absS - ts0 * TILE_BASE_M, u);
+            }
+          }
+        }
+
+        const shadeScale = Math.max(120, Math.min(2400, pixelSpanM));
+        for (let py = 0; py < gh; py++) {
+          for (let px = 0; px < gw; px++) {
+            const idx = py * gw + px;
+            const h = elev[idx];
+            const hR = elev[py * gw + Math.min(gw - 1, px + 1)];
+            const hD = elev[Math.min(gh - 1, py + 1) * gw + px];
+            const gx = (hR - h) / shadeScale;
+            const gy = (hD - h) / shadeScale;
+            const shade = Math.max(0.45, Math.min(1.25, 0.92 - gx * 0.45 + gy * 0.35));
+            const [r, gr, b] = hypsometricRgb(h, shade);
+            const p4 = idx * 4;
+            img.data[p4] = r;
+            img.data[p4 + 1] = gr;
+            img.data[p4 + 2] = b;
+            img.data[p4 + 3] = 255;
+          }
+        }
+        og.putImageData(img, 0, 0);
+        g.imageSmoothingEnabled = true;
+        g.drawImage(off, 0, 0, mapW, mapH);
+
+        // Grid overlay + sector border
+        g.strokeStyle = 'rgba(255,255,255,0.09)';
+        g.lineWidth = 1;
+        for (let k = 1; k < 4; k++) {
+          const x = (mapW * k) / 4;
+          const y = (mapH * k) / 4;
+          g.beginPath(); g.moveTo(x, 0); g.lineTo(x, mapH); g.stroke();
+          g.beginPath(); g.moveTo(0, y); g.lineTo(mapW, y); g.stroke();
+        }
+
+        const toPx = (absS, u) => [
+          ((absS - bounds.sStart) / lenS) * mapW,
+          ((bounds.uEnd - u) / lenU) * mapH,
+        ];
+
+        const visible = result.features.filter((f) => f.score >= minScore);
+        const placedBoxes = [{ x: 6, y: 6, w: 375, h: 28 }];
+
+        g.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        g.textBaseline = 'middle';
+
+        // Draw markers first so pill labels never get occluded by dots drawn later.
+        const ptsPx = visible.map((f) => {
+          const fAbsS = f.pos.ts0 * TILE_BASE_M + f.pos.s;
+          return toPx(fAbsS, f.pos.u);
+        });
+        visible.forEach((f, idx) => {
+          const [cx, cy] = ptsPx[idx];
+          const color = KIND_COLORS[f.kind] ?? '#fff';
+          const pxRad = Math.max(7, (f.sizeM / lenS) * mapW);
+          g.strokeStyle = color;
+          g.globalAlpha = 0.45;
+          g.lineWidth = 1.4;
+          g.beginPath();
+          g.arc(cx, cy, pxRad, 0, Math.PI * 2);
+          g.stroke();
+
+          g.globalAlpha = 1;
+          g.fillStyle = color;
+          g.beginPath();
+          g.arc(cx, cy, idx < 5 ? 5 : 3.8, 0, Math.PI * 2);
+          g.fill();
+          g.strokeStyle = '#07090d';
+          g.lineWidth = 1.5;
+          g.stroke();
+        });
+
+        visible.forEach((f, idx) => {
+          const [cx, cy] = ptsPx[idx];
+          const color = KIND_COLORS[f.kind] ?? '#fff';
+          const label = `#${idx + 1} ${f.kind} ${f.score.toFixed(2)}`;
+          const tw = g.measureText(label).width + 10;
+          const th = 17;
+          const candidates = [
+            [cx + 9, cy - th * 0.5 - 6],
+            [cx - tw - 9, cy - th * 0.5 - 6],
+            [cx + 9, cy + 8],
+            [cx - tw - 9, cy + 8],
+            [cx - tw * 0.5, cy - th - 9],
+            [cx - tw * 0.5, cy + 10],
+          ];
+          let chosen = null;
+          for (const [rawX, rawY] of candidates) {
+            const bx = Math.max(4, Math.min(mapW - tw - 4, rawX));
+            const by = Math.max(4, Math.min(mapH - th - 4, rawY));
+            const hits = placedBoxes.some(
+              (b) => bx < b.x + b.w + 3 && bx + tw + 3 > b.x && by < b.y + b.h + 3 && by + th + 3 > b.y,
+            );
+            if (!hits) {
+              chosen = { x: bx, y: by, w: tw, h: th };
+              break;
+            }
+          }
+          if (chosen) {
+            placedBoxes.push(chosen);
+            g.fillStyle = 'rgba(7, 9, 13, 0.88)';
+            g.fillRect(chosen.x, chosen.y, tw, th);
+            g.strokeStyle = color;
+            g.lineWidth = 1;
+            g.strokeRect(chosen.x, chosen.y, tw, th);
+            g.fillStyle = '#f8fafc';
+            g.fillText(label, chosen.x + 5, chosen.y + th * 0.5);
+          }
+        });
+
+        // Optional 250 m walking-scale circle overlay around click point
+        if (probeClick && form.elements.showWalking.checked) {
+          const near = featuresNear(ctx, probeClick, 250);
+          const pAbsS = probeClick.ts0 * TILE_BASE_M + probeClick.s;
+          const [px, py] = toPx(pAbsS, probeClick.u);
+          g.strokeStyle = '#f8fafc';
+          g.lineWidth = 1.5;
+          g.setLineDash([4, 3]);
+          g.beginPath();
+          g.arc(px, py, Math.max(10, (250 / lenS) * mapW), 0, Math.PI * 2);
+          g.stroke();
+          g.setLineDash([]);
+          for (const nf of near) {
+            const nAbsS = nf.pos.ts0 * TILE_BASE_M + nf.pos.s;
+            const [nxp, nyp] = toPx(nAbsS, nf.pos.u);
+            g.fillStyle = '#ffffff';
+            g.beginPath();
+            g.arc(nxp, nyp, 3, 0, Math.PI * 2);
+            g.fill();
+          }
+        }
+
+        // Title watermark
+        g.fillStyle = 'rgba(7, 9, 13, 0.78)';
+        g.fillRect(8, 8, 360, 22);
+        g.fillStyle = '#e2e8f0';
+        g.fillText(
+          `${className} · ${ringName} · sec(${secI},${secJ}) · ${(lenS / 1000).toFixed(0)}x${(lenU / 1000).toFixed(0)} km`,
+          14,
+          19,
+        );
+
+        const hist = {};
+        for (const f of visible) hist[f.kind] = (hist[f.kind] ?? 0) + 1;
+        statsEl.textContent = [
+          `ringKey: ${result.ringKey}`,
+          `sector size S: ${(S / 1000).toFixed(1)} km`,
+          `sector span: ${(lenS / 1000).toFixed(1)} km x ${(lenU / 1000).toFixed(1)} km`,
+          `sectorFeatures(): ${genMs.toFixed(2)} ms`,
+          `features: ${visible.length}/${result.features.length}`,
+          `kinds: ${Object.entries(hist).map(([k, v]) => `${k}=${v}`).join(' ') || 'none'}`,
+        ].join('\n');
+
+        rowsEl.innerHTML = '';
+        visible.forEach((f, idx) => {
+          const tr = document.createElement('tr');
+          const fAbsS = f.pos.ts0 * TILE_BASE_M + f.pos.s;
+          tr.innerHTML = `<td>#${idx + 1}</td><td>${f.id}</td><td style="color:${KIND_COLORS[f.kind] ?? '#fff'}">${f.kind}</td><td>${f.score.toFixed(3)}</td><td>${f.pos.h.toFixed(1)}</td><td>${f.sizeM}</td><td>${(fAbsS / 1000).toFixed(2)}</td><td>${(f.pos.u / 1000).toFixed(2)}</td><td>${f.nameSeed}</td>`;
+          rowsEl.append(tr);
+        });
+
+        currentState = { ctx, bounds, lenS, lenU, mapW, mapH, visible };
+      }
+
+      canvas.addEventListener('pointermove', (ev) => {
+        if (!currentState) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = ((ev.clientX - rect.left) / rect.width) * currentState.mapW;
+        const y = ((ev.clientY - rect.top) / rect.height) * currentState.mapH;
+        const absS = currentState.bounds.sStart + (x / currentState.mapW) * currentState.lenS;
+        const u = currentState.bounds.uEnd - (y / currentState.mapH) * currentState.lenU;
+        let closest = null;
+        let bestD = Infinity;
+        for (const f of currentState.visible) {
+          const fs = f.pos.ts0 * TILE_BASE_M + f.pos.s;
+          const fx = ((fs - currentState.bounds.sStart) / currentState.lenS) * currentState.mapW;
+          const fy = ((currentState.bounds.uEnd - f.pos.u) / currentState.lenU) * currentState.mapH;
+          const d = Math.hypot(fx - x, fy - y);
+          if (d < bestD && d < 20) {
+            bestD = d;
+            closest = f;
+          }
+        }
+        if (closest) {
+          hoverEl.textContent = `Feature id=${closest.id} ${closest.kind} score=${closest.score.toFixed(3)} h=${closest.pos.h.toFixed(1)} m sizeM=${closest.sizeM} m nameSeed=${closest.nameSeed}`;
+        } else {
+          const ts0 = Math.floor(absS / TILE_BASE_M);
+          const s = absS - ts0 * TILE_BASE_M;
+          hoverEl.textContent = `s=${(absS / 1000).toFixed(2)} km (ts0=${ts0}, s=${s.toFixed(1)} m), u=${(u / 1000).toFixed(2)} km`;
+        }
+      });
+
+      canvas.addEventListener('click', (ev) => {
+        if (!currentState) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = ((ev.clientX - rect.left) / rect.width) * currentState.mapW;
+        const y = ((ev.clientY - rect.top) / rect.height) * currentState.mapH;
+        const absS = currentState.bounds.sStart + (x / currentState.mapW) * currentState.lenS;
+        const u = currentState.bounds.uEnd - (y / currentState.mapH) * currentState.lenU;
+        const ts0 = Math.floor(absS / TILE_BASE_M);
+        probeClick = { ts0, s: absS - ts0 * TILE_BASE_M, u, h: 0 };
+        render();
+        const near = featuresNear(currentState.ctx, probeClick, 250);
+        hoverEl.textContent = `featuresNear(250 m): ${near.length} feature(s) — ${near.slice(0, 4).map((f) => `${f.kind}(${f.score.toFixed(2)})`).join(', ')}`;
+      });
+
+      document.getElementById('findDry').addEventListener('click', () => {
+        if (!currentState) return;
+        const classIdx = Number(form.elements.classIdx.value);
+        const className = RING_CLASSES[classIdx] ?? 'small';
+        const seedIdx = Number(form.elements.seedIdx.value);
+        const customName = form.elements.name.value.trim();
+        const ringName = customName || `workbench-${className}-s${seedIdx}`;
+        const { spec } = ringSpecFromName(ringName, presets[className]);
+        const ctx = currentState.ctx;
+        const S = sectorSizeM(spec);
+        const nTiles = Math.round(spec.circumferenceM / TILE_BASE_M);
+        const maxI = Math.max(0, Math.ceil(spec.circumferenceM / S) - 1);
+        const step = Math.max(1, Math.floor(nTiles / 350));
+        const startI = Number(form.elements.secI.value);
+        for (let k = 1; k <= 350; k++) {
+          const ts0 = (startI * Math.floor(S / TILE_BASE_M) + k * step * 7) % nTiles;
+          const u = (((k * 41) % 100) / 100 - 0.5) * spec.widthM * 0.85;
+          if (heightAt(ctx, ts0, 16, u) > 40) {
+            const ni = Math.min(maxI, Math.floor((ts0 * TILE_BASE_M + 16) / S));
+            const nj = Math.round(u / S);
+            if (sectorFeatures(ctx, ni, nj).features.length >= 6) {
+              form.elements.secI.value = String(ni);
+              form.elements.secJ.value = String(nj);
+              probeClick = null;
+              render();
+              return;
+            }
+          }
+        }
+      });
+
+      form.addEventListener('input', render);
+      render();
+    </script>
+  </body>
+</html>

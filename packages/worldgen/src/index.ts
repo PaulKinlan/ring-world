@@ -31,6 +31,12 @@ export {
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
 export {
+  featuresNear,
+  type SectorBounds,
+  sectorBoundsFor,
+  sectorFeatures,
+} from './features/index.ts';
+export {
   PLANT_CELL_AREA_M2,
   PLANT_CELL_SIZE_M,
   PLANT_CELLS_PER_TILE,
