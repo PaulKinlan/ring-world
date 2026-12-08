@@ -1,5 +1,5 @@
 // Time: pause, speed (1x to 100,000x on a log slider), and time of day.
-import { collapsibleHeader, h, setAttr, setText, uid } from '../../dom.ts';
+import { collapsibleHeader, h, uid } from '../../dom.ts';
 import { formatDayClock, formatScale, scaleToSlider, sliderToScale } from '../../format.ts';
 import type { Panel } from '../../types.ts';
 
@@ -55,6 +55,12 @@ const panel: Panel = {
     const win = el.ownerDocument.defaultView;
     let dragging: HTMLInputElement | null = null;
     let dragPointerId: number | null = null;
+    let lastSpeedVal = '';
+    let lastScaleText = '';
+    let lastPaused: boolean | null = null;
+    let lastDayVal = '';
+    let lastClockText = '';
+    let lastSummaryText = '';
     const onGlobalEnd = (e: PointerEvent) => {
       if (dragging) endDrag(dragging, e.pointerId);
     };
@@ -72,6 +78,8 @@ const panel: Panel = {
           // Ignore if the browser already released capture.
         }
       }
+      if (s === speed) lastSpeedVal = '';
+      else lastDayVal = '';
       dragging = null;
       dragPointerId = null;
       detachGlobal();
@@ -107,8 +115,12 @@ const panel: Panel = {
       if (state.timeScale > 0) resume = state.timeScale;
       setScale(state.timeScale === 0 ? resume : 0);
     });
-    speed.addEventListener('input', () => setScale(sliderToScale(Number(speed.value))));
+    speed.addEventListener('input', () => {
+      lastSpeedVal = '';
+      setScale(sliderToScale(Number(speed.value)));
+    });
     day.addEventListener('input', () => {
+      lastDayVal = '';
       const f = Number(day.value);
       api.setTimeOfDay(f);
       set({ dayFraction: f });
@@ -117,31 +129,57 @@ const panel: Panel = {
     return {
       render(changed) {
         const all = changed.size === 0;
+        if (!all && !changed.has('timeScale') && !changed.has('dayFraction')) return;
         let summaryDirty = all;
         if (all || changed.has('timeScale')) {
           summaryDirty = true;
           const x = state.timeScale;
           const paused = x === 0;
-          setAttr(pause, 'aria-pressed', String(paused));
-          setText(pause, paused ? 'Play' : 'Pause');
+          if (lastPaused !== paused) {
+            lastPaused = paused;
+            pause.setAttribute('aria-pressed', String(paused));
+            pause.textContent = paused ? 'Play' : 'Pause';
+          }
           const shown = paused ? resume : x;
-          if (dragging !== speed) speed.value = String(scaleToSlider(shown));
+          if (dragging !== speed) {
+            const v = String(scaleToSlider(shown));
+            if (lastSpeedVal !== v) {
+              lastSpeedVal = v;
+              speed.value = v;
+            }
+          }
           const scaleText = formatScale(shown);
-          setText(speedOut, scaleText);
-          setAttr(speed, 'aria-valuetext', scaleText);
+          if (lastScaleText !== scaleText) {
+            lastScaleText = scaleText;
+            speedOut.textContent = scaleText;
+            speed.setAttribute('aria-valuetext', scaleText);
+          }
         }
         if (all || changed.has('dayFraction')) {
-          summaryDirty = true;
-          if (dragging !== day) day.value = String(state.dayFraction);
+          if (dragging !== day) {
+            const v = String(state.dayFraction);
+            if (lastDayVal !== v) {
+              lastDayVal = v;
+              day.value = v;
+            }
+          }
           const clockText = formatDayClock(state.dayFraction);
-          setText(dayOut, clockText);
-          setAttr(day, 'aria-valuetext', clockText);
+          if (lastClockText !== clockText) {
+            lastClockText = clockText;
+            summaryDirty = true;
+            dayOut.textContent = clockText;
+            day.setAttribute('aria-valuetext', clockText);
+          }
         }
         if (summaryDirty) {
-          setText(
-            header.summary,
-            `${formatDayClock(state.dayFraction)} · ${formatScale(state.timeScale)}`,
-          );
+          const clock = lastClockText || formatDayClock(state.dayFraction);
+          const scale =
+            state.timeScale === 0 ? 'paused' : lastScaleText || formatScale(state.timeScale);
+          const summaryText = `${clock} · ${scale}`;
+          if (lastSummaryText !== summaryText) {
+            lastSummaryText = summaryText;
+            header.summary.textContent = summaryText;
+          }
         }
       },
       destroy() {

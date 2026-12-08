@@ -45,7 +45,8 @@ const panel: Panel = {
         if (kept.length > ERRORS_KEPT) kept.splice(0, kept.length - ERRORS_KEPT);
         if (added) invalidate();
       },
-      render() {
+      render(changed) {
+        if (changed.size > 0) return;
         if (total === shown) return;
         shown = total;
         if (total === 0) {
