@@ -29,7 +29,7 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
-      - run: pnpm check:all
+      - run: pnpm check:all --concurrency=3
 
   bench:
     runs-on: ubuntu-latest

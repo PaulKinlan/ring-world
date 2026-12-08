@@ -37,7 +37,8 @@ jobs:
           key: turbo-${{ runner.os }}-${{ github.sha }}
           restore-keys: turbo-${{ runner.os }}-
       - name: Checks (affected packages only)
-        run: pnpm check
+        # Three tasks at a time (4-core runner, issue #227).
+        run: pnpm check --concurrency=3
         env:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
           TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}

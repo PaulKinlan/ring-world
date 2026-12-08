@@ -26,4 +26,6 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
-      - run: pnpm check:all
+      # Three tasks at a time: the runner has 4 cores, and unbounded turbo started every
+      # package's browser tests at once, which made timing tests fail (issue #227).
+      - run: pnpm check:all --concurrency=3
