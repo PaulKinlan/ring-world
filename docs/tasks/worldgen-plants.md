@@ -6,6 +6,7 @@ wave: 4
 package: packages/worldgen
 owns:
   - packages/worldgen/src/life/placement/**
+  - packages/worldgen/src/index.ts   # export lines for this task only
 depends_on: [contract-plants, content-plant-species, worldgen-terrain]
 critical_path: true
 size: M
@@ -31,12 +32,14 @@ same address see the same forest and it does not move as they walk towards it.
 - `speciesDensity(ctx, speciesIndex, ts0, s, u): number`: trees per square metre for
   one species (its `densityPerHa`, its limits, its `clumping` as a second noise).
 - `placePlants(ctx, key: TileKey): PlantTile`: for a 256 m tile, a jittered grid of
-  candidate cells (4 m cells; cell hash from `hash3(seed, cellS, cellU)`) accepted
+  candidate cells (4 m cells; cell hash from `hash2(seed32, cellS, cellU)`, with a seed derived per species) accepted
   against `speciesDensity`; height from `heightAt`; yaw, scale, variant and tint from
   further hashes. Candidates belong to the tile that contains their cell origin, so
   tile edges have no doubles and no gaps, including across `ts = 0`.
   Output sorted by a per-plant rank hash (see `PlantTile`).
-- `life/placement/job.ts`: handles `genPlants`.
+- `life/placement/job.ts`: handles `genPlants`, found by the worker's handler glob
+  (`./**/job.ts`, see `worldgen-terrain`); a test starts the worker and checks it
+  serves both `genPlants` and, if `worldgen-tree-shapes` has merged, `genTreeMesh`.
 - Cap: 4,096 plants per tile; if the field asks for more, keep the lowest ranks.
 
 ## Steps

@@ -7,6 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/trees/**
   - packages/render/workbench/trees.html
+  - tools/bench/scenes/great-forest-walk.ts
 depends_on: [contract-plants, render-terrain, worldgen-plants, worldgen-tree-shapes, bench-harness]
 critical_path: true
 size: L

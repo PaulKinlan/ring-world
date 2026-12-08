@@ -7,6 +7,9 @@ package: packages/content
 owns:
   - packages/content/src/life/**
   - packages/content/src/schemas/plant-species.json
+  - packages/content/src/index.ts   # export lines for this task only
+  - packages/content/src/types.ts   # the PlantSpecies type only
+  - packages/content/README.md      # the plant species section only
 depends_on: [content-ring-classes]
 critical_path: false
 size: S

@@ -34,7 +34,8 @@ As in plan section 7: `ringContext`, `heightAt`, `sampleCoarse`, `generateTile`,
 `raycastGround`, plus `groundFor(ctx): Ground` (heightAt and a capsule sweep against
 the height field), and `startWorldgenWorker(scope)` serving `genTile` jobs (and
 `genOverview` once `worldgen-overview` adds it, through a handler registry found by
-`import.meta.glob('./*/job.ts')`).
+`import.meta.glob('./**/job.ts')`, at any depth, so `overview/job.ts` and the plant
+jobs under `life/` register without editing the worker).
 
 M1 layers (plan section 7): builder bands, provinces (jittered grid, blend weights near
 borders), rim spill mountains, fbm plus ridged local terrain with octaves cut by tile
