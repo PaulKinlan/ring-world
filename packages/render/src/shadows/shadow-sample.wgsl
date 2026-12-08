@@ -55,22 +55,26 @@ fn shadowRingOffset(worldPos: vec3<f32>) -> vec2<f32> {
   return shadowRingPos(worldPos).xy;
 }
 
-// One level of the height-field shadow at a ring position. x: visibility accounting for the
-// receiver's height above ground; y: how far the point is towards the level's edge (0..1).
-fn shadowHfLevel(ringPos: vec3<f32>, level: i32) -> vec2<f32> {
-  let lv = shadowU.hfLevel[level];
-  let d = (ringPos.xy - lv.xy) / lv.z;
-  let edge = max(abs(d.x), abs(d.y));
+// Samples one height-field shadow level given its precomputed normalized offset `d` in (-1, 1).
+fn shadowHfSampleLevel(ringPosZ: f32, d: vec2<f32>, level: i32) -> f32 {
   let texels = shadowU.hfInfo.y;
   // Texel k stands for the point (k - texels / 2) texels from the centre.
   let uv = (d * 0.5 * texels + 0.5 * texels + 0.5) / texels;
   let s = textureSampleLevel(shadowHf, shadowLinear, uv, level, 0.0);
   // s.r holds ground visibility; s.g and s.b hold the umbra and penumbra height ceilings (m).
   let span = max(s.b - s.g, 0.05);
-  let t = clamp((ringPos.z - s.g) / span, 0.0, 1.0);
+  let t = clamp((ringPosZ - s.g) / span, 0.0, 1.0);
   let elev = t * t * (3.0 - 2.0 * t);
-  let v = max(s.r, elev);
-  return vec2<f32>(v, edge);
+  return max(s.r, elev);
+}
+
+// One level of the height-field shadow at a ring position. x: visibility accounting for the
+// receiver's height above ground; y: how far the point is towards the level's edge (0..1).
+fn shadowHfLevel(ringPos: vec3<f32>, level: i32) -> vec2<f32> {
+  let lv = shadowU.hfLevel[level];
+  let d = (ringPos.xy - lv.xy) / lv.z;
+  let edge = max(abs(d.x), abs(d.y));
+  return vec2<f32>(shadowHfSampleLevel(ringPos.z, d, level), edge);
 }
 
 // The height-field terrain shadow: the finest level that covers the point, blended
@@ -84,16 +88,20 @@ fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
   var result = 1.0;
   var weight = 1.0;
   for (var i = 0; i < count; i++) {
-    if (shadowU.hfLevel[i].w < 0.5) {
+    let lv = shadowU.hfLevel[i];
+    if (lv.w < 0.5) {
       continue;
     }
-    let s = shadowHfLevel(ringPos, i);
-    if (s.y >= SHADOW_HF_USABLE) {
+    // Check level coverage BEFORE sampling `shadowHf` so distant pixels skip wasted fetches.
+    let d = (ringPos.xy - lv.xy) / lv.z;
+    let edge = max(abs(d.x), abs(d.y));
+    if (edge >= SHADOW_HF_USABLE) {
       continue;
     }
+    let vis = shadowHfSampleLevel(ringPos.z, d, i);
     // This level takes all the weight that is left, less what it hands on near its edge.
-    let keep = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, s.y);
-    result = result - weight * keep * (1.0 - s.x);
+    let keep = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge);
+    result = result - weight * keep * (1.0 - vis);
     weight = weight * (1.0 - keep);
     if (weight <= 0.001) {
       break;
@@ -122,8 +130,8 @@ fn shadowCascadeSample(clip: vec3<f32>, cascade: i32) -> f32 {
 fn shadowCascadeOne(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32 {
   let m = shadowU.cascadeViewProj[cascade];
   // The first row of an orthographic matrix is 1 / half-width, so a texel is 2 / (|row| * texels).
-  let rowLen = length(vec3<f32>(m[0][0], m[1][0], m[2][0]));
-  let texelM = 2.0 * shadowU.cascadeInfo.z / max(rowLen, 1e-9);
+  let r0 = vec3<f32>(m[0][0], m[1][0], m[2][0]);
+  let texelM = 2.0 * shadowU.cascadeInfo.z * inverseSqrt(max(dot(r0, r0), 1e-18));
   let clip = (m * vec4<f32>(worldPos + normal * (texelM * 0.65), 1.0)).xyz;
   // A point off the map (it can only be outside the view) or nearer the star than the map starts is lit.
   if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
@@ -144,7 +152,12 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   if (count <= 0) {
     return 1.0;
   }
-  let dist = length(worldPos);
+  let maxEnd = shadowU.cascadeFar[count - 1];
+  let dist2 = dot(worldPos, worldPos);
+  if (dist2 >= maxEnd * maxEnd) {
+    return 1.0;
+  }
+  let dist = sqrt(dist2);
   for (var i = 0; i < count; i++) {
     let end = shadowU.cascadeFar[i];
     if (dist >= end) {
