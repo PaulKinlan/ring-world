@@ -8,6 +8,7 @@
 const PI: f32 = 3.141592653589793;
 const HALF_PI: f32 = 1.5707963267948966;
 const MAX_PACKED_DEPTH_M: f32 = 65000.0;
+const INV_LN2: f32 = 1.4426950408889634;
 
 struct GtaoUniforms {
   // xyz: camera right axis (world local frame), w: 1 / (f / aspect)
@@ -42,38 +43,8 @@ fn ignNoise(p: vec2<f32>) -> f32 {
   return fract(m.z * fract(dot(p, m.xy)));
 }
 
-fn loadViewPos(fullCoord: vec2<i32>, invFull: vec2<f32>) -> vec4<f32> {
-  let d = textureLoad(depthTex, fullCoord, 0);
-  if (d <= 0.0) {
-    return vec4<f32>(0.0, 0.0, 1e30, 0.0);
-  }
-  let linZ = REVERSED_Z_NEAR_M / d;
-  let uv = (vec2<f32>(fullCoord) + vec2<f32>(0.5)) * invFull;
-  // Remove TAA sub-pixel jitter (`clip.xy += jitter.xy * clip.w`) so horizon math stays unjittered.
-  let ndcX = uv.x * 2.0 - 1.0 - frame.jitter.x;
-  let ndcY = 1.0 - uv.y * 2.0 - frame.jitter.y;
-  return vec4<f32>(
-    ndcX * cfg.camRightAndInvFa.w * linZ,
-    ndcY * cfg.camUpAndInvF.w * linZ,
-    linZ,
-    1.0,
-  );
-}
-
-fn integrateHalfArc(h: f32, n: f32) -> f32 {
-  return 0.25 * (-cos(2.0 * h - n) + cos(n) + 2.0 * h * sin(n));
-}
-
-fn distanceFalloff(distM: f32, radiusM: f32, startRatio: f32) -> f32 {
-  if (distM >= radiusM) {
-    return 0.0;
-  }
-  let startM = radiusM * startRatio;
-  if (distM <= startM) {
-    return 1.0;
-  }
-  let inv = 1.0 - (distM - startM) / max(1e-4, radiusM - startM);
-  return inv * inv;
+fn integrateHalfArcTrig(h: f32, n: f32, cosN: f32, sinN: f32) -> f32 {
+  return 0.25 * (-cos(2.0 * h - n) + cosN + 2.0 * h * sinN);
 }
 
 fn packAoDepth(ao: f32, linZ: f32) -> u32 {
@@ -87,16 +58,15 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let fullSizeI = vec2<i32>(i32(cfg.dims.z), i32(cfg.dims.w));
   let maxFull = fullSizeI - vec2<i32>(1);
-  let invFull = vec2<f32>(1.0 / f32(cfg.dims.z), 1.0 / f32(cfg.dims.w));
   // Checkerboard-free texel center inside the 2x2 internal footprint.
   let centerFull = min(vec2<i32>(gid.xy * 2u), maxFull);
-  let centerSample = loadViewPos(centerFull, invFull);
-  if (centerSample.w <= 0.0) {
+  let centerDepth = textureLoad(depthTex, centerFull, 0);
+  if (centerDepth <= 0.0) {
     textureStore(packedOut, vec2<i32>(gid.xy), vec4<u32>(packAoDepth(1.0, MAX_PACKED_DEPTH_M), 0u, 0u, 0u));
     return;
   }
 
-  let linZ = centerSample.z;
+  let linZ = REVERSED_Z_NEAR_M / centerDepth;
   let fadeStart = cfg.temporalParams.x;
   let fadeEnd = cfg.temporalParams.y;
   if (linZ >= fadeEnd) {
@@ -104,7 +74,21 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let P = centerSample.xyz;
+  // Hoist unprojection affine transform once per thread (saves ~72 ALU ops across 9 taps).
+  let invFull = vec2<f32>(1.0 / f32(cfg.dims.z), 1.0 / f32(cfg.dims.w));
+  let invFa = cfg.camRightAndInvFa.w;
+  let invF = cfg.camUpAndInvF.w;
+  let scaleX = 2.0 * invFull.x * invFa;
+  let biasX = (invFull.x - 1.0 - frame.jitter.x) * invFa;
+  let scaleY = -2.0 * invFull.y * invF;
+  let biasY = (1.0 - invFull.y - frame.jitter.y) * invF;
+
+  let centerFullF = vec2<f32>(centerFull);
+  let P = vec3<f32>(
+    (centerFullF.x * scaleX + biasX) * linZ,
+    (centerFullF.y * scaleY + biasY) * linZ,
+    linZ,
+  );
   let V = normalize(-P);
   let nr = textureLoad(normalRoughTex, centerFull, 0);
   let nWorld = octDecode(nr.rg);
@@ -115,7 +99,9 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   ));
 
   let radiusM = cfg.radiusParams.x;
-  let falloffStart = cfg.radiusParams.y;
+  let radiusM2 = radiusM * radiusM;
+  let startM = radiusM * cfg.radiusParams.y;
+  let invFalloffSpan = 1.0 / max(1e-4, radiusM - startM);
   let maxRadPx = cfg.radiusParams.z;
   let biasRad = cfg.radiusParams.w;
   let sinBias = sin(biasRad);
@@ -132,7 +118,6 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   let steps = max(1u, cfg.controls.y);
   let invSlices = 1.0 / f32(slices);
   let invSteps = 1.0 / f32(steps);
-  let centerFullF = vec2<f32>(centerFull);
   let nLimit = HALF_PI - 1e-4;
 
   var visSum: f32 = 0.0;
@@ -157,10 +142,15 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sinSign = select(-1.0, 1.0, dot(projN, orthoDir) >= 0.0);
     let n = clamp(sinSign * acos(cosGamma), -nLimit, nLimit);
 
-    let minH1 = max(-PI, n - HALF_PI);
-    let maxH2 = min(PI, n + HALF_PI);
-    let cosMinH1 = cos(minH1);
-    let cosMaxH2 = cos(maxH2);
+    // Since n is clamped to [-HALF_PI + 1e-4, HALF_PI - 1e-4], cos(n) >= sin(1e-4) ~= 1e-4 even
+    // for back-facing double-sided foliage where cosGamma < 0; clamp cosN to match clamped n.
+    // cos(n - HALF_PI) == sin(n) and cos(n + HALF_PI) == -sin(n), saving 4 trig calls per slice.
+    let cosN = max(cosGamma, 1e-4);
+    let sinN = sinSign * sqrt(max(0.0, 1.0 - cosN * cosN));
+    let minH1 = n - HALF_PI;
+    let maxH2 = n + HALF_PI;
+    let cosMinH1 = sinN;
+    let cosMaxH2 = -sinN;
     var cosH1 = cosMinH1;
     var cosH2 = cosMaxH2;
 
@@ -171,18 +161,26 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       let deltaPx = dirStepFull * offsetPx;
 
       let cPos = clamp(vec2<i32>(round(centerFullF + deltaPx)), vec2<i32>(0), maxFull);
-      let sPos = loadViewPos(cPos, invFull);
-      if (sPos.w > 0.0) {
-        let diff = sPos.xyz - P;
-        let dist2 = dot(diff, diff);
-        if (dist2 > 1e-6) {
-          let invDist = inverseSqrt(dist2);
-          let dirToSample = diff * invDist;
-          // Reject samples on/below the tangent plane (prevents grazing flat-plane occlusion from integer pixel snapping).
-          if (dot(dirToSample, N) > sinBias) {
-            let distM = dist2 * invDist;
-            let w = distanceFalloff(distM, radiusM, falloffStart);
-            if (w > 0.0) {
+      let dPos = textureLoad(depthTex, cPos, 0);
+      if (dPos > 0.0) {
+        let zPos = REVERSED_Z_NEAR_M / dPos;
+        let dzPos = zPos - linZ;
+        if (abs(dzPos) < radiusM) {
+          let cPosF = vec2<f32>(cPos);
+          let diff = vec3<f32>(
+            (cPosF.x * scaleX + biasX) * zPos - P.x,
+            (cPosF.y * scaleY + biasY) * zPos - P.y,
+            dzPos,
+          );
+          let dist2 = dot(diff, diff);
+          if (dist2 > 1e-6 && dist2 < radiusM2) {
+            let invDist = inverseSqrt(dist2);
+            let dirToSample = diff * invDist;
+            // Reject samples on/below the tangent plane (prevents grazing flat-plane occlusion from integer pixel snapping).
+            if (dot(dirToSample, N) > sinBias) {
+              let distM = dist2 * invDist;
+              let invW = clamp(1.0 - max(0.0, distM - startM) * invFalloffSpan, 0.0, 1.0);
+              let w = invW * invW;
               let hCos = dot(dirToSample, V);
               // Distance-attenuated blend back toward the tangent floor removes halos around thin trunks.
               cosH2 = max(cosH2, mix(cosMaxH2, hCos, w));
@@ -192,17 +190,25 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
 
       let cNeg = clamp(vec2<i32>(round(centerFullF - deltaPx)), vec2<i32>(0), maxFull);
-      let sNeg = loadViewPos(cNeg, invFull);
-      if (sNeg.w > 0.0) {
-        let diff = sNeg.xyz - P;
-        let dist2 = dot(diff, diff);
-        if (dist2 > 1e-6) {
-          let invDist = inverseSqrt(dist2);
-          let dirToSample = diff * invDist;
-          if (dot(dirToSample, N) > sinBias) {
-            let distM = dist2 * invDist;
-            let w = distanceFalloff(distM, radiusM, falloffStart);
-            if (w > 0.0) {
+      let dNeg = textureLoad(depthTex, cNeg, 0);
+      if (dNeg > 0.0) {
+        let zNeg = REVERSED_Z_NEAR_M / dNeg;
+        let dzNeg = zNeg - linZ;
+        if (abs(dzNeg) < radiusM) {
+          let cNegF = vec2<f32>(cNeg);
+          let diff = vec3<f32>(
+            (cNegF.x * scaleX + biasX) * zNeg - P.x,
+            (cNegF.y * scaleY + biasY) * zNeg - P.y,
+            dzNeg,
+          );
+          let dist2 = dot(diff, diff);
+          if (dist2 > 1e-6 && dist2 < radiusM2) {
+            let invDist = inverseSqrt(dist2);
+            let dirToSample = diff * invDist;
+            if (dot(dirToSample, N) > sinBias) {
+              let distM = dist2 * invDist;
+              let invW = clamp(1.0 - max(0.0, distM - startM) * invFalloffSpan, 0.0, 1.0);
+              let w = invW * invW;
               let hCos = dot(dirToSample, V);
               cosH1 = max(cosH1, mix(cosMinH1, hCos, w));
             }
@@ -211,14 +217,21 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
     }
 
-    var h1 = -acos(clamp(cosH1, -1.0, 1.0));
-    var h2 = acos(clamp(cosH2, -1.0, 1.0));
-    // Apply subtle horizon angle bias only away from the tangent plane to eliminate flat-plane striping.
-    h1 = min(0.0, max(minH1, h1 - biasRad));
-    h2 = max(0.0, min(maxH2, h2 + biasRad));
-
-    let maxVis = cos(n) + n * sin(n);
-    let sliceVis = clamp((integrateHalfArc(h1, n) + integrateHalfArc(h2, n)) / max(1e-4, maxVis), 0.0, 1.0);
+    // Fast path: when neither horizon rose above the tangent floor, slice visibility is identically 1.0.
+    var sliceVis: f32 = 1.0;
+    if (cosH1 > cosMinH1 || cosH2 > cosMaxH2) {
+      let rawH1 = select(minH1, -acos(clamp(cosH1, -1.0, 1.0)) - biasRad, cosH1 > cosMinH1);
+      let rawH2 = select(maxH2, acos(clamp(cosH2, -1.0, 1.0)) + biasRad, cosH2 > cosMaxH2);
+      // Apply subtle horizon angle bias only away from the tangent plane to eliminate flat-plane striping.
+      let h1 = min(0.0, max(minH1, rawH1));
+      let h2 = max(0.0, min(maxH2, rawH2));
+      let maxVis = cosN + n * sinN;
+      sliceVis = clamp(
+        (integrateHalfArcTrig(h1, n, cosN, sinN) + integrateHalfArcTrig(h2, n, cosN, sinN)) / max(1e-4, maxVis),
+        0.0,
+        1.0,
+      );
+    }
     visSum = visSum + projNLen * sliceVis;
     weightSum = weightSum + projNLen;
   }
@@ -230,8 +243,9 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   textureStore(packedOut, vec2<i32>(gid.xy), vec4<u32>(packAoDepth(ao, linZ), 0u, 0u, 0u));
 }
 
-// 10x10 shared tile (8x8 workgroup + 1-texel apron) cuts rawTex loads from 576 to 100 per workgroup.
-var<workgroup> tileAoZ: array<u32, 100>;
+// 10x10 unpacked shared tile (8x8 workgroup + 1-texel apron) cuts auxIn loads from 576 to 100
+// and unpack2x16float ops from 576 to 100 per workgroup.
+var<workgroup> tileAoZ: array<vec2<f32>, 100>;
 
 @compute @workgroup_size(8, 8)
 fn csTemporalBilateral(
@@ -244,12 +258,12 @@ fn csTemporalBilateral(
   let maxHalf = halfSizeI - vec2<i32>(1);
   let tileOrigin = vec2<i32>(wid.xy * 8u) - vec2<i32>(1);
 
-  // Uniform cooperative load of all 100 packed texels before barrier (no divergent early exit).
+  // Uniform cooperative load + unpack of all 100 texels before barrier (no divergent early exit).
   for (var slot: u32 = lidx; slot < 100u; slot = slot + 64u) {
     let ty = i32(slot / 10u);
     let tx = i32(slot % 10u);
     let sc = clamp(tileOrigin + vec2<i32>(tx, ty), vec2<i32>(0), maxHalf);
-    tileAoZ[slot] = textureLoad(auxIn, sc, 0).r;
+    tileAoZ[slot] = unpack2x16float(textureLoad(auxIn, sc, 0).r);
   }
   workgroupBarrier();
 
@@ -259,7 +273,7 @@ fn csTemporalBilateral(
   let coord = vec2<i32>(gid.xy);
   let lx = i32(lid.x) + 1;
   let ly = i32(lid.y) + 1;
-  let center = unpack2x16float(tileAoZ[ly * 10 + lx]);
+  let center = tileAoZ[ly * 10 + lx];
   let centerAo = center.x;
   let centerZ = center.y;
 
@@ -280,9 +294,9 @@ fn csTemporalBilateral(
     let rowBase = (ly + dy) * 10 + lx;
     for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
       let wx = select(0.5, 1.0, dx == 0);
-      let s = unpack2x16float(tileAoZ[rowBase + dx]);
+      let s = tileAoZ[rowBase + dx];
       let dz = abs(s.y - centerZ) * invDepthSigma;
-      let wDepth = exp(-dz * dz);
+      let wDepth = exp2(-dz * dz * INV_LN2);
       let w = wx * wy * wDepth;
       aoAccum = aoAccum + s.x * w;
       wAccum = wAccum + w;
@@ -299,7 +313,8 @@ fn csTemporalBilateral(
     let maxFull = vec2<i32>(i32(cfg.dims.z) - 1, i32(cfg.dims.w) - 1);
     let fullCoord = min(coord * 2, maxFull);
     let motion = textureLoad(motionTex, fullCoord, 0).rg;
-    let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(halfSizeI);
+    let halfSizeF = vec2<f32>(halfSizeI);
+    let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) / halfSizeF;
     var prevUv = uv - motion;
     // Compatibility with render-taa MOTION_CLEAR_VALUE = (2, 2): fall back to static depth reprojection.
     if (abs(motion.x) >= 1.5 || abs(motion.y) >= 1.5) {
@@ -319,7 +334,7 @@ fn csTemporalBilateral(
       }
     }
     if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
-      let prevCoord = clamp(vec2<i32>(floor(prevUv * vec2<f32>(halfSizeI))), vec2<i32>(0), maxHalf);
+      let prevCoord = clamp(vec2<i32>(floor(prevUv * halfSizeF)), vec2<i32>(0), maxHalf);
       let prev = unpack2x16float(textureLoad(historyPrev, prevCoord, 0).r);
       let relErr = abs(prev.y - centerZ);
       if (relErr <= max(0.15, centerZ * 0.08)) {
