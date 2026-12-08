@@ -53,9 +53,9 @@ Every returned feature passed `h > waterLevelM`, river/lake clearance (`waterAt`
 ### Performance (Apple M-series macOS, budgets `sectorFeaturesMs = 30 ms`, `featureLookupUs = 20 us`)
 
 - **Node (`src/features/features.test.ts`):**
-  - `sectorFeatures (small sec(6,0))`: `warmWater = 4.79 ms` (`coldWater = 77.45 ms` including lazy `water/carve` province init across ~14 untouched provinces)
-  - `sectorFeatures (great sec(41454,-58))`: `coldWater = 18.14 ms`, `warmWater = 4.64 ms` (note: an earlier run under concurrent test CPU load measured `coldWater = 34.81 ms` / `warmWater = 137.28 ms`; standalone clean run `4.64 ms` warm / `18.14 ms` cold)
-  - `featuresNear` warm lookup: `1.623–1.690 us` (vs `20 us` budget)
+  - `sectorFeatures (small sec(6,0))`: `warmWater = 5.49 ms` (`bestOf(4)`, `coldWater = 87.91 ms` including lazy `water/carve` province init across ~14 untouched provinces)
+  - `sectorFeatures (great sec(41454,-58))`: `warmWater = 4.35 ms` (`bestOf(4)`, `coldWater = 19.92 ms`)
+  - `featuresNear` warm lookup: `1.708 us` (`bestOf(4)`, vs `20 us` budget)
 - **Chromium (`src/features/worker.browser.test.ts`):**
   - `sectorFeatures (small sec(0,-1))`: `38.71 ms` cold (`14` features)
   - `sectorFeatures (great sec(0,-68))`: `15.58 ms` cold (`16` features)
