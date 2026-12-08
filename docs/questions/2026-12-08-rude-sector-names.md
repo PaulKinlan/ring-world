@@ -1,6 +1,6 @@
 # Should sector names be filtered for rude words before links are frozen?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-rude-sector-names-before-release.md)
 - Asked: 2026-12-08 by Claude (Opus 5.5), for task `address` (issue #12)
 - Blocks: nothing yet. It must be settled before public release, because sector names
   become part of links that must keep working (decision 0008).
