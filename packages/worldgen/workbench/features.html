@@ -285,12 +285,8 @@
       if (params.has('seed')) {
         form.elements.seedIdx.value = params.get('seed');
       }
-      if (params.has('i')) {
-        form.elements.secI.value = params.get('i');
-      }
-      if (params.has('j')) {
-        form.elements.secJ.value = params.get('j');
-      }
+      let pendingUrlI = params.has('i') ? Number(params.get('i')) : null;
+      let pendingUrlJ = params.has('j') ? Number(params.get('j')) : null;
 
       let currentState = null;
       let probeClick = null;
@@ -338,6 +334,15 @@
         form.elements.secI.max = String(maxI);
         form.elements.secJ.min = String(-maxJ);
         form.elements.secJ.max = String(maxJ);
+
+        if (pendingUrlI !== null && Number.isFinite(pendingUrlI)) {
+          form.elements.secI.value = String(Math.max(0, Math.min(maxI, Math.round(pendingUrlI))));
+          pendingUrlI = null;
+        }
+        if (pendingUrlJ !== null && Number.isFinite(pendingUrlJ)) {
+          form.elements.secJ.value = String(Math.max(-maxJ, Math.min(maxJ, Math.round(pendingUrlJ))));
+          pendingUrlJ = null;
+        }
 
         const secI = Math.max(0, Math.min(maxI, Number(form.elements.secI.value)));
         const secJ = Math.max(-maxJ, Math.min(maxJ, Number(form.elements.secJ.value)));

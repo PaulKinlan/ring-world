@@ -252,6 +252,62 @@ describe('notable features (worldgen)', () => {
       ).toBeLessThanOrEqual(250 + 1e-4);
       assertStandable(ctx, water, f);
     }
+
+    // Regression 1 (PRRT_kwDOWKvz287BTbRj): when C is not a multiple of S (shorter final sector),
+    // querying just before C with radius crossing s = 0 must still include sector-0 landmarks.
+    const { spec: tunedSpec } = ringSpecFromName('seam-short-tuned', presets.tuned);
+    const tunedS = sectorSizeM(tunedSpec); // 1,048,576 m = 4 * CIRC_QUANTUM_M (262,144 m)
+    const shortC = tunedS + 262_144; // 5 * CIRC_QUANTUM_M -> sector 1 is 262,144 m (< S)
+    const shortSpec: RingSpec = {
+      ...tunedSpec,
+      circumferenceM: shortC,
+      radiusM: shortC / (2 * Math.PI),
+      widthM: 4096,
+      oceanFraction: 0,
+    };
+    const shortCtx = ringContext(shortSpec);
+    const sec0Landmarks = sectorFeatures(shortCtx, 0, 0).features;
+    expect(sec0Landmarks.length).toBeGreaterThan(0);
+    let nearestSec0 = sec0Landmarks[0] as Feature;
+    for (const f of sec0Landmarks) {
+      if (
+        f.pos.ts0 * TILE_BASE_M + f.pos.s <
+        nearestSec0.pos.ts0 * TILE_BASE_M + nearestSec0.pos.s
+      ) {
+        nearestSec0 = f;
+      }
+    }
+    const cMinus10Abs = shortSpec.circumferenceM - 10;
+    const seamQueryPos: RingPos = {
+      ts0: Math.floor(cMinus10Abs / TILE_BASE_M),
+      s: cMinus10Abs - Math.floor(cMinus10Abs / TILE_BASE_M) * TILE_BASE_M,
+      u: nearestSec0.pos.u,
+      h: nearestSec0.pos.h,
+    };
+    const distAcrossSeam = horizDistM(seamQueryPos, nearestSec0.pos, shortSpec.circumferenceM);
+    expect(distAcrossSeam).toBeLessThan(tunedS * 0.5);
+    const seamFound = featuresNear(shortCtx, seamQueryPos, distAcrossSeam + 5);
+    expect(
+      seamFound.some((f) => f.id === nearestSec0.id && f.nameSeed === nearestSec0.nameSeed),
+    ).toBe(true);
+
+    // Regression 2 (PRRT_kwDOWKvz287BTbSP): two walking cells from different sectors sharing an
+    // identical sector-local `feat.id` must not collide in `featuresNear` deduplication.
+    const thinSpec: RingSpec = {
+      ...tunedSpec,
+      circumferenceM: shortC,
+      radiusM: shortC / (2 * Math.PI),
+      widthM: 512,
+      oceanFraction: 0,
+    };
+    const thinCtx = ringContext(thinSpec);
+    const wrapCenter: RingPos = { ts0: 0, s: 128, u: 0, h: 10 };
+    const wideFound = featuresNear(thinCtx, wrapCenter, 262_500);
+    const idCounts = new Map<number, number>();
+    for (const f of wideFound) {
+      if (f.id >= 1_000_000) idCounts.set(f.id, (idCounts.get(f.id) ?? 0) + 1);
+    }
+    expect([...idCounts.values()].some((count) => count >= 2)).toBe(true);
   });
 
   it('includes both sector-scale landmarks and walking cells in featuresNear without id collisions', () => {

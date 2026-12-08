@@ -249,16 +249,28 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   const results: Feature[] = [];
   const seenSectorRefs = new Set<string>();
 
-  // 1. Sector-scale features from sector(s) overlapping [pos - radiusM, pos + radiusM].
+  // 1. Sector-scale features from sector(s) overlapping [pos - radiusM, pos + radiusM],
+  // splitting at actual circumference boundaries [0, C) so shorter remainder sectors still bridge to sector 0.
   const S = cache.sectorSizeM;
   const secCountS = cache.sectorCountS;
   const minRawS = absPos - radiusM;
   const maxRawS = absPos + radiusM;
   const secISet = new Set<number>();
-  const startSecI = Math.floor(minRawS / S);
-  const endSecI = Math.floor(maxRawS / S);
-  for (let si = startSecI; si <= endSecI; si++) {
-    secISet.add(floorMod(si, secCountS));
+  const addClampedSectors = (s0: number, s1: number): void => {
+    const a = Math.max(0, Math.floor(s0 / S));
+    const b = Math.min(secCountS - 1, Math.floor(s1 / S));
+    for (let si = a; si <= b; si++) secISet.add(si);
+  };
+  if (radiusM * 2 >= C) {
+    for (let si = 0; si < secCountS; si++) secISet.add(si);
+  } else if (minRawS < 0) {
+    addClampedSectors(minRawS + C, C - 1e-6);
+    addClampedSectors(0, maxRawS);
+  } else if (maxRawS >= C) {
+    addClampedSectors(minRawS, C - 1e-6);
+    addClampedSectors(0, maxRawS - C);
+  } else {
+    addClampedSectors(minRawS, maxRawS);
   }
 
   const maxSecJ = Math.max(0, Math.ceil(ctx.spec.widthM / (2 * S) + 0.5) - 1);
@@ -290,28 +302,38 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
     }
   }
 
-  // 2. Walking-scale grid cells overlapping the search disk.
-  const minCs = Math.floor((absPos - radiusM) / WALK_CELL_M);
-  const maxCs = Math.floor((absPos + radiusM) / WALK_CELL_M);
-  const minCu = Math.floor((u - radiusM) / WALK_CELL_M);
-  const maxCu = Math.floor((u + radiusM) / WALK_CELL_M);
+  // 2. Walking-scale grid cells overlapping the search disk (dedupe by wrapped ring cell key `(wx, cy)`).
   const cellsAround = cache.cellsAroundS;
-  const seenWalkIds = new Set<number>();
+  const maxSpanCs = Math.ceil(radiusM / WALK_CELL_M);
+  let minCs: number;
+  let maxCs: number;
+  if (maxSpanCs * 2 + 1 >= cellsAround) {
+    minCs = 0;
+    maxCs = cellsAround - 1;
+  } else {
+    minCs = Math.floor((absPos - radiusM) / WALK_CELL_M);
+    maxCs = Math.floor((absPos + radiusM) / WALK_CELL_M);
+  }
+  const minBoundCu = Math.floor((-ctx.halfWidthM + 2) / WALK_CELL_M);
+  const maxBoundCu = Math.floor((ctx.halfWidthM - 2) / WALK_CELL_M);
+  const minCu = Math.max(minBoundCu, Math.floor((u - radiusM) / WALK_CELL_M));
+  const maxCu = Math.min(maxBoundCu, Math.floor((u + radiusM) / WALK_CELL_M));
+  const seenWalkKeys = new Set<number | string>();
 
   for (let cy = minCu; cy <= maxCu; cy++) {
     for (let cs = minCs; cs <= maxCs; cs++) {
-      if (cellMinDistSq(absPos, u, cs, cy) > rSq) continue;
+      if (maxSpanCs * 2 + 1 < cellsAround && cellMinDistSq(absPos, u, cs, cy) > rSq) continue;
       const wx = floorMod(cs, cellsAround);
+      const cellKey = walkCacheKey(cache, wx, cy);
+      if (seenWalkKeys.has(cellKey)) continue;
+      seenWalkKeys.add(cellKey);
       const feat = getWalkCellFeature(ctx, cache, wx, cy);
       if (!feat) continue;
       const fAbsS = feat.pos.ts0 * TILE_BASE_M + feat.pos.s;
       const ds = shortestDeltaS(absPos, fAbsS, C);
       const du = feat.pos.u - u;
       if (ds * ds + du * du <= rSq + 1e-6) {
-        if (!seenWalkIds.has(feat.id)) {
-          seenWalkIds.add(feat.id);
-          results.push(feat);
-        }
+        results.push(feat);
       }
     }
   }

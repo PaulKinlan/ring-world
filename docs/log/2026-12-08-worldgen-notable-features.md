@@ -53,13 +53,13 @@ Every returned feature passed `h > waterLevelM`, river/lake clearance (`waterAt`
 ### Performance (Apple M-series macOS, budgets `sectorFeaturesMs = 30 ms`, `featureLookupUs = 20 us`)
 
 - **Node (`src/features/features.test.ts`):**
-  - `sectorFeatures (small sec(6,0))`: `warmWater = 4.41 ms` (`bestOf(4)`, `coldWater = 75.21 ms` including lazy `water/carve` province init across ~14 untouched provinces)
-  - `sectorFeatures (great sec(41454,-58))`: `warmWater = 14.77 ms` (`bestOf(4)`, `coldWater = 31.42 ms`; earlier clean run `warmWater = 4.35 ms`, `coldWater = 19.92 ms`)
-  - `featuresNear` warm lookup: `1.715 us` (`bestOf(4)`, vs `20 us` budget)
+  - `sectorFeatures (small sec(6,0))`: `warmWater = 4.48 ms` (`bestOf(4)`, `coldWater = 73.92 ms` including lazy `water/carve` province init across untouched provinces)
+  - `sectorFeatures (great sec(41454,-58))`: `warmWater = 14.22 ms` (`bestOf(4)`, `coldWater = 30.47 ms`; earlier clean `473e05a` run `14.77 ms`)
+  - `featuresNear` warm lookup: `1.769 us` (`bestOf(4)`, vs `20 us` budget)
 - **Chromium (`src/features/worker.browser.test.ts`):**
-  - `sectorFeatures (small sec(0,-1))`: `warmWater = 1.35 ms`, `coldWater = 14.78 ms` (`14` features)
-  - `sectorFeatures (great sec(0,-68))`: `warmWater = 4.92 ms`, `coldWater = 9.80 ms` (`16` features)
-  - `featuresNear`: `1.635 us` (`small`), `1.430 us` (`great`)
+  - `sectorFeatures (small sec(0,-1))`: `warmWater = 1.37 ms`, `coldWater = 15.15 ms` (`14` features)
+  - `sectorFeatures (great sec(0,-68))`: `warmWater = 5.16 ms`, `coldWater = 9.92 ms` (`16` features)
+  - `featuresNear`: `1.975 us` (`small`), `1.570 us` (`great`)
 
 ### Workbench Screenshots
 
@@ -69,14 +69,24 @@ Small ring (`small`, `workbench-small-s1`, sector `(0, 0)`, `262.1 × 262.1 km`,
 Great ring (`great`, `workbench-great-s1`, dry sector `(3860, 44)`, `9961.5 × 9961.5 km`, `13` sector landmarks across all 5 landform kinds):
 ![Notable features workbench — great ring](./2026-12-08-worldgen-notable-features/workbench-great.png)
 
+### Round-2 Copilot Review Fixes
+
+- **`packages/worldgen/src/features/walking.ts` (`PRRT_kwDOWKvz287BTbRj`, `PRRT_kwDOWKvz287BTbSP`):**
+  - Split `[absPos - radiusM, absPos + radiusM]` against `[0, C)` (`addClampedSectors`) before dividing by `sectorSizeM` so queries near `s = 0` on rings whose final sector is shorter than `S` bridge cleanly into sector `0` instead of wrapping to invalid/wrong sector indices.
+  - Clamped walking cell row scan `[minCu, maxCu]` to ring half-width bounds, gated cell-skip only when the angular span is strictly smaller than the ring, and deduplicated walking grid cells by wrapped cell coordinates `walkCacheKey(cache, wx, cy)` instead of sector-local `feat.id` so nearby sectors cannot collide.
+  - Added regression assertions in `packages/worldgen/src/features/features.test.ts` (`shortC = tunedS + 262_144`).
+- **`packages/worldgen/workbench/features.html` (`PRRT_kwDOWKvz287BTbTJ`):**
+  - Saved initial `?i=` / `?j=` URL parameters (`pendingUrlI`, `pendingUrlJ`) and applied them inside `render()` after dynamically updating `secI.max`, `secJ.min`, and `secJ.max`. Verified via Playwright on `?class=great&seed=1&i=3860&j=44` (`secI=3860`, `secJ=44`, `13/13` features, clean clamp to `(119, 1)` on switch to `small`, `0` browser errors).
+
 ## Verification
 
 - `node tools/check/src/cli.ts`: pass (`layers, imports, determinism, task files, wgsl`)
-- `pnpm --filter @arcward/worldgen lint`: pass (`biome check .`, 101 files, 0 errors/warnings)
+- `pnpm --filter @arcward/worldgen lint`: pass (`biome check .`, 104 files, 0 errors/warnings)
 - `pnpm --filter @arcward/worldgen typecheck`: pass (`tsc --noEmit`)
-- `pnpm --filter @arcward/web lint`: pass (`biome check .`, 78 files, 0 errors/warnings)
-- `pnpm --filter @arcward/web typecheck` + `vite build`: pass
-- `pnpm --filter @arcward/worldgen exec vitest run src/features/features.test.ts src/index.test.ts src/terrain/worker.test.ts`: **3/3 files, 13/13 tests pass**
+- `pnpm --filter @arcward/web lint`: pass (`biome check .`, 84 files, 0 errors/warnings)
+- `pnpm --filter @arcward/web typecheck` + `vite build`: pass (`240ms`)
+- `pnpm --filter @arcward/worldgen exec vitest run src/features/features.test.ts src/index.test.ts src/terrain/worker.test.ts`: **3/3 files, 13/13 tests pass** (`200/200` `100.0%` 250 m density)
 - `pnpm --filter @arcward/worldgen exec vitest run src/features/worker.browser.test.ts`: **2/2 tests pass** (Chromium)
 - `pnpm --filter @arcward/web exec vitest run src/flags/worldgen-notable-features.test.ts`: **2/2 tests pass** (Node)
 - `pnpm --filter @arcward/web exec vitest run src/flags/worldgen-notable-features.browser.test.ts`: **1/1 test pass** (Chromium)
+- Playwright `workbench/features.html?class=great&seed=1&i=3860&j=44`: pass (`secI=3860`, `secJ=44`, `13` rows, `#hover` readout verified, `0` console/page errors)
