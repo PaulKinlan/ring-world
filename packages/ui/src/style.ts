@@ -337,6 +337,31 @@ export const UI_CSS = `
   min-height: max(24px, 1.8em);
   white-space: nowrap;
 }
+.aw-hud-quality {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+  margin-bottom: 0.4em;
+}
+.aw-hud-res {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.86em;
+  color: var(--aw-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.aw-hud-tier {
+  display: inline-flex;
+  gap: 0.25em;
+  flex-shrink: 0;
+}
+.aw-ui .aw-hud-tier button {
+  font-size: 0.8em;
+  padding: 0.14em 0.52em;
+  min-height: max(24px, 1.75em);
+}
 .aw-hud canvas { display: block; width: 100%; height: 54px; }
 .aw-hud-summary { margin-top: 0.28em; color: var(--aw-text); }
 .aw-hud-inspect { margin-top: 0.2em; color: var(--aw-dim); font-size: 0.86em; }
