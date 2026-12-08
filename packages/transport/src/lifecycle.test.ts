@@ -58,16 +58,25 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
     expect(pool.stats()).toMatchObject({ inFlight: 0, queued: 0, done: 0, cancelled: 3 });
   });
 
-  it('JobPool ignores null and non-object worker messages without throwing', () => {
+  it('JobPool ignores null and non-object worker messages without throwing (DEV and prod)', () => {
     const port = makeFakePort();
     const pool = new JobPool<{ id: number }, number>([port], { maxInFlightPerWorker: 1 });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
+      // Exercise the production guard directly with import.meta.env.DEV disabled.
+      vi.stubEnv('DEV', false);
       expect(() => port.deliver(null)).not.toThrow();
       expect(() => port.deliver(undefined)).not.toThrow();
       expect(() => port.deliver('not-an-object')).not.toThrow();
       expect(() => port.deliver(123)).not.toThrow();
+      expect(errSpy).not.toHaveBeenCalled();
+
+      // Also verify the DEV diagnostic path still logs without throwing.
+      vi.stubEnv('DEV', true);
+      expect(() => port.deliver(null)).not.toThrow();
+      expect(errSpy).toHaveBeenCalledTimes(1);
     } finally {
+      vi.unstubAllEnvs();
       errSpy.mockRestore();
       pool.close();
     }
