@@ -30,7 +30,14 @@ function fakeDevice() {
     queue: {
       writeBuffer(buffer, bufferOffset, data, _dataOffset, size) {
         const label = (buffer as { label?: string }).label ?? 'buf';
-        writes.push({ label, offset: bufferOffset, size: size ?? data.byteLength });
+        const bpe = 'BYTES_PER_ELEMENT' in data ? (data as Uint32Array).BYTES_PER_ELEMENT : 1;
+        const byteSize = size === undefined ? data.byteLength : size * bpe;
+        if (byteSize > data.byteLength) {
+          throw new RangeError(
+            `writeBuffer size ${byteSize} exceeds view byteLength ${data.byteLength}`,
+          );
+        }
+        writes.push({ label, offset: bufferOffset, size: byteSize });
       },
     },
   };

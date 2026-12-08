@@ -1,9 +1,9 @@
-# 2026-12-08 — M2 smooth volume mesher & atlas pool core (`m2-digging-mesh`) [draft staging]
+# 2026-12-08 — M2 smooth volume mesher & atlas pool core (`m2-digging-mesh`, `Refs #516`)
 
 - **Agent:** `[antigravity auto]` (`ui-craft` swarm worker)
-- **Branch:** `antigravity/m2-digging-mesh` (branched off green `21a9206`, zero overlap with spec `PR #495`)
-- **Task spec:** `docs/tasks/m2-digging-mesh.md` (`PR #495`, milestone M2, wave 10)
-- **Status:** Held **draft** until `PR #495` (`m2-digging-mesh.md`), `PR #498` (`m2-digging-volume.md`), and a tracking issue land (and `main-red` `#501` closes).
+- **Branch:** `antigravity/m2-digging-mesh` (merged `origin/main` at `1eb19b5`, zero conflicts)
+- **Task spec:** `docs/tasks/m2-digging-mesh.md` (merged in `PR #495` at `d690e44`, milestone M2, wave 10)
+- **Tracking:** `Refs #516` (PR 1 of 2 — ships the pure CPU Naive Surface Nets mesher and GPU atlas sub-allocator cleanly; `#516` stays open per `AGENTS.md` step 8 until PR 2 lands `digging.wgsl`, `DiggingPass`, WebGPU browser test, and standalone workbench).
 
 ## What is staged (strictly under `packages/render/src/digging/**`)
 
@@ -20,7 +20,8 @@
 
 - `pnpm exec biome check packages/render/src/digging/` — 0 errors, 0 warnings.
 - `pnpm --filter @arcward/render typecheck` — pass.
-- `pnpm --filter @arcward/render exec vitest run --project node src/digging/surface-nets.test.ts src/digging/atlas-pool.test.ts` — 2/2 files, 11/11 tests pass (`[m2-digging-mesh] 32^3 noisy chunk median 1.395 ms (max 2.615 ms)` vs `2.0 ms` worker budget).
+- `pnpm --filter @arcward/render exec vitest run --project node src/digging/surface-nets.test.ts src/digging/atlas-pool.test.ts` — 2/2 files, 11/11 tests pass (`[m2-digging-mesh] 32^3 noisy chunk median 1.507 ms (max 1.702 ms)` vs `2.0 ms` worker budget; fake `queue.writeBuffer` enforces WebGPU TypedArray element-count semantics).
+- `d37e5d0` (initial branch prior to `1eb19b5` merge) also passed full Linux CI (`check: SUCCESS`, `Workers Builds: SUCCESS`).
 - `node tools/check/src/cli.ts` — pass (`layers, imports, determinism, task files, wgsl`).
 
 ## Next steps (follow-up commits or PR once `PR #495` & `PR #498` merge)

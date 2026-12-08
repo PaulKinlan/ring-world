@@ -428,7 +428,8 @@ export function meshDensityChunk(
           const va = cornerVal[ea] ?? 0;
           const vb = cornerVal[eb] ?? 0;
           const denom = va - vb;
-          const t = denom === 0 ? 0.5 : va / denom;
+          const rawT = denom === 0 ? 0.5 : va / denom;
+          const t = Number.isFinite(rawT) ? Math.max(0, Math.min(1, rawT)) : 0.5;
           const ax = CORNER_S[ea] ?? 0;
           const ay = CORNER_U[ea] ?? 0;
           const az = CORNER_H[ea] ?? 0;

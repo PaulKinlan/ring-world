@@ -156,6 +156,14 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
   #destroyed = false;
 
   constructor(device: DigAtlasDevice, options: DigAtlasPoolOptions) {
+    if (options.maxVertexBytes % DIG_VERTEX_STRIDE_BYTES !== 0) {
+      throw new RangeError(
+        `maxVertexBytes (${options.maxVertexBytes}) must be a multiple of ${DIG_VERTEX_STRIDE_BYTES}`,
+      );
+    }
+    if (options.maxIndexBytes % 4 !== 0) {
+      throw new RangeError(`maxIndexBytes (${options.maxIndexBytes}) must be a multiple of 4`);
+    }
     this.#device = device;
     this.#vertAlloc = new SpanAllocator(options.maxVertexBytes, DIG_VERTEX_STRIDE_BYTES);
     this.#idxAlloc = new SpanAllocator(options.maxIndexBytes, 4);
@@ -258,13 +266,8 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
       0,
       packed.byteLength,
     );
-    this.#device.queue.writeBuffer(
-      this.indexBuffer,
-      indexSpan.offset,
-      idxView,
-      0,
-      idxView.byteLength,
-    );
+    // WebGPU GPUQueue.writeBuffer interprets `size` in elements for TypedArray sources.
+    this.#device.queue.writeBuffer(this.indexBuffer, indexSpan.offset, idxView, 0, idxView.length);
 
     const slot: DigChunkSlot = {
       key,
