@@ -7,7 +7,6 @@ file that uses it (named below) and delete the stand-in.
 
 | Stand-in | Real one | Task | Used by |
 | --- | --- | --- | --- |
-| `ringspec.ts` | `@arcward/ringspec` | `ringspec` (#25) | `src/world.ts` |
 | `light.ts` | `@arcward/light` | `light` | `src/world.ts` |
 | `render.ts` | `startRenderWorker` in `@arcward/render` | `render-core` (#24) | `src/workers/render.ts` |
 | `sim.ts` | `startSimWorker` in `@arcward/sim` | `sim-core` (#26) | `src/workers/sim.ts` |

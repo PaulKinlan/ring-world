@@ -47,7 +47,13 @@ export default defineConfig(({ command }) => ({
     command === 'serve'
       ? [
           workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
-          cloudflare({ configPath: COLLECTOR_CONFIG, persistState: { path: COLLECTOR_STATE } }),
+          cloudflare({
+            configPath: COLLECTOR_CONFIG,
+            // wrangler.jsonc's top level is production; local runs set ENV=dev themselves
+            // (docs/ops/cloudflare.md), which turns on /_/dev/recent.
+            config: (c) => ({ vars: { ...c.vars, ENV: 'dev' } }),
+            persistState: { path: COLLECTOR_STATE },
+          }),
         ]
       : [],
 }));

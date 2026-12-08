@@ -22,6 +22,11 @@ const addr = (s: string): WorldAddress => {
 
 describe('places from addresses and back', () => {
   const { spec } = buildRing('amber-hollow', {});
+  /** A ring narrower than one sector (ringspec's classes may not make one, so set it). */
+  const narrowRing = () => {
+    const thin = buildRing('thin', {}).spec;
+    return { ...thin, widthM: sectorSizeM(thin) / 2 };
+  };
 
   it('puts a ring with no sector at the start of the centre line', () => {
     const p = placeFromAddress(spec, addr('/r/amber-hollow'));
@@ -60,7 +65,7 @@ describe('places from addresses and back', () => {
   });
 
   it('centres the only band across a ring narrower than a sector on the centre line', () => {
-    const narrow = buildRing('thin', { widthM: 2000 }).spec;
+    const narrow = narrowRing();
     expect(sectorCounts(narrow).maxAbsJ).toBe(0);
     const s = sectorOf(narrow, { ts0: 10, s: 0, u: 0, h: 0 });
     expect(s.y).toBe(0);
@@ -72,7 +77,7 @@ describe('places from addresses and back', () => {
     // tavu-mirel is a valid word pair, but its index across is far past this ring's width.
     const ij = decodeSector('tavu-mirel');
     expect(ij).not.toBeNull();
-    const narrow = buildRing('thin', { widthM: 2000 }).spec;
+    const narrow = narrowRing();
     expect(Math.abs(unzigzagJ(ij?.[1] ?? 0))).toBeGreaterThan(sectorCounts(narrow).maxAbsJ);
     expect(placeFromAddress(narrow, addr('/r/thin/tavu-mirel'))).toBeNull();
   });

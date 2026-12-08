@@ -10,8 +10,8 @@ import {
   type RingSpec,
   type WorldAddress,
 } from '@arcward/core';
+import { ringSpecFromName, sectorSizeM } from '@arcward/ringspec';
 import { dayLengthS, timeForDayFraction } from './stubs/light.ts';
-import { ringSpecFromName, sectorSizeM } from './stubs/ringspec.ts';
 
 export { ringSpecFromName, sectorSizeM };
 
