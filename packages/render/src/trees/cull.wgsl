@@ -25,6 +25,7 @@ const INV_1023: f32 = 1.0 / 1023.0;
 const INV_4096: f32 = 1.0 / 4096.0;
 const IMP_MID_KEEP: f32 = 0.5;
 const IMP_FAR_KEEP: f32 = 0.2;
+const IMP_MAX_SCALE: f32 = 2.236068; // sqrt(5) conservative upper bound for early frustum culling
 const OPAQUE_THRESHOLD: f32 = 0.999;
 
 struct CullConfig {
@@ -119,7 +120,7 @@ struct EvalResult {
   impostorScale: f32,
 };
 
-fn evaluatePacked(tile: CullTile, raw: vec4<u32>) -> EvalResult {
+fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult {
   var res: EvalResult;
   res.bucketMask = 0u;
 
@@ -136,10 +137,7 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>) -> EvalResult {
   let localDs = f32(raw.x & 0xffffu) * INV_65535 * PLANT_TILE_EDGE_M;
   let localDu = f32((raw.x >> 16u) & 0xffffu) * INV_65535 * PLANT_TILE_EDGE_M;
   let h = bitcast<f32>(raw.y);
-  let yaw = f32(raw.z & 0xffffu) * INV_65535 * TWO_PI;
   let scale = f32((raw.z >> 16u) & 0xffffu) * INV_65535 * MAX_PACKED_SCALE;
-  let tint = f32((raw.w >> 8u) & 0x3ffu) * INV_1023;
-  let rankNorm = f32((raw.w >> 18u) & 0xfffu) * INV_4096;
 
   let ds = tile.originAndAnchor.x + localDs;
   let du = tile.originAndAnchor.y + localDu;
@@ -174,6 +172,20 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>) -> EvalResult {
   let fullEnd = cfg.meshBands.y;
   let simpleFadeStart = cfg.meshBands.z;
   let simpleEnd = cfg.meshBands.w;
+
+  // Conservative early frustum cull before band-ramp and sqrt evaluation.
+  let maxMult = select(1.0, IMP_MAX_SCALE, distM >= simpleFadeStart);
+  let approxCenterH = h + 0.5 * heightM * maxMult;
+  let approxCenter = vec3<f32>(
+    arcX - approxCenterH * sinTheta,
+    du,
+    (approxCenterH - camH) + arcZ - approxCenterH * twoSinHalfSq,
+  );
+  let approxCullR = boundR * maxMult * 1.12 + 2.0 + 0.5 * heightM * (maxMult - 1.0);
+  if (!sphereInsideFrustum(approxCenter, approxCullR)) {
+    return res;
+  }
+
   let t01 = ramp01(fullFadeStart, fullEnd, distM);
   let t12 = ramp01(simpleFadeStart, simpleEnd, distM);
 
@@ -222,6 +234,7 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>) -> EvalResult {
 
   var impScale = 1.0;
   if (impReady && (tileMask & 4u) != 0u && distM >= simpleFadeStart && distM < impEnd) {
+    let rankNorm = f32((raw.w >> 18u) & 0xfffu) * INV_4096;
     let tDense = ramp01(cfg.impThinBands.x, cfg.impThinBands.y, distM);
     let tMid = ramp01(cfg.impThinBands.z, cfg.impThinBands.w, distM);
     let tFar = ramp01(cfg.impFarBands.x, impEnd, distM);
@@ -259,29 +272,36 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>) -> EvalResult {
     return res;
   }
 
+  // Exact frustum refine when impostor scale was conservatively over-estimated above.
   let effectiveMult = select(1.0, impScale, (mask & 16u) != 0u);
-  let centerH = h + 0.5 * heightM * effectiveMult;
-  let centerCamRel = vec3<f32>(
-    arcX - centerH * sinTheta,
-    du,
-    (centerH - camH) + arcZ - centerH * twoSinHalfSq,
-  );
-  let cullR = boundR * effectiveMult * 1.12 + 2.0;
-  if (!sphereInsideFrustum(centerCamRel, cullR)) {
-    return res;
+  if (effectiveMult < maxMult) {
+    let centerH = h + 0.5 * heightM * effectiveMult;
+    let centerCamRel = vec3<f32>(
+      arcX - centerH * sinTheta,
+      du,
+      (centerH - camH) + arcZ - centerH * twoSinHalfSq,
+    );
+    let cullR = boundR * effectiveMult * 1.12 + 2.0;
+    if (!sphereInsideFrustum(centerCamRel, cullR)) {
+      return res;
+    }
   }
 
-  let anchorS = tile.originAndAnchor.z + localDs;
-  let anchorU = tile.originAndAnchor.w + localDu;
   res.bucketMask = mask;
   res.variantSlot = vSlot;
-  res.ds = ds;
-  res.du = du;
-  res.h = h;
-  res.scale = scale;
-  res.yaw = yaw;
-  res.tint = tint;
-  res.phase = fract(anchorS * 0.0731 + anchorU * 0.1193 + yaw * 0.15915) * TWO_PI;
+  if (needPhase) {
+    let yaw = f32(raw.z & 0xffffu) * INV_65535 * TWO_PI;
+    let tint = f32((raw.w >> 8u) & 0x3ffu) * INV_1023;
+    let anchorS = tile.originAndAnchor.z + localDs;
+    let anchorU = tile.originAndAnchor.w + localDu;
+    res.ds = ds;
+    res.du = du;
+    res.h = h;
+    res.scale = scale;
+    res.yaw = yaw;
+    res.tint = tint;
+    res.phase = fract(anchorS * 0.0731 + anchorU * 0.1193 + yaw * 0.15915) * TWO_PI;
+  }
   return res;
 }
 
@@ -295,32 +315,44 @@ fn csClear(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
+var<workgroup> localCounts: array<atomic<u32>, 320>;
+
 @compute @workgroup_size(64)
 fn csCount(
   @builtin(workgroup_id) wgId: vec3<u32>,
   @builtin(local_invocation_id) localId: vec3<u32>,
 ) {
-  if (wgId.x >= cfg.countsAndCaps.y) {
-    return;
+  for (var b = localId.x; b < BUCKET_COUNT; b = b + 64u) {
+    atomicStore(&localCounts[b], 0u);
   }
-  let packedChunk = chunks[wgId.x];
-  let tileIdx = packedChunk & 0xffffu;
-  let localIdx = ((packedChunk >> 16u) << 6u) + localId.x;
-  let tile = cullTiles[tileIdx];
-  if (localIdx >= tile.slotInfo.y) {
-    return;
+  workgroupBarrier();
+
+  if (wgId.x < cfg.countsAndCaps.y) {
+    let packedChunk = chunks[wgId.x];
+    let tileIdx = packedChunk & 0xffffu;
+    let localIdx = ((packedChunk >> 16u) << 6u) + localId.x;
+    let tile = cullTiles[tileIdx];
+    if (localIdx < tile.slotInfo.y) {
+      let raw = packedPool[tile.slotInfo.x * MAX_INSTANCES_PER_TILE + localIdx];
+      let ev = evaluatePacked(tile, raw, false);
+      let m = ev.bucketMask;
+      if (m != 0u) {
+        if ((m & 1u) != 0u) { atomicAdd(&localCounts[ev.variantSlot], 1u); }
+        if ((m & 2u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS + ev.variantSlot], 1u); }
+        if ((m & 4u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 2u + ev.variantSlot], 1u); }
+        if ((m & 8u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 3u + ev.variantSlot], 1u); }
+        if ((m & 16u) != 0u) { atomicAdd(&localCounts[MESH_BUCKET_COUNT + ev.variantSlot], 1u); }
+      }
+    }
   }
-  let raw = packedPool[tile.slotInfo.x * MAX_INSTANCES_PER_TILE + localIdx];
-  let ev = evaluatePacked(tile, raw);
-  let m = ev.bucketMask;
-  if (m == 0u) {
-    return;
+  workgroupBarrier();
+
+  for (var b = localId.x; b < BUCKET_COUNT; b = b + 64u) {
+    let c = atomicLoad(&localCounts[b]);
+    if (c > 0u) {
+      atomicAdd(&counters[b], c);
+    }
   }
-  if ((m & 1u) != 0u) { atomicAdd(&counters[ev.variantSlot], 1u); }
-  if ((m & 2u) != 0u) { atomicAdd(&counters[MAX_VARIANTS + ev.variantSlot], 1u); }
-  if ((m & 4u) != 0u) { atomicAdd(&counters[MAX_VARIANTS * 2u + ev.variantSlot], 1u); }
-  if ((m & 8u) != 0u) { atomicAdd(&counters[MAX_VARIANTS * 3u + ev.variantSlot], 1u); }
-  if ((m & 16u) != 0u) { atomicAdd(&counters[MESH_BUCKET_COUNT + ev.variantSlot], 1u); }
 }
 
 @compute @workgroup_size(1)
@@ -394,7 +426,7 @@ fn csScatter(
     return;
   }
   let raw = packedPool[tile.slotInfo.x * MAX_INSTANCES_PER_TILE + localIdx];
-  let ev = evaluatePacked(tile, raw);
+  let ev = evaluatePacked(tile, raw, true);
   let m = ev.bucketMask;
   if (m == 0u) {
     return;

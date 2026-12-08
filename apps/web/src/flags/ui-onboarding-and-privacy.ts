@@ -142,6 +142,9 @@ const flag: FeatureFlag = {
           exitPointerLock() {
             app.exitPointerLock();
           },
+          releaseGameInput() {
+            app.input?.releaseAll();
+          },
           setFlySpeedLog10(log10) {
             if (!Number.isFinite(log10)) return;
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setFlySpeed', speedLog10: log10 });
