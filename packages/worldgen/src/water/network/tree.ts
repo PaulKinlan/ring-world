@@ -9,7 +9,7 @@ import { floorMod, TILE_BASE_M } from '@arcward/core';
 import { dpow } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
-import { evalHeightNormalised } from '../../terrain/layers.ts';
+import { evalBaseHeightNormalised } from '../../terrain/layers.ts';
 import { type Crossing, provinceCrossings } from './crossings.ts';
 import { finishLakes, type Lake, terminalLakes } from './lakes.ts';
 import {
@@ -206,7 +206,7 @@ function sampleGround(
     ts0 = 0;
     s = 0;
   }
-  const h = evalHeightNormalised(ctx, ts0, s, uM, octaves);
+  const h = evalBaseHeightNormalised(ctx, ts0, s, uM, octaves);
   // Sub-metre jitter keyed by the global cell, so flats drain in varied, stable directions.
   const gi = Math.floor(sw / 512);
   const gj = Math.floor(uM / 512);
