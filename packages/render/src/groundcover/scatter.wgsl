@@ -85,10 +85,12 @@ fn cellClumpNoise(cs: i32, cu: i32) -> f32 {
   let fy = f32(cu & 15) * (1.0 / 16.0);
   let sx = fx * fx * (3.0 - 2.0 * fx);
   let sy = fy * fy * (3.0 - 2.0 * fy);
-  let ws0 = i32(u32(ls) % (CELL_WRAP_COUNT >> 4u));
-  let ws1 = i32(u32(ls + 1) % (CELL_WRAP_COUNT >> 4u));
-  let wu0 = i32(u32(lu) % (CELL_WRAP_U_COUNT >> 4u));
-  let wu1 = i32(u32(lu + 1) % (CELL_WRAP_U_COUNT >> 4u));
+  const WRAP_S_MASK: u32 = (CELL_WRAP_COUNT >> 4u) - 1u;
+  const WRAP_U_MASK: u32 = (CELL_WRAP_U_COUNT >> 4u) - 1u;
+  let ws0 = i32(u32(ls) & WRAP_S_MASK);
+  let ws1 = i32(u32(ls + 1) & WRAP_S_MASK);
+  let wu0 = i32(u32(lu) & WRAP_U_MASK);
+  let wu1 = i32(u32(lu + 1) & WRAP_U_MASK);
   let n00 = hashToUnit(hashCell2D(ws0, wu0, 71u));
   let n10 = hashToUnit(hashCell2D(ws1, wu0, 71u));
   let n01 = hashToUnit(hashCell2D(ws0, wu1, 71u));
@@ -103,10 +105,12 @@ fn regionalPatchNoise(cs: i32, cu: i32, salt: u32) -> f32 {
   let fy = f32(cu & 127) * (1.0 / 128.0);
   let sx = fx * fx * (3.0 - 2.0 * fx);
   let sy = fy * fy * (3.0 - 2.0 * fy);
-  let ws0 = i32(u32(ls) % (CELL_WRAP_COUNT >> 7u));
-  let ws1 = i32(u32(ls + 1) % (CELL_WRAP_COUNT >> 7u));
-  let wu0 = i32(u32(lu) % (CELL_WRAP_U_COUNT >> 7u));
-  let wu1 = i32(u32(lu + 1) % (CELL_WRAP_U_COUNT >> 7u));
+  const WRAP_S_MASK: u32 = (CELL_WRAP_COUNT >> 7u) - 1u;
+  const WRAP_U_MASK: u32 = (CELL_WRAP_U_COUNT >> 7u) - 1u;
+  let ws0 = i32(u32(ls) & WRAP_S_MASK);
+  let ws1 = i32(u32(ls + 1) & WRAP_S_MASK);
+  let wu0 = i32(u32(lu) & WRAP_U_MASK);
+  let wu1 = i32(u32(lu + 1) & WRAP_U_MASK);
   let n00 = hashToUnit(hashCell2D(ws0, wu0, salt));
   let n10 = hashToUnit(hashCell2D(ws1, wu0, salt));
   let n01 = hashToUnit(hashCell2D(ws0, wu1, salt));
@@ -114,15 +118,8 @@ fn regionalPatchNoise(cs: i32, cu: i32, salt: u32) -> f32 {
   return mix(mix(n00, n10, sx), mix(n01, n11, sx), sy);
 }
 
-// Value inside one terrain quad on the triangles the terrain mesh draws: terrain/mesh.ts
-// splits every quad along v00 - v11. Mirrors triangleLerp in cell.ts.
-fn triangleLerp(v00: f32, v10: f32, v01: f32, v11: f32, bx: f32, by: f32) -> f32 {
-  if (bx >= by) {
-    return v00 + (v10 - v00) * bx + (v11 - v10) * by;
-  }
-  return v00 + (v01 - v00) * by + (v11 - v01) * bx;
-}
-
+// Samples the active triangle of one terrain quad (3 texel loads instead of 4; terrain/mesh.ts
+// splits every quad along v00 - v11, matching triangleLerp in cell.ts bit-for-bit).
 fn sampleTerrainHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32) -> vec2<f32> {
   let cx = clamp(gx, 1.0, 65.0);
   let cy = clamp(gy, 1.0, 65.0);
@@ -132,20 +129,26 @@ fn sampleTerrainHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32) -> vec2<f3
   let by = cy - f32(iy0);
   let l = i32(layer);
   let r00 = textureLoad(heightTex, vec2<i32>(ix0, iy0), l, 0).r;
-  let r10 = textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r;
-  let r01 = textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r;
   let r11 = textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0 + 1), l, 0).r;
   let h00 = max(r00, waterLevel);
-  let h10 = max(r10, waterLevel);
-  let h01 = max(r01, waterLevel);
   let h11 = max(r11, waterLevel);
   let w00 = select(0.0, 1.0, r00 < waterLevel);
-  let w10 = select(0.0, 1.0, r10 < waterLevel);
-  let w01 = select(0.0, 1.0, r01 < waterLevel);
   let w11 = select(0.0, 1.0, r11 < waterLevel);
+  if (bx >= by) {
+    let r10 = textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r;
+    let h10 = max(r10, waterLevel);
+    let w10 = select(0.0, 1.0, r10 < waterLevel);
+    return vec2<f32>(
+      h00 + (h10 - h00) * bx + (h11 - h10) * by,
+      w00 + (w10 - w00) * bx + (w11 - w10) * by,
+    );
+  }
+  let r01 = textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r;
+  let h01 = max(r01, waterLevel);
+  let w01 = select(0.0, 1.0, r01 < waterLevel);
   return vec2<f32>(
-    triangleLerp(h00, h10, h01, h11, bx, by),
-    triangleLerp(w00, w10, w01, w11, bx, by),
+    h00 + (h01 - h00) * by + (h11 - h01) * bx,
+    w00 + (w01 - w00) * by + (w11 - w01) * bx,
   );
 }
 
@@ -183,16 +186,11 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let relS = params.gridCellInfo.z + i32(gid.x);
   let relU = params.gridCellInfo.w + i32(gid.y);
-  let cs = i32((u32(params.gridCellInfo.x) + u32(relS)) % CELL_WRAP_COUNT);
-  let cu = i32((u32(params.gridCellInfo.y) + u32(relU)) % CELL_WRAP_U_COUNT);
+  let cs = i32((u32(params.gridCellInfo.x) + u32(relS)) & (CELL_WRAP_COUNT - 1u));
+  let cu = i32((u32(params.gridCellInfo.y) + u32(relU)) & (CELL_WRAP_U_COUNT - 1u));
 
   let jx = hashToUnit(hashCell2D(cs, cu, 11u));
   let jy = hashToUnit(hashCell2D(cs, cu, 23u));
-  let spawnDraw = hashToUnit(hashCell2D(cs, cu, 37u));
-  let heightU = hashToUnit(hashCell2D(cs, cu, 53u));
-  let angleU = hashToUnit(hashCell2D(cs, cu, 67u));
-  let tintU = hashToUnit(hashCell2D(cs, cu, 83u));
-  let speciesPickU = hashToUnit(hashCell2D(cs, cu, 97u));
 
   let cellRelS = f32(relS) + jx;
   let cellRelU = f32(relU) + jy;
@@ -200,9 +198,10 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rootDu = params.gridInfo.y + cellRelU * CELL_SIZE_M;
 
   let toRoot = vec2<f32>(rootDs - frame.originToCamera.x, rootDu - frame.originToCamera.y);
-  let horizDist = length(toRoot);
+  let dist2 = dot(toRoot, toRoot);
   let maxRangeM = params.gridInfo.z;
-  if (horizDist > maxRangeM) {
+  let maxRange2 = maxRangeM * maxRangeM;
+  if (dist2 > maxRange2) {
     return;
   }
 
@@ -211,7 +210,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let coneCos = params.camFwd.w;
   if (coneCos > -1.0) {
     let horizFwd = dot(toRoot, params.camFwd.xy);
-    let lateral = sqrt(max(0.0, horizDist * horizDist - horizFwd * horizFwd));
+    let lateral = sqrt(max(0.0, dist2 - horizFwd * horizFwd));
     let coneSin = sqrt(max(0.0, 1.0 - coneCos * coneCos));
     if (lateral * coneCos - horizFwd * coneSin > CONE_MARGIN_M) {
       return;
@@ -229,13 +228,19 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tileUv = tileCoord - vec2<f32>(f32(tx), f32(ty));
   let atlasUv = entry.xy + tileUv * entry.z;
 
-  // Reject cells no species can occupy, before reading terrain textures. Above the noise mean
-  // the largest clump amplitude gives the highest density; below it the smallest does
-  // (clumpDensityUpperBound in cell.ts).
-  let clump = cellClumpNoise(cs, cu);
+  // Reject cells no species can occupy, before reading terrain textures or evaluating clump noise.
+  let spawnDraw = hashToUnit(hashCell2D(cs, cu, 37u));
   let maxP = params.worldParams.z;
+  let maxAmpBound = bitcast<f32>(params.matMeta.y);
+  if (spawnDraw >= min(1.0, maxP * (1.0 + maxAmpBound))) {
+    return;
+  }
+
+  // Above the noise mean the largest clump amplitude gives the highest density; below it the
+  // smallest does (clumpDensityUpperBound in cell.ts).
+  let clump = cellClumpNoise(cs, cu);
   let clumpSigned = clump * 2.0 - 1.0;
-  let boundAmp = select(bitcast<f32>(params.matMeta.z), bitcast<f32>(params.matMeta.y), clumpSigned > 0.0);
+  let boundAmp = select(bitcast<f32>(params.matMeta.z), maxAmpBound, clumpSigned > 0.0);
   let upperDens = clamp(maxP * (1.0 + boundAmp * clumpSigned), 0.0, 1.0);
   if (spawnDraw >= upperDens) {
     return;
@@ -249,10 +254,12 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let camH = frame.cameraRing.z;
-  let dist3d = length(vec3<f32>(toRoot.x, toRoot.y, groundH - camH));
-  if (dist3d >= maxRangeM) {
+  let dh = groundH - camH;
+  let dist3dSq = dist2 + dh * dh;
+  if (dist3dSq >= maxRange2) {
     return;
   }
+  let dist3d = sqrt(dist3dSq);
   let fade = 1.0 - smoothstep(params.gridInfo.w, maxRangeM, dist3d);
   if (fade <= 0.01) {
     return;
@@ -296,13 +303,15 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Pick dominant regional colony species cleanly (~64 m ecological drifts) with soft mixing at edges.
+  let speciesPickU = hashToUnit(hashCell2D(cs, cu, 97u));
+  let speciesPickSalt = u32(speciesPickU * 65535.0);
   var chosenIdx = 0u;
   var bestScore = -1.0;
   for (var i = 0u; i < spCount; i++) {
     if (weights[i] <= 0.0) {
       continue;
     }
-    let score = weights[i] * (0.72 + 0.28 * hashToUnit(hashU32(u32(speciesPickU * 65535.0) ^ (i * 0x9e3779b1u))));
+    let score = weights[i] * (0.72 + 0.28 * hashToUnit(hashU32(speciesPickSalt ^ (i * 0x9e3779b1u))));
     if (score > bestScore) {
       bestScore = score;
       chosenIdx = i;
@@ -318,6 +327,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
+  let heightU = hashToUnit(hashCell2D(cs, cu, 53u));
   let shoreThin = smoothstep(0.25, 1.2, groundH - waterLevel);
   let clumpScale = 0.72 + 0.40 * clump;
   let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * fade * shoreThin;
@@ -326,6 +336,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // Keep ~80% lush primary leaf tones with distinct localized wildflower/accent drifts.
+  let tintU = hashToUnit(hashCell2D(cs, cu, 83u));
   let rawTint = clamp(mix(tintU, drift, 0.62), 0.0, 1.0);
   let cosPair = dot(normalize(sp.leafA.rgb + vec3<f32>(1e-4)), normalize(sp.leafB.rgb + vec3<f32>(1e-4)));
   let tint = select(smoothstep(0.74, 0.96, rawTint), rawTint, cosPair > 0.72);
@@ -342,6 +353,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
+  let angleU = hashToUnit(hashCell2D(cs, cu, 67u));
   let angleBits = u32(round(angleU * 65535.0)) & 0xffffu;
   let bloomBits = (u32(round(clamp(tint * sp.leafB.w, 0.0, 1.0) * 255.0)) & 0xffu) << 16u;
 
