@@ -1,0 +1,107 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { describe, expect, it } from 'vitest';
+import type { Env } from '../env.ts';
+import { handleAdminApi } from './admin-api.ts';
+import { adminPage } from './admin-page.ts';
+import { handleDevRecent } from './dev-recent.ts';
+
+const MIGRATIONS = resolve(import.meta.dirname, '../../migrations');
+
+function makeD1(): { db: DatabaseSync; d1: D1Database } {
+  const db = new DatabaseSync(':memory:');
+  for (const m of readdirSync(MIGRATIONS)
+    .filter((f) => f.endsWith('.sql'))
+    .sort()) {
+    db.exec(readFileSync(join(MIGRATIONS, m), 'utf8'));
+  }
+  const d1 = {
+    prepare(sql: string) {
+      let bound: SQLInputValue[] = [];
+      const stmt = {
+        bind(...args: unknown[]) {
+          bound = args as SQLInputValue[];
+          return stmt;
+        },
+        async all<T>() {
+          return { results: db.prepare(sql).all(...bound) as T[] };
+        },
+        async first<T>() {
+          return (db.prepare(sql).get(...bound) as T | undefined) ?? null;
+        },
+      };
+      return stmt;
+    },
+  } as unknown as D1Database;
+  return { db, d1 };
+}
+
+describe('resolved_stack display in dev-recent and admin (#249)', () => {
+  it('shows resolved_stack with collapsible raw stack in /_/dev/recent and falls back when null', async () => {
+    const { db, d1 } = makeD1();
+    db.prepare(
+      `INSERT INTO errors
+        (id, fingerprint, first_seen, last_seen, count, message, stack, resolved_stack, build, thread, session)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'e1',
+      'fp1',
+      1000,
+      2000,
+      3,
+      'TypeError: boom',
+      'Error: boom\n    at a (/assets/index-abc.js:1:42)',
+      'Error: boom\n    at stepSim (packages/sim/src/step.ts:42:3)',
+      'b1',
+      'sim',
+      's1',
+    );
+    db.prepare(
+      `INSERT INTO errors
+        (id, fingerprint, first_seen, last_seen, count, message, stack, resolved_stack, build, thread, session)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'e2',
+      'fp2',
+      1000,
+      1500,
+      1,
+      'RangeError: plain',
+      'RangeError: plain\n    at rawOnly (/assets/other.js:1:9)',
+      null,
+      'b1',
+      'main',
+      's1',
+    );
+
+    const env = { OBS_DB: d1, ENV: 'dev' } as unknown as Env;
+    const res = await handleDevRecent(env);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('at stepSim (packages/sim/src/step.ts:42:3)');
+    expect(html).toContain('<details><summary>raw stack</summary><pre>');
+    expect(html).toContain('at a (/assets/index-abc.js:1:42)');
+    expect(html).toContain('at rawOnly (/assets/other.js:1:9)');
+
+    // Admin API /errors?q= matches original source names inside resolved_stack.
+    const apiRes = await handleAdminApi(
+      new Request('https://arcward.app/admin/api/errors?q=stepSim&since=all'),
+      env,
+      10_000,
+    );
+    expect(apiRes.status).toBe(200);
+    const body = (await apiRes.json()) as {
+      rows: { id: string; resolved_stack: string | null }[];
+    };
+    expect(body.rows).toHaveLength(1);
+    expect(body.rows[0]?.id).toBe('e1');
+    expect(body.rows[0]?.resolved_stack).toContain('stepSim');
+
+    // Admin HTML page renders resolved_stack with collapsible raw stack.
+    const pageHtml = adminPage('paul@example.com', 'dev');
+    expect(pageHtml).toContain('r.resolved_stack');
+    expect(pageHtml).toContain('raw stack');
+    db.close();
+  });
+});

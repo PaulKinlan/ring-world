@@ -36,6 +36,29 @@ describe('runOnce', () => {
     expect(run('slow', '--session', 'nobody')).toBe('No frames over 16.6 ms.');
   });
 
+  it('prefers resolved_stack in errors output and supports --raw-stack (#249)', () => {
+    f.insert('errors', {
+      id: 'e-mapped',
+      fingerprint: 'fp-mapped',
+      first_seen: T - 2_000,
+      last_seen: T - 1_000,
+      count: 2,
+      message: 'Mapped boom',
+      stack: 'Error: Mapped boom\n    at minified (/assets/app-123.js:1:99)',
+      resolved_stack: 'Error: Mapped boom\n    at stepSim (packages/sim/src/step.ts:42:3)',
+      build: 'b2',
+      thread: 'sim',
+      session: 's-mapped',
+    });
+    const resolvedOut = run('errors', '--session', 's-mapped');
+    expect(resolvedOut).toContain('at stepSim (packages/sim/src/step.ts:42:3)');
+    expect(resolvedOut).not.toContain('at minified');
+
+    const rawOut = run('errors', '--session', 's-mapped', '--raw-stack');
+    expect(rawOut).toContain('at minified (/assets/app-123.js:1:99)');
+    expect(rawOut).not.toContain('at stepSim');
+  });
+
   it('prints followed errors, reports and events, and nothing for spans', () => {
     expect(
       followLine({ table: 'errors', last_seen: T, count: 2, thread: 'sim', message: 'boom' }),

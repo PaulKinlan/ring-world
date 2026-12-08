@@ -18,7 +18,7 @@ export function runOnce(db: DatabaseSync, a: LogsArgs): string {
   switch (a.command) {
     case 'errors': {
       const rows = queryErrors(db, f);
-      return a.json ? JSON.stringify(rows) : formatErrors(rows);
+      return a.json ? JSON.stringify(rows) : formatErrors(rows, { rawStack: a.rawStack });
     }
     case 'reports': {
       const rows = queryReports(db, { ...f, type: a.type });

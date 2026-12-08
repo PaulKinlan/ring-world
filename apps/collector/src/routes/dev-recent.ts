@@ -14,7 +14,7 @@ export async function handleDevRecent(env: Env): Promise<Response> {
   const [errors, crashes, reports, hists, spans] = await Promise.all([
     db
       .prepare(
-        'SELECT last_seen, count, thread, message, stack, build FROM errors ORDER BY last_seen DESC LIMIT ?',
+        'SELECT last_seen, count, thread, message, resolved_stack, stack, build FROM errors ORDER BY last_seen DESC LIMIT ?',
       )
       .bind(LIMIT)
       .all(),
@@ -68,18 +68,30 @@ function section(title: string, rows: Record<string, unknown>[], cols: string[])
   if (rows.length === 0) return `<h2>${esc(title)}</h2><p>None.</p>`;
   const head = cols.map((c) => `<th>${esc(c)}</th>`).join('');
   const body = rows
-    .map((r) => `<tr>${cols.map((c) => `<td>${cell(c, r[c])}</td>`).join('')}</tr>`)
+    .map((r) => `<tr>${cols.map((c) => `<td>${cell(c, r[c], r)}</td>`).join('')}</tr>`)
     .join('\n');
   return `<h2>${esc(title)} (${rows.length})</h2><table><tr>${head}</tr>\n${body}</table>`;
 }
 
-function cell(col: string, v: unknown): string {
+function stackCell(r: Record<string, unknown>): string {
+  const resolved =
+    typeof r.resolved_stack === 'string' && r.resolved_stack.length > 0 ? r.resolved_stack : null;
+  const raw = typeof r.stack === 'string' && r.stack.length > 0 ? r.stack : null;
+  if (resolved && raw && resolved !== raw) {
+    return `<pre>${esc(resolved)}</pre><details><summary>raw stack</summary><pre>${esc(raw)}</pre></details>`;
+  }
+  const best = resolved ?? raw;
+  return best ? `<pre>${esc(best)}</pre>` : '';
+}
+
+function cell(col: string, v: unknown, row: Record<string, unknown>): string {
+  if (col === 'stack') return stackCell(row);
   if (v === null || v === undefined) return '';
   if ((col === 'received_at' || col === 'last_seen') && typeof v === 'number') {
     return esc(new Date(v).toISOString().replace('T', ' ').slice(0, 19));
   }
   const s = String(v);
-  return col === 'stack' || col === 'body_json' ? `<pre>${esc(s)}</pre>` : esc(s);
+  return col === 'body_json' ? `<pre>${esc(s)}</pre>` : esc(s);
 }
 
 function esc(s: string): string {

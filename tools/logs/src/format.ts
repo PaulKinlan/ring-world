@@ -21,13 +21,20 @@ function short(v: unknown, max = 200): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-export function formatErrors(rows: ErrorRow[]): string {
+export interface FormatErrorOptions {
+  /** When true, show the raw `stack` instead of preferring `resolved_stack`. */
+  rawStack?: boolean;
+}
+
+export function formatErrors(rows: ErrorRow[], opts?: FormatErrorOptions): string {
   if (rows.length === 0) return 'No errors.';
+  const raw = opts?.rawStack === true;
   return rows
     .map((e) => {
       const head = `${time(e.last_seen)}  x${e.count}  [${e.thread ?? '?'}]  ${e.message}`;
       const meta = `build ${e.build ?? '?'}  session ${e.session ?? '?'}  first ${time(e.first_seen)}${e.address ? `  at ${e.address}` : ''}`;
-      const stack = e.stack ? `\n${indent(e.stack.split('\n').slice(0, 8).join('\n'))}` : '';
+      const chosen = raw ? e.stack : e.resolved_stack || e.stack;
+      const stack = chosen ? `\n${indent(chosen.split('\n').slice(0, 8).join('\n'))}` : '';
       return `${head}\n    ${meta}${stack}`;
     })
     .join('\n\n');

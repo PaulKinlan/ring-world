@@ -119,6 +119,13 @@ function long(text, open = false) {
   if (open) d.open = true;
   return d;
 }
+function errorStack(r) {
+  const resolved = r.resolved_stack;
+  const raw = r.stack;
+  if (!resolved) return long(raw);
+  if (!raw || raw === resolved) return long(resolved);
+  return [long(resolved), el('details', {}, el('summary', {}, 'raw stack'), el('pre', {}, raw))];
+}
 
 /** cols: [key, label, kind] where kind is time | num | session | address | long | text */
 function table(rows, cols, rowClass) {
@@ -179,7 +186,7 @@ const views = {
   },
   async errors({ since, q }) {
     return paged('/errors', { since, q }, [
-      ['last_seen', 'Last seen', 'time'], ['count', 'Hits', 'num'], ['message', 'Message', 'long'], ['stack', 'Stack', 'long'],
+      ['last_seen', 'Last seen', 'time'], ['count', 'Hits', 'num'], ['message', 'Message', 'long'], [errorStack, 'Stack'],
       ['thread', 'Thread'], ['build', 'Build'], ['gpu', 'GPU'], ['address', 'Where', 'address'], ['session', 'Session', 'session'],
       ['first_seen', 'First seen', 'time']]);
   },
@@ -231,7 +238,7 @@ const views = {
       el('h2', {}, 'Session ' + id),
       more,
       el('h2', {}, 'Errors (' + s.errors.length + ')'),
-      table(s.errors, [['last_seen', 'Last seen', 'time'], ['message', 'Message', 'long'], ['stack', 'Stack', 'long'], ['thread', 'Thread']]),
+      table(s.errors, [['last_seen', 'Last seen', 'time'], ['message', 'Message', 'long'], [errorStack, 'Stack'], ['thread', 'Thread']]),
       el('h2', {}, 'Browser reports (' + s.reports.length + ')'),
       table(s.reports, [['received_at', 'Received', 'time'], ['type', 'Type'], ['body', 'Body', 'long']]),
       el('h2', {}, 'Events (' + s.events.length + ')'),

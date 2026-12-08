@@ -28,7 +28,9 @@ export interface LogsArgs {
   /** `--follow` only: how often to read the database (ms). */
   interval: number;
   help: boolean;
-  /** Read production through the admin API instead of a local database. */
+  /** `errors` only: print the raw minified stack instead of `resolved_stack`. */
+  rawStack: boolean;
+  /** `--remote` only: read production through the admin API instead of a local database. */
   remote: boolean;
   /** `--remote` only: read the preview database instead of production. */
   preview: boolean;
@@ -62,6 +64,7 @@ options
   --name n         events: this name, or a prefix ending in * (frame.*)
   --type t         reports: this type (crash, deprecation, ...)
   --budget ms      slow: frame budget (default ${DEFAULT_BUDGET_MS})
+  --raw-stack      errors: print the raw stack instead of resolved_stack
   --db file        read this D1 .sqlite file (default: $ARCWARD_LOGS_DB, else the
                    newest one under apps/*/.wrangler or .wrangler)
   --follow         keep reading; append every new row to .logs/YYYY-MM-DD.jsonl
@@ -108,6 +111,7 @@ export function parseArgs(
     budget: DEFAULT_BUDGET_MS,
     interval: DEFAULT_INTERVAL_MS,
     help: false,
+    rawStack: false,
     remote: false,
     preview: false,
     url: (env.ARCWARD_ADMIN_URL || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
@@ -159,6 +163,9 @@ export function parseArgs(
         break;
       case '--type':
         args.type = value(a);
+        break;
+      case '--raw-stack':
+        args.rawStack = true;
         break;
       case '--remote':
         args.remote = true;
