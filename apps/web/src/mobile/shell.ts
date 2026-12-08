@@ -231,17 +231,32 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   undo.push(() => full.remove());
 
   // Wake lock: held while visible, re-acquired when the page comes back.
+  // At most one lock is held or being asked for; one that arrives after dispose is let go.
   let wantWake = false;
+  let disposed = false;
   let sentinel: SentinelLike | undefined;
-  const acquireWake = async (): Promise<StartResult> => {
+  let pendingWake: Promise<StartResult> | undefined;
+  const acquireWake = (): Promise<StartResult> => {
+    if (sentinel && !sentinel.released) return Promise.resolve('ok');
+    if (pendingWake) return pendingWake;
     const wl = win.navigator?.wakeLock;
-    if (!wl) return 'unsupported';
-    try {
-      sentinel = await wl.request('screen');
-      return 'ok';
-    } catch {
-      return 'refused';
-    }
+    if (!wl) return Promise.resolve('unsupported');
+    pendingWake = wl.request('screen').then(
+      (s) => {
+        pendingWake = undefined;
+        if (disposed) {
+          void s.release().catch(() => {});
+          return 'skipped';
+        }
+        sentinel = s;
+        return 'ok';
+      },
+      () => {
+        pendingWake = undefined;
+        return 'refused';
+      },
+    );
+    return pendingWake;
   };
   on(doc, 'visibilitychange', () => {
     if (!wantWake || doc.visibilityState !== 'visible') return;
@@ -252,7 +267,9 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   });
   undo.push(() => {
     wantWake = false;
+    disposed = true;
     void sentinel?.release().catch(() => {});
+    sentinel = undefined;
   });
 
   let starting: Promise<Record<MobileFeature, StartResult>> | undefined;
@@ -306,6 +323,8 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
       }
       report('mobile.started', { ...results });
       starting = undefined;
+      // A refused request fires no fullscreenchange: offer the button again from here too.
+      refreshFullButton();
       return results;
     })();
     return starting;
@@ -328,8 +347,15 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     full.hidden = true;
     void start();
   });
+  function refreshFullButton(): void {
+    full.hidden =
+      disposed ||
+      !doc.documentElement.requestFullscreen ||
+      doc.fullscreenElement !== null ||
+      button.isConnected;
+  }
   on(doc, 'fullscreenchange', () => {
-    full.hidden = doc.fullscreenElement !== null || button.isConnected;
+    refreshFullButton();
     fit();
   });
 

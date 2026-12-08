@@ -227,6 +227,38 @@ describe('mobile shell', () => {
     expect(phone.wakeRequest).toHaveBeenCalledTimes(2);
   });
 
+  it('offers full screen again after a refusal, without a reload', async () => {
+    fullscreen('refuse');
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    startButton()?.click();
+    await shell.start();
+    const full = document.querySelector<HTMLButtonElement>('.aw-mobile-full');
+    expect(full?.hidden).toBe(false);
+  });
+
+  it('holds one wake lock however often start runs, and lets go of a late one', async () => {
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    await Promise.all([shell.start(), shell.start()]);
+    await shell.start();
+    expect(phone.wakeRequest).toHaveBeenCalledTimes(1);
+    shell.dispose();
+    expect(phone.sentinels[0]?.released).toBe(true);
+
+    // A request still in flight at dispose is released when it arrives.
+    let resolve: (s: FakeSentinel) => void = () => {};
+    const late = new FakeSentinel();
+    phone.wakeRequest.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    const started = shell.start();
+    shell.dispose();
+    shell = undefined;
+    resolve(late);
+    expect((await started).wakeLock).toBe('skipped');
+    expect(late.released).toBe(true);
+  });
+
   it('puts the page back as it was on dispose', () => {
     const before = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')?.content;
     const phone = fakePhone();
