@@ -100,7 +100,7 @@ if (params.has('bench')) {
 } else if (shotOnly) {
   const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
-  const maxTileSettleMs = 25_000;
+  const maxTileSettleMs = 20_000;
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   const errors: string[] = [];
   let terrainSettled = false;

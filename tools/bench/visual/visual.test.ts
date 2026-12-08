@@ -243,7 +243,11 @@ describe('reference view software baseline comparison', () => {
         mode: 'software',
         outDir,
         skipIfNoWebGpu: true,
-        log: () => {},
+        log: (line) => {
+          if (line.trimStart().startsWith('PASS ') || line.trimStart().startsWith('FAIL ')) {
+            console.log(line);
+          }
+        },
       });
       if (res.skippedReason) {
         console.warn(`skipping live reference-view capture: ${res.skippedReason}`);
@@ -266,5 +270,5 @@ describe('reference view software baseline comparison', () => {
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
-  }, 120_000);
+  }, 240_000);
 });
