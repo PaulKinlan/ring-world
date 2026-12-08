@@ -113,6 +113,15 @@ export class AmbientResources {
     return this.#currentBg;
   }
 
+  /**
+   * Neutral `1x1` stand-in bind group that never points at transient GTAO history textures.
+   * Prepasses (`PASS_ORDER.prepass`) bind this so `AmbientPass` can safely destroy and resize
+   * history targets later in the same command encoder before lit draws run.
+   */
+  get fallbackBindGroup(): GPUBindGroup {
+    return this.#fallbackBg;
+  }
+
   /** Current GTAO blend strength published to lit shaders (`0` = baked horizon occlusion only). */
   get gtaoStrength(): number {
     return this.#lastStrength;

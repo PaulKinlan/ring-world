@@ -393,6 +393,17 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     expect(ambientRes.gtaoStrength).toBe(1);
     expect(prepass.order).toBe(PASS_ORDER.prepass);
 
+    // Resize internal targets (grow + shrink + quality flip) while PrepassPass + AmbientPass + lit passes run together (#771).
+    r.resize(W + 32, H + 16, 1);
+    r.frame();
+    r.resize(W, H, 1);
+    r.frame();
+    r.setQuality('low');
+    r.frame();
+    r.setQuality('high');
+    r.frame();
+    expect(ambientPass.stats.enabled).toBe(true);
+
     // Destroy AmbientPass mid-session and ensure fallback resources prevent dangling G-buffer view errors.
     ambientPass.destroy();
     expect(ambientRes.gtaoStrength).toBe(0);

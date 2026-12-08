@@ -714,7 +714,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     pass.setPipeline(prepassPipeline);
     pass.setBindGroup(0, this.#renderBindGroup);
     pass.setBindGroup(1, shadows.bindGroup);
-    pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
+    // Prepass runs before AmbientPass and does not read ambientAt; bind the permanent fallback
+    // so AmbientPass resizing/destroying history textures later in the same encoder stays valid.
+    pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.fallbackBindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
     pass.setIndexBuffer(indexBuffer, 'uint16');
     pass.drawIndexedIndirect(indirectBuffer, 0);

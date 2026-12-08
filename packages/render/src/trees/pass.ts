@@ -1259,6 +1259,7 @@ export class TreePass implements RenderPass {
       this.#meshOpaquePrepassPipeline,
       this.#meshFadePrepassPipeline,
       this.#impostorPrepassPipeline,
+      true,
     );
   }
 
@@ -1556,6 +1557,7 @@ export class TreePass implements RenderPass {
     opaquePipeline: GPURenderPipeline,
     fadePipeline: GPURenderPipeline,
     impostorPipeline: GPURenderPipeline,
+    isPrepass = false,
   ): void {
     const meshes = this.#meshes;
     const impostors = this.#impostors;
@@ -1572,7 +1574,9 @@ export class TreePass implements RenderPass {
     if (!shadows || !ambient) return;
     shadows.flush();
     const shadowBg = shadows.bindGroup;
-    const ambientBg = ambient.bindGroup;
+    // Prepass runs before AmbientPass and does not read ambientAt; bind the permanent fallback
+    // so AmbientPass resizing/destroying history textures later in the same encoder stays valid.
+    const ambientBg = isPrepass ? ambient.fallbackBindGroup : ambient.bindGroup;
     const dyn = this.#dynOffset;
 
     if ((frameBandMask & (BAND_BIT_FULL | BAND_BIT_SIMPLE)) !== 0 && this.#meshBindGroup) {
