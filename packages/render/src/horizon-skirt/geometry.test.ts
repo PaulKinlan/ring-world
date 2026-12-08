@@ -1,0 +1,66 @@
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import {
+  computeSkirtRange,
+  packSkirtUniforms,
+  SKIRT_ANGULAR_SEGS,
+  SKIRT_BIAS_BASE_M,
+  SKIRT_BIAS_SLOPE,
+  SKIRT_OUTER_MAX_M,
+  SKIRT_RADIAL_RINGS,
+  SKIRT_UNIFORM_FLOATS,
+  SKIRT_VERTEX_COUNT,
+} from './geometry.ts';
+
+describe('horizon-skirt geometry', () => {
+  it('computes bounded exponential radial spans across ring presets', () => {
+    for (const preset of [
+      presets.small,
+      presets.bishop,
+      presets.tuned,
+      presets.great,
+      presets.orbital,
+    ]) {
+      const spec = ringSpecFromName('amber-hollow', preset).spec;
+      const range = computeSkirtRange(spec);
+      expect(range.innerM).toBeGreaterThan(0);
+      expect(range.outerM).toBeGreaterThan(range.innerM);
+      expect(range.outerM).toBeLessThanOrEqual(SKIRT_OUTER_MAX_M);
+      expect(range.outerM).toBeLessThanOrEqual(spec.circumferenceM * 0.25);
+      expect(range.logRatio).toBeCloseTo(Math.log(range.outerM / range.innerM), 10);
+    }
+    expect(SKIRT_VERTEX_COUNT).toBe(SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6);
+  });
+
+  it('reduces camSNorm in float64 across the ts0 = 0 seam and clamps rim offsets on presets.great', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.great).spec;
+    const out = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    const tiles = Math.round(spec.circumferenceM / 64);
+    packSkirtUniforms(spec, { ts0: tiles, s: 0, u: 12_500, h: 420 }, 16_384, 32, 14, out);
+    expect(out[0]).toBe(0);
+    expect(out[1]).toBe(420);
+    expect(out[2]).toBe(Math.fround(-0.5 * spec.widthM - 12_500));
+    expect(out[3]).toBe(Math.fround(0.5 * spec.widthM - 12_500));
+    // Near the rim wall on presets.great, float64 subtraction preserves sub-metre distance before f32 store.
+    const nearRim = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    packSkirtUniforms(
+      spec,
+      { ts0: 0, s: 0, u: 0.5 * spec.widthM - 50, h: 420 },
+      16_384,
+      32,
+      14,
+      nearRim,
+    );
+    expect(nearRim[3]).toBe(50);
+    expect(out[6]).toBeCloseTo(12_500 / (0.5 * spec.widthM), 6);
+    expect(out[10]).toBe(SKIRT_BIAS_BASE_M);
+    expect(out[11]).toBe(Math.fround(SKIRT_BIAS_SLOPE));
+    expect(out[12]).toBeCloseTo(1 / 16_384, 10);
+    expect(out[13]).toBeCloseTo(1 / 32, 10);
+    expect(out[14]).toBe(14);
+    expect(out[15]).toBe(spec.atmosphere.density > 0 ? 1 : 0);
+    for (let i = 0; i < SKIRT_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+  });
+});
