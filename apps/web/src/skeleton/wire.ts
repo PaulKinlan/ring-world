@@ -48,6 +48,11 @@ export interface Skeleton {
 export interface SkeletonOptions extends AppOptions {
   /** Where the status line (mode, speed, height, place) goes. Default: the canvas's parent. */
   statusParent?: HTMLElement;
+  /**
+   * false leaves out the skeleton's own hint and status line, whatever flags are on (bench
+   * screenshots want a clear view). Warnings, such as no frame drawn, still show. Default true.
+   */
+  hud?: boolean;
 }
 
 export function startSkeleton(
@@ -66,7 +71,7 @@ export function startSkeleton(
   const app = startApp(boot);
   if (on.length > 0) obs.event('skeleton.flags', { on: on.map((f) => f.name).join(',') });
 
-  const hideSkeletonHud = on.some((f) => f.replacesSkeletonHud);
+  const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);
   const stops: Array<() => void> = [];
   let stopped = false;
   const applied = app.started.then((ok) => {

@@ -67,12 +67,14 @@ const noopHistory: Pick<History, 'replaceState' | 'state'> = {
 
 // The game page itself (skeleton/wire.ts): the same default features and page overlay,
 // so benchmarks measure the M1 page as players get it; `?flags=no-<flag>` still turns one
-// off. Screenshots (`benchShot`) leave the overlay out so the reference views are clear.
+// off. Screenshots (`benchShot`) leave out the overlay and the skeleton's hint and status
+// line, so the reference views are clear (#275).
 const shotOnly = new URLSearchParams(runnerSearch).get('benchShot') === '1';
 const app = startSkeleton({
   canvas,
   message,
   location: shotOnly ? withFlag(loc, 'no-ui-onboarding-and-privacy') : loc,
+  hud: !shotOnly,
   history: noopHistory,
   workers: benchWorkers,
   telemetry: false,
