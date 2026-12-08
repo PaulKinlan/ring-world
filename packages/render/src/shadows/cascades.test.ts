@@ -1,3 +1,4 @@
+import { QUALITY_TIERS } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   CASCADE_FADE_FRACTION,
@@ -16,7 +17,6 @@ import {
   SPLIT_LAMBDA,
   SPLIT_NEAR_M,
 } from './cascades.ts';
-import { SHADOW_TIERS } from './contract.ts';
 import { MAX_CASCADES, SHADOW_UNIFORM_FLOATS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 
 const O = SHADOW_UNIFORM_OFFSETS;
@@ -32,8 +32,8 @@ function input(over: Partial<CascadeInput> = {}): CascadeInput {
 
 function tier(level: 'laptop' | 'hero'): Partial<CascadeInput> {
   return {
-    cascades: SHADOW_TIERS[level].shadowCascades,
-    mapSize: SHADOW_TIERS[level].shadowMapSize,
+    cascades: QUALITY_TIERS[level].shadowCascades,
+    mapSize: QUALITY_TIERS[level].shadowMapSize,
     distanceM: SHADOW_DISTANCE_M[level],
   };
 }
@@ -264,7 +264,7 @@ describe('computeCascades', () => {
               camH: 37.25,
             });
             const count = computeCascades(c, u, frame);
-            expect(count).toBe(SHADOW_TIERS[level].shadowCascades);
+            expect(count).toBe(QUALITY_TIERS[level].shadowCascades);
             const edge = 1 - (2 * (CASCADE_MARGIN_TEXELS - 0.5)) / c.mapSize + 1e-5;
             for (let i = 0; i < count; i++) {
               const far = u[O.cascadeFar + i] as number;
@@ -409,7 +409,7 @@ describe('computeCascades', () => {
         });
         const cams: Partial<CascadeInput>[] = [];
         for (let k = 0; k < 60; k++) cams.push({ yaw: k * 0.11, pitch: Math.sin(k * 0.7) * 1.4 });
-        for (let i = 0; i < SHADOW_TIERS[level].shadowCascades; i++) {
+        for (let i = 0; i < QUALITY_TIERS[level].shadowCascades; i++) {
           const at = texelsOf(base, i, [77_010, -3_005, 10], cams);
           const first = at[0] as [number, number];
           for (const [x, y] of at) {

@@ -13,7 +13,9 @@
 //  - the cascaded shadow maps (trees, props, structures, near the camera),
 //  - the cloud shadow map, when the cloud pass provides one.
 //
-// SHADOW_UNIFORMS_WGSL (layout.ts) must come before this text.
+// SHADOW_UNIFORMS_WGSL (layout.ts) must come before this text, and the including shader
+// must declare the frame uniforms as `frame` (as every pass does): the cloud shadow map's
+// transform is `frame.cloudShadow`.
 
 @group(1) @binding(0) var<uniform> shadowU: ShadowUniforms;
 @group(1) @binding(1) var shadowCascadeMap: texture_depth_2d_array;
@@ -92,8 +94,29 @@ fn shadowCascadeSample(clip: vec3<f32>, cascade: i32) -> f32 {
   return lit / 9.0;
 }
 
-// The cascaded shadow maps: the first cascade that contains the point. The last one
-// fades out over the distance in cascadeInfo.w, so shadows do not end on a line.
+// One cascade at a point: filtered depth compare, with the point pushed off its surface
+// by a texel and a half of that cascade against acne (the cascades leave four texels of
+// margin round what the camera sees, and the filter takes one more).
+fn shadowCascadeOne(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32 {
+  let m = shadowU.cascadeViewProj[cascade];
+  // The first row of an orthographic matrix is 1 / half-width, so a texel is 2 / (|row| * texels).
+  let rowLen = length(vec3<f32>(m[0][0], m[1][0], m[2][0]));
+  let texelM = 2.0 * shadowU.cascadeInfo.z / max(rowLen, 1e-9);
+  let clip = (m * vec4<f32>(worldPos + normal * (texelM * 1.5), 1.0)).xyz;
+  // A point off the map (it can only be outside the view) or nearer the star than the map starts is lit.
+  if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
+    return 1.0;
+  }
+  return shadowCascadeSample(clip, cascade);
+}
+
+// Fraction of each cascade, at its far end, over which it blends into the next (cascades.ts).
+const SHADOW_CASCADE_BLEND: f32 = 0.1;
+
+// The cascaded shadow maps. A cascade covers everything the camera sees out to its far
+// distance, so the cascade for a point is the first whose far distance is beyond it.
+// Each blends into the next over its last tenth, and the last one fades out to lit over
+// the distance in cascadeInfo.w, so there is no line where one ends.
 fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   let count = i32(shadowU.cascadeInfo.x);
   if (count <= 0) {
@@ -101,31 +124,38 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   }
   let dist = length(worldPos);
   for (var i = 0; i < count; i++) {
-    let m = shadowU.cascadeViewProj[i];
-    // Push the point off the surface by about a texel of this cascade, against acne.
-    // The first row of an orthographic matrix is 1 / half-width, so a texel is 2 / (|row| * texels).
-    let rowLen = length(vec3<f32>(m[0][0], m[1][0], m[2][0]));
-    let texelM = 2.0 * shadowU.cascadeInfo.z / max(rowLen, 1e-9);
-    let p = worldPos + normal * (texelM * 1.5);
-    let clip = (m * vec4<f32>(p, 1.0)).xyz;
-    let inside = all(abs(clip.xy) < vec2<f32>(0.96)) && clip.z > 0.0 && clip.z < 1.0;
-    if (!inside || dist > shadowU.cascadeFar[i]) {
+    let end = shadowU.cascadeFar[i];
+    if (dist >= end) {
       continue;
     }
-    let v = shadowCascadeSample(clip, i);
+    let v = shadowCascadeOne(worldPos, normal, i);
     if (i == count - 1) {
-      let fade = smoothstep(shadowU.cascadeFar[i] - shadowU.cascadeInfo.w, shadowU.cascadeFar[i], dist);
-      return mix(v, 1.0, fade);
+      return mix(v, 1.0, smoothstep(end - shadowU.cascadeInfo.w, end, dist));
+    }
+    let blendFrom = end * (1.0 - SHADOW_CASCADE_BLEND);
+    if (dist > blendFrom) {
+      let next = shadowCascadeOne(worldPos, normal, i + 1);
+      return mix(v, next, (dist - blendFrom) / (end - blendFrom));
     }
     return v;
   }
   return 1.0;
 }
 
+// The cloud shadow map: `frame.cloudShadow` takes a camera-relative point to its uv.
+// With no cloud pass the matrix is the identity and the map is one white texel.
+fn shadowCloudAt(worldPos: vec3<f32>) -> f32 {
+  let uv = (frame.cloudShadow * vec4<f32>(worldPos, 1.0)).xy;
+  return textureSampleLevel(shadowCloud, shadowLinear, uv, 0.0).r;
+}
+
 fn shadowAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   var v = shadowHeightfieldAt(worldPos);
   if (v > 0.0) {
     v = v * shadowCascadesAt(worldPos, normal);
+  }
+  if (v > 0.0) {
+    v = v * shadowCloudAt(worldPos);
   }
   return v;
 }

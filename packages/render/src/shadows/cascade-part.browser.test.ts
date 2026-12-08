@@ -5,6 +5,7 @@ import {
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
   type FrameContext,
+  QUALITY_TIERS,
   type Quality,
 } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -19,7 +20,6 @@ import {
   shadowCasterLayout,
   shadowCasters,
 } from './casters.ts';
-import { SHADOW_TIERS } from './contract.ts';
 import { SHADOW_BINDING, SHADOW_UNIFORM_OFFSETS, SHADOW_UNIFORMS_WGSL } from './layout.ts';
 import { ShadowResources } from './resources.ts';
 import type { Star } from './star.ts';
@@ -433,8 +433,8 @@ describe('CascadeShadowPart (WebGPU)', () => {
     box.draws.length = 0;
     r.frame('high');
     expect(r.part.texture).not.toBe(lowTexture);
-    expect(r.part.texture?.width).toBe(SHADOW_TIERS.hero.shadowMapSize);
-    expect(r.part.texture?.depthOrArrayLayers).toBe(SHADOW_TIERS.hero.shadowCascades);
+    expect(r.part.texture?.width).toBe(QUALITY_TIERS.hero.shadowMapSize);
+    expect(r.part.texture?.depthOrArrayLayers).toBe(QUALITY_TIERS.hero.shadowCascades);
     expect(r.resources.bindGroup).not.toBe(lowGroup);
     expect(r.resources.uniformData[O.cascadeInfo]).toBe(4);
     expect(r.resources.uniformData[O.cascadeInfo + 1]).toBe(2048);

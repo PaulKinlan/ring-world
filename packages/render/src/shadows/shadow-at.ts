@@ -4,7 +4,8 @@ import shadowAtBody from './shadow-at.wgsl?raw';
 
 /**
  * `shadowAt(worldPos, normal) -> f32` and its bindings, at bind group `group` of the
- * including shader. Put `ShadowResources.for(device).layout` at that index of the
+ * including shader. The shader must already declare the frame uniforms as `frame`
+ * (FRAME_UNIFORMS_WGSL at group 0, binding 0), as every pass does. Put `ShadowResources.for(device).layout` at that index of the
  * pipeline layout and set `ShadowResources.for(device).bindGroup` there each frame.
  */
 export function shadowAtWgsl(group: number): string {

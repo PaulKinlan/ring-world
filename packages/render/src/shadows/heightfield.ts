@@ -6,8 +6,14 @@
 // march it towards the star in compute a few rows a frame, then swap the finished map in.
 // A level is redone when the camera has walked off its centre, when the star has moved,
 // and now and then to pick up terrain that has streamed in since.
-import { absS, deltaS, type FrameContext, type RingSpec } from '@arcward/core';
-import { QUALITY_LEVEL_OF, type QualityLevel } from './contract.ts';
+import {
+  absS,
+  deltaS,
+  type FrameContext,
+  QUALITY_LEVEL_OF,
+  type QualityLevel,
+  type RingSpec,
+} from '@arcward/core';
 import blitWgsl from './heightfield-blit.wgsl?raw';
 import marchWgsl from './heightfield-march.wgsl?raw';
 import {

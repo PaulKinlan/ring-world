@@ -10,7 +10,13 @@
 //
 // `encode` allocates nothing: the pass descriptors, views, bind groups and arrays are
 // made in `init` or when the quality tier changes.
-import { absS, type FrameContext, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  type FrameContext,
+  QUALITY_LEVEL_OF,
+  QUALITY_TIERS,
+  type RingSpec,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
   type CascadeFrame,
@@ -27,7 +33,6 @@ import {
   shadowCasters,
   unregisterShadowCaster,
 } from './casters.ts';
-import { QUALITY_LEVEL_OF, SHADOW_TIERS } from './contract.ts';
 import { MAX_CASCADES, SHADOW_MAP_FORMAT } from './layout.ts';
 import type { ShadowPart } from './part.ts';
 import type { ShadowResources } from './resources.ts';
@@ -134,7 +139,7 @@ export class CascadeShadowPart implements ShadowPart {
     const casterBuffer = this.#casterBuffer;
     if (!device || !casterBuffer) return;
     const level = QUALITY_LEVEL_OF[ctx.quality];
-    const tier = SHADOW_TIERS[level];
+    const tier = QUALITY_TIERS[level];
     if (tier.shadowCascades !== this.#layers || tier.shadowMapSize !== this.#size) {
       this.#makeMaps(device, tier.shadowCascades, tier.shadowMapSize);
     }

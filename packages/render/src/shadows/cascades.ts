@@ -25,7 +25,7 @@
 // With the star at the zenith, right is +u and up is +s.
 //
 // Everything is written into arrays the caller owns: nothing here allocates per call.
-import type { QualityLevel } from './contract.ts';
+import type { QualityLevel } from '@arcward/core';
 import { MAX_CASCADES, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 
 /** How far from the camera cascade shadows reach, metres. Beyond it only the height field shades. */
@@ -148,9 +148,9 @@ export interface CascadeInput {
   fovRad: number;
   /** Width over height. */
   aspect: number;
-  /** Cascades wanted: SHADOW_TIERS[level].shadowCascades. */
+  /** Cascades wanted: QUALITY_TIERS[level].shadowCascades. */
   cascades: number;
-  /** Texels per side of one cascade: SHADOW_TIERS[level].shadowMapSize. */
+  /** Texels per side of one cascade: QUALITY_TIERS[level].shadowMapSize. */
   mapSize: number;
   /** Where the last cascade ends, metres: SHADOW_DISTANCE_M[level]. */
   distanceM: number;

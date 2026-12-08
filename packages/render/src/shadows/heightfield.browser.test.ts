@@ -1,6 +1,14 @@
 // The height-field terrain shadow on WebGPU, checked against its TypeScript mirror
 // (heightfield-math.ts) on ground of a known shape: a smooth ridge on a plain.
-import { absS, emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  emptyViewState,
+  FRAME_UNIFORM_FLOATS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RingSpec,
+  writeFrameUniforms,
+} from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
@@ -291,9 +299,11 @@ describe('HeightfieldPart (WebGPU)', () => {
     const { device } = h;
     const module = device.createShaderModule({
       code: /* wgsl */ `
+${FRAME_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
 ${shadowAtWgsl(1)}
-@group(0) @binding(0) var<storage, read> points: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read_write> results: array<f32>;
+@group(0) @binding(1) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> results: array<f32>;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
   results[id.x] = shadowAt(points[id.x].xyz, vec3<f32>(0.0, 0.0, 1.0));
@@ -303,8 +313,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     expect(info.messages.filter((m) => m.type === 'error').map((m) => m.message)).toEqual([]);
     const io = device.createBindGroupLayout({
       entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       ],
     });
     const pipeline = device.createComputePipeline({
@@ -316,6 +327,30 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     device.queue.writeBuffer(inBuf, 0, points);
+    // Frame uniforms as a pass with no cloud pass has them: the cloud shadow transform
+    // is the identity, and the shadow resources hold one white texel for the map.
+    const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
+    const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    writeFrameUniforms(
+      {
+        viewProj: identity,
+        invViewProj: identity,
+        originToCamera: [0, 0, 0, 1.7],
+        ring: [h.ring.radiusM, h.ring.widthM, h.ring.rimWallHeightM, h.ring.gravityG],
+        cameraRing: [0, 0, 1.7, 0],
+        sunDir: [h.star.x, h.star.y, h.star.z, 1],
+        sunColor: [1, 1, 1, h.star.angularRadius],
+        light: new Float32Array(16),
+        viewport: [64, 64, 1 / 64, 1 / 64],
+        time: [0, 0, 0, 1],
+      },
+      frameData,
+    );
+    const frameBuf = device.createBuffer({
+      size: frameData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(frameBuf, 0, frameData);
     const outBuf = device.createBuffer({
       size: offsets.length * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
@@ -332,8 +367,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
       device.createBindGroup({
         layout: io,
         entries: [
-          { binding: 0, resource: { buffer: inBuf } },
-          { binding: 1, resource: { buffer: outBuf } },
+          { binding: 0, resource: { buffer: frameBuf } },
+          { binding: 1, resource: { buffer: inBuf } },
+          { binding: 2, resource: { buffer: outBuf } },
         ],
       }),
     );

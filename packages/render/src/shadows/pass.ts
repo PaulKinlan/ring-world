@@ -4,8 +4,14 @@
 //
 // Behind `?flags=render-shadows` until the lit passes call `shadowAt` (task
 // render-hifi-integration adds the include to terrain, trees and ground cover).
-import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
-import { PASS_ORDER_SHADOWS } from './contract.ts';
+import {
+  type FrameContext,
+  PASS_ORDER,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { CascadeShadowPart } from './cascade-part.ts';
 import { HeightfieldPart } from './heightfield.ts';
 import type { ShadowPart } from './part.ts';
 import { ShadowResources } from './resources.ts';
@@ -14,15 +20,18 @@ export const flag = 'render-shadows';
 
 export class ShadowsPass implements RenderPass {
   readonly name = 'shadows';
-  readonly order = PASS_ORDER_SHADOWS;
+  readonly order = PASS_ORDER.shadows;
   /** The terrain shadow. Give it the terrain heights with `heightfield.setTerrainSource(...)`. */
   readonly heightfield: HeightfieldPart;
+  /** The cascaded shadow maps. Casters come from `registerShadowCaster` (casters.ts). */
+  readonly cascades: CascadeShadowPart;
   readonly #parts: ShadowPart[];
   #resources: ShadowResources | null = null;
 
-  constructor(heightfield = new HeightfieldPart(), more: readonly ShadowPart[] = []) {
+  constructor(heightfield = new HeightfieldPart(), cascades = new CascadeShadowPart()) {
     this.heightfield = heightfield;
-    this.#parts = [heightfield, ...more];
+    this.cascades = cascades;
+    this.#parts = [heightfield, cascades];
   }
 
   /** What lit passes bind to call `shadowAt`. Null before `init`. */
