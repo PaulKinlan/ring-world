@@ -91,6 +91,10 @@ Taken by `pnpm bench --gpu-check m1-integration` (`tools/bench/gpu-checks/m1-int
 
 ## Known issues
 
+**What you are judging, and what you are not.** M1 shows each ring's scale: how big it is,
+how the arch rises, how day and night work. Textures, water, clouds, trees and ground cover
+are M1.5. So judge which ring *feels* right to stand on, not how finished it looks.
+
 M1 is about scale and plumbing; the look is M1.5's job (decision
 `2026-12-08-visual-quality-bar`, `docs/design/33-visual-target.md`). What a first look will
 show:
