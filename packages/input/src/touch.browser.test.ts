@@ -1,0 +1,347 @@
+// Task input-touch-and-drag-look (#381): unlocked drag-to-look, dual-zone touch, keyboard
+// look and virtual actions. Synthetic PointerEvents; the target is 400x200 at the top left.
+import {
+  emptyInputState,
+  INPUT_BUTTONS,
+  INPUT_SNAPSHOT_BYTES,
+  type InputState,
+  readInput,
+  snapshotViews,
+} from '@arcward/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  defaultBindings,
+  type InputHandle,
+  type InputOptions,
+  keyboardLookBindings,
+  startInput,
+  type TouchStickState,
+} from './index.ts';
+
+let target: HTMLDivElement;
+let buffer: SharedArrayBuffer;
+let handle: InputHandle | undefined;
+let lockRequests = 0;
+
+function read(): InputState {
+  const s = emptyInputState();
+  expect(readInput(snapshotViews(buffer), s)).toBe(true);
+  return s;
+}
+
+function start(extra: Partial<InputOptions> = {}): InputHandle {
+  handle = startInput(target, buffer, {
+    bindings: defaultBindings,
+    gamepad: false,
+    tapLatchMs: 0,
+    ...extra,
+  });
+  return handle;
+}
+
+const ptr = (
+  type: string,
+  pointerId: number,
+  clientX: number,
+  clientY: number,
+  pointerType = 'touch',
+  button = 0,
+): PointerEvent => {
+  const e = new PointerEvent(type, {
+    pointerId,
+    clientX,
+    clientY,
+    pointerType,
+    button,
+    buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(e);
+  return e;
+};
+const key = (type: 'keydown' | 'keyup', code: string) =>
+  window.dispatchEvent(new KeyboardEvent(type, { code, bubbles: true, cancelable: true }));
+
+beforeEach(() => {
+  target = document.createElement('div');
+  target.style.cssText = 'position:fixed;left:0;top:0;width:400px;height:200px';
+  document.body.append(target);
+  buffer = new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES);
+  lockRequests = 0;
+  // Count lock requests without really locking (headless cannot), and reject like a refusal.
+  target.requestPointerLock = (() => {
+    lockRequests++;
+    return Promise.reject(new Error('refused'));
+  }) as typeof target.requestPointerLock;
+});
+afterEach(() => {
+  handle?.stop();
+  handle = undefined;
+  target.remove();
+});
+
+describe('unlocked drag-to-look', () => {
+  it('a drag past 4 px looks without asking for the lock', () => {
+    start();
+    ptr('pointerdown', 1, 100, 100, 'mouse');
+    ptr('pointermove', 1, 103, 100, 'mouse'); // under the threshold
+    expect(read().lookAccumX).toBe(0);
+    ptr('pointermove', 1, 110, 96, 'mouse');
+    let s = read();
+    expect(s.lookAccumX).toBe(10); // from the press, so no movement is lost to the threshold
+    expect(s.lookAccumY).toBe(-4);
+    expect(handle?.isLooking()).toBe(true);
+    ptr('pointerup', 1, 110, 96, 'mouse');
+    expect(lockRequests).toBe(0);
+    expect(handle?.isLooking()).toBe(false);
+    s = read();
+    expect(s.buttons & INPUT_BUTTONS.survey).toBe(0);
+  });
+
+  it('a quick click still asks for the lock, and a refused lock does not stop dragging', async () => {
+    start();
+    ptr('pointerdown', 1, 100, 100, 'mouse');
+    ptr('pointerup', 1, 101, 100, 'mouse');
+    expect(lockRequests).toBe(1);
+    await new Promise((r) => setTimeout(r, 0));
+    ptr('pointerdown', 1, 100, 100, 'mouse');
+    ptr('pointermove', 1, 120, 100, 'mouse');
+    expect(read().lookAccumX).toBe(20);
+    ptr('pointerup', 1, 120, 100, 'mouse');
+  });
+
+  it('pointercancel, lostpointercapture and blur end a drag cleanly', () => {
+    start();
+    for (const end of ['pointercancel', 'lostpointercapture', 'blur'] as const) {
+      ptr('pointerdown', 1, 100, 100, 'mouse');
+      ptr('pointermove', 1, 120, 100, 'mouse');
+      expect(handle?.isLooking()).toBe(true);
+      if (end === 'blur') window.dispatchEvent(new Event('blur'));
+      else ptr(end, 1, 120, 100, 'mouse');
+      expect(handle?.isLooking()).toBe(false);
+      const before = read().lookAccumX;
+      ptr('pointermove', 1, 200, 100, 'mouse');
+      expect(read().lookAccumX).toBe(before);
+    }
+    expect(lockRequests).toBe(0);
+  });
+
+  it('a press released outside the target is dropped without a lock', () => {
+    start();
+    ptr('pointerdown', 1, 100, 100, 'mouse');
+    window.dispatchEvent(
+      new PointerEvent('pointerup', { pointerId: 1, pointerType: 'mouse', clientX: 900 }),
+    );
+    // Back over the target with no button held: hovering must not look.
+    target.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+        clientX: 150,
+        clientY: 100,
+        buttons: 0,
+        bubbles: true,
+      }),
+    );
+    expect(read().lookAccumX).toBe(0);
+    expect(lockRequests).toBe(0);
+  });
+
+  it('dragLook: false keeps the M1 click-to-lock on mousedown', () => {
+    start({ dragLook: false });
+    target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+    expect(lockRequests).toBe(1);
+    ptr('pointerdown', 1, 100, 100, 'mouse');
+    ptr('pointermove', 1, 150, 100, 'mouse');
+    expect(read().lookAccumX).toBe(0);
+  });
+
+  it('tells listeners when looking starts and stops', () => {
+    start();
+    const seen: boolean[] = [];
+    const off = handle?.onLookingChange((v) => seen.push(v));
+    ptr('pointerdown', 1, 100, 100, 'mouse');
+    ptr('pointermove', 1, 120, 100, 'mouse');
+    ptr('pointerup', 1, 120, 100, 'mouse');
+    off?.();
+    ptr('pointerdown', 1, 100, 100, 'mouse');
+    ptr('pointermove', 1, 120, 100, 'mouse');
+    expect(seen).toEqual([true, false]);
+  });
+});
+
+describe('dual-zone touch', () => {
+  it('sets touch-action none and restores it on stop', () => {
+    target.style.touchAction = 'pan-y';
+    start();
+    expect(target.style.touchAction).toBe('none');
+    handle?.stop();
+    handle = undefined;
+    expect(target.style.touchAction).toBe('pan-y');
+  });
+
+  it('left thumb moves (up is forward) while the right thumb looks', () => {
+    start({ touch: { stickRadiusPx: 50, deadZone: 0.1, lookScale: 2 } });
+    const down = ptr('pointerdown', 7, 80, 150);
+    expect(down.defaultPrevented).toBe(true); // no compatibility mouse events
+    ptr('pointermove', 7, 80, 100); // full up
+    let s = read();
+    expect(s.moveY).toBeCloseTo(1, 5);
+    expect(s.moveX).toBe(0);
+    ptr('pointerdown', 9, 300, 100);
+    expect(handle?.isLooking()).toBe(true);
+    ptr('pointermove', 9, 310, 95);
+    s = read();
+    expect(s.lookAccumX).toBe(20);
+    expect(s.lookAccumY).toBe(-10);
+    expect(s.moveY).toBeCloseTo(1, 5); // still walking
+    ptr('pointermove', 7, 105, 150); // half right, back at the original height
+    s = read();
+    expect(s.moveY).toBeLessThan(1);
+    expect(s.moveX).toBeGreaterThan(0);
+    ptr('pointerup', 7, 105, 150);
+    s = read();
+    expect(s.moveX).toBe(0);
+    expect(s.moveY).toBe(0);
+    expect(handle?.isLooking()).toBe(true);
+    ptr('pointerup', 9, 310, 95);
+    expect(handle?.isLooking()).toBe(false);
+    expect(lockRequests).toBe(0);
+  });
+
+  it('applies the dead zone and lets the stick follow a thumb past its edge', () => {
+    start({ touch: { stickRadiusPx: 50, deadZone: 0.2 } });
+    ptr('pointerdown', 1, 100, 100);
+    ptr('pointermove', 1, 105, 100); // 0.1 of the radius: inside the dead zone
+    expect(read().moveX).toBe(0);
+    ptr('pointermove', 1, 100, 300); // far down: centre follows
+    expect(read().moveY).toBeCloseTo(-1, 5);
+    ptr('pointermove', 1, 100, 225); // 25 px back up turns round at once
+    expect(read().moveY).toBeGreaterThan(0);
+  });
+
+  it('reports the floating stick for drawing', () => {
+    start({ touch: { stickRadiusPx: 50 } });
+    const seen: TouchStickState[] = [];
+    handle?.onTouchStick((s) => seen.push({ ...s }));
+    ptr('pointerdown', 1, 60, 120);
+    ptr('pointermove', 1, 70, 120);
+    ptr('pointerup', 1, 70, 120);
+    expect(seen[0]).toMatchObject({ active: true, originX: 60, originY: 120, radiusPx: 50 });
+    expect(seen[1]).toMatchObject({ active: true, x: 70 });
+    expect(seen.at(-1)?.active).toBe(false);
+  });
+
+  it('a third finger is ignored and cancel or blur clears only what is held', () => {
+    start();
+    ptr('pointerdown', 1, 50, 100);
+    ptr('pointerdown', 2, 60, 100); // second left finger: ignored
+    ptr('pointermove', 2, 60, 20);
+    expect(read().moveY).toBe(0);
+    ptr('pointermove', 1, 50, 20);
+    expect(read().moveY).toBeGreaterThan(0);
+    ptr('pointercancel', 1, 50, 20);
+    expect(read().moveY).toBe(0);
+    ptr('pointerdown', 3, 300, 100);
+    ptr('pointerdown', 4, 50, 100);
+    ptr('pointermove', 4, 50, 20);
+    window.dispatchEvent(new Event('blur'));
+    expect(read().moveY).toBe(0);
+    expect(handle?.isLooking()).toBe(false);
+  });
+
+  it('touch: false leaves touches alone', () => {
+    target.style.touchAction = '';
+    start({ touch: false });
+    expect(target.style.touchAction).toBe('');
+    const e = ptr('pointerdown', 1, 50, 100);
+    expect(e.defaultPrevented).toBe(false);
+    ptr('pointermove', 1, 50, 20);
+    expect(read().moveY).toBe(0);
+  });
+});
+
+describe('keyboard look', () => {
+  it('default bindings keep the arrows on movement', () => {
+    start();
+    key('keydown', 'ArrowUp');
+    expect(read().moveY).toBe(1);
+    key('keyup', 'ArrowUp');
+  });
+
+  it('keyboard-look preset turns the view while an arrow is held, then stops', async () => {
+    start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
+    const raf = vi.spyOn(window, 'requestAnimationFrame');
+    key('keydown', 'KeyW');
+    expect(read().moveY).toBe(1);
+    expect(raf).not.toHaveBeenCalled(); // no idle frames for movement keys
+    key('keydown', 'ArrowRight');
+    await new Promise((r) => setTimeout(r, 120));
+    const s = read();
+    expect(s.lookAccumX).toBeGreaterThan(0);
+    expect(s.lookAccumY).toBe(0);
+    key('keyup', 'ArrowRight');
+    await new Promise((r) => setTimeout(r, 40));
+    const calls = raf.mock.calls.length;
+    const x = read().lookAccumX;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(raf.mock.calls.length).toBe(calls); // the loop has stopped
+    expect(read().lookAccumX).toBe(x);
+    raf.mockRestore();
+  });
+});
+
+describe('virtual actions', () => {
+  it('press and release buttons without cancelling a held physical key', () => {
+    start();
+    handle?.setVirtualAction('survey', true);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    key('keydown', 'KeyE');
+    handle?.setVirtualAction('survey', false);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+    key('keyup', 'KeyE');
+    expect(read().buttons & INPUT_BUTTONS.survey).toBe(0);
+  });
+
+  it('every virtual action sets its bit, and blur releases them', () => {
+    start();
+    handle?.setVirtualAction('jump', true);
+    handle?.setVirtualAction('crouch', true);
+    handle?.setVirtualAction('flyToggle', true);
+    const b = read().buttons;
+    expect(b & INPUT_BUTTONS.jump).toBeTruthy();
+    expect(b & INPUT_BUTTONS.crouch).toBeTruthy();
+    expect(b & INPUT_BUTTONS.flyToggle).toBeTruthy();
+    window.dispatchEvent(new Event('blur'));
+    expect(read().buttons).toBe(0);
+  });
+});
+
+describe('budget', () => {
+  it('1,000 touch events stay well inside the main-thread budget', () => {
+    start();
+    ptr('pointerdown', 1, 100, 100);
+    ptr('pointerdown', 2, 300, 100);
+    const events: PointerEvent[] = [];
+    for (let i = 0; i < 1000; i++) {
+      const id = i % 2 === 0 ? 1 : 2;
+      events.push(
+        new PointerEvent('pointermove', {
+          pointerId: id,
+          pointerType: 'touch',
+          clientX: (id === 1 ? 100 : 300) + (i % 40),
+          clientY: 100 - (i % 30),
+        }),
+      );
+    }
+    const t0 = performance.now();
+    for (const e of events) target.dispatchEvent(e);
+    const ms = performance.now() - t0;
+    console.log(`1,000 touch pointermove events: ${ms.toFixed(2)} ms`);
+    // Real budget 2 ms (AGENTS.md rule 9: CI guard at ten times).
+    expect(ms).toBeLessThan(20);
+  });
+});
