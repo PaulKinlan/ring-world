@@ -16,16 +16,16 @@
 3. **CLI parsing, non-finite loaf times, and DB close cleanup (`tools/logs/src/args.ts`, `tools/logs/src/queries.ts`, `tools/logs/src/cli.ts`):**
    - Fixed `parseSince()` to match ISO dates against the trimmed input string (`' 2026-12-08T11:00:00Z '`).
    - Added `positiveInt()` for `--limit` so non-integer or `< 1` inputs (e.g. `0.5`, `1.5`, `-1`, `NaN`, `Infinity`) throw `ArgError` instead of flooring to `LIMIT 0`.
-   - Guarded both `d.ms` and `d.start` with `Number.isFinite(...)` in `querySlow()` so non-finite loaf timings (`Infinity` from `1e999` / corrupt values) fall back safely without throwing `RangeError` in `formatSlow()`.
+   - Guarded both `d.ms` and `d.start` with `Number.isFinite(...)` in `querySlow()`, and excluded non-numeric / non-finite loaf durations in the SQL `WHERE` clause (`typeof(json_extract(data_json, '$.ms')) IN ('integer', 'real')` and `< 9e999`, addressing Copilot thread `PRRT_kwDOWKvz287BVJya`) so malformed `1e999` entries never consume `LIMIT ?` slots or surface as bogus `0 ms` slow frames.
    - Wrapped `follow()` / `runOnce()` in `try ... finally { db.close(); }` in `tools/logs/src/cli.ts`.
 4. **Regression tests (`tools/logs/src/{remote,db,args,queries}.test.ts`):**
-   - Verified pre-fix failures across all 4 test files (`5/5` new assertions failed before the fixes) and clean passes afterward.
+   - Verified pre-fix failures across all 4 test files (`5/5` new assertions failed before the fixes), plus the `{"ms": 1e999}` + `--limit 1` SQL exclusion regression test.
 
 ## Verification
 
 - `pnpm --filter @arcward/tool-logs typecheck`: pass (`tsc --noEmit`)
 - `pnpm --filter @arcward/tool-logs lint`: pass (`biome check .`, 20 files, 0 errors/warnings)
-- `pnpm --filter @arcward/tool-logs test`: **7/7 files, 54/54 tests pass** (`253 ms`)
+- `pnpm --filter @arcward/tool-logs test`: **7/7 files, 54/54 tests pass** (`257 ms`)
 - `node tools/check/src/cli.ts`: pass (`layers, imports, determinism, task files, wgsl`)
-- `pnpm check` (`affected` across workspace): verified `@arcward/tool-logs` (`typecheck`, `lint`, `test`) and repo checks (`0` Mac GPU touched)
+- `pnpm check`: **3/3 tasks PASS** (`823 ms`, `tools/check` + `@arcward/tool-logs:{typecheck,lint,test}`; `0` Mac GPU touched)
 - CLI smoke checks (`tools/logs/src/cli.ts`): `--limit 0.5` exits `2` (`ArgError`); `--remote --url http://127.0.0.1:9` exits `2` (`RemoteError`, zero stack trace)

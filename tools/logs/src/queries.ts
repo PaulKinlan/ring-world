@@ -238,7 +238,11 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
 
   const loafW = where(f, 'received_at', [
     ["name = 'loaf'"],
-    ["json_valid(data_json) AND json_extract(data_json, '$.ms') > ?", f.budget],
+    [
+      "json_valid(data_json) AND typeof(json_extract(data_json, '$.ms')) IN ('integer', 'real')" +
+        " AND json_extract(data_json, '$.ms') > ? AND json_extract(data_json, '$.ms') < 9e999",
+      f.budget,
+    ],
   ]);
   const loafs = db
     .prepare(`SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`)
