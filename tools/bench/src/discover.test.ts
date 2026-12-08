@@ -79,8 +79,11 @@ describe('scene and gpu-check discovery', () => {
       expect.arrayContaining([
         'ref-first-light',
         'ref-from-the-ridge',
+        'ref-high-day',
+        'ref-into-the-ground',
         'ref-into-the-star',
         'ref-long-dusk',
+        'ref-under-the-plate',
       ]),
     );
     for (const shot of shots) {
