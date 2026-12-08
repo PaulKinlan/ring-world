@@ -26,6 +26,8 @@ export interface CraftRuntime {
   suitDashActive: boolean;
   /** True when the last tick had boostActive=true (used to emit low-frequency `craft.boost.start`). */
   prevBoostActive: boolean;
+  /** Accessibility comfort flag attenuating first-person craft banking roll (`30-accessibility`). */
+  reducedMotion: boolean;
 }
 
 const runtimes = new WeakMap<World, CraftRuntime>();
@@ -54,6 +56,7 @@ export function getOrCreateCraftRuntime(world: World): CraftRuntime {
       wasAirborne: false,
       suitDashActive: false,
       prevBoostActive: false,
+      reducedMotion: false,
     };
     runtimes.set(world, rt);
   }
@@ -231,4 +234,15 @@ export function setCraftTier(world: World, tier: CraftTier): void {
     rt.state.discontinuity = true;
     obs.event('craft.tier', { from: prevTier, to: tier });
   }
+}
+
+/** Updates per-world comfort banking roll attenuation (`reducedMotion`) for personal craft. */
+export function setCraftReducedMotion(world: World, reducedMotion: boolean): void {
+  const rt = getOrCreateCraftRuntime(world);
+  rt.reducedMotion = Boolean(reducedMotion);
+}
+
+/** Returns whether craft comfort banking roll attenuation (`reducedMotion`) is active for `world`. */
+export function getCraftReducedMotion(world: World): boolean {
+  return runtimes.get(world)?.reducedMotion ?? false;
 }
