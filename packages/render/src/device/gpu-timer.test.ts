@@ -175,20 +175,39 @@ function nsPair(startNs: bigint, endNs: bigint): [number, number, number, number
   ];
 }
 
+interface DrainBarrier {
+  readonly __drain: number;
+}
+
 describe('GpuTimer', () => {
   let records: ObsRecord[] = [];
   let channel: MessageChannel;
+  let nextDrainId = 0;
+  let drainWaiters: Map<number, () => void>;
 
   async function drain(): Promise<ObsRecord[]> {
+    // flushAll() posts synchronously onto channel.port1; a barrier posted immediately after
+    // uses MessagePort FIFO ordering so every flushed batch arrives without fixed sleeps (#388).
     flushAll();
-    await new Promise((r) => setTimeout(r, 10));
+    const id = ++nextDrainId;
+    await new Promise<void>((resolve) => {
+      drainWaiters.set(id, resolve);
+      channel.port1.postMessage({ __drain: id } satisfies DrainBarrier);
+    });
     return records;
   }
 
   beforeEach(() => {
     records = [];
+    drainWaiters = new Map();
     channel = new MessageChannel();
-    channel.port2.onmessage = (ev: MessageEvent<ObsPortMessage>) => {
+    channel.port2.onmessage = (ev: MessageEvent<ObsPortMessage | DrainBarrier>) => {
+      if ('__drain' in ev.data) {
+        const resolve = drainWaiters.get(ev.data.__drain);
+        drainWaiters.delete(ev.data.__drain);
+        resolve?.();
+        return;
+      }
       records.push(...ev.data.records);
     };
     initObs({ thread: 'render', port: channel.port1, dev: false });
@@ -196,6 +215,7 @@ describe('GpuTimer', () => {
 
   afterEach(() => {
     stopObs();
+    drainWaiters.clear();
     channel.port1.close();
     channel.port2.close();
   });
