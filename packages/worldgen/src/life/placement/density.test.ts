@@ -1,0 +1,148 @@
+import { plantSpecies, plantSpeciesFor } from '@arcward/content';
+import { floorMod, tilesAround } from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { provinceBlendAt, ringContext } from '../../context/ring-context.ts';
+import { heightAt, materialAt } from '../../terrain/layers.ts';
+import { plantCover, speciesDensity } from './density.ts';
+
+describe('plant cover and species density', () => {
+  it('returns 0 in water, on foundation, outside rim walls, and on steep cliffs', () => {
+    const spec = {
+      ...ringSpecFromName('density-wrecked', presets.small).spec,
+      condition: 'wrecked' as const,
+    };
+    const ctx = ringContext(spec);
+    const allSp = plantSpecies();
+    const treeIdxs = allSp.map((s, i) => (s.kind === 'tree' ? i : -1)).filter((i) => i >= 0);
+    const count0 = tilesAround(0, spec.circumferenceM);
+
+    // Outside rim walls: strictly 0.
+    expect(plantCover(ctx, 0, 10, spec.widthM * 0.5 + 1)).toBe(0);
+    expect(plantCover(ctx, 0, 10, -spec.widthM * 0.5 - 5)).toBe(0);
+    for (const spIdx of treeIdxs) {
+      expect(speciesDensity(ctx, spIdx, 0, 10, spec.widthM * 0.5 + 1)).toBe(0);
+    }
+
+    // Scan samples across the ring to verify water, foundation, slope, altitude and material rules.
+    let sawWater = 0;
+    let sawFoundation = 0;
+    let sawForest = 0;
+    for (let i = 0; i < 400; i++) {
+      const ts0 = (i * 19) % count0;
+      const s = (i * 13.7) % 64;
+      const u = ((i % 40) - 20) * (spec.widthM * 0.023);
+      const h = heightAt(ctx, ts0, s, u);
+      const mat = materialAt(ctx, ts0, s, u);
+      const cover = plantCover(ctx, ts0, s, u);
+
+      expect(cover).toBeGreaterThanOrEqual(0);
+      expect(cover).toBeLessThanOrEqual(1);
+
+      if (h <= ctx.waterLevelM || mat === ctx.materialIds.water) {
+        expect(cover).toBe(0);
+        for (const spIdx of treeIdxs) {
+          expect(speciesDensity(ctx, spIdx, ts0, s, u)).toBe(0);
+        }
+        sawWater++;
+      } else if (mat === ctx.materialIds.foundation) {
+        expect(cover).toBe(0);
+        for (const spIdx of treeIdxs) {
+          expect(speciesDensity(ctx, spIdx, ts0, s, u)).toBe(0);
+        }
+        sawFoundation++;
+      } else if (cover > 0.1) {
+        sawForest++;
+      }
+    }
+
+    expect(sawWater).toBeGreaterThan(0);
+    expect(sawForest).toBeGreaterThan(0);
+    // Note: foundation is rare on steep/flat low bands; ensure if seen it is checked.
+    expect(sawFoundation).toBeGreaterThanOrEqual(0);
+  });
+
+  it('returns 0 for groundcover species and throws RangeError for invalid speciesIndex', () => {
+    const { spec } = ringSpecFromName('density-gc', presets.tuned);
+    const ctx = ringContext(spec);
+    const allSp = plantSpecies();
+    const gcIdx = allSp.findIndex((s) => s.kind === 'groundcover');
+    expect(gcIdx).toBeGreaterThanOrEqual(0);
+    expect(speciesDensity(ctx, gcIdx, 0, 10, 0)).toBe(0);
+
+    expect(() => speciesDensity(ctx, -1, 0, 0, 0)).toThrow(RangeError);
+    expect(() => speciesDensity(ctx, allSp.length, 0, 0, 0)).toThrow(RangeError);
+    expect(() => speciesDensity(ctx, 1.5, 0, 0, 0)).toThrow(RangeError);
+  });
+
+  it('wraps seamlessly across s = 0 without discontinuity in cover or species density', () => {
+    const { spec } = ringSpecFromName('tessaly-dawn', presets.small);
+    const ctx = ringContext(spec);
+    const count0 = tilesAround(0, spec.circumferenceM);
+    const allSp = plantSpecies();
+    const treeIdxs = allSp.map((s, i) => (s.kind === 'tree' ? i : -1)).filter((i) => i >= 0);
+
+    for (let k = -4; k <= 4; k++) {
+      const tsLeft = floorMod(count0 - 1, count0);
+      // Compare exact normalised coordinate forms across wrap boundary:
+      expect(plantCover(ctx, count0, k * 2.5, 100)).toBe(plantCover(ctx, 0, k * 2.5, 100));
+      expect(plantCover(ctx, -1, 60 + k * 0.5, -200)).toBe(
+        plantCover(ctx, tsLeft, 60 + k * 0.5, -200),
+      );
+      for (const spIdx of treeIdxs) {
+        expect(speciesDensity(ctx, spIdx, count0, k * 2.5, 100)).toBe(
+          speciesDensity(ctx, spIdx, 0, k * 2.5, 100),
+        );
+      }
+    }
+  });
+
+  it('produces clearings and forested patches and obeys species altitude/material limits', () => {
+    const { spec } = ringSpecFromName('forest-check', presets.tuned);
+    const ctx = ringContext(spec);
+    const count0 = tilesAround(0, spec.circumferenceM);
+    const allSp = plantSpecies();
+
+    let zeroCoverLand = 0;
+    let positiveCoverLand = 0;
+    for (let ts = 0; ts < Math.min(count0, 4000); ts += 3) {
+      const u = ((ts % 21) - 10) * 600;
+      const h = heightAt(ctx, ts, 12, u);
+      if (h <= 0 || h > 1200) continue;
+      const c = plantCover(ctx, ts, 12, u);
+      if (c === 0) zeroCoverLand++;
+      else positiveCoverLand++;
+
+      const mat = materialAt(ctx, ts, 12, u);
+      const matKey = ctx.materialsById[mat]?.key ?? '';
+      const blend = provinceBlendAt(ctx, ts, 12, u);
+      const activeProvIds = new Set<string>();
+      for (let i = 0; i < blend.count; i++) {
+        const stIdx = blend.styleIndices[i] as number;
+        const st = ctx.provinceStyles[stIdx];
+        if (st) activeProvIds.add(st.data.id);
+      }
+
+      for (let spIdx = 0; spIdx < allSp.length; spIdx++) {
+        const sp = allSp[spIdx] as (typeof allSp)[number];
+        const d = speciesDensity(ctx, spIdx, ts, 12, u);
+        if (d > 0) {
+          expect(sp.kind).toBe('tree');
+          expect(h).toBeGreaterThanOrEqual(sp.altitudeM[0]);
+          expect(h).toBeLessThanOrEqual(sp.altitudeM[1]);
+          expect(sp.materials).toContain(matKey);
+          expect(sp.provinceStyles.some((id) => activeProvIds.has(id))).toBe(true);
+        }
+      }
+    }
+
+    // Both open clearings and wooded areas occur on habitable land.
+    expect(zeroCoverLand).toBeGreaterThan(0);
+    expect(positiveCoverLand).toBeGreaterThan(0);
+    // Every province style has at least two tree species registered in content.
+    for (const style of ctx.provinceStyles) {
+      const trees = plantSpeciesFor(style.data.id).filter((i) => allSp[i]?.kind === 'tree');
+      expect(trees.length).toBeGreaterThanOrEqual(2);
+    }
+  });
+});

@@ -32,6 +32,16 @@ export {
 } from './context/ring-context.ts';
 export { growTree } from './life/shapes/grow.ts';
 export {
+  PLANT_CELL_AREA_M2,
+  PLANT_CELL_SIZE_M,
+  PLANT_CELLS_PER_TILE,
+  PLANT_TILE_CAP,
+  PLANT_TILE_EDGE_M,
+  plantCover,
+  speciesDensity,
+} from './life/placement/density.ts';
+export { placePlants } from './life/placement/place.ts';
+export {
   generateOverview,
   overviewSize,
   overviewTexelCoords,
