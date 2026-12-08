@@ -28,6 +28,7 @@ import type { SelectedTile } from './select.ts';
 
 const MAX_LEVEL = TILE_LEVELS - 1;
 const PREFETCH_PRIORITY_BASE = 20_000;
+const SURROUND_ROOT_PRIORITY_BASE = -2_000;
 const PREFETCH_INFLIGHT_RATIO = 0.85;
 const LATENCY_WINDOW = 128;
 
@@ -159,6 +160,7 @@ export class TileStreamer {
   readonly #readyList: ReadyTile[] = [];
   readonly #draws: ResolvedDrawTile[] = [];
   readonly #exactLayers = new Set<number>();
+  readonly #protectedRootLayers = new Set<number>();
   readonly #fallbackDeps = new Map<number, number>();
   readonly #missingFallbackLayer = new Map<string, number>();
   readonly #uploadBudget = new UploadBudget(0);
@@ -257,9 +259,11 @@ export class TileStreamer {
     const wanted = this.#wanted;
     wanted.clear();
     const exactLayers = this.#exactLayers;
+    const protectedRootLayers = this.#protectedRootLayers;
     const fallbackDeps = this.#fallbackDeps;
     const missingFallbackLayer = this.#missingFallbackLayer;
     exactLayers.clear();
+    protectedRootLayers.clear();
     fallbackDeps.clear();
     missingFallbackLayer.clear();
 
@@ -274,6 +278,16 @@ export class TileStreamer {
         exactLayers.add(exact.layer);
         if (this.#prefetchedKeys.delete(keyStr)) {
           this.stats.prefetchHits++;
+        }
+        // Keep active quadrant's coarse MAX_LEVEL root resident when pool has capacity so
+        // rapid turns/motion never lose fallback coverage and trigger visible holes.
+        if (cache.capacity >= 64 && sel.key.level < MAX_LEVEL) {
+          let root: TileKey = sel.key;
+          while (root.level < MAX_LEVEL) {
+            root = parentKey(root);
+          }
+          const rootSlot = cache.touchByString(tileKeyString(root), ringKey, frame);
+          if (rootSlot) protectedRootLayers.add(rootSlot.layer);
         }
         continue;
       }
@@ -310,11 +324,20 @@ export class TileStreamer {
 
     // 1b. Pre-seed motion-vector look-ahead tiles (2-4 s ahead) using read-only residency
     //     checks so current-frame LRU pinning is untouched and active tiles keep priority.
+    //     Surrounding MAX_LEVEL horizon roots (only when cache.capacity >= 64) are kept touched
+    //     and prioritized ahead of prefetch children so camera whips never expose empty holes.
     if (prefetch && prefetchCount > 0) {
       for (let i = 0; i < prefetchCount; i++) {
         const pf = prefetch[i] as SelectedTile;
         const pfStr = tileKeyString(pf.key);
-        if (cache.getByString(pfStr, ringKey)) continue;
+        const isSurroundRoot = cache.capacity >= 64 && pf.key.level === MAX_LEVEL;
+        const residentPf = isSurroundRoot
+          ? cache.touchByString(pfStr, ringKey, frame)
+          : cache.getByString(pfStr, ringKey);
+        if (residentPf) {
+          if (isSurroundRoot) protectedRootLayers.add(residentPf.layer);
+          continue;
+        }
         const existingWanted = wanted.get(pfStr);
         if (existingWanted) {
           if (!existingWanted.isFallback) {
@@ -323,9 +346,10 @@ export class TileStreamer {
           }
           continue;
         }
-        const pfPrio =
-          PREFETCH_PRIORITY_BASE + tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot);
-        this.#recordWanted(pf.key, pfStr, pfPrio, false, false, true);
+        const pfPrio = isSurroundRoot
+          ? SURROUND_ROOT_PRIORITY_BASE + tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot)
+          : PREFETCH_PRIORITY_BASE + tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot);
+        this.#recordWanted(pf.key, pfStr, pfPrio, false, false, !isSurroundRoot);
       }
     }
 
@@ -391,7 +415,13 @@ export class TileStreamer {
 
         const fbLayer = missingFallbackLayer.get(item.keyStr);
         let slot = cache.allocate(item.data, frame);
-        if (!slot && !item.isPrefetch && fbLayer !== undefined && !exactLayers.has(fbLayer)) {
+        if (
+          !slot &&
+          !item.isPrefetch &&
+          fbLayer !== undefined &&
+          !exactLayers.has(fbLayer) &&
+          !protectedRootLayers.has(fbLayer)
+        ) {
           // If this tile is the last remaining draw depending on a fallback-only ancestor,
           // unpin that fallback so the exact leaf can replace it in place.
           if ((fallbackDeps.get(fbLayer) ?? 0) <= 1) {
@@ -412,11 +442,14 @@ export class TileStreamer {
         onUpload?.(slot.layer, item.data);
         const w = wanted.get(item.keyStr);
         if (w?.isSelectedLeaf) exactLayers.add(slot.layer);
+        if (cache.capacity >= 64 && item.data.key.level === MAX_LEVEL) {
+          protectedRootLayers.add(slot.layer);
+        }
         if (fbLayer !== undefined) {
           const remaining = (fallbackDeps.get(fbLayer) ?? 1) - 1;
           fallbackDeps.set(fbLayer, remaining);
           missingFallbackLayer.delete(item.keyStr);
-          if (remaining <= 0 && !exactLayers.has(fbLayer)) {
+          if (remaining <= 0 && !exactLayers.has(fbLayer) && !protectedRootLayers.has(fbLayer)) {
             cache.unpinLayer(fbLayer, frame);
           }
         }
