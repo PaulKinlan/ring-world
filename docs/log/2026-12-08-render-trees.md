@@ -66,9 +66,21 @@ Host: `darwin arm64`, Chrome `159.0.8154.6` (headless native WebGPU), adapter `a
   - `gpu.trees`: **p50 `1.441 ms`, p95 `2.512 ms`**, p99 `4.532 ms`, max `4.774 ms` (round 3 measured `3.497` / `6.936 ms`, showing significant macOS 60 Hz idle-DVFS variance across runs).
 - High-quality (`3 km`) convergence verified across all 15 `1920x1080` captures (`0` errors, `12/12` meshes, `12/12` baked impostor atlas layers, `164–281` visible tiles, `409–468` compute chunks, `0` missing tiles, `0` evictions); screenshots visually inspected for trunk grounding, crown silhouettes, complementary IGN dither transitions, 8×2 eye-level and 52° elevated impostor shading/orientation/depth, radial 2.4–3.0 km fade-out, aerial haze, and shadow-plate eclipse dimming matching terrain (`sunVis = 0.18`).
 
-## Remaining before marking PR `#344` ready (`Closes #85`)
+## Live `#82` + `#83` merge & Metal 3 verification (`origin/main` `8189236`, commit `0059aca`)
 
-1. Wait for upstream `#82` (`PR #305`, `genTreeMesh`) and `#83` (`PR #335`, `genPlants`) to land on `main`.
-2. Merge `origin/main` and validate live `genPlants` + `genTreeMesh` tiles end-to-end (including preview URL with `?flags=render-trees` once `apps/web` enables or forwards the flag — `worldgen-link.ts` already binds `setJobPool`).
-3. Re-run `pnpm bench --gpu-check render-trees` against live worldgen meshes/tiles, record final Apple Metal 3 numbers (and either optimize further if unoverlapped `gpu.trees` exceeds `2.5 ms` p95 with live `<= 6,000`-tri meshes or file a tracked perf issue), and commit the final `docs/log/gpu/` report + captures.
-4. Run full `pnpm check`, flip PR body from `Refs #85` to `Closes #85`, mark ready for review, address Copilot review threads, and hand off to `@verifier`.
+Merged green `origin/main` (`8189236`, containing `#82 worldgen-tree-shapes`, `#83 worldgen-plants`, `#151 contract-render-hifi`, and `#365` `fbm2` cache fix) with zero conflicts, cross-checked `docs/decisions/2026-12-08-tree-mesh-conventions.md` (closed solids, outward CCW winding, LOD 0 `heightM`/`radiusM`, Y-up -> Z-up orientation-preserving transform) and `apps/web/src/integration/worldgen-link.ts` (`setJobPool(pool)` auto-wiring).
+
+Additional fixes in `0059aca`:
+- `packages/render/src/trees/pass.ts`: tightened `#variantSlotLookup` guard to `if (sp?.kind !== 'tree') return -1;` so out-of-range species indices cannot trigger `RangeError` in live `genTreeMesh`.
+- `packages/render/src/trees/residency.ts`: raised `genPlants` `JobPool` priority offset from `+100` to `+2000` so near/mid terrain tiles finish refining beneath foreground trees first.
+- `tools/bench/scenes/great-forest-walk.ts`: anchored on `/r/greenwood?class=great&t=0.5` (`ts0: 3_600_000, u: 128_000_128`, `gh = 651.1 m -> 531.4 m` datum elevation, verified `868` live trees/tile via `parseAddress` + `placePlants`; `/r/amber-hollow?class=great&t=0.5` rolled `failing`/ocean near `ts0 = 336`).
+- `tools/bench/gpu-checks/render-trees.ts`: added live `apps/web` `great-forest-walk` verification (`startBenchServer` + `runner.html`), `--live-only` / `--no-live` flags, `report.md` emission, `liveRes.passes` + `liveRes.threads` table formatting, and `/favicon.ico` 404 console exclusion.
+
+Verified on `apple metal-3` (headless Chrome `159.0.8154.6`, `1920x1080`, `dpr 1`, `low`, `0` app errors; full report & PNGs in [docs/log/gpu/2026-12-08-render-trees.md](gpu/2026-12-08-render-trees.md)):
+- `src/trees/pass.browser.test.ts`: **5/5 PASS** (`409 ms`), warm encode CPU max `0.075 ms` (budget `3 ms`).
+- Workbench full 4-pass walk (`61.2 fps`, `16.34 ms/frame`, `68/192` tiles, `12/12` meshes & impostor layers, `0` evictions, `n=75`): **`gpu.trees` p50 `1.883 ms`, p95 `2.353 ms`, p99 `2.445 ms`, max `2.445 ms` — PASS** (`<= 2.5 ms` budget); `render.frame` CPU `0.567 ms` p50 / `1.459 ms` p95.
+- Isolated `trees`-only walk (`58.8 fps`, `n=75`): `gpu.trees` p50 `1.657 ms`, p95 `2.512 ms`, p99 `3.078 ms`, max `3.103 ms`.
+- First live `apps/web` run (`1920x1080`, `low`, pre-`0059aca`): frame interval `p50 = 16.67 ms` (`~60.0 fps`), `p95 = 17.83 ms`, `firstFrame = 389.415 ms`; `trees-live-orbital-turquoise-frond.png` verified real `#82` + `#83` trees rendering upright, outward-wound, and transitioning smoothly to impostors.
+- CI on `0059aca`: `PR checks / check` **SUCCESS**, `Workers Builds: arcward` **SUCCESS**.
+- Local CPU checks on `0059aca`: `biome check` 0 errors/warnings, `tsc --noEmit` (`@arcward/render`, `@arcward/tool-bench`, `@arcward/web`) 0 errors, `node tools/check/src/cli.ts` PASS, `vitest` Node `src/trees` `4/4` (`18/18`) + `src/frame/passes.test.ts` `1/1` + `tools/bench/src/discover.test.ts` `1/1` (`3/3`) PASS.
+- Follow-up `--live-only` `/r/greenwood` + `/r/redwold` histogram & capture queued on the Mac GPU.
