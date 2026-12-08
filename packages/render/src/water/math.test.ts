@@ -123,5 +123,34 @@ describe('Gerstner waves, foam, coarse log depth, and WaterLook packing', () => 
       packWaterLook(look, buf);
       expect([...buf].every((x) => Number.isFinite(x))).toBe(true);
     }
+
+    // Non-finite inputs across water math helpers and packWaterLook never leak NaN or Infinity.
+    const fp = flowPhase(Number.NaN, Number.NaN, Number.POSITIVE_INFINITY);
+    expect(fp.phase0).toBe(0);
+    expect(fp.weight0 + fp.weight1).toBeCloseTo(1, 6);
+    const tr = beerLambertTransmittance([Number.NaN, 0.2, Number.POSITIVE_INFINITY], Number.NaN);
+    expect(tr.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)).toBe(true);
+    expect(Number.isFinite(waterFresnel(Number.NaN, Number.NaN))).toBe(true);
+    const gs = evaluateGerstner(Number.NaN, 0, 1, Number.NaN, Number.NaN, Number.NaN);
+    expect(gs).toEqual({ dispS: 0, dispU: 0, dispH: 0, normalS: 0, normalU: 0, normalZ: 1 });
+    expect(
+      Number.isFinite(
+        computeFoamFactor(Number.NaN, Number.NaN, Number.NaN, Number.NaN, Number.NaN),
+      ),
+    ).toBe(true);
+    expect(encodeCoarseWaterDepth(Number.NaN)).toBe(0);
+    expect(decodeCoarseWaterDepth(Number.NaN)).toBe(0);
+
+    const nanLook = {
+      ...looks[0],
+      absorptionPerM: [Number.NaN, 0.1, 0.2] as const,
+      scatterRGB: [0.1, Number.NaN, 0.2] as const,
+      foamRGB: [1, 1, Number.NaN] as const,
+      emissiveRGB: [Number.NaN, 0, 0] as const,
+      roughness: Number.NaN,
+      waveScale: Number.NaN,
+    };
+    packWaterLook(nanLook as (typeof looks)[number], buf);
+    expect([...buf].every((x) => Number.isFinite(x))).toBe(true);
   });
 });

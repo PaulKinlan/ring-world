@@ -27,11 +27,21 @@ export interface FlowPhaseSample {
 }
 
 function fract(x: number): number {
-  return x - Math.floor(x);
+  if (!Number.isFinite(x)) return 0;
+  const f = x - Math.floor(x);
+  return f >= 1 || f < 0 ? 0 : f;
 }
 
 function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
+}
+
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function finiteClamp(v: number, lo: number, hi: number, fallback: number): number {
+  return Number.isFinite(v) ? clamp(v, lo, hi) : fallback;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -50,8 +60,10 @@ export function flowPhase(
   cycleS: number = DEFAULT_FLOW_CYCLE_S,
   phaseJitter = 0,
 ): FlowPhaseSample {
-  const safeCycle = Math.max(1e-3, cycleS);
-  const t = timeS / safeCycle + phaseJitter;
+  const safeCycle = Math.max(1e-3, finiteOr(cycleS, DEFAULT_FLOW_CYCLE_S));
+  const safeTime = finiteOr(timeS, 0);
+  const safeJitter = finiteOr(phaseJitter, 0);
+  const t = safeTime / safeCycle + safeJitter;
   const phase0 = fract(t);
   const phase1 = fract(t + 0.5);
   // Triangular wave: 0 at phase0 = 0 and 1, peaking at 1 when phase0 = 0.5.
@@ -88,11 +100,11 @@ export function beerLambertTransmittance(
   absorptionPerM: readonly [number, number, number],
   depthM: number,
 ): [number, number, number] {
-  const d = Math.max(0, depthM);
+  const d = Math.max(0, finiteOr(depthM, 0));
   return [
-    Math.exp(-Math.max(0, absorptionPerM[0]) * d),
-    Math.exp(-Math.max(0, absorptionPerM[1]) * d),
-    Math.exp(-Math.max(0, absorptionPerM[2]) * d),
+    Math.exp(-Math.max(0, finiteOr(absorptionPerM[0], 0)) * d),
+    Math.exp(-Math.max(0, finiteOr(absorptionPerM[1], 0)) * d),
+    Math.exp(-Math.max(0, finiteOr(absorptionPerM[2], 0)) * d),
   ];
 }
 
@@ -113,9 +125,10 @@ export function absorbWaterRadiance(
 
 /** Air-water Schlick Fresnel reflectance (`F0 = 0.02`, clamped to `[F0, 1]`). */
 export function waterFresnel(nDotV: number, f0: number = WATER_F0): number {
-  const c = 1 - clamp(nDotV, 0, 1);
+  const safeF0 = finiteClamp(f0, 0, 1, WATER_F0);
+  const c = 1 - finiteClamp(nDotV, 0, 1, 0);
   const c2 = c * c;
-  return f0 + (1 - f0) * c2 * c2 * c;
+  return safeF0 + (1 - safeF0) * c2 * c2 * c;
 }
 
 /** Fixed 5-octave directional Gerstner wave spectrum (mirrors `GERSTNER_WAVES` in `water.wgsl`). */
@@ -209,10 +222,16 @@ export function evaluateGerstner(
   gravityG: number,
   count: number,
 ): GerstnerSample {
-  const ampScale = Math.max(0, scale);
-  const g = Math.max(0.5, gravityG * 9.80665);
-  const n = Math.min(count, GERSTNER_WAVES.length);
-  if (ampScale <= 1e-5 || n <= 0) {
+  const ampScale = Math.max(0, finiteOr(scale, 0));
+  const g = Math.max(0.5, finiteOr(gravityG, 1) * 9.80665);
+  const n = Number.isFinite(count) ? Math.min(Math.floor(count), GERSTNER_WAVES.length) : 0;
+  if (
+    ampScale <= 1e-5 ||
+    n <= 0 ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(timeS)
+  ) {
     return { dispS: 0, dispU: 0, dispH: 0, normalS: 0, normalU: 0, normalZ: 1 };
   }
   let ds = 0;
@@ -270,14 +289,14 @@ export function computeFoamFactor(
   waveCrest: number,
   noise01: number,
 ): number {
-  const n = clamp(noise01, 0, 1);
-  const shoreBand = 1 - smoothstep(0.05, 0.75, Math.max(0, depthM));
+  const n = finiteClamp(noise01, 0, 1, 0);
+  const shoreBand = 1 - smoothstep(0.05, 0.75, Math.max(0, finiteOr(depthM, 1)));
   const shoreFoam = shoreBand * smoothstep(0.22, 0.72, n + shoreBand * 0.48);
-  const speedMask = smoothstep(1.1, 3.6, Math.max(0, speedMps));
+  const speedMask = smoothstep(1.1, 3.6, Math.max(0, finiteOr(speedMps, 0)));
   const rapidsFoam = speedMask * smoothstep(0.32, 0.78, n + speedMask * 0.35);
-  const dropMask = smoothstep(0.05, 0.24, Math.max(0, surfaceSlope));
+  const dropMask = smoothstep(0.05, 0.24, Math.max(0, finiteOr(surfaceSlope, 0)));
   const dropFoam = dropMask * smoothstep(0.2, 0.65, n + dropMask * 0.45);
-  const crestFoam = smoothstep(0.55, 1.0, waveCrest) * smoothstep(0.35, 0.8, n) * 0.75;
+  const crestFoam = smoothstep(0.55, 1.0, finiteOr(waveCrest, 0)) * smoothstep(0.35, 0.8, n) * 0.75;
   return clamp(Math.max(shoreFoam, rapidsFoam, dropFoam, crestFoam), 0, 1);
 }
 
@@ -286,33 +305,33 @@ export function computeFoamFactor(
  * even across great-ring arch distances (~1.5e11 m -> ~37.1, well below float16 max 65,504; #349).
  */
 export function encodeCoarseWaterDepth(viewDistM: number): number {
-  return Math.log2(1 + Math.max(0, viewDistM));
+  return Math.log2(1 + Math.max(0, finiteOr(viewDistM, 0)));
 }
 
 /** Inverse of `encodeCoarseWaterDepth`. */
 export function decodeCoarseWaterDepth(encoded: number): number {
-  return Math.max(0, 2 ** Math.max(0, encoded) - 1);
+  return Math.max(0, 2 ** Math.max(0, finiteOr(encoded, 0)) - 1);
 }
 
 /** Packs a `WaterLook` into 4 `vec4<f32>` lanes matching `WaterLookUniforms` in `water.wgsl`. */
 export function packWaterLook(look: WaterLook, out: Float32Array, offset = 0): void {
-  out[offset] = look.absorptionPerM[0];
-  out[offset + 1] = look.absorptionPerM[1];
-  out[offset + 2] = look.absorptionPerM[2];
-  out[offset + 3] = clamp(look.roughness, 0.004, 1);
+  out[offset] = Math.max(0, finiteOr(look.absorptionPerM[0], 0));
+  out[offset + 1] = Math.max(0, finiteOr(look.absorptionPerM[1], 0));
+  out[offset + 2] = Math.max(0, finiteOr(look.absorptionPerM[2], 0));
+  out[offset + 3] = finiteClamp(look.roughness, 0.004, 1, 0.05);
 
-  out[offset + 4] = look.scatterRGB[0];
-  out[offset + 5] = look.scatterRGB[1];
-  out[offset + 6] = look.scatterRGB[2];
-  out[offset + 7] = clamp(look.waveScale, 0, 1);
+  out[offset + 4] = Math.max(0, finiteOr(look.scatterRGB[0], 0));
+  out[offset + 5] = Math.max(0, finiteOr(look.scatterRGB[1], 0));
+  out[offset + 6] = Math.max(0, finiteOr(look.scatterRGB[2], 0));
+  out[offset + 7] = finiteClamp(look.waveScale, 0, 1, 0);
 
-  out[offset + 8] = look.foamRGB[0];
-  out[offset + 9] = look.foamRGB[1];
-  out[offset + 10] = look.foamRGB[2];
+  out[offset + 8] = Math.max(0, finiteOr(look.foamRGB[0], 0));
+  out[offset + 9] = Math.max(0, finiteOr(look.foamRGB[1], 0));
+  out[offset + 10] = Math.max(0, finiteOr(look.foamRGB[2], 0));
   out[offset + 11] = 0;
 
-  out[offset + 12] = look.emissiveRGB[0];
-  out[offset + 13] = look.emissiveRGB[1];
-  out[offset + 14] = look.emissiveRGB[2];
+  out[offset + 12] = Math.max(0, finiteOr(look.emissiveRGB[0], 0));
+  out[offset + 13] = Math.max(0, finiteOr(look.emissiveRGB[1], 0));
+  out[offset + 14] = Math.max(0, finiteOr(look.emissiveRGB[2], 0));
   out[offset + 15] = 0;
 }

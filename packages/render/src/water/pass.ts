@@ -280,16 +280,35 @@ export class WaterPass implements RenderPass {
   #preparedDrawCount = 0;
   #lastDrawn = 0;
   #lastUnderwaterDepthM = 0;
+  #initGen = 0;
 
   constructor(opts: WaterPassOptions = {}) {
     this.#look = opts.look ?? waterLookFor('default');
     this.#quality = opts.initialQuality ?? 'low';
-    this.#windWaveGain = opts.windWaveGain ?? 1;
-    this.#farFadeStartM = opts.farFadeStartM ?? 3200;
-    this.#farFadeEndM = opts.farFadeEndM ?? 4800;
-    this.#flowCycleS = opts.flowCycleS ?? DEFAULT_FLOW_CYCLE_S;
-    this.#flowStrengthM = opts.flowStrengthM ?? DEFAULT_FLOW_STRENGTH_M;
-    this.#capacityOverride = opts.cacheCapacity;
+    this.#windWaveGain =
+      opts.windWaveGain !== undefined && Number.isFinite(opts.windWaveGain)
+        ? Math.max(0, opts.windWaveGain)
+        : 1;
+    this.#farFadeStartM =
+      opts.farFadeStartM !== undefined && Number.isFinite(opts.farFadeStartM)
+        ? Math.max(10, opts.farFadeStartM)
+        : 3200;
+    this.#farFadeEndM =
+      opts.farFadeEndM !== undefined && Number.isFinite(opts.farFadeEndM)
+        ? Math.max(this.#farFadeStartM + 10, opts.farFadeEndM)
+        : Math.max(this.#farFadeStartM + 10, 4800);
+    this.#flowCycleS =
+      opts.flowCycleS !== undefined && Number.isFinite(opts.flowCycleS)
+        ? Math.max(1e-3, opts.flowCycleS)
+        : DEFAULT_FLOW_CYCLE_S;
+    this.#flowStrengthM =
+      opts.flowStrengthM !== undefined && Number.isFinite(opts.flowStrengthM)
+        ? Math.max(0, opts.flowStrengthM)
+        : DEFAULT_FLOW_STRENGTH_M;
+    this.#capacityOverride =
+      opts.cacheCapacity !== undefined && Number.isFinite(opts.cacheCapacity)
+        ? Math.max(1, Math.floor(opts.cacheCapacity))
+        : undefined;
   }
 
   get stats(): WaterPassStats {
@@ -307,12 +326,16 @@ export class WaterPass implements RenderPass {
   }
 
   setWindWaveGain(gain: number): void {
-    this.#windWaveGain = Math.max(0, gain);
+    if (Number.isFinite(gain)) this.#windWaveGain = Math.max(0, gain);
   }
 
   setFarFade(startM: number, endM: number): void {
-    this.#farFadeStartM = Math.max(10, startM);
-    this.#farFadeEndM = Math.max(this.#farFadeStartM + 10, endM);
+    if (Number.isFinite(startM)) this.#farFadeStartM = Math.max(10, startM);
+    if (Number.isFinite(endM)) {
+      this.#farFadeEndM = Math.max(this.#farFadeStartM + 10, endM);
+    } else if (this.#farFadeEndM < this.#farFadeStartM + 10) {
+      this.#farFadeEndM = this.#farFadeStartM + 10;
+    }
   }
 
   /** Attaches a live octahedral sky-and-arch probe (or `null` to use the built-in fallback probe). */
@@ -322,12 +345,13 @@ export class WaterPass implements RenderPass {
 
   /** Overrides automatic camera-submersion detection (useful for tests/workbench inspection). */
   setUnderwaterDepth(depthM: number | null): void {
-    this.#explicitUnderwaterDepthM = depthM;
+    this.#explicitUnderwaterDepthM =
+      depthM !== null && Number.isFinite(depthM) ? Math.max(0, depthM) : null;
   }
 
   /** Sets an explicit animation clock in seconds (or `null` to read `ctx.timeS`). */
   setAnimationTime(timeS: number | null): void {
-    this.#explicitTimeS = timeS;
+    this.#explicitTimeS = timeS !== null && Number.isFinite(timeS) ? timeS : null;
   }
 
   /** Adjusts rapids & plunge-pool foam thresholds/intensity with zero per-frame allocation (#325). */
@@ -370,72 +394,9 @@ export class WaterPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    this.#device = device;
-    this.#ring = ring;
-    const cap =
-      this.#capacityOverride !== undefined
-        ? Math.min(this.#capacityOverride, device.limits.maxTextureArrayLayers)
-        : waterCacheCapacity(this.#quality, device.limits.maxTextureArrayLayers);
-    this.#cache = new GpuWaterTileCache(device, cap);
+    const gen = ++this.#initGen;
 
-    // Reuse terrain's shared 65x65 indexed grid mesh so tile spacing and borders stay identical.
-    const mesh = buildTerrainGridMesh(TILE_QUADS);
-    this.#indexCount = mesh.indexCount;
-    this.#vertexBuffer = device.createBuffer({
-      label: 'water.gridVertices',
-      size: mesh.vertices.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
-    const idxBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
-    this.#indexBuffer = device.createBuffer({
-      label: 'water.gridIndices',
-      size: idxBytes,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
-
-    this.#instanceBuffer = device.createBuffer({
-      label: 'water.instances',
-      size: MAX_WATER_DRAW_TILES * INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    this.#paramsBuffer = device.createBuffer({
-      label: 'water.params',
-      size: WATER_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#underwaterBuffer = device.createBuffer({
-      label: 'water.underwaterParams',
-      size: UNDERWATER_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#sampler = device.createSampler({
-      label: 'water.linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'linear',
-    });
-    this.#dummyBlack = device.createTexture({
-      label: 'water.dummyBlack',
-      size: { width: 1, height: 1 },
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    device.queue.writeTexture(
-      { texture: this.#dummyBlack },
-      new Uint8Array([0, 0, 0, 0]),
-      { bytesPerRow: 4 },
-      { width: 1, height: 1 },
-    );
-    this.#dummyBlackView = this.#dummyBlack.createView();
-    const probe = createFallbackSkyArchProbe(device, false);
-    this.#fallbackProbe = probe.texture;
-    this.#fallbackProbeView = probe.view;
-
-    this.#layout = device.createBindGroupLayout({
+    const layout = device.createBindGroupLayout({
       label: 'water',
       entries: [
         {
@@ -469,7 +430,7 @@ export class WaterPass implements RenderPass {
         { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
-    this.#underwaterLayout = device.createBindGroupLayout({
+    const underwaterLayout = device.createBindGroupLayout({
       label: 'water.underwater',
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
@@ -482,7 +443,7 @@ export class WaterPass implements RenderPass {
       label: 'water.underwater',
       code: UNDERWATER_FOG_WGSL,
     });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const vertexState: GPUVertexState = {
       module: waterMod,
       entryPoint: 'vs',
@@ -549,7 +510,7 @@ export class WaterPass implements RenderPass {
       }),
       device.createRenderPipelineAsync({
         label: 'water.underwater',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#underwaterLayout] }),
+        layout: device.createPipelineLayout({ bindGroupLayouts: [underwaterLayout] }),
         vertex: { module: uwMod, entryPoint: 'vs' },
         fragment: {
           module: uwMod,
@@ -571,9 +532,91 @@ export class WaterPass implements RenderPass {
         primitive: { topology: 'triangle-list' },
       }),
     ]);
-    this.#pipeline = pipeline;
-    this.#prepassPipeline = prepassPipeline;
-    this.#underwaterPipeline = underwaterPipeline;
+    if (gen !== this.#initGen) return;
+
+    try {
+      this.#device = device;
+      this.#ring = ring;
+      this.#layout = layout;
+      this.#underwaterLayout = underwaterLayout;
+      const maxLayers = device.limits?.maxTextureArrayLayers ?? 256;
+      const cap =
+        this.#capacityOverride !== undefined
+          ? Math.max(
+              1,
+              Math.min(
+                this.#capacityOverride,
+                Number.isFinite(maxLayers)
+                  ? Math.max(1, Math.floor(maxLayers))
+                  : this.#capacityOverride,
+              ),
+            )
+          : waterCacheCapacity(this.#quality, maxLayers);
+      this.#cache = new GpuWaterTileCache(device, cap);
+
+      // Reuse terrain's shared 65x65 indexed grid mesh so tile spacing and borders stay identical.
+      const mesh = buildTerrainGridMesh(TILE_QUADS);
+      this.#indexCount = mesh.indexCount;
+      this.#vertexBuffer = device.createBuffer({
+        label: 'water.gridVertices',
+        size: mesh.vertices.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
+      const idxBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
+      this.#indexBuffer = device.createBuffer({
+        label: 'water.gridIndices',
+        size: idxBytes,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
+
+      this.#instanceBuffer = device.createBuffer({
+        label: 'water.instances',
+        size: MAX_WATER_DRAW_TILES * INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.#paramsBuffer = device.createBuffer({
+        label: 'water.params',
+        size: WATER_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#underwaterBuffer = device.createBuffer({
+        label: 'water.underwaterParams',
+        size: UNDERWATER_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#sampler = device.createSampler({
+        label: 'water.linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+      });
+      this.#dummyBlack = device.createTexture({
+        label: 'water.dummyBlack',
+        size: { width: 1, height: 1 },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      device.queue.writeTexture(
+        { texture: this.#dummyBlack },
+        new Uint8Array([0, 0, 0, 0]),
+        { bytesPerRow: 4 },
+        { width: 1, height: 1 },
+      );
+      this.#dummyBlackView = this.#dummyBlack.createView();
+      const probe = createFallbackSkyArchProbe(device, false);
+      this.#fallbackProbe = probe.texture;
+      this.#fallbackProbeView = probe.view;
+      this.#pipeline = pipeline;
+      this.#prepassPipeline = prepassPipeline;
+      this.#underwaterPipeline = underwaterPipeline;
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   setRing(ring: RingSpec): void {
@@ -630,9 +673,9 @@ export class WaterPass implements RenderPass {
     }
 
     // Underwater fog + tint overlay when camera is submerged below resident water surface.
-    const subDepth =
+    const rawSubDepth =
       this.#explicitUnderwaterDepthM !== null
-        ? Math.max(0, this.#explicitUnderwaterDepthM)
+        ? this.#explicitUnderwaterDepthM
         : (this.#cache?.sampleSubmersionDepth(
             ctx.view.ts0,
             ctx.view.s,
@@ -640,22 +683,41 @@ export class WaterPass implements RenderPass {
             ctx.view.h,
             ctx.ring.circumferenceM,
           ) ?? 0);
+    const subDepth = Number.isFinite(rawSubDepth) ? Math.max(0, rawSubDepth) : 0;
     this.#lastUnderwaterDepthM = subDepth;
     if (subDepth > 0 && this.#underwaterPipeline && this.#underwaterBuffer) {
       this.#ensureUnderwaterBindGroup(device, ctx.depthView);
       if (this.#uwBindGroup) {
         const uw = this.#uwData;
-        uw[0] = this.#look.absorptionPerM[0];
-        uw[1] = this.#look.absorptionPerM[1];
-        uw[2] = this.#look.absorptionPerM[2];
+        uw[0] = Number.isFinite(this.#look.absorptionPerM[0])
+          ? Math.max(0, this.#look.absorptionPerM[0])
+          : 0;
+        uw[1] = Number.isFinite(this.#look.absorptionPerM[1])
+          ? Math.max(0, this.#look.absorptionPerM[1])
+          : 0;
+        uw[2] = Number.isFinite(this.#look.absorptionPerM[2])
+          ? Math.max(0, this.#look.absorptionPerM[2])
+          : 0;
         uw[3] = subDepth;
-        uw[4] = this.#look.scatterRGB[0] * 2.4;
-        uw[5] = this.#look.scatterRGB[1] * 2.4;
-        uw[6] = this.#look.scatterRGB[2] * 2.4;
+        uw[4] = Number.isFinite(this.#look.scatterRGB[0])
+          ? Math.max(0, this.#look.scatterRGB[0]) * 2.4
+          : 0;
+        uw[5] = Number.isFinite(this.#look.scatterRGB[1])
+          ? Math.max(0, this.#look.scatterRGB[1]) * 2.4
+          : 0;
+        uw[6] = Number.isFinite(this.#look.scatterRGB[2])
+          ? Math.max(0, this.#look.scatterRGB[2]) * 2.4
+          : 0;
         uw[7] = NEAR_M;
-        uw[8] = this.#look.emissiveRGB[0];
-        uw[9] = this.#look.emissiveRGB[1];
-        uw[10] = this.#look.emissiveRGB[2];
+        uw[8] = Number.isFinite(this.#look.emissiveRGB[0])
+          ? Math.max(0, this.#look.emissiveRGB[0])
+          : 0;
+        uw[9] = Number.isFinite(this.#look.emissiveRGB[1])
+          ? Math.max(0, this.#look.emissiveRGB[1])
+          : 0;
+        uw[10] = Number.isFinite(this.#look.emissiveRGB[2])
+          ? Math.max(0, this.#look.emissiveRGB[2])
+          : 0;
         uw[11] = 1.0;
         device.queue.writeBuffer(this.#underwaterBuffer, 0, uw);
         this.#uwColorAttachment.view = ctx.colorView;
@@ -710,14 +772,26 @@ export class WaterPass implements RenderPass {
     const drawCount = Math.min(resident.length, MAX_WATER_DRAW_TILES);
     if (drawCount === 0) return 0;
 
+    const C = ctx.ring.circumferenceM;
+    if (
+      !Number.isFinite(C) ||
+      !(C > 0) ||
+      !Number.isFinite(ctx.origin.absS) ||
+      !Number.isFinite(ctx.origin.u)
+    ) {
+      return 0;
+    }
+
     if (!this.#refreshBindings(device, ctx, cache, false)) return 0;
     const realSceneCopy = ctx.sceneCopyView ?? ctx.targets?.views.sceneCopy;
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
+    const rawTimeS = this.#explicitTimeS ?? ctx.waterTimeS ?? ctx.timeS;
+    const safeTimeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
     const p = this.#paramsData;
     packWaterLook(this.#look, p, 0);
     p[11] = this.#windWaveGain;
-    p[15] = this.#explicitTimeS ?? ctx.waterTimeS ?? ctx.timeS;
+    p[15] = safeTimeS;
     p[16] = this.#farFadeStartM;
     p[17] = this.#farFadeEndM;
     p[18] = level === 'hero' ? 1 : 0;
@@ -732,7 +806,6 @@ export class WaterPass implements RenderPass {
     p[27] = this.#rapidsFoamBrightness;
     device.queue.writeBuffer(paramsBuf, 0, p);
 
-    const C = ctx.ring.circumferenceM;
     const origX = floorMod(ctx.origin.absS, C);
     const origTs0 = Math.floor(origX / TILE_BASE_M);
     const origS = origX - origTs0 * TILE_BASE_M;
@@ -836,18 +909,23 @@ export class WaterPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initGen++;
     this.#cache?.destroy();
     this.#cache = null;
     this.#vertexBuffer?.destroy();
     this.#vertexBuffer = null;
     this.#indexBuffer?.destroy();
     this.#indexBuffer = null;
+    this.#indexCount = 0;
     this.#instanceBuffer?.destroy();
     this.#instanceBuffer = null;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#underwaterBuffer?.destroy();
     this.#underwaterBuffer = null;
+    this.#sampler = null;
+    this.#layout = null;
+    this.#underwaterLayout = null;
     this.#dummyBlack?.destroy();
     this.#dummyBlack = null;
     this.#dummyBlackView = null;
@@ -872,9 +950,11 @@ export class WaterPass implements RenderPass {
     this.#preparedFrameSeq = -1;
     this.#preparedDrawCount = 0;
     this.#lastDrawn = 0;
+    this.#lastUnderwaterDepthM = 0;
     this.#pipeline = null;
     this.#prepassPipeline = null;
     this.#underwaterPipeline = null;
+    this.#ring = null;
     this.#device = null;
   }
 }
