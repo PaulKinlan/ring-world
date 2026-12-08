@@ -1,6 +1,6 @@
 # 22. Multiplayer: authority, sync, persistence and moderation
 
-Status: **proposal for Paul to edit.** MP1 is decided; MP2 to MP5 are open. Multiplayer is a
+Status: **proposal for Paul to edit.** MP1 and MP5 are decided; MP2 to MP4 are open. Multiplayer is a
 later phase; this section exists so earlier work does not block it.
 
 The foundations are already in place: the sim is shaped like a server (05 rule 2),
@@ -20,15 +20,15 @@ worlds.
 | Changes | None are kept | Every dig, build and placed item, by everyone |
 | Who is there | You alone | Everyone on that ring |
 | Server | None (single player) | Region servers (below) |
-| Address | `/r/<ring>/...` (07) | See MP5 |
+| Address | `/r/<ring>/...` (07) | `/w/<ring>/...`, same sector and position (MP5) |
 
 - **Every ring name is a shared world**, because any name is a valid ring (07). Cost
   only follows use: a ring nobody has visited has no stored data and no running server.
 - **Single-player saves stay private.** Playing offline keeps a local save (below);
   it is never merged into the shared world.
 - **Links keep working** (0008): `/r/` stays the untouched generated ring, so a link
-  always shows the same place, whatever players later build there. How the shared
-  world is addressed is MP5.
+  always shows the same place, whatever players later build there. The shared world is at `/w/<ring>/...`,
+  and the game offers a one-click switch between the two at the same spot.
 
 ## Who decides: authority
 
@@ -165,9 +165,6 @@ Player names, discovery names (20, C2), signs and blueprint names:
 **MP4. Who can host.** (a) **Only our Cloudflare servers.** *Recommended:* one
 code path, moderation possible. (b) Also peer-to-peer sessions between friends (WebRTC).
 
-**MP5. How is a ring's shared world addressed?**
-- (a) **`/r/` stays the untouched ring; the shared world is a sibling address, such as
-  `/w/<ring>/...` with the same sector and position.** *Recommended:* keeps the
-  accepted promise that a link shows the same place forever.
-- (b) `/r/` opens the shared world, with an option to see the untouched ring:
-  simpler, but builds can change what an old link shows.
+**MP5. How is a ring's shared world addressed: decided.** `/r/` stays the untouched
+ring; the shared world sits beside it at `/w/<ring>/...` with the same sector and
+position (decision `2026-12-08-shared-world-address`).

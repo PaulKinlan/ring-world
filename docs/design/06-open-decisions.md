@@ -71,7 +71,7 @@ Highest impact first:
 
 - **20 core loop:** C1 main reward in explore mode (decided: survey atlas and travel unlocks), C2 naming discoveries, C3 photo mode.
 - **21 movement and camera:** MV1 camera (decided: first person only), MV2 signature traversal (decided: glider), MV3 climbing, MV4 fall damage.
-- **22 multiplayer:** MP1 shape of shared worlds (decided: one public world per ring), MP2 communication, MP3 players per region, MP4 hosting, MP5 address of the shared world.
+- **22 multiplayer:** MP1 shape of shared worlds (decided: one public world per ring), MP2 communication, MP3 players per region, MP4 hosting, MP5 address (decided: `/r/` untouched, shared world at `/w/<ring>/...`).
 - **23 weather and water:** W1 how dynamic (decided: function of place and time), W2 player-changed water, W3 danger in explore mode.
 - **24 streaming:** SL1 disk cache, SL2 fast travel loading.
 - **25 audio:** A1 music, A2 3D panning, A3 recorded or synthesised.
