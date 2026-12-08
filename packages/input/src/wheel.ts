@@ -1,0 +1,66 @@
+// Wheel delta normalisation and rate limiting for fly speed (#163).
+//
+// Discrete mouse wheels send ~100 px per detent (4 notches = 1 decade in sim's fly camera,
+// decision 2026-12-08-fly-camera-controls). macOS trackpads send 60–120 Hz streams of pixel
+// deltas plus inertia totalling thousands of pixels per swipe, which jumped fly speed
+// straight to 1,000 km/s.
+//
+// A per-event clamp plus a signed leaky-bucket limiter preserves discrete wheel notches and
+// gentle trackpad adjustments while capping sustained swipes to a controllable rate, with
+// immediate response on direction reversal and no jitter exploit.
+import { SPEED_STEP } from './bindings.ts';
+
+/** WheelEvent.deltaMode (0 = pixel, 1 = line, 2 = page) to nominal pixels. */
+export const WHEEL_SCALE = [1, 16, 800] as const;
+
+/** Maximum change one event or instant burst may contribute (one notch = 100 px). */
+export const WHEEL_MAX_BURST_PX = SPEED_STEP;
+
+/** Maximum sustained wheel rate in nominal pixels per ms (500 px/s = 5 notches/s = 1.25 decades/s). */
+export const WHEEL_MAX_RATE_PX_PER_MS = 0.5;
+
+export interface WheelLimiter {
+  /**
+   * Converts a DOM WheelEvent's `(deltaY, deltaMode, timeMs)` into a bounded `wheelAccum`
+   * increment (positive = wheel rolled away from the player = faster).
+   */
+  apply(deltaY: number, deltaMode: number, timeMs: number): number;
+  /** Resets the limiter window (e.g. on blur or stop). */
+  reset(): void;
+}
+
+export function createWheelLimiter(
+  maxBurstPx = WHEEL_MAX_BURST_PX,
+  maxRatePxPerMs = WHEEL_MAX_RATE_PX_PER_MS,
+): WheelLimiter {
+  let net = 0;
+  let lastMs = -1;
+
+  return {
+    apply(deltaY: number, deltaMode: number, timeMs: number): number {
+      if (!Number.isFinite(deltaY) || deltaY === 0) return 0;
+      const scale = WHEEL_SCALE[deltaMode as 0 | 1 | 2] ?? 1;
+      // Positive = rolled away from the player (up), which means faster.
+      const raw = Math.min(maxBurstPx, Math.max(-maxBurstPx, -deltaY * scale));
+      if (raw === 0) return 0;
+
+      if (Number.isFinite(timeMs)) {
+        if (lastMs >= 0 && timeMs > lastMs) {
+          const decay = (timeMs - lastMs) * maxRatePxPerMs;
+          if (net > 0) net = Math.max(0, net - decay);
+          else if (net < 0) net = Math.min(0, net + decay);
+        }
+        if (lastMs < 0 || timeMs > lastMs) lastMs = timeMs;
+      }
+
+      const next = Math.min(maxBurstPx, Math.max(-maxBurstPx, net + raw));
+      const applied = next - net;
+      net = next;
+      return applied;
+    },
+    reset(): void {
+      net = 0;
+      lastMs = -1;
+    },
+  };
+}

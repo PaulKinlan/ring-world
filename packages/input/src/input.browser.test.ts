@@ -163,6 +163,17 @@ describe('startInput', () => {
     expect(s.wheelAccum).toBe(52);
   });
 
+  it('caps bursty trackpad wheel swipes instead of jumping many decades at once', () => {
+    // Simulate a fast macOS trackpad swipe: 40 rapid wheel events of -120 px (4,800 px raw).
+    for (let i = 0; i < 40; i++) {
+      target.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, cancelable: true }));
+    }
+    const s = read();
+    expect(s.wheelAccum).toBeGreaterThan(0);
+    // Within a single synchronous burst, capped to ~1 notch (100 px), nowhere near 4,800 px.
+    expect(s.wheelAccum).toBeLessThanOrEqual(SPEED_STEP + 50);
+  });
+
   it('ignores look without pointer lock when lookRequiresLock is on', () => {
     handle.stop();
     handle = startInput(target, buffer, { bindings: defaultBindings, lockOnClick: false });

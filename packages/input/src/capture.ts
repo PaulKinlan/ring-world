@@ -18,6 +18,7 @@ import {
   SPEED_STEP,
 } from './bindings.ts';
 import { type GamepadOptions, PAD_CODES, shapeStick } from './gamepad.ts';
+import { createWheelLimiter } from './wheel.ts';
 
 export interface InputOptions {
   bindings: Bindings;
@@ -57,9 +58,6 @@ const IDX = {
 };
 const clamp1 = (v: number): number => Math.min(1, Math.max(-1, v));
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
-
-/** WheelEvent.deltaMode to pixels. Lines and pages are rare (Firefox, some mice). */
-const WHEEL_SCALE = [1, 16, 800] as const;
 
 function isEditable(t: EventTarget | null): boolean {
   if (!(t instanceof HTMLElement)) return false;
@@ -110,6 +108,7 @@ export function startInput(
   let padMask = 0;
   let lastPollMs = -1;
   const stickOut = { x: 0, y: 0 };
+  const wheel = createWheelLimiter();
   let stopped = false;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
@@ -158,6 +157,7 @@ export function startInput(
     padMoveX = 0;
     padMoveY = 0;
     lastPollMs = -1;
+    wheel.reset();
     publish(timeMs);
   }
 
@@ -273,8 +273,9 @@ export function startInput(
   const onWheel = (e: WheelEvent): void => {
     if (lookRequiresLock && !locked) return;
     e.preventDefault();
-    // Positive = wheel rolled away from the player (up), which means faster.
-    state.wheelAccum -= e.deltaY * (WHEEL_SCALE[e.deltaMode as 0 | 1 | 2] ?? 1);
+    const delta = wheel.apply(e.deltaY, e.deltaMode, e.timeStamp);
+    if (delta === 0) return;
+    state.wheelAccum += delta;
     publish(e.timeStamp);
   };
   const onContextMenu = (e: Event): void => {

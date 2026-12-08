@@ -11,3 +11,10 @@ export {
 } from './bindings.ts';
 export { type InputHandle, type InputOptions, startInput } from './capture.ts';
 export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';
+export {
+  createWheelLimiter,
+  WHEEL_MAX_BURST_PX,
+  WHEEL_MAX_RATE_PX_PER_MS,
+  WHEEL_SCALE,
+  type WheelLimiter,
+} from './wheel.ts';
