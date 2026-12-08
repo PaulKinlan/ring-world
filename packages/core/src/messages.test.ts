@@ -3,6 +3,8 @@ import { parseFlags } from './flags.ts';
 import {
   type AnyMessage,
   type DebugHop,
+  type FrameCaptureRequest,
+  type FrameCaptureResult,
   isEnvelope,
   isMessage,
   type MainToRender,
@@ -39,6 +41,8 @@ describe('messages', () => {
       'setShaderDebug',
       'probeShaderDebug',
       'shaderDebugProbe',
+      'captureFrame',
+      'capturedFrame',
       'snapshot',
       'ready',
       'firstFrame',
@@ -117,6 +121,38 @@ describe('messages', () => {
       normal: [0, 0, 1],
     };
     expect(isMessage(res)).toBe(true);
+  });
+
+  it('recognises one-shot frame capture request and result messages (#251)', () => {
+    const req: Extract<MainToRender, { type: 'captureFrame' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'captureFrame',
+      id: 1,
+      scale: 2,
+      maxDim: 4096,
+    } satisfies { v: typeof PROTOCOL_VERSION; type: 'captureFrame' } & FrameCaptureRequest;
+    expect(isMessage(req)).toBe(true);
+
+    const ok: Extract<RenderToMain, { type: 'capturedFrame' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id: 1,
+      width: 2,
+      height: 1,
+      rgba: new ArrayBuffer(8),
+    } satisfies { v: typeof PROTOCOL_VERSION; type: 'capturedFrame' } & FrameCaptureResult;
+    expect(isMessage(ok)).toBe(true);
+
+    const fail: RenderToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id: 2,
+      width: 0,
+      height: 0,
+      rgba: null,
+      error: 'device lost',
+    };
+    expect(isMessage(fail)).toBe(true);
   });
 });
 

@@ -57,6 +57,25 @@ export interface ShaderDebugProbe {
   readonly normal: readonly [number, number, number] | null;
 }
 
+/** Request a one-shot clean frame readback from the render worker for postcard export (#251). */
+export interface FrameCaptureRequest {
+  readonly id: number;
+  /** Output scale relative to the current drawing-buffer dimensions (`1` or `2`). Default `1`. */
+  readonly scale?: 1 | 2;
+  /** Maximum width or height in pixels after scaling (clamped by renderer). Default `4096`. */
+  readonly maxDim?: number;
+}
+
+/** Result of a `captureFrame` readback; `rgba` holds tightly packed RGBA8 sRGB bytes. */
+export interface FrameCaptureResult {
+  readonly id: number;
+  readonly width: number;
+  readonly height: number;
+  /** Zero-copy transferable `width * height * 4` RGBA8 buffer, or `null` on failure. */
+  readonly rgba: ArrayBuffer | null;
+  readonly error?: string;
+}
+
 export type MainToRender =
   | RenderInit
   | M<'resize', { width: number; height: number; dpr: number }>
@@ -66,6 +85,8 @@ export type MainToRender =
   | M<'setShaderDebug', { mode: ShaderDebugMode; splitX?: number }>
   /** Request a 1×1 pixel depth/normal probe at normalized `[0, 1]` viewport coordinates (#265). */
   | M<'probeShaderDebug', { normX: number; normY: number }>
+  /** Request a one-shot HUD-free frame readback without keeping persistent swapchain `COPY_SRC` (#251). */
+  | M<'captureFrame', FrameCaptureRequest>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -75,7 +96,9 @@ export type RenderToMain =
   | M<'firstFrame', { ms: number }>
   | M<'fatal', { reason: string }>
   /** Result of the latest `probeShaderDebug` readback (#265). */
-  | M<'shaderDebugProbe', ShaderDebugProbe>;
+  | M<'shaderDebugProbe', ShaderDebugProbe>
+  /** Result of a one-shot `captureFrame` readback request (#251). */
+  | M<'capturedFrame', FrameCaptureResult>;
 
 // main -> sim
 export type SimInit = M<
@@ -246,6 +269,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setShaderDebug: true,
   probeShaderDebug: true,
   shaderDebugProbe: true,
+  captureFrame: true,
+  capturedFrame: true,
   snapshot: true,
   ready: true,
   firstFrame: true,
