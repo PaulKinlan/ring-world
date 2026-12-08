@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { formatSlow } from './format.ts';
 import {
   isFrameSpanName,
   queryErrors,
@@ -92,6 +93,25 @@ describe('slow', () => {
     });
     const loaf = querySlow(g.db, { ...all, budget: 16.6 }).frames.find((x) => x.id === 'ev-loaf2');
     expect(loaf).toMatchObject({ approx: false, t0: T - 2000, ms: 60 });
+    g.dispose();
+  });
+
+  it('ignores non-finite start or ms values on loaf events (#521)', () => {
+    const g = fixture();
+    g.insert('events', {
+      id: 'ev-loaf-inf',
+      received_at: T,
+      session: 's1',
+      thread: 'main',
+      name: 'loaf',
+      t: T - 500,
+      data_json: '{"ms": 60, "start": 1e999}',
+    });
+    const report = querySlow(g.db, { ...all, budget: 16.6 });
+    const loaf = report.frames.find((x) => x.id === 'ev-loaf-inf');
+    expect(loaf).toMatchObject({ approx: true, t0: T - 560, ms: 60 });
+    expect(Number.isFinite(loaf?.t0)).toBe(true);
+    expect(() => formatSlow(report)).not.toThrow();
     g.dispose();
   });
 

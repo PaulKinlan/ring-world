@@ -244,9 +244,12 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
     .prepare(`SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`)
     .all(...loafW.params, f.limit) as Record<string, unknown>[];
   for (const e of loafs.map(eventRow)) {
-    const d = (e.data ?? {}) as { ms?: unknown; start?: unknown };
-    const ms = typeof d.ms === 'number' ? d.ms : 0;
-    const hasStart = typeof d.start === 'number';
+    const d =
+      typeof e.data === 'object' && e.data !== null
+        ? (e.data as { ms?: unknown; start?: unknown })
+        : {};
+    const ms = typeof d.ms === 'number' && Number.isFinite(d.ms) ? d.ms : 0;
+    const hasStart = typeof d.start === 'number' && Number.isFinite(d.start);
     const t0 = hasStart ? (d.start as number) : e.t - ms;
     frames.push({
       id: e.id,
