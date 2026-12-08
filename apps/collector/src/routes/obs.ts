@@ -5,7 +5,7 @@ import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
-import { checkBatch } from '../lib/validate.ts';
+import { checkBatch, MAX_ANALYTICS_RECORDS } from '../lib/validate.ts';
 
 /** The hub flushes every 10 s plus a beacon on pagehide: 20 at once, then one per 5 s. */
 const limiter = new RateLimiter(20, 0.2);
@@ -31,8 +31,9 @@ export interface BatchPlan {
 
 /**
  * Decides where each record of a batch goes. In `prod`, `hist` and `count` go to
- * Analytics Engine (blobs: kind, name, thread, build, gpu class, ring class); everything
- * else, and everything in dev and preview, goes to D1.
+ * Analytics Engine (blobs: kind, name, thread, build, gpu class, ring class) up to its
+ * 250 data points per invocation, and past that to D1; everything else, and everything
+ * in dev and preview, goes to D1.
  */
 export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): Promise<BatchPlan> {
   const { ctx } = batch;
@@ -41,7 +42,7 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
   const base = { session: ctx.session, build: ctx.build, address };
   const rows: Row[] = [];
   const analytics: AnalyticsPoint[] = [];
-  const toAnalytics = env === 'prod';
+  const toAnalytics = () => env === 'prod' && analytics.length < MAX_ANALYTICS_RECORDS;
   for (const r of batch.records) {
     const id = crypto.randomUUID();
     switch (r.k) {
@@ -52,7 +53,7 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
         });
         break;
       case 'hist':
-        if (toAnalytics) {
+        if (toAnalytics()) {
           analytics.push({
             blobs: ['hist', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ring],
             doubles: [r.p50, r.p95, r.p99, r.max, r.count],
@@ -79,7 +80,7 @@ export async function planBatch(batch: ObsBatch, env: Env['ENV'], now: number): 
         }
         break;
       case 'count':
-        if (toAnalytics) {
+        if (toAnalytics()) {
           analytics.push({
             blobs: ['count', r.n, r.th, ctx.build, gpuClass(ctx.gpu), ring],
             doubles: [r.v],

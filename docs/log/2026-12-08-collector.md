@@ -113,10 +113,12 @@ Worker through wrangler's own local runtime, which needs no new dependency.
   hashed whole (`scrubAddress`). Errors use the reduced address too.
 - Report bodies are scrubbed recursively; URL-named fields that do not parse as URLs are
   scrubbed as text.
-- Analytics Engine: at most 250 `hist` plus `count` records per batch (the per-invocation
-  data point limit), checked in every environment so a client that overflows finds out in
-  dev; the obs hub must split larger flushes. Index names over 96 UTF-8 bytes are
-  replaced by a hash (the name stays in the blobs).
+- Analytics Engine: a Worker invocation may write at most 250 data points, so in `prod`
+  `hist` and `count` records past 250 in one batch are stored in D1 (`hists`, `counts`)
+  instead; no batch is rejected for it (Paul: collect the data so we can keep improving).
+  Index names over 96 UTF-8 bytes are replaced by a hash (the name stays in the blobs).
+- URLs in free text are replaced in one pass, so a URL that prefixes another cannot
+  leave part of the longer one behind (second Copilot review, PR 78).
 - Event data over 4 KB is stored as a valid `{"truncated":true,...}` marker instead of
   cut JSON.
 - 51 tests now.

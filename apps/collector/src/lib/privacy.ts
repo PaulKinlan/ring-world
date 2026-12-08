@@ -61,15 +61,17 @@ const URL_IN_TEXT = /\bhttps?:\/\/[^\s'"()<>]+/g;
  * `at loop (https://host/r/PrivateRing:1:20)`).
  */
 export async function scrubFreeText(text: string, max: number): Promise<string> {
-  const urls = [...new Set(text.match(URL_IN_TEXT) ?? [])];
-  let out = text;
-  for (const raw of urls) {
+  const matches = [...new Set(text.match(URL_IN_TEXT) ?? [])];
+  const safe = new Map<string, string>();
+  for (const raw of matches) {
     const m = /^(.*?)((?::\d+){1,2})?$/.exec(raw);
     const base = m?.[1] ?? raw;
     const position = m?.[2] ?? '';
-    const safe = (await scrubPageUrl(base)) ?? '<url>';
-    out = out.split(raw).join(`${safe}${position}`);
+    safe.set(raw, `${(await scrubPageUrl(base)) ?? '<url>'}${position}`);
   }
+  // One pass over the original text, so a URL that is a prefix of another cannot leave
+  // part of the longer one behind.
+  const out = text.replace(URL_IN_TEXT, (raw) => safe.get(raw) ?? '<url>');
   return scrubText(out, max);
 }
 

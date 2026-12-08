@@ -66,6 +66,18 @@ describe('planBatch privacy and limits', () => {
     );
     expect(JSON.parse(String(plan.rows[0]?.values.data_json))).toMatchObject({ truncated: true });
   });
+  it('sends hist and count past 250 per batch to D1 in prod instead of dropping them', async () => {
+    const many = Array.from({ length: 260 }, (_, i) => ({
+      k: 'count' as const,
+      n: `c${i}`,
+      th: 'main' as const,
+      t: 1,
+      v: i,
+    }));
+    const plan = await planBatch(batch(many), 'prod', 1);
+    expect(plan.analytics).toHaveLength(250);
+    expect(plan.rows.filter((r) => r.table === 'counts')).toHaveLength(10);
+  });
   it('bounds Analytics Engine indexes to 96 bytes', async () => {
     expect(await analyticsIndex('frame')).toBe('frame');
     const long = await analyticsIndex('é'.repeat(60));

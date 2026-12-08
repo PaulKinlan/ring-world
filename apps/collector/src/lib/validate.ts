@@ -3,9 +3,9 @@ import type { ObsBatch, ObsContext, ObsRecord } from '@arcward/core';
 /** At most this many records in one batch (a 64 KB batch of tiny records). */
 export const MAX_RECORDS = 2000;
 /**
- * At most this many `hist` plus `count` records in one batch: in production each is an
- * Analytics Engine data point, and a Worker invocation may write at most 250. The obs
- * hub must split larger flushes.
+ * A Worker invocation may write at most 250 Analytics Engine data points. In production
+ * `hist` and `count` records past this many in one batch are stored in D1 instead, so no
+ * record is lost.
  */
 export const MAX_ANALYTICS_RECORDS = 250;
 const MAX_NAME = 128;
@@ -40,15 +40,9 @@ export function checkBatch(data: unknown): Check<ObsBatch> {
   if ((ctx.session as string).length === 0) return { ok: false, error: 'ctx.session empty' };
   if (!Array.isArray(data.records)) return { ok: false, error: 'records missing' };
   if (data.records.length > MAX_RECORDS) return { ok: false, error: 'too many records' };
-  let analytics = 0;
   for (let i = 0; i < data.records.length; i++) {
-    const record = data.records[i] as { k?: unknown };
-    const error = checkRecord(record);
+    const error = checkRecord(data.records[i]);
     if (error) return { ok: false, error: `records[${i}]: ${error}` };
-    if (record.k === 'hist' || record.k === 'count') analytics++;
-  }
-  if (analytics > MAX_ANALYTICS_RECORDS) {
-    return { ok: false, error: `more than ${MAX_ANALYTICS_RECORDS} hist and count records` };
   }
   return { ok: true, value: data as unknown as ObsBatch };
 }
