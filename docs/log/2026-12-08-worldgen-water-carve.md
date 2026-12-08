@@ -26,8 +26,8 @@ PR #359.
   on dry tiles); water material from the local surface.
 - `water/water-at.ts`: `createWater(ctx)`, exported from the package beside `groundFor`.
 - `water/network/tree.ts`: one line, reads the uncarved height (decision record below).
-- Goldens: `golden/1-dev/terrain.json` regenerated with `pnpm golden:update`; 25 of 100 tiles
-  changed (the ones near water). Generator is `1-dev`, so goldens may change.
+- Goldens: `golden/1-dev/terrain.json` regenerated with `pnpm golden:update`; 36 of 100 tiles
+  changed (those within reach of a river, lake or gully). Generator is `1-dev`, so goldens may change.
 
 ## Checked
 
