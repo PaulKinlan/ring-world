@@ -16,7 +16,7 @@ See also:
 
 | File | Scope | Status |
 | --- | --- | --- |
-| [00-conventions.md](./00-conventions.md) | Coordinate frame, reversed Z, `FrameUniforms` (304 B), `@arcward/light` packing, precision rules, Apple Metal 3 & Dawn portability rules | Live (M1) |
+| [00-conventions.md](./00-conventions.md) | Coordinate frame, reversed Z, `FrameUniforms` (528 B), `@arcward/light` packing, precision rules, Apple Metal 3 & Dawn portability rules | Live (M1) |
 | [01-sky.md](./01-sky.md) | Analytic ring sky, rim walls, shadow plates, starfield, `SKY_ATMOS_WGSL` (`order = 100`) | Live (M1) |
 | [02-terrain.md](./02-terrain.md) | CDLOD instanced curved-cylinder terrain (`order = 200`) and `DepthProbePass` (`order = 250`) | Live (M1) |
 | [03-post-and-debug.md](./03-post-and-debug.md) | ACES tone map, `debug-grid` (`order = 900`), and the 14-stage M1.5 shader roadmap | Live (M1) + M1.5 spec |
