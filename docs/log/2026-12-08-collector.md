@@ -103,3 +103,22 @@ Worker through wrangler's own local runtime, which needs no new dependency.
 - Stack resolution (`sourcemaps`), deploys (`deploy-pipeline`), `pnpm logs`
   (`logs-cli`) and the game's dev server (`app-shell`) are other tasks. The local D1
   file for `dev:fixture` is under `apps/collector/.wrangler/state/v3/d1/`.
+
+## Review fixes (Copilot review on PR 64)
+
+- URLs inside error messages, stacks and report bodies get the same ring-name hashing
+  as page URLs, keeping `:line:column` (`scrubFreeText`).
+- The obs context address is reduced once per batch before any row is built:
+  `seed:<hex>/...` kept up to any query; `/r/<ring>` and `/w/<ring>` hashed; anything else
+  hashed whole (`scrubAddress`). Errors use the reduced address too.
+- Report bodies are scrubbed recursively; URL-named fields that do not parse as URLs are
+  scrubbed as text.
+- Analytics Engine: a Worker invocation may write at most 250 data points, so in `prod`
+  `hist` and `count` records past 250 in one batch are stored in D1 (`hists`, `counts`)
+  instead; no batch is rejected for it (Paul: collect the data so we can keep improving).
+  Index names over 96 UTF-8 bytes are replaced by a hash (the name stays in the blobs).
+- URLs in free text are replaced in one pass, so a URL that prefixes another cannot
+  leave part of the longer one behind (second Copilot review, PR 78).
+- Event data over 4 KB is stored as a valid `{"truncated":true,...}` marker instead of
+  cut JSON.
+- 51 tests now.

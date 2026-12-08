@@ -7,6 +7,7 @@ package: packages/worldgen
 owns:
   - packages/worldgen/src/life/shapes/**
   - packages/worldgen/workbench/tree.html
+  - packages/worldgen/src/index.ts   # export lines for this task only
 depends_on: [contract-plants, content-plant-species, rng, detmath]
 critical_path: false
 size: M
@@ -35,7 +36,9 @@ cosine and power (determinism rules, plan section 3).
 - Level of detail 1 in the same buffers: the last branch level dropped and leaves
   merged into about a quarter as many larger cards, keeping the silhouette.
 - `life/shapes/job.ts`: handles `genTreeMesh`, returns `treeMesh` with its arrays
-  transferred.
+  transferred. Found by the worker's handler glob (`./**/job.ts`, see
+  `worldgen-terrain`). This task tests the handler directly; the test that a running
+  worker serves it is in `worldgen-plants`, which depends on the worker.
 - Limits: level 0 at most 6,000 triangles, level 1 at most 800.
 - Workbench page: pick a species, a seed and a variant, and orbit the result.
 

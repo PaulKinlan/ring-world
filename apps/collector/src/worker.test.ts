@@ -103,6 +103,29 @@ describe('POST /_/reports', () => {
     );
     const coep = rows.find((r) => r.type === 'coep');
     expect(coep?.body_json).not.toContain('secret');
+    const crashRow = rows.find((r) => r.type === 'crash');
+    expect(crashRow?.body_json).toContain('unresponsive');
+  });
+
+  it('scrubs nested report strings and unparseable URL fields', async () => {
+    const res = await reportsPost([
+      {
+        ...intervention,
+        type: 'nested-test',
+        body: {
+          sourceFile: '/assets/app.js?token=secret',
+          detail: {
+            message: 'mail me@example.com',
+            frames: ['at f (https://h/r/PrivateRing:1:2)'],
+          },
+        },
+      },
+    ]);
+    expect(res.status).toBe(204);
+    const [row] = w.query<{ body_json: string }>(
+      "SELECT body_json FROM reports WHERE type = 'nested-test'",
+    );
+    expect(row?.body_json).not.toMatch(/secret|me@example\.com|PrivateRing/);
   });
 
   it('rejects malformed, wrongly typed and oversized deliveries', async () => {

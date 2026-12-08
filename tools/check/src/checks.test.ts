@@ -60,6 +60,12 @@ describe('determinism', () => {
       'Math.cos',
       '**',
       'Math.log',
+      // After a regular expression holding a quote; and /[**]/ itself is not reported.
+      'Math.tan',
+      // Divisions after a call, a string and a postfix ++ are not regex starts.
+      'Math.asin',
+      'Math.acos',
+      'Math.atan',
     ]);
     // Operations split over two lines are reported on the line they start on.
     expect(errors[4]).toContain('index.ts:8:');
