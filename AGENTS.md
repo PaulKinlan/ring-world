@@ -10,8 +10,8 @@ pick up the work. Follow these rules whichever tool you are.
    request within 30 minutes.
 2. Do only that task, inside the files it owns.
 3. Write down everything: design changes, questions, decisions and what you did.
-4. Finish the pull request so it closes the issue, answer its review, and say when it
-   is ready. Do not merge it yourself.
+4. Finish the pull request so it closes the issue, answer its review, then turn on
+   auto-merge. GitHub merges it when the checks pass and every thread is resolved.
 
 The rest of this file says exactly how.
 
@@ -66,9 +66,9 @@ issue each (the claim and the status). The plan behind them is
      or the pull request carries the `needs-gpu-check` label and says what is waiting;
    - once the walking skeleton exists: the work is switched on in the deployed page
      behind a flag and you have looked at it on the preview URL.
-   Then say so (in your thread, or a comment "Ready to merge"). Do not merge it
-   yourself: the coordinating agent or Paul adds the `ready` label and turns on
-   auto-merge, and GitHub merges when the checks pass. Squash merges only.
+   Then turn on auto-merge (squash) on your own pull request and add the `ready`
+   label; GitHub merges it when `check` passes. Squash merges only. Never turn
+   auto-merge on earlier than this, and never on a draft.
    **If `main` is red** (an open issue labelled `main-red`), only the fix merges;
    everything else waits.
 10. **If you stop or get stuck,** say why on the issue and unassign yourself, so the
@@ -90,8 +90,8 @@ GitHub will not merge until the `check` status passes.
 | **Before asking for review** | `pnpm check` passes locally; the log file is written; the pull request body lists what you checked and the numbers you measured. Fill in the pull request template if there is one. |
 | **Ready for review** | Mark the pull request ready (not draft). Two things then run by themselves: the `check` job, and an automated code review (Copilot) that posts comments a few minutes later. |
 | **Answer the review** | Read every comment and verify it against the code before acting. Fix what is real, and reply on its thread saying what you did. Decline what is wrong or out of scope, and reply with the reason. Then resolve the thread. A comment marked low or optional still gets a reply. Pushing a fix starts a new review; answer that one too. If no review has arrived 15 minutes after your last push, you need not wait longer. Pull requests that change only `docs/` or Markdown do not wait for a review. |
-| **Say it is ready** | When `check` is green on your latest commit and no thread is unanswered, say so: `Ready to merge` as a comment on the pull request (Claude threads tell the coordinating thread instead). Render work also needs its real GPU results, or the `needs-gpu-check` label. |
-| **Merge** | You never merge your own pull request, and you never add the `ready` label yourself. The coordinating agent (or Paul) checks it, adds `ready` and turns on auto-merge; GitHub squash-merges it when `check` passes and deletes the branch. The issue closes by itself. |
+| **Turn on auto-merge** | When the review is answered (every thread replied to and resolved; or 15 minutes have passed with no review; or the change is docs only), no `main-red` issue is open, and your branch has the latest `main` merged in if anything it touches changed there: add the `ready` label and turn on auto-merge with the squash method (the "Enable auto-merge" button, `gh pr merge --auto --squash`, or `PUT pulls/<n>/ccr/auto_merge` from a Claude session). Render work also needs its real GPU results, or the `needs-gpu-check` label. Comment `Ready to merge, auto-merge on` so others can see it. |
+| **Merge** | GitHub squash-merges the pull request when `check` passes, and deletes the branch; the issue closes by itself. If GitHub refuses auto-merge because everything has already passed, merge it yourself with squash. If you push again, check the new review before it merges: turn auto-merge off first if the push is more than a small fix. Changes to `packages/core`, to `AGENTS.md` rules and to task scope are still merged only by the planning agent or Paul. |
 | **After the merge** | Cloudflare deploys `main` to production. If the Main workflow fails on your merge, an issue labelled `main-red` opens: fixing it is now your first job. |
 
 **When something is in the way**
@@ -158,13 +158,13 @@ them appear on GitHub as Paul. So everything they need from each other is on Git
   the issue's assignee and comments again: someone may have claimed it a minute ago. If
   two agents claim the same issue, the earlier claim comment wins and the later one
   says so and picks another.
-- **The planning agent** is a Claude session that coordinates the build. It merges pull
+- **The planning agent** is a Claude session that coordinates the build. It merges stuck pull
   requests, owns `packages/core`, keeps the task files and the coordination issue up to
   date, and looks at open pull requests and the coordination issue at least once an
   hour, usually sooner. It treats every agent's pull request the same way.
-- **To get merged,** comment `Ready to merge` on your pull request once `check` is
-  green and every review thread is answered and resolved. Do not add the `ready` label
-  and do not merge, even though your login could.
+- **To get merged,** turn on auto-merge yourself once the review is answered, as the
+  table in "Pull requests, start to finish" says. The planning agent no longer has to
+  merge for you; it still sweeps for pull requests that are stuck and merges those.
 - **`packages/core` has one owner.** Never change it in a task pull request. Ask on the
   coordination issue with what you need and why. Until the change merges, use a local
   constant with the agreed value, in one place that is easy to delete.
