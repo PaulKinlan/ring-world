@@ -61,3 +61,13 @@ All shared M1.5 contracts (`FrameContext.targets`, `PASS_ORDER.ambient = 160`, `
 ## Remaining before moving PR `#364` out of draft
 1. Run `src/ambient/pass.browser.test.ts` and headless Metal 3 `render-ambient.ts` GPU check; inspect captures and record results.
 2. Wait for `#152` (`render-hifi-integration`, PR `#368`) and `#157` (`render-taa`, PR `#346`) to land on `main`, merge `origin/main`, wire `ambient-at.wgsl` directly to the final `#152` stub/bind-group contract, flip `Refs #158` -> `Closes #158`, run full `pnpm check`, and mark Ready for Review.
+
+### Round 2 Metal 3 check & `@group(2)` resource hook (`2026-12-08T15:23Z`, `23fdeab`)
+
+- Added `packages/render/src/ambient/resources.ts` (`AMBIENT_BIND_GROUP = 2`, `AmbientResources.for(device)` per-device layout/bind-group cache with 1×1 neutral `gtaoStrength = 0` fallback, and `ambientSampleWgsl(group = 2)` stripping the `// @ambient-stub-begin` stub).
+- Re-ran headless Apple Metal 3 verification (full report & 8 inspected PNGs committed in `docs/log/gpu/2026-12-08-render-ambient.md` and `docs/log/gpu/2026-12-08-render-ambient/`):
+  - `src/ambient/pass.browser.test.ts`: **6/6 PASS (`401 ms`)** (`footAo = 0.796`, `openAo = 1.000`, `behindEdgeAo = 1.000`, warm encode CPU max `0.025 ms`).
+  - `hero-1440p-orbit` (`1280×720` half-res, `60.0 fps`, idle-clock DVFS): `2.940 / 3.145 ms` p50/p95 (`-36%` vs round 1 `4.576 / 4.911 ms`; compute **`1.233 / 1.331 ms`**, separate `r8unorm` render-pass blit `1.707 / 1.814 ms` — **OVER** `0.60 ms` raw budget, keeping `needs-gpu-check` pending integrated active-clock measurement after `#152` + `#157`).
+  - `hero-1080p-orbit` (`960×540` half-res, `60.0 fps`): `1.795 / 1.833 ms` (compute `0.757 / 0.776 ms`).
+  - `laptop-1080p-bypass`: `0.000 ms`, `enabled = false`.
+- All 8 updated PNGs inspected clean (sealed fallen-log end caps, spotless white flat ground, zero trunk halos).
