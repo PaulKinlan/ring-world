@@ -83,6 +83,7 @@ describe('planBatch privacy and limits', () => {
           d: {
             note: 'contact alice@example.com at https://arcward.app/r/amber-hollow?t=0.5&token=secret',
             url: 'https://arcward.app/r/amber-hollow?class=great&token=leak#frag',
+            sourceFile: '/r/alice%40example.com/s3?token=secret',
             nested: [{ msg: 'bob@example.org', src: '/assets/app.js?key=hidden' }],
           },
         },
@@ -93,8 +94,11 @@ describe('planBatch privacy and limits', () => {
     const data = JSON.parse(String(plan.rows[0]?.values.data_json)) as Record<string, unknown>;
     expect(data.note).toBe('contact <email> at https://arcward.app/r/amber-hollow?t=0.5');
     expect(data.url).toBe('https://arcward.app/r/amber-hollow?class=great');
+    expect(data.sourceFile).toBe('/r/<email>/s3?<query>');
     expect(data.nested).toEqual([{ msg: '<email>', src: '/assets/app.js?<query>' }]);
-    expect(JSON.stringify(data)).not.toMatch(/alice@example|bob@example|secret|leak|hidden|frag/);
+    expect(JSON.stringify(data)).not.toMatch(
+      /alice(?:@|%40)example|bob@example|secret|leak|hidden|frag/,
+    );
   });
   it('sends hist and count past 250 per batch to D1 in prod instead of dropping them', async () => {
     const many = Array.from({ length: 260 }, (_, i) => ({

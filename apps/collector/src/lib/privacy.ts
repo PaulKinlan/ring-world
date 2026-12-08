@@ -142,7 +142,7 @@ export async function scrubPageUrl(raw: unknown): Promise<string | null> {
  * text that can contain full URLs (messages, stacks, report bodies).
  */
 export function scrubText(text: string, max: number): string {
-  const out = text.replace(EMAIL_RE, '<email>').replace(/\?[^\s'")]+/g, '?<query>');
+  const out = scrubEmailsInEncoded(text.replace(/\?[^\s'")]+/g, '?<query>'));
   return out.length > max ? `${out.slice(0, max)}…` : out;
 }
 
@@ -170,10 +170,9 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
     const idx = tokens.push(safe.get(raw) ?? '<url>') - 1;
     return `\0URL${idx}\0`;
   });
-  const scrubbed = withPlaceholders
-    .replace(EMAIL_RE, '<email>')
-    .replace(/\?[^\s'")]+/g, '?<query>')
-    .replace(/\0URL(\d+)\0/g, (_, idx) => tokens[Number(idx)] ?? '<url>');
+  const scrubbed = scrubEmailsInEncoded(
+    withPlaceholders.replace(/\?[^\s'")]+/g, '?<query>'),
+  ).replace(/\0URL(\d+)\0/g, (_, idx) => tokens[Number(idx)] ?? '<url>');
   return scrubbed.length > max ? `${scrubbed.slice(0, max)}…` : scrubbed;
 }
 
