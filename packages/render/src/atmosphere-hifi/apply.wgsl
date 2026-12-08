@@ -73,8 +73,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let rayLen = length(in.ray);
-  let dir = in.ray / max(rayLen, 1e-6);
   let distM = rayLen / max(depth, 1e-30);
+  if (distM <= 0.0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
 
   let airThicknessM = u.slab0.x;
   let airOverR = u.geom.x;
@@ -83,6 +85,29 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let cAir = u.geom.y;
   let u0Norm = u.geom.z;
   let halfW = 0.5 * u.cam1.w;
+
+  // Exact near-field fast path when the camera is inside the air shell and `distM` cannot reach
+  // either rim wall, the inner top of atmosphere, the horizon cap, or the froxel tail handoff.
+  if (u.cam0.w >= 0.0 && eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0) {
+    let minWall = halfW - abs(u.cam1.y);
+    let minExit = (airThicknessM - u.cam0.w) * 0.999;
+    let dSafe = min(min(minExit, HIFI_HORIZON_CAP_M), min(u.slab1.w, minWall));
+    if (distM <= dSafe) {
+      let maxDist = max(u.slab1.w, 1.0);
+      let slices = max(u.ground.w, 1.0);
+      let wNorm = sqrt(clamp(distM / maxDist, 0.0, 1.0));
+      let zUv = (0.5 + wNorm * (slices - 1.0)) / slices;
+      let froxel = textureSampleLevel(
+        froxelTex,
+        lutSampler,
+        vec3<f32>(clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)), zUv),
+        0.0,
+      );
+      return vec4<f32>(max(froxel.rgb, vec3<f32>(0.0)), clamp(froxel.a, 0.0, 1.0));
+    }
+  }
+
+  let dir = in.ray / max(rayLen, 1e-6);
   let R = u.cam1.z;
 
   // Clip ray path to the rim wall planes (u = +/-W/2) without dividing non-clipping rays.

@@ -17,8 +17,13 @@ const target = new URL(address, location.origin);
 // The game's panels (ring, time, performance, privacy) cover a phone screen until the
 // mobile layout lands (#382), and they would sit on top of the Start button: leave them
 // out, as the bench screenshots do. The render and sim work measured is the same.
+// The mobile shell (#378) is off too: this page asks for full screen and the locks on its
+// own Start tap, and the shell's own "Tap to start" would otherwise appear under the Start
+// card and stay over the screen during the run, which looked like Start did nothing.
 const flags = (target.searchParams.get('flags') ?? '').split(',').filter(Boolean);
-if (!flags.includes('no-ui-onboarding-and-privacy')) flags.push('no-ui-onboarding-and-privacy');
+for (const f of ['no-ui-onboarding-and-privacy', 'no-mobile-shell']) {
+  if (!flags.includes(f)) flags.push(f);
+}
 target.searchParams.set('flags', flags.join(','));
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -38,6 +43,8 @@ const probe = attachPhoneProbe(app, canvas);
 const view = createPhoneView(document.body);
 
 const start = async (): Promise<void> => {
+  // Answer the tap at once, before the browser settles full screen and the locks.
+  view.showStarting();
   const locks = await acquirePhoneLocks();
   view.showRunning(durationS);
   let outcome: { ok: true; report: PhoneReport } | { ok: false; message: string };
