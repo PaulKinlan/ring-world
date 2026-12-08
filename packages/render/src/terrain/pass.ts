@@ -856,7 +856,7 @@ export class TerrainPass implements RenderPass {
     const seq = (ctx as HifiFrameContext).frameSeq;
     this.#preparedFrameSeq = seq !== undefined ? seq : -2;
     if (hasDraws) {
-      this.#drawGeometry(pass, prepassPipeline, vertexBuffer, indexBuffer);
+      this.#drawGeometry(pass, prepassPipeline, vertexBuffer, indexBuffer, true);
     }
     this.#lastEncodeCpuMs = performance.now() - t0;
   }
@@ -912,6 +912,7 @@ export class TerrainPass implements RenderPass {
     pipeline: GPURenderPipeline,
     vertexBuffer: GPUBuffer,
     indexBuffer: GPUBuffer,
+    isPrepass = false,
   ): void {
     const shadows = this.#shadows;
     const ambient = this.#ambient;
@@ -921,7 +922,12 @@ export class TerrainPass implements RenderPass {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.setBindGroup(1, shadows.bindGroup);
-    pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
+    // Prepass runs before AmbientPass and never samples ambientAt; bind the permanent fallback so
+    // AmbientPass resizing/destroying history textures later in the same encoder never invalidates submit.
+    pass.setBindGroup(
+      AMBIENT_BIND_GROUP,
+      isPrepass ? ambient.fallbackBindGroup : ambient.bindGroup,
+    );
     pass.setBindGroup(3, surfaces.bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
     const fineCount = this.#preparedFineCount;

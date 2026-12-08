@@ -113,4 +113,21 @@ describe('AmbientResources lifecycle', () => {
     expect(counts.buffersDestroyed).toBe(2);
     expect(counts.texturesDestroyed).toBe(2);
   });
+
+  it('keeps fallbackBindGroup stable across setPacked/clear transitions', () => {
+    const { device } = makeMockDevice();
+    const res = AmbientResources.acquire(device);
+    const fallback = res.fallbackBindGroup;
+    expect(res.bindGroup).toBe(fallback);
+
+    res.setPacked({} as GPUTextureView, 0.85);
+    expect(res.bindGroup).not.toBe(fallback);
+    expect(res.fallbackBindGroup).toBe(fallback);
+
+    res.clear();
+    expect(res.bindGroup).toBe(fallback);
+    expect(res.fallbackBindGroup).toBe(fallback);
+
+    res.release();
+  });
 });
