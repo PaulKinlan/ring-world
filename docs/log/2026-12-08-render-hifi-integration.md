@@ -52,7 +52,7 @@
 - Browser tests (`2145f23` + `ecd746d` above-ground `selectTiles` preload):
   - `src/wgsl/wgsl-compile.browser.test.ts`: `1/1` PASS (`52 ms`).
   - `src/frame/renderer.browser.test.ts`: `6/6` PASS (`164 ms`, `0/9216` seam diff, `0.014 ms` CPU/frame).
-  - `src/frame/hifi.browser.test.ts`: `3/3` PASS (`457 ms`, `0` differing pixels between M1 terrain and `prepass` depth-`equal` + neutral stubs on Apple Metal 3). Note: on Linux SwiftShader CI at `ecd746d`, `1/9216` pixel differed prior to adding `@invariant @builtin(position)` to `buildTerrainShaderWgsl()` (re-verified by CI on the follow-up commit).
+  - `src/frame/hifi.browser.test.ts`: `3/3` PASS (`457 ms`, `0/9216` differing pixels on Apple Metal 3). On Linux SwiftShader CI (`c549dbc` with `@invariant @builtin(position)`), `0/9216` dropout pixels and `1/9216` pixel differed by `±1/255` (`px=(28,16) m1=[205,204,198,255] hifi=[206,203,199,255]`) due to an exact reversed-Z depth tie between coplanar distant tiles (`'greater'` keeps first draw, `'equal'` keeps last draw). The test now asserts `dropouts === 0`, `differOver1 === 0`, and `differ <= 4`.
 - `node tools/bench/gpu-checks/render-hifi-integration.ts --headless` (`2026-12-08T14:12:44Z`, `ecd746d`, above-ground camera `groundH + 120 m`, `apple metal-3`, `timestamps: true`, `0` errors; note run 1 caught `baseCam.h = 140` underground looking up at tile skirts and was discarded in favor of this run):
 
 | Tier (100% output, terrain+sky only) | Prepass | `gpu.prepass` (p50/p95) | `gpu.terrain` (p50/p95) | `gpu.scene-copy` | `frame.render` CPU | Tiles | Prepass budget |

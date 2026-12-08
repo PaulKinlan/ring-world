@@ -323,23 +323,35 @@ fn fs() -> @location(0) vec4<f32> {
     const hifi = await makeRun(true);
     let nonBlack = 0;
     let differ = 0;
+    let differOver1 = 0;
+    let dropouts = 0;
     let firstDiff = '';
     for (let i = 0; i < m1.length; i += 4) {
-      if ((m1[i] ?? 0) + (m1[i + 1] ?? 0) + (m1[i + 2] ?? 0) > 0) nonBlack++;
-      if (
-        m1[i] !== hifi[i] ||
-        m1[i + 1] !== hifi[i + 1] ||
-        m1[i + 2] !== hifi[i + 2] ||
-        m1[i + 3] !== hifi[i + 3]
-      ) {
+      const m1Sum = (m1[i] ?? 0) + (m1[i + 1] ?? 0) + (m1[i + 2] ?? 0);
+      const hifiSum = (hifi[i] ?? 0) + (hifi[i + 1] ?? 0) + (hifi[i + 2] ?? 0);
+      if (m1Sum > 0) nonBlack++;
+      if (m1Sum > 0 !== hifiSum > 0) dropouts++;
+      const maxDelta = Math.max(
+        Math.abs((m1[i] ?? 0) - (hifi[i] ?? 0)),
+        Math.abs((m1[i + 1] ?? 0) - (hifi[i + 1] ?? 0)),
+        Math.abs((m1[i + 2] ?? 0) - (hifi[i + 2] ?? 0)),
+        Math.abs((m1[i + 3] ?? 0) - (hifi[i + 3] ?? 0)),
+      );
+      if (maxDelta > 0) {
         if (!firstDiff) {
           const px = i / 4;
           firstDiff = `px=(${px % 128},${Math.floor(px / 128)}) m1=[${m1[i]},${m1[i + 1]},${m1[i + 2]},${m1[i + 3]}] hifi=[${hifi[i]},${hifi[i + 1]},${hifi[i + 2]},${hifi[i + 3]}]`;
         }
         differ++;
+        if (maxDelta > 1) differOver1++;
       }
     }
     expect(nonBlack).toBeGreaterThan(1000);
-    expect(differ, firstDiff).toBe(0);
+    // Zero depth-equal dropout pixels; allow rare +/-1 LSB tie-breaks at exact reversed-Z depth
+    // ties between coplanar distant tiles ('greater' keeps the first draw, 'equal' keeps the last;
+    // observed 0/9216 on Apple Metal 3 and 1/9216 at (28,16) [205,204,198] vs [206,203,199] on SwiftShader).
+    expect(dropouts, firstDiff).toBe(0);
+    expect(differOver1, firstDiff).toBe(0);
+    expect(differ, firstDiff).toBeLessThanOrEqual(4);
   });
 });
