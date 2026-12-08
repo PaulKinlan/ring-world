@@ -2,6 +2,9 @@
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
 import { json } from './lib/body.ts';
+import { injectOgMeta } from './og/html.ts';
+import { buildOgMeta } from './og/moderate.ts';
+import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handleAdmin, isAdminPath } from './routes/admin.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleHealth } from './routes/health.ts';
@@ -67,6 +70,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
         return handleReports(request, env);
       case HEALTH_ENDPOINT:
         return handleHealth(request, env);
+      case OG_CARD_ENDPOINT:
+        return handleOgCard(request);
       case DEV_RECENT_ENDPOINT:
         if (env.ENV === 'dev') return handleDevRecent(env);
         break;
@@ -78,9 +83,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // Static terrain surface library (manifest.json, 1k/ & 2k/ KTX2/PNG textures, #569).
   if (pathname.startsWith(SURFACES_PREFIX)) return handleSurfaceAsset(request, pathname, env);
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
-  // static-assets layer never redirects characters like commas (1,2 -> 1%2C2).
+  // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
+  // and inject verified Open Graph / Twitter Card metadata (#175).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
-    return env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+    const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+    return injectOgMeta(res, buildOgMeta(new URL(request.url)));
   }
   // Everything else is the game: files from the Vite build, and index.html for
   // / and other SPA fallbacks (not_found_handling: single-page-application).

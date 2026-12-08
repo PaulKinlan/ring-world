@@ -61,4 +61,16 @@ describe('withHeaders', () => {
     );
     expect(vary.headers.get('Vary')).toBe('Accept-Encoding, Cookie, Sec-GPC');
   });
+
+  it('sets CORP: cross-origin and omits Vary strictly on /_/og/card.png (#175)', () => {
+    const imgRes = new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400, immutable' },
+    });
+    const out = withHeaders(imgRes, new Request('https://a.test/_/og/card.png?c=great'), env);
+    expect(out.headers.get('Cross-Origin-Resource-Policy')).toBe('cross-origin');
+    expect(out.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(out.headers.get('Vary')).toBeNull();
+    expect(out.headers.get('Cross-Origin-Opener-Policy')).toBeNull();
+  });
 });
