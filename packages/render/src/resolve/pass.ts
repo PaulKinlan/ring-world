@@ -13,19 +13,32 @@
 // nothing to resolve and `encode` does nothing.
 //
 // With `taa: false` in the quality tier it is a plain bilinear upscale of this frame.
-import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
+//
+// `frameHooks` is what the frame loop calls before it draws: this frame's jitter, the
+// internal resolution, and the GPU time that dynamic resolution steers by.
 import {
+  FRAME_BUDGET_MS,
   FRAME_UNIFORMS_WGSL,
-  type HifiFrameContext,
-  PASS_ORDER_RESOLVE,
+  type FrameContext,
+  PASS_ORDER,
   QUALITY_LEVEL_OF,
   QUALITY_TIERS,
-  RENDER_TARGET_FORMAT,
-} from './contract-mirror.ts';
+  type Quality,
+  type QualityLevel,
+  RENDER_TARGETS,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { DynamicResolution } from './dynres.ts';
+import { jitterNdc } from './jitter.ts';
 import { MOTION_UNWRITTEN } from './reproject.ts';
 import resolveBodyWgsl from './resolve.wgsl?raw';
 
-/** The pass runs only behind `?flags=taa` until the frame loop's hooks are wired. */
+/**
+ * The pass runs only behind `?flags=taa` until it has been looked at in the deployed
+ * page (decision 2026-12-08-temporal-resolve-choices).
+ */
 export const flag = 'taa';
 
 export const RESOLVE_WGSL = `${FRAME_UNIFORMS_WGSL}\n${resolveBodyWgsl}`;
@@ -60,6 +73,33 @@ export interface ResolveOptions {
   taa?: boolean;
 }
 
+/**
+ * What the frame loop asks of the resolve before each frame (render-hifi-integration
+ * looks for `frameHooks` on a pass). All three are safe to call every frame: they
+ * allocate nothing.
+ */
+export interface ResolveFrameHooks {
+  /**
+   * This frame's sub-pixel jitter in NDC for an internal resolution of `width` x
+   * `height`, into `out[0..1]`: for `frame.jitter.xy`, and applied to the projection as
+   * `clip.xy += jitter * clip.w`. Zero when anti-aliasing is off.
+   */
+  jitter(
+    frameIndex: number,
+    width: number,
+    height: number,
+    quality: Quality,
+    out: { [i: number]: number },
+  ): void;
+  /**
+   * The internal resolution for this frame as a fraction of the output, per axis, inside
+   * the tier's limits. Call once per frame; `intervalMs` is the time since the last one.
+   */
+  internalScale(quality: Quality, intervalMs: number): number;
+  /** A measured GPU time for one whole frame, ms. Need not be every frame, may be late. */
+  gpuSample(ms: number): void;
+}
+
 export interface ResolveStats {
   /** Frames resolved with history. */
   resolved: number;
@@ -88,7 +128,7 @@ function clamp01(v: number): number {
 
 export class ResolvePass implements RenderPass {
   readonly name = 'resolve';
-  readonly order = PASS_ORDER_RESOLVE;
+  readonly order = PASS_ORDER.resolve;
   readonly stats: ResolveStats = { resolved: 0, upscaled: 0, skipped: 0, bindGroups: 0 };
 
   #sharpness: number;
@@ -144,6 +184,25 @@ export class ResolvePass implements RenderPass {
   };
   readonly #desc: GPURenderPassDescriptor = { label: 'resolve', colorAttachments: [this.#color] };
 
+  /** Dynamic resolution for the tier in use; made on the first `internalScale` call. */
+  #dynres: DynamicResolution | null = null;
+  #dynresLevel: QualityLevel | null = null;
+
+  readonly frameHooks: ResolveFrameHooks = {
+    jitter: (frameIndex, width, height, quality, out) => {
+      if (this.taaFor(quality)) {
+        jitterNdc(frameIndex, width, height, out);
+      } else {
+        out[0] = 0;
+        out[1] = 0;
+      }
+    },
+    internalScale: (quality, intervalMs) => this.#dynresFor(quality).frame(intervalMs),
+    gpuSample: (ms) => {
+      this.#dynres?.addGpuSample(ms);
+    },
+  };
+
   constructor(opts: ResolveOptions = {}) {
     this.#sharpness = clamp01(opts.sharpness ?? 0.5);
     this.#historyFrames = Math.max(2, opts.historyFrames ?? 24);
@@ -179,6 +238,16 @@ export class ResolvePass implements RenderPass {
     this.#taaOverride = taa;
   }
 
+  /** Whether this quality gets temporal anti-aliasing (the tier's `taa`, or the override). */
+  taaFor(quality: Quality): boolean {
+    return this.#taaOverride ?? QUALITY_TIERS[QUALITY_LEVEL_OF[quality]].taa;
+  }
+
+  /** The dynamic resolution controller in use, for the HUD and benches; null before the first frame. */
+  get dynamicResolution(): DynamicResolution | null {
+    return this.#dynres;
+  }
+
   /**
    * Drops the history for the next frame: call on a camera cut (a teleport), where last
    * frame's image has nothing to do with this one.
@@ -212,7 +281,7 @@ export class ResolvePass implements RenderPass {
         label: `resolve ${entryPoint}`,
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint, targets: [{ format: RENDER_TARGET_FORMAT.history }] },
+        fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
         primitive: { topology: 'triangle-list' },
       });
     const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
@@ -252,7 +321,7 @@ export class ResolvePass implements RenderPass {
   setRing(_ring: RingSpec): void {}
 
   encode(ctx: FrameContext): void {
-    const t = (ctx as HifiFrameContext).targets;
+    const t = ctx.targets;
     const out = t?.historyWrite;
     const device = this.#device;
     const resolve = this.#resolve;
@@ -263,8 +332,7 @@ export class ResolvePass implements RenderPass {
       return;
     }
     const history = t.views.history;
-    const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[ctx.quality]];
-    const taa = (this.#taaOverride ?? tier.taa) && history !== undefined;
+    const taa = this.taaFor(ctx.quality) && history !== undefined;
     // Coming back from a plain upscale: what is in the history has no jitter history.
     if (taa && !this.#wasTaa) this.#reset = true;
     this.#wasTaa = taa;
@@ -323,6 +391,23 @@ export class ResolvePass implements RenderPass {
       b.uniforms = null;
       b.used = -1;
     }
+  }
+
+  /** One controller per tier: its limits and budget differ, so a tier change starts again. */
+  #dynresFor(quality: Quality): DynamicResolution {
+    const level = QUALITY_LEVEL_OF[quality];
+    let d = this.#dynres;
+    if (!d || this.#dynresLevel !== level) {
+      const tier = QUALITY_TIERS[level];
+      d = new DynamicResolution({
+        min: tier.internalScaleMin,
+        max: tier.internalScaleMax,
+        budgetMs: level === 'hero' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu,
+      });
+      this.#dynres = d;
+      this.#dynresLevel = level;
+    }
+    return d;
   }
 
   #groupFor(

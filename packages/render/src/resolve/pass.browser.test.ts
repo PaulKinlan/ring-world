@@ -83,17 +83,21 @@ interface Walk {
   /** Mean error against the reference over the measured frames. */
   error: number;
   /**
-   * Shimmer: how much the error changes from one frame to the next, averaged. A stable
-   * image may be a little soft (a constant error) but its error does not flicker.
+   * How much the image changes from frame to frame, relative to how much the reference
+   * does. The reference changes exactly as much as the motion calls for, so 1 is ideal;
+   * above 1 the image has change of its own (shimmer, crawling edges); well below 1 it
+   * is smeared.
    */
-  shimmer: number;
+  change: number;
 }
 
 /** Walks the camera forward while it turns, and measures frames `from`..`to`. */
 async function walk(h: ResolveHarness, from: number, to: number): Promise<Walk> {
   let error = 0;
-  let shimmer = 0;
-  let prevDiff: Float32Array | null = null;
+  let changeOut = 0;
+  let changeRef = 0;
+  let prevOut: Float32Array | null = null;
+  let prevRef: Float32Array | null = null;
   let n = 0;
   for (let f = 0; f < to; f++) {
     h.camera.yaw = 0.05 + f * 0.0019;
@@ -104,16 +108,16 @@ async function walk(h: ResolveHarness, from: number, to: number): Promise<Walk> 
     if (!measured) continue;
     const out = luma(await h.read('resolved'));
     const ref = luma(await h.read('reference'));
-    const diff = new Float32Array(out.length);
-    for (let i = 0; i < out.length; i++) diff[i] = (out[i] as number) - (ref[i] as number);
-    let e = 0;
-    for (let i = 0; i < diff.length; i++) e += Math.abs(diff[i] as number);
-    error += e / diff.length;
-    if (prevDiff) shimmer += meanAbsDiff(diff, prevDiff);
-    prevDiff = diff;
+    error += meanAbsDiff(out, ref);
+    if (prevOut && prevRef) {
+      changeOut += meanAbsDiff(out, prevOut);
+      changeRef += meanAbsDiff(ref, prevRef);
+    }
+    prevOut = out;
+    prevRef = ref;
     n++;
   }
-  return { error: error / n, shimmer: shimmer / (n - 1) };
+  return { error: error / n, change: changeOut / changeRef };
 }
 
 describe('resolve pass', () => {
@@ -158,7 +162,7 @@ describe('resolve pass', () => {
     for (const scale of [1, 0.75, 0.6]) {
       const taa = await harness(d, { scale });
       const plain = await harness(d, { scale, jitter: false, resolve: { taa: false } });
-      for (let f = 0; f < 47; f++) step(taa, 0);
+      for (let f = 0; f < 63; f++) step(taa, 0);
       const before = luma(await taa.read('resolved'));
       step(taa, 0, true);
       const after = await taa.read('resolved');
@@ -179,28 +183,32 @@ describe('resolve pass', () => {
       expect(flicker).toBeLessThan(0.004);
       // The history is full.
       expect(meanAlpha(after)).toBeGreaterThan(0.9);
-      expect(taa.pass.stats.resolved).toBe(48);
+      expect(taa.pass.stats.resolved).toBe(64);
       expect(plain.pass.stats.upscaled).toBe(1);
     }
   });
 
-  it('a moving camera shimmers far less than a plain upscale, without smearing', async (t) => {
+  it('a moving camera does not shimmer, where a plain upscale does, and is not smeared', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const d = await device();
     for (const scale of [1, 0.6]) {
-      const taa = await walk(await harness(d, { scale }), 24, 40);
+      const taa = await walk(await harness(d, { scale }), 28, 44);
       const plain = await walk(
         await harness(d, { scale, jitter: false, resolve: { taa: false } }),
-        24,
-        40,
+        28,
+        44,
       );
       console.log(
-        `moving camera, scale ${scale}: shimmer taa ${taa.shimmer.toFixed(4)} vs plain ${plain.shimmer.toFixed(4)}; error taa ${taa.error.toFixed(4)} vs plain ${plain.error.toFixed(4)}`,
+        `moving camera, scale ${scale}: frame-to-frame change relative to the reference taa ${taa.change.toFixed(2)}x vs plain ${plain.change.toFixed(2)}x; error taa ${taa.error.toFixed(4)} vs plain ${plain.error.toFixed(4)}`,
       );
-      expect(taa.shimmer).toBeLessThan(plain.shimmer * 0.6);
-      // Reprojection holds the history on the scene: in motion it is still closer to
-      // the reference than the plain image is.
-      expect(taa.error).toBeLessThan(plain.error);
+      // The plain image changes more than the motion accounts for: that is shimmer.
+      expect(plain.change).toBeGreaterThan(1.1);
+      // The resolved one does not...
+      expect(taa.change).toBeLessThan(1.05);
+      // ...and has not bought that by smearing: it still changes with the scene, and
+      // reprojection holds the history on it, so it is closer to the reference too.
+      expect(taa.change).toBeGreaterThan(0.7);
+      expect(taa.error).toBeLessThan(plain.error * 0.85);
     }
   });
 
@@ -377,9 +385,14 @@ describe('resolve pass', () => {
       min = Math.min(min, r, img.data[i * 4 + 1] as number, img.data[i * 4 + 2] as number);
       if (r > 50) bright++;
     }
+    console.log(
+      `star disc after 40 frames at 60%: brightest ${max.toFixed(1)}, pixels over 50: ${bright}`,
+    );
     expect(min).toBeGreaterThanOrEqual(0);
-    // The disc is still there and still very bright...
-    expect(max).toBeGreaterThan(200);
+    // The disc is still there and still far brighter than the sky around it (1.4). It
+    // is a pixel or two across here, so no pixel is all disc and its true 3000 is not
+    // kept: see decision 2026-12-08-temporal-resolve-choices, consequences.
+    expect(max).toBeGreaterThan(14);
     // ...and has not bled over the sky: it is about 2 degrees across, a few dozen pixels.
     expect(bright).toBeLessThan(img.width * img.height * 0.02);
   });

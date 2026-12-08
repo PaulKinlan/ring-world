@@ -6,18 +6,19 @@
 // fills the frame uniforms the way core's contract says (jittered viewProj, jitter-free
 // prevViewProj with the camera's movement folded in, jitter, sizes), hands the pass a
 // frame context with `targets`, and swaps the two history textures.
-import type { FrameContext, RingSpec } from '@arcward/core';
-import { debugRing } from '../debug/ring.ts';
-import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import {
   FRAME_UNIFORM_FLOATS,
   FRAME_UNIFORM_OFFSETS,
   FRAME_UNIFORMS_BYTES,
   FRAME_UNIFORMS_WGSL,
+  type FrameContext,
   type FrameTargets,
-  RENDER_TARGET_FORMAT,
+  RENDER_TARGETS,
+  type RingSpec,
   renderTargetExtent,
-} from './contract-mirror.ts';
+} from '@arcward/core';
+import { debugRing } from '../debug/ring.ts';
+import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { applyJitter, jitterNdc } from './jitter.ts';
 import { type ResolveOptions, ResolvePass } from './pass.ts';
 import { MOTION_UNWRITTEN } from './reproject.ts';
@@ -103,7 +104,7 @@ function makeSceneTargets(
   const motion = device.createTexture({
     label: `${label} motion`,
     size: { width, height },
-    format: RENDER_TARGET_FORMAT.motion,
+    format: RENDER_TARGETS.motion.format,
     usage,
   });
   const colorView = color.createView();
@@ -257,7 +258,7 @@ export class ResolveHarness {
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [{ format: 'rgba16float' }, { format: RENDER_TARGET_FORMAT.motion }],
+        targets: [{ format: 'rgba16float' }, { format: RENDER_TARGETS.motion.format }],
       },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
       primitive: { topology: 'triangle-list' },
@@ -574,7 +575,7 @@ export class ResolveHarness {
         device.createTexture({
           label: `harness history ${i}`,
           size: { width: this.outputWidth, height: this.outputHeight },
-          format: RENDER_TARGET_FORMAT.history,
+          format: RENDER_TARGETS.history.format,
           usage:
             GPUTextureUsage.RENDER_ATTACHMENT |
             GPUTextureUsage.TEXTURE_BINDING |

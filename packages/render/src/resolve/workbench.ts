@@ -11,8 +11,8 @@
 // tier=laptop|hero, scale=0.5..1, dynres=1, budget=<ms>, sharp=0..1, zoom=1|2|4,
 // motion=mover|all|none, w=<px>&h=<px> (fixed output size), hud=0, speed=<x>.
 // `globalThis.__wb` exposes `stats()` and `set(...)` for tools/bench/gpu-checks/render-taa.ts.
+import { FRAME_BUDGET_MS, QUALITY_TIERS, type QualityLevel } from '@arcward/core';
 import { createGpu, type Gpu } from '../device/device.ts';
-import { GPU_FRAME_BUDGET_MS, QUALITY_TIERS, type QualityLevel } from './contract-mirror.ts';
 import { DynamicResolution } from './dynres.ts';
 import { type MotionMode, ResolveHarness } from './harness.ts';
 
@@ -261,6 +261,11 @@ class Window {
   }
 }
 
+/** The GPU frame budget of a tier, ms (core budgets.ts). */
+function tierBudgetMs(tier: QualityLevel): number {
+  return tier === 'hero' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
@@ -300,7 +305,7 @@ async function main(): Promise<void> {
     paused: q.get('paused') === '1',
     hud: q.get('hud') !== '0',
   };
-  if (state.budgetMs <= 0) state.budgetMs = GPU_FRAME_BUDGET_MS[state.tier];
+  if (state.budgetMs <= 0) state.budgetMs = tierBudgetMs(state.tier);
   const fixedW = num('w', 0);
   const fixedH = num('h', 0);
 
@@ -363,7 +368,7 @@ async function main(): Promise<void> {
     if (o.scale !== undefined) state.scale = clamp(o.scale, 0.25, 1);
     if (o.dynres !== undefined) state.dynres = o.dynres;
     if (o.budgetMs !== undefined) state.budgetMs = Math.max(0.05, o.budgetMs);
-    else if (tierChanged) state.budgetMs = GPU_FRAME_BUDGET_MS[state.tier];
+    else if (tierChanged) state.budgetMs = tierBudgetMs(state.tier);
     if (o.sharpness !== undefined) state.sharpness = clamp(o.sharpness, 0, 1);
     if (o.historyFrames !== undefined) state.historyFrames = clamp(o.historyFrames, 2, 64);
     if (o.zoom !== undefined) state.zoom = clamp(o.zoom, 1, 8);
