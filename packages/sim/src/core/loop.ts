@@ -21,11 +21,17 @@ export class TickLoop {
   drops = 0;
 
   constructor(tickHz = 60) {
-    this.tickMs = 1000 / tickHz;
+    const safeHz = Number.isFinite(tickHz) && tickHz > 0 ? tickHz : 60;
+    this.tickMs = 1000 / safeHz;
   }
 
   /** Feeds the current time (performance.now()); returns how many ticks to run. */
   advance(nowMs: number, out: LoopStep = { ticks: 0, droppedMs: 0 }): LoopStep {
+    if (!Number.isFinite(nowMs)) {
+      out.ticks = 0;
+      out.droppedMs = 0;
+      return out;
+    }
     if (this.#lastMs === null) this.#lastMs = nowMs;
     const elapsed = Math.max(0, nowMs - this.#lastMs);
     this.#lastMs = nowMs;

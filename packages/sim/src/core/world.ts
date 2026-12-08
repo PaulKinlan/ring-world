@@ -38,16 +38,27 @@ function copyPos(from: RingPos, to: RingPos): void {
   to.h = from.h;
 }
 
+function isFinitePos(pos: RingPos): boolean {
+  return (
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 /**
  * Moves the view at once. The previous position moves too, so render does not
  * interpolate across the jump. Ends any scripted path.
  */
 export function teleport(world: World, pos: RingPos, look: readonly [number, number]): void {
-  const p = world.ring ? wrapPos({ ...pos }, world.ring.circumferenceM) : { ...pos };
-  copyPos(p, world.view.pos);
-  copyPos(p, world.view.prev);
-  world.view.yaw = wrapAngle(look[0]);
-  world.view.pitch = clampPitch(look[1]);
+  if (isFinitePos(pos)) {
+    const p = world.ring ? wrapPos({ ...pos }, world.ring.circumferenceM) : { ...pos };
+    copyPos(p, world.view.pos);
+    copyPos(p, world.view.prev);
+  }
+  if (Number.isFinite(look[0])) world.view.yaw = wrapAngle(look[0]);
+  if (Number.isFinite(look[1])) world.view.pitch = clampPitch(look[1]);
   world.path = null;
 }
 
@@ -59,7 +70,8 @@ export function setRing(
   altM?: number,
 ): void {
   world.ring = spec;
-  teleport(world, altM === undefined ? spawn : { ...spawn, h: altM }, look);
+  const target = altM !== undefined && Number.isFinite(altM) ? { ...spawn, h: altM } : spawn;
+  teleport(world, target, look);
 }
 
 export function setMode(world: World, mode: ViewMode): void {

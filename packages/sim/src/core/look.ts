@@ -7,12 +7,14 @@ const TWO_PI = Math.PI * 2;
 
 /** Wraps an angle into (-π, π]. */
 export function wrapAngle(a: number): number {
+  if (!Number.isFinite(a)) return 0;
   let r = (a + Math.PI) % TWO_PI;
   if (r <= 0) r += TWO_PI;
   return r - Math.PI;
 }
 
 export function clampPitch(p: number): number {
+  if (!Number.isFinite(p)) return 0;
   return Math.min(LOOK_PITCH_LIMIT_RAD, Math.max(-LOOK_PITCH_LIMIT_RAD, p));
 }
 
@@ -27,6 +29,10 @@ export function applyLook(
   dyPx: number,
   out: { yaw: number; pitch: number },
 ): void {
-  out.yaw = wrapAngle(yaw + dxPx * LOOK_RAD_PER_PX);
-  out.pitch = clampPitch(pitch - dyPx * LOOK_RAD_PER_PX);
+  if (Number.isFinite(dxPx)) {
+    out.yaw = wrapAngle((Number.isFinite(yaw) ? yaw : 0) + dxPx * LOOK_RAD_PER_PX);
+  }
+  if (Number.isFinite(dyPx)) {
+    out.pitch = clampPitch((Number.isFinite(pitch) ? pitch : 0) - dyPx * LOOK_RAD_PER_PX);
+  }
 }

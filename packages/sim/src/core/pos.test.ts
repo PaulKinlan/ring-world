@@ -13,4 +13,13 @@ describe('wrapPos', () => {
     expect(p.s).toBeLessThan(64);
     expect(p.ts0 * 64 + p.s).toBe(0);
   });
+  it('wraps out-of-range or fractional ts0 even when 0 <= s < 64 (#662)', () => {
+    expect(wrapPos({ ts0: -1, s: 10, u: 0, h: 0 }, C)).toEqual({ ts0: 4095, s: 10, u: 0, h: 0 });
+    expect(wrapPos({ ts0: 4096, s: 10, u: 0, h: 0 }, C)).toEqual({ ts0: 0, s: 10, u: 0, h: 0 });
+    expect(wrapPos({ ts0: 1.5, s: 0, u: 0, h: 0 }, C)).toEqual({ ts0: 1, s: 32, u: 0, h: 0 });
+    // Non-finite inputs or invalid circumference leave pos untouched without NaN corruption.
+    const bad = { ts0: 2, s: 12, u: 0, h: 0 };
+    expect(wrapPos(bad, 0)).toEqual({ ts0: 2, s: 12, u: 0, h: 0 });
+    expect(wrapPos(bad, Number.NaN)).toEqual({ ts0: 2, s: 12, u: 0, h: 0 });
+  });
 });

@@ -9,7 +9,7 @@ import { stepWorld } from './sim.ts';
 import { discoverSystems, orderSystems } from './systems.ts';
 import { input, testRing } from './test-fixtures.ts';
 import type { World } from './types.ts';
-import { createWorld, setRing } from './world.ts';
+import { createWorld, setRing, teleport } from './world.ts';
 
 /** A scripted input stream: a cheap deterministic generator, so both runs see the same. */
 function scriptedInput(tick: number, acc: InputState): InputState {
@@ -93,6 +93,36 @@ describe('stepWorld', () => {
     console.log(`sim tick (clock + fly): ${(perTickMs * 1000).toFixed(2)} us`);
     // Budget 0.5 ms (task sim-core); fails only at 10x (AGENTS.md rule 9).
     expect(perTickMs).toBeLessThan(5);
+  });
+
+  it('ignores non-finite look inputs and non-finite teleport/setRing values (#662)', () => {
+    const w = createWorld(['fly']);
+    setRing(w, testRing(), { ts0: 2, s: 10, u: 5, h: 20 }, [0.25, -0.1]);
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, [], input({ lookAccumX: 10, lookAccumY: 5 }), consumed);
+    stepWorld(
+      w,
+      [],
+      input({ lookAccumX: Number.NaN, lookAccumY: Number.POSITIVE_INFINITY }),
+      consumed,
+    );
+    expect(w.view.yaw).toBeCloseTo(0.25, 12);
+    expect(w.view.pitch).toBeCloseTo(-0.1, 12);
+    expect(consumed).toEqual({ x: 10, y: 5 });
+
+    // Subsequent valid look input still applies cleanly against unpoisoned consumed totals.
+    stepWorld(w, [], input({ lookAccumX: 110, lookAccumY: 5 }), consumed);
+    expect(w.view.yaw).toBeCloseTo(0.25 + 100 * LOOK_RAD_PER_PX, 12);
+
+    // Non-finite teleport pos / look leaves existing view intact.
+    teleport(w, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, [Number.NaN, Number.POSITIVE_INFINITY]);
+    expect(w.view.pos).toEqual({ ts0: 2, s: 10, u: 5, h: 20 });
+    expect(Number.isFinite(w.view.yaw)).toBe(true);
+    expect(Number.isFinite(w.view.pitch)).toBe(true);
+
+    // Out-of-range ts0 with 0 <= s < 64 wraps during teleport.
+    teleport(w, { ts0: -1, s: 12, u: 3, h: 4 }, [0, 0]);
+    expect(w.view.pos).toEqual({ ts0: testRing().circumferenceM / 64 - 1, s: 12, u: 3, h: 4 });
   });
 });
 

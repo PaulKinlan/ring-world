@@ -126,4 +126,21 @@ describe('fly camera', () => {
     stepWorld(noRing, [fly], input({ moveY: 1 }), { x: 0, y: 0 });
     expect(noRing.view.pos.s).toBe(0);
   });
+
+  it('ignores non-finite input axes, dtS, and speedLog10 without poisoning view.pos (#662)', () => {
+    const w = flyWorld(10, 5);
+    const c = { x: 0, y: 0 };
+    stepWorld(w, [fly], input({ moveX: Number.NaN, moveY: Number.POSITIVE_INFINITY }), c);
+    expect(w.view.pos).toEqual({ ts0: 10, s: 5, u: 0, h: 10 });
+
+    stepWorld(w, [fly], input({ moveY: 1 }), c, Number.NaN);
+    stepWorld(w, [fly], input({ moveY: 1 }), c, -1);
+    expect(w.view.pos).toEqual({ ts0: 10, s: 5, u: 0, h: 10 });
+
+    w.fly.speedLog10 = Number.NaN;
+    expect(flySpeed(w.fly)).toBe(1);
+    stepWorld(w, [fly], input({ moveY: 1 }), c);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(w.view.pos.s).toBeGreaterThan(5);
+  });
 });

@@ -14,7 +14,10 @@ export const NOTCHES_PER_DECADE = 4;
 export const RUN_FACTOR = 10;
 
 export function flySpeed(fly: FlyState): number {
-  return 10 ** fly.speedLog10;
+  const log10 = Number.isFinite(fly.speedLog10)
+    ? Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, fly.speedLog10))
+    : MIN_SPEED_LOG10;
+  return 10 ** log10;
 }
 
 /** Sets fly speed on the log10 m/s scale directly, clamped to [MIN_SPEED_LOG10, MAX_SPEED_LOG10]. */
@@ -41,9 +44,19 @@ export function flyStep(
   circumferenceM: number,
   dtS: number,
 ): void {
+  if (
+    !Number.isFinite(dtS) ||
+    !(dtS > 0) ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch)
+  ) {
+    return;
+  }
   const cur = input.cur;
-  const fwd = cur.moveY;
-  const side = cur.moveX;
+  const fwd = Number.isFinite(cur.moveY) ? cur.moveY : 0;
+  const side = Number.isFinite(cur.moveX) ? cur.moveX : 0;
   const up =
     ((cur.buttons & INPUT_BUTTONS.jump) !== 0 ? 1 : 0) -
     ((cur.buttons & INPUT_BUTTONS.crouch) !== 0 ? 1 : 0);
@@ -61,11 +74,12 @@ export function flyStep(
   const vU = fwd * cp * sy + side * cy;
   const vH = fwd * sp + up;
   const len = Math.hypot(vS, vU, vH);
-  if (len === 0) return;
+  if (!Number.isFinite(len) || len === 0) return;
   const k = (flySpeed(fly) * run * dtS) / Math.max(1, len);
   const dS = vS * k;
   const dU = vU * k;
   const dH = vH * k;
+  if (!Number.isFinite(dS) || !Number.isFinite(dU) || !Number.isFinite(dH)) return;
 
   const pos = view.pos;
   pos.s += dS;

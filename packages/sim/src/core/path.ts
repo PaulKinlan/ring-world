@@ -2,12 +2,27 @@
 // ignoring input. Time is path time advanced by the fixed tick, so a benchmark path
 // visits the same places every run.
 import { deltaPosS, type PathKeyframe } from '@arcward/core';
-import { wrapAngle } from './look.ts';
+import { clampPitch, wrapAngle } from './look.ts';
 import { wrapPos } from './pos.ts';
 import type { World } from './types.ts';
 
+function isValidKeyframe(kf: PathKeyframe | undefined): kf is PathKeyframe {
+  return (
+    !!kf &&
+    Number.isFinite(kf.atS) &&
+    !!kf.pos &&
+    Number.isFinite(kf.pos.ts0) &&
+    Number.isFinite(kf.pos.s) &&
+    Number.isFinite(kf.pos.u) &&
+    Number.isFinite(kf.pos.h) &&
+    Array.isArray(kf.look) &&
+    Number.isFinite(kf.look[0]) &&
+    Number.isFinite(kf.look[1])
+  );
+}
+
 export function startPath(world: World, keyframes: PathKeyframe[]): void {
-  const sorted = [...keyframes].sort((a, b) => a.atS - b.atS);
+  const sorted = keyframes.filter(isValidKeyframe).sort((a, b) => a.atS - b.atS);
   world.path = sorted.length > 0 ? { keyframes: sorted, ticks: 0, done: false } : null;
   if (sorted.length === 0) world.outbox.push({ v: 1, type: 'pathDone' });
 }
@@ -25,7 +40,7 @@ function lerpAngle(a: number, b: number, t: number): number {
 export function stepPath(world: World, dtS: number): void {
   const path = world.path;
   const ring = world.ring;
-  if (!path || path.done || !ring) return;
+  if (!path || path.done || !ring || !Number.isFinite(dtS) || !(dtS > 0)) return;
   const k = path.keyframes;
   const t = path.ticks * dtS;
   const C = ring.circumferenceM;
@@ -44,7 +59,7 @@ export function stepPath(world: World, dtS: number): void {
   view.pos.u = a.pos.u + (b.pos.u - a.pos.u) * f;
   view.pos.h = a.pos.h + (b.pos.h - a.pos.h) * f;
   view.yaw = lerpAngle(a.look[0], b.look[0], f);
-  view.pitch = a.look[1] + (b.look[1] - a.look[1]) * f;
+  view.pitch = clampPitch(a.look[1] + (b.look[1] - a.look[1]) * f);
   const last = k[k.length - 1] as PathKeyframe;
   if (t >= last.atS - 1e-9) {
     path.done = true;

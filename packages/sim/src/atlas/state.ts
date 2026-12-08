@@ -168,6 +168,15 @@ function isStandingOnGround(world: World): boolean {
   return world.view.mode === 'walk' && !world.path && getPlayerState(world)?.grounded === true;
 }
 
+function isFinitePos(pos: RingPos): boolean {
+  return (
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 /**
  * Samples overlapping discs along the horizontal segment from `origin` to `hitPos` so foreground
  * features inside the 2-degree survey cone are gathered alongside features near `hitPos`.
@@ -180,6 +189,7 @@ function collectSurveyCandidates(
   hitDistM: number,
 ): Feature[] {
   const C = ring.circumferenceM;
+  if (!isFinitePos(origin) || !isFinitePos(hitPos) || !Number.isFinite(C) || !(C > 0)) return [];
   const dsTotal = deltaPosS(origin, hitPos, C);
   const duTotal = hitPos.u - origin.u;
   const dhTotal = hitPos.h - origin.h;
@@ -238,7 +248,7 @@ export function handleLoadAtlas(
   const rt = runtime(world);
   const atlas = activeAtlas(rt, world.ring);
   let standingKey: string | null = null;
-  if (isStandingOnGround(world)) {
+  if (isStandingOnGround(world) && isFinitePos(world.view.pos)) {
     const { i, j } = sectorCoordsAt(world.ring, absS(world.view.pos), world.view.pos.u);
     standingKey = `${i}/${j}`;
   }
@@ -277,7 +287,15 @@ export function attachSurveyFeature(
   hitDistM: number,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
 ): DiscoveryMessage | null {
-  if (!atlasEnabled(world)) return null;
+  if (
+    !atlasEnabled(world) ||
+    !isFinitePos(view.pos) ||
+    !isFinitePos(hitPos) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch)
+  ) {
+    return null;
+  }
   const rt = runtime(world);
   const candidates = collectSurveyCandidates(activeSource(rt), ring, view.pos, hitPos, hitDistM);
   if (candidates.length === 0) return null;
@@ -304,10 +322,11 @@ export function attachSurveyFeature(
 /** Advances arrival detection, visited-sector tracking and throttled `atlas` sync by one tick. */
 export function stepAtlas(world: World): void {
   if (!atlasEnabled(world) || !world.ring) return;
+  const pos = world.view.pos;
+  if (!isFinitePos(pos)) return;
   const ring = world.ring;
   const rt = runtime(world);
   const atlas = activeAtlas(rt, ring);
-  const pos = world.view.pos;
 
   const tilesAround0 = Math.max(1, Math.round(ring.circumferenceM / TILE_BASE_M));
   const cellS = floorMod(pos.ts0, tilesAround0);

@@ -33,12 +33,27 @@ export function snapFeatureOnRay(
   snapRad = SURVEY_SNAP_RAD,
 ): Feature | null {
   const dirLen = Math.hypot(dir[0], dir[1], dir[2]);
-  if (!(dirLen > 0) || candidates.length === 0) return null;
+  const C = spec.circumferenceM;
+  if (
+    !Number.isFinite(dirLen) ||
+    !(dirLen > 0) ||
+    !Number.isFinite(snapRad) ||
+    snapRad < 0 ||
+    !Number.isFinite(C) ||
+    !(C > 0) ||
+    !Number.isFinite(origin.ts0) ||
+    !Number.isFinite(origin.s) ||
+    !Number.isFinite(origin.u) ||
+    !Number.isFinite(origin.h) ||
+    candidates.length === 0
+  ) {
+    return null;
+  }
   const dx = dir[0] / dirLen;
   const dy = dir[1] / dirLen;
   const dz = dir[2] / dirLen;
   const cosLimit = Math.cos(snapRad);
-  const C = spec.circumferenceM;
+  const hasHitLimit = hitDistM !== undefined && Number.isFinite(hitDistM);
 
   let best: Feature | null = null;
   let bestScore = Number.NEGATIVE_INFINITY;
@@ -47,14 +62,24 @@ export function snapFeatureOnRay(
 
   for (let i = 0; i < candidates.length; i++) {
     const f = candidates[i] as Feature;
+    if (
+      !Number.isFinite(f.score) ||
+      !Number.isFinite(f.pos.ts0) ||
+      !Number.isFinite(f.pos.s) ||
+      !Number.isFinite(f.pos.u) ||
+      !Number.isFinite(f.pos.h)
+    ) {
+      continue;
+    }
     const ds = deltaPosS(origin, f.pos, C);
     const du = f.pos.u - origin.u;
     const dh = f.pos.h - origin.h;
     const dist = Math.hypot(ds, du, dh);
-    if (!(dist > 1e-3)) continue;
-    if (hitDistM !== undefined && dist > hitDistM + Math.max(f.sizeM, 25)) continue;
+    if (!Number.isFinite(dist) || !(dist > 1e-3)) continue;
+    const safeSizeM = Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 0;
+    if (hasHitLimit && dist > (hitDistM as number) + Math.max(safeSizeM, 25)) continue;
     const cosAngle = (ds * dx + du * dy + dh * dz) / dist;
-    if (cosAngle < cosLimit) continue;
+    if (!(cosAngle >= cosLimit)) continue;
 
     if (
       best === null ||
