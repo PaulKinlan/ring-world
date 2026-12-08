@@ -54,21 +54,25 @@ Tool: Antigravity (Gemini 4 Neon). Task `ui-onboarding-and-privacy`, issue #131,
 
 ## Checks & Measurements
 
-- Headless Chromium (`pnpm --filter @arcward/ui exec vitest run`):
-  - `telemetry-notice`, `controls-hint`, `reticle`, `mount.browser.test.ts`: 19/19 passed.
-  - Whole overlay (all 10 panels): **`0.101 ms` per update pass / `0.0067 ms` per frame**
+- Full `pnpm test ui` (after merging `origin/main` with PR #203 / `#201`): **15/15 test
+  files, 57/57 tests PASS** (Node + headless Chromium, including `a11y.browser.test.ts`
+  WCAG 2.2 AA audit across dev/errors, collapsed, clean-view, release, and `--aw-scale`
+  `0.75`/`2.0` over both `#ffffff` and `#000000` skies).
+  - Whole overlay (all 10 panels): **`0.124 ms` per update pass / `0.0083 ms` per frame**
     (budget: `< 1.0 ms/frame`).
   - New panels per frame (budget: `< 0.2 ms/panel`):
     - `controls-hint`: **`0.0002 ms/frame`**
     - `telemetry-notice`: **`0.0002 ms/frame`**
     - `reticle`: **`0.0002 ms/frame`**
 - `@arcward/ui` `biome check` + `tsc --noEmit`: PASS.
-- `@arcward/web` `biome check` + `tsc --noEmit` + `vite build` (0 warnings, 121 ms): PASS.
+- `@arcward/web` `biome check` + `tsc --noEmit` + `vite build` (0 warnings, 114 ms): PASS.
+- `node tools/check/src/cli.ts`: layers, imports, determinism, task files PASS.
 - Live Cloudflare Worker Preview verified in Chromium at
   `https://antigravity-ui-onboarding-1-arcward.kinlan-test.workers.dev/r/amber-hollow?flags=ui-onboarding-and-privacy`:
   - `crossOriginIsolated: true`, zero page errors.
   - Confirmed first-run telemetry notice open + `Privacy` pill persists after "Got it"
-    dismissal and page reload, reopens to show "Turn off", closes cleanly on `Escape`.
+    dismissal and page reload, reopens to show "Turn off", closes cleanly on `Escape`
+    (`CLOSED_BY_ESC: true`).
   - Confirmed fresh-start hint stepping ("Look up" -> "W A S D" -> "Hide hints"),
     persisted dismissal across reload, and `H` clean-view hide/restore pill.
   - Visually inspected initial and dismissed-pill screenshots.
