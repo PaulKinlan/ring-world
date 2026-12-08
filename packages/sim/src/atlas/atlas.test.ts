@@ -1,5 +1,6 @@
 import {
   type AtlasSnapshot,
+  deltaPosS,
   emptyInputState,
   type Feature,
   INPUT_SNAPSHOT_BYTES,
@@ -14,9 +15,11 @@ import { stopObs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromSeed, sectorSizeM } from '@arcward/ringspec';
 import { ringContext, sectorFeatures } from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
+import { startPath } from '../core/path.ts';
 import { stepWorld, TICK_S } from '../core/sim.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
-import { EYE_HEIGHT_M } from '../player/capsule.ts';
+import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
+import { getPlayerState, placePlayer, setPlayerGround } from '../player/system.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { type SimWorkerHandle, startSimWorker } from '../worker.ts';
 import { ATLAS_SYNC_INTERVAL_TICKS, MAX_WAYPOINTS, RingAtlas, SIM_ATLAS_FLAG } from './atlas.ts';
@@ -99,9 +102,12 @@ describe('sim-atlas', () => {
     const fake = fakeSource([peak]);
     const world = createWorld([SIM_ATLAS_FLAG]);
     let clockMs = 1_700_000_000_000;
+    const ground = createFlatGround(ring.circumferenceM, 100);
     setAtlasClock(world, () => clockMs);
     setWorldFeatureSource(world, fake.source);
+    setPlayerGround(world, ground);
     setRing(world, ring, { ts0: 10, s: 12, u: 0, h: 100 + EYE_HEIGHT_M }, [0, 0]);
+    placePlayer(world, ground, { ts0: 10, s: 12, u: 0, h: 100 }, [0, 0]);
 
     const consumed = { x: 0, y: 0 };
     const input = emptyInputState();
@@ -141,9 +147,10 @@ describe('sim-atlas', () => {
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(0);
     expect(drainAtlasMessages(world)).toHaveLength(0);
 
-    // Descending onto the peak records arrival.
-    setMode(world, 'walk');
-    teleport(world, { ts0: 10, s: 12, u: 0, h: 100 + EYE_HEIGHT_M }, [0, 0]);
+    // Descending onto the peak records arrival and grounded sector visit.
+    const ground = createFlatGround(ring.circumferenceM, 100);
+    setPlayerGround(world, ground);
+    placePlayer(world, ground, { ts0: 10, s: 12, u: 0, h: 100 }, [0, 0]);
     stepAtlas(world);
     expect(getWorldAtlas(world)?.entryCount).toBe(1);
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(1);
@@ -241,56 +248,134 @@ describe('sim-atlas', () => {
     }
   });
 
-  it('counts distinct sectors visited as the player walks across sector boundaries', () => {
+  it('counts distinct sectors visited only while grounded in walk mode and off scripted paths', () => {
     const ring = makeRing();
     const secM = sectorSizeM(ring);
+    const ground = createFlatGround(ring.circumferenceM, 10);
     const world = createWorld([SIM_ATLAS_FLAG]);
     setWorldFeatureSource(world, fakeSource([]).source);
-    setRing(world, ring, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(world, ground);
+    const sec0: RingPos = { ts0: 0, s: 10, u: 0, h: 10 };
+    const secTiles = Math.ceil((secM + 64) / 64);
+    const sec1: RingPos = { ts0: secTiles, s: 10, u: 0, h: 10 };
+    const sec2: RingPos = { ts0: secTiles * 2, s: 10, u: 0, h: 10 };
+
+    // Before player placement initializes grounded state, walk mode does not count a sector.
+    setRing(world, ring, { ...sec0, h: EYE_HEIGHT_M }, [0, 0]);
+    stepAtlas(world);
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(0);
+
+    // Standing grounded on sector 0 counts once.
+    placePlayer(world, ground, sec0, [0, 0]);
+    expect(getPlayerState(world)?.grounded).toBe(true);
     stepAtlas(world);
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(1);
 
-    // Move into the next sector along +s, then return to sector 0.
-    const secTiles = Math.ceil((secM + 64) / 64);
-    teleport(world, { ts0: secTiles, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    // Crossing into sector 1 while airborne in walk mode does not increment sectorsVisited.
+    placePlayer(world, ground, sec1, [0, 0]);
+    (getPlayerState(world) as { grounded: boolean }).grounded = false;
+    stepAtlas(world);
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(1);
+
+    // Crossing into sector 2 while following a scripted path does not increment sectorsVisited.
+    placePlayer(world, ground, sec2, [0, 0]);
+    startPath(world, [
+      { atS: 0, pos: { ...sec2, h: EYE_HEIGHT_M }, look: [0, 0] },
+      { atS: 2, pos: { ...sec2, h: EYE_HEIGHT_M }, look: [0, 0] },
+    ]);
+    stepAtlas(world);
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(1);
+    world.path = null;
+
+    // Grounded walk onto sector 1 counts, and returning to sector 0 does not double-count.
+    placePlayer(world, ground, sec1, [0, 0]);
     stepAtlas(world);
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(2);
 
-    teleport(world, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    placePlayer(world, ground, sec0, [0, 0]);
     stepAtlas(world);
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(2);
   });
 
-  it('loads a matching snapshot, ignores wrong ring keys, avoids inflating current sector, and appends discoveries', () => {
+  it('gathers foreground survey candidates along the ray segment with a radius-enforcing source', () => {
+    const ring = makeRing(5n);
+    const origin: RingPos = { ts0: 10, s: 0, u: 0, h: EYE_HEIGHT_M };
+    // viewDirection(0, 0) aims along +s: 500 m = 7*64 + 52, 1,000 m = 15*64 + 40.
+    const foreground: Feature = makeFeature({
+      id: 41,
+      kind: 'ridge',
+      pos: { ts0: 17, s: 52, u: 0, h: EYE_HEIGHT_M },
+      score: 0.95,
+      sizeM: 25,
+      nameSeed: 410,
+    });
+    const farAtHit: Feature = makeFeature({
+      id: 42,
+      kind: 'basin',
+      pos: { ts0: 25, s: 40, u: 0, h: EYE_HEIGHT_M },
+      score: 0.4,
+      sizeM: 25,
+      nameSeed: 420,
+    });
+    const all = [foreground, farAtHit];
+    const radiusAware: FeatureSource = {
+      featuresNear(spec, pos, radiusM) {
+        return all.filter((f) => {
+          const ds = deltaPosS(pos, f.pos, spec.circumferenceM);
+          const du = f.pos.u - pos.u;
+          return Math.hypot(ds, du) <= radiusM;
+        });
+      },
+    };
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    setWorldFeatureSource(world, radiusAware);
+    setRing(world, ring, origin, [0, 0]);
+
+    const survey: SurveyResult = { kind: 'ground', distanceM: 1_000 };
+    const msg = attachSurveyFeature(world, ring, survey, farAtHit.pos, 1_000, world.view);
+    expect(survey.feature?.ref.id).toBe(41);
+    expect(survey.feature?.discovered).toBe(false);
+    expect(msg?.entry.ref.id).toBe(41);
+  });
+
+  it('loads a matching snapshot, ignores wrong ring keys, avoids inflating standing or arrived sectors, and appends discoveries', () => {
     const ringA = makeRing(1n);
     const ringB = makeRing(2n);
     const keyA = ringKey(ringA);
     const keyB = ringKey(ringB);
+    const ground = createFlatGround(ringA.circumferenceM, 10);
+    const secTiles = Math.ceil((sectorSizeM(ringA) + 64) / 64);
     const existingEntry = {
       ref: { i: 0, j: 0, id: 10 },
       kind: 'canyon' as const,
       nameSeed: 99,
-      pos: { ts0: 1, s: 0, u: 0, h: 0 },
+      pos: { ts0: 1, s: 0, u: 0, h: 10 },
       atMs: 1_000,
       how: 'arrived' as const,
     };
     const newPeak = makeFeature({ id: 11, pos: { ts0: 10, s: 0, u: 0, h: 0 }, sizeM: 30 });
     const world = createWorld([SIM_ATLAS_FLAG]);
     setWorldFeatureSource(world, fakeSource([newPeak]).source);
-    setRing(world, ringA, { ts0: 1, s: 0, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(world, ground);
+    setRing(world, ringA, { ts0: secTiles, s: 10, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    placePlayer(world, ground, { ts0: secTiles, s: 10, u: 0, h: 10 }, [0, 0]);
+    expect(getPlayerState(world)?.grounded).toBe(true);
 
     const saved: AtlasSnapshot = {
       ringKey: keyA,
       entries: [existingEntry],
-      waypoints: [{ id: 5, pos: { ts0: 2, s: 0, u: 0, h: 0 }, label: 'Camp' }],
-      sectorsVisited: 3,
+      waypoints: [{ id: 5, pos: { ts0: 2, s: 0, u: 0, h: 10 }, label: 'Camp' }],
+      sectorsVisited: 2,
     };
     const loaded = handleLoadAtlas(world, saved);
     expect(loaded).toEqual(saved);
 
-    // Standing in the same sector after reload keeps sectorsVisited at 3 (no +1 inflation).
+    // Standing in sector 1 after reload and walking back to arrived sector 0 keeps sectorsVisited at 2.
     stepAtlas(world);
-    expect(getWorldAtlas(world)?.sectorsVisited).toBe(3);
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(2);
+    placePlayer(world, ground, { ts0: 1, s: 0, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world);
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(2);
 
     // Snapshot for another ring is ignored without touching current entries.
     expect(handleLoadAtlas(world, { ...saved, ringKey: keyB, entries: [] })).toBeNull();

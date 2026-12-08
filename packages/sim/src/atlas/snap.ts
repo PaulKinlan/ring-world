@@ -10,12 +10,12 @@ const TAN_SURVEY_SNAP = Math.tan(SURVEY_SNAP_RAD);
 const MIN_SURVEY_QUERY_M = 250;
 const MAX_SURVEY_QUERY_M = 2_500;
 
-/** Radius to query around a ground survey hit at `hitDistM` to cover the 2-degree snap cone. */
+/** Radius to query around a sample point at ray distance `distM` to cover the 2-degree snap cone with chord overlap when marching along the ray segment. */
 export function surveySnapQueryRadiusM(hitDistM: number): number {
   const safeDist = Math.max(0, Number.isFinite(hitDistM) ? hitDistM : 0);
   return Math.max(
     MIN_SURVEY_QUERY_M,
-    Math.min(MAX_SURVEY_QUERY_M, safeDist * TAN_SURVEY_SNAP + 120),
+    Math.min(MAX_SURVEY_QUERY_M, safeDist * TAN_SURVEY_SNAP * 1.5 + 140),
   );
 }
 

@@ -6,7 +6,9 @@ import {
   deltaPosS,
   type Feature,
   type FeatureRef,
+  featureRefKey,
   floorMod,
+  normalisePos,
   type RingKey,
   type RingPos,
   type RingSpec,
@@ -20,8 +22,9 @@ import { ringKey, sectorSizeM } from '@arcward/ringspec';
 import { featuresNear } from '@arcward/worldgen';
 import type { View, World } from '../core/types.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
-import { isFullRingSpec } from '../player/system.ts';
+import { getPlayerState, isFullRingSpec } from '../player/system.ts';
 import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
+import { GROUND_SURVEY_MAX_M } from '../survey/survey.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { RingAtlas, SIM_ATLAS_FLAG, type WaypointIdCounter, withinArrivalHeight } from './atlas.ts';
 import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
@@ -161,6 +164,71 @@ export function getWorldAtlas(world: World): RingAtlas | null {
   return activeAtlas(runtime(world), world.ring);
 }
 
+function isStandingOnGround(world: World): boolean {
+  return world.view.mode === 'walk' && !world.path && getPlayerState(world)?.grounded === true;
+}
+
+/**
+ * Samples overlapping discs along the horizontal segment from `origin` to `hitPos` so foreground
+ * features inside the 2-degree survey cone are gathered alongside features near `hitPos`.
+ */
+function collectSurveyCandidates(
+  source: FeatureSource,
+  ring: RingSpec,
+  origin: RingPos,
+  hitPos: RingPos,
+  hitDistM: number,
+): Feature[] {
+  const C = ring.circumferenceM;
+  const dsTotal = deltaPosS(origin, hitPos, C);
+  const duTotal = hitPos.u - origin.u;
+  const dhTotal = hitPos.h - origin.h;
+  const horizDist = Math.hypot(dsTotal, duTotal);
+  const safeHitDist = Math.max(0, Number.isFinite(hitDistM) ? hitDistM : horizDist);
+  if (!(horizDist > 0)) {
+    return [...source.featuresNear(ring, hitPos, surveySnapQueryRadiusM(safeHitDist))];
+  }
+
+  const horizLimit = Math.min(horizDist, GROUND_SURVEY_MAX_M);
+  const seen = new Set<string>();
+  const out: Feature[] = [];
+  const addDisc = (pos: RingPos, radiusM: number): void => {
+    const batch = source.featuresNear(ring, pos, radiusM);
+    for (let i = 0; i < batch.length; i++) {
+      const f = batch[i] as Feature;
+      const key = featureRefKey(featureRefFor(ring, f));
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(f);
+    }
+  };
+
+  let t = 0;
+  let lastQueried = -1;
+  while (t < horizLimit) {
+    const frac = t / horizDist;
+    const slantDist = frac * safeHitDist;
+    const radiusM = surveySnapQueryRadiusM(slantDist);
+    const samplePos = normalisePos(
+      {
+        ts0: origin.ts0,
+        s: origin.s + dsTotal * frac,
+        u: origin.u + duTotal * frac,
+        h: origin.h + dhTotal * frac,
+      },
+      C,
+    );
+    addDisc(samplePos, radiusM);
+    lastQueried = t;
+    t += radiusM * 1.2;
+  }
+
+  if (lastQueried < horizDist) {
+    addDisc(hitPos, surveySnapQueryRadiusM(safeHitDist));
+  }
+  return out;
+}
+
 /** Replaces the active ring's atlas from `loadAtlas` and returns the synced snapshot if accepted. */
 export function handleLoadAtlas(
   world: World,
@@ -170,7 +238,7 @@ export function handleLoadAtlas(
   const rt = runtime(world);
   const atlas = activeAtlas(rt, world.ring);
   let standingKey: string | null = null;
-  if (world.view.mode === 'walk') {
+  if (isStandingOnGround(world)) {
     const { i, j } = sectorCoordsAt(world.ring, absS(world.view.pos), world.view.pos.u);
     standingKey = `${i}/${j}`;
   }
@@ -211,7 +279,7 @@ export function attachSurveyFeature(
 ): DiscoveryMessage | null {
   if (!atlasEnabled(world)) return null;
   const rt = runtime(world);
-  const candidates = activeSource(rt).featuresNear(ring, hitPos, surveySnapQueryRadiusM(hitDistM));
+  const candidates = collectSurveyCandidates(activeSource(rt), ring, view.pos, hitPos, hitDistM);
   if (candidates.length === 0) return null;
   const snapped = snapFeatureOnRay(
     ring,
@@ -246,7 +314,7 @@ export function stepAtlas(world: World): void {
   const cellU = Math.floor(pos.u / TILE_BASE_M);
   const cellChanged = !rt.hasCell || rt.cellS !== cellS || rt.cellU !== cellU;
 
-  if (world.view.mode === 'walk') {
+  if (isStandingOnGround(world)) {
     const halfW = ring.widthM * 0.5;
     const along = floorMod(absS(pos), ring.circumferenceM);
     const u = Math.min(Math.max(pos.u, -halfW), halfW);

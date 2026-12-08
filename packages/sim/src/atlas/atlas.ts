@@ -260,12 +260,22 @@ export class RingAtlas {
       Number.isFinite(snapshot.sectorsVisited) && snapshot.sectorsVisited > 0
         ? Math.floor(snapshot.sectorsVisited)
         : 0;
-    if (count > 0 && standingSectorKey !== null) {
-      this.#baseSectorsVisited = count - 1;
-      this.#visitedSectors.add(standingSectorKey);
-    } else {
-      this.#baseSectorsVisited = count;
+    // `AtlasSnapshot` currently persists only the aggregate `sectorsVisited` count (see #542 for
+    // adding optional `visitedSectors?: string[]` in `@arcward/core`). Seed known sectors with the
+    // grounded standing sector plus restored `'arrived'` entry sectors up to `count` so revisiting
+    // those sectors after reload does not inflate the count.
+    if (count > 0) {
+      if (standingSectorKey !== null) {
+        this.#visitedSectors.add(standingSectorKey);
+      }
+      for (const entry of this.#entries.values()) {
+        if (this.#visitedSectors.size >= count) break;
+        if (entry.how === 'arrived') {
+          this.#visitedSectors.add(`${entry.ref.i}/${entry.ref.j}`);
+        }
+      }
     }
+    this.#baseSectorsVisited = Math.max(0, count - this.#visitedSectors.size);
     this.#dirty = false;
     this.#forceSync = true;
     return true;
