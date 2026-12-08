@@ -140,7 +140,16 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     host.dispatchEvent(new Event(RELEASE_GAME_INPUT_EVENT));
     api.releaseGameInput?.();
   };
-  const panelApi: UiApi = { ...api, releaseGameInput };
+  // Proxy instead of spreading `api` so callers (such as workbench/main.ts) that mutate
+  // callbacks on `api` after mountUi() remain live for mounted panels.
+  const panelApi: UiApi = new Proxy(api, {
+    get(target, prop) {
+      return prop === 'releaseGameInput' ? releaseGameInput : Reflect.get(target, prop, target);
+    },
+    has(target, prop) {
+      return prop === 'releaseGameInput' || Reflect.has(target, prop);
+    },
+  });
 
   const mounted: Mounted[] = [];
   const panels = (options.panels ?? discoverPanels()).filter((p) => api.dev || !p.devOnly);
