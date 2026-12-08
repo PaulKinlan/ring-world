@@ -3,7 +3,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { sampleCoarse } from '../terrain/layers.ts';
-import { discoverJobHandlers } from '../worker.ts';
+import { discoverJobHandlers, type WorldgenJobHandler } from '../worker.ts';
 import {
   generateOverview,
   overviewSize,
@@ -108,6 +108,13 @@ describe('worldgen overview', () => {
       expect(band.albedo).toEqual(full.albedo.subarray(r0 * width * 4, r1 * width * 4));
     }
 
+    // Non-divisible row splits cover [0, height) contiguously without overflow.
+    expect(splitOverviewRows(10, 3)).toEqual([
+      [0, 4],
+      [4, 7],
+      [7, 10],
+    ]);
+
     // Empty row band is valid and produces empty arrays.
     const empty = generateOverview(ctx, width, height, [10, 10]);
     expect(empty.heights).toHaveLength(0);
@@ -126,21 +133,49 @@ describe('worldgen overview', () => {
     ]);
   });
 
-  it('auto-registers overview/job.ts in worker.ts handler discovery without editing worker.ts', () => {
+  it('auto-registers overview/job.ts in worker.ts and transfers both albedo and heights buffers', () => {
     const handlers = discoverJobHandlers();
     expect(handlers.has('genTile')).toBe(true);
     expect(handlers.has('genOverview')).toBe(true);
+
+    const { spec } = ringSpecFromName('ov-handler-transfer', presets.tuned);
+    const ctx = ringContext(spec);
+    const handler = handlers.get('genOverview') as WorldgenJobHandler;
+    const out = handler.handle(ctx, {
+      kind: 'genOverview',
+      ringKey: ctx.ringKey,
+      width: 64,
+      height: 16,
+      rows: [4, 12],
+    });
+    if (out instanceof Promise) throw new Error('expected sync overview handler');
+    expect(out.result.kind).toBe('overview');
+    if (out.result.kind !== 'overview') throw new Error('unreachable');
+
+    const direct = generateOverview(ctx, 64, 16, [4, 12]);
+    expect(out.result.data.rows).toEqual([4, 12]);
+    expect(out.result.data.albedo).toEqual(direct.albedo);
+    expect(out.result.data.heights).toEqual(direct.heights);
+    expect(out.transfer).toEqual([out.result.data.albedo.buffer, out.result.data.heights.buffer]);
   });
 
-  it('rejects invalid dimensions and row ranges', () => {
+  it('rejects invalid dimensions, unsafe integers, and out-of-range row slices', () => {
     const { spec } = ringSpecFromName('ov-err', presets.small);
     const ctx = ringContext(spec);
+    const unsafeInt = Number.MAX_SAFE_INTEGER + 1;
     expect(() => generateOverview(ctx, 0, 32)).toThrow(RangeError);
     expect(() => generateOverview(ctx, 64, 0)).toThrow(RangeError);
+    expect(() => generateOverview(ctx, unsafeInt, 32)).toThrow(RangeError);
+    expect(() => generateOverview(ctx, 64, unsafeInt)).toThrow(RangeError);
+    expect(() => generateOverview(ctx, 64, unsafeInt, [unsafeInt - 2, unsafeInt])).toThrow(
+      RangeError,
+    );
+    expect(() => generateOverview(ctx, 1e9, 1e9)).toThrow(RangeError);
     expect(() => generateOverview(ctx, 64, 32, [-1, 8])).toThrow(RangeError);
     expect(() => generateOverview(ctx, 64, 32, [16, 8])).toThrow(RangeError);
     expect(() => generateOverview(ctx, 64, 32, [0, 33])).toThrow(RangeError);
     expect(() => splitOverviewRows(0, 4)).toThrow(RangeError);
+    expect(() => splitOverviewRows(unsafeInt, 4)).toThrow(RangeError);
     expect(() => splitOverviewRows(32, 0)).toThrow(RangeError);
     expect(() => splitOverviewRows(32, Number.NaN)).toThrow(RangeError);
     expect(() => overviewSize(spec, 0)).toThrow(RangeError);

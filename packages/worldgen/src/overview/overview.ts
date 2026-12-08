@@ -43,18 +43,21 @@ export function overviewTexelCoords(
 
 /** Split `[0, height)` into up to `bands` contiguous `[start, end)` row ranges for JobPool dispatch. */
 export function splitOverviewRows(height: number, bands: number): [number, number][] {
-  if (!Number.isInteger(height) || height < 1) {
-    throw new RangeError(`splitOverviewRows: height (${height}) must be a positive integer`);
+  if (!Number.isSafeInteger(height) || height < 1) {
+    throw new RangeError(`splitOverviewRows: height (${height}) must be a positive safe integer`);
   }
   if (!Number.isFinite(bands) || bands < 1) {
     throw new RangeError(`splitOverviewRows: bands (${bands}) must be >= 1`);
   }
   const n = Math.min(height, Math.floor(bands));
+  const base = Math.floor(height / n);
+  const rem = height % n;
   const out: [number, number][] = [];
+  let start = 0;
   for (let i = 0; i < n; i++) {
-    const start = Math.floor((i * height) / n);
-    const end = Math.floor(((i + 1) * height) / n);
+    const end = start + base + (i < rem ? 1 : 0);
     if (end > start) out.push([start, end]);
+    start = end;
   }
   return out;
 }
@@ -73,20 +76,25 @@ export function generateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
-  if (!Number.isInteger(width) || width < 1) {
-    throw new RangeError(`generateOverview: width (${width}) must be a positive integer`);
+  if (!Number.isSafeInteger(width) || width < 1) {
+    throw new RangeError(`generateOverview: width (${width}) must be a positive safe integer`);
   }
-  if (!Number.isInteger(height) || height < 1) {
-    throw new RangeError(`generateOverview: height (${height}) must be a positive integer`);
+  if (!Number.isSafeInteger(height) || height < 1) {
+    throw new RangeError(`generateOverview: height (${height}) must be a positive safe integer`);
   }
   const r0 = rows ? rows[0] : 0;
   const r1 = rows ? rows[1] : height;
-  if (!Number.isInteger(r0) || !Number.isInteger(r1) || r0 < 0 || r1 < r0 || r1 > height) {
+  if (!Number.isSafeInteger(r0) || !Number.isSafeInteger(r1) || r0 < 0 || r1 < r0 || r1 > height) {
     throw new RangeError(`generateOverview: rows [${r0}, ${r1}) out of range for height ${height}`);
   }
 
   const rowCount = r1 - r0;
   const total = width * rowCount;
+  if (!Number.isSafeInteger(total * 4)) {
+    throw new RangeError(
+      `generateOverview: texel buffer size (${width}x${rowCount}) exceeds safe integer range`,
+    );
+  }
   const albedo = new Uint8Array(total * 4);
   const heights = new Float32Array(total);
 
