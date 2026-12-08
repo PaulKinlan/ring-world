@@ -215,7 +215,9 @@ describe('the march towards the star', () => {
     // Exact: a point is lit when no ground further towards the star rises above the ray.
     const exactLit = (s: number, tanE: number) => {
       const h = ridge(s);
-      for (let t = 0.02; t < 2000; t += 0.02) if (ridge(s + t) > h + t * tanE) return false;
+      // Nothing past the far foot of the ridge can be in the way.
+      for (let t = 0.02; s + t < ridgeAt + W / 2; t += 0.02)
+        if (ridge(s + t) > h + t * tanE) return false;
       return true;
     };
     const exactEdgeAt = (tanE: number) => {
