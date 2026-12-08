@@ -66,25 +66,39 @@ running and jumping over a continuous trigonometric hilly `HeightFieldGround`):
 
 ## Tests
 
-- `packages/sim/src/player/capsule.test.ts` (10 tests): golden walk across `s = 0` forwards
+- `packages/sim/src/player/capsule.test.ts` (11 tests): golden walk across `s = 0` forwards
   and backwards on both small (~4,194 km) and great (~9.6×10¹¹ m) rings with zero jump; walk
   1.4 m/s and run 5 m/s; climbing and descending 30° walkable slopes while staying grounded;
   45° slope limit (blocks walking and jump-spamming up 60° slopes, lateral wall slide,
-  downhill slide when airborne on 60° slope); cross-ring `+u` walkable and steep slopes;
+  downhill slide when airborne on 60° slope); vertical cliff step sweep-path preservation
+  (wall contacts never lift onto cliffs); cross-ring `+u` walkable and steep slopes;
   standing still on 20°/35°/44° slopes with < 1e-9 m drift over 600 ticks; `1/g` jump apex
   and airtime at 1 g (~1 m), 0.5 g (~2 m, ~2× airtime), and 2 g (~0.5 m, ~0.5× airtime);
   local-frame 1 km rebasing across `s = 0` on a great ring with zero jump.
 - `packages/sim/src/player/place.test.ts` (7 tests): `alt=` above ground and over ocean keeps
   height in flight; `alt=` below ground or underwater falls back to ground; relocates out of
   water and off 70° cliffs onto dry walkable ground; searches across the `s = 0` wrap seam;
-  works without `circumferenceM` and falls back deterministically in all-ocean terrain.
+  works without `circumferenceM` and falls back to verified clear flight (`mode: 'fly'`) in
+  all-ocean or all-cliff terrain.
 - `packages/sim/src/player/system.test.ts` (9 tests): auto-discovery order (`clock`, `fly`,
   `player`); walk/run/strafe/yaw/diagonal cap; seamless `flyToggle` cooperation with `fly`
   system; underground `fly -> walk` recovery; `placePlayer` flight vs walk arrival;
   `followPath` pause and `teleport` sync; `1/g` jump apex through `stepWorld`; 1,000-tick
   determinism; 0.3 ms budget test.
-- Full `pnpm test sim` (11 files, 56 tests including Chromium worker tests) and `pnpm check`
+- Full `pnpm test sim` (11 files, 57 tests including Chromium worker tests) and `pnpm check`
   passed locally.
+
+## Review fixes (PR #122)
+
+- Fixed `createHeightFieldGround.sweepCapsule` in `packages/sim/src/player/capsule.ts` so
+  binary-searched wall/cliff contacts return the interpolated `lo` height along the swept
+  segment instead of lifting onto `clr1.minFootH` from the obstacle side, and t=0 contacts
+  only lift vertically for walkable floor normals. Added a regression test for sweeping into
+  a 2 m vertical step.
+- Fixed `resolvePlacement` fallback in `packages/sim/src/player/place.ts` so when no dry
+  walkable ground exists within `maxSearchRadiusM` (all-ocean or all-cliff), it returns a
+  verified clear flight fallback (`mode: 'fly'` at `clearH` above ground and water) instead
+  of an unsupported `'walk'` placement. Added all-ocean and all-cliff fallback tests.
 
 ## Left for integration / follow-up
 

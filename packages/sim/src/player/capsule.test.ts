@@ -188,6 +188,32 @@ describe('kinematic capsule controller', () => {
     expect(getFootPos(s2, SMALL_C).u).toBeLessThanOrEqual(3.05);
   });
 
+  it('wall contacts against a vertical cliff step stay on the swept path and never lift onto the cliff', () => {
+    const cliff = createHeightFieldGround(
+      (ts0, s) => (signedS(ts0, s, SMALL_C) >= 3 ? 2 : 0),
+      SMALL_C,
+    );
+    // Direct sweepCapsule check: horizontal sweep from s=2.7 to 2.8 at h=0 toward the 2 m step at s=3.
+    const hit = cliff.sweepCapsule(
+      { ts0: 0, s: 2.7, u: 0, h: 0 },
+      { ts0: 0, s: 2.8, u: 0, h: 0 },
+      CAPSULE_RADIUS_M,
+      CAPSULE_HEIGHT_M,
+    );
+    expect(hit.hitNormal).toBeDefined();
+    expect(hit.hitNormal?.[2]).toBeCloseTo(0, 6);
+    expect(hit.pos.h).toBeCloseTo(0, 6);
+    expect(hit.pos.s).toBeGreaterThanOrEqual(2.7 - 1e-6);
+    expect(hit.pos.s).toBeLessThanOrEqual(2.8 + 1e-6);
+
+    // Running straight into the 2 m vertical step stays at h=0 and cannot climb it.
+    const state = createCapsuleState({ ts0: 0, s: 1, u: 0, h: 0 }, SMALL_C);
+    stepMany(state, cliff, SMALL_C, 120, { moveS: RUN_SPEED_MPS });
+    const pos = getFootPos(state, SMALL_C);
+    expect(pos.s).toBeLessThan(3);
+    expect(pos.h).toBeLessThan(0.05);
+  });
+
   it('slides downhill when dropped onto a steep (> 45 deg) slope and is not grounded', () => {
     const ground = tiltedPlaneGround(60);
     // Drop from slightly above the 60-degree slope at s = 10.

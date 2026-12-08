@@ -110,7 +110,7 @@ describe('safePlacement', () => {
     expect(pos.h).toBeCloseTo(8, 3);
   });
 
-  it('works without circumferenceM option and falls back deterministically if all ocean', () => {
+  it('works without circumferenceM option and falls back to clear flight if all ocean or all cliff', () => {
     const dry = createFlatGround(C, 10);
     const pos = safePlacement(dry, { ts0: 3, s: 70, u: 1, h: 0 }, {});
     expect(pos.ts0).toBe(4);
@@ -118,7 +118,7 @@ describe('safePlacement', () => {
     expect(pos.h).toBeCloseTo(10, 6);
 
     const allOcean = createFlatGround(C, -100);
-    const fallback = safePlacement(
+    const oceanFallback = resolvePlacement(
       allOcean,
       { ts0: 0, s: 10, u: 0, h: 0 },
       {
@@ -126,6 +126,22 @@ describe('safePlacement', () => {
         maxSearchRadiusM: 16,
       },
     );
-    expect(fallback.h).toBeGreaterThanOrEqual(0);
+    expect(oceanFallback.mode).toBe('fly');
+    expect(oceanFallback.exact).toBe(false);
+    expect(oceanFallback.pos.h).toBeGreaterThan(0);
+
+    const steep = Math.tan((70 * Math.PI) / 180);
+    const allCliff = createHeightFieldGround((ts0, s) => 50 + signedS(ts0, s) * steep, C);
+    const cliffFallback = resolvePlacement(
+      allCliff,
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      {
+        circumferenceM: C,
+        maxSearchRadiusM: 16,
+      },
+    );
+    expect(cliffFallback.mode).toBe('fly');
+    expect(cliffFallback.exact).toBe(false);
+    expect(cliffFallback.pos.h).toBeGreaterThan(allCliff.heightAt(0, 10, 0));
   });
 });

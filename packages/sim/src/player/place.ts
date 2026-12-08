@@ -11,6 +11,8 @@ import { CAPSULE_HEIGHT_M, CAPSULE_RADIUS_M, MAX_WALKABLE_SLOPE_RAD } from './ca
 export const DEFAULT_WATER_LEVEL_M = 0;
 /** Default horizontal search radius when target is under water or too steep. */
 export const DEFAULT_MAX_SEARCH_RADIUS_M = 512;
+/** Vertical clearance above surface/water when no walkable ground exists and fallback enters flight. */
+export const FALLBACK_FLIGHT_CLEARANCE_M = 10;
 
 const SLOPE_SAMPLE_M = 0.5;
 const SEARCH_RADII_M = [1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512] as const;
@@ -236,18 +238,28 @@ export function resolvePlacement(
     }
   }
 
-  // 3. Fallback when the whole search area is ocean or sheer cliff: stay at `target` above water.
-  const fallbackH = Number.isFinite(atTarget.heightM)
+  // 3. No dry walkable ground exists within the search radius (e.g. open ocean or sheer cliff):
+  // fall back to a verified clear flight altitude above ground and water instead of returning
+  // an unsupported walk position that would drop the player underwater or onto a steep slope.
+  const baseFloor = Number.isFinite(atTarget.heightM)
     ? Math.max(atTarget.heightM, waterLevelM)
     : waterLevelM;
+  let clearH = baseFloor + FALLBACK_FLIGHT_CLEARANCE_M;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH + 0.1 };
+    const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH };
+    const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
+    if (!probe.hitNormal) break;
+    clearH = Math.max(clearH + FALLBACK_FLIGHT_CLEARANCE_M * (1 << attempt), probe.pos.h + heightM);
+  }
   return {
     pos: {
       ts0: base.ts0,
       s: base.s,
       u: base.u,
-      h: fallbackH,
+      h: clearH,
     },
-    mode: 'walk',
+    mode: 'fly',
     exact: false,
   };
 }

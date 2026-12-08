@@ -676,11 +676,11 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
 
       // Already penetrating or touching and moving inward.
       if (gap0 <= 1e-6 && dot0 < -1e-6) {
+        // Lift onto the surface only for walkable floor contacts; never lift onto a vertical wall/cliff.
+        const resolvedH =
+          clr0.nh >= MIN_WALKABLE_NORMAL_H ? Math.max(from.h, clr0.minFootH) : from.h;
         return {
-          pos: normalisePos(
-            { ts0: from.ts0, s: from.s, u: from.u, h: Math.max(from.h, clr0.minFootH) },
-            circumferenceM,
-          ),
+          pos: normalisePos({ ts0: from.ts0, s: from.s, u: from.u, h: resolvedH }, circumferenceM),
           hitNormal: [clr0.ns, clr0.nu, clr0.nh],
         };
       }
@@ -714,13 +714,15 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
               lo = mid;
             }
           }
+          // `lo` is the furthest non-penetrating point along the swept segment [from, to].
+          // Preserve its interpolated height directly so wall/cliff contacts never lift onto the obstacle.
           posAt(from, ds, du, dh, lo, samplePos);
           return {
             pos: {
               ts0: samplePos.ts0,
               s: samplePos.s,
               u: samplePos.u,
-              h: Math.max(samplePos.h, clr1.minFootH),
+              h: samplePos.h,
             },
             hitNormal: [clr1.ns, clr1.nu, clr1.nh],
           };
