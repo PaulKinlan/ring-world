@@ -106,7 +106,9 @@ function densityAt(
   return sampleVolumeInto(ctx, store, ts0, s, u, h, sTmp).densityM;
 }
 
-function outwardNormalInto(
+const PROBE_BISECT_ITERS = 10;
+
+function gradAndNormalInto(
   ctx: RingContext,
   store: VolumeStore,
   ts0: number,
@@ -114,7 +116,7 @@ function outwardNormalInto(
   u: number,
   h: number,
   out: [number, number, number],
-): void {
+): number {
   // Density is positive inside solid, so the negative gradient points from solid into open air.
   const gx = -(
     densityAt(ctx, store, ts0, s + GRAD_EPS_M, u, h) -
@@ -133,12 +135,54 @@ function outwardNormalInto(
     out[0] = 0;
     out[1] = 0;
     out[2] = 1;
-    return;
+    return 0;
   }
   const inv = 1 / len;
   out[0] = gx * inv;
   out[1] = gy * inv;
   out[2] = gz * inv;
+  return len / (2 * GRAD_EPS_M);
+}
+
+function spherePenetrationInto(
+  ctx: RingContext,
+  store: VolumeStore,
+  ts0: number,
+  s: number,
+  u: number,
+  h: number,
+  radiusM: number,
+  outNormal: [number, number, number],
+): number {
+  const d = sampleVolumeInto(ctx, store, ts0, s, u, h, sScratch).densityM;
+  const gradLen = gradAndNormalInto(ctx, store, ts0, s, u, h, outNormal);
+  const scale = Math.max(1, gradLen);
+  if (d >= 0) {
+    return d / scale + radiusM;
+  }
+  if (d + radiusM * scale <= CONTACT_EPS_M) {
+    return 0;
+  }
+  const nx = outNormal[0];
+  const ny = outNormal[1];
+  const nz = outNormal[2];
+  // Confirm the sphere boundary facing straight down the gradient intersects solid so steep
+  // non-Euclidean heightfield slopes resolve geometrically without triggering on steep air ramps.
+  const dSurf = densityAt(ctx, store, ts0, s - nx * radiusM, u - ny * radiusM, h - nz * radiusM);
+  if (dSurf <= 0) {
+    return 0;
+  }
+  let lo = 0;
+  let hi = radiusM;
+  for (let i = 0; i < PROBE_BISECT_ITERS; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (densityAt(ctx, store, ts0, s - nx * mid, u - ny * mid, h - nz * mid) > 0) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return radiusM - hi;
 }
 
 /**
@@ -192,20 +236,58 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
       if (store.editedChunkCount === 0) {
         return fallback.sweepCapsule(from, to, radiusM, heightM);
       }
-      const nFrom = normalisePos(from, tilesAround);
-      const nTo = normalisePos(to, tilesAround);
-      const dsTotal = deltaPosS(nFrom, nTo, ctx.spec.circumferenceM);
+      const circ = ctx.spec.circumferenceM;
+      const nFrom = normalisePos(from, circ);
+      const nTo = normalisePos(to, circ);
+      const dsTotal = deltaPosS(nFrom, nTo, circ);
       const duTotal = nTo.u - nFrom.u;
       const dhTotal = nTo.h - nFrom.h;
       const r = Math.max(0.05, radiusM);
+      const uLimit = Math.max(0, ctx.halfWidthM - Math.max(radiusM, 0));
+      let tMax = 1;
+      let rimNormal: readonly [number, number, number] | undefined;
+      if (nFrom.u > uLimit && duTotal >= 0) {
+        return {
+          pos: { ts0: nFrom.ts0, s: nFrom.s, u: uLimit, h: nFrom.h },
+          hitNormal: [0, -1, 0],
+        };
+      }
+      if (nFrom.u < -uLimit && duTotal <= 0) {
+        return {
+          pos: { ts0: nFrom.ts0, s: nFrom.s, u: -uLimit, h: nFrom.h },
+          hitNormal: [0, 1, 0],
+        };
+      }
+      if (nTo.u > uLimit && duTotal > 0) {
+        tMax = Math.max(0, (uLimit - nFrom.u) / duTotal);
+        rimNormal = [0, -1, 0];
+      } else if (nTo.u < -uLimit && duTotal < 0) {
+        tMax = Math.max(0, (-uLimit - nFrom.u) / duTotal);
+        rimNormal = [0, 1, 0];
+      }
+
+      const dsMove = dsTotal * tMax;
+      const duMove = duTotal * tMax;
+      const dhMove = dhTotal * tMax;
       const totalH = Math.max(2 * r, heightM);
-      const minH = Math.min(nFrom.h, nTo.h);
-      const maxH = Math.max(nFrom.h, nTo.h) + totalH;
-      if (!aabbTouchesEdits(ctx, store, nFrom, dsTotal, nTo.u, minH, maxH, r + VOLUME_BAND_M)) {
+      const minH = Math.min(nFrom.h, nFrom.h + dhMove);
+      const maxH = Math.max(nFrom.h, nFrom.h + dhMove) + totalH;
+      if (
+        !aabbTouchesEdits(
+          ctx,
+          store,
+          nFrom,
+          dsMove,
+          nFrom.u + duMove,
+          minH,
+          maxH,
+          r + VOLUME_BAND_M,
+        )
+      ) {
         return fallback.sweepCapsule(from, to, radiusM, heightM);
       }
 
-      const travel = Math.sqrt(dsTotal * dsTotal + duTotal * duTotal + dhTotal * dhTotal);
+      const travel = Math.sqrt(dsMove * dsMove + duMove * duMove + dhMove * dhMove);
       const maxStep = Math.max(MIN_SUBSTEP_M, r * 0.4);
       const steps = Math.max(1, Math.ceil(travel / maxStep));
       const invSteps = 1 / steps;
@@ -221,9 +303,9 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
       let hitNy = 0;
       let hitNz = 1;
 
-      const stepDs = dsTotal * invSteps;
-      const stepDu = duTotal * invSteps;
-      const stepDh = dhTotal * invSteps;
+      const stepDs = dsMove * invSteps;
+      const stepDu = duMove * invSteps;
+      const stepDh = dhMove * invSteps;
 
       for (let st = 0; st < steps; st++) {
         const moved = normaliseSU(tilesAround, curTs0, curS + stepDs);
@@ -234,30 +316,63 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
 
         for (let iter = 0; iter < PUSH_ITERS; iter++) {
           let worstPen = 0;
-          let worstProbeH = curH + r;
+          let worstNx = 0;
+          let worstNy = 0;
+          let worstNz = 1;
           for (let p = 0; p < probeCount; p++) {
             const frac = probeCount === 1 ? 0 : p / (probeCount - 1);
             const ph = curH + r + frac * axisSpan;
-            const d = sampleVolumeInto(ctx, store, curTs0, curS, curU, ph, sScratch).densityM;
-            const pen = d + r;
+            const pen = spherePenetrationInto(ctx, store, curTs0, curS, curU, ph, r, nScratch);
             if (pen > worstPen) {
               worstPen = pen;
-              worstProbeH = ph;
+              worstNx = nScratch[0];
+              worstNy = nScratch[1];
+              worstNz = nScratch[2];
             }
           }
           if (worstPen <= CONTACT_EPS_M) break;
-          outwardNormalInto(ctx, store, curTs0, curS, curU, worstProbeH, nScratch);
           const push = worstPen + CONTACT_EPS_M;
-          const pushed = normaliseSU(tilesAround, curTs0, curS + nScratch[0] * push);
+          const pushed = normaliseSU(tilesAround, curTs0, curS + worstNx * push);
           curTs0 = pushed.ts0;
           curS = pushed.s;
-          curU += nScratch[1] * push;
-          curH += nScratch[2] * push;
+          curU += worstNy * push;
+          curH += worstNz * push;
           hit = true;
-          hitNx = nScratch[0];
-          hitNy = nScratch[1];
-          hitNz = nScratch[2];
+          hitNx = worstNx;
+          hitNy = worstNy;
+          hitNz = worstNz;
+          if (curU > uLimit) {
+            curU = uLimit;
+            hitNx = 0;
+            hitNy = -1;
+            hitNz = 0;
+          } else if (curU < -uLimit) {
+            curU = -uLimit;
+            hitNx = 0;
+            hitNy = 1;
+            hitNz = 0;
+          }
         }
+      }
+
+      if (curU > uLimit) {
+        curU = uLimit;
+        hit = true;
+        hitNx = 0;
+        hitNy = -1;
+        hitNz = 0;
+      } else if (curU < -uLimit) {
+        curU = -uLimit;
+        hit = true;
+        hitNx = 0;
+        hitNy = 1;
+        hitNz = 0;
+      } else if (!hit && rimNormal !== undefined) {
+        curU = rimNormal[1] < 0 ? uLimit : -uLimit;
+        hit = true;
+        hitNx = rimNormal[0];
+        hitNy = rimNormal[1];
+        hitNz = rimNormal[2];
       }
 
       const pos: RingPos = { ts0: curTs0, s: curS, u: curU, h: curH };

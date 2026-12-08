@@ -70,17 +70,21 @@ export function baseFoundationHeightAt(
   s: number,
   u: number,
   groundH: number,
+  rawSurfaceMat?: MaterialId,
 ): number {
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const nTs0 = norm.ts0;
   const nS = norm.s;
-  const needFoundationBand = ctx.foundationBandM > 0 && groundH <= ctx.foundationBandM;
-  const mountainT = smoothstep(MOUNTAIN_COVER_START_M, MOUNTAIN_COVER_FULL_M, groundH);
-  const slope = needFoundationBand || mountainT > 0 ? evalRegionalSlope(ctx, nTs0, nS, u) : 0;
-
-  if (needFoundationBand && (slope < 0.05 || slope > 1.4)) {
+  if (
+    ctx.foundationBandM > 0 &&
+    groundH <= ctx.foundationBandM &&
+    (rawSurfaceMat ?? materialAt(ctx, nTs0, nS, u)) === ctx.materialIds.foundation
+  ) {
     return groundH;
   }
+
+  const mountainT = smoothstep(MOUNTAIN_COVER_START_M, MOUNTAIN_COVER_FULL_M, groundH);
+  const slope = mountainT > 0 ? evalRegionalSlope(ctx, nTs0, nS, u) : 0;
 
   const tilePosS = nTs0 + nS * INV_TILE_BASE;
   let xL = tilePosS * INV_LOCAL_TILES;

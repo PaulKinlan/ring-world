@@ -1,14 +1,15 @@
 // Comprehensive deterministic unit & provisional-budget tests for M2 sparse editable terrain volumes
 // (docs/tasks/m2-digging-volume.md).
-import type { RingPos, RingSpec } from '@arcward/core';
+import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { groundFor } from '../terrain/ground.ts';
-import { heightAt } from '../terrain/layers.ts';
+import { heightAt, materialAt } from '../terrain/layers.ts';
 import { raycastGround } from '../terrain/raycast.ts';
 import {
   baseDensityAt,
+  baseFoundationHeightAt,
   chunkKeyAt,
   chunksAround0,
   createVolumeStore,
@@ -445,6 +446,140 @@ describe('m2-digging-volume', () => {
     expect(wallRay.pos.h).toBeCloseTo(tunnelH, 3);
   });
 
+  it('handles floating fills, continuous air-side foundation blend, unnormalised s, rim walls, exposed foundation, and sloped capsules', () => {
+    const ctx = ringContext(makeSpec(presets.bishop));
+    const store = createVolumeStore(ctx);
+    const pt = findDryPoint(ctx);
+    const baseH = heightAt(ctx, pt.ts0, pt.s, pt.u);
+    const ballH = baseH + 100;
+
+    // 1. Floating fill 100 m above base: downward ray must hit it instead of skipping past.
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: pt.ts0, s: pt.s, u: pt.u, h: ballH },
+      radiusM: 2.5,
+      material: ctx.materialIds.rock,
+    });
+    const floatRay = raycastVolume(
+      ctx,
+      store,
+      { ts0: pt.ts0, s: pt.s, u: pt.u, h: ballH + 10 },
+      [0, 0, -1],
+      40,
+    );
+    expect(floatRay.hit).toBe(true);
+    expect(floatRay.pos.h).toBeGreaterThan(ballH + 1.5);
+    expect(floatRay.pos.h).toBeLessThan(ballH + 3.2);
+
+    // 2. Air-side transition around the floating fill must stay near -100 m (never snap to -2 m).
+    const probe: VolumeSample = { densityM: 0, material: 0 };
+    const probeBaseH = heightAt(ctx, pt.ts0, pt.s + 0.3, pt.u + 0.3);
+    let sawDeepTransition = false;
+    for (let step = 0; step <= 80; step++) {
+      const h = ballH + 2.5 + VOLUME_BAND_M + step * 0.05;
+      sampleVolumeInto(ctx, store, pt.ts0, pt.s + 0.3, pt.u + 0.3, h, probe);
+      if (probe.densityM < -10 && probe.densityM > probeBaseH - h + 0.5) {
+        sawDeepTransition = true;
+      }
+      if (h > ballH + 2.5 + VOLUME_BAND_M + 1.5) {
+        expect(probe.densityM).toBeCloseTo(probeBaseH - h, 5);
+      }
+    }
+    expect(sawDeepTransition).toBe(true);
+
+    // 3. Unnormalised s outside [0, 64) normalises using circumferenceM (not tile count).
+    const circ = ctx.spec.circumferenceM;
+    const rawOrigin: RingPos = { ts0: pt.ts0, s: -10.25, u: pt.u, h: baseH + 80 };
+    const normOrigin = normalisePos(rawOrigin, circ);
+    const emptyStore = createVolumeStore(ctx);
+    const rRaw = raycastVolume(ctx, emptyStore, rawOrigin, [0, 0, -1], 200);
+    const rNorm = raycastVolume(ctx, emptyStore, normOrigin, [0, 0, -1], 200);
+    expect(rRaw.hit).toBe(rNorm.hit);
+    expect(rRaw.distM).toBeCloseTo(rNorm.distM, 6);
+    expect(rRaw.pos.ts0).toBe(rNorm.pos.ts0);
+
+    const volG = groundWithVolume(ctx, store);
+    const rawFrom: RingPos = { ts0: pt.ts0, s: pt.s - 64, u: pt.u, h: ballH + 6 };
+    const rawTo: RingPos = { ts0: pt.ts0, s: pt.s - 63.5, u: pt.u, h: ballH + 6 };
+    const sRaw = volG.sweepCapsule(rawFrom, rawTo, 0.35, 1.8);
+    const sNorm = volG.sweepCapsule(
+      normalisePos(rawFrom, circ),
+      normalisePos(rawTo, circ),
+      0.35,
+      1.8,
+    );
+    expect(sRaw.pos.ts0).toBe(sNorm.pos.ts0);
+    expect(sRaw.pos.s).toBeCloseTo(sNorm.pos.s, 5);
+
+    // 4. Rim-wall constraint still clamps sweeps touching an edited chunk near +halfWidthM.
+    const rCap = 0.35;
+    const uLimit = ctx.halfWidthM - rCap;
+    const rimH = heightAt(ctx, pt.ts0, 8, uLimit - 1) + 20;
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: pt.ts0, s: 8, u: uLimit - 4, h: rimH + 5 },
+      radiusM: 2,
+      material: ctx.materialIds.rock,
+    });
+    const rimHit = volG.sweepCapsule(
+      { ts0: pt.ts0, s: 8, u: uLimit - 1, h: rimH },
+      { ts0: pt.ts0, s: 8, u: uLimit + 4, h: rimH },
+      rCap,
+      1.8,
+    );
+    expect(rimHit.pos.u).toBeLessThanOrEqual(uLimit + 1e-6);
+    expect(rimHit.hitNormal).toEqual([0, -1, 0]);
+
+    // 5. Wrecked-ring foundation exposure follows exact material classification (not regional slope).
+    const wrecked = ringContext(makeSpec(presets.bishop, 'amber-hollow', 'wrecked'));
+    expect(wrecked.foundationBandM).toBeGreaterThan(0);
+    const bandH = wrecked.foundationBandM - 1;
+    expect(
+      baseFoundationHeightAt(wrecked, pt.ts0, pt.s, pt.u, bandH, wrecked.materialIds.foundation),
+    ).toBe(bandH);
+    expect(
+      baseFoundationHeightAt(wrecked, pt.ts0, pt.s, pt.u, bandH, wrecked.materialIds.rock),
+    ).toBeLessThan(bandH);
+    const stepTs = Math.max(1, Math.floor(wrecked.tilesAround0 / 120));
+    for (let i = 0; i < 120; i++) {
+      const ts0 = (i * stepTs) % wrecked.tilesAround0;
+      const u = ((i % 15) / 7 - 1) * wrecked.halfWidthM * 0.7;
+      const g = heightAt(wrecked, ts0, 12, u);
+      if (materialAt(wrecked, ts0, 12, u) === wrecked.materialIds.foundation) {
+        expect(foundationHeightAt(wrecked, ts0, 12, u)).toBe(g);
+      }
+    }
+
+    // 6. Sloped terrain near an unrelated edit resolves geometric sphere contact instead of raw d = -r.
+    const smallCtx = ringContext(makeSpec(presets.small));
+    let slopePt: { ts0: number; s: number; u: number; h: number } | null = null;
+    for (let i = 0; i < 80 && slopePt === null; i++) {
+      const s = 10;
+      const u = smallCtx.halfWidthM * (0.78 + (i / 80) * 0.2);
+      const h0 = heightAt(smallCtx, 0, s, u);
+      const dhds = heightAt(smallCtx, 0, s + 0.5, u) - heightAt(smallCtx, 0, s - 0.5, u);
+      const dhdu = heightAt(smallCtx, 0, s, u + 0.5) - heightAt(smallCtx, 0, s, u - 0.5);
+      if (Math.sqrt(dhds * dhds + dhdu * dhdu) >= 0.45) {
+        slopePt = { ts0: 0, s, u, h: h0 };
+      }
+    }
+    expect(slopePt).not.toBeNull();
+    if (slopePt !== null) {
+      const slopeStore = createVolumeStore(smallCtx);
+      slopeStore.applyBrush({
+        kind: 'fill',
+        centre: { ts0: slopePt.ts0, s: slopePt.s, u: slopePt.u, h: slopePt.h + 8 },
+        radiusM: 1.5,
+        material: smallCtx.materialIds.rock,
+      });
+      const slopeG = groundWithVolume(smallCtx, slopeStore);
+      const atFoot: RingPos = { ts0: slopePt.ts0, s: slopePt.s, u: slopePt.u, h: slopePt.h };
+      const res = slopeG.sweepCapsule(atFoot, atFoot, rCap, 1.8);
+      expect(res.hitNormal).toBeDefined();
+      expect(res.pos.h).toBeGreaterThan(slopePt.h);
+    }
+  });
+
   it('meets provisional performance budgets within 10x CI headroom', () => {
     const ctx = ringContext(makeSpec(presets.bishop));
     const store = createVolumeStore(ctx);
@@ -458,6 +593,35 @@ describe('m2-digging-volume', () => {
     }
 
     const nQuery = 500;
+    const tBase0 = performance.now();
+    let hSink = 0;
+    for (let i = 0; i < nQuery; i++) {
+      hSink += heightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
+    }
+    const baseHeightUs = ((performance.now() - tBase0) * 1000) / nQuery;
+    const tBaseMat0 = performance.now();
+    for (let i = 0; i < nQuery; i++) {
+      hSink +=
+        heightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5)) +
+        materialAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
+    }
+    const baseHeightMatUs = ((performance.now() - tBaseMat0) * 1000) / nQuery;
+    const tVol0 = performance.now();
+    for (let i = 0; i < nQuery; i++) {
+      hSink += sampleVolumeInto(
+        ctx,
+        store,
+        pt.ts0,
+        pt.s + (i & 31),
+        pt.u + (i >> 5),
+        pt.h + 1,
+        out,
+      ).densityM;
+    }
+    const untouchedVolUs = ((performance.now() - tVol0) * 1000) / nQuery;
+    const untouchedOverheadUs = untouchedVolUs - baseHeightMatUs;
+    expect(Number.isFinite(hSink)).toBe(true);
+
     const tF0 = performance.now();
     for (let i = 0; i < nQuery; i++) {
       foundationHeightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
@@ -494,7 +658,7 @@ describe('m2-digging-volume', () => {
     const fillMs = fillSamples[Math.floor(fillSamples.length / 2)] ?? 0;
 
     console.log(
-      `[m2-digging-volume] foundationHeightAt=${foundUs.toFixed(2)} us (budget 2 us), applyBrush(r=4)=${brushMs.toFixed(3)} ms (budget 2 ms), fillPaddedChunk(18^3)=${fillMs.toFixed(3)} ms warm / ${fillColdMs.toFixed(3)} ms cold-apron (budget 1.5 ms), chunks=${store.editedChunkCount}, bytes=${store.byteLength}`,
+      `[m2-digging-volume] untouchedSample=${untouchedVolUs.toFixed(2)} us vs heightAt=${baseHeightUs.toFixed(2)} us / heightAt+materialAt=${baseHeightMatUs.toFixed(2)} us (dispatchOverhead=${untouchedOverheadUs.toFixed(2)} us, target <= 0.5 us), foundationHeightAt=${foundUs.toFixed(2)} us (budget 2 us), applyBrush(r=4)=${brushMs.toFixed(3)} ms (budget 2 ms), fillPaddedChunk(18^3)=${fillMs.toFixed(3)} ms warm / ${fillColdMs.toFixed(3)} ms cold-apron (budget 1.5 ms), chunks=${store.editedChunkCount}, bytes=${store.byteLength}`,
     );
     expect(store.editedChunkCount).toBeGreaterThan(0);
     // Real budgets: foundationHeightAt <= 2 us, applyBrush <= 2 ms, fillPaddedChunk <= 1.5 ms (fail at 10x in CI, higher for cold water carving inside foundationHeightAt).

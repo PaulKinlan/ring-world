@@ -4,7 +4,6 @@
 // neighbourhoods stay bit-exact with `heightAt(ctx, ts0, s, u) - h` and transition C0-continuously
 // into edited voxels without quantisation cliff jumps across chunk borders.
 import { floorMod, type MaterialId, TILE_BASE_M, TILE_QUADS } from '@arcward/core';
-import { clamp } from '@arcward/detmath';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import {
   classifyMaterial,
@@ -295,7 +294,7 @@ export function sampleVolumeInto(
     const d1 = d01 + (d11 - d01) * fu;
     const dTrilin = d0 + (d1 - d0) * fh;
     const blended = w === 1 ? dTrilin : baseD + w * (dTrilin - baseD);
-    out.densityM = Math.max(blended, clamp(f - h, -VOLUME_BAND_M, VOLUME_BAND_M));
+    out.densityM = Math.max(blended, Math.min(VOLUME_BAND_M, f - h));
   }
 
   const foundationId = ctx.materialIds.foundation;
