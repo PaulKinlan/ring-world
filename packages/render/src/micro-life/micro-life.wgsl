@@ -1,6 +1,7 @@
 // GPU-driven instanced local micro-life, pollen, fireflies, and drifting debris (?flags=micro-life, #192 PR 2).
-// Runs at order 320 (after clouds = 310, before resolve = 800 / post = 850) with reversed-Z depth test
-// (`depthCompare: 'greater-equal'`, `depthWriteEnabled: false`, `depthReadOnly: true`) and additive HDR blend.
+// Runs at order 320 (after clouds = 310, before resolve = 800 / post = 850) with additive HDR blend
+// and explicit reversed-Z depth reads (`textureLoad(depthTex, ...)`, no depthStencilAttachment)
+// so TBDR GPUs skip full-screen depth tile loads/transitions (#736).
 // Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 
 const ML_TWO_PI: f32 = 6.283185307179586;
@@ -26,12 +27,13 @@ struct MicroLifeUniforms {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> ml: MicroLifeUniforms;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
   @location(1) color: vec3<f32>,
-  @location(2) shape: f32,
+  @location(2) @interpolate(flat) shape: f32,
 };
 
 fn mlHash(n: u32) -> f32 {
@@ -43,14 +45,9 @@ fn mlHash(n: u32) -> f32 {
 }
 
 fn quadCorner(vid: u32) -> vec2<f32> {
-  switch (vid) {
-    case 0u: { return vec2<f32>(-1.0, -1.0); }
-    case 1u: { return vec2<f32>(1.0, -1.0); }
-    case 2u: { return vec2<f32>(1.0, 1.0); }
-    case 3u: { return vec2<f32>(-1.0, -1.0); }
-    case 4u: { return vec2<f32>(1.0, 1.0); }
-    default: { return vec2<f32>(-1.0, 1.0); }
-  }
+  let x = select(-1.0, 1.0, (vid & 1u) != 0u);
+  let y = select(-1.0, 1.0, (vid & 2u) != 0u);
+  return vec2<f32>(x, y);
 }
 
 @vertex
@@ -63,14 +60,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let seedSalt = u32(ml.box.z * 65535.0) * 977u;
   let baseId = iid * 7u + seedSalt + 13u;
-  let h0 = mlHash(baseId);
-  let h1 = mlHash(baseId + 1u);
-  let h2 = mlHash(baseId + 2u);
-  let h3 = mlHash(baseId + 3u);
-  let h4 = mlHash(baseId + 4u);
-  let h5 = mlHash(baseId + 5u);
 
   // Partition instances deterministically: 0..49% pollen, 50..79% fireflies, 80..99% wind debris.
+  // Early-exit inactive populations before computing hashes or trig.
   let kindSel = mlHash(baseId + 6u);
   let isPollen = kindSel < 0.50;
   let isFirefly = kindSel >= 0.50 && kindSel < 0.80;
@@ -86,6 +78,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   if (gain <= 0.002) {
     return out;
   }
+
+  let h0 = mlHash(baseId);
+  let h1 = mlHash(baseId + 1u);
+  let h2 = mlHash(baseId + 2u);
+  let h3 = mlHash(baseId + 3u);
+  let h4 = mlHash(baseId + 4u);
+  let h5 = mlHash(baseId + 5u);
 
   let t = ml.camWrap.w;
   let boxXY = ml.box.x;
@@ -134,6 +133,33 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
+  // Frustum-cull particle center before color/rotation/quad expansion.
+  let centerClip = frame.viewProj * vec4<f32>(rel, 1.0);
+  if (centerClip.w <= 0.0) {
+    return out;
+  }
+  let invCenterW = 1.0 / centerClip.w;
+  let centerNdc = centerClip.xyz * invCenterW;
+  if (abs(centerNdc.x) > 1.25 || abs(centerNdc.y) > 1.25) {
+    return out;
+  }
+
+  // Coarse center depth-cull against reversed-Z depth buffer when the center is on-screen so
+  // terrain-occluded billboards emit zero rasterized fragments (fragment shader still performs
+  // exact per-pixel depth testing, including for particles straddling the viewport edge).
+  if (abs(centerNdc.x) <= 1.0 && abs(centerNdc.y) <= 1.0) {
+    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+    let centerUv = vec2<f32>(centerNdc.x * 0.5 + 0.5, 0.5 - centerNdc.y * 0.5);
+    let centerPx = clamp(
+      vec2<i32>(centerUv * vec2<f32>(depthDims)),
+      vec2<i32>(0),
+      max(depthDims - vec2<i32>(1), vec2<i32>(0)),
+    );
+    if (centerNdc.z < textureLoad(depthTex, centerPx, 0)) {
+      return out;
+    }
+  }
+
   let corner = quadCorner(vid);
   var sizeM: f32 = 0.045;
   var col = vec3<f32>(0.0);
@@ -143,7 +169,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     // Smooth WCAG-safe sin^2 glow wave strictly <= maxPulseHz (0.55 Hz << 3 Hz).
     let freq = (0.16 + 0.36 * h3) * min(ml.box.w / 0.55, 1.0);
     let wave = sin(t * freq * ML_TWO_PI + h4 * ML_TWO_PI);
-    let pulse = 0.14 + 0.86 * (wave * wave * wave * wave);
+    let w2 = wave * wave;
+    let pulse = 0.14 + 0.86 * (w2 * w2);
     sizeM = 0.055 + 0.045 * h5;
     let warmFirefly = mix(vec3<f32>(0.78, 1.0, 0.28), vec3<f32>(1.0, 0.78, 0.24), h3);
     col = warmFirefly * (gain * envFade * pulse * 2.2);
@@ -151,8 +178,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   } else if (isPollen) {
     sizeM = 0.032 + 0.030 * h5;
     let viewDir = rel / max(dist, 1e-4);
-    let mie = pow(max(dot(viewDir, ml.sunDir.xyz), 0.0), 4.0);
-    let sparkle = 0.55 + 0.95 * mie;
+    let mieBase = max(dot(viewDir, ml.sunDir.xyz), 0.0);
+    let mie2 = mieBase * mieBase;
+    let sparkle = 0.55 + 0.95 * (mie2 * mie2);
     let pollenCol = mix(ml.starTint.xyz, vec3<f32>(1.0, 0.95, 0.78), 0.45);
     col = pollenCol * (gain * envFade * sparkle * 0.65);
     shape = 0.0;
@@ -166,11 +194,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   let stretch = select(vec2<f32>(1.0, 1.0), vec2<f32>(1.75, 0.58), shape > 0.5);
-  let angle = select(0.0, t * (0.4 + 0.6 * h4) + h5 * ML_TWO_PI, shape > 0.5);
-  let ca = cos(angle);
-  let sa = sin(angle);
-  let localQ = corner * stretch;
-  let rotQ = vec2<f32>(localQ.x * ca - localQ.y * sa, localQ.x * sa + localQ.y * ca);
+  var rotQ = corner * stretch;
+  if (shape > 0.5) {
+    let angle = t * (0.4 + 0.6 * h4) + h5 * ML_TWO_PI;
+    let ca = cos(angle);
+    let sa = sin(angle);
+    rotQ = vec2<f32>(rotQ.x * ca - rotQ.y * sa, rotQ.x * sa + rotQ.y * ca);
+  }
 
   let worldOffset = ml.camRight.xyz * (rotQ.x * sizeM) + ml.camUp.xyz * (rotQ.y * sizeM);
   let clip = frame.viewProj * vec4<f32>(rel + worldOffset, 1.0);
@@ -186,10 +216,23 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let r2 = dot(in.uv, in.uv);
   if (r2 >= 1.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
-  // Soft radial falloff with bright core for fireflies/pollen, crisper elliptical kernel for wisps.
-  let falloff = exp(-r2 * select(4.2, 3.0, in.shape > 0.5)) * (1.0 - r2);
-  let core = exp(-r2 * 14.0) * select(0.65, 0.25, in.shape > 0.5);
+  let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+  let sceneDepth = textureLoad(depthTex, px, 0);
+  if (in.pos.z < sceneDepth) {
+    return vec4<f32>(0.0);
+  }
+  // Polynomial approximation of exp(-k * r2) * (1 - r2) + exp(-14 * r2) with zero exp() ALU:
+  // (1 - r2)^5 ≈ exp(-4.2 * r2) * (1 - r2), (1 - r2)^4 ≈ exp(-3.0 * r2) * (1 - r2),
+  // (1 - r2)^14 ≈ exp(-14.0 * r2).
+  let w = 1.0 - r2;
+  let w2 = w * w;
+  let w4 = w2 * w2;
+  let w8 = w4 * w4;
+  let isWisp = in.shape > 0.5;
+  let falloff = select(w4 * w, w4, isWisp);
+  let core = (w8 * w4 * w2) * select(0.65, 0.25, isWisp);
   return vec4<f32>(in.color * (falloff + core), 0.0);
 }
