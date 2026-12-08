@@ -26,7 +26,7 @@ export type RenderInit = M<
     snapshots: SnapshotBuffers;
     /** One port per worldgen worker, for the job pool. */
     worldgen: MessagePort[];
-    /** Receives view and input copies from sim and main when snapshots are null. */
+    /** Receives view copies from sim when snapshots.view is null. Input copies come from main as `snapshot` messages. */
     snapshotPort: MessagePort;
     obs: MessagePort;
   }
@@ -135,12 +135,55 @@ export type AnyMessage =
   | SnapshotCopy
   | ObsPortMessage;
 
-/** True if `x` looks like one of our messages of the current protocol version. */
-export function isMessage(x: unknown): x is AnyMessage {
+/** Every message type. The compiler fails this table if a union above gains or loses a type. */
+const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
+  init: true,
+  resize: true,
+  setRing: true,
+  setQuality: true,
+  snapshot: true,
+  ready: true,
+  firstFrame: true,
+  fatal: true,
+  setTimeScale: true,
+  setTime: true,
+  teleport: true,
+  setMode: true,
+  followPath: true,
+  view: true,
+  survey: true,
+  pathDone: true,
+  genTile: true,
+  genOverview: true,
+  cancel: true,
+  tileDone: true,
+  overviewDone: true,
+  jobFailed: true,
+  obs: true,
+};
+
+/** What every message has, whatever its type. */
+export interface MessageEnvelope {
+  v: typeof PROTOCOL_VERSION;
+  type: string;
+}
+
+/** True if `x` has the envelope of the current protocol version. Says nothing about its type. */
+export function isEnvelope(x: unknown): x is MessageEnvelope {
   return (
     typeof x === 'object' &&
     x !== null &&
     (x as { v?: unknown }).v === PROTOCOL_VERSION &&
     typeof (x as { type?: unknown }).type === 'string'
   );
+}
+
+/**
+ * True if `x` has the current envelope and a known message type. The payload fields are
+ * not checked: ports only ever connect our own threads, built from the same commit, so a
+ * wrong payload is a bug for the type checker and tests, not something to guard at run
+ * time. Use this to route by `type`; do not use it on data from outside the page.
+ */
+export function isMessage(x: unknown): x is AnyMessage {
+  return isEnvelope(x) && Object.hasOwn(MESSAGE_TYPES, x.type);
 }

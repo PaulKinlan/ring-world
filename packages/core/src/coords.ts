@@ -61,7 +61,11 @@ export function wrapTs(ts: number, level: number, circumferenceM: number): numbe
   return floorMod(ts, tilesAround(level, circumferenceM));
 }
 
-/** Absolute distance along the ring, metres, in [0, C) when pos is normalised. */
+/**
+ * Absolute distance along the ring, metres, in [0, C) when pos is normalised. Rounded to
+ * float64: on a great ring that is about 0.1 mm, so use it for display and coarse maths,
+ * never to find a tile (tileKeyAt) or a difference (deltaPosS).
+ */
 export function absS(pos: RingPos): number {
   return pos.ts0 * TILE_BASE_M + pos.s;
 }
@@ -114,7 +118,10 @@ export function deltaPosS(a: RingPos, b: RingPos, circumferenceM: number): numbe
 /** The tile of a level containing a position. */
 export function tileKeyAt(pos: RingPos, level: number, circumferenceM: number): TileKey {
   const edge = tileEdgeM(level);
-  const ts = Math.floor(absS(pos) / edge);
+  // From the tile index, not from absS: on a great ring ts0 * 64 + s needs more bits than a
+  // float64 has, and a position just short of a tile edge would round into the next tile.
+  const carry = Math.floor(pos.s / TILE_BASE_M);
+  const ts = Math.floor((pos.ts0 + carry) / (edge / TILE_BASE_M));
   return { level, ts: wrapTs(ts, level, circumferenceM), tu: Math.floor(pos.u / edge) };
 }
 
