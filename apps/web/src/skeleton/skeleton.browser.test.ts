@@ -8,7 +8,13 @@ import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { allFlags } from './flags.ts';
-import { SKELETON_HINT, type Skeleton, startSkeleton, statusText } from './wire.ts';
+import {
+  SKELETON_DEFAULT_FLAGS,
+  SKELETON_HINT,
+  type Skeleton,
+  startSkeleton,
+  statusText,
+} from './wire.ts';
 
 type View = Extract<SimToMain, { type: 'view' }>;
 
@@ -303,6 +309,29 @@ describe('defaults', () => {
     });
     expect(sk.app.flags).toContain('debug-grid');
     expect(urls.some((u) => u.includes('debug-grid'))).toBe(false);
+  });
+
+  it('has every M1 feature switched on so far on by default, each with an off switch', async () => {
+    for (const f of SKELETON_DEFAULT_FLAGS) {
+      const canvas = document.createElement('canvas');
+      const message = document.createElement('div');
+      document.body.append(canvas, message);
+      sk?.stop();
+      sk = startSkeleton({
+        canvas,
+        message,
+        location: { pathname: `/r/${RING}`, search: `?flags=no-${f}`, hash: '' },
+        history: { state: null, replaceState: () => {} },
+        telemetry: false,
+        reload: null,
+      });
+      expect(await sk.app.started).toBe(true);
+      expect(sk.app.flags).not.toContain(f);
+      for (const other of SKELETON_DEFAULT_FLAGS) {
+        if (other !== f) expect(sk.app.flags).toContain(other);
+      }
+    }
+    expect(SKELETON_DEFAULT_FLAGS).toContain('render-sky');
   });
 });
 

@@ -11,11 +11,12 @@ import { addressFromView } from '../world.ts';
 import { allFlags, type FeatureFlag, flagsOn } from './flags.ts';
 
 /**
- * Flags every worker gets until real content replaces them (removed by m1-integration):
- * the debug grid, so the page is never an empty black screen. `?flags=no-debug-grid`
- * turns it off.
+ * Flags every worker gets by default; `?flags=no-<flag>` turns one off, and none of them
+ * is written into the link. m1-integration (issue #40) switches the M1 features on here,
+ * one per pull request: `render-sky` (the sky, star and arch with the real overview).
+ * The debug grid stays on until the terrain is on by default.
  */
-export const SKELETON_DEFAULT_FLAGS: readonly string[] = ['debug-grid'];
+export const SKELETON_DEFAULT_FLAGS: readonly string[] = ['debug-grid', 'render-sky'];
 
 /** Shown once the first frame is drawn, until the player presses something. */
 export const SKELETON_HINT =
