@@ -143,7 +143,7 @@ groundwater, edited). The controller (swimming, 21), the survey pointer, life (1
 audio (25) and survival all ask it; nobody reads the river data directly. It runs on
 the CPU (gameplay is never decided on the GPU) and checks edits first, then generation.
 
-**As built (task `sim-water`, 2026-12-08, behind `?flags=sim-water`).** A sim system
+**As built (task `sim-water`, 2026-12-08; on by default, `?flags=no-sim-water` turns it off).** A sim system
 (`packages/sim/src/water/`, order 50) samples `waterAt` under the player each walk tick into a
 `WaterState` (kind, depth over the bed, depth at the feet, flow, mode). The controller then:
 walks as on land below 0.4 m; wades from 0.4 to 1.4 m, at 100% down to 40% of land speed with
