@@ -1,0 +1,279 @@
+// Pure physical & projection math for ?flags=scale-guide (#167).
+// Every formula derives directly from docs/design/01-physics-and-scale.md and IAU/SI constants.
+import type { RingSpec } from '@arcward/core';
+
+/** Mean Earth radius (m), IUGG / docs/design/01-physics-and-scale.md. */
+export const EARTH_RADIUS_M = 6_371_000;
+/** Mean Earth diameter (m). */
+export const EARTH_DIAMETER_M = 2 * EARTH_RADIUS_M;
+/** Earth surface area 4 * pi * R_earth^2 (m^2). */
+export const EARTH_SURFACE_AREA_M2 = 4 * Math.PI * EARTH_RADIUS_M * EARTH_RADIUS_M;
+/** IAU 2012 exact astronomical unit (m). */
+export const AU_M = 149_597_870_700;
+/** Full Moon reference apparent angular diameter (0.5 deg in radians). */
+export const MOON_ANGULAR_DIAMETER_RAD = (0.5 * Math.PI) / 180;
+/** Default camera vertical field of view matching packages/render/src/frame/camera.ts. */
+export const DEFAULT_FOV_Y_RAD = (60 * Math.PI) / 180;
+
+const RAD_TO_DEG = 180 / Math.PI;
+const DEG_TO_RAD = Math.PI / 180;
+
+/** Canonical along-arch elevations (deg) marked by the Scale Comparator. */
+export const SCALE_GUIDE_ELEVATIONS_DEG: readonly number[] = [15, 30, 45, 60, 90];
+
+export interface ScaleGuideTick {
+  readonly id: string;
+  /** Direction along the ring: +1 = spinward (+s), -1 = antispinward (-s), 0 = zenith (180 deg). */
+  readonly side: -1 | 0 | 1;
+  /** Apparent elevation above the local horizon (degrees, 15..90). */
+  readonly elevationDeg: number;
+  /** Central angle phi along the ring from the camera (radians, phi = 2 * elevation). */
+  readonly phiRad: number;
+  /** Straight-line chord distance 2 * R * sin(phi / 2) in metres. */
+  readonly distanceM: number;
+  /** Exact apparent angular width 2 * atan((W / 2) / distanceM) in radians. */
+  readonly apparentWidthRad: number;
+  /** Ratio of apparent arch width to the 0.5 deg full Moon. */
+  readonly moonRatio: number;
+  /** Apparent angular diameter of Earth placed at `distanceM`: 2 * atan(R_earth / distanceM). */
+  readonly earthAngularRad: number;
+  /** Compact architectural callout text for this tick. */
+  readonly label: string;
+}
+
+export interface RingScaleSummary {
+  /** Habitable surface area (C * W) in Earth surface areas. */
+  readonly habitableEarths: number;
+  /** Ring circumference in Earth diameters. */
+  readonly circumferenceEarths: number;
+  /** Ring width in Earth diameters. */
+  readonly widthEarths: number;
+  /** Distance to the opposite zenith arch (2 * R) in metres. */
+  readonly zenithDistanceM: number;
+  /** Apparent angular width of the zenith arch in radians. */
+  readonly zenithApparentWidthRad: number;
+  /** Zenith arch width divided by 0.5 deg full Moon. */
+  readonly zenithMoonRatio: number;
+  /** Apparent angular diameter of Earth placed at the zenith arch distance (rad). */
+  readonly zenithEarthAngularRad: number;
+  /** One-line D1 summary headline. */
+  readonly headline: string;
+}
+
+export interface ProjectedPoint {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
+/** Straight-line distance to the arch at central angle `phiRad` (01-physics-and-scale.md). */
+export function archDistanceM(radiusM: number, phiRad: number): number {
+  return 2 * Math.max(0, radiusM) * Math.sin(0.5 * Math.abs(phiRad));
+}
+
+/** Exact apparent angular width (rad) of a band of width `widthM` at chord distance `distanceM`. */
+export function apparentBandWidthRad(widthM: number, distanceM: number): number {
+  if (!(distanceM > 0) || !(widthM > 0)) return 0;
+  return 2 * Math.atan((0.5 * widthM) / distanceM);
+}
+
+/** Exact apparent angular diameter (rad) of Earth placed at `distanceM`. */
+export function earthAngularDiameterRad(distanceM: number): number {
+  if (!(distanceM > 0)) return 0;
+  return 2 * Math.atan(EARTH_RADIUS_M / distanceM);
+}
+
+/** Formats physical distance cleanly across km, M km, and AU. */
+export function formatMetricDistance(metres: number): string {
+  if (!Number.isFinite(metres) || metres < 0) return '0 km';
+  if (metres >= 0.5 * AU_M) {
+    const au = metres / AU_M;
+    return `${au >= 10 ? au.toFixed(1) : au.toFixed(2)} AU`;
+  }
+  const km = metres / 1000;
+  if (km >= 1_000_000) {
+    const mkm = km / 1_000_000;
+    return `${mkm >= 100 ? Math.round(mkm).toLocaleString('en-US') : mkm.toFixed(1)}M km`;
+  }
+  if (km >= 1000) return `${Math.round(km).toLocaleString('en-US')} km`;
+  return `${km >= 10 ? Math.round(km) : km.toFixed(1)} km`;
+}
+
+/** Formats an angle in degrees, switching to arcminutes below 0.25 deg for readability. */
+export function formatAngleDeg(rad: number): string {
+  if (!Number.isFinite(rad) || rad <= 0) return '0°';
+  const deg = rad * RAD_TO_DEG;
+  if (deg >= 10) return `${deg.toFixed(1)}°`;
+  if (deg >= 0.25) return `${deg.toFixed(2)}°`;
+  const arcmin = deg * 60;
+  if (arcmin >= 1) return `${arcmin.toFixed(1)}′`;
+  const arcsec = arcmin * 60;
+  return `${arcsec.toFixed(1)}″`;
+}
+
+/** Formats a scale ratio cleanly (e.g. `0.6×`, `3.6×`, `3.0M`, `12,000`). */
+export function formatScaleCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return Math.round(n).toLocaleString('en-US');
+  if (n >= 100) return Math.round(n).toLocaleString('en-US');
+  if (n >= 10) return n.toFixed(1);
+  if (n >= 0.1) return n.toFixed(2).replace(/\.?0+$/, '');
+  return n.toFixed(3).replace(/\.?0+$/, '');
+}
+
+/** Computes D1 whole-ring scale metrics grounded in `docs/design/01-physics-and-scale.md`. */
+export function ringScaleSummary(spec: RingSpec): RingScaleSummary {
+  const habitableEarths = (spec.circumferenceM * spec.widthM) / EARTH_SURFACE_AREA_M2;
+  const circumferenceEarths = spec.circumferenceM / EARTH_DIAMETER_M;
+  const widthEarths = spec.widthM / EARTH_DIAMETER_M;
+  const zenithDistanceM = 2 * spec.radiusM;
+  const zenithApparentWidthRad = apparentBandWidthRad(spec.widthM, zenithDistanceM);
+  const zenithMoonRatio = zenithApparentWidthRad / MOON_ANGULAR_DIAMETER_RAD;
+  const zenithEarthAngularRad = earthAngularDiameterRad(zenithDistanceM);
+
+  const areaLabel =
+    habitableEarths >= 100
+      ? `${formatScaleCount(habitableEarths)} Earths area`
+      : `${habitableEarths.toFixed(2)} Earths area`;
+  const headline =
+    `Zenith ${formatMetricDistance(zenithDistanceM)} · ` +
+    `${formatAngleDeg(zenithApparentWidthRad)} (${formatScaleCount(zenithMoonRatio)}× Moon) · ` +
+    areaLabel;
+
+  return {
+    habitableEarths,
+    circumferenceEarths,
+    widthEarths,
+    zenithDistanceM,
+    zenithApparentWidthRad,
+    zenithMoonRatio,
+    zenithEarthAngularRad,
+    headline,
+  };
+}
+
+/** Builds all along-arch scale ticks (+s spinward, -s antispinward, and 90 deg zenith). */
+export function buildScaleGuideTicks(spec: RingSpec): readonly ScaleGuideTick[] {
+  const out: ScaleGuideTick[] = [];
+  for (const elDeg of SCALE_GUIDE_ELEVATIONS_DEG) {
+    const phiRad = 2 * elDeg * DEG_TO_RAD;
+    const distanceM = archDistanceM(spec.radiusM, phiRad);
+    const apparentWidthRad = apparentBandWidthRad(spec.widthM, distanceM);
+    const moonRatio = apparentWidthRad / MOON_ANGULAR_DIAMETER_RAD;
+    const earthAngularRad = earthAngularDiameterRad(distanceM);
+    const baseLabel =
+      elDeg === 90
+        ? `Zenith · ${formatMetricDistance(distanceM)} · ${formatAngleDeg(apparentWidthRad)}`
+        : `${elDeg}° · ${formatMetricDistance(distanceM)} · ${formatAngleDeg(apparentWidthRad)}`;
+
+    if (elDeg === 90) {
+      out.push({
+        id: 'zenith',
+        side: 0,
+        elevationDeg: 90,
+        phiRad: Math.PI,
+        distanceM,
+        apparentWidthRad,
+        moonRatio,
+        earthAngularRad,
+        label: baseLabel,
+      });
+    } else {
+      for (const side of [1, -1] as const) {
+        out.push({
+          id: `${side > 0 ? 'p' : 'm'}${elDeg}`,
+          side,
+          elevationDeg: elDeg,
+          phiRad,
+          distanceM,
+          apparentWidthRad,
+          moonRatio,
+          earthAngularRad,
+          label: baseLabel,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Projects a camera-relative local-frame direction `(dx, dy, dz)` (+x = +s, +y = +u, +z = +h)
+ * into viewport CSS pixels matching `packages/render/src/frame/camera.ts`.
+ */
+export function projectLocalDir(
+  dx: number,
+  dy: number,
+  dz: number,
+  yawRad: number,
+  pitchRad: number,
+  fovYRad: number,
+  widthPx: number,
+  heightPx: number,
+  out: ProjectedPoint,
+): ProjectedPoint {
+  if (!(widthPx > 0) || !(heightPx > 0)) {
+    out.x = 0;
+    out.y = 0;
+    out.visible = false;
+    return out;
+  }
+  const cy = Math.cos(yawRad);
+  const sy = Math.sin(yawRad);
+  const cp = Math.cos(pitchRad);
+  const sp = Math.sin(pitchRad);
+
+  const wClip = dx * (cp * cy) + dy * (cp * sy) + dz * sp;
+  if (wClip <= 0.05) {
+    out.x = 0;
+    out.y = 0;
+    out.visible = false;
+    return out;
+  }
+
+  const f = 1 / Math.tan(0.5 * fovYRad);
+  const aspect = widthPx / heightPx;
+  const rx = -sy;
+  const ry = cy;
+  const ux = -sp * cy;
+  const uy = -sp * sy;
+  const uz = cp;
+
+  const ndcX = ((f / aspect) * (dx * rx + dy * ry)) / wClip;
+  const ndcY = (f * (dx * ux + dy * uy + dz * uz)) / wClip;
+  const x = (ndcX * 0.5 + 0.5) * widthPx;
+  const y = (0.5 - ndcY * 0.5) * heightPx;
+
+  out.x = x;
+  out.y = y;
+  out.visible = x >= -120 && x <= widthPx + 120 && y >= -80 && y <= heightPx + 80;
+  return out;
+}
+
+/** Projects a central angular radius (radians) to screen pixels at screen centre. */
+export function angularRadiusToPx(
+  angularRadiusRad: number,
+  fovYRad: number,
+  heightPx: number,
+): number {
+  if (!(angularRadiusRad > 0) || !(heightPx > 0) || !(fovYRad > 0)) return 0;
+  const clamped = Math.min(angularRadiusRad, Math.PI * 0.48);
+  return (Math.tan(clamped) / Math.tan(0.5 * fovYRad)) * (0.5 * heightPx);
+}
+
+/**
+ * Computes the camera-relative vector `(dx, dy, dz)` to a point on the inner ring arch
+ * at central angle `phiRad`, side (`+1` spinward, `-1` antispinward, `0` zenith), and
+ * across-ring offset `uOffsetM` (relative to the camera's `u`, in metres).
+ */
+export function archPointVector(
+  radiusM: number,
+  phiRad: number,
+  side: -1 | 0 | 1,
+  uOffsetM: number,
+): readonly [number, number, number] {
+  const s = side === 0 ? 0 : side * radiusM * Math.sin(phiRad);
+  const h = radiusM * (1 - Math.cos(phiRad));
+  return [s, uOffsetM, h];
+}

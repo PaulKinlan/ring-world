@@ -44,10 +44,13 @@ const CROSSING_BYTES = PACKED_CROSSING_BYTES;
 const LAKE_BYTES = PACKED_LAKE_BYTES;
 const FEATURE_BYTES = PACKED_FEATURE_BYTES;
 
-const pad4 = (x: number) => (x + 3) & ~3;
+const pad4 = (x: number) => x + ((4 - (x % 4)) % 4);
 
 /** Byte offsets of the packed per-cell sections inside a `packNetwork` buffer for `n = nx * ny`. */
 export function packedNetworkLayout(n: number) {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new RangeError('water network: invalid cell count');
+  }
   const flags = HEADER_BYTES;
   const down = flags + pad4(n);
   const ground = down + pad4(n);
@@ -165,6 +168,9 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
   const nl = v.getUint32(40, true);
   const nf = v.getUint32(44, true);
   const polyFloats = v.getUint32(48, true);
+  if (polyFloats % 2 !== 0) {
+    throw new RangeError('water network: odd lake polygon float count');
+  }
   const L = layout(n);
   const crossAt = L.end;
   const lakeAt = crossAt + nc * CROSSING_BYTES;
@@ -204,6 +210,9 @@ export function unpackNetwork(buf: ArrayBuffer): WaterNetwork {
     const o = lakeAt + k * LAKE_BYTES;
     const start = v.getUint32(o + 16, true);
     const count = v.getUint32(o + 20, true);
+    if (count % 2 !== 0 || start > polyFloats || count > polyFloats - start) {
+      throw new RangeError('water network: lake polygon out of bounds');
+    }
     const polygon = new Float32Array(count);
     for (let i = 0; i < count; i++) polygon[i] = v.getFloat32(polyAt + 4 * (start + i), true);
     lakes.push({

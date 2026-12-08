@@ -240,6 +240,16 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   if (!Number.isFinite(radiusM) || radiusM < 0) {
     throw new RangeError(`featuresNear: radiusM (${radiusM}) must be finite and >= 0`);
   }
+  if (
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h)
+  ) {
+    throw new RangeError(
+      `featuresNear: pos (${pos.ts0}, ${pos.s}, ${pos.u}, ${pos.h}) must be finite`,
+    );
+  }
   const cache = getWalkCache(ctx);
   const C = ctx.spec.circumferenceM;
   const absPos = posToAbsS(makeNormPos(ctx, pos.ts0 * TILE_BASE_M + pos.s, pos.u, pos.h));
@@ -274,14 +284,12 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   }
 
   const maxSecJ = Math.max(0, Math.ceil(ctx.spec.widthM / (2 * S) + 0.5) - 1);
-  const minSecJ = Math.max(
-    -maxSecJ,
-    Math.round(clamp(u - radiusM, -ctx.halfWidthM, ctx.halfWidthM) / S),
-  );
-  const hiSecJ = Math.min(
-    maxSecJ,
-    Math.round(clamp(u + radiusM, -ctx.halfWidthM, ctx.halfWidthM) / S),
-  );
+  const uLo = clamp(u - radiusM, -ctx.halfWidthM, ctx.halfWidthM);
+  const uHi = clamp(u + radiusM, -ctx.halfWidthM, ctx.halfWidthM);
+  const rawMinSecJ = Math.max(-maxSecJ, Math.ceil(uLo / S - 0.5));
+  const rawHiSecJ = Math.min(maxSecJ, Math.floor(uHi / S + 0.5));
+  const minSecJ = rawMinSecJ === 0 ? 0 : rawMinSecJ;
+  const hiSecJ = rawHiSecJ === 0 ? 0 : rawHiSecJ;
 
   for (const si of secISet) {
     for (let sj = minSecJ; sj <= hiSecJ; sj++) {

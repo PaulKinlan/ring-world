@@ -109,6 +109,13 @@ html, body {
   border: 1px solid rgb(255 255 255 / 0.28); background: rgb(10 13 20 / 0.6); color: #f3f6fb;
   font: 20px/1 system-ui, sans-serif; touch-action: manipulation;
 }
+/* With the phone layout (@arcward/ui adds .aw-phone) the right edge is a thumb zone and
+   the top left is free; without it (tablets, ?flags=no-ui-mobile-layout) the Ring panel
+   sits at the top left, so the button keeps the middle of the right edge. */
+body:has(.aw-ui.aw-phone) .aw-mobile-full {
+  left: max(0.6rem, env(safe-area-inset-left)); top: max(0.6rem, env(safe-area-inset-top));
+  right: auto; transform: none;
+}
 `;
 
 /**
@@ -186,14 +193,19 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     height: canvas.style.height,
   };
   let lastSize = '';
+  let disposed = false;
   const fit = (): void => {
+    if (disposed) return;
     const vv = win.visualViewport;
     const w = vv ? vv.width : win.innerWidth;
     const h = vv ? vv.height : win.innerHeight;
-    const x = vv ? vv.offsetLeft : 0;
-    const y = vv ? vv.offsetTop : 0;
+    const rawX = vv ? vv.offsetLeft : 0;
+    const rawY = vv ? vv.offsetTop : 0;
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
+    const x = Number.isFinite(rawX) ? rawX : 0;
+    const y = Number.isFinite(rawY) ? rawY : 0;
     const key = `${w}x${h}@${x},${y}`;
-    if (key === lastSize || w <= 0 || h <= 0) return;
+    if (key === lastSize) return;
     lastSize = key;
     canvas.style.left = `${x}px`;
     canvas.style.top = `${y}px`;
@@ -219,8 +231,10 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     hint.hidden = !(h > w);
   }
 
-  // Full screen again after the player leaves it (Android's back gesture does). It sits at
-  // the middle of the right edge, clear of the top and bottom corner panels.
+  // Full screen again after the player leaves it (Android's back gesture does). With the
+  // phone layout it sits in the top left corner: out of both thumb zones (the lower 60% of
+  // each side) and clear of the Menu button at the top right (task mobile-integration,
+  // #476). Without it, the middle of the right edge, clear of the corner panels (CSS above).
   const full = doc.createElement('button');
   full.type = 'button';
   full.className = 'aw-mobile-full';
@@ -233,10 +247,10 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   // Wake lock: held while visible, re-acquired when the page comes back.
   // At most one lock is held or being asked for; one that arrives after dispose is let go.
   let wantWake = false;
-  let disposed = false;
   let sentinel: SentinelLike | undefined;
   let pendingWake: Promise<StartResult> | undefined;
   const acquireWake = (): Promise<StartResult> => {
+    if (disposed) return Promise.resolve('skipped');
     if (sentinel && !sentinel.released) return Promise.resolve('ok');
     if (pendingWake) return pendingWake;
     const wl = win.navigator?.wakeLock;
@@ -259,10 +273,11 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     return pendingWake;
   };
   on(doc, 'visibilitychange', () => {
-    if (!wantWake || doc.visibilityState !== 'visible') return;
+    if (disposed || !wantWake || doc.visibilityState !== 'visible') return;
     if (sentinel && !sentinel.released) return;
     void acquireWake().then((r) => {
-      if (r !== 'ok') report('mobile.refused', { feature: 'wakeLock', result: r, again: true });
+      if (disposed || r === 'ok' || r === 'skipped') return;
+      report('mobile.refused', { feature: 'wakeLock', result: r, again: true });
     });
   });
   undo.push(() => {
@@ -274,6 +289,14 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
 
   let starting: Promise<Record<MobileFeature, StartResult>> | undefined;
   const start = (): Promise<Record<MobileFeature, StartResult>> => {
+    if (disposed) {
+      return Promise.resolve({
+        fullscreen: 'skipped',
+        orientation: 'skipped',
+        wakeLock: 'skipped',
+        audio: 'skipped',
+      });
+    }
     if (starting) return starting;
     // Everything that needs the tap's user activation is called before the first await.
     const root = doc.documentElement;
@@ -283,15 +306,24 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
           () => 'refused' as const,
         )
       : Promise.resolve('unsupported' as const);
-    let audio: StartResult = 'skipped';
+    let audioCall: Promise<StartResult> = Promise.resolve('skipped');
     if (opts.startAudio) {
       try {
         const r = opts.startAudio();
-        audio = 'ok';
-        if (r instanceof Promise)
-          r.catch(() => report('mobile.refused', { feature: 'audio', result: 'refused' }));
+        if (
+          r !== null &&
+          (typeof r === 'object' || typeof r === 'function') &&
+          typeof (r as PromiseLike<unknown>).then === 'function'
+        ) {
+          audioCall = Promise.resolve(r).then(
+            () => 'ok' as const,
+            () => 'refused' as const,
+          );
+        } else {
+          audioCall = Promise.resolve('ok');
+        }
       } catch {
-        audio = 'refused';
+        audioCall = Promise.resolve('refused');
       }
     }
     wantWake = true;
@@ -301,7 +333,9 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
       // The orientation lock needs full screen first.
       let orientation: StartResult = 'unsupported';
       const lock = win.screen?.orientation?.lock;
-      if (lock && fullscreen === 'ok') {
+      if (disposed) {
+        orientation = 'skipped';
+      } else if (lock && fullscreen === 'ok') {
         orientation = await lock.call(win.screen?.orientation, 'landscape').then(
           () => 'ok' as const,
           () => 'refused' as const,
@@ -309,20 +343,21 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
       } else if (lock) {
         orientation = 'skipped';
       }
-      const wakeLock = await wakeCall;
+      const [wakeLock, audio] = await Promise.all([wakeCall, audioCall]);
       const results: Record<MobileFeature, StartResult> = {
         fullscreen,
         orientation,
         wakeLock,
         audio,
       };
+      starting = undefined;
+      if (disposed) return results;
       for (const [feature, result] of Object.entries(results)) {
         if (result === 'refused' || result === 'unsupported') {
           report('mobile.refused', { feature, result });
         }
       }
       report('mobile.started', { ...results });
-      starting = undefined;
       // A refused request fires no fullscreenchange: offer the button again from here too.
       refreshFullButton();
       return results;
@@ -351,7 +386,7 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     full.hidden =
       disposed ||
       !doc.documentElement.requestFullscreen ||
-      doc.fullscreenElement !== null ||
+      doc.fullscreenElement != null ||
       button.isConnected;
   }
   on(doc, 'fullscreenchange', () => {

@@ -241,5 +241,68 @@ describe('star-class white balance and art dials', () => {
     expect(buf[4]).toBeCloseTo(1.02, 6);
     expect(buf[19]).toBe(0); // grain disabled when artDialGrain = 0
     expect(buf[23]).toBe(42);
+    expect(buf[29]).toBeCloseTo(1, 6);
+  });
+
+  it('applies cool-indigo shadow / warm-amber highlight grading strictly across eclipse penumbra (0 < sunVis < 1)', () => {
+    const noGrain = { ...DEFAULT_POST_DIALS, grain: 0 };
+    // Full day (sunVisible=1) and full eclipse/night (sunVisible=0) remain identical to ungraded baseline.
+    const dayShadow = evaluateTonemapCpu({
+      hdr: [0.02, 0.02, 0.02],
+      bloom: [0.02, 0.02, 0.02],
+      exposure: 1,
+      dials: noGrain,
+      uv: [0.5, 0.5],
+      sunVisible: 1,
+    });
+    const zeroOff = evaluateTonemapCpu({
+      hdr: [0.02, 0.02, 0.02],
+      bloom: [0.02, 0.02, 0.02],
+      exposure: 1,
+      dials: { ...noGrain, eclipsePenumbraTint: 0 },
+      uv: [0.5, 0.5],
+      sunVisible: 0.5,
+    });
+    expect(zeroOff).toEqual(dayShadow);
+
+    const nightShadow = evaluateTonemapCpu({
+      hdr: [0.02, 0.02, 0.02],
+      bloom: [0.02, 0.02, 0.02],
+      exposure: 1,
+      dials: noGrain,
+      uv: [0.5, 0.5],
+      sunVisible: 0,
+    });
+    expect(nightShadow).toEqual(dayShadow);
+
+    // Mid-penumbra (sunVisible = 0.5): low-luma shadows shift cooler (higher B/R ratio),
+    // high-luma highlights shift warmer amber (higher R/B ratio).
+    const penShadow = evaluateTonemapCpu({
+      hdr: [0.02, 0.02, 0.02],
+      bloom: [0.02, 0.02, 0.02],
+      exposure: 1,
+      dials: noGrain,
+      uv: [0.5, 0.5],
+      sunVisible: 0.5,
+    });
+    expect(penShadow[2] / penShadow[0]).toBeGreaterThan((dayShadow[2] / dayShadow[0]) * 1.12);
+
+    const dayHi = evaluateTonemapCpu({
+      hdr: [0.65, 0.65, 0.65],
+      bloom: [0.65, 0.65, 0.65],
+      exposure: 1,
+      dials: noGrain,
+      uv: [0.5, 0.5],
+      sunVisible: 1,
+    });
+    const penHi = evaluateTonemapCpu({
+      hdr: [0.65, 0.65, 0.65],
+      bloom: [0.65, 0.65, 0.65],
+      exposure: 1,
+      dials: noGrain,
+      uv: [0.5, 0.5],
+      sunVisible: 0.5,
+    });
+    expect(penHi[0] / penHi[2]).toBeGreaterThan((dayHi[0] / dayHi[2]) * 1.06);
   });
 });

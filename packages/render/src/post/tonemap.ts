@@ -54,6 +54,8 @@ export interface PostArtDials {
   readonly vignette: number;
   /** Scale right before the ACES fit (1.1 = demo default). */
   readonly preExposureScale: number;
+  /** Eclipse shadow-edge penumbra cool-indigo / warm-amber colour grade strength (1 = default, 0 = off). */
+  readonly eclipsePenumbraTint?: number;
 }
 
 export interface GradePreset {
@@ -149,6 +151,7 @@ export const DEFAULT_POST_DIALS: Readonly<PostArtDials> = {
   saturation: DEMO_SATURATION,
   vignette: DEMO_VIGNETTE,
   preExposureScale: DEMO_PRE_EXPOSURE_SCALE,
+  eclipsePenumbraTint: 1.0,
 };
 
 /** Full composed WGSL source for the final tone map and grade shader. */
@@ -297,6 +300,8 @@ export function evaluateTonemapCpu(opts: {
   readonly fragPos?: readonly [number, number];
   readonly grainSeed?: number;
   readonly gammaEncode?: boolean;
+  /** Optional `frame.sunDir.w` star visibility in `[0, 1]` for penumbra temperature grading (defaults to `1`). */
+  readonly sunVisible?: number;
 }): [number, number, number] {
   const d = opts.dials;
   const wb = opts.whiteBalance ?? d.whiteBalanceOverride ?? [1, 1, 1];
@@ -314,11 +319,20 @@ export function evaluateTonemapCpu(opts: {
   let g = Math.max((h1 * (1 - bloomMix) + b1 * bloomMix) * expScale * wb[1], 0);
   let b = Math.max((h2 * (1 - bloomMix) + b2 * bloomMix) * expScale * wb[2], 0);
 
+  const sunVis = clamp(opts.sunVisible ?? 1, 0, 1);
+  const penumbra = clamp(4 * sunVis * (1 - sunVis), 0, 1) * clamp(d.eclipsePenumbraTint ?? 1, 0, 2);
+  const sTintR = d.shadowTint[0] + (0.8 - d.shadowTint[0]) * 0.65 * penumbra;
+  const sTintG = d.shadowTint[1] + (0.88 - d.shadowTint[1]) * 0.65 * penumbra;
+  const sTintB = d.shadowTint[2] + (1.24 - d.shadowTint[2]) * 0.65 * penumbra;
+  const hTintR = d.highlightTint[0] + (1.18 - d.highlightTint[0]) * 0.65 * penumbra;
+  const hTintG = d.highlightTint[1] + (0.96 - d.highlightTint[1]) * 0.65 * penumbra;
+  const hTintB = d.highlightTint[2] + (0.78 - d.highlightTint[2]) * 0.65 * penumbra;
+
   const lumaIn = luminanceRec709(r, g, b);
   const splitT = smoothstep(0.05, 0.6, lumaIn);
-  r *= d.shadowTint[0] + (d.highlightTint[0] - d.shadowTint[0]) * splitT;
-  g *= d.shadowTint[1] + (d.highlightTint[1] - d.shadowTint[1]) * splitT;
-  b *= d.shadowTint[2] + (d.highlightTint[2] - d.shadowTint[2]) * splitT;
+  r *= sTintR + (hTintR - sTintR) * splitT;
+  g *= sTintG + (hTintG - sTintG) * splitT;
+  b *= sTintB + (hTintB - sTintB) * splitT;
 
   [r, g, b] = acesFitted([r * d.preExposureScale, g * d.preExposureScale, b * d.preExposureScale]);
 
@@ -423,7 +437,7 @@ export function packTonemapParams(out: Float32Array, input: PackTonemapInputs): 
   out[27] = input.useFrameArtDials ? 1 : 0;
 
   out[28] = input.useFrameExposureComp ? 1 : 0;
-  out[29] = 0;
+  out[29] = clamp(d.eclipsePenumbraTint ?? 1, 0, 2);
   out[30] = 0;
   out[31] = 0;
 }

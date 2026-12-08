@@ -3,10 +3,15 @@ import { parseFlags } from './flags.ts';
 import {
   type AnyMessage,
   type DebugHop,
+  type FrameCaptureRequest,
+  type FrameCaptureResult,
   isEnvelope,
   isMessage,
+  type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
+  type RenderToMain,
+  type ShaderDebugMode,
   type SimToMain,
 } from './messages.ts';
 
@@ -33,6 +38,11 @@ describe('messages', () => {
       'resize',
       'setRing',
       'setQuality',
+      'setShaderDebug',
+      'probeShaderDebug',
+      'shaderDebugProbe',
+      'captureFrame',
+      'capturedFrame',
       'snapshot',
       'ready',
       'firstFrame',
@@ -85,6 +95,64 @@ describe('messages', () => {
       })();
       expect(label.startsWith(hop.kind)).toBe(true);
     }
+  });
+
+  it('recognises shader-debug mode and pixel-probe messages (#265)', () => {
+    const modes: readonly ShaderDebugMode[] = ['split', 'depth', 'normals', 'distance'];
+    for (const mode of modes) {
+      const m: MainToRender = { v: PROTOCOL_VERSION, type: 'setShaderDebug', mode, splitX: 0.5 };
+      expect(isMessage(m)).toBe(true);
+    }
+    const req: MainToRender = {
+      v: PROTOCOL_VERSION,
+      type: 'probeShaderDebug',
+      normX: 0.5,
+      normY: 0.5,
+    };
+    expect(isMessage(req)).toBe(true);
+    const res: RenderToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'shaderDebugProbe',
+      normX: 0.5,
+      normY: 0.5,
+      depth: 0.25,
+      distanceM: 0.2,
+      worldPos: [0, 0, -0.2],
+      normal: [0, 0, 1],
+    };
+    expect(isMessage(res)).toBe(true);
+  });
+
+  it('recognises one-shot frame capture request and result messages (#251)', () => {
+    const req: Extract<MainToRender, { type: 'captureFrame' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'captureFrame',
+      id: 1,
+      scale: 2,
+      maxDim: 4096,
+    } satisfies { v: typeof PROTOCOL_VERSION; type: 'captureFrame' } & FrameCaptureRequest;
+    expect(isMessage(req)).toBe(true);
+
+    const ok: Extract<RenderToMain, { type: 'capturedFrame' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id: 1,
+      width: 2,
+      height: 1,
+      rgba: new ArrayBuffer(8),
+    } satisfies { v: typeof PROTOCOL_VERSION; type: 'capturedFrame' } & FrameCaptureResult;
+    expect(isMessage(ok)).toBe(true);
+
+    const fail: RenderToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id: 2,
+      width: 0,
+      height: 0,
+      rgba: null,
+      error: 'device lost',
+    };
+    expect(isMessage(fail)).toBe(true);
   });
 });
 

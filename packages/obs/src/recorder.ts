@@ -65,6 +65,7 @@ let spansDropped = 0;
 
 const hists = new Map<string, Hist>();
 const counts = new Map<string, number>();
+const gauges = new Map<string, number>();
 let pending: ObsRecord[] = [];
 
 const perf = globalThis.performance;
@@ -131,6 +132,7 @@ export function stopObs(): void {
   pending = [];
   hists.clear();
   counts.clear();
+  gauges.clear();
 }
 
 function push(r: ObsRecord): void {
@@ -163,6 +165,8 @@ export function flushObs(): void {
   }
   for (const [n, v] of counts) out.push({ k: 'count', n, th: thread, t, v });
   counts.clear();
+  for (const [n, v] of gauges) out.push({ k: 'count', n, th: thread, t, v });
+  gauges.clear();
   if (perf.now() - lastHistFlush >= HIST_FLUSH_MS) flushHists(out, t);
   if (out.length > 0) deliver(out);
 }
@@ -305,7 +309,15 @@ export const obs = {
   /** Adds `v` to a counter; the sum over each flush interval is sent. */
   count(name: string, v: number): void {
     if (!active) return;
+    if (gauges.size > 0) gauges.delete(name);
     counts.set(name, (counts.get(name) ?? 0) + v);
+  },
+
+  /** Sets an instantaneous gauge; only the latest value per flush interval is sent. */
+  gauge(name: string, v: number): void {
+    if (!active) return;
+    if (counts.size > 0) counts.delete(name);
+    gauges.set(name, v);
   },
 
   /** Something notable happened. */

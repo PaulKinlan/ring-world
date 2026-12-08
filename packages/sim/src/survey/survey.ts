@@ -8,7 +8,14 @@ import {
   type SurveyResult,
   type Water,
 } from '@arcward/core';
-import { type RingContext, raycastGround, sampleCoarse } from '@arcward/worldgen';
+import {
+  type RingContext,
+  raycastGround,
+  raycastVolume,
+  sampleCoarse,
+  type VolumeStore,
+} from '@arcward/worldgen';
+import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
 
@@ -49,20 +56,22 @@ function bandRaySpan(
   return tEnd > tStart ? [tStart, tEnd] : null;
 }
 
+export interface SurveyQueryOutput {
+  result: SurveyResult;
+  hitPos?: RingPos;
+  hitDistM?: number;
+}
+
 /**
- * Runs one survey query from `view`:
- * 1. Casts against full-detail terrain (`raycastGround`) over the ray interval inside the
- *    ring's `[-widthM/2, +widthM/2]` band up to `groundSurveyRangeM`, so rays near or beyond
- *    a rim never hit extrapolated terrain outside the ring.
- * 2. If that misses, intersects the ray with the ring cylinder (`intersectRingArch`) and
- *    looks up `sampleCoarse` to identify the arch sector, material and distance.
- * 3. Otherwise reports open sky (`{ kind: 'sky' }`).
+ * Runs one survey query from `view`, returning the `SurveyResult` along with the struck local
+ * ring coordinate when the ray hits terrain or surface water (used by `sim-atlas` ray snapping).
  */
-export function surveyView(
+export function surveyViewWithHit(
   ctx: RingContext,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
-): SurveyResult {
+  volumeStore?: VolumeStore | null,
+): SurveyQueryOutput {
   const dir = viewDirection(view.yaw, view.pitch);
   const halfW = ctx.spec.widthM * 0.5;
   const span = bandRaySpan(view.pos.u, dir[1], halfW, groundSurveyRangeM(ctx.spec));
@@ -80,7 +89,10 @@ export function surveyView(
             ctx.spec.circumferenceM,
           )
         : view.pos;
-    const groundHit = raycastGround(ctx, startPos, dir, tEnd - tStart);
+    const groundHit =
+      volumeStore && volumeStore.editedChunkCount > 0
+        ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
+        : raycastGround(ctx, startPos, dir, tEnd - tStart);
     const hitGround = groundHit.hit && Math.abs(groundHit.pos.u) <= halfW + 1e-6;
     const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
     // Water is found on its own along the ray, so water in front of a dry far bank, or
@@ -88,11 +100,15 @@ export function surveyView(
     const wet = water ? firstWaterOnRay(ctx.spec, view.pos, dir, tStart, groundDistM, water) : null;
     if (wet) {
       return {
-        kind: 'ground',
-        sector: sectorNameAt(ctx.spec, absS(wet.pos), wet.pos.u),
-        material: ctx.materialIds.water,
-        distanceM: wet.t,
-        water: { kind: wet.kind, depthM: wet.depthM },
+        result: {
+          kind: 'ground',
+          sector: sectorNameAt(ctx.spec, absS(wet.pos), wet.pos.u),
+          material: ctx.materialIds.water,
+          distanceM: wet.t,
+          water: { kind: wet.kind, depthM: wet.depthM },
+        },
+        hitPos: wet.pos,
+        hitDistM: wet.t,
       };
     }
     if (hitGround) {
@@ -105,7 +121,7 @@ export function surveyView(
       // Water too thin for the march to catch: report it where the ray lands.
       const atHit = water ? surfaceWater(water, groundHit.pos) : null;
       if (atHit) result.water = { kind: atHit.kind, depthM: atHit.depthM };
-      return result;
+      return { result, hitPos: groundHit.pos, hitDistM: groundDistM };
     }
   }
 
@@ -113,14 +129,34 @@ export function surveyView(
   if (archHit) {
     const coarse = sampleCoarse(ctx, archHit.sNorm, archHit.uNorm);
     return {
-      kind: 'arch',
-      sector: sectorNameAt(ctx.spec, archHit.absSM, archHit.uM),
-      material: coarse.material,
-      distanceM: archHit.distanceM,
+      result: {
+        kind: 'arch',
+        sector: sectorNameAt(ctx.spec, archHit.absSM, archHit.uM),
+        material: coarse.material,
+        distanceM: archHit.distanceM,
+      },
     };
   }
 
-  return { kind: 'sky' };
+  return { result: { kind: 'sky' } };
+}
+
+/**
+ * Runs one survey query from `view`:
+ * 1. Casts against full-detail terrain (`raycastGround`) over the ray interval inside the
+ *    ring's `[-widthM/2, +widthM/2]` band up to `groundSurveyRangeM`, so rays near or beyond
+ *    a rim never hit extrapolated terrain outside the ring.
+ * 2. If that misses, intersects the ray with the ring cylinder (`intersectRingArch`) and
+ *    looks up `sampleCoarse` to identify the arch sector, material and distance.
+ * 3. Otherwise reports open sky (`{ kind: 'sky' }`).
+ */
+export function surveyView(
+  ctx: RingContext,
+  view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
+  water?: Water | null,
+  volumeStore?: VolumeStore | null,
+): SurveyResult {
+  return surveyViewWithHit(ctx, view, water, volumeStore).result;
 }
 
 function surfaceWater(
@@ -128,7 +164,15 @@ function surfaceWater(
   p: RingPos,
 ): { kind: SurveyWater['kind']; surfaceM: number; depthM: number } | null {
   const w = water.waterAt(p.ts0, p.s, p.u);
-  if (w.kind === 'none' || w.kind === 'groundwater' || !(w.depthM > 0)) return null;
+  if (
+    w.kind === 'none' ||
+    w.kind === 'groundwater' ||
+    !Number.isFinite(w.depthM) ||
+    !(w.depthM > 0) ||
+    !Number.isFinite(w.surfaceM)
+  ) {
+    return null;
+  }
   return { kind: w.kind, surfaceM: w.surfaceM, depthM: w.depthM };
 }
 
@@ -165,7 +209,7 @@ function firstWaterOnRay(
     p.s = from.s + dir[0] * t;
     p.u = from.u + dir[1] * t;
     p.h = from.h + dir[2] * t;
-    normalisePos(p, C);
+    wrapPos(p, C);
     const w = surfaceWater(water, p);
     return w && p.h <= w.surfaceM ? w : null;
   };

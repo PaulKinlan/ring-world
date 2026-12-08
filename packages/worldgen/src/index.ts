@@ -31,6 +31,48 @@ export {
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
 export {
+  applyCellDelta,
+  buildFoodWeb,
+  type CreateEcologyGridOptions,
+  commitEcologyStep,
+  computeEcologyConfigHash,
+  computeEcologyLayout,
+  createEcologyGrid,
+  createSeasonForcing,
+  decodeEcologyStateInto,
+  deriveSeasonCycle,
+  ECOLOGY_CODEC_MAGIC,
+  ECOLOGY_CODEC_VERSION,
+  ECOLOGY_DEFAULT_MAX_CELLS,
+  ECOLOGY_DEFAULT_STEP_GAME_S,
+  ECOLOGY_DEFAULT_WARMUP_STEPS,
+  ECOLOGY_FLAG,
+  ECOLOGY_MAX_SPECIES,
+  ECOLOGY_MIN_COLS,
+  ECOLOGY_MIN_ROWS,
+  ECOLOGY_Q_MAX,
+  ECOLOGY_ROLE_ID,
+  type EcologyFoodWeb,
+  type EcologyGrid,
+  type EcologyGridLayout,
+  type EcologyLayoutOptions,
+  type EcologySpeciesEntry,
+  type EcologyStepConfig,
+  ecologyCellIndex,
+  encodeEcologyState,
+  evalSeasonForcing,
+  type FoodWebLink,
+  HABITAT_ID,
+  type SampleEcologyOptions,
+  type SeasonCycle,
+  type SeasonForcing,
+  sampleEcologyInto,
+  setCellDamage,
+  stepEcologyCols,
+  stepEcologyGrid,
+  totalSpeciesMass,
+} from './ecology/index.ts';
+export {
   featuresNear,
   type SectorBounds,
   sectorBoundsFor,
@@ -47,6 +89,35 @@ export {
 } from './life/placement/density.ts';
 export { placePlants } from './life/placement/place.ts';
 export { growTree } from './life/shapes/grow.ts';
+export {
+  type AssemblageMember,
+  type Biosphere,
+  type ClimateAffinity,
+  DRIFTER_STRANGENESS_THRESHOLD,
+  type DuskResponse,
+  deriveLineage,
+  deriveSpecies,
+  type EcologicalRole,
+  type FloraBodyPlan,
+  type Gait,
+  generateBiosphere,
+  generateTreeOfLife,
+  gravityHeightScale,
+  type Habitat,
+  type KingdomId,
+  type Lineage,
+  MAX_LINEAGES,
+  MIN_LINEAGES,
+  type ProvinceAssemblage,
+  provinceAssemblage,
+  type Species,
+  type SurfaceKind,
+  type SurvivalHooks,
+  type Symmetry,
+  TREE_OF_LIFE_FLAG,
+  type TreeOfLife,
+  type TreeOfLifeOptions,
+} from './life/tree-of-life/index.ts';
 export {
   addNetworkToOverview,
   addPackedNetworkToOverview,
@@ -66,6 +137,27 @@ export {
   overviewTexelCoords,
   splitOverviewRows,
 } from './overview/overview.ts';
+export {
+  type ApplyOverviewPlantsOptions,
+  applyOverviewPlants,
+  buildOverviewPlantPalette,
+  createOverviewPlantSample,
+  OVERVIEW_GROUNDCOVER_CANOPY_GAIN,
+  OVERVIEW_PLANT_ALT_END_M,
+  OVERVIEW_PLANT_ALT_START_M,
+  OVERVIEW_PLANT_HALF_SAT,
+  OVERVIEW_PLANT_MAX_BLEND,
+  OVERVIEW_PLANT_SHORE_HEIGHT_M,
+  OVERVIEW_PLANT_SHORE_MIN,
+  OVERVIEW_PLANTS_FLAG,
+  OVERVIEW_TREE_BARK_WEIGHT,
+  OVERVIEW_TREE_CANOPY_GAIN,
+  type OverviewPlantBlendOptions,
+  type OverviewPlantPalette,
+  type OverviewPlantPaletteOptions,
+  type OverviewPlantSample,
+  sampleOverviewPlantColorInto,
+} from './overview/plants/index.ts';
 export { groundFor } from './terrain/ground.ts';
 export {
   baseHeightAt,
@@ -78,6 +170,7 @@ export {
 } from './terrain/layers.ts';
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
+export * from './volume/index.ts';
 export { createWater } from './water/index.ts';
 export { unpackNetwork } from './water/network/pack.ts';
 export {

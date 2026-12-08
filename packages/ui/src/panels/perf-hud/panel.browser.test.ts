@@ -11,8 +11,9 @@ import { mountFake } from '../../test-mount.ts';
 
 const SUMMARY_RE = /Main thread [\d.]+ ms avg, \d+ fps/;
 // perf-hud invalidates on a 250 ms interval and needs 2 rAF ticks plus a ResizeObserver callback;
-// poll with 12x headroom (>10x per AGENTS.md rule 9) rather than asserting after a fixed sleep.
-const MEASURED_TIMEOUT_MS = 3000;
+// under concurrent 2-core CI (`pnpm check:all --concurrency=3`), SwiftShader load can stall initial
+// rAF delivery past 3 s (#549), so wait up to 15 s without loosening the measured-state assertions.
+const MEASURED_TIMEOUT_MS = 15_000;
 
 async function waitForMeasuredGraph(
   ui: { flush(): void },
@@ -193,5 +194,178 @@ describe('perf-hud', () => {
       delete (canvas as { clientWidth?: number }).clientWidth;
       delete (canvas as { clientHeight?: number }).clientHeight;
     }
+  });
+
+  it('plots a click-selected pass sparkline and toggles selection back off (#288)', async () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    const el = panel('perf-hud');
+    const canvas = el.querySelector('canvas') as HTMLCanvasElement;
+    await waitForMeasuredGraph(ui, el, canvas);
+
+    ui.sink.write([
+      hist('render', gpuPassMetric('sky'), 1.2),
+      hist('render', gpuPassMetric('terrain'), 3.4),
+    ]);
+    ui.flush();
+
+    const inspect = el.querySelector<HTMLElement>('.aw-hud-inspect') as HTMLElement;
+    expect(inspect.hidden).toBe(true);
+
+    const skyRow = el.querySelector<HTMLElement>('[data-metric="sky"]') as HTMLElement;
+    const skyBtn = skyRow.querySelector<HTMLButtonElement>('button.aw-name') as HTMLButtonElement;
+    skyRow.click();
+    ui.flush();
+
+    expect(skyRow.classList.contains('aw-selected')).toBe(true);
+    expect(skyBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(inspect.hidden).toBe(false);
+    expect(inspect.textContent).toContain('Inspecting sky:');
+    expect(inspect.textContent).toContain('1.20 ms');
+    expect(inspect.textContent).toContain('1 sample');
+
+    // Subsequent histogram arrivals append samples to the selected sparkline without replacing row nodes.
+    ui.sink.write([hist('render', gpuPassMetric('sky'), 2.4)]);
+    ui.flush();
+    expect(el.querySelector('[data-metric="sky"]')).toBe(skyRow);
+    expect(inspect.textContent).toContain('2.40 ms');
+    expect(inspect.textContent).toContain('2 samples');
+
+    // Second click deselects and hides the inspect caption cleanly.
+    skyBtn.click();
+    ui.flush();
+    expect(skyRow.classList.contains('aw-selected')).toBe(false);
+    expect(skyBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(inspect.hidden).toBe(true);
+  });
+
+  it('exports perf JSON via 1-click Copy JSON and falls back cleanly if clipboard refuses (#288)', async () => {
+    const copied: string[] = [];
+    let shouldFail = false;
+    const { panel, ui } = mountFake({
+      origin: 'https://arcward.example',
+      copyText: async (text) => {
+        if (shouldFail) throw new Error('denied');
+        copied.push(text);
+      },
+    });
+    ui.toggleHud(true);
+    ui.sink.write([
+      {
+        k: 'event',
+        n: 'gpu',
+        th: 'render',
+        t: Date.now(),
+        d: { vendor: 'apple', architecture: 'metal-3', timestamps: true },
+      },
+      {
+        k: 'event',
+        n: 'quality.start',
+        th: 'main',
+        t: Date.now(),
+        d: { quality: 'high', reason: 'default' },
+      },
+      hist('render', gpuPassMetric('sky'), 1.6),
+      { k: 'count', n: tilesMetric('queue'), th: 'render', t: Date.now(), v: 5 },
+    ]);
+    ui.flush();
+
+    const el = panel('perf-hud');
+    const copyBtn = el.querySelector<HTMLButtonElement>('button.aw-hud-copy') as HTMLButtonElement;
+    copyBtn.click();
+    await vi.waitFor(() => {
+      expect(copied.length).toBe(1);
+    });
+
+    const parsed = JSON.parse(copied[0] ?? '{}') as {
+      url: string;
+      adapter: Record<string, unknown> | null;
+      quality: string | null;
+      histograms: Record<string, { p95: number; p50: number; status: string }>;
+      counters: Record<string, { value: number }>;
+    };
+    expect(parsed.url).toContain('https://arcward.example/r/');
+    expect(parsed.adapter).toEqual({
+      vendor: 'apple',
+      architecture: 'metal-3',
+      timestamps: true,
+    });
+    expect(parsed.quality).toBe('high');
+    expect(parsed.histograms['gpu.sky']?.p95).toBe(1.6);
+    expect(parsed.histograms['gpu.sky']?.p50).toBe(0.8);
+    expect(parsed.histograms['gpu.sky']?.status).toBe('ok');
+    expect(parsed.counters['tiles.queue (render)']?.value).toBe(5);
+
+    const copyBox = el.querySelector<HTMLInputElement>('input.aw-link') as HTMLInputElement;
+    expect(copyBox.hidden).toBe(true);
+
+    shouldFail = true;
+    copyBtn.click();
+    await vi.waitFor(() => {
+      expect(copyBox.hidden).toBe(false);
+    });
+    expect(copyBox.value).toContain('"gpu.sky"');
+  });
+
+  it('omits the quality bar when no quality callbacks are provided (#300)', () => {
+    const { panel, ui } = mountFake();
+    ui.toggleHud(true);
+    expect(panel('perf-hud').querySelector('[data-role="quality-bar"]')).toBeNull();
+  });
+
+  it('renders High/Low quality toggle and updates backing resolution in place (#300)', () => {
+    let current = { quality: 'high' as 'low' | 'high', width: 1920, height: 1080, dpr: 2 };
+    const listeners = new Set<(info: typeof current) => void>();
+    const switched: ('low' | 'high')[] = [];
+    const { panel, ui, root } = mountFake({
+      getQualityInfo: () => current,
+      subscribeQuality(fn) {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+      setQuality(q) {
+        switched.push(q);
+        current =
+          q === 'low'
+            ? { quality: 'low', width: 1440, height: 810, dpr: 1.5 }
+            : { quality: 'high', width: 1920, height: 1080, dpr: 2 };
+        for (const fn of listeners) fn(current);
+      },
+    });
+    ui.toggleHud(true);
+    const el = panel('perf-hud');
+    const badge = el.querySelector<HTMLElement>('[data-role="quality-res"]');
+    const highBtn = el.querySelector<HTMLButtonElement>('button[data-quality="high"]');
+    const lowBtn = el.querySelector<HTMLButtonElement>('button[data-quality="low"]');
+
+    expect(badge?.textContent).toBe('1920×1080 · high');
+    expect(highBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(lowBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    // Clicking already-active High is a no-op; clicking Low blurs focus, switches tier, and reuses the badge node.
+    highBtn?.click();
+    expect(switched).toEqual([]);
+
+    lowBtn?.focus();
+    lowBtn?.click();
+    expect(document.activeElement).not.toBe(lowBtn);
+    expect(switched).toEqual(['low']);
+    expect(el.querySelector('[data-role="quality-res"]')).toBe(badge);
+    expect(badge?.textContent).toBe('1440×810 · low');
+    expect(lowBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(highBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(root.querySelector('.aw-toast')?.textContent).toBe('Render quality · Low');
+
+    // External resize updates the same badge node without allocating a new element.
+    current = { quality: 'low', width: 1200, height: 675, dpr: 1.5 };
+    for (const fn of listeners) fn(current);
+    expect(el.querySelector('[data-role="quality-res"]')).toBe(badge);
+    expect(badge?.textContent).toBe('1200×675 · low');
+    expect(listeners.size).toBe(1);
+
+    ui.destroy();
+    expect(listeners.size).toBe(0);
   });
 });
