@@ -1,16 +1,19 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readBaselineBeforeSave } from './cli.ts';
 import {
   assertHealthySceneReport,
+  awaitShotReady,
   browserLaunchOptions,
   buildRunnerUrl,
   HEADED_GPU_ARGS,
   headlessGpuArgs,
   parseStandaloneScriptMetadata,
   resolveGpuScriptHeadless,
+  runCaptureWithVideoCleanup,
+  type ShotReadyResult,
   standaloneScriptArgs,
   validateShotReady,
 } from './runner.ts';
@@ -191,5 +194,86 @@ describe('runner validation helpers', () => {
     expect(resolveGpuScriptHeadless(new Map([['headed', '1']]), 'darwin')).toBe(false);
     expect(resolveGpuScriptHeadless(new Map(), 'linux')).toBe(false);
     expect(resolveGpuScriptHeadless(new Map([['headless', '1']]), 'linux')).toBe(true);
+  });
+
+  it('waits for __arcwardShotReady via waitForFunction before evaluating (#625)', async () => {
+    const events: string[] = [];
+    const expected: ShotReadyResult = {
+      adapter: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' },
+      isSoftwareAdapter: false,
+      firstFrameMs: 80,
+      errors: [],
+    };
+    const fakePage = {
+      async waitForFunction(_fn: () => unknown, _arg?: unknown, options?: { timeout?: number }) {
+        events.push(`wait:${options?.timeout}`);
+      },
+      async evaluate<R>() {
+        events.push('evaluate');
+        return expected as unknown as R;
+      },
+    };
+
+    const res = await awaitShotReady(fakePage, 12_345);
+    expect(events).toEqual(['wait:12345', 'evaluate']);
+    expect(res).toEqual(expected);
+
+    const failingPage = {
+      async waitForFunction() {
+        throw new Error('Timeout 5000ms exceeded');
+      },
+      async evaluate<R>() {
+        events.push('unexpected-evaluate');
+        return undefined as unknown as R;
+      },
+    };
+    await expect(awaitShotReady(failingPage, 5_000)).rejects.toThrow(/Timeout 5000ms/);
+    expect(events).not.toContain('unexpected-evaluate');
+  });
+
+  it('cleans up partial .webm recording and closes page/context when capture throws (#625)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-bench-video-'));
+    const partialPath = join(dir, 'partial-capture.webm');
+    writeFileSync(partialPath, 'partial-webm');
+    const calls: string[] = [];
+    try {
+      const fakeCtx = {
+        async newPage() {
+          return {
+            video() {
+              return {
+                async path() {
+                  return partialPath;
+                },
+              };
+            },
+            async close() {
+              calls.push('page.close');
+            },
+          };
+        },
+        async close() {
+          calls.push('ctx.close');
+        },
+      };
+
+      await expect(
+        runCaptureWithVideoCleanup(fakeCtx, async () => {
+          throw new Error('goto failed');
+        }),
+      ).rejects.toThrow('goto failed');
+      expect(calls).toEqual(['page.close', 'ctx.close']);
+      expect(existsSync(partialPath)).toBe(false);
+
+      // Success path preserves the finalized video file and returns its path.
+      writeFileSync(partialPath, 'complete-webm');
+      calls.length = 0;
+      const ok = await runCaptureWithVideoCleanup(fakeCtx, async () => 'done');
+      expect(ok).toEqual({ result: 'done', videoPath: partialPath });
+      expect(calls).toEqual(['page.close', 'ctx.close']);
+      expect(existsSync(partialPath)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

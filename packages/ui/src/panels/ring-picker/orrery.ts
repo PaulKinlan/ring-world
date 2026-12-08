@@ -1,0 +1,139 @@
+// Pure geometry & SVG projection helpers for the Pocket Orrery widget inside `ring-picker` (#177).
+import type { UiRing } from '../../types.ts';
+
+const TWO_PI = Math.PI * 2;
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+
+export const ORRERY_SIZE = 104;
+export const ORRERY_CENTER = ORRERY_SIZE / 2;
+export const ORRERY_RING_R = 40;
+export const ORRERY_PHASE_R = 21;
+
+export interface OrreryGeometry {
+  /** Whether the camera look ray hits the opposite ring cylinder arch (vs open sky overhead/rim). */
+  readonly hitsArch: boolean;
+  /** Observer marker coordinates in SVG space (always at the inner-rim bottom `(cx, cy + ringR)`). */
+  readonly observerX: number;
+  readonly observerY: number;
+  /** Sightline endpoint in SVG space (`hitsArch ? archHit : skyEndpoint`). */
+  readonly rayEndX: number;
+  readonly rayEndY: number;
+  /** Straight-line distance along the sightline to the arch (metres), or `null` when missing arch. */
+  readonly chordDistanceM: number | null;
+  /** Central angular offset round the ring from the observer (`-180..180` deg), or `null`. */
+  readonly archPhiDeg: number | null;
+  /** Apparent angular width of the ring band at `chordDistanceM` (or antipode when `null`), deg. */
+  readonly archApparentWidthDeg: number;
+  /** Moving phase/shadow marker coordinates along the inner orbital ring (`r = ORRERY_PHASE_R`). */
+  readonly phaseX: number;
+  readonly phaseY: number;
+  /** Local sunlit weight in `[0, 1]` (`1` at noon `dayFraction = 0.5`, `0` at midnight). */
+  readonly daylight: number;
+  /** Compact human-readable caption below the SVG schematic. */
+  readonly summary: string;
+}
+
+/** Formats apparent angular width compactly without lying on tiny Niven rings. */
+export function formatArchAngularWidth(deg: number): string {
+  if (!Number.isFinite(deg) || deg <= 0) return '0°';
+  if (deg >= 1) return `${deg.toFixed(1)}°`;
+  const arcmin = deg * 60;
+  if (arcmin >= 1) return `${arcmin.toFixed(1)}'`;
+  const arcsec = arcmin * 60;
+  return `${arcsec.toFixed(1)}"`;
+}
+
+/** Computes exact 2D ring cross-section coordinates for the observer, star phase, and sightline. */
+export function computeOrreryGeometry(
+  ring: Pick<UiRing, 'radiusM' | 'widthM'>,
+  dayFraction: number,
+  look?: readonly [number, number],
+  formatDist?: (m: number) => string,
+): OrreryGeometry {
+  const cx = ORRERY_CENTER;
+  const cy = ORRERY_CENTER;
+  const observerX = cx;
+  const observerY = cy + ORRERY_RING_R;
+
+  const yawRad = (look?.[0] ?? 0) * DEG_TO_RAD;
+  const pitchRad = (look?.[1] ?? 0) * DEG_TO_RAD;
+  const cp = Math.cos(pitchRad);
+  const dx = cp * Math.cos(yawRad);
+  const dy = cp * Math.sin(yawRad);
+  const dz = Math.sin(pitchRad);
+
+  const R = ring.radiusM > 0 ? ring.radiusM : 1;
+  const halfWOverR = (ring.widthM > 0 ? ring.widthM * 0.5 : 0) / R;
+  const a2 = dx * dx + dz * dz;
+
+  let hitsArch = false;
+  let rayEndX = cx;
+  let rayEndY = observerY;
+  let chordDistanceM: number | null = null;
+  let archPhiDeg: number | null = null;
+
+  if (dz > 1e-4 && a2 > 1e-8) {
+    // Observer sits at normalized `(0, -1)` looking in `(dx, dz)` inside unit ring circle.
+    const tArch = (2 * dz) / a2;
+    const hitX = tArch * dx;
+    const hitZ = -1 + tArch * dz;
+    const lateralOverR = Math.abs(tArch * dy);
+    if (lateralOverR <= halfWOverR) {
+      hitsArch = true;
+      chordDistanceM = tArch * R;
+      const phi = Math.atan2(hitX, -hitZ);
+      archPhiDeg = phi * RAD_TO_DEG;
+      rayEndX = cx + hitX * ORRERY_RING_R;
+      rayEndY = cy - hitZ * ORRERY_RING_R;
+    } else {
+      const tSky = Math.min(tArch, 1.35);
+      rayEndX = cx + tSky * dx * ORRERY_RING_R;
+      rayEndY = observerY - tSky * dz * ORRERY_RING_R;
+    }
+  } else {
+    // Aiming level or downward into terrain: draw a short forward sightline tick along the rim.
+    const tickDx = dx >= 0 ? Math.max(dx, 0.25) : Math.min(dx, -0.25);
+    rayEndX = cx + tickDx * 14;
+    rayEndY = observerY - dz * 14;
+  }
+
+  const refDistM = chordDistanceM ?? 2 * R;
+  const archApparentWidthDeg =
+    ring.widthM > 0 && refDistM > 0
+      ? 2 * Math.atan((ring.widthM * 0.5) / refDistM) * RAD_TO_DEG
+      : 0;
+
+  const f = ((dayFraction % 1) + 1) % 1;
+  // Angle around circle starting from bottom (`noon = 0.5` points straight toward observer).
+  const phaseRad = (f - 0.5) * TWO_PI;
+  const phaseX = cx + Math.sin(phaseRad) * ORRERY_PHASE_R;
+  const phaseY = cy + Math.cos(phaseRad) * ORRERY_PHASE_R;
+  const daylight = 0.5 - 0.5 * Math.cos(f * TWO_PI);
+
+  const widthLabel = formatArchAngularWidth(archApparentWidthDeg);
+  let summary: string;
+  if (hitsArch && chordDistanceM !== null && archPhiDeg !== null) {
+    const phiRounded = Math.round(archPhiDeg);
+    const phiText = phiRounded === 0 ? '0°' : `${phiRounded > 0 ? '+' : ''}${phiRounded}°`;
+    const distText = formatDist ? formatDist(chordDistanceM) : `${Math.round(chordDistanceM)} m`;
+    summary = `Arch ${phiText} · ${distText} · ${widthLabel} wide`;
+  } else {
+    summary = `Band ${widthLabel} wide at antipode`;
+  }
+
+  return {
+    hitsArch,
+    observerX,
+    observerY,
+    rayEndX,
+    rayEndY,
+    chordDistanceM,
+    archPhiDeg,
+    archApparentWidthDeg,
+    phaseX,
+    phaseY,
+    daylight,
+    summary,
+  };
+}

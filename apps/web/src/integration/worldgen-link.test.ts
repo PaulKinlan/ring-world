@@ -554,6 +554,30 @@ describe('linkWorldgen', () => {
     expect(f.cancelled).toContain(3);
   });
 
+  it('fans live and 2-ring-cached overview bands out to every pass implementing uploadOverview', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const ringA = ringSpecFromName('amber-hollow', presets.great).spec;
+    const ringB = ringSpecFromName('amber-hollow', presets.small).spec;
+    const skyUploads: OverviewData[] = [];
+    const skirtUploads: OverviewData[] = [];
+    link.onInit?.(init(2));
+    link.onRing?.(ringA);
+    link.onPasses?.([sky(skyUploads), sky(skirtUploads)], ringA);
+    for (const s of f.sent.slice()) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(skyUploads.length).toBe(2);
+    expect(skirtUploads.length).toBe(2);
+
+    link.onRing?.(ringB);
+    skyUploads.length = 0;
+    skirtUploads.length = 0;
+    link.onRing?.(ringA);
+    expect(skyUploads.length).toBe(2);
+    expect(skirtUploads.length).toBe(2);
+  });
+
   it('does nothing without worldgen ports', () => {
     const link = linkWorldgen({
       makePool: () => {
