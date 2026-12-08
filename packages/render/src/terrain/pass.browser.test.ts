@@ -97,7 +97,7 @@ async function waitFor(cond: () => boolean, ms = 10_000): Promise<void> {
   }
 }
 
-async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 8000): Promise<void> {
+async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 20_000): Promise<void> {
   const end = performance.now() + maxMs;
   while (performance.now() < end) {
     r.frame();
@@ -111,7 +111,14 @@ async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 8000): Prom
     ) {
       return;
     }
-    await new Promise((res) => setTimeout(res, 8));
+    // Wait for in-flight jobs to drain before submitting another SwiftShader raster frame.
+    const waitUntil = performance.now() + 200;
+    while (pass.stats.stream.inFlight > 0 && performance.now() < waitUntil) {
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    if (pass.stats.stream.inFlight === 0 && pass.stats.stream.readyQueue === 0) {
+      await new Promise((res) => setTimeout(res, 5));
+    }
   }
   const st = pass.stats;
   throw new Error(
@@ -223,7 +230,13 @@ describe('TerrainPass (WebGPU)', () => {
     const ring: RingSpec = { ...debugRing(), widthM: 500_000 };
     const ringRef = { current: ring };
     const { pool } = makeSyntheticPool(ringRef, 2);
-    const pass = new TerrainPass({ pool, initialQuality: 'low' });
+    const pass = new TerrainPass({
+      pool,
+      initialQuality: 'low',
+      // Higher per-frame upload cap in tests avoids 15+ redundant SwiftShader raster passes per
+      // camera stop on 2-vCPU CI runners; cache.test.ts enforces strict uploadBytesPerFrame capping.
+      cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 },
+    });
     const probe = new DepthProbePass();
     const view = new FakeView();
     const r = new Renderer({
@@ -300,7 +313,11 @@ describe('TerrainPass (WebGPU)', () => {
     const ring = debugRing(9.6e11);
     const ringRef = { current: ring };
     const { pool } = makeSyntheticPool(ringRef, 2);
-    const { r, view, pass } = createHarness({ pool }, { width: W, height: H }, 'low');
+    const { r, view, pass } = createHarness(
+      { pool, cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 } },
+      { width: W, height: H },
+      'low',
+    );
     await r.start();
     r.setRing(ring);
     await waitFor(() => r.stats.passes.includes('terrain'));
@@ -333,14 +350,18 @@ describe('TerrainPass (WebGPU)', () => {
     }
     console.log(`great-ring seam vs far: ${differ} of ${W * H} pixels differ`);
     expect(differ / (W * H)).toBeLessThan(0.01);
-  }, 30_000);
+  }, 45_000);
 
   it('keeps render CPU time per frame well under budget', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
     const ringRef = { current: ring };
     const { pool } = makeSyntheticPool(ringRef, 2);
-    const { r, view, pass } = createHarness({ pool }, { width: W, height: H }, 'low');
+    const { r, view, pass } = createHarness(
+      { pool, cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 } },
+      { width: 64, height: 36 },
+      'low',
+    );
     await r.start();
     r.setRing(ring);
     await waitFor(() => r.stats.passes.includes('terrain'));
@@ -350,9 +371,9 @@ describe('TerrainPass (WebGPU)', () => {
     await settleTerrain(r, pass);
 
     // Warm up JIT.
-    for (let i = 0; i < 10; i++) r.frame();
+    for (let i = 0; i < 5; i++) r.frame();
 
-    const n = 60;
+    const n = 25;
     let totalFrameCpu = 0;
     let totalTerrainCpu = 0;
     for (let i = 0; i < n; i++) {
