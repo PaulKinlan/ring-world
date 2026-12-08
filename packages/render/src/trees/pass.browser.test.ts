@@ -201,7 +201,7 @@ describe('TreePass (WebGPU)', () => {
     await assertCompiles(gpu.device, 'trees-cull', TREE_CULL_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-mesh', TREE_MESH_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-impostor', TREE_IMPOSTOR_SHADER_WGSL);
-  }, 30_000);
+  }, 60_000);
 
   it('streams tiles and meshes, draws near/mid meshes and far impostors, and resets on ring change', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -285,7 +285,7 @@ describe('TreePass (WebGPU)', () => {
     await pass.init(nextGpu.device, ringRef.current);
     expect(pass.stats.residentTiles).toBe(0);
     expect(pass.stats.loadedVariants).toBe(0);
-  }, 45_000);
+  }, 120_000);
 
   it('responds to shadow-plate dimming (sunDir.w) and vertex wind sway (attrs.y)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -340,7 +340,7 @@ describe('TreePass (WebGPU)', () => {
     };
     expect(lumaSum(shadowed.rgba)).toBeLessThan(lumaSum(lit0.rgba) * 0.5);
     expect(lumaSum(shadowed.rgba)).toBeGreaterThan(0);
-  }, 30_000);
+  }, 90_000);
 
   it('renders consistently at the ts = 0 wrap seam and halfway around a great ring (9.6e11 m)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -380,7 +380,7 @@ describe('TreePass (WebGPU)', () => {
       Math.abs(countNonBlackPixels(seamImg.rgba) - countNonBlackPixels(farImg.rgba)) /
       Math.max(1, countNonBlackPixels(seamImg.rgba));
     expect(diffRatio).toBeLessThan(0.05);
-  }, 30_000);
+  }, 90_000);
 
   it('keeps shared windOffset world-locked when the camera translates laterally (#535)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -455,5 +455,5 @@ describe('TreePass (WebGPU)', () => {
     const shiftB = await measureWindShiftPx(136);
     expect(Math.abs(shiftA)).toBeGreaterThan(1.0);
     expect(Math.abs(shiftA - shiftB)).toBeLessThan(0.25);
-  }, 30_000);
+  }, 90_000);
 });

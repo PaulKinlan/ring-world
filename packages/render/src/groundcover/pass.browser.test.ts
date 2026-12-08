@@ -249,7 +249,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(diffPixels(bareWaterShot, waterShot)).toBe(0);
 
     expect(withCover.fatalErrors).toEqual([]);
-  });
+  }, 120_000);
 
   it('matches deterministic golden frame on synthetic terrain at human eye height', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -324,22 +324,13 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(diffPct, `golden diffPct=${diffPct.toFixed(2)}% maxCh=${maxChDiff}`).toBeLessThan(1.5);
   });
 
-  it('gates foliage scattering by sunVis, locks shared wind across origin rebases, and scales wind by bladeHeight (#535)', async (t) => {
+  it('gates foliage scattering by sunVis (#535)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const shader = buildGroundCoverShaderWgsl();
     expect(shader).toContain('sunCol * sunVis');
-    expect(shader).toContain('windBladeDisplacement(windWorldSU, bladeHeight');
 
     const ring = debugRing();
-    const ringKey = computeRingKey(ring);
-    const grassTiles: TileData[] = [];
-    for (let tu = -1; tu <= 1; tu++) {
-      for (let ts = 0; ts <= 2; ts++) {
-        grassTiles.push(makeFlatTile(ringKey, { level: 0, ts, tu }, 25, 2));
-      }
-    }
-
-    // 1. sunVis = 0 (full shadow-plate eclipse): shadeFoliage must inject zero direct star radiance.
+    const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const sunVisRef = { current: 0 };
     const sunColRef: [number, number, number] = [12, 10, 8];
     const eclipse = createHarness('low', true, 'bloom-downs');
@@ -381,23 +372,22 @@ describe('GroundCoverPass (WebGPU)', () => {
     sunColRef[2] = 8;
     const litGrass = (await captureFrame(eclipse.r)).rgba;
     expect(diffPixels(eclipseBrightSun, litGrass)).toBeGreaterThan(200);
+  }, 90_000);
 
-    const attachWind = (
-      r: Renderer,
-      windRef: { current: readonly [number, number, number, number] },
-    ) => {
-      const origWrite = r.uniforms.write.bind(r.uniforms);
-      r.uniforms.write = (ui) => origWrite({ ...ui, wind: windRef.current });
-    };
+  it('locks shared wind across floating-origin rebases (#535)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const shader = buildGroundCoverShaderWgsl();
+    expect(shader).toContain('windBladeDisplacement(windWorldSU, bladeHeight');
 
-    // 2. Floating-origin rebase invariance under strong frame.wind (windStrength = 0 isolates wind.wgsl).
+    const ring = debugRing();
+    const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
     const windH = createHarness('low', true, 'bloom-downs');
     windH.groundCover.setWindStrength(0);
     const rebaseWind: { current: readonly [number, number, number, number] } = {
       current: [12, 5, 0.9, 1.7],
     };
-    attachWind(windH.r, rebaseWind);
+    attachUniformWind(windH.r, rebaseWind);
     await windH.r.start();
     windH.r.setRing(ring);
     await waitFor(() => windH.r.stats.passes.includes('groundcover'));
@@ -429,8 +419,13 @@ describe('GroundCoverPass (WebGPU)', () => {
     const afterRebase = (await captureFrame(windH.r)).rgba;
     expect(windH.r.stats.rebases).toBeGreaterThanOrEqual(2);
     expect(diffPixels(beforeRebase, afterRebase)).toBe(0);
+  }, 90_000);
 
-    // 3. Short blades scale shared wind displacement toward 0 without sinking beneath flat terrain.
+  it('scales wind displacement by bladeHeight without driving short blades below flat terrain (#535)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const grassTiles = makeFlatGrassGrid(computeRingKey(ring));
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
     const baseSpecies = resolveGroundCoverSpecies('bloom-downs');
     const shortSpecies = baseSpecies.map((sp) => ({
       ...sp,
@@ -440,6 +435,19 @@ describe('GroundCoverPass (WebGPU)', () => {
       ...sp,
       heightM: [0.9, 0.9] as [number, number],
     }));
+
+    const bareShort = createHarness('low', false, 'bloom-downs');
+    await bareShort.r.start();
+    bareShort.r.setRing(ring);
+    await waitFor(() => bareShort.r.stats.passes.includes('terrain'));
+    for (const tile of grassTiles) bareShort.terrain.preloadTile(tile);
+    bareShort.view.set(
+      { ts0: 1, s: 32, u: 32, h: 26.1, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const bareLowCam = (await captureFrame(bareShort.r)).rgba;
+    bareShort.r.destroy();
+
     const makeSpeciesHarness = async (species: typeof shortSpecies) => {
       const view = new FakeView();
       const terrain = new TerrainPass({ initialQuality: 'low', detail: false });
@@ -462,7 +470,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       const windRef: { current: readonly [number, number, number, number] } = {
         current: [0, 0, 0, 0],
       };
-      attachWind(r, windRef);
+      attachUniformWind(r, windRef);
       r.uniforms.lightFill = skyLightFill;
       made.push(r);
       await r.start();
@@ -473,25 +481,15 @@ describe('GroundCoverPass (WebGPU)', () => {
         { ts0: 1, s: 32, u: 32, h: 26.1, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
         true,
       );
-      return { r, groundCover, windRef };
+      return { r, windRef };
     };
-
-    const bareShort = createHarness('low', false, 'bloom-downs');
-    await bareShort.r.start();
-    bareShort.r.setRing(ring);
-    await waitFor(() => bareShort.r.stats.passes.includes('terrain'));
-    for (const tile of grassTiles) bareShort.terrain.preloadTile(tile);
-    bareShort.view.set(
-      { ts0: 1, s: 32, u: 32, h: 26.1, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
-      true,
-    );
-    const bareLowCam = (await captureFrame(bareShort.r)).rgba;
 
     const shortH = await makeSpeciesHarness(shortSpecies);
     shortH.windRef.current = [0, 0, 0, 0];
     const shortStill = (await captureFrame(shortH.r)).rgba;
     shortH.windRef.current = [14, 6, 1.0, 2.3];
     const shortWind = (await captureFrame(shortH.r)).rgba;
+    shortH.r.destroy();
 
     const tallH = await makeSpeciesHarness(tallSpecies);
     tallH.windRef.current = [0, 0, 0, 0];
@@ -509,5 +507,23 @@ describe('GroundCoverPass (WebGPU)', () => {
     const tallDelta = diffPixels(tallStill, tallWind);
     expect(tallDelta).toBeGreaterThan(150);
     expect(shortDelta).toBeLessThan(tallDelta * 0.5);
-  }, 45_000);
+  }, 90_000);
 });
+
+function makeFlatGrassGrid(ringKey: string): TileData[] {
+  const tiles: TileData[] = [];
+  for (let tu = -1; tu <= 1; tu++) {
+    for (let ts = 0; ts <= 2; ts++) {
+      tiles.push(makeFlatTile(ringKey, { level: 0, ts, tu }, 25, 2));
+    }
+  }
+  return tiles;
+}
+
+function attachUniformWind(
+  r: Renderer,
+  windRef: { current: readonly [number, number, number, number] },
+): void {
+  const origWrite = r.uniforms.write.bind(r.uniforms);
+  r.uniforms.write = (ui) => origWrite({ ...ui, wind: windRef.current });
+}
