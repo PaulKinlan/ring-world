@@ -220,7 +220,8 @@ const MAT_UV_MIN: f32 = 0.5 / 65.0;
 const MAT_UV_MAX: f32 = 64.5 / 65.0;
 
 fn isWaterMaterialSample(c: vec4<f32>) -> bool {
-  return length(c.rgb - terrain.waterMaterial.rgb) < 0.06 &&
+  let drgb = c.rgb - terrain.waterMaterial.rgb;
+  return dot(drgb, drgb) < 0.0036 &&
     abs(c.a - terrain.waterMaterial.a) < 0.10;
 }
 
@@ -234,10 +235,12 @@ fn sampleMatFootprint(
   excludeWater: bool,
 ) -> vec4<f32> {
   let c0 = textureSampleLevel(materialTex, linearSampler, uv, i32(layer), 0.0);
-  let footprint = max(length(dx), length(dy)) * 65.0;
-  if (footprint <= 0.85) {
+  let fSq = max(dot(dx, dx), dot(dy, dy));
+  const FOOTPRINT_MIN_SQ: f32 = (0.85 / 65.0) * (0.85 / 65.0);
+  if (fSq <= FOOTPRINT_MIN_SQ) {
     return c0;
   }
+  let footprint = sqrt(fSq) * 65.0;
   let maxSpan = vec2<f32>(2.0 / 65.0);
   let minUv = vec2<f32>(MAT_UV_MIN);
   let maxUv = vec2<f32>(MAT_UV_MAX);
@@ -267,11 +270,13 @@ fn sampleMatFootprint(
   return mix(c0, filtered, smoothstep(0.85, 1.85, footprint));
 }
 
-fn hash2i(p: vec2<i32>) -> f32 {
-  var n = u32(p.x) * 374761393u + u32(p.y) * 668265263u;
-  n = (n ^ (n >> 13u)) * 1274126177u;
-  n = n ^ (n >> 16u);
-  return f32(n & 0x00ffffffu) * (1.0 / 16777216.0);
+fn hash4i(i0: vec2<i32>, i1: vec2<i32>) -> vec4<f32> {
+  let x4 = vec4<u32>(u32(i0.x), u32(i1.x), u32(i0.x), u32(i1.x));
+  let y4 = vec4<u32>(u32(i0.y), u32(i0.y), u32(i1.y), u32(i1.y));
+  var n = x4 * 374761393u + y4 * 668265263u;
+  n = (n ^ (n >> vec4<u32>(13u))) * 1274126177u;
+  n = n ^ (n >> vec4<u32>(16u));
+  return vec4<f32>(n & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
 }
 
 // Periodic C2 value noise returning (value in [0, 1], dVal/dx, dVal/dy) wrapped cleanly on periodMask.
@@ -281,20 +286,17 @@ fn periodicNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
   let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
   let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
 
-  let a = hash2i(i0);
-  let b = hash2i(vec2<i32>(i1.x, i0.y));
-  let c = hash2i(vec2<i32>(i0.x, i1.y));
-  let d = hash2i(i1);
-
+  let h = hash4i(i0, i1);
   let f2 = f * f;
+  let fm1 = f - 1.0;
   let u = f2 * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let du = 30.0 * f2 * (f - 1.0) * (f - 1.0);
+  let du = 30.0 * f2 * fm1 * fm1;
 
-  let k1 = b - a;
-  let k2 = c - a;
-  let k3 = a - b - c + d;
+  let k1 = h.y - h.x;
+  let k2 = h.z - h.x;
+  let k3 = h.x - h.y - h.z + h.w;
   return vec3<f32>(
-    a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+    h.x + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
     (k1 + k3 * u.y) * du.x,
     (k2 + k3 * u.x) * du.y,
   );
@@ -507,7 +509,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // Floating-origin-exact close-up procedural micro-detail scaled by quality tier (design 34):
   // high runs 3 bands + sand wind ripples; low runs 1 lightweight macro band; detail = 0 turns it off.
-  let distM = length(in.camRelPos);
+  let dist2 = dot(in.camRelPos, in.camRelPos);
+  let invDist = inverseSqrt(max(dist2, 1e-8));
+  let distM = dist2 * invDist;
   let detailQuality = terrain.detail.x;
   if (detailQuality > 0.0 && distM < 240.0 && shoreWater < 0.98) {
     let dryWeight = 1.0 - shoreWater;
@@ -521,11 +525,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let microFade = (1.0 - smoothstep(6.0, 48.0, distM)) * dryWeight;
 
       let nMid = periodicNoiseGrad(in.detailCoord * 0.03125, 127); // ~32 m macro dunes/clumps
-      let nMicro = periodicNoiseGrad(in.detailCoord, 4095); // ~1 m fine grit
+      var nMicro = vec3<f32>(0.5, 0.0, 0.0);
+      if (microFade > 0.001) {
+        nMicro = periodicNoiseGrad(in.detailCoord, 4095); // ~1 m fine grit
+      }
 
-      let rippleArg =
-        fract(in.detailCoord.x * 0.5 + in.detailCoord.y * 0.25) * 6.2831853 + (nMacro.x - 0.5) * 3.0;
-      let rippleSlope = cos(rippleArg) * (0.18 * rippleFade * isSand);
+      var rippleSlope: f32 = 0.0;
+      var rippleTone: f32 = 0.0;
+      if (isSand > 0.001 && rippleFade > 0.001) {
+        let rippleArg =
+          fract(in.detailCoord.x * 0.5 + in.detailCoord.y * 0.25) * 6.2831853 + (nMacro.x - 0.5) * 3.0;
+        rippleSlope = cos(rippleArg) * (0.18 * rippleFade * isSand);
+        rippleTone = sin(rippleArg) * (0.065 * rippleFade);
+      }
       let sandSlope =
         vec2<f32>(rippleSlope, rippleSlope * 0.45) +
         nMacro.yz * (0.095 * macroFade * isSand) +
@@ -534,7 +546,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         (nMid.x - 0.5) * 0.22 * macroFade +
         (nMacro.x - 0.5) * 0.16 * macroFade +
         (nMicro.x - 0.5) * 0.12 * microFade +
-        sin(rippleArg) * 0.065 * rippleFade;
+        rippleTone;
 
       let organicSlope =
         nMicro.yz * (0.11 * microFade * nonSand) +
@@ -550,7 +562,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       // Warm sunlit golden crests vs slightly cooler amber dune troughs keep sand tactile in open flats.
       albedo = albedo * (1.0 + sandTone * isSand + organicTint) +
         vec3<f32>(0.022, 0.01, -0.018) * (sandTone * isSand);
-      roughness = clamp(roughness + (nMicro.x - 0.5) * 0.10 * microFade, 0.05, 0.98);
+      if (microFade > 0.001) {
+        roughness = clamp(roughness + (nMicro.x - 0.5) * 0.10 * microFade, 0.05, 0.98);
+      }
     } else {
       let lowTone = (nMacro.x - 0.5) * 0.16 * macroFade;
       slope += nMacro.yz * (0.065 * macroFade);
@@ -559,13 +573,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Wet shoreline transition right above water level (1.5 m dampening & sleek roughness, #252).
-  let wetShoreBand =
-    (1.0 - shoreWater) *
-    (1.0 - smoothstep(0.0, 1.5, max(waterClearanceM, 0.0))) *
-    smoothstep(-0.08, 0.0, waterClearanceM) *
-    (1.0 - smoothstep(0.22, 0.48, dot(slope, slope)));
-  albedo *= mix(1.0, 0.72, wetShoreBand);
-  roughness = mix(roughness, 0.22, wetShoreBand * 0.85);
+  if (shoreWater < 0.999 && waterClearanceM > -0.08 && waterClearanceM < 1.5) {
+    let wetShoreBand =
+      (1.0 - shoreWater) *
+      (1.0 - smoothstep(0.0, 1.5, max(waterClearanceM, 0.0))) *
+      smoothstep(-0.08, 0.0, waterClearanceM) *
+      (1.0 - smoothstep(0.22, 0.48, dot(slope, slope)));
+    albedo *= mix(1.0, 0.72, wetShoreBand);
+    roughness = mix(roughness, 0.22, wetShoreBand * 0.85);
+  }
 
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   let cosTheta = in.cylAndMorph.x;
@@ -583,7 +599,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ndotl = max(dot(N, L), 0.0);
   var spec = vec3<f32>(0.0);
   if (ndotl > 1e-4 && sunVis > 1e-4) {
-    let V = normalize(-in.camRelPos);
+    let V = -in.camRelPos * invDist;
     let H = normalize(L + V);
     let ndoth = max(dot(N, H), 0.0);
     let shininess = mix(96.0, 4.0, roughness * roughness);
@@ -594,19 +610,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // Anisotropic micro-ripple Fresnel star glint on M1 water (materialId == 0, #252).
     if (shoreWater > 0.02) {
       let rippleFade = 1.0 - smoothstep(400.0, 8000.0, distM);
-      let wave = periodicNoiseGrad(in.detailCoord * vec2<f32>(0.24, 0.62), 511);
-      let waveLocalN = normalize(vec3<f32>(
-        localN.x - wave.y * (0.065 * rippleFade),
-        localN.y - wave.z * (0.095 * rippleFade),
-        localN.z,
-      ));
-      let Nw = normalize(vec3<f32>(
-        waveLocalN.x * cosTheta - waveLocalN.z * sinTheta,
-        waveLocalN.y,
-        waveLocalN.x * sinTheta + waveLocalN.z * cosTheta,
-      ));
+      var Nw = N;
+      if (rippleFade > 0.001) {
+        let wave = periodicNoiseGrad(in.detailCoord * vec2<f32>(0.24, 0.62), 511);
+        let waveLocalN = normalize(vec3<f32>(
+          localN.x - wave.y * (0.065 * rippleFade),
+          localN.y - wave.z * (0.095 * rippleFade),
+          localN.z,
+        ));
+        Nw = vec3<f32>(
+          waveLocalN.x * cosTheta - waveLocalN.z * sinTheta,
+          waveLocalN.y,
+          waveLocalN.x * sinTheta + waveLocalN.z * cosTheta,
+        );
+      }
       let ndotvW = clamp(dot(Nw, V), 0.001, 1.0);
-      let fresnel = 0.02 + 0.98 * pow(1.0 - ndotvW, 5.0);
+      let omv = 1.0 - ndotvW;
+      let omv2 = omv * omv;
+      let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
       let ndothW = max(dot(Nw, H), 0.0);
       let a = max(0.025, roughness * roughness);
       let a2 = a * a;
