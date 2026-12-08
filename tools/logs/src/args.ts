@@ -1,6 +1,6 @@
 // `pnpm logs` arguments.
 
-export const COMMANDS = ['errors', 'reports', 'events', 'slow', 'frames'] as const;
+export const COMMANDS = ['errors', 'reports', 'events', 'slow', 'frames', 'phone-report'] as const;
 export type Command = (typeof COMMANDS)[number];
 
 /** One 60 Hz frame (`FRAME_BUDGET_MS.total` in `@arcward/core` budgets.ts). */
@@ -21,6 +21,8 @@ export interface LogsArgs {
   session?: string;
   /** `events` only: an event name, or a prefix ending in `*`. */
   name?: string;
+  /** `phone-report` only: the run id to show instead of the newest report. */
+  run?: string;
   /** `reports` only: a report type such as `crash`. */
   type?: string;
   /** `slow` only: a frame slower than this is over budget (ms). */
@@ -54,6 +56,9 @@ commands
   events           obs events (loaf, navigation, ...)
   slow             frames and long animation frames over budget, with their spans
   frames           frame and timing histograms, summarised per thread and name
+  phone-report [run-id]
+                   the newest (or the named) report from /bench/phone/, as a table
+                   to paste into a pull request
 
 options
   --since t        only rows since t: 30s, 10m, 2h, 1d, or an ISO time
@@ -178,6 +183,10 @@ export function parseArgs(
         break;
       default:
         if (a.startsWith('-')) throw new ArgError(`unknown option ${a}\n\n${USAGE}`);
+        if (args.command === 'phone-report' && args.run === undefined) {
+          args.run = a;
+          break;
+        }
         if (args.command) throw new ArgError(`one command at a time, got ${args.command} and ${a}`);
         if (!(COMMANDS as readonly string[]).includes(a)) {
           throw new ArgError(`unknown command "${a}"\n\n${USAGE}`);

@@ -18,6 +18,8 @@ export function tablesFor(command: Command | undefined): Table[] {
       return ['spans', 'events', 'hists'];
     case 'frames':
       return ['hists'];
+    case 'phone-report':
+      return ['events'];
     default:
       return [command];
   }

@@ -10,6 +10,12 @@ import {
   formatSlow,
   time,
 } from './format.ts';
+import {
+  formatPhoneReport,
+  PHONE_EVENT,
+  PHONE_SEARCH_LIMIT,
+  pickPhoneReport,
+} from './phone-report.ts';
 import { queryErrors, queryEvents, queryFrames, queryReports, querySlow } from './queries.ts';
 
 /** Runs one command and returns what to print. */
@@ -35,6 +41,11 @@ export function runOnce(db: DatabaseSync, a: LogsArgs): string {
     case 'frames': {
       const rows = queryFrames(db, { ...f, budget: a.budget });
       return a.json ? JSON.stringify(rows) : formatFrames(rows, a.budget);
+    }
+    case 'phone-report': {
+      const rows = queryEvents(db, { ...f, limit: PHONE_SEARCH_LIMIT, name: PHONE_EVENT });
+      const row = pickPhoneReport(rows, a.run);
+      return a.json ? JSON.stringify(row ?? null) : formatPhoneReport(row, a.run);
     }
     default:
       throw new ArgError(USAGE);

@@ -2,6 +2,13 @@
 // feature flags in ?flags= (src/skeleton/wire.ts); startApp does the boot.
 import { startSkeleton } from './skeleton/wire.ts';
 
-const canvas = document.getElementById('game') as HTMLCanvasElement;
-const message = document.getElementById('boot-message') as HTMLElement;
-startSkeleton({ canvas, message });
+// `?phone-report=1` on any ring link opens the phone report page at that place
+// (task bench-phone-report): src/bench/phone/.
+if (new URLSearchParams(location.search).has('phone-report')) {
+  const address = `${location.pathname}${location.search}`;
+  location.replace(`/bench/phone/?address=${encodeURIComponent(address)}`);
+} else {
+  const canvas = document.getElementById('game') as HTMLCanvasElement;
+  const message = document.getElementById('boot-message') as HTMLElement;
+  startSkeleton({ canvas, message });
+}
