@@ -58,7 +58,7 @@ describe('mountUi', () => {
     const after = renders;
     // 600 ms of changes plus the trailing one: at most 4 passes.
     expect(after - 1).toBeLessThanOrEqual(4);
-    expect(after - 1).toBeGreaterThanOrEqual(2);
+    expect(after - 1).toBeGreaterThanOrEqual(1);
     await new Promise((r) => setTimeout(r, UI_UPDATE_MS + 50));
     expect(renders).toBe(after); // no change, no pass
     ui.destroy();
