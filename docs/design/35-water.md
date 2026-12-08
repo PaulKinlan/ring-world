@@ -71,9 +71,18 @@ pool in odd places, and need neighbouring tiles to agree on a path, which breaks
 2. **Province scale: the drainage network.** For each province, a coarse lattice
    (cells about 1 to 4 km, by ring class) is turned into a drainage tree that grows
    upstream from the outlets (seas, lakes, great rivers): every cell gets exactly one
-   downstream neighbour, and the bed height falls monotonically downstream. This is
-   run once per province with overlapping margins that are blended (03 rule 4), and
-   cached. It is deterministic, so every machine grows the same tree.
+   downstream neighbour, and the bed height falls monotonically downstream. It runs
+   once per province and is cached. It is deterministic, so every machine grows the
+   same tree.
+   **Province borders are fixed first, never blended.** Blending two networks could
+   make a river run uphill or break apart, so networks are not blended. Instead the
+   ring-scale layout decides, for every province border, where rivers cross it and
+   the bed height at each crossing, and makes the provinces themselves a downhill
+   graph (every province drains toward a sea through crossings that fall in height).
+   Each province grows its tree inside its own border, with its inflow crossings as
+   fixed sources and its outflow crossings as fixed outlets. A river leaving one
+   province therefore enters the next at the same point and height, and keeps falling.
+   Only the terrain away from river corridors is blended across borders (03 rule 7).
 3. **Terrain is carved to agree.** The height function blends its noise terrain toward
    a valley profile around each river (width and depth from the river's size), so banks
    are always above the bed, valleys look eroded, and no stream ever runs uphill.
@@ -128,16 +137,33 @@ How it splashes on the way is cosmetic: drawn on the GPU, near the player only.*
 
 When an edit (a dig, a filled hole, a placed wall) changes a space next to water:
 
-1. The sim finds the connected empty space below the level of the water it touches,
-   using the edit volume's cells (10), in a fixed order.
-2. It decides the end state: the space fills to the source's level. Seas, great
-   rivers and large lakes are **unlimited sources**: their level never drops. A pond a
-   player made, or a small lake, has a **fixed volume**: draining it lowers it.
+1. The sim finds the connected empty space next to the water, using the edit
+   volume's cells (10), in a fixed order, and lists every water body it touches.
+2. It decides the end state. Water bodies are of two kinds:
+   - **Unlimited:** seas, rivers and large lakes. Their level never changes.
+   - **Finite:** a small lake, a pond a player made, a flooded pit. They hold a fixed
+     volume.
+
+   The rules:
+   - **One body touched, unlimited:** the space fills to that body's level.
+   - **One body touched, finite:** a volume-conserving solve. The shared end level is
+     the one at which the volume lost from the body equals the volume gained by the
+     space. A small pond poured into a large pit ends low in both.
+   - **Several bodies at different levels:** the space ends at the **lowest** level
+     among the bodies and outlets it touches, because water leaves through the lowest
+     way out. A higher unlimited body pours in as a steady stream, which is drawn but
+     not modelled further, and keeps its level. A higher finite body drains, by the
+     same volume-conserving solve, until it reaches that level or is empty.
+   - **First version:** a channel dug between two points of the same river, at
+     different heights, is still water at the lower level with a cascade at the upper
+     end. Sloping, flowing channels come with WA3 (b).
 3. It decides how fast: a fill rate from the size of the opening and the height
-   difference, so a narrow trench fills slowly and a broken dam fast. The level at any
+   difference, so a narrow trench fills slowly and a broken dam fast. Each level at any
    moment is a formula of the time since the edit.
-4. It records a **water op** (the region, the end level and the fill curve) on the
-   chunks it covers, exactly like a dig op (22).
+4. It records a **water op** on the chunks it covers, exactly like a dig op (22): the
+   filled region with its end level and fill curve, and for every finite body it
+   changed, that body's new level and drain curve. Finite bodies' levels are saved
+   state from then on; unlimited bodies never need saving.
 
 Every client and the region server compute the same op, and the level at any moment
 is the same formula of world time, so a late joiner sees a half-filled pit at the
