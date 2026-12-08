@@ -67,6 +67,8 @@ export interface UiState {
   speedMps?: number;
   /** Last explicitly chosen fly speed exponent (`log10` m/s), cleared after manual wheel/key steps (#250). */
   flySpeedLog10?: number | undefined;
+  /** Normalized scene luminance in 0..1 for adaptive panel scrim opacity (#166). */
+  sceneLuminance?: number;
 }
 
 /** Quick debug transport hops offered by the mode panel while flying. */

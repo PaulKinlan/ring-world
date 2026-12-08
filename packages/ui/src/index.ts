@@ -1,6 +1,16 @@
 // @arcward/ui: HTML overlay on the main thread: preset picker, time, share, performance HUD, errors, survey readout.
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
+export {
+  formatScrimAlpha,
+  parseDatasetLuminance,
+  SCENE_LUMINANCE_DATASET_KEY,
+  SCENE_LUMINANCE_EVENT,
+  SCRIM_ALPHA_DEFAULT,
+  SCRIM_ALPHA_MAX,
+  SCRIM_ALPHA_MIN,
+  scrimAlphaForLuminance,
+} from './scrim.ts';
 export type {
   DebugHopKind,
   Panel,
