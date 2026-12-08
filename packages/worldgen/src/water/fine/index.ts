@@ -1,0 +1,32 @@
+// Nested 1–4 km fine drainage lattice for large rings (orbital, tuned, great; issue #340).
+export {
+  clearFineCarveCache,
+  createFineCarveGrid,
+  type FineCarveGrid,
+  fineBlockEdgeM,
+  fineCarveBlockAt,
+  gatherFineCarves,
+  prepareSubLattice,
+} from './carve.ts';
+export {
+  buildSubLattice,
+  cachedRootGrid,
+  cachedSubLattice,
+  cellCrossings,
+  cellIndexAt,
+  clearFineLatticeCache,
+  fineLeafCellM,
+  fineNestingDepth,
+  fineSubLatticeAt,
+  internalCrossing,
+  type LatticeGrid,
+  MAX_FINE_CELL_M,
+  MAX_SUB_DIV,
+  needsFineLattice,
+  networkAsGrid,
+  STEP_SUB_DIV,
+  type SubCrossing,
+  type SubLattice,
+  subDivForCellM,
+  TARGET_FINE_CELL_M,
+} from './sublattice.ts';
