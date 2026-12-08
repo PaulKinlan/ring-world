@@ -259,7 +259,9 @@ export async function mountSkyWorkbench(): Promise<void> {
 
     if (artControlsEl && artKindsEl) {
       const light = state.spec.light;
-      artControlsEl.hidden = light.kind !== 'artificial';
+      const isArt = light.kind === 'artificial';
+      artControlsEl.hidden = !isArt;
+      if (artCondInput) artCondInput.disabled = !isArt;
       artKindsEl.replaceChildren();
       if (light.kind === 'artificial') {
         const curArt = light.artificial;

@@ -21,8 +21,8 @@ Full-resolution screenshots of the axis line and the track sun at day, dusk and 
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `light-artificial-sky-pan` | thread | `render.frame` | 1199 | 0.06 | 0.17 | 0.34 | 1.91 | — |
 | `light-artificial-sky-pan` | thread | `sim.tick` | 660 | 0.05 | 0.13 | 0.29 | 0.63 | — |
-| `light-artificial-sky-pan` | pass | `gpu.sky` | 291 | 0.00 | 0.00 | 0.00 | 0.00 | 1.5 ms (PASS) |
-| `light-artificial-sky-pan` | pass | `gpu.tonemap` | 299 | 0.00 | 0.00 | 0.00 | 0.00 | — |
+| `light-artificial-sky-pan` | pass | `gpu.sky` | 291 | 0.00 | 0.00 | 0.00 | 0.00 | 1.5 ms (UNVERIFIED — #209 Metal 3 empty-pass timestamp elision) |
+| `light-artificial-sky-pan` | pass | `gpu.tonemap` | 299 | 0.00 | 0.00 | 0.00 | 0.00 | — (UNVERIFIED — #209) |
 | `light-artificial-sky-pan` | pass | `render.encode` | 1199 | 0.03 | 0.09 | 0.19 | 1.34 | — |
 | `light-artificial-sky-pan` | pass | `render.read` | 1199 | 0.03 | 0.05 | 0.05 | 0.09 | — |
 | `light-artificial-sky-pan` | pass | `render.submit` | 1199 | 0.03 | 0.05 | 0.05 | 1.00 | — |

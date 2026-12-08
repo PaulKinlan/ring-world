@@ -125,7 +125,9 @@ function buildSpec(): RingSpec {
       },
     };
   }
-  artCondRow.hidden = spec.light.kind !== 'artificial';
+  const isArtificial = spec.light.kind === 'artificial';
+  artCondRow.hidden = !isArtificial;
+  artCondSlider.disabled = !isArtificial;
   condOut.value = `${Math.round(Number(artCondSlider.value) * 100)}%`;
   return spec;
 }
