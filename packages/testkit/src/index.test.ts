@@ -4,6 +4,8 @@ import {
   BROWSER_LAUNCH_TIMEOUT_MS,
   BROWSER_MAX_WORKERS,
   browserTest,
+  CI_BROWSER_MAX_WORKERS,
+  defaultBrowserMaxWorkers,
   webgpuLaunchArgs,
   webgpuLaunchOptions,
 } from './index.ts';
@@ -72,7 +74,7 @@ describe('browserTest', () => {
       };
     };
 
-    expect(browserProject.test?.maxWorkers).toBe(BROWSER_MAX_WORKERS);
+    expect(browserProject.test?.maxWorkers).toBe(defaultBrowserMaxWorkers());
     expect(browserProject.test?.sequence?.groupOrder).toBe(1);
     expect(browserProject.test?.browser?.connectTimeout).toBe(BROWSER_CONNECT_TIMEOUT_MS);
     expect(browserProject.test?.browser?.provider?.name).toBe('playwright');
@@ -80,5 +82,17 @@ describe('browserTest', () => {
     expect(browserProject.test?.browser?.provider?.options?.launchOptions?.timeout).toBe(
       BROWSER_LAUNCH_TIMEOUT_MS,
     );
+  });
+
+  it('caps browser workers to 1 on CI while keeping desktop parallelism and explicit overrides', () => {
+    expect(defaultBrowserMaxWorkers({})).toBe(BROWSER_MAX_WORKERS);
+    expect(defaultBrowserMaxWorkers({ CI: 'false' })).toBe(BROWSER_MAX_WORKERS);
+    expect(defaultBrowserMaxWorkers({ CI: '0' })).toBe(BROWSER_MAX_WORKERS);
+    expect(defaultBrowserMaxWorkers({ CI: 'true' })).toBe(CI_BROWSER_MAX_WORKERS);
+    expect(defaultBrowserMaxWorkers({ CI: '1' })).toBe(CI_BROWSER_MAX_WORKERS);
+
+    const custom = browserTest({ maxWorkers: 2 });
+    const browserProject = (custom.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
+    expect(browserProject.test?.maxWorkers).toBe(2);
   });
 });
