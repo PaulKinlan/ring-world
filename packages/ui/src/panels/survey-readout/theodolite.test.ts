@@ -231,5 +231,15 @@ describe('survey-readout Pocket Theodolite helpers (#211)', () => {
     const movedDelta = computeLocalSectorPinDelta(localA, localMoved);
     expect(movedDelta?.deltaHM).toBeNull();
     expect(movedDelta?.text).toBe('Span: 300 m');
+
+    // Non-finite or zero pin caps return empty safely (#717).
+    const samplePin: SurveyPin = {
+      survey: { kind: 'ground', sector, distanceM: 10 },
+      label: 'Test',
+      distance: '10 m',
+      pos: null,
+    };
+    expect(pushSurveyPin([samplePin], samplePin, Number.NaN)).toEqual([]);
+    expect(pushSurveyPin([samplePin], samplePin, 0)).toEqual([]);
   });
 });

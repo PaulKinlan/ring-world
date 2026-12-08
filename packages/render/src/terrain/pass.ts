@@ -436,6 +436,7 @@ export class TerrainPass implements RenderPass {
   };
 
   #device: GPUDevice | null = null;
+  #initToken = 0;
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
@@ -616,6 +617,8 @@ export class TerrainPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
     this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
@@ -826,6 +829,7 @@ export class TerrainPass implements RenderPass {
         },
       }),
     ]);
+    if (token !== this.#initToken) return;
     this.#pipeline = pipeline;
     this.#pipelineEqual = pipelineEqual;
     this.#prepassPipeline = prepassPipeline;
@@ -1159,6 +1163,7 @@ export class TerrainPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#streamer.reset();
     this.#resetVelocity();
     this.#tileSource = null;
@@ -1174,6 +1179,11 @@ export class TerrainPass implements RenderPass {
     this.#instanceBuffer = null;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
+    this.#sampler = null;
+    this.#ring = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
+    this.#depthReadOnly.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#pipelineEqual = null;
     this.#prepassPipeline = null;
@@ -1226,15 +1236,20 @@ export class TerrainPass implements RenderPass {
   }
 
   #resolveCacheConfig(device: GPUDevice, quality: Quality): TerrainQualityConfig {
-    const base = qualityTerrainConfig(quality, device.limits.maxTextureArrayLayers);
+    const maxLayers = device.limits.maxTextureArrayLayers;
+    const base = qualityTerrainConfig(quality, maxLayers);
     const ov = this.#opts.cacheConfig;
-    return {
-      capacity:
-        ov?.capacity !== undefined
-          ? Math.min(ov.capacity, device.limits.maxTextureArrayLayers)
-          : base.capacity,
-      uploadBytesPerFrame: ov?.uploadBytesPerFrame ?? base.uploadBytesPerFrame,
-    };
+    const capacity =
+      ov?.capacity !== undefined && Number.isFinite(ov.capacity) && ov.capacity >= 1
+        ? Math.min(Math.floor(ov.capacity), maxLayers)
+        : base.capacity;
+    const uploadBytesPerFrame =
+      ov?.uploadBytesPerFrame !== undefined &&
+      Number.isFinite(ov.uploadBytesPerFrame) &&
+      ov.uploadBytesPerFrame >= 0
+        ? ov.uploadBytesPerFrame
+        : base.uploadBytesPerFrame;
+    return { capacity, uploadBytesPerFrame };
   }
 
   #uploadParams(ring: RingSpec): void {
@@ -1332,23 +1347,37 @@ export class TerrainPass implements RenderPass {
     cache: GpuTileCache,
     selectedCount: number,
   ): number {
+    if (
+      !Number.isFinite(cam.ts0) ||
+      !Number.isFinite(cam.s) ||
+      !Number.isFinite(cam.u) ||
+      !Number.isFinite(cam.h)
+    ) {
+      this.#resetVelocity();
+      return 0;
+    }
+    const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : this.#prevCamTimeS;
     const prev = this.#prevCamPos;
     if (!this.#hasPrevCam) {
       prev.ts0 = cam.ts0;
       prev.s = cam.s;
       prev.u = cam.u;
       prev.h = cam.h;
-      this.#prevCamTimeS = ctx.timeS;
+      this.#prevCamTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
       this.#hasPrevCam = true;
       return 0;
     }
 
-    const simDt = ctx.timeS - this.#prevCamTimeS;
+    const simDt = timeS - this.#prevCamTimeS;
     const hifiDt = (ctx as HifiFrameContext).dtS;
     const dt =
       simDt > 1e-4 && simDt <= 1.0
         ? simDt
-        : Math.abs(simDt) < 1e-9 && hifiDt !== undefined && hifiDt > 1e-4 && hifiDt <= 1.0
+        : Math.abs(simDt) < 1e-9 &&
+            hifiDt !== undefined &&
+            Number.isFinite(hifiDt) &&
+            hifiDt > 1e-4 &&
+            hifiDt <= 1.0
           ? hifiDt
           : 0;
     const ds = deltaAlong(prev.ts0, prev.s, cam.ts0, cam.s, ctx.ring.circumferenceM);
@@ -1358,7 +1387,7 @@ export class TerrainPass implements RenderPass {
     prev.s = cam.s;
     prev.u = cam.u;
     prev.h = cam.h;
-    this.#prevCamTimeS = ctx.timeS;
+    this.#prevCamTimeS = timeS;
 
     const stepDist = Math.hypot(ds, du, dh);
     if (
@@ -1516,6 +1545,7 @@ export class TerrainPass implements RenderPass {
       const p = parents[i];
       if (!p) continue;
       const childLevel = p.key.level - 1;
+      const childEdge = tileEdgeM(childLevel);
       const nAroundChild = tilesAround(childLevel, C);
       const ctsBase = p.key.ts * 2;
       const ctuBase = p.key.tu * 2;
@@ -1523,7 +1553,10 @@ export class TerrainPass implements RenderPass {
       for (let dts = 0; dts <= 1; dts++) {
         const cts = floorMod(ctsBase + dts, nAroundChild);
         for (let dtu = 0; dtu <= 1; dtu++) {
-          emit(childLevel, cts, ctuBase + dtu, childDist, p.screenPx, p.viewDot ?? 1);
+          const ctu = ctuBase + dtu;
+          const cu0 = ctu * childEdge;
+          if (cu0 + childEdge <= -halfW || cu0 >= halfW) continue;
+          emit(childLevel, cts, ctu, childDist, p.screenPx, p.viewDot ?? 1);
           childrenEmitted++;
         }
       }

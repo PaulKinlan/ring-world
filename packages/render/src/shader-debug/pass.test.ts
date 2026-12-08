@@ -1,4 +1,4 @@
-import { PASS_ORDER } from '@arcward/core';
+import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { NEAR_M } from '../frame/camera.ts';
 import {
@@ -9,7 +9,7 @@ import {
   ShaderDebugPass,
   shaderDebugModeIndex,
 } from './pass.ts';
-import { clampProbeCoord, decodeProbeReadback } from './probe.ts';
+import { clampProbeCoord, decodeProbeReadback, ShaderDebugProbeSampler } from './probe.ts';
 
 describe('shader-debug pure math', () => {
   it('places all modes strictly after debug-grid (790) and before resolve/post (800/850)', () => {
@@ -71,5 +71,190 @@ describe('shader-debug pure math', () => {
     const degen = decodeProbeReadback(0.5, 0.5, new Float32Array([3, 4, 0, 0.01, 0, 0, 1, 0]));
     expect(degen.worldPos).toEqual([3, 4, 0]);
     expect(degen.normal).toBeNull();
+
+    // Non-finite heatmap/depth/probe readbacks stay strictly finite/safe.
+    expect(evalDepthHeatmap(Number.NaN)).toEqual(evalDepthHeatmap(0));
+    expect(evalDepthColor(Number.NaN)).toEqual([0.02, 0.025, 0.06]);
+    expect(evalDepthColor(Number.POSITIVE_INFINITY)).toEqual([0.02, 0.025, 0.06]);
+    expect(evalDepthColor(0.01, Number.NaN, Number.NaN)).toEqual([0.02, 0.025, 0.06]);
+
+    const infDepth = decodeProbeReadback(
+      0.5,
+      0.5,
+      new Float32Array([1, 2, 3, Number.POSITIVE_INFINITY, 0, 0, 1, 1]),
+    );
+    expect(infDepth.worldPos).toBeNull();
+    expect(infDepth.distanceM).toBe(Number.POSITIVE_INFINITY);
+
+    const nanNormal = decodeProbeReadback(
+      0.5,
+      0.5,
+      new Float32Array([3, 4, 0, 0.01, Number.NaN, 0, 1, 1]),
+    );
+    expect(nanNormal.worldPos).toEqual([3, 4, 0]);
+    expect(nanNormal.normal).toBeNull();
+  });
+
+  it('prevents mid-init destroy leaks, destroys old paramsBuffer on re-init, and revives probe after destroy', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2, COMPUTE: 4 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      COPY_DST: 0x08,
+      STORAGE: 0x80,
+      COPY_SRC: 0x04,
+      MAP_READ: 0x01,
+    };
+    try {
+      let resolvePipeline!: (p: GPURenderPipeline) => void;
+      const createdBuffers: Array<{ label: string; destroyed: boolean }> = [];
+      const mockDevice = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () =>
+          new Promise<GPURenderPipeline>((res) => {
+            resolvePipeline = res;
+          }),
+        createBuffer: (desc: { label?: string }) => {
+          const rec = { label: desc.label ?? 'buf', destroyed: false };
+          createdBuffers.push(rec);
+          return {
+            destroy() {
+              rec.destroyed = true;
+            },
+          };
+        },
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const pass = new ShaderDebugPass({ splitX: Number.NaN, maxLogRange: Number.NaN });
+      pass.setSplitX(Number.NaN);
+      const initPromise = pass.init(mockDevice, {} as RingSpec);
+      pass.destroy();
+      resolvePipeline({} as GPURenderPipeline);
+      await initPromise;
+      // Destroyed mid-init: must not allocate or leak paramsBuffer.
+      expect(createdBuffers).toHaveLength(0);
+
+      // Re-init after destroy revives the pass & probe, and a second init destroys the first buffer.
+      const syncDevice = {
+        ...mockDevice,
+        createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+      } as unknown as GPUDevice;
+      await pass.init(syncDevice, {} as RingSpec);
+      expect(createdBuffers).toHaveLength(1);
+      expect(createdBuffers[0]?.destroyed).toBe(false);
+      // Probe request should stay pending (not immediately resolved to null as if still destroyed).
+      const probeP = pass.requestProbe(0.5, 0.5);
+      await pass.init(syncDevice, {} as RingSpec);
+      expect(await probeP).toBeNull();
+      expect(createdBuffers).toHaveLength(2);
+      expect(createdBuffers[0]?.destroyed).toBe(true);
+      expect(createdBuffers[1]?.destroyed).toBe(false);
+      pass.destroy();
+      expect(createdBuffers[1]?.destroyed).toBe(true);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('guards ShaderDebugProbeSampler against stale generation readbacks clobbering active reads and unmaps stale mapped buffers', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    const prevMap = globalThis.GPUMapMode;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { COMPUTE: 4 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      COPY_DST: 0x08,
+      STORAGE: 0x80,
+      COPY_SRC: 0x04,
+      MAP_READ: 0x01,
+    };
+    (globalThis as { GPUMapMode?: unknown }).GPUMapMode = { READ: 1 };
+    try {
+      let resolveMap1!: () => void;
+      let unmapped1 = 0;
+      const readBuf1 = {
+        mapState: 'unmapped' as 'unmapped' | 'mapped',
+        mapAsync: () =>
+          new Promise<void>((res) => {
+            resolveMap1 = () => {
+              readBuf1.mapState = 'mapped';
+              res();
+            };
+          }),
+        getMappedRange: () => new Float32Array(8).buffer,
+        unmap() {
+          readBuf1.mapState = 'unmapped';
+          unmapped1 += 1;
+        },
+        destroy() {},
+      };
+      const makeDevice = (readBuf: unknown) =>
+        ({
+          createBindGroupLayout: () => ({}),
+          createShaderModule: () => ({}),
+          createPipelineLayout: () => ({}),
+          createComputePipeline: () => ({}),
+          createBindGroup: () => ({}),
+          createBuffer: (desc: { label?: string }) =>
+            desc.label === 'shader-debug probe read' ? readBuf : { destroy() {} },
+          queue: {
+            writeBuffer() {},
+            onSubmittedWorkDone: () => Promise.resolve(),
+          },
+        }) as unknown as GPUDevice;
+      const mockEncoder = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder;
+
+      const sampler = new ShaderDebugProbeSampler();
+      const dev1 = makeDevice(readBuf1);
+      const p1 = sampler.request(0.25, 0.25);
+      sampler.encode(dev1, mockEncoder, {} as GPUBuffer, {} as GPUTextureView);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Reset sampler (e.g. device recovery) and start generation 2 while gen 1's mapAsync is still pending.
+      sampler.reset();
+      const readBuf2 = {
+        mapState: 'unmapped' as 'unmapped' | 'mapped',
+        mapAsync: () => new Promise<void>(() => {}),
+        getMappedRange: () => new Float32Array(8).buffer,
+        unmap() {
+          readBuf2.mapState = 'unmapped';
+        },
+        destroy() {},
+      };
+      const dev2 = makeDevice(readBuf2);
+      const p2 = sampler.request(0.5, 0.5);
+      sampler.encode(dev2, mockEncoder, {} as GPUBuffer, {} as GPUTextureView);
+      const p3 = sampler.request(0.75, 0.75); // queued behind active gen 2 read
+
+      // Now gen 1's mapAsync resolves late: it must unmap readBuf1, resolve p1 to null,
+      // and NOT clear #reading for gen 2 (so hasPending stays false!).
+      resolveMap1();
+      expect(await p1).toBeNull();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(unmapped1).toBe(1);
+      expect(sampler.hasPending).toBe(false);
+
+      sampler.destroy();
+      expect(await p2).toBeNull();
+      expect(await p3).toBeNull();
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+      (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
+    }
   });
 });

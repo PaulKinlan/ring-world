@@ -235,10 +235,15 @@ export class PostPass implements FrameHookPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    this.#exposure = new ExposureStage(device);
-    this.#bloom = new BloomPyramid(device);
-    this.#tonemap = new PostToneMapStage(device);
-    this.setRing(ring);
+    try {
+      this.#exposure = new ExposureStage(device);
+      this.#bloom = new BloomPyramid(device);
+      this.#tonemap = new PostToneMapStage(device);
+      this.setRing(ring);
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   setRing(ring: RingSpec): void {
@@ -276,8 +281,10 @@ export class PostPass implements FrameHookPass {
   }
 
   setBloomTuning(fireflyStrength: number, radius: number = DEFAULT_BLOOM_RADIUS): void {
-    this.#fireflyStrength = Math.max(0, fireflyStrength);
-    this.#bloomRadius = Math.max(0.25, radius);
+    this.#fireflyStrength = Number.isFinite(fireflyStrength)
+      ? Math.max(0, fireflyStrength)
+      : DEFAULT_FIREFLY_STRENGTH;
+    this.#bloomRadius = Number.isFinite(radius) ? Math.max(0.25, radius) : DEFAULT_BLOOM_RADIUS;
   }
 
   /** Attaches an explicit output surface when the host frame loop does not pass one on `ctx`. */
@@ -287,7 +294,7 @@ export class PostPass implements FrameHookPass {
 
   /** Locks temporal adaptation delta to a fixed step (seconds), or `null` to use wall clock. */
   setFixedDt(dtS: number | null): void {
-    this.#fixedDtS = dtS;
+    this.#fixedDtS = dtS !== null && Number.isFinite(dtS) ? Math.max(0, dtS) : null;
   }
 
   /** Snaps exposure directly to the next frame's metered histogram target. */
@@ -311,8 +318,11 @@ export class PostPass implements FrameHookPass {
   }
 
   #resolveDt(explicitDtS: number | undefined): number {
-    if (explicitDtS !== undefined) return Math.max(0, explicitDtS);
-    if (this.#fixedDtS !== null) return Math.max(0, this.#fixedDtS);
+    if (explicitDtS !== undefined)
+      return Number.isFinite(explicitDtS) ? Math.max(0, explicitDtS) : 0;
+    if (this.#fixedDtS !== null) {
+      return Number.isFinite(this.#fixedDtS) ? Math.max(0, this.#fixedDtS) : 0;
+    }
     const now = performance.now();
     const dt =
       this.#lastWallMs < 0 ? 0 : Math.min(0.25, Math.max(0, (now - this.#lastWallMs) * 0.001));
@@ -357,6 +367,14 @@ export class PostPass implements FrameHookPass {
     const bloom = this.#bloom;
     const tonemap = this.#tonemap;
     if (!exposure || !bloom || !tonemap) return false;
+    if (
+      !Number.isFinite(opts.sourceWidth) ||
+      !Number.isFinite(opts.sourceHeight) ||
+      opts.sourceWidth <= 0 ||
+      opts.sourceHeight <= 0
+    ) {
+      return false;
+    }
 
     const artBloom = opts.artDials ? opts.artDials[ART_DIAL.bloom] : 1;
     const artGrain = opts.artDials ? opts.artDials[ART_DIAL.grain] : 1;
@@ -380,7 +398,9 @@ export class PostPass implements FrameHookPass {
     const pack = this.#packScratch;
     pack.dials = this.#dials;
     pack.whiteBalance = this.#whiteBalance;
-    pack.grainSeed = opts.frameIndex % 97;
+    pack.grainSeed = Number.isFinite(opts.frameIndex)
+      ? ((Math.trunc(opts.frameIndex) % 97) + 97) % 97
+      : 0;
     pack.artDialBloom = artBloom;
     pack.artDialGrain = artGrain;
     pack.exposureCompensationStops = opts.exposureCompensationStops ?? 0;
@@ -389,16 +409,20 @@ export class PostPass implements FrameHookPass {
     packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
 
     const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
-    const bloomView = bloomActive
-      ? bloom.prepare(
-          opts.sourceView,
-          opts.sourceWidth,
-          opts.sourceHeight,
-          this.#fireflyStrength,
-          this.#bloomRadius,
-          opts.artDials === undefined ? opts.frameUniforms : null,
-        )
-      : opts.sourceView;
+    let bloomView: GPUTextureView;
+    if (bloomActive) {
+      bloomView = bloom.prepare(
+        opts.sourceView,
+        opts.sourceWidth,
+        opts.sourceHeight,
+        this.#fireflyStrength,
+        this.#bloomRadius,
+        opts.artDials === undefined ? opts.frameUniforms : null,
+      );
+    } else {
+      bloom.releaseTargets();
+      bloomView = opts.sourceView;
+    }
 
     // Combine histogram metering, adaptation, and the entire 6-level dual-filter bloom pyramid
     // into one compute pass encoder (eliminates 12 per-pass encoder boundaries on tile GPUs).

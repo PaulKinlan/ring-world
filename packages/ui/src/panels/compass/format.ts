@@ -55,6 +55,7 @@ export function formatCompassReadout(deg: number): string {
  * centered on `[0°, 360°)`) so the tape wraps seamlessly across `0° / 360°` without jumps.
  */
 export function buildCompassTicks(stepDeg = 15): CompassTick[] {
+  if (!Number.isFinite(stepDeg) || stepDeg <= 0) return [];
   const ticks: CompassTick[] = [];
   for (let raw = -180; raw <= 540; raw += stepDeg) {
     const wrapped = normaliseHeadingDeg(raw);
@@ -80,5 +81,7 @@ export function compassTapeOffsetPx(
   viewWidthPx = COMPASS_VIEW_WIDTH_PX,
 ): number {
   const h = normaliseHeadingDeg(headingDeg);
-  return viewWidthPx * 0.5 - (h + 180) * pxPerDeg;
+  const px = Number.isFinite(pxPerDeg) && pxPerDeg > 0 ? pxPerDeg : COMPASS_PX_PER_DEG;
+  const vw = Number.isFinite(viewWidthPx) && viewWidthPx > 0 ? viewWidthPx : COMPASS_VIEW_WIDTH_PX;
+  return vw * 0.5 - (h + 180) * px;
 }

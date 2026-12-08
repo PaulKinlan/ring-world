@@ -2,12 +2,14 @@
 // to float64 ring-cylinder intersection + coarse world function for the arch overhead (20).
 import {
   absS,
+  floorMod,
   normalisePos,
   type RingPos,
   type RingSpec,
   type SurveyResult,
   type Water,
 } from '@arcward/core';
+import { inspectArtificialAxisRay } from '@arcward/light';
 import {
   type RingContext,
   raycastGround,
@@ -56,6 +58,12 @@ function bandRaySpan(
   return tEnd > tStart ? [tStart, tEnd] : null;
 }
 
+export interface SurveyArtificialOptions {
+  timeS?: number;
+  repairedMask?: number;
+  toleranceOverR?: number;
+}
+
 export interface SurveyQueryOutput {
   result: SurveyResult;
   hitPos?: RingPos;
@@ -71,6 +79,7 @@ export function surveyViewWithHit(
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
   volumeStore?: VolumeStore | null,
+  artificial?: SurveyArtificialOptions | null,
 ): SurveyQueryOutput {
   const dir = viewDirection(view.yaw, view.pitch);
   const halfW = ctx.spec.widthM * 0.5;
@@ -126,6 +135,36 @@ export function surveyViewWithHit(
   }
 
   const archHit = intersectRingArch(ctx.spec, view.pos, dir);
+  if (ctx.spec.light.kind === 'artificial' && ctx.spec.circumferenceM > 0) {
+    const sNorm = floorMod(absS(view.pos) / ctx.spec.circumferenceM, 1);
+    const axisHit = inspectArtificialAxisRay(
+      ctx.spec,
+      ctx.spec.light.artificial,
+      artificial?.timeS ?? 0,
+      { sNorm, uM: view.pos.u, hM: view.pos.h },
+      dir,
+      archHit ? archHit.distanceM : ctx.spec.radiusM * 2,
+      artificial?.toleranceOverR,
+      artificial?.repairedMask ?? 0,
+    );
+    if (axisHit) {
+      return {
+        result: {
+          kind: 'sky',
+          distanceM: axisHit.distanceM,
+          artificial: {
+            segmentIndex: axisHit.segmentIndex,
+            segmentNumber: axisHit.segmentNumber,
+            fault: axisHit.fault,
+            conditionPct: axisHit.conditionPct,
+            health: axisHit.health,
+            offAxisM: axisHit.offAxisM,
+            repaired: axisHit.repaired,
+          },
+        },
+      };
+    }
+  }
   if (archHit) {
     const coarse = sampleCoarse(ctx, archHit.sNorm, archHit.uNorm);
     return {
@@ -146,17 +185,20 @@ export function surveyViewWithHit(
  * 1. Casts against full-detail terrain (`raycastGround`) over the ray interval inside the
  *    ring's `[-widthM/2, +widthM/2]` band up to `groundSurveyRangeM`, so rays near or beyond
  *    a rim never hit extrapolated terrain outside the ring.
- * 2. If that misses, intersects the ray with the ring cylinder (`intersectRingArch`) and
+ * 2. On artificial-light rings, checks the overhead `axis-line` / `track-sun` spine before the
+ *    opposite ring arch (`inspectArtificialAxisRay`).
+ * 3. If that misses, intersects the ray with the ring cylinder (`intersectRingArch`) and
  *    looks up `sampleCoarse` to identify the arch sector, material and distance.
- * 3. Otherwise reports open sky (`{ kind: 'sky' }`).
+ * 4. Otherwise reports open sky (`{ kind: 'sky' }`).
  */
 export function surveyView(
   ctx: RingContext,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
   volumeStore?: VolumeStore | null,
+  artificial?: SurveyArtificialOptions | null,
 ): SurveyResult {
-  return surveyViewWithHit(ctx, view, water, volumeStore).result;
+  return surveyViewWithHit(ctx, view, water, volumeStore, artificial).result;
 }
 
 function surfaceWater(

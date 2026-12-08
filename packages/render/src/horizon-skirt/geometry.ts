@@ -33,9 +33,15 @@ export interface SkirtRange {
   readonly logRatio: number;
 }
 
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
 /** Computes safe inner/outer radial bounds (metres) scaled to `ring.circumferenceM`. */
 export function computeSkirtRange(ring: RingSpec): SkirtRange {
-  const circ = Math.max(2_000, ring.circumferenceM);
+  const rawCirc =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 2_000;
+  const circ = Math.max(2_000, rawCirc);
   const outerM = Math.min(SKIRT_OUTER_MAX_M, circ * 0.25);
   const innerM = Math.min(SKIRT_INNER_MIN_M, outerM * 0.125);
   const logRatio = Math.log(Math.max(1.0001, outerM / Math.max(1, innerM)));
@@ -55,16 +61,26 @@ export function packSkirtUniforms(
   out: Float32Array,
   options?: { readonly biasBaseM?: number; readonly biasSlope?: number },
 ): void {
-  const circ = Math.max(1, ring.circumferenceM);
-  const halfW = Math.max(1, 0.5 * ring.widthM);
-  const camSNorm = ringFraction(camPos.ts0, camPos.s, circ);
-  const camU = camPos.u;
-  const camH = camPos.h;
+  const circ = Math.max(
+    1,
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1,
+  );
+  const halfW = Math.max(
+    1,
+    Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1,
+  );
+  const ts0 = finiteOr(camPos.ts0, 0);
+  const s = finiteOr(camPos.s, 0);
+  const camSNorm = ringFraction(ts0, s, circ);
+  const camU = finiteOr(camPos.u, 0);
+  const camH = finiteOr(camPos.h, 0);
   const range = computeSkirtRange(ring);
-  const biasBaseM = options?.biasBaseM ?? SKIRT_BIAS_BASE_M;
-  const biasSlope = options?.biasSlope ?? SKIRT_BIAS_SLOPE;
+  const biasBaseM = finiteOr(options?.biasBaseM, SKIRT_BIAS_BASE_M);
+  const biasSlope = finiteOr(options?.biasSlope, SKIRT_BIAS_SLOPE);
   const tint = ring.atmosphere.tintRGB;
-  const hasAir = ring.atmosphere.density > 0 ? 1 : 0;
+  const hasAir = Number.isFinite(ring.atmosphere.density) && ring.atmosphere.density > 0 ? 1 : 0;
+  const ow = Number.isFinite(overviewWidth) && overviewWidth > 0 ? overviewWidth : 1;
+  const oh = Number.isFinite(overviewHeight) && overviewHeight > 0 ? overviewHeight : 1;
 
   // cam: x = camSNorm [0,1), y = camH (m), z = uMinRel (m), w = uMaxRel (m)
   out[0] = camSNorm;
@@ -82,13 +98,13 @@ export function packSkirtUniforms(
   out[10] = biasBaseM;
   out[11] = biasSlope;
   // tex: x = 1 / width, y = 1 / height, z = maxMip, w = hasAir
-  out[12] = 1 / Math.max(1, overviewWidth);
-  out[13] = 1 / Math.max(1, overviewHeight);
-  out[14] = Math.max(0, maxMip);
+  out[12] = 1 / ow;
+  out[13] = 1 / oh;
+  out[14] = Math.max(0, finiteOr(maxMip, 0));
   out[15] = hasAir;
   // tint: xyz = linear atmosphere tint, w = 1 / (outerM) for mip/relief selection
-  out[16] = tint[0];
-  out[17] = tint[1];
-  out[18] = tint[2];
+  out[16] = finiteOr(tint[0], 0);
+  out[17] = finiteOr(tint[1], 0);
+  out[18] = finiteOr(tint[2], 0);
   out[19] = 1 / range.outerM;
 }

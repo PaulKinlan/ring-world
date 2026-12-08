@@ -368,7 +368,7 @@ describe('sim-atlas', () => {
       sectorsVisited: 2,
     };
     const loaded = handleLoadAtlas(world, saved);
-    expect(loaded).toEqual(saved);
+    expect(loaded).toEqual({ ...saved, visitedSectors: ['1/0', '0/0'] });
 
     // Standing in sector 1 after reload and walking back to arrived sector 0 keeps sectorsVisited at 2.
     stepAtlas(world);
@@ -558,7 +558,7 @@ describe('sim-atlas worker message wiring', () => {
     deliver({ v: 1, type: 'loadAtlas', snapshot: saved });
     const atlasReplies = posted.filter((m) => m.type === 'atlas');
     expect(atlasReplies).toHaveLength(1);
-    expect(atlasReplies[0]?.snapshot).toEqual(saved);
+    expect(atlasReplies[0]?.snapshot).toEqual({ ...saved, visitedSectors: ['0/0'] });
 
     // Snapshot for a different ring is ignored with no replacement `atlas` reply.
     deliver({ v: 1, type: 'loadAtlas', snapshot: { ...saved, ringKey: keyB, entries: [] } });
@@ -655,5 +655,70 @@ describe('sim-atlas worker message wiring', () => {
     const survey: SurveyResult = { kind: 'ground', distanceM: 50 };
     expect(attachSurveyFeature(world, ring, survey, origin, 50, world.view)).toBeNull();
     expect(fake.calls).toBe(0);
+  });
+
+  it('persists visitedSectors across reloads so revisiting empty sectors never inflates sectorsVisited (#542, #681)', () => {
+    const ring = makeRing(23n);
+    const key = ringKey(ring);
+    const secTiles = Math.ceil((sectorSizeM(ring) + 64) / 64);
+    const ground = createFlatGround(ring.circumferenceM, 10);
+
+    // Session 1: walk across 3 sectors with zero discoveries.
+    const world1 = createWorld([SIM_ATLAS_FLAG]);
+    setWorldFeatureSource(world1, fakeSource([]).source);
+    setPlayerGround(world1, ground);
+    setRing(world1, ring, { ts0: 1, s: 10, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    placePlayer(world1, ground, { ts0: 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world1);
+    placePlayer(world1, ground, { ts0: secTiles + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world1);
+    placePlayer(world1, ground, { ts0: secTiles * 2 + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world1);
+
+    const saved = getWorldAtlas(world1)?.snapshot();
+    expect(saved?.sectorsVisited).toBe(3);
+    expect(saved?.visitedSectors).toEqual(['0/0', '1/0', '2/0']);
+
+    // Session 2: reload standing in sector 2/0, then walk back through empty sectors 0/0 and 1/0.
+    const world2 = createWorld([SIM_ATLAS_FLAG]);
+    setWorldFeatureSource(world2, fakeSource([]).source);
+    setPlayerGround(world2, ground);
+    setRing(world2, ring, { ts0: secTiles * 2 + 1, s: 10, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
+    placePlayer(world2, ground, { ts0: secTiles * 2 + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    expect(saved).toBeDefined();
+    const loaded = handleLoadAtlas(world2, saved ?? null);
+    expect(loaded?.visitedSectors).toEqual(['0/0', '1/0', '2/0']);
+
+    stepAtlas(world2);
+    expect(getWorldAtlas(world2)?.sectorsVisited).toBe(3);
+    placePlayer(world2, ground, { ts0: 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world2);
+    placePlayer(world2, ground, { ts0: secTiles + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world2);
+    expect(getWorldAtlas(world2)?.sectorsVisited).toBe(3);
+
+    // Entering an unvisited 4th sector increments the count once.
+    placePlayer(world2, ground, { ts0: secTiles * 3 + 1, s: 10, u: 0, h: 10 }, [0, 0]);
+    stepAtlas(world2);
+    expect(getWorldAtlas(world2)?.sectorsVisited).toBe(4);
+    expect(getWorldAtlas(world2)?.snapshot().visitedSectors).toEqual(['0/0', '1/0', '2/0', '3/0']);
+
+    // loadSnapshot ignores non-canonical or non-string visitedSectors entries and preserves sectorsVisited floor.
+    const atlas = new RingAtlas(key);
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: [],
+        waypoints: [],
+        sectorsVisited: 3,
+        visitedSectors: ['0/0', '01/2', '-0/0', 'bad', 42 as unknown as string, '-3/4', '0/0'],
+      }),
+    ).toBe(true);
+    expect(atlas.sectorsVisited).toBe(3);
+    expect(atlas.snapshot().visitedSectors).toEqual(['0/0', '-3/4']);
+    expect(atlas.visitSector(0, 0)).toBe(false);
+    expect(atlas.visitSector(-3, 4)).toBe(false);
+    expect(atlas.visitSector(5, 0)).toBe(true);
+    expect(atlas.sectorsVisited).toBe(4);
   });
 });

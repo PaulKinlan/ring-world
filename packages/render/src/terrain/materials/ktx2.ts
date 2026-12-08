@@ -58,8 +58,11 @@ export function ktx2Bc5MipLayout(
   bytesPerRow: number;
   byteLength: number;
 } {
-  const width = Math.max(1, baseWidth >>> level);
-  const height = Math.max(1, baseHeight >>> level);
+  const shift = Number.isFinite(level) ? Math.max(0, Math.floor(level)) : 0;
+  const safeW = Number.isFinite(baseWidth) ? Math.max(1, Math.floor(baseWidth)) : 1;
+  const safeH = Number.isFinite(baseHeight) ? Math.max(1, Math.floor(baseHeight)) : 1;
+  const width = shift >= 32 ? 1 : Math.max(1, safeW >>> shift);
+  const height = shift >= 32 ? 1 : Math.max(1, safeH >>> shift);
   const blocksWide = Math.max(1, Math.ceil(width / 4));
   const blocksHigh = Math.max(1, Math.ceil(height / 4));
   const bytesPerRow = blocksWide * BC5_BLOCK_BYTES;
@@ -110,6 +113,12 @@ export function parseKtx2Bc5Header(bytes: Uint8Array): Ktx2Bc5Header {
   if (supercompressionScheme !== KTX_SS_NONE && supercompressionScheme !== KTX_SS_ZLIB) {
     throw new Error(
       `parseKtx2Bc5: unsupported supercompressionScheme ${supercompressionScheme} (expected 0 or 3)`,
+    );
+  }
+  const maxLevels = Math.floor(Math.log2(Math.max(width, height))) + 1;
+  if (levelCount > maxLevels) {
+    throw new Error(
+      `parseKtx2Bc5: levelCount ${levelCount} exceeds max mip chain ${maxLevels} for ${width}x${height}`,
     );
   }
   if (HEADER_BYTES + levelCount * LEVEL_INDEX_ENTRY_BYTES > bytes.byteLength) {
@@ -193,6 +202,7 @@ async function inflateZlib(
       const { value, done } = await reader.read();
       if (done) break;
       if (cursor + value.byteLength > expectedBytes) {
+        await reader.cancel().catch(() => {});
         throw new Error(`parseKtx2Bc5: inflated payload exceeded expected ${expectedBytes} bytes`);
       }
       out.set(value, cursor);

@@ -37,4 +37,22 @@ describe('ring-picker Pocket Orrery geometry (#177)', () => {
     expect(miss.daylight).toBeCloseTo(0, 5);
     expect(miss.summary).toContain('at antipode');
   });
+
+  it('guards non-finite dayFraction, look angles, and ring dimensions without producing NaN coords', () => {
+    const g = computeOrreryGeometry(
+      { radiusM: Number.POSITIVE_INFINITY, widthM: Number.POSITIVE_INFINITY },
+      Number.NaN,
+      [Number.NaN, Number.POSITIVE_INFINITY],
+      formatLength,
+    );
+    expect(Number.isFinite(g.observerX)).toBe(true);
+    expect(Number.isFinite(g.observerY)).toBe(true);
+    expect(Number.isFinite(g.rayEndX)).toBe(true);
+    expect(Number.isFinite(g.rayEndY)).toBe(true);
+    expect(Number.isFinite(g.phaseX)).toBe(true);
+    expect(Number.isFinite(g.phaseY)).toBe(true);
+    expect(Number.isFinite(g.daylight)).toBe(true);
+    expect(g.archApparentWidthDeg).toBe(0);
+    expect(g.summary).not.toContain('NaN');
+  });
 });

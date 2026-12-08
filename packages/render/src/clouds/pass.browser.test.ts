@@ -18,14 +18,20 @@ import {
   writeFrameUniforms,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAtmosphereHifiPass } from '../atmosphere-hifi/index.ts';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses } from '../frame/passes.ts';
+import { discoverPasses, type PassEntry } from '../frame/passes.ts';
+import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import { skyPresetById } from '../sky/presets.ts';
+import { TerrainPass } from '../terrain/pass.ts';
+import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import { CLOUD_SHADOW_SAMPLES, type CloudLayer, marchOpticalDepth } from './model.ts';
 import { CLOUD_DETAIL_SIZE, CLOUD_SHAPE_SIZE } from './noise.ts';
 import {
@@ -894,4 +900,123 @@ fn main() {
     const validationErr = await device.popErrorScope();
     expect(validationErr).toBeNull();
   }, 60_000);
+
+  it('wires CloudsPass cloud shadows into TerrainPass with zero frame lag, quality resize, and clean restore', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = skyPresetById('tuned').spec;
+    const rk = computeRingKey(ring);
+    const timeS = timeForDayFraction(ring, 0, 0.5);
+    const groundH = syntheticHeightAt(ring, 0, 12, 0);
+
+    const terrain = new TerrainPass({ initialQuality: 'low' });
+    const clouds = new CloudsPass({
+      layer: { baseM: 1500, topM: 4000, coverage: 1, density: 1 },
+    });
+    clouds.enabled = false;
+
+    const passes: PassEntry[] = [
+      { id: 'terrain', module: { default: () => terrain } },
+      { id: cloudsFlag, module: { default: () => clouds } },
+    ];
+    const view = new FakeView();
+    view.set(
+      { ts0: 0, s: 12, u: 0, h: groundH + 25, yaw: 0.25, pitch: -0.55, fovRad: 1.2, timeS },
+      true,
+    );
+
+    let device: GPUDevice | null = null;
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set(['render-terrain', cloudsFlag]),
+      quality: 'low',
+      passes,
+      view,
+      input: null,
+      onDevice: (gpu) => {
+        device = gpu.device;
+      },
+    });
+
+    let shared: ShadowResources | null = null;
+    try {
+      await r.start();
+      r.setRing(ring);
+      const deadline = performance.now() + 10_000;
+      while (r.stats.passes.length < passes.length) {
+        if (performance.now() > deadline) {
+          throw new Error(`timed out waiting for passes: ${r.stats.passes.join(',')}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      for (let ts = -1; ts <= 2; ts++) {
+        for (let tu = -2; tu <= 2; tu++) {
+          terrain.preloadTile(generateSyntheticTile(ring, rk, { level: 0, ts, tu }));
+        }
+      }
+
+      if (!device) throw new Error('device unavailable');
+      const gpuDevice = device as GPUDevice;
+      shared = ShadowResources.for(gpuDevice);
+      expect(shared.destroyed).toBe(false);
+
+      gpuDevice.pushErrorScope('validation');
+
+      const baseline = await captureFrame(r);
+
+      // Enabling CloudsPass takes effect on the very next frame (0-frame lag) via
+      // Renderer's pre-uniforms + pre-passes prepareShadows/prepareFrameUniforms hooks.
+      clouds.enabled = true;
+      const shadowed = await captureFrame(r);
+      const lowShadowSize = clouds.stats.shadowMapSize;
+      expect(lowShadowSize).toBeGreaterThan(0);
+
+      // Lower half looks strictly down onto lit synthetic terrain, avoiding sky pixels.
+      let litSum = 0;
+      let shadowedSum = 0;
+      const startRow = Math.floor(baseline.height / 2);
+      for (let y = startRow; y < baseline.height; y++) {
+        for (let x = 0; x < baseline.width; x++) {
+          const i = (y * baseline.width + x) * 4;
+          litSum +=
+            (baseline.rgba[i] ?? 0) + (baseline.rgba[i + 1] ?? 0) + (baseline.rgba[i + 2] ?? 0);
+          shadowedSum +=
+            (shadowed.rgba[i] ?? 0) + (shadowed.rgba[i + 1] ?? 0) + (shadowed.rgba[i + 2] ?? 0);
+        }
+      }
+      expect(litSum).toBeGreaterThan(0);
+      expect(shadowedSum).toBeLessThan(litSum * 0.85);
+
+      // Quality toggle reallocates CloudShadowMap and updates ShadowResources without GPU errors.
+      r.setQuality('high');
+      await captureFrame(r);
+      expect(clouds.stats.shadowMapSize).toBeGreaterThan(lowShadowSize);
+
+      r.setQuality('low');
+      clouds.enabled = false;
+      const restored = await captureFrame(r);
+
+      let restoredDiffs = 0;
+      for (let y = startRow; y < baseline.height; y++) {
+        for (let x = 0; x < baseline.width; x++) {
+          const i = (y * baseline.width + x) * 4;
+          if (
+            baseline.rgba[i] !== restored.rgba[i] ||
+            baseline.rgba[i + 1] !== restored.rgba[i + 1] ||
+            baseline.rgba[i + 2] !== restored.rgba[i + 2]
+          ) {
+            restoredDiffs++;
+          }
+        }
+      }
+      expect(restoredDiffs).toBe(0);
+
+      await gpuDevice.queue.onSubmittedWorkDone();
+      const validationErr = await gpuDevice.popErrorScope();
+      expect(validationErr).toBeNull();
+    } finally {
+      r.destroy();
+    }
+    expect(shared?.destroyed).toBe(true);
+  }, 120_000);
 });

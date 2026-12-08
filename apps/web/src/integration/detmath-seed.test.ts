@@ -146,4 +146,46 @@ describe('detmath worker module seeding (#342)', () => {
       expect(src, label).toContain('bootstrapSeededWorker');
     }
   });
+
+  it('closes buffered transferred MessagePorts when disposed before startup resolves', async () => {
+    const ch = new MessageChannel();
+    let closed = 0;
+    const fakePort = {
+      close() {
+        closed += 1;
+      },
+    } as unknown as MessagePort;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const listeners = new Set<(ev: { data: unknown; ports?: readonly MessagePort[] }) => void>();
+    const fakeScope = {
+      addEventListener(
+        _type: 'message',
+        fn: (ev: { data: unknown; ports?: readonly MessagePort[] }) => void,
+      ) {
+        listeners.add(fn);
+      },
+      removeEventListener(
+        _type: 'message',
+        fn: (ev: { data: unknown; ports?: readonly MessagePort[] }) => void,
+      ) {
+        listeners.delete(fn);
+      },
+      dispatchEvent() {
+        return true;
+      },
+    };
+    const dispose = bootstrapSeededWorker(async () => {
+      await gate;
+    }, fakeScope);
+    for (const fn of listeners) fn({ data: { v: 1, type: 'init' }, ports: [fakePort] });
+    dispose();
+    release();
+    await Promise.resolve();
+    expect(closed).toBe(1);
+    ch.port1.close();
+    ch.port2.close();
+  });
 });

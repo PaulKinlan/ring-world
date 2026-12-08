@@ -305,4 +305,56 @@ describe('star-class white balance and art dials', () => {
     });
     expect(penHi[0] / penHi[2]).toBeGreaterThan((dayHi[0] / dayHi[2]) * 1.06);
   });
+
+  it('sanitizes non-finite dials and inputs in computeStarWhiteBalance, packTonemapParams, and evaluateTonemapCpu', () => {
+    const wb = computeStarWhiteBalance([Number.NaN, 0.9, Number.POSITIVE_INFINITY], Number.NaN);
+    for (const ch of wb) {
+      expect(Number.isFinite(ch)).toBe(true);
+      expect(ch).toBeGreaterThan(0);
+    }
+
+    const badDials = {
+      ...DEFAULT_POST_DIALS,
+      bloom: Number.NaN,
+      grain: Number.POSITIVE_INFINITY,
+      exposureCompensation: Number.NaN,
+      manualExposure: Number.NaN,
+      vignette: Number.NaN,
+      saturation: Number.NaN,
+      preExposureScale: Number.NaN,
+      shadowTint: [Number.NaN, 1, 1] as const,
+      highlightTint: [1, Number.NaN, 1] as const,
+      lift: [Number.NaN, 0, 0] as const,
+      gamma: [Number.NaN, 1, 1] as const,
+      gain: [1, Number.NaN, 1] as const,
+      eclipsePenumbraTint: Number.NaN,
+    };
+    const buf = new Float32Array(TONEMAP_PARAMS_FLOATS);
+    packTonemapParams(buf, {
+      dials: badDials,
+      whiteBalance: [Number.NaN, 1, 1],
+      grainSeed: Number.NaN,
+      artDialBloom: Number.NaN,
+      artDialGrain: Number.NaN,
+      exposureCompensationStops: Number.NaN,
+    });
+    for (let i = 0; i < buf.length; i++) {
+      expect(Number.isFinite(buf[i])).toBe(true);
+    }
+
+    const rgb = evaluateTonemapCpu({
+      hdr: [Number.NaN, 0.5, Number.POSITIVE_INFINITY],
+      bloom: [Number.NaN, 0.2, 0.2],
+      exposure: Number.NaN,
+      dials: badDials,
+      uv: [Number.NaN, 0.5],
+      sunVisible: Number.NaN,
+      grainSeed: Number.NaN,
+    });
+    for (const ch of rgb) {
+      expect(Number.isFinite(ch)).toBe(true);
+      expect(ch).toBeGreaterThanOrEqual(0);
+      expect(ch).toBeLessThanOrEqual(1);
+    }
+  });
 });

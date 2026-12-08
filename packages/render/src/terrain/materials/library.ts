@@ -105,11 +105,22 @@ export function generateRgbaMipChain(
   isNormal: boolean,
   maxLevels = fullMipCount(base.width, base.height),
 ): MipLevelRgba[] {
+  if (
+    !Number.isInteger(base.width) ||
+    base.width < 1 ||
+    !Number.isInteger(base.height) ||
+    base.height < 1
+  ) {
+    throw new RangeError(`generateRgbaMipChain: invalid dimensions ${base.width}x${base.height}`);
+  }
+  const safeMaxLevels = Number.isFinite(maxLevels)
+    ? Math.max(1, Math.floor(maxLevels))
+    : fullMipCount(base.width, base.height);
   const levels: MipLevelRgba[] = [{ width: base.width, height: base.height, data: base.data }];
   let prevW = base.width;
   let prevH = base.height;
   let prev = base.data;
-  while (levels.length < maxLevels && (prevW > 1 || prevH > 1)) {
+  while (levels.length < safeMaxLevels && (prevW > 1 || prevH > 1)) {
     const nextW = Math.max(1, prevW >>> 1);
     const nextH = Math.max(1, prevH >>> 1);
     const next = new Uint8Array(nextW * nextH * 4);
@@ -303,7 +314,11 @@ export function createSurfaceLibrary(
   let enabled = options.enabled ?? false;
   let province: ProvinceSurfaceSet = resolveProvinceSurfaceSet(options.province);
   const baseUrl = options.baseUrl ?? '/assets/surfaces/';
-  const maxConcurrency = Math.max(1, Math.min(8, options.maxConcurrency ?? 3));
+  const rawConcurrency = options.maxConcurrency;
+  const maxConcurrency =
+    rawConcurrency !== undefined && Number.isFinite(rawConcurrency)
+      ? Math.max(1, Math.min(8, Math.floor(rawConcurrency)))
+      : 3;
   const fetchFn = options.fetchFn ?? ((url: string, init?: RequestInit) => fetch(url, init));
   const decodePngFn = options.decodePngFn ?? defaultDecodePng;
 
@@ -403,6 +418,7 @@ export function createSurfaceLibrary(
   async function fetchBytes(url: string, signal: AbortSignal): Promise<Uint8Array> {
     const res = await fetchFn(url, { signal });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`surface fetch failed (${res.status}) for ${url}`);
     }
     return new Uint8Array(await res.arrayBuffer());
@@ -463,13 +479,23 @@ export function createSurfaceLibrary(
       format: gpuFormat,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
-    const nextHr = device.createTexture({
-      label: `terrain-surfaces-hr-${targetTier}-${format}`,
-      size: { width: sample.hr.width, height: sample.hr.height, depthOrArrayLayers: SURFACE_COUNT },
-      mipLevelCount: hrMips,
-      format: gpuFormat,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
+    let nextHr: GPUTexture;
+    try {
+      nextHr = device.createTexture({
+        label: `terrain-surfaces-hr-${targetTier}-${format}`,
+        size: {
+          width: sample.hr.width,
+          height: sample.hr.height,
+          depthOrArrayLayers: SURFACE_COUNT,
+        },
+        mipLevelCount: hrMips,
+        format: gpuFormat,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+    } catch (err) {
+      nextNormal.destroy();
+      throw err;
+    }
     const prevNormal = normalTex;
     const prevHr = hrTex;
     normalTex = nextNormal;
@@ -523,7 +549,7 @@ export function createSurfaceLibrary(
       flushUniforms();
     },
     setQuality(next: Quality): void {
-      if (quality === next) return;
+      if (destroyed || quality === next) return;
       quality = next;
       const nextTier = surfaceTierForQuality(next);
       sampler = createSurfaceSampler(device, quality);
@@ -561,6 +587,7 @@ export function createSurfaceLibrary(
           const manifestUrl = resolveSurfaceUrl(baseUrl, 'manifest.json');
           const res = await fetchFn(manifestUrl, { signal });
           if (!res.ok) {
+            await res.body?.cancel().catch(() => {});
             throw new Error(`surface manifest fetch failed (${res.status}) for ${manifestUrl}`);
           }
           const parsed = parseSurfaceManifest(await res.json());

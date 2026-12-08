@@ -252,7 +252,17 @@ const panel: Panel = {
     // Clear the highlighted preset when the player nudges speed manually via wheel or keys.
     const win = el.ownerDocument.defaultView;
     const hasSpeedControls = Boolean(setFlySpeed || adjustDecade);
+    let destroyed = false;
+    const isTyping = (target: EventTarget | null): boolean => {
+      const t = target as HTMLElement | null;
+      if (!t?.tagName) return false;
+      if (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return true;
+      if (t.tagName !== 'INPUT') return false;
+      const type = (t as HTMLInputElement).type;
+      return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+    };
     const clearSelectedSpeed = (): void => {
+      if (destroyed || state.mode !== 'fly') return;
       if (selectedSpeedLog10 === null && state.flySpeedLog10 === undefined) return;
       selectedSpeedLog10 = null;
       if (state.flySpeedLog10 !== undefined) set({ flySpeedLog10: undefined });
@@ -260,6 +270,7 @@ const panel: Panel = {
       syncReadout();
     };
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (destroyed || isTyping(e.target)) return;
       if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
     };
     if (hasSpeedControls && win) {
@@ -269,7 +280,7 @@ const panel: Panel = {
 
     return {
       render(changed) {
-        if (!isRelevant(changed)) return;
+        if (destroyed || !isRelevant(changed)) return;
         const mode = state.mode;
         if (changed.size === 0 || changed.has('mode')) {
           if (mode === 'fly' && prevMode === 'walk') toast(FLY_MODE_TOAST);
@@ -293,6 +304,7 @@ const panel: Panel = {
         syncReadout();
       },
       destroy() {
+        destroyed = true;
         if (hasSpeedControls && win) {
           win.removeEventListener('wheel', clearSelectedSpeed);
           win.removeEventListener('keydown', onKeyDown);

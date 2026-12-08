@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ArgError, DEFAULT_BUDGET_MS, parseArgs, parseSince } from './args.ts';
+import { ArgError, DEFAULT_BUDGET_MS, MAX_INTERVAL_MS, parseArgs, parseSince } from './args.ts';
 
 const NOW = Date.UTC(2026, 11, 8, 12, 0, 0);
 
@@ -18,6 +18,8 @@ describe('parseSince', () => {
   it('rejects anything else', () => {
     expect(() => parseSince('yesterday', NOW)).toThrow(ArgError);
     expect(() => parseSince('10', NOW)).toThrow(ArgError);
+    expect(() => parseSince('1e309d', NOW)).toThrow(ArgError);
+    expect(() => parseSince('10m', Number.NaN)).toThrow(ArgError);
   });
 });
 
@@ -62,5 +64,22 @@ describe('parseArgs', () => {
   });
   it('lets --help through without a command', () => {
     expect(parseArgs(['--help']).help).toBe(true);
+  });
+
+  it('validates --interval ceiling and --url scheme (#708)', () => {
+    expect(parseArgs(['--follow', '--interval', String(MAX_INTERVAL_MS)]).interval).toBe(
+      MAX_INTERVAL_MS,
+    );
+    expect(() => parseArgs(['--follow', '--interval', String(MAX_INTERVAL_MS + 1)])).toThrow(
+      ArgError,
+    );
+    expect(() => parseArgs(['errors', '--remote', '--url', 'not-a-url'])).toThrow(ArgError);
+    expect(() => parseArgs(['errors', '--remote', '--url', 'ftp://example.com'])).toThrow(ArgError);
+    expect(() =>
+      parseArgs(['errors', '--remote'], { ARCWARD_ADMIN_URL: 'file:///etc/passwd' }),
+    ).toThrow(ArgError);
+    expect(parseArgs(['errors', '--remote', '--url', 'https://arcward.app/']).url).toBe(
+      'https://arcward.app',
+    );
   });
 });

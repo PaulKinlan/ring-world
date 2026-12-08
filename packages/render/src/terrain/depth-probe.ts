@@ -99,12 +99,29 @@ export class DepthProbePass implements RenderPass {
   #readBuf: GPUBuffer | null = null;
   #pending: PendingRead | null = null;
   #reading = false;
+  #initToken = 0;
+  #readGen = 0;
   readonly #reqData = new Float32Array(17 * 4);
   readonly #reqU32 = new Uint32Array(this.#reqData.buffer);
 
+  #destroyGpuResources(): void {
+    this.#reqBuf?.destroy();
+    this.#outBuf?.destroy();
+    this.#readBuf?.destroy();
+    this.#reqBuf = null;
+    this.#outBuf = null;
+    this.#readBuf = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#device = null;
+  }
+
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
-    this.#device = device;
-    this.#layout = device.createBindGroupLayout({
+    this.#destroyGpuResources();
+    this.#reading = false;
+    this.#readGen++;
+    const token = ++this.#initToken;
+    const layout = device.createBindGroupLayout({
       label: 'depth-probe',
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -114,11 +131,15 @@ export class DepthProbePass implements RenderPass {
       ],
     });
     const module = device.createShaderModule({ label: 'depth-probe', code: PROBE_WGSL });
-    this.#pipeline = await device.createComputePipelineAsync({
+    const pipeline = await device.createComputePipelineAsync({
       label: 'depth-probe',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       compute: { module, entryPoint: 'main' },
     });
+    if (token !== this.#initToken) return;
+    this.#device = device;
+    this.#layout = layout;
+    this.#pipeline = pipeline;
     this.#reqBuf = device.createBuffer({
       label: 'depth-probe req',
       size: this.#reqData.byteLength,
@@ -159,16 +180,20 @@ export class DepthProbePass implements RenderPass {
     const outBuf = this.#outBuf;
     const readBuf = this.#readBuf;
     if (!device || !pipeline || !layout || !reqBuf || !outBuf || !readBuf) return;
+    if (ctx.width < 1 || ctx.height < 1) return;
 
     this.#pending = null;
     this.#reading = true;
+    const readGen = this.#readGen;
 
     const n = req.coords.length;
     this.#reqData.fill(0);
     for (let i = 0; i < n; i++) {
       const pair = req.coords[i] as readonly [number, number];
-      this.#reqData[i * 4] = Math.max(0, Math.min(ctx.width - 1, Math.floor(pair[0])));
-      this.#reqData[i * 4 + 1] = Math.max(0, Math.min(ctx.height - 1, Math.floor(pair[1])));
+      const px = Number.isFinite(pair[0]) ? pair[0] : 0;
+      const py = Number.isFinite(pair[1]) ? pair[1] : 0;
+      this.#reqData[i * 4] = Math.max(0, Math.min(ctx.width - 1, Math.floor(px)));
+      this.#reqData[i * 4 + 1] = Math.max(0, Math.min(ctx.height - 1, Math.floor(py)));
     }
     this.#reqU32[16 * 4] = n >>> 0;
     device.queue.writeBuffer(reqBuf, 0, this.#reqData);
@@ -201,78 +226,82 @@ export class DepthProbePass implements RenderPass {
 
     // Defer until after Renderer.frame() calls device.queue.submit() synchronously in this turn.
     queueMicrotask(() => {
-      if (this.#device !== device || this.#readBuf !== readBuf) {
-        this.#reading = false;
+      if (readGen !== this.#readGen || this.#device !== device || this.#readBuf !== readBuf) {
+        if (readGen === this.#readGen) this.#reading = false;
         req.reject(new Error('depth probe destroyed'));
         return;
       }
       void device.queue
         .onSubmittedWorkDone()
-        .then(() => readBuf.mapAsync(GPUMapMode.READ))
         .then(() => {
-          const data = new Float32Array(readBuf.getMappedRange());
-          const out: DepthHeightSample[] = [];
-          for (let i = 0; i < n; i++) {
-            const pair = req.coords[i] as readonly [number, number];
-            const x = data[i * 4] ?? 0;
-            const y = data[i * 4 + 1] ?? 0;
-            const z = data[i * 4 + 2] ?? 0;
-            const depth = data[i * 4 + 3] ?? 0;
-            if (depth <= 0) {
+          if (readGen !== this.#readGen || this.#readBuf !== readBuf) {
+            throw new Error('depth probe destroyed');
+          }
+          return readBuf.mapAsync(GPUMapMode.READ);
+        })
+        .then(() => {
+          let out: DepthHeightSample[];
+          try {
+            const data = new Float32Array(readBuf.getMappedRange());
+            out = [];
+            for (let i = 0; i < n; i++) {
+              const pair = req.coords[i] as readonly [number, number];
+              const x = data[i * 4] ?? 0;
+              const y = data[i * 4 + 1] ?? 0;
+              const z = data[i * 4 + 2] ?? 0;
+              const depth = data[i * 4 + 3] ?? 0;
+              if (depth <= 0) {
+                out.push({
+                  px: pair[0],
+                  py: pair[1],
+                  hit: false,
+                  depth: 0,
+                  ds: 0,
+                  du: 0,
+                  ts0: camTs0,
+                  s: camS,
+                  u: camU,
+                  drawnH: 0,
+                });
+                continue;
+              }
+              const inv = invertCylinder(x, y, z, camH, radiusM);
+              const sTotal = camS + inv.ds;
+              const carry = Math.floor(sTotal / TILE_BASE_M);
+              const ts0 = (((camTs0 + carry) % tiles0) + tiles0) % tiles0;
+              const s = sTotal - carry * TILE_BASE_M;
               out.push({
                 px: pair[0],
                 py: pair[1],
-                hit: false,
-                depth: 0,
-                ds: 0,
-                du: 0,
-                ts0: camTs0,
-                s: camS,
-                u: camU,
-                drawnH: 0,
+                hit: true,
+                depth,
+                ds: inv.ds,
+                du: inv.du,
+                ts0,
+                s,
+                u: camU + inv.du,
+                drawnH: inv.h,
               });
-              continue;
             }
-            const inv = invertCylinder(x, y, z, camH, radiusM);
-            const sTotal = camS + inv.ds;
-            const carry = Math.floor(sTotal / TILE_BASE_M);
-            const ts0 = (((camTs0 + carry) % tiles0) + tiles0) % tiles0;
-            const s = sTotal - carry * TILE_BASE_M;
-            out.push({
-              px: pair[0],
-              py: pair[1],
-              hit: true,
-              depth,
-              ds: inv.ds,
-              du: inv.du,
-              ts0,
-              s,
-              u: camU + inv.du,
-              drawnH: inv.h,
-            });
+          } finally {
+            readBuf.unmap();
           }
-          readBuf.unmap();
-          this.#reading = false;
+          if (readGen === this.#readGen) this.#reading = false;
           req.resolve(out);
         })
         .catch((err) => {
-          this.#reading = false;
+          if (readGen === this.#readGen) this.#reading = false;
           req.reject(err);
         });
     });
   }
 
   destroy(): void {
+    this.#initToken++;
+    this.#readGen++;
+    this.#reading = false;
     this.#pending?.reject(new Error('depth probe destroyed'));
     this.#pending = null;
-    this.#reqBuf?.destroy();
-    this.#outBuf?.destroy();
-    this.#readBuf?.destroy();
-    this.#reqBuf = null;
-    this.#outBuf = null;
-    this.#readBuf = null;
-    this.#pipeline = null;
-    this.#layout = null;
-    this.#device = null;
+    this.#destroyGpuResources();
   }
 }

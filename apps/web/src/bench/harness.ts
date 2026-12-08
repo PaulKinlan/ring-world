@@ -30,8 +30,16 @@ export function runBench(
   scene: BenchSceneConfig,
   opts: RunBenchOptions = {},
 ): BenchHandle {
-  const firstFrameTimeoutMs = opts.firstFrameTimeoutMs ?? 15_000;
-  const pathSlackMs = opts.pathSlackMs ?? 20_000;
+  const firstFrameTimeoutMs =
+    opts.firstFrameTimeoutMs !== undefined && Number.isFinite(opts.firstFrameTimeoutMs)
+      ? Math.max(0, opts.firstFrameTimeoutMs)
+      : 15_000;
+  const pathSlackMs =
+    opts.pathSlackMs !== undefined && Number.isFinite(opts.pathSlackMs)
+      ? Math.max(0, opts.pathSlackMs)
+      : 20_000;
+  const durationMs =
+    Number.isFinite(scene.durationS) && scene.durationS > 0 ? scene.durationS * 1000 : 0;
   const collector = new BenchCollector();
   app.hub.addSink(collector);
 
@@ -79,14 +87,11 @@ export function runBench(
           offDone();
           reject(new Error('benchmark stopped'));
         };
-        const timer = setTimeout(
-          () => {
-            ac.signal.removeEventListener('abort', onAbort);
-            offDone();
-            reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone`));
-          },
-          scene.durationS * 1000 + pathSlackMs,
-        );
+        const timer = setTimeout(() => {
+          ac.signal.removeEventListener('abort', onAbort);
+          offDone();
+          reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone`));
+        }, durationMs + pathSlackMs);
         const offDone = sim.on('pathDone', () => {
           clearTimeout(timer);
           ac.signal.removeEventListener('abort', onAbort);
@@ -115,7 +120,9 @@ export function runBench(
       throwIfStopped();
 
       if (opts.settleMs !== undefined) {
-        if (opts.settleMs > 0) await delayAbortable(opts.settleMs, ac.signal);
+        if (Number.isFinite(opts.settleMs) && opts.settleMs > 0) {
+          await delayAbortable(opts.settleMs, ac.signal);
+        }
       } else {
         await waitWorkerHistFlush(collector, WORKER_HIST_FLUSH_MS + 300, ac.signal);
       }

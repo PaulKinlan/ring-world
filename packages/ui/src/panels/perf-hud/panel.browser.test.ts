@@ -367,5 +367,8 @@ describe('perf-hud', () => {
 
     ui.destroy();
     expect(listeners.size).toBe(0);
+    // Late obs batch after destroy must not throw or re-open telemetry bars (#697).
+    ui.sink.write([hist('render', gpuPassMetric('sky'), 2.1)]);
+    ui.flush();
   });
 });

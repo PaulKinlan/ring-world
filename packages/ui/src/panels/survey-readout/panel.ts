@@ -389,6 +389,7 @@ const panel: Panel = {
     let currentPointUrl: string | null = null;
     let pins: SurveyPin[] = [];
     let compareIndex = 1;
+    let destroyed = false;
 
     const renderHistory = () => {
       const show = pins.length >= 2 && state.survey !== null && state.survey.kind !== 'sky';
@@ -454,6 +455,7 @@ const panel: Panel = {
     };
 
     repairBtn.addEventListener('click', () => {
+      if (destroyed) return;
       const survey = state.survey;
       const art = survey?.artificial;
       if (!survey || !art || !api.repairArtificialSegment || art.repaired) return;
@@ -474,14 +476,14 @@ const panel: Panel = {
 
     copyBtn.addEventListener('click', async () => {
       const url = currentPointUrl;
-      if (!url) return;
+      if (destroyed || !url) return;
       try {
         await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
-        if (currentPointUrl !== url) return;
+        if (destroyed || currentPointUrl !== url) return;
         toast('Point link copied');
         copyField.hidden = true;
       } catch {
-        if (currentPointUrl !== url) return;
+        if (destroyed || currentPointUrl !== url) return;
         copyField.value = url;
         copyField.hidden = false;
         copyField.focus();
@@ -491,6 +493,7 @@ const panel: Panel = {
     });
 
     const triggerMark = (): boolean => {
+      if (destroyed) return false;
       const req = resolveMarkInput();
       if (!req || !api.setWaypoint) return false;
       api.setWaypoint(req);
@@ -504,8 +507,10 @@ const panel: Panel = {
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (destroyed) return;
       if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isEditableTarget(e.target)) return;
+      if (doc.querySelector('dialog[open]') || el.closest('.aw-ui.aw-clean')) return;
       if (!triggerMark()) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -731,6 +736,7 @@ const panel: Panel = {
         setText(live, f.announcement);
       },
       destroy() {
+        destroyed = true;
         doc.removeEventListener('keydown', onKeyDown, true);
         padWatch?.destroy();
       },

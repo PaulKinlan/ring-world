@@ -156,6 +156,18 @@ describe('ring-picker', () => {
     const midnightPhaseY = Number(phase?.getAttribute('cy'));
     expect(noonPhaseY).not.toBeCloseTo(midnightPhaseY, 1);
 
+    // Non-finite inputs must never leak "NaN" into SVG attributes (#697).
+    ui.update({
+      address: { ...base.address, look: [Number.NaN, Number.POSITIVE_INFINITY] },
+      dayFraction: Number.NaN,
+    });
+    ui.flush();
+    expect(Number.isFinite(Number(ray?.getAttribute('x2')))).toBe(true);
+    expect(Number.isFinite(Number(ray?.getAttribute('y2')))).toBe(true);
+    expect(Number.isFinite(Number(phase?.getAttribute('cx')))).toBe(true);
+    expect(Number.isFinite(Number(phase?.getAttribute('cy')))).toBe(true);
+    expect(Number.isFinite(Number(phase?.getAttribute('opacity')))).toBe(true);
+
     // Collapsing hides cleanly again.
     btn?.click();
     expect(btn?.getAttribute('aria-expanded')).toBe('false');
