@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "glacier-milk",
+  "name": "Glacier milk",
+  "absorptionPerM": [0.38, 0.07, 0.03],
+  "scatterRGB": [0.03, 0.12, 0.14],
+  "foamRGB": [0.94, 0.97, 0.98],
+  "roughness": 0.05,
+  "emissiveRGB": [0, 0, 0],
+  "waveScale": 0.2,
+  "note": "Melt lake full of glacial rock flour: clear-water absorption with very strong back-scatter from fine silt, which makes the opaque milky cyan of glacier lakes (Lake Louise, Peyto)."
+}

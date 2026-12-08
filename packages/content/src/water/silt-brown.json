@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "silt-brown",
+  "name": "Silt brown",
+  "absorptionPerM": [0.9, 1.2, 2.0],
+  "scatterRGB": [0.09, 0.07, 0.04],
+  "foamRGB": [0.78, 0.72, 0.62],
+  "roughness": 0.08,
+  "emissiveRGB": [0, 0, 0],
+  "waveScale": 0.35,
+  "note": "Muddy river or pond: suspended mineral sediment and dissolved organics absorb blue hardest and scatter a lot, so the bed vanishes within a metre and the water reads tan-brown; foam is stained."
+}
