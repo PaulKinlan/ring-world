@@ -14,7 +14,9 @@ import {
   type FrameContext,
   floorMod,
   PASS_ORDER,
+  type PrepassKind,
   type Quality,
+  RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
   type RingKey,
@@ -29,7 +31,11 @@ import {
   wrapTs,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
+import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
+import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
+import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   GpuTileCache,
   qualityTerrainConfig,
@@ -70,6 +76,101 @@ const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
 const COARSE_MESH_MIN_LEVEL = 3;
+
+const TERRAIN_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
+const TERRAIN_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
+const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
+const TERRAIN_LIT_COLOR_HOOKED = [
+  '  let screenUv = in.pos.xy * frame.internalSize.zw;',
+  '  let ao = ambientAt(screenUv, 1.0, distM);',
+  '  let shadow = shadowAt(in.camRelPos, N);',
+  '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
+].join('\n');
+
+const TERRAIN_PREPASS_WGSL = /* wgsl */ `
+struct PrepassOut {
+  @location(0) normalRoughness: vec4<f32>,
+  @location(1) motion: vec2<f32>,
+};
+
+@fragment
+fn fsPrepass(in: VOut) -> PrepassOut {
+  let minUv = vec2<f32>(MAT_UV_MIN);
+  let maxUv = vec2<f32>(MAT_UV_MAX);
+  let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+  let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+  let layer = in.layerInfo.x;
+  let packedParent = in.layerInfo.y;
+  let morph = in.cylAndMorph.z;
+  let waterClearanceM = in.waterState.x;
+
+  var roughness = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0).a;
+  var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
+  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
+    let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
+    let pIsWater =
+      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
+      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+    roughness = mix(roughness, mix(pMat.a, roughness, pIsWater), morph);
+    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
+  }
+
+  let waterMask = clamp(in.waterState.y, 0.0, 1.0);
+  let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+  roughness = mix(roughness, terrain.waterMaterial.a, shoreWater);
+  slope = slope * (1.0 - shoreWater);
+
+  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
+  let cosTheta = in.cylAndMorph.x;
+  let sinTheta = in.cylAndMorph.y;
+  let N = normalize(vec3<f32>(
+    localN.x * cosTheta - localN.z * sinTheta,
+    localN.y,
+    localN.x * sinTheta + localN.z * cosTheta,
+  ));
+
+  // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
+  let curUv =
+    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
+  var motionUv = vec2<f32>(2.0, 2.0);
+  if (prevClip.w > 1e-6) {
+    let prevNdc = prevClip.xy / prevClip.w;
+    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    motionUv = curUv - prevUv;
+  }
+
+  // Flag byte: 1 = opaque terrain land, 2 = flattened M1 water surface.
+  let flags = select(1.0 / 255.0, 2.0 / 255.0, shoreWater > 0.5);
+  var out: PrepassOut;
+  out.normalRoughness = vec4<f32>(octEncode(N), clamp(roughness, 0.0, 1.0), flags);
+  out.motion = motionUv;
+  return out;
+}
+`;
+
+/** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt hooks, and opaque prepass. */
+export function buildTerrainShaderWgsl(): string {
+  if (!terrainWgsl.includes(TERRAIN_POS_ANCHOR)) {
+    throw new Error('terrain.wgsl position output anchor not found');
+  }
+  if (!terrainWgsl.includes(TERRAIN_LIT_COLOR_ANCHOR)) {
+    throw new Error('terrain.wgsl lighting hook anchor not found');
+  }
+  const hooked = terrainWgsl
+    .replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT)
+    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
+  return composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    OCTAHEDRAL_WGSL,
+    ambientAtWgsl,
+    shadowAtWgsl,
+    hooked,
+    TERRAIN_PREPASS_WGSL,
+  );
+}
 
 const MAX_SUPPRESS_FLAT_WATER_M = 1e20;
 
@@ -141,6 +242,7 @@ export interface TerrainTileSource {
 export class TerrainPass implements RenderPass {
   readonly name = 'terrain';
   readonly order = PASS_ORDER.terrain;
+  readonly prepassKind: PrepassKind = 'opaque';
 
   readonly #opts: TerrainPassOptions;
   readonly #streamer: TileStreamer;
@@ -168,14 +270,28 @@ export class TerrainPass implements RenderPass {
     depthLoadOp: 'load',
     depthStoreOp: 'store',
   };
+  readonly #depthReadOnly: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'terrain',
     colorAttachments: [this.#color],
     depthStencilAttachment: this.#depth,
   };
+  readonly #passDescEqual: GPURenderPassDescriptor = {
+    label: 'terrain.equal',
+    colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depthReadOnly,
+  };
 
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #pipelineEqual: GPURenderPipeline | null = null;
+  #prepassPipeline: GPURenderPipeline | null = null;
+  #preparedFrameSeq = -1;
+  #preparedFineCount = 0;
+  #preparedCoarseCount = 0;
   #bindGroupLayout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundUniforms: GPUBuffer | null = null;
@@ -422,38 +538,83 @@ export class TerrainPass implements RenderPass {
 
     const module = device.createShaderModule({
       label: 'terrain',
-      code: `${FRAME_UNIFORMS_WGSL}\n${terrainWgsl}`,
+      code: buildTerrainShaderWgsl(),
     });
+    const pipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.#bindGroupLayout],
+    });
+    const vertexState: GPUVertexState = {
+      module,
+      entryPoint: 'vs',
+      buffers: [
+        {
+          arrayStride: GRID_VERTEX_STRIDE_BYTES,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+        },
+      ],
+    };
+    const primitiveState: GPUPrimitiveState = {
+      topology: 'triangle-list',
+      cullMode: 'back',
+      frontFace: 'cw',
+    };
 
-    this.#pipeline = await device.createRenderPipelineAsync({
-      label: 'terrain',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#bindGroupLayout] }),
-      vertex: {
-        module,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: GRID_VERTEX_STRIDE_BYTES,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-          },
-        ],
-      },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [{ format: 'rgba16float' }],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'back',
-        frontFace: 'cw',
-      },
-      depthStencil: {
-        format: 'depth32float',
-        depthWriteEnabled: true,
-        depthCompare: 'greater',
-      },
-    });
+    const [pipeline, pipelineEqual, prepassPipeline] = await Promise.all([
+      device.createRenderPipelineAsync({
+        label: 'terrain',
+        layout: pipelineLayout,
+        vertex: vertexState,
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [{ format: 'rgba16float' }],
+        },
+        primitive: primitiveState,
+        depthStencil: {
+          format: 'depth32float',
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'terrain.equal',
+        layout: pipelineLayout,
+        vertex: vertexState,
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [{ format: 'rgba16float' }],
+        },
+        primitive: primitiveState,
+        depthStencil: {
+          format: 'depth32float',
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'terrain.prepass',
+        layout: pipelineLayout,
+        vertex: vertexState,
+        fragment: {
+          module,
+          entryPoint: 'fsPrepass',
+          targets: [
+            { format: RENDER_TARGETS.normalRoughness.format },
+            { format: RENDER_TARGETS.motion.format },
+          ],
+        },
+        primitive: primitiveState,
+        depthStencil: {
+          format: 'depth32float',
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      }),
+    ]);
+    this.#pipeline = pipeline;
+    this.#pipelineEqual = pipelineEqual;
+    this.#prepassPipeline = prepassPipeline;
   }
 
   setRing(ring: RingSpec, ringKey?: RingKey): void {
@@ -468,6 +629,26 @@ export class TerrainPass implements RenderPass {
     this.#uploadParams(ring);
   }
 
+  prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
+    const device = this.#device;
+    const prepassPipeline = this.#prepassPipeline;
+    const cache = this.#cache;
+    const instanceBuffer = this.#instanceBuffer;
+    const vertexBuffer = this.#vertexBuffer;
+    const indexBuffer = this.#indexBuffer;
+    if (!device || !prepassPipeline || !cache || !instanceBuffer || !vertexBuffer || !indexBuffer) {
+      return;
+    }
+    const t0 = performance.now();
+    const hasDraws = this.#prepareDraws(ctx, device, cache, instanceBuffer, t0);
+    const seq = (ctx as HifiFrameContext).frameSeq;
+    this.#preparedFrameSeq = seq !== undefined ? seq : -2;
+    if (hasDraws) {
+      this.#drawGeometry(pass, prepassPipeline, vertexBuffer, indexBuffer);
+    }
+    this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
   encode(ctx: FrameContext): void {
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -477,7 +658,71 @@ export class TerrainPass implements RenderPass {
     const indexBuffer = this.#indexBuffer;
     if (!device || !pipeline || !cache || !instanceBuffer || !vertexBuffer || !indexBuffer) return;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const seq = hifiCtx.frameSeq;
+    const reusedPrepass =
+      (seq !== undefined && this.#preparedFrameSeq === seq) ||
+      (seq === undefined && this.#preparedFrameSeq === -2);
+    this.#preparedFrameSeq = -1;
+
     const t0 = performance.now();
+    const hasDraws = reusedPrepass
+      ? this.#preparedFineCount + this.#preparedCoarseCount > 0
+      : this.#prepareDraws(ctx, device, cache, instanceBuffer, t0);
+    if (!hasDraws) {
+      if (!reusedPrepass) this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
+    this.#color.view = ctx.colorView;
+    const desc = useEqual ? this.#passDescEqual : this.#passDesc;
+    if (useEqual) {
+      this.#depthReadOnly.view = ctx.depthView;
+    } else {
+      this.#depth.view = ctx.depthView;
+    }
+    const pass = ctx.encoder.beginRenderPass(desc);
+    this.#drawGeometry(
+      pass,
+      useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline,
+      vertexBuffer,
+      indexBuffer,
+    );
+    pass.end();
+
+    const elapsed = performance.now() - t0;
+    this.#lastEncodeCpuMs = reusedPrepass ? this.#lastEncodeCpuMs + elapsed : elapsed;
+  }
+
+  #drawGeometry(
+    pass: GPURenderPassEncoder,
+    pipeline: GPURenderPipeline,
+    vertexBuffer: GPUBuffer,
+    indexBuffer: GPUBuffer,
+  ): void {
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.setVertexBuffer(0, vertexBuffer);
+    const fineCount = this.#preparedFineCount;
+    const coarseCount = this.#preparedCoarseCount;
+    if (fineCount > 0) {
+      pass.setIndexBuffer(indexBuffer, 'uint16');
+      pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
+    }
+    if (coarseCount > 0 && this.#coarseIndexBuffer) {
+      pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
+      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
+    }
+  }
+
+  #prepareDraws(
+    ctx: FrameContext,
+    device: GPUDevice,
+    cache: GpuTileCache,
+    instanceBuffer: GPUBuffer,
+    t0: number,
+  ): boolean {
     this.#frame++;
 
     // React to quality changes without reallocating unless texture-array capacity changed.
@@ -534,8 +779,9 @@ export class TerrainPass implements RenderPass {
     const drawCount = Math.min(draws.length, MAX_DRAW_TILES);
     this.#lastDrawn = drawCount;
     if (drawCount === 0) {
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
+      this.#preparedFineCount = 0;
+      this.#preparedCoarseCount = 0;
+      return false;
     }
 
     // Update camera-relative rim limits in float64 on CPU so terrain.wgsl never adds/subtracts
@@ -668,24 +914,9 @@ export class TerrainPass implements RenderPass {
       0,
       drawCount * TILE_INSTANCE_BYTES,
     );
-
-    this.#color.view = ctx.colorView;
-    this.#depth.view = ctx.depthView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.setVertexBuffer(0, vertexBuffer);
-    if (fineCount > 0) {
-      pass.setIndexBuffer(indexBuffer, 'uint16');
-      pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
-    }
-    if (coarseCount > 0 && this.#coarseIndexBuffer) {
-      pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
-      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
-    }
-    pass.end();
-
-    this.#lastEncodeCpuMs = performance.now() - t0;
+    this.#preparedFineCount = fineCount;
+    this.#preparedCoarseCount = coarseCount;
+    return true;
   }
 
   destroy(): void {
@@ -704,6 +935,11 @@ export class TerrainPass implements RenderPass {
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#pipelineEqual = null;
+    this.#prepassPipeline = null;
+    this.#preparedFrameSeq = -1;
+    this.#preparedFineCount = 0;
+    this.#preparedCoarseCount = 0;
     this.#bindGroupLayout = null;
     this.#bindGroup = null;
     this.#boundUniforms = null;
