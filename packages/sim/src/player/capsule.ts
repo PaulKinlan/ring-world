@@ -68,7 +68,6 @@ export interface CapsuleState {
   rebaseCount: number;
 }
 
-/** Converts a local-frame offset relative to `origin` into a normalised RingPos. */
 /** True when `circumferenceM` is finite and strictly positive. */
 export function isValidCircumference(circumferenceM: number): boolean {
   return Number.isFinite(circumferenceM) && circumferenceM > 0;
