@@ -24,7 +24,8 @@ struct TileInstance {
   // x: morphStart (m); y: morphEnd (m); z: refH (m); w: parentSampleStepM (0 if no resident parent)
   morphParams: vec4<f32>,
   // x: texture array layer; y: selected tile level; z: resident tile level;
-  // w: bit 31 = hasParent, bit 30 = coarseMesh (stride 2), bits 2..29 = parentLayer, bit 1 = subU, bit 0 = subS
+  // w: bit 31 = hasParent, bit 30 = coarseMesh, bit 29 = parentIsCoarse, bit 28 = residentIsCoarse,
+  //    bits 2..27 = parentLayer, bit 1 = subU, bit 0 = subS
   tileInfo: vec4<u32>,
 };
 
@@ -86,6 +87,45 @@ fn sampleSlope(atlasUv: vec2<f32>, layer: u32) -> vec2<f32> {
   return textureSampleLevel(slopeTex, linearSampler, uv, i32(layer), 0.0).rg;
 }
 
+// Evaluates height on the stride-2 33x33 coarse triangle mesh (diagonal (0,0)->(1,1)) so
+// morph targets at the fine/coarse transition boundary match the coarse edge chords exactly.
+fn sampleCoarseHeight(uv: vec2<f32>, layer: u32) -> f32 {
+  let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
+  let cx = min(i32(floor(pg.x * 0.5)) * 2, 62);
+  let cy = min(i32(floor(pg.y * 0.5)) * 2, 62);
+  let u = (pg.x - f32(cx)) * 0.5;
+  let v = (pg.y - f32(cy)) * 0.5;
+  let ix = cx + 1;
+  let iy = cy + 1;
+  let l = i32(layer);
+  let h00 = textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r;
+  let h11 = textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r;
+  if (u >= v) {
+    let h10 = textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r;
+    return h00 + u * (h10 - h00) + v * (h11 - h10);
+  }
+  let h01 = textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r;
+  return h00 + v * (h01 - h00) + u * (h11 - h01);
+}
+
+// Evaluates slope on the stride-2 33x33 coarse triangle mesh matching coarse rasterization normals.
+fn sampleCoarseSlope(uv: vec2<f32>, layer: u32) -> vec2<f32> {
+  let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
+  let cx = min(i32(floor(pg.x * 0.5)) * 2, 62);
+  let cy = min(i32(floor(pg.y * 0.5)) * 2, 62);
+  let u = (pg.x - f32(cx)) * 0.5;
+  let v = (pg.y - f32(cy)) * 0.5;
+  let l = i32(layer);
+  let s00 = textureLoad(slopeTex, vec2<i32>(cx, cy), l, 0).rg;
+  let s11 = textureLoad(slopeTex, vec2<i32>(cx + 2, cy + 2), l, 0).rg;
+  if (u >= v) {
+    let s10 = textureLoad(slopeTex, vec2<i32>(cx + 2, cy), l, 0).rg;
+    return s00 + u * (s10 - s00) + v * (s11 - s10);
+  }
+  let s01 = textureLoad(slopeTex, vec2<i32>(cx, cy + 2), l, 0).rg;
+  return s00 + v * (s01 - s00) + u * (s11 - s01);
+}
+
 @vertex
 fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let tile = tiles[instIdx];
@@ -129,18 +169,34 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   // Sample height from 67x67 r32float and hardware-filtered slope from 65x65 rg16float.
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
-  var h = sampleHeight(atlasUv.x * 64.0 + 1.0, atlasUv.y * 64.0 + 1.0, layer);
-  var slope = sampleSlope(atlasUv, layer);
+  let residentIsCoarse = (packedParent & 0x10000000u) != 0u;
+  var h: f32;
+  var slope: vec2<f32>;
+  if (residentIsCoarse && !isCoarse) {
+    h = sampleCoarseHeight(atlasUv, layer);
+    slope = sampleCoarseSlope(atlasUv, layer);
+  } else {
+    h = sampleHeight(atlasUv.x * 64.0 + 1.0, atlasUv.y * 64.0 + 1.0, layer);
+    slope = sampleSlope(atlasUv, layer);
+  }
 
   // Blend height and slope smoothly toward the resident parent tile during CDLOD morph so
-  // omitted fine octaves never pop at L / L+1 boundaries.
+  // omitted fine octaves never pop at L / L+1 boundaries. When the parent uses the coarse
+  // stride-2 mesh, evaluate the coarse triangle surface so odd boundary texels match exactly.
   if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
-    let parentLayer = (packedParent >> 2u) & 0x0fffffffu;
+    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
     let subS = f32(packedParent & 1u);
     let subU = f32((packedParent >> 1u) & 1u);
     let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
-    let parentH = sampleHeight(parentUv.x * 64.0 + 1.0, parentUv.y * 64.0 + 1.0, parentLayer);
-    let parentSlope = sampleSlope(parentUv, parentLayer);
+    var parentH: f32;
+    var parentSlope: vec2<f32>;
+    if ((packedParent & 0x20000000u) != 0u) {
+      parentH = sampleCoarseHeight(parentUv, parentLayer);
+      parentSlope = sampleCoarseSlope(parentUv, parentLayer);
+    } else {
+      parentH = sampleHeight(parentUv.x * 64.0 + 1.0, parentUv.y * 64.0 + 1.0, parentLayer);
+      parentSlope = sampleSlope(parentUv, parentLayer);
+    }
     h = mix(h, parentH, morph);
     slope = mix(slope, parentSlope, morph);
   }

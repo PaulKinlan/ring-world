@@ -25,11 +25,9 @@ import {
 } from './materials.ts';
 
 export const HEIGHT_TILE_BYTES = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES * 4; // 67 * 67 * 4 = 17,956
-export const MATERIAL_TILE_BYTES = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES; // 65 * 65 * 1 = 4,225
-export const TILE_UPLOAD_BYTES = HEIGHT_TILE_BYTES + MATERIAL_TILE_BYTES; // 22,181 bytes (input streaming budget)
-const GPU_SLOPE_TILE_BYTES = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4; // 65 * 65 * rg16float
-const GPU_MATERIAL_TILE_BYTES = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4; // 65 * 65 * rgba8unorm-srgb
-const GPU_LAYER_BYTES = HEIGHT_TILE_BYTES + GPU_SLOPE_TILE_BYTES + GPU_MATERIAL_TILE_BYTES; // 51,756 bytes
+export const SLOPE_TILE_BYTES = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4; // 65 * 65 * rg16float = 16,900
+export const MATERIAL_TILE_BYTES = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4; // 65 * 65 * rgba8unorm-srgb = 16,900
+export const TILE_UPLOAD_BYTES = HEIGHT_TILE_BYTES + SLOPE_TILE_BYTES + MATERIAL_TILE_BYTES; // 51,756 bytes
 
 const _f32Scratch = new Float32Array(1);
 const _u32Scratch = new Uint32Array(_f32Scratch.buffer);
@@ -368,7 +366,7 @@ export class GpuTileCache {
     this.#heightView = created.heightView;
     this.#slopeView = created.slopeView;
     this.#materialView = created.materialView;
-    obs.count(memMetric('terrain'), capacity * GPU_LAYER_BYTES);
+    obs.count(memMetric('terrain'), capacity * TILE_UPLOAD_BYTES);
   }
 
   /** Updates the pre-baked RGBA8 sRGB lookup table used when uploading tile material IDs. */
@@ -422,7 +420,7 @@ export class GpuTileCache {
     this.#slopeView = created.slopeView;
     this.#materialView = created.materialView;
     this.#generation++;
-    obs.count(memMetric('terrain'), cap * GPU_LAYER_BYTES);
+    obs.count(memMetric('terrain'), cap * TILE_UPLOAD_BYTES);
   }
 
   /** Uploads a single TileData (height, baked slopes, baked sRGB material) into `layer`. */

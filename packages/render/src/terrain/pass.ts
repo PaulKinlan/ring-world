@@ -492,7 +492,10 @@ export class TerrainPass implements RenderPass {
 
       // Opportunistically pass the resident parent layer only when the tile reaches the morph zone.
       let parentStepM = 0;
-      let packedParent = isCoarseBatch ? 0x40000000 : 0;
+      const isCoarseFlag = isCoarseBatch ? 0x40000000 : 0;
+      const parentIsCoarseFlag = k.level + 1 >= COARSE_MESH_MIN_LEVEL ? 0x20000000 : 0;
+      const residentIsCoarseFlag = d.residentLevel >= COARSE_MESH_MIN_LEVEL ? 0x10000000 : 0;
+      let packedParent = (isCoarseFlag | parentIsCoarseFlag | residentIsCoarseFlag) >>> 0;
       if (
         d.residentLevel === k.level &&
         k.level < TILE_LEVELS - 1 &&
@@ -511,7 +514,7 @@ export class TerrainPass implements RenderPass {
           packedParent =
             (packedParent |
               0x80000000 |
-              ((parentSlot.layer & 0x0fffffff) << 2) |
+              ((parentSlot.layer & 0x03ffffff) << 2) |
               (subU << 1) |
               subS) >>>
             0;
