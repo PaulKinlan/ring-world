@@ -30,7 +30,7 @@ Every visible tile instances the same static vertex/index buffer (`TILE_QUADS = 
 
 | Binding | Stage | Resource | Format / Size | Purpose |
 | ---: | --- | --- | --- | --- |
-| `0` | `VERTEX \| FRAGMENT` | `frame: FrameUniforms` | Uniform, `304 B` | Camera matrices, floating origin, ring, sun, time |
+| `0` | `VERTEX \| FRAGMENT` | `frame: FrameUniforms` | Uniform, `528 B` | Camera matrices, floating origin, ring, sun, time |
 | `1` | `VERTEX \| FRAGMENT` | `terrain: TerrainParams` | Uniform, `272 B` | 16 material `(r, g, b, roughness)` slots + float64 camera-relative rim limits |
 | `2` | `VERTEX` | `tiles: array<TileInstance>` | Read-only storage, `64 B × 1024` (`64 KiB`) | Per-visible-tile instance descriptors (`MAX_DRAW_TILES = 1024`) |
 | `3` | `VERTEX` | `heightTex` | `texture_2d_array<f32>` (`r32float`, `unfilterable-float`) | `67 × 67 × capacity` border-padded heights (m); `capacity = min(256/512, maxTextureArrayLayers)` |

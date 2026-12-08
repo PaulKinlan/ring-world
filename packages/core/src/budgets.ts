@@ -1,9 +1,17 @@
+import type { QualityLevel } from './quality.ts';
+
 /** Per-frame budgets at 60 fps, milliseconds (08). One source for tests, benchmarks and the HUD. */
 export const FRAME_BUDGET_MS = {
   total: 16.6,
   sim: 2,
   renderCpu: 3,
+  /** GPU time on the laptop tier (integrated GPU, 1080p output). */
   gpu: 8,
+  /**
+   * GPU time on the hero tier (gaming GPU, 1440p output). Provisional: decision
+   * 2026-12-08-hero-gpu-budget is proposed, not yet accepted by Paul.
+   */
+  gpuHero: 12,
   ui: 1,
   mainThread: 2,
   headroom: 2.6,
@@ -31,3 +39,60 @@ export const BUDGETS = {
   /** Water pass GPU time at 1080p on an integrated GPU. */
   waterGpuMs: 0.6,
 } as const;
+
+/** The GPU time each group of passes may spend per frame, in milliseconds, for one tier. */
+export interface GpuPassBudgetsMs {
+  /** Compute at order 20: look-up tables, scatter and culling, terrain and cloud shadow maps. */
+  prepare: number;
+  shadows: number;
+  sky: number;
+  prepass: number;
+  ambient: number;
+  terrain: number;
+  treesAndGroundCover: number;
+  sceneCopyAndReflections: number;
+  water: number;
+  atmosphere: number;
+  clouds: number;
+  resolveAndPost: number;
+}
+
+/**
+ * Per-pass GPU budgets of the M1.5 frame for both tiers (34, "GPU budget per frame").
+ * The laptop column adds up to 7.8 ms, inside FRAME_BUDGET_MS.gpu; the hero column adds
+ * up to FRAME_BUDGET_MS.gpuHero. The hero numbers are provisional with that budget
+ * (decision 2026-12-08-hero-gpu-budget, proposed).
+ *
+ * `skyGpuMs`, `terrainGpuMs` and `atmosphereGpuMs` in BUDGETS are M1's lines for the M1
+ * passes at 1080p; they stay until the M1.5 passes replace what they measure.
+ */
+export const GPU_PASS_BUDGETS_MS: Readonly<Record<QualityLevel, Readonly<GpuPassBudgetsMs>>> = {
+  laptop: {
+    prepare: 0.4,
+    shadows: 0.6,
+    sky: 0.5,
+    prepass: 0.4,
+    ambient: 0,
+    terrain: 1.8,
+    treesAndGroundCover: 1.3,
+    sceneCopyAndReflections: 0.2,
+    water: 0.6,
+    atmosphere: 0.4,
+    clouds: 0.9,
+    resolveAndPost: 0.7,
+  },
+  hero: {
+    prepare: 0.6,
+    shadows: 1.2,
+    sky: 0.6,
+    prepass: 0.4,
+    ambient: 0.6,
+    terrain: 2.2,
+    treesAndGroundCover: 2.2,
+    sceneCopyAndReflections: 0.5,
+    water: 1.2,
+    atmosphere: 0.5,
+    clouds: 1.4,
+    resolveAndPost: 0.6,
+  },
+};

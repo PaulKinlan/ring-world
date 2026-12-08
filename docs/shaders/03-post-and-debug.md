@@ -8,7 +8,7 @@ Runs automatically inside `Renderer.frame()` after all registered `RenderPass` i
 
 | Binding | Stage | Resource | Format | Purpose |
 | ---: | --- | --- | --- | --- |
-| `0` | `FRAGMENT` | `frame: FrameUniforms` | Uniform (`304 B`) | Exposure in `frame.time.w` (defaults to `1.0` when `<= 0.0`) |
+| `0` | `FRAGMENT` | `frame: FrameUniforms` | Uniform (`528 B`) | Exposure in `frame.time.w` (defaults to `1.0` when `<= 0.0`) |
 | `1` | `FRAGMENT` | `scene` | `texture_2d<f32>` (`rgba16float`) | Linear HDR scene colour (`textureLoad`, 1:1 pixel fetch) |
 
 ### Pipeline specialization & math
@@ -26,7 +26,7 @@ Runs automatically inside `Renderer.frame()` after all registered `RenderPass` i
 - **Flag:** `export const flag = 'debug-grid';` (only pass active in `renderer.browser.test.ts` unflagged/flagged baseline checks).
 - **Targets:** writes `scene colour` (`rgba16float`, `loadOp: 'load'`) and `scene depth` (`depth32float`, `depthCompare: 'greater'`, writes `@builtin(frag_depth)`).
 - **Bind group (`@group(0)`):**
-  - `@binding(0)`: `frame: FrameUniforms` (`304 B`)
+  - `@binding(0)`: `frame: FrameUniforms` (`528 B`)
   - `@binding(1)`: `grid: Grid` (`16 B`: `origin.x = absS mod 1000`, `origin.y = signed distance to s = 0`, `origin.z = origin.u`, `origin.w = origin.h`, computed in float64 on CPU)
 - **Method:** Ray-casts `h = 0` per pixel from `frame.invViewProj` (`t = camH / -dir.z`). Evaluates `fwidth()` anti-aliased lines at 1 m, 10 m, and 100 m intervals plus red centre line (`u = 0`) and green seam (`s = 0`) **before** `if (miss) { discard; }` so derivatives remain in uniform control flow. Writes exact reversed-Z depth `clamp(clip.z / clip.w, 0.0, 1.0)`.
 
