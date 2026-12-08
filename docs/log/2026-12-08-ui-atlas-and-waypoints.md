@@ -1,9 +1,9 @@
-# 2026-12-08 — Explore-loop HUD panels (`ui-atlas-and-waypoints`, #473) [draft staging]
+# 2026-12-08 — Explore-loop HUD panels (`ui-atlas-and-waypoints`, #473)
 
 - **Agent:** `[antigravity auto]` (`ui-craft` swarm worker)
-- **Branch:** `antigravity/ui-atlas-and-waypoints-473` (merged `origin/main` `7014306`, consuming `#456` `contract-explore`, `#457` `address-feature-names`, and `#416` `ui-release-input`)
+- **Branch:** `antigravity/ui-atlas-and-waypoints-473` (merged `origin/main` `d237585` cleanly with 0 conflicts, consuming `#456` `contract-explore`, `#457` `address-feature-names`, `#416` `ui-release-input`, `#460` `app-atlas-store`, and `#471` `sim-atlas`)
 - **Task spec:** `docs/tasks/ui-atlas-and-waypoints.md` (milestone M1.6, wave 8)
-- **Tracking:** `Refs #473` (held draft strictly until `sim-atlas` #471 / `PR #474` merges)
+- **Tracking:** `Closes #473`
 - **Feature flag:** `?flags=ui-atlas-and-waypoints` (registered in `apps/web/src/flags/ui-atlas-and-waypoints.ts`; all new panels stay empty/hidden with zero rAF loops or timers when disabled)
 
 ## What is staged
@@ -28,7 +28,7 @@
 
 - The task spec binds **Mark** to `(M, pad X)` and **Atlas** to `(Tab, pad View)`. To stay backwards-compatible when the flag is off (or when using the overlay with a keyboard), `KeyM` only intercepts when `?flags=ui-atlas-and-waypoints` is active and a markable survey readout is displayed (otherwise `ring-picker` keeps `M`), and `Tab` only toggles Atlas when focus is outside `.aw-ui` and outside editable inputs (avoiding any WCAG keyboard trap). Note for final wiring review: `Pad2` (X) is also bound to `survey` in `@arcward/input` default bindings and `Tab` also toggles pointer-lock cursor mode in `@arcward/input` (`PR #367`).
 
-## Local verification (`7014306` base, CPU-only / zero Mac GPU)
+## Verification history
 
 - `r1` (`97bfd85`): passed full Linux CI (`check` run `48100075059`: `SUCCESS`, `Workers Builds: SUCCESS`).
 - `r2` (`f5834e3`, merged `7014306` and removed `contract-mirror.ts`): passed full Linux CI (`check` run `48106835076`: `SUCCESS`, `Workers Builds: SUCCESS`).
@@ -46,8 +46,7 @@
   - Headless Chromium (`pnpm --filter @arcward/ui exec vitest run src/panels/{atlas,waypoints,discovery-toast,survey-readout}/panel.browser.test.ts`) — **4/4 files, 11/11 tests PASS (`1.33 s`)**:
     - `[ui atlas budget] 10,000 entries + 16 waypoints flush median 0.120 ms (max 0.540 ms)` vs `1.0 ms` budget.
 
-## Remaining before marking Ready for Review
-
-1. Wait for `main-red` `#549` to close (`PR #551`) and `sim-atlas` (#471 / `PR #474`) to land on `main`, then merge `origin/main` cleanly.
-2. Spot-check the deployed Cloudflare preview URL with `?flags=sim-atlas,app-atlas-store,ui-atlas-and-waypoints` and record the verification line here.
-3. Flip PR from Draft to Ready with `Closes #473`.
+- `r5` (`1efa1bb`, merged `origin/main` `d237585` with `0` conflicts after `sim-atlas` `PR #474` and `main-red` fix `PR #551` landed; note `r4` `7aa1e70` CI `48122400196` failed solely on the pre-`#551` `perf-hud/panel.browser.test.ts:25:30` `MEASURED_TIMEOUT_MS` flake):
+  - `biome check` (21 files, 0 errors, 0 warnings), `pnpm --filter @arcward/ui typecheck`, `pnpm --filter @arcward/web typecheck`, `node tools/check/src/cli.ts` — pass.
+  - Node Vitest: `@arcward/ui --project node` **6/6 files, 29/29 PASS (`170 ms`)**; `@arcward/web` `src/integration/explore-api.test.ts` **1/1 file, 2/2 PASS (`417 ms`)**.
+  - Live Cloudflare Workers preview (`https://antigravity-ui-atlas-and-waypoints-473-arcward.kinlan-test.workers.dev/r/amber-hollow?flags=sim-atlas,app-atlas-store,ui-atlas-and-waypoints`, headless Chromium Metal 3, `1280×720`, visually inspected): **HTTP `200`**, `crossOriginIsolated: true`, `canvases: 2`, `.aw-p-waypoints` and `.aw-p-discovery-toast` mounted, clicking `Atlas 0 Tab` opened `.aw-p-atlas.aw-atlas-open` cleanly (`344.5 × 235.1` px at `(923.5, 472.9)`) showing live `sim-atlas` snapshot state **`SECTORS VISITED: 1 / 31,230`**, `FEATURES FOUND: 0`, all 7 kind filter chips, closed cleanly on `Escape`, **`0` console errors**, **`0` page errors**.
