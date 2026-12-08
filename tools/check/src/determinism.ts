@@ -44,8 +44,9 @@ const BANNED_RE = new RegExp(
 );
 
 /**
- * Replaces comments and the contents of string and template literals with spaces, keeping
- * every newline, so the scan sees only code and line numbers still match. Code inside
+ * Replaces comments and the contents of string, template and regex literals with spaces
+ * (and each literal's closing delimiter with `_`), keeping every newline and the length,
+ * so the scan sees only code and line numbers still match. Code inside
  * `${...}` of a template is kept.
  */
 export function stripNonCode(src: string): string {
@@ -65,7 +66,7 @@ export function stripNonCode(src: string): string {
         i += 2;
       } else if (c === '`') {
         inTemplate = false;
-        out += ' ';
+        out += '_';
         i++;
       } else if (c === '$' && d === '{') {
         inTemplate = false;
@@ -93,7 +94,7 @@ export function stripNonCode(src: string): string {
         out += blank(src[i] ?? ' ');
         i++;
       }
-      out += ' ';
+      out += '_';
       i++;
     } else if (c === '/' && d === '/') {
       while (i < n && src[i] !== '\n') {
@@ -115,7 +116,7 @@ export function stripNonCode(src: string): string {
         out += blank(src[i] ?? ' ');
         i++;
       }
-      out += ' ';
+      out += '_';
       i++;
     } else if (c === '`') {
       inTemplate = true;
@@ -143,13 +144,20 @@ export function stripNonCode(src: string): string {
   return out;
 }
 
-/** Whether a `/` after the code so far starts a regular expression and is not a division. */
+/**
+ * Whether a `/` after the code so far starts a regular expression and is not a division.
+ * A closed string, template or regex literal leaves a `_` in the output, so it counts as
+ * an operand like any name. After `)` this says division, which is right for `(a) / b`
+ * and wrong for the rare `if (x) /re/.test(y)`; the cost of that case is a false report
+ * (loud), never a hidden one.
+ */
 function regexMayStart(codeSoFar: string): boolean {
   const before = codeSoFar.trimEnd();
   if (before === '') return true;
+  if (before.endsWith('++') || before.endsWith('--')) return false; // n++ / 2
   const last = before[before.length - 1] as string;
   if ('(,=:[!&|?{};+-*%<>~^'.includes(last)) return true;
-  return /(?:^|[^\w$.])(?:return|typeof|case|in|of|void|do|else|yield|await)$/.test(before);
+  return /(?:^|[^\w$.])(?:return|throw|typeof|case|in|of|void|do|else|yield|await)$/.test(before);
 }
 
 /** Test files may use Math.* freely (to compare against), so only non-test sources are checked. */

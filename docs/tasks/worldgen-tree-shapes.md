@@ -37,7 +37,8 @@ cosine and power (determinism rules, plan section 3).
   merged into about a quarter as many larger cards, keeping the silhouette.
 - `life/shapes/job.ts`: handles `genTreeMesh`, returns `treeMesh` with its arrays
   transferred. Found by the worker's handler glob (`./**/job.ts`, see
-  `worldgen-terrain`); a test checks the worker serves it.
+  `worldgen-terrain`). This task tests the handler directly; the test that a running
+  worker serves it is in `worldgen-plants`, which depends on the worker.
 - Limits: level 0 at most 6,000 triangles, level 1 at most 800.
 - Workbench page: pick a species, a seed and a variant, and orbit the result.
 

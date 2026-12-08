@@ -38,7 +38,8 @@ same address see the same forest and it does not move as they walk towards it.
   tile edges have no doubles and no gaps, including across `ts = 0`.
   Output sorted by a per-plant rank hash (see `PlantTile`).
 - `life/placement/job.ts`: handles `genPlants`, found by the worker's handler glob
-  (`./**/job.ts`, see `worldgen-terrain`); a test checks the worker serves it.
+  (`./**/job.ts`, see `worldgen-terrain`); a test starts the worker and checks it
+  serves both `genPlants` and, if `worldgen-tree-shapes` has merged, `genTreeMesh`.
 - Cap: 4,096 plants per tile; if the field asks for more, keep the lowest ranks.
 
 ## Steps
