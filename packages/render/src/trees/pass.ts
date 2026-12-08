@@ -1919,7 +1919,7 @@ export class TreePass implements RenderPass {
     const meshBytes = this.#meshes?.byteLength ?? 0;
     const impBytes = this.#impostors?.byteLength ?? 0;
     const scratchBytes = (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES;
-    obs.count(memMetric('trees'), poolBytes + meshBytes + impBytes + scratchBytes);
+    obs.gauge(memMetric('trees'), poolBytes + meshBytes + impBytes + scratchBytes);
   }
 }
 

@@ -148,7 +148,7 @@ export function observeMemory(): Stop {
   if (!globalThis.crossOriginIsolated || !p.measureUserAgentSpecificMemory) return () => {};
   const measure = () => {
     p.measureUserAgentSpecificMemory?.().then(
-      (m) => obs.count('mem.ua.bytes', m.bytes),
+      (m) => obs.gauge('mem.ua.bytes', m.bytes),
       () => {},
     );
   };

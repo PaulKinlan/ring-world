@@ -13,6 +13,7 @@ obs.span('sim.step', () => step());
 const t = obs.begin('render.cull'); cull(); obs.end(t);   // allocation-free pair
 const frameMs = obs.hist('frame.ms');    // keep it; frameMs.add(ms) each frame
 obs.count('draws', n);                   // summed per flush (1 s)
+obs.gauge('tiles.resident', n);          // overwritten per flush (1 s); latest value sent
 obs.event('ring.loaded', { ms });
 obs.error(err, { tile });                // never sampled, sent at once
 

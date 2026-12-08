@@ -1,12 +1,16 @@
 import {
   type GenJob,
   type GenResult,
+  type ObsPortMessage,
+  type ObsRecord,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
   type TileData,
   type TileKey,
   tileKeyString,
+  tilesMetric,
 } from '@arcward/core';
+import { flushAll, initObs, stopObs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { CancelledError } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
@@ -347,5 +351,59 @@ describe('terrain TileStreamer', () => {
     expect(streamer.stats.fallbackDraws).toBe(0);
     expect(draws2.every((d) => d.residentLevel === 0)).toBe(true);
     expect(cache.size).toBe(2);
+  });
+
+  it('reports instantaneous resident/queued gauges across multiple frames without summing (#575)', async () => {
+    const channel = new MessageChannel();
+    const records: ObsRecord[] = [];
+    const drained = new Promise<void>((resolve) => {
+      channel.port2.onmessage = (ev: MessageEvent<ObsPortMessage | { __drain: true }>) => {
+        if ('__drain' in ev.data) {
+          resolve();
+          return;
+        }
+        records.push(...ev.data.records);
+      };
+    });
+    initObs({ thread: 'render', port: channel.port1, dev: false });
+    try {
+      const ring = debugRing();
+      const cache = new TileLayerPool(8);
+      const pool = new MockJobPool();
+      const streamer = new TileStreamer(pool);
+      const k0: TileKey = { level: 0, ts: 0, tu: 0 };
+      const k1: TileKey = { level: 0, ts: 1, tu: 0 };
+      const mkTile = (key: TileKey): TileData => ({
+        key,
+        ringKey: 'ring-gauge',
+        heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
+        material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+        minH: 0,
+        maxH: 0,
+      });
+      cache.allocate(mkTile(k0), 1);
+
+      const selected = [sel(k0, 20, 300), sel(k1, 40, 250)];
+      for (let f = 1; f <= 5; f++) {
+        streamer.update(selected, cache, ring, 'ring-gauge', f, f * 16, TILE_UPLOAD_BYTES * 4);
+      }
+      flushAll();
+      channel.port1.postMessage({ __drain: true });
+      await drained;
+
+      const byName = new Map(
+        records
+          .filter((r): r is Extract<ObsRecord, { k: 'count' }> => r.k === 'count')
+          .map((r) => [r.n, r.v]),
+      );
+      expect(byName.get(tilesMetric('resident'))).toBe(cache.size);
+      expect(cache.size).toBe(1);
+      expect(byName.get(tilesMetric('queued'))).toBe(streamer.stats.inFlight);
+      expect(streamer.stats.inFlight).toBeGreaterThan(0);
+    } finally {
+      stopObs();
+      channel.port1.close();
+      channel.port2.close();
+    }
   });
 });

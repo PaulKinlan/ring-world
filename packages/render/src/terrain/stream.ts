@@ -389,8 +389,8 @@ export class TileStreamer {
     this.stats.missingDraws = missingDraws;
 
     if (uploadedThisFrame > 0) obs.count(tilesMetric('uploaded'), uploadedThisFrame);
-    obs.count(tilesMetric('resident'), cache.size);
-    obs.count(tilesMetric('queued'), this.#inFlight.size);
+    obs.gauge(tilesMetric('resident'), cache.size);
+    obs.gauge(tilesMetric('queued'), this.#inFlight.size);
 
     return this.#draws;
   }
