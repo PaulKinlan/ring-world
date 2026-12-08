@@ -50,6 +50,7 @@ const WATER_DRAG_PER_S = 8;
 export const SIM_WATER_METRIC = 'sim.water';
 
 const SKIN_M = 1e-4;
+const SWIM_SLIDE_ITERS = 4;
 
 /** The movement the player system computed for this tick, changed in place by `waterStep`. */
 export interface WaterMove {
@@ -104,8 +105,10 @@ export function waterStep(
   state.feetDepthM = Math.max(0, feetDepth);
   const depth = state.depthM;
 
+  // Feet must be in the water either way: a swimmer teleported (or thrown) above deep water
+  // falls under gravity until they land in it, not under water drag in mid-air.
   const swim =
-    state.mode === 'swim' ? depth >= SWIM_EXIT_DEPTH_M : depth > SWIM_DEPTH_M && feetDepth > 0;
+    feetDepth > 0 && (state.mode === 'swim' ? depth >= SWIM_EXIT_DEPTH_M : depth > SWIM_DEPTH_M);
 
   if (swim) {
     state.mode = 'swim';
@@ -189,34 +192,53 @@ export function stepSwim(
   }
   capsule.velH += (target - capsule.velH) * (1 - Math.exp(-WATER_DRAG_PER_S * dtS));
 
-  const dS = capsule.velS * dtS;
-  const dU = capsule.velU * dtS;
-  const dH = capsule.velH * dtS;
+  // Sweep and slide (as in `player/capsule.ts`): contact with the bed or a bank removes only
+  // the part of the move into it, and the rest of the tick's move carries on along it.
+  let remS = capsule.velS * dtS;
+  let remU = capsule.velU * dtS;
+  let remH = capsule.velH * dtS;
   const o = capsule.origin;
-  localToRingPos(o, capsule.localS, capsule.localU, capsule.localH, circumferenceM, scratchFrom);
-  localToRingPos(
-    o,
-    capsule.localS + dS,
-    capsule.localU + dU,
-    capsule.localH + dH,
-    circumferenceM,
-    scratchTo,
-  );
-  const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-  ringPosToLocal(o, hit.pos, circumferenceM, scratchLocal);
-  capsule.localS = scratchLocal[0];
-  capsule.localU = scratchLocal[1];
-  capsule.localH = scratchLocal[2];
-  if (hit.hitNormal) {
-    // Touching the bed or a bank: stop moving into it.
-    const [ns, nu, nh] = hit.hitNormal;
-    const into = capsule.velS * ns + capsule.velU * nu + capsule.velH * nh;
-    if (into < 0) {
-      capsule.velS -= into * ns;
-      capsule.velU -= into * nu;
-      capsule.velH -= into * nh;
+  for (let iter = 0; iter < SWIM_SLIDE_ITERS; iter++) {
+    if (remS * remS + remU * remU + remH * remH < 1e-12) break;
+    localToRingPos(o, capsule.localS, capsule.localU, capsule.localH, circumferenceM, scratchFrom);
+    localToRingPos(
+      o,
+      capsule.localS + remS,
+      capsule.localU + remU,
+      capsule.localH + remH,
+      circumferenceM,
+      scratchTo,
+    );
+    const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+    ringPosToLocal(o, hit.pos, circumferenceM, scratchLocal);
+    remS -= scratchLocal[0] - capsule.localS;
+    remU -= scratchLocal[1] - capsule.localU;
+    remH -= scratchLocal[2] - capsule.localH;
+    capsule.localS = scratchLocal[0];
+    capsule.localU = scratchLocal[1];
+    capsule.localH = scratchLocal[2];
+    if (!hit.hitNormal) break;
+    const n = hit.hitNormal;
+    const nLen = Math.hypot(n[0], n[1], n[2]);
+    if (nLen < 1e-9) break;
+    const ns = n[0] / nLen;
+    const nu = n[1] / nLen;
+    const nh = n[2] / nLen;
+    capsule.localS += ns * SKIN_M;
+    capsule.localU += nu * SKIN_M;
+    capsule.localH += nh * SKIN_M;
+    const remInto = remS * ns + remU * nu + remH * nh;
+    if (remInto < 0) {
+      remS -= remInto * ns;
+      remU -= remInto * nu;
+      remH -= remInto * nh;
     }
-    capsule.localH += SKIN_M;
+    const velInto = capsule.velS * ns + capsule.velU * nu + capsule.velH * nh;
+    if (velInto < 0) {
+      capsule.velS -= velInto * ns;
+      capsule.velU -= velInto * nu;
+      capsule.velH -= velInto * nh;
+    }
   }
   liftAboveGround(capsule, ground, circumferenceM);
 

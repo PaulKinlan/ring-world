@@ -81,15 +81,30 @@ export function surveyView(
           )
         : view.pos;
     const groundHit = raycastGround(ctx, startPos, dir, tEnd - tStart);
-    if (groundHit.hit && Math.abs(groundHit.pos.u) <= halfW + 1e-6) {
-      const distanceM = tStart + groundHit.distM;
+    const hitGround = groundHit.hit && Math.abs(groundHit.pos.u) <= halfW + 1e-6;
+    const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
+    // Water is found on its own along the ray, so water in front of a dry far bank, or
+    // over a bed beyond the survey range, is still seen.
+    const wet = water ? firstWaterOnRay(ctx.spec, view.pos, dir, tStart, groundDistM, water) : null;
+    if (wet) {
+      return {
+        kind: 'ground',
+        sector: sectorNameAt(ctx.spec, absS(wet.pos), wet.pos.u),
+        material: ctx.materialIds.water,
+        distanceM: wet.t,
+        water: { kind: wet.kind, depthM: wet.depthM },
+      };
+    }
+    if (hitGround) {
       const result: SurveyResult = {
         kind: 'ground',
         sector: sectorNameAt(ctx.spec, absS(groundHit.pos), groundHit.pos.u),
         material: groundHit.material,
-        distanceM,
+        distanceM: groundDistM,
       };
-      if (water) waterOnRay(ctx.spec, view.pos, dir, groundHit.pos, distanceM, water, result);
+      // Water too thin for the march to catch: report it where the ray lands.
+      const atHit = water ? surfaceWater(water, groundHit.pos) : null;
+      if (atHit) result.water = { kind: atHit.kind, depthM: atHit.depthM };
       return result;
     }
   }
@@ -117,37 +132,69 @@ function surfaceWater(
   return { kind: w.kind, surfaceM: w.surfaceM, depthM: w.depthM };
 }
 
+/** Smallest and largest march steps when looking for water along a survey ray, metres. */
+const WATER_MARCH_MIN_M = 0.5;
+const WATER_MARCH_MAX_M = 50;
+/** Steps grow with distance: 2% of the distance so far. */
+const WATER_MARCH_GROWTH = 0.02;
+
+interface RayWater {
+  t: number;
+  pos: RingPos;
+  kind: SurveyWater['kind'];
+  depthM: number;
+}
+
 /**
- * If the ground the ray hit is under water, reports the water instead: where the ray
- * crosses the surface (distance to it, and depth there), or at the hit if that crossing is
- * dry (a ray that enters the water through a bank).
+ * The first point in `[t0, t1]` where the ray from `from` is at or below a water surface,
+ * with the kind and depth there. Marches in steps that grow with distance, then bisects
+ * on "below the surface at this point", so sloping river surfaces are followed exactly.
  */
-function waterOnRay(
+function firstWaterOnRay(
   spec: RingSpec,
   from: RingPos,
   dir: readonly [number, number, number],
-  hitPos: RingPos,
-  hitDistM: number,
+  t0: number,
+  t1: number,
   water: Water,
-  out: SurveyResult,
-): void {
-  const atHit = surfaceWater(water, hitPos);
-  if (!atHit) return;
-  if (dir[2] < -1e-9) {
-    const t = (atHit.surfaceM - from.h) / dir[2];
-    if (t > 0 && t < hitDistM) {
-      const p = normalisePos(
-        { ts0: from.ts0, s: from.s + dir[0] * t, u: from.u + dir[1] * t, h: atHit.surfaceM },
-        spec.circumferenceM,
-      );
-      const atSurface = surfaceWater(water, p);
-      if (atSurface) {
-        out.water = { kind: atSurface.kind, depthM: atSurface.depthM };
-        out.distanceM = t;
-        out.sector = sectorNameAt(spec, absS(p), p.u);
-        return;
+): RayWater | null {
+  const C = spec.circumferenceM;
+  const p: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const below = (t: number) => {
+    p.ts0 = from.ts0;
+    p.s = from.s + dir[0] * t;
+    p.u = from.u + dir[1] * t;
+    p.h = from.h + dir[2] * t;
+    normalisePos(p, C);
+    const w = surfaceWater(water, p);
+    return w && p.h <= w.surfaceM ? w : null;
+  };
+  if (!(t1 > t0)) return null;
+  let prev = t0;
+  if (below(prev)) return found(prev);
+  while (prev < t1) {
+    const step = Math.min(
+      WATER_MARCH_MAX_M,
+      Math.max(WATER_MARCH_MIN_M, prev * WATER_MARCH_GROWTH),
+    );
+    const t = Math.min(t1, prev + step);
+    if (below(t)) {
+      let lo = prev;
+      let hi = t;
+      for (let i = 0; i < 24; i++) {
+        const mid = 0.5 * (lo + hi);
+        if (below(mid)) hi = mid;
+        else lo = mid;
       }
+      return found(hi);
     }
+    prev = t;
   }
-  out.water = { kind: atHit.kind, depthM: atHit.depthM };
+  return null;
+
+  function found(t: number): RayWater | null {
+    const w = below(t);
+    if (!w) return null;
+    return { t, pos: { ...p }, kind: w.kind, depthM: w.depthM };
+  }
 }

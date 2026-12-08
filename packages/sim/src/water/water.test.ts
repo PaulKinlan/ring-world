@@ -14,7 +14,7 @@ import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import type { World } from '../core/types.ts';
-import { createWorld, setMode, setRing } from '../core/world.ts';
+import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import {
   createFlatGround,
   createHeightFieldGround,
@@ -236,6 +236,29 @@ describe('walking, wading and swimming', () => {
     expect(r.foot().h).toBeLessThan(-2.9);
   });
 
+  it('swimming forward along the bed while diving keeps its horizontal speed', () => {
+    const r = rig({ bedAt: () => -3, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(60 * 4, { buttons: INPUT_BUTTONS.crouch });
+    expect(r.foot().h).toBeLessThan(-2.9);
+    const before = r.foot();
+    r.run(60, { moveY: 1, buttons: INPUT_BUTTONS.crouch });
+    expect(deltaPosS(before, r.foot(), C)).toBeCloseTo(SWIM_SPEED_MPS, 2);
+    expect(r.foot().h).toBeGreaterThanOrEqual(-3 - 1e-3);
+  });
+
+  it('a swimmer moved above deep water falls under gravity, not water drag', () => {
+    const r = rig({ bedAt: () => -20, surfaceM: 0, startH: -FLOAT_FEET_DEPTH_M });
+    r.run(60);
+    expect(getWaterState(r.w).mode).toBe('swim');
+    teleport(r.w, { ...r.w.view.pos, h: 50 + EYE_HEIGHT_M }, [0, 0]);
+    r.run(30);
+    expect(getWaterState(r.w).mode).not.toBe('swim');
+    // Free fall for 0.5 s at 1 g is about 1.23 m; water drag would allow at most 0.6 m.
+    expect(r.foot().h).toBeLessThan(50 - 1);
+    r.run(60 * 8);
+    expect(getWaterState(r.w).mode).toBe('swim');
+  });
+
   it('a long fall into deep water ends floating, not on the bed', () => {
     const r = rig({ bedAt: () => -20, surfaceM: 0, startH: 30 });
     r.run(60 * 8);
@@ -308,6 +331,51 @@ describe('survey reads water', () => {
     expect(wet.distanceM).toBeLessThan(dry.distanceM as number);
     // Eye is (3 + 1.65 - 2.5) m above the surface; at 45 deg the ray meets it at sqrt(2) times that.
     expect(wet.distanceM).toBeCloseTo((3 + EYE_HEIGHT_M - depth) * Math.SQRT2, 6);
+  });
+
+  it('sees water in front of a dry far bank', () => {
+    // A lake only in a band 5 to 8 m ahead along s, its surface 1 m above the ground there; the
+    // ray (pitch -10 deg) passes over the band and lands on dry ground far beyond it.
+    const water: Water = {
+      waterAt(ts0, s, u) {
+        const ds = (ts0 - pos.ts0) * 64 + (s - pos.s);
+        if (ds < 5 || ds > 8 || Math.abs(u - pos.u) > 5) {
+          return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+        }
+        const bed = heightAt(ctx, ts0, s, u);
+        return { kind: 'lake', surfaceM: bed + 100, depthM: 100, flowS: 0, flowU: 0 };
+      },
+    };
+    const view = { pos, yaw: 0, pitch: (-10 * Math.PI) / 180 };
+    const dry = surveyView(ctx, view);
+    const wet = surveyView(ctx, view, water);
+    expect(dry.water).toBeUndefined();
+    expect(wet.water?.kind).toBe('lake');
+    expect(wet.distanceM).toBeGreaterThan(4.9);
+    expect(wet.distanceM).toBeLessThan(8.2);
+  });
+
+  it('follows a sloping river surface to where the ray really meets it', () => {
+    // Surface falls 0.05 m per metre along s from 1 m under the eye. Pitched down 0.1 rad, the
+    // ray falls faster and meets it about 20 m out; a flat-plane guess would say about 10 m.
+    const surfaceAt = (ds: number) => pos.h - 1 - 0.05 * ds;
+    const water: Water = {
+      waterAt(ts0, s, u) {
+        const ds = (ts0 - pos.ts0) * 64 + (s - pos.s);
+        const surf = surfaceAt(ds);
+        const bed = heightAt(ctx, ts0, s, u);
+        if (surf <= bed)
+          return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+        return { kind: 'river', surfaceM: surf, depthM: surf - bed, flowS: 1, flowU: 0 };
+      },
+    };
+    const pitch = -0.1;
+    const res = surveyView(ctx, { pos, yaw: 0, pitch }, water);
+    expect(res.water?.kind).toBe('river');
+    // h(t) = pos.h + t sin(p) meets pos.h - 1 - 0.05 t cos(p) at t = -1 / (sin(p) + 0.05 cos(p)).
+    const t = -1 / (Math.sin(pitch) + 0.05 * Math.cos(pitch));
+    expect(t).toBeGreaterThan(19);
+    expect(res.distanceM).toBeCloseTo(t, 3);
   });
 
   it('leaves dry ground and groundwater alone', () => {
