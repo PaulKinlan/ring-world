@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "mirror-still",
+  "name": "Mirror still",
+  "absorptionPerM": [0.34, 0.057, 0.01],
+  "scatterRGB": [0.006, 0.01, 0.012],
+  "foamRGB": [0.95, 0.95, 0.96],
+  "roughness": 0.005,
+  "emissiveRGB": [0, 0, 0],
+  "waveScale": 0,
+  "note": "A hand-deep sheet of clear brine on a salt flat (Salar de Uyuni in the wet season): pure-water absorption, almost no scatter, a glass-smooth surface so it reflects the arch."
+}

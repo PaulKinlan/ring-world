@@ -252,12 +252,29 @@ export interface FrameContext {
   view: ViewSnapshot; ring: RingSpec; timeS: number; quality: Quality;
 }
 export interface RenderPass {
-  readonly name: string; readonly order: number;   // sky 100, terrain 200, atmosphere 300, debug 900
+  readonly name: string; readonly order: number;   // sky 100, terrain 200, trees 220, groundcover 240, atmosphere 300, debug 900
   init(device: GPUDevice, ring: RingSpec): Promise<void>;
   encode(ctx: FrameContext): void;
   setRing(ring: RingSpec): void;
   destroy(): void;
 }
+
+// plants.ts
+export const PLANT_TILE_LEVEL = 2, PLANT_INSTANCE_FLOATS = 8, TREE_VARIANTS = 4;
+export const PLANT_FIELD = { ds: 0, du: 1, h: 2, yaw: 3, scale: 4, species: 5, variant: 6, tint: 7 } as const;
+export interface PlantTile { key: TileKey; ringKey: RingKey; count: number; instances: Float32Array; }
+export interface TreeMesh {
+  species: number; variant: number;
+  positions: Float32Array; normals: Float32Array; attrs: Float32Array; indices: Uint32Array;
+  lods: readonly [{ first: number; count: number }, { first: number; count: number }];
+  heightM: number; radiusM: number;
+}
+export type PlantJob =
+  | { kind: 'genPlants'; ringKey: RingKey; key: TileKey }
+  | { kind: 'genTreeMesh'; ringKey: RingKey; species: number; variant: number };
+export type PlantJobResult =
+  | { kind: 'plants'; data: PlantTile }
+  | { kind: 'treeMesh'; data: TreeMesh };
 ```
 
 Also in `core`, each in its own file:
@@ -674,10 +691,16 @@ written in parallel. This plan leaves room for them:
   model; worldgen notability score and ranked features per sector, deterministic
   placement of survey upgrades and transit stations; sim atlas component and discovery
   events; atlas and waypoint UI.
+  **Broken into tasks 2026-12-08 as M1.6 "Something to find"** (log
+  `2026-12-08-explore-loop-tasks`): `contract-explore`, `address-feature-names`,
+  `worldgen-notable-features`, `sim-atlas`, `app-atlas-store`, `ui-atlas-and-waypoints`,
+  `app-sector-link-landing`. Survey upgrades and transit stations wait for builders'
+  sites and 13.
 - **M1.5 "It looks right"** (decision `2026-12-08-rr6-m1-scope-and-contracts`), straight
   after M1, in this order unless Paul reorders it: trees and ground cover (six tasks
   already written, section 7); the graphics uplift (design 33 and 34, from the
-  graphics thread); water (35); open-ended ring classes in the address and ring spec.
+  graphics thread); water (35); open-ended ring classes in the address and ring spec (already true
+  as built: see log `2026-12-08-explore-loop-tasks`, no task needed).
 - **M2 Digging:** editable volume near the player, smooth meshing with materials,
   sparse per-chunk edits, foundation depth (10).
 - **M3 Living world:** generated species from the tree of life in place of M1's

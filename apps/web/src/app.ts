@@ -2,6 +2,7 @@
 // snapshots, workers, input, then the first frame. Every step is timed with obs.
 import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
 import {
+  emptyViewState,
   GEN_VERSION,
   INPUT_SNAPSHOT_BYTES,
   type MainToGen,
@@ -11,16 +12,19 @@ import {
   parseFlags,
   type Quality,
   type RenderToMain,
+  type RingPos,
   type RingSpec,
+  readView,
   type SimToMain,
   type SnapshotBuffers,
+  type SnapshotViews,
+  snapshotViews,
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
-import { findStartPlace } from './integration/start-view.ts';
 import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
@@ -93,8 +97,17 @@ export interface AppOptions {
   dpr?: number;
 }
 
+/** Most recent per-tick view pose read lock-free from the shared `ViewSnapshot`. */
+export interface LiveViewPose {
+  readonly tick: number;
+  readonly pos: RingPos;
+  readonly look: readonly [number, number];
+}
+
 export interface App {
   readonly hub: Hub;
+  /** Whether development telemetry/HUD defaults were requested for this app. */
+  readonly dev: boolean;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
   readonly spec: RingSpec | undefined;
@@ -111,6 +124,10 @@ export interface App {
   readonly firstFrame: Promise<number>;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
   setQuality(quality: Quality): void;
+  /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
+  adjustSpeed(notches: number): void;
+  /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
+  readLiveView(): LiveViewPose | null;
   stop(): void;
 }
 
@@ -197,9 +214,13 @@ export function startApp(opts: AppOptions): App {
 
   let stopped = false;
   let emitSize: (() => void) | undefined;
+  let adjustInputSpeed: ((notches: number) => void) | undefined;
+  let viewReader: SnapshotViews | undefined;
+  const viewScratch = emptyViewState();
 
   const app = {
     hub,
+    dev,
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
@@ -220,8 +241,26 @@ export function startApp(opts: AppOptions): App {
       }
       emitSize?.();
     },
+    adjustSpeed(notches: number) {
+      if (!stopped) adjustInputSpeed?.(notches);
+    },
+    readLiveView(): LiveViewPose | null {
+      if (stopped || !viewReader) return null;
+      if (!readView(viewReader, viewScratch) || viewScratch.tick === 0) return null;
+      return {
+        tick: viewScratch.tick,
+        pos: {
+          ts0: viewScratch.ts0,
+          s: viewScratch.s,
+          u: viewScratch.u,
+          h: viewScratch.h,
+        },
+        look: [viewScratch.yaw, viewScratch.pitch],
+      };
+    },
     stop() {
       stopped = true;
+      viewReader = undefined;
       for (const s of stops.splice(0).reverse()) s();
       for (const w of live.splice(0)) w.terminate();
     },
@@ -298,6 +337,7 @@ export function startApp(opts: AppOptions): App {
       input: app.shared ? (input as SharedArrayBuffer) : null,
       view: app.shared ? (view as SharedArrayBuffer) : null,
     };
+    if (snapshots.view) viewReader = snapshotViews(snapshots.view);
     const simRender = new MessageChannel();
     const gens = Array.from({ length: genCount }, () => new MessageChannel());
     const obsPorts = Array.from({ length: genCount + 2 }, () => new MessageChannel());
@@ -377,10 +417,14 @@ export function startApp(opts: AppOptions): App {
     // A link without a sector starts at an open view along the ring (#284), found in short
     // slices so the page is never blocked; sim waits for it (the workers start meanwhile).
     if (app.address.sector === undefined && place.altM === undefined) {
-      ringSent = findStartPlace(spec, place, app.address.look !== undefined).then(sendRing, (e) => {
-        obs.error(e, { kind: 'boot.start-view' });
-        sendRing(place);
-      });
+      // Lazy-load worldgen/sim/detmath start-view search so module boot never parses or
+      // evaluates five heavy packages synchronously before the first animation frame (#277).
+      ringSent = import('./integration/start-view.ts')
+        .then(({ findStartPlace }) => findStartPlace(spec, place, app.address.look !== undefined))
+        .then(sendRing, (e) => {
+          obs.error(e, { kind: 'boot.start-view' });
+          sendRing(place);
+        });
     } else {
       sendRing(place);
     }
@@ -407,7 +451,11 @@ export function startApp(opts: AppOptions): App {
     const inputOpts: Parameters<typeof startInput>[2] = { bindings: defaultBindings };
     if (!app.shared) inputOpts.onPublish = () => writer.publish();
     const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
-    stops.push(() => input.stop());
+    adjustInputSpeed = input.adjustSpeed;
+    stops.push(() => {
+      adjustInputSpeed = undefined;
+      input.stop();
+    });
 
     const sizeWatcher = watchSize(
       opts.canvas,
@@ -457,7 +505,14 @@ export function startApp(opts: AppOptions): App {
   return app;
 }
 
-/** The address in the URL, or a random ring with the error that made it fall back. */
+/**
+ * The ring class a new player stands on first (decision 2026-12-08-first-ring-is-small, D1).
+ * Only the home page and broken links use it: a named ring's class comes from its name, and
+ * "New world" draws from every class.
+ */
+export const FIRST_RING_CLASS = 'small';
+
+/** The address in the URL, or a random ring of the first-ring class with the error that made it fall back. */
 export function readAddress(
   pathname: string,
   search: string,
@@ -465,7 +520,14 @@ export function readAddress(
 ): { address: WorldAddress; error?: string } {
   const randomRing = (): WorldAddress => {
     const a = parseAddress(`/r/${randomRingName(random)}${search}`);
-    return 'error' in a ? { ring: randomRingName(random), overrides: {}, flags: [] } : a;
+    if ('error' in a) {
+      return {
+        ring: randomRingName(random),
+        overrides: { ringClass: FIRST_RING_CLASS },
+        flags: [],
+      };
+    }
+    return { ...a, overrides: { ringClass: FIRST_RING_CLASS, ...a.overrides } };
   };
   if (pathname === '/' || pathname === '') return { address: randomRing() };
   const a = parseAddress(pathname + search);

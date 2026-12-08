@@ -1,0 +1,12 @@
+{
+  "$schema": "../schemas/water-look.schema.json",
+  "key": "clear-teal",
+  "name": "Clear teal",
+  "absorptionPerM": [0.4, 0.07, 0.05],
+  "scatterRGB": [0.004, 0.035, 0.04],
+  "foamRGB": [0.88, 0.92, 0.92],
+  "roughness": 0.05,
+  "emissiveRGB": [0, 0, 0],
+  "waveScale": 0.4,
+  "note": "Clear coastal or lake water: pure-water absorption with extra blue loss from a little phytoplankton and dissolved matter, which pulls the hue from blue to teal."
+}

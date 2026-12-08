@@ -45,6 +45,11 @@
       "type": "number",
       "minimum": 0
     },
+    "waterLook": {
+      "description": "Key of the water look in src/water/ used in this province. Optional: without it the province uses the look keyed \"default\".",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
     "paletteOffsets": {
       "description": "Linear RGB added to a material's base colour in this province, keyed by material key.",
       "type": "object",

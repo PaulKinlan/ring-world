@@ -82,11 +82,13 @@ let camRelPos = unproj.xyz / unproj.w;
 Passing `d = 1.0` gives a point on the near plane, so `normalize(unproj.xyz / unproj.w)` is the
 exact unit camera-relative view ray (used by `sky.wgsl` and `debug-grid`).
 
-## 3. `FrameUniforms` (`@group(0) @binding(0)`, 304 bytes)
+## 3. `FrameUniforms` (`@group(0) @binding(0)`, 528 bytes)
 
-Defined in `packages/core/src/frame-uniforms.ts` (`FRAME_UNIFORMS_WGSL`, `FRAME_UNIFORMS_BYTES = 304`,
-`FRAME_UNIFORM_FLOATS = 76`). Prepend `FRAME_UNIFORMS_WGSL` to every pass shader and bind
-`ctx.frameUniforms` at `@group(0) @binding(0)`:
+Defined in `packages/core/src/frame-uniforms.ts` (`FRAME_UNIFORMS_WGSL`, `FRAME_UNIFORMS_BYTES = 528`,
+`FRAME_UNIFORM_FLOATS = 132`). Prepend `FRAME_UNIFORMS_WGSL` to every pass shader and bind
+`ctx.frameUniforms` at `@group(0) @binding(0)`. The first ten fields (304 bytes) are M1's and
+never move; the eight after `time` were added for the M1.5 pipeline by `contract-render-hifi`
+(#151), and hold neutral values until the M1.5 frame loop writes them:
 
 | Field | WGSL Type | Float Offset | Byte Offset | Size (B) | Contents |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -100,6 +102,14 @@ Defined in `packages/core/src/frame-uniforms.ts` (`FRAME_UNIFORMS_WGSL`, `FRAME_
 | `light` | `array<vec4<f32>, 4>` | 52 | 208 | 64 | Scheme-specific 16-float block packed by `@arcward/light` `lightUniforms()` |
 | `viewport` | `vec4<f32>` | 68 | 272 | 16 | `width`, `height`, `1/width`, `1/height` (framebuffer pixels) |
 | `time` | `vec4<f32>` | 72 | 288 | 16 | `x`: seconds into local day, `y`: day fraction `0..1`, `z`: frame index, `w`: exposure |
+| `prevViewProj` | `mat4x4<f32>` | 76 | 304 | 64 | This frame's camera-relative position to last frame's clip space, no jitter (camera movement folded in). Neutral: `viewProj` with this frame's jitter removed |
+| `cloudShadow` | `mat4x4<f32>` | 92 | 368 | 64 | Camera-relative position to cloud shadow map uv (`xy` in `0..1`). Neutral: identity |
+| `jitter` | `vec4<f32>` | 108 | 432 | 16 | `xy`: this frame's sub-pixel jitter in NDC (already inside `viewProj` and `invViewProj`, as `clip.xy += jitter.xy * clip.w`), `zw`: last frame's. Neutral: `0` |
+| `internalSize` | `vec4<f32>` | 112 | 448 | 16 | `width`, `height`, `1/width`, `1/height` of the internal resolution. Neutral: `viewport` |
+| `outputSize` | `vec4<f32>` | 116 | 464 | 16 | `width`, `height`, `1/width`, `1/height` of the output after upscaling. Neutral: `viewport` |
+| `exposure` | `vec4<f32>` | 120 | 480 | 16 | `x`: this frame's exposure (same as `time.w`), `y`: last frame's, `z`: compensation in stops, `w`: unused |
+| `wind` | `vec4<f32>` | 124 | 496 | 16 | `xy`: wind velocity along `+s`, `+u` (`m/s`), `z`: gust strength `0..1`, `w`: wind time (`s`). Neutral: `0` |
+| `artDials` | `vec4<f32>` | 128 | 512 | 16 | `hazeScale`, `archBrightness`, `bloom`, `grain`: multipliers, `1` is the designed look. Neutral: `1` |
 
 > **Precision warning on `cameraRing.y`:** On a great ring (`widthM = 1.6e9 m`), `cameraRing.y`
 > can reach `±8e8 m` where `f32` ULP is `64 m`. **Never** add or subtract `frame.cameraRing.y`
