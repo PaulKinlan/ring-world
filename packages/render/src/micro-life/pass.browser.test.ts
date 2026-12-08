@@ -138,4 +138,116 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     const occFrame = await captureFrame(rOcc);
     expect(sumRgb(occFrame.rgba)).toBe(0);
   });
+
+  it('coalesces into preceding depthless Clouds-order pass, preserves reversed-Z occlusion, and skips coalescing when hasDepth=true (#736 PR 2/2)', async () => {
+    const ring = { ...debugRing(), seed: 424242n };
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 120,
+        u: 40,
+        h: 4,
+        yaw: 0.25,
+        pitch: 0.05,
+        fovRad: 1.15,
+        timeS: 14.2,
+      },
+      true,
+    );
+
+    const depthlessHost = (): RenderPass => ({
+      name: 'test-depthless-clouds-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'depthless-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+
+    const depthHost = (): RenderPass => ({
+      name: 'test-depth-atmo-host',
+      order: PASS_ORDER.atmosphere,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'depth-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+
+    // 1. Depthless host (matches CloudsPass composite) + unoccluded MicroLifePass.
+    const passNoDepth = createMicroLife() as MicroLifePass;
+    const rNoDepth = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-depthless-clouds-host', module: { default: depthlessHost } },
+        { id: 'micro-life', module: { default: () => passNoDepth, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rNoDepth);
+    rNoDepth.setRing(ring);
+    await rNoDepth.start();
+    passNoDepth.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.25 });
+    const noDepthFrame = await captureFrame(rNoDepth);
+    expect(passNoDepth.lastCoalesced).toBe(true);
+    expect(passNoDepth.lastInstanceCount).toBe(MICRO_LIFE_HIGH_COUNT);
+    expect(sumRgb(noDepthFrame.rgba)).toBeGreaterThan(150);
+
+    // 2. Depthless host + near occluder (0.99): texture_depth_2d read still occludes all particles.
+    const passNoDepthOcc = createMicroLife() as MicroLifePass;
+    const rNoDepthOcc = new Renderer({
+      size: { width: 96, height: 54 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'test-depthless-clouds-host', module: { default: depthlessHost } },
+        { id: 'micro-life', module: { default: () => passNoDepthOcc, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rNoDepthOcc);
+    rNoDepthOcc.setRing(ring);
+    await rNoDepthOcc.start();
+    passNoDepthOcc.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.5 });
+    const noDepthOccFrame = await captureFrame(rNoDepthOcc);
+    expect(passNoDepthOcc.lastCoalesced).toBe(true);
+    expect(sumRgb(noDepthOccFrame.rgba)).toBe(0);
+
+    // 3. Depth-attached host (hasDepth=true): falls back safely without validation errors.
+    const passDepth = createMicroLife() as MicroLifePass;
+    const rDepth = new Renderer({
+      size: { width: 96, height: 54 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'test-depth-atmo-host', module: { default: depthHost } },
+        { id: 'micro-life', module: { default: () => passDepth, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rDepth);
+    rDepth.setRing(ring);
+    await rDepth.start();
+    passDepth.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.5 });
+    const depthOccFrame = await captureFrame(rDepth);
+    expect(passDepth.lastCoalesced).toBe(false);
+    expect(sumRgb(depthOccFrame.rgba)).toBe(0);
+  });
 });

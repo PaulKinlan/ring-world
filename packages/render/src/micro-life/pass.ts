@@ -13,6 +13,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import {
   type CameraWrap,
@@ -74,6 +75,9 @@ export class MicroLifePass implements RenderPass {
 
   /** Last frame's instanced billboard count (`0` when fast-path skipped on vacuum rings). */
   lastInstanceCount = 0;
+
+  /** True when the last frame's draw coalesced into `ctx.sharedColorPass` instead of opening a pass. */
+  lastCoalesced = false;
 
   constructor() {
     this.#passDesc = {
@@ -151,6 +155,7 @@ export class MicroLifePass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     this.lastInstanceCount = 0;
+    this.lastCoalesced = false;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -212,6 +217,24 @@ export class MicroLifePass implements RenderPass {
     }
 
     const instances = particleCountForQuality(ctx.quality);
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    // Coalesce only into depthless host passes (e.g. CloudsPass composite) since #bindGroup binds
+    // ctx.depthView as texture_depth_2d, avoiding an extra full-res rgba16float TBDR load/store.
+    if (shared && !shared.hasDepth) {
+      const w = Number.isFinite(ctx.width) && ctx.width >= 1 ? Math.floor(ctx.width) : 0;
+      const h = Number.isFinite(ctx.height) && ctx.height >= 1 ? Math.floor(ctx.height) : 0;
+      if (w > 0 && h > 0) {
+        shared.encoder.setViewport(0, 0, w, h, 0, 1);
+        shared.encoder.setScissorRect(0, 0, w, h);
+      }
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(4, instances);
+      this.lastInstanceCount = instances;
+      this.lastCoalesced = true;
+      return;
+    }
+
     this.#colorAttachment.view = ctx.colorView;
     const rp = ctx.encoder.beginRenderPass(this.#passDesc);
     rp.setPipeline(pipeline);
