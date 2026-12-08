@@ -408,4 +408,166 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       }
     }
   });
+
+  it('preserves carved negative seabed heights, slopes, and sandy fallback only when preserveSeabed is true (#413)', () => {
+    const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    for (let iy = 0; iy < TILE_HEIGHT_SAMPLES; iy++) {
+      for (let ix = 0; ix < TILE_HEIGHT_SAMPLES; ix++) {
+        // Sloped ocean bed descending from -2 m to -15.2 m below waterLevelM = 0.
+        heights[iy * TILE_HEIGHT_SAMPLES + ix] = -2 - ix * 0.2;
+      }
+    }
+    const allWater = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
+    const tile = {
+      key: { level: 0, ts: 0, tu: 0 },
+      ringKey: 'r',
+      heights,
+      material: allWater,
+      minH: -15.2,
+      maxH: -2,
+    };
+
+    // Default M1 mode clamps all-water tiles to sentinelM (-0.001 m) with zero slope and water colour.
+    const clampedBufs = makeBuffers();
+    const clampedH = bakeTerrainLayer(
+      tile,
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      clampedBufs.heightScratch,
+      clampedBufs.slopeScratch,
+      clampedBufs.materialScratch,
+      clampedBufs.materialScratchU32,
+      0,
+      1,
+    );
+    const centerHIdx = 33 * TILE_HEIGHT_SAMPLES + 33;
+    const centerSIdx = (32 * TILE_MATERIAL_SAMPLES + 32) * 2;
+    const centerMIdx = (32 * TILE_MATERIAL_SAMPLES + 32) * 4;
+    expect(clampedH[centerHIdx]).toBeCloseTo(-0.001, 5);
+    expect(clampedBufs.slopeScratch[centerSIdx]).toBe(0);
+    expect(clampedBufs.materialScratch[centerMIdx]).toBe(paletteBytes[0]);
+
+    // Seabed-preserving mode retains raw negative depths and non-zero seabed slopes while keeping
+    // the raw waterMaterial palette tag intact so terrain.wgsl pIsWater morph detection still works.
+    const bedBufs = makeBuffers();
+    const bedH = bakeTerrainLayer(
+      tile,
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      bedBufs.heightScratch,
+      bedBufs.slopeScratch,
+      bedBufs.materialScratch,
+      bedBufs.materialScratchU32,
+      0,
+      1,
+      true,
+    );
+    expect(bedH[centerHIdx]).toBeCloseTo(-2 - 33 * 0.2, 5);
+    expect(bedBufs.slopeScratch[centerSIdx]).not.toBe(0);
+    expect(bedBufs.materialScratch[centerMIdx]).toBe(paletteBytes[0]);
+
+    // Adjacent mixed tile (private inland rock 1..4 texels inward) and all-water tile match
+    // bit-for-bit on their shared submerged edge when preserveSeabed skips the tile-private fallback.
+    const mixedEdgeM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
+    const mixedEdgeH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-6);
+    for (let iy = 10; iy < 54; iy++) {
+      for (let ix = 58; ix <= 63; ix++) {
+        mixedEdgeM[iy * TILE_MATERIAL_SAMPLES + ix] = 3; // inland rock adjacent to submerged ix=64 edge
+        mixedEdgeH[(iy + 1) * TILE_HEIGHT_SAMPLES + (ix + 1)] = 12;
+      }
+    }
+    const mixedEdgeBufs = makeBuffers();
+    const waterEdgeBufs = makeBuffers();
+    bakeTerrainLayer(
+      {
+        key: { level: 0, ts: 0, tu: 0 },
+        ringKey: 'r',
+        heights: mixedEdgeH,
+        material: mixedEdgeM,
+        minH: -6,
+        maxH: 12,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      mixedEdgeBufs.heightScratch,
+      mixedEdgeBufs.slopeScratch,
+      mixedEdgeBufs.materialScratch,
+      mixedEdgeBufs.materialScratchU32,
+      0,
+      1,
+      true,
+    );
+    bakeTerrainLayer(
+      {
+        key: { level: 0, ts: 1, tu: 0 },
+        ringKey: 'r',
+        heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-6),
+        material: allWater,
+        minH: -6,
+        maxH: -6,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      waterEdgeBufs.heightScratch,
+      waterEdgeBufs.slopeScratch,
+      waterEdgeBufs.materialScratch,
+      waterEdgeBufs.materialScratchU32,
+      0,
+      1,
+      true,
+    );
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      const wOff = (iy * TILE_MATERIAL_SAMPLES + 64) * 4;
+      const eOff = (iy * TILE_MATERIAL_SAMPLES + 0) * 4;
+      for (let c = 0; c < 4; c++) {
+        expect(mixedEdgeBufs.materialScratch[wOff + c]).toBe(
+          waterEdgeBufs.materialScratch[eOff + c],
+        );
+      }
+    }
+
+    // Mixed tile: exact 0.0 m water texel stays strictly < 0 (sentinelM), deep bed stays intact,
+    // and an elevated (> 0 m) vertex tagged with waterId is not pulled down to sea level.
+    const mixedH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(6);
+    const mixedM = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
+    mixedH[11 * TILE_HEIGHT_SAMPLES + 11] = -9.5;
+    mixedM[10 * TILE_MATERIAL_SAMPLES + 10] = 0;
+    mixedH[12 * TILE_HEIGHT_SAMPLES + 12] = 0.0;
+    mixedM[11 * TILE_MATERIAL_SAMPLES + 11] = 0;
+    mixedH[13 * TILE_HEIGHT_SAMPLES + 13] = 18.0;
+    mixedM[12 * TILE_MATERIAL_SAMPLES + 12] = 0;
+    const mixBufs = makeBuffers();
+    const outMix = bakeTerrainLayer(
+      {
+        key: { level: 0, ts: 1, tu: 0 },
+        ringKey: 'r',
+        heights: mixedH,
+        material: mixedM,
+        minH: -9.5,
+        maxH: 18,
+      },
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      mixBufs.heightScratch,
+      mixBufs.slopeScratch,
+      mixBufs.materialScratch,
+      mixBufs.materialScratchU32,
+      0,
+      1,
+      true,
+    );
+    expect(outMix[11 * TILE_HEIGHT_SAMPLES + 11]).toBeCloseTo(-9.5, 5);
+    expect(outMix[12 * TILE_HEIGHT_SAMPLES + 12]).toBeCloseTo(-0.001, 5);
+    expect(outMix[13 * TILE_HEIGHT_SAMPLES + 13]).toBeCloseTo(18.0, 5);
+  });
 });

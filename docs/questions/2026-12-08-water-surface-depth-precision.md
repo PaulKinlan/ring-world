@@ -1,6 +1,6 @@
 # How should the water prepass store depth precise enough to start reflection rays?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-water-surface-depth-precision.md)
 - Asked: 2026-12-08 by antigravity gemini-pro-next, for issue #349 (`render-hifi-integration`, `render-reflections`, `render-water`)
 - Blocks: full-precision water screen-space reflection ray origins in `#160` (`render-reflections`) and `#323` (`render-water`); nothing is stalled during M1.5 because staged PR #404 carries the interim `log2(1 + distM)` encoding matching the existing `rgba16float` contract
 
@@ -18,3 +18,10 @@ d) **Keep `waterSurface` coarse and reconstruct exact water heights from `GpuWat
 ## Recommendation
 
 Option **a)** — recorded as a reversible `proposed` decision in [2026-12-08-water-surface-depth-precision.md](../decisions/2026-12-08-water-surface-depth-precision.md). It fixes the precision and overflow limits permanently at **zero extra VRAM** (`8 B/px` unchanged) while preserving hardware read-only early-Z against the opaque seabed depth buffer and keeping `reflections/` decoupled from water tiles. Until the M1.5 wave-boundary `contract` PR lands (or if Paul picks another option), staged PR #404 continues using the existing `rgba16float` `log2(1 + distM)` encoding with no parallel churn.
+
+## Answer
+
+**a)**, Paul, 2026-12-08 15:39 UTC, on a decision card ("Split into two textures"). The
+contract change (`waterDepth` `r32float` + `waterSurface` `rgba8unorm`) is a breaking change to
+`RENDER_TARGETS`, so it goes in one `contract` pull request merged by the planning agent,
+before `render-water` (#323) or `render-reflections` (#160) merges.

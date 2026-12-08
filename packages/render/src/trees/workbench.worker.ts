@@ -140,33 +140,15 @@ const init = async (m: RenderInit): Promise<void> => {
     pool = new JobPool<GenJob, GenResult>(m.worldgen, { maxInFlightPerWorker: 2 });
   }
 
-  const lowTerrainCtx = {} as import('@arcward/core').FrameContext;
-  const rawTerrain = new TerrainPass({ pool, initialQuality: 'low' });
-  terrainPass = rawTerrain;
-  // Keep background terrain at low quality so horizontal high-quality (3 km) tree captures stay
-  // inside WebGPU's default 256 maxTextureArrayLayers limit.
-  const terrainLowWrapper: import('@arcward/core').RenderPass = {
-    name: rawTerrain.name,
-    order: rawTerrain.order,
-    init: (device, ring) => rawTerrain.init(device, ring),
-    setRing: (ring) => rawTerrain.setRing(ring),
-    encode: (ctx) => {
-      Object.assign(lowTerrainCtx, ctx);
-      lowTerrainCtx.quality = 'low';
-      rawTerrain.encode(lowTerrainCtx);
-    },
-    destroy: () => rawTerrain.destroy(),
-  };
+  const terrain = new TerrainPass({ pool, initialQuality: m.quality });
+  terrainPass = terrain;
   treePass = new TreePass({ pool, initialQuality: m.quality });
   const treesOnly = m.flags.includes('wb-trees-only');
   const passes: PassEntry[] = treesOnly
     ? [{ id: 'trees', module: { default: () => treePass as TreePass, flag: treesFlag } }]
     : [
         { id: 'sky', module: { default: skyFactory } },
-        {
-          id: 'terrain',
-          module: { default: () => terrainLowWrapper, flag: terrainFlag },
-        },
+        { id: 'terrain', module: { default: () => terrain, flag: terrainFlag } },
         { id: 'trees', module: { default: () => treePass as TreePass, flag: treesFlag } },
         { id: 'atmosphere', module: { default: atmosphereFactory } },
       ];

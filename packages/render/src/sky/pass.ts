@@ -40,7 +40,7 @@ export const SKY_PASS_ORDER = 260;
 /** Full composed WGSL source for the sky pass. */
 export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
 
-const SKY_UNIFORM_FLOATS = 60; // 11 vec4s + 4 vec4s fallbackLight = 240 bytes
+const SKY_UNIFORM_FLOATS = 76; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre = 304 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
 const TWO_PI = Math.PI * 2;
 
@@ -104,7 +104,7 @@ export class SkyPass implements RenderPass {
   readonly order = SKY_PASS_ORDER;
 
   #device: GPUDevice | null = null;
-  #pipeline: GPURenderPipeline | null = null;
+  #pipelines: readonly GPURenderPipeline[] = [];
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
@@ -155,24 +155,30 @@ export class SkyPass implements RenderPass {
       ],
     });
     const module = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
     // Runs after the opaque passes (SKY_PASS_ORDER > PASS_ORDER.groundcover) with equal depth at z = 0.0 and
     // writes no depth, so hardware early-Z skips 100% of foreground-terrain pixels.
-    this.#pipeline = await device.createRenderPipelineAsync({
-      label: 'sky',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [{ format: SCENE_COLOR_FORMAT }],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'equal',
-      },
-      primitive: { topology: 'triangle-list' },
-    });
+    // Specialize one pipeline per light scheme (0 = squares, 1 = orbital, 2 = artificial) via
+    // WGSL `override SKY_LIGHT_KIND` so each scheme dead-code eliminates the other two.
+    const makePipeline = (kind: number) =>
+      device.createRenderPipelineAsync({
+        label: `sky (lightKind=${kind})`,
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { SKY_LIGHT_KIND: kind },
+          targets: [{ format: SCENE_COLOR_FORMAT }],
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        },
+        primitive: { topology: 'triangle-list' },
+      });
+    this.#pipelines = await Promise.all([makePipeline(0), makePipeline(1), makePipeline(2)]);
     this.#paramsBuffer = device.createBuffer({
       label: 'sky uniforms',
       size: SKY_UNIFORM_BYTES,
@@ -279,7 +285,7 @@ export class SkyPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const device = this.#device;
-    const pipeline = this.#pipeline;
+    const pipelines = this.#pipelines;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const sampler = this.#sampler;
@@ -287,7 +293,7 @@ export class SkyPass implements RenderPass {
     const heightsView = this.#heightsView;
     if (
       !device ||
-      !pipeline ||
+      pipelines.length < 3 ||
       !layout ||
       !paramsBuffer ||
       !sampler ||
@@ -467,8 +473,46 @@ export class SkyPass implements RenderPass {
 
     for (let i = 0; i < 16; i++) d[44 + i] = fb[i] ?? 0;
 
+    // Precomputed per-frame atmosphere & glare constants matching SKY_ATMOS_WGSL (zero per-pixel work).
+    const tintR = ring.atmosphere.tintRGB[0];
+    const tintG = ring.atmosphere.tintRGB[1];
+    const tintB = ring.atmosphere.tintRGB[2];
+    const zenR = tintR * 0.78;
+    const zenG = tintG * 0.86;
+    const zenB = tintB * 0.94;
+    const horR = 0.72 * 0.75 + tintR * 0.25;
+    const horG = 0.82 * 0.75 + tintG * 0.25;
+    const horB = 0.96 * 0.75 + tintB * 0.25;
+    const airOverR = d[9] ?? 0;
+    const tauPerR = airOverR > 0 && verticalTau > 0 ? verticalTau / airOverR : 0;
+    const clampedWarmth = clamp(warmth, 0, 1);
+    const skyLightScale = Math.max(0, localLight.skyLight) * 1.45;
+    const cosConeEdge = Math.cos(Math.min(Math.PI, coneEdge + 0.06));
+    const coreAlpha = lightKind < 0.5 ? effAlpha : lightKind < 1.5 ? starAlpha : effAlpha;
+    const coreCoeff = lightKind < 0.5 ? 24 : lightKind < 1.5 ? 28 : 24;
+    const invStarCoreDenom = 1 / Math.max(coreAlpha * coreAlpha * coreCoeff, 1e-12);
+
+    d[60] = zenR;
+    d[61] = zenG;
+    d[62] = zenB;
+    d[63] = tauPerR;
+    d[64] = horR - zenR;
+    d[65] = horG - zenG;
+    d[66] = horB - zenB;
+    d[67] = clampedWarmth * 0.82;
+    d[68] = starR * skyLightScale;
+    d[69] = starG * skyLightScale;
+    d[70] = starB * skyLightScale;
+    d[71] = cosConeEdge;
+    d[72] = tintR * 0.008;
+    d[73] = tintG * 0.011;
+    d[74] = tintB * 0.016;
+    d[75] = invStarCoreDenom;
+
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
 
+    const kindIdx = lightKind < 0.5 ? 0 : lightKind < 1.5 ? 1 : 2;
+    const pipeline = pipelines[kindIdx] as GPURenderPipeline;
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
@@ -488,7 +532,7 @@ export class SkyPass implements RenderPass {
     this.#albedoView = null;
     this.#heightsView = null;
     this.#sampler = null;
-    this.#pipeline = null;
+    this.#pipelines = [];
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
