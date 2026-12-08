@@ -1,0 +1,49 @@
+# 15. Province themes
+
+Paul's direction (2026-12-08, decision `2026-12-08-vivid-varied-provinces.md`): the first
+landscape concepts were bland and plain. Provinces need a much wider range and far more
+colour. Some land can be desert, but desert is one theme among many, not the default.
+
+## Rules for a province theme
+
+1. **A theme is a shape, a palette and a light, not a recolour.** Each one has its own
+   landform (domes, needles, steps, mirror water, dunes), not only its own colours.
+2. **Nothing is Earth by default.** Growth can be crimson, water can glow, rock can be
+   striped violet. A ring is an engineered garden left alone for a very long time.
+3. **Readable from far away.** A province is identified by silhouette and dominant hue
+   from the arch overhead as well as from the ground (03).
+4. **Each theme has one thing you want to walk to.** A needle, a mirror, a glowing lake.
+5. **Quiet themes exist on purpose,** as rest between loud ones, and they are the minority.
+6. **Each theme says what is under it** (16), so the surface hints at the caves below.
+
+## First set (concept sketch 02)
+
+| Theme | Landform | Colour | Under it |
+| --- | --- | --- | --- |
+| Redwold | Forest of dome-crowned giants | Crimson, rose and orange over dark soil, teal water | Root halls |
+| Stillwater pans | Salt flats under a hand of still water | White and pink land, mirror water that reflects the arch | Flooded galleries |
+| Banded reach | Stepped mesas of layered rock | Rust, cream and violet bands, turquoise water | Slot caves in the bands |
+| Needle sea | Stone needles up to a kilometre tall in a shallow sea | Turquoise, pale sand, green caps | Sea caves at the waterline |
+| Bloom downs | Rolling downs | Green with drifts of yellow, violet and pale pink flower | Few |
+| Ember breach | Cracked black rock where the foundation has failed | Black and glowing orange | Ember tubes |
+| Blue shelf | Banded ice and snow at the rim | Blue, white, unnatural cyan melt lakes | Blue hollows |
+| Glow fen | Night marsh under a stalled shadow plate | Near black, with green-white water and violet growth that gives light | Root halls |
+| Amber erg | Sharp-crested dunes | Deep amber with blue shadow | Buried builder works |
+| Machine coast | Builder towers along a bright sea | Pale stone, teal, signal yellow | The undercroft |
+
+Still wanted, not yet sketched: sky-reaching reef or coral country, floating or hanging
+land near the rim walls, storm country, a province that is mostly cloud forest, and
+provinces defined by sound or weather more than colour.
+
+## How this lands in generation
+
+A theme is data (09: one file per theme): landform operators with their parameters,
+a palette, material set, life set (12), cave set (16) and a light mood. Province borders
+blend the parameters, so a Redwold edge thins out into Bloom downs without a line.
+
+## Open points
+
+- **P1.** How strange to go. The sketch is deliberately loud. Paul to say whether this
+  is the right level, too much, or still not enough.
+- **P2.** Whether every ring draws from one shared theme list or each ring class has
+  its own set.
