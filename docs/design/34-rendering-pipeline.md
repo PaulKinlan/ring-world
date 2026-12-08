@@ -50,6 +50,10 @@ Passes in order. Orders marked new need the contract change in task `contract-re
 | 850 (new) | Post | Exposure from a luminance histogram, bloom, tone map, grade, vignette and grain, then the flash limit (30) | `render-post` |
 | 900 | Debug | As M1 | `render-core` |
 
+Until the prepass at 150 exists, the M1 sky pass draws at a local order of 260 (after the
+opaque passes, before the scene copy) so early-Z skips every pixel they cover; it moves back
+to 100 when the prepass lays down depth first (#338).
+
 ### Targets
 
 | Target | Format | Why |

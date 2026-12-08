@@ -153,6 +153,9 @@ describe('SkyPass (WebGPU)', () => {
     expect(instance?.name).toBe('sky');
     expect(instance?.order).toBe(SKY_PASS_ORDER);
     expect(instance?.order).toBeGreaterThan(PASS_ORDER.terrain);
+    // Strictly after every opaque pass, never tied with one (#338).
+    expect(instance?.order).toBeGreaterThan(PASS_ORDER.trees);
+    expect(instance?.order).toBeGreaterThan(PASS_ORDER.groundcover);
     expect(instance?.order).toBeLessThan(PASS_ORDER.atmosphere);
   });
 
