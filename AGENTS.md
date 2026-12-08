@@ -253,6 +253,23 @@ comment or a pull request description.
 | What you did | `docs/log/YYYY-MM-DD-topic.md` | Every working session, before you open the pull request. |
 | Measurements | In the log file, with how they were taken | Whenever a task states a budget. |
 
+**Every choice for Paul is offered as options he can click** (decision
+`2026-12-08-choices-as-clickable-options`). Never ask him an open question, and never
+leave a choice for him buried in a status report, an issue or a pull request.
+
+- Two to four options, each a short label and one sentence on what happens if he picks
+  it. Mark one as recommended and say why in a line. One choice per card.
+- If the thing to choose between can be seen or tried (a preset, a look, a preview),
+  put a link to each next to the card.
+- A tool that can show a card or buttons to Paul (Claude threads: a decision card)
+  uses it. A tool that cannot writes the question file with its lettered options and
+  comments on the coordination issue starting `Choice for Paul:` with the file path;
+  the planning agent puts it in front of him as a card and records the answer.
+- Carry on with the recommended option while you wait, unless the step cannot be
+  undone. Do not hold work for an answer that is easy to change later.
+- A proposed decision record that needs Paul's acceptance is a choice too: offer it as
+  a card ("Accept as built", the alternatives, "Ask me later").
+
 If Paul answers a question in conversation, the agent he answered writes the decision
 record. A choice you make yourself that constrains later work is also a decision:
 record it as `proposed` and say so in your pull request.

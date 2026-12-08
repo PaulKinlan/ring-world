@@ -32,6 +32,8 @@ answers, unless the step cannot be undone.
 
 - Ask real decisions only: things that change what Paul gets, or that cannot be undone.
   Decide small things yourself and record them as a `proposed` decision.
-- Paul prefers multiple-choice cards with a recommendation. Put the same options on the card.
+- Every question reaches Paul as options he can click, two to four, one recommended
+  (`AGENTS.md`, "Everything is written down"). Put the same options on the card. A tool
+  without cards comments `Choice for Paul:` with this file's path on the coordination issue.
 - When answered: write the decision record, change this file's status line to point at
   it, and update the design section it affects. All in one pull request.
