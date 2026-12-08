@@ -31,14 +31,8 @@ export {
   TERRAIN_OCTAVES,
 } from './context/ring-context.ts';
 export {
-  EXPLORE_BUDGETS,
-  FEATURE_KIND_IDS,
-  type Feature,
-  type FeatureKind,
   featuresNear,
-  type GenSectorFeaturesJob,
-  type SectorFeatures,
-  type SectorFeaturesResult,
+  type SectorBounds,
   sectorBoundsFor,
   sectorFeatures,
 } from './features/index.ts';

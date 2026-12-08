@@ -7,7 +7,7 @@
 
 ## Staging & Contract Status
 
-- Upstream contract `#456` (`PR #466`, `contract-explore` in `packages/core`) was still open on `main` when starting `#458`. Per `AGENTS.md` ("Being expansive and unblocking progress") and coordination `#917`/`#923`, staged in parallel with an isolated local mirror (`packages/worldgen/src/features/contract.ts`) matching `PR #466`'s exact wire shapes (`Feature`, `FeatureKind`, `FEATURE_KIND_IDS`, `SectorFeatures`, `GenSectorFeaturesJob`, `SectorFeaturesResult`, `EXPLORE_BUDGETS`). Will swap directly to `@arcward/core` imports once `PR #466` merges to `main`, keeping the PR as a **draft** (`Refs #458`) until `#456` lands and is swapped cleanly.
+- Initially staged in parallel with an isolated local mirror (`contract.ts`) while `#456` (`PR #466`) was awaiting merge. Once `PR #466` merged onto `main` (`7014306`), merged `origin/main` cleanly (`ae0d2ba`), deleted `packages/worldgen/src/features/contract.ts`, and switched all feature types, `FEATURE_KIND_IDS`, `GenJob`/`GenResult` pairings, and `BUDGETS` (`sectorFeaturesMs: 30`, `featureLookupUs: 20`) to direct `@arcward/core` imports across `packages/worldgen` and `apps/web/src/flags/worldgen-notable-features.ts`.
 
 ## What Was Built
 
@@ -53,13 +53,13 @@ Every returned feature passed `h > waterLevelM`, river/lake clearance (`waterAt`
 ### Performance (Apple M-series macOS, budgets `sectorFeaturesMs = 30 ms`, `featureLookupUs = 20 us`)
 
 - **Node (`src/features/features.test.ts`):**
-  - `sectorFeatures (small sec(6,0))`: `warmWater = 5.49 ms` (`bestOf(4)`, `coldWater = 87.91 ms` including lazy `water/carve` province init across ~14 untouched provinces)
-  - `sectorFeatures (great sec(41454,-58))`: `warmWater = 4.35 ms` (`bestOf(4)`, `coldWater = 19.92 ms`)
-  - `featuresNear` warm lookup: `1.708 us` (`bestOf(4)`, vs `20 us` budget)
+  - `sectorFeatures (small sec(6,0))`: `warmWater = 4.41 ms` (`bestOf(4)`, `coldWater = 75.21 ms` including lazy `water/carve` province init across ~14 untouched provinces)
+  - `sectorFeatures (great sec(41454,-58))`: `warmWater = 14.77 ms` (`bestOf(4)`, `coldWater = 31.42 ms`; earlier clean run `warmWater = 4.35 ms`, `coldWater = 19.92 ms`)
+  - `featuresNear` warm lookup: `1.715 us` (`bestOf(4)`, vs `20 us` budget)
 - **Chromium (`src/features/worker.browser.test.ts`):**
-  - `sectorFeatures (small sec(0,-1))`: `38.71 ms` cold (`14` features)
-  - `sectorFeatures (great sec(0,-68))`: `15.58 ms` cold (`16` features)
-  - `featuresNear`: `2.145 us` (`small`), `1.780 us` (`great`)
+  - `sectorFeatures (small sec(0,-1))`: `warmWater = 1.35 ms`, `coldWater = 14.78 ms` (`14` features)
+  - `sectorFeatures (great sec(0,-68))`: `warmWater = 4.92 ms`, `coldWater = 9.80 ms` (`16` features)
+  - `featuresNear`: `1.635 us` (`small`), `1.430 us` (`great`)
 
 ### Workbench Screenshots
 

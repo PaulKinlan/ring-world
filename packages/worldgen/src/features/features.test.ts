@@ -1,6 +1,9 @@
 // Tests first for `@arcward/worldgen` notable features (`docs/tasks/worldgen-notable-features.md`).
 import {
+  BUDGETS,
   deltaPosS,
+  type Feature,
+  type FeatureKind,
   floorMod,
   type RingPos,
   type RingSpec,
@@ -15,7 +18,6 @@ import { groundAndWaterAt, heightAt } from '../terrain/layers.ts';
 import { emptyWaterInfo } from '../water/carve/valley.ts';
 import { createWater } from '../water/water-at.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../worker.ts';
-import { EXPLORE_BUDGETS, type Feature, type FeatureKind } from './contract.ts';
 import { featuresNear, sectorFeatures } from './index.ts';
 
 const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
@@ -339,11 +341,11 @@ describe('notable features (worldgen)', () => {
       ringKey: ctx.ringKey,
       i: 0,
       j: 0,
-    } as never);
+    });
     if (out instanceof Promise) throw new Error('expected sync genSectorFeatures handler');
-    const result = out.result as unknown as { kind: string; data: unknown };
-    expect(result.kind).toBe('sectorFeatures');
-    expect(result.data).toEqual(sectorFeatures(ctx, 0, 0));
+    expect(out.result.kind).toBe('sectorFeatures');
+    if (out.result.kind !== 'sectorFeatures') throw new Error('unreachable');
+    expect(out.result.data).toEqual(sectorFeatures(ctx, 0, 0));
     expect(out.transfer).toHaveLength(0);
   });
 
@@ -379,10 +381,10 @@ describe('notable features (worldgen)', () => {
       const coldMs = performance.now() - tc0;
 
       console.log(
-        `[features-perf] sectorFeatures (${presetName} sec(${targetI},${targetJ})): warmWater=${warmBestMs.toFixed(2)} ms, coldWater=${coldMs.toFixed(2)} ms (budget ${EXPLORE_BUDGETS.sectorFeaturesMs} ms)`,
+        `[features-perf] sectorFeatures (${presetName} sec(${targetI},${targetJ})): warmWater=${warmBestMs.toFixed(2)} ms, coldWater=${coldMs.toFixed(2)} ms (budget ${BUDGETS.sectorFeaturesMs} ms)`,
       );
       // Real budget: 30 ms (`BUDGETS.sectorFeaturesMs`); test guard 10x = 300 ms (AGENTS.md rule 9).
-      expect(warmBestMs).toBeLessThan(EXPLORE_BUDGETS.sectorFeaturesMs * 10);
+      expect(warmBestMs).toBeLessThan(BUDGETS.sectorFeaturesMs * 10);
     }
 
     // Lookup budget: warm walking lookup speed across dry points.
@@ -404,9 +406,9 @@ describe('notable features (worldgen)', () => {
       return sink >= 0 ? us : Number.POSITIVE_INFINITY;
     });
     console.log(
-      `[features-perf] featuresNear warm: ${bestUs.toFixed(3)} us (budget ${EXPLORE_BUDGETS.featureLookupUs} us)`,
+      `[features-perf] featuresNear warm: ${bestUs.toFixed(3)} us (budget ${BUDGETS.featureLookupUs} us)`,
     );
     // Real budget: 20 us (`BUDGETS.featureLookupUs`); test guard 10x = 200 us (AGENTS.md rule 9).
-    expect(bestUs).toBeLessThan(EXPLORE_BUDGETS.featureLookupUs * 10);
+    expect(bestUs).toBeLessThan(BUDGETS.featureLookupUs * 10);
   });
 });

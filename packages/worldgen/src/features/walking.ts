@@ -1,14 +1,13 @@
 // Walking-scale notable feature grid (`~256 m` cells computed on demand, design 20).
 // Evaluates only the cells overlapping `(pos, radiusM)` with bounded per-RingContext caching
 // and combines them with sector-scale landmarks inside `radiusM`.
-import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { FEATURE_KIND_IDS, type Feature, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { groundAndWaterAt } from '../terrain/layers.ts';
 import { emptyWaterInfo } from '../water/carve/valley.ts';
-import { FEATURE_KIND_IDS, type Feature } from './contract.ts';
 import {
   analyseStencil,
   baseHeightAtAbs,

@@ -1,18 +1,19 @@
 // Sector-scale notable feature finder (task worldgen-notable-features, design 20).
 // Builds top landforms for sector `(i, j)` with lattice dimensions derived strictly
 // from sector size `S = sectorSizeM(ctx.spec)` and zero dependency on neighbouring sectors.
-import { floorMod, type RingSpec } from '@arcward/core';
+import {
+  FEATURE_KIND_IDS,
+  type Feature,
+  type FeatureKind,
+  floorMod,
+  type RingSpec,
+  type SectorFeatures,
+} from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { evalBaseHeightNormalised } from '../terrain/layers.ts';
-import {
-  FEATURE_KIND_IDS,
-  type Feature,
-  type FeatureKind,
-  type SectorFeatures,
-} from './contract.ts';
 import {
   analyseStencil,
   baseHeightAtAbs,

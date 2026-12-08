@@ -1,7 +1,7 @@
 // Shared terrain probing, 1.7m eye vista sightlines, landform classification, and scoring
 // helpers for sector-scale and walking-scale notable features.
 // Pure deterministic math + @arcward/detmath + @arcward/rng only (no Math.sin/cos/hypot/**).
-import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { type FeatureKind, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
 import { hash2 } from '@arcward/rng';
 import {
@@ -17,7 +17,6 @@ import {
   heightAt,
 } from '../terrain/layers.ts';
 import { emptyWaterInfo, type WaterInfo } from '../water/carve/valley.ts';
-import type { FeatureKind } from './contract.ts';
 
 export const EYE_HEIGHT_M = 1.7;
 export const WALK_CELL_M = 256;

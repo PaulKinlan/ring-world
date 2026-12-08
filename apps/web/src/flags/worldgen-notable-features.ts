@@ -1,7 +1,7 @@
 // ?flags=worldgen-notable-features: draws debug posts and score labels over notable
 // features near the player so walking-scale density can be inspected on a live run.
-import { deltaPosS } from '@arcward/core';
-import type { Feature, RingContext } from '@arcward/worldgen';
+import { deltaPosS, type Feature } from '@arcward/core';
+import type { RingContext } from '@arcward/worldgen';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const SEARCH_RADIUS_M = 320;
