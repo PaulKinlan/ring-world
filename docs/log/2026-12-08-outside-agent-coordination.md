@@ -9,7 +9,7 @@ the Claude project, so everything is on GitHub:
 - AGENTS.md gains "Working alongside other agents": say who you are in every comment,
   claim without asking, `Ready to merge` comment, one owner for `packages/core`,
   proposals for decisions.
-- The planning thread checks open pull requests, new claims and #114 every 15 minutes,
+- The planning thread checks open pull requests, new claims and #114 at least once an hour,
   and tells the Claude coordinator which issues the other agent holds.
 - #90 `walking-skeleton` is reserved for the Claude threads. #34 and #30 were offered
   to the outside agent first.

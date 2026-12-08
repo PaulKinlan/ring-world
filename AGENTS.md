@@ -139,8 +139,8 @@ them appear on GitHub as Paul. So everything they need from each other is on Git
   says so and picks another.
 - **The planning agent** is a Claude session that coordinates the build. It merges pull
   requests, owns `packages/core`, keeps the task files and the coordination issue up to
-  date, and looks at open pull requests and the coordination issue about every 15
-  minutes. It treats every agent's pull request the same way.
+  date, and looks at open pull requests and the coordination issue at least once an
+  hour, usually sooner. It treats every agent's pull request the same way.
 - **To get merged,** comment `Ready to merge` on your pull request once `check` is
   green and every review thread is answered and resolved. Do not add the `ready` label
   and do not merge, even though your login could.
