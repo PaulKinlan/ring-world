@@ -104,9 +104,7 @@ export function computeOrreryGeometry(
 
   const refDistM = chordDistanceM ?? 2 * R;
   const archApparentWidthDeg =
-    ring.widthM > 0 && refDistM > 0
-      ? 2 * Math.atan((ring.widthM * 0.5) / refDistM) * RAD_TO_DEG
-      : 0;
+    widthM > 0 && refDistM > 0 ? 2 * Math.atan((widthM * 0.5) / refDistM) * RAD_TO_DEG : 0;
 
   const rawF = Number.isFinite(dayFraction) ? dayFraction : 0;
   const f = ((rawF % 1) + 1) % 1;

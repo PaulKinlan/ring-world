@@ -52,7 +52,7 @@ describe('ring-picker Pocket Orrery geometry (#177)', () => {
     expect(Number.isFinite(g.phaseX)).toBe(true);
     expect(Number.isFinite(g.phaseY)).toBe(true);
     expect(Number.isFinite(g.daylight)).toBe(true);
-    expect(Number.isFinite(g.archApparentWidthDeg)).toBe(true);
+    expect(g.archApparentWidthDeg).toBe(0);
     expect(g.summary).not.toContain('NaN');
   });
 });
