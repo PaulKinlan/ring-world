@@ -57,12 +57,15 @@ export function startSkeleton(
   const app = startApp(boot);
   if (on.length > 0) obs.event('skeleton.flags', { on: on.map((f) => f.name).join(',') });
 
+  const hideSkeletonHud = on.some((f) => f.replacesSkeletonHud);
   const stops: Array<() => void> = [];
   let stopped = false;
   const applied = app.started.then((ok) => {
     if (!ok || stopped) return false;
-    stops.push(statusMessages(app, opts.message));
-    stops.push(statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body));
+    stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
+    if (!hideSkeletonHud) {
+      stops.push(statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body));
+    }
     for (const f of on) {
       try {
         const off = f.apply?.(app);
@@ -97,7 +100,7 @@ export function startSkeleton(
  * Never a silent black screen: a hint once the first frame is drawn, a warning if none is
  * drawn in NO_FRAME_MS. Boot errors that startApp already shows are left alone.
  */
-function statusMessages(app: App, el: HTMLElement): () => void {
+function statusMessages(app: App, el: HTMLElement, showHint = true): () => void {
   const showing = () => !el.hidden && el.dataset.kind !== undefined && el.dataset.kind !== 'info';
   const show = (text: string, kind: 'info' | 'warning') => {
     if (showing()) return;
@@ -118,12 +121,12 @@ function statusMessages(app: App, el: HTMLElement): () => void {
     drawn = true;
     clearTimeout(timer);
     if (el.dataset.kind === 'warning' && el.textContent === NO_FRAME_MESSAGE) el.hidden = true;
-    show(SKELETON_HINT, 'info');
+    if (showHint) show(SKELETON_HINT, 'info');
   });
-  addEventListener('keydown', hideHint, { once: true });
+  if (showHint) addEventListener('keydown', hideHint, { once: true });
   return () => {
     clearTimeout(timer);
-    removeEventListener('keydown', hideHint);
+    if (showHint) removeEventListener('keydown', hideHint);
   };
 }
 

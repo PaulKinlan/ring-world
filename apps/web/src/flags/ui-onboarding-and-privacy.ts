@@ -4,12 +4,30 @@ import { absS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
 import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
+import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { addressFromView, placeFromAddress } from '../world.ts';
 
 const FRESH_NAV_KEY = 'arcward.ui.freshNav';
 
 let pendingArrival: 'fresh' | 'shared' | undefined;
+
+/**
+ * Builds the destination URL for in-app navigation (class switch / "New world"), preserving
+ * active `?telemetry=off|on` and `?q=low|high` query parameters unless overridden by `path`.
+ */
+export function buildNavigationUrl(path: string, currentSearch: string, origin: string): string {
+  const dest = new URL(path, origin);
+  const keptTelemetry = new URLSearchParams(currentSearch).get('telemetry');
+  if ((keptTelemetry === 'off' || keptTelemetry === 'on') && !dest.searchParams.has('telemetry')) {
+    dest.searchParams.set('telemetry', keptTelemetry);
+  }
+  const keptQuality = parseQualityParam(currentSearch);
+  if (keptQuality !== undefined && !dest.searchParams.has('q')) {
+    dest.searchParams.set('q', keptQuality);
+  }
+  return `${dest.pathname}${dest.search}${dest.hash}`;
+}
 
 function labelPreset(id: string): string {
   return id.charAt(0).toUpperCase() + id.slice(1);
@@ -38,6 +56,7 @@ const flag: FeatureFlag = {
   name: 'ui-onboarding-and-privacy',
   task: 'ui-onboarding-and-privacy',
   turnsOn: 'Arcward overlay with onboarding hints, survey reticle and telemetry notice',
+  replacesSkeletonHud: true,
   configure(opts) {
     const loc = opts.location ?? globalThis.location;
     pendingArrival = detectArrival(loc?.pathname ?? '');
@@ -97,17 +116,14 @@ const flag: FeatureFlag = {
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode });
           },
           navigate(path) {
-            const dest = new URL(path, location.origin);
-            const kept = new URLSearchParams(location.search).get('telemetry');
-            if ((kept === 'off' || kept === 'on') && !dest.searchParams.has('telemetry')) {
-              dest.searchParams.set('telemetry', kept);
-            }
+            const target = buildNavigationUrl(path, location.search, location.origin);
+            const dest = new URL(target, location.origin);
             try {
               sessionStorage.setItem(FRESH_NAV_KEY, dest.pathname);
             } catch {
               // Ignore blocked storage.
             }
-            location.assign(`${dest.pathname}${dest.search}${dest.hash}`);
+            location.assign(target);
           },
           setTelemetryConsent(on) {
             setTelemetry(on);
