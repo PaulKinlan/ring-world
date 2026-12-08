@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "water-look.schema.json",
+  "title": "Water look",
+  "description": "How water looks in a province theme (35, 15): colour, clarity, foam, surface and glow. One JSON file per look under src/water/, found by folder scan. Province styles name a look by key in their optional waterLook field; with none they use the look keyed \"default\". All colours are linear RGB.",
+  "type": "object",
+  "required": [
+    "key",
+    "name",
+    "absorptionPerM",
+    "scatterRGB",
+    "foamRGB",
+    "roughness",
+    "emissiveRGB",
+    "waveScale",
+    "note"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "key": {
+      "description": "Same as the file name (without .json). Open set: a new look is a new file.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "absorptionPerM": {
+      "description": "Absorption coefficient per metre for red, green and blue: light left after d metres is exp(-absorptionPerM * d). For clear water red is lost fastest.",
+      "$ref": "#/$defs/nonNegativeRgb"
+    },
+    "scatterRGB": {
+      "description": "Colour of light scattered back up out of the water body (in-scatter albedo, 0..1 linear RGB). What deep water looks like when the bed cannot be seen.",
+      "$ref": "#/$defs/unitRgb"
+    },
+    "foamRGB": {
+      "description": "Albedo of foam and white water, 0..1 linear RGB.",
+      "$ref": "#/$defs/unitRgb"
+    },
+    "roughness": {
+      "description": "Microfacet roughness of the surface between waves, 0 mirror to 1 matte.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "emissiveRGB": {
+      "description": "Light the water gives off, linear RGB in units of the light model's reference white. All zero unless the water glows.",
+      "$ref": "#/$defs/nonNegativeRgb"
+    },
+    "waveScale": {
+      "description": "0 = still as glass, 1 = open sea. Scales the wind-driven wave spectrum.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "note": {
+      "description": "One line: where the numbers come from, or the reasoning behind them.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "nonNegativeRgb": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0 },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "unitRgb": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 1 },
+      "minItems": 3,
+      "maxItems": 3
+    }
+  }
+}
