@@ -13,6 +13,8 @@ export interface FeatureFlag {
   readonly task: string;
   /** One line: what switching it on does. */
   readonly turnsOn: string;
+  /** True when this flag mounts its own overlay replacing the walking-skeleton hint and status bar. */
+  readonly replacesSkeletonHud?: boolean;
   /** Before boot: change the options the page starts with. Runs synchronously. */
   configure?(opts: AppOptions): void;
   /**

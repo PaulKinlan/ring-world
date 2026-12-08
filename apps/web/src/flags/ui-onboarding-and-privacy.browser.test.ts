@@ -1,0 +1,277 @@
+// Regression tests for #245:
+// 1. ui-onboarding-and-privacy replaces the walking-skeleton hint and #skeleton-status bar
+//    without suppressing NO_FRAME_MESSAGE, boot warnings, or renderer fatal errors.
+// 2. buildNavigationUrl preserves both ?telemetry= and ?q= when switching rings or classes.
+import { PROTOCOL_VERSION } from '@arcward/core';
+import { setTelemetry } from '@arcward/obs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkerFactory, WorkerKind } from '../app.ts';
+import {
+  NO_FRAME_MESSAGE,
+  NO_FRAME_MS,
+  SKELETON_HINT,
+  type Skeleton,
+  startSkeleton,
+} from '../skeleton/wire.ts';
+import uiFlag, { buildNavigationUrl } from './ui-onboarding-and-privacy.ts';
+
+class FakeWorker extends EventTarget {
+  readonly kind: WorkerKind;
+  readonly messages: unknown[] = [];
+  readonly autoFirstFrame: boolean;
+  terminated = false;
+
+  constructor(kind: WorkerKind, autoFirstFrame: boolean) {
+    super();
+    this.kind = kind;
+    this.autoFirstFrame = autoFirstFrame;
+  }
+
+  emit(data: unknown): void {
+    this.dispatchEvent(new MessageEvent('message', { data }));
+  }
+
+  postMessage(data: unknown): void {
+    this.messages.push(data);
+    const m = data as { type?: string };
+    if (m.type === 'init' && (this.kind === 'render' || this.kind === 'sim')) {
+      queueMicrotask(() => {
+        this.emit({
+          v: PROTOCOL_VERSION,
+          type: 'ready',
+          adapter: { vendor: 'test', description: 'fake' },
+        });
+      });
+    }
+    if (m.type === 'setRing' && this.kind === 'render' && this.autoFirstFrame) {
+      queueMicrotask(() => {
+        this.emit({ v: PROTOCOL_VERSION, type: 'firstFrame' });
+      });
+    }
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+function makeFakeWorkers(autoFirstFrame = true): {
+  workers: WorkerFactory;
+  getRender: () => FakeWorker;
+} {
+  let renderWorker: FakeWorker | undefined;
+  const workers: WorkerFactory = (kind) => {
+    const w = new FakeWorker(kind, autoFirstFrame);
+    if (kind === 'render') renderWorker = w;
+    return w as unknown as Worker;
+  };
+  return {
+    workers,
+    getRender: () => {
+      if (!renderWorker) throw new Error('render worker not created');
+      return renderWorker;
+    },
+  };
+}
+
+let sk: Skeleton | undefined;
+beforeEach(() => setTelemetry(false));
+afterEach(() => {
+  vi.useRealTimers();
+  sk?.stop();
+  sk = undefined;
+  document.body.replaceChildren();
+});
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+
+describe('buildNavigationUrl (#245)', () => {
+  const origin = 'https://arcward.app';
+
+  it('preserves ?q=low|high and ?telemetry=off|on across class/world navigations', () => {
+    expect(
+      buildNavigationUrl(
+        '/r/amber-hollow?class=great&flags=render-sky',
+        '?q=low&flags=render-sky',
+        origin,
+      ),
+    ).toBe('/r/amber-hollow?class=great&flags=render-sky&q=low');
+
+    expect(
+      buildNavigationUrl(
+        '/r/other-ring?flags=render-sky#top',
+        '?telemetry=off&q=LOW&flags=render-sky',
+        origin,
+      ),
+    ).toBe('/r/other-ring?flags=render-sky&telemetry=off&q=low#top');
+  });
+
+  it('does not override explicit ?q= or ?telemetry= on destination and ignores invalid values', () => {
+    expect(
+      buildNavigationUrl('/r/other-ring?q=high&telemetry=on', '?q=low&telemetry=off', origin),
+    ).toBe('/r/other-ring?q=high&telemetry=on');
+    expect(buildNavigationUrl('/r/other-ring', '?q=ultra&telemetry=maybe', origin)).toBe(
+      '/r/other-ring',
+    );
+  });
+});
+
+describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245)', () => {
+  function mountDom(): { canvas: HTMLCanvasElement; message: HTMLDivElement } {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'display:block;width:320px;height:200px';
+    const message = document.createElement('div');
+    message.hidden = true;
+    document.body.append(canvas, message);
+    return { canvas, message };
+  }
+
+  it('suppresses SKELETON_HINT and #skeleton-status when ui-onboarding-and-privacy is enabled', async () => {
+    expect(uiFlag.replacesSkeletonHud).toBe(true);
+    const { canvas, message } = mountDom();
+    const { workers } = makeFakeWorkers(true);
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    await sk.app.firstFrame;
+    await flushMicrotasks();
+
+    expect(document.getElementById('skeleton-status')).toBeNull();
+    expect(message.hidden).toBe(true);
+    expect(message.textContent).not.toBe(SKELETON_HINT);
+  });
+
+  it('still shows NO_FRAME_MESSAGE after NO_FRAME_MS and clears it on firstFrame without showing SKELETON_HINT', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { canvas, message } = mountDom();
+    const { workers, getRender } = makeFakeWorkers(false);
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow',
+          search: '?flags=ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    expect(document.getElementById('skeleton-status')).toBeNull();
+    expect(message.hidden).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(NO_FRAME_MS + 10);
+    expect(message.hidden).toBe(false);
+    expect(message.dataset.kind).toBe('warning');
+    expect(message.textContent).toBe(NO_FRAME_MESSAGE);
+
+    getRender().emit({ v: PROTOCOL_VERSION, type: 'firstFrame' });
+    await sk.app.firstFrame;
+    await flushMicrotasks();
+
+    expect(message.hidden).toBe(true);
+    expect(message.textContent).not.toBe(SKELETON_HINT);
+  });
+
+  it('keeps boot warnings and renderer fatal errors visible when ui-onboarding-and-privacy is enabled', async () => {
+    const { canvas, message } = mountDom();
+    const { workers, getRender } = makeFakeWorkers(true);
+
+    // Invalid sector triggers a boot warning on `message`.
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/amber-hollow/not-a-valid-sector-name/0,0',
+          search: '?flags=ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    await sk.app.firstFrame;
+    await flushMicrotasks();
+
+    expect(message.hidden).toBe(false);
+    expect(message.dataset.kind).toBe('warning');
+    expect(message.textContent).not.toBe(SKELETON_HINT);
+
+    // Renderer fatal message still surfaces on `message`.
+    getRender().emit({ v: PROTOCOL_VERSION, type: 'fatal', reason: 'device lost' });
+    await flushMicrotasks();
+
+    expect(message.hidden).toBe(false);
+    expect(message.dataset.kind).toBe('error');
+    expect(message.textContent).toContain('device lost');
+  });
+
+  it('still shows SKELETON_HINT and #skeleton-status when no replacing overlay flag is active', async () => {
+    const { canvas, message } = mountDom();
+    const { workers } = makeFakeWorkers(true);
+
+    sk = startSkeleton(
+      {
+        canvas,
+        message,
+        location: { pathname: '/r/amber-hollow', search: '', hash: '' },
+        history: { state: null, replaceState: () => {} },
+        workers,
+        hasWebGPU: true,
+        telemetry: false,
+        reload: null,
+        genWorkers: 1,
+      },
+      [uiFlag],
+    );
+
+    expect(await sk.app.started).toBe(true);
+    expect(await sk.applied).toBe(true);
+    await sk.app.firstFrame;
+    await flushMicrotasks();
+
+    expect(document.getElementById('skeleton-status')).not.toBeNull();
+    expect(message.hidden).toBe(false);
+    expect(message.textContent).toBe(SKELETON_HINT);
+  });
+});
