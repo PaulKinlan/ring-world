@@ -27,6 +27,10 @@ import { TILE_UPLOAD_BYTES, type TileLayerPool, type TileSlot, UploadBudget } fr
 import type { SelectedTile } from './select.ts';
 
 const MAX_LEVEL = TILE_LEVELS - 1;
+const PREFETCH_PRIORITY_BASE = 20_000;
+const SURROUND_ROOT_PRIORITY_BASE = -2_000;
+const PREFETCH_INFLIGHT_RATIO = 0.85;
+const LATENCY_WINDOW = 128;
 
 /** Structural subset of JobPool<GenJob, GenResult> (allows per-kind priority queues later). */
 export interface TileJobClient {
@@ -73,6 +77,10 @@ export interface TileStreamStats {
   lastRequestToVisibleMs: number;
   totalRequestToVisibleMs: number;
   visibleSamples: number;
+  staleDropped: number;
+  prefetchRequested: number;
+  prefetchHits: number;
+  requestToVisibleP95Ms: number;
 }
 
 interface PendingRequest {
@@ -84,6 +92,8 @@ interface PendingRequest {
   priority: number;
   requestedAtMs: number;
   cancelled: boolean;
+  isFallback: boolean;
+  isPrefetch: boolean;
 }
 
 interface ReadyTile {
@@ -91,6 +101,8 @@ interface ReadyTile {
   keyStr: string;
   priority: number;
   requestedAtMs: number;
+  isFallback: boolean;
+  isPrefetch: boolean;
 }
 
 interface WantedEntry {
@@ -98,17 +110,43 @@ interface WantedEntry {
   keyStr: string;
   priority: number;
   isSelectedLeaf: boolean;
+  isFallback: boolean;
+  isPrefetch: boolean;
 }
 
-/** Priority for a desired tile (lower runs first in JobPool): closer & larger on screen wins. */
-export function tileRequestPriority(distanceM: number, screenPx: number): number {
-  const safePx = Math.max(1, screenPx);
-  return distanceM / safePx - safePx * 0.01;
+/**
+ * Directional center-of-view weight (`[0.05, 1.0]`) from `viewDot` cosine (`[-1, 1]`).
+ * Center-of-view tiles (`viewDot = 1`) receive full weight (`1.0`); peripheral tiles
+ * taper smoothly to `0.35` at 90 degrees and `0.05` behind the camera.
+ */
+export function viewDotWeight(viewDot = 1): number {
+  const d = Number.isFinite(viewDot) ? Math.max(-1, Math.min(1, viewDot)) : 1;
+  return d >= 0 ? 0.35 + 0.65 * d : Math.max(0.05, 0.35 + 0.3 * d);
+}
+
+/** Priority score `(screenPx * viewDotWeight) / max(1, distMeters)` (higher = more urgent). */
+export function tileRequestScore(distanceM: number, screenPx: number, viewDot = 1): number {
+  const safePx = Math.max(1, Number.isFinite(screenPx) ? screenPx : 1);
+  const safeDist = Math.max(1, Number.isFinite(distanceM) ? distanceM : 1);
+  return (safePx * viewDotWeight(viewDot)) / safeDist;
+}
+
+/**
+ * Priority for a desired tile (lower runs first in JobPool): derived monotonically from
+ * `1 / ((screenPx * viewDotWeight) / max(1, distMeters))` so closer, larger-SSE,
+ * center-of-view tiles always run first while staying bounded above fallback roots.
+ */
+export function tileRequestPriority(distanceM: number, screenPx: number, viewDot = 1): number {
+  const weight = viewDotWeight(viewDot);
+  const safePx = Math.max(1, Number.isFinite(screenPx) ? screenPx : 1);
+  const score = tileRequestScore(distanceM, safePx, viewDot);
+  return 1 / Math.max(1e-6, score) - Math.min(100, safePx * weight * 0.01);
 }
 
 /** Priority for a hole-filling coarse root when no ancestor is resident yet (always runs first). */
-function fallbackRootPriority(level: number, distanceM: number): number {
-  return -10_000 - level * 100 + distanceM * 1e-4;
+function fallbackRootPriority(level: number, distanceM: number, viewDot = 1): number {
+  const safeDist = Number.isFinite(distanceM) ? Math.max(0, distanceM) : 0;
+  return -10_000 - level * 100 + safeDist * 1e-4 - viewDotWeight(viewDot) * 10;
 }
 
 export class TileStreamer {
@@ -122,10 +160,16 @@ export class TileStreamer {
   readonly #readyList: ReadyTile[] = [];
   readonly #draws: ResolvedDrawTile[] = [];
   readonly #exactLayers = new Set<number>();
+  readonly #protectedRootLayers = new Set<number>();
   readonly #fallbackDeps = new Map<number, number>();
   readonly #missingFallbackLayer = new Map<string, number>();
   readonly #uploadBudget = new UploadBudget(0);
   readonly #failedUntil = new Map<string, number>();
+  readonly #prefetchedKeys = new Set<string>();
+  readonly #latSamples = new Float64Array(LATENCY_WINDOW);
+  readonly #latSort = new Float64Array(LATENCY_WINDOW);
+  #latHead = 0;
+  #latCount = 0;
   #ringKey: RingKey = '';
   #epoch = 0;
 
@@ -143,6 +187,10 @@ export class TileStreamer {
     lastRequestToVisibleMs: 0,
     totalRequestToVisibleMs: 0,
     visibleSamples: 0,
+    staleDropped: 0,
+    prefetchRequested: 0,
+    prefetchHits: 0,
+    requestToVisibleP95Ms: 0,
   };
 
   constructor(pool: TileJobClient | null, opts: TileStreamerOptions = {}) {
@@ -175,16 +223,19 @@ export class TileStreamer {
     this.#inFlight.clear();
     this.#ready.clear();
     this.#failedUntil.clear();
+    this.#prefetchedKeys.clear();
     this.stats.inFlight = 0;
     this.stats.readyQueue = 0;
   }
 
   /**
    * One frame of streaming:
-   * 1. Touch resident tiles & ancestors so uploads cannot evict layers used this frame.
+   * 1. Touch resident tiles & ancestors so uploads cannot evict layers used this frame,
+   *    and pre-seed velocity look-ahead tiles (without pinning LRU for prefetch-only entries).
    * 2. Identify missing tiles (+ coarse fallback roots for uncovered regions).
    * 3. Cancel requests that left the view; submit/reprioritise wanted tiles.
-   * 4. Upload completed tiles into `cache` up to `uploadBytesPerFrame`.
+   * 4. Upload completed tiles into `cache` up to `uploadBytesPerFrame`, skipping stale/low-priority
+   *    uploads when cache is under pressure.
    * 5. Resolve each selected tile to itself or its nearest resident parent.
    */
   update(
@@ -197,6 +248,8 @@ export class TileStreamer {
     uploadBytesPerFrame: number,
     onUpload?: (layer: number, data: TileData) => void,
     selectedCount: number = selected.length,
+    prefetch?: readonly SelectedTile[],
+    prefetchCount: number = prefetch?.length ?? 0,
   ): readonly ResolvedDrawTile[] {
     if (this.#ringKey !== ringKey) {
       this.reset();
@@ -206,9 +259,11 @@ export class TileStreamer {
     const wanted = this.#wanted;
     wanted.clear();
     const exactLayers = this.#exactLayers;
+    const protectedRootLayers = this.#protectedRootLayers;
     const fallbackDeps = this.#fallbackDeps;
     const missingFallbackLayer = this.#missingFallbackLayer;
     exactLayers.clear();
+    protectedRootLayers.clear();
     fallbackDeps.clear();
     missingFallbackLayer.clear();
 
@@ -221,6 +276,19 @@ export class TileStreamer {
       const exact = cache.touchByString(keyStr, ringKey, frame);
       if (exact) {
         exactLayers.add(exact.layer);
+        if (this.#prefetchedKeys.delete(keyStr)) {
+          this.stats.prefetchHits++;
+        }
+        // Keep active quadrant's coarse MAX_LEVEL root resident when pool has capacity so
+        // rapid turns/motion never lose fallback coverage and trigger visible holes.
+        if (cache.capacity >= 64 && sel.key.level < MAX_LEVEL) {
+          let root: TileKey = sel.key;
+          while (root.level < MAX_LEVEL) {
+            root = parentKey(root);
+          }
+          const rootSlot = cache.touchByString(tileKeyString(root), ringKey, frame);
+          if (rootSlot) protectedRootLayers.add(rootSlot.layer);
+        }
         continue;
       }
 
@@ -230,8 +298,8 @@ export class TileStreamer {
         missingFallbackLayer.set(keyStr, ancestor.layer);
         fallbackDeps.set(ancestor.layer, (fallbackDeps.get(ancestor.layer) ?? 0) + 1);
       }
-      const prio = tileRequestPriority(sel.distanceM, sel.screenPx);
-      this.#recordWanted(sel.key, keyStr, prio, true);
+      const prio = tileRequestPriority(sel.distanceM, sel.screenPx, sel.viewDot);
+      this.#recordWanted(sel.key, keyStr, prio, true, false, false);
 
       // If NO ancestor is resident yet, also request the coarse root with hole-filling
       // urgency so a complete fallback covers the viewport within a few ms.
@@ -242,8 +310,46 @@ export class TileStreamer {
         }
         const rootStr = tileKeyString(root);
         if (!cache.getByString(rootStr, ringKey)) {
-          this.#recordWanted(root, rootStr, fallbackRootPriority(root.level, sel.distanceM), false);
+          this.#recordWanted(
+            root,
+            rootStr,
+            fallbackRootPriority(root.level, sel.distanceM, sel.viewDot),
+            false,
+            true,
+            false,
+          );
         }
+      }
+    }
+
+    // 1b. Pre-seed motion-vector look-ahead tiles (2-4 s ahead) using read-only residency
+    //     checks so current-frame LRU pinning is untouched and active tiles keep priority.
+    //     Surrounding MAX_LEVEL horizon roots (only when cache.capacity >= 64) are kept touched
+    //     and prioritized ahead of prefetch children so camera whips never expose empty holes.
+    if (prefetch && prefetchCount > 0) {
+      for (let i = 0; i < prefetchCount; i++) {
+        const pf = prefetch[i] as SelectedTile;
+        const pfStr = tileKeyString(pf.key);
+        const isSurroundRoot = cache.capacity >= 64 && pf.key.level === MAX_LEVEL;
+        const residentPf = isSurroundRoot
+          ? cache.touchByString(pfStr, ringKey, frame)
+          : cache.getByString(pfStr, ringKey);
+        if (residentPf) {
+          if (isSurroundRoot) protectedRootLayers.add(residentPf.layer);
+          continue;
+        }
+        const existingWanted = wanted.get(pfStr);
+        if (existingWanted) {
+          if (!existingWanted.isFallback) {
+            const p = existingWanted.priority;
+            existingWanted.priority = Math.max(-200, p < 0 ? p * 1.15 : p * 0.85);
+          }
+          continue;
+        }
+        const pfPrio = isSurroundRoot
+          ? SURROUND_ROOT_PRIORITY_BASE + tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot)
+          : PREFETCH_PRIORITY_BASE + tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot);
+        this.#recordWanted(pf.key, pfStr, pfPrio, false, false, !isSurroundRoot);
       }
     }
 
@@ -259,32 +365,63 @@ export class TileStreamer {
       }
     }
 
-    // Drop stale ready tiles that are no longer wanted.
+    // Drop stale ready tiles that are no longer wanted (saves UploadBudget and cache churn).
     for (const [k, item] of this.#ready) {
       if (item.data.ringKey !== ringKey || !wanted.has(k)) {
         this.#ready.delete(k);
+        this.stats.staleDropped++;
       } else {
         const w = wanted.get(k);
-        if (w) item.priority = w.priority;
+        if (w) {
+          item.priority = w.priority;
+          item.isFallback = w.isFallback;
+          item.isPrefetch = w.isPrefetch;
+        }
       }
     }
 
-    // 3. Upload completed tiles within uploadBytesPerFrame, most urgent first.
+    // 3. Upload completed tiles within uploadBytesPerFrame, active visible before prefetch.
     let uploadedThisFrame = 0;
+    let uploadedVisibleThisFrame = 0;
     if (this.#ready.size > 0) {
       this.#readyList.length = 0;
-      for (const item of this.#ready.values()) this.#readyList.push(item);
+      let activeReadyRemaining = 0;
+      for (const item of this.#ready.values()) {
+        this.#readyList.push(item);
+        if (!item.isPrefetch) activeReadyRemaining++;
+      }
       this.#readyList.sort((a, b) => a.priority - b.priority);
 
       this.#uploadBudget.setLimit(uploadBytesPerFrame);
       this.#uploadBudget.beginFrame();
+      let cacheUnderPressure = false;
 
       for (let i = 0; i < this.#readyList.length; i++) {
         const item = this.#readyList[i] as ReadyTile;
+        if (!item.isPrefetch) activeReadyRemaining--;
+        if (item.isPrefetch && (cacheUnderPressure || activeReadyRemaining > 0)) {
+          if (cacheUnderPressure) {
+            this.#ready.delete(item.keyStr);
+            this.stats.staleDropped++;
+          }
+          continue;
+        }
+        if (item.isPrefetch && cache.capacity <= selectedCount) {
+          this.#ready.delete(item.keyStr);
+          this.stats.staleDropped++;
+          continue;
+        }
         if (!this.#uploadBudget.canConsume(TILE_UPLOAD_BYTES)) break;
+
         const fbLayer = missingFallbackLayer.get(item.keyStr);
         let slot = cache.allocate(item.data, frame);
-        if (!slot && fbLayer !== undefined && !exactLayers.has(fbLayer)) {
+        if (
+          !slot &&
+          !item.isPrefetch &&
+          fbLayer !== undefined &&
+          !exactLayers.has(fbLayer) &&
+          !protectedRootLayers.has(fbLayer)
+        ) {
           // If this tile is the last remaining draw depending on a fallback-only ancestor,
           // unpin that fallback so the exact leaf can replace it in place.
           if ((fallbackDeps.get(fbLayer) ?? 0) <= 1) {
@@ -292,16 +429,27 @@ export class TileStreamer {
             slot = cache.allocate(item.data, frame);
           }
         }
-        if (!slot) continue;
+        if (!slot) {
+          if (!item.isPrefetch) {
+            cacheUnderPressure = true;
+          } else {
+            this.#ready.delete(item.keyStr);
+            this.stats.staleDropped++;
+          }
+          continue;
+        }
         this.#uploadBudget.tryConsume(TILE_UPLOAD_BYTES);
         onUpload?.(slot.layer, item.data);
         const w = wanted.get(item.keyStr);
         if (w?.isSelectedLeaf) exactLayers.add(slot.layer);
+        if (cache.capacity >= 64 && item.data.key.level === MAX_LEVEL) {
+          protectedRootLayers.add(slot.layer);
+        }
         if (fbLayer !== undefined) {
           const remaining = (fallbackDeps.get(fbLayer) ?? 1) - 1;
           fallbackDeps.set(fbLayer, remaining);
           missingFallbackLayer.delete(item.keyStr);
-          if (remaining <= 0 && !exactLayers.has(fbLayer)) {
+          if (remaining <= 0 && !exactLayers.has(fbLayer) && !protectedRootLayers.has(fbLayer)) {
             cache.unpinLayer(fbLayer, frame);
           }
         }
@@ -309,10 +457,17 @@ export class TileStreamer {
         wanted.delete(item.keyStr);
         uploadedThisFrame++;
         this.stats.uploaded++;
-        const dt = Math.max(0, nowMs - item.requestedAtMs);
-        this.stats.lastRequestToVisibleMs = dt;
-        this.stats.totalRequestToVisibleMs += dt;
-        this.stats.visibleSamples++;
+        if (item.isPrefetch) {
+          this.#prefetchedKeys.add(item.keyStr);
+        } else {
+          this.#prefetchedKeys.delete(item.keyStr);
+          uploadedVisibleThisFrame++;
+          const dt = Math.max(0, nowMs - item.requestedAtMs);
+          this.stats.lastRequestToVisibleMs = dt;
+          this.stats.totalRequestToVisibleMs += dt;
+          this.stats.visibleSamples++;
+          this.#recordLatency(dt);
+        }
       }
       this.#readyList.length = 0;
     }
@@ -323,12 +478,15 @@ export class TileStreamer {
       for (const entry of wanted.values()) this.#wantedList.push(entry);
       this.#wantedList.sort((a, b) => a.priority - b.priority);
 
+      const prefetchCap = Math.max(4, Math.floor(this.#maxOutstanding * PREFETCH_INFLIGHT_RATIO));
       for (let i = 0; i < this.#wantedList.length; i++) {
         const entry = this.#wantedList[i] as WantedEntry;
         if (this.#ready.has(entry.keyStr)) continue;
 
         const existing = this.#inFlight.get(entry.keyStr);
         if (existing) {
+          existing.isFallback = entry.isFallback;
+          existing.isPrefetch = entry.isPrefetch;
           if (
             existing.id >= 0 &&
             this.#pool &&
@@ -340,13 +498,14 @@ export class TileStreamer {
           continue;
         }
 
+        if (entry.isPrefetch && this.#inFlight.size >= prefetchCap) continue;
+
         if (this.#inFlight.size >= this.#maxOutstanding) {
-          // Always allow hole-filling coarse roots or significantly higher-priority tiles
-          // to displace the lowest-priority queued job so sudden altitude drops never stall.
-          const displaced = this.#evictLowestPriorityInFlight(
-            entry.priority < -1000 ? Number.NEGATIVE_INFINITY : entry.priority + 10,
-          );
-          if (!displaced && entry.priority >= -1000) break;
+          const displaced = this.#evictLowestPriorityInFlight(entry);
+          if (!displaced) {
+            if (!entry.isFallback) break;
+            continue;
+          }
         }
         const retryAt = this.#failedUntil.get(entry.keyStr);
         if (retryAt !== undefined && nowMs < retryAt) continue;
@@ -354,6 +513,10 @@ export class TileStreamer {
         this.#requestTile(entry, ringKey, nowMs);
       }
       this.#wantedList.length = 0;
+    }
+
+    if (uploadedVisibleThisFrame > 0) {
+      this.#updateLatencyP95();
     }
 
     // 5. Resolve draw list: exact resident tile or nearest resident parent (zero holes!).
@@ -395,7 +558,14 @@ export class TileStreamer {
     return this.#draws;
   }
 
-  #recordWanted(key: TileKey, keyStr: string, priority: number, isSelectedLeaf: boolean): void {
+  #recordWanted(
+    key: TileKey,
+    keyStr: string,
+    priority: number,
+    isSelectedLeaf: boolean,
+    isFallback: boolean,
+    isPrefetch: boolean,
+  ): void {
     const prev = this.#wanted.get(keyStr);
     if (!prev) {
       this.#wanted.set(keyStr, {
@@ -403,10 +573,14 @@ export class TileStreamer {
         keyStr,
         priority,
         isSelectedLeaf,
+        isFallback,
+        isPrefetch,
       });
     } else {
       if (priority < prev.priority) prev.priority = priority;
       if (isSelectedLeaf) prev.isSelectedLeaf = true;
+      if (isFallback) prev.isFallback = true;
+      if (!isPrefetch) prev.isPrefetch = false;
     }
   }
 
@@ -425,11 +599,50 @@ export class TileStreamer {
     return null;
   }
 
-  #evictLowestPriorityInFlight(minPriorityToEvict: number): boolean {
+  #recordLatency(dt: number): void {
+    this.#latSamples[this.#latHead] = dt;
+    this.#latHead = (this.#latHead + 1) % LATENCY_WINDOW;
+    if (this.#latCount < LATENCY_WINDOW) this.#latCount++;
+  }
+
+  #updateLatencyP95(): void {
+    const n = this.#latCount;
+    if (n <= 0) {
+      this.stats.requestToVisibleP95Ms = 0;
+      return;
+    }
+    for (let i = 0; i < n; i++) {
+      this.#latSort[i] = this.#latSamples[i] as number;
+    }
+    const view = this.#latSort.subarray(0, n);
+    view.sort();
+    const idx = Math.min(n - 1, Math.floor((n - 1) * 0.95));
+    this.stats.requestToVisibleP95Ms = view[idx] ?? 0;
+  }
+
+  #evictLowestPriorityInFlight(entry: WantedEntry): boolean {
+    if (entry.isPrefetch) return false;
     let worst: PendingRequest | null = null;
     for (const req of this.#inFlight.values()) {
-      if (req.priority > minPriorityToEvict && (!worst || req.priority > worst.priority)) {
-        worst = req;
+      if (entry.isFallback) {
+        if (req.isFallback && req.priority <= entry.priority) continue;
+        if (
+          !worst ||
+          (!req.isFallback && worst.isFallback) ||
+          (req.isFallback === worst.isFallback && req.priority > worst.priority)
+        ) {
+          worst = req;
+        }
+      } else {
+        if (req.isFallback) continue;
+        if (!req.isPrefetch && req.priority <= entry.priority + 0.5) continue;
+        if (
+          !worst ||
+          (req.isPrefetch && !worst.isPrefetch) ||
+          (req.isPrefetch === worst.isPrefetch && req.priority > worst.priority)
+        ) {
+          worst = req;
+        }
       }
     }
     if (!worst) return false;
@@ -452,9 +665,12 @@ export class TileStreamer {
       priority: entry.priority,
       requestedAtMs: nowMs,
       cancelled: false,
+      isFallback: entry.isFallback,
+      isPrefetch: entry.isPrefetch,
     };
     this.#inFlight.set(entry.keyStr, req);
     this.stats.requested++;
+    if (entry.isPrefetch) this.stats.prefetchRequested++;
 
     const submitToPool = (): void => {
       if (req.cancelled || epoch !== this.#epoch) return;
@@ -479,6 +695,8 @@ export class TileStreamer {
             keyStr: entry.keyStr,
             priority: req.priority,
             requestedAtMs: req.requestedAtMs,
+            isFallback: req.isFallback,
+            isPrefetch: req.isPrefetch,
           });
         },
         (err) => {
@@ -505,6 +723,8 @@ export class TileStreamer {
               keyStr: entry.keyStr,
               priority: req.priority,
               requestedAtMs: req.requestedAtMs,
+              isFallback: req.isFallback,
+              isPrefetch: req.isPrefetch,
             });
             return;
           }
