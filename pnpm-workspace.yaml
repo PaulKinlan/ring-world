@@ -5,3 +5,7 @@ packages:
 onlyBuiltDependencies:
   - esbuild
   - workerd
+# Nothing younger than 24 days is installed (minutes). Paul's registry does not carry
+# files until they are 22 days old; the two extra days are margin. It also keeps a bad
+# release from reaching us early. See docs/decisions/2026-12-08-dependency-minimum-age.md.
+minimumReleaseAge: 34560
