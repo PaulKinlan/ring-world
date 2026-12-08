@@ -343,6 +343,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #lastDrawnCells = 0;
   #lastResidentTiles = 0;
   #lastEncodeCpuMs = 0;
+  #initGen = 0;
 
   constructor(opts: GroundCoverPassOptions = {}) {
     this.#externalSource = opts.terrainSource ?? null;
@@ -350,7 +351,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#explicitRingKey = opts.ringKey;
     this.#quality = opts.initialQuality ?? 'low';
     this.#enabled = opts.enabled ?? true;
-    this.#windStrength = opts.windStrength ?? 1.0;
+    this.#windStrength =
+      opts.windStrength !== undefined && Number.isFinite(opts.windStrength)
+        ? Math.max(0, Math.min(3, opts.windStrength))
+        : 1.0;
     this.#materials = opts.materials ?? DEFAULT_TERRAIN_MATERIALS;
     this.#overrideSpecies = opts.species;
     this.#speciesList = resolveGroundCoverSpecies(opts.provinceStyleId, opts.species);
@@ -377,7 +381,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   }
 
   setWindStrength(windStrength: number): void {
-    this.#windStrength = Math.max(0, Math.min(3, windStrength));
+    if (Number.isFinite(windStrength)) {
+      this.#windStrength = Math.max(0, Math.min(3, windStrength));
+    }
   }
 
   /** Attaches or detaches an external terrain tile source (e.g. TerrainPass once #309 lands). */
@@ -420,14 +426,24 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       size: 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
-    const encoder = device.createCommandEncoder();
-    encoder.copyBufferToBuffer(indirect, 4, staging, 0, 4);
-    device.queue.submit([encoder.finish()]);
-    await staging.mapAsync(GPUMapMode.READ);
-    const count = new Uint32Array(staging.getMappedRange())[0] ?? 0;
-    staging.unmap();
-    staging.destroy();
-    return count;
+    let mapped = false;
+    try {
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(indirect, 4, staging, 0, 4);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      mapped = true;
+      return new Uint32Array(staging.getMappedRange())[0] ?? 0;
+    } finally {
+      if (mapped) {
+        try {
+          staging.unmap();
+        } catch {
+          // Device may already be lost.
+        }
+      }
+      staging.destroy();
+    }
   }
 
   get stats(): GroundCoverPassStats {
@@ -444,6 +460,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    if (this.#device) this.#destroyGpuResources();
+    const gen = ++this.#initGen;
     this.#device = device;
     this.#ring = ring;
     this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
@@ -632,6 +650,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         }),
       ]);
 
+    if (gen !== this.#initGen) return;
     this.#computePipeline = computePipeline;
     this.#renderPipeline = renderPipeline;
     this.#renderPipelineEqual = renderPipelineEqual;
@@ -783,6 +802,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#grid,
     );
 
+    if (!grid.enabled || grid.instanceCount <= 0) {
+      this.#lastDrawnCells = 0;
+      this.#lastResidentTiles = 0;
+      this.#preparedCells = 0;
+      return false;
+    }
+
     if (!this.#externalSource && this.#fallbackSource) {
       this.#fallbackSource.updateForWindow(
         ctx.ring,
@@ -791,13 +817,6 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         ctx.quality,
         t0,
       );
-    }
-
-    if (!grid.enabled || grid.instanceCount <= 0) {
-      this.#lastDrawnCells = 0;
-      this.#lastResidentTiles = 0;
-      this.#preparedCells = 0;
-      return false;
     }
 
     const residentTiles = fillTileWindowUniforms(
@@ -882,9 +901,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   }
 
   destroy(): void {
+    this.#initGen++;
+    this.#destroyGpuResources();
+    this.#externalSource = null;
+  }
+
+  #destroyGpuResources(): void {
     this.#fallbackSource?.destroy();
     this.#fallbackSource = null;
-    this.#externalSource = null;
     this.#vertexBuffer?.destroy();
     this.#vertexBuffer = null;
     this.#indexBuffer?.destroy();
@@ -909,9 +933,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#renderBindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
+    this.#sampler = null;
     this.#boundUniforms = null;
     this.#boundSource = null;
     this.#boundGen = -1;
+    const none = undefined as unknown as GPUTextureView;
+    this.#color.view = none;
+    this.#depth.view = none;
+    this.#depthReadOnly.view = none;
     this.#device = null;
   }
 

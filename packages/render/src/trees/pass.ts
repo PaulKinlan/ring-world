@@ -684,6 +684,7 @@ export class TreePass implements RenderPass {
   #prevWindTime = 0;
   #prevWindStrength = 0;
   #hasPrevWind = false;
+  #initGen = 0;
 
   readonly #variantSlotLookup = (species: number, variant: number): number => {
     const sp = this.#species[species];
@@ -704,7 +705,10 @@ export class TreePass implements RenderPass {
 
   readonly #handleMeshReady = (alloc: TreeVariantAllocation): void => {
     this.#variantsDirty = true;
-    this.#impostors?.queue.enqueue(alloc.slot);
+    const impostors = this.#impostors;
+    if (impostors && alloc.slot < impostors.maxLayers) {
+      impostors.queue.enqueue(alloc.slot);
+    }
   };
 
   readonly #handleImpostorReady = (_slot: number): void => {
@@ -719,11 +723,14 @@ export class TreePass implements RenderPass {
     this.#explicitRingKey = opts.ringKey;
     this.#quality = opts.initialQuality ?? 'low';
     this.#frustumCull = opts.frustumCull ?? true;
-    this.#windStrength = opts.windStrength ?? 1;
-    this.#bakeViewsPerFrame = Math.max(
-      1,
-      Math.floor(opts.bakeViewsPerFrame ?? DEFAULT_BAKE_VIEWS_PER_FRAME),
-    );
+    this.#windStrength =
+      opts.windStrength !== undefined && Number.isFinite(opts.windStrength)
+        ? Math.max(0, opts.windStrength)
+        : 1;
+    const bakeViews = opts.bakeViewsPerFrame ?? DEFAULT_BAKE_VIEWS_PER_FRAME;
+    this.#bakeViewsPerFrame = Number.isFinite(bakeViews)
+      ? Math.max(1, Math.floor(bakeViews))
+      : DEFAULT_BAKE_VIEWS_PER_FRAME;
     const cfg = this.#resolveResidencyConfig(this.#quality);
     this.#poolCapacity = cfg.capacity;
     this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
@@ -755,7 +762,9 @@ export class TreePass implements RenderPass {
 
   /** Adjusts the vertex-shader wind sway multiplier (`0` locks trees completely still). */
   setWindStrength(strength: number): void {
-    this.#windStrength = Math.max(0, strength);
+    if (Number.isFinite(strength)) {
+      this.#windStrength = Math.max(0, strength);
+    }
   }
 
   /** Requests that all currently queued impostor views finish baking on the next encoded frame(s). */
@@ -810,6 +819,7 @@ export class TreePass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     // Support clean re-initialization after device loss on the same instance.
     if (this.#device) this.destroy();
+    const gen = ++this.#initGen;
 
     this.#device = device;
     this.#ring = ring;
@@ -836,7 +846,12 @@ export class TreePass implements RenderPass {
     this.#paletteDirty = false;
 
     this.#meshes = new TreeMeshCache(device, this.#poolClient, this.#ringKey);
-    this.#impostors = await ImpostorAtlas.create(device, this.#speciesPaletteBuffer);
+    const impostors = await ImpostorAtlas.create(device, this.#speciesPaletteBuffer);
+    if (gen !== this.#initGen) {
+      impostors.destroy();
+      return;
+    }
+    this.#impostors = impostors;
     this.#createPackedPoolBuffer(device, cfg.capacity);
 
     this.#cullConfigBuffer = device.createBuffer({
@@ -1172,6 +1187,7 @@ export class TreePass implements RenderPass {
       }),
     ]);
 
+    if (gen !== this.#initGen) return;
     this.#clearPipeline = clearP;
     this.#countPipeline = countP;
     this.#prefixPipeline = prefixP;
@@ -1625,6 +1641,7 @@ export class TreePass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initGen++;
     this.#residency.reset();
     this.#meshes?.destroy();
     this.#meshes = null;
@@ -1682,6 +1699,10 @@ export class TreePass implements RenderPass {
     this.#boundUniforms = null;
     this.#boundPoolGen = -1;
     this.#boundAtlasGen = -1;
+    const none = undefined as unknown as GPUTextureView;
+    this.#color.view = none;
+    this.#depth.view = none;
+    this.#depthReadOnly.view = none;
     this.#device = null;
     this.#lastSelected = 0;
     this.#lastVisible = 0;
