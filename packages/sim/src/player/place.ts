@@ -162,21 +162,51 @@ export function resolvePlacement(
   target: RingPos,
   opts: SafePlacementOptions = {},
 ): PlacementResult {
-  const circumferenceM = opts.circumferenceM;
+  const circumferenceM =
+    opts.circumferenceM !== undefined &&
+    Number.isFinite(opts.circumferenceM) &&
+    opts.circumferenceM > 0
+      ? opts.circumferenceM
+      : undefined;
   const waterLevelM =
     opts.waterLevelM !== undefined && Number.isFinite(opts.waterLevelM)
       ? opts.waterLevelM
       : DEFAULT_WATER_LEVEL_M;
-  const maxSlopeRad = opts.maxSlopeRad ?? MAX_WALKABLE_SLOPE_RAD;
+  const maxSlopeRad =
+    opts.maxSlopeRad !== undefined &&
+    Number.isFinite(opts.maxSlopeRad) &&
+    opts.maxSlopeRad > 0 &&
+    opts.maxSlopeRad < Math.PI / 2
+      ? opts.maxSlopeRad
+      : MAX_WALKABLE_SLOPE_RAD;
   const maxSearchRadiusM =
     opts.maxSearchRadiusM !== undefined && Number.isFinite(opts.maxSearchRadiusM)
       ? Math.max(0, opts.maxSearchRadiusM)
       : DEFAULT_MAX_SEARCH_RADIUS_M;
-  const radiusM = opts.capsuleRadiusM ?? CAPSULE_RADIUS_M;
-  const heightM = opts.capsuleHeightM ?? CAPSULE_HEIGHT_M;
-  const maxU = opts.widthM !== undefined ? Math.max(0, opts.widthM * 0.5 - radiusM) : Infinity;
+  const radiusM =
+    opts.capsuleRadiusM !== undefined &&
+    Number.isFinite(opts.capsuleRadiusM) &&
+    opts.capsuleRadiusM > 0
+      ? opts.capsuleRadiusM
+      : CAPSULE_RADIUS_M;
+  const heightM =
+    opts.capsuleHeightM !== undefined &&
+    Number.isFinite(opts.capsuleHeightM) &&
+    opts.capsuleHeightM > 0
+      ? opts.capsuleHeightM
+      : CAPSULE_HEIGHT_M;
+  const maxU =
+    opts.widthM !== undefined && Number.isFinite(opts.widthM) && opts.widthM > 0
+      ? Math.max(0, opts.widthM * 0.5 - radiusM)
+      : Infinity;
 
-  const base = shiftPos(target, 0, 0, circumferenceM);
+  const safeTarget: RingPos = {
+    ts0: Number.isFinite(target.ts0) ? target.ts0 : 0,
+    s: Number.isFinite(target.s) ? target.s : 0,
+    u: Number.isFinite(target.u) ? target.u : 0,
+    h: Number.isFinite(target.h) ? target.h : 0,
+  };
+  const base = shiftPos(safeTarget, 0, 0, circumferenceM);
   if (Math.abs(base.u) > maxU) base.u = Math.sign(base.u) * maxU;
   const baseWaterM = effectiveWaterLevel(waterLevelM, opts.water, base);
 

@@ -66,6 +66,7 @@ export interface WaterMove {
 
 /** Linear 0..1 from the wading depth to the swimming depth. */
 export function wadeFraction(depthM: number): number {
+  if (!Number.isFinite(depthM)) return 0;
   const f = (depthM - WADE_DEPTH_M) / (SWIM_DEPTH_M - WADE_DEPTH_M);
   return Math.min(1, Math.max(0, f));
 }
@@ -94,12 +95,19 @@ export function waterStep(
 ): boolean {
   if (!waterEnabled(world)) return false;
   const state = getWaterState(world);
-  if (state.kind === 'none') {
+  if (
+    state.kind === 'none' ||
+    !Number.isFinite(state.surfaceM) ||
+    !Number.isFinite(state.depthM) ||
+    state.depthM <= 0
+  ) {
     state.feetDepthM = 0;
     state.mode = 'dry';
     return false;
   }
 
+  const flowS = Number.isFinite(state.flowS) ? state.flowS : 0;
+  const flowU = Number.isFinite(state.flowU) ? state.flowU : 0;
   const footH = capsule.origin.h + capsule.localH;
   const feetDepth = state.surfaceM - footH;
   state.feetDepthM = Math.max(0, feetDepth);
@@ -112,7 +120,7 @@ export function waterStep(
 
   if (swim) {
     state.mode = 'swim';
-    stepSwim(capsule, ground, circumferenceM, state.surfaceM, state.flowS, state.flowU, move, dtS);
+    stepSwim(capsule, ground, circumferenceM, state.surfaceM, flowS, flowU, move, dtS);
     state.feetDepthM = Math.max(0, state.surfaceM - (capsule.origin.h + capsule.localH));
     obs.count(SIM_WATER_METRIC, 1);
     return true;
@@ -136,8 +144,10 @@ export function waterStep(
   state.mode = 'wade';
   const k = wadeSpeedFactor(depth);
   const f = wadeFraction(depth);
-  move.moveS = move.moveS * k + state.flowS * f;
-  move.moveU = move.moveU * k + state.flowU * f;
+  const safeMoveS = Number.isFinite(move.moveS) ? move.moveS : 0;
+  const safeMoveU = Number.isFinite(move.moveU) ? move.moveU : 0;
+  move.moveS = safeMoveS * k + flowS * f;
+  move.moveU = safeMoveU * k + flowU * f;
   return false;
 }
 
@@ -169,15 +179,20 @@ export function stepSwim(
   move: WaterMove,
   dtS: number,
 ): void {
-  if (!Number.isFinite(dtS) || dtS <= 0) return;
+  if (!Number.isFinite(dtS) || dtS <= 0 || !Number.isFinite(surfaceM)) return;
   capsule.grounded = false;
   capsule.onSteepSlope = false;
 
   const landSpeed = move.run ? RUN_SPEED_MPS : WALK_SPEED_MPS;
   const swimSpeed = move.run ? SWIM_RUN_SPEED_MPS : SWIM_SPEED_MPS;
   const k = swimSpeed / landSpeed;
-  capsule.velS = move.moveS * k + flowS;
-  capsule.velU = move.moveU * k + flowU;
+  const safeMoveS = Number.isFinite(move.moveS) ? move.moveS : 0;
+  const safeMoveU = Number.isFinite(move.moveU) ? move.moveU : 0;
+  const safeFlowS = Number.isFinite(flowS) ? flowS : 0;
+  const safeFlowU = Number.isFinite(flowU) ? flowU : 0;
+  capsule.velS = safeMoveS * k + safeFlowS;
+  capsule.velU = safeMoveU * k + safeFlowU;
+  if (!Number.isFinite(capsule.velH)) capsule.velH = 0;
 
   const footH = capsule.origin.h + capsule.localH;
   const floatH = surfaceM - FLOAT_FEET_DEPTH_M;

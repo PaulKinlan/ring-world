@@ -3,7 +3,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createFlatGround, createHeightFieldGround } from '../player/capsule.ts';
 import { craftAirThicknessM, ringOmegaRadS } from './physics.ts';
-import { createCraftState, stepCraft } from './step.ts';
+import { createCraftState, resetCraftAux, stepCraft } from './step.ts';
 import {
   DEFAULT_CRAFT_TUNING,
   MAX_COMFORT_ROLL_RAD,
@@ -339,5 +339,21 @@ describe('stepCraft — ballistic conservation, seam wrap, hover, ship, and perf
     // Real budget: < 0.10 ms (100 us) per tick inside FRAME_BUDGET_MS.sim = 2 ms; fail at 10x = 1.0 ms (AGENTS.md Rule 9).
     expect(fcMs).toBeLessThan(1.0);
     expect(shMs).toBeLessThan(1.0);
+  });
+
+  it('guards non-finite or negative hoverTargetM in resetCraftAux without poisoning flycycle hover (#845)', () => {
+    const { spec } = ringSpecFromName('craft-aux-guard', presets.small);
+    const C = spec.circumferenceM;
+    const flat = createFlatGround(C, 0);
+    for (const badTarget of [Number.NaN, Number.POSITIVE_INFINITY, -3]) {
+      const fc = createCraftState({ ts0: 0, s: 0, u: 0, h: 1.8 }, C, 'flycycle');
+      resetCraftAux(fc, badTarget);
+      for (let i = 0; i < 120; i++) {
+        stepCraft(fc, spec, flat, null, controls(), DT);
+      }
+      expect(Number.isFinite(fc.pos.h)).toBe(true);
+      expect(fc.grounded).toBe(true);
+      expect(fc.altAglM).toBeCloseTo(DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM, 1);
+    }
   });
 });

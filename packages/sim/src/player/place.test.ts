@@ -161,4 +161,37 @@ describe('safePlacement', () => {
     expect(Number.isFinite(res.pos.u)).toBe(true);
     expect(Number.isFinite(res.pos.h)).toBe(true);
   });
+
+  it('guards non-finite target, circumferenceM, widthM, maxSlopeRad, and capsule dimensions (#845)', () => {
+    const flatLand = createFlatGround(C, 12);
+    const res = resolvePlacement(
+      flatLand,
+      { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN, h: Number.NEGATIVE_INFINITY },
+      {
+        circumferenceM: Number.NaN,
+        widthM: Number.NaN,
+        maxSlopeRad: Number.NaN,
+        capsuleRadiusM: -1,
+        capsuleHeightM: 0,
+      },
+    );
+    expect(res.mode).toBe('walk');
+    expect(Number.isFinite(res.pos.ts0)).toBe(true);
+    expect(Number.isFinite(res.pos.s)).toBe(true);
+    expect(Number.isFinite(res.pos.u)).toBe(true);
+    expect(res.pos.h).toBeCloseTo(12, 6);
+
+    // Out-of-range maxSlopeRad (>= pi/2 or <= 0) falls back to default slope rather than rejecting land.
+    const badSlope = resolvePlacement(
+      flatLand,
+      { ts0: 0, s: 10, u: 500, h: 0 },
+      {
+        circumferenceM: C,
+        widthM: 100,
+        maxSlopeRad: Math.PI,
+      },
+    );
+    expect(badSlope.mode).toBe('walk');
+    expect(Math.abs(badSlope.pos.u)).toBeLessThanOrEqual(50);
+  });
 });
