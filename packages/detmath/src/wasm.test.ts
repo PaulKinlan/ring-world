@@ -30,10 +30,10 @@ import {
   dsinBatch,
   dtan,
   dtanBatch,
-  ELEM_WASM_BYTES,
-  POW_WASM_BYTES,
-  REMPIO2_WASM_BYTES,
-  TRIG_WASM_BYTES,
+  getElemWasmBytes,
+  getPowWasmBytes,
+  getRempio2WasmBytes,
+  getTrigWasmBytes,
 } from './wasm/runtime.ts';
 
 const SETS = vectors as Record<string, GoldenRow[]>;
@@ -42,10 +42,10 @@ const wasmDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'wasm');
 describe('detmath WebAssembly modules (node)', () => {
   it('keep every module valid, <= 4096 bytes, and byte-identical to committed .wasm files', () => {
     const entries: [string, Uint8Array<ArrayBuffer>][] = [
-      ['detmath-elem.wasm', ELEM_WASM_BYTES],
-      ['detmath-pow.wasm', POW_WASM_BYTES],
-      ['detmath-rempio2.wasm', REMPIO2_WASM_BYTES],
-      ['detmath-trig.wasm', TRIG_WASM_BYTES],
+      ['detmath-elem.wasm', getElemWasmBytes()],
+      ['detmath-pow.wasm', getPowWasmBytes()],
+      ['detmath-rempio2.wasm', getRempio2WasmBytes()],
+      ['detmath-trig.wasm', getTrigWasmBytes()],
     ];
     for (const [file, bytes] of entries) {
       expect(WebAssembly.validate(bytes), file).toBe(true);

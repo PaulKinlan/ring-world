@@ -1,0 +1,158 @@
+// Verifies lazy per-module Wasm decoding/compilation/instantiation, live binding replacement,
+// lazy batch Float64Array scratch view allocation, and pre-compiled module seeding (#342).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+interface Counters {
+  atob: number;
+  module: number;
+  instance: number;
+  scratchViews: number;
+}
+
+async function withInstrumentedEnv(
+  fn: (counts: Counters, loadFresh: () => Promise<typeof import('./index.ts')>) => Promise<void>,
+): Promise<void> {
+  const counts: Counters = { atob: 0, module: 0, instance: 0, scratchViews: 0 };
+  const origAtob = globalThis.atob;
+  const origModule = WebAssembly.Module;
+  const origInstance = WebAssembly.Instance;
+  const origFloat64Array = globalThis.Float64Array;
+
+  globalThis.atob = (data: string) => {
+    counts.atob++;
+    return origAtob(data);
+  };
+  WebAssembly.Module = new Proxy(origModule, {
+    construct(target, args, newTarget) {
+      counts.module++;
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  WebAssembly.Instance = new Proxy(origInstance, {
+    construct(target, args, newTarget) {
+      counts.instance++;
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  globalThis.Float64Array = new Proxy(origFloat64Array, {
+    construct(target, args, newTarget) {
+      if (args.length === 3 && args[1] >= 4096 && args[2] === 4096) {
+        counts.scratchViews++;
+      }
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+
+  try {
+    await fn(counts, async () => {
+      vi.resetModules();
+      return import('./index.ts');
+    });
+  } finally {
+    globalThis.atob = origAtob;
+    WebAssembly.Module = origModule;
+    WebAssembly.Instance = origInstance;
+    globalThis.Float64Array = origFloat64Array;
+    vi.resetModules();
+  }
+}
+
+afterEach(() => {
+  vi.resetModules();
+});
+
+describe('detmath lazy WebAssembly runtime (#342)', () => {
+  it('does zero decoding, compilation, instantiation, or scratch-view allocation on import', async () => {
+    await withInstrumentedEnv(async (counts, loadFresh) => {
+      await loadFresh();
+      expect(counts).toEqual({ atob: 0, module: 0, instance: 0, scratchViews: 0 });
+    });
+  });
+
+  it('compiles only pow on first dpow call and patches the live export binding', async () => {
+    await withInstrumentedEnv(async (counts, loadFresh) => {
+      const mod = await loadFresh();
+      const before = mod.dpow;
+      expect(mod.dpow(2, 10)).toBe(1024);
+      expect(counts).toEqual({ atob: 1, module: 1, instance: 1, scratchViews: 0 });
+      expect(mod.dpow).not.toBe(before);
+      // Holding a reference captured before initialization still works with no recompilation.
+      expect(before(2, 10)).toBe(1024);
+      expect(mod.dpow(3, 4)).toBe(81);
+      expect(counts).toEqual({ atob: 1, module: 1, instance: 1, scratchViews: 0 });
+    });
+  });
+
+  it('compiles only elem on first dexp call and live-binds sibling elem exports', async () => {
+    await withInstrumentedEnv(async (counts, loadFresh) => {
+      const mod = await loadFresh();
+      const logBefore = mod.dlog;
+      expect(mod.dexp(0)).toBe(1);
+      expect(counts).toEqual({ atob: 1, module: 1, instance: 1, scratchViews: 0 });
+      expect(mod.dlog).not.toBe(logBefore);
+      expect(mod.dlog(1)).toBe(0);
+      expect(mod.dhypot(3, 4)).toBe(5);
+      expect(counts).toEqual({ atob: 1, module: 1, instance: 1, scratchViews: 0 });
+    });
+  });
+
+  it('compiles only rempio2 + trig on first dsin call and leaves elem/pow untouched', async () => {
+    await withInstrumentedEnv(async (counts, loadFresh) => {
+      const mod = await loadFresh();
+      const cosBefore = mod.dcos;
+      expect(mod.dsin(0)).toBe(0);
+      expect(counts).toEqual({ atob: 2, module: 2, instance: 2, scratchViews: 0 });
+      expect(mod.dcos).not.toBe(cosBefore);
+      expect(mod.dcos(0)).toBe(1);
+      expect(mod.dtan(0)).toBe(0);
+      expect(counts).toEqual({ atob: 2, module: 2, instance: 2, scratchViews: 0 });
+    });
+  });
+
+  it('allocates batch Float64Array scratch views lazily per module and reuses them', async () => {
+    await withInstrumentedEnv(async (counts, loadFresh) => {
+      const mod = await loadFresh();
+      const xs = new Float64Array([0, 0.5, 1]);
+      const ys = new Float64Array([1, 2, 3]);
+      const out = new Float64Array(3);
+
+      mod.dsinBatch(xs, out);
+      expect(counts).toEqual({ atob: 2, module: 2, instance: 2, scratchViews: 2 });
+      mod.dcosBatch(xs, out);
+      expect(counts).toEqual({ atob: 2, module: 2, instance: 2, scratchViews: 2 });
+
+      mod.dpowBatch(xs, ys, out);
+      expect(counts).toEqual({ atob: 3, module: 3, instance: 3, scratchViews: 5 });
+      mod.dpowBatch(xs, ys, out);
+      expect(counts).toEqual({ atob: 3, module: 3, instance: 3, scratchViews: 5 });
+
+      mod.dexpBatch(xs, out);
+      expect(counts).toEqual({ atob: 4, module: 4, instance: 4, scratchViews: 8 });
+      mod.datan2Batch(ys, xs, out);
+      expect(counts).toEqual({ atob: 4, module: 4, instance: 4, scratchViews: 8 });
+    });
+  });
+
+  it('exports compiled modules without instantiating them and seeds a fresh realm with zero decode/compile', async () => {
+    await withInstrumentedEnv(async (counts, loadFresh) => {
+      const producer = await loadFresh();
+      const modules = producer.getDetmathWasmModules();
+      expect(counts).toEqual({ atob: 4, module: 4, instance: 0, scratchViews: 0 });
+
+      const consumer = await loadFresh();
+      counts.atob = 0;
+      counts.module = 0;
+      counts.instance = 0;
+      counts.scratchViews = 0;
+
+      consumer.seedDetmathWasmModules(modules);
+      expect(counts).toEqual({ atob: 0, module: 0, instance: 0, scratchViews: 0 });
+
+      expect(consumer.dsin(0.75)).toBe(producer.dsin(0.75));
+      expect(consumer.dpow(1.5, 2.5)).toBe(producer.dpow(1.5, 2.5));
+      expect(consumer.dexp(0.5)).toBe(producer.dexp(0.5));
+      expect(counts.atob).toBe(0);
+      expect(counts.module).toBe(0);
+    });
+  });
+});

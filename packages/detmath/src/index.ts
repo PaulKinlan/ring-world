@@ -7,6 +7,7 @@
 
 export { clamp, dsqrt, floorMod, fract, lerp, smoothstep } from './basic.ts';
 export {
+  type DetmathWasmModules,
   datan,
   datan2,
   datan2Batch,
@@ -23,4 +24,6 @@ export {
   dsinBatch,
   dtan,
   dtanBatch,
+  getDetmathWasmModules,
+  seedDetmathWasmModules,
 } from './wasm/runtime.ts';
