@@ -42,8 +42,7 @@ export interface PhoneView {
 const COPY_FEEDBACK_MS = 2000;
 
 function formatDurationSeconds(durationS: number): { value: string; plural: string } {
-  const rounded = Number(durationS.toFixed(1));
-  return { value: String(rounded), plural: rounded === 1 ? 'second' : 'seconds' };
+  return { value: String(durationS), plural: durationS === 1 ? 'second' : 'seconds' };
 }
 
 export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}): PhoneView {

@@ -155,5 +155,11 @@ describe('phone report page', () => {
       'Start the 1 second run',
     );
     expect(view.root.textContent).toContain('for 1 second,');
+
+    view.showStart(0.04, () => {});
+    expect(view.root.querySelector('[data-phone="start"]')?.textContent).toBe(
+      'Start the 0.04 second run',
+    );
+    expect(view.root.textContent).toContain('for 0.04 seconds,');
   });
 });

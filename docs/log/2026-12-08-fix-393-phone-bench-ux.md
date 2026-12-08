@@ -19,3 +19,7 @@
 - `pnpm --filter @arcward/web typecheck`, `lint`, and `build`: PASS
 - `pnpm --filter @arcward/web exec vitest run src/bench/phone/locks.test.ts`: PASS
 - Full browser suite (`phone.browser.test.ts` and affected checks) verified on GitHub Actions CI `check` (keeping the Mac GPU lock queue undisturbed).
+
+## Round 2 (Copilot review feedback)
+- `apps/web/src/bench/phone/view.ts`: stopped rounding `durationS` to one decimal inside `formatDurationSeconds` so sub-0.1 s `benchDuration` values (e.g. `0.04`) display accurately instead of `0`, with pluralization driven directly from `durationS === 1`.
+- `apps/web/src/bench/phone/phone.browser.test.ts`: added regression assertion for `view.showStart(0.04, ...)`.
