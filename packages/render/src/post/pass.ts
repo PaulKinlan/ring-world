@@ -20,6 +20,7 @@ import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { BloomPyramid, DEFAULT_BLOOM_RADIUS, DEFAULT_FIREFLY_STRENGTH } from './bloom.ts';
 import {
   DEFAULT_EXPOSURE_CONFIG,
+  DEFAULT_MIN_EXPOSURE_LOG2,
   type ExposureConfig,
   type ExposureRange,
   ExposureStage,
@@ -80,7 +81,7 @@ const DEFAULT_RANGE: ExposureRange = {
   minLog2Lum: -8,
   maxLog2Lum: 8,
   minExposure: DEFAULT_EXPOSURE_CONFIG.keyValue / 256,
-  maxExposure: DEFAULT_EXPOSURE_CONFIG.keyValue * 256,
+  maxExposure: DEFAULT_EXPOSURE_CONFIG.keyValue / 2 ** DEFAULT_MIN_EXPOSURE_LOG2,
 };
 
 /** Invokes registered post-tone-map (flash-limit) hooks in deterministic order without allocating. */

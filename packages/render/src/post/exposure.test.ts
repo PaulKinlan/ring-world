@@ -7,6 +7,7 @@ import {
   buildLuminanceHistogram,
   computeHistogramTarget,
   DEFAULT_EXPOSURE_CONFIG,
+  DEFAULT_MIN_EXPOSURE_LOG2,
   exposureRangeForRing,
   HISTOGRAM_BINS,
   histogramStrideForQuality,
@@ -54,6 +55,50 @@ describe('exposure histogram binning and per-ring range', () => {
     const rWhite = exposureRangeForRing(whiteStar);
     expect(rRed.minLog2Lum).toBeLessThan(rWhite.minLog2Lum);
     expect(rRed.maxLog2Lum).toBeLessThan(rWhite.maxLog2Lum);
+    // Night dark-adaptation gain stays bounded across star luminosities (habitable irradiance
+    // and sky nightGlow are normalized) while preserving minExposure <= maxExposure.
+    expect(rRed.minExposure).toBeLessThanOrEqual(rRed.maxExposure);
+    expect(rWhite.minExposure).toBeLessThanOrEqual(rWhite.maxExposure);
+    expect(rRed.maxExposure).toBeCloseTo(
+      DEFAULT_EXPOSURE_CONFIG.keyValue / 2 ** DEFAULT_MIN_EXPOSURE_LOG2,
+      6,
+    );
+    expect(rWhite.maxExposure).toBeCloseTo(
+      DEFAULT_EXPOSURE_CONFIG.keyValue / 2 ** DEFAULT_MIN_EXPOSURE_LOG2,
+      6,
+    );
+  });
+
+  it('caps night dark-adaptation gain well above the histogram floor while keeping dusk unclamped (#579)', () => {
+    const nightLum = 0.0061; // ~sky nightGlow linear luminance (~ -7.35 EV)
+    const duskLum = 0.25; // -2.0 EV shaded/dusk midground
+    for (const id of ['great', 'orbital', 'tuned', 'small'] as const) {
+      const range = exposureRangeForRing(makeRing(id));
+      expect(range.minLog2Lum).toBeLessThanOrEqual(-8);
+      // Unclamped at dusk/shaded midground.
+      const duskTarget = computeHistogramTarget(
+        buildLuminanceHistogram([{ luminance: duskLum }], range),
+        { ...DEFAULT_EXPOSURE_CONFIG, ...range },
+      );
+      expect(duskTarget.targetExposure).toBeGreaterThan(DEFAULT_EXPOSURE_CONFIG.keyValue / 0.28);
+      expect(duskTarget.targetExposure).toBeLessThan(DEFAULT_EXPOSURE_CONFIG.keyValue / 0.22);
+      // Bounded at starry night sky luminance (never lifted ~80x to middle-grey daylight).
+      const nightTarget = computeHistogramTarget(
+        buildLuminanceHistogram([{ luminance: nightLum }], range),
+        { ...DEFAULT_EXPOSURE_CONFIG, ...range },
+      );
+      expect(nightTarget.targetExposure).toBeCloseTo(range.maxExposure, 6);
+      expect(nightTarget.targetExposure).toBeLessThanOrEqual(3.2);
+      expect(nightTarget.targetExposure * nightLum).toBeLessThan(0.025);
+    }
+    const failing = exposureRangeForRing(
+      withLightKind(makeRing('small'), 'artificial', { condition: 0.125 }),
+    );
+    const healthy = exposureRangeForRing(
+      withLightKind(makeRing('small'), 'artificial', { condition: 1.0 }),
+    );
+    expect(failing.maxExposure).toBeGreaterThan(healthy.maxExposure);
+    expect(failing.maxExposure).toBeLessThanOrEqual(4.5);
   });
 
   it('maps luminances monotonically into [0, 63] and rejects non-positive / non-finite samples', () => {
