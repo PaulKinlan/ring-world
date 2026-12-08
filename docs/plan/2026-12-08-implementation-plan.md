@@ -585,6 +585,7 @@ do fewer than four tasks wait to be picked up.
 - **P4. Artificial light in M1.** Decided by Paul: built in M1 (decision
   `2026-12-08-artificial-light-in-m1.md`, task `light-artificial`).
 - **P5. Generator version** stays `1-dev` until public release; golden tests still run.
+  Decided by Paul (decision `2026-12-08-generator-version-dev.md`).
 
 ## 17. Systems still being designed
 

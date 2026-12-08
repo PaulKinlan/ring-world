@@ -50,6 +50,9 @@ for `long-animation-frame`, `longtask`, `event`, `resource`, `navigation`; windo
 `sampleEvery` frames. Batches over 64 KB are split. Telemetry can be turned off
 (`?telemetry=off` and a setting), which leaves only local console output.
 
+What the context carries follows `docs/design/32` (telemetry privacy, PR 8) once it is
+accepted: for example the ring seed rather than the name a player typed.
+
 ## Steps
 
 1. Tests: disabled-sink cost (a span with no sink is under 50 ns, bench); histogram
