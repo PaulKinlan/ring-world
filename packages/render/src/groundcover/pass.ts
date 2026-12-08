@@ -7,7 +7,9 @@ import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   PASS_ORDER,
+  type PrepassKind,
   type Quality,
+  RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
   type RingKey,
@@ -17,9 +19,15 @@ import {
   type TileData,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
+import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
+import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
+import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
 import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain/materials.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
+import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
+import windWgsl from '../vegetation-look/wind.wgsl?raw';
+import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   CELLS_PER_HA,
   clumpAmplitude,
@@ -65,10 +73,134 @@ const PARAMS_OFF_MATERIALS = 56;
 const PARAMS_OFF_MAT_META = 88;
 const PARAMS_OFF_SPECIES = 92;
 const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 252
-const PARAMS_FLOATS = PARAMS_OFF_WIND + 4; // 256
-const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1024
+const PARAMS_OFF_PREV_WIND = PARAMS_OFF_WIND + 4; // 256 (xyz: prev origin wind phases, w: prev windStrength)
+const PARAMS_FLOATS = PARAMS_OFF_PREV_WIND + 4; // 260
+const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1040
 
 const WATER_LEVEL_M = 0;
+
+const GC_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
+const GC_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  prevWind: vec4<f32>,';
+const GC_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
+const GC_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
+const GC_VOUT_ANCHOR = '  @location(3) shading: vec4<f32>,';
+const GC_VOUT_HOOKED =
+  '  @location(3) shading: vec4<f32>,\n  @location(4) prevCamRelPos: vec3<f32>,';
+const GC_WIND_ANCHOR = [
+  '  let wpS = bladeS + localS;',
+  '  let wpU = bladeU + localU;',
+  '  let wpH = groundH + slopeLift + localH;',
+].join('\n');
+const GC_WIND_HOOKED = [
+  '  let rootPos = vec3<f32>(bladeS, bladeU, groundH + slopeLift);',
+  '  let sharedWind = windOffset(rootPos, 1.0 - lv * lv, angleU, frame.wind);',
+  '  let wpS = bladeS + localS + sharedWind.x;',
+  '  let wpU = bladeU + localU + sharedWind.y;',
+  '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
+  '  let pWindStr = params.prevWind.w;',
+  '  let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;',
+  '  let pGust = sin(pWindArg.x);',
+  '  let pWave = sin(pWindArg.y + pGust * 1.35);',
+  '  let pFlutter = cos(pWindArg.z) * 0.2;',
+  '  let pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv * lv * bladeHeight;',
+  '  let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);',
+  '  let pSharedWind = windOffset(rootPos, 1.0 - lv * lv, angleU, pFrameWind);',
+  '  let pWpS = bladeS + across.x * side * w + facing.x * pWindDisp + pSharedWind.x;',
+  '  let pWpU = bladeU + across.y * side * w + facing.y * pWindDisp + pSharedWind.y;',
+  '  let pWpH = groundH + slopeLift + localH + pSharedWind.z;',
+  '  let pDsCam = pWpS - frame.originToCamera.x;',
+  '  let pDuCam = pWpU - frame.originToCamera.y;',
+  '  let pR = max(1000.0, frame.ring.x);',
+  '  let pTheta = pDsCam / pR;',
+  '  let pHalfTheta = 0.5 * pTheta;',
+  '  let pS1 = sincSafe(pTheta);',
+  '  let pS2 = sincSafe(pHalfTheta);',
+  '  let pSinTheta = pTheta * pS1;',
+  '  let pSinHalf = pHalfTheta * pS2;',
+  '  let prevCamRelPos = vec3<f32>(',
+  '    pDsCam * pS1 - pWpH * pSinTheta,',
+  '    pDuCam,',
+  '    (pWpH - frame.cameraRing.z) + pDsCam * (pS2 * pSinHalf) - 2.0 * pWpH * (pSinHalf * pSinHalf),',
+  '  );',
+].join('\n');
+const GC_OUT_ANCHOR = '  out.camRelPos = camRelPos;';
+const GC_OUT_HOOKED = '  out.camRelPos = camRelPos;\n  out.prevCamRelPos = prevCamRelPos;';
+const GC_LIT_ANCHOR = '  let color = (alb * hemi + diffuse + translucent + spec) * ao;';
+const GC_LIT_HOOKED = [
+  '  let screenUv = in.pos.xy * frame.internalSize.zw;',
+  '  let occ = ambientAt(screenUv, 1.0, length(in.camRelPos));',
+  '  let sh = shadowAt(in.camRelPos, N);',
+  '  let baseLit = (alb * hemi * occ + (diffuse + translucent + spec) * sh) * ao;',
+  '  let color = shadeFoliage(baseLit, alb, N, V, L, sunCol, 0.35, sh);',
+].join('\n');
+
+const GC_PREPASS_WGSL = /* wgsl */ `
+struct PrepassOut {
+  @location(0) normalRoughness: vec4<f32>,
+  @location(1) motion: vec2<f32>,
+};
+
+@fragment
+fn fsPrepass(in: VOut) -> PrepassOut {
+  let V = normalize(-in.camRelPos);
+  var N = normalize(in.nrm);
+  let nDotV = dot(N, V);
+  if (nDotV < 0.0) {
+    N = normalize(N - 1.4 * nDotV * V);
+  }
+  N.z = max(N.z, 0.28);
+  N = normalize(N);
+
+  let curUv =
+    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let prevClip = frame.prevViewProj * vec4<f32>(in.prevCamRelPos, 1.0);
+  var motionUv = vec2<f32>(2.0, 2.0);
+  if (prevClip.w > 1e-6) {
+    let prevNdc = prevClip.xy / prevClip.w;
+    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    motionUv = curUv - prevUv;
+  }
+
+  // Flag byte 3 = opaque procedural groundcover foliage.
+  var out: PrepassOut;
+  out.normalRoughness = vec4<f32>(octEncode(N), 0.62, 3.0 / 255.0);
+  out.motion = motionUv;
+  return out;
+}
+`;
+
+/** Composes groundcover.wgsl with invariant clip position, the 4 neutral M1.5 hooks, and fsPrepass. */
+export function buildGroundCoverShaderWgsl(): string {
+  for (const [label, anchor] of [
+    ['params wind', GC_PARAMS_WIND_ANCHOR],
+    ['position output', GC_POS_ANCHOR],
+    ['VOut', GC_VOUT_ANCHOR],
+    ['wind hook', GC_WIND_ANCHOR],
+    ['output assign', GC_OUT_ANCHOR],
+    ['lighting hook', GC_LIT_ANCHOR],
+  ] as const) {
+    if (!groundcoverWgsl.includes(anchor)) {
+      throw new Error(`groundcover.wgsl ${label} anchor not found`);
+    }
+  }
+  const hooked = groundcoverWgsl
+    .replace(GC_PARAMS_WIND_ANCHOR, GC_PARAMS_WIND_HOOKED)
+    .replace(GC_POS_ANCHOR, GC_POS_INVARIANT)
+    .replace(GC_VOUT_ANCHOR, GC_VOUT_HOOKED)
+    .replace(GC_WIND_ANCHOR, GC_WIND_HOOKED)
+    .replace(GC_OUT_ANCHOR, GC_OUT_HOOKED)
+    .replace(GC_LIT_ANCHOR, GC_LIT_HOOKED);
+  return composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    OCTAHEDRAL_WGSL,
+    ambientAtWgsl,
+    shadowAtWgsl,
+    foliageWgsl,
+    windWgsl,
+    hooked,
+    GC_PREPASS_WGSL,
+  );
+}
 
 export interface GroundCoverPassOptions {
   /** Shared terrain texture/lookup source (from TerrainPass via #309 once wired). */
@@ -102,9 +234,10 @@ export interface GroundCoverPassStats {
   lastEncodeCpuMs: number;
 }
 
-export class GroundCoverPass implements RenderPass {
+export class GroundCoverPass implements RenderPass, FrameHookPass {
   readonly name = 'groundcover';
   readonly order = PASS_ORDER.groundcover;
+  readonly prepassKind: PrepassKind = 'opaque';
 
   readonly #materials: readonly TerrainMaterialColor[];
   readonly #overrideSpecies: readonly GroundcoverSpecies[] | undefined;
@@ -129,10 +262,19 @@ export class GroundCoverPass implements RenderPass {
     depthLoadOp: 'load',
     depthStoreOp: 'store',
   };
+  readonly #depthReadOnly: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'groundcover',
     colorAttachments: [this.#color],
     depthStencilAttachment: this.#depth,
+  };
+  readonly #passDescEqual: GPURenderPassDescriptor = {
+    label: 'groundcover.equal',
+    colorAttachments: [this.#color],
+    depthStencilAttachment: this.#depthReadOnly,
   };
   readonly #computePassDesc: GPUComputePassDescriptor = {
     label: 'groundcover cull',
@@ -144,6 +286,14 @@ export class GroundCoverPass implements RenderPass {
   #computeBindGroup: GPUBindGroup | null = null;
 
   #renderPipeline: GPURenderPipeline | null = null;
+  #renderPipelineEqual: GPURenderPipeline | null = null;
+  #prepassPipeline: GPURenderPipeline | null = null;
+  #preparedFrameSeq = -1;
+  #preparedHasDraw = false;
+  #preparedCells = 0;
+  #prevWindTimeS = 0;
+  #prevWindStrength = 0;
+  #hasPrevWind = false;
   #renderLayout: GPUBindGroupLayout | null = null;
   #renderBindGroup: GPUBindGroup | null = null;
 
@@ -392,48 +542,93 @@ export class GroundCoverPass implements RenderPass {
     });
     const renderModule = device.createShaderModule({
       label: 'groundcover render',
-      code: `${FRAME_UNIFORMS_WGSL}\n${groundcoverWgsl}`,
+      code: buildGroundCoverShaderWgsl(),
     });
+    const renderLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#renderLayout] });
+    const vertexState: GPUVertexState = {
+      module: renderModule,
+      entryPoint: 'vs',
+      buffers: [
+        {
+          arrayStride: BLADE_VERTEX_STRIDE_BYTES,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+        },
+      ],
+    };
+    const primitiveState: GPUPrimitiveState = {
+      topology: 'triangle-list',
+      cullMode: 'none',
+      frontFace: 'cw',
+    };
 
-    const [computePipeline, renderPipeline] = await Promise.all([
-      device.createComputePipelineAsync({
-        label: 'groundcover cull',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
-        compute: { module: computeModule, entryPoint: 'cs' },
-      }),
-      device.createRenderPipelineAsync({
-        label: 'groundcover render',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#renderLayout] }),
-        vertex: {
-          module: renderModule,
-          entryPoint: 'vs',
-          buffers: [
-            {
-              arrayStride: BLADE_VERTEX_STRIDE_BYTES,
-              attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-            },
-          ],
-        },
-        fragment: {
-          module: renderModule,
-          entryPoint: 'fs',
-          targets: [{ format: 'rgba16float' }],
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
-          frontFace: 'cw',
-        },
-        depthStencil: {
-          format: 'depth32float',
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      }),
-    ]);
+    const [computePipeline, renderPipeline, renderPipelineEqual, prepassPipeline] =
+      await Promise.all([
+        device.createComputePipelineAsync({
+          label: 'groundcover cull',
+          layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
+          compute: { module: computeModule, entryPoint: 'cs' },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover render',
+          layout: renderLayout,
+          vertex: vertexState,
+          fragment: {
+            module: renderModule,
+            entryPoint: 'fs',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover.equal',
+          layout: renderLayout,
+          vertex: vertexState,
+          fragment: {
+            module: renderModule,
+            entryPoint: 'fs',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'groundcover.prepass',
+          layout: renderLayout,
+          vertex: vertexState,
+          fragment: {
+            module: renderModule,
+            entryPoint: 'fsPrepass',
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+      ]);
 
     this.#computePipeline = computePipeline;
     this.#renderPipeline = renderPipeline;
+    this.#renderPipelineEqual = renderPipelineEqual;
+    this.#prepassPipeline = prepassPipeline;
+  }
+
+  resetHistory(): void {
+    this.#hasPrevWind = false;
   }
 
   setRing(ring: RingSpec): void {
@@ -443,30 +638,98 @@ export class GroundCoverPass implements RenderPass {
       this.#ringKey = nextKey;
       this.#fallbackSource?.setRingKey(nextKey);
       this.#resetVelocity();
+      this.#hasPrevWind = false;
     }
   }
 
-  encode(ctx: FrameContext): void {
-    const device = this.#device;
-    const computePipeline = this.#computePipeline;
-    const renderPipeline = this.#renderPipeline;
+  /** Runs compute scatter/cull once before `PrepassPass` opens the opaque render pass. */
+  preparePrepass(ctx: FrameContext): void {
+    const t0 = performance.now();
+    const ok = this.#dispatchScatter(ctx, t0);
+    const seq = (ctx as HifiFrameContext).frameSeq;
+    this.#preparedFrameSeq = seq !== undefined ? seq : -2;
+    this.#preparedHasDraw = ok;
+    this.#lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
+    const prepassPipeline = this.#prepassPipeline;
     const vertexBuffer = this.#vertexBuffer;
     const indexBuffer = this.#indexBuffer;
-    const paramsBuffer = this.#paramsBuffer;
     const indirectBuffer = this.#indirectBuffer;
+    const seq = (ctx as HifiFrameContext).frameSeq;
+    const prepared =
+      (seq !== undefined && this.#preparedFrameSeq === seq) ||
+      (seq === undefined && this.#preparedFrameSeq === -2);
     if (
-      !device ||
-      !computePipeline ||
-      !renderPipeline ||
+      !prepared ||
+      !this.#preparedHasDraw ||
+      !prepassPipeline ||
+      !this.#renderBindGroup ||
       !vertexBuffer ||
       !indexBuffer ||
-      !paramsBuffer ||
       !indirectBuffer
     ) {
       return;
     }
+    pass.setPipeline(prepassPipeline);
+    pass.setBindGroup(0, this.#renderBindGroup);
+    pass.setVertexBuffer(0, vertexBuffer);
+    pass.setIndexBuffer(indexBuffer, 'uint16');
+    pass.drawIndexedIndirect(indirectBuffer, 0);
+  }
+
+  encode(ctx: FrameContext): void {
+    const renderPipeline = this.#renderPipeline;
+    const vertexBuffer = this.#vertexBuffer;
+    const indexBuffer = this.#indexBuffer;
+    const indirectBuffer = this.#indirectBuffer;
+    if (!renderPipeline || !vertexBuffer || !indexBuffer || !indirectBuffer) return;
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const seq = hifiCtx.frameSeq;
+    const reused =
+      (seq !== undefined && this.#preparedFrameSeq === seq) ||
+      (seq === undefined && this.#preparedFrameSeq === -2);
+    this.#preparedFrameSeq = -1;
 
     const t0 = performance.now();
+    const hasDraw = reused ? this.#preparedHasDraw : this.#dispatchScatter(ctx, t0);
+    if (!hasDraw || !this.#renderBindGroup) {
+      if (!reused) this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const useEqual = !!hifiCtx.prepassRan && this.#renderPipelineEqual !== null;
+    this.#color.view = ctx.colorView;
+    const desc = useEqual ? this.#passDescEqual : this.#passDesc;
+    if (useEqual) {
+      this.#depthReadOnly.view = ctx.depthView;
+    } else {
+      this.#depth.view = ctx.depthView;
+    }
+    const rpass = ctx.encoder.beginRenderPass(desc);
+    rpass.setPipeline(useEqual ? (this.#renderPipelineEqual as GPURenderPipeline) : renderPipeline);
+    rpass.setBindGroup(0, this.#renderBindGroup);
+    rpass.setVertexBuffer(0, vertexBuffer);
+    rpass.setIndexBuffer(indexBuffer, 'uint16');
+    rpass.drawIndexedIndirect(indirectBuffer, 0);
+    rpass.end();
+
+    this.#lastDrawnCells = this.#preparedCells;
+    const elapsed = performance.now() - t0;
+    this.#lastEncodeCpuMs = reused ? this.#lastEncodeCpuMs + elapsed : elapsed;
+  }
+
+  #dispatchScatter(ctx: FrameContext, t0: number): boolean {
+    const device = this.#device;
+    const computePipeline = this.#computePipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const indirectBuffer = this.#indirectBuffer;
+    if (!device || !computePipeline || !paramsBuffer || !indirectBuffer) {
+      return false;
+    }
+
     this.#quality = ctx.quality;
     if (this.#ring !== ctx.ring) {
       this.setRing(ctx.ring);
@@ -475,8 +738,8 @@ export class GroundCoverPass implements RenderPass {
     const source = this.#externalSource ?? this.#ensureFallbackSource();
     if (!source) {
       this.#lastDrawnCells = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
+      this.#preparedCells = 0;
+      return false;
     }
 
     const speedMps = this.#measureSpeedMps(ctx, t0);
@@ -514,8 +777,8 @@ export class GroundCoverPass implements RenderPass {
     if (!grid.enabled || grid.instanceCount <= 0) {
       this.#lastDrawnCells = 0;
       this.#lastResidentTiles = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
+      this.#preparedCells = 0;
+      return false;
     }
 
     const residentTiles = fillTileWindowUniforms(
@@ -529,8 +792,8 @@ export class GroundCoverPass implements RenderPass {
     this.#lastResidentTiles = residentTiles;
     if (residentTiles === 0) {
       this.#lastDrawnCells = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
+      this.#preparedCells = 0;
+      return false;
     }
 
     const f32 = this.#paramsF32;
@@ -550,13 +813,20 @@ export class GroundCoverPass implements RenderPass {
     u32[PARAMS_OFF_GRID_DIMS] = grid.cols >>> 0;
     u32[PARAMS_OFF_GRID_DIMS + 1] = grid.rows >>> 0;
 
+    const prevTimeS = this.#hasPrevWind ? this.#prevWindTimeS : ctx.timeS;
+    const prevWindStr = this.#hasPrevWind ? this.#prevWindStrength : this.#windStrength;
     f32[PARAMS_OFF_WORLD] = WATER_LEVEL_M;
     f32[PARAMS_OFF_WORLD + 1] = this.#windStrength;
     f32[PARAMS_OFF_WORLD + 2] = this.#maxDensityProb;
-    f32[PARAMS_OFF_WORLD + 3] = 0;
+    f32[PARAMS_OFF_WORLD + 3] = ctx.timeS - prevTimeS;
     // Wind phases carry time and the floating origin's world position, so a rebase does not
-    // shift any blade's sway.
+    // shift either current or previous blade sway.
     computeWindPhasesInto(ctx.timeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_WIND);
+    computeWindPhasesInto(prevTimeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_PREV_WIND);
+    f32[PARAMS_OFF_PREV_WIND + 3] = prevWindStr;
+    this.#prevWindTimeS = ctx.timeS;
+    this.#prevWindStrength = this.#windStrength;
+    this.#hasPrevWind = true;
 
     f32[PARAMS_OFF_CAM_FWD] = Math.cos(ctx.view.yaw);
     f32[PARAMS_OFF_CAM_FWD + 1] = Math.sin(ctx.view.yaw);
@@ -574,8 +844,8 @@ export class GroundCoverPass implements RenderPass {
     this.#ensureBindGroups(device, ctx.frameUniforms, source);
     if (!this.#computeBindGroup || !this.#renderBindGroup) {
       this.#lastDrawnCells = 0;
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
+      this.#preparedCells = 0;
+      return false;
     }
 
     const cpass = ctx.encoder.beginComputePass(this.#computePassDesc);
@@ -583,19 +853,8 @@ export class GroundCoverPass implements RenderPass {
     cpass.setBindGroup(0, this.#computeBindGroup);
     cpass.dispatchWorkgroups(Math.ceil(grid.cols / 8), Math.ceil(grid.rows / 8), 1);
     cpass.end();
-
-    this.#color.view = ctx.colorView;
-    this.#depth.view = ctx.depthView;
-    const rpass = ctx.encoder.beginRenderPass(this.#passDesc);
-    rpass.setPipeline(renderPipeline);
-    rpass.setBindGroup(0, this.#renderBindGroup);
-    rpass.setVertexBuffer(0, vertexBuffer);
-    rpass.setIndexBuffer(indexBuffer, 'uint16');
-    rpass.drawIndexedIndirect(indirectBuffer, 0);
-    rpass.end();
-
-    this.#lastDrawnCells = grid.instanceCount;
-    this.#lastEncodeCpuMs = performance.now() - t0;
+    this.#preparedCells = grid.instanceCount;
+    return true;
   }
 
   destroy(): void {
@@ -614,6 +873,12 @@ export class GroundCoverPass implements RenderPass {
     this.#indirectBuffer = null;
     this.#computePipeline = null;
     this.#renderPipeline = null;
+    this.#renderPipelineEqual = null;
+    this.#prepassPipeline = null;
+    this.#hasPrevWind = false;
+    this.#preparedFrameSeq = -1;
+    this.#preparedHasDraw = false;
+    this.#preparedCells = 0;
     this.#computeLayout = null;
     this.#renderLayout = null;
     this.#computeBindGroup = null;

@@ -1,8 +1,8 @@
 # 2026-12-08. Water prepass depth precision (`r32float` + `rgba8unorm` split)
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decided by: antigravity gemini-pro-next (pending Paul's answer on [2026-12-08-water-surface-depth-precision.md](../questions/2026-12-08-water-surface-depth-precision.md))
+- Decided by: Paul (2026-12-08 15:39 UTC, decision card: "Split into two textures"); proposed by Antigravity (gemini-pro-next)
 
 ## Context
 

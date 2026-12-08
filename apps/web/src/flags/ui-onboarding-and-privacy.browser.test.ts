@@ -5,6 +5,7 @@
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import {
   NO_FRAME_MESSAGE,
@@ -415,5 +416,66 @@ describe('fly speed presets and debug transport hops (#327)', () => {
       { v: PROTOCOL_VERSION, type: 'debugHop', kind: 'offset', ds: 500_000 },
       { v: PROTOCOL_VERSION, type: 'debugHop', kind: 'ground' },
     ]);
+  });
+
+  it('calls app.input.releaseAll() without window blur when the phone menu opens (#416)', async () => {
+    const realMatchMedia = window.matchMedia.bind(window);
+    await page.viewport(844, 390);
+    window.matchMedia = ((query: string) => {
+      if (query.replace(/\s/g, '') === '(pointer:coarse)') {
+        const fake = new EventTarget() as MediaQueryList;
+        Object.defineProperties(fake, { matches: { get: () => true }, media: { value: query } });
+        return fake;
+      }
+      return realMatchMedia(query);
+    }) as typeof window.matchMedia;
+
+    try {
+      const { canvas, message } = mountDom();
+      const { workers } = makeFakeWorkers(true);
+      sk = startSkeleton(
+        {
+          canvas,
+          message,
+          location: {
+            pathname: '/r/amber-hollow',
+            search: '?flags=ui-onboarding-and-privacy,ui-mobile-layout,input-touch-and-drag-look',
+            hash: '',
+          },
+          history: { state: null, replaceState: () => {} },
+          workers,
+          hasWebGPU: true,
+          telemetry: false,
+          reload: null,
+          genWorkers: 1,
+        },
+        [uiFlag],
+      );
+
+      expect(await sk.app.started).toBe(true);
+      expect(await sk.applied).toBe(true);
+      const menuBtn = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLButtonElement>('.aw-menu-btn');
+        if (!el) throw new Error('waiting for mobile-menu button');
+        return el;
+      });
+      const input = sk.app.input;
+      if (!input) throw new Error('expected app.input');
+      const releaseSpy = vi.spyOn(input, 'releaseAll');
+      let blurs = 0;
+      const onBlur = () => blurs++;
+      window.addEventListener('blur', onBlur);
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true }));
+      input.setVirtualAction('jump', true);
+      menuBtn.click();
+      window.removeEventListener('blur', onBlur);
+
+      expect(blurs).toBe(0);
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = realMatchMedia;
+      await page.viewport(1280, 720);
+    }
   });
 });

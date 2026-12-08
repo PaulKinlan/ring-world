@@ -1,0 +1,160 @@
+// Frame-loop hook interfaces connecting render-hifi-integration (#152) with M1.5 feature
+// passes (prepass at 150, scene-copy at 270, resolve/TAA at 800, post at 850) without
+// expanding @arcward/core's minimal FrameContext / RenderPass contracts.
+import {
+  type FrameContext,
+  type FrameTargets,
+  PASS_ORDER,
+  QUALITY_TIERS,
+  type QualityLevel,
+  type RenderPass,
+  type RenderTargetName,
+  renderTargetExtent,
+} from '@arcward/core';
+import type { PostToneMapHook } from './tonemap.ts';
+
+/** Flag gating the M1.5 shared prepass (150) and scene-copy (270) passes. */
+export const HIFI_FLAG = 'render-hifi';
+
+/** Single-frame camera jump (metres) that triggers `resetHistory()` instead of reprojection. */
+export const TELEPORT_RESET_M = 100;
+
+/**
+ * Hooks supplied by a temporal resolve / dynamic-resolution pass (typically PASS_ORDER.resolve)
+ * or attached directly via `Renderer.setFrameHooks(...)`. Every callback must allocate nothing.
+ */
+export interface FrameHooks {
+  /** Writes this frame's sub-pixel jitter `(jx, jy)` in NDC into `out2` (`clip.xy += j * clip.w`). */
+  jitter?(
+    frameIndex: number,
+    internalW: number,
+    internalH: number,
+    quality: QualityLevel,
+    out2: Float32Array,
+  ): void;
+  /** Returns desired internal resolution fraction of the output per axis (clamped to tier bounds). */
+  internalScale?(quality: QualityLevel, rafDeltaMs: number): number;
+  /** Called with the summed GPU pass duration (ms) when a timed frame readback lands. */
+  gpuSample?(ms: number): void;
+}
+
+/** Optional extensions a RenderPass may expose to participate in M1.5 frame hooks. */
+export interface FrameHookPass extends RenderPass {
+  readonly frameHooks?: FrameHooks;
+  /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
+  preparePrepass?(ctx: FrameContext): void;
+  /** Resets temporal history buffers after a teleport or ring change. */
+  resetHistory?(): void;
+}
+
+/**
+ * Extended `FrameTargets` populated by `Renderer` whenever the M1.5 targets are active.
+ * Strictly extends `@arcward/core`'s `FrameTargets` so passes consuming only `views` and
+ * `historyWrite` need no render-internal import.
+ */
+export interface HifiFrameTargets extends FrameTargets {
+  readonly textures: Partial<Record<RenderTargetName, GPUTexture>>;
+  /** Texture backing `historyWrite`, matching output resolution and `rgba16float`. */
+  historyWriteTexture?: GPUTexture;
+  /** Texture backing `ctx.colorView` (`rgba16float`, internal resolution, `COPY_SRC`). */
+  sceneColorTexture?: GPUTexture;
+  /** Texture backing `ctx.depthView` (`depth32float`, internal resolution, `COPY_SRC`). */
+  sceneDepthTexture?: GPUTexture;
+  /** Optional `depth32float` snapshot populated by `scene-copy` when `requestDepthCopy()` was called. */
+  depthCopy?: GPUTextureView;
+  depthCopyTexture?: GPUTexture;
+  /** Opts into allocating and updating `depthCopy` inside `scene-copy` (order 270). */
+  requestDepthCopy(): void;
+}
+
+/** Extended runtime view of `FrameContext` delivered inside `@arcward/render`. */
+export interface HifiFrameContext extends FrameContext {
+  targets?: HifiFrameTargets;
+  /** Active sorted passes for this frame (shared array reference; do not mutate). */
+  passes?: readonly RenderPass[];
+  /** True after `prepass` (order 150) has populated depth this frame; lit passes switch to `'equal'`. */
+  prepassRan?: boolean;
+  /** Monotonic per-attempt frame counter (increments even if a frame is aborted mid-encode). */
+  frameSeq?: number;
+  /** True when a resolve pass at `PASS_ORDER.resolve` (800) ran and wrote `targets.historyWrite`. */
+  resolvedHistory?: boolean;
+  /** Frame interval (seconds) derived from `frame(nowMs)` timestamps. */
+  dtS?: number;
+  /** Output target view supplied only to the final pass at `PASS_ORDER.post` (850). */
+  outputView?: GPUTextureView;
+  /** Output texture supplied only to the final pass at `PASS_ORDER.post` (850). */
+  outputTexture?: GPUTexture;
+  /** Format of `outputTexture` / `outputView`. */
+  outputFormat?: GPUTextureFormat;
+  /** Registered post-tone-map hooks (e.g. accessibility flash limiter). */
+  postToneMapHooks?: readonly PostToneMapHook[];
+  /** Set to `true` by the order-850 pass if it already encoded `postToneMapHooks`. */
+  postToneMapHooksRan?: boolean;
+}
+
+const HIFI_PASS_ORDERS = new Set<number>([
+  PASS_ORDER.prepass,
+  PASS_ORDER.ambient,
+  PASS_ORDER.sceneCopy,
+  PASS_ORDER.reflections,
+  PASS_ORDER.water,
+  PASS_ORDER.clouds,
+  PASS_ORDER.resolve,
+  PASS_ORDER.post,
+]);
+
+/** Returns true when shared M1.5 render targets should be allocated for the active session. */
+export function needsHifiTargets(
+  flags: ReadonlySet<string>,
+  passes: readonly RenderPass[],
+): boolean {
+  if (flags.has(HIFI_FLAG)) return true;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i];
+    if (p && HIFI_PASS_ORDERS.has(p.order)) return true;
+  }
+  return false;
+}
+
+/** Finds the first pass that exposes `frameHooks`, or `null`. */
+export function findFrameHooks(passes: readonly RenderPass[]): FrameHooks | null {
+  for (let i = 0; i < passes.length; i++) {
+    const hooks = (passes[i] as FrameHookPass | undefined)?.frameHooks;
+    if (hooks) return hooks;
+  }
+  return null;
+}
+
+/** Sorts render passes in ascending design-34 `order` (in-place, stable in ES2019+). */
+export function sortPassesInOrder<T extends { readonly order: number }>(passes: T[]): T[] {
+  return passes.sort((a, b) => a.order - b.order);
+}
+
+/** Clamps a requested dynamic-resolution scale to the tier's bounds (or 1 if invalid). */
+export function clampInternalScale(quality: QualityLevel, rawScale: number): number {
+  const tier = QUALITY_TIERS[quality];
+  if (!Number.isFinite(rawScale)) return 1;
+  return Math.min(tier.internalScaleMax, Math.max(tier.internalScaleMin, rawScale));
+}
+
+/** Writes internal `(width, height)` clamped to `[1, maxDim]` into `out2` without allocating. */
+export function resolveInternalSize(
+  outputWidth: number,
+  outputHeight: number,
+  quality: QualityLevel,
+  hooks: FrameHooks | null,
+  rafDeltaMs: number,
+  maxDim: number,
+  out2: Int32Array,
+): void {
+  const ow = Math.max(1, Math.min(maxDim, outputWidth | 0));
+  const oh = Math.max(1, Math.min(maxDim, outputHeight | 0));
+  if (!hooks?.internalScale) {
+    out2[0] = ow;
+    out2[1] = oh;
+    return;
+  }
+  const scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs));
+  out2[0] = Math.min(maxDim, renderTargetExtent(ow, scale));
+  out2[1] = Math.min(maxDim, renderTargetExtent(oh, scale));
+}
