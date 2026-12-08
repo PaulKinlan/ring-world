@@ -60,6 +60,17 @@ describe('tiles', () => {
     expect(tileKeyAt(pos, 0, C)).toEqual({ level: 0, ts: 15, tu: -1 });
     expect(tileKeyAt(fromAbsS(C - 1, C), 4, C).ts).toBe(tilesAround(4, C) - 1);
   });
+  it('finds the tile exactly on a great ring, where absolute s runs out of float bits', () => {
+    const great = 262144 * 3_662_110; // about 9.6e11 m, a whole number of quanta
+    // ts0 * 64 + s rounds up to the next tile edge here, so the tile must come from ts0.
+    const pos = { ts0: 14_000_000_000, s: 63.999999, u: 0, h: 0 };
+    expect(pos.ts0 * 64 + pos.s).toBe((pos.ts0 + 1) * 64);
+    expect(tileKeyAt(pos, 0, great).ts).toBe(14_000_000_000);
+    expect(tileKeyAt(pos, 3, great).ts).toBe(1_750_000_000);
+    // A position that has not been normalised yet still lands in the right tile.
+    expect(tileKeyAt({ ...pos, s: 64.5 }, 0, great).ts).toBe(14_000_000_001);
+    expect(tileKeyAt({ ts0: 0, s: -0.5, u: 0, h: 0 }, 0, great).ts).toBe(great / 64 - 1);
+  });
 });
 
 describe('positions along the ring', () => {
