@@ -3,7 +3,7 @@
 // shoreline treeline, wet foreground rocks (hero tier), glowing low star halo, and rising arch
 // into sceneCopy / depth32float / waterSurface / normalRoughness / motion, runs ReflectionsPass
 // at PASS_ORDER.reflections (275) measured via GpuTimer, composites the water using the real
-// `reflection-at.wgsl` include (`reflectionAt(...)`), and presents filmic ACES output.
+// `REFLECTION_AT_WGSL` include (`reflection-sample.wgsl`), and presents filmic ACES output.
 import {
   emptyViewState,
   FRAME_UNIFORM_FLOATS,
@@ -12,11 +12,10 @@ import {
   gpuPassMetric,
   LIGHT_BLOCK_FLOATS,
   OBS_ENDPOINT,
-  type ObsRecord,
   type Quality,
   writeFrameUniforms,
 } from '@arcward/core';
-import { initObs, obs, startHub } from '@arcward/obs';
+import { Hist, type HistSummary, initObs, obs, startHub } from '@arcward/obs';
 import { createGpu } from '../device/device.ts';
 import { GpuTimer } from '../device/gpu-timer.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
@@ -409,6 +408,8 @@ export async function mountReflectionsWorkbench(): Promise<void> {
     syncHud();
   });
   window.addEventListener('keydown', (e) => {
+    const target = e.target as Element | null;
+    if (target?.closest('button, input, select, textarea, [contenteditable]')) return;
     if (e.key === 'h' || e.key === 'H') {
       hudVisible = !hudVisible;
       syncHud();
@@ -439,7 +440,28 @@ export async function mountReflectionsWorkbench(): Promise<void> {
   };
 
   initObs({ thread: 'main', dev: true });
-  const latestHists = new Map<string, ObsRecord & { k: 'hist' }>();
+  const latestHists = new Map<string, HistSummary>();
+  const windowHists = new Map<string, Hist>();
+  const trackHist = (name: string): void => {
+    const src = obs.hist(name);
+    const dst = new Hist(name);
+    const origAdd = src.add.bind(src);
+    src.add = (ms: number) => {
+      origAdd(ms);
+      dst.add(ms);
+    };
+    windowHists.set(name, dst);
+  };
+  trackHist(gpuPassMetric('gbuf'));
+  trackHist(gpuPassMetric('reflections'));
+  trackHist(gpuPassMetric('present'));
+  const snapshotHists = (): Record<string, HistSummary> => {
+    const merged: Record<string, HistSummary> = Object.fromEntries(latestHists);
+    for (const [name, hist] of windowHists) {
+      if (hist.count > 0) merged[name] = hist.summary();
+    }
+    return merged;
+  };
   const hub = startHub({
     endpoint: OBS_ENDPOINT,
     ctx: {
@@ -475,7 +497,7 @@ export async function mountReflectionsWorkbench(): Promise<void> {
         adapter: state.adapter,
         probeRebuilds: 0,
         errors: state.errors.slice(),
-        hists: Object.fromEntries(latestHists),
+        hists: snapshotHists(),
       };
     },
   };
@@ -1000,11 +1022,12 @@ export async function mountReflectionsWorkbench(): Promise<void> {
         adapter: state.adapter,
         probeRebuilds: reflPass.probeRebuildCount,
         errors: state.errors.slice(),
-        hists: Object.fromEntries(latestHists),
+        hists: snapshotHists(),
       };
     },
     clearHists() {
       latestHists.clear();
+      for (const hist of windowHists.values()) hist.reset();
     },
     setScene(opts: Record<string, unknown>) {
       if (typeof opts.scene === 'string') {
@@ -1028,6 +1051,7 @@ export async function mountReflectionsWorkbench(): Promise<void> {
         hudVisible = opts.hud;
         syncHud();
       }
+      if (typeof opts.still === 'boolean') state.still = opts.still;
       if (opts.dirtyProbe === true) reflPass.markProbeDirty();
       reflPass.resetHistory();
       syncSliders();

@@ -179,7 +179,7 @@ try {
     log('');
     for (const shot of SHOTS) {
       await page.evaluate((o) => {
-        (globalThis as unknown as { __wb: WbHandle }).__wb.setScene(o);
+        (globalThis as unknown as { __wb: WbHandle }).__wb.setScene({ still: true, ...o });
       }, shot.opts);
       await page.waitForTimeout(140);
       await page.screenshot({ path: join(outDir, `${shot.name}.jpg`), type: 'jpeg', quality: 92 });
@@ -202,6 +202,7 @@ try {
           scene: sc,
           mode: 'ssr',
           quality: q,
+          still: false,
           hud: false,
         });
       },
@@ -233,6 +234,9 @@ try {
   log(`- Errors reported: ${final.errors.length ? final.errors.join('; ') : 'none'}`);
   log('');
   console.log(out.join('\n'));
+  if (final.errors.length > 0) {
+    process.exitCode = 1;
+  }
 } finally {
   await browser.close();
   await server.close();
