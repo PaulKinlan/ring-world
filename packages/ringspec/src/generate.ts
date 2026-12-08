@@ -180,7 +180,8 @@ export function ringSpecFromSeed(
       r0 = clampTo(o.radiusM as number, rc.radiusM);
       if (!starGiven) {
         // From the built (quantised) radius, so feeding `corrected` back picks the same star.
-        const need = (quantiseCircumference(r0, rc.radiusM) / TWO_PI / AU_M) ** 2;
+        const au = quantiseCircumference(r0, rc.radiusM) / TWO_PI / AU_M;
+        const need = au * au;
         sc = fitting(
           starClasses,
           drawnStar,
@@ -196,7 +197,8 @@ export function ringSpecFromSeed(
     circumferenceM = quantiseCircumference(r0, rc.radiusM);
     const r = circumferenceM / TWO_PI;
     // Earth's sunlight at this radius, unless the star cannot shine that brightly.
-    luminositySun = clampTo((r / AU_M) ** 2, sc.luminositySun);
+    const au = r / AU_M;
+    luminositySun = clampTo(au * au, sc.luminositySun);
     starDistanceM = r;
   } else {
     const r0 = radiusGiven
