@@ -3,6 +3,7 @@
 // (/r/<ring>/...) are preserved so error reports open in one click.
 
 const EMAIL = /[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
+const HEX_BYTE = /^[0-9a-f]{2}$/i;
 const QUERY = /\?[^\s#'"`)]*/g;
 const MAX_MSG = 500;
 /** A query string in a stack frame, up to the end of the location. */
@@ -27,9 +28,55 @@ const WORLD_QUERY_KEYS = new Set([
   'flags',
 ]);
 
+/**
+ * Redacts literal and percent-encoded email addresses while preserving every unaffected
+ * byte (including valid escapes like `%20` / UTF-8 `%E7%95%8C` and malformed `%` sequences)
+ * without throwing.
+ */
+function scrubEmails(s: string): string {
+  if (!s.includes('@') && !s.includes('%')) return s;
+  if (!s.includes('%')) return s.replace(EMAIL, '<email>');
+
+  let decoded = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < s.length; ) {
+    if (s.charCodeAt(i) === 37 && i + 2 < s.length) {
+      const hex = s.slice(i + 1, i + 3);
+      if (HEX_BYTE.test(hex)) {
+        const byte = Number.parseInt(hex, 16);
+        // Every character in EMAIL is single-byte ASCII (< 0x80). Map non-ASCII bytes to a
+        // non-email delimiter so UTF-8 escapes adjacent to an email are never split.
+        decoded += byte < 0x80 ? String.fromCharCode(byte) : '\uFFFD';
+        starts.push(i);
+        ends.push(i + 3);
+        i += 3;
+        continue;
+      }
+    }
+    decoded += s[i] as string;
+    starts.push(i);
+    ends.push(i + 1);
+    i += 1;
+  }
+
+  EMAIL.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let matched = false;
+  for (let m = EMAIL.exec(decoded); m !== null; m = EMAIL.exec(decoded)) {
+    matched = true;
+    const start = starts[m.index] as number;
+    const end = ends[m.index + m[0].length - 1] as number;
+    out += `${s.slice(cursor, start)}<email>`;
+    cursor = end;
+  }
+  return matched ? out + s.slice(cursor) : s;
+}
+
 /** Cleans an error message or other free text before it is recorded. */
 export function scrubText(s: string): string {
-  let out = s.replace(EMAIL, '<email>').replace(QUERY, '?<q>');
+  let out = scrubEmails(s.replace(QUERY, '?<q>'));
   if (out.length > MAX_MSG) out = `${out.slice(0, MAX_MSG)}…`;
   return out;
 }
@@ -51,6 +98,8 @@ export function scrubUrl(url: string): string {
  * Preserves an exact shareable world link (`/r/...` or `/w/...`) for `ObsContext.address`,
  * keeping only canonical world-address query parameters (`t`, `look`, `alt`, `gen`,
  * overrides, `flags`) while stripping unknown query secrets, fragments, origins and emails.
+ * Canonical world links are not length-sliced here so long percent-encoded Unicode names
+ * stay valid; network batches already enforce `OBS_MAX_BATCH_BYTES`.
  */
 export function scrubContextAddress(address: string): string {
   let input = address.trim();
@@ -60,7 +109,8 @@ export function scrubContextAddress(address: string): string {
   const hash = input.indexOf('#');
   if (hash >= 0) input = input.slice(0, hash);
   const q = input.indexOf('?');
-  const path = (q >= 0 ? input.slice(0, q) : input).replace(EMAIL, '<email>');
+  const rawPath = q >= 0 ? input.slice(0, q) : input;
+  const path = rawPath.split('/').map(scrubEmails).join('/');
   if (path.startsWith('/r/') || path.startsWith('/w/')) {
     const kept: string[] = [];
     if (q >= 0) {
@@ -69,15 +119,14 @@ export function scrubContextAddress(address: string): string {
         const eq = part.indexOf('=');
         const key = eq >= 0 ? part.slice(0, eq) : part;
         if (!WORLD_QUERY_KEYS.has(key)) continue;
-        const cleanVal = eq >= 0 ? part.slice(eq + 1).replace(EMAIL, '<email>') : '';
+        const cleanVal = eq >= 0 ? scrubEmails(part.slice(eq + 1)) : '';
         kept.push(eq >= 0 ? `${key}=${cleanVal}` : key);
       }
     }
-    const out = kept.length > 0 ? `${path}?${kept.join('&')}` : path;
-    return out.length > MAX_MSG ? `${out.slice(0, MAX_MSG)}…` : out;
+    return kept.length > 0 ? `${path}?${kept.join('&')}` : path;
   }
   if (/^seed:[0-9a-f]+(\/|$)/i.test(path)) {
-    return path.length > MAX_MSG ? `${path.slice(0, MAX_MSG)}…` : path;
+    return path;
   }
   return scrubText(input);
 }
@@ -92,6 +141,6 @@ export function scrubStack(stack: string): string {
   return stack
     .split('\n')
     .slice(0, 30)
-    .map((line) => line.replace(EMAIL, '<email>').replace(STACK_QUERY, dropQuery))
+    .map((line) => scrubEmails(line.replace(STACK_QUERY, dropQuery)))
     .join('\n');
 }

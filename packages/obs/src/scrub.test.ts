@@ -45,14 +45,49 @@ describe('scrubContextAddress (exact shareable world links)', () => {
     ).toBe('/r/pauls%20ring/tavu-mirel/1.5,-2?t=0.6&look=180,-10');
   });
 
-  it('scrubs emails in world links and accepts legacy seed addresses', () => {
+  it('scrubs emails (literal and percent-encoded) in world links and accepts legacy seed addresses', () => {
     expect(scrubContextAddress('/r/alice@example.com/kalo/0,0?t=0.5')).toBe(
       '/r/<email>/kalo/0,0?t=0.5',
+    );
+    expect(scrubContextAddress('/r/alice%40example.com/kalo/0,0?t=0.5')).toBe(
+      '/r/<email>/kalo/0,0?t=0.5',
+    );
+    expect(
+      scrubContextAddress('/r/alice%2Btag%40example%2Ecom/kalo/0,0?flags=bob%40test.org'),
+    ).toBe('/r/<email>/kalo/0,0?flags=<email>');
+    // Preserves unaffected UTF-8 bytes and malformed escapes without throwing.
+    expect(scrubContextAddress('/r/%E7%95%8Calice%40example.com/kalo/0,0')).toBe(
+      '/r/%E7%95%8C<email>/kalo/0,0',
+    );
+    expect(scrubContextAddress('/r/100%ZZ%20alice%40example.com/kalo/0,0')).toBe(
+      '/r/100%ZZ%20<email>/kalo/0,0',
     );
     expect(scrubContextAddress('seed:00000000000000aa/tavu/0,0?token=1')).toBe(
       'seed:00000000000000aa/tavu/0,0',
     );
     expect(scrubContextAddress('/other/path?token=secret')).toBe('/other/path?<q>');
+  });
+
+  it('redacts percent-encoded emails consistently in scrubText, scrubUrl, and scrubStack', () => {
+    expect(scrubText('failed at /r/alice%40example.com/kalo?x=1')).toBe(
+      'failed at /r/<email>/kalo?<q>',
+    );
+    expect(scrubUrl('https://arcward.test/r/alice%40example.com/kalo?token=1')).toBe(
+      '/r/<email>/kalo',
+    );
+    expect(scrubStack('at f (https://a.test/r/alice%40example.com/kalo?token=1:12:4)')).toBe(
+      'at f (https://a.test/r/<email>/kalo:12:4)',
+    );
+  });
+
+  it('preserves long percent-encoded Unicode canonical world links without truncation', () => {
+    const ring = '界'.repeat(56);
+    const link = `/r/${encodeURIComponent(ring)}/kalo/0,0?t=0.5`;
+    expect(link.length).toBeGreaterThan(500);
+    const scrubbed = scrubContextAddress(link);
+    expect(scrubbed).toBe(link);
+    const seg = scrubbed.split('/')[2] as string;
+    expect(decodeURIComponent(seg)).toBe(ring);
   });
 });
 

@@ -49,3 +49,18 @@ Tool: Antigravity (Gemini 4 Neon). Task `obs-exact-address`, issue #110, branch
   ring names and strips query parameters) and `apps/web/src/app.ts` (currently calls
   `seedAddress` instead of `formatAddress`). Filed unassigned `found` issue #195 and used
   `Refs #110` on this PR so #110 stays open until the collector/web wiring lands.
+
+## Review round 1
+
+- Addressed Copilot thread `PRRT_kwDOWKvz287BAZT7`: added shared `scrubEmails` helper in
+  `packages/obs/src/scrub.ts` that decodes percent-encoded ASCII bytes into an index-mapped
+  view (mapping non-ASCII UTF-8 bytes to a delimiter so multi-byte sequences stay intact
+  and never throwing on malformed escapes) and applied it across `scrubText` (and `scrubUrl`),
+  `scrubContextAddress` path segments and retained query values, and `scrubStack`.
+- Addressed Copilot thread `PRRT_kwDOWKvz287BAZUV`: removed the 500-character slice from
+  canonical `/r/` and `/w/` world links (and legacy `seed:` addresses) in
+  `scrubContextAddress` so long percent-encoded Unicode ring names (e.g. 56 × `界`, 507+
+  chars) survive intact; `splitBatches` already enforces `OBS_MAX_BATCH_BYTES`.
+- Added regression tests in `packages/obs/src/scrub.test.ts` covering encoded emails
+  (`%40`, `%2B`, `%2E`), adjacent UTF-8 escapes (`%E7%95%8C`), malformed `%ZZ`,
+  `scrubText`/`scrubUrl`/`scrubStack`, and 56-`界` canonical links.
