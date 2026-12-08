@@ -456,7 +456,12 @@ async function main(): Promise<void> {
   restartBtn.onclick = () => set({ restart: true });
   toggleBtn.onclick = () => set({ hud: !state.hud });
   addEventListener('keydown', (e) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (
+      e.target instanceof Element &&
+      e.target.closest('button, input, select, textarea, [contenteditable]') !== null
+    ) {
+      return;
+    }
     if (e.key === 'h' || e.key === 'H') set({ hud: !state.hud });
     else if (e.key === ' ') {
       e.preventDefault();

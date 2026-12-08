@@ -122,9 +122,10 @@ fn toWork(c: vec3<f32>, expNow: f32) -> vec3<f32> {
 }
 
 fn fromWork(c: vec3<f32>, invExp: f32) -> vec3<f32> {
-  // After a clamp in YCoCg a component can come out a hair below zero.
+  // After a clamp in YCoCg a component can come out a hair below zero, or reconstruct
+  // radiance above MAX_RADIANCE (e.g. clamping red history to a yellow/magenta box).
   let t = clamp(yCoCgToRgb(c), vec3<f32>(0.0), vec3<f32>(TONE_KNEE * 0.9999));
-  return toneInv(t) * invExp;
+  return sane(toneInv(t) * invExp);
 }
 
 fn sampleWeight(distanceOutputPx: vec2<f32>, falloff: f32) -> f32 {

@@ -124,8 +124,16 @@ const log = (s: string): void => {
   console.error(s);
 };
 
-const state = (page: Page): Promise<WbStats> =>
-  page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.stats());
+const pageErrors = new WeakMap<Page, string[]>();
+
+const state = async (page: Page): Promise<WbStats> => {
+  const s = await page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.stats());
+  const errs = [...(pageErrors.get(page) ?? []), ...s.errors];
+  if (errs.length > 0) {
+    throw new Error(`resolve workbench reported errors: ${errs.join('; ')}`);
+  }
+  return s;
+};
 const set = (page: Page, opts: Record<string, unknown>): Promise<void> =>
   page.evaluate((o) => (globalThis as unknown as { __wb: WbHandle }).__wb.set(o), opts);
 
@@ -136,6 +144,11 @@ async function open(browser: Browser, query: string, video?: string): Promise<Pa
     ...(video ? { recordVideo: { dir: video, size: { width: 1920, height: 1080 } } } : {}),
   });
   const page = await context.newPage();
+  const errs: string[] = [];
+  pageErrors.set(page, errs);
+  page.on('pageerror', (err) => {
+    errs.push(`[pageerror] ${err.message}`);
+  });
   page.on('console', (m) => {
     if (m.type() === 'error') console.error('[page]', m.text());
   });
@@ -148,8 +161,11 @@ async function open(browser: Browser, query: string, video?: string): Promise<Pa
     undefined,
     { timeout: 30_000 },
   );
-  const s = await state(page);
+  const s = await page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.stats());
   if (s.fatal) throw new Error(`resolve workbench failed: ${s.fatal}`);
+  if (errs.length > 0 || s.errors.length > 0) {
+    throw new Error(`resolve workbench reported errors: ${[...errs, ...s.errors].join('; ')}`);
+  }
   return page;
 }
 
@@ -325,6 +341,7 @@ try {
       await page.screenshot({ path: join(outDir, `${name}.png`), type: 'png' });
       log(`- \`${name}.png\`: ${caption}`);
     }
+    await state(page);
     await page.context().close();
 
     const videoPage = await open(

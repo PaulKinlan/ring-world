@@ -109,6 +109,56 @@ export function toneFwd<T extends { [i: number]: number }>(
   return out;
 }
 
+/** Largest radiance kept before rgba16float overflow. Mirrors MAX_RADIANCE in resolve.wgsl. */
+export const MAX_RADIANCE = 60_000;
+
+/** Clamps HDR RGB to [0, MAX_RADIANCE], dropping negative/NaN/Inf values. Mirrors `sane`. */
+export function sane<T extends { [i: number]: number }>(
+  r: number,
+  g: number,
+  b: number,
+  out: T,
+): T {
+  const clampChan = (v: number): number =>
+    Number.isFinite(v) ? Math.min(Math.max(v, 0), MAX_RADIANCE) : v > 0 ? MAX_RADIANCE : 0;
+  out[0] = clampChan(r);
+  out[1] = clampChan(g);
+  out[2] = clampChan(b);
+  return out;
+}
+
+/** Linear HDR to working YCoCg after exposure & reversible tone map. Mirrors `toWork`. */
+export function toWork<T extends { [i: number]: number }>(
+  r: number,
+  g: number,
+  b: number,
+  expNow: number,
+  out: T,
+): T {
+  const s: [number, number, number] = [0, 0, 0];
+  sane(r, g, b, s);
+  toneFwd(s[0] * expNow, s[1] * expNow, s[2] * expNow, s);
+  return rgbToYCoCg(s[0], s[1], s[2], out);
+}
+
+/** Working YCoCg back to bounded finite linear HDR. Mirrors `fromWork` in resolve.wgsl. */
+export function fromWork<T extends { [i: number]: number }>(
+  y: number,
+  co: number,
+  cg: number,
+  invExp: number,
+  out: T,
+): T {
+  const rgb: [number, number, number] = [0, 0, 0];
+  yCoCgToRgb(y, co, cg, rgb);
+  const cap = TONE_KNEE * 0.9999;
+  const r = Math.min(Math.max(rgb[0], 0), cap);
+  const g = Math.min(Math.max(rgb[1], 0), cap);
+  const b = Math.min(Math.max(rgb[2], 0), cap);
+  toneInv(r, g, b, rgb);
+  return sane(rgb[0] * invExp, rgb[1] * invExp, rgb[2] * invExp, out);
+}
+
 /** The inverse of `toneFwd`: `c / (1 - max(c) / TONE_KNEE)`. Mirrors `toneInv`. */
 export function toneInv<T extends { [i: number]: number }>(
   r: number,

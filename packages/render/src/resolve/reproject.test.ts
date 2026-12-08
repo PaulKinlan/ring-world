@@ -5,7 +5,9 @@ import {
   accumulate,
   cubicGain,
   cubicWeights,
+  fromWork,
   historyLobe,
+  MAX_RADIANCE,
   MOTION_UNWRITTEN,
   MOTION_UNWRITTEN_MIN,
   reprojectFromDepth,
@@ -14,6 +16,7 @@ import {
   TONE_KNEE,
   toneFwd,
   toneInv,
+  toWork,
   yCoCgToRgb,
 } from './reproject.ts';
 
@@ -387,5 +390,30 @@ describe('history filter and accumulation', () => {
   it('the unwritten motion marker cannot be mistaken for a motion vector', () => {
     expect(MOTION_UNWRITTEN).toBeGreaterThanOrEqual(MOTION_UNWRITTEN_MIN);
     expect(MOTION_UNWRITTEN_MIN).toBeGreaterThan(1);
+  });
+
+  it('fromWork keeps high-chroma YCoCg clamping within rgba16float MAX_RADIANCE', () => {
+    // Red history clamped to a yellow + magenta neighbourhood bounded at 3000 HDR.
+    const red = toWork(3000, 0, 0, 1, [0, 0, 0] as [number, number, number]);
+    const yellow = toWork(3000, 3000, 0, 1, [0, 0, 0] as [number, number, number]);
+    const magenta = toWork(3000, 0, 3000, 1, [0, 0, 0] as [number, number, number]);
+    const y = Math.max(
+      Math.min(red[0], Math.max(yellow[0], magenta[0])),
+      Math.min(yellow[0], magenta[0]),
+    );
+    const co = Math.max(
+      Math.min(red[1], Math.max(yellow[1], magenta[1])),
+      Math.min(yellow[1], magenta[1]),
+    );
+    const cg = Math.max(
+      Math.min(red[2], Math.max(yellow[2], magenta[2])),
+      Math.min(yellow[2], magenta[2]),
+    );
+    const out = fromWork(y, co, cg, 1, [0, 0, 0] as [number, number, number]);
+    expect(out[0]).toBeGreaterThan(0);
+    expect(out[0]).toBeLessThanOrEqual(MAX_RADIANCE);
+    expect(out[1]).toBeLessThanOrEqual(MAX_RADIANCE);
+    expect(out[2]).toBeLessThanOrEqual(MAX_RADIANCE);
+    expect(out.every((v) => Number.isFinite(v) && v >= 0 && v <= 65504)).toBe(true);
   });
 });

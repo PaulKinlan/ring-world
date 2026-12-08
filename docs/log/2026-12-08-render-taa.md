@@ -81,6 +81,7 @@ and `tools/bench/gpu-checks/render-taa.ts` (plus docs/logs):
   - Star disc (60% scale, 40 frames): brightest `52.2`, `1` px over `50`, no NaNs/negatives.
   - Real `Renderer` integration (`withPrepass = true` and standalone `withPrepass = false`, 75% internal scale, teleport > 100 m): `resolvePass.stats.resolved = 8`, `bindGroups = 2`, non-black tonemapped ground corners beyond 75% internal extent, `0` WebGPU errors.
 - Full `pnpm check` post-`#152` merge (`9/9` turbo tasks PASS in `42.055 s` across `//`, `@arcward/render`, `@arcward/tool-bench`, `@arcward/web`).
+- Round-2 Copilot review fixes (post-`683b79f` merge): wrapped `fromWork()` output in `sane()` (`resolve.wgsl` + `reproject.ts` + regression test in `reproject.test.ts`) to prevent `rgba16float` overflow past `65504`, excluded buttons/interactive elements from global `keydown` shortcuts in `workbench.ts`, and made `tools/bench/gpu-checks/render-taa.ts` fail on non-empty workbench `errors` / `pageerror`s.
 
 ### Real GPU check (`pnpm bench --headless --gpu-check render-taa`, `apple metal-3`, `2026-12-08T16:00:13.955Z`)
 
