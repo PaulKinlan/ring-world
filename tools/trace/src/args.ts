@@ -46,7 +46,7 @@ export class ArgError extends Error {}
 /** The URL to open for a target, given the dev server base. */
 export function targetUrl(target: string, base: string): string {
   if (/^(https?|file):/.test(target)) return target;
-  const b = base.replace(/\/$/, '');
+  const b = base.replace(/\/+$/, '');
   if (target.startsWith('/')) return b + target;
   if (/^[rw]\//.test(target)) return `${b}/${target}`;
   return `${b}/r/${target}`;
@@ -113,7 +113,8 @@ export function parseArgs(
       }
       case '--seconds': {
         seconds = Number(value(i++, a));
-        if (!(seconds > 0)) throw new ArgError('--seconds must be a positive number');
+        if (!Number.isFinite(seconds) || seconds <= 0)
+          throw new ArgError('--seconds must be a finite positive number');
         break;
       }
       case '--headless':
@@ -145,7 +146,7 @@ export function parseArgs(
       case '--help':
         throw new ArgError(USAGE);
       default:
-        if (a.startsWith('--')) throw new ArgError(`unknown option ${a}`);
+        if (a.startsWith('-')) throw new ArgError(`unknown option ${a}`);
         if (target !== undefined) throw new ArgError('give one address, URL or --scene');
         target = a;
     }
@@ -155,7 +156,7 @@ export function parseArgs(
   if (scene === undefined && target === undefined) throw new ArgError(USAGE);
   const url =
     scene !== undefined
-      ? `${base.replace(/\/$/, '')}/?bench=${encodeURIComponent(scene)}`
+      ? `${base.replace(/\/+$/, '')}/?bench=${encodeURIComponent(scene)}`
       : targetUrl(target ?? '', base);
   const args: TraceArgs = {
     url,

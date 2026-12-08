@@ -1,12 +1,17 @@
 // End to end: record a real headless trace of the fixture page and check what is in it.
-import { readFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { gunzipSync } from 'node:zlib';
+import type { Browser, CDPSession } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseArgs } from './args.ts';
-import { recordTrace } from './record.ts';
+import { readStream, recordTrace, watchTracingComplete } from './record.ts';
 
 const FIXTURE = resolve(import.meta.dirname, '../fixtures/page');
 let server: Server;
@@ -111,4 +116,210 @@ describe('recordTrace (headless Chromium)', () => {
     };
     expect(json.traceEvents.length).toBeGreaterThan(100);
   }, 90_000);
+});
+
+describe('readStream (#522)', () => {
+  it('closes the CDP IO handle once on normal EOF and decodes utf8/base64 chunks', async () => {
+    const chunks = [
+      { data: 'hello ', base64Encoded: false, eof: false },
+      { data: Buffer.from('world').toString('base64'), base64Encoded: true, eof: true },
+    ];
+    let reads = 0;
+    let closes = 0;
+    const cdp: Pick<CDPSession, 'send'> = {
+      send: (async (method: string) => {
+        if (method === 'IO.read') return chunks[reads++] ?? { data: '', eof: true };
+        if (method === 'IO.close') {
+          closes++;
+          return {};
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as CDPSession['send'],
+    };
+
+    const collected: Buffer[] = [];
+    await pipeline(
+      readStream(cdp, 'h1'),
+      new Writable({
+        write(chunk, _enc, cb) {
+          collected.push(Buffer.from(chunk));
+          cb();
+        },
+      }),
+    );
+    expect(Buffer.concat(collected).toString('utf8')).toBe('hello world');
+    expect(closes).toBe(1);
+  });
+
+  it('closes the CDP IO handle when pipeline fails mid-stream', async () => {
+    let reads = 0;
+    let closes = 0;
+    const cdp: Pick<CDPSession, 'send'> = {
+      send: (async (method: string) => {
+        if (method === 'IO.read') {
+          reads++;
+          return { data: `chunk-${reads}`, base64Encoded: false, eof: false };
+        }
+        if (method === 'IO.close') {
+          closes++;
+          return {};
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as CDPSession['send'],
+    };
+
+    const failingSink = new Writable({
+      write(_chunk, _enc, cb) {
+        cb(new Error('ENOSPC: disk full'));
+      },
+    });
+    await expect(pipeline(readStream(cdp, 'h2'), failingSink)).rejects.toThrow(/ENOSPC/);
+    expect(closes).toBe(1);
+  });
+
+  it('closes the CDP IO handle immediately when the sink fails during a pending IO.read', async () => {
+    let reads = 0;
+    let closes = 0;
+    let resolveDeferredRead: ((v: { data: string; eof: boolean }) => void) | undefined;
+    let onSecondReadStarted: (() => void) | undefined;
+    const secondReadStarted = new Promise<void>((ok) => {
+      onSecondReadStarted = ok;
+    });
+
+    const cdp: Pick<CDPSession, 'send'> = {
+      send: (async (method: string) => {
+        if (method === 'IO.read') {
+          reads++;
+          if (reads === 1) return { data: 'first', base64Encoded: false, eof: false };
+          onSecondReadStarted?.();
+          return new Promise<{ data: string; eof: boolean }>((ok) => {
+            resolveDeferredRead = ok;
+          });
+        }
+        if (method === 'IO.close') {
+          closes++;
+          return {};
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as CDPSession['send'],
+    };
+
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        // Wait until the second IO.read is actively in flight before failing the sink.
+        void secondReadStarted.then(() => cb(new Error('ENOSPC: stalled read')));
+      },
+    });
+
+    await expect(pipeline(readStream(cdp, 'h-deferred'), sink)).rejects.toThrow(/ENOSPC/);
+    expect(closes).toBe(1);
+    // Settling the abandoned IO.read later must be a safe no-op.
+    resolveDeferredRead?.({ data: 'late', eof: true });
+    await Promise.resolve();
+    expect(closes).toBe(1);
+  });
+
+  it('closes the CDP IO handle even when createWriteStream fails immediately with EEXIST', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'arcward-trace-eexist-'));
+    try {
+      const existing = join(dir, 'trace.pftrace');
+      await writeFile(existing, 'occupied');
+      let closes = 0;
+      const cdp: Pick<CDPSession, 'send'> = {
+        send: (async (method: string) => {
+          if (method === 'IO.read') return { data: 'payload', base64Encoded: false, eof: false };
+          if (method === 'IO.close') {
+            closes++;
+            return {};
+          }
+          throw new Error(`unexpected method ${method}`);
+        }) as CDPSession['send'],
+      };
+
+      const sink = createWriteStream(existing, { flags: 'wx' });
+      await expect(pipeline(readStream(cdp, 'h3'), sink)).rejects.toThrow(/EEXIST/);
+      expect(closes).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('closes the CDP IO handle on IO.read failure without masking the read error', async () => {
+    let closes = 0;
+    const cdp: Pick<CDPSession, 'send'> = {
+      send: (async (method: string) => {
+        if (method === 'IO.read') throw new Error('IO.read failed');
+        if (method === 'IO.close') {
+          closes++;
+          throw new Error('session already closed');
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as CDPSession['send'],
+    };
+
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    await expect(pipeline(readStream(cdp, 'h4'), sink)).rejects.toThrow(/IO\.read failed/);
+    expect(closes).toBe(1);
+  });
+});
+
+describe('watchTracingComplete (#522)', () => {
+  function fakeBrowser(connected = true) {
+    const ee = new EventEmitter();
+    return Object.assign(ee, { isConnected: () => connected });
+  }
+
+  it('resolves on Tracing.tracingComplete and removes the disconnect listener', async () => {
+    const browser = fakeBrowser(true);
+    const cdp = new EventEmitter();
+    const w = watchTracingComplete(
+      browser as unknown as Pick<Browser, 'once' | 'off' | 'isConnected'>,
+      cdp as unknown as Pick<CDPSession, 'once' | 'off'>,
+    );
+    cdp.emit('Tracing.tracingComplete', { stream: 's1' });
+    await expect(w.promise).resolves.toEqual({ stream: 's1' });
+    expect(browser.listenerCount('disconnected')).toBe(0);
+    expect(cdp.listenerCount('Tracing.tracingComplete')).toBe(0);
+  });
+
+  it('rejects immediately on browser disconnect and removes the tracingComplete listener', async () => {
+    const browser = fakeBrowser(true);
+    const cdp = new EventEmitter();
+    const w = watchTracingComplete(
+      browser as unknown as Pick<Browser, 'once' | 'off' | 'isConnected'>,
+      cdp as unknown as Pick<CDPSession, 'once' | 'off'>,
+    );
+    browser.emit('disconnected');
+    await expect(w.promise).rejects.toThrow(/disconnected/i);
+    expect(browser.listenerCount('disconnected')).toBe(0);
+    expect(cdp.listenerCount('Tracing.tracingComplete')).toBe(0);
+  });
+
+  it('rejects immediately if the browser is already disconnected', async () => {
+    const browser = fakeBrowser(false);
+    const cdp = new EventEmitter();
+    const w = watchTracingComplete(
+      browser as unknown as Pick<Browser, 'once' | 'off' | 'isConnected'>,
+      cdp as unknown as Pick<CDPSession, 'once' | 'off'>,
+    );
+    await expect(w.promise).rejects.toThrow(/disconnected/i);
+    expect(browser.listenerCount('disconnected')).toBe(0);
+    expect(cdp.listenerCount('Tracing.tracingComplete')).toBe(0);
+  });
+
+  it('detaches listeners cleanly when disposed early', () => {
+    const browser = fakeBrowser(true);
+    const cdp = new EventEmitter();
+    const w = watchTracingComplete(
+      browser as unknown as Pick<Browser, 'once' | 'off' | 'isConnected'>,
+      cdp as unknown as Pick<CDPSession, 'once' | 'off'>,
+    );
+    w.dispose();
+    expect(browser.listenerCount('disconnected')).toBe(0);
+    expect(cdp.listenerCount('Tracing.tracingComplete')).toBe(0);
+  });
 });

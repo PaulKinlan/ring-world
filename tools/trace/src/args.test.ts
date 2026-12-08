@@ -15,6 +15,17 @@ describe('targets', () => {
       'http://localhost:5173/?bench=arch-flyover',
     );
   });
+  it('strips multiple trailing slashes from --base for targets and scenes (#522)', () => {
+    expect(targetUrl('amber-hollow', 'http://localhost:5173///')).toBe(
+      'http://localhost:5173/r/amber-hollow',
+    );
+    expect(targetUrl('/r/amber-hollow', 'http://localhost:5173//')).toBe(
+      'http://localhost:5173/r/amber-hollow',
+    );
+    expect(parseArgs(['--base', 'http://localhost:5173//', '--scene', 'arch'], {}).url).toBe(
+      'http://localhost:5173/?bench=arch',
+    );
+  });
   it('makes file-safe slugs', () => {
     expect(slugFor('http://h/r/amber-hollow/tavu/4821.3,-112.8')).toBe(
       'r-amber-hollow-tavu-4821.3-112.8',
@@ -65,6 +76,17 @@ describe('arguments', () => {
     expect(() => parseArgs(['--preset', 'nope', 'x'], {})).toThrow(/unknown preset/);
     expect(() => parseArgs(['a', 'b'], {})).toThrow(ArgError);
     expect(() => parseArgs(['--seconds', '0', 'a'], {})).toThrow(ArgError);
+    expect(() => parseArgs(['--seconds', 'Infinity', 'a'], {})).toThrow(ArgError);
+    expect(() => parseArgs(['--seconds', 'NaN', 'a'], {})).toThrow(ArgError);
+    expect(() => parseArgs(['--seconds', '-2', 'a'], {})).toThrow(ArgError);
+    expect(() => parseArgs(['-x'], {})).toThrow(/unknown option -x/);
+    expect(() => parseArgs(['-x', 'amber-hollow'], {})).toThrow(/unknown option -x/);
+    expect(() => parseArgs(['--unknown', 'amber-hollow'], {})).toThrow(/unknown option --unknown/);
+  });
+  it('still allows single-dash negative category filters (#522)', () => {
+    const a = parseArgs(['--categories', '-gpu', 'amber-hollow'], {});
+    expect(a.categories).toBe('-gpu');
+    expect(a.url).toBe('http://localhost:5173/r/amber-hollow');
   });
 });
 

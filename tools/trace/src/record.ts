@@ -89,17 +89,102 @@ export function traceFileName(args: TraceArgs, ext: string, now = new Date()): s
   return `${stamp(now)}-${host}-${args.slug}-${args.preset}-${rand}.${ext}`;
 }
 
-async function readStream(cdp: CDPSession, handle: string): Promise<Readable> {
-  async function* chunks() {
-    for (;;) {
-      const r = await cdp.send('IO.read', { handle, size: 1 << 20 });
-      if (r.data)
-        yield r.base64Encoded ? Buffer.from(r.data, 'base64') : Buffer.from(r.data, 'utf8');
-      if (r.eof) break;
+export function readStream(cdp: Pick<CDPSession, 'send'>, handle: string): Readable {
+  let closing: Promise<void> | undefined;
+  let reading = false;
+  let ended = false;
+  const close = (): Promise<void> => {
+    if (!closing) {
+      closing = (async () => {
+        try {
+          await cdp.send('IO.close', { handle });
+        } catch {
+          // Browser/CDP session may already be gone; never mask the original read/write error.
+        }
+      })();
     }
-    await cdp.send('IO.close', { handle });
-  }
-  return Readable.from(chunks());
+    return closing;
+  };
+  return new Readable({
+    read() {
+      if (reading || ended || closing) return;
+      reading = true;
+      void (async () => {
+        try {
+          while (!ended && !closing && !this.destroyed) {
+            const r = await cdp.send('IO.read', { handle, size: 1 << 20 });
+            if (ended || closing || this.destroyed) return;
+            const buf = r.data
+              ? r.base64Encoded
+                ? Buffer.from(r.data, 'base64')
+                : Buffer.from(r.data, 'utf8')
+              : undefined;
+            if (r.eof) {
+              ended = true;
+              await close();
+              if (this.destroyed) return;
+              if (buf) this.push(buf);
+              if (!this.destroyed) this.push(null);
+              return;
+            }
+            if (buf && !this.push(buf)) return;
+          }
+        } catch (err) {
+          if (this.destroyed || closing) return;
+          this.destroy(err instanceof Error ? err : new Error(String(err)));
+        } finally {
+          reading = false;
+        }
+      })();
+    },
+    destroy(err, cb) {
+      ended = true;
+      void close().finally(() => cb(err));
+    },
+  });
+}
+
+export interface TracingCompletion {
+  promise: Promise<{ stream?: string }>;
+  dispose(): void;
+}
+
+export function watchTracingComplete(
+  browser: Pick<Browser, 'once' | 'off' | 'isConnected'>,
+  cdp: Pick<CDPSession, 'once' | 'off'>,
+): TracingCompletion {
+  let onComplete: ((e: unknown) => void) | undefined;
+  let onDisconnect: (() => void) | undefined;
+  const dispose = (): void => {
+    if (onComplete) {
+      cdp.off('Tracing.tracingComplete', onComplete);
+      onComplete = undefined;
+    }
+    if (onDisconnect) {
+      browser.off('disconnected', onDisconnect);
+      onDisconnect = undefined;
+    }
+  };
+  const promise = new Promise<{ stream?: string }>((resolve, reject) => {
+    if (!browser.isConnected()) {
+      reject(new Error('Browser disconnected before tracing completed'));
+      return;
+    }
+    onComplete = (e: unknown) => {
+      dispose();
+      resolve(e as { stream?: string });
+    };
+    onDisconnect = () => {
+      dispose();
+      reject(new Error('Browser disconnected before tracing completed'));
+    };
+    cdp.once('Tracing.tracingComplete', onComplete);
+    browser.once('disconnected', onDisconnect);
+  });
+  // Prevent unhandled rejection if the browser disconnects before `await complete.promise`
+  // is reached (e.g. during Tracing.start, page.goto, or Tracing.end).
+  promise.catch(() => {});
+  return { promise, dispose };
 }
 
 export interface RecordHooks {
@@ -117,13 +202,12 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
   const file = resolve(join(args.out, traceFileName(args, ext)));
 
   let browser: Browser | undefined;
+  let complete: TracingCompletion | undefined;
   try {
     browser = await chromium.launch(launchOptions(args));
     log(`chrome ${browser.version()} ${args.headless ? 'headless' : 'headed'}`);
     const cdp = await browser.newBrowserCDPSession();
-    const complete = new Promise<{ stream?: string }>((ok) => {
-      cdp.once('Tracing.tracingComplete', (e) => ok(e as { stream?: string }));
-    });
+    complete = watchTracingComplete(browser, cdp);
     await cdp.send('Tracing.start', tracingParams(args) as never);
     const t0 = performance.now();
     log(`tracing (${args.preset}, ${categories.length} categories), opening ${args.url}`);
@@ -143,18 +227,23 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
     }
 
     await cdp.send('Tracing.end');
-    const done = await complete;
+    const done = await complete.promise;
     const recordedS = (performance.now() - t0) / 1000;
     if (!done.stream) throw new Error('Chrome returned no trace stream');
-    const src = await readStream(cdp, done.stream);
-    const sink = createWriteStream(file, { flags: 'wx' });
-    if (args.format === 'json') await pipeline(src, createGzip(), sink);
-    else await pipeline(src, sink);
+    const src = readStream(cdp, done.stream);
+    try {
+      const sink = createWriteStream(file, { flags: 'wx' });
+      if (args.format === 'json') await pipeline(src, createGzip(), sink);
+      else await pipeline(src, sink);
+    } finally {
+      src.destroy();
+    }
     const { size } = await stat(file);
     const result: TraceResult = { file, bytes: size, recordedS, categories: categories.length };
     if (navError) result.navError = navError;
     return result;
   } finally {
+    complete?.dispose();
     await browser?.close();
   }
 }
