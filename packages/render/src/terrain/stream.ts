@@ -196,7 +196,9 @@ export class TileStreamer {
   constructor(pool: TileJobClient | null, opts: TileStreamerOptions = {}) {
     this.#pool = pool;
     this.#store = opts.store;
-    this.#maxOutstanding = Math.max(4, opts.maxOutstanding ?? 96);
+    const rawMax = opts.maxOutstanding;
+    this.#maxOutstanding =
+      rawMax !== undefined && Number.isFinite(rawMax) ? Math.max(4, Math.floor(rawMax)) : 96;
   }
 
   get pool(): TileJobClient | null {
@@ -256,6 +258,16 @@ export class TileStreamer {
       this.#ringKey = ringKey;
     }
 
+    const safeNowMs = Number.isFinite(nowMs) ? nowMs : performance.now();
+    const safeSelectedCount = Number.isFinite(selectedCount)
+      ? Math.min(selected.length, Math.max(0, Math.floor(selectedCount)))
+      : selected.length;
+    const safePrefetchCount = prefetch
+      ? Number.isFinite(prefetchCount)
+        ? Math.min(prefetch.length, Math.max(0, Math.floor(prefetchCount)))
+        : prefetch.length
+      : 0;
+
     const wanted = this.#wanted;
     wanted.clear();
     const exactLayers = this.#exactLayers;
@@ -270,7 +282,7 @@ export class TileStreamer {
     // 1. Touch resident tiles & nearest resident ancestors; collect missing tiles and track
     //    fallback-only dependency counts so ready leaves can safely replace fallbacks once
     //    their dependents are covered (preventing cache-pinning deadlocks).
-    for (let i = 0; i < selectedCount; i++) {
+    for (let i = 0; i < safeSelectedCount; i++) {
       const sel = selected[i] as SelectedTile;
       const keyStr = tileKeyString(sel.key);
       const exact = cache.touchByString(keyStr, ringKey, frame);
@@ -326,8 +338,8 @@ export class TileStreamer {
     //     checks so current-frame LRU pinning is untouched and active tiles keep priority.
     //     Surrounding MAX_LEVEL horizon roots (only when cache.capacity >= 64) are kept touched
     //     and prioritized ahead of prefetch children so camera whips never expose empty holes.
-    if (prefetch && prefetchCount > 0) {
-      for (let i = 0; i < prefetchCount; i++) {
+    if (prefetch && safePrefetchCount > 0) {
+      for (let i = 0; i < safePrefetchCount; i++) {
         const pf = prefetch[i] as SelectedTile;
         const pfStr = tileKeyString(pf.key);
         const isSurroundRoot = cache.capacity >= 64 && pf.key.level === MAX_LEVEL;
@@ -406,7 +418,7 @@ export class TileStreamer {
           }
           continue;
         }
-        if (item.isPrefetch && cache.capacity <= selectedCount) {
+        if (item.isPrefetch && cache.capacity <= safeSelectedCount) {
           this.#ready.delete(item.keyStr);
           this.stats.staleDropped++;
           continue;
@@ -462,7 +474,7 @@ export class TileStreamer {
         } else {
           this.#prefetchedKeys.delete(item.keyStr);
           uploadedVisibleThisFrame++;
-          const dt = Math.max(0, nowMs - item.requestedAtMs);
+          const dt = Math.max(0, safeNowMs - item.requestedAtMs);
           this.stats.lastRequestToVisibleMs = dt;
           this.stats.totalRequestToVisibleMs += dt;
           this.stats.visibleSamples++;
@@ -508,9 +520,9 @@ export class TileStreamer {
           }
         }
         const retryAt = this.#failedUntil.get(entry.keyStr);
-        if (retryAt !== undefined && nowMs < retryAt) continue;
+        if (retryAt !== undefined && safeNowMs < retryAt) continue;
 
-        this.#requestTile(entry, ringKey, nowMs);
+        this.#requestTile(entry, ringKey, safeNowMs);
       }
       this.#wantedList.length = 0;
     }
@@ -524,7 +536,7 @@ export class TileStreamer {
     let fallbackDraws = 0;
     let missingDraws = 0;
 
-    for (let i = 0; i < selectedCount; i++) {
+    for (let i = 0; i < safeSelectedCount; i++) {
       const sel = selected[i] as SelectedTile;
       const exact = cache.touch(sel.key, ringKey, frame);
       if (exact) {
@@ -678,10 +690,18 @@ export class TileStreamer {
         this.#inFlight.delete(entry.keyStr);
         return;
       }
-      const { id, result } = this.#pool.submit(
-        { kind: 'genTile', ringKey, key: entry.key },
-        req.priority,
-      );
+      let submitted: { id: number; result: Promise<GenResult> };
+      try {
+        submitted = this.#pool.submit({ kind: 'genTile', ringKey, key: entry.key }, req.priority);
+      } catch (err) {
+        this.#inFlight.delete(entry.keyStr);
+        this.stats.inFlight = this.#inFlight.size;
+        this.stats.failed++;
+        this.#failedUntil.set(entry.keyStr, performance.now() + 2000);
+        obs.error(err, { kind: 'terrain.tile', key: entry.keyStr });
+        return;
+      }
+      const { id, result } = submitted;
       req.id = id;
       result.then(
         (res) => {
@@ -689,7 +709,11 @@ export class TileStreamer {
           this.#inFlight.delete(entry.keyStr);
           if (res.kind !== 'tile') return;
           this.stats.completed++;
-          this.#store?.put(ringKey, res.data);
+          try {
+            this.#store?.put(ringKey, res.data);
+          } catch {
+            // Best-effort persistent cache must not drop completed tile uploads.
+          }
           this.#ready.set(entry.keyStr, {
             data: res.data,
             keyStr: entry.keyStr,
