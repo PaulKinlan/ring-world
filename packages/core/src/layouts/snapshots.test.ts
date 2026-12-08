@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   emptyInputState,
   INPUT_BUTTONS,
+  INPUT_OFFSETS,
   INPUT_SNAPSHOT_BYTES,
   readInput,
   writeInput,
@@ -26,6 +27,9 @@ describe('input snapshot', () => {
       lookAccumX: 1e9 + 0.25,
       lookAccumY: -42,
       wheelAccum: 3,
+      jumpPresses: 5,
+      flyTogglePresses: 2,
+      surveyPresses: 11,
     };
     writeInput(v, s);
     const out = emptyInputState();
@@ -40,6 +44,57 @@ describe('input snapshot', () => {
     const out = emptyInputState();
     expect(readInput(v, out)).toBe(true);
     expect(out.wheelAccum).toBe(7);
+  });
+
+  it('wraps discrete press counters as uint32 values', () => {
+    const v = snapshotViews(new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES));
+    const s = {
+      ...emptyInputState(),
+      jumpPresses: 0xffff_ffff,
+      flyTogglePresses: 0x1_0000_0000,
+      surveyPresses: 0x1_0000_0003,
+    };
+    writeInput(v, s);
+    const out = emptyInputState();
+    expect(readInput(v, out)).toBe(true);
+    expect(out.jumpPresses).toBe(0xffff_ffff);
+    expect(out.flyTogglePresses).toBe(0);
+    expect(out.surveyPresses).toBe(3);
+    // Unsigned delta across uint32 wraparound stays exact.
+    expect((0 - out.jumpPresses) >>> 0).toBe(1);
+  });
+
+  it('input fields do not overlap, are aligned, and fit the 64-byte buffer', () => {
+    const entries = [
+      { key: 'seq', offset: INPUT_OFFSETS.seq, size: 4 },
+      { key: 'buttons', offset: INPUT_OFFSETS.buttons, size: 4 },
+      { key: 'timeMs', offset: INPUT_OFFSETS.timeMs, size: 8 },
+      { key: 'moveX', offset: INPUT_OFFSETS.moveX, size: 4 },
+      { key: 'moveY', offset: INPUT_OFFSETS.moveY, size: 4 },
+      { key: 'lookAccumX', offset: INPUT_OFFSETS.lookAccumX, size: 8 },
+      { key: 'lookAccumY', offset: INPUT_OFFSETS.lookAccumY, size: 8 },
+      { key: 'wheelAccum', offset: INPUT_OFFSETS.wheelAccum, size: 8 },
+      { key: 'jumpPresses', offset: INPUT_OFFSETS.jumpPresses, size: 4 },
+      { key: 'flyTogglePresses', offset: INPUT_OFFSETS.flyTogglePresses, size: 4 },
+      { key: 'surveyPresses', offset: INPUT_OFFSETS.surveyPresses, size: 4 },
+    ] as const;
+    expect(entries.length).toBe(Object.keys(INPUT_OFFSETS).length);
+    const sorted = [...entries].sort((a, b) => a.offset - b.offset);
+    let prevEnd = 0;
+    let prevKey = '';
+    for (const cur of sorted) {
+      expect(cur.offset % cur.size, `${cur.key} alignment`).toBe(0);
+      expect(cur.offset + cur.size, `${cur.key} fits buffer`).toBeLessThanOrEqual(
+        INPUT_SNAPSHOT_BYTES,
+      );
+      if (prevKey) {
+        expect(cur.offset, `${cur.key} does not overlap ${prevKey}`).toBeGreaterThanOrEqual(
+          prevEnd,
+        );
+      }
+      prevEnd = cur.offset + cur.size;
+      prevKey = cur.key;
+    }
   });
 });
 
