@@ -10,6 +10,7 @@ import {
   featureRefKey,
   type RingPos,
   type SurveyResult,
+  type WorldAddress,
 } from '@arcward/core';
 import { h, setText } from '../../dom.ts';
 import type { Panel, UiRing } from '../../types.ts';
@@ -23,9 +24,13 @@ import { estimateSurveyHitPos } from '../waypoints/project.ts';
 import { formatSurveyReadout } from './format.ts';
 import {
   buildSurveyPointUrl,
+  computeLocalSectorPinDelta,
   computePinDelta,
+  estimateLocalSectorPinPos,
   formatScaleHint,
   formatSurveyOrientation,
+  type LocalSectorPinPos,
+  lookToRadians,
   MAX_SURVEY_PINS,
   pushSurveyPin,
   type SurveyPin,
@@ -348,6 +353,8 @@ const panel: Panel = {
     let capturedYaw: number | null = null;
     let capturedPitch: number | null = null;
     let capturedHitPos: RingPos | null = null;
+    let capturedLocalPos: LocalSectorPinPos | null = null;
+    let capturedAddress: WorldAddress | null = null;
     let currentLabel = '';
     let currentPointUrl: string | null = null;
     let pins: SurveyPin[] = [];
@@ -364,7 +371,9 @@ const panel: Panel = {
       const delta =
         latest?.pos && refPin?.pos
           ? computePinDelta(refPin.pos, latest.pos, state.ring.radiusM, state.ring.circumferenceM)
-          : null;
+          : latest?.localPos && refPin?.localPos
+            ? computeLocalSectorPinDelta(refPin.localPos, latest.localPos)
+            : null;
       deltaLine.hidden = delta === null;
       if (delta) setText(deltaLine, delta.text);
 
@@ -497,6 +506,8 @@ const panel: Panel = {
           capturedYaw = null;
           capturedPitch = null;
           capturedHitPos = null;
+          capturedLocalPos = null;
+          capturedAddress = null;
           currentLabel = '';
           currentPointUrl = null;
           copyField.hidden = true;
@@ -512,6 +523,7 @@ const panel: Panel = {
 
         if (surveyChanged) {
           copyField.hidden = true;
+          capturedAddress = state.address;
           if (api.readViewSnapshot?.(viewScratch)) {
             capturedViewPos = {
               ts0: viewScratch.ts0,
@@ -522,9 +534,10 @@ const panel: Panel = {
             capturedYaw = viewScratch.yaw;
             capturedPitch = viewScratch.pitch;
           } else {
+            const addrLook = lookToRadians(state.address.look);
             capturedViewPos = null;
-            capturedYaw = null;
-            capturedPitch = null;
+            capturedYaw = addrLook?.yaw ?? null;
+            capturedPitch = addrLook?.pitch ?? null;
           }
           capturedHitPos =
             survey.kind !== 'sky' && survey.distanceM !== undefined && capturedViewPos
@@ -539,18 +552,30 @@ const panel: Panel = {
                   state.ring.circumferenceM,
                 )
               : null;
+          capturedLocalPos =
+            survey.kind !== 'sky' && capturedHitPos === null
+              ? estimateLocalSectorPinPos(
+                  state.address,
+                  capturedYaw,
+                  capturedPitch,
+                  survey.distanceM,
+                  state.ring.radiusM,
+                  state.ring.circumferenceM,
+                )
+              : null;
         }
 
         const resolvedPos = resolveHitPos(survey);
         const origin = api.origin ?? win?.location.origin ?? location.origin;
         const nextPointUrl = buildSurveyPointUrl(
           origin,
-          state.address,
+          capturedAddress ?? state.address,
           survey,
           capturedViewPos,
           resolvedPos,
           state.ring.radiusM,
           state.ring.circumferenceM,
+          capturedLocalPos,
         );
         const posRefined =
           !surveyChanged && pins[0]?.survey === survey && pins[0].pos !== resolvedPos;
@@ -628,7 +653,13 @@ const panel: Panel = {
           if (surveyChanged || pins[0]?.survey !== survey) {
             pins = pushSurveyPin(
               pins,
-              { survey, label: currentLabel, distance: f.distance, pos: resolvedPos },
+              {
+                survey,
+                label: currentLabel,
+                distance: f.distance,
+                pos: resolvedPos,
+                localPos: capturedLocalPos,
+              },
               MAX_SURVEY_PINS,
             );
             compareIndex = 1;

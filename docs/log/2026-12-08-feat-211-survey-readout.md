@@ -14,8 +14,8 @@ Strictly additive changes inside `packages/ui/src/panels/survey-readout/` (zero 
    - `buildSurveyPointUrl(...)`: produces a canonical shareable URL via `@arcward/address` (`decodeSector` validated, `formatAddress` encoded, preserving `ring`, `t`, `gen`, `overrides`, and `flags` while omitting viewer `look`/`alt`). When the hit lies in the viewer's current addressed sector with known `(x, y)`, `viewPos`, and `hitPos`, computes exact seam-wrapped `<x>,<y>` offsets in km using `deltaPosS`; cross-sector hits emit `/r/<ring>/<sector>` without inventing an unverified sector size (follow-up note: exposing optional `sectorSizeM` on `UiRing` would enable cross-sector `<x>,<y>` offsets too).
    - `pushSurveyPin(...)` / `computePinDelta(...)`: maintains up to `MAX_SURVEY_PINS = 3` newest-first in-memory pins and computes shortest wrapped horizontal surface span (`Math.hypot(deltaPosS, du)`) plus signed height delta (`Δh = to.h - from.h`), clamping `< 1e-3 m` float64 noise to `0 m`.
 2. **[`panel.ts`](../../packages/ui/src/panels/survey-readout/panel.ts)**:
-   - Captures viewer `(pos, yaw, pitch)` and estimates hit position via `estimateSurveyHitPos` on non-sky surveys whenever `api.readViewSnapshot` succeeds (keeping the `Mark` button gated on `explore`).
-   - Displays compact `Bearing` row, muted `.aw-survey-scale` sub-line beneath `Distance`, a `Copy link` action below `dl.aw-facts` (so `Clear` remains the first connected `<button>` in the header row) reusing the `share` panel's `api.copyText` + readonly selectable fallback `<input>` with stale-promise guards, and a pre-allocated 3-row recent-pins history list with clickable comparison anchor buttons (`aria-pressed`) and live `Span: … · Δh: …` delta.
+   - Captures viewer `(pos, yaw, pitch)` and estimates hit position via `estimateSurveyHitPos` on non-sky surveys whenever `api.readViewSnapshot` succeeds (keeping the `Mark` button gated on `explore`), and falls back cleanly to `state.address.look` (`lookToRadians`) + sector-local tangent projection (`estimateLocalSectorPinPos` / `computeLocalSectorPinDelta`) when `api.readViewSnapshot` is absent (default HUD without `?flags=ui-atlas-and-waypoints`, caught during live Cloudflare preview spot-check of `5e7d77a`). Captures `state.address` at survey time so walking afterward does not shift copied coordinates.
+   - Displays compact `Bearing` row, muted `.aw-survey-scale` sub-line beneath `Distance`, a `Copy link` action below `dl.aw-facts` (so `Clear` remains the first connected `<button>` in the header row) reusing the `share` panel's `api.copyText` + readonly selectable fallback `<input>` with stale-promise guards, and a pre-allocated 3-row recent-pins history list with clickable comparison anchor buttons (`aria-pressed`) and live `Span: … · Δh: …` delta (omitting `Δh` rather than guessing viewer altitude change when moving without `readViewSnapshot`).
    - Refines `pins[0]` in place if an accompanying `atlas` snapshot delivers exact feature coordinates; resets pin history and hides the fallback input on ring changes; preserves pins across temporary `Clear` dismissal within the same ring.
    - Keeps `format.ts` (`formatSurveyReadout`) output shape untouched for backward compatibility.
    - Uses existing WCAG 2.2 AA overlay palette tokens (`--aw-text`, `--aw-dim`, `--aw-accent`, `--aw-line`, `--aw-surface-hi`) and `forced-colors` border highlight.
@@ -28,12 +28,12 @@ Strictly additive changes inside `packages/ui/src/panels/survey-readout/` (zero 
 - `pnpm exec biome check packages/ui/src/panels/survey-readout/` — pass (`0` errors / warnings)
 - `pnpm --filter @arcward/ui exec tsc --noEmit -p tsconfig.json` — pass
 - `node tools/check/src/cli.ts` — pass (layers, imports, determinism, task files, wgsl)
-- `pnpm --filter @arcward/ui exec vitest run --project node` — **7/7 files, 34/34 tests pass (`194 ms`)** (`format.test.ts` `5/5`, `3 ms`; `theodolite.test.ts` `5/5`, `5 ms`)
-- `pnpm --filter @arcward/web build` — **pass (`305 ms`)**
-- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/survey-readout/panel.browser.test.ts src/a11y.browser.test.ts src/mount.browser.test.ts` — **3/3 files, 23/23 tests pass (`4.21 s`)**:
-  - `src/panels/survey-readout/panel.browser.test.ts` — `4/4` (`87 ms`)
-  - `src/a11y.browser.test.ts` — `3/3` (`166 ms`)
-  - `src/mount.browser.test.ts` — `16/16` (`2.70 s`): `ui panel survey-readout: 0.0002 ms/frame` (budget `0.2 ms/frame`), `ui: 0.102 ms/pass` (`0.0068 ms/frame`), `ui cold mount (dev:true): 0.730 ms`
+- `pnpm --filter @arcward/ui exec vitest run --project node` — **7/7 files, 35/35 tests pass (`211 ms`)** (`format.test.ts` `5/5`, `3 ms`; `theodolite.test.ts` `6/6`, `5 ms`)
+- `pnpm --filter @arcward/web build` — **pass (`287 ms`)**
+- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/survey-readout/panel.browser.test.ts src/a11y.browser.test.ts src/mount.browser.test.ts` — **3/3 files, 24/24 tests pass (`3.87 s`)**:
+  - `src/panels/survey-readout/panel.browser.test.ts` — `5/5` (`95 ms`)
+  - `src/a11y.browser.test.ts` — `3/3` (`163 ms`)
+  - `src/mount.browser.test.ts` — `16/16` (`2.70 s`): `ui panel survey-readout: 0.0006 ms/frame` (budget `0.2 ms/frame`), `ui: 0.104 ms/pass` (`0.0070 ms/frame`), `ui cold mount (dev:true): 0.790 ms`
 
 ## Scope notes / left for follow-up
 

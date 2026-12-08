@@ -3,11 +3,14 @@ import { CIRC_QUANTUM_M, TILE_BASE_M, type WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   buildSurveyPointUrl,
+  computeLocalSectorPinDelta,
   computePinDelta,
+  estimateLocalSectorPinPos,
   formatElevationPitch,
   formatRingBearing,
   formatScaleHint,
   formatSurveyOrientation,
+  lookToRadians,
   MAX_SURVEY_PINS,
   pushSurveyPin,
   type SurveyPin,
@@ -165,5 +168,68 @@ describe('survey-readout Pocket Theodolite helpers (#211)', () => {
       C,
     );
     expect(flat?.text).toBe('Span: 0 m · Δh: 0 m');
+  });
+
+  it('falls back to address.look and sector-local projection when readViewSnapshot is absent', () => {
+    const sector = encodeSector(5, 0);
+    const C = CIRC_QUANTUM_M * 4;
+    const R = C / (Math.PI * 2);
+    const lookA = lookToRadians([0, 0]);
+    const lookB = lookToRadians([90, 30]);
+    expect(lookToRadians(undefined)).toBeNull();
+    expect(lookA).toEqual({ yaw: 0, pitch: 0 });
+
+    const addr: WorldAddress = {
+      ring: 'amber-hollow',
+      sector,
+      x: 2,
+      y: 1,
+      overrides: {},
+      flags: [],
+    };
+    const localA = estimateLocalSectorPinPos(
+      addr,
+      lookA?.yaw ?? null,
+      lookA?.pitch ?? null,
+      300,
+      R,
+      C,
+    );
+    const localB = estimateLocalSectorPinPos(
+      addr,
+      lookB?.yaw ?? null,
+      lookB?.pitch ?? null,
+      200,
+      R,
+      C,
+    );
+    expect(localA).not.toBeNull();
+    expect(localB).not.toBeNull();
+    if (!localA || !localB) throw new Error('expected local sector positions');
+
+    const url = buildSurveyPointUrl(
+      'https://arcward.app',
+      addr,
+      { kind: 'ground', sector, distanceM: 300 },
+      null,
+      null,
+      R,
+      C,
+      localA,
+    );
+    expect(parseAddress(url ?? '')).toMatchObject({ ring: 'amber-hollow', sector, x: 2.3, y: 1 });
+
+    // Same vantage point preserves exact Δh (200 * sin(30°) = +100 m).
+    const sameVantage = computeLocalSectorPinDelta(localA, localB);
+    expect(sameVantage?.deltaHM).toBeCloseTo(100, 6);
+    expect(sameVantage?.text).toContain('Δh: +100 m');
+
+    // Moving the viewer omits Δh rather than guessing unknown viewer elevation change.
+    const movedAddr: WorldAddress = { ...addr, x: 2.5 };
+    const localMoved = estimateLocalSectorPinPos(movedAddr, 0, 0, 100, R, C);
+    if (!localMoved) throw new Error('expected moved local sector position');
+    const movedDelta = computeLocalSectorPinDelta(localA, localMoved);
+    expect(movedDelta?.deltaHM).toBeNull();
+    expect(movedDelta?.text).toBe('Span: 300 m');
   });
 });

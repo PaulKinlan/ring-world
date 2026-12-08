@@ -293,4 +293,78 @@ describe('survey-readout', () => {
     expect(el.querySelector<HTMLElement>('.aw-survey-history')?.hidden).toBe(true);
     expect(field?.hidden).toBe(true);
   });
+
+  it('shows bearing, Copy link coordinates, and same-vantage delta from state.address when readViewSnapshot is omitted', async () => {
+    const sector = encodeSector(4, -1);
+    const copyText = vi.fn().mockResolvedValue(undefined);
+    const { ui, panel } = mountFake({
+      origin: 'https://arcward.app',
+      copyText,
+      initial: {
+        ring: {
+          name: 'amber-hollow',
+          ringClass: 'class-b',
+          radiusM: 347_000_000,
+          widthM: 14_400_000,
+          dayLengthS: 43_200,
+          gravityG: 0.74,
+        },
+        address: {
+          ring: 'amber-hollow',
+          sector,
+          x: 1,
+          y: 2,
+          look: [0, 42],
+          overrides: {},
+          flags: [],
+        },
+        dayFraction: 0.45,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+    });
+    const el = panel('survey-readout');
+
+    // Arch hit without readViewSnapshot displays bearing from state.address.look.
+    ui.update({ survey: { kind: 'arch', sector, material: 2, distanceM: 465_000_000 } });
+    ui.flush();
+    expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe(
+      '000° Spinward · +42° up-arch',
+    );
+
+    // Two ground hits from the same vantage compute exact <x>,<y> link and Span + Δh.
+    ui.update({
+      address: {
+        ring: 'amber-hollow',
+        sector,
+        x: 1,
+        y: 2,
+        look: [0, 0],
+        overrides: {},
+        flags: [],
+      },
+      survey: { kind: 'ground', sector, material: 2, distanceM: 300 },
+    });
+    ui.flush();
+    el.querySelector<HTMLButtonElement>('.aw-copy-point-btn')?.click();
+    await vi.waitFor(() => expect(copyText).toHaveBeenCalledTimes(1));
+    expect(copyText).toHaveBeenCalledWith(`https://arcward.app/r/amber-hollow/${sector}/1.3,2`);
+
+    ui.update({
+      address: {
+        ring: 'amber-hollow',
+        sector,
+        x: 1,
+        y: 2,
+        look: [90, 30],
+        overrides: {},
+        flags: [],
+      },
+      survey: { kind: 'ground', sector, material: 3, distanceM: 200 },
+    });
+    ui.flush();
+    expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe('090° Rimward (+u) · +30° up');
+    expect(el.querySelector('.aw-survey-delta')?.textContent).toContain('Δh: +100 m');
+  });
 });
