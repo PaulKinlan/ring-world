@@ -1,0 +1,805 @@
+// Compact RLE + sparse-bitmask binary base64url codec for crash replays (<= 3,584 B cap, #181).
+import type { Condition, LightScheme, RingSpec } from '@arcward/core';
+import type { ViewMode } from '../core/types.ts';
+import {
+  CRASH_REPLAY_FORMAT_VERSION,
+  CRASH_REPLAY_MAX_ENCODED_BYTES,
+  type CrashReplayAnchor,
+  type CrashReplayTick,
+  type CrashReplayTrace,
+} from './types.ts';
+
+const MAGIC_0 = 0x41; // 'A'
+const MAGIC_1 = 0x52; // 'R'
+const MAX_RAW_BYTES = Math.floor((CRASH_REPLAY_MAX_ENCODED_BYTES * 3) / 4); // 2,688 raw bytes -> 3,584 base64url chars
+const MAX_RLE_RUN = 128;
+
+const TICK_BIT_BUTTONS = 1 << 0;
+const TICK_BIT_MOVE = 1 << 1;
+const TICK_BIT_LOOK = 1 << 2;
+const TICK_BIT_WHEEL = 1 << 3;
+const TICK_BIT_PRESSES = 1 << 4;
+const TICK_BIT_DT = 1 << 5;
+const TICK_BIT_MARKERS = 1 << 6;
+const TICK_BIT_RLE = 1 << 7;
+
+const PRESS_BIT_JUMP = 1 << 0;
+const PRESS_BIT_FLY = 1 << 1;
+const PRESS_BIT_SURVEY = 1 << 2;
+
+const MARKER_BIT_MODE = 1 << 0;
+const MARKER_BIT_MODE_FLY = 1 << 1;
+const MARKER_BIT_FLY_SPEED = 1 << 2;
+
+const CONDITIONS: readonly Condition[] = ['pristine', 'weathered', 'failing', 'wrecked'];
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const B64_DECODE = new Int16Array(128).fill(-1);
+for (let i = 0; i < B64_ALPHABET.length; i++) {
+  B64_DECODE[B64_ALPHABET.charCodeAt(i)] = i;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+class ByteWriter {
+  #buf: Uint8Array;
+  #view: DataView;
+  #len = 0;
+
+  constructor(initial = 512) {
+    this.#buf = new Uint8Array(initial);
+    this.#view = new DataView(this.#buf.buffer);
+  }
+
+  get length(): number {
+    return this.#len;
+  }
+
+  #grow(extra: number): void {
+    const need = this.#len + extra;
+    if (need <= this.#buf.length) return;
+    let nextCap = this.#buf.length * 2;
+    while (nextCap < need) nextCap *= 2;
+    const next = new Uint8Array(nextCap);
+    next.set(this.#buf.subarray(0, this.#len));
+    this.#buf = next;
+    this.#view = new DataView(this.#buf.buffer);
+  }
+
+  u8(v: number): void {
+    this.#grow(1);
+    this.#buf[this.#len++] = v & 0xff;
+  }
+
+  i8(v: number): void {
+    this.#grow(1);
+    this.#view.setInt8(this.#len++, v);
+  }
+
+  u16(v: number): void {
+    this.#grow(2);
+    this.#view.setUint16(this.#len, v & 0xffff, true);
+    this.#len += 2;
+  }
+
+  u32(v: number): void {
+    this.#grow(4);
+    this.#view.setUint32(this.#len, v >>> 0, true);
+    this.#len += 4;
+  }
+
+  u64(v: bigint): void {
+    this.#grow(8);
+    this.#view.setBigUint64(this.#len, BigInt.asUintN(64, v), true);
+    this.#len += 8;
+  }
+
+  f32(v: number): void {
+    this.#grow(4);
+    this.#view.setFloat32(this.#len, v, true);
+    this.#len += 4;
+  }
+
+  f64(v: number): void {
+    this.#grow(8);
+    this.#view.setFloat64(this.#len, v, true);
+    this.#len += 8;
+  }
+
+  varUint(v: number): void {
+    let n = v >>> 0;
+    while (n >= 0x80) {
+      this.u8((n & 0x7f) | 0x80);
+      n >>>= 7;
+    }
+    this.u8(n);
+  }
+
+  varSint(v: number): void {
+    const s = v | 0;
+    const zigzag = ((s << 1) ^ (s >> 31)) >>> 0;
+    this.varUint(zigzag);
+  }
+
+  str(s: string): void {
+    const bytes = textEncoder.encode(s);
+    this.varUint(bytes.length);
+    this.#grow(bytes.length);
+    this.#buf.set(bytes, this.#len);
+    this.#len += bytes.length;
+  }
+
+  bytes(src: Uint8Array): void {
+    this.#grow(src.length);
+    this.#buf.set(src, this.#len);
+    this.#len += src.length;
+  }
+
+  finish(): Uint8Array {
+    return this.#buf.subarray(0, this.#len);
+  }
+}
+
+class ByteReader {
+  readonly #buf: Uint8Array;
+  readonly #view: DataView;
+  #off = 0;
+
+  constructor(buf: Uint8Array) {
+    this.#buf = buf;
+    this.#view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+
+  get remaining(): number {
+    return this.#buf.length - this.#off;
+  }
+
+  #ensure(n: number): void {
+    if (n < 0 || this.#off + n > this.#buf.length) {
+      throw new Error('truncated crash replay payload');
+    }
+  }
+
+  u8(): number {
+    this.#ensure(1);
+    return this.#buf[this.#off++] as number;
+  }
+
+  i8(): number {
+    this.#ensure(1);
+    const v = this.#view.getInt8(this.#off);
+    this.#off += 1;
+    return v;
+  }
+
+  u16(): number {
+    this.#ensure(2);
+    const v = this.#view.getUint16(this.#off, true);
+    this.#off += 2;
+    return v;
+  }
+
+  u32(): number {
+    this.#ensure(4);
+    const v = this.#view.getUint32(this.#off, true);
+    this.#off += 4;
+    return v;
+  }
+
+  u64(): bigint {
+    this.#ensure(8);
+    const v = this.#view.getBigUint64(this.#off, true);
+    this.#off += 8;
+    return v;
+  }
+
+  f32(): number {
+    this.#ensure(4);
+    const v = this.#view.getFloat32(this.#off, true);
+    this.#off += 4;
+    return v;
+  }
+
+  f64(): number {
+    this.#ensure(8);
+    const v = this.#view.getFloat64(this.#off, true);
+    this.#off += 8;
+    return v;
+  }
+
+  varUint(): number {
+    let result = 0;
+    let shift = 0;
+    for (let i = 0; i < 5; i++) {
+      const b = this.u8();
+      result |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) return result >>> 0;
+      shift += 7;
+    }
+    throw new Error('varint overflow in crash replay payload');
+  }
+
+  varSint(): number {
+    const z = this.varUint();
+    return (z >>> 1) ^ -(z & 1);
+  }
+
+  str(): string {
+    const len = this.varUint();
+    this.#ensure(len);
+    const slice = this.#buf.subarray(this.#off, this.#off + len);
+    this.#off += len;
+    return textDecoder.decode(slice);
+  }
+}
+
+function encodeBase64Url(bytes: Uint8Array): string {
+  const len = bytes.length;
+  let out = '';
+  let i = 0;
+  for (; i + 2 < len; i += 3) {
+    const n =
+      ((bytes[i] as number) << 16) | ((bytes[i + 1] as number) << 8) | (bytes[i + 2] as number);
+    out +=
+      B64_ALPHABET.charAt((n >>> 18) & 63) +
+      B64_ALPHABET.charAt((n >>> 12) & 63) +
+      B64_ALPHABET.charAt((n >>> 6) & 63) +
+      B64_ALPHABET.charAt(n & 63);
+  }
+  const rem = len - i;
+  if (rem === 1) {
+    const n = bytes[i] as number;
+    out += B64_ALPHABET.charAt((n >>> 2) & 63) + B64_ALPHABET.charAt((n << 4) & 63);
+  } else if (rem === 2) {
+    const n = ((bytes[i] as number) << 8) | (bytes[i + 1] as number);
+    out +=
+      B64_ALPHABET.charAt((n >>> 10) & 63) +
+      B64_ALPHABET.charAt((n >>> 4) & 63) +
+      B64_ALPHABET.charAt((n << 2) & 63);
+  }
+  return out;
+}
+
+function decodeBase64Url(str: string): Uint8Array {
+  if (typeof str !== 'string' || str.length === 0) {
+    throw new Error('empty crash replay string');
+  }
+  const rem = str.length & 3;
+  if (rem === 1) throw new Error('invalid base64url length in crash replay');
+  const outLen = (str.length >>> 2) * 3 + (rem === 2 ? 1 : rem === 3 ? 2 : 0);
+  const out = new Uint8Array(outLen);
+
+  const readChar = (idx: number): number => {
+    const code = str.charCodeAt(idx);
+    if (code >= 128) throw new Error('invalid base64url character in crash replay');
+    const val = B64_DECODE[code] ?? -1;
+    if (val < 0) throw new Error('invalid base64url character in crash replay');
+    return val;
+  };
+
+  let oi = 0;
+  let i = 0;
+  const full = str.length - rem;
+  for (; i < full; i += 4) {
+    const n =
+      (readChar(i) << 18) | (readChar(i + 1) << 12) | (readChar(i + 2) << 6) | readChar(i + 3);
+    out[oi++] = (n >>> 16) & 0xff;
+    out[oi++] = (n >>> 8) & 0xff;
+    out[oi++] = n & 0xff;
+  }
+  if (rem === 2) {
+    const n = (readChar(i) << 6) | readChar(i + 1);
+    out[oi++] = (n >>> 4) & 0xff;
+  } else if (rem === 3) {
+    const n = (readChar(i) << 12) | (readChar(i + 1) << 6) | readChar(i + 2);
+    out[oi++] = (n >>> 10) & 0xff;
+    out[oi++] = (n >>> 2) & 0xff;
+  }
+  return out;
+}
+
+function writeRingSpec(w: ByteWriter, spec: RingSpec): void {
+  w.str(spec.gen);
+  w.str(spec.name);
+  w.u64(spec.seed);
+  w.str(spec.ringClass);
+  w.f64(spec.radiusM);
+  w.f64(spec.widthM);
+  w.f64(spec.circumferenceM);
+  w.f64(spec.gravityG);
+  w.f64(spec.spinMps);
+  w.f64(spec.rotationS);
+
+  w.str(spec.star.starClass);
+  w.f64(spec.star.luminositySun);
+  w.f64(spec.star.colorRGB[0]);
+  w.f64(spec.star.colorRGB[1]);
+  w.f64(spec.star.colorRGB[2]);
+  w.f64(spec.star.angularRadiusRad);
+
+  if (spec.light.kind === 'squares') {
+    w.u8(0);
+    w.f64(spec.light.plates.count);
+    w.f64(spec.light.plates.plateRadiusM);
+    w.f64(spec.light.plates.angularLength);
+    w.f64(spec.light.plates.periodS);
+    w.f64(spec.light.plates.phase);
+  } else if (spec.light.kind === 'orbital') {
+    w.u8(1);
+    w.f64(spec.light.orbit.tiltRad);
+    w.f64(spec.light.orbit.dayLengthS);
+    w.f64(spec.light.orbit.phase);
+  } else {
+    w.u8(2);
+    w.u8(spec.light.artificial.kind === 'track-sun' ? 1 : 0);
+    w.f64(spec.light.artificial.dayLengthS);
+    w.f64(spec.light.artificial.phase);
+    w.f64(spec.light.artificial.condition);
+  }
+
+  w.f64(spec.oceanFraction);
+  w.f64(spec.atmosphere.density);
+  w.f64(spec.atmosphere.tintRGB[0]);
+  w.f64(spec.atmosphere.tintRGB[1]);
+  w.f64(spec.atmosphere.tintRGB[2]);
+  w.f64(spec.atmosphere.haze);
+
+  const condIdx = CONDITIONS.indexOf(spec.condition);
+  w.u8(Math.max(condIdx, 0));
+  w.f64(spec.rimWallHeightM);
+}
+
+function readRingSpec(r: ByteReader): RingSpec {
+  const gen = r.str();
+  const name = r.str();
+  const seed = r.u64();
+  const ringClass = r.str();
+  const radiusM = r.f64();
+  const widthM = r.f64();
+  const circumferenceM = r.f64();
+  const gravityG = r.f64();
+  const spinMps = r.f64();
+  const rotationS = r.f64();
+
+  const starClass = r.str();
+  const luminositySun = r.f64();
+  const sr = r.f64();
+  const sg = r.f64();
+  const sb = r.f64();
+  const angularRadiusRad = r.f64();
+
+  const lightTag = r.u8();
+  let light: LightScheme;
+  if (lightTag === 0) {
+    light = {
+      kind: 'squares',
+      plates: {
+        count: r.f64(),
+        plateRadiusM: r.f64(),
+        angularLength: r.f64(),
+        periodS: r.f64(),
+        phase: r.f64(),
+      },
+    };
+  } else if (lightTag === 1) {
+    light = {
+      kind: 'orbital',
+      orbit: {
+        tiltRad: r.f64(),
+        dayLengthS: r.f64(),
+        phase: r.f64(),
+      },
+    };
+  } else if (lightTag === 2) {
+    const artKind = r.u8();
+    light = {
+      kind: 'artificial',
+      artificial: {
+        kind: artKind === 1 ? 'track-sun' : 'axis-line',
+        dayLengthS: r.f64(),
+        phase: r.f64(),
+        condition: r.f64(),
+      },
+    };
+  } else {
+    throw new Error(`unknown light scheme tag ${lightTag} in crash replay`);
+  }
+
+  const oceanFraction = r.f64();
+  const density = r.f64();
+  const ar = r.f64();
+  const ag = r.f64();
+  const ab = r.f64();
+  const haze = r.f64();
+
+  const condIdx = r.u8();
+  const condition = CONDITIONS[condIdx];
+  if (!condition) throw new Error(`invalid ring condition tag ${condIdx} in crash replay`);
+  const rimWallHeightM = r.f64();
+
+  return {
+    gen,
+    name,
+    seed,
+    ringClass,
+    radiusM,
+    widthM,
+    circumferenceM,
+    gravityG,
+    spinMps,
+    rotationS,
+    star: {
+      starClass,
+      luminositySun,
+      colorRGB: [sr, sg, sb],
+      angularRadiusRad,
+    },
+    light,
+    oceanFraction,
+    atmosphere: {
+      density,
+      tintRGB: [ar, ag, ab],
+      haze,
+    },
+    condition,
+    rimWallHeightM,
+  };
+}
+
+function writeAnchor(w: ByteWriter, anchor: CrashReplayAnchor, tickOffset: number): void {
+  w.u8(MAGIC_0);
+  w.u8(MAGIC_1);
+  w.u8(CRASH_REPLAY_FORMAT_VERSION);
+  w.u8(anchor.mode === 'fly' ? 1 : 0);
+
+  writeRingSpec(w, anchor.spec);
+
+  w.f64(anchor.spawn.ts0);
+  w.f64(anchor.spawn.s);
+  w.f64(anchor.spawn.u);
+  w.f64(anchor.spawn.h);
+  w.f64(anchor.look[0]);
+  w.f64(anchor.look[1]);
+  w.f64(anchor.timeS);
+  w.f64(anchor.timeScale ?? 1);
+  w.f64(anchor.flySpeed);
+  w.u32((anchor.tick + tickOffset) >>> 0);
+  w.u32((anchor.worldTick + tickOffset) >>> 0);
+  w.f64(anchor.consumedX);
+  w.f64(anchor.consumedY);
+  w.u16((anchor.initialButtons ?? 0) & 0xffff);
+}
+
+function readAnchor(r: ByteReader): CrashReplayAnchor {
+  const m0 = r.u8();
+  const m1 = r.u8();
+  if (m0 !== MAGIC_0 || m1 !== MAGIC_1) {
+    throw new Error('invalid crash replay magic header');
+  }
+  const ver = r.u8();
+  if (ver !== CRASH_REPLAY_FORMAT_VERSION) {
+    throw new Error(`unsupported crash replay version ${ver}`);
+  }
+  const flags = r.u8();
+  const mode: ViewMode = (flags & 1) !== 0 ? 'fly' : 'walk';
+
+  const spec = readRingSpec(r);
+
+  const ts0 = r.f64();
+  const s = r.f64();
+  const u = r.f64();
+  const h = r.f64();
+  const yaw = r.f64();
+  const pitch = r.f64();
+  const timeS = r.f64();
+  const timeScale = r.f64();
+  const flySpeed = r.f64();
+  const tick = r.u32();
+  const worldTick = r.u32();
+  const consumedX = r.f64();
+  const consumedY = r.f64();
+  const initialButtons = r.u16();
+
+  return {
+    v: CRASH_REPLAY_FORMAT_VERSION,
+    spec,
+    spawn: { ts0, s, u, h },
+    look: [yaw, pitch],
+    timeS,
+    mode,
+    flySpeed,
+    tick,
+    worldTick,
+    consumedX,
+    consumedY,
+    timeScale,
+    initialButtons,
+  };
+}
+
+function isSteadyRepeat(
+  t: CrashReplayTick,
+  prevButtons: number,
+  prevMoveX: number,
+  prevMoveY: number,
+): boolean {
+  return (
+    t.buttons === prevButtons &&
+    t.moveX === prevMoveX &&
+    t.moveY === prevMoveY &&
+    t.dLookX === 0 &&
+    t.dLookY === 0 &&
+    t.dWheel === 0 &&
+    t.dJumpPresses === 0 &&
+    t.dFlyTogglePresses === 0 &&
+    t.dSurveyPresses === 0 &&
+    t.dtS === undefined &&
+    t.mode === undefined &&
+    t.flySpeed === undefined
+  );
+}
+
+function encodeTickStream(
+  ticks: readonly CrashReplayTick[],
+  startIdx: number,
+  initialButtons: number,
+): Uint8Array {
+  const w = new ByteWriter(Math.max(64, (ticks.length - startIdx) * 2));
+  const count = ticks.length - startIdx;
+  w.varUint(count);
+
+  let prevButtons = initialButtons & 0xffff;
+  let prevMoveX = 0;
+  let prevMoveY = 0;
+
+  let i = startIdx;
+  while (i < ticks.length) {
+    const t = ticks[i] as CrashReplayTick;
+    if (isSteadyRepeat(t, prevButtons, prevMoveX, prevMoveY)) {
+      let run = 1;
+      while (
+        run < MAX_RLE_RUN &&
+        i + run < ticks.length &&
+        isSteadyRepeat(ticks[i + run] as CrashReplayTick, prevButtons, prevMoveX, prevMoveY)
+      ) {
+        run++;
+      }
+      w.u8(TICK_BIT_RLE | (run - 1));
+      i += run;
+      continue;
+    }
+
+    let mask = 0;
+    const buttons = t.buttons & 0xffff;
+    const moveX = t.moveX | 0;
+    const moveY = t.moveY | 0;
+    const dLookX = t.dLookX | 0;
+    const dLookY = t.dLookY | 0;
+    const dWheel = t.dWheel | 0;
+    const dJump = t.dJumpPresses & 0xff;
+    const dFly = t.dFlyTogglePresses & 0xff;
+    const dSurvey = t.dSurveyPresses & 0xff;
+
+    if (buttons !== prevButtons) mask |= TICK_BIT_BUTTONS;
+    if (moveX !== prevMoveX || moveY !== prevMoveY) mask |= TICK_BIT_MOVE;
+    if (dLookX !== 0 || dLookY !== 0) mask |= TICK_BIT_LOOK;
+    if (dWheel !== 0) mask |= TICK_BIT_WHEEL;
+    if (dJump !== 0 || dFly !== 0 || dSurvey !== 0) mask |= TICK_BIT_PRESSES;
+    if (t.dtS !== undefined && Number.isFinite(t.dtS) && t.dtS > 0) mask |= TICK_BIT_DT;
+    if (t.mode !== undefined || (t.flySpeed !== undefined && Number.isFinite(t.flySpeed))) {
+      mask |= TICK_BIT_MARKERS;
+    }
+
+    w.u8(mask);
+    if ((mask & TICK_BIT_BUTTONS) !== 0) {
+      w.varUint(buttons);
+      prevButtons = buttons;
+    }
+    if ((mask & TICK_BIT_MOVE) !== 0) {
+      w.i8(moveX);
+      w.i8(moveY);
+      prevMoveX = moveX;
+      prevMoveY = moveY;
+    }
+    if ((mask & TICK_BIT_LOOK) !== 0) {
+      w.varSint(dLookX);
+      w.varSint(dLookY);
+    }
+    if ((mask & TICK_BIT_WHEEL) !== 0) {
+      w.varSint(dWheel);
+    }
+    if ((mask & TICK_BIT_PRESSES) !== 0) {
+      let pm = 0;
+      if (dJump !== 0) pm |= PRESS_BIT_JUMP;
+      if (dFly !== 0) pm |= PRESS_BIT_FLY;
+      if (dSurvey !== 0) pm |= PRESS_BIT_SURVEY;
+      w.u8(pm);
+      if (dJump !== 0) w.u8(dJump);
+      if (dFly !== 0) w.u8(dFly);
+      if (dSurvey !== 0) w.u8(dSurvey);
+    }
+    if ((mask & TICK_BIT_DT) !== 0) {
+      w.f32(t.dtS as number);
+    }
+    if ((mask & TICK_BIT_MARKERS) !== 0) {
+      let mm = 0;
+      if (t.mode !== undefined) {
+        mm |= MARKER_BIT_MODE;
+        if (t.mode === 'fly') mm |= MARKER_BIT_MODE_FLY;
+      }
+      if (t.flySpeed !== undefined && Number.isFinite(t.flySpeed)) {
+        mm |= MARKER_BIT_FLY_SPEED;
+      }
+      w.u8(mm);
+      if ((mm & MARKER_BIT_FLY_SPEED) !== 0) {
+        w.f32(t.flySpeed as number);
+      }
+    }
+    i++;
+  }
+
+  return w.finish();
+}
+
+function decodeTickStream(r: ByteReader, initialButtons: number): CrashReplayTick[] {
+  const count = r.varUint();
+  if (count > 100_000) {
+    throw new Error(`implausible crash replay tick count ${count}`);
+  }
+  const ticks: CrashReplayTick[] = [];
+  let prevButtons = initialButtons & 0xffff;
+  let prevMoveX = 0;
+  let prevMoveY = 0;
+
+  while (ticks.length < count) {
+    const tag = r.u8();
+    if ((tag & TICK_BIT_RLE) !== 0) {
+      const run = (tag & 0x7f) + 1;
+      if (ticks.length + run > count) {
+        throw new Error('RLE run exceeds declared tick count in crash replay');
+      }
+      for (let j = 0; j < run; j++) {
+        ticks.push({
+          buttons: prevButtons,
+          moveX: prevMoveX,
+          moveY: prevMoveY,
+          dLookX: 0,
+          dLookY: 0,
+          dWheel: 0,
+          dJumpPresses: 0,
+          dFlyTogglePresses: 0,
+          dSurveyPresses: 0,
+        });
+      }
+      continue;
+    }
+
+    if ((tag & TICK_BIT_BUTTONS) !== 0) {
+      prevButtons = r.varUint() & 0xffff;
+    }
+    if ((tag & TICK_BIT_MOVE) !== 0) {
+      prevMoveX = r.i8();
+      prevMoveY = r.i8();
+    }
+    let dLookX = 0;
+    let dLookY = 0;
+    if ((tag & TICK_BIT_LOOK) !== 0) {
+      dLookX = r.varSint();
+      dLookY = r.varSint();
+    }
+    let dWheel = 0;
+    if ((tag & TICK_BIT_WHEEL) !== 0) {
+      dWheel = r.varSint();
+    }
+    let dJumpPresses = 0;
+    let dFlyTogglePresses = 0;
+    let dSurveyPresses = 0;
+    if ((tag & TICK_BIT_PRESSES) !== 0) {
+      const pm = r.u8();
+      if ((pm & PRESS_BIT_JUMP) !== 0) dJumpPresses = r.u8();
+      if ((pm & PRESS_BIT_FLY) !== 0) dFlyTogglePresses = r.u8();
+      if ((pm & PRESS_BIT_SURVEY) !== 0) dSurveyPresses = r.u8();
+    }
+    let dtS: number | undefined;
+    if ((tag & TICK_BIT_DT) !== 0) {
+      dtS = r.f32();
+    }
+    let mode: ViewMode | undefined;
+    let flySpeed: number | undefined;
+    if ((tag & TICK_BIT_MARKERS) !== 0) {
+      const mm = r.u8();
+      if ((mm & MARKER_BIT_MODE) !== 0) {
+        mode = (mm & MARKER_BIT_MODE_FLY) !== 0 ? 'fly' : 'walk';
+      }
+      if ((mm & MARKER_BIT_FLY_SPEED) !== 0) {
+        flySpeed = r.f32();
+      }
+    }
+
+    const entry: {
+      buttons: number;
+      moveX: number;
+      moveY: number;
+      dLookX: number;
+      dLookY: number;
+      dWheel: number;
+      dJumpPresses: number;
+      dFlyTogglePresses: number;
+      dSurveyPresses: number;
+      dtS?: number;
+      mode?: ViewMode;
+      flySpeed?: number;
+    } = {
+      buttons: prevButtons,
+      moveX: prevMoveX,
+      moveY: prevMoveY,
+      dLookX,
+      dLookY,
+      dWheel,
+      dJumpPresses,
+      dFlyTogglePresses,
+      dSurveyPresses,
+    };
+    if (dtS !== undefined) entry.dtS = dtS;
+    if (mode !== undefined) entry.mode = mode;
+    if (flySpeed !== undefined) entry.flySpeed = flySpeed;
+    ticks.push(entry);
+  }
+
+  return ticks;
+}
+
+/**
+ * Encodes a `CrashReplayTrace` to a compact base64url binary string strictly bounded by
+ * `CRASH_REPLAY_MAX_ENCODED_BYTES` (`3,584` chars). When high-entropy ticks exceed the byte cap,
+ * trims the oldest prefix cleanly via binary search so the most recent ticks leading into the
+ * crash always fit without throwing or overflowing collector `MAX_DATA = 4096`.
+ */
+export function encodeCrashReplay(trace: CrashReplayTrace): string {
+  const initialButtons = trace.anchor.initialButtons ?? 0;
+  const probeAnchor = new ByteWriter(384);
+  writeAnchor(probeAnchor, trace.anchor, 0);
+  const anchorBytesLen = probeAnchor.length;
+  if (anchorBytesLen + 1 > MAX_RAW_BYTES) {
+    throw new RangeError(
+      `crash replay anchor (${anchorBytesLen} B) exceeds raw budget (${MAX_RAW_BYTES} B)`,
+    );
+  }
+  const tickBudget = MAX_RAW_BYTES - anchorBytesLen;
+
+  let startIdx = 0;
+  let tickBytes = encodeTickStream(trace.ticks, 0, initialButtons);
+  if (tickBytes.length > tickBudget) {
+    let lo = 1;
+    let hi = trace.ticks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const cand = encodeTickStream(trace.ticks, mid, initialButtons);
+      if (cand.length <= tickBudget) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    startIdx = lo;
+    tickBytes = encodeTickStream(trace.ticks, startIdx, initialButtons);
+  }
+
+  const out = new ByteWriter(anchorBytesLen + tickBytes.length);
+  writeAnchor(out, trace.anchor, startIdx);
+  out.bytes(tickBytes);
+  return encodeBase64Url(out.finish());
+}
+
+/** Decodes a base64url binary crash replay produced by `encodeCrashReplay`. */
+export function decodeCrashReplay(encoded: string): CrashReplayTrace {
+  const raw = decodeBase64Url(encoded);
+  const r = new ByteReader(raw);
+  const anchor = readAnchor(r);
+  const ticks = decodeTickStream(r, anchor.initialButtons ?? 0);
+  if (r.remaining !== 0) {
+    throw new Error(`unexpected trailing ${r.remaining} bytes in crash replay payload`);
+  }
+  return { anchor, ticks };
+}

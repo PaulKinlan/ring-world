@@ -1,0 +1,477 @@
+// Pre-allocated zero-allocation circular buffer for 30-second quantized input crash replays (#181).
+import type { InputState, RingSpec } from '@arcward/core';
+import { type LookConsumed, TICK_S } from '../core/sim.ts';
+import type { ViewMode, World } from '../core/types.ts';
+import {
+  CRASH_REPLAY_FORMAT_VERSION,
+  CRASH_REPLAY_TICKS,
+  type CrashReplayAnchor,
+  type CrashReplayTick,
+  type CrashReplayTickMarkers,
+  type CrashReplayTrace,
+  REPLAY_LOOK_QUANT,
+  REPLAY_MOVE_QUANT,
+  REPLAY_WHEEL_QUANT,
+} from './types.ts';
+
+const I8_MIN = -120;
+const I8_MAX = 120;
+const I16_MIN = -32768;
+const I16_MAX = 32767;
+const U8_MAX = 255;
+const U16_MAX = 65535;
+const DT_DEFAULT_EPS = 1e-9;
+
+const MARKER_HAS_MODE = 1 << 0;
+const MARKER_MODE_FLY = 1 << 1;
+const MARKER_HAS_FLY_SPEED = 1 << 2;
+
+const EPOCH_SLOTS = 8;
+
+interface MutableAnchor {
+  valid: boolean;
+  spec: RingSpec | null;
+  ts0: number;
+  s: number;
+  u: number;
+  h: number;
+  yaw: number;
+  pitch: number;
+  timeS: number;
+  timeScale: number;
+  mode: ViewMode;
+  flySpeed: number;
+  tick: number;
+  worldTick: number;
+  consumedX: number;
+  consumedY: number;
+  initialButtons: number;
+}
+
+function emptyMutableAnchor(): MutableAnchor {
+  return {
+    valid: false,
+    spec: null,
+    ts0: 0,
+    s: 0,
+    u: 0,
+    h: 0,
+    yaw: 0,
+    pitch: 0,
+    timeS: 0,
+    timeScale: 1,
+    mode: 'walk',
+    flySpeed: 1,
+    tick: 0,
+    worldTick: 0,
+    consumedX: 0,
+    consumedY: 0,
+    initialButtons: 0,
+  };
+}
+
+function writeAnchorInto(src: CrashReplayAnchor, dst: MutableAnchor): void {
+  dst.valid = true;
+  dst.spec = src.spec;
+  dst.ts0 = Number.isFinite(src.spawn.ts0) ? src.spawn.ts0 : 0;
+  dst.s = Number.isFinite(src.spawn.s) ? src.spawn.s : 0;
+  dst.u = Number.isFinite(src.spawn.u) ? src.spawn.u : 0;
+  dst.h = Number.isFinite(src.spawn.h) ? src.spawn.h : 0;
+  dst.yaw = Number.isFinite(src.look[0]) ? src.look[0] : 0;
+  dst.pitch = Number.isFinite(src.look[1]) ? src.look[1] : 0;
+  dst.timeS = Number.isFinite(src.timeS) ? src.timeS : 0;
+  dst.timeScale = src.timeScale !== undefined && Number.isFinite(src.timeScale) ? src.timeScale : 1;
+  dst.mode = src.mode === 'fly' ? 'fly' : 'walk';
+  dst.flySpeed = Number.isFinite(src.flySpeed) ? src.flySpeed : 1;
+  dst.tick = Number.isFinite(src.tick) ? Math.max(0, Math.trunc(src.tick)) : 0;
+  dst.worldTick = Number.isFinite(src.worldTick) ? Math.max(0, Math.trunc(src.worldTick)) : 0;
+  dst.consumedX = Number.isFinite(src.consumedX) ? src.consumedX : 0;
+  dst.consumedY = Number.isFinite(src.consumedY) ? src.consumedY : 0;
+  dst.initialButtons =
+    src.initialButtons !== undefined && Number.isFinite(src.initialButtons)
+      ? (src.initialButtons >>> 0) & U16_MAX
+      : 0;
+}
+
+function copyWorldToMutableAnchor(
+  world: World,
+  spec: RingSpec,
+  logicalTick: number,
+  dst: MutableAnchor,
+): void {
+  dst.valid = true;
+  dst.spec = spec;
+  dst.ts0 = world.view.pos.ts0;
+  dst.s = world.view.pos.s;
+  dst.u = world.view.pos.u;
+  dst.h = world.view.pos.h;
+  dst.yaw = world.view.yaw;
+  dst.pitch = world.view.pitch;
+  dst.timeS = world.clock.timeS;
+  dst.timeScale = world.clock.scale;
+  dst.mode = world.view.mode;
+  dst.flySpeed = world.fly.speedLog10;
+  dst.tick = logicalTick;
+  dst.worldTick = world.tick;
+  dst.consumedX = Number.isFinite(world.input.cur.lookAccumX) ? world.input.cur.lookAccumX : 0;
+  dst.consumedY = Number.isFinite(world.input.cur.lookAccumY) ? world.input.cur.lookAccumY : 0;
+  dst.initialButtons = (world.input.cur.buttons >>> 0) & U16_MAX;
+}
+
+function materializeAnchor(src: MutableAnchor): CrashReplayAnchor {
+  if (!src.valid || !src.spec) {
+    throw new Error('InputRingBuffer has no valid anchor; call reset(anchor) before snapshot()');
+  }
+  return {
+    v: CRASH_REPLAY_FORMAT_VERSION,
+    spec: src.spec,
+    spawn: { ts0: src.ts0, s: src.s, u: src.u, h: src.h },
+    look: [src.yaw, src.pitch],
+    timeS: src.timeS,
+    mode: src.mode,
+    flySpeed: src.flySpeed,
+    tick: src.tick,
+    worldTick: src.worldTick,
+    consumedX: src.consumedX,
+    consumedY: src.consumedY,
+    timeScale: src.timeScale,
+    initialButtons: src.initialButtons,
+  };
+}
+
+function quantizeMove(v: number): number {
+  if (!Number.isFinite(v) || v === 0) return 0;
+  const clamped = Math.max(-1, Math.min(1, v));
+  return Math.max(I8_MIN, Math.min(I8_MAX, Math.round(clamped * REPLAY_MOVE_QUANT)));
+}
+
+function clampI16(q: number): number {
+  return Math.max(I16_MIN, Math.min(I16_MAX, q));
+}
+
+function clampU8(n: number): number {
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n >= U8_MAX ? U8_MAX : n | 0;
+}
+
+/**
+ * Captures a `CrashReplayAnchor` from the current `World` and `LookConsumed` state.
+ * Call before starting recording and after any discontinuity (`setRing`, `teleport`, `setMode`,
+ * `setTimeScale`, `debugHop`).
+ */
+export function captureCrashReplayAnchor(
+  world: World,
+  consumed: Readonly<LookConsumed>,
+  logicalTick = 0,
+): CrashReplayAnchor {
+  if (!world.ring) {
+    throw new Error('cannot capture crash replay anchor before world.ring is set');
+  }
+  const cx = Number.isFinite(consumed.x) ? consumed.x : 0;
+  const cy = Number.isFinite(consumed.y) ? consumed.y : 0;
+  return {
+    v: CRASH_REPLAY_FORMAT_VERSION,
+    spec: world.ring,
+    spawn: {
+      ts0: world.view.pos.ts0,
+      s: world.view.pos.s,
+      u: world.view.pos.u,
+      h: world.view.pos.h,
+    },
+    look: [world.view.yaw, world.view.pitch],
+    timeS: world.clock.timeS,
+    mode: world.view.mode,
+    flySpeed: world.fly.speedLog10,
+    tick: Number.isFinite(logicalTick) ? Math.max(0, Math.trunc(logicalTick)) : 0,
+    worldTick: world.tick,
+    consumedX: cx,
+    consumedY: cy,
+    timeScale: world.clock.scale,
+    initialButtons: (world.input.cur.buttons >>> 0) & U16_MAX,
+  };
+}
+
+/**
+ * Zero-allocation 30-second circular buffer of quantized `InputState` deltas plus periodic
+ * pre-allocated epoch anchors so snapshots always start from an exact world state even after
+ * wrapping past `CRASH_REPLAY_TICKS` (1,800 ticks).
+ */
+export class InputRingBuffer {
+  readonly capacity: number;
+  readonly #epochInterval: number;
+
+  readonly #buttons: Uint16Array;
+  readonly #moveX: Int8Array;
+  readonly #moveY: Int8Array;
+  readonly #dLookX: Int16Array;
+  readonly #dLookY: Int16Array;
+  readonly #dWheel: Int16Array;
+  readonly #dJump: Uint8Array;
+  readonly #dFly: Uint8Array;
+  readonly #dSurvey: Uint8Array;
+  readonly #dtS: Float32Array;
+  readonly #markerFlags: Uint8Array;
+  readonly #markerFlySpeed: Float32Array;
+
+  readonly #baseAnchor: MutableAnchor = emptyMutableAnchor();
+  readonly #epochs: readonly MutableAnchor[];
+  #epochWrite = 0;
+
+  #writeIdx = 0;
+  #count = 0;
+  #totalTicks = 0;
+
+  #resLookX = 0;
+  #resLookY = 0;
+  #resWheel = 0;
+
+  #hasPrevCounters = false;
+  #prevJump = 0;
+  #prevFly = 0;
+  #prevSurvey = 0;
+
+  constructor(capacity: number = CRASH_REPLAY_TICKS) {
+    if (!Number.isInteger(capacity) || capacity < 1) {
+      throw new RangeError(`InputRingBuffer capacity must be a positive integer, got ${capacity}`);
+    }
+    this.capacity = capacity;
+    this.#epochInterval = Math.max(1, Math.floor(capacity / 6));
+
+    this.#buttons = new Uint16Array(capacity);
+    this.#moveX = new Int8Array(capacity);
+    this.#moveY = new Int8Array(capacity);
+    this.#dLookX = new Int16Array(capacity);
+    this.#dLookY = new Int16Array(capacity);
+    this.#dWheel = new Int16Array(capacity);
+    this.#dJump = new Uint8Array(capacity);
+    this.#dFly = new Uint8Array(capacity);
+    this.#dSurvey = new Uint8Array(capacity);
+    this.#dtS = new Float32Array(capacity);
+    this.#markerFlags = new Uint8Array(capacity);
+    this.#markerFlySpeed = new Float32Array(capacity);
+
+    const epochs: MutableAnchor[] = [];
+    for (let i = 0; i < EPOCH_SLOTS; i++) epochs.push(emptyMutableAnchor());
+    this.#epochs = epochs;
+  }
+
+  /** Number of ticks currently retained in the circular buffer (`0..capacity`). */
+  get length(): number {
+    return this.#count;
+  }
+
+  /** Total ticks recorded since the last `reset()`. */
+  get totalTicks(): number {
+    return this.#totalTicks;
+  }
+
+  /** True once `reset(anchor)` has installed a valid anchor. */
+  get hasAnchor(): boolean {
+    return this.#baseAnchor.valid;
+  }
+
+  /** Clears recorded ticks and installs a new exact anchor (zero heap allocation). */
+  reset(anchor: CrashReplayAnchor): void {
+    writeAnchorInto(anchor, this.#baseAnchor);
+    for (let i = 0; i < this.#epochs.length; i++) {
+      (this.#epochs[i] as MutableAnchor).valid = false;
+    }
+    this.#epochWrite = 0;
+    this.#writeIdx = 0;
+    this.#count = 0;
+    this.#totalTicks = 0;
+    this.#resLookX = 0;
+    this.#resLookY = 0;
+    this.#resWheel = 0;
+    this.#hasPrevCounters = false;
+    this.#prevJump = 0;
+    this.#prevFly = 0;
+    this.#prevSurvey = 0;
+  }
+
+  /**
+   * Records one fixed tick's quantized input deltas in O(1) time with zero heap allocations.
+   * Call immediately after `stepWorld(...)` so periodic epoch checkpoints capture exact post-tick
+   * (= next pre-tick) world state.
+   */
+  record(
+    world: World,
+    input: InputState,
+    lookDx: number,
+    lookDy: number,
+    dWheel: number,
+    dtOrMarkers?: number | CrashReplayTickMarkers,
+  ): void {
+    const idx = this.#writeIdx;
+
+    if (!this.#hasPrevCounters) {
+      if (world.input.primed) {
+        this.#prevJump = world.input.prev.jumpPresses >>> 0;
+        this.#prevFly = world.input.prev.flyTogglePresses >>> 0;
+        this.#prevSurvey = world.input.prev.surveyPresses >>> 0;
+      } else {
+        this.#prevJump = 0;
+        this.#prevFly = 0;
+        this.#prevSurvey = 0;
+      }
+      this.#hasPrevCounters = true;
+    }
+
+    const curJump = input.jumpPresses >>> 0;
+    const curFly = input.flyTogglePresses >>> 0;
+    const curSurvey = input.surveyPresses >>> 0;
+    const dJump = clampU8((curJump - this.#prevJump) >>> 0);
+    const dFly = clampU8((curFly - this.#prevFly) >>> 0);
+    const dSurvey = clampU8((curSurvey - this.#prevSurvey) >>> 0);
+    this.#prevJump = curJump;
+    this.#prevFly = curFly;
+    this.#prevSurvey = curSurvey;
+
+    const cleanDx = Number.isFinite(lookDx) ? lookDx : 0;
+    const cleanDy = Number.isFinite(lookDy) ? lookDy : 0;
+    const cleanDw = Number.isFinite(dWheel) ? dWheel : 0;
+
+    const scaledX = (cleanDx + this.#resLookX) * REPLAY_LOOK_QUANT;
+    const qx = clampI16(Math.round(scaledX));
+    this.#resLookX = cleanDx + this.#resLookX - qx / REPLAY_LOOK_QUANT;
+
+    const scaledY = (cleanDy + this.#resLookY) * REPLAY_LOOK_QUANT;
+    const qy = clampI16(Math.round(scaledY));
+    this.#resLookY = cleanDy + this.#resLookY - qy / REPLAY_LOOK_QUANT;
+
+    const scaledW = (cleanDw + this.#resWheel) * REPLAY_WHEEL_QUANT;
+    const qw = clampI16(Math.round(scaledW));
+    this.#resWheel = cleanDw + this.#resWheel - qw / REPLAY_WHEEL_QUANT;
+
+    this.#buttons[idx] = (input.buttons >>> 0) & U16_MAX;
+    this.#moveX[idx] = quantizeMove(input.moveX);
+    this.#moveY[idx] = quantizeMove(input.moveY);
+    this.#dLookX[idx] = qx;
+    this.#dLookY[idx] = qy;
+    this.#dWheel[idx] = qw;
+    this.#dJump[idx] = dJump;
+    this.#dFly[idx] = dFly;
+    this.#dSurvey[idx] = dSurvey;
+
+    let dtVal = 0;
+    let mFlags = 0;
+    let mFlySpeed = 0;
+    if (typeof dtOrMarkers === 'number') {
+      if (
+        Number.isFinite(dtOrMarkers) &&
+        dtOrMarkers > 0 &&
+        Math.abs(dtOrMarkers - TICK_S) > DT_DEFAULT_EPS
+      ) {
+        dtVal = dtOrMarkers;
+      }
+    } else if (dtOrMarkers !== undefined) {
+      const dt = dtOrMarkers.dtS;
+      if (
+        dt !== undefined &&
+        Number.isFinite(dt) &&
+        dt > 0 &&
+        Math.abs(dt - TICK_S) > DT_DEFAULT_EPS
+      ) {
+        dtVal = dt;
+      }
+      if (dtOrMarkers.mode !== undefined) {
+        mFlags |= MARKER_HAS_MODE;
+        if (dtOrMarkers.mode === 'fly') mFlags |= MARKER_MODE_FLY;
+      }
+      if (dtOrMarkers.flySpeed !== undefined && Number.isFinite(dtOrMarkers.flySpeed)) {
+        mFlags |= MARKER_HAS_FLY_SPEED;
+        mFlySpeed = dtOrMarkers.flySpeed;
+      }
+    }
+    this.#dtS[idx] = dtVal;
+    this.#markerFlags[idx] = mFlags;
+    this.#markerFlySpeed[idx] = mFlySpeed;
+
+    this.#writeIdx = idx + 1 === this.capacity ? 0 : idx + 1;
+    if (this.#count < this.capacity) this.#count++;
+    this.#totalTicks++;
+
+    if (this.#totalTicks % this.#epochInterval === 0 && world.ring !== null) {
+      const slot = this.#epochs[this.#epochWrite] as MutableAnchor;
+      copyWorldToMutableAnchor(world, world.ring, this.#baseAnchor.tick + this.#totalTicks, slot);
+      this.#epochWrite = this.#epochWrite + 1 === EPOCH_SLOTS ? 0 : this.#epochWrite + 1;
+    }
+  }
+
+  /**
+   * Materializes an ordered `[anchor, ticks...]` trace from the oldest valid exact anchor
+   * still inside the circular buffer window up to the most recently recorded tick.
+   */
+  snapshot(): CrashReplayTrace {
+    if (!this.#baseAnchor.valid || !this.#baseAnchor.spec) {
+      throw new Error('InputRingBuffer has no valid anchor; call reset(anchor) before snapshot()');
+    }
+
+    const baseLogicalTick = this.#baseAnchor.tick;
+    const latestLogicalTick = baseLogicalTick + this.#totalTicks;
+    const oldestRetainedTick = latestLogicalTick - this.#count;
+
+    let chosen: MutableAnchor = this.#baseAnchor;
+    if (this.#baseAnchor.tick < oldestRetainedTick) {
+      // Base anchor rolled off the circular buffer: select the oldest valid epoch anchor inside the window.
+      let best: MutableAnchor | null = null;
+      for (let i = 0; i < this.#epochs.length; i++) {
+        const ep = this.#epochs[i] as MutableAnchor;
+        if (!ep.valid || ep.tick < oldestRetainedTick || ep.tick > latestLogicalTick) continue;
+        if (!best || ep.tick < best.tick) best = ep;
+      }
+      if (!best) {
+        throw new Error('InputRingBuffer wrapped without a valid epoch anchor inside the window');
+      }
+      chosen = best;
+    }
+
+    const tickCount = latestLogicalTick - chosen.tick;
+    const ticks: CrashReplayTick[] = new Array<CrashReplayTick>(tickCount);
+    const oldestRingIdx = this.#count < this.capacity ? 0 : this.#writeIdx;
+    const skipFromOldest = chosen.tick - oldestRetainedTick;
+
+    for (let i = 0; i < tickCount; i++) {
+      const slot = (oldestRingIdx + skipFromOldest + i) % this.capacity;
+      const dt = this.#dtS[slot] ?? 0;
+      const mf = this.#markerFlags[slot] ?? 0;
+      const entry: {
+        buttons: number;
+        moveX: number;
+        moveY: number;
+        dLookX: number;
+        dLookY: number;
+        dWheel: number;
+        dJumpPresses: number;
+        dFlyTogglePresses: number;
+        dSurveyPresses: number;
+        dtS?: number;
+        mode?: ViewMode;
+        flySpeed?: number;
+      } = {
+        buttons: this.#buttons[slot] ?? 0,
+        moveX: this.#moveX[slot] ?? 0,
+        moveY: this.#moveY[slot] ?? 0,
+        dLookX: this.#dLookX[slot] ?? 0,
+        dLookY: this.#dLookY[slot] ?? 0,
+        dWheel: this.#dWheel[slot] ?? 0,
+        dJumpPresses: this.#dJump[slot] ?? 0,
+        dFlyTogglePresses: this.#dFly[slot] ?? 0,
+        dSurveyPresses: this.#dSurvey[slot] ?? 0,
+      };
+      if (dt > 0) entry.dtS = dt;
+      if ((mf & MARKER_HAS_MODE) !== 0) {
+        entry.mode = (mf & MARKER_MODE_FLY) !== 0 ? 'fly' : 'walk';
+      }
+      if ((mf & MARKER_HAS_FLY_SPEED) !== 0) {
+        entry.flySpeed = this.#markerFlySpeed[slot] ?? 1;
+      }
+      ticks[i] = entry;
+    }
+
+    return {
+      anchor: materializeAnchor(chosen),
+      ticks,
+    };
+  }
+}
