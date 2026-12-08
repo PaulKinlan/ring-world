@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mountFake, slide } from '../../test-mount.ts';
+import { fakeState } from '../../testing.ts';
 
 function parts(el: HTMLElement) {
   const [speed, day] = [...el.querySelectorAll<HTMLInputElement>('input[type="range"]')];
@@ -112,5 +113,71 @@ describe('time', () => {
     toggle.click();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(body?.hidden).toBe(false);
+  });
+
+  it('renders scheme-native spectacle jump buttons inline, updates in place, and jumps time of day (#176)', () => {
+    const { panel, api, ui } = mountFake();
+    const el = panel('time');
+    const group = el.querySelector<HTMLElement>('.aw-time-spectacles');
+    expect(group?.hidden).toBe(true);
+
+    const baseRing = fakeState().ring;
+    const baseHeight = el.getBoundingClientRect().height;
+    ui.update({
+      ring: {
+        ...baseRing,
+        spectacles: [
+          { kind: 'dawn', label: 'Dawn', dayFraction: 0.21, leadS: 20 },
+          { kind: 'dusk', label: 'Dusk', dayFraction: 0.72, leadS: 20 },
+          { kind: 'eclipse', label: 'Eclipse', dayFraction: 0.79, leadS: 20 },
+        ],
+      },
+    });
+    ui.flush();
+    expect(group?.hidden).toBe(false);
+    const btns = [...el.querySelectorAll<HTMLButtonElement>('button[data-spectacle]')].filter(
+      (b) => !b.hidden,
+    );
+    expect(btns.map((b) => b.textContent)).toEqual(['Dawn', 'Dusk', 'Eclipse']);
+    for (const b of btns) {
+      const r = b.getBoundingClientRect();
+      expect(r.width).toBeGreaterThanOrEqual(24);
+      expect(r.height).toBeGreaterThanOrEqual(24);
+    }
+    // Inline on the Pause row: no extra vertical height on desktop.
+    expect(el.getBoundingClientRect().height).toBeLessThanOrEqual(baseHeight + 2);
+
+    btns[2]?.click();
+    ui.flush();
+    expect(api.callsOf('setTimeOfDay')).toEqual([[0.79]]);
+    expect(parts(el).day.value).toBe('0.79');
+
+    // Switching ring reuses existing DOM button nodes and updates label/target in place.
+    const firstNode = btns[0];
+    ui.update({
+      ring: {
+        ...baseRing,
+        name: 'vavri',
+        spectacles: [
+          { kind: 'dawn', label: 'Dawn', dayFraction: 0.24, leadS: 20 },
+          { kind: 'dusk', label: 'Dusk', dayFraction: 0.74, leadS: 20 },
+          { kind: 'eclipse', label: 'Archlight', dayFraction: 0.76, leadS: 20 },
+        ],
+      },
+    });
+    ui.flush();
+    const updated = [...el.querySelectorAll<HTMLButtonElement>('button[data-spectacle]')].filter(
+      (b) => !b.hidden,
+    );
+    expect(updated[0]).toBe(firstNode);
+    expect(updated[2]?.textContent).toBe('Archlight');
+    updated[2]?.click();
+    expect(api.callsOf('setTimeOfDay')).toEqual([[0.79], [0.76]]);
+
+    // Clearing spectacles hides the group again.
+    ui.update({ ring: { ...baseRing, spectacles: [] } });
+    ui.flush();
+    expect(group?.hidden).toBe(true);
+    expect(group?.style.display).toBe('none');
   });
 });

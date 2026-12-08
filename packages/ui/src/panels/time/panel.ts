@@ -1,7 +1,7 @@
 // Time: pause, speed (1x to 100,000x on a log slider), and time of day.
 import { collapsibleHeader, h, uid } from '../../dom.ts';
 import { formatDayClock, formatScale, scaleToSlider, sliderToScale } from '../../format.ts';
-import type { Panel } from '../../types.ts';
+import type { Panel, UiSpectacle } from '../../types.ts';
 
 function sanitizeTimeScale(x: number): number {
   return Number.isFinite(x) && x > 0 ? x : 0;
@@ -10,6 +10,18 @@ function sanitizeTimeScale(x: number): number {
 function wrapDayFraction(f: number): number {
   if (!Number.isFinite(f)) return 0;
   return ((f % 1) + 1) % 1;
+}
+
+function spectaclesKey(items: readonly UiSpectacle[] | undefined): string {
+  if (!items || items.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item) continue;
+    if (i > 0) out += '|';
+    out += `${item.kind}:${item.label}:${wrapDayFraction(item.dayFraction).toFixed(6)}:${item.leadS ?? 0}`;
+  }
+  return out;
 }
 
 const panel: Panel = {
@@ -24,6 +36,19 @@ const panel: Panel = {
       { type: 'button', 'data-action': 'pause', 'aria-pressed': 'false' },
       'Pause',
     );
+    const spectacleGroup = h('span', {
+      class: 'aw-time-spectacles',
+      role: 'group',
+      'aria-label': 'Jump to next spectacle',
+      hidden: true,
+    });
+    spectacleGroup.style.display = 'none';
+    spectacleGroup.style.marginLeft = 'auto';
+    spectacleGroup.style.gap = '4px';
+    spectacleGroup.style.alignItems = 'center';
+    spectacleGroup.style.flexWrap = 'wrap';
+    const topRow = h('div', { class: 'aw-row' }, pause, spectacleGroup);
+    topRow.style.flexWrap = 'wrap';
     const speedId = uid('speed');
     const speed = h('input', {
       id: speedId,
@@ -40,7 +65,7 @@ const panel: Panel = {
     const body = h(
       'div',
       { class: 'aw-body' },
-      h('div', { class: 'aw-row' }, pause),
+      topRow,
       h(
         'div',
         { class: 'aw-row' },
@@ -70,6 +95,72 @@ const panel: Panel = {
     let lastDayVal = '';
     let lastClockText = '';
     let lastSummaryText = '';
+    let lastSpectaclesRef: readonly UiSpectacle[] | undefined;
+    let lastSpectaclesKey = '';
+    const spectacleButtons: HTMLButtonElement[] = [];
+    const spectacleTargets: number[] = [];
+    const syncSpectacles = (items: readonly UiSpectacle[] | undefined) => {
+      if (items === lastSpectaclesRef) return;
+      lastSpectaclesRef = items;
+      const key = spectaclesKey(items);
+      if (key === lastSpectaclesKey) return;
+      lastSpectaclesKey = key;
+      const list = items && items.length > 0 ? items : [];
+      if (list.length === 0) {
+        spectacleGroup.hidden = true;
+        spectacleGroup.style.display = 'none';
+        return;
+      }
+      spectacleGroup.hidden = false;
+      spectacleGroup.style.display = 'inline-flex';
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item) continue;
+        let btn = spectacleButtons[i];
+        if (!btn) {
+          const slot = i;
+          btn = h('button', { type: 'button' });
+          btn.style.padding = '0.22em 0.42em';
+          btn.style.fontSize = '0.88em';
+          btn.style.whiteSpace = 'nowrap';
+          btn.style.minWidth = '24px';
+          btn.style.minHeight = '24px';
+          btn.addEventListener('click', () => {
+            const target = spectacleTargets[slot];
+            if (target === undefined) return;
+            lastDayVal = '';
+            api.setTimeOfDay(target);
+            set({ dayFraction: target });
+          });
+          spectacleButtons.push(btn);
+          spectacleGroup.append(btn);
+        }
+        const wrapped = wrapDayFraction(item.dayFraction);
+        const clock = formatDayClock(wrapped);
+        const lead =
+          item.leadS !== undefined && Number.isFinite(item.leadS) && item.leadS > 0
+            ? Math.round(item.leadS)
+            : 0;
+        spectacleTargets[i] = wrapped;
+        btn.hidden = false;
+        btn.dataset.spectacle = item.kind;
+        btn.textContent = item.label;
+        const lower = item.label.toLowerCase();
+        btn.setAttribute(
+          'aria-label',
+          lead > 0
+            ? `Jump to next ${lower}, ${lead} seconds before (${clock})`
+            : `Jump to next ${lower} (${clock})`,
+        );
+        btn.title =
+          lead > 0 ? `${item.label} · ${clock} (${lead} s lead)` : `${item.label} · ${clock}`;
+      }
+      for (let i = list.length; i < spectacleButtons.length; i++) {
+        const extra = spectacleButtons[i];
+        if (extra) extra.hidden = true;
+      }
+      spectacleTargets.length = list.length;
+    };
     const onGlobalEnd = (e: PointerEvent) => {
       if (dragging) endDrag(dragging, e.pointerId);
     };
@@ -145,7 +236,17 @@ const panel: Panel = {
     return {
       render(changed) {
         const all = changed.size === 0;
-        if (!all && !changed.has('timeScale') && !changed.has('dayFraction')) return;
+        if (
+          !all &&
+          !changed.has('timeScale') &&
+          !changed.has('dayFraction') &&
+          !changed.has('ring')
+        ) {
+          return;
+        }
+        if (all || changed.has('ring')) {
+          syncSpectacles(state.ring.spectacles);
+        }
         let summaryDirty = all;
         const safeScale = sanitizeTimeScale(state.timeScale);
         if (all || changed.has('timeScale')) {
