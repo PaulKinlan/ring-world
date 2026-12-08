@@ -336,8 +336,9 @@ describe('notable features (worldgen)', () => {
 
     // Regression 2 (PRRT_kwDOWKvz287BTbSP): two walking cells from different sectors sharing an
     // identical sector-local `feat.id` must not collide in `featuresNear` deduplication.
-    // Query from the midpoint across sector 1 (tunedS..shortC) so a 131.5 km radius reaches
-    // both sector 1 (s = tunedS) and sector 0 across s = 0 (s = 0) with half the scan span.
+    // Query from the midpoint of sector 0 (s = smallS * 0.5) on a two-sector small ring
+    // (sector 0 [0, smallS), sector 1 [smallS, 2 * smallS)) so a smallS * 0.5 + 512 radius
+    // reaches both the sector-0 cell at s = 0 and the matching sector-1 cell at s = smallS.
     const { spec: smallSpec } = ringSpecFromName('seam-dedup-small', presets.small);
     const smallS = sectorSizeM(smallSpec); // 262,144 m
     const twoSecC = smallS * 2; // 524,288 m -> sector 0 [0..S), sector 1 [S..2S)
