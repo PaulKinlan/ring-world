@@ -21,9 +21,9 @@ Implement procedural tree mesh generation (`growTree`), worker job handler (`lif
    - Supports excurrent central-leader whorls (`cone`, `column`, `frost-larch`) and decurrent multi-level branching (`round`, `umbrella`, `mirror-willow`), including `levels = 2` palm-umbrella geometry (`turquoise-frond`).
    - Packs LOD 0 (`<= 6,000` tris) and LOD 1 (drops the last branch level + merges leaves, `<= 800` tris) into shared `[positions, normals, attrs, indices]` buffers.
 4. **Worker handler & exports ([job.ts](file:///Users/paulkinlan/.gemini/jetski/worktrees/6c5bdb62-7fe9-44da-98ff-df0b49ec2b41/swarm-worldgen-terrain-902b61c6/packages/worldgen/src/life/shapes/job.ts), [index.ts](file:///Users/paulkinlan/.gemini/jetski/worktrees/6c5bdb62-7fe9-44da-98ff-df0b49ec2b41/swarm-worldgen-terrain-902b61c6/packages/worldgen/src/index.ts))**
-   - Auto-discovered `genTreeMesh` worker handler transferring all 4 backing ArrayBuffers.
+   - Auto-discovered `genTreeMesh` worker handler returning `{ kind: 'treeMesh', data }` with transferred backing buffers.
    - Public `growTree` export from `@arcward/worldgen`.
-   - Temporary contract mirror in `contract.ts` awaits merge of `#80` (`contract-plants` in `@arcward/core`), at which point `contract.ts` will be deleted and imports switched to `@arcward/core`.
+   - Integrated `#80` (`contract-plants`, merged to `main` at `d5350c7`), deleted the temporary local `contract.ts` mirror, and switched all types (`TreeMesh`, `TREE_VARIANTS`, `GenJob`, `GenResult`) to `@arcward/core`.
 5. **Interactive WebGL2 Workbench ([tree.html](file:///Users/paulkinlan/.gemini/jetski/worktrees/6c5bdb62-7fe9-44da-98ff-df0b49ec2b41/swarm-worldgen-terrain-902b61c6/packages/worldgen/workbench/tree.html))**
    - Pick any tree species, ring seed name, variant `0..3`, LOD `0/1`, toggle `attrs.y` wind sway and 2m scale grid, orbit/zoom 3D view.
    - Captured & visually verified screenshots of all 8 tree species + LOD 1 comparisons in headless Chromium with zero console/page errors.
@@ -58,5 +58,6 @@ Implement procedural tree mesh generation (`growTree`), worker job handler (`lif
 
 ### Checks
 
-- `pnpm check` passed (`node tools/check/src/cli.ts`: layers, imports, determinism, task files, wgsl; `turbo run typecheck lint test --affected`: 9/9 tasks passed across `@arcward/worldgen`, `@arcward/sim`, `@arcward/web`, root).
-- Remaining step before marking PR `#305` ready: merge `#80` (`contract-plants`, PR `#308`) once landed on `main`, delete temporary `contract.ts`, import `TreeMesh` / `TREE_VARIANTS` / `GenJob` / `GenResult` from `@arcward/core`, re-run `pnpm check`, and attach workbench screenshots + clear review.
+- `pnpm check` passed after merging `origin/main` (`d5350c7`, `#80`) and switching to `@arcward/core` contracts (`node tools/check/src/cli.ts`: layers, imports, determinism, task files, wgsl; `turbo run typecheck lint test --affected`: 51/51 tasks passed across all 18 packages).
+- `@arcward/worldgen` vitest (`19` files, `45` tests across Node & Chromium): all passed cleanly.
+- `workbench/tree.html` visually verified in headless Chromium WebGL2 (`CULL_FACE` enabled) across all 8 tree species (`crimson-dome`, `ember-parasol`, `frost-larch`, `glacier-cone`, `mirror-willow`, `orchid-spire`, `sunburst-crown`, `turquoise-frond`) and LOD 1 views with zero console/page errors.

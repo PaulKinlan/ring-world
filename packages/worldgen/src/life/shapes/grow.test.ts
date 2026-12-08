@@ -1,10 +1,10 @@
 import { plantSpecies } from '@arcward/content';
+import { type GenJob, type GenResult, TREE_VARIANTS } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../../worker.ts';
-import { type PlantJob, type PlantJobResult, TREE_VARIANTS } from './contract.ts';
 import { fingerprintTreeMesh } from './golden-cases.ts';
 import { growTree } from './grow.ts';
 
@@ -172,8 +172,8 @@ describe('growTree (worldgen-tree-shapes)', () => {
     const { spec } = ringSpecFromName('tree-job-test', presets.great);
     const ctx = ringContext(spec);
     const handler = handlers.get('genTreeMesh') as unknown as WorldgenJobHandler<
-      Extract<PlantJob, { kind: 'genTreeMesh' }>,
-      Extract<PlantJobResult, { kind: 'treeMesh' }>
+      Extract<GenJob, { kind: 'genTreeMesh' }>,
+      Extract<GenResult, { kind: 'treeMesh' }>
     >;
 
     const tree = treeEntries[0];

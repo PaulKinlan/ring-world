@@ -1,9 +1,8 @@
 // Shared golden fingerprints for @arcward/worldgen tree shapes (all shipped tree species).
 
 import { plantSpecies } from '@arcward/content';
-import { GEN_VERSION } from '@arcward/core';
+import { GEN_VERSION, type TreeMesh } from '@arcward/core';
 import { fingerprint64, seedFromName } from '@arcward/rng';
-import type { TreeMesh } from './contract.ts';
 import { growTree } from './grow.ts';
 
 export interface GoldenTreeShapeEntry {

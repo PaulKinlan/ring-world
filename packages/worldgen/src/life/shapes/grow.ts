@@ -1,7 +1,7 @@
 import type { PlantSpecies, TreeSpecies } from '@arcward/content';
+import { TREE_VARIANTS, type TreeMesh } from '@arcward/core';
 import { clamp, dcos, dpow, dsin, dsqrt, lerp } from '@arcward/detmath';
 import { deriveSeed, Pcg32 } from '@arcward/rng';
-import { TREE_VARIANTS, type TreeMesh } from './contract.ts';
 import { emitFoliageSites, type LeafSite, mergeLeafSitesForLod1 } from './foliage.ts';
 import {
   add3,

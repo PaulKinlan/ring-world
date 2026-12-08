@@ -1,10 +1,10 @@
 import { plantSpecies } from '@arcward/content';
+import type { GenJob, GenResult } from '@arcward/core';
 import type { WorldgenJobHandler } from '../../worker.ts';
-import type { PlantJob, PlantJobResult } from './contract.ts';
 import { growTree } from './grow.ts';
 
-type TreeMeshJob = Extract<PlantJob, { kind: 'genTreeMesh' }>;
-type TreeMeshResult = Extract<PlantJobResult, { kind: 'treeMesh' }>;
+type TreeMeshJob = Extract<GenJob, { kind: 'genTreeMesh' }>;
+type TreeMeshResult = Extract<GenResult, { kind: 'treeMesh' }>;
 
 const ALL_SPECIES = plantSpecies();
 

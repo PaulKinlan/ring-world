@@ -1,9 +1,9 @@
 // Chromium worker-runtime timing check for growTree (design 12 budget: < 20 ms per variant).
 // Per AGENTS.md rule 9, asserts at 10x budget (200 ms) while printing measured ms.
 import { plantSpecies } from '@arcward/content';
+import { TREE_VARIANTS } from '@arcward/core';
 import { seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
-import { TREE_VARIANTS } from './contract.ts';
 import { growTree } from './grow.ts';
 
 const BUDGET_MS = 20;
