@@ -143,8 +143,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let gy = clamp(i32(round(in.gridPos.y)), 0, 64);
 
   let sb = textureLoad(surfaceBedTex, vec2<i32>(gx, gy), layer, 0);
-  let metaUv = (vec2<f32>(f32(gx), f32(gy)) + 0.5) * (1.0 / 65.0);
-  let metaSample = textureSampleLevel(waterMetaTex, reflectionSampler, metaUv, layer, 0.0);
+  let metaSample = textureLoad(waterMetaTex, vec2<i32>(gx, gy), layer, 0);
 
   let normPos = vec2<f32>(f32(gx), f32(gy)) * (1.0 / 64.0);
   let edgeM = tile.originEdgeLayer.z;
@@ -337,7 +336,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let skyAmbient = mix(vec3<f32>(0.03, 0.04, 0.05), vec3<f32>(0.18, 0.26, 0.38), 0.15 + 0.85 * sunVis);
   let bodyCol = scatter * (sunCol * (sunVis * 1.45) + skyAmbient * 2.2);
 
-  let screenUv = in.pos.xy * frame.internalSize.zw;
+  let invInternal = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5);
+  let screenUv = in.pos.xy * invInternal;
   var underCol: vec3<f32>;
   if (isHero && hasSceneCopy) {
     let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * (1.0 - smoothstep(20.0, 260.0, distM));
