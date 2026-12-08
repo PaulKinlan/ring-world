@@ -22,7 +22,7 @@ import {
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
-import { defaultBindings, type InputHandle, startInput } from '@arcward/input';
+import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { effectiveDpr, resolveQuality, scaledCanvasSize } from './quality.ts';
@@ -95,6 +95,11 @@ export interface AppOptions {
   quality?: Quality;
   /** Override `devicePixelRatio` before DPR capping, for tests. */
   dpr?: number;
+  /**
+   * Extra input options (task input-touch-and-drag-look). Default: the M1 input, with
+   * drag-to-look and touch off; the `input-touch-and-drag-look` flag turns them on.
+   */
+  inputOptions?: Partial<Omit<InputOptions, 'onPublish'>>;
 }
 
 /** Most recent per-tick view pose read lock-free from the shared `ViewSnapshot`. */
@@ -128,6 +133,8 @@ export interface App {
   adjustSpeed(notches: number): void;
   /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
   readLiveView(): LiveViewPose | null;
+  /** The running input capture, once input has started; undefined before and after stop. */
+  readonly input?: InputHandle;
   /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
   exitPointerLock(): void;
   stop(): void;
@@ -231,6 +238,7 @@ export function startApp(opts: AppOptions): App {
     shared: false,
     render: undefined as Channel<RenderToMain, MainToRender> | undefined,
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
+    input: undefined as InputHandle | undefined,
     started: started.promise,
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
@@ -454,14 +462,20 @@ export function startApp(opts: AppOptions): App {
       name: 'input',
       ports: [live[0] as Worker, live[1] as Worker],
     });
-    const inputOpts: Parameters<typeof startInput>[2] = { bindings: defaultBindings };
+    const inputOpts: InputOptions = {
+      bindings: defaultBindings,
+      touch: false,
+      ...opts.inputOptions,
+    };
     if (!app.shared) inputOpts.onPublish = () => writer.publish();
     const input: InputHandle = startInput(opts.canvas, wiring.input, inputOpts);
     adjustInputSpeed = input.adjustSpeed;
+    app.input = input;
     exitInputPointerLock = input.exitPointerLock;
     stops.push(() => {
       adjustInputSpeed = undefined;
       exitInputPointerLock = undefined;
+      app.input = undefined;
       input.stop();
     });
 

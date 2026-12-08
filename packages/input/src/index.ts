@@ -6,14 +6,19 @@ export {
   type Bindings,
   compileBindings,
   defaultBindings,
+  keyboardLookBindings,
   mouseCode,
   SPEED_STEP,
+  VIRTUAL_CODES,
+  type VirtualAction,
 } from './bindings.ts';
 export {
   type DragLookOptions,
   type InputHandle,
   type InputOptions,
   startInput,
+  type TouchOptions,
+  type TouchStickState,
 } from './capture.ts';
 export { type GamepadOptions, PAD, padCode, shapeStick } from './gamepad.ts';
 export {
