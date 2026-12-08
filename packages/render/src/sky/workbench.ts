@@ -2,7 +2,13 @@
 // Runs the real Renderer + SkyPass on the canvas with preset picker, light scheme toggle,
 // time-of-day scrubber, logarithmic camera height slider (2 m to 100,000 km), haze slider,
 // drag look, scroll zoom, and obs GPU/CPU telemetry histograms.
-import { OBS_ENDPOINT, type ObsRecord, type RingSpec } from '@arcward/core';
+import {
+  frameMetric,
+  gpuPassMetric,
+  OBS_ENDPOINT,
+  type ObsRecord,
+  type RingSpec,
+} from '@arcward/core';
 import { initObs, startHub } from '@arcward/obs';
 import { Renderer } from '../frame/renderer.ts';
 import { FakeView } from '../frame/testing.ts';
@@ -416,8 +422,8 @@ export async function mountSkyWorkbench(): Promise<void> {
       `<strong>${p.label}</strong> · ${state.spec.light.kind} · ${phase}<br>` +
       `alt ${formatDistance(state.heightM)} · arch ${archDeg < 1 ? archDeg.toFixed(2) : archDeg.toFixed(1)}° overhead · pitch ${(state.pitch / DEG).toFixed(0)}° · fov ${state.fovDeg.toFixed(0)}°`;
 
-    const gpuSky = latestHists.get('gpu.sky');
-    const cpuFrame = latestHists.get('render.frame');
+    const gpuSky = latestHists.get(gpuPassMetric('sky'));
+    const cpuFrame = latestHists.get(frameMetric('render'));
     const lines = [
       `${fps} fps  ${canvas.width}x${canvas.height}  passes: ${renderer.stats.passes.join(', ') || '-'}`,
       gpuSky
