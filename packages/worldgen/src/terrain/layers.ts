@@ -57,6 +57,7 @@ export const GULLY_MIN_OCTAVES = TERRAIN_OCTAVES - 2;
 
 /** Number of local terrain octaves evaluated for a tile of `level` (0..12: 12 down to 0). */
 export function octavesForLevel(level: number): number {
+  if (Number.isNaN(level)) return 0;
   const o = TERRAIN_OCTAVES - Math.floor(level);
   if (o < 0) return 0;
   if (o > TERRAIN_OCTAVES) return TERRAIN_OCTAVES;

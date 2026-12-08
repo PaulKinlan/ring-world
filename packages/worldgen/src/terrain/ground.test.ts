@@ -220,4 +220,71 @@ describe('groundFor', () => {
     expect(diagHit.pos.h).toBeCloseTo(0, 6);
     expect((diagHit.pos.s + diagHit.pos.u) * Math.SQRT1_2).toBeLessThanOrEqual(2.651);
   });
+
+  it('never escapes rim walls during penetration recovery and guards non-finite inputs (#641)', () => {
+    const C = 16 * 64;
+    const halfW = 1000;
+    const r = 0.4;
+    const uLimit = halfW - r;
+    // Vertical cliff facing +u at u <= 999.25 right beside the north rim wall (uLimit = 999.6).
+    const cliffNearRim = groundFromHeight(C, halfW, (_ts0, _s, u) => (u <= 999.25 ? 2 : 0));
+
+    // Embedded in the cliff while sweeping outward toward the rim (target within uLimit):
+    // lateral penetration push + sweep must clamp cleanly to uLimit instead of escaping past it.
+    const pushedWithin = cliffNearRim.sweepCapsule(
+      { ts0: 0, s: 10, u: 999.4, h: 0 },
+      { ts0: 0, s: 10, u: 999.55, h: 0 },
+      r,
+      1.8,
+    );
+    expect(pushedWithin.pos.u).toBeLessThanOrEqual(uLimit + 1e-9);
+    expect(pushedWithin.hitNormal).toEqual([0, -1, 0]);
+
+    // Embedded in the cliff while sweeping beyond uLimit: recomputed tMax must clamp to uLimit.
+    const pushedPast = cliffNearRim.sweepCapsule(
+      { ts0: 0, s: 10, u: 999.45, h: 0 },
+      { ts0: 0, s: 10, u: 999.9, h: 0 },
+      r,
+      1.8,
+    );
+    expect(pushedPast.pos.u).toBeLessThanOrEqual(uLimit + 1e-9);
+    expect(pushedPast.hitNormal).toEqual([0, -1, 0]);
+
+    // Stationary recovery near the rim wall also stays within [-uLimit, uLimit].
+    const cliffAtRim = groundFromHeight(C, halfW, (_ts0, _s, u) => (u <= 999.4 ? 2 : 0));
+    const stationary = cliffAtRim.sweepCapsule(
+      { ts0: 0, s: 10, u: 999.5, h: 0 },
+      { ts0: 0, s: 10, u: 999.5, h: 0 },
+      r,
+      1.8,
+    );
+    expect(stationary.pos.u).toBeLessThanOrEqual(uLimit + 1e-9);
+
+    // Non-finite `to`, `from`, or `radiusM` never teleport to NaN/Infinity.
+    const flat = groundFromHeight(C, halfW, () => 5);
+    const badTo = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 10 },
+      { ts0: 0, s: Number.NaN, u: 0, h: 10 },
+      0.35,
+      1.8,
+    );
+    expect(badTo.pos).toEqual({ ts0: 0, s: 10, u: 0, h: 10 });
+
+    const badFrom = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: Number.POSITIVE_INFINITY, h: 10 },
+      { ts0: 0, s: 12, u: 0, h: 10 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(badFrom.pos.u)).toBe(true);
+    expect(Number.isFinite(badFrom.pos.h)).toBe(true);
+
+    const badRadius = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 10 },
+      { ts0: 0, s: 12, u: 0, h: 10 },
+      Number.NaN,
+      1.8,
+    );
+    expect(badRadius.pos).toEqual({ ts0: 0, s: 12, u: 0, h: 10 });
+  });
 });

@@ -39,6 +39,9 @@ const INV_TILE_BASE = 1 / TILE_BASE_M;
 export function generateTile(ctx: RingContext, key: TileKey): TileData {
   const { level, ts, tu } = key;
   assertTileLevel(level);
+  if (!Number.isSafeInteger(ts) || !Number.isSafeInteger(tu)) {
+    throw new RangeError(`tile coordinates (${ts}, ${tu}) must be safe integers`);
+  }
 
   const step = 1 << level; // Sample spacing in metres (1 at L0, 4096 at L12).
   const octaveEnd = octavesForLevel(level);

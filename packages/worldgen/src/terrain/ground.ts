@@ -319,12 +319,29 @@ function sampleSurface(
   }
 }
 
-function resolvePenetration(f: RingPos, sample: SurfaceSample, circumferenceM: number): RingPos {
+function isFinitePos(p: RingPos): boolean {
+  return (
+    Number.isFinite(p.ts0) && Number.isFinite(p.s) && Number.isFinite(p.u) && Number.isFinite(p.h)
+  );
+}
+
+function clampU(u: number, uLimit: number): number {
+  if (u > uLimit) return uLimit;
+  if (u < -uLimit) return -uLimit;
+  return u;
+}
+
+function resolvePenetration(
+  f: RingPos,
+  sample: SurfaceSample,
+  circumferenceM: number,
+  uLimit: number,
+): RingPos {
   if (sample.underground || sample.nh >= WALKABLE_RESOLVE_NH) {
     return {
       ts0: f.ts0,
       s: f.s,
-      u: f.u,
+      u: clampU(f.u, uLimit),
       h: f.h - sample.clearance / Math.max(sample.nh, 0.05),
     };
   }
@@ -333,11 +350,50 @@ function resolvePenetration(f: RingPos, sample: SurfaceSample, circumferenceM: n
     {
       ts0: f.ts0,
       s: f.s + push * sample.ns,
-      u: f.u + push * sample.nu,
+      u: clampU(f.u + push * sample.nu, uLimit),
       h: f.h + push * sample.nh,
     },
     circumferenceM,
   );
+}
+
+function computeRimBounds(
+  origin: RingPos,
+  destU: number,
+  du: number,
+  uLimit: number,
+): { blocked?: CapsuleHit; tMax: number; rimNormal?: readonly [number, number, number] } {
+  if (origin.u > uLimit && du >= 0) {
+    return {
+      blocked: {
+        pos: { ts0: origin.ts0, s: origin.s, u: uLimit, h: origin.h },
+        hitNormal: [0, -1, 0],
+      },
+      tMax: 0,
+    };
+  }
+  if (origin.u < -uLimit && du <= 0) {
+    return {
+      blocked: {
+        pos: { ts0: origin.ts0, s: origin.s, u: -uLimit, h: origin.h },
+        hitNormal: [0, 1, 0],
+      },
+      tMax: 0,
+    };
+  }
+  if (destU > uLimit && du > 0) {
+    return {
+      tMax: Math.max(0, (uLimit - origin.u) / du),
+      rimNormal: [0, -1, 0],
+    };
+  }
+  if (destU < -uLimit && du < 0) {
+    return {
+      tMax: Math.max(0, (-uLimit - origin.u) / du),
+      rimNormal: [0, 1, 0],
+    };
+  }
+  return { tMax: 1 };
 }
 
 /**
@@ -358,8 +414,14 @@ export function groundFromHeight(
     },
 
     sweepCapsule(from: RingPos, to: RingPos, radiusM: number, _heightM: number): CapsuleHit {
-      const r = Math.max(radiusM, 0);
+      const r = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
+      if (!isFinitePos(from)) {
+        return { pos: { ts0: 0, s: 0, u: 0, h: 0 } };
+      }
       const f = normalisePos(from, circumferenceM);
+      if (!isFinitePos(to)) {
+        return { pos: f };
+      }
       const tPos = normalisePos(to, circumferenceM);
       const ds = deltaPosS(f, tPos, circumferenceM);
       const du = tPos.u - f.u;
@@ -367,27 +429,10 @@ export function groundFromHeight(
 
       // Check rim wall bounds at u = ±(widthM / 2 - radiusM).
       const uLimit = Math.max(0, halfWidthM - r);
-      let tMax = 1;
-      let rimNormal: readonly [number, number, number] | undefined;
-      if (f.u > uLimit && du >= 0) {
-        return {
-          pos: { ts0: f.ts0, s: f.s, u: uLimit, h: f.h },
-          hitNormal: [0, -1, 0],
-        };
-      }
-      if (f.u < -uLimit && du <= 0) {
-        return {
-          pos: { ts0: f.ts0, s: f.s, u: -uLimit, h: f.h },
-          hitNormal: [0, 1, 0],
-        };
-      }
-      if (tPos.u > uLimit && du > 0) {
-        tMax = Math.max(0, (uLimit - f.u) / du);
-        rimNormal = [0, -1, 0];
-      } else if (tPos.u < -uLimit && du < 0) {
-        tMax = Math.max(0, (-uLimit - f.u) / du);
-        rimNormal = [0, 1, 0];
-      }
+      const initialRim = computeRimBounds(f, tPos.u, du, uLimit);
+      if (initialRim.blocked) return initialRim.blocked;
+      let tMax = initialRim.tMax;
+      let rimNormal = initialRim.rimNormal;
 
       const dist = Math.sqrt(ds * ds + du * du + dh * dh);
       const horizLen = Math.sqrt(ds * ds + du * du);
@@ -410,7 +455,7 @@ export function groundFromHeight(
       if (dist === 0) {
         if (sample.clearance < -CONTACT_EPS_M) {
           return {
-            pos: resolvePenetration(f, sample, circumferenceM),
+            pos: resolvePenetration(f, sample, circumferenceM, uLimit),
             hitNormal: [sample.ns, sample.nu, sample.nh],
           };
         }
@@ -422,7 +467,7 @@ export function groundFromHeight(
       // Resolve initial penetration before searching for a new contact so underground or
       // lip-skimming sweeps never stall at t = 0 with a negative initial clearance.
       if (sample.clearance < -EMBED_EPS_M) {
-        const lifted = resolvePenetration(f, sample, circumferenceM);
+        const lifted = resolvePenetration(f, sample, circumferenceM, uLimit);
         if (dot0 <= 0) {
           return {
             pos: lifted,
@@ -443,11 +488,23 @@ export function groundFromHeight(
       } else if (sample.clearance < -CONTACT_EPS_M) {
         // Grazing negative clearance (-EMBED_EPS_M <= clearance < -CONTACT_EPS_M) moving
         // tangentially/outward: nudge start out to zero clearance so bisection stays well-bracketed.
-        start = resolvePenetration(f, sample, circumferenceM);
+        start = resolvePenetration(f, sample, circumferenceM, uLimit);
         target = normalisePos(
           { ts0: start.ts0, s: start.s + ds, u: start.u + du, h: start.h + dh },
           circumferenceM,
         );
+      }
+
+      // If penetration recovery shifted `start.u` laterally, recompute rim-wall clamping
+      // against the shifted sweep so the capsule can never overshoot ±uLimit (#641).
+      if (start !== f) {
+        const shiftedRim = computeRimBounds(start, start.u + du, du, uLimit);
+        if (shiftedRim.blocked) return shiftedRim.blocked;
+        tMax = shiftedRim.tMax;
+        rimNormal = shiftedRim.rimNormal;
+        if (tMax === 0 && rimNormal) {
+          return { pos: start, hitNormal: rimNormal };
+        }
       }
 
       // Step along [0, tMax] fine enough not to tunnel through slopes or local bumps.

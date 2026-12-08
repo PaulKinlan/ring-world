@@ -256,4 +256,24 @@ describe('raycastGround', () => {
     expect(res.hit).toBe(true);
     expect(Math.abs(res.distM - ref.distM)).toBeLessThan(0.05);
   });
+
+  it('guards non-finite origin coordinates cleanly without returning NaN hits (#641)', () => {
+    const { spec } = ringSpecFromName('ray-nan-small', presets.small);
+    const ctx = ringContext(spec);
+    for (const bad of [
+      { ts0: Number.NaN, s: 0, u: 0, h: 100 },
+      { ts0: 0, s: Number.NaN, u: 0, h: 100 },
+      { ts0: 0, s: 0, u: Number.POSITIVE_INFINITY, h: 100 },
+      { ts0: 0, s: 0, u: 0, h: Number.NEGATIVE_INFINITY },
+      { ts0: 0, s: 0, u: 0, h: Number.NaN },
+    ]) {
+      const res = raycastGround(ctx, bad, [1, 0, -1], 1000);
+      expect(res.hit).toBe(false);
+      expect(res.distM).toBe(0);
+      expect(Number.isFinite(res.pos.ts0)).toBe(true);
+      expect(Number.isFinite(res.pos.s)).toBe(true);
+      expect(Number.isFinite(res.pos.u)).toBe(true);
+      expect(Number.isFinite(res.pos.h)).toBe(true);
+    }
+  });
 });
