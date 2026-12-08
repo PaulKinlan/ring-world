@@ -15,5 +15,6 @@ export * from './metric-names.ts';
 export * from './obs.ts';
 export * from './render-pass.ts';
 export * from './ring-spec.ts';
+export * from './water.ts';
 export * from './worker-scope.ts';
 export * from './worldgen.ts';

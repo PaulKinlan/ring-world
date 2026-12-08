@@ -121,15 +121,29 @@ export type GenJob =
       height: number;
       /** The rows to make, [start, end), so the pool can split one overview over workers. */
       rows: [number, number];
-    };
+    }
+  /** The rivers, lakes and seas of one province (35). */
+  | { kind: 'genWaterNetwork'; ringKey: RingKey; provinceId: number };
 
-/** What a job resolves to. Typed arrays inside `data` travel in the transfer list. */
-export type GenResult = { kind: 'tile'; data: TileData } | { kind: 'overview'; data: OverviewData };
+/** What a job resolves to. Typed arrays and buffers inside `data` travel in the transfer list. */
+export type GenResult =
+  | { kind: 'tile'; data: TileData }
+  | { kind: 'overview'; data: OverviewData }
+  /** An opaque network: worldgen owns the layout of `data`. `byteLength` survives the transfer. */
+  | {
+      kind: 'waterNetwork';
+      ringKey: RingKey;
+      provinceId: number;
+      data: ArrayBuffer;
+      byteLength: number;
+    };
 
 /** The result type for a given job, for typing a pool: `JobPool<GenJob, GenResult>`. */
 export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
   ? Extract<GenResult, { kind: 'tile' }>
-  : Extract<GenResult, { kind: 'overview' }>;
+  : J extends { kind: 'genOverview' }
+    ? Extract<GenResult, { kind: 'overview' }>
+    : Extract<GenResult, { kind: 'waterNetwork' }>;
 
 // copy fallback for snapshots when shared memory is unavailable
 export type SnapshotCopy = M<'snapshot', { name: 'input' | 'view'; buffer: ArrayBuffer }>;

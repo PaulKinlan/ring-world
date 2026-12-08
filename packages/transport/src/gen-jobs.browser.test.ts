@@ -36,6 +36,7 @@ describe('worldgen jobs over the job pool', () => {
             transfer: [data.heights.buffer, data.material.buffer],
           };
         }
+        if (job.kind !== 'genOverview') throw new Error(`unexpected job ${job.kind}`);
         const [r0, r1] = job.rows;
         const data: OverviewData = {
           ringKey: job.ringKey,
