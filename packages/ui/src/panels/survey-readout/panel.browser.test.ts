@@ -33,8 +33,25 @@ describe('survey-readout', () => {
     expect(el.textContent).toContain('Water');
     expect(el.textContent).toContain('153 million km');
 
+    ui.update({
+      survey: {
+        kind: 'ground',
+        sector: 'tavu-mirel',
+        material: 2,
+        distanceM: 12,
+        water: { kind: 'river', depthM: 2.4 },
+      },
+    });
+    ui.flush();
+    const depthTerm = [...el.querySelectorAll('dt')].find((d) => d.textContent === 'Depth');
+    expect(depthTerm?.hidden).toBe(false);
+    expect(depthTerm?.nextElementSibling?.textContent).toBe('2.4 m');
+    expect(el.textContent).toContain('Water (river)');
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('depth 2.4 m');
+
     ui.update({ survey: { kind: 'sky' } });
     ui.flush();
+    expect(depthTerm?.hidden).toBe(true);
     expect(el.textContent).toContain('Open sky');
     expect(el.textContent).toContain('Sky');
 

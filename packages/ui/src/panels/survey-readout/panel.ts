@@ -22,6 +22,8 @@ const panel: Panel = {
     const kindVal = h('dd');
     const matLabel = h('dt', {}, 'Surface');
     const matVal = h('dd');
+    const depthLabel = h('dt', {}, 'Depth');
+    const depthVal = h('dd');
     const distLabel = h('dt', {}, 'Distance');
     const distVal = h('dd');
     const facts = h(
@@ -31,6 +33,8 @@ const panel: Panel = {
       kindVal,
       matLabel,
       matVal,
+      depthLabel,
+      depthVal,
       distLabel,
       distVal,
     );
@@ -67,6 +71,11 @@ const panel: Panel = {
         matLabel.hidden = !hasMat;
         matVal.hidden = !hasMat;
         if (f.material !== null) setText(matVal, f.material);
+
+        const hasDepth = f.depth !== null;
+        depthLabel.hidden = !hasDepth;
+        depthVal.hidden = !hasDepth;
+        if (f.depth !== null) setText(depthVal, f.depth);
 
         const hasDist = f.distance !== null;
         distLabel.hidden = !hasDist;

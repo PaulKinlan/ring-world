@@ -17,26 +17,32 @@ export function formatMaterial(id: MaterialId): string {
   return MATERIAL_NAMES[id] ?? `Material #${id}`;
 }
 
-/** Human-readable target kind label. */
-export function formatSurveyKind(kind: SurveyResult['kind']): string {
+/** Human-readable target kind label (or `"Water (<kind>)"` when hitting water). */
+export function formatSurveyKind(
+  kind: SurveyResult['kind'],
+  water?: SurveyResult['water'],
+): string {
+  if (kind === 'sky') return 'Sky';
+  if (water) return `Water (${water.kind})`;
   if (kind === 'ground') return 'Ground';
-  if (kind === 'arch') return 'Arch';
-  return 'Sky';
+  return 'Arch';
 }
 
 /** Formats a survey distance using sensible units (m, km, million km). */
 export function formatSurveyDistance(distanceM: number | undefined): string | null {
   if (distanceM === undefined || !Number.isFinite(distanceM) || distanceM < 0) return null;
-  return formatLength(distanceM);
+  return formatLength(distanceM === 0 ? 0 : distanceM);
 }
 
 export interface FormattedSurvey {
   /** Primary heading: sector name when hit, or "Open sky" for sky hits. */
   title: string;
-  /** Target kind: Ground, Arch, or Sky. */
+  /** Target kind: Ground, Arch, Sky, or Water (<kind>). */
   kindLabel: string;
   /** Surface material name, or null when not applicable (e.g. open sky). */
   material: string | null;
+  /** Water depth string in m / km, or null when not hitting water or depth is invalid. */
+  depth: string | null;
   /** Distance string in m / km / million km, or null when not applicable. */
   distance: string | null;
   /** One-line summary suitable for screen-reader live announcements. */
@@ -45,28 +51,37 @@ export interface FormattedSurvey {
 
 /** Turns a `SurveyResult` from sim into display strings for the survey readout panel. */
 export function formatSurveyReadout(result: SurveyResult): FormattedSurvey {
-  const kindLabel = formatSurveyKind(result.kind);
-  const material = result.material !== undefined ? formatMaterial(result.material) : null;
-  const distance = formatSurveyDistance(result.distanceM);
-
   if (result.kind === 'sky') {
     return {
       title: 'Open sky',
-      kindLabel,
+      kindLabel: 'Sky',
       material: null,
+      depth: null,
       distance: null,
       announcement: 'Survey: Open sky',
     };
   }
 
+  const water = result.water;
+  const kindLabel = formatSurveyKind(result.kind, water);
+  const material = water
+    ? 'Water'
+    : result.material !== undefined
+      ? formatMaterial(result.material)
+      : null;
+  const depth = water ? formatSurveyDistance(water.depthM) : null;
+  const distance = formatSurveyDistance(result.distanceM);
+
   const title = result.sector && result.sector.length > 0 ? result.sector : kindLabel;
   const parts = [`Survey (${kindLabel}): ${title}`];
   if (material) parts.push(material);
+  if (depth) parts.push(`depth ${depth}`);
   if (distance) parts.push(distance);
   return {
     title,
     kindLabel,
     material,
+    depth,
     distance,
     announcement: parts.join(', '),
   };

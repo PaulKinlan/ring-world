@@ -44,6 +44,7 @@ describe('survey readout formatting', () => {
       title: 'tavu-mirel',
       kindLabel: 'Ground',
       material: 'Grass',
+      depth: null,
       distance: '312 m',
       announcement: 'Survey (Ground): tavu-mirel, Grass, 312 m',
     });
@@ -59,6 +60,7 @@ describe('survey readout formatting', () => {
       title: 'kela-vorn',
       kindLabel: 'Arch',
       material: 'Water',
+      depth: null,
       distance: '306 million km',
       announcement: 'Survey (Arch): kela-vorn, Water, 306 million km',
     });
@@ -67,8 +69,47 @@ describe('survey readout formatting', () => {
       title: 'Open sky',
       kindLabel: 'Sky',
       material: null,
+      depth: null,
       distance: null,
       announcement: 'Survey: Open sky',
     });
+  });
+
+  it('formats water survey hits with kindLabel, Water material, depth and announcement (#375)', () => {
+    for (const kind of ['stream', 'river', 'lake', 'sea'] as const) {
+      expect(formatSurveyKind('ground', { kind, depthM: 2.4 })).toBe(`Water (${kind})`);
+    }
+    expect(
+      formatSurveyReadout({
+        kind: 'ground',
+        sector: 'tavu-mirel',
+        material: 2,
+        distanceM: 12,
+        water: { kind: 'river', depthM: 2.4 },
+      }),
+    ).toEqual({
+      title: 'tavu-mirel',
+      kindLabel: 'Water (river)',
+      material: 'Water',
+      depth: '2.4 m',
+      distance: '12 m',
+      announcement: 'Survey (Water (river)): tavu-mirel, Water, depth 2.4 m, 12 m',
+    });
+    expect(
+      formatSurveyReadout({
+        kind: 'ground',
+        water: { kind: 'sea', depthM: -1 },
+      }),
+    ).toEqual({
+      title: 'Water (sea)',
+      kindLabel: 'Water (sea)',
+      material: 'Water',
+      depth: null,
+      distance: null,
+      announcement: 'Survey (Water (sea)): Water (sea), Water',
+    });
+    expect(formatSurveyReadout({ kind: 'sky', water: { kind: 'lake', depthM: 5 } }).kindLabel).toBe(
+      'Sky',
+    );
   });
 });
