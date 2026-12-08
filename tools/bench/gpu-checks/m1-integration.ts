@@ -20,6 +20,7 @@ const gpuCheck: GpuCheckSpec = {
     // 60 fps: one display refresh is 16.7 ms and a missed one makes an interval of 33 ms,
     // so a p95 under 18 ms means fewer than 1 frame in 20 missed its refresh. The margin
     // over 16.7 covers vsync jitter and the obs histogram's bucket width (about 8%).
+    // FRAME_INTERVAL_METRIC in packages/core/src/metric-names.ts.
     'render.interval': 18,
     // The values of FRAME_BUDGET_MS.renderCpu and BUDGETS in packages/core/src/budgets.ts
     // (tool-bench may not depend on core).

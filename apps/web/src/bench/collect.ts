@@ -1,4 +1,9 @@
-import type { ObsContext, ObsRecord, Quality } from '@arcward/core';
+import {
+  FRAME_INTERVAL_METRIC,
+  type ObsContext,
+  type ObsRecord,
+  type Quality,
+} from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { BenchAdapterInfo, BenchHistSummary, BenchResult } from './types.ts';
 
@@ -88,15 +93,9 @@ function summaryFromSamples(samples: readonly number[]): BenchHistSummary {
   };
 }
 
-/**
- * The interval between render-worker frames (#267; `FRAME_INTERVAL_METRIC` in
- * `packages/render/src/frame/interval.ts`): the frame rate, so a whole-frame metric, not a
- * render phase.
- */
-const FRAME_INTERVAL_METRIC = 'render.interval';
-
 function isThreadMetric(name: string): boolean {
   return (
+    // The interval between render-worker frames (#267) is the frame rate: whole-frame.
     name === FRAME_INTERVAL_METRIC ||
     name.endsWith('.frame') ||
     name.endsWith('.tick') ||

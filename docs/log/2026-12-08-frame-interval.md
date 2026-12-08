@@ -24,11 +24,10 @@ pass.
 
 ## Left open
 
-- The shared name belongs in `packages/core/src/metric-names.ts`, with `classifyMetric`
-  treating `render.interval` as a whole-frame metric (budget `total`, 16.6 ms) rather than
-  a render phase (budget `renderCpu`, 3 ms). That is a contract change, asked of the
-  planning thread. Until it lands the name is a local constant in `interval.ts`, and the
-  perf HUD shows `interval` among the render phases against the 3 ms budget.
+- The shared name `FRAME_INTERVAL_METRIC` and its HUD classification (whole-frame,
+  budget `total`) landed in core via the planning thread (PR 353); this PR imports it.
+  The perf HUD labels thread rows by thread id, so the interval shows as a second
+  "render" row: filed as a ui issue.
 - No real-GPU number yet: the next `pnpm bench --gpu-check m1-integration` on Paul's Mac
   reports it. This container cannot run browser tests.
 

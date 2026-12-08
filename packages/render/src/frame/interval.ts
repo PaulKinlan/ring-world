@@ -4,10 +4,10 @@
 // interval between requestAnimationFrame callbacks does: at 60 Hz it sits at 16.7 ms, and
 // every missed refresh adds another 16.7 ms to it.
 
-/** The obs histogram of the interval between render-worker frames (hist, ms). */
-// Local mirror of the shared name until `packages/core` `metric-names.ts` carries it (a
-// separate contract change); switch to the core constant then.
-export const FRAME_INTERVAL_METRIC = 'render.interval';
+import { FRAME_INTERVAL_METRIC } from '@arcward/core';
+
+/** The obs histogram of the interval between render-worker frames (hist, ms); from core. */
+export { FRAME_INTERVAL_METRIC };
 
 /**
  * Gaps longer than this are not frames but pauses (a hidden tab or a stopped loop), so they
