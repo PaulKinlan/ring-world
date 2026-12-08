@@ -132,18 +132,30 @@ function lumaAt(rgba: Uint8Array, x: number, y: number): number {
   return 0.2126 * (rgba[i] ?? 0) + 0.7152 * (rgba[i + 1] ?? 0) + 0.0722 * (rgba[i + 2] ?? 0);
 }
 
+function maxLuma(rgba: Uint8Array): number {
+  let best = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const l = lumaAt(rgba, x, y);
+      if (l > best) best = l;
+    }
+  }
+  return best;
+}
+
 function packTestUniforms(opts: {
   artKind: 0 | 1;
   dayPhase: number;
   condition: number;
+  camSNorm?: number;
   deadMask?: number;
   dimMask?: number;
   globalFlicker?: number;
   dimGain?: number;
 }): Float32Array {
   const data = new Float32Array(24);
-  // cam: rc=1, u0OverR=0, halfWOverR=0.064, camSNorm=0
-  data.set([1.0, 0.0, 0.064, 0.0], 0);
+  // cam: rc=1, u0OverR=0, halfWOverR=0.064, camSNorm
+  data.set([1.0, 0.0, 0.064, opts.camSNorm ?? 0.0], 0);
   // star: warm white, alpha=0.006
   data.set([1.0, 0.92, 0.84, 0.006], 4);
   // l0: kind=2, alpha=0.006, halfWOverR=0.064, nightFloor=0.02
@@ -181,37 +193,58 @@ describe('SKY_ARTIFICIAL_WGSL (WebGPU)', () => {
         fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
       });
 
-      // 1. Axis-line at noon (dayPhase = 0.5) vs midnight (dayPhase = 0.0) vs dead centre gap.
+      // 1. Axis-line at noon (dayPhase = 0.5) vs midnight (dayPhase = 0.0) vs sNorm-aligned outages.
       const axisNoon = await renderUniforms(
         device,
         pipeline,
-        packTestUniforms({ artKind: 0, dayPhase: 0.5, condition: 1 }),
+        packTestUniforms({ artKind: 0, dayPhase: 0.5, condition: 1, camSNorm: 1.5 / 24 }),
       );
       const axisNight = await renderUniforms(
         device,
         pipeline,
-        packTestUniforms({ artKind: 0, dayPhase: 0.0, condition: 1 }),
+        packTestUniforms({ artKind: 0, dayPhase: 0.0, condition: 1, camSNorm: 1.5 / 24 }),
       );
-      const axisDeadCentre = await renderUniforms(
+      const deadMidMask = (1 << 11) | (1 << 12) | (1 << 13);
+      // Observer inside dead segment 12 sees a dark gap straight overhead, with live flanks on either side.
+      const axisInDeadSeg = await renderUniforms(
         device,
         pipeline,
-        // Kill middle segments 11, 12, 13 (centre of the overhead spine at y=0).
         packTestUniforms({
           artKind: 0,
           dayPhase: 0.5,
           condition: 0.3,
-          deadMask: (1 << 11) | (1 << 12) | (1 << 13),
+          camSNorm: 12.5 / 24,
+          deadMask: deadMidMask,
+        }),
+      );
+      // Observer inside live segment 1 with the SAME deadMask sees a bright spine overhead.
+      const axisInLiveSeg = await renderUniforms(
+        device,
+        pipeline,
+        packTestUniforms({
+          artKind: 0,
+          dayPhase: 0.5,
+          condition: 0.3,
+          camSNorm: 1.5 / 24,
+          deadMask: deadMidMask,
         }),
       );
 
       const noonCenter = lumaAt(axisNoon, W / 2, H / 2);
       const nightCenter = lumaAt(axisNight, W / 2, H / 2);
-      const deadCenter = lumaAt(axisDeadCentre, W / 2, H / 2);
+      const deadCenter = lumaAt(axisInDeadSeg, W / 2, H / 2);
+      const liveCenter = lumaAt(axisInLiveSeg, W / 2, H / 2);
+      const flankLeft = lumaAt(axisInDeadSeg, 14, H / 2);
+      const flankRight = lumaAt(axisInDeadSeg, W - 15, H / 2);
       expect(noonCenter).toBeGreaterThan(150);
       expect(nightCenter).toBeLessThan(20);
-      expect(deadCenter).toBeLessThan(noonCenter * 0.35);
+      expect(deadCenter).toBeLessThan(20);
+      expect(flankLeft).toBeGreaterThan(120);
+      expect(flankRight).toBeGreaterThan(120);
+      expect(liveCenter).toBeGreaterThan(150);
 
-      // 2. Track-sun sweeps horizontally across the sky between pre-noon (0.45) and post-noon (0.55).
+      // 2. Track-sun sweeps horizontally across the sky between pre-noon (0.45) and post-noon (0.55),
+      // and attenuates to dark at local midnight (dayPhase = 0.0) with no glare.
       const trackPre = await renderUniforms(
         device,
         pipeline,
@@ -221,6 +254,11 @@ describe('SKY_ARTIFICIAL_WGSL (WebGPU)', () => {
         device,
         pipeline,
         packTestUniforms({ artKind: 1, dayPhase: 0.55, condition: 1 }),
+      );
+      const trackMidnight = await renderUniforms(
+        device,
+        pipeline,
+        packTestUniforms({ artKind: 1, dayPhase: 0.0, condition: 1, camSNorm: 0 }),
       );
       let peakXPre = 0;
       let peakLPre = -1;
@@ -242,6 +280,10 @@ describe('SKY_ARTIFICIAL_WGSL (WebGPU)', () => {
       expect(peakLPost).toBeGreaterThan(140);
       expect(peakXPre).toBeLessThan(W / 2 - 4);
       expect(peakXPost).toBeGreaterThan(W / 2 + 4);
+      // At local midnight the unobstructed far orb renders as a dark shrouded body with zero glare
+      // (only the faint guideway rail beacons remain dimly visible along the track).
+      expect(lumaAt(trackMidnight, W / 2, H / 2)).toBeLessThan(25);
+      expect(maxLuma(trackMidnight)).toBeLessThan(35);
 
       // 3. Track-sun over a dead rail segment (sunSNorm = fract(0.5 + 0.5) = 0 -> seg 0) dims sharply.
       const trackNoonLive = await renderUniforms(
@@ -263,6 +305,35 @@ describe('SKY_ARTIFICIAL_WGSL (WebGPU)', () => {
       expect(lumaAt(trackNoonDead, W / 2, H / 2)).toBeLessThan(
         lumaAt(trackNoonLive, W / 2, H / 2) * 0.85,
       );
+
+      // 4. condition = 0 (dead ring: globalFlicker = 0, all segments dead) emits zero direct light/glare.
+      const allDead = (1 << 24) - 1;
+      const axisDeadRing = await renderUniforms(
+        device,
+        pipeline,
+        packTestUniforms({
+          artKind: 0,
+          dayPhase: 0.5,
+          condition: 0,
+          deadMask: allDead,
+          globalFlicker: 0,
+          dimGain: 0,
+        }),
+      );
+      const trackDeadRing = await renderUniforms(
+        device,
+        pipeline,
+        packTestUniforms({
+          artKind: 1,
+          dayPhase: 0.5,
+          condition: 0,
+          deadMask: allDead,
+          globalFlicker: 0,
+          dimGain: 0,
+        }),
+      );
+      expect(maxLuma(axisDeadRing)).toBeLessThan(20);
+      expect(maxLuma(trackDeadRing)).toBeLessThan(20);
     } finally {
       device.destroy();
     }

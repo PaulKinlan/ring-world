@@ -58,17 +58,34 @@ export interface ArtificialSegmentMasks {
   dimMask: number;
 }
 
+/** Full 24-bit bitmask with every segment marked dead. */
+const ALL_SEGMENTS_MASK = (1 << ARTIFICIAL_SEGMENTS) - 1;
+
 /**
- * Computes deterministic 24-bit dead-segment and brownout-segment masks from `seed` and
- * `condition` (1 = pristine, 0 = dead). Lower condition introduces both a contiguous
+ * Computes deterministic 24-bit dead-segment and brownout-segment masks into `out` without
+ * allocating. `condition = 1` is pristine (no dead/dim segments); `condition = 0` is
+ * completely dead (all 24 segments dead). Lower condition introduces both a contiguous
  * regional outage cluster and scattered dead/flickering segments.
  */
-export function artificialSegmentMasks(seed: Seed, condition: number): ArtificialSegmentMasks {
+export function artificialSegmentMasksInto(
+  seed: Seed,
+  condition: number,
+  out: ArtificialSegmentMasks,
+): ArtificialSegmentMasks {
   const cond = clamp(condition, 0, 1);
-  if (cond >= 0.95) return { deadMask: 0, dimMask: 0 };
+  if (cond <= 0) {
+    out.deadMask = ALL_SEGMENTS_MASK >>> 0;
+    out.dimMask = 0;
+    return out;
+  }
+  if (cond >= 0.95) {
+    out.deadMask = 0;
+    out.dimMask = 0;
+    return out;
+  }
 
   const s32 = seedHash32(seed);
-  const damage = 1 - cond; // (0.05..1.0]
+  const damage = 1 - cond; // (0.05..1.0)
   let deadMask = 0;
   let dimMask = 0;
 
@@ -94,34 +111,54 @@ export function artificialSegmentMasks(seed: Seed, condition: number): Artificia
     }
   }
 
-  // Never kill every single segment unless condition is literally 0 (keep pockets of light).
-  if (cond > 0 && deadMask === (1 << ARTIFICIAL_SEGMENTS) - 1) {
+  // For any condition > 0, preserve at least one surviving pocket of light.
+  if (deadMask === ALL_SEGMENTS_MASK) {
     const survivor = mix32(s32 ^ 0x7777_1234) % ARTIFICIAL_SEGMENTS;
     deadMask &= ~(1 << survivor);
     dimMask |= 1 << survivor;
   }
 
-  return { deadMask: deadMask >>> 0, dimMask: dimMask >>> 0 };
+  out.deadMask = deadMask >>> 0;
+  out.dimMask = dimMask >>> 0;
+  return out;
+}
+
+/**
+ * Convenience wrapper around `artificialSegmentMasksInto` that returns a fresh object.
+ */
+export function artificialSegmentMasks(seed: Seed, condition: number): ArtificialSegmentMasks {
+  return artificialSegmentMasksInto(seed, condition, { deadMask: 0, dimMask: 0 });
 }
 
 export interface ArtificialFlicker {
-  /** Global power-bus stability factor in [0.45, 1.0]; 1.0 when pristine. */
+  /** Global power-bus stability factor in [0.55, 1.0] while active, or 0 when `condition <= 0`. */
   globalFlicker: number;
-  /** Current output multiplier of flickering / brownout segments in [0.15, 0.95]. */
+  /** Current output multiplier of flickering / brownout segments in [0.15, 0.92], or 0 when dead. */
   dimGain: number;
 }
 
 /**
- * Deterministic, low-frequency (<= 1.5 Hz, accessibility-safe) flicker state for `(seed, timeS, condition)`.
- * Pristine rings (`condition >= 0.999`) are completely steady (`globalFlicker = 1`, `dimGain = 1`).
+ * Computes deterministic, low-frequency (<= 1.5 Hz, accessibility-safe) flicker state into `out`
+ * without allocating. Pristine rings (`condition >= 0.999`) are steady (`1, 1`); dead rings
+ * (`condition <= 0`) return zero power (`0, 0`).
  */
-export function artificialFlickerAt(
+export function artificialFlickerInto(
   seed: Seed,
   timeS: number,
   condition: number,
+  out: ArtificialFlicker,
 ): ArtificialFlicker {
   const cond = clamp(condition, 0, 1);
-  if (cond >= 0.999) return { globalFlicker: 1, dimGain: 1 };
+  if (cond <= 0) {
+    out.globalFlicker = 0;
+    out.dimGain = 0;
+    return out;
+  }
+  if (cond >= 0.999) {
+    out.globalFlicker = 1;
+    out.dimGain = 1;
+    return out;
+  }
 
   const s32 = seedHash32(seed);
   const damage = 1 - cond;
@@ -152,8 +189,26 @@ export function artificialFlickerAt(
   const dWave = d0 + (d1 - d0) * sBlend;
   const dimGain = clamp(0.22 + 0.58 * cond + 0.2 * dWave * (0.4 + 0.6 * cond), 0.15, 0.92);
 
-  return { globalFlicker, dimGain };
+  out.globalFlicker = globalFlicker;
+  out.dimGain = dimGain;
+  return out;
 }
+
+/**
+ * Convenience wrapper around `artificialFlickerInto` that returns a fresh object.
+ */
+export function artificialFlickerAt(
+  seed: Seed,
+  timeS: number,
+  condition: number,
+): ArtificialFlicker {
+  return artificialFlickerInto(seed, timeS, condition, { globalFlicker: 1, dimGain: 1 });
+}
+
+// Reusable scratch storage so per-frame hot paths (`artificialLightInto`, `artificialPackUniforms`)
+// perform zero heap allocations.
+const _scratchMasks: ArtificialSegmentMasks = { deadMask: 0, dimMask: 0 };
+const _scratchFlicker: ArtificialFlicker = { globalFlicker: 1, dimGain: 1 };
 
 function segmentValue(i: number, deadMask: number, dimMask: number, dimGain: number): number {
   if (((deadMask >>> i) & 1) !== 0) return 0;
@@ -245,8 +300,12 @@ export function artificialLightInto(
   out: LightSample,
 ): LightSample {
   const dayPhase = fract(timeS / art.dayLengthS + art.phase / TWO_PI);
-  const { deadMask, dimMask } = artificialSegmentMasks(spec.seed, art.condition);
-  const { globalFlicker, dimGain } = artificialFlickerAt(spec.seed, timeS, art.condition);
+  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks);
+  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker);
+  const deadMask = _scratchMasks.deadMask;
+  const dimMask = _scratchMasks.dimMask;
+  const globalFlicker = _scratchFlicker.globalFlicker;
+  const dimGain = _scratchFlicker.dimGain;
 
   if (art.kind === 'axis-line') {
     // Dimming luminous line along the central axis: light is always straight overhead.
@@ -322,8 +381,12 @@ export function artificialPackUniforms(
   }
   const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
   const dayPhase = fract(timeS / art.dayLengthS + art.phase / TWO_PI);
-  const { deadMask, dimMask } = artificialSegmentMasks(spec.seed, art.condition);
-  const { globalFlicker, dimGain } = artificialFlickerAt(spec.seed, timeS, art.condition);
+  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks);
+  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker);
+  const deadMask = _scratchMasks.deadMask;
+  const dimMask = _scratchMasks.dimMask;
+  const globalFlicker = _scratchFlicker.globalFlicker;
+  const dimGain = _scratchFlicker.dimGain;
   const seedFrac = seedHash32(spec.seed) / 4294967296;
 
   // light[0]: common header

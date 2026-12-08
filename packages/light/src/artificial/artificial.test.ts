@@ -1,6 +1,7 @@
 import { type ArtificialLight, LIGHT_BLOCK_FLOATS, type RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import { NIGHT_SKY_FLOOR } from '../constants.ts';
 import { createLightSample } from '../light.ts';
 import {
   ARTIFICIAL_SEGMENTS,
@@ -8,12 +9,14 @@ import {
   artificialDayLengthS,
   artificialDuskDurationS,
   artificialFlickerAt,
+  artificialFlickerInto,
   artificialLightInto,
   artificialLightWgsl,
   artificialPackUniforms,
   artificialSegmentHealth,
   artificialSegmentHealthMirror,
   artificialSegmentMasks,
+  artificialSegmentMasksInto,
   artificialTimeForDayFraction,
   sampleArtificialLightMirror,
   seedHash32,
@@ -271,6 +274,39 @@ describe('condition: deterministic flicker, dead segments, and regional outages'
     expect(trAtDead.sunVisible).toBeLessThanOrEqual(TRACK_DEAD_RAIL_EMBER + 1e-6);
     expect(trAtDead.sunVisible).toBeGreaterThan(0);
   });
+
+  it('condition = 0 kills all segments and disables direct illumination and uniforms for both kinds', () => {
+    const out = createLightSample();
+    const mirrorOut = createLightSample();
+    const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const maskOut = { deadMask: 0, dimMask: 0 };
+    const flickerOut = { globalFlicker: 1, dimGain: 1 };
+
+    for (const kind of ['axis-line', 'track-sun'] as const) {
+      const { spec, art } = makeArtificialSpec(kind, 0);
+      expect(artificialSegmentMasksInto(spec.seed, 0, maskOut)).toBe(maskOut);
+      expect(maskOut).toEqual({ deadMask: (1 << ARTIFICIAL_SEGMENTS) - 1, dimMask: 0 });
+      expect(artificialFlickerInto(spec.seed, 12.5, 0, flickerOut)).toBe(flickerOut);
+      expect(flickerOut).toEqual({ globalFlicker: 0, dimGain: 0 });
+
+      for (const sNorm of [0, 0.17, 0.5, 0.83]) {
+        const tNoon = artificialTimeForDayFraction(art, sNorm, 0.5);
+        artificialLightInto(spec, art, sNorm, 0, tNoon, out);
+        expect(out.sunVisible).toBe(0);
+        expect(out.skyLight).toBe(NIGHT_SKY_FLOOR);
+
+        artificialPackUniforms(spec, art, tNoon, buf);
+        expect(buf[8]).toBe(0); // globalFlicker == 0 disables source glow & glare on GPU
+        expect(buf[10]).toBe((1 << ARTIFICIAL_SEGMENTS) - 1);
+        expect(buf[11]).toBe(0);
+        expect(buf[12]).toBe(0);
+
+        sampleArtificialLightMirror(buf, sNorm, 0, mirrorOut);
+        expect(mirrorOut.sunVisible).toBe(0);
+        expect(mirrorOut.skyLight).toBeCloseTo(NIGHT_SKY_FLOOR, 6);
+      }
+    }
+  });
 });
 
 describe('CPU vs WGSL mirror agreement (dead segments + 1,000+ sample points)', () => {
@@ -279,9 +315,11 @@ describe('CPU vs WGSL mirror agreement (dead segments + 1,000+ sample points)', 
       { label: 'axis-pristine', ...makeArtificialSpec('axis-line', 1.0, 'amber-hollow', 'small') },
       { label: 'axis-failing', ...makeArtificialSpec('axis-line', 0.5, 'amber-hollow', 'small') },
       { label: 'axis-wrecked', ...makeArtificialSpec('axis-line', 0.2, 'copper-arch', 'tuned') },
+      { label: 'axis-dead', ...makeArtificialSpec('axis-line', 0.0, 'copper-arch', 'small') },
       { label: 'track-pristine', ...makeArtificialSpec('track-sun', 1.0, 'amber-hollow', 'small') },
       { label: 'track-failing', ...makeArtificialSpec('track-sun', 0.5, 'amber-hollow', 'tuned') },
       { label: 'track-wrecked', ...makeArtificialSpec('track-sun', 0.2, 'copper-arch', 'small') },
+      { label: 'track-dead', ...makeArtificialSpec('track-sun', 0.0, 'amber-hollow', 'small') },
     ];
 
     const rng = makeRng(0xbeef_4242);
