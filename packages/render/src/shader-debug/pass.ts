@@ -35,6 +35,8 @@ export interface ShaderDebugOptions {
   splitX?: number;
   /** Upper log10(metres) range for depth heatmap (default 5 -> 100 km). */
   maxLogRange?: number;
+  /** Optional pass name override (defaults to 'shader-debug' for split, 'shader-debug-<mode>' otherwise). */
+  name?: string;
 }
 
 /** Pure TypeScript mirror of `modeIndex` mapping for unit testing and UI wiring. */
@@ -77,8 +79,8 @@ export function evalDepthColor(
 }
 
 export class ShaderDebugPass implements RenderPass {
-  readonly name = 'shader-debug';
-  readonly order = SHADER_DEBUG_ORDER;
+  readonly name: string;
+  readonly order: number;
 
   #mode: ShaderDebugMode;
   #splitX: number;
@@ -106,6 +108,9 @@ export class ShaderDebugPass implements RenderPass {
 
   constructor(opts: ShaderDebugOptions = {}) {
     this.#mode = opts.mode ?? 'split';
+    this.name =
+      opts.name ?? (this.#mode === 'split' ? 'shader-debug' : `shader-debug-${this.#mode}`);
+    this.order = SHADER_DEBUG_ORDER + MODE_INDEX[this.#mode];
     this.#splitX = Math.max(0, Math.min(1, opts.splitX ?? 0.5));
     this.#maxLogRange = Math.max(1, opts.maxLogRange ?? 5);
   }

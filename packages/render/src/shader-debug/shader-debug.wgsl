@@ -23,9 +23,11 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
   return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
-fn loadDepthClamped(coord: vec2<i32>, dims: vec2<i32>) -> f32 {
-  let c = clamp(coord, vec2<i32>(0), dims - vec2<i32>(1));
-  return textureLoad(depthTex, c, 0);
+fn loadDepthChecked(coord: vec2<i32>, dims: vec2<i32>) -> f32 {
+  if (coord.x < 0 || coord.x >= dims.x || coord.y < 0 || coord.y >= dims.y) {
+    return 0.0;
+  }
+  return textureLoad(depthTex, coord, 0);
 }
 
 fn unprojectPixel(coord: vec2<i32>, depth: f32) -> vec3<f32> {
@@ -67,11 +69,12 @@ fn evalNormalColor(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec3<f32> {
     return vec3<f32>(0.02, 0.025, 0.06);
   }
   let pC = unprojectPixel(px, depthC);
-  // Pick the neighbouring pixel on each axis with smaller depth discontinuity to avoid edge spikes.
-  let dR = loadDepthClamped(px + vec2<i32>(1, 0), dims);
-  let dL = loadDepthClamped(px + vec2<i32>(-1, 0), dims);
-  let dD = loadDepthClamped(px + vec2<i32>(0, 1), dims);
-  let dU = loadDepthClamped(px + vec2<i32>(0, -1), dims);
+  // Pick the in-bounds neighbouring pixel on each axis with smaller depth discontinuity
+  // (out-of-bounds pixels return 0.0 so viewport borders always use the inward sample).
+  let dR = loadDepthChecked(px + vec2<i32>(1, 0), dims);
+  let dL = loadDepthChecked(px + vec2<i32>(-1, 0), dims);
+  let dD = loadDepthChecked(px + vec2<i32>(0, 1), dims);
+  let dU = loadDepthChecked(px + vec2<i32>(0, -1), dims);
 
   let useR = dR > 0.0 && (dL <= 0.0 || abs(dR - depthC) <= abs(dL - depthC));
   let useU = dU > 0.0 && (dD <= 0.0 || abs(dU - depthC) <= abs(dD - depthC));
@@ -87,14 +90,24 @@ fn evalNormalColor(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec3<f32> {
   let vX = select(pC - pX, pX - pC, useR); // points toward screen-right (+right)
   let vY = select(pC - pY, pY - pC, useU); // points toward screen-up (+up)
 
-  // In Arcward's left-handed camera frame (right = forward x -up, up = forward x right),
-  // screen-right x screen-up points TOWARD the camera (-forward), giving outward surface normal.
-  let nRaw = cross(vX, vY);
-  let nLen = length(nRaw);
-  if (nLen < 1e-8) {
+  // Normalize pixel tangents before crossing so degeneracy detection is purely angular
+  // (independent of camera distance and viewport resolution, even 0.1 m away at 4K).
+  let lenX2 = dot(vX, vX);
+  let lenY2 = dot(vY, vY);
+  if (lenX2 <= 0.0 || lenY2 <= 0.0) {
     return vec3<f32>(0.5, 0.5, 1.0);
   }
-  var n = nRaw / nLen;
+  let tX = vX * inverseSqrt(lenX2);
+  let tY = vY * inverseSqrt(lenY2);
+
+  // In Arcward's left-handed camera frame (right = forward x -up, up = forward x right),
+  // screen-right x screen-up points TOWARD the camera (-forward), giving outward surface normal.
+  let nRaw = cross(tX, tY);
+  let nLen2 = dot(nRaw, nRaw);
+  if (nLen2 < 1e-6) {
+    return vec3<f32>(0.5, 0.5, 1.0);
+  }
+  var n = nRaw * inverseSqrt(nLen2);
   // Orient consistently toward the camera (dot(n, -pC) >= 0) so back-lit silhouettes never invert.
   if (dot(n, -pC) < 0.0) {
     n = -n;
@@ -121,7 +134,7 @@ fn evalDistanceContours(px: vec2<i32>, depthC: f32, nearM: f32, maxLogRange: f32
 fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let dims = vec2<i32>(max(1, i32(frame.viewport.x)), max(1, i32(frame.viewport.y)));
   let px = vec2<i32>(fragPos.xy);
-  let depthC = loadDepthClamped(px, dims);
+  let depthC = loadDepthChecked(px, dims);
   let mode = i32(dbg.config.x + 0.5);
   let splitX = dbg.config.y;
   let nearM = dbg.config.z;
