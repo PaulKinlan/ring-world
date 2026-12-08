@@ -84,4 +84,19 @@ describe('randomRingName', () => {
   it('is deterministic for a given random source', () => {
     expect(randomRingName(seeded(9))).toBe(randomRingName(seeded(9)));
   });
+
+  it('guards non-finite or out-of-range random values without producing undefined words (#827)', () => {
+    for (const bad of [
+      () => Number.NaN,
+      () => Number.POSITIVE_INFINITY,
+      () => Number.NEGATIVE_INFINITY,
+      () => -0.5,
+      () => 1,
+      () => 2,
+    ]) {
+      const name = randomRingName(bad);
+      expect(name).toMatch(/^[a-z]+(-[a-z]+){1,2}$/);
+      expect(normaliseRingName(name)).toBe(name);
+    }
+  });
 });

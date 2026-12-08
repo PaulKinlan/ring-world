@@ -72,6 +72,9 @@ function start(k: number): number {
 
 /** Encodes a whole number below 2^53 as a word. */
 export function numberToWord(n: number): string {
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new RangeError(`word index out of range: ${n}`);
+  }
   let k = 1;
   let p = SYLLABLE_COUNT;
   while (n >= start(k) + p) {

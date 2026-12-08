@@ -70,4 +70,34 @@ describe('review edge cases', () => {
       '/r/x?look=10,90',
     );
   });
+
+  it('omits overrides exceeding MAX_ABS or rounding to zero so formatAddress output always round-trips (#827)', () => {
+    const oversized = formatAddress({
+      ring: 'x',
+      t: 1e25,
+      look: [1e25, 0],
+      overrides: {
+        radiusM: 1e25,
+        widthM: 1e25,
+        dayLengthS: 1e21,
+        gravityG: 1e15,
+      },
+      flags: [],
+    });
+    expect(oversized).toBe('/r/x');
+    expect(formatAddress(ok(oversized))).toBe(oversized);
+
+    const subUnit = formatAddress({
+      ring: 'x',
+      overrides: {
+        radiusM: 0.1,
+        widthM: 0.4,
+        dayLengthS: 0.4,
+        gravityG: 0.0001,
+      },
+      flags: [],
+    });
+    expect(subUnit).toBe('/r/x');
+    expect(formatAddress(ok(subUnit))).toBe(subUnit);
+  });
 });

@@ -175,6 +175,15 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   return a;
 }
 
+/** Formats a positive finite override after optional scaling, omitting <= 0 or > MAX_ABS values. */
+function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): string | null {
+  if (v === undefined || !Number.isFinite(v)) return null;
+  const r = round(v / scale, dp);
+  if (!Number.isFinite(r) || r <= 0 || r > MAX_ABS) return null;
+  const s = r.toFixed(dp);
+  return dp > 0 ? s.replace(/\.?0+$/, '') : s;
+}
+
 /**
  * The canonical link for an address: path, then only the parameters that are present, in
  * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
@@ -198,8 +207,15 @@ export function formatAddress(a: WorldAddress): string {
   }
 
   const q: string[] = [];
-  if (a.t !== undefined && Number.isFinite(a.t)) q.push(`t=${num(wrapT(a.t), 3)}`);
-  if (a.look && Number.isFinite(a.look[0]) && Number.isFinite(a.look[1])) {
+  if (a.t !== undefined && Number.isFinite(a.t) && Math.abs(a.t) <= MAX_ABS) {
+    q.push(`t=${num(wrapT(a.t), 3)}`);
+  }
+  if (
+    a.look &&
+    Number.isFinite(a.look[0]) &&
+    Math.abs(a.look[0]) <= MAX_ABS &&
+    Number.isFinite(a.look[1])
+  ) {
     const pitch = Math.min(90, Math.max(-90, a.look[1]));
     q.push(`look=${num(wrapHeading(a.look[0]), 1)},${num(pitch, 1)}`);
   }
@@ -209,19 +225,17 @@ export function formatAddress(a: WorldAddress): string {
   if (a.gen !== undefined) q.push(`gen=${encodeURIComponent(a.gen)}`);
   const o = a.overrides;
   if (o.ringClass) q.push(`class=${o.ringClass}`);
-  if (o.radiusM !== undefined && Number.isFinite(o.radiusM) && o.radiusM > 0) {
-    q.push(`radius=${num(o.radiusM / 1000, 3)}`);
-  }
-  if (o.widthM !== undefined && Number.isFinite(o.widthM) && o.widthM > 0) {
-    q.push(`width=${num(o.widthM / 1000, 3)}`);
-  }
+  const radiusStr = formatPositiveOverride(o.radiusM, 3, 1000);
+  if (radiusStr !== null) q.push(`radius=${radiusStr}`);
+  const widthStr = formatPositiveOverride(o.widthM, 3, 1000);
+  if (widthStr !== null) q.push(`width=${widthStr}`);
   if (o.light) q.push(`light=${o.light}`);
-  if (o.dayLengthS !== undefined && Number.isFinite(o.dayLengthS) && o.dayLengthS > 0) {
-    q.push(`day=${formatDay(o.dayLengthS)}`);
+  if (o.dayLengthS !== undefined && Number.isFinite(o.dayLengthS)) {
+    const dayS = Math.round(o.dayLengthS);
+    if (dayS > 0 && dayS <= MAX_ABS) q.push(`day=${formatDay(dayS)}`);
   }
-  if (o.gravityG !== undefined && Number.isFinite(o.gravityG) && o.gravityG > 0) {
-    q.push(`g=${num(o.gravityG, 3)}`);
-  }
+  const gravityStr = formatPositiveOverride(o.gravityG, 3);
+  if (gravityStr !== null) q.push(`g=${gravityStr}`);
   if (
     o.oceanFraction !== undefined &&
     Number.isFinite(o.oceanFraction) &&

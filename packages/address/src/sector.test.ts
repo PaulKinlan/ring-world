@@ -6,7 +6,7 @@ import {
   SECTOR_J_LIMIT,
   SECTOR_J_MIN,
 } from './sector.ts';
-import { SYLLABLE_COUNT, splitSyllables, syllable } from './syllables.ts';
+import { numberToWord, SYLLABLE_COUNT, splitSyllables, syllable } from './syllables.ts';
 import { seeded } from './test-rand.ts';
 
 describe('syllable table', () => {
@@ -29,6 +29,18 @@ describe('syllable table', () => {
     expect(splitSyllables('tak')).toBeNull();
     expect(splitSyllables('tanr')).toBeNull();
     expect(splitSyllables('')).toBeNull();
+  });
+
+  it('rejects non-safe-integer or negative indices in numberToWord instead of looping (#827)', () => {
+    for (const bad of [
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      expect(() => numberToWord(bad)).toThrow(RangeError);
+    }
   });
 });
 
