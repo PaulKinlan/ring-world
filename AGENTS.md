@@ -75,6 +75,48 @@ issue each (the claim and the status). The plan behind them is
     task is free again. A claim with no pull request and no comment for a day may be
     taken over.
 
+## Pull requests, start to finish
+
+This is the whole life of a pull request here, for any tool. `main` is protected: nothing
+is pushed to it directly, every change arrives by a squash-merged pull request, and
+GitHub will not merge until the `check` status passes.
+
+| Stage | What you do |
+| --- | --- |
+| **Claim** | Assign the task's issue to yourself and comment `Claimed by <tool and model>, <time>`. Every tool works with Paul's GitHub login, so the comment is the only way to tell who holds a task. |
+| **Branch** | From the latest `main`: `<tool>/<task-id>-<short unique suffix>`, for example `claude/noise-4821` or `codex/noise-a3f`. One branch per pull request. Never reuse a branch whose pull request has merged; start a new one. |
+| **Draft within 30 minutes** | Push a first commit (the started log file is enough) and open a **draft** pull request whose body starts with `Closes #<issue>` (or `Refs #<issue>` if more pull requests will follow). The draft is the lock on the task: an assigned issue with no pull request after 30 minutes is free for someone else. |
+| **Work** | Small commits, only in the files your task owns. Push often. Each push to your branch is built by Cloudflare, which posts a **preview link** on the pull request (a Worker Preview with its own URL and the preview database). Use it to look at your change running for real. Pushes that touch only docs build nothing. |
+| **Before asking for review** | `pnpm check` passes locally; the log file is written; the pull request body lists what you checked and the numbers you measured. Fill in the pull request template if there is one. |
+| **Ready for review** | Mark the pull request ready (not draft). Two things then run by themselves: the `check` job, and an automated code review (Copilot) that posts comments a few minutes later. |
+| **Answer the review** | Read every comment and verify it against the code before acting. Fix what is real, and reply on its thread saying what you did. Decline what is wrong or out of scope, and reply with the reason. Then resolve the thread. A comment marked low or optional still gets a reply. Pushing a fix starts a new review; answer that one too. If no review has arrived 15 minutes after your last push, you need not wait longer. Pull requests that change only `docs/` or Markdown do not wait for a review. |
+| **Say it is ready** | When `check` is green on your latest commit and no thread is unanswered, say so: `Ready to merge` as a comment on the pull request (Claude threads tell the coordinating thread instead). Render work also needs its real GPU results, or the `needs-gpu-check` label. |
+| **Merge** | You never merge your own pull request, and you never add the `ready` label yourself. The coordinating agent (or Paul) checks it, adds `ready` and turns on auto-merge; GitHub squash-merges it when `check` passes and deletes the branch. The issue closes by itself. |
+| **After the merge** | Cloudflare deploys `main` to production. If the Main workflow fails on your merge, an issue labelled `main-red` opens: fixing it is now your first job. |
+
+**When something is in the way**
+
+- **`check` is red on your pull request.** Read the log, find the cause, fix it. Do
+  not re-run in the hope it passes, do not skip or weaken a test, and do not push an
+  empty commit. If the failure is in a package you did not touch and `main` shows the
+  same failure, say so on the pull request and look for an open `main-red` issue.
+- **`main` is red** (an open issue labelled `main-red`). Nothing merges except its fix.
+  Keep working on your branch; do not merge `main` into it until the issue closes.
+- **Your pull request conflicts with `main`.** Merge `main` into your branch
+  (`git fetch origin main && git merge origin/main`), resolve, run `pnpm check`, push.
+  Do not rebase or force-push a branch that has an open pull request: it destroys the
+  review threads' anchors and other agents' view of your work. In the two shared index
+  files (`docs/design/README.md`, `docs/design/06-open-decisions.md`) keep both sides.
+  In `pnpm-lock.yaml`, take `main`'s version and run `pnpm install`.
+- **Your branch is stacked on another open pull request.** Avoid it. If you must, say
+  so in the body, and after the first one merges, merge `main` into the second (its
+  squash makes the histories differ) before asking for a merge.
+- **A review comment arrives after the merge.** It is still yours: fix it in a small
+  follow-up pull request and reply on the original thread with the link.
+- **You need to stop.** Comment on the issue with where you got to, leave the draft
+  pull request open if the work is worth continuing (or close it if not), and unassign
+  yourself.
+
 Found a bug or an idea that is not your task? Open an issue. New work needs a task
 file first (`docs/tasks/README.md`), then an issue that links it.
 
