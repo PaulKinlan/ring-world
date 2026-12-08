@@ -73,6 +73,8 @@ export interface SelectedTile {
   distanceM: number;
   /** Approximate projected screen width of this tile (px), for streaming priority. */
   screenPx: number;
+  /** Cosine of angle from camera forward vector to the tile's nearest footprint (-1..1). */
+  viewDot?: number;
 }
 
 /** Pre-allocated scratch buffers so per-frame selection in pass.ts allocates nothing. */
@@ -93,6 +95,7 @@ export function createSelectScratch(initialCapacity = 512): SelectScratch {
       morphEnd: 0,
       distanceM: 0,
       screenPx: 0,
+      viewDot: 1,
     };
   }
   return {
@@ -351,6 +354,10 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const minPhysH = -Math.min(R * 0.1, 20_000);
   const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
   const planes = scratch.planes;
+  const cp = Math.cos(pitch);
+  const fwdX = cp * Math.cos(yaw);
+  const fwdY = cp * Math.sin(yaw);
+  const fwdZ = Math.sin(pitch);
 
   if (frustumCull) {
     buildFrustumPlanes(yaw, pitch, fovRad, aspect, planes);
@@ -364,6 +371,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     morphStart: number,
     morphEnd: number,
     edgeM: number,
+    viewDot: number,
   ): void => {
     const idx = scratch.count++;
     if (stopAtCap && scratch.count > cap) {
@@ -380,6 +388,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
         morphEnd: 0,
         distanceM: 0,
         screenPx: 0,
+        viewDot: 1,
       };
       scratch.tiles[idx] = slot;
     }
@@ -392,6 +401,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     slot.morphEnd = morphEnd;
     slot.distanceM = minDist;
     slot.screenPx = (edgeM * focalPx) / Math.max(1, minDist);
+    slot.viewDot = viewDot;
   };
 
   const visit = (level: number, ts: number, tu: number): void => {
@@ -486,7 +496,14 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     }
 
     const morphStart = morphStartRatio * morphEnd;
-    pushTile(level, ts, tu, minDist, morphStart, morphEnd, edgeM);
+    const viewDot =
+      clampS === 0 && clampU === 0
+        ? 1
+        : Math.max(
+            -1,
+            Math.min(1, (clampS * fwdX + clampU * fwdY - dz * fwdZ) / Math.max(1e-6, minDist)),
+          );
+    pushTile(level, ts, tu, minDist, morphStart, morphEnd, edgeM, viewDot);
   };
 
   // Seed quadtree roots at MAX_TILE_LEVEL around the camera, handling small-ring wrap without duplicates.
@@ -599,6 +616,7 @@ export function selectTiles(params: SelectParams): SelectedTile[] {
       morphEnd: s.morphEnd,
       distanceM: s.distanceM,
       screenPx: s.screenPx,
+      viewDot: s.viewDot ?? 1,
     };
   }
   return out;
