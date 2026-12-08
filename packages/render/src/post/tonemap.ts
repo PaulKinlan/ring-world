@@ -361,6 +361,10 @@ export interface PackTonemapInputs {
   readonly artDialBloom?: number;
   readonly artDialGrain?: number;
   readonly exposureCompensationStops?: number;
+  /** Multiply bloom & grain by `frame.artDials.zw` in WGSL when no explicit CPU override is supplied. */
+  readonly useFrameArtDials?: boolean;
+  /** Add `frame.exposure.z` EV stops in WGSL when no explicit CPU override is supplied. */
+  readonly useFrameExposureComp?: boolean;
 }
 
 /** Writes `TonemapParams` (32 floats / 128 bytes) into `out` with zero allocations. */
@@ -400,9 +404,9 @@ export function packTonemapParams(out: Float32Array, input: PackTonemapInputs): 
   out[24] = Math.max(d.gain[0], 0);
   out[25] = Math.max(d.gain[1], 0);
   out[26] = Math.max(d.gain[2], 0);
-  out[27] = 0;
+  out[27] = input.useFrameArtDials ? 1 : 0;
 
-  out[28] = 0;
+  out[28] = input.useFrameExposureComp ? 1 : 0;
   out[29] = 0;
   out[30] = 0;
   out[31] = 0;
@@ -429,11 +433,10 @@ export class PostToneMapStage {
   readonly #pipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
   readonly #attachment: GPURenderPassColorAttachment;
   readonly #passDesc: GPURenderPassDescriptor;
-  #bindGroup: GPUBindGroup | null = null;
-  #boundFrame: GPUBuffer | null = null;
-  #boundScene: GPUTextureView | null = null;
-  #boundBloom: GPUTextureView | null = null;
-  #boundExposure: GPUBuffer | null = null;
+  #bindGroups = new WeakMap<
+    GPUTextureView,
+    { frame: GPUBuffer; bloom: GPUTextureView; exposure: GPUBuffer; group: GPUBindGroup }
+  >();
 
   constructor(device: GPUDevice) {
     this.#device = device;
@@ -502,34 +505,37 @@ export class PostToneMapStage {
       opts.params.byteOffset,
       TONEMAP_PARAMS_BYTES,
     );
+    let cached = this.#bindGroups.get(opts.sceneView);
     if (
-      this.#boundFrame !== opts.frameUniforms ||
-      this.#boundScene !== opts.sceneView ||
-      this.#boundBloom !== opts.bloomView ||
-      this.#boundExposure !== opts.exposureStateBuffer
+      !cached ||
+      cached.frame !== opts.frameUniforms ||
+      cached.bloom !== opts.bloomView ||
+      cached.exposure !== opts.exposureStateBuffer
     ) {
-      this.#bindGroup = this.#device.createBindGroup({
-        label: 'post.tonemap',
-        layout: this.#layout,
-        entries: [
-          { binding: 0, resource: { buffer: opts.frameUniforms } },
-          { binding: 1, resource: { buffer: this.#paramsBuffer } },
-          { binding: 2, resource: opts.sceneView },
-          { binding: 3, resource: opts.bloomView },
-          { binding: 4, resource: this.#sampler },
-          { binding: 5, resource: { buffer: opts.exposureStateBuffer } },
-        ],
-      });
-      this.#boundFrame = opts.frameUniforms;
-      this.#boundScene = opts.sceneView;
-      this.#boundBloom = opts.bloomView;
-      this.#boundExposure = opts.exposureStateBuffer;
+      cached = {
+        frame: opts.frameUniforms,
+        bloom: opts.bloomView,
+        exposure: opts.exposureStateBuffer,
+        group: this.#device.createBindGroup({
+          label: 'post.tonemap',
+          layout: this.#layout,
+          entries: [
+            { binding: 0, resource: { buffer: opts.frameUniforms } },
+            { binding: 1, resource: { buffer: this.#paramsBuffer } },
+            { binding: 2, resource: opts.sceneView },
+            { binding: 3, resource: opts.bloomView },
+            { binding: 4, resource: this.#sampler },
+            { binding: 5, resource: { buffer: opts.exposureStateBuffer } },
+          ],
+        }),
+      };
+      this.#bindGroups.set(opts.sceneView, cached);
     }
 
     this.#attachment.view = opts.outputView;
     const pass = encoder.beginRenderPass(this.#passDesc);
     pass.setPipeline(this.#pipelineFor(opts.outputFormat));
-    pass.setBindGroup(0, this.#bindGroup);
+    pass.setBindGroup(0, cached.group);
     pass.draw(3);
     pass.end();
   }
@@ -537,10 +543,6 @@ export class PostToneMapStage {
   destroy(): void {
     this.#paramsBuffer.destroy();
     this.#pipelines.clear();
-    this.#bindGroup = null;
-    this.#boundFrame = null;
-    this.#boundScene = null;
-    this.#boundBloom = null;
-    this.#boundExposure = null;
+    this.#bindGroups = new WeakMap();
   }
 }

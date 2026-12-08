@@ -124,7 +124,7 @@ export class BloomPyramid {
   #slots: MipSlot[] = [];
   #sourceWidth = 0;
   #sourceHeight = 0;
-  #boundSource: GPUTextureView | null = null;
+  #level0DownBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   #level0DownBindGroup: GPUBindGroup | null = null;
   #lastFirefly = -1;
   #lastRadius = -1;
@@ -369,8 +369,9 @@ export class BloomPyramid {
     this.ensure(width, height);
     this.#uploadStepUniforms(Math.max(0, fireflyStrength), Math.max(0.25, radius));
     const level0 = this.#slots[0] as MipSlot;
-    if (this.#boundSource !== sourceView || !this.#level0DownBindGroup) {
-      this.#level0DownBindGroup = this.#device.createBindGroup({
+    let bg = this.#level0DownBindGroups.get(sourceView);
+    if (!bg) {
+      bg = this.#device.createBindGroup({
         label: 'post.bloom.down.bg0',
         layout: this.#downLayout,
         entries: [
@@ -380,8 +381,9 @@ export class BloomPyramid {
           { binding: 3, resource: { buffer: level0.downUniform } },
         ],
       });
-      this.#boundSource = sourceView;
+      this.#level0DownBindGroups.set(sourceView, bg);
     }
+    this.#level0DownBindGroup = bg;
     return level0.upView ?? level0.downView;
   }
 
@@ -433,7 +435,7 @@ export class BloomPyramid {
       slot.upUniform?.destroy();
     }
     this.#slots = [];
-    this.#boundSource = null;
+    this.#level0DownBindGroups = new WeakMap();
     this.#level0DownBindGroup = null;
   }
 

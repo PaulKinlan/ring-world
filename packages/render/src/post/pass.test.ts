@@ -2,7 +2,14 @@ import { GPU_PASS_BUDGETS_MS, PASS_ORDER } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { skyPresetById } from '../sky/presets.ts';
-import { createPostPass, flag, PostPass, runPostToneMapHooks } from './pass.ts';
+import {
+  createPostPass,
+  flag,
+  type PostFrameContext,
+  PostPass,
+  runPostToneMapHooks,
+} from './pass.ts';
+import { DEFAULT_POST_DIALS, packTonemapParams, TONEMAP_PARAMS_FLOATS } from './tonemap.ts';
 
 describe('PostPass contract and hook ordering', () => {
   it('registers behind flag "render-post" at PASS_ORDER.post = 850', () => {
@@ -58,5 +65,42 @@ describe('PostPass contract and hook ordering', () => {
     runPostToneMapHooks([h1], [ctxHook], encoder, view, texture);
     expect(order).toEqual(['local-1', 'ctx-flash-limit']);
     pass.destroy();
+  });
+
+  it('leaves postToneMapHooksRan unset before init() and encodes FrameUniforms override flags', () => {
+    const pass = createPostPass();
+    const ctx = {
+      encoder: {} as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 64,
+      height: 64,
+      quality: 'high',
+      outputView: {} as GPUTextureView,
+      outputTexture: {} as GPUTexture,
+      outputFormat: 'rgba8unorm',
+    } as PostFrameContext;
+    pass.encode(ctx);
+    expect(ctx.postToneMapHooksRan).toBeUndefined();
+    pass.resetHistory();
+
+    const buf = new Float32Array(TONEMAP_PARAMS_FLOATS);
+    packTonemapParams(buf, {
+      dials: DEFAULT_POST_DIALS,
+      whiteBalance: [1, 1, 1],
+      grainSeed: 0,
+      useFrameArtDials: true,
+      useFrameExposureComp: true,
+    });
+    expect(buf[27]).toBe(1);
+    expect(buf[28]).toBe(1);
+    packTonemapParams(buf, {
+      dials: DEFAULT_POST_DIALS,
+      whiteBalance: [1, 1, 1],
+      grainSeed: 0,
+    });
+    expect(buf[27]).toBe(0);
+    expect(buf[28]).toBe(0);
   });
 });

@@ -9,36 +9,15 @@
 // Gated behind `?flags=render-post` matching the other render passes.
 import {
   ART_DIAL,
-  type FrameContext,
   PASS_ORDER,
   type Quality,
-  type RenderPass,
   type RenderPassFactory,
   type Rgb,
   type RingSpec,
 } from '@arcward/core';
+import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { BloomPyramid, DEFAULT_BLOOM_RADIUS, DEFAULT_FIREFLY_STRENGTH } from './bloom.ts';
-
-/**
- * Runtime extension of `FrameContext` populated when `render-hifi-integration` (#152) hands the
- * final output step over to the pass at `PASS_ORDER.post` (850).
- */
-export interface PostFrameContext extends FrameContext {
-  resolvedHistory?: boolean;
-  outputView?: GPUTextureView;
-  outputTexture?: GPUTexture;
-  outputFormat?: GPUTextureFormat;
-  postToneMapHooks?: readonly PostToneMapHook[];
-  postToneMapHooksRan?: boolean;
-  /** Frame delta in seconds (from `Renderer.frame(nowMs)` or deterministic harness). */
-  dtS?: number;
-  /** Optional frame art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`. */
-  artDials?: readonly [number, number, number, number];
-  /** Optional exposure compensation override in EV stops. */
-  exposureCompensationStops?: number;
-}
-
 import {
   DEFAULT_EXPOSURE_CONFIG,
   type ExposureConfig,
@@ -59,6 +38,17 @@ import {
   TONEMAP_PARAMS_FLOATS,
   type TonemapEncodeOptions,
 } from './tonemap.ts';
+
+/**
+ * Runtime extension of `HifiFrameContext` for `PostPass` at `PASS_ORDER.post` (850).
+ * Explicit `artDials` and `exposureCompensationStops` override `FrameUniforms` when provided.
+ */
+export interface PostFrameContext extends HifiFrameContext {
+  /** Optional frame art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`. */
+  artDials?: readonly [number, number, number, number];
+  /** Optional exposure compensation override in EV stops. */
+  exposureCompensationStops?: number;
+}
 
 /** Feature flag gating this pass until M1.5 enables it in the default pipeline. */
 export const flag = 'render-post';
@@ -111,7 +101,7 @@ export function runPostToneMapHooks(
   }
 }
 
-export class PostPass implements RenderPass {
+export class PostPass implements FrameHookPass {
   readonly name = 'post';
   readonly order = PASS_ORDER.post;
 
@@ -139,6 +129,8 @@ export class PostPass implements RenderPass {
     artDialBloom: number;
     artDialGrain: number;
     exposureCompensationStops: number;
+    useFrameArtDials: boolean;
+    useFrameExposureComp: boolean;
   } = {
     dials: this.#dials,
     whiteBalance: this.#whiteBalance,
@@ -146,6 +138,8 @@ export class PostPass implements RenderPass {
     artDialBloom: 1,
     artDialGrain: 1,
     exposureCompensationStops: 0,
+    useFrameArtDials: false,
+    useFrameExposureComp: false,
   };
   readonly #exposureOpts: {
     frameUniforms: GPUBuffer;
@@ -301,6 +295,11 @@ export class PostPass implements RenderPass {
     this.#lastWallMs = -1;
   }
 
+  /** `FrameHookPass` hook invoked by `Renderer` on teleport (> 100 m) or ring swap. */
+  resetHistory(): void {
+    this.resetExposure();
+  }
+
   /** Registers a hook invoked last on the tone-mapped output (used by the 3 Hz flash limit). */
   addPostToneMapHook(hook: PostToneMapHook): () => void {
     this.#hooks.push(hook);
@@ -327,7 +326,7 @@ export class PostPass implements RenderPass {
     // Wait cleanly for `render-hifi-integration` (#152) output hand-over (or `setOutputTarget`)
     // rather than writing tone-mapped output back over the HDR `colorView`.
     if (!outView || !outTex || !outFormat) return;
-    const hasResolved = ctx.targets?.historyWrite !== undefined && ctx.resolvedHistory !== false;
+    const hasResolved = ctx.resolvedHistory === true && ctx.targets?.historyWrite !== undefined;
     const sourceView = hasResolved ? (ctx.targets?.historyWrite ?? ctx.colorView) : ctx.colorView;
     const sourceWidth = hasResolved ? (ctx.targets?.outputWidth ?? ctx.width) : ctx.width;
     const sourceHeight = hasResolved ? (ctx.targets?.outputHeight ?? ctx.height) : ctx.height;
@@ -346,16 +345,17 @@ export class PostPass implements RenderPass {
     so.artDials = ctx.artDials;
     so.exposureCompensationStops = ctx.exposureCompensationStops;
     so.extraHooks = ctx.postToneMapHooks;
-    this.encodePost(so);
-    ctx.postToneMapHooksRan = true;
+    if (this.encodePost(so)) {
+      ctx.postToneMapHooksRan = true;
+    }
   }
 
   /** Zero-allocation full post pass entry point shared by `encode(ctx)` and the workbench. */
-  encodePost(opts: StandalonePostOptions): void {
+  encodePost(opts: StandalonePostOptions): boolean {
     const exposure = this.#exposure;
     const bloom = this.#bloom;
     const tonemap = this.#tonemap;
-    if (!exposure || !bloom || !tonemap) return;
+    if (!exposure || !bloom || !tonemap) return false;
 
     const artBloom = opts.artDials ? opts.artDials[ART_DIAL.bloom] : 1;
     const artGrain = opts.artDials ? opts.artDials[ART_DIAL.grain] : 1;
@@ -383,6 +383,8 @@ export class PostPass implements RenderPass {
     pack.artDialBloom = artBloom;
     pack.artDialGrain = artGrain;
     pack.exposureCompensationStops = opts.exposureCompensationStops ?? 0;
+    pack.useFrameArtDials = opts.artDials === undefined;
+    pack.useFrameExposureComp = opts.exposureCompensationStops === undefined;
     packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
 
     const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
@@ -423,6 +425,7 @@ export class PostPass implements RenderPass {
       opts.outputTexture,
     );
     this.#frameCounter++;
+    return true;
   }
 
   destroy(): void {

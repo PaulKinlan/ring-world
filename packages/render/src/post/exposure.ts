@@ -380,9 +380,8 @@ export class ExposureStage {
   readonly #reducePipeline: GPUComputePipeline;
   readonly #reduceBindGroup: GPUBindGroup;
   readonly #histPassDesc: GPUComputePassDescriptor = { label: 'post.exposure' };
+  #histBindGroups = new WeakMap<GPUTextureView, { frame: GPUBuffer; group: GPUBindGroup }>();
   #histBindGroup: GPUBindGroup | null = null;
-  #boundFrame: GPUBuffer | null = null;
-  #boundScene: GPUTextureView | null = null;
   #wgX = 1;
   #wgY = 1;
   #needsReset = true;
@@ -521,20 +520,24 @@ export class ExposureStage {
       EXPOSURE_PARAMS_BYTES,
     );
 
-    if (this.#boundFrame !== opts.frameUniforms || this.#boundScene !== opts.sceneView) {
-      this.#histBindGroup = this.#device.createBindGroup({
-        label: 'post.exposure.histogram',
-        layout: this.#histLayout,
-        entries: [
-          { binding: 0, resource: { buffer: opts.frameUniforms } },
-          { binding: 1, resource: { buffer: this.#paramsBuffer } },
-          { binding: 2, resource: opts.sceneView },
-          { binding: 3, resource: { buffer: this.histogramBuffer } },
-        ],
-      });
-      this.#boundFrame = opts.frameUniforms;
-      this.#boundScene = opts.sceneView;
+    let cached = this.#histBindGroups.get(opts.sceneView);
+    if (!cached || cached.frame !== opts.frameUniforms) {
+      cached = {
+        frame: opts.frameUniforms,
+        group: this.#device.createBindGroup({
+          label: 'post.exposure.histogram',
+          layout: this.#histLayout,
+          entries: [
+            { binding: 0, resource: { buffer: opts.frameUniforms } },
+            { binding: 1, resource: { buffer: this.#paramsBuffer } },
+            { binding: 2, resource: opts.sceneView },
+            { binding: 3, resource: { buffer: this.histogramBuffer } },
+          ],
+        }),
+      };
+      this.#histBindGroups.set(opts.sceneView, cached);
     }
+    this.#histBindGroup = cached.group;
 
     const sampleW = Math.ceil(width / stride);
     const sampleH = Math.ceil(height / stride);
@@ -567,8 +570,7 @@ export class ExposureStage {
     this.histogramBuffer.destroy();
     this.histogramSnapshotBuffer.destroy();
     this.stateBuffer.destroy();
+    this.#histBindGroups = new WeakMap();
     this.#histBindGroup = null;
-    this.#boundFrame = null;
-    this.#boundScene = null;
   }
 }

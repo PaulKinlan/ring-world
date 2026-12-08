@@ -22,9 +22,9 @@ struct TonemapParams {
   liftGrain: vec4<f32>,
   // xyz: midtone gamma, w: per-frame grain seed
   gammaSeed: vec4<f32>,
-  // xyz: highlight gain, w: unused
+  // xyz: highlight gain, w: > 0.5 to multiply bloom & grain by frame.artDials.zw
   gainPad: vec4<f32>,
-  // Reserved for future accessibility / grading extensions (keeps 128 B alignment).
+  // x: > 0.5 to add frame.exposure.z compensation stops; yzw reserved (128 B alignment).
   reserved: vec4<f32>,
 };
 
@@ -73,17 +73,22 @@ fn grainHash(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
+  let useFrameArt = params.gainPad.w > 0.5;
+  let frameBloomDial = select(1.0, max(frame.artDials.z, 0.0), useFrameArt);
+  let frameGrainDial = select(1.0, max(frame.artDials.w, 0.0), useFrameArt);
   let hdr = max(textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
-  let bloomMix = clamp(params.exposureBloom.x, 0.0, 1.0);
+  let bloomMix = clamp(params.exposureBloom.x * frameBloomDial, 0.0, 1.0);
   var c = hdr;
   if (bloomMix > 0.0) {
     let bloom = max(textureSampleLevel(bloomTex, linSampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
     c = mix(hdr, bloom, bloomMix);
   }
 
-  let frameExp = select(1.0, frame.time.w, frame.time.w > 0.0);
+  let rawFrameExp = select(frame.time.w, frame.exposure.x, frame.exposure.x > 0.0);
+  let frameExp = select(1.0, rawFrameExp, rawFrameExp > 0.0);
+  let frameComp = select(0.0, frame.exposure.z, params.reserved.x > 0.5);
   let baseExp = select(1.0, exposureState[0].x, params.exposureBloom.w > 0.5 && exposureState[0].x > 0.0);
-  let exposure = baseExp * params.exposureBloom.y * frameExp * exp2(params.exposureBloom.z);
+  let exposure = baseExp * params.exposureBloom.y * frameExp * exp2(params.exposureBloom.z + frameComp);
   c = max(c * exposure * params.whiteBalanceVignette.xyz, vec3<f32>(0.0));
 
   // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST.
@@ -111,7 +116,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
     c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   }
 
-  let grainAmp = params.liftGrain.w;
+  let grainAmp = params.liftGrain.w * frameGrainDial;
   if (grainAmp > 0.0) {
     c += (grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp;
   }

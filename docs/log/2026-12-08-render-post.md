@@ -65,3 +65,22 @@ Strictly inside `owns` (`packages/render/src/post/**`, `packages/render/workbenc
 - Merge `origin/main`, delete `packages/render/src/post/contract-mirror.ts`, switch imports/shaders to `@arcward/core` (including binding 528 B `FRAME_UNIFORMS_WGSL`'s `frame.exposure` and `frame.artDials`) and `#152`'s exact output hand-over contract.
 - Run full `pnpm check`, software reference comparison on `ref-first-light`, and integrated headless Mac Metal 3 `--gpu-check render-post` (committing results under `docs/log/gpu/`).
 - Mark PR #348 ready for review, answer Copilot comments, and enable auto-merge (with `needs-gpu-check` if any integrated GPU check budget delta remains open).
+
+## Post-`#151` & `#152` integration (`2026-12-08`, merged `main` `9f7eec7`)
+
+- Earlier rebase/merge onto `#151` (`contract-render-hifi`) deleted `packages/render/src/post/contract-mirror.ts` and moved imports to `@arcward/core`.
+- Merged `origin/main` **`9f7eec7`** (`#152` `render-hifi-integration`) with zero conflicts.
+- Final integration wiring inside `packages/render/src/post/`:
+  - `pass.ts`: moved imports to top, narrowed `PostFrameContext` to extend `HifiFrameContext` from `../frame/hifi-hooks.ts` (dropping duplicated output-handover fields), implemented `FrameHookPass.resetHistory()` delegating to `resetExposure()` so teleports (`> 100 m`) and ring switches snap auto-exposure via `Renderer`, tightened resolved-input selection to `ctx.resolvedHistory === true && ctx.targets?.historyWrite !== undefined`, and returned `boolean` from `encodePost(opts)` so `ctx.postToneMapHooksRan` is set to `true` only when the pass actually encoded output (preserving `Renderer`'s WCAG 3 Hz flash-limit hook fallback otherwise).
+  - `tonemap.wgsl`, `tonemap.ts`, `pass.ts`: added `useFrameArtDials` (`out[27]`) and `useFrameExposureComp` (`out[28]`) flags so hosted `Renderer` frames (where `ctx.artDials` and `ctx.exposureCompensationStops` are omitted) honor `frame.exposure.x`, `frame.exposure.z`, and `frame.artDials.zw` directly from the 528 B `FrameUniforms` buffer while retaining explicit CPU overrides for standalone callers/workbench.
+  - `exposure.ts`, `bloom.ts`, `tonemap.ts`: replaced single-slot source-view bind-group caches with `WeakMap<GPUTextureView, ...>` caches (reset on pyramid reallocation / `destroy()`) so alternating ping-pong TAA `targets.historyWrite` views incur zero per-frame bind-group allocations.
+  - `pass.test.ts`: added unit coverage verifying uninitialized `encode(ctx)` leaves `ctx.postToneMapHooksRan` unset, `resetHistory()` is safe pre-`init()`, and `packTonemapParams` writes the `FrameUniforms` override flags cleanly.
+- Verified on the integrated commit (zero errors):
+  - `pnpm exec biome check packages/render/src/post/ tools/bench/gpu-checks/render-post.ts`: **0 errors**.
+  - `pnpm --filter @arcward/render exec tsc --noEmit` & `pnpm --filter @arcward/tool-bench exec tsc --noEmit`: **0 errors**.
+  - `node tools/check/src/cli.ts`: PASS.
+  - Node Vitest `src/post/`: **4/4 files, 28/28 tests PASS**.
+  - Headless Apple Metal 3 WebGPU Vitest: `src/post/pass.browser.test.ts` **4/4 PASS (`895 ms`)**, `src/frame/hifi.browser.test.ts` **3/3 PASS (`1641 ms`)**.
+  - Headless Apple Metal 3 GPU check (`docs/log/gpu/2026-12-08-render-post.md` + 12 before/after `1920×1080` JPGs under `docs/log/gpu/2026-12-08-render-post/`, inspected clean): laptop `post` `2.303 / 2.493 ms` vs `m1-fallback` `1.313 / 1.313 ms` (`+0.990 ms` delta), hero `post` `3.936 / 4.041 ms` vs `m1-fallback` `2.131 / 3.471 ms` (`+1.805 ms` delta), 6 s star turn sweep `0.394× – 0.615×` (`0.64 stops`, 180 samples, 0 errors).
+  - Retaining `needs-gpu-check` label until active-clock integrated M1.5 pipeline timing (`0.30 ms` laptop / `0.25 ms` hero) and software/bench `ref-first-light` default-dial tolerance capture are verified in the combined scene.
+- Note on branch base: `9f7eec7` precedes no files in `owns`. Ready for review (`Closes #155`).
