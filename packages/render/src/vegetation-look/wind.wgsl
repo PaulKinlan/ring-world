@@ -17,13 +17,13 @@ fn windWrapPeriod(v: f32, period: f32, invPeriod: f32) -> f32 {
 }
 
 fn windHash2(ix: u32, iy: u32, salt: u32) -> f32 {
-  var h = ix * 0x27d4_eb2du ^ iy * 0x1656_67b1u ^ salt;
+  var h = (ix * 0x27d4eb2du) ^ (iy * 0x165667b1u) ^ salt;
   h ^= h >> 15u;
-  h *= 0x85eb_ca6bu;
+  h *= 0x85ebca6bu;
   h ^= h >> 13u;
-  h *= 0xc2b2_ae35u;
+  h *= 0xc2b2ae35u;
   h ^= h >> 16u;
-  return f32(h & 0x00ff_ffffu) * (1.0 / 16777216.0);
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
 // C2-continuous periodic 2D value noise on a power-of-two lattice cell grid, output in [0, 1].
@@ -78,9 +78,9 @@ fn windAt(worldSU: vec2<f32>, wind: vec4<f32>) -> vec3<f32> {
 
   let pMacro = (worldSU - shiftMacro) * (1.0 / 64.0);
   let pDetail = (worldSU - shiftDetail) * (1.0 / 32.0);
-  let nMacro = windNoisePeriodic(pMacro, 16.0, 1.0 / 16.0, 15u, 0x574e_4431u);
-  let nDetail = windNoisePeriodic(pDetail, 32.0, 1.0 / 32.0, 31u, 0x574e_4432u);
-  let nCross = windNoisePeriodic(pDetail + vec2<f32>(5.3, 11.7), 32.0, 1.0 / 32.0, 31u, 0x574e_4433u);
+  let nMacro = windNoisePeriodic(pMacro, 16.0, 1.0 / 16.0, 15u, 0x574e4431u);
+  let nDetail = windNoisePeriodic(pDetail, 32.0, 1.0 / 32.0, 31u, 0x574e4432u);
+  let nCross = windNoisePeriodic(pDetail + vec2<f32>(5.3, 11.7), 32.0, 1.0 / 32.0, 31u, 0x574e4433u);
 
   let rawGust = clamp(nMacro * 0.68 + nDetail * 0.32, 0.0, 1.0);
   let gust01 = rawGust * gustStrength;

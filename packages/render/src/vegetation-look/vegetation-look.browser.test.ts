@@ -21,7 +21,7 @@ import { PREVIEW_PARAMS_BYTES, VEGETATION_PREVIEW_WGSL } from './preview-shader.
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
-  for (const fn of cleanups.splice(0)) fn();
+  for (const fn of cleanups.splice(0).reverse()) fn();
 });
 
 async function hasWebGpu(): Promise<boolean> {
@@ -32,7 +32,10 @@ async function assertCompiles(device: GPUDevice, label: string, code: string) {
   const mod = device.createShaderModule({ label, code });
   const info = await mod.getCompilationInfo();
   const errors = info.messages.filter((m) => m.type === 'error');
-  expect(errors, `${label}: ${errors.map((m) => m.message).join('; ')}`).toEqual([]);
+  expect(
+    errors,
+    `${label}: ${errors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`,
+  ).toEqual([]);
   return mod;
 }
 

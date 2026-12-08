@@ -24,13 +24,13 @@ fn foliageSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 }
 
 fn foliageHash3(ix: u32, iy: u32, iz: u32) -> f32 {
-  var h = ix * 0x27d4_eb2du ^ iy * 0x1656_67b1u ^ iz * 0x9e37_79b9u;
+  var h = (ix * 0x27d4eb2du) ^ (iy * 0x165667b1u) ^ (iz * 0x9e3779b9u);
   h ^= h >> 15u;
-  h *= 0x85eb_ca6bu;
+  h *= 0x85ebca6bu;
   h ^= h >> 13u;
-  h *= 0xc2b2_ae35u;
+  h *= 0xc2b2ae35u;
   h ^= h >> 16u;
-  return f32(h & 0x00ff_ffffu) * (1.0 / 16777216.0);
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
 fn foliageWrapCoord(v: f32) -> f32 {

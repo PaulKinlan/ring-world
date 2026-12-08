@@ -41,6 +41,7 @@ const SHOTS = [
 
 const HTML = /* html */ `<!doctype html>
 <html>
+  <head><link rel="icon" href="data:,"></head>
   <body style="margin:0;background:#000;overflow:hidden">
     <canvas id="c" width="1280" height="720"></canvas>
     <script type="module">
