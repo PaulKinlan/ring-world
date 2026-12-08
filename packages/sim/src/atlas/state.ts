@@ -14,6 +14,7 @@ import {
   type RingSpec,
   type SimToMain,
   type SurveyResult,
+  sectorKey,
   TILE_BASE_M,
   type Waypoint,
 } from '@arcward/core';
@@ -250,7 +251,9 @@ export function handleLoadAtlas(
   let standingKey: string | null = null;
   if (isStandingOnGround(world) && isFinitePos(world.view.pos)) {
     const { i, j } = sectorCoordsAt(world.ring, absS(world.view.pos), world.view.pos.u);
-    standingKey = `${i}/${j}`;
+    if (Number.isSafeInteger(i) && Number.isSafeInteger(j)) {
+      standingKey = sectorKey(i, j);
+    }
   }
   if (!atlas.loadSnapshot(snapshot, standingKey)) return null;
   rt.hasWalkSector = false;
