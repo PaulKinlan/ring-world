@@ -1,15 +1,26 @@
-import { fromAbsS, type Ground } from '@arcward/core';
+import { absS, floorMod, fromAbsS, type Ground, type WorldAddress } from '@arcward/core';
+import { ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
 import { baseHeightAt, groundFor, ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
-import { buildRing } from '../world.ts';
+import { describe, expect, it, vi } from 'vitest';
+import sectorLandingFlag, { SECTOR_LINK_LANDING_FLAG } from '../flags/app-sector-link-landing.ts';
+import { buildRing, placeFromAddress, sectorOf } from '../world.ts';
 import { isDetmathSeedMessage } from './detmath-seed.ts';
 import {
+  FEATURE_LANDING_MAX_DIST_M,
+  FEATURE_LANDING_MIN_DIST_M,
+  type Feature,
+  facingAngleDiffRad,
+  findFeatureLanding,
+  findSectorLandingPlace,
   findStartPlace,
+  localSectorFeatures,
+  needsSectorLanding,
   OPEN_RAD,
   openStart,
   openStartForRing,
   START_PITCH_RAD,
+  signedRingDeltaS,
 } from './start-view.ts';
 import {
   type StartViewRequest,
@@ -269,5 +280,291 @@ describe('findStartPlace', () => {
     } finally {
       globalThis.Worker = origWorker;
     }
+  });
+});
+
+describe('app-sector-link-landing (#472)', () => {
+  const SEED_NAMES = ['amber-hollow', 'glass-reach', 'cinder-arch', 'velvet-tide'] as const;
+  const TEN_DEG_RAD = (10 * Math.PI) / 180;
+
+  it('lands within 50-300 m of and facing the sector top feature across 20 seeded rings over all 5 presets', async () => {
+    let checked = 0;
+    for (const cls of PRESETS) {
+      for (const name of SEED_NAMES) {
+        const { spec } = buildRing(name, { ringClass: cls });
+        const ctx = ringContext(spec);
+        const ground = groundFor(ctx);
+        const start = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0));
+        const sec = sectorOf(spec, start.pos);
+        const address: WorldAddress = {
+          ring: name,
+          sector: sec.sector,
+          overrides: { ringClass: cls },
+          flags: [SECTOR_LINK_LANDING_FLAG],
+        };
+        const basePlace = placeFromAddress(spec, address);
+        expect(basePlace).not.toBeNull();
+        if (!basePlace) continue;
+
+        const features = localSectorFeatures(spec, sec.i, sec.j);
+        const probe = (ts0: number, s: number, u: number) => baseHeightAt(ctx, ts0, s, u);
+        const first = await findSectorLandingPlace(spec, address, basePlace, {
+          fetchFeatures: () => features,
+          ground,
+          probeHeight: probe,
+          waterLevelM: ctx.waterLevelM,
+        });
+        expect(
+          first.feature,
+          `${cls}/${name} sector ${sec.sector} should land on a feature`,
+        ).not.toBeNull();
+        if (!first.feature) continue;
+
+        // Within 50-300 m of the chosen feature.
+        const ds = signedRingDeltaS(
+          absS(first.place.pos),
+          absS(first.feature.pos),
+          spec.circumferenceM,
+        );
+        const du = first.feature.pos.u - first.place.pos.u;
+        const distM = Math.hypot(ds, du);
+        expect(distM).toBeGreaterThanOrEqual(FEATURE_LANDING_MIN_DIST_M - 1e-6);
+        expect(distM).toBeLessThanOrEqual(FEATURE_LANDING_MAX_DIST_M + 1e-6);
+
+        // Facing the feature within 10 degrees.
+        const expectedYaw = floorMod(Math.atan2(du, ds), Math.PI * 2);
+        expect(facingAngleDiffRad(first.place.look[0], expectedYaw)).toBeLessThan(TEN_DEG_RAD);
+
+        // Standable exactly where placed.
+        const placed = resolvePlacement(ground, first.place.pos, {
+          circumferenceM: spec.circumferenceM,
+          widthM: spec.widthM,
+          waterLevelM: ctx.waterLevelM,
+        });
+        expect(placed.exact).toBe(true);
+        expect(placed.mode).toBe('walk');
+
+        // Deterministic: same link twice gives the exact same place.
+        const second = await findSectorLandingPlace(spec, address, basePlace, {
+          fetchFeatures: () => features,
+          ground,
+          probeHeight: probe,
+          waterLevelM: ctx.waterLevelM,
+        });
+        expect(second).toEqual(first);
+        checked++;
+      }
+    }
+    expect(checked).toBe(20);
+  });
+
+  it('tries up to five ranked features and falls back to today behaviour when none is usable', async () => {
+    const { spec, ctx } = ring('small');
+    const flatHeight = ctx.waterLevelM + 20;
+    const wetFeature = (id: number, s: number): Feature => ({
+      id,
+      kind: 'peak',
+      pos: fromAbsS(s, spec.circumferenceM, 0, flatHeight),
+      score: 1 - id * 0.1,
+      sizeM: 60,
+      nameSeed: id,
+    });
+
+    // Only terrain around s = 5000 (feature #3) is dry; everything else is underwater.
+    const selectiveGround = (dryCenterS: number): Ground => ({
+      heightAt(ts0, s, u) {
+        const abs = ts0 * 64 + s;
+        return Math.abs(signedRingDeltaS(abs, dryCenterS, spec.circumferenceM)) <= 400 &&
+          Math.abs(u) <= 400
+          ? flatHeight
+          : ctx.waterLevelM - 10;
+      },
+      sweepCapsule(a, b) {
+        return { pos: b.h < flatHeight ? { ...a, h: flatHeight } : b };
+      },
+    });
+
+    const features = [
+      wetFeature(1, 1000),
+      wetFeature(2, 2500),
+      wetFeature(3, 5000),
+      wetFeature(4, 7000),
+      wetFeature(5, 9000),
+      wetFeature(6, 11000),
+    ];
+
+    // Feature #3 is usable -> lands in front of #3.
+    const g3 = selectiveGround(5000);
+    const hit = findFeatureLanding(spec, g3, features, ctx.waterLevelM);
+    expect(hit?.feature?.id).toBe(3);
+    expect(hit?.distanceM).toBeGreaterThanOrEqual(FEATURE_LANDING_MIN_DIST_M);
+    expect(hit?.distanceM).toBeLessThanOrEqual(FEATURE_LANDING_MAX_DIST_M);
+
+    // Only feature #6 (beyond the 5-feature limit) is dry -> falls back to sector centre.
+    const g6 = selectiveGround(11000);
+    const address: WorldAddress = {
+      ring: 'amber-hollow',
+      sector: 'bavu-bavu',
+      overrides: { ringClass: 'small' },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+    };
+    const basePlace = {
+      pos: fromAbsS(1234, spec.circumferenceM, 50, 0),
+      look: [0, 0] as [number, number],
+    };
+    const fallback = await findSectorLandingPlace(spec, address, basePlace, {
+      fetchFeatures: () => ({ ringKey: ringKey(spec), i: 0, j: 0, features }),
+      ground: g6,
+      probeHeight: (ts0, s, u) => g6.heightAt(ts0, s, u),
+      waterLevelM: ctx.waterLevelM,
+    });
+    expect(fallback.feature).toBeNull();
+    expect(fallback.place).toEqual(basePlace);
+  });
+
+  it('leaves links with explicit coordinates or altitude untouched and preserves explicit look', async () => {
+    const { spec, ctx } = ring('small');
+    const withCoords: WorldAddress = {
+      ring: 'amber-hollow',
+      sector: 'bavu-bavu',
+      x: 1.25,
+      y: -0.5,
+      overrides: { ringClass: 'small' },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+    };
+    const withAlt: WorldAddress = {
+      ring: 'amber-hollow',
+      sector: 'bavu-bavu',
+      alt: 200,
+      overrides: { ringClass: 'small' },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+    };
+    expect(needsSectorLanding(withCoords)).toBe(false);
+    expect(needsSectorLanding(withAlt)).toBe(false);
+    expect(
+      needsSectorLanding({
+        ring: 'amber-hollow',
+        sector: 'bavu-bavu',
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe(true);
+    expect(needsSectorLanding({ ring: 'amber-hollow', overrides: {}, flags: [] })).toBe(true);
+
+    const fetchSpy = vi.fn(() => localSectorFeatures(spec, 0, 0));
+    const exactPlace = {
+      pos: fromAbsS(2000, spec.circumferenceM, 100, 0),
+      look: [0.4, 0.1] as [number, number],
+    };
+    const untouched = await findSectorLandingPlace(spec, withCoords, exactPlace, {
+      fetchFeatures: fetchSpy,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(untouched.place).toEqual(exactPlace);
+    expect(untouched.feature).toBeNull();
+
+    // Sector link with explicit look= keeps the requested look while landing near the feature.
+    const flatHeight = ctx.waterLevelM + 20;
+    const flatGround: Ground = {
+      heightAt: () => flatHeight,
+      sweepCapsule: (a, b) => ({ pos: b.h < flatHeight ? { ...a, h: flatHeight } : b }),
+    };
+    const withLook: WorldAddress = {
+      ring: 'amber-hollow',
+      sector: 'bavu-bavu',
+      look: [90, 5],
+      overrides: { ringClass: 'small' },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+    };
+    const keptLook = await findSectorLandingPlace(
+      spec,
+      withLook,
+      { pos: fromAbsS(0, spec.circumferenceM, 0, 0), look: [1.5, 0.1] },
+      {
+        fetchFeatures: () => ({
+          ringKey: ringKey(spec),
+          i: 0,
+          j: 0,
+          features: [
+            {
+              id: 1,
+              kind: 'peak',
+              pos: fromAbsS(500, spec.circumferenceM, 0, flatHeight),
+              score: 0.9,
+              sizeM: 60,
+              nameSeed: 1,
+            },
+          ],
+        }),
+        ground: flatGround,
+        probeHeight: () => flatHeight,
+        waterLevelM: ctx.waterLevelM,
+      },
+    );
+    expect(keptLook.feature?.id).toBe(1);
+    expect(keptLook.place.look).toEqual([1.5, 0.1]);
+  });
+
+  it('handles bare ring links, s=0 seam wrap-around, and AbortSignal cleanly', async () => {
+    const { spec, ctx } = ring('small');
+    const flatHeight = ctx.waterLevelM + 20;
+    const flatGround: Ground = {
+      heightAt: () => flatHeight,
+      sweepCapsule: (a, b) => ({ pos: b.h < flatHeight ? { ...a, h: flatHeight } : b }),
+    };
+
+    // Feature straddling the s = 0 seam at C - 30 m.
+    const seamFeature: Feature = {
+      id: 7,
+      kind: 'vista',
+      pos: fromAbsS(spec.circumferenceM - 30, spec.circumferenceM, 0, flatHeight),
+      score: 0.95,
+      sizeM: 60,
+      nameSeed: 7,
+    };
+    const seamHit = findFeatureLanding(spec, flatGround, [seamFeature], ctx.waterLevelM);
+    expect(seamHit?.feature?.id).toBe(7);
+    if (seamHit) {
+      const ds = signedRingDeltaS(
+        absS(seamHit.view.pos),
+        absS(seamFeature.pos),
+        spec.circumferenceM,
+      );
+      const du = seamFeature.pos.u - seamHit.view.pos.u;
+      expect(Math.hypot(ds, du)).toBeGreaterThanOrEqual(FEATURE_LANDING_MIN_DIST_M - 1e-6);
+      expect(Math.hypot(ds, du)).toBeLessThanOrEqual(FEATURE_LANDING_MAX_DIST_M + 1e-6);
+      const wantYaw = floorMod(Math.atan2(du, ds), Math.PI * 2);
+      expect(facingAngleDiffRad(seamHit.view.look[0], wantYaw)).toBeLessThan(0.01);
+    }
+
+    // Bare ring link resolves its starting sector via openStartForRing then lands on a feature.
+    const bareAddress: WorldAddress = {
+      ring: 'amber-hollow',
+      overrides: { ringClass: 'small' },
+      flags: [SECTOR_LINK_LANDING_FLAG],
+    };
+    const bare = await findSectorLandingPlace(spec, bareAddress, {
+      pos: fromAbsS(0, spec.circumferenceM, 0, 0),
+      look: [0, 0],
+    });
+    expect(bare.feature).not.toBeNull();
+    expect(bare.distanceM).toBeGreaterThanOrEqual(FEATURE_LANDING_MIN_DIST_M - 1e-6);
+    expect(bare.distanceM).toBeLessThanOrEqual(FEATURE_LANDING_MAX_DIST_M + 1e-6);
+
+    // AbortSignal rejects immediately.
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      findSectorLandingPlace(
+        spec,
+        bareAddress,
+        { pos: fromAbsS(0, spec.circumferenceM, 0, 0), look: [0, 0] },
+        { signal: ac.signal },
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    // Flag definition metadata matches task spec.
+    expect(sectorLandingFlag.name).toBe('app-sector-link-landing');
+    expect(sectorLandingFlag.task).toBe('app-sector-link-landing');
   });
 });

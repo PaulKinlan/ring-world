@@ -1,0 +1,66 @@
+// ?flags=app-sector-link-landing (task app-sector-link-landing, issue #472):
+// Drops sector links (`/r/<ring>/<sector>`, without coordinates) and bare ring links in
+// front of the sector's best notable feature (50-300 m away, open ground, facing it),
+// falling back cleanly to the existing start/sector-centre behaviour when no feature has
+// a usable spot. Heavy worldgen/sim imports stay behind a dynamic import() so the default
+// page bundle pays zero cost while this flag is off.
+import type { MainToSim } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { App } from '../app.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
+import { placeFromAddress, timeForT } from '../world.ts';
+
+export const SECTOR_LINK_LANDING_FLAG = 'app-sector-link-landing';
+
+const flag: FeatureFlag = {
+  name: SECTOR_LINK_LANDING_FLAG,
+  task: 'app-sector-link-landing',
+  turnsOn:
+    'Land sector links and bare ring links 50-300 m in front of the sector best notable feature, facing it',
+  apply(app: App) {
+    const spec = app.spec;
+    const sim = app.sim;
+    if (!spec || !sim) return undefined;
+    const address = app.address;
+    // Links with explicit coordinates or altitude stay untouched.
+    if (address.alt !== undefined) return undefined;
+    if (address.sector !== undefined && (address.x !== undefined || address.y !== undefined)) {
+      return undefined;
+    }
+
+    const basePlace = placeFromAddress(spec, address);
+    if (!basePlace) return undefined;
+
+    const ac = new AbortController();
+    void import('../integration/start-view.ts')
+      .then(({ findSectorLandingPlace }) =>
+        findSectorLandingPlace(spec, address, basePlace, { signal: ac.signal }),
+      )
+      .then(
+        ({ place, feature }) => {
+          if (ac.signal.aborted || !feature) return;
+          const setRing: MainToSim = {
+            v: 1,
+            type: 'setRing',
+            spec,
+            spawn: place.pos,
+            look: place.look,
+          };
+          sim.send(setRing);
+          if (address.t !== undefined) {
+            sim.send({ v: 1, type: 'setTime', timeS: timeForT(spec, place.pos, address.t) });
+          }
+        },
+        (err: unknown) => {
+          if (ac.signal.aborted) return;
+          obs.error(err, { kind: 'flag.sector-landing' });
+        },
+      );
+
+    return () => {
+      ac.abort();
+    };
+  },
+};
+
+export default flag;
