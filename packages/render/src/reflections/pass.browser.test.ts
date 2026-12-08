@@ -19,6 +19,7 @@ import {
   HIZ_WGSL,
   OPAQUE_COMPOSITE_WGSL,
   projectCamRel,
+  SSR_CLASSIFY_WGSL,
   SSR_RESOLVE_WGSL,
   SSR_WGSL,
   traceFlatMirrorScreenPoint,
@@ -123,6 +124,7 @@ describe('render-reflections (WebGPU)', () => {
     const modules = [
       ['probe', PROBE_WGSL],
       ['hiz', HIZ_WGSL],
+      ['ssr-classify', SSR_CLASSIFY_WGSL],
       ['ssr', SSR_WGSL],
       ['ssr-resolve', SSR_RESOLVE_WGSL],
       ['wet-composite', OPAQUE_COMPOSITE_WGSL],
