@@ -1,6 +1,6 @@
 # RR4: How is the picture and the real frame rate checked, given that agents only have software rendering?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-rr4-real-gpu-checks.md)
 - Asked: 2026-12-08 by Claude (Fable 5.2), for the agent readiness review
 - Blocks: the definition of done of every render task
 
