@@ -6,8 +6,28 @@ import {
   tickMetric,
   tilesMetric,
 } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
+
+const SUMMARY_RE = /Main thread [\d.]+ ms avg, \d+ fps/;
+// perf-hud invalidates on a 250 ms interval and needs 2 rAF ticks plus a ResizeObserver callback;
+// poll with 12x headroom (>10x per AGENTS.md rule 9) rather than asserting after a fixed sleep.
+const MEASURED_TIMEOUT_MS = 3000;
+
+async function waitForMeasuredGraph(
+  ui: { flush(): void },
+  el: HTMLElement,
+  canvas: HTMLCanvasElement,
+): Promise<void> {
+  await vi.waitFor(
+    () => {
+      ui.flush();
+      expect(el.textContent).toMatch(SUMMARY_RE);
+      expect(canvas.width).toBeGreaterThan(0);
+    },
+    { timeout: MEASURED_TIMEOUT_MS, interval: 25 },
+  );
+}
 
 const hist = (th: ObsRecord['th'], n: string, p95: number): ObsRecord => ({
   k: 'hist',
@@ -25,12 +45,9 @@ describe('perf-hud', () => {
   it('measures main-thread frames and draws the graph while shown', async () => {
     const { panel, ui } = mountFake();
     ui.toggleHud(true);
-    await new Promise((r) => setTimeout(r, 300));
-    ui.flush();
     const el = panel('perf-hud');
-    expect(el.textContent).toMatch(/Main thread [\d.]+ ms avg, \d+ fps/);
     const canvas = el.querySelector('canvas') as HTMLCanvasElement;
-    expect(canvas.width).toBeGreaterThan(0);
+    await waitForMeasuredGraph(ui, el, canvas);
   });
 
   it('shows per-thread and per-pass bars with non-colour budget indicators and counters', () => {
@@ -146,7 +163,6 @@ describe('perf-hud', () => {
   it('never reads canvas.clientWidth or canvas.clientHeight during flush (no forced layout)', async () => {
     const { panel, ui } = mountFake();
     ui.toggleHud(true);
-    await new Promise((r) => setTimeout(r, 80));
     const el = panel('perf-hud');
     const canvas = el.querySelector('canvas') as HTMLCanvasElement;
     let layoutReads = 0;
@@ -171,10 +187,8 @@ describe('perf-hud', () => {
       ui.flush();
       ui.sink.write([hist('render', gpuPassMetric('sky'), 1.3)]);
       ui.flush();
-      await new Promise((r) => setTimeout(r, 270));
-      ui.flush();
+      await waitForMeasuredGraph(ui, el, canvas);
       expect(layoutReads).toBe(0);
-      expect(canvas.width).toBeGreaterThan(0);
     } finally {
       delete (canvas as { clientWidth?: number }).clientWidth;
       delete (canvas as { clientHeight?: number }).clientHeight;
