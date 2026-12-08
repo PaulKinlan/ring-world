@@ -1,6 +1,6 @@
 # RR1: How should pull requests be merged now that many arrive at once?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-rr1-merge-gate.md)
 - Asked: 2026-12-08 by Claude (Fable 5.2), for the agent readiness review
 - Blocks: every wave from 2 onward merges more safely with this settled; nothing is blocked today
 
