@@ -1,4 +1,9 @@
-import type { ObsContext, ObsRecord, Quality } from '@arcward/core';
+import {
+  FRAME_INTERVAL_METRIC,
+  type ObsContext,
+  type ObsRecord,
+  type Quality,
+} from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { BenchAdapterInfo, BenchHistSummary, BenchResult } from './types.ts';
 
@@ -90,6 +95,8 @@ function summaryFromSamples(samples: readonly number[]): BenchHistSummary {
 
 function isThreadMetric(name: string): boolean {
   return (
+    // The interval between render-worker frames (#267) is the frame rate: whole-frame.
+    name === FRAME_INTERVAL_METRIC ||
     name.endsWith('.frame') ||
     name.endsWith('.tick') ||
     name.endsWith('.tickMs') ||
@@ -102,7 +109,10 @@ function isThreadMetric(name: string): boolean {
 function isPassMetric(name: string): boolean {
   return (
     (name.startsWith('gpu.') && name.length > 4) ||
-    (name.startsWith('render.') && name !== 'render.frame' && name.length > 7)
+    (name.startsWith('render.') &&
+      name !== 'render.frame' &&
+      name !== FRAME_INTERVAL_METRIC &&
+      name.length > 7)
   );
 }
 
