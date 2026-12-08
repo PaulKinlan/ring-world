@@ -44,6 +44,11 @@ export interface InputOptions {
 export interface InputHandle {
   /** Replace the bindings. Releases everything held, since held keys may now mean something else. */
   setBindings(b: Bindings): void;
+  /**
+   * Shift fly speed by `notches` wheel steps (positive speeds up, negative slows down) and
+   * immediately publish the snapshot. No-op when stopped, zero, or non-finite.
+   */
+  adjustSpeed(notches: number): void;
   /** Remove every listener, release everything and publish the empty button state. */
   stop(): void;
   /**
@@ -315,8 +320,23 @@ export function startInput(
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (isEditable(e.target)) return;
-    // Repeats change nothing, but are still cancelled so a held Space or arrow cannot scroll.
-    if (e.repeat ? map.has(e.code) : press(e.code, e.timeStamp)) e.preventDefault();
+    if (e.repeat) {
+      const actions = map.get(e.code);
+      if (!actions) return;
+      // Holding a speed key ramps across fly-speed decades; other repeats only suppress scrolling.
+      let speedDelta = 0;
+      for (const a of actions) {
+        if (a === IDX.speedUp) speedDelta += SPEED_STEP;
+        else if (a === IDX.speedDown) speedDelta -= SPEED_STEP;
+      }
+      if (speedDelta !== 0) {
+        state.wheelAccum += speedDelta;
+        publish(e.timeStamp);
+      }
+      e.preventDefault();
+      return;
+    }
+    if (press(e.code, e.timeStamp)) e.preventDefault();
   };
   const onKeyUp = (e: KeyboardEvent): void => {
     // Key-ups are honoured even in text fields, so a key pressed before focus moved is not stuck.
@@ -344,7 +364,7 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onWheel = (e: WheelEvent): void => {
-    if (lookRequiresLock && !locked) return;
+    // Allow fly-speed wheel steps over the canvas even when unlocked (e.g. after clicking Fly).
     e.preventDefault();
     const delta = wheel.apply(e.deltaY, e.deltaMode, e.timeStamp);
     if (delta === 0) return;
@@ -403,6 +423,11 @@ export function startInput(
 
   return {
     pollGamepads,
+    adjustSpeed(notches: number): void {
+      if (stopped || !Number.isFinite(notches) || notches === 0) return;
+      state.wheelAccum += notches * SPEED_STEP;
+      publish(performance.now());
+    },
     setBindings(b: Bindings): void {
       map = compileBindings(b);
       releaseAll(performance.now());

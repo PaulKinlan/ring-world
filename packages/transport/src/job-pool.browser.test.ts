@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { CancelledError, JobPool } from './index.ts';
-import type { SpinJob, SpinResult } from './test-workers/types.ts';
+import type { ReleaseGate, SpinJob, SpinResult } from './test-workers/types.ts';
 
 const workers: Worker[] = [];
 function jobPorts(n: number): MessagePort[] {
@@ -49,11 +49,14 @@ describe('JobPool', () => {
 
   it('tells the worker to skip a sent job that has not started', async () => {
     const pool = new JobPool<SpinJob, SpinResult>(jobPorts(1), { maxInFlightPerWorker: 2 });
-    const a = pool.submit({ n: 1, spinMs: 80 }, 0);
+    // a holds the worker until it is released, so b is still waiting there when the cancel
+    // arrives: one port keeps message order (job a, job b, cancel b, release), with no timers.
+    const a = pool.submit({ n: 1, gate: 'a' }, 0);
     const b = pool.submit({ n: 2 }, 0);
     expect(pool.stats().inFlight).toBe(2);
-    await new Promise((r) => setTimeout(r, 20)); // a is running, b waits in the worker
     pool.cancel(b.id);
+    const release: ReleaseGate = { v: 1, type: 'release', gate: 'a' };
+    pool.broadcast(release);
     await expect(b.result).rejects.toBeInstanceOf(CancelledError);
     await a.result;
     await pool.submit({ n: 3 }, 0).result; // the worker answered b before this
