@@ -3,7 +3,8 @@
 // right, the survey readout moves to the top centre and hints to the bottom centre, so
 // both thumb zones hold only the touch controls. Tablets and laptops are unchanged. The
 // overlay reads it through `mobileLayoutUiApi` in `src/integration/mobile-layout-api.ts`.
-// Best with `?flags=mobile-shell,input-touch-and-drag-look,ui-mobile-layout`.
+// On by default with the touch controls and mobile-shell (task mobile-integration, #476);
+// `?flags=no-ui-mobile-layout` turns it off.
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const flag: FeatureFlag = {
