@@ -30,7 +30,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
   }
   // The admin dashboard and its JSON API (task admin-dashboard, docs/ops/admin.md).
   if (isAdminPath(pathname)) return handleAdmin(request, env);
+  // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
+  // static-assets layer never redirects characters like commas (1,2 -> 1%2C2).
+  if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
+    return env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+  }
   // Everything else is the game: files from the Vite build, and index.html for
-  // /, /r/<address> and /w/<ring> (not_found_handling: single-page-application).
+  // / and other SPA fallbacks (not_found_handling: single-page-application).
   return env.ASSETS.fetch(request);
 }

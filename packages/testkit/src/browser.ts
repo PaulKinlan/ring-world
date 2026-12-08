@@ -63,7 +63,15 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
               provider: playwright({
                 launchOptions: {
                   ...(executablePath ? { executablePath } : {}),
-                  args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan'],
+                  // ANGLE on Vulkan: without it, headless Chromium has a WebGPU device but
+                  // loses it ("A valid external Instance reference no longer exists") the
+                  // first time a frame is presented to a canvas. With no GPU, Vulkan is
+                  // SwiftShader. Checked by render-core (issue #24).
+                  args: [
+                    '--enable-unsafe-webgpu',
+                    '--enable-features=Vulkan',
+                    '--use-angle=vulkan',
+                  ],
                 },
               }),
               instances: [{ browser: 'chromium' }],
