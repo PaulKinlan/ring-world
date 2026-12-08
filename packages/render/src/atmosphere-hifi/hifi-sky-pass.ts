@@ -43,10 +43,13 @@ const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
 };
 
 function clamp(x: number, lo: number, hi: number): number {
+  if (!Number.isFinite(x)) return lo;
   return Math.min(hi, Math.max(lo, x));
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -116,10 +119,10 @@ export class HifiSkyPass implements RenderPass {
   #overviewH = 32;
   #overviewMaxMip = 0;
   #albedoShadow: Uint8Array | null = null;
-  #hasExternalOverview = false;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundSkyView: GPUTextureView | null = null;
+  #boundLutSampler: GPUSampler | null = null;
 
   readonly #uniformData = new Float32Array(HIFI_SKY_UNIFORM_FLOATS);
   readonly #lightBlock = new Float32Array(16);
@@ -147,8 +150,7 @@ export class HifiSkyPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#device = device;
-    this.#layout = device.createBindGroupLayout({
+    const layout = device.createBindGroupLayout({
       label: 'hifi-sky',
       entries: [
         {
@@ -164,24 +166,9 @@ export class HifiSkyPass implements RenderPass {
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
-    this.#paramsBuffer = device.createBuffer({
-      label: 'hifi-sky uniforms',
-      size: HIFI_SKY_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#overviewSampler = device.createSampler({
-      label: 'hifi-sky overview sampler',
-      addressModeU: 'repeat',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'linear',
-    });
 
     const mod = device.createShaderModule({ label: 'hifi-sky', code: HIFI_SKY_SHADER_WGSL });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-    this.#shaderModule = mod;
-    this.#pipelineLayout = pipelineLayout;
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const initKind: 0 | 1 | 2 =
       ring.light.kind === 'squares' ? 0 : ring.light.kind === 'orbital' ? 1 : 2;
     const [gen, s0, s1, s2] = await Promise.all([
@@ -191,13 +178,35 @@ export class HifiSkyPass implements RenderPass {
       device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, true)),
     ]);
     if (this.#initToken !== token) return;
-    this.#pipelines[this.#slot(initKind, 2, false)] = gen;
-    this.#pipelines[this.#slot(initKind, 0, true)] = s0;
-    this.#pipelines[this.#slot(initKind, 1, true)] = s1;
-    this.#pipelines[this.#slot(initKind, 2, true)] = s2;
 
-    this.#uploadOverviewData(generateStandInOverview(ring));
-    this.#hasExternalOverview = false;
+    try {
+      this.#device = device;
+      this.#layout = layout;
+      this.#shaderModule = mod;
+      this.#pipelineLayout = pipelineLayout;
+      this.#paramsBuffer = device.createBuffer({
+        label: 'hifi-sky uniforms',
+        size: HIFI_SKY_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#overviewSampler = device.createSampler({
+        label: 'hifi-sky overview sampler',
+        addressModeU: 'repeat',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+      });
+      this.#pipelines[this.#slot(initKind, 2, false)] = gen;
+      this.#pipelines[this.#slot(initKind, 0, true)] = s0;
+      this.#pipelines[this.#slot(initKind, 1, true)] = s1;
+      this.#pipelines[this.#slot(initKind, 2, true)] = s2;
+
+      this.#uploadOverviewData(generateStandInOverview(ring));
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   #slot(lightKind: 0 | 1 | 2, starMode: 0 | 1 | 2, insideAir: boolean): number {
@@ -252,7 +261,6 @@ export class HifiSkyPass implements RenderPass {
   }
 
   uploadOverview(data: OverviewData): void {
-    this.#hasExternalOverview = true;
     this.#uploadOverviewData(data);
   }
 
@@ -272,27 +280,41 @@ export class HifiSkyPass implements RenderPass {
     ) {
       this.#albedoTex?.destroy();
       this.#heightsTex?.destroy();
-      this.#albedoTex = device.createTexture({
+      this.#albedoTex = null;
+      this.#heightsTex = null;
+      this.#albedoView = null;
+      this.#heightsView = null;
+      const nextAlbedo = device.createTexture({
         label: 'hifi-sky overview albedo',
         size: { width, height },
         mipLevelCount: mipCount,
         format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
-      this.#heightsTex = device.createTexture({
-        label: 'hifi-sky overview heights',
-        size: { width, height },
-        format: 'r16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      });
-      this.#albedoView = this.#albedoTex.createView();
-      this.#heightsView = this.#heightsTex.createView();
+      let nextHeights: GPUTexture;
+      try {
+        nextHeights = device.createTexture({
+          label: 'hifi-sky overview heights',
+          size: { width, height },
+          format: 'r16float',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+      } catch (err) {
+        nextAlbedo.destroy();
+        throw err;
+      }
+      this.#albedoTex = nextAlbedo;
+      this.#heightsTex = nextHeights;
+      this.#albedoView = nextAlbedo.createView();
+      this.#heightsView = nextHeights.createView();
       this.#overviewW = width;
       this.#overviewH = height;
       this.#overviewMaxMip = Math.max(0, mipCount - 1);
       this.#albedoShadow = new Uint8Array(width * height * 4);
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#boundSkyView = null;
+      this.#boundLutSampler = null;
     }
 
     const albedoTex = this.#albedoTex;
@@ -328,9 +350,8 @@ export class HifiSkyPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
-    if (!this.#hasExternalOverview) {
-      this.#uploadOverviewData(generateStandInOverview(ring));
-    }
+    if (!this.#device) return;
+    this.#uploadOverviewData(generateStandInOverview(ring));
   }
 
   encode(ctx: FrameContext): void {
@@ -358,7 +379,8 @@ export class HifiSkyPass implements RenderPass {
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
-      this.#boundSkyView !== res.skyView
+      this.#boundSkyView !== res.skyView ||
+      this.#boundLutSampler !== res.lutSampler
     ) {
       this.#bindGroup = device.createBindGroup({
         label: 'hifi-sky',
@@ -375,9 +397,23 @@ export class HifiSkyPass implements RenderPass {
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
       this.#boundSkyView = res.skyView;
+      this.#boundLutSampler = res.lutSampler;
     }
 
     const ring = ctx.ring;
+    if (
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h) ||
+      !Number.isFinite(ctx.timeS) ||
+      !Number.isFinite(ring.circumferenceM) ||
+      !(ring.circumferenceM > 0) ||
+      !Number.isFinite(ring.widthM) ||
+      !(ring.widthM > 0)
+    ) {
+      return;
+    }
     const setup = makeSkyCameraSetup(
       ring,
       ctx.view.ts0,
@@ -560,7 +596,6 @@ export class HifiSkyPass implements RenderPass {
     this.#albedoView = null;
     this.#heightsView = null;
     this.#albedoShadow = null;
-    this.#hasExternalOverview = false;
     this.#overviewW = 1024;
     this.#overviewH = 32;
     this.#overviewMaxMip = 0;
@@ -569,6 +604,7 @@ export class HifiSkyPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundSkyView = null;
+    this.#boundLutSampler = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;

@@ -6,7 +6,7 @@ import { createAtmospherePass } from '../atmosphere/pass.ts';
 import debugGridFactory from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
-import { HifiSkyPass } from './hifi-sky-pass.ts';
+import { computeHifiSkyStarCover, HifiSkyPass } from './hifi-sky-pass.ts';
 import { createAtmosphereHifiPass } from './pass.ts';
 
 interface TrackedResource {
@@ -337,5 +337,137 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     expect(Number.isFinite(badRing.radiusM) && badRing.radiusM > 0).toBe(true);
     const infRing = debugRing(Number.POSITIVE_INFINITY);
     expect(Number.isFinite(infRing.circumferenceM) && infRing.circumferenceM > 0).toBe(true);
+  });
+
+  it('refreshes HifiSkyPass stand-in overview on setRing after uploadOverview, avoids leaks on init/texture failure, rebuilds bindGroups on sampler/buffer swap, and guards NaN (#765)', async () => {
+    const ringA = debugRing();
+    const ringB = { ...ringA, seed: ringA.seed + 99n };
+
+    const prepMock = makeMockDevice(false);
+    const prep = createAtmosphereHifiPass();
+    await prep.init(prepMock.device, ringA);
+
+    // 1. setRing must upload a fresh stand-in overview even after uploadOverview() ran on Ring A.
+    const mock = makeMockDevice(false);
+    let writeTextureCalls = 0;
+    let bindGroupCreates = 0;
+    let writeBufferCalls = 0;
+    const origWriteTex = mock.device.queue.writeTexture;
+    mock.device.queue.writeTexture = (...args: Parameters<typeof origWriteTex>) => {
+      writeTextureCalls++;
+      return origWriteTex.apply(mock.device.queue, args);
+    };
+    const origWriteBuf = mock.device.queue.writeBuffer;
+    mock.device.queue.writeBuffer = (...args: Parameters<typeof origWriteBuf>) => {
+      writeBufferCalls++;
+      return origWriteBuf.apply(mock.device.queue, args);
+    };
+    const origCreateBg = mock.device.createBindGroup;
+    mock.device.createBindGroup = (...args: Parameters<typeof origCreateBg>) => {
+      bindGroupCreates++;
+      return origCreateBg.apply(mock.device, args);
+    };
+
+    const hifiSky = new HifiSkyPass(prep);
+    await hifiSky.init(mock.device, ringA);
+    hifiSky.uploadOverview({
+      ringKey: 'ring-a',
+      width: 64,
+      height: 16,
+      rows: [0, 16],
+      albedo: new Uint8Array(64 * 16 * 4),
+      heights: new Float32Array(64 * 16),
+    });
+    const writesAfterExternal = writeTextureCalls;
+    hifiSky.setRing(ringB);
+    expect(writeTextureCalls).toBeGreaterThan(writesAfterExternal);
+
+    // 2. Non-finite camera/view inputs skip encode cleanly; computeHifiSkyStarCover never returns NaN.
+    expect(
+      Number.isFinite(
+        computeHifiSkyStarCover(true, Number.NaN, 1, 0.2, 1, Number.NaN, 50_000, Number.NaN),
+      ),
+    ).toBe(true);
+    const badCtx = makeFakeFrameCtx(mock.device, ringB);
+    (badCtx.view as { u: number }).u = Number.NaN;
+    const writesBeforeBad = writeBufferCalls;
+    hifiSky.encode(badCtx);
+    expect(writeBufferCalls).toBe(writesBeforeBad);
+
+    // 3. Rebuilding bindGroup when lutSampler / paramsBuffer swap on AtmosphereHifiPass re-init.
+    const sampler1 = { id: 's1' } as unknown as GPUSampler;
+    const sampler2 = { id: 's2' } as unknown as GPUSampler;
+    const params1 = { id: 'p1' } as unknown as GPUBuffer;
+    const params2 = { id: 'p2' } as unknown as GPUBuffer;
+    const sharedSkyView = {} as GPUTextureView;
+    const sharedFroxelView = {} as GPUTextureView;
+    let activeRes = {
+      transmittanceView: {} as GPUTextureView,
+      multiScatterView: {} as GPUTextureView,
+      skyView: sharedSkyView,
+      froxelView: sharedFroxelView,
+      lutSampler: sampler1,
+      skyLightBuffer: {} as GPUBuffer,
+      skyLight: {
+        up: [0, 0, 0] as [number, number, number],
+        side: [0, 0, 0] as [number, number, number],
+        down: [0, 0, 0] as [number, number, number],
+        sunAtCam: [0, 0, 0] as [number, number, number],
+      },
+      paramsBuffer: params1,
+      tier: 'hero' as const,
+      froxelSlices: 32,
+      froxelMaxDistM: 120_000,
+      archBrightness: 1,
+      isVacuum: false,
+    };
+    const fakeSource = {
+      get resources() {
+        return activeRes;
+      },
+    };
+    const skyForSwap = new HifiSkyPass(fakeSource);
+    await skyForSwap.init(mock.device, ringA);
+    const applyForSwap = new AtmosphereHifiApplyPass(fakeSource);
+    await applyForSwap.init(mock.device, ringA);
+
+    const ctx = makeFakeFrameCtx(mock.device, ringA);
+    bindGroupCreates = 0;
+    skyForSwap.encode(ctx);
+    applyForSwap.encode(ctx);
+    expect(bindGroupCreates).toBe(2);
+
+    // Swap lutSampler + paramsBuffer while keeping texture views identical -> both must rebuild.
+    activeRes = { ...activeRes, lutSampler: sampler2, paramsBuffer: params2 };
+    skyForSwap.encode(ctx);
+    applyForSwap.encode(ctx);
+    expect(bindGroupCreates).toBe(4);
+
+    // 4. Async pipeline rejection must leave zero leaked GPU buffers.
+    const failMock = makeMockDevice(false);
+    failMock.device.createRenderPipelineAsync = () => Promise.reject(new Error('pipeline boom'));
+    const failSky = new HifiSkyPass(prep);
+    await expect(failSky.init(failMock.device, ringA)).rejects.toThrow('pipeline boom');
+    expect(failMock.buffers.length).toBe(0);
+    expect(failMock.textures.length).toBe(0);
+
+    // 5. Partial overview texture allocation failure must destroy the already-created albedo texture.
+    const partialMock = makeMockDevice(false);
+    const origCreateTex = partialMock.device.createTexture;
+    let texCount = 0;
+    partialMock.device.createTexture = (desc: GPUTextureDescriptor) => {
+      texCount++;
+      if (texCount === 2) throw new Error('heights oom');
+      return origCreateTex.call(partialMock.device, desc);
+    };
+    const partialSky = new HifiSkyPass(prep);
+    await expect(partialSky.init(partialMock.device, ringA)).rejects.toThrow('heights oom');
+    expect(partialMock.buffers.every((b) => b.destroyed)).toBe(true);
+    expect(partialMock.textures.every((t) => t.destroyed)).toBe(true);
+
+    hifiSky.destroy();
+    skyForSwap.destroy();
+    applyForSwap.destroy();
+    prep.destroy();
   });
 });

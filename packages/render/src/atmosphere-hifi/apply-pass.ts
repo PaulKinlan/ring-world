@@ -28,9 +28,11 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   #layout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
+  #boundParamsBuffer: GPUBuffer | null = null;
   #boundDepthView: GPUTextureView | null = null;
   #boundFroxelView: GPUTextureView | null = null;
   #boundSkyView: GPUTextureView | null = null;
+  #boundLutSampler: GPUSampler | null = null;
   #enabled = true;
 
   readonly #color: GPURenderPassColorAttachment = {
@@ -59,8 +61,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#device = device;
-    this.#layout = device.createBindGroupLayout({
+    const layout = device.createBindGroupLayout({
       label: 'atmo-hifi apply',
       entries: [
         {
@@ -89,7 +90,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     });
     const pipeline = await device.createRenderPipelineAsync({
       label: 'atmo-hifi apply',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module: mod, entryPoint: 'vs' },
       fragment: {
         module: mod,
@@ -112,6 +113,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       primitive: { topology: 'triangle-list' },
     });
     if (this.#initToken !== token) return;
+    this.#device = device;
+    this.#layout = layout;
     this.#pipeline = pipeline;
   }
 
@@ -130,9 +133,11 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundParamsBuffer !== res.paramsBuffer ||
       this.#boundDepthView !== ctx.depthView ||
       this.#boundFroxelView !== res.froxelView ||
-      this.#boundSkyView !== res.skyView
+      this.#boundSkyView !== res.skyView ||
+      this.#boundLutSampler !== res.lutSampler
     ) {
       this.#bindGroup = device.createBindGroup({
         label: 'atmo-hifi apply',
@@ -147,9 +152,11 @@ export class AtmosphereHifiApplyPass implements RenderPass {
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundParamsBuffer = res.paramsBuffer;
       this.#boundDepthView = ctx.depthView;
       this.#boundFroxelView = res.froxelView;
       this.#boundSkyView = res.skyView;
+      this.#boundLutSampler = res.lutSampler;
     }
 
     this.#color.view = ctx.colorView;
@@ -168,9 +175,11 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#boundParamsBuffer = null;
     this.#boundDepthView = null;
     this.#boundFroxelView = null;
     this.#boundSkyView = null;
+    this.#boundLutSampler = null;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
