@@ -367,4 +367,43 @@ describe('survey-readout', () => {
     expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe('090° Rimward (+u) · +30° up');
     expect(el.querySelector('.aw-survey-delta')?.textContent).toContain('Δh: +100 m');
   });
+
+  it('displays artificial-light segment faults and invokes repairArtificialSegment on click (#264)', () => {
+    const repairArtificialSegment = vi.fn();
+    const { ui, panel, root } = mountFake({ repairArtificialSegment });
+    const el = panel('survey-readout');
+
+    ui.update({
+      survey: {
+        kind: 'sky',
+        distanceM: 120_000_000,
+        artificial: {
+          segmentIndex: 6,
+          segmentNumber: 7,
+          fault: 'dead',
+          health: 0.1,
+          conditionPct: 25,
+          offAxisM: 120,
+          repaired: false,
+        },
+      },
+    });
+    ui.flush();
+
+    expect(el.textContent).toContain('Relay Segment 7/24');
+    expect(el.textContent).toContain('Light Spine');
+    expect(el.textContent).toContain('Dead Segment · 25% ring');
+
+    const repairBtn = el.querySelector<HTMLButtonElement>('.aw-repair-btn');
+    expect(repairBtn).not.toBeNull();
+    expect(repairBtn?.hidden).toBe(false);
+    repairBtn?.click();
+    ui.flush();
+
+    expect(repairArtificialSegment).toHaveBeenCalledTimes(1);
+    expect(repairArtificialSegment).toHaveBeenCalledWith(6);
+    expect(root.textContent).toContain('Restored Relay Segment #7');
+    expect(repairBtn?.hidden).toBe(true);
+    expect(el.textContent).toContain('Nominal (Repaired) · 25% ring');
+  });
 });

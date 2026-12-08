@@ -75,11 +75,8 @@ export function artificialSegmentDiagnostic(
   const segBit = 1 << segIndex;
   const repaired = ((repairedMask >>> 0) & segBit) !== 0;
 
-  artificialSegmentMasksInto(spec.seed, cond, _inspectMasks);
-  artificialFlickerInto(spec.seed, timeS, cond, _inspectFlicker);
-  if (repairedMask !== 0) {
-    applyRepairedSegmentsMask(_inspectMasks, repairedMask);
-  }
+  artificialSegmentMasksInto(spec.seed, cond, _inspectMasks, repairedMask);
+  artificialFlickerInto(spec.seed, timeS, cond, _inspectFlicker, repairedMask);
 
   let fault: ArtificialSegmentFault;
   let health: number;
