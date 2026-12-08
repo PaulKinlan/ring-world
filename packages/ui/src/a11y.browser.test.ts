@@ -4,7 +4,9 @@
 import { frameMetric, gpuPassMetric, type ObsRecord, tickMetric } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { UI_CSS } from './style.ts';
 import { mountFake } from './test-mount.ts';
+import { fakeState } from './testing.ts';
 
 function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
   const m = new Map<string, string>();
@@ -174,7 +176,7 @@ function auditOverlay(root: HTMLElement, label: string): void {
   const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 };
   const textEls = [
     ...root.querySelectorAll<HTMLElement>(
-      'h2, label, dt, dd, output, button, select, p, li, .aw-title, .aw-sub, .aw-name, .aw-bar-val, .aw-hud-summary, .aw-badge',
+      'h2, label, dt, dd, output, button, select, p, li, .aw-title, .aw-sub, .aw-name, .aw-bar-val, .aw-hud-summary, .aw-hud-inspect, .aw-hud-res, .aw-mode-readout, .aw-fly-label, .aw-badge, .aw-survey-note, .aw-empty',
     ),
   ].filter(isVisible);
   for (const el of textEls) {
@@ -402,5 +404,86 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     } finally {
       await page.viewport(origW, origH);
     }
+    expect(UI_CSS).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  });
+
+  it('passes WCAG 2.2 AA across active fly chips, perf-hud quality bar, survey, atlas, and keyboard focus (#184)', () => {
+    const { root, ui, panel } = mountFake({
+      dev: true,
+      explore: true,
+      adjustFlySpeedDecade: () => {},
+      getQualityInfo: () => ({ quality: 'high', width: 2560, height: 1440, dpr: 2 }),
+      setQuality: () => {},
+      initial: fakeState({
+        mode: 'fly',
+        altitudeM: 2_450,
+        speedMps: 420,
+        flySpeedLog10: 3,
+        survey: {
+          kind: 'ground',
+          sector: 'basnen-bi',
+          material: 1,
+          distanceM: 420,
+          feature: { ref: { i: 0, j: 0, id: 7 }, kind: 'ridge', nameSeed: 42, discovered: true },
+        },
+        atlas: {
+          ringKey: 'brightwater-test',
+          sectorsVisited: 3,
+          entries: [
+            {
+              ref: { i: 0, j: 0, id: 7 },
+              kind: 'ridge',
+              nameSeed: 42,
+              pos: { ts0: 10, s: 12, u: 0, h: 120 },
+              atMs: Date.now(),
+              how: 'surveyed',
+            },
+          ],
+          waypoints: [
+            {
+              id: 1,
+              feature: { i: 0, j: 0, id: 7 },
+              label: 'Sunspire Ridge',
+              pos: { ts0: 10, s: 12, u: 0, h: 120 },
+            },
+          ],
+        },
+      }),
+    });
+    ui.sink.write([
+      hist('render', frameMetric('render'), 2.1),
+      hist('render', gpuPassMetric('sky'), 1.2),
+    ]);
+    ui.flush();
+
+    // Open perf-hud and select the sky pass sparkline to include inspect text & quality bar.
+    ui.toggleHud(true);
+    ui.flush();
+    panel('perf-hud').querySelector<HTMLButtonElement>('.aw-name')?.click();
+    ui.flush();
+
+    // Verify all newly expanded interactive panels satisfy WCAG 2.2 AA (targets, ARIA, contrast).
+    auditOverlay(root, 'fly+hud+explore');
+
+    // Keyboard reachability across visible buttons in mode and perf-hud panels.
+    const focusTargets = [
+      panel('mode').querySelector<HTMLButtonElement>('button[data-speed-step="1"]'),
+      panel('mode').querySelector<HTMLButtonElement>('button[data-hop="ridge-2km"]'),
+      panel('perf-hud').querySelector<HTMLButtonElement>('button[data-quality="low"]'),
+      panel('perf-hud').querySelector<HTMLButtonElement>('button.aw-hud-copy'),
+    ];
+    for (const btn of focusTargets) {
+      expect(btn).not.toBeNull();
+      btn?.focus();
+      expect(document.activeElement).toBe(btn);
+    }
+
+    // Also open the Atlas drawer and re-audit contrast/ARIA/target sizes.
+    const atlasToggle = root.querySelector<HTMLButtonElement>(
+      '[data-panel="atlas"] button[aria-expanded], [data-panel="atlas"] .aw-collapse',
+    );
+    atlasToggle?.click();
+    ui.flush();
+    auditOverlay(root, 'fly+hud+atlas-open');
   });
 });

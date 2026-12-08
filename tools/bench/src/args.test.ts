@@ -9,6 +9,7 @@ describe('parseBenchArgs', () => {
       headless: true,
       headlessExplicit: false,
       chromeArgs: [],
+      flashCheck: false,
       visual: false,
       visualArgs: [],
       list: false,
@@ -112,6 +113,20 @@ describe('parseBenchArgs', () => {
 
     expect(() => parseBenchArgs(['--visual', '--gpu-check', 'bench-reference-views'])).toThrow(
       /--visual cannot be combined with --gpu-check/,
+    );
+    expect(() => parseBenchArgs(['--visual', '--flash-check'])).toThrow(
+      /--visual cannot be combined with --flash-check/,
+    );
+  });
+
+  it('parses --flash-check and rejects invalid combinations (#184)', () => {
+    const flash = parseBenchArgs(['--flash-check', 'flash-eclipse-pan', '--duration', '3']);
+    expect(flash.flashCheck).toBe(true);
+    expect(flash.scenes).toEqual(['flash-eclipse-pan']);
+    expect(flash.durationS).toBe(3);
+
+    expect(() => parseBenchArgs(['--flash-check', '--gpu-check', 'render-sky'])).toThrow(
+      /--flash-check cannot be combined with --gpu-check/,
     );
   });
 
