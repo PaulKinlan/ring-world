@@ -62,7 +62,7 @@ function floatToHalf(val: number): number {
   return sign | (exp << 10) | (rounded >> 13);
 }
 
-const COAST_DILATION_RADIUS = 3;
+const COAST_DILATION_RADIUS = 5;
 const DRY_BLEND_PASSES = 4;
 const TEXEL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
 const _coastAcc = new Float64Array(5);
@@ -406,16 +406,16 @@ export function bakeTerrainLayer(
           }
           continue;
         }
-        // Check raw interior dry land within stride-2 distance (<= 2 texels inward).
+        // Check raw interior dry land within stride-2 + filter footprint (<= 4 texels inward).
         let rSum = 0;
         let gSum = 0;
         let bSum = 0;
         let aSum = 0;
         let cnt = 0;
-        for (let dy = -2; dy <= 2; dy++) {
+        for (let dy = -4; dy <= 4; dy++) {
           const ny = iy + dy;
           if (ny < 0 || ny >= TILE_MATERIAL_SAMPLES) continue;
-          for (let dx = -2; dx <= 2; dx++) {
+          for (let dx = -4; dx <= 4; dx++) {
             const nx = ix + dx;
             if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES) continue;
             const nId = matIds[ny * TILE_MATERIAL_SAMPLES + nx] ?? 0;

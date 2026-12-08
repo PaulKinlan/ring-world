@@ -15,6 +15,8 @@ struct TerrainParams {
   world: vec4<f32>,
   // rgb: linear water albedo, a: water roughness
   waterMaterial: vec4<f32>,
+  // x: procedural micro-detail level (1.0 = high, 0.5 = low 1-band, 0.0 = off)
+  detail: vec4<f32>,
 };
 
 struct TileInstance {
@@ -140,25 +142,51 @@ fn sampleCoarseHeight(uv: vec2<f32>, layer: u32, waterLevel: f32) -> vec2<f32> {
 const MAT_UV_MIN: f32 = 0.5 / 65.0;
 const MAT_UV_MAX: f32 = 64.5 / 65.0;
 
+fn isWaterMaterialSample(c: vec4<f32>) -> bool {
+  return length(c.rgb - terrain.waterMaterial.rgb) < 0.06 &&
+    abs(c.a - terrain.waterMaterial.a) < 0.10;
+}
+
 // Anisotropic footprint-filtered material sample on the 65x65 rgba8unorm-srgb array, smoothing
-// grazing horizon transitions without aliasing across 1-texel steps.
-fn sampleMatFootprint(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32) -> vec4<f32> {
+// grazing horizon transitions without bleeding across tile boundaries or pulling water onto land.
+fn sampleMatFootprint(
+  uv: vec2<f32>,
+  dx: vec2<f32>,
+  dy: vec2<f32>,
+  layer: u32,
+  excludeWater: bool,
+) -> vec4<f32> {
   let c0 = textureSampleLevel(materialTex, linearSampler, uv, i32(layer), 0.0);
   let footprint = max(length(dx), length(dy)) * 65.0;
   if (footprint <= 0.85) {
     return c0;
   }
-  let maxSpan = vec2<f32>(4.0 / 65.0);
+  let maxSpan = vec2<f32>(2.0 / 65.0);
   let minUv = vec2<f32>(MAT_UV_MIN);
   let maxUv = vec2<f32>(MAT_UV_MAX);
-  let ox = clamp(dx * 0.5, -maxSpan, maxSpan);
-  let oy = clamp(dy * 0.5, -maxSpan, maxSpan);
+  // Limit filter radius symmetrically by edge distance so shared borders stay bit-exact.
+  let edgeMargin = min(uv - minUv, maxUv - uv);
+  let bound = min(edgeMargin, maxSpan);
+  let ox = clamp(dx * 0.5, -bound, bound);
+  let oy = clamp(dy * 0.5, -bound, bound);
   let l = i32(layer);
-  let c1 = textureSampleLevel(materialTex, linearSampler, clamp(uv - ox, minUv, maxUv), l, 0.0);
-  let c2 = textureSampleLevel(materialTex, linearSampler, clamp(uv + ox, minUv, maxUv), l, 0.0);
-  let c3 = textureSampleLevel(materialTex, linearSampler, clamp(uv - oy, minUv, maxUv), l, 0.0);
-  let c4 = textureSampleLevel(materialTex, linearSampler, clamp(uv + oy, minUv, maxUv), l, 0.0);
-  let filtered = c0 * 0.36 + (c1 + c2 + c3 + c4) * 0.16;
+  let c1 = textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0);
+  let c2 = textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0);
+  let c3 = textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0);
+  let c4 = textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0);
+  let w0 = select(0.36, 0.0, excludeWater && isWaterMaterialSample(c0));
+  let w1 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c1));
+  let w2 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c2));
+  let w3 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c3));
+  let w4 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c4));
+  let wSum = w0 + w1 + w2 + w3 + w4;
+  if (wSum <= 1e-4) {
+    return c0;
+  }
+  let filtered = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / wSum;
+  if (w0 <= 0.0) {
+    return filtered;
+  }
   return mix(c0, filtered, smoothstep(0.85, 1.85, footprint));
 }
 
@@ -317,21 +345,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
   let morph = in.cylAndMorph.z;
+  let waterClearanceM = in.waterState.x;
+  let excludeWater = waterClearanceM > 0.05;
 
-  var mat = sampleMatFootprint(matUv, uvDx, uvDy, layer);
+  var mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
   var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
 
   if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
     let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-    let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer);
+    let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer, excludeWater);
     let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-    mat = mix(mat, pMat, morph);
-    slope = mix(slope, pSlope, morph);
+    // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
+    let pIsWater =
+      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
+      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+    mat = mix(mat, mix(pMat, mat, pIsWater), morph);
+    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
   }
 
   // Open water lies strictly flat at waterLevelM; rising coastal slopes above sea level shed
   // water shading so hills keep their dry land material without blue water bleed.
-  let waterClearanceM = in.waterState.x;
   let waterMask = clamp(in.waterState.y, 0.0, 1.0);
   let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
   mat = mix(mat, terrain.waterMaterial, shoreWater);
@@ -340,49 +373,57 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var albedo = mat.rgb;
   var roughness = mat.a;
 
-  // Floating-origin-exact close-up procedural micro-detail (wind ripples on sand, organic clumps
-  // on grass/rock) fading cleanly before distant terrain so horizon and atmos-seam goldens stay crisp.
+  // Floating-origin-exact close-up procedural micro-detail scaled by quality tier (design 34):
+  // high runs 3 bands + sand wind ripples; low runs 1 lightweight macro band; detail = 0 turns it off.
   let distM = length(in.camRelPos);
-  if (distM < 240.0 && shoreWater < 0.98) {
+  let detailQuality = terrain.detail.x;
+  if (detailQuality > 0.0 && distM < 240.0 && shoreWater < 0.98) {
     let dryWeight = 1.0 - shoreWater;
     let macroFade = (1.0 - smoothstep(32.0, 240.0, distM)) * dryWeight;
-    let rippleFade = (1.0 - smoothstep(14.0, 110.0, distM)) * dryWeight;
-    let microFade = (1.0 - smoothstep(6.0, 48.0, distM)) * dryWeight;
-
-    let nMid = periodicNoiseGrad(in.detailCoord * 0.03125, 127); // ~32 m macro dunes/clumps
     let nMacro = periodicNoiseGrad(in.detailCoord * 0.125, 511); // ~8 m surface rolls
-    let nMicro = periodicNoiseGrad(in.detailCoord, 4095); // ~1 m fine grit
-
     let isSand = smoothstep(0.84, 0.90, roughness) * smoothstep(0.02, 0.08, albedo.r - albedo.g);
-    let rippleArg =
-      fract(in.detailCoord.x * 0.5 + in.detailCoord.y * 0.25) * 6.2831853 + (nMacro.x - 0.5) * 3.0;
-    let rippleSlope = cos(rippleArg) * (0.18 * rippleFade * isSand);
-    let sandSlope =
-      vec2<f32>(rippleSlope, rippleSlope * 0.45) +
-      nMacro.yz * (0.095 * macroFade * isSand) +
-      nMid.yz * (0.055 * macroFade * isSand);
-    let sandTone =
-      (nMid.x - 0.5) * 0.22 * macroFade +
-      (nMacro.x - 0.5) * 0.16 * macroFade +
-      (nMicro.x - 0.5) * 0.12 * microFade +
-      sin(rippleArg) * 0.065 * rippleFade;
-
     let nonSand = 1.0 - isSand;
-    let organicSlope =
-      nMicro.yz * (0.11 * microFade * nonSand) +
-      nMacro.yz * (0.06 * macroFade * nonSand) +
-      nMid.yz * (0.03 * macroFade * nonSand);
-    let organicTint =
-      ((nMid.x - 0.5) * 0.16 * macroFade +
-        (nMacro.x - 0.5) * 0.18 * macroFade +
-        (nMicro.x - 0.5) * 0.12 * microFade) *
-      nonSand;
 
-    slope += sandSlope + organicSlope;
-    // Warm sunlit golden crests vs slightly cooler amber dune troughs keep sand tactile in open flats.
-    albedo = albedo * (1.0 + sandTone * isSand + organicTint) +
-      vec3<f32>(0.022, 0.01, -0.018) * (sandTone * isSand);
-    roughness = clamp(roughness + (nMicro.x - 0.5) * 0.10 * microFade, 0.05, 0.98);
+    if (detailQuality > 0.75) {
+      let rippleFade = (1.0 - smoothstep(14.0, 110.0, distM)) * dryWeight;
+      let microFade = (1.0 - smoothstep(6.0, 48.0, distM)) * dryWeight;
+
+      let nMid = periodicNoiseGrad(in.detailCoord * 0.03125, 127); // ~32 m macro dunes/clumps
+      let nMicro = periodicNoiseGrad(in.detailCoord, 4095); // ~1 m fine grit
+
+      let rippleArg =
+        fract(in.detailCoord.x * 0.5 + in.detailCoord.y * 0.25) * 6.2831853 + (nMacro.x - 0.5) * 3.0;
+      let rippleSlope = cos(rippleArg) * (0.18 * rippleFade * isSand);
+      let sandSlope =
+        vec2<f32>(rippleSlope, rippleSlope * 0.45) +
+        nMacro.yz * (0.095 * macroFade * isSand) +
+        nMid.yz * (0.055 * macroFade * isSand);
+      let sandTone =
+        (nMid.x - 0.5) * 0.22 * macroFade +
+        (nMacro.x - 0.5) * 0.16 * macroFade +
+        (nMicro.x - 0.5) * 0.12 * microFade +
+        sin(rippleArg) * 0.065 * rippleFade;
+
+      let organicSlope =
+        nMicro.yz * (0.11 * microFade * nonSand) +
+        nMacro.yz * (0.06 * macroFade * nonSand) +
+        nMid.yz * (0.03 * macroFade * nonSand);
+      let organicTint =
+        ((nMid.x - 0.5) * 0.16 * macroFade +
+          (nMacro.x - 0.5) * 0.18 * macroFade +
+          (nMicro.x - 0.5) * 0.12 * microFade) *
+        nonSand;
+
+      slope += sandSlope + organicSlope;
+      // Warm sunlit golden crests vs slightly cooler amber dune troughs keep sand tactile in open flats.
+      albedo = albedo * (1.0 + sandTone * isSand + organicTint) +
+        vec3<f32>(0.022, 0.01, -0.018) * (sandTone * isSand);
+      roughness = clamp(roughness + (nMicro.x - 0.5) * 0.10 * microFade, 0.05, 0.98);
+    } else {
+      let lowTone = (nMacro.x - 0.5) * 0.16 * macroFade;
+      slope += nMacro.yz * (0.065 * macroFade);
+      albedo = albedo * (1.0 + lowTone) + vec3<f32>(0.018, 0.008, -0.014) * (lowTone * isSand);
+    }
   }
 
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));

@@ -212,18 +212,18 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
     expect(bufs.slopeScratch[(32 * TILE_MATERIAL_SAMPLES + 0) * 2 + 1]).toBe(0);
     expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + 0) * 4]).toBe(paletteBytes[0]);
 
-    // Shore-adjacent water texels across a 3-texel coarse radius (columns 29, 30, 31) all get
-    // rock color so both stride-1 and stride-2 (level >= 3) bilinear footprints shed water blue
-    // above sea level, while deep interior water (col 0..28) keeps pure water color.
+    // Shore-adjacent water texels across a 5-texel radius (columns 27..31) all get rock color
+    // so both stride-1 and stride-2 (level >= 3) anisotropic footprint filters shed water blue
+    // above sea level, while deep interior water (col 0..26) keeps pure water color.
     expect(outH[33 * TILE_HEIGHT_SAMPLES + 32]).toBeLessThan(WATER_LEVEL_M);
     expect(bufs.slopeScratch[(32 * TILE_MATERIAL_SAMPLES + 31) * 2]).toBe(0);
     const rockR = linearToSrgbByte(linearPalette[3 * 4] ?? 0);
     const rockB = linearToSrgbByte(linearPalette[3 * 4 + 2] ?? 0);
-    for (const col of [29, 30, 31]) {
+    for (const col of [27, 28, 29, 30, 31]) {
       expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + col) * 4]).toBe(rockR);
       expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + col) * 4 + 2]).toBe(rockB);
     }
-    expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + 28) * 4]).toBe(paletteBytes[0]);
+    expect(bufs.materialScratch[(32 * TILE_MATERIAL_SAMPLES + 26) * 4]).toBe(paletteBytes[0]);
 
     // Adjacent coastal tiles share bit-for-bit identical edge colors & roughness even when one tile
     // has sand inward (westTile col 63) and rock along the shared edge (col 64 == eastTile col 0).
