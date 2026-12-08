@@ -31,6 +31,7 @@ import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
+import { defaultGroundForRing, isFullRingSpec, placePlayer } from './player/system.ts';
 
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
 export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
@@ -169,7 +170,24 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     if (m.name === 'input') run?.input.receive(m);
   });
   channel.on('setRing', (m) => {
-    if (run) setRing(run.world, m.spec, m.spawn, m.look, m.altM);
+    if (!run) return;
+    setRing(run.world, m.spec, m.spawn, m.look, m.altM);
+    // Place the player onto generated terrain (or clear flight if altM is above ground)
+    // unless `?flags=fly` explicitly requested starting in debug fly mode.
+    if (!run.world.flags.has('fly') && isFullRingSpec(m.spec)) {
+      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
+      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
+      const searchM = Math.max(512, m.spec.widthM * 0.48);
+      placePlayer(
+        run.world,
+        defaultGroundForRing(m.spec),
+        m.spawn,
+        m.look,
+        m.altM === undefined
+          ? { maxSearchRadiusM: searchM }
+          : { altM: m.altM, maxSearchRadiusM: searchM },
+      );
+    }
   });
   channel.on('setTimeScale', (m) => {
     if (run) setTimeScale(run.world.clock, m.x);

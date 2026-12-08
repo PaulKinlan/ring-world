@@ -198,11 +198,16 @@ export function resolvePlacement(
   }
 
   // Deterministic expanding concentric rings around `target`; pick the flattest safe spot
-  // on the nearest ring that has any safe ground.
+  // on the nearest ring that has any safe ground. Beyond 512 m, double radius up to maxSearchRadiusM.
   const radii: number[] = [];
   for (let i = 0; i < SEARCH_RADII_M.length; i++) {
     const r = SEARCH_RADII_M[i] as number;
     if (r <= maxSearchRadiusM) radii.push(r);
+  }
+  let nextR = (SEARCH_RADII_M[SEARCH_RADII_M.length - 1] as number) * 2;
+  while (nextR < maxSearchRadiusM) {
+    radii.push(nextR);
+    nextR *= 2;
   }
   if (
     maxSearchRadiusM > 0 &&

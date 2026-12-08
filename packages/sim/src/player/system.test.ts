@@ -6,6 +6,8 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { groundFor, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { startPath } from '../core/path.ts';
 import { stepWorld } from '../core/sim.ts';
@@ -19,7 +21,13 @@ import {
   RUN_SPEED_MPS,
   WALK_SPEED_MPS,
 } from './capsule.ts';
-import { getPlayerState, placePlayer, system as playerSystem, setPlayerGround } from './system.ts';
+import {
+  defaultGroundForRing,
+  getPlayerState,
+  placePlayer,
+  system as playerSystem,
+  setPlayerGround,
+} from './system.ts';
 
 function ringWithGravity(gravityG: number, circumferenceM = 16 * CIRC_QUANTUM_M): RingSpec {
   return { ...testRing(circumferenceM), gravityG };
@@ -255,5 +263,74 @@ describe('player system', () => {
     console.log(`player controller tick (hilly ground): ${(perTickMs * 1000).toFixed(2)} us`);
     // Budget 0.3 ms (task player-controller); fails only at 10x = 3 ms (AGENTS.md rule 9).
     expect(perTickMs).toBeLessThan(3);
+  });
+
+  it('walks on generated worldgen terrain and refreshes default ground across ring switches', () => {
+    const specA = ringSpecFromName('tessaly-dawn').spec;
+    const specB = ringSpecFromName('amber-hollow').spec;
+    const groundA = groundFor(ringContext(specA));
+    const groundB = groundFor(ringContext(specB));
+
+    const w = createWorld();
+    const systems = [playerSystem];
+    const consumed = { x: 0, y: 0 };
+
+    // Ring A: place via defaultGroundForRing (does not pin customGround) and walk 30 ticks.
+    setRing(w, specA, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    const placedA = placePlayer(
+      w,
+      defaultGroundForRing(specA),
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      [0, 0],
+      { maxSearchRadiusM: Math.max(512, specA.widthM * 0.48) },
+    );
+    expect(placedA.mode).toBe('walk');
+    const startA = { ...w.view.pos };
+
+    for (let t = 0; t < 30; t++) {
+      stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    }
+    const movedA = deltaPosS(startA, w.view.pos, specA.circumferenceM);
+    expect(movedA).toBeGreaterThan(0.3);
+    const groundHA = groundA.heightAt(w.view.pos.ts0, w.view.pos.s, w.view.pos.u);
+    expect(groundHA).toBeGreaterThan(0);
+    expect(getPlayerState(w)?.grounded).toBe(true);
+    expect(Math.abs(w.view.pos.h - (groundHA + EYE_HEIGHT_M))).toBeLessThan(0.15);
+
+    // Switch to Ring B via setRing + placePlayer(defaultGroundForRing(specB)) and walk 30 ticks.
+    setRing(w, specB, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    const placedB = placePlayer(
+      w,
+      defaultGroundForRing(specB),
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      [0, 0],
+      { maxSearchRadiusM: Math.max(512, specB.widthM * 0.48) },
+    );
+    expect(placedB.mode).toBe('walk');
+    const startB = { ...w.view.pos };
+
+    for (let t = 0; t < 30; t++) {
+      stepWorld(w, systems, input({ moveY: 1 }), consumed);
+    }
+    const movedB = deltaPosS(startB, w.view.pos, specB.circumferenceM);
+    expect(movedB).toBeGreaterThan(0.3);
+    const groundHB = groundB.heightAt(w.view.pos.ts0, w.view.pos.s, w.view.pos.u);
+    expect(groundHB).toBeGreaterThan(0);
+    expect(getPlayerState(w)?.grounded).toBe(true);
+    expect(Math.abs(w.view.pos.h - (groundHB + EYE_HEIGHT_M))).toBeLessThan(0.15);
+
+    // Switch back to Ring A via setRing alone (without calling placePlayer) at Ring A's walkable
+    // spot + 0.05 m above terrain to verify activeGround(world) switches automatically.
+    const dropPosA = {
+      ...placedA.pos,
+      h: groundA.heightAt(placedA.pos.ts0, placedA.pos.s, placedA.pos.u) + EYE_HEIGHT_M + 0.05,
+    };
+    setRing(w, specA, dropPosA, [0, 0]);
+    for (let t = 0; t < 20; t++) {
+      stepWorld(w, systems, input(), consumed);
+    }
+    const settledHA = groundA.heightAt(w.view.pos.ts0, w.view.pos.s, w.view.pos.u);
+    expect(getPlayerState(w)?.grounded).toBe(true);
+    expect(Math.abs(w.view.pos.h - (settledHA + EYE_HEIGHT_M))).toBeLessThan(0.1);
   });
 });
