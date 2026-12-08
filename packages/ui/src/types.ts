@@ -1,4 +1,10 @@
-import type { ObsRecord, RingClass, SurveyResult, WorldAddress } from '@arcward/core';
+import type { ObsRecord, RingClass, RingPos, ViewState, WorldAddress } from '@arcward/core';
+import type {
+  AtlasEntry,
+  AtlasSnapshot,
+  SetWaypointInput,
+  SurveyResultWithFeature,
+} from './panels/atlas/contract-mirror.ts';
 
 /** A ring class the picker offers: `id` is the class id, `name` how it is shown. */
 export interface UiPreset {
@@ -16,6 +22,10 @@ export interface UiRing {
   /** Local day length in seconds (from `light`, so it holds for every light scheme). */
   dayLengthS: number;
   gravityG: number;
+  /** Quantised circumference in metres, when available (for exact `s = 0` waypoint wrap). */
+  circumferenceM?: number;
+  /** Total addressable sectors on the ring, for the atlas counter (design 20). */
+  totalSectors?: number;
 }
 
 /** What the overlay shows. `app-shell` sends changes with `UiHandle.update`. */
@@ -29,7 +39,11 @@ export interface UiState {
   timeScale: number;
   mode: 'walk' | 'fly';
   /** The last survey answer from sim, for the `survey-readout` panel; null before any. */
-  survey: SurveyResult | null;
+  survey: SurveyResultWithFeature | null;
+  /** Latest synced atlas snapshot for the active ring (`?flags=ui-atlas-and-waypoints`). */
+  atlas?: AtlasSnapshot | null;
+  /** Most recent newly recorded discovery from sim, for the 4-second discovery toast. */
+  latestDiscovery?: AtlasEntry | null;
 }
 
 /** Quick debug transport hops offered by the mode panel while flying. */
@@ -108,6 +122,20 @@ export interface UiApi {
    * Default false, which leaves the laptop layout exactly as it is.
    */
   mobileLayout?: boolean;
+  /**
+   * Enable the explore-loop panels (task `ui-atlas-and-waypoints`, #473): named survey
+   * readout + Mark action, projected waypoint markers, discovery toast and virtualised atlas.
+   * Defaults to true only when `state.address.flags` includes `'ui-atlas-and-waypoints'`.
+   */
+  explore?: boolean;
+  /** Sim `setWaypoint`: mark a notable feature or bare ring position. */
+  setWaypoint?(waypoint: SetWaypointInput): void;
+  /** Sim `clearWaypoint`: remove an active waypoint by id. */
+  clearWaypoint?(id: number): void;
+  /** Reads the latest sim view snapshot into `out` (returns false when unavailable). */
+  readViewSnapshot?(out: ViewState): boolean;
+  /** Optional exact hit position override for marking the active survey result. */
+  getSurveyHitPos?(survey: SurveyResultWithFeature): RingPos | null;
 }
 
 /** Buttons the on-screen touch controls press (the same names as `@arcward/input`'s). */
