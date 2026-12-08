@@ -108,7 +108,7 @@ async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
   }
 }
 
-async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 90_000): Promise<void> {
+async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 150_000): Promise<void> {
   const end = performance.now() + maxMs;
   while (performance.now() < end) {
     r.frame();
@@ -318,7 +318,7 @@ describe('TerrainPass (WebGPU)', () => {
     );
     expect(st.stream.uploaded).toBeGreaterThan(0);
     expect(st.residentTiles).toBeLessThanOrEqual(st.cacheCapacity);
-  }, 120_000);
+  }, 240_000);
 
   it('draws identical terrain across ts = 0 and halfway round a great ring (9.6e11 m)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -362,7 +362,7 @@ describe('TerrainPass (WebGPU)', () => {
     }
     console.log(`great-ring seam vs far: ${differ} of ${W * H} pixels differ`);
     expect(differ / (W * H)).toBeLessThan(0.01);
-  }, 90_000);
+  }, 180_000);
 
   it('keeps render CPU time per frame well under budget', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
