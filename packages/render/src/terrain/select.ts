@@ -23,6 +23,11 @@ import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong } from '../frame/view.ts';
 
 export const MAX_TILE_LEVEL = TILE_LEVELS - 1;
+/** Minimum CDLOD split multiplier C (> 2 * sqrt(2)) preserving 2:1 balance and morph alignment. */
+export const MIN_LOD_MULTIPLIER = 3.5;
+
+const LOD_CAP_SEARCH_STEPS = 6;
+const DIST_CAP_SEARCH_STEPS = 16;
 
 export interface SelectParams {
   ring: RingSpec;
@@ -39,6 +44,13 @@ export interface SelectParams {
   frustumCull?: boolean;
   /** Optional draw horizon override (m). */
   maxDrawDistM?: number;
+  /**
+   * Optional upper bound on selected tile count (e.g. `TerrainCache.capacity`).
+   * When exceeded, the CDLOD multiplier is smoothly lowered down to `MIN_LOD_MULTIPLIER` (3.5,
+   * preserving 2:1 quadtree balance and morph ranges), and if the view still overflows, the
+   * effective draw distance is shortened until the selection fits.
+   */
+  maxTiles?: number;
   /** Explicit conservative terrain height band for frustum culling (m). */
   heightBoundsM?: readonly [number, number];
   /**
@@ -110,7 +122,7 @@ export function computeLodMultiplier(
   if (quality === 'high') {
     return Math.max(3.85, Math.min(5.2, sseC));
   }
-  return Math.max(3.5, Math.min(4.5, sseC));
+  return Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));
 }
 
 /**
@@ -221,18 +233,12 @@ function buildFrustumPlanes(
   }
 }
 
-/** Exact cancellation-free cylinder placement matching terrain.wgsl (for conservative frustum AABB). */
-function cylinderXZ(ds: number, h: number, camH: number, radiusM: number): [number, number] {
-  const theta = ds / radiusM;
-  const half = 0.5 * theta;
-  const sinTheta = Math.sin(theta);
-  const sinHalf = Math.sin(half);
-  const x = (radiusM - h) * sinTheta;
-  const z = h - camH + 2 * (radiusM - h) * sinHalf * sinHalf;
-  return [x, z];
-}
+const _frustumSampleDs = new Float64Array(6);
 
-/** Tests whether a curved cylinder tile [ds0, ds1] x [du0, du1] x [minH, maxH] intersects the frustum. */
+/**
+ * Tests whether a curved cylinder tile [ds0, ds1] x [du0, du1] x [minH, maxH] intersects the
+ * frustum. Zero heap allocations (reuses `_frustumSampleDs`) and evaluates trig once per sample.
+ */
 function tileIntersectsFrustum(
   ds0: number,
   ds1: number,
@@ -247,15 +253,36 @@ function tileIntersectsFrustum(
   endPlane: number,
 ): boolean {
   // Sample cylinder (x, z) at endpoints, midpoint, and extrema (ds = 0, +-pi/2*R) for minH and maxH.
-  const dsMid = 0.5 * (ds0 + ds1);
+  const samples = _frustumSampleDs;
+  let sampleCount = 3;
+  samples[0] = ds0;
+  samples[1] = ds1;
+  samples[2] = 0.5 * (ds0 + ds1);
+  if (ds0 < 0 && ds1 > 0) samples[sampleCount++] = 0;
+  const qtrC = radiusM * Math.PI * 0.5;
+  if (ds0 < qtrC && ds1 > qtrC) samples[sampleCount++] = qtrC;
+  if (ds0 < -qtrC && ds1 > -qtrC) samples[sampleCount++] = -qtrC;
+
+  const invR = 1 / radiusM;
+  const rMin = radiusM - minH;
+  const rMax = radiusM - maxH;
+  const zBaseMin = minH - camH;
+  const zBaseMax = maxH - camH;
+
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minZ = Number.POSITIVE_INFINITY;
   let maxZ = Number.NEGATIVE_INFINITY;
 
-  const visit = (ds: number) => {
-    const [x0, z0] = cylinderXZ(ds, minH, camH, radiusM);
-    const [x1, z1] = cylinderXZ(ds, maxH, camH, radiusM);
+  for (let i = 0; i < sampleCount; i++) {
+    const theta = (samples[i] as number) * invR;
+    const sinTheta = Math.sin(theta);
+    const sinHalf = Math.sin(0.5 * theta);
+    const twoSinHalf2 = 2 * sinHalf * sinHalf;
+    const x0 = rMin * sinTheta;
+    const z0 = zBaseMin + rMin * twoSinHalf2;
+    const x1 = rMax * sinTheta;
+    const z1 = zBaseMax + rMax * twoSinHalf2;
     if (x0 < minX) minX = x0;
     if (x0 > maxX) maxX = x0;
     if (x1 < minX) minX = x1;
@@ -264,18 +291,10 @@ function tileIntersectsFrustum(
     if (z0 > maxZ) maxZ = z0;
     if (z1 < minZ) minZ = z1;
     if (z1 > maxZ) maxZ = z1;
-  };
-
-  visit(ds0);
-  visit(ds1);
-  visit(dsMid);
-  if (ds0 < 0 && ds1 > 0) visit(0);
-  const qtrC = radiusM * Math.PI * 0.5;
-  if (ds0 < qtrC && ds1 > qtrC) visit(qtrC);
-  if (ds0 < -qtrC && ds1 > -qtrC) visit(-qtrC);
+  }
 
   // Conservative sagitta margin for very wide angular tiles on small rings.
-  const spanTheta = Math.abs(ds1 - ds0) / radiusM;
+  const spanTheta = Math.abs(ds1 - ds0) * invR;
   if (spanTheta > 0.02) {
     const sagitta = radiusM * (1 - Math.cos(0.5 * spanTheta));
     minX -= sagitta;
@@ -286,10 +305,10 @@ function tileIntersectsFrustum(
 
   for (let p = startPlane; p < endPlane; p++) {
     const o = p * 4;
-    const nx = planes[o] ?? 0;
-    const ny = planes[o + 1] ?? 0;
-    const nz = planes[o + 2] ?? 0;
-    const d = planes[o + 3] ?? 0;
+    const nx = planes[o] as number;
+    const ny = planes[o + 1] as number;
+    const nz = planes[o + 2] as number;
+    const d = planes[o + 3] as number;
     const px = nx >= 0 ? maxX : minX;
     const py = ny >= 0 ? du1 : du0;
     const pz = nz >= 0 ? maxZ : minZ;
@@ -308,20 +327,34 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const R = ring.radiusM;
   const halfW = ring.widthM * 0.5;
   const frustumCull = params.frustumCull ?? true;
-  const maxDrawDist = params.maxDrawDistM ?? defaultMaxDrawDist(quality, cam.h - refH, C);
+  const baseDrawDist = params.maxDrawDistM ?? defaultMaxDrawDist(quality, cam.h - refH, C);
+  const cap =
+    params.maxTiles !== undefined && Number.isFinite(params.maxTiles)
+      ? Math.max(0, Math.floor(params.maxTiles))
+      : Number.POSITIVE_INFINITY;
+  if (cap === 0) {
+    scratch.count = 0;
+    return 0;
+  }
   const explicitBounds = params.heightBoundsM;
   const tileHeightBounds = params.tileHeightBounds;
 
-  const lodC = computeLodMultiplier(quality, viewportHeight, fovRad);
-  const morphStartRatio = computeMorphStartRatio(lodC);
+  const baseLodC = computeLodMultiplier(quality, viewportHeight, fovRad);
+  let lodC = baseLodC;
+  let morphStartRatio = computeMorphStartRatio(lodC);
+  let maxDrawDist = baseDrawDist;
+  let countOnly = false;
+  let stopAtCap = false;
+  let overflowed = false;
   const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
   const dz = cam.h - refH;
+  const minPhysH = -Math.min(R * 0.1, 20_000);
+  const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
+  const planes = scratch.planes;
 
   if (frustumCull) {
-    buildFrustumPlanes(yaw, pitch, fovRad, aspect, scratch.planes);
+    buildFrustumPlanes(yaw, pitch, fovRad, aspect, planes);
   }
-
-  scratch.count = 0;
 
   const pushTile = (
     level: number,
@@ -333,6 +366,11 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     edgeM: number,
   ): void => {
     const idx = scratch.count++;
+    if (stopAtCap && scratch.count > cap) {
+      overflowed = true;
+      return;
+    }
+    if (countOnly) return;
     let slot = scratch.tiles[idx];
     if (!slot) {
       slot = {
@@ -357,6 +395,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   };
 
   const visit = (level: number, ts: number, tu: number): void => {
+    if (overflowed) return;
     const edgeM = tileEdgeM(level);
     const u0 = tu * edgeM;
     const u1 = u0 + edgeM;
@@ -402,7 +441,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
             bounds[1],
             cam.h,
             R,
-            scratch.planes,
+            planes,
             0,
             8,
           )
@@ -410,8 +449,6 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
           return;
         }
       } else {
-        const minPhysH = -Math.min(R * 0.1, 20_000);
-        const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
         if (
           !tileIntersectsFrustum(
             ds0,
@@ -422,7 +459,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
             maxPhysH,
             cam.h,
             R,
-            scratch.planes,
+            planes,
             5,
             8,
           )
@@ -439,8 +476,11 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
       const cts = ts * 2;
       const ctu = tu * 2;
       visit(childLevel, cts, ctu);
+      if (overflowed) return;
       visit(childLevel, cts + 1, ctu);
+      if (overflowed) return;
       visit(childLevel, cts, ctu + 1);
+      if (overflowed) return;
       visit(childLevel, cts + 1, ctu + 1);
       return;
     }
@@ -457,30 +497,91 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     nAround,
   );
   const camRootTu = Math.floor(cam.u / rootEdge);
-  const span = Math.ceil(maxDrawDist / rootEdge) + 1;
-
   const minRimTu = Math.floor(-halfW / rootEdge);
   const maxRimTu = Math.ceil(halfW / rootEdge) - 1;
-  const tuStart = Math.max(minRimTu, camRootTu - span);
-  const tuEnd = Math.min(maxRimTu, camRootTu + span);
 
-  if (span * 2 + 1 >= nAround) {
-    // Visit every root round the ring once in deterministic order relative to camera.
-    for (let i = 0; i < nAround; i++) {
-      const ts = floorMod(camRootTs + i, nAround);
-      for (let tu = tuStart; tu <= tuEnd; tu++) {
-        visit(MAX_TILE_LEVEL, ts, tu);
+  const traverse = (
+    nextLodC: number,
+    nextDrawDist: number,
+    probeOnly: boolean,
+    abortOnCap: boolean,
+  ): number => {
+    lodC = nextLodC;
+    morphStartRatio = computeMorphStartRatio(nextLodC);
+    maxDrawDist = nextDrawDist;
+    countOnly = probeOnly;
+    stopAtCap = abortOnCap;
+    overflowed = false;
+    scratch.count = 0;
+
+    const span = Math.ceil(nextDrawDist / rootEdge) + 1;
+    const tuStart = Math.max(minRimTu, camRootTu - span);
+    const tuEnd = Math.min(maxRimTu, camRootTu + span);
+
+    if (span * 2 + 1 >= nAround) {
+      // Visit every root round the ring once in deterministic order relative to camera.
+      for (let i = 0; i < nAround && !overflowed; i++) {
+        const ts = floorMod(camRootTs + i, nAround);
+        for (let tu = tuStart; tu <= tuEnd && !overflowed; tu++) {
+          visit(MAX_TILE_LEVEL, ts, tu);
+        }
+      }
+    } else {
+      for (let dts = -span; dts <= span && !overflowed; dts++) {
+        const ts = floorMod(camRootTs + dts, nAround);
+        for (let tu = tuStart; tu <= tuEnd && !overflowed; tu++) {
+          visit(MAX_TILE_LEVEL, ts, tu);
+        }
       }
     }
-  } else {
-    for (let dts = -span; dts <= span; dts++) {
-      const ts = floorMod(camRootTs + dts, nAround);
-      for (let tu = tuStart; tu <= tuEnd; tu++) {
-        visit(MAX_TILE_LEVEL, ts, tu);
-      }
-    }
+    return scratch.count;
+  };
+
+  const hasCap = Number.isFinite(cap);
+  if (traverse(baseLodC, baseDrawDist, false, hasCap) <= cap) {
+    return scratch.count;
   }
 
+  // First lower the split multiplier toward MIN_LOD_MULTIPLIER so the full horizon stays visible
+  // while preserving strict 2:1 balance (C > 2 * sqrt(2)) and aligned morph ranges.
+  if (
+    baseLodC > MIN_LOD_MULTIPLIER &&
+    traverse(MIN_LOD_MULTIPLIER, baseDrawDist, true, true) <= cap
+  ) {
+    let lo = MIN_LOD_MULTIPLIER;
+    let hi = baseLodC;
+    for (let i = 0; i < LOD_CAP_SEARCH_STEPS; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (traverse(mid, baseDrawDist, true, true) <= cap) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    traverse(lo, baseDrawDist, false, false);
+    return scratch.count;
+  }
+
+  // If even MIN_LOD_MULTIPLIER exceeds cap (e.g. tight cache capacity or wide unculled view),
+  // shorten the effective draw distance instead of overflowing and pinning every cache layer.
+  // Seed the lower bound at the camera-to-reference distance (clamped to the requested horizon)
+  // so small positive caps still retain the underfoot tile.
+  const floorLod = Math.min(baseLodC, MIN_LOD_MULTIPLIER);
+  let hi = Math.max(0, baseDrawDist);
+  const rimDistU = Math.max(0, Math.abs(cam.u) - halfW);
+  let lo = Math.min(hi, Math.hypot(rimDistU, dz));
+  for (let i = 0; i < DIST_CAP_SEARCH_STEPS; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (traverse(floorLod, mid, true, true) <= cap) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  traverse(floorLod, lo, false, false);
+  if (scratch.count > cap) {
+    scratch.count = cap;
+  }
   return scratch.count;
 }
 

@@ -1,0 +1,265 @@
+// CPU unit tests for level-2 plant tile selection, nearest-first streaming order, LRU eviction,
+// uploadBytesPerFrame throttling, and 16-byte instance packing.
+import {
+  type GenJob,
+  type GenResult,
+  PLANT_FIELD,
+  PLANT_INSTANCE_FLOATS,
+  PLANT_TILE_LEVEL,
+  type PlantTile,
+  type RingKey,
+  type RingSpec,
+  TILE_BASE_M,
+  type TileKey,
+  tileEdgeM,
+  tilesAround,
+} from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { TileJobClient } from '../terrain/stream.ts';
+import {
+  createPlantSelectScratch,
+  PACKED_TREE_INSTANCE_BYTES,
+  PACKED_TREE_INSTANCE_U32S,
+  PlantResidency,
+  PlantTilePool,
+  packPlantTile,
+  selectPlantTilesInto,
+  unpackPlantInstance,
+} from './residency.ts';
+
+function makePlantTile(
+  ringKey: RingKey,
+  ts: number,
+  tu: number,
+  count: number,
+  species = 0,
+  variant = 0,
+): PlantTile {
+  const instances = new Float32Array(count * PLANT_INSTANCE_FLOATS);
+  for (let i = 0; i < count; i++) {
+    const o = i * PLANT_INSTANCE_FLOATS;
+    instances[o + PLANT_FIELD.ds] = (i * 13.5) % 256;
+    instances[o + PLANT_FIELD.du] = (i * 29.25) % 256;
+    instances[o + PLANT_FIELD.h] = 42.5 + (i % 7);
+    instances[o + PLANT_FIELD.yaw] = (i * 0.7) % (Math.PI * 2);
+    instances[o + PLANT_FIELD.scale] = 0.8 + (i % 5) * 0.1;
+    instances[o + PLANT_FIELD.species] = species;
+    instances[o + PLANT_FIELD.variant] = variant;
+    instances[o + PLANT_FIELD.tint] = (i % 11) / 10;
+  }
+  return {
+    key: { level: PLANT_TILE_LEVEL, ts, tu },
+    ringKey,
+    count,
+    instances,
+  };
+}
+
+class DeferredJobClient implements TileJobClient {
+  nextId = 1;
+  readonly submitted: {
+    id: number;
+    job: GenJob;
+    priority: number;
+    cancelled: boolean;
+    resolve: (res: GenResult) => void;
+    reject: (err: unknown) => void;
+  }[] = [];
+
+  submit(job: GenJob, priority: number): { id: number; result: Promise<GenResult> } {
+    const id = this.nextId++;
+    let resolve!: (res: GenResult) => void;
+    let reject!: (err: unknown) => void;
+    const result = new Promise<GenResult>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    this.submitted.push({ id, job, priority, cancelled: false, resolve, reject });
+    return { id, result };
+  }
+
+  reprioritise(id: number, priority: number): void {
+    const entry = this.submitted.find((s) => s.id === id);
+    if (entry) entry.priority = priority;
+  }
+
+  cancel(id: number): void {
+    const entry = this.submitted.find((s) => s.id === id);
+    if (entry) entry.cancelled = true;
+  }
+}
+
+describe('selectPlantTilesInto', () => {
+  const ring: RingSpec = { ...debugRing(2 * Math.PI * 5e6), ringClass: 'small', widthM: 1024 };
+
+  it('selects level-2 tiles within maxDistM sorted strictly nearest-first without duplicates', () => {
+    const scratch = createPlantSelectScratch();
+    const count = selectPlantTilesInto(
+      {
+        ring,
+        cam: { ts0: 0, s: 12, u: 10, h: 5 },
+        maxDistM: 600,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 16 / 9,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(count).toBeGreaterThan(0);
+    const seen = new Set<string>();
+    const edge = tileEdgeM(PLANT_TILE_LEVEL);
+    const halfW = ring.widthM * 0.5;
+    for (let i = 0; i < count; i++) {
+      const t = scratch.tiles[i];
+      if (!t) throw new Error(`missing tile ${i}`);
+      expect(t.key.level).toBe(PLANT_TILE_LEVEL);
+      expect(t.minDistM).toBeLessThanOrEqual(600);
+      expect(t.maxDistM).toBeGreaterThanOrEqual(t.minDistM);
+      expect((t.key.tu + 1) * edge).toBeGreaterThan(-halfW);
+      expect(t.key.tu * edge).toBeLessThan(halfW);
+      const prev = i > 0 ? scratch.tiles[i - 1] : undefined;
+      if (prev) expect(t.minDistM).toBeGreaterThanOrEqual(prev.minDistM);
+      const id = `${t.key.ts}/${t.key.tu}`;
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+    }
+    // Wrapped neighbor tile just west of ts = 0 must be included.
+    const nAround = tilesAround(PLANT_TILE_LEVEL, ring.circumferenceM);
+    expect(seen.has(`${nAround - 1}/0`)).toBe(true);
+  });
+
+  it('maintains precision halfway around a great ring (9.6e11 m)', () => {
+    const great: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_000_000 };
+    const halfTs0 = Math.floor(great.circumferenceM / TILE_BASE_M / 2);
+    const scratch = createPlantSelectScratch();
+    const n = selectPlantTilesInto(
+      {
+        ring: great,
+        cam: { ts0: halfTs0, s: 8, u: 4, h: 2 },
+        maxDistM: 300,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 16 / 9,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(n).toBeGreaterThan(0);
+    expect(scratch.tiles[0]?.minDistM).toBe(0);
+    expect(
+      Math.abs(scratch.tiles[0]?.originCamRelS ?? Number.POSITIVE_INFINITY),
+    ).toBeLessThanOrEqual(256);
+  });
+});
+
+describe('PlantTilePool LRU eviction', () => {
+  it('evicts the least recently used slot not pinned to the current frame', () => {
+    const pool = new PlantTilePool(2);
+    const k0: TileKey = { level: 2, ts: 0, tu: 0 };
+    const k1: TileKey = { level: 2, ts: 1, tu: 0 };
+    const k2: TileKey = { level: 2, ts: 2, tu: 0 };
+
+    const s0 = pool.allocate(k0, 'r1', 10, 0, 10, 1, 0, 1);
+    const s1 = pool.allocate(k1, 'r1', 20, 0, 10, 1, 0, 2);
+    expect(s0?.slot).toBe(0);
+    expect(s1?.slot).toBe(1);
+    // Touch k0 at frame 3 so k1 becomes the LRU victim.
+    pool.touch(k0, 'r1', 3);
+    const s2 = pool.allocate(k2, 'r1', 30, 0, 10, 1, 0, 3);
+    expect(s2?.slot).toBe(1);
+    expect(pool.evictions).toBe(1);
+    expect(pool.get(k0, 'r1')).not.toBeNull();
+    expect(pool.get(k1, 'r1')).toBeNull();
+    expect(pool.get(k2, 'r1')).not.toBeNull();
+
+    // When every slot is pinned to frame 3, allocate refuses to overwrite an active slot.
+    expect(pool.allocate(k1, 'r1', 5, 0, 10, 1, 0, 3)).toBeNull();
+  });
+});
+
+describe('PlantResidency streaming order and upload budget', () => {
+  const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
+
+  it('requests nearest level-2 tiles first and respects uploadBytesPerFrame', async () => {
+    const pool = new DeferredJobClient();
+    const residency = new PlantResidency(pool, { capacity: 16, maxOutstanding: 8 });
+    const scratch = createPlantSelectScratch();
+    const count = selectPlantTilesInto(
+      {
+        ring,
+        cam: { ts0: 2, s: 0, u: 128, h: 2 },
+        maxDistM: 320,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 16 / 9,
+        frustumCull: false,
+      },
+      scratch,
+    );
+
+    const uploaded: string[] = [];
+    residency.update(scratch.tiles, count, 'ring-a', 1, 0, 1024, (slot, tile) => {
+      uploaded.push(`${slot}:${tile.key.ts}/${tile.key.tu}`);
+    });
+
+    expect(pool.submitted.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < pool.submitted.length; i++) {
+      const cur = pool.submitted[i];
+      const prev = pool.submitted[i - 1];
+      if (!cur || !prev) throw new Error('missing submitted job');
+      expect(cur.priority).toBeGreaterThanOrEqual(prev.priority);
+      expect(cur.job.kind).toBe('genPlants');
+    }
+
+    // Complete all submitted jobs with 64 trees each (64 * 16 = 1024 bytes per tile).
+    for (const req of pool.submitted) {
+      if (req.job.kind === 'genPlants') {
+        req.resolve({
+          kind: 'plants',
+          data: makePlantTile('ring-a', req.job.key.ts, req.job.key.tu, 64),
+        });
+      }
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Budget allows exactly 1 tile (1024 bytes) per frame.
+    const tileBytes = 64 * PACKED_TREE_INSTANCE_BYTES;
+    residency.update(scratch.tiles, count, 'ring-a', 2, 16, tileBytes, (slot, tile) => {
+      uploaded.push(`${slot}:${tile.key.ts}/${tile.key.tu}`);
+    });
+    expect(uploaded.length).toBe(1);
+
+    residency.update(scratch.tiles, count, 'ring-a', 3, 32, tileBytes * 2, (slot, tile) => {
+      uploaded.push(`${slot}:${tile.key.ts}/${tile.key.tu}`);
+    });
+    expect(uploaded.length).toBe(3);
+
+    // Switching ring clears resident slots and cancels nothing crashed.
+    residency.reset();
+    expect(residency.pool.size).toBe(0);
+  });
+
+  it('packs and unpacks PlantTile instances within expected quantization error', () => {
+    const tile = makePlantTile('ring-a', 0, 0, 4, 3, 2);
+    const out = new Uint32Array(4 * PACKED_TREE_INSTANCE_U32S);
+    const meta = packPlantTile(tile, out, (sp, v) => sp * 4 + v);
+    expect(meta.count).toBe(4);
+    expect(meta.minH).toBeCloseTo(42.5, 4);
+    expect(meta.maxH).toBeCloseTo(45.5, 4);
+    const u = unpackPlantInstance(out, 2);
+    expect(u.ds).toBeCloseTo(27.0, 2);
+    expect(u.du).toBeCloseTo(58.5, 2);
+    expect(u.h).toBeCloseTo(44.5, 5);
+    expect(u.yaw).toBeCloseTo(1.4, 3);
+    expect(u.scale).toBeCloseTo(1.0, 3);
+    expect(u.variantSlot).toBe(14);
+    expect(u.tint).toBeCloseTo(0.2, 2);
+    expect(u.rankNorm).toBeCloseTo(2 / 4, 2);
+  });
+});

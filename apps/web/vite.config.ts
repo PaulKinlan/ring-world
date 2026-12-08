@@ -36,7 +36,17 @@ export default defineConfig(({ command }) => ({
   define: { 'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildId(command)) },
   // Workers are ES modules in development and in the build.
   worker: { format: 'es' },
-  build: { target: 'es2023', sourcemap: true },
+  build: {
+    target: 'es2023',
+    sourcemap: true,
+    // The game, and the phone report page at /bench/phone/ (task bench-phone-report).
+    rolldownOptions: {
+      input: {
+        main: resolve(import.meta.dirname, 'index.html'),
+        phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
+      },
+    },
+  },
   server: {
     // Workbenches live in packages/*/workbench.
     fs: { allow: [repo] },

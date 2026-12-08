@@ -7,6 +7,7 @@
 //   import { startSimWorker } from '@arcward/sim';
 //   startSimWorker(self as unknown as WorkerScope);
 import {
+  type DebugHop,
   emptyInputState,
   emptyViewState,
   INPUT_SNAPSHOT_BYTES,
@@ -31,7 +32,14 @@ import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
-import { defaultGroundForRing, isFullRingSpec, placePlayer } from './player/system.ts';
+import { setFlySpeed } from './fly/fly.ts';
+import {
+  defaultGroundForRing,
+  getPlayerGround,
+  isFullRingSpec,
+  placePlayer,
+} from './player/system.ts';
+import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
 export const VIEW_MESSAGE_EVERY = TICK_HZ / 2;
@@ -43,6 +51,8 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setTime',
   'teleport',
   'setMode',
+  'setFlySpeed',
+  'debugHop',
   'followPath',
   'snapshot',
 ];
@@ -198,8 +208,59 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   channel.on('teleport', (m) => {
     if (run) teleport(run.world, m.pos, m.look);
   });
+  function applyDebugHop(r: Running, hop: DebugHop): void {
+    const { world } = r;
+    const ring = world.ring;
+    if (!ring) return;
+    const cur = world.view.pos;
+    const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
+    switch (hop.kind) {
+      case 'ground':
+        dryWaterState(getWaterState(world));
+        placePlayer(
+          world,
+          getPlayerGround(world, ring),
+          { ts0: cur.ts0, s: cur.s, u: cur.u, h: 0 },
+          look,
+          { water: waterEnabled(world) ? activeWater(world) : null },
+        );
+        break;
+      case 'offset': {
+        const ds = hop.ds ?? 0;
+        const du = hop.du ?? 0;
+        const dh = hop.dh ?? 0;
+        if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return;
+        setMode(world, 'fly');
+        dryWaterState(getWaterState(world));
+        teleport(world, { ts0: cur.ts0, s: cur.s + ds, u: cur.u + du, h: cur.h + dh }, look);
+        break;
+      }
+      case 'altitude':
+        if (!Number.isFinite(hop.altM)) return;
+        setMode(world, 'fly');
+        dryWaterState(getWaterState(world));
+        teleport(world, { ts0: cur.ts0, s: cur.s, u: cur.u, h: hop.altM }, look);
+        break;
+    }
+    writeViewSnapshot(r);
+    sendView(world);
+  }
+
   channel.on('setMode', (m) => {
     if (run) setMode(run.world, m.mode);
+  });
+  channel.on('setFlySpeed', (m) => {
+    if (!run || !Number.isFinite(m.speedLog10)) return;
+    // Consume any wheel/speed-key accumulator already published before this preset message so
+    // the next tick does not apply an earlier delta on top of the explicit preset (#432).
+    if (run.input.read(readInput, scratchInput)) copyInput(scratchInput, inputState);
+    if (run.world.input.primed) {
+      run.world.input.cur.wheelAccum = inputState.wheelAccum;
+    }
+    setFlySpeed(run.world.fly, m.speedLog10);
+  });
+  channel.on('debugHop', (m) => {
+    if (run) applyDebugHop(run, m);
   });
   channel.on('followPath', (m) => {
     if (run) startPath(run.world, m.keyframes);

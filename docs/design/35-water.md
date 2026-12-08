@@ -98,6 +98,31 @@ bishop rings but must coarsen on larger rings to fit the budget (proposed decisi
 `2026-12-08-province-ids-and-water-lattice`, issue #340). Rainfall at each province
 site comes from the shared climate fields (23, "Climate"; issue #339).
 
+**As built (task `worldgen-water-carve`, 2026-12-08).** Each channel cell becomes a segment
+from its centre to the downstream cell's centre (or the border crossing), with a polynomial
+meander; the surface falls linearly along it, so it never rises downstream. The ground around
+it is a parabolic channel below the surface, banks at least 0.3 m above it, then a valley floor
+blending back into the terrain within `6 x width + 40 m` (at most 0.45 of a lattice cell).
+Lakes are a smooth field over their lattice cells with a noisy shoreline; the bed falls 0.15 m
+per metre from the shore. Small gullies follow each cell's flow direction and are dry. The
+network is grown on the uncarved ground. `createWater(ctx)` answers `waterAt`; tiles fill
+`waterSurface`, `waterFlow` and `waterKind`. Details and the open choices: decision
+`2026-12-08-water-carve-choices` (proposed), question `2026-12-08-overview-inland-water`.
+
+**As built (nested fine lattice, issue #340, 2026-12-08).** When a ring's province lattice is
+coarser than 4 km (orbital at 32 km, tuned at 64 km, great at 8,388 km), each coarse cell is
+refined recursively on demand in `packages/worldgen/src/water/fine/` down to 4 km leaf cells
+(1 level on orbital `8x8` -> 4,096 m and tuned `16x16` -> 4,096 m; 3 levels on great `16x16`
+-> 524 km -> `16x16` -> 32 km -> `8x8` -> 4,096 m). Adjacent cells agree bit for bit on shared
+boundary crossings (edge midpoint for cardinal neighbours, shared corner for diagonal
+neighbours, float32 midpoint level, discharge, fractional perennial discharge, and ephemeral
+flag), parent lake flags (including `LAKE_CLOSED | LAKE_SALTY`) are inherited across levels,
+and province border crossings are preserved down to the leaf cells. Leaf `ProvinceCarve` blocks
+keep a 1-cell CSR segment halo (`bucketPad = 1`) so river reach is continuous across block
+edges and diagonal corners, and `valley.ts` uses an O(1) `FineCarveGrid` lookup with a
+cross-block 2x2 lake stencil (ring-global periodic shoreline noise) on those rings, leaving
+small and bishop untouched.
+
 ### River size
 
 Discharge comes from the area upstream times rainfall from the climate fields (03).
@@ -131,6 +156,18 @@ returns the surface height, flow velocity, depth and kind (sea, lake, river, str
 groundwater, edited). The controller (swimming, 21), the survey pointer, life (12),
 audio (25) and survival all ask it; nobody reads the river data directly. It runs on
 the CPU (gameplay is never decided on the GPU) and checks edits first, then generation.
+
+**As built (task `sim-water`, 2026-12-08; on by default, `?flags=no-sim-water` turns it off).** A sim system
+(`packages/sim/src/water/`, order 50) samples `waterAt` under the player each walk tick into a
+`WaterState` (kind, depth over the bed, depth at the feet, flow, mode). The controller then:
+walks as on land below 0.4 m; wades from 0.4 to 1.4 m, at 100% down to 40% of land speed with
+depth, pushed by the current in proportion (0 at 0.4 m, the full flow at 1.4 m); swims above
+1.4 m (stands again below 1.25 m, so the switch does not flicker), floating with the feet
+1.35 m under the surface, at 1 m/s (1.8 running) plus the flow, jump rising and crouch diving
+at 1.2 m/s, the bed and banks still solid. Falling into deep water ends in a float; there is
+no fall damage anywhere yet. Fly mode and camera paths ignore water. The survey reports
+`SurveyResult.water` (kind and depth where the ray meets the surface). Groundwater is not
+surface water: you cannot wade in it. Tuning: proposed decision `2026-12-08-sim-water-tuning`.
 
 ## When players change water (WA2, WA3)
 
@@ -221,8 +258,10 @@ be agreed with the rendering pipeline (34) and its `render-water` task.
 | Far away | Water as a surface material with sun glint; seas glint on the arch | Same |
 | Glowing water | Emissive term per province theme | Same |
 
-Water gets its own GPU budget line within the 8 ms in 08 (proposed up to 1.5 ms at the
-top tier, 0.6 ms on integrated GPUs) and its own benchmark scenes: a river at noon, a
+Water gets its own GPU budget line (proposed `0.6 ms` on integrated laptop GPUs within the
+8 ms line in 08, and `1.2 ms` on the hero tier within the 12.0 ms column in
+`docs/design/34-rendering-pipeline.md` and `GPU_PASS_BUDGETS_MS.hero.water`; see proposed
+decision `2026-12-08-render-hifi-contract-choices.md`, item 8) and its own benchmark scenes: a river at noon, a
 waterfall, a stormy sea, a flooding pit.
 
 ## Performance budgets (proposed)

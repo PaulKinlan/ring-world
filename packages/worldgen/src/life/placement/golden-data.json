@@ -1,0 +1,124 @@
+{
+  "cases": [
+    {
+      "preset": "bishop",
+      "kind": "wrap",
+      "ts": 0,
+      "tu": -3,
+      "count": 74,
+      "hash": "67d0e643875575e6"
+    },
+    {
+      "preset": "bishop",
+      "kind": "forest",
+      "ts": 703,
+      "tu": -7,
+      "count": 772,
+      "hash": "f730bb535e9a0fc3"
+    },
+    {
+      "preset": "bishop",
+      "kind": "edge",
+      "ts": 779,
+      "tu": -20,
+      "count": 48,
+      "hash": "06faa114391ed9e7"
+    },
+    {
+      "preset": "great",
+      "kind": "wrap",
+      "ts": 0,
+      "tu": 312500,
+      "count": 252,
+      "hash": "709c4b0c620e1c3e"
+    },
+    {
+      "preset": "great",
+      "kind": "forest",
+      "ts": 1502074061,
+      "tu": 156250,
+      "count": 1154,
+      "hash": "172445fcc2f5b0d4"
+    },
+    {
+      "preset": "great",
+      "kind": "edge",
+      "ts": 375518515,
+      "tu": -312500,
+      "count": 99,
+      "hash": "5b9be94a9b90cb13"
+    },
+    {
+      "preset": "orbital",
+      "kind": "wrap",
+      "ts": 0,
+      "tu": -10546,
+      "count": 40,
+      "hash": "5c994c776960119d"
+    },
+    {
+      "preset": "orbital",
+      "kind": "forest",
+      "ts": 1121,
+      "tu": -32,
+      "count": 240,
+      "hash": "6844bdc6d026b0db"
+    },
+    {
+      "preset": "orbital",
+      "kind": "edge",
+      "ts": 1007,
+      "tu": 7,
+      "count": 11,
+      "hash": "0eeb029dcad2b13b"
+    },
+    {
+      "preset": "small",
+      "kind": "wrap",
+      "ts": 0,
+      "tu": -562,
+      "count": 7,
+      "hash": "3525b6d7015ca66a"
+    },
+    {
+      "preset": "small",
+      "kind": "forest",
+      "ts": 266,
+      "tu": -23,
+      "count": 376,
+      "hash": "784ad7310fb8e961"
+    },
+    {
+      "preset": "small",
+      "kind": "edge",
+      "ts": 19,
+      "tu": -33,
+      "count": 6,
+      "hash": "64d580ec1958356b"
+    },
+    {
+      "preset": "tuned",
+      "kind": "wrap",
+      "ts": 0,
+      "tu": -5,
+      "count": 24,
+      "hash": "ab8536df3c331e43"
+    },
+    {
+      "preset": "tuned",
+      "kind": "forest",
+      "ts": 38,
+      "tu": -6,
+      "count": 183,
+      "hash": "00ada641de7f4246"
+    },
+    {
+      "preset": "tuned",
+      "kind": "edge",
+      "ts": 114,
+      "tu": -19,
+      "count": 21,
+      "hash": "d1074e9d47c1122d"
+    }
+  ]
+}

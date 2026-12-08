@@ -21,7 +21,13 @@ describe('worldgen job handler registry', () => {
     const direct = generateTile(ctx, key);
     expect(out.result.data.heights).toEqual(direct.heights);
     expect(out.result.data.material).toEqual(direct.material);
-    expect(out.transfer).toEqual([out.result.data.heights.buffer, out.result.data.material.buffer]);
+    const d = out.result.data;
+    // This tile holds water, so its water arrays are transferred too, not copied.
+    expect(d.waterSurface && d.waterFlow && d.waterKind).toBeTruthy();
+    expect(d.waterKind).toEqual(direct.waterKind);
+    expect(out.transfer).toHaveLength(5);
+    for (const b of [d.heights, d.material, d.waterSurface, d.waterFlow, d.waterKind])
+      expect(out.transfer.includes((b as ArrayBufferView).buffer)).toBe(true);
   });
 
   it('registers handlers at arbitrary depths, supports default exports, and rejects duplicates', () => {

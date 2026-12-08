@@ -2,18 +2,22 @@
 // materials (65x65) and minH/maxH. Allocation per tile is limited to the result arrays.
 import {
   floorMod,
+  quantiseWaterFlow,
   TILE_BASE_M,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
   TILE_QUADS,
   type TileData,
   type TileKey,
+  WATER_KIND_IDS,
 } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
   assertTileLevel,
   classifyMaterial,
-  evalHeightNormalised,
+  evalBaseHeightNormalised,
+  GULLY_MIN_OCTAVES,
   octavesForLevel,
 } from './layers.ts';
 
@@ -21,6 +25,8 @@ import {
 // exact integer ts0 even at great-ring scale where ts0 ~ 7e10 < 2^53).
 const colTs0 = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colS = new Float64Array(TILE_HEIGHT_SAMPLES);
+const tileSet = createCarveSet();
+const info = emptyWaterInfo();
 
 /** Generate one terrain tile at `key` with exact shared edges and borders. */
 export function generateTile(ctx: RingContext, key: TileKey): TileData {
@@ -41,21 +47,57 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
 
   const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
   const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+  const nMat = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+  const waterSurface = new Float32Array(nMat);
+  const waterFlow = new Int8Array(nMat * 2);
+  const waterKind = new Uint8Array(nMat);
 
   let minH = Number.POSITIVE_INFINITY;
   let maxH = Number.NEGATIVE_INFINITY;
   const baseTuVert = tu * TILE_QUADS;
 
+  // The provinces whose water reaches this tile (border samples included), then each sample
+  // carved exactly as a single-place query would carve it.
+  gatherRegion(
+    ctx,
+    baseTs0 * TILE_BASE_M + (TILE_QUADS / 2) * step,
+    (TILE_QUADS / 2 + 1) * step,
+    (baseTuVert - 1) * step,
+    (baseTuVert + TILE_QUADS + 1) * step,
+    tileSet,
+  );
+  const gullies = octaveEnd >= GULLY_MIN_OCTAVES;
+  let anyWater = false;
+
   for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
     const u = (baseTuVert + (row - 1)) * step;
     const rowOff = row * TILE_HEIGHT_SAMPLES;
+    const interiorRow = row >= 1 && row <= TILE_MATERIAL_SAMPLES;
     for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
-      const hf = Math.fround(
-        evalHeightNormalised(ctx, colTs0[col] as number, colS[col] as number, u, octaveEnd),
+      const ts0c = colTs0[col] as number;
+      const sc = colS[col] as number;
+      const base = evalBaseHeightNormalised(ctx, ts0c, sc, u, octaveEnd);
+      const interior = interiorRow && col >= 1 && col <= TILE_MATERIAL_SAMPLES;
+      const h = carveInSet(
+        tileSet,
+        ts0c * TILE_BASE_M + sc,
+        u,
+        base,
+        gullies,
+        interior ? info : null,
       );
+      const hf = Math.fround(h);
       heights[rowOff + col] = hf;
       if (hf < minH) minH = hf;
       if (hf > maxH) maxH = hf;
+      if (interior) {
+        const m = (row - 1) * TILE_MATERIAL_SAMPLES + (col - 1);
+        waterKind[m] = info.kind;
+        waterSurface[m] = info.kind === WATER_KIND_IDS.none ? Number.NaN : info.surfaceM;
+        waterFlow[2 * m] = quantiseWaterFlow(info.flowS);
+        waterFlow[2 * m + 1] = quantiseWaterFlow(info.flowU);
+        if (info.kind !== WATER_KIND_IDS.none) anyWater = true;
+      }
     }
   }
 
@@ -79,7 +121,13 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
       const dhdu =
         ((heights[hNext + col] as number) - (heights[hPrev + col] as number)) * invTwoStep;
       const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
-      material[mRow + vx] = classifyMaterial(ctx, hCenter, slope, uAbs);
+      material[mRow + vx] = classifyMaterial(
+        ctx,
+        hCenter,
+        slope,
+        uAbs,
+        waterSurface[mRow + vx] as number,
+      );
     }
   }
 
@@ -90,5 +138,7 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
     material,
     minH,
     maxH,
+    // Dry tiles leave the optional water arrays out.
+    ...(anyWater ? { waterSurface, waterFlow, waterKind } : {}),
   };
 }
