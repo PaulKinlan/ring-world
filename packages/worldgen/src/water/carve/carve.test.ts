@@ -76,6 +76,7 @@ describe('carving to the rivers', () => {
     let paths = 0;
     let wet = 0;
     let samples = 0;
+    const aligned: number[] = [];
     for (const [name, preset] of CASES) {
       const ctx = ctxFor(name, preset);
       const p = provinceOf(ctx);
@@ -101,6 +102,15 @@ describe('carving to the rivers', () => {
               expect(w.surfaceM).toBeLessThanOrEqual(last + 1e-9);
               last = w.surfaceM;
               expect(w.depthM).toBeGreaterThan(0);
+              // Flow runs along the meandering centre line, not across a bend.
+              const sp = Math.hypot(w.flowS, w.flowU);
+              if (sp > 0 && i > 0) {
+                const [s0, u0] = onSegment(p, k, t - 0.002, 0);
+                const [s1, u1] = onSegment(p, k, t + 0.002, 0);
+                const tl = Math.hypot(s1 - s0, u1 - u0);
+                const dot = (w.flowS * (s1 - s0) + w.flowU * (u1 - u0)) / (sp * tl);
+                if (w.kind === 'river' || w.kind === 'stream') aligned.push(dot);
+              }
             }
             const fading = (flags & (SEG_FADE_IN | SEG_FADE_OUT)) !== 0;
             if ((flags & SEG_DRY) === 0 && !fading) {
@@ -113,9 +123,35 @@ describe('carving to the rivers', () => {
       }
     }
     console.log(`[water] ${paths} paths, ${samples} centre-line samples, ${wet} wet`);
+    aligned.sort((a, b) => a - b);
+    // Where two reaches meet, the other reach's flow can win; nearly all follow their own.
+    expect(aligned[Math.floor(aligned.length * 0.02)] as number).toBeGreaterThan(0.999);
     expect(paths).toBe(1000);
     // A few centre-line samples fall where another valley or lake already claims the ground.
     expect(wet / samples).toBeGreaterThan(0.9);
+  });
+
+  it('a reach stays wet into the lake or sea it runs into, and out of the lake it leaves', () => {
+    let samples = 0;
+    let wet = 0;
+    for (const [name, preset] of CASES) {
+      const ctx = ctxFor(name, preset);
+      const p = provinceOf(ctx);
+      const water = createWater(ctx);
+      for (let k = 0; k < p.count; k++) {
+        const flags = p.flags[k] as number;
+        if ((flags & SEG_DRY) !== 0 || (flags & (SEG_FADE_IN | SEG_FADE_OUT)) === 0) continue;
+        for (let i = 0; i <= 20; i++) {
+          const [rs, ru] = onSegment(p, k, i / 20, 0);
+          const at = placeOf(ctx, p, rs, ru);
+          samples++;
+          if (water.waterAt(at.ts0, at.s, at.u).kind !== 'none') wet++;
+        }
+      }
+    }
+    console.log(`[water] fading reaches: ${samples} centre-line samples, ${wet} wet`);
+    expect(samples).toBeGreaterThan(100);
+    expect(wet / samples).toBeGreaterThan(0.97);
   });
 
   it('banks beside a channel are dry and stand above its water', () => {

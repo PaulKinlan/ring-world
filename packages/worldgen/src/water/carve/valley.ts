@@ -267,9 +267,19 @@ function segDistance(p: ProvinceCarve, k: number, rs: number, ru: number): boole
     sd.t = t;
     const cross = (dx * py - dy * px) / len;
     const w = t * (1 - t);
-    const mean = (p.m1[k] as number) * 4 * w + (p.m2[k] as number) * 10.392 * w * (1 - 2 * t);
+    const m1 = p.m1[k] as number;
+    const m2 = p.m2[k] as number;
+    const q = 1 - 2 * t;
+    const mean = m1 * 4 * w + m2 * 10.392 * w * q;
     const off = cross - mean;
     sd.d = off < 0 ? -off : off;
+    // Flow follows the meander: tangent = d/dt (a + t d + mean(t) n), n = (-ey, ex).
+    const slope = m1 * 4 * q + m2 * 10.392 * (q * q - 2 * w);
+    const tx = len * sd.ex - slope * sd.ey;
+    const ty = len * sd.ey + slope * sd.ex;
+    const tl = Math.sqrt(tx * tx + ty * ty);
+    sd.ex = tx / tl;
+    sd.ey = ty / tl;
   }
   return true;
 }
@@ -369,6 +379,7 @@ export function carveInSet(
   let wetT = 0;
   let wetDx = 0;
   let wetDy = 0;
+  let wetFaded = false;
   let lakeWet = -1;
   let lakeWetProv = -1;
 
@@ -427,14 +438,16 @@ export function carveInSet(
       dampA[m] = d < hw ? 1 : 1 - smoothstep(hw, hw + bw, d);
       m++;
 
-      // A reach running into a sea or lake gives way to it where it stops being a channel.
-      if (info && d < hw && (flags & SEG_DRY) === 0 && fade < 0.5) {
+      // A reach running into (or out of) a sea or lake gives way to it where that water
+      // covers the bed (see the end); until then the channel stays wet.
+      if (info && d < hw && (flags & SEG_DRY) === 0) {
         const score = d / hw;
         if (score < wetScore) {
           wetScore = score;
           wetSeg = k;
           wetProv = pi;
           wetT = t;
+          wetFaded = fade >= 0.5;
           wetDx = sd.ex;
           wetDy = sd.ey;
         }
@@ -493,7 +506,12 @@ export function carveInSet(
     info.surfaceM = Number.NaN;
     info.flowS = 0;
     info.flowU = 0;
-    if (wetSeg >= 0) {
+    const lakeLevel =
+      lakeWet >= 0
+        ? ((provinces[lakeWetProv] as ProvinceCarve).lakeLevel[lakeWet] as number)
+        : Number.NaN;
+    const still = out < lakeLevel || out < ctx.waterLevelM;
+    if (wetSeg >= 0 && !(wetFaded && still)) {
       const p = provinces[wetProv] as ProvinceCarve;
       const S = lerp(p.sa[wetSeg] as number, p.sb[wetSeg] as number, wetT);
       if (out < S) {
@@ -508,13 +526,10 @@ export function carveInSet(
         return out;
       }
     }
-    if (lakeWet >= 0) {
-      const level = (provinces[lakeWetProv] as ProvinceCarve).lakeLevel[lakeWet] as number;
-      if (out < level) {
-        info.kind = WATER_KIND_IDS.lake;
-        info.surfaceM = level;
-        return out;
-      }
+    if (out < lakeLevel) {
+      info.kind = WATER_KIND_IDS.lake;
+      info.surfaceM = lakeLevel;
+      return out;
     }
     if (out < ctx.waterLevelM) {
       info.kind = WATER_KIND_IDS.sea;

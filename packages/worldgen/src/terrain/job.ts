@@ -14,7 +14,13 @@ export const jobHandler: WorldgenJobHandler<TileJob, TileResult> = {
     const data = generateTile(ctx, job.key);
     return {
       result: { kind: 'tile', data },
-      transfer: [data.heights.buffer, data.material.buffer],
+      transfer: [
+        data.heights.buffer,
+        data.material.buffer,
+        ...(data.waterSurface ? [data.waterSurface.buffer] : []),
+        ...(data.waterFlow ? [data.waterFlow.buffer] : []),
+        ...(data.waterKind ? [data.waterKind.buffer] : []),
+      ],
     };
   },
 };
