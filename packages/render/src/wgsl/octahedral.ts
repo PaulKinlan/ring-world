@@ -1,5 +1,5 @@
 // Branchless octahedral unit-normal encoding/decoding (Meyer et al. 2010 / Cigolle et al. 2014)
-// for M1.5 G-buffer targets (`normalRoughness` rgba8unorm, `waterSurface` rgba16float).
+// for M1.5 G-buffer targets (`normalRoughness` rgba8unorm, `waterSurface` rgba8unorm).
 // Maps unit normals in S^2 to [0, 1]^2 (ready for unorm packing) and back to unit normals.
 
 export const OCTAHEDRAL_WGSL = /* wgsl */ `

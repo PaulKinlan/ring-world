@@ -89,9 +89,9 @@ describe('HifiTargets', () => {
     const targets = new HifiTargets();
 
     const created = targets.ensure(device, 'hero', 1920, 1080, 2560, 1440);
-    // 6 single targets + 2 history textures = 8.
-    expect(created).toBe(8);
-    expect(records.length).toBe(8);
+    // 7 single targets + 2 history textures = 9.
+    expect(created).toBe(9);
+    expect(records.length).toBe(9);
 
     for (const name of RENDER_TARGET_NAMES) {
       const spec = RENDER_TARGETS[name];
@@ -115,14 +115,14 @@ describe('HifiTargets', () => {
 
     // Repeating with the same extents allocates zero new textures.
     expect(targets.ensure(device, 'hero', 1920, 1080, 2560, 1440)).toBe(0);
-    expect(records.length).toBe(8);
+    expect(records.length).toBe(9);
   });
 
   it('omits scale-0 targets on laptop and destroys them when stepping down from hero', () => {
     const { device, records } = makeFakeDevice();
     const targets = new HifiTargets();
 
-    expect(targets.ensure(device, 'laptop', 1440, 810, 1920, 1080)).toBe(7);
+    expect(targets.ensure(device, 'laptop', 1440, 810, 1920, 1080)).toBe(8);
     expect(targets.frame.views.ambient).toBeUndefined();
     expect(targets.extentOf('reflection')).toEqual({ width: 720, height: 405 });
     expect(targets.extentOf('history')).toEqual({ width: 1920, height: 1080 });
@@ -159,9 +159,9 @@ describe('HifiTargets', () => {
     expect(targets.frame.views.history).toBe(h1);
     expect(targets.frame.historyWrite).toBe(h0);
 
-    // Dynamic-resolution internal shrink recreates only the 5 active internal targets.
+    // Dynamic-resolution internal shrink recreates only the 6 active internal targets.
     const recreated = targets.ensure(device, 'laptop', 1152, 648, 1920, 1080);
-    expect(recreated).toBe(5);
+    expect(recreated).toBe(6);
     expect(targets.frame.views.history).toBe(h1);
     expect(targets.frame.historyWrite).toBe(h0);
     expect(targets.frame.internalWidth).toBe(1152);

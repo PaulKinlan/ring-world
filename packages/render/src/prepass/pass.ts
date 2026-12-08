@@ -3,7 +3,8 @@
 // unjittered screen-space `motion` (cleared to MOTION_CLEAR_VALUE = (2, 2) so temporal resolve
 // distinguishes untouched sky pixels from stationary geometry with motion (0, 0)), then — only
 // when at least one active pass declares `prepassKind === 'waterSurface'` (or once after the last
-// one disappears to clear stale flags) — opens a second read-only depth pass for `waterSurface`.
+// one disappears to clear stale flags) — opens a second read-only depth pass for `waterDepth`
+// (`r32float`, colour 0) and `waterSurface` (`rgba8unorm`, colour 1).
 // Reuses every descriptor across frames so `encode()` allocates nothing.
 import {
   type FrameContext,
@@ -51,20 +52,26 @@ export class PrepassPass implements RenderPass {
     depthStencilAttachment: this.#opaqueDepth,
   };
 
-  readonly #waterAttachment: GPURenderPassColorAttachment = {
+  readonly #waterDepthAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     clearValue: { r: 0, g: 0, b: 0, a: 0 },
     loadOp: 'clear',
     storeOp: 'store',
   };
-  readonly #waterDepth: GPURenderPassDepthStencilAttachment = {
+  readonly #waterSurfaceAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    clearValue: { r: 0, g: 0, b: 0, a: 0 },
+    loadOp: 'clear',
+    storeOp: 'store',
+  };
+  readonly #waterDepthStencil: GPURenderPassDepthStencilAttachment = {
     view: undefined as unknown as GPUTextureView,
     depthReadOnly: true,
   };
   readonly #waterDesc: GPURenderPassDescriptor = {
     label: 'prepass.waterSurface',
-    colorAttachments: [this.#waterAttachment],
-    depthStencilAttachment: this.#waterDepth,
+    colorAttachments: [this.#waterDepthAttachment, this.#waterSurfaceAttachment],
+    depthStencilAttachment: this.#waterDepthStencil,
   };
 
   #waterSurfaceDirty = false;
@@ -126,12 +133,15 @@ export class PrepassPass implements RenderPass {
     }
     ctx.prepassRan = true;
 
-    // 2. Shared waterSurface prepass: depth-tested read-only against opaque depth.
-    // Skipped completely when no pass draws water surface (and cleared once if removed).
-    const waterView = views.waterSurface;
-    if (waterView && (waterDrawers > 0 || this.#waterSurfaceDirty)) {
-      this.#waterAttachment.view = waterView;
-      this.#waterDepth.view = ctx.depthView;
+    // 2. Shared waterSurface prepass: depth-tested read-only against opaque depth, writing
+    //    colour 0 = `waterDepth` (r32float) and colour 1 = `waterSurface` (rgba8unorm).
+    //    Skipped completely when no pass draws water surface (and cleared once if removed).
+    const waterDepthView = views.waterDepth;
+    const waterSurfaceView = views.waterSurface;
+    if (waterDepthView && waterSurfaceView && (waterDrawers > 0 || this.#waterSurfaceDirty)) {
+      this.#waterDepthAttachment.view = waterDepthView;
+      this.#waterSurfaceAttachment.view = waterSurfaceView;
+      this.#waterDepthStencil.view = ctx.depthView;
       const waterPass = ctx.encoder.beginRenderPass(this.#waterDesc);
       try {
         if (waterDrawers > 0) {
