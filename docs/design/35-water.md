@@ -143,7 +143,7 @@ groundwater, edited). The controller (swimming, 21), the survey pointer, life (1
 audio (25) and survival all ask it; nobody reads the river data directly. It runs on
 the CPU (gameplay is never decided on the GPU) and checks edits first, then generation.
 
-**As built (task `sim-water`, 2026-12-08, behind `?flags=sim-water`).** A sim system
+**As built (task `sim-water`, 2026-12-08; on by default, `?flags=no-sim-water` turns it off).** A sim system
 (`packages/sim/src/water/`, order 50) samples `waterAt` under the player each walk tick into a
 `WaterState` (kind, depth over the bed, depth at the feet, flow, mode). The controller then:
 walks as on land below 0.4 m; wades from 0.4 to 1.4 m, at 100% down to 40% of land speed with
@@ -244,8 +244,10 @@ be agreed with the rendering pipeline (34) and its `render-water` task.
 | Far away | Water as a surface material with sun glint; seas glint on the arch | Same |
 | Glowing water | Emissive term per province theme | Same |
 
-Water gets its own GPU budget line within the 8 ms in 08 (proposed up to 1.5 ms at the
-top tier, 0.6 ms on integrated GPUs) and its own benchmark scenes: a river at noon, a
+Water gets its own GPU budget line (proposed `0.6 ms` on integrated laptop GPUs within the
+8 ms line in 08, and `1.2 ms` on the hero tier within the 12.0 ms column in
+`docs/design/34-rendering-pipeline.md` and `GPU_PASS_BUDGETS_MS.hero.water`; see proposed
+decision `2026-12-08-render-hifi-contract-choices.md`, item 8) and its own benchmark scenes: a river at noon, a
 waterfall, a stormy sea, a flooding pit.
 
 ## Performance budgets (proposed)

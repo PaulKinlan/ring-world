@@ -1,13 +1,20 @@
 // The water a player is in (35-water.md, task `sim-water`): the per-world `WaterState`
 // the water system writes each tick, and the `Water` source it samples.
 //
-// Behind `?flags=sim-water` until it is switched on by default.
+// On by default; `?flags=no-sim-water` turns it off.
 import type { RingSpec, Water, WaterKind } from '@arcward/core';
 import { createWater, type RingContext, ringContext } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
 
-/** The flag that switches water on in the sim (`?flags=sim-water`). */
+/** The flag that used to switch water on (`?flags=sim-water`). Water is on by default now. */
 export const SIM_WATER_FLAG = 'sim-water';
+/** The flag that turns water off in the sim (`?flags=no-sim-water`). */
+export const NO_SIM_WATER_FLAG = 'no-sim-water';
+
+/** True unless `?flags=no-sim-water` turned water off for this world. */
+export function waterEnabled(world: { flags: ReadonlySet<string> }): boolean {
+  return !world.flags.has(NO_SIM_WATER_FLAG);
+}
 
 /** How the controller moves the player this tick, from the water depth over the bed. */
 export type WaterMode = 'dry' | 'walk' | 'wade' | 'swim';
