@@ -105,11 +105,13 @@ fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32
   let worldViewDir = -centerCamRel / max(distM, 1e-4);
 
   // Rotate tree-to-camera ray back from camera local frame into the tree's ring tangent frame.
-  let tanViewDir = normalize(vec3<f32>(
+  let rawTanView = vec3<f32>(
     worldViewDir.x * cosTheta + worldViewDir.z * sinTheta,
     worldViewDir.y,
     -worldViewDir.x * sinTheta + worldViewDir.z * cosTheta,
-  ));
+  );
+  let tanViewLen = length(rawTanView);
+  let tanViewDir = select(vec3<f32>(1.0, 0.0, 0.0), rawTanView / max(tanViewLen, 1e-6), tanViewLen > 1e-6);
 
   // Un-rotate tree yaw to select the matching baked (azimuth, elevation) tile.
   let cy = cos(yaw);
@@ -167,7 +169,8 @@ fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32
   let swayOffset = sin(treeParams.wind.x * 1.15 + phase) * (0.16 * treeParams.wind.y * effScale * topMask * topMask);
   let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent);
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen = length(frame.sunDir.xyz);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
   let bs = clamp(dot(worldViewDir, -L), 0.0, 1.0);
   let backScatter = (bs * bs * bs) * (0.72 * 0.28);
   let distCalm = clamp((distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);

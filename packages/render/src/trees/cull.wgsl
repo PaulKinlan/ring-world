@@ -95,11 +95,11 @@ fn sphereInsideFrustum(center: vec3<f32>, radius: f32) -> bool {
   if (cfg.options.x == 0u) {
     return true;
   }
-  if (dot(cfg.plane0.xyz, center) + cfg.plane0.w < -radius) { return false; }
-  if (dot(cfg.plane1.xyz, center) + cfg.plane1.w < -radius) { return false; }
-  if (dot(cfg.plane2.xyz, center) + cfg.plane2.w < -radius) { return false; }
-  if (dot(cfg.plane3.xyz, center) + cfg.plane3.w < -radius) { return false; }
-  if (dot(cfg.plane4.xyz, center) + cfg.plane4.w < -radius) { return false; }
+  if (!(dot(cfg.plane0.xyz, center) + cfg.plane0.w >= -radius)) { return false; }
+  if (!(dot(cfg.plane1.xyz, center) + cfg.plane1.w >= -radius)) { return false; }
+  if (!(dot(cfg.plane2.xyz, center) + cfg.plane2.w >= -radius)) { return false; }
+  if (!(dot(cfg.plane3.xyz, center) + cfg.plane3.w >= -radius)) { return false; }
+  if (!(dot(cfg.plane4.xyz, center) + cfg.plane4.w >= -radius)) { return false; }
   return true;
 }
 
@@ -164,7 +164,7 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   let distM = length(baseCamRel);
 
   let impEnd = cfg.impFarBands.y;
-  if (distM >= impEnd) {
+  if (!(distM < impEnd)) {
     return res;
   }
 

@@ -113,7 +113,8 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
       let ms = hifiSampleMs(msTex, lutSampler, u, y, sunDir.z);
 
       let stepT = exp(-med.totalExt * dt);
-      let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / med.totalExt, med.totalExt > vec3<f32>(1e-12));
+      let safeExt = max(med.totalExt, vec3<f32>(1e-12));
+      let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / safeExt, med.totalExt > vec3<f32>(1e-12));
 
       var shaftVis: f32 = 1.0;
       if (useShafts) {
