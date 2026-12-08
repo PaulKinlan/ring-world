@@ -54,9 +54,11 @@ export {
 } from './water/controller.ts';
 export {
   getWaterState,
+  NO_SIM_WATER_FLAG,
   SIM_WATER_FLAG,
   setWorldWater,
   type WaterMode,
   type WaterState,
+  waterEnabled,
 } from './water/state.ts';
 export { type SimWorkerHandle, startSimWorker, VIEW_MESSAGE_EVERY } from './worker.ts';

@@ -30,7 +30,7 @@ import {
   SWIM_SPEED_MPS,
   wadeSpeedFactor,
 } from './controller.ts';
-import { getWaterState, SIM_WATER_FLAG, setWorldWater } from './state.ts';
+import { getWaterState, NO_SIM_WATER_FLAG, SIM_WATER_FLAG, setWorldWater } from './state.ts';
 
 const C = 16 * CIRC_QUANTUM_M;
 const TS0 = 10;
@@ -278,8 +278,19 @@ describe('walking, wading and swimming', () => {
     expect(r.w.view.pos.h).toBeCloseTo(before.h, 9);
   });
 
-  it('does nothing without ?flags=sim-water', () => {
-    const r = rig({ bedAt: () => 0, surfaceM: 1.2, flow: { s: 1, u: 0 }, flags: [] });
+  it('is on by default, with no flags', () => {
+    const r = rig({ bedAt: () => 0, surfaceM: 0.9, flags: [] });
+    r.run(2);
+    expect(getWaterState(r.w).mode).toBe('wade');
+  });
+
+  it('does nothing with ?flags=no-sim-water', () => {
+    const r = rig({
+      bedAt: () => 0,
+      surfaceM: 1.2,
+      flow: { s: 1, u: 0 },
+      flags: [NO_SIM_WATER_FLAG],
+    });
     r.run(1);
     const before = r.foot();
     r.run(60, { moveY: 1 });

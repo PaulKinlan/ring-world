@@ -9,7 +9,7 @@ import {
   dryWaterState,
   getWaterState,
   isSurfaceWater,
-  SIM_WATER_FLAG,
+  waterEnabled,
 } from './state.ts';
 
 export const system: System = {
@@ -18,12 +18,7 @@ export const system: System = {
   tick(world) {
     const state = getWaterState(world);
     // Fly mode and scripted paths ignore water; so does a world without the flag.
-    if (
-      !world.flags.has(SIM_WATER_FLAG) ||
-      !world.ring ||
-      world.path ||
-      world.view.mode !== 'walk'
-    ) {
+    if (!waterEnabled(world) || !world.ring || world.path || world.view.mode !== 'walk') {
       if (state.kind !== 'none' || state.mode !== 'dry') dryWaterState(state);
       return;
     }

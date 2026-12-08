@@ -23,7 +23,7 @@ import {
   ringPosToLocal,
   WALK_SPEED_MPS,
 } from '../player/capsule.ts';
-import { getWaterState, SIM_WATER_FLAG } from './state.ts';
+import { getWaterState, waterEnabled } from './state.ts';
 
 /** Below this depth over the bed the player walks as on land (task spec). */
 export const WADE_DEPTH_M = 0.4;
@@ -92,7 +92,7 @@ export function waterStep(
   move: WaterMove,
   dtS: number,
 ): boolean {
-  if (!world.flags.has(SIM_WATER_FLAG)) return false;
+  if (!waterEnabled(world)) return false;
   const state = getWaterState(world);
   if (state.kind === 'none') {
     state.feetDepthM = 0;
