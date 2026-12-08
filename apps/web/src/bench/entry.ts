@@ -2,13 +2,14 @@
 // Boots the real startApp with the real @arcward/sim and @arcward/render workers,
 // applies the target world address from `?address=...`, and attaches either `?bench=<scene>`
 // or `?benchShot=1` (for --gpu-check screenshots).
-import { type ObsRecord, type Quality, tilesMetric } from '@arcward/core';
+import type { ObsRecord, Quality } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { WorkerFactory } from '../app.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import { attachBench } from './harness.ts';
+import { createShotSettleTracker, SHOT_SETTLE_BASE_MS, SHOT_SETTLE_FULL_MS } from './settle.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
@@ -101,97 +102,33 @@ if (params.has('bench')) {
   const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
   const fullSettle = params.get('fullSettle') === '1';
-  const maxTileSettleMs = fullSettle ? 180_000 : 120_000;
-  // On CPU software WebGPU adapters (~1 FPS on 65x65 foreground meshes), TerrainPass's 4-tile/frame
-  // upload cap takes ~55 s to drain all ~181 far-horizon tiles even though worldgen finishes in a
-  // few seconds (`queued === 0`). Once worldgen is idle and >= 112 highest-priority tiles have
-  // uploaded, comparison views already match hardware baselines within < 0.5%; `--update` passes
-  // `fullSettle=1` to always wait for 100% upload drain.
-  const softwareUploadedFloor = 112;
+  const baseTileSettleMs = fullSettle ? SHOT_SETTLE_FULL_MS : SHOT_SETTLE_BASE_MS;
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
-  let adapterReady = false;
-  const errors: string[] = [];
-  let terrainSettled = false;
-  let totalUploaded = 0;
-  let lastResident = 0;
-  let lastQueued = 0;
-  let lastUploaded = 0;
-  let tileFlushes = 0;
+  const tracker = createShotSettleTracker({ fullSettle, baseTimeoutMs: baseTileSettleMs });
   let wakeTileWait: (() => void) | null = null;
-  const residentMetric = tilesMetric('resident');
-  const queuedMetric = tilesMetric('queued');
-  const uploadedMetric = tilesMetric('uploaded');
 
   const tileSink: Sink = {
     name: 'bench-shot-tiles',
     write(records: readonly ObsRecord[]) {
-      let sawResident = false;
-      let resident = 0;
-      let queued = 0;
-      let uploaded = 0;
-      for (const r of records) {
-        if (
-          r.k === 'error' &&
-          (r.d?.kind === 'terrain.tile' || r.th === 'render' || r.th.startsWith('gen'))
-        ) {
-          errors.push(`[${r.th}] ${r.msg}`);
-          terrainSettled = false;
-          wakeTileWait?.();
-          wakeTileWait = null;
-          continue;
-        }
-        if (r.th !== 'render' || r.k !== 'count') continue;
-        if (r.n === residentMetric) {
-          sawResident = true;
-          resident = r.v;
-        } else if (r.n === queuedMetric) {
-          queued = r.v;
-        } else if (r.n === uploadedMetric) {
-          uploaded = r.v;
-        }
-      }
-      if (!sawResident) return;
-      tileFlushes++;
-      lastResident = resident;
-      lastQueued = queued;
-      lastUploaded = uploaded;
-      totalUploaded += uploaded;
-      const softwareReady =
-        !fullSettle &&
-        adapterReady &&
-        isSoftwareAdapterInfo(adapter) &&
-        totalUploaded >= softwareUploadedFloor;
-      // A full 1 s render obs flush with resident tiles, zero queued tile jobs, and zero GPU
-      // uploads (or >= 112 highest-priority uploads on software adapters during comparison runs)
-      // means visible terrain has finished streaming and rendered.
-      if (
-        errors.length === 0 &&
-        resident > 0 &&
-        queued === 0 &&
-        (uploaded === 0 || softwareReady)
-      ) {
-        terrainSettled = true;
+      if (tracker.ingest(records, performance.now())) {
         wakeTileWait?.();
         wakeTileWait = null;
-      } else {
-        terrainSettled = false;
       }
     },
   };
   app.hub.addSink(tileSink);
 
   app.render?.on('ready', (m) => {
-    adapterReady = true;
     adapter = {
       vendor: m.adapter.vendor ?? '',
       architecture: m.adapter.architecture ?? '',
       description: m.adapter.description ?? '',
       ...(m.adapter.device ? { device: m.adapter.device } : {}),
     };
+    tracker.setAdapter(adapter);
   });
   app.render?.on('fatal', (m) => {
-    errors.push(m.reason);
-    terrainSettled = false;
+    tracker.recordFatal(m.reason);
     wakeTileWait?.();
     wakeTileWait = null;
   });
@@ -206,33 +143,50 @@ if (params.has('bench')) {
         new Promise<null>((r) => setTimeout(() => r(null), 30_000)),
       ]);
       await new Promise((r) => setTimeout(r, settleMs));
+      const beforeWait = tracker.snapshot();
       if (
         firstFrameMs !== null &&
-        errors.length === 0 &&
+        beforeWait.errors.length === 0 &&
         app.flags.includes('render-terrain') &&
-        !terrainSettled
+        !beforeWait.settled
       ) {
         await new Promise<void>((resolveWait) => {
-          const timer = setTimeout(() => {
-            wakeTileWait = null;
-            if (!terrainSettled && errors.length === 0) {
-              errors.push(
-                `terrain tiles did not finish streaming within ${maxTileSettleMs} ms (flushes=${tileFlushes}, resident=${lastResident}, queued=${lastQueued}, uploaded=${lastUploaded}, totalUploaded=${totalUploaded})`,
-              );
+          const waitStartMs = performance.now();
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          const finish = () => {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
             }
-            resolveWait();
-          }, maxTileSettleMs);
-          wakeTileWait = () => {
-            clearTimeout(timer);
+            wakeTileWait = null;
             resolveWait();
           };
+          const arm = (delayMs: number) => {
+            timer = setTimeout(() => {
+              timer = null;
+              const snap = tracker.snapshot();
+              if (snap.settled || snap.errors.length > 0) {
+                finish();
+                return;
+              }
+              const decision = tracker.evaluateTimeout(waitStartMs, performance.now());
+              if (!decision.timedOut) {
+                arm(decision.retryInMs);
+                return;
+              }
+              if (decision.message) tracker.recordFatal(decision.message);
+              finish();
+            }, delayMs);
+          };
+          wakeTileWait = finish;
+          arm(baseTileSettleMs);
         });
       }
       return {
         adapter,
         isSoftwareAdapter: isSoftwareAdapterInfo(adapter),
         firstFrameMs,
-        errors,
+        errors: [...tracker.snapshot().errors],
       };
     } finally {
       wakeTileWait = null;
