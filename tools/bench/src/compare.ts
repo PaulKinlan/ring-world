@@ -68,7 +68,20 @@ export function compareReports(
         if (seenMetrics.has(metric)) continue;
         const c = curMap[metric];
         const b = baseMap[metric] ?? altBaseMap[metric];
-        if (!c || !b || c.count === 0 || b.count === 0) continue;
+        if (
+          !c ||
+          !b ||
+          !Number.isFinite(c.count) ||
+          c.count <= 0 ||
+          !Number.isFinite(b.count) ||
+          b.count <= 0 ||
+          !Number.isFinite(c.p50) ||
+          !Number.isFinite(c.p95) ||
+          !Number.isFinite(b.p50) ||
+          !Number.isFinite(b.p95)
+        ) {
+          continue;
+        }
         seenMetrics.add(metric);
         const isGpuMetric = metric.startsWith('gpu.');
         const skippedSoftwareGpu = isGpuMetric && (cur.isSoftwareAdapter || base.isSoftwareAdapter);
