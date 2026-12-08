@@ -41,6 +41,8 @@ export interface FrameHooks {
 /** Optional extensions a RenderPass may expose to participate in M1.5 frame hooks. */
 export interface FrameHookPass extends RenderPass {
   readonly frameHooks?: FrameHooks;
+  /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
+  preparePrepass?(ctx: FrameContext): void;
   /** Resets temporal history buffers after a teleport or ring change. */
   resetHistory?(): void;
 }

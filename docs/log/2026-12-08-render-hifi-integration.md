@@ -71,6 +71,11 @@
 
 ## Remaining before marking ready
 
-1. Confirm `@invariant @builtin(position)` passes Linux SwiftShader CI (`0/9216` differing pixels) and re-run `hifi.browser.test.ts` on Metal 3 alongside the final `#84`+`#85` wiring check.
-2. Wait for `#84` (`render-ground-cover`, PR `#310`) and `#85` (`render-trees`, PR `#344`) to merge on `main`.
-3. Merge `origin/main`, add matching `prepass(...)`, `depthCompare: 'equal'`, and neutral WGSL hook wiring (`ambientAt`, `shadowAt`, `shadeFoliage`, `windOffset`) to `trees/pass.ts` and `groundcover/pass.ts`, commit the final `docs/log/gpu/` report + captures, and re-run `pnpm check` + Metal 3 GPU check.
+1. Wait for `#85` (`render-trees`, PR `#344`) to merge on `main` (and `#402` / `#389` so `Renderer` can replace `frame/gpu-total.ts` with `timer.setOnFrameTotal`).
+2. Merge `origin/main`, add matching `prepass(...)` (plus `preparePrepass(...)` if compute-culled), `depthCompare: 'equal'`, and neutral WGSL hook wiring (`ambientAt`, `shadowAt`, `shadeFoliage`, `windOffset`) to `trees/pass.ts`, commit the final `docs/log/gpu/` report + captures, and re-run `pnpm check` + Metal 3 GPU check.
+
+## Ground cover wiring (`#84`, merged `origin/main` `af68f55`)
+
+- Added optional `preparePrepass?(ctx: FrameContext): void` on `FrameHookPass` (`packages/render/src/frame/hifi-hooks.ts`) invoked by `PrepassPass.encode(ctx)` (`packages/render/src/prepass/pass.ts`) **before** opening the shared `'opaque'` `GPURenderPassEncoder`, so compute-culled indirect passes do not begin a compute pass while a render pass encoder is locked.
+- Wired `packages/render/src/groundcover/pass.ts` (leaving `groundcover.wgsl` untouched so `cell.test.ts` reads raw `WIND_KS`/`WIND_KU` verbatim): composes `@invariant @builtin(position)`, `OCTAHEDRAL_WGSL`, `ambientAt(screenUv, 1.0, length(in.camRelPos))`, `shadowAt(in.camRelPos, N)`, `windOffset(rootPos, 1.0 - lv * lv, angleU, frame.wind)`, `shadeFoliage(baseLit, alb, N, V, L, sunCol, 0.35, sh)`, and `fsPrepass` (flag byte `3/255`, roughness `0.62`). Shares the single `scatter.wgsl` compute pass across `preparePrepass`/`prepass` (150) and lit `encode` (240) keyed by `ctx.frameSeq`, switching lit draws to `depthCompare: 'equal'` with read-only depth when `ctx.prepassRan` is true.
+- Extended `src/frame/hifi.browser.test.ts` WGSL compilation smoke test with `buildGroundCoverShaderWgsl()`.

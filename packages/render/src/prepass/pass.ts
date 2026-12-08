@@ -12,7 +12,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { type FrameHookPass, HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 
 export const flag = HIFI_FLAG;
 
@@ -93,6 +93,15 @@ export class PrepassPass implements RenderPass {
 
     const passes = ctx.passes;
     const count = passes ? passes.length : 0;
+
+    // 0. Allow compute-driven passes (e.g. groundcover scatter/cull) to prepare indirect args
+    // before the shared opaque GPURenderPassEncoder locks ctx.encoder.
+    for (let i = 0; i < count; i++) {
+      const p = passes?.[i] as FrameHookPass | undefined;
+      if (p && p !== this && p.preparePrepass) {
+        p.preparePrepass(ctx);
+      }
+    }
 
     // 1. Shared opaque prepass: depth (reversed Z, write 'greater'), normalRoughness, motion.
     this.#normalAttachment.view = normalView;

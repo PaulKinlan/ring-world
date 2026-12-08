@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
+import { buildGroundCoverShaderWgsl } from '../groundcover/pass.ts';
 import { MOTION_CLEAR_VALUE, PrepassPass, flag as prepassFlag } from '../prepass/pass.ts';
 import reflectionAtWgsl from '../reflections/reflection-at.wgsl?raw';
 import { SceneCopyPass, flag as sceneCopyFlag } from '../scene-copy/pass.ts';
@@ -119,6 +120,7 @@ fn fs() -> @location(0) vec4<f32> {
     for (const [label, code] of [
       ['hifi-stubs', stubCode],
       ['terrain-hooked', buildTerrainShaderWgsl()],
+      ['groundcover-hooked', buildGroundCoverShaderWgsl()],
     ] as const) {
       const mod = gpu.device.createShaderModule({ label, code });
       const info = await mod.getCompilationInfo();
