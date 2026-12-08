@@ -66,7 +66,7 @@ export function runBench(
       throwIfStopped();
       if (firstFrameMs !== null) collector.recordFirstFrame(firstFrameMs);
 
-      app.render?.send({ v: 1, type: 'setQuality', quality: scene.quality });
+      app.setQuality(scene.quality);
 
       const sim = app.sim;
       const pathDone = new Promise<void>((resolve, reject) => {

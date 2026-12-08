@@ -85,7 +85,7 @@ if (params.has('bench')) {
   const ready = (async () => {
     const ok = await app.started;
     if (!ok) throw new Error('app failed to start');
-    app.render?.send({ v: 1, type: 'setQuality', quality });
+    app.setQuality(quality);
     const firstFrameMs = await Promise.race([
       app.firstFrame,
       new Promise<null>((r) => setTimeout(() => r(null), 15_000)),

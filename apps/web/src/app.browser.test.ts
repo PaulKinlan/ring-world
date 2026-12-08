@@ -2,6 +2,7 @@
 // vitest.config.ts runs this cross-origin isolated; vitest.copy.config.ts runs it again
 // without isolation.
 import { setTelemetry } from '@arcward/obs';
+import { Renderer } from '@arcward/render';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type App,
@@ -16,7 +17,17 @@ interface Env {
   message: HTMLElement;
   urls: string[];
   history: Pick<History, 'replaceState' | 'state'>;
-  sent: { kind: string; msg: { type: string; flags?: string[] } }[];
+  sent: {
+    kind: string;
+    msg: {
+      type: string;
+      flags?: string[];
+      quality?: string;
+      dpr?: number;
+      width?: number;
+      height?: number;
+    };
+  }[];
   workers: WorkerFactory;
 }
 
@@ -168,5 +179,87 @@ describe('startApp', () => {
     expect(e.message.dataset.kind).toBe('error');
     expect(e.message.textContent).toBe(NO_WEBGPU_MESSAGE);
     expect(e.sent).toEqual([]);
+  });
+
+  it('honours ?q=low, caps DPR without double-scaling in Renderer.resize, and switches tiers via setQuality', async () => {
+    const e = env();
+    const a = boot(e, '/r/amber-hollow', '?t=0.25&q=low', { dpr: 3 });
+    expect(await a.started).toBe(true);
+    expect(a.quality).toBe('low');
+    expect(e.urls[0]).toBe('/r/amber-hollow?t=0.25&q=low');
+
+    const renderInit = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init');
+    expect(renderInit?.msg.quality).toBe('low');
+    expect(renderInit?.msg.dpr).toBe(1.5);
+
+    const firstResize = await until(() =>
+      e.sent.find((s) => s.kind === 'render' && s.msg.type === 'resize'),
+    );
+    expect(firstResize.msg.dpr).toBe(1.5);
+    expect(firstResize.msg.width).toBe(320);
+    expect(firstResize.msg.height).toBe(200);
+
+    // Feed the exact resize message into a real Renderer to verify resulting framebuffer dimensions.
+    const probe = new OffscreenCanvas(1, 1);
+    const renderer = new Renderer({
+      canvas: probe,
+      flags: new Set(),
+      quality: 'low',
+      view: null,
+      input: null,
+    });
+    await renderer.start();
+    try {
+      renderer.resize(
+        firstResize.msg.width as number,
+        firstResize.msg.height as number,
+        firstResize.msg.dpr as number,
+      );
+      expect(probe.width).toBe(480);
+      expect(probe.height).toBe(300);
+
+      // Switching to high updates render quality, URL ?q=, and re-emits capped 2x resize.
+      a.setQuality('high');
+      expect(a.quality).toBe('high');
+      expect(e.urls.at(-1)).toContain('q=high');
+      const setQ = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'setQuality');
+      expect(setQ?.msg.quality).toBe('high');
+      const highResize = [...e.sent]
+        .reverse()
+        .find((s) => s.kind === 'render' && s.msg.type === 'resize');
+      expect(highResize?.msg.dpr).toBe(2);
+      expect(highResize?.msg.width).toBe(320);
+      expect(highResize?.msg.height).toBe(200);
+
+      renderer.resize(
+        highResize?.msg.width as number,
+        highResize?.msg.height as number,
+        highResize?.msg.dpr as number,
+      );
+      expect(probe.width).toBe(640);
+      expect(probe.height).toBe(400);
+    } finally {
+      renderer.destroy();
+    }
+  });
+
+  it('defaults to high quality, drops invalid ?q=, and persists ?q=low when setQuality switches from default', async () => {
+    const e = env();
+    const a = boot(e, '/r/amber-hollow', '?q=ultra', { dpr: 3 });
+    expect(await a.started).toBe(true);
+    expect(a.quality).toBe('high');
+    expect(e.urls[0]).toBe('/r/amber-hollow');
+    const renderInit = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init');
+    expect(renderInit?.msg.quality).toBe('high');
+    expect(renderInit?.msg.dpr).toBe(2);
+
+    // Switching from default (no ?q= in URL) still records ?q=low in the URL.
+    a.setQuality('low');
+    expect(a.quality).toBe('low');
+    expect(e.urls.at(-1)).toBe('/r/amber-hollow?q=low');
+    const lowResize = [...e.sent]
+      .reverse()
+      .find((s) => s.kind === 'render' && s.msg.type === 'resize');
+    expect(lowResize?.msg.dpr).toBe(1.5);
   });
 });
