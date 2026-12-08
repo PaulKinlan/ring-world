@@ -1,9 +1,9 @@
 // Golden fingerprint cases for `placePlants`: 3 tiles per preset across all 5 ring presets.
 
+import { PLANT_TILE_LEVEL } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64 } from '@arcward/rng';
 import { ringContext } from '../../context/ring-context.ts';
-import { PLANT_TILE_LEVEL } from './contract.ts';
 import { placePlants } from './place.ts';
 
 export interface PlantGoldenCase {

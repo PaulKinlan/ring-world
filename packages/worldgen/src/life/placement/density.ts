@@ -1,7 +1,7 @@
 // Deterministic seeded plant cover and per-species density fields (task `worldgen-plants`).
 // Pure exact arithmetic + @arcward/detmath + @arcward/noise + @arcward/rng only.
 import { type PlantSpecies, plantSpecies } from '@arcward/content';
-import { type MaterialId, TILE_BASE_M } from '@arcward/core';
+import { type MaterialId, PLANT_TILE_LEVEL, TILE_BASE_M } from '@arcward/core';
 import { clamp, dtan, floorMod, lerp, smoothstep } from '@arcward/detmath';
 import { fbm2, type Octaves } from '@arcward/noise';
 import { deriveSeed, seed32 } from '@arcward/rng';
@@ -13,7 +13,6 @@ import {
   sampleProvinceInto,
 } from '../../context/ring-context.ts';
 import { classifyMaterial, heightAt } from '../../terrain/layers.ts';
-import { PLANT_TILE_LEVEL } from './contract.ts';
 
 /** Edge of a level-2 plant placement tile, metres (256 m). */
 export const PLANT_TILE_EDGE_M = TILE_BASE_M * (1 << PLANT_TILE_LEVEL);

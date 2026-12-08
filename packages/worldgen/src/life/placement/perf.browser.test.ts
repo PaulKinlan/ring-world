@@ -1,9 +1,8 @@
 // Chromium performance budget test for `placePlants` (AGENTS.md rule 9: 2 ms budget, fail at 10x = 20 ms).
-import { floorMod, tilesAround } from '@arcward/core';
+import { floorMod, PLANT_TILE_LEVEL, tilesAround } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
-import { PLANT_TILE_LEVEL } from './contract.ts';
 import { placePlants } from './place.ts';
 
 async function bestOf(runs: number, fn: () => number, pauseMs = 25): Promise<number> {

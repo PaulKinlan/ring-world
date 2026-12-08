@@ -3,6 +3,7 @@ import {
   type GenJob,
   type GenResult,
   type MainToGen,
+  PLANT_TILE_LEVEL,
   PROTOCOL_VERSION,
 } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
@@ -10,7 +11,6 @@ import { JobPool } from '@arcward/transport';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { discoverJobHandlers } from '../../worker.ts';
-import { PLANT_TILE_LEVEL, type PlantJob, type PlantJobResult } from './contract.ts';
 import { placePlants } from './place.ts';
 
 const workers: Worker[] = [];
@@ -66,15 +66,16 @@ describe('worldgen plant worker (Chromium)', () => {
 
     const results = await Promise.all(
       keys.map((key, idx) => {
-        const job: PlantJob = { kind: 'genPlants', ringKey: ctx.ringKey, key };
-        return pool.submit(job as unknown as GenJob, idx).result;
+        const job: GenJob = { kind: 'genPlants', ringKey: ctx.ringKey, key };
+        return pool.submit(job, idx).result;
       }),
     );
 
     for (let i = 0; i < keys.length; i++) {
-      const res = results[i] as unknown as PlantJobResult;
+      const res = results[i];
       const key = keys[i] as { level: number; ts: number; tu: number };
-      expect(res.kind).toBe('plants');
+      expect(res?.kind).toBe('plants');
+      if (res?.kind !== 'plants') throw new Error('expected plants result');
       const expected = placePlants(ctx, key);
       expect(res.data.ringKey).toBe(ctx.ringKey);
       expect(res.data.key).toEqual(expected.key);
@@ -89,19 +90,18 @@ describe('worldgen plant worker (Chromium)', () => {
       kind: 'genPlants',
       ringKey: ctx.ringKey,
       key: keys[0] as (typeof keys)[number],
-    } as unknown as GenJob);
+    });
     if (out instanceof Promise) throw new Error('expected sync handler');
-    const resData = (out.result as unknown as Extract<PlantJobResult, { kind: 'plants' }>).data;
-    expect(out.transfer).toEqual([resData.instances.buffer]);
+    expect(out.result.kind).toBe('plants');
+    if (out.result.kind !== 'plants') throw new Error('expected plants result');
+    expect(out.transfer).toEqual([out.result.data.instances.buffer]);
 
     // Check genTreeMesh as well once `worldgen-tree-shapes` (#82) has landed.
     if (handlers.has('genTreeMesh')) {
-      const treeJob = { kind: 'genTreeMesh', ringKey: ctx.ringKey, species: 0, variant: 0 };
-      const treeRes = (await pool.submit(treeJob as unknown as GenJob, 10).result) as unknown as {
-        kind: string;
-        data: { species: number; variant: number; positions: Float32Array };
-      };
+      const treeJob: GenJob = { kind: 'genTreeMesh', ringKey: ctx.ringKey, species: 0, variant: 0 };
+      const treeRes = await pool.submit(treeJob, 10).result;
       expect(treeRes.kind).toBe('treeMesh');
+      if (treeRes.kind !== 'treeMesh') throw new Error('expected treeMesh result');
       expect(treeRes.data.species).toBe(0);
       expect(treeRes.data.variant).toBe(0);
       expect(treeRes.data.positions.length).toBeGreaterThan(0);

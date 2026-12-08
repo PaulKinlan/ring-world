@@ -3,13 +3,12 @@ import type { GenJob, GenResult } from '@arcward/core';
 import type { JobOutput } from '@arcward/transport';
 import type { RingContext } from '../../context/ring-context.ts';
 import type { WorldgenJobHandler } from '../../worker.ts';
-import type { PlantJob, PlantJobResult } from './contract.ts';
 import { placePlants } from './place.ts';
 
-type PlantsJob = Extract<PlantJob, { kind: 'genPlants' }>;
-type PlantsResult = Extract<PlantJobResult, { kind: 'plants' }>;
+type PlantsJob = Extract<GenJob, { kind: 'genPlants' }>;
+type PlantsResult = Extract<GenResult, { kind: 'plants' }>;
 
-export const jobHandler = {
+export const jobHandler: WorldgenJobHandler<PlantsJob, PlantsResult> = {
   kind: 'genPlants',
   handle(ctx: RingContext, job: PlantsJob): JobOutput<PlantsResult> {
     const data = placePlants(ctx, job.key);
@@ -18,4 +17,4 @@ export const jobHandler = {
       transfer: [data.instances.buffer],
     };
   },
-} as unknown as WorldgenJobHandler<GenJob, GenResult>;
+};

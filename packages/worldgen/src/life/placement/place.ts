@@ -1,15 +1,17 @@
 // Deterministic level-2 (256 m) tree placement (task `worldgen-plants`).
 // Places trees inside 4 m jittered cells from `speciesDensity`, sorted by per-plant
 // rank hash and capped at PLANT_TILE_CAP (4,096) keeping lowest ranks.
-import { floorMod, TILE_BASE_M, type TileKey } from '@arcward/core';
-import { hash2, hash3, toUnit } from '@arcward/rng';
-import type { RingContext } from '../../context/ring-context.ts';
 import {
+  floorMod,
   PLANT_FIELD,
   PLANT_INSTANCE_FLOATS,
   PLANT_TILE_LEVEL,
   type PlantTile,
-} from './contract.ts';
+  TILE_BASE_M,
+  type TileKey,
+} from '@arcward/core';
+import { hash2, hash3, toUnit } from '@arcward/rng';
+import type { RingContext } from '../../context/ring-context.ts';
 import {
   type CompiledPlantSpecies,
   createTileProvinceBounds,

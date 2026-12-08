@@ -1,11 +1,18 @@
 import { plantSpecies } from '@arcward/content';
-import { floorMod, TILE_BASE_M, type TileKey, tilesAround } from '@arcward/core';
+import {
+  floorMod,
+  PLANT_FIELD,
+  PLANT_INSTANCE_FLOATS,
+  PLANT_TILE_LEVEL,
+  TILE_BASE_M,
+  type TileKey,
+  tilesAround,
+} from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { hash3 } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../../context/ring-context.ts';
 import { heightAt, materialAt } from '../../terrain/layers.ts';
-import { PLANT_FIELD, PLANT_INSTANCE_FLOATS, PLANT_TILE_LEVEL } from './contract.ts';
 import {
   getPlantContext,
   PLANT_CELL_SIZE_M,

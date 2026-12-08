@@ -18,25 +18,26 @@ Implemented deterministic plant cover fields, per-species density functions, lev
   - Runs Pass 1 (province + cover + clump, keeping `@arcward/noise`'s 4-slot seed cache resident) then Pass 2 (center `heightAt`, `dhds` slope bound before `dhdu`, same-cell `< 0.5 m` collision suppression keeping lower rank), sorts surviving candidates by 32-bit rank hash via non-allocating in-place quicksort/insertion sort, and truncates to `PLANT_TILE_CAP = 4,096`.
 - `job.ts` & `packages/worldgen/src/index.ts`:
   - Exports `jobHandler` for `genPlants` (auto-discovered by `worker.ts`, transferring `[data.instances.buffer]`) and additive re-exports from `src/index.ts`.
-- `contract.ts` (temporary):
-  - Local mirror of `packages/core/src/plants.ts` constants and types while `#80` (`contract-plants` / PR `#308`) awaits final merge; will be deleted and replaced with direct `@arcward/core` imports as soon as `#80` lands on `main`.
+- `@arcward/core` contract integration:
+  - Merged `origin/main` (`d5350c7`, including `#80` / PR `#308`), deleted temporary `contract.ts`, and wired `density.ts`, `place.ts`, `job.ts`, and tests directly to `@arcward/core` (`PLANT_TILE_LEVEL`, `PLANT_INSTANCE_FLOATS`, `PLANT_FIELD`, `PlantTile`, `GenJob`, `GenResult`).
 
 ## Verification & measurements
 
-All checks run on commit prior to merging `#80`:
-- `pnpm exec biome check --write packages/worldgen/src/life/placement/`: clean (12 files checked).
-- `pnpm --filter @arcward/worldgen typecheck`: passed (`tsc --noEmit -p tsconfig.json`, 0 errors).
+All checks re-run after merging `origin/main` (`d5350c7`) and switching to `@arcward/core` imports:
+- `pnpm --filter @arcward/worldgen lint` (`biome check`): clean (`46` files checked).
+- `pnpm --filter @arcward/worldgen typecheck`: passed (`0` errors).
 - `node tools/check/src/cli.ts`: `repo checks passed: layers, imports, determinism, task files, wgsl`.
-- `pnpm --filter @arcward/worldgen test`: **21/21 test files, 53/53 tests passed** in `6.42s` (both `node` and `chromium-isolated`):
+- `pnpm check` (full workspace affected check across 18 packages after `@arcward/core` swap): **51/51 tasks successful**.
+- `pnpm --filter @arcward/worldgen test`: **21/21 test files, 53/53 tests passed** in `6.47s` (both `node` and `chromium-isolated`):
   - `density.test.ts` (4 tests): rim/water/foundation zeros, species altitude/material/slope limits, clearings vs forests, province transitions, `groundcover` returning 0.
   - `place.test.ts` (7 tests): determinism & `RangeError` on non-level-2 keys; invariants over 600 tiles (`small` + `wrecked`); neighbour-tile & `ts = 0` wrap `>= 0.5 m` separation; `1 km x 1 km` integrated `speciesDensity` vs placed count within `10%`; quadrant distribution across `25%`/`50%` rank prefixes; explicit `4,096`-tree cap & lowest-rank retention test.
   - `golden.test.ts` & `golden.browser.test.ts`: bit-for-bit identical `fingerprint64` hashes across 15 tiles (`wrap`, `forest`, `edge` × all 5 presets: `bishop`, `great`, `orbital`, `small`, `tuned`) in Node and Chromium.
   - `worker.browser.test.ts` (1 test): real Web Worker `JobPool` `genPlants` dispatch & byte-exact match against `placePlants`.
   - `perf.browser.test.ts` (Chromium `bestOf(5)` over 4 populated land tiles, real budget `2 ms/tile`, test threshold `10x = 20 ms`):
-    - `great`: **1.785 ms/tile**
-    - `orbital`: **0.871 ms/tile**
+    - `great`: **1.789 ms/tile**
+    - `orbital`: **0.884 ms/tile**
     - `small`: **0.555 ms/tile**
-    - `tuned`: **1.535 ms/tile**
+    - `tuned`: **1.545 ms/tile**
 
 ## Top-down 1 km x 1 km forest sample (`presets.tuned`, `plant-prefix`, tiles `ts = 2109..2112`, `tu = 5..8`)
 
