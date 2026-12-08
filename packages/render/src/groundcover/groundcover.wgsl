@@ -108,7 +108,13 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let across = vec2<f32>(-facing.y, facing.x);
 
   let spreadR = radialScale * (0.04 + 0.09 * br1);
-  let rootOffset = vec2<f32>(cos(bAngle + 0.9), sin(bAngle + 0.9)) * spreadR;
+  // cos/sin(bAngle + 0.9) via trig addition identity (saves 2 trig calls per blade vertex).
+  const COS_09: f32 = 0.62160997;
+  const SIN_09: f32 = 0.78332691;
+  let rootOffset = vec2<f32>(
+    facing.x * COS_09 - facing.y * SIN_09,
+    facing.y * COS_09 + facing.x * SIN_09,
+  ) * spreadR;
   let bladeS = rootDs + rootOffset.x;
   let bladeU = rootDu + rootOffset.y;
 
@@ -117,16 +123,20 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   // bladeS / bladeU are relative to the floating origin; params.wind holds the phase of each
   // term at that origin, so a blade sways the same before and after a rebase.
-  let windStr = params.worldParams.y;
-  let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
-  let gust = sin(windArg.x);
-  let wave = sin(windArg.y + gust * 1.35);
-  let flutter = cos(windArg.z) * 0.2;
-  let windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv * lv * bladeHeight;
+  var windDisp: f32 = 0.0;
+  let lv2 = lv * lv;
+  if (lv > 0.0) {
+    let windStr = params.worldParams.y;
+    let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+    let gust = sin(windArg.x);
+    let wave = sin(windArg.y + gust * 1.35);
+    let flutter = cos(windArg.z) * 0.2;
+    windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv2 * bladeHeight;
+  }
 
   let localS = across.x * side * w + facing.x * windDisp;
   let localU = across.y * side * w + facing.y * windDisp;
-  let localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv * lv * (0.55 + 0.55 * br0));
+  let localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv2 * (0.55 + 0.55 * br0));
 
   let slopeLift = dot(slope, rootOffset);
   let wpS = bladeS + localS;
@@ -151,18 +161,18 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     (wpH - camH) + dsCam * (s2 * sinHalf) - 2.0 * wpH * (sinHalf * sinHalf),
   );
 
-  let bladeLocalN = normalize(vec3<f32>(
+  let bladeLocalN = vec3<f32>(
     -facing.x * 0.35 + across.x * side * 0.25,
     -facing.y * 0.35 + across.y * side * 0.25,
     0.88,
-  ));
+  ) * inverseSqrt(0.8969 + 0.0625 * side * side);
   let terrainLocalN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   let blendedLocalN = normalize(mix(bladeLocalN, terrainLocalN, 0.55));
-  let worldN = normalize(vec3<f32>(
+  let worldN = vec3<f32>(
     blendedLocalN.x * cosTheta - blendedLocalN.z * sinTheta,
     blendedLocalN.y,
     blendedLocalN.x * sinTheta + blendedLocalN.z * cosTheta,
-  ));
+  );
 
   let bladeCol = mix(rootCol, foliageCol * mix(0.86, 1.18, br1), smoothstep(0.0, 0.45, lv));
   let ao = mix(0.55, 1.12, sqrt(lv)) * mix(1.0, 0.92, 1.0 - fade);
@@ -185,8 +195,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (nDotV < 0.0) {
     N = normalize(N - 1.4 * nDotV * V);
   }
-  N.z = max(N.z, 0.28);
-  N = normalize(N);
+  if (N.z < 0.28) {
+    N.z = 0.28;
+    N = normalize(N);
+  }
 
   let L = normalize(frame.sunDir.xyz);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
@@ -195,19 +207,27 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ao = in.shading.y;
   let bloomAccent = in.shading.z;
 
-  let ndotl = max(dot(N, L), 0.0);
-  let wrapDiffuse = max(0.0, (dot(N, L) + 0.65) / 1.65);
+  let rawNdotL = dot(N, L);
+  let ndotl = max(rawNdotL, 0.0);
+  let wrapDiffuse = max(0.0, (rawNdotL + 0.65) * (1.0 / 1.65));
 
-  let H = normalize(L + V);
-  let ndoth = max(dot(N, H), 0.0);
-  let h2 = ndoth * ndoth;
-  let h4 = h2 * h2;
-  let h16 = h4 * h4 * h4 * h4;
-  let spec = sunCol * (h16 * 0.06 * sunVis * lv);
+  var spec = vec3<f32>(0.0);
+  var translucent = vec3<f32>(0.0);
+  if (sunVis > 1e-4 && lv > 1e-4) {
+    let H = normalize(L + V);
+    let ndoth = max(dot(N, H), 0.0);
+    let h2 = ndoth * ndoth;
+    let h4 = h2 * h2;
+    let h8 = h4 * h4;
+    let h16 = h8 * h8;
+    spec = sunCol * (h16 * 0.06 * sunVis * lv);
 
-  let backDot = max(dot(-V, L), 0.0);
-  let backPow = backDot * backDot * backDot;
-  let translucent = in.col * vec3<f32>(1.1, 1.25, 0.55) * sunCol * (backPow * sunVis * 0.55 * lv);
+    let backDot = max(dot(-V, L), 0.0);
+    if (backDot > 1e-4) {
+      let backPow = backDot * backDot * backDot;
+      translucent = in.col * vec3<f32>(1.1, 1.25, 0.55) * sunCol * (backPow * sunVis * 0.55 * lv);
+    }
+  }
 
   let rawLuma = dot(in.col, vec3<f32>(0.2126, 0.7152, 0.0722));
   let brightTrim = mix(1.0, 0.85, smoothstep(0.28, 0.58, rawLuma)) * (1.0 + 0.05 * bloomAccent * lv);

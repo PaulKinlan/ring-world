@@ -33,6 +33,7 @@ import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
+import { dismountCraft, isCraftMounted } from './craft/state.ts';
 import { setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -40,6 +41,12 @@ import {
   isFullRingSpec,
   placePlayer,
 } from './player/system.ts';
+import {
+  CRASH_REPLAY_FLAG,
+  captureCrashReplayAnchor,
+  encodeCrashReplay,
+  InputRingBuffer,
+} from './replay/index.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -60,6 +67,7 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setWaypoint',
   'clearWaypoint',
   'repairArtificialSegment',
+  'exportCrashReplay',
   'snapshot',
 ];
 
@@ -75,6 +83,7 @@ interface Running {
   input: SnapshotReader;
   view: SnapshotWriter;
   loop: TickLoop;
+  replay: InputRingBuffer | null;
   timer: ReturnType<typeof setTimeout> | undefined;
   stopped: boolean;
 }
@@ -126,14 +135,59 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     });
   }
 
+  function resetReplayAnchor(r: Running): void {
+    if (!r.replay || !r.world.ring) return;
+    r.replay.reset(captureCrashReplayAnchor(r.world, consumed));
+  }
+
+  function emitReplaySnapshot(r: Running, id: number): void {
+    if (!r.replay?.hasAnchor) {
+      channel.send({ v: 1, type: 'crashReplay', id, encoded: '', byteLength: 0 });
+      return;
+    }
+    const encoded = encodeCrashReplay(r.replay.snapshot());
+    channel.send({ v: 1, type: 'crashReplay', id, encoded, byteLength: encoded.length });
+  }
+
   function tickOnce(r: Running): void {
-    const { world } = r;
+    const { world, replay } = r;
     // Read into scratch and keep it only if the read was consistent: a failed read may
     // leave a partly written (torn) state, and the last good input is better than that.
     if (r.input.read(readInput, scratchInput)) copyInput(scratchInput, inputState);
+    const prevConsumedX = replay ? consumed.x : 0;
+    const prevConsumedY = replay ? consumed.y : 0;
+    const prevWheel = replay
+      ? world.input.primed
+        ? world.input.cur.wheelAccum
+        : inputState.wheelAccum
+      : 0;
     const t0 = performance.now();
     const span = obs.begin('sim.tick');
-    stepWorld(world, r.systems, inputState, consumed, TICK_S);
+    if (replay) {
+      try {
+        stepWorld(world, r.systems, inputState, consumed, TICK_S);
+      } catch (err) {
+        obs.end(span);
+        if (replay.hasAnchor) emitReplaySnapshot(r, 0);
+        throw err;
+      }
+      if (world.ring) {
+        if (!replay.hasAnchor) {
+          resetReplayAnchor(r);
+        } else {
+          replay.record(
+            world,
+            inputState,
+            consumed.x - prevConsumedX,
+            consumed.y - prevConsumedY,
+            inputState.wheelAccum - prevWheel,
+            TICK_S,
+          );
+        }
+      }
+    } else {
+      stepWorld(world, r.systems, inputState, consumed, TICK_S);
+    }
     obs.end(span);
     tickHist.add(performance.now() - t0);
     writeViewSnapshot(r);
@@ -167,12 +221,14 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
           name: 'view',
           ports: [msg.snapshotPort],
         });
+    const replayEnabled = msg.flags.includes(CRASH_REPLAY_FLAG);
     run = {
       world: createWorld(msg.flags),
       systems: discoverSystems(),
       input,
       view,
       loop: new TickLoop(TICK_HZ),
+      replay: replayEnabled ? new InputRingBuffer() : null,
       timer: undefined,
       stopped: false,
     };
@@ -209,15 +265,22 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
           : { altM: m.altM, maxSearchRadiusM: searchM },
       );
     }
+    resetReplayAnchor(run);
   });
   channel.on('setTimeScale', (m) => {
-    if (run) setTimeScale(run.world.clock, m.x);
+    if (!run) return;
+    setTimeScale(run.world.clock, m.x);
+    resetReplayAnchor(run);
   });
   channel.on('setTime', (m) => {
-    if (run) setTime(run.world.clock, m.timeS);
+    if (!run) return;
+    setTime(run.world.clock, m.timeS);
+    resetReplayAnchor(run);
   });
   channel.on('teleport', (m) => {
-    if (run) teleport(run.world, m.pos, m.look);
+    if (!run) return;
+    teleport(run.world, m.pos, m.look);
+    resetReplayAnchor(run);
   });
   function applyDebugHop(r: Running, hop: DebugHop): void {
     const { world } = r;
@@ -227,6 +290,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
     switch (hop.kind) {
       case 'ground':
+        if (isCraftMounted(world)) dismountCraft(world);
         dryWaterState(getWaterState(world));
         placePlayer(
           world,
@@ -258,7 +322,9 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   }
 
   channel.on('setMode', (m) => {
-    if (run) setMode(run.world, m.mode);
+    if (!run) return;
+    setMode(run.world, m.mode);
+    resetReplayAnchor(run);
   });
   channel.on('setFlySpeed', (m) => {
     if (!run || !Number.isFinite(m.speedLog10)) return;
@@ -269,12 +335,17 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       run.world.input.cur.wheelAccum = inputState.wheelAccum;
     }
     setFlySpeed(run.world.fly, m.speedLog10);
+    resetReplayAnchor(run);
   });
   channel.on('debugHop', (m) => {
-    if (run) applyDebugHop(run, m);
+    if (!run) return;
+    applyDebugHop(run, m);
+    resetReplayAnchor(run);
   });
   channel.on('followPath', (m) => {
-    if (run) startPath(run.world, m.keyframes);
+    if (!run) return;
+    startPath(run.world, m.keyframes);
+    resetReplayAnchor(run);
   });
   channel.on('loadAtlas', (m) => {
     if (!run) return;
@@ -291,6 +362,13 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     if (run?.world.ring?.light?.kind !== 'artificial') return;
     const { mask, changed } = repairArtificialSegment(run.world, m.segmentIndex);
     if (changed) channel.send({ v: 1, type: 'artificialRepairs', repairedMask: mask });
+  });
+  channel.on('exportCrashReplay', (m) => {
+    if (!run) {
+      channel.send({ v: 1, type: 'crashReplay', id: m.id, encoded: '', byteLength: 0 });
+      return;
+    }
+    emitReplaySnapshot(run, m.id);
   });
 
   return {

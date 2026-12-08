@@ -36,7 +36,11 @@ function memoryStorage(): Storage {
   };
 }
 
-function makeHub(session: string, address = 'seed:00000000000000ff/tavu/10,20') {
+function makeHub(
+  session: string,
+  address = 'seed:00000000000000ff/tavu/10,20',
+  allowCrashReplayUpload = false,
+) {
   initObs({ thread: 'main', dev: false });
   const ctx: ObsContext = {
     build: 'test',
@@ -60,6 +64,7 @@ function makeHub(session: string, address = 'seed:00000000000000ff/tavu/10,20') 
     flushMs: 60_000,
     telemetry: false,
     observePage: false,
+    allowCrashReplayUpload,
   });
   hub.addSink(sink);
   return { hub, records };
@@ -383,5 +388,87 @@ describe('watchUncleanExit (unit)', () => {
       locks: null,
     });
     expect(() => stopBroken()).not.toThrow();
+  });
+
+  it('stores and emits crash replays only when attachCrashReplay is opted in and sanitizes payloads (#181)', () => {
+    const clock = 1_700_000_020_000;
+
+    // 1. Default (attachCrashReplay off): never writes replay and strips replay on emitted unclean-exit.
+    const defaultStorage = memoryStorage();
+    defaultStorage.setItem(
+      `${MARKER_PREFIX}dead-default`,
+      JSON.stringify({
+        v: 1,
+        session: 'dead-1',
+        address: 'seed:01',
+        at: clock - DEFAULT_STALE_MS - 1000,
+        replay: 'QUJDREVGR0hJ',
+      }),
+    );
+    const { hub: h1, records: r1 } = makeHub('s1');
+    activeHub = h1;
+    stops.push(
+      watchUncleanExit(h1, {
+        storage: defaultStorage,
+        target: new EventTarget(),
+        locks: null,
+        now: () => clock,
+        tabId: 'live-1',
+        getCrashReplay: () => 'U0hPVUxEX05PVF9XUklURQ',
+      }),
+    );
+    h1.flush();
+    const ownDefault = parseMarker(defaultStorage.getItem(`${MARKER_PREFIX}live-1`) ?? '');
+    expect(ownDefault?.replay).toBeUndefined();
+    const ev1 = r1.find((r) => r.k === 'event' && r.n === 'session.unclean-exit');
+    expect(ev1?.k === 'event' && ev1.d?.replay).toBeUndefined();
+    for (const s of stops.splice(0)) s();
+    h1.stop();
+    activeHub = undefined;
+    stopObs();
+
+    // 2. Opted in (`attachCrashReplay: true`): writes sanitized base64url replay and emits it on dead marker.
+    const optStorage = memoryStorage();
+    optStorage.setItem(
+      `${MARKER_PREFIX}dead-opt`,
+      JSON.stringify({
+        v: 1,
+        session: 'dead-2',
+        address: 'seed:02',
+        at: clock - DEFAULT_STALE_MS - 1000,
+        replay: 'QVJBUkFCQ0RFRg',
+      }),
+    );
+    const { hub: h2, records: r2 } = makeHub('s2', undefined, true);
+    activeHub = h2;
+    stops.push(
+      watchUncleanExit(h2, {
+        storage: optStorage,
+        target: new EventTarget(),
+        locks: null,
+        now: () => clock,
+        tabId: 'live-2',
+        attachCrashReplay: true,
+        getCrashReplay: () => 'VkFMSURfUkVwbGF5LTFfMg',
+      }),
+    );
+    h2.flush();
+    const ownOpt = parseMarker(optStorage.getItem(`${MARKER_PREFIX}live-2`) ?? '');
+    expect(ownOpt?.replay).toBe('VkFMSURfUkVwbGF5LTFfMg');
+    const ev2 = r2.find((r) => r.k === 'event' && r.n === 'session.unclean-exit');
+    expect(ev2?.k === 'event' && ev2.d?.replay).toBe('QVJBUkFCQ0RFRg');
+
+    // Corrupt / non-base64url replay in parseMarker is dropped without invalidating the marker.
+    const parsedBad = parseMarker(
+      JSON.stringify({
+        v: 1,
+        session: 's',
+        address: 'seed:03',
+        at: clock,
+        replay: 'has spaces and email@example.com',
+      }),
+    );
+    expect(parsedBad?.session).toBe('s');
+    expect(parsedBad?.replay).toBeUndefined();
   });
 });

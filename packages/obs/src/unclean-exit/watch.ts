@@ -20,12 +20,24 @@ export interface UncleanExitMemory {
   [metric: string]: number | undefined;
 }
 
+const MAX_REPLAY_CHARS = 3584;
+const REPLAY_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function sanitizeReplay(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (raw.length === 0 || raw.length > MAX_REPLAY_CHARS) return undefined;
+  if (!REPLAY_BASE64URL_RE.test(raw)) return undefined;
+  return raw;
+}
+
 export interface UncleanExitMarker {
   v: 1;
   session: string;
   address: string;
   at: number;
   memory?: UncleanExitMemory;
+  /** Optional sanitized base64url crash replay (`?flags=crash-replay` in dev/preview only). */
+  replay?: string;
 }
 
 /** Minimal Web Locks subset used to distinguish live sibling tabs from dead crashed tabs. */
@@ -56,6 +68,14 @@ export interface UncleanExitOptions {
   now?: () => number;
   /** Unique per-tab marker id (default: random). */
   tabId?: string;
+  /**
+   * Optional provider returning a compact sanitized base64url crash replay (`<= 3,584 B`).
+   * Stored in the marker and emitted on `session.unclean-exit` ONLY when `attachCrashReplay`
+   * is explicitly true (dev/preview `?flags=crash-replay`; never in production).
+   */
+  getCrashReplay?: () => string | undefined;
+  /** Explicit opt-in gate for storing/emitting `replay` on unclean-exit markers. Default false. */
+  attachCrashReplay?: boolean;
 }
 
 interface ChromePerformanceMemory {
@@ -111,12 +131,15 @@ export function parseMarker(raw: string): UncleanExitMarker | undefined {
     if (hasAny) memory = clean;
   }
 
+  const replay = sanitizeReplay(obj.replay);
+
   return {
     v: 1,
     session: obj.session,
     address: obj.address,
     at: obj.at,
     ...(memory ? { memory } : {}),
+    ...(replay ? { replay } : {}),
   };
 }
 
@@ -148,14 +171,17 @@ export function writeHeartbeatMarker(
   address: string,
   at: number,
   trackedMem: Record<string, number>,
+  replay?: string,
 ): void {
   const memory = readMemorySnapshot(trackedMem);
+  const cleanReplay = sanitizeReplay(replay);
   const marker: UncleanExitMarker = {
     v: 1,
     session,
     address,
     at,
     ...(memory ? { memory } : {}),
+    ...(cleanReplay ? { replay: cleanReplay } : {}),
   };
   safeSet(storage, key, JSON.stringify(marker));
 }
@@ -198,12 +224,14 @@ function safeRemove(storage: Storage, key: string): void {
   }
 }
 
-function emitUncleanExit(marker: UncleanExitMarker): void {
+function emitUncleanExit(marker: UncleanExitMarker, attachReplay = false): void {
+  const replay = attachReplay ? sanitizeReplay(marker.replay) : undefined;
   obs.event('session.unclean-exit', {
     session: marker.session,
     address: scrubText(marker.address),
     at: marker.at,
     ...(marker.memory ? { memory: marker.memory } : {}),
+    ...(replay ? { replay } : {}),
   });
 }
 
@@ -229,6 +257,8 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
   const now = opts.now ?? nowEpoch;
   const tabId = opts.tabId ?? makeTabId();
   const myKey = `${MARKER_PREFIX}${tabId}`;
+  const attachCrashReplay = opts.attachCrashReplay === true;
+  const getCrashReplay = attachCrashReplay ? opts.getCrashReplay : undefined;
 
   let stopped = false;
   let hidden = false;
@@ -285,6 +315,14 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
     const t = Math.round(now());
     if (!force && t - lastBeatAt < intervalMs) return;
     lastBeatAt = t;
+    let replay: string | undefined;
+    if (getCrashReplay) {
+      try {
+        replay = sanitizeReplay(getCrashReplay());
+      } catch {
+        replay = undefined;
+      }
+    }
     writeHeartbeatMarker(
       storage as Storage,
       myKey,
@@ -292,6 +330,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
       hub.ctx.address,
       t,
       trackedMem,
+      replay,
     );
   }
 
@@ -325,7 +364,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
     const age = now() - marker.at;
     if (age >= staleMs) {
       safeRemove(storage as Storage, key);
-      emitUncleanExit(marker);
+      emitUncleanExit(marker, attachCrashReplay);
       return;
     }
     // Fresh marker without Web Locks: wait until it would become stale, then re-check whether
@@ -343,7 +382,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
       }
       if (now() - latest.at >= staleMs) {
         safeRemove(storage as Storage, key);
-        emitUncleanExit(latest);
+        emitUncleanExit(latest, attachCrashReplay);
       }
     }, waitMs);
     pendingRechecks.add(id);
@@ -361,7 +400,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
       if (raw === null) return;
       safeRemove(storage as Storage, key);
       const marker = parseMarker(raw);
-      if (marker) emitUncleanExit(marker);
+      if (marker) emitUncleanExit(marker, attachCrashReplay);
     };
 
     try {

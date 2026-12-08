@@ -1,0 +1,137 @@
+// Pure zero-DOM formatting and cycling helpers for the Craft HUD panel (`?flags=craft`, #331).
+import { CRAFT_TIERS, type CraftTelemetry, type CraftTier } from '@arcward/core';
+import { formatModeAltitude, formatModeSpeed } from '../mode/format.ts';
+
+export interface CraftTierOption {
+  readonly id: CraftTier;
+  readonly label: string;
+  readonly hint: string;
+}
+
+export const CRAFT_TIER_OPTIONS: readonly CraftTierOption[] = [
+  {
+    id: 'none',
+    label: 'Foot',
+    hint: 'On foot · select Suit, Flycycle, or Ship · G cycles',
+  },
+  {
+    id: 'suit',
+    label: 'Suit',
+    hint: 'Suit dash · jump twice (Space) in mid-air · G cycles',
+  },
+  {
+    id: 'flycycle',
+    label: 'Flycycle',
+    hint: 'WASD carve · Space/C trim & hop · Shift boost · G cycles',
+  },
+  {
+    id: 'ship',
+    label: 'Ship',
+    hint: 'WASD thrust · Space/C climb · Shift burn to vacuum · G cycles',
+  },
+];
+
+const TIER_BY_ID: Readonly<Record<CraftTier, CraftTierOption>> = {
+  none: CRAFT_TIER_OPTIONS[0] as CraftTierOption,
+  suit: CRAFT_TIER_OPTIONS[1] as CraftTierOption,
+  flycycle: CRAFT_TIER_OPTIONS[2] as CraftTierOption,
+  ship: CRAFT_TIER_OPTIONS[3] as CraftTierOption,
+};
+
+/** Returns a safe default `CraftTelemetry` baseline for optimistic transitions. */
+export function defaultCraftTelemetry(tier: CraftTier, reducedMotion = false): CraftTelemetry {
+  const safeTier: CraftTier = tier in TIER_BY_ID ? tier : 'none';
+  return {
+    tier: safeTier,
+    mounted: safeTier === 'flycycle' || safeTier === 'ship',
+    speedMps: 0,
+    velS: 0,
+    velU: 0,
+    velH: 0,
+    altAglM: 0,
+    energy: 1,
+    boostActive: false,
+    overWater: false,
+    grounded: true,
+    airDensity: 1,
+    effectiveG: 1,
+    rollRad: 0,
+    reducedMotion,
+  };
+}
+
+/** Human label for a craft tier (`Foot`, `Suit`, `Flycycle`, `Ship`). */
+export function craftTierLabel(tier: CraftTier): string {
+  return (TIER_BY_ID[tier] ?? TIER_BY_ID.none).label;
+}
+
+/** Concise control hint for the active craft tier. */
+export function craftTierHint(tier: CraftTier): string {
+  return (TIER_BY_ID[tier] ?? TIER_BY_ID.none).hint;
+}
+
+/** Cycles cleanly through `CRAFT_TIERS`: `none -> suit -> flycycle -> ship -> none`. */
+export function nextCraftTier(current: CraftTier): CraftTier {
+  const idx = CRAFT_TIERS.indexOf(current);
+  if (idx < 0) return 'suit';
+  return CRAFT_TIERS[(idx + 1) % CRAFT_TIERS.length] ?? 'none';
+}
+
+/** Formats local speed with spinward (`+s`) / anti-spin (`-s`) motion indicator. */
+export function formatCraftSpeed(input: Pick<CraftTelemetry, 'speedMps' | 'velS'>): string {
+  const speed = Number.isFinite(input.speedMps) ? Math.max(0, input.speedMps) : 0;
+  const base = formatModeSpeed(speed);
+  if (speed < 0.5 || !Number.isFinite(input.velS) || Math.abs(input.velS) < 0.5) return base;
+  return input.velS > 0 ? `${base} · +s Spin` : `${base} · -s Anti`;
+}
+
+/** Formats height above ground level or water surface skim indicator. */
+export function formatCraftAltitude(input: Pick<CraftTelemetry, 'altAglM' | 'overWater'>): string {
+  const alt = formatModeAltitude(Number.isFinite(input.altAglM) ? Math.max(0, input.altAglM) : 0);
+  return input.overWater ? `${alt} · Water` : `${alt} AGL`;
+}
+
+/** Formats apparent outward acceleration (`g`), highlighting orbital spin-cancellation float. */
+export function formatCraftGravity(input: Pick<CraftTelemetry, 'effectiveG' | 'mounted'>): string {
+  const g = Number.isFinite(input.effectiveG) ? Math.max(0, input.effectiveG) : 1;
+  if (input.mounted && g < 0.05) return '0.00 g · Orbital float';
+  return `${g.toFixed(2)} g`;
+}
+
+/** Formats relative air density cleanly from sea level through upper atmosphere to vacuum. */
+export function formatCraftAtmosphere(airDensity: number): string {
+  if (!Number.isFinite(airDensity)) return '1.00 atm';
+  const rho = Math.max(0, airDensity);
+  if (rho <= 0.001) return 'Vacuum · Ballistic';
+  if (rho < 0.25) return `${rho.toFixed(2)} atm · Thin air`;
+  return `${rho.toFixed(2)} atm`;
+}
+
+export interface CraftEnergyView {
+  readonly pct: number;
+  readonly text: string;
+  readonly status: 'Boosting' | 'Ready' | 'Recharging' | 'Low';
+}
+
+/** Formats boost capacitor percentage and accessible status text. */
+export function formatCraftEnergy(energy: number, boostActive: boolean): CraftEnergyView {
+  const clamped = Number.isFinite(energy) ? Math.min(1, Math.max(0, energy)) : 1;
+  const pct = Math.round(clamped * 100);
+  const status: CraftEnergyView['status'] = boostActive
+    ? 'Boosting'
+    : pct >= 99
+      ? 'Ready'
+      : pct < 35
+        ? 'Low'
+        : 'Recharging';
+  return { pct, status, text: `${pct}% · ${status}` };
+}
+
+/** Formats first-person comfort bank angle in degrees. */
+export function formatCraftRoll(rollRad: number, reducedMotion: boolean): string {
+  if (!Number.isFinite(rollRad)) return '0° level';
+  const deg = Math.round((rollRad * 180) / Math.PI);
+  if (Object.is(deg, -0) || deg === 0) return '0° level';
+  const signed = `${deg > 0 ? '+' : ''}${deg}°`;
+  return reducedMotion ? `${signed} calm` : signed;
+}
