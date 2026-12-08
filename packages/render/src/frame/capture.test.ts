@@ -51,4 +51,21 @@ describe('one-shot frame capture helpers (#251)', () => {
     ]);
     expect(() => unpackReadbackRows(src, 2, 2, 4, false)).toThrow(RangeError);
   });
+
+  it('rejects non-finite, non-positive, and truncated readback inputs (#724)', () => {
+    expect(() => alignedBytesPerRow(0)).toThrow(RangeError);
+    expect(() => alignedBytesPerRow(-4)).toThrow(RangeError);
+    expect(() => alignedBytesPerRow(1.5)).toThrow(RangeError);
+    expect(() => alignedBytesPerRow(Number.NaN)).toThrow(RangeError);
+    expect(() => alignedBytesPerRow(Number.POSITIVE_INFINITY)).toThrow(RangeError);
+
+    const buf = new Uint8Array(512);
+    expect(() => unpackReadbackRows(buf, 0, 2, 256, false)).toThrow(RangeError);
+    expect(() => unpackReadbackRows(buf, 2, 0, 256, false)).toThrow(RangeError);
+    expect(() => unpackReadbackRows(buf, Number.NaN, 2, 256, false)).toThrow(RangeError);
+    expect(() => unpackReadbackRows(buf, 2, 2, Number.NaN, false)).toThrow(RangeError);
+    // Truncated buffer: 2 rows at stride 256 require 256 + 8 = 264 bytes.
+    expect(() => unpackReadbackRows(new Uint8Array(260), 2, 2, 256, false)).toThrow(RangeError);
+    expect(() => unpackReadbackRows(new Uint8Array(260), 2, 2, 256, true)).toThrow(RangeError);
+  });
 });

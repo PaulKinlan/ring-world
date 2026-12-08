@@ -1,0 +1,175 @@
+import type { RingSpec } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import { createWaterPass, type WaterFrameContext } from './pass.ts';
+import { generateSyntheticWaterTile } from './synthetic.ts';
+
+const ring = {
+  radiusM: 1e6,
+  widthM: 50_000,
+  circumferenceM: 64 * 100_000,
+  rimWallHeightM: 1000,
+  gravityG: 1,
+  star: { colorRGB: [1, 0.96, 0.9], angularRadiusRad: 0.005 },
+} as unknown as RingSpec;
+
+describe('WaterPass lifecycle & non-finite guards (#728)', () => {
+  it('fences mid-init destroy(), cleans partial allocation failures, and blocks NaN GPU uploads', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const makeMockDevice = (opts?: { deferPipelines?: boolean; failOnBufferCall?: number }) => {
+        const textures: Array<{ label: string; destroyed: boolean }> = [];
+        const buffers: Array<{ label: string; destroyed: boolean }> = [];
+        const writtenFloats: Float32Array[] = [];
+        const resolveGates: Array<() => void> = [];
+        let bufCalls = 0;
+
+        const device = {
+          limits: { maxTextureArrayLayers: 16 },
+          createSampler: vi.fn(() => ({}) as GPUSampler),
+          createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+          createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+          createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+          createRenderPipelineAsync: vi.fn(async () => {
+            if (opts?.deferPipelines) {
+              await new Promise<void>((resolve) => {
+                resolveGates.push(resolve);
+              });
+            }
+            return {} as GPURenderPipeline;
+          }),
+          createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+          createTexture: vi.fn((desc: { label?: string }) => {
+            const rec = { label: desc.label ?? '', destroyed: false };
+            textures.push(rec);
+            return {
+              createView: () => ({}) as GPUTextureView,
+              destroy: () => {
+                rec.destroyed = true;
+              },
+            } as unknown as GPUTexture;
+          }),
+          createBuffer: vi.fn((desc: { label?: string }) => {
+            bufCalls++;
+            if (opts?.failOnBufferCall && bufCalls === opts.failOnBufferCall) {
+              throw new Error('water buffer oom');
+            }
+            const rec = { label: desc.label ?? '', destroyed: false };
+            buffers.push(rec);
+            return {
+              destroy: () => {
+                rec.destroyed = true;
+              },
+            } as unknown as GPUBuffer;
+          }),
+          queue: {
+            writeBuffer: vi.fn(
+              (_buf: GPUBuffer, _off: number, src: ArrayBufferView | ArrayBuffer) => {
+                if (src instanceof Float32Array) {
+                  writtenFloats.push(new Float32Array(src));
+                }
+              },
+            ),
+            writeTexture: vi.fn(),
+          },
+        } as unknown as GPUDevice;
+        return { device, textures, buffers, writtenFloats, resolveGates };
+      };
+
+      // 1. Mid-init destroy() cancels before allocating cache textures or buffers (zero leaks, zero zombie pipelines).
+      const deferred = makeMockDevice({ deferPipelines: true });
+      const pass1 = createWaterPass({ cacheCapacity: Number.NaN, windWaveGain: Number.NaN });
+      const initPromise = pass1.init(deferred.device, ring);
+      expect(deferred.resolveGates).toHaveLength(3);
+      pass1.destroy();
+      for (const resolve of deferred.resolveGates) resolve();
+      await initPromise;
+      expect(deferred.textures).toHaveLength(0);
+      expect(deferred.buffers).toHaveLength(0);
+      expect(pass1.stats.capacity).toBe(0);
+
+      // 2. Partial post-await allocation failure cleans up cache textures and already-created buffers.
+      const failing = makeMockDevice({ failOnBufferCall: 4 });
+      const pass2 = createWaterPass({ cacheCapacity: 4.9 });
+      await expect(pass2.init(failing.device, ring)).rejects.toThrow('water buffer oom');
+      expect(failing.textures.length).toBeGreaterThan(0);
+      expect(failing.textures.every((t) => t.destroyed)).toBe(true);
+      expect(failing.buffers.length).toBe(3);
+      expect(failing.buffers.every((b) => b.destroyed)).toBe(true);
+
+      // 3. Finite uniform uploads even when setters/ctx carry NaN, and full cleanup on destroy().
+      const ok = makeMockDevice();
+      const pass3 = createWaterPass({
+        cacheCapacity: 4,
+        farFadeStartM: Number.NaN,
+        farFadeEndM: Number.NaN,
+        flowCycleS: Number.NaN,
+        flowStrengthM: Number.NaN,
+      });
+      await pass3.init(ok.device, ring);
+      pass3.setWindWaveGain(Number.NaN);
+      pass3.setFarFade(Number.NaN, Number.NaN);
+      pass3.setUnderwaterDepth(Number.NaN);
+      pass3.setAnimationTime(Number.NaN);
+
+      const tile = generateSyntheticWaterTile(
+        ring,
+        'r:w',
+        { level: 0, ts: 0, tu: 0 },
+        'river-bend',
+      );
+      expect(pass3.upsertTile(tile)).toBe(true);
+
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const ctx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 128,
+        height: 64,
+        quality: 'high',
+        timeS: Number.NaN,
+        ring,
+        origin: { absS: 0, u: 0 },
+        view: { ts0: 0, s: 0, u: 0, h: 10 },
+      } as unknown as WaterFrameContext;
+      pass3.encode(ctx);
+      expect(pass3.stats.drawnTiles).toBe(1);
+      expect(Number.isFinite(pass3.stats.underwaterDepthM)).toBe(true);
+      for (const arr of ok.writtenFloats) {
+        for (let i = 0; i < arr.length; i++) {
+          expect(Number.isFinite(arr[i])).toBe(true);
+        }
+      }
+
+      // Non-finite origin skips cleanly without uploading NaN.
+      pass3.encode({ ...ctx, origin: { absS: Number.NaN, u: 0 } } as unknown as WaterFrameContext);
+      expect(pass3.stats.drawnTiles).toBe(0);
+
+      pass3.destroy();
+      expect(ok.textures.every((t) => t.destroyed)).toBe(true);
+      expect(ok.buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

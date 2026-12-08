@@ -139,7 +139,10 @@ export const RENDER_TARGET_NAMES = Object.keys(RENDER_TARGETS) as readonly Rende
  * agree on the rounding.
  */
 export function renderTargetExtent(basisPx: number, scale: number): number {
-  return Math.max(1, Math.ceil(basisPx * scale));
+  if (!Number.isFinite(basisPx) || !Number.isFinite(scale)) return 1;
+  const scaled = basisPx * scale;
+  if (!Number.isFinite(scaled)) return 1;
+  return Math.max(1, Math.ceil(scaled));
 }
 
 /** The targets of the current frame, on `FrameContext.targets`. */

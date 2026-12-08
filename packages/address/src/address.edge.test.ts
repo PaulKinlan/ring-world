@@ -43,4 +43,31 @@ describe('review edge cases', () => {
       '/r/x?look=270,0',
     );
   });
+
+  it('omits non-finite or invalid numeric fields when formatting instead of emitting NaN URLs (#730)', () => {
+    const link = formatAddress({
+      ring: 'x',
+      sector: 'tavu-mirel',
+      x: Number.NaN,
+      y: Number.POSITIVE_INFINITY,
+      t: Number.NaN,
+      look: [Number.NaN, 120],
+      alt: Number.NEGATIVE_INFINITY,
+      overrides: {
+        radiusM: Number.NaN,
+        widthM: -100,
+        dayLengthS: 0,
+        gravityG: Number.POSITIVE_INFINITY,
+        oceanFraction: 2,
+      },
+      flags: ['hud'],
+    });
+    expect(link).toBe('/r/x/tavu-mirel?flags=hud');
+    expect(formatAddress(ok(link))).toBe(link);
+
+    // Out-of-range pitch is clamped cleanly when finite.
+    expect(formatAddress({ ring: 'x', look: [10, 135], overrides: {}, flags: [] })).toBe(
+      '/r/x?look=10,90',
+    );
+  });
 });

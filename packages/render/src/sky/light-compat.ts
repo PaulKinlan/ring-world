@@ -25,10 +25,18 @@ const scratchSample = createLightSample();
  * Allocation-free `LightFill` adapter for `Renderer.uniforms.lightFill` backed directly by
  * `@arcward/light` (`lightUniforms` + `lightAtInto`).
  */
-export const skyLightFill: LightFill = (ring, view, sunDir, sunColor, light, time) => {
-  lightUniforms(ring, view.timeS, light);
+export const skyLightFill: LightFill = (
+  ring,
+  view,
+  sunDir,
+  sunColor,
+  light,
+  time,
+  repairedMask = 0,
+) => {
+  lightUniforms(ring, view.timeS, light, repairedMask);
   const sM = absS(view);
-  lightAtInto(ring, sM, view.u, view.timeS, scratchSample);
+  lightAtInto(ring, sM, view.u, view.timeS, scratchSample, repairedMask);
   sunDir[0] = scratchSample.sunDirLocal[0];
   sunDir[1] = scratchSample.sunDirLocal[1];
   sunDir[2] = scratchSample.sunDirLocal[2];

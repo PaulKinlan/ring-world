@@ -166,6 +166,9 @@ export function surfaces(repo: string): Plugin {
           return;
         }
         const stream = createReadStream(asset.filePath);
+        res.on('close', () => {
+          if (!res.writableEnded) stream.destroy();
+        });
         stream.on('error', () => {
           if (!res.headersSent) {
             res.statusCode = 500;

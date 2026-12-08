@@ -71,10 +71,12 @@ export function artificialSegmentMasksInto(
   seed: Seed,
   condition: number,
   out: ArtificialSegmentMasks,
+  repairedMask = 0,
 ): ArtificialSegmentMasks {
+  const clear = ~(repairedMask >>> 0) & ALL_SEGMENTS_MASK;
   const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
   if (cond <= 0) {
-    out.deadMask = ALL_SEGMENTS_MASK >>> 0;
+    out.deadMask = (ALL_SEGMENTS_MASK & clear) >>> 0;
     out.dimMask = 0;
     return out;
   }
@@ -118,16 +120,20 @@ export function artificialSegmentMasksInto(
     dimMask |= 1 << survivor;
   }
 
-  out.deadMask = deadMask >>> 0;
-  out.dimMask = dimMask >>> 0;
+  out.deadMask = (deadMask & clear) >>> 0;
+  out.dimMask = (dimMask & clear) >>> 0;
   return out;
 }
 
 /**
  * Convenience wrapper around `artificialSegmentMasksInto` that returns a fresh object.
  */
-export function artificialSegmentMasks(seed: Seed, condition: number): ArtificialSegmentMasks {
-  return artificialSegmentMasksInto(seed, condition, { deadMask: 0, dimMask: 0 });
+export function artificialSegmentMasks(
+  seed: Seed,
+  condition: number,
+  repairedMask = 0,
+): ArtificialSegmentMasks {
+  return artificialSegmentMasksInto(seed, condition, { deadMask: 0, dimMask: 0 }, repairedMask);
 }
 
 export interface ArtificialFlicker {
@@ -147,10 +153,12 @@ export function artificialFlickerInto(
   timeS: number,
   condition: number,
   out: ArtificialFlicker,
+  repairedMask = 0,
 ): ArtificialFlicker {
   const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
   if (cond <= 0) {
-    out.globalFlicker = 0;
+    const hasRepaired = ((repairedMask >>> 0) & ALL_SEGMENTS_MASK) !== 0;
+    out.globalFlicker = hasRepaired ? 1 : 0;
     out.dimGain = 0;
     return out;
   }
@@ -202,8 +210,15 @@ export function artificialFlickerAt(
   seed: Seed,
   timeS: number,
   condition: number,
+  repairedMask = 0,
 ): ArtificialFlicker {
-  return artificialFlickerInto(seed, timeS, condition, { globalFlicker: 1, dimGain: 1 });
+  return artificialFlickerInto(
+    seed,
+    timeS,
+    condition,
+    { globalFlicker: 1, dimGain: 1 },
+    repairedMask,
+  );
 }
 
 // Reusable scratch storage so per-frame hot paths (`artificialLightInto`, `artificialPackUniforms`)
@@ -302,10 +317,11 @@ export function artificialLightInto(
   u: number,
   timeS: number,
   out: LightSample,
+  repairedMask = 0,
 ): LightSample {
   const dayPhase = fract(timeS / art.dayLengthS + art.phase / TWO_PI);
-  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks);
-  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker);
+  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks, repairedMask);
+  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker, repairedMask);
   const deadMask = _scratchMasks.deadMask;
   const dimMask = _scratchMasks.dimMask;
   const globalFlicker = _scratchFlicker.globalFlicker;
@@ -379,14 +395,15 @@ export function artificialPackUniforms(
   art: ArtificialLight,
   timeS: number,
   out: Float32Array,
+  repairedMask = 0,
 ): void {
   if (out.length < LIGHT_BLOCK_FLOATS) {
     throw new RangeError(`out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out.length}`);
   }
   const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
   const dayPhase = fract(timeS / art.dayLengthS + art.phase / TWO_PI);
-  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks);
-  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker);
+  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks, repairedMask);
+  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker, repairedMask);
   const deadMask = _scratchMasks.deadMask;
   const dimMask = _scratchMasks.dimMask;
   const globalFlicker = _scratchFlicker.globalFlicker;
