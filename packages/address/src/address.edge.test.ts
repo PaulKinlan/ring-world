@@ -100,4 +100,28 @@ describe('review edge cases', () => {
     expect(subUnit).toBe('/r/x');
     expect(formatAddress(ok(subUnit))).toBe(subUnit);
   });
+
+  it('omits empty or invalid gen/class/star/sector and normalises flags identically to parseAddress (#850)', () => {
+    const emptyGenAndDirtyFlags = formatAddress({
+      ring: 'x',
+      gen: '',
+      overrides: {},
+      flags: ['', ' BAD FLAG ', 'taa', 'TAA', 'perf,debug'],
+    });
+    expect(emptyGenAndDirtyFlags).toBe('/r/x?flags=taa');
+    expect(formatAddress(ok(emptyGenAndDirtyFlags))).toBe(emptyGenAndDirtyFlags);
+
+    const upperAndInvalid = formatAddress({
+      ring: 'x',
+      sector: 'not-a-sector',
+      gen: ' 2-DEV ',
+      overrides: {
+        ringClass: 'Bad_Class',
+        starClass: '',
+      },
+      flags: ['  '],
+    });
+    expect(upperAndInvalid).toBe('/r/x?gen=2-dev');
+    expect(formatAddress(ok(upperAndInvalid))).toBe(upperAndInvalid);
+  });
 });
