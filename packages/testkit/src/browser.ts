@@ -29,11 +29,46 @@ export const ISOLATION_HEADERS = {
 /** Vitest's default is 5 s; see the note in `browserTest`. */
 export const TEST_TIMEOUT_MS = 60_000;
 
+/**
+ * Chromium WebGPU launch flags per host OS:
+ * - Linux needs ANGLE on Vulkan (SwiftShader when no GPU exists), otherwise headless
+ *   Chromium loses the WebGPU device on first canvas present (issue #24).
+ * - macOS (Metal) and other non-Linux hosts use their native backend; forcing
+ *   `--use-angle=vulkan` on macOS breaks worker OffscreenCanvas adapter acquisition
+ *   with `no WebGPU adapter` (issue #141).
+ */
+export function webgpuLaunchArgs(platform: string = process.platform): string[] {
+  if (platform === 'linux') {
+    return ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+  }
+  return ['--enable-unsafe-webgpu'];
+}
+
+/**
+ * Playwright Chromium launch options for WebGPU browser tests.
+ * On macOS (when `ARCWARD_CHROMIUM` is not set), `channel: 'chromium'` selects full Chrome
+ * for Testing (new headless mode) rather than `chromium_headless_shell`, whose stripped GPU
+ * process stalls worker WebGPU timestamp queries (issue #141).
+ */
+export function webgpuLaunchOptions(
+  executablePath: string | undefined = process.env.ARCWARD_CHROMIUM,
+  platform: string = process.platform,
+): { executablePath?: string; channel?: 'chromium'; args: string[] } {
+  return {
+    ...(executablePath
+      ? { executablePath }
+      : platform === 'darwin'
+        ? { channel: 'chromium' as const }
+        : {}),
+    args: webgpuLaunchArgs(platform),
+  };
+}
+
 export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   const include = options.include ?? ['src/**/*.browser.test.ts'];
   const isolated = options.isolated ?? true;
   // ARCWARD_CHROMIUM points at a Chromium binary when Playwright's own download is not there.
-  const executablePath = process.env.ARCWARD_CHROMIUM;
+  const launchOptions = webgpuLaunchOptions(process.env.ARCWARD_CHROMIUM);
   return defineConfig({
     server: isolated ? { headers: { ...ISOLATION_HEADERS } } : {},
     test: {
@@ -60,20 +95,7 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
               enabled: true,
               headless: true,
               screenshotFailures: false,
-              provider: playwright({
-                launchOptions: {
-                  ...(executablePath ? { executablePath } : {}),
-                  // ANGLE on Vulkan: without it, headless Chromium has a WebGPU device but
-                  // loses it ("A valid external Instance reference no longer exists") the
-                  // first time a frame is presented to a canvas. With no GPU, Vulkan is
-                  // SwiftShader. Checked by render-core (issue #24).
-                  args: [
-                    '--enable-unsafe-webgpu',
-                    '--enable-features=Vulkan',
-                    '--use-angle=vulkan',
-                  ],
-                },
-              }),
+              provider: playwright({ launchOptions }),
               instances: [{ browser: 'chromium' }],
             },
           },
