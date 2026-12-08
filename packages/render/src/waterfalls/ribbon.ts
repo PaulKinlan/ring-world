@@ -51,10 +51,23 @@ export function buildRibbonMesh(
   lipSegments = RIBBON_LIP_SEGMENTS,
   dropSegments = RIBBON_DROP_SEGMENTS,
 ): RibbonMesh {
+  if (
+    !Number.isSafeInteger(uSegments) ||
+    uSegments < 1 ||
+    !Number.isSafeInteger(lipSegments) ||
+    lipSegments < 1 ||
+    !Number.isSafeInteger(dropSegments) ||
+    dropSegments < 1
+  ) {
+    throw new RangeError('buildRibbonMesh: segment counts must be positive safe integers');
+  }
   const cols = uSegments + 1;
   const vSegments = lipSegments + dropSegments;
   const rows = vSegments + 1;
   const vertexCount = cols * rows;
+  if (vertexCount > 65535) {
+    throw new RangeError(`buildRibbonMesh: vertex count ${vertexCount} exceeds uint16 limit`);
+  }
   const vertices = new Float32Array(vertexCount * RIBBON_VERTEX_STRIDE_FLOATS);
 
   let vi = 0;
@@ -97,12 +110,15 @@ export function buildRibbonMesh(
 
 /** Horizontal overhang length extending upstream behind the brink so no river-to-fall gap opens. */
 export function ribbonLipOverlapM(widthM: number, chuteRunM: number): number {
-  return Math.max(2.5, Math.min(28, Math.max(widthM * 0.42, chuteRunM * 0.22)));
+  const w = Number.isFinite(widthM) ? widthM : 0;
+  const r = Number.isFinite(chuteRunM) ? chuteRunM : 0;
+  return Math.max(2.5, Math.min(28, Math.max(w * 0.42, r * 0.22)));
 }
 
 /** Depth tucked below `lipH - dropM` at `vNorm = 1` so the foot embeds into the plunge pool. */
 export function ribbonPlungeSinkM(dropM: number): number {
-  return Math.min(8, Math.max(0.6, dropM * 0.035));
+  const d = Number.isFinite(dropM) ? dropM : 0;
+  return Math.min(8, Math.max(0.6, d * 0.035));
 }
 
 function smoothstep(e0: number, e1: number, x: number): number {

@@ -110,6 +110,7 @@ export class WaterfallsPass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #initToken = 0;
   #look: WaterLook;
   #rapidsTuning: RapidsTuning;
   #globalFeatures: WaterfallFeature[];
@@ -205,6 +206,7 @@ export class WaterfallsPass implements RenderPass {
   }
 
   setAnimationTime(timeS: number | null): void {
+    if (timeS !== null && !Number.isFinite(timeS)) return;
     this.#explicitTimeS = timeS;
   }
 
@@ -243,76 +245,13 @@ export class WaterfallsPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
+    this.#featuresDirty = true;
 
-    const ribbonMesh = buildRibbonMesh();
-    this.#ribbonIndexCount = ribbonMesh.indexCount;
-    this.#ribbonVbo = device.createBuffer({
-      label: 'waterfalls.ribbonVbo',
-      size: ribbonMesh.vertices.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#ribbonVbo, 0, ribbonMesh.vertices);
-    this.#ribbonIbo = device.createBuffer({
-      label: 'waterfalls.ribbonIbo',
-      size: Math.ceil(ribbonMesh.indices.byteLength / 4) * 4,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#ribbonIbo, 0, ribbonMesh.indices);
-
-    const quadMesh = buildBillboardQuadMesh();
-    this.#quadIndexCount = quadMesh.indexCount;
-    this.#quadVbo = device.createBuffer({
-      label: 'waterfalls.quadVbo',
-      size: quadMesh.vertices.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#quadVbo, 0, quadMesh.vertices);
-    this.#quadIbo = device.createBuffer({
-      label: 'waterfalls.quadIbo',
-      size: Math.ceil(quadMesh.indices.byteLength / 4) * 4,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#quadIbo, 0, quadMesh.indices);
-
-    const boxMesh = buildUnitBoxMesh();
-    this.#boxIndexCount = boxMesh.indexCount;
-    this.#boxVbo = device.createBuffer({
-      label: 'waterfalls.boxVbo',
-      size: boxMesh.vertices.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#boxVbo, 0, boxMesh.vertices);
-    this.#boxIbo = device.createBuffer({
-      label: 'waterfalls.boxIbo',
-      size: Math.ceil(boxMesh.indices.byteLength / 4) * 4,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#boxIbo, 0, boxMesh.indices);
-
-    this.#paramsBuffer = device.createBuffer({
-      label: 'waterfalls.params',
-      size: WATERFALL_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#ribbonInstBuffer = device.createBuffer({
-      label: 'waterfalls.ribbonInstances',
-      size: MAX_RIBBON_INSTANCES * RIBBON_INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    this.#billboardInstBuffer = device.createBuffer({
-      label: 'waterfalls.billboardInstances',
-      size: MAX_MIST_BILLBOARDS * MIST_BILLBOARD_INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    this.#volumeInstBuffer = device.createBuffer({
-      label: 'waterfalls.volumeInstances',
-      size: MAX_HERO_MIST_VOLUMES * MIST_VOLUME_INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-
-    this.#layout = device.createBindGroupLayout({
+    const layout = device.createBindGroupLayout({
       label: 'waterfalls',
       entries: [
         {
@@ -348,7 +287,7 @@ export class WaterfallsPass implements RenderPass {
       ],
     });
 
-    const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
+    const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const module = device.createShaderModule({
       label: 'waterfalls',
       code: WATERFALLS_SHADER_WGSL,
@@ -364,46 +303,121 @@ export class WaterfallsPass implements RenderPass {
       blend: PREMULTIPLIED_HDR_BLEND,
     };
 
-    this.#ribbonPipeline = await device.createRenderPipelineAsync({
-      label: 'waterfalls.ribbon',
-      layout: pipeLayout,
-      vertex: { module, entryPoint: 'vsRibbon', buffers: [vertexLayout] },
-      fragment: { module, entryPoint: 'fsRibbon', targets: [targetState] },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater',
-      },
-      primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
-    });
-    if (this.#device !== device) return;
+    const [ribbonPipeline, volumePipeline, billboardPipeline] = await Promise.all([
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.ribbon',
+        layout: pipeLayout,
+        vertex: { module, entryPoint: 'vsRibbon', buffers: [vertexLayout] },
+        fragment: { module, entryPoint: 'fsRibbon', targets: [targetState] },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater',
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.volume',
+        layout: pipeLayout,
+        vertex: { module, entryPoint: 'vsVolume', buffers: [vertexLayout] },
+        fragment: { module, entryPoint: 'fsVolume', targets: [targetState] },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'always',
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'waterfalls.billboard',
+        layout: pipeLayout,
+        vertex: { module, entryPoint: 'vsBillboard', buffers: [vertexLayout] },
+        fragment: { module, entryPoint: 'fsBillboard', targets: [targetState] },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater',
+        },
+        primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
+      }),
+    ]);
+    if (this.#initToken !== token) return;
 
-    this.#volumePipeline = await device.createRenderPipelineAsync({
-      label: 'waterfalls.volume',
-      layout: pipeLayout,
-      vertex: { module, entryPoint: 'vsVolume', buffers: [vertexLayout] },
-      fragment: { module, entryPoint: 'fsVolume', targets: [targetState] },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'always',
-      },
-      primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
-    });
-    if (this.#device !== device) return;
+    try {
+      const ribbonMesh = buildRibbonMesh();
+      this.#ribbonIndexCount = ribbonMesh.indexCount;
+      this.#ribbonVbo = device.createBuffer({
+        label: 'waterfalls.ribbonVbo',
+        size: ribbonMesh.vertices.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#ribbonVbo, 0, ribbonMesh.vertices);
+      this.#ribbonIbo = device.createBuffer({
+        label: 'waterfalls.ribbonIbo',
+        size: Math.ceil(ribbonMesh.indices.byteLength / 4) * 4,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#ribbonIbo, 0, ribbonMesh.indices);
 
-    this.#billboardPipeline = await device.createRenderPipelineAsync({
-      label: 'waterfalls.billboard',
-      layout: pipeLayout,
-      vertex: { module, entryPoint: 'vsBillboard', buffers: [vertexLayout] },
-      fragment: { module, entryPoint: 'fsBillboard', targets: [targetState] },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater',
-      },
-      primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
-    });
+      const quadMesh = buildBillboardQuadMesh();
+      this.#quadIndexCount = quadMesh.indexCount;
+      this.#quadVbo = device.createBuffer({
+        label: 'waterfalls.quadVbo',
+        size: quadMesh.vertices.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#quadVbo, 0, quadMesh.vertices);
+      this.#quadIbo = device.createBuffer({
+        label: 'waterfalls.quadIbo',
+        size: Math.ceil(quadMesh.indices.byteLength / 4) * 4,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#quadIbo, 0, quadMesh.indices);
+
+      const boxMesh = buildUnitBoxMesh();
+      this.#boxIndexCount = boxMesh.indexCount;
+      this.#boxVbo = device.createBuffer({
+        label: 'waterfalls.boxVbo',
+        size: boxMesh.vertices.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#boxVbo, 0, boxMesh.vertices);
+      this.#boxIbo = device.createBuffer({
+        label: 'waterfalls.boxIbo',
+        size: Math.ceil(boxMesh.indices.byteLength / 4) * 4,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#boxIbo, 0, boxMesh.indices);
+
+      this.#paramsBuffer = device.createBuffer({
+        label: 'waterfalls.params',
+        size: WATERFALL_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#ribbonInstBuffer = device.createBuffer({
+        label: 'waterfalls.ribbonInstances',
+        size: MAX_RIBBON_INSTANCES * RIBBON_INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.#billboardInstBuffer = device.createBuffer({
+        label: 'waterfalls.billboardInstances',
+        size: MAX_MIST_BILLBOARDS * MIST_BILLBOARD_INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.#volumeInstBuffer = device.createBuffer({
+        label: 'waterfalls.volumeInstances',
+        size: MAX_HERO_MIST_VOLUMES * MIST_VOLUME_INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+
+      this.#layout = layout;
+      this.#ribbonPipeline = ribbonPipeline;
+      this.#volumePipeline = volumePipeline;
+      this.#billboardPipeline = billboardPipeline;
+    } catch (err) {
+      this.destroy();
+      throw err;
+    }
   }
 
   setRing(ring: RingSpec): void {
@@ -433,17 +447,42 @@ export class WaterfallsPass implements RenderPass {
 
     const ring = ctx.ring;
     const C = ring.circumferenceM;
+    if (
+      !Number.isFinite(C) ||
+      !(C > 0) ||
+      !Number.isFinite(ring.radiusM) ||
+      !Number.isFinite(ring.widthM) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h) ||
+      !Number.isFinite(ctx.view.yaw) ||
+      !Number.isFinite(ctx.view.pitch)
+    ) {
+      this.#drawnRibbons = 0;
+      this.#drawnBillboards = 0;
+      this.#drawnVolumes = 0;
+      this.#lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
     const R = Math.max(1000, ring.radiusM);
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const isHero = level === 'hero';
-    const timeS =
+    const rawTimeS =
       this.#explicitTimeS ??
       (ctx as FrameContext & { waterTimeS?: number }).waterTimeS ??
       ctx.timeS;
+    const timeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
 
     const camAbsS = floorMod(ctx.view.ts0 * TILE_BASE_M + ctx.view.s, C);
     const camTs0 = Math.floor(camAbsS / TILE_BASE_M);
     const camS = camAbsS - camTs0 * TILE_BASE_M;
+    const widthPx = Number.isFinite(ctx.width) ? Math.max(1, ctx.width) : 1;
+    const heightPx = Number.isFinite(ctx.height) ? Math.max(1, ctx.height) : 1;
+    const fovRad =
+      Number.isFinite(ctx.view.fovRad) && ctx.view.fovRad > 0 && ctx.view.fovRad < Math.PI
+        ? ctx.view.fovRad
+        : 1.2;
     const camState: WaterfallCameraState = {
       camTs0,
       camS,
@@ -451,9 +490,9 @@ export class WaterfallsPass implements RenderPass {
       camH: ctx.view.h,
       yaw: ctx.view.yaw,
       pitch: ctx.view.pitch,
-      fovRad: ctx.view.fovRad > 0 ? ctx.view.fovRad : 1.2,
-      aspect: Math.max(1, ctx.width) / Math.max(1, ctx.height),
-      heightPx: Math.max(1, ctx.height),
+      fovRad,
+      aspect: widthPx / heightPx,
+      heightPx,
     };
 
     const ribbonCount = cullWaterfallsInto(
@@ -509,8 +548,10 @@ export class WaterfallsPass implements RenderPass {
       rData[o + 15] = this.#rapidsTuning.foamGain;
     }
 
-    const windS = (ctx as FrameContext & { windS?: number }).windS ?? 2.4;
-    const windU = (ctx as FrameContext & { windU?: number }).windU ?? 0.6;
+    const rawWindS = (ctx as FrameContext & { windS?: number }).windS;
+    const rawWindU = (ctx as FrameContext & { windU?: number }).windU;
+    const windS = rawWindS !== undefined && Number.isFinite(rawWindS) ? rawWindS : 2.4;
+    const windU = rawWindU !== undefined && Number.isFinite(rawWindU) ? rawWindU : 0.6;
     const volumeCount = isHero
       ? fillMistVolumesInto(this.#visible, ctx.view.h, R, MAX_HERO_MIST_VOLUMES, this.#volumeData)
       : 0;
@@ -738,6 +779,7 @@ export class WaterfallsPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#ribbonVbo?.destroy();
     this.#ribbonIbo?.destroy();
     this.#quadVbo?.destroy();
@@ -750,10 +792,13 @@ export class WaterfallsPass implements RenderPass {
     this.#volumeInstBuffer?.destroy();
     this.#ribbonVbo = null;
     this.#ribbonIbo = null;
+    this.#ribbonIndexCount = 0;
     this.#quadVbo = null;
     this.#quadIbo = null;
+    this.#quadIndexCount = 0;
     this.#boxVbo = null;
     this.#boxIbo = null;
+    this.#boxIndexCount = 0;
     this.#paramsBuffer = null;
     this.#ribbonInstBuffer = null;
     this.#billboardInstBuffer = null;
@@ -765,6 +810,12 @@ export class WaterfallsPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundUniforms = null;
     this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+    this.#drawnRibbons = 0;
+    this.#drawnBillboards = 0;
+    this.#drawnVolumes = 0;
+    this.#ring = null;
     this.#device = null;
   }
 }
