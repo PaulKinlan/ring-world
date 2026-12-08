@@ -5,11 +5,19 @@ import {
   type GenJob,
   type GenResult,
   type Ground,
+  type Water,
   type WorldAddress,
 } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
-import { baseHeightAt, groundFor, ringContext, sectorFeatures } from '@arcward/worldgen';
+import { JobPool, serveJobs } from '@arcward/transport';
+import {
+  baseHeightAt,
+  createWater,
+  groundFor,
+  ringContext,
+  sectorFeatures,
+} from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import sectorLandingFlag, { SECTOR_LINK_LANDING_FLAG } from '../flags/app-sector-link-landing.ts';
 import { buildRing, placeFromAddress, sectorOf } from '../world.ts';
@@ -26,8 +34,8 @@ import {
   OPEN_RAD,
   openStart,
   openStartForRing,
-  type SectorFeatureJobPool,
   START_PITCH_RAD,
+  sectorFeaturesFromPool,
   signedRingDeltaS,
 } from './start-view.ts';
 import {
@@ -327,9 +335,11 @@ describe('app-sector-link-landing (#472)', () => {
         if (!basePlace) continue;
 
         const probe = (ts0: number, s: number, u: number) => baseHeightAt(ctx, ts0, s, u);
+        const water = createWater(ctx);
         const first = await findSectorLandingPlace(spec, address, basePlace, {
           fetchFeatures: () => features,
           ground,
+          water,
           probeHeight: probe,
           waterLevelM: ctx.waterLevelM,
         });
@@ -354,11 +364,12 @@ describe('app-sector-link-landing (#472)', () => {
         const expectedYaw = floorMod(Math.atan2(du, ds), Math.PI * 2);
         expect(facingAngleDiffRad(first.place.look[0], expectedYaw)).toBeLessThan(TEN_DEG_RAD);
 
-        // Standable exactly where placed.
+        // Standable exactly where placed (including above-sea-level inland lakes/rivers).
         const placed = resolvePlacement(ground, first.place.pos, {
           circumferenceM: spec.circumferenceM,
           widthM: spec.widthM,
           waterLevelM: ctx.waterLevelM,
+          water,
         });
         expect(placed.exact).toBe(true);
         expect(placed.mode).toBe('walk');
@@ -367,6 +378,7 @@ describe('app-sector-link-landing (#472)', () => {
         const second = await findSectorLandingPlace(spec, address, basePlace, {
           fetchFeatures: () => features,
           ground,
+          water,
           probeHeight: probe,
           waterLevelM: ctx.waterLevelM,
         });
@@ -570,25 +582,55 @@ describe('app-sector-link-landing (#472)', () => {
     expect(bare.distanceM).toBeGreaterThanOrEqual(FEATURE_LANDING_MIN_DIST_M - 1e-6);
     expect(bare.distanceM).toBeLessThanOrEqual(FEATURE_LANDING_MAX_DIST_M + 1e-6);
 
-    // Dispatches genSectorFeatures through a worldgen JobPool when jobPool is provided.
+    // Dispatches genSectorFeatures through a real @arcward/transport JobPool and supports cancel(id).
     const submitted: GenJob[] = [];
-    const pool: SectorFeatureJobPool = {
-      async submit(job) {
-        submitted.push(job);
-        if (job.kind !== 'genSectorFeatures') throw new Error(`unexpected job ${job.kind}`);
-        const data = sectorFeatures(ctx, job.i, job.j);
-        return { kind: 'sectorFeatures', data } satisfies GenResult;
-      },
-    };
-    const viaPool = await findSectorLandingPlace(
-      spec,
-      bareAddress,
-      { pos: fromAbsS(0, spec.circumferenceM, 0, 0), look: [0, 0] },
-      { jobPool: pool },
-    );
-    expect(submitted).toHaveLength(1);
-    expect(submitted[0]?.kind).toBe('genSectorFeatures');
-    expect(viaPool).toEqual(bare);
+    const ch = new MessageChannel();
+    const stopServe = serveJobs<GenJob, GenResult>(ch.port2, (job) => {
+      submitted.push(job);
+      if (job.kind !== 'genSectorFeatures') throw new Error(`unexpected job ${job.kind}`);
+      return {
+        result: { kind: 'sectorFeatures', data: sectorFeatures(ctx, job.i, job.j) },
+        transfer: [],
+      };
+    });
+    const realPool = new JobPool<GenJob, GenResult>([ch.port1], { maxInFlightPerWorker: 1 });
+    try {
+      const viaPool = await findSectorLandingPlace(
+        spec,
+        bareAddress,
+        { pos: fromAbsS(0, spec.circumferenceM, 0, 0), look: [0, 0] },
+        { jobPool: realPool },
+      );
+      expect(submitted).toHaveLength(1);
+      expect(submitted[0]?.kind).toBe('genSectorFeatures');
+      expect(viaPool).toEqual(bare);
+
+      // Aborting cancels the pending job via pool.cancel(id).
+      const cancelSpy = vi.spyOn(realPool, 'cancel');
+      const hangingCh = new MessageChannel();
+      const hangingPool = new JobPool<GenJob, GenResult>([hangingCh.port1], {
+        maxInFlightPerWorker: 1,
+      });
+      const hangingCancelSpy = vi.spyOn(hangingPool, 'cancel');
+      try {
+        const abortCtrl = new AbortController();
+        const provider = sectorFeaturesFromPool(hangingPool, 0);
+        const pending = provider(spec, 0, 0, abortCtrl.signal);
+        abortCtrl.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(hangingCancelSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        hangingPool.close();
+        hangingCh.port1.close();
+        hangingCh.port2.close();
+        cancelSpy.mockRestore();
+      }
+    } finally {
+      realPool.close();
+      stopServe();
+      ch.port1.close();
+      ch.port2.close();
+    }
 
     // AbortSignal rejects immediately.
     const ac = new AbortController();
@@ -605,5 +647,119 @@ describe('app-sector-link-landing (#472)', () => {
     // Flag definition metadata matches task spec.
     expect(sectorLandingFlag.name).toBe('app-sector-link-landing');
     expect(sectorLandingFlag.task).toBe('app-sector-link-landing');
+  });
+
+  it('rejects occluded downhill sightlines, allows downward pitch, and rejects inland submerged beds', () => {
+    const { spec, ctx } = ring('small');
+    const c = spec.circumferenceM;
+    const featS = 5000;
+    const featH = ctx.waterLevelM + 20;
+    const rimH = ctx.waterLevelM + 55; // 35 m above the downhill feature
+    const downhillFeature: Feature = {
+      id: 42,
+      kind: 'canyon',
+      pos: fromAbsS(featS, c, 0, featH),
+      score: 0.95,
+      sizeM: 60,
+      nameSeed: 42,
+    };
+
+    // Uphill rim shelves at r in [115, 135] (5 m back from the drop at r = 115 so a viewer at
+    // r = 120 has a clear downward ray past the rim edge at d = 2 m and 5 m). On the -s side,
+    // a mid-slope brow at rimH - 2 m stays below horizontal eye level (rimH + 1.7 m) but blocks
+    // the downward ray to featH; on the +s side, the chasm drops away cleanly.
+    const ridgeGround: Ground = {
+      heightAt(ts0, s, u) {
+        const abs = ts0 * 64 + s;
+        const ds = signedRingDeltaS(featS, abs, c);
+        const r = Math.hypot(ds, u);
+        if (r < 45) return featH;
+        if (Math.abs(u) > 20) return ctx.waterLevelM - 10;
+        if (r >= 115 && r <= 135) return rimH;
+        if (ds < 0) return rimH - 2;
+        return ctx.waterLevelM - 10;
+      },
+      sweepCapsule(a, b) {
+        return { pos: b.h < featH ? { ...a, h: featH } : b };
+      },
+    };
+
+    const downhill = findFeatureLanding(spec, ridgeGround, [downhillFeature], ctx.waterLevelM);
+    expect(downhill).not.toBeNull();
+    if (downhill) {
+      const landedDs = signedRingDeltaS(featS, absS(downhill.view.pos), c);
+      // Must pick the unoccluded +s side, rejecting the occluded -s side.
+      expect(landedDs).toBeGreaterThan(0);
+      // Must pitch downward toward the downhill feature (negative pitch, within [-25°, 0°)).
+      expect(downhill.view.look[1]).toBeLessThan(0);
+      expect(downhill.view.look[1]).toBeGreaterThanOrEqual((-25 * Math.PI) / 180 - 1e-6);
+    }
+
+    // If BOTH sides have the mid-slope brow at rimH - 2 (still below horizontal eye level,
+    // but blocking the downward sightline to featH), no spot may be accepted.
+    const bothOccludedGround: Ground = {
+      heightAt(ts0, s, u) {
+        const abs = ts0 * 64 + s;
+        const ds = signedRingDeltaS(featS, abs, c);
+        const r = Math.hypot(ds, u);
+        if (r < 45) return featH;
+        if (Math.abs(u) > 20) return ctx.waterLevelM - 10;
+        if (r >= 115 && r <= 135) return rimH;
+        return rimH - 2;
+      },
+      sweepCapsule: ridgeGround.sweepCapsule,
+    };
+    expect(
+      findFeatureLanding(spec, bothOccludedGround, [downhillFeature], ctx.waterLevelM),
+    ).toBeNull();
+
+    // Inland lake above sea level: flat ground at waterLevelM + 40 m, submerged everywhere
+    // except +u side by an elevated lake at waterLevelM + 44 m.
+    const lakeBedH = ctx.waterLevelM + 40;
+    const lakeGround: Ground = {
+      heightAt: () => lakeBedH,
+      sweepCapsule: (a, b) => ({ pos: b.h < lakeBedH ? { ...a, h: lakeBedH } : b }),
+    };
+    const elevatedLakeFeature: Feature = {
+      id: 43,
+      kind: 'waterfall',
+      pos: fromAbsS(featS, c, 0, lakeBedH),
+      score: 0.9,
+      sizeM: 60,
+      nameSeed: 43,
+    };
+    const partialLakeWater: Water = {
+      waterAt(_ts0, _s, u) {
+        if (u <= 40) {
+          return { kind: 'lake', surfaceM: lakeBedH + 4, depthM: 4, flowS: 0, flowU: 0 };
+        }
+        return { kind: 'none', surfaceM: Number.NaN, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    };
+    const dryShore = findFeatureLanding(
+      spec,
+      lakeGround,
+      [elevatedLakeFeature],
+      ctx.waterLevelM,
+      undefined,
+      partialLakeWater,
+    );
+    expect(dryShore).not.toBeNull();
+    expect(dryShore?.view.pos.u).toBeGreaterThan(40);
+
+    // If the entire area around the feature is submerged by an elevated inland lake, reject all spots.
+    const fullLakeWater: Water = {
+      waterAt: () => ({ kind: 'lake', surfaceM: lakeBedH + 4, depthM: 4, flowS: 0, flowU: 0 }),
+    };
+    expect(
+      findFeatureLanding(
+        spec,
+        lakeGround,
+        [elevatedLakeFeature],
+        ctx.waterLevelM,
+        undefined,
+        fullLakeWater,
+      ),
+    ).toBeNull();
   });
 });

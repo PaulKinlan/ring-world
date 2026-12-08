@@ -14,31 +14,36 @@ import {
   type Feature,
   floorMod,
   fromAbsS,
+  type GenBroadcast,
   type GenJob,
   type GenResult,
   type Ground,
+  type MainToGen,
+  PROTOCOL_VERSION,
   type RingSpec,
   type SectorFeatures,
+  type Water,
   type WorldAddress,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
+import { JobPool } from '@arcward/transport';
 import {
   baseHeightAt,
+  createWater,
   groundFor,
   type RingContext,
   ringContext,
   sectorFeatures,
 } from '@arcward/worldgen';
 import { type Place, sectorOf } from '../world.ts';
+import { seedWorkerDetmath } from './detmath-seed.ts';
 import { findStartPlace } from './start-view-client.ts';
 import {
   applyStartView,
   createAbortError,
   type HeightSample,
-  OPEN_RAD,
-  START_PITCH_RAD,
   type StartView,
 } from './start-view-search.ts';
 
@@ -57,7 +62,8 @@ export {
 
 /** Minimal job-pool slice needed to submit `genSectorFeatures` (`JobPool<GenJob, GenResult>` fits). */
 export interface SectorFeatureJobPool {
-  submit(job: GenJob, opts?: { priority?: number; signal?: AbortSignal }): Promise<GenResult>;
+  submit(job: GenJob, priority: number): { id: number; result: Promise<GenResult> };
+  cancel(id: number): void;
 }
 
 /** Source of ranked sector features (e.g. `sectorFeaturesFromPool` or `@arcward/worldgen` `sectorFeatures`). */
@@ -74,15 +80,75 @@ export function sectorFeaturesFromPool(
   priority = 0,
 ): SectorFeaturesProvider {
   return async (spec, i, j, signal) => {
-    const result = await pool.submit(
+    if (signal?.aborted) throw createAbortError();
+    const { id, result } = pool.submit(
       { kind: 'genSectorFeatures', ringKey: ringKey(spec), i, j },
-      { priority, signal },
+      priority,
     );
-    if (result.kind !== 'sectorFeatures') {
-      throw new Error(`unexpected genSectorFeatures result kind: ${result.kind}`);
+    const onAbort = () => pool.cancel(id);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const res = await result;
+      if (signal?.aborted) throw createAbortError();
+      if (res.kind !== 'sectorFeatures') {
+        throw new Error(`unexpected genSectorFeatures result kind: ${res.kind}`);
+      }
+      return res.data;
+    } catch (err) {
+      if (signal?.aborted) throw createAbortError();
+      throw err;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
-    return result.data;
   };
+}
+
+export interface SectorFeatureWorkerPool {
+  readonly pool: SectorFeatureJobPool;
+  dispose(): void;
+}
+
+/**
+ * Starts a short-lived worldgen worker wrapped in a real `@arcward/transport` `JobPool`
+ * so `genSectorFeatures` runs off the UI thread and cancels via `pool.cancel(id)`.
+ * Returns `null` when `Worker` is unavailable (e.g. Node unit tests).
+ */
+export function createSectorFeatureWorkerPool(
+  spec: RingSpec,
+  flags: readonly string[] = [],
+): SectorFeatureWorkerPool | null {
+  if (typeof Worker === 'undefined') return null;
+  const worker = seedWorkerDetmath(
+    new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
+      type: 'module',
+      name: 'sector-landing-gen',
+    }),
+  );
+  const jobsCh = new MessageChannel();
+  const obsCh = new MessageChannel();
+  const pool = new JobPool<GenJob, GenResult>([jobsCh.port1], { maxInFlightPerWorker: 1 });
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    pool.close();
+    jobsCh.port1.close();
+    obsCh.port1.close();
+    worker.terminate();
+  };
+  worker.addEventListener('error', dispose, { once: true });
+  const init: MainToGen = {
+    v: PROTOCOL_VERSION,
+    type: 'init',
+    index: 0,
+    flags: [...flags],
+    jobs: jobsCh.port2,
+    obs: obsCh.port2,
+  };
+  worker.postMessage(init, [jobsCh.port2, obsCh.port2]);
+  const setRing: GenBroadcast = { v: PROTOCOL_VERSION, type: 'setRing', spec };
+  pool.broadcast(setRing);
+  return { pool, dispose };
 }
 
 export interface FeatureLandingResult {
@@ -104,6 +170,8 @@ export interface FindSectorLandingOptions {
   fetchFeatures?: SectorFeaturesProvider;
   /** Optional custom `Ground` override (primarily for deterministic unit tests). */
   ground?: Ground;
+  /** Optional local surface `Water` service so inland lakes and rivers above sea level reject landing. */
+  water?: Water | null;
   /** Optional custom `baseHeightAt`-style probe height override (for unit tests). */
   probeHeight?: HeightSample;
   /** Optional water level override when passing custom `ground` in tests. */
@@ -199,14 +267,13 @@ function sightlineObstruction(
   const cosY = Math.cos(yaw);
   const sinY = Math.sin(yaw);
   const maxD = distM * 0.9;
-  const maxAllowed = Math.max(targetAngle, 0) + OPEN_RAD;
   let maxAngle = -Math.PI / 2;
 
   for (const d of SIGHT_SAMPLES_M) {
     if (d >= maxD) break;
     const a = Math.atan2(at(s + cosY * d, u + sinY * d) - eye, d);
     if (a > maxAngle) maxAngle = a;
-    if (a > maxAllowed) return { open: false, maxAngle };
+    if (a > targetAngle) return { open: false, maxAngle };
   }
 
   const sideLimit = Math.max(targetAngle + 8 * DEG, 12 * DEG);
@@ -251,6 +318,7 @@ export function* findFeatureLandingSteps(
   features: readonly Feature[],
   waterLevelM: number,
   probeHeight?: HeightSample,
+  water?: Water | null,
 ): Generator<void, FeatureLandingResult | null, void> {
   const c = spec.circumferenceM;
   const halfW = spec.widthM / 2;
@@ -269,6 +337,7 @@ export function* findFeatureLandingSteps(
       circumferenceM: c,
       widthM: spec.widthM,
       waterLevelM,
+      water,
     });
     return placed.exact && placed.mode === 'walk';
   };
@@ -345,11 +414,8 @@ export function* findFeatureLandingSteps(
       if (!sight.open) continue;
       if (!standsExactly(cand.s, cand.u)) continue;
 
-      const rawPitch = Math.atan2(featGroundH + EYE_M - eye, cand.distM) + 4 * DEG;
-      const pitch = Math.max(
-        -25 * DEG,
-        Math.min(35 * DEG, Math.max(rawPitch, START_PITCH_RAD * 0.5)),
-      );
+      const rawPitch = Math.atan2(featGroundH + EYE_M - eye, cand.distM) + 2 * DEG;
+      const pitch = Math.max(-25 * DEG, Math.min(35 * DEG, rawPitch));
       return {
         view: {
           pos: fromAbsS(cand.s, c, cand.u, h),
@@ -372,8 +438,9 @@ export function findFeatureLanding(
   features: readonly Feature[],
   waterLevelM: number,
   probeHeight?: HeightSample,
+  water?: Water | null,
 ): FeatureLandingResult | null {
-  const it = findFeatureLandingSteps(spec, ground, features, waterLevelM, probeHeight);
+  const it = findFeatureLandingSteps(spec, ground, features, waterLevelM, probeHeight, water);
   for (;;) {
     const r = it.next();
     if (r.done) return r.value;
@@ -456,17 +523,28 @@ export async function findSectorLandingPlace(
   sliceStart = performance.now();
 
   let ground = opts.ground;
+  let water = opts.water;
   let waterLevelM = opts.waterLevelM;
   let probeHeight = opts.probeHeight;
   if (!ground || waterLevelM === undefined) {
     const ctx = getCtx();
-    ground ??= groundFor(ctx);
+    if (!ground) {
+      ground = groundFor(ctx);
+      if (water === undefined) water = createWater(ctx);
+    }
     waterLevelM ??= ctx.waterLevelM;
     probeHeight ??= (ts0, s, u) => baseHeightAt(ctx, ts0, s, u);
   }
   await maybeYield();
 
-  const it = findFeatureLandingSteps(spec, ground, sectorList.features, waterLevelM, probeHeight);
+  const it = findFeatureLandingSteps(
+    spec,
+    ground,
+    sectorList.features,
+    waterLevelM,
+    probeHeight,
+    water,
+  );
   let landed: FeatureLandingResult | null;
   for (;;) {
     const r = it.next();

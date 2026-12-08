@@ -31,11 +31,17 @@ const flag: FeatureFlag = {
     const basePlace = placeFromAddress(spec, address);
     if (!basePlace) return undefined;
 
+    let disposeWorkerPool: (() => void) | null = null;
+    const disposePool = () => {
+      disposeWorkerPool?.();
+      disposeWorkerPool = null;
+    };
     const ac = new AbortController();
     let userActed = false;
     const onUserInput = () => {
       userActed = true;
       ac.abort();
+      disposePool();
     };
     const win = typeof window !== 'undefined' ? window : null;
     win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
@@ -46,12 +52,19 @@ const flag: FeatureFlag = {
     };
 
     void import('../integration/start-view.ts')
-      .then(({ findSectorLandingPlace }) =>
-        findSectorLandingPlace(spec, address, basePlace, { signal: ac.signal }),
-      )
+      .then(({ createSectorFeatureWorkerPool, findSectorLandingPlace }) => {
+        if (ac.signal.aborted || userActed) return null;
+        const workerPool = createSectorFeatureWorkerPool(spec, app.flags);
+        if (workerPool) disposeWorkerPool = workerPool.dispose;
+        return findSectorLandingPlace(spec, address, basePlace, {
+          signal: ac.signal,
+          ...(workerPool ? { jobPool: workerPool.pool } : {}),
+        });
+      })
       .then(
-        ({ place, feature }) => {
-          if (ac.signal.aborted || userActed || !feature) return;
+        (res) => {
+          if (!res || ac.signal.aborted || userActed || !res.feature) return;
+          const { place } = res;
           const setRing: MainToSim = {
             v: 1,
             type: 'setRing',
@@ -69,10 +82,14 @@ const flag: FeatureFlag = {
           obs.error(err, { kind: 'flag.sector-landing' });
         },
       )
-      .finally(removeInputListeners);
+      .finally(() => {
+        disposePool();
+        removeInputListeners();
+      });
 
     return () => {
       ac.abort();
+      disposePool();
       removeInputListeners();
     };
   },
