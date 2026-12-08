@@ -103,4 +103,34 @@ describe('micro-life deterministic config (#192 PR 2)', () => {
     expect(Math.abs(rx * fx + ry * fy + rz * fz)).toBeLessThan(1e-5);
     expect(Math.abs(ux * fx + uy * fy + uz * fz)).toBeLessThan(1e-5);
   });
+
+  it('guards non-finite lighting, wrap coordinates, and uniform packing inputs (#709)', () => {
+    const ring = debugRing();
+    const blend = { pollenGain: 1, fireflyGain: 1, debrisGain: 1, coolTint: 1 };
+    computeMicroLifeBlendInto(ring, Number.NaN, Number.NaN, Number.NaN, blend);
+    expect(Number.isFinite(blend.pollenGain)).toBe(true);
+    expect(Number.isFinite(blend.fireflyGain)).toBe(true);
+    expect(Number.isFinite(blend.debrisGain)).toBe(true);
+    expect(Number.isFinite(blend.coolTint)).toBe(true);
+
+    const wrap = { sFrac: 1, uFrac: 1, hFrac: 1 };
+    computeCameraWrapInto(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, wrap);
+    expect(wrap).toEqual({ sFrac: 0, uFrac: 0, hFrac: 0 });
+
+    const buf = new Float32Array(MICRO_LIFE_UNIFORM_FLOATS);
+    packMicroLifeUniforms(
+      buf,
+      { sFrac: Number.NaN, uFrac: 0, hFrac: 0 },
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      1,
+      { pollenGain: Number.NaN, fireflyGain: Number.NaN, debrisGain: Number.NaN, coolTint: 0 },
+      [Number.NaN, 1, 1],
+      [Number.NaN, 0, Number.POSITIVE_INFINITY],
+    );
+    for (let i = 0; i < buf.length; i++) {
+      expect(Number.isFinite(buf[i])).toBe(true);
+    }
+  });
 });
