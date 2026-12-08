@@ -18,7 +18,7 @@ Strictly additive changes inside `packages/ui/src/panels/survey-readout/` (zero 
    - Displays compact `Bearing` row, muted `.aw-survey-scale` sub-line beneath `Distance`, a `Copy link` action below `dl.aw-facts` (so `Clear` remains the first connected `<button>` in the header row) reusing the `share` panel's `api.copyText` + readonly selectable fallback `<input>` with stale-promise guards, and a pre-allocated 3-row recent-pins history list with clickable comparison anchor buttons (`aria-pressed`) and live `Span: … · Δh: …` delta (omitting `Δh` rather than guessing viewer altitude change when moving without `readViewSnapshot`).
    - Refines `pins[0]` in place if an accompanying `atlas` snapshot delivers exact feature coordinates; resets pin history and hides the fallback input on ring changes; preserves pins across temporary `Clear` dismissal within the same ring.
    - Keeps `format.ts` (`formatSurveyReadout`) output shape untouched for backward compatibility.
-   - Uses existing WCAG 2.2 AA overlay palette tokens (`--aw-text`, `--aw-dim`, `--aw-accent`, `--aw-line`, `--aw-surface-hi`) and `forced-colors` border highlight.
+   - Uses existing WCAG 2.2 AA overlay palette tokens (`--aw-text`, `--aw-dim`, `--aw-accent`, `--aw-line`, `--aw-surface-hi`) and `forced-colors` border highlight. Collapses the secondary Pocket Theodolite rows (`Bearing`, scale hint, `Copy link`, pin history) on short landscape phone viewports (`.aw-ui.aw-phone` at `@media (max-height: 460px)`) so `.aw-phone-top` stays strictly clear of mobile thumb zones down to `740×360` while keeping portrait phones and desktop layouts full-featured.
 3. **[`theodolite.test.ts`](../../packages/ui/src/panels/survey-readout/theodolite.test.ts)** and **[`panel.browser.test.ts`](../../packages/ui/src/panels/survey-readout/panel.browser.test.ts)**:
    - Unit coverage for bearing wrap/8-point sectors, pitch suffixes, all 5 scale-hint tiers, same-sector `<x>,<y>` and cross-sector `parseAddress` round-trips, invalid/sky rejection, 3-pin cap, and seam-wrapped `Span` / `Δh`.
    - Browser test exercising bearing/elevation display, `Copy link` clipboard write and rejection fallback input, Earth/tube scale hint on a `24,600 km` arch hit at `+42°`, 3-pin history cap, interactive comparison-anchor selection, and ring-switch reset.
@@ -30,10 +30,11 @@ Strictly additive changes inside `packages/ui/src/panels/survey-readout/` (zero 
 - `node tools/check/src/cli.ts` — pass (layers, imports, determinism, task files, wgsl)
 - `pnpm --filter @arcward/ui exec vitest run --project node` — **7/7 files, 35/35 tests pass (`211 ms`)** (`format.test.ts` `5/5`, `3 ms`; `theodolite.test.ts` `6/6`, `5 ms`)
 - `pnpm --filter @arcward/web build` — **pass (`287 ms`)**
-- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/panels/survey-readout/panel.browser.test.ts src/a11y.browser.test.ts src/mount.browser.test.ts` — **3/3 files, 24/24 tests pass (`3.87 s`)**:
-  - `src/panels/survey-readout/panel.browser.test.ts` — `5/5` (`95 ms`)
-  - `src/a11y.browser.test.ts` — `3/3` (`163 ms`)
-  - `src/mount.browser.test.ts` — `16/16` (`2.70 s`): `ui panel survey-readout: 0.0006 ms/frame` (budget `0.2 ms/frame`), `ui: 0.104 ms/pass` (`0.0070 ms/frame`), `ui cold mount (dev:true): 0.790 ms`
+- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated src/mobile-layout.browser.test.ts src/panels/survey-readout/panel.browser.test.ts src/a11y.browser.test.ts src/mount.browser.test.ts` — **4/4 files, 42/42 tests pass (`4.43 s`)**:
+  - `src/mobile-layout.browser.test.ts` — `18/18` (`446 ms`, `740×360`, `844×390`, `932×430`, `390×844` thumb zones clear, `ui.update + flush in the phone layout: 0.007 ms`)
+  - `src/panels/survey-readout/panel.browser.test.ts` — `5/5` (`89 ms`)
+  - `src/a11y.browser.test.ts` — `3/3` (`167 ms`)
+  - `src/mount.browser.test.ts` — `16/16` (`2.68 s`): `ui panel survey-readout: 0.0002 ms/frame` (budget `0.2 ms/frame`), `ui: 0.118 ms/pass` (`0.0079 ms/frame`), `ui cold mount (dev:true): 0.840 ms`
 
 ## Scope notes / left for follow-up
 

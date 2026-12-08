@@ -172,6 +172,15 @@ const CSS = `
   flex: none;
   color: var(--aw-dim);
 }
+@media (max-height: 460px) {
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-bearing-dt,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-bearing,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-scale,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-actions,
+  .aw-ui.aw-phone .aw-p-survey-readout .aw-survey-history {
+    display: none;
+  }
+}
 @media (forced-colors: active) {
   .aw-p-survey-readout .aw-survey-new {
     background: Highlight;
@@ -224,7 +233,7 @@ const panel: Panel = {
 
     const title = h('div', { class: 'aw-title' });
     const kindVal = h('dd');
-    const bearingLabel = h('dt', { hidden: true }, 'Bearing');
+    const bearingLabel = h('dt', { class: 'aw-survey-bearing-dt', hidden: true }, 'Bearing');
     const bearingVal = h('dd', { class: 'aw-survey-bearing', hidden: true });
     const matLabel = h('dt', {}, 'Surface');
     const matVal = h('dd');
