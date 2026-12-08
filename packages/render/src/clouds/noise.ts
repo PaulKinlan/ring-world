@@ -26,7 +26,8 @@ export const CLOUD_DETAIL_SIZE = 32;
 export const CLOUD_WEATHER_SIZE = 128;
 
 const WEATHER_UNIFORM_BYTES = 32; // 2 * vec4
-const WEATHER_WIND_EPS_M = 8;
+// Weather texels span 1.25 km; 200 m (< 1/6 texel) skips redundant 128^2 FBM rebuilds on moving wind.
+const WEATHER_WIND_EPS_M = 200;
 const WEATHER_COV_EPS = 1e-4;
 
 export const CLOUD_NOISE_BAKE_WGSL = /* wgsl */ `

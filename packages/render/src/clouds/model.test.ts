@@ -426,8 +426,15 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
     });
     let waitPipe = true;
 
+    let clearCalls = 0;
+    let scissorCalls = 0;
+    let drawIndirectCalls = 0;
+    let drawDirectCalls = 0;
     const makeEncoder = () =>
       ({
+        clearBuffer() {
+          clearCalls++;
+        },
         beginComputePass: () => ({
           setPipeline() {},
           setBindGroup() {},
@@ -435,9 +442,18 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
           end() {},
         }),
         beginRenderPass: () => ({
+          setScissorRect() {
+            scissorCalls++;
+          },
+          setVertexBuffer() {},
           setPipeline() {},
           setBindGroup() {},
-          draw() {},
+          draw() {
+            drawDirectCalls++;
+          },
+          drawIndirect() {
+            drawIndirectCalls++;
+          },
           end() {},
         }),
         finish: () => ({}),
@@ -521,6 +537,17 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
     pass.encode(ctx);
     expect(pass.stats.active).toBe(true);
     expect(pass.stats.quarterWidth).toBeGreaterThan(0);
+    expect(clearCalls).toBe(2);
+    expect(scissorCalls).toBe(1);
+    expect(drawIndirectCalls).toBe(1);
+    expect(drawDirectCalls).toBe(0);
+
+    // Enabling shadowOverlay switches composite cleanly to fullscreen draw(4, 1) fallback.
+    pass.shadowOverlay = true;
+    pass.encode(ctx);
+    expect(clearCalls).toBe(2);
+    expect(drawDirectCalls).toBe(1);
+    pass.shadowOverlay = false;
 
     // Disabling clouds frees quarter-res march/history textures immediately.
     const countBeforeDisable = textures.length;
