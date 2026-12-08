@@ -12,8 +12,12 @@ export const MAX_HF_LEVELS = 8;
 
 /** Cascade depth: one array layer per cascade. Depth 0 is nearest the star, compare 'less'. */
 export const SHADOW_MAP_FORMAT: GPUTextureFormat = 'depth32float';
-/** Height-field shadow term: one array layer per level, 1 is fully lit. */
-export const HF_SHADOW_FORMAT: GPUTextureFormat = 'r8unorm';
+/**
+ * Height-field shadow: one array layer per level. r is how much of the star is visible
+ * (1 is fully lit); g is the same counting only distant ground, which the next finer level
+ * multiplies in. rgba8unorm because a compute pass can write it and a sampler can filter it.
+ */
+export const HF_SHADOW_FORMAT: GPUTextureFormat = 'rgba8unorm';
 
 export const SHADOW_UNIFORMS_WGSL = /* wgsl */ `
 struct ShadowUniforms {
