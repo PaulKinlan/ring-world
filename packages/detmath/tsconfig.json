@@ -1,4 +1,11 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src/**/*.ts", "workbench/**/*.ts", "*.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "workbench/**/*.ts",
+    "*.config.ts",
+    "golden/**/*.ts",
+    "bench/**/*.ts",
+    "test-support/**/*.ts"
+  ]
 }

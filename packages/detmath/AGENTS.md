@@ -29,3 +29,14 @@ log file.
 
 Files outside this folder, except through the task that owns them. Root files and the
 lock file change only in dependency pull requests.
+
+## Golden vectors and benchmarks
+
+- `golden/vectors.json` pins the output bits of every function (plan section 3). If you
+  change maths on purpose, run `pnpm golden:update` and say why in the pull request.
+- New inputs or references: `python3 golden/reference.py` (needs `pip install mpmath`),
+  then `pnpm golden:update`.
+- `pnpm bench` (Chromium, held to 3x of `Math.*`) and `pnpm bench:node` (plain Node).
+  Browser runs need Chromium: set `ARCWARD_CHROMIUM` if Playwright's download is missing.
+- Only exactly specified operations in `src/` (no `Math.sin`, `**` and so on);
+  `pnpm check` enforces it. Tests and benches may use `Math.*` to compare.
