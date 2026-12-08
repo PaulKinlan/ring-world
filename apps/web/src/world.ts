@@ -10,8 +10,8 @@ import {
   type RingSpec,
   type WorldAddress,
 } from '@arcward/core';
+import { dayFractionAt, timeForDayFraction } from '@arcward/light';
 import { ringSpecFromName, sectorSizeM } from '@arcward/ringspec';
-import { dayLengthS, timeForDayFraction } from './stubs/light.ts';
 
 export { ringSpecFromName, sectorSizeM };
 
@@ -117,10 +117,7 @@ export function timeForT(spec: RingSpec, pos: RingPos, t: number): number {
 
 /** The `t` of an address for a game time at a place: the inverse of timeForT. */
 export function tAt(spec: RingSpec, pos: RingPos, timeS: number): number {
-  const day = dayLengthS(spec);
-  if (!(day > 0)) return 0;
-  const t0 = timeForDayFraction(spec, absS(pos), 0);
-  return floorMod((timeS - t0) / day, 1);
+  return dayFractionAt(spec, absS(pos), timeS);
 }
 
 /**
