@@ -1,0 +1,252 @@
+// The controller's water hook (task `sim-water`, 21 and 35): how depth changes movement.
+//
+// - Depth over the bed under 0.4 m: walk as on land.
+// - 0.4 m to 1.4 m: wade. Speed scales down with depth, and the current pushes the player,
+//   more the deeper it is (full flow at swimming depth, so nothing jumps at the switch).
+// - Deeper: swim. Buoyant at the surface (eyes just above it), jump rises, crouch dives,
+//   and the flow carries the player at its own speed. Landing in deep water from any
+//   height is a splash, never a fall.
+//
+// The player system (`player/system.ts`) calls `waterStep` before `stepCapsule` each walk
+// tick; fly mode and scripted paths never reach it.
+import type { Ground, RingPos } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { World } from '../core/types.ts';
+import {
+  CAPSULE_HEIGHT_M,
+  CAPSULE_RADIUS_M,
+  type CapsuleState,
+  localToRingPos,
+  REBASE_DISTANCE_M,
+  RUN_SPEED_MPS,
+  rebaseOrigin,
+  ringPosToLocal,
+  WALK_SPEED_MPS,
+} from '../player/capsule.ts';
+import { getWaterState, SIM_WATER_FLAG } from './state.ts';
+
+/** Below this depth over the bed the player walks as on land (task spec). */
+export const WADE_DEPTH_M = 0.4;
+/** Above this depth over the bed the player swims (task spec). */
+export const SWIM_DEPTH_M = 1.4;
+/** A swimmer stands up again only below this depth, so the switch does not flicker at 1.4 m. */
+export const SWIM_EXIT_DEPTH_M = 1.25;
+/** Land speed is multiplied by this at swimming depth when wading (1 at 0.4 m). */
+export const WADE_SLOWEST_FACTOR = 0.4;
+/** Swim speeds through still water (21: 1 m/s; run held: faster). */
+export const SWIM_SPEED_MPS = 1.0;
+export const SWIM_RUN_SPEED_MPS = 1.8;
+/** Speed of rising (jump held) and diving (crouch held). */
+export const SWIM_VERTICAL_MPS = 1.2;
+/** Where a resting swimmer floats: feet this far under the surface (eyes 0.3 m above it). */
+export const FLOAT_FEET_DEPTH_M = 1.35;
+/** Rising stops with the feet this far under the surface (head and shoulders out). */
+const RISE_MIN_FEET_DEPTH_M = 1.1;
+/** Pull toward the floating height, 1/s. */
+const BUOYANCY_GAIN_PER_S = 2;
+/** How fast vertical speed settles to its target in water, 1/s (a fall stops in ~0.3 s). */
+const WATER_DRAG_PER_S = 8;
+/** Name of the obs counter of ticks spent swimming (for the bench scenes). */
+export const SIM_WATER_METRIC = 'sim.water';
+
+const SKIN_M = 1e-4;
+const SWIM_SLIDE_ITERS = 4;
+
+/** The movement the player system computed for this tick, changed in place by `waterStep`. */
+export interface WaterMove {
+  /** Wished horizontal velocity, m/s (walk or run speed). */
+  moveS: number;
+  moveU: number;
+  run: boolean;
+  /** Jump held this tick (rises when swimming). */
+  rise: boolean;
+  /** Crouch held this tick (dives when swimming). */
+  dive: boolean;
+}
+
+/** Linear 0..1 from the wading depth to the swimming depth. */
+export function wadeFraction(depthM: number): number {
+  const f = (depthM - WADE_DEPTH_M) / (SWIM_DEPTH_M - WADE_DEPTH_M);
+  return Math.min(1, Math.max(0, f));
+}
+
+/** The land-speed multiplier when wading at `depthM` over the bed. */
+export function wadeSpeedFactor(depthM: number): number {
+  return 1 - (1 - WADE_SLOWEST_FACTOR) * wadeFraction(depthM);
+}
+
+const scratchFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchLocal: [number, number, number] = [0, 0, 0];
+
+/**
+ * Applies the water at the player to this tick's movement. Returns true when the player
+ * swam this tick (the capsule has been moved: do not call `stepCapsule`); otherwise `move`
+ * may have been slowed and pushed by the current, for `stepCapsule` to use.
+ */
+export function waterStep(
+  world: World,
+  capsule: CapsuleState,
+  ground: Ground,
+  circumferenceM: number,
+  move: WaterMove,
+  dtS: number,
+): boolean {
+  if (!world.flags.has(SIM_WATER_FLAG)) return false;
+  const state = getWaterState(world);
+  if (state.kind === 'none') {
+    state.feetDepthM = 0;
+    state.mode = 'dry';
+    return false;
+  }
+
+  const footH = capsule.origin.h + capsule.localH;
+  const feetDepth = state.surfaceM - footH;
+  state.feetDepthM = Math.max(0, feetDepth);
+  const depth = state.depthM;
+
+  // Feet must be in the water either way: a swimmer teleported (or thrown) above deep water
+  // falls under gravity until they land in it, not under water drag in mid-air.
+  const swim =
+    feetDepth > 0 && (state.mode === 'swim' ? depth >= SWIM_EXIT_DEPTH_M : depth > SWIM_DEPTH_M);
+
+  if (swim) {
+    state.mode = 'swim';
+    stepSwim(capsule, ground, circumferenceM, state.surfaceM, state.flowS, state.flowU, move, dtS);
+    state.feetDepthM = Math.max(0, state.surfaceM - (capsule.origin.h + capsule.localH));
+    obs.count(SIM_WATER_METRIC, 1);
+    return true;
+  }
+
+  if (state.mode === 'swim') {
+    // Standing up out of a swim: drop onto the bed from wherever the float left the feet.
+    capsule.grounded = false;
+    capsule.onSteepSlope = false;
+    capsule.velS = 0;
+    capsule.velU = 0;
+    if (capsule.velH > 0) capsule.velH = 0;
+    liftAboveGround(capsule, ground, circumferenceM);
+  }
+
+  if (depth < WADE_DEPTH_M || feetDepth <= 0) {
+    state.mode = 'walk';
+    return false;
+  }
+
+  state.mode = 'wade';
+  const k = wadeSpeedFactor(depth);
+  const f = wadeFraction(depth);
+  move.moveS = move.moveS * k + state.flowS * f;
+  move.moveU = move.moveU * k + state.flowU * f;
+  return false;
+}
+
+/** Keeps the feet on or above the ground under them (never inside the bed). */
+function liftAboveGround(capsule: CapsuleState, ground: Ground, circumferenceM: number): void {
+  localToRingPos(
+    capsule.origin,
+    capsule.localS,
+    capsule.localU,
+    capsule.localH,
+    circumferenceM,
+    scratchFrom,
+  );
+  const bedH = ground.heightAt(scratchFrom.ts0, scratchFrom.s, scratchFrom.u);
+  const footH = capsule.origin.h + capsule.localH;
+  if (Number.isFinite(bedH) && footH < bedH + SKIN_M) {
+    capsule.localH = bedH + SKIN_M - capsule.origin.h;
+  }
+}
+
+/** One tick of swimming: buoyancy, rise and dive, stroke and current, against the ground. */
+export function stepSwim(
+  capsule: CapsuleState,
+  ground: Ground,
+  circumferenceM: number,
+  surfaceM: number,
+  flowS: number,
+  flowU: number,
+  move: WaterMove,
+  dtS: number,
+): void {
+  if (!Number.isFinite(dtS) || dtS <= 0) return;
+  capsule.grounded = false;
+  capsule.onSteepSlope = false;
+
+  const landSpeed = move.run ? RUN_SPEED_MPS : WALK_SPEED_MPS;
+  const swimSpeed = move.run ? SWIM_RUN_SPEED_MPS : SWIM_SPEED_MPS;
+  const k = swimSpeed / landSpeed;
+  capsule.velS = move.moveS * k + flowS;
+  capsule.velU = move.moveU * k + flowU;
+
+  const footH = capsule.origin.h + capsule.localH;
+  const floatH = surfaceM - FLOAT_FEET_DEPTH_M;
+  const buoyant = Math.max(
+    -SWIM_VERTICAL_MPS,
+    Math.min(SWIM_VERTICAL_MPS, BUOYANCY_GAIN_PER_S * (floatH - footH)),
+  );
+  let target = buoyant;
+  if (move.dive && !move.rise) target = -SWIM_VERTICAL_MPS;
+  else if (move.rise && !move.dive && footH < surfaceM - RISE_MIN_FEET_DEPTH_M) {
+    target = SWIM_VERTICAL_MPS;
+  }
+  capsule.velH += (target - capsule.velH) * (1 - Math.exp(-WATER_DRAG_PER_S * dtS));
+
+  // Sweep and slide (as in `player/capsule.ts`): contact with the bed or a bank removes only
+  // the part of the move into it, and the rest of the tick's move carries on along it.
+  let remS = capsule.velS * dtS;
+  let remU = capsule.velU * dtS;
+  let remH = capsule.velH * dtS;
+  const o = capsule.origin;
+  for (let iter = 0; iter < SWIM_SLIDE_ITERS; iter++) {
+    if (remS * remS + remU * remU + remH * remH < 1e-12) break;
+    localToRingPos(o, capsule.localS, capsule.localU, capsule.localH, circumferenceM, scratchFrom);
+    localToRingPos(
+      o,
+      capsule.localS + remS,
+      capsule.localU + remU,
+      capsule.localH + remH,
+      circumferenceM,
+      scratchTo,
+    );
+    const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+    ringPosToLocal(o, hit.pos, circumferenceM, scratchLocal);
+    remS -= scratchLocal[0] - capsule.localS;
+    remU -= scratchLocal[1] - capsule.localU;
+    remH -= scratchLocal[2] - capsule.localH;
+    capsule.localS = scratchLocal[0];
+    capsule.localU = scratchLocal[1];
+    capsule.localH = scratchLocal[2];
+    if (!hit.hitNormal) break;
+    const n = hit.hitNormal;
+    const nLen = Math.hypot(n[0], n[1], n[2]);
+    if (nLen < 1e-9) break;
+    const ns = n[0] / nLen;
+    const nu = n[1] / nLen;
+    const nh = n[2] / nLen;
+    capsule.localS += ns * SKIN_M;
+    capsule.localU += nu * SKIN_M;
+    capsule.localH += nh * SKIN_M;
+    const remInto = remS * ns + remU * nu + remH * nh;
+    if (remInto < 0) {
+      remS -= remInto * ns;
+      remU -= remInto * nu;
+      remH -= remInto * nh;
+    }
+    const velInto = capsule.velS * ns + capsule.velU * nu + capsule.velH * nh;
+    if (velInto < 0) {
+      capsule.velS -= velInto * ns;
+      capsule.velU -= velInto * nu;
+      capsule.velH -= velInto * nh;
+    }
+  }
+  liftAboveGround(capsule, ground, circumferenceM);
+
+  if (
+    Math.abs(capsule.localS) > REBASE_DISTANCE_M ||
+    Math.abs(capsule.localU) > REBASE_DISTANCE_M ||
+    Math.abs(capsule.localH) > REBASE_DISTANCE_M
+  ) {
+    rebaseOrigin(capsule, circumferenceM);
+  }
+}

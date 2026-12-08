@@ -3,9 +3,11 @@
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
-import { groundFor, ringContext } from '@arcward/worldgen';
+import { groundFor } from '@arcward/worldgen';
 import type { System, TickInput, ViewMode, World } from '../core/types.ts';
 import { copyPos, setMode, teleport } from '../core/world.ts';
+import { type WaterMove, waterStep } from '../water/controller.ts';
+import { sharedRingContext } from '../water/state.ts';
 import {
   type CapsuleState,
   createCapsuleState,
@@ -48,7 +50,7 @@ export function defaultGroundForRing(ring: RingSpec): Ground {
   if (!isFullRingSpec(ring)) return createFlatGround(ring.circumferenceM, 0);
   let g = worldgenGroundCache.get(ring);
   if (!g) {
-    g = groundFor(ringContext(ring));
+    g = groundFor(sharedRingContext(ring));
     worldgenGroundCache.set(ring, g);
   }
   return g;
@@ -186,6 +188,7 @@ export function placePlayer(
 }
 
 const scratchFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchMove: WaterMove = { moveS: 0, moveU: 0, run: false, rise: false, dive: false };
 
 /**
  * Kinematic capsule player controller (order 110, right after `fly` at order 100).
@@ -248,6 +251,7 @@ export const system: System = {
     const cur = input.cur;
     const fwd = cur.moveY;
     const side = cur.moveX;
+    const run = (cur.buttons & INPUT_BUTTONS.run) !== 0;
     let moveS = 0;
     let moveU = 0;
     if (fwd !== 0 || side !== 0) {
@@ -257,7 +261,7 @@ export const system: System = {
       const dirU = fwd * sy + side * cy;
       const len = Math.hypot(dirS, dirU);
       const scale = len > 1 ? 1 / len : 1;
-      const speed = (cur.buttons & INPUT_BUTTONS.run) !== 0 ? RUN_SPEED_MPS : WALK_SPEED_MPS;
+      const speed = run ? RUN_SPEED_MPS : WALK_SPEED_MPS;
       moveS = dirS * scale * speed;
       moveU = dirU * scale * speed;
     }
@@ -265,7 +269,16 @@ export const system: System = {
     const jumpPressed = isPressed(input, INPUT_BUTTONS.jump);
     const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
 
-    stepCapsule(rt.capsule, ground, C, gravityG, moveS, moveU, jumpPressed, dtS);
+    // Water (`?flags=sim-water`): wading slows and pushes; swimming moves the capsule itself.
+    const wm = scratchMove;
+    wm.moveS = moveS;
+    wm.moveU = moveU;
+    wm.run = run;
+    wm.rise = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
+    wm.dive = (cur.buttons & INPUT_BUTTONS.crouch) !== 0;
+    if (!waterStep(world, rt.capsule, ground, C, wm, dtS)) {
+      stepCapsule(rt.capsule, ground, C, gravityG, wm.moveS, wm.moveU, jumpPressed, dtS);
+    }
 
     getFootPos(rt.capsule, C, scratchFoot);
     view.pos.ts0 = scratchFoot.ts0;

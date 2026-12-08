@@ -44,4 +44,19 @@ export {
   placePlayer,
   setPlayerGround,
 } from './player/system.ts';
+export type { SurveyWater } from './survey/survey.ts';
+export {
+  FLOAT_FEET_DEPTH_M,
+  SIM_WATER_METRIC,
+  SWIM_DEPTH_M,
+  SWIM_EXIT_DEPTH_M,
+  WADE_DEPTH_M,
+} from './water/controller.ts';
+export {
+  getWaterState,
+  SIM_WATER_FLAG,
+  setWorldWater,
+  type WaterMode,
+  type WaterState,
+} from './water/state.ts';
 export { type SimWorkerHandle, startSimWorker, VIEW_MESSAGE_EVERY } from './worker.ts';
