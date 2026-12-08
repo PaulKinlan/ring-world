@@ -25,7 +25,12 @@ import type {
   BrowserProviderOption,
   TestProject,
 } from 'vitest/node';
-import { type AcquireSlotOptions, acquireBrowserSlot, type SlotLease } from './browser-slots.ts';
+import {
+  type AcquireSlotOptions,
+  acquireBrowserSlot,
+  defaultSlotDir,
+  type SlotLease,
+} from './browser-slots.ts';
 
 /**
  * Per-attempt timeout for `playwright.chromium.launch()`.
@@ -361,6 +366,88 @@ export class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
   }
 }
 
+interface SharedProcessSlot {
+  lease: SlotLease | null;
+  pending: Promise<SlotLease> | null;
+  refs: number;
+  abortChecks: Set<() => boolean>;
+}
+
+const sharedProcessSlots = new Map<string, SharedProcessSlot>();
+
+/**
+ * Acquires a host browser slot shared (ref-counted) across all browser projects inside the
+ * same Node/Vitest process. Vitest 5.1 initializes all browser projects' `providerFactory`
+ * calls concurrently via `Promise.all` before scheduling any tests; sharing one host slot
+ * per Vitest process prevents self-deadlock when a single Vitest run defines more browser
+ * projects than `ARCWARD_BROWSER_SLOTS` (e.g. 2 browser projects with `slots = 1`), while
+ * still enforcing the host-wide cap across separate Vitest processes and agents.
+ */
+export async function acquireProcessBrowserSlot(
+  options: AcquireSlotOptions = {},
+): Promise<SlotLease> {
+  const dir = options.dir ?? defaultSlotDir();
+  const prefix = options.prefix ?? 'browser';
+  const key = `${dir}\0${prefix}`;
+  const check = options.shouldAbort ?? (() => false);
+
+  let entry = sharedProcessSlots.get(key);
+  if (!entry) {
+    entry = { lease: null, pending: null, refs: 0, abortChecks: new Set() };
+    sharedProcessSlots.set(key, entry);
+  }
+  const activeEntry = entry;
+  activeEntry.refs++;
+  activeEntry.abortChecks.add(check);
+
+  if (!activeEntry.lease && !activeEntry.pending) {
+    activeEntry.pending = acquireBrowserSlot({
+      ...options,
+      dir,
+      prefix,
+      shouldAbort: () =>
+        activeEntry.abortChecks.size > 0 &&
+        Array.from(activeEntry.abortChecks).every((predicate) => predicate()),
+    });
+  }
+
+  let lease: SlotLease;
+  try {
+    lease = activeEntry.lease ?? (await (activeEntry.pending as Promise<SlotLease>));
+    if (sharedProcessSlots.get(key) === activeEntry) {
+      activeEntry.lease = lease;
+      activeEntry.pending = null;
+    }
+  } catch (error) {
+    activeEntry.abortChecks.delete(check);
+    activeEntry.refs--;
+    if (activeEntry.refs === 0 && sharedProcessSlots.get(key) === activeEntry) {
+      sharedProcessSlots.delete(key);
+    }
+    throw error;
+  } finally {
+    activeEntry.abortChecks.delete(check);
+  }
+
+  let released = false;
+  return {
+    slot: lease.slot,
+    lockPath: lease.lockPath,
+    token: lease.token,
+    release() {
+      if (released) return;
+      released = true;
+      activeEntry.refs--;
+      if (activeEntry.refs <= 0) {
+        if (sharedProcessSlots.get(key) === activeEntry) {
+          sharedProcessSlots.delete(key);
+        }
+        lease.release();
+      }
+    },
+  };
+}
+
 /**
  * Drop-in replacement for `@vitest/browser-playwright`'s `playwright()` provider that
  * coordinates cross-process Chromium concurrency and retries transient startup hangs.
@@ -401,7 +488,7 @@ export function resilientPlaywright(
     let slot: SlotLease | null = null;
     let browser: Browser | null = null;
     try {
-      slot = await acquireBrowserSlot({
+      slot = await acquireProcessBrowserSlot({
         ...slotOptions,
         prefix: slotOptions?.prefix ?? 'browser',
         shouldAbort,

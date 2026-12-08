@@ -75,6 +75,10 @@ interface LockPayload {
  * Shared lock directory across all shells, worktrees, and `turbo` tasks on the same host.
  * On POSIX, `/tmp` is used directly (scoped by UID) because `turbo` can strip `TMPDIR`,
  * which would otherwise split direct `vitest` runs (`/var/folders/...`) from `turbo` runs (`/tmp`).
+ *
+ * Note: `ARCWARD_BROWSER_SLOT_DIR` and `ARCWARD_BROWSER_SLOTS` apply directly in `vitest`
+ * runs and unit tests; `turbo.json` strips non-pass-through env vars unless listed in
+ * `globalPassThroughEnv` (tracked separately from this `packages/testkit`-scoped change).
  */
 export function defaultSlotDir(
   env: Record<string, string | undefined> = process.env,
@@ -193,40 +197,76 @@ function unlinkIfExists(filePath: string): void {
 }
 
 /**
- * Race-free stale lock reclamation: acquires a short-lived `<lock>.reclaim` mutex,
- * re-verifies that `<lock>` is still stale, and only then unlinks `<lock>`.
+ * Acquires the short-lived per-slot `<lock>.reclaim` mutex synchronously, runs `fn`, and
+ * removes the mutex. Coordinates stale reclamation and token-verified release so a delayed
+ * release from an expired holder can never delete a replacement holder's lock file.
  */
-function tryReclaimStaleLock(
+function withSlotMutex<T>(
   lockPath: string,
+  now: () => number,
+  pidAlive: (pid: number) => boolean,
+  fn: () => T,
+  maxSpinMs = 0,
+): { acquired: true; value: T } | { acquired: false } {
+  const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimToken = randomBytes(8).toString('hex');
+  // Always use wall-clock time for spin bounding so deterministic mocked clocks cannot loop.
+  const deadline = maxSpinMs > 0 ? Date.now() + maxSpinMs : 0;
+  let staleClears = 0;
+
+  while (true) {
+    const reclaimBody = JSON.stringify({
+      pid: process.pid,
+      acquiredAt: now(),
+      token: reclaimToken,
+    } satisfies LockPayload);
+
+    if (tryWriteExclusive(reclaimPath, reclaimBody)) {
+      try {
+        return { acquired: true, value: fn() };
+      } finally {
+        try {
+          const current = parseLockPayload(readFileSync(reclaimPath, 'utf8'));
+          if (current?.token === reclaimToken) {
+            unlinkIfExists(reclaimPath);
+          }
+        } catch {
+          // Already removed.
+        }
+      }
+    }
+
+    if (staleClears < 3 && isLockStale(reclaimPath, RECLAIM_LOCK_STALE_MS, now, pidAlive)) {
+      staleClears++;
+      unlinkIfExists(reclaimPath);
+      continue;
+    }
+    if (maxSpinMs <= 0 || Date.now() >= deadline) {
+      return { acquired: false };
+    }
+  }
+}
+
+/**
+ * Race-free stale lock reclamation + immediate re-acquisition: holds `<lock>.reclaim`
+ * across re-check, unlink, and `tryWriteExclusive(lockPath, body)` so no competing
+ * reclaimer or delayed release can interleave between unlink and creation.
+ */
+function tryReclaimAndAcquire(
+  lockPath: string,
+  body: string,
   maxLeaseMs: number,
   now: () => number,
   pidAlive: (pid: number) => boolean,
 ): boolean {
-  const reclaimPath = `${lockPath}.reclaim`;
-  const reclaimToken = randomBytes(8).toString('hex');
-  const reclaimBody = JSON.stringify({
-    pid: process.pid,
-    acquiredAt: now(),
-    token: reclaimToken,
-  } satisfies LockPayload);
-
-  if (!tryWriteExclusive(reclaimPath, reclaimBody)) {
-    // If the reclaim mutex itself was abandoned by a crashed process, clear it once.
-    if (isLockStale(reclaimPath, RECLAIM_LOCK_STALE_MS, now, pidAlive)) {
-      unlinkIfExists(reclaimPath);
-    }
-    return false;
-  }
-
-  try {
+  const result = withSlotMutex(lockPath, now, pidAlive, () => {
     if (!isLockStale(lockPath, maxLeaseMs, now, pidAlive)) {
       return false;
     }
     unlinkIfExists(lockPath);
-    return true;
-  } finally {
-    unlinkIfExists(reclaimPath);
-  }
+    return tryWriteExclusive(lockPath, body);
+  });
+  return result.acquired && result.value;
 }
 
 function tryAcquireSlotIndex(
@@ -247,13 +287,9 @@ function tryAcquireSlotIndex(
 
   if (!tryWriteExclusive(lockPath, body)) {
     if (
-      isLockStale(lockPath, maxLeaseMs, now, pidAlive) &&
-      tryReclaimStaleLock(lockPath, maxLeaseMs, now, pidAlive)
+      !isLockStale(lockPath, maxLeaseMs, now, pidAlive) ||
+      !tryReclaimAndAcquire(lockPath, body, maxLeaseMs, now, pidAlive)
     ) {
-      if (!tryWriteExclusive(lockPath, body)) {
-        return null;
-      }
-    } else {
       return null;
     }
   }
@@ -263,16 +299,25 @@ function tryAcquireSlotIndex(
     if (released) return;
     released = true;
     process.off('exit', onExit);
-    // Verify we still own this lock before unlinking so a delayed release after
-    // lease expiry can never remove another process's active lock.
-    try {
-      const current = parseLockPayload(readFileSync(lockPath, 'utf8'));
-      if (current?.token === token) {
-        unlinkIfExists(lockPath);
-      }
-    } catch {
-      // Lock already removed or unreadable.
-    }
+    // Hold the per-slot mutex across the token check and unlink so an expired holder's
+    // delayed release can never interleave with a replacement acquisition and unlink the
+    // new owner's lock file.
+    withSlotMutex(
+      lockPath,
+      now,
+      pidAlive,
+      () => {
+        try {
+          const current = parseLockPayload(readFileSync(lockPath, 'utf8'));
+          if (current?.token === token) {
+            unlinkIfExists(lockPath);
+          }
+        } catch {
+          // Lock already removed or unreadable.
+        }
+      },
+      100,
+    );
   };
   const onExit = (): void => {
     release();

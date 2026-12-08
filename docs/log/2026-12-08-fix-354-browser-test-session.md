@@ -43,7 +43,8 @@ All checks run locally on macOS (14-core Apple Silicon, Playwright Chromium 1255
 - **After fix:**
   - `pnpm --filter @arcward/testkit typecheck` — passed (0 errors).
   - `pnpm --filter @arcward/testkit lint` — passed (11 files, 0 issues).
-  - `pnpm --filter @arcward/testkit test` — **4/4 files, 24/24 tests passed** in 1.56 s (including 8-process slot stress test, concurrent `openPage` browser-replacement deduplication, and `close()`-during-relaunch disposal).
+  - `pnpm --filter @arcward/testkit test` — **4/4 files, 25/25 tests passed** in 1.43 s (including 8-process slot stress test, concurrent `openPage` browser-replacement deduplication, `close()`-during-relaunch disposal, mutex-coordinated release/reclaim, and multi-project `slots=1` regression test).
+- **Follow-up filed:** #448 (`turbo: pass through ARCWARD_BROWSER_SLOTS and ARCWARD_BROWSER_SLOT_DIR in globalPassThroughEnv`, keeping this PR strictly scoped to `packages/testkit/**`).
   - 14-package concurrent run (all 14 browser packages simultaneously): **14/14 passed, 0 failed** in **36.0 s** (faster than even the lucky 41.5 s baseline).
   - 28-package concurrent stress run (2× all 14 browser packages simultaneously, simulating two agents running `pnpm check:all` at once): **28/28 passed, 0 failed** in **80.5 s**, `0` leftover lock files in `/tmp/arcward-testkit-browser-slots-*`.
   - Full `pnpm check`: `repo checks passed: layers, imports, determinism, task files, wgsl`; Turbo **54/54 tasks successful** (35 executed fresh across all 19 affected packages incl. all browser suites, 19 cached) in **47.7 s**.

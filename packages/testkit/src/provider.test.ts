@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PlaywrightBrowserProvider } from '@vitest/browser-playwright';
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TestProject } from 'vitest/node';
 import { acquireBrowserSlot, type SlotLease } from './browser-slots.ts';
 import {
+  acquireProcessBrowserSlot,
   BROWSER_LAUNCH_TIMEOUT_MS,
   isRetryableLaunchError,
   launchChromiumWithRetry,
@@ -291,5 +292,39 @@ describe('resilientPlaywright provider', () => {
     } finally {
       openPageSpy.mockRestore();
     }
+  });
+
+  it('shares one host slot across multiple browser projects in the same process without deadlocking when slots=1', async () => {
+    const dir = makeTempDir();
+    // Simulate Vitest 5.1 initializing two browser projects via Promise.all with slots=1.
+    const [leaseA, leaseB] = await Promise.all([
+      acquireProcessBrowserSlot({
+        dir,
+        slots: 1,
+        prefix: 'multi-project',
+        waitTimeoutMs: 2_000,
+        pollIntervalMs: 10,
+      }),
+      acquireProcessBrowserSlot({
+        dir,
+        slots: 1,
+        prefix: 'multi-project',
+        waitTimeoutMs: 2_000,
+        pollIntervalMs: 10,
+      }),
+    ]);
+
+    expect(leaseA.slot).toBe(0);
+    expect(leaseB.slot).toBe(0);
+    expect(leaseA.token).toBe(leaseB.token);
+    expect(existsSync(leaseA.lockPath)).toBe(true);
+
+    // Releasing the first project keeps the host lock until the second project finishes.
+    leaseA.release();
+    leaseA.release();
+    expect(existsSync(leaseA.lockPath)).toBe(true);
+
+    leaseB.release();
+    expect(existsSync(leaseA.lockPath)).toBe(false);
   });
 });

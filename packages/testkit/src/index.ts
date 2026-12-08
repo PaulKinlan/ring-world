@@ -19,6 +19,7 @@ export {
   type SlotLease,
 } from './browser-slots.ts';
 export {
+  acquireProcessBrowserSlot,
   BROWSER_LAUNCH_MAX_ATTEMPTS,
   BROWSER_LAUNCH_TIMEOUT_MS,
   BROWSER_OPEN_PAGE_TIMEOUT_MS,
