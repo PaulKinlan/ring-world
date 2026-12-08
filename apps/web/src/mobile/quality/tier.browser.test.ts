@@ -178,6 +178,9 @@ describe('applyTier', () => {
     const off = applyTier(app, state as NonNullable<typeof state>);
     expect(sinks).toHaveLength(1);
     const sink = sinks[0] as Sink;
+    // The first window only starts the clock (boot stalls are not the frame rate).
+    sink.write([hist(0, 250)], {} as never);
+    expect(sent).toHaveLength(0);
     for (let i = 1; i <= 4; i++) {
       now = i * 5000;
       sink.write([hist(now, 33.3)], {} as never);

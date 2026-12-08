@@ -170,7 +170,13 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
           quality = app.quality;
           governor.setMaxScale(ceiling());
         }
-        const span = lastT === undefined ? INTERVAL_WINDOW_MS : r.t - lastT;
+        // The first window after start (or after a pause) holds shader compiles and tile
+        // loads, not the steady frame rate: it only starts the clock.
+        if (lastT === undefined) {
+          lastT = r.t;
+          continue;
+        }
+        const span = r.t - lastT;
         lastT = r.t;
         if (r.count < MIN_WINDOW_FRAMES) {
           governor.reset();
