@@ -1,0 +1,277 @@
+// Safe arrival placement for links, respawn and travel (21, PR 8).
+//
+// If the link gave `alt=` and the air at that height is clear (above ground and water,
+// and free of obstacles), the player arrives there in flight. Otherwise it finds ground
+// near `target` that is not under water and not on a slope too steep to stand on.
+import { type Ground, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
+import type { ViewMode } from '../core/types.ts';
+import { CAPSULE_HEIGHT_M, CAPSULE_RADIUS_M, MAX_WALKABLE_SLOPE_RAD } from './capsule.ts';
+
+/** Default sea level in M1 (matches worldgen-terrain `ctx.waterLevelM = 0`). */
+export const DEFAULT_WATER_LEVEL_M = 0;
+/** Default horizontal search radius when target is under water or too steep. */
+export const DEFAULT_MAX_SEARCH_RADIUS_M = 512;
+/** Vertical clearance above surface/water when no walkable ground exists and fallback enters flight. */
+export const FALLBACK_FLIGHT_CLEARANCE_M = 10;
+
+const SLOPE_SAMPLE_M = 0.5;
+const SEARCH_RADII_M = [1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512] as const;
+
+export interface SafePlacementOptions {
+  /** Requested height above datum from URL `alt=`, metres. */
+  altM?: number;
+  /** Ring circumference for wrapping `s` across `s = 0`. */
+  circumferenceM?: number;
+  /** Ring width in metres; when set, search stays inside `[-widthM/2, widthM/2]`. */
+  widthM?: number;
+  /** Water surface height in metres (default 0). Spots with `h <= waterLevelM` are submerged. */
+  waterLevelM?: number;
+  /** Maximum walkable slope in radians (default 45 deg). */
+  maxSlopeRad?: number;
+  /** Maximum search radius in metres when relocating from water or cliffs (default 512). */
+  maxSearchRadiusM?: number;
+  /** Capsule radius for clearance checks (default CAPSULE_RADIUS_M). */
+  capsuleRadiusM?: number;
+  /** Capsule height for clearance checks (default CAPSULE_HEIGHT_M). */
+  capsuleHeightM?: number;
+}
+
+export interface PlacementResult {
+  /** Placed foot position on ground (`mode === 'walk'`) or flight altitude (`mode === 'fly'`). */
+  pos: RingPos;
+  /** `'fly'` if `altM` was clear above ground and water; `'walk'` otherwise. */
+  mode: ViewMode;
+  /** True if `target` itself was accepted without relocating or falling back from `altM`. */
+  exact: boolean;
+}
+
+function shiftPos(base: RingPos, dS: number, dU: number, circumferenceM?: number): RingPos {
+  const s = base.s + dS;
+  const u = base.u + dU;
+  if (circumferenceM !== undefined) {
+    return normalisePos({ ts0: base.ts0, s, u, h: base.h }, circumferenceM);
+  }
+  const carry = Math.floor(s / TILE_BASE_M);
+  let rem = s - carry * TILE_BASE_M;
+  let ts0 = base.ts0 + carry;
+  if (rem >= TILE_BASE_M) {
+    rem = 0;
+    ts0 += 1;
+  } else if (rem < 0) {
+    rem = 0;
+  }
+  return { ts0, s: rem, u, h: base.h };
+}
+
+function heightAtOffset(
+  ground: Ground,
+  pos: RingPos,
+  dS: number,
+  dU: number,
+  circumferenceM?: number,
+): number {
+  const p = shiftPos(pos, dS, dU, circumferenceM);
+  return ground.heightAt(p.ts0, p.s, p.u);
+}
+
+interface CandidateEval {
+  safe: boolean;
+  pos: RingPos;
+  grad: number;
+  heightM: number;
+}
+
+function evaluateGroundCandidate(
+  ground: Ground,
+  cand: RingPos,
+  waterLevelM: number,
+  maxGrad: number,
+  minNormalH: number,
+  radiusM: number,
+  heightM: number,
+  circumferenceM?: number,
+): CandidateEval {
+  const h = ground.heightAt(cand.ts0, cand.s, cand.u);
+  const dhds =
+    (heightAtOffset(ground, cand, SLOPE_SAMPLE_M, 0, circumferenceM) -
+      heightAtOffset(ground, cand, -SLOPE_SAMPLE_M, 0, circumferenceM)) /
+    (2 * SLOPE_SAMPLE_M);
+  const dhdu =
+    (heightAtOffset(ground, cand, 0, SLOPE_SAMPLE_M, circumferenceM) -
+      heightAtOffset(ground, cand, 0, -SLOPE_SAMPLE_M, circumferenceM)) /
+    (2 * SLOPE_SAMPLE_M);
+  const grad = Math.hypot(dhds, dhdu);
+
+  if (!Number.isFinite(h) || !Number.isFinite(grad) || h <= waterLevelM || grad > maxGrad) {
+    return { safe: false, pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h }, grad, heightM: h };
+  }
+
+  // Verify the capsule can settle cleanly from above without hitting an unwalkable overhang/cliff.
+  const from: RingPos = { ts0: cand.ts0, s: cand.s, u: cand.u, h: h + heightM };
+  const to: RingPos = { ts0: cand.ts0, s: cand.s, u: cand.u, h: h - 0.1 };
+  const hit = ground.sweepCapsule(from, to, radiusM, heightM);
+  if (hit.hitNormal) {
+    const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
+    const nh = nLen > 1e-9 ? hit.hitNormal[2] / nLen : 0;
+    if (nh < minNormalH || hit.pos.h <= waterLevelM) {
+      return {
+        safe: false,
+        pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
+        grad,
+        heightM: h,
+      };
+    }
+    return {
+      safe: true,
+      pos: { ts0: hit.pos.ts0, s: hit.pos.s, u: hit.pos.u, h: Math.max(h, hit.pos.h) },
+      grad,
+      heightM: Math.max(h, hit.pos.h),
+    };
+  }
+
+  return {
+    safe: true,
+    pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
+    grad,
+    heightM: h,
+  };
+}
+
+/**
+ * Resolves a safe arrival position and mode (`'fly'` when `altM` is clear above ground
+ * and water, otherwise `'walk'` on the nearest dry walkable ground).
+ */
+export function resolvePlacement(
+  ground: Ground,
+  target: RingPos,
+  opts: SafePlacementOptions = {},
+): PlacementResult {
+  const circumferenceM = opts.circumferenceM;
+  const waterLevelM = opts.waterLevelM ?? DEFAULT_WATER_LEVEL_M;
+  const maxSlopeRad = opts.maxSlopeRad ?? MAX_WALKABLE_SLOPE_RAD;
+  const maxSearchRadiusM = opts.maxSearchRadiusM ?? DEFAULT_MAX_SEARCH_RADIUS_M;
+  const radiusM = opts.capsuleRadiusM ?? CAPSULE_RADIUS_M;
+  const heightM = opts.capsuleHeightM ?? CAPSULE_HEIGHT_M;
+  const maxU = opts.widthM !== undefined ? Math.max(0, opts.widthM * 0.5 - radiusM) : Infinity;
+
+  const base = shiftPos(target, 0, 0, circumferenceM);
+  if (Math.abs(base.u) > maxU) base.u = Math.sign(base.u) * maxU;
+
+  // 1. If `alt=` was provided and the air there is clear (above ground, above water, no collision),
+  // keep the exact height and arrive in flight (21, PR 8).
+  if (opts.altM !== undefined && Number.isFinite(opts.altM)) {
+    const groundH = ground.heightAt(base.ts0, base.s, base.u);
+    if (opts.altM > groundH && opts.altM > waterLevelM) {
+      const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM + 0.1 };
+      const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM };
+      const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
+      if (!probe.hitNormal) {
+        return {
+          pos: { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM },
+          mode: 'fly',
+          exact: true,
+        };
+      }
+    }
+  }
+
+  // 2. Otherwise find safe dry, walkable ground at or near `target`.
+  const maxGrad = Math.tan(maxSlopeRad) + 1e-6;
+  const minNormalH = Math.cos(maxSlopeRad) - 1e-6;
+
+  const atTarget = evaluateGroundCandidate(
+    ground,
+    base,
+    waterLevelM,
+    maxGrad,
+    minNormalH,
+    radiusM,
+    heightM,
+    circumferenceM,
+  );
+  if (atTarget.safe) {
+    return {
+      pos: atTarget.pos,
+      mode: 'walk',
+      exact: opts.altM === undefined,
+    };
+  }
+
+  // Deterministic expanding concentric rings around `target`; pick the flattest safe spot
+  // on the nearest ring that has any safe ground.
+  const radii: number[] = [];
+  for (let i = 0; i < SEARCH_RADII_M.length; i++) {
+    const r = SEARCH_RADII_M[i] as number;
+    if (r <= maxSearchRadiusM) radii.push(r);
+  }
+  if (
+    maxSearchRadiusM > 0 &&
+    (radii.length === 0 || radii[radii.length - 1] !== maxSearchRadiusM)
+  ) {
+    radii.push(maxSearchRadiusM);
+  }
+
+  for (let ri = 0; ri < radii.length; ri++) {
+    const r = radii[ri] as number;
+    const angles = r <= 4 ? 8 : r <= 32 ? 16 : 32;
+    let best: CandidateEval | null = null;
+    for (let ai = 0; ai < angles; ai++) {
+      const theta = (ai / angles) * Math.PI * 2;
+      const cand = shiftPos(base, Math.cos(theta) * r, Math.sin(theta) * r, circumferenceM);
+      if (Math.abs(cand.u) > maxU) continue;
+      const ev = evaluateGroundCandidate(
+        ground,
+        cand,
+        waterLevelM,
+        maxGrad,
+        minNormalH,
+        radiusM,
+        heightM,
+        circumferenceM,
+      );
+      if (ev.safe && (best === null || ev.grad < best.grad)) {
+        best = ev;
+      }
+    }
+    if (best !== null) {
+      return { pos: best.pos, mode: 'walk', exact: false };
+    }
+  }
+
+  // 3. No dry walkable ground exists within the search radius (e.g. open ocean or sheer cliff):
+  // fall back to a verified clear flight altitude above ground and water instead of returning
+  // an unsupported walk position that would drop the player underwater or onto a steep slope.
+  const baseFloor = Number.isFinite(atTarget.heightM)
+    ? Math.max(atTarget.heightM, waterLevelM)
+    : waterLevelM;
+  let clearH = baseFloor + FALLBACK_FLIGHT_CLEARANCE_M;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH + 0.1 };
+    const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH };
+    const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
+    if (!probe.hitNormal) break;
+    clearH = Math.max(clearH + FALLBACK_FLIGHT_CLEARANCE_M * (1 << attempt), probe.pos.h + heightM);
+  }
+  return {
+    pos: {
+      ts0: base.ts0,
+      s: base.s,
+      u: base.u,
+      h: clearH,
+    },
+    mode: 'fly',
+    exact: false,
+  };
+}
+
+/**
+ * Returns a safe arrival position (21, PR 8). If `opts.altM` is clear above ground and water,
+ * keeps that height; otherwise returns a dry, walkable ground position at or near `target`.
+ */
+export function safePlacement(
+  ground: Ground,
+  target: RingPos,
+  opts: SafePlacementOptions = {},
+): RingPos {
+  return resolvePlacement(ground, target, opts).pos;
+}
