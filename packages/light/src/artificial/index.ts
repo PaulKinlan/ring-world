@@ -26,3 +26,13 @@ export {
   sampleArtificialLightMirror,
 } from './artificial-mirror.ts';
 export { artificialLightWgsl } from './artificial-wgsl.ts';
+export {
+  ARTIFICIAL_FAULT_LABELS,
+  type ArtificialAxisHit,
+  type ArtificialSegmentDiagnostic,
+  type ArtificialSegmentFault,
+  applyRepairedSegmentsMask,
+  artificialSegmentDiagnostic,
+  DEFAULT_AXIS_HIT_TOLERANCE_OVER_R,
+  inspectArtificialAxisRay,
+} from './inspect.ts';
