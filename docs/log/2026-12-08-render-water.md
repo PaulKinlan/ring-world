@@ -1,15 +1,15 @@
 # 2026-12-08 — render-water (`#323`)
 
-- **Agent:** `[antigravity gemini-pro-next]`
-- **Branch:** `antigravity/render-water-323` (off verified-green `513120f`, consuming `@arcward/core` and `@arcward/content` directly; temporary `reflection-shim.wgsl` deleted once `#152` + `#160` merge)
-- **PR:** `#404` (draft until `#152` `render-hifi-integration` PR `#368` and `#160` `render-reflections` PR `#362` land on `main`)
+- **Agent:** `[antigravity hydrogen-l-tf-high]` (continued from `[antigravity gemini-pro-next]`)
+- **Branch:** `antigravity/render-water-323` (merged `origin/main` post-`PR #362` `#160` + `PR #607` + `PR #658`, importing `REFLECTION_AT_WGSL` directly from `../reflections/pass.ts`)
+- **PR:** `#404` (`Closes #323`, Ready for Review with `needs-gpu-check`)
 - **Spec:** `docs/tasks/render-water.md` (`docs/design/35-water.md`, `34-rendering-pipeline.md`, `33-visual-target.md`)
 
 ## What changed (14 files + this log, strictly inside `owns`)
 
 - `packages/render/src/water/math.ts` + `math.test.ts` (8 unit tests): pure deterministic TS mirrors of two-phase zero-pop triangular `flowPhase` / `sampleTwoPhaseFlow`, Beer–Lambert `beerLambertTransmittance` / `absorbWaterRadiance`, Schlick `waterFresnel` (`F0 = 0.02`), 5-octave `evaluateGerstner` scaled by `look.waveScale` and `waveKindScale` (`2` waves `laptop`, `5` waves `hero`), `computeFoamFactor` (shallow shore, flow speed, steep slope drop, wave crests), float16-safe `encodeCoarseWaterDepth` / `decodeCoarseWaterDepth` (`log2(1 + distM)`, bounded `< 64` even at `1.53e11 m` great-ring scale per `#349`), and `packWaterLook` verified across all 8 shipped `@arcward/content` water looks.
 - `packages/render/src/water/tiles.ts` + `tiles.test.ts` (2 unit tests): `packWaterTileData(tile)` skips completely dry tiles (`null` — zero GPU upload or draw), preserves wet shared border samples bit-for-bit across adjacent tiles, extrapolates a dry 1-ring shoreline apron from 8-connected wet neighbors with `coverage = 0` so banks tuck cleanly beneath terrain with zero `NaN` cracks, encodes normalized surface slope steepness (`MAX_FOAM_SLOPE = 0.35`) for rapids/drop whitewater foam, and stores layers in LRU `GpuWaterTileCache` (`rgba32float` `(surfaceM, bedM, flowS, flowU)` + `rgba8unorm` `(coverage, kindId/255, slopeNorm, interiorWeight)`) with zero-allocation CPU `sampleSubmersionDepth(...)`.
-- `packages/render/src/water/water.wgsl` + temporary `reflection-shim.wgsl` (matching `reflections/reflection-at.wgsl` from `#152`/`#160` verbatim; swap import and delete once both merge):
+- `packages/render/src/water/water.wgsl` (composed with live `REFLECTION_AT_WGSL` from `../reflections/pass.ts` once `#152` + `#160` landed):
   - `vs`: reuses terrain's shared `65x65` indexed grid mesh with cancellation-free inner-cylinder curvature placement, floating-origin-exact periodic `4096 m` `worldCoord`, shore-damped Gerstner displacement (`2` laptop / `5` hero), and behind-camera collapse for interior dry quads.
   - `fsPrepass` (`prepassKind = 'waterSurface'`): writes `(log2(1 + distM), octEncode(N), (kind + 0.5) / 16.0)` into `waterSurface` (`rgba16float`) using read-only reversed-Z depth test (`'greater'`).
   - `fs`: `hero` runs two-phase flow-mapped capillary ripples with smooth $C^2$ value-noise phase jitter, `sceneCopy` refraction with grazing-clamped Beer–Lambert absorption, animated shoreline/rapids/drop/crest foam, `reflectionAt(uv, R, roughness)` (SSR + sky-and-arch probe), GGX direct star glint, depth-weighted `WaterLook.emissiveRGB`, and smooth far fade (`3200..4800 m`); `laptop` runs single-phase flow, tinted depth fade without `sceneCopy` refraction distortion, and `sampleReflectionProbe(R, roughness)`.
@@ -60,4 +60,19 @@
 - Updated [`packages/render/src/water/water.wgsl`](../../packages/render/src/water/water.wgsl): changed `fsPrepass` to output `struct WaterPrepassOut { @location(0) waterDepth: f32, @location(1) waterSurface: vec4<f32> }` emitting reversed-Z clip depth `in.pos.z` to `waterDepth` (`r32float`) and `(octEncode(detail.xyz), clamp(water.absorptionAndRoughness.w, 0.0, 1.0), (kindByte + 0.5) / 16.0)` to `waterSurface` (`rgba8unorm`); removed the now-unused WGSL `encodeCoarseWaterDepth` helper.
 - Updated [`packages/render/src/water/pass.ts`](../../packages/render/src/water/pass.ts): updated the `water.prepass` render pipeline fragment targets to `[RENDER_TARGETS.waterDepth.format, RENDER_TARGETS.waterSurface.format]`.
 - Updated [`packages/render/src/water/pass.browser.test.ts`](../../packages/render/src/water/pass.browser.test.ts): attached both `waterDepth` (`r32float`, colour 0) and `waterSurface` (`rgba8unorm`, colour 1) in `prepassHarness` and added GPU readback verifying `wetDepth > 250`, all wet depths in `(0, 1]`, and `wetSurf === wetDepth`.
-- Verified (`0` errors, `0` warnings): `biome check packages/render/src/water/` (8 files), `@arcward/render tsc --noEmit`, `node tools/check/src/cli.ts`, Node Vitest `src/water/` **2/2 (11/11 PASS, `184 ms`)**, headless Apple Metal 3 `src/water/pass.browser.test.ts` **1/1 (2/2 PASS, `428 ms` / `1.97 s`)**. Still held **draft** until `#160` (`PR #362`) lands (to replace temporary `reflection-shim.wgsl` with `REFLECTION_AT_WGSL` and capture the final single-tenant Metal 3 report + 5 hero PNGs).
+- Verified (`0` errors, `0` warnings): `biome check packages/render/src/water/` (8 files), `@arcward/render tsc --noEmit`, `node tools/check/src/cli.ts`, Node Vitest `src/water/` **2/2 (11/11 PASS, `184 ms`)**, headless Apple Metal 3 `src/water/pass.browser.test.ts` **1/1 (2/2 PASS, `428 ms` / `1.97 s`)**.
+
+### Post-`PR #362` (`#160` `render-reflections`) integration & Ready verification
+
+- Merged `origin/main` (including `PR #362` `efbbe20` `#160` `render-reflections`, `PR #607` `#605+#609`, `PR #647` `#190`, `PR #658` `#252`) with **`0` conflicts**.
+- Removed temporary `packages/render/src/water/reflection-shim.wgsl` (`git rm`) and imported live `REFLECTION_AT_WGSL` directly from `../reflections/pass.ts`.
+- Upgraded [`packages/render/src/water/pass.ts`](../../packages/render/src/water/pass.ts): `WaterFrameContext extends HifiFrameContext`, zero-alloc `findReflectionsPass(ctx.passes)` auto-discovery (`reflectionView` & `probeView`), post-prepass `#refreshBindings` (`order 150 -> 270/275 -> 280`, syncing `paramsData[19]` `hasSceneCopy`), and a 2-slot bind-group cache eliminating steady-state `createBindGroup` churn when `ReflectionsPass` ping-pongs its temporal SSR `reflectionView`, plus full `destroy()` state reset.
+- Added WebGPU ping-pong auto-discovery + `0`-bind-group-churn integration test and `mapState === 'mapped'` cleanup in [`packages/render/src/water/pass.browser.test.ts`](../../packages/render/src/water/pass.browser.test.ts).
+- Final verification (`0` errors, `0` warnings):
+  - `npx biome check packages/render/src/water/ tools/bench/gpu-checks/render-water.ts tools/bench/scenes/river-noon.ts tools/bench/scenes/stormy-sea.ts` (`11` files): **PASS**
+  - `pnpm --filter @arcward/render exec tsc --noEmit` & `pnpm --filter @arcward/tool-bench exec tsc --noEmit`: **PASS**
+  - `node tools/check/src/cli.ts`: **PASS** (`layers, imports, determinism, task files, wgsl`)
+  - Node Vitest `packages/render/src/water/`: **2/2 files, 11/11 tests PASS (`178 ms`)**
+  - Node Vitest `tools/bench/src/discover.test.ts`: **1/1 file, 4/4 tests PASS (`256 ms`)**
+  - Headless Apple Metal 3 (`src/water/pass.browser.test.ts` + `src/frame/hifi.browser.test.ts`): **2/2 files, 7/7 tests PASS (`2.12 s`; `water` `3/3` `143 ms`, `hifi` `4/4` `426 ms`)**
+  - Single-tenant GPU report + 5 visually inspected hero PNGs committed in `docs/log/gpu/2026-12-08-render-water.md` and `docs/log/gpu/2026-12-08-render-water/`.

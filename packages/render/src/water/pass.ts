@@ -36,10 +36,10 @@ import { NEAR_M } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { deltaAlong } from '../frame/view.ts';
+import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
 import { buildTerrainGridMesh, GRID_VERTEX_STRIDE_BYTES } from '../terrain/mesh.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { DEFAULT_FLOW_CYCLE_S, DEFAULT_FLOW_STRENGTH_M, packWaterLook } from './math.ts';
-import reflectionShimWgsl from './reflection-shim.wgsl?raw';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
 import {
   GpuWaterTileCache,
@@ -79,7 +79,7 @@ const UNDERWATER_PARAMS_BYTES = 48; // 3 * vec4<f32>
 export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
   OCTAHEDRAL_WGSL,
-  reflectionShimWgsl,
+  REFLECTION_AT_WGSL,
   waterBodyWgsl,
 );
 
