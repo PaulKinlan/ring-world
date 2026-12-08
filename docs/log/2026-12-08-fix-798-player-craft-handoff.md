@@ -20,7 +20,7 @@
 ## Checks & measurements
 
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`).
-- `pnpm exec biome check packages/sim/src/ docs/log/2026-12-08-fix-798-player-craft-handoff.md`: `69` files, `0` errors.
-- `pnpm --filter @arcward/sim exec tsc --noEmit -p tsconfig.json`: PASS.
-- `pnpm --filter @arcward/sim exec vitest run --project node`: `20` passed, `1` skipped (`capture.test.ts`), `166` passed / `1` skipped (`2.59 s`; `player controller tick (hilly ground): 22.78 us`, `stepCraft 10k ticks mean: flycycle=0.98 us, ship=0.83 us`).
-- Pending: full `@arcward/sim` Chromium isolated/copied tests + `TURBO_SCM_BASE=origin/main pnpm check` under serialized Mac Chromium slot.
+- `TURBO_SCM_BASE=origin/main pnpm check` (`6/6` tasks in `1m1.578s` on `8216f15`):
+  - `@arcward/sim`: `lint` (`72` files, `0` errors), `typecheck` PASS, `test` (`21` passed, `1` skipped `capture.test.ts`; `170` passed / `1` skipped in `7.65 s`, including `chromium-isolated` `src/core/worker.browser.test.ts` `3/3` in `2686 ms`).
+  - `@arcward/web`: `lint` (`154` files, `0` errors), `typecheck` PASS, `test` (`52/52` files, `301/301` tests in `30.97 s`; copy fallback `17/17` files, `88/88` tests in `27.97 s`).
+- Standalone `@arcward/sim` Node budget run: `player controller tick (hilly ground): 22.78 us` (budget `0.3 ms`), `stepCraft 10k ticks mean: flycycle=0.98 us, ship=0.83 us` (budget `100 us`).
