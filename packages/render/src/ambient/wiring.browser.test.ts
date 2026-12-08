@@ -157,10 +157,11 @@ function preloadFlatNeighborhood(
   ringKey: string,
   materialId: number,
   preload: (tile: TileData) => void,
+  heightM = 0,
 ): void {
   for (let tu = -1; tu <= 1; tu++) {
     for (let ts = 0; ts <= 2; ts++) {
-      preload(makeFlatTile(ringKey, { level: 0, ts, tu }, 0, materialId));
+      preload(makeFlatTile(ringKey, { level: 0, ts, tu }, heightM, materialId));
     }
   }
 }
@@ -269,9 +270,9 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
         );
         depthDistM = 14;
       } else if (groundCover) {
-        preloadFlatNeighborhood(rk, 2, (tile) => groundCover.preloadTile(tile));
+        preloadFlatNeighborhood(rk, 2, (tile) => groundCover.preloadTile(tile), 25);
         view.set(
-          { ts0: 1, s: 32, u: 32, h: 1.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+          { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.1, pitch: -0.35, fovRad: 1.2, timeS: dayS },
           true,
         );
         depthDistM = 10;

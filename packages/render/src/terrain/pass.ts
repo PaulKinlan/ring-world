@@ -741,8 +741,10 @@ export class TerrainPass implements RenderPass {
     const surfaces = createSurfaceLibrary(device, surfaceOpts);
     this.#surfaces = surfaces;
     this.#surfaceStreamTier = null;
-    const ambient = AmbientResources.for(device);
+    const prevAmbient = this.#ambient;
+    const ambient = AmbientResources.acquire(device);
     this.#ambient = ambient;
+    prevAmbient?.release();
     const pipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [
         this.#bindGroupLayout,
@@ -1185,6 +1187,7 @@ export class TerrainPass implements RenderPass {
     this.#bindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
+    this.#ambient?.release();
     this.#ambient = null;
     this.#surfaces?.destroy();
     this.#surfaces = null;

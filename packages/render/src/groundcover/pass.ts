@@ -572,8 +572,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#shadows?.release();
     const shadows = ShadowResources.acquire(device);
     this.#shadows = shadows;
-    const ambient = AmbientResources.for(device);
+    const prevAmbient = this.#ambient;
+    const ambient = AmbientResources.acquire(device);
     this.#ambient = ambient;
+    prevAmbient?.release();
     const renderLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.#renderLayout, shadows.layout, ambient.layout],
     });
@@ -940,6 +942,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#renderBindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
+    this.#ambient?.release();
     this.#ambient = null;
     this.#sampler = null;
     this.#boundUniforms = null;

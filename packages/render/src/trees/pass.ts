@@ -1001,8 +1001,10 @@ export class TreePass implements RenderPass {
     this.#shadows?.release();
     const shadows = ShadowResources.acquire(device);
     this.#shadows = shadows;
-    const ambient = AmbientResources.for(device);
+    const prevAmbient = this.#ambient;
+    const ambient = AmbientResources.acquire(device);
     this.#ambient = ambient;
+    prevAmbient?.release();
     const meshPipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.#meshBgl, this.#bucketBgl, shadows.layout, ambient.layout],
     });
@@ -1688,6 +1690,7 @@ export class TreePass implements RenderPass {
     this.#meshBindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
+    this.#ambient?.release();
     this.#ambient = null;
     this.#impostorBindGroup = null;
     this.#bucketBindGroup = null;
