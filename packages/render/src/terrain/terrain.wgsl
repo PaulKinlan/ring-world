@@ -8,8 +8,8 @@
 // - Smooth bilinear material-colour shading from the 65x65 r8uint material texture array.
 
 struct TerrainParams {
-  // 16 material slots: rgb = linear albedo, a = roughness (ids 0..5 match @arcward/content).
-  materials: array<vec4<f32>, 16>,
+  // 256 material slots (full r8uint range 0..255): rgb = linear albedo, a = roughness.
+  materials: array<vec4<f32>, 256>,
   // x: camera-relative south rim limit (-W/2 - camU, m);
   // y: camera-relative north rim limit (+W/2 - camU, m);
   // z: rimWallHeightM; w: unused
@@ -121,7 +121,7 @@ fn sampleHeightAndSlope(gx: f32, gy: f32, layer: u32) -> vec3<f32> {
 }
 
 fn matEntry(id: u32) -> vec4<f32> {
-  return terrain.materials[min(id, 15u)];
+  return terrain.materials[min(id, 255u)];
 }
 
 @vertex

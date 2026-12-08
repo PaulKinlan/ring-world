@@ -1,12 +1,9 @@
-// Terrain material palette (linear RGB albedo + roughness), matching the 6 M1 materials in
-// packages/content/src/materials/*.json.
-//
-// Workaround for issue #149: @arcward/render does not yet list @arcward/content in
-// package.json. Keeping the table isolated here makes it a one-line swap to
-// `import { materials } from '@arcward/content'` once a dependencies PR adds it.
+// Terrain material palette (linear RGB albedo + roughness), sourced directly from
+// @arcward/content (one JSON file per material in packages/content/src/materials/).
+import { materials as contentMaterials } from '@arcward/content';
 import type { MaterialId, Rgb } from '@arcward/core';
 
-export const MAX_TERRAIN_MATERIALS = 16;
+export const MAX_TERRAIN_MATERIALS = 256;
 
 export interface TerrainMaterialColor {
   readonly id: MaterialId;
@@ -16,15 +13,8 @@ export interface TerrainMaterialColor {
   readonly roughness: number;
 }
 
-/** Exact mirror of packages/content/src/materials/{water,sand,grass,rock,snow,foundation}.json. */
-export const DEFAULT_TERRAIN_MATERIALS: readonly TerrainMaterialColor[] = [
-  { id: 0, key: 'water', baseColorRGB: [0.02, 0.08, 0.1], roughness: 0.05 },
-  { id: 1, key: 'sand', baseColorRGB: [0.55, 0.45, 0.3], roughness: 0.9 },
-  { id: 2, key: 'grass', baseColorRGB: [0.1, 0.28, 0.06], roughness: 0.8 },
-  { id: 3, key: 'rock', baseColorRGB: [0.22, 0.2, 0.19], roughness: 0.85 },
-  { id: 4, key: 'snow', baseColorRGB: [0.85, 0.88, 0.92], roughness: 0.6 },
-  { id: 5, key: 'foundation', baseColorRGB: [0.3, 0.32, 0.36], roughness: 0.35 },
-];
+/** Terrain materials loaded from @arcward/content. */
+export const DEFAULT_TERRAIN_MATERIALS: readonly TerrainMaterialColor[] = contentMaterials;
 
 /** Packs up to MAX_TERRAIN_MATERIALS entries into `out` (4 floats per entry: r, g, b, roughness). */
 export function packTerrainMaterials(

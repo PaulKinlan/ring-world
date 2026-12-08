@@ -100,31 +100,6 @@ interface WantedEntry {
   isSelectedLeaf: boolean;
 }
 
-function canonicalSpecValue(v: unknown): unknown {
-  if (typeof v === 'bigint') return v.toString(16).padStart(16, '0');
-  if (Array.isArray(v)) return v.map(canonicalSpecValue);
-  if (typeof v === 'object' && v !== null) {
-    const out: Record<string, unknown> = {};
-    for (const k of Object.keys(v).sort()) {
-      out[k] = canonicalSpecValue((v as Record<string, unknown>)[k]);
-    }
-    return out;
-  }
-  return v;
-}
-
-/**
- * Deterministic fallback ring key when @arcward/ringspec's ringKey isn't supplied yet
- * (workaround for issue #149 until @arcward/ringspec or FrameContext provides ringKey).
- * Covers every generation-affecting RingSpec field (all fields except display `name`),
- * mirroring packages/ringspec/src/key.ts so changing rimWallHeightM, oceanFraction, etc.
- * always invalidates resident tiles and cancels stale requests.
- */
-export function fallbackRingKey(ring: RingSpec): RingKey {
-  const { name: _name, ...built } = ring;
-  return JSON.stringify(canonicalSpecValue(built));
-}
-
 /** Priority for a desired tile (lower runs first in JobPool): closer & larger on screen wins. */
 export function tileRequestPriority(distanceM: number, screenPx: number): number {
   const safePx = Math.max(1, screenPx);

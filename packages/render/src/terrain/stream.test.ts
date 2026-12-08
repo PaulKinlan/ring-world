@@ -7,12 +7,13 @@ import {
   type TileKey,
   tileKeyString,
 } from '@arcward/core';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { CancelledError } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { TILE_UPLOAD_BYTES, TileLayerPool } from './cache.ts';
 import type { SelectedTile } from './select.ts';
-import { fallbackRingKey, type TileJobClient, type TileStore, TileStreamer } from './stream.ts';
+import { type TileJobClient, type TileStore, TileStreamer } from './stream.ts';
 
 interface MockEntry {
   id: number;
@@ -271,17 +272,17 @@ describe('terrain TileStreamer', () => {
     expect(pool.cancelledIds.length).toBe(pool.submitted.length);
   });
 
-  it('includes all generation-affecting RingSpec fields in fallbackRingKey (excluding name)', () => {
+  it('includes all generation-affecting RingSpec fields in @arcward/ringspec ringKey (excluding name)', () => {
     const base = debugRing();
     const renamed = { ...base, name: 'other-display-name' };
     const tallerRim = { ...base, rimWallHeightM: base.rimWallHeightM + 500 };
     const wetter = { ...base, oceanFraction: 0.75 };
     const heavier = { ...base, gravityG: 1.4 };
 
-    expect(fallbackRingKey(renamed)).toBe(fallbackRingKey(base));
-    expect(fallbackRingKey(tallerRim)).not.toBe(fallbackRingKey(base));
-    expect(fallbackRingKey(wetter)).not.toBe(fallbackRingKey(base));
-    expect(fallbackRingKey(heavier)).not.toBe(fallbackRingKey(base));
+    expect(computeRingKey(renamed)).toBe(computeRingKey(base));
+    expect(computeRingKey(tallerRim)).not.toBe(computeRingKey(base));
+    expect(computeRingKey(wetter)).not.toBe(computeRingKey(base));
+    expect(computeRingKey(heavier)).not.toBe(computeRingKey(base));
   });
 
   it('replaces a fallback-only ancestor when cache is full so leaf uploads never deadlock', async () => {
