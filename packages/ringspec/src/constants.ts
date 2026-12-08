@@ -20,6 +20,12 @@ export const NIGHT_FRACTION: readonly [number, number] = [0.35, 0.55];
 export const PLATE_RADIUS_FRACTION: readonly [number, number] = [0.05, 0.25];
 /** Shadow squares: the plate ring stays at least this many star radii from the star. */
 export const PLATE_MIN_STAR_RADII = 4;
+/**
+ * Shadow squares: each plate, seen from the ring, is at least this many times as wide as
+ * the star's disc, so every night is a full eclipse for most of its length. Raises the
+ * plate ring radius where the drawn one is too close to the star.
+ */
+export const PLATE_ECLIPSE_MARGIN = 2;
 
 /** Ocean fraction range; the draw is the mean of two uniforms, so middling seas are commonest. */
 export const OCEAN_FRACTION: readonly [number, number] = [0.05, 0.9];

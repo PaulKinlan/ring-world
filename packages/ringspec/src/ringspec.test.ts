@@ -107,6 +107,26 @@ describe('physics invariants (01)', () => {
   });
 });
 
+describe('shadow plates (02)', () => {
+  it('hide the whole star on the smallest ring round the biggest star (review case)', () => {
+    const inside = ringClasses.filter((c) => c.starInside);
+    for (const rc of inside) {
+      for (const sc of starClasses) {
+        for (const radiusM of rc.radiusM) {
+          for (const name of ['amber-hollow', 'golden-1', 'golden-2', 'golden-3']) {
+            const { spec } = ringSpecFromName(name, {
+              ringClass: rc.id,
+              starClass: sc.id,
+              radiusM,
+            });
+            expect(specProblems(spec)).toEqual([]);
+          }
+        }
+      }
+    }
+  });
+});
+
 describe('presets', () => {
   it('one per ring class in content, keyed by class id', () => {
     expect(Object.keys(presets).sort()).toEqual(ringClasses.map((c) => c.id).sort());

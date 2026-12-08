@@ -26,7 +26,8 @@ corrected, and what the ring key hashes.
 - **Shadow plates (02).** Night is 35 to 55 % of each day; plate arc =
   2π × night fraction / count; the plate ring turns once in `count` days, so one plate
   passes per day; plate ring radius 5 to 25 % of the ring radius and at least 4 star
-  radii.
+  radii, raised where needed so that each plate, seen from the ring, is at least twice as
+  wide as the star's disc (every night is a full eclipse; found in review of PR #93).
 - **Seas, air, condition.** Ocean 0.05 to 0.9 (mean of two uniforms, so middling seas
   are commonest); air density 0.7 to 1.3 of Earth's; haze 0.1 to 0.6; sky tint the
   Rayleigh colour with each channel jittered ±15 %. Condition: pristine 0.2, weathered

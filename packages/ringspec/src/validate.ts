@@ -3,6 +3,7 @@
 
 import { ringClasses, starClasses } from '@arcward/content';
 import { CIRC_QUANTUM_M, type RingSpec } from '@arcward/core';
+import { datan2, dcos, dsin } from '@arcward/detmath';
 import {
   AU_M,
   G0,
@@ -73,7 +74,15 @@ export function specProblems(s: RingSpec): string[] {
     }
     if (pl.angularLength * pl.count >= TWO_PI) p.push('plates cover the whole sky');
     if (pl.plateRadiusM <= 0 || pl.plateRadiusM >= s.radiusM) p.push('plate ring radius');
-    if (pl.plateRadiusM <= sc.radiusSun * SUN_RADIUS_M) p.push('plates inside the star');
+    const starR = sc.radiusSun * SUN_RADIUS_M;
+    if (pl.plateRadiusM <= starR) p.push('plates inside the star');
+    // Exact geometry: seen from the ring under a plate's centre, the plate's edge must lie
+    // outside the star's limb, or that night is never a full eclipse.
+    const half = pl.angularLength / 2;
+    const edge = datan2(pl.plateRadiusM * dsin(half), s.radiusM - pl.plateRadiusM * dcos(half));
+    const sinA = starR / s.radiusM;
+    if (edge < datan2(sinA, Math.sqrt(1 - sinA * sinA)))
+      p.push('plates too narrow to hide the star');
   } else if (s.light.kind === 'orbital') {
     if (rc.starInside) p.push('orbital with the star inside');
     if (s.light.orbit.dayLengthS !== s.rotationS) p.push('orbital day != rotation');

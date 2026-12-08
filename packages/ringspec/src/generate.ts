@@ -30,6 +30,7 @@ import {
   G0,
   NIGHT_FRACTION,
   OCEAN_FRACTION,
+  PLATE_ECLIPSE_MARGIN,
   PLATE_MIN_STAR_RADII,
   PLATE_RADIUS_FRACTION,
   RAYLEIGH_TINT,
@@ -249,16 +250,23 @@ export function ringSpecFromSeed(
     dayLengthS = dayGiven ? clampTo(o.dayLengthS as number, dr) : logLerp(dr, uDay);
     const night = lerp(NIGHT_FRACTION, unit(seed, 'night'));
     const starRadiusM = sc.radiusSun * SUN_RADIUS_M;
+    const angularLength = (TWO_PI * night) / count;
+    // A plate of arc θ at radius p hides a star of radius R from the ring (radius r) when
+    // p θ / (r - p) ≥ 2 R / r, that is p ≥ 1 / (θ / 2R + 1 / r). Asking for twice the
+    // star's width keeps a full night through most of each plate's passage.
+    const eclipseRadiusM =
+      1 / (angularLength / (2 * PLATE_ECLIPSE_MARGIN * starRadiusM) + 1 / radiusM);
     const plateRadiusM = Math.max(
       radiusM * lerp(PLATE_RADIUS_FRACTION, unit(seed, 'plateRadius')),
       PLATE_MIN_STAR_RADII * starRadiusM,
+      eclipseRadiusM,
     );
     light = {
       kind: 'squares',
       plates: {
         count,
         plateRadiusM,
-        angularLength: (TWO_PI * night) / count,
+        angularLength,
         // One plate passes overhead per day, so the plate ring turns once in count days.
         periodS: dayLengthS * count,
         phase,
