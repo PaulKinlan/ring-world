@@ -6,6 +6,7 @@ import { parseBenchArgs, USAGE } from './args.ts';
 import { compareReports, formatMarkdownSummary, formatTable } from './compare.ts';
 import { discoverGpuCheckFiles, discoverScenes, REPO_ROOT } from './discover.ts';
 import { runBenchmarks, runGpuCheck } from './runner.ts';
+import { buildBenchSummary, formatDeltaHighlights, normalizeBaselineReport } from './summary.ts';
 import type { BenchRunReport, CompareResult } from './types.ts';
 
 const DEFAULT_OUT_DIR = join(REPO_ROOT, '.logs', 'bench');
@@ -28,7 +29,8 @@ export async function readBaselineBeforeSave(
   if (!compareArg) return null;
   const basePath = resolveBaselinePath(compareArg, outDir);
   if (!existsSync(basePath)) return null;
-  const report = JSON.parse(await readFile(basePath, 'utf8')) as BenchRunReport;
+  const raw: unknown = JSON.parse(await readFile(basePath, 'utf8'));
+  const report = normalizeBaselineReport(raw, basePath);
   return { path: basePath, report };
 }
 
@@ -62,15 +64,79 @@ async function main(): Promise<void> {
   }
 
   if (args.gpuCheck) {
+    // Load baseline BEFORE running so `--compare docs/log/gpu/<today>-<task>.json` reads the prior run.
+    const loadedBaseline = await readBaselineBeforeSave(args.compare);
+    if (args.compare && !loadedBaseline) {
+      console.error(
+        `[gpu-check] baseline not found at ${resolveBaselinePath(args.compare)}; skipping comparison.`,
+      );
+    }
     const res = await runGpuCheck(args.gpuCheck, {
       headless: args.headless,
       direct: args.direct,
       chromeArgs: args.chromeArgs,
       ...(args.url ? { url: args.url } : {}),
       ...(args.durationS !== undefined ? { durationS: args.durationS } : {}),
-      log: (line) => console.error(`[gpu-check] ${line}`),
+      ...(args.compare && loadedBaseline
+        ? {
+            baseline: { label: args.compare, report: loadedBaseline.report },
+            regressionThresholdPct: args.failOnRegressionPct ?? 10,
+          }
+        : {}),
+      log: (line) => {
+        if (!args.json) console.error(`[gpu-check] ${line}`);
+      },
     });
-    console.log(`GPU check complete: ${res.logFile}`);
+    const extraSummaryPaths = new Set(
+      [args.out, args.summaryJson].filter((p): p is string => Boolean(p)).map((p) => resolve(p)),
+    );
+    for (const target of extraSummaryPaths) {
+      if (target === res.jsonFile) continue;
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, `${JSON.stringify(res.summary, null, 2)}\n`, 'utf8');
+    }
+    if (args.json) {
+      console.log(
+        JSON.stringify(
+          {
+            logFile: res.logFile,
+            jsonFile: res.jsonFile,
+            summary: res.summary,
+            comparison: res.comparison,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log(`GPU check complete: ${res.logFile}`);
+      console.log(`JSON summary written to ${res.jsonFile}`);
+      if (res.comparison) {
+        const highlights = formatDeltaHighlights(res.comparison, res.scenes.length > 1);
+        if (highlights)
+          console.log(`Deltas (p95 vs ${res.comparison.baselineLabel}): ${highlights}`);
+        if (res.comparison.regressions.length > 0) {
+          console.log(
+            `REGRESSIONS > ${res.comparison.thresholdPct}% vs ${res.comparison.baselineLabel}: ${res.comparison.regressions.length}`,
+          );
+        } else {
+          console.log(
+            `No regressions > ${res.comparison.thresholdPct}% vs ${res.comparison.baselineLabel} (${res.comparison.deltas.length} metrics compared).`,
+          );
+        }
+      } else if (args.compare && loadedBaseline) {
+        console.error(
+          '[gpu-check] baseline comparison skipped: check emitted no structured scene histograms.',
+        );
+      }
+    }
+    if (
+      res.comparison &&
+      args.failOnRegressionPct !== undefined &&
+      res.comparison.regressions.length > 0
+    ) {
+      process.exitCode = 2;
+    }
     return;
   }
 
@@ -124,6 +190,20 @@ async function main(): Promise<void> {
     await writeFile(savePath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   }
 
+  if (args.summaryJson) {
+    const summaryPath = resolve(args.summaryJson);
+    const firstScene = report.scenes[0];
+    const summary = buildBenchSummary({
+      commit: report.gitSha,
+      adapter: firstScene?.adapter ?? { vendor: '', architecture: '', description: 'unknown' },
+      timestamps: report.scenes.some((s) => s.timestamps),
+      timestamp: report.timestamp,
+      scenes: report.scenes,
+    });
+    await mkdir(dirname(summaryPath), { recursive: true });
+    await writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+  }
+
   if (args.summaryMd) {
     const mdPath = resolve(args.summaryMd);
     await mkdir(dirname(mdPath), { recursive: true });
@@ -134,6 +214,10 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({ report, comparison }, null, 2));
   } else {
     console.log(formatTable(report, comparison));
+    if (comparison) {
+      const highlights = formatDeltaHighlights(comparison, report.scenes.length > 1);
+      if (highlights) console.log(`\nDeltas (p95 vs ${comparison.baselineLabel}): ${highlights}`);
+    }
     console.log(`\nJSON written to ${outFile}`);
   }
 
