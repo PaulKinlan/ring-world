@@ -90,6 +90,14 @@ pool in odd places, and need neighbouring tiles to agree on a path, which breaks
    flow direction with a meander from noise, feeding the cell's river. These are a
    direct formula: no neighbour lookups.
 
+**As built (task `worldgen-water-network`, 2026-12-08).** Provinces are named by id
+(`cellS * 8 + cellU + 4`). Each province drains to the lower neighbour whose shared border
+is lowest; a crossing's bed is the ground at the border clamped strictly between the two
+provinces' heights, so heights fall along every path. The lattice is 1 to 2 km on small and
+bishop rings but must coarsen on larger rings to fit the budget (proposed decision
+`2026-12-08-province-ids-and-water-lattice`, issue #340). Rainfall is a stand-in field
+until a shared climate field exists (issue #339).
+
 ### River size
 
 Discharge comes from the area upstream times rainfall from the climate fields (03).
