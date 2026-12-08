@@ -28,3 +28,5 @@ stand-ins, wire the worldgen overview into the sky, run the GPU benchmarks, writ
   the off switch that rule 11 asks every visual feature to have, and is never written into
   the link. The pass files keep their `flag` export for the workbenches and tests.
 - PR 2: `render-sky` on by default.
+- 06:57 UTC: PR 261 (sky on by default) merged after a preview check. Asked Antigravity on #114 to run the GPU bench once the last flag is on.
+- PR 3: `render-atmosphere` on by default, plus `tools/bench/gpu-checks/m1-integration.ts` (four scenes, ground and arch shot per preset). Headless: with terrain on, the aerial perspective is subtle at 1-2 km on an orbital at t=0.4.
