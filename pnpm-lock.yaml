@@ -50,9 +50,15 @@ importers:
 
   apps/collector:
     dependencies:
+      '@arcward/address':
+        specifier: workspace:*
+        version: link:../../packages/address
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@arcward/ringspec':
+        specifier: workspace:*
+        version: link:../../packages/ringspec
 
   apps/web:
     dependencies:
@@ -461,12 +467,6 @@ packages:
 
   '@cloudflare/workerd-linux-64@1.20261110.1':
     resolution: {integrity: sha512-i4080Pp6Q0nwS8OMqt3cbpJoWvbCrIlFKa+4Inbn+y2pWKTVsq6F9bgdi0l8CBZPMszd03gDlQR++dqMbErh2Q==}
-    engines: {node: '>=16'}
-    cpu: [x64]
-    os: [linux]
-
-  '@cloudflare/workerd-linux-64@1.20261113.1':
-    resolution: {integrity: sha512-3VCnXzi7apwPSMwkiTIeEc5z/UWWGQXBZZNHCBBCXPlavWCR06SQ77tO0rEoKonfjBGW0MQaHNZ7U1pCPe4v3g==}
     engines: {node: '>=16'}
     cpu: [x64]
     os: [linux]
@@ -1702,9 +1702,6 @@ snapshots:
   '@cloudflare/workerd-linux-64@1.20261110.1':
     optional: true
 
-  '@cloudflare/workerd-linux-64@1.20261113.1':
-    optional: true
-
   '@cloudflare/workerd-linux-arm64@1.20261110.1':
     optional: true
 
@@ -2529,7 +2526,6 @@ snapshots:
     optionalDependencies:
       '@cloudflare/workerd-darwin-64': 1.20261113.1
       '@cloudflare/workerd-darwin-arm64': 1.20261113.1
-      '@cloudflare/workerd-linux-64': 1.20261113.1
       '@cloudflare/workerd-linux-arm64': 1.20261113.1
       '@cloudflare/workerd-windows-64': 1.20261113.1
 
