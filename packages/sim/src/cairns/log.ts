@@ -1,0 +1,649 @@
+// Deterministic op-log, placement validation, visibility queries, weathering patina, and
+// atomic snapshot import/export for player-placed signal cairns (docs/tasks/sim-signal-cairns.md).
+// Zero wall-clock (`Date.now()`) calls: all time derives strictly from caller-supplied `simTimeS`.
+import {
+  deltaPosS,
+  normalisePos,
+  type RingKey,
+  type RingPos,
+  type RingSpec,
+  type Water,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { FeatureSource } from '../atlas/state.ts';
+import { isSurfaceWater } from '../water/state.ts';
+import { type CairnPhrase, isValidCairnPhrase } from './phrases.ts';
+import {
+  BEACON_VISIBLE_RANGE_M,
+  CAIRN_AUTHOR_LOCAL,
+  CAIRN_BEACON_COOLDOWN_TICKS,
+  CAIRN_MAX_OP_HISTORY,
+  CAIRN_MAX_WATER_DEPTH_M,
+  CAIRN_SNAPSHOT_VERSION,
+  CAIRN_TRAIL_COOLDOWN_TICKS,
+  CAIRN_WEATHERING_WINDOW_S,
+  type CairnKind,
+  type CairnOp,
+  type CairnRecord,
+  type CairnRejectReason,
+  type CairnSnapshot,
+  MAX_BEACONS_PER_RING,
+  MAX_CAIRN_PLACE_REACH_M,
+  MAX_TRAIL_CAIRNS_PER_RING,
+  type PlaceCairnRequest,
+  PROTECTED_ZONE_RADIUS_M,
+  TRAIL_VISIBLE_RANGE_M,
+  type VisibleCairn,
+} from './types.ts';
+
+function isValidKind(kind: unknown): kind is CairnKind {
+  return kind === 'trail' || kind === 'beacon';
+}
+
+function isFinitePos(pos: RingPos | undefined | null): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function clonePos(pos: RingPos): RingPos {
+  return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+}
+
+function clonePhrase(p: CairnPhrase): CairnPhrase {
+  return {
+    direction: p.direction,
+    subject: p.subject,
+    distance: p.distance,
+    glyph: p.glyph,
+  };
+}
+
+function cloneRecord(rec: CairnRecord): CairnRecord {
+  return {
+    id: rec.id,
+    kind: rec.kind,
+    pos: clonePos(rec.pos),
+    phrase: clonePhrase(rec.phrase),
+    author: rec.author,
+    createdSimS: rec.createdSimS,
+    lastVisitedSimS: rec.lastVisitedSimS,
+    seq: rec.seq,
+  };
+}
+
+function cloneOp(op: CairnOp): CairnOp {
+  if (op.kind === 'place') {
+    return {
+      kind: 'place',
+      seq: op.seq,
+      author: op.author,
+      simTimeS: op.simTimeS,
+      id: op.id,
+      cairnKind: op.cairnKind,
+      pos: clonePos(op.pos),
+      phrase: clonePhrase(op.phrase),
+    };
+  }
+  return {
+    kind: op.kind,
+    seq: op.seq,
+    author: op.author,
+    simTimeS: op.simTimeS,
+    id: op.id,
+  };
+}
+
+function sanitizeAuthor(author: unknown): string {
+  if (typeof author !== 'string') return CAIRN_AUTHOR_LOCAL;
+  const trimmed = author.trim();
+  return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : CAIRN_AUTHOR_LOCAL;
+}
+
+function normCairnPos(pos: RingPos, circumferenceM: number): RingPos {
+  if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
+    return normalisePos(clonePos(pos), circumferenceM);
+  }
+  return clonePos(pos);
+}
+
+/** Visibility range in metres for a cairn kind. */
+export function cairnVisibleRangeM(kind: CairnKind): number {
+  return kind === 'beacon' ? BEACON_VISIBLE_RANGE_M : TRAIL_VISIBLE_RANGE_M;
+}
+
+/** Placement cap per ring for a cairn kind. */
+export function cairnCapacityForKind(kind: CairnKind): number {
+  return kind === 'beacon' ? MAX_BEACONS_PER_RING : MAX_TRAIL_CAIRNS_PER_RING;
+}
+
+/** Placement cooldown in 60 Hz sim ticks for a cairn kind. */
+export function cairnCooldownTicksForKind(kind: CairnKind): number {
+  return kind === 'beacon' ? CAIRN_BEACON_COOLDOWN_TICKS : CAIRN_TRAIL_COOLDOWN_TICKS;
+}
+
+/**
+ * Deterministic weathering patina in `[0, 1]` computed purely from simulation time
+ * (`0` fresh, `1` fully weathered after `CAIRN_WEATHERING_WINDOW_S`).
+ */
+export function computeCairnPatina(
+  cairn: Pick<CairnRecord, 'lastVisitedSimS'>,
+  simTimeS: number,
+  windowS = CAIRN_WEATHERING_WINDOW_S,
+): number {
+  if (
+    !Number.isFinite(simTimeS) ||
+    !Number.isFinite(cairn.lastVisitedSimS) ||
+    !Number.isFinite(windowS) ||
+    windowS <= 0
+  ) {
+    return 0;
+  }
+  const ageS = simTimeS - cairn.lastVisitedSimS;
+  if (ageS <= 0) return 0;
+  return Math.min(1, ageS / windowS);
+}
+
+export interface CairnValidationContext {
+  readonly spec: RingSpec;
+  readonly playerPos: RingPos;
+  readonly tick: number;
+  readonly lastTrailTick: number;
+  readonly lastBeaconTick: number;
+  readonly water?: Water | null;
+  readonly featureSource?: FeatureSource | null;
+  readonly spawnAnchor?: RingPos | null;
+}
+
+/**
+ * Validates a cairn placement request against closed enums, ring bounds, reach, cooldown,
+ * per-kind capacity, water depth, and protected zones around landmarks and spawn anchors.
+ * Returns `null` when valid, or the first rejection reason.
+ */
+export function validateCairnPlacement(
+  log: RingCairnLog,
+  req: PlaceCairnRequest,
+  ctx: CairnValidationContext,
+): CairnRejectReason | null {
+  if (!isValidKind(req.kind)) return 'invalid-kind';
+  if (!isValidCairnPhrase(req.phrase)) return 'invalid-phrase';
+  if (!isFinitePos(req.pos) || !isFinitePos(ctx.playerPos)) return 'invalid-pos';
+
+  const C = ctx.spec.circumferenceM;
+  const W = ctx.spec.widthM;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) return 'out-of-bounds';
+  if (Math.abs(req.pos.u) > W * 0.5) return 'out-of-bounds';
+
+  const normPos = normCairnPos(req.pos, C);
+  const ds = deltaPosS(ctx.playerPos, normPos, C);
+  const du = normPos.u - ctx.playerPos.u;
+  const dh = normPos.h - ctx.playerPos.h;
+  const distM = Math.hypot(ds, du, dh);
+  if (!Number.isFinite(distM) || distM > MAX_CAIRN_PLACE_REACH_M + 1e-6) {
+    return 'out-of-reach';
+  }
+
+  if (!req.ignoreCooldown) {
+    const lastTick = req.kind === 'beacon' ? ctx.lastBeaconTick : ctx.lastTrailTick;
+    const cooldown = cairnCooldownTicksForKind(req.kind);
+    if (ctx.tick - lastTick < cooldown) return 'cooldown';
+  }
+
+  if (log.countByKind(req.kind) >= cairnCapacityForKind(req.kind)) {
+    return 'capacity';
+  }
+
+  if (ctx.water) {
+    const sample = ctx.water.waterAt(normPos.ts0, normPos.s, normPos.u);
+    if (
+      sample &&
+      isSurfaceWater(sample.kind) &&
+      Number.isFinite(sample.depthM) &&
+      sample.depthM > CAIRN_MAX_WATER_DEPTH_M
+    ) {
+      return 'in-water';
+    }
+  }
+
+  const protectedSq = PROTECTED_ZONE_RADIUS_M * PROTECTED_ZONE_RADIUS_M;
+  if (ctx.spawnAnchor && isFinitePos(ctx.spawnAnchor)) {
+    const sDs = deltaPosS(ctx.spawnAnchor, normPos, C);
+    const sDu = normPos.u - ctx.spawnAnchor.u;
+    if (sDs * sDs + sDu * sDu < protectedSq) {
+      return 'protected-zone';
+    }
+  }
+
+  if (ctx.featureSource) {
+    const nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, PROTECTED_ZONE_RADIUS_M);
+    for (let i = 0; i < nearby.length; i++) {
+      const f = nearby[i];
+      if (!f || !isFinitePos(f.pos)) continue;
+      const fDs = deltaPosS(f.pos, normPos, C);
+      const fDu = normPos.u - f.pos.u;
+      if (fDs * fDs + fDu * fDu < protectedSq) {
+        return 'protected-zone';
+      }
+    }
+  }
+
+  return null;
+}
+
+/** Per-ring deterministic signal-cairn log and active index. */
+export class RingCairnLog {
+  readonly ringKey: RingKey;
+  readonly #cairns = new Map<string, CairnRecord>();
+  readonly #ops: CairnOp[] = [];
+  #nextSeq = 1;
+  #trailCount = 0;
+  #beaconCount = 0;
+  #dirty = false;
+
+  constructor(ringKey: RingKey) {
+    this.ringKey = ringKey;
+  }
+
+  get count(): number {
+    return this.#cairns.size;
+  }
+
+  get trailCount(): number {
+    return this.#trailCount;
+  }
+
+  get beaconCount(): number {
+    return this.#beaconCount;
+  }
+
+  get nextSeq(): number {
+    return this.#nextSeq;
+  }
+
+  get dirty(): boolean {
+    return this.#dirty;
+  }
+
+  clearDirty(): void {
+    this.#dirty = false;
+  }
+
+  countByKind(kind: CairnKind): number {
+    return kind === 'beacon' ? this.#beaconCount : this.#trailCount;
+  }
+
+  get(id: string): CairnRecord | null {
+    const rec = this.#cairns.get(id);
+    return rec ? cloneRecord(rec) : null;
+  }
+
+  /** Internal read-only iterator used by zero-allocation sim tick proximity scans. */
+  valuesUnsafe(): IterableIterator<CairnRecord> {
+    return this.#cairns.values();
+  }
+
+  list(): CairnRecord[] {
+    const out: CairnRecord[] = [];
+    for (const rec of this.#cairns.values()) out.push(cloneRecord(rec));
+    out.sort((a, b) => a.seq - b.seq);
+    return out;
+  }
+
+  #pushOp(op: CairnOp): void {
+    this.#ops.push(op);
+    while (this.#ops.length > CAIRN_MAX_OP_HISTORY) {
+      this.#ops.shift();
+    }
+  }
+
+  /** Appends a `place` op and stores the cairn record. */
+  applyPlace(
+    pos: RingPos,
+    kind: CairnKind,
+    phrase: Readonly<CairnPhrase>,
+    simTimeS: number,
+    circumferenceM: number,
+    author = CAIRN_AUTHOR_LOCAL,
+    explicitId?: string,
+    explicitSeq?: number,
+  ): { readonly cairn: CairnRecord; readonly op: CairnOp } {
+    const seq =
+      explicitSeq !== undefined && Number.isSafeInteger(explicitSeq) && explicitSeq >= this.#nextSeq
+        ? explicitSeq
+        : this.#nextSeq;
+    this.#nextSeq = seq + 1;
+    const id = explicitId && explicitId.length > 0 ? explicitId : `c:${seq}`;
+    const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
+    const safeAuthor = sanitizeAuthor(author);
+    const normPos = normCairnPos(pos, circumferenceM);
+    const safePhrase = clonePhrase(phrase);
+
+    const prev = this.#cairns.get(id);
+    if (prev) {
+      if (prev.kind === 'beacon') this.#beaconCount--;
+      else this.#trailCount--;
+    }
+
+    const record: CairnRecord = {
+      id,
+      kind,
+      pos: normPos,
+      phrase: safePhrase,
+      author: safeAuthor,
+      createdSimS: safeSimS,
+      lastVisitedSimS: safeSimS,
+      seq,
+    };
+    this.#cairns.set(id, record);
+    if (kind === 'beacon') this.#beaconCount++;
+    else this.#trailCount++;
+
+    const op: CairnOp = {
+      kind: 'place',
+      seq,
+      author: safeAuthor,
+      simTimeS: safeSimS,
+      id,
+      cairnKind: kind,
+      pos: clonePos(normPos),
+      phrase: clonePhrase(safePhrase),
+    };
+    this.#pushOp(op);
+    this.#dirty = true;
+    obs.count('cairns.place', 1);
+    obs.event('cairns.place', { id, kind, seq });
+    return { cairn: cloneRecord(record), op: cloneOp(op) };
+  }
+
+  /** Removes a cairn by `id`, recording a deterministic `remove` op. */
+  applyRemove(
+    id: string,
+    simTimeS: number,
+    author = CAIRN_AUTHOR_LOCAL,
+    explicitSeq?: number,
+  ): CairnOp | null {
+    const existing = this.#cairns.get(id);
+    if (!existing) return null;
+    this.#cairns.delete(id);
+    if (existing.kind === 'beacon') this.#beaconCount--;
+    else this.#trailCount--;
+
+    const seq =
+      explicitSeq !== undefined && Number.isSafeInteger(explicitSeq) && explicitSeq >= this.#nextSeq
+        ? explicitSeq
+        : this.#nextSeq;
+    this.#nextSeq = seq + 1;
+    const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
+    const op: CairnOp = {
+      kind: 'remove',
+      seq,
+      author: sanitizeAuthor(author),
+      simTimeS: safeSimS,
+      id,
+    };
+    this.#pushOp(op);
+    this.#dirty = true;
+    obs.count('cairns.remove', 1);
+    obs.event('cairns.remove', { id, seq });
+    return cloneOp(op);
+  }
+
+  /** Recharges a cairn's weathering patina to `0` at `simTimeS`. */
+  applyRecharge(
+    id: string,
+    simTimeS: number,
+    author = CAIRN_AUTHOR_LOCAL,
+    explicitSeq?: number,
+  ): CairnOp | null {
+    const existing = this.#cairns.get(id);
+    if (!existing) return null;
+    const safeSimS = Number.isFinite(simTimeS) ? simTimeS : existing.lastVisitedSimS;
+    existing.lastVisitedSimS = Math.max(existing.lastVisitedSimS, safeSimS);
+
+    const seq =
+      explicitSeq !== undefined && Number.isSafeInteger(explicitSeq) && explicitSeq >= this.#nextSeq
+        ? explicitSeq
+        : this.#nextSeq;
+    this.#nextSeq = seq + 1;
+    const op: CairnOp = {
+      kind: 'recharge',
+      seq,
+      author: sanitizeAuthor(author),
+      simTimeS: safeSimS,
+      id,
+    };
+    this.#pushOp(op);
+    this.#dirty = true;
+    obs.count('cairns.recharge', 1);
+    return cloneOp(op);
+  }
+
+  /**
+   * Queries visible cairns within each kind's visibility range (`20 km` trail, `500 km` beacon)
+   * using float64 `deltaPosS` across the `s = 0` seam, ordered deterministically (beacons first,
+   * then closer distance, then `id`).
+   */
+  queryVisible(
+    spec: Pick<RingSpec, 'circumferenceM'>,
+    origin: RingPos,
+    simTimeS: number,
+    maxCount = 12,
+  ): VisibleCairn[] {
+    const C = spec.circumferenceM;
+    if (
+      !Number.isFinite(C) ||
+      C <= 0 ||
+      !isFinitePos(origin) ||
+      !Number.isFinite(maxCount) ||
+      maxCount <= 0
+    ) {
+      return [];
+    }
+    const limit = Math.floor(maxCount);
+    const out: VisibleCairn[] = [];
+    for (const rec of this.#cairns.values()) {
+      const ds = deltaPosS(origin, rec.pos, C);
+      const du = rec.pos.u - origin.u;
+      const dh = rec.pos.h - origin.h;
+      const distM = Math.hypot(ds, du, dh);
+      if (!Number.isFinite(distM)) continue;
+      if (distM > cairnVisibleRangeM(rec.kind)) continue;
+      out.push({
+        cairn: cloneRecord(rec),
+        distanceM: distM,
+        patina: computeCairnPatina(rec, simTimeS),
+      });
+    }
+    out.sort((a, b) => {
+      if (a.cairn.kind !== b.cairn.kind) return a.cairn.kind === 'beacon' ? -1 : 1;
+      if (a.distanceM !== b.distanceM) return a.distanceM - b.distanceM;
+      return a.cairn.id < b.cairn.id ? -1 : a.cairn.id > b.cairn.id ? 1 : 0;
+    });
+    if (out.length > limit) out.length = limit;
+    return out;
+  }
+
+  /** Deep-cloned plain-object snapshot safe for `structuredClone` and OPFS JSON storage. */
+  exportSnapshot(): CairnSnapshot {
+    const cairns = this.list();
+    const ops: CairnOp[] = new Array(this.#ops.length);
+    for (let i = 0; i < this.#ops.length; i++) {
+      ops[i] = cloneOp(this.#ops[i] as CairnOp);
+    }
+    return {
+      version: CAIRN_SNAPSHOT_VERSION,
+      ringKey: this.ringKey,
+      nextSeq: this.#nextSeq,
+      cairns,
+      ops,
+    };
+  }
+
+  /**
+   * Validates and atomically replaces state from `raw`. Invalid or mismatched snapshots return
+   * `false` and emit `obs.event('cairns.store.rejected', ...)` without mutating live state.
+   */
+  importSnapshot(raw: unknown, circumferenceM: number): boolean {
+    if (typeof raw !== 'object' || raw === null) {
+      obs.event('cairns.store.rejected', { reason: 'not-object' });
+      return false;
+    }
+    const snap = raw as Partial<CairnSnapshot>;
+    if (snap.version !== CAIRN_SNAPSHOT_VERSION) {
+      obs.event('cairns.store.rejected', { reason: 'version', version: snap.version });
+      return false;
+    }
+    if (snap.ringKey !== this.ringKey) {
+      obs.event('cairns.store.rejected', {
+        reason: 'ringKeyMismatch',
+        expected: this.ringKey,
+        got: snap.ringKey,
+      });
+      return false;
+    }
+    if (!Array.isArray(snap.cairns) || !Array.isArray(snap.ops)) {
+      obs.event('cairns.store.rejected', { reason: 'invalid-arrays' });
+      return false;
+    }
+    if (!Number.isSafeInteger(snap.nextSeq) || (snap.nextSeq as number) < 1) {
+      obs.event('cairns.store.rejected', { reason: 'invalid-seq' });
+      return false;
+    }
+
+    const nextMap = new Map<string, CairnRecord>();
+    let nextTrail = 0;
+    let nextBeacon = 0;
+    let maxSeq = (snap.nextSeq as number) - 1;
+
+    for (let i = 0; i < snap.cairns.length; i++) {
+      const c = snap.cairns[i] as Partial<CairnRecord> | undefined;
+      if (
+        !c ||
+        typeof c.id !== 'string' ||
+        c.id.length === 0 ||
+        c.id.length > 64 ||
+        !isValidKind(c.kind) ||
+        !isFinitePos(c.pos) ||
+        !isValidCairnPhrase(c.phrase) ||
+        !Number.isFinite(c.createdSimS) ||
+        !Number.isFinite(c.lastVisitedSimS) ||
+        !Number.isSafeInteger(c.seq) ||
+        (c.seq as number) < 1
+      ) {
+        obs.event('cairns.store.rejected', { reason: 'invalid-cairn', index: i });
+        return false;
+      }
+      if (nextMap.has(c.id)) {
+        obs.event('cairns.store.rejected', { reason: 'duplicate-id', id: c.id });
+        return false;
+      }
+      if (c.kind === 'beacon') nextBeacon++;
+      else nextTrail++;
+      if (nextTrail > MAX_TRAIL_CAIRNS_PER_RING || nextBeacon > MAX_BEACONS_PER_RING) {
+        obs.event('cairns.store.rejected', { reason: 'capacity-exceeded' });
+        return false;
+      }
+      if ((c.seq as number) > maxSeq) maxSeq = c.seq as number;
+      nextMap.set(c.id, {
+        id: c.id,
+        kind: c.kind,
+        pos: normCairnPos(c.pos, circumferenceM),
+        phrase: clonePhrase(c.phrase),
+        author: sanitizeAuthor(c.author),
+        createdSimS: c.createdSimS as number,
+        lastVisitedSimS: Math.max(c.createdSimS as number, c.lastVisitedSimS as number),
+        seq: c.seq as number,
+      });
+    }
+
+    const nextOps: CairnOp[] = [];
+    const opStart = Math.max(0, snap.ops.length - CAIRN_MAX_OP_HISTORY);
+    for (let i = opStart; i < snap.ops.length; i++) {
+      const op = snap.ops[i] as Partial<CairnOp> | undefined;
+      if (
+        !op ||
+        typeof op.id !== 'string' ||
+        op.id.length === 0 ||
+        op.id.length > 64 ||
+        !Number.isSafeInteger(op.seq) ||
+        (op.seq as number) < 1 ||
+        !Number.isFinite(op.simTimeS)
+      ) {
+        obs.event('cairns.store.rejected', { reason: 'invalid-op', index: i });
+        return false;
+      }
+      if ((op.seq as number) > maxSeq) maxSeq = op.seq as number;
+      if (op.kind === 'place') {
+        if (!isValidKind(op.cairnKind) || !isFinitePos(op.pos) || !isValidCairnPhrase(op.phrase)) {
+          obs.event('cairns.store.rejected', { reason: 'invalid-place-op', index: i });
+          return false;
+        }
+        nextOps.push({
+          kind: 'place',
+          seq: op.seq as number,
+          author: sanitizeAuthor(op.author),
+          simTimeS: op.simTimeS as number,
+          id: op.id,
+          cairnKind: op.cairnKind,
+          pos: normCairnPos(op.pos, circumferenceM),
+          phrase: clonePhrase(op.phrase),
+        });
+      } else if (op.kind === 'remove' || op.kind === 'recharge') {
+        nextOps.push({
+          kind: op.kind,
+          seq: op.seq as number,
+          author: sanitizeAuthor(op.author),
+          simTimeS: op.simTimeS as number,
+          id: op.id,
+        });
+      } else {
+        obs.event('cairns.store.rejected', { reason: 'unknown-op-kind', index: i });
+        return false;
+      }
+    }
+
+    this.#cairns.clear();
+    for (const [id, rec] of nextMap) this.#cairns.set(id, rec);
+    this.#ops.length = 0;
+    for (let i = 0; i < nextOps.length; i++) this.#ops.push(nextOps[i] as CairnOp);
+    this.#trailCount = nextTrail;
+    this.#beaconCount = nextBeacon;
+    this.#nextSeq = maxSeq + 1;
+    this.#dirty = false;
+    return true;
+  }
+}
+
+/** Replays a sequence of `CairnOp`s deterministically into a fresh `RingCairnLog`. */
+export function replayCairnOps(
+  ringKey: RingKey,
+  ops: readonly CairnOp[],
+  circumferenceM: number,
+): RingCairnLog {
+  const log = new RingCairnLog(ringKey);
+  const ordered = [...ops].sort((a, b) => a.seq - b.seq);
+  for (let i = 0; i < ordered.length; i++) {
+    const op = ordered[i] as CairnOp;
+    if (op.kind === 'place') {
+      log.applyPlace(
+        op.pos,
+        op.cairnKind,
+        op.phrase,
+        op.simTimeS,
+        circumferenceM,
+        op.author,
+        op.id,
+        op.seq,
+      );
+    } else if (op.kind === 'remove') {
+      log.applyRemove(op.id, op.simTimeS, op.author, op.seq);
+    } else if (op.kind === 'recharge') {
+      log.applyRecharge(op.id, op.simTimeS, op.author, op.seq);
+    }
+  }
+  return log;
+}
