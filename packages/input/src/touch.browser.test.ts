@@ -516,7 +516,7 @@ describe('virtual actions', () => {
 });
 
 describe('budget', () => {
-  it('1,000 touch events stay well inside the main-thread budget', () => {
+  it('1,000 touch events stay well inside the main-thread budget', async () => {
     start();
     ptr('pointerdown', 1, 100, 100);
     ptr('pointerdown', 2, 300, 100);
@@ -533,11 +533,22 @@ describe('budget', () => {
         }),
       );
     }
-    const t0 = performance.now();
-    for (const e of events) target.dispatchEvent(e);
-    const ms = performance.now() - t0;
-    console.log(`1,000 touch pointermove events: ${ms.toFixed(2)} ms`);
+    const runs: number[] = [];
+    for (let r = -5; r < 20; r++) {
+      // Short yield between timed rounds prevents one CI preemption burst from
+      // skewing every sample back-to-back (matching input.browser.test.ts).
+      if (r >= 0) await new Promise((resolve) => setTimeout(resolve, 15));
+      const t0 = performance.now();
+      for (const e of events) target.dispatchEvent(e);
+      if (r >= 0) runs.push(performance.now() - t0); // the first 5 runs warm the JIT
+    }
+    runs.sort((a, b) => a - b);
+    const median = runs[runs.length >> 1] ?? Infinity;
+    const min = runs[0] ?? Infinity;
+    console.log(
+      `[touch budget] 1,000 touch pointermove events, median ${median.toFixed(3)} ms, min ${min.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
+    );
     // Real budget 2 ms (AGENTS.md rule 9: CI guard at ten times).
-    expect(ms).toBeLessThan(20);
+    expect(median).toBeLessThan(20);
   });
 });
