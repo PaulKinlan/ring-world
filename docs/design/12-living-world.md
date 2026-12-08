@@ -281,9 +281,10 @@ These are Paul's. Each has a recommendation.
 **L1. How alien is life?**
 a) Earth-like everywhere with alien touches. b) Strangeness generated per ring, from
 familiar to very alien. c) Always alien.
-Recommended: b, matching tone and condition varying per ring (decision
-`2026-12-07-tone-varies-per-ring`), with the first ring fairly familiar so its
-strangeness comes from the sky and the ruins.
+**Decided by Paul on 2026-12-08: b** (decision `2026-12-08-life-strangeness-per-ring`).
+Each ring's seed sets how alien its life is, using the same strangeness value as its
+provinces (decision `2026-12-08-province-strangeness-per-ring`). The first ring is
+fairly familiar, so its strangeness comes from the sky and the ruins.
 
 **L2. How creatures get their shape.**
 a) Fully procedural bodies and animation. b) An authored kit of parts assembled by the
