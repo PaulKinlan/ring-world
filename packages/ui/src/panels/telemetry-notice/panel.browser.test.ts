@@ -1,0 +1,175 @@
+import { describe, expect, it } from 'vitest';
+import { mountUi } from '../../mount.ts';
+import { mountFake } from '../../test-mount.ts';
+import { fakeApi } from '../../testing.ts';
+import { TELEMETRY_DISMISSED_KEY } from './panel.ts';
+
+function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+  };
+}
+
+describe('telemetry-notice', () => {
+  it('shows a non-blocking plain-language notice on first run with Got it and Turn off', () => {
+    const storage = memoryStorage();
+    const consentCalls: boolean[] = [];
+    const { panel } = mountFake({
+      telemetry: true,
+      gpc: false,
+      storage,
+      setTelemetryConsent: (on) => consentCalls.push(on),
+    });
+    const el = panel('telemetry-notice');
+    const card = el.querySelector<HTMLElement>('.aw-privacy-card');
+    const trigger = el.querySelector<HTMLButtonElement>('button.aw-privacy-trigger');
+    expect(card?.hidden).toBe(false);
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+    expect(el.textContent).toContain('telemetry');
+    expect(el.textContent).toContain('reloads');
+    // One-click Turn off invokes the host consent callback with false.
+    el.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
+    expect(consentCalls).toEqual([false]);
+  });
+
+  it('persists Got it dismissal while keeping a Privacy control reachable across reload to opt out', () => {
+    const storage = memoryStorage();
+    const consentCalls: boolean[] = [];
+    const root1 = document.createElement('div');
+    document.body.append(root1);
+    const ui1 = mountUi(
+      root1,
+      fakeApi({
+        telemetry: true,
+        gpc: false,
+        storage,
+        setTelemetryConsent: (on) => consentCalls.push(on),
+      }),
+    );
+    const el1 = root1.querySelector<HTMLElement>('[data-panel="telemetry-notice"]') as HTMLElement;
+    el1.querySelector<HTMLButtonElement>('button[data-action="dismiss"]')?.click();
+    expect(storage.getItem(TELEMETRY_DISMISSED_KEY)).toBe('1');
+    expect(el1.querySelector<HTMLElement>('.aw-privacy-card')?.hidden).toBe(true);
+    const trigger1 = el1.querySelector<HTMLButtonElement>('button.aw-privacy-trigger');
+    expect(trigger1?.hidden).toBe(false);
+    expect(trigger1?.getAttribute('aria-expanded')).toBe('false');
+    ui1.destroy();
+    root1.remove();
+
+    // Simulate a full page reload sharing persisted storage.
+    const root2 = document.createElement('div');
+    document.body.append(root2);
+    const ui2 = mountUi(
+      root2,
+      fakeApi({
+        telemetry: true,
+        gpc: false,
+        storage,
+        setTelemetryConsent: (on) => consentCalls.push(on),
+      }),
+    );
+    const el2 = root2.querySelector<HTMLElement>('[data-panel="telemetry-notice"]') as HTMLElement;
+    const card2 = el2.querySelector<HTMLElement>('.aw-privacy-card') as HTMLElement;
+    const trigger2 = el2.querySelector<HTMLButtonElement>(
+      'button.aw-privacy-trigger',
+    ) as HTMLButtonElement;
+    // Banner stays dismissed on reload, but the persistent Privacy trigger remains reachable.
+    expect(card2.hidden).toBe(true);
+    expect(trigger2.hidden).toBe(false);
+    expect(trigger2.tabIndex).toBeGreaterThanOrEqual(0);
+
+    // Reopen privacy controls after reload, verify Escape closes them, reopen and opt out.
+    trigger2.focus();
+    trigger2.click();
+    expect(card2.hidden).toBe(false);
+    expect(trigger2.getAttribute('aria-expanded')).toBe('true');
+    trigger2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(card2.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger2);
+    trigger2.click();
+    expect(card2.hidden).toBe(false);
+    el2.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
+    expect(consentCalls).toEqual([false]);
+    ui2.destroy();
+    root2.remove();
+  });
+
+  it('respects Global Privacy Control and allows turning telemetry back on when manually opted out', () => {
+    const gpcStorage = memoryStorage();
+    const { panel: panelGpc } = mountFake({ telemetry: false, gpc: true, storage: gpcStorage });
+    const gpcEl = panelGpc('telemetry-notice');
+    // Under GPC, does not nag with an open first-run banner.
+    expect(gpcEl.querySelector<HTMLElement>('.aw-privacy-card')?.hidden).toBe(true);
+    gpcEl.querySelector<HTMLButtonElement>('button.aw-privacy-trigger')?.click();
+    expect(gpcEl.textContent).toContain('Global Privacy Control');
+    expect(gpcEl.querySelector('button[data-action="toggle"]')).toBeNull();
+
+    // When manually opted out without GPC, reopening Privacy offers Turn on.
+    const calls: boolean[] = [];
+    const { panel: panelOff } = mountFake({
+      telemetry: false,
+      gpc: false,
+      storage: memoryStorage(),
+      setTelemetryConsent: (on) => calls.push(on),
+    });
+    const offEl = panelOff('telemetry-notice');
+    expect(offEl.querySelector<HTMLElement>('.aw-privacy-card')?.hidden).toBe(true);
+    offEl.querySelector<HTMLButtonElement>('button.aw-privacy-trigger')?.click();
+    const toggle = offEl.querySelector<HTMLButtonElement>('button[data-action="toggle"]');
+    expect(toggle?.textContent).toBe('Turn on');
+    toggle?.click();
+    expect(calls).toEqual([true]);
+  });
+
+  it('persists URL telemetry override before reload on default path when cookies are blocked', () => {
+    const prevHref = `${location.pathname}${location.search}${location.hash}`;
+    const cookieDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => {},
+    });
+    try {
+      // Blocked cookies + conflicting ?telemetry=on -> Turn off sets ?telemetry=off before reload.
+      history.replaceState(history.state, '', `${location.pathname}?telemetry=on`);
+      let searchAtReload = '';
+      const { panel } = mountFake({
+        telemetry: true,
+        gpc: false,
+        storage: memoryStorage(),
+        reload: () => {
+          searchAtReload = location.search;
+        },
+      });
+      panel('telemetry-notice')
+        .querySelector<HTMLButtonElement>('button[data-action="toggle"]')
+        ?.click();
+      expect(new URLSearchParams(searchAtReload).get('telemetry')).toBe('off');
+
+      // Blocked cookies + retained ?telemetry=off -> Turn on drops telemetry param before reload.
+      history.replaceState(history.state, '', `${location.pathname}?telemetry=off`);
+      let searchAfterOn = 'unchanged';
+      const { panel: panel2 } = mountFake({
+        telemetry: false,
+        gpc: false,
+        storage: memoryStorage(),
+        reload: () => {
+          searchAfterOn = location.search;
+        },
+      });
+      const el2 = panel2('telemetry-notice');
+      el2.querySelector<HTMLButtonElement>('button.aw-privacy-trigger')?.click();
+      el2.querySelector<HTMLButtonElement>('button[data-action="toggle"]')?.click();
+      expect(new URLSearchParams(searchAfterOn).has('telemetry')).toBe(false);
+    } finally {
+      history.replaceState(history.state, '', prevHref);
+      if (cookieDesc) Object.defineProperty(document, 'cookie', cookieDesc);
+      else delete (document as { cookie?: string }).cookie;
+    }
+  });
+});

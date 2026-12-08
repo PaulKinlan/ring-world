@@ -57,6 +57,23 @@ export interface UiApi {
   copyText?(text: string): Promise<void>;
   /** Origin for share links. Default: `location.origin`. */
   origin?: string;
+  /** Whether telemetry is currently on. Default: `@arcward/obs` `telemetryEnabled()`. */
+  telemetry?: boolean;
+  /** Global Privacy Control override for tests. Default: `navigator.globalPrivacyControl`. */
+  gpc?: boolean;
+  /**
+   * Called when the player turns telemetry off or on. Default: calls `obs.setTelemetry(on)`
+   * and reloads the page (`reload`) so both `obs` and `Reporting-Endpoints` update together.
+   */
+  setTelemetryConsent?(on: boolean): void;
+  /** Reloads the page after telemetry consent changes. Default: `() => location.reload()`. */
+  reload?(): void;
+  /** Fresh start vs shared link arrival for onboarding hints (31). */
+  arrival?: 'fresh' | 'shared';
+  /** Persistence for dismissed notices and hints. Default: guarded `localStorage`. */
+  storage?: Pick<Storage, 'getItem' | 'setItem'>;
+  /** Whether aim reticle should show (explore pointer-lock). Default: `document.pointerLockElement !== null`. */
+  isAiming?(): boolean;
 }
 
 export interface UiHandle {

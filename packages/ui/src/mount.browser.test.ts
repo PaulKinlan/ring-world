@@ -11,7 +11,18 @@ const ids = () => discoverPanels().map((p) => p.id);
 describe('mountUi', () => {
   it('finds every panel folder', () => {
     expect(ids().sort()).toEqual(
-      ['errors', 'mode', 'perf-hud', 'ring-picker', 'share', 'survey-readout', 'time'].sort(),
+      [
+        'controls-hint',
+        'errors',
+        'mode',
+        'perf-hud',
+        'reticle',
+        'ring-picker',
+        'share',
+        'survey-readout',
+        'telemetry-notice',
+        'time',
+      ].sort(),
     );
   });
 
