@@ -7,15 +7,15 @@
 // to the sector centre). A bare ring link (`/r/<ring>`) runs the existing open-start
 // search to pick a sector, then applies the same feature landing for that sector.
 //
-// Uses `contract-explore` (#456) types directly from `@arcward/core`; keeps a temporary
-// `localSectorFeatures` fallback until `worldgen-notable-features` (#458) lands on `main`
-// and the worldgen job pool exposes `genSectorFeatures`.
+// Consumes `contract-explore` (#456) types from `@arcward/core` and `sectorFeatures` /
+// `genSectorFeatures` from `worldgen-notable-features` (#458, `@arcward/worldgen`).
 import {
   absS,
   type Feature,
-  type FeatureKind,
   floorMod,
   fromAbsS,
+  type GenJob,
+  type GenResult,
   type Ground,
   type RingSpec,
   type SectorFeatures,
@@ -24,14 +24,20 @@ import {
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
-import { baseHeightAt, groundFor, ringContext } from '@arcward/worldgen';
-import { type Place, sectorOf, sectorSizeM } from '../world.ts';
+import {
+  baseHeightAt,
+  groundFor,
+  type RingContext,
+  ringContext,
+  sectorFeatures,
+} from '@arcward/worldgen';
+import { type Place, sectorOf } from '../world.ts';
+import { findStartPlace } from './start-view-client.ts';
 import {
   applyStartView,
   createAbortError,
   type HeightSample,
   OPEN_RAD,
-  openStartForRing,
   START_PITCH_RAD,
   type StartView,
 } from './start-view-search.ts';
@@ -49,13 +55,35 @@ export {
   type StartView,
 } from './start-view-search.ts';
 
-/** Source of ranked sector features (job-pool `genSectorFeatures` once #458 lands). */
+/** Minimal job-pool slice needed to submit `genSectorFeatures` (`JobPool<GenJob, GenResult>` fits). */
+export interface SectorFeatureJobPool {
+  submit(job: GenJob, opts?: { priority?: number; signal?: AbortSignal }): Promise<GenResult>;
+}
+
+/** Source of ranked sector features (e.g. `sectorFeaturesFromPool` or `@arcward/worldgen` `sectorFeatures`). */
 export type SectorFeaturesProvider = (
   spec: RingSpec,
   i: number,
   j: number,
   signal?: AbortSignal,
 ) => Promise<SectorFeatures> | SectorFeatures;
+
+/** Wraps a worldgen `JobPool<GenJob, GenResult>` to fetch ranked sector features via `genSectorFeatures`. */
+export function sectorFeaturesFromPool(
+  pool: SectorFeatureJobPool,
+  priority = 0,
+): SectorFeaturesProvider {
+  return async (spec, i, j, signal) => {
+    const result = await pool.submit(
+      { kind: 'genSectorFeatures', ringKey: ringKey(spec), i, j },
+      { priority, signal },
+    );
+    if (result.kind !== 'sectorFeatures') {
+      throw new Error(`unexpected genSectorFeatures result kind: ${result.kind}`);
+    }
+    return result.data;
+  };
+}
 
 export interface FeatureLandingResult {
   view: StartView;
@@ -68,9 +96,10 @@ export interface FeatureLandingResult {
 export interface FindSectorLandingOptions {
   /** Cancels an in-flight search immediately. */
   signal?: AbortSignal;
+  /** Optional worldgen job pool used to dispatch `genSectorFeatures` off the main thread. */
+  jobPool?: SectorFeatureJobPool;
   /**
-   * Optional provider for ranked sector features (e.g., worldgen job pool `genSectorFeatures`).
-   * Defaults to the deterministic local mirror `localSectorFeatures` until #458 merges.
+   * Optional provider for ranked sector features (overrides `jobPool` and direct `sectorFeatures`).
    */
   fetchFeatures?: SectorFeaturesProvider;
   /** Optional custom `Ground` override (primarily for deterministic unit tests). */
@@ -97,8 +126,8 @@ const LANDING_RADII_M = [120, 180, 80, 240, 55, 290] as const;
 const LANDING_ANGLES = 16;
 /** Eye height used for line-of-sight checks, metres (matches `start-view-search.ts`). */
 const EYE_M = 1.7;
-/** Steepest ground (rise over run, 5 m around) worth testing (matches `start-view-search.ts`). */
-const MAX_GRADIENT = 0.35;
+/** Steepest ground (rise over run, 5 m around) worth testing (~40 deg, within sim's 45 deg walkable limit). */
+const MAX_GRADIENT = 0.85;
 /** Sightline distances sampled between the candidate spot and the feature, metres. */
 const SIGHT_SAMPLES_M = [2, 5, 10, 20, 35, 55, 80, 120, 170, 230, 280] as const;
 /** Side-clearance offsets sampled close in so the landing never faces a nearby wall. */
@@ -195,12 +224,19 @@ function sightlineObstruction(
   return { open: true, maxAngle };
 }
 
-function rankSpot(maxAngle: number, targetAngle: number, distM: number, yaw: number): number {
+function rankSpot(
+  maxAngle: number,
+  targetAngle: number,
+  distM: number,
+  yaw: number,
+  grad: number,
+): number {
   const clearancePenalty = Math.max(0, maxAngle - targetAngle);
   const distPenalty = Math.abs(distM - IDEAL_DIST_M) / 1000;
-  // Mild preference for views oriented along the ring so the arch rises behind the feature.
+  // Mild preference for gentler footing and views oriented along the ring so the arch rises behind.
+  const slopePenalty = grad * 0.05;
   const archBonus = 0.02 * (1 - Math.abs(Math.cos(yaw)));
-  return clearancePenalty + distPenalty + archBonus;
+  return clearancePenalty + distPenalty + slopePenalty + archBonus;
 }
 
 /**
@@ -275,7 +311,7 @@ export function* findFeatureLandingSteps(
           u,
           yaw,
           distM,
-          probeScore: rankSpot(sight.maxAngle, targetAngle, distM, yaw),
+          probeScore: rankSpot(sight.maxAngle, targetAngle, distM, yaw, grad),
           order: order++,
         });
       }
@@ -344,118 +380,6 @@ export function findFeatureLanding(
   }
 }
 
-/**
- * Deterministic local mirror of `worldgen-notable-features` (#458) for staging before #458
- * merges. Samples a 9x9 lattice inside sector `(i, j)` with uncarved `baseHeightAt` and
- * returns up to 8 dry, standable high-prominence/contrast peaks and vistas sorted best-first.
- */
-export function localSectorFeatures(spec: RingSpec, i: number, j: number): SectorFeatures {
-  const ctx = ringContext(spec);
-  const size = sectorSizeM(spec);
-  const c = spec.circumferenceM;
-  const halfW = spec.widthM / 2;
-  const sStart = i * size;
-  const sEnd = Math.min(sStart + size, c);
-  const uLo = Math.max((j - 0.5) * size, -halfW + 60);
-  const uHi = Math.min((j + 0.5) * size, halfW - 60);
-  const spanS = Math.max(100, sEnd - sStart);
-  const spanU = Math.max(100, uHi - uLo);
-
-  const probe = (s: number, u: number) => {
-    const p = fromAbsS(s, c, u, 0);
-    return baseHeightAt(ctx, p.ts0, p.s, p.u);
-  };
-
-  const gridN = 9;
-  const heights = new Float64Array(gridN * gridN);
-  const coordsS = new Float64Array(gridN);
-  const coordsU = new Float64Array(gridN);
-  for (let gx = 0; gx < gridN; gx++) {
-    coordsS[gx] = sStart + ((gx + 0.5) / gridN) * spanS;
-    coordsU[gx] = uLo + ((gx + 0.5) / gridN) * spanU;
-  }
-  for (let gy = 0; gy < gridN; gy++) {
-    const u = coordsU[gy] as number;
-    for (let gx = 0; gx < gridN; gx++) {
-      const s = coordsS[gx] as number;
-      heights[gy * gridN + gx] = probe(s, u);
-    }
-  }
-
-  interface RawCandidate {
-    s: number;
-    u: number;
-    h: number;
-    kind: FeatureKind;
-    score: number;
-    idx: number;
-  }
-
-  const raw: RawCandidate[] = [];
-  for (let gy = 0; gy < gridN; gy++) {
-    const u = coordsU[gy] as number;
-    for (let gx = 0; gx < gridN; gx++) {
-      const s = coordsS[gx] as number;
-      const idx = gy * gridN + gx;
-      const h = heights[idx] as number;
-      if (h <= ctx.waterLevelM + 1) continue;
-      const grad = Math.max(Math.abs(probe(s + 5, u) - h), Math.abs(probe(s, u + 5) - h)) / 5;
-      if (grad > MAX_GRADIENT) continue;
-
-      let sumN = 0;
-      let countN = 0;
-      let higher = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = gx + dx;
-          const ny = gy + dy;
-          if (nx < 0 || nx >= gridN || ny < 0 || ny >= gridN) continue;
-          const nh = heights[ny * gridN + nx] as number;
-          sumN += nh;
-          countN++;
-          if (nh > h) higher++;
-        }
-      }
-      const meanN = countN > 0 ? sumN / countN : h;
-      const prominence = Math.max(0, h - meanN);
-      const aboveWater = Math.max(0, h - ctx.waterLevelM);
-      const rawScore = prominence * 0.02 + aboveWater * 0.002 + (higher === 0 ? 0.2 : 0);
-      const score = Math.min(1, rawScore / (1 + rawScore));
-      const kind: FeatureKind = higher === 0 ? 'peak' : prominence > 5 ? 'ridge' : 'vista';
-      raw.push({ s, u, h, kind, score, idx });
-    }
-  }
-
-  raw.sort((a, b) => b.score - a.score || a.idx - b.idx);
-  const minSep = Math.max(400, Math.min(spanS, spanU) / 10);
-  const picked: Feature[] = [];
-  for (const cand of raw) {
-    let tooClose = false;
-    for (const kept of picked) {
-      const ds = signedRingDeltaS(absS(kept.pos), cand.s, c);
-      const du = cand.u - kept.pos.u;
-      if (Math.hypot(ds, du) < minSep) {
-        tooClose = true;
-        break;
-      }
-    }
-    if (tooClose) continue;
-    const id = picked.length + 1;
-    picked.push({
-      id,
-      kind: cand.kind,
-      pos: fromAbsS(cand.s, c, cand.u, cand.h),
-      score: cand.score,
-      sizeM: 60,
-      nameSeed: ((i * 73856093) ^ (j * 19349663) ^ (id * 83492791)) >>> 0,
-    });
-    if (picked.length >= 8) break;
-  }
-
-  return { ringKey: ringKey(spec), i, j, features: picked };
-}
-
 function yieldToPage(): Promise<void> {
   return new Promise((resolve) => {
     const ch = new MessageChannel();
@@ -476,7 +400,9 @@ function yieldToPage(): Promise<void> {
  * - Sector links without coordinates look up that sector's notable features directly,
  *   falling back to `place` (sector centre) when no feature has a usable spot.
  *
- * Runs in short slices (`SLICE_MS = 4` ms) so no main-thread task exceeds 50 ms.
+ * Uses `jobPool` (`genSectorFeatures`) when supplied, falling back to `@arcward/worldgen`
+ * `sectorFeatures`. Runs in short slices (`SLICE_MS = 4` ms) so no main-thread task
+ * exceeds 50 ms.
  */
 export async function findSectorLandingPlace(
   spec: RingSpec,
@@ -506,14 +432,26 @@ export async function findSectorLandingPlace(
   const linkHasLook = address.look !== undefined;
   let basePlace = place;
   if (address.sector === undefined) {
-    const startView = openStartForRing(spec, place.pos);
-    basePlace = applyStartView(place, startView, linkHasLook);
-    await maybeYield();
+    basePlace = await findStartPlace(spec, place, linkHasLook, { signal: opts.signal });
+    if (opts.signal?.aborted) throw createAbortError();
+    sliceStart = performance.now();
   }
 
+  let ringCtx: RingContext | undefined;
+  const getCtx = (): RingContext => {
+    ringCtx ??= ringContext(spec);
+    return ringCtx;
+  };
+
   const sector = sectorOf(spec, basePlace.pos);
-  const fetchFeatures = opts.fetchFeatures ?? localSectorFeatures;
-  const sectorList = await fetchFeatures(spec, sector.i, sector.j, opts.signal);
+  let sectorList: SectorFeatures;
+  if (opts.fetchFeatures) {
+    sectorList = await opts.fetchFeatures(spec, sector.i, sector.j, opts.signal);
+  } else if (opts.jobPool) {
+    sectorList = await sectorFeaturesFromPool(opts.jobPool)(spec, sector.i, sector.j, opts.signal);
+  } else {
+    sectorList = sectorFeatures(getCtx(), sector.i, sector.j);
+  }
   if (opts.signal?.aborted) throw createAbortError();
   sliceStart = performance.now();
 
@@ -521,7 +459,7 @@ export async function findSectorLandingPlace(
   let waterLevelM = opts.waterLevelM;
   let probeHeight = opts.probeHeight;
   if (!ground || waterLevelM === undefined) {
-    const ctx = ringContext(spec);
+    const ctx = getCtx();
     ground ??= groundFor(ctx);
     waterLevelM ??= ctx.waterLevelM;
     probeHeight ??= (ts0, s, u) => baseHeightAt(ctx, ts0, s, u);

@@ -1,7 +1,15 @@
-import { absS, floorMod, fromAbsS, type Ground, type WorldAddress } from '@arcward/core';
+import {
+  absS,
+  floorMod,
+  fromAbsS,
+  type GenJob,
+  type GenResult,
+  type Ground,
+  type WorldAddress,
+} from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
-import { baseHeightAt, groundFor, ringContext } from '@arcward/worldgen';
+import { baseHeightAt, groundFor, ringContext, sectorFeatures } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import sectorLandingFlag, { SECTOR_LINK_LANDING_FLAG } from '../flags/app-sector-link-landing.ts';
 import { buildRing, placeFromAddress, sectorOf } from '../world.ts';
@@ -14,11 +22,11 @@ import {
   findFeatureLanding,
   findSectorLandingPlace,
   findStartPlace,
-  localSectorFeatures,
   needsSectorLanding,
   OPEN_RAD,
   openStart,
   openStartForRing,
+  type SectorFeatureJobPool,
   START_PITCH_RAD,
   signedRingDeltaS,
 } from './start-view.ts';
@@ -295,7 +303,19 @@ describe('app-sector-link-landing (#472)', () => {
         const ctx = ringContext(spec);
         const ground = groundFor(ctx);
         const start = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0));
-        const sec = sectorOf(spec, start.pos);
+        let sec = sectorOf(spec, start.pos);
+        let features = sectorFeatures(ctx, sec.i, sec.j);
+        for (let step = 1; features.features.length === 0 && step <= 8; step++) {
+          const shifted = fromAbsS(
+            absS(start.pos) + step * (spec.circumferenceM / 64),
+            spec.circumferenceM,
+            start.pos.u,
+            0,
+          );
+          sec = sectorOf(spec, shifted);
+          features = sectorFeatures(ctx, sec.i, sec.j);
+        }
+        expect(features.features.length).toBeGreaterThan(0);
         const address: WorldAddress = {
           ring: name,
           sector: sec.sector,
@@ -306,7 +326,6 @@ describe('app-sector-link-landing (#472)', () => {
         expect(basePlace).not.toBeNull();
         if (!basePlace) continue;
 
-        const features = localSectorFeatures(spec, sec.i, sec.j);
         const probe = (ts0: number, s: number, u: number) => baseHeightAt(ctx, ts0, s, u);
         const first = await findSectorLandingPlace(spec, address, basePlace, {
           fetchFeatures: () => features,
@@ -451,7 +470,7 @@ describe('app-sector-link-landing (#472)', () => {
     ).toBe(true);
     expect(needsSectorLanding({ ring: 'amber-hollow', overrides: {}, flags: [] })).toBe(true);
 
-    const fetchSpy = vi.fn(() => localSectorFeatures(spec, 0, 0));
+    const fetchSpy = vi.fn(() => sectorFeatures(ctx, 0, 0));
     const exactPlace = {
       pos: fromAbsS(2000, spec.circumferenceM, 100, 0),
       look: [0.4, 0.1] as [number, number],
@@ -537,7 +556,7 @@ describe('app-sector-link-landing (#472)', () => {
       expect(facingAngleDiffRad(seamHit.view.look[0], wantYaw)).toBeLessThan(0.01);
     }
 
-    // Bare ring link resolves its starting sector via openStartForRing then lands on a feature.
+    // Bare ring link resolves its starting sector via findStartPlace then lands via real sectorFeatures.
     const bareAddress: WorldAddress = {
       ring: 'amber-hollow',
       overrides: { ringClass: 'small' },
@@ -550,6 +569,26 @@ describe('app-sector-link-landing (#472)', () => {
     expect(bare.feature).not.toBeNull();
     expect(bare.distanceM).toBeGreaterThanOrEqual(FEATURE_LANDING_MIN_DIST_M - 1e-6);
     expect(bare.distanceM).toBeLessThanOrEqual(FEATURE_LANDING_MAX_DIST_M + 1e-6);
+
+    // Dispatches genSectorFeatures through a worldgen JobPool when jobPool is provided.
+    const submitted: GenJob[] = [];
+    const pool: SectorFeatureJobPool = {
+      async submit(job) {
+        submitted.push(job);
+        if (job.kind !== 'genSectorFeatures') throw new Error(`unexpected job ${job.kind}`);
+        const data = sectorFeatures(ctx, job.i, job.j);
+        return { kind: 'sectorFeatures', data } satisfies GenResult;
+      },
+    };
+    const viaPool = await findSectorLandingPlace(
+      spec,
+      bareAddress,
+      { pos: fromAbsS(0, spec.circumferenceM, 0, 0), look: [0, 0] },
+      { jobPool: pool },
+    );
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.kind).toBe('genSectorFeatures');
+    expect(viaPool).toEqual(bare);
 
     // AbortSignal rejects immediately.
     const ac = new AbortController();
