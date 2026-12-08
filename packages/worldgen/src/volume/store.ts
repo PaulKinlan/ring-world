@@ -48,6 +48,7 @@ function isBrushValid(op: VolumeBrushOp): boolean {
   if (op.strength !== undefined && (!Number.isFinite(op.strength) || op.strength <= 0)) {
     return false;
   }
+  if (op.kind === 'fill' && !Number.isFinite(op.material)) return false;
   if (op.kind === 'flatten' && !Number.isFinite(op.targetHM)) return false;
   return true;
 }

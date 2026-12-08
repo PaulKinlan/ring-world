@@ -1,0 +1,130 @@
+// Regression tests for #656: bounded aabbTouchesEdits on long sweeps, encodeVolumeChunk header
+// bounds, and non-finite guards in volume ground/raycast/store adapters.
+import type { RingPos } from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { ringContext } from '../context/ring-context.ts';
+import { heightAt } from '../terrain/layers.ts';
+import {
+  createVolumeStore,
+  encodeVolumeChunk,
+  groundWithVolume,
+  raycastVolume,
+  VOLUME_CHUNK_CELL_COUNT,
+} from './index.ts';
+
+describe('volume guards & long-sweep bounds (#656)', () => {
+  it('completes a long multi-kilometre sweepCapsule across great ring without scanning unbounded chunks', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.great).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    // Edit one chunk near ts0 = 0 so store.editedChunkCount > 0.
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: h0 + 25 },
+      radiusM: 2,
+      material: ctx.materialIds.rock,
+    });
+    expect(store.editedChunkCount).toBeGreaterThan(0);
+
+    const g = groundWithVolume(ctx, store);
+    // Sweep 500,000 km along s far away from the edited chunk (would scan 31M+ chunk cells without short-circuit).
+    const from: RingPos = { ts0: 100_000, s: 0, u: 50_000, h: 4_000 };
+    const to: RingPos = { ts0: 7_900_000, s: 0, u: 50_000, h: 4_000 };
+    const t0 = performance.now();
+    const res = g.sweepCapsule(from, to, 0.35, 1.8);
+    const elapsedMs = performance.now() - t0;
+    expect(Number.isFinite(res.pos.ts0)).toBe(true);
+    expect(Number.isFinite(res.pos.s)).toBe(true);
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
+  it('detects an edited chunk across the ts0 = 0 seam during a long wrapped sweep', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 0, 0);
+    const wallH = h0 + 60;
+    // Place a solid block right on the s = 0 seam high in the sky.
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 0, u: 0, h: wallH },
+      radiusM: 3,
+      material: ctx.materialIds.rock,
+    });
+
+    const g = groundWithVolume(ctx, store);
+    // Long sweep across the s = 0 seam (200 m -> spans > editedChunkCount cells so it hits the edited-list path).
+    const from: RingPos = { ts0: ctx.tilesAround0 - 2, s: 28, u: 0, h: wallH - 0.9 };
+    const to: RingPos = { ts0: 1, s: 36, u: 0, h: wallH - 0.9 };
+    const res = g.sweepCapsule(from, to, 0.35, 1.8);
+    expect(res.hitNormal).toBeDefined();
+  });
+
+  it('rejects non-finite inputs cleanly in sweepCapsule, raycastVolume, and fill brush', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: h0 + 20 },
+      radiusM: 2,
+      material: ctx.materialIds.rock,
+    });
+    const beforeBytes = store.byteLength;
+
+    // Non-finite fill material is rejected without mutating store.
+    expect(
+      store.applyBrush({
+        kind: 'fill',
+        centre: { ts0: 0, s: 8, u: 0, h: h0 + 30 },
+        radiusM: 2,
+        material: Number.NaN,
+      }).touched,
+    ).toEqual([]);
+    expect(store.byteLength).toBe(beforeBytes);
+
+    // Non-finite sweepCapsule inputs return finite safe position without NaN propagation.
+    const g = groundWithVolume(ctx, store);
+    const validFrom: RingPos = { ts0: 0, s: 8, u: 0, h: h0 + 30 };
+    const badRadius = g.sweepCapsule(validFrom, validFrom, Number.NaN, 1.8);
+    expect(badRadius.pos).toEqual(validFrom);
+    const badHeight = g.sweepCapsule(validFrom, validFrom, 0.35, Number.POSITIVE_INFINITY);
+    expect(badHeight.pos).toEqual(validFrom);
+    const badFrom = g.sweepCapsule({ ts0: 0, s: Number.NaN, u: 0, h: 10 }, validFrom, 0.35, 1.8);
+    expect(badFrom.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+
+    // Huge finite u (> MAX_SAFE_INTEGER * 16) must not infinite-loop via cu++ === cu in heightAt or sweepCapsule.
+    expect(Number.isFinite(g.heightAt(0, 8, 1e20))).toBe(true);
+    const hugeU = g.sweepCapsule(
+      { ts0: 0, s: 8, u: 1e20, h: h0 + 20 },
+      { ts0: 0, s: 8, u: 1e20 - 1, h: h0 + 20 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(hugeU.pos.u)).toBe(true);
+
+    // Non-finite raycastVolume start returns miss immediately without NaN coords.
+    const miss = raycastVolume(
+      ctx,
+      store,
+      { ts0: 0, s: 8, u: Number.NaN, h: h0 + 20 },
+      [0, 0, -1],
+      100,
+    );
+    expect(miss.hit).toBe(false);
+    expect(miss.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+  });
+
+  it('validates cs safe-integer and cu/ch int32 bounds in encodeVolumeChunk', () => {
+    const sdf = new Int8Array(VOLUME_CHUNK_CELL_COUNT);
+    expect(() => encodeVolumeChunk(Number.NaN, 0, 0, sdf, null)).toThrow(RangeError);
+    expect(() => encodeVolumeChunk(1.5, 0, 0, sdf, null)).toThrow(RangeError);
+    expect(() => encodeVolumeChunk(Number.MAX_SAFE_INTEGER + 1, 0, 0, sdf, null)).toThrow(
+      RangeError,
+    );
+    expect(() => encodeVolumeChunk(0, Number.NaN, 0, sdf, null)).toThrow(RangeError);
+    expect(() => encodeVolumeChunk(0, 0x8000_0000, 0, sdf, null)).toThrow(RangeError);
+    expect(() => encodeVolumeChunk(0, 0, -0x8000_0001, sdf, null)).toThrow(RangeError);
+    expect(() => encodeVolumeChunk(0, 0, 1.25, sdf, null)).toThrow(RangeError);
+  });
+});

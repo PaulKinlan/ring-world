@@ -351,8 +351,11 @@ export function ringContext(spec: RingSpec): RingContext {
       `ringContext: circumference ${c} m must be a positive multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
     );
   }
-  if (spec.widthM <= 0) {
-    throw new RangeError(`ringContext: widthM (${spec.widthM}) must be positive`);
+  if (!Number.isFinite(spec.widthM) || spec.widthM <= 0) {
+    throw new RangeError(`ringContext: widthM (${spec.widthM}) must be finite and positive`);
+  }
+  if (!Number.isFinite(spec.oceanFraction)) {
+    throw new RangeError(`ringContext: oceanFraction (${spec.oceanFraction}) must be finite`);
   }
 
   const key = ringKey(spec);

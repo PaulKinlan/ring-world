@@ -129,9 +129,15 @@ describe('ringContext & provinces', () => {
     expect(prevAmp).toBeGreaterThan(0);
   });
 
-  it('rejects non-quantised circumference or non-positive width', () => {
+  it('rejects non-quantised circumference, non-finite/non-positive width, or non-finite oceanFraction', () => {
     const { spec } = ringSpecFromName('bad-ring', presets.small);
     expect(() => ringContext({ ...spec, circumferenceM: spec.circumferenceM + 100 })).toThrow();
     expect(() => ringContext({ ...spec, widthM: 0 })).toThrow();
+    expect(() => ringContext({ ...spec, widthM: Number.NaN })).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, widthM: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, oceanFraction: Number.NaN })).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, oceanFraction: Number.POSITIVE_INFINITY })).toThrow(
+      RangeError,
+    );
   });
 });
