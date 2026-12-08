@@ -11,7 +11,9 @@ import { flushAll, stopObs } from '@arcward/obs';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
-import { EYE_HEIGHT_M } from './player/capsule.ts';
+import { createFlatGround, EYE_HEIGHT_M } from './player/capsule.ts';
+import { setPlayerGround } from './player/system.ts';
+import { getWaterState } from './water/state.ts';
 import { type SimWorkerHandle, startSimWorker } from './worker.ts';
 
 function fakeScope() {
@@ -180,5 +182,118 @@ describe('sim worker telemetry metrics', () => {
       const g2 = heightAt(ctxB, posB2.ts0, posB2.s, posB2.u);
       expect(posB2.h).toBeGreaterThanOrEqual(g2 + EYE_HEIGHT_M - 0.1);
     }
+  });
+
+  it('handles setFlySpeed clamping and ignores non-finite values (#432)', () => {
+    const { scope, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: ['fly'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+
+    deliver({ v: 1, type: 'setFlySpeed', speedLog10: 4.25 });
+    expect(handle.world?.fly.speedLog10).toBe(4.25);
+    deliver({ v: 1, type: 'setFlySpeed', speedLog10: -5 });
+    expect(handle.world?.fly.speedLog10).toBe(0);
+    deliver({ v: 1, type: 'setFlySpeed', speedLog10: 99 });
+    expect(handle.world?.fly.speedLog10).toBe(6);
+    deliver({ v: 1, type: 'setFlySpeed', speedLog10: Number.NaN });
+    deliver({ v: 1, type: 'setFlySpeed', speedLog10: Number.POSITIVE_INFINITY });
+    expect(handle.world?.fly.speedLog10).toBe(6);
+  });
+
+  it('executes debugHop offset, altitude, and ground against live sim pose while preserving look and clearing water (#432)', () => {
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const ring = {
+      circumferenceM: 64 * 1000,
+      widthM: 10_000,
+      radiusM: 10_000,
+      gravityG: 1,
+    } as never;
+    const dryGround = createFlatGround(64 * 1000, 12);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 999, s: 50, u: 25, h: 12 + EYE_HEIGHT_M },
+      look: [0.4, -0.15],
+    });
+    setPlayerGround(world, dryGround);
+
+    // Seed synthetic water state to confirm hops clear stale immersion before the next tick.
+    const water = getWaterState(world);
+    water.kind = 'river';
+    water.depthM = 2.0;
+    water.mode = 'swim';
+
+    posted.length = 0;
+    deliver({ v: 1, type: 'debugHop', kind: 'offset', ds: 30, du: -10, dh: 200 });
+    expect(world.view.mode).toBe('fly');
+    expect(world.view.pos).toEqual({ ts0: 0, s: 16, u: 15, h: 212 + EYE_HEIGHT_M });
+    expect(world.view.prev).toEqual(world.view.pos);
+    expect(world.view.yaw).toBeCloseTo(0.4, 6);
+    expect(world.view.pitch).toBeCloseTo(-0.15, 6);
+    expect(water.mode).toBe('dry');
+    expect(water.kind).toBe('none');
+    expect(posted.at(-1)).toMatchObject({ type: 'view', mode: 'fly', pos: world.view.pos });
+
+    // Non-finite deltas/altitudes are ignored cleanly.
+    deliver({ v: 1, type: 'debugHop', kind: 'offset', dh: Number.NaN });
+    deliver({ v: 1, type: 'debugHop', kind: 'altitude', altM: Number.POSITIVE_INFINITY });
+    expect(world.view.pos.h).toBe(212 + EYE_HEIGHT_M);
+
+    deliver({ v: 1, type: 'debugHop', kind: 'altitude', altM: 50_000 });
+    expect(world.view.mode).toBe('fly');
+    expect(world.view.pos).toEqual({ ts0: 0, s: 16, u: 15, h: 50_000 });
+    expect(world.view.yaw).toBeCloseTo(0.4, 6);
+    expect(world.view.pitch).toBeCloseTo(-0.15, 6);
+
+    // Ground hop lands on dry custom ground at ground + EYE_HEIGHT_M in walk mode, preserving look.
+    posted.length = 0;
+    deliver({ v: 1, type: 'debugHop', kind: 'ground' });
+    expect(world.view.mode).toBe('walk');
+    expect(world.view.pos).toEqual({ ts0: 0, s: 16, u: 15, h: 12 + EYE_HEIGHT_M });
+    expect(world.view.prev).toEqual(world.view.pos);
+    expect(world.view.yaw).toBeCloseTo(0.4, 6);
+    expect(world.view.pitch).toBeCloseTo(-0.15, 6);
+    expect(posted.at(-1)).toMatchObject({ type: 'view', mode: 'walk', pos: world.view.pos });
+
+    // Ground hop over submerged terrain stays in fly mode safely above water.
+    setPlayerGround(world, createFlatGround(64 * 1000, -20));
+    deliver({ v: 1, type: 'debugHop', kind: 'ground' });
+    expect(world.view.mode).toBe('fly');
+    expect(world.view.pos.h).toBeGreaterThan(0);
   });
 });
