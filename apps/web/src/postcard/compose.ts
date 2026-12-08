@@ -2,6 +2,7 @@
 // Formatting helpers are zero-DOM so they execute and are tested directly under Node.
 import { formatAddress } from '@arcward/address';
 import type { RingClass, WorldAddress } from '@arcward/core';
+import { embedPostcardPngMetadata, type PostcardPngMetadata } from './png-meta.ts';
 
 /** Maximum output width or height (px) when scaling exports to prevent canvas allocation OOM. */
 export const MAX_POSTCARD_DIM_PX = 4096;
@@ -43,6 +44,29 @@ export interface ComposePostcardOptions {
   readonly scale?: 1 | 2;
   /** Optional caption stamped onto a subtle dark gradient bar along the bottom edge. */
   readonly caption?: PostcardCaption | null;
+  /** Canonical world share URL embedded into PNG `tEXt` metadata even when `caption` is `null`. */
+  readonly embedUrl?: string;
+  /** Optional explicit PNG `tEXt` metadata fields overriding `embedUrl` / `caption`. */
+  readonly metadata?: Partial<PostcardPngMetadata>;
+}
+
+/** Resolves normalized PNG `tEXt` metadata for a postcard export, or `null` when no URL is given. */
+export function buildPostcardPngMetadata(
+  options: Pick<ComposePostcardOptions, 'caption' | 'embedUrl' | 'metadata'> = {},
+): PostcardPngMetadata | null {
+  const url = options.metadata?.url ?? options.embedUrl ?? options.caption?.fullUrl;
+  if (!url) return null;
+  const source = options.metadata?.source ?? url;
+  const software = options.metadata?.software ?? 'Arcward';
+  const title = options.metadata?.title ?? options.caption?.title;
+  const description = options.metadata?.description ?? options.caption?.subtitle;
+  return {
+    url,
+    ...(source ? { source } : {}),
+    ...(software ? { software } : {}),
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+  };
 }
 
 /** Formats a ring day fraction in `[0, 1)` as `HH:MM` (wrapping out-of-range values cleanly). */
@@ -246,14 +270,21 @@ export async function composePostcardBlob(
       drawCaptionStamp(ctx, width, height, options.caption);
     }
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
+    const rawBlob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((out) => {
         if (out) resolve(out);
         else reject(new Error('Failed to encode postcard PNG'));
       }, 'image/png');
     });
 
-    return { blob, width, height };
+    const pngMeta = buildPostcardPngMetadata(options);
+    if (!pngMeta) return { blob: rawBlob, width, height };
+    const encoded = embedPostcardPngMetadata(new Uint8Array(await rawBlob.arrayBuffer()), pngMeta);
+    return {
+      blob: new Blob([encoded.buffer as ArrayBuffer], { type: 'image/png' }),
+      width,
+      height,
+    };
   } finally {
     // Release backing store eagerly even when drawImage or toBlob fails.
     canvas.width = 0;

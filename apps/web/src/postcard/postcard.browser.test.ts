@@ -4,6 +4,7 @@ import type { App } from '../app.ts';
 import { buildRing } from '../world.ts';
 import { attachPostcardCapture } from './boot.ts';
 import { mountPostcardOverlay, type PostcardOverlayHandle } from './overlay.ts';
+import { readPostcardPngMetadata } from './png-meta.ts';
 
 const ADDRESS: WorldAddress = {
   ring: 'amber-hollow',
@@ -112,6 +113,25 @@ describe('postcard overlay (#251)', () => {
     const cleanBottomLuma = clean2x ? await readBottomCenterLuma(clean2x.blob) : 0;
     // The dark caption scrim visibly lowers luminance near the bottom edge when enabled.
     expect(captionedBottomLuma).toBeLessThan(cleanBottomLuma - 80);
+
+    // Both captioned and clean uncaptioned PNGs embed Arcward-URL & Source tEXt chunks (#175).
+    const captionedMeta = captioned
+      ? readPostcardPngMetadata(new Uint8Array(await captioned.blob.arrayBuffer()))
+      : null;
+    expect(captionedMeta?.url).toBe(captioned?.url);
+    expect(captionedMeta?.source).toBe(captioned?.url);
+    expect(captionedMeta?.software).toBe('Arcward');
+    expect(captionedMeta?.title).toBe('amber-hollow');
+    expect(captionedMeta?.description).toBe('Great Ring · basne-gen · 12:14');
+
+    const cleanMeta = clean2x
+      ? readPostcardPngMetadata(new Uint8Array(await clean2x.blob.arrayBuffer()))
+      : null;
+    expect(cleanMeta?.url).toBe(clean2x?.url);
+    expect(cleanMeta?.source).toBe(clean2x?.url);
+    expect(cleanMeta?.software).toBe('Arcward');
+    expect(cleanMeta?.title).toBeUndefined();
+    expect(cleanMeta?.description).toBe('Great Ring · basne-gen · 12:14');
   });
 
   it('reveals fallback link box when clipboard refuses and suppresses P inside text inputs', async () => {
@@ -147,6 +167,16 @@ describe('postcard overlay (#251)', () => {
     textInput.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP', bubbles: true }));
     await new Promise((r) => setTimeout(r, 30));
     expect(captures).toBe(0);
+
+    // Open modal <dialog open> also blocks KeyP (#175).
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.append(dlg);
+    elements.push(dlg);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP', bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(captures).toBe(0);
+    dlg.remove();
 
     const res = await handle.capture();
     expect(captures).toBe(1);
