@@ -33,7 +33,7 @@ import {
   wrapTs,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
-import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
+import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -296,7 +296,7 @@ export function buildTerrainShaderWgsl(): string {
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
-    ambientAtWgsl,
+    ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1),
     terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP),
     TERRAIN_SURFACE_HELPERS_WGSL,
@@ -446,8 +446,7 @@ export class TerrainPass implements RenderPass {
   #bindGroupLayout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #shadows: ShadowResources | null = null;
-  #ambientSlotLayout: GPUBindGroupLayout | null = null;
-  #ambientSlotBindGroup: GPUBindGroup | null = null;
+  #ambient: AmbientResources | null = null;
   #surfaces: SurfaceLibrary | null = null;
   #surfacesEnabled: boolean;
   readonly #surfaceAutoStream: boolean;
@@ -742,21 +741,15 @@ export class TerrainPass implements RenderPass {
     const surfaces = createSurfaceLibrary(device, surfaceOpts);
     this.#surfaces = surfaces;
     this.#surfaceStreamTier = null;
-    // Empty placeholder reserves @group(2) for AmbientResources (#158) so surfaceMat stays at @group(3).
-    this.#ambientSlotLayout = device.createBindGroupLayout({
-      label: 'terrain.ambientSlot',
-      entries: [],
-    });
-    this.#ambientSlotBindGroup = device.createBindGroup({
-      label: 'terrain.ambientSlot',
-      layout: this.#ambientSlotLayout,
-      entries: [],
-    });
+    const prevAmbient = this.#ambient;
+    const ambient = AmbientResources.acquire(device);
+    this.#ambient = ambient;
+    prevAmbient?.release();
     const pipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [
         this.#bindGroupLayout,
         shadows.layout,
-        this.#ambientSlotLayout,
+        ambient.layout,
         surfaces.bindGroupLayout,
       ],
     });
@@ -921,14 +914,14 @@ export class TerrainPass implements RenderPass {
     indexBuffer: GPUBuffer,
   ): void {
     const shadows = this.#shadows;
-    const ambientBg = this.#ambientSlotBindGroup;
+    const ambient = this.#ambient;
     const surfaces = this.#surfaces;
-    if (!shadows || !ambientBg || !surfaces) return;
+    if (!shadows || !ambient || !surfaces) return;
     shadows.flush();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.setBindGroup(1, shadows.bindGroup);
-    pass.setBindGroup(2, ambientBg);
+    pass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
     pass.setBindGroup(3, surfaces.bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
     const fineCount = this.#preparedFineCount;
@@ -1194,11 +1187,11 @@ export class TerrainPass implements RenderPass {
     this.#bindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
+    this.#ambient?.release();
+    this.#ambient = null;
     this.#surfaces?.destroy();
     this.#surfaces = null;
     this.#surfaceStreamTier = null;
-    this.#ambientSlotLayout = null;
-    this.#ambientSlotBindGroup = null;
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;
     this.#device = null;
