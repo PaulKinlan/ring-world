@@ -21,6 +21,7 @@ import {
   sunCosToLutV,
   terrainAirPathAirmasses,
   terrainAirPathAirmassesF32,
+  texelCenterUv,
 } from './lut.ts';
 import {
   atmosPipelineKey,
@@ -560,5 +561,20 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
         1e-6,
       );
     }
+  });
+
+  it('guards non-finite LUT coordinates and non-positive texel sizes (#668)', () => {
+    expect(lutUToAirmass(Number.NaN)).toBe(0);
+    expect(lutUToAirmass(Number.POSITIVE_INFINITY)).toBeCloseTo(ATMOS_LUT_MAX_M, 6);
+    expect(airmassToLutU(Number.NaN)).toBe(0);
+    expect(airmassToLutU(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(lutVToSunCos(Number.NaN)).toBe(-1);
+    expect(lutVToSunCos(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(sunCosToLutV(Number.NaN)).toBe(0.5);
+    expect(sunCosToLutV(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(sunCosToLutV(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(texelCenterUv(Number.NaN, 256)).toBeCloseTo(0.5 / 256, 8);
+    expect(texelCenterUv(0.5, 0)).toBe(0.5);
+    expect(texelCenterUv(0.5, Number.NaN)).toBe(0.5);
   });
 });

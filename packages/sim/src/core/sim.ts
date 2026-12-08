@@ -48,16 +48,20 @@ export function stepWorld(
   if (!world.input.primed) {
     world.input.primed = true;
     copyInput(input, world.input.cur);
-    consumed.x = input.lookAccumX;
-    consumed.y = input.lookAccumY;
+    if (Number.isFinite(input.lookAccumX)) consumed.x = input.lookAccumX;
+    if (Number.isFinite(input.lookAccumY)) consumed.y = input.lookAccumY;
   }
   copyInput(world.input.cur, world.input.prev);
   copyInput(input, world.input.cur);
 
-  const dx = input.lookAccumX - consumed.x;
-  const dy = input.lookAccumY - consumed.y;
-  consumed.x = input.lookAccumX;
-  consumed.y = input.lookAccumY;
+  const prevX = Number.isFinite(consumed.x) ? consumed.x : 0;
+  const prevY = Number.isFinite(consumed.y) ? consumed.y : 0;
+  const rawDx = Number.isFinite(input.lookAccumX) ? input.lookAccumX - prevX : 0;
+  const rawDy = Number.isFinite(input.lookAccumY) ? input.lookAccumY - prevY : 0;
+  const dx = Number.isFinite(rawDx) ? rawDx : 0;
+  const dy = Number.isFinite(rawDy) ? rawDy : 0;
+  if (Number.isFinite(input.lookAccumX)) consumed.x = input.lookAccumX;
+  if (Number.isFinite(input.lookAccumY)) consumed.y = input.lookAccumY;
   if (world.path) stepPath(world, dtS);
   else if (dx !== 0 || dy !== 0) applyLook(view.yaw, view.pitch, dx, dy, view);
 

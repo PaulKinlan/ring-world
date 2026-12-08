@@ -141,6 +141,7 @@ class PassTimer {
   #slot = 0;
   #frame = 0;
   #current: { buffer: GPUBuffer; busy: boolean } | null = null;
+  #destroyed = false;
 
   constructor(device: GPUDevice, timestamps: boolean) {
     this.#device = device;
@@ -213,13 +214,26 @@ class PassTimer {
     rb.busy = true;
     rb.buffer.mapAsync(GPUMapMode.READ, 0, passes * 16).then(
       () => {
-        const t = new BigUint64Array(rb.buffer.getMappedRange(0, passes * 16));
-        for (let i = 0; i < passes; i++) {
-          this.#ms[i] = Number((t[i * 2 + 1] as bigint) - (t[i * 2] as bigint)) / 1e6;
+        let ok = false;
+        try {
+          if (!this.#destroyed) {
+            const t = new BigUint64Array(rb.buffer.getMappedRange(0, passes * 16));
+            for (let i = 0; i < passes; i++) {
+              this.#ms[i] = Number((t[i * 2 + 1] as bigint) - (t[i * 2] as bigint)) / 1e6;
+            }
+            ok = true;
+          }
+        } catch {
+          // Device loss or destroyed buffer during readback.
+        } finally {
+          try {
+            rb.buffer.unmap();
+          } catch {
+            // Buffer may already be unmapped or destroyed.
+          }
+          rb.busy = false;
         }
-        rb.buffer.unmap();
-        rb.busy = false;
-        this.onSample(this.#ms, passes);
+        if (ok && !this.#destroyed) this.onSample(this.#ms, passes);
       },
       () => {
         rb.busy = false;
@@ -228,6 +242,8 @@ class PassTimer {
   }
 
   destroy(): void {
+    this.#destroyed = true;
+    this.#current = null;
     this.#querySet?.destroy();
     this.#resolve?.destroy();
     for (const r of this.#ring) r.buffer.destroy();

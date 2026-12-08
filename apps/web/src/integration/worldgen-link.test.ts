@@ -588,4 +588,59 @@ describe('linkWorldgen', () => {
     link.onRing?.(spec);
     expect(link.pool).toBeNull();
   });
+
+  it('emits boot.overview_ready_ms and boot.terrain_ready_ms once and restores pool.submit (#182)', async () => {
+    const events: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      events.push({ name, data });
+    });
+    const f = fakePool();
+    const origSubmit = f.pool.submit;
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(2));
+    link.onRing?.(spec);
+    let terrainPool: GenPool | null = null;
+    const terrain = {
+      name: 'terrain',
+      setJobPool: (p: GenPool | null) => {
+        terrainPool = p;
+      },
+    } as unknown as RenderPass;
+    const sky = { name: 'sky', uploadOverview() {} } as unknown as RenderPass;
+    link.onPasses?.([sky, terrain], spec);
+    expect(terrainPool).toBe(f.pool);
+
+    // Complete overview bands -> emits boot.overview_ready_ms once.
+    const overviewJobs = f.sent.filter((s) => s.job.kind === 'genOverview');
+    expect(overviewJobs.length).toBe(2);
+    for (const s of overviewJobs) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    const ovEvents = events.filter((e) => e.name === 'boot.overview_ready_ms');
+    expect(ovEvents).toHaveLength(1);
+    expect(ovEvents[0]?.data?.cached).toBe(false);
+    expect(ovEvents[0]?.data?.bands).toBe(2);
+
+    // Submit two terrain tiles -> first completion emits boot.terrain_ready_ms once and restores submit.
+    const rKey = ringKey(spec);
+    const t1 = (terrainPool as unknown as GenPool).submit(
+      { kind: 'genTile', ringKey: rKey, key: { level: 12, ts: 0, tu: 0 } },
+      1,
+    );
+    const t2 = (terrainPool as unknown as GenPool).submit(
+      { kind: 'genTile', ringKey: rKey, key: { level: 11, ts: 0, tu: 0 } },
+      2,
+    );
+    const tileEntries = f.sent.filter((s) => s.job.kind === 'genTile');
+    expect(tileEntries).toHaveLength(2);
+    tileEntries[0]?.resolve({ kind: 'tile' } as unknown as GenResult);
+    tileEntries[1]?.resolve({ kind: 'tile' } as unknown as GenResult);
+    await Promise.all([t1.result, t2.result]);
+    await Promise.resolve();
+
+    const terrainEvents = events.filter((e) => e.name === 'boot.terrain_ready_ms');
+    expect(terrainEvents).toHaveLength(1);
+    expect(terrainEvents[0]?.data?.level).toBe(12);
+    expect(f.pool.submit).toBe(origSubmit);
+  });
 });

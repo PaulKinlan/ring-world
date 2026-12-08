@@ -12,6 +12,7 @@ export type {
   UiPreset,
   UiQualityInfo,
   UiRing,
+  UiSpectacle,
   UiState,
   UiTouchStick,
   UiVirtualAction,

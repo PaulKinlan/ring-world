@@ -34,3 +34,14 @@ export {
 } from './light.ts';
 export { sampleLightMirror } from './shader/light-mirror.ts';
 export { lightWgsl } from './shader/light-wgsl.ts';
+export {
+  DEFAULT_SPECTACLE_LEAD_S,
+  nextSpectacle,
+  ringSpectacles,
+  SPECTACLE_KINDS,
+  type SpectacleDescriptor,
+  type SpectacleEvent,
+  type SpectacleKind,
+  spectacleDayFraction,
+  spectacleLabel,
+} from './spectacle.ts';

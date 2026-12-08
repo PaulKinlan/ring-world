@@ -1,4 +1,4 @@
-import { deltaPosS, type PathKeyframe } from '@arcward/core';
+import { deltaPosS, LOOK_PITCH_LIMIT_RAD, type PathKeyframe } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { startPath } from './path.ts';
 import { stepWorld, TICK_S } from './sim.ts';
@@ -49,5 +49,27 @@ describe('followPath', () => {
     expect(w.path).toBeNull();
     expect(w.view.pos).toEqual({ ts0: 3, s: 6, u: 0, h: 0 }); // normalised
     expect(w.view.prev).toEqual(w.view.pos); // no interpolation across a teleport
+  });
+
+  it('drops non-finite keyframes and clamps interpolated pitch (#662)', () => {
+    const w = createWorld(['fly']);
+    setRing(w, ring, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    startPath(w, [
+      { atS: Number.NaN, pos: { ts0: 1, s: 0, u: 0, h: 0 }, look: [0, 0] },
+      { atS: 1, pos: { ts0: 1, s: Number.POSITIVE_INFINITY, u: 0, h: 0 }, look: [0, 0] },
+    ]);
+    expect(w.path).toBeNull();
+    expect(w.outbox).toEqual([{ v: 1, type: 'pathDone' }]);
+
+    w.outbox.length = 0;
+    startPath(w, [
+      { atS: 0, pos: { ts0: 1, s: 0, u: 0, h: 10 }, look: [0, 10] },
+      { atS: 1, pos: { ts0: 2, s: 0, u: 0, h: 20 }, look: [0, 10] },
+    ]);
+    const c = { x: 0, y: 0 };
+    stepWorld(w, [], input(), c, 0); // non-positive dtS does not advance or NaN
+    expect(w.path?.ticks).toBe(0);
+    stepWorld(w, [], input(), c, TICK_S);
+    expect(w.view.pitch).toBe(LOOK_PITCH_LIMIT_RAD);
   });
 });

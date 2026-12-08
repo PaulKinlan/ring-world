@@ -17,6 +17,16 @@ export interface UiPreset {
   name: string;
 }
 
+/** A jumpable local-day spectacle bookmark shown in the Time panel (#176). */
+export interface UiSpectacle {
+  readonly kind: 'dawn' | 'dusk' | 'eclipse';
+  readonly label: string;
+  /** Target local day fraction in [0, 1), typically ~20 s before optical contact. */
+  readonly dayFraction: number;
+  /** Lead time in game seconds before optical contact (for accessible button copy). */
+  readonly leadS?: number;
+}
+
 /** The facts the ring picker shows. `app-shell` fills them from the ring spec. */
 export interface UiRing {
   /** Normalised ring name, as in the address. */
@@ -31,6 +41,8 @@ export interface UiRing {
   circumferenceM?: number;
   /** Total addressable sectors on the ring, for the atlas counter (design 20). */
   totalSectors?: number;
+  /** Scheme-resolved dramatic lighting moments (dawn, dusk, eclipse / archlight / nightfall, #176). */
+  spectacles?: readonly UiSpectacle[];
 }
 
 /** What the overlay shows. `app-shell` sends changes with `UiHandle.update`. */
