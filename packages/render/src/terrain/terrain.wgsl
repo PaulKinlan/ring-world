@@ -18,6 +18,9 @@ struct TerrainParams {
   // x: procedural micro-detail level (1.0 = high, 0.5 = low 1-band, 0.0 = off)
   // y: suppress flat M1 water clamping/shading within this horizontal distance (m); 0 = M1 flat water
   detail: vec4<f32>,
+  // rgb: linear seabed fallback albedo displayed on water-tagged texels when flat water is suppressed,
+  // a: seabed fallback roughness (keeps materialTex tagged as waterMaterial for pIsWater morph checks)
+  seabedMaterial: vec4<f32>,
 };
 
 struct TileInstance {
@@ -53,7 +56,7 @@ struct VOut {
   @location(1) atlasUv: vec2<f32>,
   @location(2) parentUv: vec2<f32>,
   @location(3) detailCoord: vec2<f32>,
-  // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: unused
+  // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: flat-water suppression factor in [0, 1]
   @location(4) cylAndMorph: vec4<f32>,
   // x: height above water level (m), y: interpolated water-vertex coverage (0..1)
   @location(5) waterState: vec2<f32>,
@@ -71,6 +74,38 @@ fn sincSafe(x: f32) -> f32 {
   return sin(x) / x;
 }
 
+// Flat-water suppression weight in [0, 1] at a clamped camera-relative tangent position (ds, du).
+fn suppressWaterAt(ds: f32, du: f32, suppressBefore: f32) -> f32 {
+  if (suppressBefore <= 0.0) {
+    return 0.0;
+  }
+  let d = length(vec2<f32>(ds, du));
+  if (d <= suppressBefore) {
+    return 1.0;
+  }
+  let fadeEnd = max(suppressBefore * 1.15, suppressBefore + 1e-4);
+  if (d >= fadeEnd) {
+    return 0.0;
+  }
+  return 1.0 - smoothstep(suppressBefore, fadeEnd, d);
+}
+
+fn suppressWaterAtCorner(
+  originS: f32,
+  originU: f32,
+  stepM: f32,
+  gx: i32,
+  gy: i32,
+  suppressBefore: f32,
+) -> f32 {
+  if (suppressBefore <= 0.0) {
+    return 0.0;
+  }
+  let cds = (originS + f32(gx) * stepM) - frame.originToCamera.x;
+  let cdu = clamp((originU + f32(gy) * stepM) - frame.originToCamera.y, terrain.world.x, terrain.world.y);
+  return suppressWaterAt(cds, cdu, suppressBefore);
+}
+
 // Maps a raw height sample to (surfaceHeightM, waterMask). When `suppressWater == 0.0` (default),
 // matches M1 flat-ocean clamping bit-for-bit; when `suppressWater == 1.0`, preserves submerged
 // carved seabeds and drops M1 water mask so WaterPass (#323) wave troughs never clip terrain.
@@ -84,8 +119,18 @@ fn resolveWaterSample(r: f32, waterLevel: f32, suppressWater: f32) -> vec2<f32> 
 }
 
 // Fast 1-tap lookup at exact grid vertices, branchless 4-tap bilinear during CDLOD morphs.
+// Evaluates suppression at each source grid corner before interpolation so morphed edges match.
 // Returns (surfaceHeightM, waterMask in [0, 1]).
-fn sampleHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32, suppressWater: f32) -> vec2<f32> {
+fn sampleHeight(
+  gx: f32,
+  gy: f32,
+  layer: u32,
+  waterLevel: f32,
+  originS: f32,
+  originU: f32,
+  stepM: f32,
+  suppressBefore: f32,
+) -> vec2<f32> {
   let cx = clamp(gx, 1.0, 65.0);
   let cy = clamp(gy, 1.0, 65.0);
   let ix = i32(floor(cx));
@@ -93,22 +138,50 @@ fn sampleHeight(gx: f32, gy: f32, layer: u32, waterLevel: f32, suppressWater: f3
   let l = i32(layer);
   if (cx == f32(ix) && cy == f32(iy)) {
     let r = textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r;
-    return resolveWaterSample(r, waterLevel, suppressWater);
+    let sw = suppressWaterAtCorner(originS, originU, stepM, ix - 1, iy - 1, suppressBefore);
+    return resolveWaterSample(r, waterLevel, sw);
   }
   let ix0 = min(ix, 64);
   let iy0 = min(iy, 64);
   let bx = cx - f32(ix0);
   let by = cy - f32(iy0);
-  let s00 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix0, iy0), l, 0).r, waterLevel, suppressWater);
-  let s10 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r, waterLevel, suppressWater);
-  let s01 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r, waterLevel, suppressWater);
-  let s11 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0 + 1), l, 0).r, waterLevel, suppressWater);
+  let gx0 = ix0 - 1;
+  let gy0 = iy0 - 1;
+  let s00 = resolveWaterSample(
+    textureLoad(heightTex, vec2<i32>(ix0, iy0), l, 0).r,
+    waterLevel,
+    suppressWaterAtCorner(originS, originU, stepM, gx0, gy0, suppressBefore),
+  );
+  let s10 = resolveWaterSample(
+    textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r,
+    waterLevel,
+    suppressWaterAtCorner(originS, originU, stepM, gx0 + 1, gy0, suppressBefore),
+  );
+  let s01 = resolveWaterSample(
+    textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r,
+    waterLevel,
+    suppressWaterAtCorner(originS, originU, stepM, gx0, gy0 + 1, suppressBefore),
+  );
+  let s11 = resolveWaterSample(
+    textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0 + 1), l, 0).r,
+    waterLevel,
+    suppressWaterAtCorner(originS, originU, stepM, gx0 + 1, gy0 + 1, suppressBefore),
+  );
   return mix(mix(s00, s10, bx), mix(s01, s11, bx), by);
 }
 
 // Evaluates surface height and water mask on the stride-2 33x33 coarse triangle mesh
-// (diagonal (0,0)->(1,1)) so morph targets at the fine/coarse transition boundary match coarse edges.
-fn sampleCoarseHeight(uv: vec2<f32>, layer: u32, waterLevel: f32, suppressWater: f32) -> vec2<f32> {
+// (diagonal (0,0)->(1,1)) with per-coarse-corner water suppression so morph targets at
+// fine/coarse LOD boundaries match the adjacent coarse triangle edges across the fade band.
+fn sampleCoarseHeight(
+  uv: vec2<f32>,
+  layer: u32,
+  waterLevel: f32,
+  originS: f32,
+  originU: f32,
+  stepM: f32,
+  suppressBefore: f32,
+) -> vec2<f32> {
   let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
   let cx = min(i32(floor(pg.x * 0.5)) * 2, 62);
   let cy = min(i32(floor(pg.y * 0.5)) * 2, 62);
@@ -117,13 +190,29 @@ fn sampleCoarseHeight(uv: vec2<f32>, layer: u32, waterLevel: f32, suppressWater:
   let ix = cx + 1;
   let iy = cy + 1;
   let l = i32(layer);
-  let s00 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r, waterLevel, suppressWater);
-  let s11 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r, waterLevel, suppressWater);
+  let s00 = resolveWaterSample(
+    textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r,
+    waterLevel,
+    suppressWaterAtCorner(originS, originU, stepM, cx, cy, suppressBefore),
+  );
+  let s11 = resolveWaterSample(
+    textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r,
+    waterLevel,
+    suppressWaterAtCorner(originS, originU, stepM, cx + 2, cy + 2, suppressBefore),
+  );
   if (u >= v) {
-    let s10 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r, waterLevel, suppressWater);
+    let s10 = resolveWaterSample(
+      textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r,
+      waterLevel,
+      suppressWaterAtCorner(originS, originU, stepM, cx + 2, cy, suppressBefore),
+    );
     return s00 + u * (s10 - s00) + v * (s11 - s10);
   }
-  let s01 = resolveWaterSample(textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r, waterLevel, suppressWater);
+  let s01 = resolveWaterSample(
+    textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r,
+    waterLevel,
+    suppressWaterAtCorner(originS, originU, stepM, cx, cy + 2, suppressBefore),
+  );
   return s00 + v * (s01 - s00) + u * (s11 - s01);
 }
 
@@ -253,29 +342,38 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let sampleNormU = clamp(morphedNorm.y + (du - duUnclamped) / max(1.0, edgeM), 0.0, 1.0);
 
   // Sample surface height and water-vertex mask from 67x67 r32float.
-  // Suppression uses post-morph (ds, du) so adjacent LOD tiles agree verbatim on shared edges,
-  // staying 1.0 throughout [0, suppressBefore] and ramping smoothly back to M1 flat water over +15%.
+  // Suppression is evaluated at each source tile's grid corner so fine/coarse LOD transitions
+  // agree verbatim across [suppressBefore, suppressBefore * 1.15].
   let waterLevel = terrain.world.w;
-  var suppressWater = 0.0;
   let suppressBefore = terrain.detail.y;
-  if (suppressBefore > 0.0) {
-    let horizDist = length(vec2<f32>(ds, du));
-    if (horizDist <= suppressBefore) {
-      suppressWater = 1.0;
-    } else {
-      let fadeEnd = max(suppressBefore * 1.15, suppressBefore + 1e-4);
-      if (horizDist < fadeEnd) {
-        suppressWater = 1.0 - smoothstep(suppressBefore, fadeEnd, horizDist);
-      }
-    }
-  }
+  let invUvScale = 1.0 / uvScale;
+  let resOriginS = tileOriginS - (uvOff.x * invUvScale) * edgeM;
+  let resOriginU = tileOriginU - (uvOff.y * invUvScale) * edgeM;
+  let resStepM = (edgeM * invUvScale) * invQuads;
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
   let residentIsCoarse = (packedParent & 0x10000000u) != 0u;
   var surface: vec2<f32>;
   if (residentIsCoarse && !isCoarse) {
-    surface = sampleCoarseHeight(atlasUv, layer, waterLevel, suppressWater);
+    surface = sampleCoarseHeight(
+      atlasUv,
+      layer,
+      waterLevel,
+      resOriginS,
+      resOriginU,
+      resStepM,
+      suppressBefore,
+    );
   } else {
-    surface = sampleHeight(atlasUv.x * 64.0 + 1.0, atlasUv.y * 64.0 + 1.0, layer, waterLevel, suppressWater);
+    surface = sampleHeight(
+      atlasUv.x * 64.0 + 1.0,
+      atlasUv.y * 64.0 + 1.0,
+      layer,
+      waterLevel,
+      resOriginS,
+      resOriginU,
+      resStepM,
+      suppressBefore,
+    );
   }
 
   let subS = f32(packedParent & 1u);
@@ -286,14 +384,35 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   // so omitted fine octaves never pop at L / L+1 boundaries.
   if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
     let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let parentOriginS = tileOriginS - subS * edgeM;
+    let parentOriginU = tileOriginU - subU * edgeM;
+    let parentStepM = (edgeM * 2.0) * invQuads;
     var parentSurface: vec2<f32>;
     if ((packedParent & 0x20000000u) != 0u) {
-      parentSurface = sampleCoarseHeight(parentUv, parentLayer, waterLevel, suppressWater);
+      parentSurface = sampleCoarseHeight(
+        parentUv,
+        parentLayer,
+        waterLevel,
+        parentOriginS,
+        parentOriginU,
+        parentStepM,
+        suppressBefore,
+      );
     } else {
-      parentSurface = sampleHeight(parentUv.x * 64.0 + 1.0, parentUv.y * 64.0 + 1.0, parentLayer, waterLevel, suppressWater);
+      parentSurface = sampleHeight(
+        parentUv.x * 64.0 + 1.0,
+        parentUv.y * 64.0 + 1.0,
+        parentLayer,
+        waterLevel,
+        parentOriginS,
+        parentOriginU,
+        parentStepM,
+        suppressBefore,
+      );
     }
     surface = mix(surface, parentSurface, morph);
   }
+  let suppressWater = suppressWaterAt(ds, du, suppressBefore);
 
   let h = surface.x;
 
@@ -327,7 +446,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   out.parentUv = parentUv;
   out.detailCoord =
     vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
-  out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, 0.0);
+  out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, suppressWater);
   out.waterState = vec2<f32>(h - waterLevel, surface.y);
   out.layerInfo = vec2<u32>(layer, packedParent);
   return out;
@@ -372,6 +491,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
   mat = mix(mat, terrain.waterMaterial, shoreWater);
   slope = slope * (1.0 - shoreWater);
+  // Display coastal seabed fallback on suppressed water-tagged texels only after morph pIsWater
+  // filtering so dry children morphing toward water parents retain their true land material.
+  let suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0);
+  if (suppressFrac > 0.0) {
+    let isWaterTexel =
+      (1.0 - smoothstep(0.01, 0.08, length(mat.rgb - terrain.waterMaterial.rgb))) *
+      (1.0 - smoothstep(0.02, 0.12, abs(mat.a - terrain.waterMaterial.a)));
+    let seabedMix = suppressFrac * isWaterTexel * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+    mat = mix(mat, terrain.seabedMaterial, seabedMix);
+  }
 
   var albedo = mat.rgb;
   var roughness = mat.a;

@@ -33,6 +33,7 @@ import { deltaAlong } from '../frame/view.ts';
 import { GpuTileCache, qualityTerrainConfig, type TerrainQualityConfig } from './cache.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
+  resolveCoastalFallbackMaterial,
   resolveWaterMaterial,
   type TerrainMaterialColor,
 } from './materials.ts';
@@ -58,9 +59,9 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: world vec4 + waterMaterial vec4 + detail vec4 = 48 bytes. */
+/** TerrainParams uniform buffer size: world + waterMaterial + detail + seabedMaterial = 64 bytes. */
 const WATER_LEVEL_M = 0;
-const TERRAIN_PARAMS_FLOATS = 12;
+const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
 const COARSE_MESH_MIN_LEVEL = 3;
@@ -180,7 +181,9 @@ export class TerrainPass implements RenderPass {
 
   constructor(opts: TerrainPassOptions = {}) {
     this.#opts = opts;
-    this.#waterMaterial = resolveWaterMaterial(opts.materials ?? DEFAULT_TERRAIN_MATERIALS);
+    const materials = opts.materials ?? DEFAULT_TERRAIN_MATERIALS;
+    this.#waterMaterial = resolveWaterMaterial(materials);
+    const seabedMaterial = resolveCoastalFallbackMaterial(materials);
     this.#detailEnabled = opts.detail ?? true;
     this.#suppressFlatWaterBeforeM = sanitizeSuppressFlatWaterM(opts.suppressFlatWaterBeforeM);
     this.#quality = opts.initialQuality ?? 'low';
@@ -190,6 +193,10 @@ export class TerrainPass implements RenderPass {
     this.#paramsData[7] = this.#waterMaterial.roughness;
     this.#paramsData[8] = detailLevelFor(this.#quality, this.#detailEnabled);
     this.#paramsData[9] = this.#suppressFlatWaterBeforeM;
+    this.#paramsData[12] = seabedMaterial.baseColorRGB[0];
+    this.#paramsData[13] = seabedMaterial.baseColorRGB[1];
+    this.#paramsData[14] = seabedMaterial.baseColorRGB[2];
+    this.#paramsData[15] = seabedMaterial.roughness;
     this.#explicitRingKey = opts.ringKey;
     this.#streamer = new TileStreamer(opts.pool ?? null, { store: opts.store });
     this.#selectParams = {

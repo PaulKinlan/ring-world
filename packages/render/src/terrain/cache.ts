@@ -341,16 +341,13 @@ export function bakeTerrainLayer(
   }
 
   if ((!hasWater || !hasLand) && !hasMixedDry) {
-    const remapWater = preserveSeabed && hasWater && !hasLand;
     if (IS_LITTLE_ENDIAN) {
       for (let i = 0; i < texelCount; i++) {
-        const id = remapWater ? coastalFallbackId : (matIds[i] ?? 0);
-        materialScratchU32[i] = paletteU32[id] ?? 0;
+        materialScratchU32[i] = paletteU32[matIds[i] ?? 0] ?? 0;
       }
     } else {
       for (let i = 0; i < texelCount; i++) {
-        const id = remapWater ? coastalFallbackId : (matIds[i] ?? 0);
-        const so = id * 4;
+        const so = (matIds[i] ?? 0) * 4;
         const do_ = i * 4;
         materialScratch[do_] = paletteBytes[so] ?? 0;
         materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
@@ -420,62 +417,65 @@ export function bakeTerrainLayer(
     // Fallback for boundary water texels that are within stride-2 distance (<= 2) of strictly
     // interior dry land when the shared boundary itself had no land within radius 3. Along the
     // shared seam itself h = 0 so fs renders waterMaterial, while coarse triangles sloping upward
-    // from the boundary into this tile still shed water blue.
-    const fbOff = coastalFallbackId * 4;
-    const fbR = linearPalette[fbOff] ?? 0.55;
-    const fbG = linearPalette[fbOff + 1] ?? 0.45;
-    const fbB = linearPalette[fbOff + 2] ?? 0.3;
-    const fbA = linearPalette[fbOff + 3] ?? 0.9;
-    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-      const mRow = iy * TILE_MATERIAL_SAMPLES;
-      const isYEdge = iy === 0 || iy === maxIdx;
-      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-        const mIdx = mRow + ix;
-        if (_filled[mIdx] !== 0) continue;
-        const isXEdge = ix === 0 || ix === maxIdx;
-        if (!isXEdge && !isYEdge) continue;
-        if (isXEdge && isYEdge) {
-          _coastAcc.fill(0);
-          accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
-          if ((_coastAcc[4] ?? 0) > 0) {
-            _workR[mIdx] = fbR;
-            _workG[mIdx] = fbG;
-            _workB[mIdx] = fbB;
-            _workA[mIdx] = fbA;
-            _filled[mIdx] = 1;
+    // from the boundary into this tile still shed water blue. Skip when preserveSeabed is true
+    // because suppressing shoreWater would expose a seam between mixed and all-water neighbors.
+    if (!preserveSeabed) {
+      const fbOff = coastalFallbackId * 4;
+      const fbR = linearPalette[fbOff] ?? 0.55;
+      const fbG = linearPalette[fbOff + 1] ?? 0.45;
+      const fbB = linearPalette[fbOff + 2] ?? 0.3;
+      const fbA = linearPalette[fbOff + 3] ?? 0.9;
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        const mRow = iy * TILE_MATERIAL_SAMPLES;
+        const isYEdge = iy === 0 || iy === maxIdx;
+        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+          const mIdx = mRow + ix;
+          if (_filled[mIdx] !== 0) continue;
+          const isXEdge = ix === 0 || ix === maxIdx;
+          if (!isXEdge && !isYEdge) continue;
+          if (isXEdge && isYEdge) {
+            _coastAcc.fill(0);
+            accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
+            if ((_coastAcc[4] ?? 0) > 0) {
+              _workR[mIdx] = fbR;
+              _workG[mIdx] = fbG;
+              _workB[mIdx] = fbB;
+              _workA[mIdx] = fbA;
+              _filled[mIdx] = 1;
+            }
+            continue;
           }
-          continue;
-        }
-        // Check raw interior dry land within stride-2 + filter footprint (<= 4 texels inward).
-        let rSum = 0;
-        let gSum = 0;
-        let bSum = 0;
-        let aSum = 0;
-        let cnt = 0;
-        for (let dy = -4; dy <= 4; dy++) {
-          const ny = iy + dy;
-          if (ny < 0 || ny >= TILE_MATERIAL_SAMPLES) continue;
-          for (let dx = -4; dx <= 4; dx++) {
-            const nx = ix + dx;
-            if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES) continue;
-            const nId = matIds[ny * TILE_MATERIAL_SAMPLES + nx] ?? 0;
-            if (nId !== waterId) {
-              const po = nId * 4;
-              rSum += linearPalette[po] ?? 0;
-              gSum += linearPalette[po + 1] ?? 0;
-              bSum += linearPalette[po + 2] ?? 0;
-              aSum += linearPalette[po + 3] ?? 0;
-              cnt++;
+          // Check raw interior dry land within stride-2 + filter footprint (<= 4 texels inward).
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          let aSum = 0;
+          let cnt = 0;
+          for (let dy = -4; dy <= 4; dy++) {
+            const ny = iy + dy;
+            if (ny < 0 || ny >= TILE_MATERIAL_SAMPLES) continue;
+            for (let dx = -4; dx <= 4; dx++) {
+              const nx = ix + dx;
+              if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES) continue;
+              const nId = matIds[ny * TILE_MATERIAL_SAMPLES + nx] ?? 0;
+              if (nId !== waterId) {
+                const po = nId * 4;
+                rSum += linearPalette[po] ?? 0;
+                gSum += linearPalette[po + 1] ?? 0;
+                bSum += linearPalette[po + 2] ?? 0;
+                aSum += linearPalette[po + 3] ?? 0;
+                cnt++;
+              }
             }
           }
-        }
-        if (cnt > 0) {
-          const inv = 1 / cnt;
-          _workR[mIdx] = rSum * inv;
-          _workG[mIdx] = gSum * inv;
-          _workB[mIdx] = bSum * inv;
-          _workA[mIdx] = aSum * inv;
-          _filled[mIdx] = 1;
+          if (cnt > 0) {
+            const inv = 1 / cnt;
+            _workR[mIdx] = rSum * inv;
+            _workG[mIdx] = gSum * inv;
+            _workB[mIdx] = bSum * inv;
+            _workA[mIdx] = aSum * inv;
+            _filled[mIdx] = 1;
+          }
         }
       }
     }
@@ -492,7 +492,7 @@ export function bakeTerrainLayer(
         Math.min(255, Math.round(Math.max(0, Math.min(1, _workA[i] ?? 0)) * 255)),
       );
     } else {
-      const so = (preserveSeabed ? coastalFallbackId : waterId) * 4;
+      const so = waterId * 4;
       materialScratch[do_] = paletteBytes[so] ?? 0;
       materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
       materialScratch[do_ + 2] = paletteBytes[so + 2] ?? 0;

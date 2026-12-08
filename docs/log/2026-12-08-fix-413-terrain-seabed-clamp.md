@@ -27,3 +27,21 @@ Additionally, `TerrainPass.#lookupTileHeightBounds` in `packages/render/src/terr
 - `pnpm --filter @arcward/render exec vitest run src/terrain/{cache,select,stream,materials}.test.ts` — PASS (`4/4` files, `30/30` tests, `290 ms`).
 - `pnpm --filter @arcward/render exec vitest run src/terrain/pass.browser.test.ts` (headless Chromium, `apple · metal-3`) — PASS (`1/1` file, `14/14` tests, `5.45 s`; golden `8/9216`, fly path `uploaded=339, resident=256/256`, great-ring seam `23/9216`, CPU `total=0.237 ms`, `terrainPass=0.219 ms`).
 - Verified `#152` `buildTerrainShaderWgsl` anchor lines (`  @builtin(position) pos: vec4<f32>,` and `  let color = shadedAlbedo * hemi + diffuse + spec;`) remain intact in `terrain.wgsl`.
+
+## Round 2 (Copilot review fixes)
+
+Addressed all three valid round-1 Copilot review threads on PR `#426`:
+1. **`packages/render/src/terrain/cache.ts` (boundary seam consistency):** skipped the tile-private 4-texel coastal boundary fallback when `preserveSeabed` is `true` so adjacent mixed and all-water tiles stay edge-consistent along shared submerged borders (`accumulateEdgeRestricted` remains active). Added an adjacent mixed-tile vs all-water-tile shared-edge byte-equality regression test in `packages/render/src/terrain/cache.test.ts`.
+2. **`packages/render/src/terrain/cache.ts`, `pass.ts`, `terrain.wgsl` (`pIsWater` preservation):** kept source water-tagged texels encoded as `waterMaterial` in `materialTex` even when `preserveSeabed` is `true` so `pIsWater` filtering during LOD morphing continues to reject all-water parents (preventing dry children morphing toward water parents from turning into coastal sand beyond `fadeEnd`). Added `seabedMaterial: vec4<f32>` to `TerrainParams` (`TERRAIN_PARAMS_FLOATS`: `12 -> 16`, populated via `resolveCoastalFallbackMaterial`), passed post-morph `suppressWater` in `VOut.cylAndMorph.w`, and blended water-tagged submerged texels toward `terrain.seabedMaterial` in `fs` only after `morph` and `shoreWater`.
+3. **`packages/render/src/terrain/terrain.wgsl` (per-corner fade suppression across LOD transitions):** added `suppressWaterAt` and `suppressWaterAtCorner` (evaluating `(origin + gx * stepM) - frame.originToCamera` per source grid corner before interpolation, matching adjacent tiles without rounding drift) in both `sampleHeight` (1-tap and 4-tap bilinear) and `sampleCoarseHeight` (stride-2 coarse triangles for both `residentIsCoarse` and coarse parents) so level-2/level-3 transitions stay seamless when `[d, 1.15 * d]` spans the boundary.
+
+Added two WebGPU reversed-Z regression tests in `packages/render/src/terrain/pass.browser.test.ts` covering dry-child / all-water-parent morph material isolation beyond `fadeEnd` and analytical stride-2 coarse triangle height agreement across `s = 1024 m` (both with and without level-2 children loaded) when `[960, 1104] m` overlaps the boundary.
+
+### Round 2 verification
+
+- `pnpm exec biome check packages/render/src/terrain/{cache,cache.test,pass,pass.browser.test}.ts` — PASS (`0` errors, `0` warnings).
+- `pnpm --filter @arcward/render typecheck` — PASS.
+- `node tools/check/src/cli.ts` — PASS (`layers, imports, determinism, task files, wgsl`).
+- `pnpm --filter @arcward/render exec vitest run src/terrain/{cache,select,stream,materials}.test.ts` — PASS (`4/4` files, `30/30` tests, `271 ms`).
+- `pnpm --filter @arcward/render exec vitest run src/terrain/pass.browser.test.ts` (headless Chromium, `apple · metal-3`) — PASS (`1/1` file, `16/16` tests, `5.72 s`; golden `8/9216`, fly path `uploaded=339, resident=256/256`, great-ring seam `23/9216`, CPU `total=0.220 ms`, `terrainPass=0.202 ms`).
+- Both `#152` `buildTerrainShaderWgsl` anchor lines confirmed intact in `terrain.wgsl`.
