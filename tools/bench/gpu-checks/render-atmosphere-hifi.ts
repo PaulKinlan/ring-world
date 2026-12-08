@@ -84,8 +84,16 @@ interface WbHandle {
   resetHists(): void;
 }
 
-const HERO_BUDGET_MS = 1.1;
-const LAPTOP_BUDGET_MS = 0.9;
+// Budgets in ms. `prepare`, `sky` and `atmosphere` are the rows of GPU_PASS_BUDGETS_MS in
+// packages/core/src/budgets.ts (design 34, "GPU budget per frame"); tools/bench does not
+// depend on @arcward/core, so they are repeated here as gpu-checks/m1-integration.ts does.
+// `task` is the figure in docs/tasks/render-atmosphere-hifi.md ("laptop 0.9 ms with LUT
+// rebuild amortised, hero 1.1 ms"). It equals the sky row plus the atmosphere row; the task
+// file does not say which passes it covers, so both readings are reported.
+const BUDGETS_MS = {
+  laptop: { prepare: 0.4, sky: 0.5, atmosphere: 0.4, task: 0.9 },
+  hero: { prepare: 0.6, sky: 0.6, atmosphere: 0.5, task: 1.1 },
+} as const;
 
 function isSoftwareAdapterName(desc: string): boolean {
   return /swiftshader|llvmpipe|software|lavapipe|microsoft basic/i.test(desc);
@@ -285,7 +293,8 @@ try {
   const budgetVerdicts: string[] = [];
 
   // 3. Steady pan benchmarks at both `hero` and `laptop` quality tiers
-  const benchTier = async (tier: 'hero' | 'laptop', budgetMs: number) => {
+  const benchTier = async (tier: 'hero' | 'laptop') => {
+    const budgets = BUDGETS_MS[tier];
     await page.evaluate((tr) => {
       const wb = (globalThis as unknown as { __wb: WbHandle }).__wb;
       wb.setScene({
@@ -316,7 +325,13 @@ try {
     // Ensure at least one hub flush interval completes
     for (let retry = 0; retry < 15; retry++) {
       st = await getState();
-      if (st.hists['gpu.atmo-hifi-apply']?.count && st.hists['gpu.atmosphere-hifi']?.count) break;
+      if (
+        st.hists['gpu.atmo-hifi-apply']?.count &&
+        st.hists['gpu.atmosphere-hifi']?.count &&
+        st.hists['gpu.hifi-sky']?.count
+      ) {
+        break;
+      }
       await page.waitForTimeout(250);
     }
     const elapsedMs = Math.max(1, Date.now() - t0);
@@ -327,32 +342,72 @@ try {
     const apply = st.hists['gpu.atmo-hifi-apply'];
     const hsky = st.hists['gpu.hifi-sky'];
     const tonemap = st.hists['gpu.tonemap'];
-    if (!prep || !apply) {
+    if (!prep || !apply || !hsky) {
       failed = true;
     }
-    const atmoTotalP50 = (prep?.p50 ?? 0) + (apply?.p50 ?? 0);
-    const atmoTotalP95 = (prep?.p95 ?? 0) + (apply?.p95 ?? 0);
-    const verdict =
-      !prep || !apply ? 'MISSING TIMESTAMPS' : atmoTotalP95 <= budgetMs ? 'PASS' : 'OVER';
-    budgetVerdicts.push(
-      `\`${tier}\`: **${verdict}** (p95 ${atmoTotalP95.toFixed(3)} ms against ${budgetMs.toFixed(2)} ms; p50 ${atmoTotalP50.toFixed(3)} ms)`,
-    );
+    const sumOf = (pick: (h: WbHist) => number, ...hs: (WbHist | undefined)[]): number =>
+      hs.reduce((acc, h) => acc + (h ? pick(h) : 0), 0);
+    const rows: { label: string; p50: number; p95: number; budget: number; ok: boolean }[] = [
+      {
+        label: 'Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute)',
+        p50: sumOf((h) => h.p50, prep),
+        p95: sumOf((h) => h.p95, prep),
+        budget: budgets.prepare,
+        ok: Boolean(prep),
+      },
+      {
+        label: 'Sky row: `gpu.hifi-sky`',
+        p50: sumOf((h) => h.p50, hsky),
+        p95: sumOf((h) => h.p95, hsky),
+        budget: budgets.sky,
+        ok: Boolean(hsky),
+      },
+      {
+        label: 'Atmosphere row: `gpu.atmo-hifi-apply`',
+        p50: sumOf((h) => h.p50, apply),
+        p95: sumOf((h) => h.p95, apply),
+        budget: budgets.atmosphere,
+        ok: Boolean(apply),
+      },
+      {
+        label: 'Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply`',
+        p50: sumOf((h) => h.p50, hsky, apply),
+        p95: sumOf((h) => h.p95, hsky, apply),
+        budget: budgets.task,
+        ok: Boolean(hsky && apply),
+      },
+      {
+        label:
+          'Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply`',
+        p50: sumOf((h) => h.p50, prep, apply),
+        p95: sumOf((h) => h.p95, prep, apply),
+        budget: budgets.task,
+        ok: Boolean(prep && apply),
+      },
+    ];
 
     log(
-      `### ${tier.toUpperCase()} tier (${st.viewport.width}x${st.viewport.height}, ${panSeconds}s pan, budget <= ${budgetMs.toFixed(2)} ms)`,
+      `### ${tier.toUpperCase()} tier (${st.viewport.width}x${st.viewport.height}, ${panSeconds}s pan)`,
     );
     log('');
     log(
-      `- **Measured:** ${fps.toFixed(1)} fps · \`atmosphere-hifi\` + \`atmo-hifi-apply\` p50 = **${atmoTotalP50.toFixed(3)} ms**, p95 = **${atmoTotalP95.toFixed(3)} ms** (sum of the two passes) · budget on p95: **${verdict}**`,
+      `- ${fps.toFixed(1)} fps · LUT rebuilds = ${st.hifi.lutRebuilds}, SkyView rebuilds = ${st.hifi.skyViewRebuilds}`,
     );
     if (tonemap) {
       log(
         `- For scale, \`gpu.tonemap\` (a plain full-screen pass) in the same window: p50 = ${tonemap.p50.toFixed(3)} ms, p95 = ${tonemap.p95.toFixed(3)} ms`,
       );
     }
-    if (hsky) {
+    log('');
+    log('| Budget | p50 ms | p95 ms | Budget ms | On p95 |');
+    log('| --- | ---: | ---: | ---: | --- |');
+    for (const r of rows) {
+      const verdict = !r.ok ? 'MISSING TIMESTAMPS' : r.p95 <= r.budget ? 'PASS' : 'OVER';
       log(
-        `- \`hifi-sky\`: p50 = ${hsky.p50.toFixed(3)} ms, p95 = ${hsky.p95.toFixed(3)} ms · LUT rebuilds = ${st.hifi.lutRebuilds}, SkyView rebuilds = ${st.hifi.skyViewRebuilds}`,
+        `| ${r.label} | ${r.p50.toFixed(3)} | ${r.p95.toFixed(3)} | ${r.budget.toFixed(2)} | **${verdict}** |`,
+      );
+      budgetVerdicts.push(
+        `\`${tier}\`, ${r.label}: **${verdict}** (p95 ${r.p95.toFixed(3)} ms against ${r.budget.toFixed(2)} ms; p50 ${r.p50.toFixed(3)} ms)`,
       );
     }
     log('');
@@ -367,12 +422,18 @@ try {
     log('');
   };
 
-  await benchTier('hero', HERO_BUDGET_MS);
-  await benchTier('laptop', LAPTOP_BUDGET_MS);
+  await benchTier('hero');
+  await benchTier('laptop');
 
   log('### Budget result (scored on p95, as `tools/bench/src/compare.ts` does)');
   log('');
   for (const v of budgetVerdicts) log(`- ${v}`);
+  log(
+    '- Summed rows add the percentiles of the passes, so their p95 is an upper bound on the p95 of the sum.',
+  );
+  log(
+    '- The hero tier is budgeted for 1440p output at 0.75 to 1.0 internal scale (`QUALITY_TIERS` in `@arcward/core`); 1920x1080 is its smallest internal size. 2560x1440 was not measured.',
+  );
   log(
     '- OVER is reported here and does not change the exit status; missing GPU timestamps or page errors do.',
   );

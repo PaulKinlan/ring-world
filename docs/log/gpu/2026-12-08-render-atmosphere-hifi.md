@@ -1,6 +1,6 @@
 # 2026-12-08: real GPU check — `render-atmosphere-hifi`
 
-- **Commit:** `7b23d151b14a`
+- **Commit:** `1e7b03950571`
 - **Adapter:** apple · metal-3
 - **GPU timestamp queries:** supported
 - **Platform:** `darwin-arm64` · **Chrome:** `159.0.8154.6`
@@ -43,60 +43,84 @@ Atmosphere GPU time (laptop 0.9 ms with LUT rebuild amortised, hero 1.1 ms); the
 | 0.254 | 0.0246 | (0.033, 0.037, 0.044) | (0.042, 0.039, 0.030) | (0.381, 0.087, 0.000) |
 | 0.248 | -0.0123 | (0.015, 0.013, 0.016) | (0.018, 0.014, 0.011) | (0.000, 0.000, 0.000) |
 
-### HERO tier (1920x1080, 6s pan, budget <= 1.10 ms)
+### HERO tier (1920x1080, 6s pan)
 
-- **Measured:** 39.8 fps · `atmosphere-hifi` + `atmo-hifi-apply` p50 = **1.526 ms**, p95 = **2.440 ms** (sum of the two passes) · budget on p95: **OVER**
-- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 1.559 ms, p95 = 2.431 ms
-- `hifi-sky`: p50 = 1.269 ms, p95 = 2.148 ms · LUT rebuilds = 4, SkyView rebuilds = 16
+- 39.0 fps · LUT rebuilds = 4, SkyView rebuilds = 16
+- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 1.576 ms, p95 = 1.674 ms
 
-| Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.atmo-hifi-apply | 16 | 1.448 | 2.321 | 2.372 | 2.372 |
-| gpu.atmosphere | 16 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.atmosphere-hifi | 16 | 0.078 | 0.120 | 0.120 | 0.120 |
-| gpu.hifi-sky | 16 | 1.269 | 2.148 | 2.149 | 2.149 |
-| gpu.sky | 16 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.terrain | 16 | 1.340 | 2.225 | 2.225 | 2.225 |
-| gpu.tonemap | 16 | 1.559 | 2.431 | 2.496 | 2.496 |
-| render.encode | 63 | 4.067 | 5.731 | 6.100 | 6.100 |
-| render.frame | 63 | 4.098 | 5.731 | 6.100 | 6.100 |
-| render.read | 63 | 0.029 | 0.096 | 0.099 | 0.100 |
-| render.submit | 63 | 0.030 | 0.096 | 0.100 | 0.100 |
-| render.uniforms | 63 | 0.030 | 0.097 | 0.100 | 0.100 |
-
-### LAPTOP tier (1248x702, 6s pan, budget <= 0.90 ms)
-
-- **Measured:** 41.5 fps · `atmosphere-hifi` + `atmo-hifi-apply` p50 = **0.814 ms**, p95 = **0.863 ms** (sum of the two passes) · budget on p95: **PASS**
-- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 0.814 ms, p95 = 0.842 ms
-- `hifi-sky`: p50 = 0.668 ms, p95 = 0.699 ms · LUT rebuilds = 5, SkyView rebuilds = 17
+| Budget | p50 ms | p95 ms | Budget ms | On p95 |
+| --- | ---: | ---: | ---: | --- |
+| Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute) | 0.077 | 0.123 | 0.60 | **PASS** |
+| Sky row: `gpu.hifi-sky` | 1.244 | 1.330 | 0.60 | **OVER** |
+| Atmosphere row: `gpu.atmo-hifi-apply` | 1.459 | 1.563 | 0.50 | **OVER** |
+| Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply` | 2.703 | 2.893 | 1.10 | **OVER** |
+| Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply` | 1.535 | 1.686 | 1.10 | **OVER** |
 
 | Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.atmo-hifi-apply | 15 | 0.777 | 0.793 | 0.793 | 0.793 |
-| gpu.atmosphere | 15 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.atmosphere-hifi | 15 | 0.037 | 0.070 | 0.070 | 0.070 |
-| gpu.hifi-sky | 15 | 0.668 | 0.699 | 0.699 | 0.699 |
-| gpu.sky | 15 | 0.000 | 0.000 | 0.000 | 0.000 |
-| gpu.terrain | 15 | 1.000 | 1.053 | 1.053 | 1.053 |
-| gpu.tonemap | 15 | 0.814 | 0.842 | 0.842 | 0.842 |
-| render.encode | 62 | 2.373 | 2.685 | 2.700 | 2.700 |
-| render.frame | 62 | 2.445 | 2.720 | 2.800 | 2.800 |
-| render.read | 62 | 0.028 | 0.054 | 0.099 | 0.100 |
-| render.submit | 62 | 0.030 | 0.097 | 0.100 | 0.100 |
-| render.uniforms | 62 | 0.034 | 0.098 | 0.100 | 0.100 |
+| gpu.atmo-hifi-apply | 14 | 1.459 | 1.563 | 1.563 | 1.563 |
+| gpu.atmosphere | 14 | 0.000 | 0.000 | 0.000 | 0.000 |
+| gpu.atmosphere-hifi | 14 | 0.077 | 0.123 | 0.125 | 0.125 |
+| gpu.hifi-sky | 14 | 1.244 | 1.330 | 1.330 | 1.330 |
+| gpu.sky | 14 | 0.000 | 0.000 | 0.000 | 0.000 |
+| gpu.terrain | 14 | 1.311 | 1.365 | 1.365 | 1.365 |
+| gpu.tonemap | 14 | 1.576 | 1.674 | 1.674 | 1.674 |
+| render.encode | 59 | 4.256 | 5.614 | 5.966 | 6.000 |
+| render.frame | 59 | 4.339 | 5.833 | 6.100 | 6.100 |
+| render.read | 59 | 0.030 | 0.096 | 0.099 | 0.100 |
+| render.submit | 59 | 0.032 | 0.098 | 0.100 | 0.100 |
+| render.uniforms | 59 | 0.034 | 0.098 | 0.100 | 0.100 |
+
+### LAPTOP tier (1248x702, 6s pan)
+
+- 42.3 fps · LUT rebuilds = 5, SkyView rebuilds = 17
+- For scale, `gpu.tonemap` (a plain full-screen pass) in the same window: p50 = 0.838 ms, p95 = 0.872 ms
+
+| Budget | p50 ms | p95 ms | Budget ms | On p95 |
+| --- | ---: | ---: | ---: | --- |
+| Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute) | 0.031 | 0.069 | 0.40 | **PASS** |
+| Sky row: `gpu.hifi-sky` | 0.679 | 0.719 | 0.50 | **OVER** |
+| Atmosphere row: `gpu.atmo-hifi-apply` | 0.784 | 0.823 | 0.40 | **OVER** |
+| Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply` | 1.462 | 1.542 | 0.90 | **OVER** |
+| Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply` | 0.814 | 0.892 | 0.90 | **PASS** |
+
+| Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| gpu.atmo-hifi-apply | 17 | 0.784 | 0.823 | 0.823 | 0.823 |
+| gpu.atmosphere | 17 | 0.000 | 0.000 | 0.000 | 0.000 |
+| gpu.atmosphere-hifi | 17 | 0.031 | 0.069 | 0.069 | 0.069 |
+| gpu.hifi-sky | 17 | 0.679 | 0.719 | 0.719 | 0.719 |
+| gpu.sky | 17 | 0.000 | 0.000 | 0.000 | 0.000 |
+| gpu.terrain | 17 | 1.026 | 1.071 | 1.071 | 1.071 |
+| gpu.tonemap | 17 | 0.838 | 0.872 | 0.872 | 0.872 |
+| render.encode | 65 | 2.160 | 2.579 | 2.800 | 2.800 |
+| render.frame | 65 | 2.212 | 2.662 | 2.900 | 2.900 |
+| render.read | 65 | 0.028 | 0.054 | 0.099 | 0.100 |
+| render.submit | 65 | 0.032 | 0.098 | 0.100 | 0.100 |
+| render.uniforms | 65 | 0.035 | 0.099 | 0.100 | 0.100 |
 
 ### Budget result (scored on p95, as `tools/bench/src/compare.ts` does)
 
-- `hero`: **OVER** (p95 2.440 ms against 1.10 ms; p50 1.526 ms)
-- `laptop`: **PASS** (p95 0.863 ms against 0.90 ms; p50 0.814 ms)
+- `hero`, Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute): **PASS** (p95 0.123 ms against 0.60 ms; p50 0.077 ms)
+- `hero`, Sky row: `gpu.hifi-sky`: **OVER** (p95 1.330 ms against 0.60 ms; p50 1.244 ms)
+- `hero`, Atmosphere row: `gpu.atmo-hifi-apply`: **OVER** (p95 1.563 ms against 0.50 ms; p50 1.459 ms)
+- `hero`, Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply`: **OVER** (p95 2.893 ms against 1.10 ms; p50 2.703 ms)
+- `hero`, Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply`: **OVER** (p95 1.686 ms against 1.10 ms; p50 1.535 ms)
+- `laptop`, Prepare row: `gpu.atmosphere-hifi` (row shared with all order-20 compute): **PASS** (p95 0.069 ms against 0.40 ms; p50 0.031 ms)
+- `laptop`, Sky row: `gpu.hifi-sky`: **OVER** (p95 0.719 ms against 0.50 ms; p50 0.679 ms)
+- `laptop`, Atmosphere row: `gpu.atmo-hifi-apply`: **OVER** (p95 0.823 ms against 0.40 ms; p50 0.784 ms)
+- `laptop`, Task figure read as sky + atmosphere: `gpu.hifi-sky` + `gpu.atmo-hifi-apply`: **OVER** (p95 1.542 ms against 0.90 ms; p50 1.462 ms)
+- `laptop`, Task figure read as prepare + atmosphere: `gpu.atmosphere-hifi` + `gpu.atmo-hifi-apply`: **PASS** (p95 0.892 ms against 0.90 ms; p50 0.814 ms)
+- Summed rows add the percentiles of the passes, so their p95 is an upper bound on the p95 of the sum.
+- The hero tier is budgeted for 1440p output at 0.75 to 1.0 internal scale (`QUALITY_TIERS` in `@arcward/core`); 1920x1080 is its smallest internal size. 2560x1440 was not measured.
 - OVER is reported here and does not change the exit status; missing GPU timestamps or page errors do.
 
 ### M1 baseline reference (`1920x1080`, 3.5s pan on same hardware)
 
-- `gpu.atmosphere`: p50=1.441ms / p95=2.280ms · `gpu.sky`: p50=1.221ms · `gpu.tonemap`: p50=1.557ms
+- `gpu.atmosphere`: p50=1.427ms / p95=1.469ms · `gpu.sky`: p50=1.168ms · `gpu.tonemap`: p50=1.534ms
 
 ### Continuous sun-sweep LUT rebuild telemetry (`hero`, 4s)
 
-- SkyView+SkyLight rebuilds in 4s sweep: 240 · `gpu.atmosphere-hifi` p50=0.240ms / p95=0.252ms · `gpu.atmo-hifi-apply` p50=1.460ms
+- SkyView+SkyLight rebuilds in 4s sweep: 240 · `gpu.atmosphere-hifi` p50=0.233ms / p95=0.251ms · `gpu.atmo-hifi-apply` p50=1.539ms
 
 - Errors reported: none

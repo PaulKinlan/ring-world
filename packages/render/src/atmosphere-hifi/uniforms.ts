@@ -3,9 +3,9 @@ import { absS, type RingSpec } from '@arcward/core';
 import { type createLightSample, lightAtInto, lightUniforms } from '@arcward/light';
 import { ringFraction } from '../frame/view.ts';
 import { skyVerticalTau } from '../sky/atmosphere.ts';
-import type { HifiArtDials, HifiAtmosTierSettings } from './contracts.ts';
 import { clamp, type HifiAtmosParams, hifiAtmosParams, smoothstep } from './model.ts';
 import { effectiveSkyVis } from './skylight.ts';
+import type { HifiArtDials, HifiAtmosTierSettings } from './tiers.ts';
 
 type LocalLightSample = ReturnType<typeof createLightSample>;
 

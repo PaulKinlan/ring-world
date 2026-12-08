@@ -58,20 +58,14 @@ describe('render-atmosphere-hifi SkyLight irradiance', () => {
     const pOff = hifiAtmosParams(small, {
       hazeScale: 1,
       archBrightness: 0,
-      bloom: 0.25,
-      grain: 0.08,
     });
     const pOne = hifiAtmosParams(small, {
       hazeScale: 1,
       archBrightness: 1,
-      bloom: 0.25,
-      grain: 0.08,
     });
     const pHigh = hifiAtmosParams(small, {
       hazeScale: 1,
       archBrightness: 2.5,
-      bloom: 0.25,
-      grain: 0.08,
     });
 
     const tLut = buildTransmittanceLutCpu(pOne, 64, 16, 24);

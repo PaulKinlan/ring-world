@@ -6,6 +6,9 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  PASS_ORDER,
+  QUALITY_LEVEL_OF,
+  type QualityLevel,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -13,17 +16,6 @@ import {
 import { createLightSample } from '@arcward/light';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import commonWgsl from './common.wgsl?raw';
-import {
-  DEFAULT_HIFI_ART_DIALS,
-  HIFI_ATMOS_QUALITY_SETTINGS,
-  HIFI_PASS_ORDER,
-  type HifiArtDials,
-  type HifiAtmosphereResources,
-  type HifiAtmosTierSettings,
-  type HifiTier,
-  type SkyLightSample,
-  tierFromQuality,
-} from './contracts.ts';
 import froxelBodyWgsl from './froxel.wgsl?raw';
 import {
   HIFI_MS_SHADER_WGSL,
@@ -33,6 +25,14 @@ import {
 import { buildMultiScatterLutCpu, buildSkyViewLutCpu, buildTransmittanceLutCpu } from './luts.ts';
 import { effectiveSkyVis, HIFI_SKYLIGHT_WGSL, integrateSkyLightCpu } from './skylight.ts';
 import skylightBodyWgsl from './skylight.wgsl?raw';
+import {
+  DEFAULT_HIFI_ART_DIALS,
+  HIFI_ATMOS_QUALITY_SETTINGS,
+  type HifiArtDials,
+  type HifiAtmosphereResources,
+  type HifiAtmosTierSettings,
+  type SkyLightSample,
+} from './tiers.ts';
 import {
   HIFI_ATMOS_UNIFORM_BYTES,
   HIFI_ATMOS_UNIFORM_FLOATS,
@@ -52,7 +52,7 @@ export interface AtmosphereHifiPrepareStats {
   lutRebuilds: number;
   skyViewRebuilds: number;
   froxelUpdates: number;
-  tier: HifiTier;
+  tier: QualityLevel;
   lastEncodeCpuMs: number;
   enabled: boolean;
   skyLight: SkyLightSample;
@@ -60,11 +60,11 @@ export interface AtmosphereHifiPrepareStats {
 
 export class AtmosphereHifiPass implements RenderPass {
   readonly name = 'atmosphere-hifi';
-  readonly order = HIFI_PASS_ORDER.prepare;
+  readonly order = PASS_ORDER.prepare;
 
   #device: GPUDevice | null = null;
   #dials: HifiArtDials = { ...DEFAULT_HIFI_ART_DIALS };
-  #tierOverride: HifiTier | null = null;
+  #tierOverride: QualityLevel | null = null;
   #enabled = true;
 
   #paramsBuffer: GPUBuffer | null = null;
@@ -104,7 +104,7 @@ export class AtmosphereHifiPass implements RenderPass {
   #skyViewRebuilds = 0;
   #froxelUpdates = 0;
   #lastEncodeCpuMs = 0;
-  #activeTier: HifiTier = 'hero';
+  #activeTier: QualityLevel = 'hero';
 
   // Keys to avoid redundant static LUT, Sky-View, and SkyLight dispatches on steady frames.
   readonly #lastStaticKey = new Float64Array(11);
@@ -171,8 +171,6 @@ export class AtmosphereHifiPass implements RenderPass {
     const next: HifiArtDials = {
       hazeScale: dials.hazeScale ?? this.#dials.hazeScale,
       archBrightness: dials.archBrightness ?? this.#dials.archBrightness,
-      bloom: dials.bloom ?? this.#dials.bloom,
-      grain: dials.grain ?? this.#dials.grain,
     };
     if (
       next.hazeScale !== this.#dials.hazeScale ||
@@ -185,7 +183,7 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#dials = next;
   }
 
-  setTierOverride(tier: HifiTier | null): void {
+  setTierOverride(tier: QualityLevel | null): void {
     this.#tierOverride = tier;
   }
 
@@ -202,7 +200,7 @@ export class AtmosphereHifiPass implements RenderPass {
     timeS: number;
     quality: FrameContext['quality'];
   }): SkyLightSample {
-    const tier = this.#tierOverride ?? tierFromQuality(ctx.quality);
+    const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
     const tmpOut = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
     const tmpBlock = new Float32Array(16);
@@ -529,7 +527,7 @@ export class AtmosphereHifiPass implements RenderPass {
       return;
     }
 
-    const tier = this.#tierOverride ?? tierFromQuality(ctx.quality);
+    const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
     this.#activeTier = tier;
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
     this.#ensureFroxelTexture(device, cfg);

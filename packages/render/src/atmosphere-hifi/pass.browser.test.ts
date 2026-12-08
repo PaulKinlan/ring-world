@@ -7,6 +7,7 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  PASS_ORDER,
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
@@ -23,7 +24,6 @@ import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
-import { HIFI_PASS_ORDER } from './contracts.ts';
 import { HifiSkyPass } from './hifi-sky-pass.ts';
 import { createAtmosphereHifiPass, flag as hifiFlag } from './pass.ts';
 
@@ -286,7 +286,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
       true,
     );
     const p = createAtmosphereHifiPass();
-    expect(p.order).toBe(HIFI_PASS_ORDER.prepare);
+    expect(p.order).toBe(PASS_ORDER.prepare);
     expect(p.order).toBe(20);
   });
 

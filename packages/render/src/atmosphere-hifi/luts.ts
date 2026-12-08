@@ -3,7 +3,7 @@
 //   2. Energy-conserving Multiple-Scattering LUT (32x32 rgba16float, Hillaire 2020)
 //   3. Sky-View LUT (192x96 rgba16float): RGB = in-scatter, A = mean slab transmittance
 //   4. Aerial-Perspective Froxel Volume (32x16xN rgba16float)
-import type { HifiAtmosTierSettings } from './contracts.ts';
+
 import {
   clamp,
   HIFI_INV_FOUR_PI,
@@ -17,6 +17,7 @@ import {
   smoothstep,
   transmittanceSlabDistanceM,
 } from './model.ts';
+import type { HifiAtmosTierSettings } from './tiers.ts';
 
 export const TRANS_COS_MIN = -0.15;
 

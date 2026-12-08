@@ -4,7 +4,6 @@
 // - Sky-view & froxel distances increase optical scatter and decrease transmittance monotonically
 import { describe, expect, it } from 'vitest';
 import { skyPresetById } from '../sky/presets.ts';
-import { HIFI_ATMOS_QUALITY_SETTINGS } from './contracts.ts';
 import {
   buildFroxelRaySlicesCpu,
   buildMultiScatterLutCpu,
@@ -20,6 +19,7 @@ import {
   vToSkyViewEl,
 } from './luts.ts';
 import { analyticFlatSlabTransmittance, type HifiAtmosParams, hifiAtmosParams } from './model.ts';
+import { HIFI_ATMOS_QUALITY_SETTINGS } from './tiers.ts';
 
 describe('render-atmosphere-hifi LUT math & energy conservation', () => {
   it('inverts non-linear transmittance and sky-view coordinate warps accurately', () => {

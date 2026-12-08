@@ -3,7 +3,7 @@
 // and provides closed-form analytic flat-slab transmittance for < 0.5% verification.
 import type { RingSpec } from '@arcward/core';
 import { ringAirThicknessM } from '../sky/geometry.ts';
-import { DEFAULT_HIFI_ART_DIALS, type HifiArtDials } from './contracts.ts';
+import { DEFAULT_HIFI_ART_DIALS, type HifiArtDials } from './tiers.ts';
 
 export const HIFI_PI = Math.PI;
 export const HIFI_TWO_PI = Math.PI * 2;

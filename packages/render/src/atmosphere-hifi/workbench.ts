@@ -11,6 +11,7 @@ import {
   type OverviewData,
   PROTOCOL_VERSION,
   type Quality,
+  type QualityLevel,
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
@@ -32,9 +33,9 @@ import {
   syntheticMaterial,
 } from '../terrain/synthetic.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
-import { HIFI_ATMOS_QUALITY_SETTINGS, type HifiTier } from './contracts.ts';
 import { HifiSkyPass } from './hifi-sky-pass.ts';
 import { createAtmosphereHifiPass, flag as hifiFlag } from './pass.ts';
+import { HIFI_ATMOS_QUALITY_SETTINGS } from './tiers.ts';
 
 const DEG = Math.PI / 180;
 const MIN_ALT_M = 2;
@@ -44,7 +45,7 @@ export type HifiWorkbenchMode = 'hifi' | 'm1';
 
 export interface HifiSceneOptions {
   readonly mode?: HifiWorkbenchMode;
-  readonly tier?: HifiTier;
+  readonly tier?: QualityLevel;
   readonly preset?: SkyPresetId;
   readonly timeFrac?: number;
   readonly heightM?: number;
@@ -206,7 +207,7 @@ export async function mountAtmosphereHifiWorkbench(): Promise<void> {
     : skyPresetById('orbital');
 
   const startMode: HifiWorkbenchMode = q.get('mode') === 'm1' ? 'm1' : 'hifi';
-  const startTier: HifiTier = q.get('tier') === 'laptop' ? 'laptop' : 'hero';
+  const startTier: QualityLevel = q.get('tier') === 'laptop' ? 'laptop' : 'hero';
 
   const state = {
     mode: startMode,
@@ -232,7 +233,7 @@ export async function mountAtmosphereHifiWorkbench(): Promise<void> {
     viewportH: 1,
   };
 
-  const toRendererQuality = (t: HifiTier): Quality => (t === 'hero' ? 'high' : 'low');
+  const toRendererQuality = (t: QualityLevel): Quality => (t === 'hero' ? 'high' : 'low');
 
   initObs({ thread: 'main', dev: true });
   const latest = new Map<string, ObsRecord & { k: 'hist' }>();

@@ -4,7 +4,6 @@
 import type { RingSpec } from '@arcward/core';
 import { absS } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { SkyLightSample } from './contracts.ts';
 import { type AtmosLut2D, sampleSkyViewLutCpu, sampleTransmittanceLutCpu } from './luts.ts';
 import {
   clamp,
@@ -14,6 +13,7 @@ import {
   type HifiAtmosParams,
   smoothstep,
 } from './model.ts';
+import type { SkyLightSample } from './tiers.ts';
 
 const SKY_LIGHT_SAMPLES = 128;
 const FIB_GOLDEN_ANGLE = 2.39996323;

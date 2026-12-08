@@ -1,35 +1,10 @@
-// Temporary additive mirrors of `docs/tasks/contract-render-hifi.md` and `#80` contracts.
-// TODO(#151): Replace these mirrors with `@arcward/core` imports once PR #151 merges.
-import type { Quality } from '@arcward/core';
-
-/** M1.5 frame pass ordering (docs/design/34-rendering-pipeline.md, contract-render-hifi.md). */
-export const HIFI_PASS_ORDER = {
-  prepare: 20,
-  shadows: 50,
-  sky: 100,
-  prepass: 150,
-  ambient: 160,
-  terrain: 200,
-  trees: 220,
-  groundcover: 240,
-  sceneCopy: 270,
-  reflections: 275,
-  water: 280,
-  atmosphere: 300,
-  clouds: 310,
-  resolve: 800,
-  post: 850,
-  debug: 900,
-} as const;
-
-export type HifiTier = 'laptop' | 'hero';
-
-export function tierFromQuality(quality: Quality): HifiTier {
-  return quality === 'low' ? 'laptop' : 'hero';
-}
+// Settings of render-atmosphere-hifi that the shared contract does not fix: table sizes, step
+// counts and the froxel grid. Tier names, aerial slice counts, light shafts, pass orders, art
+// dial lanes and GPU budgets come from `@arcward/core` (contract-render-hifi, #151).
+import { ART_DIAL, ART_DIAL_DEFAULTS, QUALITY_TIERS, type QualityLevel } from '@arcward/core';
 
 export interface HifiAtmosTierSettings {
-  readonly tier: HifiTier;
+  readonly tier: QualityLevel;
   readonly transmittanceW: number;
   readonly transmittanceH: number;
   readonly msSize: number;
@@ -37,20 +12,23 @@ export interface HifiAtmosTierSettings {
   readonly skyViewH: number;
   readonly froxelW: number;
   readonly froxelH: number;
+  /** `QUALITY_TIERS[tier].aerialSlices`. */
   readonly froxelSlices: number;
   readonly froxelMaxDistM: number;
   readonly transmittanceSteps: number;
   readonly msRaySteps: number;
   readonly skyViewSteps: number;
+  /** `QUALITY_TIERS[tier].lightShafts`. */
   readonly lightShafts: boolean;
   readonly shaftSteps: number;
+  /**
+   * Fraction of the output, per axis, that the workbench and the GPU check render this tier
+   * at. Inside `QUALITY_TIERS[tier].internalScaleMin..internalScaleMax`.
+   */
   readonly internalScale: number;
-  readonly prepareBudgetMs: number;
-  readonly atmosphereBudgetMs: number;
 }
 
-/** Per-tier quality & GPU budget settings from docs/design/34 & docs/tasks/render-atmosphere-hifi.md. */
-export const HIFI_ATMOS_QUALITY_SETTINGS: Record<HifiTier, HifiAtmosTierSettings> = {
+export const HIFI_ATMOS_QUALITY_SETTINGS: Readonly<Record<QualityLevel, HifiAtmosTierSettings>> = {
   laptop: {
     tier: 'laptop',
     transmittanceW: 128,
@@ -60,16 +38,14 @@ export const HIFI_ATMOS_QUALITY_SETTINGS: Record<HifiTier, HifiAtmosTierSettings
     skyViewH: 96,
     froxelW: 32,
     froxelH: 16,
-    froxelSlices: 16,
+    froxelSlices: QUALITY_TIERS.laptop.aerialSlices,
     froxelMaxDistM: 220_000,
     transmittanceSteps: 32,
     msRaySteps: 16,
     skyViewSteps: 24,
-    lightShafts: false,
-    shaftSteps: 0,
+    lightShafts: QUALITY_TIERS.laptop.lightShafts,
+    shaftSteps: QUALITY_TIERS.laptop.lightShafts ? 8 : 0,
     internalScale: 0.65,
-    prepareBudgetMs: 0.4,
-    atmosphereBudgetMs: 0.9,
   },
   hero: {
     tier: 'hero',
@@ -80,35 +56,33 @@ export const HIFI_ATMOS_QUALITY_SETTINGS: Record<HifiTier, HifiAtmosTierSettings
     skyViewH: 96,
     froxelW: 32,
     froxelH: 16,
-    froxelSlices: 32,
+    froxelSlices: QUALITY_TIERS.hero.aerialSlices,
     froxelMaxDistM: 260_000,
     transmittanceSteps: 40,
     msRaySteps: 20,
     skyViewSteps: 32,
-    lightShafts: true,
-    shaftSteps: 8,
+    lightShafts: QUALITY_TIERS.hero.lightShafts,
+    shaftSteps: QUALITY_TIERS.hero.lightShafts ? 8 : 0,
     internalScale: 1.0,
-    prepareBudgetMs: 0.6,
-    atmosphereBudgetMs: 1.1,
   },
 };
 
+/**
+ * CPU-side values of the two art dials this task reads (lanes `ART_DIAL.hazeScale` and
+ * `ART_DIAL.archBrightness` of `artDials` in the frame uniforms). `FrameContext` carries no
+ * CPU copy of the dials, and `hazeScale` is needed on the CPU to rebuild the tables, so they
+ * are set through `AtmosphereHifiPass.setDials` until the frame loop passes them in (#152).
+ */
 export interface HifiArtDials {
-  /** Multiplier on Mie haze density (1 = preset default). */
+  /** Multiplier on Mie haze density (1 is the designed look). */
   readonly hazeScale: number;
-  /** Multiplier on distant arch + arch-air radiance (1 = preset default). */
+  /** Multiplier on the radiance of the distant arch and its own air (1 is the designed look). */
   readonly archBrightness: number;
-  /** Bloom dial stored for post pass symmetry. */
-  readonly bloom: number;
-  /** Film grain dial stored for post pass symmetry. */
-  readonly grain: number;
 }
 
 export const DEFAULT_HIFI_ART_DIALS: HifiArtDials = {
-  hazeScale: 1.0,
-  archBrightness: 1.0,
-  bloom: 0.25,
-  grain: 0.08,
+  hazeScale: ART_DIAL_DEFAULTS[ART_DIAL.hazeScale],
+  archBrightness: ART_DIAL_DEFAULTS[ART_DIAL.archBrightness],
 };
 
 export interface SkyLightSample {
@@ -130,7 +104,7 @@ export interface HifiAtmosphereResources {
   readonly lutSampler: GPUSampler;
   readonly skyLightBuffer: GPUBuffer;
   readonly paramsBuffer: GPUBuffer;
-  readonly tier: HifiTier;
+  readonly tier: QualityLevel;
   readonly froxelSlices: number;
   readonly froxelMaxDistM: number;
   readonly archBrightness: number;

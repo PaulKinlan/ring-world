@@ -4,6 +4,7 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  PASS_ORDER,
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
@@ -12,14 +13,13 @@ import { SKY_ATMOS_WGSL } from '../sky/atmosphere.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import applyBodyWgsl from './apply.wgsl?raw';
 import commonWgsl from './common.wgsl?raw';
-import { HIFI_PASS_ORDER } from './contracts.ts';
 import type { AtmosphereHifiPass } from './pass.ts';
 
 export const HIFI_APPLY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${commonWgsl}\n${applyBodyWgsl}`;
 
 export class AtmosphereHifiApplyPass implements RenderPass {
   readonly name = 'atmo-hifi-apply';
-  readonly order = HIFI_PASS_ORDER.atmosphere;
+  readonly order = PASS_ORDER.atmosphere;
 
   readonly #prepare: AtmosphereHifiPass;
   #device: GPUDevice | null = null;

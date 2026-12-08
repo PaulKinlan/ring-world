@@ -1,4 +1,4 @@
-// M1.5 SkyPass (`hifi-sky-pass.ts`, order 240):
+// M1.5 SkyPass (`hifi-sky-pass.ts`, order `SKY_PASS_ORDER`):
 // Draws analytic ring arch (with arch's own thin air & `archBrightness` dial), rim walls,
 // star & starfield, composited with the Hillaire multi-scattering `SkyViewLUT` built by
 // `AtmosphereHifiPass` (order 20), guaranteeing zero terrain/sky horizon seam.
@@ -22,13 +22,16 @@ import {
   overviewMipCount,
   prepareOverviewBand,
 } from '../sky/overview.ts';
+import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import commonWgsl from './common.wgsl?raw';
 import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
 import type { AtmosphereHifiPass } from './pass.ts';
 
 export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
 
-const HIFI_SKY_PASS_ORDER = 240;
+// The same order as the M1 sky pass this one stands in for: after every opaque pass, so
+// early-Z skips the pixels they cover, and not equal to any of their orders (#338).
+const HIFI_SKY_PASS_ORDER = SKY_PASS_ORDER;
 const HIFI_SKY_UNIFORM_FLOATS = 64; // 12 vec4s + 4 vec4s fallback = 256 bytes
 const HIFI_SKY_UNIFORM_BYTES = HIFI_SKY_UNIFORM_FLOATS * 4;
 
