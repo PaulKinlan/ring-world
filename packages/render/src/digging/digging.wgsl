@@ -59,59 +59,84 @@ fn vs(in: VIn, @builtin(instance_index) instanceIndex: u32) -> VOut {
   return out;
 }
 
+// Fast branchless parabolic sine approximation in [-1, 1] (zero hardware trig instructions).
+fn fastSin(x: f32) -> f32 {
+  let u = fract(x * 0.15915494) * 2.0 - 1.0;
+  return 4.0 * u * (1.0 - abs(u));
+}
+
 fn digPlaneGrain(p: vec2<f32>) -> f32 {
-  let a = sin(p.x * 1.73 + p.y * 1.19);
-  let b = cos(p.x * 2.87 - p.y * 3.41 + a * 0.85);
+  let a = fastSin(p.x * 1.73 + p.y * 1.19);
+  let b = fastSin(p.x * 2.87 - p.y * 3.41 + a * 0.85 + 1.5707963);
   return 0.5 + 0.28 * a + 0.22 * b;
 }
 
 fn digTriplanarGrain(coord: vec3<f32>, localN: vec3<f32>) -> f32 {
-  let an = abs(localN);
-  let w2 = an * an;
+  let w2 = localN * localN;
   let w = w2 / max(w2.x + w2.y + w2.z, 1e-5);
-  let grain = digPlaneGrain(coord.yz) * w.x + digPlaneGrain(coord.xz) * w.y + digPlaneGrain(coord.xy) * w.z;
-  let strata = sin(coord.z * 2.9 + grain * 2.1) * 0.5 + 0.5;
-  return mix(grain, grain * 0.56 + strata * 0.44, 1.0 - w.z);
+  var grain = 0.0;
+  if (w.x > 0.02) {
+    grain += digPlaneGrain(coord.yz) * w.x;
+  }
+  if (w.y > 0.02) {
+    grain += digPlaneGrain(coord.xz) * w.y;
+  }
+  if (w.z > 0.02) {
+    grain += digPlaneGrain(coord.xy) * w.z;
+  }
+  if (w.z < 0.98) {
+    let strata = fastSin(coord.z * 2.9 + grain * 2.1) * 0.5 + 0.5;
+    return mix(grain, grain * 0.56 + strata * 0.44, 1.0 - w.z);
+  }
+  return grain;
 }
 
 fn digSurfaceRoughness(in: VOut) -> f32 {
   let foundationMask = smoothstep(0.35, 0.65, in.foundationWeight);
-  let grain = digTriplanarGrain(in.triCoord, normalize(in.localNormal));
+  let grain = digTriplanarGrain(in.triCoord, in.localNormal);
   let terrainRough = clamp(in.albedoRough.a + (grain - 0.5) * 0.14, 0.32, 0.98);
   return mix(terrainRough, 0.30, foundationMask);
 }
 
 fn shadeDigFragment(in: VOut) -> vec3<f32> {
   let N = normalize(in.worldNormal);
-  let localN = normalize(in.localNormal);
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-10));
   let distM = distSq * invDist;
-  let V = -in.camRelPos * invDist;
   let L = frame.sunDir.xyz;
 
   let foundationMask = smoothstep(0.35, 0.65, in.foundationWeight);
-  let grain = digTriplanarGrain(in.triCoord, localN);
+  let grain = digTriplanarGrain(in.triCoord, in.localNormal);
   let terrainAlbedo = in.albedoRough.rgb * (0.82 + grain * 0.30);
   let terrainRough = clamp(in.albedoRough.a + (grain - 0.5) * 0.12, 0.32, 0.98);
 
   // Dark, smooth unbreakable structural foundation datum (design 10).
-  let seamCell = abs(fract(in.triCoord.xy * 0.25) - 0.5);
-  let panelEdge = smoothstep(0.455, 0.495, max(seamCell.x, seamCell.y));
-  let foundationAlbedo = mix(vec3<f32>(0.042, 0.050, 0.064), vec3<f32>(0.088, 0.104, 0.128), panelEdge);
-
-  let albedo = mix(terrainAlbedo, foundationAlbedo, foundationMask);
-  let roughness = mix(terrainRough, 0.30, foundationMask);
-  let f0 = mix(0.025, 0.065, foundationMask);
+  var albedo = terrainAlbedo;
+  var roughness = terrainRough;
+  var f0 = 0.025;
+  if (foundationMask > 0.001) {
+    let seamCell = abs(fract(in.triCoord.xy * 0.25) - 0.5);
+    let panelEdge = smoothstep(0.455, 0.495, max(seamCell.x, seamCell.y));
+    let foundationAlbedo = mix(vec3<f32>(0.042, 0.050, 0.064), vec3<f32>(0.088, 0.104, 0.128), panelEdge);
+    albedo = mix(terrainAlbedo, foundationAlbedo, foundationMask);
+    roughness = mix(terrainRough, 0.30, foundationMask);
+    f0 = mix(0.025, 0.065, foundationMask);
+  }
 
   let ndl = max(dot(N, L), 0.0);
-  let H = normalize(L + V);
-  let ndh = max(dot(N, H), 0.0);
-  let shininess = mix(48.0, 4.0, roughness * roughness);
-  let specDenom = shininess - shininess * ndh + 1.0;
-  let specLobe = select(0.0, ndh / (specDenom * specDenom), ndl > 0.0);
-  let specNorm = (shininess + 2.0) * (1.0 / 25.132741);
   let sunRad = frame.sunColor.rgb * frame.sunDir.w;
+  var direct = vec3<f32>(0.0);
+  if (ndl > 0.0) {
+    let V = -in.camRelPos * invDist;
+    let H = normalize(L + V);
+    let ndh = max(dot(N, H), 0.0);
+    let shininess = mix(48.0, 4.0, roughness * roughness);
+    let specDenom = shininess - shininess * ndh + 1.0;
+    let specLobe = ndh / (specDenom * specDenom);
+    let specNorm = (shininess + 2.0) * (1.0 / 25.132741);
+    let shadow = shadowAt(in.camRelPos, N);
+    direct = (albedo * ndl + vec3<f32>(f0 * specLobe * specNorm)) * sunRad * shadow;
+  }
 
   let upFactor = N.z * 0.5 + 0.5;
   let skyFill = vec3<f32>(0.16, 0.22, 0.32);
@@ -120,11 +145,8 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
 
   let screenUv = in.pos.xy * frame.internalSize.zw;
   let ao = ambientAt(screenUv, 1.0, distM);
-  let shadow = shadowAt(in.camRelPos, N);
 
-  let diffuse = albedo * sunRad * ndl;
-  let spec = vec3<f32>(f0 * specLobe * specNorm) * sunRad;
-  return albedo * hemi * ao + (diffuse + spec) * shadow;
+  return albedo * hemi * ao + direct;
 }
 
 @fragment

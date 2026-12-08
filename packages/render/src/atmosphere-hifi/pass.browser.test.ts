@@ -277,7 +277,7 @@ async function makeRenderer(
 }
 
 describe('AtmosphereHifi (WebGPU)', () => {
-  it('is discovered strictly behind ?flags=atmo-hifi at order 20 (M1 unchanged when off)', () => {
+  it('is discovered strictly behind ?flags=atmo-hifi at order 20 and supersedes M1 sky and atmosphere', () => {
     const all = discoverPasses();
     const hifi = all.find((e) => e.id === 'atmosphere-hifi');
     expect(hifi).toBeDefined();
@@ -286,6 +286,15 @@ describe('AtmosphereHifi (WebGPU)', () => {
     expect(enabledPasses(all, new Set(['atmo-hifi'])).some((e) => e.id === 'atmosphere-hifi')).toBe(
       true,
     );
+    const activeIds = enabledPasses(
+      all,
+      new Set(['render-sky', 'render-atmosphere', 'atmo-hifi']),
+    ).map((e) => e.id);
+    expect(activeIds).toContain('atmosphere-hifi');
+    expect(activeIds).toContain('hifi-sky');
+    expect(activeIds).toContain('atmo-hifi-apply');
+    expect(activeIds).not.toContain('sky');
+    expect(activeIds).not.toContain('atmosphere');
     const p = createAtmosphereHifiPass();
     expect(p.order).toBe(PASS_ORDER.prepare);
     expect(p.order).toBe(20);
@@ -723,4 +732,55 @@ describe('AtmosphereHifi (WebGPU)', () => {
     expect(maxL - minL).toBeGreaterThan(20);
     expect(errors).toEqual([]);
   }, 120_000);
+
+  it('auto-discovers HifiSkyPass and AtmosphereHifiApplyPass via Renderer and skips legacy M1 sky/atmosphere (#736)', async () => {
+    if (!(await hasWebGpu())) return;
+    const orbital = skyPresetById('orbital').spec;
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 600,
+        yaw: 0,
+        pitch: 0.15,
+        fovRad: (60 * Math.PI) / 180,
+        timeS: timeForDayFraction(orbital, 0, 0.5),
+      },
+      true,
+    );
+    const errors: string[] = [];
+    const renderer = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set(['render-sky', 'render-atmosphere', hifiFlag]),
+      quality: 'high',
+      view,
+      input: null,
+      onFatal: (reason) => errors.push(reason),
+    });
+    try {
+      renderer.setRing(orbital);
+      await renderer.start();
+      await waitFor(() => renderer.stats.passes.includes('atmo-hifi-apply'));
+      expect(renderer.stats.passes).toEqual(['atmosphere-hifi', 'hifi-sky', 'atmo-hifi-apply']);
+
+      const device = renderer.device;
+      if (!device) throw new Error('expected GPUDevice');
+      device.pushErrorScope('validation');
+      const frame = await captureFrame(renderer);
+      await device.queue.onSubmittedWorkDone();
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+      expect(errors).toEqual([]);
+
+      let sum = 0;
+      for (let i = 0; i < frame.rgba.length; i += 4) {
+        sum += (frame.rgba[i] ?? 0) + (frame.rgba[i + 1] ?? 0) + (frame.rgba[i + 2] ?? 0);
+      }
+      expect(sum).toBeGreaterThan(0);
+    } finally {
+      renderer.destroy();
+    }
+  }, 60_000);
 });

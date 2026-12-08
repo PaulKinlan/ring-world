@@ -33,6 +33,9 @@ import lutBodyWgsl from './lut.wgsl?raw';
 /** Feature flag gating this pass until m1-integration turns it on by default. */
 export const flag = 'render-atmosphere';
 
+/** Superseded by `?flags=atmo-hifi`, which provides Hillaire froxel/sky-view aerial perspective (#736). */
+export const supersededBy: readonly string[] = ['atmo-hifi'];
+
 /** Full composed WGSL source for the LUT builder pass. */
 export const ATMOS_LUT_SHADER_WGSL = `${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${lutBodyWgsl}`;
 

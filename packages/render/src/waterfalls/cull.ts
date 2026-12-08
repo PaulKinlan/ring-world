@@ -78,7 +78,39 @@ export function evaluateWaterfallVisibility(
   isHero: boolean,
   out?: VisibleWaterfall,
 ): VisibleWaterfall | null {
-  if (feature.kind === 'rapids') return null;
+  if (
+    feature.kind === 'rapids' ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(radiusM) ||
+    !(radiusM > 0) ||
+    !Number.isFinite(cam.camTs0) ||
+    !Number.isFinite(cam.camS) ||
+    !Number.isFinite(cam.camU) ||
+    !Number.isFinite(cam.camH) ||
+    !Number.isFinite(cam.yaw) ||
+    !Number.isFinite(cam.pitch) ||
+    !Number.isFinite(cam.fovRad) ||
+    !(cam.fovRad > 0 && cam.fovRad < Math.PI) ||
+    !Number.isFinite(cam.aspect) ||
+    !(cam.aspect > 0) ||
+    !Number.isFinite(cam.heightPx) ||
+    !(cam.heightPx > 0) ||
+    !Number.isFinite(feature.ts0) ||
+    !Number.isFinite(feature.s) ||
+    !Number.isFinite(feature.u) ||
+    !Number.isFinite(feature.lipH) ||
+    !Number.isFinite(feature.dropM) ||
+    !(feature.dropM > 0) ||
+    !Number.isFinite(feature.widthM) ||
+    !(feature.widthM > 0) ||
+    !Number.isFinite(feature.chuteRunM) ||
+    feature.chuteRunM < 0 ||
+    !Number.isFinite(feature.flowDirS) ||
+    !Number.isFinite(feature.flowDirU)
+  ) {
+    return null;
+  }
 
   const lipTs0 = feature.ts0;
   const lipS = feature.s;
@@ -94,7 +126,7 @@ export function evaluateWaterfallVisibility(
   const distanceM = Math.hypot(rx, ry, rz);
 
   const maxDist = maxWaterfallDistanceM(feature);
-  if (distanceM > maxDist) return null;
+  if (!Number.isFinite(distanceM) || distanceM > maxDist) return null;
 
   // Approximate bounding sphere radius wrapping fall ribbon + mist plume/column.
   const plumeExtraH = isRim ? feature.dropM * 0.35 : Math.max(8, feature.dropM * 0.25);
@@ -190,6 +222,8 @@ export function cullWaterfallsInto(
   visible: VisibleWaterfall[],
 ): number {
   visible.length = 0;
+  const cap = Number.isFinite(maxInstances) ? Math.floor(maxInstances) : 0;
+  if (cap <= 0 || features.length === 0) return 0;
   const dummyLip: WaterfallFeature = features[0] ?? {
     id: '',
     kind: 'waterfall',
@@ -235,11 +269,11 @@ export function cullWaterfallsInto(
   // Sort back-to-front by world distance for clean HDR alpha blending.
   visible.sort((a, b) => b.distanceM - a.distanceM);
 
-  if (visible.length > maxInstances) {
-    // Keep the nearest `maxInstances` (at the end of the descending distance list).
-    const drop = visible.length - maxInstances;
+  if (visible.length > cap) {
+    // Keep the nearest `cap` (at the end of the descending distance list).
+    const drop = visible.length - cap;
     visible.copyWithin(0, drop);
-    visible.length = maxInstances;
+    visible.length = cap;
   }
 
   // Enforce hero volumetric mist cap: nearest large falls win; overflow degrades smoothly to billboards.
