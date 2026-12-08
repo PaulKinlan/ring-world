@@ -7,17 +7,18 @@
 // to the sector centre). A bare ring link (`/r/<ring>`) runs the existing open-start
 // search to pick a sector, then applies the same feature landing for that sector.
 //
-// Temporary local mirror of `contract-explore` (#456) and `worldgen-notable-features`
-// (#458) types/fallback: swap to `@arcward/core` exports and the worldgen job pool's
-// `genSectorFeatures` job once #456 and #458 land on `main`.
+// Uses `contract-explore` (#456) types directly from `@arcward/core`; keeps a temporary
+// `localSectorFeatures` fallback until `worldgen-notable-features` (#458) lands on `main`
+// and the worldgen job pool exposes `genSectorFeatures`.
 import {
   absS,
+  type Feature,
+  type FeatureKind,
   floorMod,
   fromAbsS,
   type Ground,
-  type RingKey,
-  type RingPos,
   type RingSpec,
+  type SectorFeatures,
   type WorldAddress,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -35,6 +36,7 @@ import {
   type StartView,
 } from './start-view-search.ts';
 
+export type { Feature, FeatureKind, SectorFeatures } from '@arcward/core';
 export { type FindStartPlaceOptions, findStartPlace } from './start-view-client.ts';
 export {
   findStartPlaceOnMain,
@@ -46,36 +48,6 @@ export {
   START_PITCH_RAD,
   type StartView,
 } from './start-view-search.ts';
-
-/**
- * Local mirror of `FeatureKind` from `docs/tasks/contract-explore.md` (#456).
- * Replace with `@arcward/core` import once #456 merges.
- */
-export type FeatureKind = 'peak' | 'ridge' | 'canyon' | 'basin' | 'vista' | 'shore' | 'waterfall';
-
-/**
- * Local mirror of `Feature` from `docs/tasks/contract-explore.md` (#456).
- * Replace with `@arcward/core` import once #456 merges.
- */
-export interface Feature {
-  id: number;
-  kind: FeatureKind;
-  pos: RingPos;
-  score: number;
-  sizeM: number;
-  nameSeed: number;
-}
-
-/**
- * Local mirror of `SectorFeatures` from `docs/tasks/contract-explore.md` (#456).
- * Replace with `@arcward/core` import once #456 merges.
- */
-export interface SectorFeatures {
-  ringKey: RingKey;
-  i: number;
-  j: number;
-  features: Feature[];
-}
 
 /** Source of ranked sector features (job-pool `genSectorFeatures` once #458 lands). */
 export type SectorFeaturesProvider = (

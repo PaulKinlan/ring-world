@@ -32,13 +32,26 @@ const flag: FeatureFlag = {
     if (!basePlace) return undefined;
 
     const ac = new AbortController();
+    let userActed = false;
+    const onUserInput = () => {
+      userActed = true;
+      ac.abort();
+    };
+    const win = typeof window !== 'undefined' ? window : null;
+    win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
+    win?.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
+    const removeInputListeners = () => {
+      win?.removeEventListener('keydown', onUserInput);
+      win?.removeEventListener('pointerdown', onUserInput);
+    };
+
     void import('../integration/start-view.ts')
       .then(({ findSectorLandingPlace }) =>
         findSectorLandingPlace(spec, address, basePlace, { signal: ac.signal }),
       )
       .then(
         ({ place, feature }) => {
-          if (ac.signal.aborted || !feature) return;
+          if (ac.signal.aborted || userActed || !feature) return;
           const setRing: MainToSim = {
             v: 1,
             type: 'setRing',
@@ -55,10 +68,12 @@ const flag: FeatureFlag = {
           if (ac.signal.aborted) return;
           obs.error(err, { kind: 'flag.sector-landing' });
         },
-      );
+      )
+      .finally(removeInputListeners);
 
     return () => {
       ac.abort();
+      removeInputListeners();
     };
   },
 };
