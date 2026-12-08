@@ -421,5 +421,163 @@ describe('render-reflections (WebGPU)', () => {
     const missB = img.data[missIdx + 2] ?? 0;
     expect(missConf).toBe(0);
     expect(missB).toBeGreaterThan(0.05);
+
+    // Third frame shrinks scene dimensions (simulating taa dynamic-res resize) with real
+    // geometry depth on the lower half and verifies half-res wetOpaque + wetComposite.
+    const rw = w - 24;
+    const rh = h - 16;
+    const nrData = new Uint8Array(rw * rh * 4);
+    const wetDepthData = new Float32Array(rw * rh);
+    const encOct = octEncode(0, 0, 1);
+    const rVp = mat4();
+    const rInvVp = mat4();
+    viewProjection(view.yaw, view.pitch, view.fovRad, rw / rh, rVp);
+    invert(rVp, rInvVp);
+    for (let y = 0; y < rh; y++) {
+      const ndcY = 1 - ((y + 0.5) / rh) * 2;
+      for (let x = 0; x < rw; x++) {
+        const o = (y * rw + x) * 4;
+        nrData[o] = Math.round((encOct[0] ?? 0.5) * 255);
+        nrData[o + 1] = Math.round((encOct[1] ?? 0.5) * 255);
+        nrData[o + 2] = 10; // low roughness (~0.04)
+        nrData[o + 3] = y >= rh / 2 ? 230 : 0; // wet floor lower half, dry sky upper half
+        if (y > rh * 0.52) {
+          const ndcX = ((x + 0.5) / rw) * 2 - 1;
+          const rx =
+            (rInvVp[0] ?? 0) * ndcX +
+            (rInvVp[4] ?? 0) * ndcY +
+            (rInvVp[8] ?? 0) +
+            (rInvVp[12] ?? 0);
+          const ry =
+            (rInvVp[1] ?? 0) * ndcX +
+            (rInvVp[5] ?? 0) * ndcY +
+            (rInvVp[9] ?? 0) +
+            (rInvVp[13] ?? 0);
+          const rz =
+            (rInvVp[2] ?? 0) * ndcX +
+            (rInvVp[6] ?? 0) * ndcY +
+            (rInvVp[10] ?? 0) +
+            (rInvVp[14] ?? 0);
+          const rwProj =
+            (rInvVp[3] ?? 0) * ndcX +
+            (rInvVp[7] ?? 0) * ndcY +
+            (rInvVp[11] ?? 0) +
+            (rInvVp[15] ?? 0);
+          if (rwProj > 1e-6 && rz / rwProj < -1e-5) {
+            const tF = waterZ / (rz / rwProj);
+            const pFloor = projectCamRel([(rx / rwProj) * tF, (ry / rwProj) * tF, waterZ], rVp);
+            if (pFloor.clipW > 0) wetDepthData[y * rw + x] = pFloor.depth;
+          }
+        }
+      }
+    }
+
+    const rSceneTex = device.createTexture({
+      size: { width: rw, height: rh },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const rWsTex = device.createTexture({
+      size: { width: rw, height: rh },
+      format: RENDER_TARGETS.waterSurface.format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const rDepthStage = device.createTexture({
+      size: { width: rw, height: rh },
+      format: 'r32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const rDepthTex = device.createTexture({
+      size: { width: rw, height: rh },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const nrTex = device.createTexture({
+      size: { width: rw, height: rh },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const wetOutTex = device.createTexture({
+      size: { width: rw, height: rh },
+      format: 'rgba16float',
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_SRC,
+    });
+    cleanups.push(() => {
+      rSceneTex.destroy();
+      rWsTex.destroy();
+      rDepthStage.destroy();
+      rDepthTex.destroy();
+      nrTex.destroy();
+      wetOutTex.destroy();
+    });
+    device.queue.writeTexture(
+      { texture: nrTex },
+      nrData,
+      { bytesPerRow: rw * 4 },
+      { width: rw, height: rh },
+    );
+    device.queue.writeTexture(
+      { texture: rDepthStage },
+      wetDepthData,
+      { bytesPerRow: rw * 4 },
+      { width: rw, height: rh },
+    );
+
+    const encResize = device.createCommandEncoder();
+    const dCopyPass = encResize.beginRenderPass({
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: rDepthTex.createView(),
+        depthClearValue: 0,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
+    });
+    const dBg2 = device.createBindGroup({
+      layout: dPipe.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: rDepthStage.createView() }],
+    });
+    dCopyPass.setPipeline(dPipe);
+    dCopyPass.setBindGroup(0, dBg2);
+    dCopyPass.draw(3);
+    dCopyPass.end();
+
+    const clearPass = encResize.beginRenderPass({
+      colorAttachments: [
+        {
+          view: wetOutTex.createView(),
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    clearPass.end();
+    pass.setTuning({ temporalAlpha: 0.8, waterRoughness: 0.0, enableWetOpaque: true });
+    pass.encodeReflections({
+      ...encodeOpts,
+      encoder: encResize,
+      sceneCopyView: rSceneTex.createView(),
+      depthView: rDepthTex.createView(),
+      waterSurfaceView: rWsTex.createView(),
+      waterDepthView: null,
+      normalRoughnessView: nrTex.createView(),
+      colorViewForWetAdd: wetOutTex.createView(),
+      colorFormat: 'rgba16float',
+      sceneWidth: rw,
+      sceneHeight: rh,
+      frameIndex: 2,
+      resetHistory: false,
+    });
+    device.queue.submit([encResize.finish()]);
+
+    const wetOutImg = await readRgba16Tex(device, wetOutTex);
+    const wetPx = (Math.floor(rh * 0.78) * rw + Math.floor(rw * 0.5)) * 4;
+    const dryPx = (Math.floor(rh * 0.22) * rw + Math.floor(rw * 0.5)) * 4;
+    expect(wetOutImg.data[wetPx + 2] ?? 0).toBeGreaterThan(0.02);
+    expect((wetOutImg.data[dryPx] ?? 0) + (wetOutImg.data[dryPx + 2] ?? 0)).toBe(0);
   });
 });

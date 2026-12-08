@@ -19,6 +19,7 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
+import { NEAR_M } from '../frame/camera.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
@@ -341,124 +342,137 @@ export class DiggingPass implements FrameHookPass {
     this.#releaseGpuResources();
     this.#destroyed = false;
     this.#device = device;
-    this.#pool = new DigAtlasPool(device, {
-      maxVertexBytes: this.#maxVertexBytes,
-      maxIndexBytes: this.#maxIndexBytes,
-    });
+    try {
+      this.#pool = new DigAtlasPool(device, {
+        maxVertexBytes: this.#maxVertexBytes,
+        maxIndexBytes: this.#maxIndexBytes,
+      });
 
-    const palette = buildMaterialPalette();
-    this.#paletteBuffer = device.createBuffer({
-      label: 'digging-material-palette',
-      size: palette.byteLength,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#paletteBuffer, 0, palette);
+      const palette = buildMaterialPalette();
+      this.#paletteBuffer = device.createBuffer({
+        label: 'digging-material-palette',
+        size: palette.byteLength,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#paletteBuffer, 0, palette);
 
-    this.#instanceBuffer = device.createBuffer({
-      label: 'digging-chunk-instances',
-      size: this.#instanceData.byteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
+      this.#instanceBuffer = device.createBuffer({
+        label: 'digging-chunk-instances',
+        size: this.#instanceData.byteLength,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
 
-    this.#bgl = device.createBindGroupLayout({
-      label: 'digging-bgl',
-      entries: [
+      this.#bgl = device.createBindGroupLayout({
+        label: 'digging-bgl',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+      const layout = device.createPipelineLayout({
+        label: 'digging-layout',
+        bindGroupLayouts: [this.#bgl],
+      });
+      const module = device.createShaderModule({
+        label: 'digging-shader',
+        code: buildDiggingShaderWgsl(),
+      });
+      const vertexBuffers: GPUVertexBufferLayout[] = [
         {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
+          arrayStride: DIG_VERTEX_STRIDE_BYTES,
+          stepMode: 'vertex',
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+            { shaderLocation: 1, offset: 12, format: 'snorm8x4' },
+            { shaderLocation: 2, offset: 16, format: 'uint32' },
+          ],
         },
-        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      ],
-    });
-    const layout = device.createPipelineLayout({
-      label: 'digging-layout',
-      bindGroupLayouts: [this.#bgl],
-    });
-    const module = device.createShaderModule({
-      label: 'digging-shader',
-      code: buildDiggingShaderWgsl(),
-    });
-    const vertexBuffers: GPUVertexBufferLayout[] = [
-      {
-        arrayStride: DIG_VERTEX_STRIDE_BYTES,
-        stepMode: 'vertex',
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' },
-          { shaderLocation: 1, offset: 12, format: 'snorm8x4' },
-          { shaderLocation: 2, offset: 16, format: 'uint32' },
-        ],
-      },
-    ];
-    const primitive: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      frontFace: 'cw',
-      cullMode: 'back',
-    };
+      ];
+      const primitive: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        frontFace: 'cw',
+        cullMode: 'back',
+      };
 
-    this.#litGreaterPipeline = device.createRenderPipeline({
-      label: 'digging-lit-greater',
-      layout,
-      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-      fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
-      primitive,
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: true,
-        depthCompare: 'greater',
-      },
-    });
-    this.#litEqualPipeline = device.createRenderPipeline({
-      label: 'digging-lit-equal',
-      layout,
-      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-      fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
-      primitive,
-      depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' },
-    });
-    this.#debugGreaterPipeline = device.createRenderPipeline({
-      label: 'digging-debug-greater',
-      layout,
-      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-      fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
-      primitive,
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: true,
-        depthCompare: 'greater',
-      },
-    });
-    this.#debugEqualPipeline = device.createRenderPipeline({
-      label: 'digging-debug-equal',
-      layout,
-      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-      fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
-      primitive,
-      depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' },
-    });
-    this.#prepassPipeline = device.createRenderPipeline({
-      label: 'digging-prepass',
-      layout,
-      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-      fragment: {
-        module,
-        entryPoint: 'fsPrepass',
-        targets: [
-          { format: RENDER_TARGETS.normalRoughness.format },
-          { format: RENDER_TARGETS.motion.format },
-        ],
-      },
-      primitive,
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: true,
-        depthCompare: 'greater',
-      },
-    });
-    this.#cachedFrameUniforms = null;
-    this.#bindGroup = null;
-    this.#preparedFrameSeq = -1;
+      this.#litGreaterPipeline = device.createRenderPipeline({
+        label: 'digging-lit-greater',
+        layout,
+        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      });
+      this.#litEqualPipeline = device.createRenderPipeline({
+        label: 'digging-lit-equal',
+        layout,
+        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        },
+      });
+      this.#debugGreaterPipeline = device.createRenderPipeline({
+        label: 'digging-debug-greater',
+        layout,
+        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+        fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      });
+      this.#debugEqualPipeline = device.createRenderPipeline({
+        label: 'digging-debug-equal',
+        layout,
+        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+        fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        },
+      });
+      this.#prepassPipeline = device.createRenderPipeline({
+        label: 'digging-prepass',
+        layout,
+        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+        fragment: {
+          module,
+          entryPoint: 'fsPrepass',
+          targets: [
+            { format: RENDER_TARGETS.normalRoughness.format },
+            { format: RENDER_TARGETS.motion.format },
+          ],
+        },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: true,
+          depthCompare: 'greater',
+        },
+      });
+      this.#cachedFrameUniforms = null;
+      this.#bindGroup = null;
+      this.#preparedFrameSeq = -1;
+    } catch (err) {
+      this.#releaseGpuResources();
+      throw err;
+    }
   }
 
   setRing(_ring: RingSpec): void {
@@ -571,6 +585,55 @@ export class DiggingPass implements FrameHookPass {
     if (!(C > 0) || !Number.isFinite(C) || !Number.isFinite(camU) || !Number.isFinite(ctx.view.h)) {
       return;
     }
+    let cullActive = false;
+    let fx = 0;
+    let fy = 0;
+    let fz = 0;
+    let rx = 0;
+    let ry = 0;
+    let ux = 0;
+    let uy = 0;
+    let uz = 0;
+    let f = 1;
+    let fa = 1;
+    let invNormX = 1;
+    let invNormY = 1;
+    const yaw = ctx.view.yaw;
+    const pitch = ctx.view.pitch;
+    const rawFov = ctx.view.fovRad;
+    const fbW = ctx.width;
+    const fbH = ctx.height;
+    if (
+      Number.isFinite(yaw) &&
+      Number.isFinite(pitch) &&
+      Number.isFinite(rawFov) &&
+      Number.isFinite(fbW) &&
+      Number.isFinite(fbH) &&
+      fbW > 0 &&
+      fbH > 0
+    ) {
+      cullActive = true;
+      const cy = Math.cos(yaw);
+      const sy = Math.sin(yaw);
+      const cp = Math.cos(pitch);
+      const sp = Math.sin(pitch);
+      fx = cp * cy;
+      fy = cp * sy;
+      fz = sp;
+      rx = -sy;
+      ry = cy;
+      ux = -sp * cy;
+      uy = -sp * sy;
+      uz = cp;
+      const safeFov =
+        rawFov > 0 && rawFov < Math.PI ? Math.min(Math.PI - 0.01, Math.max(0.01, rawFov)) : 1.2;
+      f = 1 / Math.tan(safeFov * 0.5);
+      fa = f / (fbW / fbH);
+      invNormX = Math.hypot(fa, 1) * 1.02;
+      invNormY = Math.hypot(f, 1) * 1.02;
+    }
+
+    const safeR = Math.max(1000, ctx.ring.radiusM);
     let instanceIndex = 0;
 
     for (const meta of this.#resident.values()) {
@@ -586,6 +649,26 @@ export class DiggingPass implements FrameHookPass {
       const dh = meta.h - ctx.view.h;
       const distSq = ds * ds + du * du + dh * dh;
       if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(distSq)) continue;
+
+      if (cullActive) {
+        const b = slot.bounds;
+        const hs = 0.5 * (b.maxS - b.minS);
+        const hu = 0.5 * (b.maxU - b.minU);
+        const hh = 0.5 * (b.maxH - b.minH);
+        if (hs >= 0 && hu >= 0 && hh >= 0) {
+          const cs = ds + 0.5 * (b.minS + b.maxS);
+          const cu = du + 0.5 * (b.minU + b.maxU);
+          const ch = dh + 0.5 * (b.minH + b.maxH);
+          const curvPad = Math.min(16, (cs * cs) / (2 * safeR));
+          const r = Math.hypot(hs, hu, hh) + curvPad + 1.0;
+          const z = cs * fx + cu * fy + ch * fz;
+          if (z + r < NEAR_M) continue;
+          const x = cs * rx + cu * ry;
+          if (Math.abs(x) * fa - z > r * invNormX) continue;
+          const y = cs * ux + cu * uy + ch * uz;
+          if (Math.abs(y) * f - z > r * invNormY) continue;
+        }
+      }
       const o = instanceIndex * INSTANCE_FLOATS;
       this.#instanceData[o] = ds;
       this.#instanceData[o + 1] = du;

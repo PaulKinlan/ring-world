@@ -225,6 +225,25 @@ fn isWaterMaterialSample(c: vec4<f32>) -> bool {
     abs(c.a - terrain.waterMaterial.a) < 0.10;
 }
 
+// Re-samples the 4 bilinear materialTex corners replacing waterMaterial corners with seabedMaterial
+// so suppressed shorelines never leak a dark-blue bilinear staircase outline onto dry beaches (#792).
+fn sampleMatSuppressed(uv: vec2<f32>, layer: u32, suppressFrac: f32) -> vec4<f32> {
+  let p = clamp(uv * 65.0 - vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(64.0));
+  let i0 = vec2<i32>(floor(p));
+  let i1 = min(i0 + vec2<i32>(1), vec2<i32>(64));
+  let f = p - vec2<f32>(i0);
+  let l = i32(layer);
+  var c00 = textureLoad(materialTex, vec2<i32>(i0.x, i0.y), l, 0);
+  var c10 = textureLoad(materialTex, vec2<i32>(i1.x, i0.y), l, 0);
+  var c01 = textureLoad(materialTex, vec2<i32>(i0.x, i1.y), l, 0);
+  var c11 = textureLoad(materialTex, vec2<i32>(i1.x, i1.y), l, 0);
+  if (isWaterMaterialSample(c00)) { c00 = mix(c00, terrain.seabedMaterial, suppressFrac); }
+  if (isWaterMaterialSample(c10)) { c10 = mix(c10, terrain.seabedMaterial, suppressFrac); }
+  if (isWaterMaterialSample(c01)) { c01 = mix(c01, terrain.seabedMaterial, suppressFrac); }
+  if (isWaterMaterialSample(c11)) { c11 = mix(c11, terrain.seabedMaterial, suppressFrac); }
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
 // Anisotropic footprint-filtered material sample on the 65x65 rgba8unorm-srgb array, smoothing
 // grazing horizon transitions without bleeding across tile boundaries or pulling water onto land.
 fn sampleMatFootprint(
@@ -500,8 +519,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let isWaterTexel =
       (1.0 - smoothstep(0.01, 0.08, length(mat.rgb - terrain.waterMaterial.rgb))) *
       (1.0 - smoothstep(0.02, 0.12, abs(mat.a - terrain.waterMaterial.a)));
-    let seabedMix = suppressFrac * isWaterTexel * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-    mat = mix(mat, terrain.seabedMaterial, seabedMix);
+    if (isWaterTexel > 0.99) {
+      let seabedMix = suppressFrac * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+      mat = mix(mat, terrain.seabedMaterial, seabedMix);
+    } else if (mat.a < 0.78 && waterClearanceM < 12.0) {
+      var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
+      if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+        let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+        let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
+        cleanMat = mix(cleanMat, cleanParent, morph);
+      }
+      mat = cleanMat;
+    } else if (isWaterTexel > 0.0) {
+      let seabedMix = suppressFrac * isWaterTexel * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+      mat = mix(mat, terrain.seabedMaterial, seabedMix);
+    }
   }
 
   var albedo = mat.rgb;
