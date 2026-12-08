@@ -402,6 +402,7 @@ export class WaterPass implements RenderPass {
 
   clearTiles(): void {
     this.#cache?.clear();
+    this.#preparedFrameSeq = -1;
     this.#preparedDrawCount = 0;
     this.#preparedFineCount = 0;
     this.#preparedCoarseCount = 0;
@@ -670,14 +671,39 @@ export class WaterPass implements RenderPass {
     }
   }
 
+  get hasPrepassWork(): boolean {
+    return this.#preparedDrawCount > 0;
+  }
+
+  preparePrepass(baseCtx: FrameContext): void {
+    const ctx = baseCtx as WaterFrameContext;
+    const device = this.#device;
+    if (!device || !this.#prepassPipeline || !this.#vertexBuffer || !this.#indexBuffer) {
+      this.#preparedFrameSeq = -1;
+      this.#preparedDrawCount = 0;
+      this.#preparedFineCount = 0;
+      this.#preparedCoarseCount = 0;
+      return;
+    }
+    const drawCount = this.#prepareFrame(device, ctx);
+    this.#preparedFrameSeq = ctx.frameSeq !== undefined ? ctx.frameSeq : -2;
+    this.#preparedDrawCount = drawCount;
+  }
+
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {
     const ctx = baseCtx as WaterFrameContext;
     const device = this.#device;
     const prepassPipeline = this.#prepassPipeline;
     if (!device || !prepassPipeline || !this.#vertexBuffer || !this.#indexBuffer) return;
-    const drawCount = this.#prepareFrame(device, ctx);
-    this.#preparedFrameSeq = ctx.frameSeq !== undefined ? ctx.frameSeq : -2;
-    this.#preparedDrawCount = drawCount;
+    const seq = ctx.frameSeq;
+    const reused =
+      (seq !== undefined && this.#preparedFrameSeq === seq) ||
+      (seq === undefined && this.#preparedFrameSeq === -2);
+    const drawCount = reused ? this.#preparedDrawCount : this.#prepareFrame(device, ctx);
+    if (!reused) {
+      this.#preparedFrameSeq = seq !== undefined ? seq : -2;
+      this.#preparedDrawCount = drawCount;
+    }
     if (drawCount === 0 || !this.#bindGroup) return;
     this.#drawBatches(pass, prepassPipeline);
   }

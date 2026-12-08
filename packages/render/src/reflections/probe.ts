@@ -263,99 +263,113 @@ export class ReflectionProbe {
 
   constructor(device: GPUDevice) {
     this.#device = device;
-    this.texture = device.createTexture({
-      label: 'reflections.probe',
-      size: { width: PROBE_SIZE, height: PROBE_SIZE },
-      mipLevelCount: PROBE_MIPS,
-      format: PROBE_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-    });
-    this.view = this.texture.createView({
-      label: 'reflections.probe.all',
-      baseMipLevel: 0,
-      mipLevelCount: PROBE_MIPS,
-    });
-    this.sampler = device.createSampler({
-      label: 'reflections.probe.sampler',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
+    let texture: GPUTexture | null = null;
+    let dummySkyTex: GPUTexture | null = null;
+    try {
+      texture = device.createTexture({
+        label: 'reflections.probe',
+        size: { width: PROBE_SIZE, height: PROBE_SIZE },
+        mipLevelCount: PROBE_MIPS,
+        format: PROBE_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      });
+      this.texture = texture;
+      this.view = texture.createView({
+        label: 'reflections.probe.all',
+        baseMipLevel: 0,
+        mipLevelCount: PROBE_MIPS,
+      });
+      this.sampler = device.createSampler({
+        label: 'reflections.probe.sampler',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
 
-    for (let m = 0; m < PROBE_MIPS; m++) {
-      this.#mipViews.push(
-        this.texture.createView({
-          label: `reflections.probe.mip${m}`,
-          baseMipLevel: m,
-          mipLevelCount: 1,
-        }),
-      );
-      this.#uniforms.push(
-        device.createBuffer({
-          label: `reflections.probe.u${m}`,
-          size: PROBE_PARAMS_BYTES,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        }),
-      );
-    }
+      for (let m = 0; m < PROBE_MIPS; m++) {
+        this.#mipViews.push(
+          texture.createView({
+            label: `reflections.probe.mip${m}`,
+            baseMipLevel: m,
+            mipLevelCount: 1,
+          }),
+        );
+        this.#uniforms.push(
+          device.createBuffer({
+            label: `reflections.probe.u${m}`,
+            size: PROBE_PARAMS_BYTES,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          }),
+        );
+      }
 
-    this.#dummySkyTex = device.createTexture({
-      label: 'reflections.probe.dummySky',
-      size: { width: 1, height: 1 },
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    device.queue.writeTexture(
-      { texture: this.#dummySkyTex },
-      new Uint8Array([0, 0, 0, 255]),
-      { bytesPerRow: 4 },
-      { width: 1, height: 1 },
-    );
-    this.#dummySkyView = this.#dummySkyTex.createView();
-    const filterLayout = device.createBindGroupLayout({
-      label: 'reflections.probe.shared',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: PROBE_FORMAT },
-        },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-      ],
-    });
-    this.#sharedLayout = filterLayout;
-    const sharedPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [filterLayout] });
-    const module = device.createShaderModule({ label: 'reflections.probe', code: PROBE_WGSL });
-    this.#bakePipeline = device.createComputePipeline({
-      label: 'reflections.probe.bake',
-      layout: sharedPipelineLayout,
-      compute: { module, entryPoint: 'csBakeProbe' },
-    });
-    this.#filterPipeline = device.createComputePipeline({
-      label: 'reflections.probe.filter',
-      layout: sharedPipelineLayout,
-      compute: { module, entryPoint: 'csPrefilterProbe' },
-    });
-    this.#boundSkyView = this.#dummySkyView;
-    this.#boundSkySampler = this.sampler;
-    this.#bakeBindGroup = this.#createBakeBindGroup(this.#dummySkyView, this.sampler);
-    for (let m = 1; m < PROBE_MIPS; m++) {
-      this.#filterBindGroups.push(
-        device.createBindGroup({
-          label: `reflections.probe.filter.bg${m}`,
-          layout: filterLayout,
-          entries: [
-            { binding: 0, resource: { buffer: this.#uniforms[m] as GPUBuffer } },
-            { binding: 1, resource: this.#mipViews[m] as GPUTextureView },
-            { binding: 2, resource: this.#mipViews[m - 1] as GPUTextureView },
-            { binding: 3, resource: this.sampler },
-          ],
-        }),
+      dummySkyTex = device.createTexture({
+        label: 'reflections.probe.dummySky',
+        size: { width: 1, height: 1 },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.#dummySkyTex = dummySkyTex;
+      device.queue.writeTexture(
+        { texture: dummySkyTex },
+        new Uint8Array([0, 0, 0, 255]),
+        { bytesPerRow: 4 },
+        { width: 1, height: 1 },
       );
+      this.#dummySkyView = dummySkyTex.createView();
+      const filterLayout = device.createBindGroupLayout({
+        label: 'reflections.probe.shared',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: PROBE_FORMAT },
+          },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        ],
+      });
+      this.#sharedLayout = filterLayout;
+      const sharedPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [filterLayout],
+      });
+      const module = device.createShaderModule({ label: 'reflections.probe', code: PROBE_WGSL });
+      this.#bakePipeline = device.createComputePipeline({
+        label: 'reflections.probe.bake',
+        layout: sharedPipelineLayout,
+        compute: { module, entryPoint: 'csBakeProbe' },
+      });
+      this.#filterPipeline = device.createComputePipeline({
+        label: 'reflections.probe.filter',
+        layout: sharedPipelineLayout,
+        compute: { module, entryPoint: 'csPrefilterProbe' },
+      });
+      this.#boundSkyView = this.#dummySkyView;
+      this.#boundSkySampler = this.sampler;
+      this.#bakeBindGroup = this.#createBakeBindGroup(this.#dummySkyView, this.sampler);
+      for (let m = 1; m < PROBE_MIPS; m++) {
+        this.#filterBindGroups.push(
+          device.createBindGroup({
+            label: `reflections.probe.filter.bg${m}`,
+            layout: filterLayout,
+            entries: [
+              { binding: 0, resource: { buffer: this.#uniforms[m] as GPUBuffer } },
+              { binding: 1, resource: this.#mipViews[m] as GPUTextureView },
+              { binding: 2, resource: this.#mipViews[m - 1] as GPUTextureView },
+              { binding: 3, resource: this.sampler },
+            ],
+          }),
+        );
+      }
+    } catch (err) {
+      dummySkyTex?.destroy();
+      for (const u of this.#uniforms) u.destroy();
+      this.#uniforms.length = 0;
+      texture?.destroy();
+      throw err;
     }
   }
 

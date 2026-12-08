@@ -1,0 +1,226 @@
+import type { Condition, RingSpec } from '@arcward/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SkyLivingArtefactPass } from './pass.ts';
+
+const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
+
+function makeMockGpu(options: { failPipeline?: boolean } = {}) {
+  const destroyed: string[] = [];
+  const draws: Array<{ vertexCount: number; instanceCount?: number }> = [];
+  const scissors: Array<[number, number, number, number]> = [];
+  let passBegins = 0;
+  let passEnds = 0;
+  let sharedEnds = 0;
+
+  const makePassEncoder = (isShared: boolean) =>
+    ({
+      setScissorRect: vi.fn((x: number, y: number, w: number, h: number) => {
+        scissors.push([x, y, w, h]);
+      }),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn((vertexCount: number, instanceCount?: number) => {
+        draws.push({ vertexCount, instanceCount });
+      }),
+      end: vi.fn(() => {
+        if (isShared) sharedEnds++;
+        else passEnds++;
+      }),
+    }) as unknown as GPURenderPassEncoder;
+
+  let resolveAsync: ((pipeline: GPURenderPipeline) => void) | null = null;
+  const device = {
+    createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+    createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+    createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+    createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+    createRenderPipelineAsync: vi.fn(() => {
+      if (options.failPipeline) {
+        return Promise.reject(new Error('pipeline compile failed'));
+      }
+      return new Promise<GPURenderPipeline>((resolve) => {
+        resolveAsync = resolve;
+      });
+    }),
+    createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+    createBuffer: vi.fn((desc: { label?: string }) => ({
+      destroy: () => destroyed.push(desc.label ?? 'buf'),
+    })),
+    queue: { writeBuffer: vi.fn() },
+  } as unknown as GPUDevice;
+
+  const makeCtx = (
+    overrides: {
+      yaw?: number;
+      pitch?: number;
+      width?: number;
+      height?: number;
+      sharedHasDepth?: boolean;
+      useShared?: boolean;
+      ring?: RingSpec;
+    } = {},
+  ) => {
+    const sharedEncoder = makePassEncoder(true);
+    const encoder = {
+      beginRenderPass: vi.fn(() => {
+        passBegins++;
+        return makePassEncoder(false);
+      }),
+    } as unknown as GPUCommandEncoder;
+    const ctx: HifiFrameContext = {
+      device,
+      encoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: overrides.width ?? 1920,
+      height: overrides.height ?? 1080,
+      quality: 'high',
+      timeS: 10,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+      view: {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 10,
+        yaw: overrides.yaw ?? 0,
+        pitch: overrides.pitch ?? Math.PI * 0.45,
+        fovRad: 1.2,
+        timeS: 10,
+      },
+      ring: overrides.ring ?? debugRing(),
+      ...(overrides.useShared
+        ? {
+            sharedColorPass: {
+              encoder: sharedEncoder,
+              hasDepth: overrides.sharedHasDepth ?? true,
+            },
+          }
+        : {}),
+    } as unknown as HifiFrameContext;
+    return { ctx, sharedEncoder };
+  };
+
+  return {
+    device,
+    destroyed,
+    draws,
+    scissors,
+    finishAsyncPipeline: () => resolveAsync?.({} as GPURenderPipeline),
+    getPassCounts: () => ({ passBegins, passEnds, sharedEnds }),
+    makeCtx,
+  };
+}
+
+function makeSquaresRing(condition: Condition): RingSpec {
+  const base = debugRing();
+  return {
+    ...base,
+    seed: 5659365706050884342n,
+    condition,
+    light: {
+      kind: 'squares',
+      plates: {
+        count: 20,
+        plateRadiusM: base.radiusM * 0.24,
+        angularLength: Math.PI / 20,
+        periodS: 86_400,
+        phase: 0,
+      },
+    },
+  };
+}
+
+describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPass (#180)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('GPUShaderStage', MOCK_GPU_SHADER_STAGE);
+    vi.stubGlobal('GPUBufferUsage', MOCK_GPU_BUFFER_USAGE);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('fast-skips pristine rings, draws clamped instanced quads on wrecked rings, and reuses sharedColorPass', async () => {
+    const gpu = makeMockGpu();
+    const pass = new SkyLivingArtefactPass();
+    const pristine = makeSquaresRing('pristine');
+    const wrecked = makeSquaresRing('wrecked');
+
+    const initP = pass.init(gpu.device, pristine);
+    gpu.finishAsyncPipeline();
+    await initP;
+
+    // 1. Pristine ring emits 0 draws and 0 render passes.
+    const cPristine = gpu.makeCtx({ ring: pristine });
+    pass.encode(cPristine.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 0, passEnds: 0, sharedEnds: 0 });
+
+    // 2. Wrecked ring via setRing() draws active visible quads with clamped scissor rect.
+    pass.setRing(wrecked);
+    const cWreck = gpu.makeCtx({ ring: wrecked, yaw: 0, pitch: 0.45 });
+    pass.encode(cWreck.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(gpu.draws[0]?.vertexCount).toBe(6);
+    expect(gpu.draws[0]?.instanceCount).toBeGreaterThanOrEqual(1);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
+    expect(gpu.scissors.length).toBeGreaterThan(0);
+
+    // 3. Reuses sharedColorPass when hasDepth === true, falls back otherwise.
+    const cShared = gpu.makeCtx({
+      ring: wrecked,
+      pitch: 0.45,
+      useShared: true,
+      sharedHasDepth: true,
+    });
+    pass.encode(cShared.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
+
+    const cNoDepth = gpu.makeCtx({
+      ring: wrecked,
+      pitch: 0.45,
+      useShared: true,
+      sharedHasDepth: false,
+    });
+    pass.encode(cNoDepth.ctx);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 2, passEnds: 2, sharedEnds: 0 });
+
+    // 4. Resize / non-finite / down-looking camera culling & clean destroy.
+    const cSmall = gpu.makeCtx({ ring: wrecked, width: 1280, height: 720, pitch: 0.45 });
+    pass.encode(cSmall.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+
+    pass.destroy();
+    expect(gpu.destroyed).toContain('sky-living-artefact-uniforms');
+
+    // Encode after destroy is a clean no-op.
+    pass.encode(cWreck.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+  });
+
+  it('aborts cleanly with zero zombie resources on stale #initToken or rejected pipeline', async () => {
+    const gpuSlow = makeMockGpu();
+    const pass = new SkyLivingArtefactPass();
+    const pending = pass.init(gpuSlow.device, makeSquaresRing('failing'));
+    pass.destroy();
+    gpuSlow.finishAsyncPipeline();
+    await pending;
+    expect(gpuSlow.destroyed).toEqual([]);
+    const c = gpuSlow.makeCtx();
+    pass.encode(c.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+
+    const gpuFail = makeMockGpu({ failPipeline: true });
+    await expect(pass.init(gpuFail.device, makeSquaresRing('failing'))).rejects.toThrow(
+      'pipeline compile failed',
+    );
+    expect(gpuFail.destroyed).toEqual([]);
+  });
+});

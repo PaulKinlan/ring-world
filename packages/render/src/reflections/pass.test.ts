@@ -375,4 +375,133 @@ describe('ReflectionsPass contract', () => {
     expect(textures.every((t) => t.destroyed)).toBe(true);
     expect(buffers.every((b) => b.destroyed)).toBe(true);
   });
+
+  it('cleans up partial GPU allocations on ReflectionProbe/SsrEngine constructor and resize OOM (#882)', () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+    try {
+      const textures: Array<{ label: string; destroyed: boolean }> = [];
+      const buffers: Array<{ label: string; destroyed: boolean }> = [];
+      let failOnLabel = '';
+      let failComputePipeline = false;
+
+      const device = {
+        createSampler: () => ({}),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => {
+          if (failComputePipeline) throw new Error('compute pipeline oom');
+          return {};
+        },
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc: { label?: string }) => {
+          if (failOnLabel && desc.label === failOnLabel) throw new Error(`oom:${desc.label}`);
+          const rec = { label: desc.label ?? '', destroyed: false };
+          textures.push(rec);
+          return {
+            createView: () => ({}),
+            destroy: () => {
+              rec.destroyed = true;
+            },
+          };
+        },
+        createBuffer: (desc: { label?: string }) => {
+          if (failOnLabel && desc.label === failOnLabel) throw new Error(`oom:${desc.label}`);
+          const rec = { label: desc.label ?? '', destroyed: false };
+          buffers.push(rec);
+          return {
+            destroy: () => {
+              rec.destroyed = true;
+            },
+          };
+        },
+        queue: {
+          writeTexture: () => {},
+          writeBuffer: () => {},
+        },
+      } as unknown as GPUDevice;
+
+      // 1. ReflectionProbe constructor failure destroys texture, dummySkyTex, and all mip uniform buffers.
+      failComputePipeline = true;
+      expect(() => new ReflectionProbe(device)).toThrow('compute pipeline oom');
+      expect(textures.length).toBeGreaterThanOrEqual(2);
+      expect(buffers.length).toBeGreaterThanOrEqual(5);
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+
+      // 2. SsrEngine constructor OOM mid-buffer-allocation destroys earlier dummy textures & buffers.
+      failComputePipeline = false;
+      textures.length = 0;
+      buffers.length = 0;
+      failOnLabel = 'reflections.wetFlag.staging';
+      expect(() => new SsrEngine(device)).toThrow('oom:reflections.wetFlag.staging');
+      expect(textures.length).toBe(3);
+      expect(buffers.length).toBe(3);
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+
+      // 3. SsrEngine.#ensureTargets resize OOM destroys partial replacement targets and keeps live ones.
+      failOnLabel = '';
+      textures.length = 0;
+      buffers.length = 0;
+      const ssr = new SsrEngine(device);
+      const fakeView = {} as GPUTextureView;
+      const opts = {
+        frameUniforms: {} as GPUBuffer,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        waterDepthView: null,
+        normalRoughnessView: fakeView,
+        motionView: null,
+        probeView: fakeView,
+        probeSampler: {} as GPUSampler,
+        sceneWidth: 128,
+        sceneHeight: 96,
+        quality: 'high' as const,
+        waterHeightCamRelM: 0,
+        ringRadiusM: 1e6,
+        waterRoughness: 0.02,
+        maxTraceDistM: 1000,
+        probeOnly: false,
+        temporalAlpha: 0.8,
+        resetHistory: false,
+        frameIndex: 0,
+        enableWetOpaque: true,
+      };
+      ssr.prepare(opts);
+      const liveCountTex = textures.length;
+      const liveCountBuf = buffers.length;
+
+      failOnLabel = 'reflections.wetOpaque';
+      expect(() => ssr.prepare({ ...opts, sceneWidth: 256, sceneHeight: 192 })).toThrow(
+        'oom:reflections.wetOpaque',
+      );
+      // Partial resize allocations were all destroyed; original live targets remain intact.
+      expect(textures.slice(liveCountTex).every((t) => t.destroyed)).toBe(true);
+      expect(buffers.slice(liveCountBuf).every((b) => b.destroyed)).toBe(true);
+      expect(textures.slice(0, liveCountTex).every((t) => !t.destroyed)).toBe(true);
+      expect(ssr.retiredTextureCount).toBe(0);
+
+      ssr.destroy();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -17,7 +17,7 @@ import {
   type RingSpec,
   renderTargetExtent,
 } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { applyJitter, buildPrevViewProj, mat4, transform, viewProjection } from './camera.ts';
 import {
   clampInternalScale,
@@ -26,6 +26,8 @@ import {
   TELEPORT_RESET_M,
 } from './hifi-hooks.ts';
 import { computeRenderTargetsBytes, HifiTargets, type TextureCreator } from './hifi-targets.ts';
+import { TextureOutput } from './output.ts';
+import { SceneTargets } from './targets.ts';
 import { FrameUniformWriter } from './uniforms.ts';
 
 interface FakeTextureRecord {
@@ -181,6 +183,117 @@ describe('HifiTargets', () => {
     expect(records.every((r) => r.destroyed)).toBe(true);
     for (const name of RENDER_TARGET_NAMES as readonly RenderTargetName[]) {
       expect(targets.frame.views[name]).toBeUndefined();
+    }
+  });
+
+  it('cleans up partial allocations on OOM and keeps existing targets valid across resize (#884)', () => {
+    const records: FakeTextureRecord[] = [];
+    let nextId = 1;
+    let failAtCreate = -1;
+    let failAtView = -1;
+    let failAtLabel = '';
+    let createCalls = 0;
+    let viewCalls = 0;
+    const device = {
+      createTexture(desc: GPUTextureDescriptor): GPUTexture {
+        createCalls++;
+        if (createCalls === failAtCreate || (failAtLabel && desc.label === failAtLabel)) {
+          throw new Error('mock OOM createTexture');
+        }
+        const size = desc.size as GPUExtent3DDictStrict;
+        const rec: FakeTextureRecord = {
+          id: nextId++,
+          label: desc.label ?? '',
+          width: size.width,
+          height: size.height ?? 1,
+          format: desc.format,
+          usage: desc.usage,
+          destroyed: false,
+        };
+        records.push(rec);
+        return {
+          label: rec.label,
+          width: rec.width,
+          height: rec.height,
+          format: rec.format,
+          usage: rec.usage,
+          createView: (vd?: GPUTextureViewDescriptor) => {
+            viewCalls++;
+            if (viewCalls === failAtView) throw new Error('mock OOM createView');
+            return { label: vd?.label ?? rec.label, __texId: rec.id } as unknown as GPUTextureView;
+          },
+          destroy: () => {
+            rec.destroyed = true;
+          },
+        } as unknown as GPUTexture;
+      },
+    } as unknown as GPUDevice;
+
+    // 1. HifiTargets: first-time OOM mid-double-target destroys partial textures and reports 0 for failed slot.
+    const hifiCold = new HifiTargets();
+    failAtLabel = 'hifi.history.1';
+    expect(() => hifiCold.ensure(device, 'laptop', 1280, 720, 1920, 1080)).toThrow(
+      'mock OOM createTexture',
+    );
+    failAtLabel = '';
+    expect(records.find((r) => r.label === 'hifi.history.0')?.destroyed).toBe(true);
+    expect(hifiCold.extentOf('history')).toEqual({ width: 0, height: 0 });
+    expect(hifiCold.frame.views.history).toBeUndefined();
+    hifiCold.destroy();
+    expect(records.every((r) => r.destroyed)).toBe(true);
+
+    // 2. HifiTargets: resize OOM on createView preserves previous valid targets & extents.
+    const beforeWarm = records.length;
+    const hifiWarm = new HifiTargets();
+    hifiWarm.ensure(device, 'laptop', 1280, 720, 1920, 1080);
+    const prevHistory = hifiWarm.frame.textures.history as GPUTexture & { __id?: number };
+    const prevRecordCount = records.length;
+    failAtView = viewCalls + 1;
+    expect(() => hifiWarm.ensure(device, 'laptop', 1280, 720, 2560, 1440)).toThrow(
+      'mock OOM createView',
+    );
+    failAtView = -1;
+    // Newly created partial textures after prevRecordCount must all be destroyed.
+    expect(records.slice(prevRecordCount).every((r) => r.destroyed)).toBe(true);
+    // Previous valid history targets remain undestroyed and extents match actual allocation.
+    expect(records.slice(beforeWarm, prevRecordCount).every((r) => !r.destroyed)).toBe(true);
+    expect(hifiWarm.frame.textures.history).toBe(prevHistory);
+    expect(hifiWarm.extentOf('history')).toEqual({ width: 1920, height: 1080 });
+
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_SRC: 0x01,
+      COPY_DST: 0x02,
+      TEXTURE_BINDING: 0x04,
+      STORAGE_BINDING: 0x08,
+      RENDER_ATTACHMENT: 0x10,
+    });
+    try {
+      // 3. SceneTargets: partial failure on depth texture cleans up color and does not wedge ensure().
+      const scene = new SceneTargets();
+      const beforeScene = records.length;
+      failAtCreate = createCalls + 2; // color succeeds, depth throws
+      expect(() => scene.ensure(device, 800, 600)).toThrow('mock OOM createTexture');
+      failAtCreate = -1;
+      expect(records.slice(beforeScene).every((r) => r.destroyed)).toBe(true);
+      expect(scene.width).toBe(0);
+      expect(scene.ensure(device, 800, 600)).toBe(true);
+      expect(scene.depthView).not.toBeNull();
+      expect(scene.colorView).not.toBeNull();
+
+      // 4. TextureOutput: resize OOM keeps existing live texture instead of returning destroyed handle.
+      const beforeOut = records.length;
+      const out = new TextureOutput(device, 320, 180);
+      const live = out.current();
+      out.resize(640, 360);
+      failAtCreate = createCalls + 1;
+      expect(() => out.current()).toThrow('mock OOM createTexture');
+      failAtCreate = -1;
+      out.resize(320, 180);
+      const after = out.current();
+      expect(after).toBe(live);
+      expect(records.slice(beforeOut).find((r) => r.label === 'output')?.destroyed).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

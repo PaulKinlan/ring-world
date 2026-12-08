@@ -482,68 +482,82 @@ export class SsrEngine {
 
   constructor(device: GPUDevice) {
     this.#device = device;
-    this.#linSampler = device.createSampler({
-      label: 'reflections.linear',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
-    this.#dummyWaterDepth = device.createTexture({
-      label: 'reflections.dummyWaterDepth',
-      size: { width: 1, height: 1 },
-      format: RENDER_TARGETS.waterDepth.format,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    device.queue.writeTexture(
-      { texture: this.#dummyWaterDepth },
-      new Float32Array([0]),
-      { bytesPerRow: 4 },
-      { width: 1, height: 1 },
-    );
-    this.#dummyWaterDepthView = this.#dummyWaterDepth.createView();
-    this.#dummyRgba = device.createTexture({
-      label: 'reflections.dummyRgba',
-      size: { width: 1, height: 1 },
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.#dummyRgbaView = this.#dummyRgba.createView();
-    this.#dummyMotion = device.createTexture({
-      label: 'reflections.dummyMotion',
-      size: { width: 1, height: 1 },
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.#dummyMotionView = this.#dummyMotion.createView();
-
-    this.#ssrParamsBuf = device.createBuffer({
-      label: 'reflections.ssr.params',
-      size: SSR_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#resolveParamsBuf = device.createBuffer({
-      label: 'reflections.resolve.params',
-      size: RESOLVE_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
-    const copySrcUsage = GPUBufferUsage.COPY_SRC ?? 0x04;
-    const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
-    const mapReadUsage = GPUBufferUsage.MAP_READ ?? 0x01;
-    this.#wetFlagBuf = device.createBuffer({
-      label: 'reflections.wetFlag',
-      size: 4,
-      usage: storageUsage | copySrcUsage | copyDstUsage,
-    });
-    this.#wetFlagStaging = device.createBuffer({
-      label: 'reflections.wetFlag.staging',
-      size: 4,
-      usage: mapReadUsage | copyDstUsage,
-    });
-
-    const hizMod = device.createShaderModule({ label: 'reflections.hiz', code: HIZ_WGSL });
+    let dummyWaterDepth: GPUTexture | null = null;
+    let dummyRgba: GPUTexture | null = null;
+    let dummyMotion: GPUTexture | null = null;
+    let ssrParamsBuf: GPUBuffer | null = null;
+    let resolveParamsBuf: GPUBuffer | null = null;
+    let wetFlagBuf: GPUBuffer | null = null;
+    let wetFlagStaging: GPUBuffer | null = null;
     try {
+      this.#linSampler = device.createSampler({
+        label: 'reflections.linear',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      dummyWaterDepth = device.createTexture({
+        label: 'reflections.dummyWaterDepth',
+        size: { width: 1, height: 1 },
+        format: RENDER_TARGETS.waterDepth.format,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.#dummyWaterDepth = dummyWaterDepth;
+      device.queue.writeTexture(
+        { texture: dummyWaterDepth },
+        new Float32Array([0]),
+        { bytesPerRow: 4 },
+        { width: 1, height: 1 },
+      );
+      this.#dummyWaterDepthView = dummyWaterDepth.createView();
+      dummyRgba = device.createTexture({
+        label: 'reflections.dummyRgba',
+        size: { width: 1, height: 1 },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.#dummyRgba = dummyRgba;
+      this.#dummyRgbaView = dummyRgba.createView();
+      dummyMotion = device.createTexture({
+        label: 'reflections.dummyMotion',
+        size: { width: 1, height: 1 },
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.#dummyMotion = dummyMotion;
+      this.#dummyMotionView = dummyMotion.createView();
+
+      ssrParamsBuf = device.createBuffer({
+        label: 'reflections.ssr.params',
+        size: SSR_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#ssrParamsBuf = ssrParamsBuf;
+      resolveParamsBuf = device.createBuffer({
+        label: 'reflections.resolve.params',
+        size: RESOLVE_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#resolveParamsBuf = resolveParamsBuf;
+      const storageUsage = GPUBufferUsage.STORAGE ?? 0x80;
+      const copySrcUsage = GPUBufferUsage.COPY_SRC ?? 0x04;
+      const copyDstUsage = GPUBufferUsage.COPY_DST ?? 0x08;
+      const mapReadUsage = GPUBufferUsage.MAP_READ ?? 0x01;
+      wetFlagBuf = device.createBuffer({
+        label: 'reflections.wetFlag',
+        size: 4,
+        usage: storageUsage | copySrcUsage | copyDstUsage,
+      });
+      this.#wetFlagBuf = wetFlagBuf;
+      wetFlagStaging = device.createBuffer({
+        label: 'reflections.wetFlag.staging',
+        size: 4,
+        usage: mapReadUsage | copyDstUsage,
+      });
+      this.#wetFlagStaging = wetFlagStaging;
+
+      const hizMod = device.createShaderModule({ label: 'reflections.hiz', code: HIZ_WGSL });
       this.#hizInitLayout = device.createBindGroupLayout({
         label: 'reflections.hiz.init',
         entries: [
@@ -679,13 +693,13 @@ export class SsrEngine {
         colorAttachments: [this.#compAttachment],
       };
     } catch (err) {
-      this.#dummyWaterDepth.destroy();
-      this.#dummyRgba.destroy();
-      this.#dummyMotion.destroy();
-      this.#ssrParamsBuf.destroy();
-      this.#resolveParamsBuf.destroy();
-      this.#wetFlagBuf.destroy();
-      this.#wetFlagStaging.destroy();
+      dummyWaterDepth?.destroy();
+      dummyRgba?.destroy();
+      dummyMotion?.destroy();
+      ssrParamsBuf?.destroy();
+      resolveParamsBuf?.destroy();
+      wetFlagBuf?.destroy();
+      wetFlagStaging?.destroy();
       throw err;
     }
   }
@@ -747,6 +761,112 @@ export class SsrEngine {
     ) {
       return;
     }
+
+    const sizes = computeHiZMips(sceneW, sceneH, 2); // mip 0 (1/2 res) + mip 1 (1/4 res) for lean GPU skip
+    const m0 = sizes[0] as HiZMipSize;
+    const reflUsage =
+      GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
+    const wetW = renderTargetExtent(sceneW, 0.5);
+    const wetH = renderTargetExtent(sceneH, 0.5);
+
+    let hizTex: GPUTexture | null = null;
+    const hizMipViews: GPUTextureView[] = [];
+    const hizUniforms: GPUBuffer[] = [];
+    const hizDownBgs: GPUBindGroup[] = [];
+    let rawTex: GPUTexture | null = null;
+    let rawView: GPUTextureView;
+    let h0: GPUTexture | null = null;
+    let h1: GPUTexture | null = null;
+    let histViews: [GPUTextureView, GPUTextureView];
+    let wetTex: GPUTexture | null = null;
+    let wetView: GPUTextureView;
+    let wetCompositeBg: GPUBindGroup;
+    try {
+      hizTex = this.#device.createTexture({
+        label: 'reflections.hiz',
+        size: { width: m0.width, height: m0.height },
+        mipLevelCount: sizes.length,
+        format: 'r32float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      });
+      const dimScratch = new Uint32Array(4);
+      for (let i = 0; i < sizes.length; i++) {
+        const sz = sizes[i] as HiZMipSize;
+        hizMipViews.push(hizTex.createView({ baseMipLevel: i, mipLevelCount: 1 }));
+        const u = this.#device.createBuffer({
+          label: `reflections.hiz.u${i}`,
+          size: 16,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        hizUniforms.push(u);
+        dimScratch[0] = i === 0 ? sceneW : (sizes[i - 1] as HiZMipSize).width;
+        dimScratch[1] = i === 0 ? sceneH : (sizes[i - 1] as HiZMipSize).height;
+        dimScratch[2] = sz.width;
+        dimScratch[3] = sz.height;
+        this.#device.queue.writeBuffer(u, 0, dimScratch);
+      }
+      for (let i = 1; i < sizes.length; i++) {
+        hizDownBgs.push(
+          this.#device.createBindGroup({
+            label: `reflections.hiz.down.bg${i}`,
+            layout: this.#hizDownLayout,
+            entries: [
+              { binding: 0, resource: { buffer: hizUniforms[i] as GPUBuffer } },
+              { binding: 2, resource: hizMipViews[i] as GPUTextureView },
+              { binding: 3, resource: hizMipViews[i - 1] as GPUTextureView },
+            ],
+          }),
+        );
+      }
+
+      rawTex = this.#device.createTexture({
+        label: 'reflections.raw',
+        size: { width: reflW, height: reflH },
+        format: REFLECTION_FORMAT,
+        usage: reflUsage,
+      });
+      rawView = rawTex.createView();
+      h0 = this.#device.createTexture({
+        label: 'reflections.history0',
+        size: { width: reflW, height: reflH },
+        format: REFLECTION_FORMAT,
+        usage: reflUsage,
+      });
+      h1 = this.#device.createTexture({
+        label: 'reflections.history1',
+        size: { width: reflW, height: reflH },
+        format: REFLECTION_FORMAT,
+        usage: reflUsage,
+      });
+      histViews = [h0.createView(), h1.createView()];
+
+      // Trace hero wet-opaque reflections at half resolution (4x fewer rays + 4x less VRAM/bandwidth)
+      // and bilinearly upsample in encodeWetComposite (wet rocks have roughness >= 0.08 + normal bump).
+      wetTex = this.#device.createTexture({
+        label: 'reflections.wetOpaque',
+        size: { width: wetW, height: wetH },
+        format: REFLECTION_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      });
+      wetView = wetTex.createView();
+      wetCompositeBg = this.#device.createBindGroup({
+        label: 'reflections.wetComposite',
+        layout: this.#compositeLayout,
+        entries: [
+          { binding: 0, resource: wetView },
+          { binding: 1, resource: this.#linSampler },
+        ],
+      });
+    } catch (err) {
+      wetTex?.destroy();
+      h1?.destroy();
+      h0?.destroy();
+      rawTex?.destroy();
+      for (const u of hizUniforms) u.destroy();
+      hizTex?.destroy();
+      throw err;
+    }
+
     this.#releaseTargets(true);
     this.#sceneW = sceneW;
     this.#sceneH = sceneH;
@@ -755,92 +875,20 @@ export class SsrEngine {
     this.#historyValid = false;
     this.#wetDryStreak = 0;
     this.#wetGen++;
-
-    const sizes = computeHiZMips(sceneW, sceneH, 2); // mip 0 (1/2 res) + mip 1 (1/4 res) for lean GPU skip
     this.#hizMipSizes = sizes;
-    const m0 = sizes[0] as HiZMipSize;
-    this.#hizTex = this.#device.createTexture({
-      label: 'reflections.hiz',
-      size: { width: m0.width, height: m0.height },
-      mipLevelCount: sizes.length,
-      format: 'r32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-    });
-    const dimScratch = new Uint32Array(4);
-    for (let i = 0; i < sizes.length; i++) {
-      const sz = sizes[i] as HiZMipSize;
-      this.#hizMipViews.push(this.#hizTex.createView({ baseMipLevel: i, mipLevelCount: 1 }));
-      const u = this.#device.createBuffer({
-        label: `reflections.hiz.u${i}`,
-        size: 16,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      dimScratch[0] = i === 0 ? sceneW : (sizes[i - 1] as HiZMipSize).width;
-      dimScratch[1] = i === 0 ? sceneH : (sizes[i - 1] as HiZMipSize).height;
-      dimScratch[2] = sz.width;
-      dimScratch[3] = sz.height;
-      this.#device.queue.writeBuffer(u, 0, dimScratch);
-      this.#hizUniforms.push(u);
-    }
-    for (let i = 1; i < sizes.length; i++) {
-      this.#hizDownBgs.push(
-        this.#device.createBindGroup({
-          label: `reflections.hiz.down.bg${i}`,
-          layout: this.#hizDownLayout,
-          entries: [
-            { binding: 0, resource: { buffer: this.#hizUniforms[i] as GPUBuffer } },
-            { binding: 2, resource: this.#hizMipViews[i] as GPUTextureView },
-            { binding: 3, resource: this.#hizMipViews[i - 1] as GPUTextureView },
-          ],
-        }),
-      );
-    }
-
-    const reflUsage =
-      GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
-    this.#rawTex = this.#device.createTexture({
-      label: 'reflections.raw',
-      size: { width: reflW, height: reflH },
-      format: REFLECTION_FORMAT,
-      usage: reflUsage,
-    });
-    this.#rawView = this.#rawTex.createView();
-    const h0 = this.#device.createTexture({
-      label: 'reflections.history0',
-      size: { width: reflW, height: reflH },
-      format: REFLECTION_FORMAT,
-      usage: reflUsage,
-    });
-    const h1 = this.#device.createTexture({
-      label: 'reflections.history1',
-      size: { width: reflW, height: reflH },
-      format: REFLECTION_FORMAT,
-      usage: reflUsage,
-    });
+    this.#hizTex = hizTex;
+    this.#hizMipViews = hizMipViews;
+    this.#hizUniforms = hizUniforms;
+    this.#hizDownBgs = hizDownBgs;
+    this.#rawTex = rawTex;
+    this.#rawView = rawView;
     this.#histTex = [h0, h1];
-    this.#histViews = [h0.createView(), h1.createView()];
-
-    // Trace hero wet-opaque reflections at half resolution (4x fewer rays + 4x less VRAM/bandwidth)
-    // and bilinearly upsample in encodeWetComposite (wet rocks have roughness >= 0.08 + normal bump).
-    const wetW = renderTargetExtent(sceneW, 0.5);
-    const wetH = renderTargetExtent(sceneH, 0.5);
+    this.#histViews = histViews;
     this.#wetW = wetW;
     this.#wetH = wetH;
-    this.#wetTex = this.#device.createTexture({
-      label: 'reflections.wetOpaque',
-      size: { width: wetW, height: wetH },
-      format: REFLECTION_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-    });
-    this.#wetView = this.#wetTex.createView();
-    this.#wetCompositeBg = this.#device.createBindGroup({
-      label: 'reflections.wetComposite',
-      layout: this.#compositeLayout,
-      entries: [
-        { binding: 0, resource: this.#wetView },
-        { binding: 1, resource: this.#linSampler },
-      ],
-    });
+    this.#wetTex = wetTex;
+    this.#wetView = wetView;
+    this.#wetCompositeBg = wetCompositeBg;
   }
 
   prepare(opts: SsrPrepareOptions): void {

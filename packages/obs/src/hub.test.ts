@@ -1,5 +1,5 @@
 import type { ObsContext, ObsPortMessage } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type Hub, startHub } from './hub.ts';
 import { initObs, nowEpoch, stopObs } from './recorder.ts';
 
@@ -192,5 +192,45 @@ describe('hub context', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(seenProd).toEqual([{ kind: 'sim.tick' }, { session: 's' }]);
     prodCh.port2.close();
+  });
+
+  it('isolates throwing sink.close() in hub.stop() so remaining sinks and ports still clean up (#851)', () => {
+    initObs({ thread: 'main', dev: false });
+    const ch = new MessageChannel();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let secondClosed = false;
+    try {
+      hub = startHub({
+        endpoint: '/_/obs',
+        ctx,
+        ports: [ch.port1],
+        flushMs: 60000,
+        dev: false,
+        telemetry: false,
+        observePage: false,
+      });
+      hub.addSink({
+        name: 'throwing-close',
+        write() {},
+        close() {
+          throw new Error('close boom');
+        },
+      });
+      hub.addSink({
+        name: 'second-sink',
+        write() {},
+        close() {
+          secondClosed = true;
+        },
+      });
+
+      expect(() => hub?.stop()).not.toThrow();
+      expect(secondClosed).toBe(true);
+      expect(ch.port1.onmessage).toBeNull();
+    } finally {
+      errSpy.mockRestore();
+      ch.port1.close();
+      ch.port2.close();
+    }
   });
 });

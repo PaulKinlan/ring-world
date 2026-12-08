@@ -273,7 +273,13 @@ export function startHub(opts: HubOptions): Hub {
       crashReplayProvider = null;
       for (const s of stops) s();
       flush(true);
-      for (const s of sinks) s.close?.();
+      for (const s of sinks) {
+        try {
+          s.close?.();
+        } catch (e) {
+          console.error(`[obs] sink ${s.name} close failed`, e);
+        }
+      }
       for (const p of ports) p.onmessage = null;
       attachLocal(undefined);
     },
