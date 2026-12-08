@@ -1,4 +1,4 @@
-// A 20 s capture of wading into a real generated river and being carried (task `sim-water`,
+// A 20 s capture of walking into a real generated river and being carried (task `sim-water`,
 // definition of done). Runs the real sim systems against `groundFor` and `createWater` on the
 // small ring "amber-reach", and writes a top-down picture of the track and a JSON trace:
 //   WATER_CAPTURE_DIR=/some/dir pnpm vitest run src/water/capture.test.ts
@@ -55,7 +55,7 @@ const at = (absS: number, C: number): [number, number] => {
 };
 
 describe.skipIf(!DIR)('water capture (real ring)', () => {
-  it('wades into a river, swims and is carried for 20 s', () => {
+  it('walks into a river, swims and is carried for 20 s', () => {
     const { spec } = ringSpecFromName('amber-reach', presets.small);
     const ctx = sharedRingContext(spec);
     const water = defaultWaterForRing(spec);
@@ -90,8 +90,8 @@ describe.skipIf(!DIR)('water capture (real ring)', () => {
     }
     expect(best.depth).toBeGreaterThan(0);
 
-    // Walk out from the river across the current to the water's edge: the start is 1 m inside
-    // it. (Starting on the bank does not work yet: the bank lip is too steep to step down, #374.)
+    // Walk out from the river across the current to the water's edge: the start is 3 m up the
+    // bank from it, on dry ground.
     const [ts0b, sb] = at(best.s, C);
     const wb = water.waterAt(ts0b, sb, best.u);
     const nS = -wb.flowU / best.flow;
@@ -101,8 +101,8 @@ describe.skipIf(!DIR)('water capture (real ring)', () => {
       const [t, s] = at(best.s + nS * d, C);
       if (water.waterAt(t, s, best.u + nU * d).kind === 'none') break;
     }
-    const startAbsS = best.s + nS * (d - 1);
-    const startU = best.u + nU * (d - 1);
+    const startAbsS = best.s + nS * (d + 3);
+    const startU = best.u + nU * (d + 3);
     const [ts0, s] = at(startAbsS, C);
     const groundH = heightAt(ctx, ts0, s, startU);
 
@@ -124,9 +124,9 @@ describe.skipIf(!DIR)('water capture (real ring)', () => {
     const origin: RingPos = { ts0, s, u: startU, h: 0 };
     const tickMs: number[] = [];
     for (let i = 0; i < 20 * TICK_HZ; i++) {
-      // Wade toward the middle for 8 s, then let go and drift.
+      // Walk down the bank and wade toward the middle until swimming, then let go and drift.
       const t0 = performance.now();
-      stepWorld(w, systems, input(i < 8 * TICK_HZ ? { moveY: 1 } : {}), consumed);
+      stepWorld(w, systems, input(getWaterState(w).mode !== 'swim' ? { moveY: 1 } : {}), consumed);
       tickMs.push(performance.now() - t0);
       const p = w.view.pos;
       const st = getWaterState(w);
