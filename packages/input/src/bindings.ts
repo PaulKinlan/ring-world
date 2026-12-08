@@ -27,8 +27,8 @@ export type Bindings = { readonly [A in Action]: readonly string[] };
 
 /**
  * M1 defaults (task `input`): WASD/arrows move, Shift run, Space jump, F fly, E survey,
- * Esc release, wheel fly speed. Gamepad: left stick move, right stick look, A jump,
- * left stick click run, B crouch, X survey, Y fly, d-pad up/down fly speed.
+ * Esc release, wheel or `[`/`]` (`-`/`=`) fly speed. Gamepad: left stick move, right stick
+ * look, A jump, left stick click run, B crouch, X survey, Y fly, d-pad up/down fly speed.
  */
 export const defaultBindings: Bindings = {
   moveForward: ['KeyW', 'ArrowUp'],
@@ -41,8 +41,8 @@ export const defaultBindings: Bindings = {
   survey: ['KeyE', padCode(PAD.x)],
   crouch: ['ControlLeft', 'KeyC', padCode(PAD.b)],
   releasePointer: ['Escape'],
-  speedUp: [padCode(PAD.up)],
-  speedDown: [padCode(PAD.down)],
+  speedUp: ['BracketRight', 'Equal', padCode(PAD.up)],
+  speedDown: ['BracketLeft', 'Minus', padCode(PAD.down)],
 };
 
 /** How far one speedUp/speedDown press moves wheelAccum: one ordinary wheel notch. */

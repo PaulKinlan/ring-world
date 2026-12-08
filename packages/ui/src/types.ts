@@ -32,6 +32,15 @@ export interface UiState {
   survey: SurveyResult | null;
 }
 
+/** Quick debug transport hops offered by the mode panel while flying. */
+export type DebugHopKind =
+  | 'ground'
+  | 'up-200m'
+  | 'up-5km'
+  | 'orbit-50km'
+  | 'fwd-10km'
+  | 'fwd-500km';
+
 /**
  * Everything the overlay needs from the game. The overlay never talks to workers: every
  * action is a callback that `app-shell` turns into a message (sim `setTimeScale`,
@@ -49,6 +58,10 @@ export interface UiApi {
   setTimeOfDay(fraction: number): void;
   /** Sim `setMode`. */
   setMode(mode: 'walk' | 'fly'): void;
+  /** Jump fly speed to `10 ** log10` m/s (0 = 1 m/s .. 6 = 1,000 km/s). */
+  setFlySpeedLog10?(log10: number): void;
+  /** Trigger a quick debug transport hop (ground landing, altitude jump, or spinward hop). */
+  debugHop?(kind: DebugHopKind): void;
   /** Go to a world path such as `/r/name?class=x`. Default: `location.assign`. */
   navigate?(path: string): void;
   /** Random numbers for new world names. Default: `Math.random`. */

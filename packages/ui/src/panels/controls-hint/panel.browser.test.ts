@@ -27,6 +27,7 @@ describe('controls-hint', () => {
     dismiss.focus();
     dismiss.click();
     expect(el.textContent).toContain('W A S D');
+    expect(el.textContent).toContain('Scroll / [ ] speed · Shift 10x');
     expect(document.activeElement).toBe(dismiss);
 
     // Dismiss second hint -> advances to survey hint and drops Hide hints while keeping focus.
@@ -55,6 +56,7 @@ describe('controls-hint', () => {
     const { panel } = mountFake({ arrival: 'shared', storage });
     const el = panel('controls-hint');
     expect(el.textContent).toContain('W A S D');
+    expect(el.textContent).toContain('Scroll / [ ] speed · Shift 10x');
     expect(el.textContent).toContain('survey');
     expect(el.querySelector('button[data-action="dismiss-all"]')).toBeNull();
     el.querySelector<HTMLButtonElement>('button[data-action="dismiss"]')?.click();

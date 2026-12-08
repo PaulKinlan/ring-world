@@ -174,11 +174,41 @@ describe('startInput', () => {
     expect(s.wheelAccum).toBeLessThanOrEqual(SPEED_STEP + 50);
   });
 
-  it('ignores look without pointer lock when lookRequiresLock is on', () => {
+  it('ignores look without pointer lock when lookRequiresLock is on, while still allowing wheel speed', () => {
     handle.stop();
     handle = startInput(target, buffer, { bindings: defaultBindings, lockOnClick: false });
     move(10, 10);
     expect(read().lookAccumX).toBe(0);
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true }));
+    expect(read().wheelAccum).toBe(SPEED_STEP);
+  });
+
+  it('steps and repeats fly speed with default keyboard bindings and exposes adjustSpeed()', () => {
+    key('keydown', 'BracketRight');
+    key('keydown', 'BracketRight', true);
+    key('keyup', 'BracketRight');
+    key('keydown', 'Equal');
+    key('keyup', 'Equal');
+    expect(read().wheelAccum).toBe(3 * SPEED_STEP);
+
+    key('keydown', 'BracketLeft');
+    key('keydown', 'Minus', true);
+    key('keyup', 'BracketLeft');
+    expect(read().wheelAccum).toBe(SPEED_STEP);
+
+    const before = publishes;
+    handle.adjustSpeed(4);
+    expect(read().wheelAccum).toBe(5 * SPEED_STEP);
+    expect(publishes).toBe(before + 1);
+
+    handle.adjustSpeed(0);
+    handle.adjustSpeed(Number.NaN);
+    expect(publishes).toBe(before + 1);
+
+    handle.stop();
+    const afterStop = read().wheelAccum;
+    handle.adjustSpeed(4);
+    expect(read().wheelAccum).toBe(afterStop);
   });
 
   it('takes pointer lock on click, sets the locked bit and releases it on Escape', async () => {

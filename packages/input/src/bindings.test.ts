@@ -18,4 +18,9 @@ describe('bindings', () => {
     expect(new Set(bits).size).toBe(bits.length);
     expect(bits).not.toContain(INPUT_BUTTONS.pointerLocked);
   });
+
+  it('includes keyboard defaults for fly speed up and down', () => {
+    expect(defaultBindings.speedUp).toEqual(expect.arrayContaining(['BracketRight', 'Equal']));
+    expect(defaultBindings.speedDown).toEqual(expect.arrayContaining(['BracketLeft', 'Minus']));
+  });
 });

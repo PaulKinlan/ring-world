@@ -14,7 +14,7 @@ const FRESH_HINTS: readonly Hint[] = [
   { id: 'look-up', text: 'Look up — click to look around and spot the ring arch overhead.' },
   {
     id: 'move',
-    text: 'Move with W A S D · press F to fly (Space up, C down) · H hides UI.',
+    text: 'Move with W A S D · press F to fly (Space up, C down · Scroll / [ ] speed · Shift 10x) · H hides UI.',
   },
   {
     id: 'survey',
@@ -25,7 +25,7 @@ const FRESH_HINTS: readonly Hint[] = [
 const SHARED_HINTS: readonly Hint[] = [
   {
     id: 'shared-controls',
-    text: 'Click to look · W A S D move · F fly · aim to survey · H hides UI.',
+    text: 'Click to look · W A S D move · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · H hides UI.',
   },
 ];
 
