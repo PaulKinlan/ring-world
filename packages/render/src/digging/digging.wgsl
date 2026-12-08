@@ -39,8 +39,12 @@ fn vs(in: VIn, @builtin(instance_index) instanceIndex: u32) -> VOut {
   let ds = inst.relOrigin.x + in.localPos.x;
   let du = inst.relOrigin.y + in.localPos.y;
   let h = inst.relOrigin.z + in.localPos.z;
-  let localLen = length(in.localNormal.xyz);
-  let localN = select(vec3<f32>(0.0, 0.0, 1.0), in.localNormal.xyz / localLen, localLen > 1e-5);
+  let localLen2 = dot(in.localNormal.xyz, in.localNormal.xyz);
+  let localN = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.localNormal.xyz * inverseSqrt(localLen2),
+    localLen2 > 1e-10,
+  );
   let camRelPos = cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x);
   let worldN = normalize(cylinderRotateNormal(localN, ds, frame.ring.x));
 
@@ -93,6 +97,9 @@ fn digTriplanarGrain(coord: vec3<f32>, localN: vec3<f32>) -> f32 {
 
 fn digSurfaceRoughness(in: VOut) -> f32 {
   let foundationMask = smoothstep(0.35, 0.65, in.foundationWeight);
+  if (foundationMask >= 0.999) {
+    return 0.30;
+  }
   let grain = digTriplanarGrain(in.triCoord, in.localNormal);
   let terrainRough = clamp(in.albedoRough.a + (grain - 0.5) * 0.14, 0.32, 0.98);
   return mix(terrainRough, 0.30, foundationMask);
@@ -105,28 +112,40 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   let distM = distSq * invDist;
   let L = frame.sunDir.xyz;
 
+  // Dark, smooth unbreakable structural foundation datum (design 10): skip rock grain / panel
+  // math on pure pixels to avoid wasted triplanar work in exposed craters.
   let foundationMask = smoothstep(0.35, 0.65, in.foundationWeight);
-  let grain = digTriplanarGrain(in.triCoord, in.localNormal);
-  let terrainAlbedo = in.albedoRough.rgb * (0.82 + grain * 0.30);
-  let terrainRough = clamp(in.albedoRough.a + (grain - 0.5) * 0.12, 0.32, 0.98);
-
-  // Dark, smooth unbreakable structural foundation datum (design 10).
-  var albedo = terrainAlbedo;
-  var roughness = terrainRough;
-  var f0 = 0.025;
-  if (foundationMask > 0.001) {
+  var albedo: vec3<f32>;
+  var roughness: f32;
+  var f0: f32;
+  if (foundationMask >= 0.999) {
     let seamCell = abs(fract(in.triCoord.xy * 0.25) - 0.5);
     let panelEdge = smoothstep(0.455, 0.495, max(seamCell.x, seamCell.y));
-    let foundationAlbedo = mix(vec3<f32>(0.042, 0.050, 0.064), vec3<f32>(0.088, 0.104, 0.128), panelEdge);
-    albedo = mix(terrainAlbedo, foundationAlbedo, foundationMask);
-    roughness = mix(terrainRough, 0.30, foundationMask);
-    f0 = mix(0.025, 0.065, foundationMask);
+    albedo = mix(vec3<f32>(0.042, 0.050, 0.064), vec3<f32>(0.088, 0.104, 0.128), panelEdge);
+    roughness = 0.30;
+    f0 = 0.065;
+  } else {
+    let grain = digTriplanarGrain(in.triCoord, in.localNormal);
+    let terrainAlbedo = in.albedoRough.rgb * (0.82 + grain * 0.30);
+    let terrainRough = clamp(in.albedoRough.a + (grain - 0.5) * 0.12, 0.32, 0.98);
+    if (foundationMask > 0.001) {
+      let seamCell = abs(fract(in.triCoord.xy * 0.25) - 0.5);
+      let panelEdge = smoothstep(0.455, 0.495, max(seamCell.x, seamCell.y));
+      let foundationAlbedo = mix(vec3<f32>(0.042, 0.050, 0.064), vec3<f32>(0.088, 0.104, 0.128), panelEdge);
+      albedo = mix(terrainAlbedo, foundationAlbedo, foundationMask);
+      roughness = mix(terrainRough, 0.30, foundationMask);
+      f0 = mix(0.025, 0.065, foundationMask);
+    } else {
+      albedo = terrainAlbedo;
+      roughness = terrainRough;
+      f0 = 0.025;
+    }
   }
 
   let ndl = max(dot(N, L), 0.0);
   let sunRad = frame.sunColor.rgb * frame.sunDir.w;
   var direct = vec3<f32>(0.0);
-  if (ndl > 0.0) {
+  if (ndl > 0.0 && frame.sunDir.w > 0.0) {
     let V = -in.camRelPos * invDist;
     let H = normalize(L + V);
     let ndh = max(dot(N, H), 0.0);

@@ -287,8 +287,8 @@ describe('DiggingPass (WebGPU)', () => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
     const view = new FakeView();
-    view.set({ ts0: 0, s: 64, u: 64, h: 48, yaw: 0.4, pitch: -0.6, fovRad: 1.0 }, true);
-    const pass = new DiggingPass({ maxChunks: 64, maxUploadsPerFrame: 64, uploadSliceMs: 1_000 });
+    view.set({ ts0: 0, s: -36, u: -20, h: 64, yaw: 0.65, pitch: -0.5, fovRad: 1.2 }, true);
+    const pass = new DiggingPass({ maxChunks: 64, maxUploadsPerFrame: 64, uploadSliceMs: 0 });
     const r = new Renderer({
       size: { width: 128, height: 72 },
       flags: new Set([DIG_FLAG]),
@@ -327,5 +327,13 @@ describe('DiggingPass (WebGPU)', () => {
     );
     // Real pass encode CPU budget is 0.5 ms; CI includes full Renderer.frame overhead and uses 10x+ slack per AGENTS.md rule 9.
     expect(median).toBeLessThan(15);
+
+    // Turning completely away (-s/-u) frustum-culls all 64 chunks to 0 draws.
+    view.set(
+      { ts0: 0, s: -36, u: -20, h: 64, yaw: -Math.PI + 0.65, pitch: -0.2, fovRad: 1.2 },
+      true,
+    );
+    r.frame();
+    expect(pass.stats.drawnChunks).toBe(0);
   }, 120_000);
 });
