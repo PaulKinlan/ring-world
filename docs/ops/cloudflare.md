@@ -14,12 +14,13 @@ Actions deploy nothing and GitHub holds no Cloudflare token or secret.
 | Thing | Name | Id | Notes |
 | --- | --- | --- | --- |
 | Account | Paul.kinlan@gmail.com's Account | `6f9efce6584ce03953e7e3d1f1c364cb` | The only account used. |
-| Worker | `arcward` | (tag filled in at set-up) | One Worker; production and previews are deployments of it. |
+| Worker | `arcward` | tag `ecd57c7b65874b1e96f991afc19a35eb` | One Worker; production and previews are deployments of it. |
 | Production URL | `https://arcward.kinlan-test.workers.dev` | | No custom domain yet (out of scope). |
-| D1, production | `arcward_obs` | (filled in at set-up) | Bound as `OBS_DB` at the top level of `wrangler.jsonc`. |
-| D1, previews | `arcward_obs_preview` | (filled in at set-up) | Shared by every preview. Bound as `OBS_DB` under `previews`. |
+| D1, production | `arcward_obs` | `c9f37928-2241-477e-9956-05b918543eb1` | Bound as `OBS_DB` at the top level of `wrangler.jsonc`. |
+| D1, previews | `arcward_obs_preview` | `f9347cd7-3ad6-4ebb-adb7-461386e479a4` | Shared by every preview. Bound as `OBS_DB` under `previews`. |
 | Analytics Engine | `arcward_obs`, `arcward_obs_preview` | | Created by the first write. Bound as `OBS_AE`. |
-| Builds connection | `arcward` to `PaulKinlan/ring-world` | (trigger ids filled in at set-up) | Production branch `main`, previews on. |
+| Builds connection | `arcward` to `PaulKinlan/ring-world` (GitHub repo id `1487664091`) | repo connection `7d316e4d-7b2b-4da9-a14c-524d4423e9e2` | Production branch `main`, previews on. |
+| Build token | "wordle-like build token" (reused) | `791f2d5b-0d02-4c88-9153-895fdb6e99e3` | Shared with the `wordle-like` Worker: deleting or rotating it breaks both. Paul chose reuse, see the decision below. |
 
 The ids also live in `apps/collector/wrangler.jsonc` and
 `apps/collector/wrangler.preview-migrations.jsonc`, which are the source of truth for

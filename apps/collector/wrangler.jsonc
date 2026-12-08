@@ -29,7 +29,7 @@
     {
       "binding": "OBS_DB",
       "database_name": "arcward_obs",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "c9f37928-2241-477e-9956-05b918543eb1",
       "migrations_dir": "migrations"
     }
   ],
@@ -52,7 +52,7 @@
       {
         "binding": "OBS_DB",
         "database_name": "arcward_obs_preview",
-        "database_id": "00000000-0000-0000-0000-000000000001",
+        "database_id": "f9347cd7-3ad6-4ebb-adb7-461386e479a4",
         "migrations_dir": "migrations"
       }
     ],

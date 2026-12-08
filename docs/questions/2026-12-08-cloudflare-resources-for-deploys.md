@@ -1,6 +1,6 @@
 # May the deploy pipeline create these Cloudflare resources in Paul's account?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-08-cloudflare-deploy-resources.md)
 - Asked: 2026-12-08 by Claude Code (Claude Opus 5.5), for task `deploy-pipeline` (issue #29)
 - Blocks: the Cloudflare side of `deploy-pipeline` (nothing is created until answered)
 
