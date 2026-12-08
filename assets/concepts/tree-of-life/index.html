@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Arcward tree of life</title>
+<meta name="claude:search" content="An interactive concept sketch that grows a whole biosphere from a ring's name: a branching tree of life whose leaves are generated plants and creatures. Change the star, gravity, strangeness and age of the ring and watch every species recolour, resize and re-form; open one to see it grow or walk, with its skeleton and genes. A vivid naturalist's specimen plate on a deep green ground. Also called a procedural creature generator or alien flora and fauna generator.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday, playful: a naturalist's field plate for a world nobody has seen
+   IDEA a specimen plate plus a family tree: one large live specimen, and the whole ring's tree of life under it
+   PICTURE the selected species drawn large and alive (growing or walking) beside a 1.8 m person for scale
+   COLOUR deep forest ground, cream ink, coral accent, lime for selection; the life itself carries the colour
+   TYPE Unbounded for titles and names, Figtree for text
+   LAYOUT controls across the top, specimen left and its genes right, tree of life full width below; stacks on phones */
+:root{color-scheme:dark;--bg:#08201c;--panel:#0f2f29;--line:#1f4a40;--ink:#f3f6ea;--dim:#a9c4b8;--acc:#ff7a59;--sel:#c8f169}
+*{box-sizing:border-box;min-width:0}
+html,body{background:var(--bg);color:var(--ink)}
+body{margin:0;font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(18px,3vw,40px) max(4vw,16px);max-width:1320px;margin:0 auto}
+h1,h2,h3{font-family:Unbounded,system-ui,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(28px,4vw,44px);font-weight:700}
+h2{font-size:22px;font-weight:600;margin-bottom:6px}
+p{margin:0 0 10px;color:var(--dim);max-width:72ch}
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 24px;align-items:end}
+.ctl{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:flex-end;margin-top:16px}
+.g{display:flex;flex-direction:column;gap:5px}
+.g>label,.g>span{font-size:13px;color:var(--dim)}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 12px;width:200px;min-height:44px}
+button{font:15px Figtree,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-height:44px;cursor:pointer}
+button:hover{border-color:#3c7a6a}
+button:focus-visible,input:focus-visible{outline:2px solid var(--sel);outline-offset:2px}
+button[aria-pressed=true]{background:#1d4a3f;border-color:var(--sel)}
+.sw{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+input[type=range]{width:170px;accent-color:var(--acc);height:28px}
+.rv{font-variant-numeric:tabular-nums;color:var(--ink)}
+.main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;margin-top:18px}
+.fig{position:relative;min-height:440px;border-radius:14px;overflow:hidden;border:1px solid var(--line)}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+.cap{position:absolute;left:14px;top:12px;right:14px;pointer-events:none;text-shadow:0 1px 4px #0008}
+.cap b{font-family:Unbounded,sans-serif;font-size:20px;font-weight:600}
+.cap small{display:block;font-size:14px;opacity:.9}
+.side{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.side h3{font-size:18px;font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td{padding:5px 0;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{color:var(--dim);width:42%;padding-right:10px}
+.algo{font-size:15px;color:var(--ink);background:#0a2520;border-radius:10px;padding:10px 12px;margin:0}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--panel);margin-top:12px}
+.tree{position:relative}
+.tree svg{display:block}
+.leaves{display:flex}
+.leaf{flex:none;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px 10px;border:0;border-radius:10px;background:none;min-height:0}
+.leaf canvas{width:76px;height:76px;border-radius:10px;background:#0a2520}
+.leaf span{font-size:13px;color:var(--dim);max-width:80px;line-height:1.2;text-align:center;overflow-wrap:anywhere}
+.leaf[aria-pressed=true] canvas{outline:2px solid var(--sel)}
+.leaf[aria-pressed=true] span{color:var(--sel)}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:12px}
+.step{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.step h3{font-size:15px;font-weight:600;margin-bottom:6px;color:var(--acc)}
+.step p{font-size:15px;margin:0}
+.note{font-size:13px;color:var(--dim);margin-top:14px}
+@media(max-width:900px){.main{grid-template-columns:minmax(0,1fr)}.steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.top{grid-template-columns:minmax(0,1fr)}.fig{min-height:340px}.steps{grid-template-columns:minmax(0,1fr)}input[type=range]{width:140px}}
+</style>
+</head>
+<body>
+<div class="band">
+  <div class="top">
+    <div>
+      <h1>A ring grows its own tree of life</h1>
+      <p>Every species below comes from the ring's name and nothing else. Change the star, gravity, strangeness or age, and the same family tree recolours, resizes and branches. Pick any leaf to see it alive.</p>
+    </div>
+  </div>
+  <div class="ctl">
+    <div class="g"><label for="nm">Ring name (the seed)</label><div class="row"><input id="nm" type="text" value="amber-hollow" spellcheck="false" autocomplete="off"><button id="rnd" type="button">New ring</button></div></div>
+    <div class="g"><span>Star</span><div class="row" id="stars"></div></div>
+    <div class="g"><label for="gv">Gravity <span class="rv" id="gvo"></span></label><input id="gv" type="range" min="0.3" max="1.5" step="0.05" value="1"></div>
+    <div class="g"><label for="st">Strangeness <span class="rv" id="sto"></span></label><input id="st" type="range" min="0" max="1" step="0.05" value="0.55"></div>
+    <div class="g"><label for="ag">Ring age <span class="rv" id="ago"></span></label><input id="ag" type="range" min="0" max="1" step="0.05" value="0.6"></div>
+  </div>
+  <div class="main">
+    <div class="fig" id="fig"><canvas id="cv"></canvas><div class="cap"><b id="cName"></b><small id="cSub"></small></div></div>
+    <div class="side">
+      <h3 id="sName"></h3>
+      <table><tbody id="genes"></tbody></table>
+      <p class="algo" id="algo"></p>
+      <div class="btns"><button id="prev" type="button">Previous</button><button id="act" type="button"></button><button id="next" type="button">Next</button></div>
+    </div>
+  </div>
+</div>
+<div class="band" style="padding-top:0">
+  <h2>The ring's tree of life</h2>
+  <p id="treeSum"></p>
+  <div class="scroll"><div class="tree" id="tree"></div></div>
+  <div class="steps">
+    <div class="step"><h3>1. One seed</h3><p>The ring's name is hashed into a seed. Every random choice below is drawn from it, so the same name always grows the same life.</p></div>
+    <div class="step"><h3>2. Kingdoms and lineages</h3><p>The root splits into kingdoms, and each kingdom into lineages with a body plan: how plants branch, how many legs, swim or fly.</p></div>
+    <div class="step"><h3>3. Species</h3><p>A species is its lineage's genes plus a small mutation, adapted to a habitat. Relatives share a look, as real families do.</p></div>
+    <div class="step"><h3>4. Shape and motion</h3><p>Plants are grown by recursive rules. Creatures get a skeleton, a skin built round it, and a gait worked out from their legs.</p></div>
+  </div>
+  <p class="note">A concept sketch, not the game's generator: it uses the browser's own maths, so it is not bit-for-bit reproducible across machines as the real one must be. Physics: plant height scales as g to the power of minus one third (design section 12). Leaf colours follow the star's light, plausible and then pushed for beauty.</p>
+</div>
+<script>
+{
+const $=id=>document.getElementById(id);
+const fnv=s=>{let h=2166136261>>>0;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0};
+const rng=seed=>{let a=seed>>>0;return()=>{a=(a+0x6D2B79F5)>>>0;let t=a;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296}};
+const lerp=(a,b,u)=>a+(b-a)*u, clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const hsl=(h,s,l,a=1)=>`hsla(${((h%360)+360)%360},${s}%,${l}%,${a})`;
+
+const STARS={
+ yellow:{label:'Yellow',dot:'#ffe27a',sky:['#5fb8e8','#ffe6b0'],light:'#fff4d6',hue:[105,165],l:42},
+ orange:{label:'Orange',dot:'#ffab4a',sky:['#d9874a','#ffd9a0'],light:'#ffe0b8',hue:[42,85],l:46},
+ red:{label:'Red dwarf',dot:'#ff5a4a',sky:['#2a0f2e','#c4434a'],light:'#ff9a7a',hue:[270,330],l:30},
+ white:{label:'White',dot:'#e8f2ff',sky:['#4f8fe0','#e8f6ff'],light:'#ffffff',hue:[0,35],l:50},
+ binary:{label:'Binary',dot:'#7af0d0',sky:['#3a4fa8','#ffc6e0'],light:'#fff0f6',hue:[165,325],l:46,two:true}
+};
+const S={name:'amber-hollow',star:'yellow',g:1,strange:.55,age:.6,sel:0,grow:1,skel:false,t0:performance.now()};
+
+const SYL={c:'tvmrlksnhdpbzgfywq',v:'aeiouy'};
+function namer(seed){const r=rng(seed);const cs=[...SYL.c].filter(()=>r()<.55).join('')||'tkm';const vs=[...SYL.v].filter(()=>r()<.7).join('')||'ae';
+ return (sd,n)=>{const q=rng(sd);let w='';const k=n||2+(q()<.4);for(let i=0;i<k;i++){w+=cs[q()*cs.length|0]+vs[q()*vs.length|0];if(q()<.25)w+=cs[q()*cs.length|0]}return w}}
+
+const PLANS={
+ branch:{k:'flora',label:'Branching tree',algo:'Recursive branching. The trunk splits into two or three branches at a set angle, each shorter by a fixed ratio, down to a set depth; gravity bends the tips, and leaf clusters sit at the ends.'},
+ fan:{k:'flora',label:'Frond fan',algo:'Fronds rise from one base. Each frond curls a little more at every step, droops with gravity, and carries leaflets in alternating pairs along its length.'},
+ bulb:{k:'flora',label:'Lantern stalk',algo:'A few curved stalks carry bulbs at regular nodes, shrinking towards the tip. Under dim stars the bulbs glow: light-gathering organs that store energy for the long night.'},
+ spire:{k:'flora',label:'Tiered spire',algo:'A tall trunk carries stacked canopy discs, each narrower than the one below, spaced by a growth ratio. Low gravity lets it grow far taller (height scales as g^-1/3).'},
+ walker:{k:'fauna',label:'Legged walker',algo:'A spine of segments with a radius profile makes the body. Legs hang from chosen segments; each foot follows a step cycle (planted, then lifted) and two-bone inverse kinematics places the knee.'},
+ undulator:{k:'fauna',label:'Undulating swimmer',algo:'A chain of segments follows a travelling sine wave whose amplitude grows towards the tail, with fins on some segments. No legs; it swims.'},
+ flier:{k:'fauna',label:'Flier',algo:'A light body with two or four wings that flap on a sine cycle, seen head on. Low gravity allows larger wingspans; wings and tail streamers carry the lineage colour.'},
+ floater:{k:'drift',label:'Sky drifter',algo:'A gas bladder with ribs and hanging tentacles that sway with a lag down their length. Only on stranger rings: a third kingdom that is neither plant nor animal.'}
+};
+const KING={flora:{label:'Rooted light-eaters',plans:['branch','fan','bulb','spire']},fauna:{label:'Movers',plans:['walker','walker','undulator','flier']},drift:{label:'Drifters',plans:['floater']}};
+const HAB={branch:['plains','spill mountains','rim wall foot'],fan:['sea shore','plains','breach edge'],bulb:['under-plate forest','breach edge','plains'],spire:['plains','sea shore'],walker:['plains','spill mountains','rim wall foot','under-plate forest'],undulator:['shallow sea','deep sea'],flier:['open sky','rim wall cliffs'],floater:['open sky','breach edge']};
+const ROLE={walker:['grazer','predator','scavenger','browser'],undulator:['filter feeder','predator'],flier:['pollinator','predator','scavenger'],floater:['drifting grazer']};
+
+function build(){
+ const seed=fnv(S.name.trim().toLowerCase()||'ring');const nm=namer(seed);const st=STARS[S.star];const g=S.g,X=S.strange;
+ const ks=['flora','fauna'];if(X>.5)ks.push('drift');
+ const out={kingdoms:[],species:[]};
+ ks.forEach((kk,ki)=>{
+  const kr=rng(fnv(seed+'/k/'+kk));const K={id:kk,label:KING[kk].label,lin:[]};
+  const nl=kk==='drift'?1+(S.age>.5):2+(kr()<S.age)+(S.age>.8);
+  const pl=[...KING[kk].plans];
+  for(let li=0;li<nl;li++){
+   const lr=rng(fnv(seed+'/l/'+kk+'/'+li));
+   const plan=pl.splice(lr()*pl.length|0,1)[0]||KING[kk].plans[lr()*KING[kk].plans.length|0];
+   const genes=Array.from({length:16},()=>lr());
+   const genus=nm(fnv(seed+'/gn/'+kk+li),2);const L={plan,genus:genus[0].toUpperCase()+genus.slice(1),sp:[]};
+   const ns=2+(lr()<S.age)+(lr()<S.age*.7)+(S.age>.9);
+   for(let si=0;si<ns;si++){
+    const sr=rng(fnv(seed+'/s/'+kk+'/'+li+'/'+si));
+    const mut=.12*(.5+X);
+    const gn=genes.map(v=>clamp(v+(sr()-.5)*2*mut,0,1));
+    const habs=HAB[plan];const hab=habs[sr()*habs.length|0];
+    const sp={plan,kingdom:kk,genus:L.genus,epi:nm(fnv(seed+'/ep/'+kk+li+'/'+si)),hab,gn,seed:fnv(seed+'/d/'+kk+li+si),phase:sr()*6.28};
+    sp.role=plan in ROLE?ROLE[plan][sr()*ROLE[plan].length|0]:'producer';
+    const ex=v=>.5+(v-.5)*(.35+.65*X);
+    // colour
+    let [h0,h1]=st.hue;if(st.two)h0=h1=(li%2?st.hue[1]:st.hue[0]);
+    if(PLANS[plan].k==='flora'){sp.hue=lerp(h0,h1,gn[0])+(gn[1]-.5)*150*X;sp.sat=60+gn[2]*35;sp.lit=st.l+(gn[3]-.5)*16;sp.acc=sp.hue+150+gn[4]*60}
+    else{sp.hue=gn[0]*360;sp.sat=55+40*ex(gn[2]);sp.lit=45+gn[3]*15;sp.acc=sp.hue+90+gn[4]*180}
+    sp.glow=(S.star==='red'?.6:0)+gn[5]*.5*X>.45;
+    const gs=Math.pow(g,-1/3);const habF=hab==='spill mountains'?.65:hab==='breach edge'?.5:1;
+    if(plan==='branch'){sp.height=lerp(4,32,gn[6])*gs*habF;sp.bw=.9;sp.bh=1}
+    if(plan==='fan'){sp.height=lerp(.6,6,gn[6])*gs*habF;sp.bw=1.5;sp.bh=1}
+    if(plan==='bulb'){sp.height=lerp(1,9,gn[6])*gs*habF;sp.bw=.9;sp.bh=1}
+    if(plan==='spire'){sp.height=lerp(12,60,gn[6])*gs*habF;sp.bw=.55;sp.bh=1}
+    if(plan==='walker'){sp.size=lerp(.4,7,gn[6]**1.5)*habF;sp.legs=2*(1+(gn[7]*(1.4+X*1.6)|0));sp.legF=lerp(.35,.85,gn[8])*Math.pow(g,-.3);sp.rF=lerp(.1,.2,gn[9])*Math.pow(g,.25);sp.eyes=1+(ex(gn[10])*X*4|0);sp.height=sp.size*(sp.legF+sp.rF*2.2);sp.bw=1.25;sp.bh=sp.height/sp.size}
+    if(plan==='undulator'){sp.size=lerp(1,18,gn[6]**1.4);sp.height=sp.size*.35;sp.bw=1;sp.bh=.35}
+    if(plan==='flier'){sp.size=lerp(.3,9,gn[6]**1.6)*Math.pow(g,-.5);sp.wings=gn[7]*X>.35?4:2;sp.height=sp.size*.8;sp.bw=1;sp.bh=.8}
+    if(plan==='floater'){sp.size=lerp(3,40,gn[6])*Math.pow(g,-.5);sp.height=sp.size*1.3;sp.bw=.75;sp.bh=1.3}
+    L.sp.push(sp);out.species.push(sp)}
+   K.lin.push(L)}
+  out.kingdoms.push(K)});
+ return out}
+
+// ---------- drawing (origin at ground centre, y up is negative, box bottom at 0) ----------
+function drawBranch(c,sp,t,s,grow){
+ const r=rng(sp.seed),gn=sp.gn,H=sp.height*s,depth=5+(gn[7]*2|0),k=2+(gn[8]>.6),ratio=lerp(.62,.76,gn[9]),spread=lerp(.25,.75,gn[10]),droop=gn[11]*.18*S.g;
+ const bark=hsl(sp.hue+180,20,22),leaf=hsl(sp.hue,sp.sat,sp.lit),leaf2=hsl(sp.hue+18,sp.sat,sp.lit+14);const lim=depth*grow;
+ c.lineCap='round';
+ const br=(x,y,a,len,w,d)=>{if(d>lim)return;const f=clamp(lim-d,0,1);a+=Math.sin(t*1.3+d*.8+sp.phase)*.025*d;const ex=x+Math.sin(a)*len*f,ey=y-Math.cos(a)*len*f;
+  c.strokeStyle=bark;c.lineWidth=Math.max(.6,w);c.beginPath();c.moveTo(x,y);c.lineTo(ex,ey);c.stroke();
+  if(d>=depth-1||len*ratio<1.5){const rr=len*(.7+r()*.5)*f;c.fillStyle=r()<.5?leaf:leaf2;c.beginPath();c.ellipse(ex,ey,rr,rr*.75,a,0,7);c.fill();if(gn[13]>.35&&r()<.45){c.fillStyle=hsl(sp.acc,95,66);c.beginPath();c.arc(ex+rr*.3,ey-rr*.2,rr*.32,0,7);c.fill()}if(sp.glow){c.fillStyle=hsl(sp.acc,95,70,.9);c.beginPath();c.arc(ex,ey-rr*.3,Math.max(1,rr*.18),0,7);c.fill()}return}
+  for(let i=0;i<k;i++){const u=k===1?0:i/(k-1)-.5;let na=a+u*spread*2+(r()-.5)*.25;na+=Math.sign(na||1)*droop*d;br(ex,ey,na,len*ratio*(.85+r()*.3),w*.68,d+1)}};
+ br(0,0,(gn[12]-.5)*.1,H*(1-ratio)*1.25,Math.max(1.5,H*.045),0)}
+function drawFan(c,sp,t,s,grow){
+ const r=rng(sp.seed),gn=sp.gn,H=sp.height*s,n=6+(gn[7]*9|0),curl=lerp(.01,.06,gn[8]),spread=lerp(.6,1.3,gn[9]);
+ for(let i=0;i<n;i++){const u=i/(n-1)-.5;let a=u*spread*2+(r()-.5)*.2,x=0,y=0;const L=H*(.75+r()*.35)*grow,seg=14,st=L/seg;const col=hsl(sp.hue+u*40,sp.sat,sp.lit+(r()-.5)*10);
+  c.strokeStyle=hsl(sp.hue,sp.sat*.6,sp.lit-12);c.lineWidth=Math.max(1,H*.018);c.lineCap='round';
+  for(let j=0;j<seg;j++){const sw=Math.sin(t*1.6+sp.phase+i)*.01*j;const na=a+Math.sign(a||.1)*(curl*j+.03*S.g*j*j/seg)+sw;const nx=x+Math.sin(na)*st,ny=y-Math.cos(na)*st;
+   c.beginPath();c.moveTo(x,y);c.lineTo(nx,ny);c.stroke();
+   if(j>2){const lw=st*(1.4-j/seg)*1.3;c.fillStyle=col;for(const sd of[-1,1]){c.beginPath();c.ellipse(nx+Math.cos(na)*lw*.6*sd,ny+Math.sin(na)*lw*.6*sd,lw*.6,lw*.22,na+sd*.9,0,7);c.fill()}}
+   a=na;x=nx;y=ny}
+  c.fillStyle=sp.glow?hsl(sp.acc,95,72,.9):hsl(sp.acc,90,62);c.beginPath();c.arc(x,y,Math.max(1.5,H*.025),0,7);c.fill()}}
+function drawBulb(c,sp,t,s,grow){
+ const r=rng(sp.seed),gn=sp.gn,H=sp.height*s,n=1+(gn[7]*4|0),nodes=3+(gn[8]*5|0);
+ for(let i=0;i<n;i++){const off=(i-(n-1)/2)*H*.16,h=H*(.6+r()*.4)*grow,bend=(r()-.5)*.5+Math.sin(t*.9+sp.phase+i)*.04;
+  c.strokeStyle=hsl(sp.hue+30,sp.sat*.5,sp.lit-10);c.lineWidth=Math.max(1,H*.03);c.beginPath();c.moveTo(off,0);c.quadraticCurveTo(off+bend*h*.5,-h*.55,off+bend*h,-h);c.stroke();
+  for(let j=1;j<=nodes;j++){const u=j/nodes;if(u>grow+.001)break;const px=off+bend*h*u*u,py=-h*u,rad=Math.max(1.5,H*.075*(1.2-u*.6));
+   if(sp.glow||S.star==='red'){const gr=c.createRadialGradient(px,py,0,px,py,rad*2.6);gr.addColorStop(0,hsl(sp.acc,100,75,.55));gr.addColorStop(1,hsl(sp.acc,100,60,0));c.fillStyle=gr;c.beginPath();c.arc(px,py,rad*2.6,0,7);c.fill()}
+   const g2=c.createRadialGradient(px-rad*.3,py-rad*.3,rad*.1,px,py,rad);g2.addColorStop(0,hsl(sp.acc,95,80));g2.addColorStop(1,hsl(sp.hue,sp.sat,sp.lit));c.fillStyle=g2;c.beginPath();c.arc(px,py,rad,0,7);c.fill()}}}
+function drawSpire(c,sp,t,s,grow){
+ const gn=sp.gn,H=sp.height*s*grow,tiers=3+(gn[7]*6|0),lean=(gn[8]-.5)*.08+Math.sin(t*.7+sp.phase)*.01,W=sp.height*s*sp.bw;
+ c.strokeStyle=hsl(sp.hue+200,25,25);c.lineWidth=Math.max(1.2,sp.height*s*.03);c.lineCap='round';c.beginPath();c.moveTo(0,0);c.lineTo(lean*H,-H);c.stroke();
+ for(let i=0;i<tiers;i++){const u=lerp(.35,1,i/(tiers-1||1)),y=-H*u,x=lean*H*u,w=W*.5*(1.1-u*.75),th=Math.max(2,w*.18);
+  c.fillStyle=hsl(sp.hue+i*8,sp.sat,sp.lit-10);c.beginPath();c.ellipse(x,y+th*.4,w,th,0,0,7);c.fill();
+  c.fillStyle=hsl(sp.hue+i*8,sp.sat,sp.lit+8);c.beginPath();c.ellipse(x,y,w*.96,th*.8,0,Math.PI,7);c.quadraticCurveTo(x,y-th*1.6,x-w*.96,y);c.fill();
+  if(sp.glow){c.fillStyle=hsl(sp.acc,100,72,.85);for(let k=-2;k<=2;k++){c.beginPath();c.arc(x+k*w*.4,y+th*1.1,Math.max(1,th*.25),0,7);c.fill()}}}}
+function ik(hx,hy,fx,fy,l1,l2,dir){let dx=fx-hx,dy=fy-hy,d=Math.hypot(dx,dy);d=clamp(d,1e-3,(l1+l2)*.999);const a=Math.atan2(dy,dx),b=Math.acos(clamp((l1*l1+d*d-l2*l2)/(2*l1*d),-1,1));const k=a+dir*b;return[hx+Math.cos(k)*l1,hy+Math.sin(k)*l1]}
+function drawWalker(c,sp,t,s,_,skel){
+ const gn=sp.gn,L=sp.size*s,n=5+(gn[11]*5|0),R=L*sp.rF,leg=L*sp.legF,pairs=sp.legs/2,freq=lerp(.7,1.6,gn[12])/Math.sqrt(Math.max(.4,sp.size))*1.2,stride=leg*.8,dir=gn[13]>.5?1:-1;
+ const bob=Math.sin(t*freq*Math.PI*4)*leg*.03,by=-leg*.92-R*.4+bob;
+ const body=hsl(sp.hue,sp.sat,sp.lit),dark=hsl(sp.hue,sp.sat*.8,sp.lit-18),acc=hsl(sp.acc,90,62);
+ const pts=[];for(let i=0;i<n;i++){const u=i/(n-1);const x=lerp(-L*.45,L*.4,u),y=by-Math.sin(u*Math.PI)*R*.4+Math.sin(t*freq*6.28+u*3)*R*.05;const prof=.45+.55*Math.sin(Math.PI*Math.pow(u,.8));pts.push([x,y,R*prof*(i===n-1?1.15:1)])}
+ const hips=[];for(let p=0;p<pairs;p++){const idx=pairs===1?Math.floor(n*.45):Math.round(lerp(1,n-2,p/(pairs-1)));hips.push(idx)}
+ const legsDraw=(side)=>{hips.forEach((idx,p)=>{const[hx,hy,hr]=pts[idx];const off=(p%2?.5:0)+(side?.5:0)+(pairs===3&&p===1?0:0);let ph=(t*freq+off+sp.phase)%1;let fx,fy;
+  if(ph<.6){const u=ph/.6;fx=hx+stride*(.5-u);fy=0}else{const u=(ph-.6)/.4;fx=hx+stride*(-.5+u);fy=-Math.sin(Math.PI*u)*leg*.25}
+  const hy2=hy+hr*.5,[kx,ky]=ik(hx,hy2,fx,fy,leg*.58,leg*.58,dir);
+  c.strokeStyle=side?dark:hsl(sp.hue,sp.sat,sp.lit-6);c.lineCap='round';c.lineWidth=Math.max(1.2,R*.32);c.beginPath();c.moveTo(hx,hy2);c.lineTo(kx,ky);c.lineTo(fx,fy);c.stroke();
+  c.lineWidth=Math.max(1,R*.22);c.beginPath();c.moveTo(fx,fy);c.lineTo(fx+R*.35,fy);c.stroke();
+  if(skel){c.fillStyle='#fff';for(const[q,w]of[[hx,hy2],[kx,ky],[fx,fy]]){c.beginPath();c.arc(q,w,Math.max(1.5,R*.09),0,7);c.fill()}}})};
+ legsDraw(true);
+ // tail
+ const tl=gn[14]*L*.5;c.strokeStyle=dark;c.lineWidth=Math.max(1,R*.35);c.beginPath();c.moveTo(pts[0][0],pts[0][1]);c.quadraticCurveTo(pts[0][0]-tl*.6,pts[0][1]+Math.sin(t*2+sp.phase)*R,pts[0][0]-tl,pts[0][1]-R*.6+Math.sin(t*2.4+sp.phase)*R*.8);c.stroke();
+ c.globalAlpha=skel?.35:1;
+ for(const[x,y,r]of pts){c.fillStyle=dark;c.beginPath();c.arc(x,y,r+Math.max(1,R*.06),0,7);c.fill()}
+ pts.forEach(([x,y,r],i)=>{c.fillStyle=(gn[15]>.5&&i%2)?hsl(sp.hue+12,sp.sat,sp.lit+10):body;c.beginPath();c.arc(x,y,r,0,7);c.fill()});
+ // pattern: spots or dorsal plates
+ if(gn[2]>.5)pts.forEach(([x,y,r],i)=>{if(i<n-1){c.fillStyle=acc;c.beginPath();c.arc(x+r*.1,y-r*.35,r*.22,0,7);c.fill()}});
+ else pts.forEach(([x,y,r],i)=>{if(i>0&&i<n-1){c.fillStyle=acc;c.beginPath();c.moveTo(x-r*.4,y-r*.85);c.lineTo(x,y-r*1.5);c.lineTo(x+r*.4,y-r*.85);c.fill()}});
+ // head
+ const[hx,hy,hr]=pts[n-1];for(let e=0;e<sp.eyes;e++){const ex=hx+hr*(.35+e*.12),ey=hy-hr*(.3-e*.22);c.fillStyle='#fff';c.beginPath();c.arc(ex,ey,Math.max(1,hr*.2),0,7);c.fill();c.fillStyle='#111';c.beginPath();c.arc(ex+hr*.05,ey,Math.max(.6,hr*.1),0,7);c.fill()}
+ c.strokeStyle=dark;c.lineWidth=Math.max(1,hr*.1);c.beginPath();c.moveTo(hx+hr*.55,hy+hr*.35);c.lineTo(hx+hr*1.05,hy+hr*.25);c.stroke();
+ if(sp.role==='predator'){c.fillStyle='#fff';c.beginPath();c.moveTo(hx+hr*.7,hy+hr*.32);c.lineTo(hx+hr*.78,hy+hr*.6);c.lineTo(hx+hr*.86,hy+hr*.3);c.fill()}
+ c.globalAlpha=1;
+ if(skel){c.strokeStyle='#fff';c.lineWidth=Math.max(1,R*.08);c.beginPath();pts.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.stroke();c.fillStyle='#fff';for(const[x,y]of pts){c.beginPath();c.arc(x,y,Math.max(1.5,R*.1),0,7);c.fill()}}
+ legsDraw(false);
+ return stride/(.6/freq)}
+function drawUnd(c,sp,t,s,_,skel){
+ const gn=sp.gn,L=sp.size*s,n=16+(gn[7]*10|0),R=L*lerp(.04,.09,gn[8]),y0=-L*.17,k=lerp(1.5,3.5,gn[9]),A=L*.06;
+ const pts=[];for(let i=0;i<n;i++){const u=i/(n-1);const x=lerp(-L*.5,L*.5,u);pts.push([x,y0+Math.sin(k*u*6.28-t*3+sp.phase)*A*(1.2-u),R*(.35+.65*Math.sin(Math.PI*Math.pow(u,.6)))])}
+ const body=hsl(sp.hue,sp.sat,sp.lit),acc=hsl(sp.acc,90,62);
+ pts.forEach(([x,y,r],i)=>{if(i%3===1){c.fillStyle=hsl(sp.acc,80,55,.85);c.beginPath();c.moveTo(x-r,y-r*.6);c.lineTo(x-r*.2,y-r*2.4);c.lineTo(x+r*.8,y-r*.6);c.fill();c.beginPath();c.moveTo(x-r,y+r*.6);c.lineTo(x-r*.4,y+r*1.9);c.lineTo(x+r*.6,y+r*.6);c.fill()}});
+ c.globalAlpha=skel?.35:1;pts.forEach(([x,y,r],i)=>{c.fillStyle=i%2&&gn[15]>.4?acc:body;c.beginPath();c.arc(x,y,r,0,7);c.fill()});
+ const[hx,hy,hr]=pts[n-1];c.fillStyle='#fff';c.beginPath();c.arc(hx+hr*.3,hy-hr*.3,Math.max(1,hr*.25),0,7);c.fill();c.fillStyle='#000';c.beginPath();c.arc(hx+hr*.38,hy-hr*.3,Math.max(.6,hr*.12),0,7);c.fill();c.globalAlpha=1;
+ if(skel){c.strokeStyle='#fff';c.lineWidth=1.2;c.beginPath();pts.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.stroke()}}
+function drawFlier(c,sp,t,s,_,skel){
+ const gn=sp.gn,W=sp.size*s,cy=-W*.45,fl=Math.sin(t*lerp(4,9,gn[8])/Math.sqrt(Math.max(.5,sp.size))+sp.phase),bw=W*.07;
+ const wing=(side,lvl)=>{const sh=[side*bw*.6,cy-bw*.6+lvl*bw*.9],span=W*.48*(lvl?.7:1),ang=fl*.7*(lvl?-.8:1);const tip=[sh[0]+side*span*Math.cos(ang),sh[1]-span*Math.sin(ang)];
+  c.fillStyle=hsl(sp.hue+lvl*30,sp.sat,sp.lit+10,.88);c.beginPath();c.moveTo(sh[0],sh[1]);c.quadraticCurveTo(sh[0]+side*span*.5,sh[1]-span*.35*Math.sin(ang)-W*.12,tip[0],tip[1]);c.quadraticCurveTo(sh[0]+side*span*.45,sh[1]+W*.1,sh[0],sh[1]+bw*1.4);c.fill();
+  c.strokeStyle=hsl(sp.acc,90,65);c.lineWidth=Math.max(1,W*.008);c.beginPath();c.moveTo(sh[0],sh[1]);c.lineTo(tip[0],tip[1]);c.stroke();if(skel){c.fillStyle='#fff';c.beginPath();c.arc(tip[0],tip[1],2.5,0,7);c.arc(sh[0],sh[1],2.5,0,7);c.fill()}};
+ for(const side of[-1,1]){wing(side,0);if(sp.wings===4)wing(side,1)}
+ c.strokeStyle=hsl(sp.acc,90,60);c.lineWidth=Math.max(1,W*.01);for(const sd of[-1,1]){c.beginPath();c.moveTo(0,cy+bw*2);c.quadraticCurveTo(sd*bw*2,cy+bw*5+Math.sin(t*3+sd)*bw,sd*bw*1.2,cy+bw*8);c.stroke()}
+ c.fillStyle=hsl(sp.hue,sp.sat,sp.lit-8);c.beginPath();c.ellipse(0,cy+bw*.5,bw,bw*2.4,0,0,7);c.fill();
+ c.fillStyle='#fff';c.beginPath();c.arc(-bw*.35,cy-bw*1.2,Math.max(1,bw*.28),0,7);c.arc(bw*.35,cy-bw*1.2,Math.max(1,bw*.28),0,7);c.fill()}
+function drawFloat(c,sp,t,s,_,skel){
+ const gn=sp.gn,D=sp.size*s,Rb=D*.36,cy=-D*1.3+Rb+Math.sin(t*.6+sp.phase)*D*.03,nt=4+(gn[7]*9|0),tl=D*.75;
+ for(let i=0;i<nt;i++){const u=nt===1?0:i/(nt-1)-.5,bx=u*Rb*1.4;c.strokeStyle=hsl(sp.acc,80,62,.85);c.lineWidth=Math.max(1,D*.012);c.beginPath();c.moveTo(bx,cy+Rb*.6);
+  for(let j=1;j<=12;j++){const v=j/12;c.lineTo(bx+Math.sin(t*1.2-v*3+i)*D*.05*v**1.4,cy+Rb*.6+tl*v*(.7+.3*gn[(i%8)+8]))}c.stroke()}
+ const gr=c.createRadialGradient(-Rb*.3,cy-Rb*.35,Rb*.1,0,cy,Rb);gr.addColorStop(0,hsl(sp.hue+20,sp.sat,80,.95));gr.addColorStop(1,hsl(sp.hue,sp.sat,sp.lit,.8));c.fillStyle=gr;c.beginPath();c.ellipse(0,cy,Rb,Rb*.85,0,0,7);c.fill();
+ c.strokeStyle=hsl(sp.hue,sp.sat,sp.lit-20,.6);c.lineWidth=Math.max(1,D*.008);for(let k=-2;k<=2;k++){c.beginPath();c.ellipse(0,cy,Math.abs(k)*Rb*.22+.1,Rb*.85,0,0,7);c.stroke()}
+ if(sp.glow){c.fillStyle=hsl(sp.acc,100,75,.9);for(let k=0;k<6;k++){c.beginPath();c.arc(Math.cos(k)*Rb*.6,cy+Rb*.5,Math.max(1,D*.012),0,7);c.fill()}}}
+const DRAW={branch:drawBranch,fan:drawFan,bulb:drawBulb,spire:drawSpire,walker:drawWalker,undulator:drawUnd,flier:drawFlier,floater:drawFloat};
+const box=sp=>{const m=sp.size||sp.height;return[m*sp.bw,m*sp.bh*(sp.size?1:1)]};
+
+// ---------- scene ----------
+function backdrop(c,W,H,sp,gy,scroll){
+ const st=STARS[S.star];const sky=c.createLinearGradient(0,0,0,gy);sky.addColorStop(0,st.sky[0]);sky.addColorStop(1,st.sky[1]);c.fillStyle=sky;c.fillRect(0,0,W,H);
+ // the arch: the far side of the ring rising into the sky
+ c.strokeStyle='rgba(255,255,255,.55)';c.lineWidth=2;c.beginPath();c.moveTo(-W*.1,gy-H*.04);c.quadraticCurveTo(W*.5,-H*.55,W*1.1,gy-H*.04);c.stroke();
+ c.strokeStyle='rgba(255,255,255,.18)';c.lineWidth=7;c.stroke();
+ const h=sp.hab;const hr=rng(fnv(S.name+h));
+ if(h.includes('mountain')){c.fillStyle='rgba(60,50,80,.45)';c.beginPath();c.moveTo(0,gy);for(let x=0;x<=W;x+=W/8)c.lineTo(x,gy-H*(.12+hr()*.22));c.lineTo(W,gy);c.fill()}
+ if(h.includes('rim wall')){c.fillStyle='rgba(40,40,55,.55)';c.fillRect(W*.72,gy-H*.85,W*.3,H*.85);c.strokeStyle='rgba(255,255,255,.12)';for(let i=0;i<6;i++){c.beginPath();c.moveTo(W*.74+i*W*.045,gy-H*.85);c.lineTo(W*.74+i*W*.045,gy);c.stroke()}}
+ if(h.includes('under-plate')){c.fillStyle='rgba(10,10,30,.35)';c.fillRect(0,0,W,gy)}
+ if(h.includes('breach')){c.fillStyle='#05050c';c.beginPath();c.ellipse(W*.78,gy+4,W*.16,12,0,0,7);c.fill()}
+ const sea=h.includes('sea');
+ const gcol=sea?(h==='deep sea'?'#0b3b6b':'#1b6f8f'):h==='open sky'?'#2d5e4a':`hsl(${STARS[S.star].hue[0]+20},30%,24%)`;
+ if(sea&&h!=='sea shore'){const w=c.createLinearGradient(0,gy*.45,0,H);w.addColorStop(0,'rgba(40,140,190,.55)');w.addColorStop(1,'#08304f');c.fillStyle=w;c.fillRect(0,gy*.45,W,H)}
+ else{c.fillStyle=gcol;c.fillRect(0,gy,W,H-gy);c.strokeStyle='rgba(255,255,255,.12)';c.lineWidth=1.5;const sp2=40;for(let x=-(scroll%sp2);x<W;x+=sp2){c.beginPath();c.moveTo(x,gy+6);c.lineTo(x-14,gy+16);c.stroke()}}
+ if(h==='sea shore'){c.fillStyle='rgba(40,150,200,.6)';c.fillRect(W*.62,gy,W*.38,H-gy)}}
+function person(c,x,gy,s){const h=1.8*s;c.fillStyle='rgba(255,255,255,.85)';c.beginPath();c.arc(x,gy-h*.93,h*.07,0,7);c.fill();c.fillRect(x-h*.09,gy-h*.84,h*.18,h*.4);c.fillRect(x-h*.08,gy-h*.46,h*.07,h*.46);c.fillRect(x+h*.01,gy-h*.46,h*.07,h*.46)}
+let world=build();let scroll=0,lastT=0;
+const cv=$('cv'),ctx=cv.getContext('2d');
+function sizeCanvas(cnv){const d=Math.min(2,devicePixelRatio||1);const w=cnv.clientWidth,h=cnv.clientHeight;if(cnv.width!==Math.round(w*d)||cnv.height!==Math.round(h*d)){cnv.width=Math.round(w*d);cnv.height=Math.round(h*d)}return[w,h,d]}
+function frame(now){
+ const sp=world.species[S.sel];if(!sp)return;const[W,H,d]=sizeCanvas(cv);ctx.setTransform(d,0,0,d,0,0);
+ const t=(now-S.t0)/1000;const dt=Math.min(.05,t-lastT);lastT=t;
+ if(S.grow<1)S.grow=Math.min(1,S.grow+dt*.45);
+ const gy=H*.84;const[bw,bh]=box(sp);const sc=Math.min(H*.66/Math.max(bh,2),W*.62/Math.max(bw,1.2));
+ backdrop(ctx,W,H,sp,gy,scroll);
+ const fly=sp.plan==='flier'||sp.plan==='floater',swim=sp.plan==='undulator';
+ const oy=fly?gy-H*.08:swim?gy-H*.12:gy;
+ person(ctx,W*.12,gy,sc);
+ ctx.save();ctx.translate(W*.55,oy);const v=DRAW[sp.plan](ctx,sp,t,sc,S.grow,S.skel);ctx.restore();
+ if(sp.plan==='walker'&&v)scroll+=v*dt;
+ ctx.fillStyle='rgba(255,255,255,.85)';ctx.font='13px Figtree,sans-serif';ctx.fillText('1.8 m person',Math.max(8,W*.12-40),gy+22);
+ if(!reduce)requestAnimationFrame(frame)}
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const fmt=m=>m>=10?Math.round(m)+' m':m>=1?m.toFixed(1)+' m':Math.round(m*100)+' cm';
+function side(){
+ const sp=world.species[S.sel];const P=PLANS[sp.plan];const gs=Math.pow(S.g,-1/3);
+ $('cName').textContent=`${sp.genus} ${sp.epi}`;$('cSub').textContent=`${P.label}, ${sp.hab}`;
+ $('sName').textContent=`${sp.genus} ${sp.epi}`;
+ const rows=[['Kingdom',KING[sp.kingdom].label],['Body plan',P.label],['Habitat',sp.hab],['Role',sp.role]];
+ if(sp.size)rows.push([sp.plan==='flier'?'Wingspan':sp.plan==='floater'?'Height':'Body length',fmt(sp.size)]);else rows.push(['Height',fmt(sp.height)],['Gravity effect',`${gs.toFixed(2)} times the height at 1 g`]);
+ if(sp.legs)rows.push(['Legs',String(sp.legs)],['Eyes',String(sp.eyes)]);if(sp.wings)rows.push(['Wings',String(sp.wings)]);
+ rows.push(['Colour',`<span class="sw" style="background:${hsl(sp.hue,sp.sat,sp.lit)}"></span><span class="sw" style="background:${hsl(sp.acc,90,62)}"></span>${sp.glow?'glows at night':'no glow'}`]);
+ $('genes').innerHTML=rows.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
+ $('algo').textContent=P.algo;
+ const flora=P.k==='flora';$('act').textContent=flora?'Grow it again':S.skel?'Hide skeleton':'Show skeleton';$('act').setAttribute('aria-pressed',String(!flora&&S.skel));
+ document.querySelectorAll('.leaf').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===S.sel)));
+ const sb=document.querySelector('.leaf[aria-pressed=true]'),sc2=document.querySelector('.scroll');if(sb){const l=sb.offsetLeft,r2=l+sb.offsetWidth;if(l<sc2.scrollLeft||r2>sc2.scrollLeft+sc2.clientWidth)sc2.scrollLeft=l-sc2.clientWidth/2+sb.offsetWidth/2}
+ if(reduce){S.grow=1;requestAnimationFrame(frame)}}
+function tree(){
+ const n=world.species.length,cw=84,Wt=Math.max(n*cw,document.querySelector('.scroll').clientWidth-2),pad=(Wt-n*cw)/2,Ht=150;const X=i=>pad+(i+.5)*cw;
+ let lines='',labels='',i=0;const kx=[];
+ world.kingdoms.forEach(K=>{const lx=[];K.lin.forEach(L=>{const xs=L.sp.map(()=>X(i++));const mx=(xs[0]+xs[xs.length-1])/2;lx.push(mx);
+   xs.forEach(x=>lines+=`<path d="M${mx} 96V112H${x}V${Ht}"/>`);labels+=`<text x="${mx+6}" y="92">${L.genus}</text>`});
+  const kxm=(lx[0]+lx[lx.length-1])/2;kx.push(kxm);lx.forEach(x=>lines+=`<path d="M${kxm} 50V66H${x}V96"/>`);labels+=`<text x="${kxm+6}" y="46" class="k">${K.label}</text>`});
+ const rx=(kx[0]+kx[kx.length-1])/2;kx.forEach(x=>lines+=`<path d="M${rx} 14V24H${x}V50"/>`);
+ const nm=S.name.replace(/[&<>"']/g,'');
+ $('tree').innerHTML=`<svg width="${Wt}" height="${Ht}" viewBox="0 0 ${Wt} ${Ht}" aria-hidden="true"><g fill="none" stroke="#5f9c8a" stroke-width="2">${lines}</g><circle cx="${rx}" cy="12" r="5" fill="#ff7a59"/><g font-family="Figtree,sans-serif" font-size="13" fill="#d8e8df" style="paint-order:stroke;stroke:#0f2f29;stroke-width:4px">${labels}<text x="${rx+10}" y="16">${nm}</text></g></svg><div class="leaves" style="padding-left:${pad}px">${world.species.map((s,j)=>`<button class="leaf" type="button" data-i="${j}" style="width:${cw}px"><canvas width="152" height="152"></canvas><span>${s.genus} ${s.epi}</span></button>`).join('')}</div>`;
+ document.querySelectorAll('.leaf').forEach(b=>{const sp=world.species[+b.dataset.i];const c=b.querySelector('canvas').getContext('2d');const[bw,bh]=box(sp);const sc=Math.min(152*.8/Math.max(bh,.1),152*.85/Math.max(bw,.1));c.save();c.translate(76,sp.plan==='undulator'?110:sp.plan==='flier'||sp.plan==='floater'?140:140);DRAW[sp.plan](c,sp,1.3,sc,1,false);c.restore();
+  b.onclick=()=>{S.sel=+b.dataset.i;S.grow=world.species[S.sel].kingdom==='flora'?0:1;side()}});
+ const nk=world.kingdoms.length,nl=world.kingdoms.reduce((a,k)=>a+k.lin.length,0);
+ $('treeSum').textContent=`${S.name}: ${nk} kingdoms, ${nl} lineages, ${n} species under a ${STARS[S.star].label.toLowerCase()} star. A real ring would hold thousands; this is the shape of the idea.`}
+function regen(){world=build();S.sel=Math.min(S.sel,world.species.length-1);$('gvo').textContent=S.g.toFixed(2)+' g';$('sto').textContent=Math.round(S.strange*100)+'%';$('ago').textContent=S.age<.34?'young':S.age<.67?'old':'ancient';tree();side()}
+$('stars').innerHTML=Object.entries(STARS).map(([k,v])=>`<button type="button" data-s="${k}" aria-pressed="${k===S.star}"><span class="sw" style="background:${v.dot}"></span>${v.label}</button>`).join('');
+$('stars').onclick=e=>{const b=e.target.closest('button');if(!b)return;S.star=b.dataset.s;document.querySelectorAll('#stars button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));regen()};
+$('nm').oninput=e=>{S.name=e.target.value.toLowerCase().replace(/\s+/g,'-')||'ring';S.sel=0;regen()};
+$('rnd').onclick=()=>{const q=rng((Math.random()*4e9)>>>0);const w=namer((q()*4e9)>>>0);S.name=w(1)+'-'+w(2);$('nm').value=S.name;S.sel=0;regen()};
+for(const[id,key]of[['gv','g'],['st','strange'],['ag','age']])$(id).oninput=e=>{S[key]=+e.target.value;regen()};
+$('act').onclick=()=>{const sp=world.species[S.sel];if(sp.kingdom==='flora')S.grow=0;else S.skel=!S.skel;side()};
+$('prev').onclick=()=>{S.sel=(S.sel-1+world.species.length)%world.species.length;S.grow=world.species[S.sel].kingdom==='flora'?0:1;side()};
+$('next').onclick=()=>{S.sel=(S.sel+1)%world.species.length;S.grow=world.species[S.sel].kingdom==='flora'?0:1;side()};
+const ro=new ResizeObserver(()=>{tree();side();if(reduce)requestAnimationFrame(frame)});ro.observe(document.querySelector('.scroll'));
+regen();if(!reduce)requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
