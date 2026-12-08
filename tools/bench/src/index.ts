@@ -46,12 +46,22 @@ export {
   validateShotReady,
 } from './runner.ts';
 export { type BenchServer, startBenchServer } from './server.ts';
+export {
+  buildBenchSummary,
+  DEFAULT_BENCH_RESOLUTION,
+  formatDeltaHighlights,
+  formatResolution,
+  isBenchJsonSummary,
+  normalizeBaselineReport,
+} from './summary.ts';
 export type {
   AdapterInfo,
+  BenchJsonSummary,
   BenchKeyframe,
   BenchQuality,
   BenchRunReport,
   BenchScene,
+  CompactMetricSummary,
   CompareResult,
   GpuCheckCapture,
   GpuCheckShot,

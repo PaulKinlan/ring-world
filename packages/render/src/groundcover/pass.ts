@@ -27,6 +27,7 @@ import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain/materials.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
+import { type Vec2Tuple, wrapWindOriginSU } from '../vegetation-look/wind.ts';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
@@ -75,13 +76,15 @@ const PARAMS_OFF_MAT_META = 88;
 const PARAMS_OFF_SPECIES = 92;
 const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 252
 const PARAMS_OFF_PREV_WIND = PARAMS_OFF_WIND + 4; // 256 (xyz: prev origin wind phases, w: prev windStrength)
-const PARAMS_FLOATS = PARAMS_OFF_PREV_WIND + 4; // 260
-const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1040
+const PARAMS_OFF_WIND_ORIGIN = PARAMS_OFF_PREV_WIND + 4; // 260 (xy: wrapped world wind origin mod 1024 m)
+const PARAMS_FLOATS = PARAMS_OFF_WIND_ORIGIN + 4; // 264
+const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1056
 
 const WATER_LEVEL_M = 0;
 
 const GC_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
-const GC_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  prevWind: vec4<f32>,';
+const GC_PARAMS_WIND_HOOKED =
+  '  wind: vec4<f32>,\n  prevWind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const GC_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
 const GC_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
 const GC_VOUT_ANCHOR = '  @location(3) shading: vec4<f32>,';
@@ -93,8 +96,8 @@ const GC_WIND_ANCHOR = [
   '  let wpH = groundH + slopeLift + localH;',
 ].join('\n');
 const GC_WIND_HOOKED = [
-  '  let rootPos = vec3<f32>(bladeS, bladeU, groundH + slopeLift);',
-  '  let sharedWind = windOffset(rootPos, 1.0 - lv * lv, angleU, frame.wind);',
+  '  let windWorldSU = params.windOrigin.xy + vec2<f32>(bladeS, bladeU);',
+  '  let sharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind);',
   '  let wpS = bladeS + localS + sharedWind.x;',
   '  let wpU = bladeU + localU + sharedWind.y;',
   '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
@@ -105,7 +108,7 @@ const GC_WIND_HOOKED = [
   '  let pFlutter = cos(pWindArg.z) * 0.2;',
   '  let pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv * lv * bladeHeight;',
   '  let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);',
-  '  let pSharedWind = windOffset(rootPos, 1.0 - lv * lv, angleU, pFrameWind);',
+  '  let pSharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind);',
   '  let pWpS = bladeS + across.x * side * w + facing.x * pWindDisp + pSharedWind.x;',
   '  let pWpU = bladeU + across.y * side * w + facing.y * pWindDisp + pSharedWind.y;',
   '  let pWpH = groundH + slopeLift + localH + pSharedWind.z;',
@@ -132,7 +135,7 @@ const GC_LIT_HOOKED = [
   '  let occ = ambientAt(screenUv, 1.0, length(in.camRelPos));',
   '  let sh = shadowAt(in.camRelPos, N);',
   '  let baseLit = (alb * hemi * occ + (diffuse + translucent + spec) * sh) * ao;',
-  '  let color = shadeFoliage(baseLit, alb, N, V, L, sunCol, 0.35, sh);',
+  '  let color = shadeFoliage(baseLit, alb, N, V, L, sunCol * sunVis, 0.35, sh);',
 ].join('\n');
 
 const GC_PREPASS_WGSL = /* wgsl */ `
@@ -252,6 +255,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   readonly #resetHighArgs = new Uint32Array(5);
   readonly #grid = createGridFrame();
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #windOrigin: Vec2Tuple = [0, 0];
 
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -839,6 +843,11 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     computeWindPhasesInto(ctx.timeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_WIND);
     computeWindPhasesInto(prevTimeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_PREV_WIND);
     f32[PARAMS_OFF_PREV_WIND + 3] = prevWindStr;
+    const windOrigin = wrapWindOriginSU(ctx.origin.absS, ctx.origin.u, this.#windOrigin);
+    f32[PARAMS_OFF_WIND_ORIGIN] = windOrigin[0];
+    f32[PARAMS_OFF_WIND_ORIGIN + 1] = windOrigin[1];
+    f32[PARAMS_OFF_WIND_ORIGIN + 2] = 0;
+    f32[PARAMS_OFF_WIND_ORIGIN + 3] = 0;
     this.#prevWindTimeS = ctx.timeS;
     this.#prevWindStrength = this.#windStrength;
     this.#hasPrevWind = true;
