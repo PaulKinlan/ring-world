@@ -1,0 +1,121 @@
+import {
+  CIRC_QUANTUM_M,
+  deltaPosS,
+  emptyInputState,
+  emptyViewState,
+  LOOK_RAD_PER_PX,
+  LOOK_PITCH_LIMIT_RAD as PITCH_LIMIT_RAD,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  deltaAlong,
+  emptyOrigin,
+  interpolateView,
+  REBASE_M,
+  ringFraction,
+  tickAlpha,
+  updateOrigin,
+} from './view.ts';
+
+// A great ring: about 9.6e11 m, a whole number of CIRC_QUANTUM_M.
+const GREAT = Math.round(9.6e11 / CIRC_QUANTUM_M) * CIRC_QUANTUM_M;
+const TILES = GREAT / TILE_BASE_M;
+
+function snap(p: Partial<ViewState>): ViewState {
+  return { ...emptyViewState(), ...p };
+}
+
+describe('deltaAlong', () => {
+  it('matches core deltaPosS, including across s = 0 on a great ring', () => {
+    const cases: [number, number, number, number][] = [
+      [0, 1, 0, 5],
+      [TILES - 1, 63, 0, 1],
+      [0, 1, TILES - 1, 63],
+      [12345678, 3.25, 12345679, 0.5],
+      [0, 0, TILES / 2, 0],
+    ];
+    for (const [a0, as, b0, bs] of cases) {
+      const want = deltaPosS({ ts0: a0, s: as, u: 0, h: 0 }, { ts0: b0, s: bs, u: 0, h: 0 }, GREAT);
+      expect(deltaAlong(a0, as, b0, bs, GREAT)).toBe(want);
+    }
+    expect(deltaAlong(TILES - 1, 63, 0, 1, GREAT)).toBeCloseTo(2, 9);
+  });
+});
+
+describe('interpolateView', () => {
+  const input = emptyInputState();
+  it('moves smoothly across s = 0', () => {
+    const s = snap({ prevTs0: TILES - 1, prevS: 62, ts0: 0, s: 2 });
+    const out = emptyViewState();
+    interpolateView(s, input, false, 0, GREAT, out);
+    expect([out.ts0, out.s]).toEqual([TILES - 1, 62]);
+    interpolateView(s, input, false, 0.5, GREAT, out);
+    expect(out.ts0).toBe(0);
+    expect(out.s).toBeCloseTo(0, 9);
+    interpolateView(s, input, false, 1, GREAT, out);
+    expect(out.ts0).toBe(0);
+    expect(out.s).toBeCloseTo(2, 9);
+  });
+
+  it('applies only look the sim has not consumed, and clamps pitch', () => {
+    const s = snap({ yaw: 1, pitch: 0, lookConsumedX: 100, lookConsumedY: 50 });
+    const inp = { ...emptyInputState(), lookAccumX: 140, lookAccumY: 50 };
+    const out = emptyViewState();
+    interpolateView(s, inp, true, 1, GREAT, out);
+    expect(out.yaw).toBeCloseTo(1 + 40 * LOOK_RAD_PER_PX, 12);
+    expect(out.pitch).toBe(0);
+    interpolateView(s, inp, false, 1, GREAT, out);
+    expect(out.yaw).toBe(1);
+    inp.lookAccumY = 50 - 1e6; // mouse far up
+    interpolateView(s, inp, true, 1, GREAT, out);
+    expect(out.pitch).toBe(PITCH_LIMIT_RAD);
+  });
+
+  it('writes into the object it is given', () => {
+    const s = snap({ prevTs0: 5, prevS: 1, ts0: 5, s: 3 });
+    const out = emptyViewState();
+    expect(interpolateView(s, input, false, 0.5, GREAT, out)).toBe(out);
+    expect(out.s).toBe(2);
+  });
+});
+
+describe('tickAlpha', () => {
+  it('clamps to 0..1', () => {
+    expect(tickAlpha(100, 100)).toBe(0);
+    expect(tickAlpha(100 + 1000 / 120, 100)).toBeCloseTo(0.5, 9);
+    expect(tickAlpha(1e9, 100)).toBe(1);
+    expect(tickAlpha(0, 100)).toBe(0);
+  });
+});
+
+describe('updateOrigin', () => {
+  it(`rebases only beyond ${REBASE_M} m, across s = 0 too`, () => {
+    const o = emptyOrigin();
+    o.ts0 = TILES - 1;
+    o.s = 0;
+    const to = new Float64Array(3);
+    const cam = snap({ ts0: TILES - 1, s: 63, u: 10, h: 2 });
+    expect(updateOrigin(o, cam, GREAT, to)).toBe(false);
+    expect([...to]).toEqual([63, 10, 2]);
+    // 1,001 m further on, past s = 0.
+    cam.ts0 = 15;
+    cam.s = 0;
+    expect(deltaAlong(o.ts0, o.s, cam.ts0, cam.s, GREAT)).toBe(1024);
+    expect(updateOrigin(o, cam, GREAT, to)).toBe(true);
+    expect([o.ts0, o.s, o.u, o.h, o.epoch]).toEqual([15, 0, 10, 2, 1]);
+    expect([...to]).toEqual([0, 0, 0]);
+  });
+});
+
+describe('ringFraction', () => {
+  it('is exact near the seam of a great ring', () => {
+    expect(ringFraction(0, 0, GREAT)).toBe(0);
+    expect(ringFraction(TILES / 2, 0, GREAT)).toBe(0.5);
+    const f = ringFraction(TILES - 1, 63.999, GREAT);
+    expect(f).toBeLessThan(1);
+    // 1 mm short of the seam: within a float64 step (1.1e-16) of the true fraction.
+    expect(Math.abs(1 - f - 0.001 / GREAT)).toBeLessThan(2.3e-16);
+  });
+});

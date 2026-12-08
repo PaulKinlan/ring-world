@@ -41,6 +41,10 @@
     "ENV": "prod"
   },
   "observability": { "enabled": true },
+  // Production's public origin. Paul registered arcward.app and attached it on
+  // 2026-12-08; declaring it here keeps `wrangler deploy` from ever dropping it.
+  // Previews never take production routes: they stay on workers.dev.
+  "routes": [{ "pattern": "arcward.app", "custom_domain": true }],
   // workers.dev and per-version preview URLs stay on: previews are how changes are seen.
   "workers_dev": true,
   "preview_urls": true,

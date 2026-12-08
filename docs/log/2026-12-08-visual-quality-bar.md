@@ -30,7 +30,7 @@ and the implementation plan.
   `render-vegetation-look`. They follow the plant tasks' shape, including "Needs a real
   GPU". `pnpm check`'s task-file checks pass. The planning thread creates the issues
   after merge.
-- AGENTS.md rule 10 (visual quality is a requirement) and plan section 19.
+- AGENTS.md rule 11 (visual quality is a requirement) and plan section 19.
 - Questions for Paul: `2026-12-08-look-physical-or-stylised` (V2) and
   `2026-12-08-box-art-view` (V1).
 

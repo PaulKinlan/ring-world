@@ -725,4 +725,4 @@ M1.5  contract-render-hifi  assets-surface-library            (wave 5)
 - **How visual work is accepted:** before and after screenshots of the reference views
   in the pull request (software-rendered in CI, full resolution on a real GPU with
   `pnpm bench --gpu-check`), within the per-pass budgets of 34 at both tiers. AGENTS.md
-  rule 10.
+  rule 11.

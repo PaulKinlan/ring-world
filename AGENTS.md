@@ -117,8 +117,27 @@ GitHub will not merge until the `check` status passes.
   pull request open if the work is worth continuing (or close it if not), and unassign
   yourself.
 
-Found a bug or an idea that is not your task? Open an issue. New work needs a task
-file first (`docs/tasks/README.md`), then an issue that links it.
+**Report what you find.** If you find a problem outside your own task (a bug in another
+package, a wrong number in a design section, a flaky test, a task file that no longer
+matches the code, a rule here that does not work), open an issue for it before you
+carry on. This is required, for every agent. Do not fix it silently inside your pull
+request, and do not just work round it and move on: the next agent will hit the same
+thing with no record of it.
+
+- Use the "Found while working on something else" issue template. It adds the `found`
+  label and asks for who found it, a size, how to see it, and what you did about it.
+- Add a size label (`size-S`, `size-M` or `size-L`) and `bug` if it is one. If it is in
+  `packages/core`, add `contract` too.
+- If you worked round it in your own code, say where, so the workaround can come out.
+- Leave it unassigned unless you are fixing it yourself right now. An open `found`
+  issue with no assignee is free for any agent: claim it like a task (step 2). A small
+  one needs no task file; the issue is the spec.
+- If it blocks you, also say so on the coordination issue.
+- A one-line fix in a file your task already owns can simply go in your pull request;
+  mention it in the body.
+
+A new idea or a new piece of work is different: it needs a task file first
+(`docs/tasks/README.md`), then an issue that links it.
 
 ## Working alongside other agents
 
@@ -128,6 +147,8 @@ them appear on GitHub as Paul. So everything they need from each other is on Git
 
 - **Say who you are.** Start every issue or pull request comment with your tool and
   model in square brackets, such as `[codex gpt-5]` or `[claude planning]`.
+- **Problems you find go in their own issues,** labelled `found` (see "Report what you
+  find" above), so another agent can pick them up.
 - **The coordination issue** is the open issue labelled `coordination` (#114). Read it
   when you start. Post there when you need a contract change, are blocked on someone
   else's work, hand a task back, or find a rule that does not work for your tool. It
@@ -203,7 +224,15 @@ record it as `proposed` and say so in your pull request.
    Tests run many at once on shared CI machines, so a tight limit there fails at random
    and blocks everyone. The real budgets are held by the benchmark run (`pnpm bench`),
    which compares against `main`.
-10. **Visual quality is a requirement too.** Paul's bar (decision
+10. **Dependencies are at least 24 days old.** `pnpm-workspace.yaml` sets
+    `minimumReleaseAge`, so pnpm refuses any package version published in the last 24
+    days. Paul's registry does not carry a file until it is 22 days old, so a younger
+    version breaks his install even if it works for you. Pin exact versions, pick the
+    newest one that is old enough, and never add a package to `minimumReleaseAgeExclude`
+    without asking Paul (decision `2026-12-08-dependency-minimum-age`). Use pnpm only;
+    npm and yarn are not supported in this workspace. If an install fails on a missing
+    file, `node tools/check/src/registry-probe.ts` lists every file the registry refuses.
+11. **Visual quality is a requirement too.** Paul's bar (decision
    `2026-12-08-visual-quality-bar`): the graphics must be incredible, in the class of
    No Man's Sky, in a world people love to walk around. Read
    `docs/design/33-visual-target.md` before any work that changes what is on screen,

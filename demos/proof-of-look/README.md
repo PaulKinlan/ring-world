@@ -52,7 +52,9 @@ orbital day and night. The province is a Redwold edge blending into Bloom downs 
 
 ## Stills
 
-In `stills/`, rendered headless with SwiftShader at low resolution (laptop tier), so
+In `stills/` (first light, into the star, from above the shore), rendered headless with
+SwiftShader at 430 × 240 internal resolution (laptop tier) with only four accumulated
+frames, so
 they are softer and noisier than the real thing. Regenerate them with `capture.cjs`
 (usage at its top).
 
