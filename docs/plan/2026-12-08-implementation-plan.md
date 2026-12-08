@@ -30,7 +30,8 @@ generation, the URL, telemetry and the Cloudflare deployment.
    (21, in PR 8).
 3. See the arch rise into the sky, drawn from the same world function as the ground.
 4. Watch day and night: shadow squares on a great ring, a rising and setting star on an
-   orbital, with a time-speed control.
+   orbital, artificial light (an axis line or a track sun) on small rings, with a
+   time-speed control.
 5. Switch between ring class presets from a small panel, to choose the first ring by
    eye (decision `2026-12-07-first-ring-by-eye`).
 6. Copy a link that brings someone else to the same place, time and view.
@@ -411,7 +412,9 @@ Shadow squares: `count` plates on a radius inside the ring, each covering
 `angularLength` of the circle, moving at `2π / periodS`; a place is in shadow when a
 plate covers the star as seen from it, with a penumbra from the star's angular radius.
 Orbital: the ring turns once per day, the star direction is rotated by the spin plus
-axial tilt. Artificial: a stub in M1 (always lit) unless time allows.
+axial tilt. Artificial (decided for M1, task `light-artificial`): an axis line whose
+brightness cycles, or a sun on a track along the axis, with flicker and dead segments
+from the ring's condition.
 
 ## 10. Telemetry and the collector
 
@@ -552,7 +555,7 @@ wave 0  repo-scaffold ──▶ core-contracts                     (one agent, b
 wave 1  detmath  rng  address  transport  obs-client  content-ring-classes  collector  input
 wave 2  noise  ringspec  render-core  app-shell  sim-core  ui-overlay  logs-cli  audio-skeleton
 wave 3  worldgen-terrain  light  render-sky  render-terrain  player-controller  bench-harness  deploy-pipeline
-wave 4  worldgen-overview  render-atmosphere  survey-pointer  sourcemaps
+wave 4  worldgen-overview  render-atmosphere  survey-pointer  sourcemaps  light-artificial
 wave 5  m1-integration  (then Paul's review)
 ```
 
@@ -579,8 +582,8 @@ do fewer than four tasks wait to be picked up.
   (decision `2026-12-08-sim-and-render-workers.md`).
 - **P3. Tooling** above (pnpm, Turborepo, Biome, Vitest, Vite, Playwright, Wrangler).
   Accepted by Paul (decision `2026-12-08-build-tooling.md`).
-- **P4. Artificial light in M1.** Proposed as a stub (always lit); full version with the
-  first small ring as decision 0010 says.
+- **P4. Artificial light in M1.** Decided by Paul: built in M1 (decision
+  `2026-12-08-artificial-light-in-m1.md`, task `light-artificial`).
 - **P5. Generator version** stays `1-dev` until public release; golden tests still run.
 
 ## 17. Systems still being designed

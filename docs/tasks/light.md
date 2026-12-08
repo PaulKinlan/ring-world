@@ -33,7 +33,7 @@ mirror in the same folder.
 1. Tests: shadow squares give the spec's day length and day-to-night ratio at every
    `s`; dusk duration matches the star's angular radius and plate speed; the
    terminator moves at the plate's ground speed; orbital: the star rises and sets once
-   per rotation, noon elevation follows tilt; artificial: always lit (stub, plan P4);
+   per rotation, noon elevation follows tilt;
    CPU vs WGSL-mirror agreement at 1,000 sample points.
 2. Implement; allocation-free `lightAt` with an `out` variant for per-frame use.
 3. Workbench: a strip chart of light over one day at a chosen `s`, for each preset.
@@ -44,5 +44,5 @@ Tests pass; workbench runs; dusk length and day length per preset in the log.
 
 ## Out of scope
 
-Damaged lights (stalled plates), the full artificial scheme (with the first small ring,
-0010).
+Damaged lights (stalled plates); artificial light (task `light-artificial`, which adds
+its own folder; this task returns a constant for it until then).

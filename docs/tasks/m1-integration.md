@@ -7,7 +7,7 @@ package: apps/web (and small follow-ups in owning packages)
 owns:
   - apps/web/src/integration/**
   - demos/m1-stand-on-the-ring/**
-depends_on: [app-shell, render-sky, render-terrain, render-atmosphere, worldgen-overview, light, player-controller, survey-pointer, ui-overlay, bench-harness, deploy-pipeline]
+depends_on: [app-shell, render-sky, render-terrain, render-atmosphere, worldgen-overview, light, light-artificial, player-controller, survey-pointer, ui-overlay, bench-harness, deploy-pipeline]
 critical_path: true
 size: M
 design: [00-vision.md, 01-physics-and-scale.md, 04-rendering.md]
