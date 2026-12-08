@@ -5,8 +5,21 @@
 // into edited voxels without quantisation cliff jumps across chunk borders.
 import { floorMod, type MaterialId, TILE_BASE_M, TILE_QUADS } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
-import type { RingContext } from '../context/ring-context.ts';
-import { heightAt, materialAt } from '../terrain/layers.ts';
+import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import {
+  classifyMaterial,
+  evalBaseHeightNormalised,
+  heightAt,
+  materialAt,
+} from '../terrain/layers.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
+import {
+  ensureColumnFoundation,
+  ensureColumnSurfaceMat,
+  getColumnSlice,
+  peekColumnSlice,
+  type VolumeColumnSlice,
+} from './column-cache.ts';
 import {
   baseFoundationHeightAt,
   FOUNDATION_SHELL_MARGIN_M,
@@ -38,16 +51,20 @@ const INV_TILE_BASE = 1 / TILE_BASE_M; // 2^-6, exact
 const INV_CHUNK_VOXELS = 1 / VOLUME_CHUNK_VOXELS; // 2^-4, exact
 
 const tsScratch: [number, number] = [0, 0];
+const apronCarveSet = createCarveSet();
+const apronWaterInfo = emptyWaterInfo();
 
 let scratchSide = 0;
 let scratchVs = new Float64Array(0);
 let scratchCs = new Float64Array(0);
 let scratchLs = new Int32Array(0);
 let scratchColGround = new Float64Array(0);
+let scratchColWaterSurface = new Float64Array(0);
 let scratchColFound = new Float64Array(0);
 let scratchColMat = new Uint8Array(0);
 let scratchColFoundReady = new Uint8Array(0);
 let scratchColMatReady = new Uint8Array(0);
+let scratchColSlice: (VolumeColumnSlice | undefined)[] = [];
 
 function ensurePaddedScratch(size: number): void {
   if (size <= scratchSide) return;
@@ -57,10 +74,20 @@ function ensurePaddedScratch(size: number): void {
   scratchLs = new Int32Array(size);
   const cols = size * size;
   scratchColGround = new Float64Array(cols);
+  scratchColWaterSurface = new Float64Array(cols);
   scratchColFound = new Float64Array(cols);
   scratchColMat = new Uint8Array(cols);
   scratchColFoundReady = new Uint8Array(cols);
   scratchColMatReady = new Uint8Array(cols);
+  scratchColSlice = new Array<VolumeColumnSlice | undefined>(cols);
+}
+
+function evalApronHeight(ctx: RingContext, vsWrapped: number, vu: number): number {
+  voxelOriginS(vsWrapped, tsScratch);
+  const ts0c = tsScratch[0];
+  const sc = tsScratch[1];
+  const base = evalBaseHeightNormalised(ctx, ts0c, sc, vu, TERRAIN_OCTAVES);
+  return carveInSet(apronCarveSet, ts0c * TILE_BASE_M + sc, vu, base, true, null);
 }
 
 /** Exact base heightfield signed distance in metres (positive solid, negative air). */
@@ -244,7 +271,9 @@ export function sampleVolumeInto(
   const m10 = m010 + (m110 - m010) * fs;
   const m01 = m001 + (m101 - m001) * fs;
   const m11 = m011 + (m111 - m011) * fs;
-  const w = m00 + (m10 - m00) * fu + (m01 + (m11 - m01) * fu - (m00 + (m10 - m00) * fu)) * fh;
+  const m0 = m00 + (m10 - m00) * fu;
+  const m1 = m01 + (m11 - m01) * fu;
+  const w = m0 + (m1 - m0) * fh;
 
   const f = baseFoundationHeightAt(ctx, nTs0, nS, u, g);
   if (w === 0) {
@@ -371,13 +400,60 @@ export function fillPaddedChunk(
   const cols = size * size;
   scratchColFoundReady.fill(0, 0, cols);
   scratchColMatReady.fill(0, 0, cols);
+  const innerEnd = size - VOLUME_PAD;
+  let apronGathered = false;
+  const ensureApronGathered = (): void => {
+    if (apronGathered) return;
+    apronGathered = true;
+    const halfSpanM = (size - 1) * stride * 0.5;
+    gatherRegion(
+      ctx,
+      floorMod(originVs + halfSpanM, totalVoxels),
+      halfSpanM + 1,
+      originVu - 1,
+      originVu + (size - 1) * stride + 1,
+      apronCarveSet,
+    );
+  };
 
   for (let lu = 0; lu < size; lu++) {
     const vu = originVu + lu * stride;
+    const cu = Math.floor(vu * INV_CHUNK_VOXELS);
+    const localU = vu - cu * VOLUME_CHUNK_VOXELS;
+    const sliceRow = localU * VOLUME_CHUNK_VOXELS;
+    const innerU = lu >= VOLUME_PAD && lu < innerEnd;
     const rowOff = lu * size;
+    let cachedCs = -1;
+    let cachedInner = false;
+    let slice: VolumeColumnSlice | undefined;
     for (let ls = 0; ls < size; ls++) {
-      voxelOriginS(scratchVs[ls] as number, tsScratch);
-      scratchColGround[rowOff + ls] = heightAt(ctx, tsScratch[0], tsScratch[1], vu);
+      const cs = scratchCs[ls] as number;
+      const isInner = innerU && ls >= VOLUME_PAD && ls < innerEnd;
+      if (cs !== cachedCs || (isInner && !cachedInner && slice === undefined)) {
+        cachedCs = cs;
+        cachedInner = isInner;
+        slice = isInner ? getColumnSlice(ctx, cs, cu) : peekColumnSlice(ctx, cs, cu);
+      }
+      const ci = rowOff + ls;
+      scratchColSlice[ci] = slice;
+      if (slice !== undefined) {
+        scratchColGround[ci] = slice.ground[sliceRow + (scratchLs[ls] as number)] as number;
+      } else {
+        ensureApronGathered();
+        voxelOriginS(scratchVs[ls] as number, tsScratch);
+        const ts0c = tsScratch[0];
+        const sc = tsScratch[1];
+        const base = evalBaseHeightNormalised(ctx, ts0c, sc, vu, TERRAIN_OCTAVES);
+        scratchColGround[ci] = carveInSet(
+          apronCarveSet,
+          ts0c * TILE_BASE_M + sc,
+          vu,
+          base,
+          true,
+          apronWaterInfo,
+        );
+        scratchColWaterSurface[ci] = apronWaterInfo.surfaceM;
+      }
     }
   }
 
@@ -385,6 +461,11 @@ export function fillPaddedChunk(
   const material = field.material;
   const foundationId = ctx.materialIds.foundation;
   const rockId = ctx.materialIds.rock;
+  const sandId = ctx.materialIds.sand;
+  const waterLevelM = ctx.waterLevelM;
+  const invHalfW = ctx.invHalfWidthM;
+  const unitStride = stride === 1;
+  const lastIdx = size - 1;
   const hasFoundationBand = ctx.foundationBandM > 0;
   const storeHasEdits = store.editedChunkCount > 0;
   let hasEdits = false;
@@ -397,6 +478,7 @@ export function fillPaddedChunk(
       const vu = originVu + lu * stride;
       const cu = Math.floor(vu * INV_CHUNK_VOXELS);
       const localU = vu - cu * VOLUME_CHUNK_VOXELS;
+      const sliceRow = localU * VOLUME_CHUNK_VOXELS;
       const colRow = lu * size;
       const outRow = paddedIndex(0, lu, lh, size);
       let cachedCs = -1;
@@ -404,6 +486,7 @@ export function fillPaddedChunk(
 
       for (let ls = 0; ls < size; ls++) {
         const ci = colRow + ls;
+        const localS = scratchLs[ls] as number;
         const g = scratchColGround[ci] as number;
         if (storeHasEdits) {
           const cs = scratchCs[ls] as number;
@@ -418,15 +501,20 @@ export function fillPaddedChunk(
         let f = Number.NEGATIVE_INFINITY;
         if (hasFoundationBand || vh <= g - SURFACE_SKIN_DEPTH_M) {
           if (scratchColFoundReady[ci] === 0) {
-            voxelOriginS(scratchVs[ls] as number, tsScratch);
-            scratchColFound[ci] = baseFoundationHeightAt(ctx, tsScratch[0], tsScratch[1], vu, g);
+            const slice = scratchColSlice[ci];
+            if (slice !== undefined) {
+              scratchColFound[ci] = ensureColumnFoundation(ctx, slice)[sliceRow + localS] as number;
+            } else {
+              voxelOriginS(scratchVs[ls] as number, tsScratch);
+              scratchColFound[ci] = baseFoundationHeightAt(ctx, tsScratch[0], tsScratch[1], vu, g);
+            }
             scratchColFoundReady[ci] = 1;
           }
           f = scratchColFound[ci] as number;
         }
 
         if (rec !== undefined) {
-          const vIdx = voxelIndex(scratchLs[ls] as number, localU, localH);
+          const vIdx = voxelIndex(localS, localU, localH);
           sdf[outIdx] = rec.sdf[vIdx] as number;
           if (vh <= f + FOUNDATION_SHELL_MARGIN_M) {
             material[outIdx] = foundationId;
@@ -449,11 +537,41 @@ export function fillPaddedChunk(
 
         if (vh >= g - SURFACE_SKIN_DEPTH_M) {
           if (scratchColMatReady[ci] === 0) {
-            voxelOriginS(scratchVs[ls] as number, tsScratch);
-            scratchColMat[ci] = solidSurfaceMaterial(
-              ctx,
-              materialAt(ctx, tsScratch[0], tsScratch[1], vu),
-            );
+            const slice = scratchColSlice[ci];
+            if (slice !== undefined) {
+              scratchColMat[ci] = ensureColumnSurfaceMat(ctx, slice)[sliceRow + localS] as number;
+            } else {
+              const surface = scratchColWaterSurface[ci] as number;
+              if (g <= waterLevelM || g < surface) {
+                scratchColMat[ci] = sandId;
+              } else {
+                ensureApronGathered();
+                const vs = scratchVs[ls] as number;
+                const hSm =
+                  unitStride && ls > 0
+                    ? (scratchColGround[ci - 1] as number)
+                    : evalApronHeight(ctx, vs === 0 ? totalVoxels - 1 : vs - 1, vu);
+                const hSp =
+                  unitStride && ls < lastIdx
+                    ? (scratchColGround[ci + 1] as number)
+                    : evalApronHeight(ctx, vs + 1 >= totalVoxels ? 0 : vs + 1, vu);
+                const hUm =
+                  unitStride && lu > 0
+                    ? (scratchColGround[ci - size] as number)
+                    : evalApronHeight(ctx, vs, vu - 1);
+                const hUp =
+                  unitStride && lu < lastIdx
+                    ? (scratchColGround[ci + size] as number)
+                    : evalApronHeight(ctx, vs, vu + 1);
+                const dhds = (hSp - hSm) * 0.5;
+                const dhdu = (hUp - hUm) * 0.5;
+                const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+                scratchColMat[ci] = solidSurfaceMaterial(
+                  ctx,
+                  classifyMaterial(ctx, g, slope, Math.abs(vu * invHalfW), surface),
+                );
+              }
+            }
             scratchColMatReady[ci] = 1;
           }
           material[outIdx] = scratchColMat[ci] as number;

@@ -14,6 +14,7 @@
 - `packages/worldgen/src/volume/codec.ts` — versioned 24-byte little-endian binary header + `i8[4096]` SDF + optional `u8[4096]` material override (`4,120 B` / `8,216 B`), throwing `RangeError` on bad length, version, flags, reserved bytes, or non-safe `cs`, and clamping `-128 -> -127`.
 - `packages/worldgen/src/volume/ground.ts` — `groundWithVolume(ctx, store, base?)` delegating untouched columns and swept capsule AABBs straight to `groundFor(ctx)`, with bisected downward surface scans and substepped multi-probe capsule SDF push-out inside edited spans.
 - `packages/worldgen/src/volume/raycast.ts` — `raycastVolume(ctx, store, start, dir, maxDistM)` delegating untouched intervals to `raycastGround` and sphere-tracing + 20-iteration bisecting edited chunk slab spans (wrapped via `deltaPosS`).
+- `packages/worldgen/src/volume/column-cache.ts` — bounded 64-entry per-`RingContext` `WeakMap` LRU cache of immutable `16 × 16` base terrain columns (`ground`, `waterSurface`, lazily computed `foundation`, and lazily computed solid `surfaceMat`) batched with `gatherRegion` + `carveInSet`; `fillPaddedChunk` reads cached interior slices via `getColumnSlice` and non-populating `peekColumnSlice` for the 1-voxel ghost apron (falling back to a single batched `gatherRegion` only for uncached edge voxels) so cold and warm bakes both avoid thrashing adjacent unedited columns and untouched worlds allocate zero cache entries.
 - `packages/worldgen/src/volume/index.ts` and additive single-line re-export in `packages/worldgen/src/index.ts`.
 - `packages/worldgen/src/volume/volume.test.ts` — 10 deterministic Node unit tests covering symmetric quantisation, zero-alloc untouched parity, foundation cover bounds & submerged solid-material fallback & `ts0 = 0` periodicity across all 5 ring presets, deterministic brush packing & invalid-input rejection, unbreakable foundation & player `foundation` fill clamping, `presets.great` `ts0 = 0` wrap + `32³` (`lod: 0`) / `16³` (`lod: 1`) shared-32m buffer reuse + unedited-corner analytical identity & chunk-face continuity, auto-pruning restored chunks, codec round-trip / malformed `RangeError` / tampered sub-foundation re-clamp, `groundWithVolume` + `raycastVolume` pits/overhangs/tunnels, and provisional performance budgets.
 
@@ -23,10 +24,10 @@
 - `pnpm --filter @arcward/worldgen exec tsc --noEmit -p tsconfig.json` — PASS.
 - `node tools/check/src/cli.ts` — PASS (`layers, imports, determinism, task files, wgsl`).
 - `pnpm --filter @arcward/worldgen exec vitest run --project node src/volume/volume.test.ts` — PASS (`10/10`, `2.46 s`).
-- Verbatim provisional benchmark output (`src/volume/volume.test.ts`):
-  - `foundationHeightAt`: `9.82 us` (provisional spec budget `2 us`; within 10× CI guard `20 us`; dominated by per-query `heightAt` inland-water evaluation — callers holding `groundH` use `baseFoundationHeightAt`).
-  - `applyBrush(r=4)`: `1.779 ms` (within provisional spec budget `2 ms`).
-  - `fillPaddedChunk(18^3)`: `4.399 ms` (provisional spec budget `1.5 ms`; within 10× CI guard `15 ms`; `324` column `heightAt` evaluations).
+- Verbatim provisional benchmark output (`src/volume/volume.test.ts`, r2 after `column-cache.ts`, digging `4` active chunks = `16,384 B`):
+  - `foundationHeightAt`: `8.94 us` (provisional spec budget `2 us`; within 10× CI guard `20 us`; dominated by per-query `heightAt` full-octave terrain + inland-water evaluation — callers holding `groundH` use `baseFoundationHeightAt`).
+  - `applyBrush(r=4)`: `0.301 ms` (down from `1.779 ms`; well under provisional `2 ms` budget).
+  - `fillPaddedChunk(18^3)`: `0.733 ms` warm / `1.166 ms` cold-apron (down from `4.399 ms`, which hit `22.665 ms >= 15 ms` on shared CI `run 48114897393`; now under the raw `1.5 ms` budget on both warm and cold-apron paths).
   - Memory footprint: `0 B` (`0` chunks) when untouched or pruned; `4,096 B` SDF-only or `8,192 B` with material overrides per edited `16³` chunk (`4,120 B` / `8,216 B` packed wire bytes).
 
 ## Copilot alignments folded in ahead of review

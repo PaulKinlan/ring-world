@@ -464,12 +464,15 @@ describe('m2-digging-volume', () => {
     }
     const foundUs = ((performance.now() - tF0) * 1000) / nQuery;
 
+    const digS = pt.s + 30;
+    const digU = pt.u + 30;
+    const digH = heightAt(ctx, pt.ts0, digS, digU);
     const brushSamples: number[] = [];
     for (let i = 0; i < 7; i++) {
       const s0 = performance.now();
       store.applyBrush({
         kind: 'dig',
-        centre: { ts0: pt.ts0, s: pt.s + 30 + (i & 1) * 0.5, u: pt.u + 30, h: pt.h },
+        centre: { ts0: pt.ts0, s: digS + (i & 1) * 0.5, u: digU, h: digH - i * 0.25 },
         radiusM: 4,
       });
       brushSamples.push(performance.now() - s0);
@@ -477,8 +480,10 @@ describe('m2-digging-volume', () => {
     brushSamples.sort((a, b) => a - b);
     const brushMs = brushSamples[Math.floor(brushSamples.length / 2)] ?? 0;
 
-    const key = chunkKeyAt(ctx, pt.ts0, pt.s + 30, pt.u + 30, pt.h);
+    const key = chunkKeyAt(ctx, pt.ts0, digS, digU, digH);
+    const tCold0 = performance.now();
     const buf = fillPaddedChunk(ctx, store, key);
+    const fillColdMs = performance.now() - tCold0;
     const fillSamples: number[] = [];
     for (let i = 0; i < 9; i++) {
       const s0 = performance.now();
@@ -489,8 +494,9 @@ describe('m2-digging-volume', () => {
     const fillMs = fillSamples[Math.floor(fillSamples.length / 2)] ?? 0;
 
     console.log(
-      `[m2-digging-volume] foundationHeightAt=${foundUs.toFixed(2)} us (budget 2 us), applyBrush(r=4)=${brushMs.toFixed(3)} ms (budget 2 ms), fillPaddedChunk(18^3)=${fillMs.toFixed(3)} ms (budget 1.5 ms), chunks=${store.editedChunkCount}, bytes=${store.byteLength}`,
+      `[m2-digging-volume] foundationHeightAt=${foundUs.toFixed(2)} us (budget 2 us), applyBrush(r=4)=${brushMs.toFixed(3)} ms (budget 2 ms), fillPaddedChunk(18^3)=${fillMs.toFixed(3)} ms warm / ${fillColdMs.toFixed(3)} ms cold-apron (budget 1.5 ms), chunks=${store.editedChunkCount}, bytes=${store.byteLength}`,
     );
+    expect(store.editedChunkCount).toBeGreaterThan(0);
     // Real budgets: foundationHeightAt <= 2 us, applyBrush <= 2 ms, fillPaddedChunk <= 1.5 ms (fail at 10x in CI, higher for cold water carving inside foundationHeightAt).
     expect(brushMs).toBeLessThan(20);
     expect(fillMs).toBeLessThan(15);

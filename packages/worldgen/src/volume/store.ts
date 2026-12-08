@@ -5,12 +5,11 @@
 import { floorMod, TILE_QUADS } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
 import type { RingContext } from '../context/ring-context.ts';
-import { heightAt } from '../terrain/layers.ts';
 import { decodeVolumeChunk, encodeVolumeChunk } from './codec.ts';
-import { baseFoundationHeightAt, FOUNDATION_SHELL_MARGIN_M } from './foundation.ts';
+import { ensureColumnFoundation, getColumnSlice, type VolumeColumnSlice } from './column-cache.ts';
+import { FOUNDATION_SHELL_MARGIN_M } from './foundation.ts';
 import {
   chunkKeyId,
-  chunkOriginS,
   chunksAround0,
   columnKeyId,
   dequantiseSdf,
@@ -28,34 +27,12 @@ import {
   type VolumeEditResult,
   type VolumeStore,
   voxelIndex,
-  voxelOriginS,
   voxelsAround0,
 } from './types.ts';
 
 const INV_CHUNK_VOXELS = 1 / VOLUME_CHUNK_VOXELS; // 2^-4, exact
 const CHUNK_COL_COUNT = VOLUME_CHUNK_VOXELS * VOLUME_CHUNK_VOXELS; // 256
 const EMPTY_EDIT: VolumeEditResult = { touched: [], hitFoundation: false, clampedVoxels: 0 };
-
-const originScratch: [number, number] = [0, 0];
-
-function fillChunkColumnGround(
-  ctx: RingContext,
-  cs: number,
-  cu: number,
-  outGround: Float64Array,
-): void {
-  chunkOriginS(cs, originScratch);
-  const ts0 = originScratch[0];
-  const baseS = originScratch[1];
-  const baseU = cu * VOLUME_CHUNK_VOXELS;
-  for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-    const vu = baseU + lu;
-    const row = lu * VOLUME_CHUNK_VOXELS;
-    for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-      outGround[row + ls] = heightAt(ctx, ts0, baseS + ls, vu);
-    }
-  }
-}
 
 function isBrushValid(op: VolumeBrushOp): boolean {
   const c = op.centre;
@@ -83,7 +60,6 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
   const rockId = ctx.materialIds.rock;
   const chunks = new Map<string, VolumeChunkRecord>();
   const columns = new Map<string, VolumeColumnSpan>();
-  const colGroundScratch = new Float64Array(CHUNK_COL_COUNT);
   let byteLength = 0;
 
   function addColumnEntry(cs: number, cu: number, ch: number): void {
@@ -139,14 +115,14 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
   }
 
   function materialiseChunk(cs: number, cu: number, ch: number, id: string): VolumeChunkRecord {
-    fillChunkColumnGround(ctx, cs, cu, colGroundScratch);
+    const ground = getColumnSlice(ctx, cs, cu).ground;
     const sdf = new Int8Array(VOLUME_CHUNK_CELL_COUNT);
     const baseH = ch * VOLUME_CHUNK_VOXELS;
     for (let lh = 0; lh < VOLUME_CHUNK_VOXELS; lh++) {
       const vh = baseH + lh;
       const sliceOff = lh * CHUNK_COL_COUNT;
       for (let ci = 0; ci < CHUNK_COL_COUNT; ci++) {
-        sdf[sliceOff + ci] = quantiseSdf((colGroundScratch[ci] as number) - vh);
+        sdf[sliceOff + ci] = quantiseSdf((ground[ci] as number) - vh);
       }
     }
     const rec: VolumeChunkRecord = { cs, cu, ch, sdf, material: null };
@@ -176,10 +152,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
       }
     }
 
-    const ground = precomputedGround ?? colGroundScratch;
-    if (precomputedGround === undefined) {
-      fillChunkColumnGround(ctx, rec.cs, rec.cu, colGroundScratch);
-    }
+    const ground = precomputedGround ?? getColumnSlice(ctx, rec.cs, rec.cu).ground;
     const baseH = rec.ch * VOLUME_CHUNK_VOXELS;
     const sdf = rec.sdf;
     for (let lh = 0; lh < VOLUME_CHUNK_VOXELS; lh++) {
@@ -198,15 +171,15 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
     const cs = Math.floor(vs * INV_CHUNK_VOXELS);
     const cu = Math.floor(vu * INV_CHUNK_VOXELS);
     const ch = Math.floor(vh * INV_CHUNK_VOXELS);
+    const ls = vs - cs * VOLUME_CHUNK_VOXELS;
+    const lu = vu - cu * VOLUME_CHUNK_VOXELS;
     const rec = chunks.get(chunkKeyId(cs, cu, ch));
     if (rec !== undefined) {
-      const ls = vs - cs * VOLUME_CHUNK_VOXELS;
-      const lu = vu - cu * VOLUME_CHUNK_VOXELS;
       const lh = vh - ch * VOLUME_CHUNK_VOXELS;
       return dequantiseSdf(rec.sdf[voxelIndex(ls, lu, lh)] as number);
     }
-    voxelOriginS(vs, originScratch);
-    return dequantiseSdf(quantiseSdf(heightAt(ctx, originScratch[0], originScratch[1], vu) - vh));
+    const g = getColumnSlice(ctx, cs, cu).ground[lu * VOLUME_CHUNK_VOXELS + ls] as number;
+    return dequantiseSdf(quantiseSdf(g - vh));
   }
 
   function normaliseKey(key: VolumeChunkKey): VolumeChunkKey | null {
@@ -280,12 +253,23 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
       const colF = new Float64Array(spanU * spanS);
       for (let iy = 0; iy < spanU; iy++) {
         const vu = vuMin + iy;
+        const cu = Math.floor(vu * INV_CHUNK_VOXELS);
+        const lu = vu - cu * VOLUME_CHUNK_VOXELS;
+        const sliceRow = lu * VOLUME_CHUNK_VOXELS;
         const row = iy * spanS;
+        let cachedCs = -1;
+        let slice: VolumeColumnSlice | undefined;
+        let found: Float64Array | undefined;
         for (let ix = 0; ix < spanS; ix++) {
-          voxelOriginS(colVs[ix] as number, originScratch);
-          const g = heightAt(ctx, originScratch[0], originScratch[1], vu);
-          colG[row + ix] = g;
-          colF[row + ix] = baseFoundationHeightAt(ctx, originScratch[0], originScratch[1], vu, g);
+          const cs = colCs[ix] as number;
+          if (cs !== cachedCs) {
+            cachedCs = cs;
+            slice = getColumnSlice(ctx, cs, cu);
+            found = ensureColumnFoundation(ctx, slice);
+          }
+          const si = sliceRow + (colLs[ix] as number);
+          colG[row + ix] = (slice as VolumeColumnSlice).ground[si] as number;
+          colF[row + ix] = (found as Float64Array)[si] as number;
         }
       }
 
@@ -469,19 +453,15 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
       const cs = floorMod(decoded.cs, totalChunks);
       const cu = decoded.cu;
       const ch = decoded.ch;
-      chunkOriginS(cs, originScratch);
-      const ts0 = originScratch[0];
-      const baseS = originScratch[1];
-      const baseU = cu * VOLUME_CHUNK_VOXELS;
+      const slice = getColumnSlice(ctx, cs, cu);
+      const ground = slice.ground;
+      const foundation = ensureColumnFoundation(ctx, slice);
       const baseH = ch * VOLUME_CHUNK_VOXELS;
 
       for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-        const vu = baseU + lu;
         const row = lu * VOLUME_CHUNK_VOXELS;
         for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-          const g = heightAt(ctx, ts0, baseS + ls, vu);
-          const f = baseFoundationHeightAt(ctx, ts0, baseS + ls, vu, g);
-          colGroundScratch[row + ls] = g;
+          const f = foundation[row + ls] as number;
           for (let lh = 0; lh < VOLUME_CHUNK_VOXELS; lh++) {
             const vh = baseH + lh;
             const vIdx = voxelIndex(ls, lu, lh);
@@ -503,7 +483,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
       const id = chunkKeyId(cs, cu, ch);
       const rec: VolumeChunkRecord = { cs, cu, ch, sdf: decoded.sdf, material: decoded.material };
       insertRecord(id, rec);
-      maybePruneChunk(id, rec, colGroundScratch);
+      maybePruneChunk(id, rec, ground);
       return { cs, cu, ch };
     },
 
