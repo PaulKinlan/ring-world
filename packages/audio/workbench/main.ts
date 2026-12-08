@@ -33,6 +33,8 @@ let ctx: AudioContext | null = null;
 let audio: AudioHandle | null = null;
 let ambience: AmbienceAudioHandle | null = null;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+let transitionSeq = 0;
+let pendingClose: Promise<void> = Promise.resolve();
 
 function readAmbienceSliders(): AmbienceParams {
   const airDensity = Number(dens.value);
@@ -80,20 +82,78 @@ function write(): void {
   ambience?.setParams(params);
 }
 
-async function stopActive(): Promise<void> {
+function teardownActive(): Promise<void> {
   if (pollTimer !== undefined) {
     clearInterval(pollTimer);
     pollTimer = undefined;
   }
-  audio?.stop();
+  const prevAudio = audio;
   audio = null;
-  ambience?.stop();
+  const prevAmbience = ambience;
   ambience = null;
-  if (ctx) {
-    await ctx.close().catch(() => {});
-    ctx = null;
+  const closing = ctx;
+  ctx = null;
+  prevAudio?.stop();
+  prevAmbience?.stop();
+  if (closing) {
+    pendingClose = pendingClose.then(() => closing.close().catch(() => {}));
   }
-  statsEl.textContent = 'Stopped.';
+  return pendingClose;
+}
+
+async function stopActive(): Promise<void> {
+  const seq = ++transitionSeq;
+  await teardownActive();
+  if (seq === transitionSeq) statsEl.textContent = 'Stopped.';
+}
+
+async function launchMode(mode: 'wind' | 'ambience'): Promise<void> {
+  const seq = ++transitionSeq;
+  await teardownActive();
+  if (seq !== transitionSeq) return;
+
+  const localCtx = new AudioContext();
+  ctx = localCtx;
+  const view = shared ? (buffer as SharedArrayBuffer) : null;
+  const volume = Number(vol.value);
+  const active =
+    mode === 'wind'
+      ? startAudio(localCtx, view, { volume })
+      : startAmbienceAudio(localCtx, view, { volume, initialParams: readAmbienceSliders() });
+  if (mode === 'wind') audio = active as AudioHandle;
+  else ambience = active as AmbienceAudioHandle;
+
+  try {
+    await active.ready;
+  } catch (err: unknown) {
+    if (seq === transitionSeq) {
+      await teardownActive();
+      if (seq === transitionSeq) statsEl.textContent = `Failed to start: ${String(err)}`;
+    } else {
+      active.stop();
+      pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
+    }
+    return;
+  }
+
+  if (seq !== transitionSeq) {
+    active.stop();
+    pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
+    return;
+  }
+
+  write();
+  pollTimer = setInterval(async () => {
+    if (seq !== transitionSeq) return;
+    try {
+      const s = await active.stats();
+      if (seq === transitionSeq) {
+        statsEl.textContent = JSON.stringify({ mode, ...s, isolated: shared }, null, 2);
+      }
+    } catch {
+      // Stopped while stats request was in flight.
+    }
+  }, 500);
 }
 
 for (const el of [h, v, dens, shelter, wprox, wflow, wpan, sub, wgain, qgain]) el.oninput = write;
@@ -107,36 +167,5 @@ vol.oninput = () => {
 write();
 
 $<HTMLButtonElement>('stop').onclick = () => void stopActive();
-
-$<HTMLButtonElement>('start').onclick = async () => {
-  await stopActive();
-  ctx = new AudioContext();
-  const active = startAudio(ctx, shared ? (buffer as SharedArrayBuffer) : null, {
-    volume: Number(vol.value),
-  });
-  audio = active;
-  await active.ready;
-  write();
-  pollTimer = setInterval(async () => {
-    if (audio !== active) return;
-    const s = await active.stats();
-    statsEl.textContent = JSON.stringify({ mode: 'wind', ...s, isolated: shared }, null, 2);
-  }, 500);
-};
-
-$<HTMLButtonElement>('start-ambience').onclick = async () => {
-  await stopActive();
-  ctx = new AudioContext();
-  const active = startAmbienceAudio(ctx, shared ? (buffer as SharedArrayBuffer) : null, {
-    volume: Number(vol.value),
-    initialParams: readAmbienceSliders(),
-  });
-  ambience = active;
-  await active.ready;
-  write();
-  pollTimer = setInterval(async () => {
-    if (ambience !== active) return;
-    const s = await active.stats();
-    statsEl.textContent = JSON.stringify({ mode: 'ambience', ...s, isolated: shared }, null, 2);
-  }, 500);
-};
+$<HTMLButtonElement>('start').onclick = () => void launchMode('wind');
+$<HTMLButtonElement>('start-ambience').onclick = () => void launchMode('ambience');

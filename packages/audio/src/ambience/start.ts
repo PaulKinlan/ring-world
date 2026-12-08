@@ -141,6 +141,7 @@ export function startAmbienceAudio(
     };
     node.onprocessorerror = () => {
       failed = true;
+      pending.length = 0;
       obs.error(new Error('ambience processor failed'));
       rejectWaiting('ambience processor failed');
     };
@@ -160,6 +161,7 @@ export function startAmbienceAudio(
   })();
   ready.catch((err: unknown) => {
     failed = true;
+    pending.length = 0;
     obs.error(err, { where: 'audio.ambience.start' });
     rejectWaiting('ambience audio failed to start');
   });
@@ -176,7 +178,7 @@ export function startAmbienceAudio(
       output.gain.setTargetAtTime(safe, ctx.currentTime, 0.05);
     },
     setParams(patch: Readonly<Partial<AmbienceParams>>) {
-      if (stopped) return;
+      if (stopped || failed) return;
       mergeAmbienceParams(currentParams, patch);
       if (sharedParamsViews) {
         writeAmbienceParams(sharedParamsViews, currentParams);
@@ -185,7 +187,7 @@ export function startAmbienceAudio(
       }
     },
     setWindOverride(strength: number | null) {
-      if (stopped) return;
+      if (stopped || failed) return;
       send({ type: 'windOverride', strength });
     },
     stats() {
