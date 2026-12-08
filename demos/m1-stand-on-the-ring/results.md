@@ -1,7 +1,7 @@
 # M1 real-GPU check results (`m1-integration`)
 
 - **Command:** `pnpm install --frozen-lockfile && pnpm bench --gpu-check m1-integration`
-- **Commit:** `3003e593f219` (up-to-date `main` including PRs #285 open start views, #289/`#275` clean `benchShot=1` overlay, #283/`#277` `@arcward/ui` `ui.update`, and #281/`#276` sky + atmosphere optimization)
+- **Commit:** `4378cf80beb8` (up-to-date `main` after PR #280 `#278`, PR #293/#294/#299 `#284` visual polish, and PR #298 `Refs #295`)
 - **Date:** 2026-12-08
 - **Adapter:** `apple · metal-3`
 - **GPU timestamp queries:** supported (real per-pass timestamps via PR #248)
@@ -11,81 +11,85 @@
 
 | Metric | Budget | `great-noon-walk` | `great-dusk-climb` | `orbital-sunset-pan` | `small-ring-arch` | Status |
 | --- | ---: | --- | --- | --- | --- | --- |
-| `render.frame` (CPU) | 3.0 ms | p50 `0.86` / p95 `1.02` (PASS) | p50 `0.48` / p95 `0.97` (PASS) | p50 `0.79` / p95 `0.94` (PASS) | p50 `0.79` / p95 `1.09` (PASS) | **PASS (4/4)** |
-| `gpu.sky` | 1.5 ms | p50 `0.71` / p95 `0.81` (PASS) | p50 `0.72` / p95 `1.27` (PASS) | p50 `0.74` / p95 `1.08` (PASS) | p50 `1.19` / p95 `1.28` (PASS) | **PASS (4/4)** |
-| `gpu.terrain` | 4.0 ms | p50 `2.36` / p95 `3.84` (PASS) | p50 `2.19` / **p95 `4.08`** (OVER) | p50 `2.17` / p95 `3.66` (PASS) | p50 `1.02` / p95 `3.85` (PASS) | **OVER (1/4)** |
-| `gpu.atmosphere` | 1.0 ms | p50 `0.85` / p95 `0.94` (PASS) | p50 `0.87` / **p95 `1.62`** (OVER) | p50 `0.86` / **p95 `1.22`** (OVER) | p50 `1.31` / **p95 `1.39`** (OVER) | **OVER (3/4)** |
+| `render.frame` (CPU) | 3.0 ms | p50 `0.73` / p95 `1.39` (PASS) | p50 `0.31` / p95 `1.09` (PASS) | p50 `0.74` / p95 `1.15` (PASS) | p50 `1.32` / **p95 `3.48`** (OVER) | **OVER (1/4)** |
+| `gpu.sky` | 1.5 ms | p50 `0.57` / p95 `1.02` (PASS) | p50 `1.14` / p95 `1.44` (PASS) | p50 `0.85` / **p95 `1.58`** (OVER) | p50 `0.88` / p95 `1.50` (PASS) | **OVER (1/4)** |
+| `gpu.terrain` | 4.0 ms | p50 `1.17` / p95 `2.08` (PASS) | p50 `1.24` / p95 `2.66` (PASS) | p50 `1.51` / p95 `2.77` (PASS) | p50 `0.20` / p95 `1.95` (PASS) | **PASS (4/4)** |
+| `gpu.atmosphere` | 1.0 ms | p50 `0.70` / **p95 `1.28`** (OVER) | p50 `1.43` / **p95 `1.68`** (OVER) | p50 `0.97` / **p95 `1.74`** (OVER) | p50 `0.95` / **p95 `1.64`** (OVER) | **OVER (4/4)** |
 
-### Failing budgets & observations (reported only; not fixed in this PR)
+### Budget status & observations (reported only; not fixed in this PR)
 
-- **`gpu.sky` (budget 1.5 ms) — NOW PASS (4/4):** Improved from `2.31–2.76 ms` p95 down to **`0.81–1.28 ms` p95** after PR #281 (#276).
-- **`gpu.terrain` (budget 4.0 ms) — OVER (1/4):** `great-dusk-climb` hit **p95 `4.08 ms`** (p50 `2.19 ms`), while `great-noon-walk` (`3.84 ms`), `orbital-sunset-pan` (`3.66 ms`), and `small-ring-arch` (`3.85 ms`) passed. (`#278` terrain optimization in PR #280 is in review/CI and had not merged at `3003e59`; `#284` Item 2 flat water surface is queued behind `#280`.)
-- **`gpu.atmosphere` (budget 1.0 ms) — OVER (3/4):** `great-noon-walk` passed (`0.94 ms` p95), while `great-dusk-climb` (`1.62 ms`), `small-ring-arch` (`1.39 ms`), and `orbital-sunset-pan` (`1.22 ms`) exceeded `1.0 ms` at p95 (p50 `0.85–1.31 ms`).
-- **`ui.update` & `main.loaf` — IMPROVED:** Zero `main.loaf` events occurred across all 4 scenes (previously 1 × `379.33 ms` in `great-noon-walk`), and `ui.update` p95 dropped from `8.35–12.81 ms` to **`0.71–3.08 ms`** (p50 `0.08–0.10 ms`; `orbital-sunset-pan` `0.71 ms` and `small-ring-arch` `0.77 ms` pass `< 1.0 ms`) following PR #283 (`Refs #277`).
-- **Per-pass sums vs whole-frame 60 fps (#267):** Summing the separate per-pass percentiles (`gpu.sky` + `gpu.terrain` + `gpu.atmosphere` + `gpu.tonemap`) gives `4.68–4.94 ms` (sum of p50s) and `6.59–8.72 ms` (sum of p95s). These are sums of separate pass percentiles rather than whole-frame GPU percentiles, and `render.frame` measures render-worker CPU time only (`0.94–1.09 ms` p95), not presentation intervals. Because end-to-end presentation frame intervals are not recorded here (#267), whole-frame 60 fps compliance remains unconfirmed by these histograms alone.
+- **`gpu.terrain` (budget 4.0 ms) — NOW PASS (4/4):** Dropped to **`1.95–2.77 ms` p95** (p50 `0.20–1.51 ms`) across all four scenes after PR #280 (`#278`) and PR #299 (`#284` Item 3).
+- **`gpu.sky` (budget 1.5 ms) — OVER (1/4):** Passed on `great-noon-walk` (`1.02 ms`), `great-dusk-climb` (`1.44 ms`), and `small-ring-arch` (`1.50 ms`), while `orbital-sunset-pan` hit **p95 `1.58 ms`** (p50 `0.85 ms`, likely DVFS lower GPU clock on lighter post-`#280` frames; see `#295`).
+- **`render.frame` (CPU only, budget 3.0 ms) — OVER (1/4):** Passed on `great-noon-walk` (`1.39 ms`), `great-dusk-climb` (`1.09 ms`), and `orbital-sunset-pan` (`1.15 ms`), while `small-ring-arch` hit **p95 `3.48 ms`** (p50 `1.32 ms`, max `15.57 ms`).
+- **`gpu.atmosphere` (budget 1.0 ms) — OVER (4/4) at native 1080p (`#295`):** Measured **`1.28–1.74 ms` p95** (p50 `0.70–1.43 ms`) at `1920x1080`. As diagnosed in `#295` / PR #298, this is the native-1080p Metal 3 TBDR full-screen `rgba16float` load+store bandwidth floor combined with Apple Silicon DVFS clock scaling on lighter post-`#280` frames (already passes at `1280x720`: `0.64–0.75 ms` p95 in `#295`, tracking M1.5 `render-taa` `#157` internal resolution scaling & `#154`).
+- **`ui.update` & `main.loaf`:** `ui.update` p95 was **`0.68–1.89 ms`** (p50 `0.09–0.12 ms`; `0.68–0.76 ms` on 3/4 scenes). Three scenes each saw one borderline `main.loaf` (`58.23 ms` on `great-noon-walk`, `50.74 ms` on `orbital-sunset-pan`, `50.85–51.09 ms` max on `small-ring-arch`).
+- **Per-pass sums vs whole-frame 60 fps (#267):** Summing the separate per-pass percentiles (`gpu.sky` + `gpu.terrain` + `gpu.atmosphere` + `gpu.tonemap`) gives `3.05–5.36 ms` (sum of p50s) and `5.77–7.96 ms` (sum of p95s). These are sums of separate pass percentiles rather than whole-frame GPU percentiles, and `render.frame` measures render-worker CPU work only, not presentation intervals. Because end-to-end presentation frame intervals are not recorded here (#267), whole-frame 60 fps compliance remains unconfirmed by these histograms alone.
 
 ## Full frame-time and per-pass GPU histograms
 
 | Scene | Group | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Budget |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `great-noon-walk` | thread | `render.frame` | 7313 | 0.86 | 1.02 | 1.45 | 4.29 | 3 ms (PASS) |
-| `great-noon-walk` | thread | `sim.tick` | 3840 | 0.03 | 0.09 | 0.14 | 1.22 | — |
-| `great-noon-walk` | thread | `ui.update` | 256 | 0.08 | 3.08 | 3.08 | 3.08 | — |
-| `great-noon-walk` | pass | `gpu.atmosphere` | 1827 | 0.85 | 0.94 | 1.53 | 1.54 | 1 ms (PASS) |
-| `great-noon-walk` | pass | `gpu.sky` | 1827 | 0.71 | 0.81 | 1.30 | 1.32 | 1.5 ms (PASS) |
-| `great-noon-walk` | pass | `gpu.terrain` | 1827 | 2.36 | 3.84 | 4.23 | 4.37 | 4 ms (PASS) |
-| `great-noon-walk` | pass | `gpu.tonemap` | 1828 | 0.89 | 1.00 | 1.60 | 1.64 | — |
-| `great-noon-walk` | pass | `render.encode` | 7313 | 0.83 | 0.98 | 1.43 | 4.20 | — |
-| `great-noon-walk` | pass | `render.read` | 7313 | 0.03 | 0.05 | 0.05 | 0.10 | — |
-| `great-noon-walk` | pass | `render.submit` | 7313 | 0.03 | 0.05 | 0.05 | 0.06 | — |
-| `great-noon-walk` | pass | `render.uniforms` | 7313 | 0.03 | 0.05 | 0.06 | 0.47 | — |
-| `great-dusk-climb` | thread | `render.frame` | 3957 | 0.48 | 0.97 | 1.69 | 4.05 | 3 ms (PASS) |
-| `great-dusk-climb` | thread | `sim.tick` | 2040 | 0.03 | 0.22 | 0.35 | 1.32 | — |
-| `great-dusk-climb` | thread | `ui.update` | 136 | 0.10 | 1.67 | 1.67 | 1.67 | — |
-| `great-dusk-climb` | pass | `gpu.atmosphere` | 988 | 0.87 | 1.62 | 2.25 | 2.58 | 1 ms (OVER) |
-| `great-dusk-climb` | pass | `gpu.sky` | 988 | 0.72 | 1.27 | 1.94 | 1.95 | 1.5 ms (PASS) |
-| `great-dusk-climb` | pass | `gpu.terrain` | 988 | 2.19 | 4.08 | 4.23 | 4.23 | 4 ms (OVER) |
-| `great-dusk-climb` | pass | `gpu.tonemap` | 989 | 0.94 | 1.75 | 2.61 | 2.68 | — |
-| `great-dusk-climb` | pass | `render.encode` | 3957 | 0.42 | 0.91 | 1.63 | 3.97 | — |
-| `great-dusk-climb` | pass | `render.read` | 3957 | 0.03 | 0.05 | 0.05 | 0.10 | — |
-| `great-dusk-climb` | pass | `render.submit` | 3957 | 0.03 | 0.05 | 0.05 | 0.10 | — |
-| `great-dusk-climb` | pass | `render.uniforms` | 3957 | 0.03 | 0.05 | 0.06 | 0.41 | — |
-| `orbital-sunset-pan` | thread | `render.frame` | 2639 | 0.79 | 0.94 | 1.45 | 4.06 | 3 ms (PASS) |
-| `orbital-sunset-pan` | thread | `sim.tick` | 1320 | 0.03 | 0.09 | 0.11 | 0.49 | — |
-| `orbital-sunset-pan` | thread | `ui.update` | 89 | 0.08 | 0.71 | 0.71 | 0.71 | — |
-| `orbital-sunset-pan` | pass | `gpu.atmosphere` | 658 | 0.86 | 1.22 | 1.52 | 1.57 | 1 ms (OVER) |
-| `orbital-sunset-pan` | pass | `gpu.sky` | 658 | 0.74 | 1.08 | 1.34 | 1.35 | 1.5 ms (PASS) |
-| `orbital-sunset-pan` | pass | `gpu.terrain` | 658 | 2.17 | 3.66 | 3.95 | 3.95 | 4 ms (PASS) |
-| `orbital-sunset-pan` | pass | `gpu.tonemap` | 659 | 0.91 | 1.25 | 1.60 | 1.69 | — |
-| `orbital-sunset-pan` | pass | `render.encode` | 2639 | 0.77 | 0.91 | 1.36 | 3.98 | — |
-| `orbital-sunset-pan` | pass | `render.read` | 2639 | 0.03 | 0.05 | 0.05 | 0.09 | — |
-| `orbital-sunset-pan` | pass | `render.submit` | 2639 | 0.03 | 0.05 | 0.05 | 0.05 | — |
-| `orbital-sunset-pan` | pass | `render.uniforms` | 2639 | 0.03 | 0.05 | 0.07 | 0.33 | — |
-| `small-ring-arch` | thread | `render.frame` | 3958 | 0.79 | 1.09 | 1.66 | 3.90 | 3 ms (PASS) |
-| `small-ring-arch` | thread | `sim.tick` | 1920 | 0.03 | 0.09 | 0.16 | 0.41 | — |
-| `small-ring-arch` | thread | `ui.update` | 132 | 0.08 | 0.77 | 0.77 | 0.77 | — |
-| `small-ring-arch` | pass | `gpu.atmosphere` | 988 | 1.31 | 1.39 | 1.59 | 2.25 | 1 ms (OVER) |
-| `small-ring-arch` | pass | `gpu.sky` | 988 | 1.19 | 1.28 | 1.45 | 1.53 | 1.5 ms (PASS) |
-| `small-ring-arch` | pass | `gpu.terrain` | 988 | 1.02 | 3.85 | 4.39 | 4.45 | 4 ms (PASS) |
-| `small-ring-arch` | pass | `gpu.tonemap` | 989 | 1.42 | 1.50 | 1.93 | 2.36 | — |
-| `small-ring-arch` | pass | `render.encode` | 3958 | 0.75 | 1.02 | 1.54 | 3.83 | — |
-| `small-ring-arch` | pass | `render.read` | 3958 | 0.03 | 0.05 | 0.05 | 0.09 | — |
-| `small-ring-arch` | pass | `render.submit` | 3958 | 0.03 | 0.04 | 0.04 | 0.04 | — |
-| `small-ring-arch` | pass | `render.uniforms` | 3958 | 0.03 | 0.05 | 0.06 | 0.32 | — |
+| `great-noon-walk` | thread | `main.loaf` | 1 | 58.23 | 58.23 | 58.23 | 58.23 | — |
+| `great-noon-walk` | thread | `render.frame` | 7802 | 0.73 | 1.39 | 1.91 | 3.96 | 3 ms (PASS) |
+| `great-noon-walk` | thread | `sim.tick` | 3600 | 0.03 | 0.05 | 0.09 | 0.39 | — |
+| `great-noon-walk` | thread | `ui.update` | 262 | 0.11 | 1.89 | 1.90 | 1.90 | — |
+| `great-noon-walk` | pass | `gpu.atmosphere` | 1949 | 0.70 | 1.28 | 1.78 | 2.99 | 1 ms (OVER) |
+| `great-noon-walk` | pass | `gpu.sky` | 1949 | 0.57 | 1.02 | 1.65 | 2.24 | 1.5 ms (PASS) |
+| `great-noon-walk` | pass | `gpu.terrain` | 1949 | 1.17 | 2.08 | 2.21 | 2.59 | 4 ms (PASS) |
+| `great-noon-walk` | pass | `gpu.tonemap` | 1950 | 0.78 | 1.39 | 2.32 | 3.48 | — |
+| `great-noon-walk` | pass | `render.encode` | 7802 | 0.70 | 1.29 | 1.76 | 3.88 | — |
+| `great-noon-walk` | pass | `render.read` | 7802 | 0.03 | 0.05 | 0.05 | 0.09 | — |
+| `great-noon-walk` | pass | `render.submit` | 7802 | 0.03 | 0.05 | 0.05 | 0.10 | — |
+| `great-noon-walk` | pass | `render.uniforms` | 7802 | 0.03 | 0.05 | 0.07 | 0.42 | — |
+| `great-dusk-climb` | thread | `render.frame` | 3985 | 0.31 | 1.09 | 1.85 | 10.13 | 3 ms (PASS) |
+| `great-dusk-climb` | thread | `sim.tick` | 2040 | 0.03 | 0.14 | 0.24 | 2.65 | — |
+| `great-dusk-climb` | thread | `ui.update` | 136 | 0.12 | 0.68 | 0.68 | 0.68 | — |
+| `great-dusk-climb` | pass | `gpu.atmosphere` | 995 | 1.43 | 1.68 | 2.48 | 2.74 | 1 ms (OVER) |
+| `great-dusk-climb` | pass | `gpu.sky` | 995 | 1.14 | 1.44 | 2.13 | 2.44 | 1.5 ms (PASS) |
+| `great-dusk-climb` | pass | `gpu.terrain` | 995 | 1.24 | 2.66 | 2.78 | 3.61 | 4 ms (PASS) |
+| `great-dusk-climb` | pass | `gpu.tonemap` | 996 | 1.55 | 1.80 | 2.55 | 2.85 | — |
+| `great-dusk-climb` | pass | `render.encode` | 3985 | 0.29 | 1.03 | 1.76 | 10.09 | — |
+| `great-dusk-climb` | pass | `render.read` | 3985 | 0.03 | 0.05 | 0.05 | 0.10 | — |
+| `great-dusk-climb` | pass | `render.submit` | 3985 | 0.03 | 0.05 | 0.05 | 0.10 | — |
+| `great-dusk-climb` | pass | `render.uniforms` | 3985 | 0.03 | 0.05 | 0.07 | 0.41 | — |
+| `orbital-sunset-pan` | thread | `main.loaf` | 1 | 50.74 | 50.74 | 50.74 | 50.74 | — |
+| `orbital-sunset-pan` | thread | `render.frame` | 2552 | 0.74 | 1.15 | 2.39 | 3.88 | 3 ms (PASS) |
+| `orbital-sunset-pan` | thread | `sim.tick` | 1380 | 0.03 | 0.10 | 0.14 | 0.55 | — |
+| `orbital-sunset-pan` | thread | `ui.update` | 93 | 0.11 | 0.76 | 0.76 | 0.76 | — |
+| `orbital-sunset-pan` | pass | `gpu.atmosphere` | 636 | 0.97 | 1.74 | 2.17 | 2.24 | 1 ms (OVER) |
+| `orbital-sunset-pan` | pass | `gpu.sky` | 636 | 0.85 | 1.58 | 1.93 | 2.02 | 1.5 ms (OVER) |
+| `orbital-sunset-pan` | pass | `gpu.terrain` | 636 | 1.51 | 2.77 | 2.91 | 3.27 | 4 ms (PASS) |
+| `orbital-sunset-pan` | pass | `gpu.tonemap` | 637 | 1.04 | 1.87 | 2.85 | 2.90 | — |
+| `orbital-sunset-pan` | pass | `render.encode` | 2552 | 0.72 | 1.08 | 2.27 | 3.82 | — |
+| `orbital-sunset-pan` | pass | `render.read` | 2552 | 0.03 | 0.05 | 0.05 | 0.10 | — |
+| `orbital-sunset-pan` | pass | `render.submit` | 2552 | 0.03 | 0.05 | 0.05 | 0.21 | — |
+| `orbital-sunset-pan` | pass | `render.uniforms` | 2552 | 0.03 | 0.05 | 0.07 | 0.32 | — |
+| `small-ring-arch` | thread | `main.loaf` | 1 | 50.85 | 51.09 | 51.09 | 51.09 | — |
+| `small-ring-arch` | thread | `render.frame` | 4073 | 1.32 | 3.48 | 4.54 | 15.57 | 3 ms (OVER) |
+| `small-ring-arch` | thread | `sim.tick` | 1980 | 0.03 | 0.11 | 0.17 | 2.00 | — |
+| `small-ring-arch` | thread | `ui.update` | 137 | 0.09 | 0.69 | 0.69 | 0.69 | — |
+| `small-ring-arch` | pass | `gpu.atmosphere` | 1017 | 0.95 | 1.64 | 2.35 | 2.72 | 1 ms (OVER) |
+| `small-ring-arch` | pass | `gpu.sky` | 1017 | 0.88 | 1.50 | 2.13 | 2.62 | 1.5 ms (PASS) |
+| `small-ring-arch` | pass | `gpu.terrain` | 1017 | 0.20 | 1.95 | 2.07 | 2.07 | 4 ms (PASS) |
+| `small-ring-arch` | pass | `gpu.tonemap` | 1018 | 1.02 | 1.80 | 2.69 | 2.85 | — |
+| `small-ring-arch` | pass | `render.encode` | 4073 | 1.30 | 3.46 | 4.43 | 15.54 | — |
+| `small-ring-arch` | pass | `render.read` | 4073 | 0.03 | 0.05 | 0.05 | 0.10 | — |
+| `small-ring-arch` | pass | `render.submit` | 4073 | 0.03 | 0.05 | 0.05 | 0.05 | — |
+| `small-ring-arch` | pass | `render.uniforms` | 4073 | 0.03 | 0.05 | 0.07 | 0.36 | — |
 
-## Visual inspection notes (all 10 full-resolution screenshots)
+## Visual inspection notes (all 10 full-resolution screenshots, post-`#284`)
 
-- **Clean views & open start views verified (#285, #289 / #275):** All 10 captures have zero walking-skeleton hint banner or `#skeleton-status` pill, and every ground shot opens onto open terrain, horizon, and rising arch (no foreground slope blocking the view).
-- **`great-ground`:** Pale sandy plain stretching to a flat horizon with faint green distant shore and a crisp thin vertical arch segmented by shadow-square gaps rising center-frame.
-- **`great-arch`:** Clear morning sky gradient with a crisp thin vertical arch segmented by shadow-square eclipse gaps.
-- **`orbital-ground`:** Rolling green terrain to an open horizon with the thin pale arch rising straight overhead center-frame.
+- **Clean views & all `#284` polish verified:** Zero skeleton hint or status pill; open ground/horizon/arch views across every preset; mirror-flat water (`bishop-ground`) with crisp coastal shorelines; high-contrast sunlit arches with real overview terrain/oceans (`#284` Item 4); sculpted micro-relief and calm distant horizons (`#284` Item 3).
+- **`great-ground`:** Smooth sunlit pale sand foreground stretching cleanly to a soft distant coastline horizon, with the crisp segmented ring arch rising center-frame into the blue sky.
+- **`great-arch`:** Clean blue morning sky with the vertical ring arch glowing brightly between crisp shadow-square eclipse gaps.
+- **`orbital-ground`:** Smooth organic rolling green hills to a feathered horizon under pale blue sky, with the thin pale arch rising overhead center-frame.
 - **`orbital-arch`:** Clear blue sky with a sharp thin vertical arch rising straight up center-frame.
-- **`small-ground`:** Rolling green hills with a pale sandy shoreline patch on the right, distant jagged grey/purple peaks along the right horizon, and the ring arch + symmetric rim walls rising into pale morning sky.
-- **`small-arch`:** Narrow vertical ring arch flanked by clean symmetric curved rim walls against the blue sky.
-- **`tuned-ground`:** Rolling green landscape with blue water patches along both left and right horizons and a wide faint arch rising into morning haze with a shadow-square darkening band near the top.
-- **`tuned-arch`:** Clear blue sky with the tapered ring arch rising center-frame and a shadow-square darkening band near the top.
-- **`bishop-ground`:** Pale sandy shoreline in the foreground giving way to undulating blue-teal seabed water (`#284` Item 2 flat water surface is in flight behind `#280`) and distant green hills along the horizon, with the wide translucent Bishop arch rising behind morning haze.
-- **`bishop-arch`:** Wide Bishop Ring arch sweeping cleanly overhead showing real worldgen overview landmasses/seas framed by symmetric curved rim walls.
+- **`small-ground`:** Textured rolling green terrain with a pale sandy coastal patch on the right, crisp distant grey/purple horizon peaks, and the vertical arch + symmetric rim walls clearly visible overhead.
+- **`small-arch`:** High-contrast narrow ring arch showing crisp green/blue overview landmass detail flanked by clean symmetric rim walls.
+- **`tuned-ground`:** Rolling green terrain with clean blue water inlets on both left and right horizons and a wide translucent arch + shadow-square darkening band overhead.
+- **`tuned-arch`:** Crisp tapered ring arch with distinct teal/green/sand overview patches against clear blue sky and a shadow-square darkening band near the top.
+- **`bishop-ground`:** Sculpted golden sand shoreline framing a mirror-flat teal water bay (`#284` Item 2) and distant green shore, with the wide translucent Bishop arch rising behind atmospheric haze.
+- **`bishop-arch`:** Wide Bishop Ring arch sweeping cleanly overhead with crisp real worldgen overview continents/seas and symmetric rim walls framing the sky.
 
 ## Full-resolution screenshots
 
