@@ -1,0 +1,35 @@
+{
+  "gen": "1-dev",
+  "presets": {
+    "bishop": {
+      "width": 1024,
+      "height": 32,
+      "albedo": "cb220a0d930075cf",
+      "heights": "917f58c5e9c92280"
+    },
+    "great": {
+      "width": 1024,
+      "height": 32,
+      "albedo": "024991bc2ad23b19",
+      "heights": "0b3d925aee2d211d"
+    },
+    "orbital": {
+      "width": 1024,
+      "height": 32,
+      "albedo": "2557410d6fc98a2f",
+      "heights": "74d1b6b8452de337"
+    },
+    "small": {
+      "width": 1024,
+      "height": 32,
+      "albedo": "85b5d9c51502b595",
+      "heights": "11851e650dd3293d"
+    },
+    "tuned": {
+      "width": 1024,
+      "height": 32,
+      "albedo": "b90f70f172749508",
+      "heights": "ac29ff562cbae701"
+    }
+  }
+}
