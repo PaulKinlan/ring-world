@@ -207,4 +207,67 @@ describe('network sink', () => {
     }
     expect(sink.stats.dropped).toBeGreaterThan(0);
   });
+
+  it('counts dropped records when a batch still emits valid bodies (#505)', async () => {
+    const posts: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 240,
+      fetch: async (_u, init) => {
+        posts.push(String(init?.body));
+        return new Response(null, { status: 204 });
+      },
+    });
+    const oversizedSpan: ObsRecord = {
+      k: 'span',
+      n: `huge.${'x'.repeat(300)}`,
+      th: 'render',
+      t0: 0,
+      d: 1,
+    };
+    sink.write([oversizedSpan, ev('ok1'), oversizedSpan, ev('ok2')], ctxA);
+    sink.write([oversizedSpan], ctxB);
+    sink.write([ev('ok3')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.dropped).toBe(3);
+    expect(sink.stats.sent).toBe(posts.length);
+    const received = posts.flatMap((b) => parseBatch(b).records);
+    expect(received).toEqual([ev('ok1'), ev('ok2'), ev('ok3')]);
+  });
+
+  it('drains multi-batch queues in O(N) serialisations rather than O(N^2) (#505)', async () => {
+    const posts: string[] = [];
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      maxBytes: 400,
+      fetch: async (_u, init) => {
+        posts.push(String(init?.body));
+        return new Response(null, { status: 204 });
+      },
+    });
+    // Track how many times each record's payload is JSON-serialised across all batches.
+    let serialisations = 0;
+    const count = 60;
+    const records: ObsRecord[] = Array.from({ length: count }, (_, i) => ({
+      k: 'event',
+      n: `e${i}`,
+      th: 'main',
+      t: i,
+      d: {
+        toJSON() {
+          serialisations++;
+          return { i, pad: 'x'.repeat(40) };
+        },
+      },
+    }));
+    sink.write(records, ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(posts.length).toBeGreaterThan(10);
+    expect(sink.stats.sent).toBe(posts.length);
+    expect(sink.stats.dropped).toBe(0);
+    // O(N): each record is serialised once, plus at most once more when it triggers a batch cut.
+    expect(serialisations).toBeLessThanOrEqual(count + posts.length);
+  });
 });

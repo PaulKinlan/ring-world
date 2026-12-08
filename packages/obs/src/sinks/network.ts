@@ -2,7 +2,7 @@
 // page hide (plan section 10). Records are grouped by the context they were made under,
 // so a batch never carries an address from after its records.
 import { OBS_MAX_BATCH_BYTES, type ObsContext, type ObsRecord } from '@arcward/core';
-import { splitBatches, utf8Length } from '../batch.ts';
+import { type NextBatchResult, splitBatches, takeNextBatch, utf8Length } from '../batch.ts';
 import type { Sink } from '../sink.ts';
 
 /** Records held while the network is slow; beyond this the oldest non-errors go. */
@@ -107,9 +107,9 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
         groups.shift();
         continue;
       }
-      let r: ReturnType<typeof splitBatches>;
+      let r: NextBatchResult;
       try {
-        r = splitBatches(g.ctx, g.records, opts.maxBytes);
+        r = takeNextBatch(g.ctx, g.records, opts.maxBytes);
       } catch {
         // One bad group must not block the others.
         stats.dropped += g.records.length;
@@ -117,14 +117,12 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
         groups.shift();
         continue;
       }
-      const n = r.covers[0] ?? g.records.length;
-      g.records.splice(0, n);
-      held -= n;
-      if (r.bodies.length === 0) {
-        stats.dropped += r.dropped;
-        continue;
-      }
-      return r.bodies[0];
+      g.records.splice(0, r.consumed);
+      held -= r.consumed;
+      stats.dropped += r.dropped;
+      if (g.records.length === 0) groups.shift();
+      if (r.body === undefined) continue;
+      return r.body;
     }
     return undefined;
   }

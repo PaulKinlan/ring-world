@@ -8,9 +8,14 @@ export function utf8Length(s: string): number {
     const c = s.charCodeAt(i);
     if (c < 0x80) n += 1;
     else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff) {
-      n += 4;
-      i++;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const lo = s.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        n += 4;
+        i++;
+      } else {
+        n += 3;
+      }
     } else n += 3;
   }
   return n;
@@ -47,15 +52,82 @@ export interface SplitResult {
   dropped: number;
 }
 
+export interface NextBatchResult {
+  /** First ObsBatch JSON body of at most `maxBytes`, or undefined if none fit. */
+  body: string | undefined;
+  /** Number of leading input records consumed (emitted in `body` or dropped before the cut). */
+  consumed: number;
+  /** Records dropped within the consumed prefix. */
+  dropped: number;
+}
+
+function batchEnvelope(ctx: ObsContext): { head: string; tail: string; base: number } {
+  const head = `{"v":1,"ctx":${safeJson(ctx) ?? '{}'},"records":[`;
+  const tail = ']}';
+  return { head, tail, base: utf8Length(head) + utf8Length(tail) };
+}
+
+function fitRecord(
+  rec: ObsRecord,
+  base: number,
+  maxBytes: number,
+): { json: string; len: number } | undefined {
+  // A record whose data cannot be serialised (cycles) or is too big loses its data.
+  let json = safeJson(rec);
+  let len = json === undefined ? Number.POSITIVE_INFINITY : utf8Length(json);
+  if (json === undefined || base + len > maxBytes) {
+    json = safeJson(shrink(rec));
+    len = json === undefined ? Number.POSITIVE_INFINITY : utf8Length(json);
+    if (json === undefined || base + len > maxBytes) return undefined;
+  }
+  return { json, len };
+}
+
+/** Builds only the first ObsBatch JSON body from the front of `records`. */
+export function takeNextBatch(
+  ctx: ObsContext,
+  records: readonly ObsRecord[],
+  maxBytes: number = OBS_MAX_BATCH_BYTES,
+): NextBatchResult {
+  const { head, tail, base } = batchEnvelope(ctx);
+  if (!(base < maxBytes)) {
+    return { body: undefined, consumed: records.length, dropped: records.length };
+  }
+  const parts: string[] = [];
+  let size = base;
+  let dropped = 0;
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    if (!rec) continue;
+    const fitted = fitRecord(rec, base, maxBytes);
+    if (!fitted) {
+      dropped++;
+      continue;
+    }
+    const sep = parts.length > 0 ? 1 : 0;
+    if (size + sep + fitted.len > maxBytes) {
+      return { body: head + parts.join(',') + tail, consumed: i, dropped };
+    }
+    size += sep + fitted.len;
+    parts.push(fitted.json);
+  }
+  return {
+    body: parts.length > 0 ? head + parts.join(',') + tail : undefined,
+    consumed: records.length,
+    dropped,
+  };
+}
+
 /** Splits records into ObsBatch JSON bodies of at most `maxBytes` each, in order. */
 export function splitBatches(
   ctx: ObsContext,
   records: readonly ObsRecord[],
   maxBytes: number = OBS_MAX_BATCH_BYTES,
 ): SplitResult {
-  const head = `{"v":1,"ctx":${safeJson(ctx) ?? '{}'},"records":[`;
-  const tail = ']}';
-  const base = utf8Length(head) + utf8Length(tail);
+  const { head, tail, base } = batchEnvelope(ctx);
+  if (!(base < maxBytes)) {
+    return { bodies: [], covers: [], dropped: records.length };
+  }
   const bodies: string[] = [];
   const covers: number[] = [];
   let dropped = 0;
@@ -65,27 +137,21 @@ export function splitBatches(
   let lastCut = 0;
   for (const rec of records) {
     consumed++;
-    // A record whose data cannot be serialised (cycles) or is too big loses its data.
-    let json = safeJson(rec);
-    let len = json === undefined ? Number.POSITIVE_INFINITY : utf8Length(json);
-    if (json === undefined || base + len > maxBytes) {
-      json = safeJson(shrink(rec));
-      len = json === undefined ? Number.POSITIVE_INFINITY : utf8Length(json);
-      if (json === undefined || base + len > maxBytes) {
-        dropped++;
-        continue;
-      }
+    const fitted = fitRecord(rec, base, maxBytes);
+    if (!fitted) {
+      dropped++;
+      continue;
     }
     const sep = parts.length > 0 ? 1 : 0;
-    if (size + sep + len > maxBytes) {
+    if (size + sep + fitted.len > maxBytes) {
       bodies.push(head + parts.join(',') + tail);
       covers.push(consumed - 1 - lastCut);
       lastCut = consumed - 1;
       parts = [];
       size = base;
     }
-    size += (parts.length > 0 ? 1 : 0) + len;
-    parts.push(json);
+    size += (parts.length > 0 ? 1 : 0) + fitted.len;
+    parts.push(fitted.json);
   }
   if (parts.length > 0) {
     bodies.push(head + parts.join(',') + tail);

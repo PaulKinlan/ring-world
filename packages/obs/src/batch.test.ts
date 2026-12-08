@@ -1,7 +1,7 @@
 import type { ObsContext, ObsRecord } from '@arcward/core';
 import { OBS_MAX_BATCH_BYTES } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { parseBatch, splitBatches, utf8Length } from './batch.ts';
+import { parseBatch, splitBatches, takeNextBatch, utf8Length } from './batch.ts';
 
 const ctx: ObsContext = {
   build: 'test',
@@ -25,6 +25,23 @@ function spans(n: number): ObsRecord[] {
 describe('utf8Length', () => {
   it('matches TextEncoder', () => {
     for (const s of ['abc', 'é', '環', '🪐 ring', '']) {
+      expect(utf8Length(s)).toBe(new TextEncoder().encode(s).length);
+    }
+  });
+
+  it('matches TextEncoder for lone high and low surrogates (#505)', () => {
+    const cases = [
+      '\uD83E',
+      'a\uD83E',
+      '\uD83Ea',
+      '\uD83E環',
+      '\uD83E\uD83E\uDE90',
+      '\uD83E\uD83E環',
+      '\uDE90',
+      '\uDE90\uD83E',
+      '\uDE90a',
+    ];
+    for (const s of cases) {
       expect(utf8Length(s)).toBe(new TextEncoder().encode(s).length);
     }
   });
@@ -67,5 +84,46 @@ describe('splitBatches', () => {
     expect(dropped).toBe(0);
     const r = parseBatch(bodies[0] ?? '').records[0];
     expect(r).toMatchObject({ k: 'error', msg: 'boom', d: { truncated: true } });
+  });
+});
+
+describe('takeNextBatch', () => {
+  it('accounts for dropped records only within the consumed prefix (#505)', () => {
+    const oversized = (name: string): ObsRecord => ({
+      k: 'span',
+      n: `${name}.${'x'.repeat(300)}`,
+      th: 'render',
+      t0: 0,
+      d: 1,
+    });
+    const ok = (name: string): ObsRecord => ({ k: 'event', n: name, th: 'main', t: 1 });
+    // maxBytes fits the envelope + one small event, not two, and never fits oversized.
+    const maxBytes = 210;
+    const queue: ObsRecord[] = [
+      oversized('bad1'),
+      ok('a'),
+      oversized('bad2'),
+      ok('b'),
+      oversized('bad3'),
+    ];
+
+    const first = takeNextBatch(ctx, queue, maxBytes);
+    expect(first.body).toBeDefined();
+    expect(parseBatch(first.body ?? '').records).toEqual([ok('a')]);
+    // Consumes bad1, a, and bad2 (stopped before b because a+b overflows).
+    expect(first.consumed).toBe(3);
+    expect(first.dropped).toBe(2);
+
+    const rest = queue.slice(first.consumed);
+    const second = takeNextBatch(ctx, rest, maxBytes);
+    expect(second.body).toBeDefined();
+    expect(parseBatch(second.body ?? '').records).toEqual([ok('b')]);
+    expect(second.consumed).toBe(2);
+    expect(second.dropped).toBe(1);
+  });
+
+  it('drops all records cleanly when maxBytes cannot even fit the envelope', () => {
+    const res = takeNextBatch(ctx, spans(3), 10);
+    expect(res).toEqual({ body: undefined, consumed: 3, dropped: 3 });
   });
 });
