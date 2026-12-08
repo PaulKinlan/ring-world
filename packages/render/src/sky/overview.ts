@@ -180,8 +180,9 @@ export function generateStandInOverview(
 const f32View = new Float32Array(1);
 const u32View = new Uint32Array(f32View.buffer);
 
-/** Converts a finite float32 number to IEEE 754 binary16 (Uint16) for `r16float` textures. */
+/** Converts a float32 number to IEEE 754 binary16 (Uint16) for `r16float` textures. */
 export function float32ToFloat16(val: number): number {
+  if (!Number.isFinite(val)) return 0;
   f32View[0] = val;
   const x = u32View[0] ?? 0;
   const sign = (x >>> 16) & 0x8000;
@@ -190,14 +191,19 @@ export function float32ToFloat16(val: number): number {
 
   if (exp <= 0) {
     if (exp < -10) return sign;
-    const m = (mant | 0x00800000) >>> (14 - exp);
-    return sign | m;
+    const shift = 14 - exp;
+    // Round-to-nearest; if mantissa overflows 0x03ff -> 0x0400, it carries cleanly into exp = 1.
+    const sub = ((mant | 0x00800000) + (1 << (shift - 1))) >>> shift;
+    return sign | sub;
   }
   if (exp >= 31) {
     // Clamp overflow to max finite half (65504) rather than Inf, keeping shaders NaN-free.
     return sign | 0x7bff;
   }
-  return sign | (exp << 10) | ((mant + 0x00001000) >>> 13);
+  // Add rounded mantissa to shifted exponent so 0x0400 carries cleanly into exponent bits.
+  const combined = (exp << 10) + ((mant + 0x00001000) >>> 13);
+  if (combined >= 0x7c00) return sign | 0x7bff;
+  return sign | combined;
 }
 
 /**

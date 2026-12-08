@@ -11,7 +11,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
-import { SKY_ATMOS_WGSL } from './atmosphere.ts';
+import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
 import { writeSkyCameraUniforms } from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
 import {
@@ -236,13 +236,7 @@ export class SkyPass implements RenderPass {
     }
 
     // Precision rule 5: compute all dimensionless camera ratios in float64 on CPU (zero allocations).
-    const verticalTau = Math.min(
-      2.5,
-      Math.max(
-        0.005,
-        Math.max(0, ctx.ring.atmosphere.haze) * Math.max(0, ctx.ring.atmosphere.density),
-      ),
-    );
+    const verticalTau = skyVerticalTau(ctx.ring);
     const d = this.#uniformData;
     writeSkyCameraUniforms(
       ctx.ring,

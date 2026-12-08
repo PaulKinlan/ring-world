@@ -76,8 +76,17 @@ Implemented the full-screen analytic sky pass (`order = 100`, `name = 'sky'`, ga
 - **Errors reported:** none.
 - **Visual inspection:** All 9 full-resolution 1920×1080 screenshots (`great-noon`, `great-edge-eclipse`, `great-night`, `orbital-noon`, `orbital-dusk`, `tuned-noon`, `tuned-night`, `small-noon`, `small-dusk`) visually inspected against `assets/concepts/sky-from-the-ground/stills/`. Note: `gpu.sky` timestamp readings quantise to `0.000 ms` under Chrome's default 100 µs timestamp rounding (confirming well under 0.1 ms on Apple Silicon; an additional check on a lower-end integrated GPU can still be run if desired).
 
+## Copilot round-1 review fixes (all 6 addressed + verified on Apple Metal 3)
+
+1. **Vacuum rings optical depth (`atmosphere.ts`, `pass.ts`):** Removed the `0.005` floor via shared `skyVerticalTau(ring)` so `density = 0` or `haze = 0` gives exact `verticalTau = 0`, `transmittance = 1`, zero in-scatter (regression test in `atmosphere.test.ts`).
+2. **Direct `@arcward/light` integration (`light-compat.ts`, `pass.ts`):** After PR #123 merged to `main`, switched `SKY_SHADER_WGSL`, `packSkyLightBlock`, `skyDayLengthS`, and `skyLightFill` directly to `@arcward/light`'s `lightWgsl` (`lightSampleAtVec4`), `lightUniforms`, `lightAtInto`, and `dayLengthS` so sky and CPU lighting are 100% identical.
+3. **Float16 mantissa carry (`overview.ts`, `overview.test.ts`):** Fixed `float32ToFloat16` to add `(mant + 0x1000) >>> 13` into `exp << 10` (with overflow clamped to `0x7bff` and non-finite guarded to `0`), plus regression tests for `2047.75 -> 0x6800`, `-2047.75 -> 0xe800`, `1.9999 -> 0x4000`, `65520 -> 0x7bff`, `NaN -> 0x0000`.
+4. **Cancellation-free far-shell airmass (`geometry.ts`, `geometry.test.ts`, `sky.wgsl`):** Replaced float32 `tEnd - tReenter` subtraction with the rationalized identity `m2 = (1 - hHit/air) * (2 - air - hHit) / (sqHit + sqAir)`, plus `airPathAirmassesF32` regression tests at great-ring zenith (`m2 = 1.0 ± 1e-4`), 30° elevation (`m2 = 2.0 ± 2e-3`), and 100 km altitude.
+5. **Central star across-ring offset (`sky.wgsl`, `geometry.ts`, `geometry.test.ts`):** Computed central star direction & apparent angular radius from full 3D vector `toStar = (0, -u0OverR, rc)` (and centred corona azimuth on `starAxisDir`), matching `@arcward/light` and aligning disc & eclipse silhouette even at `u = ±W/2` (regression test `centralStarVector`).
+6. **Workbench startup failure hook (`workbench.ts`):** Installed `window.__wb` before `await renderer.start()` so unavailable-adapter failures report `fatal` immediately to `render-sky.ts` instead of timing out for 30 s.
+- Re-verified after all 6 fixes: 42/42 tests passed (`geometry.test.ts` 10/10, `atmosphere.test.ts` 4/4, `overview.test.ts` 2/2, `pass.browser.test.ts` 6/6, `renderer.browser.test.ts` 5/5 + render-core Node tests), Biome/tsc/boundaries 0 errors/warnings, and real-GPU `apple metal-3` check at 1920×1080: **2,318.2 fps** (`0.43 ms/frame`, `gpu.sky` `0.000 ms`, `render.frame` p50 `0.245 ms`, 0 errors).
+
 ## Left for later
 
-- Swap `SKY_LIGHT_WGSL` / `packSkyLightBlock` in `light-compat.ts` to import `lightWgsl` (`lightSampleAtVec4`) and `lightUniforms` directly from `@arcward/light` once PR #123 merges and `walking-skeleton` wires `renderer.uniforms.lightFill`.
 - Wire `worldgen-overview` job results to `SkyPass.uploadOverview()` in Wave 4 / `walking-skeleton`.
-- Remove `export const flag = 'render-sky'` in `m1-integration` (after `#140` isolates `renderer.browser.test.ts`).
+- Remove `export const flag = 'render-sky'` in `m1-integration` (`#140` is already merged!).

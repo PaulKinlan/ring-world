@@ -50,7 +50,13 @@ describe('sky stand-in overview & texture helpers', () => {
     expect(float32ToFloat16(0)).toBe(0x0000);
     expect(float32ToFloat16(1)).toBe(0x3c00);
     expect(float32ToFloat16(-2)).toBe(0xc000);
-    // Overflow clamps to max finite (0x7bff) rather than Inf (0x7c00)
+    // Mantissa rounding carry into exponent: 2047.75 rounds to 2048 (exp=26, mant=0 -> 0x6800)
+    expect(float32ToFloat16(2047.75)).toBe(0x6800);
+    expect(float32ToFloat16(-2047.75)).toBe(0xe800);
+    expect(float32ToFloat16(1.9999)).toBe(0x4000);
+    // Rounding overflow past 65504 clamps to max finite (0x7bff) rather than Inf (0x7c00)
+    expect(float32ToFloat16(65520)).toBe(0x7bff);
     expect(float32ToFloat16(1e9)).toBe(0x7bff);
+    expect(float32ToFloat16(Number.NaN)).toBe(0x0000);
   });
 });

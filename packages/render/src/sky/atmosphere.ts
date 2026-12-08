@@ -14,12 +14,19 @@ export interface SkyAtmosParams {
   readonly haze: number;
 }
 
+/** Extracts clamped vertical optical depth (`haze * density`), preserving 0 for vacuum rings. */
+export function skyVerticalTau(ring: RingSpec): number {
+  const density = Math.max(0, ring.atmosphere.density);
+  const haze = Math.max(0, ring.atmosphere.haze);
+  return Math.min(2.5, Math.max(0, haze * density));
+}
+
 /** Extracts clamped atmosphere parameters for one ring. */
 export function skyAtmosParams(ring: RingSpec): SkyAtmosParams {
   const density = Math.max(0, ring.atmosphere.density);
   const haze = Math.max(0, ring.atmosphere.haze);
   return {
-    verticalTau: Math.min(2.5, Math.max(0.005, haze * density)),
+    verticalTau: skyVerticalTau(ring),
     tintRGB: ring.atmosphere.tintRGB,
     density,
     haze,

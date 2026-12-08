@@ -7,9 +7,11 @@ import { TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   airPathAirmasses,
+  airPathAirmassesF32,
   archApparentWidthRad,
   archDistanceM,
   archElevationRad,
+  centralStarVector,
   intersectPlateRing,
   intersectRimWalls,
   intersectRing,
@@ -264,6 +266,52 @@ describe('rim walls, high altitude (2 m to 100,000 km), atmosphere paths, plates
     const downAir = airPathAirmasses(inSpace, 0, 0, -1, downHit?.tRadius ?? 1e9, 1e9, true);
     expect(downAir.m1).toBe(0);
     expect(downAir.m2).toBeCloseTo(1.0, 4);
+
+    // Float32 cancellation regression (Copilot #139): at the great-ring zenith, airOverR ~ 1.96e-7
+    // is smaller than float32 ULP at t = 2.0 (2.38e-7), so naive tEnd - tReenter jumps in 0.61 steps.
+    // The rationalized far-shell formula must keep f32 m2 accurate across zenith, 30°, and 100 km.
+    const onGround2m = makeSkyCameraSetup(great, 0, 0, 0, 2);
+    const f32Zenith = airPathAirmassesF32(
+      onGround2m,
+      0,
+      1,
+      intersectRingF32(onGround2m, 0, 0, 1)?.tRadius ?? 2,
+      1e20,
+      true,
+    );
+    expect(Math.abs(f32Zenith.m2 - 1.0)).toBeLessThan(1e-4);
+
+    const f32El30 = airPathAirmassesF32(
+      onGround2m,
+      Math.cos(el),
+      Math.sin(el),
+      intersectRingF32(onGround2m, Math.cos(el), 0, Math.sin(el))?.tRadius ?? 1,
+      1e20,
+      true,
+    );
+    expect(Math.abs(f32El30.m2 - 2.0)).toBeLessThan(2e-3);
+
+    const f32Space = airPathAirmassesF32(
+      inSpace,
+      0,
+      -1,
+      intersectRingF32(inSpace, 0, 0, -1)?.tRadius ?? 1,
+      1e20,
+      true,
+    );
+    expect(f32Space.m1).toBe(0);
+    expect(Math.abs(f32Space.m2 - 1.0)).toBeLessThan(1e-4);
+  });
+
+  it('tilts the central star direction toward u = 0 when camera is offset toward a rim wall', () => {
+    const great = skyPresetById('great').spec;
+    const atRim = makeSkyCameraSetup(great, 0, 0, great.widthM * 0.5, 100);
+    const star = centralStarVector(atRim);
+    const expectedAngle = Math.atan2(-great.widthM * 0.5, great.radiusM - 100);
+    // ~-0.00523 rad (~-0.30°), larger than the star's 0.27° radius and matching @arcward/light.
+    expect(Math.atan2(star.dir[1], star.dir[2])).toBeCloseTo(expectedAngle, 9);
+    expect(star.dir[1]).toBeLessThan(-0.005);
+    expect(star.distRadius).toBeGreaterThan(1 - 1e-6);
   });
 
   it('aligns shadow plate zenith intersection with light phase and turns starfield inertially', () => {

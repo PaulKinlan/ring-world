@@ -44,6 +44,25 @@ describe('sky shared atmosphere model', () => {
     );
   });
 
+  it('preserves zero optical depth for vacuum rings (density = 0 or haze = 0)', () => {
+    const base = skyPresetById('great').spec;
+    const vacDensity = skyAtmosParams({
+      ...base,
+      atmosphere: { ...base.atmosphere, density: 0, haze: 0.3 },
+    });
+    expect(vacDensity.verticalTau).toBe(0);
+    expect(atmosTransmittance(1000, vacDensity.verticalTau)).toBe(1);
+    const scatter = evalNearAtmosphere(0, base.atmosphere.tintRGB, base.star.colorRGB, 1, 0, 1);
+    expect(scatter.transmittance).toBe(1);
+    expect(scatter.inScatter).toEqual([0, 0, 0]);
+
+    const vacHaze = skyAtmosParams({
+      ...base,
+      atmosphere: { ...base.atmosphere, density: 1, haze: 0 },
+    });
+    expect(vacHaze.verticalTau).toBe(0);
+  });
+
   it('produces thin blue far-arch limb scattering when lit and none in deep shadow', () => {
     const tint: [number, number, number] = [0.175, 0.41, 1];
     const star: [number, number, number] = [1, 0.9, 0.85];

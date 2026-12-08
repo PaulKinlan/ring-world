@@ -404,6 +404,8 @@ export function rimWallPlaneDistance(setup: SkyCameraSetup, dy: number): number 
 /**
  * Computes optical airmasses (path length / airOverR) through the near air shell (`m1`)
  * and the far air shell over an inner ring/wall hit (`m2`), matching sky.wgsl.
+ * Uses the cancellation-free identity `(tHit - tAir) / airOverR = (1 - hHit/air) * (2 - air - hHit) / (sqHit + sqAir)`
+ * so float32 stays accurate even at the great-ring zenith (`airOverR ~ 1.96e-7`).
  */
 export function airPathAirmasses(
   setup: SkyCameraSetup,
@@ -413,6 +415,7 @@ export function airPathAirmasses(
   tEnd: number,
   tWallPlane: number,
   hitInnerOrWall: boolean,
+  wallHOverR = 0,
 ): AirPathAirmasses {
   const air = setup.airOverR;
   if (air <= 0) return { m1: 0, m2: 0 };
@@ -422,40 +425,123 @@ export function airPathAirmasses(
   const cAir = setup.cAir;
   const disc = b * b - a * cAir;
 
-  let l1 = 0;
-  let l2 = 0;
+  let m1 = 0;
+  let m2 = 0;
+
+  const farShellAirmass = (sqAir: number): number => {
+    const hHit = Math.max(0, wallHOverR);
+    if (hHit >= air) return 0;
+    const remFrac = 1 - hHit / air;
+    const cHit = setup.cCyl - hHit * (2 - hHit);
+    const sqHit = Math.sqrt(Math.max(b * b + a * cHit, 0));
+    return (remFrac * (2 - air - hHit)) / Math.max(sqHit + sqAir, 1e-12);
+  };
 
   if (setup.eh >= 0 && setup.eh < air && Math.abs(setup.u0Norm) <= 1) {
     // Camera is inside the local atmosphere slab.
     if (b <= 0 || disc <= 0 || a <= 1e-24) {
-      l1 = Math.min(tEnd, tWallPlane);
+      m1 = Math.min(tEnd, tWallPlane) / air;
     } else {
       const sd = Math.sqrt(disc);
       const tExit = cAir / Math.max(b + sd, 1e-30);
       const tReenter = (b + sd) / a;
-      l1 = Math.min(tExit, Math.min(tEnd, tWallPlane));
+      m1 = Math.min(tExit, Math.min(tEnd, tWallPlane)) / air;
       if (hitInnerOrWall && tEnd > tReenter) {
-        l2 = tEnd - tReenter;
+        m2 = farShellAirmass(sd);
       }
     }
   } else if (hitInnerOrWall && a > 1e-24 && disc >= 0) {
     // Camera is in vacuum above the atmosphere (or outside the ring): only far-shell air exists.
     const sd = Math.sqrt(disc);
-    if (cAir <= 0) {
-      // Camera inside the vacuum cavity (air <= eh < 2 - air): single positive entry root.
-      const tEnter = b >= 0 ? (b + sd) / a : -cAir / Math.max(sd - b, 1e-30);
-      if (tEnd > tEnter) l2 = tEnd - tEnter;
-    } else if (b > 0) {
-      // Camera outside the cylinder (eh >= 2 - air) hitting the far inner surface through the ring.
-      const tReenter = (b + sd) / a;
-      if (tEnd > tReenter) l2 = tEnd - tReenter;
+    if (cAir <= 0 || b > 0) {
+      m2 = farShellAirmass(sd);
     }
   }
 
   return {
-    m1: Math.max(0, l1 / air),
-    m2: Math.max(0, l2 / air),
+    m1: Math.max(0, m1),
+    m2: Math.max(0, m2),
   };
+}
+
+/**
+ * Float32 simulation of the exact WGSL `airPathAirmasses` arithmetic, verifying zero
+ * catastrophic cancellation for the far air shell at great-ring scale (`airOverR ~ 1.96e-7`).
+ */
+export function airPathAirmassesF32(
+  setup: SkyCameraSetup,
+  dxIn: number,
+  dzIn: number,
+  tEndIn: number,
+  tWallPlaneIn: number,
+  hitInnerOrWall: boolean,
+  wallHOverRIn = 0,
+): AirPathAirmasses {
+  const f = Math.fround;
+  const air = f(setup.airOverR);
+  if (air <= 0) return { m1: 0, m2: 0 };
+  const dx = f(dxIn);
+  const dz = f(dzIn);
+  const rc = f(setup.rc);
+  const eh = f(setup.eh);
+  const cCyl = f(setup.cCyl);
+  const cAir = f(setup.cAir);
+  const u0Norm = f(setup.u0Norm);
+  const tEnd = f(tEndIn);
+  const tWallPlane = f(tWallPlaneIn);
+  const wallHOverR = f(wallHOverRIn);
+
+  const a = f(f(dx * dx) + f(dz * dz));
+  const b = f(rc * dz);
+  const disc = f(f(b * b) - f(a * cAir));
+
+  let m1 = 0;
+  let m2 = 0;
+
+  const farShell = (sd: number): number => {
+    const hHit = f(Math.max(0, wallHOverR));
+    if (hHit >= air) return 0;
+    const remFrac = f(1 - f(hHit / air));
+    const cHit = f(cCyl - f(hHit * f(2 - hHit)));
+    const sqHit = f(Math.sqrt(Math.max(f(f(b * b) + f(a * cHit)), 0)));
+    return f(f(remFrac * f(f(2 - air) - hHit)) / Math.max(f(sqHit + sd), 1e-12));
+  };
+
+  if (eh >= 0 && eh < air && Math.abs(u0Norm) <= 1) {
+    if (b <= 0 || disc <= 0 || a <= 1e-12) {
+      m1 = f(Math.min(tEnd, tWallPlane) / air);
+    } else {
+      const sd = f(Math.sqrt(disc));
+      const tExit = f(cAir / Math.max(f(b + sd), 1e-30));
+      const tReenter = f(f(b + sd) / a);
+      m1 = f(Math.min(tExit, Math.min(tEnd, tWallPlane)) / air);
+      if (hitInnerOrWall && tEnd > tReenter) {
+        m2 = farShell(sd);
+      }
+    }
+  } else if (hitInnerOrWall && a > 1e-12 && disc >= 0) {
+    const sd = f(Math.sqrt(disc));
+    if (cAir <= 0 || b > 0) {
+      m2 = farShell(sd);
+    }
+  }
+
+  return { m1: Math.max(0, m1), m2: Math.max(0, m2) };
+}
+
+/**
+ * Full 3D unit direction and dimensionless distance from camera to central star at `(0, 0, R)`
+ * in local camera coordinates: `(0, -u0OverR, rc)`. Matches `@arcward/light` at any `u` offset.
+ */
+export function centralStarVector(setup: SkyCameraSetup): {
+  readonly dir: readonly [number, number, number];
+  readonly distRadius: number;
+} {
+  const y = -setup.u0OverR;
+  const z = setup.rc;
+  const dist = Math.hypot(y, z);
+  const inv = 1 / Math.max(dist, 1e-12);
+  return { dir: [0, y * inv, z * inv], distRadius: dist };
 }
 
 /**

@@ -374,33 +374,6 @@ export async function mountSkyWorkbench(): Promise<void> {
   renderControls();
   applyHudVisibility();
 
-  try {
-    await renderer.start();
-    new ResizeObserver(resize).observe(canvas);
-    resize();
-    applySpec(state.spec);
-    if (
-      q.get('light') === 'orbital' ||
-      q.get('light') === 'artificial' ||
-      q.get('light') === 'squares'
-    ) {
-      applySpec(withLightKind(state.spec, q.get('light') as 'squares' | 'orbital' | 'artificial'));
-      renderControls();
-    }
-    syncView();
-    // Wait briefly until sky pass finishes async pipeline creation.
-    const waitEnd = performance.now() + 10_000;
-    while (!renderer.stats.passes.includes('sky') && performance.now() < waitEnd) {
-      await new Promise((res) => setTimeout(res, 10));
-    }
-    ready = renderer.stats.passes.includes('sky');
-  } catch (e) {
-    fatalReason = e instanceof Error ? e.message : String(e);
-    errEl.textContent = `WebGPU unavailable: ${fatalReason}`;
-    errEl.style.display = 'block';
-    return;
-  }
-
   // --- Frame loop & live HUD ---
   let lastMs = performance.now();
   let fps = 0;
@@ -436,31 +409,8 @@ export async function mountSkyWorkbench(): Promise<void> {
     statsEl.textContent = lines.join('\n');
   };
 
-  const loop = (now: number) => {
-    const dt = Math.min(0.1, Math.max(0, (now - lastMs) / 1000));
-    lastMs = now;
-    if (state.playing) {
-      state.timeFrac = (state.timeFrac + dt / 40) % 1;
-      timeInput.value = state.timeFrac.toFixed(4);
-      timeVal.textContent = `${Math.round(state.timeFrac * 100)}%`;
-    }
-    if (state.panRadPerSec !== 0) {
-      state.yaw = (state.yaw + state.panRadPerSec * dt) % (2 * Math.PI);
-    }
-    syncView();
-    renderer.frame(now);
-    fpsFrames++;
-    if (now - fpsStamp >= 500) {
-      fps = Math.round((fpsFrames * 1000) / (now - fpsStamp));
-      fpsFrames = 0;
-      fpsStamp = now;
-      updateHud();
-    }
-    requestAnimationFrame(loop);
-  };
-  requestAnimationFrame(loop);
-
-  // Automation hook for tools/bench/gpu-checks/render-sky.ts.
+  // Install automation hook BEFORE awaiting renderer.start() so startup failures report
+  // fatalReason immediately instead of timing out tools/bench/gpu-checks/render-sky.ts.
   Object.assign(globalThis, {
     __wb: {
       stats: () => ({
@@ -509,4 +459,58 @@ export async function mountSkyWorkbench(): Promise<void> {
       },
     },
   });
+
+  try {
+    await renderer.start();
+    new ResizeObserver(resize).observe(canvas);
+    resize();
+    applySpec(state.spec);
+    if (
+      q.get('light') === 'orbital' ||
+      q.get('light') === 'artificial' ||
+      q.get('light') === 'squares'
+    ) {
+      applySpec(withLightKind(state.spec, q.get('light') as 'squares' | 'orbital' | 'artificial'));
+      renderControls();
+    }
+    syncView();
+    // Wait briefly until sky pass finishes async pipeline creation.
+    const waitEnd = performance.now() + 10_000;
+    while (!renderer.stats.passes.includes('sky') && performance.now() < waitEnd) {
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    ready = renderer.stats.passes.includes('sky');
+    if (!ready && !fatalReason) {
+      fatalReason = 'sky pass did not initialise within 10 s';
+    }
+  } catch (e) {
+    fatalReason = e instanceof Error ? e.message : String(e);
+    errEl.textContent = `WebGPU unavailable: ${fatalReason}`;
+    errEl.style.display = 'block';
+    return;
+  }
+
+  const loop = (now: number) => {
+    const dt = Math.min(0.1, Math.max(0, (now - lastMs) / 1000));
+    lastMs = now;
+    if (state.playing) {
+      state.timeFrac = (state.timeFrac + dt / 40) % 1;
+      timeInput.value = state.timeFrac.toFixed(4);
+      timeVal.textContent = `${Math.round(state.timeFrac * 100)}%`;
+    }
+    if (state.panRadPerSec !== 0) {
+      state.yaw = (state.yaw + state.panRadPerSec * dt) % (2 * Math.PI);
+    }
+    syncView();
+    renderer.frame(now);
+    fpsFrames++;
+    if (now - fpsStamp >= 500) {
+      fps = Math.round((fpsFrames * 1000) / (now - fpsStamp));
+      fpsFrames = 0;
+      fpsStamp = now;
+      updateHud();
+    }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
 }

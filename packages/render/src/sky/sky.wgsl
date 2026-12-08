@@ -274,10 +274,16 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let hitInnerOrWall = (hitWall && wallCov > 0.5) || (hitRing && !hitOuter);
 
   // --- 3. Air path airmasses through near slab (m1) and far arch air shell (m2) ---
+  // Cancellation-free far-shell identity:
+  //   (tHit - tAirBoundary) / airOverR = (1 - hHit/air) * (2 - air - hHit) / (sqHit + sqAir)
+  // Avoids f32 catastrophic subtraction when airOverR ~ 1.96e-7 on a great ring.
   var m1: f32 = 0.0;
   var m2: f32 = 0.0;
   if (airOverR > 0.0) {
     let discAir = b * b - a * cAir;
+    let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
+    let farRemFrac = max(0.0, 1.0 - hHit / airOverR);
+    let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
     if (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0) {
       if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
         m1 = min(tEnd, tWallPlane) / airOverR;
@@ -287,21 +293,13 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
         let tReenter = (b + sd) / a;
         m1 = min(tExit, min(tEnd, tWallPlane)) / airOverR;
         if (hitInnerOrWall && tEnd > tReenter) {
-          m2 = (tEnd - tReenter) / airOverR;
+          m2 = (farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12);
         }
       }
     } else if (hitInnerOrWall && a > 1e-12 && discAir >= 0.0) {
       let sd = sqrt(discAir);
-      if (cAir <= 0.0) {
-        let tEnter = select((-cAir) / max(sd - b, 1e-30), (b + sd) / a, b >= 0.0);
-        if (tEnd > tEnter) {
-          m2 = (tEnd - tEnter) / airOverR;
-        }
-      } else if (b > 0.0) {
-        let tReenter = (b + sd) / a;
-        if (tEnd > tReenter) {
-          m2 = (tEnd - tReenter) / airOverR;
-        }
+      if (cAir <= 0.0 || b > 0.0) {
+        m2 = (farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12);
       }
     }
   }
@@ -431,13 +429,16 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   var warmth: f32 = 0.0;
 
   if (lightKind < 0.5) {
-    // Scheme A: Central star at the ring axis + inner ring of orbiting shadow plates.
-    let starAxisDir = normalize(vec3<f32>(0.0, 0.0, select(1.0, -1.0, rc < 0.0)));
+    // Scheme A: Central star at (0, -u0OverR, rc) + inner ring of orbiting shadow plates.
+    // Includes camera across-ring offset u0OverR so the disc aligns with eclipse plates even at the rim.
+    let toStar = vec3<f32>(0.0, -u0OverR, rc);
+    let starDist = length(toStar);
+    let starAxisDir = toStar / max(starDist, 1e-5);
     let cosStar = clamp(dot(dir, starAxisDir), -1.0, 1.0);
     sunCos = cosStar;
     let ang = acos(cosStar);
-    // Angular radius as seen from current camera distance |rc| * R.
-    let effAlpha = clamp(starAlpha / max(abs(rc), 0.05), 1e-5, 0.45);
+    // Angular radius as seen from current camera distance starDist * R.
+    let effAlpha = clamp(starAlpha / max(starDist, 0.05), 1e-5, 0.45);
 
     let count = light1.x;
     let pOverR = light1.y;
@@ -526,8 +527,9 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let dayGlare = (exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45 + 0.009 / (ang + 0.012)) *
       localLight.sunVisible;
 
-    // Asymmetric solar corona halo & subtle equatorial streamers during eclipse.
-    let az = atan2(dir.y, dir.x);
+    // Asymmetric solar corona halo & subtle equatorial streamers centred on starAxisDir.
+    let cOff = dir - starAxisDir * cosStar;
+    let az = atan2(cOff.y, cOff.x);
     let streamers = 0.82 + 0.16 * cos(az * 2.0 - 0.5) + 0.09 * sin(az * 5.0 + 1.1) + 0.05 * cos(az * 9.0 - 0.8);
     let radial = max(ang - effAlpha * 0.92, 0.0);
     let coronaRadial = exp(-radial / (effAlpha * 3.8)) * 0.85 + exp(-radial / (effAlpha * 14.0)) * 0.12;
