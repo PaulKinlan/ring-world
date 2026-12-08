@@ -52,6 +52,10 @@ export const LAND_MOISTURE_FLOOR = 0.06;
 export const LAPSE_C_PER_M = 0.0065;
 /** Mean sea-level temperature the builders aim for, °C, before the per-ring offset. */
 export const BASE_SEA_LEVEL_TEMP_C = 14;
+/** Onshore flow across the ring is weaker than the prevailing wind along it. */
+const ACROSS_WEIGHT = 0.45;
+/** Province-scale rain variety: rain x e^(RAIN_NOISE x noise), noise in [-1, 1]. */
+const RAIN_NOISE = 1.1;
 /** Rain rises about 6% for every °C (warm air carries more water). */
 const RAIN_PER_C = 0.06;
 
@@ -121,15 +125,61 @@ function ringWindSign(paramSeed: number): 1 | -1 {
 /** Most laps of the moisture march before its cyclic fixed point is taken as settled. */
 const MAX_LAPS = 400;
 
+/** Constants of one cell step for one cell length. */
+interface StepK {
+  readonly landKeep: number;
+  readonly seaKeep: number;
+  readonly landMeanK: number;
+  readonly seaMeanK: number;
+  readonly perLength: number;
+}
+
+function stepK(cellM: number, rainoutM: number, rechargeM: number): StepK {
+  const landKeep = dexp(-cellM / rainoutM);
+  const seaKeep = dexp(-cellM / rechargeM);
+  // Mean over a cell of an exponential approach = (1 - keep) / (length / e-fold length).
+  return {
+    landKeep,
+    seaKeep,
+    landMeanK: (1 - landKeep) * (rainoutM / cellM),
+    seaMeanK: (1 - seaKeep) * (rechargeM / cellM),
+    perLength: rainoutM / cellM,
+  };
+}
+
+/** Rain factor of the last {@link stepCell}. */
+let stepRain = 0;
+
+/**
+ * Carry air with moisture `qIn` across one cell of height `h` (upwind cell `hUp`);
+ * returns the moisture leaving it and sets `stepRain` to the cell's mean rain factor.
+ */
+function stepCell(h: number, hUp: number, qIn: number, waterM: number, k: StepK): number {
+  const F = LAND_MOISTURE_FLOOR;
+  if (h <= waterM) {
+    // Rain at sea is light: half the mean moisture over the cell.
+    stepRain = 0.5 * (1 - (1 - qIn) * k.seaMeanK);
+    return 1 - (1 - qIn) * k.seaKeep;
+  }
+  const rise = h - Math.max(hUp, waterM);
+  // Climbing wrings water out only from air moister than the floor.
+  const lift = rise > 0 && qIn > F ? dexp(-rise / OROGRAPHIC_HEIGHT_M) : 1;
+  // Mean moisture over the cell with no climb; climbing adds the extra water lost.
+  const flatMean = F + (qIn - F) * k.landMeanK;
+  const extra = (qIn - F) * k.landKeep * (1 - lift) * k.perLength;
+  stepRain = Math.min(4 * Math.max(qIn, F), flatMean + extra);
+  return F + (qIn - F) * k.landKeep * lift;
+}
+
 /**
  * Walk one row of the climate grid downwind round the ring and write each cell's rain
- * factor into `out` (1 = a flat coast in fully moist air). Moisture `q` enters a cell
- * from upwind; over the sea it recovers toward 1 over `rechargeM`, over land it rains
- * out toward LAND_MOISTURE_FLOOR over `rainoutM`, faster where the air climbs. The ring
- * is closed, so the march starts from the row's cyclic fixed point (laps repeat until
- * the moisture entering the first cell stops changing). A cell's rain is the mean over
- * its whole length, not its inlet: on a cell far longer than `rainoutM` the wet coastal
- * strip is a small share of it.
+ * factor into `out` (1 = a flat coast in fully moist air), and the moisture entering
+ * each cell into `qIn` if given. Over the sea moisture recovers toward 1 over
+ * `rechargeM`; over land it rains out toward LAND_MOISTURE_FLOOR over `rainoutM`, faster
+ * where the air climbs. The ring is closed, so the march starts from the row's cyclic
+ * fixed point (laps repeat until the moisture entering the first cell stops changing).
+ * A cell's rain is the mean over its whole length, not its inlet: on a cell far longer
+ * than `rainoutM` the wet coastal strip is a small share of it.
  */
 export function marchRow(
   heights: Float32Array,
@@ -139,42 +189,21 @@ export function marchRow(
   rainoutM: number,
   rechargeM: number,
   out: Float64Array,
+  qIn?: Float64Array,
 ): void {
   const ns = heights.length;
-  const F = LAND_MOISTURE_FLOOR;
-  const landKeep = dexp(-cellM / rainoutM);
-  const seaKeep = dexp(-cellM / rechargeM);
-  // Mean over a cell of an exponential approach = (1 - keep) / (length / e-fold length).
-  const landMeanK = (1 - landKeep) * (rainoutM / cellM);
-  const seaMeanK = (1 - seaKeep) * (rechargeM / cellM);
-
+  const k = stepK(cellM, rainoutM, rechargeM);
   const lap = (q0: number, record: boolean): number => {
     let q = q0;
-    for (let k = 0; k < ns; k++) {
-      const i = windSign === 1 ? k : ns - 1 - k;
+    for (let n = 0; n < ns; n++) {
+      const i = windSign === 1 ? n : ns - 1 - n;
       const iUp = floorMod(i - windSign, ns);
-      const h = heights[i] as number;
-      const qIn = q;
-      if (h <= waterM) {
-        q = 1 - (1 - qIn) * seaKeep;
-        // Rain at sea is light: half the mean moisture over the cell.
-        if (record) out[i] = 0.5 * (1 - (1 - qIn) * seaMeanK);
-      } else {
-        const rise = h - Math.max(heights[iUp] as number, waterM);
-        // Climbing wrings water out only from air moister than the floor.
-        const lift = rise > 0 && qIn > F ? dexp(-rise / OROGRAPHIC_HEIGHT_M) : 1;
-        q = F + (qIn - F) * landKeep * lift;
-        if (record) {
-          // Mean moisture over the cell with no climb; climbing adds the extra water lost.
-          const flatMean = F + (qIn - F) * landMeanK;
-          const extra = (qIn - F) * landKeep * (1 - lift) * (rainoutM / cellM);
-          out[i] = Math.min(4 * Math.max(qIn, F), flatMean + extra);
-        }
-      }
+      if (record && qIn) qIn[i] = q;
+      q = stepCell(heights[i] as number, heights[iUp] as number, q, waterM, k);
+      if (record) out[i] = stepRain;
     }
     return q;
   };
-
   let q = 0.5;
   for (let n = 0; n < MAX_LAPS; n++) {
     const next = lap(q, false);
@@ -183,6 +212,35 @@ export function marchRow(
     if (d < 1e-12 && d > -1e-12) break;
   }
   lap(q, true);
+}
+
+/**
+ * Sea air also spreads across the ring, from the centre line toward both rims (onshore
+ * flow; the wind along the ring cannot reach land that fills whole rows, such as the
+ * rim spill lands of wide rings). Walks a column outward from its centre cell, starting
+ * with the moisture `qCentre` the along-ring march gave there, and writes rain factors
+ * for every cell but the centre into `out`.
+ */
+export function marchAcross(
+  heights: Float32Array,
+  qCentre: number,
+  waterM: number,
+  cellM: number,
+  rainoutM: number,
+  rechargeM: number,
+  out: Float64Array,
+): void {
+  const nu = heights.length;
+  const c = (nu - 1) >> 1;
+  const k = stepK(cellM, rainoutM, rechargeM);
+  for (const dir of [-1, 1]) {
+    let q = qCentre;
+    for (let j = c + dir; j >= 0 && j < nu; j += dir) {
+      q = stepCell(heights[j] as number, heights[j - dir] as number, q, waterM, k);
+      out[j] = stepRain;
+    }
+  }
+  out[c] = 0;
 }
 
 /** Build (or fetch) the climate grid for a ring. Deterministic; about 2 to 20 ms once. */
@@ -210,16 +268,35 @@ export function ringClimate(ctx: RingContext): RingClimate {
 
   // Moisture lengths: Earth-like, but on rings whose builder layout is far larger than
   // Earth's continents, the builders water the interiors (return works, 35) so moist air
-  // reaches about half a builder cell inland.
+  // reaches about half a builder cell inland, and never less than one grid cell (the
+  // grid cannot place a coast more finely than that).
   const builderCellM = ctx.spec.circumferenceM / ctx.builderPeriodS;
-  const rainoutM = Math.max(RAINOUT_LENGTH_M, 0.5 * builderCellM);
+  const rainoutM = Math.max(RAINOUT_LENGTH_M, 0.5 * builderCellM, cellM);
   const rechargeM = rainoutM * (RECHARGE_LENGTH_M / RAINOUT_LENGTH_M);
   const rain = new Float32Array(ns * nu);
   const raw = new Float64Array(ns);
+  const qRow = new Float64Array(ns);
+  const centre = (nu - 1) >> 1;
+  const qCentre = new Float64Array(ns);
   for (let j = 0; j < nu; j++) {
     const row = heightM.subarray(j * ns, (j + 1) * ns);
-    marchRow(row, windSign, ctx.waterLevelM, cellM, rainoutM, rechargeM, raw);
+    marchRow(row, windSign, ctx.waterLevelM, cellM, rainoutM, rechargeM, raw, qRow);
     for (let i = 0; i < ns; i++) rain[j * ns + i] = raw[i] as number;
+    if (j === centre) qCentre.set(qRow);
+  }
+  // Across the ring: each cell keeps the wetter of the two moisture sources.
+  const cellUM = ctx.spec.widthM / (nu - 1);
+  const rainoutU = Math.max(RAINOUT_LENGTH_M, 0.5 * builderCellM, cellUM);
+  const rechargeU = rainoutU * (RECHARGE_LENGTH_M / RAINOUT_LENGTH_M);
+  const col = new Float32Array(nu);
+  const across = new Float64Array(nu);
+  for (let i = 0; i < ns; i++) {
+    for (let j = 0; j < nu; j++) col[j] = heightM[j * ns + i] as number;
+    marchAcross(col, qCentre[i] as number, ctx.waterLevelM, cellUM, rainoutU, rechargeU, across);
+    for (let j = 0; j < nu; j++) {
+      const v = ACROSS_WEIGHT * (across[j] as number);
+      if (v > (rain[j * ns + i] as number)) rain[j * ns + i] = v;
+    }
   }
 
   // Air mixes across the ring's width too: blur rows [1, 2, 1] twice (rows clamp at the rims).
@@ -308,7 +385,7 @@ export function climateInto(
 
   const warm = clamp(RAIN_PER_C * (tempC - BASE_SEA_LEVEL_TEMP_C), -1.6, 0.9);
   const rainMm = clamp(
-    BASE_RAIN_MM * readGrid(g, g.rain, s, u) * dexp(0.8 * n + warm),
+    BASE_RAIN_MM * readGrid(g, g.rain, s, u) * dexp(RAIN_NOISE * n + warm),
     MIN_RAIN_MM,
     MAX_RAIN_MM,
   );

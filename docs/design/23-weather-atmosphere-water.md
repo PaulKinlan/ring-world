@@ -81,10 +81,16 @@ read. Code: `packages/worldgen/src/climate/` (`climateAt`, `climateInto`, `ringC
   length, so a cell far longer than 1,500 km is not wet just because its upwind edge
   touches the sea. On rings whose builder layout is far larger than Earth's continents
   (great, orbital) both lengths stretch to half a builder cell: the builders water the
-  interiors (return works, 35). The grid is blurred across the ring's width, since air
-  mixes that way too.
+  interiors (return works, 35); and never less than one grid cell, the finest a coast
+  can be placed.
+- **Onshore flow across the ring.** Sea air also spreads from the centre line toward
+  both rims, with the same lengths, at 0.45 of the strength of the wind along the ring;
+  each cell keeps the wetter of the two. Without it, land that fills whole rows (the rim
+  spill lands of wide rings) would never see moist air. The grid is then blurred across
+  the ring's width.
 - **Rain** = 1,100 mm a year x the grid's moisture factor x a province-scale noise term
-  (about x0.45 to x2.2, each province has its own weather character, 03) x warmth
+  (e^(1.1 n), n in [-1, 1]: about x0.6 to x1.6 typically, x0.33 to x3 at the extremes;
+  each province has its own weather character, 03) x warmth
   (about 6% more per °C), clamped to 15 to 6,000 mm. Land air never drops below 6%
   moisture: the builders' return works and rim cascades (35) keep a desert ring from
   going bone dry.

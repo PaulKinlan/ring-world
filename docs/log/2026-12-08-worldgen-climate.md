@@ -50,6 +50,34 @@ province noise supplies the finer variety.
   its mean over its length (exponential mean), and on rings with continent-dwarfing
   builder cells the moisture lengths scale to half a builder cell. Test added.
 
+## Swap into the water network (PR 336 merged first)
+
+Agreed with the river thread: whichever merged second swaps. `provinceNode` in
+`src/water/network/province.ts` now reads `climateInto(ctx, floorMod(x / provincePeriodS, 1),
+clamp(y / 2, -1, 1), scratch, repM).rainMm`; the stand-in seed and octaves are gone. Water
+goldens (`src/water/network/golden.json`) and the preview PNGs were regenerated
+(`GOLDEN_UPDATE=1`, `WATER_PNG_DIR`). The river thread's log still describes the stand-in;
+I left it alone (one log per session).
+
+Checking the river thresholds (DRY_RAIN_MM 350, WET_RAIN_MM 1500) against the land
+provinces of each preset showed the great ring's land was almost all desert: its land is
+mostly rim spill lands that fill whole rows, which the wind along the ring never reaches.
+So I added onshore flow across the ring (design 23) and widened the province noise.
+Land provinces after (about 200 per preset, sites spread round the ring):
+
+| Preset | Rain p5 / p50 / p95 mm | Dry (< 350) | Wet (>= 1500) |
+| --- | --- | --- | --- |
+| bishop | 823 / 1,545 / 3,548 | 0% | 51% |
+| great | 139 / 308 / 627 | 60% | 0% |
+| orbital | 277 / 593 / 1,154 | 11% | 1% |
+| small | 451 / 1,038 / 1,997 | 1% | 22% |
+| tuned | 205 / 444 / 862 | 33% | 0% |
+
+The thresholds are kept: they match Earth's semi-arid and very wet lines, and the rings
+now differ in character (wide great rings dry, narrow bishop rings wet). The first ring
+(small) has almost no dry provinces; if Paul wants dry river beds there, a drier noise
+draw or a lower WET line is a one-constant change.
+
 ## Left for later
 
 - Swap into the water network (`src/water/network/province.ts`, `rainMm`) once PR 336
