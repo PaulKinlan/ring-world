@@ -118,18 +118,24 @@ Additive exports from `packages/audio/src/index.ts` backed by `packages/audio/sr
 4. Add browser Web Audio integration test (`packages/audio/src/ambience/start.browser.test.ts`)
    exercising `OfflineAudioContext` / `AudioWorkletNode` with both `SharedArrayBuffer` (when
    isolated) and `postMessage` fallback (`view = null`), reporting non-zero finite audio,
-   vacuum silence, clean `stats()`, and `stop()`.
+   vacuum silence, clean `stats()`, and `stop()`, plus an ambience-specific soak file
+   (`packages/audio/src/ambience/ambience.soak.browser.ts`, auto-discovered by
+   `packages/audio/vitest.soak.config.ts`'s `src/**/*.soak.browser.ts` glob) driving
+   `startAmbienceAudio` with live 60 Hz snapshot and ambience-parameter writes.
 5. Add ambience sliders to `packages/audio/workbench/` and wire the gated flag hook in
    `apps/web/src/flags/audio-ambience.ts` (keeping default page audio completely unchanged
    when `?flags=audio-ambience` is absent).
 6. Run `pnpm --filter @arcward/audio test`, measure `AmbienceVoice.render` CPU time per
    128-frame quantum at 48 kHz (budget: `< 0.15 ms` per 2.67 ms quantum; test guard at 10×
-   per `AGENTS.md` rule 9), run a short headless soak (`VITE_SOAK_S=10`), run `pnpm check`,
+   per `AGENTS.md` rule 9), run a short headless soak of `startAmbienceAudio` via
+   `VITE_SOAK_S=10 pnpm --filter @arcward/audio soak` (running both
+   `wind.soak.browser.ts` and `ambience/ambience.soak.browser.ts`), run `pnpm check`,
    and record measurements in `docs/log/YYYY-MM-DD-audio-ambience.md`.
 
 ## Definition of done
 
-- `packages/audio/src/ambience/*.test.ts` and `start.browser.test.ts` pass with zero
+- `packages/audio/src/ambience/*.test.ts`, `start.browser.test.ts`, and
+  `ambience.soak.browser.ts` (`startAmbienceAudio` zero-underrun soak) pass with zero
   underruns during the browser soak check and zero NaN/non-finite samples across abrupt
   parameter sweeps.
 - Zero heap allocations inside `AmbienceVoice.render` and `worklet.ts`'s `process` path
