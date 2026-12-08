@@ -59,6 +59,7 @@ export class JobPool<Job, Result> {
   readonly #unlisten: (() => void)[];
   #nextId = 1;
   #seq = 0;
+  #closed = false;
   #done = 0;
   #cancelled = 0;
   #failed = 0;
@@ -79,6 +80,11 @@ export class JobPool<Job, Result> {
     transfer?: Transferable[],
   ): { id: number; result: Promise<Result> } {
     const id = this.#nextId++;
+    if (this.#closed) {
+      const result = Promise.reject(new Error('job pool closed'));
+      result.catch(noop);
+      return { id, result };
+    }
     let resolve!: (r: Result) => void;
     let reject!: (e: unknown) => void;
     const result = new Promise<Result>((res, rej) => {
@@ -150,6 +156,8 @@ export class JobPool<Job, Result> {
 
   /** Stops listening and cancels everything outstanding. */
   close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
     for (const id of [...this.#entries.keys()]) this.cancel(id);
     for (const u of this.#unlisten) u();
   }
@@ -172,8 +180,16 @@ export class JobPool<Job, Result> {
       inFlight[w] = least + 1;
       const msg = { v: PROTOCOL_VERSION, type: 'job', job: e.id, payload: e.job };
       const port = this.#ports[w] as PortLike;
-      if (e.transfer) port.postMessage(msg, e.transfer);
-      else port.postMessage(msg);
+      try {
+        if (e.transfer) port.postMessage(msg, e.transfer);
+        else port.postMessage(msg);
+      } catch (err) {
+        // Uncloneable job or bad transfer list: the worker never got it, so free the slot.
+        inFlight[w] = least;
+        this.#entries.delete(e.id);
+        this.#failed++;
+        e.reject(err);
+      }
       e.transfer = undefined;
     }
   }
@@ -262,7 +278,12 @@ export function serveJobs<Job, Result>(
       running = true;
       try {
         const out = await handler(item.payload);
-        post({ v: PROTOCOL_VERSION, type: 'jobDone', job, result: out.result }, out.transfer);
+        try {
+          post({ v: PROTOCOL_VERSION, type: 'jobDone', job, result: out.result }, out.transfer);
+        } catch (e) {
+          // Uncloneable result or bad transfer list.
+          post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
+        }
       } catch (e) {
         post({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
       }
@@ -273,6 +294,10 @@ export function serveJobs<Job, Result>(
   tick.port1.onmessage = () => void next();
   const unlisten = listen(port, (ev) => {
     const m = ev.data as { v?: unknown; type?: unknown; job?: unknown; payload?: unknown };
+    if (import.meta.env.DEV && (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION)) {
+      console.error('[transport] serveJobs: message without v: 1', m);
+      return;
+    }
     if (m?.type === 'job' && typeof m.job === 'number') {
       queue.push({ job: m.job, payload: m.payload as Job });
       schedule();

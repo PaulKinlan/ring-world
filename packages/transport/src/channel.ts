@@ -82,17 +82,16 @@ export class Channel<In extends Msg, Out extends Msg> {
   }
 
   on<T extends In['type']>(type: T, fn: (msg: Extract<In, { type: T }>) => void): () => void {
-    let list = this.#handlers.get(type);
-    if (!list) {
-      list = [];
-      this.#handlers.set(type, list);
-    }
-    list.push(fn as Handler);
+    // Copy on change (subscribing is rare; dispatch is not).
+    const list = this.#handlers.get(type);
+    this.#handlers.set(type, list ? list.concat(fn as Handler) : [fn as Handler]);
     return () => {
+      // Replace the array rather than splice it, so a dispatch already running over the
+      // old array still reaches every listener.
       const l = this.#handlers.get(type);
       if (!l) return;
       const i = l.indexOf(fn as Handler);
-      if (i >= 0) l.splice(i, 1);
+      if (i >= 0) this.#handlers.set(type, l.slice(0, i).concat(l.slice(i + 1)));
     };
   }
 
@@ -125,7 +124,12 @@ export class Channel<In extends Msg, Out extends Msg> {
         signal.addEventListener('abort', p.onAbort, { once: true });
       }
       this.#pending.set(id, p);
-      this.send(msg, transfer);
+      try {
+        this.send(msg, transfer);
+      } catch (e) {
+        this.#settle(id);
+        reject(e);
+      }
     });
   }
 
@@ -177,8 +181,13 @@ export class Channel<In extends Msg, Out extends Msg> {
   }
 
   #replyValue(msg: In, v: unknown): void {
-    if (v instanceof Transfer) this.reply(msg, v.value, v.transfer);
-    else this.reply(msg, v);
+    try {
+      if (v instanceof Transfer) this.reply(msg, v.value, v.transfer);
+      else this.reply(msg, v);
+    } catch (e) {
+      // Uncloneable value or bad transfer list: tell the requester instead of leaving it waiting.
+      this.#replyError((msg as { rid?: number }).rid, e);
+    }
   }
 
   #replyError(re: number | undefined, e: unknown): void {
