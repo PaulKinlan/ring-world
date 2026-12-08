@@ -161,12 +161,16 @@ export function buildShotUrl(
   scene: BenchScene,
   quality: BenchQuality,
   settleMs: number,
+  fullSettle = false,
 ): string {
   const u = new URL('/src/bench/runner.html', baseUrl);
   u.searchParams.set('benchShot', '1');
   u.searchParams.set('address', scene.address);
   u.searchParams.set('quality', quality);
   u.searchParams.set('settleMs', String(settleMs));
+  if (fullSettle) {
+    u.searchParams.set('fullSettle', '1');
+  }
   if (scene.flags && scene.flags.length > 0) {
     u.searchParams.set('flags', [...new Set(scene.flags)].filter(Boolean).join(','));
   }
@@ -383,7 +387,13 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
           const baselineRepoPath = join(baselinesDir, `${scene.id}.png`);
 
           try {
-            const targetUrl = buildShotUrl(server.url, scene, cfg.quality, settleMs);
+            const targetUrl = buildShotUrl(
+              server.url,
+              scene,
+              cfg.quality,
+              settleMs,
+              Boolean(options.updateBaselines),
+            );
             log(
               `capturing ${scene.id} (${mode}, ${cfg.viewport.width}x${cfg.viewport.height}) ...`,
             );

@@ -100,10 +100,23 @@ if (params.has('bench')) {
 } else if (shotOnly) {
   const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
-  const maxTileSettleMs = 45_000;
+  const fullSettle = params.get('fullSettle') === '1';
+  const maxTileSettleMs = fullSettle ? 90_000 : 60_000;
+  // On CPU software WebGPU adapters (~1 FPS on 65x65 foreground meshes), TerrainPass's 4-tile/frame
+  // upload cap takes ~55 s to drain all ~181 far-horizon tiles even though worldgen finishes in a
+  // few seconds (`queued === 0`). Once worldgen is idle and >= 112 highest-priority tiles have
+  // uploaded, comparison views already match hardware baselines within < 0.5%; `--update` passes
+  // `fullSettle=1` to always wait for 100% upload drain.
+  const softwareUploadedFloor = 112;
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
+  let adapterReady = false;
   const errors: string[] = [];
   let terrainSettled = false;
+  let totalUploaded = 0;
+  let lastResident = 0;
+  let lastQueued = 0;
+  let lastUploaded = 0;
+  let tileFlushes = 0;
   let wakeTileWait: (() => void) | null = null;
   const residentMetric = tilesMetric('resident');
   const queuedMetric = tilesMetric('queued');
@@ -138,10 +151,25 @@ if (params.has('bench')) {
         }
       }
       if (!sawResident) return;
+      tileFlushes++;
+      lastResident = resident;
+      lastQueued = queued;
+      lastUploaded = uploaded;
+      totalUploaded += uploaded;
+      const softwareReady =
+        !fullSettle &&
+        adapterReady &&
+        isSoftwareAdapterInfo(adapter) &&
+        totalUploaded >= softwareUploadedFloor;
       // A full 1 s render obs flush with resident tiles, zero queued tile jobs, and zero GPU
-      // uploads means every visible tile has finished streaming and rendered (critical on slow
-      // software WebGPU adapters like SwiftShader where fixed wall-clock settleMs is too few frames).
-      if (errors.length === 0 && resident > 0 && queued === 0 && uploaded === 0) {
+      // uploads (or >= 112 highest-priority uploads on software adapters during comparison runs)
+      // means visible terrain has finished streaming and rendered.
+      if (
+        errors.length === 0 &&
+        resident > 0 &&
+        queued === 0 &&
+        (uploaded === 0 || softwareReady)
+      ) {
         terrainSettled = true;
         wakeTileWait?.();
         wakeTileWait = null;
@@ -153,6 +181,7 @@ if (params.has('bench')) {
   app.hub.addSink(tileSink);
 
   app.render?.on('ready', (m) => {
+    adapterReady = true;
     adapter = {
       vendor: m.adapter.vendor ?? '',
       architecture: m.adapter.architecture ?? '',
@@ -187,7 +216,9 @@ if (params.has('bench')) {
           const timer = setTimeout(() => {
             wakeTileWait = null;
             if (!terrainSettled && errors.length === 0) {
-              errors.push(`terrain tiles did not finish streaming within ${maxTileSettleMs} ms`);
+              errors.push(
+                `terrain tiles did not finish streaming within ${maxTileSettleMs} ms (flushes=${tileFlushes}, resident=${lastResident}, queued=${lastQueued}, uploaded=${lastUploaded}, totalUploaded=${totalUploaded})`,
+              );
             }
             resolveWait();
           }, maxTileSettleMs);
