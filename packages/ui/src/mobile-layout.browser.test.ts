@@ -208,11 +208,18 @@ describe('mobile layout: the menu', () => {
     sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(sheet.open).toBe(false);
     expect(m.menuButton().getAttribute('aria-expanded')).toBe('false');
+    // WAI-ARIA Dialog APG: closing returns focus to the Menu trigger button (#580).
+    expect(document.activeElement).toBe(m.menuButton());
     m.menuButton().click();
+    // Pressing H while the modal sheet is open must not toggle clean view behind it (#580).
+    sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', code: 'KeyH', bubbles: true }));
+    expect(m.root.querySelector('.aw-ui')?.classList.contains('aw-clean')).toBe(false);
+    expect(sheet.open).toBe(true);
     const close = sheet.querySelector<HTMLButtonElement>('[data-action="close"]');
     expect(close?.getAttribute('aria-label')).toBe('Close menu');
     close?.click();
     expect(sheet.open).toBe(false);
+    expect(document.activeElement).toBe(m.menuButton());
   });
 
   it('lets go of held touch buttons and game input via releaseGameInput without blurring window, and keys stay out of the game', async () => {
