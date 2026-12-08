@@ -320,6 +320,59 @@ describe('m2-digging-volume', () => {
     expect(Math.abs(leftEdge.densityM - rightEdge.densityM)).toBeLessThan(0.01);
   });
 
+  it('keeps cached fillPaddedChunk bit-exact across vertical stacks, store mutations, and rejects non-finite keys', () => {
+    const spec = makeSpec(presets.bishop);
+    const ctxCached = ringContext(spec);
+    const ctxFresh = ringContext(spec);
+    const storeCached = createVolumeStore(ctxCached);
+    const storeFresh = createVolumeStore(ctxFresh);
+    const pt = findDryPoint(ctxCached);
+    const baseKey = chunkKeyAt(ctxCached, pt.ts0, pt.s, pt.u, pt.h);
+
+    // Prime the cached column entry deep underground (foundation path), then sample at surface
+    // and above surface (surface-material path) and compare bit-for-bit against a fresh context.
+    const lowKey = { cs: baseKey.cs, cu: baseKey.cu, ch: baseKey.ch - 3 };
+    const highKey = { cs: baseKey.cs, cu: baseKey.cu, ch: baseKey.ch + 1 };
+    fillPaddedChunk(ctxCached, storeCached, lowKey);
+
+    const surfWarm = fillPaddedChunk(ctxCached, storeCached, baseKey);
+    const surfFresh = fillPaddedChunk(ctxFresh, storeFresh, baseKey);
+    expect(surfWarm.hasEdits).toBe(false);
+    expect(surfWarm.sdf).toEqual(surfFresh.sdf);
+    expect(surfWarm.material).toEqual(surfFresh.material);
+
+    const highWarm = fillPaddedChunk(ctxCached, storeCached, highKey);
+    const highFresh = fillPaddedChunk(ctxFresh, storeFresh, highKey);
+    expect(highWarm.sdf).toEqual(highFresh.sdf);
+    expect(highWarm.material).toEqual(highFresh.material);
+
+    // Mutate store after column cache is warm and verify edits appear immediately bit-for-bit.
+    const editOp = {
+      kind: 'fill' as const,
+      centre: { ts0: pt.ts0, s: pt.s, u: pt.u, h: pt.h + 1 },
+      radiusM: 2.5,
+      material: ctxCached.materialIds.sand,
+    };
+    storeCached.applyBrush(editOp);
+    storeFresh.applyBrush(editOp);
+    const editedWarm = fillPaddedChunk(ctxCached, storeCached, baseKey, surfWarm);
+    const editedFresh = fillPaddedChunk(ctxFresh, storeFresh, baseKey);
+    expect(editedWarm.hasEdits).toBe(true);
+    expect(editedWarm.sdf).toEqual(editedFresh.sdf);
+    expect(editedWarm.material).toEqual(editedFresh.material);
+
+    // Non-finite chunk coordinates throw RangeError rather than silently producing NaN indices.
+    expect(() => fillPaddedChunk(ctxCached, storeCached, { cs: Number.NaN, cu: 0, ch: 0 })).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      fillPaddedChunk(ctxCached, storeCached, { cs: 0, cu: Number.POSITIVE_INFINITY, ch: 0 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      fillPaddedChunk(ctxCached, storeCached, { cs: 0, cu: 0, ch: Number.NEGATIVE_INFINITY }),
+    ).toThrow(RangeError);
+  });
+
   it('auto-prunes chunks returned to the untouched base field', () => {
     const ctx = ringContext(makeSpec(presets.bishop));
     const store = createVolumeStore(ctx);
