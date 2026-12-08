@@ -48,17 +48,17 @@ jobs:
           printf '#!/usr/bin/env bash\nexec "%s" --use-vulkan=swiftshader --enable-unsafe-swiftshader "$@"\n' "$CHROME" > "$WRAPPER"
           chmod +x "$WRAPPER"
           echo "ARCWARD_CHROMIUM=$WRAPPER" >> "$GITHUB_ENV"
-      - name: Verify live software WebGPU tests on ubuntu-latest (temporary, #333)
+      - name: Capture Linux SwiftShader software baselines (temporary, #333)
         run: |
-          set +e
-          echo "=== 1a. visual CLI all 4 views (default settleMs=1200) ==="
-          time node tools/bench/visual/cli.ts --software
-          echo "=== 1b. ref-from-the-ridge with settleMs=4000 ==="
-          time node tools/bench/visual/cli.ts --software --shots ref-from-the-ridge --settle-ms 4000
-          echo "=== 2. apps/web skeleton.browser.test.ts (real canvas present + pixel diff) ==="
-          time pnpm --filter @arcward/web exec vitest run src/skeleton/skeleton.browser.test.ts --reporter=verbose
-          echo "=== 3. packages/render worker.browser.test.ts ==="
-          time pnpm --filter @arcward/render exec vitest run src/frame/worker.browser.test.ts --reporter=verbose
+          node tools/bench/visual/cli.ts --software --update
+          cat tools/bench/visual/baselines/manifest.json
+      - name: Upload Linux SwiftShader software baselines (temporary, #333)
+        uses: actions/upload-artifact@v4
+        with:
+          name: software-baselines-333
+          path: |
+            tools/bench/visual/baselines/software/*.png
+            tools/bench/visual/baselines/manifest.json
       - name: Turbo cache
         uses: actions/cache@v4
         with:
