@@ -537,6 +537,41 @@ describe('computeCascades', () => {
     expect(computeCascades(input({ ...tier('hero'), distanceM: 0 }), u)).toBe(0);
   });
 
+  it('guards NaN/degenerate cascades, mapSize, distanceM, fovRad, and camera pose', () => {
+    const s = new Float64Array(2);
+    cascadeSphere(100, Number.NaN, 16 / 9, s);
+    expect(Number.isFinite(s[0]) && (s[0] as number) > 0).toBe(true);
+    expect(Number.isFinite(s[1]) && (s[1] as number) > 0).toBe(true);
+    cascadeSphere(Number.NaN, 1.2, 1, s);
+    expect([s[0], s[1]]).toEqual([0, 0]);
+
+    expect(Number.isFinite(cascadeRadius(10, 2 * CASCADE_MARGIN_TEXELS))).toBe(true);
+    expect(Number.isFinite(cascadeRadius(10, 0))).toBe(true);
+    expect(Number.isFinite(cascadeRadius(Number.NaN, 1024))).toBe(true);
+
+    const u = new Float32Array(SHADOW_UNIFORM_FLOATS).fill(7);
+    const frame = createCascadeFrame();
+    const badInputs: Partial<CascadeInput>[] = [
+      { cascades: Number.NaN },
+      { mapSize: Number.NaN },
+      { mapSize: 2 * CASCADE_MARGIN_TEXELS },
+      { distanceM: Number.POSITIVE_INFINITY },
+      { camS: Number.NaN },
+      { camU: Number.POSITIVE_INFINITY },
+      { camH: Number.NaN },
+      { yaw: Number.NaN },
+      { pitch: Number.NaN },
+    ];
+    for (const over of badInputs) {
+      expect(computeCascades(input({ ...tier('hero'), ...over }), u, frame)).toBe(0);
+      expect(frame.count).toBe(0);
+      expect(Number.isFinite(u[O.cascadeInfo])).toBe(true);
+      expect(Number.isFinite(u[O.cascadeInfo + 1])).toBe(true);
+      expect(Number.isFinite(u[O.cascadeInfo + 2])).toBe(true);
+      expect(Number.isFinite(u[O.cascadeInfo + 3])).toBe(true);
+    }
+  });
+
   it('never uses more than MAX_CASCADES', () => {
     const u = new Float32Array(SHADOW_UNIFORM_FLOATS).fill(5);
     expect(computeCascades(input({ ...tier('hero'), cascades: 9 }), u)).toBe(MAX_CASCADES);
