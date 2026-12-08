@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { ArgError, type LogsArgs, parseArgs, USAGE } from './args.ts';
 import { NoDatabase, openDatabase } from './db.ts';
 import { appendLines, DEFAULT_LOG_DIR, Follower, tablesFor } from './follow.ts';
+import { RemoteError, runRemote } from './remote.ts';
 import { followLine, runOnce } from './run.ts';
 
 async function follow(db: DatabaseSync, a: LogsArgs, file: string): Promise<never> {
@@ -31,12 +32,16 @@ try {
     console.log(USAGE);
     process.exit(0);
   }
+  if (a.remote) {
+    console.log(await runRemote(a, process.env));
+    process.exit(0);
+  }
   const { db, file } = openDatabase(a.db);
   if (a.follow) await follow(db, a, file);
   console.log(runOnce(db, a));
   db.close();
 } catch (e) {
-  if (e instanceof ArgError || e instanceof NoDatabase) {
+  if (e instanceof ArgError || e instanceof NoDatabase || e instanceof RemoteError) {
     console.error(e.message);
     process.exit(2);
   }
