@@ -80,20 +80,23 @@ export function createBookmark(
   customLabel?: string,
   now = Date.now(),
 ): VistaBookmark {
+  const safeNow = Number.isFinite(now) ? now : Date.now();
   const path = formatAddress(state.address);
   const trimmed = customLabel?.trim() ?? '';
   const defaultLabel = state.address.sector
     ? `${state.ring.name} · ${state.address.sector}`
     : `${state.ring.name} · ${formatDayClock(state.dayFraction)}`;
   const entry: VistaBookmark = {
-    id: `${now.toString(36)}-${Math.abs(hashPath(path)).toString(36)}`,
+    id: `${Math.trunc(safeNow).toString(36)}-${Math.abs(hashPath(path)).toString(36)}`,
     label: trimmed.length > 0 ? trimmed.slice(0, 64) : defaultLabel,
     path,
     ring: state.ring.name,
     ringClass: state.ring.ringClass,
-    savedAt: now,
+    savedAt: safeNow,
     ...(state.address.sector !== undefined ? { sector: state.address.sector } : {}),
-    ...(state.address.t !== undefined ? { t: state.address.t } : {}),
+    ...(state.address.t !== undefined && Number.isFinite(state.address.t)
+      ? { t: state.address.t }
+      : {}),
   };
   return entry;
 }
@@ -107,15 +110,23 @@ function hashPath(path: string): number {
   return h >>> 0;
 }
 
+function safeBookmarkUrl(origin: string, path: string): string {
+  try {
+    return new URL(path, origin).href;
+  } catch {
+    return path;
+  }
+}
+
 /** Prepends `entry`, deduplicating any existing bookmark for the exact same canonical path. */
 export function upsertBookmark(
   list: readonly VistaBookmark[],
   entry: VistaBookmark,
   max = MAX_BOOKMARKS,
 ): VistaBookmark[] {
-  if (max <= 0) return [];
+  if (!Number.isFinite(max) || max <= 0) return [];
   const rest = list.filter((b) => b.path !== entry.path);
-  return [entry, ...rest].slice(0, max);
+  return [entry, ...rest].slice(0, Math.floor(max));
 }
 
 /** Removes the bookmark matching `id`. */
@@ -130,7 +141,7 @@ export function formatBookmarksMarkdown(
 ): string {
   return bookmarks
     .map((b) => {
-      const href = new URL(b.path, origin).href;
+      const href = safeBookmarkUrl(origin, b.path);
       const safeLabel = b.label.replace(/[[\]]/g, '');
       return `- [${safeLabel}](${href})`;
     })
@@ -145,7 +156,7 @@ export function formatBookmarksJson(origin: string, bookmarks: readonly VistaBoo
       ring: b.ring,
       ringClass: b.ringClass,
       ...(b.sector !== undefined ? { sector: b.sector } : {}),
-      url: new URL(b.path, origin).href,
+      url: safeBookmarkUrl(origin, b.path),
       savedAt: b.savedAt,
     })),
     null,

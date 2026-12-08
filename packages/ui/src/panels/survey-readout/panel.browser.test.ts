@@ -367,4 +367,38 @@ describe('survey-readout', () => {
     expect(el.querySelector('.aw-survey-bearing')?.textContent).toBe('090° Rimward (+u) · +30° up');
     expect(el.querySelector('.aw-survey-delta')?.textContent).toContain('Δh: +100 m');
   });
+
+  it('ignores async point-link clipboard rejection after destroy and KeyM inside open dialogs (#717)', async () => {
+    const sector = encodeSector(2, 1);
+    const setWaypoint = vi.fn();
+    let rejectCopy!: (err: Error) => void;
+    const { ui, panel, root } = mountFake({
+      explore: true,
+      origin: 'https://arcward.app',
+      setWaypoint,
+      getSurveyHitPos: () => ({ ts0: 2, s: 10, u: 5, h: 1 }),
+      copyText: () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectCopy = reject;
+        }),
+    });
+    const el = panel('survey-readout');
+    ui.update({ survey: { kind: 'ground', sector, material: 1, distanceM: 50 } });
+    ui.flush();
+
+    const dialog = document.createElement('dialog');
+    root.append(dialog);
+    dialog.showModal();
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyM', bubbles: true }));
+    expect(setWaypoint).not.toHaveBeenCalled();
+    dialog.close();
+    dialog.remove();
+
+    el.querySelector<HTMLButtonElement>('.aw-copy-point-btn')?.click();
+    ui.destroy();
+    rejectCopy(new Error('denied'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(el.querySelector<HTMLInputElement>('.aw-survey-link')?.hidden).toBe(true);
+  });
 });

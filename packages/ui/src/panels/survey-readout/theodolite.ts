@@ -271,8 +271,10 @@ export function pushSurveyPin(
   pin: SurveyPin,
   max = MAX_SURVEY_PINS,
 ): SurveyPin[] {
-  if (max <= 0) return [];
-  return [pin, ...history.slice(0, max - 1)];
+  if (!Number.isFinite(max) || max <= 0) return [];
+  const cap = Math.floor(max);
+  if (cap <= 0) return [];
+  return [pin, ...history.slice(0, cap - 1)];
 }
 
 function formatPinDelta(rawSpanM: number, rawDeltaHM: number | null): PinDelta {
