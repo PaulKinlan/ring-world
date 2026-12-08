@@ -1,0 +1,1509 @@
+{
+  "version": 1,
+  "licence": "CC0-1.0",
+  "normalConvention": "opengl-plus-y",
+  "channels": {
+    "normal": "RG = tangent-space normal (nx, ny) mapped [-1, 1] -> [0, 1]; nz = sqrt(max(0, 1 - nx*nx - ny*ny))",
+    "hr": "R = linear height [0, 1], G = linear roughness [0, 1]"
+  },
+  "formats": {
+    "bc": {
+      "container": "ktx2",
+      "vkFormat": "VK_FORMAT_BC5_UNORM_BLOCK",
+      "webgpuFormat": "bc5-rg-unorm",
+      "supercompression": "zlib"
+    },
+    "fallback": {
+      "container": "png",
+      "colorType": "rgb8",
+      "webgpuFormat": "rgba8unorm",
+      "normalChannels": "RGB = (nx, ny, nz)",
+      "hrChannels": "RGB = (height, roughness, 0)"
+    }
+  },
+  "budgets": {
+    "bc1kMaxBytes": 12000000,
+    "bc2kMaxBytes": 40000000,
+    "fallback1kMaxBytes": 12000000,
+    "fallback2kMaxBytes": 40000000
+  },
+  "totals": {
+    "bc1kBytes": 9627976,
+    "bc2kBytes": 37773027,
+    "fallback1kBytes": 8038867,
+    "fallback2kBytes": 32059142
+  },
+  "surfaces": [
+    {
+      "id": "rock-layered",
+      "title": "Layered rock",
+      "category": "rock",
+      "provider": "Poly Haven",
+      "assetId": "cliff_side",
+      "sourceName": "Cliff Side",
+      "authors": [
+        "James Ray Cock",
+        "Jenelle van Heerden",
+        "Dario Barresi"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/cliff_side",
+      "originalResolution": [
+        16384,
+        16384
+      ],
+      "defaultTileSizeM": 4,
+      "provinces": [
+        "Banded reach",
+        "Needle sea",
+        "Amber erg"
+      ],
+      "stats": {
+        "meanHeight": 0.5831,
+        "stdHeight": 0.1117,
+        "meanRoughness": 0.8604,
+        "stdRoughness": 0.0225
+      },
+      "quality": {
+        "normalPsnr2kDb": 31.1,
+        "normalPsnr1kDb": 29.79,
+        "hrPsnr2kDb": 42.2,
+        "hrPsnr1kDb": 41.15
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/rock-layered.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 543036,
+              "sha256": "33ba5e6cfa8295ad9b4a6be973ee7af3c6c0cc0a266a272ab2e832f678c1e111"
+            },
+            "hr": {
+              "path": "1k/bc/rock-layered.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 65287,
+              "sha256": "db49c299d964d58098c366f6497ab5a5243bb13704511f285afe06f97a54ac24"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/rock-layered.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 535534,
+              "sha256": "1bc3231c80ddb055e87663c1b9648674c3ac0ed53fbe39d1b4dc67a34b4acfd6"
+            },
+            "hr": {
+              "path": "1k/fallback/rock-layered.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 64790,
+              "sha256": "8458e09aa2c7c81e9e79bd72ffb32fa64eda407b575f7919116309e88281e7a6"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/rock-layered.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1869677,
+              "sha256": "d7f908eb05c4e1d6d57528e59ea30b38e111567cda602d737c804d55d2378f20"
+            },
+            "hr": {
+              "path": "2k/bc/rock-layered.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 203913,
+              "sha256": "ffcae2f0743e4da9596af402d375b81e71e2ebefa70cd26c6208a2423e2ed814"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/rock-layered.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2004735,
+              "sha256": "476d5ec62a5ffbc3fcdb892571531815a6908a77c220eab2cce831eae21222ff"
+            },
+            "hr": {
+              "path": "2k/fallback/rock-layered.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 226212,
+              "sha256": "267928bcb0b01a78e509b0ea7ae4aa1b35f19ab9afa04dea8cbac13c7c35e234"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "rock-broken",
+      "title": "Broken rock",
+      "category": "rock",
+      "provider": "Poly Haven",
+      "assetId": "rock_boulder_cracked",
+      "sourceName": "Rock Boulder Cracked",
+      "authors": [
+        "Dario Barresi",
+        "Dimitrios Savva"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/rock_boulder_cracked",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 3,
+      "provinces": [
+        "Ember breach",
+        "Needle sea",
+        "High ridges"
+      ],
+      "stats": {
+        "meanHeight": 0.4105,
+        "stdHeight": 0.1091,
+        "meanRoughness": 0.8024,
+        "stdRoughness": 0.0122
+      },
+      "quality": {
+        "normalPsnr2kDb": 29.5,
+        "normalPsnr1kDb": 29.08,
+        "hrPsnr2kDb": 43.27,
+        "hrPsnr1kDb": 42.44
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/rock-broken.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 592796,
+              "sha256": "6d37da206f0debe12c80982d91a0c6cdd8575b02b3cdcb0776d6b7a7daf156b0"
+            },
+            "hr": {
+              "path": "1k/bc/rock-broken.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 52335,
+              "sha256": "c7f8c17142afa87c9ac054e3099d24afdb5c38ad12ee2624d129edb4dc0855cd"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/rock-broken.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 563407,
+              "sha256": "7ea1453fe40df6cd0df147f87a44e3218348970a97096f71bcd2584f0aa032c3"
+            },
+            "hr": {
+              "path": "1k/fallback/rock-broken.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 62230,
+              "sha256": "8b8dad6b70353f284800bc7e8507d49c3865ae897661e873e9333579245b9723"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/rock-broken.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 2147859,
+              "sha256": "0b31c5528e02541dd81a61ecc3427304be7c105afb6a14e5b3305d461b762b60"
+            },
+            "hr": {
+              "path": "2k/bc/rock-broken.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 156451,
+              "sha256": "8fe7e188e5cbd0f91e1f81a6248a6c7974be9c7810036daee989760e69537ed1"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/rock-broken.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2150206,
+              "sha256": "897eb1131bf8bdcd2e4127f7aaec9037754c9d147c51ea51c45e196c1f602d59"
+            },
+            "hr": {
+              "path": "2k/fallback/rock-broken.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 213810,
+              "sha256": "783e9d28607cf36f4d089a1779b5ce30ebb006cd2467ef17aa19654f0ec56703"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "rock-smooth",
+      "title": "Smooth rock",
+      "category": "rock",
+      "provider": "Poly Haven",
+      "assetId": "rock_01",
+      "sourceName": "Rock 01",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/rock_01",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 3,
+      "provinces": [
+        "Machine coast",
+        "Needle sea",
+        "Caves"
+      ],
+      "stats": {
+        "meanHeight": 0.5156,
+        "stdHeight": 0.097,
+        "meanRoughness": 0.515,
+        "stdRoughness": 0.0417
+      },
+      "quality": {
+        "normalPsnr2kDb": 31.63,
+        "normalPsnr1kDb": 31.25,
+        "hrPsnr2kDb": 35.83,
+        "hrPsnr1kDb": 35.71
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/rock-smooth.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 311596,
+              "sha256": "adf2ca321b34c7228edd7709dd1333e5dc6a090f70416d7e694503fb4c1cf1c1"
+            },
+            "hr": {
+              "path": "1k/bc/rock-smooth.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 94260,
+              "sha256": "78dfcceef04d234f8bddeb693f7fde29ee4c57126e08ec904878ba2c1abc23b4"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/rock-smooth.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 453337,
+              "sha256": "1c74fde2c19f000b4070fb2e934b8c1806174decf31f535e3d5663b313b801fb"
+            },
+            "hr": {
+              "path": "1k/fallback/rock-smooth.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 89842,
+              "sha256": "738c6d6d71b9c902c25feb788ec0e231612ca76026990092842fbf69157d09ff"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/rock-smooth.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1333235,
+              "sha256": "89e7d7b9c376ed57df4648330d0dee4c0605f20c6b3abd1c1aeb3f37d8ad9a18"
+            },
+            "hr": {
+              "path": "2k/bc/rock-smooth.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 412670,
+              "sha256": "fcbd879b96bc88efe8b9b2bee0eee481b430ae4f9930a586c4ef75dc0d0ce880"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/rock-smooth.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 1903786,
+              "sha256": "4a346c2c6092f2abaae3c55a619b1a491f60a20132b5ab4189fbee5edfc8c4f3"
+            },
+            "hr": {
+              "path": "2k/fallback/rock-smooth.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 357939,
+              "sha256": "fc9fb598112374da52a712f4d68167d7ec54d36cc4663974985635fbeda8effb"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "scree",
+      "title": "Scree",
+      "category": "scree",
+      "provider": "Poly Haven",
+      "assetId": "rock_ground",
+      "sourceName": "Rock Ground",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/rock_ground",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 2.5,
+      "provinces": [
+        "Banded reach",
+        "Ember breach",
+        "Slope aprons"
+      ],
+      "stats": {
+        "meanHeight": 0.3585,
+        "stdHeight": 0.0962,
+        "meanRoughness": 0.8283,
+        "stdRoughness": 0.0923
+      },
+      "quality": {
+        "normalPsnr2kDb": 27.36,
+        "normalPsnr1kDb": 27.24,
+        "hrPsnr2kDb": 34.24,
+        "hrPsnr1kDb": 33.2
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/scree.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 1056494,
+              "sha256": "23fceb6e00e82baa5a5f1f789786cb8b1082cc52c6d432855f4a3e5e8881751a"
+            },
+            "hr": {
+              "path": "1k/bc/scree.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 159394,
+              "sha256": "90ac714a974270eb3ba93da759e388715879d3442290f5acb21b0dfc24eba60c"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/scree.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 666315,
+              "sha256": "7014e64dcf0dde3181e7bac8c2268fd51d3da62f1351b7fb9c638a506e05f915"
+            },
+            "hr": {
+              "path": "1k/fallback/scree.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 107399,
+              "sha256": "e0452657414503f37c6c23671bfb288d6423811d997bbc4d02ea77b045680a30"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/scree.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 3888354,
+              "sha256": "cfbce635a5a30bd7610a38ed297212547fec8ed5cdc97d359b322269b133d2dc"
+            },
+            "hr": {
+              "path": "2k/bc/scree.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 614609,
+              "sha256": "d1adcce943f799c96617ab461872a247ff10cbe21ddadbcea5474dc3873e7f5e"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/scree.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2655031,
+              "sha256": "823121db2c5b20e34b7762b30b3b09e789ec9215a8a3831931a66026a5eb441a"
+            },
+            "hr": {
+              "path": "2k/fallback/scree.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 419208,
+              "sha256": "761817841361ff23f66e25a337cbe278ec1a7370aa2969f3d9a5d4622e9af760"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sand",
+      "title": "Sand",
+      "category": "sand",
+      "provider": "Poly Haven",
+      "assetId": "coast_sand_01",
+      "sourceName": "Coast Sand 01",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/coast_sand_01",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 2,
+      "provinces": [
+        "Amber erg",
+        "Needle sea",
+        "Beaches"
+      ],
+      "stats": {
+        "meanHeight": 0.5205,
+        "stdHeight": 0.1437,
+        "meanRoughness": 0.9625,
+        "stdRoughness": 0.0096
+      },
+      "quality": {
+        "normalPsnr2kDb": 28.08,
+        "normalPsnr1kDb": 28.07,
+        "hrPsnr2kDb": 42.15,
+        "hrPsnr1kDb": 41.45
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/sand.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 603528,
+              "sha256": "ef9a412cade5ad05384663a28b54da5c351f74e06f8dd9136f9d1a56fb95ca0b"
+            },
+            "hr": {
+              "path": "1k/bc/sand.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 56353,
+              "sha256": "632a1d0ac8a45e2490b8cee0f39158e9dc272e098c900251eee62ce938078d46"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/sand.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 556135,
+              "sha256": "9ab169db1aa4cd614e3638aa1277ffc6c15cf70a196984045805744aaf2a6711"
+            },
+            "hr": {
+              "path": "1k/fallback/sand.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 66408,
+              "sha256": "6be4378fc6a10665d2b1e294ec9030eadbe2c30b218935861bc98314fb7b76cd"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/sand.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 2498737,
+              "sha256": "276e05ecc1de3495e11835622e4759c35e0817ddd8f8762194e4a585e6c6ef30"
+            },
+            "hr": {
+              "path": "2k/bc/sand.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 193390,
+              "sha256": "7799744a1097261ef265f8b508539559446254a7753f7262153eb1348c0daf5d"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/sand.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2254753,
+              "sha256": "3ea9a055b71115d212d69d1baafafdc259606dd73aa6aa9bd66d12379b740464"
+            },
+            "hr": {
+              "path": "2k/fallback/sand.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 252666,
+              "sha256": "17c8c4a01549b17c0d3e24a80e57bd7e1eb28c3e836cc27f9498d9e2b9bb4557"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "dry-soil",
+      "title": "Dry soil",
+      "category": "soil",
+      "provider": "Poly Haven",
+      "assetId": "dirt",
+      "sourceName": "Dirt",
+      "authors": [
+        "Charlotte Baglioni"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/dirt",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 2,
+      "provinces": [
+        "Bloom downs",
+        "Redwold",
+        "Plains"
+      ],
+      "stats": {
+        "meanHeight": 0.4099,
+        "stdHeight": 0.0842,
+        "meanRoughness": 0.9433,
+        "stdRoughness": 0.0097
+      },
+      "quality": {
+        "normalPsnr2kDb": 27.66,
+        "normalPsnr1kDb": 27.44,
+        "hrPsnr2kDb": 42.4,
+        "hrPsnr1kDb": 41.23
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/dry-soil.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 672705,
+              "sha256": "d3adeb0177069e97adedac54692cdc8b79c77cfd6ed4350cc1384486635dcfeb"
+            },
+            "hr": {
+              "path": "1k/bc/dry-soil.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 61687,
+              "sha256": "e7f910a2b0109ef3666baf2f32fc4a17be3577eb8356814e0c6aa595f5af7d7a"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/dry-soil.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 554737,
+              "sha256": "258e53264dcf4b71902b71f1fc27a337dc3bee1c093b9f6a1b70f89371044c16"
+            },
+            "hr": {
+              "path": "1k/fallback/dry-soil.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 64296,
+              "sha256": "2f40759b1c0d30e0bf52b98052c2b171b765c3749c4f7924a92b775ef3107b99"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/dry-soil.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 2895732,
+              "sha256": "fa0875fde148c61adf716758032fd68530a88459c4ca7abeeb80655de834de47"
+            },
+            "hr": {
+              "path": "2k/bc/dry-soil.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 195570,
+              "sha256": "f49f4a39f143abb8599298135beb119640cc3ce4b54c750b47b1d960b3027d75"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/dry-soil.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2366308,
+              "sha256": "470d898e5f4e681845f4829a9292f70540d3b5e721acd22e00efcb10b83a2cc5"
+            },
+            "hr": {
+              "path": "2k/fallback/dry-soil.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 229271,
+              "sha256": "5aff9161021a311c53de24ca2be2d147c1fc5c792f0004bea341b7eb56d91f82"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "wet-mud",
+      "title": "Wet mud",
+      "category": "mud",
+      "provider": "ambientCG",
+      "assetId": "Ground094B",
+      "sourceName": "Ground 094 B",
+      "authors": [
+        "Lennart Demes (ambientCG)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://ambientcg.com/view?id=Ground094B",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 2,
+      "provinces": [
+        "Glow fen",
+        "Wet shores",
+        "Riverbanks"
+      ],
+      "stats": {
+        "meanHeight": 0.3556,
+        "stdHeight": 0.2358,
+        "meanRoughness": 0.4317,
+        "stdRoughness": 0.1311
+      },
+      "quality": {
+        "normalPsnr2kDb": 36.89,
+        "normalPsnr1kDb": 36.44,
+        "hrPsnr2kDb": 35.51,
+        "hrPsnr1kDb": 34.63
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/wet-mud.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 270894,
+              "sha256": "139354ff036b108c5c2a212acce32cf8a84b9edb6248df20adfd6c2678daa396"
+            },
+            "hr": {
+              "path": "1k/bc/wet-mud.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 132847,
+              "sha256": "b4ef0329b828ed9c60873189c178d792a10f9365a806d7389463a0df898f6cc1"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/wet-mud.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 362407,
+              "sha256": "15c572fff20b310c7db045ccdf7cbfdfdce2ad72244e844d30d08adafd70f7b9"
+            },
+            "hr": {
+              "path": "1k/fallback/wet-mud.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 95626,
+              "sha256": "22bc18f469243698eb35bd1abe70db5e144db603b7dd08b17131b3ca06d55fe2"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/wet-mud.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 969005,
+              "sha256": "4b7806991cf57b2519e5056fea4bc7a6a49411db659badc301d60b33c9eea46b"
+            },
+            "hr": {
+              "path": "2k/bc/wet-mud.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 444231,
+              "sha256": "b2a9a0ac7b6e0dc30181c9c1ddd4273d6933f0f8f5a152e5e68d18b9caa723d6"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/wet-mud.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 1368533,
+              "sha256": "c1a4171e8527b80df0b82f4a2e9543c60974c98edadd1e31bbef841d39db6e1d"
+            },
+            "hr": {
+              "path": "2k/fallback/wet-mud.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 343410,
+              "sha256": "9411aa37d2614d0a23589e112fbfd859de2fe8e22c587db8c14374f7aa44478f"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "moss",
+      "title": "Moss",
+      "category": "moss",
+      "provider": "ambientCG",
+      "assetId": "Moss002",
+      "sourceName": "Moss 002",
+      "authors": [
+        "Lennart Demes (ambientCG)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://ambientcg.com/view?id=Moss002",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 1.5,
+      "provinces": [
+        "Bloom downs",
+        "Redwold",
+        "Glow fen"
+      ],
+      "stats": {
+        "meanHeight": 0.7046,
+        "stdHeight": 0.1159,
+        "meanRoughness": 0.6086,
+        "stdRoughness": 0.0668
+      },
+      "quality": {
+        "normalPsnr2kDb": 28.26,
+        "normalPsnr1kDb": 26.14,
+        "hrPsnr2kDb": 33.21,
+        "hrPsnr1kDb": 33.03
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/moss.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 844791,
+              "sha256": "014c3e6c103f6dbe60ee5379e120cc58b707037bc5a261386fbca2de4e869a53"
+            },
+            "hr": {
+              "path": "1k/bc/moss.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 129704,
+              "sha256": "e512ab1316b8cdf79a6dbb2de315caa4d8a68c2a39699554cae5446e485f77ab"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/moss.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 586607,
+              "sha256": "1f5e3e65834af4269d9d1ddc299136174a8842a21d8ed84727dd7bea258e3758"
+            },
+            "hr": {
+              "path": "1k/fallback/moss.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 98735,
+              "sha256": "6a582c155d50e72ced24daeb540b765ee4c06b527cab8ad7170870f8bbf0a0d3"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/moss.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 4658562,
+              "sha256": "72333bd46b8a58a5b7bb245b868f58f3d9b7789e9d8f9d98e5a576bc62f91fcb"
+            },
+            "hr": {
+              "path": "2k/bc/moss.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 551514,
+              "sha256": "1d6ec5e8b69168b6bfd26eb57f390ab3616fbfc59b190a9d5e2d846e7a036691"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/moss.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2679083,
+              "sha256": "5e662c19841043beb9c42bda82d4a4969a848dfbfd67942d9b78afcca233357d"
+            },
+            "hr": {
+              "path": "2k/fallback/moss.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 388655,
+              "sha256": "b67a3ef0f634ed0db0e9083aecd6444597c088170fbef31f6431330e0902a72e"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "bark-furrowed",
+      "title": "Furrowed bark",
+      "category": "bark",
+      "provider": "Poly Haven",
+      "assetId": "bark_brown_01",
+      "sourceName": "Bark Brown 01",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/bark_brown_01",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 1.5,
+      "provinces": [
+        "Redwold",
+        "Forests"
+      ],
+      "stats": {
+        "meanHeight": 0.4141,
+        "stdHeight": 0.157,
+        "meanRoughness": 0.9034,
+        "stdRoughness": 0.0216
+      },
+      "quality": {
+        "normalPsnr2kDb": 28.38,
+        "normalPsnr1kDb": 28,
+        "hrPsnr2kDb": 39.88,
+        "hrPsnr1kDb": 38.2
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/bark-furrowed.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 724085,
+              "sha256": "78a49594ae513c716ee60b3ae7b8c59abf430fb39e740c14ffc33843a4222980"
+            },
+            "hr": {
+              "path": "1k/bc/bark-furrowed.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 83107,
+              "sha256": "557d69813b30a1420e3ee5d850c39a35539e4c77c323df91cb09f684abc6a8d8"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/bark-furrowed.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 584149,
+              "sha256": "820295a16318607f7395ee8d2caf0e79648a10fa3468776a91db9663660fcc68"
+            },
+            "hr": {
+              "path": "1k/fallback/bark-furrowed.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 76406,
+              "sha256": "dbaf9f4fa0d9976ecefc23888e38a5e3147b4f4c7c7785ad4a8d6cd168430660"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/bark-furrowed.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 2677230,
+              "sha256": "f38130dbd598fcd5c2c4b29d3e81bb820c70a46cf84591c6fde0e510f13a070c"
+            },
+            "hr": {
+              "path": "2k/bc/bark-furrowed.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 287111,
+              "sha256": "59fbf40d9eed64efef313989bce3659e55baed5edc66c44307399d6e5b05cd61"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/bark-furrowed.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2317927,
+              "sha256": "7877fe0337b80f77551854f0398aaebd86b2658b5ba9ed4d51947938bd1209be"
+            },
+            "hr": {
+              "path": "2k/fallback/bark-furrowed.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 282306,
+              "sha256": "a8756be1652914d22244449d1496901223dc26ecd5d680af227760e0e02e4e22"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "bark-smooth",
+      "title": "Smooth flaking bark",
+      "category": "bark",
+      "provider": "Poly Haven",
+      "assetId": "bark_platanus",
+      "sourceName": "Bark Platanus",
+      "authors": [
+        "Dimitrios Savva"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/bark_platanus",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 1.5,
+      "provinces": [
+        "Bloom downs",
+        "Glow fen",
+        "Alien flora"
+      ],
+      "stats": {
+        "meanHeight": 0.6494,
+        "stdHeight": 0.0082,
+        "meanRoughness": 0.8751,
+        "stdRoughness": 0.0125
+      },
+      "quality": {
+        "normalPsnr2kDb": 27.71,
+        "normalPsnr1kDb": 27.3,
+        "hrPsnr2kDb": 43.8,
+        "hrPsnr1kDb": 43.43
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/bark-smooth.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 825845,
+              "sha256": "750bfb9c463be95b5a1de20de54ad6d6cfc8b239fee7f43e64cbcd1eeaaea97e"
+            },
+            "hr": {
+              "path": "1k/bc/bark-smooth.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 28153,
+              "sha256": "775a7be174a34a362604527465c21b54d76291dc6b7174b61e2746e4f10260d8"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/bark-smooth.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 606983,
+              "sha256": "43ec5813114d451cccab89a86c71ad3668bdf4f790f546d4170887f90931db87"
+            },
+            "hr": {
+              "path": "1k/fallback/bark-smooth.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 53537,
+              "sha256": "3f1ab3f6d6af9ccaa336d5fe9227116564e11924f6b04cc290fd8282cce52a65"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/bark-smooth.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 3226507,
+              "sha256": "d1c59efd65953f4363184647bd1551748f5ad091ed31da7f8501a905f74314fe"
+            },
+            "hr": {
+              "path": "2k/bc/bark-smooth.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 99973,
+              "sha256": "1d83edf93414765520b9f8360cb13493e0a590499f1cfd2d1eab19e5f269fe38"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/bark-smooth.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2456425,
+              "sha256": "b6d76c77d524f708a05c9e4a5269451a38ea087caceff59675cbeebf48050bd2"
+            },
+            "hr": {
+              "path": "2k/fallback/bark-smooth.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 194105,
+              "sha256": "e24f0700be83b0ca3eb48993933ca792569eb85a1e1a474865cbafa2a8309625"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ice",
+      "title": "Glacier ice",
+      "category": "ice",
+      "provider": "ambientCG",
+      "assetId": "Ice003",
+      "sourceName": "Ice 003",
+      "authors": [
+        "Lennart Demes (ambientCG)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://ambientcg.com/view?id=Ice003",
+      "originalResolution": [
+        4096,
+        4096
+      ],
+      "defaultTileSizeM": 3,
+      "provinces": [
+        "Blue shelf",
+        "Rim glaciers"
+      ],
+      "stats": {
+        "meanHeight": 0.9107,
+        "stdHeight": 0.1055,
+        "meanRoughness": 0.1399,
+        "stdRoughness": 0.0644
+      },
+      "quality": {
+        "normalPsnr2kDb": 36.47,
+        "normalPsnr1kDb": 37.7,
+        "hrPsnr2kDb": 38.92,
+        "hrPsnr1kDb": 37.78
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/ice.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 84056,
+              "sha256": "2d13339d2a1fa714d98272fd7ecd952ff309cee56abb0118de38120a61d3f0d7"
+            },
+            "hr": {
+              "path": "1k/bc/ice.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 90338,
+              "sha256": "3612ba7b379c149ae23d6de1e19a0a049b2422dd772ad2b7c5a70c8093a5c6d1"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/ice.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 215642,
+              "sha256": "21c4bb6c830842b73a389f30d2318c530fbca05266a6e1ebea33465e27bb8a87"
+            },
+            "hr": {
+              "path": "1k/fallback/ice.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 80682,
+              "sha256": "8e8d8bab3c9170354402d36dbf76fbfff3ec3ad1c256773f19b51589f1ef5365"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/ice.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 454474,
+              "sha256": "0c9fd3903f6d54e18551064ad4f6226aaf4527b34f967d0defa070bb0631f4ad"
+            },
+            "hr": {
+              "path": "2k/bc/ice.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 302432,
+              "sha256": "4cb611e2fc2503ae8c2fe07bffe66ab3d8a98b527ec7e999cd37b549e5a8d94c"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/ice.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 937954,
+              "sha256": "6882e9a2752efcd1a81713fa6b8025cbe78429240e52226478b1c31cb5df573f"
+            },
+            "hr": {
+              "path": "2k/fallback/ice.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 292204,
+              "sha256": "7891654c6281ceda10c8a537c31ac05f0875a0f8ac065fb3d215e82b8c264f49"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "salt-crust",
+      "title": "Salt crust",
+      "category": "salt",
+      "provider": "Poly Haven",
+      "assetId": "mud_cracked_dry_riverbed_002",
+      "sourceName": "Mud Cracked Dry Riverbed 002",
+      "authors": [
+        "Dario Barresi",
+        "Dimitrios Savva"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/mud_cracked_dry_riverbed_002",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 2.5,
+      "provinces": [
+        "Stillwater pans",
+        "Salt flats"
+      ],
+      "stats": {
+        "meanHeight": 0.4837,
+        "stdHeight": 0.1237,
+        "meanRoughness": 0.7861,
+        "stdRoughness": 0.0092
+      },
+      "quality": {
+        "normalPsnr2kDb": 26.8,
+        "normalPsnr1kDb": 27.06,
+        "hrPsnr2kDb": 39.8,
+        "hrPsnr1kDb": 39.74
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/salt-crust.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 902053,
+              "sha256": "7432620ccc83faf773eb472b8c745eff2990368d9f5409851ded8a924eb31fe4"
+            },
+            "hr": {
+              "path": "1k/bc/salt-crust.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 85733,
+              "sha256": "67c4cfa50add5090e2bf13166399af9a8f4d73bb7febb12d76708ee878dcd29d"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/salt-crust.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 624090,
+              "sha256": "29152080ff2d9b97a79e7556c74d560ff11e1f54578d20db4eb071f34f201743"
+            },
+            "hr": {
+              "path": "1k/fallback/salt-crust.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 79004,
+              "sha256": "86f290cfa8a24bddd5741b7cce373b59953ce60e5803d31843514f04d170e3d3"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/salt-crust.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 3747907,
+              "sha256": "44d26f8862b63db13493f1d6ec40d3a3f6bc9ca883f9d55367d918adf256d5be"
+            },
+            "hr": {
+              "path": "2k/bc/salt-crust.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 257566,
+              "sha256": "ff0542f42dff7b38d93c097fa5319427ba3dcaf2ca7b294ef7a691cb80772d43"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/salt-crust.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2556821,
+              "sha256": "3ad1839a4e41295c08bac6343ed8caf043ce86728c23fb203a57c2a630f57e4b"
+            },
+            "hr": {
+              "path": "2k/fallback/salt-crust.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 286903,
+              "sha256": "fe318fda124b220c44e233a7bd79904751414176c1bc1776f849a970a48fcdc8"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "pebbles",
+      "title": "Pebbles",
+      "category": "pebbles",
+      "provider": "Poly Haven",
+      "assetId": "clean_pebbles",
+      "sourceName": "Clean Pebbles",
+      "authors": [
+        "Dario Barresi",
+        "Charlotte Baglioni"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "https://polyhaven.com/a/clean_pebbles",
+      "originalResolution": [
+        8192,
+        8192
+      ],
+      "defaultTileSizeM": 1.5,
+      "provinces": [
+        "Needle sea",
+        "Machine coast",
+        "Stream beds"
+      ],
+      "stats": {
+        "meanHeight": 0.5579,
+        "stdHeight": 0.1152,
+        "meanRoughness": 0.7705,
+        "stdRoughness": 0.0394
+      },
+      "quality": {
+        "normalPsnr2kDb": 29,
+        "normalPsnr1kDb": 27.98,
+        "hrPsnr2kDb": 34.12,
+        "hrPsnr1kDb": 32.96
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/pebbles.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 1010547,
+              "sha256": "3dc5dc94f20fda590badc83cad9325bc1a21a1f4e6cc295905f9a79a8b9ebb57"
+            },
+            "hr": {
+              "path": "1k/bc/pebbles.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 146352,
+              "sha256": "7bdaa9a407e347b811311b61d1341db3318f967e3dce28961f5047286859c0b6"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/pebbles.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 681114,
+              "sha256": "4a2401b9d396f95b6e53967822075ec3ecaa1c29502ad86321ff9c828aedc161"
+            },
+            "hr": {
+              "path": "1k/fallback/pebbles.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 109455,
+              "sha256": "02cb267f991199914ac58a1ccf2bab4729b0cf2da83bff684837f8424c2496fd"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/pebbles.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 3183362,
+              "sha256": "e6c41c4c374e0fe9a480a2d0cc8f68be2c2e24be5daef8e334af8c142f35c691"
+            },
+            "hr": {
+              "path": "2k/bc/pebbles.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 502956,
+              "sha256": "8e17bde3dec8f3595aa90c1a4c2ec88c77ba2391eeb709d800673f6d0c288334"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/pebbles.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2510714,
+              "sha256": "9cc9b8ce0c5edb6a6d37252fca52482dbdbc96115b560bb695795f46eddb7bf9"
+            },
+            "hr": {
+              "path": "2k/fallback/pebbles.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 410177,
+              "sha256": "80921f2cf982cda0a097b2036702fc976f12e6d304eb2abd8212aac248331507"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
