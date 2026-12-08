@@ -511,4 +511,177 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       ).GPUTextureUsage = origTex;
     }
   });
+
+  it('destroys partial GPU resources on OOM and caches quality samplers across setQuality toggles (#829)', async () => {
+    const withMockWebGpu = async (fn: () => Promise<void> | void) => {
+      const g = globalThis as {
+        GPUShaderStage?: { FRAGMENT: number; COMPUTE: number };
+        GPUBufferUsage?: { UNIFORM: number; COPY_DST: number };
+        GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number };
+      };
+      const origStage = g.GPUShaderStage;
+      const origBuf = g.GPUBufferUsage;
+      const origTex = g.GPUTextureUsage;
+      g.GPUShaderStage = { FRAGMENT: 2, COMPUTE: 4 };
+      g.GPUBufferUsage = { UNIFORM: 1, COPY_DST: 2 };
+      g.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
+      try {
+        await fn();
+      } finally {
+        g.GPUShaderStage = origStage;
+        g.GPUBufferUsage = origBuf;
+        g.GPUTextureUsage = origTex;
+      }
+    };
+
+    const makeMockDevice = (opts?: {
+      failTextureOnCall?: number;
+      failSamplerOnCall?: number;
+      failBindGroupOnCall?: number;
+    }) => {
+      let textureCall = 0;
+      let samplerCall = 0;
+      let bindGroupCall = 0;
+      const liveTextures = new Set<number>();
+      const liveBuffers = new Set<number>();
+      const destroyedTextures: number[] = [];
+      const destroyedBuffers: number[] = [];
+      const createdSamplers: Array<{ id: number; maxAnisotropy?: number }> = [];
+      const createdBindGroups: Array<{ id: number; samplerId: number }> = [];
+
+      const device = {
+        features: new Set<string>(),
+        queue: { writeTexture() {}, writeBuffer() {} },
+        createBindGroupLayout: () => ({}),
+        createBuffer: () => {
+          const id = liveBuffers.size + destroyedBuffers.length + 1;
+          liveBuffers.add(id);
+          return {
+            destroy() {
+              if (liveBuffers.delete(id)) destroyedBuffers.push(id);
+            },
+          };
+        },
+        createTexture: () => {
+          textureCall++;
+          if (opts?.failTextureOnCall === textureCall) {
+            throw new Error(`mock OOM createTexture #${textureCall}`);
+          }
+          const id = textureCall;
+          liveTextures.add(id);
+          return {
+            createView: () => ({ textureId: id }),
+            destroy() {
+              if (liveTextures.delete(id)) destroyedTextures.push(id);
+            },
+          };
+        },
+        createSampler: (desc?: GPUSamplerDescriptor) => {
+          samplerCall++;
+          if (opts?.failSamplerOnCall === samplerCall) {
+            throw new Error(`mock OOM createSampler #${samplerCall}`);
+          }
+          const samplerObj = { id: samplerCall, maxAnisotropy: desc?.maxAnisotropy };
+          createdSamplers.push(samplerObj);
+          return samplerObj;
+        },
+        createBindGroup: (desc: GPUBindGroupDescriptor) => {
+          bindGroupCall++;
+          if (opts?.failBindGroupOnCall === bindGroupCall) {
+            throw new Error(`mock OOM createBindGroup #${bindGroupCall}`);
+          }
+          const entries = [...desc.entries];
+          const samplerEntry = entries.find((e) => e.binding === 3);
+          const bgObj = {
+            id: bindGroupCall,
+            samplerId: (samplerEntry?.resource as { id?: number } | undefined)?.id ?? -1,
+          };
+          createdBindGroups.push(bgObj);
+          return bgObj;
+        },
+      } as unknown as GPUDevice;
+
+      return {
+        device,
+        liveTextures,
+        liveBuffers,
+        destroyedTextures,
+        destroyedBuffers,
+        createdSamplers,
+        createdBindGroups,
+      };
+    };
+
+    const manifestJson = JSON.parse(readFileSync(resolve(surfacesDir, 'manifest.json'), 'utf8'));
+
+    await withMockWebGpu(async () => {
+      // 1a. Init OOM on hr placeholder texture (#2) destroys normal placeholder (#1) + uniformBuffer.
+      const mockHrOom = makeMockDevice({ failTextureOnCall: 2 });
+      expect(() => createSurfaceLibrary(mockHrOom.device, { quality: 'low' })).toThrow(
+        /createTexture #2/,
+      );
+      expect(mockHrOom.liveTextures.size).toBe(0);
+      expect(mockHrOom.liveBuffers.size).toBe(0);
+      expect(mockHrOom.destroyedTextures).toEqual([1]);
+      expect(mockHrOom.destroyedBuffers).toEqual([1]);
+
+      // 1b. Init OOM on createBindGroup destroys both placeholder textures + uniformBuffer.
+      const mockBgInitOom = makeMockDevice({ failBindGroupOnCall: 1 });
+      expect(() => createSurfaceLibrary(mockBgInitOom.device, { quality: 'low' })).toThrow(
+        /createBindGroup #1/,
+      );
+      expect(mockBgInitOom.liveTextures.size).toBe(0);
+      expect(mockBgInitOom.liveBuffers.size).toBe(0);
+      expect(mockBgInitOom.destroyedTextures).toEqual([1, 2]);
+      expect(mockBgInitOom.destroyedBuffers).toEqual([1]);
+
+      // 2. allocateTierArrays OOM on createBindGroup destroys both nextNormal (#3) + nextHr (#4),
+      //    preserves fallback bindGroup & live fallback textures, and cleans everything on destroy().
+      const mockTierBgOom = makeMockDevice({ failBindGroupOnCall: 2 });
+      const libOom = createSurfaceLibrary(mockTierBgOom.device, {
+        quality: 'low',
+        formatOverride: 'fallback',
+        fetchFn: async () => new Response(JSON.stringify(manifestJson), { status: 200 }),
+      });
+      const initialBg = libOom.bindGroup;
+      const report = await libOom.startStreaming();
+      expect(libOom.state).toBe('error');
+      expect(report.failed.length).toBe(SURFACE_COUNT);
+      expect(libOom.bindGroup).toBe(initialBg);
+      expect(mockTierBgOom.liveTextures).toEqual(new Set([1, 2]));
+      expect(mockTierBgOom.destroyedTextures).toEqual([4, 3]);
+      libOom.destroy();
+      expect(mockTierBgOom.liveTextures.size).toBe(0);
+      expect(mockTierBgOom.liveBuffers.size).toBe(0);
+
+      // 3. Repeated setQuality('low' <-> 'high') toggles reuse cached samplers (at most 2 created).
+      const mockCache = makeMockDevice();
+      const libCache = createSurfaceLibrary(mockCache.device, { quality: 'low' });
+      expect(mockCache.createdSamplers.length).toBe(1);
+      expect(mockCache.createdSamplers[0]?.maxAnisotropy).toBe(4);
+      libCache.setQuality('high');
+      libCache.setQuality('low');
+      libCache.setQuality('high');
+      libCache.setQuality('low');
+      libCache.setQuality('high');
+      expect(mockCache.createdSamplers.length).toBe(2);
+      expect(mockCache.createdSamplers[1]?.maxAnisotropy).toBe(8);
+      const lastBg = libCache.bindGroup as unknown as { samplerId: number };
+      expect(lastBg.samplerId).toBe(2);
+      libCache.destroy();
+      expect(mockCache.liveTextures.size).toBe(0);
+      expect(mockCache.liveBuffers.size).toBe(0);
+
+      // 4. setQuality OOM on createBindGroup preserves previous tier and bindGroup without leaking.
+      const mockQualityOom = makeMockDevice({ failBindGroupOnCall: 2 });
+      const libQualityOom = createSurfaceLibrary(mockQualityOom.device, { quality: 'low' });
+      const prevQualityBg = libQualityOom.bindGroup;
+      expect(() => libQualityOom.setQuality('high')).toThrow(/createBindGroup #2/);
+      expect(libQualityOom.tier).toBe('1k');
+      expect(libQualityOom.bindGroup).toBe(prevQualityBg);
+      libQualityOom.destroy();
+      expect(mockQualityOom.liveTextures.size).toBe(0);
+      expect(mockQualityOom.liveBuffers.size).toBe(0);
+    });
+  });
 });
