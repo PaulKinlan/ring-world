@@ -2,6 +2,8 @@
 // Kept beside its line-for-line TypeScript mirror in `./light-mirror.ts` so unit tests verify
 // CPU and shader agreement across all schemes.
 
+import { artificialLightWgsl } from '../artificial/artificial-wgsl.ts';
+
 export const lightWgsl: string = /* wgsl */ `
 const LIGHT_TWO_PI: f32 = 6.283185307179586;
 const LIGHT_HALF_PI: f32 = 1.5707963267948966;
@@ -11,6 +13,8 @@ struct LightSampleWgsl {
   sunVisible: f32,
   skyLight: f32,
 };
+
+${artificialLightWgsl}
 
 fn lightPlateEdgeAngle(phi: f32, pOverR: f32) -> f32 {
   if (phi >= LIGHT_HALF_PI) {
@@ -26,14 +30,15 @@ fn lightPlateEdgeAngle(phi: f32, pOverR: f32) -> f32 {
   return atan2(pOverR * sin(phi), 1.0 - pOverR * c);
 }
 
-// Evaluates lighting at any ring point (sNorm in [0, 1), uNorm in [-1, 1]) from the
+// Evaluates lighting at any ring point (sNorm in [0, 1), uNorm in [-1, 1]) from all 4
 // individual vec4 rows of FrameUniforms.light packed by @arcward/light lightUniforms().
 // Prefer this over passing array<vec4<f32>, 4> by value in fragment shaders that call it
 // multiple times (avoids an Apple Metal 3 MTLCompiler internal error on array-by-value args).
-fn lightSampleAtVec4(
+fn lightSampleAtVec4x4(
   l0: vec4<f32>,
   l1: vec4<f32>,
   l2: vec4<f32>,
+  l3: vec4<f32>,
   sNorm: f32,
   uNorm: f32,
 ) -> LightSampleWgsl {
@@ -94,13 +99,25 @@ fn lightSampleAtVec4(
     return LightSampleWgsl(vec3<f32>(sx, sy, sz), sunVisible, skyLight);
   }
 
-  // Scheme C: artificial fallback (kind == 2, replaced by task light-artificial)
-  return LightSampleWgsl(vec3<f32>(0.0, 0.0, 1.0), 1.0, 1.0);
+  // Scheme C: artificial light (kind == 2, axis-line and track-sun)
+  return artificialLightSampleAtVec4(l0, l1, l2, l3, sNorm, uNorm);
+}
+
+// Backwards-compatible 3-row overload for shaders that only pass light[0..2].
+// Artificial brownout segments fall back to dimGain = 0.5 unless lightSampleAtVec4x4 is used.
+fn lightSampleAtVec4(
+  l0: vec4<f32>,
+  l1: vec4<f32>,
+  l2: vec4<f32>,
+  sNorm: f32,
+  uNorm: f32,
+) -> LightSampleWgsl {
+  return lightSampleAtVec4x4(l0, l1, l2, vec4<f32>(0.5, 0.0, 0.0, 0.0), sNorm, uNorm);
 }
 
 // Convenience wrapper taking the full FrameUniforms.light array. For multi-call fragment
-// shaders on Apple Metal 3, call lightSampleAtVec4(u.light[0], u.light[1], u.light[2], ...) instead.
+// shaders on Apple Metal 3, call lightSampleAtVec4x4(u.light[0], u.light[1], u.light[2], u.light[3], ...) instead.
 fn lightSampleAt(light: array<vec4<f32>, 4>, sNorm: f32, uNorm: f32) -> LightSampleWgsl {
-  return lightSampleAtVec4(light[0], light[1], light[2], sNorm, uNorm);
+  return lightSampleAtVec4x4(light[0], light[1], light[2], light[3], sNorm, uNorm);
 }
 `;

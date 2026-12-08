@@ -32,65 +32,65 @@ const gpuCheck: GpuCheckSpec = {
     // Small ring — axis-line (ring name `copper-arch` deterministically selects `axis-line`)
     {
       name: 'small-axis-line-day',
-      address: '/r/copper-arch?class=small&light=artificial&t=0.5&look=0,42&alt=320',
+      address: '/r/copper-arch?class=small&light=artificial&t=0.5&look=0,50&alt=320',
       caption: 'Small ring, artificial axis-line at noon (t=0.5)',
     },
     {
       name: 'small-axis-line-dusk',
-      address: '/r/copper-arch?class=small&light=artificial&t=0.75&look=0,42&alt=320',
+      address: '/r/copper-arch?class=small&light=artificial&t=0.75&look=0,50&alt=320',
       caption: 'Small ring, artificial axis-line at dusk (t=0.75)',
     },
     {
       name: 'small-axis-line-night',
-      address: '/r/copper-arch?class=small&light=artificial&t=0&look=0,42&alt=320',
+      address: '/r/copper-arch?class=small&light=artificial&t=0&look=0,50&alt=320',
       caption: 'Small ring, artificial axis-line at midnight (t=0)',
     },
     // Small ring — track-sun (ring name `amber-hollow` deterministically selects `track-sun`)
     {
       name: 'small-track-sun-day',
-      address: '/r/amber-hollow?class=small&light=artificial&t=0.5&look=0,45&alt=320',
-      caption: 'Small ring, artificial track-sun at noon (t=0.5)',
+      address: '/r/amber-hollow?class=small&light=artificial&t=0.54&look=0,56&alt=320',
+      caption: 'Small ring, artificial track-sun near noon (t=0.54)',
     },
     {
       name: 'small-track-sun-dusk',
-      address: '/r/amber-hollow?class=small&light=artificial&t=0.7&look=0,40&alt=320',
-      caption: 'Small ring, artificial track-sun at dusk (t=0.7)',
+      address: '/r/amber-hollow?class=small&light=artificial&t=0.68&look=0,46&alt=320',
+      caption: 'Small ring, artificial track-sun at dusk (t=0.68)',
     },
     {
       name: 'small-track-sun-night',
-      address: '/r/amber-hollow?class=small&light=artificial&t=0&look=0,45&alt=320',
+      address: '/r/amber-hollow?class=small&light=artificial&t=0&look=0,50&alt=320',
       caption: 'Small ring, artificial track-sun at midnight (t=0)',
     },
     // Tuned ring — axis-line
     {
       name: 'tuned-axis-line-day',
-      address: '/r/copper-arch?class=tuned&light=artificial&t=0.5&look=0,38&alt=320',
+      address: '/r/copper-arch?class=tuned&light=artificial&t=0.5&look=0,48&alt=320',
       caption: 'Tuned ring, artificial axis-line at noon (t=0.5)',
     },
     {
       name: 'tuned-axis-line-dusk',
-      address: '/r/copper-arch?class=tuned&light=artificial&t=0.75&look=0,38&alt=320',
+      address: '/r/copper-arch?class=tuned&light=artificial&t=0.75&look=0,48&alt=320',
       caption: 'Tuned ring, artificial axis-line at dusk (t=0.75)',
     },
     {
       name: 'tuned-axis-line-night',
-      address: '/r/copper-arch?class=tuned&light=artificial&t=0&look=0,38&alt=320',
+      address: '/r/copper-arch?class=tuned&light=artificial&t=0&look=0,48&alt=320',
       caption: 'Tuned ring, artificial axis-line at midnight (t=0)',
     },
     // Tuned ring — track-sun
     {
       name: 'tuned-track-sun-day',
-      address: '/r/amber-hollow?class=tuned&light=artificial&t=0.5&look=0,42&alt=320',
-      caption: 'Tuned ring, artificial track-sun at noon (t=0.5)',
+      address: '/r/amber-hollow?class=tuned&light=artificial&t=0.54&look=0,56&alt=320',
+      caption: 'Tuned ring, artificial track-sun near noon (t=0.54)',
     },
     {
       name: 'tuned-track-sun-dusk',
-      address: '/r/amber-hollow?class=tuned&light=artificial&t=0.7&look=0,38&alt=320',
-      caption: 'Tuned ring, artificial track-sun at dusk (t=0.7)',
+      address: '/r/amber-hollow?class=tuned&light=artificial&t=0.68&look=0,46&alt=320',
+      caption: 'Tuned ring, artificial track-sun at dusk (t=0.68)',
     },
     {
       name: 'tuned-track-sun-night',
-      address: '/r/amber-hollow?class=tuned&light=artificial&t=0&look=0,42&alt=320',
+      address: '/r/amber-hollow?class=tuned&light=artificial&t=0&look=0,50&alt=320',
       caption: 'Tuned ring, artificial track-sun at midnight (t=0)',
     },
   ],

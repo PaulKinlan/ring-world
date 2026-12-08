@@ -1,6 +1,18 @@
 // @arcward/light: Day and night per light scheme: star direction and how lit a place is, plus GPU uniform packing.
 // Public entry point. Other packages may import only from here.
 
+export {
+  ARTIFICIAL_SEGMENTS,
+  type ArtificialFlicker,
+  type ArtificialSegmentMasks,
+  artificialFlickerAt,
+  artificialFlickerInto,
+  artificialLightWgsl,
+  artificialSegmentHealth,
+  artificialSegmentMasks,
+  artificialSegmentMasksInto,
+  sampleArtificialLightMirror,
+} from './artificial/index.ts';
 export { LIGHT_KIND_ARTIFICIAL, LIGHT_KIND_ORBITAL, LIGHT_KIND_SQUARES } from './constants.ts';
 export {
   createLightSample,

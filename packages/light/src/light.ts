@@ -1,8 +1,15 @@
 // Scheme dispatch and public CPU functions for @arcward/light (plan section 9).
 
 import { LIGHT_BLOCK_FLOATS, type LightSample, type RingSpec } from '@arcward/core';
-import { floorMod, fract } from '@arcward/detmath';
-import { LIGHT_KIND_ARTIFICIAL, MIN_ALPHA_RAD, NIGHT_SKY_FLOOR, TWO_PI } from './constants.ts';
+import { floorMod } from '@arcward/detmath';
+import {
+  artificialDayFractionAt,
+  artificialDayLengthS,
+  artificialDuskDurationS,
+  artificialLightInto,
+  artificialPackUniforms,
+  artificialTimeForDayFraction,
+} from './artificial/index.ts';
 import {
   orbitalDayFractionAt,
   orbitalDayLengthS,
@@ -37,7 +44,7 @@ export function dayLengthS(spec: RingSpec): number {
     case 'orbital':
       return orbitalDayLengthS(spec.light.orbit);
     case 'artificial':
-      return spec.light.artificial.dayLengthS;
+      return artificialDayLengthS(spec.light.artificial);
   }
 }
 
@@ -49,10 +56,8 @@ export function dayFractionAt(spec: RingSpec, absS: number, timeS: number): numb
       return squaresDayFractionAt(spec.light.plates, sNorm, timeS);
     case 'orbital':
       return orbitalDayFractionAt(spec.light.orbit, sNorm, timeS);
-    case 'artificial': {
-      const a = spec.light.artificial;
-      return fract(timeS / a.dayLengthS + a.phase / TWO_PI);
-    }
+    case 'artificial':
+      return artificialDayFractionAt(spec.light.artificial, sNorm, timeS);
   }
 }
 
@@ -64,16 +69,14 @@ export function timeForDayFraction(spec: RingSpec, absS: number, fraction: numbe
       return squaresTimeForDayFraction(spec.light.plates, sNorm, fraction);
     case 'orbital':
       return orbitalTimeForDayFraction(spec.light.orbit, sNorm, fraction);
-    case 'artificial': {
-      const a = spec.light.artificial;
-      return fract(fraction - a.phase / TWO_PI) * a.dayLengthS;
-    }
+    case 'artificial':
+      return artificialTimeForDayFraction(spec.light.artificial, sNorm, fraction);
   }
 }
 
 /**
- * Duration of dusk (partial eclipse for shadow squares, sunset disc crossing for orbital)
- * in seconds. Returns 0 for the constant artificial fallback until task `light-artificial`.
+ * Duration of dusk (partial eclipse for shadow squares, sunset disc crossing for orbital,
+ * dimming/beam fade for artificial) in seconds.
  */
 export function duskDurationS(spec: RingSpec): number {
   switch (spec.light.kind) {
@@ -82,7 +85,7 @@ export function duskDurationS(spec: RingSpec): number {
     case 'orbital':
       return orbitalDuskDurationS(spec, spec.light.orbit);
     case 'artificial':
-      return 0;
+      return artificialDuskDurationS(spec.light.artificial);
   }
 }
 
@@ -104,13 +107,7 @@ export function lightAtInto(
     case 'orbital':
       return orbitalLightInto(spec, spec.light.orbit, sNorm, timeS, out);
     case 'artificial':
-      // Constant fallback until task `light-artificial` (#35).
-      out.sunDirLocal[0] = 0;
-      out.sunDirLocal[1] = 0;
-      out.sunDirLocal[2] = 1;
-      out.sunVisible = 1;
-      out.skyLight = 1;
-      return out;
+      return artificialLightInto(spec, spec.light.artificial, sNorm, u, timeS, out);
   }
 }
 
@@ -143,25 +140,8 @@ export function lightUniforms(spec: RingSpec, timeS: number, out: Float32Array):
     case 'orbital':
       orbitalPackUniforms(spec, spec.light.orbit, timeS, out);
       return;
-    case 'artificial': {
-      const a = spec.light.artificial;
-      out[0] = LIGHT_KIND_ARTIFICIAL;
-      out[1] = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
-      out[2] = (0.5 * spec.widthM) / spec.radiusM;
-      out[3] = NIGHT_SKY_FLOOR;
-      out[4] = a.kind === 'track-sun' ? 1 : 0;
-      out[5] = fract(timeS / a.dayLengthS + a.phase / TWO_PI);
-      out[6] = a.condition;
-      out[7] = 0;
-      out[8] = 0;
-      out[9] = 0;
-      out[10] = 0;
-      out[11] = 0;
-      out[12] = 0;
-      out[13] = 0;
-      out[14] = 0;
-      out[15] = 0;
+    case 'artificial':
+      artificialPackUniforms(spec, spec.light.artificial, timeS, out);
       return;
-    }
   }
 }
