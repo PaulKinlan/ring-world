@@ -13,7 +13,6 @@ import {
   RENDER_TARGETS,
   type RenderPass,
   type RingSpec,
-  TILE_LEVELS,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -25,6 +24,7 @@ import reflectionAtWgsl from '../reflections/reflection-at.wgsl?raw';
 import { SceneCopyPass, flag as sceneCopyFlag } from '../scene-copy/pass.ts';
 import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
 import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
+import { selectTiles } from '../terrain/select.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
@@ -60,14 +60,26 @@ function f16ToF32(h: number): number {
   return sign * (1 + frac / 1024) * 2 ** (exp - 15);
 }
 
-function preloadNearbyTiles(pass: TerrainPass, ring: RingSpec): void {
+function preloadVisibleTiles(
+  pass: TerrainPass,
+  ring: RingSpec,
+  cam: { ts0: number; s: number; u: number; h: number; yaw: number; pitch: number; fovRad: number },
+): void {
   const rk = computeRingKey(ring);
-  for (let level = 0; level < Math.min(4, TILE_LEVELS); level++) {
-    for (let ts = -2; ts <= 3; ts++) {
-      for (let tu = -2; tu <= 2; tu++) {
-        pass.preloadTile(generateSyntheticTile(ring, rk, { level, ts, tu }));
-      }
-    }
+  const selected = selectTiles({
+    ring,
+    cam: { ts0: cam.ts0, s: cam.s, u: cam.u, h: cam.h },
+    yaw: cam.yaw,
+    pitch: cam.pitch,
+    fovRad: cam.fovRad,
+    aspect: 128 / 72,
+    viewportHeight: 72,
+    quality: 'low',
+    refH: 0,
+    frustumCull: true,
+  });
+  for (const s of selected) {
+    pass.preloadTile(generateSyntheticTile(ring, rk, s.key));
   }
 }
 
@@ -275,7 +287,7 @@ fn fs() -> @location(0) vec4<f32> {
   it('produces a pixel-identical terrain capture with prepass + neutral stubs vs M1 terrain alone', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const cam = { ts0: 0, s: 32, u: 16, h: 120, yaw: 0.35, pitch: -0.45, fovRad: 1.2 };
+    const cam = { ts0: 0, s: 32, u: 16, h: 60, yaw: 0.35, pitch: -0.65, fovRad: 1.2 };
 
     const makeRun = async (withHifi: boolean) => {
       const terrain = new TerrainPass({ initialQuality: 'low' });
@@ -298,7 +310,7 @@ fn fs() -> @location(0) vec4<f32> {
       await r.start();
       r.setRing(ring);
       await waitFor(() => r.stats.passes.length === passes.length);
-      preloadNearbyTiles(terrain, ring);
+      preloadVisibleTiles(terrain, ring, cam);
       const shot = await captureFrame(r);
       expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
       return shot.rgba;
