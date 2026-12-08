@@ -3,6 +3,7 @@ import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { type Browser, type BrowserContext, chromium, type LaunchOptions } from 'playwright';
 import {
+  compareReports,
   formatAdapter,
   formatGpuCheckMarkdown,
   type GpuCheckArtifact,
@@ -15,10 +16,13 @@ import {
   readNeedsRealGpuSection,
 } from './discover.ts';
 import { type BenchServer, startBenchServer } from './server.ts';
+import { buildBenchSummary, formatResolution } from './summary.ts';
 import type {
   AdapterInfo,
+  BenchJsonSummary,
   BenchRunReport,
   BenchScene,
+  CompareResult,
   GpuCheckCapture,
   GpuCheckShot,
   SceneReport,
@@ -53,6 +57,10 @@ export interface RunOptions {
   url?: string;
   durationS?: number;
   viewport?: { width: number; height: number };
+  /** Pre-loaded baseline report compared against `--gpu-check` scene histograms (#286). */
+  baseline?: { label: string; report: BenchRunReport };
+  /** Percentage threshold above which p50/p95 deltas count as regressions (default 10). */
+  regressionThresholdPct?: number;
   repoRoot?: string;
   log?: (line: string) => void;
 }
@@ -400,11 +408,15 @@ async function probeWebGpuAdapter(browser: Browser, baseUrl: string): Promise<Pr
 
 export interface GpuCheckRunResult {
   logFile: string;
+  /** Companion machine-readable summary JSON written beside `logFile` (#286). */
+  jsonFile: string;
   assetDir: string;
   adapter: AdapterInfo;
   timestamps: boolean;
   scenes: SceneReport[];
   artifacts: GpuCheckArtifact[];
+  summary: BenchJsonSummary;
+  comparison?: CompareResult;
 }
 
 /**
@@ -457,6 +469,9 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
     const assetFolderName = `${date}-${taskId}`;
     const assetDir = join(gpuLogDir, assetFolderName);
     const logFile = join(gpuLogDir, `${date}-${taskId}.md`);
+    const jsonFile = join(gpuLogDir, `${date}-${taskId}.json`);
+    const summaryFile = relative(gpuLogDir, jsonFile).replace(/\\/g, '/');
+    const resolution = formatResolution(opts.viewport);
     await mkdir(gpuLogDir, { recursive: true });
 
     if (loaded.kind === 'script') {
@@ -480,6 +495,15 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       }
       const actualBrowser = parsedMeta.browserVersion ?? chromeVersion;
       const git = gitInfo(repoRoot);
+      const summary = buildBenchSummary({
+        commit: git.sha,
+        adapter: parsedMeta.adapter,
+        timestamps: parsedMeta.timestamps,
+        timestamp: new Date().toISOString(),
+        resolution,
+        taskId,
+        scenes: [],
+      });
       const md = [
         `# ${date}: real GPU check — \`${taskId}\``,
         '',
@@ -487,6 +511,7 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
         `- **Adapter:** ${formatAdapter(parsedMeta.adapter)}`,
         `- **GPU timestamp queries:** ${parsedMeta.timestamps ? 'supported' : 'not supported'}`,
         `- **Platform:** \`${process.platform}-${process.arch}\` · **Chrome:** \`${actualBrowser}\``,
+        `- **JSON summary:** \`${summaryFile}\``,
         '',
         '## Task checklist ("Needs a real GPU")',
         '',
@@ -495,15 +520,18 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
         scriptOut,
         '',
       ].join('\n');
+      await writeFile(jsonFile, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
       await writeFile(logFile, md, 'utf8');
-      log(`wrote ${relative(repoRoot, logFile)}`);
+      log(`wrote ${relative(repoRoot, logFile)} and ${relative(repoRoot, jsonFile)}`);
       return {
         logFile,
+        jsonFile,
         assetDir,
         adapter: parsedMeta.adapter,
         timestamps: parsedMeta.timestamps,
         scenes: [],
         artifacts: [],
+        summary,
       };
     }
 
@@ -648,29 +676,66 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
     }
 
     const git = gitInfo(repoRoot);
+    const timestamp = new Date().toISOString();
+    const platform = `${process.platform}-${process.arch}`;
+    const summary = buildBenchSummary({
+      commit: git.sha,
+      adapter: probed.adapter,
+      timestamps: probed.timestamps,
+      timestamp,
+      resolution,
+      taskId,
+      scenes: sceneReports,
+      ...(spec.budgetsMs ? { budgetsMs: spec.budgetsMs } : {}),
+    });
+    let comparison: CompareResult | undefined;
+    if (opts.baseline && sceneReports.length > 0) {
+      const currentReport: BenchRunReport = {
+        v: 1,
+        timestamp,
+        gitSha: git.sha,
+        branch: git.branch,
+        platform,
+        chromeVersion,
+        gpuMode: opts.headless ? 'headless' : 'hardware',
+        scenes: sceneReports,
+      };
+      comparison = compareReports(
+        currentReport,
+        opts.baseline.report,
+        opts.baseline.label,
+        opts.regressionThresholdPct ?? 10,
+      );
+    }
     const md = formatGpuCheckMarkdown({
       taskId,
       date,
       gitSha: git.sha,
-      platform: `${process.platform}-${process.arch}`,
+      platform,
       chromeVersion,
       adapter: probed.adapter,
       timestamps: probed.timestamps,
       needsGpuChecklist,
       scenes: sceneReports,
       artifacts,
+      summaryFile,
       ...(spec.budgetsMs ? { budgetsMs: spec.budgetsMs } : {}),
+      ...(comparison ? { comparison } : {}),
     });
+    await writeFile(jsonFile, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
     await writeFile(logFile, md, 'utf8');
-    log(`wrote ${relative(repoRoot, logFile)}`);
+    log(`wrote ${relative(repoRoot, logFile)} and ${relative(repoRoot, jsonFile)}`);
 
     return {
       logFile,
+      jsonFile,
       assetDir,
       adapter: probed.adapter,
       timestamps: probed.timestamps,
       scenes: sceneReports,
       artifacts,
+      summary,
+      ...(comparison ? { comparison } : {}),
     };
   } finally {
     await browser?.close();

@@ -8,7 +8,14 @@ import {
   type SurveyResult,
   type Water,
 } from '@arcward/core';
-import { type RingContext, raycastGround, sampleCoarse } from '@arcward/worldgen';
+import {
+  type RingContext,
+  raycastGround,
+  raycastVolume,
+  sampleCoarse,
+  type VolumeStore,
+} from '@arcward/worldgen';
+import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
 
@@ -63,6 +70,7 @@ export function surveyViewWithHit(
   ctx: RingContext,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
+  volumeStore?: VolumeStore | null,
 ): SurveyQueryOutput {
   const dir = viewDirection(view.yaw, view.pitch);
   const halfW = ctx.spec.widthM * 0.5;
@@ -81,7 +89,10 @@ export function surveyViewWithHit(
             ctx.spec.circumferenceM,
           )
         : view.pos;
-    const groundHit = raycastGround(ctx, startPos, dir, tEnd - tStart);
+    const groundHit =
+      volumeStore && volumeStore.editedChunkCount > 0
+        ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
+        : raycastGround(ctx, startPos, dir, tEnd - tStart);
     const hitGround = groundHit.hit && Math.abs(groundHit.pos.u) <= halfW + 1e-6;
     const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
     // Water is found on its own along the ray, so water in front of a dry far bank, or
@@ -143,8 +154,9 @@ export function surveyView(
   ctx: RingContext,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   water?: Water | null,
+  volumeStore?: VolumeStore | null,
 ): SurveyResult {
-  return surveyViewWithHit(ctx, view, water).result;
+  return surveyViewWithHit(ctx, view, water, volumeStore).result;
 }
 
 function surfaceWater(
@@ -152,7 +164,15 @@ function surfaceWater(
   p: RingPos,
 ): { kind: SurveyWater['kind']; surfaceM: number; depthM: number } | null {
   const w = water.waterAt(p.ts0, p.s, p.u);
-  if (w.kind === 'none' || w.kind === 'groundwater' || !(w.depthM > 0)) return null;
+  if (
+    w.kind === 'none' ||
+    w.kind === 'groundwater' ||
+    !Number.isFinite(w.depthM) ||
+    !(w.depthM > 0) ||
+    !Number.isFinite(w.surfaceM)
+  ) {
+    return null;
+  }
   return { kind: w.kind, surfaceM: w.surfaceM, depthM: w.depthM };
 }
 
@@ -189,7 +209,7 @@ function firstWaterOnRay(
     p.s = from.s + dir[0] * t;
     p.u = from.u + dir[1] * t;
     p.h = from.h + dir[2] * t;
-    normalisePos(p, C);
+    wrapPos(p, C);
     const w = surfaceWater(water, p);
     return w && p.h <= w.surfaceM ? w : null;
   };
