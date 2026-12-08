@@ -1,0 +1,126 @@
+# Cloudflare: how Arcward is deployed
+
+Owner: task `deploy-pipeline` (issue #29). Design: `docs/design/05-architecture.md`,
+`docs/design/08-performance-and-observability.md`. Decisions: `0006-cloudflare-hosting`,
+`2026-12-08-rr5-early-skeleton-and-deploy`.
+
+**Short version.** Cloudflare builds and deploys straight from GitHub (Workers Builds).
+A merge to `main` deploys production. A push to any other branch builds a Worker Preview
+with its own URL, which Cloudflare's GitHub app posts on the pull request. GitHub
+Actions deploy nothing and GitHub holds no Cloudflare token or secret.
+
+## What exists
+
+| Thing | Name | Id | Notes |
+| --- | --- | --- | --- |
+| Account | Paul.kinlan@gmail.com's Account | `6f9efce6584ce03953e7e3d1f1c364cb` | The only account used. |
+| Worker | `arcward` | (tag filled in at set-up) | One Worker; production and previews are deployments of it. |
+| Production URL | `https://arcward.kinlan-test.workers.dev` | | No custom domain yet (out of scope). |
+| D1, production | `arcward_obs` | (filled in at set-up) | Bound as `OBS_DB` at the top level of `wrangler.jsonc`. |
+| D1, previews | `arcward_obs_preview` | (filled in at set-up) | Shared by every preview. Bound as `OBS_DB` under `previews`. |
+| Analytics Engine | `arcward_obs`, `arcward_obs_preview` | | Created by the first write. Bound as `OBS_AE`. |
+| Builds connection | `arcward` to `PaulKinlan/ring-world` | (trigger ids filled in at set-up) | Production branch `main`, previews on. |
+
+The ids also live in `apps/collector/wrangler.jsonc` and
+`apps/collector/wrangler.preview-migrations.jsonc`, which are the source of truth for
+deploys. Database ids are not secrets.
+
+## How a build runs
+
+Workers Builds settings (the same for production and previews except the last command):
+
+- Root directory: `/apps/collector`.
+- Build variable `SKIP_DEPENDENCY_INSTALL=1`: Cloudflare's own install would run in
+  `apps/collector`, which has no lockfile and uses `workspace:` dependencies.
+- Build command: `node scripts/build-for-deploy.mjs`. It runs `pnpm install
+  --frozen-lockfile` at the repository root (pnpm comes from Corepack and the root
+  `packageManager` field), then `pnpm --filter @arcward/web run --if-present build`.
+  If `apps/web/dist/index.html` does not exist afterwards (true until task `app-shell`
+  adds the web build), it copies `apps/collector/fixtures/` there, so the Worker always
+  has a page to serve.
+- Deploy command (production, `main`):
+  `npx wrangler d1 migrations apply arcward_obs --remote && npx wrangler deploy`
+- Preview command (every other branch):
+  `npx wrangler d1 migrations apply OBS_DB --remote -c wrangler.preview-migrations.jsonc && npx wrangler preview`
+  (`wrangler d1 migrations apply` reads only top-level databases, so the preview
+  database is named at the top level of a second, migrations-only config file.)
+- Watch paths: include `*`; exclude `docs/*`, `assets/*`, `demos/*`, `*.md`. A push
+  that changes only those starts no build.
+- Pull requests from forks are not built.
+
+What each deployment gets (`wrangler.jsonc`): production has `ENV=prod`, `arcward_obs`
+and the `arcward_obs` dataset; previews have `ENV=preview`, `arcward_obs_preview` and the
+`arcward_obs_preview` dataset. Previews do not inherit top-level vars or bindings, so
+everything they need is repeated under `previews`. Local development and the tests set
+`ENV=dev` themselves (`--var ENV:dev` in `dev:fixture`, and `src/test/worker.ts`).
+Source maps are uploaded with every version (`upload_source_maps`).
+
+## Reading a build log
+
+- On the pull request: the Cloudflare check run links to the build, and its comment
+  holds the preview URL.
+- Dashboard: Workers & Pages > `arcward` > Deployments (production) or Previews.
+- Through the Cloudflare connector (any Claude thread):
+  `GET /accounts/{account}/builds/workers/{worker tag}/builds` lists builds, newest
+  first; `GET /accounts/{account}/builds/builds/{build_uuid}/logs` returns the log
+  (page with the `cursor` it returns).
+
+## Rolling back production
+
+Production is whatever version `main` last deployed. To go back quickly:
+
+1. Dashboard: Workers & Pages > `arcward` > Deployments > pick the last good version >
+   Rollback. Or locally, signed in: `npx wrangler rollback <version-id>` in
+   `apps/collector`.
+2. Then revert the bad commit on `main` with a pull request, or the next merge
+   redeploys the bad code.
+
+A rollback does not undo D1 migrations (see below).
+
+## Deleting old previews
+
+Each branch keeps one preview, updated on each push. Merged branches leave theirs
+behind. To delete one: dashboard > `arcward` > Previews > delete, or
+`npx wrangler preview delete --name <branch>` in `apps/collector`, signed in. All
+previews share `arcward_obs_preview`, so deleting a preview leaves its rows; to clear
+them, run `DELETE FROM <table> WHERE received_at < <ms>` against `arcward_obs_preview`
+through the connector (`POST /accounts/{account}/d1/database/{id}/query`).
+
+## Isolation headers: enforce or report-only
+
+`ISOLATION_MODE` decides whether the Worker sends `Cross-Origin-Opener-Policy` and
+`Cross-Origin-Embedder-Policy` (`enforce`, the default) or their `-Report-Only` forms
+(`report-only`). `report-only` turns off `crossOriginIsolated`, and with it
+`SharedArrayBuffer`, so the game will not run threaded: use it only to diagnose a
+third-party resource that isolation blocks.
+
+To switch, change `vars.ISOLATION_MODE` (production) or `previews.vars.ISOLATION_MODE`
+(previews) in `apps/collector/wrangler.jsonc` in a pull request. For a preview of one
+branch only, change it on that branch. Changing the variable in the dashboard works too,
+but the next deploy from git puts the file's value back.
+
+## If a migration fails half way
+
+The deploy command applies migrations before deploying, and stops if they fail, so the
+old Worker version keeps serving the old code against a database that may now be part
+way migrated. Wrangler records a file in the `d1_migrations` table only when it
+succeeds, so the next build retries the failed file. Do not count on the failed file
+having rolled back: check which of its statements took effect before fixing.
+
+1. Read the build log to see which file failed and why.
+2. Never edit a migration that has applied anywhere. Fix forward: add a new
+   `migrations/YYYY-MM-DD-topic.sql` that repairs the state, in a pull request. Its
+   preview applies it to `arcward_obs_preview` first.
+3. If production data needs a hand fix, run SQL through the connector against
+   `arcward_obs`, write down what you ran in the day's log file, and then merge the fix.
+4. A migration that drops or rewrites data needs a decision record first.
+
+Preview builds apply migrations from every branch to the one shared preview database,
+so a branch with a bad migration can break other branches' previews. Fix it the same
+way, and if needed recreate `arcward_obs_preview` (it holds only test data).
+
+## Things that are deliberately absent
+
+No Cloudflare API token or secret in GitHub, no deploy from GitHub Actions, no custom
+domain, no R2, no Durable Objects (later tasks). Source-map symbolication is task
+`sourcemaps`.
