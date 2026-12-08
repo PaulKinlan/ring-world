@@ -1,0 +1,24 @@
+{
+  "adapter": {
+    "vendor": "apple",
+    "architecture": "metal-3",
+    "description": ""
+  },
+  "headless": true,
+  "resolution": "1280x720",
+  "timestamps": true,
+  "samples": 40,
+  "standalonePreviewGpuP50Ms": 0.852367,
+  "standalonePreviewGpuP95Ms": 1.9853299999999998,
+  "errors": [],
+  "note": "Standalone staged preview shader; integrated trees+groundcover GPU budget check (laptop 1.3 ms, hero 2.2 ms) awaits #152 + #84 + #85.",
+  "shots": [
+    "ref-into-the-star-backlit.png",
+    "ref-into-the-star-opaque.png",
+    "ref-into-the-star-split.png",
+    "ref-into-the-star-alien.png",
+    "wind-t0.png",
+    "wind-t1.png",
+    "wind-t2.png"
+  ]
+}
