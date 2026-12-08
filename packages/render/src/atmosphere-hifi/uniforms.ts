@@ -5,6 +5,7 @@ import { ringFraction } from '../frame/view.ts';
 import { skyVerticalTau } from '../sky/atmosphere.ts';
 import type { HifiArtDials, HifiAtmosTierSettings } from './contracts.ts';
 import { clamp, type HifiAtmosParams, hifiAtmosParams, smoothstep } from './model.ts';
+import { effectiveSkyVis } from './skylight.ts';
 
 type LocalLightSample = ReturnType<typeof createLightSample>;
 
@@ -71,7 +72,7 @@ export function packHifiAtmosUniforms(
   const sunVisible = clamp(lightScratch.sunVisible, 0, 1);
   // On orbital rings, atmospheric scattering carries twilight smoothly across the horizon even
   // after direct surface illumination sets at sunDz = 0; on square rings, shadow plates modulate sky.
-  const skyVis = ring.light.kind === 'orbital' ? 1 : sunVisible;
+  const skyVis = effectiveSkyVis(ring, sunVisible);
   const sunHorizonVis = smoothstep(-0.12, 0.06, sunDz) * skyVis;
   const farVerticalTau = params.isVacuum ? 0 : skyVerticalTau(ring) * Math.max(0, dials.hazeScale);
 

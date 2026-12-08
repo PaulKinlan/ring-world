@@ -94,11 +94,14 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   var accT = vec3<f32>(1.0);
   var accL = vec3<f32>(0.0);
   var tPrev: f32 = 0.0;
+  let denom = f32(max(slices - 1, 1));
 
-  for (var s = 0; s < slices; s++) {
-    let fMid = (f32(s) + 0.5) / f32(slices);
-    let fNext = (f32(s) + 1.0) / f32(slices);
-    let tSliceEnd = min(u.slab1.w * fNext * fNext, maxDist);
+  // Slice 0 represents exact camera origin (d = 0) so trilinear lookup at dNearM = 0 has zero haze.
+  textureStore(froxelOut, vec3<i32>(i32(id.x), i32(id.y), 0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+
+  for (var s = 1; s < slices; s++) {
+    let fCurr = f32(s) / denom;
+    let tSliceEnd = min(u.slab1.w * fCurr * fCurr, maxDist);
     let tSliceMid = 0.5 * (tPrev + tSliceEnd);
     let dt = max(0.0, tSliceEnd - tPrev);
     tPrev = tSliceEnd;

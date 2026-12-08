@@ -326,7 +326,17 @@ describe('AtmosphereHifi (WebGPU)', () => {
     expect(prepare.stats.tier).toBe('hero');
     expect(prepare.stats.lutRebuilds).toBe(1);
     expect(prepare.stats.froxelUpdates).toBeGreaterThanOrEqual(2);
+    await waitFor(() => prepare.stats.skyLight.up[2] > 0);
     expect(prepare.stats.skyLight.up[2]).toBeGreaterThan(0);
+
+    // Explicit opt-in CPU diagnostic reflects orbital twilight sky glow across horizon.
+    const duskDiag = prepare.computeDiagnosticSkyLightCpu({
+      ring: orbital,
+      view: { ...pose, ts0: 0 },
+      timeS: timeForDayFraction(orbital, 0, 0.248),
+      quality: 'high',
+    });
+    expect(duskDiag.up[2]).toBeGreaterThan(0);
 
     // Pure sky pixels (upper row, depth == 0) are untouched by AtmosphereHifiApplyPass.
     expect(diffFraction(rawNoon.subarray(0, W * 12 * 4), hifiNoon.subarray(0, W * 12 * 4), 0)).toBe(

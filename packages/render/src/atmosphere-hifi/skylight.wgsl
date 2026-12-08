@@ -9,8 +9,6 @@
 @group(0) @binding(4) var skyViewTex: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read_write> skyLightOut: SkyLightUniforms;
 
-const HIFI_INV_SOLAR: f32 = 1.0 / 14.0;
-
 var<workgroup> accUp: array<vec3<f32>, 128>;
 var<workgroup> accSide: array<vec3<f32>, 128>;
 
@@ -26,7 +24,7 @@ fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.0);
   }
   let b = rc * dir.z;
-  let disc = b * b - a * cCyl;
+  let disc = b * b + a * cCyl;
   if (disc < 0.0) {
     return vec3<f32>(0.0);
   }
@@ -50,12 +48,13 @@ fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> vec3<f32> {
   let sL = hitLight.sunDirLocal;
   let hitLit = hitLight.sunVisible * smoothstep(-0.02, 0.08, sL.z);
 
-  let cosV = max(0.02, -(qx * dir.x + qz * dir.z));
-  let archAirDepth = 1.0 - exp(-0.35 / cosV);
+  let cosV = max(0.02, qx * dir.x + qz * dir.z);
+  let isVacuum = u.flags.y > 0.5;
+  let archAirDepth = select(1.0 - exp(-0.35 / cosV), 0.0, isVacuum);
   let avgAlb = vec3<f32>(0.16, 0.16, 0.13);
   let airLimb = u.cam0.xyz * vec3<f32>(0.25, 0.35, 0.55) * archAirDepth;
 
-  let ndl = max(0.0, -(qx * sL.x + qz * sL.z));
+  let ndl = max(0.0, sL.z);
   let directScale = hitLit * (0.12 + 0.88 * ndl) * (1.0 - archAirDepth * 0.55) * 1.15;
   let ambFill = 0.015 * hitLight.skyLight;
   let totalVis = max(0.02, 0.2 + 0.8 * u.sun.w);

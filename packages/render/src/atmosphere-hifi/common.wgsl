@@ -7,6 +7,7 @@ const HIFI_TWO_PI: f32 = 6.283185307179586;
 const HIFI_INV_TWO_PI: f32 = 0.15915494309189535;
 const HIFI_INV_FOUR_PI: f32 = 0.07957747154594767;
 const HIFI_TRANS_COS_MIN: f32 = -0.15;
+const HIFI_INV_SOLAR: f32 = 1.0 / 14.0;
 
 struct HifiAtmosUniforms {
   // x: airThicknessM, y: rayScaleHeightM, z: mieScaleHeightM, w: ozoneCenterM

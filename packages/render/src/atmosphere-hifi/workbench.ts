@@ -148,7 +148,7 @@ function buildMatchedOverview(ring: RingSpec, width = 1024, height = 32): Overvi
       heights[idx] = h;
       const matId = syntheticMaterial(h, 0.08);
       const colRgb = DEFAULT_TERRAIN_MATERIALS[matId]?.baseColorRGB ?? [0.3, 0.4, 0.25];
-      const enc = (v: number) => Math.round(Math.min(1, Math.max(0, v)) ** (1 / 2.2) * 255);
+      const enc = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255);
       albedo[idx * 4] = enc(colRgb[0] ?? 0.3);
       albedo[idx * 4 + 1] = enc(colRgb[1] ?? 0.4);
       albedo[idx * 4 + 2] = enc(colRgb[2] ?? 0.25);

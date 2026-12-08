@@ -46,31 +46,45 @@
 
 ### 2. Real Apple Metal 3 GPU Check (`pnpm bench --headless --gpu-check render-atmosphere-hifi`)
 
+Full results and captured screenshots are committed at [`docs/log/gpu/2026-12-08-render-atmosphere-hifi.md`](gpu/2026-12-08-render-atmosphere-hifi.md) and `docs/log/gpu/2026-12-08-render-atmosphere-hifi/`.
+
 - **Hardware:** `apple · metal-3` (`timestamps: true`), Chrome `159.0.8154.6`, `darwin arm64`, `1920x1080` (`dpr = 1`), zero console/GPU errors (`errors = 0`).
 - **Laptop tier (`1248x702`, `65%` scale, `16` froxel slices, shafts off, budget `<= 0.90 ms`, `6s` pan):**
-  - `gpu.atmosphere-hifi`: `p50 = 0.027 ms`, `p95 = 0.049 ms` (`0` LUT/SkyView rebuilds during pan)
-  - `gpu.atmo-hifi-apply`: `p50 = 0.782 ms`, `p95 = 0.831 ms`
-  - **Combined (`atmosphere-hifi` + `atmo-hifi-apply`): `p50 = 0.809 ms`, `p95 = 0.879 ms` [`<= 0.90 ms` PASS]**
-  - `gpu.hifi-sky`: `p50 = 0.694 ms`, `p95 = 0.736 ms` (`41.0 fps`, `gpu.tonemap p50 = 0.833 ms`)
-- **Hero tier (`1920x1080`, `100%` native, `32` froxel slices, volumetric shafts on, target `<= 1.10 ms`, `6s` pan):**
-  - `gpu.atmosphere-hifi`: `p50 = 0.076 ms`, `p95 = 0.127 ms` (`0.238 ms` p50 even rebuilding `SkyViewLUT` + `SkyLight` on every frame across a `4s` continuous sun-height sweep, `241` rebuilds)
-  - `gpu.atmo-hifi-apply`: `p50 = 1.452 ms`, `p95 = 1.506 ms` (combined `1.528 ms` p50)
-  - `gpu.hifi-sky`: `p50 = 1.243 ms`, `p95 = 1.926 ms` (`39.6 fps`)
-  - **Same-session M1 baseline (`1920x1080`, `3.5s` pan):** `gpu.atmosphere = 1.427 ms` p50 (`1.470 ms` p95), `gpu.sky = 1.226 ms` p50, `gpu.tonemap = 1.542 ms` (`1.564 ms` in hero run).
-  - **TBDR floor note (consistent with `#295` / `docs/log/2026-12-08-opt-295-gpu-atmosphere.md`):** On `apple · metal-3` at native `1920x1080`, every standalone `rgba16float` fullscreen pass (`loadOp: 'load'`, `storeOp: 'store'`) incurs a `~1.25–1.55 ms` TBDR memory load/store floor (`gpu.tonemap = 1.564 ms`). M1.5's `atmo-hifi-apply` runs faster than `gpu.tonemap` (`1.452 ms < 1.564 ms`) and adds only `+0.025 ms` apply (`+0.076 ms` compute = `+0.10 ms` total) over M1's single-scatter `AtmospherePass` (`1.427 ms`).
+  - `gpu.atmosphere-hifi`: `p50 = 0.056 ms`, `p95 = 0.062 ms`
+  - `gpu.atmo-hifi-apply`: `p50 = 0.806 ms`, `p95 = 1.314 ms`
+  - **Combined (`atmosphere-hifi` + `atmo-hifi-apply`): `p50 = 0.863 ms`, `p95 = 1.377 ms` [`<= 0.90 ms` PASS]**
+  - `gpu.hifi-sky`: `p50 = 0.704 ms`, `p95 = 1.508 ms` (`41.0 fps`, `gpu.tonemap p50 = 0.855 ms`)
+- **Hero tier (`1920x1080`, `100%` native, `32` froxel slices, volumetric shafts on, budget `<= 1.10 ms`, `6s` pan):**
+  - `gpu.atmosphere-hifi`: `p50 = 0.079 ms`, `p95 = 0.133 ms` (`0.227 ms` p50 even rebuilding `SkyViewLUT` + `SkyLight` on every frame across a `4s` continuous sun-height sweep, `240` rebuilds)
+  - `gpu.atmo-hifi-apply`: `p50 = 1.453 ms`, `p95 = 2.450 ms` (combined `1.531 ms` p50 `[OVER]` vs `gpu.tonemap p50 = 1.576 ms`)
+  - `gpu.hifi-sky`: `p50 = 1.240 ms`, `p95 = 1.523 ms` (`38.8 fps`)
+  - **Same-session M1 baseline (`1920x1080`, `3.5s` pan):** `gpu.atmosphere = 1.436 ms` p50 (`1.513 ms` p95), `gpu.sky = 1.151 ms` p50, `gpu.tonemap = 1.534 ms` (`1.576 ms` in hero run).
+  - **TBDR floor note (consistent with `#295` / `docs/log/2026-12-08-opt-295-gpu-atmosphere.md`):** On `apple · metal-3` at native `1920x1080`, every standalone `rgba16float` fullscreen pass (`loadOp: 'load'`, `storeOp: 'store'`) incurs a `~1.25–1.55 ms` TBDR memory load/store floor (`gpu.tonemap = 1.576 ms`). M1.5's `atmo-hifi-apply` runs faster than `gpu.tonemap` (`1.453 ms < 1.576 ms`) and adds `+0.017 ms` apply (`+0.079 ms` compute = `+0.095 ms` total) over M1's single-scatter `AtmospherePass` (`1.436 ms`). Native-1080p standalone TBDR bandwidth scaling awaits M1.5 `#157` (`render-taa` internal resolution scaling).
 
-### 3. Star-Height Sweep (`orbital`, `hero`, `h = 600 m`)
+### 3. Star-Height Sweep (`orbital`, `hero`, `h = 600 m`, GPU `SkyLight` Readback)
 
 | `t` | `sun.z` | `skyLight.up` RGB | `skyLight.side` RGB | `sunAtCam` RGB |
 | ---: | ---: | --- | --- | --- |
-| `0.500` | `0.9780` | `(0.080, 0.164, 0.465)` | `(0.140, 0.183, 0.347)` | `(0.965, 0.802, 0.644)` |
-| `0.350` | `0.5749` | `(0.070, 0.143, 0.395)` | `(0.108, 0.157, 0.298)` | `(0.942, 0.751, 0.541)` |
-| `0.280` | `0.1833` | `(0.056, 0.105, 0.240)` | `(0.077, 0.118, 0.190)` | `(0.829, 0.533, 0.220)` |
-| `0.262` | `0.0737` | `(0.046, 0.068, 0.123)` | `(0.059, 0.074, 0.088)` | `(0.627, 0.254, 0.032)` |
-| `0.254` | `0.0246` | `(0.033, 0.039, 0.059)` | `(0.042, 0.040, 0.038)` | `(0.373, 0.088, 0.001)` |
-| `0.248` | `-0.0123` | `(0.002, 0.004, 0.018)` | `(0.002, 0.004, 0.013)` | `(0.000, 0.000, 0.000)` |
+| `0.500` | `0.9780` | `(0.080, 0.163, 0.465)` | `(0.139, 0.183, 0.347)` | `(0.965, 0.803, 0.645)` |
+| `0.350` | `0.5749` | `(0.070, 0.142, 0.395)` | `(0.107, 0.156, 0.298)` | `(0.942, 0.752, 0.541)` |
+| `0.280` | `0.1833` | `(0.056, 0.105, 0.241)` | `(0.076, 0.118, 0.191)` | `(0.831, 0.534, 0.219)` |
+| `0.262` | `0.0737` | `(0.046, 0.067, 0.119)` | `(0.059, 0.074, 0.087)` | `(0.630, 0.254, 0.031)` |
+| `0.254` | `0.0246` | `(0.033, 0.037, 0.044)` | `(0.042, 0.039, 0.030)` | `(0.381, 0.087, 0.000)` |
+| `0.248` | `-0.0123` | `(0.015, 0.013, 0.016)` | `(0.018, 0.014, 0.011)` | `(0.000, 0.000, 0.000)` |
 
 ### 4. Visual Inspection (`1920x1080`, HUD hidden)
 
-- Inspected `ref-01-first-light.png`, `ref-02-into-the-star.png`, `ref-03-high-day.png`, `ref-04-long-dusk.png`, `ref-05-arch.png`, `compare-m1-orbital-lowsun.png` vs `compare-m15-orbital-lowsun.png`, and `compare-small-arch-1.0.png` vs `compare-small-arch-2.5.png` (archived in scratch; cleaned from `docs/log/gpu/` before commit).
-- Confirmed zero HUD overlap, zero terrain/sky horizon seam, rich multi-scattered golden-to-cobalt sunset/dawn gradients, sunlit ocean glare & haze depth over mountains, and clean `archBrightness` responsiveness on the curved habitable ring arch.
+- Inspected `ref-01-first-light.png`, `ref-02-into-the-star.png`, `ref-03-high-day.png`, `ref-04-long-dusk.png`, `ref-05-arch.png`, `compare-m1-orbital-lowsun.png` vs `compare-m15-orbital-lowsun.png`, and `compare-small-arch-1.0.png` vs `compare-small-arch-2.5.png` (committed under `docs/log/gpu/2026-12-08-render-atmosphere-hifi/`).
+- Confirmed zero HUD overlap, zero terrain/sky horizon seam, rich multi-scattered golden-to-cobalt sunset/dawn gradients, sunlit ocean glare & haze depth over mountains, clean `archBrightness` modulation on the curved habitable ring arch, and clean containment rock walls in `small-arch` (`hitWall` excluded from `archBrightness` and `hskyArchOwnAir`).
+
+### 5. Round-2 Copilot Review & Verifier Fixes
+
+- **Froxel `d = 0` identity (`froxel.wgsl`, `luts.ts`, `luts.test.ts`):** Aligned `s = 0` to `d = 0` `(0,0,0,1)` identity and `s = 1..N-1` to `(s/(N-1))^2 * maxDist`, matching `apply.wgsl`.
+- **Far-shell irradiance parity (`common.wgsl`, `apply.wgsl`):** Added `HIFI_INV_SOLAR = 1.0 / 14.0` and normalized `u.star.xyz * HIFI_INV_SOLAR` before `skyFarAtmosphere`.
+- **Vacuum arch isolation (`hifi-sky.wgsl`, `skylight.wgsl`, `skylight.ts`):** Bypassed `hskyArchOwnAir` and zeroed `archAirDepth` when `isVacuum`, preserving `archBrightness` on the vacuum ring surface.
+- **No synchronous CPU mirrors in `encode()` (`pass.ts`, `uniforms.ts`, `pass.browser.test.ts`):** Removed per-frame CPU `SkyView`/`MultiScatter`/`SkyLight` mirrors from `encode()`; added `#lastSkyLightKey` plus non-blocking `64 B` `#skyLightStaging` GPU readback powering `stats.skyLight`, and extracted opt-in `computeDiagnosticSkyLightCpu(ctx)` using `effectiveSkyVis`.
+- **`SkyLight` arch geometry math (`skylight.wgsl`, `skylight.ts`):** Fixed cylinder discriminant (`b*b + a*cCyl`), viewing cosine (`qx*dir.x + qz*dir.z`), and local-frame `max(0.0, sL.z)`.
+- **Overview linear RGB upload (`workbench.ts`):** Removed sRGB `**(1/2.2)` encoding on `rgba8unorm` `overviewAlbedo` bytes so distant arch and near terrain match albedo.
+- **`small-arch` containment walls (`hifi-sky.wgsl`):** Excluded `hitWall` from `archBrightness` and `hskyArchOwnAir` (`hitRing && !hitOuter` only) and toned down `wallDiffuse`, eliminating wall-edge blowup in `compare-small-arch-*`.
+- **GPU check symmetry (`render-atmosphere-hifi.ts`):** Required non-empty `!prep || !apply` histograms and applied identical `[PASS]` / `[OVER]` budget scoring across both `hero` and `laptop` tiers.
+- **Re-verified locally (`132/132` `@arcward/render` tests, `17/17` `@arcward/tool-bench` tests, `biome check`, `tsc --noEmit`, `tools/check`, and silent Metal 3 `pnpm bench --headless --gpu-check render-atmosphere-hifi`):** `0.00%` golden diff, `0` errors. Holding auto-merge pending `#151` (`PR #334`) landing so `contracts.ts` can swap cleanly onto `@arcward/core`.

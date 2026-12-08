@@ -30,13 +30,8 @@ import {
   HIFI_SKYVIEW_SHADER_WGSL,
   HIFI_TRANS_SHADER_WGSL,
 } from './lut-shaders.ts';
-import {
-  type AtmosLut2D,
-  buildMultiScatterLutCpu,
-  buildSkyViewLutCpu,
-  buildTransmittanceLutCpu,
-} from './luts.ts';
-import { HIFI_SKYLIGHT_WGSL, integrateSkyLightCpu } from './skylight.ts';
+import { buildMultiScatterLutCpu, buildSkyViewLutCpu, buildTransmittanceLutCpu } from './luts.ts';
+import { effectiveSkyVis, HIFI_SKYLIGHT_WGSL, integrateSkyLightCpu } from './skylight.ts';
 import skylightBodyWgsl from './skylight.wgsl?raw';
 import {
   HIFI_ATMOS_UNIFORM_BYTES,
@@ -74,6 +69,8 @@ export class AtmosphereHifiPass implements RenderPass {
 
   #paramsBuffer: GPUBuffer | null = null;
   #skyLightBuffer: GPUBuffer | null = null;
+  #skyLightStaging: GPUBuffer | null = null;
+  #readbackPending = false;
   #sampler: GPUSampler | null = null;
 
   #transTex: GPUTexture | null = null;
@@ -102,23 +99,22 @@ export class AtmosphereHifiPass implements RenderPass {
 
   #lutDirty = true;
   #skyViewDirty = true;
+  #skyLightDirty = true;
   #lutRebuilds = 0;
   #skyViewRebuilds = 0;
   #froxelUpdates = 0;
   #lastEncodeCpuMs = 0;
   #activeTier: HifiTier = 'hero';
 
-  // Keys to avoid redundant static LUT & Sky-View rebuilds on steady frames.
+  // Keys to avoid redundant static LUT, Sky-View, and SkyLight dispatches on steady frames.
   readonly #lastStaticKey = new Float64Array(11);
-  readonly #lastSkyViewKey = new Float64Array(6);
+  readonly #lastSkyViewKey = new Float64Array(5);
+  readonly #lastSkyLightKey = new Float64Array(8);
   readonly #uniformData = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
   readonly #lightBlock = new Float32Array(16);
   readonly #localLight = createLightSample();
 
-  // Cached CPU mirrors so tests & SkyLight consumers inspect values without GPU readbacks.
-  #cpuTrans: AtmosLut2D | null = null;
-  #cpuMs: AtmosLut2D | null = null;
-  #cpuSkyView: AtmosLut2D | null = null;
+  // Cached GPU-readback SkyLight irradiance (updated asynchronously via 64 B staging buffer).
   #skyLightSample: SkyLightSample = {
     up: [0, 0, 0],
     side: [0, 0, 0],
@@ -184,6 +180,7 @@ export class AtmosphereHifiPass implements RenderPass {
     ) {
       this.#lutDirty = true;
       this.#skyViewDirty = true;
+      this.#skyLightDirty = true;
     }
     this.#dials = next;
   }
@@ -195,14 +192,71 @@ export class AtmosphereHifiPass implements RenderPass {
   invalidate(): void {
     this.#lutDirty = true;
     this.#skyViewDirty = true;
+    this.#skyLightDirty = true;
+  }
+
+  /** Opt-in synchronous CPU SkyLight diagnostic mirror (never called on the render hot path). */
+  computeDiagnosticSkyLightCpu(ctx: {
+    ring: RingSpec;
+    view: Pick<FrameContext['view'], 'ts0' | 's' | 'u' | 'h'>;
+    timeS: number;
+    quality: FrameContext['quality'];
+  }): SkyLightSample {
+    const tier = this.#tierOverride ?? tierFromQuality(ctx.quality);
+    const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
+    const tmpOut = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
+    const tmpBlock = new Float32Array(16);
+    const tmpLight = createLightSample();
+    const packed = packHifiAtmosUniforms(
+      ctx.ring,
+      this.#dials,
+      cfg,
+      ctx.view.ts0,
+      ctx.view.s,
+      ctx.view.u,
+      ctx.view.h,
+      ctx.timeS,
+      tmpLight,
+      tmpBlock,
+      tmpOut,
+    );
+    const skyVis = effectiveSkyVis(ctx.ring, packed.sunVisible);
+    const trans = buildTransmittanceLutCpu(packed.params, 64, 16, 24);
+    const ms = buildMultiScatterLutCpu(packed.params, trans, 16, 12);
+    const sv = buildSkyViewLutCpu(
+      packed.params,
+      trans,
+      ms,
+      ctx.view.h,
+      packed.sunDir,
+      skyVis,
+      64,
+      32,
+      16,
+    );
+    return integrateSkyLightCpu(
+      ctx.ring,
+      packed.params,
+      trans,
+      sv,
+      packed.camSNorm,
+      ctx.view.u,
+      ctx.view.h,
+      ctx.timeS,
+      packed.sunDir,
+      packed.sunVisible,
+    );
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.#device = device;
     this.#lutDirty = true;
     this.#skyViewDirty = true;
+    this.#skyLightDirty = true;
+    this.#readbackPending = false;
     this.#lastStaticKey.fill(Number.NaN);
     this.#lastSkyViewKey.fill(Number.NaN);
+    this.#lastSkyLightKey.fill(Number.NaN);
 
     const texUsage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier];
@@ -216,6 +270,11 @@ export class AtmosphereHifiPass implements RenderPass {
       label: 'atmo-hifi skylight',
       size: SKYLIGHT_BUFFER_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC,
+    });
+    this.#skyLightStaging = device.createBuffer({
+      label: 'atmo-hifi skylight readback',
+      size: SKYLIGHT_BUFFER_BYTES,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
     this.#sampler = device.createSampler({
       label: 'atmo-hifi lut sampler',
@@ -421,6 +480,7 @@ export class AtmosphereHifiPass implements RenderPass {
   setRing(_ring: RingSpec): void {
     this.#lutDirty = true;
     this.#skyViewDirty = true;
+    this.#skyLightDirty = true;
   }
 
   encode(ctx: FrameContext): void {
@@ -555,6 +615,7 @@ export class AtmosphereHifiPass implements RenderPass {
       sk[10] = cfg.transmittanceSteps;
       this.#lutDirty = false;
       this.#skyViewDirty = true;
+      this.#skyLightDirty = true;
 
       const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi static luts' });
       cp.setPipeline(transPipe);
@@ -566,8 +627,6 @@ export class AtmosphereHifiPass implements RenderPass {
       cp.dispatchWorkgroups(Math.ceil(cfg.msSize / 8), Math.ceil(cfg.msSize / 8));
       cp.end();
 
-      this.#cpuTrans = buildTransmittanceLutCpu(p, 64, 16, 24);
-      this.#cpuMs = buildMultiScatterLutCpu(p, this.#cpuTrans, 16, 12);
       this.#lutRebuilds++;
     }
 
@@ -578,8 +637,7 @@ export class AtmosphereHifiPass implements RenderPass {
       Math.abs((svk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
       Math.abs((svk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
       Math.abs((svk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
-      Math.abs((svk[4] ?? 0) - ctx.view.h) > 25 ||
-      Math.abs((svk[5] ?? 0) - p.archBrightness) > 5e-4;
+      Math.abs((svk[4] ?? 0) - ctx.view.h) > 25;
 
     if (skyViewChanged) {
       svk[0] = packed.sunDir[0];
@@ -587,45 +645,75 @@ export class AtmosphereHifiPass implements RenderPass {
       svk[2] = packed.sunDir[2];
       svk[3] = packed.sunVisible;
       svk[4] = ctx.view.h;
-      svk[5] = p.archBrightness;
       this.#skyViewDirty = false;
+      this.#skyLightDirty = true;
 
-      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skyview + skylight' });
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skyview' });
       cp.setPipeline(svPipe);
       cp.setBindGroup(0, svBG);
       cp.dispatchWorkgroups(Math.ceil(cfg.skyViewW / 8), Math.ceil(cfg.skyViewH / 8));
+      cp.end();
 
+      this.#skyViewRebuilds++;
+    }
+
+    const slk = this.#lastSkyLightKey;
+    const skyLightChanged =
+      this.#skyLightDirty ||
+      Math.abs((slk[0] ?? 0) - packed.sunDir[0]) > 5e-4 ||
+      Math.abs((slk[1] ?? 0) - packed.sunDir[1]) > 5e-4 ||
+      Math.abs((slk[2] ?? 0) - packed.sunDir[2]) > 5e-4 ||
+      Math.abs((slk[3] ?? 0) - packed.sunVisible) > 5e-4 ||
+      Math.abs((slk[4] ?? 0) - p.archBrightness) > 5e-4 ||
+      Math.abs((slk[5] ?? 0) - packed.camSNorm) > 2e-3 ||
+      Math.abs((slk[6] ?? 0) - ctx.view.u) > 200 ||
+      Math.abs((slk[7] ?? 0) - ctx.timeS) > 1.0;
+
+    if (skyLightChanged) {
+      slk[0] = packed.sunDir[0];
+      slk[1] = packed.sunDir[1];
+      slk[2] = packed.sunDir[2];
+      slk[3] = packed.sunVisible;
+      slk[4] = p.archBrightness;
+      slk[5] = packed.camSNorm;
+      slk[6] = ctx.view.u;
+      slk[7] = ctx.timeS;
+      this.#skyLightDirty = false;
+
+      const cp = ctx.encoder.beginComputePass({ label: 'atmo-hifi skylight' });
       cp.setPipeline(slPipe);
       cp.setBindGroup(0, this.#skyLightBG);
       cp.dispatchWorkgroups(1);
       cp.end();
 
-      if (this.#cpuTrans && this.#cpuMs) {
-        this.#cpuSkyView = buildSkyViewLutCpu(
-          p,
-          this.#cpuTrans,
-          this.#cpuMs,
-          ctx.view.h,
-          packed.sunDir,
-          packed.sunVisible,
-          64,
-          32,
-          16,
-        );
-        this.#skyLightSample = integrateSkyLightCpu(
-          ctx.ring,
-          p,
-          this.#cpuTrans,
-          this.#cpuSkyView,
-          packed.camSNorm,
-          ctx.view.u,
-          ctx.view.h,
-          ctx.timeS,
-          packed.sunDir,
-          packed.sunVisible,
-        );
+      const staging = this.#skyLightStaging;
+      if (staging && !this.#readbackPending) {
+        this.#readbackPending = true;
+        ctx.encoder.copyBufferToBuffer(skyLightBuffer, 0, staging, 0, SKYLIGHT_BUFFER_BYTES);
+        queueMicrotask(() => {
+          void device.queue
+            .onSubmittedWorkDone()
+            .then(() => {
+              if (this.#device !== device || this.#skyLightStaging !== staging) return;
+              return staging.mapAsync(GPUMapMode.READ);
+            })
+            .then(() => {
+              if (this.#device !== device || this.#skyLightStaging !== staging) return;
+              const f32 = new Float32Array(staging.getMappedRange());
+              this.#skyLightSample = {
+                up: [f32[0] ?? 0, f32[1] ?? 0, f32[2] ?? 0],
+                side: [f32[4] ?? 0, f32[5] ?? 0, f32[6] ?? 0],
+                down: [f32[8] ?? 0, f32[9] ?? 0, f32[10] ?? 0],
+                sunAtCam: [f32[12] ?? 0, f32[13] ?? 0, f32[14] ?? 0],
+              };
+              staging.unmap();
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (this.#device === device) this.#readbackPending = false;
+            });
+        });
       }
-      this.#skyViewRebuilds++;
     }
 
     const froxPass = ctx.encoder.beginComputePass({ label: 'atmo-hifi froxel' });
@@ -641,12 +729,15 @@ export class AtmosphereHifiPass implements RenderPass {
   destroy(): void {
     this.#paramsBuffer?.destroy();
     this.#skyLightBuffer?.destroy();
+    this.#skyLightStaging?.destroy();
     this.#transTex?.destroy();
     this.#msTex?.destroy();
     this.#skyViewTex?.destroy();
     this.#froxelTex?.destroy();
     this.#paramsBuffer = null;
     this.#skyLightBuffer = null;
+    this.#skyLightStaging = null;
+    this.#readbackPending = false;
     this.#transTex = null;
     this.#msTex = null;
     this.#skyViewTex = null;

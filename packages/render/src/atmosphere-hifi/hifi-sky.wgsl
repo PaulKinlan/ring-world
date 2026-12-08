@@ -338,15 +338,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
     let strata = 0.5 + 0.5 * hskyVnoise2(vec2<f32>(sTex, wallHNorm * 16.0));
     let inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
-    let baseRock = mix(vec3<f32>(0.11, 0.10, 0.10), vec3<f32>(0.21, 0.19, 0.175), strata);
-    let vacuumWall = mix(vec3<f32>(0.035, 0.04, 0.055), vec3<f32>(0.075, 0.085, 0.11), strata);
+    let baseRock = mix(vec3<f32>(0.06, 0.065, 0.075), vec3<f32>(0.11, 0.115, 0.125), strata);
+    let vacuumWall = mix(vec3<f32>(0.025, 0.03, 0.045), vec3<f32>(0.05, 0.058, 0.078), strata);
     let rock = mix(vacuumWall, baseRock, inAirFrac);
-    let wallNdotL = max(0.16, 0.40 + 0.60 * (-wallSideSign * wallLight.sunDirLocal.y + 0.35 * wallLight.sunDirLocal.z));
-    let wallDiffuse = starCol * (wallLight.sunVisible * wallNdotL * 0.55 + wallLight.skyLight * 0.10 * inAirFrac);
-    let ambient = tintRGB * vec3<f32>(0.012, 0.016, 0.026) * inAirFrac + vec3<f32>(0.003, 0.004, 0.006);
-    let farWallMix = smoothstep(0.01, 0.12, tWall);
-    let wallArchGain = mix(1.0, archBrightness, farWallMix);
-    surfaceCol = rock * (wallDiffuse + ambient) * wallArchGain;
+    let wallNdotL = max(0.15, 0.35 + 0.65 * (-wallSideSign * wallLight.sunDirLocal.y + 0.35 * wallLight.sunDirLocal.z));
+    let wallDiffuse = starCol * (wallLight.sunVisible * wallNdotL * 0.32 + wallLight.skyLight * 0.12 * inAirFrac);
+    let ambient = tintRGB * vec3<f32>(0.014, 0.02, 0.034) * inAirFrac + vec3<f32>(0.004, 0.006, 0.01);
+    surfaceCol = rock * (wallDiffuse + ambient);
     surfaceCov = wallCov;
   } else if (hitRing) {
     let qx = tRing * dir.x;
@@ -412,8 +410,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var col = spaceCol;
   if (surfaceCov > 0.0) {
     var shaded = surfaceCol;
-    if (!hitOuter) {
-      shaded = hskyArchOwnAir(archViewCos, surfaceLit, tintRGB, starCol, tau2, archBrightness, shaded);
+    if (hitWall) {
+      if (!isVacuum && tau2 > 0.0) {
+        let farAtmos = skyFarAtmosphere(tau2, tintRGB, starCol, surfaceLit);
+        shaded = shaded * farAtmos.transmittance + farAtmos.inScatter;
+      }
+    } else if (!hitOuter) {
+      if (!isVacuum) {
+        shaded = hskyArchOwnAir(archViewCos, surfaceLit, tintRGB, starCol, tau2, archBrightness, shaded);
+      } else {
+        shaded *= archBrightness;
+      }
     }
     col = mix(spaceCol, shaded, surfaceCov);
   }

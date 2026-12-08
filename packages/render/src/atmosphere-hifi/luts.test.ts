@@ -125,6 +125,9 @@ describe('render-atmosphere-hifi LUT math & energy conservation', () => {
       1.0,
     );
     expect(froxel.distancesM.length).toBe(32);
+    expect(froxel.distancesM[0]).toBe(0);
+    expect(froxel.transmittances[0]).toBe(1);
+    expect(froxel.inScatter[0]).toEqual([0, 0, 0]);
     for (let i = 1; i < froxel.transmittances.length; i++) {
       expect(froxel.transmittances[i]).toBeLessThanOrEqual(
         (froxel.transmittances[i - 1] ?? 1) + 1e-6,

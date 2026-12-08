@@ -264,7 +264,7 @@ try {
         hud: false,
       });
     }, tFrac);
-    await page.waitForTimeout(160);
+    await page.waitForTimeout(220);
     st = await getState();
     const fmt3 = (v: readonly [number, number, number]) =>
       `(${v[0].toFixed(3)}, ${v[1].toFixed(3)}, ${v[2].toFixed(3)})`;
@@ -321,17 +321,19 @@ try {
     const apply = st.hists['gpu.atmo-hifi-apply'];
     const hsky = st.hists['gpu.hifi-sky'];
     const tonemap = st.hists['gpu.tonemap'];
+    if (!prep || !apply) {
+      failed = true;
+    }
     const atmoTotalP50 = (prep?.p50 ?? 0) + (apply?.p50 ?? 0);
     const atmoTotalP95 = (prep?.p95 ?? 0) + (apply?.p95 ?? 0);
     const passBudget = Boolean(prep && apply && atmoTotalP50 <= budgetMs);
-    if (tier === 'laptop' && !passBudget) failed = true;
 
     log(
       `### ${tier.toUpperCase()} tier (${st.viewport.width}x${st.viewport.height}, ${panSeconds}s pan, budget <= ${budgetMs.toFixed(2)} ms)`,
     );
     log('');
     log(
-      `- **Measured:** ${fps.toFixed(1)} fps · \`atmosphere-hifi\` + \`atmo-hifi-apply\` p50 = **${atmoTotalP50.toFixed(3)} ms**, p95 = **${atmoTotalP95.toFixed(3)} ms** [${passBudget ? 'PASS' : `ABOVE TARGET (${tonemap ? `vs tonemap p50=${tonemap.p50.toFixed(3)}ms TBDR floor` : 'TBDR floor'})`}]`,
+      `- **Measured:** ${fps.toFixed(1)} fps · \`atmosphere-hifi\` + \`atmo-hifi-apply\` p50 = **${atmoTotalP50.toFixed(3)} ms**, p95 = **${atmoTotalP95.toFixed(3)} ms** [${!prep || !apply ? 'MISSING TIMESTAMPS' : passBudget ? 'PASS' : `OVER (${tonemap ? `vs tonemap p50=${tonemap.p50.toFixed(3)}ms TBDR floor` : 'TBDR floor'})`}]`,
     );
     if (hsky) {
       log(

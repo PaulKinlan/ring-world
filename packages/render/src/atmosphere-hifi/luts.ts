@@ -515,8 +515,15 @@ export function buildFroxelRaySlicesCpu(
     tier.froxelMaxDistM,
     lutSlabDistanceM(camHMetres, dir[2], params.airThicknessM),
   );
+  const denom = Math.max(tier.froxelSlices - 1, 1);
   for (let s = 0; s < tier.froxelSlices; s++) {
-    const f = (s + 0.5) / tier.froxelSlices;
+    if (s === 0) {
+      distancesM.push(0);
+      inScatter.push([0, 0, 0]);
+      transmittances.push(1);
+      continue;
+    }
+    const f = s / denom;
     const d = tier.froxelMaxDistM * f * f;
     const dClamped = Math.min(d, maxDist);
     const res = integrateSkyRayCpu(

@@ -143,7 +143,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let hitUNorm = clamp(u0Norm + distM * dir.y / max(halfW, 1.0), -1.0, 1.0);
     let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);
     let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
-    let farAtmos = skyFarAtmosphere(m2 * u.flags.x, u.cam0.xyz, u.star.xyz, surfaceLit);
+    let farAtmos = skyFarAtmosphere(m2 * u.flags.x, u.cam0.xyz, u.star.xyz * HIFI_INV_SOLAR, surfaceLit);
     T2 = farAtmos.transmittance;
     farScatter = farAtmos.inScatter;
   }

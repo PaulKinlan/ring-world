@@ -20,6 +20,11 @@ const FIB_GOLDEN_ANGLE = 2.39996323;
 const INV_SOLAR = 1 / HIFI_SOLAR_IRRADIANCE;
 const scratchArchLight = createLightSample();
 
+/** Matches GPU SkyViewLUT twilight scattering visibility policy on orbital vs shadow-plate rings. */
+export function effectiveSkyVis(ring: RingSpec, sunVisible: number): number {
+  return ring.light.kind === 'orbital' ? 1 : clamp(sunVisible, 0, 1);
+}
+
 /**
  * Evaluates analytic ring-arch hit + arch's own air radiance along direction `dir` (local frame).
  * Returns RGB radiance before slab transmittance (`[0, 0, 0]` if ray misses ring band into space).
@@ -47,7 +52,7 @@ export function evalArchAndOwnAirCpu(
   if (a <= 1e-12) return [0, 0, 0];
   const b = rc * dz;
   const cCyl = eh * (2 - eh);
-  const disc = b * b - a * cCyl;
+  const disc = b * b + a * cCyl;
   if (disc < 0) return [0, 0, 0];
 
   const tFar = ((b + Math.sqrt(disc)) / a) * R;
@@ -68,10 +73,10 @@ export function evalArchAndOwnAirCpu(
   const sL = scratchArchLight.sunDirLocal;
   const hitLit = scratchArchLight.sunVisible * smoothstep(-0.02, 0.08, sL[2]);
 
-  // Cylinder inward normal at hit point: (-qx, 0, -qz)
-  const cosV = Math.max(0.02, -(qx * dx + qz * dz));
-  // Arch's own thin air layer: limb blue glow when viewed edge-on (proof-of-look:285-291).
-  const archAirDepth = 1 - Math.exp(-0.35 / cosV);
+  // Cylinder inward normal at hit point: (-qx, 0, -qz); dot((-qx, 0, -qz), -dir) = qx*dx + qz*dz.
+  const cosV = Math.max(0.02, qx * dx + qz * dz);
+  // Arch's own thin air layer: limb blue glow when viewed edge-on (zeroed on vacuum rings).
+  const archAirDepth = params.isVacuum ? 0 : 1 - Math.exp(-0.35 / cosV);
   const oceanBlend = clamp(ring.oceanFraction, 0, 1);
   const avgAlbedoR = 0.02 * oceanBlend + 0.28 * (1 - oceanBlend);
   const avgAlbedoG = 0.05 * oceanBlend + 0.24 * (1 - oceanBlend);
@@ -81,7 +86,7 @@ export function evalArchAndOwnAirCpu(
   const airLimbG = params.tintRGB[1] * 0.35 * archAirDepth;
   const airLimbB = params.tintRGB[2] * 0.55 * archAirDepth;
 
-  const ndl = Math.max(0, -(qx * sL[0] + qz * sL[2]));
+  const ndl = Math.max(0, sL[2]);
   const directScale = hitLit * (0.12 + 0.88 * ndl) * (1 - archAirDepth * 0.55) * 1.15;
   const ambFill = 0.015 * scratchArchLight.skyLight;
   const mult = params.archBrightness;
