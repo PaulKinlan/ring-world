@@ -449,8 +449,9 @@ export async function renderOgCardPng(params: OgRenderParams): Promise<Uint8Arra
     (stripeY + 1) * rowStride + 1 + 144,
   );
 
-  const hh = String(Math.floor(params.t * 24) % 24).padStart(2, '0');
-  const mm = String(Math.floor((params.t * 24 * 60) % 60)).padStart(2, '0');
+  const totalMinutes = Math.floor(params.t * 1440) % 1440;
+  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
   const leftLabel = params.verifiedTitle
     ? `${params.verifiedTitle} / ${params.ringClass} ring`
     : `${params.ringClass} ring`;
