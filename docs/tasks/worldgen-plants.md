@@ -1,13 +1,13 @@
 ---
 id: worldgen-plants
 title: "Place plants from a seeded density field"
-milestone: M1
+milestone: M1.5
 wave: 4
 package: packages/worldgen
 owns:
   - packages/worldgen/src/life/placement/**
 depends_on: [contract-plants, content-plant-species, worldgen-terrain]
-critical_path: true
+critical_path: false
 size: M
 design: [12-living-world.md, 03-procedural-generation.md]
 ---

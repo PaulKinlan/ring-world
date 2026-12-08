@@ -6,10 +6,12 @@ pick up the work. Follow these rules whichever tool you are.
 ## The short version
 
 1. Take a task: pick an open GitHub issue labelled `task` whose dependencies are all
-   closed, and assign it to yourself before you start.
+   closed, assign it to yourself, say who you are in a comment, and open a draft pull
+   request within 30 minutes.
 2. Do only that task, inside the files it owns.
 3. Write down everything: design changes, questions, decisions and what you did.
-4. Open a pull request that closes the issue. Do not merge it yourself.
+4. Finish the pull request so it closes the issue, answer its review, and say when it
+   is ready. Do not merge it yourself.
 
 The rest of this file says exactly how.
 
@@ -22,8 +24,12 @@ issue each (the claim and the status). The plan behind them is
 1. **Find one.** Open issues labelled `task`, lowest `wave-N` first, `critical-path`
    first within a wave. A task is ready when every issue in its "Depends on" list is
    closed. Do not start one that is not ready.
-2. **Claim it.** Assign the issue to yourself (or, if your tool cannot assign, comment
-   "Claimed by <tool or model>, <date>"). If it is already assigned or claimed, pick
+2. **Claim it.** A claim is three things: assign the issue to yourself, comment
+   "Claimed by <tool and model>, <time>", and open a draft pull request within 30
+   minutes (an empty commit with the log file started is enough). The draft pull
+   request is the lock: an issue that is assigned but has no pull request after 30
+   minutes is free to take. Every tool, Claude or not, works with Paul's GitHub login,
+   so the comment is how anyone knows who holds a task. If a task is claimed, pick
    another. One task per agent at a time.
 3. **Read.** This file, the plan, the task file, the package's own `AGENTS.md`, and the
    design sections the task lists.
@@ -33,7 +39,10 @@ issue each (the claim and the status). The plan behind them is
    task file. Write tests first where the task names them. If you need something
    outside:
    - **A shared contract** (`packages/core`): stop, open a separate small pull request
-     labelled `contract` that changes only `core`, and continue when it merges.
+     labelled `contract` that changes only `core`, and continue when it merges. The
+     coordinating agent looks after `core`: an additive change (a new optional field,
+     a new message type) can merge at any time; a breaking change waits for the window
+     before the next wave opens, when the whole workspace is type-checked together.
    - **A dependency** (anything that changes `pnpm-lock.yaml`) or a root file: the same,
      in its own pull request labelled `dependencies`.
    - **Another task's files:** do not edit them. Open an issue describing the problem
@@ -46,9 +55,22 @@ issue each (the claim and the status). The plan behind them is
    says `Closes`; the earlier ones say `Refs #<issue>`, so the issue stays open (and
    tasks that depend on it stay blocked) until the task meets its definition of done. Keep it small; unfinished but safe work can merge behind a
    flag (`?flags=name`) with a follow-up issue.
-9. **See it through.** Fix failing checks and answer review comments on your own pull
-   request. Do not merge it: Paul merges, or the coordinating agent does when Paul has
-   asked it to.
+9. **See it through.** Mark the pull request ready for review when the work is done.
+   It is ready to merge when all of these hold:
+   - the `check` job passes on the latest commit;
+   - the automated review has posted, and every review thread is answered: fixed, or
+     declined with a reason, then resolved. If no review has arrived 15 minutes after
+     your last push, it may merge without one. Pull requests that change only `docs/`
+     or Markdown do not wait for a review;
+   - render work: the "Needs a real GPU" list in the task file has results committed,
+     or the pull request carries the `needs-gpu-check` label and says what is waiting;
+   - once the walking skeleton exists: the work is switched on in the deployed page
+     behind a flag and you have looked at it on the preview URL.
+   Then say so (in your thread, or a comment "Ready to merge"). Do not merge it
+   yourself: the coordinating agent or Paul adds the `ready` label and turns on
+   auto-merge, and GitHub merges when the checks pass. Squash merges only.
+   **If `main` is red** (an open issue labelled `main-red`), only the fix merges;
+   everything else waits.
 10. **If you stop or get stuck,** say why on the issue and unassign yourself, so the
     task is free again. A claim with no pull request and no comment for a day may be
     taken over.
