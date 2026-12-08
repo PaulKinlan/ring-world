@@ -3,16 +3,16 @@ import {
   deltaPosS,
   emptyInputState,
   emptyViewState,
+  LOOK_RAD_PER_PX,
+  LOOK_PITCH_LIMIT_RAD as PITCH_LIMIT_RAD,
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { PITCH_LIMIT_RAD } from './camera.ts';
 import {
   deltaAlong,
   emptyOrigin,
   interpolateView,
-  LOOK_RAD_PER_PX,
   REBASE_M,
   ringFraction,
   tickAlpha,

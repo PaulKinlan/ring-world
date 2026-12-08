@@ -12,10 +12,13 @@
 import {
   emptyInputState,
   INPUT_SNAPSHOT_BYTES,
+  LOOK_PITCH_LIMIT_RAD,
+  LOOK_RAD_PER_PX,
   OBS_ENDPOINT,
   type ObsRecord,
   PROTOCOL_VERSION,
   parseFlags,
+  SIM_TICK_MS,
   TILE_BASE_M,
   VIEW_SNAPSHOT_BYTES,
   writeInput,
@@ -24,7 +27,6 @@ import { initObs, startHub } from '@arcward/obs';
 import { createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { debugRing } from '../src/debug/ring.ts';
 import { FakeView } from '../src/frame/testing.ts';
-import { LOOK_RAD_PER_PX, SIM_TICK_MS } from '../src/frame/view.ts';
 
 const q = new URLSearchParams(location.search);
 const num = (k: string, d: number) => {
@@ -132,7 +134,7 @@ setInterval(() => {
   // Fold the look input in, as sim does, and record how much was consumed.
   yaw += (input.lookAccumX - view.state.lookConsumedX) * LOOK_RAD_PER_PX;
   pitch -= (input.lookAccumY - view.state.lookConsumedY) * LOOK_RAD_PER_PX;
-  pitch = Math.max(-1.5, Math.min(1.5, pitch));
+  pitch = Math.max(-LOOK_PITCH_LIMIT_RAD, Math.min(LOOK_PITCH_LIMIT_RAD, pitch));
   absS = (absS + speed * Math.cos(yaw) * (SIM_TICK_MS / 1000)) % ring.circumferenceM;
   if (absS < 0) absS += ring.circumferenceM;
   const ts0 = Math.floor(absS / TILE_BASE_M);

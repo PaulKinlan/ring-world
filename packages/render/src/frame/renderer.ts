@@ -17,6 +17,7 @@ import {
   type RingSpec,
   readInput,
   readView,
+  SIM_TICK_MS,
   type SnapshotViews,
   type ViewState,
 } from '@arcward/core';
@@ -28,7 +29,7 @@ import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter } from './uniforms.ts';
-import { emptyOrigin, interpolateView, SIM_TICK_MS, tickAlpha, updateOrigin } from './view.ts';
+import { emptyOrigin, interpolateView, tickAlpha, updateOrigin } from './view.ts';
 
 /** Device losses recovered per session before giving up (plan section 8). */
 export const MAX_RECOVERIES = 3;
@@ -236,8 +237,8 @@ export class Renderer {
     const width = out.width;
     const height = out.height;
     if (ring) {
-      // Sim stamps ticks in epoch ms; fall back to when this thread first saw the tick if
-      // the stamp is missing or from another clock.
+      // Sim stamps ticks in epoch ms (core view-snapshot.ts); fall back to when this thread
+      // first saw the tick if the stamp is missing.
       const epoch = nowEpoch();
       const stamped = Math.abs(epoch - this.#snap.tickTimeMs) < 1000;
       const alpha = stamped

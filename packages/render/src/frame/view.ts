@@ -1,14 +1,15 @@
 // What the camera is for this frame: the sim's view interpolated between its last two
 // ticks, the newest look input applied on top (T3 in docs/design/14), and the floating
 // origin (docs/design/21, precision rule 4). Pure and allocation-free, so it is tested in Node.
-import { floorMod, type InputState, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { PITCH_LIMIT_RAD } from './camera.ts';
-
-// TODO(core PR 101): import LOOK_RAD_PER_PX and SIM_TICK_MS from @arcward/core once merged.
-/** Radians of turn per pixel of look input. Sim uses the same value (core PR 101). */
-export const LOOK_RAD_PER_PX = 0.0025;
-/** Sim tick length, ms (60 Hz). */
-export const SIM_TICK_MS = 1000 / 60;
+import {
+  floorMod,
+  type InputState,
+  LOOK_PITCH_LIMIT_RAD,
+  LOOK_RAD_PER_PX,
+  SIM_TICK_MS,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
 
 /** The origin moves to the camera when the camera is further than this from it, metres. */
 export const REBASE_M = 1000;
@@ -99,7 +100,7 @@ export function interpolateView(
     pitch -= (input.lookAccumY - snap.lookConsumedY) * LOOK_RAD_PER_PX;
   }
   out.yaw = floorMod(yaw, 2 * Math.PI);
-  out.pitch = Math.min(PITCH_LIMIT_RAD, Math.max(-PITCH_LIMIT_RAD, pitch));
+  out.pitch = Math.min(LOOK_PITCH_LIMIT_RAD, Math.max(-LOOK_PITCH_LIMIT_RAD, pitch));
   return out;
 }
 

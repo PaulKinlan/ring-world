@@ -11,9 +11,6 @@
 /** Near plane, metres. With reversed Z in float32 this can be small without z-fighting far away. */
 export const NEAR_M = 0.05;
 
-/** Look limits: just short of straight up and down, so the basis never degenerates. */
-export const PITCH_LIMIT_RAD = Math.PI / 2 - 0.01;
-
 /** Column-major 4x4, index = col * 4 + row (WGSL mat4x4 layout). */
 export type Mat4 = Float64Array;
 

@@ -75,14 +75,14 @@ need the real-GPU run.
 - Asked the planning thread for two core constants the T3 look prediction needs: look
   radians per pixel and the sim tick rate, and for `tickTimeMs` to be epoch ms (each
   worker's `performance.now()` has its own origin). Contract PR #101 adds
-  `LOOK_RAD_PER_PX = 0.0025`, `SIM_TICK_HZ`, `SIM_TICK_MS`. Until it merges, render
-  uses local copies in `src/frame/view.ts` (TODO there), and interpolation falls back to
-  the time a tick was first seen if the stamp is not epoch ms.
+  `LOOK_RAD_PER_PX = 0.0025`, `LOOK_PITCH_LIMIT_RAD`, `SIM_TICK_HZ`, `SIM_TICK_MS`; it
+  merged during this task and render now uses them. Interpolation falls back to the time
+  a tick was first seen if the stamp is not epoch ms.
 - Proposed decision: render pass conventions (above).
 
 ## Left for later
 
-- Use core's constants once PR #101 merges; drop the launch-flag override in
+- Drop the launch-flag override in
   `packages/render/vitest.config.ts` once PR #104 merges.
 - `originToCamera.w` is the height above the datum, not above the ground, until terrain
   can answer height queries.
