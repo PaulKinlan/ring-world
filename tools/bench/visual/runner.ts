@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { type Browser, type BrowserContext, chromium } from 'playwright';
@@ -115,7 +116,47 @@ export async function discoverReferenceScenes(
   return selected;
 }
 
-function buildShotUrl(
+/** Core M1 reference views guaranteed to carry committed software + hardware baselines. */
+export const CORE_REFERENCE_VIEW_IDS = [
+  'ref-first-light',
+  'ref-from-the-ridge',
+  'ref-into-the-star',
+  'ref-long-dusk',
+] as const;
+
+const CORE_REFERENCE_VIEW_SET = new Set<string>(CORE_REFERENCE_VIEW_IDS);
+
+export function filterRunnableReferenceScenes(
+  scenes: readonly BenchScene[],
+  opts: {
+    updateBaselines: boolean;
+    shots?: readonly string[] | undefined;
+    baselinesDir: string;
+    log?: ((line: string) => void) | undefined;
+  },
+): BenchScene[] {
+  if (opts.shots && opts.shots.length > 0) {
+    const wanted = new Set(opts.shots);
+    return scenes.filter((s) => wanted.has(s.id));
+  }
+  if (opts.updateBaselines) {
+    return [...scenes];
+  }
+  const runnable: BenchScene[] = [];
+  for (const scene of scenes) {
+    if (
+      CORE_REFERENCE_VIEW_SET.has(scene.id) ||
+      existsSync(join(opts.baselinesDir, `${scene.id}.png`))
+    ) {
+      runnable.push(scene);
+    } else {
+      opts.log?.(`skipping ${scene.id} (no committed baseline yet)`);
+    }
+  }
+  return runnable;
+}
+
+export function buildShotUrl(
   baseUrl: string,
   scene: BenchScene,
   quality: BenchQuality,
@@ -126,6 +167,9 @@ function buildShotUrl(
   u.searchParams.set('address', scene.address);
   u.searchParams.set('quality', quality);
   u.searchParams.set('settleMs', String(settleMs));
+  if (scene.flags && scene.flags.length > 0) {
+    u.searchParams.set('flags', [...new Set(scene.flags)].filter(Boolean).join(','));
+  }
   return u.toString();
 }
 
@@ -211,10 +255,16 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const outDir = options.outDir ?? resolve(defaultVisualOutDir(repoRoot), mode);
   const log = options.log ?? ((line: string) => console.log(line));
 
-  const scenes = await discoverReferenceScenes(repoRoot, options.shots);
-  if (scenes.length === 0) {
+  const discovered = await discoverReferenceScenes(repoRoot, options.shots);
+  if (discovered.length === 0) {
     throw new Error('No ref-*.ts reference scenes discovered under tools/bench/scenes');
   }
+  const scenes = filterRunnableReferenceScenes(discovered, {
+    updateBaselines: Boolean(options.updateBaselines),
+    shots: options.shots,
+    baselinesDir,
+    log,
+  });
 
   await mkdir(outDir, { recursive: true });
   if (options.updateBaselines) {

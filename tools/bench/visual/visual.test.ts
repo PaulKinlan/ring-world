@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -6,8 +6,11 @@ import { parseVisualArgs } from './cli.ts';
 import { compareRgba, decodePng, encodePng, type RgbaImage } from './png.ts';
 import { buildComparisonHtml } from './report.ts';
 import {
+  buildShotUrl,
+  CORE_REFERENCE_VIEW_IDS,
   defaultBaselinesDir,
   discoverReferenceScenes,
+  filterRunnableReferenceScenes,
   modeSettings,
   runVisualSuite,
 } from './runner.ts';
@@ -105,34 +108,101 @@ describe('bench visual unit helpers', () => {
     expect(modeSettings('software', 'linux').headless).toBe(true);
   });
 
-  it('discovers all four reference views from tools/bench/scenes', async () => {
+  it('discovers all core M1 reference views from tools/bench/scenes', async () => {
     const scenes = await discoverReferenceScenes();
-    expect(scenes.map((s) => s.id)).toEqual([
-      'ref-first-light',
-      'ref-from-the-ridge',
-      'ref-into-the-star',
-      'ref-long-dusk',
-    ]);
+    const ids = scenes.map((s) => s.id);
+    expect(ids).toEqual(expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]));
+    for (const id of ids) {
+      expect(id.startsWith('ref-')).toBe(true);
+    }
   });
 
-  it('commits decodable 320x180 software and 1920x1080 hardware baseline PNGs for every reference view', async () => {
+  it('commits decodable 320x180 software and 1920x1080 hardware baseline PNGs for baselined reference views', async () => {
     const scenes = await discoverReferenceScenes();
     const baseDir = defaultBaselinesDir();
+    const coreSet = new Set<string>(CORE_REFERENCE_VIEW_IDS);
     for (const scene of scenes) {
-      const sw = decodePng(
-        new Uint8Array(readFileSync(join(baseDir, 'software', `${scene.id}.png`))),
-      );
+      const swPath = join(baseDir, 'software', `${scene.id}.png`);
+      const hwPath = join(baseDir, 'hardware', `${scene.id}.png`);
+      // Core views always require baselines; additional feature-flagged ref-* scenes only require
+      // matching pair validation once at least one baseline file is committed.
+      if (!coreSet.has(scene.id) && !existsSync(swPath) && !existsSync(hwPath)) {
+        continue;
+      }
+      const sw = decodePng(new Uint8Array(readFileSync(swPath)));
       expect([sw.width, sw.height], `software ${scene.id}`).toEqual([320, 180]);
-      const hw = decodePng(
-        new Uint8Array(readFileSync(join(baseDir, 'hardware', `${scene.id}.png`))),
-      );
+      const hw = decodePng(new Uint8Array(readFileSync(hwPath)));
       expect([hw.width, hw.height], `hardware ${scene.id}`).toEqual([1920, 1080]);
+    }
+  });
+
+  it('skips newly added unbaselined ref-* scenes on default comparison runs without hiding core views (#403)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-visual-scenes-'));
+    try {
+      const scenesDir = join(dir, 'tools/bench/scenes');
+      const baselinesDir = join(dir, 'tools/bench/visual/baselines/software');
+      mkdirSync(scenesDir, { recursive: true });
+      mkdirSync(baselinesDir, { recursive: true });
+
+      const allIds = [...CORE_REFERENCE_VIEW_IDS, 'ref-high-day'];
+      for (const id of allIds) {
+        const flagsLine = id === 'ref-high-day' ? "  flags: ['render-clouds'],\n" : '';
+        writeFileSync(
+          join(scenesDir, `${id}.ts`),
+          `export default {\n  id: '${id}',\n  description: '${id}',\n  address: '/r/amber-hollow?class=tuned&t=0.5',\n  quality: 'high',\n  durationS: 5,\n${flagsLine}  keyframes: [{ atS: 0, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] }],\n};\n`,
+        );
+      }
+
+      const discovered = await discoverReferenceScenes(dir);
+      expect(discovered.map((s) => s.id)).toEqual(expect.arrayContaining(allIds));
+
+      // Without a committed ref-high-day.png baseline, default comparison keeps core views and skips ref-high-day.
+      const skipped: string[] = [];
+      const runnable = filterRunnableReferenceScenes(discovered, {
+        updateBaselines: false,
+        baselinesDir,
+        log: (m) => skipped.push(m),
+      });
+      expect(runnable.map((s) => s.id)).toEqual(
+        expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]),
+      );
+      expect(runnable.some((s) => s.id === 'ref-high-day')).toBe(false);
+      expect(skipped.some((m) => m.includes('ref-high-day'))).toBe(true);
+
+      // Once ref-high-day.png is committed or --update / --shots is given, ref-high-day runs too.
+      expect(
+        filterRunnableReferenceScenes(discovered, { updateBaselines: true, baselinesDir }).map(
+          (s) => s.id,
+        ),
+      ).toContain('ref-high-day');
+      expect(
+        filterRunnableReferenceScenes(discovered, {
+          updateBaselines: false,
+          shots: ['ref-high-day'],
+          baselinesDir,
+        }).map((s) => s.id),
+      ).toEqual(['ref-high-day']);
+      writeFileSync(join(baselinesDir, 'ref-high-day.png'), new Uint8Array([1]));
+      expect(
+        filterRunnableReferenceScenes(discovered, { updateBaselines: false, baselinesDir }).map(
+          (s) => s.id,
+        ),
+      ).toContain('ref-high-day');
+
+      // buildShotUrl forwards scene feature flags cleanly.
+      const flagged = discovered.find((s) => s.id === 'ref-high-day');
+      if (!flagged) throw new Error('expected ref-high-day');
+      expect(buildShotUrl('http://localhost:5173', flagged, 'high', 1000)).toContain(
+        'flags=render-clouds',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
 
 describe('reference view software baseline comparison', () => {
-  it('matches all four low-res software baselines within tolerance and writes comparison HTML', async (t) => {
+  it('matches all baselined low-res software views within tolerance and writes comparison HTML', async (t) => {
     const outDir = mkdtempSync(join(tmpdir(), 'arcward-visual-'));
     try {
       const res = await runVisualSuite({
@@ -146,17 +216,19 @@ describe('reference view software baseline comparison', () => {
         t.skip();
         return;
       }
-      expect(res.report.views).toHaveLength(4);
+      expect(res.report.views.length).toBeGreaterThanOrEqual(CORE_REFERENCE_VIEW_IDS.length);
+      for (const coreId of CORE_REFERENCE_VIEW_IDS) {
+        expect(res.report.views.some((v) => v.id === coreId)).toBe(true);
+      }
       for (const v of res.report.views) {
         expect(v.error, `error in ${v.id}`).toBeUndefined();
         expect(v.status, `${v.id} diffRatio=${v.diffRatio}`).toBe('pass');
       }
       expect(res.allPassed).toBe(true);
       const html = readFileSync(res.htmlPath, 'utf8');
-      expect(html).toContain('ref-first-light');
-      expect(html).toContain('ref-into-the-star');
-      expect(html).toContain('ref-long-dusk');
-      expect(html).toContain('ref-from-the-ridge');
+      for (const v of res.report.views) {
+        expect(html).toContain(v.id);
+      }
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
