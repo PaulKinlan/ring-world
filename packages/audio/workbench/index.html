@@ -2,30 +2,63 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Arcward audio workbench: wind</title>
+    <title>Arcward audio workbench: wind &amp; ambience</title>
     <style>
       body { font: 16px system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; }
-      label { display: block; margin: 1rem 0; }
+      label { display: block; margin: 0.75rem 0; }
       input[type='range'] { width: 100%; }
       output { font-variant-numeric: tabular-nums; }
+      fieldset { margin-top: 1.25rem; border: 1px solid #ccc; padding: 0.75rem 1rem; }
+      button { margin-right: 0.5rem; }
     </style>
   </head>
   <body>
-    <h1>Wind</h1>
+    <h1>Wind &amp; ambience</h1>
     <p>
-      The wind skeleton (task <code>audio-skeleton</code>). The sliders stand in for the sim:
-      they write the view snapshot that the AudioWorklet reads from shared memory.
+      Interactive harness for <code>audio-skeleton</code> and <code>audio-ambience</code>
+      (<code>?flags=audio-ambience</code>). Sliders write the shared snapshots read lock-free by
+      the AudioWorklet.
     </p>
-    <button id="start" type="button">Start sound</button>
+    <button id="start" type="button">Start wind skeleton</button>
+    <button id="start-ambience" type="button">Start ambience bed</button>
+    <button id="stop" type="button">Stop</button>
     <label>Height above datum: <output id="h-out">0</output> m
-      <input id="h" type="range" min="0" max="3000" step="10" value="0" />
+      <input id="h" type="range" min="-5" max="32000" step="10" value="0" />
     </label>
     <label>Speed: <output id="v-out">0</output> m/s
       <input id="v" type="range" min="0" max="100" step="1" value="0" />
     </label>
-    <label>Volume
+    <label>Volume: <output id="vol-out">0.60</output>
       <input id="vol" type="range" min="0" max="1" step="0.01" value="0.6" />
     </label>
+    <fieldset>
+      <legend>Ambience bed parameters</legend>
+      <label>Air density: <output id="dens-out">1.00</output>
+        <input id="dens" type="range" min="0" max="2" step="0.05" value="1" />
+      </label>
+      <label>Shelter: <output id="shelter-out">0.00</output>
+        <input id="shelter" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Water proximity: <output id="wprox-out">0.00</output>
+        <input id="wprox" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Water flow (lap → rush): <output id="wflow-out">0.20</output>
+        <input id="wflow" type="range" min="0" max="1" step="0.01" value="0.2" />
+      </label>
+      <label>Water pan: <output id="wpan-out">0.00</output>
+        <input id="wpan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <label>Submerged: <output id="sub-out">0.00</output>
+        <input id="sub" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Wind gain: <output id="wgain-out">1.00</output>
+        <input id="wgain" type="range" min="0" max="2" step="0.05" value="1" />
+      </label>
+      <label>Water gain: <output id="qgain-out">1.00</output>
+        <input id="qgain" type="range" min="0" max="2" step="0.05" value="1" />
+      </label>
+      <label><input id="mono" type="checkbox" /> Mono downmix</label>
+    </fieldset>
     <pre id="stats">Not started.</pre>
     <script type="module" src="./main.ts"></script>
   </body>
