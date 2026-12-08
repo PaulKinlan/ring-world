@@ -72,4 +72,29 @@ describe('terrain materials (@arcward/content)', () => {
     expect(custom.id).toBe(7);
     expect(custom.baseColorRGB).toEqual([0.04, 0.12, 0.2]);
   });
+
+  it('guards non-finite material colors and roughness without emitting NaN (#691)', () => {
+    expect(linearToSrgbByte(Number.NaN)).toBe(0);
+    expect(linearToSrgbByte(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(linearToSrgbByte(Number.POSITIVE_INFINITY)).toBe(0);
+
+    const f32 = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
+    const u8 = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
+    const bad = [
+      {
+        id: 5,
+        key: 'bad',
+        baseColorRGB: [Number.NaN, Number.POSITIVE_INFINITY, -Number.POSITIVE_INFINITY] as const,
+        roughness: Number.NaN,
+      },
+    ];
+    packTerrainMaterials(bad, f32);
+    packTerrainMaterialsRgba8Srgb(bad, u8);
+    expect(f32[5 * 4]).toBeCloseTo(0.22, 5);
+    expect(f32[5 * 4 + 1]).toBeCloseTo(0.2, 5);
+    expect(f32[5 * 4 + 2]).toBeCloseTo(0.19, 5);
+    expect(f32[5 * 4 + 3]).toBeCloseTo(0.85, 5);
+    expect(u8[5 * 4]).toBe(0);
+    expect(u8[5 * 4 + 3]).toBe(Math.round(0.85 * 255));
+  });
 });

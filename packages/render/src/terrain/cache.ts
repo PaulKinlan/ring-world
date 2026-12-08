@@ -88,12 +88,13 @@ for (let i = 0; i <= SRGB_LUT_MAX; i++) {
 }
 
 function fastLinearToSrgbByte(linear: number): number {
-  if (linear <= 0) return 0;
+  if (!Number.isFinite(linear) || linear <= 0) return 0;
   if (linear >= 1) return 255;
   return SRGB_SQRT_LUT[(Math.sqrt(linear) * SRGB_LUT_MAX + 0.5) | 0] as number;
 }
 
 function clampHalfFinite(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   if (v > HALF_MAX_FINITE) return HALF_MAX_FINITE;
   if (v < -HALF_MAX_FINITE) return -HALF_MAX_FINITE;
   return v;
@@ -703,11 +704,14 @@ export function bakeTerrainLayer(
         const outBase = iy * TILE_MATERIAL_SAMPLES * 2;
         for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
           const idx = hRow + ix;
-          const dhds = ((heights[idx + 1] as number) - (heights[idx - 1] as number)) * invTwoStep;
-          const dhdu =
+          const dhds = clampHalfFinite(
+            ((heights[idx + 1] as number) - (heights[idx - 1] as number)) * invTwoStep,
+          );
+          const dhdu = clampHalfFinite(
             ((heights[idx + TILE_HEIGHT_SAMPLES] as number) -
               (heights[idx - TILE_HEIGHT_SAMPLES] as number)) *
-            invTwoStep;
+              invTwoStep,
+          );
           slopeScratch[outBase + ix * 2] = floatToHalf(dhds);
           slopeScratch[outBase + ix * 2 + 1] = floatToHalf(dhdu);
         }
@@ -768,11 +772,14 @@ export function bakeTerrainLayer(
             continue;
           }
           const idx = hRow + ix;
-          const dhds = ((slopeSrc[idx + 1] as number) - (slopeSrc[idx - 1] as number)) * invTwoStep;
-          const dhdu =
+          const dhds = clampHalfFinite(
+            ((slopeSrc[idx + 1] as number) - (slopeSrc[idx - 1] as number)) * invTwoStep,
+          );
+          const dhdu = clampHalfFinite(
             ((slopeSrc[idx + TILE_HEIGHT_SAMPLES] as number) -
               (slopeSrc[idx - TILE_HEIGHT_SAMPLES] as number)) *
-            invTwoStep;
+              invTwoStep,
+          );
           slopeScratch[o] = floatToHalf(dhds);
           slopeScratch[o + 1] = floatToHalf(dhdu);
         }
@@ -930,7 +937,9 @@ export function qualityTerrainConfig(
   quality: Quality,
   maxTextureArrayLayers = 256,
 ): TerrainQualityConfig {
-  const maxLayers = Math.max(1, Math.floor(maxTextureArrayLayers));
+  const maxLayers = Number.isFinite(maxTextureArrayLayers)
+    ? Math.max(1, Math.floor(maxTextureArrayLayers))
+    : 256;
   if (quality === 'high') {
     return {
       capacity: Math.min(512, maxLayers),
@@ -949,7 +958,7 @@ export class UploadBudget {
   #usedBytes = 0;
 
   constructor(limitBytes: number) {
-    this.#limitBytes = Math.max(0, Math.floor(limitBytes));
+    this.#limitBytes = Number.isFinite(limitBytes) ? Math.max(0, Math.floor(limitBytes)) : 0;
   }
 
   get limitBytes(): number {
@@ -961,7 +970,7 @@ export class UploadBudget {
   }
 
   setLimit(limitBytes: number): void {
-    this.#limitBytes = Math.max(0, Math.floor(limitBytes));
+    this.#limitBytes = Number.isFinite(limitBytes) ? Math.max(0, Math.floor(limitBytes)) : 0;
   }
 
   beginFrame(): void {
@@ -969,10 +978,12 @@ export class UploadBudget {
   }
 
   canConsume(bytes: number): boolean {
+    if (!Number.isFinite(bytes) || bytes < 0) return false;
     return this.#usedBytes + bytes <= this.#limitBytes;
   }
 
   tryConsume(bytes: number): boolean {
+    if (!Number.isFinite(bytes) || bytes < 0) return false;
     if (this.#usedBytes + bytes > this.#limitBytes) return false;
     this.#usedBytes += bytes;
     return true;
@@ -1027,7 +1038,7 @@ export class TileLayerPool {
   #evictions = 0;
 
   constructor(capacity: number) {
-    const cap = Math.max(1, Math.floor(capacity));
+    const cap = Number.isFinite(capacity) ? Math.max(1, Math.floor(capacity)) : 1;
     this.capacity = cap;
     this.#slots = new Array(cap);
     this.#free = new Array(cap);
@@ -1079,7 +1090,9 @@ export class TileLayerPool {
   touchByString(keyStr: string, ringKey: RingKey, frame: number): TileSlot | null {
     const slot = this.getByString(keyStr, ringKey);
     if (!slot) return null;
-    slot.lastUsedFrame = frame;
+    if (Number.isFinite(frame)) {
+      slot.lastUsedFrame = frame;
+    }
     this.#moveToHead(slot.layer);
     return slot;
   }
@@ -1089,6 +1102,7 @@ export class TileLayerPool {
    * used slot whose `lastUsedFrame < frame`. Returns null if every layer is pinned to `frame`.
    */
   allocate(data: TileData, frame: number): TileSlot | null {
+    if (!Number.isFinite(frame)) return null;
     const keyStr = tileKeyString(data.key);
     const existing = this.#byKey.get(keyStr);
     let slot: TileSlot;
@@ -1123,19 +1137,27 @@ export class TileLayerPool {
     slot.level = data.key.level;
     slot.ts = data.key.ts;
     slot.tu = data.key.tu;
-    slot.minH = data.minH;
-    slot.maxH = data.maxH;
-    slot.centerH = data.heights[centerIdx] ?? (data.minH + data.maxH) * 0.5;
+    const safeMinH = Number.isFinite(data.minH) ? data.minH : 0;
+    const safeMaxH = Number.isFinite(data.maxH) ? Math.max(safeMinH, data.maxH) : safeMinH;
+    const rawCenter = data.heights[centerIdx];
+    slot.minH = safeMinH;
+    slot.maxH = safeMaxH;
+    slot.centerH =
+      rawCenter !== undefined && Number.isFinite(rawCenter)
+        ? rawCenter
+        : (safeMinH + safeMaxH) * 0.5;
     slot.lastUsedFrame = frame;
     this.#byKey.set(keyStr, slot.layer);
-    this.#rememberBounds(
-      data.key.level,
-      data.key.ts,
-      data.key.tu,
-      data.ringKey,
-      data.minH,
-      data.maxH,
-    );
+    if (Number.isFinite(data.minH) && Number.isFinite(data.maxH)) {
+      this.#rememberBounds(
+        data.key.level,
+        data.key.ts,
+        data.key.tu,
+        data.ringKey,
+        safeMinH,
+        safeMaxH,
+      );
+    }
     return slot;
   }
 
@@ -1172,6 +1194,7 @@ export class TileLayerPool {
 
   /** Unpins a slot (e.g. a fallback-only ancestor whose dependents are now covered) so it may be evicted. */
   unpinLayer(layer: number, frame: number): void {
+    if (!Number.isFinite(frame)) return;
     const slot = this.#slots[layer];
     if (!slot?.occupied) return;
     if (slot.lastUsedFrame >= frame) {
@@ -1336,8 +1359,11 @@ export class GpuTileCache {
     this.#device = device;
     this.#preserveSeabed = preserveSeabed;
     this.setMaterialPalette(materials);
-    const maxLayers = device.limits.maxTextureArrayLayers;
-    const capacity = Math.max(1, Math.min(config.capacity, maxLayers));
+    const maxLayers = Number.isFinite(device.limits.maxTextureArrayLayers)
+      ? Math.max(1, Math.floor(device.limits.maxTextureArrayLayers))
+      : 256;
+    const requestedCap = Number.isFinite(config.capacity) ? Math.floor(config.capacity) : 1;
+    const capacity = Math.max(1, Math.min(requestedCap, maxLayers));
     this.#pool = new TileLayerPool(capacity);
     this.#budget = new UploadBudget(config.uploadBytesPerFrame);
     const created = this.#createTextures(capacity);
@@ -1390,13 +1416,17 @@ export class GpuTileCache {
   /** Reconfigures capacity and per-frame byte budget (e.g. on quality change). */
   reconfigure(config: TerrainQualityConfig): void {
     this.#budget.setLimit(config.uploadBytesPerFrame);
-    const cap = Math.max(1, Math.min(config.capacity, this.#device.limits.maxTextureArrayLayers));
+    const maxLayers = Number.isFinite(this.#device.limits.maxTextureArrayLayers)
+      ? Math.max(1, Math.floor(this.#device.limits.maxTextureArrayLayers))
+      : 256;
+    const requestedCap = Number.isFinite(config.capacity) ? Math.floor(config.capacity) : 1;
+    const cap = Math.max(1, Math.min(requestedCap, maxLayers));
     if (cap === this.#pool.capacity) return;
+    const created = this.#createTextures(cap);
     this.#heightTex.destroy();
     this.#slopeTex.destroy();
     this.#materialTex.destroy();
     this.#pool = new TileLayerPool(cap);
-    const created = this.#createTextures(cap);
     this.#heightTex = created.heightTex;
     this.#slopeTex = created.slopeTex;
     this.#materialTex = created.materialTex;
@@ -1416,6 +1446,11 @@ export class GpuTileCache {
 
   /** Uploads a single TileData (clamped or seabed-preserving heights, baked slopes, baked sRGB material) into `layer`. */
   uploadLayer(layer: number, data: TileData): void {
+    if (!Number.isInteger(layer) || layer < 0 || layer >= this.#pool.capacity) {
+      throw new RangeError(
+        `GpuTileCache.uploadLayer: layer ${layer} out of [0, ${this.#pool.capacity})`,
+      );
+    }
     const queue = this.#device.queue;
     const uploadHeights = bakeTerrainLayer(
       data,
@@ -1475,51 +1510,61 @@ export class GpuTileCache {
   }
 
   #createTextures(capacity: number) {
-    const heightTex = this.#device.createTexture({
-      label: 'terrain heights',
-      size: {
-        width: TILE_HEIGHT_SAMPLES,
-        height: TILE_HEIGHT_SAMPLES,
-        depthOrArrayLayers: capacity,
-      },
-      format: 'r32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    const slopeTex = this.#device.createTexture({
-      label: 'terrain slopes',
-      size: {
-        width: TILE_MATERIAL_SAMPLES,
-        height: TILE_MATERIAL_SAMPLES,
-        depthOrArrayLayers: capacity,
-      },
-      format: 'rg16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    const materialTex = this.#device.createTexture({
-      label: 'terrain materials',
-      size: {
-        width: TILE_MATERIAL_SAMPLES,
-        height: TILE_MATERIAL_SAMPLES,
-        depthOrArrayLayers: capacity,
-      },
-      format: 'rgba8unorm-srgb',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    const heightView = heightTex.createView({
-      dimension: '2d-array',
-      baseArrayLayer: 0,
-      arrayLayerCount: capacity,
-    });
-    const slopeView = slopeTex.createView({
-      dimension: '2d-array',
-      baseArrayLayer: 0,
-      arrayLayerCount: capacity,
-    });
-    const materialView = materialTex.createView({
-      dimension: '2d-array',
-      baseArrayLayer: 0,
-      arrayLayerCount: capacity,
-    });
-    return { heightTex, slopeTex, materialTex, heightView, slopeView, materialView };
+    let heightTex: GPUTexture | null = null;
+    let slopeTex: GPUTexture | null = null;
+    let materialTex: GPUTexture | null = null;
+    try {
+      heightTex = this.#device.createTexture({
+        label: 'terrain heights',
+        size: {
+          width: TILE_HEIGHT_SAMPLES,
+          height: TILE_HEIGHT_SAMPLES,
+          depthOrArrayLayers: capacity,
+        },
+        format: 'r32float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      slopeTex = this.#device.createTexture({
+        label: 'terrain slopes',
+        size: {
+          width: TILE_MATERIAL_SAMPLES,
+          height: TILE_MATERIAL_SAMPLES,
+          depthOrArrayLayers: capacity,
+        },
+        format: 'rg16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      materialTex = this.#device.createTexture({
+        label: 'terrain materials',
+        size: {
+          width: TILE_MATERIAL_SAMPLES,
+          height: TILE_MATERIAL_SAMPLES,
+          depthOrArrayLayers: capacity,
+        },
+        format: 'rgba8unorm-srgb',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      const heightView = heightTex.createView({
+        dimension: '2d-array',
+        baseArrayLayer: 0,
+        arrayLayerCount: capacity,
+      });
+      const slopeView = slopeTex.createView({
+        dimension: '2d-array',
+        baseArrayLayer: 0,
+        arrayLayerCount: capacity,
+      });
+      const materialView = materialTex.createView({
+        dimension: '2d-array',
+        baseArrayLayer: 0,
+        arrayLayerCount: capacity,
+      });
+      return { heightTex, slopeTex, materialTex, heightView, slopeView, materialView };
+    } catch (err) {
+      heightTex?.destroy();
+      slopeTex?.destroy();
+      materialTex?.destroy();
+      throw err;
+    }
   }
 }

@@ -20,10 +20,18 @@ export interface TerrainGridMesh {
 }
 
 export function buildTerrainGridMesh(quads = TILE_QUADS): TerrainGridMesh {
+  if (!Number.isInteger(quads) || quads < 1) {
+    throw new RangeError(`buildTerrainGridMesh: expected positive integer quads, got ${quads}`);
+  }
   const vertsPerSide = quads + 1;
   const surfaceVerts = vertsPerSide * vertsPerSide;
   const skirtVerts = 4 * vertsPerSide;
   const vertexCount = surfaceVerts + skirtVerts;
+  if (vertexCount > 0xffff) {
+    throw new RangeError(
+      `buildTerrainGridMesh: quads=${quads} requires ${vertexCount} vertices (> Uint16 max 65535)`,
+    );
+  }
 
   const vertices = new Float32Array(vertexCount * GRID_VERTEX_STRIDE_FLOATS);
   let v = 0;
@@ -145,8 +153,24 @@ export function buildTerrainGridMesh(quads = TILE_QUADS): TerrainGridMesh {
  * 2,304 triangles vs 8,704) referencing the same shared 65x65 vertex buffer for distant tiles.
  */
 export function buildTerrainCoarseIndices(quads = TILE_QUADS, step = 2): Uint16Array {
+  if (!Number.isInteger(quads) || quads < 1) {
+    throw new RangeError(
+      `buildTerrainCoarseIndices: expected positive integer quads, got ${quads}`,
+    );
+  }
+  if (!Number.isInteger(step) || step < 1 || step > quads || quads % step !== 0) {
+    throw new RangeError(
+      `buildTerrainCoarseIndices: step (${step}) must be a positive integer divisor of quads (${quads})`,
+    );
+  }
   const vertsPerSide = quads + 1;
   const surfaceVerts = vertsPerSide * vertsPerSide;
+  const vertexCount = surfaceVerts + 4 * vertsPerSide;
+  if (vertexCount > 0xffff) {
+    throw new RangeError(
+      `buildTerrainCoarseIndices: quads=${quads} requires ${vertexCount} vertices (> Uint16 max 65535)`,
+    );
+  }
   const southStart = surfaceVerts;
   const northStart = southStart + vertsPerSide;
   const westStart = northStart + vertsPerSide;
