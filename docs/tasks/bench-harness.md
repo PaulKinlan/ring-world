@@ -34,7 +34,9 @@ performance claim has a number.
 `pnpm bench --gpu-check <task-id>` (decision `2026-12-08-rr4-real-gpu-checks`): reads
 the "Needs a real GPU" section of `docs/tasks/<task-id>.md`, refuses to run on a
 software adapter, runs the scenes and captures that task registers in
-`tools/bench/gpu-checks/<task-id>.ts` (one file per task, added by that task), and
+`tools/bench/gpu-checks/<task-id>.ts` (one file per task, found by folder scan; each
+file is in its own task's `owns` list, and is the one exception to this task owning
+`tools/bench/**`), and
 writes `docs/log/gpu/<date>-<task-id>.md` with the adapter name, frame-time and
 per-pass GPU histograms, and links to full-resolution screenshots and a short capture
 saved beside it. Paul runs it, or an agent does through a session linked to his

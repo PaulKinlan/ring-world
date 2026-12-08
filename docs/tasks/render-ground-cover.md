@@ -7,6 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/groundcover/**
   - packages/render/workbench/groundcover.html
+  - tools/bench/gpu-checks/render-ground-cover.ts
 depends_on: [contract-plants, content-plant-species, render-terrain]
 critical_path: false
 size: M

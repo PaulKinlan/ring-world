@@ -7,6 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/sky/**
   - packages/render/workbench/sky.html
+  - tools/bench/gpu-checks/render-sky.ts
 depends_on: [render-core]
 critical_path: true
 size: L

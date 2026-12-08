@@ -6,7 +6,9 @@ wave: 3
 package: apps/web
 owns:
   - apps/web/src/skeleton/**
+  - apps/web/src/flags/walking-skeleton.ts
   - docs/ops/skeleton.md
+  - tools/bench/gpu-checks/walking-skeleton.ts
 depends_on: [app-shell, render-core, sim-core, input, deploy-pipeline]
 critical_path: true
 size: S
@@ -35,9 +37,11 @@ deploys from `deploy-pipeline`.
 
 - `apps/web/src/skeleton/wire.ts`: the one place that connects the real parts with no
   stand-ins (page, both workers, snapshots or their copy fallback, the obs hub).
-- `apps/web/src/skeleton/flags.md`: the list of feature flags, one line each (`name`,
-  owner task, what it turns on). Tasks add their line here; `m1-integration` deletes
-  them.
+- `apps/web/src/flags/`: one file per feature flag, `<task-id>.ts`, exporting
+  `{ name, task, turnsOn, apply(app) }`, found by `import.meta.glob` (no list to
+  edit, 09). This task adds the folder, the loader (`skeleton/flags.ts`) and a first
+  flag for the copy fallback. Each later task adds only its own file, and
+  `m1-integration` deletes them one at a time.
 - `apps/web/src/skeleton/skeleton.browser.test.ts`: starts the page headless, sends
   key and pointer events, and checks that the view snapshot's position and look
   change and that a frame is presented.

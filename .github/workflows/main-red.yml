@@ -9,6 +9,10 @@ on:
 permissions:
   issues: write
   actions: read
+# One update at a time, in the order the runs finished.
+concurrency:
+  group: main-red
+  cancel-in-progress: false
 jobs:
   track:
     runs-on: ubuntu-latest
@@ -22,6 +26,13 @@ jobs:
     steps:
       - name: Open, update or close the main-red issue
         run: |
+          # Main runs can finish out of order. Only the run for the commit main points at
+          # now may change the issue; an older run finishing late says nothing about main.
+          head=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$head" != "$SHA" ]; then
+            echo "Run is for ${SHA:0:7} but main is at ${head:0:7}; leaving the issue alone."
+            exit 0
+          fi
           gh label create main-red --repo "$REPO" --color B60205 \
             --description "The Main workflow is failing; only the fix merges" 2>/dev/null || true
           open=$(gh issue list --repo "$REPO" --label main-red --state open --json number --jq '.[0].number // empty')

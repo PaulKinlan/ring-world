@@ -7,6 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/terrain/**
   - packages/render/workbench/terrain.html
+  - tools/bench/gpu-checks/render-terrain.ts
 depends_on: [render-core, transport]
 critical_path: true
 size: L

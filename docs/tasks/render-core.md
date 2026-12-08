@@ -11,6 +11,7 @@ owns:
   - packages/render/src/worker.ts
   - packages/render/src/index.ts
   - packages/render/workbench/core.html
+  - tools/bench/gpu-checks/render-core.ts
 depends_on: [transport, obs-client]
 critical_path: true
 size: M

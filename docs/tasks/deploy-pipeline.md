@@ -6,6 +6,7 @@ wave: 2
 package: apps/collector (Wrangler config) and docs/ops
 owns:
   - apps/collector/wrangler.jsonc
+  - apps/collector/scripts/build-for-deploy.mjs
   - docs/ops/cloudflare.md
 depends_on: [collector, repo-scaffold]
 critical_path: true
@@ -47,9 +48,12 @@ Wrangler 4.171 from the workspace (Worker Previews need 4.135 or later).
   deploy of the collector and its fixture page, then `POST builds/workers` with the
   repository, branch `main`, previews enabled):
   - root directory `/apps/collector`;
-  - build command `pnpm --filter @arcward/web build` (before `app-shell` merges, the
-    web app's build script copies the collector's fixture page into `apps/web/dist`,
-    so the pipeline works from day one);
+  - build command `node scripts/build-for-deploy.mjs`, a small script owned by this
+    task: it runs `pnpm --filter @arcward/web run --if-present build`, and if
+    `apps/web/dist/index.html` does not exist afterwards (true until `app-shell` adds
+    the web app's build script) it copies the collector's `fixtures/` page there. So
+    the pipeline works from day one without touching `apps/web`, and switches to the
+    real page by itself when `app-shell` merges;
   - deploy command
     `npx wrangler d1 migrations apply arcward_obs --remote && npx wrangler deploy`;
   - preview command

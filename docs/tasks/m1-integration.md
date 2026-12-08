@@ -6,6 +6,7 @@ wave: 5
 package: apps/web (and small follow-ups in owning packages)
 owns:
   - apps/web/src/integration/**
+  - apps/web/src/flags/**   # to delete flags, one small PR each
   - demos/m1-stand-on-the-ring/**
 depends_on: [app-shell, render-sky, render-terrain, render-atmosphere, worldgen-overview, light, light-artificial, player-controller, survey-pointer, ui-overlay, bench-harness, deploy-pipeline, walking-skeleton]
 critical_path: true

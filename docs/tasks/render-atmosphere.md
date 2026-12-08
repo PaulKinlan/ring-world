@@ -7,6 +7,7 @@ package: packages/render
 owns:
   - packages/render/src/atmosphere/**
   - packages/render/workbench/atmosphere.html
+  - tools/bench/gpu-checks/render-atmosphere.ts
 depends_on: [render-sky, render-terrain]
 critical_path: true
 size: M

@@ -8,6 +8,7 @@ owns:
   - packages/render/src/trees/**
   - packages/render/workbench/trees.html
   - tools/bench/scenes/great-forest-walk.ts
+  - tools/bench/gpu-checks/render-trees.ts
 depends_on: [contract-plants, render-terrain, worldgen-plants, worldgen-tree-shapes, bench-harness]
 critical_path: false
 size: L

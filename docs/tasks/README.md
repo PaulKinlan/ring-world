@@ -45,8 +45,9 @@ conflict (an issue, or its pull request), not in this file.
 ## Two rules every task's definition of done includes
 
 - **Switched on in the skeleton.** Once `walking-skeleton` has merged, a task is done
-  only when its work runs in the deployed page behind a flag (`?flags=<name>`, listed
-  in `apps/web/src/skeleton/flags.md`) and has been checked on its preview URL.
+  only when its work runs in the deployed page behind a flag (`?flags=<name>`). The
+  flag is one file, `apps/web/src/flags/<task-id>.ts`, which every task owns for its
+  own id without listing it under `owns` and has been checked on its preview URL.
   Pure libraries with no visible effect (for example `noise`) say so in their log
   instead.
 - **Real GPU items are separate.** Render tasks have a "Needs a real GPU" section;

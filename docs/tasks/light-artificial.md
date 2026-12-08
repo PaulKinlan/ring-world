@@ -7,6 +7,7 @@ package: packages/light
 owns:
   - packages/light/src/artificial/**
   - packages/render/src/sky/artificial/**
+  - tools/bench/gpu-checks/light-artificial.ts
 depends_on: [light, render-sky]
 critical_path: false
 size: M
