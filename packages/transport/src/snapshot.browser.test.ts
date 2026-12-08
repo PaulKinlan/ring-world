@@ -97,11 +97,15 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
         bytes: STRESS_BYTES,
       });
       const started = next();
-      worker.postMessage({ buffer, durationMs: 800, maxWrites: 1e12 } satisfies ToWriter);
+      // The writer runs until it is terminated below. On a busy CI machine the worker can
+      // be starved for most of a short window (seen: 10 distinct values in 300 ms), so the
+      // reader keeps going until it has seen plenty of distinct snapshots, and gives up
+      // only at ten times the usual window (AGENTS.md rule 9).
+      worker.postMessage({ buffer, durationMs: 10_000, maxWrites: 1e12 } satisfies ToWriter);
       messages.push(await started);
-      const done = next();
-      const end = performance.now() + 300;
-      while (performance.now() < end) {
+      const t0 = performance.now();
+      const enough = () => distinct > 200 && performance.now() - t0 >= 300;
+      while (!enough() && performance.now() - t0 < 3000) {
         if (!reader.read(readStress, out)) continue;
         if (out[0] === 0 && out[STRESS_COUNT] === 0) continue; // before the first write
         if (whole(out)) good++;
@@ -111,7 +115,8 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
           last = out[0] as number;
         }
       }
-      messages.push(await done);
+      worker.terminate(); // it never reports a write count on this path
+      messages.push({});
     } else {
       const reader = new SnapshotReader(null, { name: 'view', bytes: STRESS_BYTES });
       const { port1, port2 } = new MessageChannel();
@@ -139,7 +144,7 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
       expect(reader.received).toBe(done.writes);
     }
     console.log(
-      `[snapshot stress, shared=${shared}] writes=${messages[1]?.writes} reads=${good} torn=${torn} distinct=${distinct}`,
+      `[snapshot stress, shared=${shared}] writes=${messages[1]?.writes ?? 'n/a'} reads=${good} torn=${torn} distinct=${distinct}`,
     );
     expect(torn).toBe(0);
     expect(good).toBeGreaterThan(100);
