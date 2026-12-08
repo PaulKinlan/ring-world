@@ -73,9 +73,20 @@ describe('overrides', () => {
     expect(formatAddress(a)).toBe(`/r/x?${canonical}`);
   });
 
-  it('class=great and the other classes', () => {
-    for (const c of ['great', 'orbital', 'small', 'bishop', 'tuned'] as const) {
+  it('class=great, other known classes, and open well-formed class/star names', () => {
+    for (const c of ['great', 'orbital', 'small', 'bishop', 'tuned', 'mega-ring-2', 'huge']) {
       expect(ok(`/r/x?class=${c}`).overrides.ringClass).toBe(c);
+      expect(formatAddress(ok(`/r/x?class=${c}`))).toBe(`/r/x?class=${c}`);
+    }
+    for (const s of ['yellow', 'orange', 'red', 'white', 'binary', 'blue-giant', 'green']) {
+      expect(ok(`/r/x?star=${s}`).overrides.starClass).toBe(s);
+      expect(formatAddress(ok(`/r/x?star=${s}`))).toBe(`/r/x?star=${s}`);
+    }
+  });
+
+  it('drops malformed class and star names', () => {
+    for (const bad of ['', '1ring', '-ring', 'Great', 'my_ring', 'my%20ring', 'ring!']) {
+      expect(ok(`/r/x?class=${bad}&star=${bad}`).overrides).toEqual({});
     }
   });
 
@@ -87,7 +98,7 @@ describe('overrides', () => {
 
   it('drops bad or out-of-range extras but keeps the place', () => {
     const a = ok(
-      '/r/x/tavu-mirel?t=2&look=10,95&alt=-5&gen=%20&class=huge&light=lamp&day=-3h&g=0&ocean=1.5&star=green&radius=-1',
+      '/r/x/tavu-mirel?t=2&look=10,95&alt=-5&gen=%20&class=1huge&light=lamp&day=-3h&g=0&ocean=1.5&star=Bad_Star&radius=-1',
     );
     expect(a).toEqual({ ring: 'x', sector: 'tavu-mirel', overrides: {}, flags: [] });
   });
@@ -184,14 +195,18 @@ describe('round trip', () => {
     if (maybe(rand)) a.alt = dp(rand, 50_000, 1);
     if (maybe(rand)) a.gen = pick(rand, ['1', '2', '1-dev', '3.1']);
     const o: RingOverrides = a.overrides;
-    if (maybe(rand)) o.ringClass = pick(rand, ['great', 'orbital', 'small', 'bishop', 'tuned']);
+    if (maybe(rand)) {
+      o.ringClass = pick(rand, ['great', 'orbital', 'small', 'bishop', 'tuned', 'custom-ring-2']);
+    }
     if (maybe(rand)) o.radiusM = Math.round(rand() * 1e12);
     if (maybe(rand)) o.widthM = 1 + Math.round(rand() * 1e9);
     if (maybe(rand)) o.light = pick(rand, ['squares', 'orbital', 'artificial']);
     if (maybe(rand)) o.dayLengthS = 1 + Math.floor(rand() * 1e7);
     if (maybe(rand)) o.gravityG = dp(rand, 3, 3, 0.001);
     if (maybe(rand)) o.oceanFraction = dp(rand, 1, 3);
-    if (maybe(rand)) o.starClass = pick(rand, ['yellow', 'orange', 'red', 'white', 'binary']);
+    if (maybe(rand)) {
+      o.starClass = pick(rand, ['yellow', 'orange', 'red', 'white', 'binary', 'blue-giant']);
+    }
     if (maybe(rand)) a.flags = ['debug', 'perf', 'no-squares'].filter(() => maybe(rand)).sort();
     return a;
   }

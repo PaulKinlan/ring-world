@@ -1,13 +1,12 @@
-import type { LightKind, RingClass, RingOverrides, StarClass, WorldAddress } from '@arcward/core';
+import type { LightKind, RingOverrides, WorldAddress } from '@arcward/core';
 import { normaliseRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
 
-const RING_CLASSES: readonly RingClass[] = ['great', 'orbital', 'small', 'bishop', 'tuned'];
 const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
-const STAR_CLASSES: readonly StarClass[] = ['yellow', 'orange', 'red', 'white', 'binary'];
 
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const GEN = /^[a-z0-9][a-z0-9.-]*$/;
+const CLASS_NAME = /^[a-z][a-z0-9-]*$/;
 const DAY = /^(\d+(?:\.\d*)?|\.\d+)(s|m|h|d)?$/;
 const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400 } as const;
 
@@ -49,6 +48,10 @@ function wrapHeading(h: number): number {
 
 function oneOf<T extends string>(list: readonly T[], s: string | null): T | undefined {
   return s !== null && (list as readonly string[]).includes(s) ? (s as T) : undefined;
+}
+
+function className(s: string | null): string | undefined {
+  return s !== null && CLASS_NAME.test(s) ? s : undefined;
 }
 
 /** Day length like `6h`, `3d`, `90m`, `45s`; a bare number means hours. Whole seconds. */
@@ -143,7 +146,7 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (gen && GEN.test(gen)) a.gen = gen;
 
   const o: RingOverrides = a.overrides;
-  const ringClass = oneOf(RING_CLASSES, query.get('class'));
+  const ringClass = className(query.get('class'));
   if (ringClass) o.ringClass = ringClass;
   const radius = parseNum(query.get('radius'));
   const radiusM = positive(radius === undefined ? undefined : Math.round(radius * 1000));
@@ -160,7 +163,7 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (gravityG !== undefined) o.gravityG = gravityG;
   const ocean = parseNum(query.get('ocean'));
   if (ocean !== undefined && ocean >= 0 && ocean <= 1) o.oceanFraction = round(ocean, 3);
-  const star = oneOf(STAR_CLASSES, query.get('star'));
+  const star = className(query.get('star'));
   if (star) o.starClass = star;
 
   const flags = (query.get('flags') ?? '')
