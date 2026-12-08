@@ -251,6 +251,19 @@ function buildProvinceTable(maxMatId: number): {
   return { entries, cdf, maxAmp, maxTerraceDisp };
 }
 
+/** Row-invariant terms (`yB`, `bands`) of `evalBuilderRaw` for a constant `uNorm` row. */
+export function evalBuilderRowTerms(
+  builderSkew: number,
+  builderBandPhase: number,
+  builderBandAmp: number,
+  uNorm: number,
+  out: { yB: number; bands: number },
+): void {
+  const uAbs = Math.sqrt(uNorm * uNorm + 0.0025);
+  out.yB = (uAbs + builderSkew * uNorm) * BUILDER_U_SCALE;
+  out.bands = dcos(uAbs * TWO_PI + builderBandPhase) * builderBandAmp;
+}
+
 /** Raw builder layout field before sea-level calibration, in approximately [-1.4, 1.4]. */
 export function evalBuilderRaw(
   builderSeed: number,

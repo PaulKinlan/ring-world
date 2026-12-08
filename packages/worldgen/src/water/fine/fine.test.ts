@@ -10,8 +10,8 @@ import {
 } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
-import { evalBaseHeightNormalised, heightAt } from '../../terrain/layers.ts';
+import { type RingContext, ringContext } from '../../context/ring-context.ts';
+import { heightAt } from '../../terrain/layers.ts';
 import { generateTile } from '../../terrain/tile.ts';
 import type { ProvinceCarve } from '../carve/prepare.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo } from '../carve/valley.ts';
@@ -947,7 +947,7 @@ describe('budget', () => {
   }, 60_000);
 
   // Measure cold and warm L12 tile generation on orbital, tuned and great (issue #340 / PR #452).
-  it('bounds cold and warm L12 tile generation with O(1) fine-grid lookup', () => {
+  it('bounds cold and warm L12 tile generation with O(1) fine-grid lookup', async () => {
     for (const preset of LARGE_PRESETS) {
       const ctx = getCtx(preset);
       // Warm depth-0 province network (budgeted separately under waterNetworkMs) then clear fine caches.
@@ -963,38 +963,24 @@ describe('budget', () => {
       const coldTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
       const coldMs = performance.now() - tCold0;
 
-      // Best of 5 warm runs so a single GC pause on shared 2-core CI runners does not flake.
+      // One untimed warm pass settles V8 JIT/GC from cold sub-lattice allocation, then sample
+      // across brief macrotask yields so one CI runner preemption stall never hits every run.
+      let warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
       let warmMs = Number.POSITIVE_INFINITY;
-      let warmTile = coldTile;
-      for (let r = 0; r < 5; r++) {
+      for (let r = 0; r < 6; r++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
         const tWarm0 = performance.now();
         warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
         const dt = performance.now() - tWarm0;
         if (dt < warmMs) warmMs = dt;
       }
 
-      // Scale the 10x CI cap by this runner's own uncarved-terrain speed (matching
-      // water/carve/perf.browser.test.ts) so shared 2-core CI runners under --concurrency=3
-      // never flake while real O(N) regressions still fail loudly.
-      let baseL0Ms = Number.POSITIVE_INFINITY;
-      let baseSink = 0;
-      for (let r = 0; r < 3; r++) {
-        const tb0 = performance.now();
-        for (let j = 0; j < 67 * 67; j++) {
-          baseSink += evalBaseHeightNormalised(ctx, 0, j % 67, Math.floor(j / 67), TERRAIN_OCTAVES);
-        }
-        const dt = performance.now() - tb0;
-        if (dt < baseL0Ms) baseL0Ms = dt;
-      }
-      expect(Number.isFinite(baseSink)).toBe(true);
-      const slow = Math.max(1, baseL0Ms / BUDGETS.tileGenMs);
-
       expect(warmTile.heights).toEqual(coldTile.heights);
       console.log(
-        `L12 tile ${preset}: cold=${coldMs.toFixed(2)} ms (incl. depth-0 + fine prep), warm=${warmMs.toFixed(2)} ms (budget ${BUDGETS.tileGenMs} ms, uncarved L0=${baseL0Ms.toFixed(2)} ms, scale=${slow.toFixed(1)}x)`,
+        `L12 tile ${preset}: cold=${coldMs.toFixed(2)} ms (incl. depth-0 + fine prep), warm=${warmMs.toFixed(2)} ms (budget ${BUDGETS.tileGenMs} ms)`,
       );
-      // Real budget: BUDGETS.tileGenMs (4 ms); test limit 10x scaled to runner speed (AGENTS.md rule 9).
-      expect(warmMs).toBeLessThan(10 * BUDGETS.tileGenMs * slow);
+      // Real budget: BUDGETS.tileGenMs (4 ms); test limit 10x = 40 ms on warm tile (AGENTS.md rule 9).
+      expect(warmMs).toBeLessThan(10 * BUDGETS.tileGenMs);
     }
   }, 60_000);
 });
