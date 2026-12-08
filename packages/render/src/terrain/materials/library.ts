@@ -217,40 +217,47 @@ function createPlaceholderTextures(device: GPUDevice): {
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
-  const hrTex = device.createTexture({
-    label: 'terrain-surfaces-hr-fallback-1x1',
-    size: { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
-    format: 'rgba8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  const normalBuf = new Uint8Array(SURFACE_COUNT * 4);
-  const hrBuf = new Uint8Array(SURFACE_COUNT * 4);
-  for (let i = 0; i < SURFACE_COUNT; i++) {
-    const id = SURFACE_IDS[i] as SurfaceId;
-    const st = SURFACE_DEFAULTS[id];
-    const o = i * 4;
-    normalBuf[o] = 128;
-    normalBuf[o + 1] = 128;
-    normalBuf[o + 2] = 255;
-    normalBuf[o + 3] = 255;
-    hrBuf[o] = Math.max(0, Math.min(255, Math.round(st.meanHeight * 255)));
-    hrBuf[o + 1] = Math.max(0, Math.min(255, Math.round(st.meanRoughness * 255)));
-    hrBuf[o + 2] = 0;
-    hrBuf[o + 3] = 255;
+  let hrTex: GPUTexture | undefined;
+  try {
+    hrTex = device.createTexture({
+      label: 'terrain-surfaces-hr-fallback-1x1',
+      size: { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const normalBuf = new Uint8Array(SURFACE_COUNT * 4);
+    const hrBuf = new Uint8Array(SURFACE_COUNT * 4);
+    for (let i = 0; i < SURFACE_COUNT; i++) {
+      const id = SURFACE_IDS[i] as SurfaceId;
+      const st = SURFACE_DEFAULTS[id];
+      const o = i * 4;
+      normalBuf[o] = 128;
+      normalBuf[o + 1] = 128;
+      normalBuf[o + 2] = 255;
+      normalBuf[o + 3] = 255;
+      hrBuf[o] = Math.max(0, Math.min(255, Math.round(st.meanHeight * 255)));
+      hrBuf[o + 1] = Math.max(0, Math.min(255, Math.round(st.meanRoughness * 255)));
+      hrBuf[o + 2] = 0;
+      hrBuf[o + 3] = 255;
+    }
+    device.queue.writeTexture(
+      { texture: normalTex },
+      normalBuf,
+      { bytesPerRow: 4, rowsPerImage: 1 },
+      { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
+    );
+    device.queue.writeTexture(
+      { texture: hrTex },
+      hrBuf,
+      { bytesPerRow: 4, rowsPerImage: 1 },
+      { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
+    );
+    return { normalTex, hrTex };
+  } catch (err) {
+    hrTex?.destroy();
+    normalTex.destroy();
+    throw err;
   }
-  device.queue.writeTexture(
-    { texture: normalTex },
-    normalBuf,
-    { bytesPerRow: 4, rowsPerImage: 1 },
-    { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
-  );
-  device.queue.writeTexture(
-    { texture: hrTex },
-    hrBuf,
-    { bytesPerRow: 4, rowsPerImage: 1 },
-    { width: 1, height: 1, depthOrArrayLayers: SURFACE_COUNT },
-  );
-  return { normalTex, hrTex };
 }
 
 function createSurfaceSampler(device: GPUDevice, quality: Quality): GPUSampler {
@@ -358,6 +365,46 @@ export function createSurfaceLibrary(
     ],
   });
 
+  const samplerCache: Partial<Record<'low' | 'high', GPUSampler>> = {};
+  function getOrCreateSampler(q: Quality): GPUSampler {
+    const cacheKey: 'low' | 'high' = q === 'high' ? 'high' : 'low';
+    const cached = samplerCache[cacheKey];
+    if (cached) return cached;
+    const created = createSurfaceSampler(device, cacheKey);
+    samplerCache[cacheKey] = created;
+    return created;
+  }
+
+  function buildBindGroup(
+    targetNormal: GPUTexture,
+    targetHr: GPUTexture,
+    targetSampler: GPUSampler,
+    labelTier: SurfaceTier = tier,
+  ): GPUBindGroup {
+    return device.createBindGroup({
+      label: `terrain-surfaces-bg-${labelTier}-${format}`,
+      layout: bindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        {
+          binding: 1,
+          resource: targetNormal.createView({
+            dimension: '2d-array',
+            arrayLayerCount: SURFACE_COUNT,
+          }),
+        },
+        {
+          binding: 2,
+          resource: targetHr.createView({
+            dimension: '2d-array',
+            arrayLayerCount: SURFACE_COUNT,
+          }),
+        },
+        { binding: 3, resource: targetSampler },
+      ],
+    });
+  }
+
   const uniformBuffer = device.createBuffer({
     label: 'terrain-surfaces-uniforms',
     size: SURFACE_UNIFORMS_BYTES,
@@ -366,28 +413,28 @@ export function createSurfaceLibrary(
   const uniformStaging = new ArrayBuffer(SURFACE_UNIFORMS_BYTES);
   const uniformF32 = new Float32Array(uniformStaging);
 
-  let { normalTex, hrTex } = createPlaceholderTextures(device);
-  let sampler = createSurfaceSampler(device, quality);
-  let bindGroup = rebuildBindGroup();
-  flushUniforms();
+  let normalTex: GPUTexture;
+  let hrTex: GPUTexture;
+  try {
+    const placeholders = createPlaceholderTextures(device);
+    normalTex = placeholders.normalTex;
+    hrTex = placeholders.hrTex;
+  } catch (err) {
+    uniformBuffer.destroy();
+    throw err;
+  }
 
-  function rebuildBindGroup(): GPUBindGroup {
-    return device.createBindGroup({
-      label: `terrain-surfaces-bg-${tier}-${format}`,
-      layout: bindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: uniformBuffer } },
-        {
-          binding: 1,
-          resource: normalTex.createView({ dimension: '2d-array', arrayLayerCount: SURFACE_COUNT }),
-        },
-        {
-          binding: 2,
-          resource: hrTex.createView({ dimension: '2d-array', arrayLayerCount: SURFACE_COUNT }),
-        },
-        { binding: 3, resource: sampler },
-      ],
-    });
+  let sampler: GPUSampler;
+  let bindGroup: GPUBindGroup;
+  try {
+    sampler = getOrCreateSampler(quality);
+    bindGroup = buildBindGroup(normalTex, hrTex, sampler);
+    flushUniforms();
+  } catch (err) {
+    normalTex.destroy();
+    hrTex.destroy();
+    uniformBuffer.destroy();
+    throw err;
   }
 
   function flushUniforms(): void {
@@ -479,7 +526,8 @@ export function createSurfaceLibrary(
       format: gpuFormat,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
-    let nextHr: GPUTexture;
+    let nextHr: GPUTexture | undefined;
+    let nextBindGroup: GPUBindGroup;
     try {
       nextHr = device.createTexture({
         label: `terrain-surfaces-hr-${targetTier}-${format}`,
@@ -492,7 +540,9 @@ export function createSurfaceLibrary(
         format: gpuFormat,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
+      nextBindGroup = buildBindGroup(nextNormal, nextHr, sampler, targetTier);
     } catch (err) {
+      nextHr?.destroy();
       nextNormal.destroy();
       throw err;
     }
@@ -500,13 +550,16 @@ export function createSurfaceLibrary(
     const prevHr = hrTex;
     normalTex = nextNormal;
     hrTex = nextHr;
+    bindGroup = nextBindGroup;
     residentMask.fill(false);
     readyCount = 0;
     loadedTier = targetTier;
-    flushUniforms();
-    bindGroup = rebuildBindGroup();
-    prevNormal.destroy();
-    prevHr.destroy();
+    try {
+      flushUniforms();
+    } finally {
+      prevNormal.destroy();
+      prevHr.destroy();
+    }
   }
 
   function abort(): void {
@@ -550,14 +603,16 @@ export function createSurfaceLibrary(
     },
     setQuality(next: Quality): void {
       if (destroyed || quality === next) return;
-      quality = next;
       const nextTier = surfaceTierForQuality(next);
-      sampler = createSurfaceSampler(device, quality);
+      const nextSampler = getOrCreateSampler(next);
+      const nextBindGroup = buildBindGroup(normalTex, hrTex, nextSampler, nextTier);
+      quality = next;
+      sampler = nextSampler;
       if (nextTier !== tier) {
         abort();
         tier = nextTier;
       }
-      bindGroup = rebuildBindGroup();
+      bindGroup = nextBindGroup;
       flushUniforms();
     },
     setProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void {
