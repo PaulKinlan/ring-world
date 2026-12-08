@@ -3,7 +3,7 @@
 - **Tool / model:** Antigravity (`gemini-pro-next` / `auto`, worker `@render-post`)
 - **Issue:** #160 (`docs/tasks/render-reflections.md`)
 - **Branch:** `antigravity/render-reflections-160` (branched from `origin/main` `49cf21a`)
-- **PR:** #362 (draft, `Closes #160` — held draft until `#151`, `#152`, `#154`, and `#157` land on `main`)
+- **PR:** #362 (`Closes #160` — Ready for Review after `#151`, `#152`, `#154`, `#157`, and `#349` / `PR #481` landed on `main`)
 
 ## What was built
 
@@ -90,3 +90,8 @@ Strictly inside `owns` (`packages/render/src/reflections/**`, `packages/render/w
   - Node Vitest `src/reflections/` — **3/3 files, 12/12 tests PASS (`136 ms`)**.
   - Headless Apple Metal 3 WebGPU Vitest (single-tenant): `src/reflections/pass.browser.test.ts` **3/3 PASS (`301 ms`)**, `src/frame/hifi.browser.test.ts` **4/4 PASS (`648 ms`)**.
   - Headless Apple Metal 3 GPU check (`render-reflections.ts --headless --seconds=2`, `2026-12-08T17:34:15.365Z`, `0` errors, 7 refreshed `1920×1080` JPGs visually inspected clean): laptop `0.847 / 0.964 / 0.990 ms` (`59.9 fps`, `n=30`), hero `4.332 / 6.803 / 6.971 ms` (`59.9 fps`, `n=30`), hero wet-shore `14.504 / 17.215 / 17.720 ms` (`60.4 fps`, `n=30`), `0` probe rebuilds. Retaining `needs-gpu-check`.
+
+## Ready-for-review sync (`origin/main` `3a280e7`, incl. `#157` `render-taa`)
+
+- Merged `origin/main` **`3a280e7`** (`PR #346` / `Closes #157` `render-taa`, `0` conflicts, `0`-line code delta vs `9dd870c`, strictly inside `owns` + `docs/log/**`).
+- Re-verified (`0` errors, `0` warnings): `biome check` (`9` files), `@arcward/render` & `@arcward/tool-bench` `tsc --noEmit`, `node tools/check/src/cli.ts`, Node Vitest `src/reflections/` **3/3 (`12/12` PASS, `131 ms`)**, headless Metal 3 WebGPU Vitest `src/reflections/pass.browser.test.ts` **3/3 (`1307 ms`)** + `src/frame/hifi.browser.test.ts` **4/4 (`1672 ms`)** (**7/7 PASS in `3.13 s`**). Flipped PR #362 Ready for Review (`needs-gpu-check` retained).
