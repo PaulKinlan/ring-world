@@ -87,6 +87,12 @@ export interface UiApi {
   storage?: Pick<Storage, 'getItem' | 'setItem'>;
   /** Whether aim reticle should show (explore pointer-lock). Default: `document.pointerLockElement !== null`. */
   isAiming?(): boolean;
+  /** Whether pointer lock is currently active (dims panels and shows lock hint). Default: `document.pointerLockElement !== null`. */
+  isPointerLocked?(): boolean;
+  /** Programmatically release pointer lock when a panel hotkey opens UI. Default: `document.exitPointerLock()`. */
+  exitPointerLock?(): void;
+  /** Show the auto-fading pointer-lock cursor hint. Default: true except when `?benchShot=1`. */
+  showLockHint?: boolean;
 }
 
 export interface UiHandle {
