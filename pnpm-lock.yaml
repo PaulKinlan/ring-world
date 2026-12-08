@@ -104,6 +104,10 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/audio:
     dependencies:
@@ -125,10 +129,18 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/core: {}
 
-  packages/detmath: {}
+  packages/detmath:
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/input:
     dependencies:
@@ -150,6 +162,10 @@ importers:
       '@arcward/ringspec':
         specifier: workspace:*
         version: link:../ringspec
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/noise:
     dependencies:
@@ -159,6 +175,10 @@ importers:
       '@arcward/rng':
         specifier: workspace:*
         version: link:../rng
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/obs:
     dependencies:
@@ -201,6 +221,10 @@ importers:
       '@arcward/rng':
         specifier: workspace:*
         version: link:../rng
+    devDependencies:
+      '@arcward/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/rng:
     dependencies:

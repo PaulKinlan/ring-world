@@ -18,5 +18,8 @@
   "dependencies": {
     "@arcward/rng": "workspace:*",
     "@arcward/detmath": "workspace:*"
+  },
+  "devDependencies": {
+    "@arcward/testkit": "workspace:*"
   }
 }

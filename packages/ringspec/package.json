@@ -20,5 +20,8 @@
     "@arcward/rng": "workspace:*",
     "@arcward/detmath": "workspace:*",
     "@arcward/content": "workspace:*"
+  },
+  "devDependencies": {
+    "@arcward/testkit": "workspace:*"
   }
 }

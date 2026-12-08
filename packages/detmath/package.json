@@ -14,5 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@arcward/testkit": "workspace:*"
   }
 }
