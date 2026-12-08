@@ -33,14 +33,21 @@ import type { Lake } from './lakes.ts';
 import type { Feature, NetworkCrossing, WaterNetwork } from './tree.ts';
 
 export const WATER_NETWORK_VERSION = 1;
-const HEADER_BYTES = 64;
-const CROSSING_BYTES = 48;
-const LAKE_BYTES = 32;
-const FEATURE_BYTES = 24;
+export const PACKED_NETWORK_HEADER_BYTES = 64;
+export const PACKED_CROSSING_BYTES = 48;
+export const PACKED_LAKE_BYTES = 32;
+export const PACKED_LAKE_FLAGS_OFFSET = 28;
+export const PACKED_FEATURE_BYTES = 24;
+
+const HEADER_BYTES = PACKED_NETWORK_HEADER_BYTES;
+const CROSSING_BYTES = PACKED_CROSSING_BYTES;
+const LAKE_BYTES = PACKED_LAKE_BYTES;
+const FEATURE_BYTES = PACKED_FEATURE_BYTES;
 
 const pad4 = (x: number) => (x + 3) & ~3;
 
-function layout(n: number) {
+/** Byte offsets of the packed per-cell sections inside a `packNetwork` buffer for `n = nx * ny`. */
+export function packedNetworkLayout(n: number) {
   const flags = HEADER_BYTES;
   const down = flags + pad4(n);
   const ground = down + pad4(n);
@@ -53,6 +60,8 @@ function layout(n: number) {
   const end = lakeIndex + pad4(2 * n);
   return { flags, down, ground, level, discharge, width, depth, speed, lakeIndex, end };
 }
+
+const layout = packedNetworkLayout;
 
 export function packNetwork(net: WaterNetwork): ArrayBuffer {
   const n = net.nx * net.ny;

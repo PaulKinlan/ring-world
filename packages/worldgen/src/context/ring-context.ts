@@ -322,6 +322,14 @@ function calibrateSeaOffset(
   return (samples[lo] as number) * (1 - frac) + (samples[hi] as number) * frac;
 }
 
+/** Province jittered-grid column count around the full circumference for a ring geometry. */
+export function provincePeriodSOf(spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>): number {
+  return Math.max(
+    8,
+    Math.min(8192, Math.round((spec.circumferenceM / spec.widthM) * PROVINCE_U_CELLS)),
+  );
+}
+
 /** Build the reusable per-ring generation context from a RingSpec. */
 export function ringContext(spec: RingSpec): RingContext {
   const c = spec.circumferenceM;
@@ -370,10 +378,7 @@ export function ringContext(spec: RingSpec): RingContext {
 
   // Layer 2: ring-wide jittered grid provinces (single 32-bit cell hash supplies jx, jy and style).
   const provinceSeed = seed32(deriveSeed(worldSeed, 'province'));
-  const provincePeriodS = Math.max(
-    8,
-    Math.min(8192, Math.round((c / spec.widthM) * PROVINCE_U_CELLS)),
-  );
+  const provincePeriodS = provincePeriodSOf(spec);
 
   // Layer 4: local terrain (only 2 seeds here + 1 builder seed = 3 total <= noise's 4-slot cache).
   const terrainSeed64 = deriveSeed(worldSeed, 'terrain');

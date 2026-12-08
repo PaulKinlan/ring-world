@@ -2,13 +2,21 @@ import type { OverviewData } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
+import { generateWaterNetwork } from '../water/network/network.ts';
+import { packNetwork, unpackNetwork } from '../water/network/pack.ts';
 import { CELL_IN, CELL_LAKE, CELL_RIVER, type WaterNetwork } from '../water/network/tree.ts';
 import {
   addNetworkToOverview,
+  addPackedNetworkToOverview,
   applyInlandWater,
   createOverviewInlandWater,
+  createOverviewInlandWaterForSpec,
+  overviewProvinceAt,
+  overviewProvinceCount,
   overviewProvinceOrder,
+  overviewStartColumn,
 } from './inland-water.ts';
+import { overviewSize } from './overview.ts';
 
 const ctx = ringContext(ringSpecFromName('amber-reach', presets.small).spec);
 const W = 64;
@@ -126,5 +134,79 @@ describe('inland water on the overview', () => {
     expect(new Set(order).size).toBe(order.length);
     expect(order.length).toBe(ctx.provincePeriodS * 6);
     expect(Math.floor((order[0] as number) / 8)).toBe(Math.floor(ctx.provincePeriodS / 2));
+  });
+
+  it('matches overviewProvinceOrder exactly via O(1) overviewProvinceAt across even and odd periods', () => {
+    for (const preset of [presets.bishop, presets.tuned, presets.small]) {
+      const spec = ringSpecFromName('amber-hollow', preset).spec;
+      const rCtx = ringContext(spec);
+      for (const frac of [-0.17, 0, 0.37, 0.5, 0.99]) {
+        const sM = spec.circumferenceM * frac;
+        const expected = overviewProvinceOrder(rCtx, sM);
+        const total = overviewProvinceCount(spec);
+        const startCol = overviewStartColumn(spec, sM);
+        expect(total).toBe(expected.length);
+        let mismatches = 0;
+        for (let i = 0; i < total; i++) {
+          if (overviewProvinceAt(spec, startCol, i) !== expected[i]) mismatches++;
+        }
+        expect(mismatches).toBe(0);
+      }
+    }
+    // Exercise an odd province column period explicitly (Math.round(9/4 * 4) = 9).
+    const oddSpec = { circumferenceM: 90_000, widthM: 40_000 };
+    const total = overviewProvinceCount(oddSpec);
+    expect(total).toBe(9 * 6);
+    const startCol = overviewStartColumn(oddSpec, 20_000);
+    const cols: number[] = [];
+    for (let i = 0; i < total; i += 6)
+      cols.push(Math.floor(overviewProvinceAt(oddSpec, startCol, i) / 8));
+    expect(cols).toEqual([2, 3, 1, 4, 0, 5, 8, 6, 7]);
+  });
+
+  it('matches unpackNetwork + addNetworkToOverview bit-for-bit across all 300 packed bishop provinces', () => {
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    const bCtx = ringContext(bishop);
+    const [bw, bh] = overviewSize(bishop);
+    const fromCtx = createOverviewInlandWater(bCtx, bw, bh);
+    const fromSpec = createOverviewInlandWaterForSpec(bishop, bw, bh);
+    expect(fromSpec.ringKey).toBe(fromCtx.ringKey);
+    expect(fromSpec.rgb).toEqual(fromCtx.rgb);
+    expect(fromSpec.texelS).toBe(fromCtx.texelS);
+    expect(fromSpec.texelU).toBe(fromCtx.texelU);
+
+    const order = overviewProvinceOrder(bCtx, 0);
+    const packed = order.map((id) => packNetwork(generateWaterNetwork(bCtx, id)));
+    for (const buf of packed) {
+      const rA = addNetworkToOverview(bCtx, fromCtx, unpackNetwork(buf));
+      const rB = addPackedNetworkToOverview(bishop, fromSpec, buf);
+      expect(rB).toEqual(rA);
+    }
+    expect(fromSpec.added.size).toBe(fromCtx.added.size);
+    expect(fromSpec.coverM2).toEqual(fromCtx.coverM2);
+    expect(fromSpec.levelM).toEqual(fromCtx.levelM);
+    // Duplicate province returns null without double-counting.
+    expect(addPackedNetworkToOverview(bishop, fromSpec, packed[0] as ArrayBuffer)).toBeNull();
+    // Header & length validation matches unpackNetwork.
+    expect(() => addPackedNetworkToOverview(bishop, fromSpec, new ArrayBuffer(16))).toThrow(
+      RangeError,
+    );
+    const badVer = (packed[0] as ArrayBuffer).slice(0);
+    new Uint8Array(badVer)[0] = 99;
+    expect(() => addPackedNetworkToOverview(bishop, fromSpec, badVer)).toThrow(RangeError);
+    expect(() =>
+      addPackedNetworkToOverview(bishop, fromSpec, (packed[0] as ArrayBuffer).slice(0, 64)),
+    ).toThrow(RangeError);
+  });
+
+  it('restricts applyInlandWater scanning to the requested dirtyRows range', () => {
+    const cells = Math.floor(texelS / 1024) * Math.floor(texelU / 1024);
+    const w = createOverviewInlandWaterForSpec(ctx.spec, W, H);
+    addNetworkToOverview(ctx, w, net(Math.ceil(cells * 0.75), 0));
+    const b = land();
+    expect(applyInlandWater(w, b, [2, 6])).toBe(false);
+    expect(b.albedo[3]).toBe(0);
+    expect(applyInlandWater(w, b, [0, 1])).toBe(true);
+    expect(b.albedo[3]).toBe(255);
   });
 });

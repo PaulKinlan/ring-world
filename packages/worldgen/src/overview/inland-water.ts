@@ -3,17 +3,29 @@
 //
 // The overview itself is made from sampleCoarse, which knows only the seas. Inland water
 // needs the networks, which take 2 to 8 ms each in Chromium and number 300 to 47,000 a ring,
-// so they come later: the page asks for every province's network at a low priority, adds each
-// one here as it arrives, and uploads the rows that changed again.
+// so they come later: the render worker asks for every province's network at a priority below
+// every tile, a few at a time, streams each packed buffer straight into cover/level grids via
+// `addPackedNetworkToOverview` (avoiding `unpackNetwork` allocations), and uploads only bands
+// intersecting dirty rows at most every 2 s.
 //
 // A texel turns to water when lakes and river channels cover at least half of it. Rivers are
 // counted by their channel area (width x cell length), so only the widest show, and only on
 // rings whose texels are small; lakes by their cells.
-import type { OverviewData } from '@arcward/core';
-import { floorMod } from '@arcward/core';
+import { materials } from '@arcward/content';
+import { floorMod, type OverviewData, type RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
-import type { RingContext } from '../context/ring-context.ts';
+import { ringKey } from '@arcward/ringspec';
+import { provincePeriodSOf, type RingContext } from '../context/ring-context.ts';
 import { LAKE_EPHEMERAL } from '../water/network/lakes.ts';
+import {
+  PACKED_CROSSING_BYTES,
+  PACKED_FEATURE_BYTES,
+  PACKED_LAKE_BYTES,
+  PACKED_LAKE_FLAGS_OFFSET,
+  PACKED_NETWORK_HEADER_BYTES,
+  packedNetworkLayout,
+  WATER_NETWORK_VERSION,
+} from '../water/network/pack.ts';
 import { PROVINCE_ROW_MAX, PROVINCE_ROW_MIN, provinceIdOf } from '../water/network/province.ts';
 import {
   CELL_EPHEMERAL,
@@ -26,6 +38,23 @@ import {
 
 /** Share of a texel that lakes and rivers must cover for it to show as water. */
 export const OVERVIEW_WATER_COVER = 0.5;
+
+const PROVINCE_ROW_COUNT = PROVINCE_ROW_MAX - PROVINCE_ROW_MIN + 1;
+const DEFAULT_WATER_RGB: readonly [number, number, number] = [0.1, 0.2, 0.3];
+
+let cachedWaterRgbBytes: readonly [number, number, number] | null = null;
+
+function waterRgbBytesFromContent(): readonly [number, number, number] {
+  if (cachedWaterRgbBytes) return cachedWaterRgbBytes;
+  const mat = materials.find((m) => m.key === 'water');
+  const c = mat ? mat.baseColorRGB : DEFAULT_WATER_RGB;
+  cachedWaterRgbBytes = [
+    Math.round(clamp(c[0], 0, 1) * 255),
+    Math.round(clamp(c[1], 0, 1) * 255),
+    Math.round(clamp(c[2], 0, 1) * 255),
+  ];
+  return cachedWaterRgbBytes;
+}
 
 /** Inland water gathered for one ring's overview map. */
 export interface OverviewInlandWater {
@@ -46,22 +75,76 @@ export interface OverviewInlandWater {
   readonly texelU: number;
 }
 
+function provinceIdAtIndex(periodS: number, startCol: number, index: number): number {
+  const colRank = Math.floor(index / PROVINCE_ROW_COUNT);
+  const rowIdx = index - colRank * PROVINCE_ROW_COUNT;
+  const offset = colRank === 0 ? 0 : (colRank & 1) === 1 ? (colRank + 1) >> 1 : -(colRank >> 1);
+  const cs = floorMod(startCol + offset, periodS);
+  return provinceIdOf(cs, PROVINCE_ROW_MIN + rowIdx);
+}
+
+/** Total province count around `spec` without building a `RingContext` or ID array. */
+export function overviewProvinceCount(spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>): number {
+  return provincePeriodSOf(spec) * PROVINCE_ROW_COUNT;
+}
+
+/** Starting province column nearest to `sM` (metres along the ring). */
+export function overviewStartColumn(
+  spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
+  sM: number,
+): number {
+  const periodS = provincePeriodSOf(spec);
+  return Math.floor(floorMod(sM / spec.circumferenceM, 1) * periodS);
+}
+
+/**
+ * Returns the `index`-th province ID (`0 <= index < overviewProvinceCount(spec)`) in nearest-first
+ * order around `startCol` in O(1) time with zero heap allocations.
+ */
+export function overviewProvinceAt(
+  spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
+  startCol: number,
+  index: number,
+): number {
+  return provinceIdAtIndex(provincePeriodSOf(spec), startCol, index);
+}
+
 /**
  * Every province of the ring, nearest first to the place `sM` (metres along the ring), so the
  * arch fills in from where the player stands.
  */
 export function overviewProvinceOrder(ctx: RingContext, sM: number): number[] {
-  const P = ctx.provincePeriodS;
-  const c = Math.floor(floorMod(sM / ctx.spec.circumferenceM, 1) * P);
-  const out: number[] = [];
-  for (let d = 0; d <= P >> 1; d++) {
-    const cols = d === 0 || d * 2 === P ? [c + d] : [c + d, c - d];
-    for (const col of cols) {
-      const cs = floorMod(col, P);
-      for (let cu = PROVINCE_ROW_MIN; cu <= PROVINCE_ROW_MAX; cu++) out.push(provinceIdOf(cs, cu));
-    }
+  const periodS = ctx.provincePeriodS;
+  const startCol = Math.floor(floorMod(sM / ctx.spec.circumferenceM, 1) * periodS);
+  const total = periodS * PROVINCE_ROW_COUNT;
+  const out = new Array<number>(total);
+  for (let i = 0; i < total; i++) {
+    out[i] = provinceIdAtIndex(periodS, startCol, i);
   }
   return out;
+}
+
+function makeOverviewInlandWater(
+  key: string,
+  circumferenceM: number,
+  widthM: number,
+  width: number,
+  height: number,
+  rgb: readonly [number, number, number],
+): OverviewInlandWater {
+  const n = width * height;
+  return {
+    ringKey: key,
+    width,
+    height,
+    coverM2: new Float32Array(n),
+    levelM: new Float32Array(n).fill(Number.POSITIVE_INFINITY),
+    added: new Set(),
+    stamped: new Uint8Array(n),
+    rgb,
+    texelS: circumferenceM / width,
+    texelU: widthM / height,
+  };
 }
 
 /** An empty inland-water map for a `width` x `height` overview of this ring. */
@@ -71,24 +154,102 @@ export function createOverviewInlandWater(
   height: number,
 ): OverviewInlandWater {
   const mat = ctx.materialsById[ctx.materialIds.water];
-  const c = mat ? mat.baseColorRGB : ([0.1, 0.2, 0.3] as const);
-  const n = width * height;
-  return {
-    ringKey: ctx.ringKey,
+  const c = mat ? mat.baseColorRGB : DEFAULT_WATER_RGB;
+  return makeOverviewInlandWater(
+    ctx.ringKey,
+    ctx.spec.circumferenceM,
+    ctx.spec.widthM,
     width,
     height,
-    coverM2: new Float32Array(n),
-    levelM: new Float32Array(n).fill(Number.POSITIVE_INFINITY),
-    added: new Set(),
-    stamped: new Uint8Array(n),
-    rgb: [
+    [
       Math.round(clamp(c[0], 0, 1) * 255),
       Math.round(clamp(c[1], 0, 1) * 255),
       Math.round(clamp(c[2], 0, 1) * 255),
     ],
-    texelS: ctx.spec.circumferenceM / width,
-    texelU: ctx.spec.widthM / height,
-  };
+  );
+}
+
+/**
+ * Lightweight equivalent of `createOverviewInlandWater` taking a `RingSpec` directly so callers
+ * (such as the render worker's `worldgen-link`) skip full `ringContext()` sea-level calibration
+ * and province-style table allocation.
+ */
+export function createOverviewInlandWaterForSpec(
+  spec: RingSpec,
+  width: number,
+  height: number,
+): OverviewInlandWater {
+  return makeOverviewInlandWater(
+    ringKey(spec),
+    spec.circumferenceM,
+    spec.widthM,
+    width,
+    height,
+    waterRgbBytesFromContent(),
+  );
+}
+
+const cellRowBounds: [number, number] = [0, -1];
+
+function accumulateCellOverlap(
+  w: OverviewInlandWater,
+  half: number,
+  invTexelS: number,
+  cellA: number,
+  ua: number,
+  ub: number,
+  ya: number,
+  yb: number,
+  sa: number,
+  sb: number,
+  areaM2: number,
+  level: number,
+): boolean {
+  const xa = Math.floor(sa * invTexelS);
+  const xb = Math.floor((sb - 1e-9) * invTexelS);
+  const texelS = w.texelS;
+  const texelU = w.texelU;
+  const width = w.width;
+  const coverM2 = w.coverM2;
+  const levelM = w.levelM;
+  if (ya === yb && xa === xb) {
+    const ty0 = ya * texelU - half;
+    const du = Math.min(ub, ty0 + texelU) - Math.max(ua, ty0);
+    if (du <= 0) return false;
+    const tx0 = xa * texelS;
+    const ds = Math.min(sb, tx0 + texelS) - Math.max(sa, tx0);
+    if (ds <= 0) return false;
+    const x = xa >= 0 && xa < width ? xa : floorMod(xa, width);
+    const t = ya * width + x;
+    coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
+    if (level < (levelM[t] as number)) levelM[t] = level;
+    cellRowBounds[0] = ya;
+    cellRowBounds[1] = ya + 1;
+    return true;
+  }
+  let r0 = w.height;
+  let r1 = -1;
+  for (let y = ya; y <= yb; y++) {
+    const ty0 = y * texelU - half;
+    const du = Math.min(ub, ty0 + texelU) - Math.max(ua, ty0);
+    if (du <= 0) continue;
+    const rowBase = y * width;
+    for (let xu = xa; xu <= xb; xu++) {
+      const tx0 = xu * texelS;
+      const ds = Math.min(sb, tx0 + texelS) - Math.max(sa, tx0);
+      if (ds <= 0) continue;
+      const x = xu >= 0 && xu < width ? xu : floorMod(xu, width);
+      const t = rowBase + x;
+      coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
+      if (level < (levelM[t] as number)) levelM[t] = level;
+      if (y < r0) r0 = y;
+      if (y + 1 > r1) r1 = y + 1;
+    }
+  }
+  if (r1 <= r0) return false;
+  cellRowBounds[0] = r0;
+  cellRowBounds[1] = r1;
+  return true;
 }
 
 /**
@@ -104,6 +265,7 @@ export function addNetworkToOverview(
   w.added.add(net.provinceId);
   const W = ctx.spec.widthM;
   const half = W * 0.5;
+  const invTexelS = 1 / w.texelS;
   const cellM = net.cellM;
   const cellA = cellM * cellM;
   let r0 = w.height;
@@ -113,8 +275,11 @@ export function addNetworkToOverview(
     const ua = Math.max(net.originU + j * cellM, -half);
     const ub = Math.min(net.originU + (j + 1) * cellM, half);
     if (ub <= ua) continue;
+    const ya = Math.floor(((ua + half) / W) * w.height);
+    const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
+    const rowOff = j * net.nx;
     for (let i = 0; i < net.nx; i++) {
-      const idx = j * net.nx + i;
+      const idx = rowOff + i;
       const f = net.flags[idx] as number;
       if ((f & CELL_IN) === 0 || (f & CELL_SEA) !== 0) continue;
       let areaM2 = 0;
@@ -127,29 +292,124 @@ export function addNetworkToOverview(
       } else {
         continue;
       }
-      const level = net.levelM[idx] as number;
-      // Spread the water over the texels the cell overlaps, by overlap area (s wraps).
       const sa = net.originS + i * cellM;
-      const sb = sa + cellM;
-      const ya = Math.floor(((ua + half) / W) * w.height);
-      const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
-      const xa = Math.floor(sa / w.texelS);
-      const xb = Math.floor((sb - 1e-9) / w.texelS);
-      for (let y = ya; y <= yb; y++) {
-        const ty0 = y * w.texelU - half;
-        const du = Math.min(ub, ty0 + w.texelU) - Math.max(ua, ty0);
-        if (du <= 0) continue;
-        for (let xu = xa; xu <= xb; xu++) {
-          const tx0 = xu * w.texelS;
-          const ds = Math.min(sb, tx0 + w.texelS) - Math.max(sa, tx0);
-          if (ds <= 0) continue;
-          const x = floorMod(xu, w.width);
-          const t = y * w.width + x;
-          w.coverM2[t] = (w.coverM2[t] as number) + (areaM2 * ds * du) / cellA;
-          if (level < (w.levelM[t] as number)) w.levelM[t] = level;
-          if (y < r0) r0 = y;
-          if (y + 1 > r1) r1 = y + 1;
-        }
+      if (
+        accumulateCellOverlap(
+          w,
+          half,
+          invTexelS,
+          cellA,
+          ua,
+          ub,
+          ya,
+          yb,
+          sa,
+          sa + cellM,
+          areaM2,
+          net.levelM[idx] as number,
+        )
+      ) {
+        if (cellRowBounds[0] < r0) r0 = cellRowBounds[0];
+        if (cellRowBounds[1] > r1) r1 = cellRowBounds[1];
+      }
+    }
+  }
+  return r1 > r0 ? [r0, r1] : null;
+}
+
+/**
+ * Adds one province directly from a `packNetwork` / `genWaterNetwork` `ArrayBuffer` without
+ * allocating intermediate typed arrays, crossings, lake polygons, or feature objects. Output
+ * matches `addNetworkToOverview(ctx, w, unpackNetwork(buf))` identically.
+ */
+export function addPackedNetworkToOverview(
+  spec: Pick<RingSpec, 'widthM'>,
+  w: OverviewInlandWater,
+  buf: ArrayBuffer,
+): [number, number] | null {
+  if (buf.byteLength < PACKED_NETWORK_HEADER_BYTES) {
+    throw new RangeError('water network: buffer too short');
+  }
+  const v = new DataView(buf);
+  const version = v.getUint8(0);
+  if (version !== WATER_NETWORK_VERSION) {
+    throw new RangeError(`water network: version ${version}, expected ${WATER_NETWORK_VERSION}`);
+  }
+  const provinceId = v.getUint32(4, true);
+  const nx = v.getUint16(28, true);
+  const ny = v.getUint16(30, true);
+  const n = nx * ny;
+  const nc = v.getUint32(36, true);
+  const nl = v.getUint32(40, true);
+  const nf = v.getUint32(44, true);
+  const polyFloats = v.getUint32(48, true);
+  const L = packedNetworkLayout(n);
+  const lakeAt = L.end + nc * PACKED_CROSSING_BYTES;
+  const featAt = lakeAt + nl * PACKED_LAKE_BYTES + polyFloats * 4;
+  if (buf.byteLength !== featAt + nf * PACKED_FEATURE_BYTES) {
+    throw new RangeError('water network: byte length does not match its header');
+  }
+  if (w.added.has(provinceId)) return null;
+  w.added.add(provinceId);
+
+  const originS = v.getFloat64(8, true);
+  const originU = v.getFloat64(16, true);
+  const cellM = v.getFloat32(24, true);
+  const cellA = cellM * cellM;
+  const W = spec.widthM;
+  const half = W * 0.5;
+  const invTexelS = 1 / w.texelS;
+  const flags = new Uint8Array(buf, L.flags, n);
+  const levelOff = L.level;
+  const widthOff = L.width;
+  const lakeIndexOff = L.lakeIndex;
+
+  let r0 = w.height;
+  let r1 = -1;
+  for (let j = 0; j < ny; j++) {
+    const ua = Math.max(originU + j * cellM, -half);
+    const ub = Math.min(originU + (j + 1) * cellM, half);
+    if (ub <= ua) continue;
+    const ya = Math.floor(((ua + half) / W) * w.height);
+    const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
+    const rowOff = j * nx;
+    for (let i = 0; i < nx; i++) {
+      const idx = rowOff + i;
+      const f = flags[idx] as number;
+      if ((f & CELL_IN) === 0 || (f & CELL_SEA) !== 0) continue;
+      let areaM2 = 0;
+      if ((f & CELL_LAKE) !== 0) {
+        const lakeIdx = v.getUint16(lakeIndexOff + 2 * idx, true);
+        if (lakeIdx >= nl) continue;
+        const lakeFlags = v.getUint8(
+          lakeAt + lakeIdx * PACKED_LAKE_BYTES + PACKED_LAKE_FLAGS_OFFSET,
+        );
+        if ((lakeFlags & LAKE_EPHEMERAL) !== 0) continue;
+        areaM2 = cellA;
+      } else if ((f & CELL_RIVER) !== 0 && (f & CELL_EPHEMERAL) === 0) {
+        areaM2 = Math.min(v.getFloat32(widthOff + 4 * idx, true), cellM) * cellM;
+      } else {
+        continue;
+      }
+      const sa = originS + i * cellM;
+      if (
+        accumulateCellOverlap(
+          w,
+          half,
+          invTexelS,
+          cellA,
+          ua,
+          ub,
+          ya,
+          yb,
+          sa,
+          sa + cellM,
+          areaM2,
+          v.getFloat32(levelOff + 4 * idx, true),
+        )
+      ) {
+        if (cellRowBounds[0] < r0) r0 = cellRowBounds[0];
+        if (cellRowBounds[1] > r1) r1 = cellRowBounds[1];
       }
     }
   }
@@ -158,14 +418,22 @@ export function addNetworkToOverview(
 
 /**
  * Mark the texels of an overview band that inland water covers: A = 255, the water colour,
- * and the height lowered to the water surface. Returns whether anything changed.
+ * and the height lowered to the water surface. Pass optional `dirtyRows` (`[start, end)`) to
+ * restrict scanning to rows touched since the previous flush. Returns whether anything changed.
  */
-export function applyInlandWater(w: OverviewInlandWater, band: OverviewData): boolean {
+export function applyInlandWater(
+  w: OverviewInlandWater,
+  band: OverviewData,
+  dirtyRows?: readonly [number, number],
+): boolean {
   if (band.width !== w.width || band.height !== w.height) return false;
-  const need = OVERVIEW_WATER_COVER * w.texelS * w.texelU;
   const [r0, r1] = band.rows;
+  const yStart = dirtyRows ? Math.max(r0, dirtyRows[0]) : r0;
+  const yEnd = dirtyRows ? Math.min(r1, dirtyRows[1]) : r1;
+  if (yEnd <= yStart) return false;
+  const need = OVERVIEW_WATER_COVER * w.texelS * w.texelU;
   let changed = false;
-  for (let y = r0; y < r1; y++) {
+  for (let y = yStart; y < yEnd; y++) {
     for (let x = 0; x < w.width; x++) {
       const t = y * w.width + x;
       if ((w.coverM2[t] as number) < need) continue;
