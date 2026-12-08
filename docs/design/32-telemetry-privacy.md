@@ -1,6 +1,6 @@
 # 32. Telemetry privacy
 
-Status: **proposal for Paul to edit.** Choices P1 to P3 are open. Builds on the privacy
+Status: **proposal for Paul to edit.** Choices TP1 to TP3 are open. Builds on the privacy
 rules in 08. This is a design, not legal advice: it needs a proper check before public
 launch, especially for the EU and UK.
 
@@ -32,7 +32,7 @@ Ring names are whatever the player typed (07). Someone can name a ring after a p
 a street or a private joke. So the world address, which 08 attaches to every record,
 can carry personal text.
 
-Proposal (P1): telemetry carries the **ring seed** (the hash of the name, which is
+Proposal (TP1): telemetry carries the **ring seed** (the hash of the name, which is
 what generation needs) instead of the name, plus the sector and position. Developers
 reproduce a report with a debug route that opens a ring by seed. Generated names (from
 "New world" and the universe map) are not personal and can be sent as they are.
@@ -40,7 +40,7 @@ reproduce a report with a debug route that opens a ring by seed. Generated names
 ## Network data
 
 The serving Worker sees IP addresses, as every server does. The collector does not
-store them, and does not derive more than a country from them, if that (P2).
+store them, and does not derive more than a country from them, if that (TP2).
 
 ## Scrubbing
 
@@ -81,11 +81,11 @@ account ids.
 
 ## Open choices
 
-**P1. Ring names in telemetry.** (a) **Send the seed, not the name.** *Recommended.*
+**TP1. Ring names in telemetry.** (a) **Send the seed, not the name.** *Recommended.*
 (b) Send the full address and accept the risk.
 
-**P2. Country.** (a) **Store nothing about location.** *Recommended* for now.
+**TP2. Country.** (a) **Store nothing about location.** *Recommended* for now.
 (b) Store country only, useful for knowing where to add servers later.
 
-**P3. Default: decided.** On by default, with a clear first-run notice and an easy
+**TP3. Default: decided.** On by default, with a clear first-run notice and an easy
 off switch (decision `2026-12-08-telemetry-on-by-default`).
