@@ -467,6 +467,66 @@ describe('startInput', () => {
     expect(read().buttons).toBe(0);
   });
 
+  it('releases keys, tap latches, and unlocked drag-look via releaseAll() without fake blur or stop', () => {
+    let publishes = 0;
+    handle.stop();
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      lookRequiresLock: false,
+      onPublish: () => publishes++,
+    });
+    const onBlur = vi.fn();
+    window.addEventListener('blur', onBlur);
+    const ptr = (el: EventTarget, type: string, x: number, y: number) =>
+      el.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 9,
+          pointerType: 'mouse',
+          isPrimary: true,
+          button: 0,
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+        }),
+      );
+    try {
+      key('keydown', 'KeyW');
+      key('keydown', 'KeyE');
+      key('keyup', 'KeyE');
+      ptr(target, 'pointerdown', 50, 50);
+      ptr(window, 'pointermove', 62, 50);
+      handle.adjustSpeed(2);
+      const lookBefore = read().lookAccumX;
+      const wheelBefore = read().wheelAccum;
+      expect(lookBefore).toBeGreaterThan(0);
+      expect(read().moveY).toBe(1);
+      expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+      expect(handle.isLooking()).toBe(true);
+
+      handle.releaseAll();
+      expect(onBlur).not.toHaveBeenCalled();
+      expect(read()).toMatchObject({
+        moveX: 0,
+        moveY: 0,
+        buttons: 0,
+        lookAccumX: lookBefore,
+        wheelAccum: wheelBefore,
+      });
+      expect(handle.isLooking()).toBe(false);
+
+      // Listeners remain active afterwards; releaseAll() after stop() is a no-op.
+      key('keydown', 'KeyD');
+      expect(read().moveX).toBe(1);
+      handle.stop();
+      const afterStop = publishes;
+      handle.releaseAll();
+      expect(publishes).toBe(afterStop);
+    } finally {
+      window.removeEventListener('blur', onBlur);
+    }
+  });
+
   it('latches queued events with spaced event timestamps when delivered back-to-back', async () => {
     // Construct keydown 35 ms before keyup so evUp.timeStamp - evDown.timeStamp > 25 ms,
     // then deliver both back-to-back as happens after a main-thread stall.

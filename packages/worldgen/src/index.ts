@@ -62,6 +62,7 @@ export {
 } from './overview/overview.ts';
 export { groundFor } from './terrain/ground.ts';
 export {
+  baseHeightAt,
   classifyMaterial,
   heightAt,
   materialAt,

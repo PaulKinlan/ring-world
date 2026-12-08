@@ -1,0 +1,160 @@
+// Order-300 HDR aerial perspective apply shader (`apply.wgsl`, ?flags=atmo-hifi):
+// Replaces M1 per-pixel haze lookup with a hardware-trilinear 3D froxel lookup + far-horizon
+// Sky-View join (zero terrain/sky seam) and hero-tier radial volumetric light shafts.
+// Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, SKY_ATMOS_WGSL, and common.wgsl in apply-pass.ts.
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> u: HifiAtmosUniforms;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(3) var froxelTex: texture_3d<f32>;
+@group(0) @binding(4) var skyViewTex: texture_2d<f32>;
+@group(0) @binding(5) var lutSampler: sampler;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) ray: vec3<f32>,
+  @location(1) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+  let x = f32(i32(vid & 1u) * 4 - 1);
+  let y = f32(i32(vid >> 1u) * 4 - 1);
+  let clip1 = frame.invViewProj * vec4<f32>(x, y, 1.0, 1.0);
+  var out: VOut;
+  out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  out.ray = clip1.xyz / clip1.w;
+  out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  return out;
+}
+
+// Shared function matching M1 `skyNearAtmosphere` signature name convention so M1 passes can
+// query the M1.5 froxel + sky-view atmosphere model cleanly by flag (`docs/tasks/render-atmosphere-hifi.md`).
+fn hifiEvalNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyAtmosResult {
+  if (u.flags.y > 0.5 || dNearM <= 0.0 || u.slab0.x <= 0.0) {
+    return SkyAtmosResult(1.0, vec3<f32>(0.0));
+  }
+  let maxDist = max(u.slab1.w, 1.0);
+  let slices = max(u.ground.w, 1.0);
+  let wNorm = sqrt(clamp(dNearM / maxDist, 0.0, 1.0));
+  let zUv = (0.5 + wNorm * (slices - 1.0)) / slices;
+  let froxel = textureSampleLevel(froxelTex, lutSampler, vec3<f32>(clamp(screenUv, vec2<f32>(0.0), vec2<f32>(1.0)), zUv), 0.0);
+
+  // Beyond froxelMaxDistM (grazing horizons on great rings), blend smoothly into SkyViewLUT so
+  // distant terrain joins the sky pass with zero seam.
+  var scat = froxel.rgb;
+  var tr = froxel.a;
+  if (dNearM > maxDist) {
+    let tail = smoothstep(maxDist, maxDist * 1.45, dNearM);
+    let sv = hifiSampleSkyView(skyViewTex, lutSampler, dir);
+    let fullDist = hifiLutSlabDist(u.cam0.w, dir.z, u.slab0.x);
+    var svScat = sv.rgb;
+    var svTr = sv.a;
+    if (fullDist > 1.0 && dNearM < fullDist * 0.995) {
+      let frac = clamp(dNearM / fullDist, 0.0, 1.0);
+      svTr = pow(max(sv.a, 1e-4), frac);
+      svScat = sv.rgb * select(frac, (1.0 - svTr) / (1.0 - sv.a), sv.a < 0.99);
+    }
+    scat = mix(scat, svScat, tail);
+    tr = mix(tr, svTr, tail);
+  }
+  return SkyAtmosResult(clamp(tr, 0.0, 1.0), max(scat, vec3<f32>(0.0)));
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  if (u.flags.y > 0.5 || u.slab0.x <= 0.0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
+  if (depth <= 0.0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  let rayLen = length(in.ray);
+  let dir = in.ray / max(rayLen, 1e-6);
+  let distM = rayLen / max(depth, 1e-30);
+
+  let airThicknessM = u.slab0.x;
+  let airOverR = u.geom.x;
+  let eh = u.flags.z;
+  let rc = u.flags.w;
+  let cAir = u.geom.y;
+  let u0Norm = u.geom.z;
+  let halfW = 0.5 * u.cam1.w;
+  let R = u.cam1.z;
+
+  // Clip ray path to the rim wall planes (u = +/-W/2) without dividing non-clipping rays.
+  let absDy = abs(dir.y);
+  let wallDist = select(halfW + u.cam1.y, halfW - u.cam1.y, dir.y > 0.0);
+  var dClip = distM;
+  if (wallDist >= 0.0 && absDy * distM > wallDist) {
+    dClip = wallDist / absDy;
+  }
+
+  let a = dir.x * dir.x + dir.z * dir.z;
+  let b = rc * dir.z;
+  let discAir = b * b - a * cAir;
+
+  var dNearM: f32 = 0.0;
+  var m2: f32 = 0.0;
+
+  if (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0) {
+    if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
+      dNearM = max(dClip, 0.0);
+      // Same rule as hifi-sky.wgsl section 3, so terrain and the far arch agree: past the
+      // ray's highest point and past what the near lookup covers, the rest is far haze.
+      let dHigh = select(0.0, (b / a) * R, b > 0.0 && a > 1e-12);
+      let dCovered = hifiNearCoveredDist(u.cam0.w, dir.z, airThicknessM);
+      m2 = max(0.0, dClip - max(dHigh, dCovered)) / airThicknessM;
+    } else {
+      let sd = sqrt(discAir);
+      let airMinusH = airThicknessM - u.cam0.w;
+      let twoMinusSum = 2.0 - airOverR - eh;
+      let dExit = (airMinusH * twoMinusSum) / max(b + sd, 1e-12);
+      dNearM = max(min(dExit, dClip), 0.0);
+      let dReenter = ((b + sd) / a) * R;
+      if (dClip > dReenter) {
+        m2 = (dClip - dReenter) / airThicknessM;
+      }
+    }
+  } else if (eh >= airOverR && a > 1e-12 && discAir >= 0.0) {
+    let sd = sqrt(discAir);
+    if (cAir <= 0.0 || b > 0.0) {
+      let airMinusH = airThicknessM - u.cam0.w;
+      let twoMinusSum = 2.0 - airOverR - eh;
+      let dEnter = select(
+        ((b + sd) / a) * R,
+        ((-airMinusH) * twoMinusSum) / max(sd - b, 1e-12),
+        b <= 0.0,
+      );
+      if (dClip > dEnter) {
+        m2 = (dClip - dEnter) / airThicknessM;
+      }
+    }
+  }
+
+  if (dNearM <= 0.0 && m2 <= 0.0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
+
+  var T2: f32 = 1.0;
+  var farScatter = vec3<f32>(0.0);
+  if (m2 > 0.0) {
+    let tHit = distM / max(R, 1.0);
+    let phiHit = atan2(tHit * dir.x, -(tHit * dir.z - rc));
+    let hitSNorm = fract(u.cam1.x + phiHit * HIFI_INV_TWO_PI);
+    let hitUNorm = clamp(u0Norm + distM * dir.y / max(halfW, 1.0), -1.0, 1.0);
+    let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);
+    let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
+    let farAtmos = skyFarAtmosphere(m2 * u.flags.x, u.cam0.xyz, u.star.xyz * HIFI_INV_SOLAR, surfaceLit);
+    T2 = farAtmos.transmittance;
+    farScatter = farAtmos.inScatter;
+  }
+
+  let near = hifiEvalNearAerial(in.uv, dir, dNearM);
+  let totalT = clamp(near.transmittance * T2, 0.0, 1.0);
+  let totalInScatter = max(farScatter * near.transmittance + near.inScatter, vec3<f32>(0.0));
+  return vec4<f32>(totalInScatter, totalT);
+}
