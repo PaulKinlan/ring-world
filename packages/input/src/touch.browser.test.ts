@@ -318,6 +318,37 @@ describe('virtual actions', () => {
     window.dispatchEvent(new Event('blur'));
     expect(read().buttons).toBe(0);
   });
+
+  it('releaseAll() drops held touch stick, look thumb, virtual buttons, and key look cleanly', async () => {
+    start({ bindings: keyboardLookBindings, keyLookSpeed: 1000 });
+    const stickStates: TouchStickState[] = [];
+    handle?.onTouchStick((s) => stickStates.push({ ...s }));
+    ptr('pointerdown', 1, 50, 100);
+    ptr('pointermove', 1, 50, 20);
+    ptr('pointerdown', 2, 300, 100);
+    handle?.setVirtualAction('jump', true);
+    handle?.setVirtualAction('flyToggle', true);
+    key('keydown', 'ArrowRight');
+
+    expect(read().moveY).toBeGreaterThan(0.5);
+    expect(handle?.isLooking()).toBe(true);
+    expect(read().buttons).toBe(INPUT_BUTTONS.jump | INPUT_BUTTONS.flyToggle);
+
+    handle?.releaseAll();
+    expect(read().moveX).toBe(0);
+    expect(read().moveY).toBe(0);
+    expect(read().buttons).toBe(0);
+    expect(handle?.isLooking()).toBe(false);
+    expect(stickStates.at(-1)?.active).toBe(false);
+
+    const lookAtRelease = read().lookAccumX;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(read().lookAccumX).toBe(lookAtRelease);
+
+    // Subsequent touch and virtual inputs still work after releaseAll().
+    handle?.setVirtualAction('survey', true);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBe(INPUT_BUTTONS.survey);
+  });
 });
 
 describe('budget', () => {
