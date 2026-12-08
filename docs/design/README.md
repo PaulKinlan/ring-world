@@ -21,6 +21,19 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [14-threads-and-workers.md](14-threads-and-workers.md) | Which thread does what, how threads talk, and what shared memory requires |
 | [15-province-themes.md](15-province-themes.md) | Rules for province themes and the first vivid set |
 | [16-caves-and-underground.md](16-caves-and-underground.md) | Natural caves, the undercroft and starwells |
+| [20-core-loop.md](20-core-loop.md) | What a player does before survival exists: survey, travel, discover, share |
+| [21-player-movement-and-camera.md](21-player-movement-and-camera.md) | Camera, movement, the character controller, and precision far from the origin |
+| [22-multiplayer.md](22-multiplayer.md) | Authority, edit sync, persistence, players per region, moderation |
+| [23-weather-atmosphere-water.md](23-weather-atmosphere-water.md) | Weather as a function of place and time, air inside the rim walls, seas and rivers |
+| [24-streaming-and-lod.md](24-streaming-and-lod.md) | What is generated when, from walking speed to tube rides, and caching |
+| [25-audio.md](25-audio.md) | Ambience, spatial sound and music on the AudioWorklet |
+| [26-input-and-devices.md](26-input-and-devices.md) | Actions and bindings, keyboard and mouse, gamepad, touch later |
+| [27-survival.md](27-survival.md) | Needs, hazards, inventory, crafting, building progression (later) |
+| [28-lore-and-discovery.md](28-lore-and-discovery.md) | Generated ring histories, an authored thread across rings, the builders' script |
+| [29-leaving-the-ring.md](29-leaving-the-ring.md) | Rim ports, system space and travel between rings (later) |
+| [30-accessibility.md](30-accessibility.md) | Comfort, flashing limits, seeing, hearing, motor and screen readers |
+| [31-onboarding.md](31-onboarding.md) | The first five minutes, fresh start and shared links |
+| [32-telemetry-privacy.md](32-telemetry-privacy.md) | What telemetry collects, what it never does, and how to turn it off |
 
 ## The design in one page
 
