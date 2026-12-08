@@ -614,6 +614,124 @@ describe('startInput', () => {
     expect(read()).toMatchObject({ moveX: 0, lookAccumX: 0 });
   });
 
+  it('makes stop() idempotent and ignores setBindings() after stop() (#524)', () => {
+    handle.stop();
+    target.style.touchAction = 'auto';
+    let count = 0;
+    const first = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      lookRequiresLock: false,
+      onPublish: () => count++,
+    });
+    expect(target.style.touchAction).toBe('none');
+    first.stop();
+    expect(target.style.touchAction).toBe('auto');
+    const publishesAfterFirstStop = count;
+
+    // A second handle mounted on the same canvas sets touchAction = 'none';
+    // calling first.stop() again must be a no-op and must not clobber it.
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      lookRequiresLock: false,
+    });
+    expect(target.style.touchAction).toBe('none');
+    first.stop();
+    first.setBindings({ ...defaultBindings, moveForward: ['KeyI'] });
+    expect(count).toBe(publishesAfterFirstStop);
+    expect(target.style.touchAction).toBe('none');
+  });
+
+  it('ignores Meta (Cmd) keydown shortcuts while still allowing Control crouch and late keyup (#524)', () => {
+    const cmdW = new KeyboardEvent('keydown', { code: 'KeyW', metaKey: true, cancelable: true });
+    window.dispatchEvent(cmdW);
+    expect(cmdW.defaultPrevented).toBe(false);
+    expect(read().moveY).toBe(0);
+
+    const cmdEqual = new KeyboardEvent('keydown', {
+      code: 'Equal',
+      metaKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(cmdEqual);
+    expect(cmdEqual.defaultPrevented).toBe(false);
+    expect(read().wheelAccum).toBe(0);
+
+    // ControlLeft crouch and Ctrl+W crouched walk continue to work.
+    const ctrlDown = new KeyboardEvent('keydown', {
+      code: 'ControlLeft',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlDown);
+    const ctrlW = new KeyboardEvent('keydown', { code: 'KeyW', ctrlKey: true, cancelable: true });
+    window.dispatchEvent(ctrlW);
+    expect(read().buttons & INPUT_BUTTONS.crouch).toBeTruthy();
+    expect(read().moveY).toBe(1);
+
+    // A key held before Meta was pressed still releases cleanly on keyup.
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', metaKey: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft' }));
+    expect(read().moveY).toBe(0);
+    expect(read().buttons & INPUT_BUTTONS.crouch).toBe(0);
+  });
+
+  it('ignores non-finite pointer movement and drag coordinates instead of poisoning lookAccum (#524)', () => {
+    move(4, -2);
+    const badMove = new PointerEvent(moveEvent, { bubbles: true });
+    Object.defineProperty(badMove, 'movementX', { value: Number.NaN });
+    Object.defineProperty(badMove, 'movementY', { value: Number.POSITIVE_INFINITY });
+    target.dispatchEvent(badMove);
+    move(3, 1);
+    expect(read().lookAccumX).toBe(7);
+    expect(read().lookAccumY).toBe(-1);
+
+    // Drag-to-look also ignores non-finite clientX/clientY.
+    target.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 55,
+        pointerType: 'mouse',
+        isPrimary: true,
+        button: 0,
+        clientX: 100,
+        clientY: 100,
+        bubbles: true,
+      }),
+    );
+    const badDrag = new PointerEvent('pointermove', {
+      pointerId: 55,
+      pointerType: 'mouse',
+      isPrimary: true,
+      clientY: 100,
+      bubbles: true,
+    });
+    Object.defineProperty(badDrag, 'clientX', { value: Number.NaN });
+    window.dispatchEvent(badDrag);
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 55,
+        pointerType: 'mouse',
+        isPrimary: true,
+        clientX: 110,
+        clientY: 100,
+        bubbles: true,
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        pointerId: 55,
+        pointerType: 'mouse',
+        isPrimary: true,
+        clientX: 110,
+        clientY: 100,
+        bubbles: true,
+      }),
+    );
+    expect(read().lookAccumX).toBe(17);
+    expect(read().lookAccumY).toBe(-1);
+  });
+
   it('works on a plain ArrayBuffer (copy fallback) and rejects a short buffer', () => {
     handle.stop();
     const plain = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
@@ -724,6 +842,20 @@ describe('gamepad', () => {
     expect(read().lookAccumX).toBeCloseTo(120);
     handle.pollGamepads(3000); // a long gap is capped at 0.1 s
     expect(read().lookAccumX).toBeCloseTo(240);
+  });
+
+  it('ignores non-finite gamepad axes and poll timestamps without poisoning lookAccum (#524)', () => {
+    pad.axes = [Number.NaN, -1, Number.POSITIVE_INFINITY, 0];
+    handle.pollGamepads(1000);
+    expect(read().moveX).toBe(0);
+    expect(read().moveY).toBeCloseTo(1);
+    expect(read().lookAccumX).toBe(0);
+
+    pad.axes = [0, 0, 1, 0];
+    handle.pollGamepads(Number.NaN);
+    expect(read().lookAccumX).toBe(0);
+    handle.pollGamepads(1100);
+    expect(read().lookAccumX).toBeCloseTo(120);
   });
 
   it('presses and releases bound buttons, with one publish per poll', () => {
