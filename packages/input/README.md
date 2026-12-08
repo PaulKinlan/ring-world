@@ -1,0 +1,65 @@
+# @arcward/input
+
+Main-thread keyboard, mouse and gamepad capture for Arcward (task `input`, issue #16). It writes the
+shared `InputSnapshot` from `@arcward/core`; the sim and render workers read it.
+
+```ts
+import { defaultBindings, startInput } from '@arcward/input';
+import { INPUT_SNAPSHOT_BYTES } from '@arcward/core';
+
+const buffer = new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES); // or ArrayBuffer for the copy fallback
+const input = startInput(canvas, buffer, { bindings: defaultBindings });
+// input.setBindings(...); input.stop();
+```
+
+## What it does
+
+- **Every event writes the snapshot** straight away (one seqlock write, no allocation), so
+  the render worker sees new look movement on its next frame. `onPublish` runs after each
+  write; the copy fallback uses it to post the buffer.
+- **Keys by physical position** (`KeyboardEvent.code`): WASD works on AZERTY too. Key
+  repeats are ignored. Bound keys have their browser default suppressed, except in text
+  fields, which never drive the game.
+- **Mouse buttons** bind as `Mouse0` (left), `Mouse1` (middle), `Mouse2` (right).
+- **Look** comes from `pointerrawupdate` where the browser has it (Chrome), else
+  `pointermove`, and only while pointer lock is held (`lookRequiresLock: false` for tools).
+  `lookAccumX/Y` are running totals in pixels and never reset; readers take differences.
+- **Wheel** adds to `wheelAccum` in pixels (lines are 16, pages 800). **Positive means the
+  wheel rolled away from the player (up)**, which the sim reads as "fly faster".
+- **Pointer lock** is requested on click with `unadjustedMovement` (raw mouse input), with
+  a plain lock as fallback. The click that takes the lock fires no bound action. The `pointerLocked` button bit mirrors it. Esc (the
+  `releasePointer` action) releases it; the browser also does that on its own.
+- **Releases everything** held on window `blur`, when the page is hidden, and on
+  `setBindings` (a held key may mean something else afterwards). Look and wheel totals
+  are kept.
+- `moveX`/`moveY` are -1, 0 or 1 per axis; diagonals are not normalised here (the sim
+  limits the move vector's length, and a gamepad stick will feed the same fields later).
+
+- **Gamepad** (decision `2026-12-08-gamepad-in-m1`): standard-mapping pads only. Left
+  stick adds to `moveX/moveY` (stick up = forward), clamped to -1..1 with the keys.
+  Right stick adds to `lookAccumX/Y` as if it were mouse movement: 1,200 px/s at full
+  tilt, squared response curve. Radial dead zone 0.15. Buttons bind as `Pad<n>`
+  (standard index, see `PAD`). D-pad up/down (`speedUp`/`speedDown`) add or take
+  `SPEED_STEP` (one wheel notch) from `wheelAccum` per press. Several pads add up.
+  Pads are polled on animation frames only while one is connected, and at most one
+  snapshot write happens per poll. Pass `gamepad: { autoPoll: false }` and call
+  `handle.pollGamepads()` from your own loop, or `gamepad: false` to turn it off.
+
+## Bindings
+
+`Bindings` maps each action to a list of codes. Actions: `moveForward`, `moveBack`,
+`moveLeft`, `moveRight`, `run`, `jump`, `flyToggle`, `survey`, `crouch`,
+`releasePointer`, `speedUp`, `speedDown`. Defaults: WASD or arrows move, Shift run, Space jump, F fly toggle,
+E survey, Ctrl or C crouch, Esc release. Pad: A jump, left stick click run, B crouch,
+X survey, Y fly toggle, d-pad up/down fly speed. `flyToggle` is a held bit; the sim acts on its
+rising edge.
+
+## Not here yet
+
+Touch, the remapping UI, gamepad settings UI and per-pad button glyphs (design 26 and
+30, later tasks).
+
+## Budget
+
+1,000 events handled in under 2 ms on the main thread, and a gamepad poll well under 0.1 ms; measured by the budget test in
+`src/input.browser.test.ts` (numbers in `docs/log/2026-12-08-input.md`).

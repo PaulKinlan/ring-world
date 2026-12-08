@@ -75,7 +75,7 @@ Highest impact first:
 - **23 weather and water:** W1 how dynamic (decided: function of place and time), W2 player-changed water, W3 danger in explore mode.
 - **24 streaming:** SL1 disk cache, SL2 fast travel loading.
 - **25 audio:** A1 music, A2 3D panning, A3 recorded or synthesised.
-- **26 input:** I1 touch, I2 gamepad in the first prototype.
+- **26 input:** I1 touch, I2 gamepad in the first prototype (decided: yes, in M1).
 - **27 survival:** S1 tone, S2 rest, S3 death, S4 transit repair, S5 modes in a shared world.
 - **28 lore:** LO1 authored story, LO2 living people, LO3 script as progression.
 - **29 leaving the ring:** LR1 travel between rings, LR2 free flight, LR3 first time off the ring.
