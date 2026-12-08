@@ -54,6 +54,9 @@ function paethPredictor(a: number, b: number, c: number): number {
  * `premultiplyAlpha` issues in WebGPU `createImageBitmap`).
  */
 export function writeRgbPng(rgb: Uint8Array, width: number, height: number): Uint8Array {
+  if (!Number.isSafeInteger(width) || width < 1 || !Number.isSafeInteger(height) || height < 1) {
+    throw new RangeError(`writeRgbPng: invalid dimensions ${width}x${height}`);
+  }
   if (rgb.byteLength !== width * height * 3) {
     throw new RangeError(
       `writeRgbPng: expected ${width * height * 3} bytes, got ${rgb.byteLength}`,
@@ -182,10 +185,18 @@ export function verifyPng(bytes: Uint8Array): PngHeaderInfo {
       throw new Error(`verifyPng: CRC mismatch on chunk ${type}`);
     }
     if (type === 'IHDR') {
+      if (data.byteLength !== 13) {
+        throw new Error(`verifyPng: invalid IHDR length ${data.byteLength} (expected 13)`);
+      }
       const iv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      const width = iv.getUint32(0, false);
+      const height = iv.getUint32(4, false);
+      if (width < 1 || height < 1) {
+        throw new Error(`verifyPng: invalid IHDR dimensions ${width}x${height}`);
+      }
       info = {
-        width: iv.getUint32(0, false),
-        height: iv.getUint32(4, false),
+        width,
+        height,
         bitDepth: data[8] ?? 0,
         colorType: data[9] ?? 0,
       };

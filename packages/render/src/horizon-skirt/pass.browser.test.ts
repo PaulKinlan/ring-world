@@ -1,0 +1,253 @@
+import {
+  emptyViewState,
+  FRAME_UNIFORMS_BYTES,
+  type FrameContext,
+  type OverviewData,
+} from '@arcward/core';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createGpu, type Gpu } from '../device/device.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { SKIRT_FLAG } from './geometry.ts';
+import { OverviewSkirtPass } from './pass.ts';
+
+function makeSolidOverview(
+  key: string,
+  width: number,
+  height: number,
+  rows: [number, number],
+  rgba: [number, number, number, number],
+  elevationM: number,
+): OverviewData {
+  const count = rows[1] - rows[0];
+  const albedo = new Uint8Array(width * count * 4);
+  for (let i = 0; i < width * count; i++) {
+    albedo[i * 4] = rgba[0];
+    albedo[i * 4 + 1] = rgba[1];
+    albedo[i * 4 + 2] = rgba[2];
+    albedo[i * 4 + 3] = rgba[3];
+  }
+  const heights = new Float32Array(width * count);
+  heights.fill(elevationM);
+  return { ringKey: key, width, height, rows, albedo, heights };
+}
+
+function f16ToF32(h: number): number {
+  const s = (h >>> 15) & 1;
+  const e = (h >>> 10) & 0x1f;
+  const m = h & 0x3ff;
+  if (e === 0) return (s ? -1 : 1) * 2 ** -14 * (m / 1024);
+  if (e === 31) return m ? Number.NaN : s ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+  return (s ? -1 : 1) * 2 ** (e - 15) * (1 + m / 1024);
+}
+
+async function readRgba16fPixel(
+  device: GPUDevice,
+  tex: GPUTexture,
+  x: number,
+  y: number,
+): Promise<[number, number, number, number]> {
+  const buf = device.createBuffer({
+    size: 256,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer(
+    { texture: tex, origin: { x, y } },
+    { buffer: buf, bytesPerRow: 256 },
+    { width: 1, height: 1 },
+  );
+  device.queue.submit([enc.finish()]);
+  await buf.mapAsync(GPUMapMode.READ);
+  const u16 = new Uint16Array(buf.getMappedRange(0, 8));
+  const out: [number, number, number, number] = [
+    f16ToF32(u16[0] as number),
+    f16ToF32(u16[1] as number),
+    f16ToF32(u16[2] as number),
+    f16ToF32(u16[3] as number),
+  ];
+  buf.unmap();
+  buf.destroy();
+  return out;
+}
+
+describe('OverviewSkirtPass (WebGPU)', () => {
+  let gpu: Gpu | null = null;
+
+  beforeAll(async () => {
+    gpu = await createGpu();
+  }, 60_000);
+
+  afterAll(() => {
+    gpu?.device.destroy();
+    gpu = null;
+  });
+
+  it('is discovered strictly behind ?flags=overview-skirt', () => {
+    const all = discoverPasses();
+    const entry = all.find((e) => e.id === 'horizon-skirt');
+    expect(entry?.module.flag).toBe(SKIRT_FLAG);
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'horizon-skirt')).toBe(false);
+    expect(enabledPasses(all, new Set([SKIRT_FLAG])).some((e) => e.id === 'horizon-skirt')).toBe(
+      true,
+    );
+  });
+
+  it('skips draw until all bands upload, fills open horizon behind terrain, respects reversed-Z depth, and resets on setRing', async () => {
+    if (!gpu) throw new Error('WebGPU unavailable');
+    const { device } = gpu;
+    const spec = ringSpecFromName('amber-hollow', presets.great).spec;
+    const key = ringKey(spec);
+    const W = 64;
+    const H = 64;
+
+    const colorTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const writer = new FrameUniformWriter();
+    const view = {
+      ...emptyViewState(),
+      ts0: 10,
+      s: 12,
+      u: 0,
+      h: 1200,
+      yaw: 0,
+      pitch: -0.25,
+      fovRad: 1.0,
+    };
+    writer.write({
+      ring: spec,
+      view,
+      toCamera: new Float64Array([0, 0, 0]),
+      width: W,
+      height: H,
+      frameIndex: 0,
+      exposure: 1,
+    });
+    device.queue.writeBuffer(frameBuf, 0, writer.data);
+
+    const pass = new OverviewSkirtPass({ biasBaseM: 18, biasSlope: 0.008 });
+    const encodeFrame = (clearDepth: number, clearColor: GPUColorDict) => {
+      const encoder = device.createCommandEncoder();
+      const clearPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: colorTex.createView(),
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: clearColor,
+          },
+        ],
+        depthStencilAttachment: {
+          view: depthTex.createView(),
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+          depthClearValue: clearDepth,
+        },
+      });
+      clearPass.end();
+      const ctx: FrameContext = {
+        device,
+        encoder,
+        colorView: colorTex.createView(),
+        depthView: depthTex.createView(),
+        frameUniforms: frameBuf,
+        view,
+        origin: { absS: 10 * 64 + 12, u: 0, h: 1200 },
+        ring: spec,
+        timeS: 0,
+        quality: 'high',
+        width: W,
+        height: H,
+      };
+      pass.encode(ctx);
+      device.queue.submit([encoder.finish()]);
+    };
+
+    device.pushErrorScope('validation');
+    await pass.init(device, spec);
+    expect(pass.ready).toBe(false);
+
+    // 1. Before uploadOverview -> leaves cleared black untouched.
+    encodeFrame(0, { r: 0, g: 0, b: 0, a: 1 });
+    expect(await readRgba16fPixel(device, colorTex, 32, 40)).toEqual([0, 0, 0, 1]);
+
+    // 2. Partial first band -> still waits so uninitialised rows never flash.
+    pass.uploadOverview(makeSolidOverview(key, 64, 16, [0, 8], [240, 120, 30, 0], 100));
+    expect(pass.ready).toBe(false);
+    encodeFrame(0, { r: 0, g: 0, b: 0, a: 1 });
+    expect(await readRgba16fPixel(device, colorTex, 32, 40)).toEqual([0, 0, 0, 1]);
+
+    // 3. Second band completes overview -> skirt fills empty reversed-Z (depth = 0) ground pixel.
+    pass.uploadOverview(makeSolidOverview(key, 64, 16, [8, 16], [240, 120, 30, 0], 100));
+    expect(pass.ready).toBe(true);
+    encodeFrame(0, { r: 0, g: 0, b: 0, a: 1 });
+    const lit = await readRgba16fPixel(device, colorTex, 32, 40);
+    expect(lit[0]).toBeGreaterThan(0.2);
+    expect(lit[0]).toBeGreaterThan(lit[2] * 2);
+
+    // 4. Closer pre-existing terrain depth (reversed Z = 0.5) must strictly occlude the skirt.
+    encodeFrame(0.5, { r: 0, g: 0.75, b: 0, a: 1 });
+    const occluded = await readRgba16fPixel(device, colorTex, 32, 40);
+    expect(occluded[0]).toBe(0);
+    expect(occluded[1]).toBeCloseTo(0.75, 2);
+
+    // 5. setRing clears readiness until the new ring's overview bands arrive.
+    pass.setRing(ringSpecFromName('amber-hollow', presets.small).spec);
+    expect(pass.ready).toBe(false);
+    encodeFrame(0, { r: 0, g: 0, b: 0, a: 1 });
+    expect(await readRgba16fPixel(device, colorTex, 32, 40)).toEqual([0, 0, 0, 1]);
+
+    // 6. Warm encode CPU median measurement.
+    pass.uploadOverview(makeSolidOverview(key, 64, 16, [0, 16], [200, 180, 140, 0], 100));
+    const samples: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      const t0 = performance.now();
+      const encoder = device.createCommandEncoder();
+      pass.encode({
+        device,
+        encoder,
+        colorView: colorTex.createView(),
+        depthView: depthTex.createView(),
+        frameUniforms: frameBuf,
+        view,
+        origin: { absS: 10 * 64 + 12, u: 0, h: 1200 },
+        ring: spec,
+        timeS: 0,
+        quality: 'high',
+        width: W,
+        height: H,
+      });
+      encoder.finish();
+      samples.push(performance.now() - t0);
+    }
+    samples.sort((a, b) => a - b);
+    const encodeMedianMs = samples[Math.floor(samples.length / 2)] ?? 0;
+    console.log(`[horizon-skirt] encodeMedianMs=${encodeMedianMs.toFixed(3)}`);
+    expect(encodeMedianMs).toBeLessThan(1.0); // real encode budget < 0.05 ms (10x+ CI margin)
+
+    // 7. Idempotent teardown.
+    pass.destroy();
+    pass.destroy();
+    encodeFrame(0, { r: 0, g: 0, b: 0, a: 1 });
+
+    const err = await device.popErrorScope();
+    expect(err).toBeNull();
+    colorTex.destroy();
+    depthTex.destroy();
+    frameBuf.destroy();
+  }, 60_000);
+});

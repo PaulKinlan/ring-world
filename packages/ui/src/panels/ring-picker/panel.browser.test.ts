@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
+import { TOUR_STORAGE_KEY } from './tour.ts';
+
+afterEach(() => {
+  try {
+    sessionStorage.removeItem(TOUR_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+});
 
 describe('ring-picker', () => {
   it('lists the presets it is given and shows the ring facts without duplicating Class', () => {
@@ -61,5 +70,95 @@ describe('ring-picker', () => {
     toggle?.click();
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
     expect(body?.hidden).toBe(false);
+  });
+
+  it('toggles guided tour controls, steps presets cleanly, toggles Ground/Arch, and sets time bookmarks in-place', () => {
+    const { panel, api, ui } = mountFake({
+      presets: [
+        { id: 'great', name: 'Great' },
+        { id: 'orbital', name: 'Orbital' },
+        { id: 'tuned', name: 'Tuned' },
+        { id: 'small', name: 'Small' },
+        { id: 'bishop', name: 'Bishop' },
+      ],
+      initial: {
+        ...fakeState(),
+        ring: { ...fakeState().ring, ringClass: 'great' },
+      },
+    });
+    const el = panel('ring-picker');
+    const tourBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Tour');
+    const tourBar = el.querySelector<HTMLElement>('[data-tour="bar"]');
+    expect(tourBtn).toBeDefined();
+    expect(tourBar?.hidden).toBe(true);
+
+    tourBtn?.click();
+    expect(tourBar?.hidden).toBe(false);
+    expect(el.querySelector('[data-tour-step]')?.textContent).toBe('1/5 · Great · Ground');
+
+    // Step forward from Great -> Orbital preserving tour=1 and current view/time.
+    el.querySelector<HTMLButtonElement>('button[aria-label="Next preset"]')?.click();
+    expect(api.callsOf('navigate').at(-1)).toEqual([
+      '/r/brightwater?t=0.25&look=90,5&class=orbital&flags=hud&tour=1',
+    ]);
+
+    // Arch view button navigates with ?look=0,40 and keeps tour active.
+    el.querySelector<HTMLButtonElement>('[data-tour-view="arch"]')?.click();
+    expect(api.callsOf('navigate').at(-1)).toEqual([
+      '/r/brightwater?t=0.25&look=0,40&class=great&flags=hud&tour=1',
+    ]);
+
+    // Time bookmark sets dayFraction in place without navigating.
+    const navBefore = api.callsOf('navigate').length;
+    el.querySelector<HTMLButtonElement>('[data-tour-time="dusk"]')?.click();
+    expect(api.callsOf('navigate').length).toBe(navBefore);
+    expect(api.callsOf('setTimeOfDay')).toEqual([[0.72]]);
+    ui.flush();
+    expect(el.querySelector('[data-tour-time="dusk"]')?.getAttribute('aria-pressed')).toBe('true');
+
+    // Exit closes tour and clears stored state.
+    el.querySelector<HTMLButtonElement>('button[aria-label="Exit guided tour"]')?.click();
+    expect(tourBar?.hidden).toBe(true);
+    expect(sessionStorage.getItem(TOUR_STORAGE_KEY)).toBeNull();
+  });
+
+  it('toggles the Pocket Orrery SVG diagram and updates sightline & phase in place (#177)', () => {
+    const { panel, ui } = mountFake();
+    const el = panel('ring-picker');
+    const btn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Orrery');
+    const box = el.querySelector<HTMLElement>('[data-orrery="panel"]');
+    expect(btn?.getAttribute('aria-expanded')).toBe('false');
+    expect(box?.hidden).toBe(true);
+    expect(getComputedStyle(box as HTMLElement).display).toBe('none');
+
+    btn?.click();
+    expect(btn?.getAttribute('aria-expanded')).toBe('true');
+    expect(box?.hidden).toBe(false);
+    expect(getComputedStyle(box as HTMLElement).display).not.toBe('none');
+    const summaryEl = el.querySelector<HTMLElement>('[data-orrery="summary"]');
+    const ray = el.querySelector<SVGLineElement>('[data-orrery="ray"]');
+    const phase = el.querySelector<SVGCircleElement>('[data-orrery="phase"]');
+
+    // Update look upward at +45 deg (phi = 90 deg) and move clock to noon.
+    const base = fakeState();
+    ui.update({
+      address: { ...base.address, look: [0, 45] },
+      dayFraction: 0.5,
+    });
+    ui.flush();
+    expect(summaryEl?.textContent).toContain('Arch +90°');
+    expect(Number(ray?.getAttribute('x2'))).toBeCloseTo(92, 0);
+    expect(Number(ray?.getAttribute('y2'))).toBeCloseTo(52, 0);
+    const noonPhaseY = Number(phase?.getAttribute('cy'));
+
+    ui.update({ dayFraction: 0 });
+    ui.flush();
+    const midnightPhaseY = Number(phase?.getAttribute('cy'));
+    expect(noonPhaseY).not.toBeCloseTo(midnightPhaseY, 1);
+
+    // Collapsing hides cleanly again.
+    btn?.click();
+    expect(btn?.getAttribute('aria-expanded')).toBe('false');
+    expect(box?.hidden).toBe(true);
   });
 });

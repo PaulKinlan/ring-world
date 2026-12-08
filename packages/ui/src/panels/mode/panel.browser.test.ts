@@ -59,7 +59,15 @@ describe('mode', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft' }));
     expect(maxBtn?.getAttribute('aria-pressed')).toBe('false');
 
-    const hopIds = ['ground', 'up-200m', 'up-5km', 'orbit-50km', 'fwd-10km', 'fwd-500km'] as const;
+    const hopIds = [
+      'ground',
+      'up-200m',
+      'ridge-2km',
+      'up-5km',
+      'orbit-50km',
+      'fwd-10km',
+      'fwd-500km',
+    ] as const;
     for (const id of hopIds) {
       const btn = panel('mode').querySelector<HTMLButtonElement>(`button[data-hop="${id}"]`);
       expect(btn).not.toBeNull();
@@ -70,10 +78,71 @@ describe('mode', () => {
     expect(api.callsOf('debugHop')).toEqual(hopIds.map((id) => [id]));
   });
 
+  it('updates the inline altitude, speed, and sector readout chip in place across states', () => {
+    const { panel, ui } = mountFake({
+      initial: fakeState({ mode: 'walk', altitudeM: 12 }),
+    });
+    const modePanel = panel('mode');
+    const readout = modePanel.querySelector<HTMLElement>('[data-role="mode-readout"]');
+    expect(readout).not.toBeNull();
+    expect(readout?.hidden).toBe(false);
+    expect(readout?.getAttribute('data-mode')).toBe('walk');
+    expect(readout?.textContent).toBe('kalo · 12 m');
+
+    ui.update({ mode: 'fly', altitudeM: 2_450, speedMps: 0, flySpeedLog10: 3 });
+    ui.flush();
+    expect(modePanel.querySelector('[data-role="mode-readout"]')).toBe(readout);
+    expect(readout?.getAttribute('data-mode')).toBe('fly');
+    expect(readout?.textContent).toBe('1.0 km/s · h 2.5 km · kalo');
+
+    ui.update({ altitudeM: 50_000, speedMps: 12_400 });
+    ui.flush();
+    expect(modePanel.querySelector('[data-role="mode-readout"]')).toBe(readout);
+    expect(readout?.textContent).toBe('12 km/s · h 50.0 km · kalo');
+
+    ui.toggleCleanView?.(true);
+    expect(readout?.closest('.aw-clean')).not.toBeNull();
+  });
+
+  it('steps fly speed with /10 and 10x chips, clamps [0, 6], and delegates after manual wheel nudge', () => {
+    const stepCalls: (-1 | 1)[] = [];
+    const { panel, api, ui } = mountFake({
+      initial: fakeState({ mode: 'fly', altitudeM: 200, speedMps: 0, flySpeedLog10: 5 }),
+      adjustFlySpeedDecade(delta) {
+        stepCalls.push(delta);
+      },
+    });
+    const modePanel = panel('mode');
+    const downBtn = modePanel.querySelector<HTMLButtonElement>('button[data-speed-step="-1"]');
+    const upBtn = modePanel.querySelector<HTMLButtonElement>('button[data-speed-step="1"]');
+    const readout = modePanel.querySelector<HTMLElement>('[data-role="mode-readout"]');
+    expect(downBtn?.textContent).toBe('/10');
+    expect(upBtn?.textContent).toBe('10×');
+
+    upBtn?.focus();
+    upBtn?.click();
+    expect(document.activeElement).not.toBe(upBtn);
+    upBtn?.click(); // clamped at 10^6
+    downBtn?.click(); // back to 10^5
+    expect(api.callsOf('setFlySpeedLog10')).toEqual([[6], [6], [5]]);
+    expect(
+      modePanel.querySelector('button[data-speed-log10="5"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(readout?.textContent).toBe('100 km/s · h 200 m · kalo');
+
+    // Manual wheel input clears known preset so subsequent steppers delegate relative notches.
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+    ui.flush();
+    upBtn?.click();
+    downBtn?.click();
+    expect(stepCalls).toEqual([1, -1]);
+  });
+
   it('omits fly tools when neither optional callback is supplied', () => {
     const { panel } = mountFake({
       initial: fakeState({ mode: 'fly' }),
       setFlySpeedLog10: undefined,
+      adjustFlySpeedDecade: undefined,
       debugHop: undefined,
     });
     expect(panel('mode').querySelector('[data-role="fly-tools"]')).toBeNull();
