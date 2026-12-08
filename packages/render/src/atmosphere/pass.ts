@@ -155,6 +155,7 @@ export class AtmospherePass implements RenderPass {
   readonly order = PASS_ORDER.atmosphere;
 
   #device: GPUDevice | null = null;
+  #initToken = 0;
   #lutPipeline: GPURenderPipeline | null = null;
   #lutLayout: GPUBindGroupLayout | null = null;
   #lutBindGroup: GPUBindGroup | null = null;
@@ -274,6 +275,8 @@ export class AtmospherePass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
     this.#device = device;
     this.#lutDirty = true;
     this.#blendedDirty = true;
@@ -335,7 +338,7 @@ export class AtmospherePass implements RenderPass {
       label: 'atmosphere lut',
       code: ATMOS_LUT_SHADER_WGSL,
     });
-    this.#lutPipeline = await device.createRenderPipelineAsync({
+    const lutPipeline = await device.createRenderPipelineAsync({
       label: 'atmosphere lut',
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.#lutLayout] }),
       vertex: { module: lutModule, entryPoint: 'vs' },
@@ -346,7 +349,8 @@ export class AtmospherePass implements RenderPass {
       },
       primitive: { topology: 'triangle-list' },
     });
-    if (this.#device !== device) return;
+    if (this.#initToken !== token) return;
+    this.#lutPipeline = lutPipeline;
 
     // Pre-blend twilight scatter pass (runs only when warmth > 1e-4 and changed by > 5e-4)
     // so the screen shader always performs a single scatter texture fetch with zero warmth branch.
@@ -376,7 +380,7 @@ export class AtmospherePass implements RenderPass {
       label: 'atmosphere scatter blend',
       code: SCATTER_BLEND_WGSL,
     });
-    this.#blendPipeline = await device.createRenderPipelineAsync({
+    const blendPipeline = await device.createRenderPipelineAsync({
       label: 'atmosphere scatter blend',
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.#blendLayout] }),
       vertex: { module: blendModule, entryPoint: 'vs' },
@@ -387,7 +391,8 @@ export class AtmospherePass implements RenderPass {
       },
       primitive: { topology: 'triangle-list' },
     });
-    if (this.#device !== device) return;
+    if (this.#initToken !== token) return;
+    this.#blendPipeline = blendPipeline;
 
     // 2. Full-screen aerial perspective pipeline (order 300). Attaches depthView read-only for
     //    hardware early-Z rejection of depth == 0 sky while keeping binding 2 readable as texture_depth_2d.
@@ -437,7 +442,7 @@ export class AtmospherePass implements RenderPass {
         device.createRenderPipelineAsync(this.#pipelineDescriptor(module, pipelineLayout, key)),
       ),
     );
-    if (this.#device !== device) return;
+    if (this.#initToken !== token) return;
     for (let i = 0; i < PRECOMPILED_ATMOS_KEYS.length; i++) {
       const key = PRECOMPILED_ATMOS_KEYS[i];
       const pipeline = compiled[i];
@@ -733,6 +738,7 @@ export class AtmospherePass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#lutParamsBuffer?.destroy();
     this.#blendParamsBuffer?.destroy();
     this.#paramsBuffer?.destroy();
@@ -751,6 +757,12 @@ export class AtmospherePass implements RenderPass {
     this.#dayScatterView = null;
     this.#warmDeltaView = null;
     this.#blendedScatterView = null;
+    this.#lutAttachments[0].view = undefined as unknown as GPUTextureView;
+    this.#lutAttachments[1].view = undefined as unknown as GPUTextureView;
+    this.#lutAttachments[2].view = undefined as unknown as GPUTextureView;
+    this.#blendAttachment.view = undefined as unknown as GPUTextureView;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#lutPipeline = null;
     this.#lutLayout = null;
     this.#lutBindGroup = null;

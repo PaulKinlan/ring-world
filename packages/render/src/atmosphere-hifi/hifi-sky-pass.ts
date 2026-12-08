@@ -96,6 +96,7 @@ export class HifiSkyPass implements RenderPass {
 
   readonly #prepare: AtmosphereHifiPass;
   #device: GPUDevice | null = null;
+  #initToken = 0;
   #shaderModule: GPUShaderModule | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
   // Specialized single-draw pipelines indexed by `(lightKind * 3 + starMode) * 2 + (insideAir ? 1 : 0)`.
@@ -144,6 +145,8 @@ export class HifiSkyPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
     this.#device = device;
     this.#layout = device.createBindGroupLayout({
       label: 'hifi-sky',
@@ -187,6 +190,7 @@ export class HifiSkyPass implements RenderPass {
       device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 1, true)),
       device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, true)),
     ]);
+    if (this.#initToken !== token) return;
     this.#pipelines[this.#slot(initKind, 2, false)] = gen;
     this.#pipelines[this.#slot(initKind, 0, true)] = s0;
     this.#pipelines[this.#slot(initKind, 1, true)] = s1;
@@ -542,6 +546,7 @@ export class HifiSkyPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#pipelines.fill(null);
     this.#shaderModule = null;
     this.#pipelineLayout = null;
@@ -553,11 +558,18 @@ export class HifiSkyPass implements RenderPass {
     this.#heightsTex = null;
     this.#albedoView = null;
     this.#heightsView = null;
+    this.#albedoShadow = null;
+    this.#hasExternalOverview = false;
+    this.#overviewW = 1024;
+    this.#overviewH = 32;
+    this.#overviewMaxMip = 0;
     this.#overviewSampler = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundSkyView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }
 }

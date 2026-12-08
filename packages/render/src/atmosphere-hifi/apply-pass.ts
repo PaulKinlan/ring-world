@@ -23,6 +23,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
 
   readonly #prepare: AtmosphereHifiPass;
   #device: GPUDevice | null = null;
+  #initToken = 0;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -56,6 +57,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
     this.#device = device;
     this.#layout = device.createBindGroupLayout({
       label: 'atmo-hifi apply',
@@ -84,7 +87,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       label: 'atmo-hifi apply',
       code: HIFI_APPLY_SHADER_WGSL,
     });
-    this.#pipeline = await device.createRenderPipelineAsync({
+    const pipeline = await device.createRenderPipelineAsync({
       label: 'atmo-hifi apply',
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
       vertex: { module: mod, entryPoint: 'vs' },
@@ -108,6 +111,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       },
       primitive: { topology: 'triangle-list' },
     });
+    if (this.#initToken !== token) return;
+    this.#pipeline = pipeline;
   }
 
   setRing(_ring: RingSpec): void {
@@ -157,6 +162,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#pipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
@@ -164,6 +170,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     this.#boundDepthView = null;
     this.#boundFroxelView = null;
     this.#boundSkyView = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }
 }

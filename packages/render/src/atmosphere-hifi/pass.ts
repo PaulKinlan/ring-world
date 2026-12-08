@@ -63,6 +63,7 @@ export class AtmosphereHifiPass implements RenderPass {
   readonly order = PASS_ORDER.prepare;
 
   #device: GPUDevice | null = null;
+  #initToken = 0;
   #dials: HifiArtDials = { ...DEFAULT_HIFI_ART_DIALS };
   #tierOverride: QualityLevel | null = null;
   #enabled = true;
@@ -170,19 +171,20 @@ export class AtmosphereHifiPass implements RenderPass {
   }
 
   setDials(dials: Partial<HifiArtDials>): void {
-    const next: HifiArtDials = {
-      hazeScale: dials.hazeScale ?? this.#dials.hazeScale,
-      archBrightness: dials.archBrightness ?? this.#dials.archBrightness,
-    };
-    if (
-      next.hazeScale !== this.#dials.hazeScale ||
-      next.archBrightness !== this.#dials.archBrightness
-    ) {
+    const nextHaze =
+      dials.hazeScale !== undefined && Number.isFinite(dials.hazeScale)
+        ? Math.max(0, dials.hazeScale)
+        : this.#dials.hazeScale;
+    const nextArch =
+      dials.archBrightness !== undefined && Number.isFinite(dials.archBrightness)
+        ? Math.max(0, dials.archBrightness)
+        : this.#dials.archBrightness;
+    if (nextHaze !== this.#dials.hazeScale || nextArch !== this.#dials.archBrightness) {
       this.#lutDirty = true;
       this.#skyViewDirty = true;
       this.#skyLightDirty = true;
+      this.#dials = { hazeScale: nextHaze, archBrightness: nextArch };
     }
-    this.#dials = next;
   }
 
   setTierOverride(tier: QualityLevel | null): void {
@@ -249,6 +251,8 @@ export class AtmosphereHifiPass implements RenderPass {
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
     this.#device = device;
     this.#lutDirty = true;
     this.#skyViewDirty = true;
@@ -327,12 +331,13 @@ export class AtmosphereHifiPass implements RenderPass {
       label: 'atmo-hifi trans',
       code: HIFI_TRANS_SHADER_WGSL,
     });
-    this.#transPipe = await device.createComputePipelineAsync({
+    const transPipe = await device.createComputePipelineAsync({
       label: 'atmo-hifi trans',
       layout: device.createPipelineLayout({ bindGroupLayouts: [transLayout] }),
       compute: { module: transMod, entryPoint: 'buildTransmittance' },
     });
-    if (this.#device !== device) return;
+    if (this.#initToken !== token) return;
+    this.#transPipe = transPipe;
     this.#transBG = device.createBindGroup({
       label: 'atmo-hifi trans',
       layout: transLayout,
@@ -357,12 +362,13 @@ export class AtmosphereHifiPass implements RenderPass {
       ],
     });
     const msMod = device.createShaderModule({ label: 'atmo-hifi ms', code: HIFI_MS_SHADER_WGSL });
-    this.#msPipe = await device.createComputePipelineAsync({
+    const msPipe = await device.createComputePipelineAsync({
       label: 'atmo-hifi ms',
       layout: device.createPipelineLayout({ bindGroupLayouts: [msLayout] }),
       compute: { module: msMod, entryPoint: 'buildMultiScatter' },
     });
-    if (this.#device !== device) return;
+    if (this.#initToken !== token) return;
+    this.#msPipe = msPipe;
     this.#msBG = device.createBindGroup({
       label: 'atmo-hifi ms',
       layout: msLayout,
@@ -393,12 +399,13 @@ export class AtmosphereHifiPass implements RenderPass {
       label: 'atmo-hifi skyview',
       code: HIFI_SKYVIEW_SHADER_WGSL,
     });
-    this.#skyViewPipe = await device.createComputePipelineAsync({
+    const skyViewPipe = await device.createComputePipelineAsync({
       label: 'atmo-hifi skyview',
       layout: device.createPipelineLayout({ bindGroupLayouts: [svLayout] }),
       compute: { module: svMod, entryPoint: 'buildSkyView' },
     });
-    if (this.#device !== device) return;
+    if (this.#initToken !== token) return;
+    this.#skyViewPipe = skyViewPipe;
     this.#skyViewBG = device.createBindGroup({
       label: 'atmo-hifi skyview',
       layout: svLayout,
@@ -427,12 +434,13 @@ export class AtmosphereHifiPass implements RenderPass {
       label: 'atmo-hifi skylight',
       code: HIFI_SKYLIGHT_SHADER_WGSL,
     });
-    this.#skyLightPipe = await device.createComputePipelineAsync({
+    const skyLightPipe = await device.createComputePipelineAsync({
       label: 'atmo-hifi skylight',
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.#skyLightLayout] }),
       compute: { module: slMod, entryPoint: 'integrateSkyLight' },
     });
-    if (this.#device !== device) return;
+    if (this.#initToken !== token) return;
+    this.#skyLightPipe = skyLightPipe;
 
     // 5. 3D Froxel compute pipeline (512 ray-column threads marching front-to-back)
     this.#froxelLayout = device.createBindGroupLayout({
@@ -454,11 +462,13 @@ export class AtmosphereHifiPass implements RenderPass {
       label: 'atmo-hifi froxel',
       code: HIFI_FROXEL_SHADER_WGSL,
     });
-    this.#froxelPipe = await device.createComputePipelineAsync({
+    const froxelPipe = await device.createComputePipelineAsync({
       label: 'atmo-hifi froxel',
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.#froxelLayout] }),
       compute: { module: froxMod, entryPoint: 'buildFroxel' },
     });
+    if (this.#initToken !== token) return;
+    this.#froxelPipe = froxelPipe;
   }
 
   #ensureFroxelTexture(device: GPUDevice, cfg: HifiAtmosTierSettings): boolean {
@@ -700,18 +710,25 @@ export class AtmosphereHifiPass implements RenderPass {
             })
             .then(() => {
               if (this.#device !== device || this.#skyLightStaging !== staging) return;
-              const f32 = new Float32Array(staging.getMappedRange());
-              this.#skyLightSample = {
-                up: [f32[0] ?? 0, f32[1] ?? 0, f32[2] ?? 0],
-                side: [f32[4] ?? 0, f32[5] ?? 0, f32[6] ?? 0],
-                down: [f32[8] ?? 0, f32[9] ?? 0, f32[10] ?? 0],
-                sunAtCam: [f32[12] ?? 0, f32[13] ?? 0, f32[14] ?? 0],
-              };
-              staging.unmap();
+              try {
+                const f32 = new Float32Array(staging.getMappedRange());
+                this.#skyLightSample = {
+                  up: [f32[0] ?? 0, f32[1] ?? 0, f32[2] ?? 0],
+                  side: [f32[4] ?? 0, f32[5] ?? 0, f32[6] ?? 0],
+                  down: [f32[8] ?? 0, f32[9] ?? 0, f32[10] ?? 0],
+                  sunAtCam: [f32[12] ?? 0, f32[13] ?? 0, f32[14] ?? 0],
+                };
+              } finally {
+                try {
+                  staging.unmap();
+                } catch {
+                  // Buffer may already be destroyed or unmapped on device loss.
+                }
+              }
             })
             .catch(() => {})
             .finally(() => {
-              if (this.#device === device) this.#readbackPending = false;
+              if (this.#skyLightStaging === staging) this.#readbackPending = false;
             });
         });
       }
@@ -728,6 +745,7 @@ export class AtmosphereHifiPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#paramsBuffer?.destroy();
     this.#skyLightBuffer?.destroy();
     this.#skyLightStaging?.destroy();

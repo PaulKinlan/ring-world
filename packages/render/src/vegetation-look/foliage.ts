@@ -69,8 +69,9 @@ function foliageHash3(ix: number, iy: number, iz: number): number {
 }
 
 function wrapCoord(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   const w = v - Math.floor(v * INV_CLUMP_PERIOD) * CLUMP_PERIOD;
-  return w >= CLUMP_PERIOD || w < 0 ? 0 : w;
+  return Number.isFinite(w) && w >= 0 && w < CLUMP_PERIOD ? w : 0;
 }
 
 function foliageNoise3(px: number, py: number, pz: number): number {

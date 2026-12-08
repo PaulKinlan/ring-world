@@ -22,8 +22,9 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function wrapPeriod(v: number, period: number, invPeriod: number): number {
+  if (!Number.isFinite(v)) return 0;
   const w = v - Math.floor(v * invPeriod) * period;
-  return w >= period || w < 0 ? 0 : w;
+  return Number.isFinite(w) && w >= 0 && w < period ? w : 0;
 }
 
 /**
