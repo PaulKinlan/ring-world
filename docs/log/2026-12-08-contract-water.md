@@ -3,7 +3,7 @@
 Planning thread (Claude). Additive `@arcward/core` change from `docs/tasks/contract-water.md`.
 
 - New `packages/core/src/water.ts`: `WaterKind`, `WaterSample`, the `Water` seam
-  (`waterAt(ts0, s, u)`), `WATER_KIND_IDS` (none 0, sea 1, lake 2, river 3, stream 4,
+  (`waterAt(ts0, s, u)`, the place given as for `Ground.heightAt`: level-0 tile index, offset in it, metres across), `WATER_KIND_IDS` (none 0, sea 1, lake 2, river 3, stream 4,
   groundwater 5; stable, only add), `WATER_FLOW_STEP_MPS = 0.05` and
   `quantiseWaterFlow` / `dequantiseWaterFlow` (clamped to ±127, NaN stored as 0), so worldgen
   and render pack and unpack `TileData.waterFlow` the same way.

@@ -28,7 +28,10 @@ export interface WaterSample {
 
 /**
  * The water service seam, beside `Ground`: sim, survey, audio and life ask a Water, never
- * worldgen. `ts0` is the tick time, as for `Ground`; `s` and `u` are ring metres.
+ * worldgen. The place is given as for `Ground.heightAt` and `RingPos`: `ts0` is the whole
+ * level-0 tile index along the ring, `s` the offset inside that tile in metres
+ * (0 <= s < 64), `u` metres across from the centre line. The sample is of the water as
+ * generated; it does not vary with time (weather-driven levels are open, WA5).
  */
 export interface Water {
   waterAt(ts0: number, s: number, u: number): WaterSample;
