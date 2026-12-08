@@ -1,0 +1,240 @@
+// Typed messages over one port, with id-matched request/response (docs/design/14,
+// "How threads talk"). Game code uses this and never touches postMessage directly, so a
+// WebSocket can later carry the same messages.
+//
+// Rules:
+// - One Channel per port end. Two Channels on the same port would share reply ids.
+// - `send` allocates nothing beyond the message you pass.
+// - `request` adds a numeric `rid` field to the message object it sends (no copy is made).
+// - In development builds every incoming message is checked for `v === 1` and a known
+//   `type`; the check is removed from production builds.
+import { PROTOCOL_VERSION } from '@arcward/core';
+import { errorText, listen, type PortLike, RemoteError, TimeoutError } from './port.ts';
+
+type Msg = { type: string };
+type Handler = (msg: never) => void;
+
+/** Reserved message type for replies to `request`. */
+export const REPLY_TYPE = '$reply';
+
+interface Reply {
+  v: 1;
+  type: typeof REPLY_TYPE;
+  re: number;
+  ok: boolean;
+  value?: unknown;
+  error?: string;
+}
+
+interface Pending {
+  resolve(v: unknown): void;
+  reject(e: unknown): void;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  signal: AbortSignal | undefined;
+  onAbort: (() => void) | undefined;
+}
+
+export interface ChannelOptions {
+  /** Every message type this end may receive. Checked in development builds only. */
+  types?: readonly string[];
+  /** Called for malformed or unknown messages (development) and handler errors. Default console.error. */
+  onError?(error: Error, data: unknown): void;
+}
+
+export interface RequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+/** Marks a handle() result whose parts should be transferred, not copied. */
+export class Transfer<T> {
+  readonly value: T;
+  readonly transfer: Transferable[];
+  constructor(value: T, transfer: Transferable[]) {
+    this.value = value;
+    this.transfer = transfer;
+  }
+}
+export function withTransfer<T>(value: T, transfer: Transferable[]): Transfer<T> {
+  return new Transfer(value, transfer);
+}
+
+export class Channel<In extends Msg, Out extends Msg> {
+  readonly #port: PortLike;
+  readonly #handlers = new Map<string, Handler[]>();
+  readonly #pending = new Map<number, Pending>();
+  readonly #types: ReadonlySet<string> | undefined;
+  readonly #onError: (error: Error, data: unknown) => void;
+  readonly #unlisten: () => void;
+  #nextId = 1;
+  #closed = false;
+
+  constructor(port: PortLike, opts: ChannelOptions = {}) {
+    this.#port = port;
+    this.#types = opts.types ? new Set(opts.types) : undefined;
+    this.#onError = opts.onError ?? ((e, d) => console.error('[transport]', e, d));
+    this.#unlisten = listen(port, this.#onMessage);
+  }
+
+  send(msg: Out, transfer?: Transferable[]): void {
+    if (transfer) this.#port.postMessage(msg, transfer);
+    else this.#port.postMessage(msg);
+  }
+
+  on<T extends In['type']>(type: T, fn: (msg: Extract<In, { type: T }>) => void): () => void {
+    let list = this.#handlers.get(type);
+    if (!list) {
+      list = [];
+      this.#handlers.set(type, list);
+    }
+    list.push(fn as Handler);
+    return () => {
+      const l = this.#handlers.get(type);
+      if (!l) return;
+      const i = l.indexOf(fn as Handler);
+      if (i >= 0) l.splice(i, 1);
+    };
+  }
+
+  /** Sends `msg` and waits for the other side to `reply` (or `handle`) it. */
+  request<R>(msg: Out, transfer?: Transferable[], opts: RequestOptions = {}): Promise<R> {
+    const { signal, timeoutMs } = opts;
+    if (this.#closed) return Promise.reject(new Error('channel closed'));
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const id = this.#nextId++;
+    (msg as Out & { rid: number }).rid = id;
+    return new Promise<R>((resolve, reject) => {
+      const p: Pending = {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer: undefined,
+        signal,
+        onAbort: undefined,
+      };
+      if (timeoutMs !== undefined) {
+        p.timer = setTimeout(() => {
+          this.#settle(id);
+          reject(new TimeoutError(`request '${msg.type}' timed out after ${timeoutMs} ms`));
+        }, timeoutMs);
+      }
+      if (signal) {
+        p.onAbort = () => {
+          this.#settle(id);
+          reject(signal.reason);
+        };
+        signal.addEventListener('abort', p.onAbort, { once: true });
+      }
+      this.#pending.set(id, p);
+      this.send(msg, transfer);
+    });
+  }
+
+  /** Answers a message that came from `request`. Does nothing if it was a plain `send`. */
+  reply(req: In, value: unknown, transfer?: Transferable[]): void {
+    const re = (req as In & { rid?: number }).rid;
+    if (typeof re !== 'number') return;
+    const r: Reply = { v: PROTOCOL_VERSION, type: REPLY_TYPE, re, ok: true, value };
+    this.#port.postMessage(r, transfer ?? []);
+  }
+
+  /** Like `on`, but the handler's return value (or thrown error) goes back as the reply. */
+  handle<T extends In['type']>(
+    type: T,
+    fn: (msg: Extract<In, { type: T }>) => unknown,
+  ): () => void {
+    return this.on(type, (msg) => {
+      const re = (msg as { rid?: number }).rid;
+      let out: unknown;
+      try {
+        out = fn(msg);
+      } catch (e) {
+        this.#replyError(re, e);
+        return;
+      }
+      if (out instanceof Promise)
+        out.then(
+          (v) => this.#replyValue(msg, v),
+          (e) => this.#replyError(re, e),
+        );
+      else this.#replyValue(msg, out);
+    });
+  }
+
+  /** Stops listening and rejects every outstanding request. */
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#unlisten();
+    for (const [id, p] of this.#pending) {
+      this.#settle(id);
+      p.reject(new Error('channel closed'));
+    }
+  }
+
+  /** Requests still waiting for a reply. */
+  get pending(): number {
+    return this.#pending.size;
+  }
+
+  #replyValue(msg: In, v: unknown): void {
+    if (v instanceof Transfer) this.reply(msg, v.value, v.transfer);
+    else this.reply(msg, v);
+  }
+
+  #replyError(re: number | undefined, e: unknown): void {
+    if (typeof re !== 'number') {
+      this.#onError(e instanceof Error ? e : new Error(String(e)), undefined);
+      return;
+    }
+    const r: Reply = { v: PROTOCOL_VERSION, type: REPLY_TYPE, re, ok: false, error: errorText(e) };
+    this.#port.postMessage(r);
+  }
+
+  #settle(id: number): Pending | undefined {
+    const p = this.#pending.get(id);
+    if (!p) return undefined;
+    this.#pending.delete(id);
+    if (p.timer !== undefined) clearTimeout(p.timer);
+    if (p.signal && p.onAbort) p.signal.removeEventListener('abort', p.onAbort);
+    return p;
+  }
+
+  readonly #onMessage = (ev: MessageEvent): void => {
+    const m = ev.data as { v?: unknown; type?: unknown } | null;
+    if (import.meta.env.DEV) {
+      if (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION) {
+        this.#onError(new Error(`message without v: ${PROTOCOL_VERSION}`), m);
+        return;
+      }
+      if (typeof m.type !== 'string') {
+        this.#onError(new Error('message without a string type'), m);
+        return;
+      }
+      if (m.type !== REPLY_TYPE && this.#types && !this.#types.has(m.type)) {
+        this.#onError(new Error(`unknown message type '${m.type}'`), m);
+        return;
+      }
+    }
+    if (m === null || typeof m !== 'object') return;
+    if (m.type === REPLY_TYPE) {
+      const r = m as Reply;
+      const p = this.#settle(r.re);
+      if (!p) return; // timed out, aborted or closed: drop it
+      if (r.ok) p.resolve(r.value);
+      else p.reject(new RemoteError(r.error ?? 'remote error'));
+      return;
+    }
+    const list = this.#handlers.get(m.type as string);
+    if (!list || list.length === 0) {
+      if (import.meta.env.DEV) this.#onError(new Error(`no handler for '${String(m.type)}'`), m);
+      return;
+    }
+    for (let i = 0; i < list.length; i++) {
+      try {
+        (list[i] as (msg: unknown) => void)(m);
+      } catch (e) {
+        this.#onError(e instanceof Error ? e : new Error(String(e)), m);
+      }
+    }
+  };
+}
