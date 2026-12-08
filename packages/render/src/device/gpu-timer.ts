@@ -118,6 +118,13 @@ export class GpuTimer {
     rb.state = 1;
   }
 
+  /** Forgets this frame (it will not be submitted). */
+  abort(): void {
+    if (this.#current?.state === 1) this.#current.state = 0;
+    this.#current = null;
+    this.#marks = 0;
+  }
+
   /** Starts the readback. Call after queue.submit(). */
   afterSubmit(): void {
     const rb = this.#current;

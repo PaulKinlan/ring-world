@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from './passes.ts';
+import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { MAX_RECOVERIES, Renderer } from './renderer.ts';
 import { captureFrame, FakeView } from './testing.ts';
 
@@ -149,6 +149,52 @@ describe('Renderer (WebGPU)', () => {
     await waitFor(() => fatal() !== '');
     expect(fatal()).toMatch(/lost 4 times/);
     expect(r.device).toBe(null);
+  });
+
+  it('drops a pass that throws, abandons that frame, and keeps drawing', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    let encodes = 0;
+    const bad: PassEntry = {
+      id: 'bad',
+      module: {
+        default: () => ({
+          name: 'bad',
+          order: 150,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            encodes++;
+            // Throw with a render pass still open, as a buggy pass would.
+            ctx.encoder.beginRenderPass({
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+            });
+            throw new Error('boom');
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 3, h: 10, pitch: -0.35 }, true);
+    const flags = new Set(['debug-grid']);
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags,
+      quality: 'low',
+      passes: [...enabledPasses(discoverPasses(), flags), bad],
+      view,
+    });
+    made.push(r);
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.length === 2);
+    r.frame();
+    expect(encodes).toBe(1);
+    expect(r.stats.passes).toEqual(['debug']);
+    expect(r.stats.frames).toBe(0); // abandoned
+    const d = await pixels(r);
+    expect(r.stats.frames).toBe(1);
+    expect(px(d, W / 2, H - 3).some((c) => c > 0)).toBe(true);
   });
 
   it('keeps CPU time per frame small', async (t) => {

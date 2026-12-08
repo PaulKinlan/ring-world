@@ -20,9 +20,8 @@ describe('viewProjection', () => {
     expect(project(m, 10, 0, 0)[2]).toBeCloseTo(NEAR_M / 10, 9);
   });
 
-  it('has +u on the left of the screen and up on top', () => {
-    // yaw grows toward +u, so with x = s forward and z up, +u is to the left (right-handed).
-    expect(project(m, 10, 5, 0)[0]).toBeLessThan(0);
+  it('has +u on the right of the screen and up on top (pointer right turns toward +u)', () => {
+    expect(project(m, 10, 5, 0)[0]).toBeGreaterThan(0);
     expect(project(m, 10, 0, 5)[1]).toBeGreaterThan(0);
   });
 
@@ -31,6 +30,9 @@ describe('viewProjection', () => {
     const c = project(turned, 0, 10, 0);
     expect(c[0]).toBeCloseTo(0, 9);
     expect(c[2]).toBeCloseTo(NEAR_M / 10, 9);
+    // A little more yaw moves a point straight ahead to the left of the screen.
+    const more = viewProjection(Math.PI / 2 + 0.1, 0, Math.PI / 2, 1, mat4());
+    expect(project(more, 0, 10, 0)[0]).toBeLessThan(0);
     const up = viewProjection(0, 0.5, Math.PI / 2, 1, mat4());
     const p = project(up, 10 * Math.cos(0.5), 0, 10 * Math.sin(0.5));
     expect(p[0]).toBeCloseTo(0, 9);

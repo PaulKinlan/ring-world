@@ -20,7 +20,7 @@ export function mat4(): Mat4 {
 
 /**
  * View-projection for a camera at the origin looking along yaw and pitch.
- * yaw 0 looks along +s and turns toward +u as it grows; pitch up is positive (core coords.ts).
+ * yaw 0 looks along +s and turns toward +u (to the right) as it grows; pitch up is positive.
  */
 export function viewProjection(
   yaw: number,
@@ -33,16 +33,20 @@ export function viewProjection(
   const sy = Math.sin(yaw);
   const cp = Math.cos(pitch);
   const sp = Math.sin(pitch);
-  // Forward, right and up in the local frame. right = forward x Z, up = right x forward.
+  // Forward, right and up in the local frame. Core's look convention (view-snapshot.ts:
+  // pointer right turns toward +u) puts +u on the right when facing +s, so the frame as
+  // seen is left-handed: right = (-sin yaw, cos yaw, 0), up = forward x right. The view
+  // matrix therefore mirrors, and front faces wind clockwise on screen (decision
+  // 2026-12-08-render-pass-conventions).
   const fx = cp * cy;
   const fy = cp * sy;
   const fz = sp;
-  const rx = sy;
-  const ry = -cy;
+  const rx = -sy;
+  const ry = cy;
   // rz = 0
-  const ux = ry * fz;
-  const uy = -rx * fz;
-  const uz = rx * fy - ry * fx;
+  const ux = -sp * cy;
+  const uy = -sp * sy;
+  const uz = cp;
   const f = 1 / Math.tan(fovY / 2);
   const fa = f / aspect;
   // Rows of P * V, where V has rows (right, up, -forward) and P is the reversed infinite

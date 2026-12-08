@@ -141,8 +141,9 @@ setInterval(() => {
   view.set({
     ts0,
     s: absS - ts0 * TILE_BASE_M,
-    u: 20 * Math.sin(t * 0.2),
-    h: camH + 2 * Math.sin(t * 0.5),
+    // Still: no drift at all, so GPU timing samples one view.
+    u: speed === 0 ? 0 : 20 * Math.sin(t * 0.2),
+    h: speed === 0 ? camH : camH + 2 * Math.sin(t * 0.5),
     yaw,
     pitch,
     timeS: t,

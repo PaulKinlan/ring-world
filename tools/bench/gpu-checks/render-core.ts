@@ -211,9 +211,19 @@ async function heapCheck(page: import('playwright').Page): Promise<void> {
       () =>
         (globalThis as unknown as { __wb: { stats(): WbState } }).__wb.stats().stats?.frames ?? 0,
     );
+  // Warm up first, so the JIT has optimised the frame code (interpreted code boxes every
+  // float it stores). A small window keeps frames quick on slow and software GPUs.
+  await page.setViewportSize({ width: 320, height: 180 });
+  const warm = (await frames()) + 1500;
+  while ((await frames()) < warm) await page.waitForTimeout(500);
   await send('HeapProfiler.enable');
   await send('HeapProfiler.collectGarbage');
-  await send('HeapProfiler.startSampling', { samplingInterval: 32 });
+  // Count short-lived objects too: per-frame garbage is what we are looking for.
+  await send('HeapProfiler.startSampling', {
+    samplingInterval: 32,
+    includeObjectsCollectedByMajorGC: true,
+    includeObjectsCollectedByMinorGC: true,
+  });
   const f0 = await frames();
   while ((await frames()) < f0 + 600) await page.waitForTimeout(250);
   const n = (await frames()) - f0;
@@ -249,4 +259,5 @@ async function heapCheck(page: import('playwright').Page): Promise<void> {
   for (const [k, v] of [...sites].sort((a, b) => b[1] - a[1]).slice(0, 12))
     log(`| ${k} | ${(v / n).toFixed(1)} |`);
   log('');
+  await page.setViewportSize({ width: 1920, height: 1080 });
 }

@@ -96,6 +96,10 @@ export function startRenderWorker(scope: WorkerScope): RenderWorker {
     });
     try {
       const gpu = await r.start();
+      if (stopped) {
+        r.destroy();
+        return;
+      }
       renderer = r;
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
@@ -127,6 +131,7 @@ export function startRenderWorker(scope: WorkerScope): RenderWorker {
     get renderer() {
       return renderer;
     },
+    /** Stops drawing and releases the GPU, also if called while the device is being created. */
     stop() {
       stopped = true;
       renderer?.destroy();

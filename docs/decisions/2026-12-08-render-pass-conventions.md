@@ -20,6 +20,9 @@ depend on them.
    own render passes with `loadOp: 'load'` and `depthCompare: 'greater'` (reversed Z).
 3. **Camera-relative.** `viewProj` has no translation: the camera is at the origin of the
    local frame (x = +s, y = +u, z = up). Reversed Z with an infinite far plane, near 0.05 m.
+   Core's look convention (pointer right turns toward +u) puts +u on the right when facing
+   +s, so the frame as seen is left-handed and the view matrix mirrors: **front faces wind
+   clockwise on screen** (`frontFace: 'cw'` when culling back faces).
 4. **GPU timing without the passes' help.** The core writes a timestamp in an empty compute
    pass before each pass and after the last, so passes need no timestamp code; GPU time per
    pass lands in `obs.hist('gpu.<pass name>')`.

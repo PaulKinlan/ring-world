@@ -93,7 +93,9 @@ export class Renderer {
   readonly #opts: RendererOptions;
   readonly #entries: readonly PassEntry[];
   readonly #targets = new SceneTargets();
-  readonly #snap: ViewState = emptyViewState();
+  #snap: ViewState = emptyViewState();
+  /** Read target: promoted to #snap only when the seqlock read succeeds. */
+  #stage: ViewState = emptyViewState();
   readonly #input: InputState = emptyInputState();
   readonly #toCamera = new Float64Array(3);
   readonly #commands: GPUCommandBuffer[] = [];
@@ -183,7 +185,8 @@ export class Renderer {
     this.#ring = ring;
     if (!this.#gpu) return;
     if (first) void this.#initPasses(this.#setupGen);
-    else for (const p of this.#passes) this.#guard(p, () => p.setRing(ring), 'setRing');
+    // A copy: a pass that throws is removed from #passes while we go round.
+    else for (const p of this.#passes.slice()) this.#guard(p, () => p.setRing(ring), 'setRing');
   }
 
   setQuality(q: Quality): void {
@@ -222,7 +225,10 @@ export class Renderer {
 
     // 1. Snapshots.
     const view = this.#opts.view;
-    if (view?.read(readView, this.#snap)) {
+    if (view?.read(readView, this.#stage)) {
+      const s = this.#snap;
+      this.#snap = this.#stage;
+      this.#stage = s;
       if (this.#snap.tick !== this.#lastTick) {
         this.#lastTick = this.#snap.tick;
         this.#tickArrivalMs = nowMs;
@@ -296,8 +302,11 @@ export class Renderer {
           try {
             p.encode(ctx);
           } catch (e) {
+            // The encoder may be locked inside the pass's render pass, and the pass's
+            // resources are referenced: abandon this frame unsubmitted, drop the pass.
+            timer.abort();
             this.#dropPass(p, e, 'encode');
-            i--;
+            return;
           }
         }
       }
@@ -414,11 +423,12 @@ export class Renderer {
       return;
     }
     made.sort((a, b) => a.order - b.order);
+    // Install first, so a pass that throws in setRing below is removed from the live list.
+    this.#passes = made;
     if (this.#ring !== ring) {
       const now = this.#ring as RingSpec;
-      for (const p of made) this.#guard(p, () => p.setRing(now), 'setRing');
+      for (const p of made.slice()) this.#guard(p, () => p.setRing(now), 'setRing');
     }
-    this.#passes = made;
     this.#syncSegments();
   }
 

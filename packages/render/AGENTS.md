@@ -19,7 +19,8 @@ Make `src/<feature>/pass.ts` that default-exports a `RenderPassFactory` (core
 already cleared colour and depth: open your render pass with `loadOp: 'load'`, depth
 `depth32float` with `depthCompare: 'greater'` (reversed Z), colour `rgba16float`. Bind the
 frame uniforms (`FRAME_UNIFORMS_WGSL`) from `ctx.frameUniforms`; positions are relative
-to the camera, which sits at the origin. GPU time is measured for you. Keep descriptors
+to the camera, which sits at the origin. Facing +s, +u is on the right, so front faces
+wind clockwise (`frontFace: 'cw'`). GPU time is measured for you. Keep descriptors
 and bind groups from frame to frame: `encode` should allocate nothing. See
 `src/debug/pass.ts` and decision `2026-12-08-render-pass-conventions`.
 
