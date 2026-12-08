@@ -15,12 +15,16 @@
 import { gpuPassMetric } from '@arcward/core';
 import { type Hist, obs } from '@arcward/obs';
 
-/** A pass named like a reserved metric (`frame`, `tick`) is reported as `gpu.pass-<name>`. */
-function passMetric(name: string): string {
+/**
+ * The histogram for a pass, or undefined for a reserved name (`frame`, `tick`): such a
+ * pass is reported once as an error and not timed, so no two passes share a histogram.
+ */
+function passHist(name: string): Hist | undefined {
   try {
-    return gpuPassMetric(name);
-  } catch {
-    return gpuPassMetric(`pass-${name}`);
+    return obs.hist(gpuPassMetric(name));
+  } catch (e) {
+    obs.error(e, { kind: 'render.pass', phase: 'timing', pass: name });
+    return undefined;
   }
 }
 
@@ -36,7 +40,7 @@ interface Readback {
   /** 0 free, 1 copied this frame, 2 mapping. */
   state: number;
   segments: number;
-  hists: Hist[];
+  hists: (Hist | undefined)[];
   onMapped: () => void;
   onFailed: () => void;
 }
@@ -51,7 +55,7 @@ export class GpuTimer {
   #marks = 0;
   #frame = 0;
   #names: string[] = [];
-  #hists: Hist[] = [];
+  #hists: (Hist | undefined)[] = [];
 
   constructor(device: GPUDevice, timestamps: boolean) {
     this.enabled = timestamps;
@@ -91,7 +95,7 @@ export class GpuTimer {
   setSegments(names: readonly string[]): void {
     const n = Math.min(names.length, MAX_SEGMENTS);
     this.#names = names.slice(0, n);
-    this.#hists = this.#names.map((name) => obs.hist(passMetric(name)));
+    this.#hists = this.#names.map(passHist);
   }
 
   /** Starts a frame. Returns false if this frame is not timed. */
