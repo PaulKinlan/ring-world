@@ -13,7 +13,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "golden:update": "GOLDEN_UPDATE=1 vitest run --project node src/golden.test.ts && biome format --write golden",
+    "bench": "node src/noise.bench.ts"
   },
   "dependencies": {
     "@arcward/rng": "workspace:*",

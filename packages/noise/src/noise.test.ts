@@ -1,0 +1,220 @@
+// Properties every function must hold: exact periodicity, continuity, range, octave ranges.
+import { Pcg32 } from '@arcward/rng';
+import { describe, expect, it } from 'vitest';
+import {
+  fbm2,
+  gradient2,
+  gradient2d,
+  type Octaves,
+  type Periodic2,
+  ridged2,
+  value2,
+  warp2,
+} from './index.ts';
+
+const SEED = 0x1234_5678;
+const P: Periodic2 = { periodX: 37, periodY: 11 };
+const O: Octaves = { octaves: 8, lacunarity: 2, gain: 0.5, firstPeriodX: 13, firstPeriodY: 5 };
+const OX: Octaves = { ...O, firstPeriodY: 0 }; // wraps along the ring only, like the game
+const out = new Float64Array(3);
+const out2 = new Float64Array(3);
+
+/** Each function as (x, y) -> numbers, for the shared property tests. */
+const FUNCTIONS: Record<string, { px: number; py: number; f: (x: number, y: number) => number[] }> =
+  {
+    value2: { px: 37, py: 11, f: (x, y) => [value2(SEED, x, y, P)] },
+    gradient2: { px: 37, py: 11, f: (x, y) => [gradient2(SEED, x, y, P)] },
+    gradient2d: {
+      px: 37,
+      py: 11,
+      f: (x, y) => {
+        gradient2d(SEED, x, y, P, out);
+        return [...out];
+      },
+    },
+    fbm2: { px: 13, py: 5, f: (x, y) => [fbm2(SEED, x, y, O)] },
+    'fbm2 octaves 3..8': { px: 13, py: 5, f: (x, y) => [fbm2(SEED, x, y, O, 3, 8)] },
+    ridged2: { px: 13, py: 5, f: (x, y) => [ridged2(SEED, x, y, O)] },
+    warp2: {
+      px: 13,
+      py: 5,
+      f: (x, y) => {
+        warp2(SEED, x, y, O, 1.5, out);
+        return [...out];
+      },
+    },
+    'fbm2 no y wrap': { px: 13, py: 0, f: (x, y) => [fbm2(SEED, x, y, OX)] },
+  };
+
+/** Random points on a 2^-20 grid, so x + k * period is exact and the test is fair. */
+function points(n: number, span: number): [number, number][] {
+  const r = new Pcg32(99n);
+  return Array.from({ length: n }, () => [
+    Math.floor(r.range(-span, span) * 1048576) / 1048576,
+    Math.floor(r.range(-span, span) * 1048576) / 1048576,
+  ]);
+}
+
+const same = (a: number[], b: number[]) =>
+  a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+
+describe.each(Object.entries(FUNCTIONS))('%s', (_name, { px, py, f }) => {
+  it('repeats bit for bit after a whole number of periods', () => {
+    for (const [x, y] of points(2000, 100)) {
+      const base = f(x, y);
+      for (const k of [1, -1, 3, 1000]) {
+        if (!same(f(x + k * px, y), base)) throw new Error(`x period at ${x},${y},k=${k}`);
+        if (py !== 0 && !same(f(x, y + k * py), base)) throw new Error(`y period at ${x},${y}`);
+      }
+    }
+  });
+
+  it('is continuous across lattice cells and across the wrap', () => {
+    const eps = 2 ** -30;
+    for (const [x, y] of points(300, 40)) {
+      const xi = Math.round(x);
+      const yi = Math.round(y);
+      // Values only (derivatives of the quintic are continuous too, but fbm2's step is 2^7 larger).
+      const a = f(xi - eps, y)[0] as number;
+      const b = f(xi + eps, y)[0] as number;
+      const c = f(x, yi - eps)[0] as number;
+      const d = f(x, yi + eps)[0] as number;
+      expect(Math.abs(a - b)).toBeLessThan(1e-5);
+      expect(Math.abs(c - d)).toBeLessThan(1e-5);
+    }
+    // The seam: just below the period and just above 0 are neighbours.
+    for (let y = 0; y < 3; y += 0.37) {
+      expect(Math.abs((f(px - eps, y)[0] as number) - (f(eps, y)[0] as number))).toBeLessThan(1e-5);
+    }
+  });
+
+  it('stays in [-1, 1] and is not flat', () => {
+    let lo = 1;
+    let hi = -1;
+    for (const [x, y] of points(20000, 50)) {
+      const v = f(x, y)[0] as number;
+      expect(v).toBeGreaterThanOrEqual(-1);
+      expect(v).toBeLessThanOrEqual(1);
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    }
+    // A partial octave range carries only its share of the amplitude (octaves 3..8: 1/16).
+    expect(hi - lo).toBeGreaterThan(_name.includes('3..8') ? 0.05 : 0.5);
+  });
+});
+
+describe('gradient noise', () => {
+  it('is 0 at every lattice point', () => {
+    for (let x = -5; x < 50; x++)
+      for (let y = -3; y < 20; y++) expect(gradient2(SEED, x, y, P) === 0).toBe(true);
+  });
+
+  it('gradient2d gives the same value bits as gradient2', () => {
+    for (const [x, y] of points(5000, 100)) {
+      gradient2d(SEED, x, y, P, out);
+      expect(Object.is(out[0], gradient2(SEED, x, y, P))).toBe(true);
+    }
+  });
+
+  it('gradient2d derivatives match finite differences', () => {
+    const h = 1e-6;
+    for (const [x, y] of points(500, 30)) {
+      gradient2d(SEED, x, y, P, out);
+      const dx = (gradient2(SEED, x + h, y, P) - gradient2(SEED, x - h, y, P)) / (2 * h);
+      const dy = (gradient2(SEED, x, y + h, P) - gradient2(SEED, x, y - h, P)) / (2 * h);
+      expect(out[1]).toBeCloseTo(dx, 4);
+      expect(out[2]).toBeCloseTo(dy, 4);
+    }
+  });
+
+  it('reaches near the ends of its range', () => {
+    let m = 0;
+    for (const [x, y] of points(200000, 200)) m = Math.max(m, Math.abs(gradient2(SEED, x, y, P)));
+    expect(m).toBeGreaterThan(0.8);
+  });
+
+  it('depends on the seed', () => {
+    expect(gradient2(1, 0.5, 0.5, P)).not.toBe(gradient2(2, 0.5, 0.5, P));
+  });
+});
+
+describe('octave ranges', () => {
+  it('fbm2(0, n) == fbm2(0, k) + fbm2(k, n) within 1e-12', () => {
+    for (const [x, y] of points(3000, 100)) {
+      for (const k of [0, 1, 3, 7, 8]) {
+        const whole = fbm2(SEED, x, y, O, 0, 8);
+        const split = fbm2(SEED, x, y, O, 0, k) + fbm2(SEED, x, y, O, k, 8);
+        expect(Math.abs(whole - split)).toBeLessThan(1e-12);
+        const rw = ridged2(SEED, x, y, O, 0, 8);
+        const rs = ridged2(SEED, x, y, O, 0, k) + ridged2(SEED, x, y, O, k, 8);
+        expect(Math.abs(rw - rs)).toBeLessThan(1e-12);
+      }
+    }
+  });
+
+  it('defaults to all octaves', () => {
+    expect(fbm2(SEED, 1.25, 2.5, O)).toBe(fbm2(SEED, 1.25, 2.5, O, 0, 8));
+    expect(ridged2(SEED, 1.25, 2.5, O)).toBe(ridged2(SEED, 1.25, 2.5, O, 0, 8));
+  });
+
+  it('a later octave changes faster than an earlier one', () => {
+    let coarse = 0;
+    let fine = 0;
+    for (const [x, y] of points(2000, 20)) {
+      coarse += Math.abs(fbm2(SEED, x + 0.01, y, O, 0, 1) - fbm2(SEED, x, y, O, 0, 1));
+      fine += Math.abs(fbm2(SEED, x + 0.01, y, O, 4, 5) - fbm2(SEED, x, y, O, 4, 5)) / 0.5 ** 4;
+    }
+    expect(fine).toBeGreaterThan(coarse * 4);
+  });
+});
+
+describe('warp2', () => {
+  it('with strength 0 is fbm2 at the wrapped point', () => {
+    for (const [x, y] of points(500, 30)) {
+      warp2(SEED, x, y, O, 0, out);
+      expect(out[0]).toBe(fbm2(SEED, x, y, O));
+    }
+  });
+
+  it('moves the point by at most strength', () => {
+    for (const [x, y] of points(500, 30)) {
+      warp2(SEED, x, y, O, 0, out2);
+      warp2(SEED, x, y, O, 2, out);
+      expect(Math.abs((out[1] as number) - (out2[1] as number))).toBeLessThanOrEqual(2);
+      expect(Math.abs((out[2] as number) - (out2[2] as number))).toBeLessThanOrEqual(2);
+    }
+  });
+});
+
+describe('wrap', () => {
+  it('gives the same bits as floorMod from @arcward/detmath', async () => {
+    const { floorMod } = await import('@arcward/detmath');
+    const { wrap } = await import('./lattice.ts');
+    const r = new Pcg32(17n);
+    const periods = [1, 3, 13, 4096, 1 << 20, 2 ** 31];
+    const special = [
+      0,
+      -0,
+      1e-300,
+      -1e-300,
+      -1e-17,
+      2 ** 52 + 0.5,
+      -(2 ** 52) - 0.5,
+      2 ** 60,
+      -(2 ** 60),
+    ];
+    for (const p of periods) {
+      for (const x of special) expect(Object.is(wrap(x, p), floorMod(x, p))).toBe(true);
+      for (let i = 0; i < 20000; i++) {
+        const mag = 2 ** Math.floor(r.range(-20, 60));
+        const x = r.range(-1, 1) * mag;
+        // Multiples of the period, and just either side of them, are where rounding bites.
+        const near = Math.round(x / p) * p + (i % 3) - 1;
+        for (const v of [x, near, near + 2 ** -30, near - 2 ** -30]) {
+          const a = wrap(v, p);
+          if (!Object.is(a, floorMod(v, p))) throw new Error(`wrap(${v}, ${p}) = ${a}`);
+        }
+      }
+    }
+  });
+});
