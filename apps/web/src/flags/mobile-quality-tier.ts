@@ -1,0 +1,31 @@
+// mobile-quality-tier (issue #379): phones start at low quality, the canvas resolution
+// follows the frame rate, and a browser without WebGPU gets a clear full-screen message.
+// On by default for coarse-pointer devices (it is in SKELETON_DEFAULT_FLAGS and checks the
+// pointer itself); `?flags=mobile-quality-tier` forces it on a desktop, `?scale=fixed`
+// keeps the resolution still for benchmarks, `?flags=no-mobile-quality-tier` turns it off.
+import { parseFlags } from '@arcward/core';
+import {
+  applyTier,
+  browserTierEnv,
+  configureTier,
+  type TierState,
+} from '../mobile/quality/tier.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
+
+let state: TierState | undefined;
+
+const flag: FeatureFlag = {
+  name: 'mobile-quality-tier',
+  task: 'mobile-quality-tier',
+  turnsOn:
+    'phones (or any device with the flag in the link) start at low quality, the canvas resolution adapts to the frame rate, and a missing WebGPU gets a full-screen message',
+  configure(opts) {
+    const search = (opts.location ?? globalThis.location).search;
+    state = configureTier(opts, browserTierEnv(search, parseFlags(search), opts));
+  },
+  apply(app) {
+    return state ? applyTier(app, state) : undefined;
+  },
+};
+
+export default flag;

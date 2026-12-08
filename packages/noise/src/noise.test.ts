@@ -218,3 +218,40 @@ describe('wrap', () => {
     }
   });
 });
+
+describe('octave seed cache (#365)', () => {
+  it('returns bit-identical fbm2 and ridged2 values across 0, extreme ints, hits, and cache evictions', () => {
+    const seeds = [0, -1, 1, 0x7fff_ffff, -0x8000_0000];
+    // 600 total seeds exceeds 256 cache slots (and guarantees >= 5 seeds in at least one 2-way set).
+    for (let i = 0; i < 595; i++) seeds.push((Math.imul(i + 7, 0x45d9_f3b) ^ 0x1357_9bdf) | 0);
+
+    const x = 3.171875;
+    const y = -1.609375;
+    // Reference values computed with each seed evaluated back-to-back (exercising the MRU fast path).
+    const refFbm = seeds.map((s) => {
+      const first = fbm2(s, x, y, O);
+      expect(Object.is(fbm2(s, x, y, O), first)).toBe(true);
+      return first;
+    });
+    const refRidged = seeds.map((s) => {
+      const first = ridged2(s, x, y, O);
+      expect(Object.is(ridged2(s, x, y, O), first)).toBe(true);
+      return first;
+    });
+
+    // Interleaved reverse pass forces evictions across every set and re-reads cold entries.
+    for (let i = seeds.length - 1; i >= 0; i--) {
+      const s = seeds[i] as number;
+      expect(Object.is(fbm2(s, x, y, O), refFbm[i])).toBe(true);
+      expect(Object.is(ridged2(s, x, y, O), refRidged[i])).toBe(true);
+    }
+    // Hot working set of 16 seeds (multi-province terrain + plant blend) hits cached ways identically.
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 16; i++) {
+        const s = seeds[i] as number;
+        expect(Object.is(fbm2(s, x, y, O), refFbm[i])).toBe(true);
+        expect(Object.is(ridged2(s, x, y, O), refRidged[i])).toBe(true);
+      }
+    }
+  });
+});

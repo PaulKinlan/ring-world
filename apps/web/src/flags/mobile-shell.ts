@@ -1,0 +1,47 @@
+// ?flags=mobile-shell (task mobile-shell, issue #378): the page behaves on a phone. Full
+// screen, landscape, wake lock and no stray browser gestures (src/mobile/shell.ts).
+// It is one of the skeleton's default flags, so it is considered on every page, but the
+// shell installs only where the primary pointer is coarse, unless `mobile-shell` is in the
+// link (desktop testing). `?flags=no-mobile-shell` turns it off everywhere.
+import { parseFlags } from '@arcward/core';
+import { installMobileShell, isCoarsePointer, type MobileShell } from '../mobile/shell.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
+
+export const MOBILE_SHELL_FLAG = 'mobile-shell';
+
+/** Whether the shell goes on: forced by the link, or a coarse primary pointer. */
+export function wantsMobileShell(
+  search: string,
+  win: { matchMedia?(q: string): { matches: boolean } } = globalThis,
+): boolean {
+  const flags = parseFlags(search);
+  if (flags.has(`no-${MOBILE_SHELL_FLAG}`)) return false;
+  return flags.has(MOBILE_SHELL_FLAG) || isCoarsePointer(win);
+}
+
+let shell: MobileShell | undefined;
+
+const flag: FeatureFlag = {
+  name: MOBILE_SHELL_FLAG,
+  task: 'mobile-shell',
+  turnsOn:
+    'phone mode: full screen, landscape lock, wake lock, no scroll or zoom (on by default on touch devices)',
+  configure(opts) {
+    // Before boot, so the canvas is the right size from the first resize message.
+    shell?.dispose();
+    shell = undefined;
+    const search = (opts.location ?? globalThis.location).search;
+    if (!wantsMobileShell(search)) return;
+    shell = installMobileShell(document, { canvas: opts.canvas });
+  },
+  apply() {
+    const mine = shell;
+    if (!mine) return undefined;
+    return () => {
+      mine.dispose();
+      if (shell === mine) shell = undefined;
+    };
+  },
+};
+
+export default flag;

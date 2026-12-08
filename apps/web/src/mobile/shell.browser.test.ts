@@ -1,0 +1,315 @@
+// Task mobile-shell (#378). The shell on a real Chromium page, with the phone's viewport,
+// screen, wake lock and full screen faked so each can be refused. Real touch gestures on an
+// emulated 844x390 phone are checked by tools in the log (docs/log/2026-12-08-mobile-shell.md).
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import mobileFlag, { wantsMobileShell } from '../flags/mobile-shell.ts';
+import {
+  installMobileShell,
+  MOBILE_VIEWPORT,
+  type MobileShell,
+  type MobileWindow,
+  PORTRAIT_HINT,
+  START_LABEL,
+} from './shell.ts';
+
+class FakeViewport extends EventTarget {
+  width: number;
+  height: number;
+  offsetLeft = 0;
+  offsetTop = 0;
+  constructor(width: number, height: number) {
+    super();
+    this.width = width;
+    this.height = height;
+  }
+  set(w: number, h: number): void {
+    this.width = w;
+    this.height = h;
+    this.dispatchEvent(new Event('resize'));
+  }
+}
+
+class FakeSentinel extends EventTarget {
+  released = false;
+  async release(): Promise<void> {
+    this.released = true;
+  }
+}
+
+interface Phone {
+  win: MobileWindow;
+  vv: FakeViewport;
+  orientation: EventTarget & { lock: ReturnType<typeof vi.fn> };
+  wakeRequest: ReturnType<typeof vi.fn>;
+  sentinels: FakeSentinel[];
+}
+
+function fakePhone(
+  opts: { lock?: 'ok' | 'refuse' | 'none'; wake?: 'ok' | 'refuse' | 'none' } = {},
+): Phone {
+  const target = new EventTarget();
+  const vv = new FakeViewport(844, 390);
+  const orientation = Object.assign(new EventTarget(), {
+    type: 'landscape-primary',
+    lock: vi.fn(async () => {
+      if (opts.lock === 'refuse') throw new DOMException('no', 'NotSupportedError');
+    }),
+  });
+  const sentinels: FakeSentinel[] = [];
+  const wakeRequest = vi.fn(async () => {
+    if (opts.wake === 'refuse') throw new DOMException('no', 'NotAllowedError');
+    const s = new FakeSentinel();
+    sentinels.push(s);
+    return s;
+  });
+  const win = Object.assign(target, {
+    visualViewport: vv,
+    screen: { orientation: opts.lock === 'none' ? undefined : orientation },
+    navigator: opts.wake === 'none' ? {} : { wakeLock: { request: wakeRequest } },
+    innerWidth: 844,
+    innerHeight: 390,
+    matchMedia: (q: string) => ({ matches: q === '(pointer: coarse)' }),
+  }) as unknown as MobileWindow;
+  return { win, vv, orientation, wakeRequest, sentinels };
+}
+
+let canvas: HTMLCanvasElement;
+let shell: MobileShell | undefined;
+let events: Array<[string, Record<string, unknown>]>;
+const report = (name: string, data: Record<string, unknown>) => {
+  events.push([name, data]);
+};
+const originalFullscreen = document.documentElement.requestFullscreen;
+
+function fullscreen(result: 'ok' | 'refuse'): void {
+  document.documentElement.requestFullscreen = vi.fn(async () => {
+    if (result === 'refuse') throw new TypeError('Permissions check failed');
+  });
+}
+
+beforeEach(() => {
+  events = [];
+  canvas = document.createElement('canvas');
+  canvas.id = 'game-test';
+  canvas.style.width = '100vw';
+  canvas.style.height = '100vh';
+  document.body.append(canvas);
+  fullscreen('ok');
+});
+
+afterEach(() => {
+  shell?.dispose();
+  shell = undefined;
+  canvas.remove();
+  document.documentElement.requestFullscreen = originalFullscreen;
+});
+
+function startButton(): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>('.aw-mobile-start');
+}
+
+describe('mobile shell', () => {
+  it('stops scroll, zoom, selection, callouts and tap highlights', () => {
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    expect(document.querySelector<HTMLMetaElement>('meta[name="viewport"]')?.content).toBe(
+      MOBILE_VIEWPORT,
+    );
+    const html = getComputedStyle(document.documentElement);
+    expect(html.overscrollBehaviorY).toBe('none');
+    expect(html.userSelect).toBe('none');
+    expect(html.touchAction).toBe('manipulation');
+    expect(getComputedStyle(canvas).touchAction).toBe('none');
+    // Long press, double tap and two-finger moves are cancelled.
+    const ctx = new MouseEvent('contextmenu', { cancelable: true, bubbles: true });
+    canvas.dispatchEvent(ctx);
+    expect(ctx.defaultPrevented).toBe(true);
+    const dbl = new MouseEvent('dblclick', { cancelable: true, bubbles: true });
+    canvas.dispatchEvent(dbl);
+    expect(dbl.defaultPrevented).toBe(true);
+    const t1 = new Touch({ identifier: 1, target: canvas, clientX: 10, clientY: 10 });
+    const t2 = new Touch({ identifier: 2, target: canvas, clientX: 90, clientY: 90 });
+    const pinch = new TouchEvent('touchmove', {
+      touches: [t1, t2],
+      cancelable: true,
+      bubbles: true,
+    });
+    canvas.dispatchEvent(pinch);
+    expect(pinch.defaultPrevented).toBe(true);
+    const swipe = new TouchEvent('touchmove', { touches: [t1], cancelable: true, bubbles: true });
+    canvas.dispatchEvent(swipe);
+    expect(swipe.defaultPrevented).toBe(true);
+  });
+
+  it('keeps the canvas the size of the visual viewport, one resize per change', async () => {
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    expect(canvas.style.width).toBe('844px');
+    expect(canvas.style.height).toBe('390px');
+    const sizes: string[] = [];
+    const ro = new ResizeObserver((entries) => {
+      for (const e of entries) sizes.push(`${e.contentRect.width}x${e.contentRect.height}`);
+    });
+    ro.observe(canvas);
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    sizes.length = 0;
+    // Rotate to portrait: the browser fires several events for one rotation.
+    phone.vv.set(390, 844);
+    phone.win.dispatchEvent(new Event('resize'));
+    phone.orientation.dispatchEvent(new Event('change'));
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    expect(canvas.style.width).toBe('390px');
+    expect(canvas.style.height).toBe('844px');
+    expect(sizes).toEqual(['390x844']);
+    ro.disconnect();
+  });
+
+  it('shows a small portrait hint, not a wall', () => {
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    const hint = document.querySelector<HTMLElement>('.aw-mobile-hint');
+    expect(hint?.hidden).toBe(true);
+    phone.vv.set(390, 844);
+    expect(hint?.hidden).toBe(false);
+    expect(hint?.textContent).toBe(PORTRAIT_HINT);
+    expect(getComputedStyle(hint as HTMLElement).pointerEvents).toBe('none');
+  });
+
+  it('one tap asks for full screen, landscape, sound and a wake lock', async () => {
+    const phone = fakePhone();
+    const startAudio = vi.fn();
+    shell = installMobileShell(document, { canvas, win: phone.win, report, startAudio });
+    const button = startButton();
+    expect(button?.textContent).toBe(START_LABEL);
+    button?.click();
+    expect(startButton()).toBeNull();
+    const r = await shell.start();
+    expect(r).toEqual({ fullscreen: 'ok', orientation: 'ok', wakeLock: 'ok', audio: 'ok' });
+    expect(document.documentElement.requestFullscreen).toHaveBeenCalledOnce();
+    expect(phone.orientation.lock).toHaveBeenCalledWith('landscape');
+    expect(startAudio).toHaveBeenCalledOnce();
+    expect(phone.wakeRequest).toHaveBeenCalledOnce();
+    expect(events.filter(([n]) => n === 'mobile.refused')).toEqual([]);
+  });
+
+  for (const what of ['fullscreen', 'orientation', 'wakeLock'] as const) {
+    it(`a refused ${what} leaves the game running and logs one event`, async () => {
+      if (what === 'fullscreen') fullscreen('refuse');
+      const phone = fakePhone({
+        lock: what === 'orientation' ? 'refuse' : 'ok',
+        wake: what === 'wakeLock' ? 'refuse' : 'ok',
+      });
+      shell = installMobileShell(document, { canvas, win: phone.win, report });
+      startButton()?.click();
+      const r = await shell.start();
+      expect(r[what]).toBe('refused');
+      const refused = events.filter(([n]) => n === 'mobile.refused');
+      expect(refused).toEqual([['mobile.refused', { feature: what, result: 'refused' }]]);
+      // Nothing is left in the way of play.
+      expect(startButton()).toBeNull();
+      expect(canvas.isConnected).toBe(true);
+      if (what === 'fullscreen') {
+        // No lock without full screen; that is not a second refusal.
+        expect(r.orientation).toBe('skipped');
+      }
+    });
+  }
+
+  it('takes the wake lock again when the page comes back', async () => {
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    await shell.start();
+    expect(phone.wakeRequest).toHaveBeenCalledTimes(1);
+    // The browser drops the lock when the page is hidden.
+    (phone.sentinels[0] as FakeSentinel).released = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    expect(phone.wakeRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers full screen again after a refusal, without a reload', async () => {
+    fullscreen('refuse');
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    startButton()?.click();
+    await shell.start();
+    const full = document.querySelector<HTMLButtonElement>('.aw-mobile-full');
+    expect(full?.hidden).toBe(false);
+  });
+
+  it('holds one wake lock however often start runs, and lets go of a late one', async () => {
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    await Promise.all([shell.start(), shell.start()]);
+    await shell.start();
+    expect(phone.wakeRequest).toHaveBeenCalledTimes(1);
+    shell.dispose();
+    expect(phone.sentinels[0]?.released).toBe(true);
+
+    // A request still in flight at dispose is released when it arrives.
+    let resolve: (s: FakeSentinel) => void = () => {};
+    const late = new FakeSentinel();
+    phone.wakeRequest.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    const started = shell.start();
+    shell.dispose();
+    shell = undefined;
+    resolve(late);
+    expect((await started).wakeLock).toBe('skipped');
+    expect(late.released).toBe(true);
+  });
+
+  it('puts the page back as it was on dispose', () => {
+    const before = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')?.content;
+    const phone = fakePhone();
+    shell = installMobileShell(document, { canvas, win: phone.win, report });
+    shell.dispose();
+    shell = undefined;
+    expect(document.querySelector<HTMLMetaElement>('meta[name="viewport"]')?.content).toBe(before);
+    expect(document.getElementById('aw-mobile-shell')).toBeNull();
+    expect(startButton()).toBeNull();
+    expect(canvas.style.width).toBe('100vw');
+    expect(getComputedStyle(canvas).touchAction).toBe('auto');
+  });
+});
+
+describe('mobile-shell flag', () => {
+  it('is on for coarse pointers or when forced, off with no-mobile-shell', () => {
+    const coarse = { matchMedia: (q: string) => ({ matches: q === '(pointer: coarse)' }) };
+    const fine = { matchMedia: () => ({ matches: false }) };
+    expect(wantsMobileShell('', coarse)).toBe(true);
+    expect(wantsMobileShell('', fine)).toBe(false);
+    expect(wantsMobileShell('?flags=mobile-shell', fine)).toBe(true);
+    expect(wantsMobileShell('?flags=no-mobile-shell', coarse)).toBe(false);
+  });
+
+  it('leaves a desktop (fine pointer) page untouched', () => {
+    // Headless Chromium has a fine primary pointer, like a desktop.
+    expect(matchMedia('(pointer: coarse)').matches).toBe(false);
+    const message = document.createElement('div');
+    const opts = {
+      canvas,
+      message,
+      location: { pathname: '/r/test', search: '', hash: '' },
+    };
+    mobileFlag.configure?.(opts);
+    expect(document.getElementById('aw-mobile-shell')).toBeNull();
+    expect(startButton()).toBeNull();
+    expect(canvas.style.width).toBe('100vw');
+  });
+
+  it('?flags=mobile-shell forces it on a desktop', () => {
+    const message = document.createElement('div');
+    mobileFlag.configure?.({
+      canvas,
+      message,
+      location: { pathname: '/r/test', search: '?flags=mobile-shell', hash: '' },
+    });
+    expect(document.getElementById('aw-mobile-shell')).not.toBeNull();
+    expect(startButton()).not.toBeNull();
+    // apply hands back the off switch.
+    const off = mobileFlag.apply?.({} as never);
+    off?.();
+    expect(document.getElementById('aw-mobile-shell')).toBeNull();
+  });
+});

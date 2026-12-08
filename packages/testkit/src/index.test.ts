@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { browserTest, webgpuLaunchArgs, webgpuLaunchOptions } from './index.ts';
+import {
+  BROWSER_CONNECT_TIMEOUT_MS,
+  BROWSER_LAUNCH_TIMEOUT_MS,
+  BROWSER_MAX_WORKERS,
+  browserTest,
+  webgpuLaunchArgs,
+  webgpuLaunchOptions,
+} from './index.ts';
 
 describe('browserTest', () => {
   it('sends isolation headers by default and none when asked not to', () => {
@@ -45,5 +52,33 @@ describe('browserTest', () => {
     expect(webgpuLaunchOptions('', 'linux')).toEqual({
       args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'],
     });
+  });
+
+  it('caps browser workers, orders browser after node, and configures resilient launch/connect limits', () => {
+    const config = browserTest();
+    const projects = config.test?.projects ?? [];
+    const browserProject = projects[1] as {
+      test?: {
+        maxWorkers?: number;
+        sequence?: { groupOrder?: number };
+        browser?: {
+          connectTimeout?: number;
+          provider?: {
+            name?: string;
+            prewarm?: unknown;
+            options?: { launchOptions?: { timeout?: number } };
+          };
+        };
+      };
+    };
+
+    expect(browserProject.test?.maxWorkers).toBe(BROWSER_MAX_WORKERS);
+    expect(browserProject.test?.sequence?.groupOrder).toBe(1);
+    expect(browserProject.test?.browser?.connectTimeout).toBe(BROWSER_CONNECT_TIMEOUT_MS);
+    expect(browserProject.test?.browser?.provider?.name).toBe('playwright');
+    expect(browserProject.test?.browser?.provider?.prewarm).toBeUndefined();
+    expect(browserProject.test?.browser?.provider?.options?.launchOptions?.timeout).toBe(
+      BROWSER_LAUNCH_TIMEOUT_MS,
+    );
   });
 });
