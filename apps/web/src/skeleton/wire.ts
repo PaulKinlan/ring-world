@@ -45,7 +45,7 @@ export function startSkeleton(
     return true;
   });
 
-  return {
+  const skeleton: Skeleton = {
     app,
     flags: on,
     applied,
@@ -55,4 +55,10 @@ export function startSkeleton(
       app.stop();
     },
   };
+  // Development builds only: tools (tools/bench/gpu-checks/walking-skeleton.ts) reach the
+  // running page here, e.g. to add an obs sink. Production builds drop this branch.
+  if (opts.dev ?? import.meta.env.DEV) {
+    (globalThis as { __arcwardSkeleton?: Skeleton }).__arcwardSkeleton = skeleton;
+  }
+  return skeleton;
 }
