@@ -24,7 +24,7 @@ The low-detail map of the whole ring that the sky pass reads, built from
 ## Produces
 
 `generateOverview(ctx, width, height, rows?: [number, number]): OverviewData` (rows
-let the pool split the job), and `overview/job.ts` handling `genOverview`. Default size
+let the pool split the job), and `overview/job.ts` handling `GenJob` of kind `genOverview` (result kind `overview`). Default size
 by class: great 16384 × 32, orbital 8192 × 32, small 4096 × 64, tuned 8192 × 64
 (adjust by measurement, keeping the arch's apparent resolution about one texel per
 pixel at 1080p).

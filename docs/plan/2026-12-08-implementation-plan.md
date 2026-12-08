@@ -322,11 +322,13 @@ also carries the floating `origin`, `width` and `height`; `OverviewData` carries
   - sim → main: `view { pos, look, timeS }` at most twice a second, for the URL and HUD;
     `survey { kind: 'ground' | 'arch' | 'sky', sector?, material?, distanceM? }` in
     answer to the survey input.
-  - render → worldgen (via job pool): `genTile { job, ringKey, key, priority }`,
-    `genOverview { job, ringKey, width, height, rows: [start, end] }` (the pool splits
-    the overview by rows), `cancel { job }`, plus
-    `setRing { spec }` broadcast once. Replies `tileDone { job, data: TileData }` and
-    `overviewDone`, with typed arrays in the transfer list (no copies).
+  - render → worldgen (via the transport job pool, which carries the job number,
+    priority, cancellation and failure in its own envelope): job payloads
+    `GenJob = { kind: 'genTile', ringKey, key } | { kind: 'genOverview', ringKey, width,
+    height, rows: [start, end] }` (the pool splits an overview by rows), results
+    `GenResult = { kind: 'tile', data: TileData } | { kind: 'overview', data:
+    OverviewData }` with typed arrays in the transfer list (no copies), and
+    `setRing { spec }` sent to every worker with `broadcast()`.
   - every thread → main: `obs { batch }` on its obs port.
 - **Render worker frame.** `requestAnimationFrame` inside the worker (Chrome supports it
   on dedicated workers). Read the view snapshot, pick tiles, request missing ones,

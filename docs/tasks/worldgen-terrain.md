@@ -32,7 +32,8 @@ and the survey pointer use. Seams tested, not assumed.
 
 As in plan section 7: `ringContext`, `heightAt`, `sampleCoarse`, `generateTile`,
 `raycastGround`, plus `groundFor(ctx): Ground` (heightAt and a capsule sweep against
-the height field), and `startWorldgenWorker(scope)` serving `genTile` jobs (and
+the height field), and `startWorldgenWorker(scope)` serving `GenJob`s of kind `genTile` with transport's
+`serveJobs<GenJob, GenResult>` and taking `setRing` from its `onMessage` (and
 `genOverview` once `worldgen-overview` adds it, through a handler registry found by
 `import.meta.glob('./**/job.ts')`, at any depth, so `overview/job.ts` and the plant
 jobs under `life/` register without editing the worker).

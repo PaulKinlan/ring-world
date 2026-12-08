@@ -21,7 +21,7 @@ worldgen pool, with no cracks, no holes and no popping a person notices.
 
 ## Consumes
 
-`TileKey`, `TileData`, coord helpers and `deltaS` from `core`; `JobPool` from
+`TileKey`, `TileData`, coord helpers and `deltaS` from `core`; `JobPool<GenJob, GenResult>` from
 `transport`; frame context and floating origin from `render-core`.
 
 ## Produces

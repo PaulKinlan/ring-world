@@ -13,6 +13,9 @@ describe('messages', () => {
     expect(isEnvelope({ v: 1, type: 'nope' })).toBe(true);
     expect(isMessage({ v: 1, type: 'nope' })).toBe(false);
     expect(isMessage({ v: 1, type: 'toString' })).toBe(false);
+    // Worldgen jobs are payloads inside transport's job envelope, not messages of their own.
+    expect(isMessage({ v: 1, type: 'genTile' })).toBe(false);
+    expect(isMessage({ v: 1, type: 'setRing', spec: {} })).toBe(true);
   });
 });
 

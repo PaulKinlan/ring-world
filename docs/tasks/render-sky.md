@@ -23,7 +23,7 @@ what is there. This is the picture M1 exists to show.
 
 `RenderPass`, frame uniforms (including the light block packed by `light.lightUniforms`
 and the camera's ring angle, height and across-offset computed in float64 on the CPU),
-`OverviewData` (as two textures uploaded when `overviewDone` arrives; a generated
+`OverviewData` (as two textures uploaded when the `overview` job result arrives; a generated
 stand-in until then).
 
 ## Produces
