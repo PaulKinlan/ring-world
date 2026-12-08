@@ -61,6 +61,40 @@ arch). Additions here:
 - **Haze varies with weather and biome**, which is a large art direction dial (0011):
   clear air after rain shows the arch rising off the land; humid air hides it.
 
+## Climate: the means weather varies around
+
+Weather is a function of place and time; climate is its long-term average, a function of
+place only. It is built first (03 step 3) and is what rivers (35), plants and survival
+read. Code: `packages/worldgen/src/climate/` (`climateAt`, `climateInto`, `ringClimate`).
+
+- **Rain comes from the sea, carried by a prevailing wind along the ring.** On a spinning
+  ring the Coriolis force on air moving along the ring is vertical, not sideways, so
+  there are no trade-wind belts; the prevailing wind simply runs spinward or against the
+  spin (seeded per ring for now; tying it to the sweep of the light is a later choice).
+- **A moisture march.** Once per ring, a coarse grid (256 to 1,024 cells around, 25
+  across) is walked downwind twice round the ring. Over the sea, air recovers moisture
+  over about 600 km. Over land it rains out over about 1,500 km, and faster where it is
+  forced to climb (losing all but 1/e of its water over 2,500 m of rise). So coasts
+  facing the wind are wet, continental interiors and the lee of uplands are dry. The
+  grid is blurred across the ring's width, since air mixes that way too.
+- **Rain** = 1,100 mm a year x the grid's moisture factor x a province-scale noise term
+  (about x0.45 to x2.2, each province has its own weather character, 03) x warmth
+  (about 6% more per °C), clamped to 15 to 6,000 mm. Land air never drops below 6%
+  moisture: the builders' return works and rim cascades (35) keep a desert ring from
+  going bone dry.
+- **Temperature** = the ring's sea-level mean (14 °C, a seeded offset of -6 to +8 °C, colder
+  under failing built light, warmer under thick air) - 6.5 °C per km of height - up to
+  4 °C more under the rim walls, ±1.5 °C of province noise. Callers that know the real
+  ground height pass it; otherwise the grid's coarse height is used.
+- **Wetness** = rain / (rain + evaporative demand), demand = 350 + 45 mm per °C above
+  freezing. Below about 0.2 is desert (rivers dry most of the year, 35), above about 0.6
+  wet (braided channels, closed forest).
+- **Cost:** the grid takes 5 to 25 ms once per ring per worker; a sample is under 1 µs.
+  Both are pure functions of the RingSpec, fingerprinted in `golden/1-dev/climate.json`.
+
+Seasons (12) and the day and night swing will modulate these means in the weather
+function; the means themselves do not move.
+
 ## Water
 
 Rivers, lakes, seas, waterfalls, how water moves when players dig, and how it is drawn
