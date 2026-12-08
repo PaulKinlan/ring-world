@@ -312,6 +312,39 @@ export class MeshBuilder {
     }
   }
 
+  /** Highest y and largest horizontal distance from the trunk axis over the vertices so far. */
+  bounds(): { maxY: number; maxR: number } {
+    let maxY = 0;
+    let maxRSq = 0;
+    for (let i = 0; i < this.vCount; i++) {
+      const p3 = i * 3;
+      const x = this.pos[p3] as number;
+      const y = this.pos[p3 + 1] as number;
+      const z = this.pos[p3 + 2] as number;
+      if (y > maxY) maxY = y;
+      const rSq = x * x + z * z;
+      if (rSq > maxRSq) maxRSq = rSq;
+    }
+    return { maxY, maxR: maxRSq > 0 ? dsqrt(maxRSq) : 0 };
+  }
+
+  /** Pull the vertices from `fromVertex` on back inside the cylinder `y <= maxY`, `r <= maxR`. */
+  clampFrom(fromVertex: number, maxY: number, maxR: number): void {
+    const maxRSq = maxR * maxR;
+    for (let i = fromVertex; i < this.vCount; i++) {
+      const p3 = i * 3;
+      const x = this.pos[p3] as number;
+      const z = this.pos[p3 + 2] as number;
+      if ((this.pos[p3 + 1] as number) > maxY) this.pos[p3 + 1] = maxY;
+      const rSq = x * x + z * z;
+      if (rSq > maxRSq) {
+        const k = maxR / dsqrt(rSq);
+        this.pos[p3] = x * k;
+        this.pos[p3 + 2] = z * k;
+      }
+    }
+  }
+
   /**
    * Uniformly scale all vertices to match `targetHeightM` and return trimmed buffers + bounds.
    * Ensures `heightM === maxY` and `radiusM === maxR` exactly after Float32 rounding.

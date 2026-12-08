@@ -321,7 +321,7 @@ function growExcurrentTree(ctx: BuildContext): void {
       const bLen =
         targetHeightM * (isColumn ? 0.2 : isCone ? 0.36 : 0.34) * env * rng.range(0.88, 1.14);
       const r0 = Math.max(0.018, attach.radius * 0.56);
-      const r1 = Math.max(0.012, r0 * (1 - trunkTaper * 0.72));
+      const r1 = Math.max(0.012, r0 * trunkTaper);
       const groupId = w * 10 + i + 1;
 
       const primary = buildCurvedBranch(ctx, {
@@ -353,14 +353,15 @@ function growExcurrentTree(ctx: BuildContext): void {
           if (isColumn) {
             twigDir = norm3(v3(twigDir.x * 0.85, Math.abs(twigDir.y) + 0.35, twigDir.z * 0.85));
           }
+          const subR0 = Math.max(0.013, twigAttach.radius * 0.72);
           const sub = buildCurvedBranch(ctx, {
             groupId,
             level: 2,
             start: twigAttach.pos,
             initDir: twigDir,
             length: Math.max(0.18, bLen * lengthRatio * rng.range(0.65, 0.88)),
-            r0: Math.max(0.013, twigAttach.radius * 0.72),
-            r1: 0.011,
+            r0: subR0,
+            r1: Math.max(0.01, subR0 * trunkTaper),
             segments: 2,
             grav: gravitropism * 1.15,
             wander: 0.07,
@@ -468,7 +469,7 @@ function growDecurrentTree(ctx: BuildContext): void {
   const trunkLen = targetHeightM * trunkRatio;
   const baseRadius =
     targetHeightM * (isPalmUmbrella ? 0.028 : isUmbrella ? 0.036 : 0.044) * rng.range(0.9, 1.15);
-  const trunkTipRadius = Math.max(0.03, baseRadius * (1 - trunkTaper * 0.45));
+  const trunkTipRadius = Math.max(0.03, baseRadius * trunkTaper);
 
   const leanX = rng.range(-0.07, 0.07);
   const leanZ = rng.range(-0.07, 0.07);
@@ -568,7 +569,7 @@ function growDecurrentTree(ctx: BuildContext): void {
       const childLen = Math.max(0.32, parentLen * levelScale * rng.range(0.84, 1.12));
 
       const childR0 = Math.max(0.02, parent.tipRadius * (1 / dsqrt(count)) * 1.12);
-      const childR1 = Math.max(0.014, childR0 * (1 - trunkTaper * 0.55));
+      const childR1 = Math.max(0.014, childR0 * trunkTaper);
       const nextGroupId = level === 1 ? i + 1 : groupId;
       const isTerminal = level === levels - 1;
 
@@ -603,14 +604,15 @@ function growDecurrentTree(ctx: BuildContext): void {
     const lowAttach = sampleAlongBranch(trunk, 0.72);
     const az = rng.nextFloat() * TWO_PI;
     const lowDir = norm3(v3(dcos(az) * 0.85, 0.48, dsin(az) * 0.85));
+    const lowR0 = Math.max(0.02, lowAttach.radius * 0.58);
     const lowBough = buildCurvedBranch(ctx, {
       groupId: 90,
       level: 1,
       start: lowAttach.pos,
       initDir: lowDir,
       length: trunkLen * 0.55,
-      r0: Math.max(0.02, lowAttach.radius * 0.58),
-      r1: Math.max(0.014, lowAttach.radius * 0.28),
+      r0: lowR0,
+      r1: Math.max(0.014, lowR0 * trunkTaper),
       segments: 3,
       grav: gravitropism,
       wander: 0.09,
@@ -786,10 +788,24 @@ export function growTree(
     const b = ctx.branches[i] as SkeletonBranch;
     builder.emitTube(b.rings, b.radialSidesLod0, b.closeTip);
   }
-  emitFoliageSites(builder, leaf, ctx.leafSites, rng, minLeafY, false);
+  emitFoliageSites(
+    builder,
+    leaf,
+    ctx.leafSites,
+    rng,
+    { minY: minLeafY, maxY: Number.POSITIVE_INFINITY, maxR: Number.POSITIVE_INFINITY },
+    false,
+  );
   const lod0Count = builder.iCount;
 
+  // LOD 0 is the tree: it alone sets heightM and radiusM. The larger merged LOD 1 clusters
+  // are held just inside its bounding cylinder, so the outline does not grow at a distance.
+  const lod0Bounds = builder.bounds();
+  const lod1MaxY = lod0Bounds.maxY * (1 - 1e-6);
+  const lod1MaxR = lod0Bounds.maxR * (1 - 1e-6);
+
   // --- LOD 1: drop last branch level & merge leaves into ~1/4 as many larger clusters ---
+  const lod1FirstVertex = builder.vCount;
   const maxKeptLevel = Math.max(0, species.shape.levels - 2);
   for (let i = 0; i < ctx.branches.length; i++) {
     const b = ctx.branches[i] as SkeletonBranch;
@@ -797,9 +813,17 @@ export function growTree(
       builder.emitTube(thinRingsForLod1(b.rings), b.radialSidesLod1, b.closeTip);
     }
   }
+  builder.clampFrom(lod1FirstVertex, lod1MaxY, lod1MaxR);
   const batchSize = ctx.leafSites.length > 180 ? 5 : 4;
   const mergedSites = mergeLeafSitesForLod1(ctx.leafSites, batchSize, leaf);
-  emitFoliageSites(builder, leaf, mergedSites, rng, minLeafY, true);
+  emitFoliageSites(
+    builder,
+    leaf,
+    mergedSites,
+    rng,
+    { minY: minLeafY, maxY: lod1MaxY, maxR: lod1MaxR },
+    true,
+  );
   const lod1Count = builder.iCount - lod0Count;
 
   const { positions, normals, attrs, indices, heightM, radiusM } = builder.finalize(targetHeightM);

@@ -180,9 +180,18 @@
             Ring Seed Name
             <input type="text" name="seed" value="amber-hollow-trees" aria-label="Ring seed" />
           </label>
-          <label>
-            Variant <output name="variantOut">0</output>
-            <input type="range" name="variant" min="0" max="3" step="1" value="0" />
+          <label for="variant-input">
+            Variant <output for="variant-input" name="variantOut">0</output>
+            <input
+              id="variant-input"
+              type="range"
+              name="variant"
+              aria-label="Variant"
+              min="0"
+              max="3"
+              step="1"
+              value="0"
+            />
           </label>
         </fieldset>
 
