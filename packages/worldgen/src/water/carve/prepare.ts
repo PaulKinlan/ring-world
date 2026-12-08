@@ -489,7 +489,7 @@ export function prepareProvince(ctx: RingContext, net: WaterNetwork): ProvinceCa
 
 // ---- cache -------------------------------------------------------------------------------
 
-const MAX_PREPARED = 48;
+const MAX_PREPARED = 192;
 const prepared = new WeakMap<RingContext, Map<number, ProvinceCarve>>();
 
 /**
