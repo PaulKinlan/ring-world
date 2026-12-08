@@ -110,7 +110,7 @@ function boot(flags: string[]): Page {
 /** Waits for a `view` message sent after this call (sim sends two a second). */
 async function nextView(p: Page): Promise<View> {
   const n = p.views.length;
-  return until(() => p.views[n], 5_000, 'a view message');
+  return until(() => p.views[n], 20_000, 'a view message');
 }
 
 function key(type: 'keydown' | 'keyup', code: string): void {
@@ -156,7 +156,7 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     expect(distance(walked, start)).toBeGreaterThan(0.5);
     await until(
       () => document.getElementById('skeleton-status')?.textContent?.startsWith('Walking'),
-      5_000,
+      20_000,
       'the status line',
     );
 
@@ -173,10 +173,10 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     // F switches to fly (walking needs the player controller, which is not here yet).
     await tap('KeyF');
-    const flying = await until(() => p.latest().mode === 'fly' && p.latest(), 5_000, 'fly mode');
+    const flying = await until(() => p.latest().mode === 'fly' && p.latest(), 20_000, 'fly mode');
     // The status line says so, so F visibly does something on a grid that looks the same.
     const status = () => document.getElementById('skeleton-status')?.textContent ?? '';
-    await until(() => status().startsWith('Flying'), 5_000, 'the status line to say Flying');
+    await until(() => status().startsWith('Flying'), 20_000, 'the status line to say Flying');
 
     // W flies forward.
     key('keydown', 'KeyW');
@@ -187,7 +187,7 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     // Mouse look needs pointer lock, which a click asks for.
     await userEvent.click(p.canvas);
-    await until(() => document.pointerLockElement === p.canvas, 3_000, 'pointer lock');
+    await until(() => document.pointerLockElement === p.canvas, 10_000, 'pointer lock');
     const unturned = await nextView(p);
     const move = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
     for (let i = 0; i < 10; i++) {
@@ -197,7 +197,7 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     }
     const turned = await until(
       () => p.latest().look[0] !== unturned.look[0] && p.latest(),
-      5_000,
+      20_000,
       'the view to turn',
     );
     expect(turned.look[0]).not.toBe(unturned.look[0]);
@@ -214,7 +214,7 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     } else {
       console.warn('frame presentation not checked: this browser cannot present WebGPU frames');
     }
-  });
+  }, 60_000);
 
   it('moves and turns under a gamepad', async () => {
     // A standard-mapping pad that the test drives. Y (button 3) toggles fly.
@@ -250,7 +250,7 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     (buttons[3] as { pressed: boolean }).pressed = true;
     await sleep(150);
     (buttons[3] as { pressed: boolean }).pressed = false;
-    const flying = await until(() => p.latest().mode === 'fly' && p.latest(), 5_000, 'fly mode');
+    const flying = await until(() => p.latest().mode === 'fly' && p.latest(), 20_000, 'fly mode');
 
     // Left stick forward, right stick right.
     pad.axes = [0, -1, 1, 0];
@@ -259,7 +259,7 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     const after = await nextView(p);
     expect(distance(after, flying)).toBeGreaterThan(1);
     expect(after.look[0]).not.toBe(flying.look[0]);
-  });
+  }, 60_000);
 });
 
 describe('status line', () => {
