@@ -1,20 +1,24 @@
 // Resilient Playwright browser provider wrapper for Vitest browser mode (issue #354).
 //
-// Wraps `@vitest/browser-playwright` to fix three failure modes under concurrent test runs:
+// Wraps `@vitest/browser-playwright` to fix four failure modes under concurrent test runs:
 // 1. Disables Vitest's unguarded `prewarm` hook so Chromium processes are never spawned
 //    before a cross-process browser slot is acquired.
 // 2. Acquires a cross-process browser slot inside `providerFactory` — BEFORE Vitest calls
 //    `_openBrowserPage` and BEFORE `connectTimeout` starts ticking — so queued packages
 //    never time out waiting for a busy host.
-// 3. Launches Chromium inside `providerFactory` behind a brief cross-process launch gate
-//    with a bounded launch timeout (default 20 s instead of Playwright's 180 s default)
-//    and automatic retries on transient startup deadlocks.
+// 3. Launches Chromium AND runs a quick `newContext -> newPage -> evaluate` readiness probe
+//    behind a brief cross-process launch gate with bounded timeouts (20 s launch / 15 s
+//    probe instead of Playwright's 180 s default) and automatic retries on startup/GPU
+//    deadlocks. Because Chromium is launched with `--no-startup-window`, the first page
+//    is what initializes the renderer and macOS Metal GPU process.
+// 4. Bounds `openPage` (avoiding Vitest's `page.goto(url, { timeout: 0 })` infinite hang)
+//    and `close` (avoiding 30 s hangs before releasing the cross-process slot).
 import {
   PlaywrightBrowserProvider,
   type PlaywrightProviderOptions,
   playwright,
 } from '@vitest/browser-playwright';
-import type { Browser, LaunchOptions } from 'playwright';
+import type { Browser, BrowserContext, LaunchOptions } from 'playwright';
 import type {
   BrowserProvider,
   BrowserProviderCloseOptions,
@@ -31,10 +35,31 @@ import { type AcquireSlotOptions, acquireBrowserSlot, type SlotLease } from './b
  */
 export const BROWSER_LAUNCH_TIMEOUT_MS = 20_000;
 
+/**
+ * Per-attempt timeout for the post-launch readiness probe (`newContext -> newPage -> evaluate`).
+ * Proves the renderer and GPU process initialized cleanly before handing the browser to Vitest.
+ */
+export const BROWSER_PROBE_TIMEOUT_MS = 15_000;
+
+/**
+ * Per-attempt timeout for `openPage` (Vitest calls `page.goto(url, { timeout: 0 })`, which
+ * can otherwise hang for the full `connectTimeout` if a tab stalls).
+ */
+export const BROWSER_OPEN_PAGE_TIMEOUT_MS = 30_000;
+
+/** Bounded close timeout when discarding a wedged browser or releasing a slot. */
+const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
+
+/** Short close timeout when cleaning up a failed launch/probe attempt before retrying. */
+const RETRY_DISPOSE_TIMEOUT_MS = 3_000;
+
 /** Maximum Chromium launch attempts before failing the run. */
 export const BROWSER_LAUNCH_MAX_ATTEMPTS = 3;
 
-/** Lease cap for the short-lived cross-process launch gate (covers a single launch attempt). */
+/** Maximum `openPage` attempts per session before propagating an error. */
+const OPEN_PAGE_MAX_ATTEMPTS = 2;
+
+/** Lease cap for the short-lived cross-process launch gate (covers one launch + probe). */
 const LAUNCH_GATE_MAX_LEASE_MS = 60_000;
 
 /** Base delay between retry attempts after a failed/timed-out launch. */
@@ -43,6 +68,10 @@ const LAUNCH_RETRY_BACKOFF_MS = 250;
 export interface ResilientPlaywrightOptions extends PlaywrightProviderOptions {
   /** Override per-attempt launch timeout in ms (default: `BROWSER_LAUNCH_TIMEOUT_MS`). */
   launchTimeoutMs?: number;
+  /** Override post-launch readiness probe timeout in ms (default: `BROWSER_PROBE_TIMEOUT_MS`). */
+  probeTimeoutMs?: number;
+  /** Override per-attempt `openPage` timeout in ms (default: `BROWSER_OPEN_PAGE_TIMEOUT_MS`). */
+  openPageTimeoutMs?: number;
   /** Override max launch attempts (default: `BROWSER_LAUNCH_MAX_ATTEMPTS`). */
   maxLaunchAttempts?: number;
   /** Override cross-process browser slot options (primarily for tests). */
@@ -54,6 +83,8 @@ export interface ResilientPlaywrightOptions extends PlaywrightProviderOptions {
 export interface LaunchWithRetryOptions {
   launch: (options: LaunchOptions) => Promise<Browser>;
   launchOptions: LaunchOptions;
+  /** Optional post-launch probe to confirm renderer + GPU startup did not deadlock. */
+  probe?: (browser: Browser) => Promise<void>;
   maxAttempts?: number;
   retryBackoffMs?: number;
   acquireLaunchGate?: () => Promise<SlotLease>;
@@ -80,9 +111,63 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function safeDispose(fn: () => Promise<unknown>, timeoutMs: number): Promise<void> {
+  try {
+    await withTimeout(fn(), timeoutMs, 'dispose timed out');
+  } catch {
+    // Best-effort cleanup of a wedged browser/context/page.
+  }
+}
+
 /**
- * Launches Chromium behind an optional cross-process launch gate, retrying transient
- * startup timeouts or deadlocks up to `maxAttempts` times.
+ * Verifies that a newly launched Chromium instance can create a context, open a page,
+ * and evaluate JavaScript — proving that its renderer and GPU processes initialized cleanly.
+ */
+export async function probeBrowserReady(
+  browser: Browser,
+  timeoutMs: number = BROWSER_PROBE_TIMEOUT_MS,
+): Promise<void> {
+  const holder: { context: BrowserContext | null } = { context: null };
+  const runProbe = async (): Promise<void> => {
+    holder.context = await browser.newContext();
+    const page = await holder.context.newPage();
+    await page.evaluate(() => 1);
+  };
+  try {
+    await withTimeout(
+      runProbe(),
+      timeoutMs,
+      `Chromium readiness probe timed out after ${timeoutMs}ms`,
+    );
+  } finally {
+    const toClose = holder.context;
+    if (toClose) {
+      await safeDispose(() => toClose.close(), RETRY_DISPOSE_TIMEOUT_MS);
+    }
+  }
+}
+
+/**
+ * Launches Chromium behind an optional cross-process launch gate, optionally probes
+ * page readiness, and retries transient startup timeouts or deadlocks up to `maxAttempts`.
  */
 export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): Promise<Browser> {
   const maxAttempts = Math.max(1, options.maxAttempts ?? BROWSER_LAUNCH_MAX_ATTEMPTS);
@@ -91,15 +176,22 @@ export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): 
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const gate = options.acquireLaunchGate ? await options.acquireLaunchGate() : null;
+    let browser: Browser | null = null;
     try {
-      const browser = await options.launch(options.launchOptions);
-      if (browser.isConnected()) {
-        return browser;
+      browser = await options.launch(options.launchOptions);
+      if (!browser.isConnected()) {
+        throw new Error('Chromium launched but disconnected before session setup');
       }
-      await browser.close().catch(() => {});
-      throw new Error('Chromium launched but disconnected before session setup');
+      if (options.probe) {
+        await options.probe(browser);
+      }
+      return browser;
     } catch (error) {
       lastError = error;
+      if (browser) {
+        const failedBrowser = browser;
+        await safeDispose(() => failedBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
+      }
       if (attempt >= maxAttempts || !isRetryableLaunchError(error)) {
         throw error;
       }
@@ -147,17 +239,77 @@ function resolveChromiumLaunchOptions(
 
 class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
   private readonly slot: SlotLease;
+  private readonly openPageTimeoutMs: number;
+  private readonly launchFreshBrowser: (() => Promise<Browser>) | null;
+  private isClosing = false;
 
-  constructor(project: TestProject, options: PlaywrightProviderOptions, slot: SlotLease) {
+  constructor(
+    project: TestProject,
+    options: PlaywrightProviderOptions,
+    slot: SlotLease,
+    openPageTimeoutMs: number,
+    launchFreshBrowser: (() => Promise<Browser>) | null,
+  ) {
     super(project, options);
     this.slot = slot;
+    this.openPageTimeoutMs = openPageTimeoutMs;
+    this.launchFreshBrowser = launchFreshBrowser;
+  }
+
+  override async openPage(
+    sessionId: string,
+    url: string,
+    options: { parallel: boolean },
+  ): Promise<void> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= OPEN_PAGE_MAX_ATTEMPTS; attempt++) {
+      try {
+        await withTimeout(
+          super.openPage(sessionId, url, options),
+          this.openPageTimeoutMs,
+          `Opening browser page for session "${sessionId}" timed out after ${this.openPageTimeoutMs}ms`,
+        );
+        return;
+      } catch (error) {
+        lastError = error;
+        if (this.isClosing || attempt >= OPEN_PAGE_MAX_ATTEMPTS) {
+          throw error;
+        }
+        // Clean up any half-opened page/context for this session before retrying.
+        const stuckPage = this.pages.get(sessionId);
+        if (stuckPage) {
+          this.pages.delete(sessionId);
+          await safeDispose(() => stuckPage.close(), RETRY_DISPOSE_TIMEOUT_MS);
+        }
+        const stuckContext = this.contexts.get(sessionId);
+        if (stuckContext) {
+          this.contexts.delete(sessionId);
+          await safeDispose(() => stuckContext.close(), RETRY_DISPOSE_TIMEOUT_MS);
+        }
+        // If no other sessions are using this browser, replace it with a fresh probed one
+        // so a wedged Chromium process cannot fail the retry too.
+        if (this.pages.size === 0 && this.contexts.size === 0 && this.launchFreshBrowser) {
+          const oldBrowser = this.browser;
+          this.browser = null;
+          if (oldBrowser) {
+            await safeDispose(() => oldBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
+          }
+          this.browser = await this.launchFreshBrowser();
+        }
+      }
+    }
+    throw lastError;
   }
 
   override async close(options?: BrowserProviderCloseOptions): Promise<void> {
+    this.isClosing = true;
     try {
-      // Never keep a browser warm across slot release: releasing the slot only after
-      // Chromium exits keeps active host browser count strictly within the slot cap.
-      await super.close({ ...options, keepWarm: false });
+      // Never keep a browser warm across slot release, and bound close() so a wedged
+      // Chromium process cannot hold the cross-process slot for Vitest's full 30 s timeout.
+      await safeDispose(
+        () => super.close({ ...options, keepWarm: false }),
+        BROWSER_CLOSE_TIMEOUT_MS,
+      );
     } finally {
       this.slot.release();
     }
@@ -173,6 +325,8 @@ export function resilientPlaywright(
 ): BrowserProviderOption<PlaywrightProviderOptions> {
   const {
     launchTimeoutMs = BROWSER_LAUNCH_TIMEOUT_MS,
+    probeTimeoutMs = BROWSER_PROBE_TIMEOUT_MS,
+    openPageTimeoutMs = BROWSER_OPEN_PAGE_TIMEOUT_MS,
     maxLaunchAttempts = BROWSER_LAUNCH_MAX_ATTEMPTS,
     slotOptions,
     retryBackoffMs = LAUNCH_RETRY_BACKOFF_MS,
@@ -212,36 +366,52 @@ export function resilientPlaywright(
         !effectiveProviderOptions.connectOptions &&
         !effectiveProviderOptions.persistentContext;
 
-      if (shouldPrelaunchChromium) {
-        const pw = await import('playwright');
-        const launchOptions = resolveChromiumLaunchOptions(
-          project,
-          effectiveProviderOptions,
-          launchTimeoutMs,
-        );
-        browser = await launchChromiumWithRetry({
-          launch: (opts) => pw.chromium.launch(opts),
-          launchOptions,
-          maxAttempts: maxLaunchAttempts,
-          retryBackoffMs,
-          acquireLaunchGate: () =>
-            acquireBrowserSlot({
-              ...slotOptions,
-              slots: 1,
-              prefix: 'launch-gate',
-              maxLeaseMs: LAUNCH_GATE_MAX_LEASE_MS,
-              shouldAbort,
-            }),
-        });
+      const launchFreshBrowser = shouldPrelaunchChromium
+        ? async (): Promise<Browser> => {
+            const pw = await import('playwright');
+            const launchOptions = resolveChromiumLaunchOptions(
+              project,
+              effectiveProviderOptions,
+              launchTimeoutMs,
+            );
+            return launchChromiumWithRetry({
+              launch: (opts) => pw.chromium.launch(opts),
+              launchOptions,
+              probe: (launched) => probeBrowserReady(launched, probeTimeoutMs),
+              maxAttempts: maxLaunchAttempts,
+              retryBackoffMs,
+              acquireLaunchGate: () =>
+                acquireBrowserSlot({
+                  ...slotOptions,
+                  slots: 1,
+                  prefix: 'launch-gate',
+                  maxLeaseMs: LAUNCH_GATE_MAX_LEASE_MS,
+                  shouldAbort,
+                }),
+            });
+          }
+        : null;
+
+      if (launchFreshBrowser) {
+        browser = await launchFreshBrowser();
       }
 
-      const provider = new ResilientPlaywrightProvider(project, effectiveProviderOptions, slot);
+      const provider = new ResilientPlaywrightProvider(
+        project,
+        effectiveProviderOptions,
+        slot,
+        openPageTimeoutMs,
+        launchFreshBrowser,
+      );
       if (browser) {
         provider.browser = browser;
       }
       return provider;
     } catch (error) {
-      await browser?.close().catch(() => {});
+      if (browser) {
+        const failedBrowser = browser;
+        await safeDispose(() => failedBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
+      }
       slot?.release();
       throw error;
     } finally {

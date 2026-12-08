@@ -8,6 +8,7 @@ import {
   BROWSER_LAUNCH_TIMEOUT_MS,
   isRetryableLaunchError,
   launchChromiumWithRetry,
+  probeBrowserReady,
   resilientPlaywright,
 } from './provider.ts';
 
@@ -136,5 +137,52 @@ describe('resilientPlaywright provider', () => {
     expect(browsers).toHaveLength(4);
     expect(peakInFlight).toBe(1);
     expect(inFlight).toBe(0);
+  });
+
+  it('retries when the post-launch readiness probe times out and disposes the wedged browser', async () => {
+    const wedged = fakeBrowser(true);
+    const healthy = fakeBrowser(true);
+    let launches = 0;
+    let probes = 0;
+
+    const browser = await launchChromiumWithRetry({
+      launch: async () => {
+        launches++;
+        return launches === 1 ? wedged : healthy;
+      },
+      launchOptions: { headless: true },
+      probe: async () => {
+        probes++;
+        if (probes === 1) throw new Error('Chromium readiness probe timed out after 15000ms');
+      },
+      maxAttempts: 2,
+      retryBackoffMs: 0,
+    });
+
+    expect(browser).toBe(healthy);
+    expect(launches).toBe(2);
+    expect(probes).toBe(2);
+    expect(wedged.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('probes a browser context/page/evaluate cycle and closes the probe context', async () => {
+    const closeContext = vi.fn(async () => {});
+    const evaluate = vi.fn(async () => 1);
+    const newPage = vi.fn(async () => ({ evaluate }));
+    const newContext = vi.fn(async () => ({ newPage, close: closeContext }));
+    const browser = { newContext } as unknown as Browser;
+
+    await probeBrowserReady(browser, 5_000);
+    expect(newContext).toHaveBeenCalledTimes(1);
+    expect(newPage).toHaveBeenCalledTimes(1);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(closeContext).toHaveBeenCalledTimes(1);
+
+    const hungBrowser = {
+      newContext: () => new Promise(() => {}),
+    } as unknown as Browser;
+    await expect(probeBrowserReady(hungBrowser, 25)).rejects.toThrow(
+      /Chromium readiness probe timed out after 25ms/,
+    );
   });
 });

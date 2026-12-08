@@ -21,9 +21,12 @@ export {
 export {
   BROWSER_LAUNCH_MAX_ATTEMPTS,
   BROWSER_LAUNCH_TIMEOUT_MS,
+  BROWSER_OPEN_PAGE_TIMEOUT_MS,
+  BROWSER_PROBE_TIMEOUT_MS,
   isRetryableLaunchError,
   type LaunchWithRetryOptions,
   launchChromiumWithRetry,
+  probeBrowserReady,
   type ResilientPlaywrightOptions,
   resilientPlaywright,
 } from './provider.ts';
