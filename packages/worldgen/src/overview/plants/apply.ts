@@ -2,8 +2,8 @@
 // (task `worldgen-overview-plants`, design 03, 04 & 12). Pure Layer-4 exact arithmetic with
 // zero per-texel heap allocations in the inner loop.
 import { floorMod, type OverviewData } from '@arcward/core';
-import { clamp, lerp, smoothstep } from '@arcward/detmath';
-import { ECOLOGY_Q_MAX, type EcologyGrid, sampleEcologyInto } from './ecology-compat.ts';
+import { clamp, smoothstep } from '@arcward/detmath';
+import { ECOLOGY_Q_MAX, type EcologyGrid, sampleEcologyInto } from '../../ecology/index.ts';
 import {
   OVERVIEW_PLANT_ALT_END_M,
   OVERVIEW_PLANT_ALT_START_M,
@@ -422,78 +422,16 @@ export function applyOverviewPlants(
 
   const cols = grid.layout.cols;
   const rows = grid.layout.rows;
-  const texelCount = width * (yEnd - yStart);
-
-  // For tiny bands over a huge ecology grid, sample per-texel directly rather than caching full rows.
-  if (texelCount < cols) {
-    const densityScratch = opts?.densityScratch ?? new Float32Array(speciesCount);
-    const sampleScratch = opts?.sampleScratch ?? createOverviewPlantSample();
-    for (let y = yStart; y < yEnd; y++) {
-      const uNorm = ((y + 0.5) / height) * 2 - 1;
-      const rowBaseIdx = (y - r0) * width;
-      for (let x = 0; x < width; x++) {
-        const idx = rowBaseIdx + x;
-        const o = idx * 4;
-        const bR = baseAlbedo[o] as number;
-        const bG = baseAlbedo[o + 1] as number;
-        const bB = baseAlbedo[o + 2] as number;
-        const bA = baseAlbedo[o + 3] as number;
-
-        let nR = bR;
-        let nG = bG;
-        let nB = bB;
-
-        if (bA !== 255) {
-          const h = baseHeights[idx] as number;
-          if (h > waterLevelM) {
-            const sNorm = (x + 0.5) / width;
-            sampleOverviewPlantColorUnchecked(
-              grid,
-              palette,
-              sNorm,
-              uNorm,
-              h,
-              waterLevelM,
-              maxBlend,
-              halfSat,
-              densityScratch,
-              sampleScratch,
-            );
-            const cov = sampleScratch.cover;
-            if (cov > 0) {
-              nR = Math.round(clamp(lerp(bR * INV_255, sampleScratch.r, cov), 0, 1) * 255);
-              nG = Math.round(clamp(lerp(bG * INV_255, sampleScratch.g, cov), 0, 1) * 255);
-              nB = Math.round(clamp(lerp(bB * INV_255, sampleScratch.b, cov), 0, 1) * 255);
-            }
-          }
-        }
-
-        if (
-          targetAlbedo[o] !== nR ||
-          targetAlbedo[o + 1] !== nG ||
-          targetAlbedo[o + 2] !== nB ||
-          targetAlbedo[o + 3] !== bA
-        ) {
-          targetAlbedo[o] = nR;
-          targetAlbedo[o + 1] = nG;
-          targetAlbedo[o + 2] = nB;
-          targetAlbedo[o + 3] = bA;
-          changed = true;
-        }
-      }
-    }
-    return changed;
-  }
 
   // Monotonic sliding 2-row strip cache: exploits linearity of bilinear interpolation to reduce
-  // per-texel ecology work from O(speciesCount) to O(1) with zero per-texel allocations.
+  // per-texel ecology work from O(speciesCount) to O(1) with zero per-texel allocations and
+  // one unified path across every band size and `dirtyRows` range.
   const cur = grid.current;
   let bufA = new Float64Array(cols * 4);
   let bufB = new Float64Array(cols * 4);
   const rowBlend = new Float64Array(cols * 4);
   let cachedRowA = -1;
   let cachedRowB = -1;
-  const colsInvWidth = cols / width;
 
   for (let y = yStart; y < yEnd; y++) {
     const uNorm = ((y + 0.5) / height) * 2 - 1;
@@ -601,7 +539,7 @@ export function applyOverviewPlants(
             }
           }
           if (altFactor > 0) {
-            const fx = (x + 0.5) * colsInvWidth - 0.5;
+            const fx = ((x + 0.5) / width) * cols - 0.5;
             const c0Raw = fx < 0 ? -1 : fx | 0;
             const tx = fx - c0Raw;
             const oneMinusTx = 1 - tx;

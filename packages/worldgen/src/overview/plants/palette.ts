@@ -2,8 +2,8 @@
 // (task `worldgen-overview-plants`, design 03 & 12). Pure Layer-4 exact arithmetic.
 import type { RingKey } from '@arcward/core';
 import { clamp, lerp } from '@arcward/detmath';
+import type { EcologyGrid } from '../../ecology/index.ts';
 import type { TreeOfLife } from '../../life/tree-of-life/index.ts';
-import type { EcologyGrid } from './ecology-compat.ts';
 
 /** Canonical feature flag gating plant-cover tinting over `OverviewData.albedo`. */
 export const OVERVIEW_PLANTS_FLAG = 'overview-plants';

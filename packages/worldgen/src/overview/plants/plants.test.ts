@@ -7,19 +7,19 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import {
+  applyCellDelta,
+  createEcologyGrid,
+  ECOLOGY_Q_MAX,
+  type EcologyGrid,
+  setCellDamage,
+  stepEcologyGrid,
+} from '../../ecology/index.ts';
+import {
   generateTreeOfLife,
   type Species,
   type TreeOfLife,
 } from '../../life/tree-of-life/index.ts';
 import { generateOverview, overviewTexelCoords, splitOverviewRows } from '../overview.ts';
-import {
-  applyMirrorCellDelta,
-  createMirrorEcologyGrid,
-  ECOLOGY_Q_MAX,
-  type EcologyGrid,
-  setMirrorCellDamage,
-  stepMirrorEcologyGrid,
-} from './ecology-compat.ts';
 import {
   applyOverviewPlants,
   buildOverviewPlantPalette,
@@ -72,10 +72,10 @@ function meanLandAlbedo(ov: Readonly<OverviewData>, waterLevelM: number): [numbe
   return n > 0 ? [sr / n, sg / n, sb / n] : [0, 0, 0];
 }
 
-function makeFixture(spec: RingSpec, cols = 32, rows = 4, fillQ16 = 32_768) {
+function makeFixture(spec: RingSpec, maxCells = 128, warmupSteps = 4) {
   const ctx = ringContext(spec);
   const tree = generateTreeOfLife(spec);
-  const grid = createMirrorEcologyGrid(tree, cols, rows, spec.circumferenceM, spec.widthM, fillQ16);
+  const grid = createEcologyGrid(ctx, tree, { maxCells, warmupSteps });
   const palette = buildOverviewPlantPalette(tree, grid);
   return { ctx, tree, grid, palette };
 }
@@ -105,12 +105,16 @@ describe('worldgen-overview-plants', () => {
       baseColour: [0.9, 0.25, 0.15],
     });
     const customTree: TreeOfLife = { ...tree, species: synthSpecies };
+    const templateSlot = grid.foodWeb.species[0];
+    if (!templateSlot) throw new Error('expected at least one foodWeb slot');
     const customGrid: EcologyGrid = {
       ...grid,
       foodWeb: {
+        ...grid.foodWeb,
         species: [
           ...grid.foodWeb.species,
           {
+            ...templateSlot,
             speciesIndex: plantlessIdx,
             id: 'lichen-crust-fallback',
             lineageIndex: baseProd.lineageIndex,
@@ -179,6 +183,7 @@ describe('worldgen-overview-plants', () => {
       buildOverviewPlantPalette(tree, {
         ...grid,
         foodWeb: {
+          ...grid.foodWeb,
           species: [{ ...firstSlot, speciesIndex: 9999 }],
         },
       }),
@@ -187,6 +192,7 @@ describe('worldgen-overview-plants', () => {
       buildOverviewPlantPalette(tree, {
         ...grid,
         foodWeb: {
+          ...grid.foodWeb,
           species: [{ ...firstSlot, id: 'wrong-species-id' }],
         },
       }),
@@ -264,11 +270,34 @@ describe('worldgen-overview-plants', () => {
     // Direct sampleOverviewPlantColorInto checks for shoreline taper, treeline taper, and NaN height.
     const scratch = new Float32Array(grid.layout.speciesCount);
     const out = createOverviewPlantSample();
+    let vegetatedS = 0.25;
+    let vegetatedU = 0;
+    for (let y = 0; y < base.height; y++) {
+      for (let x = 0; x < base.width; x++) {
+        const { sNorm, uNorm } = overviewTexelCoords(x, y, base.width, base.height);
+        sampleOverviewPlantColorInto(
+          grid,
+          palette,
+          sNorm,
+          uNorm,
+          ctx.waterLevelM + 100,
+          ctx.waterLevelM,
+          scratch,
+          out,
+        );
+        if (out.cover > 0.05) {
+          vegetatedS = sNorm;
+          vegetatedU = uNorm;
+          break;
+        }
+      }
+      if (out.cover > 0.05) break;
+    }
     sampleOverviewPlantColorInto(
       grid,
       palette,
-      0.25,
-      0,
+      vegetatedS,
+      vegetatedU,
       ctx.waterLevelM + 100,
       ctx.waterLevelM,
       scratch,
@@ -281,8 +310,8 @@ describe('worldgen-overview-plants', () => {
     sampleOverviewPlantColorInto(
       grid,
       palette,
-      0.25,
-      0,
+      vegetatedS,
+      vegetatedU,
       ctx.waterLevelM + 0.5,
       ctx.waterLevelM,
       scratch,
@@ -294,8 +323,8 @@ describe('worldgen-overview-plants', () => {
     sampleOverviewPlantColorInto(
       grid,
       palette,
-      0.25,
-      0,
+      vegetatedS,
+      vegetatedU,
       ctx.waterLevelM + (OVERVIEW_PLANT_ALT_START_M + OVERVIEW_PLANT_ALT_END_M) * 0.5,
       ctx.waterLevelM,
       scratch,
@@ -304,7 +333,16 @@ describe('worldgen-overview-plants', () => {
     expect(out.cover).toBeGreaterThan(0);
     expect(out.cover).toBeLessThan(midCover);
 
-    sampleOverviewPlantColorInto(grid, palette, 0.25, 0, Number.NaN, ctx.waterLevelM, scratch, out);
+    sampleOverviewPlantColorInto(
+      grid,
+      palette,
+      vegetatedS,
+      vegetatedU,
+      Number.NaN,
+      ctx.waterLevelM,
+      scratch,
+      out,
+    );
     expect(out).toEqual({ r: 0, g: 0, b: 0, cover: 0 });
   });
 
@@ -330,8 +368,8 @@ describe('worldgen-overview-plants', () => {
       ringClass: 'custom-ribbon-class',
     };
 
-    const yFix = makeFixture(yellowSpec, 24, 4, 45_000);
-    const rFix = makeFixture(redSpec, 24, 4, 45_000);
+    const yFix = makeFixture(yellowSpec, 128, 4);
+    const rFix = makeFixture(redSpec, 128, 4);
 
     const yBase = generateOverview(yFix.ctx, 64, 16);
     const yOut = cloneOverview(yBase);
@@ -350,7 +388,8 @@ describe('worldgen-overview-plants', () => {
 
   it('responds monotonically to producer deltas, retreats under devastation, and ignores fauna-only changes', () => {
     const spec = makeSmallSpec('ov-plants-4');
-    const { ctx, grid, palette } = makeFixture(spec, 16, 4, 0);
+    const { ctx, grid, palette } = makeFixture(spec, 64, 0);
+    grid.current.fill(0);
     const base = generateOverview(ctx, 32, 8);
 
     // Find a land texel well inside elevation bounds.
@@ -387,7 +426,7 @@ describe('worldgen-overview-plants', () => {
     expect(faunaSlot).toBeGreaterThanOrEqual(0);
 
     // Boosting fauna alone changes zero bytes.
-    applyMirrorCellDelta(grid, col, row, faunaSlot, ECOLOGY_Q_MAX);
+    applyCellDelta(grid, col, row, faunaSlot, ECOLOGY_Q_MAX);
     const afterFauna = cloneOverview(base);
     expect(applyOverviewPlants(base, afterFauna, grid, palette, ctx.waterLevelM)).toBe(false);
     expect(afterFauna.albedo).toEqual(base.albedo);
@@ -403,7 +442,7 @@ describe('worldgen-overview-plants', () => {
     const dBare = distToSpecies(base);
     for (let dc = -1; dc <= 1; dc++) {
       for (let dr = -1; dr <= 1; dr++) {
-        applyMirrorCellDelta(grid, col + dc, row + dr, prodSlot, 20_000);
+        applyCellDelta(grid, col + dc, row + dr, prodSlot, 20_000);
       }
     }
     const midOut = cloneOverview(base);
@@ -412,7 +451,7 @@ describe('worldgen-overview-plants', () => {
 
     for (let dc = -1; dc <= 1; dc++) {
       for (let dr = -1; dr <= 1; dr++) {
-        applyMirrorCellDelta(grid, col + dc, row + dr, prodSlot, 45_535);
+        applyCellDelta(grid, col + dc, row + dr, prodSlot, 45_535);
       }
     }
     const highOut = cloneOverview(base);
@@ -421,27 +460,35 @@ describe('worldgen-overview-plants', () => {
     expect(dMid).toBeLessThan(dBare);
     expect(dHigh).toBeLessThan(dMid);
 
-    // Devastating the region (damageQ16 = 65_535) and stepping moves albedo back toward bare terrain.
+    // Devastating the region (damageQ16 = 65_535) vs an undamaged twin depresses producer biomass
+    // over real ecology steps, moving albedo back toward bare terrain.
+    const twin = createEcologyGrid(ctx, generateTreeOfLife(spec), { maxCells: 64, warmupSteps: 0 });
+    twin.current.set(grid.current);
     for (let dc = -1; dc <= 1; dc++) {
       for (let dr = -1; dr <= 1; dr++) {
-        setMirrorCellDamage(grid, col + dc, row + dr, ECOLOGY_Q_MAX);
+        setCellDamage(grid, col + dc, row + dr, ECOLOGY_Q_MAX);
       }
     }
-    for (let s = 0; s < 4; s++) stepMirrorEcologyGrid(grid);
+    for (let s = 0; s < 16; s++) {
+      stepEcologyGrid(grid);
+      stepEcologyGrid(twin);
+    }
     const afterDamage = cloneOverview(base);
+    const afterUndamaged = cloneOverview(base);
     applyOverviewPlants(base, afterDamage, grid, palette, ctx.waterLevelM);
+    applyOverviewPlants(base, afterUndamaged, twin, palette, ctx.waterLevelM);
     const distFromBare = (ov: Readonly<OverviewData>): number => {
       const dr = (ov.albedo[off] as number) - (base.albedo[off] as number);
       const dg = (ov.albedo[off + 1] as number) - (base.albedo[off + 1] as number);
       const db = (ov.albedo[off + 2] as number) - (base.albedo[off + 2] as number);
       return dr * dr + dg * dg + db * db;
     };
-    expect(distFromBare(afterDamage)).toBeLessThan(distFromBare(highOut));
+    expect(distFromBare(afterDamage)).toBeLessThan(distFromBare(afterUndamaged));
   });
 
   it('matches split bands byte-for-byte, wraps seamlessly across s = 0, honours dirtyRows, and is idempotent', () => {
     const spec = makeSmallSpec('ov-plants-5');
-    const { ctx, grid, palette } = makeFixture(spec, 24, 4, 28_000);
+    const { ctx, grid, palette } = makeFixture(spec, 256, 4);
     const W = 64;
     const H = 16;
     const fullBase = generateOverview(ctx, W, H);
@@ -544,6 +591,15 @@ describe('worldgen-overview-plants', () => {
     );
     expect(partialTarget.albedo.subarray(5 * W * 4)).toEqual(bandBase.albedo.subarray(5 * W * 4));
 
+    // Single-row dirtyRows (even when texelCount < grid.layout.cols) matches fullTarget byte-for-byte.
+    const singleRowTarget = cloneOverview(bandBase);
+    applyOverviewPlants(bandBase, singleRowTarget, grid, palette, ctx.waterLevelM, {
+      dirtyRows: [7, 8],
+    });
+    expect(singleRowTarget.albedo.subarray(3 * W * 4, 4 * W * 4)).toEqual(
+      fullTarget.albedo.subarray(7 * W * 4, 8 * W * 4),
+    );
+
     // Seam wrap: sNorm = -0.01 and sNorm = 0.99 sample identically.
     const scratch = new Float32Array(grid.layout.speciesCount);
     const a = createOverviewPlantSample();
@@ -576,7 +632,7 @@ describe('worldgen-overview-plants', () => {
 
   it('validates all arguments before mutating target.albedo or out', () => {
     const spec = makeSmallSpec('ov-plants-6');
-    const { ctx, grid, palette } = makeFixture(spec, 16, 4, 30_000);
+    const { ctx, grid, palette } = makeFixture(spec, 64, 4);
     const base = generateOverview(ctx, 16, 8);
     const target = cloneOverview(base);
     const snapshot = new Uint8Array(target.albedo);
@@ -651,7 +707,7 @@ describe('worldgen-overview-plants', () => {
 
   it('keeps generateOverview deterministic and meets the 16,384x32 CPU budget (< 40 ms real, < 400 ms CI 10x)', () => {
     const spec = makeSmallSpec('ov-plants-7');
-    const { ctx, grid, palette } = makeFixture(spec, 64, 8, 32_768);
+    const { ctx, grid, palette } = makeFixture(spec, 512, 4);
 
     // Compact deterministic checksum fixture & generateOverview invariance check.
     const baseA = generateOverview(ctx, 64, 16);
@@ -664,6 +720,7 @@ describe('worldgen-overview-plants', () => {
     expect(tintedA.albedo).toEqual(tintedB.albedo);
     const hash = fnv1a32(tintedA.albedo).toString(16).padStart(8, '0');
     console.info(`[worldgen-overview-plants] compact 64x16 tinted checksum=${hash}`);
+    expect(hash).toBe('0c754070');
 
     // Full 16,384 x 32 (524,288 texels) benchmark with synthetic land/sea mix matching a ring.
     const W = 16_384;
