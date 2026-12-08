@@ -4,6 +4,7 @@
 import {
   classifyMetric,
   FRAME_BUDGET_MS,
+  FRAME_INTERVAL_METRIC,
   type MetricClass,
   type ObsRecord,
   type ThreadId,
@@ -116,6 +117,12 @@ export interface Groups {
 const byLabel = (a: { label: string; key?: string }, b: { label: string; key?: string }) =>
   a.label.localeCompare(b.label) || (a.key ?? '').localeCompare(b.key ?? '');
 
+function threadLabel(e: HistEntry): string {
+  if (e.n === UI_UPDATE_METRIC) return 'ui';
+  if (e.n === FRAME_INTERVAL_METRIC) return 'frame interval';
+  return e.th;
+}
+
 export function groupMetrics(store: MetricStore, now: number): Groups {
   store.prune(now);
   const g: Groups = { threads: [], passes: [], phases: [], counters: [] };
@@ -129,7 +136,7 @@ export function groupMetrics(store: MetricStore, now: number): Groups {
       p95: e.p95,
       budget: FRAME_BUDGET_MS[c.budget],
     });
-    if (c.group === 'thread') g.threads.push(row(e.n === UI_UPDATE_METRIC ? 'ui' : e.th));
+    if (c.group === 'thread') g.threads.push(row(threadLabel(e)));
     else if (c.group === 'gpuPass') g.passes.push(row(c.pass));
     else if (c.group === 'renderPhase') g.phases.push(row(c.phase));
   }
