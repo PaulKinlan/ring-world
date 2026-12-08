@@ -84,6 +84,8 @@ describe('groundcover view cone and grid bounds from the pitched frustum', () =>
     const C = 64 * CIRC_QUANTUM_M;
     const maxRange = GROUNDCOVER_RANGE_M.high;
     let checked = 0;
+    let missed = 0;
+    let firstMiss = '';
     for (const pitch of [0.5, 0.2, 0, -0.22, -0.6, -0.9, -1.0, -1.2, -1.45]) {
       for (const fov of [0.9, 1.15, 1.2]) {
         for (const aspect of [16 / 9, 4 / 3, 0.6]) {
@@ -112,14 +114,20 @@ describe('groundcover view cone and grid bounds from the pitched frustum', () =>
                   const toU = t * (fwd * fU + x * fS);
                   if (Math.hypot(toS, toU) > maxRange) continue;
                   checked++;
-                  const label = `pitch ${pitch} fov ${fov} aspect ${aspect} yaw ${yaw} h ${eyeH} at (${ix}, ${iy})`;
-                  expect(outsideViewCone(toS, toU, fS, fU, grid.coneCos), label).toBe(false);
                   const cellS = Math.floor(camCellS + toS / CELL_SIZE_M);
                   const cellU = Math.floor(camCellU + toU / CELL_SIZE_M);
-                  expect(cellS, label).toBeGreaterThanOrEqual(grid.minRelCellS);
-                  expect(cellS, label).toBeLessThan(grid.maxRelCellS);
-                  expect(cellU, label).toBeGreaterThanOrEqual(grid.minRelCellU);
-                  expect(cellU, label).toBeLessThan(grid.maxRelCellU);
+                  const kept =
+                    !outsideViewCone(toS, toU, fS, fU, grid.coneCos) &&
+                    cellS >= grid.minRelCellS &&
+                    cellS < grid.maxRelCellS &&
+                    cellU >= grid.minRelCellU &&
+                    cellU < grid.maxRelCellU;
+                  if (!kept) {
+                    // One assertion per miss rather than five per point: this loop visits
+                    // over 100,000 points and took 8 s on a busy CI machine with `expect` inside.
+                    missed++;
+                    firstMiss ||= `pitch ${pitch} fov ${fov} aspect ${aspect} yaw ${yaw} h ${eyeH} at (${ix}, ${iy})`;
+                  }
                 }
               }
             }
@@ -127,6 +135,7 @@ describe('groundcover view cone and grid bounds from the pitched frustum', () =>
         }
       }
     }
+    expect(missed, `first visible point culled: ${firstMiss}`).toBe(0);
     expect(checked).toBeGreaterThan(10_000);
   });
 
