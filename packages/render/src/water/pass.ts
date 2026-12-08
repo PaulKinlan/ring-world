@@ -860,14 +860,16 @@ export class WaterPass implements RenderPass {
         Number.isFinite(ctx.width) && Number.isFinite(ctx.height) && ctx.height > 0
           ? Math.max(0.1, ctx.width / ctx.height)
           : 16 / 9;
-      const f = 1 / Math.tan(Math.max(0.1, view.fovRad) * 0.5);
+      const clampedFov = Math.min(Math.PI - 0.1, Math.max(0.1, view.fovRad));
+      const f = 1 / Math.tan(clampedFov * 0.5);
       const denom = cp - Math.abs(sp) / f;
       if (denom > 1e-4) {
         wedgeActive = true;
         const rx = -sy;
         const ry = cy;
-        // Slight padding (+0.15 rad eq.) ensures displaced Gerstner wave crests near edges stay drawn.
-        const df = denom * (f / aspect) + 0.15;
+        // Widen horizontal half-tangent (+0.15) so displaced Gerstner wave crests near edges stay drawn.
+        // Plane equation `hFwd +/- df * hRight >= 0` allows `|hRight| / hFwd <= 1 / df`.
+        const df = 1 / (aspect / (denom * f) + 0.15);
         lAx = cy + df * rx;
         lAy = sy + df * ry;
         rAx = cy - df * rx;

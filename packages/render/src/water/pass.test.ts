@@ -273,4 +273,85 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('keeps visible screen-edge water tiles inside padded frustum wedge and clamps fovRad < PI (#775)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const device = {
+        limits: { maxTextureArrayLayers: 16 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 8, farFadeStartM: 800, farFadeEndM: 1200 });
+      await pass.init(device, ring);
+
+      // At 16:9, fovRad = 1.0, pitch = 0, yaw = 0: screen edge is |du|/ds = aspect / f ~= 0.971.
+      // Tile (level 0, ts=6, tu=6) spans s=[384,448], u=[384,448]: inner corner (448,384) has
+      // u/s = 0.857 < 0.971 (visibly inside the right screen edge; previously culled by +0.15 on df).
+      // Tile (level 0, ts=6, tu=11) spans s=[384,448], u=[704,768]: inner corner u/s = 1.57 > 1.12 (outside).
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 6, tu: 6 }, 'stormy-sea'),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 6, tu: 11 }, 'stormy-sea'),
+      );
+
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const makeCtx = (fovRad: number) =>
+        ({
+          encoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS: 1,
+          ring,
+          origin: { absS: 0, u: 0, h: 10 },
+          view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad },
+        }) as unknown as WaterFrameContext;
+
+      pass.encode(makeCtx(1.0));
+      expect(pass.stats.drawnTiles).toBe(1);
+
+      // Oversized fovRad >= Math.PI must clamp safely without inverting the wedge or culling visible tiles.
+      pass.encode(makeCtx(Math.PI + 0.5));
+      expect(pass.stats.drawnTiles).toBe(2);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
