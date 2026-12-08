@@ -82,6 +82,7 @@ describe('worldgen-notable-features flag (Chromium)', () => {
       'canvas[data-flag="worldgen-notable-features"]',
     );
     expect(overlay).toBeTruthy();
+    expect(Number(overlay?.style.zIndex)).toBeLessThan(10);
 
     // Emit a simulated sim view message so the overlay renders its badge/markers without error.
     workersByKind.sim?.emit({
