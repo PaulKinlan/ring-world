@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Arcward audio workbench: wind &amp; ambience</title>
+    <title>Arcward audio workbench: wind, ambience &amp; soundscape</title>
     <style>
       body { font: 16px system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; }
       label { display: block; margin: 0.75rem 0; }
@@ -13,14 +13,16 @@
     </style>
   </head>
   <body>
-    <h1>Wind &amp; ambience</h1>
+    <h1>Wind, ambience &amp; soundscape</h1>
     <p>
-      Interactive harness for <code>audio-skeleton</code> and <code>audio-ambience</code>
-      (<code>?flags=audio-ambience</code>). Sliders write the shared snapshots read lock-free by
+      Interactive harness for <code>audio-skeleton</code>, <code>audio-ambience</code>
+      (<code>?flags=audio-ambience</code>), and <code>audio-soundscape</code>
+      (<code>?flags=audio-soundscape</code>). Sliders write the shared snapshots read lock-free by
       the AudioWorklet.
     </p>
     <button id="start" type="button">Start wind skeleton</button>
     <button id="start-ambience" type="button">Start ambience bed</button>
+    <button id="start-soundscape" type="button">Start soundscape</button>
     <button id="stop" type="button">Stop</button>
     <label>Height above datum: <output id="h-out">0</output> m
       <input id="h" type="range" min="-5" max="32000" step="10" value="0" />
@@ -58,6 +60,36 @@
         <input id="qgain" type="range" min="0" max="2" step="0.05" value="1" />
       </label>
       <label><input id="mono" type="checkbox" /> Mono downmix</label>
+    </fieldset>
+    <fieldset>
+      <legend>Macro soundscape parameters</legend>
+      <label>Rim-wall proximity: <output id="rimprox-out">0.00</output>
+        <input id="rimprox" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Rim-wall pan: <output id="rimpan-out">0.00</output>
+        <input id="rimpan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <label>High-altitude hiss: <output id="highalt-out">0.00</output>
+        <input id="highalt" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Cave enclosure: <output id="enclosure-out">0.00</output>
+        <input id="enclosure" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Cave depth (RT60): <output id="cavedepth-out">0.00</output>
+        <input id="cavedepth" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Drip activity: <output id="dripact-out">0.00</output>
+        <input id="dripact" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <label>Daylight (1 noon → 0 shadow): <output id="daylight-out">1.00</output>
+        <input id="daylight" type="range" min="0" max="1" step="0.01" value="1" />
+      </label>
+      <label>Rim shear gain: <output id="rimgain-out">1.00</output>
+        <input id="rimgain" type="range" min="0" max="2" step="0.05" value="1" />
+      </label>
+      <label>Cave &amp; drip gain: <output id="cavegain-out">1.00</output>
+        <input id="cavegain" type="range" min="0" max="2" step="0.05" value="1" />
+      </label>
     </fieldset>
     <pre id="stats">Not started.</pre>
     <script type="module" src="./main.ts"></script>

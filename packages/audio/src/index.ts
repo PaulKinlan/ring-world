@@ -29,6 +29,52 @@ export {
 } from './ambience/start.ts';
 export { AMBIENCE_SMOOTH_S, AmbienceVoice } from './ambience/voice.ts';
 export {
+  createSoundscapeCueTracker,
+  cueDirectionFromPan,
+  evaluateSoundscapeCues,
+  SOUNDSCAPE_CUE_COOLDOWN_MS,
+  type SoundscapeCueDirection,
+  type SoundscapeCueEvent,
+  type SoundscapeCueKind,
+  type SoundscapeCueTracker,
+} from './soundscape/cues.ts';
+export {
+  AUDIO_SOUNDSCAPE_FLAG,
+  computeHighAltitudeFactor,
+  computeRimWallPan,
+  computeRimWallProximity,
+  computeSoundscapeTargets,
+  DEFAULT_SOUNDSCAPE_PARAMS,
+  emptySoundscapeParams,
+  emptySoundscapeTargets,
+  MAX_RIM_ZONE_M,
+  mergeSoundscapeParams,
+  type SoundscapeParams,
+  type SoundscapeTargets,
+  sanitizeSoundscapeParams,
+} from './soundscape/params.ts';
+export {
+  CAVE_REVERB_MAX_BYTES,
+  CAVE_REVERB_MAX_DELAY_S,
+  CaveReverb,
+} from './soundscape/reverb.ts';
+export {
+  createSoundscapeBuffer,
+  readSoundscapeParams,
+  readSoundscapeSeq,
+  SOUNDSCAPE_SNAPSHOT_BYTES,
+  type SoundscapeViews,
+  soundscapeViews,
+  writeSoundscapeParams,
+} from './soundscape/shared.ts';
+export {
+  type SoundscapeAudioHandle,
+  type SoundscapeAudioStats,
+  type StartSoundscapeOptions,
+  startSoundscapeAudio,
+} from './soundscape/start.ts';
+export { SoundscapeVoice } from './soundscape/voice.ts';
+export {
   AUDIO_FLAG,
   type AudioHandle,
   type AudioStats,

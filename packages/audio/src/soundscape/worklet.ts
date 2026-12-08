@@ -1,0 +1,162 @@
+// AudioWorkletProcessor `'arcward-soundscape'`: reads shared view motion & lock-free SoundscapeParams
+// every 4 render quanta (or via postMessage fallback) with zero allocations inside `process()`.
+import { VIEW_SNAPSHOT_BYTES } from '@arcward/core';
+import { SnapshotReader } from '@arcward/transport';
+import { emptyMotion, FIXED_STRENGTH, readMotion } from '../wind-params.ts';
+import {
+  emptySoundscapeParams,
+  mergeSoundscapeParams,
+  sanitizeSoundscapeParams,
+} from './params.ts';
+import {
+  SOUNDSCAPE_PROCESSOR,
+  type SoundscapeIn,
+  type SoundscapeOut,
+  type SoundscapeWorkletOptions,
+} from './protocol.ts';
+import {
+  readSoundscapeParams,
+  readSoundscapeSeq,
+  type SoundscapeViews,
+  soundscapeViews,
+} from './shared.ts';
+import { SoundscapeVoice } from './voice.ts';
+
+declare const sampleRate: number;
+declare function registerProcessor(
+  name: string,
+  ctor: new (options: AudioWorkletNodeOptions) => unknown,
+): void;
+declare class AudioWorkletProcessor {
+  readonly port: MessagePort;
+  constructor(options?: AudioWorkletNodeOptions);
+}
+
+const READ_EVERY_BLOCKS = 4;
+
+class SoundscapeProcessor extends AudioWorkletProcessor {
+  readonly #voice: SoundscapeVoice;
+  readonly #viewReader: SnapshotReader | null;
+  readonly #paramViews: SoundscapeViews | null;
+  readonly #motion = emptyMotion();
+  readonly #params = emptySoundscapeParams();
+  readonly #fixedStrength: number;
+  #heightM = 0;
+  #speedMps = 0;
+  #hasLiveMotion = false;
+  #windOverride = -1;
+  #stopped = false;
+  #blocks = 0;
+  #viewReads = 0;
+  #failedViewReads = 0;
+  #paramReads = 0;
+  #failedParamReads = 0;
+
+  constructor(options: AudioWorkletNodeOptions) {
+    super(options);
+    const opts = (options.processorOptions ?? {}) as Partial<SoundscapeWorkletOptions>;
+    const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
+    this.#fixedStrength = Number.isFinite(rawFixed)
+      ? Math.min(1, Math.max(0, rawFixed))
+      : FIXED_STRENGTH;
+    if (opts.initialParams) sanitizeSoundscapeParams(opts.initialParams, this.#params);
+    this.#viewReader = opts.view
+      ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
+      : null;
+    this.#paramViews = opts.paramsBuffer ? soundscapeViews(opts.paramsBuffer) : null;
+    this.#voice = new SoundscapeVoice(
+      sampleRate,
+      opts.seed ?? 0x9e37_79b9,
+      this.#params,
+      0,
+      0,
+      this.#fixedStrength,
+    );
+    this.port.onmessage = (ev: MessageEvent<SoundscapeIn>) => this.#onMessage(ev.data);
+  }
+
+  #onMessage(m: SoundscapeIn): void {
+    switch (m.type) {
+      case 'params':
+        mergeSoundscapeParams(this.#params, m.params);
+        break;
+      case 'windOverride':
+        this.#windOverride =
+          m.strength === null || !Number.isFinite(m.strength)
+            ? -1
+            : Math.min(1, Math.max(0, m.strength));
+        break;
+      case 'stats': {
+        const out: SoundscapeOut = {
+          type: 'stats',
+          id: m.id,
+          blocks: this.#blocks,
+          viewReads: this.#viewReads,
+          failedViewReads: this.#failedViewReads,
+          paramReads: this.#paramReads,
+          failedParamReads: this.#failedParamReads,
+          windLevel: this.#voice.windLevel,
+          waterLevel: this.#voice.waterLevel,
+          rimLevel: this.#voice.rimLevel,
+          caveLevel: this.#voice.caveLevel,
+          sharedView: this.#viewReader !== null,
+          sharedParams: this.#paramViews !== null,
+        };
+        this.port.postMessage(out);
+        break;
+      }
+      case 'stop':
+        this.#stopped = true;
+        break;
+    }
+  }
+
+  process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    if (this.#stopped) return false;
+    const out = outputs[0];
+    const left = out?.[0];
+    if (!left) return true;
+    const right = out[1] ?? null;
+
+    if (this.#blocks % READ_EVERY_BLOCKS === 0) {
+      if (this.#viewReader) {
+        this.#viewReads++;
+        const m = this.#motion;
+        if (readMotion(this.#viewReader.views, m)) {
+          if (m.seq > 0) {
+            this.#heightM = m.heightM;
+            this.#speedMps = m.speedMps;
+            this.#hasLiveMotion = true;
+          }
+        } else {
+          this.#failedViewReads++;
+        }
+      }
+      if (this.#paramViews) {
+        this.#paramReads++;
+        if (!readSoundscapeParams(this.#paramViews, this.#params)) {
+          if (readSoundscapeSeq(this.#paramViews) !== 0) {
+            this.#failedParamReads++;
+          }
+        }
+      }
+    }
+
+    const override =
+      this.#windOverride >= 0 ? this.#windOverride : this.#hasLiveMotion ? -1 : this.#fixedStrength;
+    this.#voice.render(
+      left,
+      right,
+      left.length,
+      this.#heightM,
+      this.#speedMps,
+      this.#params,
+      override,
+    );
+    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    this.#blocks++;
+    return true;
+  }
+}
+
+registerProcessor(SOUNDSCAPE_PROCESSOR, SoundscapeProcessor);

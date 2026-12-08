@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest';
+import { CAVE_REVERB_MAX_BYTES, CAVE_REVERB_MAX_DELAY_S, CaveReverb } from './reverb.ts';
+
+const RATE = 48_000;
+
+function rms(buf: Float32Array, start = 0, end = buf.length): number {
+  let sum = 0;
+  const count = Math.max(1, end - start);
+  for (let i = start; i < end; i++) {
+    const v = buf[i] ?? 0;
+    sum += v * v;
+  }
+  return Math.sqrt(sum / count);
+}
+
+describe('CaveReverb', () => {
+  it('pre-allocates delay lines within budget (< 64 KB) and caps maximum delay <= 80 ms', () => {
+    for (const rate of [44_100, 48_000, 96_000, 192_000]) {
+      const rev = new CaveReverb(rate);
+      expect(rev.memoryBytes).toBeLessThan(CAVE_REVERB_MAX_BYTES);
+      for (const d of rev.delaySamples) {
+        expect(d / rev.sampleRate).toBeLessThanOrEqual(CAVE_REVERB_MAX_DELAY_S + 1e-6);
+      }
+    }
+    const fallback = new CaveReverb(Number.NaN);
+    expect(fallback.sampleRate).toBe(48_000);
+    expect(fallback.memoryBytes).toBeLessThan(CAVE_REVERB_MAX_BYTES);
+  });
+
+  it('decays finite impulse responses stably and lengthens RT60 monotonically with caveDepth', () => {
+    const tails: number[] = [];
+    for (const caveDepth of [0, 0.5, 1]) {
+      const rev = new CaveReverb(RATE);
+      const total = RATE * 2;
+      const left = new Float32Array(total);
+      const right = new Float32Array(total);
+      left[0] = 0.8;
+      right[0] = 0.8;
+
+      rev.processBlock(left, right, total, 1, caveDepth, false);
+
+      let peak = 0;
+      for (let i = 0; i < total; i++) {
+        const lv = left[i] ?? 0;
+        const rv = right[i] ?? 0;
+        expect(Number.isFinite(lv) && Number.isFinite(rv)).toBe(true);
+        peak = Math.max(peak, Math.abs(lv), Math.abs(rv));
+      }
+      expect(peak).toBeLessThanOrEqual(1);
+
+      const early = rms(left, Math.floor(RATE * 0.05), Math.floor(RATE * 0.2));
+      const late = rms(left, Math.floor(RATE * 0.8), Math.floor(RATE * 1.4));
+      expect(early).toBeGreaterThan(late);
+      expect(late).toBeGreaterThan(0);
+      tails.push(late);
+    }
+
+    expect(tails[1]).toBeGreaterThan(tails[0] ?? 0);
+    expect(tails[2]).toBeGreaterThan(tails[1] ?? 0);
+  });
+
+  it('flushes subnormal tail samples cleanly to exact 0 and collapses identical stereo when mono', () => {
+    const rev = new CaveReverb(RATE);
+    const impulseL = new Float32Array(256);
+    const impulseR = new Float32Array(256);
+    impulseL[0] = 1e-18;
+    impulseR[0] = -1e-18;
+    rev.processBlock(impulseL, impulseR, 256, 1, 0, false);
+
+    // Silence after tiny subnormal excitation settles cleanly to exact 0 without sticky denormals.
+    const silentL = new Float32Array(RATE);
+    const silentR = new Float32Array(RATE);
+    rev.processBlock(silentL, silentR, RATE, 1, 0, false);
+    expect(silentL[silentL.length - 1]).toBe(0);
+    expect(silentR[silentR.length - 1]).toBe(0);
+
+    const monoRev = new CaveReverb(RATE);
+    const left = new Float32Array(4096);
+    const right = new Float32Array(4096);
+    left[0] = 0.9;
+    right[0] = 0.2;
+    monoRev.processBlock(left, right, 4096, 1, 0.8, true);
+    for (let i = 0; i < 4096; i++) {
+      expect(left[i]).toBe(right[i]);
+    }
+    expect(rms(left, 100)).toBeGreaterThan(0.003);
+  });
+});

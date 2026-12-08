@@ -1,0 +1,125 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startSoundscapeAudio } from './start.ts';
+
+interface MockPort {
+  onmessage: ((ev: MessageEvent) => void) | null;
+  postMessage: ReturnType<typeof vi.fn>;
+  close: ReturnType<typeof vi.fn>;
+}
+
+interface MockWorkletNode {
+  readonly name: string;
+  readonly port: MockPort;
+  onprocessorerror: ((ev: Event) => void) | null;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
+function makeMockCtx(opts: { rejectAddModule?: Error } = {}) {
+  const output = {
+    gain: { value: 1, setTargetAtTime: vi.fn() },
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  };
+  const ctx = {
+    sampleRate: 48_000,
+    currentTime: 0,
+    destination: {},
+    createGain: () => output,
+    audioWorklet: {
+      addModule: vi.fn(() =>
+        opts.rejectAddModule ? Promise.reject(opts.rejectAddModule) : Promise.resolve(),
+      ),
+    },
+  } as unknown as BaseAudioContext;
+  return { ctx, output };
+}
+
+function installMockWorkletNode(opts: { throwOnConnect?: Error } = {}) {
+  const created: MockWorkletNode[] = [];
+  const original = globalThis.AudioWorkletNode;
+  class FakeAudioWorkletNode implements MockWorkletNode {
+    readonly name: string;
+    readonly port: MockPort = {
+      onmessage: null,
+      postMessage: vi.fn(),
+      close: vi.fn(),
+    };
+    onprocessorerror: ((ev: Event) => void) | null = null;
+    connect = vi.fn(() => {
+      if (opts.throwOnConnect) throw opts.throwOnConnect;
+    });
+    disconnect = vi.fn();
+    constructor(_ctx: BaseAudioContext, name: string) {
+      this.name = name;
+      created.push(this);
+    }
+  }
+  (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeAudioWorkletNode;
+  return {
+    created,
+    restore() {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    },
+  };
+}
+
+let restoreWorklet: (() => void) | null = null;
+afterEach(() => {
+  restoreWorklet?.();
+  restoreWorklet = null;
+});
+
+describe('startSoundscapeAudio teardown lifecycle', () => {
+  it('cleans up output, node, port, and pending stats when onprocessorerror fires', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx, output } = makeMockCtx();
+    const handle = startSoundscapeAudio(ctx, null, { forceCopyParams: true });
+    await handle.ready;
+
+    const pendingStats = handle.stats();
+    const n = mock.created[0];
+    expect(n).toBeDefined();
+    n?.onprocessorerror?.(new Event('processorerror'));
+
+    await expect(pendingStats).rejects.toThrow('audio processor error');
+    await expect(handle.stats()).rejects.toThrow('not running');
+    expect(n?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
+    expect(n?.disconnect).toHaveBeenCalledTimes(1);
+    expect(n?.port.close).toHaveBeenCalledTimes(1);
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('disconnects output cleanly when node.connect throws or addModule rejects', async () => {
+    const mockErr = installMockWorkletNode({ throwOnConnect: new Error('connect failed') });
+    restoreWorklet = mockErr.restore;
+    const { ctx: c1, output: o1 } = makeMockCtx();
+    const h1 = startSoundscapeAudio(c1, null);
+    await expect(h1.ready).rejects.toThrow('connect failed');
+    expect(o1.disconnect).toHaveBeenCalledTimes(1);
+    expect(mockErr.created[0]?.port.close).toHaveBeenCalledTimes(1);
+    mockErr.restore();
+
+    const mockOk = installMockWorkletNode();
+    restoreWorklet = mockOk.restore;
+    const { ctx: c2, output: o2 } = makeMockCtx({ rejectAddModule: new Error('bad worklet') });
+    const h2 = startSoundscapeAudio(c2, null);
+    await expect(h2.ready).rejects.toThrow('bad worklet');
+    expect(o2.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores stop() races cleanly and rejects pending stats requests', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx, output } = makeMockCtx();
+    const handle = startSoundscapeAudio(ctx, null);
+    const pending = handle.stats();
+    handle.stop();
+    await expect(pending).rejects.toThrow('audio stopped');
+    await handle.ready;
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    handle.stop();
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+  });
+});

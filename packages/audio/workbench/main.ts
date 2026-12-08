@@ -1,13 +1,19 @@
-// Audio workbench: preview both the M1 wind skeleton and the procedural ambience bed.
+// Audio workbench: preview M1 wind skeleton, procedural ambience bed, and macro soundscape.
 import { emptyViewState, VIEW_SNAPSHOT_BYTES, writeView } from '@arcward/core';
 import { createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import {
   type AmbienceAudioHandle,
   type AmbienceParams,
   type AudioHandle,
+  createSoundscapeCueTracker,
   DEFAULT_AIR_THICKNESS_M,
+  evaluateSoundscapeCues,
+  type SoundscapeAudioHandle,
+  type SoundscapeCueEvent,
+  type SoundscapeParams,
   startAmbienceAudio,
   startAudio,
+  startSoundscapeAudio,
   windStrength,
 } from '../src/index.ts';
 
@@ -23,15 +29,27 @@ const wpan = $<HTMLInputElement>('wpan');
 const sub = $<HTMLInputElement>('sub');
 const wgain = $<HTMLInputElement>('wgain');
 const qgain = $<HTMLInputElement>('qgain');
+const rimprox = $<HTMLInputElement>('rimprox');
+const rimpan = $<HTMLInputElement>('rimpan');
+const highalt = $<HTMLInputElement>('highalt');
+const enclosure = $<HTMLInputElement>('enclosure');
+const cavedepth = $<HTMLInputElement>('cavedepth');
+const dripact = $<HTMLInputElement>('dripact');
+const daylight = $<HTMLInputElement>('daylight');
+const rimgain = $<HTMLInputElement>('rimgain');
+const cavegain = $<HTMLInputElement>('cavegain');
 const mono = $<HTMLInputElement>('mono');
 const statsEl = $<HTMLPreElement>('stats');
 
 const { shared, buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
 const writer = new SnapshotWriter(buffer, { name: 'view' });
 const state = emptyViewState();
+const cueTracker = createSoundscapeCueTracker();
+let lastCue: SoundscapeCueEvent | null = null;
 let ctx: AudioContext | null = null;
 let audio: AudioHandle | null = null;
 let ambience: AmbienceAudioHandle | null = null;
+let soundscape: SoundscapeAudioHandle | null = null;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let transitionSeq = 0;
 let pendingClose: Promise<void> = Promise.resolve();
@@ -52,10 +70,25 @@ function readAmbienceSliders(): AmbienceParams {
   };
 }
 
+function readSoundscapeSliders(): SoundscapeParams {
+  return {
+    ...readAmbienceSliders(),
+    rimProximity: Number(rimprox.value),
+    rimPan: Number(rimpan.value),
+    highAltitude: Number(highalt.value),
+    enclosure: Number(enclosure.value),
+    caveDepth: Number(cavedepth.value),
+    dripActivity: Number(dripact.value),
+    daylight: Number(daylight.value),
+    rimGain: Number(rimgain.value),
+    caveGain: Number(cavegain.value),
+  };
+}
+
 function write(): void {
   const height = Number(h.value);
   const speed = Number(v.value);
-  const params = readAmbienceSliders();
+  const params = readSoundscapeSliders();
   $<HTMLOutputElement>('h-out').value = String(height);
   $<HTMLOutputElement>('v-out').value = String(speed);
   $<HTMLOutputElement>('vol-out').value = Number(vol.value).toFixed(2);
@@ -67,6 +100,15 @@ function write(): void {
   $<HTMLOutputElement>('sub-out').value = params.submerged.toFixed(2);
   $<HTMLOutputElement>('wgain-out').value = params.windGain.toFixed(2);
   $<HTMLOutputElement>('qgain-out').value = params.waterGain.toFixed(2);
+  $<HTMLOutputElement>('rimprox-out').value = params.rimProximity.toFixed(2);
+  $<HTMLOutputElement>('rimpan-out').value = params.rimPan.toFixed(2);
+  $<HTMLOutputElement>('highalt-out').value = params.highAltitude.toFixed(2);
+  $<HTMLOutputElement>('enclosure-out').value = params.enclosure.toFixed(2);
+  $<HTMLOutputElement>('cavedepth-out').value = params.caveDepth.toFixed(2);
+  $<HTMLOutputElement>('dripact-out').value = params.dripActivity.toFixed(2);
+  $<HTMLOutputElement>('daylight-out').value = params.daylight.toFixed(2);
+  $<HTMLOutputElement>('rimgain-out').value = params.rimGain.toFixed(2);
+  $<HTMLOutputElement>('cavegain-out').value = params.caveGain.toFixed(2);
 
   state.tick++;
   state.h = height;
@@ -78,8 +120,12 @@ function write(): void {
   if (!shared) {
     audio?.override(strength);
     ambience?.setWindOverride(strength);
+    soundscape?.setWindOverride(strength);
   }
   ambience?.setParams(params);
+  soundscape?.setParams(params);
+  const emitted = evaluateSoundscapeCues(cueTracker, params, performance.now());
+  if (emitted.length > 0) lastCue = emitted[emitted.length - 1] ?? lastCue;
 }
 
 function teardownActive(): Promise<void> {
@@ -91,10 +137,13 @@ function teardownActive(): Promise<void> {
   audio = null;
   const prevAmbience = ambience;
   ambience = null;
+  const prevSoundscape = soundscape;
+  soundscape = null;
   const closing = ctx;
   ctx = null;
   prevAudio?.stop();
   prevAmbience?.stop();
+  prevSoundscape?.stop();
   if (closing) {
     pendingClose = pendingClose.then(() => closing.close().catch(() => {}));
   }
@@ -107,7 +156,7 @@ async function stopActive(): Promise<void> {
   if (seq === transitionSeq) statsEl.textContent = 'Stopped.';
 }
 
-async function launchMode(mode: 'wind' | 'ambience'): Promise<void> {
+async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<void> {
   const seq = ++transitionSeq;
   await teardownActive();
   if (seq !== transitionSeq) return;
@@ -119,9 +168,15 @@ async function launchMode(mode: 'wind' | 'ambience'): Promise<void> {
   const active =
     mode === 'wind'
       ? startAudio(localCtx, view, { volume })
-      : startAmbienceAudio(localCtx, view, { volume, initialParams: readAmbienceSliders() });
+      : mode === 'ambience'
+        ? startAmbienceAudio(localCtx, view, { volume, initialParams: readAmbienceSliders() })
+        : startSoundscapeAudio(localCtx, view, {
+            volume,
+            initialParams: readSoundscapeSliders(),
+          });
   if (mode === 'wind') audio = active as AudioHandle;
-  else ambience = active as AmbienceAudioHandle;
+  else if (mode === 'ambience') ambience = active as AmbienceAudioHandle;
+  else soundscape = active as SoundscapeAudioHandle;
 
   try {
     await active.ready;
@@ -148,7 +203,7 @@ async function launchMode(mode: 'wind' | 'ambience'): Promise<void> {
     try {
       const s = await active.stats();
       if (seq === transitionSeq) {
-        statsEl.textContent = JSON.stringify({ mode, ...s, isolated: shared }, null, 2);
+        statsEl.textContent = JSON.stringify({ mode, ...s, isolated: shared, lastCue }, null, 2);
       }
     } catch {
       // Stopped while stats request was in flight.
@@ -156,16 +211,40 @@ async function launchMode(mode: 'wind' | 'ambience'): Promise<void> {
   }, 500);
 }
 
-for (const el of [h, v, dens, shelter, wprox, wflow, wpan, sub, wgain, qgain]) el.oninput = write;
+for (const el of [
+  h,
+  v,
+  dens,
+  shelter,
+  wprox,
+  wflow,
+  wpan,
+  sub,
+  wgain,
+  qgain,
+  rimprox,
+  rimpan,
+  highalt,
+  enclosure,
+  cavedepth,
+  dripact,
+  daylight,
+  rimgain,
+  cavegain,
+]) {
+  el.oninput = write;
+}
 mono.onchange = write;
 vol.oninput = () => {
   const level = Number(vol.value);
   $<HTMLOutputElement>('vol-out').value = level.toFixed(2);
   audio?.setVolume(level);
   ambience?.setVolume(level);
+  soundscape?.setVolume(level);
 };
 write();
 
 $<HTMLButtonElement>('stop').onclick = () => void stopActive();
 $<HTMLButtonElement>('start').onclick = () => void launchMode('wind');
 $<HTMLButtonElement>('start-ambience').onclick = () => void launchMode('ambience');
+$<HTMLButtonElement>('start-soundscape').onclick = () => void launchMode('soundscape');
