@@ -278,4 +278,46 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
     expect(message.hidden).toBe(false);
     expect(message.textContent).toBe(SKELETON_HINT);
   });
+
+  it('respects opts.dev (hides perf-hud on dev:false, shows it on dev:true)', async () => {
+    const checkDev = async (dev: boolean, expectedHidden: boolean) => {
+      const { canvas, message } = mountDom();
+      const { workers } = makeFakeWorkers(true);
+      sk = startSkeleton(
+        {
+          canvas,
+          message,
+          location: {
+            pathname: '/r/amber-hollow',
+            search: '?flags=ui-onboarding-and-privacy',
+            hash: '',
+          },
+          history: { state: null, replaceState: () => {} },
+          workers,
+          hasWebGPU: true,
+          telemetry: false,
+          dev,
+          reload: null,
+          genWorkers: 1,
+        },
+        [uiFlag],
+      );
+      expect(sk.app.dev).toBe(dev);
+      expect(await sk.app.started).toBe(true);
+      await sk.app.firstFrame;
+      await flushMicrotasks();
+      for (let i = 0; i < 40 && !document.querySelector('[data-panel="perf-hud"]'); i++) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      const hud = document.querySelector<HTMLElement>('[data-panel="perf-hud"]');
+      expect(hud).not.toBeNull();
+      expect(hud?.hidden).toBe(expectedHidden);
+      sk.stop();
+      sk = undefined;
+      document.body.replaceChildren();
+    };
+
+    await checkDev(false, true);
+    await checkDev(true, false);
+  });
 });

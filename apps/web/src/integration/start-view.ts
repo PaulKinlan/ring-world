@@ -44,7 +44,7 @@ export const START_PITCH_RAD = 8 * DEG;
 /** Steepest ground (rise over run, 5 m around) worth testing; sim has the final say. */
 const MAX_GRADIENT = 0.35;
 /** Longest slice of search work between yields, ms. */
-const SLICE_MS = 8;
+const SLICE_MS = 4;
 
 interface Best {
   s: number;
@@ -190,7 +190,16 @@ export async function findStartPlace(
   let busyMs = 0;
   let slices = 0;
   let sliceStart = performance.now();
+  const maybeYield = async () => {
+    const elapsed = performance.now() - sliceStart;
+    if (elapsed < SLICE_MS) return;
+    busyMs += elapsed;
+    slices++;
+    await yieldToPage();
+    sliceStart = performance.now();
+  };
   const ctx = ringContext(spec);
+  await maybeYield();
   const it = openStartSteps(spec, groundFor(ctx), place.pos, ctx.waterLevelM);
   let v: StartView;
   for (;;) {
@@ -199,12 +208,7 @@ export async function findStartPlace(
       v = r.value;
       break;
     }
-    if (performance.now() - sliceStart >= SLICE_MS) {
-      busyMs += performance.now() - sliceStart;
-      slices++;
-      await yieldToPage();
-      sliceStart = performance.now();
-    }
+    await maybeYield();
   }
   busyMs += performance.now() - sliceStart;
   obs.event('boot.start-view', {
