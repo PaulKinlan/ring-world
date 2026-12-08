@@ -418,7 +418,8 @@ from the ring's condition.
 
 ## 10. Telemetry and the collector
 
-**Client (`@arcward/obs`).** API as in 08 (`span`, `count`, `event`, `error`), plus
+**Client (`@arcward/obs`).** Telemetry is on by default, with a first-run notice and an
+off switch (`docs/design/32`). API as in 08 (`span`, `count`, `event`, `error`), plus
 `hist(name)` for per-frame timings, kept as fixed-bucket histograms in typed arrays (no
 allocation per frame) and flushed every 5 s as `hist` records. Each thread has its own
 buffer and flushes over its obs port; main is the hub that also runs
@@ -448,7 +449,8 @@ telemetry.
   behind a variable in `wrangler.jsonc`.
 - **Telemetry opt-out reaches the browser's own reports too.** Turning telemetry off
   (setting or `?telemetry=off`) sets a first-party cookie `arcward_telemetry=off`. When
-  the Worker sees it, it leaves out `Reporting-Endpoints`, `Document-Policy` and the
+  the Worker sees it, or a `Sec-GPC: 1` header (Global Privacy Control counts as opting
+  out, `docs/design/32`), it leaves out `Reporting-Endpoints`, `Document-Policy` and the
   `report-to` parameters, so the browser sends no crash or policy reports for that
   document. Reporting configuration is fixed per document, so changing the setting
   reloads the page. The collector also drops any report that arrives with the cookie.
