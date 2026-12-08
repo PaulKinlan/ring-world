@@ -1,6 +1,8 @@
-// Pure formatting for the survey readout panel (20, task `survey-pointer`).
+// Pure formatting for the survey readout panel (20, tasks `survey-pointer` and `ui-atlas-and-waypoints`).
+import { featureName } from '@arcward/address';
 import type { MaterialId, SurveyResult } from '@arcward/core';
 import { formatLength } from '../../format.ts';
+import { formatFeatureKind } from '../atlas/helpers.ts';
 
 /** M1 material labels matching `@arcward/content` `materials/*.json` ids 0..5. */
 const MATERIAL_NAMES: Readonly<Record<number, string>> = {
@@ -34,9 +36,20 @@ export function formatSurveyDistance(distanceM: number | undefined): string | nu
   return formatLength(distanceM === 0 ? 0 : distanceM);
 }
 
+export interface FormattedSurveyFeature {
+  /** Deterministic generated display name from `@arcward/address`. */
+  name: string;
+  /** Human-readable landform/viewpoint kind label. */
+  kindLabel: string;
+  /** True until the feature has been recorded in the player's atlas. */
+  isNew: boolean;
+}
+
 export interface FormattedSurvey {
   /** Primary heading: sector name when hit, or "Open sky" for sky hits. */
   title: string;
+  /** Present when the survey ray snapped to a notable feature (20). */
+  feature?: FormattedSurveyFeature;
   /** Target kind: Ground, Arch, Sky, or Water (<kind>). */
   kindLabel: string;
   /** Surface material name, or null when not applicable (e.g. open sky). */
@@ -72,12 +85,29 @@ export function formatSurveyReadout(result: SurveyResult): FormattedSurvey {
   const depth = water ? formatSurveyDistance(water.depthM) : null;
   const distance = formatSurveyDistance(result.distanceM);
 
+  // `sim-atlas` sets `discovered = !outcome.isNew` on the survey message itself, so trusting
+  // that flag keeps "New" visible even when the companion `atlas` snapshot arrives in the same batch.
+  const feature = result.feature
+    ? {
+        name: featureName(result.feature.kind, result.feature.nameSeed),
+        kindLabel: formatFeatureKind(result.feature.kind),
+        isNew: !result.feature.discovered,
+      }
+    : undefined;
+
   const title = result.sector && result.sector.length > 0 ? result.sector : kindLabel;
-  const parts = [`Survey (${kindLabel}): ${title}`];
+  const parts: string[] = [];
+  if (feature) {
+    parts.push(
+      `Survey: ${feature.name}, ${feature.kindLabel}${feature.isNew ? ', new' : ''} (${kindLabel}: ${title})`,
+    );
+  } else {
+    parts.push(`Survey (${kindLabel}): ${title}`);
+  }
   if (material) parts.push(material);
   if (depth) parts.push(`depth ${depth}`);
   if (distance) parts.push(distance);
-  return {
+  const formatted: FormattedSurvey = {
     title,
     kindLabel,
     material,
@@ -85,4 +115,6 @@ export function formatSurveyReadout(result: SurveyResult): FormattedSurvey {
     distance,
     announcement: parts.join(', '),
   };
+  if (feature) formatted.feature = feature;
+  return formatted;
 }

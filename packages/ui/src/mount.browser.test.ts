@@ -12,7 +12,9 @@ describe('mountUi', () => {
   it('finds every panel folder', () => {
     expect(ids().sort()).toEqual(
       [
+        'atlas',
         'controls-hint',
+        'discovery-toast',
         'errors',
         'mobile-menu',
         'mode',
@@ -24,6 +26,7 @@ describe('mountUi', () => {
         'telemetry-notice',
         'time',
         'touch-controls',
+        'waypoints',
       ].sort(),
     );
   });

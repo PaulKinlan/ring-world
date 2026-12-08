@@ -1,3 +1,4 @@
+import { featureName } from '@arcward/address';
 import { describe, expect, it } from 'vitest';
 import {
   formatMaterial,
@@ -111,5 +112,29 @@ describe('survey readout formatting', () => {
     expect(formatSurveyReadout({ kind: 'sky', water: { kind: 'lake', depthM: 5 } }).kindLabel).toBe(
       'Sky',
     );
+  });
+
+  it('includes generated feature name, kind and new status when a notable feature is snapped', () => {
+    const expected = featureName('peak', 42);
+    const fresh = formatSurveyReadout({
+      kind: 'ground',
+      sector: 'tavu-mirel',
+      material: 3,
+      distanceM: 640,
+      feature: { ref: { i: 1, j: -2, id: 7 }, kind: 'peak', nameSeed: 42, discovered: false },
+    });
+    expect(fresh.feature).toEqual({ name: expected, kindLabel: 'Peak', isNew: true });
+    expect(fresh.announcement).toContain(expected);
+    expect(fresh.announcement).toContain('new');
+
+    const known = formatSurveyReadout({
+      kind: 'ground',
+      sector: 'tavu-mirel',
+      material: 3,
+      distanceM: 640,
+      feature: { ref: { i: 1, j: -2, id: 7 }, kind: 'peak', nameSeed: 42, discovered: true },
+    });
+    expect(known.feature?.isNew).toBe(false);
+    expect(known.announcement).not.toContain(', new');
   });
 });
