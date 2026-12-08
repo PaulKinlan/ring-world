@@ -10,6 +10,13 @@
   `docs/questions/`, and each was put to him as a multiple-choice card. Everything else
   has a default that applies unless he says otherwise.
 
+> **Correction, 2026-12-08.** Paul ruled out Cloudflare API tokens and repository secrets:
+> deploys use Workers Builds (Cloudflare builds and deploys from a push to GitHub), set up
+> through the Cloudflare connector. Where findings 3, 5 and 13 below speak of repository
+> secrets or a Cloudflare token, read it that way. The point in finding 13 about
+> `pull_request_target` then has no token to leak. Check instead whether Workers Builds
+> makes previews for the branches outside tools push.
+
 ## Verdict
 
 The structure is good and already working: wave 0 and most of wave 1 merged in under an
