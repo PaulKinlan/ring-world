@@ -17,11 +17,16 @@ export function flySpeed(fly: FlyState): number {
   return 10 ** fly.speedLog10;
 }
 
+/** Sets fly speed on the log10 m/s scale directly, clamped to [MIN_SPEED_LOG10, MAX_SPEED_LOG10]. */
+export function setFlySpeed(fly: FlyState, speedLog10: number): void {
+  if (!Number.isFinite(speedLog10)) return;
+  fly.speedLog10 = Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, speedLog10));
+}
+
 /** Positive wheel (rolled away from the player) flies faster. */
 export function applyWheel(fly: FlyState, wheelDeltaPx: number): void {
   if (wheelDeltaPx === 0) return;
-  const v = fly.speedLog10 + wheelDeltaPx / WHEEL_PX_PER_NOTCH / NOTCHES_PER_DECADE;
-  fly.speedLog10 = Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, v));
+  setFlySpeed(fly, fly.speedLog10 + wheelDeltaPx / WHEEL_PX_PER_NOTCH / NOTCHES_PER_DECADE);
 }
 
 /** True on the tick a held button goes down. */

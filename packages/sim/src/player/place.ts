@@ -3,8 +3,9 @@
 // If the link gave `alt=` and the air at that height is clear (above ground and water,
 // and free of obstacles), the player arrives there in flight. Otherwise it finds ground
 // near `target` that is not under water and not on a slope too steep to stand on.
-import { type Ground, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { type Ground, normalisePos, type RingPos, TILE_BASE_M, type Water } from '@arcward/core';
 import type { ViewMode } from '../core/types.ts';
+import { isSurfaceWater } from '../water/state.ts';
 import { CAPSULE_HEIGHT_M, CAPSULE_RADIUS_M, MAX_WALKABLE_SLOPE_RAD } from './capsule.ts';
 
 /** Default sea level in M1 (matches worldgen-terrain `ctx.waterLevelM = 0`). */
@@ -26,6 +27,8 @@ export interface SafePlacementOptions {
   widthM?: number;
   /** Water surface height in metres (default 0). Spots with `h <= waterLevelM` are submerged. */
   waterLevelM?: number;
+  /** Optional local surface water service so inland lakes and rivers above sea level reject landing. */
+  water?: Water | null;
   /** Maximum walkable slope in radians (default 45 deg). */
   maxSlopeRad?: number;
   /** Maximum search radius in metres when relocating from water or cliffs (default 512). */
@@ -61,6 +64,19 @@ function shiftPos(base: RingPos, dS: number, dU: number, circumferenceM?: number
     rem = 0;
   }
   return { ts0, s: rem, u, h: base.h };
+}
+
+function effectiveWaterLevel(
+  waterLevelM: number,
+  water: Water | null | undefined,
+  pos: RingPos,
+): number {
+  if (!water) return waterLevelM;
+  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+  if (isSurfaceWater(sample.kind) && sample.depthM > 0 && Number.isFinite(sample.surfaceM)) {
+    return Math.max(waterLevelM, sample.surfaceM);
+  }
+  return waterLevelM;
 }
 
 function heightAtOffset(
@@ -156,12 +172,13 @@ export function resolvePlacement(
 
   const base = shiftPos(target, 0, 0, circumferenceM);
   if (Math.abs(base.u) > maxU) base.u = Math.sign(base.u) * maxU;
+  const baseWaterM = effectiveWaterLevel(waterLevelM, opts.water, base);
 
   // 1. If `alt=` was provided and the air there is clear (above ground, above water, no collision),
   // keep the exact height and arrive in flight (21, PR 8).
   if (opts.altM !== undefined && Number.isFinite(opts.altM)) {
     const groundH = ground.heightAt(base.ts0, base.s, base.u);
-    if (opts.altM > groundH && opts.altM > waterLevelM) {
+    if (opts.altM > groundH && opts.altM > baseWaterM) {
       const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM + 0.1 };
       const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: opts.altM };
       const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
@@ -182,7 +199,7 @@ export function resolvePlacement(
   const atTarget = evaluateGroundCandidate(
     ground,
     base,
-    waterLevelM,
+    baseWaterM,
     maxGrad,
     minNormalH,
     radiusM,
@@ -224,10 +241,11 @@ export function resolvePlacement(
       const theta = (ai / angles) * Math.PI * 2;
       const cand = shiftPos(base, Math.cos(theta) * r, Math.sin(theta) * r, circumferenceM);
       if (Math.abs(cand.u) > maxU) continue;
+      const candWaterM = effectiveWaterLevel(waterLevelM, opts.water, cand);
       const ev = evaluateGroundCandidate(
         ground,
         cand,
-        waterLevelM,
+        candWaterM,
         maxGrad,
         minNormalH,
         radiusM,
@@ -247,8 +265,8 @@ export function resolvePlacement(
   // fall back to a verified clear flight altitude above ground and water instead of returning
   // an unsupported walk position that would drop the player underwater or onto a steep slope.
   const baseFloor = Number.isFinite(atTarget.heightM)
-    ? Math.max(atTarget.heightM, waterLevelM)
-    : waterLevelM;
+    ? Math.max(atTarget.heightM, baseWaterM)
+    : baseWaterM;
   let clearH = baseFloor + FALLBACK_FLIGHT_CLEARANCE_M;
   for (let attempt = 0; attempt < 8; attempt++) {
     const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: clearH + 0.1 };

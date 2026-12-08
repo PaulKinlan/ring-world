@@ -99,6 +99,12 @@ function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): b
   );
 }
 
+/** Returns the attached custom `Ground` for `world`, or the ring's cached default ground. */
+export function getPlayerGround(world: World, ring: RingSpec): Ground {
+  const rt = runtimes.get(world);
+  return rt ? activeGround(rt, ring) : defaultGroundForRing(ring);
+}
+
 /** Attaches a `Ground` implementation (such as worldgen's `groundFor(ctx)`) to `world`. */
 export function setPlayerGround(world: World, ground: Ground | null): void {
   const existing = runtimes.get(world);
