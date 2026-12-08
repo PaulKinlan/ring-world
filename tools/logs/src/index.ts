@@ -1,3 +1,27 @@
 // @arcward/tool-logs: `pnpm logs`: read local telemetry from the dev collector database.
 // Public entry point. Other packages may import only from here.
-export {};
+export { type Command, type LogsArgs, parseArgs, parseSince } from './args.ts';
+export { candidateFiles, NoDatabase, openDatabase } from './db.ts';
+export {
+  appendLines,
+  Follower,
+  type FollowLine,
+  logFile,
+  type Table,
+  tablesFor,
+} from './follow.ts';
+export {
+  type ErrorRow,
+  type EventRow,
+  type HistSummary,
+  queryErrors,
+  queryEvents,
+  queryFrames,
+  queryReports,
+  querySlow,
+  type ReportRow,
+  type SlowFrame,
+  type SlowReport,
+  type SpanRow,
+} from './queries.ts';
+export { followLine, runOnce } from './run.ts';

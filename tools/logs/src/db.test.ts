@@ -1,0 +1,61 @@
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { candidateFiles, NoDatabase, openDatabase } from './db.ts';
+import { type Fixture, fixture } from './test/fixture.ts';
+
+let f: Fixture | undefined;
+afterEach(() => {
+  f?.dispose();
+  f = undefined;
+});
+
+describe('openDatabase', () => {
+  it('finds the D1 file under apps/collector/.wrangler', () => {
+    f = fixture();
+    const { db, file } = openDatabase(undefined, f.root);
+    expect(file).toBe(f.file);
+    db.close();
+  });
+
+  it('skips metadata.sqlite and D1 files without the telemetry tables', () => {
+    f = fixture();
+    const dir = join(
+      f.root,
+      'apps',
+      'web',
+      '.wrangler',
+      'state',
+      'v3',
+      'd1',
+      'miniflare-D1DatabaseObject',
+    );
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'metadata.sqlite'), '');
+    const other = new DatabaseSync(join(dir, 'other.sqlite'));
+    other.exec('CREATE TABLE things (id TEXT)');
+    other.close();
+    // The other database is newer, so it is tried first.
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(dir, 'other.sqlite'), later, later);
+    expect(candidateFiles(f.root)[0]).toBe(join(dir, 'other.sqlite'));
+    const { db, file } = openDatabase(undefined, f.root);
+    expect(file).toBe(f.file);
+    db.close();
+  });
+
+  it('says how to make a database when there is none', () => {
+    f = fixture();
+    expect(() => openDatabase(undefined, join(f?.root ?? '', 'nowhere'))).toThrow(NoDatabase);
+    expect(() => openDatabase(undefined, join(f?.root ?? '', 'nowhere'))).toThrow(/dev:fixture/);
+    expect(() => openDatabase(join(f?.root ?? '', 'missing.sqlite'))).toThrow(/no database at/);
+  });
+
+  it('opens read-only', () => {
+    f = fixture();
+    const { db } = openDatabase(f.file);
+    expect(() => db.exec('DELETE FROM errors')).toThrow();
+    db.close();
+  });
+});
