@@ -159,6 +159,126 @@ describe('seqlock', () => {
     expect(ok).toBe(true);
     expect(attempt).toBe(2);
   });
+
+  it('stays consistent across signed int32 sequence wraparound on both shared and plain buffers', () => {
+    for (const buf of [new SharedArrayBuffer(16), new ArrayBuffer(16)]) {
+      const v = snapshotViews(buf);
+      Atomics.store(v.i32, 0, 0x7fff_fffe);
+      beginWrite(v);
+      expect(sequence(v) & 1).toBe(1);
+      v.u32[1] = 42;
+      endWrite(v);
+      expect(sequence(v)).toBe(-0x8000_0000);
+      expect(sequence(v) & 1).toBe(0);
+      let seen = 0;
+      expect(
+        readConsistent(v, () => {
+          seen = v.u32[1] ?? 0;
+        }),
+      ).toBe(true);
+      expect(seen).toBe(42);
+      expect(sequence(v)).toBe(-0x8000_0000);
+    }
+  });
+
+  it('never observes a torn ViewSnapshot under a concurrent worker writer (issue #555)', async () => {
+    interface NodeWorkerLike {
+      once(event: 'message', listener: () => void): void;
+      once(event: 'error', listener: (err: unknown) => void): void;
+      terminate(): Promise<number>;
+    }
+    type NodeWorkerCtor = new (
+      source: string,
+      options: { eval: true; workerData: unknown },
+    ) => NodeWorkerLike;
+    const workerThreadsSpecifier = 'node:worker_threads';
+    const { Worker } = (await import(/* @vite-ignore */ workerThreadsSpecifier)) as {
+      Worker: NodeWorkerCtor;
+    };
+
+    const sab = new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES);
+    const views = snapshotViews(sab);
+    const writerSrc = `
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { sab, offsets, durationMs } = workerData;
+      const i32 = new Int32Array(sab);
+      const u32 = new Uint32Array(sab);
+      const f32 = new Float32Array(sab);
+      const f64 = new Float64Array(sab);
+      const f64Offsets = [
+        offsets.timeS, offsets.ts0, offsets.s, offsets.u, offsets.h,
+        offsets.prevTs0, offsets.prevS, offsets.prevU, offsets.prevH,
+        offsets.lookConsumedX, offsets.lookConsumedY, offsets.tickTimeMs,
+      ];
+      parentPort.postMessage('ready');
+      const end = performance.now() + durationMs;
+      let k = 1;
+      while (performance.now() < end) {
+        Atomics.add(i32, 0, 1);
+        const tag = Math.imul(k, 2654435761) >>> 0;
+        u32[offsets.tick / 4] = tag;
+        for (let i = 0; i < f64Offsets.length; i++) {
+          f64[f64Offsets[i] / 8] = tag + i * 0.125;
+        }
+        f32[offsets.yaw / 4] = (k & 0xff) * 0.01;
+        f32[offsets.pitch / 4] = -(k & 0xff) * 0.01;
+        f32[offsets.fovRad / 4] = 1.2;
+        u32[offsets.mode / 4] = tag & 1;
+        Atomics.add(i32, 0, 1);
+        k++;
+      }
+      parentPort.postMessage({ writes: k - 1 });
+    `;
+
+    const worker = new Worker(writerSrc, {
+      eval: true,
+      workerData: { sab, offsets: VIEW_OFFSETS, durationMs: 5_000 },
+    });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        worker.once('message', () => resolve());
+        worker.once('error', reject);
+      });
+
+      const out = emptyViewState();
+      let good = 0;
+      let torn = 0;
+      let distinct = 0;
+      let lastTag = -1;
+      const t0 = performance.now();
+      while ((distinct < 200 || performance.now() - t0 < 250) && performance.now() - t0 < 2500) {
+        if (!readView(views, out)) continue;
+        if (out.tick === 0 && out.timeS === 0) continue;
+        const tag = out.tick;
+        const ok =
+          out.timeS === tag + 0 * 0.125 &&
+          out.ts0 === tag + 1 * 0.125 &&
+          out.s === tag + 2 * 0.125 &&
+          out.u === tag + 3 * 0.125 &&
+          out.h === tag + 4 * 0.125 &&
+          out.prevTs0 === tag + 5 * 0.125 &&
+          out.prevS === tag + 6 * 0.125 &&
+          out.prevU === tag + 7 * 0.125 &&
+          out.prevH === tag + 8 * 0.125 &&
+          out.lookConsumedX === tag + 9 * 0.125 &&
+          out.lookConsumedY === tag + 10 * 0.125 &&
+          out.tickTimeMs === tag + 11 * 0.125 &&
+          out.mode === (tag & 1);
+        if (ok) good++;
+        else torn++;
+        if (tag !== lastTag) {
+          distinct++;
+          lastTag = tag;
+        }
+      }
+      expect(torn).toBe(0);
+      expect(good).toBeGreaterThan(100);
+      expect(distinct).toBeGreaterThan(10);
+    } finally {
+      await worker.terminate();
+    }
+  });
 });
 
 describe('look and tick constants', () => {
