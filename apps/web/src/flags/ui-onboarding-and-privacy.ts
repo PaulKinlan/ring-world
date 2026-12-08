@@ -236,6 +236,9 @@ const flag: FeatureFlag = {
             pendingTeleport = null;
             app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode });
           },
+          exitPointerLock() {
+            app.exitPointerLock();
+          },
           setFlySpeedLog10(log10) {
             if (!Number.isFinite(log10)) return;
             const clamped = Math.min(FLY_MAX_LOG10, Math.max(FLY_MIN_LOG10, log10));
