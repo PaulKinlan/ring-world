@@ -2,9 +2,8 @@
 // Targets the weighted geometric mean between the 50th and 90th percentiles, excludes pixels inside
 // the star disc and extreme star-disc emitters, and adapts asymmetrically in log2 stops (~1 s up
 // when the scene brightens, ~3 s down when the scene darkens) to match eye adaptation without pump.
-import { FRAME_UNIFORMS_WGSL, type Quality, type RingSpec } from '@arcward/core';
+import { FRAME_UNIFORMS_WGSL, QUALITY_LEVEL_OF, type Quality, type RingSpec } from '@arcward/core';
 import { composeWgsl } from '../wgsl/compose.ts';
-import { QUALITY_LEVEL_OF } from './contract-mirror.ts';
 import exposureHistogramBodyWgsl from './exposure.wgsl?raw';
 
 export const HISTOGRAM_BINS = 64;

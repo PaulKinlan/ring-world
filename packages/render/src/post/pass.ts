@@ -7,10 +7,38 @@
 //
 // Discovered automatically by packages/render/src/frame/passes.ts (`src/*/pass.ts`).
 // Gated behind `?flags=render-post` matching the other render passes.
-import type { Quality, RenderPass, RenderPassFactory, Rgb, RingSpec } from '@arcward/core';
+import {
+  ART_DIAL,
+  type FrameContext,
+  PASS_ORDER,
+  type Quality,
+  type RenderPass,
+  type RenderPassFactory,
+  type Rgb,
+  type RingSpec,
+} from '@arcward/core';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { BloomPyramid, DEFAULT_BLOOM_RADIUS, DEFAULT_FIREFLY_STRENGTH } from './bloom.ts';
-import { ART_DIAL, PASS_ORDER_POST, type PostFrameContext } from './contract-mirror.ts';
+
+/**
+ * Runtime extension of `FrameContext` populated when `render-hifi-integration` (#152) hands the
+ * final output step over to the pass at `PASS_ORDER.post` (850).
+ */
+export interface PostFrameContext extends FrameContext {
+  resolvedHistory?: boolean;
+  outputView?: GPUTextureView;
+  outputTexture?: GPUTexture;
+  outputFormat?: GPUTextureFormat;
+  postToneMapHooks?: readonly PostToneMapHook[];
+  postToneMapHooksRan?: boolean;
+  /** Frame delta in seconds (from `Renderer.frame(nowMs)` or deterministic harness). */
+  dtS?: number;
+  /** Optional frame art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`. */
+  artDials?: readonly [number, number, number, number];
+  /** Optional exposure compensation override in EV stops. */
+  exposureCompensationStops?: number;
+}
+
 import {
   DEFAULT_EXPOSURE_CONFIG,
   type ExposureConfig,
@@ -85,7 +113,7 @@ export function runPostToneMapHooks(
 
 export class PostPass implements RenderPass {
   readonly name = 'post';
-  readonly order = PASS_ORDER_POST;
+  readonly order = PASS_ORDER.post;
 
   #exposure: ExposureStage | null = null;
   #bloom: BloomPyramid | null = null;
@@ -299,8 +327,8 @@ export class PostPass implements RenderPass {
     // Wait cleanly for `render-hifi-integration` (#152) output hand-over (or `setOutputTarget`)
     // rather than writing tone-mapped output back over the HDR `colorView`.
     if (!outView || !outTex || !outFormat) return;
-    const hasResolved = ctx.targets?.historyWrite !== undefined;
-    const sourceView = ctx.targets?.historyWrite ?? ctx.colorView;
+    const hasResolved = ctx.targets?.historyWrite !== undefined && ctx.resolvedHistory !== false;
+    const sourceView = hasResolved ? (ctx.targets?.historyWrite ?? ctx.colorView) : ctx.colorView;
     const sourceWidth = hasResolved ? (ctx.targets?.outputWidth ?? ctx.width) : ctx.width;
     const sourceHeight = hasResolved ? (ctx.targets?.outputHeight ?? ctx.height) : ctx.height;
     const so = this.#standaloneOpts;
@@ -319,6 +347,7 @@ export class PostPass implements RenderPass {
     so.exposureCompensationStops = ctx.exposureCompensationStops;
     so.extraHooks = ctx.postToneMapHooks;
     this.encodePost(so);
+    ctx.postToneMapHooksRan = true;
   }
 
   /** Zero-allocation full post pass entry point shared by `encode(ctx)` and the workbench. */

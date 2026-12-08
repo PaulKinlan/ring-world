@@ -1,7 +1,7 @@
+import { GPU_PASS_BUDGETS_MS, PASS_ORDER } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { skyPresetById } from '../sky/presets.ts';
-import { PASS_ORDER_POST, POST_GPU_BUDGET_MS } from './contract-mirror.ts';
 import { createPostPass, flag, PostPass, runPostToneMapHooks } from './pass.ts';
 
 describe('PostPass contract and hook ordering', () => {
@@ -11,8 +11,9 @@ describe('PostPass contract and hook ordering', () => {
     expect(pass).toBeInstanceOf(PostPass);
     expect(pass.name).toBe('post');
     expect(pass.order).toBe(850);
-    expect(pass.order).toBe(PASS_ORDER_POST);
-    expect(POST_GPU_BUDGET_MS).toEqual({ laptop: 0.3, hero: 0.25 });
+    expect(pass.order).toBe(PASS_ORDER.post);
+    expect(GPU_PASS_BUDGETS_MS.laptop.resolveAndPost).toBeGreaterThanOrEqual(0.3);
+    expect(GPU_PASS_BUDGETS_MS.hero.resolveAndPost).toBeGreaterThanOrEqual(0.25);
   });
 
   it('derives star white balance from RingSpec when setRing is called', () => {
