@@ -29,6 +29,10 @@ import {
   WATER_CACHE_MIN_SLOTS,
   WATER_MAX_TILE_LEVEL,
   WATER_SUPPRESS_FLAT_BEFORE_M,
+  WATERFALLS_IN_FLIGHT,
+  WATERFALLS_MAX_PROVINCES,
+  WATERFALLS_NETWORK_PRIORITY,
+  WATERFALLS_PROVINCE_WINDOW,
 } from './worldgen-link.ts';
 
 afterEach(() => {
@@ -778,5 +782,178 @@ describe('linkWorldgen', () => {
     link.onPasses?.([terrain], spec);
     expect(suppressBefore).toBe(0);
     expect(f.pool.submit).toBe(origSubmit);
+  });
+
+  it('streams nearby province genWaterNetwork features to WaterfallsPass, connects WaterPass rapids tuning, replays on recovery, and enforces LRU eviction (#752)', async () => {
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const smallKey = ringKey(smallSpec);
+    const waterHandler = discoverJobHandlers().get('genWaterNetwork');
+    if (!waterHandler) throw new Error('no genWaterNetwork handler');
+    const wgCtx = ringContext(smallSpec);
+
+    const f = fakePool();
+    let focusS = 0;
+    const link = linkWorldgen({ makePool: () => f.pool, getFocusS: () => focusS });
+    link.onInit?.(init(2));
+    link.onRing?.(smallSpec);
+
+    const upserted: Array<{
+      provinceId: number;
+      featureCount: number;
+      lipHs: number[];
+      flowDirs: Array<readonly [number, number]>;
+    }> = [];
+    const removed: number[] = [];
+    let cleared = 0;
+    const connectedWater: unknown[] = [];
+
+    const waterPass = {
+      name: 'water',
+      upsertTile: () => true,
+      setRapidsTuning: vi.fn(),
+    } as unknown as RenderPass;
+
+    const waterfallsPass = {
+      name: 'waterfalls',
+      upsertProvinceFeatures(opts: {
+        provinceId: number;
+        features: readonly { kind: number; cell: number; dropM: number }[];
+        resolveLipH?: (ts0: number, s: number, u: number, feat: unknown) => number;
+        resolveFlowDir?: (
+          ts0: number,
+          s: number,
+          u: number,
+          feat: unknown,
+        ) => readonly [number, number];
+      }) {
+        const lipHs = opts.features.map((feat) => opts.resolveLipH?.(0, 0, 0, feat) ?? Number.NaN);
+        const flowDirs = opts.features.map(
+          (feat) => opts.resolveFlowDir?.(0, 0, 0, feat) ?? ([0, 0] as const),
+        );
+        upserted.push({
+          provinceId: opts.provinceId,
+          featureCount: opts.features.length,
+          lipHs,
+          flowDirs,
+        });
+        return opts.features.length;
+      },
+      removeProvinceFeatures(provinceId: number) {
+        removed.push(provinceId);
+        return true;
+      },
+      clearFeatures() {
+        cleared++;
+      },
+      connectWaterPass(wp: unknown) {
+        connectedWater.push(wp);
+      },
+    } as unknown as RenderPass;
+
+    let terrainPool: GenPool | null = null;
+    const terrainPass = {
+      name: 'terrain',
+      setJobPool(p: GenPool | null) {
+        terrainPool = p;
+      },
+    } as unknown as RenderPass;
+
+    link.onPasses?.([terrainPass, waterPass, waterfallsPass], smallSpec);
+
+    // 1. WaterfallsPass is immediately connected to WaterPass rapids tuning.
+    expect(connectedWater).toEqual([waterPass]);
+
+    // 2. Nearby province genWaterNetwork jobs are submitted immediately at WATERFALLS_NETWORK_PRIORITY
+    //    without waiting for SkyPass/overview bands, capped at WATERFALLS_IN_FLIGHT in flight.
+    const initialWaterJobs = f.sent.filter((s) => s.job.kind === 'genWaterNetwork');
+    expect(initialWaterJobs).toHaveLength(WATERFALLS_IN_FLIGHT);
+    for (const entry of initialWaterJobs) {
+      expect(entry.priority).toBe(WATERFALLS_NETWORK_PRIORITY);
+    }
+
+    // Drain the full initial nearby province window using the REAL worldgen genWaterNetwork handler.
+    const resolved = new Set<number>();
+    for (let step = 0; step < WATERFALLS_PROVINCE_WINDOW + 8; step++) {
+      const open = f.sent
+        .map((s, id) => ({ s, id }))
+        .filter(({ s, id }) => s.job.kind === 'genWaterNetwork' && !resolved.has(id));
+      if (open.length === 0) break;
+      for (const { s, id } of open) {
+        resolved.add(id);
+        const res = waterHandler.handle(wgCtx, s.job);
+        if (res instanceof Promise) throw new Error('expected sync handler');
+        s.resolve(res.result);
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(resolved.size).toBe(WATERFALLS_PROVINCE_WINDOW);
+    expect(upserted.length).toBeGreaterThan(0);
+    for (const u of upserted) {
+      expect(u.featureCount).toBeGreaterThan(0);
+      for (const h of u.lipHs) expect(Number.isFinite(h)).toBe(true);
+      for (const [ds, du] of u.flowDirs) {
+        expect(Number.isFinite(ds) && Number.isFinite(du)).toBe(true);
+      }
+    }
+
+    // 3. Device recovery (onPasses with fresh pass instances) replays cached nearby provinces immediately.
+    const beforeRecovery = upserted.length;
+    link.onPasses?.([terrainPass, waterPass, waterfallsPass], smallSpec);
+    expect(upserted.length).toBe(beforeRecovery * 2);
+
+    // 4. Flying to new columns triggers re-windowing on tile completion and LRU-evicts past WATERFALLS_MAX_PROVINCES.
+    const startCol0 = overviewStartColumn(smallSpec, 0);
+    const firstProvId = overviewProvinceAt(smallSpec, startCol0, 0);
+    focusS = smallSpec.circumferenceM * 0.5;
+    const tileHandle = (terrainPool as unknown as GenPool).submit(
+      { kind: 'genTile', ringKey: smallKey, key: { level: 0, ts: 100, tu: 0 } },
+      1,
+    );
+    f.sent[f.sent.length - 1]?.resolve({
+      kind: 'tile',
+      data: { key: { level: 0, ts: 100, tu: 0 }, ringKey: smallKey },
+    } as unknown as GenResult);
+    await tileHandle.result;
+    await Promise.resolve();
+
+    for (let step = 0; step < WATERFALLS_PROVINCE_WINDOW + 8; step++) {
+      const open = f.sent
+        .map((s, id) => ({ s, id }))
+        .filter(({ s, id }) => s.job.kind === 'genWaterNetwork' && !resolved.has(id));
+      if (open.length === 0) break;
+      for (const { s, id } of open) {
+        resolved.add(id);
+        // Use a minimal valid 64-byte empty packed network header so LRU eviction runs fast.
+        const pid = s.job.kind === 'genWaterNetwork' ? s.job.provinceId : 0;
+        const emptyBuf = new ArrayBuffer(64);
+        const dv = new DataView(emptyBuf);
+        dv.setUint8(0, 1);
+        dv.setUint32(4, pid, true);
+        s.resolve({
+          kind: 'waterNetwork',
+          ringKey: smallKey,
+          provinceId: pid,
+          data: emptyBuf,
+          byteLength: emptyBuf.byteLength,
+        });
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(resolved.size).toBeGreaterThan(WATERFALLS_MAX_PROVINCES);
+    expect(removed.length).toBe(resolved.size - WATERFALLS_MAX_PROVINCES);
+    expect(removed[0]).toBe(firstProvId);
+
+    // 5. Ring switch clears features on WaterfallsPass and cancels in-flight jobs.
+    const otherSpec = ringSpecFromName('emerald-reach', presets.small).spec;
+    link.onRing?.(otherSpec);
+    expect(cleared).toBe(1);
+    const afterSwitchJobs = f.sent.filter(
+      (s) => s.job.kind === 'genWaterNetwork' && s.job.ringKey === ringKey(otherSpec),
+    );
+    expect(afterSwitchJobs).toHaveLength(WATERFALLS_IN_FLIGHT);
   });
 });

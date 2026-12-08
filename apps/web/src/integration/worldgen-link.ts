@@ -43,6 +43,7 @@ import {
   overviewSize,
   overviewStartColumn,
   splitOverviewRows,
+  unpackNetwork,
 } from '@arcward/worldgen';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
@@ -71,12 +72,50 @@ export const WATER_SUPPRESS_FLAT_BEFORE_M = 4800;
 export const WATER_MAX_TILE_LEVEL = 4;
 /** Bounded capacity for quadtree water-coverage tracking during long exploration sessions. */
 export const WATER_COVERED_MAX = 4096;
-/**
- * Conservative floor on WaterPass's GPU tile cache capacity (low tier = 96 slots) so a wet tile
+/** Conservative floor on WaterPass's GPU tile cache capacity (low tier = 96 slots) so a wet tile
  * is never assumed to remain resident in VRAM after >= 96 newer wet tile uploads.
  */
 export const WATER_CACHE_MIN_SLOTS = 96;
 const DRY_WATER_SEQ = -1;
+
+/** Priority for nearby province `genWaterNetwork` jobs feeding `WaterfallsPass` (#752). */
+export const WATERFALLS_NETWORK_PRIORITY = 100;
+/** Max concurrent nearby province `genWaterNetwork` jobs for `WaterfallsPass`. */
+export const WATERFALLS_IN_FLIGHT = 4;
+/** Nearest provinces around camera focus column streamed to `WaterfallsPass` (7 cols x 6 rows). */
+export const WATERFALLS_PROVINCE_WINDOW = 42;
+/** Max province feature entries retained in `WaterfallsPass` before LRU eviction. */
+export const WATERFALLS_MAX_PROVINCES = 64;
+
+// D8 flow directions matching `packages/worldgen/src/water/network/tree.ts` (`DOWN_DI`, `DOWN_DJ`).
+const WATERFALL_DOWN_DI = [1, 1, 0, -1, -1, -1, 0, 1] as const;
+const WATERFALL_DOWN_DJ = [0, 1, 1, 1, 0, -1, -1, -1] as const;
+const WATERFALL_PACKED_HEADER_BYTES = 64;
+const WATERFALL_FEATURE_COUNT_OFFSET = 44;
+const WATERFALL_PROVINCE_ID_OFFSET = 4;
+const WATERFALL_KIND_RIM_CASCADE = 3;
+const WATERFALL_KIND_DRY_CASCADE = 4;
+
+interface CachedWaterfallFeature {
+  readonly kind: number;
+  readonly cell: number;
+  readonly sRelM: number;
+  readonly uRelM: number;
+  readonly dropM: number;
+  readonly dischargeM3s: number;
+  readonly lipH: number | null;
+  readonly flowDirS: number;
+  readonly flowDirU: number;
+  readonly hasFlowDir: boolean;
+}
+
+interface CachedWaterfallProvince {
+  readonly provinceId: number;
+  readonly originS: number;
+  readonly originU: number;
+  readonly cellM: number;
+  readonly features: readonly CachedWaterfallFeature[];
+}
 
 interface CachedOverview {
   readonly width: number;
@@ -107,6 +146,35 @@ interface WaterTileTaker {
 interface FlatWaterSuppressor {
   setSuppressFlatWaterBeforeM(distanceM: number): void;
 }
+interface RapidsTuningTarget {
+  setRapidsTuning(tuning: Record<string, unknown>): void;
+}
+interface WaterfallsFeatureTaker {
+  upsertProvinceFeatures(opts: {
+    readonly provinceId: number;
+    readonly originS: number;
+    readonly originU: number;
+    readonly ringCircumferenceM: number;
+    readonly halfWidthM: number;
+    readonly cellM?: number;
+    readonly features: readonly CachedWaterfallFeature[];
+    readonly resolveLipH?: (
+      ts0: number,
+      s: number,
+      u: number,
+      feat: CachedWaterfallFeature,
+    ) => number;
+    readonly resolveFlowDir?: (
+      ts0: number,
+      s: number,
+      u: number,
+      feat: CachedWaterfallFeature,
+    ) => readonly [number, number];
+  }): number;
+  removeProvinceFeatures?(provinceId: number): boolean;
+  clearFeatures?(): void;
+  connectWaterPass?(waterPass: RapidsTuningTarget | null): void;
+}
 
 const takesPool = (p: RenderPass): p is RenderPass & JobPoolTaker =>
   typeof (p as Partial<JobPoolTaker>).setJobPool === 'function';
@@ -116,6 +184,89 @@ const takesWaterTiles = (p: RenderPass): p is RenderPass & WaterTileTaker =>
   typeof (p as Partial<WaterTileTaker>).upsertTile === 'function';
 const suppressesFlatWater = (p: RenderPass): p is RenderPass & FlatWaterSuppressor =>
   typeof (p as Partial<FlatWaterSuppressor>).setSuppressFlatWaterBeforeM === 'function';
+const takesRapidsTuning = (p: RenderPass): p is RenderPass & RapidsTuningTarget =>
+  typeof (p as Partial<RapidsTuningTarget>).setRapidsTuning === 'function';
+const takesWaterfalls = (p: RenderPass): p is RenderPass & WaterfallsFeatureTaker =>
+  typeof (p as Partial<WaterfallsFeatureTaker>).upsertProvinceFeatures === 'function';
+
+function extractPackedWaterfallProvince(
+  buf: ArrayBuffer,
+  fallbackProvinceId: number,
+): CachedWaterfallProvince | null {
+  if (buf.byteLength < WATERFALL_PACKED_HEADER_BYTES) return null;
+  const view = new DataView(buf);
+  const featureCount = view.getUint32(WATERFALL_FEATURE_COUNT_OFFSET, true);
+  if (featureCount === 0) {
+    return {
+      provinceId: view.getUint32(WATERFALL_PROVINCE_ID_OFFSET, true),
+      originS: 0,
+      originU: 0,
+      cellM: 0,
+      features: [],
+    };
+  }
+  const net = unpackNetwork(buf);
+  const n = net.nx * net.ny;
+  const features: CachedWaterfallFeature[] = new Array(net.features.length);
+  for (let i = 0; i < net.features.length; i++) {
+    const f = net.features[i];
+    if (!f) continue;
+    const c = f.cell;
+    let lipH: number | null = null;
+    let flowDirS = 0;
+    let flowDirU = 0;
+    let hasFlowDir = false;
+    if (c >= 0 && c < n) {
+      const dir = net.down[c] ?? 255;
+      let downCell = -1;
+      if (dir < 8) {
+        const di = WATERFALL_DOWN_DI[dir] as number;
+        const dj = WATERFALL_DOWN_DJ[dir] as number;
+        flowDirS = di;
+        flowDirU = dj;
+        hasFlowDir = true;
+        const cx = (c % net.nx) + di;
+        const cy = Math.floor(c / net.nx) + dj;
+        if (cx >= 0 && cx < net.nx && cy >= 0 && cy < net.ny) {
+          downCell = cy * net.nx + cx;
+        }
+      }
+      const isRim = f.kind === WATERFALL_KIND_RIM_CASCADE || f.kind === WATERFALL_KIND_DRY_CASCADE;
+      const groundH = net.groundM[c] as number;
+      if (isRim) {
+        if (Number.isFinite(groundH)) lipH = groundH + f.dropM;
+      } else {
+        const downLevel = downCell >= 0 ? (net.levelM[downCell] as number) : Number.NaN;
+        const cellLevel = net.levelM[c] as number;
+        const footH = Number.isFinite(downLevel)
+          ? downLevel
+          : Number.isFinite(cellLevel)
+            ? cellLevel
+            : groundH;
+        if (Number.isFinite(footH)) lipH = footH + f.dropM;
+      }
+    }
+    features[i] = {
+      kind: f.kind,
+      cell: f.cell,
+      sRelM: f.sRelM,
+      uRelM: f.uRelM,
+      dropM: f.dropM,
+      dischargeM3s: f.dischargeM3s,
+      lipH,
+      flowDirS,
+      flowDirU,
+      hasFlowDir,
+    };
+  }
+  return {
+    provinceId: Number.isFinite(net.provinceId) ? net.provinceId : fallbackProvinceId,
+    originS: net.originS,
+    originU: net.originU,
+    cellM: net.cellM,
+    features,
+  };
+}
 
 function removeId(ids: number[], id: number): void {
   const idx = ids.indexOf(id);
@@ -161,11 +312,18 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const overviewCache = new Map<RingKey, CachedOverview>();
   let overviewTakers: OverviewTaker[] = [];
   let waterTakers: WaterTileTaker[] = [];
+  let waterfallsTakers: WaterfallsFeatureTaker[] = [];
   const waterCovered = new Map<string, number>();
   const waterResident = new Set<string>();
   let wetUploadSeq = 0;
   let hookedPool: GenPool | null = null;
   let restorePoolSubmit: (() => void) | null = null;
+
+  const waterfallsLoaded = new Map<number, CachedWaterfallProvince>();
+  const waterfallsPending = new Map<number, number>();
+  let waterfallsQueue: number[] = [];
+  let waterfallsFocusCol = -1;
+  let waterfallsGen = 0;
 
   const waterKeyStr = (level: number, ts: number, tu: number): string => `${level}:${ts}:${tu}`;
 
@@ -201,6 +359,153 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     waterCovered.clear();
     waterResident.clear();
     wetUploadSeq = 0;
+  };
+
+  const pushWaterfallProvinceToTakers = (
+    targetSpec: RingSpec,
+    entry: CachedWaterfallProvince,
+    takers: readonly WaterfallsFeatureTaker[],
+  ): void => {
+    if (entry.features.length === 0 || takers.length === 0) return;
+    const opts = {
+      provinceId: entry.provinceId,
+      originS: entry.originS,
+      originU: entry.originU,
+      ringCircumferenceM: targetSpec.circumferenceM,
+      halfWidthM: targetSpec.widthM * 0.5,
+      cellM: entry.cellM,
+      features: entry.features,
+      resolveLipH: (_ts0: number, _s: number, _u: number, feat: CachedWaterfallFeature): number => {
+        if (feat.lipH !== null && Number.isFinite(feat.lipH)) return feat.lipH;
+        const isRim =
+          feat.kind === WATERFALL_KIND_RIM_CASCADE || feat.kind === WATERFALL_KIND_DRY_CASCADE;
+        return isRim ? 2600 + feat.dropM : Math.max(feat.dropM + 2, feat.dropM * 1.1);
+      },
+      resolveFlowDir: (
+        _ts0: number,
+        _s: number,
+        u: number,
+        feat: CachedWaterfallFeature,
+      ): readonly [number, number] => {
+        if (feat.hasFlowDir) return [feat.flowDirS, feat.flowDirU];
+        const signU = u === 0 ? 1 : -Math.sign(u);
+        return [0.85, signU * 0.52];
+      },
+    };
+    for (const wf of takers) {
+      try {
+        wf.upsertProvinceFeatures(opts);
+      } catch (err) {
+        obs.error(err, { kind: 'render.waterfalls.upsert' });
+      }
+    }
+  };
+
+  const cacheWaterfallProvince = (targetSpec: RingSpec, entry: CachedWaterfallProvince): void => {
+    waterfallsLoaded.delete(entry.provinceId);
+    waterfallsLoaded.set(entry.provinceId, entry);
+    pushWaterfallProvinceToTakers(targetSpec, entry, waterfallsTakers);
+    while (waterfallsLoaded.size > WATERFALLS_MAX_PROVINCES) {
+      const oldest = waterfallsLoaded.keys().next().value;
+      if (oldest === undefined) break;
+      waterfallsLoaded.delete(oldest);
+      for (const wf of waterfallsTakers) {
+        try {
+          wf.removeProvinceFeatures?.(oldest);
+        } catch (err) {
+          obs.error(err, { kind: 'render.waterfalls.remove' });
+        }
+      }
+    }
+  };
+
+  const cancelWaterfallsJobs = (): void => {
+    waterfallsGen++;
+    if (pool) {
+      for (const id of waterfallsPending.values()) pool.cancel(id);
+    }
+    waterfallsPending.clear();
+    waterfallsQueue = [];
+    waterfallsFocusCol = -1;
+  };
+
+  const stopWaterfalls = (clearTakers: boolean): void => {
+    cancelWaterfallsJobs();
+    waterfallsLoaded.clear();
+    if (clearTakers) {
+      for (const wf of waterfallsTakers) {
+        try {
+          wf.clearFeatures?.();
+        } catch (err) {
+          obs.error(err, { kind: 'render.waterfalls.clear' });
+        }
+      }
+    }
+  };
+
+  const pumpWaterfalls = (): void => {
+    if (!pool || !spec || !key || waterfallsTakers.length === 0) return;
+    const gen = waterfallsGen;
+    const k = key;
+    const activeSpec = spec;
+    while (waterfallsPending.size < WATERFALLS_IN_FLIGHT && waterfallsQueue.length > 0) {
+      const provinceId = waterfallsQueue.shift() as number;
+      if (waterfallsLoaded.has(provinceId) || waterfallsPending.has(provinceId)) continue;
+      const job: GenJob = { kind: 'genWaterNetwork', ringKey: k, provinceId };
+      const { id, result } = pool.submit(job, WATERFALLS_NETWORK_PRIORITY);
+      waterfallsPending.set(provinceId, id);
+      result.then(
+        (res) => {
+          if (gen !== waterfallsGen || key !== k || res.kind !== 'waterNetwork') return;
+          waterfallsPending.delete(provinceId);
+          try {
+            const parsed = extractPackedWaterfallProvince(res.data, provinceId);
+            if (parsed) cacheWaterfallProvince(activeSpec, parsed);
+          } catch (err) {
+            obs.error(err, { kind: 'render.waterfalls.unpack' });
+          }
+          // Share the already-generated province buffer with overview inland-water if active.
+          if (inland && inlandKey === k && !inland.added.has(provinceId)) {
+            inlandQueue.push(res.data);
+            inlandDrainTimer ??= setTimeout(drainInland, 0);
+          }
+          pumpWaterfalls();
+        },
+        (err) => {
+          if (gen !== waterfallsGen) return;
+          waterfallsPending.delete(provinceId);
+          obs.error(err, { kind: 'render.waterfalls.network' });
+          pumpWaterfalls();
+        },
+      );
+    }
+  };
+
+  const syncWaterfallsFocus = (): void => {
+    if (!pool || !spec || !key || waterfallsTakers.length === 0) return;
+    const rawFocusS = getFocusS ? getFocusS() : 0;
+    const focusS = Number.isFinite(rawFocusS) ? rawFocusS : 0;
+    const startCol = overviewStartColumn(spec, focusS);
+    if (startCol === waterfallsFocusCol) return;
+    waterfallsFocusCol = startCol;
+    const total = overviewProvinceCount(spec);
+    const windowCount = Math.min(total, WATERFALLS_PROVINCE_WINDOW);
+    const nextQueue: number[] = [];
+    for (let i = 0; i < windowCount; i++) {
+      const provinceId = overviewProvinceAt(spec, startCol, i);
+      const existing = waterfallsLoaded.get(provinceId);
+      if (existing) {
+        // Refresh LRU position so currently nearby provinces stay resident.
+        waterfallsLoaded.delete(provinceId);
+        waterfallsLoaded.set(provinceId, existing);
+        continue;
+      }
+      if (!waterfallsPending.has(provinceId)) {
+        nextQueue.push(provinceId);
+      }
+    }
+    waterfallsQueue = nextQueue;
+    pumpWaterfalls();
   };
 
   const coveredChildrenMinSeq = (level: number, ts: number, tu: number): number | null => {
@@ -301,7 +606,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
 
   const syncTileHooks = (): void => {
     const target = pool;
-    const needed = !bootTerrainEmitted || waterTakers.length > 0;
+    const needed = !bootTerrainEmitted || waterTakers.length > 0 || waterfallsTakers.length > 0;
     if (!target || !needed) {
       detachTileHooks();
       return;
@@ -321,14 +626,17 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     restorePoolSubmit = restore;
     target.submit = (job, priority) => {
       const handle = origSubmit.call(target, job, priority);
-      if (job.kind === 'genTile' && (!bootTerrainEmitted || waterTakers.length > 0)) {
+      if (
+        job.kind === 'genTile' &&
+        (!bootTerrainEmitted || waterTakers.length > 0 || waterfallsTakers.length > 0)
+      ) {
         const level = job.key.level;
         handle.result.then(
           (res) => {
             if (res.kind !== 'tile') return;
             if (!bootTerrainEmitted) {
               bootTerrainEmitted = true;
-              if (waterTakers.length === 0) detachTileHooks();
+              if (waterTakers.length === 0 && waterfallsTakers.length === 0) detachTileHooks();
               const nowMs = performance.now();
               obs.event('boot.terrain_ready_ms', {
                 ms: Math.round(nowMs),
@@ -336,6 +644,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
                 level,
               });
             }
+            if (waterfallsTakers.length > 0) syncWaterfallsFocus();
             const tile = res.data;
             if (
               waterTakers.length > 0 &&
@@ -651,8 +960,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     spec = s;
     key = ringKey(s);
     clearWaterTracking();
+    stopWaterfalls(true);
     if (!pool) return;
     pool.broadcast({ v: PROTOCOL_VERSION, type: 'setRing', spec: s });
+    if (waterfallsTakers.length > 0) syncWaterfallsFocus();
     if (overviewTakers.length > 0) requestOverview(s, key);
     else if (requested !== key) {
       // Not wanted yet: drop the old ring's active jobs; cached bands stay available for onPasses.
@@ -680,6 +991,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     onInit(init: RenderInit) {
       if (init.worldgen.length === 0) return;
       cancelOverview();
+      stopWaterfalls(false);
       requested = null;
       workers = init.worldgen.length;
       bootInitMs = performance.now();
@@ -694,10 +1006,17 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     onPasses(passes: readonly RenderPass[]) {
       overviewTakers = [];
       waterTakers = [];
+      waterfallsTakers = [];
+      const rapidsTargets: RapidsTuningTarget[] = [];
       clearWaterTracking();
       for (const p of passes) {
         if (takesWaterTiles(p)) waterTakers.push(p);
         if (takesOverview(p)) overviewTakers.push(p);
+        if (takesWaterfalls(p)) waterfallsTakers.push(p);
+        if (takesRapidsTuning(p)) rapidsTargets.push(p);
+      }
+      if (waterfallsTakers.length === 0) {
+        cancelWaterfallsJobs();
       }
       syncTileHooks();
       for (const p of passes) {
@@ -705,6 +1024,22 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
           p.setSuppressFlatWaterBeforeM(waterTakers.length > 0 ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
         }
         if (takesPool(p)) p.setJobPool(pool);
+      }
+      for (const wf of waterfallsTakers) {
+        for (const rt of rapidsTargets) {
+          try {
+            wf.connectWaterPass?.(rt);
+          } catch (err) {
+            obs.error(err, { kind: 'render.waterfalls.connect' });
+          }
+        }
+      }
+      if (waterfallsTakers.length > 0 && spec) {
+        for (const entry of waterfallsLoaded.values()) {
+          pushWaterfallProvinceToTakers(spec, entry, waterfallsTakers);
+        }
+        waterfallsFocusCol = -1;
+        syncWaterfallsFocus();
       }
       // A new set of passes (first ring, or after a device recovery) starts with the
       // stand-in map: give every overview consumer every band that has already arrived.
