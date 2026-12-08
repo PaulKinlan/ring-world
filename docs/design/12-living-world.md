@@ -147,8 +147,8 @@ not only near players. Proposed shape, so that it stays affordable and reproduci
   tree of life is fixed by its seed.
 - **Seasons per ring.** Each ring's spec gets a season cycle, generated like its day
   scheme: orbital rings from axis tilt and orbit; shadow-square rings from a slow
-  pattern in the plates (longer or shorter nights for some weeks), which the builders
-  may have designed; artificial-light rings from whatever the lights do. A season is a
+  pattern in the plates (nights that lengthen and shorten over the season), which the
+  builders may have designed; artificial-light rings from whatever the lights do. A season is a
   few hours to a few days of game time, so a player sees at least one change in a long
   session.
 - **Clock.** The grid steps on game time often enough that migrations and spread are
