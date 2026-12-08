@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>render-trees workbench</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 8px;
+        left: 8px;
+        margin: 0;
+        padding: 8px 10px;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+        color: #e8eef2;
+        background: rgb(0 0 0 / 0.65);
+        pointer-events: none;
+        white-space: pre;
+        border-radius: 4px;
+      }
+      #controls {
+        position: fixed;
+        top: 8px;
+        right: 8px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-end;
+        max-width: 56vw;
+        font: 12px/1.2 ui-monospace, Menlo, monospace;
+      }
+      #controls button {
+        padding: 5px 8px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 4px;
+        background: rgb(0 0 0 / 0.72);
+        color: #e8eef2;
+        cursor: pointer;
+        font: inherit;
+      }
+      #controls button:hover {
+        background: rgb(40 52 68 / 0.88);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="controls">
+      <button id="btn-walk" type="button">Walk Forest</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+      <button id="btn-preset" type="button">Preset: orbital</button>
+      <button id="btn-sun" type="button">Light: noon</button>
+      <button id="btn-10m" type="button">10 m</button>
+      <button id="btn-200m" type="button">200 m</button>
+      <button id="btn-1km" type="button">1 km</button>
+      <button id="btn-2km" type="button">2 km up</button>
+    </div>
+    <script type="module" src="../src/trees/workbench.ts"></script>
+  </body>
+</html>
