@@ -118,6 +118,44 @@ describe('messages', () => {
     };
     expect(isMessage(res)).toBe(true);
   });
+
+  it('recognises optional artificial-light survey diagnostics and repair messages (#264)', () => {
+    const surveyHit: SimToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'survey',
+      kind: 'sky',
+      distanceM: 720,
+      artificial: {
+        segmentIndex: 3,
+        segmentNumber: 4,
+        fault: 'dead',
+        conditionPct: 50,
+        health: 0,
+        offAxisM: 12.5,
+        repaired: false,
+      },
+    };
+    expect(isMessage(surveyHit)).toBe(true);
+
+    const repairCmd: MainToSim = {
+      v: PROTOCOL_VERSION,
+      type: 'repairArtificialSegment',
+      segmentIndex: 3,
+    };
+    const repairState: SimToMain = {
+      v: PROTOCOL_VERSION,
+      type: 'artificialRepairs',
+      repairedMask: 1 << 3,
+    };
+    const renderRepairs: MainToRender = {
+      v: PROTOCOL_VERSION,
+      type: 'setArtificialRepairs',
+      repairedMask: 1 << 3,
+    };
+    expect(isMessage(repairCmd)).toBe(true);
+    expect(isMessage(repairState)).toBe(true);
+    expect(isMessage(renderRepairs)).toBe(true);
+  });
 });
 
 describe('flags', () => {
