@@ -465,7 +465,13 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         removeId(pending, id);
         bands.push(res.data);
         if (inland) applyInlandWater(inland, res.data);
-        for (const t of overviewTakers) t.uploadOverview(res.data);
+        for (const t of overviewTakers) {
+          try {
+            t.uploadOverview(res.data);
+          } catch (e) {
+            obs.error(e, { kind: 'worldgen.overview' });
+          }
+        }
         finishBand();
       }, onFailure);
     };
@@ -504,6 +510,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     },
     onInit(init: RenderInit) {
       if (init.worldgen.length === 0) return;
+      cancelOverview();
+      requested = null;
       workers = init.worldgen.length;
       bootInitMs = performance.now();
       pool = makePool(init.worldgen);

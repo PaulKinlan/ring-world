@@ -154,7 +154,9 @@ export class BenchCollector implements Sink {
   }
 
   recordFirstFrame(ms: number): void {
-    if (this.#firstFrameMs === null) this.#firstFrameMs = round3(ms);
+    if (this.#firstFrameMs === null && Number.isFinite(ms) && ms >= 0) {
+      this.#firstFrameMs = round3(ms);
+    }
   }
 
   recordError(message: string): void {
@@ -165,6 +167,16 @@ export class BenchCollector implements Sink {
     for (const r of records) {
       if (r.th !== 'main') this.#workerThreads.add(r.th);
       if (r.k === 'hist') {
+        if (
+          !Number.isFinite(r.count) ||
+          r.count <= 0 ||
+          !Number.isFinite(r.p50) ||
+          !Number.isFinite(r.p95) ||
+          !Number.isFinite(r.p99) ||
+          !Number.isFinite(r.max)
+        ) {
+          continue;
+        }
         const key = `${r.th}:${r.n}`;
         const win: HistWindow = {
           count: r.count,
@@ -181,6 +193,7 @@ export class BenchCollector implements Sink {
         }
         for (const fn of this.#histListeners) fn(r.th);
       } else if (r.k === 'span') {
+        if (!Number.isFinite(r.d)) continue;
         const key = `${r.th}:${r.n}`;
         let bucket = this.#spans.get(key);
         if (!bucket) {
@@ -189,6 +202,7 @@ export class BenchCollector implements Sink {
         }
         bucket.values.push(r.d);
       } else if (r.k === 'count') {
+        if (!Number.isFinite(r.v)) continue;
         const key = `${r.th}:${r.n}`;
         this.#counts.set(key, (this.#counts.get(key) ?? 0) + r.v);
       } else if (r.k === 'error') {

@@ -220,6 +220,55 @@ describe('BenchCollector', () => {
       isSoftwareAdapterInfo({ vendor: 'apple', architecture: 'metal-3', description: 'Apple M3' }),
     ).toBe(false);
   });
+
+  it('ignores non-finite hist, span, count, and firstFrame samples', () => {
+    const c = new BenchCollector();
+    c.recordFirstFrame(Number.NaN);
+    c.recordFirstFrame(-5);
+    c.recordFirstFrame(42.5);
+    c.write(
+      [
+        {
+          k: 'hist',
+          n: 'gpu.sky',
+          th: 'render',
+          t: 1000,
+          count: Number.POSITIVE_INFINITY,
+          p50: Number.NaN,
+          p95: 1,
+          p99: 1,
+          max: 1,
+        },
+        {
+          k: 'hist',
+          n: 'gpu.sky',
+          th: 'render',
+          t: 2000,
+          count: 10,
+          p50: 1.5,
+          p95: 2.0,
+          p99: 2.5,
+          max: 3.0,
+        },
+        { k: 'span', n: 'sim.tick', th: 'sim', t0: 2000, d: Number.NaN },
+        { k: 'span', n: 'sim.tick', th: 'sim', t0: 2001, d: 0.4 },
+        { k: 'count', n: 'render.rebase', th: 'render', t: 2000, v: Number.NaN },
+        { k: 'count', n: 'render.rebase', th: 'render', t: 2001, v: 2 },
+      ],
+      ctx,
+    );
+    const s = c.summary({
+      scene: 'great-noon-walk',
+      address: '/r/amber-hollow?class=great&t=0.5',
+      quality: 'high',
+      durationS: 10,
+      elapsedMs: 10_000,
+    });
+    expect(s.firstFrameMs).toBe(42.5);
+    expect(s.passes['gpu.sky']).toEqual({ count: 10, p50: 1.5, p95: 2, p99: 2.5, max: 3 });
+    expect(s.threads['sim.tick']).toEqual({ count: 1, p50: 0.4, p95: 0.4, p99: 0.4, max: 0.4 });
+    expect(s.counts['render:render.rebase']).toBe(2);
+  });
 });
 
 describe('runBench cancellation', () => {
@@ -302,5 +351,9 @@ describe('bench scenes', () => {
     expect(resolved?.durationS).toBe(6);
     expect(resolved?.quality).toBe('low');
     expect(resolved?.keyframes[resolved.keyframes.length - 1]?.atS).toBe(6);
+
+    const infScaled = scaleKeyframes(base?.keyframes ?? [], Number.POSITIVE_INFINITY);
+    expect(infScaled.every((k) => Number.isFinite(k.atS))).toBe(true);
+    expect(infScaled[infScaled.length - 1]?.atS).toBe(base?.durationS);
   });
 });

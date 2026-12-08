@@ -81,12 +81,25 @@ export function bootstrapSeededWorker(
   let started = false;
   let disposed = false;
 
+  const closeBufferedPorts = () => {
+    for (const entry of buffered) {
+      for (const port of entry.ports) {
+        try {
+          port.close();
+        } catch {
+          // Port may already be closed or neutered.
+        }
+      }
+    }
+    buffered.length = 0;
+  };
+
   const runStart = async () => {
     try {
       await loadAndStart();
     } catch (err) {
       scope.removeEventListener('message', onEarlyMessage);
-      buffered.length = 0;
+      closeBufferedPorts();
       if (!disposed) {
         queueMicrotask(() => {
           throw err;
@@ -95,8 +108,11 @@ export function bootstrapSeededWorker(
       return;
     }
     scope.removeEventListener('message', onEarlyMessage);
+    if (disposed) {
+      closeBufferedPorts();
+      return;
+    }
     const queued = buffered.splice(0);
-    if (disposed) return;
     for (const entry of queued) {
       scope.dispatchEvent(new MessageEvent('message', { data: entry.data, ports: entry.ports }));
     }
@@ -123,7 +139,7 @@ export function bootstrapSeededWorker(
   scope.start?.();
   return () => {
     disposed = true;
-    buffered.length = 0;
+    closeBufferedPorts();
     scope.removeEventListener('message', onEarlyMessage);
   };
 }
