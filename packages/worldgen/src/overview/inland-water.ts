@@ -38,6 +38,8 @@ export interface OverviewInlandWater {
   readonly levelM: Float32Array;
   /** Provinces already added. */
   readonly added: Set<number>;
+  /** 1 where inland water has been stamped (so a later, lower lake can still lower it). */
+  readonly stamped: Uint8Array;
   /** Water colour, RGBA8. */
   readonly rgb: readonly [number, number, number];
   readonly texelS: number;
@@ -78,6 +80,7 @@ export function createOverviewInlandWater(
     coverM2: new Float32Array(n),
     levelM: new Float32Array(n).fill(Number.POSITIVE_INFINITY),
     added: new Set(),
+    stamped: new Uint8Array(n),
     rgb: [
       Math.round(clamp(c[0], 0, 1) * 255),
       Math.round(clamp(c[1], 0, 1) * 255),
@@ -99,15 +102,17 @@ export function addNetworkToOverview(
 ): [number, number] | null {
   if (w.added.has(net.provinceId)) return null;
   w.added.add(net.provinceId);
-  const C = ctx.spec.circumferenceM;
-  const half = ctx.spec.widthM * 0.5;
+  const W = ctx.spec.widthM;
+  const half = W * 0.5;
   const cellM = net.cellM;
-  // Split a cell into k x k parts when it is wider than a texel, so its area lands where it is.
-  const k = Math.max(1, Math.ceil(cellM / Math.min(w.texelS, w.texelU)));
-  const part = cellM / k;
+  const cellA = cellM * cellM;
   let r0 = w.height;
   let r1 = -1;
   for (let j = 0; j < net.ny; j++) {
+    // The cell's extent across u, clipped to the floor.
+    const ua = Math.max(net.originU + j * cellM, -half);
+    const ub = Math.min(net.originU + (j + 1) * cellM, half);
+    if (ub <= ua) continue;
     for (let i = 0; i < net.nx; i++) {
       const idx = j * net.nx + i;
       const f = net.flags[idx] as number;
@@ -116,23 +121,31 @@ export function addNetworkToOverview(
       if ((f & CELL_LAKE) !== 0) {
         const lake = net.lakes[net.lakeIndex[idx] as number];
         if (!lake || (lake.flags & LAKE_EPHEMERAL) !== 0) continue;
-        areaM2 = cellM * cellM;
+        areaM2 = cellA;
       } else if ((f & CELL_RIVER) !== 0 && (f & CELL_EPHEMERAL) === 0) {
         areaM2 = Math.min(net.widthM[idx] as number, cellM) * cellM;
       } else {
         continue;
       }
       const level = net.levelM[idx] as number;
-      const a = areaM2 / (k * k);
-      for (let b = 0; b < k; b++) {
-        const u = net.originU + j * cellM + (b + 0.5) * part;
-        if (u < -half || u >= half) continue;
-        const y = Math.min(w.height - 1, Math.floor(((u + half) / ctx.spec.widthM) * w.height));
-        for (let c = 0; c < k; c++) {
-          const s = floorMod(net.originS + i * cellM + (c + 0.5) * part, C);
-          const x = Math.min(w.width - 1, Math.floor((s / C) * w.width));
+      // Spread the water over the texels the cell overlaps, by overlap area (s wraps).
+      const sa = net.originS + i * cellM;
+      const sb = sa + cellM;
+      const ya = Math.floor(((ua + half) / W) * w.height);
+      const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
+      const xa = Math.floor(sa / w.texelS);
+      const xb = Math.floor((sb - 1e-9) / w.texelS);
+      for (let y = ya; y <= yb; y++) {
+        const ty0 = y * w.texelU - half;
+        const du = Math.min(ub, ty0 + w.texelU) - Math.max(ua, ty0);
+        if (du <= 0) continue;
+        for (let xu = xa; xu <= xb; xu++) {
+          const tx0 = xu * w.texelS;
+          const ds = Math.min(sb, tx0 + w.texelS) - Math.max(sa, tx0);
+          if (ds <= 0) continue;
+          const x = floorMod(xu, w.width);
           const t = y * w.width + x;
-          w.coverM2[t] = (w.coverM2[t] as number) + a;
+          w.coverM2[t] = (w.coverM2[t] as number) + (areaM2 * ds * du) / cellA;
           if (level < (w.levelM[t] as number)) w.levelM[t] = level;
           if (y < r0) r0 = y;
           if (y + 1 > r1) r1 = y + 1;
@@ -157,15 +170,22 @@ export function applyInlandWater(w: OverviewInlandWater, band: OverviewData): bo
       const t = y * w.width + x;
       if ((w.coverM2[t] as number) < need) continue;
       const o = ((y - r0) * w.width + x) * 4;
-      if (band.albedo[o + 3] === 255) continue;
-      band.albedo[o] = w.rgb[0];
-      band.albedo[o + 1] = w.rgb[1];
-      band.albedo[o + 2] = w.rgb[2];
-      band.albedo[o + 3] = 255;
+      // Sea from the coarse map stays as it is; texels stamped before may still be lowered.
+      if (band.albedo[o + 3] === 255 && w.stamped[t] === 0) continue;
+      if (band.albedo[o + 3] !== 255) {
+        band.albedo[o] = w.rgb[0];
+        band.albedo[o + 1] = w.rgb[1];
+        band.albedo[o + 2] = w.rgb[2];
+        band.albedo[o + 3] = 255;
+        w.stamped[t] = 1;
+        changed = true;
+      }
       const h = (y - r0) * w.width + x;
       const level = Math.fround(w.levelM[t] as number);
-      if (level < (band.heights[h] as number)) band.heights[h] = level;
-      changed = true;
+      if (level < (band.heights[h] as number)) {
+        band.heights[h] = level;
+        changed = true;
+      }
     }
   }
   return changed;

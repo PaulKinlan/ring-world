@@ -17,7 +17,13 @@ const texelS = ctx.spec.circumferenceM / W;
 const texelU = ctx.spec.widthM / H;
 
 /** A network of 1 km cells inside texel (0, 0): a lake over the first `lakeCells`, a river beside it. */
-function net(lakeCells: number, riverWidthM: number): WaterNetwork {
+function net(
+  lakeCells: number,
+  riverWidthM: number,
+  originS = 0,
+  level = -50,
+  id = 7,
+): WaterNetwork {
   const cellM = 1024;
   const nx = Math.floor(texelS / cellM);
   const ny = Math.floor(texelU / cellM);
@@ -25,7 +31,7 @@ function net(lakeCells: number, riverWidthM: number): WaterNetwork {
   const flags = new Uint8Array(n);
   const lakeIndex = new Uint16Array(n).fill(0xffff);
   const widthM = new Float32Array(n);
-  const levelM = new Float32Array(n).fill(-50);
+  const levelM = new Float32Array(n).fill(level);
   for (let c = 0; c < n; c++) {
     if (c < lakeCells) {
       flags[c] = CELL_IN | CELL_LAKE;
@@ -36,8 +42,8 @@ function net(lakeCells: number, riverWidthM: number): WaterNetwork {
     }
   }
   return {
-    provinceId: 7,
-    originS: 0,
+    provinceId: id,
+    originS,
     originU: -ctx.spec.widthM / 2,
     cellM,
     nx,
@@ -88,6 +94,31 @@ describe('inland water on the overview', () => {
     expect(b.albedo[7]).toBe(0); // the next texel along is untouched
     // The same province twice adds nothing.
     expect(addNetworkToOverview(ctx, w2, net(cells, 10))).toBeNull();
+  });
+
+  it('counts a cell by its overlap with each texel, not by its centre', () => {
+    const cells = Math.floor(texelS / 1024) * Math.floor(texelU / 1024);
+    const w = createOverviewInlandWater(ctx, W, H);
+    // 80% of a texel's worth of lake, straddling the border between texels 0 and 1 (s wraps).
+    addNetworkToOverview(ctx, w, net(Math.ceil(cells * 0.8), 0, -texelS / 2));
+    const a = land();
+    // Each side holds about 40%: neither turns to water.
+    expect(applyInlandWater(w, a)).toBe(false);
+    const total = Array.from(w.coverM2).reduce((x, y) => x + y, 0);
+    expect(total).toBeCloseTo(Math.ceil(cells * 0.8) * 1024 * 1024, -3);
+  });
+
+  it('lets a later, lower lake lower a texel already stamped', () => {
+    const cells = Math.floor(texelS / 1024) * Math.floor(texelU / 1024);
+    const w = createOverviewInlandWater(ctx, W, H);
+    addNetworkToOverview(ctx, w, net(cells, 0, 0, 80, 1));
+    const a = land();
+    expect(applyInlandWater(w, a)).toBe(true);
+    expect(a.heights[0]).toBe(80);
+    addNetworkToOverview(ctx, w, net(1, 0, 0, 20, 2));
+    expect(applyInlandWater(w, a)).toBe(true);
+    expect(a.heights[0]).toBe(20);
+    expect(applyInlandWater(w, a)).toBe(false);
   });
 
   it('lists every province once, nearest first', () => {
