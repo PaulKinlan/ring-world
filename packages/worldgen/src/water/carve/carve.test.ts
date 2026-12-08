@@ -248,14 +248,20 @@ describe('carving to the rivers', () => {
   });
 
   it("fills a tile's water arrays to agree with waterAt at every sample", () => {
+    let tested = 0;
     for (const [name, preset] of CASES) {
       const ctx = ctxFor(name, preset);
       const p = provinceOf(ctx);
       const water = createWater(ctx);
       // A level-0 tile across a river's centre line.
-      let k = 0;
-      while (k < p.count && ((p.flags[k] as number) & (SEG_DRY | SEG_FADE_IN | SEG_FADE_OUT)) !== 0)
-        k++;
+      // The widest reach that carries water (narrow streams can fall between 1 m samples).
+      let k = -1;
+      for (let i = 0; i < p.count; i++) {
+        if (((p.flags[i] as number) & (SEG_DRY | SEG_FADE_IN | SEG_FADE_OUT)) !== 0) continue;
+        if (k < 0 || (p.ha[i] as number) > (p.ha[k] as number)) k = i;
+      }
+      if (k < 0) continue; // a dry province: nothing to compare
+      tested++;
       const [rs, ru] = onSegment(p, k, 0.5, 0);
       const at = placeOf(ctx, p, rs, ru);
       const key = { level: 0, ts: at.ts0, tu: Math.floor(at.u / 64) };
@@ -282,6 +288,7 @@ describe('carving to the rivers', () => {
       }
       expect(wetCount).toBeGreaterThan(0);
     }
+    expect(tested).toBeGreaterThanOrEqual(2);
   });
 
   it(`answers waterAt in well under ten times the budget (${BUDGETS.waterAtUs} us)`, () => {
