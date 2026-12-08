@@ -1,6 +1,6 @@
 // The overlay: four corner areas of panels over the canvas, one DOM update pass at most
 // every 250 ms, a toast line, and the backquote key for the HUD.
-import type { ObsRecord } from '@arcward/core';
+import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { UI_CSS } from './style.ts';
 import type {
@@ -43,7 +43,7 @@ export interface MountOptions {
 /** Mounts the overlay into `root` (normally a full-window element over the canvas). */
 export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {}): UiHandle {
   const doc = root.ownerDocument;
-  const updateHist = obs.hist('ui.update');
+  const updateHist = obs.hist(UI_UPDATE_METRIC);
   const state: UiState = { ...api.initial };
   const changed = new Set<keyof UiState>();
 
