@@ -89,6 +89,7 @@ interface TierRunResult {
   quality: 'low' | 'high';
   viewport: { width: number; height: number };
   fps: number;
+  hfUpdates: number;
   hists: Record<string, WbHist>;
   sweepHists: Record<string, WbHist>;
   sweepFps: number;
@@ -141,19 +142,22 @@ async function measureTier(
       return a ? `${a.info.vendor} ${a.info.architecture} ${a.info.description}`.trim() : 'none';
     });
 
-    // 1. Steady slow-walk measurement (cascades every frame, periodic HF level-0 recentre).
+    // 1. Steady walk measurement crossing level-0's 48 m recenter threshold (cascades + periodic HF updates).
     await page.evaluate(async () => {
       const wb = (globalThis as unknown as { __wb: WbHandle }).__wb;
       await wb.setScene({ elevationDeg: 18, azimuthDeg: 40, sweep: false, walk: true, hud: false });
     });
     await page.waitForTimeout(1500);
     await page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.resetMetrics());
-    const f0 = (await state()).frames;
+    const startState = await state();
+    const f0 = startState.frames;
+    const hf0 = startState.shadows.heightfield.updates;
     const t0 = Date.now();
     await page.waitForTimeout(measureS * 1000);
     await page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.flushMetrics());
     s = await state();
     const fps = ((s.frames - f0) * 1000) / Math.max(1, Date.now() - t0);
+    const hfUpdates = s.shadows.heightfield.updates - hf0;
     const walkHists = s.hists;
 
     // 2. Continuous height-field marching + cascades (star drifting at 8 deg/s).
@@ -170,17 +174,22 @@ async function measureTier(
     await page.evaluate(() => (globalThis as unknown as { __wb: WbHandle }).__wb.flushMetrics());
     const ss = await state();
     const sweepFps = ((ss.frames - sf0) * 1000) / Math.max(1, Date.now() - st0);
+    const errors = [...ss.errors, ...pageErrors];
+    if (hfUpdates <= 0) {
+      errors.push(`${tier} walk produced 0 heightfield updates over ${measureS}s`);
+    }
 
     return {
       tier,
       quality,
       viewport,
       fps,
+      hfUpdates,
       hists: walkHists,
       sweepHists: ss.hists,
       sweepFps,
       adapter: gpuInfo || s.adapter,
-      errors: [...ss.errors, ...pageErrors],
+      errors,
     };
   } finally {
     await page.close();
@@ -250,7 +259,7 @@ try {
   for (const r of [laptop, hero]) {
     const budget = SHADOW_BUDGET_MS[r.tier];
     for (const [modeLabel, fpsVal, hists] of [
-      ['walk (cascades + periodic HF)', r.fps, r.hists],
+      [`walk (cascades + ${r.hfUpdates} HF updates)`, r.fps, r.hists],
       ['star sweep (cascades + continuous HF)', r.sweepFps, r.sweepHists],
     ] as const) {
       const h = hists['gpu.shadows'];
@@ -338,6 +347,11 @@ try {
       await shotPage.screenshot({ path: file });
       log(`- \`${s.name}\` -> \`${relPath(file)}\``);
     }
+    const shotState = await shotPage.evaluate(() =>
+      (globalThis as unknown as { __wb: WbHandle }).__wb.stats(),
+    );
+    if (shotState.fatal) shotErrors.push(shotState.fatal);
+    shotErrors.push(...shotState.errors);
     await shotPage.close();
     await shotCtx.close();
 
@@ -370,6 +384,11 @@ try {
     const heroFile = join(outDir, 'angle-12deg-hero.png');
     await heroPage.screenshot({ path: heroFile });
     log(`- \`angle-12deg-hero.png\` -> \`${relPath(heroFile)}\``);
+    const heroState = await heroPage.evaluate(() =>
+      (globalThis as unknown as { __wb: WbHandle }).__wb.stats(),
+    );
+    if (heroState.fatal) shotErrors.push(heroState.fatal);
+    shotErrors.push(...heroState.errors);
     await heroPage.close();
     await heroCtx.close();
 
@@ -399,6 +418,11 @@ try {
       wb.setSweep(true, 14);
     });
     await vidPage.waitForTimeout(4000);
+    const vidState = await vidPage.evaluate(() =>
+      (globalThis as unknown as { __wb: WbHandle }).__wb.stats(),
+    );
+    if (vidState.fatal) shotErrors.push(vidState.fatal);
+    shotErrors.push(...vidState.errors);
     const vid = vidPage.video();
     await vidPage.close();
     const rawVidPath = vid ? await vid.path() : null;
@@ -415,6 +439,9 @@ try {
   log(`- Errors reported: ${allErrors.length ? allErrors.join('; ') : 'none'}`);
   log('');
   console.log(out.join('\n'));
+  if (allErrors.length > 0) {
+    process.exitCode = 1;
+  }
 } finally {
   await browser.close();
   await server.close();

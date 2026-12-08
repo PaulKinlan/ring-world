@@ -1,6 +1,6 @@
 # 2026-12-08: real GPU check — `render-shadows`
 
-- **Commit:** `c0be7e824423`
+- **Commit:** `r2 post-Copilot verification (antigravity/render-shadows-156)`
 - **Adapter:** apple metal-3
 - **GPU timestamp queries:** supported
 - **Platform:** `darwin-arm64` · **Chrome:** `159.0.8154.6 (headless: NOT a performance figure)`
@@ -17,7 +17,7 @@ Shadows GPU time per tier (laptop 0.6 ms, hero 1.2 ms) on `ref-first-light` and 
 
 ## render-shadows GPU check
 
-- When: 2026-12-08T14:44:06.077Z
+- When: 2026-12-08T16:23:54.064Z
 - Browser: 159.0.8154.6 (headless: NOT a performance figure)
 - Adapter: apple metal-3
 - Platform: darwin arm64
@@ -27,36 +27,36 @@ Shadows GPU time per tier (laptop 0.6 ms, hero 1.2 ms) on `ref-first-light` and 
 
 | Tier | Resolution | Mode | FPS | n | p50 ms | p95 ms | max ms | Budget (p95) |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| laptop (`low`) | 1920x1080 | walk (cascades + periodic HF) | 60.0 | 90 | 0.209 | 0.236 | 0.236 | 0.6 ms (PASS) |
-| laptop (`low`) | 1920x1080 | star sweep (cascades + continuous HF) | 60.1 | 45 | 0.418 | 0.786 | 1.250 | 0.6 ms (OVER) |
-| hero (`high`) | 2560x1440 | walk (cascades + periodic HF) | 60.1 | 90 | 1.345 | 1.942 | 1.962 | 1.2 ms (OVER) |
-| hero (`high`) | 2560x1440 | star sweep (cascades + continuous HF) | 59.9 | 45 | 1.657 | 2.357 | 2.937 | 1.2 ms (OVER) |
+| laptop (`low`) | 1920x1080 | walk (cascades + 2 HF updates) | 60.0 | 90 | 0.208 | 0.426 | 1.629 | 0.6 ms (PASS) |
+| laptop (`low`) | 1920x1080 | star sweep (cascades + continuous HF) | 59.9 | 45 | 0.451 | 0.509 | 0.516 | 0.6 ms (PASS) |
+| hero (`high`) | 2560x1440 | walk (cascades + 2 HF updates) | 60.0 | 91 | 1.375 | 1.504 | 1.642 | 1.2 ms (OVER) |
+| hero (`high`) | 2560x1440 | star sweep (cascades + continuous HF) | 60.0 | 45 | 1.612 | 1.938 | 1.938 | 1.2 ms (OVER) |
 
 ### laptop (1920x1080, `low`) histograms
 
 | Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.shadow-lit | 90 | 1.062 | 1.068 | 1.068 | 1.068 |
-| gpu.shadows | 90 | 0.209 | 0.236 | 0.236 | 0.236 |
-| gpu.tonemap | 90 | 0.982 | 0.982 | 0.982 | 0.982 |
-| render.encode | 361 | 0.079 | 0.091 | 0.099 | 0.135 |
-| render.frame | 361 | 0.123 | 0.147 | 0.160 | 0.185 |
-| render.read | 361 | 0.010 | 0.010 | 0.010 | 0.010 |
-| render.submit | 361 | 0.027 | 0.040 | 0.040 | 0.040 |
-| render.uniforms | 361 | 0.027 | 0.050 | 0.050 | 0.050 |
+| gpu.shadow-lit | 90 | 1.064 | 1.361 | 1.656 | 1.656 |
+| gpu.shadows | 90 | 0.208 | 0.426 | 1.629 | 1.629 |
+| gpu.tonemap | 90 | 0.985 | 1.259 | 2.138 | 2.142 |
+| render.encode | 360 | 0.074 | 0.236 | 0.279 | 0.310 |
+| render.frame | 360 | 0.124 | 0.393 | 0.456 | 0.470 |
+| render.read | 360 | 0.015 | 0.015 | 0.015 | 0.015 |
+| render.submit | 360 | 0.027 | 0.053 | 0.081 | 0.090 |
+| render.uniforms | 360 | 0.027 | 0.090 | 0.106 | 0.170 |
 
 ### hero (2560x1440, `high`) histograms
 
 | Histogram | count | p50 ms | p95 ms | p99 ms | max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| gpu.shadow-lit | 90 | 1.973 | 2.046 | 3.686 | 3.785 |
-| gpu.shadows | 90 | 1.345 | 1.942 | 1.962 | 1.962 |
-| gpu.tonemap | 90 | 1.852 | 2.046 | 3.686 | 3.777 |
-| render.encode | 361 | 0.085 | 0.383 | 2.694 | 3.745 |
-| render.frame | 361 | 0.140 | 0.650 | 4.455 | 4.560 |
-| render.read | 361 | 0.015 | 0.020 | 0.020 | 0.020 |
-| render.submit | 361 | 0.027 | 0.052 | 0.597 | 4.235 |
-| render.uniforms | 361 | 0.028 | 0.054 | 0.645 | 1.835 |
+| gpu.shadow-lit | 91 | 1.973 | 2.009 | 2.009 | 2.009 |
+| gpu.shadows | 91 | 1.375 | 1.504 | 1.642 | 1.642 |
+| gpu.tonemap | 91 | 1.940 | 2.025 | 2.025 | 2.025 |
+| render.encode | 360 | 0.069 | 0.254 | 0.312 | 0.335 |
+| render.frame | 360 | 0.114 | 0.431 | 0.517 | 0.570 |
+| render.read | 360 | 0.025 | 0.025 | 0.025 | 0.025 |
+| render.submit | 360 | 0.029 | 0.060 | 0.084 | 0.090 |
+| render.uniforms | 360 | 0.032 | 0.098 | 0.124 | 0.180 |
 
 ### Angle screenshots & shimmer capture
 

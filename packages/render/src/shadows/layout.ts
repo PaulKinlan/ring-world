@@ -15,11 +15,15 @@ export const MAX_HF_LEVELS = 8;
 /** Cascade depth: one array layer per cascade. Depth 0 is nearest the star, compare 'less'. */
 export const SHADOW_MAP_FORMAT: GPUTextureFormat = 'depth32float';
 /**
- * Height-field shadow: one array layer per level. r is how much of the star is visible
- * (1 is fully lit); g is the same counting only distant ground, which the next finer level
- * multiplies in. rgba8unorm because a compute pass can write it and a sampler can filter it.
+ * Height-field shadow: one array layer per level.
+ * r: how much of the star is visible at the ground surface (1 is fully lit);
+ * g: height ceiling (metres above ring datum) below which a receiver sees ground shadow;
+ * b: height ceiling (metres above ring datum) above which a receiver clears terrain occlusion;
+ * a: far-reach ground visibility from the outer half of the march.
+ * rgba16float so elevation ceilings store metric heights across the full terrain range and
+ * still filter linearly in hardware while supporting write-only storage writes.
  */
-export const HF_SHADOW_FORMAT: GPUTextureFormat = 'rgba8unorm';
+export const HF_SHADOW_FORMAT: GPUTextureFormat = 'rgba16float';
 
 const structMatch = /struct ShadowUniforms \{[\s\S]*?\};/.exec(shadowAtBody);
 if (!structMatch) throw new Error('ShadowUniforms struct missing from shadow-sample.wgsl');

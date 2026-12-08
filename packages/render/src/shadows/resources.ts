@@ -124,7 +124,9 @@ export class ShadowResources {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
     const one = new Uint8Array([255, 255, 255, 255]);
-    device.queue.writeTexture({ texture: this.#noHf }, one, { bytesPerRow: 4 }, [1, 1, 1]);
+    // 1x1 rgba16float [1, 0, 0, 1] (0x3c00 = 1.0f16); unused when hfInfo.x == 0.
+    const oneHf = new Uint16Array([0x3c00, 0, 0, 0x3c00]);
+    device.queue.writeTexture({ texture: this.#noHf }, oneHf, { bytesPerRow: 8 }, [1, 1, 1]);
     device.queue.writeTexture({ texture: this.#white }, one, { bytesPerRow: 4 }, [1, 1]);
     this.#noCascadesView = this.#noCascades.createView({ dimension: '2d-array' });
     this.#noHfView = this.#noHf.createView({ dimension: '2d-array' });

@@ -39,25 +39,37 @@ struct ShadowUniforms {
 const SHADOW_HF_USABLE: f32 = 0.8125;
 const SHADOW_HF_BLEND_FROM: f32 = 0.65;
 
-// Where a camera-relative point is on the ring, in metres along s and across u from the
-// camera. The floor is the inside of a cylinder, so this undoes the terrain shader's
-// cylinderCamRelPos: theta = atan2(x, (R - camH) - z).
-fn shadowRingOffset(worldPos: vec3<f32>) -> vec2<f32> {
+// Where a camera-relative point sits on the ring:
+// x = ds along s (m), y = du across u (m), z = height above ring datum (m).
+// The floor is the inside of a cylinder, so this undoes `cylinderCamRelPos` without
+// catastrophic cancellation: h = camH + Z - X * tan(theta / 2).
+fn shadowRingPos(worldPos: vec3<f32>) -> vec3<f32> {
   let radius = max(1000.0, shadowU.hfInfo.z);
   let toAxis = radius - shadowU.hfInfo.w;
-  return vec2<f32>(atan2(worldPos.x, toAxis - worldPos.z) * radius, worldPos.y);
+  let theta = atan2(worldPos.x, toAxis - worldPos.z);
+  let h = shadowU.hfInfo.w + worldPos.z - worldPos.x * tan(0.5 * theta);
+  return vec3<f32>(theta * radius, worldPos.y, h);
 }
 
-// One level of the height-field shadow at a ring offset. x: visibility; y: how far the
-// point is towards the level's edge, 0 at the centre and 1 at the edge.
-fn shadowHfLevel(offset: vec2<f32>, level: i32) -> vec2<f32> {
+fn shadowRingOffset(worldPos: vec3<f32>) -> vec2<f32> {
+  return shadowRingPos(worldPos).xy;
+}
+
+// One level of the height-field shadow at a ring position. x: visibility accounting for the
+// receiver's height above ground; y: how far the point is towards the level's edge (0..1).
+fn shadowHfLevel(ringPos: vec3<f32>, level: i32) -> vec2<f32> {
   let lv = shadowU.hfLevel[level];
-  let d = (offset - lv.xy) / lv.z;
+  let d = (ringPos.xy - lv.xy) / lv.z;
   let edge = max(abs(d.x), abs(d.y));
   let texels = shadowU.hfInfo.y;
   // Texel k stands for the point (k - texels / 2) texels from the centre.
   let uv = (d * 0.5 * texels + 0.5 * texels + 0.5) / texels;
-  let v = textureSampleLevel(shadowHf, shadowLinear, uv, level, 0.0).r;
+  let s = textureSampleLevel(shadowHf, shadowLinear, uv, level, 0.0);
+  // s.r holds ground visibility; s.g and s.b hold the umbra and penumbra height ceilings (m).
+  let span = max(s.b - s.g, 0.05);
+  let t = clamp((ringPos.z - s.g) / span, 0.0, 1.0);
+  let elev = t * t * (3.0 - 2.0 * t);
+  let v = max(s.r, elev);
   return vec2<f32>(v, edge);
 }
 
@@ -68,14 +80,14 @@ fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
   if (count <= 0) {
     return 1.0;
   }
-  let offset = shadowRingOffset(worldPos);
+  let ringPos = shadowRingPos(worldPos);
   var result = 1.0;
   var weight = 1.0;
   for (var i = 0; i < count; i++) {
     if (shadowU.hfLevel[i].w < 0.5) {
       continue;
     }
-    let s = shadowHfLevel(offset, i);
+    let s = shadowHfLevel(ringPos, i);
     if (s.y >= SHADOW_HF_USABLE) {
       continue;
     }
@@ -161,13 +173,14 @@ fn shadowCloudAt(worldPos: vec3<f32>) -> f32 {
 
 // Screen-space contact shadows for grass and small rocks (hero tier). When `contactInfo.x`
 // is 0 (laptop tier or before the prepass depth pass runs it), skips projection and returns 1.
+// `ContactShadowPass` (`contact.wgsl`) already applies the 30-45 m distance fade into `.r`,
+// so return the sampled visibility directly instead of fading a second time.
 fn shadowContactAt(worldPos: vec3<f32>) -> f32 {
   if (shadowU.contactInfo.x <= 0.5) {
     return 1.0;
   }
-  let dist = length(worldPos);
   let fadeEnd = shadowU.contactInfo.z;
-  if (dist >= fadeEnd) {
+  if (dot(worldPos, worldPos) >= fadeEnd * fadeEnd) {
     return 1.0;
   }
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
@@ -178,9 +191,7 @@ fn shadowContactAt(worldPos: vec3<f32>) -> f32 {
   if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
     return 1.0;
   }
-  let c = textureSampleLevel(shadowContact, shadowLinear, uv, 0.0).r;
-  let fade = smoothstep(shadowU.contactInfo.y, fadeEnd, dist);
-  return mix(c, 1.0, fade);
+  return textureSampleLevel(shadowContact, shadowLinear, uv, 0.0).r;
 }
 
 fn shadowAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {

@@ -131,12 +131,15 @@ describe('ContactShadowPass (WebGPU)', () => {
     });
     device.queue.writeBuffer(frameBuf, 0, frameData);
 
-    // Geometry: ground slab (z in [-2.0, -1.7]) + small rock at s in [4.2, 4.5], u in [-0.3, 0.3], z in [-1.7, -1.4]
-    const groundVerts = boxMesh(-2, 40, -25, 25, -2.0, -1.7);
+    // Geometry: ground slab (z in [-2.0, -1.7]) + near rock at s in [4.2, 4.5] + far rock at s in [38.0, 39.2]
+    // sized for the 128x72 test viewport's normalBias (~0.78 m at 37.5 m) so it occludes at 37.5 m.
+    const groundVerts = boxMesh(-2, 45, -25, 25, -2.0, -1.7);
     const rockVerts = boxMesh(4.2, 4.5, -0.3, 0.3, -1.7, -1.35);
-    const allVerts = new Float32Array(groundVerts.length + rockVerts.length);
+    const farRockVerts = boxMesh(38.0, 39.2, -1.5, 1.5, -1.7, 0.2);
+    const allVerts = new Float32Array(groundVerts.length + rockVerts.length + farRockVerts.length);
     allVerts.set(groundVerts, 0);
     allVerts.set(rockVerts, groundVerts.length);
+    allVerts.set(farRockVerts, groundVerts.length + rockVerts.length);
     const vBuf = device.createBuffer({
       size: allVerts.byteLength,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -185,18 +188,39 @@ ${FRAME_UNIFORMS_WGSL}
     const resources = ShadowResources.for(device);
     const contact = new ContactShadowPass(device);
 
-    // Also compile shadowAtWgsl(1) alongside contactShadow binding to prove pipeline compatibility.
+    // Also verify shadowAtWgsl(1) samples contactShadow without double-fading in the 30-45 m band.
     const checkMod = device.createShaderModule({
       code: /* wgsl */ `
 ${FRAME_UNIFORMS_WGSL}
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 ${shadowAtWgsl(1)}
-@fragment fn fs() -> @location(0) vec4<f32> {
-  return vec4<f32>(shadowAt(vec3<f32>(3.95, 0.0, -1.7), vec3<f32>(0.0, 0.0, 1.0)), 0.0, 0.0, 1.0);
+@group(0) @binding(1) var<storage, read_write> outVis: array<f32>;
+@compute @workgroup_size(1)
+fn main() {
+  outVis[0] = shadowAt(vec3<f32>(3.95, 0.0, -1.7), vec3<f32>(0.0, 0.0, 1.0));
+  outVis[1] = shadowAt(vec3<f32>(37.5, 0.0, -1.7), vec3<f32>(0.0, 0.0, 1.0));
 }`,
     });
     const checkInfo = await checkMod.getCompilationInfo();
     expect(checkInfo.messages.filter((m) => m.type === 'error')).toEqual([]);
+    const checkIoLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const checkPipe = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [checkIoLayout, resources.layout] }),
+      compute: { module: checkMod, entryPoint: 'main' },
+    });
+    const checkOutBuf = device.createBuffer({
+      size: 8,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const checkReadBuf = device.createBuffer({
+      size: 8,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
 
     const enc = device.createCommandEncoder();
     const rp = enc.beginRenderPass({
@@ -228,11 +252,29 @@ ${shadowAtWgsl(1)}
       contact.destroy();
       resources.destroy();
       readBuf.destroy();
+      checkOutBuf.destroy();
+      checkReadBuf.destroy();
       depthTex.destroy();
       vBuf.destroy();
       frameBuf.destroy();
       device.destroy();
     });
+    const checkPass = enc.beginComputePass();
+    checkPass.setPipeline(checkPipe);
+    checkPass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: checkIoLayout,
+        entries: [
+          { binding: 0, resource: { buffer: frameBuf } },
+          { binding: 1, resource: { buffer: checkOutBuf } },
+        ],
+      }),
+    );
+    checkPass.setBindGroup(1, resources.bindGroup);
+    checkPass.dispatchWorkgroups(1);
+    checkPass.end();
+    enc.copyBufferToBuffer(checkOutBuf, 0, checkReadBuf, 0, 8);
     enc.copyTextureToBuffer(
       { texture: contact.texture as GPUTexture },
       { buffer: readBuf, bytesPerRow },
@@ -242,22 +284,31 @@ ${shadowAtWgsl(1)}
     await device.queue.onSubmittedWorkDone();
     expect(gpuErrors).toEqual([]);
     await readBuf.mapAsync(GPUMapMode.READ);
+    await checkReadBuf.mapAsync(GPUMapMode.READ);
     const data = new Uint8Array(readBuf.getMappedRange());
+    const sampled = Array.from(new Float32Array(checkReadBuf.getMappedRange()));
 
     const behind = projectToPixel(vp, W, H, 3.95, 0, -1.7);
+    const behindFar = projectToPixel(vp, W, H, 37.5, 0, -1.7);
     const ahead = projectToPixel(vp, W, H, 6.8, 0, -1.7);
     const flatSide = projectToPixel(vp, W, H, 3.95, 2.5, -1.7);
     const readPx = (p: { px: number; py: number }) =>
       (data[p.py * bytesPerRow + p.px * 4] ?? 255) / 255;
 
     const visBehind = readPx(behind);
+    const visBehindFar = readPx(behindFar);
     const visAhead = readPx(ahead);
     const visSide = readPx(flatSide);
     readBuf.unmap();
+    checkReadBuf.unmap();
 
     expect(visBehind).toBeLessThan(0.25);
     expect(visAhead).toBeGreaterThan(0.95);
     expect(visSide).toBeGreaterThan(0.95);
+    // At ~37.5 m (midpoint of 30-45 m fade), contact visibility is ~0.5 and shadowAt matches it
+    // directly without applying the distance fade a second time (~0.75).
+    expect(visBehindFar).toBeLessThan(0.68);
+    expect(Math.abs((sampled[1] ?? 1) - visBehindFar)).toBeLessThan(0.05);
 
     // Laptop disables contact shadows cleanly.
     const enc2 = device.createCommandEncoder();

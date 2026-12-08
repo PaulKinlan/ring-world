@@ -1238,8 +1238,9 @@ export async function mountShadowsWorkbench(): Promise<void> {
     }
     if (state.walk) {
       state.walkPhase += dt;
-      state.ds = Math.sin(state.walkPhase * 0.35) * 8;
-      state.du = Math.cos(state.walkPhase * 0.25) * 6;
+      // Cross level 0's 48 m recenter threshold repeatedly within the 6 s bench window.
+      state.ds = Math.sin(state.walkPhase * 0.65) * 72;
+      state.du = Math.cos(state.walkPhase * 0.45) * 28;
       state.h = workbenchGroundLocal(state.ds, state.du) + 12.5;
       moved = true;
     }

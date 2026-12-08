@@ -157,21 +157,39 @@ export interface HfMarchParams {
 /** Samples the ground height at an offset from the camera (metres along s and u), or HF_NO_DATA. */
 export type HfHeightAt = (dS: number, dU: number) => number;
 
-/** Result of one march: visibility of the star from 0 (in shadow) to 1 (lit). */
+/** Result of one march: visibility of the star from 0 (in shadow) to 1 (lit), plus shadow ceiling heights. */
 export interface HfVisibility {
-  /** Counting every occluder up to the reach of this level. */
+  /** Counting every occluder up to the reach of this level, at the ground surface. */
   full: number;
   /** Counting only occluders in the far half of the reach: what the next finer level cannot see for itself. */
   far: number;
+  /** Height (m above datum) below which a receiver stays at full shadow (`smoothstep` low edge). */
+  darkFull?: number;
+  /** Height (m above datum) above which a receiver clears all local occluders (`smoothstep` high edge). */
+  clearFull?: number;
+  /** Same lower height ceiling for occluders in the far half of the reach. */
+  darkFar?: number;
+  /** Same upper height ceiling for occluders in the far half of the reach. */
+  clearFar?: number;
+  /** True when at least one local occluder cast shadow (`v < 1`) in the full reach. */
+  hasFull?: boolean;
+  /** True when at least one local occluder cast shadow (`v < 1`) in the far half. */
+  hasFar?: boolean;
 }
 
 /** The smallest penumbra half-angle used, radians: a sharper edge than this would alias on the texel grid. */
 export const HF_MIN_SOFT_RAD = 0.01;
+const HF_NIGHT_CEIL_M = 30_000;
+
+function smoothstep01(x: number): number {
+  const t = Math.min(Math.max(x, 0), 1);
+  return t * t * (3 - 2 * t);
+}
 
 /**
  * Marches from a ground point towards the star and reports how much of the star is
  * visible. `dS`, `dU` are the point's offset from the camera in metres, `h` its height.
- * The same code, line for line, is `marchVisibility` in heightfield.wgsl.
+ * The same code, line for line, is `marchVisibility` in heightfield-march.wgsl.
  *
  * The ground is treated as flat under the march and the star's direction as the same
  * everywhere, which is the direction at the camera. Over the 33 km the coarsest level
@@ -189,10 +207,22 @@ export function hfMarch(
 ): HfVisibility {
   out.full = 1;
   out.far = 1;
+  out.darkFull = h > HF_NO_DATA * 0.5 ? h : 0;
+  out.clearFull = out.darkFull;
+  out.darkFar = out.darkFull;
+  out.clearFar = out.darkFull;
+  out.hasFull = false;
+  out.hasFar = false;
   if (h <= HF_NO_DATA * 0.5) return out;
   if (p.sunZ <= 0) {
     out.full = 0;
     out.far = 0;
+    out.darkFull = HF_NIGHT_CEIL_M;
+    out.clearFull = HF_NIGHT_CEIL_M + 1;
+    out.darkFar = HF_NIGHT_CEIL_M;
+    out.clearFar = HF_NIGHT_CEIL_M + 1;
+    out.hasFull = true;
+    out.hasFar = true;
     return out;
   }
   const horiz = Math.hypot(p.sunX, p.sunY);
@@ -203,7 +233,8 @@ export function hfMarch(
   const texel = hfTexelM(level);
   const soft = Math.max(p.sunAngularRadius, HF_MIN_SOFT_RAD);
   // The ray starts a little above the ground, against rounding in the stored heights.
-  const h0 = h + 0.02 + 0.02 * texel;
+  const penBias = 0.02 + 0.02 * texel;
+  const h0 = h + penBias;
   // The penumbra is never thinner than the height the ray gains over half a texel, so
   // the edge of a shadow is always about a texel wide on the ground: it then slides
   // smoothly as the star moves instead of jumping a texel at a time. Flat ground stays
@@ -213,30 +244,62 @@ export function hfMarch(
   let t = texel * 0.75;
   let full = 1;
   let far = 1;
+  let hasFull = false;
+  let hasFar = false;
+  let darkFull = h;
+  let clearFull = h;
+  let darkFar = h;
+  let clearFar = h;
   for (let k = 0; k < HF_STEPS; k++) {
     const ground = heightAt(dS + dirS * t, dU + dirU * t);
     if (ground > HF_NO_DATA * 0.5) {
+      const w = t * soft + minSoft;
       const rayH = h0 + t * tanE;
-      const pen = (rayH - ground) / (t * soft + minSoft);
+      const pen = (rayH - ground) / w;
       const v = Math.min(Math.max(pen * 0.5 + 0.5, 0), 1);
       full = Math.min(full, v);
       if (t >= farFrom) far = Math.min(far, v);
+      if (v < 1) {
+        const baseH = ground - t * tanE - penBias;
+        const stepDark = baseH - w;
+        const stepClear = baseH + w;
+        if (!hasFull) {
+          hasFull = true;
+          darkFull = stepDark;
+          clearFull = stepClear;
+        } else {
+          darkFull = Math.max(darkFull, stepDark);
+          clearFull = Math.max(clearFull, stepClear);
+        }
+        if (t >= farFrom) {
+          if (!hasFar) {
+            hasFar = true;
+            darkFar = stepDark;
+            clearFar = stepClear;
+          } else {
+            darkFar = Math.max(darkFar, stepDark);
+            clearFar = Math.max(clearFar, stepClear);
+          }
+        }
+      }
     }
-    // Stop only when nothing more can change: the far part matters to the finer levels
-    // even where this level is already in shadow.
-    if (far <= 0) break;
     t += texel;
   }
   out.full = full * full * (3 - 2 * full);
   out.far = far * far * (3 - 2 * far);
+  out.darkFull = darkFull;
+  out.clearFull = clearFull;
+  out.darkFar = darkFar;
+  out.clearFar = clearFar;
+  out.hasFull = hasFull;
+  out.hasFar = hasFar;
   return out;
 }
 
 /**
  * Visibility at a point as the finished maps hold it: this level's own march for what is
- * near, times the far part of every level above for what is beyond its reach. On the GPU
- * the levels above are read back from their maps; here they are marched at the same
- * point, so this is the answer the maps approach as their texels shrink.
+ * near, times the far part of every level above for what is beyond its reach, raised to
+ * `receiverH` above the ring datum when the receiver sits above terrain occlusion.
  */
 export function hfVisibility(
   heightAt: HfHeightAt,
@@ -247,10 +310,23 @@ export function hfVisibility(
   h: number,
   p: HfMarchParams,
   scratch: HfVisibility,
+  receiverH = h,
 ): number {
-  let v = hfMarch(heightAt, level, dS, dU, h, p, scratch).full;
+  const m0 = hfMarch(heightAt, level, dS, dU, h, p, scratch);
+  let v = m0.full;
+  let hasOcc = m0.hasFull ?? false;
+  let dark = m0.darkFull ?? h;
+  let clear = m0.clearFull ?? h;
   for (let j = level + 1; j < levels && v > 0; j++) {
-    v *= hfMarch(heightAt, j, dS, dU, h, p, scratch).far;
+    const mj = hfMarch(heightAt, j, dS, dU, h, p, scratch);
+    v *= mj.far;
+    if (mj.hasFar) {
+      dark = hasOcc ? Math.max(dark, mj.darkFar ?? h) : (mj.darkFar ?? h);
+      clear = hasOcc ? Math.max(clear, mj.clearFar ?? h) : (mj.clearFar ?? h);
+      hasOcc = true;
+    }
   }
-  return v;
+  if (!hasOcc || receiverH <= h) return v;
+  const elev = smoothstep01((receiverH - dark) / Math.max(clear - dark, 0.05));
+  return Math.max(v, elev);
 }

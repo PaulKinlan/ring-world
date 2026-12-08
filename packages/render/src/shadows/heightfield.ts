@@ -124,8 +124,10 @@ export class HeightfieldPart implements ShadowPart {
   // GPU objects.
   #heights: GPUTexture | null = null;
   #shadows: GPUTexture | null = null;
+  #farShadows: GPUTexture | null = null;
   #newHeights: GPUTexture | null = null;
   #newShadow: GPUTexture | null = null;
+  #newFarShadow: GPUTexture | null = null;
   #shadowsView: GPUTextureView | null = null;
   #blitPipeline: GPURenderPipeline | null = null;
   #blitLayout: GPUBindGroupLayout | null = null;
@@ -189,6 +191,12 @@ export class HeightfieldPart implements ShadowPart {
       format: HF_SHADOW_FORMAT,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
     });
+    this.#farShadows = device.createTexture({
+      label: 'hf far shadows',
+      size,
+      format: HF_SHADOW_FORMAT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
     this.#newHeights = device.createTexture({
       label: 'hf heights (building)',
       size: { width: HF_TEXELS, height: HF_TEXELS },
@@ -200,6 +208,12 @@ export class HeightfieldPart implements ShadowPart {
     });
     this.#newShadow = device.createTexture({
       label: 'hf shadow (building)',
+      size: { width: HF_TEXELS, height: HF_TEXELS },
+      format: HF_SHADOW_FORMAT,
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    });
+    this.#newFarShadow = device.createTexture({
+      label: 'hf far shadow (building)',
       size: { width: HF_TEXELS, height: HF_TEXELS },
       format: HF_SHADOW_FORMAT,
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
@@ -280,6 +294,16 @@ export class HeightfieldPart implements ShadowPart {
           visibility: GPUShaderStage.COMPUTE,
           storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
         },
+        {
+          binding: 6,
+          visibility: GPUShaderStage.COMPUTE,
+          texture: { sampleType: 'float', viewDimension: '2d-array' },
+        },
+        {
+          binding: 7,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
+        },
       ],
     });
     this.#marchPipeline = device.createComputePipeline({
@@ -309,6 +333,8 @@ export class HeightfieldPart implements ShadowPart {
           }),
         },
         { binding: 5, resource: this.#newShadow.createView() },
+        { binding: 6, resource: this.#farShadows.createView({ dimension: '2d-array' }) },
+        { binding: 7, resource: this.#newFarShadow.createView() },
       ],
     });
   }
@@ -354,7 +380,7 @@ export class HeightfieldPart implements ShadowPart {
           l.valid = false;
       }
       if (this.#job >= count) this.#job = -1;
-      if (this.#job < 0) this.#startJob(ctx, device, source, star, count, camS, camU, circ);
+      if (this.#job < 0) this.#startJob(device, source, star, count, camS, camU, circ);
       if (this.#job >= 0) this.#stepJob(ctx, device, count, circ);
     }
 
@@ -385,14 +411,18 @@ export class HeightfieldPart implements ShadowPart {
   destroy(): void {
     this.#heights?.destroy();
     this.#shadows?.destroy();
+    this.#farShadows?.destroy();
     this.#newHeights?.destroy();
     this.#newShadow?.destroy();
+    this.#newFarShadow?.destroy();
     this.#blitBuffer?.destroy();
     this.#paramBuffer?.destroy();
     this.#heights = null;
     this.#shadows = null;
+    this.#farShadows = null;
     this.#newHeights = null;
     this.#newShadow = null;
+    this.#newFarShadow = null;
     this.#shadowsView = null;
     this.#blitBind = null;
     this.#marchBind = null;
@@ -403,7 +433,6 @@ export class HeightfieldPart implements ShadowPart {
 
   /** Picks the level most in need of an update and copies its terrain in. */
   #startJob(
-    ctx: FrameContext,
     device: GPUDevice,
     source: ShadowTerrainSource,
     star: Star,
@@ -478,12 +507,19 @@ export class HeightfieldPart implements ShadowPart {
     }
     const buffer = this.#blitBuffer as GPUBuffer;
     device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, n * BLIT_FLOATS * 4);
-    const pass = ctx.encoder.beginRenderPass(this.#blitPass as GPURenderPassDescriptor);
+    // Submit the terrain height blit immediately on its own command buffer at order 50:
+    // TerrainPass runs streaming/evictions later in the same frame (order 150/200) using
+    // queue.writeTexture, which executes before the main frame's queue.submit. Submitting
+    // here snapshots the selected tile layers into #newHeights before any later writeTexture
+    // can overwrite an evicted layer.
+    const blitEncoder = device.createCommandEncoder({ label: 'hf blit' });
+    const pass = blitEncoder.beginRenderPass(this.#blitPass as GPURenderPassDescriptor);
     pass.setPipeline(this.#blitPipeline as GPURenderPipeline);
     pass.setBindGroup(0, this.#blitBind);
     pass.setVertexBuffer(0, buffer);
     pass.draw(4, n);
     pass.end();
+    device.queue.submit([blitEncoder.finish()]);
 
     this.#job = pick;
     this.#jobRow = 0;
@@ -540,6 +576,9 @@ export class HeightfieldPart implements ShadowPart {
     ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
     src.texture = this.#newShadow as GPUTexture;
     dst.texture = this.#shadows as GPUTexture;
+    ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+    src.texture = this.#newFarShadow as GPUTexture;
+    dst.texture = this.#farShadows as GPUTexture;
     ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
     const level = levels[job] as Level;
     level.centreS = this.#jobCentreS;

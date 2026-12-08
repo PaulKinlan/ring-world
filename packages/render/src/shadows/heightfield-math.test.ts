@@ -306,4 +306,18 @@ describe('the march towards the star', () => {
     expect(vis.full).toBeLessThan(0.05);
     expect(vis.far).toBe(1);
   });
+
+  it('lights elevated receivers above a terrain shadow while keeping ground points dark', () => {
+    // 60 m ridge centred at s = 150 m on flat ground (h = 0), sun at 10 deg.
+    const ridge = (s: number) => {
+      const x = (s - 150) / 120;
+      return Math.abs(x) >= 1 ? 0 : 30 * (1 + Math.cos(Math.PI * x));
+    };
+    const p = sun((10 * Math.PI) / 180);
+    // At s = 0, ground (0 m) and low points (10 m) stay below the 60 m ridge's shadow (~33.5 m ceiling),
+    // while a 100 m receiver sits well above the occluder and sees the star.
+    expect(hfVisibility(ridge, 0, 4, 0, 0, 0, p, vis, 0)).toBeLessThan(0.05);
+    expect(hfVisibility(ridge, 0, 4, 0, 0, 0, p, vis, 10)).toBeLessThan(0.05);
+    expect(hfVisibility(ridge, 0, 4, 0, 0, 0, p, vis, 100)).toBeGreaterThan(0.95);
+  });
 });

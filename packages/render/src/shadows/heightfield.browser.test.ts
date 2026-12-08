@@ -14,7 +14,7 @@ import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 import { FunctionTerrainSource, type GroundFn } from './function-source.ts';
-import { HeightfieldPart } from './heightfield.ts';
+import { HeightfieldPart, type ShadowTerrainSource } from './heightfield.ts';
 import {
   HF_TEXELS,
   type HfMarchParams,
@@ -28,6 +28,17 @@ import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowResources } from './resources.ts';
 import { shadowAtWgsl } from './shadow-at.ts';
 import type { Star } from './star.ts';
+
+function f16ToF32(h: number): number {
+  const s = (h >> 15) & 1;
+  const e = (h >> 10) & 0x1f;
+  const m = h & 0x3ff;
+  let val: number;
+  if (e === 0) val = (m / 1024) * 2 ** -14;
+  else if (e === 31) val = m === 0 ? Number.POSITIVE_INFINITY : Number.NaN;
+  else val = (1 + m / 1024) * 2 ** (e - 15);
+  return s ? -val : val;
+}
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -57,7 +68,7 @@ interface Harness {
   frame(): void;
   /** Runs frames until `n` more level updates have finished. */
   runUpdates(n: number): void;
-  readShadow(level: number): Promise<Uint8Array>;
+  readShadow(level: number): Promise<Float32Array>;
 }
 
 async function harness(ground: GroundFn, sunElevationDeg: number): Promise<Harness> {
@@ -123,19 +134,22 @@ async function harness(ground: GroundFn, sunElevationDeg: number): Promise<Harne
       expect(part.stats.updates, 'level updates finished').toBeGreaterThanOrEqual(want);
     },
     async readShadow(level) {
+      // rgba16float is 8 bytes per texel.
       const buffer = device.createBuffer({
-        size: HF_TEXELS * HF_TEXELS * 4,
+        size: HF_TEXELS * HF_TEXELS * 8,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
       });
       const encoder = device.createCommandEncoder();
       encoder.copyTextureToBuffer(
         { texture: part.shadowTexture as GPUTexture, origin: { x: 0, y: 0, z: level } },
-        { buffer, bytesPerRow: HF_TEXELS * 4 },
+        { buffer, bytesPerRow: HF_TEXELS * 8 },
         { width: HF_TEXELS, height: HF_TEXELS },
       );
       device.queue.submit([encoder.finish()]);
       await buffer.mapAsync(GPUMapMode.READ);
-      const out = new Uint8Array(buffer.getMappedRange()).slice();
+      const raw = new Uint16Array(buffer.getMappedRange());
+      const out = new Float32Array(raw.length);
+      for (let i = 0; i < raw.length; i++) out[i] = f16ToF32(raw[i] ?? 0);
       buffer.unmap();
       buffer.destroy();
       return out;
@@ -193,7 +207,7 @@ describe('HeightfieldPart (WebGPU)', () => {
     let within = 0;
     let gpuEdge = Number.NaN;
     let mirrorEdge = Number.NaN;
-    const gpuAt = (x: number) => (shadow[(row * HF_TEXELS + x) * 4] ?? 0) / 255;
+    const gpuAt = (x: number) => shadow[(row * HF_TEXELS + x) * 4] ?? 0;
     const mirrorAt = (x: number) => {
       const dS = (x - HF_TEXELS / 2) * texel;
       return hfVisibility(groundRel, 0, 3, dS, 0, groundRel(dS), marchParams(h.star), vis);
@@ -222,7 +236,7 @@ describe('HeightfieldPart (WebGPU)', () => {
     for (const y of [40, 100, 200]) {
       for (const x of [8, Math.round(gpuEdge + 20), 150]) {
         expect(
-          Math.abs((shadow[(y * HF_TEXELS + x) * 4] ?? 0) / 255 - gpuAt(x)),
+          Math.abs((shadow[(y * HF_TEXELS + x) * 4] ?? 0) - gpuAt(x)),
           `row ${y} texel ${x}`,
         ).toBeLessThan(0.05);
       }
@@ -240,15 +254,14 @@ describe('HeightfieldPart (WebGPU)', () => {
     low.runUpdates(4);
     const dark = await low.readShadow(0);
     const centre = ((HF_TEXELS / 2) * HF_TEXELS + HF_TEXELS / 2) * 4;
-    expect(
-      (dark[centre] ?? 255) / 255,
-      'star at 8 degrees: the camera is in the mesa shadow',
-    ).toBeLessThan(0.05);
+    expect(dark[centre] ?? 1, 'star at 8 degrees: the camera is in the mesa shadow').toBeLessThan(
+      0.05,
+    );
 
     const high = await harness(mesa, 50);
     high.runUpdates(4);
     const lit = await high.readShadow(0);
-    expect((lit[centre] ?? 0) / 255, 'star at 50 degrees: the camera is lit').toBeGreaterThan(0.95);
+    expect(lit[centre] ?? 0, 'star at 50 degrees: the camera is lit').toBeGreaterThan(0.95);
   });
 
   it('moves a level when the camera walks off its centre, and marches again when the star moves', async (t) => {
@@ -383,7 +396,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     readBuf.unmap();
     const row = HF_TEXELS / 2;
     const want = offsets.map(
-      (dS) => (shadow[(row * HF_TEXELS + HF_TEXELS / 2 + dS / texel) * 4] ?? 0) / 255,
+      (dS) => shadow[(row * HF_TEXELS + HF_TEXELS / 2 + dS / texel) * 4] ?? 0,
     );
     console.log(
       `[shadowAt] at ${offsets.join(', ')} m: got ${got.map((v) => v.toFixed(2)).join(', ')}; map ${want.map((v) => v.toFixed(2)).join(', ')}`,
@@ -394,5 +407,173 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Both sides of the answer are exercised: some of these points are lit and some are not.
     expect(Math.min(...got)).toBeLessThan(0.05);
     expect(Math.max(...got)).toBeGreaterThan(0.95);
+
+    // A receiver elevated above the 60 m ridge's shadow at dS = 20 m sees the star, while
+    // ground/low points at the same (s, u) remain shadowed.
+    const elevPoints = new Float32Array(3 * 4);
+    for (const [idx, recH] of [0, 10, 100].entries()) {
+      const p = cylinderCamRelPos(20, 0, recH, 1.7, h.ring.radiusM);
+      elevPoints.set([p[0], p[1], p[2], 0], idx * 4);
+    }
+    const elevInBuf = device.createBuffer({
+      size: elevPoints.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    const elevOutBuf = device.createBuffer({
+      size: 3 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const elevReadBuf = device.createBuffer({
+      size: 3 * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    device.queue.writeBuffer(elevInBuf, 0, elevPoints);
+    const enc2 = device.createCommandEncoder();
+    const pass2 = enc2.beginComputePass();
+    pass2.setPipeline(pipeline);
+    pass2.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: io,
+        entries: [
+          { binding: 0, resource: { buffer: frameBuf } },
+          { binding: 1, resource: { buffer: elevInBuf } },
+          { binding: 2, resource: { buffer: elevOutBuf } },
+        ],
+      }),
+    );
+    pass2.setBindGroup(1, h.resources.bindGroup);
+    pass2.dispatchWorkgroups(3);
+    pass2.end();
+    enc2.copyBufferToBuffer(elevOutBuf, 0, elevReadBuf, 0, 3 * 4);
+    device.queue.submit([enc2.finish()]);
+    await elevReadBuf.mapAsync(GPUMapMode.READ);
+    const elevGot = Array.from(new Float32Array(elevReadBuf.getMappedRange()));
+    elevReadBuf.unmap();
+    expect(elevGot[0], 'ground (0 m) at 20 m stays in 60 m ridge shadow').toBeLessThan(0.05);
+    expect(elevGot[1], 'low height (10 m) at 20 m stays in 60 m ridge shadow').toBeLessThan(0.05);
+    expect(elevGot[2], 'elevated height (100 m) clears 60 m ridge shadow').toBeGreaterThan(0.95);
+    elevInBuf.destroy();
+    elevOutBuf.destroy();
+    elevReadBuf.destroy();
+    inBuf.destroy();
+    frameBuf.destroy();
+    outBuf.destroy();
+    readBuf.destroy();
+  });
+
+  it('snapshots terrain tile heights before same-frame queue.writeTexture evictions overwrite the layer', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    const { device } = gpu;
+    const gpuErrors: string[] = [];
+    device.addEventListener('uncapturederror', (ev) => {
+      gpuErrors.push((ev as GPUUncapturedErrorEvent).error.message);
+    });
+    const ring = debugRing();
+    const e = (12 * Math.PI) / 180;
+    const star: Star = { x: Math.cos(e), y: 0, z: Math.sin(e), visible: 1, angularRadius: 0.0047 };
+    const part = new HeightfieldPart((_ctx, out) => Object.assign(out, star));
+    const resources = ShadowResources.for(device);
+    part.init(device, ring, resources);
+
+    const tileTex = device.createTexture({
+      size: { width: 67, height: 67, depthOrArrayLayers: 1 },
+      format: 'r32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const ridgeData = new Float32Array(67 * 67);
+    const flatData = new Float32Array(67 * 67);
+    // Bake a 60 m ridge along s for all tiles mapped to layer 0.
+    for (let y = 0; y < 67; y++) {
+      for (let x = 0; x < 67; x++) {
+        const sLocal = (x - 1) * 2; // level-1 tile (edge 128 m)
+        const dist = Math.abs(sLocal - 96) / 32;
+        ridgeData[y * 67 + x] = dist < 1 ? 30 * (1 + Math.cos(Math.PI * dist)) : 0;
+      }
+    }
+    device.queue.writeTexture(
+      { texture: tileTex, origin: { x: 0, y: 0, z: 0 } },
+      ridgeData,
+      { bytesPerRow: 67 * 4 },
+      { width: 67, height: 67, depthOrArrayLayers: 1 },
+    );
+
+    const source: ShadowTerrainSource = {
+      heightView: tileTex.createView({ dimension: '2d-array' }),
+      generation: 1,
+      layerOf: (tl) => (tl === hfTileLevel(0) ? 0 : -1),
+    };
+    part.setTerrainSource(source);
+
+    const view = emptyViewState();
+    view.ts0 = CAM_S / 64;
+    view.s = 0;
+    view.u = 0;
+    view.h = 1.7;
+    const ctx = {
+      device,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      view,
+      ring,
+      quality: 'low',
+      timeS: 0,
+      width: 64,
+      height: 64,
+    } as unknown as FrameContext;
+
+    cleanups.push(() => {
+      expect(gpuErrors).toEqual([]);
+      part.destroy();
+      tileTex.destroy();
+      resources.destroy();
+      device.destroy();
+    });
+
+    // Frame 0: HeightfieldPart runs at order 50 (#startJob blits layer 0), then BEFORE ctx.encoder
+    // submits, TerrainPass (order 150/200) evicts layer 0 and overwrites it with flat terrain.
+    const enc0 = device.createCommandEncoder();
+    ctx.encoder = enc0;
+    part.encode(ctx, resources);
+    const builtLevel = part.stats.activeLevel;
+    expect(builtLevel).toBeGreaterThanOrEqual(0);
+    resources.flush();
+    device.queue.writeTexture(
+      { texture: tileTex, origin: { x: 0, y: 0, z: 0 } },
+      flatData,
+      { bytesPerRow: 67 * 4 },
+      { width: 67, height: 67, depthOrArrayLayers: 1 },
+    );
+    device.queue.submit([enc0.finish()]);
+
+    // Finish marching the remaining 7 slices of builtLevel using the snapshot in #newHeights.
+    for (let i = 0; i < 16 && part.stats.updates < 1; i++) {
+      const enc = device.createCommandEncoder();
+      ctx.encoder = enc;
+      part.encode(ctx, resources);
+      resources.flush();
+      device.queue.submit([enc.finish()]);
+    }
+    expect(part.stats.updates).toBe(1);
+
+    const readBuf = device.createBuffer({
+      size: HF_TEXELS * HF_TEXELS * 8,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const readEnc = device.createCommandEncoder();
+    readEnc.copyTextureToBuffer(
+      { texture: part.shadowTexture as GPUTexture, origin: { x: 0, y: 0, z: builtLevel } },
+      { buffer: readBuf, bytesPerRow: HF_TEXELS * 8 },
+      { width: HF_TEXELS, height: HF_TEXELS },
+    );
+    device.queue.submit([readEnc.finish()]);
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const raw = new Uint16Array(readBuf.getMappedRange());
+    // Sample behind the ridge crest at dS = 32 m within the [0..128] m tile.
+    const dx = Math.round(32 / hfTexelM(builtLevel));
+    const visShadowed = f16ToF32(raw[((HF_TEXELS / 2) * HF_TEXELS + HF_TEXELS / 2 + dx) * 4] ?? 0);
+    readBuf.unmap();
+    readBuf.destroy();
+    expect(visShadowed, 'ridge shadow survives same-frame layer-0 eviction').toBeLessThan(0.15);
   });
 });
