@@ -8,7 +8,14 @@ import {
 } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import { defaultBindings, type InputHandle, PAD, SPEED_STEP, startInput } from './index.ts';
+import {
+  defaultBindings,
+  type InputHandle,
+  keyboardLookBindings,
+  PAD,
+  SPEED_STEP,
+  startInput,
+} from './index.ts';
 
 const moveEvent = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
 
@@ -1013,5 +1020,83 @@ describe('gamepad', () => {
     offStick();
     expect(lookCalls).toBe(0);
     expect(stickCalls).toBe(0);
+  });
+
+  it('does not reschedule keyLookFrame after onPublish calls stop() or releaseAll() (#839)', () => {
+    handle.stop();
+    const pending = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      pending.delete(id);
+    });
+    const flushOne = (t: number) => {
+      const first = pending.entries().next();
+      if (first.done) return false;
+      const [id, cb] = first.value;
+      pending.delete(id);
+      cb(t);
+      return true;
+    };
+
+    try {
+      // Case 1: onPublish calls stop()
+      let stopPublishes = 0;
+      let stopHandle: InputHandle;
+      stopHandle = startInput(target, buffer, {
+        bindings: keyboardLookBindings,
+        lockOnClick: false,
+        lookRequiresLock: false,
+        gamepad: false,
+        onPublish: () => {
+          stopPublishes++;
+          if (stopPublishes >= 3) stopHandle.stop();
+        },
+      });
+      key('keydown', 'ArrowRight');
+      expect(pending.size).toBe(1);
+      expect(flushOne(100)).toBe(true); // dt = 0 -> reschedules
+      expect(pending.size).toBe(1);
+      expect(flushOne(116)).toBe(true); // publishes and calls stop()
+      expect(pending.size).toBe(0);
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+      stopHandle.stop();
+
+      // Case 2: onPublish calls releaseAll()
+      rafSpy.mockClear();
+      cancelSpy.mockClear();
+      let releasePublishes = 0;
+      let releaseHandle: InputHandle;
+      releaseHandle = startInput(target, buffer, {
+        bindings: keyboardLookBindings,
+        lockOnClick: false,
+        lookRequiresLock: false,
+        gamepad: false,
+        onPublish: () => {
+          releasePublishes++;
+          if (releasePublishes === 3) releaseHandle.releaseAll();
+        },
+      });
+      key('keydown', 'ArrowRight');
+      expect(pending.size).toBe(1);
+      expect(flushOne(200)).toBe(true);
+      expect(pending.size).toBe(1);
+      expect(flushOne(216)).toBe(true); // publishes and calls releaseAll()
+      expect(pending.size).toBe(0);
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+
+      // Re-pressing a look key schedules cleanly again.
+      key('keydown', 'ArrowRight');
+      expect(pending.size).toBe(1);
+      releaseHandle.stop();
+      expect(pending.size).toBe(0);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 });

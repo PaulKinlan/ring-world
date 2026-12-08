@@ -283,7 +283,11 @@ export function startInput(
         publish(performance.now());
       }
     }
-    keyLookRaf = win.requestAnimationFrame(keyLookFrame);
+    if (!stopped && anyKeyLook()) {
+      keyLookRaf = win.requestAnimationFrame(keyLookFrame);
+    } else {
+      keyLookLastMs = -1;
+    }
   }
 
   function startKeyLook(): void {
