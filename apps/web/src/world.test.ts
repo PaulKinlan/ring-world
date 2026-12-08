@@ -112,8 +112,13 @@ describe('places from addresses and back', () => {
   it('turns ?t= into game time and back in agreement with @arcward/light across schemes and positions', () => {
     const pos = { ts0: 5, s: 1, u: 0, h: 0 };
     expect(absS(pos)).toBe(321);
-    for (const lightKind of ['squares', 'orbital', 'artificial'] as const) {
-      const { spec: s } = buildRing(`light-${lightKind}`, { light: lightKind });
+    for (const [ringClass, lightKind] of [
+      ['great', 'squares'],
+      ['orbital', 'orbital'],
+      ['small', 'artificial'],
+    ] as const) {
+      const { spec: s } = buildRing(`light-${lightKind}`, { ringClass, light: lightKind });
+      expect(s.light.kind).toBe(lightKind);
       for (const along of [321, s.circumferenceM * 0.37]) {
         const p = {
           ts0: Math.floor(along / 64),

@@ -26,3 +26,9 @@ Tool: Antigravity (Gemini 4 Neon). Issue #229 (`found`, `size-S`, `bug`), branch
 - `pnpm --filter @arcward/web lint && typecheck && build`: PASS (0 warnings).
 - `pnpm test web` (isolated + copy fallback, Node + Apple Metal 3 Chromium): PASS.
 - `node tools/check/src/cli.ts`: PASS (layers, imports, determinism, task files).
+
+## Review round 1
+
+- Addressed Copilot thread `PRRT_kwDOWKvz287BBaWl`: paired each light scheme in
+  `apps/web/src/world.test.ts` with a compatible `ringClass` (`great`/`squares`,
+  `orbital`/`orbital`, `small`/`artificial`) and asserted `expect(s.light.kind).toBe(lightKind)`.
