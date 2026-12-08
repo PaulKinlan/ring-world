@@ -34,7 +34,8 @@ import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
 import { NEAR_M } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
+import { ShadowResources } from '../shadows/resources.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
@@ -428,7 +429,7 @@ export function buildTreeMeshShaderWgsl(): string {
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientAtWgsl,
-    shadowAtWgsl,
+    shadowAtWgsl(2),
     foliageWgsl,
     windWgsl,
     buildTreeLightingWgsl(),
@@ -474,7 +475,7 @@ export function buildTreeImpostorShaderWgsl(): string {
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientAtWgsl,
-    shadowAtWgsl,
+    shadowAtWgsl(2),
     foliageWgsl,
     windWgsl,
     buildTreeLightingWgsl(),
@@ -634,6 +635,7 @@ export class TreePass implements RenderPass {
   #bucketBgl: GPUBindGroupLayout | null = null;
   #cullBindGroup: GPUBindGroup | null = null;
   #meshBindGroup: GPUBindGroup | null = null;
+  #shadows: ShadowResources | null = null;
   #impostorBindGroup: GPUBindGroup | null = null;
   #bucketBindGroup: GPUBindGroup | null = null;
   #boundUniforms: GPUBuffer | null = null;
@@ -957,8 +959,11 @@ export class TreePass implements RenderPass {
       code: TREE_IMPOSTOR_SHADER_WGSL,
     });
 
+    this.#shadows?.release();
+    const shadows = ShadowResources.acquire(device);
+    this.#shadows = shadows;
     const meshPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#meshBgl, this.#bucketBgl],
+      bindGroupLayouts: [this.#meshBgl, this.#bucketBgl, shadows.layout],
     });
     const meshVertex: GPUVertexState = {
       module: meshModule,
@@ -976,7 +981,7 @@ export class TreePass implements RenderPass {
     };
 
     const impostorPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl],
+      bindGroupLayouts: [this.#impostorBgl, this.#bucketBgl, shadows.layout],
     });
     const prepassTargets: GPUColorTargetState[] = [
       { format: RENDER_TARGETS.normalRoughness.format },
@@ -1512,10 +1517,15 @@ export class TreePass implements RenderPass {
     const activeMaskHi = this.#preparedActiveMaskHi;
     const slots = meshes.atlas.slots;
     const stride = this.#bucketStrideBytes;
+    const shadows = this.#shadows;
+    if (!shadows) return;
+    shadows.flush();
+    const shadowBg = shadows.bindGroup;
     const dyn = this.#dynOffset;
 
     if ((frameBandMask & (BAND_BIT_FULL | BAND_BIT_SIMPLE)) !== 0 && this.#meshBindGroup) {
       rpass.setBindGroup(0, this.#meshBindGroup);
+      rpass.setBindGroup(2, shadowBg);
       rpass.setVertexBuffer(0, meshes.vertexBuffer);
       rpass.setIndexBuffer(meshes.indexBuffer, 'uint32');
 
@@ -1576,6 +1586,7 @@ export class TreePass implements RenderPass {
     ) {
       rpass.setPipeline(impostorPipeline);
       rpass.setBindGroup(0, this.#impostorBindGroup);
+      rpass.setBindGroup(2, shadowBg);
       for (let v = 0; v < variantCount; v++) {
         if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
         if (!impostors.queue.isReady(v)) continue;
@@ -1622,6 +1633,8 @@ export class TreePass implements RenderPass {
     this.#bucketBgl = null;
     this.#cullBindGroup = null;
     this.#meshBindGroup = null;
+    this.#shadows?.release();
+    this.#shadows = null;
     this.#impostorBindGroup = null;
     this.#bucketBindGroup = null;
     this.#clearPipeline = null;

@@ -35,6 +35,8 @@ export class ShadowResources {
   #contactShadow: GPUTextureView | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #dirty = true;
+  #refCount = 0;
+  #destroyed = false;
 
   /** The one instance for this device, created on first use. */
   static for(device: GPUDevice): ShadowResources {
@@ -44,6 +46,34 @@ export class ShadowResources {
       byDevice.set(device, r);
     }
     return r;
+  }
+
+  /**
+   * Acquires a retained handle to this device's shared `ShadowResources`. Pair every call
+   * with `release()` in the pass's `destroy()` so dropping one producer/consumer (e.g. a
+   * failing `ShadowsPass`) keeps the stand-in resources alive for surviving lit passes.
+   */
+  static acquire(device: GPUDevice): ShadowResources {
+    return ShadowResources.for(device).retain();
+  }
+
+  /** Whether the underlying GPU objects have been destroyed. */
+  get destroyed(): boolean {
+    return this.#destroyed;
+  }
+
+  /** Increments the shared ownership reference count and returns `this`. */
+  retain(): this {
+    if (this.#destroyed) throw new Error('ShadowResources already destroyed');
+    this.#refCount++;
+    return this;
+  }
+
+  /** Decrements the ownership reference count, destroying GPU resources when it reaches 0. */
+  release(): void {
+    if (this.#destroyed) return;
+    if (this.#refCount > 0) this.#refCount--;
+    if (this.#refCount === 0) this.destroy();
   }
 
   private constructor(device: GPUDevice) {
@@ -140,7 +170,7 @@ export class ShadowResources {
 
   /** Uploads the uniform block if it changed. The shadow pass calls this once a frame. */
   flush(): void {
-    if (!this.#dirty) return;
+    if (this.#destroyed || !this.#dirty) return;
     this.#dirty = false;
     const d = this.uniformData;
     this.#device.queue.writeBuffer(this.uniformBuffer, 0, d.buffer, d.byteOffset, d.byteLength);
@@ -213,6 +243,9 @@ export class ShadowResources {
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
+    this.#refCount = 0;
     byDevice.delete(this.#device);
     this.uniformBuffer.destroy();
     this.#noCascades.destroy();

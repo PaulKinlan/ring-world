@@ -34,7 +34,8 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
-import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
+import { ShadowResources } from '../shadows/resources.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   GpuTileCache,
@@ -166,7 +167,7 @@ export function buildTerrainShaderWgsl(): string {
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     ambientAtWgsl,
-    shadowAtWgsl,
+    shadowAtWgsl(1),
     hooked,
     TERRAIN_PREPASS_WGSL,
   );
@@ -294,6 +295,7 @@ export class TerrainPass implements RenderPass {
   #preparedCoarseCount = 0;
   #bindGroupLayout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
+  #shadows: ShadowResources | null = null;
   #boundUniforms: GPUBuffer | null = null;
   #boundCacheGen = -1;
   #vertexBuffer: GPUBuffer | null = null;
@@ -540,8 +542,11 @@ export class TerrainPass implements RenderPass {
       label: 'terrain',
       code: buildTerrainShaderWgsl(),
     });
+    this.#shadows?.release();
+    const shadows = ShadowResources.acquire(device);
+    this.#shadows = shadows;
     const pipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.#bindGroupLayout],
+      bindGroupLayouts: [this.#bindGroupLayout, shadows.layout],
     });
     const vertexState: GPUVertexState = {
       module,
@@ -701,8 +706,12 @@ export class TerrainPass implements RenderPass {
     vertexBuffer: GPUBuffer,
     indexBuffer: GPUBuffer,
   ): void {
+    const shadows = this.#shadows;
+    if (!shadows) return;
+    shadows.flush();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
+    pass.setBindGroup(1, shadows.bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
     const fineCount = this.#preparedFineCount;
     const coarseCount = this.#preparedCoarseCount;
@@ -942,6 +951,8 @@ export class TerrainPass implements RenderPass {
     this.#preparedCoarseCount = 0;
     this.#bindGroupLayout = null;
     this.#bindGroup = null;
+    this.#shadows?.release();
+    this.#shadows = null;
     this.#boundUniforms = null;
     this.#boundCacheGen = -1;
     this.#device = null;
