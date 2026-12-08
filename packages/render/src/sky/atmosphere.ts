@@ -104,11 +104,14 @@ export function evalFarAtmosphere(
 ): { transmittance: number; inScatter: [number, number, number] } {
   const t = Math.max(0, tau2);
   const T2 = Math.exp(-t);
-  const limbMix = 1 - Math.exp(-t * 0.9);
-  const limbR = tintRGB[0] * 0.88 + (0.68 - tintRGB[0] * 0.88) * limbMix;
-  const limbG = tintRGB[1] * 0.92 + (0.8 - tintRGB[1] * 0.92) * limbMix;
-  const limbB = tintRGB[2] * 0.98 + (0.96 - tintRGB[2] * 0.98) * limbMix;
-  const scale = Math.max(0, farLit) * 0.72 * (1 - Math.exp(-t * 2.2));
+  const limbMix = 1 - Math.exp(-t * 0.65);
+  const baseR = tintRGB[0] * 0.72;
+  const baseG = tintRGB[1] * 0.86;
+  const baseB = tintRGB[2] * 1.0;
+  const limbR = baseR + (0.42 - baseR) * limbMix;
+  const limbG = baseG + (0.62 - baseG) * limbMix;
+  const limbB = baseB + (0.96 - baseB) * limbMix;
+  const scale = Math.max(0, farLit) * 0.22 * (1 - T2);
   return {
     transmittance: T2,
     inScatter: [
@@ -174,9 +177,9 @@ fn skyFarAtmosphere(
 ) -> SkyAtmosResult {
   let t = max(tau2, 0.0);
   let T2 = exp(-t);
-  let baseLimb = tintRGB * vec3<f32>(0.88, 0.92, 0.98);
-  let limbCol = mix(baseLimb, vec3<f32>(0.68, 0.80, 0.96), 1.0 - exp(-t * 0.9));
-  let scatter = max(farLit, 0.0) * 0.72 * (1.0 - exp(-t * 2.2));
+  let baseLimb = tintRGB * vec3<f32>(0.72, 0.86, 1.0);
+  let limbCol = mix(baseLimb, vec3<f32>(0.42, 0.62, 0.96), 1.0 - exp(-t * 0.65));
+  let scatter = max(farLit, 0.0) * 0.22 * (1.0 - T2);
   return SkyAtmosResult(T2, limbCol * starColor * scatter);
 }
 `;

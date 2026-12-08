@@ -409,16 +409,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let hR = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(invW, 0.0), 0.0).r;
         let hD = textureSampleLevel(overviewHeights, overviewSampler, uv - vec2<f32>(0.0, invH), 0.0).r;
         let hU = textureSampleLevel(overviewHeights, overviewSampler, uv + vec2<f32>(0.0, invH), 0.0).r;
-        slopeS = clamp((hL - hR) * 0.00018, -0.45, 0.45) * reliefScale;
-        slopeU = clamp((hD - hU) * 0.00018, -0.45, 0.45) * reliefScale;
+        slopeS = clamp((hL - hR) * 0.00045, -0.55, 0.55) * reliefScale;
+        slopeU = clamp((hD - hU) * 0.00045, -0.55, 0.55) * reliefScale;
       }
 
       let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, sNorm, uSample);
       let sL = hitLight.sunDirLocal;
       let hitNLocal = normalize(vec3<f32>(slopeS, slopeU, 1.0));
       let ndl = max(dot(hitNLocal, sL), 0.0);
-      let diffuseTerm = hitLight.sunVisible * (0.18 + 0.82 * ndl);
-      let skyBounce = hitLight.skyLight * 0.16 * mix(vec3<f32>(0.55, 0.72, 1.0), tintRGB, 0.5);
+      let isFarArch = tRing > 0.05;
+      let diffuseTerm = hitLight.sunVisible * select(0.18 + 0.82 * ndl, 0.06 + 0.94 * ndl, isFarArch);
+      let sunScale = select(1.15, 2.55, isFarArch);
+      let skyBounceScale = select(0.16, 0.07, isFarArch);
+      let skyBounce = hitLight.skyLight * skyBounceScale * mix(vec3<f32>(0.55, 0.72, 1.0), tintRGB, 0.5);
       let nightFill = vec3<f32>(0.008, 0.011, 0.018);
 
       var spec: f32 = 0.0;
@@ -441,7 +444,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           (0.05 + 0.95 * fresnel) * (h64 * h8 * 1.8 + h8 * h2 * 0.14);
       }
 
-      surfaceCol = albedo * (starCol * diffuseTerm * 1.15 + starCol * skyBounce + nightFill) +
+      surfaceCol = albedo * (starCol * diffuseTerm * sunScale + starCol * skyBounce + nightFill) +
         starCol * spec;
       surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(sL.z, 0.0));
       surfaceCov = bandCov;
