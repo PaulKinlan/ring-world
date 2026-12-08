@@ -69,7 +69,7 @@ exploring and digging, plus unrestricted travel by address in an explore mode.
 Each of these sections ends with its own open choices, each with a recommendation.
 Highest impact first:
 
-- **20 core loop:** C1 main reward in explore mode (decided: survey atlas and travel unlocks), C2 naming discoveries, C3 photo mode.
+- **20 core loop:** CL1 main reward in explore mode (decided: survey atlas and travel unlocks), CL2 naming discoveries, CL3 photo mode.
 - **21 movement and camera:** MV1 camera (decided: first person only), MV2 signature traversal (decided: glider), MV3 climbing, MV4 fall damage.
 - **22 multiplayer:** MP1 shape of shared worlds (decided: one public world per ring), MP2 communication, MP3 players per region, MP4 hosting, MP5 address (decided: `/r/` untouched, shared world at `/w/<ring>/...`).
 - **23 weather and water:** W1 how dynamic (decided: function of place and time), W2 player-changed water, W3 danger in explore mode.
@@ -81,4 +81,5 @@ Highest impact first:
 - **29 leaving the ring:** LR1 travel between rings, LR2 free flight, LR3 first time off the ring.
 - **30 accessibility:** AC1 target standard.
 - **31 onboarding:** O1 opening (decided: straight onto the ground), O3 hints on shared links.
-- **32 telemetry privacy:** P1 ring names, P2 country, P3 default (decided: on, with notice and off switch).
+- **32 telemetry privacy:** TP1 ring names, TP2 country, TP3 default (decided: on, with notice and off switch).
+- **35 water:** WA1 how rivers are generated, WA2 how water moves when players dig, WA3 damming and diverting rivers, WA4 return works and rim cascades, WA5 river levels and weather.

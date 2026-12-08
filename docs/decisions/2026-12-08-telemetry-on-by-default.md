@@ -5,7 +5,7 @@
 - Decided by: Paul
 
 ## Context
-Choice P3 in `docs/design/32-telemetry-privacy.md`: telemetry on by default with a notice,
+Choice TP3 in `docs/design/32-telemetry-privacy.md`: telemetry on by default with a notice,
 or off until the player opts in.
 
 ## Decision

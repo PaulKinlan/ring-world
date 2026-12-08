@@ -5,7 +5,7 @@
 - Decided by: Paul
 
 ## Context
-Choice C1 in `docs/design/20-core-loop.md`: what rewards a player before survival
+Choice CL1 in `docs/design/20-core-loop.md`: what rewards a player before survival
 exists. Options were a pure sandbox, survey and travel unlocks, or a light story chase.
 
 ## Decision
