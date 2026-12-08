@@ -1,0 +1,504 @@
+import { LIGHT_BLOCK_FLOATS, type LightSample, type RingSpec } from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import {
+  createLightSample,
+  dayFractionAt,
+  dayLengthS,
+  duskDurationS,
+  LIGHT_KIND_ARTIFICIAL,
+  LIGHT_KIND_ORBITAL,
+  LIGHT_KIND_SQUARES,
+  lightAt,
+  lightAtInto,
+  lightUniforms,
+  lightWgsl,
+  sampleLightMirror,
+  timeForDayFraction,
+} from './index.ts';
+
+const TWO_PI = 2 * Math.PI;
+const HALF_PI = Math.PI / 2;
+
+function presetSpec(id: string, name = 'amber-hollow'): RingSpec {
+  const overrides = presets[id];
+  if (!overrides) throw new Error(`missing preset "${id}"`);
+  return ringSpecFromName(name, overrides).spec;
+}
+
+function artificialSpec(kind: 'axis-line' | 'track-sun' = 'axis-line'): RingSpec {
+  const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'small', light: 'artificial' });
+  if (spec.light.kind !== 'artificial') throw new Error('expected artificial light');
+  return {
+    ...spec,
+    light: { kind: 'artificial', artificial: { ...spec.light.artificial, kind } },
+  };
+}
+
+/** Deterministic PRNG (Mulberry32) for test sampling. */
+function makeRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Find a root of f(t) = target in [lo, hi] by bisection (monotone bracket). */
+function bisect(f: (t: number) => number, lo: number, hi: number, target: number): number {
+  let a = lo;
+  let b = hi;
+  const fa = f(a) - target;
+  for (let i = 0; i < 64; i++) {
+    const m = 0.5 * (a + b);
+    const fm = f(m) - target;
+    if ((fa <= 0 && fm <= 0) || (fa > 0 && fm > 0)) a = m;
+    else b = m;
+  }
+  return 0.5 * (a + b);
+}
+
+describe('shadow squares', () => {
+  const spec = presetSpec('great');
+  if (spec.light.kind !== 'squares') throw new Error('great preset must use shadow squares');
+  const plates = spec.light.plates;
+
+  it('gives the spec day length and repeats identically every day at every s', () => {
+    const expectedDayS = plates.periodS / plates.count;
+    expect(dayLengthS(spec)).toBeCloseTo(expectedDayS, 9);
+
+    const sPositions = [
+      0,
+      spec.circumferenceM * 0.13,
+      spec.circumferenceM * 0.5,
+      spec.circumferenceM * 0.87,
+      spec.circumferenceM - 1000,
+    ];
+    for (const s of sPositions) {
+      for (const f of [0, 0.15, 0.25, 0.5, 0.72, 0.85]) {
+        const t = timeForDayFraction(spec, s, f);
+        const a = lightAt(spec, s, 0, t);
+        const b = lightAt(spec, s, 0, t + expectedDayS);
+        const c = lightAt(spec, s, 0, t + 1000 * expectedDayS);
+        expect(b.sunVisible).toBeCloseTo(a.sunVisible, 10);
+        expect(b.skyLight).toBeCloseTo(a.skyLight, 10);
+        expect(c.sunVisible).toBeCloseTo(a.sunVisible, 8);
+      }
+    }
+  });
+
+  it('gives the spec day-to-night ratio at every s around the ring', () => {
+    const dayS = dayLengthS(spec);
+    const expectedNightFraction = (plates.count * plates.angularLength) / TWO_PI;
+    const expectedDayFraction = 1 - expectedNightFraction;
+    const expectedRatio = expectedDayFraction / expectedNightFraction;
+
+    const samples = 4096;
+    const sPositions = [
+      0,
+      spec.circumferenceM * 0.07,
+      spec.circumferenceM * 0.33,
+      spec.circumferenceM * 0.5,
+      spec.circumferenceM * 0.9999,
+      -spec.circumferenceM * 0.25,
+    ];
+    for (const s of sPositions) {
+      let litCount = 0;
+      let visSum = 0;
+      for (let i = 0; i < samples; i++) {
+        const t = ((i + 0.5) / samples) * dayS;
+        const sample = lightAt(spec, s, 0, t);
+        if (sample.sunVisible > 0.5) litCount++;
+        visSum += sample.sunVisible;
+      }
+      const measuredDayFraction = litCount / samples;
+      const measuredNightFraction = 1 - measuredDayFraction;
+      const measuredRatio = measuredDayFraction / measuredNightFraction;
+      const meanVis = visSum / samples;
+
+      expect(measuredDayFraction).toBeCloseTo(expectedDayFraction, 3);
+      expect(measuredRatio).toBeCloseTo(expectedRatio, 2);
+      expect(meanVis).toBeCloseTo(expectedDayFraction, 3);
+    }
+  });
+
+  it('matches dusk duration to star angular radius and plate speed', () => {
+    const dayS = dayLengthS(spec);
+    const omegaP = TWO_PI / plates.periodS;
+    const pOverR = plates.plateRadiusM / spec.radiusM;
+    const alpha = spec.star.angularRadiusRad;
+
+    // Exact analytic dusk duration from first contact (beta = -alpha) to full eclipse (beta = +alpha).
+    const exactDuskS = (2 * (Math.asin(Math.sin(alpha) / pOverR) - alpha)) / omegaP;
+    // Small-angle approximation: 2 * alpha * (r - p) / (p * omega_p).
+    const smallAngleDuskS =
+      (2 * alpha * (spec.radiusM - plates.plateRadiusM)) / (plates.plateRadiusM * omegaP);
+
+    expect(duskDurationS(spec)).toBeCloseTo(exactDuskS, 6);
+    expect(Math.abs(exactDuskS - smallAngleDuskS) / exactDuskS).toBeLessThan(1e-3);
+
+    // Measure directly from lightAt across dusk (between noon f=0.5 and midnight f=1.0).
+    const s = spec.circumferenceM * 0.21;
+    const tNoon = timeForDayFraction(spec, s, 0.5);
+    const tMid = tNoon + 0.5 * dayS;
+    const vis = (t: number) => lightAt(spec, s, 0, t).sunVisible;
+
+    // Find 99.9% -> 0.1% and 1 - eps -> eps bounds via bisection around dusk midpoint.
+    const tHalf = bisect(vis, tNoon, tMid, 0.5);
+    // Smoothstep hits 0.5 at beta = 0; at beta = +-alpha, sunVisible hits 1 and 0.
+    // Scan tightly outside [tHalf - exactDuskS, tHalf + exactDuskS] to find first/last partial sample.
+    const tStart = bisect(vis, tNoon, tHalf, 1 - 1e-6);
+    const tEnd = bisect(vis, tHalf, tMid, 1e-6);
+    const measuredDuskS = tEnd - tStart;
+
+    // For cubic smoothstep 3x^2 - 2x^3 = 1e-6 => x ≈ 5.77e-4, so span is (1 - 2x) * exactDuskS.
+    expect(Math.abs(measuredDuskS - exactDuskS) / exactDuskS).toBeLessThan(2e-3);
+  });
+
+  it('moves the terminator across the ground at the plate ground speed', () => {
+    const dayS = dayLengthS(spec);
+    const expectedGroundSpeedMps = spec.circumferenceM / plates.periodS;
+
+    // Measure the time when the dusk terminator (sunVisible = 0.5) passes s1 and s2.
+    const s1 = spec.circumferenceM * 0.1;
+    const deltaSM = 10_000_000; // 10,000 km along +s
+    const s2 = s1 + deltaSM;
+
+    const tNoon1 = timeForDayFraction(spec, s1, 0.5);
+    const tDusk1 = bisect(
+      (t) => lightAt(spec, s1, 0, t).sunVisible,
+      tNoon1,
+      tNoon1 + 0.5 * dayS,
+      0.5,
+    );
+
+    // Search near expected arrival tDusk1 + deltaSM / expectedGroundSpeedMps.
+    const expectedDt = deltaSM / expectedGroundSpeedMps;
+    const searchWindow = 0.25 * dayS;
+    const tDusk2 = bisect(
+      (t) => lightAt(spec, s2, 0, t).sunVisible,
+      tDusk1 + expectedDt - searchWindow,
+      tDusk1 + expectedDt + searchWindow,
+      0.5,
+    );
+
+    const measuredSpeedMps = deltaSM / (tDusk2 - tDusk1);
+    expect(measuredSpeedMps / expectedGroundSpeedMps).toBeCloseTo(1, 9);
+  });
+
+  it('points to the star overhead (zenith at u = 0, tilted toward axis for u != 0)', () => {
+    const tNoon = timeForDayFraction(spec, 0, 0.5);
+    const center = lightAt(spec, 0, 0, tNoon);
+    expect(center.sunDirLocal).toEqual([0, 0, 1]);
+    expect(center.sunVisible).toBe(1);
+    expect(center.skyLight).toBe(1);
+
+    const rim = lightAt(spec, 0, spec.widthM / 2, tNoon);
+    const len = Math.hypot(...rim.sunDirLocal);
+    expect(len).toBeCloseTo(1, 12);
+    expect(rim.sunDirLocal[0]).toBe(0);
+    expect(rim.sunDirLocal[1]).toBeLessThan(0);
+    expect(rim.sunDirLocal[2]).toBeGreaterThan(0.99);
+
+    const tMid = timeForDayFraction(spec, 0, 0);
+    const night = lightAt(spec, 0, 0, tMid);
+    expect(night.sunVisible).toBe(0);
+    expect(night.skyLight).toBeGreaterThan(0);
+    expect(night.skyLight).toBeLessThan(0.1);
+  });
+});
+
+describe('orbital light', () => {
+  const orbitalPresets = ['orbital', 'small', 'bishop', 'tuned'] as const;
+
+  it('rises and sets exactly once per rotation and matches rotation period', () => {
+    for (const id of orbitalPresets) {
+      const spec = presetSpec(id);
+      if (spec.light.kind !== 'orbital') throw new Error(`expected orbital for preset ${id}`);
+
+      const dayS = dayLengthS(spec);
+      expect(dayS).toBe(spec.rotationS);
+
+      const s = spec.circumferenceM * 0.37;
+      const steps = 1024;
+      let rises = 0;
+      let sets = 0;
+      let prevZ = lightAt(spec, s, 0, 0).sunDirLocal[2];
+      for (let i = 1; i <= steps; i++) {
+        const t = (i / steps) * dayS;
+        const z = lightAt(spec, s, 0, t).sunDirLocal[2];
+        if (prevZ <= 0 && z > 0) rises++;
+        if (prevZ >= 0 && z < 0) sets++;
+        prevZ = z;
+      }
+      expect(rises).toBe(1);
+      expect(sets).toBe(1);
+
+      // Exact periodicity after one rotation.
+      const a = lightAt(spec, s, 0, 1234.5);
+      const b = lightAt(spec, s, 0, 1234.5 + dayS);
+      expect(b.sunDirLocal[0]).toBeCloseTo(a.sunDirLocal[0], 10);
+      expect(b.sunDirLocal[1]).toBeCloseTo(a.sunDirLocal[1], 10);
+      expect(b.sunDirLocal[2]).toBeCloseTo(a.sunDirLocal[2], 10);
+      expect(b.sunVisible).toBeCloseTo(a.sunVisible, 10);
+    }
+  });
+
+  it('has noon elevation equal to pi/2 - tiltRad and exact sunrise/noon/sunset/midnight phases', () => {
+    const base = presetSpec('orbital');
+    if (base.light.kind !== 'orbital') throw new Error('expected orbital');
+
+    for (const tiltRad of [0.05, 0.2, 0.35, 0.5]) {
+      const spec: RingSpec = {
+        ...base,
+        light: { kind: 'orbital', orbit: { ...base.light.orbit, tiltRad } },
+      };
+      const s = spec.circumferenceM * 0.62;
+
+      const midnight = lightAt(spec, s, 0, timeForDayFraction(spec, s, 0));
+      const sunrise = lightAt(spec, s, 0, timeForDayFraction(spec, s, 0.25));
+      const noon = lightAt(spec, s, 0, timeForDayFraction(spec, s, 0.5));
+      const sunset = lightAt(spec, s, 0, timeForDayFraction(spec, s, 0.75));
+
+      // Noon: on the meridian (sx = 0), elevation = pi/2 - tiltRad.
+      const noonElev = Math.asin(noon.sunDirLocal[2]);
+      expect(noonElev).toBeCloseTo(HALF_PI - tiltRad, 10);
+      expect(noon.sunDirLocal[0]).toBeCloseTo(0, 10);
+      expect(noon.sunDirLocal[1]).toBeCloseTo(Math.sin(tiltRad), 10);
+      expect(noon.sunVisible).toBe(1);
+      expect(noon.skyLight).toBe(1);
+
+      // Midnight: deepest below horizon.
+      expect(midnight.sunDirLocal[2]).toBeCloseTo(-Math.cos(tiltRad), 10);
+      expect(midnight.sunVisible).toBe(0);
+
+      // Sunrise & sunset: centre on horizon (sz = 0, sunVisible = 0.5).
+      expect(sunrise.sunDirLocal[2]).toBeCloseTo(0, 10);
+      expect(sunrise.sunDirLocal[0]).toBeCloseTo(-Math.cos(tiltRad), 10);
+      expect(sunrise.sunVisible).toBeCloseTo(0.5, 8);
+
+      expect(sunset.sunDirLocal[2]).toBeCloseTo(0, 10);
+      expect(sunset.sunDirLocal[0]).toBeCloseTo(Math.cos(tiltRad), 10);
+      expect(sunset.sunVisible).toBeCloseTo(0.5, 8);
+
+      // All directions are unit vectors.
+      for (const sample of [midnight, sunrise, noon, sunset]) {
+        expect(Math.hypot(...sample.sunDirLocal)).toBeCloseTo(1, 12);
+      }
+    }
+  });
+
+  it('matches orbital sunset duration to star angular radius, rotation rate, and tilt', () => {
+    const spec = presetSpec('orbital');
+    if (spec.light.kind !== 'orbital') throw new Error('expected orbital');
+    const dayS = dayLengthS(spec);
+    const { tiltRad } = spec.light.orbit;
+    const expectedSunsetS =
+      (Math.asin(spec.star.angularRadiusRad / Math.cos(tiltRad)) / Math.PI) * dayS;
+    expect(duskDurationS(spec)).toBeCloseTo(expectedSunsetS, 6);
+
+    const s = 0;
+    const tNoon = timeForDayFraction(spec, s, 0.5);
+    const tMid = tNoon + 0.5 * dayS;
+    const vis = (t: number) => lightAt(spec, s, 0, t).sunVisible;
+    const tHalf = bisect(vis, tNoon, tMid, 0.5);
+    const tStart = bisect(vis, tNoon, tHalf, 1 - 1e-6);
+    const tEnd = bisect(vis, tHalf, tMid, 1e-6);
+    expect(Math.abs(tEnd - tStart - expectedSunsetS) / expectedSunsetS).toBeLessThan(2e-3);
+  });
+});
+
+describe('artificial fallback', () => {
+  it('returns constant overhead daylight and preserves dayLengthS', () => {
+    const spec = artificialSpec('axis-line');
+    if (spec.light.kind !== 'artificial') throw new Error('expected artificial');
+    expect(dayLengthS(spec)).toBe(spec.light.artificial.dayLengthS);
+    expect(duskDurationS(spec)).toBe(0);
+
+    for (const f of [0, 0.25, 0.5, 0.75]) {
+      const t = timeForDayFraction(spec, 12345, f);
+      const s = lightAt(spec, 12345, 0, t);
+      expect(s.sunDirLocal).toEqual([0, 0, 1]);
+      expect(s.sunVisible).toBe(1);
+      expect(s.skyLight).toBe(1);
+    }
+  });
+});
+
+describe('timeForDayFraction and dayFractionAt', () => {
+  it('round-trips across all schemes and wrapped s positions', () => {
+    const specs: RingSpec[] = [
+      presetSpec('great'),
+      presetSpec('orbital'),
+      presetSpec('small'),
+      artificialSpec('track-sun'),
+    ];
+    for (const spec of specs) {
+      const dayS = dayLengthS(spec);
+      for (const s of [0, spec.circumferenceM * 0.42, -500_000, spec.circumferenceM * 2.17]) {
+        for (const f of [0, 0.1, 0.25, 0.5, 0.75, 0.99]) {
+          const t = timeForDayFraction(spec, s, f);
+          expect(t).toBeGreaterThanOrEqual(0);
+          expect(t).toBeLessThan(dayS);
+          const back = dayFractionAt(spec, s, t);
+          const diff = Math.min(Math.abs(back - f), 1 - Math.abs(back - f));
+          expect(diff).toBeLessThan(1e-12);
+        }
+      }
+    }
+  });
+});
+
+describe('allocation-free out variant and uniform packing', () => {
+  it('reuses the provided LightSample and sunDirLocal tuple without allocating', () => {
+    const spec = presetSpec('great');
+    const out: LightSample = createLightSample();
+    const dirRef = out.sunDirLocal;
+
+    const r1 = lightAt(spec, 1000, 200, 5000, out);
+    expect(r1).toBe(out);
+    expect(r1.sunDirLocal).toBe(dirRef);
+
+    const r2 = lightAtInto(spec, 2000, -300, 10_000, out);
+    expect(r2).toBe(out);
+    expect(r2.sunDirLocal).toBe(dirRef);
+
+    const fresh = lightAt(spec, 2000, -300, 10_000);
+    expect(r2).toEqual(fresh);
+  });
+
+  it('packs 16 finite floats and throws if buffer is too small', () => {
+    const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const great = presetSpec('great');
+    lightUniforms(great, 12345, buf);
+    expect(buf[0]).toBe(LIGHT_KIND_SQUARES);
+    for (const v of buf) expect(Number.isFinite(v)).toBe(true);
+
+    const orbital = presetSpec('orbital');
+    lightUniforms(orbital, 12345, buf);
+    expect(buf[0]).toBe(LIGHT_KIND_ORBITAL);
+    for (const v of buf) expect(Number.isFinite(v)).toBe(true);
+
+    const art = artificialSpec();
+    lightUniforms(art, 12345, buf);
+    expect(buf[0]).toBe(LIGHT_KIND_ARTIFICIAL);
+    for (const v of buf) expect(Number.isFinite(v)).toBe(true);
+
+    expect(() => lightUniforms(great, 0, new Float32Array(LIGHT_BLOCK_FLOATS - 1))).toThrow();
+  });
+});
+
+describe('CPU vs WGSL mirror agreement (1,000+ sample points)', () => {
+  it('agrees across 1,000 sample points for every preset and artificial light', () => {
+    const cases: { label: string; spec: RingSpec }[] = [
+      { label: 'great', spec: presetSpec('great') },
+      { label: 'orbital', spec: presetSpec('orbital') },
+      { label: 'small', spec: presetSpec('small') },
+      { label: 'bishop', spec: presetSpec('bishop') },
+      { label: 'tuned', spec: presetSpec('tuned') },
+      { label: 'artificial', spec: artificialSpec('axis-line') },
+    ];
+
+    const rng = makeRng(0x5eed1234);
+    const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const cpuOut = createLightSample();
+    const gpuOut = createLightSample();
+
+    for (const { label, spec } of cases) {
+      const dayS = dayLengthS(spec);
+      let maxVisErr = 0;
+      let maxSkyErr = 0;
+      let maxDirErr = 0;
+
+      // 1,000 points per spec: mix of random times (including huge timeS), random s/u,
+      // and concentrated edge samples around dusk/dawn/wrap.
+      for (let i = 0; i < 1000; i++) {
+        const sNorm = i < 10 ? (i / 10) * 1e-4 : i < 20 ? 1 - ((i - 9) / 10) * 1e-4 : rng();
+        const uNorm = rng() * 2 - 1;
+        const absS = sNorm * spec.circumferenceM;
+        const u = uNorm * (spec.widthM * 0.5);
+        // Include both normal times and large elapsed times (1e9 s) to verify f64 phase reduction.
+        const timeS = i % 10 === 0 ? 1e9 + rng() * dayS : rng() * dayS * 5;
+
+        lightAtInto(spec, absS, u, timeS, cpuOut);
+        lightUniforms(spec, timeS, buf);
+        sampleLightMirror(buf, sNorm, uNorm, gpuOut);
+
+        const visErr = Math.abs(cpuOut.sunVisible - gpuOut.sunVisible);
+        const skyErr = Math.abs(cpuOut.skyLight - gpuOut.skyLight);
+        const dirErr = Math.max(
+          Math.abs(cpuOut.sunDirLocal[0] - gpuOut.sunDirLocal[0]),
+          Math.abs(cpuOut.sunDirLocal[1] - gpuOut.sunDirLocal[1]),
+          Math.abs(cpuOut.sunDirLocal[2] - gpuOut.sunDirLocal[2]),
+        );
+
+        if (visErr > maxVisErr) maxVisErr = visErr;
+        if (skyErr > maxSkyErr) maxSkyErr = skyErr;
+        if (dirErr > maxDirErr) maxDirErr = dirErr;
+      }
+
+      // Tolerances reflect IEEE-754 f32 precision at steep dusk/sunset transitions.
+      expect(maxVisErr, `${label} sunVisible max diff`).toBeLessThan(2e-3);
+      expect(maxSkyErr, `${label} skyLight max diff`).toBeLessThan(2e-3);
+      expect(maxDirErr, `${label} sunDirLocal max diff`).toBeLessThan(1e-4);
+    }
+  });
+
+  it('exports well-formed WGSL containing the light sample entry point', () => {
+    expect(lightWgsl).toContain('struct LightSampleWgsl');
+    expect(lightWgsl).toContain('fn lightSampleAtVec4(');
+    expect(lightWgsl).toContain('fn lightSampleAt(');
+    expect(lightWgsl).toContain('fn lightPlateEdgeAngle(');
+    // Balanced braces and parentheses in WGSL code (ignoring // line comments).
+    const code = lightWgsl.replace(/\/\/[^\n]*/g, '');
+    let braces = 0;
+    let parens = 0;
+    for (const ch of code) {
+      if (ch === '{') braces++;
+      else if (ch === '}') braces--;
+      else if (ch === '(') parens++;
+      else if (ch === ')') parens--;
+      expect(braces).toBeGreaterThanOrEqual(0);
+      expect(parens).toBeGreaterThanOrEqual(0);
+    }
+    expect(braces).toBe(0);
+    expect(parens).toBe(0);
+  });
+});
+
+describe('preset metrics and performance', () => {
+  it('computes preset day length and dusk duration and runs fast per frame', () => {
+    const summary: string[] = [];
+    for (const id of Object.keys(presets)) {
+      const spec = presetSpec(id);
+      const day = dayLengthS(spec);
+      const dusk = duskDurationS(spec);
+      expect(day).toBeGreaterThan(0);
+      expect(dusk).toBeGreaterThan(0);
+      expect(dusk).toBeLessThan(day * 0.5);
+      summary.push(
+        `${id} (${spec.light.kind}): day=${day.toFixed(1)}s (${(day / 3600).toFixed(2)}h), dusk=${dusk.toFixed(1)}s (${(dusk / 60).toFixed(2)}m)`,
+      );
+    }
+    // Print measured preset metrics for the session log.
+    console.info(`Preset light metrics:\n  ${summary.join('\n  ')}`);
+
+    // Per-frame budget check (rule 9: assert only at 10x budget; real budget well under 50 us).
+    const great = presetSpec('great');
+    const out = createLightSample();
+    const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const iters = 20_000;
+    const t0 = performance.now();
+    for (let i = 0; i < iters; i++) {
+      lightAtInto(great, i * 1000, 0, i * 10, out);
+      lightUniforms(great, i * 10, buf);
+    }
+    const totalMs = performance.now() - t0;
+    const usPerCall = (totalMs * 1000) / iters;
+    console.info(`lightAtInto + lightUniforms: ${usPerCall.toFixed(3)} us/call (${iters} iters)`);
+    // Real target < 10 us/call; 10x CI threshold = 100 us/call.
+    expect(usPerCall).toBeLessThan(100);
+  });
+});
