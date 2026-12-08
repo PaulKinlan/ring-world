@@ -90,9 +90,9 @@ export interface HifiFrameTargets extends FrameTargets {
 
 /**
  * An already-open `GPURenderPassEncoder` targeting `ctx.colorView` (`storeOp: 'store'`), kept
- * open across consecutive compatible passes (`PASS_ORDER.water`..`< resolve`) so lightweight
- * overlay passes (`MicroLifePass`) can append draws without opening an extra full-resolution
- * TBDR `loadOp: 'load'` / `storeOp: 'store'` pass. Consumers must NOT call `end()`.
+ * open across consecutive compatible passes (`260..< sceneCopy` and `PASS_ORDER.water..< resolve`) so
+ * lightweight overlay passes (`SkyDelightersPass`, `MicroLifePass`) can append draws without
+ * opening an extra full-resolution TBDR `loadOp: 'load'` / `storeOp: 'store'` pass. Consumers must NOT call `end()`.
  */
 export interface SharedColorPass {
   readonly encoder: GPURenderPassEncoder;
