@@ -17,9 +17,12 @@ import {
 } from '@arcward/core';
 import { nowEpoch } from '@arcward/obs';
 import { ringKey, sectorSizeM } from '@arcward/ringspec';
+import { featuresNear } from '@arcward/worldgen';
 import type { View, World } from '../core/types.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
+import { isFullRingSpec } from '../player/system.ts';
 import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
+import { sharedRingContext } from '../water/state.ts';
 import { RingAtlas, SIM_ATLAS_FLAG, type WaypointIdCounter, withinArrivalHeight } from './atlas.ts';
 import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
 
@@ -58,9 +61,12 @@ interface AtlasRuntime {
 }
 
 const EMPTY_FEATURES: readonly Feature[] = [];
-const EMPTY_SOURCE: FeatureSource = {
-  // TODO(#458): delegate to `featuresNear(sharedRingContext(spec), pos, radiusM)` once merged.
-  featuresNear: () => EMPTY_FEATURES,
+const WORLDGEN_SOURCE: FeatureSource = {
+  featuresNear(spec, pos, radiusM) {
+    return isFullRingSpec(spec)
+      ? featuresNear(sharedRingContext(spec), pos, radiusM)
+      : EMPTY_FEATURES;
+  },
 };
 
 const runtimes = new WeakMap<World, AtlasRuntime>();
@@ -129,7 +135,7 @@ function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
 }
 
 function activeSource(rt: AtlasRuntime): FeatureSource {
-  return rt.source ?? EMPTY_SOURCE;
+  return rt.source ?? WORLDGEN_SOURCE;
 }
 
 function pushOutbox(world: World, msg: Extract<SimToMain, { type: 'discovery' | 'atlas' }>): void {

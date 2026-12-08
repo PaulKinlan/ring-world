@@ -2,17 +2,23 @@ import {
   type AtlasSnapshot,
   emptyInputState,
   type Feature,
+  INPUT_SNAPSHOT_BYTES,
   type RingPos,
   type RingSpec,
   type SimToMain,
   type SurveyResult,
+  VIEW_SNAPSHOT_BYTES,
+  type WorkerScope,
 } from '@arcward/core';
+import { stopObs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromSeed, sectorSizeM } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { ringContext, sectorFeatures } from '@arcward/worldgen';
+import { afterEach, describe, expect, it } from 'vitest';
 import { stepWorld, TICK_S } from '../core/sim.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { viewDirection } from '../survey/arch.ts';
+import { type SimWorkerHandle, startSimWorker } from '../worker.ts';
 import { ATLAS_SYNC_INTERVAL_TICKS, MAX_WAYPOINTS, RingAtlas, SIM_ATLAS_FLAG } from './atlas.ts';
 import { snapFeatureOnRay } from './snap.ts';
 import {
@@ -354,5 +360,141 @@ describe('sim-atlas', () => {
     console.log(`sim-atlas tick p95: ${p95.toFixed(4)} ms (budget ${budgetMs} ms)`);
     // Real budget is 0.1 ms p95; fail only at 10x per AGENTS.md rule 9.
     expect(p95).toBeLessThan(budgetMs * 10);
+  });
+
+  it('discovers a real worldgen feature via default featuresNear with matching sector coordinates', () => {
+    const ring = makeRing(7n);
+    const ctx = ringContext(ring);
+    let picked: { i: number; j: number; feature: Feature } | null = null;
+    for (let i = 0; i < 16 && !picked; i++) {
+      const sec = sectorFeatures(ctx, i, 0);
+      const first = sec.features[0];
+      if (first) picked = { i: sec.i, j: sec.j, feature: first };
+    }
+    if (!picked) throw new Error('expected at least one notable feature in sectors 0..15');
+
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    setAtlasClock(world, () => 42_000);
+    const f = picked.feature;
+    setRing(world, ring, { ...f.pos, h: f.pos.h + EYE_HEIGHT_M }, [0, 0]);
+    stepAtlas(world);
+
+    const discoveries = drainAtlasMessages(world).filter((m) => m.type === 'discovery');
+    const match = discoveries.find(
+      (m) => m.entry.ref.i === picked.i && m.entry.ref.j === picked.j && m.entry.ref.id === f.id,
+    );
+    expect(match).toBeDefined();
+    expect(match?.entry.how).toBe('arrived');
+    expect(match?.entry.atMs).toBe(42_000);
+
+    // Stepping again at the same position emits no duplicate discovery.
+    stepAtlas(world);
+    expect(drainAtlasMessages(world).filter((m) => m.type === 'discovery')).toHaveLength(0);
+  });
+});
+
+describe('sim-atlas worker message wiring', () => {
+  let handle: SimWorkerHandle | null = null;
+  let ports: MessagePort[] = [];
+
+  afterEach(() => {
+    handle?.stop();
+    handle = null;
+    stopObs();
+    for (const p of ports) p.close();
+    ports = [];
+  });
+
+  it('round-trips loadAtlas (matching and mismatched ring), setWaypoint, and clearWaypoint', () => {
+    const listeners = new Set<(ev: MessageEvent) => void>();
+    const posted: SimToMain[] = [];
+    const scope = {
+      crossOriginIsolated: true,
+      postMessage(data: SimToMain) {
+        posted.push(data);
+      },
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        if (type === 'message') listeners.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        if (type === 'message') listeners.delete(fn);
+      },
+    } as unknown as WorkerScope;
+    const deliver = (data: unknown) => {
+      for (const fn of listeners) fn({ data } as MessageEvent);
+    };
+
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    const ringA = makeRing(11n);
+    const ringB = makeRing(12n);
+    const keyA = ringKey(ringA);
+    const keyB = ringKey(ringB);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [SIM_ATLAS_FLAG],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    expect(handle.world).not.toBeNull();
+    if (handle.world) setWorldFeatureSource(handle.world, fakeSource([]).source);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ringA,
+      spawn: { ts0: 0, s: 0, u: 0, h: EYE_HEIGHT_M },
+      look: [0, 0],
+    });
+
+    const saved: AtlasSnapshot = {
+      ringKey: keyA,
+      entries: [
+        {
+          ref: { i: 0, j: 0, id: 7 },
+          kind: 'peak',
+          nameSeed: 321,
+          pos: { ts0: 5, s: 0, u: 0, h: 20 },
+          atMs: 9_000,
+          how: 'surveyed',
+        },
+      ],
+      waypoints: [{ id: 3, pos: { ts0: 2, s: 0, u: 0, h: 0 }, label: 'Origin' }],
+      sectorsVisited: 2,
+    };
+    deliver({ v: 1, type: 'loadAtlas', snapshot: saved });
+    const atlasReplies = posted.filter((m) => m.type === 'atlas');
+    expect(atlasReplies).toHaveLength(1);
+    expect(atlasReplies[0]?.snapshot).toEqual(saved);
+
+    // Snapshot for a different ring is ignored with no replacement `atlas` reply.
+    deliver({ v: 1, type: 'loadAtlas', snapshot: { ...saved, ringKey: keyB, entries: [] } });
+    expect(posted.filter((m) => m.type === 'atlas')).toHaveLength(1);
+    expect(handle.world && getWorldAtlas(handle.world)?.entryCount).toBe(1);
+
+    // Waypoints are assigned session-monotonic ids (> loaded max 3) and removed cleanly.
+    deliver({
+      v: 1,
+      type: 'setWaypoint',
+      pos: { ts0: 9, s: 4, u: -12, h: 15 },
+      label: 'Ridge',
+      feature: { i: 0, j: 0, id: 7 },
+    });
+    const afterSet = handle.world ? getWorldAtlas(handle.world)?.snapshot() : undefined;
+    expect(afterSet?.waypoints).toHaveLength(2);
+    const addedId = afterSet?.waypoints[1]?.id ?? 0;
+    expect(addedId).toBeGreaterThan(3);
+
+    deliver({ v: 1, type: 'clearWaypoint', id: addedId });
+    const afterClear = handle.world ? getWorldAtlas(handle.world)?.snapshot() : undefined;
+    expect(afterClear?.waypoints.map((w) => w.id)).toEqual([3]);
   });
 });
