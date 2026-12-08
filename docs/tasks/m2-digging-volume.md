@@ -64,8 +64,11 @@ later tuning requires no codec or call-site redesign.
   seam-free smooth meshing and central-difference gradients in downstream `m2-digging-mesh`.
 - `VOLUME_BAND_M = 2`: half-width of the narrow-band clamped signed distance mapped to
   `Int8Array` in `[-127, 127]` (`+127` solid `>= +2 m` inside ground, `0` isosurface,
-  `-127` air `<= -2 m` above ground; `2 / 127 ≈ 1.57 cm` resolution; `-128` unused so
-  negation is exact).
+  `-127` air `<= -2 m` above ground; outward terrain normals point along `-grad(sdf)`;
+  `2 / 127 ≈ 1.57 cm` resolution; `-128` unused so negation is exact). This matches the
+  aligned positive-solid (`sdf >= 0`) polarity in `m2-digging-mesh` (`PR #495`, `99798bd`);
+  any consumer that expects negative-solid samples must negate each quantised byte at its
+  adapter boundary before deriving gradients or winding.
 - `VOLUME_MATERIAL_INHERIT = 0xff`: sentinel byte in optional per-chunk material override
   arrays meaning "read `subsurfaceMaterialAt`".
 - `VOLUME_CHUNK_FORMAT_VERSION = 1`: version byte in serialized chunk buffers.
@@ -100,9 +103,14 @@ later tuning requires no codec or call-site redesign.
   carved `heightAt` when needed (provide `baseFoundationHeightAt` alongside so callers
   that already hold `groundH` do not evaluate terrain twice).
 - `subsurfaceMaterialAt(ctx: RingContext, ts0: number, s: number, u: number, h: number, groundH?: number, foundationH?: number): MaterialId`:
-  returns `ctx.materialIds.foundation` when `h <= foundationH + 0.5`, surface `materialAt`
-  within the shallow surface skin (`0..2 m` below `groundH`), and `ctx.materialIds.rock`
-  down to the foundation.
+  returns `ctx.materialIds.foundation` when `h <= foundationH + 0.5`, the solid surface
+  material within the shallow surface skin (`0..2 m` below `groundH`), and
+  `ctx.materialIds.rock` down to the foundation. Because `materialAt` returns
+  `ctx.materialIds.water` for submerged sea, lake, and river beds
+  (`packages/worldgen/src/terrain/layers.ts:312-320`), substitute `ctx.materialIds.sand`
+  whenever `materialAt` yields `ctx.materialIds.water` (via an exported
+  `solidSurfaceMaterial` helper) so solid terrain voxels never carry the `water` material
+  id; water occupancy remains governed separately by `waterLevelM` / `waterAt`.
 - `baseDensityAt(ctx: RingContext, ts0: number, s: number, u: number, h: number): number`:
   returns `heightAt(ctx, ts0, s, u) - h` (positive solid below ground, negative air above,
   exact zero on the generated height field). Leave a clear composition seam above
@@ -141,21 +149,28 @@ later tuning requires no codec or call-site redesign.
     `[0, tilesAround0 * 4)`), and throws `RangeError` on malformed inputs without mutating
     the store; re-clamps decoded `sdf` against the unbreakable foundation so tampered
     payloads cannot punch holes into space.
-- `sampleVolumeInto(ctx: RingContext, store: VolumeStore | null, ts0: number, s: number, u: number, h: number, out: VolumeSample): VolumeSample`:
-  returns the exact base height-field density and `subsurfaceMaterialAt` in `O(1)` whenever
-  `store` is null, empty, or none of the chunks touching the trilinear `2 × 2 × 2` voxel
-  stencil are edited; otherwise trilinearly interpolates edited + neighbouring untouched
-  quantised values across chunk boundaries (including `ts0 = 0` seam wrap) and clamps
-  solid at `foundationHeightAt`.
-- `fillPaddedChunk(ctx: RingContext, store: VolumeStore | null, key: VolumeChunkKey, out?: PaddedChunkField, opts?: { readonly spanVoxels?: number; readonly lod?: 0 | 1 }): PaddedChunkField`:
-  caches the padded column `(groundH, foundationH, surfaceMat)` slice once per call and
-  fills `sdf` (`size³`) and `material` (`size³`, `size = spanVoxels + 2 * VOLUME_PAD`) at
-  sample spacing `VOLUME_VOXEL_M << (opts?.lod ?? 0)` seamlessly across chunk edges and
-  `ts0 = 0`, reusing `out` when provided with matching dimensions. Default
-  `spanVoxels = 16, lod = 0` (`18³`); passing `spanVoxels = 32` (`34³`, spanning
-  `2 × 2 × 2` storage chunks at `lod = 0` or `4 × 4 × 4` at `lod = 1`) feeds
-  `m2-digging-mesh`'s `32³` Naive Surface Nets blocks directly with zero re-packing while
-  keeping sparse shaft storage at `16³` granularity.
+- `sampleVolumeInto(ctx: RingContext, store: VolumeStore, ts0: number, s: number, u: number, h: number, out: VolumeSample): VolumeSample`:
+  returns the exact analytic base density `baseD = heightAt(ctx, ts0, s, u) - h` and
+  `subsurfaceMaterialAt` in `O(1)` without heap allocation whenever `store` is empty or
+  none of the 8 voxel corners of the enclosing cell are modified (including unedited areas
+  inside an allocated chunk edited elsewhere). When 1–8 enclosing corners differ from
+  `quantiseSdf(groundH - voxelH)`, computes the trilinear stored narrow-band density
+  `dTrilin` across wrapped corners (including `ts0 = 0`) and blends $C^0$-continuously
+  via `w = trilinear(editedMask)` (`baseD + w * (dTrilin - baseD)`), clamping solid
+  against `foundationHeightAt` whenever `w > 0`. This preserves zero quantisation jump on
+  steep unedited slopes (e.g. `H(u) = 8u`) across sampling-path boundaries while keeping
+  deep cavities (`|baseD| >> VOLUME_BAND_M`) exact inside `[-VOLUME_BAND_M, VOLUME_BAND_M]`.
+- `fillPaddedChunk(ctx: RingContext, store: VolumeStore, key: VolumeChunkKey, out?: PaddedChunkField, opts?: { readonly spanVoxels?: number; readonly lod?: 0 | 1 }): PaddedChunkField`:
+  caches the padded column `(groundH, foundationH, solidSurfaceMat)` slice once per call
+  and fills `sdf` (`size³`, positive-solid) and `material` (`size³`,
+  `size = spanVoxels + 2 * VOLUME_PAD`, never `water`) at sample spacing
+  `VOLUME_VOXEL_M << (opts?.lod ?? 0)` seamlessly across chunk edges and `ts0 = 0`,
+  reusing `out` when provided with matching dimensions. Default `spanVoxels = 16, lod = 0`
+  (`18³`, `16 m` interior span). For `m2-digging-mesh`'s `32 m` meshed block footprint,
+  pass `spanVoxels = 32, lod = 0` (`34³`, `1 m` stride) for near LOD and
+  `spanVoxels = 16, lod = 1` (`18³`, `2 m` stride) for far LOD so origin and physical
+  `32 m` extent remain unchanged when switching LOD (passing `spanVoxels = 32, lod = 1`
+  spans `64 m` instead).
 
 ### Terrain service adapters (`ground.ts`, `raycast.ts`)
 
@@ -175,9 +190,13 @@ later tuning requires no codec or call-site redesign.
 1. **Tests first** (`packages/worldgen/src/volume/volume.test.ts`):
    - Determinism: identical `RingContext` and brush sequence yield byte-identical
      `packChunk` buffers across separate stores.
-   - Untouched invariant: `sampleVolumeInto` matches `heightAt(ctx, ts0, s, u) - h` and
-     `editedChunkCount === 0` / `byteLength === 0` for unedited queries; `fillPaddedChunk`
-     reports `hasEdits: false`.
+   - Untouched invariant and boundary continuity: `sampleVolumeInto` matches
+     `heightAt(ctx, ts0, s, u) - h` and `editedChunkCount === 0` / `byteLength === 0` for
+     unedited queries; `fillPaddedChunk` reports `hasEdits: false`; submerged terrain
+     classifies as solid sediment (`sand`/`rock`/`foundation`), never
+     `ctx.materialIds.water`; an unrelated edit in one corner of a `16³` chunk preserves
+     exact analytic `heightAt - h` at unedited cells in the same chunk with $C^0$
+     continuity across edited-to-untouched chunk faces.
    - Foundation invariants across all five ring presets (`small`, `bishop`, `tuned`,
      `great`, `orbital`) and ring conditions (`pristine`, `weathered`, `failing`,
      `wrecked`): `foundationHeightAt <= heightAt` everywhere sampled; depth lies within
