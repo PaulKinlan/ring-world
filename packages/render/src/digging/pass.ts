@@ -96,6 +96,7 @@ interface ResidentMeta {
 interface DrawEntry {
   slot: DigChunkSlot;
   instanceIndex: number;
+  distSq: number;
 }
 
 /** Builds the complete WGSL module combining frame uniforms, cylinder curvature, octahedral encoding and M1.5 hooks. */
@@ -172,6 +173,8 @@ export class DiggingPass implements FrameHookPass {
   #cachedFrameUniforms: GPUBuffer | null = null;
   #litGreaterPipeline: GPURenderPipeline | null = null;
   #litEqualPipeline: GPURenderPipeline | null = null;
+  #debugGreaterPipeline: GPURenderPipeline | null = null;
+  #debugEqualPipeline: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
 
   readonly #instanceData: Float32Array<ArrayBuffer>;
@@ -357,6 +360,26 @@ export class DiggingPass implements FrameHookPass {
       primitive,
       depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' },
     });
+    this.#debugGreaterPipeline = device.createRenderPipeline({
+      label: 'digging-debug-greater',
+      layout,
+      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+      fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
+      primitive,
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      },
+    });
+    this.#debugEqualPipeline = device.createRenderPipeline({
+      label: 'digging-debug-equal',
+      layout,
+      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+      fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
+      primitive,
+      depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' },
+    });
     this.#prepassPipeline = device.createRenderPipeline({
       label: 'digging-prepass',
       layout,
@@ -510,15 +533,32 @@ export class DiggingPass implements FrameHookPass {
       this.#instanceData[o + 6] = meta.modH;
       this.#instanceData[o + 7] = 0;
 
+      const dh = meta.h - ctx.view.h;
+      const distSq = ds * ds + du * du + dh * dh;
       let draw = this.#draws[instanceIndex];
       if (!draw) {
-        draw = { slot, instanceIndex };
+        draw = { slot, instanceIndex, distSq };
         this.#draws[instanceIndex] = draw;
       } else {
         draw.slot = slot;
         draw.instanceIndex = instanceIndex;
+        draw.distSq = distSq;
       }
       instanceIndex += 1;
+    }
+
+    // Insertion-sort draws front-to-back (zero allocation) to maximize hardware Early-Z rejection.
+    for (let i = 1; i < instanceIndex; i++) {
+      const cur = this.#draws[i];
+      if (!cur) continue;
+      let j = i - 1;
+      while (j >= 0) {
+        const prev = this.#draws[j];
+        if (!prev || prev.distSq <= cur.distSq) break;
+        this.#draws[j + 1] = prev;
+        j -= 1;
+      }
+      this.#draws[j + 1] = cur;
     }
 
     this.#drawCount = instanceIndex;
@@ -565,7 +605,13 @@ export class DiggingPass implements FrameHookPass {
     this.#prepareFrame(ctx);
     if (this.#drawCount === 0) return;
     const useEqual = ctx.prepassRan === true;
-    const pipeline = useEqual ? this.#litEqualPipeline : this.#litGreaterPipeline;
+    const pipeline = this.#debugSeamOverlay
+      ? useEqual
+        ? this.#debugEqualPipeline
+        : this.#debugGreaterPipeline
+      : useEqual
+        ? this.#litEqualPipeline
+        : this.#litGreaterPipeline;
     if (!pipeline) return;
     const bg = this.#ensureBindGroup(ctx.frameUniforms);
     if (!bg) return;
@@ -595,6 +641,8 @@ export class DiggingPass implements FrameHookPass {
     this.#cachedFrameUniforms = null;
     this.#litGreaterPipeline = null;
     this.#litEqualPipeline = null;
+    this.#debugGreaterPipeline = null;
+    this.#debugEqualPipeline = null;
     this.#prepassPipeline = null;
     this.#device = null;
   }
