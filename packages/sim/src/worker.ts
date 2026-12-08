@@ -15,6 +15,7 @@ import {
   readInput,
   type SimInit,
   type SimToMain,
+  tickMetric,
   VIEW_MODE,
   VIEW_SNAPSHOT_BYTES,
   type ViewState,
@@ -71,7 +72,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   const viewState: ViewState = emptyViewState();
   const consumed: LookConsumed = { x: 0, y: 0 };
   const step: LoopStep = { ticks: 0, droppedMs: 0 };
-  const tickHist = obs.hist('sim.tickMs');
+  const tickHist = obs.hist(tickMetric('sim'));
 
   function writeViewSnapshot(r: Running): void {
     const { world } = r;
