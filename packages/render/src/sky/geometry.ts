@@ -402,6 +402,20 @@ export function rimWallPlaneDistance(setup: SkyCameraSetup, dy: number): number 
 }
 
 /**
+ * Vacuum-chord span (in units of `airOverR`, capped at `0.5 R`) over which grazing air paths
+ * just above the inner air-shell tangent (`discAir = 0`) fold continuously back into `m1`.
+ * Mirrors `sky.wgsl` so compact rings (e.g. bishop) show no tangent-angle seam (#608) while
+ * rays with `tGap >= 12 * airOverR` remain bit-exact analytic thin-shell airmasses.
+ */
+export const GRAZING_AIR_GAP_SHELLS = 12;
+
+function grazingNearFold(tGap: number, airOverR: number): number {
+  const span = Math.max(Math.min(airOverR * GRAZING_AIR_GAP_SHELLS, 0.5), 1e-12);
+  const t = Math.max(0, Math.min(1, tGap / span));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+/**
  * Computes optical airmasses (path length / airOverR) through the near air shell (`m1`)
  * and the far air shell over an inner ring/wall hit (`m2`), matching sky.wgsl.
  * Uses the cancellation-free identity `(tHit - tAir) / airOverR = (1 - hHit/air) * (2 - air - hHit) / (sqHit + sqAir)`
@@ -424,6 +438,7 @@ export function airPathAirmasses(
   const b = setup.rc * dz;
   const cAir = setup.cAir;
   const disc = b * b - a * cAir;
+  const tLimit = Math.max(Math.min(tEnd, tWallPlane), 0);
 
   let m1 = 0;
   let m2 = 0;
@@ -440,14 +455,29 @@ export function airPathAirmasses(
   if (setup.eh >= 0 && setup.eh < air && Math.abs(setup.u0Norm) <= 1) {
     // Camera is inside the local atmosphere slab.
     if (b <= 0 || disc <= 0 || a <= 1e-24) {
-      m1 = Math.min(tEnd, tWallPlane) / air;
+      m1 = tLimit / air;
     } else {
       const sd = Math.sqrt(disc);
       const tExit = cAir / Math.max(b + sd, 1e-30);
       const tReenter = (b + sd) / a;
-      m1 = Math.min(tExit, Math.min(tEnd, tWallPlane)) / air;
+      const tGap = (2 * sd) / a;
+      const nearFold = grazingNearFold(tGap, air);
+      m1 = Math.min(tExit, tLimit) / air;
+      let rawFar = 0;
       if (hitInnerOrWall && tEnd > tReenter) {
-        m2 = farShellAirmass(sd);
+        rawFar = farShellAirmass(sd);
+        if (nearFold > 0 && tWallPlane < tEnd && Number.isFinite(tWallPlane)) {
+          rawFar = Math.min(rawFar, Math.max(tWallPlane - tReenter, 0) / air);
+        }
+      } else if (nearFold > 0 && tLimit > tReenter && Number.isFinite(tWallPlane)) {
+        rawFar = Math.max(tWallPlane - tReenter, 0) / air;
+      }
+      if (nearFold > 0 && tLimit > tExit) {
+        const gapMass = Math.min(Math.max(tLimit - tExit, 0), tGap) / air;
+        m1 += (rawFar + gapMass) * nearFold;
+      }
+      if (hitInnerOrWall) {
+        m2 = rawFar * (1 - nearFold);
       }
     }
   } else if (hitInnerOrWall && a > 1e-24 && disc >= 0) {
@@ -507,16 +537,34 @@ export function airPathAirmassesF32(
     return f(f(remFrac * f(f(2 - air) - hHit)) / Math.max(f(sqHit + sd), 1e-12));
   };
 
+  const tLimit = f(Math.max(Math.min(tEnd, tWallPlane), 0));
   if (eh >= 0 && eh < air && Math.abs(u0Norm) <= 1) {
     if (b <= 0 || disc <= 0 || a <= 1e-12) {
-      m1 = f(Math.min(tEnd, tWallPlane) / air);
+      m1 = f(tLimit / air);
     } else {
       const sd = f(Math.sqrt(disc));
       const tExit = f(cAir / Math.max(f(b + sd), 1e-30));
       const tReenter = f(f(b + sd) / a);
-      m1 = f(Math.min(tExit, Math.min(tEnd, tWallPlane)) / air);
+      const tGap = f(f(2 * sd) / a);
+      const span = f(Math.max(Math.min(f(air * GRAZING_AIR_GAP_SHELLS), 0.5), 1e-12));
+      const u = f(Math.max(0, Math.min(1, f(tGap / span))));
+      const nearFold = f(1 - f(f(u * u) * f(3 - f(2 * u))));
+      m1 = f(Math.min(tExit, tLimit) / air);
+      let rawFar = 0;
       if (hitInnerOrWall && tEnd > tReenter) {
-        m2 = farShell(sd);
+        rawFar = farShell(sd);
+        if (nearFold > 0 && tWallPlane < tEnd && tWallPlane < 1e19) {
+          rawFar = Math.min(rawFar, f(Math.max(f(tWallPlane - tReenter), 0) / air));
+        }
+      } else if (nearFold > 0 && tLimit > tReenter && tWallPlane < 1e19) {
+        rawFar = f(Math.max(f(tWallPlane - tReenter), 0) / air);
+      }
+      if (nearFold > 0 && tLimit > tExit) {
+        const gapMass = f(Math.min(Math.max(f(tLimit - tExit), 0), tGap) / air);
+        m1 = f(m1 + f(f(rawFar + gapMass) * nearFold));
+      }
+      if (hitInnerOrWall) {
+        m2 = f(rawFar * f(1 - nearFold));
       }
     }
   } else if (hitInnerOrWall && a > 1e-12 && disc >= 0) {

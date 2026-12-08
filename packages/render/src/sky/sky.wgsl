@@ -434,21 +434,39 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var tau2: f32 = 0.0;
   if (tauPerR > 0.0) {
     let discAir = b * b - a * cAir;
+    let tLimit = max(min(tEnd, tWallPlane), 0.0);
     if (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0) {
       if (b <= 0.0 || discAir <= 0.0 || !hasA) {
-        tau1 = max(min(tEnd, tWallPlane), 0.0) * tauPerR;
+        tau1 = tLimit * tauPerR;
       } else {
         let sd = sqrt(discAir);
         let tExit = cAir / max(b + sd, 1e-30);
-        tau1 = max(min(tExit, min(tEnd, tWallPlane)), 0.0) * tauPerR;
-        if (hitInnerOrWall) {
-          let tReenter = (b + sd) * invA;
-          if (tEnd > tReenter) {
-            let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-            let farRemFrac = max(0.0, 1.0 - hHit / airOverR);
-            let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
-            tau2 = max((farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12), 0.0) * verticalTau;
+        let tReenter = (b + sd) * invA;
+        let tGap = (2.0 * sd) * invA;
+        let gapSpan = max(min(airOverR * 12.0, 0.5), 1e-12);
+        // Smoothly fold the contiguous grazing segment back into tau1 as the vacuum chord
+        // shrinks to 0 at discAir = 0, eliminating the boxcar air-shell tangent seam on compact
+        // rings (e.g. bishop) while leaving elevated rays (tGap >= 12 * airOverR) untouched.
+        let nearFold = 1.0 - smoothstep(0.0, gapSpan, tGap);
+        tau1 = min(tExit, tLimit) * tauPerR;
+        var rawFarTau: f32 = 0.0;
+        if (hitInnerOrWall && tEnd > tReenter) {
+          let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
+          let farRemFrac = max(0.0, 1.0 - hHit / airOverR);
+          let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
+          rawFarTau = max((farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12), 0.0) * verticalTau;
+          if (nearFold > 0.0 && tWallPlane < tEnd && tWallPlane < 1e19) {
+            rawFarTau = min(rawFarTau, max(tWallPlane - tReenter, 0.0) * tauPerR);
           }
+        } else if (nearFold > 0.0 && tLimit > tReenter && tWallPlane < 1e19) {
+          rawFarTau = max(tWallPlane - tReenter, 0.0) * tauPerR;
+        }
+        if (nearFold > 0.0 && tLimit > tExit) {
+          let gapTau = min(max(tLimit - tExit, 0.0), tGap) * tauPerR;
+          tau1 += (rawFarTau + gapTau) * nearFold;
+        }
+        if (hitInnerOrWall) {
+          tau2 = rawFarTau * (1.0 - nearFold);
         }
       }
     } else if (hitInnerOrWall && hasA && discAir >= 0.0) {

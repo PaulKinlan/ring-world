@@ -303,6 +303,97 @@ describe('rim walls, high altitude (2 m to 100,000 km), atmosphere paths, plates
     expect(Math.abs(f32Space.m2 - 1.0)).toBeLessThan(1e-4);
   });
 
+  it('transitions airmasses smoothly across the discAir = 0 tangent on compact bishop rings (#608)', () => {
+    const base = skyPresetById('small').spec;
+    const bishop = {
+      ...base,
+      radiusM: 1_000_000,
+      circumferenceM: TWO_PI * 1_000_000,
+      widthM: 500_000,
+      rimWallHeightM: 200_000,
+    };
+    const setup = makeSkyCameraSetup(bishop, 0, 0, 0, 46);
+    const tangentEl = Math.asin(Math.sqrt(setup.cAir) / setup.rc);
+    const eps = 1e-4;
+
+    // On-arch ray crossing from discAir < 0 to discAir > 0 must show no jump in m1 or m2.
+    const belowEl = tangentEl - eps;
+    const aboveEl = tangentEl + eps;
+    const hitBelow = intersectRing(setup, Math.cos(belowEl), 0, Math.sin(belowEl));
+    const hitAbove = intersectRing(setup, Math.cos(aboveEl), 0, Math.sin(aboveEl));
+    expect(hitBelow).not.toBeNull();
+    expect(hitAbove).not.toBeNull();
+    const archBelow = airPathAirmasses(
+      setup,
+      Math.cos(belowEl),
+      0,
+      Math.sin(belowEl),
+      hitBelow?.tRadius ?? 0,
+      Number.POSITIVE_INFINITY,
+      true,
+    );
+    const archAbove = airPathAirmasses(
+      setup,
+      Math.cos(aboveEl),
+      0,
+      Math.sin(aboveEl),
+      hitAbove?.tRadius ?? 0,
+      Number.POSITIVE_INFINITY,
+      true,
+    );
+    expect(Math.abs(archAbove.m1 - archBelow.m1)).toBeLessThan(0.05);
+    expect(Math.abs(archAbove.m2 - archBelow.m2)).toBeLessThan(0.05);
+
+    // Off-arch open-sky ray capped by tWallPlane beyond tReenter must also cross seamlessly.
+    const tWall = 0.42;
+    const openBelow = airPathAirmasses(
+      setup,
+      Math.cos(belowEl),
+      0,
+      Math.sin(belowEl),
+      Number.POSITIVE_INFINITY,
+      tWall,
+      false,
+    );
+    const openAbove = airPathAirmasses(
+      setup,
+      Math.cos(aboveEl),
+      0,
+      Math.sin(aboveEl),
+      Number.POSITIVE_INFINITY,
+      tWall,
+      false,
+    );
+    expect(Math.abs(openAbove.m1 - openBelow.m1)).toBeLessThan(0.05);
+    expect(openAbove.m2).toBe(0);
+
+    // Float32 mirror tracks float64 tightly just above the tangent.
+    const f32Above = airPathAirmassesF32(
+      setup,
+      Math.cos(aboveEl),
+      Math.sin(aboveEl),
+      hitAbove?.tRadius ?? 0,
+      1e20,
+      true,
+    );
+    expect(Math.abs(f32Above.m1 - archAbove.m1)).toBeLessThan(1e-3);
+    expect(Math.abs(f32Above.m2 - archAbove.m2)).toBeLessThan(1e-3);
+
+    // Steep zenith ray clears the 12 * airOverR grazing band completely and keeps exact remaining airmass.
+    const zenithHit = intersectRing(setup, 0, 0, 1);
+    const zenithAir = airPathAirmasses(
+      setup,
+      0,
+      0,
+      1,
+      zenithHit?.tRadius ?? 2,
+      Number.POSITIVE_INFINITY,
+      true,
+    );
+    expect(zenithAir.m1).toBeCloseTo(1 - setup.eh / setup.airOverR, 6);
+    expect(zenithAir.m2).toBeCloseTo(1.0, 6);
+  });
+
   it('tilts the central star direction toward u = 0 when camera is offset toward a rim wall', () => {
     const great = skyPresetById('great').spec;
     const atRim = makeSkyCameraSetup(great, 0, 0, great.widthM * 0.5, 100);

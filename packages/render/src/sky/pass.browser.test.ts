@@ -604,6 +604,56 @@ describe('SkyPass (WebGPU)', () => {
     // Real budget: render CPU < 3 ms (target < 1 ms). Shared CI machines: fail only at 10x (10 ms).
     expect(mean).toBeLessThan(10);
   });
+
+  it('renders a smooth sky column across the air-shell tangent (discAir = 0) on a bishop ring (#608)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const w = 64;
+    const h = 180;
+    const { r, view, getSkyPass } = makeSkyRenderer([], w, h);
+    await r.start();
+    const base = skyPresetById('small').spec;
+    const bishop = {
+      ...base,
+      radiusM: 1_000_000,
+      circumferenceM: 2 * Math.PI * 1_000_000,
+      widthM: 500_000,
+      rimWallHeightM: 200_000,
+      atmosphere: { ...base.atmosphere, density: 0.85, haze: 0.14 },
+    };
+    r.setRing(bishop);
+    await waitFor(() => r.stats.passes.includes('sky'));
+    getSkyPass()?.uploadOverview(makeSolidOverview(16, 4, [110, 145, 118, 0]));
+    const dayS = skyDayLengthS(bishop);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 46,
+        yaw: 0,
+        pitch: 0.24,
+        fovRad: Math.PI / 3,
+        timeS: dayS * 0.4,
+      },
+      true,
+    );
+    const rgba = (await captureFrame(r)).rgba;
+    // Sweep centre arch column and off-arch side column across pitch ≈ 0.24 rad (sin(el) ≈ 0.243).
+    const cx = w >> 1;
+    let maxArchStep = 0;
+    let maxSideStep = 0;
+    const sx = Math.floor(w * 0.15);
+    for (let y = 55; y <= 125; y++) {
+      const a0 = luma(px(rgba, cx, y - 1, w));
+      const a1 = luma(px(rgba, cx, y, w));
+      maxArchStep = Math.max(maxArchStep, Math.abs(a1 - a0));
+      const s0 = luma(px(rgba, sx, y - 1, w));
+      const s1 = luma(px(rgba, sx, y, w));
+      maxSideStep = Math.max(maxSideStep, Math.abs(s1 - s0));
+    }
+    expect(maxArchStep).toBeLessThan(8);
+    expect(maxSideStep).toBeLessThan(8);
+  });
 });
 
 function makeSolidOverview(
