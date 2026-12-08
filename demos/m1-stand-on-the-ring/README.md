@@ -41,8 +41,8 @@ ring panel (top left) switches presets; the time panel changes the time and its 
 | 5 | Switch presets from a small panel | Works | Ring panel, five presets |
 | 6 | Copy a link to the same place, time and view | Works | Share copied `/r/amber-hollow/tekos-nus/-4381.066,4837.07?t=0.403&look=0,0&class=great` on the preview |
 | 7 | Survey pointer: sector, terrain kind, distance | Works | E on the preview: "Survey (Ground): tekos-nus, Rock, 1.92 m" |
-| A | 60 fps on the benchmark scenes, integrated GPU, low quality | **Not met yet** | Render CPU and sky pass; atmosphere over in 3/4 scenes, terrain in 1/4 (#278, PR 280); whole-frame 60 fps not measured (#267) |
-| B | No main-thread block over 50 ms; main thread under 2 ms a frame | **Nearly** | No long frames in any scene (after PR 283); `ui.update` p95 0.7-3.1 ms, over 2 ms only in great-noon-walk (#277) |
+| A | 60 fps on the benchmark scenes, integrated GPU, low quality | **Known issue** (decision `2026-12-08-m1-integration-close-with-known-issues`) | Terrain passes; atmosphere over in 4/4 scenes at 1080p (#295); sky and render CPU each just over in one scene; whole-frame 60 fps not measured (#267) |
+| B | No main-thread block over 50 ms; main thread under 2 ms a frame | **Known issue** (same decision) | One long frame of 51-58 ms in three scenes; `ui.update` p95 0.7-1.9 ms (#277) |
 | C | Local run writes telemetry to local D1; `pnpm logs` shows it | Built (tasks `collector`, `logs-cli`) | `pnpm dev`, then `pnpm logs` |
 | D | Preview deployment reports reach the collector | Built (task `deploy-pipeline`) | D1 `arcward_obs_preview` |
 | E | Golden tests pin generator output for `gen=1-dev` | Works | `packages/*/src/**/golden*.test.ts` in `pnpm check` |
@@ -55,19 +55,22 @@ everything on, and a ground and an arch screenshot of every preset. Budgets (cor
 `budgets.ts`): render CPU 3 ms, sky 1.5 ms, terrain 4 ms, atmosphere 1 ms of GPU.
 
 Run by Antigravity on Paul's Mac (Apple, Metal 3, Chrome 159, 1920 x 1080) at commit
-`3003e59` (after PRs 281, 283, 285 and 289), on 2026-12-08. The first run, at `9202f40`, is in git history. The full histograms are in [results.md](results.md). The figures are p95 in ms, with **bold** marking over budget.
+`4378cf8`, on 2026-12-08: the third run, after PRs 280, 281, 283 and 285. Earlier runs are in
+git history. The full histograms are in [results.md](results.md). The figures are p95 in ms, with **bold** marking over budget.
 
 | Metric | Budget | great-noon-walk | great-dusk-climb | orbital-sunset-pan | small-ring-arch |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `render.frame` (CPU) | 3.0 | 1.02 | 0.97 | 0.94 | 1.09 |
-| `gpu.sky` | 1.5 | 0.81 | 1.27 | 1.08 | 1.28 |
-| `gpu.terrain` | 4.0 | 3.84 | **4.08** | 3.66 | 3.85 |
-| `gpu.atmosphere` | 1.0 | 0.94 | **1.62** | **1.22** | **1.39** |
+| `render.frame` (CPU) | 3.0 | 1.39 | 1.09 | 1.15 | **3.48** |
+| `gpu.sky` | 1.5 | 1.02 | 1.44 | **1.58** | 1.50 |
+| `gpu.terrain` | 4.0 | 2.08 | 2.66 | 2.77 | 1.95 |
+| `gpu.atmosphere` | 1.0 | **1.28** | **1.68** | **1.74** | **1.64** |
 
-- The render worker's CPU time is well inside budget everywhere, and the sky now passes too (PR 281).
-- Atmosphere is still over in 3 of 4 scenes and terrain in 1 of 4. Terrain work is in PR 280 (#278).
-- The p95 per-pass times add up to 6.6-8.7 ms. That is well inside a 16.7 ms frame, but per-pass percentiles don't add up to a whole-frame figure, and nothing measures the frame interval yet (#267). So 60 fps is **not confirmed**.
-- On the main thread there were no long frames this time; the 379 ms start-up stall is gone (PR 283). `ui.update` p95 is 0.7-3.1 ms.
+- Terrain is now inside budget everywhere (PR 280).
+- Atmosphere is over in every scene at 1080p. #295 traces this to the full-screen bandwidth floor on this GPU; it passes at 720p, and M1.5's internal resolution scaling (#157) is the planned fix.
+- Sky and the render worker's CPU time are each just over budget in one scene.
+- The p95 per-pass times add up to 5.8-8.0 ms, well inside a 16.7 ms frame. But per-pass percentiles don't add up to a whole-frame figure, and nothing measures the frame interval yet (#267), so 60 fps is **not confirmed**.
+- On the main thread, three scenes had one long frame each, of 51-58 ms. `ui.update` p95 is 0.7-1.9 ms.
+- Paul chose to close M1 integration with these as known issues (decision `2026-12-08-m1-integration-close-with-known-issues`).
 
 Measured headless in the cloud (software WebGPU, so **not** performance figures): the real
 overview reaches the sky in 369 ms on a great ring (16384 x 32 texels) and 136 ms on a
