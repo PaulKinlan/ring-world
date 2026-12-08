@@ -7,7 +7,6 @@
 // - Jitter modifies `viewProj` as `clip.xy += jitter.xy * clip.w` while `prevViewProj` stays unjittered
 //   and folds exact float64 camera displacement across floating-origin rebases and seam wraps.
 // - Teleport jumps (> TELEPORT_RESET_M) and ring switches reset `prevViewProj` and set `teleported = true`.
-// - GpuTotalTracker aggregates new per-segment histogram samples without double-counting.
 import {
   emptyViewState,
   FRAME_UNIFORM_OFFSETS as O,
@@ -18,10 +17,8 @@ import {
   type RingSpec,
   renderTargetExtent,
 } from '@arcward/core';
-import { Hist } from '@arcward/obs';
 import { describe, expect, it } from 'vitest';
 import { applyJitter, buildPrevViewProj, mat4, transform, viewProjection } from './camera.ts';
-import { GpuTotalTracker } from './gpu-total.ts';
 import {
   clampInternalScale,
   resolveInternalSize,
@@ -311,40 +308,5 @@ describe('M1.5 pass order and frame hooks', () => {
     for (let i = 0; i < 16; i++) {
       expect(writer.prevViewProj[i]).toBeCloseTo(writer.unjitteredViewProj[i] as number, 9);
     }
-  });
-});
-
-describe('GpuTotalTracker', () => {
-  it('sums new segment histogram samples within bucket precision and ignores idle frames', () => {
-    const hA = new Hist('gpu.a');
-    const hB = new Hist('gpu.b');
-    const map = new Map([
-      ['a', hA],
-      ['b', hB],
-    ]);
-    const tracker = new GpuTotalTracker();
-    tracker.setSegments(['a', 'b'], (name) => map.get(name) ?? null);
-    expect(tracker.poll()).toBe(-1);
-
-    hA.add(1.5);
-    hB.add(0);
-    const s1 = tracker.poll();
-    expect(s1).toBeGreaterThan(1.3);
-    expect(s1).toBeLessThan(1.7);
-    expect(tracker.poll()).toBe(-1);
-
-    hA.add(2.0);
-    hB.add(3.0);
-    const s2 = tracker.poll();
-    expect(s2).toBeGreaterThan(4.5);
-    expect(s2).toBeLessThan(5.5);
-
-    hA.reset();
-    hB.reset();
-    hA.add(4.0);
-    hB.add(1.0);
-    const s3 = tracker.poll();
-    expect(s3).toBeGreaterThan(4.5);
-    expect(s3).toBeLessThan(5.5);
   });
 });

@@ -32,7 +32,6 @@ import {
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
 import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
-import { GpuTotalTracker } from './gpu-total.ts';
 import {
   type FrameHookPass,
   type FrameHooks,
@@ -133,7 +132,7 @@ export class Renderer {
   readonly #opts: RendererOptions;
   readonly #entries: readonly PassEntry[];
   readonly #targets = new SceneTargets();
-  readonly #gpuTotal = new GpuTotalTracker();
+  #latestGpuTotalMs = -1;
   readonly #internalSize = new Int32Array(2);
   readonly #jitterScratch = new Float32Array(2);
   #snap: ViewState = emptyViewState();
@@ -347,9 +346,10 @@ export class Renderer {
     const ring = this.#ring;
     const qualityLevel = QUALITY_LEVEL_OF[this.#quality];
     const activeHooks = this.#explicitFrameHooks ?? this.#passFrameHooks;
-    if (activeHooks?.gpuSample) {
-      const gpuMs = this.#gpuTotal.poll();
-      if (gpuMs >= 0) activeHooks.gpuSample(gpuMs);
+    const gpuMs = this.#latestGpuTotalMs;
+    if (gpuMs >= 0) {
+      this.#latestGpuTotalMs = -1;
+      activeHooks?.gpuSample?.(gpuMs);
     }
 
     const outputWidth = Math.max(1, out.width);
@@ -601,9 +601,11 @@ export class Renderer {
       'tonemap',
       () => new ToneMap(device, this.#format, this.#uniformBuffer as GPUBuffer),
     );
-    this.#timer = new GpuTimer(device, gpu.timestamps);
+    this.#timer = new GpuTimer(device, gpu.timestamps, (totalMs) => {
+      this.#latestGpuTotalMs = totalMs;
+    });
     this.#timer.setSegments(['tonemap']);
-    this.#gpuTotal.setSegments(['tonemap']);
+    this.#latestGpuTotalMs = -1;
     this.#out = out;
     this.#gpu = gpu;
     this.uniforms.resetHistory();
@@ -674,7 +676,7 @@ export class Renderer {
     const segments = this.#postPassIndex >= 0 ? names : [...names, 'tonemap'];
     if (segments.length > MAX_SEGMENTS) obs.event('render.too-many-passes', { n: names.length });
     this.#timer?.setSegments(segments);
-    this.#gpuTotal.setSegments(segments);
+    this.#latestGpuTotalMs = -1;
   }
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
@@ -701,7 +703,7 @@ export class Renderer {
     this.#passFrameHooks = null;
     this.#hasResolvePass = false;
     this.#postPassIndex = -1;
-    this.#gpuTotal.clear();
+    this.#latestGpuTotalMs = -1;
     this.#timer?.destroy();
     this.#timer = null;
     this.hifiTargets.destroy();
