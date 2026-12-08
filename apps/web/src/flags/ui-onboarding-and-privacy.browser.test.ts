@@ -306,10 +306,22 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
       expect(await sk.app.started).toBe(true);
       await sk.app.firstFrame;
       await flushMicrotasks();
-      for (let i = 0; i < 40 && !document.querySelector('[data-panel="perf-hud"]'); i++) {
-        await new Promise((r) => setTimeout(r, 15));
-      }
-      const hud = document.querySelector<HTMLElement>('[data-panel="perf-hud"]');
+      // The flag mounts @arcward/ui after a dynamic import and exposes no ready signal, so wait
+      // for the panel. Alone this takes well under 100 ms; under a loaded CI run (many packages'
+      // browser tests at once) it took over the old 600 ms poll (#343). This is a readiness
+      // wait, not a budget: the 15 s limit only stops a real hang.
+      const t0 = performance.now();
+      const hud = await vi.waitFor(
+        () => {
+          const el = document.querySelector<HTMLElement>('[data-panel="perf-hud"]');
+          if (!el) throw new Error('perf-hud panel not mounted yet');
+          return el;
+        },
+        { timeout: 15_000, interval: 20 },
+      );
+      console.info(
+        `perf-hud mounted ${(performance.now() - t0).toFixed(0)} ms after first frame (dev: ${dev})`,
+      );
       expect(hud).not.toBeNull();
       expect(hud?.hidden).toBe(expectedHidden);
       sk.stop();
