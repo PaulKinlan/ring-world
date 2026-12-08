@@ -10,11 +10,14 @@ import {
 import { createSnapshotBuffer } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { FakeView } from './testing.ts';
+import { canPresent, FakeView } from './testing.ts';
 
 describe('render worker', () => {
   it('starts, draws, and reports render and GPU histograms', async (t) => {
-    if (!(await navigator.gpu?.requestAdapter())) return t.skip();
+    if (!(await canPresent())) {
+      console.warn('skipped: this browser cannot present WebGPU frames to a canvas');
+      return t.skip();
+    }
     const worker = new Worker(new URL('./render.test-worker.ts', import.meta.url), {
       type: 'module',
     });

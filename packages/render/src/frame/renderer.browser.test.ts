@@ -22,27 +22,25 @@ async function hasWebGpu(): Promise<boolean> {
 }
 
 function setup(flags = ['debug-grid']) {
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
   const view = new FakeView();
   // 10 m above the datum, looking along +s and 20 degrees down, near the seam of the ring.
   view.set({ ts0: 0, s: 3, u: 2, h: 10, yaw: 0.3, pitch: -0.35, fovRad: 1.2 }, true);
   let fatal = '';
+  // No canvas: draw into a texture. Headless Chromium on some machines (GitHub's runners)
+  // loses the device when a canvas is presented; worker.browser.test.ts covers the canvas.
   const r = new Renderer({
-    canvas,
+    size: { width: W, height: H },
     flags: new Set(flags),
     quality: 'low',
     passes: enabledPasses(discoverPasses(), new Set(flags)),
     view,
     input: null,
-    readable: true,
     onFatal: (reason) => {
       fatal = reason;
     },
   });
   made.push(r);
-  return { canvas, view, r, fatal: () => fatal };
+  return { view, r, fatal: () => fatal };
 }
 
 async function waitFor(cond: () => boolean, ms = 5000): Promise<void> {

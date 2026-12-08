@@ -50,8 +50,8 @@ export class FakeView implements SnapshotSource {
 }
 
 /**
- * Renders one frame and returns the canvas as RGBA bytes, row by row. The renderer must
- * have been made with `readable: true`. For tests and bench screenshots, not per frame.
+ * Renders one frame and returns the output as RGBA bytes, row by row. With a canvas, the
+ * renderer must have been made with `readable: true`. For tests and bench screenshots, not per frame.
  */
 export async function captureFrame(
   r: Renderer,
@@ -96,4 +96,35 @@ export async function captureFrame(
   b.unmap();
   b.destroy();
   return { width, height, rgba };
+}
+
+/**
+ * Whether this browser can present WebGPU frames to a canvas. Headless Chromium on some
+ * machines has a working device but loses it on the first present ("A valid external
+ * Instance reference no longer exists"); tests that need a canvas skip there.
+ */
+export async function canPresent(): Promise<boolean> {
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) return false;
+  const device = await adapter.requestDevice();
+  try {
+    const canvas = new OffscreenCanvas(4, 4);
+    const ctx = canvas.getContext('webgpu') as GPUCanvasContext;
+    ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+    const enc = device.createCommandEncoder();
+    enc
+      .beginRenderPass({
+        colorAttachments: [
+          { view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' },
+        ],
+      })
+      .end();
+    device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    device.destroy();
+  }
 }

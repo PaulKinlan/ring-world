@@ -23,6 +23,7 @@ import {
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
 import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
+import { CanvasOutput, type Output, TextureOutput } from './output.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
@@ -39,7 +40,10 @@ export interface SnapshotSource {
 }
 
 export interface RendererOptions {
-  canvas: OffscreenCanvas | HTMLCanvasElement;
+  /** Where frames are shown. Leave out to draw into a texture of `size` instead (tests, benches). */
+  canvas?: OffscreenCanvas | HTMLCanvasElement;
+  /** Drawing size without a canvas, device pixels. Default 640 x 360. */
+  size?: { width: number; height: number };
   flags: ReadonlySet<string>;
   quality: Quality;
   /** Default: every `src/*\/pass.ts` found in this package, filtered by flags. */
@@ -96,7 +100,9 @@ export class Renderer {
   readonly #hist: Hists;
   readonly #ctx: FrameContext;
   #gpu: Gpu | null = null;
-  #context: GPUCanvasContext | null = null;
+  #out: Output | null = null;
+  #width: number;
+  #height: number;
   #format: GPUTextureFormat = 'bgra8unorm';
   #uniformBuffer: GPUBuffer | null = null;
   #toneMap: ToneMap | null = null;
@@ -115,6 +121,9 @@ export class Renderer {
   constructor(opts: RendererOptions) {
     this.#opts = opts;
     this.#quality = opts.quality;
+    // With a canvas, its own size until the first resize; without, `size`.
+    this.#width = opts.canvas ? 0 : (opts.size?.width ?? 640);
+    this.#height = opts.canvas ? 0 : (opts.size?.height ?? 360);
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hist = {
       read: obs.hist('render.read'),
@@ -183,9 +192,9 @@ export class Renderer {
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
   resize(width: number, height: number, dpr: number): void {
     const max = this.#gpu?.device.limits.maxTextureDimension2D ?? 8192;
-    const canvas = this.#opts.canvas;
-    canvas.width = Math.max(1, Math.min(max, Math.round(width * dpr)));
-    canvas.height = Math.max(1, Math.min(max, Math.round(height * dpr)));
+    this.#width = Math.max(1, Math.min(max, Math.round(width * dpr)));
+    this.#height = Math.max(1, Math.min(max, Math.round(height * dpr)));
+    this.#out?.resize(this.#width, this.#height);
   }
 
   /** Adds a hook that runs on the canvas after the tone map. Returns its remover. */
@@ -200,11 +209,11 @@ export class Renderer {
   /** Renders one frame. `nowMs` is this thread's performance.now() (the rAF time). */
   frame(nowMs: number = performance.now()): void {
     const gpu = this.#gpu;
-    const context = this.#context;
+    const out = this.#out;
     const uniforms = this.#uniformBuffer;
     const toneMap = this.#toneMap;
     const timer = this.#timer;
-    if (!gpu || !context || !uniforms || !toneMap || !timer || this.#encoding) return;
+    if (!gpu || !out || !uniforms || !toneMap || !timer || this.#encoding) return;
     const device = gpu.device;
     const h = this.#hist;
     obs.frame();
@@ -224,9 +233,8 @@ export class Renderer {
 
     // 2. Camera, origin, uniforms.
     const ring = this.#ring;
-    const canvas = this.#opts.canvas;
-    const width = canvas.width;
-    const height = canvas.height;
+    const width = out.width;
+    const height = out.height;
     if (ring) {
       // Sim stamps ticks in epoch ms; fall back to when this thread first saw the tick if
       // the stamp is missing or from another clock.
@@ -293,7 +301,7 @@ export class Renderer {
         }
       }
       timer.mark(encoder);
-      const canvasTexture = context.getCurrentTexture();
+      const canvasTexture = out.current();
       const canvasView = canvasTexture.createView();
       toneMap.encode(encoder, ctx.colorView, canvasView);
       for (let i = 0; i < this.#hooks.length; i++)
@@ -338,17 +346,25 @@ export class Renderer {
     }
     const device = gpu.device;
     device.lost.then((info) => this.#onLost(device, info));
-    const context = this.#opts.canvas.getContext('webgpu') as GPUCanvasContext | null;
-    if (!context) throw new NoWebGpuError('canvas has no webgpu context');
     const navGpu = this.#opts.gpu ?? globalThis.navigator.gpu;
-    this.#format = navGpu.getPreferredCanvasFormat();
-    context.configure({
-      device,
-      format: this.#format,
-      alphaMode: 'opaque',
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT | (this.#opts.readable ? GPUTextureUsage.COPY_SRC : 0),
-    });
+    const canvas = this.#opts.canvas;
+    let out: Output;
+    if (canvas) {
+      try {
+        out = new CanvasOutput(
+          canvas,
+          device,
+          navGpu.getPreferredCanvasFormat(),
+          !!this.#opts.readable,
+        );
+      } catch (e) {
+        throw new NoWebGpuError(e instanceof Error ? e.message : String(e));
+      }
+      if (this.#width > 0) out.resize(this.#width, this.#height);
+    } else {
+      out = new TextureOutput(device, this.#width, this.#height);
+    }
+    this.#format = out.format;
     this.#uniformBuffer = device.createBuffer({
       label: 'frame uniforms',
       size: FRAME_UNIFORMS_BYTES,
@@ -361,7 +377,7 @@ export class Renderer {
     );
     this.#timer = new GpuTimer(device, gpu.timestamps);
     this.#timer.setSegments(['tonemap']);
-    this.#context = context;
+    this.#out = out;
     this.#gpu = gpu;
     this.#opts.onDevice?.(gpu);
     if (this.#ring) await this.#initPasses(gen);
@@ -439,12 +455,8 @@ export class Renderer {
     this.#uniformBuffer?.destroy();
     this.#uniformBuffer = null;
     this.#toneMap = null;
-    try {
-      this.#context?.unconfigure();
-    } catch {
-      // the context may already be gone with the device
-    }
-    this.#context = null;
+    this.#out?.destroy();
+    this.#out = null;
   }
 
   async #onLost(device: GPUDevice, info: GPUDeviceLostInfo): Promise<void> {
