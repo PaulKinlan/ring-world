@@ -5,7 +5,7 @@
 // Each resident wet tile stores two 65x65 (`TILE_MATERIAL_SAMPLES^2`) layers:
 // - `surfaceBed` (`rgba32float`, unfilterable): `(surfaceM, bedM, flowS, flowU)` at full float32
 //   precision so high-altitude mountain lakes and subtle river slopes never quantize or stair-step.
-// - `meta` (`rgba8unorm`, linear filterable): `(coverage, kindId / 255, slopeNorm, interiorWeight)`.
+// - `meta` (`rgba8unorm`, linear filterable): `(coverage, kindId / 255, slopeNorm, rapidsBoost)`.
 import {
   dequantiseWaterFlow,
   floorMod,
@@ -43,6 +43,11 @@ export interface PackedWaterTile {
 const NEIGHBOR_DX = [-1, 0, 1, -1, 1, -1, 0, 1] as const;
 const NEIGHBOR_DY = [-1, -1, -1, 0, 0, 1, 1, 1] as const;
 
+export interface PackWaterTileOptions {
+  /** Optional world-space `(s, u)` rapids/plunge-pool foam boost callback in `[0, 1]` (#325). */
+  readonly rapidsBoostAt?: (s: number, u: number) => number;
+}
+
 /**
  * Packs a `TileData`'s optional water arrays into GPU-ready 65x65 buffers, or returns `null` if
  * the tile has no wet samples. Wet border samples are copied verbatim (never smoothed across
@@ -50,7 +55,10 @@ const NEIGHBOR_DY = [-1, -1, -1, 0, 0, 1, 1, 1] as const;
  * vertices touching at least one wet neighbor inherit the average wet surface and flow with
  * `coverage = 0` so shoreline triangles tuck smoothly beneath rising banks with zero gap.
  */
-export function packWaterTileData(tile: TileData): PackedWaterTile | null {
+export function packWaterTileData(
+  tile: TileData,
+  opts?: PackWaterTileOptions,
+): PackedWaterTile | null {
   const wSurf = tile.waterSurface;
   const wKind = tile.waterKind;
   if (!wSurf || !wKind || wSurf.length < WATER_SAMPLE_COUNT || wKind.length < WATER_SAMPLE_COUNT) {
@@ -137,22 +145,21 @@ export function packWaterTileData(tile: TileData): PackedWaterTile | null {
 
         const slopeMag = Math.hypot(dsSlope, duSlope);
         const slopeNorm = Math.min(255, Math.round(Math.min(1, slopeMag / MAX_FOAM_SLOPE) * 255));
-        let wetNeighbors = 0;
-        let totalNeighbors = 0;
-        for (let d = 0; d < 8; d++) {
-          const nx = x + (NEIGHBOR_DX[d] as number);
-          const ny = y + (NEIGHBOR_DY[d] as number);
-          if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
-          totalNeighbors++;
-          if (isWet(wKind, wSurf, ny * n + nx)) wetNeighbors++;
+        let rapidsByte = 0;
+        if (opts?.rapidsBoostAt) {
+          const raw = opts.rapidsBoostAt(
+            tile.key.ts * edgeM + x * stepM,
+            tile.key.tu * edgeM + y * stepM,
+          );
+          if (Number.isFinite(raw) && raw > 0) {
+            rapidsByte = Math.min(255, Math.round(Math.min(1, raw) * 255));
+          }
         }
-        const interior =
-          totalNeighbors > 0 ? Math.round((wetNeighbors / totalNeighbors) * 255) : 255;
 
         meta[metaOff] = 255;
         meta[metaOff + 1] = kind;
         meta[metaOff + 2] = slopeNorm;
-        meta[metaOff + 3] = interior;
+        meta[metaOff + 3] = rapidsByte;
       } else {
         // Extrapolate 1-ring bank apron from wet 8-connected neighbors so shoreline quads never NaN-drop.
         let sumSurf = 0;

@@ -76,4 +76,34 @@ describe('packWaterTileData', () => {
     expect(wetShared).toBeGreaterThan(8);
     expect(maxSlopeByte).toBeGreaterThan(0);
   });
+
+  it('packs clamped rapidsBoostAt values into meta.a (default 0) for wet vertices only', () => {
+    const tile = generateSyntheticWaterTile(
+      ring,
+      'r:test',
+      { level: 0, ts: 1, tu: 0 },
+      'river-bend',
+    );
+    const base = packWaterTileData(tile);
+    const boosted = packWaterTileData(tile, {
+      rapidsBoostAt: (s) => (s > 96 ? 1.5 : s < 72 ? -0.5 : 0.5),
+    });
+    expect(base).not.toBeNull();
+    expect(boosted).not.toBeNull();
+    let sawMid = false;
+    let sawMax = false;
+    for (let i = 0; i < (base?.meta.length ?? 0); i += 4) {
+      expect(base?.meta[i + 3]).toBe(0);
+      const cov = boosted?.meta[i] ?? 0;
+      const b = boosted?.meta[i + 3] ?? 0;
+      if (cov === 0) {
+        expect(b).toBe(0);
+      } else {
+        if (b === 128) sawMid = true;
+        if (b === 255) sawMax = true;
+      }
+    }
+    expect(sawMid).toBe(true);
+    expect(sawMax).toBe(true);
+  });
 });

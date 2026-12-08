@@ -41,11 +41,27 @@ import reflectionShimWgsl from './reflection-shim.wgsl?raw';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
 import {
   GpuWaterTileCache,
+  type PackWaterTileOptions,
   packWaterTileData,
   type ResidentWaterTile,
   waterCacheCapacity,
 } from './tiles.ts';
 import waterBodyWgsl from './water.wgsl?raw';
+
+/** Tunable whitewater rapids & waterfall plunge-pool foam controls (#325). */
+export interface RapidsTuning {
+  readonly slopeThreshold: number;
+  readonly speedThresholdMs: number;
+  readonly foamGain: number;
+  readonly foamBrightness: number;
+}
+
+export const DEFAULT_RAPIDS_TUNING: Readonly<RapidsTuning> = {
+  slopeThreshold: 0.05,
+  speedThresholdMs: 1.1,
+  foamGain: 1.0,
+  foamBrightness: 1.0,
+};
 
 /** Feature flag gating this pass behind `?flags=render-water`. */
 export const flag = 'render-water';
@@ -54,7 +70,7 @@ export const flag = 'render-water';
 export const MAX_WATER_DRAW_TILES = 256;
 const INSTANCE_FLOATS = 8; // 2 * vec4<f32> = 32 bytes
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
-const WATER_PARAMS_FLOATS = 24; // 6 * vec4<f32> = 96 bytes
+const WATER_PARAMS_FLOATS = 28; // 7 * vec4<f32> = 112 bytes
 const WATER_PARAMS_BYTES = WATER_PARAMS_FLOATS * 4;
 const UNDERWATER_PARAMS_BYTES = 48; // 3 * vec4<f32>
 
@@ -153,6 +169,10 @@ export class WaterPass implements RenderPass {
   #farFadeEndM: number;
   #flowCycleS: number;
   #flowStrengthM: number;
+  #rapidsSlopeThreshold = DEFAULT_RAPIDS_TUNING.slopeThreshold;
+  #rapidsSpeedThresholdMs = DEFAULT_RAPIDS_TUNING.speedThresholdMs;
+  #rapidsFoamGain = DEFAULT_RAPIDS_TUNING.foamGain;
+  #rapidsFoamBrightness = DEFAULT_RAPIDS_TUNING.foamBrightness;
   readonly #capacityOverride: number | undefined;
 
   #device: GPUDevice | null = null;
@@ -267,10 +287,26 @@ export class WaterPass implements RenderPass {
     this.#explicitTimeS = timeS;
   }
 
+  /** Adjusts rapids & plunge-pool foam thresholds/intensity with zero per-frame allocation (#325). */
+  setRapidsTuning(patch: Partial<RapidsTuning>): void {
+    if (patch.slopeThreshold !== undefined && Number.isFinite(patch.slopeThreshold)) {
+      this.#rapidsSlopeThreshold = Math.max(0, patch.slopeThreshold);
+    }
+    if (patch.speedThresholdMs !== undefined && Number.isFinite(patch.speedThresholdMs)) {
+      this.#rapidsSpeedThresholdMs = Math.max(0, patch.speedThresholdMs);
+    }
+    if (patch.foamGain !== undefined && Number.isFinite(patch.foamGain)) {
+      this.#rapidsFoamGain = Math.max(0, patch.foamGain);
+    }
+    if (patch.foamBrightness !== undefined && Number.isFinite(patch.foamBrightness)) {
+      this.#rapidsFoamBrightness = Math.max(0, patch.foamBrightness);
+    }
+  }
+
   /** Uploads a terrain tile's water arrays if wet. Returns `false` when dry or before `init()`. */
-  upsertTile(tile: TileData): boolean {
+  upsertTile(tile: TileData, opts?: PackWaterTileOptions): boolean {
     if (!this.#cache) return false;
-    const packed = packWaterTileData(tile);
+    const packed = packWaterTileData(tile, opts);
     if (!packed) {
       this.#cache.remove(tile.key);
       return false;
@@ -614,6 +650,10 @@ export class WaterPass implements RenderPass {
     p[21] = this.#flowStrengthM;
     p[22] = NEAR_M;
     p[23] = 0;
+    p[24] = this.#rapidsSlopeThreshold;
+    p[25] = this.#rapidsSpeedThresholdMs;
+    p[26] = this.#rapidsFoamGain;
+    p[27] = this.#rapidsFoamBrightness;
     device.queue.writeBuffer(paramsBuf, 0, p);
 
     const C = ctx.ring.circumferenceM;

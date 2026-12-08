@@ -3,23 +3,17 @@
 // across `river-bend`, `mirror-lake`, `stormy-sea`, and `glow-marsh` presets with all shipped
 // `@arcward/content` water looks selectable live.
 import { waterLooks } from '@arcward/content';
-import {
-  frameMetric,
-  PASS_ORDER,
-  type Quality,
-  type QualityLevel,
-  type RenderPass,
-} from '@arcward/core';
+import { frameMetric, type Quality, type QualityLevel } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { debugRing } from '../debug/ring.ts';
 import type { PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { FakeView } from '../frame/testing.ts';
+import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { SkyPass } from '../sky/pass.ts';
 import { TerrainPass } from '../terrain/pass.ts';
-import { type WaterFrameContext, WaterPass } from './pass.ts';
+import { WaterPass } from './pass.ts';
 import {
   createFallbackSkyArchProbe,
   generateSyntheticWaterTile,
@@ -50,7 +44,7 @@ const PRESETS: Record<SyntheticWaterScenario, ScenarioPreset> = {
     lookKey: 'default',
     windGain: 1.55,
     night: false,
-    cam: { s: 24, u: -34, h: 38.5, yaw: 0.78, pitch: -0.22 },
+    cam: { s: 24, u: -34, h: 10.5, yaw: 0.78, pitch: -0.22 },
   },
   'glow-marsh': {
     lookKey: 'glow-green',
@@ -94,51 +88,13 @@ const ring = debugRing();
 const rk = computeRingKey(ring);
 const fakeView = new FakeView();
 const terrain = new TerrainPass({ initialQuality: tier === 'hero' ? 'high' : 'low' });
+terrain.setSuppressFlatWaterBeforeM(3600);
 const sky = new SkyPass();
+const sceneCopy = new SceneCopyPass();
 const water = new WaterPass({ initialQuality: tier === 'hero' ? 'high' : 'low' });
 
 let dayProbe: { texture: GPUTexture; view: GPUTextureView } | null = null;
 let nightProbe: { texture: GPUTexture; view: GPUTextureView } | null = null;
-let sceneCopyTex: GPUTexture | null = null;
-let sceneCopyView: GPUTextureView | null = null;
-let copyW = 0;
-let copyH = 0;
-let colorTexRef: GPUTexture | null = null;
-
-// Bridges SceneTargets.color into `water`'s `sceneCopyView` before #152 lands.
-const copyBridge: RenderPass = {
-  name: 'water-scene-copy',
-  order: PASS_ORDER.sceneCopy,
-  init: async () => {},
-  setRing: () => {},
-  encode: (baseCtx) => {
-    const ctx = baseCtx as WaterFrameContext;
-    if (!colorTexRef) return;
-    if (!sceneCopyTex || copyW !== ctx.width || copyH !== ctx.height) {
-      sceneCopyTex?.destroy();
-      sceneCopyTex = ctx.device.createTexture({
-        label: 'water.wbSceneCopy',
-        size: { width: ctx.width, height: ctx.height },
-        format: SCENE_COLOR_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      });
-      sceneCopyView = sceneCopyTex.createView();
-      copyW = ctx.width;
-      copyH = ctx.height;
-    }
-    ctx.encoder.copyTextureToTexture(
-      { texture: colorTexRef },
-      { texture: sceneCopyTex },
-      { width: ctx.width, height: ctx.height },
-    );
-    ctx.sceneCopyView = sceneCopyView ?? undefined;
-  },
-  destroy: () => {
-    sceneCopyTex?.destroy();
-    sceneCopyTex = null;
-    sceneCopyView = null;
-  },
-};
 
 function qualityOf(t: QualityLevel): Quality {
   return t === 'hero' ? 'high' : 'low';
@@ -233,14 +189,14 @@ canvas.height = initSize.height;
 const passes: PassEntry[] = [
   { id: 'terrain', module: { default: () => terrain } },
   { id: 'sky', module: { default: () => sky } },
-  { id: 'water-scene-copy', module: { default: () => copyBridge } },
+  { id: 'scene-copy', module: { default: () => sceneCopy } },
   { id: 'water', module: { default: () => water } },
 ];
 
 const r = new Renderer({
   canvas,
   readable: true,
-  flags: new Set(),
+  flags: new Set(['render-hifi']),
   quality: qualityOf(tier),
   passes,
   view: fakeView,
@@ -250,18 +206,6 @@ const r = new Renderer({
     timestamps = gpu.timestamps;
     dayProbe = createFallbackSkyArchProbe(gpu.device, false);
     nightProbe = createFallbackSkyArchProbe(gpu.device, true);
-    const origCreate = gpu.device.createTexture.bind(gpu.device);
-    gpu.device.createTexture = ((desc: GPUTextureDescriptor) => {
-      if (desc.label === 'scene colour') {
-        const tex = origCreate({
-          ...desc,
-          usage: desc.usage | GPUTextureUsage.COPY_SRC,
-        });
-        colorTexRef = tex;
-        return tex;
-      }
-      return origCreate(desc);
-    }) as typeof gpu.device.createTexture;
   },
 });
 renderer = r;

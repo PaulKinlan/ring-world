@@ -23,6 +23,8 @@ struct WaterParams {
   tuning: vec4<f32>,
   // x: flowCycleS, y: flowStrengthM, z: nearM (0.05), w: hasDepthTex (1 or 0)
   flowAndDepth: vec4<f32>,
+  // x: slopeThreshold, y: speedThresholdMs, z: foamGain, w: foamBrightness (#325 rapids hook)
+  rapids: vec4<f32>,
 };
 
 struct WaterTileInstance {
@@ -37,7 +39,7 @@ struct WaterTileInstance {
 @group(0) @binding(2) var<storage, read> waterTiles: array<WaterTileInstance>;
 // 65x65xN rgba32float: (surfaceM, bedM, flowS, flowU)
 @group(0) @binding(3) var surfaceBedTex: texture_2d_array<f32>;
-// 65x65xN rgba8unorm: (coverage, kind / 255, slopeNorm, interiorWeight)
+// 65x65xN rgba8unorm: (coverage, kind / 255, slopeNorm, rapidsBoost)
 @group(0) @binding(4) var waterMetaTex: texture_2d_array<f32>;
 @group(0) @binding(5) var sceneCopyTex: texture_2d<f32>;
 @group(0) @binding(6) var reflectionTex: texture_2d<f32>;
@@ -205,6 +207,8 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
       crest += max(0.0, sp) * invN * clamp(ampScale * 1.6, 0.0, 1.0);
     }
   }
+  // Prevent steep nearshore Gerstner wave troughs from grazing/dipping beneath the carved seabed.
+  disp.z = max(disp.z, -max(0.0, depthM - 0.06));
   let waveN = normalize(cross(tS, bU));
 
   let ds = (tile.originEdgeLayer.x + normPos.x * edgeM + disp.x) - frame.originToCamera.x;
@@ -238,7 +242,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   out.camRelPos = camRelPos;
   out.worldCoord = worldCoord;
   out.flowDepthCov = vec4<f32>(flow, depthM, cov);
-  out.surfaceInfo = vec4<f32>(metaSample.b, f32(kindId), crest, kindScale);
+  out.surfaceInfo = vec4<f32>(metaSample.b, f32(kindId), crest, metaSample.a);
   out.waveNormal = waveN;
   out.cyl = vec2<f32>(cosTheta, sinTheta);
   return out;
@@ -282,7 +286,8 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
     rSample = rippleFieldGrad(in.worldCoord - offset);
   }
 
-  let activity = max(waveScale * (0.35 + 0.65 * in.surfaceInfo.w), clamp(speed * 0.38, 0.0, 1.0));
+  let detailKindScale = waveKindScaleW(u32(round(in.surfaceInfo.y)));
+  let activity = max(waveScale * (0.35 + 0.65 * detailKindScale), clamp(speed * 0.38, 0.0, 1.0));
   let bumpAmp = activity * 0.24 * distFade;
   let localN = normalize(vec3<f32>(
     in.waveNormal.x - rSample.y * bumpAmp,
@@ -382,10 +387,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let shoreBand = 1.0 - smoothstep(0.04, 0.72, depthM);
   let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
   let shoreFoam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
-  let speedMask = smoothstep(1.1, 3.6, speed);
-  let rapidsFoam = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
-  let dropMask = smoothstep(0.05, 0.24, slope);
-  let dropFoam = dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45);
+  let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
+  let rapidsBoost = in.surfaceInfo.w;
+  let baseRapids = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
+  let boostRapids = rapidsBoost * smoothstep(0.18, 0.68, foamNoise + rapidsBoost * 0.5);
+  let rapidsFoam = clamp((baseRapids + boostRapids) * water.rapids.z, 0.0, 1.0);
+  let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, slope);
+  let dropFoam = clamp(dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45) * water.rapids.z, 0.0, 1.0);
   let crestFoam = smoothstep(0.55, 1.0, in.surfaceInfo.z) * smoothstep(0.35, 0.8, foamNoise) * 0.75;
   let foam = clamp(max(max(shoreFoam, rapidsFoam), max(dropFoam, crestFoam)), 0.0, 1.0);
 
@@ -407,7 +415,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let surfaceCol = mix(underCol, reflCol, fresnel) + spec;
-  let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8);
+  let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
   let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
   let color = mix(surfaceCol, foamLit, foam) + emissive * glowDepth;
 

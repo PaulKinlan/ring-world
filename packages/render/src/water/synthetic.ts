@@ -135,9 +135,7 @@ export function sampleSyntheticWater(
   }
 
   // stormy-sea: shoreline around u = -18 m sloping smoothly into deep open ocean toward +u.
-  // TODO(#413): reset surfaceM to 0.0 once TerrainPass skips its max(r, waterLevel) vertex clamp
-  // while WaterPass is active (keeping bedM > 0 avoids clipping Gerstner troughs in standalone view).
-  const surfaceM = 28.0;
+  const surfaceM = 0.0;
   const shoreU = -18 + Math.sin(s * 0.03) * 7 + Math.cos(s * 0.075) * 2.5;
   const seaward = u - shoreU;
   if (seaward > 0) {

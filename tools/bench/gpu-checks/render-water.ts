@@ -1,5 +1,5 @@
 // GPU check for render-water (docs/tasks/render-water.md, "Needs a real GPU"; decision
-// 2026-12-08-rr4-real-gpu-checks). Measures `gpu.water` against budget (0.6 ms laptop, 1.5 ms hero)
+// 2026-12-08-rr4-real-gpu-checks). Measures `gpu.water` against budget (0.6 ms laptop, 1.2 ms hero)
 // on the standalone synthetic workbench across `river-bend` and `stormy-sea` (noting integrated
 // live worldgen `river-noon` / `stormy-sea` await #152 + #160 + terrain cache water forwarding),
 // and captures full-res screenshots of river bend, mirror lake (arch reflection), stormy sea,
@@ -76,9 +76,9 @@ const errors: string[] = [];
 try {
   const cases = [
     { scene: 'river-bend', tier: 'laptop', w: 1920, h: 1080, budgetMs: 0.6 },
-    { scene: 'river-bend', tier: 'hero', w: 2560, h: 1440, budgetMs: 1.5 },
+    { scene: 'river-bend', tier: 'hero', w: 2560, h: 1440, budgetMs: 1.2 },
     { scene: 'stormy-sea', tier: 'laptop', w: 1920, h: 1080, budgetMs: 0.6 },
-    { scene: 'stormy-sea', tier: 'hero', w: 2560, h: 1440, budgetMs: 1.5 },
+    { scene: 'stormy-sea', tier: 'hero', w: 2560, h: 1440, budgetMs: 1.2 },
   ] as const;
 
   const context = await browser.newContext({
