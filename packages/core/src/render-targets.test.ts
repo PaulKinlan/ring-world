@@ -84,6 +84,7 @@ describe('render targets', () => {
         'normalRoughness',
         'reflection',
         'sceneCopy',
+        'waterDepth',
         'waterSurface',
       ].sort(),
     );
@@ -104,7 +105,8 @@ describe('render targets', () => {
       normalRoughness: 'rgba8unorm',
       motion: 'rg16float',
       ambient: 'r8unorm',
-      waterSurface: 'rgba16float',
+      waterDepth: 'r32float',
+      waterSurface: 'rgba8unorm',
       sceneCopy: 'rgba16float',
       reflection: 'rgba16float',
       history: 'rgba16float',
@@ -122,6 +124,7 @@ describe('render targets', () => {
     }
     expect(RENDER_TARGETS.normalRoughness.writtenAt).toBe(PASS_ORDER.prepass);
     expect(RENDER_TARGETS.motion.writtenAt).toBe(PASS_ORDER.prepass);
+    expect(RENDER_TARGETS.waterDepth.writtenAt).toBe(PASS_ORDER.prepass);
     expect(RENDER_TARGETS.waterSurface.writtenAt).toBe(PASS_ORDER.prepass);
     expect(RENDER_TARGETS.ambient.writtenAt).toBe(PASS_ORDER.ambient);
     expect(RENDER_TARGETS.sceneCopy.writtenAt).toBe(PASS_ORDER.sceneCopy);
@@ -135,6 +138,7 @@ describe('render targets', () => {
     expect(RENDER_TARGETS.normalRoughness.writtenAt).toBeLessThan(PASS_ORDER.ambient);
     expect(RENDER_TARGETS.sceneCopy.writtenAt).toBeLessThan(PASS_ORDER.reflections);
     expect(RENDER_TARGETS.reflection.writtenAt).toBeLessThan(PASS_ORDER.water);
+    expect(RENDER_TARGETS.waterDepth.writtenAt).toBeLessThan(PASS_ORDER.reflections);
     expect(RENDER_TARGETS.waterSurface.writtenAt).toBeLessThan(PASS_ORDER.reflections);
     expect(RENDER_TARGETS.sceneCopy.writtenAt).toBeGreaterThan(PASS_ORDER.groundcover);
   });
@@ -156,6 +160,8 @@ describe('render targets', () => {
       );
     }
     expect(RENDER_TARGETS.ambient.scale.hero).toBe(0.5);
+    expect(RENDER_TARGETS.waterDepth.scale).toEqual({ laptop: 1, hero: 1 });
+    expect(RENDER_TARGETS.waterSurface.scale).toEqual({ laptop: 1, hero: 1 });
   });
 
   it('rounds a scaled size up and never to zero', () => {
