@@ -21,6 +21,11 @@ export function wantsMobileShell(
 
 let shell: MobileShell | undefined;
 
+function disposeShell(mine: MobileShell): void {
+  mine.dispose();
+  if (shell === mine) shell = undefined;
+}
+
 const flag: FeatureFlag = {
   name: MOBILE_SHELL_FLAG,
   task: 'mobile-shell',
@@ -30,17 +35,18 @@ const flag: FeatureFlag = {
     // Before boot, so the canvas is the right size from the first resize message.
     shell?.dispose();
     shell = undefined;
+    const hasWebGPU = opts.hasWebGPU ?? (typeof navigator !== 'undefined' && 'gpu' in navigator);
+    if (!hasWebGPU) return undefined;
     const search = (opts.location ?? globalThis.location).search;
-    if (!wantsMobileShell(search)) return;
-    shell = installMobileShell(document, { canvas: opts.canvas });
+    if (!wantsMobileShell(search)) return undefined;
+    const mine = installMobileShell(document, { canvas: opts.canvas });
+    shell = mine;
+    return () => disposeShell(mine);
   },
   apply() {
     const mine = shell;
     if (!mine) return undefined;
-    return () => {
-      mine.dispose();
-      if (shell === mine) shell = undefined;
-    };
+    return () => disposeShell(mine);
   },
 };
 

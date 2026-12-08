@@ -8,7 +8,7 @@ import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, setMode, teleport } from '../core/world.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
-import { sharedRingContext } from '../water/state.ts';
+import { dryWaterState, getWaterState, sharedRingContext } from '../water/state.ts';
 import {
   type CapsuleState,
   createCapsuleState,
@@ -169,6 +169,7 @@ export function placePlayer(
       ? { ts0: placed.pos.ts0, s: placed.pos.s, u: placed.pos.u, h: placed.pos.h + EYE_HEIGHT_M }
       : { ...placed.pos };
   teleport(world, eyePos, look);
+  dryWaterState(getWaterState(world));
 
   if (ring) {
     const rt = getOrCreateRuntime(world, ring);
@@ -233,11 +234,16 @@ export const system: System = {
     if (ringChanged || modeEntered || teleported) {
       rt.lastRing = ring;
       rt.lastMode = 'walk';
+      // Clear stale swim hysteresis from the previous ring/position while keeping this tick's
+      // fresh water sample (written by water/system at order 50).
+      const ws = getWaterState(world);
+      if (ws.mode === 'swim') ws.mode = 'dry';
       const groundH = ground.heightAt(view.pos.ts0, view.pos.s, view.pos.u);
       const rawFootH = view.pos.h - EYE_HEIGHT_M;
-      const liftedOutOfGround = rawFootH < groundH;
+      const finiteGround = Number.isFinite(groundH);
+      const liftedOutOfGround = finiteGround && rawFootH < groundH;
       const footH = liftedOutOfGround ? groundH : rawFootH;
-      const onSurface = Math.abs(footH - groundH) <= 0.05;
+      const onSurface = finiteGround && Math.abs(footH - groundH) <= 0.05;
       resetCapsule(
         rt.capsule,
         { ts0: view.pos.ts0, s: view.pos.s, u: view.pos.u, h: footH },
@@ -252,12 +258,12 @@ export const system: System = {
 
     // Horizontal wish direction in local (s, u) frame (same yaw convention as fly.ts).
     const cur = input.cur;
-    const fwd = cur.moveY;
-    const side = cur.moveX;
+    const fwd = Number.isFinite(cur.moveY) ? cur.moveY : 0;
+    const side = Number.isFinite(cur.moveX) ? cur.moveX : 0;
     const run = (cur.buttons & INPUT_BUTTONS.run) !== 0;
     let moveS = 0;
     let moveU = 0;
-    if (fwd !== 0 || side !== 0) {
+    if ((fwd !== 0 || side !== 0) && Number.isFinite(view.yaw)) {
       const cy = Math.cos(view.yaw);
       const sy = Math.sin(view.yaw);
       const dirS = fwd * cy - side * sy;

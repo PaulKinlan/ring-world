@@ -24,6 +24,7 @@ pnpm bench --compare main --fail-on-regression 10
 pnpm bench --headed                         # run headed on the real hardware GPU
 pnpm bench --list                           # list discovered scenes and gpu-check specs
 pnpm bench --gpu-check <task-id>            # real-GPU check (refuses software adapters)
+pnpm bench --flash-check [scene...]         # WCAG 2.2 SC 2.3.1 <= 3 Hz flash-rate gate (#184)
 ```
 
 ## Scenes (`tools/bench/scenes/*.ts`)

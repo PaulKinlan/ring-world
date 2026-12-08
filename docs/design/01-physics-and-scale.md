@@ -15,6 +15,13 @@ Formulas (r = radius, w = width, g = surface gravity):
 - A point a fraction of the way round the ring, at angle phi from you, appears at
   elevation `phi / 2` above level, at distance `2 * r * sin(phi / 2)`.
 - Apparent width of the arch there: `w / (2 * r * sin(phi / 2))` radians.
+- Atmospheric scale height (Earth-like air): `H = H_0 * (g_0 / g)`, with `H_0 = 8.5 km`
+  at `g_0 = 9.80665 m/s^2`. Rim walls must stand at least `12 * H` tall to hold the air
+  (`102 km` at `1 g`, `204 km` at `0.5 g`).
+- Self-buckling trunk height (Greenhill): `h_crit` scales as `(E * d^2 / (rho * g))^(1/3)`
+  for wood stiffness `E`, density `rho` and trunk diameter `d`. Holding trunk diameter `d`
+  fixed gives `h / h_0 = (g / g_0)^(-1/3)` (`~1.5x` at `0.3 g`, `~0.87x` at `1.5 g`);
+  holding trunk proportions `d / h` fixed gives `h / h_0 = (g / g_0)^(-1)`.
 
 ## Four reference sizes
 

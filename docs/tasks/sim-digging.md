@@ -8,6 +8,7 @@ owns:
   - packages/sim/src/digging/**
   - packages/sim/src/player/system.ts   # active VolumeStore Ground attachment only
   - packages/sim/src/survey/survey.ts   # raycastVolume hook when edited volume exists
+  - packages/sim/src/survey/system.ts   # pass active VolumeStore into surveyView only
   - packages/sim/src/worker.ts          # digging message cases only
   - packages/sim/src/index.ts           # additive digging exports only
 depends_on: [m2-digging-volume, player-controller, survey-pointer]
@@ -106,8 +107,8 @@ chunks and pay zero steady-state tick cost.
      and snapshots; steady-state idle ticks and single-edit ticks record timing metrics and
      stay within `10×` budget per `AGENTS.md` rule 9.
 2. Implement `packages/sim/src/digging/{state,raycast,edit-log,system}.ts` and unit tests.
-3. Wire `setPlayerGround` / `surveyView` volume integration in `player/system.ts` and
-   `survey/survey.ts` (zero change when untouched).
+3. Wire `setPlayerGround` / `surveyView` volume integration in `player/system.ts`,
+   `survey/survey.ts`, and `survey/system.ts` (zero change when untouched).
 4. Add worker protocol handling in `packages/sim/src/worker.ts` and export the clean public
    API in `packages/sim/src/index.ts` (land any shared `MainToSim` / `SimToMain` additions in
    a separate `contract-digging` PR first).

@@ -19,8 +19,8 @@ air and water as systems.
   heavier or lighter (it is moving faster or slower than the floor), and vertical
   motion is deflected. On small rings this bends storms visibly; on great rings it is
   negligible. Air moving across the ring (along the axis) feels no deflection.
-- **Rim walls are the edge of the air.** Their height is not set yet; they must stand far
-  above the air (proposed: at least 10 times its scale height). Air piles against them and pours down their faces: permanent cloud
+- **Rim walls are the edge of the air.** They stand far above the air (at least 12 times
+  its scale height, 01). Air piles against them and pours down their faces: permanent cloud
   walls and downslope winds near the rims. Nothing spills over at that height.
 - **Breaches.** A hole through the floor (03, 10) is a permanent drain: a vortex storm
   around it, low pressure for hundreds of km, and air thinning near the centre. A

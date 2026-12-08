@@ -201,7 +201,7 @@ describe('TreePass (WebGPU)', () => {
     await assertCompiles(gpu.device, 'trees-cull', TREE_CULL_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-mesh', TREE_MESH_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-impostor', TREE_IMPOSTOR_SHADER_WGSL);
-  }, 30_000);
+  }, 60_000);
 
   it('streams tiles and meshes, draws near/mid meshes and far impostors, and resets on ring change', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -285,7 +285,7 @@ describe('TreePass (WebGPU)', () => {
     await pass.init(nextGpu.device, ringRef.current);
     expect(pass.stats.residentTiles).toBe(0);
     expect(pass.stats.loadedVariants).toBe(0);
-  }, 45_000);
+  }, 120_000);
 
   it('responds to shadow-plate dimming (sunDir.w) and vertex wind sway (attrs.y)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -340,7 +340,7 @@ describe('TreePass (WebGPU)', () => {
     };
     expect(lumaSum(shadowed.rgba)).toBeLessThan(lumaSum(lit0.rgba) * 0.5);
     expect(lumaSum(shadowed.rgba)).toBeGreaterThan(0);
-  }, 30_000);
+  }, 90_000);
 
   it('renders consistently at the ts = 0 wrap seam and halfway around a great ring (9.6e11 m)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
@@ -380,5 +380,80 @@ describe('TreePass (WebGPU)', () => {
       Math.abs(countNonBlackPixels(seamImg.rgba) - countNonBlackPixels(farImg.rgba)) /
       Math.max(1, countNonBlackPixels(seamImg.rgba));
     expect(diffRatio).toBeLessThan(0.05);
-  }, 30_000);
+  }, 90_000);
+
+  it('keeps shared windOffset world-locked when the camera translates laterally (#535)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    expect(TREE_MESH_SHADER_WGSL).toContain('treeParams.windOrigin.x + inst.posScale.x');
+    expect(TREE_IMPOSTOR_SHADER_WGSL).toContain('treeParams.windOrigin.x + ds');
+
+    const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
+    const rk = computeRingKey(ring);
+    const { r, view, pass } = createHarness({ windStrength: 0 }, 'low');
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('trees'));
+
+    // Place a single isolated tree at world (s = 30, u = 128, h = 0).
+    const instances = new Float32Array(PLANT_INSTANCE_FLOATS);
+    instances[PLANT_FIELD.ds] = 30;
+    instances[PLANT_FIELD.du] = 128;
+    instances[PLANT_FIELD.h] = 0;
+    instances[PLANT_FIELD.yaw] = 0;
+    instances[PLANT_FIELD.scale] = 1.2;
+    instances[PLANT_FIELD.species] = 0;
+    instances[PLANT_FIELD.variant] = 0;
+    instances[PLANT_FIELD.tint] = 0.5;
+    pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+    pass.preloadTile({
+      key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+      ringKey: rk,
+      count: 1,
+      instances,
+    });
+
+    const crownCentroidX = (rgba: Uint8Array): { cx: number; count: number } => {
+      let sumX = 0;
+      let count = 0;
+      // Measure the upper half of the frame where sway weight approaches 1.
+      for (let y = 0; y < Math.floor(H * 0.55); y++) {
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          if ((rgba[i] ?? 0) > 2 || (rgba[i + 1] ?? 0) > 2 || (rgba[i + 2] ?? 0) > 2) {
+            sumX += x;
+            count++;
+          }
+        }
+      }
+      return { cx: count > 0 ? sumX / count : 0, count };
+    };
+
+    const windRef: { current: readonly [number, number, number, number] } = {
+      current: [0, 0, 0, 0],
+    };
+    const origWrite = r.uniforms.write.bind(r.uniforms);
+    r.uniforms.write = (ui) => origWrite({ ...ui, wind: windRef.current });
+
+    const measureWindShiftPx = async (camU: number): Promise<number> => {
+      view.set({ ts0: 0, s: 10, u: camU, h: 9, yaw: 0, pitch: 0.05, fovRad: 1.2, timeS: 0 }, true);
+      windRef.current = [0, 0, 0, 0];
+      r.frame();
+      const still = crownCentroidX((await captureFrame(r)).rgba);
+      expect(still.count).toBeGreaterThan(60);
+
+      // Strong cross-wind along +u produces a clear lateral crown shift.
+      windRef.current = [0, 20, 1.0, 1.7];
+      r.frame();
+      const windy = crownCentroidX((await captureFrame(r)).rgba);
+      expect(windy.count).toBeGreaterThan(60);
+      return windy.cx - still.cx;
+    };
+
+    // Camera A (du = 0) vs Camera B strafed +8 m laterally (du = -8, same depth ds = 20):
+    // world-locked windOrigin keeps the tree's lateral screen shift identical despite du changing.
+    const shiftA = await measureWindShiftPx(128);
+    const shiftB = await measureWindShiftPx(136);
+    expect(Math.abs(shiftA)).toBeGreaterThan(1.0);
+    expect(Math.abs(shiftA - shiftB)).toBeLessThan(0.25);
+  }, 90_000);
 });

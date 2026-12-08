@@ -50,6 +50,15 @@ export interface VisualSuiteResult {
 
 const DEFAULT_CHANNEL_THRESHOLD = 16;
 const DEFAULT_MAX_DIFF_RATIO = 0.025;
+/** Generous navigation timeout covering Vite/SwiftShader warmup under concurrent CI. */
+export const VISUAL_GOTO_TIMEOUT_MS = 90_000;
+/** Generous frame readback timeout covering SwiftShader screenshot capture under concurrent CI (#594). */
+export const VISUAL_SCREENSHOT_TIMEOUT_MS = 120_000;
+/** Playwright screenshot options shared by every visual scene capture (#594). */
+export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
+  type: 'png',
+  timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
+};
 
 export function defaultBaselinesDir(repoRoot: string = REPO_ROOT): string {
   return resolve(repoRoot, 'tools/bench/visual/baselines');
@@ -241,7 +250,7 @@ async function probeWorkerWebGpu(
     await page.route(probeUrl, (route) =>
       route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }),
     );
-    await page.goto(probeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(probeUrl, { waitUntil: 'domcontentloaded', timeout: VISUAL_GOTO_TIMEOUT_MS });
     const res = await page.evaluate(async () => {
       const probeSource = `
         self.onmessage = async () => {
@@ -321,6 +330,10 @@ async function probeWorkerWebGpu(
   }
 }
 
+export function formatSceneErrorLog(sceneId: string, error: string, captureMs: number): string {
+  return `  FAIL ${sceneId}: ${error} (${captureMs.toFixed(0)} ms)`;
+}
+
 export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
@@ -397,7 +410,10 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
             log(
               `capturing ${scene.id} (${mode}, ${cfg.viewport.width}x${cfg.viewport.height}) ...`,
             );
-            await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+            await page.goto(targetUrl, {
+              waitUntil: 'domcontentloaded',
+              timeout: VISUAL_GOTO_TIMEOUT_MS,
+            });
             const ready = await page.evaluate(
               () =>
                 (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> })
@@ -430,7 +446,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               );
             }
 
-            const pngBytes = new Uint8Array(await page.screenshot({ type: 'png' }));
+            const pngBytes = new Uint8Array(await page.screenshot(VISUAL_SCREENSHOT_OPTIONS));
             const captureMs = performance.now() - startedAt;
             await writeFile(currentOutPath, pngBytes);
             const actual = decodePng(pngBytes);
@@ -516,6 +532,8 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
             });
           } catch (err) {
             const captureMs = performance.now() - startedAt;
+            const message = err instanceof Error ? err.message : String(err);
+            log(formatSceneErrorLog(scene.id, message, captureMs));
             views.push({
               id: scene.id,
               description: scene.description,
@@ -528,7 +546,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
               captureMs,
               status: 'fail',
               currentPath: currentName,
-              error: err instanceof Error ? err.message : String(err),
+              error: message,
             });
           } finally {
             await page.close();

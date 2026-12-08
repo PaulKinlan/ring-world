@@ -329,6 +329,7 @@ function evalTerrainFactors(
  * slope, altitude, water proximity, and low-frequency clearing/forest-edge noise.
  */
 export function plantCover(ctx: RingContext, ts0: number, s: number, u: number): number {
+  if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return 0;
   const uNorm = u * ctx.invHalfWidthM;
   const uAbs = uNorm < 0 ? -uNorm : uNorm;
   if (uAbs > 1) return 0;
@@ -441,6 +442,7 @@ export function speciesDensity(
   }
   const sp = pctx.species[speciesIndex] as CompiledPlantSpecies;
   if (!sp.isTree) return 0;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return 0;
 
   const uNorm = u * ctx.invHalfWidthM;
   const uAbs = uNorm < 0 ? -uNorm : uNorm;

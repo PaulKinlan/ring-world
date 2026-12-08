@@ -1,0 +1,202 @@
+// Pure deterministic CPU configuration & math for local GPU-instanced micro-life (#192 PR 2).
+// Zero per-frame heap allocations; zero ring-class name branching (decision 2026-12-08-open-ring-classes).
+import type { Quality, RingSpec, Seed } from '@arcward/core';
+
+/** Horizontal torus-wrap volume width/depth around the camera (metres). */
+export const MICRO_LIFE_BOX_XY_M = 48;
+
+/** Vertical torus-wrap volume height around the camera (metres). */
+export const MICRO_LIFE_BOX_Z_M = 20;
+
+/** Hard WCAG 2.2 SC 2.3.1 upper bound on firefly pulse frequency (Hz; well below 3 Hz limit). */
+export const MICRO_LIFE_MAX_PULSE_HZ = 0.55;
+
+/** Maximum GPU instanced billboards on `high` quality (1 draw call). */
+export const MICRO_LIFE_HIGH_COUNT = 384;
+
+/** Reduced GPU instanced billboards on `low` quality (1 draw call). */
+export const MICRO_LIFE_LOW_COUNT = 192;
+
+/** Minimum atmospheric density required for airborne pollen, fireflies, and drifting debris. */
+export const MICRO_LIFE_MIN_ATMOS_DENSITY = 0.03;
+
+/** Fixed uniform float count (8 vec4s = 32 floats = 128 bytes). */
+export const MICRO_LIFE_UNIFORM_FLOATS = 32;
+export const MICRO_LIFE_UNIFORM_BYTES = MICRO_LIFE_UNIFORM_FLOATS * 4;
+
+export interface MicroLifeBlend {
+  /** Sunlit daylight pollen & dust motes visibility in `[0, 1]`. */
+  pollenGain: number;
+  /** Bioluminescent twilight & night fireflies visibility in `[0, 1]`. */
+  fireflyGain: number;
+  /** Wind-carried leaves / seed fluff / cold diamond-dust wisps visibility in `[0, 1]`. */
+  debrisGain: number;
+  /** Cold crystalline tint mix in `[0, 1]` (derived from star luminosity & atmosphere, never ringClass). */
+  coolTint: number;
+}
+
+export interface CameraWrap {
+  sFrac: number;
+  uFrac: number;
+  hFrac: number;
+}
+
+function clamp01(x: number): number {
+  return Math.max(0, Math.min(1, x));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/** Folds a 64-bit ring Seed into a deterministic non-zero float32-safe uint32 seed. */
+export function seedToU32(seed: Seed | number): number {
+  if (typeof seed === 'bigint') {
+    const lo = Number(seed & 0xffff_ffffn);
+    const hi = Number((seed >> 32n) & 0xffff_ffffn);
+    return (lo ^ Math.imul(hi, 0x9e37_79b1)) >>> 0;
+  }
+  return seed >>> 0 || 1;
+}
+
+/** Returns the instanced billboard count for the active quality tier. */
+export function particleCountForQuality(quality: Quality): number {
+  return quality === 'low' ? MICRO_LIFE_LOW_COUNT : MICRO_LIFE_HIGH_COUNT;
+}
+
+/**
+ * Computes float64-wrapped camera offsets in `[0, 1)` for the seamless torus volume around the
+ * viewer so GPU positions remain sub-millimetre stable even at 10^9 m along a Great Ring.
+ */
+export function computeCameraWrapInto(
+  absS: number,
+  u: number,
+  h: number,
+  out: CameraWrap,
+): CameraWrap {
+  const sf = (absS / MICRO_LIFE_BOX_XY_M) % 1;
+  const uf = (u / MICRO_LIFE_BOX_XY_M) % 1;
+  const hf = (h / MICRO_LIFE_BOX_Z_M) % 1;
+  out.sFrac = sf < 0 ? sf + 1 : sf;
+  out.uFrac = uf < 0 ? uf + 1 : uf;
+  out.hFrac = hf < 0 ? hf + 1 : hf;
+  return out;
+}
+
+/**
+ * Evaluates smooth atmospheric micro-life population weights from physical ring & lighting cues.
+ * Returns zero across all populations on vacuum rings (`atmosphere.density < 0.03`).
+ */
+export function computeMicroLifeBlendInto(
+  ring: RingSpec,
+  skyLight: number,
+  sunVisible: number,
+  gustStrength: number,
+  out: MicroLifeBlend,
+): MicroLifeBlend {
+  const atmos = ring.atmosphere.density;
+  if (!Number.isFinite(atmos) || atmos < MICRO_LIFE_MIN_ATMOS_DENSITY) {
+    out.pollenGain = 0;
+    out.fireflyGain = 0;
+    out.debrisGain = 0;
+    out.coolTint = 0;
+    return out;
+  }
+
+  const airScale = smoothstep(MICRO_LIFE_MIN_ATMOS_DENSITY, 0.35, atmos);
+  const light = clamp01(skyLight);
+  const sun = clamp01(sunVisible);
+  const gust = clamp01(gustStrength);
+
+  // Sunlit pollen & dust motes shine when sunlight filters through the air.
+  const pollen = smoothstep(0.18, 0.72, light) * (0.45 + 0.55 * sun) * airScale;
+
+  // Bioluminescent fireflies wake gently at twilight and glow softly through eclipse & night.
+  const night = 1 - smoothstep(0.06, 0.45, light);
+  const twilightBoost = 4 * light * (1 - light) * (1 - smoothstep(0.35, 0.7, light));
+  const firefly = clamp01(night * 0.92 + twilightBoost * 0.55) * airScale;
+
+  // Wind-carried debris (leaves, seed fluff, or cold diamond-dust sparkles) responds to gusts
+  // while staying softly present in twilight and daylight air.
+  const debris = clamp01((0.35 + 0.65 * gust) * (0.28 + 0.72 * light)) * airScale;
+
+  // Cool crystalline diamond-dust bias on dimmer / cooler stars (physical luminosity only).
+  const lum = ring.star.luminositySun;
+  const coolTint = Number.isFinite(lum) ? 1 - smoothstep(0.35, 0.95, lum) : 0;
+
+  out.pollenGain = pollen;
+  out.fireflyGain = firefly;
+  out.debrisGain = debris;
+  out.coolTint = coolTint;
+  return out;
+}
+
+/**
+ * Writes camera-basis vectors (matching `packages/render/src/frame/camera.ts`) and micro-life
+ * uniform values into a pre-allocated 32-float buffer (`128 B`).
+ */
+export function packMicroLifeUniforms(
+  out: Float32Array,
+  wrap: CameraWrap,
+  yaw: number,
+  pitch: number,
+  timeS: number,
+  seedU32: number,
+  blend: MicroLifeBlend,
+  starRGB: readonly [number, number, number],
+  sunDir: readonly [number, number, number],
+): void {
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+
+  // vec4 0: camWrap (sFrac, uFrac, hFrac, timeS)
+  out[0] = wrap.sFrac;
+  out[1] = wrap.uFrac;
+  out[2] = wrap.hFrac;
+  out[3] = timeS;
+
+  // vec4 1: box (boxXY, boxZ, seedFloat, maxPulseHz)
+  out[4] = MICRO_LIFE_BOX_XY_M;
+  out[5] = MICRO_LIFE_BOX_Z_M;
+  out[6] = (seedU32 & 0x00ff_ffff) / 16_777_216;
+  out[7] = MICRO_LIFE_MAX_PULSE_HZ;
+
+  // vec4 2: camRight (-sin yaw, cos yaw, 0, 0)
+  out[8] = -sy;
+  out[9] = cy;
+  out[10] = 0;
+  out[11] = 0;
+
+  // vec4 3: camUp (-sin pitch * cos yaw, -sin pitch * sin yaw, cos pitch, 0)
+  out[12] = -sp * cy;
+  out[13] = -sp * sy;
+  out[14] = cp;
+  out[15] = 0;
+
+  // vec4 4: camFwd (cos pitch * cos yaw, cos pitch * sin yaw, sin pitch, 0)
+  out[16] = cp * cy;
+  out[17] = cp * sy;
+  out[18] = sp;
+  out[19] = 0;
+
+  // vec4 5: gains (pollenGain, fireflyGain, debrisGain, coolTint)
+  out[20] = blend.pollenGain;
+  out[21] = blend.fireflyGain;
+  out[22] = blend.debrisGain;
+  out[23] = blend.coolTint;
+
+  // vec4 6: starTint (r, g, b, 0)
+  out[24] = starRGB[0];
+  out[25] = starRGB[1];
+  out[26] = starRGB[2];
+  out[27] = 0;
+
+  // vec4 7: sunDirLocal (x, y, z, 0)
+  out[28] = sunDir[0];
+  out[29] = sunDir[1];
+  out[30] = sunDir[2];
+  out[31] = 0;
+}

@@ -175,6 +175,7 @@ export class HeightfieldPart implements ShadowPart {
   }
 
   init(device: GPUDevice, ring: RingSpec, _resources: ShadowResources): void {
+    this.destroy();
     this.#device = device;
     this.#ring = ring;
     const size = { width: HF_TEXELS, height: HF_TEXELS, depthOrArrayLayers: MAX_HF_LEVELS };
@@ -424,8 +425,15 @@ export class HeightfieldPart implements ShadowPart {
     this.#newShadow = null;
     this.#newFarShadow = null;
     this.#shadowsView = null;
+    this.#blitBuffer = null;
+    this.#paramBuffer = null;
+    this.#blitPipeline = null;
+    this.#blitLayout = null;
+    this.#blitPass = null;
+    this.#marchPipeline = null;
     this.#blitBind = null;
     this.#marchBind = null;
+    this.#sourceGeneration = -1;
     this.#device = null;
     this.#job = -1;
     for (const l of this.#levels) l.valid = false;

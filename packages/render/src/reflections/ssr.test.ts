@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import { invert, mat4, viewProjection } from '../frame/camera.ts';
+import { unprojectReversedZ } from '../wgsl/depth.ts';
+import {
+  computeHiZMips,
+  intersectWaterCylinderCamRel,
+  intersectWaterPlaneCamRel,
+  projectCamRel,
+  reflectDirection,
+  roughnessFade,
+  screenEdgeFade,
+  ssrConfigForQuality,
+  traceFlatMirrorScreenPoint,
+} from './ssr.ts';
+
+describe('flat mirror reflection math', () => {
+  it('reflects a known overhead camera-relative point across a horizontal water plane to the exact screen texel', () => {
+    const width = 320;
+    const height = 180;
+    const vp = mat4();
+    const invVp = mat4();
+    viewProjection(0, -0.05, Math.PI / 3, width / height, vp);
+    invert(vp, invVp);
+
+    const waterZ = -2.0; // camera stands 2 m above a still flat lake (local +z is up)
+    const target: readonly [number, number, number] = [40, 4, 6]; // beacon 8 m above the lake surface
+    const result = traceFlatMirrorScreenPoint({
+      targetCamRel: target,
+      waterHeightCamRelM: waterZ,
+      viewProj: vp,
+      width,
+      height,
+    });
+    expect(result).not.toBeNull();
+    if (!result) return;
+
+    // Reconstruct the camera ray through the computed mirror texel centre and bounce it off +z.
+    const ndcX = ((result.mirrorPx[0] + 0.5) / width) * 2 - 1;
+    const ndcY = 1 - ((result.mirrorPx[1] + 0.5) / height) * 2;
+    const nearPt = unprojectReversedZ(ndcX, ndcY, 1.0, invVp);
+    const len = Math.hypot(nearPt[0], nearPt[1], nearPt[2]);
+    const ray: readonly [number, number, number] = [
+      nearPt[0] / len,
+      nearPt[1] / len,
+      nearPt[2] / len,
+    ];
+    const t = intersectWaterPlaneCamRel(ray, waterZ);
+    expect(t).toBeGreaterThan(0);
+    const origin: readonly [number, number, number] = [ray[0] * t, ray[1] * t, ray[2] * t];
+    const refl = reflectDirection(ray, [0, 0, 1]);
+
+    // Step from the lake hit point along the reflected ray to target.x = 40 m and project back to screen.
+    const s = (target[0] - origin[0]) / refl[0];
+    expect(s).toBeGreaterThan(0);
+    const landed: readonly [number, number, number] = [
+      origin[0] + refl[0] * s,
+      origin[1] + refl[1] * s,
+      origin[2] + refl[2] * s,
+    ];
+    const projLanded = projectCamRel(landed, vp);
+    const projTarget = projectCamRel(target, vp);
+    expect(Math.abs(projLanded.uvX * width - projTarget.uvX * width)).toBeLessThan(1.0);
+    expect(Math.abs(projLanded.uvY * height - projTarget.uvY * height)).toBeLessThan(1.0);
+  });
+
+  it('reconstructs water ray distance accurately out to 100 km without half-float loss (#349)', () => {
+    // Camera 100 m above sea level glancing out to 100,000 m (where fp16 overflows 65,504!).
+    const dx = 100_000;
+    const dz = -100;
+    const len = Math.hypot(dx, dz);
+    const ray: readonly [number, number, number] = [dx / len, 0, dz / len];
+
+    const tPlane = intersectWaterPlaneCamRel(ray, -100, 150_000);
+    expect(Math.abs(tPlane - len)).toBeLessThan(1e-3);
+
+    // Great-ring inner cylinder (R = 1.53e11 m) agrees closely with the flat plane near-field.
+    const tGreat = intersectWaterCylinderCamRel(ray, 100, 0, 1.53e11, 150_000);
+    expect(tGreat).toBeGreaterThan(70_000);
+    expect(tGreat).toBeLessThan(105_000);
+
+    // Compact ring curves upward so the ray hits the rising sea closer than on an infinite flat plane.
+    const tSmall = intersectWaterCylinderCamRel(ray, 100, 0, 5.0e6, 150_000);
+    expect(tSmall).toBeGreaterThan(0);
+    expect(tSmall).toBeLessThan(tPlane);
+
+    // Upward ray on a flat plane never intersects water below the camera.
+    expect(intersectWaterPlaneCamRel([0.9, 0, 0.2], -2)).toBeLessThan(0);
+  });
+});
+
+describe('smooth fallback fades, Hi-Z dimensions and quality tiers', () => {
+  it('fades smoothly to zero at every screen edge with no hard jump', () => {
+    expect(screenEdgeFade(0.5, 0.5)).toBe(1);
+    expect(screenEdgeFade(0.0, 0.5)).toBe(0);
+    expect(screenEdgeFade(1.0, 0.5)).toBe(0);
+    expect(screenEdgeFade(0.5, 0.0)).toBe(0);
+    expect(screenEdgeFade(0.5, 1.0)).toBe(0);
+
+    let prev = 0;
+    for (let i = 0; i <= 50; i++) {
+      const u = (i / 50) * 0.5;
+      const f = screenEdgeFade(u, 0.5, 0.16);
+      expect(f).toBeGreaterThanOrEqual(prev);
+      expect(f - prev).toBeLessThan(0.2); // smooth ramp, no step discontinuity
+      prev = f;
+    }
+  });
+
+  it('fades SSR confidence monotonically with increasing surface roughness', () => {
+    expect(roughnessFade(0.0)).toBe(1);
+    expect(roughnessFade(0.6)).toBe(0);
+    expect(roughnessFade(0.4)).toBeGreaterThan(roughnessFade(0.5));
+    expect(roughnessFade(0.4)).toBeLessThan(1);
+  });
+
+  it('builds half-resolution-rooted reversed-Z Hi-Z mip extents clamped to 1x1', () => {
+    const mips = computeHiZMips(1920, 1080, 6);
+    expect(mips).toEqual([
+      { width: 960, height: 540 },
+      { width: 480, height: 270 },
+      { width: 240, height: 135 },
+      { width: 120, height: 68 },
+      { width: 60, height: 34 },
+      { width: 30, height: 17 },
+    ]);
+    const tiny = computeHiZMips(3, 3, 6);
+    expect(tiny[5]).toEqual({ width: 1, height: 1 });
+  });
+
+  it('uses half resolution & probe-only opaque on laptop, full resolution & wet opaque SSR on hero', () => {
+    const laptop = ssrConfigForQuality('low');
+    const hero = ssrConfigForQuality('high');
+    expect(laptop.scale).toBe(0.5);
+    expect(laptop.ssrOpaque).toBe(false);
+    expect(hero.scale).toBe(1.0);
+    expect(hero.ssrOpaque).toBe(true);
+    expect(hero.maxSteps).toBeGreaterThan(laptop.maxSteps);
+  });
+});
