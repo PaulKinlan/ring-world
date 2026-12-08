@@ -24,12 +24,11 @@ fn treeDitherKeep(fragXY: vec2<f32>, fadeCode: f32) -> bool {
 }
 
 // Matches terrain.wgsl direct + hemisphere fill and plate shadow dimming (frame.sunDir.w).
-fn shadeTreeSurface(
-  albedo: vec3<f32>,
+fn shadeTreeLit(
+  shadedAlbedo: vec3<f32>,
   worldN: vec3<f32>,
-  viewDir: vec3<f32>,
-  distM: f32,
   isLeaf: f32,
+  backScatter: f32,
 ) -> vec3<f32> {
   let N = normalize(worldN);
   let L = normalize(frame.sunDir.xyz);
@@ -39,15 +38,8 @@ fn shadeTreeSurface(
   let rawNdotL = dot(N, L);
   // Subtle wrap diffuse and warm backlit transmission for foliage clusters.
   let ndotl = max(rawNdotL, 0.0);
-  let wrapLeaf = clamp((rawNdotL + 0.35) / 1.35, 0.0, 1.0);
+  let wrapLeaf = clamp((rawNdotL + 0.35) * (1.0 / 1.35), 0.0, 1.0);
   let litTerm = mix(ndotl, wrapLeaf, isLeaf * 0.55);
-  let backScatter = pow(clamp(dot(viewDir, -L), 0.0, 1.0), 3.0) * isLeaf * 0.28;
-
-  let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-  let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.22);
-  let calmedAlbedo = mix(albedo, vec3<f32>(rawLuma), distCalm);
-  let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
-  let shadedAlbedo = calmedAlbedo * brightTrim;
 
   let skyOcc = 0.52 + 0.48 * litTerm;
   let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
@@ -56,5 +48,23 @@ fn shadeTreeSurface(
 
   let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2);
   return shadedAlbedo * hemi + direct;
+}
+
+fn shadeTreeSurface(
+  albedo: vec3<f32>,
+  worldN: vec3<f32>,
+  viewDir: vec3<f32>,
+  distM: f32,
+  isLeaf: f32,
+) -> vec3<f32> {
+  let L = normalize(frame.sunDir.xyz);
+  let bs = clamp(dot(viewDir, -L), 0.0, 1.0);
+  let backScatter = (bs * bs * bs) * isLeaf * 0.28;
+
+  let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.22);
+  let calmedAlbedo = mix(albedo, vec3<f32>(rawLuma), distCalm);
+  let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
+  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter);
 }
 `;

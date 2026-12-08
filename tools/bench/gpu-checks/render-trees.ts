@@ -515,7 +515,7 @@ try {
         liveRes.passes.trees ?? liveRes.passes['gpu.trees'] ?? liveRes.hists['gpu.trees'];
       const lRows = new Map<string, WbHist>();
       for (const [n, h] of Object.entries(liveRes.passes ?? {})) {
-        lRows.set(n.startsWith('gpu.') ? n : `gpu.${n}`, h);
+        lRows.set(n.startsWith('gpu.') || n.startsWith('render.') ? n : `gpu.${n}`, h);
       }
       for (const [n, h] of Object.entries(liveRes.threads ?? {})) {
         lRows.set(n, h);

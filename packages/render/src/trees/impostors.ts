@@ -93,6 +93,32 @@ export function impostorBoundingSphere(
   };
 }
 
+/**
+ * Conservative aspect-fitted quad scale `(fitX, fitY)` in `(0, 1]` matching `impostor-draw.wgsl`.
+ * Encloses the orthographic projection of the tree's bounding cylinder `(radiusM, heightM)` across
+ * the active baked elevation row(s) with a 2-texel margin so crowns never clip while skipping empty
+ * billboard margins.
+ */
+export function impostorQuadFit(
+  heightM: number,
+  radiusM: number,
+  halfExtent: number,
+  elevT: number,
+): { fitX: number; fitY: number } {
+  const margin = 2 / IMPOSTOR_TILE_PX;
+  const invHalf = 1 / Math.max(1e-4, halfExtent);
+  const fitX = Math.min(1, radiusM * invHalf + margin);
+  const elevLow = IMPOSTOR_ELEVATIONS_RAD[0];
+  const elevHigh = IMPOSTOR_ELEVATIONS_RAD[1];
+  const projLow = 0.5 * heightM * Math.cos(elevLow) + radiusM * Math.sin(elevLow);
+  const projHigh = 0.5 * heightM * Math.cos(elevHigh) + radiusM * Math.sin(elevHigh);
+  let projY = Math.max(projLow, projHigh);
+  if (elevT <= 0) projY = projLow;
+  else if (elevT >= 1) projY = projHigh;
+  const fitY = Math.min(1, projY * invHalf + margin);
+  return { fitX, fitY };
+}
+
 type Vec3 = readonly [number, number, number];
 
 /**

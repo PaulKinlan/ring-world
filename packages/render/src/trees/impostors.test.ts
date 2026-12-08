@@ -10,6 +10,7 @@ import {
   ImpostorBakeQueue,
   impostorBoundingSphere,
   impostorOrthoBasis,
+  impostorQuadFit,
   impostorTilePixelRect,
   impostorTileUvRect,
   impostorViewAngles,
@@ -84,6 +85,52 @@ describe('impostor atlas layout math', () => {
     const sphere = impostorBoundingSphere(20, 8);
     expect(sphere.centerZ).toBe(10);
     expect(sphere.halfExtent).toBeGreaterThan(Math.hypot(8, 10));
+  });
+
+  it('fits impostor quads tightly to the projected bounding cylinder without clipping any vertex', () => {
+    const shapes: readonly [number, number][] = [
+      [34, 4.5], // tall narrow spire
+      [14, 13], // broad parasol
+      [22, 8], // balanced canopy
+      [8, 1.5], // slender sapling
+    ];
+    for (const [heightM, radiusM] of shapes) {
+      const { halfExtent } = impostorBoundingSphere(heightM, radiusM);
+      for (const [elevIdx, elevT] of [
+        [0, 0],
+        [1, 1],
+        [0, 0.5],
+        [1, 0.5],
+      ] as const) {
+        const { fitX, fitY } = impostorQuadFit(heightM, radiusM, halfExtent, elevT);
+        expect(fitX).toBeGreaterThan(0);
+        expect(fitX).toBeLessThanOrEqual(1);
+        expect(fitY).toBeGreaterThan(0);
+        expect(fitY).toBeLessThanOrEqual(1);
+        for (let a = 0; a < IMPOSTOR_AZIMUTHS; a++) {
+          const { azimuthRad, elevationRad } = impostorViewAngles(a, elevIdx);
+          const { right, up } = impostorOrthoBasis(azimuthRad, elevationRad);
+          for (let k = 0; k < 16; k++) {
+            const phi = (k / 16) * Math.PI * 2;
+            const px = Math.cos(phi) * radiusM;
+            const py = Math.sin(phi) * radiusM;
+            for (const pz of [-heightM * 0.5, heightM * 0.5]) {
+              const ndcX = (px * right[0] + py * right[1] + pz * right[2]) / halfExtent;
+              const ndcY = (px * up[0] + py * up[1] + pz * up[2]) / halfExtent;
+              expect(Math.abs(ndcX)).toBeLessThanOrEqual(fitX);
+              expect(Math.abs(ndcY)).toBeLessThanOrEqual(fitY);
+            }
+          }
+        }
+      }
+    }
+    // Tall spire and broad parasol should skip substantial empty quad area at eye level.
+    const spire = impostorBoundingSphere(34, 4.5);
+    const spireFit = impostorQuadFit(34, 4.5, spire.halfExtent, 0);
+    expect(spireFit.fitX * spireFit.fitY).toBeLessThan(0.35);
+    const parasol = impostorBoundingSphere(14, 13);
+    const parasolFit = impostorQuadFit(14, 13, parasol.halfExtent, 0);
+    expect(parasolFit.fitX * parasolFit.fitY).toBeLessThan(0.65);
   });
 
   it('selects the closest azimuth column and elevation row including wrap across 0 / 2pi', () => {
