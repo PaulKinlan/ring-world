@@ -127,8 +127,22 @@ describe('canonical form', () => {
     expect(formatAddress(ok("/r/Paul's%20Ring/TAVU-MIREL/"))).toBe('/r/pauls-ring/tavu-mirel');
   });
 
-  it('dedupes and sorts flags', () => {
+  it('dedupes and sorts flags across comma-separated and repeated params', () => {
     expect(ok('/r/x?flags=perf,Debug,perf,bad%20flag').flags).toEqual(['debug', 'perf']);
+    expect(ok('/r/x?flags=b&flags=a').flags).toEqual(['a', 'b']);
+    expect(ok('/r/x?flags=perf,a&flags=b,perf&flags=').flags).toEqual(['a', 'b', 'perf']);
+    expect(formatAddress(ok('/r/x?flags=b&flags=a'))).toBe('/r/x?flags=a,b');
+  });
+
+  it('wraps negative day fractions cleanly into [0, 1) without -0', () => {
+    expect(formatAddress({ ring: 'x', t: -0.25, overrides: {}, flags: [] })).toBe('/r/x?t=0.75');
+    expect(ok(formatAddress({ ring: 'x', t: -0.25, overrides: {}, flags: [] })).t).toBe(0.75);
+    expect(formatAddress({ ring: 'x', t: -1.25, overrides: {}, flags: [] })).toBe('/r/x?t=0.75');
+    expect(formatAddress({ ring: 'x', t: -0.0001, overrides: {}, flags: [] })).toBe('/r/x?t=0');
+    expect(formatAddress({ ring: 'x', t: -1, overrides: {}, flags: [] })).toBe('/r/x?t=0');
+    expect(
+      Object.is(ok(formatAddress({ ring: 'x', t: -0.0001, overrides: {}, flags: [] })).t, 0),
+    ).toBe(true);
   });
 
   it('accepts a full URL and ignores the fragment', () => {
