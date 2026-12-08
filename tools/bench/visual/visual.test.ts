@@ -15,6 +15,9 @@ import {
   modeSettings,
   runVisualSuite,
   softwareBaselineSkipReason,
+  VISUAL_GOTO_TIMEOUT_MS,
+  VISUAL_SCREENSHOT_OPTIONS,
+  VISUAL_SCREENSHOT_TIMEOUT_MS,
 } from './runner.ts';
 
 function solidImage(width: number, height: number, r: number, g: number, b: number): RgbaImage {
@@ -92,6 +95,15 @@ describe('bench visual unit helpers', () => {
     expect(line).toContain('ref-first-light');
     expect(line).toContain('tile settle timeout');
     expect(line).toContain('60123 ms');
+  });
+
+  it('uses explicit >30s Playwright goto and screenshot timeouts for SwiftShader CI (#594)', () => {
+    expect(VISUAL_GOTO_TIMEOUT_MS).toBeGreaterThanOrEqual(90_000);
+    expect(VISUAL_SCREENSHOT_TIMEOUT_MS).toBeGreaterThanOrEqual(120_000);
+    expect(VISUAL_SCREENSHOT_OPTIONS).toEqual({
+      type: 'png',
+      timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
+    });
   });
 
   it('parses CLI options and keeps macOS hardware captures headless', () => {
@@ -279,5 +291,5 @@ describe('reference view software baseline comparison', () => {
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
-  }, 420_000);
+  }, 600_000);
 });
