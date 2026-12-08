@@ -317,14 +317,17 @@ fn fs() -> @location(0) vec4<f32> {
         view,
         input: null,
       });
-      cleanups.push(() => r.destroy());
-      await r.start();
-      r.setRing(ring);
-      await waitFor(() => r.stats.passes.length === passes.length);
-      preloadVisibleTiles(terrain, ring, cam, groundH);
-      const shot = await captureFrame(r);
-      expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
-      return shot.rgba;
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.length === passes.length);
+        preloadVisibleTiles(terrain, ring, cam, groundH);
+        const shot = await captureFrame(r);
+        expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
+        return shot.rgba;
+      } finally {
+        r.destroy();
+      }
     };
 
     const m1 = await makeRun(false);
@@ -361,7 +364,9 @@ fn fs() -> @location(0) vec4<f32> {
     expect(dropouts, firstDiff).toBe(0);
     expect(differOver1, firstDiff).toBe(0);
     expect(differ, firstDiff).toBeLessThanOrEqual(4);
-  });
+    // Two sequential full WebGPU Renderer + TerrainPass pipelines (M1 baseline + HiFi prepass)
+    // can exceed Vitest's default 60 s under concurrent Linux SwiftShader CI load (#489).
+  }, 120_000);
 
   it('forwards reused CPU artDials onto HifiFrameContext so bloom-off skips frame-0 allocation (#486)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
