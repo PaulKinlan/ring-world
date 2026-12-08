@@ -268,6 +268,7 @@ describe('M1.5 pass order and frame hooks', () => {
       0.001, -0.002, 0, 0,
     ]);
 
+    const frame0VP = writer.unjitteredViewProj.slice();
     // Step 2 m across the s = 0 ring seam (ts0 99_999 s 63 -> ts0 0 s 1) and check static point reprojection.
     const view1 = { ...view, ts0: 0, s: 1, u: 5, h: 10 };
     const f1 = writer.write({
@@ -289,10 +290,31 @@ describe('M1.5 pass order and frame hooks', () => {
     ]);
     expect(f1[O.exposure]).toBeCloseTo(1.8, 5);
     expect(f1[O.exposure + 1]).toBeCloseTo(1.5, 5);
-    // Point 20 m ahead on frame 0 is 18 m ahead on frame 1; prevViewProj maps (18, 0, 0) to frame 0's (20, 0, 0).
-    const reproj = transform(writer.prevViewProj, 18, 0, 0, 1, new Float64Array(4));
-    expect((reproj[0] as number) / (reproj[3] as number)).toBeCloseTo(0, 6);
-    expect(reproj[3]).toBeCloseTo(20, 6);
+    // Static cylinder point 20 m ahead along the ring on frame 0 is at ds = 18 m on frame 1 (h = 10 m).
+    const th0 = 20 / ring.radiusM;
+    const th1 = 18 / ring.radiusM;
+    const rH = ring.radiusM - view.h;
+    const expected = transform(
+      frame0VP,
+      rH * Math.sin(th0),
+      0,
+      rH * (1 - Math.cos(th0)),
+      1,
+      new Float64Array(4),
+    );
+    const reproj = transform(
+      writer.prevViewProj,
+      rH * Math.sin(th1),
+      0,
+      rH * (1 - Math.cos(th1)),
+      1,
+      new Float64Array(4),
+    );
+    expect((reproj[0] as number) / (reproj[3] as number)).toBeCloseTo(
+      (expected[0] as number) / (expected[3] as number),
+      9,
+    );
+    expect(reproj[3]).toBeCloseTo(expected[3] as number, 9);
 
     // Jump further than TELEPORT_RESET_M resets history and zeros relative motion.
     writer.write({
@@ -307,6 +329,45 @@ describe('M1.5 pass order and frame hooks', () => {
     expect(writer.teleported).toBe(true);
     for (let i = 0; i < 16; i++) {
       expect(writer.prevViewProj[i]).toBeCloseTo(writer.unjitteredViewProj[i] as number, 9);
+    }
+  });
+
+  it('reprojects static inner-cylinder points accurately under cylindrical tangent-frame rotation', () => {
+    const cylPos = (
+      ds: number,
+      du: number,
+      h: number,
+      camH: number,
+      R: number,
+    ): [number, number, number] => {
+      const th = ds / R;
+      const half = 0.5 * th;
+      const s1 = Math.abs(th) < 1e-4 ? 1 - th * th * (1 / 6 - (th * th) / 120) : Math.sin(th) / th;
+      const s2 =
+        Math.abs(half) < 1e-4
+          ? 1 - half * half * (1 / 6 - (half * half) / 120)
+          : Math.sin(half) / half;
+      const sinT = th * s1;
+      const sinH = half * s2;
+      return [ds * s1 - h * sinT, du, h - camH + ds * s2 * sinH - 2 * h * sinH * sinH];
+    };
+    const id = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    for (const [R, dx, dy, prevH, curH] of [
+      [1_000_000, 80, -12, 500, 520], // tight bishop ring (rotation shifts 50 km point by 4 m in Z)
+      [9.6e11, 50, 7, 150, 152], // great ring (tests cancellation-free float64 precision)
+    ] as const) {
+      const m = buildPrevViewProj(id, dx, dy, curH - prevH, mat4(), R, curH);
+      for (const [ptS, ptU, ptH] of [
+        [25, 3, 12],
+        [50_000, -400, 1_200],
+      ] as const) {
+        const cur = cylPos(ptS - dx, ptU - dy, ptH, curH, R);
+        const expectedPrev = cylPos(ptS, ptU, ptH, prevH, R);
+        const got = transform(m, cur[0], cur[1], cur[2], 1, new Float64Array(4));
+        expect(got[0]).toBeCloseTo(expectedPrev[0], 7);
+        expect(got[1]).toBeCloseTo(expectedPrev[1], 7);
+        expect(got[2]).toBeCloseTo(expectedPrev[2], 7);
+      }
     }
   });
 });

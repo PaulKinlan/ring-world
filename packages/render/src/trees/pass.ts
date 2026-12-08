@@ -147,6 +147,21 @@ const TREE_LIGHT_RET_HOOKED = [
 ].join('\n');
 const TREE_POS_ANCHOR = '  @builtin(position) clipPos: vec4<f32>,';
 const TREE_POS_INVARIANT = '  @invariant @builtin(position) clipPos: vec4<f32>,';
+const TREE_MESH_VOUT_ANCHOR = '  @location(2) shadeData: vec3<f32>,';
+const TREE_MESH_VOUT_HOOKED = [
+  '  @location(2) shadeData: vec3<f32>,',
+  '  @location(3) prevCamRelPos: vec3<f32>,',
+].join('\n');
+const TREE_MESH_BASE_ANCHOR = [
+  '  var ls = hx * cy - hy * sy;',
+  '  var lu = hx * sy + hy * cy;',
+].join('\n');
+const TREE_MESH_BASE_HOOKED = [
+  '  let baseLs = hx * cy - hy * sy;',
+  '  let baseLu = hx * sy + hy * cy;',
+  '  var ls = baseLs;',
+  '  var lu = baseLu;',
+].join('\n');
 const TREE_MESH_WIND_ANCHOR = [
   '  let ds = inst.posScale.x + ls;',
   '  let du = inst.posScale.y + lu;',
@@ -157,24 +172,79 @@ const TREE_MESH_WIND_HOOKED = [
   '  let ds = inst.posScale.x + ls + sharedWind.x;',
   '  let du = inst.posScale.y + lu + sharedWind.y;',
   '  let h = inst.posScale.z + lh + sharedWind.z;',
+  '  var prevLs = baseLs;',
+  '  var prevLu = baseLu;',
+  '  let prevWindT = treeParams.wind.z;',
+  '  let prevWindStr = treeParams.wind.w;',
+  '  if (sway > 0.0 && prevWindStr > 0.0) {',
+  '    let pAmp = prevWindStr * max(0.4, scale * (bucket.dims.x * 0.06));',
+  '    let pBend = sway * sqrt(sway);',
+  '    let pPrimary = sin(prevWindT * 1.15 + phase) * (0.28 * pAmp * pBend);',
+  '    let pSecondary = cos(prevWindT * 1.87 + phase * 1.7 + lh * 0.22) * (0.13 * pAmp * sway * sway);',
+  '    let pFlutter = sin(prevWindT * 4.3 + phase * 3.1 + in.position.x * 1.9 + in.position.z * 2.3) *',
+  '      (0.06 * prevWindStr * sway * in.attrs.x);',
+  '    prevLs += pPrimary * 0.84 - pSecondary * 0.54 + pFlutter;',
+  '    prevLu += pPrimary * 0.54 + pSecondary * 0.84 - pFlutter * 0.6;',
+  '  }',
+  '  var dtWind = treeParams.wind.x - prevWindT;',
+  '  if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }',
+  '  let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);',
+  '  let prevSharedWind = windOffset(inst.posScale.xyz, 1.0 - sway, phase, prevFrameWind);',
+  '  let prevCamRelPos = cylinderCamRelPos(',
+  '    inst.posScale.x + prevLs + prevSharedWind.x,',
+  '    inst.posScale.y + prevLu + prevSharedWind.y,',
+  '    inst.posScale.z + lh + prevSharedWind.z,',
+  '    frame.cameraRing.z,',
+  '    frame.ring.x,',
+  '  );',
+].join('\n');
+const TREE_MESH_OUT_ANCHOR = '  out.camRelPos = camRelPos;';
+const TREE_MESH_OUT_HOOKED = [
+  '  out.camRelPos = camRelPos;',
+  '  out.prevCamRelPos = prevCamRelPos;',
 ].join('\n');
 const TREE_MESH_CALL_ANCHOR =
   '  let color = shadeTreeSurface(albedo, in.worldNormal, viewDir, distM, isLeaf);';
 const TREE_MESH_CALL_HOOKED =
   '  let color = shadeTreeSurface(albedo, in.worldNormal, viewDir, distM, isLeaf, in.camRelPos, in.clipPos.xy * frame.internalSize.zw);';
+const TREE_IMP_VOUT_ANCHOR = '  @location(4) @interpolate(flat) instParams: vec4<f32>,';
+const TREE_IMP_VOUT_HOOKED = [
+  '  @location(4) @interpolate(flat) instParams: vec4<f32>,',
+  '  @location(5) prevWindDelta: vec3<f32>,',
+].join('\n');
 const TREE_IMP_WIND_ANCHOR =
   '  let camRelPos = centerCamRel + worldRight * (q.x * halfExtent + swayOffset) + worldUp * (q.y * halfExtent);';
 const TREE_IMP_WIND_HOOKED = [
-  '  let sharedWind = windOffset(vec3<f32>(ds, du, baseH), 1.0 - topMask * topMask, phase, frame.wind);',
+  '  let stiffImp = 1.0 - topMask * topMask;',
+  '  let sharedWind = windOffset(vec3<f32>(ds, du, baseH), stiffImp, phase, frame.wind);',
   '  let worldSharedWind = vec3<f32>(sharedWind.x * cosTheta - sharedWind.z * sinTheta, sharedWind.y, sharedWind.x * sinTheta + sharedWind.z * cosTheta);',
+  '  let prevWindT = treeParams.wind.z;',
+  '  let prevWindStr = treeParams.wind.w;',
+  '  let prevSwayOffset = sin(prevWindT * 1.15 + phase) * (0.16 * prevWindStr * effScale * topMask * topMask);',
+  '  var dtWind = treeParams.wind.x - prevWindT;',
+  '  if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }',
+  '  let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);',
+  '  let prevSharedWind = windOffset(vec3<f32>(ds, du, baseH), stiffImp, phase, prevFrameWind);',
+  '  let prevWorldSharedWind = vec3<f32>(prevSharedWind.x * cosTheta - prevSharedWind.z * sinTheta, prevSharedWind.y, prevSharedWind.x * sinTheta + prevSharedWind.z * cosTheta);',
+  '  let prevWindDelta = worldRight * (prevSwayOffset - swayOffset) + (prevWorldSharedWind - worldSharedWind);',
   '  let camRelPos = centerCamRel + worldRight * (q.x * halfExtent + swayOffset) + worldUp * (q.y * halfExtent) + worldSharedWind;',
+].join('\n');
+const TREE_IMP_OUT_ANCHOR =
+  '  out.instParams = vec4<f32>(inst.yawTintFadePhase.y, inst.yawTintFadePhase.z, distM, halfExtent);';
+const TREE_IMP_OUT_HOOKED = [
+  '  out.instParams = vec4<f32>(inst.yawTintFadePhase.y, inst.yawTintFadePhase.z, distM, halfExtent);',
+  '  out.prevWindDelta = prevWindDelta;',
 ].join('\n');
 const TREE_IMP_CALL_ANCHOR =
   '  let color = shadeTreeSurface(albedo, worldN, in.worldViewDir, in.instParams.z, 0.72);';
 const TREE_IMP_CALL_HOOKED = [
   '  let depthOffsetTmp = (ndSample.a - 0.5) * 2.0 * in.instParams.w;',
-  '  let hitCamRelPos = -in.worldViewDir * (in.instParams.z - depthOffsetTmp);',
-  '  let color = shadeTreeSurface(albedo, worldN, in.worldViewDir, in.instParams.z, 0.72, hitCamRelPos, in.clipPos.xy * frame.internalSize.zw);',
+  '  let fragDepthTmp = clamp((in.clipRay.x + in.clipRay.z * depthOffsetTmp) / max(in.clipRay.y + in.clipRay.w * depthOffsetTmp, 1e-4), 0.0, 1.0);',
+  '  let screenUvTmp = in.clipPos.xy * frame.internalSize.zw;',
+  '  let ndcTmp = vec2<f32>(screenUvTmp.x * 2.0 - 1.0, 1.0 - screenUvTmp.y * 2.0);',
+  '  let worldHTmp = frame.invViewProj * vec4<f32>(ndcTmp, fragDepthTmp, 1.0);',
+  '  let hitCamRelPos = select(-in.worldViewDir * (in.instParams.z - depthOffsetTmp), worldHTmp.xyz / worldHTmp.w, worldHTmp.w > 1e-6);',
+  '  let color = shadeTreeSurface(albedo, worldN, in.worldViewDir, in.instParams.z, 0.72, hitCamRelPos, screenUvTmp);',
 ].join('\n');
 
 const TREE_MESH_PREPASS_WGSL = /* wgsl */ `
@@ -189,7 +259,7 @@ fn buildTreeMeshPrepass(in: VOut) -> TreePrepassOut {
   let roughness = mix(0.88, 0.72, isLeaf);
   let curUv =
     in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
+  let prevClip = frame.prevViewProj * vec4<f32>(in.prevCamRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
   if (prevClip.w > 1e-6) {
     let prevNdc = prevClip.xy / prevClip.w;
@@ -252,20 +322,25 @@ fn fsPrepass(in: VOut) -> TreeImpPrepassOut {
   let depthOffsetM = (ndSample.a - 0.5) * 2.0 * in.instParams.w;
   let hitClipZ = in.clipRay.x + in.clipRay.z * depthOffsetM;
   let hitClipW = in.clipRay.y + in.clipRay.w * depthOffsetM;
-  let hitCamRelPos = -in.worldViewDir * (in.instParams.z - depthOffsetM);
-  let curUv =
-    in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(hitCamRelPos, 1.0);
+  let fragDepth = clamp(hitClipZ / max(hitClipW, 1e-4), 0.0, 1.0);
+  let curJitUv = in.clipPos.xy * frame.internalSize.zw;
+  let curUv = curJitUv - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let curJitNdc = vec2<f32>(curJitUv.x * 2.0 - 1.0, 1.0 - curJitUv.y * 2.0);
+  let curWorldH = frame.invViewProj * vec4<f32>(curJitNdc, fragDepth, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (curWorldH.w > 1e-6) {
+    let prevCamRelPos = curWorldH.xyz / curWorldH.w + in.prevWindDelta;
+    let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+    if (prevClip.w > 1e-6) {
+      let prevNdc = prevClip.xy / prevClip.w;
+      let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+      motionUv = curUv - prevUv;
+    }
   }
   var out: TreeImpPrepassOut;
   out.normalRoughness = vec4<f32>(octEncode(worldN), 0.76, 3.0 / 255.0);
   out.motion = motionUv;
-  out.depth = clamp(hitClipZ / max(hitClipW, 1e-4), 0.0, 1.0);
+  out.depth = fragDepth;
   return out;
 }
 `;
@@ -287,13 +362,13 @@ function buildTreeLightingWgsl(): string {
 
 /** Composes trees.wgsl with invariant clip position, M1.5 neutral hooks, and opaque/fade prepass. */
 export function buildTreeMeshShaderWgsl(): string {
-  const hooked = replaceAnchor(
-    replaceAnchor(
-      replaceAnchor(treesWgsl, TREE_POS_ANCHOR, TREE_POS_INVARIANT, 'trees.wgsl position'),
-      TREE_MESH_WIND_ANCHOR,
-      TREE_MESH_WIND_HOOKED,
-      'trees.wgsl wind',
-    ),
+  let hooked = replaceAnchor(treesWgsl, TREE_POS_ANCHOR, TREE_POS_INVARIANT, 'trees.wgsl position');
+  hooked = replaceAnchor(hooked, TREE_MESH_VOUT_ANCHOR, TREE_MESH_VOUT_HOOKED, 'trees.wgsl VOut');
+  hooked = replaceAnchor(hooked, TREE_MESH_BASE_ANCHOR, TREE_MESH_BASE_HOOKED, 'trees.wgsl base');
+  hooked = replaceAnchor(hooked, TREE_MESH_WIND_ANCHOR, TREE_MESH_WIND_HOOKED, 'trees.wgsl wind');
+  hooked = replaceAnchor(hooked, TREE_MESH_OUT_ANCHOR, TREE_MESH_OUT_HOOKED, 'trees.wgsl out');
+  hooked = replaceAnchor(
+    hooked,
     TREE_MESH_CALL_ANCHOR,
     TREE_MESH_CALL_HOOKED,
     'trees.wgsl shade call',
@@ -314,18 +389,32 @@ export function buildTreeMeshShaderWgsl(): string {
 
 /** Composes impostor-draw.wgsl with invariant clip position, M1.5 neutral hooks, and fsPrepass. */
 export function buildTreeImpostorShaderWgsl(): string {
-  const hooked = replaceAnchor(
-    replaceAnchor(
-      replaceAnchor(
-        impostorDrawWgsl,
-        TREE_POS_ANCHOR,
-        TREE_POS_INVARIANT,
-        'impostor-draw.wgsl position',
-      ),
-      TREE_IMP_WIND_ANCHOR,
-      TREE_IMP_WIND_HOOKED,
-      'impostor-draw.wgsl wind',
-    ),
+  let hooked = replaceAnchor(
+    impostorDrawWgsl,
+    TREE_POS_ANCHOR,
+    TREE_POS_INVARIANT,
+    'impostor-draw.wgsl position',
+  );
+  hooked = replaceAnchor(
+    hooked,
+    TREE_IMP_VOUT_ANCHOR,
+    TREE_IMP_VOUT_HOOKED,
+    'impostor-draw.wgsl VOut',
+  );
+  hooked = replaceAnchor(
+    hooked,
+    TREE_IMP_WIND_ANCHOR,
+    TREE_IMP_WIND_HOOKED,
+    'impostor-draw.wgsl wind',
+  );
+  hooked = replaceAnchor(
+    hooked,
+    TREE_IMP_OUT_ANCHOR,
+    TREE_IMP_OUT_HOOKED,
+    'impostor-draw.wgsl out',
+  );
+  hooked = replaceAnchor(
+    hooked,
     TREE_IMP_CALL_ANCHOR,
     TREE_IMP_CALL_HOOKED,
     'impostor-draw.wgsl shade call',
@@ -520,6 +609,9 @@ export class TreePass implements RenderPass {
   #preparedVariantCount = 0;
   #preparedActiveMaskLo = 0;
   #preparedActiveMaskHi = 0;
+  #prevWindTime = 0;
+  #prevWindStrength = 0;
+  #hasPrevWind = false;
 
   readonly #variantSlotLookup = (species: number, variant: number): number => {
     const sp = this.#species[species];
@@ -1031,12 +1123,19 @@ export class TreePass implements RenderPass {
     }
   }
 
+  resetHistory(): void {
+    this.#hasPrevWind = false;
+  }
+
   #resetForRing(nextKey: RingKey): void {
     this.#ringKey = nextKey;
     this.#residency.reset();
     this.#meshes?.reset(nextKey);
     this.#impostors?.reset();
     this.#variantsDirty = true;
+    this.#preparedFrameSeq = -1;
+    this.#preparedReady = false;
+    this.#hasPrevWind = false;
   }
 
   /** Uploads tree/impostor work and dispatches GPU culling before `PrepassPass` opens its encoder. */
@@ -1315,8 +1414,15 @@ export class TreePass implements RenderPass {
       chunkData.byteOffset,
       chunkCount * 4,
     );
-    this.#treeParamsData[0] = floorMod(ctx.timeS, WIND_PERIOD_S);
-    this.#treeParamsData[1] = this.#windStrength;
+    const curWindTime = floorMod(ctx.timeS, WIND_PERIOD_S);
+    const curWindStrength = this.#windStrength;
+    this.#treeParamsData[0] = curWindTime;
+    this.#treeParamsData[1] = curWindStrength;
+    this.#treeParamsData[2] = this.#hasPrevWind ? this.#prevWindTime : curWindTime;
+    this.#treeParamsData[3] = this.#hasPrevWind ? this.#prevWindStrength : curWindStrength;
+    this.#prevWindTime = curWindTime;
+    this.#prevWindStrength = curWindStrength;
+    this.#hasPrevWind = true;
     device.queue.writeBuffer(this.#treeParamsBuffer, 0, this.#treeParamsData);
 
     // 1. GPU frustum + band + rank-prefix compaction.
@@ -1483,6 +1589,7 @@ export class TreePass implements RenderPass {
     this.#impostorPrepassPipeline = null;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
+    this.#hasPrevWind = false;
     this.#boundUniforms = null;
     this.#boundPoolGen = -1;
     this.#boundAtlasGen = -1;

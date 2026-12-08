@@ -153,10 +153,23 @@ export function applyJitter(src: Mat4, jx: number, jy: number, out: Mat4): Mat4 
   return out;
 }
 
+function sincSafe64(x: number): number {
+  const ax = Math.abs(x);
+  if (ax < 1e-4) {
+    const x2 = x * x;
+    return 1 - x2 * (1 / 6 - x2 / 120);
+  }
+  return Math.sin(x) / x;
+}
+
 /**
- * Maps a point relative to this frame's camera into last frame's unjittered clip space by
- * folding `camDelta = currentCamera - prevCamera` (local metres, float64) into column 3 of
- * `prevUnjitteredVP`. Safe when `out === prevUnjitteredVP`. Allocates nothing.
+ * Maps a point relative to this frame's cylindrical tangent camera frame into last frame's
+ * unjittered clip space in float64 without catastrophic cancellation across small to great rings:
+ *   x_prev = x_cur * cos(dT) - z_cur * sin(dT) + (dx * sinc(dT) - curH * sin(dT))
+ *   y_prev = y_cur + dy
+ *   z_prev = x_cur * sin(dT) + z_cur * cos(dT) + dz + dx * sinc(dT/2) * sin(dT/2) - 2 * curH * sin^2(dT/2)
+ * where `dT = dx / ringRadiusM` (reduces to pure Cartesian translation when `ringRadiusM` is
+ * non-finite). Safe when `out === prevUnjitteredVP`. Allocates nothing.
  */
 export function buildPrevViewProj(
   prevUnjitteredVP: Mat4,
@@ -164,16 +177,33 @@ export function buildPrevViewProj(
   dy: number,
   dz: number,
   out: Mat4,
+  ringRadiusM: number = Number.POSITIVE_INFINITY,
+  curH = 0,
 ): Mat4 {
-  if (out !== prevUnjitteredVP) {
-    for (let i = 0; i < 12; i++) out[i] = prevUnjitteredVP[i] ?? 0;
+  let cosTheta = 1;
+  let sinTheta = 0;
+  let tx = dx;
+  let tz = dz;
+  if (Number.isFinite(ringRadiusM) && ringRadiusM > 0 && dx !== 0) {
+    const dTheta = dx / ringRadiusM;
+    const halfTheta = 0.5 * dTheta;
+    const s1 = sincSafe64(dTheta);
+    const s2 = sincSafe64(halfTheta);
+    sinTheta = dTheta * s1;
+    const sinHalf = halfTheta * s2;
+    cosTheta = 1 - 2 * sinHalf * sinHalf;
+    tx = dx * s1 - curH * sinTheta;
+    tz = dz + dx * (s2 * sinHalf) - 2 * curH * (sinHalf * sinHalf);
   }
   for (let r = 0; r < 4; r++) {
-    out[12 + r] =
-      (prevUnjitteredVP[r] ?? 0) * dx +
-      (prevUnjitteredVP[4 + r] ?? 0) * dy +
-      (prevUnjitteredVP[8 + r] ?? 0) * dz +
-      (prevUnjitteredVP[12 + r] ?? 0);
+    const m0 = prevUnjitteredVP[r] ?? 0;
+    const m1 = prevUnjitteredVP[4 + r] ?? 0;
+    const m2 = prevUnjitteredVP[8 + r] ?? 0;
+    const m3 = prevUnjitteredVP[12 + r] ?? 0;
+    out[r] = m0 * cosTheta + m2 * sinTheta;
+    out[4 + r] = m1;
+    out[8 + r] = -m0 * sinTheta + m2 * cosTheta;
+    out[12 + r] = m0 * tx + m1 * dy + m2 * tz + m3;
   }
   return out;
 }

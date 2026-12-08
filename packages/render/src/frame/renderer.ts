@@ -461,8 +461,23 @@ export class Renderer {
         ctx.ring = ring;
         const passes = this.#passes;
         const postIdx = this.#postPassIndex;
+        let hidUnpopulatedMotion = false;
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as RenderPass;
+          // If no prepass populated `motion` this frame (e.g. standalone ?flags=taa without
+          // ?flags=render-hifi), hide the zero-initialized view so temporal consumers fall back
+          // to depth reprojection instead of treating zeros as stationary motion.
+          // `HifiTargets.ensure()` restores the view on the next frame without allocating.
+          if (
+            !hidUnpopulatedMotion &&
+            this.#hifiActive &&
+            !ctx.prepassRan &&
+            ctx.targets &&
+            p.order > PASS_ORDER.prepass
+          ) {
+            ctx.targets.views.motion = undefined;
+            hidUnpopulatedMotion = true;
+          }
           let canvasTexture: GPUTexture | undefined;
           let canvasView: GPUTextureView | undefined;
           if (i === postIdx) {

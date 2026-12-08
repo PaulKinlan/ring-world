@@ -187,7 +187,15 @@ export class FrameUniformWriter {
       v.jitter[2] = 0;
       v.jitter[3] = 0;
     } else {
-      buildPrevViewProj(this.#prevUnjitteredVP, dx, dy, dz, this.prevViewProj);
+      buildPrevViewProj(
+        this.#prevUnjitteredVP,
+        dx,
+        dy,
+        dz,
+        this.prevViewProj,
+        ring ? Math.max(1000, ring.radiusM) : Number.POSITIVE_INFINITY,
+        i.view.h,
+      );
       v.jitter[2] = this.#prevJitterX;
       v.jitter[3] = this.#prevJitterY;
     }

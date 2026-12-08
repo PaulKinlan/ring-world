@@ -73,24 +73,58 @@ const PARAMS_OFF_MATERIALS = 56;
 const PARAMS_OFF_MAT_META = 88;
 const PARAMS_OFF_SPECIES = 92;
 const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 252
-const PARAMS_FLOATS = PARAMS_OFF_WIND + 4; // 256
-const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1024
+const PARAMS_OFF_PREV_WIND = PARAMS_OFF_WIND + 4; // 256 (xyz: prev origin wind phases, w: prev windStrength)
+const PARAMS_FLOATS = PARAMS_OFF_PREV_WIND + 4; // 260
+const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1040
 
 const WATER_LEVEL_M = 0;
 
+const GC_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
+const GC_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  prevWind: vec4<f32>,';
 const GC_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
 const GC_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
+const GC_VOUT_ANCHOR = '  @location(3) shading: vec4<f32>,';
+const GC_VOUT_HOOKED =
+  '  @location(3) shading: vec4<f32>,\n  @location(4) prevCamRelPos: vec3<f32>,';
 const GC_WIND_ANCHOR = [
   '  let wpS = bladeS + localS;',
   '  let wpU = bladeU + localU;',
   '  let wpH = groundH + slopeLift + localH;',
 ].join('\n');
 const GC_WIND_HOOKED = [
-  '  let sharedWind = windOffset(vec3<f32>(bladeS, bladeU, groundH + slopeLift), 1.0 - lv * lv, angleU, frame.wind);',
+  '  let rootPos = vec3<f32>(bladeS, bladeU, groundH + slopeLift);',
+  '  let sharedWind = windOffset(rootPos, 1.0 - lv * lv, angleU, frame.wind);',
   '  let wpS = bladeS + localS + sharedWind.x;',
   '  let wpU = bladeU + localU + sharedWind.y;',
   '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
+  '  let pWindStr = params.prevWind.w;',
+  '  let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;',
+  '  let pGust = sin(pWindArg.x);',
+  '  let pWave = sin(pWindArg.y + pGust * 1.35);',
+  '  let pFlutter = cos(pWindArg.z) * 0.2;',
+  '  let pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv * lv * bladeHeight;',
+  '  let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);',
+  '  let pSharedWind = windOffset(rootPos, 1.0 - lv * lv, angleU, pFrameWind);',
+  '  let pWpS = bladeS + across.x * side * w + facing.x * pWindDisp + pSharedWind.x;',
+  '  let pWpU = bladeU + across.y * side * w + facing.y * pWindDisp + pSharedWind.y;',
+  '  let pWpH = groundH + slopeLift + localH + pSharedWind.z;',
+  '  let pDsCam = pWpS - frame.originToCamera.x;',
+  '  let pDuCam = pWpU - frame.originToCamera.y;',
+  '  let pR = max(1000.0, frame.ring.x);',
+  '  let pTheta = pDsCam / pR;',
+  '  let pHalfTheta = 0.5 * pTheta;',
+  '  let pS1 = sincSafe(pTheta);',
+  '  let pS2 = sincSafe(pHalfTheta);',
+  '  let pSinTheta = pTheta * pS1;',
+  '  let pSinHalf = pHalfTheta * pS2;',
+  '  let prevCamRelPos = vec3<f32>(',
+  '    pDsCam * pS1 - pWpH * pSinTheta,',
+  '    pDuCam,',
+  '    (pWpH - frame.cameraRing.z) + pDsCam * (pS2 * pSinHalf) - 2.0 * pWpH * (pSinHalf * pSinHalf),',
+  '  );',
 ].join('\n');
+const GC_OUT_ANCHOR = '  out.camRelPos = camRelPos;';
+const GC_OUT_HOOKED = '  out.camRelPos = camRelPos;\n  out.prevCamRelPos = prevCamRelPos;';
 const GC_LIT_ANCHOR = '  let color = (alb * hemi + diffuse + translucent + spec) * ao;';
 const GC_LIT_HOOKED = [
   '  let screenUv = in.pos.xy * frame.internalSize.zw;',
@@ -119,7 +153,7 @@ fn fsPrepass(in: VOut) -> PrepassOut {
 
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
+  let prevClip = frame.prevViewProj * vec4<f32>(in.prevCamRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
   if (prevClip.w > 1e-6) {
     let prevNdc = prevClip.xy / prevClip.w;
@@ -137,18 +171,24 @@ fn fsPrepass(in: VOut) -> PrepassOut {
 
 /** Composes groundcover.wgsl with invariant clip position, the 4 neutral M1.5 hooks, and fsPrepass. */
 export function buildGroundCoverShaderWgsl(): string {
-  if (!groundcoverWgsl.includes(GC_POS_ANCHOR)) {
-    throw new Error('groundcover.wgsl position output anchor not found');
-  }
-  if (!groundcoverWgsl.includes(GC_WIND_ANCHOR)) {
-    throw new Error('groundcover.wgsl wind hook anchor not found');
-  }
-  if (!groundcoverWgsl.includes(GC_LIT_ANCHOR)) {
-    throw new Error('groundcover.wgsl lighting hook anchor not found');
+  for (const [label, anchor] of [
+    ['params wind', GC_PARAMS_WIND_ANCHOR],
+    ['position output', GC_POS_ANCHOR],
+    ['VOut', GC_VOUT_ANCHOR],
+    ['wind hook', GC_WIND_ANCHOR],
+    ['output assign', GC_OUT_ANCHOR],
+    ['lighting hook', GC_LIT_ANCHOR],
+  ] as const) {
+    if (!groundcoverWgsl.includes(anchor)) {
+      throw new Error(`groundcover.wgsl ${label} anchor not found`);
+    }
   }
   const hooked = groundcoverWgsl
+    .replace(GC_PARAMS_WIND_ANCHOR, GC_PARAMS_WIND_HOOKED)
     .replace(GC_POS_ANCHOR, GC_POS_INVARIANT)
+    .replace(GC_VOUT_ANCHOR, GC_VOUT_HOOKED)
     .replace(GC_WIND_ANCHOR, GC_WIND_HOOKED)
+    .replace(GC_OUT_ANCHOR, GC_OUT_HOOKED)
     .replace(GC_LIT_ANCHOR, GC_LIT_HOOKED);
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
@@ -251,6 +291,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #preparedFrameSeq = -1;
   #preparedHasDraw = false;
   #preparedCells = 0;
+  #prevWindTimeS = 0;
+  #prevWindStrength = 0;
+  #hasPrevWind = false;
   #renderLayout: GPUBindGroupLayout | null = null;
   #renderBindGroup: GPUBindGroup | null = null;
 
@@ -584,6 +627,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#prepassPipeline = prepassPipeline;
   }
 
+  resetHistory(): void {
+    this.#hasPrevWind = false;
+  }
+
   setRing(ring: RingSpec): void {
     this.#ring = ring;
     const nextKey = this.#explicitRingKey ?? computeRingKey(ring);
@@ -591,6 +638,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#ringKey = nextKey;
       this.#fallbackSource?.setRingKey(nextKey);
       this.#resetVelocity();
+      this.#hasPrevWind = false;
     }
   }
 
@@ -765,13 +813,20 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     u32[PARAMS_OFF_GRID_DIMS] = grid.cols >>> 0;
     u32[PARAMS_OFF_GRID_DIMS + 1] = grid.rows >>> 0;
 
+    const prevTimeS = this.#hasPrevWind ? this.#prevWindTimeS : ctx.timeS;
+    const prevWindStr = this.#hasPrevWind ? this.#prevWindStrength : this.#windStrength;
     f32[PARAMS_OFF_WORLD] = WATER_LEVEL_M;
     f32[PARAMS_OFF_WORLD + 1] = this.#windStrength;
     f32[PARAMS_OFF_WORLD + 2] = this.#maxDensityProb;
-    f32[PARAMS_OFF_WORLD + 3] = 0;
+    f32[PARAMS_OFF_WORLD + 3] = ctx.timeS - prevTimeS;
     // Wind phases carry time and the floating origin's world position, so a rebase does not
-    // shift any blade's sway.
+    // shift either current or previous blade sway.
     computeWindPhasesInto(ctx.timeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_WIND);
+    computeWindPhasesInto(prevTimeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_PREV_WIND);
+    f32[PARAMS_OFF_PREV_WIND + 3] = prevWindStr;
+    this.#prevWindTimeS = ctx.timeS;
+    this.#prevWindStrength = this.#windStrength;
+    this.#hasPrevWind = true;
 
     f32[PARAMS_OFF_CAM_FWD] = Math.cos(ctx.view.yaw);
     f32[PARAMS_OFF_CAM_FWD + 1] = Math.sin(ctx.view.yaw);
@@ -820,6 +875,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#renderPipeline = null;
     this.#renderPipelineEqual = null;
     this.#prepassPipeline = null;
+    this.#hasPrevWind = false;
     this.#preparedFrameSeq = -1;
     this.#preparedHasDraw = false;
     this.#preparedCells = 0;
