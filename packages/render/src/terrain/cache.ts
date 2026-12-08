@@ -19,10 +19,16 @@ import {
 import { obs } from '@arcward/obs';
 import {
   DEFAULT_TERRAIN_MATERIALS,
+  linearToSrgbByte,
   MAX_TERRAIN_MATERIALS,
+  packTerrainMaterials,
   packTerrainMaterialsRgba8Srgb,
+  resolveCoastalFallbackMaterial,
+  resolveWaterMaterial,
   type TerrainMaterialColor,
 } from './materials.ts';
+
+export const WATER_LEVEL_M = 0;
 
 export const HEIGHT_TILE_BYTES = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES * 4; // 67 * 67 * 4 = 17,956
 export const SLOPE_TILE_BYTES = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4; // 65 * 65 * rg16float = 16,900
@@ -54,6 +60,308 @@ function floatToHalf(val: number): number {
     return sign | (exp << 10);
   }
   return sign | (exp << 10) | (rounded >> 13);
+}
+
+const COAST_DILATION_RADIUS = 3;
+const TEXEL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+const _coastAcc = new Float64Array(5);
+const _workR = new Float32Array(TEXEL_COUNT);
+const _workG = new Float32Array(TEXEL_COUNT);
+const _workB = new Float32Array(TEXEL_COUNT);
+const _workA = new Float32Array(TEXEL_COUNT);
+const _filled = new Uint8Array(TEXEL_COUNT);
+const _nextFilled = new Uint8Array(TEXEL_COUNT);
+
+function accumulateFilledNeighbor(
+  filled: Uint8Array,
+  nx: number,
+  ny: number,
+  acc: Float64Array,
+): void {
+  if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES || ny < 0 || ny >= TILE_MATERIAL_SAMPLES) return;
+  const idx = ny * TILE_MATERIAL_SAMPLES + nx;
+  if (filled[idx] === 0) return;
+  acc[0] = (acc[0] ?? 0) + (_workR[idx] ?? 0);
+  acc[1] = (acc[1] ?? 0) + (_workG[idx] ?? 0);
+  acc[2] = (acc[2] ?? 0) + (_workB[idx] ?? 0);
+  acc[3] = (acc[3] ?? 0) + (_workA[idx] ?? 0);
+  acc[4] = (acc[4] ?? 0) + 1;
+}
+
+function accumulateEdgeRestricted(
+  ix: number,
+  iy: number,
+  filled: Uint8Array,
+  acc: Float64Array,
+): void {
+  const onLeftOrRight = ix === 0 || ix === TILE_MATERIAL_SAMPLES - 1;
+  const onBottomOrTop = iy === 0 || iy === TILE_MATERIAL_SAMPLES - 1;
+  if (onLeftOrRight && onBottomOrTop) return;
+  if (onLeftOrRight) {
+    accumulateFilledNeighbor(filled, ix, iy - 1, acc);
+    accumulateFilledNeighbor(filled, ix, iy + 1, acc);
+    return;
+  }
+  accumulateFilledNeighbor(filled, ix - 1, iy, acc);
+  accumulateFilledNeighbor(filled, ix + 1, iy, acc);
+}
+
+function accumulateAllNeighbors(
+  ix: number,
+  iy: number,
+  filled: Uint8Array,
+  acc: Float64Array,
+): void {
+  accumulateFilledNeighbor(filled, ix - 1, iy, acc);
+  accumulateFilledNeighbor(filled, ix + 1, iy, acc);
+  accumulateFilledNeighbor(filled, ix, iy - 1, acc);
+  accumulateFilledNeighbor(filled, ix, iy + 1, acc);
+  if ((acc[4] ?? 0) === 0) {
+    accumulateFilledNeighbor(filled, ix - 1, iy - 1, acc);
+    accumulateFilledNeighbor(filled, ix + 1, iy - 1, acc);
+    accumulateFilledNeighbor(filled, ix - 1, iy + 1, acc);
+    accumulateFilledNeighbor(filled, ix + 1, iy + 1, acc);
+  }
+}
+
+/**
+ * Prepares clamped surface heights, flat-ocean slopes, and coastal bleed-free sRGB material
+ * bytes into caller-provided scratch buffers (zero heap allocation).
+ * Returns the Float32Array height buffer to upload into `heightTex`.
+ */
+export function bakeTerrainLayer(
+  data: TileData,
+  waterId: number,
+  linearPalette: Float32Array,
+  paletteBytes: Uint8Array,
+  paletteU32: Uint32Array,
+  heightScratch: Float32Array,
+  slopeScratch: Uint16Array,
+  materialScratch: Uint8Array,
+  materialScratchU32: Uint32Array,
+  waterLevelM = WATER_LEVEL_M,
+  coastalFallbackId = 1,
+): Float32Array {
+  const matIds = data.material;
+  const heights = data.heights;
+  const texelCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+  const sentinelM = waterLevelM - 1e-3;
+
+  let hasWater = false;
+  let hasLand = false;
+  for (let i = 0; i < texelCount; i++) {
+    if ((matIds[i] ?? 0) === waterId) hasWater = true;
+    else hasLand = true;
+    if (hasWater && hasLand) break;
+  }
+
+  let uploadHeights: Float32Array;
+  const invTwoStep = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
+
+  if (hasWater && !hasLand) {
+    heightScratch.fill(sentinelM);
+    slopeScratch.fill(0);
+    uploadHeights = heightScratch;
+  } else {
+    let slopeSrc: Float32Array;
+    if (!hasWater && data.minH >= waterLevelM) {
+      slopeSrc = heights;
+      uploadHeights = heights;
+    } else {
+      for (let i = 0; i < heightScratch.length; i++) {
+        heightScratch[i] = Math.max(heights[i] ?? 0, waterLevelM);
+      }
+      slopeSrc = heightScratch;
+      uploadHeights = heightScratch;
+    }
+
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+      const mRow = iy * TILE_MATERIAL_SAMPLES;
+      const outBase = mRow * 2;
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        const o = outBase + ix * 2;
+        if (hasWater && (matIds[mRow + ix] ?? 0) === waterId) {
+          slopeScratch[o] = 0;
+          slopeScratch[o + 1] = 0;
+          continue;
+        }
+        const idx = hRow + ix;
+        const dhds = ((slopeSrc[idx + 1] ?? 0) - (slopeSrc[idx - 1] ?? 0)) * invTwoStep;
+        const dhdu =
+          ((slopeSrc[idx + TILE_HEIGHT_SAMPLES] ?? 0) -
+            (slopeSrc[idx - TILE_HEIGHT_SAMPLES] ?? 0)) *
+          invTwoStep;
+        slopeScratch[o] = floatToHalf(dhds);
+        slopeScratch[o + 1] = floatToHalf(dhdu);
+      }
+    }
+
+    if (hasWater) {
+      for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+        const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+        const mRow = iy * TILE_MATERIAL_SAMPLES;
+        for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+          if ((matIds[mRow + ix] ?? 0) === waterId) {
+            heightScratch[hRow + ix] = sentinelM;
+          }
+        }
+      }
+    }
+  }
+
+  if (!hasWater || !hasLand) {
+    if (IS_LITTLE_ENDIAN) {
+      for (let i = 0; i < texelCount; i++) {
+        materialScratchU32[i] = paletteU32[matIds[i] ?? 0] ?? 0;
+      }
+    } else {
+      for (let i = 0; i < texelCount; i++) {
+        const so = (matIds[i] ?? 0) * 4;
+        const do_ = i * 4;
+        materialScratch[do_] = paletteBytes[so] ?? 0;
+        materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
+        materialScratch[do_ + 2] = paletteBytes[so + 2] ?? 0;
+        materialScratch[do_ + 3] = paletteBytes[so + 3] ?? 0;
+      }
+    }
+    return uploadHeights;
+  }
+
+  // Coastal tile: reconstruct dry land material across a 3-texel radius (covering stride-2
+  // coarse meshes at level >= 3 + bilinear filter footprint) while keeping shared edges
+  // edge-consistent across adjacent tiles.
+  for (let i = 0; i < texelCount; i++) {
+    const id = matIds[i] ?? 0;
+    if (id !== waterId) {
+      const po = id * 4;
+      _workR[i] = linearPalette[po] ?? 0;
+      _workG[i] = linearPalette[po + 1] ?? 0;
+      _workB[i] = linearPalette[po + 2] ?? 0;
+      _workA[i] = linearPalette[po + 3] ?? 0;
+      _filled[i] = 1;
+    } else {
+      _filled[i] = 0;
+    }
+  }
+
+  const maxIdx = TILE_MATERIAL_SAMPLES - 1;
+  for (let pass = 0; pass < COAST_DILATION_RADIUS; pass++) {
+    let anyChanged = false;
+    _nextFilled.set(_filled);
+    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+      const mRow = iy * TILE_MATERIAL_SAMPLES;
+      const isYEdge = iy === 0 || iy === maxIdx;
+      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+        const mIdx = mRow + ix;
+        if (_filled[mIdx] !== 0) continue;
+        const isXEdge = ix === 0 || ix === maxIdx;
+        if (isXEdge && isYEdge) continue; // Corner texels never pull from tile-private neighbors.
+        _coastAcc.fill(0);
+        if (isXEdge || isYEdge) {
+          // Shared edges pull strictly along the shared boundary so adjacent tiles agree bit-for-bit.
+          accumulateEdgeRestricted(ix, iy, _filled, _coastAcc);
+        } else {
+          accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
+        }
+        const count = _coastAcc[4] ?? 0;
+        if (count > 0) {
+          const inv = 1 / count;
+          _workR[mIdx] = (_coastAcc[0] ?? 0) * inv;
+          _workG[mIdx] = (_coastAcc[1] ?? 0) * inv;
+          _workB[mIdx] = (_coastAcc[2] ?? 0) * inv;
+          _workA[mIdx] = (_coastAcc[3] ?? 0) * inv;
+          _nextFilled[mIdx] = 1;
+          anyChanged = true;
+        }
+      }
+    }
+    _filled.set(_nextFilled);
+    if (!anyChanged) break;
+  }
+
+  // Fallback for boundary water texels that are within stride-2 distance (<= 2) of strictly
+  // interior dry land when the shared boundary itself had no land within radius 3. Along the
+  // shared seam itself h = 0 so fs renders waterMaterial, while coarse triangles sloping upward
+  // from the boundary into this tile still shed water blue.
+  const fbOff = coastalFallbackId * 4;
+  const fbR = linearPalette[fbOff] ?? 0.55;
+  const fbG = linearPalette[fbOff + 1] ?? 0.45;
+  const fbB = linearPalette[fbOff + 2] ?? 0.3;
+  const fbA = linearPalette[fbOff + 3] ?? 0.9;
+  for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+    const mRow = iy * TILE_MATERIAL_SAMPLES;
+    const isYEdge = iy === 0 || iy === maxIdx;
+    for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+      const mIdx = mRow + ix;
+      if (_filled[mIdx] !== 0) continue;
+      const isXEdge = ix === 0 || ix === maxIdx;
+      if (!isXEdge && !isYEdge) continue;
+      if (isXEdge && isYEdge) {
+        _coastAcc.fill(0);
+        accumulateAllNeighbors(ix, iy, _filled, _coastAcc);
+        if ((_coastAcc[4] ?? 0) > 0) {
+          _workR[mIdx] = fbR;
+          _workG[mIdx] = fbG;
+          _workB[mIdx] = fbB;
+          _workA[mIdx] = fbA;
+          _filled[mIdx] = 1;
+        }
+        continue;
+      }
+      // Check raw interior dry land within stride-2 distance (<= 2 texels inward).
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let aSum = 0;
+      let cnt = 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        const ny = iy + dy;
+        if (ny < 0 || ny >= TILE_MATERIAL_SAMPLES) continue;
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = ix + dx;
+          if (nx < 0 || nx >= TILE_MATERIAL_SAMPLES) continue;
+          const nId = matIds[ny * TILE_MATERIAL_SAMPLES + nx] ?? 0;
+          if (nId !== waterId) {
+            const po = nId * 4;
+            rSum += linearPalette[po] ?? 0;
+            gSum += linearPalette[po + 1] ?? 0;
+            bSum += linearPalette[po + 2] ?? 0;
+            aSum += linearPalette[po + 3] ?? 0;
+            cnt++;
+          }
+        }
+      }
+      if (cnt > 0) {
+        const inv = 1 / cnt;
+        _workR[mIdx] = rSum * inv;
+        _workG[mIdx] = gSum * inv;
+        _workB[mIdx] = bSum * inv;
+        _workA[mIdx] = aSum * inv;
+        _filled[mIdx] = 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < texelCount; i++) {
+    const do_ = i * 4;
+    if (_filled[i] !== 0) {
+      materialScratch[do_] = linearToSrgbByte(_workR[i] ?? 0);
+      materialScratch[do_ + 1] = linearToSrgbByte(_workG[i] ?? 0);
+      materialScratch[do_ + 2] = linearToSrgbByte(_workB[i] ?? 0);
+      materialScratch[do_ + 3] = Math.max(
+        0,
+        Math.min(255, Math.round(Math.max(0, Math.min(1, _workA[i] ?? 0)) * 255)),
+      );
+    } else {
+      const so = waterId * 4;
+      materialScratch[do_] = paletteBytes[so] ?? 0;
+      materialScratch[do_ + 1] = paletteBytes[so + 1] ?? 0;
+      materialScratch[do_ + 2] = paletteBytes[so + 2] ?? 0;
+      materialScratch[do_ + 3] = paletteBytes[so + 3] ?? 0;
+    }
+  }
+  return uploadHeights;
 }
 
 export interface TerrainQualityConfig {
@@ -344,9 +652,13 @@ export class GpuTileCache {
 
   readonly #paletteBytes = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
   readonly #paletteU32 = new Uint32Array(this.#paletteBytes.buffer);
+  readonly #linearPalette = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
+  readonly #heightScratch = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
   readonly #slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
   readonly #materialScratch = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4);
   readonly #materialScratchU32 = new Uint32Array(this.#materialScratch.buffer);
+  #waterMatId = 0;
+  #coastalFallbackId = 1;
 
   constructor(
     device: GPUDevice,
@@ -371,6 +683,9 @@ export class GpuTileCache {
 
   /** Updates the pre-baked RGBA8 sRGB lookup table used when uploading tile material IDs. */
   setMaterialPalette(materials: readonly TerrainMaterialColor[]): void {
+    this.#waterMatId = resolveWaterMaterial(materials).id;
+    this.#coastalFallbackId = resolveCoastalFallbackMaterial(materials).id;
+    packTerrainMaterials(materials, this.#linearPalette);
     packTerrainMaterialsRgba8Srgb(materials, this.#paletteBytes);
   }
 
@@ -423,68 +738,42 @@ export class GpuTileCache {
     obs.count(memMetric('terrain'), cap * TILE_UPLOAD_BYTES);
   }
 
-  /** Uploads a single TileData (height, baked slopes, baked sRGB material) into `layer`. */
+  /** Uploads a single TileData (clamped water heights, baked slopes, baked sRGB material) into `layer`. */
   uploadLayer(layer: number, data: TileData): void {
     const queue = this.#device.queue;
+    const uploadHeights = bakeTerrainLayer(
+      data,
+      this.#waterMatId,
+      this.#linearPalette,
+      this.#paletteBytes,
+      this.#paletteU32,
+      this.#heightScratch,
+      this.#slopeScratch,
+      this.#materialScratch,
+      this.#materialScratchU32,
+      WATER_LEVEL_M,
+      this.#coastalFallbackId,
+    );
     queue.writeTexture(
       { texture: this.#heightTex, origin: { x: 0, y: 0, z: layer } },
-      data.heights.buffer,
+      uploadHeights.buffer as ArrayBuffer,
       {
-        offset: data.heights.byteOffset,
+        offset: uploadHeights.byteOffset,
         bytesPerRow: TILE_HEIGHT_SAMPLES * 4,
         rowsPerImage: TILE_HEIGHT_SAMPLES,
       },
       { width: TILE_HEIGHT_SAMPLES, height: TILE_HEIGHT_SAMPLES, depthOrArrayLayers: 1 },
     );
-
-    const invTwoStep = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
-    const heights = data.heights;
-    const slopes = this.#slopeScratch;
-    for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
-      const rowBase = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
-      const outBase = iy * TILE_MATERIAL_SAMPLES * 2;
-      for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
-        const idx = rowBase + ix;
-        const dhds = ((heights[idx + 1] ?? 0) - (heights[idx - 1] ?? 0)) * invTwoStep;
-        const dhdu =
-          ((heights[idx + TILE_HEIGHT_SAMPLES] ?? 0) - (heights[idx - TILE_HEIGHT_SAMPLES] ?? 0)) *
-          invTwoStep;
-        const o = outBase + ix * 2;
-        slopes[o] = floatToHalf(dhds);
-        slopes[o + 1] = floatToHalf(dhdu);
-      }
-    }
     queue.writeTexture(
       { texture: this.#slopeTex, origin: { x: 0, y: 0, z: layer } },
-      slopes.buffer,
+      this.#slopeScratch.buffer,
       {
-        offset: slopes.byteOffset,
+        offset: this.#slopeScratch.byteOffset,
         bytesPerRow: TILE_MATERIAL_SAMPLES * 4,
         rowsPerImage: TILE_MATERIAL_SAMPLES,
       },
       { width: TILE_MATERIAL_SAMPLES, height: TILE_MATERIAL_SAMPLES, depthOrArrayLayers: 1 },
     );
-
-    const matIds = data.material;
-    const texelCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
-    if (IS_LITTLE_ENDIAN) {
-      const pal = this.#paletteU32;
-      const dst = this.#materialScratchU32;
-      for (let i = 0; i < texelCount; i++) {
-        dst[i] = pal[matIds[i] ?? 0] ?? 0;
-      }
-    } else {
-      const pal = this.#paletteBytes;
-      const dst = this.#materialScratch;
-      for (let i = 0; i < texelCount; i++) {
-        const so = (matIds[i] ?? 0) * 4;
-        const do_ = i * 4;
-        dst[do_] = pal[so] ?? 0;
-        dst[do_ + 1] = pal[so + 1] ?? 0;
-        dst[do_ + 2] = pal[so + 2] ?? 0;
-        dst[do_ + 3] = pal[so + 3] ?? 0;
-      }
-    }
     queue.writeTexture(
       { texture: this.#materialTex, origin: { x: 0, y: 0, z: layer } },
       this.#materialScratch.buffer,

@@ -31,7 +31,11 @@ import {
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { deltaAlong } from '../frame/view.ts';
 import { GpuTileCache, qualityTerrainConfig, type TerrainQualityConfig } from './cache.ts';
-import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from './materials.ts';
+import {
+  DEFAULT_TERRAIN_MATERIALS,
+  resolveWaterMaterial,
+  type TerrainMaterialColor,
+} from './materials.ts';
 import {
   buildTerrainCoarseIndices,
   buildTerrainGridMesh,
@@ -54,8 +58,9 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: 1 world vec4 = 16 bytes. */
-const TERRAIN_PARAMS_FLOATS = 4;
+/** TerrainParams uniform buffer size: world vec4 + waterMaterial vec4 = 32 bytes. */
+const WATER_LEVEL_M = 0;
+const TERRAIN_PARAMS_FLOATS = 8;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer. */
 const COARSE_MESH_MIN_LEVEL = 3;
@@ -94,6 +99,7 @@ export class TerrainPass implements RenderPass {
 
   readonly #opts: TerrainPassOptions;
   readonly #streamer: TileStreamer;
+  readonly #waterMaterial: TerrainMaterialColor;
   readonly #scratch = createSelectScratch(512);
   readonly #instanceBufData = new ArrayBuffer(MAX_DRAW_TILES * TILE_INSTANCE_BYTES);
   readonly #instanceF32 = new Float32Array(this.#instanceBufData);
@@ -150,6 +156,11 @@ export class TerrainPass implements RenderPass {
 
   constructor(opts: TerrainPassOptions = {}) {
     this.#opts = opts;
+    this.#waterMaterial = resolveWaterMaterial(opts.materials ?? DEFAULT_TERRAIN_MATERIALS);
+    this.#paramsData[4] = this.#waterMaterial.baseColorRGB[0];
+    this.#paramsData[5] = this.#waterMaterial.baseColorRGB[1];
+    this.#paramsData[6] = this.#waterMaterial.baseColorRGB[2];
+    this.#paramsData[7] = this.#waterMaterial.roughness;
     this.#quality = opts.initialQuality ?? 'low';
     this.#explicitRingKey = opts.ringKey;
     this.#streamer = new TileStreamer(opts.pool ?? null, { store: opts.store });
@@ -428,7 +439,7 @@ export class TerrainPass implements RenderPass {
       this.#paramsData[0] = -halfW - ctx.view.u;
       this.#paramsData[1] = halfW - ctx.view.u;
       this.#paramsData[2] = ctx.ring.rimWallHeightM;
-      this.#paramsData[3] = 0;
+      this.#paramsData[3] = WATER_LEVEL_M;
       device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
@@ -609,7 +620,7 @@ export class TerrainPass implements RenderPass {
     this.#paramsData[0] = -halfW;
     this.#paramsData[1] = halfW;
     this.#paramsData[2] = ring.rimWallHeightM;
-    this.#paramsData[3] = 0;
+    this.#paramsData[3] = WATER_LEVEL_M;
     if (this.#device && this.#paramsBuffer) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
@@ -617,6 +628,8 @@ export class TerrainPass implements RenderPass {
 
   /**
    * Derives conservative per-tile height bounds from resident tile / ancestor metadata.
+   * Clamps rendered heights up to WATER_LEVEL_M so flattened open-water tiles are never
+   * frustum-culled using raw negative seabed bounds.
    * Returns null when neither the tile nor any ancestor is resident so select.ts skips
    * height-based frustum rejection until true bounds are known.
    */
@@ -636,8 +649,8 @@ export class TerrainPass implements RenderPass {
         // Exact tile uses true minH/maxH; coarser ancestor adds a conservative margin for
         // finer omitted octaves (at most 5% of ancestor edge + 128 m).
         const margin = curLevel === level ? 0 : Math.min(2500, tileEdgeM(curLevel) * 0.05) + 128;
-        this.#boundsScratch[0] = slot.minH - margin;
-        this.#boundsScratch[1] = slot.maxH + margin;
+        this.#boundsScratch[0] = Math.max(WATER_LEVEL_M, slot.minH - margin);
+        this.#boundsScratch[1] = Math.max(WATER_LEVEL_M, slot.maxH + margin);
         return this.#boundsScratch;
       }
       curLevel++;
@@ -686,7 +699,7 @@ export class TerrainPass implements RenderPass {
       probe.tu = Math.floor(cam.u / edge);
       const slot = cache.pool.get(probe, this.#ringKey);
       if (slot) {
-        return Math.min(cam.h, slot.centerH);
+        return Math.min(cam.h, Math.max(WATER_LEVEL_M, slot.centerH));
       }
     }
     return 0;
