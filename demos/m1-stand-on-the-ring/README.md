@@ -42,7 +42,7 @@ ring panel (top left) switches presets; the time panel changes the time and its 
 | 6 | Copy a link to the same place, time and view | Works | Share copied `/r/amber-hollow/tekos-nus/-4381.066,4837.07?t=0.403&look=0,0&class=great` on the preview |
 | 7 | Survey pointer: sector, terrain kind, distance | Works | E on the preview: "Survey (Ground): tekos-nus, Rock, 1.92 m" |
 | A | 60 fps on the benchmark scenes, integrated GPU, low quality | **Not met yet** | Render CPU and sky pass; atmosphere over in 3/4 scenes, terrain in 1/4 (#278, PR 280); whole-frame 60 fps not measured (#267) |
-| B | No main-thread block over 50 ms; main thread under 2 ms a frame | **Nearly** | No long frames in any scene (after PR 283); `ui.update` p95 0.7-3.1 ms, over 2 ms in two scenes (#277) |
+| B | No main-thread block over 50 ms; main thread under 2 ms a frame | **Nearly** | No long frames in any scene (after PR 283); `ui.update` p95 0.7-3.1 ms, over 2 ms only in great-noon-walk (#277) |
 | C | Local run writes telemetry to local D1; `pnpm logs` shows it | Built (tasks `collector`, `logs-cli`) | `pnpm dev`, then `pnpm logs` |
 | D | Preview deployment reports reach the collector | Built (task `deploy-pipeline`) | D1 `arcward_obs_preview` |
 | E | Golden tests pin generator output for `gen=1-dev` | Works | `packages/*/src/**/golden*.test.ts` in `pnpm check` |
