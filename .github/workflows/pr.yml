@@ -30,82 +30,27 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - if: steps.pw.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium
-      - name: Diagnose software WebGPU on ubuntu-latest (temporary, #333)
+      - name: Provision software Vulkan (Lavapipe) & full Chromium for WebGPU (#333)
         run: |
-          echo "=== Pre-installed Vulkan ICDs ==="
-          ls -la /usr/share/vulkan/icd.d/ 2>&1 || true
-          echo "=== Playwright binaries ==="
-          find ~/.cache/ms-playwright -maxdepth 4 \( -name chrome -o -name headless_shell -o -name chrome-headless-shell \) 2>&1 || true
-          cat <<'EOF' > ./.probe-webgpu.mjs
-          import http from 'node:http';
-          import { chromium } from 'playwright';
-          const server = http.createServer((req, res) => {
-            res.writeHead(200, { 'content-type': 'text/html' });
-            res.end('<!doctype html><canvas id="c" width="16" height="16"></canvas>');
-          });
-          await new Promise((r) => server.listen(0, '127.0.0.1', r));
-          const url = `http://127.0.0.1:${server.address().port}/`;
-          async function probe(label, launchOpts) {
-            let browser;
-            try {
-              browser = await chromium.launch(launchOpts);
-              const page = await browser.newPage();
-              await page.goto(url);
-              const res = await page.evaluate(async () => {
-                const src = `self.onmessage = async () => {
-                  try {
-                    const gpu = self.navigator && self.navigator.gpu;
-                    if (!gpu) return self.postMessage({ ok: false, err: 'no navigator.gpu' });
-                    const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
-                    if (!adapter) return self.postMessage({ ok: false, err: 'no adapter' });
-                    const info = { vendor: adapter.info.vendor, arch: adapter.info.architecture, device: adapter.info.device, desc: adapter.info.description };
-                    const device = await adapter.requestDevice();
-                    let lostReason = null;
-                    device.lost.then((l) => { lostReason = l.reason + ':' + l.message; });
-                    try {
-                      const canvas = new OffscreenCanvas(16, 16);
-                      const ctx = canvas.getContext('webgpu');
-                      ctx.configure({ device, format: gpu.getPreferredCanvasFormat() });
-                      const enc = device.createCommandEncoder();
-                      enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.2, g: 0.4, b: 0.6, a: 1 } }] }).end();
-                      device.queue.submit([enc.finish()]);
-                      await device.queue.onSubmittedWorkDone();
-                      self.postMessage({ ok: !lostReason, info, lostReason });
-                    } finally { device.destroy(); }
-                  } catch (e) { self.postMessage({ ok: false, err: String(e) }); }
-                };`;
-                const u = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
-                const w = new Worker(u);
-                try {
-                  return await new Promise((resolve) => {
-                    const t = setTimeout(() => resolve({ ok: false, err: 'timeout' }), 15000);
-                    w.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
-                    w.onerror = (e) => { clearTimeout(t); resolve({ ok: false, err: e.message }); };
-                    w.postMessage(null);
-                  });
-                } finally { w.terminate(); URL.revokeObjectURL(u); }
-              });
-              console.log(label, JSON.stringify(res));
-            } catch (e) {
-              console.log(label, 'LAUNCH_ERR', String(e));
-            } finally {
-              await browser?.close();
-            }
-          }
-          const linuxArgs = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
-          const stage = process.env.STAGE || 'before';
-          await probe(stage + ' default(headless_shell) + linuxArgs', { headless: true, args: linuxArgs });
-          await probe(stage + ' channel:chromium + linuxArgs', { headless: true, channel: 'chromium', args: linuxArgs });
-          await probe(stage + ' channel:chromium + vulkan+swiftshader', { headless: true, channel: 'chromium', args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--enable-unsafe-swiftshader'] });
-          await probe(stage + ' default + vulkan+swiftshader', { headless: true, args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--enable-unsafe-swiftshader'] });
-          server.close();
-          EOF
-          STAGE=before node ./.probe-webgpu.mjs
-          echo "=== Installing mesa-vulkan-drivers ==="
-          time (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers)
-          STAGE=after node ./.probe-webgpu.mjs
-          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json STAGE=after_lvp node ./.probe-webgpu.mjs
-          rm -f ./.probe-webgpu.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
+          # Keep only the software Lavapipe ICD on headless runners with no hardware GPU
+          # so ANGLE/Dawn initialize Vulkan cleanly without needing VK_ICD_FILENAMES
+          # (which Turbo strict env strips).
+          sudo find /usr/share/vulkan/icd.d -maxdepth 1 -type f ! -name 'lvp_icd*.json' -delete
+          CHROME=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -path '*/chrome-linux64/chrome' -type f | head -n 1)
+          if [ -z "$CHROME" ]; then
+            echo "Playwright full Chromium binary not found" >&2
+            exit 1
+          fi
+          echo "ARCWARD_CHROMIUM=$CHROME" >> "$GITHUB_ENV"
+          echo "Resolved ARCWARD_CHROMIUM=$CHROME"
+      - name: Verify live software WebGPU tests on ubuntu-latest (temporary, #333)
+        run: |
+          pnpm --filter @arcward/render exec vitest run src/frame/worker.browser.test.ts
+          pnpm --filter @arcward/web exec vitest run src/skeleton/skeleton.browser.test.ts
+          pnpm --filter @arcward/tool-bench exec vitest run visual/visual.test.ts
+          pnpm --filter @arcward/render test
       - name: Turbo cache
         uses: actions/cache@v4
         with:
