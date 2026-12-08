@@ -88,8 +88,16 @@ function summaryFromSamples(samples: readonly number[]): BenchHistSummary {
   };
 }
 
+/**
+ * The interval between render-worker frames (#267; `FRAME_INTERVAL_METRIC` in
+ * `packages/render/src/frame/interval.ts`): the frame rate, so a whole-frame metric, not a
+ * render phase.
+ */
+const FRAME_INTERVAL_METRIC = 'render.interval';
+
 function isThreadMetric(name: string): boolean {
   return (
+    name === FRAME_INTERVAL_METRIC ||
     name.endsWith('.frame') ||
     name.endsWith('.tick') ||
     name.endsWith('.tickMs') ||
@@ -102,7 +110,10 @@ function isThreadMetric(name: string): boolean {
 function isPassMetric(name: string): boolean {
   return (
     (name.startsWith('gpu.') && name.length > 4) ||
-    (name.startsWith('render.') && name !== 'render.frame' && name.length > 7)
+    (name.startsWith('render.') &&
+      name !== 'render.frame' &&
+      name !== FRAME_INTERVAL_METRIC &&
+      name.length > 7)
   );
 }
 
