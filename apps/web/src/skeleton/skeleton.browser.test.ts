@@ -149,6 +149,8 @@ const PLUMBING = [
   'no-render-atmosphere',
   // The skeleton's own hint and status line are what these tests read.
   'no-ui-onboarding-and-privacy',
+  // Only acts on coarse-pointer devices, but the flag list read below must stay exact.
+  'no-mobile-quality-tier',
 ];
 
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {

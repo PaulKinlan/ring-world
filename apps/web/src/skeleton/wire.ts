@@ -26,6 +26,8 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   'render-atmosphere',
   'render-terrain',
   'ui-onboarding-and-privacy',
+  // Checks the pointer itself: only phones and tablets (or ?flags=mobile-quality-tier) change.
+  'mobile-quality-tier',
 ];
 
 /** Shown once the first frame is drawn, until the player presses something. */
