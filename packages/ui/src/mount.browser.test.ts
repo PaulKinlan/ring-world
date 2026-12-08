@@ -152,4 +152,32 @@ describe('mountUi', () => {
       root.remove();
     }
   });
+
+  it('keeps keys and clicks on its controls away from game input on the window', async () => {
+    const { panel, ui } = mountFake();
+    const seen: string[] = [];
+    const listen = (e: Event) => seen.push(`${e.type}:${(e as KeyboardEvent).code ?? ''}`);
+    for (const t of ['keydown', 'mousedown', 'pointerdown', 'wheel'])
+      window.addEventListener(t, listen);
+    try {
+      const [walk, fly] = [...panel('mode').querySelectorAll('button')];
+      fly?.focus();
+      await userEvent.keyboard(' ');
+      ui.flush();
+      expect(fly?.getAttribute('aria-pressed')).toBe('true'); // Space pressed the button
+      await userEvent.click(walk as HTMLElement);
+      walk?.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }));
+      expect(seen).toEqual([]);
+      // The HUD key still works with a control focused.
+      await userEvent.keyboard('`');
+      expect(panel('perf-hud').hidden).toBe(false);
+      // Keys outside the overlay still reach the game.
+      (document.activeElement as HTMLElement | null)?.blur();
+      await userEvent.keyboard(' ');
+      expect(seen).toContain('keydown:Space');
+    } finally {
+      for (const t of ['keydown', 'mousedown', 'pointerdown', 'wheel'])
+        window.removeEventListener(t, listen);
+    }
+  });
 });

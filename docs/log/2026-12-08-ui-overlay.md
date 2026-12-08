@@ -59,3 +59,18 @@ once the walking skeleton mounts the overlay.
 - Wiring in `app-shell` (it owns `apps/web`); the snippet is in `packages/ui/AGENTS.md`.
 - Switch on in the walking skeleton behind a flag once it exists (RR5).
 - HTML-in-canvas, atlas, photo mode: out of scope.
+
+## Review round 1 (Copilot)
+
+Five findings, all real, all fixed with tests:
+
+- Focus boundary: the overlay now stops `keydown`, `pointerdown`, `mousedown`, `wheel` and
+  `contextmenu` from its controls reaching window listeners (game input), so Space on a
+  button presses it instead of jumping, and a click does not take the pointer lock.
+  Key-ups still pass so held keys are released; backquote is handled inside the boundary.
+  Tested with a window listener standing in for `input` (ui may not depend on `input`).
+- Errors: Clear also resets the render cache, so a new error right after shows.
+- Memory counters are kept 150 s (sampled every 60 s); other rows still 15 s.
+- Share: when the clipboard refuses, a read-only field with the link appears, focused
+  and selected, instead of a toast that could not be copied from.
+- Pause: resumes at the speed the game last pushed, not only the last slider move.

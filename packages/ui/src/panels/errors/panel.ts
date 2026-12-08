@@ -23,6 +23,7 @@ const panel: Panel = {
     clear.addEventListener('click', () => {
       kept.length = 0;
       total = 0;
+      shown = -1;
       invalidate();
     });
     const body = h(

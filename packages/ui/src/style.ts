@@ -105,6 +105,8 @@ export const UI_CSS = `
 .aw-bar.aw-over > i { background: var(--aw-bad); }
 .aw-bar.aw-near > i { background: var(--aw-warn); }
 .aw-sub { margin-top: 8px; color: var(--aw-dim); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+.aw-link { display: block; width: 300px; margin-top: 6px; font: inherit; color: var(--aw-text); background: rgb(0 0 0 / 0.35); border: 1px solid var(--aw-line); border-radius: 6px; padding: 4px 8px; }
+.aw-link[hidden] { display: none; }
 .aw-errors { width: 320px; }
 .aw-errors ol { margin: 0; padding: 0; list-style: none; max-height: 160px; overflow: auto; }
 .aw-errors li { padding: 3px 0; border-top: 1px solid var(--aw-line); color: #ffd2d2; word-break: break-word; }

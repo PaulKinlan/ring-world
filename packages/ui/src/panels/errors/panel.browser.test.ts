@@ -46,4 +46,15 @@ describe('errors', () => {
     expect(el.querySelector('h2')?.textContent).toBe('50 errors');
     expect(el.querySelector('li')?.textContent).toBe('rendere49');
   });
+
+  it('shows a new error that arrives after Clear, before the next update', () => {
+    const { panel, ui } = mountFake({ dev: true });
+    ui.sink.write([err('old')]);
+    ui.flush();
+    const el = panel('errors');
+    el.querySelector('button')?.click();
+    ui.sink.write([err('new')]);
+    ui.flush();
+    expect([...el.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['rendernew']);
+  });
 });

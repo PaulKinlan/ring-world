@@ -46,4 +46,13 @@ describe('time', () => {
     expect(day.value).toBe('0.75');
     expect(outs[1]?.textContent).toBe('18:00');
   });
+
+  it('resumes at a speed the game set, not the last slider move', () => {
+    const { panel, api, ui } = mountFake();
+    const { pause } = parts(panel('time'));
+    ui.update({ timeScale: 1000 });
+    pause.click();
+    pause.click();
+    expect(api.callsOf('setTimeScale')).toEqual([[0], [1000]]);
+  });
 });

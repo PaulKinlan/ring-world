@@ -18,15 +18,31 @@ const panel: Panel = {
       { type: 'button', title: 'Copy a link to this place and time' },
       'Share',
     );
-    el.append(button);
+    // Shown only when the clipboard refuses: a field to copy the link from by hand.
+    const field = h('input', {
+      type: 'text',
+      readonly: true,
+      class: 'aw-link',
+      'aria-label': 'Link to this place and time',
+      hidden: true,
+    });
+    field.addEventListener('blur', () => {
+      field.hidden = true;
+    });
+    el.append(button, field);
     button.addEventListener('click', async () => {
       const url = shareUrl(api.origin ?? location.origin, state.address);
       try {
         await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
         toast('Link copied');
+        field.hidden = true;
       } catch {
-        // No clipboard permission: show the link so it can be copied by hand.
-        toast(url);
+        // No clipboard permission: show the link, selected, so it can be copied by hand.
+        field.value = url;
+        field.hidden = false;
+        field.focus();
+        field.select();
+        toast('Copy the link from the box');
       }
     });
     return {};

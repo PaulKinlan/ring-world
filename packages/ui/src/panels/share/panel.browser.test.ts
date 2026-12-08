@@ -26,8 +26,15 @@ describe('share', () => {
     panel('share').querySelector('button')?.click();
     await tick();
     await tick();
-    expect(root.querySelector('.aw-toast')?.textContent).toContain(
-      'https://arcward.test/r/brightwater',
+    const field = panel('share').querySelector('input') as HTMLInputElement;
+    expect(field.hidden).toBe(false);
+    expect(field.value).toBe(
+      'https://arcward.test/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud',
     );
+    expect(document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(0);
+    expect(field.selectionEnd).toBe(field.value.length);
+    expect(getComputedStyle(field).pointerEvents).toBe('auto');
+    expect(root.querySelector('.aw-toast')?.textContent).toBe('Copy the link from the box');
   });
 });

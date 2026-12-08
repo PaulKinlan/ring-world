@@ -143,6 +143,21 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     if (show) schedule();
   };
 
+  // Focus boundary: keys, clicks and wheel turns aimed at the overlay's controls stop here,
+  // so game input (listening on the window) does not also act on them: Space on a button
+  // must press the button, not jump, and a click must not take the pointer lock. Key-ups
+  // still pass, so a key held before focus moved is released. Backquote is handled here,
+  // since it no longer reaches the document.
+  const stop = (e: Event) => e.stopPropagation();
+  const onOverlayKey = (e: KeyboardEvent) => {
+    if (e.code === 'Backquote') onKey(e);
+    e.stopPropagation();
+  };
+  host.addEventListener('keydown', onOverlayKey);
+  for (const type of ['pointerdown', 'mousedown', 'wheel', 'contextmenu'] as const) {
+    host.addEventListener(type, stop);
+  }
+
   const onKey = (e: KeyboardEvent) => {
     if (e.code !== 'Backquote' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target as HTMLElement | null;

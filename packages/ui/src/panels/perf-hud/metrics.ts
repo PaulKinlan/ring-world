@@ -9,6 +9,8 @@ import { FRAME_BUDGET_MS, type ObsRecord, type ThreadId } from '@arcward/core';
 
 /** Rows not refreshed for this long are dropped (histograms arrive every 5 s). */
 export const METRIC_STALE_MS = 15_000;
+/** Memory is sampled once a minute (obs `observeMemory`), so it is kept longer. */
+export const MEMORY_STALE_MS = 150_000;
 
 export interface BarRow {
   label: string;
@@ -54,8 +56,10 @@ export class MetricStore {
 
   /** Forgets entries older than `METRIC_STALE_MS`. */
   prune(now: number): void {
-    for (const map of [this.hists, this.counts] as const) {
-      for (const [k, v] of map) if (now - v.t > METRIC_STALE_MS) map.delete(k);
+    for (const [k, v] of this.hists) if (now - v.t > METRIC_STALE_MS) this.hists.delete(k);
+    for (const [k, v] of this.counts) {
+      const limit = v.n.startsWith('mem.') ? MEMORY_STALE_MS : METRIC_STALE_MS;
+      if (now - v.t > limit) this.counts.delete(k);
     }
   }
 }

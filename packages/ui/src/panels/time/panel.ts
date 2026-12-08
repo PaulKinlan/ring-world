@@ -59,7 +59,11 @@ const panel: Panel = {
       api.setTimeScale(x);
       set({ timeScale: x });
     };
-    pause.addEventListener('click', () => setScale(state.timeScale === 0 ? resume : 0));
+    pause.addEventListener('click', () => {
+      // The game may have changed the speed since the last slider move: resume to that.
+      if (state.timeScale > 0) resume = state.timeScale;
+      setScale(state.timeScale === 0 ? resume : 0);
+    });
     speed.addEventListener('input', () => setScale(sliderToScale(Number(speed.value))));
     day.addEventListener('input', () => {
       const f = Number(day.value);
