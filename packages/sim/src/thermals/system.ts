@@ -1,0 +1,337 @@
+// Auto-discovered ringworld thermal & MV2 glider sim system (`order: 125`, strictly after
+// `player` 110 and `craft` 120, before `survey` 200). Completely inert (`0.000 ms`, zero
+// allocations) unless `?flags=ring-thermals` is present in `world.flags`.
+//
+// Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
+import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { discretePressCount } from '../core/input.ts';
+import { wrapPos } from '../core/pos.ts';
+import type { System, World } from '../core/types.ts';
+import { copyPos } from '../core/world.ts';
+import { isCraftControllingView } from '../craft/control.ts';
+import { EYE_HEIGHT_M, isFiniteRingPos } from '../player/capsule.ts';
+import { getPlayerState, isFullRingSpec } from '../player/system.ts';
+import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
+import { SWIM_DEPTH_M } from '../water/controller.ts';
+import {
+  activeWater,
+  dryWaterState,
+  getWaterState,
+  isSurfaceWater,
+  sharedRingContext,
+  waterEnabled,
+} from '../water/state.ts';
+import { collectThermalColumns, evaluateThermalField } from './field.ts';
+import { stepThermalGlide } from './glide.ts';
+import { getOrCreateThermalRuntime, resolveThermalsGround, type ThermalRuntime } from './state.ts';
+import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
+import { type GliderControls, RING_THERMALS_FLAG } from './types.ts';
+
+const DEEP_WATER_HANDOFF_DEPTH_M = 0.5;
+
+const scratchControls: GliderControls = {
+  forward: 0,
+  strafe: 0,
+  flare: false,
+  dive: false,
+  yaw: 0,
+  pitch: 0,
+  reducedMotion: false,
+};
+
+const scratchSamplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function safeGroundHeight(ground: Ground, pos: Readonly<RingPos>): number {
+  if (!isFiniteRingPos(pos)) return 0;
+  const h = ground.heightAt(pos.ts0, pos.s, pos.u);
+  return Number.isFinite(h) ? h : 0;
+}
+
+function posChangedExternally(
+  viewPrev: RingPos,
+  lastEye: RingPos,
+  circumferenceM: number,
+  groundH: number,
+): boolean {
+  if (
+    !isFiniteRingPos(viewPrev) ||
+    !isFiniteRingPos(lastEye) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return true;
+  }
+  if (Math.abs(deltaPosS(viewPrev, lastEye, circumferenceM)) > 1e-6) return true;
+  if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
+  if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
+  // `player/system.ts` clamps `view.prev.h` upward to `groundH + EYE_HEIGHT_M` when
+  // `rawFootH < groundH`; treat that exact clamp as internal rather than an external teleport.
+  if (
+    Number.isFinite(groundH) &&
+    lastEye.h - EYE_HEIGHT_M < groundH &&
+    Math.abs(viewPrev.h - (groundH + EYE_HEIGHT_M)) <= 1e-5
+  ) {
+    viewPrev.h = lastEye.h;
+    return false;
+  }
+  return true;
+}
+
+function plungedIntoDeepWater(pos: Readonly<RingPos>, velH: number, water: Water | null): boolean {
+  if (!water || velH > 0 || !isFiniteRingPos(pos)) return false;
+  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+  return (
+    isSurfaceWater(sample.kind) &&
+    Number.isFinite(sample.depthM) &&
+    sample.depthM > SWIM_DEPTH_M &&
+    Number.isFinite(sample.surfaceM) &&
+    pos.h <= sample.surfaceM - DEEP_WATER_HANDOFF_DEPTH_M
+  );
+}
+
+function endGlide(rt: ThermalRuntime, reason: 'yield' | 'teleport' | 'touchdown' | 'water'): void {
+  if (rt.glider.active) {
+    obs.event('thermals.glide.end', { reason });
+  }
+  rt.glider.active = false;
+  rt.glider.velS = 0;
+  rt.glider.velU = 0;
+  rt.glider.velH = 0;
+  rt.glider.airspeedMps = 0;
+  rt.glider.rollRad = 0;
+  rt.glider.discontinuity = true;
+  rt.wasAirborne = false;
+  rt.hasLastEye = false;
+}
+
+function maybeRefreshColumns(
+  rt: ThermalRuntime,
+  world: World,
+  pos: Readonly<RingPos>,
+  ringChanged: boolean,
+): void {
+  const ring = world.ring;
+  if (!ring) return;
+  const C = ring.circumferenceM;
+  let needRefresh = !rt.hasColumns || ringChanged;
+  if (!needRefresh) {
+    const ds = deltaPosS(rt.columnOrigin, pos, C);
+    const du = pos.u - rt.columnOrigin.u;
+    const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
+    if (ds * ds + du * du > threshold * threshold) {
+      needRefresh = true;
+    }
+  }
+  if (!needRefresh) return;
+
+  const ctx = rt.customFeatureSource ? null : isFullRingSpec(ring) ? sharedRingContext(ring) : null;
+  const customFeatures = rt.customFeatureSource
+    ? rt.customFeatureSource(pos, DEFAULT_THERMAL_TUNING.spireQueryRadiusM)
+    : null;
+  collectThermalColumns(
+    ring,
+    ctx,
+    pos,
+    DEFAULT_THERMAL_TUNING.spireQueryRadiusM,
+    rt.columns,
+    DEFAULT_THERMAL_TUNING,
+    customFeatures,
+  );
+  copyPos(pos, rt.columnOrigin);
+  rt.hasColumns = true;
+}
+
+function mirrorReadOnlyGlider(
+  rt: ThermalRuntime,
+  samplePos: Readonly<RingPos>,
+  aglM: number,
+): void {
+  copyPos(samplePos, rt.glider.pos);
+  rt.glider.active = false;
+  rt.glider.velS = 0;
+  rt.glider.velU = 0;
+  rt.glider.velH = 0;
+  rt.glider.airspeedMps = 0;
+  rt.glider.rollRad = 0;
+  rt.glider.altAglM = aglM;
+  rt.glider.liftMps = rt.sample.liftMps;
+  rt.glider.dominantSource = rt.sample.dominantSource;
+  rt.glider.effectiveG = rt.sample.effectiveG;
+  rt.glider.discontinuity = false;
+}
+
+/** Ringworld thermal field & MV2 glider system (`order: 125`). */
+export const system: System = {
+  name: 'thermals',
+  order: 125,
+  tick(world, dtS) {
+    if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) {
+      return;
+    }
+
+    const ring = world.ring;
+    const C = ring.circumferenceM;
+    if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) {
+      return;
+    }
+
+    const rt = getOrCreateThermalRuntime(world);
+    const { view, input } = world;
+    const ringChanged = rt.lastRing !== ring;
+    const ground = resolveThermalsGround(rt, world, ring);
+    const water = waterEnabled(world) ? activeWater(world) : null;
+    const repairedMask = getArtificialRepairedMask(world);
+    const validDt = Number.isFinite(dtS) && dtS > 0;
+
+    // Determine authoritative pose for thermal sampling (active glider foot vs view foot).
+    const yieldToOther =
+      world.path !== null || view.mode !== 'walk' || isCraftControllingView(world);
+    const gliderTeleported =
+      rt.glider.active &&
+      !yieldToOther &&
+      (ringChanged ||
+        !rt.hasLastEye ||
+        posChangedExternally(view.prev, rt.lastEyePos, C, safeGroundHeight(ground, view.prev)));
+
+    if (rt.glider.active && (yieldToOther || gliderTeleported)) {
+      endGlide(rt, yieldToOther ? 'yield' : 'teleport');
+    }
+
+    if (rt.glider.active) {
+      copyPos(rt.glider.pos, scratchSamplePos);
+    } else {
+      scratchSamplePos.ts0 = Number.isFinite(view.pos.ts0) ? view.pos.ts0 : 0;
+      scratchSamplePos.s = Number.isFinite(view.pos.s) ? view.pos.s : 0;
+      scratchSamplePos.u = Number.isFinite(view.pos.u) ? view.pos.u : 0;
+      const rawH = Number.isFinite(view.pos.h) ? view.pos.h : 0;
+      scratchSamplePos.h = view.mode === 'walk' ? rawH - EYE_HEIGHT_M : rawH;
+      wrapPos(scratchSamplePos, C);
+    }
+
+    maybeRefreshColumns(rt, world, scratchSamplePos, ringChanged);
+    const groundH = safeGroundHeight(ground, scratchSamplePos);
+    const aglM = Math.max(0, scratchSamplePos.h - groundH);
+
+    evaluateThermalField(
+      ring,
+      scratchSamplePos,
+      aglM,
+      world.clock.timeS,
+      rt.columns,
+      repairedMask,
+      rt.sample,
+    );
+    rt.hasSample = true;
+
+    if (rt.sample.dominantSource !== 'none' && rt.sample.dominantSource !== rt.lastDominantSource) {
+      obs.event('thermals.source.enter', { source: rt.sample.dominantSource });
+    }
+    rt.lastDominantSource = rt.sample.dominantSource;
+
+    if (yieldToOther || !validDt) {
+      rt.wasAirborne = false;
+      rt.hasLastEye = false;
+      rt.lastRing = ring;
+      mirrorReadOnlyGlider(rt, scratchSamplePos, aglM);
+      return;
+    }
+
+    const cur = input.cur;
+
+    // Active MV2 gliding: step from `rt.glider` (immune to intermediate `player/system.ts` gravity).
+    if (rt.glider.active) {
+      scratchControls.forward = cur.moveY;
+      scratchControls.strafe = cur.moveX;
+      scratchControls.flare = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
+      scratchControls.dive = (cur.buttons & INPUT_BUTTONS.crouch) !== 0;
+      scratchControls.yaw = view.yaw;
+      scratchControls.pitch = view.pitch;
+      scratchControls.reducedMotion = rt.reducedMotion;
+
+      stepThermalGlide(rt.glider, ring, ground, water, rt.sample, scratchControls, dtS);
+
+      if (rt.glider.active && plungedIntoDeepWater(rt.glider.pos, rt.glider.velH, water)) {
+        endGlide(rt, 'water');
+      } else if (!rt.glider.active) {
+        obs.event('thermals.glide.end', { reason: 'touchdown' });
+        rt.wasAirborne = false;
+        rt.hasLastEye = false;
+      }
+
+      view.pos.ts0 = rt.glider.pos.ts0;
+      view.pos.s = rt.glider.pos.s;
+      view.pos.u = rt.glider.pos.u;
+      view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
+      copyPos(view.pos, rt.lastEyePos);
+      rt.hasLastEye = rt.glider.active;
+      rt.lastRing = ring;
+      return;
+    }
+
+    // Not currently gliding: deploy on airborne jump press when AGL >= 3 m and airDensity > 0.
+    const playerState = getPlayerState(world);
+    const waterState = waterEnabled(world) ? getWaterState(world) : null;
+    const inSwimWater = waterState?.mode === 'swim';
+    const airborneNow =
+      !inSwimWater && (playerState !== null ? !playerState.grounded : aglM > 0.25);
+    const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
+
+    if (
+      !ringChanged &&
+      !inSwimWater &&
+      rt.wasAirborne &&
+      airborneNow &&
+      jumpPressed &&
+      aglM >= DEFAULT_THERMAL_TUNING.gliderMinDeployAglM &&
+      rt.sample.airDensity > 0
+    ) {
+      if (waterState) dryWaterState(waterState);
+      copyPos(scratchSamplePos, rt.glider.pos);
+      const yaw = Number.isFinite(view.yaw) ? view.yaw : 0;
+      const cy = Math.cos(yaw);
+      const sy = Math.sin(yaw);
+      const pVelS = playerState && Number.isFinite(playerState.velS) ? playerState.velS : 0;
+      const pVelU = playerState && Number.isFinite(playerState.velU) ? playerState.velU : 0;
+      const pVelH = playerState && Number.isFinite(playerState.velH) ? playerState.velH : 0;
+      const horizSpeed = Math.hypot(pVelS, pVelU);
+      const launchSpeed = Math.max(DEFAULT_THERMAL_TUNING.gliderMinSpeedMps, horizSpeed);
+      rt.glider.velS = horizSpeed >= launchSpeed ? pVelS : cy * launchSpeed;
+      rt.glider.velU = horizSpeed >= launchSpeed ? pVelU : sy * launchSpeed;
+      rt.glider.velH = Math.max(-2.0, pVelH);
+      rt.glider.rollRad = 0;
+      rt.glider.active = true;
+
+      scratchControls.forward = cur.moveY;
+      scratchControls.strafe = cur.moveX;
+      scratchControls.flare = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
+      scratchControls.dive = (cur.buttons & INPUT_BUTTONS.crouch) !== 0;
+      scratchControls.yaw = yaw;
+      scratchControls.pitch = view.pitch;
+      scratchControls.reducedMotion = rt.reducedMotion;
+
+      stepThermalGlide(rt.glider, ring, ground, water, rt.sample, scratchControls, dtS);
+      rt.glider.discontinuity = true;
+
+      view.pos.ts0 = rt.glider.pos.ts0;
+      view.pos.s = rt.glider.pos.s;
+      view.pos.u = rt.glider.pos.u;
+      view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
+      copyPos(view.pos, rt.lastEyePos);
+      rt.hasLastEye = rt.glider.active;
+      rt.lastRing = ring;
+
+      obs.event('thermals.glide.start', { source: rt.sample.dominantSource });
+      if (!rt.glider.active) {
+        obs.event('thermals.glide.end', { reason: 'touchdown' });
+        rt.wasAirborne = false;
+      }
+      return;
+    }
+
+    rt.wasAirborne = airborneNow;
+    rt.hasLastEye = false;
+    rt.lastRing = ring;
+    mirrorReadOnlyGlider(rt, scratchSamplePos, aglM);
+  },
+};
